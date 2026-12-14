@@ -157,7 +157,7 @@ system's trust model.
 ## Services are granted at admission
 
 A session grants services; the image does not fix them. The decoded session
-(`struct os_session`) holds the NPU, I2S, CPU clock and DMA records of every
+(`struct os_session`) holds the NPU, I2S and CPU clock records of every
 image and a mask, `granted`, of the services that this session carries:
 
 - **I2S capture:** the I2S device bit and the receive record, together. A record
@@ -170,15 +170,20 @@ image and a mask, `granted`, of the services that this session carries:
   has this code; a session without the record reads nothing of the CPU clock tree.
   A cluster on the A76 cores and a grant both need CPU-B on its boot PLL point,
   which the thermal start checks once.
-- **NPU, DMA:** the service's record.
+- **NPU:** the service's record.
+- **DMA0 RAM copy:** every session but the returning I2S fixture's. The OS owns
+  DMA0 from startup: its EL3 opens the controller before EL1, sets every channel
+  Non-secure and routes every channel to the CPU (`apps/os/dma-open.c`), and EL1
+  derives the handoff (`os_dma0_handoff`). A session carries no DMA record; the
+  decode refuses a DMA extent. With the I2S stream, the stream takes channel 0
+  and the copy service channel 1 of the one owner.
 
 The wire form is unchanged: a record is present only for a granted service, and
 the thermal record's size field names the board prefix plus the records present.
 A service whose code the image does not link cannot be granted. I2S capture, the
 radio station, the A76, CPU clock and performance code are in every image. The
-Bluetooth controller service is in every radio station image, with its Classic
-profiles (the HFP gateway and its mSBC decoder among them) when the build sets
-`SUNSTONE_A733_OS_CLASSIC_PROFILES`. The headset service library that the
+Bluetooth controller service, with its Classic profiles (the HFP gateway and its
+mSBC decoder among them), and the GPU queue are in every image too. The headset service library that the
 `audio-headset` device once linked was retired on 2026-12-13; a headset is a
 Hands-Free peer of the bluetooth device ([HFP](bluetooth-hfp.md)), and every
 session that names the old device is refused. The NPU service, its
@@ -194,12 +199,9 @@ profile and the chip ID only for the radio workloads 1 and 3. Every service has 
 image (`OS_SERVICE_*`).
 
 The compositions that admission refuses are one table, `refused_compositions` in
-`apps/os/grants.c`, each row with its reason: the NPU with I2S capture, I2S with the DMA
-service, resident CPU grants with I2S, and the NPU with CPU grants outside a recorded or
-performance-mode image.
-Image-level rows refuse I2S capture and the radio in a returning
-image (the scanning image keeps the radio), in an image with the USB camera
-decoder and in a supervised GPU image.
+`apps/os/grants.c`, each row with its reason: resident CPU grants with I2S capture, and,
+in a returning session, the USB0 device owner and (outside the I2S return fixture) I2S
+capture.
 `checks/os-session-grants.py` lists them and checks the wire sizes.
 
 ### Adding a service

@@ -184,7 +184,6 @@ static uint64_t resident_stop_detail(void)
     if(!stops_on_finish())return stop_detail;
     return stop_detail?stop_detail:0xfff;
 }
-#ifdef SUNSTONE_A733_OS_GPU
 /* A GPU loss: a GPU fault ended the boot, or the recognizer went silent while
  * it waited for OPEN or for a job's record. The supervisor calls this after
  * board_live's acquire of the board failure, and the recognizer records the
@@ -197,9 +196,21 @@ uint64_t board_resident_stop_detail(void)
         return OS_STOP_DETAIL_GPU_LOSS;
     return resident_stop_detail();
 }
+#include "sunstone_session.h"
+const struct ss_run_fact *os_session_run(void);
+int os_watchdog_policy(void *supervisor,int running);
+/* A session with no end: no run time in its run description (and not the stop-on-finish diagnostic). Read from the
+ * sealed session, so it holds from the first supervisor pass, before the application publishes its finish time. */
+static int serves_indefinitely(void)
+{
+#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
+    return 0;
 #else
-uint64_t board_resident_stop_detail(void){return resident_stop_detail();}
+    const struct ss_run_fact *run=os_session_run();
+    return !run||!run->run_us;
 #endif
+}
+
 struct board_radio;
 struct board_radio *os_board_radio(void) __attribute__((weak));
 uint32_t board_radio_state(const struct board_radio *) __attribute__((weak));
@@ -246,6 +257,10 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry)
      * startup. Records never return to zero, so this precedes any renewal. */
     if(r<0&&ticks<first_expiry)return 1;
     if(r!=1){if(first<OS_SERVICES)stop_detail=first+1;return 0;}
+    /* Every service the session granted has reported, USB0's console among them, so the host can reach this OS: from
+     * here a session with no end is serving, and a hang of it boots the card again instead of entering FEL
+     * (docs/designs/card-boot.md, rule 3). A bounded session's hang keeps the warm path to FEL and its record. */
+    if(serves_indefinitely()&&os_watchdog_policy(supervisor,1)!=1)return 0;
     /* A bounded session (its application has a finish time) ends through the stop routine (power-plan D2), once the
      * selected services report: when its application finishes, or one application window before the finish time, so
      * the application, told by ss_stop_requested, finishes inside the window it declared before the finish time fails

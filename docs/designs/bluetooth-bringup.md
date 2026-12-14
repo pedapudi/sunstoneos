@@ -119,8 +119,8 @@ configures coexistence.
 
 ## The Bluetooth service is the module's second client on the radio owner
 
-The AIC8800 module has one owner, the radio owner task. Every radio station
-image (`SUNSTONE_A733_OS_RADIO_SCAN`) links the Bluetooth service, and a session
+The AIC8800 module has one owner, the radio owner task. Every OS image links
+the Bluetooth service, and a session
 starts it when the application declares the bluetooth device
 (`SS_DEVICE_BLUETOOTH`, bit 13, `--device bluetooth`). Either the bluetooth
 device or the radio device grants the radio owner (the radio workload in the

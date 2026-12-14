@@ -4,8 +4,7 @@ This returning application runs GPU vector-add jobs, NPU relu jobs and five CPU 
 records the completion latency and job rate of each accelerator. The design, the placement and the predictions are in
 [concurrent-accel.md](../../docs/designs/concurrent-accel.md).
 
-The image needs `SUNSTONE_A733_OS_GPU`, `SUNSTONE_GPU_FAST_TIMING`, `SUNSTONE_NPU_WAKE_TIMING` and
-`SUNSTONE_ACCEL_PLL_WATCH`; [cmake/application.cmake](cmake/application.cmake) refuses a build without them.
+The image needs `SUNSTONE_GPU_FAST_TIMING`, `SUNSTONE_NPU_WAKE_TIMING` and `SUNSTONE_ACCEL_PLL_WATCH`; [cmake/application.cmake](cmake/application.cmake) refuses a build without them.
 
 Build, from the worktree:
 
@@ -17,7 +16,7 @@ python3 -B apps/accel-overlap/pack.py --graphs $B/graphs --output $B/data/vector
 ~/.cache/sunstoneos/venv/bin/python3 -B tools/npu-app-image.py --app $PWD/apps/accel-overlap --graphs $B/graphs \
     --data $B/data/vectors.region --out $B/image --queue-depth 8 \
     --session-args '--run-us 25000000 --result-bytes 2048 --device gpu' \
-    --define SUNSTONE_A733_OS_GPU=ON --define SUNSTONE_GPU_FAST_TIMING=ON \
+    --define SUNSTONE_GPU_FAST_TIMING=ON \
     --define SUNSTONE_NPU_WAKE_TIMING=ON --define SUNSTONE_ACCEL_PLL_WATCH=ON
 ```
 

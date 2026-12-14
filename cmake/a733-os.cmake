@@ -9,12 +9,8 @@ if(NOT TARGET sunstone-a733-os-core)
   return()
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/sunstone-image.cmake")
-# The contract magic selects the lifetime. USB classes retain their supervised
-# image profile except for the empty-port failure diagnostic.
+# The contract magic selects the lifetime.
 set(os_lifetime return)
-if(SUNSTONE_A733_OS_USB_CLASSES AND NOT os_usb_failure_test)
-  set(os_lifetime supervised)
-endif()
 if(SUNSTONE_APPLICATION STREQUAL "")
   add_sunstone_image(sunstone-a733-os LIFETIME ${os_lifetime})
 elseif(SUNSTONE_APPLICATION STREQUAL "hello-compute")
@@ -157,13 +153,16 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb0-hold")
   # Holds a bounded session while the host runs OS commands over USB0 (apps/usb0-hold/main.c).
   include("${SUNSTONE_SOURCE_ROOT}/apps/usb0-hold/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "thermal-perf")
-  # Exercise real heat with the return profile's 70 C CPU protection enabled.
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_THERMAL_PERF_PASSIVE_MC=44000)
+  # Real heat against the session's trips (the vendor's 90 C passive and 110 C critical). The 2026-12-11 step
+  # qualification lowered the CPU passive trip to 44 C, because the heat could not reach 90 C in its 8 s window; give
+  # -DSUNSTONE_THERMAL_PERF_PASSIVE_MC=44000 to repeat it.
+  set(SUNSTONE_THERMAL_PERF_PASSIVE_MC "" CACHE STRING "thermal-perf only: a lowered CPU passive trip in millicelsius")
+  if(SUNSTONE_THERMAL_PERF_PASSIVE_MC)
+    target_compile_definitions(sunstone-a733-os-core PRIVATE
+      SUNSTONE_THERMAL_PERF_PASSIVE_MC=${SUNSTONE_THERMAL_PERF_PASSIVE_MC})
+  endif()
   include("${SUNSTONE_SOURCE_ROOT}/apps/thermal-perf/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "esp-flash")
-  if(NOT SUNSTONE_A733_OS_USB_CLASSES)
-    message(FATAL_ERROR "esp-flash needs SUNSTONE_A733_OS_USB_CLASSES=ON")
-  endif()
   include("${SUNSTONE_SOURCE_ROOT}/apps/esp-flash/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-esp-flash LIFETIME return APPLICATION esp-flash)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
@@ -179,9 +178,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c")
   add_sunstone_image(sunstone-a733-os-usb-webcam LIFETIME return APPLICATION usb-webcam)
 elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
-  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
-    message(FATAL_ERROR "radio-scan needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
-  endif()
   add_sunstone_application(radio-scan
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/radio-scan/main.c")
   option(SUNSTONE_RADIO_SCAN_FAILURE_TEST "Inject application failure after a successful radio scan" OFF)
@@ -192,9 +188,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   # owner with its network task and every housekeeping service, and the record says what each takes.
   target_sources(sunstone-a733-os-radio-scan PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "wifi-udp-check")
-  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
-    message(FATAL_ERROR "wifi-udp-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
-  endif()
   add_library(sunstone-a733-os-wifi-udp-fixture OBJECT EXCLUDE_FROM_ALL
     "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/client.c"
     "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/check.h")
@@ -207,47 +200,36 @@ elseif(SUNSTONE_APPLICATION STREQUAL "wifi-udp-check")
 elseif(SUNSTONE_APPLICATION STREQUAL "time-check")
   # The wall clock's board run (docs/designs/wall-clock.md): the radio station's serve stage keeps the network up while the
   # network task's time client follows the session's declared server.
-  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
-    message(FATAL_ERROR "time-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
-  endif()
   add_sunstone_application(time-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/time-check/main.c")
   add_sunstone_image(sunstone-a733-os-time-check LIFETIME ${os_lifetime} APPLICATION time-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
-  if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND SUNSTONE_A733_OS_CLASSIC_PROFILES AND SUNSTONE_A733_BLUETOOTH_MEASURE))
-    message(FATAL_ERROR "bluetooth-check needs the radio, Classic profiles and Bluetooth measurement")
+  if(NOT SUNSTONE_A733_BLUETOOTH_MEASURE)
+    message(FATAL_ERROR "bluetooth-check needs the Bluetooth measurement")
   endif()
   set(bluetooth_check_dir "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check")
-  set(ble_hid_bond_disk "${bluetooth_check_dir}/bond_disk.c")
-  if(SUNSTONE_A733_OS_SD_WRITE)
-    set(ble_hid_bond_disk "${bluetooth_check_dir}/bond_card.c")
-  endif()
   add_sunstone_application(bluetooth-check
     SOURCES "${bluetooth_check_dir}/main.c" "${bluetooth_check_dir}/le.c" "${bluetooth_check_dir}/peripheral.c"
             "${bluetooth_check_dir}/hid.c" "${bluetooth_check_dir}/le_links.c"
             "${bluetooth_check_dir}/classic.c" "${bluetooth_check_dir}/classic_audio.c"
-            "${bluetooth_check_dir}/classic_hfp.c" "${ble_hid_bond_disk}"
+            "${bluetooth_check_dir}/classic_hfp.c" "${bluetooth_check_dir}/bond_disk.c"
+            "${bluetooth_check_dir}/bond_card.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
-  target_compile_definitions(bluetooth-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1
-    "$<$<BOOL:${SUNSTONE_A733_OS_SD_WRITE}>:BLUETOOTH_HID_CARD_BONDS=1>")
+  target_compile_definitions(bluetooth-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
-  # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,
-  # it links the storage service and serves the card's files too (stage 5): the session's first input is then the card's
-  # write bounds, which the runner admits with the coordinator's approval record (tools/storage_bounds.py).
-  if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT TARGET sunstone-a733-os-ssh)
-    message(FATAL_ERROR "ssh-shell needs SUNSTONE_A733_OS_RADIO_SCAN=ON and Monocypher (tools/fetch-sources.py monocypher)")
-  endif()
-  set(ssh_shell_libraries sunstone-a733-os-ssh sunstone-a733-os-sd)
-  if(SUNSTONE_A733_OS_SD_WRITE)
-    set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c" PROPERTIES COMPILE_DEFINITIONS SSH_SHELL_FILES=1)
-    list(APPEND ssh_shell_libraries sunstone-a733-os-storage)
+  # while the SSH service serves; built like radio-scan, with the SSH service and the storage service linked, so it serves
+  # the card's files too (stage 5). A session that grants card writes gives the card's write bounds as its first input,
+  # which the runner admits with the coordinator's approval record (tools/storage_bounds.py); without the grant the
+  # card's files are read-only.
+  if(NOT TARGET sunstone-a733-os-ssh)
+    message(FATAL_ERROR "ssh-shell needs Monocypher (tools/fetch-sources.py monocypher)")
   endif()
   add_sunstone_application(ssh-shell
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c"
-    LIBRARIES ${ssh_shell_libraries})
+    LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-storage)
   add_sunstone_image(sunstone-a733-os-ssh-shell LIFETIME ${os_lifetime} APPLICATION ssh-shell)
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
@@ -262,8 +244,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
   option(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ "Fail the application after the card file listed in the session passes its digest check" OFF)
   option(SUNSTONE_LARGE_REGION_SHORT_READ "Read the card file listed in the session and report SD waits" OFF)
-  if(SUNSTONE_LARGE_REGION_SHORT_READ AND (SUNSTONE_LARGE_REGION_FAIL_AFTER_READ OR SUNSTONE_A733_OS_SD_WRITE))
-    message(FATAL_ERROR "The short read requires read-only storage and the normal application result")
+  if(SUNSTONE_LARGE_REGION_SHORT_READ AND SUNSTONE_LARGE_REGION_FAIL_AFTER_READ)
+    message(FATAL_ERROR "The short read requires the normal application result")
   endif()
   if(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ)
     set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/failure.c")
@@ -312,6 +294,12 @@ elseif(SUNSTONE_APPLICATION STREQUAL "npu-soak")
 elseif(SUNSTONE_APPLICATION STREQUAL "compose-measure")
   include("${SUNSTONE_SOURCE_ROOT}/apps/compose-measure/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-compose-measure LIFETIME ${os_lifetime} APPLICATION compose-measure)
+elseif(SUNSTONE_APPLICATION STREQUAL "all-services")
+  # Every service at once in one session (apps/all-services/README.md). The Wi-Fi worker runs its exchange on the radio's
+  # client task, as wifi-udp-check does.
+  include("${SUNSTONE_SOURCE_ROOT}/apps/all-services/cmake/application.cmake")
+  add_sunstone_image(sunstone-a733-os-all-services LIFETIME ${os_lifetime} APPLICATION all-services)
+  target_link_options(sunstone-a733-os-all-services PRIVATE -Wl,--wrap=board_radio_client_poll)
 elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "slot1-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
@@ -332,11 +320,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-6g")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c")
   add_sunstone_image(sunstone-a733-os-large-6g LIFETIME ${os_lifetime} APPLICATION large-6g)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
-  # Creates the region test file through the FAT32 write service; the image is write-capable, so the runner needs the
+  # Creates the region test file through the FAT32 write service; its session grants card writes, so the runner needs the
   # coordinator's approval record for its bounds (tools/storage_bounds.py).
-  if(NOT SUNSTONE_A733_OS_SD_WRITE)
-    message(FATAL_ERROR "storage-write-test needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
-  endif()
   add_sunstone_application(storage-write
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S"
@@ -344,20 +329,15 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
   add_sunstone_image(sunstone-a733-os-storage-write-test LIFETIME ${os_lifetime} APPLICATION storage-write)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
   # The storage service as an application without a network sees it (apps/storage-check/main.c): a boot count on the
-  # card, read and rewritten each session. Write-capable, so the runner needs the coordinator's approval record.
-  if(NOT SUNSTONE_A733_OS_SD_WRITE)
-    message(FATAL_ERROR "storage-check needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
-  endif()
+  # card, read and rewritten each session. Its session grants card writes, so the runner needs the coordinator's approval
+  # record.
   add_sunstone_application(storage-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-check/main.c"
     LIBRARIES sunstone-a733-os-storage)
   add_sunstone_image(sunstone-a733-os-storage-check LIFETIME ${os_lifetime} APPLICATION storage-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
-  # Qualifies the SDK file API (include/sunstone_fs.h) on the card; write-capable like storage-write-test, so the runner needs
-  # the coordinator's approval record for its bounds.
-  if(NOT SUNSTONE_A733_OS_SD_WRITE)
-    message(FATAL_ERROR "storage-fs-test needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
-  endif()
+  # Qualifies the SDK file API (include/sunstone_fs.h) on the card; its session grants card writes like storage-write-test's,
+  # so the runner needs the coordinator's approval record for its bounds.
   add_sunstone_application(storage-fs
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/qualify.c"
@@ -383,9 +363,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "latency-cost")
 elseif(SUNSTONE_APPLICATION MATCHES "^latency(-dma)?$")
   if(NOT SUNSTONE_LATENCY)
     message(FATAL_ERROR "The latency diagnostic requires SUNSTONE_LATENCY=ON")
-  endif()
-  if(SUNSTONE_APPLICATION STREQUAL "latency-dma" AND NOT SUNSTONE_A733_OS_DMA)
-    message(FATAL_ERROR "The combined latency diagnostic requires SUNSTONE_A733_OS_DMA=ON")
   endif()
   include("${SUNSTONE_SOURCE_ROOT}/apps/latency/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
@@ -444,16 +421,13 @@ elseif(SUNSTONE_APPLICATION MATCHES "^queue-(add|gemm)$")
   endif()
   add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-fast")
-  if(NOT SUNSTONE_A733_OS_GPU OR NOT SUNSTONE_GPU_FAST_TIMING)
+  if(NOT SUNSTONE_GPU_FAST_TIMING)
     message(FATAL_ERROR "GPU benchmark requires the GPU and optional GPU timing")
   endif()
   add_sunstone_application(gpu-fast
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-fast/main.c")
   add_sunstone_image(sunstone-a733-os-gpu-fast LIFETIME ${os_lifetime} APPLICATION gpu-fast)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-throughput")
-  if(NOT SUNSTONE_A733_OS_GPU)
-    message(FATAL_ERROR "GPU compiler timing requires SUNSTONE_A733_OS_GPU=ON")
-  endif()
   set(SUNSTONE_GPU_THROUGHPUT_PROGRAMS "" CACHE PATH "Directory with four compiled throughput programs")
   set(throughput_program_sources)
   foreach(variant fp32-baseline fp32-grouped integer-baseline integer-grouped)
@@ -471,9 +445,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-throughput")
     INCLUDE_DIRECTORIES "${SUNSTONE_GPU_THROUGHPUT_PROGRAMS}")
   add_sunstone_image(sunstone-a733-os-gpu-throughput LIFETIME ${os_lifetime} APPLICATION gpu-throughput)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-linear-replay")
-  if(NOT SUNSTONE_A733_OS_GPU)
-    message(FATAL_ERROR "GPU linear replay requires SUNSTONE_A733_OS_GPU=ON")
-  endif()
   set(SUNSTONE_GPU_LINEAR_REPLAY_PROGRAMS "" CACHE PATH "Directory of compiled linear replay programs")
   option(SUNSTONE_GPU_LINEAR_REPLAY_LAYOUT "Compare exact packed, expanded, and forwarded operands" OFF)
   if(SUNSTONE_GPU_LINEAR_REPLAY_LAYOUT)
@@ -499,9 +470,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-linear-replay")
   endif()
   add_sunstone_image(sunstone-a733-os-gpu-linear-replay LIFETIME ${os_lifetime} APPLICATION gpu-linear-replay)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-layout-bench")
-  if(NOT SUNSTONE_A733_OS_GPU)
-    message(FATAL_ERROR "GPU layout benchmark requires SUNSTONE_A733_OS_GPU=ON")
-  endif()
   set(SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS "" CACHE PATH "Directory of ten compiled GPU layout benchmark and probe programs")
   set(layout_bench_variants
     gemm-f32 gemm-i32-exact gemm-i8-f32-exact gemm-f16 gemm-f32-local
@@ -537,17 +505,11 @@ elseif(SUNSTONE_APPLICATION MATCHES "^vulkan-(cube|compute-transfer)$")
   add_subdirectory("${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}" "${CMAKE_BINARY_DIR}/${SUNSTONE_APPLICATION}")
   add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-slc-coherence")
-  if(NOT SUNSTONE_A733_OS_GPU)
-    message(FATAL_ERROR "The SLC coherence probe requires SUNSTONE_A733_OS_GPU=ON")
-  endif()
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_SLC_COHERENCE=1)
   add_sunstone_application(gpu-slc-coherence
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-slc-coherence/main.c")
   add_sunstone_image(sunstone-a733-os-gpu-slc-coherence LIFETIME ${os_lifetime} APPLICATION gpu-slc-coherence)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-contexts")
-  if(NOT SUNSTONE_A733_OS_GPU)
-    message(FATAL_ERROR "The raw GPU context check requires SUNSTONE_A733_OS_GPU=ON")
-  endif()
   add_sunstone_application(gpu-contexts SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-contexts/main.c")
   set(SUNSTONE_GPU_CONTEXTS_WRITEBACK_PROGRAM "" CACHE PATH "Directory of the raw cache publication program")
   if(SUNSTONE_GPU_CONTEXTS_WRITEBACK_PROGRAM)
@@ -558,9 +520,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-contexts")
   endif()
   add_sunstone_image(sunstone-a733-os-gpu-contexts LIFETIME ${os_lifetime} APPLICATION gpu-contexts)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
-  if(NOT SUNSTONE_A733_OS_GPU)
-    message(FATAL_ERROR "GPU lifecycle requires SUNSTONE_A733_OS_GPU=ON")
-  endif()
   option(SUNSTONE_GPU_LIFECYCLE_PEER "Link the fixed sharing peer into the lifecycle image" ON)
   option(SUNSTONE_GPU_LIFECYCLE_FAIL_AFTER_SUBMIT "Fail the application after both GPU clients accept a job" OFF)
   if(SUNSTONE_GPU_LIFECYCLE_FAIL_AFTER_SUBMIT AND SUNSTONE_A733_OS_GPU_RECOVERY_TEST)
@@ -588,9 +547,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
     GPU_LIFECYCLE_RECOVERY=$<BOOL:${SUNSTONE_A733_OS_GPU_RECOVERY_TEST}>)
   add_sunstone_image(sunstone-a733-os-gpu-lifecycle LIFETIME ${os_lifetime} APPLICATION gpu-lifecycle)
 elseif(SUNSTONE_APPLICATION MATCHES "^usb-(input|serial|camera)$")
-  if(NOT SUNSTONE_A733_OS_USB_CLASSES)
-    message(FATAL_ERROR "USB demos require SUNSTONE_A733_OS_USB_CLASSES=ON")
-  endif()
   add_sunstone_application(${SUNSTONE_APPLICATION}
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c")
   if(SUNSTONE_A733_OS_USB_JPEG)

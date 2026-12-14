@@ -32,7 +32,7 @@ Each slot warms twice, measures eight jobs from kick to interrupt completion,
 records CPU packing time on Cortex-A76, and verifies every output element
 against CPU reference arithmetic.
 
-Configure with `SUNSTONE_A733_OS=ON`, `SUNSTONE_A733_OS_GPU=ON`,
+Configure with `SUNSTONE_A733_OS=ON`,
 `SUNSTONE_APPLICATION=gpu-layout-bench`, and
 `SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS` pointing to the directory containing the
 ten compiled program subdirectories (`gemm-f32/program.h`, ...,

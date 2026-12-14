@@ -19,11 +19,6 @@
 /* The build options that still select a service's code. OS_WITH_x(...) is its arguments when the option is on and
  * nothing when it is off; each goes when its option goes (docs/designs/one-os-image.md). */
 #define OS_ALWAYS(...) __VA_ARGS__
-#ifdef SUNSTONE_A733_OS_DMA
-#define OS_WITH_DMA(...) __VA_ARGS__
-#else
-#define OS_WITH_DMA(...)
-#endif
 /* The video decoder service is an object library (SUNSTONE_A733_OS_VIDEO_DECODE): an image links it when its application
  * lists sunstone-a733-os-video-decode in LIBRARIES. */
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
@@ -38,17 +33,6 @@
 #else
 #define OS_WITH_VIDEO_ENCODE(...)
 #endif
-/* The Bluetooth controller service (apps/os/bluetooth.c), which runs on the radio station's owner. */
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
-#define OS_WITH_BLUETOOTH(...) __VA_ARGS__
-#else
-#define OS_WITH_BLUETOOTH(...)
-#endif
-#ifdef SUNSTONE_A733_OS_GPU
-#define OS_WITH_GPU(...) __VA_ARGS__
-#else
-#define OS_WITH_GPU(...)
-#endif
 #ifdef SUNSTONE_TLBI_ISSUER
 #define OS_WITH_TLBI(...) __VA_ARGS__
 #else
@@ -60,12 +44,6 @@
 #define OS_WITH_SSH(...) __VA_ARGS__
 #else
 #define OS_WITH_SSH(...)
-#endif
-/* The write-capable image's SD0 owner task (apps/os/sd_owner.c, linked with SUNSTONE_A733_OS_SD_WRITE). */
-#ifdef SUNSTONE_A733_OS_SD_WRITE
-#define OS_WITH_SD_WRITE(...) __VA_ARGS__
-#else
-#define OS_WITH_SD_WRITE(...)
 #endif
 /* The storage service (apps/os/storage.c): an image links it when its application lists sunstone-a733-os-storage in
  * LIBRARIES. */
@@ -83,7 +61,7 @@
     X(NPU, 0, OS_ALWAYS) \
     X(AUDIO, 1, OS_ALWAYS) \
     X(CPU_CLOCK, 2, OS_ALWAYS) \
-    X(DMA, 3, OS_WITH_DMA) \
+    X(DMA, 3, OS_ALWAYS) \
     X(RADIO, 4, OS_ALWAYS) \
     X(USB0, 6, OS_ALWAYS)
 
@@ -92,13 +70,14 @@
  * record must be present: 0 never (an optional service), OS_RECORD_LINKED whenever the image links the service, or a
  * device bit, which the session must hold exactly when the record is present. The radio has no record: RADIO is the
  * radio owner, the AIC8800 module's one owner, granted by the radio or the bluetooth device bit with a radio workload in
- * the board prefix (apps/os/session.c); the Wi-Fi station runs only with the radio device bit. */
+ * the board prefix (apps/os/session.c); the Wi-Fi station runs only with the radio device bit. DMA has no record either:
+ * the OS owns DMA0 from startup and derives its handoff (apps/os/dma-open.c, os_dma0_handoff), and the decode grants the
+ * RAM-copy service in every session the OS owns DMA0 in (os_dma_owned). */
 #define OS_RECORD_LINKED 0xffffffffu
 #define OS_RECORD_ROWS(X) \
     X(AUDIO, SS_EXTENT_AUDIO, audio, OS_AUDIO_SESSION_BYTES, OS_AUDIO_SESSION_MAGIC, OS_AUDIO_SESSION_VERSION, SS_DEVICE_AUDIO_I2S) \
     X(NPU, SS_EXTENT_NPU, npu, OS_NPU_SESSION_BYTES, OS_NPU_SESSION_MAGIC, OS_NPU_SESSION_VERSION, 0) \
-    X(CPU_CLOCK, SS_EXTENT_CPU_GRANT, cpu_clock, OS_CPU_CLOCK_SESSION_BYTES, A733_CPU_CLOCK_GRANT_MAGIC, A733_CPU_CLOCK_GRANT_VERSION, 0) \
-    X(DMA, SS_EXTENT_DMA, dma, OS_DMA_SESSION_BYTES, OS_DMA_SESSION_MAGIC, OS_DMA_SESSION_VERSION, OS_RECORD_LINKED)
+    X(CPU_CLOCK, SS_EXTENT_CPU_GRANT, cpu_clock, OS_CPU_CLOCK_SESSION_BYTES, A733_CPU_CLOCK_GRANT_MAGIC, A733_CPU_CLOCK_GRANT_VERSION, 0)
 
 /* X(name, prefix, start, with, owners): an entry of the fixed start list, in list order, before the application's own
  * (apps/os/start.c). The entry's functions are prefix_task_privileged, prefix_pins and start. owners is the number of
@@ -106,9 +85,8 @@
  * start function creates, and the tasks those tasks create. The count assumes that each creation call creates one task.
  * checks/deadline-owners.py derives the same number from the linked code of each image and refuses a column that
  * differs. The audio and dma rows both count the DMA0 pool's two tasks (OS_DMA_POOL_OWNERS). The npu row counts
- * the EL0 queue's idle power owner, which the queue's open starts. The large row counts none: its loader registers
- * only through the read-only SD0 binding (OS_LARGE_SD_DEADLINES). The sd row's task, the write-capable image's SD0
- * owner, registers when it opens the card for the first storage call. */
+ * the EL0 queue's idle power owner, which the queue's open starts. The large row counts none: its loader reads through
+ * the SD0 owner. The sd row's task, the SD0 owner, registers when it opens the card for the first storage call. */
 #ifdef SUNSTONE_MICROPYTHON
 #define OS_SSH_DEADLINE_OWNERS 1u
 #else
@@ -121,9 +99,9 @@
     X("tlbi", os_tlbi, os_tlbi_start, OS_WITH_TLBI, 1) \
     X("npu", os_npu, os_npu_start, OS_ALWAYS, 4) \
     X("audio", os_audio, os_capture_start, OS_ALWAYS, 3) \
-    X("dma", os_dma, os_dma_start, OS_WITH_DMA, 2) \
+    X("dma", os_dma, os_dma_start, OS_ALWAYS, 2) \
     X("radio", os_radio, os_radio_start, OS_ALWAYS, 0) \
-    X("bluetooth", os_bluetooth, os_bluetooth_start, OS_WITH_BLUETOOTH, 0) \
+    X("bluetooth", os_bluetooth, os_bluetooth_start, OS_ALWAYS, 0) \
     X("i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1) \
     X("serial", os_serial, os_serial_start, OS_ALWAYS, 1) \
     X("hio", os_hio, os_hio_start, OS_ALWAYS, 1) \
@@ -131,8 +109,8 @@
     X("g2d", os_g2d, os_g2d_start, OS_ALWAYS, 1) \
     X("video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1) \
     X("video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1) \
-    X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_WITH_GPU, 1) \
-    X("sd", os_sd, os_sd_start, OS_WITH_SD_WRITE, 1) \
+    X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_ALWAYS, 1) \
+    X("sd", os_sd, os_sd_start, OS_ALWAYS, 1) \
     X("storage", os_storage, os_storage_start, OS_WITH_STORAGE, 0) \
     X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS) \
     X("console", os_console, os_console_start, OS_ALWAYS, 0)
@@ -158,26 +136,18 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
 /* The deadline owners of the image, one slot each (runtime/deadline.c): every task that can register one. The image's
  * own tables size the slots from this sum (apps/os/image-tables.c), since only they see the services that the image
  * links per application (the video decoder and encoder). The terms:
- * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once in
- *   an image that links both the audio and the dma rows: platform/a733/dma_pool_session.c creates them for one pool
- *   session per boot (its instance, which a second initialization refuses);
+ * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once,
+ *   though both the audio and the dma rows count them: platform/a733/dma_pool_session.c creates them for one pool
+ *   session per boot (its instance, which a second initialization refuses), the audio service's or the dma service's;
  * - the board's seven registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;
  * - the supervised application's main task (apps/os/application.c);
- * - the large-region loader task in an image that links the loader's read-only SD0 binding (apps/os/large_sd.c,
- *   SUNSTONE_A733_OS_LARGE_SD, set by cmake/sunstone-image.cmake for the image's tables). In a write-capable image the
- *   loader reads through the SD0 owner (the sd row) and registers none;
  * - the background load's tasks (runtime/bg_load.c), a measurement option;
  * - the latency diagnostic's wake tasks in its precise mode (apps/latency/workload.c), a measurement option. */
 #define OS_DMA_POOL_OWNERS 2u
 #define OS_BOARD_DEADLINE_OWNERS 7u
 #define OS_APPLICATION_DEADLINE_OWNERS 1u
-#if defined(SUNSTONE_A733_OS_LARGE_SD) && !defined(SUNSTONE_A733_OS_SD_WRITE)
-#define OS_LARGE_SD_DEADLINES 1u
-#else
-#define OS_LARGE_SD_DEADLINES 0u
-#endif
 #ifdef SUNSTONE_BG_LOAD
 #include "sunstone_bg_count.h"
 #define OS_BG_DEADLINES SUNSTONE_BG_TASKS
@@ -193,8 +163,8 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
 #define OS_LATENCY_DEADLINES 0u
 #endif
 #define OS_START_OWNERS_(name, prefix, start, with, owners) with((owners) +)
-#define OS_DEADLINE_OWNERS (OS_START_ROWS(OS_START_OWNERS_) 0u - OS_WITH_DMA(OS_DMA_POOL_OWNERS +) 0u + \
-    OS_BOARD_DEADLINE_OWNERS + OS_APPLICATION_DEADLINE_OWNERS + OS_LARGE_SD_DEADLINES + OS_BG_DEADLINES + \
+#define OS_DEADLINE_OWNERS (OS_START_ROWS(OS_START_OWNERS_) 0u - OS_DMA_POOL_OWNERS + \
+    OS_BOARD_DEADLINE_OWNERS + OS_APPLICATION_DEADLINE_OWNERS + OS_BG_DEADLINES + \
     OS_LATENCY_DEADLINES)
 /* The supervision table's rows after the application's, and the grant each one needs, indexed by service id. */
 #define OS_SERVICE_ENTRY_(NAME, name, window_us, grant, with) with({name, window_us},)

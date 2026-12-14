@@ -10,7 +10,6 @@ import secrets
 import shutil
 import struct
 import subprocess
-from typing import NamedTuple
 from elftools.common.exceptions import ELFError
 from elftools.elf.elffile import ELFFile
 
@@ -32,19 +31,6 @@ GPU_TEMPLATE = CACHE/'evidence/sol-gpu-completion-1031/prepared'
 CLANG, LLD = Path('/usr/bin/clang-21'), CACHE/'host/usr/bin/ld.lld-21'
 NPU_ENTRY_GATES = {0x070101ac: 1, 0x020025c0: 1 << 6, 0x020025e0: 1 << 18}
 NPU_PCK4 = (0x07064000, 0x07064008)
-DMA_EXTENT, DMA_MAGIC = 7, 0x41533733444d4131
-DMA_FACTS = ('dma_bus_enabled', 'dma_reset_deasserted', 'dma_mbus_enabled',
-             'dma_exclusive_writers', 'cpu_quiet', 'mcu_quiet', 'producers_quiet',
-             'prior_bus_drained', 'irq_masked', 'watchdog_recovery')
-
-
-class DmaAdmission(NamedTuple):
-    session: bytes
-    authority: bytes
-    identity: tuple
-    port: str
-    image_sha256: str
-    identity_verified: bool
 
 
 def load(name, path):
@@ -223,7 +209,7 @@ def credential_session(session, host_admission, radio_device):
 
 def cpu_grant_raises(grant):
     """True when a CPU clock grant record (struct a733_cpu_clock_grant_record, include/a733_cpu_clock.h) admits a
-    transition: a cluster in its cluster mask and a change in its change count. Either cluster's transition can raise its
+    transition: a cluster in its cluster mask. Either cluster's transition can raise its
     rail (DCDC5 for CPU-L and the DSU, DCDC3 for CPU-B), and the return lowers only CPU-B, so such a session can end with
     a rail above the boot point. None for a record of another size. The field offsets come from the record's layout in tools/session.py, which
     checks/board-runner.py compares with the header's offsetof."""
@@ -233,7 +219,7 @@ def cpu_grant_raises(grant):
         return False
     if len(grant) != size:
         return None             # a record this layout does not describe: the runner restores (board.py rail_restore_choice)
-    return all(struct.unpack_from('<I', grant, layout.offset('cpu_grant', name))[0] for name in ('clusters', 'changes'))
+    return bool(struct.unpack_from('<I', grant, layout.offset('cpu_grant', 'clusters'))[0])
 
 
 def sha(path):
@@ -398,10 +384,6 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
             marker['mode'] & 0xff0f == 1 and 1 <= marker['mode'] >> 4 <= 11 and
             1 <= marker['session_seconds'] <= SESSION.MAX_SECONDS, 'Invalid watchdog marker.')
     generic = 'ss_result_record' in names
-    dma = 'os_dma_profile' in names
-    if dma:
-        require(generic and symbol_bytes(image, 'os_dma_profile') == struct.pack('<3Q', DMA_MAGIC, 1, 4096),
-                'Unsupported native DMA return profile.')
     geometry = legacy = None
     if kind != 'probe':
         require(generic or 'os_cpu_return_output' in names, 'No returning application result in image.')
@@ -412,7 +394,9 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
             returning = load('inspect_return_geometry', physical_tree/'apps/os/cpu-return-host.py')
             geometry = returning.geometry(Path(image))
             if kind == 'gpu-return':
-                require('gpu_receipt' in geometry, 'GPU kind requires the linked GPU return receipt.')
+                # Every OS image links the GPU queue and its receipt; the GPU kind is an application that submits work.
+                require('gpu_receipt' in geometry and 'gpu_queue_submit' in names,
+                        'GPU kind requires an application that submits GPU work.')
         elif not generic and enters:
             legacy = legacy_host(host_tree, pinned)
             geometry = legacy.geometry(Path(image))
@@ -428,7 +412,7 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
     return {'symbols': names, 'watchdog': marker, 'generic': generic,
             'entry_guard': 'os_cpu_return_entry_profile' in names, 'descriptor': descriptor,
             'failure_return': 'os_cpu_return_failure' in names,
-            'report_geometry': geometry, 'legacy_host': legacy, 'dma': dma,
+            'report_geometry': geometry, 'legacy_host': legacy,
             'usb_class': 'os_usb_service_dispatch' in names}
 
 
@@ -438,62 +422,21 @@ def session_template(args):
     return template, Path(getattr(args, 'records', None) or path)
 
 
-def dma_admission(args, info, live=None):
-    """Authenticate the original DMA record before reseeding any session identity.
-
-    Offline admission binds supplied facts. The runner verifies their original
-    USB instance under its lock before resetting, then preserves these bytes.
-    """
-    if not info.get('generic'):
+def card_write_devices(args, session=None):
+    """The device grants of the session the run uses: the encoded session when there is one, the boot-once slot's bound
+    copy, or the template's (prepare takes its devices from the template). None when none of them can be read."""
+    try:
+        if session is None and getattr(args, 'boot_once_slot', None):
+            return boot_once_slot(args).get('devices')
+        if session is None:
+            session = session_template(args)[1].read_bytes()
+        records = load('card_write_records', ROOT/'apps/os/host.py')
+        if len(session) == 904 and struct.unpack_from('<Q', session, 592)[0] != records.SESSION_MAGIC:
+            # The reviewed legacy control template: prepare gives the typed session it makes from it no device.
+            return 0
+        return records.session_decode(session)['devices']
+    except (OSError, ValueError, struct.error):
         return None
-    template, path = session_template(args)
-    raw = path.read_bytes()
-    records = load('runner_dma_records', ROOT/'apps/os/host.py')
-    typed = len(raw) >= 600 and struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC
-    service = records.session_decode(raw)['extents'].get(DMA_EXTENT) if typed else None
-    require(bool(service) == bool(info.get('dma')), 'Native DMA profile and service extent differ.')
-    if service is None:
-        return None
-    require(len(service) == 160 and struct.unpack_from('<3Q', service) == (DMA_MAGIC, 1, 160),
-            'Invalid DMA service extent.')
-    fabric = struct.unpack_from('<6I', service, 56)
-    expected_cpu, expected_mcu, desired_cpu, desired_mcu, route_mask = struct.unpack_from('<5I', service, 80)
-    owner, handoff, deadline, cold = struct.unpack_from('<3QI', service, 104)
-    controller, evidence, established, owned, channels = struct.unpack_from('<2QI2H', service, 136)
-    epoch, generation, lease = struct.unpack_from('<3Q', raw, 24)
-    require(fabric == struct.unpack_from('<6I', raw, 488) and owner and
-            handoff == evidence == lease and not deadline and not cold and not route_mask and
-            expected_cpu == desired_cpu and expected_mcu == desired_mcu and desired_cpu & 1 and
-            controller == 0x04601000 and established == 0x3f and owned == 0xffff and channels == 1,
-            'DMA requires the fixed inherited DMA0 configuration and drained ownership.')
-    authority_path = template/'dma-authority.json'
-    require(authority_path.is_file(), 'DMA requires template/dma-authority.json with physical authority.')
-    data = authority_path.read_bytes()
-    require(hashlib.sha256(data).digest() == service[24:56], 'DMA authority digest differs from service record.')
-    authority = json.loads(data)
-    require(isinstance(authority, dict), 'DMA authority must be an object.')
-    identity = live.get('identity') if live is not None else authority.get('identity')
-    require(isinstance(identity, list) and len(identity) == 5 and all(type(x) is int for x in identity),
-            'DMA requires the USB instance identity captured under the board lock.')
-    expected = dict(identity=identity, port=args.port, image_sha256=sha(args.image),
-                    epoch=epoch, generation=generation, lease=lease, controller=controller,
-                    service_channels=channels, dma_evidence=evidence, dma_handoff=handoff,
-                    configuration_sha256=hashlib.sha256(service[56:160]).hexdigest())
-    security = load('runner_dma_security', ROOT/'tools/dma-nonsecure-access.py')
-    security.validate(data, expected, None, require)
-    require(all(authority.get(name) is True for name in DMA_FACTS) and
-            type(authority.get('dma_autogate')) is int and authority['dma_autogate'] == 4,
-            'DMA inherited gates, drain, exclusion or recovery facts are incomplete.')
-    return DmaAdmission(raw, data, tuple(identity), args.port, expected['image_sha256'], live is not None)
-
-
-def bind_dma_identity(admission, args, identity):
-    """Bind frozen facts to the original instance under the runner's port lock."""
-    require(isinstance(admission, DmaAdmission) and admission.port == args.port and
-            admission.image_sha256 == sha(args.image) and tuple(identity) == admission.identity,
-            'DMA authority does not cover the original locked USB instance.')
-    return admission._replace(identity_verified=True)
-
 
 
 def policy(info, args, session=None):
@@ -501,17 +444,19 @@ def policy(info, args, session=None):
     d = info['descriptor']
     approved = args.approved_by == 'coordinator'
     if getattr(args, 'lifetime', 'returning') == 'resident':
-        require(info.get('generic') and not info.get('dma') and args.kind == 'cpu-return',
+        require(info.get('generic') and args.kind == 'cpu-return',
                 'Resident FEL qualification requires a generic CPU OS image.')
         require(not preserving(args), 'Resident watchdog reset loses DRAM; --preserve-dram is incompatible.')
-        # The run must end by itself, so the board returns to FEL: the linked stop-on-finish test profile ends any resident
-        # session at its application's completion, and any OS image ends a session whose run description bounds the
-        # application's run (apps/os/services.c, stops_on_finish). Only a boot-once slot carries its own session.
+        # The board must come back to FEL: the linked stop-on-finish test profile ends any resident session at its
+        # application's completion, and any OS image ends a session whose run description bounds the application's run
+        # (apps/os/services.c, stops_on_finish). A boot-once slot carries its own session; one with no end that grants
+        # usb-device is reclaimed at the run's deadline with `reboot usb` (tools/board.py reclaim_os).
         profile = ('os_resident_test_profile' in info.get('symbols', {}) and
                    symbol_bytes(args.image, 'os_resident_test_profile') == STOP_ON_FINISH_PROFILE)
-        require(profile or (getattr(args, 'boot_once_slot', None) and boot_once_slot(args).get('run_us')),
+        slot = boot_once_slot(args) if getattr(args, 'boot_once_slot', None) else {}
+        require(profile or slot.get('run_us') or (slot.get('devices') and slot['devices'] & card_devices()['usb-device']),
                 'Resident FEL qualification requires the linked stop-on-finish test profile, or a boot-once slot whose '
-                'session bounds the application\'s run.')
+                'session bounds the application\'s run or grants usb-device, so the runner can reclaim it.')
     require(not getattr(args, 'marker_clear_test', False) or approved, '--marker-clear-test requires --approved-by coordinator.')
     if getattr(args, 'rearm_expiry', None):
         recovery = info.get('card_fel_recovery')
@@ -535,14 +480,21 @@ def policy(info, args, session=None):
             '--usb0-run applies only to a --boot-once-slot run that enters the image.')
     # The radio stage limit shapes the radio profile; an image without the radio's result channel has none.
     require(not getattr(args, 'radio_stage_limit', 0) or 'os_radio_result_descriptor' in (info.get('symbols') or {}),
-            '--radio-stage-limit applies only to the radio scan image.')
+            '--radio-stage-limit applies only to an image with the radio result channel.')
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
         decoder_tree = args.host_tree if getattr(args, 'session_revision', None) else ROOT
         radio_record_admission(args.image, info['symbols'], load('radio_session_decoder', decoder_tree/'tools/radio_result.py'))
     if 'usb_vbus_probe_profile' in info.get('symbols', {}):
         require(approved and args.port == '3-1', 'PL8 VBUS probe requires coordinator approval on port 3-1.')
     if info.get('usb_class'):
-        require(approved, 'USB class launch requires --approved-by coordinator after review of source and current-cutoff evidence.')
+        # Every OS image links the USB class services (apps/os/usb-service.c), so the session decides whether a run
+        # serves them: a session granting a USB host class is a USB class launch. An unreadable session counts as one.
+        # A native probe (--kind usb-class) has no session: it always drives its USB host classes.
+        devices, names = (None if info.get('native_probe') else card_write_devices(args, session)), card_devices()
+        host_classes = sum(names[n] for n in ('usb-storage', 'usb-keyboard', 'usb-mouse', 'usb-serial', 'usb-camera'))
+        if devices is None or devices & host_classes:
+            require(approved, 'USB class launch requires --approved-by coordinator after review of source and '
+                    'current-cutoff evidence.')
     storage = d.get('storage_write') or args.storage_write
     # Bounded card writes (tools/storage_bounds.py): classification is default-deny. A read-only image
     # and an image without an SD core pass unchanged; any other image, and any write request, needs
@@ -558,7 +510,18 @@ def policy(info, args, session=None):
                 'Card FEL recovery carries no clock, rail or power transition authority.')
         require(not preserving(args), 'Card FEL recovery uses only SRAM and has no DRAM preservation.')
         load('card_fel_recovery_tool', ROOT/'tools/card_recovery.py').fel_bytes(args.fel)
-    if storage or bounds.classify(args.image) == 'write-capable':
+    if bounds.SESSION_GATE in (info.get('symbols') or {}):
+        # The image writes the card only under its session's card-write grant (apps/os/sd_owner.c write_granted), so the
+        # session, not the image, decides whether the run can write: the grant needs the admission, and an image whose
+        # session grants no writes runs without one. A session the runner cannot read counts as granting writes.
+        devices = card_write_devices(args, session)
+        granted = devices is None or bool(devices & bounds.CARD_WRITE)
+        require(not args.storage_write or granted,
+                '--storage-write needs a session that grants card writes (SS_DEVICE_CARD_WRITE, tools/session.py).')
+        writes = storage or granted
+    else:
+        writes = storage or bounds.classify(args.image) == 'write-capable'
+    if writes:
         bounds.admit(d, args, sha(args.image))
     # The reviewed operating points are data (tools/cpu-reviewed-points.json, protected), shared with tools/session.py.
     reviewed = {k: tuple(v) for k, v in json.loads((ROOT / 'tools/cpu-reviewed-points.json').read_text())['points'].items()}
@@ -585,8 +548,8 @@ def policy(info, args, session=None):
         if layout.session_layout(session)[1]:
             grant = session[-layout.GRANT_BYTES:]
     if grant:
-        clusters, little, big, changes = struct.unpack_from('<4I', grant, 48)
-        require(clusters <= 3 and changes <= 64, 'Invalid CPU grant limits.')
+        clusters, little, big = struct.unpack_from('<3I', grant, 48)
+        require(clusters <= 3, 'Invalid CPU grant limits.')
         require(approved or ((little == reviewed['cpu-l'][0] if clusters & 1 else little == 0) and
                              (big == reviewed['cpu-b'][0] if clusters & 2 else big == 0)),
                 'CPU grant outside reviewed operating points requires --approved-by coordinator.')
@@ -664,7 +627,7 @@ def submitted_run_regions(records, decoded, inputs, out, image):
     return uploads, outputs
 
 
-def prepare(args, info, live, out, *, dma_binding=None):
+def prepare(args, info, live, out):
     pinned = bool(getattr(args, 'session_revision', None))
     tree = getattr(args, 'host_tree', None) or ROOT
     physical_tree = ROOT if pinned else tree
@@ -716,13 +679,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
     # The reviewed legacy control template also supplies board/thermal/CPU facts
     # for the OS-only hello-compute control; no application asset is copied.
     template, session_path = session_template(args)
-    admission = dma_binding if dma_binding is not None else dma_admission(args, info, live)
-    if admission is not None:
-        require(isinstance(admission, DmaAdmission) and admission.identity_verified and info.get('dma') and
-                admission.port == args.port and admission.image_sha256 == sha(args.image),
-                'DMA preparation requires frozen authority bound to the original USB instance.')
-    dma_authority = admission.authority if admission is not None else None
-    raw = admission.session if admission is not None else session_path.read_bytes()
+    raw = session_path.read_bytes()
     application = load('session_image_info', tree/'apps/os/host.py').image_info(args.image)['application']
     if struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC:
         old = records.session_decode(raw)
@@ -758,13 +715,11 @@ def prepare(args, info, live, out, *, dma_binding=None):
         SESSION.check_thermal(session_lifetime)
         struct.pack_into('<I', prefix, LIFETIME_OFFSET, session_lifetime)
     radio_profile = None
-    if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
-        # The scanning radio image: a workload 3 session whose radio owner owns the module, a scan-only radio profile
-        # and the firmware it names. The owner serves the Wi-Fi station (the radio device) or, when the session grants
-        # the Bluetooth controller without the radio device, the controller alone: the station then stays off whatever
-        # stage the profile names (board_radio_station, apps/os/radio.c).
-        if not devices & records.abi.DEVICES['bluetooth']:
-            devices |= records.abi.DEVICES['radio']
+    if devices & (records.abi.DEVICES['radio'] | records.abi.DEVICES['bluetooth']):
+        # Every OS image links the radio owner; a session that grants the radio or bluetooth device starts it, with a
+        # scan-only radio profile and the firmware it names, and the radio's bit joins the template's USB host workload.
+        # The owner serves the Wi-Fi station (the radio device) or, with the bluetooth device alone, the Bluetooth
+        # controller: the station then stays off whatever stage the profile names (board_radio_station, apps/os/radio.c).
         scan = load('radio_scan_prepare', ROOT/'tools/radio_scan_prepare.py')
         reference = (ROOT/'docs/designs/radio-vendor-power-sequence.md').read_bytes()
         radio_profile = scan.apply(prefix, hashlib.sha256(reference).digest(),
@@ -785,11 +740,6 @@ def prepare(args, info, live, out, *, dma_binding=None):
         if struct.unpack_from('<I', grant, 64)[0] > 2 or any(grant[68:96]):
             grant[64:96] = bytes(32)
         services[records.CPU_GRANT] = grant
-    if DMA_EXTENT in services:
-        dma = bytearray(services[DMA_EXTENT])
-        struct.pack_into('<Q', dma, 112, lease)
-        struct.pack_into('<Q', dma, 144, lease)
-        services[DMA_EXTENT] = dma
     findings, derived = dev.state_check(live['words'])
     require(not findings, '; '.join(findings))
     thermal = bytearray(services[records.THERMAL])
@@ -809,8 +759,6 @@ def prepare(args, info, live, out, *, dma_binding=None):
     expected_services = records.set_npu_pool_request(services, *pool) if pinned else None
     meta = producer.prepare(args.image, prefix, dict(services), list(inputs), out, devices=devices, flags=flags,
                             npu_pool=pool, run=template_run)
-    if dma_authority is not None:
-        write(out/'dma-authority.json', dma_authority)
     session = (out/'session.bin').read_bytes()
     admitted = policy(info, args, session)
     if pinned:
@@ -883,6 +831,8 @@ def prepare(args, info, live, out, *, dma_binding=None):
     # A fixed-format (non-generic) session has no daemon-decoded grant: None makes the runner restore the rails
     # (board.py rail_restore_choice), the same as a grant record it cannot read.
     plan['cpu_grant_raises'] = cpu_grant_raises(admitted['extents'].get(records.CPU_GRANT)) if admitted else None
+    # The session's device grants, which say which linked services published a record (capture).
+    plan['devices'] = admitted['devices'] if admitted else None
     plan['preserve_regions'] = preservation_regions(plan)
     validate_uploads(plan)
     return plan
@@ -939,16 +889,23 @@ def boot_once_slot(args):
             'another application.' % named)
     session = [e for e in extents if isinstance(e, dict) and e.get('kind') == 2 and e.get('load') == 0x41f00000]
     copy = path.parent / 'os-session.bin'
-    run_us = None
+    run_us = devices = None
     if len(session) == 1 and copy.is_file():
         bound = copy.read_bytes()
         require(hashlib.sha256(bound).hexdigest() == session[0].get('sha256'),
                 'The plan directory\'s os-session.bin differs from the slot manifest\'s session extent.')
-        run_us = card.host.decode_run(card.host.session_decode(bound)['extents'])['run_us']
+        decoded = card.host.session_decode(bound)
+        run_us, devices = card.host.decode_run(decoded['extents'])['run_us'], decoded.get('devices')
     return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'), 'run_us': run_us,
+            'devices': devices,
             'generation': manifest.get('generation'), 'entry': manifest.get('entry'),
             'runtime_sha256': digest, 'runtime_bytes': len(flat),
             'extents': [{k: e.get(k) for k in ('name', 'kind', 'load', 'bytes', 'sha256')} for e in extents]}
+
+
+def card_devices():
+    """The session device bits by name (include/sunstone_session.h, through apps/os/host.py)."""
+    return load('board_session_abi', ROOT/'tools/sunstone_abi.py').DEVICES
 
 
 def preserving(args):
@@ -1294,7 +1251,16 @@ def capture(owner, plan, args):
             except (ValueError, KeyError, struct.error) as error:
                 valid = False
                 decoded.update(npu_capture_status='malformed', npu_error=str(error))
-        if 'radio_result' in geo:
+        radio_granted = plan.get('devices') is None or plan['devices'] & (ABI.DEVICES['radio'] | ABI.DEVICES['bluetooth'])
+        if 'radio_result' in geo and not radio_granted:
+            # Every OS image links the radio owner; a session granting neither radio nor bluetooth starts no radio
+            # service, so its descriptor stays unpublished (all zero).
+            if any(copied['radio-descriptor']):
+                valid = False
+                decoded.update(radio_capture_status='malformed', radio_error='radio result published without a grant')
+            else:
+                decoded['radio_capture_status'] = 'not-granted'
+        elif 'radio_result' in geo:
             # The record is as long as its scan list: read it whole from where the descriptor says.
             decoded['radio_descriptor_sha256'] = hashlib.sha256(copied['radio-descriptor']).hexdigest()
             try:

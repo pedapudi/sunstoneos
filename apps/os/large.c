@@ -720,9 +720,7 @@ int os_large_prepare(void)
     if (!os_npu_pool_prepare(&ledger, owner_asid)) return large_failed(9);
     /* The device owners whose memory the application's tasks reach take it now, before the tables are built
      * (owner-memory.h): GPU client and peer records, thermal readings, granted I2S PCM and DMA copy buffers. */
-#ifdef SUNSTONE_A733_OS_GPU
     os_gpu_client_memory();
-#endif
     extern int os_dma_memory(void) __attribute__((weak));
     if (!os_thermal_memory() || !os_audio_capture_memory() ||
         (os_dma_memory && !os_dma_memory())) return large_failed(10);

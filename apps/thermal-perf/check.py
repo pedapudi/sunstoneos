@@ -23,14 +23,19 @@ def main():
     exe = out/"thermal-perf"
     subprocess.run([*cc,app/"main.c",app/"model.c",out/"shim.o","-Wl,--gc-sections",
                     "-Wl,--wrap=ss_grant,--wrap=ss_clock_info,--wrap=ss_thermal_status,--wrap=ss_activity_begin","-o",exe],check=True)
-    for scenario, refusal in [("nominal",None),("stale","stale or critical"),("rail","middle point timed out")]:
+    for scenario, refusal in [("nominal",None),("stale","stale or critical"),("rail","middle point timed out"),
+                              ("soak",None)]:
         completed = subprocess.run([exe,scenario],capture_output=True,timeout=15,check=True)
         raw = completed.stdout
         assert len(raw)==RESULT_BYTES,(scenario,len(raw))
         (out/(scenario+".bin")).write_bytes(raw)
         if refusal is None:
             result=decode(raw)
-            assert result["heat_to_middle_us"]>0 and result["cool_to_top_us"]>0
+            if scenario=="soak":
+                # No trip in the whole session: the heat runs until 22 s before the finish time.
+                assert result["outcome"]=="soak" and result["soak_us"]>0,result
+            else:
+                assert result["outcome"]=="step" and result["heat_to_middle_us"]>0 and result["cool_to_top_us"]>0
         else:
             try: decode(raw)
             except ValueError as exc:

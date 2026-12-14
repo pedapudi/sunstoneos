@@ -7,12 +7,13 @@
 #if defined(SUNSTONE_A733_OS) && defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
 #include "umem.h"
 #include "umem_cpu.h"
+#include "sunstone_stack_callbacks.h"
 #include "app_region.h"
 #include "aarch64_device_memory.h"
 extern struct umem *os_large_umem(void);
 extern const struct app_space *os_large_space(void);
 #endif
-#if defined(SUNSTONE_A733_OS_GPU) || defined(SUNSTONE_A733_OS)
+#ifdef SUNSTONE_A733_OS
 #include "../../apps/os/application.h"
 #endif
 #if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
@@ -209,11 +210,24 @@ int a733_cached_memory_prepare(void)
         a733_cpu_coherence_tables(a733_cached_el1_l1, a733_cached_el1_l2,
             (uintptr_t)a733_cached_el1_l2, 1) != 1) return 0;
 #if defined(SUNSTONE_A733_OS)
+    /* The OS text takes as many level-2 blocks from 0x41000000 as its linked code needs, and read-only data starts at the
+     * next block (apps/os/sealed-link.patch). The builder above maps the first block as text in both regimes; every
+     * further text block gets the same entry at its own address, so EL3 and EL1 execute the whole text and neither
+     * writes it. */
+    const uintptr_t text_end = (uintptr_t)__os_rodata_block;
+    /* The read-only block after the text ends below the storage session at 0x41f00000, which lies in RAM. */
+    if (text_end < UINT64_C(0x41200000) || (text_end & UINT64_C(0x1fffff)) || text_end + 0x200000 > UINT64_C(0x41f00000))
+        return 0;
+    for (uintptr_t a = UINT64_C(0x41200000); a < text_end; a += 0x200000) {
+        const unsigned i = (unsigned)((a - UINT64_C(0x40000000)) >> 21);
+        a733_cached_el3_l2[i] = a733_cached_el3_l2[8] - UINT64_C(0x41000000) + a;
+        a733_cached_el1_l2[i] = a733_cached_el1_l2[8] - UINT64_C(0x41000000) + a;
+    }
     /* Read-only data, the application tables and the sealed session have their own level-2 block, the OS link script's RODATA
      * (apps/os/sealed-link.patch). AP = 0b11 makes it read-only at EL1 and EL0, and UXN and PXN make it execute-never
      * at both; it stays write-back inner shareable and one block entry. EL3 keeps its entry: it writes the sealed
      * session with translation off. */
-    a733_cached_el1_l2[((uintptr_t)__os_rodata_block - UINT64_C(0x40000000)) >> 21] |=
+    a733_cached_el1_l2[(text_end - UINT64_C(0x40000000)) >> 21] |=
         (UINT64_C(3) << 6) | BIT(53) | BIT(54);
 #endif
 #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
@@ -415,13 +429,13 @@ int os_usb_memory_alias(uint64_t parent_base, uint64_t parent_bytes)
     uint64_t (*tables)[512] = (uint64_t (*)[512])(uintptr_t)(OS_KERNEL_TABLE_ALIAS_BASE + 2 * 4096);
     const struct umem_cpu_ops *cpu = &umem_cpu_el1;
     for (unsigned t = 0; t < A733_USB_MEMORY_ALIAS_TABLES; ++t)
-        for (unsigned p = 0; p < 512; ++p) cpu->store(cpu->ctx, &tables[t][p], 0);
-    cpu->dsb_ish(cpu->ctx);
+        for (unsigned p = 0; p < 512; ++p) SS_STACK_CALL(umem_cpu_ops.store, cpu->store)(cpu->ctx, &tables[t][p], 0);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
     for (uint64_t offset = A733_USB_MEMORY_DATA_OFFSET;
          offset < A733_USB_MEMORY_DATA_OFFSET + A733_USB_MEMORY_DATA_BYTES; offset += UMEM_PAGE)
-        cpu->tlbi_va_all_asids(cpu->ctx, A733_USB_MEMORY_ALIAS_BASE + offset);
-    cpu->dsb_ish(cpu->ctx);
-    cpu->isb(cpu->ctx);
+        SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, cpu->tlbi_va_all_asids)(cpu->ctx, A733_USB_MEMORY_ALIAS_BASE + offset);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
+    SS_STACK_CALL(umem_cpu_ops.isb, cpu->isb)(cpu->ctx);
     for (unsigned t = 0; t < A733_USB_MEMORY_ALIAS_TABLES; ++t)
         for (unsigned p = 0; p < 512; ++p) {
             uint64_t offset = (uint64_t)t * UMEM_CHUNK + (uint64_t)p * UMEM_PAGE;
@@ -429,10 +443,10 @@ int os_usb_memory_alias(uint64_t parent_base, uint64_t parent_bytes)
             if (offset >= A733_USB_MEMORY_DATA_OFFSET && offset < A733_USB_MEMORY_DATA_OFFSET + A733_USB_MEMORY_DATA_BYTES)
                 d = (parent_base + offset) | BIT(54) | BIT(53) | BIT(10) | (UINT64_C(3) << 8) |
                     (UINT64_C(3) << 6) | 8 | 3;
-            cpu->store(cpu->ctx, &tables[t][p], d);
+            SS_STACK_CALL(umem_cpu_ops.store, cpu->store)(cpu->ctx, &tables[t][p], d);
         }
-    cpu->dsb_ish(cpu->ctx);
-    cpu->isb(cpu->ctx);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
+    SS_STACK_CALL(umem_cpu_ops.isb, cpu->isb)(cpu->ctx);
     bound_base = parent_base; bound_bytes = parent_bytes;
     return 1;
 }

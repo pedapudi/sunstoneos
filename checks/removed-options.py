@@ -45,10 +45,27 @@ REMOVED = {
                             '(os_granted(OS_GRANT_NPU))',
     'SUNSTONE_A733_OS_NPU_QUEUE': 'every OS image links the NPU ring; the session\'s in_flight above one selects it',
     'SUNSTONE_A733_OS_NPU_OBSERVE': 'every OS image links the NPU observer; the session\'s observe flag selects it',
+    'SUNSTONE_A733_OS_RADIO_SCAN': 'every OS image links the radio owner and its station; the radio and bluetooth device bits '
+                                   'grant them, with or without the USB host (apps/os/session.c)',
+    'SUNSTONE_A733_OS_CLASSIC_PROFILES': 'every OS image links the Bluetooth Classic profiles with the controller service; '
+                                         'the application\'s Classic declaration selects them',
+    'SUNSTONE_A733_OS_GPU': 'every OS image links the GPU queue; the session\'s gpu device grants it',
+    'SUNSTONE_A733_OS_DMA': 'every OS image links the RAM-copy service and runs it in every session, on the DMA0 the OS '
+                            'owns from startup (apps/os/dma-open.c)',
+    'SUNSTONE_A733_OS_SD_WRITE': 'every OS image links the SD0 owner and its bounded writer; the session\'s card-write grant '
+                                 '(SS_DEVICE_CARD_WRITE) enables writes within the bounds that are its first input',
 }
 # Uses that stay on purpose: (tree-relative path, option) -> reason.
 ALLOWED = {
     ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_CPU_RETURN'):
+        'drops the entry from a build directory configured before the removal',
+    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_RADIO_SCAN'):
+        'drops the entry from a build directory configured before the removal',
+    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_CLASSIC_PROFILES'):
+        'drops the entry from a build directory configured before the removal',
+    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_GPU'):
+        'drops the entry from a build directory configured before the removal',
+    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_SD_WRITE'):
         'drops the entry from a build directory configured before the removal',
     ('tools/host_admission.py', 'SUNSTONE_A733_OS_CPU_RETURN'):
         'builds the admission harness of an image built before the removal from that image\'s own flags',

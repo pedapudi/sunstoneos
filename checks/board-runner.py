@@ -80,9 +80,11 @@ class Model:
         self.memory = {}
         self.registers = {board.crumbs.WDT_MODE:0,board.crumbs.WDT_CONFIG:1,board.crumbs.WDT_OUTPUT:2,
                           **dict(zip((0x20,0x24,0x28,0x3c,0x40),(0xeb00008f,0xe3a00911,0xe3a0193d,0xe3a0605c,0xea00004d)))}
-        if variant=='card-boot-once-stale':
-            # The runner wrote the boot-once value but the board came back to FEL before a reset consumed it.
-            self.registers.update({board.crumbs.RESET_WORDS['flag']:board.crumbs.BOOT_ONCE,board.crumbs.MARKER:board.crumbs.MARKER_KEYED})
+        if variant in ('card-boot-once-stale','card-running-stale'):
+            # The runner wrote the boot-once value but the board came back to FEL before a reset consumed it; or a serving
+            # OS's running value reached FEL through a reset without the gate.
+            value=board.crumbs.BOOT_ONCE if variant=='card-boot-once-stale' else board.crumbs.RUNNING
+            self.registers.update({board.crumbs.RESET_WORDS['flag']:value,board.crumbs.MARKER:board.crumbs.MARKER_KEYED})
         if variant=='card-cold-record':
             # A cold power-on ran the card gate and boot0, which found no package and entered FEL.
             # WDT0 mode reads its reset value 0 at a power-on gate entry.
@@ -158,8 +160,10 @@ class Model:
     def node(self):
         return Path(f'/MODEL/003/{self.number:03}')
 
-    def discover(self, port):
+    ROM_REVISION,OS_REVISION='02b3','0100'
+    def discover(self, port, revision='02b3'):
         assert port=='3-1'
+        if revision!=self.ROM_REVISION:raise ValueError('found 0')   # no OS device unless a case models one
         if self.pending and self.variant not in ('no-return','card-once-no-return') and not (self.variant in ('recovery-no-return','recovery-stale') and self.launched) \
                 and self.clock>=getattr(self,'reset_at',0):
             self.number += 1
@@ -582,7 +586,7 @@ def card_recovery_cases(out,image=None):
     else:raise AssertionError('--marker-clear-test admitted without approval')
     args.marker_clear_test=False;args.approved_by='coordinator'
     passed('marker-clear-test-requires-coordinator-approval')
-    with patch.object(images,'load',return_value=types.SimpleNamespace(classify=lambda _: 'write-capable')):
+    with patch.object(images,'load',return_value=types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _: 'write-capable')):
         try:images.policy(info,args)
         except ValueError:pass
         else:raise AssertionError('Card recovery SD core accepted')
@@ -760,7 +764,7 @@ def resident_cases(out):
     info={'generic':True,'symbols':{'os_resident_test_profile':(0,24)},'descriptor':{}}
     args.kind='cpu-return'
     marker=struct.pack('<3Q',0x3154534554525353,2,0x6004)
-    bounds=types.SimpleNamespace(classify=lambda _: 'read-only')
+    bounds=types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _: 'read-only')
     with patch.object(images, 'symbol_bytes', return_value=marker), patch.object(images, 'load', return_value=bounds):
         images.policy(info,args)
         assert args.approved_by is None
@@ -864,7 +868,7 @@ def automatic_restore_cases(out):
     probe=out/'grant-offsets.c'
     probe.write_text('#include <stddef.h>\n#include "a733_cpu_clock.h"\n'+''.join(
         '_Static_assert(offsetof(struct a733_cpu_clock_grant_record,%s)==%d,"%s");\n'%(name,layout.offset('cpu_grant',name),name)
-        for name in ('clusters','changes'))+
+        for name in ('clusters','unused','perf'))+
         '_Static_assert(sizeof(struct a733_cpu_clock_grant_record)==%d,"size");\n'%layout.LAYOUTS['cpu_grant'][1])
     compiled=subprocess.run(['clang','-fsyntax-only','-Wall','-Werror','-I',str(ROOT/'include'),str(probe)],capture_output=True,text=True)
     assert compiled.returncode==0,'the CPU grant layout in tools/session.py differs from include/a733_cpu_clock.h:\n'+compiled.stderr
@@ -872,10 +876,9 @@ def automatic_restore_cases(out):
     struct.pack_into('<3Q',record,0,0x4153373343505531,1,96)
     assert images.cpu_grant_raises(None) is False and images.cpu_grant_raises(bytes(record)) is False
     assert images.cpu_grant_raises(bytes(95)) is None,'a record of another size is not read as granting nothing'
-    for clusters,changes,raises in ((1,0,False),(0,4,False),(1,4,True),(2,1,True),(3,64,True)):
+    for clusters,raises in ((0,False),(1,True),(2,True),(3,True)):
         struct.pack_into('<I',record,layout.offset('cpu_grant','clusters'),clusters)
-        struct.pack_into('<I',record,layout.offset('cpu_grant','changes'),changes)
-        assert images.cpu_grant_raises(bytes(record))==raises,(clusters,changes)
+        assert images.cpu_grant_raises(bytes(record))==raises,clusters
     for restore,grant,restored,choice in (
             (None,True,True,'grant admits a transition'),(None,False,False,'grant admits no transition'),
             (None,'absent',True,'grant not read'),(False,True,False,'opted out'),(True,False,True,'requested')):
@@ -1095,17 +1098,28 @@ def boot_once_cases(out):
     # --usb0-run: the commands run over USB0 while the image's OS device is on the port (bcdDevice 0100, during the modeled
     # 1 s lifetime that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
     # its deadline and the pass rule are those of the same boot without the option.
-    def usb0(failing=None,commands=('info','log')):
+    def usb0(failing=None,commands=('info','log'),record=slot,serving=None):
         calls=[];boots=[200]
         def setup(model):
             fel=model.discover
             model.ROM_REVISION,model.OS_REVISION='02b3','0100'
-            def running():return model.pending and model.reset_at-17<=model.clock<model.reset_at-16
+            # SERVING models a session with no end: the OS serves until `reboot usb`, from the card boot (after the
+            # gate, boot0 and the slot load) or, with 'before', already when the run starts (a card that booted its slot
+            # after a host power loss).
+            model.serving=serving=='before'
+            model.serve_next=serving=='boot'   # the pending card boot reaches the serving OS
+            def running():
+                if model.serving or serving=='boot':return model.serving
+                return model.pending and model.reset_at-17<=model.clock<model.reset_at-16
             def discover(port,revision='02b3'):
                 if revision=='0100':
                     if running():return Path('/MODEL/003/%d'%boots[-1])
                     raise ValueError('found 0')
-                if model.pending and model.clock<model.reset_at:raise ValueError('found 0')
+                if model.serving:raise ValueError('found 0')
+                if model.pending and model.clock<model.reset_at:
+                    if model.serve_next and model.clock>=model.reset_at-17:
+                        model.serving,model.pending,model.serve_next=True,False,False   # the OS serves on
+                    raise ValueError('found 0')
                 return fel(port)
             model.discover=discover
             def run(node,line,seconds):
@@ -1113,17 +1127,33 @@ def boot_once_cases(out):
                 calls.append(line)
                 if line==failing:raise OSError(19,'injected: the device left')
                 if line=='reboot':boots.append(boots[-1]+1)   # the card boots again: a new device node
-                if line=='reboot usb':model.stop_target=3       # the boot ends with the REBOOT_USB stop
+                if line=='reboot usb':
+                    model.stop_target=3                         # the boot ends with the REBOOT_USB stop
+                    if serving:
+                        # The stop resets the system through EL3 into the gate's FEL path a moment later.
+                        model.serving=model.serve_next=False;model.pending,model.reset_at=True,model.clock+2
+                        model.registers[board.crumbs.RESET_WORDS['flag']]=board.crumbs.BOOT_ONCE
                 return 0,('output of '+line).encode()
             def refused(node,seconds):
                 calls.append('refused');return 'unknown operation 0xff'
-            console=types.SimpleNamespace(run=run,refused=refused)
+            def request(node,op,seconds):
+                # usb0-hold's stall: the image replies, stops reporting, and WDT0 resets the board 17 s later; the gate
+                # boots the card again (GP2's running value) and the next boot's OS serves after the slot load.
+                assert op==board.USB0_HOLD_STALL and running(),op
+                calls.append('stall');boots.append(boots[-1]+1)
+                if serving:
+                    model.serving,model.serve_next=False,True
+                    model.pending,model.reset_at=True,model.clock+17+0.6+0.1+5.1+1+17
+                    model.registers[board.crumbs.RESET_WORDS['flag']]=board.crumbs.BOOT_ONCE
+                return 1,b''
+            console=types.SimpleNamespace(run=run,refused=refused,request=request)
             model.console=console
         def configure(args):
             args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=list(commands)
         real_load=images.load
         name='card-once-usb0'+('-'+failing if failing else '')+('-'+'-'.join(commands).replace(' ','_') if commands!=('info','log') else '')
-        with patch.object(images,'boot_once_slot',return_value=slot),\
+        name+=('-serving-'+serving if serving else '')
+        with patch.object(images,'boot_once_slot',return_value=record),\
              patch.object(images,'load',lambda n,path:console_of[0] if n=='board_usb0_console' else real_load(n,path)):
             console_of=[None]
             def setup_and_bind(model):setup(model);console_of[0]=model.console
@@ -1150,6 +1180,25 @@ def boot_once_cases(out):
     assert calls==['reboot usb'] and hooked['ended']=='reboot usb' and 'rebooted_s' not in hooked,hooked
     assert result['boot_once']['passed'] and result['boot_once']['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,result['boot_once']
     passed('boot-once-usb0-run-ends-after-reboot-usb')
+    # A session with no end (docs/designs/card-boot.md, rule 3) still serves at the deadline: the wait reclaims it once
+    # with `reboot usb`, and the boot passes with the REBOOT_USB stop. @stall hangs the image; the steps go on with the OS
+    # of the boot after the reset.
+    unbounded=dict(slot,run_us=None)
+    result,model,owner,calls=usb0(commands=('info','@stall','info'),record=unbounded,serving='boot')
+    boot=result['boot_once'];hooked=boot['usb0_run']
+    assert calls[:4]==['info','stall','info','refused'] and calls[-1]=='reboot usb' and len(hooked['recovered_s'])==1,(calls,hooked)
+    assert [e['phase'] for e in result['reclaimed']]==['deadline'] and result['reclaimed'][0]['fel_s'] is not None,result['reclaimed']
+    assert boot['passed'] and boot['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,boot
+    passed('boot-once-unbounded-session-stalls-recovers-and-is-reclaimed-at-the-deadline')
+    # A bounded session that still serves at the deadline did not end by itself: reclaimed, but not passed.
+    result,model,owner,calls=usb0(commands=('info',),record=dict(slot,run_us=1),serving='boot')
+    assert [e['phase'] for e in result['reclaimed']]==['deadline'] and not result['boot_once']['passed'],result['boot_once']
+    passed('boot-once-bounded-session-needing-a-reclaim-fails')
+    # A card that booted its slot without the host (a host power loss) serves when the run starts: the runner reclaims
+    # it before taking the FEL device, then runs as usual.
+    result,model,owner,calls=usb0(commands=('reboot usb',),serving='before')
+    assert calls[0]=='reboot usb' and result['reclaimed'][0]['phase']=='contact' and result['boot_once']['passed'],(calls,result.get('reclaimed'))
+    passed('run-start-reclaims-a-serving-os-before-taking-fel')
     job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','usb0_run':['info','log -n 5']}}
     command=board.Queue.runner_command(job,'3-1')
     assert 'usb0_run' in board.FROZEN_OPTIONS and command[-4:]==['--usb0-run','info','--usb0-run','log -n 5'],command
@@ -1186,21 +1235,22 @@ def boot_once_cases(out):
             else:raise AssertionError(('--boot-once-slot admitted',lifetime,approved))
         args.lifetime,args.approved_by='resident','coordinator'
         real_load=images.load
-        with patch.object(images,'load',lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+        with patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             images.policy(info,args)
     # Without the stop-on-finish profile a resident boot-once run needs a slot session that bounds the application's run.
     plain={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
-    for run_us,admitted in ((None,False),(0,False),(600_000_000,True)):
-        with patch.object(images,'boot_once_slot',return_value=dict(slot,run_us=run_us)),\
-             patch.object(images,'load',lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+    usb=images.card_devices()['usb-device']
+    for run_us,devices,admitted in ((None,None,False),(0,0,False),(0,1 if usb!=1 else 2,False),(600_000_000,0,True),(None,usb,True)):
+        with patch.object(images,'boot_once_slot',return_value=dict(slot,run_us=run_us,devices=devices)),\
+             patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             try:images.policy(plain,args)
             except ValueError as error:assert not admitted and 'bounds the application' in str(error),(run_us,error)
-            else:assert admitted,('an unbounded resident session admitted',run_us)
-    passed('boot-once-resident-without-profile-needs-a-bounded-slot-session')
+            else:assert admitted,('an unreclaimable resident session admitted',run_us,devices)
+    passed('boot-once-resident-without-profile-needs-a-bounded-or-reclaimable-slot-session')
     for slot_path,measured in ((None,None),(out/'slot.json','os')):
         args.boot_once_slot,args.boot_once_measure,args.usb0_run=slot_path,measured,['info']
         with patch.object(images,'boot_once_slot',return_value=slot),patch.object(images,'symbol_bytes',return_value=profile),\
-             patch.object(images,'load',lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+             patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             try:images.policy(info,args)
             except ValueError as error:assert '--usb0-run' in str(error),error
             else:raise AssertionError(('--usb0-run admitted',slot_path,measured))
@@ -1321,7 +1371,7 @@ def boot_once_slot_cases(out):
         assert images.boot_once_slot(args)['slot']=='A' and images.boot_once_slot(args)['run_us'] is None
     # The plan directory's bound session copy gives the run bound when it is the session extent's bytes.
     copy=out/'os-session.bin'
-    host=types.SimpleNamespace(session_decode=lambda raw:{'extents':raw},decode_run=lambda raw:{'run_us':int(raw)})
+    host=types.SimpleNamespace(session_decode=lambda raw:{'extents':raw,'devices':0},decode_run=lambda raw:{'run_us':int(raw)})
     stub=lambda name,path:(types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,host=host)
                            if name=='boot_once_runtime' else real_load(name,path))
     for content,expected in ((b'90000000',90000000),(b'7',None)):
@@ -1386,10 +1436,10 @@ def boot_once_slot_cases(out):
 
 def transport_cases(out):
     for variant in ('normal','watchdog','no-return','host-error','dram-failure','rail-refusal','readback','partial-arm','journal-error','invalid-report','stuck-disarm','return-decoder',
-                    'card-watchdog-41','card-watchdog-b1','card-cold-record','card-boot-once-stale','marker-stuck'):
+                    'card-watchdog-41','card-watchdog-b1','card-cold-record','card-boot-once-stale','card-running-stale','marker-stuck'):
         result,model,owner=lifecycle(out/variant,variant)
         expected={'normal':'returned','watchdog':'watchdog-reset','no-return':'no-return','card-watchdog-41':'watchdog-reset','card-watchdog-b1':'watchdog-reset',
-                  'card-cold-record':'returned','card-boot-once-stale':'returned','marker-stuck':'refused-before-launch',
+                  'card-cold-record':'returned','card-boot-once-stale':'returned','card-running-stale':'returned','marker-stuck':'refused-before-launch',
                   'host-error':'host-error','dram-failure':'refused-before-launch','rail-refusal':'refused-before-launch',
                   'readback':'upload-fault','partial-arm':'host-error','journal-error':'host-error','invalid-report':'host-error','stuck-disarm':'host-error','return-decoder':'host-error'}[variant]
         assert result['outcome']==expected,(variant,result)
@@ -1425,10 +1475,10 @@ def transport_cases(out):
             assert back['reset_words']['flag']==0x0c024000|armed,(variant,back)
             assert back['before']==0 and back['mode_at_reset']==armed and back['gate']['mode']==armed and back['gate']['warm']
             assert result['dram_lost'] and model.registers[flag]==0
-        if variant=='card-boot-once-stale':
+        if variant in ('card-boot-once-stale','card-running-stale'):
             # First contact clears it before the session's reset, so that reset takes the warm path.
             first=result['power_epoch'][0]
-            assert first['words']['flag']==board.crumbs.BOOT_ONCE and first['gate'] is None and first['flag_after']==0,first
+            assert first['words']['flag']==(board.crumbs.BOOT_ONCE if variant=='card-boot-once-stale' else board.crumbs.RUNNING) and first['gate'] is None and first['flag_after']==0,first
             clear=next(i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(flag),'0x0'])
             reset=next(i for i,c in enumerate(model.calls) if '0x16aa0041' in c)
             assert clear<reset
@@ -2436,11 +2486,14 @@ def report_cases(out,hello):
         else:raise AssertionError('CPU image relabeled as NPU accepted')
         passed('npu-kind-refuses-image-without-native-npu-service')
         try:images.inspect(hello,'gpu-return')
-        except ValueError as error:assert 'GPU kind requires the linked GPU return receipt' in str(error)
+        except ValueError as error:assert 'GPU kind requires an application that submits GPU work' in str(error)
         else:raise AssertionError('CPU image relabeled as GPU accepted')
-        passed('gpu-kind-refuses-image-without-linked-gpu-receipt')
+        passed('gpu-kind-refuses-image-that-submits-no-gpu-work')
         geo=images.inspect(hello,'cpu-return')['report_geometry']
-        assert 'gpu_receipt' not in geo and 'thermal' not in geo
+        # Every OS image links the GPU queue's receipt; a session that grants no GPU returns the never-opened receipt
+        # (version 2, reason 0, apps/os/gpu-return.py), which the runner's capture admits.
+        assert 'gpu_receipt' in geo and 'thermal' not in geo
+        untouched=struct.pack('<8Q',0x3152475033333741,2,64,1,2,0,0,0)+bytes(geo['gpu_receipt']['bytes']-64)
         limit=host.host.FAILURE.size   # the result size of a session that states none (apps/os/host.py run_description)
         for foreign in (False,True):
             control=root/('cpu-foreign-output' if foreign else 'cpu-normal-output');control.mkdir()
@@ -2448,7 +2501,8 @@ def report_cases(out,hello):
             model=Model('normal')
             output=struct.pack('<7Q',0x31544c5553455241,1,56+limit,2 if foreign else 1,2,1,8)+b'complete'+bytes(limit-8)
             fixed=published_fixed(PUBLISHED_AT,len(output),1,2)
-            for address,data in [(geo['report_address'],copied_return_report(1)),(geo['output_address'],fixed),(PUBLISHED_AT,output)]:
+            for address,data in [(geo['report_address'],copied_return_report(1)),(geo['output_address'],fixed),(PUBLISHED_AT,output),
+                                 (geo['gpu_receipt']['address'],untouched)]:
                 model.memory.update({address+n:b for n,b in enumerate(data)})
             class Backend(board.Live):
                 rail_phases=()
@@ -2464,10 +2518,10 @@ def report_cases(out,hello):
                     return {'words':{hex(0x8871000+0x1000*d+o):v for d in range(3)
                                      for o,v in ((0,board.state.BOOT_PLL[d]),(0x1c,board.state.BOOT_MUX[d]))}}
                 def prepare(self,info):
-                    # The control template's CPU grant (both clusters, four changes) admits a transition.
+                    # The control template's CPU grant (both clusters) admits a transition.
                     plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1,'session_seconds':1},
                             'uploads':[],'launch':['exe','0x52000'],'format':'generic','geometry':geo,'return_host':return_host,
-                            'image_ram':return_host.IMAGE_RAM,'input_regions':[],'cpu_grant_raises':True}
+                            'image_ram':return_host.IMAGE_RAM,'input_regions':[],'cpu_grant_raises':True,'devices':0}
                     plan['preserve_regions']=images.preservation_regions(plan)
                     return plan
             owners=[]
@@ -2893,7 +2947,7 @@ def model_branch_runs(runner):
     def backend(args, evidence, result):
         owner = Mock(spec=runner.Live)
         owner.args, owner.evidence, owner.record = args, evidence, result
-        owner.dma_binding, owner.journal_error, owner.armed = None, None, False
+        owner.journal_error, owner.armed = None, None
         owner.locked.return_value = contextlib.nullcontext()
         owner.prepare.side_effect = lambda info: runner.Live.prepare(owner, info)
         def launch(plan):

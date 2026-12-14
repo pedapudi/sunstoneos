@@ -44,7 +44,7 @@ static struct {
     uint64_t job_end; unsigned held, holds, releases, rate_during_job, rule_ok;
     uint64_t hold_at, release_at, unavailable_max;
     /* Injected faults. */
-    unsigned fail_block, fail_status, read_fail, admit_reason, changes_left;
+    unsigned fail_block, fail_status, read_fail, admit_reason;
     unsigned events, cpu_changes, pmic_writes;
     unsigned release_mode, release_polls, hold_failed;
     uint64_t release_deadline;
@@ -88,11 +88,10 @@ static void event(const char *name,unsigned block,uint32_t value)
     ++m.events;invariants();
 }
 static int now(void *v,uint64_t *t){assert(v==&m);*t=m.now;return 1;}
-static enum a733_perf_reason admit(void *v,unsigned blocks,unsigned cpu)
+static enum a733_perf_reason admit(void *v,unsigned blocks)
 {
     assert(v==&m);(void)blocks;
-    if(m.admit_reason)return (enum a733_perf_reason)m.admit_reason;
-    return cpu>m.changes_left ? A733_PERF_BUDGET : A733_PERF_OK;
+    return (enum a733_perf_reason)m.admit_reason;
 }
 static unsigned rail_of(unsigned b){return b==B ? RAIL3 : b==G ? RAIL4 : b==N ? RAIL2 : RAIL5;}
 static enum a733_perf_status act(void *v,enum a733_perf_action a,enum a733_perf_block b,uint32_t value,
@@ -139,8 +138,7 @@ static enum a733_perf_status act(void *v,enum a733_perf_action a,enum a733_perf_
     assert(a==A733_PERF_CHANGE_CPU);
     if(start) {
         assert(!m.cpu_active);
-        if(!m.changes_left)return A733_PERF_REFUSED;
-        --m.changes_left;++m.cpu_changes;
+        ++m.cpu_changes;
         /* The driver's DSU checks: the rule's cap, and DCDC5 already covering it. */
         if(b==D && (value>cap() || m.rail[RAIL5]<dsu_need(value)))return A733_PERF_REFUSED;
         m.cpu_active=1;m.cpu_block=b;m.cpu_target=value;m.cpu_phase=0;m.cpu_until=m.now;
@@ -172,7 +170,7 @@ static void boot_state(void)
      * 800 mV; the NPU at its startup point. */
     m.mhz[L]=494;m.mhz[B]=1014;m.mhz[D]=494;m.mhz[G]=0;m.mhz[N]=852;
     m.rail[RAIL5]=m.rail[RAIL3]=m.rail[RAIL4]=m.rail[RAIL2]=800;
-    m.changes_left=64;m.fail_block=0;m.rule_ok=1;
+    m.fail_block=0;m.rule_ok=1;
 }
 /* Step the engine once per owner period until it finishes. */
 static enum a733_perf_result run(uint64_t *elapsed)
@@ -301,10 +299,6 @@ int main(void)
         ++cases;
     }
     m.admit_reason=0;
-    /* The grant's remaining changes: a switch of three domains needs three. */
-    m.changes_left=2;
-    assert(a733_perf_request(&p,A733_PERF_COMMAND_SWITCH,A733_PERF_LOW,OWNED)==A733_PERF_BUDGET && !m.events);
-    m.changes_left=64;++cases;
     /* A second command while one runs. */
     m.job_end=m.now+100000;
     assert(a733_perf_request(&p,A733_PERF_COMMAND_SWITCH,A733_PERF_LOW,OWNED)==A733_PERF_OK);

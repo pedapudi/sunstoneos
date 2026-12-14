@@ -224,10 +224,9 @@ card configuration.
 
 ### The stage 4 image and its two sessions
 
-The resident image is the SSH shell application built with the radio station
-and card writes (`-DSUNSTONE_APPLICATION=ssh-shell -DSUNSTONE_A733_OS_RADIO_SCAN=ON
--DSUNSTONE_A733_OS_SD_WRITE=ON`; MicroPython is on by default). It admits the
-resident and returning lifetimes. In the resident lifetime the station serves
+The resident image is the SSH shell application (`-DSUNSTONE_APPLICATION=ssh-shell`;
+MicroPython is on by default); its session grants card writes (`--device card-write`,
+with the card's bounds as the first input). It admits every lifetime. In the resident lifetime the station serves
 the network up to its lifetime deadline, and the SSH service and the shell
 take a zero finish time as no deadline.
 
@@ -255,18 +254,31 @@ network from `/sunstone/wifi/` on the card. The steps for port 3-1, with `IMG`
 the built ELF and `S` a work directory:
 
 ```
-tools/session.py build IMG --out S/t --input S/bounds.bin --device radio \
+apps/os/card.py card-bounds --card-image CARD --cid CID --output S/bounds.bin
+tools/session.py build IMG --out S/t --input S/bounds.bin --device radio --device card-write \
     --device-profile radio-scan --run-us 300000000        # omit --run-us for production
 apps/os/card.py cold-session S/t/template/session.bin --image IMG \
     --link-check BUILD/os-image/sunstone-a733-os-ssh-shell/link-check.json \
+    --card-image CARD --cid CID --bounds S/bounds.bin \
     --sid W0 W1 W2 W3 --radio-stage-limit 8 --radio-asset S/radio.bin --output S/session.bin
 tools/boot-slots.py plan --allocation ALLOCATION --card-image MODEL --image S/runtime.bin@0x41000000 \
     --entry 0x41000000 --os-session S/session.bin --asset S/radio.bin@0x43000000 \
     --asset S/bounds.bin@0x44000000 --area S/application.bin@0x80000000 --output S/plan
 ```
 
-`S/bounds.bin` is `tools/storage_bounds.py encode_scratch` of the card's data
-partition and CID; `runtime.bin` and `application.bin` are `card.py
+`S/bounds.bin` is the card's write bounds, the session's first input. The
+OS writes its own files on a card boot (the storage service's results, the
+board name, settings and the network file) with no runner to admit them, so
+the card session grants `card-write` and carries the bounds itself.
+`card-bounds` reads them from `CARD`, a capture of the card the slot goes on
+(an ordinary file, never the device): the FAT32 volume from the MBR's FAT32
+entry and the boot sector's `BPB_TotSec32`, as one range with the card's CID
+`CID` (`tools/storage_bounds.py` `volume` and `card_write_input`). It is the
+whole volume and not only its data area, because a file write also changes
+the FATs and the FSInfo sector. `cold-session` refuses a template without the
+grant, and both it and `boot-slots.py plan` refuse bounds that leave the
+volume; on the card, the OS's enable holds every write to the range and the
+FAT32 layer's guard to the FATs, FSInfo and data area. `runtime.bin` and `application.bin` are `card.py
 flat_runtime` and `flat_area` of the ELF; the SID words are the board's. The
 plan's payload and header go to the card with mode 10 writes. A bench boot is
 then `tools/board.py submit IMG --kind cpu-return --lifetime resident

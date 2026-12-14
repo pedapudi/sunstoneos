@@ -15,7 +15,7 @@ GATE_RUNS = [
 
 HERE = Path(__file__).resolve().parent
 CASES = ('normal', 'changed-route', 'cold-start',
-         'return-limit', 'startup-lock-return', 'unopened-cold-stream')
+         'return-limit', 'startup-lock-return', 'unopened-cold-stream', 'stream-beside-copy')
 
 
 def sha(path):

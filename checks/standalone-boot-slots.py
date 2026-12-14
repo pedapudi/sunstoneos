@@ -170,21 +170,43 @@ def main():
     assert data[:512] == backup.read_bytes()[:512]
     cases.append('install-slot-a-then-monitor-extents-only')
 
-    # The autonomous-boot flag goes only to an image that carries the stop-on-finish profile.
+    # Every planned slot carries the autonomous-boot flag (power-plan D3), whatever its image, and the option is gone.
     flagged = out / 'flagged.img'
     shutil.copyfile(working, flagged)
     refused(lambda: plan(flagged, 2, 'plan-flag-refused', '--autonomous'))
     assert not (out / 'plan-flag-refused').exists()
-    (out / 'image3').write_bytes(payloads['image2'] + slots.STOP_ON_FINISH_PROFILE)
-    tool('plan', '--allocation', allocation, '--card-image', flagged, '--image', '%s@0x41000000' % (out / 'image3'),
-         '--entry', '0x41000100', '--asset', '%s@0x44000000' % (out / 'asset2'), '--autonomous', '--output', out / 'plan-flag')
+    assert plan_1['autonomous'] and struct.unpack_from('<I', (first.parent / 'header.bin').read_bytes(), 36)[0] == slots.AUTONOMOUS
+    tool('plan', '--allocation', allocation, '--card-image', flagged, '--image', '%s@0x41000000' % (out / 'image2'),
+         '--entry', '0x41000100', '--asset', '%s@0x44000000' % (out / 'asset2'), '--output', out / 'plan-flag')
     plan_flag = json.loads((out / 'plan-flag/plan.json').read_text())
     assert plan_flag['autonomous'] and plan_flag['slot'] == 'B'
     header = (out / 'plan-flag/header.bin').read_bytes()
     assert struct.unpack_from('<I', header, 36)[0] == slots.AUTONOMOUS
     tool('apply', '--plan', out / 'plan-flag/plan.json', '--card-image', flagged)
     assert verify(flagged)['selected'] == 'B'
-    cases.append('autonomous-flag-only-for-stop-on-finish-image')
+    cases.append('every-slot-autonomous')
+
+    # Every slot boots on a power-up and nobody can replug the bench, so a slot session with no run time must grant
+    # usb-device, which lets the host stop it with `reboot usb` (docs/designs/card-boot.md, rule 3, F6).
+    hspec = importlib.util.spec_from_file_location('boot_slots_host', ROOT / 'apps/os/host.py')
+    host = importlib.util.module_from_spec(hspec); hspec.loader.exec_module(host)
+    prefix = bytearray(host.PREFIX_BYTES)
+    struct.pack_into('<3Q', prefix, 0, 0x4153373342535332, 2, host.PREFIX_BYTES)
+    struct.pack_into('<I', prefix, 400, 2)
+    thermal = bytearray(host.SERVICE_BYTES[host.THERMAL])
+    struct.pack_into('<3Q', thermal, 0, host.SERVICE_MAGIC[host.THERMAL], 1, host.PREFIX_BYTES + len(thermal))
+    usb = host.abi.DEVICES['usb-device']
+    def session(run_us, devices):
+        return host.session_bytes(prefix, {host.THERMAL: bytes(thermal)}, host.run_description(run_us=run_us), devices,
+                                  host.BIND_SID)
+    for run_us, devices, admitted in ((0, 0, False), (0, usb, True), (2000000, 0, True), (2000000, usb, True)):
+        try:
+            bound = slots.os_session_generation(session(run_us, devices), 5)
+        except ValueError as error:
+            assert not admitted and 'usb-device' in str(error), (run_us, devices, error)
+        else:
+            assert admitted and struct.unpack_from('<Q', bound, 32)[0] == 5, (run_us, devices)
+    cases.append('unbounded-slot-session-needs-usb-device')
 
     # An install that stopped after its header must be resumed: planning the
     # same contents again would overwrite the slot that holds the old image.

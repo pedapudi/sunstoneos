@@ -5,8 +5,10 @@
  * Cases 0-7 interleave the tasks deterministically on one thread. Cases 8
  * and 9, built with MODEL_THREADS, run the two retirements on real threads,
  * one per core: the power service (core 0), the NPU bootstrap (core 1) and
- * the GPU retirement (core 6); see the comment above threaded_case(). None
- * of the cases is a hardware test.
+ * the GPU retirement (core 6); see the comment above threaded_case(). Case
+ * 10 runs the NPU retirement beside the DMA0 owner's final verification
+ * (drivers/dma/a733_dma_platform.c) instead of the GPU's. None of the cases
+ * is a hardware test.
  * Local stop assumes the caller already established controller quiescence;
  * neither firmware drain nor OS thermal policy is modeled here. */
 #define main npu_startup_existing_cases
@@ -15,6 +17,8 @@
 #undef main
 #include "a733_pmic_consumer.h"
 #include "a733_cpu_clock.h"
+#include "a733_dma_platform.h"
+#include "a733_dma_regs.h"
 
 static struct a733_gpu_power gpu;
 static struct a733_pmic_consumer supply;
@@ -298,7 +302,7 @@ static void cpu_setup(void)
     struct a733_thermal_sample sample={.observed_us=m.now,.sequence=1,.valid=31};
     for(unsigned i=0;i<5;++i)sample.millicelsius[i]=50000;
     assert(a733_thermal_policy_update(&cpu_policy,m.now,A733_THERMAL_SAMPLE,&sample)==A733_THERMAL_NORMAL);
-    const struct a733_cpu_clock_config config={4242,{77,3,{1794,2002},8,0}};
+    const struct a733_cpu_clock_config config={4242,{77,3,{1794,2002},0}};
     const struct a733_cpu_clock_ops ops={cpu_time,cpu_read,cpu_write};
     assert(a733_cpu_clock_init(&cpu_owner,&config,&ops,&cpu_owner,&m.clocks,&m.rails,&m.provider,&cpu_policy));
 }
@@ -413,21 +417,38 @@ static int cpu_gpu_case(unsigned mode)
  * invariant samples taken inside the GPU retirement and, in case 9, the runs
  * whose local stop call lies inside the GPU retirement; the minimum applies
  * to the sampled runs in case 8 and to those runs in case 9. A failed condition
- * prints one JSON line with its "violation" text and aborts. */
+ * prints one JSON line with its "violation" text and aborts.
+ * Case 10 is the returning lifetime's NPU retirement beside the RAM-copy
+ * service's. The DMA0 owner's last step is a733_dma_platform_verify_retired:
+ * under the platform register lock that the NPU sequencer also takes, it
+ * reads the oscillator, PLL_REF, PERI0 and its gate words, the AHB, NSI and
+ * MBUS fabric words, the DMA0 bus and MBUS gates and the controller, and
+ * writes nothing. Its DMA0 token is held in the same clock registry as the
+ * NPU's. The DMA0 thread (core 2, the service cores' first) starts its
+ * verifications a random delay after the NPU job starts and repeats them
+ * until the NPU local stop has returned, then once more; the NPU thread keeps
+ * its job's invariant until the first verification starts, holds the job a
+ * random delay longer and then stops. Every verification must return READY;
+ * after both, the NPU end state of case 0 holds, the DMA0 owner is still
+ * READY and holds its token, and the words it verifies are unchanged. A run
+ * overlaps when a verification intersects the NPU local stop call. */
 #define RUN_LIMIT_US 2000000u /* model-time bound of each run's threads */
 #define SERVICE_STEP_US 1u
 #define HOST_WATCHDOG_US 60000000u
 static atomic_ulong events;
-static atomic_int job_active,gpu_active,gpu_done,threads_finished;
+static atomic_int job_active,gpu_active,gpu_done,threads_finished,dma_active,npu_stopped;
 static unsigned threaded_mode,run_index;
 static int hold_npu; /* test: the NPU thread waits, beating, until the GPU retirement is done (argv[5] "hold-npu") */
-static uint64_t run_limit,gpu_delay_us,npu_delay_us;
+static uint64_t run_limit,gpu_delay_us,npu_delay_us,dma_delay_us;
 static uint32_t job_pll;
 static struct {
     unsigned long job_begin,job_end,stop_begin,stop_end,gpu_begin,gpu_end;
     uint64_t gpu_begin_us,gpu_end_us;
     int service_cpu,npu_cpu,gpu_cpu; /* host CPUs at the start, the stop call and the GPU OFF call */
     unsigned samples,samples_in_gpu,status_busy,release_busy,stop_busy,polls,service_steps;
+    int dma_cpu; /* host CPU at the first DMA0 verification */
+    unsigned verifications; /* DMA0 verifications, with their event intervals below */
+    unsigned long verify_at[4096][2];
 } rec;
 static unsigned long event(void){return atomic_fetch_add(&events,1)+1;}
 MODEL_UNSANITIZED static uint64_t model_now(void){MODEL_GUARD();return m.now;}
@@ -446,9 +467,10 @@ static _Noreturn void host_stalled(const char *what)
     fprintf(stderr,"INCONCLUSIVE: case %u run %u: %s\n",threaded_mode,run_index,what);
     fflush(stderr);_exit(75);
 }
-/* Loop passes of the NPU (0) and GPU (1) threads, and which of them run. */
-static atomic_uint beats[2];
-static atomic_int alive[2];
+/* Loop passes of the NPU (0), GPU (1) and DMA0 (2) threads, and which of them run. */
+#define BEATS 3
+static atomic_uint beats[BEATS];
+static atomic_int alive[BEATS];
 static _Thread_local int beat_slot=-1;
 static void beat(void){if(beat_slot>=0)atomic_fetch_add_explicit(&beats[beat_slot],1,memory_order_relaxed);}
 static void bounded(const char *what){beat();if(model_now()>=run_limit)violation(what,0);}
@@ -482,18 +504,18 @@ static uint64_t host_us(void)
 static void *service_thread(void *unused)
 {
     (void)unused;rec.service_cpu=sched_getcpu();
-    unsigned seen[2]={0,0};uint64_t progressed=host_us();
+    unsigned seen[BEATS]={0};uint64_t progressed=host_us();
     while(!atomic_load(&threads_finished)) {
         int due;
         {MODEL_GUARD();due=d.notified || m.now>=d.wake_at;}
         if(due){service_step();++rec.service_steps;continue;}
-        int advance=1;unsigned now_beats[2];
-        for(unsigned i=0;i<2;++i) {
+        int advance=1;unsigned now_beats[BEATS];
+        for(unsigned i=0;i<BEATS;++i) {
             now_beats[i]=atomic_load_explicit(&beats[i],memory_order_relaxed);
             if(atomic_load(&alive[i]) && now_beats[i]==seen[i])advance=0;
         }
         if(advance) {
-            seen[0]=now_beats[0];seen[1]=now_beats[1];progressed=host_us();
+            memcpy(seen,now_beats,sizeof(seen));progressed=host_us();
             MODEL_GUARD();m.now+=SERVICE_STEP_US;
         } else if(host_us()-progressed>HOST_WATCHDOG_US)
             host_stalled("no thread progressed within the host watchdog");
@@ -508,6 +530,8 @@ static void *npu_thread(void *unused)
     if(hold_npu)while(!atomic_load(&gpu_done)){beat();sched_yield();}
     if(threaded_mode==8)
         while(!atomic_load(&gpu_done)){npu_invariant();bounded("deadline: the GPU retirement did not complete during the NPU job");}
+    else if(threaded_mode==10)
+        while(!atomic_load(&dma_active)){npu_invariant();bounded("deadline: the DMA0 verification did not start during the NPU job");}
     else
 #ifdef SS_OLD_CLAIM_DEADLINE
         while(!atomic_load(&gpu_active)){npu_invariant();bounded("deadline: the GPU retirement did not start during the NPU job");}
@@ -524,7 +548,7 @@ static void *npu_thread(void *unused)
     while((x=a733_npu_startup_stop(&s))==A733_NPU_PLATFORM_BUSY) {
         ++rec.stop_busy;bounded("deadline: the NPU local stop stayed BUSY");sched_yield();
     }
-    rec.stop_end=event();
+    rec.stop_end=event();atomic_store(&npu_stopped,1);
     if(x!=A733_NPU_PLATFORM_READY)violation("the NPU local stop did not return READY",x);
     atomic_store(&alive[0],0);bootstrap_running=0;return 0;
 }
@@ -553,6 +577,77 @@ static void *gpu_thread(void *unused)
     atomic_store(&gpu_active,0);atomic_store(&gpu_done,1);atomic_store(&alive[1],0);
     return 0;
 }
+/* The DMA0 owner of case 10: the production platform state machine over the
+ * NPU model's oscillator and CCU words, the model's platform register lock
+ * and clock registry, and a DMA0 register file. It adopts the controller as
+ * the OS does (cold 0: EL3 has opened its bus and MBUS gates). */
+#define DMA0 UINT32_C(0x04601000)
+static struct a733_dma_platform dma0;
+static uint32_t dma0_regs[0x500/4];
+static unsigned dma0_reads;
+MODEL_UNSANITIZED static uint32_t *dma0_word(uintptr_t a)
+{
+    if(a==0x07090160)return &r.osc;
+    if(a>=CCU && a<CCU+0x2000)return word(a);
+    assert(a>=DMA0 && a<DMA0+sizeof(dma0_regs) && !(a&3));return &dma0_regs[(a-DMA0)/4];
+}
+MODEL_UNSANITIZED static int dma0_read(void *v,uintptr_t a,uint32_t *out)
+{assert(v==&r && REGISTER_MINE);MODEL_GUARD();++dma0_reads;*out=*dma0_word(a);return 1;}
+/* Adoption and the final verification write nothing. */
+static int dma0_write(void *v,uintptr_t a,uint32_t value){(void)v;(void)a;(void)value;assert(0);return 0;}
+static enum a733_dma_platform_result dma0_acquire(void *v,const struct a733_dma_platform_config *c,
+    a733_clock_mask_t shared,struct a733_clock_token *token)
+{
+    assert(v==&r && !REGISTER_MINE);
+    if(token->id)return A733_DMA_PLATFORM_READY;
+    const enum a733_clock_result x=a733_clock_acquire(&m.clocks,c->owner,shared,A733_CLOCK_DMA0,c->deadline_us,token);
+    return x==A733_CLOCK_OK ? A733_DMA_PLATFORM_READY : x==A733_CLOCK_BUSY ? A733_DMA_PLATFORM_BUSY : A733_DMA_PLATFORM_RETAINED;
+}
+/* The DMA0 words the verification depends on, as the adopted owner left them. */
+static const uintptr_t dma0_words[]={0x07090160,CCU,CCU+0xa0,CCU+0xa8,CCU+0xac,CCU+0x1908,CCU+0x1988,CCU+0x500,CCU+0x580,
+    CCU+0x588,CCU+0x704,CCU+0x5e4,DMA0+A733_DMA_REG_AUTO_GATE,DMA0+A733_DMA_REG_CPU_ROUTE,DMA0+A733_DMA_REG_MCU_ROUTE};
+static uint32_t dma0_before[sizeof(dma0_words)/sizeof(*dma0_words)];
+static void dma0_adopt(void)
+{
+    memset(&dma0,0,sizeof(dma0));memset(dma0_regs,0,sizeof(dma0_regs));dma0_reads=0;
+    /* EL3 leaves the DMA0 bus clock and reset (CCU+0x704) and its MBUS gate (CCU+0x5e4 bit 0) open, the controller's
+     * auto-gating at 4 and channel 0 routed to the CPU, none to the MCU. */
+    r.ccu[0x704/4]=0x10001;r.ccu[0x5e4/4]=0x40302|1;
+    dma0_regs[A733_DMA_REG_AUTO_GATE/4]=4;dma0_regs[A733_DMA_REG_CPU_ROUTE/4]=1;
+    static const struct a733_dma_platform_operations ops={dma0_acquire,enter,leave,now_us,dma0_read,dma0_write};
+    struct a733_dma_platform_config c={.fabric={0x03000001,0x82000001,0x84000000},
+        .rate_hz={300000000,400000000,400000000},.expected_cpu=1,.desired_cpu=1,.owner=41,.handoff=0x1234,
+        .deadline_us=m.now+1000000};
+    assert(a733_dma_platform_init(&dma0,&c,&ops,&r));
+    enum a733_dma_platform_result x;
+    for(unsigned i=0;(x=a733_dma_platform_poll(&dma0))==A733_DMA_PLATFORM_PENDING;++i){assert(i<100);m.now+=20;}
+    assert(x==A733_DMA_PLATFORM_READY && a733_dma_platform_ready(&dma0));
+    for(unsigned i=0;i<sizeof(dma0_words)/sizeof(*dma0_words);++i)dma0_before[i]=*dma0_word(dma0_words[i]);
+}
+static void dma0_verify(void)
+{
+    const unsigned long begin=event();enum a733_dma_platform_result x;
+    while((x=a733_dma_platform_verify_retired(&dma0,run_limit))==A733_DMA_PLATFORM_BUSY)
+        bounded("deadline: the DMA0 verification stayed BUSY");
+    const unsigned long end=event();
+    if(x!=A733_DMA_PLATFORM_READY)violation("the DMA0 retirement verification did not return READY",dma0.retire_fault);
+    if(rec.verifications<sizeof(rec.verify_at)/sizeof(*rec.verify_at)){
+        rec.verify_at[rec.verifications][0]=begin;rec.verify_at[rec.verifications][1]=end;
+    }
+    ++rec.verifications;beat();
+}
+static void *dma_thread(void *unused)
+{
+    (void)unused;beat_slot=2;
+    while(!atomic_load(&job_active)){bounded("deadline: the NPU job did not start");sched_yield();}
+    const uint64_t start=model_now()+dma_delay_us;
+    while(model_now()<start){bounded("deadline: the DMA0 delay did not end");sched_yield();}
+    rec.dma_cpu=sched_getcpu();
+    dma0_verify();atomic_store(&dma_active,1);
+    while(!atomic_load(&npu_stopped)){dma0_verify();sched_yield();}
+    dma0_verify();
+    atomic_store(&alive[2],0);return 0;
+}
 static uint64_t random_state;
 static uint64_t next_random(void)
 {random_state^=random_state<<13;random_state^=random_state>>7;random_state^=random_state<<17;return random_state;}
@@ -578,8 +673,78 @@ static void end_state(unsigned wire,uint32_t ahb,uint32_t mbus,uint32_t pck,uint
         violation("a provider fault after the retirements",faults);
     shared_conflicts();
 }
+/* Case 10's end state: the NPU's of case 0, and the DMA0 owner READY with its token and its words unchanged. */
+static void dma_end_state(unsigned wire,uint32_t ahb,uint32_t mbus,uint32_t pck,uint64_t pck_token)
+{
+    if(d.ccu_5c0!=ahb || d.ccu_5e0!=mbus || d.rccu_1ac!=pck)
+        violation("a shared gate word changed across the retirements",(unsigned long)((d.ccu_5c0^ahb)|(d.ccu_5e0^mbus)|(d.rccu_1ac^pck)));
+    if(m.writes!=wire)violation("PMIC bus writes during the retirements",m.writes-wire);
+    if(!tokens_held() || s.pck.token!=pck_token)violation("the NPU tokens are not held after both retirements",0);
+    if(s.stage!=A733_NPU_STARTUP_STOPPED || !s.row.counted || a733_power_domain_state(&s.row)!=A733_POWER_ROW_ON)
+        violation("the NPU domain-4 row is not ON and counted after its local stop",s.stage);
+    if(r.ccu[0x2a0/4]!=job_pll)violation("PLL_NPU changed across the retirements",r.ccu[0x2a0/4]);
+    if((r.ccu[0xb00/4]&(1u<<31)) || (r.ccu[0xb04/4]&0xf0001)!=(1u<<19))
+        violation("the NPU local stop left its gates or resets open",r.ccu[0xb04/4]);
+    if(!a733_dma_platform_ready(&dma0) || dma0.retire_fault)violation("the DMA0 owner is not READY after its verifications",dma0.retire_fault);
+    for(unsigned i=0;i<sizeof(dma0_words)/sizeof(*dma0_words);++i)
+        if(*dma0_word(dma0_words[i])!=dma0_before[i])violation("a word the DMA0 owner verifies changed across the retirements",dma0_words[i]);
+    struct a733_clock_token other={0};
+    if(a733_clock_acquire(&m.clocks,80,0,A733_CLOCK_DMA0,m.now+10000,&other)!=A733_CLOCK_BUSY || other.id)
+        violation("the DMA0 token is not held after the retirements",other.id);
+    const unsigned faults=a733_power_authority_load(&m.rails.authority);
+    if((faults&(A733_POWER_PMIC_TRANSFER|A733_POWER_DOMAIN4_FAULT|A733_POWER_DOMAIN5_FAULT)) || d.owner.failed || m.gpu.failed)
+        violation("a provider fault after the retirements",faults);
+    shared_conflicts();
+}
+static int dma_case(unsigned runs,uint64_t seed,unsigned minimum)
+{
+    threaded_mode=10;random_state=seed ? seed : 1;
+    unsigned overlapped=0,inside=0,distinct=0,verifications=0,stop_busy=0;
+    register_waits=0;
+    for(run_index=0;run_index<runs;++run_index) {
+        dma_delay_us=next_random()%50;npu_delay_us=next_random()%10;
+        composed_setup(0);(void)boot_pair(0);dma0_adopt();
+        const unsigned wire=m.writes;const uint32_t ahb=d.ccu_5c0,mbus=d.ccu_5e0,pck=d.rccu_1ac;
+        const uint64_t pck_token=s.pck.token;
+        job_pll=r.ccu[0x2a0/4];memset(&rec,0,sizeof(rec));atomic_store(&events,0);
+        atomic_store(&job_active,0);atomic_store(&dma_active,0);atomic_store(&npu_stopped,0);
+        atomic_store(&gpu_active,0);atomic_store(&gpu_done,0);atomic_store(&threads_finished,0);
+        for(unsigned i=0;i<BEATS;++i){atomic_store(&beats[i],0);atomic_store(&alive[i],i!=1);}
+        run_limit=m.now+RUN_LIMIT_US;
+        pthread_t service,npu,dma_task;
+        assert(!pthread_create(&service,0,service_thread,0));
+        assert(!pthread_create(&npu,0,npu_thread,0));
+        assert(!pthread_create(&dma_task,0,dma_thread,0));
+        assert(!pthread_join(npu,0) && !pthread_join(dma_task,0));
+        atomic_store(&threads_finished,1);assert(!pthread_join(service,0));
+        dma_end_state(wire,ahb,mbus,pck,pck_token);
+        const unsigned kept=rec.verifications<4096 ? rec.verifications : 4096;
+        unsigned hit=0,within=0;
+        for(unsigned i=0;i<kept;++i) {
+            const unsigned long b=rec.verify_at[i][0],e=rec.verify_at[i][1];
+            if(b<rec.stop_end && rec.stop_begin<e)++hit;
+            if(rec.stop_begin<b && e<rec.stop_end)++within;
+        }
+        if(hit)++overlapped;
+        if(within)++inside;
+        if(rec.service_cpu!=rec.npu_cpu && rec.service_cpu!=rec.dma_cpu && rec.npu_cpu!=rec.dma_cpu)++distinct;
+        verifications+=rec.verifications;stop_busy+=rec.stop_busy;
+    }
+    printf("{\"case\":10,\"ordering\":\"npu-stopped-during-dma0-verifications\",\"runs_on_distinct_cpus\":%u,"
+        "\"runs\":%u,\"seed\":%llu,\"dma_delay_us\":[0,49],\"npu_delay_us\":[0,9],"
+        "\"overlap\":\"a DMA0 verification intersects the NPU local stop\",\"overlapping_runs\":%u,\"minimum\":%u,"
+        "\"runs_with_a_verification_inside_the_stop\":%u,\"verifications\":%u,\"stop_busy\":%u,"
+        "\"register_lock_waits\":%u,\"pass\":%s}\n",
+        distinct,runs,(unsigned long long)seed,overlapped,minimum,inside,verifications,stop_busy,register_waits,
+        overlapped>=minimum && register_waits ? "true" : "false");
+    if(overlapped<minimum)violation("too few runs with a DMA0 verification intersecting the NPU local stop",overlapped);
+    /* Without a wait for the register lock the two never contended and the case shows nothing about it. */
+    if(!register_waits)violation("no run made the NPU and the DMA0 owner wait for each other's register lock",0);
+    return 0;
+}
 static int threaded_case(unsigned mode,unsigned runs,uint64_t seed,unsigned minimum)
 {
+    if(mode==10)return dma_case(runs,seed,minimum);
     threaded_mode=mode;random_state=seed ? seed : 1;
     const uint64_t gpu_span=mode==8 ? 200 : 50,npu_span=mode==8 ? 200 : 10;
     unsigned overlapped=0,sampled=0,stop_inside=0,distinct=0,samples=0,in_gpu=0,status_busy=0,release_busy=0,stop_busy=0;
@@ -592,7 +757,7 @@ static int threaded_case(unsigned mode,unsigned runs,uint64_t seed,unsigned mini
         const uint64_t pck_token=s.pck.token;
         job_pll=r.ccu[0x2a0/4];memset(&rec,0,sizeof(rec));atomic_store(&events,0);
         atomic_store(&job_active,0);atomic_store(&gpu_active,0);atomic_store(&gpu_done,0);atomic_store(&threads_finished,0);
-        atomic_store(&beats[0],0);atomic_store(&beats[1],0);atomic_store(&alive[0],1);atomic_store(&alive[1],1);
+        for(unsigned i=0;i<BEATS;++i){atomic_store(&beats[i],0);atomic_store(&alive[i],i<2);}
         run_limit=m.now+RUN_LIMIT_US;
         pthread_t service,npu,gpu_task;
         assert(!pthread_create(&service,0,service_thread,0));
@@ -636,7 +801,7 @@ int main(int argc,char **argv)
 #ifdef MODEL_THREADS
     /* mode runs seed minimum */
     if(argc==5 || argc==6) {
-        const unsigned mode=(unsigned)strtoul(argv[1],0,10);assert(mode==8 || mode==9);
+        const unsigned mode=(unsigned)strtoul(argv[1],0,10);assert(mode==8 || mode==9 || mode==10);
         hold_npu=argc>5 && !strcmp(argv[5],"hold-npu");
         return threaded_case(mode,(unsigned)strtoul(argv[2],0,10),strtoull(argv[3],0,10),(unsigned)strtoul(argv[4],0,10));
     }

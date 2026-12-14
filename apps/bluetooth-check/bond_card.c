@@ -8,8 +8,8 @@
 /* The SD owner requires a 4 KiB registered region. This app uses one
  * file backed by one filesystem sector within that region. */
 enum { SD_REGION_BYTES = 4096 };
+/* bond_files, the one file system of hid.c, is bond_disk.c's: a session uses one store or the other. */
 static struct fwr_volume volume;
-struct ss_fs bond_files;
 static void *arena;
 static size_t arena_bytes;
 static int card_open, mounted, read_only;

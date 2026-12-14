@@ -33,6 +33,13 @@
  * reads that back before boot0 runs, so every later reset finds no boot-once value and, with the marker set,
  * enters FEL. It never equals the vendor request or a gate record. */
 #define A733_CARD_FEL_BOOT_ONCE 0xb0070c02
+/* Running value in GP2: a resident OS whose session has no end writes it once every service it granted has reported,
+ * so the host can reach it (USB0's console among them), and keeps it while it serves (apps/os/watchdog.c
+ * os_watchdog_policy). A WDT0 reset that finds it is a hang of a serving OS: the gate takes the cold path, as at a
+ * power-up, and its cold record replaces the value, so the proof is spent. The next boot earns it again only by
+ * serving again; a boot that hangs before that leaves GP2 holding the gate's record or zero, and its reset enters FEL.
+ * It never equals the vendor request, the boot-once value or a gate record. */
+#define A733_CARD_FEL_RUNNING 0x5e7e0c02
 /* The cold path arms WDT0 for 16 s before boot0, so a hang in boot0 resets
  * into the warm path and FEL. */
 #define A733_CARD_FEL_COLD_WATCHDOG 0xb1

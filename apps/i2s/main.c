@@ -102,7 +102,7 @@ void a733_smp_diagnostic_start(void)
   app.stream[j].duplex=duplex;
  }
  struct a733_dma_pool_config config={&s->dma,&app.shared.counter,&app.shared.clocks,&app.shared.locks,
-  240000,4096,5,1,dma_fatal,&app};
+  240000,4096,5,1,dma_fatal,&app,0};
  if(!a733_dma_pool_session_stream_supervised_init(&app.dma,&config,app.stream,I2S_PERIODS,I2S_PERIOD_BYTES)||
     !dma_service_bind(&app.dma.service,0,app.handles[2],duplex?3:1))platform_panic("I2S native pool",8);
  /* Queue end wakes the DMA worker at once instead of at its next tick, so

@@ -39,8 +39,7 @@ Terms used throughout:
    the owner's core.
 5. A build may dedicate a core to an owner whose measured load needs one (`A733_SMP_DEDICATED_MASK`). Today that
    owner is the network owner: the radio owner, which runs the network task. Its core, `A733_SMP_NETWORK_CORE`, is the
-   service core unless the build dedicates another. A build whose OS image starts the network (CMake option
-   `SUNSTONE_A733_OS_RADIO_SCAN`) dedicates core 5 (`cmake/service-mask.cmake`). Three places read the constant: the
+   service core unless the build dedicates another. Every OS image links the network owner and dedicates core 5 (`cmake/service-mask.cmake`). Three places read the constant: the
    owner's affinity (`apps/os/main.patch`), INTID 194's route (`apps/os/image-tables.c`) and the owner's start check
    (`a733_radio_events_begin`), so the owner and its interrupt move together. The preprocessor refuses a dedicated core
    inside the service cores or outside the A55 cluster.
@@ -186,7 +185,9 @@ The sum is about 1,500 to 2,000 cycles, 0.8 to 1.1 µs at 1794 MHz, before the W
   and classes each entry's handler by its owner. A movable owner's interrupt must be routed to core 0. An owner bound to
   core 0 (RTC, I2C, serial, the radio) must have its interrupt routed to core 0. Its start function must also create it
   with affinity core 0 alone. The check reads that affinity from the RTC and serial images built with the mask spread
-  over cores 0 to 4 (`ret-rtc-spread`, `ret-serial-spread`), where an owner created on the service mask reads 0x1f.
+  over cores 0 to 3 (`ret-rtc-spread`, `ret-serial-spread`), where an owner created on the service mask reads 0xf.
+  Cores 0 to 3, not 0 to 4: every OS image dedicates core 5 to the network owner, so cores 0 to 4 would leave no
+  A55 core to applications.
   The GPU owner is in the core-0 class; the NPU owner is checked where its binding is made. A handler in no class is refused. A moved route, a
   core-0 owner on the service mask and an unclassed handler must each be refused, and an RTC owner rebuilt on the
   service mask is refused by the spread image.

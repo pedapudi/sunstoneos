@@ -237,6 +237,7 @@ def main():
     submit(named, good, inputs=(blob_path,))
 
     boot_area_cases(out, named, submit, no, approvals, registry, cid)
+    card_volume_cases(no, cid)
 
     # Lifecycle: the real queue freezes the first input; a changed byte or a swapped blob cannot run.
     queue_root = out / 'queue'
@@ -395,6 +396,42 @@ def boot_area_cases(out, named, submit, no, approvals, registry, cid):
     run(d, i, e)
     print('storage-bounds: boot-area first stage, mbr and layout admitted under the card\'s standing record; extent, backup, '
           'candidate, record and class refusals hold')
+
+
+def card_volume_cases(no, cid):
+    """The write bounds of a card boot (storage_bounds.volume, card_write_input, admit_card_input): the card's FAT32 volume
+    from its MBR entry and the boot sector's BPB, one range for this card; a range inside the volume is admitted and one
+    that leaves it is refused. The OS's object then holds each write to the range (checks/card-boot.py device_writes)."""
+    def card(start=8192, entry=500_000, total=500_000, ptype=0x0c, reserved=32, fat=3900, signature=True):
+        mbr, boot = bytearray(512), bytearray(512)
+        struct.pack_into('<B3xII', mbr, 446 + 4, ptype, start, entry)
+        mbr[510:512] = b'\x55\xaa'
+        struct.pack_into('<BH', boot, 13, 8, reserved); boot[16] = 2
+        struct.pack_into('<II', boot, 32, total, fat)
+        if signature:
+            boot[510:512] = b'\x55\xaa'
+        sectors = {0: bytes(mbr), start: bytes(boot)}
+        return lambda sector: sectors.get(sector, bytes(512))
+    assert bounds.volume(card()) == (8192, 508192)
+    assert bounds.volume(card(total=400_000)) == (8192, 408192)            # a volume smaller than its entry
+    blob = bounds.card_write_input(card(), cid)
+    assert blob == bounds.encode_scratch((8192, 500_000), cid)
+    assert bounds.admit_card_input(blob, (8192, 508192), cid) == (8192, 500_000)
+    assert bounds.admit_card_input(bounds.encode_scratch((9000, 10), cid), (8192, 508192)) == (9000, 10)
+    assert bounds.cid_hex([11, 22, 33, 44]) == '0000000b' '00000016' '00000021' '0000002c'    # word 0 first, each big-endian
+    no(lambda: bounds.volume(card(total=500_001)), 'runs past its MBR partition entry')
+    no(lambda: bounds.volume(card(ptype=0x83)), 'exactly one FAT32 partition entry')
+    no(lambda: bounds.volume(card(signature=False)), 'partition boot sector')
+    no(lambda: bounds.volume(card(reserved=0)), 'not a FAT32 boot sector')
+    no(lambda: bounds.volume(card(fat=250_000)), 'no data area')
+    for name, (first, count) in {'past the end': (8192, 500_001), 'before the start': (8191, 10), 'the boot area': (16, 1),
+                                 'after the end': (508192, 1)}.items():
+        no(lambda: bounds.admit_card_input(bounds.encode_scratch((first, count), cid), (8192, 508192), cid), 'leave the card')
+    no(lambda: bounds.admit_card_input(blob, (8192, 508192), 'f' * 32), 'another card')
+    no(lambda: bounds.admit_card_input(bounds.encode_input([[8192, 10]], [[0, 1]], '0' * 64, cid), (8192, 508192), cid),
+       'SSBW0004')
+    no(lambda: bounds.admit_card_input(blob + b'\0', (8192, 508192), cid), 'SSBW0004')
+    print('storage-bounds: card write bounds are the FAT32 volume from the MBR entry and BPB; inside admitted, outside refused')
 
 
 def _write(path, data):

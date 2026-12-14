@@ -52,11 +52,7 @@ static void radio_quiesce_refuse(uint32_t value)
 static enum board_radio_result radio_terminal_result(struct board_radio *r,enum a733_radio_session_result result)
 {
     enum board_radio_result terminal=board_radio_stop_result(r,result);
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
     os_radio_scan_step(r,(int)terminal);
-#else
-    (void)terminal;
-#endif
     return terminal;
 }
 /* The owner bypasses ordinary board/session polling as soon as return is
@@ -79,7 +75,6 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     if(!shutdown_started){
         uint64_t deadline=os_stop_deadline_us();
         if(!deadline)return 1;
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
         if(r->config.scan_only&&atomic_load_explicit(&r->failed,memory_order_acquire)){
             /* A failed station has no session to stop. Its failure shutdown continues on this task; once it has
              * read back every step the fault is in the record and the return completes, otherwise it stays FAULT. */
@@ -93,7 +88,6 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
             if(os_wifi_credential_wiped()){os_quiesce_complete(&radio_quiesce);return 2;}
             return 1;
         }
-#endif
         /* Bluetooth's UART1 closes before the module loses power; a retained port leaves its own fault record. */
         if(os_bluetooth_closed&&!os_bluetooth_closed())return 1;
         if(!a733_radio_session_stop(&r->session,deadline)){
@@ -111,13 +105,6 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         if(radio_terminal_result(r,stopped)!=BOARD_RADIO_DOWN){
             radio_quiesce_refuse(0x908u);return 2;
         }
-        /* The full station also owns its own CE entropy source and DMA, and
-         * WLAN shutdown supplies no drain or memory-release proof for it. */
-        /* A resident stop ends in a reset or a halt that leaves the radio down, so it needs no such proof. */
-        if(!r->config.scan_only&&os_returning()){radio_quiesce_refuse(0x905u);return 2;}
-#ifndef SUNSTONE_A733_OS_RADIO_SCAN
-        if(r->config.associate){radio_quiesce_refuse(0x905u);return 2;}
-#endif
         os_wifi_credential_poll();
         if(os_wifi_credential_wiped()){os_quiesce_complete(&radio_quiesce);return 2;}
     }
@@ -189,7 +176,7 @@ int os_radio_pins(struct a733_pin_handoff *pins)
     const struct os_session *s=os_session_admitted();
     if(!pins||!s)return 0;
     if(!(s->granted&OS_GRANT_RADIO))return 1; /* no radio session: the pins and the profile stay unread */
-    if(s->board.workload!=OS_RADIO_WORKLOAD||s->board.radio_profile_address!=UINT64_C(0x43000000)||
+    if(!os_radio_workload(s->board.workload)||s->board.radio_profile_address!=UINT64_C(0x43000000)||
        s->board.radio_profile_bytes!=sizeof(profile))return 0;
     static const struct a733_mapping_rule wb={A733_MAPPING_READ,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},0,1};
     if(!a733_mapping_check_pages(aarch64_device_translate,0x43000000,0x43000000,sizeof(profile),&wb))return 0;
@@ -213,7 +200,7 @@ int os_radio_start(void)
 {
     const struct os_session *s=os_session_admitted();
     if(s&&!(s->granted&OS_GRANT_RADIO))return 1;
-    if(!s||s->board.workload!=OS_RADIO_WORKLOAD||!board.handles[5]||!board.handles[6])return 0;
+    if(!s||!os_radio_workload(s->board.workload)||!board.handles[5]||!board.handles[6])return 0;
     SS_STACK_TARGET(os_quiesce.step, radio_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, radio_quiesce_expired);
     return os_quiesce_register(&radio_quiesce);

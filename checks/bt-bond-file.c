@@ -58,6 +58,8 @@ static void require_empty_le_table(void)
     }
 }
 
+/* The application defines its one file system in bond_disk.c, which this check of the card store does not link. */
+struct ss_fs bond_files;
 static const uint8_t bounds[] = {'S', 'S', 'B', 'W', '0', '0', '0', '4'};
 static struct fwr_device card;
 static int opened, writable, registered;

@@ -42,7 +42,7 @@ The host decoder separates the two transfer directions, including the
 first mismatching word and whether it matches an earlier submission.
 
 Build `sunstone-a733-os-gpu-slc-coherence` with
-`SUNSTONE_APPLICATION=gpu-slc-coherence` and `SUNSTONE_A733_OS_GPU=ON`.
+`SUNSTONE_APPLICATION=gpu-slc-coherence`.
 Use `apps/gpu-slc-coherence/host.py` as the application decoder and a
 128-byte result record. The shader uses normal loads and write-through
 stores. Mesa's PCO selects both modes for the raw DMA intrinsics, which

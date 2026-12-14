@@ -3,11 +3,9 @@
 #include "sunstone_deadline.h"
 #include <assert.h>
 #include <stdio.h>
-static struct {struct {uint64_t deadline_us;} session;
-    struct {struct {struct {uint64_t lifetime_deadline;} config;} platform;} host;} board;
+static struct {struct {uint64_t deadline_us;} session;} board;
 static TaskHandle_t task;
 static unsigned waits;
-static void usb_fail(void){assert(0);}
 static uint32_t usb_return_state;
 static void usb_fail_value(uint32_t v){(void)v;assert(0);}
 int __real_sunstone_deadline_wait_until(uint64_t);
@@ -27,11 +25,9 @@ static void owner(void *unused)
     assert(host_time_us()==1000000&&waits==1);
     usb_return_wait(1001000);
     assert(host_time_us()==1000050&&waits==2);
-    board.host.platform.config.lifetime_deadline=5000000;
-    usb_poll_wait();assert(host_time_us()==1001050&&waits==3);
 }
 int main(void)
 {
     host_timer_handler(sunstone_deadline_irq);host_rtos_run(owner,NULL,4,6000000);
-    puts("PASS USB unpublished deadline sleeps for publication and no-IRQ retirement retries in 50 us");
+    puts("PASS USB unpublished deadline sleeps for publication and retirement retries in 50 us");
 }

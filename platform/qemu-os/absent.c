@@ -5,9 +5,11 @@
  * tasks that exist: the board starts no Type-C, power, USB host, radio or
  * network task, so none of these functions runs. An entry that does run
  * panics with its name, which turns a workload mismatch into a named stop.
- * The GPU service is not linked: its images select it with a build option
- * that the virtual board does not set. The NPU and I2S capture services are
- * linked, as in every image, and their session grants are absent. */
+ * Every image links the GPU queue; the virtual board does not (it has no
+ * PowerVR GPU and no EL3 fault page, which the GPU owner reads for a previous
+ * boot's GPU loss), and answers below as for a session without the GPU grant.
+ * The NPU and I2S capture services are linked, as in every image, and their
+ * session grants are absent. */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "platform.h"
@@ -61,6 +63,39 @@ int board_radio_profile_runtime(struct board_radio_profile *o, const struct boar
     const struct a733_board_session *s, uint8_t d[32])
 { (void)o; (void)i; (void)s; (void)d; ABSENT("radio profile"); }
 
+/* No Bluetooth controller: the radio owner, which would start it, is absent; the route table names its UART line. */
+int os_bluetooth_start(void) { return 1; }
+int os_bluetooth_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
+int os_bluetooth_pins(struct a733_pin_handoff *pins) { return pins != 0; }
+void os_bluetooth_irq(void) { ABSENT("bluetooth interrupt"); }
+
+/* No GPU (see the head of this file): each entry answers as apps/os/gpu.c does for a session that does not grant it. */
+#include "gpu_queue.h"
+#include "perf.h"
+struct ss_gpu_share;
+struct ss_grant;
+int os_gpu_queue_start_entry(void) { return 1; }
+int os_gpu_queue_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
+int os_gpu_queue_pins(struct a733_pin_handoff *pins) { return pins != 0; }
+void os_gpu_queue_irq(void) { ABSENT("GPU interrupt"); }
+void os_gpu_client_memory(void) {}
+unsigned os_gpu_queue_state(void) { return 0; }
+int os_gpu_queue_quiesce(void) { return 1; }
+int os_gpu_retire(void) { return 1; }
+int os_gpu_share_admit(const struct ss_gpu_share *s, const char *n, unsigned p, const struct ss_grant *g, struct ss_grant *q)
+{ (void)s; (void)n; (void)p; (void)g; (void)q; return 0; }
+int gpu_queue_wait(struct gpu_queue_context c, struct gpu_queue_record *out, uint32_t ticks)
+{ (void)c; (void)out; (void)ticks; return GPU_QUEUE_REFUSED; }
+int os_gpu_perf_owner(void) { return 0; }
+int os_gpu_perf_ready(void) { return 0; }
+enum a733_perf_status os_gpu_perf_action(enum a733_perf_action a, uint32_t v, uint64_t d, int s, struct a733_perf_point *p)
+{ (void)a; (void)v; (void)d; (void)s; (void)p; return A733_PERF_REFUSED; }
+
+/* The USB2 host owner and its ledger-backed NC memory (apps/os/client.c, usb-memory.c) are not linked: workload 2 starts
+ * no host task, and a failing application's host snapshot is empty. */
+struct device_memory_pool *a733_memory_uncached_init(void) { ABSENT("usb host memory"); }
+uint32_t os_usb_host_snapshot(void) { return 0; }
+
 /* The returning lifetime's units (apps/os/cpu-return*.c) are not linked: the virtual board's scenarios run the supervised
  * and resident lifetimes, whose paths test os_returning() or os_stop_requested() before any other entry. */
 #include "../../apps/os/cpu-return.h"
@@ -85,6 +120,9 @@ int os_cpu_return_devices_ready(void) { ABSENT("cpu return devices"); }
 int os_cpu_return_entry_guard(const struct a733_cpu_clock *c, const struct a733_thermal_policy *p, uint64_t now,
     int (*read)(void *, uintptr_t, uint32_t *), void *context)
 { (void)c; (void)p; (void)now; (void)read; (void)context; ABSENT("cpu return entry guard"); }
+
+/* The scan producer (apps/os/radio_scan.c) runs in the radio owner, which workload 2 does not start. */
+void os_radio_scan_step(struct board_radio *r, int result) { (void)r; (void)result; ABSENT("radio scan"); }
 
 /* The virtual board does not grant the physical radio. */
 struct board_radio;

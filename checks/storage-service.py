@@ -33,7 +33,6 @@ def main():
                                  crypto / 'monocypher.c', crypto / 'optional/monocypher-ed25519.c',
                                  'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
                                  'drivers/storage/storage_digest.c'], 'storage-service',
-                           defines=['SUNSTONE_A733_OS_RADIO_SCAN=1'],
                            includes=[ROOT / 'network/ssh', ROOT / 'apps/os', crypto, crypto / 'optional'],
                            flags=['-include', str(ROOT / 'include/a733_smp_placement.h'), '-ffunction-sections',
                                   '-fdata-sections', '-fsanitize-address-globals-dead-stripping'],
@@ -43,9 +42,9 @@ def main():
     with tempfile.TemporaryDirectory(dir=out) as directory:
         key = Path(directory) / 'host'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'queue fixture', '-f', str(key)], check=True)
-        for mode in ['rw', 'ro', 'unbound']:
+        for mode in ['rw', 'ro', 'unbound', 'nogrant']:
             subprocess.run([test, image, mode, key, key.with_suffix('.pub')], check=True)
-        print('PASS startup mount under the session bounds, file worker, application files and retirement')
+        print('PASS startup mount under the session bounds, read-only without the session\'s card-write grant, file worker, application files and retirement')
         for phases in [('prepare', 'create', 'reuse', 'session'), ('damage', 'invalid')]:
             image = out / f'{phases[0]}-card.img'
             card_image(image)

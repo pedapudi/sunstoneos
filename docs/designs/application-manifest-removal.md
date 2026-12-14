@@ -609,7 +609,7 @@ holds as follows:
   owner to clear the line before the CPU return. The boot ROM also leaves the
   USB device controller running. `checks/returning-irq-owners.py` keeps
   refusing both rows in returning images.
-- The radio row (194) follows `SUNSTONE_A733_OS_RADIO_SCAN`. The headset row
+- The radio row (194) is in every OS image that links the radio events. The headset row
   (35) follows the headset library.
 - The CPU return saves the rows the image has, as now.
 

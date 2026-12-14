@@ -32,7 +32,7 @@ TODAY = {
     'image.entry': 0x41000000,
     'image.code': (0x41000000, 0x41200000),
     'image.ram': (0x41200000, 0x42000000),
-    'image.os_rodata': (0x41200000, 0x41400000),
+    'image.os_rodata_bytes': 2 * MIB,
     'image.image_ram': (0x41000000, 0x42200000),
     'image.bss_limit': 0x42000000,
     'image.writable_ceiling': 0x41c00000,
@@ -114,10 +114,12 @@ def check_sources(record):
     linker_script(ROOT / 'apps/board-single-core/link.ld', record)
     # The OS link script: read-only data in its own block, RAM after it.
     patch = (ROOT / 'apps/os/sealed-link.patch').read_text()
-    rodata, ram = record['image']['os_rodata'], record['image']['ram']
-    require('+    RODATA (r) : ORIGIN = 0x%x, LENGTH = %dM' % (rodata[0], (rodata[1] - rodata[0]) // MIB) in patch and
-            '+    RAM (rw) : ORIGIN = 0x%x, LENGTH = %dM' % (rodata[1], (ram[1] - rodata[1]) // MIB) in patch,
-            'apps/os/sealed-link.patch: RODATA or RAM differs from the record')
+    rodata, ram = record['image']['os_rodata_bytes'], record['image']['ram']
+    require('+    .rodata : ALIGN(0x%x) {' % rodata in patch and
+            '+    __os_ram_block = __os_rodata_block + 0x%x;' % rodata in patch and
+            '+    .init_array __os_ram_block : {' in patch and
+            '+    RAM (rw) : ORIGIN = 0x%x, LENGTH = %dM' % (record['image']['entry'], (ram[1] - record['image']['entry']) // MIB) in patch,
+            'apps/os/sealed-link.patch: the read-only data block or RAM differs from the record')
     for symbol, key in (('.result', 'result'), ('.contract', 'contract')):
         match = re.search(r'\%s (0x[0-9a-f]+) \(NOLOAD\)' % symbol, cached)
         require(match and number(match[1]) == record['monitor'][key][0], 'linker script %s address differs' % symbol)
@@ -339,6 +341,11 @@ def check_image(path, record):
     image, monitor = record['image'], record['monitor']
     require(elf['e_entry'] == image['entry'], '%s: entry differs' % path)
     app = record['app_area']
+    # An OS image's text takes every 2 MiB block before its read-only data block (apps/os/sealed-link.patch), one
+    # read-only data block of os_rodata_bytes; other images keep the one CODE block.
+    code_end = symbols.get('__os_rodata_block', image['code'][1])
+    require(image['code'][1] <= code_end and not code_end % (2 * MIB) and
+            code_end + image['os_rodata_bytes'] <= image['session'], '%s: text blocks misplaced' % path)
     for segment in elf.iter_segments():
         if segment['p_type'] != 'PT_LOAD' or not segment['p_memsz']:
             continue
@@ -350,7 +357,7 @@ def check_image(path, record):
             continue
         require(image['image_ram'][0] <= low and high <= image['image_ram'][1], '%s: segment [%#x, %#x) outside image RAM' % (path, low, high))
         if segment['p_flags'] & 1:
-            require(high <= image['code'][1], '%s: executable segment outside CODE' % path)
+            require(high <= code_end, '%s: executable segment outside the text blocks' % path)
         if segment['p_filesz']:
             require(low + segment['p_filesz'] <= monitor['range'][0] or low >= image['session'], '%s: file bytes in the monitor interval' % path)
     require(symbols.get('__a733_smp_result') == monitor['result'][0], '%s: result address differs' % path)

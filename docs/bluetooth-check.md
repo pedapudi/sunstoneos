@@ -1,7 +1,6 @@
 # Bluetooth board checks
 
-Build `sunstone-a733-os-bluetooth-check` with `SUNSTONE_APPLICATION=bluetooth-check`,
-`SUNSTONE_A733_OS_RADIO_SCAN=ON`, `SUNSTONE_A733_OS_CLASSIC_PROFILES=ON`
+Build `sunstone-a733-os-bluetooth-check` with `SUNSTONE_APPLICATION=bluetooth-check`
 and `SUNSTONE_A733_BLUETOOTH_MEASURE=ON`. The radio owner runs on core 0
 so the throughput cases can collect their interrupt timings.
 
@@ -30,8 +29,8 @@ The LE HID case covers both pairing roles and the RAM-backed bond reload
 in one run. Classic peer roles and the native LE peripheral require
 their own sessions.
 
-The scratch-card bond check uses the same application target with
-`SUNSTONE_A733_OS_SD_WRITE=ON`. Supply approved storage bounds first,
+The scratch-card bond check uses the same image in a session that grants
+card writes (`--device card-write`). Supply approved storage bounds first,
 the case 2 selector second and the card fixture third. Reserve 168 bytes
 for its result. The runner admits the card-enabled executable through
 its storage-write checks.

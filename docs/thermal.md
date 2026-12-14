@@ -163,6 +163,24 @@ Those readings span 30.566 to 43.276 °C at roughly 125 ms intervals. Behavior
 near 90 °C at the owner's 25 ms sampling interval remains unmeasured.
 [Run with the largest reversal](evidence/storage.jsonl)
 
+Every session profile in `tools/session-facts.json` sets
+`cpu_critical_millicelsius` to zero, which selects the table above. A session
+may lower the CPU critical trip for a test fixture
+(`a733_thermal_policy_cpu_limit`) and can never raise it. Until 2026-12-13
+the profiles set 70 °C, a margin for the first top-point qualification runs
+(6d77a16d5) when nothing had run at raised clocks on this board; it made
+CRITICAL end a session 20 °C before the 90 °C passive trip could cool it, and
+it never traced to the vendor's zones, where 70 °C only starts fans.
+
+With the vendor trips, six cores computing at the top points (CPU-L, CPU-B and
+DSU at 1794, 2002 and 1274 MHz) for 608 s on the bare board on port 3-1 reached
+65.2 °C and no trip acted. The warmer CPU channel rose from 38.7 °C to 50 °C
+in 2.3 s and to 55 °C in 15 s, then crept up by about 1 °C a minute and
+flattened: 60.8 °C at 120 s, 62.9 °C at 300 s and 65.0 °C at 600 s. DDR peaked
+at 60.8 °C. The run never came within 25 °C of the passive trip, so the throttle
+path at 90 °C remains measured only with the 44 °C fixture trip. Board queue
+entry `1797210438139215892-8153d0fa`, image `apps/thermal-perf`, 2026-12-13.
+
 The zones that refer to sensors 5–7 describe no hardware and are
 omitted. The 1 s staleness bound equals the zones' 1000 ms polling delay. The
 5 s bound limits how long throttled work continues without temperature data.

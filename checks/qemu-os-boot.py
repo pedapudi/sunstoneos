@@ -100,20 +100,27 @@ IMAGE_TARGET = 'sunstone-a733-os'
 IMAGE_CONFIGURE = ['-DSUNSTONE_APPLICATION=', '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
                    '-DSUNSTONE_EXTERNAL_APPLICATIONS=']
 EXCLUDED = [
-    (r'^drivers/net/|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^network/(?!allocator\.c$|ssh/)|'
+    (r'^drivers/net/|^drivers/bluetooth/|^apps/os/bluetooth(-classic|-classic-audio|-classic-hfp)?\.c$|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^apps/os/radio_scan\.c$|^network/(?!allocator\.c$|ssh/)|'
      r'^apps/os/identity\.c$',
-     'the AIC8800 radio, its SDIO transport and the network task (which runs in the radio owner), and the chip-ID '
+     'the AIC8800 radio, its SDIO transport, its Bluetooth controller with the controller service and its Classic '
+     'profiles, the scan producer and the network task (all of which run in the radio owner), and the chip-ID '
      'read: the virtual board has no radio '
      '(platform/qemu-os/absent.c); apps/os/radio.c is linked and stays ungranted. The shell (network/ssh) is linked: '
      'the console and the OS command table use it'),
     (r'^drivers/crypto/|^apps/os/ce\.c$', 'the Crypto Engine and its owner, which the virtual board does not model; '
      'absent.c starts no CE owner'),
-    (r'^drivers/usb/(?!a733_usb_platform\.c$)|^apps/os/usb0\.c$|^apps/os/client\.c$|^platform/a733/typec_native\.c$',
-     'the USB controllers, Type-C and the USB2 owner: board.c gives a fixed-state USB device transport instead; the '
+    (r'^drivers/usb/(?!a733_usb_platform\.c$)|^apps/os/usb0\.c$|^apps/os/client\.c$|^apps/os/usb-memory\.c$|^platform/a733/typec_native\.c$',
+     'the USB controllers, Type-C and the USB2 owner with its NC memory: board.c gives a fixed-state USB device transport instead; the '
      'platform adapter a733_usb_platform.c is linked'),
-    (r'^drivers/storage/(sunxi_mmc|sunxi_sdio|sdio_card|a733_mmc_platform|a733_mmc_platform_native)\.c$',
-     'the SD/MMC and SDIO hosts; storage cases link platform/qemu-os/sd_hw.c, a RAM card'),
+    (r'^drivers/storage/(sunxi_mmc|sunxi_sdio|sdio_card|a733_mmc_platform|a733_mmc_platform_native)\.c$|^apps/os/large_sd\.c$',
+     'the SD/MMC and SDIO hosts and the SD0 binding: every image links platform/qemu-os/sd_hw.c, a RAM card, under the '
+     'SD0 owner'),
     (r'^drivers/i2c/a733_twi(_native)?\.c$', 'the TWI controller adapter: mmio.c models S_TWI0 and the PMIC behind it'),
+    (r'^apps/os/gpu(-share)?\.c$|^drivers/gpu/(gpu_queue|pvr_\w+|a733_gpu_(performance|platform|platform_native|power))\.c$|'
+     r'^platform/a733/gpu_\w+\.c$',
+     'the PowerVR GPU, its firmware, memory and queue owner, which the virtual board does not model: absent.c answers '
+     'that the GPU queue is idle and owns no performance block, as for a session without the GPU grant. The GPU call '
+     'stub runtime/gpu_call.S stays: the patched port links it'),
     (r'^drivers/gpu/gicv3_spi\.c$', 'the GICv3 SPI helper: board.c supplies gicv3_spi_mask, _rearm and _masked'),
     (r'^drivers/dram/', 'the DRAM decode probe, which needs the A733 DRAM controller'),
     (r'^apps/os/cpu-return(-entry|-spi)?\.c$', 'the CPU-return lifetime: absent.c answers that no CPU return is '
@@ -128,8 +135,8 @@ EXCLUDED = [
     (r'^runtime/(cxx_terminate|new_delete)\.cc$', 'the virtual board links C applications and uses the OS SMP C library'),
 ]
 # Sources the virtual board links that the image does not: apps/board/main.c, which the image links patched as
-# os-image/main.c, and the GPU call stub.
-ADDED = ['apps/board/main.c', 'runtime/gpu_call.S']
+# os-image/main.c, and the virtual SD hardware. The GPU call stub is the image's own (every image links the GPU queue).
+ADDED = ['apps/board/main.c', 'platform/qemu-os/sd_hw.c']
 _IMAGE_SOURCES, _IMAGE_SOURCES_LOCK = {}, threading.Lock()
 
 
@@ -362,6 +369,9 @@ class Image:
         done = run([LLD, '--error-limit=0', '-nostdlib', '-static', '--gc-sections', wrap, '--wrap=sunstone_deadline_register',
                     '--wrap=vApplicationGetPassiveIdleTaskMemory',
                     *['--wrap=' + w for w in wraps],
+                    # The upper-memory images' loader reads board.c's RAM disk, not the SD owner's card.
+                    *(['--wrap=os_large_device'] if '-DQEMU_OS_UPPER=1' in self.defines and
+                      '-DQEMU_OS_SD_OWNER=1' not in self.defines else []),
                     *(['--wrap=vApplicationIRQHandler'] if self.latency else []),
                     '-T', linker or ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
                     '--wrap=_impure_ptr', '--defsym=__runtime_heap_size=' + heap,
@@ -755,10 +765,10 @@ def main():
 
     def build_storage_write(name='build-storage-write', extra_defines=()):
         """The storage-write application on the write-capable owner (apps/os/sd_owner.c) over the board's RAM-disk card."""
-        image = Image(out / name, extra_defines=['-DSUNSTONE_A733_OS_SD_WRITE=1', *extra_defines],
-                      extra_sources=['apps/os/sd_owner.c', 'platform/qemu-os/sd_hw.c', 'drivers/storage/a733_storage_bounds.c'])
+        # Its session grants card writes, with the runner's bounds blob as the first input (apps/os/sd_owner.c write_granted).
+        image = Image(out / name, extra_defines=list(extra_defines))
         application = image.application('storage-write', ['apps/storage-write-test/main.c', 'apps/storage-write-test/sha256_ce.S'],
-                                        run_us=55_000_000, result_bytes=512)
+                                        devices=['card-write'], run_us=55_000_000, result_bytes=512)
         # Catch unexpected FAT reservations without overriding the registry's newlib allocator.
         application[1].append((ROOT / 'drivers/storage/fat32_rw.c',
                                ('-Drealloc=qemu_fat_realloc', '-Dfree=qemu_fat_free')))

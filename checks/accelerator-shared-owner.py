@@ -2,7 +2,9 @@
 """Build and run only the live GPU/NPU shared-owner composition cases.
 
 Cases 0-7 run in one ASan/UBSan binary on one thread. Cases 8 and 9 run the
-GPU retirement and the NPU retirement on real threads (MODEL_THREADS, see
+GPU retirement and the NPU retirement on real threads; case 10 runs the NPU
+retirement beside the DMA0 owner's final verification, the returning
+lifetime's composition of the NPU and the RAM-copy service (MODEL_THREADS, see
 checks/accelerator-shared-owner.c) in three binaries: ASan/UBSan,
 ThreadSanitizer over drivers, harness and models, and ThreadSanitizer over
 drivers and harness only (MODEL_DRIVER_RACES, which removes the ordering
@@ -33,7 +35,7 @@ import harness  # noqa: E402
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("output", type=Path)
 parser.add_argument("--compiler", default="/usr/bin/clang-21")
-parser.add_argument("--case", type=int, choices=range(10), action="append", dest="cases")
+parser.add_argument("--case", type=int, choices=range(11), action="append", dest="cases")
 parser.add_argument("--runs", type=int, default=200, help="runs of each threaded case")
 parser.add_argument("--seed", type=int, default=20261114, help="seed of the threaded cases' delays")
 parser.add_argument("--no-mutants", action="store_true", help="skip the two mutants")
@@ -50,6 +52,7 @@ sources = [
     "drivers/pinctrl/a733_pins.c", "drivers/pinctrl/a733_pin_tables.c",
     "drivers/power/a733_power_domains.c", "drivers/power/a733_pmic_consumer.c",
     GPU_POWER, "drivers/clock/a733_cpu_clock.c", "drivers/thermal/a733_thermal.c",
+    "drivers/dma/a733_dma_platform.c",
 ]
 common = [args.compiler, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
           "-fno-omit-frame-pointer", "-Iinclude", "-Ichecks", "-Ichecks/npu-startup-host"]
@@ -71,8 +74,10 @@ MUTANTS = {
 # overlaps by construction in every run; the minimum applies to the runs
 # with an invariant sample inside the GPU retirement. In case 9 it applies
 # to the runs whose local stop call lies inside the GPU retirement.
-MINIMUM = {8: 0.75, 9: 0.5}
-cases = args.cases if args.cases is not None else [0, 1, 2, 3, 4, 8, 9]
+# In case 10 it applies to the runs in which a DMA0 verification intersects
+# the NPU local stop call.
+MINIMUM = {8: 0.75, 9: 0.5, 10: 0.5}
+cases = args.cases if args.cases is not None else [0, 1, 2, 3, 4, 8, 9, 10]
 serial_cases = [c for c in cases if c < 8]
 threaded_cases = [c for c in cases if c >= 8]
 

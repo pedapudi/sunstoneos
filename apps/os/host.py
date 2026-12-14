@@ -242,6 +242,8 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
         require(len(extents[LARGE]) % abi.LARGE.size == 0 and
                 all(abi.LARGE.unpack_from(extents[LARGE], i)[0] == i // abi.LARGE.size
                     for i in range(0, len(extents[LARGE]), abi.LARGE.size)), 'Malformed large-region records.')
+    # apps/os/session.c: DMA0 is the OS's from startup (apps/os/dma-open.c); a session cannot describe it.
+    require(DMA not in extents, 'A session cannot carry a DMA0 extent: the OS owns DMA0.')
     if USB_MEMORY in extents:
         value=extents[USB_MEMORY]
         require(len(value)==64 and struct.unpack_from('<4Q',value)==(1,0x42200000,0x800000,0x7a000000),
@@ -259,6 +261,9 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
         require(port and not reserved and any(address) and address != b'\xff' * 4 and address[0] != 127 and
                 not 224 <= address[0] <= 239, 'The time server extent names no unicast address and port.')
         require(devices & abi.DEVICES['radio'], 'A time server extent needs the radio device.')
+    # apps/os/session.c: the card-write grant names its bounds, the session's first input.
+    require(not devices & abi.DEVICES['card-write'] or INPUTS in extents,
+            'The card-write device needs the card\'s write bounds as the first input.')
     if identity is not None:
         require(digest.hex() == identity, 'Session image identity differs from the image build ID.')
     run = None
@@ -267,19 +272,17 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
         # The headset device (bit 3) is retired: a headset is a Hands-Free peer of the bluetooth device (apps/os/session.c).
         require(not devices & abi.DEVICES['audio-headset'], 'The headset device is retired; use the bluetooth device.')
         capture = devices & abi.DEVICES['audio-i2s']
-
-        dedicated_audio = devices == abi.DEVICES['audio-i2s'] and AUDIO in extents
-        require(devices & 1 or flags & BIND_SID and (not capture or dedicated_audio),
-                'A session without storage requires SID binding and admits only dedicated I2S capture.')
+        # A session without USB storage binds to the board's SID; I2S capture needs no storage (apps/os/session.c).
+        require(devices & 1 or flags & BIND_SID, 'A session without storage requires SID binding.')
         workload = struct.unpack_from('<I', raw, 400)[0]
         expected = 0 if devices & 0xe2 else 0 if devices & 1 else 2
         if devices & (abi.DEVICES['radio'] | abi.DEVICES['bluetooth']):
             # The radio owner, the module's one owner, for the Wi-Fi station (radio) or the Bluetooth controller
-            # (bluetooth): the full station's workload (1) with USB storage, the scanning station's (3) without the USB
-            # host. Without the radio device the station stays off (board_radio_station, apps/os/radio.c).
-            require(workload == (1 if devices & 1 else 3), 'Board workload differs from the radio owner grant.')
+            # (bluetooth), adds the radio bit to the USB host's task set: 1 with the USB host, 3 without. Without the
+            # radio device the station stays off (board_radio_station, apps/os/radio.c).
+            require(workload == expected | 1, 'Board workload differs from the radio owner grant.')
         else:
-            require(workload == expected or workload == 4 and devices & 3 == 3, 'Board workload differs from device grant.')
+            require(workload == expected, 'Board workload differs from device grant.')
         run = decode_run(extents)
         run_placed(run)
         if capture == abi.DEVICES['audio-i2s']:

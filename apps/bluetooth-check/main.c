@@ -19,12 +19,10 @@ void bluetooth_check_init(void)
 
 void bluetooth_check_main(const struct ss_grant *grant)
 {
-#ifdef BLUETOOTH_HID_CARD_BONDS
-    /* The approved write bounds remain the runner's first input. */
-    const unsigned selector_index = 1;
-#else
-    const unsigned selector_index = 0;
-#endif
+    /* In a session that grants card writes, the LE HID case stores its bonds on the card, and the approved write bounds
+     * remain the runner's first input. */
+    const int card_bonds = grant && (grant->devices & SS_DEVICE_CARD_WRITE);
+    const unsigned selector_index = card_bonds ? 1 : 0;
     if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_BLUETOOTH) ||
         grant->region_count <= selector_index || grant->regions[selector_index].bytes != 4)
         ss_fail(0x100);
@@ -35,14 +33,14 @@ void bluetooth_check_main(const struct ss_grant *grant)
 
     struct ss_grant fixture = *grant;
     --fixture.region_count;
-#ifdef BLUETOOTH_HID_CARD_BONDS
-    if (selected != LE_HID || grant->region_count != 3)
-        ss_fail(0x100);
-    const struct ss_span inputs[] = {grant->regions[0], grant->regions[2]};
-    fixture.regions = inputs;
-#else
-    ++fixture.regions;
-#endif
+    const struct ss_span inputs[] = {grant->regions[0], grant->regions[grant->region_count > 2 ? 2 : 0]};
+    if (card_bonds) {
+        if (selected != LE_HID || grant->region_count != 3)
+            ss_fail(0x100);
+        fixture.regions = inputs;
+    } else {
+        ++fixture.regions;
+    }
 
     const struct ss_ble *le = NULL;
     const struct ss_bluetooth_classic *classic = NULL;

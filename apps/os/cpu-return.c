@@ -55,13 +55,13 @@ __attribute__((noinline)) static _Noreturn void fail_cutoff(void)
         os_application_progress_site(),__builtin_return_address(0));
     platform_exit(0x73c);
 }
+/* A session that grants the GPU retires its linear queue in the return phase, which takes up to 2 s of the reserve
+ * (apps/os/gpu.c); every other session's return phase starts at the ordinary cutoff. */
+static int gpu_granted(void){return !!(os_session_devices()&SS_DEVICE_GPU);}
 static uint64_t completion_cutoff(void)
 {
-#ifdef SUNSTONE_A733_OS_GPU_LINEAR
-    return (board.session.deadline_us-(OS_CPU_RETURN_RESERVE_US-2000000))*24;
-#else
+    if(gpu_granted())return (board.session.deadline_us-(OS_CPU_RETURN_RESERVE_US-2000000))*24;
     return os_cpu_return_cutoff();
-#endif
 }
 /* A refusal records why: board_live_refusal() bits, bit 31 for the last
  * 10 ms before the deadline, and the deadline in seconds in the site. */
@@ -196,15 +196,11 @@ static struct os_quiesce terminal_quiesce={.owner=OS_QUIESCE_TERMINAL_OWNER,
 int os_cpu_return_start(void)
 {
     /* Every lifetime registers the PMIC and terminal owners and creates the terminals: a resident stop parks the
-     * secondary cores with them. Only the returning lifetime checks its workload and deadline. */
+     * secondary cores with them. Only the returning lifetime checks its deadline. Every image registers the radio
+     * owner's quiesce and the USB host's and Type-C's retirement (apps/os/client.c usb_return_poll), so any workload
+     * the session decode computed from the device grant can return. */
     if(!os_returning())goto owners;
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
-    if(board.session.workload!=3||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
-#elif defined(SUNSTONE_A733_USB_RETURN)
-    if(board.session.workload!=0||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
-#else
-    if(board.session.workload!=2||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
-#endif
+    if(board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
 owners:
     providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);
     providers.shared.pin_native.locks.now=SS_STACK_BIND(a733_pin_lock.now,return_pin_now);
@@ -224,9 +220,7 @@ void os_cpu_return_begin(const uint8_t *text,size_t bytes)
 {
     if((!text&&bytes)||bytes>os_application_result_capacity()||os_stop_requested()||
        a733_smp_counter()>=completion_cutoff())fail(0x738);
-#ifdef SUNSTONE_A733_OS_GPU_LINEAR
-    if(!os_gpu_return_ready())fail(0x740);
-#endif
+    if(gpu_granted()&&!os_gpu_return_ready())fail(0x740);
     if(!os_cpu_return_devices_ready())fail(0x741);
     const struct ss_result *result=os_application_result();
     if(result->magic!=SS_RESULT_MAGIC||result->status!=SS_RESULT_FINISHED||result->payload_bytes!=bytes)fail(0x738);
@@ -385,11 +379,9 @@ void os_cpu_return_supervise(void)
         /* The radio's stall watch (apps/os/radio.c), in images with the radio station. */
         if(os_radio_watch)os_radio_watch();
         uint64_t cutoff=os_cpu_return_cutoff();
-#ifdef SUNSTONE_A733_OS_GPU_LINEAR
         /* The recognizer starts this phase before its original cutoff, after
          * every inference worker stopped. Recognition itself gets no extension. */
         if(os_gpu_return_started())cutoff=completion_cutoff();
-#endif
         if(a733_smp_counter()>=cutoff)fail_cutoff();
         return;
     }
@@ -505,6 +497,10 @@ int os_stop_supervise(void *supervisor)
     const uint64_t now=a733_smp_counter()/24;
     const enum os_stop_target t=os_stop_target();
     const int halt=t==OS_STOP_HALT;
+    /* Only a reboot keeps the running policy word: if its stop hangs, WDT0's reset still boots the card, which is where
+     * the reboot goes. Every other target ends serving (FEL, a deadline, a CRITICAL reading, a halt awaiting power-off),
+     * so a hang in it takes the gate's warm path to FEL (apps/os/watchdog.c os_watchdog_policy). */
+    if(t!=OS_STOP_REBOOT&&os_watchdog_policy(supervisor,0)!=1)return 0;
     if(halt&&atomic_load_explicit(&halted,memory_order_acquire)){
         /* A bounded session's run ends at its finish time even when halted (D2): the halt becomes its DEADLINE reset,
          * inside the session's lifetime, which renewal must not outlive. */

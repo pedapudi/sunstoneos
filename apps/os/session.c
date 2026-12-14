@@ -5,9 +5,6 @@
 #include "a733_storage_digest.h"
 #include "a733_admission_refusal.h"
 #include "boot.h"
-#ifdef SUNSTONE_A733_OS_USB_CLASSES
-#include "a733_usb_memory.h"
-#endif
 #include <string.h>
 #ifdef SUNSTONE_A733_OS_USB_JPEG
 #include "../jpeg/a733_jpeg_application.h"
@@ -90,23 +87,6 @@ static int run_placed(const struct ss_input_fact *in,unsigned inputs,const struc
 }
 static int extent_copy(const void *raw,size_t length,uint32_t type,void *target,size_t expected)
 {size_t bytes=0;const void *p=session_extent(raw,length,type,&bytes);if(!p||bytes!=expected)return 0;memcpy(target,p,bytes);return 1;}
-#ifdef SUNSTONE_A733_OS_USB_CLASSES
-static int usb_memory_extent_valid(const void *raw,size_t length)
-{
-    size_t bytes=0;const struct ss_usb_memory_extent *m=session_extent(raw,length,SS_EXTENT_USB_MEMORY,&bytes);
-#if defined(SUNSTONE_USB_LEDGER_MEMORY) && SUNSTONE_USB_LEDGER_MEMORY
-    /* Ledger backing is allocated after admission; a linked-reservation
-     * extent cannot describe it. */
-    (void)bytes;
-    return !m;
-#else
-    /* Optional geometry describes the immutable linked allocation. Physical
-     * ownership is established by the runner, not an evidence digest here. */
-    return !m || (bytes==sizeof(*m)&&m->version==1&&m->base==A733_USB_MEMORY_BASE&&
-        m->bytes==A733_USB_MEMORY_BYTES&&m->alias==A733_USB_MEMORY_ALIAS_BASE);
-#endif
-}
-#endif
 /* The declared time server: a unicast address (not 0, broadcast, loopback or multicast), a port, zero padding, and a
  * session that grants the radio. */
 static int time_server_valid(const void *raw,size_t length,uint32_t devices)
@@ -143,62 +123,42 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
      * the checks below refuse a device whose service is absent. The USB0 device controller is routed only in resident
      * images, and the returning lifetime refuses its grant (apps/os/grants.c). */
     if(memcmp(h->image_sha256,a733_smp_build_id,32))REFUSE(A733_DECODE_IMAGE);
-#ifdef SUNSTONE_A733_OS_USB_CLASSES
-    if(!usb_memory_extent_valid(raw,bytes))REFUSE(A733_DECODE_EXTENT);
-#else
+    /* The USB host's memory comes from the ledger after admission (apps/os/usb-memory.c); a session cannot describe it. */
     if(session_extent(raw,bytes,SS_EXTENT_USB_MEMORY,NULL))REFUSE(A733_DECODE_EXTENT);
-#endif
+    /* DMA0 is the OS's from startup (apps/os/dma-open.c); a session cannot describe it either. */
+    if(session_extent(raw,bytes,SS_EXTENT_DMA,NULL))REFUSE(A733_DECODE_EXTENT);
     if(!time_server_valid(raw,bytes,h->devices))REFUSE(A733_DECODE_EXTENT);
+    /* The card-write grant names its bounds: the session's first input (apps/os/sd_owner.c os_sd_session_bounds). */
+    if((h->devices&SS_DEVICE_CARD_WRITE)&&!session_extent(raw,bytes,SS_EXTENT_INPUTS,NULL))REFUSE(A733_DECODE_EXTENT);
     /* The headset device is retired: a Bluetooth headset is a Hands-Free peer of the bluetooth device's HFP gateway
      * (include/sunstone_classic.h), and no image grants bit 3. */
     if(h->devices&SS_DEVICE_AUDIO_HEADSET)REFUSE(A733_DECODE_DEVICES);
-    const uint32_t capture=h->devices&SS_DEVICE_AUDIO_I2S;
-#ifndef SUNSTONE_A733_OS_USB_CLASSES
-    if(h->devices&(SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA))REFUSE(A733_DECODE_DEVICES);
-    if((h->devices&SS_DEVICE_USB_KEYBOARD)&&!(h->devices&SS_DEVICE_USB_STORAGE))REFUSE(A733_DECODE_DEVICES);
-#endif
-    if(!(h->devices&SS_DEVICE_USB_STORAGE)){
-        int audio_return=0;
-#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
-        audio_return=os_lifetime()==A733_LIFETIME_RETURN&&h->devices==SS_DEVICE_AUDIO_I2S;
-#endif
-        if((capture&&!audio_return)||!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
-    }
-    /* The video decoder and encoder are linked only into an image whose application lists them in LIBRARIES, the GPU
-     * service only into a GPU image and the radio station only into its own build. */
+    /* A session without USB storage binds to the board's SID, which the loader checks (include/sunstone_session.h). I2S
+     * capture needs no storage: the stream goes to the application (ss_capture), not to a file on a USB stick. */
+    if(!(h->devices&SS_DEVICE_USB_STORAGE)&&!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
+    /* The video decoder and encoder are linked only into an image whose application lists them in LIBRARIES. */
     if((h->devices&SS_DEVICE_VIDEO_DECODE)&&!os_video_decode_start)REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_VIDEO_ENCODE)&&!os_video_encode_start)REFUSE(A733_DECODE_DEVICES);
-#ifndef SUNSTONE_A733_OS_RADIO_SCAN
-    if(h->devices&(SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH))REFUSE(A733_DECODE_DEVICES);
-#endif
-#ifndef SUNSTONE_A733_OS_GPU
-    if(h->devices&SS_DEVICE_GPU)REFUSE(A733_DECODE_DEVICES);
-#endif
     memset(out,0,sizeof(*out));memcpy(&out->board,raw,sizeof(out->board));
     /* The prefix retains the board startup's existing task-selection value.
      * It must agree with the device grant until that board hook is replaced. */
-    uint32_t workload=(h->devices&SS_DEVICE_USB_STORAGE)?((h->devices&SS_DEVICE_USB_KEYBOARD)?4:0):2;
-#ifdef SUNSTONE_A733_OS_USB_CLASSES
-    if(h->devices&(SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA))workload=0;
-#endif
+    /* USB storage and every USB class device (keyboard, mouse, serial, camera) are served by the USB host: workload 0. */
+    uint32_t workload=(h->devices&(SS_DEVICE_USB_STORAGE|SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|
+                                   SS_DEVICE_USB_CAMERA))?0:2;
     /* The radio owner owns the AIC8800 module for every client of it: the Wi-Fi station (the radio device) and the
-     * Bluetooth controller (the bluetooth device). Either device needs this image's radio workload in the board prefix,
-     * which makes main.c create the owner and EL3 read the radio profile: the full station (1) runs with USB storage,
-     * the scanning station (3) without the USB host. Without the radio device the station stays off: the radio runs
-     * only to the firmware stage then (board_radio_station, apps/os/radio.c). Without either device a radio workload
-     * differs from the computed one and is refused below. */
+     * Bluetooth controller (the bluetooth device). Either device adds the radio bit to the workload, which makes main.c
+     * create the owner beside whatever USB host tasks the other devices select, and EL3 read the radio profile. Without
+     * the radio device the station stays off: the radio runs only to the firmware stage then (board_radio_station,
+     * apps/os/radio.c). */
     const int radio=!!(h->devices&(SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH));
-    if(radio){
-        if(out->board.workload!=OS_RADIO_WORKLOAD||
-           !(h->devices&SS_DEVICE_USB_STORAGE)!=(out->board.workload==3))REFUSE(A733_DECODE_DEVICES);
-        workload=out->board.workload;
-    }
+    if(radio)workload|=1u;
     if(out->board.workload!=workload)REFUSE(A733_DECODE_WORKLOAD);
     if(!extent_copy(raw,bytes,SS_EXTENT_THERMAL,&out->magic,A733_OS_SESSION_BYTES-SS_SESSION_PREFIX_BYTES))REFUSE(A733_DECODE_EXTENT);
     /* Each service extent that the session carries is copied and grants its service. A service is granted only when
      * the image has it, and the I2S receive record only with the I2S device. An absent record grants nothing. */
     if(radio)out->granted|=OS_GRANT_RADIO; /* the radio owner, whichever of its clients the session grants */
     if(h->devices&SS_DEVICE_USB_DEVICE)out->granted|=OS_GRANT_USB0;
+    if(os_dma_owned())out->granted|=OS_GRANT_DMA; /* the RAM-copy service, on the DMA0 the OS owns */
     {
         /* The declared records (apps/os/os-services.h). need is 0 for an optional record, OS_RECORD_LINKED for one the
          * image requires whenever it links the service, or the device bit that the session holds exactly when the record
@@ -240,9 +200,7 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
        jpeg->supply_uv!=800000||jpeg->supply_rail!=A733_RAIL_DCDC2||
        jpeg->iommu_gates[0]!=0x10007||jpeg->iommu_gates[1]!=0x10007)REFUSE(A733_DECODE_EXTENT);
     if((out->granted&OS_GRANT_NPU)&&jpeg->pck_client==out->npu.pck_client)REFUSE(A733_DECODE_EXTENT);
-#ifdef SUNSTONE_A733_OS_GPU
     if(jpeg->pck_client==OS_GPU_CLIENT)REFUSE(A733_DECODE_EXTENT);
-#endif
     const uint64_t owners[]={out->board.pmic_owner,out->board.usb0_owner,out->board.typec_owner,
         out->board.usb2_owner,out->thermal_owner,out->board.latch_owner,out->board.latch_m_owner};
     for(unsigned i=0;i<sizeof(owners)/sizeof(owners[0]);++i)if(jpeg->owner==owners[i])REFUSE(A733_DECODE_EXTENT);

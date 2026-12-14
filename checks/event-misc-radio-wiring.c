@@ -32,6 +32,8 @@ static unsigned no_deadline;
 static uint64_t board_runtime_deadline_us(void){return no_deadline?0:5000000;}
 static int board_radio_external_failure(void *r){assert(r==&radio);return 0;}
 static enum board_radio_result board_radio_poll(void *r){assert(r==&radio);++polls;return BOARD_RADIO_PENDING;}
+/* The scan publication (apps/os/radio.c) is outside these loops' wiring: a pending result publishes nothing. */
+static void os_radio_scan_step(void *r,int result){assert(r==&radio&&result==BOARD_RADIO_PENDING);}
 static int board_radio_client_poll(void *r){assert(r==&radio);++polls;return 1;}
 static int board_radio_client_result(void *r,unsigned *verified){assert(r==&radio);*verified=0;return 0;}
 static int a733_radio_platform_clean(void *p){assert(p==&radio.platform);return 1;}

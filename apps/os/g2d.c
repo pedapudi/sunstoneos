@@ -44,9 +44,7 @@ static struct ss_obs_writer observed_clock;
 #include "sunstone_g2d.h"
 #include <stdatomic.h>
 #include <string.h>
-#ifdef SUNSTONE_A733_OS_GPU
 _Static_assert(OS_GPU_CLIENT==7u,"the G2D client choice skips the GPU queue's client");
-#endif
 
 #define CCU UINT32_C(0x02002000)
 #define R_CCU UINT32_C(0x07010000)

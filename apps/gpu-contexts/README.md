@@ -15,7 +15,7 @@ checks each output and closes both contexts. The return receipt counts five GPU
 jobs. The result includes the three context generations, checksums and times
 from kick to completion.
 
-Select `SUNSTONE_APPLICATION=gpu-contexts` and `SUNSTONE_A733_OS_GPU=ON`. The
+Select `SUNSTONE_APPLICATION=gpu-contexts`. The
 returning session grants the GPU and CPU clocks, uses `host.py` to decode the
 result and reserves 72 result bytes. It has no input files. Each blocking queue
 call has a one-second bound. Allow 25 seconds for the workload and five seconds

@@ -31,11 +31,9 @@ const unsigned os_stack_task_base __attribute__((used, retain)) =
 int os_scheduler_tasks_prepare(void)
 {
     unsigned count = os_stack_task_base;
-#ifdef SUNSTONE_A733_OS_GPU
     unsigned peers;
     if (!os_application_gpu_peer_capacity(&peers) || peers > UINT_MAX - count) return 0;
     count += peers;
-#endif
     for (const unsigned *part = __start_sunstone_task_counts; part != __stop_sunstone_task_counts; ++part) {
         if (*part > UINT_MAX - count) return 0;
         count += *part;
@@ -47,9 +45,7 @@ int os_scheduler_tasks_prepare(void)
  * records only when the session grants them. */
 static struct a733_gpu_resource_client pck_clients[
     3 /* USB2, NPU, G2D */
-#ifdef SUNSTONE_A733_OS_GPU
     +1
-#endif
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
     +1
 #endif
@@ -84,9 +80,7 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
     size_t count=0;
     if(a733_board_host_workload(session->board.workload))pck_clients[count++].id=session->board.pck_client;
     if(session->granted&OS_GRANT_NPU)pck_clients[count++].id=session->npu.pck_client;
-#ifdef SUNSTONE_A733_OS_GPU
     pck_clients[count++].id=OS_GPU_CLIENT;
-#endif
 #ifdef SUNSTONE_A733_OS_USB_JPEG
     size_t bytes=0;
     const struct a733_jpeg_session *jpeg=os_session_extent(board_session_sealed(),SS_EXTENT_JPEG,&bytes);
@@ -162,22 +156,16 @@ __attribute__((used,retain)) const struct os_service os_services[OS_SERVICES] = 
     {APPLICATION_ROW,0},      /* the window is os_application_window_us (ss_progress_window) */
     OS_SERVICE_TABLE
 };
-#ifdef SUNSTONE_BOARD_USB2_IRQ
 extern void board_host_irq(void);
-#endif
 #ifdef SUNSTONE_A733_HW_FACTS
 extern void os_hw_facts_irq(void);
 #endif
-#if defined(SUNSTONE_A733_OS_SD_WRITE) || defined(SUNSTONE_A733_OS_LARGE_SD)
 extern void os_sd_irq(void);
-#endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
 extern void os_radio_irq(void);
 #endif
 extern void os_ce_irq(void);
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
 extern void os_bluetooth_irq(void);
-#endif
 extern void os_g2d_irq(void);
 extern void os_video_decode_irq(void);
 extern void os_video_encode_irq(void);
@@ -188,46 +176,37 @@ const struct a733_irq_route a733_irq_routes[] = {
     /* GPIOL (r_pio GIC_SPI 198), whose one EINT is PL9, the FUSB302 INT_N; the Type-C provider (apps/os/typec-wait.h)
      * enables the line. */
     {230,0,0xd8,os_typec_irq},
-#ifdef SUNSTONE_BOARD_USB2_IRQ
     {187,0,0xd8,board_host_irq},
-#endif
     /* The NPU's line, in every image; the hardware-facts probe takes it itself. */
 #ifndef SUNSTONE_A733_HW_FACTS
     {97,OS_NPU_CORE,0xd8,os_npu_irq},
 #endif
-#if defined(SUNSTONE_A733_OS_SD_WRITE) || defined(SUNSTONE_A733_OS_LARGE_SD)
+    /* SMHC0, the microSD card's controller: its SD0 owner (apps/os/sd_owner.c) is in every image. */
     {193,0,0xd8,os_sd_irq},
-#endif
     /* UART1: the Bluetooth controller service's H4 port (apps/os/bluetooth.c). The service runs on the radio owner, so
      * the line goes to the radio owner's core (A733_SMP_NETWORK_CORE), and the handler's notification wakes its owner on
      * the same core. */
-#if defined(SUNSTONE_A733_OS_RADIO_SCAN)
     {35,A733_SMP_NETWORK_CORE,0xd8,os_bluetooth_irq},
-#endif
     /* Every linked service's line is routed here, and each owner enables its line at start or at open. A line whose owner
      * never starts stays quiet: its controller is unpowered or held in reset until the owner starts it, as for a device that
-     * a session does not grant. The radio module's line is routed in the radio station's build (SUNSTONE_A733_OS_RADIO_SCAN),
-     * the one image whose sessions start its owner. It goes to the radio owner's core (A733_SMP_NETWORK_CORE), where
+     * a session does not grant. The radio module's line goes to the radio owner's core (A733_SMP_NETWORK_CORE), where
      * a733_radio_events_begin requires it. */
-#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_RADIO_IRQ
     {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},
 #endif
     /* Non-secure Crypto Engine completion interrupt (GIC SPI 168, INTID 200), in every image: the CE owner
      * (apps/os/ce.c) runs on core 0, where a733_ce_events_begin requires the route. Secure INTID 201 stays
      * permanently masked. */
     {200,0,0xd8,os_ce_irq},
-    /* DMA0's one line: in an image with the RAM-copy service the handler of whichever of the two the session granted.
-     * The I2S stream owns the line in resident images and in the returning audio fixture. The hardware-facts
-     * probe takes the line itself. */
+    /* DMA0's one line, to the pool's owner: the I2S stream's when the session grants it, which then also serves the
+     * RAM-copy channels, the RAM-copy service's otherwise (os_dma0_irq). The hardware-facts probe takes the line
+     * itself. */
 #ifndef SUNSTONE_A733_HW_FACTS
-#ifdef SUNSTONE_A733_OS_DMA
     {143,0,0xd8,os_dma0_irq},
-#elif defined(SUNSTONE_IMAGE_RESIDENT) || defined(SUNSTONE_A733_OS_AUDIO_RETURN)
-    {143,0,0xd8,os_audio_irq},
 #endif
-#endif
-    /* The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker. */
-#ifdef SUNSTONE_A733_OS_GPU
+    /* The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker. The hardware-facts probe
+     * takes the line itself. */
+#ifndef SUNSTONE_A733_HW_FACTS
     {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},
 #endif
     /* The header GPIO class's one bank (GPIOD, non-secure, INTID 105): its owner enables the line at the first edge pin's open. */

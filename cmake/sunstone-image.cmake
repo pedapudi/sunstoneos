@@ -222,7 +222,7 @@ function(add_sunstone_image target)
     set(app_archive "-Wl,--whole-archive" "${app_archive}" "-Wl,--no-whole-archive")
   endif()
   target_link_libraries(${target} PRIVATE sunstone-os-settings sunstone-a733-os-core ${devices}
-    ${app_archive} a733-board-usb2-host)
+    ${app_archive} a733-os-usb2-host)
   # The image's tables route the USB0 device controller only in the resident lifetime (apps/os/image-tables.c).
   if(IMAGE_LIFETIME STREQUAL "supervised")
     target_compile_definitions(${target} PRIVATE SUNSTONE_IMAGE_RESIDENT=1)
@@ -234,28 +234,22 @@ function(add_sunstone_image target)
     target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/runtime/pmu_result.c")
     target_link_options(${target} PRIVATE -Wl,--wrap=ss_activity_begin -Wl,--wrap=ss_activity_end -Wl,--wrap=ss_finish)
   endif()
-  # The SD0 binding of the large-region loader and its transfer buffers: only where the card is used in large pieces, in a
-  # write-capable build or for an application that lists the loader in LIBRARIES.
-  set(image_uses_card ${SUNSTONE_A733_OS_SD_WRITE})
   set(app_libraries)
   set(app_runtime)
   if(IMAGE_APPLICATION)
     get_target_property(app_libraries ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_LIBRARIES)
     get_target_property(app_runtime ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_RUNTIME_LIBRARIES)
-    if("sunstone-a733-os-sd" IN_LIST app_libraries)
-      set(image_uses_card ON)
-      list(REMOVE_ITEM app_libraries sunstone-a733-os-sd)
-    endif()
+    # Every image links the SD0 binding below; an application that still lists it adds nothing.
+    list(REMOVE_ITEM app_libraries sunstone-a733-os-sd)
   endif()
   if(SUNSTONE_MICROPYTHON AND "sunstone-a733-os-ssh" IN_LIST app_libraries)
     # Include references to data as well as calls, so the IRQ proof can check who can reach VM method tables.
     target_link_options(${target} PRIVATE -Wl,--cref)
   endif()
-  if(image_uses_card)
+  # The SD0 binding of the owner task and the large-region loader (apps/os/large_sd.c); the sd start row of the image's
+  # tables counts the owner's deadline slot (apps/os/os-services.h).
+  if(TARGET sunstone-a733-os-sd)
     target_link_libraries(${target} PRIVATE sunstone-a733-os-sd)
-    # A read-only image's tables then count the loader's deadline owner (apps/os/os-services.h, OS_LARGE_SD_DEADLINES); in
-    # a write-capable image the sd start row counts the owner instead, and the loader adds no slot.
-    target_compile_definitions(${target} PRIVATE SUNSTONE_A733_OS_LARGE_SD=1)
   endif()
   # Services with large dependencies (the video decoder and encoder) are linked
   # because the application's registration lists them in LIBRARIES (add_sunstone_application); each carries the definition

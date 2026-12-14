@@ -251,7 +251,7 @@ def dry_run(queue, job, wifi, entry):
     real_load = images.load
     stubs = {'storage_bounds': stub}
     with patch.object(images, 'inspect', return_value=info), patch.object(images, 'policy'), \
-         patch.object(images, 'dma_admission', return_value=None), patch.object(board, 'application_inputs'), \
+         patch.object(board, 'application_inputs'), \
          patch.object(images, 'symbols', return_value={'ss_wifi_credential': (0x41000000, 4)}), \
          patch.object(images, 'load', side_effect=lambda n, p: stubs[n] if n in stubs else real_load(n, p)), \
          contextlib.redirect_stdout(io.StringIO()):
@@ -482,7 +482,7 @@ def main():
     board_side_cases(wifi, work)
     card_check = work/'card-wifi'
     subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'include'),
-                    '-I', str(ROOT/'checks/deadline-host'), '-DSUNSTONE_A733_OS_SD_WRITE', '-DSUNSTONE_A733_OS_RADIO_SCAN',
+                    '-I', str(ROOT/'checks/deadline-host'),
                     '-ffunction-sections', '-Wl,--gc-sections',
                     str(ROOT/'checks/card-wifi.c'), str(ROOT/'apps/os/wifi_card.c'),
                     str(ROOT/'apps/os/wifi-card-format.c'),

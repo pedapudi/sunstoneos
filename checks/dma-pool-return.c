@@ -66,7 +66,10 @@ int __wrap_a733_platform_lock_enter(struct a733_platform_locks *p,enum a733_plat
     return result;
 }
 
-static unsigned channel(unsigned offset) {return (0x100+offset)/4;}
+/* Case 6 runs its copy on channel 1, the RAM-copy channel beside the I2S stream's channel 0, as job 1. */
+#define COPY (DMA_RETURN_CASE==6?1u:0u)
+#define COLD (DMA_RETURN_CASE==2||DMA_RETURN_CASE==5||DMA_RETURN_CASE==6)
+static unsigned channel(unsigned offset) {return (0x100+COPY*0x40+offset)/4;}
 static uint32_t *reg(uintptr_t address)
 {
     if(address>=CCU && address<CCU+sizeof(ccu))return &ccu[(address-CCU)/4];
@@ -84,7 +87,7 @@ int __wrap_a733_dma_platform_native_read(void *cookie,uintptr_t address,uint32_t
 int __wrap_a733_dma_platform_native_write(void *cookie,uintptr_t address,uint32_t value)
 {
     (void)cookie;
-    configASSERT((DMA_RETURN_CASE==2||DMA_RETURN_CASE==5)&&!retirement_started);
+    configASSERT(COLD&&!retirement_started);
     configASSERT(xTaskGetCurrentTaskHandle()==session.bootstrap&&!session.startup.retired);
     configASSERT(address==CCU+0x704||address==CCU+0x5e4||address==DMA+0x28||address==DMA+0x34||address==DMA+0x38);
     *reg(address)=value;return 1;
@@ -101,20 +104,21 @@ static uint32_t read_dma(void *cookie,uintptr_t address)
     configASSERT(cookie==&session.native);worker();
     if(started&&!moved){
         const uint32_t *d=(const void *)(uintptr_t)dma[channel(8)];
-        configASSERT(d==(const void *)session.jobs[0].transfer.descriptors.cpu);
-        configASSERT(d[1]==session.mappings[0][0].bus&&d[2]==session.mappings[0][1].bus&&d[3]==1024);
+        configASSERT(d==(const void *)session.jobs[COPY].transfer.descriptors.cpu);
+        configASSERT(d[1]==session.mappings[COPY][0].bus&&d[2]==session.mappings[COPY][1].bus&&d[3]==1024);
         memcpy((void *)(uintptr_t)d[2],(const void *)(uintptr_t)d[1],d[3]);
         dma[channel(0x38)]|=4;moved=1;
     }
     if(started&&!dma[channel(0)])dma[0x30/4]=0;
+    /* The stream's channel is never opened: a read of its registers sees the cold reset values. */
     return *reg(address);
 }
 static void write_dma(void *cookie,uintptr_t address,uint32_t value)
 {
     configASSERT(cookie==&session.native);worker();
-    configASSERT(address>=DMA+0x100&&address<DMA+0x140);
-    unsigned r=address-DMA-0x100;
-    if(r==0&&value){started=1;dma[0x30/4]=1;}
+    configASSERT(address>=DMA+0x100+COPY*0x40&&address<DMA+0x140+COPY*0x40);
+    unsigned r=address-DMA-0x100-COPY*0x40;
+    if(r==0&&value){started=1;dma[0x30/4]=1u<<COPY;}
     if(r==0x38)*reg(address)&=~value;else *reg(address)=value;
 }
 static void cache(void *cookie,enum a733_dma_cache op,void *cpu,size_t bytes)
@@ -176,7 +180,7 @@ static int mask(void *cookie)
 }
 static struct dma_service_reply request(enum dma_service_operation op,uint64_t timeout)
 {
-    struct dma_service_request request={.operation=op,.timeout=timeout};
+    struct dma_service_request request={.operation=op,.job=op==DMA_SERVICE_RETIRE?0:COPY,.timeout=timeout};
     struct dma_service_reply reply;uint64_t ticket;
     configASSERT(dma_service_send(&session.service,&request,100,&ticket));
     configASSERT(dma_service_collect(&session.service,ticket,&reply,100));return reply;
@@ -209,7 +213,7 @@ static void client(void *unused)
     saved_allocation=session.pool->allocations[session.lease.slot];
     struct dma_service_reply reply={0};
     if(DMA_RETURN_CASE!=5){
-        unsigned char *src=session.mappings[0][0].cpu,*dst=session.mappings[0][1].cpu;
+        unsigned char *src=session.mappings[COPY][0].cpu,*dst=session.mappings[COPY][1].cpu;
         for(unsigned i=0;i<4096;++i){src[i]=(unsigned char)(i*29);dst[i]=0xa5;}
         configASSERT(request(DMA_SERVICE_OPEN,0).result==DMA_SERVICE_OK);
         configASSERT(request(DMA_SERVICE_SUBMIT,frequency/100).result==DMA_SERVICE_OK);
@@ -219,6 +223,8 @@ static void client(void *unused)
         configASSERT(request(DMA_SERVICE_REAP,0).result==DMA_SERVICE_OK);
         configASSERT(request(DMA_SERVICE_CLOSE,0).phase==DMA_SERVICE_CLOSED);
     }else configASSERT(session.periods==4&&session.service.channels[0].phase==DMA_SERVICE_CLOSED);
+    if(DMA_RETURN_CASE==6)configASSERT(session.service.channels[0].phase==DMA_SERVICE_CLOSED&&
+        session.service.channels[0].owner==DMA_SERVICE_CLIENTS);
     configASSERT(a733_dma_pool_session_retire(&session)==-1);
     struct dma_service_request retire={.operation=DMA_SERVICE_RETIRE};uint64_t ticket;
     configASSERT(dma_service_send(&session.service,&retire,100,&ticket));
@@ -244,7 +250,7 @@ static void client(void *unused)
     if(DMA_RETURN_CASE==3)configASSERT(observed_deadline==return_bound);
     else configASSERT(observed_deadline>=before+50000&&observed_deadline<before+100000);
     for(unsigned i=0;i<1000&&!atomic_load_explicit(&session.retired,memory_order_acquire);++i)vTaskDelay(1);
-    configASSERT(DMA_RETURN_CASE==0||DMA_RETURN_CASE==2||DMA_RETURN_CASE==3||DMA_RETURN_CASE==5);
+    configASSERT(DMA_RETURN_CASE==0||DMA_RETURN_CASE==2||DMA_RETURN_CASE==3||DMA_RETURN_CASE==5||DMA_RETURN_CASE==6);
     configASSERT(a733_dma_pool_session_retire(&session)==1&&session.startup.retired);
     configASSERT(!session.startup.retire_fault&&!session.startup.platform.retire_fault);
     configASSERT(session.startup.retire_token_result==A733_CLOCK_OK);
@@ -252,7 +258,8 @@ static void client(void *unused)
     configASSERT(!session.startup.register_held&&xSemaphoreGetMutexHolder(locks.mutex[0])==NULL);
     preserved();unsigned last=platform_reads;
     for(unsigned i=0;i<10;++i){vTaskDelay(1);configASSERT(a733_dma_pool_session_retire(&session)==1);preserved();configASSERT(platform_reads==last);}
-    platform_puts(DMA_RETURN_CASE==5?
+    platform_puts(DMA_RETURN_CASE==6?
+        "PASS DMA pool return: one DMA0 owner copies on its RAM channel beside the I2S stream's and retires both\n":DMA_RETURN_CASE==5?
         "PASS DMA pool return: unopened stream keeps descriptor/period allocation and retires cold controller\n":DMA_RETURN_CASE==2?
         "PASS DMA pool return: cold-started controller retains admitted initial policy and verifies final routes\n":DMA_RETURN_CASE==3?
         "PASS DMA pool return: shared return bound clamps final verification and refuses extension\n":
@@ -284,13 +291,40 @@ void kernel_main(void)
         .allowed={.fabric={0x03000002,0x82000001,0x84000001},.rate_hz={200000000,400000000,200000000},
             .expected_cpu=1,.desired_cpu=1,.owner=7,.handoff=123,.deadline_us=initial_deadline},
         .controller=DMA,.evidence=123,.owned_channels=0xffff,.service_channels=1,.established=A733_DMA_HANDOFF_REQUIRED};
-    if(DMA_RETURN_CASE==2||DMA_RETURN_CASE==5){handoff.allowed.cold=1;handoff.allowed.expected_cpu=0;handoff.allowed.route_change_mask=1;}
-    const struct a733_dma_pool_config config={&handoff,&clock_source,&registry,&locks,frequency/100,1024,4,1,fatal,NULL};
-    configASSERT(DMA_RETURN_CASE==5?
+    if(COLD){handoff.allowed.cold=1;handoff.allowed.expected_cpu=0;handoff.allowed.route_change_mask=1;}
+    if(DMA_RETURN_CASE==6){handoff.service_channels=3;handoff.allowed.desired_cpu=3;handoff.allowed.route_change_mask=3;}
+    struct a733_dma_pool_config config={&handoff,&clock_source,&registry,&locks,frequency/100,1024,4,1,fatal,NULL,0};
+    if(DMA_RETURN_CASE==6){
+        /* A RAM-only session takes every service channel; naming RAM channels there is refused, as is a RAM channel
+         * outside the service channels. */
+        config.ram_channels=2;
+        configASSERT(!a733_dma_pool_session_init(&session,&config));
+        config.ram_channels=4;
+        configASSERT(!a733_dma_pool_session_stream_init(&session,&config,&stream_profile,4,8192));
+        config.ram_channels=2;
+    }
+    configASSERT(DMA_RETURN_CASE==5||DMA_RETURN_CASE==6?
         a733_dma_pool_session_stream_init(&session,&config,&stream_profile,4,8192):
         a733_dma_pool_session_init(&session,&config));
-    configASSERT(session.count==1&&session.extent.bytes==(DMA_RETURN_CASE==5?11u:3u)*4096);
-    if(DMA_RETURN_CASE==5){
+    configASSERT(session.count==1&&session.ram_count==(DMA_RETURN_CASE==5?0u:1u)&&
+        session.extent.bytes==(DMA_RETURN_CASE==5?11u:DMA_RETURN_CASE==6?14u:3u)*4096);
+    if(DMA_RETURN_CASE==6){
+        /* Stream job 0 on channel 0; the copy's job 1 on channel 1, its descriptor, source and destination pages after
+         * the stream's descriptor page, four periods and staging period. */
+        configASSERT(session.service.job_count==2&&session.jobs[0].kind==DMA_SERVICE_I2S_STREAM&&session.jobs[0].channel==0&&
+            session.jobs[1].kind==DMA_SERVICE_RAM&&session.jobs[1].channel==1);
+        configASSERT((uintptr_t)session.jobs[1].transfer.descriptors.cpu==session.extent.cpu+11u*4096u&&
+            (uintptr_t)session.mappings[1][0].cpu==session.extent.cpu+12u*4096u&&
+            (uintptr_t)session.mappings[1][1].cpu==session.extent.cpu+13u*4096u);
+        const struct a733_dma_operations *ops=&session.service.controller.operations;
+        struct a733_dma_mapping wrong=session.mappings[1][0];wrong.access=A733_DMA_WRITE;
+        configASSERT(!ops->validate_mapping(&session,&wrong));
+        wrong=session.stream_mappings[0];wrong.cpu=session.mappings[1][1].cpu;wrong.bus=session.mappings[1][1].bus;
+        configASSERT(!ops->validate_mapping(&session,&wrong));
+        configASSERT(ops->validate_mapping(&session,&session.mappings[1][1])&&
+            ops->validate_mapping(&session,&session.stream_mappings[0]));
+    }
+    if(DMA_RETURN_CASE==5||DMA_RETURN_CASE==6){
         const struct a733_i2s_stream_profile *profile=&session.service.jobs[0].stream.stream;
         configASSERT((uintptr_t)profile->rx_staging==session.extent.cpu+9u*4096u&&profile->rx_staging_bytes==8192);
         for(unsigned i=0;i<4;++i){
@@ -308,9 +342,9 @@ void kernel_main(void)
     ccu[0x1908/4]=0x8fff0fff;ccu[0x1988/4]=0x0fff0000;
     for(unsigned i=0;i<3;++i)ccu[(i==0?0x500:i==1?0x580:0x588)/4]=handoff.allowed.fabric[i];
     ccu[0x5e4/4]=0x40303;ccu[0x704/4]=0x10001;dma[0x34/4]=1;dma[0x28/4]=4;
-    if(DMA_RETURN_CASE==2||DMA_RETURN_CASE==5){ccu[0x5e4/4]&=~1u;ccu[0x704/4]=0;dma[0x34/4]=0;dma[0x28/4]=0;}
+    if(COLD){ccu[0x5e4/4]&=~1u;ccu[0x704/4]=0;dma[0x34/4]=0;dma[0x28/4]=0;}
     if(DMA_RETURN_CASE==4)configASSERT(xTaskCreateStaticAffinitySet(locker,"return-lock",2048,NULL,6,locker_stack,&locker_state,1));
     TaskHandle_t task=xTaskCreateStaticAffinitySet(client,"return-client",3072,NULL,2,client_stack,&client_state,2);
-    configASSERT(task&&dma_service_bind(&session.service,0,task,1));
+    configASSERT(task&&dma_service_bind(&session.service,0,task,DMA_RETURN_CASE==6?3:1));
     vTaskStartScheduler();platform_panic("scheduler returned",0);
 }

@@ -42,10 +42,11 @@ IMAGES = {
     'ret-venc': {'configure': [
         '-DSUNSTONE_APPLICATION=venc-check',
     ], 'target': 'sunstone-a733-os-venc-check', 'elf': 'sunstone-a733-os-venc-check.elf'},
+    # The OS image with the hello-compute application. Every OS image links the USB host's class services and takes
+    # their memory from the ledger, 127 device records here as by default (cmake/usb-host-devices.cmake).
     'os-usb-ledger': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
-        '-DSUNSTONE_A733_OS_USB_CLASSES=ON', '-DSUNSTONE_BOARD_USB2_IRQ=ON',
         '-DSUNSTONE_USB_HOST_DEVICES=127',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     'card-fel-recovery': {'configure': [
@@ -74,7 +75,6 @@ IMAGES = {
     'ret-gpu': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=gpu-lifecycle',
-        '-DSUNSTONE_A733_OS_GPU=ON',
     ], 'target': 'sunstone-a733-os-gpu-lifecycle', 'elf': 'sunstone-a733-os-gpu-lifecycle.elf'},
     # the returning G2D check image (apps/g2d-check, docs/g2d-os.md), whose fault return checks/os-g2d-fault-return.py
     # and operation path checks/os-g2d-operation.py run
@@ -94,13 +94,14 @@ IMAGES = {
     'ret-serial': {'configure': [
         '-DSUNSTONE_APPLICATION=serial-loopback',
     ], 'target': 'sunstone-a733-os-serial-loopback', 'elf': 'sunstone-a733-os-serial-loopback.elf'},
-    # the RTC and serial images built with the service mask spread over cores 0 to 4 (cmake/service-mask.cmake), in which
-    # checks/service-placement.py tells an owner bound to core 0 from one created on the service mask
+    # the RTC and serial images built with the service mask spread over cores 0 to 3 (cmake/service-mask.cmake), in which
+    # checks/service-placement.py tells an owner bound to core 0 from one created on the service mask. Every OS image
+    # dedicates core 5 to the network owner, so core 4 is the applications' A55 core.
     'ret-rtc-spread': {'configure': [
-        '-DSUNSTONE_APPLICATION=rtc-alarm', '-DSUNSTONE_SERVICE_MASK=0x1Fu',
+        '-DSUNSTONE_APPLICATION=rtc-alarm', '-DSUNSTONE_SERVICE_MASK=0x0Fu',
     ], 'target': 'sunstone-a733-os-rtc-alarm', 'elf': 'sunstone-a733-os-rtc-alarm.elf'},
     'ret-serial-spread': {'configure': [
-        '-DSUNSTONE_APPLICATION=serial-loopback', '-DSUNSTONE_SERVICE_MASK=0x1Fu',
+        '-DSUNSTONE_APPLICATION=serial-loopback', '-DSUNSTONE_SERVICE_MASK=0x0Fu',
     ], 'target': 'sunstone-a733-os-serial-loopback', 'elf': 'sunstone-a733-os-serial-loopback.elf'},
     # the returning latency diagnostic image
     'ret-latency': {'configure': [
@@ -256,33 +257,27 @@ IMAGES = {
         'sunstone-a733-monitor', 'sunstone-a733-pcie', 'sunstone-a733-pcie-nvme',
         'sunstone-a733-pcie-test', 'sunstone-a733-pwm', 'sunstone-a733-rtc', 'sunstone-a733-spi', 'sunstone-a733-thermal',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
-    # the image that links the services a core option selects: the RAM-copy DMA service, the invalidation task and the
-    # write-capable SD0 owner, whose deadline owners checks/deadline-owners.py derives with the other OS images'. It is
-    # built and read, never run.
+    # the image that links the services a core option selects: the invalidation task, whose deadline owners
+    # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.
     'os-deadline-owners': {'configure': [
-        '-DSUNSTONE_A733_OS_DMA=ON', '-DSUNSTONE_TLBI_ISSUER=1', '-DSUNSTONE_A733_OS_SD_WRITE=ON',
+        '-DSUNSTONE_TLBI_ISSUER=1',
         '-DSUNSTONE_APPLICATION=storage-write-test',
     ], 'target': 'sunstone-a733-os-storage-write-test', 'elf': 'sunstone-a733-os-storage-write-test.elf'},
     # the returning scanning radio image
     'ret-radio-scan': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=radio-scan',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
     ], 'target': 'sunstone-a733-os-radio-scan', 'elf': 'sunstone-a733-os-radio-scan.elf'},
     # The returning Bluetooth diagnostic selects its controller workload from the session.
     'ret-bluetooth-check': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=bluetooth-check',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
         '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
     ], 'target': 'sunstone-a733-os-bluetooth-check', 'elf': 'sunstone-a733-os-bluetooth-check.elf'},
     # the returning radio image with the SSH service, for the SSH server's board stages
     'ret-ssh-shell': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=ssh-shell',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-        '-DSUNSTONE_A733_OS_SD_WRITE=ON',
     ], 'target': 'sunstone-a733-os-ssh-shell', 'elf': 'sunstone-a733-os-ssh-shell.elf'},
 }
 for profile in ('ret-gpu', 'ret-ssh-shell', 'ret-latency', 'ret-vdec', 'ret-h264-decode', 'ret-hevc-decode',

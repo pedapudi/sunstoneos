@@ -14,15 +14,20 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 from sd_status_fixture import backup_status
+import harness
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/card.py', 'tools/card-boot.py', 'tools/boot-slots.py', 'tools/storage-update.py',
+CHECK_INPUTS = ['apps/os/card.py', 'apps/npu-soak/npu.json', 'tools/card-boot.py', 'tools/boot-slots.py', 'tools/storage-update.py',
                 'apps/sd-backup-probe/input.py', 'checks/sd_status_fixture.py', 'tools/card_ddr_layout.py',
                 'tools/prepare-microsd-boot.py', 'tools/sunstone-image-link.py', 'tools/session_lifetime.py',
-                'drivers/clock/a733_cpu_clock.c', 'tools/radio_scan_prepare.py', 'apps/cpu-npu-concurrency/npu.json']
+                'drivers/clock/a733_cpu_clock.c', 'tools/radio_scan_prepare.py', 'apps/cpu-npu-concurrency/npu.json',
+                'tools/storage_bounds.py', 'include/a733_storage_bounds.h', 'drivers/storage/a733_storage_bounds.c',
+                'drivers/storage/storage_digest.c']
 GATE_RUNS = [[
     '--image', '{elf:card-profile}',
     '--link-check', '{build:card-profile}/os-image/sunstone-a733-os-hello/link-check.json',
@@ -62,15 +67,50 @@ def record(path, data):
     return write(path, (json.dumps(data, indent=2) + '\n').encode())
 
 
-def fixture(root, args, image=None, link_check=None):
+def fixture(root, args, image=None, link_check=None, card_write=None):
+    """With card_write, a function of the card's sector reader that returns the write bounds, the session grants
+    card-write with those bounds as its one input; otherwise its one input is ordinary data."""
     root.mkdir()
     image = image or args.image
     linked = checker.check(image)
     if link_check is None:
         link_check = args.link_check if image == args.image else record(root/'link.json', dict(linked, passed=True))
-    # One ordinary input, which the session tool places; its asset is loaded at the address of the session's input fact.
-    inputs = [write(root/'input-0.bin', b'ordinary card input 0\n')]
-    session_tool.build(image, root/'session-build', inputs=inputs, clock_grant=True)
+    backup = root/'backup.img'
+    with backup.open('xb') as source:
+        source.seek((128 << 20)-1)
+        source.write(b'\0')
+        source.seek(0)
+        mbr = bytearray(512)
+        struct.pack_into('<B3xII', mbr, 450, 0x0c, 131072, 131072)
+        mbr[510:512] = b'\x55\xaa'
+        source.write(mbr)
+        # The partition's FAT32 boot sector: 32 reserved sectors, two FATs of 1009 sectors, the volume fills the entry.
+        boot = bytearray(512)
+        struct.pack_into('<BH', boot, 13, 8, 32); boot[16] = 2
+        struct.pack_into('<II', boot, 32, 131072, 1009)
+        boot[510:512] = b'\x55\xaa'
+        source.seek(131072*512)
+        source.write(boot)
+        source.seek(24576*512)
+        source.write(b'preserved stock backup package')
+        source.seek((64 << 20)+512)
+        source.write(b'preserved existing partition')
+    allocation = root/'allocation.json'
+    slots.allocate(SimpleNamespace(backup=backup, slot_a='40960:40960', slot_b='81920:40960',
+                   allocation_unit_sectors=8192,
+                   training_record=None, training_record_a=None, training_record_b=None, output=allocation))
+    current = root/'current.img'
+    shutil.copyfile(backup, current)
+    # One input, which the session tool places; its asset is loaded at the address of the session's input fact.
+    if card_write is None:
+        inputs, devices = [write(root/'input-0.bin', b'ordinary card input 0\n')], ()
+    else:
+        with current.open('rb') as source:
+            bounds = card_write(lambda sector: (source.seek(sector*512), source.read(512))[1])
+        inputs, devices = [write(root/'input-0.bin', bounds)], ('card-write',)
+    # A bench card session bounds its run: tools/boot-slots.py refuses a slot session with neither a run time nor
+    # usb-device (docs/designs/card-boot.md, rule 3).
+    session_tool.build(image, root/'session-build', inputs=inputs, devices=devices, clock_grant=True, run_us=60000000)
     facts = card.host.session_decode((root/'session-build/template/session.bin').read_bytes())['extents'][card.host.INPUTS]
     assets = [(address, (root/'input-0.bin').read_bytes()) for address, _, _ in card.host.INPUT.iter_unpack(facts)]
     asset_files = [write(root/('packed-%d.bin' % index), data) for index, (_, data) in enumerate(assets)]
@@ -102,31 +142,12 @@ def fixture(root, args, image=None, link_check=None):
         b1_path = record(root/'cpu-b1.json', b1)
         evidence['cpu_b1'] = {'path': b1_path.name, 'sha256': card.sha(b1_path.read_bytes())}
         vendor = card.vendor_cpu_points(b1['sid_word'])
-        clusters, little, big, changes = struct.unpack_from('<4I', raw, offset+48)
+        clusters, little, big = struct.unpack_from('<3I', raw, offset+48)
         policy['cpu'] = {'clusters': clusters, 'max_mhz': [little, big], 'vendor_mv': [p['mv'] for p in vendor['points']],
-                         'bin_column': vendor['bin_column'], 'changes_per_boot': changes}
+                         'bin_column': vendor['bin_column']}
     policy['canonical_session_sha256'] = card.sha(card.canonical_session(raw))
     raw_path = write(root/'cold-session.bin', raw)
     policy_path = record(root/'policy.json', policy)
-    backup = root/'backup.img'
-    with backup.open('xb') as source:
-        source.seek((128 << 20)-1)
-        source.write(b'\0')
-        source.seek(0)
-        mbr = bytearray(512)
-        struct.pack_into('<B3xII', mbr, 450, 0x0c, 131072, 131072)
-        mbr[510:512] = b'\x55\xaa'
-        source.write(mbr)
-        source.seek(24576*512)
-        source.write(b'preserved stock backup package')
-        source.seek((64 << 20)+512)
-        source.write(b'preserved existing partition')
-    allocation = root/'allocation.json'
-    slots.allocate(SimpleNamespace(backup=backup, slot_a='40960:40960', slot_b='81920:40960',
-                   allocation_unit_sectors=8192,
-                   training_record=None, training_record_a=None, training_record_b=None, output=allocation))
-    current = root/'current.img'
-    shutil.copyfile(backup, current)
     card_identity = {'kind': 1, 'host': 0, 'cid': [11, 22, 33, 44],
                      'sectors': (128 << 20)//512, 'target': policy['target']}
     identified = record(root/'card.json', card_identity)
@@ -249,6 +270,130 @@ def cold_from(root, image, radio_stage_limit=None, **build):
     return card.cold_session(raw, [1, 2, 3, 4]), asset
 
 
+def npu_beside_capture(args):
+    """The NPU beside live I2S capture in the resident lifetime (apps/os/grants.c has no NPU|AUDIO row: the two share no
+    clock, interrupt, owner or DMA channel). The image's own EL3 admission admits the session; the capture owner taking
+    the NPU's owner identity is refused, and another unused identity is admitted (the control). The NPU declaration is
+    asks for no observation, which only the returning lifetime admits."""
+    root = args.output/'npu-capture'
+    root.mkdir()
+    inputs = [write(root/('input-%d.bin' % i), b'model capture input %d\n' % i) for i in range(2)]
+    session_tool.build(args.npu_image, root, npu=ROOT/'apps/npu-soak/npu.json', inputs=inputs, devices=('audio-i2s',),
+                       capture_samples=16000)
+    raw = (root/'template/session.bin').read_bytes()
+    decoded = card.host.session_decode(raw)
+    npu_owner, = struct.unpack_from('<Q', raw, decoded['offsets'][card.host.NPU] + session_tool.offset('npu', 'owner'))
+    at = decoded['offsets'][card.host.AUDIO] + session_tool.offset('audio', 'owner')
+    owner, = struct.unpack_from('<Q', raw, at)
+    assert session_tool.admit(args.npu_image, raw, lifetime='resident')['admitted']
+    for value, admitted in ((npu_owner, False), (owner ^ 0x40, True)):
+        changed = bytearray(raw)
+        struct.pack_into('<Q', changed, at, value)
+        assert session_tool.admit(args.npu_image, bytes(changed), lifetime='resident')['admitted'] == admitted, hex(value)
+    passed('npu-beside-capture-resident-owner-alias-refused')
+def device_writes(root, blob, cid, writes):
+    """Which (first sector, sectors) writes the OS's bounds object (drivers/storage/a733_storage_bounds.c), built for the
+    host, admits under blob as a card boot's enable opens it: parse, verify (a version 4 blob reads nothing back) and the
+    card's identity, as apps/os/sd_owner.c os_sd_writes_enable does."""
+    import ctypes as c
+    library = root/'bounds.so'
+    if not library.exists():
+        subprocess.run([str(harness.CLANG), '-shared', '-fPIC', '-O1', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'include'),
+                        str(ROOT/'drivers/storage/a733_storage_bounds.c'), str(ROOT/'drivers/storage/storage_digest.c'),
+                        '-o', str(library)], check=True)
+    lib = c.CDLL(str(library))
+    read = c.CFUNCTYPE(c.c_int, c.c_void_p, c.c_uint64, c.c_void_p)
+    lib.a733_storage_bounds_parse.argtypes = (c.c_void_p, c.c_char_p, c.c_size_t)
+    lib.a733_storage_bounds_verify.argtypes = (c.c_void_p, read, c.c_void_p)
+    lib.a733_storage_bounds_card_is.argtypes = (c.c_void_p, c.POINTER(c.c_uint32))
+    lib.a733_storage_bounds_allows.argtypes = (c.c_void_p, c.c_uint64, c.c_uint64)
+    state = c.create_string_buffer(256)                    # struct a733_storage_bounds; zero is A733_BOUNDS_EMPTY
+    held = c.create_string_buffer(blob, len(blob))
+    reads = []
+    reader = read(lambda context, sector, out: reads.append(sector) or 0)
+    words = (c.c_uint32 * 4)(*cid)
+    assert lib.a733_storage_bounds_parse(state, held, len(blob)) == 1
+    assert lib.a733_storage_bounds_verify(state, reader, None) == 1 and not reads
+    assert lib.a733_storage_bounds_card_is(state, words) == 1
+    other = (c.c_uint32 * 4)(cid[0] ^ 1, *cid[1:])
+    assert lib.a733_storage_bounds_card_is(state, other) == 0
+    return [lib.a733_storage_bounds_allows(state, first, count) == 1 for first, count in writes]
+
+
+def cold_card_write(args):
+    """A card slot whose session grants card-write (apps/os/card.py cold_profile and card-bounds, tools/boot-slots.py
+    plan): the product writes its own files on a card boot, with the session's first input as the write bounds. The
+    bounds come from the card's own MBR entry and FAT32 boot sector; the bundle path admits them, and the OS's bounds
+    object admits a write inside the FAT32 volume and refuses one outside it. Bounds that leave the volume, name another
+    card, are not the session's first input or are missing are refused, by cold_profile and by the slot planner."""
+    root = args.output/'cold-card-write'
+    root.mkdir()
+    bounds = card.storage_bounds
+    words = [11, 22, 33, 44]                                # the fixture's card record (fixture card.json)
+    cid = bounds.cid_hex(words)
+    base = fixture(root/'file-area', args, card_write=lambda read: bounds.card_write_input(read, cid))
+    with base.card_image.open('rb') as source:
+        extent = bounds.volume(lambda sector: (source.seek(sector*512), source.read(512))[1])
+    first, end = extent
+    assert extent == (131072, 262144), extent           # the MBR entry's start, the BPB's TotSec32
+    result = card.prepare(base)
+    session = (base.output/'slot/os-session.bin').read_bytes()
+    facts = card.host.session_decode(session)['extents'][card.host.INPUTS]
+    address, length, digest = card.host.INPUT.unpack_from(facts)
+    slot_bounds = [(base.output/('asset-%d.bin' % i)).read_bytes() for i in range(len(base.asset))]
+    blob = next(data for data in slot_bounds if hashlib.sha256(data).digest() == digest)
+    assert len(blob) == length and bounds.admit_card_input(blob, extent, cid) == (first, end - first)
+    assert any(e['load'] == address and e['sha256'] == card.sha(blob) for e in result['extents'])
+    # On the card boot: the boot sector, the first FAT sector, the last sector and the whole volume are writable; the
+    # sector before the volume, the one after it, writes across either edge, the MBR and a slot sector are not.
+    inside = [(first, 1), (first + 32, 8), (end - 1, 1), (first, end - first)]
+    outside = [(first - 1, 1), (end, 1), (end - 1, 2), (first - 1, 2), (0, 1), (40960, 8)]
+    assert device_writes(root, blob, words, inside + outside) == [True]*len(inside) + [False]*len(outside)
+    passed('cold-card-write-bounds-from-the-card-admit-%d-writes-inside-the-volume-refuse-%d-outside' % (len(inside), len(outside)))
+    linked = checker.check(args.image)
+    raw = base.session.read_bytes()
+    for name, given in (('no-card', None), ('not-the-first-input', (bounds.encode_scratch((first, 8), cid), extent, cid)),
+                        ('wider-than-the-volume', (blob, (first, first + 8), cid))):
+        try:card.cold_profile(raw, args.image, linked, card_write=given)
+        except ValueError:pass
+        else:raise AssertionError('Cold card-write session accepted: ' + name)
+    leaving = {'past-the-volume-end': (first, end - first + 1), 'before-the-volume': (first - 1, end - first),
+               'whole-card': (1, (128 << 20)//512 - 1)}
+    refused = 0
+    for name, (start, count) in leaving.items():
+        changed = fixture(root/name, args, card_write=lambda read, start=start, count=count: bounds.encode_scratch((start, count), cid))
+        refusal(changed, root, 'card-write-' + name)
+        # The slot planner refuses the same slot on its own (tools/boot-slots.py card_write_check).
+        try:
+            slots.plan(SimpleNamespace(allocation=changed.allocation, card_image=changed.card_image, image=str(changed.session)+'@0x41000000',
+                                       entry=0x41000000, os_session=changed.session, legacy_os_session=False, asset=changed.asset,
+                                       area=None, container=None, output=root/(name+'-plan')))
+        except ValueError as error:
+            assert 'FAT32 volume' in str(error), error
+            refused += 1
+        else:
+            raise AssertionError('Slot planner accepted card bounds ' + name)
+    other = bounds.encode_scratch((first, end - first), bounds.cid_hex([11, 22, 33, 45]))
+    changed = fixture(root/'other-card', args, card_write=lambda read: other)
+    refusal(changed, root, 'card-write-bounds-of-another-card')
+    passed('cold-card-write-refuses-%d-bounds-and-the-planner-%d' % (3 + len(leaving) + 1, refused))
+    # The command-line steps of docs/designs/board-setup.md: card-bounds writes the same bounds, cold-session admits a
+    # template built with them and refuses one without the grant.
+    tool = [sys.executable, '-B', str(ROOT/'apps/os/card.py')]
+    made = root/'cli-bounds.bin'
+    subprocess.run(tool + ['card-bounds', '--card-image', str(base.card_image), '--cid', cid, '--output', str(made)],
+                   check=True, capture_output=True)
+    assert made.read_bytes() == blob
+    for name, inputs, devices, admitted in (('granted', [made], ('card-write',), True), ('without-grant', [made], (), False)):
+        session_tool.build(args.image, root/('cli-' + name), inputs=inputs, devices=devices, clock_grant=True)
+        ran = subprocess.run(tool + ['cold-session', str(root/('cli-' + name)/'template/session.bin'), '--image', str(args.image),
+                                     '--link-check', str(args.link_check), '--sid', '1', '2', '3', '4', '--card-image',
+                                     str(base.card_image), '--cid', cid, '--bounds', str(made),
+                                     '--output', str(root/('cli-' + name + '.bin'))], capture_output=True, text=True)
+        assert (ran.returncode == 0) == admitted, (name, ran.stdout + ran.stderr)
+    passed('card-bounds-and-cold-session-commands')
+
+
 def cold_npu_and_bluetooth(args):
     """The NPU record and the bluetooth device in the cold card profile (apps/os/card.py cold_profile): an NPU session with
     a CPU grant and a Bluetooth controller session with one pass; each term the two branches add is refused."""
@@ -262,10 +407,9 @@ def cold_npu_and_bluetooth(args):
     npu, thermal = decoded['offsets'][card.host.NPU], decoded['offsets'][card.host.THERMAL]
     thermal_owner, = struct.unpack_from('<Q', raw, thermal + 24)
     board_pck, = struct.unpack_from('<I', raw, card.PCK_CLIENT)
-    edits = [('owner', 24, '<Q', 0), ('owner-is-thermal', 24, '<Q', thermal_owner), ('command-admission', 32, '<Q', 0),
-             ('supervisor', 40, '<Q', 0), ('clock-client-is-board', 48, '<I', board_pck),
+    edits = [('owner', 24, '<Q', 0), ('owner-is-thermal', 24, '<Q', thermal_owner),
+             ('clock-client-is-board', 48, '<I', board_pck),
              ('pool-in-slot-extents', 64, '<2Q', (0x44000000, 0x100000))]
-    edits += [(name, offset, '32s', bytes(32)) for name, offset in card.NPU_EVIDENCE.items()]
     for name, offset, fmt, value in edits:
         changed = bytearray(raw)
         struct.pack_into(fmt, changed, npu + offset, *(value if isinstance(value, tuple) else (value,)))
@@ -356,15 +500,25 @@ def main():
     struct.pack_into('<I', extended, 156, 3601)
     card.cold_profile(bytes(extended), base.image, linked)
     passed('extended-cold-session-lifetime')
-    # The wired host channel (usb-device) joins a card profile; another device class does not.
-    devices_at = card.host.PREFIX_BYTES + 24
-    for devices, admitted in ((card.host.abi.DEVICES['usb-device'], True),
-                              (card.host.abi.DEVICES['usb-device'] | card.host.abi.DEVICES['usb-storage'], False)):
+    # A card session grants any device the image's decode accepts, as a FEL session does: here the wired host channel and the
+    # GPU, alone and together. USB storage without the USB host workload (0) is refused by the decode, and so is a session
+    # without SID binding. (A host workload also needs the usb-host profile's board facts, which this control template
+    # does not carry.)
+    devices_at, flags_at = card.host.PREFIX_BYTES + 24, card.host.PREFIX_BYTES + 28
+    D = card.host.abi.DEVICES
+    for name, devices, workload, admitted in (('usb-device', D['usb-device'], 2, True), ('gpu', D['gpu'], 2, True),
+                                              ('gpu-and-usb-device', D['gpu'] | D['usb-device'], 2, True),
+                                              ('usb-storage-without-host', D['usb-storage'], 2, False)):
         changed = bytearray(original);struct.pack_into('<I', changed, devices_at, devices)
+        struct.pack_into('<I', changed, 400, workload)
         try:card.cold_profile(bytes(changed), base.image, linked)
-        except ValueError as error:assert not admitted, ('usb-device refused', error)
-        else:assert admitted, ('a device class beside usb-device admitted', devices)
-    passed('cold-profile-admits-usb-device-only')
+        except ValueError as error:assert not admitted, (name, 'refused', error)
+        else:assert admitted, (name, 'admitted')
+    changed = bytearray(original);struct.pack_into('<I', changed, flags_at, struct.unpack_from('<I', original, flags_at)[0] & ~card.host.BIND_SID)
+    try:card.cold_profile(bytes(changed), base.image, linked)
+    except ValueError:pass
+    else:raise AssertionError('card session without SID binding admitted')
+    passed('cold-profile-admits-decoded-devices')
     # Refusals run before the model applies any plan.
     refusal(base,args.output,'model-without-explicit-flag',{'model_fixture':False})
     refusal(base,args.output,'bad-link-report',report_edit=lambda d:d.update(build_id='0'*64))
@@ -432,6 +586,8 @@ def main():
     if not (args.npu_image and args.npu and args.bluetooth_image):
         raise AssertionError('Provide --npu-image, --npu and --bluetooth-image to cover the cold NPU and Bluetooth profiles.')
     cold_npu_and_bluetooth(args)
+    npu_beside_capture(args)
+    cold_card_write(args)
     # The stream guard detects truncation and same-size writes before helper reuse.
     package = card.module('guard_package', 'tools/prepare-microsd-boot.py')
     with patch.object(card.os,'pread',return_value=b''):

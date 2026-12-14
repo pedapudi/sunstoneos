@@ -127,16 +127,12 @@ def immediate(text):
 
 
 def owner_affinities(elf):
-    """Read both calls through their shared guarded-task constructor."""
-    creator = 'os_guarded_task_create_affinity_words'
-    calls = [at for at, op, args in disassemble(elf, 'os_npu_start')
-             if op == 'bl' and args.endswith(f'<{creator}>')]
-    assert len(calls) == 2, ('os_npu_start should create its boot and client tasks through the guarded constructor', calls)
-    # The linked helper specializes their common affinity. The OS creation
-    # call passes it as its ninth argument, at the caller's stack pointer.
+    """Read the affinities of os_npu_start's two task creations (its boot and client tasks). The guarded constructor
+    is always inlined (apps/os/os-task.h), so both are direct calls of the OS creation with a constant affinity."""
     creation_affinities = runpy.run_path(str(ROOT / 'checks/service-placement.py'))['creation_affinities']
-    affinity, = creation_affinities(elf, creator)
-    return [affinity] * len(calls)
+    affinities = creation_affinities(elf, 'os_npu_start')
+    assert len(affinities) == 2, ('os_npu_start should create its boot and client tasks', affinities)
+    return affinities
 
 
 def route_compare(elf):

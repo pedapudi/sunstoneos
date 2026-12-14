@@ -186,6 +186,10 @@ class Scenario:
 
     def local(self, name):
         found = self.syms.get(name, [])
+        # A return static that another linked unit also names (the SD0 owner, in every image, has its own ready and
+        # closing) is the failure return's own, apps/os/cpu-return.c's.
+        if len(found) > 1:
+            return Layouts(self.elf, set()).address(name, '/apps/os/cpu-return.c')
         assert len(found) == 1, (name, found)
         return found[0]
 

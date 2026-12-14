@@ -489,6 +489,7 @@ int os_audio_stream_stop(void)
     return 0;
 }
 void os_audio_irq(void){dma_service_i2s_irq_handler(&audio->irq);}
+struct a733_dma_pool_session *os_audio_dma_pool(void){return audio&&audio->handle?&audio->pool:NULL;}
 static int mask(void *cookie)
 {
     struct dma_service_i2s_irq *irq=cookie;
@@ -714,16 +715,25 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&audio_quiesce))return 0;
     const struct os_audio_session *a=&s->audio;
+    /* The record's owner is the stream's: the I2S clock and pin owner. */
     uint64_t deadline=board.session.deadline_us,owner=a->dma.owner;
-    audio->dma=(struct a733_dma_handoff){a->dma,a->dma_controller,a->dma_evidence,a->dma_established,
-        a->dma_owned_channels,a->dma_service_channels};
-    if(os_lifetime()==A733_LIFETIME_RETURN){
-        /* Secure EL3 has established this sealed session's DMA0 access. The
-         * runner can reseed a template without restamping private DMA IDs. */
+    uint16_t copies=0;void *copy_data=NULL;size_t copy_bytes=0;
+    if(os_dma_owned()){
+        /* DMA0 is the OS's (apps/os/dma-open.c): the stream takes channel 0 of the derived handoff, and the RAM-copy
+         * service, which runs in every such session, its channel 1 in this pool, whose worker and interrupt then serve
+         * both clients; apps/os/dma.c binds the application's task to it. */
+        copies=OS_DMA_COPY_CHANNELS;
+        if(!os_dma0_handoff(OS_DMA_STREAM_CHANNELS|copies,deadline,&audio->dma)||
+           !os_dma_copy_data(&copy_data,&copy_bytes))return 0;
+    }else{
+        /* The returning I2S fixture: its EL3 step established this sealed session's DMA0 access
+         * (apps/os/audio-return.c). The runner can reseed a template without restamping private DMA IDs. */
+        audio->dma=(struct a733_dma_handoff){a->dma,a->dma_controller,a->dma_evidence,a->dma_established,
+            a->dma_owned_channels,a->dma_service_channels};
         audio->dma.allowed.handoff=s->board.lease;
         audio->dma.evidence=s->board.lease;
+        audio->dma.allowed.deadline_us=deadline;
     }
-    audio->dma.allowed.deadline_us=deadline;
     audio->handle=os_guarded_task_create(os_audio_task,"os-audio",2048,NULL,4,&audio->task);
     if(!audio->handle)return 0;
     if(audio->capture_pcm)capture_task=audio->handle;
@@ -763,15 +773,17 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     audio->stream.stream=(struct a733_i2s_stream_profile){audio->stream.stream.format,
         a733_i2s_platform_stream_operations(),&audio->binding,A733_I2S_RECEIVE,OPERATION_US,c->cyclic,A733_I2S_ROUTE_I2S0,NULL,0};
     audio->config=(struct a733_dma_pool_config){&audio->dma,&providers.shared.counter,&providers.shared.clocks,
-        &providers.shared.locks,240000,4096,5,a733_rt_effective_service_mask(),SS_STACK_BIND(a733_dma_pool_config.fatal, dma_fatal),audio};
-    /* Each selected channel owns one descriptor page and the declared
-     * periods. Cyclic receive also owns a private staging period. */
+        &providers.shared.locks,240000,4096,5,a733_rt_effective_service_mask(),SS_STACK_BIND(a733_dma_pool_config.fatal, dma_fatal),audio,
+        copies};
+    /* Each stream channel owns one descriptor page and the declared periods. Cyclic receive also owns a private staging
+     * period. Each RAM-copy channel owns one descriptor page here; its source and destination pages are dma.c's. */
     const size_t period_stride=(c->period_bytes+DEVICE_MEMORY_PAGE-1)&~(size_t)(DEVICE_MEMORY_PAGE-1);
-    const size_t stream_bytes=(size_t)__builtin_popcount(audio->dma.service_channels)*
-        (DEVICE_MEMORY_PAGE+PERIODS*period_stride)+(c->cyclic?period_stride:0);
+    const size_t stream_bytes=(size_t)__builtin_popcount(audio->dma.service_channels&~copies)*
+        (DEVICE_MEMORY_PAGE+PERIODS*period_stride)+(c->cyclic?period_stride:0)+
+        (size_t)__builtin_popcount(copies)*DEVICE_MEMORY_PAGE;
     static struct device_memory_pool stream_pool;
     if(!os_device_pool_init(&stream_pool,stream_bytes,1,DEVICE_MEMORY_WRITE_BACK,A733_DMA0_DESCRIPTOR_LIMIT) ||
-       !a733_dma_pool_session_backing(&stream_pool,NULL,0))return 0;
+       !a733_dma_pool_session_backing(&stream_pool,copy_data,copy_bytes))return 0;
     /* The admitted lifetime chose the handoff's established facts (OS_AUDIO_DMA_ESTABLISHED); the pool takes the same. */
     if(!(os_lifetime()!=A733_LIFETIME_SUPERVISED?
          a733_dma_pool_session_stream_init(&audio->pool,&audio->config,&audio->stream,PERIODS,c->period_bytes):

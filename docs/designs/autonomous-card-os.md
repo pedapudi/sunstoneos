@@ -86,8 +86,7 @@ generation at bytes 24..39 and CPU-grant epoch and generation at grant offsets
 and the reserved CPU bytes. The native grant contains no approval digest.
 
 The cold CPU policy is an immutable reviewed record for the board, resident
-image, canonical template, operating-point maxima and a transition budget per
-boot. Its evidence identifies the board's SID bin, approved vendor voltages,
+image, canonical template and operating-point maxima. Its evidence identifies the board's SID bin, approved vendor voltages,
 CPU, PMIC and clock ownership, thermal policy and cold recovery policy. It does
 not reuse approval for a specific supervised RAM epoch. The producer refuses
 missing or mismatched policy and evidence. The CPU driver selects and checks the
@@ -108,7 +107,7 @@ The worker count excludes the application's owner task; seven workers
 and the owner form the eight-task recorded configuration.
 A CPU grant also requires the matching read-only CPU clock and supply record
 ([B1](cpu-a76-dvfs.md)), the SID bin's two vendor
-maxima and voltages, and a transition budget of 1 to 64 per boot. The session
+maxima and voltages. The session
 must carry clock grants. This profile requires both clusters, performance
 mode zero and all 28 reserved CPU bytes zero. The policy's SHA-256 stays in the
 host bundle. These identities do not establish physical facts or authorize a
@@ -158,8 +157,11 @@ write. The monitor package and boot0 are separately protected storage ranges, an
 the bundle does not make their installation atomic with a slot header. A physical
 installation retains recovery for interruption of those writes and establishes
 monitor and session compatibility before treating the new slot as a fallback.
-The initial producer profile grants no devices and accepts only thermal, input
-and optional CPU-grant extents. Optional DRAM restore keeps its own temperature and memory qualification
+The producer profile (`apps/os/card.py cold_profile`) grants any device and
+carries any record that the image's session decode accepts, as a FEL session
+does, with SID binding. It adds what a cold entry gets from the runner on a FEL
+entry: the radio owner's profile in the slot's radio asset, and owner tokens
+(thermal, CPU, NPU, audio) distinct from every other provider's. Optional DRAM restore keeps its own temperature and memory qualification
 requirements; the default bundle uses the pinned full-training boot0.
 
 ## Validation

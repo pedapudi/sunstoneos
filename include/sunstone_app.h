@@ -48,7 +48,10 @@ enum {
     SS_DEVICE_VIDEO_DECODE = 1u << 11, /* Video decoder */
     SS_DEVICE_VIDEO_ENCODE = 1u << 12, /* Video encoder */
     SS_DEVICE_BLUETOOTH = 1u << 13,    /* Bluetooth controller of the radio module */
-    SS_DEVICE_ALL = (1u << 14) - 1
+    /* Writes to the microSD card, within the bounds that are the session's first input (tools/storage_bounds.py): the
+     * one grant of the card's write path, which every image links. Without it the card is read-only. */
+    SS_DEVICE_CARD_WRITE = 1u << 14,
+    SS_DEVICE_ALL = (1u << 15) - 1
 };
 enum {
     SS_ACCESS_READ = 1u << 0,      /* CPU read at the application's level */
@@ -187,9 +190,8 @@ struct ss_thermal_status {
     int32_t millicelsius[5], reserved;
 };
 void ss_thermal_status(struct ss_thermal_status *status);
-/* The radio station of an image that selects it (SUNSTONE_A733_OS_RADIO_SCAN): the stage it
- * has reached and whether it is finished. Copies a snapshot; images without the station report
- * zero. stage is the enum a733_radio_stage of include/a733_radio_result.h; done is 1 once the
+/* The radio station: the stage it has reached and whether it is finished. Copies a snapshot; a
+ * session that does not grant the station reports zero. stage is the enum a733_radio_stage of include/a733_radio_result.h; done is 1 once the
  * scan has completed, or the station has failed, so that the application can finish and the OS
  * can shut the module down and publish the full result. */
 struct ss_radio_status {

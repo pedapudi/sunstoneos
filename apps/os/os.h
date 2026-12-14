@@ -17,9 +17,10 @@ unsigned os_pck_media_client(enum os_pck_media_client);
 /* EL0-safe load hint. True before thermal policy initialization and while
  * throttled or failed. It grants no clock or voltage change. */
 int os_thermal_throttled(void);
-/* Workloads 0 and 4 require storage, 2 is the storage-free recorded mode, and the radio has two: 1 the full
- * station with USB storage and 3 the scanning station without the USB host. The session decode ties the workload
- * to the device grant (apps/os/session.c). */
+/* The board prefix's workload word selects the board's task set (apps/board/main.c): bit 0 the radio owner's tasks, and
+ * 0, 1 and 4 the USB host's (a733_board_host_workload). 0 is the USB host with storage, 4 with storage and the keyboard,
+ * 2 neither, and the radio adds bit 0 to either set: 1 with the USB host, 3 without. The session decode computes the
+ * workload from the device grant (apps/os/session.c). */
 static inline int os_workload_valid(unsigned workload)
 {
     return workload==0||workload==1||workload==2||workload==3||workload==4;
@@ -29,12 +30,6 @@ static inline int os_radio_workload(unsigned workload)
 {
     return workload==1||workload==3;
 }
-/* The radio workload this image's station serves: the scanning image 3, the full station 1. */
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
-#define OS_RADIO_WORKLOAD 3u
-#else
-#define OS_RADIO_WORKLOAD 1u
-#endif
 /* Service records of the typed session (docs/designs/app-abi.md). The wire form carries a record only for a
  * service the session grants; the decoded session holds every record and a mask of the granted ones. */
 #include "npu-session.h"
@@ -74,15 +69,28 @@ unsigned os_lifetime(void);
 _Static_assert(sizeof(struct os_audio_session)==OS_AUDIO_SESSION_BYTES&&
     offsetof(struct os_audio_session,dma)==56&&offsetof(struct os_audio_session,audio_cold)==160,
     "OS audio session geometry");
-#define OS_DMA_SESSION_MAGIC UINT64_C(0x41533733444d4131)
-#define OS_DMA_SESSION_BYTES 160u
-#define OS_DMA_SESSION_VERSION 1u
-struct os_dma_session {
-    uint64_t magic, version, bytes;
-    uint8_t evidence[32];
-    struct a733_dma_handoff handoff;
-};
-_Static_assert(sizeof(struct os_dma_session)==OS_DMA_SESSION_BYTES,"DMA service record");
+/* DMA0 is the OS's from startup (apps/os/dma-open.c): Secure EL3 opens it before EL1, sets every channel Non-secure and
+ * routes every channel to the CPU, and EL1 adopts it for the RAM-copy service and the I2S stream, which share it through
+ * one owner (apps/os/dma.c). The one exception is the returning I2S fixture's lifetime, whose own EL3 step owns DMA0
+ * (apps/os/audio-return.c). No session record describes DMA0: the OS derives its handoff (os_dma0_handoff). */
+static inline int os_dma_owned(void)
+{
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    return os_lifetime()!=A733_LIFETIME_RETURN;
+#else
+    return 1;
+#endif
+}
+#define OS_DMA0_CPU_ROUTE UINT32_C(0xffff)
+/* DMA0's owner token in the clock registry; admission refuses a session whose other owner tokens equal it. */
+#define OS_DMA0_OWNER UINT64_C(0x304144534f533733)
+/* The RAM-copy service's channel: channel 1, beside the I2S stream's channel 0. */
+#define OS_DMA_COPY_CHANNELS UINT16_C(0x0002)
+#define OS_DMA_STREAM_CHANNELS UINT16_C(0x0001)
+/* The handoff of DMA0 as the EL3 step leaves it, for the given service channels and startup deadline: the board fabric
+ * and lease, the routes above, the lifetime's established facts (OS_AUDIO_DMA_ESTABLISHED). 0 without an admitted
+ * session. */
+int os_dma0_handoff(uint16_t service_channels,uint64_t deadline_us,struct a733_dma_handoff *out);
 /* The CPU clock grant record is 96 bytes on the wire (include/a733_cpu_clock.h). With A76 admission, the decoded grant
  * names this boot's epoch. The loader requires a zero persisted grant epoch; OS admission stamps its private copy
  * after the loader stamps the board epoch. */
@@ -110,7 +118,6 @@ struct os_session {
     struct os_audio_session audio;
     /* The CPU clock driver's grant record (include/a733_cpu_clock.h). */
     struct a733_cpu_clock_grant_record cpu_clock;
-    struct os_dma_session dma;
     uint32_t granted;  /* OS_GRANT_* */
 };
 _Static_assert(offsetof(struct os_session,cpu_critical_millicelsius)==804&&
@@ -171,14 +178,18 @@ int os_cpu_clock_step(const struct a733_thermal_policy *);
 int os_cpu_clock_busy(void);
 /* EL0-safe: 1 once the grant's requests have finished, whatever their result, and in a session without a grant. */
 int os_cpu_clock_ready(void);
-#ifdef SUNSTONE_A733_OS_DMA
+/* The RAM-copy service (include/sunstone_dma.h, apps/os/dma.c). With the I2S stream granted too, the audio service's
+ * pool is DMA0's one owner and carries the copy channels: os_audio_dma_pool gives that pool once the stream is open
+ * (NULL before), and os_dma_copy_data the copy buffers that os_dma_memory allocated for it. */
 int os_dma_task_privileged(void (*)(void *),void *);
 int os_dma_pins(struct a733_pin_handoff *);
 int os_dma_start(void);
 void os_dma_irq(void);
 void os_dma0_irq(void);
 int os_dma_return_ready(void);
-#endif
+int os_dma_copy_data(void **,size_t *);
+struct a733_dma_pool_session;
+struct a733_dma_pool_session *os_audio_dma_pool(void);
 /* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c). The image's tables (apps/os/image-tables.c) name the controllers the
  * session grants; with none, the service touches nothing. */
 void os_i2c_task(void *);
@@ -235,12 +246,10 @@ int os_radio_start(void);
 /* The radio profile that os_radio_pins authenticated; NULL before. */
 struct board_radio_profile;
 const struct board_radio_profile *os_radio_profile(void);
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
 /* The radio owner publishes scan progress and the registered return step's
  * terminal result through this observer. It starts no shutdown of its own. */
 struct board_radio;
 void os_radio_scan_step(struct board_radio *,int result);
-#endif
 /* The CE owner's unqualified entropy reservoir (apps/os/ce.c), in every image. want: once per consumer task, which the
  * owner notifies after each refill and on a failure; the first call starts the bring-up. 1 registered, 0 not (no owner
  * yet, or no free slot). ready: the reservoir holds at least 128 bytes. bytes: all or nothing, from any task. */
@@ -253,7 +262,6 @@ void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,un
 /* The board's radio, for the OS services that serve its module's clients (apps/os/main.patch). */
 struct board_radio;
 struct board_radio *os_board_radio(void);
-#ifdef SUNSTONE_A733_OS_GPU
 void os_gpu_client_memory(void);
 #define OS_GPU_CLIENT 7u
 #define OS_GPU_FIRMWARE_OWNER UINT64_C(0x4f53475055464d31)
@@ -270,7 +278,6 @@ int os_gpu_queue_retire(void);
 int os_gpu_retire(void);
 int os_gpu_return_ready(void);
 int os_gpu_return_started(void);
-#endif
 /* The recognizer's capture source: the I2S microphone. */
 int os_capture(unsigned g,const uint8_t **wav,size_t *bytes);
 
@@ -316,4 +323,6 @@ const struct ss_run_fact *os_session_run(void);
 int os_services_healthy(uint64_t now_us);
 /* Resident WDT0 renewal from the supervising task (watchdog.c); 1 renewed. */
 int os_watchdog_reload(void *supervisor);
+/* The next WDT0 reset's destination in GP2 (apps/os/watchdog.c): running 1 boots the card again, 0 enters FEL. */
+int os_watchdog_policy(void *supervisor,int running);
 #endif

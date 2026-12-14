@@ -30,10 +30,7 @@ requires:
                  another lifetime (60 s against the 97 s of the cases above) a contract of that lifetime is admitted,
                  and a contract of the other lifetime is refused as timing (diagnostic);
   returning-only image (SUNSTONE_A733_OS_RETURN_ONLY; os_contract_profile names only the returning magic): the
-    returning cases above; the supervised and resident contracts are refused as magic_version (magic) with the word 0;
-  image without the supervised lifetime (SUNSTONE_A733_OS_NO_SUPERVISED, such as a radio station image; the profile
-    names the resident and returning magics): the resident, returning, crossed and FEL flag cases above; the
-    supervised contract is refused as magic_version (magic) with the word 0.
+    returning cases above; the supervised and resident contracts are refused as magic_version (magic) with the word 0.
 The session carries the lifetime (lifetime_seconds of the board prefix); the startup seconds come from the build's compile
 commands for apps/os/admission.c.
 Usage: os-lifetime-admission.py --image ELF [--image ELF ...] --output DIR
@@ -99,8 +96,6 @@ def build_seconds(image):
     startup = int(defines.get('A733_BOARD_STARTUP_SECONDS', '1').rstrip('uU'), 0)
     if 'SUNSTONE_A733_OS_RETURN_ONLY' in defines:
         return startup, {'returning'}
-    if 'SUNSTONE_A733_OS_NO_SUPERVISED' in defines:
-        return startup, {'resident', 'returning'}
     return startup, {'supervised', 'resident', 'returning'}
 
 

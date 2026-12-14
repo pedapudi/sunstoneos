@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from card_ddr_layout import PAIRED_SECTORS, RECORD_SECTORS
 import memory_layout
+import storage_bounds
 
 SECTOR = 512
 HEADER_SECTORS = {'A': 8192, 'B': 16384}
@@ -35,11 +36,10 @@ RESERVED = 480 - 64 - 64 * EXTENTS
 # (docs/designs/application-memory-layout.md). A header holds at most one, after extent 0.
 AREA = 3
 # Header flag: stage 2 enters the slot on any cold boot of the card gate, not only a boot-once boot (rule 3 of
-# docs/designs/card-boot.md, stage 4). Only an image that stops itself may carry it: the linked stop-on-finish
-# profile (apps/os/services.c, os_resident_test_profile) ends renewal when the application finishes.
+# docs/designs/card-boot.md). Every slot carries it (power-plan D3): the host reclaims a serving OS with `reboot usb`
+# over USB0 (tools/board.py reclaim_os), a bounded session ends by itself, and a hang before the OS serves enters FEL.
+# Stage 2 still reads the bit; it goes at the next stage-2 rewrite.
 AUTONOMOUS = 1
-# Version 2: the profile ends with the DEADLINE stop, LAST value 0x6004 (power-plan D2; version 1's 0x5000 is deleted).
-STOP_ON_FINISH_PROFILE = struct.pack('<3Q', 0x3154534554525353, 2, 0x6004)
 LOAD_BASE, LOAD_LIMIT = memory_layout.record()['boot_slot_load']
 AREA_BASE, AREA_LIMIT = memory_layout.record()['app_area']
 HEADER = struct.Struct('<QIIQQIIQ16x')
@@ -329,18 +329,44 @@ def container_writes(manifest_path):
     return writes
 
 
+def session_host():
+    spec = importlib.util.spec_from_file_location('boot_slot_session', Path(__file__).resolve().parents[1] / 'apps/os/host.py')
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    return host
+
+
+def card_write_check(raw, assets, read):
+    """A slot session that grants card-write writes the card's files inside its first input, the write bounds
+    (apps/os/sd_owner.c write_granted). One slot asset must hold that input, and its range must lie inside the FAT32
+    volume of the card image the slot is planned on (tools/storage_bounds.py volume), read through read(sector)."""
+    host = session_host()
+    decoded = host.session_decode(raw)
+    if not decoded['devices'] & host.abi.DEVICES['card-write']:
+        return None
+    address, length, digest = host.INPUT.unpack_from(decoded['extents'][host.INPUTS])
+    held = [data[address - load:address - load + length] for load, data in assets
+            if load <= address and address + length <= load + len(data)]
+    if len(held) != 1 or hashlib.sha256(held[0]).digest() != digest:
+        raise ValueError('No one slot asset holds the session\'s card write bounds')
+    return storage_bounds.admit_card_input(held[0], storage_bounds.volume(read))
+
+
 def os_session_generation(raw, generation, *, legacy=False):
     """Bind a cold session and its requested CPU grant to the selected slot."""
     if type(generation) is not int or not 0 < generation <= MASK64:
         raise ValueError('Slot generation must be a nonzero unsigned 64-bit integer')
     if not legacy:
-        spec = importlib.util.spec_from_file_location('boot_slot_session', Path(__file__).resolve().parents[1] / 'apps/os/host.py')
-        host = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(host)
+        host = session_host()
         decoded = host.session_decode(raw)
         if (struct.unpack_from('<3Q', raw) != (0x4153373342535332, 2, host.PREFIX_BYTES) or
                 struct.unpack_from('<2Q', raw, 24) != (0, 0)):
             raise ValueError('Expected an unassigned zero-epoch typed OS template')
+        # Every slot boots on a power-up (AUTONOMOUS). Nobody can replug the bench, so an image with no end of its own
+        # must be one the host can stop: a session with no run time must grant usb-device, for `reboot usb` over USB0
+        # (docs/designs/card-boot.md, rule 3, failure mode F6).
+        if not host.decode_run(decoded['extents'])['run_us'] and not decoded['devices'] & host.abi.DEVICES['usb-device']:
+            raise ValueError('A slot session with no run time must grant usb-device, so the host can stop it')
         grant = decoded['extents'].get(host.CPU_GRANT)
         if grant is not None and struct.unpack_from('<2Q', grant, 32) != (0, 0):
             raise ValueError('Expected an unassigned typed CPU grant')
@@ -400,6 +426,9 @@ def plan(args):
         loads += [(parse_load(a), ASSET) for a in args.asset]
         if getattr(args, 'area', None):
             loads.append((parse_load(args.area), AREA))
+        if bound_session is not None and not getattr(args, 'legacy_os_session', False):
+            card_write_check(bound_session, [(load, Path(path).read_bytes()) for (path, load), kind in loads[2:] if kind == ASSET],
+                             lambda first: read_at(fd, first, 1))
         if len(loads) > EXTENTS:
             raise ValueError('A slot holds one image and at most %d assets or area extents' % (EXTENTS - 1))
         payload, extents, sector = bytearray(), [], region['first']
@@ -412,12 +441,7 @@ def plan(args):
                             'load': load, 'kind': kind, 'sha256': sha(data)})
         if len(payload) > region['blocks'] * SECTOR:
             raise ValueError('Payload exceeds slot %s' % slot)
-        flags = 0
-        if getattr(args, 'autonomous', False):
-            image_path = parse_load(args.image)[0]
-            if Path(image_path).read_bytes().count(STOP_ON_FINISH_PROFILE) != 1:
-                raise ValueError('An autonomous slot needs a stop-on-finish image (one os_resident_test_profile)')
-            flags = AUTONOMOUS
+        flags = AUTONOMOUS
         header = pack_header(slot, generation, args.entry, extents, flags)
         if check_header(header, slot, card_sectors)[0] != 'valid':
             raise ValueError('Slot contents violate the loader admission rules')
@@ -559,9 +583,6 @@ def main(argv=None):
     p.add_argument('--os-session', help='Unassigned zero-epoch typed OS session; bind its slot generation')
     p.add_argument('--legacy-os-session', action='store_true', help='Use the historical fixed recorded OS session layout')
     p.add_argument('--container', help='prepare-microsd-boot.py manifest to install after the slot')
-    p.add_argument('--autonomous', action='store_true',
-                   help='Set the autonomous-boot flag: stage 2 enters this slot on any cold boot of the card gate, such as a '
-                   'power-up (docs/designs/card-boot.md, stage 4); the image must carry the stop-on-finish profile')
     p.add_argument('--output', required=True, help='New plan directory')
     p = sub.add_parser('apply', help='Apply a plan to an ordinary card image file')
     p.add_argument('--plan', required=True)

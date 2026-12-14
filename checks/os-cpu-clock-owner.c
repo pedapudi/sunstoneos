@@ -119,8 +119,7 @@ void os_cpu_owner_check(unsigned mode)
     session.board.epoch=1;session.board.generation=2;session.granted=OS_GRANT_CPU_CLOCK;
     struct a733_cpu_clock_grant_record *g=&session.cpu_clock;
     g->magic=A733_CPU_CLOCK_GRANT_MAGIC;g->version=1;g->bytes=sizeof(*g);g->owner=10;
-    if(mode!=1){g->epoch=1;g->generation=2;g->clusters=3;g->max_mhz[0]=1794;g->max_mhz[1]=2002;
-        g->changes=4;}
+    if(mode!=1){g->epoch=1;g->generation=2;g->clusters=3;g->max_mhz[0]=1794;g->max_mhz[1]=2002;}
     if(mode==3)g->perf=1;
     thermal_policy.initialized=1;atomic_init(&thermal_policy.published_seen,0);
     if(mode==7){

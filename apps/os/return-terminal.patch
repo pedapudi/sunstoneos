@@ -47,20 +47,16 @@
      address x23, a733_qualification_report
      // Current EL3 translation must still select the production NS WB alias.
      mrs x2, sctlr_el3
-@@ -223,7 +242,11 @@
+@@ -223,7 +242,7 @@
      cmp x2, x3
      b.ne qualification_park
      mov x24, #0x41200000
 -    address x25, __bss_end
-+#ifdef SUNSTONE_A733_OS_GPU_LINEAR
 +    address x25, __device_pool_end
-+#else
-+    address x25, __heap_end
-+#endif
      add x25, x25, #63
      and x25, x25, #-64
      mov x2, #0x42000000
-@@ -234,6 +257,9 @@
+@@ -234,6 +253,9 @@
      address x26, a733_cached_el3_l2
  .Lclean:
      check_time
@@ -70,7 +66,7 @@
      mov x2, #0x40000000
      sub x2, x24, x2
      lsr x2, x2, #21
-@@ -247,10 +273,98 @@
+@@ -247,10 +269,98 @@
      mov x4, #0x725
      cmp x3, x4
      b.ne qualification_park
@@ -171,7 +167,7 @@
      dsb sy
      add x2, x23, #688
      add x2, x2, x20, lsl #10
-@@ -351,6 +465,17 @@
+@@ -351,6 +461,17 @@
  
  a733_qualification_power_down:
      // x0 core, x1 epoch; use only Device report/register stores from here.
@@ -189,7 +185,7 @@
      address x2, a733_qualification_report
      add x2, x2, #688
      add x2, x2, x0, lsl #10
-@@ -370,11 +495,109 @@
+@@ -370,11 +491,109 @@
      orr w4, w4, #2
      str w4, [x3]
      dsb sy

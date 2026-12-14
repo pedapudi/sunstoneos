@@ -7,7 +7,7 @@ workers, identity, target {port,sysfs}, four sid_words, sid_authority and an
 evidence_class of board-records or model-fixture. Evidence references are
 {path,sha256} relative to the policy file: qualification, recovery, wiring,
 memory and thermal_initial/electrical/clocks/supervision. An active CPU grant
-also requires cpu_b1 and cpu {clusters,max_mhz,vendor_mv,bin_column,changes_per_boot}.
+also requires cpu_b1 and cpu {clusters,max_mhz,vendor_mv,bin_column}.
 The current CPU perf and reserved bytes are zero and remain in the canonical
 hash. The policy digest belongs to the bundle only. Model evidence requires
 --model-fixture; every bundle records physical_qualified:false.

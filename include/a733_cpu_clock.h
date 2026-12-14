@@ -58,36 +58,36 @@ int a733_cpu_clock_address(uintptr_t,int write);
  * The last check before the register in apps/os/cpu.c, independent of any grant. */
 int a733_cpu_clock_write_allowed(uintptr_t,uint32_t value);
 
-/* Physical use needs the user's approval for each change. A supervised
- * session states that approval here; no current image supplies a grant, so
- * every request is refused. Each requested transition consumes one change. */
+/* What a session admits: the clusters and the highest operating point of each. Within it a change costs a PLL relock
+ * and the rail ramp, not an approval, so the grant does not count changes. */
 struct a733_cpu_clock_grant {
     uint64_t session;            /* Zero refuses every transition. */
     uint32_t clusters;           /* Bit per admitted enum a733_cpu_domain (LITTLE, BIG);
                                   * LITTLE also admits the DSU, which shares DCDC5. */
     uint32_t max_mhz[2];         /* Highest admitted operating point per cluster. */
-    uint32_t changes;            /* Requested transitions admitted. */
     uint32_t perf;               /* The performance-mode service: 0 none, 1 high boot mode, 2 low (needs both clusters). */
 };
 struct a733_cpu_clock_config { uint64_t owner; struct a733_cpu_clock_grant grant; };
 
 /* Little-endian grant record that a sealed OS session carries. A record that
- * grants nothing has zero epoch, generation, clusters, maxima, changes and
- * perf. A grant names the carrying board session's epoch and generation (a zero
- * epoch is the unassigned form of a grant written to a card, which the OS binds
- * to the board's epoch), admitted clusters, a table point as each admitted
- * cluster's maximum (zero for the others), 1 to 64 changes, and the performance
- * service (0 none, 1 or 2 its boot mode, which needs both clusters). The 28
- * bytes after perf are zero. The user's approval is not in the record: the runner
- * records it in its evidence when it admits the session. */
+ * grants nothing has zero epoch, generation, clusters, maxima and perf. A grant
+ * names the carrying board session's epoch and generation (a zero epoch is the
+ * unassigned form of a grant written to a card, which the OS binds to the
+ * board's epoch), admitted clusters, a table point as each admitted cluster's
+ * maximum (zero for the others), and the performance service (0 none, 1 or 2
+ * its boot mode, which needs both clusters). The 28 bytes after perf are zero.
+ * The word before perf was a change count, an approval budget from before the
+ * operating points were reviewed; it is ignored, so the recorded templates and
+ * cards that still carry a count load unchanged. The user's approval of the operating points is not in the record:
+ * the runner records it in its evidence when it admits the session. */
 #define A733_CPU_CLOCK_GRANT_MAGIC UINT64_C(0x4153373343505531)
 #define A733_CPU_CLOCK_GRANT_VERSION 1u
-#define A733_CPU_CLOCK_GRANT_CHANGES 64u
 struct a733_cpu_clock_grant_record {
     uint64_t magic,version,bytes;      /* Magic, version 1, 96. */
     uint64_t owner;                    /* Clock and rail lease owner; nonzero. */
     uint64_t epoch,generation;         /* The carrying board session. */
-    uint32_t clusters,max_mhz[2],changes;
+    uint32_t clusters,max_mhz[2];
+    uint32_t unused;                   /* Formerly the change count; ignored. */
     uint32_t perf;
     uint8_t reserved[28];              /* Zero. */
 };
@@ -124,7 +124,7 @@ struct a733_cpu_clock {
     struct a733_pmic_snapshot snapshot;
     struct a733_cpu_clock_report report;
     uint64_t last_now, deadline, timer;
-    uint32_t changes, applied_mhz[A733_CPU_DOMAINS], restore_mhz[A733_CPU_DOMAINS], target_mhz, from_uv, to_uv, select;
+    uint32_t applied_mhz[A733_CPU_DOMAINS], restore_mhz[A733_CPU_DOMAINS], target_mhz, from_uv, to_uv, select;
     unsigned state, after, cluster, n, p, selector, raise, thermal, failed, result, retained, critical;
     struct a733_pll_lock lock; /* The transition's lock reads (a733_pll_lock.h). */
     unsigned throttled;       /* Cluster bits lowered by THROTTLE, to restore at NORMAL. */
@@ -137,7 +137,6 @@ struct a733_cpu_clock {
     unsigned closing;        /* Set by a733_cpu_clock_close: no request, no automatic work, no raise. */
     unsigned inherited;       /* Inspected cluster bits; thermal changes keep voltage and require grants. */
     unsigned inspect_only;    /* The active transition only reads (a733_cpu_clock_inspect). */
-    unsigned spend;           /* The active transition consumes a change at its first clock write. */
     unsigned settling;        /* The active transition is a733_cpu_clock_settle: voltage only. */
     uint32_t rail_uv[2];      /* Last read or confirmed voltage of DCDC5 and DCDC3; 0 unread. */
     uint32_t words[A733_CPU_DOMAINS][3]; /* Last pattern 0, pattern 1 and LFM words read per domain. */
@@ -187,7 +186,7 @@ enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *,
  * its rail after the clock. Then each granted supply whose last confirmed
  * voltage is not the one its cluster's rate needs is settled as
  * a733_cpu_clock_settle does. Every step is permitted at every thermal level,
- * including CRITICAL, consumes no change and needs no budget. PENDING: a step
+ * including CRITICAL. PENDING: a step
  * started, poll completes it. READY: every granted domain is at or below its
  * point and every granted supply is confirmed at its rate's voltage. BUSY: a
  * transition is still in flight. REFUSED: a domain's rate does not decode, or
@@ -213,15 +212,13 @@ enum a733_cpu_clock_status a733_cpu_clock_close(struct a733_cpu_clock *,uint64_t
  * the hardware state are kept and every later call returns RETAINED.
  * While idle the thermal level selects operating points. Under THROTTLE, a
  * cluster this driver raised above the ceiling is lowered to it without
- * consuming a change and without lowering its voltage. An inspected inherited
- * point needs a grant covering the ceiling and consumes one change when its
- * first clock write begins; a lowering refused or expired before then consumes
- * none. Its
+ * lowering its voltage. An inspected inherited point needs a grant covering
+ * the ceiling. Its
  * source point, bin and voltage are rechecked; thermal transitions of inherited
  * points never write voltage. A lowering that is refused or expires is not
  * retried in the same THROTTLE episode. At NORMAL,
  * a cluster that THROTTLE lowered returns to its earlier point once, which
- * needs the grant to cover that point and consumes a change; otherwise it
+ * needs the grant to cover that point; otherwise it
  * stays at the ceiling. Idle with
  * nothing to do: READY. */
 enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *);
@@ -230,7 +227,7 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *);
  * in rail_uv. A supported source point
  * with adequate CPU/DSU voltage becomes eligible for granted thermal lowering;
  * other inherited rates remain reportable without becoming eligible. It writes no clock or
- * PMIC register and consumes no change. PENDING starts it; poll completes it
+ * PMIC register. PENDING starts it; poll completes it
  * with COMPLETE, or REFUSED for a disabled or undecodable rail. */
 enum a733_cpu_clock_status a733_cpu_clock_inspect(struct a733_cpu_clock *,enum a733_cpu_domain,uint64_t deadline);
 /* Owner task. Lowers the rail of LITTLE or BIG to the voltage its present
@@ -238,7 +235,7 @@ enum a733_cpu_clock_status a733_cpu_clock_inspect(struct a733_cpu_clock *,enum a
  * also the DSU's share). It writes no clock register. A raise that expired
  * after its voltage write leaves the rail above the rate it kept; thermal
  * cooling settles it, and a733_cpu_clock_close settles each granted cluster
- * the same way, so that no rail stays raised for a clock that did not change. Needs the cluster in the session grant; consumes no change and
+ * the same way, so that no rail stays raised for a clock that did not change. Needs the cluster in the session grant and
  * is permitted at every thermal level, because it only lowers a voltage at
  * an unchanged rate. Some operating point must cover the present rate, and
  * the rail must already be at or above its voltage. PENDING starts it; poll completes it with

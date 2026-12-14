@@ -1018,8 +1018,8 @@ DMA is a separate later stage. Its known work:
   rule, and the hops add to the 250 µs budget. The waiting task must be notified from the interrupt directly.
 - **The DMA0 RAM-copy service has no board record.** Its one run was refused before launch. The board-qualified DMA scope
   is the cyclic DMA0 I2S0 loopback ([memory-dma.md](../status/memory-dma.md)).
-- **The grants table still refuses the NPU beside the RAM-copy service** in the returning lifetime, for the same reason the
-  GPU row existed. A host check that composes the DMA and NPU retirements must come first.
+- **The NPU beside the RAM-copy service in the returning lifetime** is admitted since case 10 of
+  checks/accelerator-shared-owner.py runs the NPU local stop beside the DMA0 owner's final verification on real threads.
 
 ## Stage 3b: NPU jobs on the service core add no wake time on cores 1-7
 

@@ -140,6 +140,19 @@ def run(node, line, seconds, output=None, usb=None):
             channel.close()
 
 
+def request(node, op, seconds, usb=None):
+    """Send the header-only application request OP (below SS_HOST_OS_FIRST) and return its reply's state and payload."""
+    if not 0 <= op < 0x80:
+        raise ValueError('An application request is below 0x80.')
+    channel = Channel(node, usb)
+    try:
+        channel.send(op)
+        state, _, _, payload = channel.receive(op, time.monotonic() + seconds)
+        return state, payload
+    finally:
+        channel.close()
+
+
 def refused(node, op=0xff, seconds=2, usb=None):
     """Send a request the OS must refuse (op 0xff names no operation) and return its reason."""
     channel = Channel(node, usb)

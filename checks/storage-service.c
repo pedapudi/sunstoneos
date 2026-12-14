@@ -85,6 +85,22 @@ int os_sd_writes_enable(const void *blob, size_t bytes)
     return grant;
 }
 int os_sd_reads_open(void) { assert(!read_opens++ && !grant); return 1; }
+/* The owner's grant (apps/os/sd_owner.c os_sd_session_bounds): the first input, when the session grants card writes and the
+ * input's bytes are those the sealed session names. */
+static bool card_write, bound;
+const struct ss_input_fact *os_session_inputs(unsigned *count);
+int os_sd_session_bounds(const uint8_t **blob, size_t *bytes)
+{
+    unsigned count = 0;
+    const struct ss_input_fact *in = os_session_inputs(&count);
+    uint8_t hash[32];
+    if (!card_write || !count || !in->bytes) return 0;
+    storage_digest_bytes((const void *)(uintptr_t)in->address, (size_t)in->bytes, hash);
+    if (memcmp(hash, in->sha256, sizeof hash)) return 0;
+    *blob = (const uint8_t *)(uintptr_t)in->address;
+    *bytes = (size_t)in->bytes;
+    return 1;
+}
 int os_sd_file_device(struct fwr_device *d)
 {
     *d = (struct fwr_device){.read=disk_read, .write=disk_write, .write_start=disk_start, .write_status=disk_status,
@@ -364,7 +380,9 @@ static void run(void *unused)
     assert(os_storage_start());
     assert(os_storage_mounted() == (grant ? 2 : 1) && ss_storage_mounted() == os_storage_mounted());
     assert(card_mounted == 1);
-    assert(enables == 1 && read_opens == !grant);
+    /* Without the session's grant (no card-write device, or a first input that differs from the sealed one) the owner is
+     * never asked to enable writes, and the volume mounts read-only. */
+    assert(enables == (unsigned)bound && read_opens == !grant);
     /* Before a declaration the volume opens no file; a declaration too large for memory is refused. */
     assert(os_storage_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path="/script.py",.flags=SSH_FS_READ}) ==
            -EMFILE);
@@ -563,24 +581,15 @@ static void card_config(void *mode)
     assert((writes != 0) == (grant != 0));
 }
 
-/* The session's first input is the bounds only when its bytes are those the sealed session names. */
-static void unbound(void *unused)
-{
-    assert(os_storage_start());
-    assert(os_storage_mounted() == -(9 << 8) && ss_storage_mounted() == -(9 << 8));
-    assert(!enables && !read_opens && !reads && wifi_state == 2);
-    assert(!os_storage_file_queue() && !os_storage_file_system() && ss_file_open("/count", SS_FILE_READ) == -ENODEV);
-    os_storage_retire();
-    assert(os_storage_retired() && !owner_bytes);
-}
-
 int main(int argc, char **argv)
 {
     assert(argc == 5);
     host_key = argv[3];
     public_key = argv[4];
     const char *mode = argv[2];
-    bool legacy = !strcmp(mode, "rw") || !strcmp(mode, "ro");
+    bool legacy = !strcmp(mode, "rw") || !strcmp(mode, "ro") || !strcmp(mode, "unbound") || !strcmp(mode, "nogrant");
+    card_write = strcmp(mode, "nogrant");
+    bound = card_write && strcmp(mode, "unbound");
     grant = !strcmp(mode, "rw") || !strcmp(mode, "prepare") || !strcmp(mode, "create") || !strcmp(mode, "damage");
     disk = fopen(argv[1], grant ? "r+b" : "rb");
     assert(disk && !fseek(disk, 0, SEEK_END));
@@ -590,7 +599,7 @@ int main(int argc, char **argv)
     if (!strcmp(mode, "unbound")) fact.sha256[31] ^= 1;
     /* A station that associates takes its networks from the card. */
     profile.network_reserved[0] = BOARD_RADIO_STAGE_SERVE;
-    host_rtos_run(!strcmp(mode, "unbound") ? unbound : legacy ? run : card_config, (void *)mode, 3, 100000);
+    host_rtos_run(legacy ? run : card_config, (void *)mode, 3, 100000);
     assert(!fclose(disk));
     return 0;
 }
