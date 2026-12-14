@@ -489,7 +489,8 @@ def policy(info, args, session=None):
     if info.get('usb_class'):
         # Every OS image links the USB class services (apps/os/usb-service.c), so the session decides whether a run
         # serves them: a session granting a USB host class is a USB class launch. An unreadable session counts as one.
-        devices, names = card_write_devices(args, session), card_devices()
+        # A native probe (--kind usb-class) has no session: it always drives its USB host classes.
+        devices, names = (None if info.get('native_probe') else card_write_devices(args, session)), card_devices()
         host_classes = sum(names[n] for n in ('usb-storage', 'usb-keyboard', 'usb-mouse', 'usb-serial', 'usb-camera'))
         if devices is None or devices & host_classes:
             require(approved, 'USB class launch requires --approved-by coordinator after review of source and '
