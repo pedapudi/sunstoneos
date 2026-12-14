@@ -187,7 +187,7 @@ enum a733_ce_result a733_ce_request(struct a733_ce *,uint64_t deadline_us);
  * intermediate digest as IV. total_bits counts all submitted blocks including
  * caller software padding. Every task keeps LPKG clear; no hardware padding.
  * Returns DIGEST for the task's 32-byte digest using the same poll API. The
- * shared session is the sole caller; do not interleave direct controller use. */
+ * shared engine (a733_ce_engine) is the sole caller; do not interleave direct controller use. */
 enum a733_ce_result a733_ce_hash_request(struct a733_ce *,const uint8_t *,size_t,
     const uint8_t iv[32],unsigned continuation,uint64_t total_bits,uint64_t deadline_us);
 /* The same compression task for any hash method: input is a whole number of
@@ -198,8 +198,8 @@ enum a733_ce_result a733_ce_digest_request(struct a733_ce *,enum a733_ce_hash_me
 enum a733_ce_result a733_ce_digest_poll(struct a733_ce *,uint8_t *state,size_t bytes);
 /* Typed AES-128 ECB task, 16..1024 bytes in complete blocks, decrypt 0/1.
  * Input/key are copied into private memory; normal input-key selection only.
- * No IV, counter, padding, authentication or key-ladder operation. The actual
- * session is the sole caller. CIPHER returns task bytes once; all later tasks
+ * No IV, counter, padding, authentication or key-ladder operation. The shared
+ * engine is the sole caller. CIPHER returns task bytes once; all later tasks
  * and client release remain blocked until key cleanup succeeds. */
 enum a733_ce_result a733_ce_cipher_request(struct a733_ce *,const uint8_t key[16],
     const uint8_t *,size_t,unsigned decrypt,uint64_t deadline_us);
@@ -215,7 +215,7 @@ enum a733_ce_result a733_ce_cipher_task_poll(struct a733_ce *,uint8_t *,size_t);
  * the same way before returning its result; a TRNG completion zeros output. Neither proves internal CE
  * key-register erasure or global engine drain. */
 enum a733_ce_result a733_ce_cipher_clear_key(struct a733_ce *);
-/* Callback-free completion boundary used by the retained session owner. */
+/* Callback-free completion boundary used by the engine's owner. */
 int a733_ce_idle(const struct a733_ce *);
 /* Callback-free stage queries for interrupt-driven waiting (drivers/crypto/a733_ce_events.c). */
 int a733_ce_submitting(const struct a733_ce *);

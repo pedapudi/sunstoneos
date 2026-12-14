@@ -109,7 +109,7 @@ enum a733_ce_cipher_result a733_ce_cipher_start(struct a733_ce_cipher *s,const s
     uint64_t now;
     if (s->engine->controller.ops.now_us(s->engine->controller.cookie,&now)!=1 || now<s->last_now) return retain(s);
     s->last_now=now;if (now>=deadline) return finish(s,A733_CE_CIPHER_INVALID);
-    enum a733_ce_result result=a733_ce_engine_claim(s->engine,s,sizeof(*s),A733_CE_CLIENT_AES128,&s->session_generation);
+    enum a733_ce_result result=a733_ce_engine_claim(s->engine,s,sizeof(*s),A733_CE_CLIENT_AES128,&s->engine_generation);
     if (result==A733_CE_BUSY) return finish(s,A733_CE_CIPHER_BUSY);
     if (result==A733_CE_INVALID) return finish(s,A733_CE_CIPHER_INVALID);
     if (result!=A733_CE_PENDING) return retain(s);
@@ -165,7 +165,7 @@ enum a733_ce_cipher_result a733_ce_cipher_poll(struct a733_ce_cipher *s,uint64_t
     if (!generation || generation!=s->generation || bytes!=output_bytes(s) || !output || !outside(s,output,bytes))
         return finish(s,A733_CE_CIPHER_INVALID);
     if (s->phase==DONE) return finish(s,A733_CE_CIPHER_CONSUMED);
-    if (!s->active || !a733_ce_engine_client(s->engine,s,A733_CE_CLIENT_AES128,s->session_generation) || !time_ok(s))
+    if (!s->active || !a733_ce_engine_client(s->engine,s,A733_CE_CLIENT_AES128,s->engine_generation) || !time_ok(s))
         return retain(s);
     struct a733_ce *controller=&s->engine->controller;
     enum a733_ce_result r;
@@ -216,7 +216,7 @@ enum a733_ce_cipher_result a733_ce_cipher_poll(struct a733_ce_cipher *s,uint64_t
     if (s->phase!=PUBLISH || !time_ok(s)) return retain(s);
     enum a733_clock_result token=a733_clock_token_status(s->engine->binding.registry,&s->engine->binding.token);
     if (token==A733_CLOCK_BUSY) return finish(s,A733_CE_CIPHER_BUSY);
-    if (token!=A733_CLOCK_OK || !a733_ce_engine_done(s->engine,s,A733_CE_CLIENT_AES128,s->session_generation)) return retain(s);
+    if (token!=A733_CLOCK_OK || !a733_ce_engine_done(s->engine,s,A733_CE_CLIENT_AES128,s->engine_generation)) return retain(s);
     if (!s->rejected) {
         size_t offset=gcm?16:0;
         for (size_t i=0;i<s->length;++i) output[i]=s->output[offset+i];
