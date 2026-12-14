@@ -79,9 +79,11 @@ DOMAIN_REGISTER = re.compile(r'\b0[xX]0*706(?P<literal>[125])[0-9a-fA-F]{3}' + S
 WRITE_HINT = re.compile(r'\bwr\s*\(|write|store|update|=\s*value', re.I)
 # A macro whose definition names one of those registers: its later uses name the same domain.
 MACRO = re.compile(r'^\s*#\s*define\s+(?P<name>[A-Za-z_]\w*)\b(?P<body>.*)$')
-# Writers of the delay row for domains the owner does not hold: HDMI and
-# DisplayPort (10). The NPU and the video decoder request domains 4 and 2
-# through their rows, and nothing writes the GPU_CORE (6) row.
+# Writers of the delay row other than the owner: the standalone HDMI driver,
+# which writes domain 10's and is linked into no image since the standalone
+# images were removed; the OS display service requests domain 10 through a
+# row. The NPU and the video decoder request domains 4 and 2 through their
+# rows, and nothing writes the GPU_CORE (6) row.
 DELAY_WRITERS = {'drivers/power/a733_power_domains.c', 'platform/a733/hdmi_native.c'}
 DELAY_ALLOWLISTS = set()
 # Image: (source, service creation, USB0 creation or priority fact, core-0 placement).
