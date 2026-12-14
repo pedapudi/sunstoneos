@@ -384,7 +384,7 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
         const uint64_t address = r->address;
         if (!bytes || (bytes & (BLOCK - 1)) || bytes > LEASE_ADDRESS_BYTES - address ||
             !(a & SS_ACCESS_READ) || !(a & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)) ||
-            ((a & SS_ACCESS_WRITE) && (a & SS_ACCESS_GPU_WRITE)) ||
+            ((a & SS_ACCESS_WRITE) && (a & SS_ACCESS_GPU_WRITE) && !(a & SS_ACCESS_UNCACHED)) ||
             (a & ~(SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ |
                    SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED))) return cancel_create(s);
         for (unsigned j = 0; j < i; ++j)

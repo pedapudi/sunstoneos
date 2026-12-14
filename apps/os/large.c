@@ -912,7 +912,10 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap
     struct umem_request r = {.bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1), .align = APP_REGION_BLOCK,
                              .owner = owner_asid, .access = (uint8_t)((access & ~cpu_only) | (held ? HELD : 0)),
                              .base = heap_end, .phys_min = heap_end, .flags = cpu_only ? UMEM_CPU_ONLY : 0,
-                             .policy = uncached ? UMEM_NC : UMEM_WB};
+                             .policy = uncached ? UMEM_NC : UMEM_WB,
+                             /* GPU memory takes the GPU's ledger attributes: its device limit (umem_device_limit_set)
+                              * and the 256 KiB page alignment of BRN 71317. */
+                             .device_mask = gpu ? UMEM_DEV_GPU : 0};
     if (heap_end && !(heap_end & (APP_REGION_BLOCK - 1))) r.flags |= UMEM_AT;
     int s = umem_alloc(&ledger, &r, &b);
     if (s && (r.flags & UMEM_AT)) {
