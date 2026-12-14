@@ -168,6 +168,9 @@ set(os_patches "${os_root}/apps/os/boot.patch" "${os_root}/apps/os/continue-boot
 set(os_link_base "${storage_build}/link.ld")
 # The USB host and its class services take their non-cacheable memory from the ledger (apps/os/usb-memory.c).
 list(APPEND os_added apps/os/usb-memory.c)
+# The device services that the standalone images used to drive (docs/os-device-services.md), each an optional service
+# whose owner runs the application's calls (apps/os/device-owner.c).
+list(APPEND os_added apps/os/device-owner.c apps/os/adc.c)
 # The OS image's layout: text, read-only data with the boot record, RAM and the application image area.
 apply_build_patch("${os_build}/link-os.ld" "${os_link_base}" "${os_root}/apps/os/link.patch")
 list(APPEND os_patches "${os_root}/apps/os/link.patch")

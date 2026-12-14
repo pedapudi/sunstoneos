@@ -81,6 +81,7 @@
     X(SD, "sd", os_sd, os_sd_start, OS_ALWAYS, 1, OS_CORE) \
     X(STORAGE, "storage", os_storage, os_storage_start, OS_ALWAYS, 0, OS_CORE) \
     X(SSH, "ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS, OS_OPTIONAL) \
+    X(ADC, "adc", os_adc, os_adc_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(CONSOLE, "console", os_console, os_console_start, OS_ALWAYS, 0, OS_CORE)
 /* Every row has an id in every image, linked or not, so that the core and the separately built service libraries
  * agree on the numbers. The optional service of the board's USB host tasks follows the rows' ids. */

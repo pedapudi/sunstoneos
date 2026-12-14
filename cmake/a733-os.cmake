@@ -120,6 +120,9 @@ elseif(SUNSTONE_APPLICATION STREQUAL "i2c-scan")
   add_sunstone_application(i2c-scan
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/i2c-scan/main.c")
   add_sunstone_image(sunstone-a733-os-i2c-scan LIFETIME ${os_lifetime} APPLICATION i2c-scan)
+elseif(SUNSTONE_APPLICATION STREQUAL "adc-read")
+  add_sunstone_application(adc-read SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/adc-read/main.c")
+  add_sunstone_image(sunstone-a733-os-adc-read LIFETIME ${os_lifetime} APPLICATION adc-read)
 elseif(SUNSTONE_APPLICATION STREQUAL "serial-loopback")
   add_sunstone_application(serial-loopback
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/serial-loopback/main.c")
