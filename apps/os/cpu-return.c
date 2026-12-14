@@ -47,9 +47,18 @@ __attribute__((noinline)) static _Noreturn void fail(unsigned detail)
 {board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|(detail&0xfff),0,__builtin_return_address(0));platform_exit(detail);}
 /* The cutoff failure says what the session was waiting on: the value is the application's latest progress site (the
  * return address of its last ss_progress call) and the auxiliary field of the site holds the unmet NPU retirement
- * conditions (os_npu_retirement_state, 15 bits; zero for a session that does not grant the NPU). */
+ * conditions (os_npu_retirement_state, 15 bits; zero for a session that does not grant the NPU).
+ * An application that never entered waited for its devices (main_entry): the failure is then the application's entry
+ * detail 0x750 with the USB host's state, the Type-C and platform stage (os_usb_host_state, apps/os/client.c
+ * host_stop_value) as the value and the controller's attachment state (os_usb_host_snapshot) as the aux. */
 __attribute__((noinline)) static _Noreturn void fail_cutoff(void)
 {
+    if(os_application_entry_waiting()){
+        uint32_t os_usb_host_state(void),os_usb_host_snapshot(void);
+        board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_APPLICATION<<12|0x750|(os_usb_host_snapshot()&0x7fffu)<<16,
+            os_usb_host_state(),__builtin_return_address(0));
+        platform_exit(0x750);
+    }
     unsigned npu=os_granted(OS_GRANT_NPU)?os_npu_retirement_state()&0x7fffu:0;
     board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x73c|(uint32_t)npu<<16,
         os_application_progress_site(),__builtin_return_address(0));

@@ -496,9 +496,9 @@ static uint32_t host_stop_value(unsigned why)
         ((unsigned)t->state&31u)<<12|!!t->bus_failed<<17|!!p->stop_phase<<18|(p->supply_index&7u)<<19|(uint32_t)(t->device_id?t->device_id:
         (board.typec.stage&15u)|!!board.typec.setup_fault<<4|!!board.typec.bus_fault<<5|!!board.typec.power_fault<<6)<<24;
 }
-#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+/* The host's state as its stop value would report it: also the application entry wait's failure value (apps/os/cpu-return.c
+ * fail_cutoff), in every image. */
 uint32_t os_usb_host_state(void){return host_stop_value(0);}
-#endif
 /* Also the ordinary build's report when the Type-C attachment was revoked before the platform failed. */
 /* The diagnostic build's host failure record. The host task claims it as soon as the platform fails, before the
  * teardown below: a failed platform retains its clock token, which fails the clock registry, and the thermal owner

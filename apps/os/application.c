@@ -290,6 +290,8 @@ __attribute__((noinline)) void ss_progress(void)
     board_service_progress(OS_SERVICE_APPLICATION);
 }
 uint32_t os_application_progress_site(void){return atomic_load_explicit(&progress_site,memory_order_relaxed);}
+static atomic_int entry_waiting;
+int os_application_entry_waiting(void){return atomic_load_explicit(&entry_waiting,memory_order_acquire);}
 uint64_t ss_counter_ticks(void)
 {
     uint64_t now;__asm__ volatile("isb\n mrs %0,cntpct_el0":"=r"(now)::"memory");return now;
@@ -617,6 +619,7 @@ static void main_entry(void *unused)
     (void)unused;
     if(!board_service_deadline_register(OS_SERVICE_APPLICATION))ss_fail(0x756);
     int live;
+    atomic_store_explicit(&entry_waiting,1,memory_order_release);
     while(!(live=application_entry_ready())){
         /* A stop before entry ends the application with no result: it never ran, and the stop's WORK step
          * (application_quiesce_step) waits for its end, which only a finish gives. The finish retires the services
@@ -627,6 +630,7 @@ static void main_entry(void *unused)
         if(application_wait_until_unless(board.session.deadline_us-10000,SS_STACK_BIND(app_wait_unless,live_changed))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
         if(a733_smp_counter()/24>=board.session.deadline_us-10000&&application_entry_ready()!=1)ss_fail(0x750);
     }
+    atomic_store_explicit(&entry_waiting,0,memory_order_release);
     if(live<0)ss_fail(0x750);
     /* The inputs are the grant's first spans, in run-description order. */
     unsigned count=0;
