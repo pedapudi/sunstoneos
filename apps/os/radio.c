@@ -20,7 +20,8 @@
 static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *);
 static void radio_quiesce_expired(struct os_quiesce *);
 static struct os_quiesce radio_quiesce={
-    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired
+    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_RADIO)
 };
 static unsigned shutdown_started;
 /* The Bluetooth controller service (apps/os/bluetooth.c): 1 closed, 0 open, -1 retained. Absent outside the radio station. */
@@ -63,7 +64,7 @@ static enum board_radio_result radio_terminal_result(struct board_radio *r,enum 
     os_radio_scan_step(r,(int)terminal);
     return terminal;
 }
-/* The owner bypasses ordinary board/session polling as soon as return is
+/* The owner bypasses ordinary board polling as soon as return is
  * requested. The accepted SDIO transfer drains while Bluetooth closes; only
  * its protocol release authorizes the shared module's physical shutdown. */
 /* docs/designs/failure-return-audit.md, "A faulted device service closes before it reports". The failure shutdown
@@ -158,10 +159,10 @@ void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsig
         (((uint32_t)r->session.wifi.link&0x7u)<<23)|
         ((uint32_t)(p->abort_flags&0x1fu)<<26)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<31:0u);
-    board_fail_note(SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
+    /* In fault order: on 3-3 this note, a knock-on of the SD fault, took the first record from it. */
+    os_quiesce_record(&radio_quiesce,p->fault_order,SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
 }
 /* The board's own radio tasks are privileged by main.c; the network runs in the radio owner, so the service adds none. */
-int os_radio_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}
 /* The start entry runs at boot in every image. main.c declares the module's pins (banks G and M) with the board's
  * other pins; nothing here reads the profile or touches the module. */
 int os_radio_pins(struct a733_pin_handoff *pins){return pins!=NULL;}

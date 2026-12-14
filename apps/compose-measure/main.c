@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* compose-measure: the NPU, raised CPU clocks and the Bluetooth HFP gateway together, for as long as the
  * configuration says, with what each part did recorded as distributions (docs/designs/one-os-image.md, "The two NPU
- * rows": the measurement of the radio compositions that apps/os/grants.c once refused).
+ * rows": the measurement of the radio compositions that the OS once refused).
  *
  * One task does both, as mimus's main task does: it runs the shufflenet graph of its input as one synchronous job after
  * another (apps/npu-soak's loop, every output compared with the linked reference) and serves the HFP gateway between

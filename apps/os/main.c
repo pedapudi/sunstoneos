@@ -9,6 +9,7 @@
 #include "supervisor-wait.h"
 #include "cpu-return.h"
 #include "radio-quiesce.h"
+#include "quiesce.h"
 #include "a733_smp_placement.h"
 #include "sunstone_stack_callbacks.h"
 #include "a733_rt_partition.h"
@@ -21,8 +22,6 @@ extern void os_usb_failure_checkpoint(unsigned);
 #include "stop_note.h"
 #include "fail_record.h"
 #include "sunstone_task_stack.h"
-#include "cpu-return-el0.h"
-extern int os_task_at_el1(void);
 #include "cached.h"
 #include "a733_memory_uncached.h"
 #include "platform.h"
@@ -89,11 +88,9 @@ enum board_clock_holder {
 static struct a733_clock_holder board_clock_holders[BOARD_CLOCK_HOLDER_COUNT
     + A733_I2C_BUS_COUNT + A733_UART_PORT_COUNT
     ];
-static uint64_t service_deadline(void)
-{return atomic_load_explicit(&board.live_until,memory_order_acquire)-10000;}
+/* The board is live until a fatal failure; the OS has no end time. */
 int board_live(void *unused)
-{(void)unused;return !atomic_load_explicit(&board.fatal,memory_order_acquire)&&
-    a733_smp_counter()/24<atomic_load_explicit(&board.live_until,memory_order_acquire);}
+{(void)unused;return !atomic_load_explicit(&board.fatal,memory_order_acquire);}
 static void fail_close(void)
 {atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
  atomic_store_explicit(&board.fatal,1,memory_order_release);}
@@ -103,9 +100,7 @@ static atomic_uint fail_recorded,fail_first_site,fail_second_recorded;
 uint32_t board_live_refusal(void)
 {
     const uint64_t now=a733_smp_counter()/24;
-    return (atomic_load_explicit(&board.fatal,memory_order_acquire)?1u<<28:0)|
-        (now>=atomic_load_explicit(&board.live_until,memory_order_acquire)?1u<<29:0)|
-        (uint32_t)((now/1000)&0x0fffffff);
+    return (atomic_load_explicit(&board.fatal,memory_order_acquire)?1u<<28:0)|(uint32_t)((now/1000)&0x0fffffff);
 }
 /* EL0 or EL1. The first caller records its site in the breadcrumb words. */
 __attribute__((noinline)) void board_fail_note(uint32_t site,uint32_t value,const void *caller)
@@ -131,7 +126,7 @@ __attribute__((noinline)) void board_fail_at(uint32_t site,uint32_t value,const 
 /* This hook is used by the existing cached EL1/EL3 fatal paths. It only closes
  * atomic admission; those paths record their own fault, and EL3 cannot use
  * the breadcrumb SVC. The independent watchdog owns recovery from stopped CPUs. */
-/* (a733_storage_maintenance_note, apps/board/stop_note.h) The hook that every EL3 stop and every privileged exit calls (platform/a733-storage-maintenance, continue.S and platform.c), from EL1 or from EL3 on any core, with the exit's status.
+/* (a733_storage_maintenance_note, apps/board/stop_note.h) The hook that every EL3 stop and every privileged exit calls (apps/os/continue.S and platform.c), from EL1 or from EL3 on any core, with the exit's status.
  * It closes admission for the whole board, so a stop with a non-zero status records the first failure itself when nothing has: a fatal stop with no record is a defect. A status of
  * zero is a clean exit and leaves no note. From EL1 the note goes through the SVC like board_fail's; EL3 cannot use the SVC and writes the words directly
  * (sunstone_crumb_el3_fail). The value is 0xfc00 | level. */
@@ -141,26 +136,24 @@ void a733_storage_maintenance_stop(unsigned status)
     __asm__ volatile("mrs %0, CurrentEL":"=r"(el));
     const unsigned level=(unsigned)((el>>2)&3);
     /* A stop's reset ending (os_stop_supervise) is an intentional stop. Its EL3 stop record survives reset; a synthetic
-     * failure would obscure it. At EL3 the stop itself writes the record (apps/os/boot.patch). */
+     * failure would obscure it. At EL3 the stop itself writes the record (apps/os/boot.c). */
     const int completion=level==1&&status==OS_STOP_STATUS&&os_stop_requested();
     if(!completion&&level!=3)a733_storage_maintenance_note(status,level,__builtin_return_address(0));
     fail_close();a733_typec_revoke(&board.typec.provider);
 }
 static _Noreturn void park(void){for(;;)vTaskSuspend(NULL);}
-/* Every board task that stops for good parks here. Outside a return, and before a failure closed the board, a stop is
+/* Every board task that stops for good parks here. Outside a stop, and before a failure closed the board, a park is
  * a failure: it is recorded at the caller's site with the owner's state as the value, so no task parks silently.
- * During a return, or after a recorded failure, the return or that failure carries the record. */
+ * During a stop, or after a recorded failure, the stop or that failure carries the record. */
 static __attribute__((noinline)) _Noreturn void board_park_at(uint32_t site,uint32_t value,const void *caller)
 {
-    if(!atomic_load_explicit(&board.fatal,memory_order_acquire)&&!os_stop_requested()&&!os_cpu_return_failing())
+    if(!atomic_load_explicit(&board.fatal,memory_order_acquire)&&!os_stop_requested())
         board_fail_at(site,value,caller);
     park();
 }
 #define PARK(value) board_park_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(value),SUNSTONE_CRUMB_HERE())
 void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
 {
-    /* The EL0 fault vector abandons its task on a reserved stack, outside the task's own. */
-    if(os_cpu_return_el0_stack_current())return;
     (void)task;platform_panic(name,2);
 }
 /* The power service task: every PMIC transaction and domain transition. It
@@ -171,7 +164,7 @@ static void pmic(void *unused)
     (void)unused;unsigned typec_ready_notified=0;
     unsigned radio_ready_notified=0;
     for(;;){
-        /* The returning lifetime's PMIC stop, once its supervisor requests it (apps/os/cpu-return.c). */
+        /* A stop's PMIC class, once its supervisor requests it (apps/os/cpu-return.c). */
         os_cpu_return_pmic();
         if(!board_live(NULL))PARK(board_live_refusal());
         const uint32_t ticks=a733_power_service_step(&providers.domains);
@@ -221,8 +214,7 @@ static void typec(void *unused)
             else vTaskDelay(1);
             continue;
         }
-        if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
-            a733_typec_revoke(&board.typec.provider);
+        if(!board_live(NULL))a733_typec_revoke(&board.typec.provider);
         if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
             if(a733_typec_begin(&board.typec.provider)<0)a733_typec_revoke(&board.typec.provider);
             started=1;
@@ -247,8 +239,7 @@ static void power(void *unused)
             }
             BOARD_PROGRESS(BOARD_SERVICE_POWER);vTaskDelay(1);continue;
         }
-        if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
-            a733_typec_revoke(&board.typec.provider);
+        if(!board_live(NULL))a733_typec_revoke(&board.typec.provider);
         (void)a733_typec_native_power_poll(&board.typec);
         BOARD_PROGRESS(BOARD_SERVICE_POWER);
         /* Retained or failed USB work never suspends this task: it waits for the next lease expiry or event. */
@@ -306,7 +297,9 @@ radio_return_wait:
         /* The same owner task serves the module's Bluetooth client, the controller service. */
         if(os_bluetooth_poll)os_bluetooth_poll();
         if(parked&&(!os_bluetooth_closed||os_bluetooth_closed()))PARK(board_radio_trail(&radio));
-        /* A failed radio stops reporting, so the resident watchdog resets the board; a failure that left nothing powered (a guard refusal or a completed failure shutdown) keeps reporting, as the network client does. */
+        /* A failed radio stops reporting; its fault made the radio service unavailable (apps/os/quiesce.c), so the
+         * supervisor no longer watches it and the OS runs on. A failure that left nothing powered (a guard refusal or a
+         * completed failure shutdown) keeps reporting, as the network client does. */
         if(atomic_load_explicit(&board.radio_result,memory_order_acquire)!=3||a733_radio_platform_clean(&radio.platform))BOARD_PROGRESS(OS_TASK_RADIO);
         uint64_t until=OS_NO_DEADLINE_US;
         if(os_bluetooth_next_deadline){
@@ -317,20 +310,16 @@ radio_return_wait:
         if(waited<0){
             atomic_store_explicit(&board.radio_result,3,memory_order_release);
             const uint32_t trail=board_radio_trail(&radio);
-            int claimed=0;
-            if(!os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE())){
-                /* No return yet. The radio is still this task's to stop, so claim the failure return and keep running:
-                 * the radio's quiesce step shuts it down and the record comes back. Where no return can be claimed,
-                 * fail the board with the trail. */
-                claimed=os_cpu_return_owner_failure(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,trail,SUNSTONE_CRUMB_HERE());
-                if(!claimed){
-                    board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,trail,SUNSTONE_CRUMB_HERE());
-                    atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
-                    a733_typec_revoke(&board.typec.provider);
-                }
+            /* Recorded: a stop holds it, or outside a stop the radio is a device that failed and the OS runs on.
+             * Otherwise the failure is the board's, with the trail. */
+            const int recorded=os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE());
+            if(!recorded){
+                board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,trail,SUNSTONE_CRUMB_HERE());
+                atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
+                a733_typec_revoke(&board.typec.provider);
             }
             if(board.handles[6])xTaskNotifyGive(board.handles[6]);
-            if(claimed)continue;
+            if(recorded)park();
             PARK(trail);
         }
         if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
@@ -372,20 +361,16 @@ radio_client_wait:
         if(waited<0){
             atomic_store_explicit(&board.radio_result,3,memory_order_release);
             const uint32_t trail=board_radio_trail(&radio);
-            int claimed=0;
-            if(!os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE())){
-                /* No return yet. The radio is still this task's to stop, so claim the failure return and keep running:
-                 * the radio's quiesce step shuts it down and the record comes back. Where no return can be claimed,
-                 * fail the board with the trail. */
-                claimed=os_cpu_return_owner_failure(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,trail,SUNSTONE_CRUMB_HERE());
-                if(!claimed){
-                    board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,trail,SUNSTONE_CRUMB_HERE());
-                    atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
-                    a733_typec_revoke(&board.typec.provider);
-                }
+            /* Recorded: a stop holds it, or outside a stop the radio is a device that failed and the OS runs on.
+             * Otherwise the failure is the board's, with the trail. */
+            const int recorded=os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE());
+            if(!recorded){
+                board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,trail,SUNSTONE_CRUMB_HERE());
+                atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
+                a733_typec_revoke(&board.typec.provider);
             }
             if(board.handles[5])xTaskNotifyGive(board.handles[5]);
-            if(claimed)continue;
+            if(recorded)park();
             PARK(trail);
         }
         if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
@@ -404,8 +389,13 @@ static void supervise(void *unused)
          * still silent at the first expiry after the handoff (os_boot_first_expiry) or a refused renewal closes the
          * board and stops renewal; the watchdog then resets it. A stop (apps/os/cpu-return.c) renews while it is inside
          * its bound and ends the OS itself. */
+        /* Device faults recorded since the last pass, lowest number first (apps/os/quiesce.c); a fault whose cause has
+         * not been recorded yet waits for it. */
+        os_quiesce_note_recorded(board_fail_note,0);
         if(os_stop_requested()?!os_stop_supervise(board.handles[7]):(!board_live(NULL)||
            board_resident_renew(board.handles[7],os_boot_first_expiry())!=1)){
+            /* The boot ends here: every recorded fault is noted, in number order, before the stop's own record. */
+            os_quiesce_note_recorded(board_fail_note,1);
             {const uint64_t w=board_resident_stop_record();board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(uint32_t)w,(const void *)(uintptr_t)(w>>32));}
             a733_typec_revoke(&board.typec.provider);
             /* Status 5: renewal stopped. The reason reaches this core's retained slot, and on core 0 the result. */
@@ -428,7 +418,6 @@ void a733_smp_diagnostic_start(void)
     if(!boot->ready||boot->epoch!=a733_cached_runtime[0].epoch)platform_panic("boot record",2);
     atomic_init(&board.radio_result,0);
     atomic_init(&board.watchdog_state,1);
-    atomic_init(&board.live_until,OS_NO_DEADLINE_US);
     atomic_init(&board.result,0);
     /* The providers' handoff identity is this boot's generation; their owners and pins are the board's
      * (include/a733_board.h). */

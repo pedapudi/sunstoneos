@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_BOARD_FAIL_RECORD_H
 #define SUNSTONE_BOARD_FAIL_RECORD_H
-/* Whether a failure note goes to the vector's first-failure call (SVC #0x5c0e, apps/os/vectors.patch). The first note always does. One
+/* Whether a failure note goes to the vector's first-failure call (SVC #0x5c0e, apps/os/continue.S). The first note always does. One
  * later note does when the first was an application's (SUNSTONE_CRUMB_FAIL_APPLICATION) and this one is not: a device that failed during
  * a failure return. The vector replaces the retained record only in that case (FAULT's level 0xc), so this is the same rule on the C side:
  * without it the later note never reaches the vector. */

@@ -5,7 +5,7 @@ rate change from 492 MHz and **qualified on the board** for the default start
 at 852 MHz on port 3-3. The 492 MHz to 852 MHz retune has not run on a board.
 Nothing writes DCDC2, so the NPU supply stays at the 800 mV that boot firmware
 leaves, and the power-domain owner verifies it. The
-[three-start runbook](../board-runbooks/npu-starts.md) runs the retune last in
+three-start runbook (since removed with the finite image) runs the retune last in
 a lifetime. The profile is rank 6 of the
 [vendor action plan](../vendor-firmware/action-plan.md).
 

@@ -41,7 +41,7 @@
 
 uint64_t a733_smp_counter(void);
 
-/* The service runs below the radio owner (priority 4, apps/board/main.c), so the network task's passes come first. */
+/* The service runs below the radio owner (priority 4, apps/os/main.c), so the network task's passes come first. */
 #define SSH_PRIORITY 3u
 /* The generator is reseeded from the TRNG at each accepted connection, so a key exchange's secrets come from bytes the
  * TRNG produced after the previous connection's. */
@@ -783,7 +783,7 @@ static uint64_t restart_progress(struct conn *k,size_t waiting,bool ended)
     if(!ended&&(k->restart!=2||((int64_t)(atomic_load_explicit(&k->ring.sh->tx_cons,memory_order_acquire)-k->restart_ack)<0&&
        now<k->restart_until)))return k->restart==2?k->restart_until:UINT64_MAX;
     k->restart=0;
-    if(ssh.restart_target==OS_STOP_RETURN)request_finish();
+    if(ssh.restart_target==OS_STOP_NONE)request_finish();
     else (void)os_stop_request((enum os_stop_target)ssh.restart_target);
     return UINT64_MAX;
 }
@@ -1020,13 +1020,6 @@ static void task(void *unused)
     }
 }
 
-int os_ssh_task_privileged(void (*entry)(void *),void *context)
-{
-#ifdef SUNSTONE_MICROPYTHON
-    if(os_python_task_privileged(entry,context))return 1;
-#endif
-    return !context&&entry==task;
-}
 int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {

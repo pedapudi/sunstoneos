@@ -47,15 +47,9 @@ IMAGES = {
     'card-fel-recovery': {'configure': [
         '-DSUNSTONE_A733_CARD_FEL_RECOVERY=ON',
     ], 'target': 'a733-card-fel-recovery', 'elf': 'a733-card-fel-recovery.elf'},
-    'resident-stop': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
-        '-DSUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH=ON',
-    ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     'card-profile': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
-        '-DSUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH=OFF',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     # the returning NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md)
     'ret-npu-load': {'configure': [
@@ -237,7 +231,6 @@ IMAGES = {
         '-DSUNSTONE_A733_OS=OFF',
     ], 'target': [
         'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
-        'sunstone-a733-storage-maintenance', 'sunstone-a733-board',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
     # the image that links the services a core option selects: the invalidation task, whose deadline owners
     # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.

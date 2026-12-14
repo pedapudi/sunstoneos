@@ -44,7 +44,7 @@
 #endif
 /* X(NAME, name, prefix, start, with, owners, class): a service (OS_SERVICE_NAME is its id) and its entry of the fixed
  * start list, in list order, before the application's own (apps/os/start.c). The entry's functions are
- * prefix_task_privileged, prefix_pins and start; they run before the scheduler, declare the service's pins and create its
+ * prefix_pins and start; they run before the scheduler, declare the service's pins and create its
  * tasks. class is OS_CORE or OS_OPTIONAL (above). owners is the number of tasks the entry can create whose entry function
  * registers a deadline owner (sunstone_deadline_register): the tasks its start function creates, and the tasks those tasks
  * create. The count assumes that each creation call creates one task. checks/deadline-owners.py derives the same number
@@ -89,10 +89,12 @@ enum os_service { OS_SERVICE_ROWS(OS_SERVICE_ID_) OS_SERVICE_USB_HOST, OS_SERVIC
 
 /* X(NAME, name, window_us, service, with): a task the supervisor watches, after the board's five and the application
  * (OS_TASK_NAME, in this order). It must report within window_us once its service has started
- * (os_service_started(service)); OS_SERVICE_COUNT names no service: the task reports from boot. Every id is in every image.
+ * (os_service_started(service)); OS_SERVICE_COUNT names no service: the task reports from boot. A core service's task
+ * reports from boot and stops being watched once a device fault fails its service (thermal: apps/os/thermal.c). Every id
+ * is in every image.
  * The Bluetooth controller service runs on the radio owner and reports as RADIO. */
 #define OS_SUPERVISED_ROWS(X) \
-    X(THERMAL, "thermal", 1000000, OS_SERVICE_COUNT, OS_ALWAYS) \
+    X(THERMAL, "thermal", 1000000, OS_SERVICE_THERMAL, OS_ALWAYS) \
     X(NPU, "npu", 5000000, OS_SERVICE_NPU, OS_ALWAYS) \
     X(AUDIO, "audio", 1000000, OS_SERVICE_AUDIO, OS_ALWAYS) \
     X(RADIO, "radio", 1000000, OS_SERVICE_RADIO, OS_ALWAYS) \
@@ -108,7 +110,7 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
  * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once,
  *   though both the audio and the dma rows count them: platform/a733/a733_dma_pool.c creates them for one pool
  *   per boot (its instance, which a second initialization refuses), the audio service's or the dma service's;
- * - the board's seven registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
+ * - the board's seven registering tasks (apps/os/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;
  * - the supervised application's main task (apps/os/application.c);
@@ -144,9 +146,9 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
     [4] = OS_SERVICE_USB_HOST, [OS_TASK_APPLICATION] = OS_SERVICE_COUNT, OS_SUPERVISED_ROWS(OS_TASK_SERVICE_)}
 /* The start list's entries and their prototypes (struct os_application, apps/os/application.h). */
 #define OS_START_PROTOTYPE_(NAME, name, prefix, start, with, owners, class) \
-    int prefix##_task_privileged(void (*)(void *), void *); int prefix##_pins(struct a733_pin_handoff *); int start(void);
+    int prefix##_pins(struct a733_pin_handoff *); int start(void);
 #define OS_START_PROTOTYPES OS_SERVICE_ROWS(OS_START_PROTOTYPE_)
-#define OS_START_ENTRY_(NAME, name, prefix, start, with, owners, class) with({name, prefix##_task_privileged, prefix##_pins, start},)
+#define OS_START_ENTRY_(NAME, name, prefix, start, with, owners, class) with({name, prefix##_pins, start},)
 #define OS_START_TABLE OS_SERVICE_ROWS(OS_START_ENTRY_)
 #define OS_SERVICE_CLASS_(NAME, name, prefix, start, with, owners, class) [OS_SERVICE_##NAME] = (class),
 #define OS_SERVICE_CLASSES {OS_SERVICE_ROWS(OS_SERVICE_CLASS_) [OS_SERVICE_USB_HOST] = OS_OPTIONAL}

@@ -568,9 +568,9 @@ int main(void)
         assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_OK);
         assert(a733_rail_status(&r.power.rails,&r.radio.rail)!=A733_RAIL_RETAINED);
     }
-    /* The radio as a knock-on (composition item 2): another owner took an earlier fault number, so the radio's
-     * retained note stands aside and the record keeps the first cause; the radio still ends contained, with SDC1 reset
-     * and gated, PM1 low, every rail as programmed and its own fault number after the other's. */
+    /* The radio as a knock-on (composition item 2): another owner took an earlier fault number, so the radio's own
+     * number is the later one, which its note carries for the image to order; the radio still ends contained, with SDC1
+     * reset and gated, PM1 low and every rail as programmed. */
     {
         radio_setup();r.power.pmic[0x21]&=(uint8_t)~4u;r.power.pmic[0x2e]=0x3a;
         *pmic_model_word(&r.power,0x02000048)=3u<<12;*pmic_model_word(&r.power,0x07025348)=3u<<2;
@@ -581,11 +581,11 @@ int main(void)
         retained_note_calls=0;
         assert(a733_radio_platform_retain(&r.radio)==A733_RADIO_PENDING&&r.radio.fault_order==earlier+1);
         r.power.now+=3000000;
-        assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_RETAINED&&r.radio.fault&&!retained_note_calls);
+        assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_RETAINED&&r.radio.fault&&retained_note_calls==1);
         assert(r.radio.contained==A733_RADIO_CONTAINED&&!memcmp(rails,r.power.pmic,sizeof(rails)));
         assert(!(*pmic_model_word(&r.power,0x07025040)&2)&&!(*pmic_model_word(&r.power,0x02002d10)&(1u<<31))&&
                !(*pmic_model_word(&r.power,0x02002d1c)&0x10001));
-        puts("PASS radio fault: SDC1 reset and gated, PM1 low, every rail as programmed, the fault order taken; a knock-on's note stands aside");
+        puts("PASS radio fault: SDC1 reset and gated, PM1 low, every rail as programmed, the fault order taken; a knock-on's note carries the later number");
     }
     /* An outside retain after an idle period longer than ABORT_US (2 s) must refresh last_now before
      * setting the abort deadline; otherwise abort_poll immediately expires and retains the clock registry. */

@@ -11,7 +11,8 @@
 #include <string.h>
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *);
 static struct os_quiesce usb_quiesce={
-    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step
+    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_USB_HOST)
 };
 /* Called before the board creates its host, Type-C and power tasks. */
 int os_usb_quiesce_start(void)
@@ -31,7 +32,10 @@ static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
 }
 static void usb_fail_at(uint32_t site,uint32_t value,const void *caller)
 {
-    if(os_quiesce_fault(&usb_quiesce,site,value,caller))return;
+    /* The host platform's number, if it took one, is the record's; Type-C's is noted inside it. */
+    const uint32_t host=board.host.platform.fault_order,typec=board.typec.fault_order;
+    os_quiesce_order_noted(typec);
+    if(os_quiesce_fault_at(&usb_quiesce,host?host:typec,site,value,caller))return;
     board_fail_at(site,value,caller);
 }
 #define usb_fail() usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0,SUNSTONE_CRUMB_HERE())
@@ -177,9 +181,6 @@ static void camera_poll(void)
         if(!camera_lease){usb_fail();return;}
     }
     if(!camera_started){
-#if  SUNSTONE_A733_OS_USB_JPEG
-        if(!a733_usb2_camera_select_format(&board.host,SUNSTONE_UVC_MJPEG))return;
-#endif
         int r=a733_usb2_camera_start_depth(&board.host,depth);if(r<0){usb_fail();return;}camera_started=r;
     }
     const struct sunstone_uvc_mode *mode=a733_usb2_camera_mode(&board.host);
@@ -222,9 +223,6 @@ static void usb_release(void *unused,unsigned device,uint64_t token)
 static int usb_write(void *unused,uint64_t sequence,const void *data,size_t bytes)
 {
     (void)unused;
-#ifdef SUNSTONE_USB_APP_ALIAS
-    void *native=a733_usb_memory_from_app(data,bytes);if(native)data=native;
-#endif
     return os_usb_serial_native_write(sequence,data,bytes);
 }
 static void usb_input(void *unused,const struct sunstone_hid_event *e);
@@ -398,10 +396,6 @@ static int usb_return_poll(uint64_t deadline)
     result=board_host_irq_retire(deadline);
     if(result<0)return usb_stop_fault(0x802,3);
     if(!result)return usb_return_waits(3,0);
-#ifdef SUNSTONE_A733_OS_USB_JPEG
-    if(atomic_load_explicit(&decode.state,memory_order_acquire)==2)
-        return usb_stop_fault(0x809,2);
-#endif
     /* All slots and the controller have stopped. Aborted broker operations
      * can now release their borrowed pages without a device writer. */
     os_usb_serial_native_stopped();os_usb_service_stopped();os_usb_service_dispatch();
@@ -561,8 +555,8 @@ stopped:
     const uint32_t lines=UINT32_C(0x80000000)|(board.host.core.fault_line&0x7ffu)|(board.host.lost_line&0x7ffu)<<11|
         (board.host.platform.fault_line&0x1ffu)<<22;
     const int located=board.host.failed||board.host.platform.failed;
-    /* The host has failed for good: later opens fail. The failure is also the board's, recorded below, because a
-     * failed platform keeps its clock and rail leases, which fails the shared providers every other owner uses. */
+    /* The host has failed for good: later opens fail. The failure is recorded below as the USB host's, a device fault:
+     * a failed platform releases only its own claims, so the shared providers serve every other owner and the OS runs on. */
     os_service_absent(OS_SERVICE_USB_HOST);
     board_host_irq_stop();
     os_usb_service_retire();

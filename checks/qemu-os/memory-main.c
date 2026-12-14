@@ -8,9 +8,7 @@
  *           bytes 0 to 4 as negated statuses, the GPU memory word}. The GPU memory word holds negated statuses in bytes
  *           0 to 4: the acquire and release of 2 MiB that the GPU may read, which no queue leases; the acquire of 2 MiB
  *           uncached that both the CPU and the GPU may write; its release; and a write-back acquire with CPU and GPU
- *           write. Byte 5 counts the words of the uncached memory that did not read back as written.
- *   mode 1: acquire 64 MiB, release it and read its first byte: an EL0 fault at that address.
- *   mode 2: acquire 64 MiB read-only, read it, then write its first byte: an EL0 fault at that address. */
+ *           write. Byte 5 counts the words of the uncached memory that did not read back as written. */
 #include "sunstone_app.h"
 #include "mode.h"
 #include "sunstone_task_capacity.h"
@@ -56,18 +54,6 @@ void memory_test_main(void)
 {
     const uint64_t mode = qemu_test_mode();
     void *p;
-    if (mode == 1 || mode == 2) {
-        if (ss_memory_acquire(64 * MIB, mode == 1 ? SS_MEMORY_READ | SS_MEMORY_WRITE : SS_MEMORY_READ, &p)) ss_fail(0xe01);
-        volatile uint8_t *b = p;
-        if (mode == 1) {
-            if (ss_memory_release(p)) ss_fail(0xe02);
-            (void)*b;
-        } else {
-            if (b[64 * MIB - 1]) ss_fail(0xe03);
-            *b = 1;
-        }
-        ss_fail(0xe04);
-    }
     uint64_t result[8] = {TAG};
     if (ss_memory_acquire(256 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE, &p)) ss_fail(0xe05);
     result[1] = (uintptr_t)p;

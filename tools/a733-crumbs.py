@@ -37,7 +37,8 @@ USB0_REASONS = {int(value): name.lower().replace('_', ' ') for name, value in re
 GUARD_RAIL_LINE = next((i for i, line in enumerate(
     (Path(__file__).resolve().parents[1] / 'apps/os/cpu-return-entry.c').read_text().splitlines(), 1)
     if 'return REFUSE((c->rail_uv[0]/' in line), None)
-# board_live_refusal() bits (apps/board/main.c) and bounded()'s margin bit.
+# board_live_refusal() bits (apps/os/main.c) and bounded()'s margin bit; the OS now sets only bit 28, and bits 29 to 31
+# stay for decoding the records of older images.
 LIVE_REFUSAL = ((28, 'board.fatal already set'), (29, 'service window (live_until) expired'),
                 (30, 'session deadline passed'), (31, 'within 10 ms of the deadline'))
 # Watchdog interval for mode bits 7:4 (drivers/watchdog/a733_watchdog.c).
@@ -109,6 +110,7 @@ MARKER_CLEAR = 0x16aa0000
 FEL_REQUEST, GATE_STAGE = 0x5aa5a55a, 0x0c02
 # The OS's resident stop in LAST (stage EL3_STOP, status OS_STOP_STATUS) and its record words (apps/os/cpu-return.h).
 OS_STOP_STATUS, OS_STOP_RECORD_MAGIC = 6, 0x53544f50   # 'STOP' in ELR
+# 4, the DEADLINE stop, is no longer requested; it stays for decoding the records of older images.
 OS_STOP_TARGETS = {2: 'reboot', 3: 'reboot usb', 4: 'deadline', 5: 'thermal'}
 OS_STOP_FLAGS = {'overrun': 0x8, 'faulted': 0x10, 'unparked': 0x20}
 GATE_FLAGS = {'cold': 0x8000, 'warm': 0x4000, 'unmarked': 0x2000, 'once': 0x1000,
@@ -319,7 +321,8 @@ def board_failure(words, defines, elf):
         record['thermal_reading'] = {'channel': value >> 24 & 7, 'celsius': (value & 0xffffff) / 1000,
                                      'stale': bool(value >> 30 & 1)}
     if record['group'] == 'thermal' and value >> 29 == 1:
-        # apps/os/thermal.c lost_liveness(): the thermal owner left liveness; which terms of live() failed.
+        # apps/os/thermal.c lost_liveness(): the thermal owner left liveness; which terms of live() failed. Bit 1, the
+        # application's finish time, is set only by older images, whose application had one.
         names = ('board_live', 'application_deadline', 'clock_provider_failed', 'thermal_failed', 'reading_deadline_passed',
                  'register_lock_retained')
         record['thermal_liveness_lost'] = [n for i, n in enumerate(names) if value >> i & 1]
@@ -616,7 +619,7 @@ def decode(words, epoch, elf=None):
                            'x0': fault & 255, 'esr' if level == 3 or fault & 255 == 4 else 'detail': hex(words['esr']),
                            'elr': hex(words['elr']), 'far': hex(words['far'])}
     if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == OS_STOP_RECORD_MAGIC:
-        # The OS's stop record beside its EL3 stop, where no failure or result holds the words (apps/os/boot.patch).
+        # The OS's stop record beside its EL3 stop, where no failure or result holds the words (apps/os/boot.c).
         result['stop_record'] = {'faulted_owners': hex(words['esr']), 'radio_state': hex(words['far'])}
     if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == defines['RESULT_MAGIC']:
         # A finished application's result beside the stop reason (sunstone_crumb_result).

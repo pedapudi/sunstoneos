@@ -29,7 +29,7 @@ client. Initialization and client binding refuse after the scheduler starts.
 
 Commands must already have validated semantics, register permissions, relocations,
 and termination. Registration does not validate arbitrary compiled-model commands.
-The [runtime](npu-application.md) supplies native model loading and controls
+The runtime of the native convolution application (since removed) supplied native model loading and controls
 command-catalogue replacement. Platform power, clocks, reset ownership, masked
 NPU interrupts, reserved RAM and the admitted recovery plan must precede OPEN.
 
@@ -184,7 +184,7 @@ installs, together with the pointer through which the worker enters the
 runtime loop. An image that never calls `npu_service_runtime` therefore links
 neither the loop nor its state.
 
-[npu-session-runtime.c](../checks/npu-session-runtime.c) checks the mode with
+`checks/npu-session-runtime.c` (deleted on 2026-12-13, with no driver left) checked the mode with
 the runtime; no host check runs it with
 `--mode runtime`. The shared-mode, session, reserved, exclusive and interrupt
 checks pass with the changed source.

@@ -26,9 +26,11 @@ Cases: normal start, with the volume mounted, to the first application and its
 normal finish; a volume without the application's input, and a volume below
 the admission floor; sensors not yet read, lost or reading CRITICAL; an OS
 service that fails to start, stalls or whose transport is silent; the watchdog
-renewal; EL0 faults, thread-local storage and the pre-start yield (a negative
-control that must fail with the reverted port); the application heap, memory
-acquire and release, main stacks and init hooks; TLB invalidation, wake races,
+renewal; application faults, thread-local storage and the pre-start yield (a
+negative control that must fail with the reverted port); the application heap,
+memory acquire and release, main stacks and init hooks; tasks created with
+xTaskCreate beyond the boot slot count, deleted and created again, and a task
+stack that overflows into its guard page; TLB invalidation, wake races,
 notifications and real-time core placement. Test applications read their mode
 from the volume's /input/mode (checks/qemu-os/mode.h).
 
@@ -140,13 +142,15 @@ EXCLUDED = [
      'stub runtime/gpu_call.S stays: the patched port links it'),
     (r'^drivers/gpu/gicv3_spi\.c$', 'the GICv3 SPI helper: board.c supplies gicv3_spi_mask, _rearm and _masked'),
     (r'^drivers/dram/', 'the DRAM decode probe, which needs the A733 DRAM controller'),
-    (r'^apps/os/cpu-return(-entry|-spi)?\.c$', 'the CPU return: absent.c answers that no CPU return is '
+    (r'^apps/os/cpu-return(-entry)?\.c$', 'the CPU return: absent.c answers that no CPU return is '
      'requested'),
-    (r'^apps/os/(irq|npu-observe)\.c$|^apps/board/audio\.c$',
+    (r'^apps/os/(irq|npu-observe)\.c$',
      'A733-only paths that platform/qemu-os/platform.c, board.c or absent.c supply'),
-    (r'^platform/a733-smp-cached/(memory\.c|start\.S)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
-     r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/memory_unaligned\.c$',
-     'the A733 platform layer: platform/qemu-os/start.S and platform.c replace it'),
+    (r'^platform/a733-smp-cached/(memory\.c|start\.S|continue\.c)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
+     r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/memory_unaligned\.c$|'
+     r'^apps/os/(boot|platform)\.c$|^apps/os/continue\.S$',
+     'the A733 platform layer, with the OS image\'s EL3 boot, platform hooks and EL1 continuation: '
+     'platform/qemu-os/start.S and platform.c replace it'),
     (r'^kernel/scheduler/', 'the owner scheduler: every image links its sources'),
     (r'^runtime/(cxx_terminate|new_delete)\.cc$', 'the virtual board links C applications and uses the OS SMP C library'),
 ]
@@ -535,6 +539,15 @@ class Case:
         registered, refused = (int(self.owners[k]) for k in ('registered', 'refused'))
         self.require(refused == 0, '%d tasks registered a deadline owner and %d were refused' % (registered, refused))
 
+    def ran_on_after(self, group):
+        """A device fault: the service named group recorded it and reported "no device", and the OS ran on. The run
+        ended at the board's own end (status 0) with no stop, panic, exception or watchdog reset
+        (apps/os/quiesce.c os_quiesce_fault_at)."""
+        self.require(self.failure is not None and self.failure['group'] == group,
+                     'no %s fault record: %s' % (group, self.failure and self.failure['line']))
+        bad = [l for l in self.output.splitlines() if l.startswith(('PANIC', 'EXCEPTION', 'STOP', 'WATCHDOG-RESET', 'TIMEOUT'))]
+        self.require(not bad and self.status == 0, 'the device fault stopped the board: status %d, %s' % (self.status, bad[:3]))
+
     def failed_with(self, group, detail=None):
         self.require(self.failure is not None and self.status == 3, 'no failure record (status %d)' % self.status)
         self.require(self.failure['group'] == group, 'failure names %s, expected %s' % (self.failure['group'], group))
@@ -658,6 +671,8 @@ def main():
             'tls_unrestored': pool.submit(build_thread_local, 'build-thread-local-unrestored', False),
             'heap': pool.submit(build, 'build-heap', 'heap-test', ['checks/qemu-os/heap-main.c'], upper),
             'heap_ctor': pool.submit(build, 'build-heap-ctor', 'heap-test', ['checks/qemu-os/heap-ctor-main.c'], upper),
+            # Tasks created with xTaskCreate from the init hook and the main task (checks/qemu-os/tasks-main.c).
+            'tasks': pool.submit(build, 'build-tasks', 'tasks-test', ['checks/qemu-os/tasks-main.c'], upper),
             'slot1': pool.submit(build, 'build-slot1', 'slot1-test', ['checks/qemu-os/slot1-main.c'], upper),
             # The init hook creates its task by a direct FreeRTOS call.
             'slot1_direct': pool.submit(build, 'build-slot1-direct', 'slot1-test', ['checks/qemu-os/slot1-main.c'],
@@ -682,8 +697,8 @@ def main():
             'rt_invalid': pool.submit(build, 'build-rt-invalid', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'],
                                       upper + ['-DTEST_RT_CORES_MASK=0x03u']),
             # The storage-write application, which opens the card (ss_card_open) through the SD owner (apps/os/sd_owner.c) over
-            # the board's RAM card (platform/qemu-os/sd_hw.c); with the upper memory mapped, so that the application has an
-            # address space and its main task a tag; and with the service mask spread over cores 0 to 4
+            # the board's RAM card (platform/qemu-os/sd_hw.c); with the upper memory mapped, so that the application's main
+            # task has a tag; and with the service mask spread over cores 0 to 4
             # (include/a733_smp_placement.h A733_SMP_SERVICE_MASK).
             'storage_write': pool.submit(build, 'build-storage-write', 'storage-write', STORAGE_WRITE),
             'storage_write_space': pool.submit(build, 'build-storage-write-space', 'storage-write', STORAGE_WRITE, upper),
@@ -701,6 +716,7 @@ def main():
     os_elf, el0_elf, prestart_elf = elfs['os'], elfs['el0'], elfs['prestart']
     tls_elf, tls_unrestored_elf = elfs['tls'], elfs['tls_unrestored']
     heap_elf, slot1_elf, slot1_direct_elf, upper_elf = elfs['heap'], elfs['slot1'], elfs['slot1_direct'], elfs['upper']
+    tasks_elf = elfs['tasks']
     slot1_block_elf, slot1_huge_elf = elfs['slot1_block'], elfs['slot1_huge']
     memory_elf, notify_elf, wake_race_elf = elfs['memory'], elfs['notify'], elfs['wake_race']
     rt_declared_elf, rt_spread_elf = elfs['rt_declared'], elfs['rt_spread']
@@ -794,11 +810,18 @@ def main():
     c.require(word >> 31 == 1 and not word >> 30 & 1 and (word >> 24 & 7) == 3 and 61_000 <= (word & 0xffffff) <= 63_000,
               'the stop record holds %#x, not channel 3 near 62000 mC' % word)
 
-    # 4. An OS service that fails to start stops the OS with a named record, not a hang.
-    for fault, group in ((1, 'THERMAL'), (3, 'PMIC')):
-        c = run_case('service-start-fault-%d' % fault, os_elf, scenario(fault=fault, usb_ready_ms=usb_delay_ms))
-        c.failed_with(group)
-        c.require(int(c.failure['t_us']) < 1_000_000, 'the record came late: %s us' % c.failure['t_us'])
+    # 4. A device fault is a "no device", not a stop: erased sensor calibration fails the thermal service at its start, the
+    # record names it, and the OS runs on and serves the application's storage. Without readings the throttle never
+    # clears, so no clock rises. The PMIC supplies every rail: its failure still stops the OS with a named record.
+    c = run_case('service-start-fault-1', os_elf, scenario(fault=1, usb_ready_ms=usb_delay_ms))
+    c.ran_on_after('THERMAL')
+    c.require(int(c.failure['t_us']) < 1_000_000, 'the record came late: %s us' % c.failure['t_us'])
+    c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
+              'the application did not finish while the thermal service was unavailable')
+    c.require(c.cleared is None, 'the throttle cleared with no thermal service')
+    c = run_case('service-start-fault-3', os_elf, scenario(fault=3, usb_ready_ms=usb_delay_ms))
+    c.failed_with('PMIC')
+    c.require(int(c.failure['t_us']) < 1_000_000, 'the record came late: %s us' % c.failure['t_us'])
     # A closed sensor clock is a state the thermal owner establishes itself: it reads GPADC24M before its lease, takes
     # the clock exclusively and configures it, so the application finishes.
     c = run_case('thermal-clock-closed', os_elf, scenario(fault=2, usb_ready_ms=usb_delay_ms))
@@ -837,26 +860,23 @@ def main():
         c.require(word >> 28 == 3 and word >> 24 & 15 == 2, 'the stop record %#x does not name the silent transport' % word)
         c.require(4_000_000 <= int(c.failure['t_us']) < 4_300_000, 'the stop came at %s us' % c.failure['t_us'])
 
-    # 8. A data abort at EL0 (the failure return's admission, apps/os/cpu-return-el0.S): the real
-    # translation fault reaches the EL1 vector, which abandons the task on a reserved stack. The
-    # board's function records the application failure with the exception class, the faulting
-    # address and the faulting instruction, and suspends the task. The other cores go on until the
-    # monitor ends the run, with no unhandled-exception report.
-    c = run_case('el0-data-abort', el0_elf, scenario(usb_ready_ms=usb_delay_ms))
-    c.failed_with('APPLICATION', 0xe24)
-    c.require('EXCEPTION' not in c.output, 'the vector did not admit the EL0 exception')
+    # 8. A data abort in an application task. The task runs at EL1, so the fault is an EL1 exception: the vector reports
+    # it with the syndrome, the faulting instruction and the address, and the board stops (status 4).
+    c = run_case('application-data-abort', el0_elf, scenario(usb_ready_ms=usb_delay_ms))
     c.require(c.main is not None and c.main['name'] == 'el0-abort' and c.main['core'] == '2', 'the application did not start')
-    c.require(int(c.failure['value'], 16) == 0x7a000000, 'the record holds the address %s' % c.failure['value'])
-    # Bit 31 marks a return address, bits 30:16 hold ESR bits 14:0 (WnR and a level 2 translation fault: 0x46).
-    c.require(int(c.failure['site'], 16) == 0x80464e24, 'the record holds the site %s' % c.failure['site'])
+    exception = lines(c.output, 'EXCEPTION')
+    c.require(c.status == 4 and len(exception) == 1, 'no exception report (status %d)' % c.status)
+    # EC 0x25: a data abort taken without a change of exception level; WnR and a level 2 translation fault (0x46).
+    c.require(int(exception[0]['ESR'], 16) == 0x96000046 and int(exception[0]['FAR'], 16) == 0x7a000000,
+              'the exception report differs: %s' % exception[0]['line'])
     symbol = [x for x in ELFFile(open(el0_elf, 'rb')).get_section_by_name('.symtab').iter_symbols()
               if x.name == 'el0_abort_main'][0]
-    c.require(symbol['st_value'] <= int(c.failure['caller'], 16) < symbol['st_value'] + symbol['st_size'],
-              'the faulting instruction %s lies outside the application main' % c.failure['caller'])
-    c.require(c.failure['core'] == '2', 'the fault was taken on core %s' % c.failure['core'])
-    state = lines(c.output, 'APP-TASK-STATE')
-    c.require(state and state[0]['state'] == '3', 'the faulting task is not suspended: %s' % state)
+    c.require(symbol['st_value'] <= int(exception[0]['ELR'], 16) < symbol['st_value'] + symbol['st_size'],
+              'the faulting instruction %s lies outside the application main' % exception[0]['ELR'])
     c.require(c.finished is None, 'the application went on past the fault')
+    # A board failure, not an application failure: the OS does not halt to serve its result (no stop, status 6); the
+    # shortened WDT0 ends the run on the board (apps/os/boot.patch a733_smp_stop).
+    c.require('STOP status=6' not in c.output, 'the OS took a stop after the EL1 fault')
 
     # 8a. C11 thread_local at EL0 (checks/qemu-os/thread-local-main.c): two tasks on core 2 switch at every tick
     # interrupt and every delay of the peer; each keeps its own block and thread pointer. The image's thread-local
@@ -919,17 +939,7 @@ def main():
     c.require(tag == 0x48454150204f4b and base == hole + (4 << 20) and blocker == base + (2 << 20)
               and growth >= blocker + (2 << 20),
               'heap result tag %#x hole %#x base %#x blocker %#x growth %#x' % (tag, hole, base, blocker, growth))
-    # A task that is in no application space creates a task: the child stays out, and its read of the heap is a
-    # permission fault at the first byte.
-    c = run_case('heap-other-space-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G', stale_at)
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == heap_base, 'heap fault address %s, the heap starts at %#x' % (c.failure['value'], heap_base))
-    # The application's writable space ends at the heap's block: a write to the next byte, memory the OS holds or maps
-    # read-only (the thermal reading table), is a permission fault.
-    c = run_case('heap-end-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G', stale_at)
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == heap_base + (2 << 20), 'the byte after the heap block faults at %s, expected %#x' % (c.failure['value'], heap_base + (2 << 20)))
-    # A worker attached to the application's space writes the heap and the main task reads it.
+    # A worker of the application writes the heap and the main task reads it.
     c = run_case('heap-worker-shares', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G', stale_at)
     c.clean()
     tag, base, size, peak, fold = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
@@ -937,7 +947,7 @@ def main():
     for i in range(4096):
         expected_fold ^= (0x9e3779b97f4a7c15 * (i + 1)) & (2 ** 64 - 1)
     c.require(tag == 0x48454150204f4b and fold == expected_fold and peak == 1, 'worker result %#x fold %#x, expected %#x; writer shares the main task tag: %d' % (tag, fold, expected_fold, peak))
-    # A task of a task of the application creates a task that writes the heap: no call puts any of them in the space.
+    # A task of a task of the application creates a task that writes the heap: each carries the application's tag with no call.
     c = run_case('heap-grandchild-shares', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(4), '4G', stale_at)
     c.clean()
     tag, base, size, peak, fold = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
@@ -949,7 +959,26 @@ def main():
     tag, block, dirty, own, peak, linked = struct.unpack('<6Q', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x4354524f48454150 and linked <= block and dirty == 0 and own >= block + 1024 and peak == own + 1024 - linked,
               'constructor result tag %#x block %#x dirty %d main block %#x peak %d linked heap %#x' % (tag, block, dirty, own, peak, linked))
-    # Memory that ss_memory_acquire takes above the 48 MiB window lies in level-1 slot 1 and is mapped for its application alone.
+    # Dynamic task creation (checks/qemu-os/tasks-main.c): the init hook's task runs; the main task's 300 tasks, more
+    # than the image's boot slot count, all run, so the slot table grew; after they are deleted, 300 more run, and their
+    # stacks reuse the deleted ones' addresses (the lowest stack address of each round is the same).
+    c = run_case('tasks-created-deleted-recreated', tasks_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
+    c.clean()
+    tag, created, ran, again, ran_again, lowest, lowest_again, init = struct.unpack('<8Q', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x5441534b53204f4b and (created, ran, again, ran_again) == (300,) * 4 and init == 1 and
+              lowest and lowest_again == lowest,
+              'tasks result tag %#x created %d ran %d, again %d ran %d, lowest stacks %#x %#x, init task ran %d' %
+              (tag, created, ran, again, ran_again, lowest, lowest_again, init))
+    # A task whose recursion runs off the bottom of its stack writes the unmapped guard page below it. On the virtual
+    # board the exception entry finds SP_EL0 there, outside every task stack (platform/qemu-os/start.S, check_task_sp),
+    # and stops the board: the overflow ends the run instead of writing memory below the stack.
+    c = run_case('task-stack-overflow-guard', tasks_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G')
+    violation = lines(c.output, 'SP-EL0-VIOLATION')
+    c.require(c.status == 6 and len(violation) == 1 and c.finished is None, 'the overflow did not stop the board: status %d' % c.status)
+    sp = int(violation[0]['SP_EL0'], 16)
+    c.require(sp >= 1 << 36 and sp & 0xfff >= 0xf00, 'SP_EL0 %#x is not just below a stack page' % sp)
+
+    # Memory that ss_memory_acquire takes above the 48 MiB window lies in level-1 slot 1.
     c = run_case('memory-in-slot-1', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
     c.clean()
     tag, address, size, fold = struct.unpack('<4Q', bytes.fromhex(c.finished['result']))
@@ -959,11 +988,8 @@ def main():
     c.require(tag == 0x534c4f5431 and 0x48000000 <= address and address + size <= 0x79000000 and not address & 0x1fffff
               and size == 64 << 20 and fold == expected_fold,
               'slot 1 memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
-    c = run_case('memory-in-slot-1-end-faults', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == address + size, 'the byte after the slot 1 memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
-    # 1 GiB: level-1 slot 2, mapped for its application alone; the byte after it is a kernel block.
+    # 1 GiB: level-1 slot 2.
     c = run_case('memory-in-upper', upper_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(0), '4G')
     c.clean()
     tag, address, size, fold = struct.unpack('<4Q', bytes.fromhex(c.finished['result']))
@@ -972,17 +998,17 @@ def main():
         expected_fold ^= (0x9e3779b97f4a7c15 * (i + 1)) & (2 ** 64 - 1)
     c.require(tag == 0x534c4f5431 and address >= 0x80000000 and not address & 0x3fffffff and size == 1 << 30 and fold == expected_fold,
               'upper memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
-    c = run_case('memory-in-upper-end-faults', upper_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == address + size,
-              'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
     # The main stack's virtual span starts above installed DRAM and leaves its first page unmapped.
+    # The main task runs at EL1 on SP_EL0: its first store into the guard faults, and the vector, which checks SP_EL0 at
+    # every exception taken from a task, reports a stack pointer in the guard page (status 6).
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    guard = int(c.failure['value'], 16)
+    violation = lines(c.output, 'SP-EL0-VIOLATION')
+    c.require(c.status == 6 and len(violation) == 1 and violation[0]['core'] == '2',
+              'no stack-pointer report from the main task (status %d)' % c.status)
+    guard = int(violation[0]['SP_EL0'], 16)
     guard_base = memory_layout.record()['upper_area'][1]
-    c.require(guard_base <= guard < guard_base + 4096, 'FAR %#x is outside the stack guard page' % guard)
+    c.require(guard_base <= guard < guard_base + 4096, 'SP_EL0 %#x is outside the stack guard page' % guard)
     c = run_case('main-stack-exceeds-one-block', slot1_block_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
     c.clean()
     c = run_case('main-stack-exceeds-free-memory', slot1_huge_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
@@ -990,21 +1016,23 @@ def main():
               int(c.failure['value'], 16) == 0x200c, 'admission did not report stack backing exhaustion')
 
     # A task that the application creates in its init hook, which the OS calls before the scheduler where no task creates
-    # anything, runs in the application's space: it stores to the main task's ledger stack and to a region, and the main
-    # task reads both. The child carries the main task's tag.
+    # anything, stores to the main task's ledger stack and to a region, and the main task reads both. The child carries the
+    # application's tag.
     c = run_case('init-hook-task-shares-space', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G')
     c.clean()
     tag, stack_word, region_word, child_tag, service_tag = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x534c4f5433 and stack_word == 0x1111222233334444 and region_word == 0x5555666677778888 and child_tag != 0,
               'init-hook task result %#x stack %#x region %#x tag %#x' % (tag, stack_word, region_word, child_tag))
-    # An OS task that the hook starts through os_task_create_static(NULL, ...) stays out of the space.
+    # An OS task that the hook starts through os_task_create_static(NULL, ...) carries no application tag.
     c.require(service_tag == 0, 'the OS service task started in the init hook took the application tag %#x' % service_tag)
-    # A task that the hook creates by a direct FreeRTOS call has no space to take: the OS fails the start at the creation, with
-    # the detail 0x7a1, instead of running the task in the kernel's table.
-    c = run_case('init-hook-direct-creation-refused', slot1_direct_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G')
-    # The hook runs during application startup, so the start ends in the startup panic, with the record the creation made.
-    c.require('FAILURE-RECORD group=APPLICATION detail=0x7a1' in c.output and 'PANIC board application startup' in c.output,
-              'the direct creation in the init hook was not refused with detail 0x7a1: %s' % c.output[-400:])
+    # A task that the hook creates by a direct FreeRTOS call is the application's as well, with the same result.
+    c = run_case('init-hook-direct-creation', slot1_direct_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G')
+    c.clean()
+    tag, stack_word, region_word, child_tag, service_tag = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x534c4f5433 and stack_word == 0x1111222233334444 and region_word == 0x5555666677778888 and child_tag != 0
+              and service_tag == 0,
+              'direct init-hook task result %#x stack %#x region %#x tag %#x service tag %#x'
+              % (tag, stack_word, region_word, child_tag, service_tag))
 
     # Memory while the application runs: zeroed after an earlier owner wrote it, usable from a worker core, 1 GiB at once,
     # and only memory the call returned can be given back.
@@ -1020,12 +1048,6 @@ def main():
     # GPU memory that no queue leases is given back; uncached memory takes CPU and GPU write and reads back what the CPU
     # wrote; write-back memory refuses CPU and GPU write together (invalid, 1).
     c.require(gpu == 0x0100000000, 'GPU memory word %#x' % gpu)
-    c = run_case('memory-released-faults', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(not int(c.failure['value'], 16) & 0x1fffff, 'the released memory faulted at %s' % c.failure['value'])
-    c = run_case('memory-read-only-write-faults', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(2), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(not int(c.failure['value'], 16) & 0x1fffff, 'the read-only memory faulted at %s' % c.failure['value'])
 
     # The invalidation task of the scheduler soak (apps/os/tlbi-issuer.c): one wake per period on core 5, at the EL1 the TLBI needs,
     # an invalidation at each wake in the forms 1 to 3 and none in the control (form 0).
@@ -1105,12 +1127,12 @@ def main():
     opened(run_case('storage-write-card-open', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), mode4, MEMORY, card),
            'the card did not open')
     # The SD owner is created by the OS start list and opens the card for the application's first storage call, made from a
-    # task that has an address space: the owner is an OS task and must carry no application tag, so that it runs in the
-    # kernel's space (include/os_space.h). The main task, by contrast, is tagged.
-    c = run_case('storage-write-owner-in-kernel-space', storage_write_space_elf, scenario(usb_ready_ms=usb_delay_ms), mode4, '4G', card)
-    space = opened(c, 'the card did not open with an address space')
-    c.require(len(space) == 1 and space[0].get('main') == '1' and space[0].get('sdowner') == '0' and space[0].get('sdentry') == '0',
-              'the application main task must be tagged and the SD owner untagged, and in the kernel\'s table at its first instruction: %s' % (space,))
+    # tagged task: the owner is an OS task and must carry no application tag, so that the kernel places it as a service
+    # (include/os_space.h). The main task, by contrast, is tagged.
+    c = run_case('storage-write-owner-untagged', storage_write_space_elf, scenario(usb_ready_ms=usb_delay_ms), mode4, '4G', card)
+    space = opened(c, 'the card did not open with a tagged main task')
+    c.require(len(space) == 1 and space[0].get('main') == '1' and space[0].get('sdowner') == '0',
+              'the application main task must be tagged and the SD owner untagged: %s' % (space,))
     c.require(space[0].get('sdowner_cores') == '1' and space[0].get('thermal_cores') == '1',
               'the SD owner or the thermal service runs outside the service core: %s' % (space,))
     # With the service mask spread over cores 0 to 4 (docs/designs/service-placement.md, stage 2), which leaves core 5 to the
@@ -1136,12 +1158,13 @@ def main():
     # the supervisor keeps reloading the watchdog through the 9 s the binding stalls, and the card then opens.
     opened(run_case('storage-write-lock-retained', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=11, limit_ms=14000),
                     mode4, MEMORY, card), 'a released register lock stopped the board')
-    # A failed clock provider ends the thermal owner's liveness: the record names the term (bit 2) and not a reading.
+    # A failed clock provider ends the thermal owner's liveness: the record names the term (bit 2) and not a reading. The
+    # provider is a clock parent, so its users see their device unavailable and the OS runs on.
     c = run_case('storage-write-clocks-failed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=12, limit_ms=8000),
                  mode4, MEMORY, card)
-    c.failed_with('THERMAL')
+    c.ran_on_after('THERMAL')
     word = int(c.failure['value'], 16)
-    c.require(word >> 29 == 1 and word >> 2 & 1, 'the stop record %#x does not name the failed clock provider' % word)
+    c.require(word >> 29 == 1 and word >> 2 & 1, 'the record %#x does not name the failed clock provider' % word)
     # A failed open leaves its stage as the first failure record, so a later thermal or watchdog stop cannot hide it.
     c = run_case('storage-write-open-fails', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=13), mode4, MEMORY, card)
     c.require(c.failure is not None and c.failure['group'] == 'APPLICATION', 'a failed SD open left no application failure record')

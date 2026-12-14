@@ -1,7 +1,7 @@
 /* Execute the real owner step and report writer (apps/os/thermal.c) on the real FreeRTOS
  * kernel under the host shim (checks/host/). The owner is the test task, its critical sections
  * are the kernel's, and the counter is the shim's A733 counter set by each command. The
- * sensor device, the GIC, the CPU clock step and the board lifetime are modeled at their
+ * sensor device, the GIC, the CPU clock step and the boot record are modeled at their
  * boundary. checks/os-thermal-cadence.py drives it over a pipe: one command per line. */
 #include <assert.h>
 #include <stdio.h>
@@ -19,7 +19,7 @@
 struct board_application board;
 struct board_provider providers;
 uint64_t cadence_state[12],cadence_read_times[256];
-/* The reading table of a 60 s session, which os_thermal_start takes from the ledger on the board. */
+/* The reading table, which os_thermal_start takes from the ledger on the board. */
 #define CADENCE_ROWS (60u*10u+2u)
 static struct os_thermal_reading cadence_rows[CADENCE_ROWS];
 uint8_t cadence_report[sizeof(struct os_thermal_report)+CADENCE_ROWS*sizeof(struct os_thermal_reading)];
@@ -32,13 +32,11 @@ static int32_t temperature;
 int a733_counter_clock_now(void *v,uint64_t *out){(void)v;*out=model_time;return 1;}
 int board_live(void *v){(void)v;return 1;}
 uint32_t board_live_refusal(void){return 0;}
-/* This fixture measures normal service cadence before any return claim. The
- * real registry must leave thermal faults on their ordinary board-fail path. */
+/* This fixture measures normal service cadence before any return claim. Outside a stop the real registry keeps a
+ * thermal fault as the service's own record; only a CRITICAL reading fails the board. */
 int os_stop_requested(void){return 0;}
-int os_cpu_return_failing(void){return 0;}
 /* No stop begins at CRITICAL here: the fault takes its board-fail path (apps/os/cpu-return.c os_stop_critical). */
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller){(void)site;(void)value;(void)caller;return 0;}
-int os_application_deadline(void){return 1;}
 unsigned os_application_activity_generation(void){return 7;}
 void os_application_wake_main(void){}
 static unsigned clock_busy;
@@ -75,7 +73,7 @@ enum a733_thermal_result cadence_read(struct a733_thermal *d,uint64_t deadline,s
  * sanitizer's global registration references the owner's operation tables; a call
  * fails the check. */
 #define NEVER(name) static void never_##name(void){fprintf(stderr,"FAIL %s called\n",#name);abort();}
-NEVER(translate)NEVER(token_status)NEVER(lock)NEVER(native)NEVER(cpu_admit)NEVER(session)NEVER(memory)
+NEVER(translate)NEVER(token_status)NEVER(lock)NEVER(native)NEVER(cpu_admit)NEVER(memory)
 int aarch64_device_translate(uintptr_t a,int w,struct aarch64_translation *t){(void)a;(void)w;(void)t;never_translate();return 0;}
 enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *c,const struct a733_clock_token *t)
 {(void)c;(void)t;never_token_status();return A733_CLOCK_OK;}
@@ -85,7 +83,9 @@ int a733_platform_lock_retain(struct a733_platform_locks *l,enum a733_platform_l
 int a733_thermal_native_read(void *c,uintptr_t a,uint32_t *v){(void)c;(void)a;(void)v;never_native();return 0;}
 int a733_thermal_native_write(void *c,uintptr_t a,uint32_t v){(void)c;(void)a;(void)v;never_native();return 0;}
 int os_cpu_admit(void){never_cpu_admit();return 0;}
-const struct os_session *os_session_admitted(void){never_session();return NULL;}
+/* The boot record the report header names (apps/os/os-boot.h). */
+static struct os_boot boot;
+const struct os_boot *os_boot(void){return &boot;}
 void *os_owner_memory_below(uint64_t b,uint64_t a,unsigned at,uint64_t l){(void)b;(void)a;(void)at;(void)l;never_memory();return NULL;}
 
 /* Operations: reset, step, begin/end window, delay, temperature, retaining,
@@ -100,10 +100,11 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
         memset(&board,0,sizeof(board));memset(cadence_state,0,sizeof(cadence_state));
         memset(cadence_report,0,sizeof(cadence_report));
         thermal_record_origin_us=0;
+        atomic_store_explicit(&thermal_quiesce.fault_state,0,memory_order_relaxed);thermal_quiesce.visited=0;
         clock_busy=0;reads=clocks=failures=read_fault=0;last_fail_value=0;read_delay=0;poll_ready=0;rearm_ok=1;temperature=40000;valid_mask=31;
         thermal.handle=xTaskGetCurrentTaskHandle();thermal.active=1;thermal.masked=1;
-        thermal.driver.initialized=1;board.session.deadline_us=at+60000000;
-        board.session.epoch=11;board.session.generation=12;
+        thermal.driver.initialized=1;
+        boot.epoch=11;boot.generation=12;
         a733_thermal_policy_init(&thermal.policy,at,policy,&thermal);
         a733_thermal_policy_cpu_limit(&thermal.policy,70000);
         atomic_store_explicit(&load_state,A733_THERMAL_THROTTLE,memory_order_relaxed);
@@ -132,7 +133,9 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
     else if(op==14){rearm_ok=0;thermal.masked=1;}
     else if(op==15)read_fault=(unsigned)value;
     else if(op==17){thermal.driver.fault=1;thermal.driver.fault_site=(uint32_t)value;atomic_store_explicit(&providers.shared.clocks.failed,1,memory_order_release);}
-    else if(op==16)result=(int)last_fail_value;
+    /* The failure value: the thermal service's own record where the registry holds one (a fault outside a stop), else
+     * the board's. */
+    else if(op==16)result=(int)(os_quiesce_recorded(&thermal_quiesce)?thermal_quiesce.value:last_fail_value);
     cadence_state[0]=atomic_load_explicit(&readings.count,memory_order_acquire);
     cadence_state[1]=readings.next;cadence_state[2]=reads;cadence_state[3]=clocks;
     cadence_state[4]=failures;cadence_state[5]=thermal.active;
@@ -140,8 +143,9 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
     cadence_state[8]=(uint64_t)os_thermal_throttled();
     cadence_state[9]=thermal.next_read;cadence_state[10]=thermal_record_origin_us;
     cadence_state[11]=model_time;
+    /* No stop runs here: a thermal fault outside one is recorded as the thermal service's "no device" (fault_state) and
+     * leaves the stop's result PENDING (apps/os/quiesce.c os_quiesce_fault_at). */
     if(os_quiesce_requested(&thermal_quiesce)||os_quiesce_result(&thermal_quiesce)!=OS_QUIESCE_PENDING||
-       atomic_load_explicit(&thermal_quiesce.fault_state,memory_order_acquire)||
        atomic_load_explicit(&thermal_stop_authorized,memory_order_acquire))abort();
     return result;
 }

@@ -68,7 +68,7 @@ inputs = out / 'inputs'; inputs.mkdir()
 for number, name in enumerate(json.loads(models.read_text())['npu_models']):
     for k, path in enumerate(artifacts[name]['inputs']):
         shutil.copy(path, inputs / ('%02d-%d.bin' % (number, k)))
-includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-storage-update',
+includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board',
             ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 exe = host_rtos.build(out / 'exe', [*UNITS, generated / 'npu-models.c'],
                       'os-npu-fault', defines=DEFINES, includes=includes,
@@ -131,7 +131,8 @@ def blocked(name, **env):
     read there is the supervisor's NPU row window (5 s without progress), with its stall record rather than the
     worker's stage and marks."""
     jobs, s = run(name, **env)
-    assert s['failures'] >= 1 and jobs[0]['result'] == -1, (name, jobs, s)
+    # The NPU's fault is its own: recorded, with no board failure (a "no device", apps/os/quiesce.c os_quiesce_fault_at).
+    assert s['failures'] == 0 and s['site'] and jobs[0]['result'] == -1, (name, jobs, s)
     assert s['site'] & 0xfff == END_LINE and s['value'] == NPU_END_US, (name, s, END_LINE)
     assert s['canary_now'] == s['pattern'], (name, s)  # the canary is unchanged
     print('  ', name, ': the job ends at the NPU\'s end with the watch record (line', END_LINE, ')')
@@ -154,10 +155,10 @@ for name, offset in (('blocks-on-event-read', '0x10'), ('blocks-on-status-read',
 if selected('blocks-in-cancel'):
     blocked('blocks-in-cancel', NPU_STALL_READ='0x3a8')
 # The interrupt controller never answers the mask: the capture cannot run, the service retains the controller and the
-# job fails with a controller fault, not with an MMU record. The failure is the image's.
+# job fails with a controller fault, not with an MMU record. The record is the NPU's and the board runs on.
 if selected('blocks-in-mask'):
     jobs, s = run('blocks-in-mask', NPU_GIC_HANG='1')
-    assert jobs[0]['result'] == -1 and s['failures'] == 1 and s['value'] == 4, (jobs, s)  # NPU_SERVICE_FAULT
+    assert jobs[0]['result'] == -1 and s['failures'] == 0 and s['site'] and s['value'] == 4, (jobs, s)  # NPU_SERVICE_FAULT
     print('   blocks-in-mask : the job fails with a service fault (value', s['value'], '), no MMU record, as the code says')
 # Controls: an access that is let through completes the job. The record has ticket byte 0xee and the canary CRC.
 if selected('bypass-read'):

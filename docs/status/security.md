@@ -41,7 +41,7 @@ CPU5 maxima rose by 1.958 and 3.375 µs.
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
 | CE digests, HMAC, AES ECB, CBC, CTR and GCM, conditioned TRNG requests | host-tested | software evidence only | `security-host-checks` in [security.jsonl](../evidence/security.jsonl) |
-| SID read | implemented | four ID words | [identity](../board-application.md) |
+| SID read | implemented | four ID words | [identity](../../apps/os/identity.c) |
 | Application hash, HMAC and cipher requests | not offered | the OS CE owner serves entropy only; the standalone image that ran these operations was deleted on 2026-12-13 without having run on the board | [engine inventory](../security-engines.md) |
 | Entropy assessment of the TRNG | open | no raw-source export known | [entropy](../entropy.md) |
 
@@ -65,7 +65,7 @@ CPU5 maxima rose by 1.958 and 3.375 µs.
 
 4. **CE clock bring-up beside other clock-registry users.** `drivers/crypto/a733_ce_clock.c` verifies its clock lease before and after each register access while holding `A733_PLATFORM_REGISTER_LOCK`, and any result but `A733_CLOCK_OK` fails the step. A registry call made while another core is inside the registry waits for that call's section, which runs with interrupts masked ([clock leases](../clock-leases.md)), so the lease check reports only the lease's state. Two board runs (entries 1796975500222648248-32d292d7 and 1797112868223541189-36ba2a84) failed the bring-up when the registry answered `A733_CLOCK_BUSY` to a concurrent call. No board run has yet repeated the bring-up with the waiting lock. Each bring-up step has its own source line, and any failure after admission writes a first failure record of group CE (`0xd`): the line, the last `CE_CLK` and `CE_BGR` reads, the `0x5e4` word at entry and at the last read, and whether the last write was refused. `tools/a733-crumbs.py` decodes that group (`checks/ce-clock.py`).
 
-See [engine inventory](../security-engines.md), [entropy](../entropy.md), [identity](../board-application.md) and [source provenance](../../drivers/crypto/security-sources.json).
+See [engine inventory](../security-engines.md), [entropy](../entropy.md), [identity](../../apps/os/identity.c) and [source provenance](../../drivers/crypto/security-sources.json).
 
 ## Evidence
 

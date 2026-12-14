@@ -52,6 +52,7 @@ void event_waits_main(void)
     uint64_t start=now();vSunstoneBgStart();
     wait_until(start+600000);vSunstoneBgPhase(2);wait_until(start+1200000);
     uint64_t stopping=now();vSunstoneBgStop();
+    /* The last worker's stop acknowledgment wakes the task. */
     while(ulSunstoneBgStopped()!=SUNSTONE_BG_TASKS){
         if(ss_stop_requested())ss_fail(0x7c04);
         ss_progress();++result.waits;

@@ -16,10 +16,9 @@ system registers, counter and cache maintenance, and requires:
                 without an admitted contract and nothing on a second call.
   page tables   after a733_cached_memory_prepare, every EL1 descriptor at any level whose output range overlaps the
                 section is invalid or read-only (AP[2], or APTable[1] on a table above it). The walk covers the whole
-                level-1 table of the EL1 regime and every table below it. Application spaces use the linked
-                app_space_build_tables with copies of the same prepared boot pages that the OS getters read. They are
-                walked the same way: one whose owner holds every usable range (with and without 1 GiB blocks), and one
-                whose ledger claims the CODE or the read-only data block, which the builder must refuse or leave read-only.
+                level-1 table of the EL1 regime and every table below it: the level-2 blocks of 0x40000000 to
+                0x80000000 (slot 14, the GPU blocks, the DRAM blocks of dram_map), and the level-1 DRAM blocks.
+                Every task, the application's included, runs in this one table.
 
 The model has no cache: it checks the order of the maintenance operations and stores, not their effect. The mutations
 are applied to the linked image in the model and each must fail the check:
@@ -50,7 +49,7 @@ sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402  Refuses to run with assertions disabled.
 
 GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:os-usb-ledger}', '--output', '{output}']]
-CHECK_INPUTS = ['apps/os/admission.c', 'apps/os/continue-boot.patch', 'apps/os/link.patch']
+CHECK_INPUTS = ['apps/os/admission.c', 'apps/os/continue.S', 'apps/os/link.patch']
 GPR = [UC_ARM64_REG_X0 + i for i in range(29)] + [UC_ARM64_REG_X29, UC_ARM64_REG_LR]
 SENTINEL = 0x47fff000
 STACK = 0x47f00000
@@ -62,10 +61,8 @@ CONTRACT_MAGIC = int(re.search(r'#define A733_OS_CONTRACT_MAGIC UINT64_C\((0x[0-
                                (ROOT / 'include/a733_board_application.h').read_text())[1], 16)
 MOV_W0_1 = 0x52800020
 LINE = 64
-KERNEL_BLOCK_BITS = 1 | 4 | (3 << 8) | (1 << 10) | (1 << 11) | (1 << 53) | (1 << 54)   # apps/os/large.c KERNEL_BLOCK
 APP_REGION_FLOOR, APP_REGION_BASE, APP_REGION_LIMIT = 0x48000000, 0x80000000, 0x340000000
-LAYOUTS = {'a733_smp_contract', 'os_boot', 'app_space', 'app_table_arena', 'app_region_ledger',
-           'app_region_entry'}
+LAYOUTS = {'a733_smp_contract', 'os_boot'}
 
 
 class Image(harness.Image):
@@ -475,60 +472,6 @@ def covering(found, low, high):
     return [(lv, path, hex(d)) for lv, path, d, base, size, _ in found if base < high and low < base + size]
 
 
-def usable_ranges(leaves):
-    """apps/os/large.c usable_ranges: blocks above the floor that the kernel maps as the plain EL1-only block."""
-    merged = []
-    for level, _, descriptor, base, size, _ in leaves:
-        if level == 3 or not APP_REGION_FLOOR <= base < APP_REGION_LIMIT or descriptor != base | KERNEL_BLOCK_BITS:
-            continue
-        if merged and merged[-1][0] + merged[-1][1] == base:
-            merged[-1][1] += size
-        else:
-            merged.append([base, size])
-    return merged
-
-
-def build_space(m, entries, flags):
-    """Call the linked policy-aware builder on the boot tables; return (result, space root)."""
-    image = m.image
-    L = image.layouts
-    base_l1, base_l2 = SCRATCH, SCRATCH + 0x1000
-    # Unicorn accesses here are physical: the OS getters use a virtual table
-    # alias after EL1 translation is enabled. Copy the same live boot pages.
-    m.uc.mem_write(base_l1, bytes(m.uc.mem_read(image.address('a733_cached_el1_l1'), 4096)))
-    m.uc.mem_write(base_l2, bytes(m.uc.mem_read(image.address('a733_cached_el1_l2'), 4096)))
-    base_tables = SCRATCH + 0x4000
-    pointers = [base_l2]
-    for slot in range(2, APP_REGION_LIMIT >> 30):
-        descriptor = m.read(base_l1 + 8 * slot)
-        pointers.append(descriptor & 0x0000fffffffff000 if descriptor & 3 == 3 else 0)
-    m.uc.mem_write(base_tables, struct.pack('<%dQ' % len(pointers), *pointers))
-    entry_at, ledger_at, space_at, arena_at = SCRATCH + 0x2000, SCRATCH + 0x3000, SCRATCH + 0x3100, SCRATCH + 0x3200
-    pages = SCRATCH + 0x10000
-    entry = L['app_region_entry']
-    m.uc.mem_write(entry_at, bytes(0x1000))
-    for i, (base, size) in enumerate(entries):
-        record = bytearray(24)
-        struct.pack_into('<2Q', record, entry['base'], base, size)
-        struct.pack_into('<H', record, entry['owner'], 1)
-        record[entry['access']] = 3
-        m.uc.mem_write(entry_at + 24 * i, bytes(record))
-    ledger = bytearray(64)
-    struct.pack_into('<Q', ledger, L['app_region_ledger']['entry'], entry_at)
-    struct.pack_into('<I', ledger, L['app_region_ledger']['capacity'], len(entries))
-    m.uc.mem_write(ledger_at, bytes(ledger))
-    arena = bytearray(64)
-    struct.pack_into('<2Q', arena, L['app_table_arena']['page'], pages, pages)
-    struct.pack_into('<I', arena, L['app_table_arena']['capacity'], 64)
-    struct.pack_into('<I', arena, L['app_table_arena']['used'], 0)
-    m.uc.mem_write(arena_at, bytes(arena))
-    m.uc.mem_write(space_at, bytes(64))
-    m.uc.mem_write(pages, bytes(64 * 4096))
-    result = m.call('app_space_build_tables', space_at, arena_at, base_l1, base_tables, ledger_at, 1, 1, flags)
-    root = m.read(space_at + L['app_space']['root_physical'])
-    return result, root
-
-
 def page_tables(image):
     cases, metrics = {}, {}
     low, high = image.record
@@ -551,25 +494,6 @@ def page_tables(image):
     metrics['el1_level3_tables'] = len({f[1][:-1] for f in found if f[0] == 3})
     assert metrics['el1_level1_dram_blocks'] and metrics['el1_level2_dram_blocks'], metrics
     cases['el1-tables-leave-the-section-read-only'] = True
-
-    usable = usable_ranges(found)
-    assert usable, 'no usable application range'
-    metrics['usable_ranges'] = [[hex(b), hex(s)] for b, s in usable]
-    for flags, label in ((0, 'gib-blocks'), (1, 'no-gib-blocks')):
-        result, space = build_space(m, usable, flags)
-        assert result == 0, ('app_space_build_tables refused the usable ranges', label, result)
-        found_space, tables_space = leaves(m.read, space)
-        assert not writable_over(found_space, low, high), (label, writable_over(found_space, low, high))
-        assert covering(found_space, low, high), (label, 'the application space does not map the image text')
-        metrics[f'space_{label}_tables'] = tables_space
-        cases[f'application-space-{label}-leaves-the-section-read-only'] = True
-    for name, claimed in (('code', 0x41000000), ('rodata', block)):
-        result, space = build_space(m, [(claimed, 1 << 21)], 0)
-        if result == 0:
-            found_space, _ = leaves(m.read, space)
-            assert not writable_over(found_space, low, high), writable_over(found_space, low, high)
-        metrics[f'space_{name}_claim_result'] = result
-    cases['application-space-claiming-code-is-refused-or-read-only'] = True
 
     # Mutations.
     bss = image.address('__bss_start')
@@ -603,7 +527,7 @@ def main():
         print(f'{path.name}: record {order_metrics["record"]}, {len(order) + len(tables)} cases')
     (out / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f'PASS os boot record: {total} cases over {len(a.image)} images; cache order at EL3 and EL1 entry, '
-          'read-only in the EL1 tables and the application spaces; cache and table mutations fail')
+          'read-only in the EL1 tables; cache and table mutations fail')
 
 
 if __name__ == '__main__':

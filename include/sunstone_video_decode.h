@@ -39,8 +39,8 @@ struct ss_video_decode_done {
     uint64_t trigger_ticks, irq_ticks, done_ticks;
 };
 int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job);
-/* Absolute system-counter microseconds. Zero uses the application's run
- * deadline. Without a run deadline, supply a finite deadline. */
+/* Absolute system-counter microseconds. Zero asks for no deadline of the job's own: the job runs until it completes or a stop ends the OS run (the run has
+ * no time bound). */
 int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *,uint64_t deadline_us);
 /* Copy the answer of the latest decode into out: 1 copied, 0 none yet, -1 without the service. */
 int ss_video_decode_done(struct ss_video_decode_done *out);

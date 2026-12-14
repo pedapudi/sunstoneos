@@ -17,7 +17,7 @@ struct umem_cpu_ops {
     void (*isb)(void *ctx);
     void (*tlbi_va_all_asids)(void *ctx, uint64_t va);           /* TLBI VAAE1IS */
     int (*dc_civac)(void *ctx, uint64_t va, uint64_t bytes);     /* clean and invalidate, complete before return; 0 on success */
-    void (*tlbi_asid)(void *ctx, uint16_t asid);                 /* TLBI ASIDE1IS; app_space_set_access callers use it */
+    void (*tlbi_asid)(void *ctx, uint16_t asid);                 /* TLBI ASIDE1IS (kernel/appmem/app_region.c) */
 };
 
 /* A level-2 table that maps one gigabyte of the identity map starting at base (512 entries of 2 MiB). */
@@ -52,4 +52,8 @@ int umem_policy_adopt(struct umem_el1_map *, unsigned slot, uint64_t *page);
 /* The ledger's convert_chunk hook (ctx is the struct umem_el1_map). Returns 0, or -1 when a table does not map the
  * chunk as a block, or a slot cannot split. */
 int umem_policy_convert(void *policy, uint64_t chunk, unsigned policy_id);
+/* Make a 2 MiB chunk read-only (writable 0) or read-write (writable 1) for the CPU in every table that maps it, for memory
+ * that a device writes through a write-back mapping: a CPU store could leave a dirty line that a later eviction writes
+ * over the device's data. Returns 0, or -1 when a table does not map the chunk as a block. */
+int umem_policy_protect(struct umem_el1_map *, uint64_t chunk, int writable);
 #endif

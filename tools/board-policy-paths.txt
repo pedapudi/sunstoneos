@@ -28,8 +28,6 @@ patches/sunxi-a733-sram.patch
 boot/a733/launch-survey.S
 boot/a733/rearm-stage2.S
 boot/a733/upload-digest.S
-apps/board/prepare.py
-apps/board/launch.c
 platform/a733-smp-supervised/launch.c
 apps/os/bench-launch.c
 tools/fat32_image.py
@@ -83,17 +81,15 @@ tools/radio_scan_prepare.py
 docs/designs/radio-vendor-power-sequence.md
 
 # EL3 and OS grant checks, the service table and the wire IDs of these grants.
-apps/board/admission.c
 apps/os/admission.c
 apps/os/session.c
 apps/os/grants.c
 apps/os/cpu.c
 apps/os/os-services.h
 apps/os/image-tables.c
-include/sunstone_session.h
+include/sunstone_host.h
 include/a733_board_application.h
 apps/os/cpu-return-entry.c
-apps/os/sealed-lifetime.h
 apps/os/lifetime.c
 
 # Storage authority, card identification, backup-first writes and boot selection.
@@ -111,6 +107,4 @@ include/sunxi_mmc.h
 include/a733_mmc_platform*.h
 include/a733_storage_bounds.h
 include/a733_storage_update*.h
-platform/a733-storage-update/**
-platform/a733-storage-maintenance/**
 apps/os/sd_owner.c

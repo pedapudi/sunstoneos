@@ -106,7 +106,7 @@ concurrency and E902 management retain their existing qualification gaps.
   modeled followup checks preserve CPU parity, complete thermal evidence and
   safe cleanup while GPU qualification remains false. This claims no GPU OFF,
   isolation or voltage state and does not identify the physical failure's cause.
-- The [NPU startup diagnostic](../apps/npu-finite/ENTRY.md) now reuses scheduled
+- The NPU startup diagnostic (since removed) now reuses scheduled
   startup, OPEN/bootstrap READY and ordinary CLOSE with one interrupt and no
   inference. Linked, host and FreeRTOS composition checks pass; its staged
   package has no current board admission. Physical startup remains unqualified.
@@ -970,7 +970,7 @@ to the stated scope:
   The [maintenance watchdog](maintenance-watchdog.md) passes focused progress,
   cutoff and permanent-loss checks. The native tasks and USB binding
   are implemented. Focused supply, native MMC admission and USB callback checks
-  pass. The complete [maintenance image and launcher](storage-maintenance-launch.md)
+  pass. The complete [maintenance image and launcher](history/storage-maintenance-launch-20261213.md)
   are integrated; focused instruction and host checks pass. A session word now
   lets the maintenance image select the four-bit default-speed or high-speed SD
   profile; zero keeps one data line at 400 kHz. High-speed SD backups now use
@@ -1211,7 +1211,7 @@ to the stated scope:
   `pwm-single-core-20261018/`; one build, sixteen startup/IRQ/profile cases and
   focused host checks pass. Physical waveform and delivery remain unqualified.
   This image and the board, thermal, RTC and crypto boot-CPU-only images now
-  build from [one shared recipe](single-core-images.md). A comparison with the
+  build from [one shared recipe](history/single-core-images-20261213.md). A comparison with the
   previous build finds identical object code in all five; the PWM and crypto
   images link in a different order, so their frozen evidence keeps its earlier
   image. The central build configures `SUNSTONE_A733_PWM` again.
@@ -2258,7 +2258,7 @@ to the stated scope:
   The [radio entropy provider](radio-entropy.md) connects asynchronous crypto
   engine requests to a bounded buffer for copied network random bytes. Shared
   engine faults invalidate buffered bytes; focused checks and native compilation
-  pass. The [native board application](board-application.md) connects actual
+  pass. The [native board application](history/board-application-20261213.md) connects actual
   platform identity, radio startup, entropy, association and a bounded TCP client.
   A boot-CPU-only image now retains all four USB/radio workload selectors.
   Fifteen actual startup cases, nine host cases and native session-identity
@@ -2502,7 +2502,7 @@ to the stated scope:
   Terminal CLOSE and authenticated local gate/reset shutdown now pass focused
   checks and Astra review. The finite inference adapter is integrated with
   retained session and complete memory cleanup in the returning platform.
-  The optional single-core [interrupt profile](../apps/npu-interrupt/README.md)
+  The optional single-core interrupt profile (since removed)
   runs bootstrap and two inferences through deferred interrupt 97 service.
   Only the owner task acknowledges events and acquires output. Source-off CLOSE
   and verified GIC stop precede ownership release. Host success requires three
@@ -2511,7 +2511,7 @@ to the stated scope:
   pass; eighteen root routing/dispatch/monitor instruction cases also pass.
   Integration matches all 184 compiled inputs and verifies 144 sources, 1,026
   artifacts and four tools under `npu-interrupt-service-20261019/root-integration.json`.
-  The [retained runtime application](../apps/npu-runtime/README.md) now accepts
+  The retained runtime application (since removed) now accepts
   repeated copied inputs for the same selected model. SUBMIT, request-bound READ,
   copied output and REAP preserve mailbox ownership through full USB delivery.
   Healthy CLOSE requires source-off/IRQ stop and local gate/reset shutdown;
@@ -2697,7 +2697,7 @@ to the stated scope:
   power-domain owner: it enables PLL_NPU from its disabled state by method 2
   ([PLL table](npu-pll.md)), opens the local clocks and resets, and requests
   domain 4 through the owner. Host-model, two-core QEMU and linked-image checks
-  pass. The [native convolution application](npu-application.md)
+  pass. The native convolution application (since removed)
   connects cached startup, reserved memory, actual providers, the convolution
   client and checked USB results. Native linking and modeled application checks
   pass; modeled output does not establish numerical inference. The supervised
@@ -3057,7 +3057,7 @@ to the stated scope:
   `crypto-single-core-20261018/`, with twelve startup groups and six host groups
   passing. This permits independent device validation; physical CE operation and
   entropy quality remain unqualified. The image now builds from the
-  [shared single-core recipe](single-core-images.md) with unchanged object
+  [shared single-core recipe](history/single-core-images-20261213.md) with unchanged object
   code, and the central build configures `SUNSTONE_A733_CRYPTO` again.
   The [native SHA/AES application](crypto-application.md) now connects actual
   shared providers, the singleton retained page and copied USB results. Its
@@ -3189,7 +3189,7 @@ to the stated scope:
   are recorded in the image guide. Full Type-C detach needs a new admitted
   session. Focused checks cover attachment, independent power cutoff,
   mass-storage enumeration, copied sector reads, malformed responses,
-  cancellation and disconnects. The [native board application](board-application.md)
+  cancellation and disconnects. The [native board application](history/board-application-20261213.md)
   connects startup, separate Type-C tasks, host reads and simultaneous USB0
   output. A supervised mode retains resources until manual power removal;
   USB0-only and USB0-with-radio selections can run without a powered host

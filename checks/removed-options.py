@@ -2,7 +2,7 @@
 """Fail when a tracked file still tests a removed build option, which would compile its branch out with no error.
 
 The one-OS-image series removed these options (docs/designs/one-os-image.md): every OS image links the code they selected,
-and a session grant or the contract magic chooses it at run time. Nothing defines them any more, so a remaining test is
+and its service starts when it is opened or at boot. Nothing defines them any more, so a remaining test is
 silently false: `#ifdef`, `#if defined(...)` or `defined(...)` in C, C++, assembly or a patch; any use in CMake (an
 `if()`, a cache entry or a compile definition); any mention in a JSON manifest; and a configure argument (`-DNAME`) or
 cache read (`NAME:BOOL`, `NAME=`) in a script. Documentation, history and evidence files that describe a removal are exempt
@@ -25,35 +25,34 @@ CHECK_INPUTS = ['apps', 'arch', 'boot', 'checks', 'cmake', 'drivers', 'include',
 
 # Each removed option and what replaced it.
 REMOVED = {
-    'SUNSTONE_A733_OS_CPU_RETURN': 'every OS image links the returning lifetime; the contract magic selects it '
-                                   '(os_lifetime() == A733_LIFETIME_RETURN)',
-    'SUNSTONE_A733_OS_RESIDENT': 'every OS image links the resident lifetime; the contract magic selects it '
-                                 '(os_lifetime(), BOARD_RESIDENT())',
-    'SUNSTONE_BOARD_RESIDENT': 'the resident lifetime comes from the contract magic (BOARD_RESIDENT(), os_lifetime())',
-    'SUNSTONE_A733_OS_CPU_CLOCK': 'every OS image links the CPU clock owner; the session grants it '
-                                  '(os_granted(OS_GRANT_CPU_CLOCK), tools/session.py --clock-grant)',
-    'A733_A76_ADMITTED': 'every OS image links the A76 placement; the ss_main_task affinity of the application and the session grant select it',
-    'SUNSTONE_A733_OS_PERF': 'every OS image links the performance-mode service; tools/session.py --perf grants it',
-    'SUNSTONE_A733_OS_PERF_BOOT': 'the boot mode comes from the session (tools/session.py --perf)',
-    'SUNSTONE_A733_OS_AUDIO': 'every OS image links I2S capture; the session grants it (SS_DEVICE_AUDIO_I2S)',
-    'SUNSTONE_A733_OS_RADIO': 'every OS image links the Wi-Fi station; the session grants it (SS_DEVICE_RADIO)',
+    'SUNSTONE_A733_OS_CPU_RETURN': 'every OS image has one lifetime: it runs until it is stopped',
+    'SUNSTONE_A733_OS_RESIDENT': 'every OS image has one lifetime: it runs until it is stopped',
+    'SUNSTONE_BOARD_RESIDENT': 'every OS image has one lifetime: it runs until it is stopped',
+    'SUNSTONE_A733_OS_CPU_CLOCK': 'every OS image links the CPU clock owner; its top operating points come from the '
+                                  'chip\'s speed bin (apps/os/cpu.c)',
+    'A733_A76_ADMITTED': 'every OS image links the A76 placement; the ss_main_task affinity of the application selects it',
+    'SUNSTONE_A733_OS_PERF': 'every OS image links the performance-mode service, which always runs',
+    'SUNSTONE_A733_OS_PERF_BOOT': 'the performance-mode service always runs',
+    'SUNSTONE_A733_OS_AUDIO': 'every OS image links I2S capture; it starts on the application\'s first ss_capture_open',
+    'SUNSTONE_A733_OS_RADIO': 'every OS image links the Wi-Fi station; the radio service starts on first open',
     'SUNSTONE_A733_OS_HEADSET': 'the headset library is retired; a headset is a Hands-Free peer of the bluetooth '
                                 'device\'s HFP gateway (SUNSTONE_A733_OS_CLASSIC_PROFILES)',
     'SUNSTONE_A733_OS_MSBC': 'mSBC is in the core with the Classic profiles (drivers/bluetooth/bt_msbc.c); '
                              'the HFP codec negotiation selects it',
-    'SUNSTONE_A733_OS_NPU': 'every OS image links the NPU service; the session\'s NPU bounds grant it '
-                            '(os_granted(OS_GRANT_NPU))',
-    'SUNSTONE_A733_OS_NPU_QUEUE': 'every OS image links the NPU ring; the session\'s in_flight above one selects it',
-    'SUNSTONE_A733_OS_NPU_OBSERVE': 'every OS image links the NPU observer; the session\'s observe flag selects it',
-    'SUNSTONE_A733_OS_RADIO_SCAN': 'every OS image links the radio owner and its station; the radio and bluetooth device bits '
-                                   'grant them, with or without the USB host (apps/os/session.c)',
+    'SUNSTONE_A733_OS_NPU': 'every OS image links the NPU service; it starts on the application\'s ss_npu_open',
+    'SUNSTONE_A733_OS_NPU_QUEUE': 'every OS image links the NPU ring; ss_npu_open\'s in_flight above one selects it',
+    'SUNSTONE_A733_OS_NPU_OBSERVE': 'every OS image links the NPU observer; ss_npu_open\'s configuration selects it',
+    'SUNSTONE_A733_OS_RADIO_SCAN': 'every OS image links the radio owner and its station; the radio service starts on '
+                                   'first open (apps/os/os-services.h)',
     'SUNSTONE_A733_OS_CLASSIC_PROFILES': 'every OS image links the Bluetooth Classic profiles with the controller service; '
                                          'the application\'s Classic declaration selects them',
-    'SUNSTONE_A733_OS_GPU': 'every OS image links the GPU queue; the session\'s gpu device grants it',
-    'SUNSTONE_A733_OS_DMA': 'every OS image links the RAM-copy service and runs it in every session, on the DMA0 the OS '
+    'SUNSTONE_A733_OS_GPU': 'every OS image links the GPU queue; it powers up on the first open',
+    'SUNSTONE_A733_OS_DMA': 'every OS image links the RAM-copy service and runs it in every boot, on the DMA0 the OS '
                             'owns from startup (apps/os/dma-open.c)',
-    'SUNSTONE_A733_OS_SD_WRITE': 'every OS image links the SD0 owner and its bounded writer; the session\'s card-write grant '
-                                 '(SS_DEVICE_CARD_WRITE) enables writes within the bounds that are its first input',
+    'SUNSTONE_A733_OS_SD_WRITE': 'every OS image links the SD0 owner and its bounded writer; the write fence comes from '
+                                 'the card\'s MBR (drivers/storage/a733_storage_fence.c)',
+    'SUNSTONE_A733_OS_USB_JPEG': 'the OS camera\'s hardware JPEG consumer is removed; it decoded through a JPEG session '
+                                 'that the OS no longer has',
 }
 # Uses that stay on purpose: (tree-relative path, option) -> reason.
 ALLOWED = {

@@ -1,9 +1,10 @@
 /* Continuous thermal service for the integrated OS image. Its driver
- * adapters follow the bounded thermal application (apps/thermal/native.c).
+ * adapters follow the deleted standalone thermal image.
  * It reads the five channels every 25 ms or on the THS interrupt for as long as the OS runs
- * and feeds each result to the fixed board policy. A CRITICAL level stops the OS (apps/os/cpu-return.c); a driver
- * fault or a lost owner fails the board through board_fail, and the supervisor stops renewing the watchdog. Faults
- * retain the clock token, the register mutex and the masked interrupt. */
+ * and feeds each result to the fixed board policy. A CRITICAL level stops the OS (apps/os/cpu-return.c). A driver
+ * fault or a lost owner is a device fault: the record is kept, the thermal service reports unavailable and the
+ * supervisor stops watching it, and the OS runs on. The load stays CRITICAL, so no clock may rise without a temperature
+ * reading (the clock path enforces it). Faults release the owner's own clock token and mask its interrupt. */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 #endif
@@ -60,7 +61,7 @@ static enum os_quiesce_result thermal_quiesce_step(struct os_quiesce *q)
     return os_quiesce_result(q);
 }
 static struct os_quiesce thermal_quiesce={.owner=OS_QUIESCE_THERMAL_OWNER,
-    .order=OS_QUIESCE_THERMAL,.step=thermal_quiesce_step};
+    .order=OS_QUIESCE_THERMAL,.step=thermal_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_THERMAL)};
 /* Recognition may run before the thermal task or the first complete sensor
  * set. Keep load reduced until all channels have valid, nonstale readings. */
 /* One publication binds level to the inclusive freshness deadline. The
@@ -305,7 +306,7 @@ static void cancel_from(uint32_t site,const void *here)
  publish_status(A733_THERMAL_CRITICAL);
  atomic_store_explicit(&thermal.failed,1,memory_order_release);
  uint32_t value=thermal.critical_word?thermal.critical_word:thermal.driver.fault_site;
- if(!os_quiesce_fault(&thermal_quiesce,site,value,here))board_fail_at(site,value,here);}
+ if(!os_quiesce_fault_at(&thermal_quiesce,thermal.driver.fault_order,site,value,here))board_fail_at(site,value,here);}
 /* Each cancel() and fault() call site records its own line and address. */
 #define cancel() cancel_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL),SUNSTONE_CRUMB_HERE())
 static void publish_load(enum a733_thermal_level level)
@@ -380,7 +381,7 @@ static uint32_t critical_reading(void)
 }
 /* The thermal owner lost its liveness (owner() false) without a reading or a driver fault behind it. The value word then holds
  * 0x20000000 | which terms of live() failed: bit 0 board_live, 2 the clock provider failed, 3 the thermal service failed,
- * 5 the platform register lock is retained; bits 10:8 board_live_refusal() >> 28 (board fatal, service window). */
+ * 5 the platform register lock is retained; bits 10:8 board_live_refusal() >> 28 (bit 8 board fatal). */
 static uint32_t lost_liveness(void)
 {
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
@@ -414,7 +415,8 @@ static int fault_from(uint32_t site,const void *here)
 static int critical_from(uint32_t site,const void *here)
 {
     thermal.critical_word=critical_reading();
-    if(!os_stop_critical(site,thermal.critical_word,here))return fault_from(site,here);
+    /* A CRITICAL reading that no stop can follow is the board's: it must not run on at that temperature. */
+    if(!os_stop_critical(site,thermal.critical_word,here)){board_fail_at(site,thermal.critical_word,here);return fault_from(site,here);}
     os_npu_thermal(0,1,0,a733_smp_counter()/24);
     atomic_store_explicit(&load_state,A733_THERMAL_CRITICAL,memory_order_release);
     publish_status(A733_THERMAL_CRITICAL);
@@ -497,8 +499,9 @@ static int step(void)
     /* Snapshot the cached policy at its own deadline, including passes with
      * no THS read. Quantizing this through 25 ms reads can exceed 125 ms. */
     record_reading(a733_smp_counter()/24,a733_thermal_policy_level(&thermal.policy));
-    /* After the thermal step, so a CRITICAL reading stops the OS first. */
-    if(os_cpu_clock_step(&thermal.policy)<0&&!os_cpu_return_failing())return fault();
+    /* After the thermal step, so a CRITICAL reading stops the OS first. A CPU clock fault is the clock owner's own,
+     * recorded by it (apps/os/cpu.c refused): it leaves the CPU clocks where they are, and temperature monitoring goes on. */
+    (void)os_cpu_clock_step(&thermal.policy);
     return 1;
 }
 /* THS interrupts wake the owner before these deadlines. Admission, GIC RWP
@@ -531,7 +534,7 @@ static void thermal_stop_step(void)
     enum a733_thermal_result result=a733_thermal_stop(&thermal.driver,deadline());
     if(result==A733_THERMAL_BUSY)return;
     if(result!=A733_THERMAL_STOPPED||!live()){cancel();return;}
-    os_cpu_return_thermal_done();os_quiesce_complete(&thermal_quiesce);
+    sunstone_crumb(SUNSTONE_CRUMB_THERMAL_DONE,0);os_quiesce_complete(&thermal_quiesce);
 }
 void os_thermal_task(void *unused)
 {
@@ -597,20 +600,18 @@ static int construct(void)
     };
     return a733_thermal_init(&thermal.driver,&thermal.config,&ops,&thermal,&providers.shared.clocks,&thermal.token);
 }
-int os_thermal_task_privileged(void (*entry)(void *),void *context)
-{return !context&&entry==os_thermal_task;}
 int os_thermal_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 /* The ring's rows: the most that one reply page of the report operation carries. Operation 7 is read in pages whose
  * length is the request's 16-bit count, and the OS's reply page is sized for the whole report (os_host_memory,
  * os_thermal_report_capacity), so the largest report a host reads in one page is 65535 bytes: 1168 rows, 146 s at the
  * table's 125 ms period. */
 #define OS_THERMAL_ROWS ((UINT16_MAX-sizeof(struct os_thermal_report))/sizeof(struct os_thermal_reading))
-/* os_large_prepare, before the application's tables are built, because the application's tasks read the table
- * (ss_activity_end reads the window's first row) and so their tables map it read-only. */
+/* os_large_prepare allocates the reading table before the scheduler starts; the application's tasks read it
+ * (ss_activity_end reads the window's first row). */
 int os_thermal_memory(void)
 {
     if(readings.rows)return 1;
-    readings.rows=os_owner_memory(OS_THERMAL_ROWS*sizeof(*readings.rows),0,OS_MEMORY_EL0_READ);
+    readings.rows=os_owner_memory(OS_THERMAL_ROWS*sizeof(*readings.rows),0,OS_MEMORY_CACHED);
     if(!readings.rows)return 0;
     readings.capacity=(unsigned)OS_THERMAL_ROWS;
     return 1;

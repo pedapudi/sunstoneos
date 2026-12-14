@@ -279,8 +279,7 @@ enum a733_radio_platform_result a733_radio_platform_wake(struct a733_radio_platf
     const struct a733_radio_borrow *,uint64_t deadline,unsigned *level);
 /* Optional image-owned hook called immediately before an unclean fault retains
  * the radio's clock, rail and register-lock resources, so the first-failure
- * breadcrumb names the radio platform site. A knock-on stands aside: the hook is
- * not called when another owner took an earlier fault number (fault_order > 1),
- * so the record keeps the first cause by time. */
+ * breadcrumb names the radio platform site. p->fault_order is already taken: the
+ * image notes faults in number order, so a knock-on is noted after its cause. */
 void a733_radio_platform_retained_note(const struct a733_radio_platform *,unsigned line,const void *here);
 #endif

@@ -25,14 +25,11 @@ BaseType_t xTaskGenericNotify(TaskHandle_t task,UBaseType_t index,uint32_t value
     return pdPASS;
 }
 void os_application_wake_main(void){}   /* the application's end wait (apps/os/application.c); no application runs here */
-int os_task_at_el1(void){return 1;}   /* the failure records are made as the NPU's own (EL1) tasks here */
 void board_fail_note(uint32_t site,uint32_t value,const void *where)
 {assert(site);(void)value;(void)where;}
 void board_fail(void *unused){assert(!unused);++failures;}
 /* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
  * resident progress. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 void board_fail_at(uint32_t site,uint32_t value,const void *where)
 {board_fail_note(site,value,where);board_fail(NULL);}

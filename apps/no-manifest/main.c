@@ -10,7 +10,7 @@ void no_manifest_main(void);
 
 struct no_manifest_result {
     uint64_t magic;          /* "NOMANIF1", little-endian */
-    uint32_t version;        /* 2: the margin to the session's finish time is gone */
+    uint32_t version;        /* 2: the margin to the finish time is gone */
     uint32_t main_core;      /* ss_main_core(): SS_MAIN_CORE_ANY */
     uint32_t worker_cores;   /* ss_worker_cores(): 0 */
     uint32_t deadlines;      /* deadlines reached, NO_MANIFEST_DEADLINES */

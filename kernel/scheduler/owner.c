@@ -111,7 +111,7 @@ static void signal(struct ss_owner *o, unsigned priority)
 static void hint_store(struct ss_owner *o, unsigned source, unsigned i, ss_owner_hint_t entry)
 {
 #ifdef SS_OWNER_RUNTIME_STORAGE
-    if (SS_OWNER_SLOTS > SS_OWNER_SHORT_SLOTS) {
+    if (SS_OWNER_SLOT_MASK >= SS_OWNER_SHORT_SLOTS) {
         atomic_store_explicit(&o->wide_outbox[source].entry[i], entry, memory_order_relaxed);
         return;
     }
@@ -121,7 +121,7 @@ static void hint_store(struct ss_owner *o, unsigned source, unsigned i, ss_owner
 static ss_owner_hint_t hint_load(const struct ss_owner *o, unsigned source, unsigned i)
 {
 #ifdef SS_OWNER_RUNTIME_STORAGE
-    if (SS_OWNER_SLOTS > SS_OWNER_SHORT_SLOTS)
+    if (SS_OWNER_SLOT_MASK >= SS_OWNER_SHORT_SLOTS)
         return atomic_load_explicit(&o->wide_outbox[source].entry[i], memory_order_relaxed);
 #endif
     return atomic_load_explicit(&o->outbox[source].entry[i], memory_order_relaxed);
@@ -168,7 +168,7 @@ extern void ss_owner_test_scan(unsigned kind);
 #endif
 static inline void detach(struct ss_owner *o, ss_owner_hint_t entry)
 {
-    unsigned slot = entry & (SS_OWNER_SLOTS - 1), priority = entry >> SS_OWNER_SHIFT;
+    unsigned slot = entry & SS_OWNER_SLOT_MASK, priority = entry >> SS_OWNER_SHIFT;
     o->detached[priority][slot / 64] |= UINT64_C(1) << (slot % 64);
     o->detached_bitmap |= 1u << priority;
 }
@@ -291,7 +291,7 @@ static inline bool take_single_hint(struct ss_owner *o, unsigned *slot_out, unsi
     ss_owner_hint_t entry = hint_load(o, s, t % SS_OWNER_RING);
     o->taken[s] = n;
     atomic_store_explicit(&o->consumed[s], n, memory_order_release);
-    *slot_out = entry & (SS_OWNER_SLOTS - 1);
+    *slot_out = entry & SS_OWNER_SLOT_MASK;
     *prio_out = entry >> SS_OWNER_SHIFT;
     return true;
 #else
@@ -342,7 +342,7 @@ bool ss_owner_slot_pending(const struct ss_owner *o, unsigned slot)
     for (unsigned s = 0; s < SS_OWNER_SOURCES; ++s) {
         uint16_t n = atomic_load_explicit(&o->inbox.published[s], memory_order_acquire);
         for (uint16_t t = o->taken[s]; t != n; ++t)
-            if ((hint_load(o, s, t % SS_OWNER_RING) & (SS_OWNER_SLOTS - 1)) == slot) return true;
+            if ((hint_load(o, s, t % SS_OWNER_RING) & SS_OWNER_SLOT_MASK) == slot) return true;
     }
     return false;
 }

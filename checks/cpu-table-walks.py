@@ -221,15 +221,15 @@ def measure(image_path, baseline):
         if backing is not None:
             assert backing['sh_type'] == 'SHT_NOBITS'
             stack_backing = (int(backing['sh_addr']), int(backing['sh_size']))
-        for name in ('a733_cached_usb_el1_l3', 'a733_cached_el1_area_l2'):
+        for name in ('a733_cached_el1_area_l2',):
             matches = symbols.get_symbol_by_name(name)
             if not matches:
                 continue
             size = int(matches[0]['st_size'])
             assert size and not size % 4096, name
             count = size // 4096
-            # USB pages follow the base tables. Application image tables occupy the last alias entries.
-            first = 2 if name == 'a733_cached_usb_el1_l3' else 512 - count
+            # Application image tables occupy the last alias entries.
+            first = 512 - count
             for i in range(count):
                 address = image.address(name) + i * 4096
                 pages[f'{name}_{i}'] = address

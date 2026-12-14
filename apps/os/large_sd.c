@@ -42,7 +42,7 @@
 #define GIC_TRIES 100u
 /* The main task's bounds (sd_hw.h) are sums of these terms. */
 _Static_assert(OS_SD_PMIC_PAUSES == PMIC_PAUSES && OS_SD_GIC_TRIES == GIC_TRIES, "the open's terms in sd_hw.h are this file's constants");
-/* PF0 to PF6 are SD0 and its card detect (apps/sd-read-probe/main.c). Every image's SD0 owner can open the card for a
+/* PF0 to PF6 are SD0 and its card detect (apps/sd-backup-probe/main.c). Every image's SD0 owner can open the card for a
  * storage call, so the bank is authorized at boot. */
 int os_large_sd_pins(struct a733_pin_handoff *pins)
 {
@@ -185,7 +185,7 @@ static const struct os_sd_device *open_refused(unsigned stage,uint64_t detail)
     return NULL;
 }
 #define DIAGP(stage, detail) open_refused((stage),(uint64_t)(detail))
-/* The three CCU words that the provider checks, and the rates they imply (apps/sd-read-probe/main.c). */
+/* The three CCU words that the provider checks, and the rates they imply (apps/sd-backup-probe/main.c). */
 static int fabric(void)
 {
     static const uintptr_t address[3] = {0x02002500, 0x02002580, 0x02002588};
@@ -772,6 +772,7 @@ static int hw_write_piece(uint64_t sector, uint32_t count, const uint8_t *src)
 void os_sd_close_owner(void);
 static int hw_closed(void){return atomic_load_explicit(&close_proven,memory_order_acquire)!=0;}
 static struct os_sd_hw hw;
+uint32_t os_sd_fault_order(void){return platform.fault_order;}
 const struct os_sd_hw *os_sd_open_owner(void)
 {
     /* Initial identification and mask waits use the same interruptible timer. */

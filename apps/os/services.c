@@ -13,7 +13,8 @@
 #endif
 uint64_t a733_smp_counter(void);
 /* Optional services (apps/os/os.h). The state of each: 0 closed, 1 opened and coming up, 2 running, 3 failed. A core
- * service is running from boot: its start entry already ran, and its failure failed the boot. */
+ * service is running from boot: its start entry already ran, and its failure to start failed the boot. A device fault
+ * later makes either kind failed (3, apps/os/quiesce.c): its callers then see "no device" and the OS runs on. */
 static atomic_uint service_state[OS_SERVICE_COUNT];
 /* The tasks an open wakes: the USB host has three (Type-C, port power, USB2). Written before the scheduler starts. */
 #define SERVICE_OWNERS 3u
@@ -23,9 +24,9 @@ static const uint8_t service_class[OS_SERVICE_COUNT]=OS_SERVICE_CLASSES;
  * that failed its open has no hardware to serve, and its tasks owe no reports. */
 static int service_watched(unsigned service)
 {
-    if(service>=OS_SERVICE_COUNT||service_class[service]==OS_CORE)return 1;
+    if(service>=OS_SERVICE_COUNT)return 1;
     const unsigned state=atomic_load_explicit(&service_state[service],memory_order_acquire);
-    return state==1||state==2;
+    return service_class[service]==OS_CORE?state!=3:state==1||state==2;
 }
 /* Windows bound active work and the interval from a wake to its checked
  * result. They are configuration, not board measurements of worst latency. */
@@ -155,42 +156,17 @@ int os_services_healthy(uint64_t now)
 /* Supervising task only: why renewal was refused. The supervisor stops at
  * its first refusal, so the value is never reset. */
 static uint64_t stop_detail;
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-/* Immutable diagnostic identity, consumed by the runner before selecting an
- * expected reset: magic, version and the LAST value of the stop the profile
- * ends with, the DEADLINE stop (OS_STOP_STATUS 6 << 12 | OS_STOP_DEADLINE 4).
- * Version 1 ended with the completion stop 0x5000, deleted by power-plan D2. */
-__attribute__((used,retain)) const uint64_t os_resident_test_profile[3]={
-    UINT64_C(0x3154534554525353),2,0x6004};
-#endif
-/* Whether the application's finish stops the OS: only in the stop-on-finish diagnostic. Otherwise the OS keeps serving
- * after its application finishes, as it does without one, until it is told to stop (`reboot`, `reboot usb`, `halt`). */
-static int stops_on_finish(void)
-{
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-    return 1;
-#else
-    return 0;
-#endif
-}
-/* A stop-on-finish boot ends through the stop routine, so a renewal that stops is never its completion: a board_live
- * refusal, which bypasses renewal, records 0xfff when no selected service has gone stale. */
-static uint64_t resident_stop_detail(void)
-{
-    if(!stops_on_finish())return stop_detail;
-    return stop_detail?stop_detail:0xfff;
-}
 /* A GPU loss: a GPU fault ended the boot, or the recognizer went silent while
  * it waited for OPEN or for a job's record. The supervisor calls this after
  * board_live's acquire of the board failure, and the recognizer records the
- * session state before its release of that failure, so no renewal pass is
+ * queue's state before its release of that failure, so no renewal pass is
  * needed: after board_fail, supervise() never calls board_resident_renew. */
 uint64_t board_resident_stop_detail(void)
 {
     unsigned gpu=os_gpu_queue_state();
     if(gpu==2||(gpu==1&&stop_detail==OS_TASK_APPLICATION+1))
         return OS_STOP_DETAIL_GPU_LOSS;
-    return resident_stop_detail();
+    return stop_detail;
 }
 int os_watchdog_policy(void *supervisor,int running);
 
@@ -232,8 +208,6 @@ static int renew(void *supervisor,uint64_t now,unsigned watched,unsigned *first)
     if(os_watchdog_reload(supervisor)!=1)return refused(6);
     renewed=now;return 1;
 }
-/* apps/os/cpu-return.c, linked in every OS image. Weak: the host models of this supervisor link no stop. */
-extern int os_stop_deadline_request(void) __attribute__((weak));
 /* Supervising task only. */
 int board_resident_renew(void *supervisor,uint64_t first_expiry)
 {
@@ -249,12 +223,11 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry)
      * boot is serving, and a hang of it boots the card again instead of entering FEL (docs/designs/card-boot.md,
      * rule 3). A bench boot's hang keeps the path to FEL, where the runner is, and its record. */
     if(os_watchdog_policy(supervisor,1)!=1)return refused(7);
-    if(stops_on_finish()&&os_application_succeeded()&&os_stop_deadline_request)(void)os_stop_deadline_request();
     return 1;
 }
 /* Supervising task only, in a halt's quiet state (apps/os/cpu-return.c): the owners a halt keeps are the PMIC, USB0 and
  * thermal monitoring; every other service has stopped and reports nothing. Renewal follows those three exactly as
- * board_resident_renew follows the session's set, so a halted board whose USB0 or thermal owner stops is reset. */
+ * board_resident_renew follows the started services, so a halted board whose USB0 or thermal owner stops is reset. */
 /* BOARD_SERVICE_PMIC and BOARD_SERVICE_USB0 (apps/board/application.h, checked by apps/os/start.c), and thermal. */
 #define HALT_SERVICES ((1u<<0)|(1u<<1)|(1u<<OS_TASK_THERMAL))
 int board_resident_halt_renew(void *supervisor)
@@ -283,8 +256,9 @@ int os_service_started(enum os_service service)
 }
 int os_service_running(enum os_service service)
 {
-    return service<OS_SERVICE_COUNT&&(service_class[service]==OS_CORE||
-        atomic_load_explicit(&service_state[service],memory_order_acquire)==2);
+    if(service>=OS_SERVICE_COUNT)return 0;
+    const unsigned state=atomic_load_explicit(&service_state[service],memory_order_acquire);
+    return service_class[service]==OS_CORE?state!=3:state==2;
 }
 void os_service_owner(enum os_service service,TaskHandle_t task)
 {
@@ -294,7 +268,7 @@ void os_service_owner(enum os_service service,TaskHandle_t task)
 int os_service_open(enum os_service service)
 {
     if(service>=OS_SERVICE_COUNT)return -1;
-    if(service_class[service]==OS_CORE)return 1;
+    if(service_class[service]==OS_CORE)return atomic_load_explicit(&service_state[service],memory_order_acquire)==3?-1:1;
     unsigned state=0;
     if(atomic_compare_exchange_strong_explicit(&service_state[service],&state,1,memory_order_acq_rel,memory_order_acquire)){
         service_opened(service);
@@ -309,7 +283,8 @@ void os_service_await(enum os_service service)
 }
 static void service_publish(enum os_service service,unsigned state)
 {
-    if(service>=OS_SERVICE_COUNT||service_class[service]==OS_CORE)return;
+    /* A core service is running from boot; it can only fail. */
+    if(service>=OS_SERVICE_COUNT||(service_class[service]==OS_CORE&&state!=3))return;
     atomic_store_explicit(&service_state[service],state,memory_order_release);
     if(state==2)service_opened(service);
 }

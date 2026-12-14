@@ -1,7 +1,7 @@
 /* I2S microphone capture stream of the integrated OS image (docs/os-image.md,
  * apps/os/audio-stream.h). The stream task drives the DMA service's I2S0
- * receive stream with the I2S image's composition (apps/i2s/main.c) and
- * client protocol (apps/i2s/client.c): it copies each completed DMA period
+ * receive stream with the composition and client protocol of the deleted I2S
+ * image (docs/history/i2s-application-20261213.md): it copies each completed DMA period
  * once into the next free slot of the client's ring, returns the period, and
  * at a stop cancels and waits until the service reports CANCELED with its
  * reservations held. Before the next run it reaps and closes the stream, then
@@ -121,7 +121,7 @@ struct { uint64_t waits,wakes,idle_us,idle_notifications,idle_timeouts,deadline_
     os_audio_wake_record;
 static enum os_quiesce_result audio_quiesce_step(struct os_quiesce *);
 static struct os_quiesce audio_quiesce={.owner=OS_QUIESCE_AUDIO,
-    .order=OS_QUIESCE_DEVICES,.step=audio_quiesce_step};
+    .order=OS_QUIESCE_DEVICES,.step=audio_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_AUDIO)};
 static enum os_quiesce_result audio_quiesce_step(struct os_quiesce *q)
 {
     if(os_quiesce_result(q)==OS_QUIESCE_DONE)return OS_QUIESCE_DONE;
@@ -149,16 +149,11 @@ static void fail_with(unsigned stage,unsigned cause,uint32_t detail,const void *
     const uint32_t site=SUNSTONE_CRUMB_FAIL_BOARD<<12|(0xa20u|stage)|cause<<16|milestone<<19;
     atomic_store_explicit(&audio->failed,1,memory_order_release);
     atomic_store_explicit(&capture_app.failed,1,memory_order_release);
-    if(!os_quiesce_fault(&audio_quiesce,site,detail,where)){
-        /* The stream never came up (the audio PLL did not lock, a pin is another owner's): the open fails and the
-         * board runs on. The owner parks with the leases it holds. */
-        if(!audio->up&&cause!=FAIL_DMA&&cause!=FAIL_LIVE){
-            audio->absent_site=site|SUNSTONE_CRUMB_FAIL_RETURN;audio->absent_detail=detail;
-            os_service_absent(OS_SERVICE_AUDIO);capture_notify();return;
-        }
-        board_fail_note(site|SUNSTONE_CRUMB_FAIL_RETURN,detail,where);
-        board_fail(NULL);
-    }
+    /* Kept for a stop that finds the stream never came up (audio_quiesce_step). */
+    if(!audio->up){audio->absent_site=site|SUNSTONE_CRUMB_FAIL_RETURN;audio->absent_detail=detail;}
+    /* In a stop the fault is held for its record. Outside one it is a "no device": the record is kept, the service
+     * reports unavailable (open and capture calls fail) and the board runs on. */
+    if(os_quiesce_fault(&audio_quiesce,site,detail,where)==2)capture_notify();
 }
 static void fail(void)
 {fail_with(audio->stage,FAIL_STEP,(uint32_t)audio->reply.phase<<16|audio->reply.result,SUNSTONE_CRUMB_HERE());}
@@ -168,9 +163,9 @@ static _Noreturn void dma_fatal(void *unused)
     /* The DMA worker or bootstrap owns this path. Its pool publication is
      * safe to sample without reading the audio owner's current stream stage. */
     fail_with(31,FAIL_DMA,atomic_load_explicit(&audio->pool.state,memory_order_acquire),SUNSTONE_CRUMB_HERE());
-    if(os_cpu_return_failing()||os_quiesce_requested(&audio_quiesce))
-        for(;;)vTaskSuspend(NULL);
-    platform_panic("OS retained DMA",1);
+    /* The DMA pool's fault is the audio and RAM-copy services' "no device" (fail_with); the OS runs on. */
+    os_service_absent(OS_SERVICE_DMA);
+    for(;;)vTaskSuspend(NULL);
 }
 /* The parent starts on the client task. The DMA worker owns the backend until
  * its retirement publication proves its final access, then the client retires
@@ -511,8 +506,6 @@ static int mask(void *cookie)
         if(time>=end||sunstone_deadline_wait_until(end-time<1000?end:time+1000)<0)return -1;
     }
 }
-int os_audio_task_privileged(void (*entry)(void *),void *context)
-{return (!context&&entry==os_audio_task)||a733_dma_pool_task_privileged(entry,context)==pdTRUE;}
 /* PB5, PB6 and PB8 join the board pin manager's authority; the stream leases them at its open. */
 int os_audio_pins(struct a733_pin_handoff *pins)
 {

@@ -9,7 +9,6 @@ int os_console_start(void);
 int os_console_pins(struct a733_pin_handoff *pins);
 /* 1 for the console's task: it runs at EL1, as the SSH service's task that runs the same commands does, since the
  * engine's memory (sunstone_net_memory) and the registry's owner memory are mapped for EL1 only. */
-int os_console_task_privileged(void (*entry)(void *), void *context);
 /* Starts LINE: 1 once started, 0 while the console ends the command before it (call again after the next wake),
  * -1 when the console is not running or the line has no bytes or too many. */
 int os_console_begin(const char *line, size_t bytes);

@@ -104,8 +104,9 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
         p->deadline=p->last_now+ABORT_US;p->stage=RSTAGE_ABORT_PM1;
         return A733_RADIO_PENDING;
     }
-    /* A knock-on stands aside: an owner that took an earlier fault number reports the first cause. */
-    if(!p->fault&&p->fault_order==1)a733_radio_platform_retained_note(p,line,here);
+    /* The note carries the radio's fault number; the image notes faults in number order (apps/os/quiesce.c), so a
+     * knock-on is noted after its cause. */
+    if(!p->fault)a733_radio_platform_retained_note(p,line,here);
     p->fault=1;
     if(p->host.initialized)sunxi_sdio_stop(&p->host,SUNXI_SDIO_IO_ERROR);
     if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}

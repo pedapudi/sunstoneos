@@ -45,8 +45,8 @@ static unsigned id;
 int main(void)
 {
     F(out.version); out.version = 1; out.tag = RESULT_TAG;
-    F(out.status); F(out.end_reason); F(out.devices); F(out.main_core); F(out.capture_frames);
-    out.rows = 130; F(out.loop_gap_max_us); F(out.finish_by_us);
+    F(out.status); F(out.end_reason); F(out.reserved0); F(out.main_core); F(out.capture_frames);
+    out.rows = 130; F(out.loop_gap_max_us); F(out.reserved1);
     out.begin_us = 1000000; out.end_us = 61000000; F(out.elapsed_us);
     F(out.thermal_samples); F(out.level_max); F(out.throttled_samples);
     for (int i = 0; i < 3; ++i) F(out.level_seconds[i]);
@@ -69,7 +69,7 @@ int main(void)
     F(s->write_max_us); F(s->read_max_us); F(s->mounted); F(s->last_error); F(s->result_writes);
     struct wifi_totals *f = &out.wifi; F(f->tx_bytes); F(f->rx_bytes); F(f->sent); F(f->echoed); F(f->errors); F(f->bad);
     F(f->rtt_max_us); F(f->period_us); F(f->payload_bytes); F(f->ring_bytes);
-    struct usb_totals *u = &out.usb; F(u->storage_bytes); F(u->camera_bytes); F(u->classes); F(u->storage_reads);
+    struct usb_totals *u = &out.usb; F(u->storage_bytes); F(u->camera_bytes); F(u->reserved0); F(u->storage_reads);
     F(u->storage_failures); F(u->storage_mismatches); F(u->storage_max_us); F(u->input_events); F(u->input_dropped);
     F(u->serial_attachments); F(u->serial_halts); F(u->camera_frames); F(u->camera_failures);
     for (unsigned index = 2; index < 130; ++index) {
@@ -93,7 +93,7 @@ int main(void)
 }
 '''
 
-HEAD = ['status', 'end_reason', 'devices', 'main_core', 'capture_frames', 'loop_gap_max_ms', 'finish_by_us', 'elapsed_s']
+HEAD = ['status', 'end_reason', 'reserved0', 'main_core', 'capture_frames', 'loop_gap_max_ms', 'reserved1', 'elapsed_s']
 TOTALS = [('npu', 'jobs mismatches min_ms max_ms sum under_256us over_1s output_bytes'),
           ('hfp', 'encrypted bonded connected disconnected rate voice_on voice_off audio_configs frames lost '
                   'markers dropped segments short_segments tone_failed lossy_segments audio_s frame_gap_max_us '
@@ -103,7 +103,7 @@ TOTALS = [('npu', 'jobs mismatches min_ms max_ms sum under_256us over_1s output_
           ('capture', 'frames nonzero captures failures rate_hz frames_each max_us expected_us'),
           ('storage', 'writes mismatches failures bytes_each write_max_us read_max_us mounted last_error result_writes'),
           ('wifi', 'tx_bytes rx_bytes sent echoed errors bad rtt_max_us period_us payload_bytes ring_bytes'),
-          ('usb', 'storage_bytes camera_bytes classes storage_reads storage_failures storage_mismatches storage_max_us '
+          ('usb', 'storage_bytes camera_bytes reserved0 storage_reads storage_failures storage_mismatches storage_max_us '
                   'input_events input_dropped serial_attachments serial_halts camera_frames camera_failures')]
 ROW = ('npu_jobs npu_max_ms hfp_gap_max_ms hfp_frames hfp_lost hfp_markers hfp_activations hfp_segments gpu_jobs '
        'gpu_failures gpu_max_us dma_copies dma_mismatches dma_max_us capture_frames capture_nonzero capture_max_ms '
@@ -132,6 +132,9 @@ def layout(work):
         assert got == want, '%s decoded %r, the C layout gave %d' % (name, value, want)
 
     for name in HEAD:
+        if name.startswith('reserved'):
+            next(expected)  # a zero word the decoder does not report
+            continue
         check(result[name], name)
     for name, value in zip(('samples', 'level_max', 'throttled_samples'), (result['thermal'][k] for k in
                             ('samples', 'level_max', 'throttled_samples'))):
@@ -150,6 +153,9 @@ def layout(work):
         decoded = dict(result[part])
         decoded['sum'] = decoded['mean_ms'] * decoded['jobs'] if part == 'npu' else None
         for name in names.split():
+            if name.startswith('reserved'):
+                next(expected)
+                continue
             check(decoded[name] if name != 'sum' else decoded['sum'] * 1e3, part + '.' + name)
     assert result['wifi']['rtt']['count'] == 4 and result['wifi']['rtt']['p50_ms_at_most'] == 1.024
     # Octave 3 is [2048, 4096) us in 256 bins of 8 us: bin 10's middle is 2048 + 84 us.

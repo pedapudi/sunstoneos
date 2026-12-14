@@ -113,13 +113,6 @@ def extent(pair):
     return (pair[0], pair[1] - pair[0])
 
 
-def device_range_valid(address, size):
-    """True for a range that the OS may publish as device-visible (apps/os/device-ranges.h): 64-byte lines, in the DRAM above
-    the OS image. The ranges themselves are chosen at run time and read from the return record."""
-    low, high = record()['dram'][0] + (0x42200000 - 0x40000000), record()['dram'][1]
-    return size > 0 and address % 64 == 0 and size % 64 == 0 and low <= address and address + size <= high
-
-
 def preserve_seconds(preserved_bytes):
     """The estimated transfer time of a preserving run that backs up and restores that many bytes."""
     return 2.0 * preserved_bytes / record()['fel_bytes_per_second']

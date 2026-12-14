@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Execute linked CLOSE, local-stop coordination, finish gate and worker park.
+"""Execute linked CLOSE, local-stop coordination, finish gate, worker park and the stop's NPU retirement.
 
 RTOS queue replies, the counter provider and platform-stop completion are
 modeled effects. The linked OS wrappers, bootstrap, immutable publication,
-finish/terminal readiness checks and service parked loop execute from the ELF.
-The companion terminal check executes all eight cores' real cleanup assembly.
+finish readiness checks, the stop's class steps and the service parked loop
+execute from the ELF.
 """
 import argparse
 import importlib.util
@@ -12,8 +12,8 @@ from pathlib import Path
 import struct
 import hashlib
 from unicorn.arm64_const import UC_ARM64_REG_PC,UC_ARM64_REG_LR,UC_ARM64_REG_SP
-from harness import Image,save
-CHECK_INPUTS = ['apps/cpu-npu-concurrency/main.c', 'apps/cpu-npu-concurrency/gemm.h', 'apps/cpu-npu-concurrency/receipt.h', 'apps/cpu-npu-concurrency/host.py', 'apps/cpu-npu-concurrency/vectors.py', 'apps/os/npu-observe.c', 'apps/os/application.c', 'apps/os/cpu-return.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/npu-irq.c', 'apps/os/return-terminal.patch', 'apps/os/thermal.c', 'apps/os/cpu-return-host.py', 'checks/os-cpu-return.py', 'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_runtime.c', 'platform/a733/npu_irq.c', 'include/sunstone_app.h', 'include/npu_service.h', 'include/a733_npu_irq.h', 'cmake/sunstone-os-core.cmake', 'checks/cpu-npu-concurrency/producer.c', 'checks/cpu-npu-concurrency/FreeRTOS.h', 'checks/cpu-npu-concurrency/task.h', 'checks/cpu-npu-concurrency/npu.h', 'checks/cpu-npu-concurrency/a733_npu_irq.h']
+from harness import Image,save,halt_ceiling,quiesce_class
+CHECK_INPUTS = ['apps/cpu-npu-concurrency/main.c', 'apps/cpu-npu-concurrency/gemm.h', 'apps/cpu-npu-concurrency/receipt.h', 'apps/cpu-npu-concurrency/host.py', 'apps/cpu-npu-concurrency/vectors.py', 'apps/os/npu-observe.c', 'apps/os/application.c', 'apps/os/cpu-return.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/npu-irq.c', 'apps/os/thermal.c', 'apps/os/cpu-return-host.py', 'checks/os-cpu-return.py', 'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_runtime.c', 'platform/a733/npu_irq.c', 'include/sunstone_app.h', 'include/npu_service.h', 'include/a733_npu_irq.h', 'cmake/sunstone-os-core.cmake', 'checks/cpu-npu-concurrency/producer.c', 'checks/cpu-npu-concurrency/FreeRTOS.h', 'checks/cpu-npu-concurrency/task.h', 'checks/cpu-npu-concurrency/npu.h', 'checks/cpu-npu-concurrency/a733_npu_irq.h']
 ROOT=Path(__file__).resolve().parents[1]
 GATE_RUNS = [['{elf:ret-npu-load}', '--out', '{output}']]
 def module(name,path):
@@ -22,15 +22,11 @@ owner=module('cpu_npu_return_owners',ROOT/'checks/os-cpu-return-services.py')
 prior=owner.prior
 terminal=module('cpu_npu_return_terminal',ROOT/'checks/os-cpu-return.py')
 
-class Model(terminal.KernelPages,owner.Model):
+class Model(owner.Model):
  def __init__(self,image,layout):
   super().__init__(image,layout)
   self.n=layout.address('npu','apps/os/npu.c');self.nf=layout.layouts['os_npu_application']
   self.device=terminal.npu_device(self,self.s,layout,self.n);self.df=layout.layouts['os_npu_device']
-  # Kernel-only on the board (checks/os-cpu-return.py KernelPages): the device state, which holds the runtime and its service,
-  # and the runtime's slot table, which is EL1 metadata there and is at 0x41f01000 here. The runtime's signal words are in the
-  # npu static, which the application's tables map.
-  self.kernel_only(self.device,self.device+layout.sizes['os_npu_device']);self.kernel_only(0x41f01000,0x41f02000)
   self.rt=self.device+self.df['runtime'];self.service=self.rt+layout.layouts['npu_runtime']['service']
   self.sig=self.n+self.nf['signals'];self.gf=layout.layouts['npu_service_signals']
   self.sf=layout.layouts['npu_service'];self.report=layout.address('os_npu_published_report')
@@ -49,9 +45,7 @@ class Model(terminal.KernelPages,owner.Model):
   self.put64(self.n+self.nf['client'],0x3000);self.put64(self.n+self.nf['bootstrap'],0x4000)
   # The application's task has its own handle, which xTaskGetCurrentTaskHandle returns while its SDK entries run (call).
   self.put64(layout.address('main_task','apps/os/application.c'),0x5000)
-  self.hooks[layout.address('xTaskGetCurrentTaskHandle')]=lambda:0x5000 if self.el0 else 0x3000
-  self.el1_hook(layout)
-  grant=layout.address('grant','apps/os/application.c');self.put64(grant+layout.layouts['ss_grant']['finish_by_us'],55000000)
+  self.hooks[layout.address('xTaskGetCurrentTaskHandle')]=lambda:0x5000 if self.application else 0x3000
   # The slot table is carved from the runtime's reservation and the runtime points to it (fail_at reads slot 0).
   self.put64(self.rt+layout.layouts['npu_runtime']['slot'],0x41f01000)
   for k in ('initialized','irq_bound'):self.put32(self.service+self.sf[k],1)
@@ -86,12 +80,12 @@ class Model(terminal.KernelPages,owner.Model):
   self.notify_wait=layout.address('ulTaskGenericNotifyTake') if 'ulTaskGenericNotifyTake' in layout.symbols else layout.address('ulTaskNotifyTake')
   self.s['host_bootstrap']=layout.address('bootstrap','apps/os/npu.c')
   self.s['host_runtime_worker']=layout.address('runtime_worker','drivers/npu/npu_service.c')
+ application=False
  def call(self,c,symbol,args=(),budget=200000):
-  # The SDK entries (ss_*) on core 6 are the application's task, at EL0 on the board.
-  self.el0=c==6 and symbol.startswith('ss_')
-  try:r=super().call(c,symbol,args,budget)
-  finally:self.el0=False
-  self.el0_touched(symbol);return r
+  # The SDK entries (ss_*) on core 6 run in the application's task.
+  self.application=c==6 and symbol.startswith('ss_')
+  try:return super().call(c,symbol,args,budget)
+  finally:self.application=False
  def wake_main(self):
   self.wakes+=1;return 0
  def delay(self):
@@ -204,9 +198,14 @@ assert m.stop=='failure' and m.failures and m.failures[0][0]&0xf000==0xa000
 assert m.failures[0][1]&3==3
 results.append(dict(case='actual-parked-late-isr-retains-original-flags',passed=True,failures=m.failures))
 if not a.late_isr_only:
- for failure in [None,'before-thermal','before-pmic','before-ready','runtime-before-pmic','runtime-before-ready']:
+ # ss_finish requests the halt, which steps the owners up to the CPU clock class; `reboot usb` then steps on to the PMIC
+ # (apps/os/cpu-return.c os_stop_supervise). A late NPU interrupt or runtime fault, before the NPU's class or after the
+ # halt, is the NPU owner's fault, with the original flags as its operand. With the devices not drained, the thermal
+ # owner refuses to stop (thermal_quiesce_step in apps/os/thermal.c), so it keeps watching, and the stop goes on to the
+ # PMIC. The fault is the stop's record, not a board failure.
+ for failure in [None,'before-halt','after-halt','runtime-before-halt','runtime-after-halt']:
   m=Model(image,layout);m.stopped();m.register()
-  m.call(6,'ss_finish',(0x41f00000,16));assert m.stop=='suspended'
+  m.call(6,'ss_finish',(0x41f00000,16));assert m.stop=='suspended' and m.u32(m.flags['closing'])==1
   def inject():
    if failure.startswith('runtime-'):
     m.put32(m.sig+m.gf['runtime_failed'],1)
@@ -214,26 +213,21 @@ if not a.late_isr_only:
    m.hooks[layout.address(notify)]=lambda:0
    m.call(1,'os_npu_irq')
    assert m.u32(m.sig+m.gf['irq_pending'])==3 and not m.u32(m.sig+m.gf['irq_stopped'])
-  if failure=='before-thermal':inject()
-  m.call(0,'os_cpu_return_supervise')
-  if failure=='before-thermal':
-   assert m.q('npu','result')==2 and m.q('thermal','result')==2
+  step=lambda ceiling:m.call(0,'os_quiesce_step_to',(0,ceiling,0))&0xffffffff
+  if failure and failure.endswith('before-halt'):inject()
+  halt=step(halt_ceiling())
+  if failure and failure.endswith('after-halt'):inject()
+  assert m.call(0,'os_stop_request',(3,))==1     # reboot usb
+  first=step(quiesce_class('OS_QUIESCE_PMIC'))
+  done,fault,pending=1,2,0
+  assert halt==(fault if failure and failure.endswith('before-halt') else done),(failure,halt)
+  assert first==pending and not m.failures and not m.u32(m.board+layout.layouts['board_application']['fatal']),(failure,first)
+  if failure is None:
+   assert m.q('npu','result')==done and m.events[-1]==('notify',0x3000)     # the thermal owner is woken to stop
   else:
-   m.close_thermal()
-   m.call(0,'os_cpu_return_supervise');assert not m.u32(m.flags['ready'])
-   if failure in ('before-pmic','runtime-before-pmic'):inject()
-  m.call(0,'os_cpu_return_pmic')
-  assert m.stop=='suspended' and m.q('pmic','result')==1
-  if failure in ('before-ready','runtime-before-ready'):inject()
-  m.call(0,'os_cpu_return_supervise')
-  if failure:
    expected=1<<8 if failure.startswith('runtime-') else 3
-   assert m.q('npu','result')==2 and m.q('npu','value')&expected==expected, (failure, m.q('npu','result'))
-   assert not m.u32(m.flags['ready']) and not m.failures, failure
-   assert not m.u32(m.board+layout.layouts['board_application']['fatal'])
-   m.time+=24*3100000;m.call(0,'os_cpu_return_supervise')
-   assert m.stop=='failure' and not m.u32(m.flags['ready'])
-  else:assert m.stop=='suspended' and m.u32(m.flags['ready'])==1
+   assert m.q('npu','result')==fault and m.q('npu','value')&expected==expected,(failure,hex(m.q('npu','value')))
+   assert m.q('thermal','result')==fault and ('notify',0x3000) not in m.events and m.events[-1]==('notify',0x1000),(failure,m.events)
   results.append(dict(case='actual-retirement-owners-'+str(failure),passed=True,failures=m.failures))
 
 if not a.late_isr_only:
@@ -274,15 +268,6 @@ if not a.late_isr_only:
   assert site&0x80000fff==0x8000075f and (site>>12)&15==4,(variant,hex(site))
   assert value&0x4000 and value&{'unpublished':1,'not-stopped':8}[variant],(variant,hex(value))
   results.append(dict(case='finish-names-the-unmet-npu-conditions-'+variant,passed=True,failures=m.failures))
- m=Model(image,layout);m.stopped();m.put32(m.report+12,0)
- m.put32(layout.address('progress_site','apps/os/application.c'),0x41234568)
- m.time=55000000*24
- m.call(0,'os_cpu_return_supervise')
- assert m.stop=='failure' and m.failures
- site,value=m.failures[0]
- assert site&0x80000fff==0x8000073c and (site>>12)&15==3,hex(site)
- assert (site>>16)&0x4001==0x4001 and value==0x41234568,(hex(site),hex(value))
- results.append(dict(case='supervisor-cutoff-names-progress-site-and-npu-state',passed=True,failures=m.failures))
 # The retirement wait of ss_finish is an event wait, not a poll: with the retirement incomplete and time to spare, the main
 # task sleeps once in the deadline wait, which ends one second before the cutoff, and calls vTaskDelay never.
 if not a.late_isr_only:

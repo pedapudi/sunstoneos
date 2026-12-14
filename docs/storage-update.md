@@ -199,7 +199,7 @@ must fail within that lease; they cannot cause indefinite feeding.
 ## The session profile and request sizes set transfer time
 
 The maintenance session record selects the SD bus profile, as described in
-[storage-maintenance-launch.md](storage-maintenance-launch.md). Profile zero,
+[storage-maintenance-launch.md](history/storage-maintenance-launch-20261213.md). Profile zero,
 the default, uses one data line at 400 kHz. Profile one uses four data lines at
 the card's default speed, at most 25 MHz. Profile two uses four data lines at
 50 MHz high speed. An eMMC session stays at profile zero. Every profile uses the
@@ -263,7 +263,7 @@ FreeRTOS tasks for the shared PMIC provider, storage operations and USB. One
 permanent bootstrap object contains their common clock, mutex, pin and rail
 managers. The storage task owns the service; the USB task owns framing and actual
 IN completion. The maintenance lease binds these same objects and task handles.
-The complete [maintenance image and launcher](storage-maintenance-launch.md)
+The complete [maintenance image and launcher](history/storage-maintenance-launch-20261213.md)
 compose these tasks with immutable boot admission and permanent fault revocation.
 Their focused instruction and host checks pass; physical operation remains unqualified.
 
