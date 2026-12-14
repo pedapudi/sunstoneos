@@ -55,6 +55,8 @@ struct a733_hdmi_native {
     struct a733_hdmi_reservation grant;
     uint64_t deadline,last_now,power_deadline,reset_until;
     unsigned stage,step,domain_on,failed,held,clock_retained,rail_retained;
+    uint32_t fault_order; /* a733_fault_order number of the first fault; 0 while healthy. */
+    unsigned contained;   /* 1 once a fault left VO1 gated and in reset (or untouched); 0: may still be clocked. */
 };
 /* Initialize once before task scheduling. All managers, config and object are
  * disjoint, private and platform-lived. The designated task acquires PCK through

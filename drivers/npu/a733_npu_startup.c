@@ -521,6 +521,9 @@ enum a733_npu_platform_result a733_npu_startup_step(struct a733_npu_startup *s)
     const uint64_t deadline=s->config.deadline_us;
     for(;;) switch(s->stage) {
     case A733_NPU_STARTUP_TOKENS: {
+        /* No temperature reading, so no clock may rise: PLL_NPU is not started (a733_clock_rise). */
+        if(!s->clock.id && !state_ok(s,a733_clock_rise(s->providers.clocks)==A733_CLOCK_RISE_ALLOWED,
+            (uint32_t)A733_CLOCK_REFUSE_NO_TEMPERATURE))return refuse(s);
         if(!s->clock.id) {
             enum a733_clock_result r=a733_clock_acquire(s->providers.clocks,s->config.owner,s->shared,
                 A733_CLOCK_PLL_NPU|A733_CLOCK_NPU,deadline,&s->clock);

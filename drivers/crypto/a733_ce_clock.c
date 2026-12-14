@@ -5,6 +5,7 @@
  * All rights reserved. See docs/crypto-application.md. */
 #include "a733_ce_clock.h"
 #include "a733_clock_reference.h"
+#include "a733_fault_order.h"
 #define CCU UINT32_C(0x02002000)
 #define BIT(n) (UINT32_C(1)<<(n))
 #define STABLE (A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC)
@@ -57,13 +58,45 @@ static int parents(struct a733_ce_clock *p)
     return bits(p,CCU+0x1908,gates|(gates<<16),gates|(gates<<16))&&
         bits(p,CCU+0x1988,gates<<16,gates<<16);
 }
+/* The register mutex for the fault path: long enough to outlast another holder's bounded CCU section (the longest
+ * known, a display PLL programme with its lock reads, is well under a millisecond; not measured here), short enough
+ * that a lost mutex leaves the fault recorded instead of stalling the task. */
+#define FAULT_LOCK_US 10000u
+/* A failure after a write ends with the CE as provision wants to find it, reset-held and gated: the reverse of the
+ * bring-up, the steps retire takes (bus gate, MBUS gate, clock gate, module gate, both resets, then the source), each
+ * skipped when already off and read back. Bit 2 of CCU 0x5e4 is the CE's own; its neighbors and the fabric words
+ * 0x500/0x580/0x588 are never written and stay as the board set them (A733_BOARD_FABRIC). The pass has no deadline
+ * admission, because the failure may come from the deadline; without the mutex, or after a step that does not read
+ * back, it stops and contained stays 0. */
+static void contain(struct a733_ce_clock *p)
+{
+    static const struct {uint32_t offset,mask;} off[]={
+        {0xac4,2},{0x5e4,4},{0xac0,BIT(31)},{0xac4,1},{0xac4,0x30000},{0xac0,0x0700001f}};
+    uint64_t t;uint32_t v,got;
+    if(!p->held){
+        int entered=SS_STACK_LOAD(a733_ce_clock_ops.now_us, p->ops.now_us)(p->cookie,&t)!=1 ? 0 :
+            SS_STACK_LOAD(a733_ce_clock_ops.enter, p->ops.enter)(p->cookie,t+FAULT_LOCK_US);
+        if(entered!=0)p->held=1;
+        if(entered!=1)return;
+    }
+    for(unsigned i=0;i<sizeof(off)/sizeof(*off);++i){
+        const uintptr_t a=CCU+off[i].offset;
+        if(SS_STACK_LOAD(a733_ce_clock_ops.read, p->ops.read)(p->cookie,a,&v)!=1)return;
+        if(!(v&off[i].mask))continue;
+        if(SS_STACK_LOAD(a733_ce_clock_ops.write, p->ops.write)(p->cookie,a,v&~off[i].mask)!=1||
+           SS_STACK_LOAD(a733_ce_clock_ops.read, p->ops.read)(p->cookie,a,&got)!=1||got!=(v&~off[i].mask))return;
+    }
+    p->contained=1;
+}
 static int fail_at(struct a733_ce_clock *p,unsigned line)
 {
     if(!p->fail_line)p->fail_line=line;
+    if(!p->fault_order){(void)a733_fault_order_take(&p->fault_order);if(p->writes)contain(p);else p->contained=1;}
     p->state=A733_CE_CLOCK_RETAINED;
     /* A failure before any write changed nothing: leave the lock and keep the token, so the owner can end the session
-     * normally with its record. Once a write was attempted its completion may be uncertain: never unlock it. */
-    if(p->held){if(p->writes)SS_STACK_LOAD(a733_ce_clock_ops.retain, p->ops.retain)(p->cookie);else{SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(p->cookie);p->held=0;}}
+     * normally with its record. After a write the pass above has run: the mutex goes back through retain, which marks
+     * the holder faulted, and the token is released. */
+    if(p->held){if(p->writes)SS_STACK_LOAD(a733_ce_clock_ops.retain, p->ops.retain)(p->cookie);else SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
     if(p->writes)(void)a733_clock_retain(p->registry,&p->token);
     return 0;
 }

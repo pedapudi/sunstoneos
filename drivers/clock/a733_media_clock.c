@@ -1,6 +1,7 @@
 #include "a733_media_clock.h"
 #include "a733_range.h"
 #include "a733_clock_reference.h"
+#include "a733_fault_order.h"
 #include <stddef.h>
 #define BIT(n) (UINT32_C(1)<<(n))
 #define CCU UINT32_C(0x02002000)
@@ -165,16 +166,56 @@ static int update(struct a733_media_clock *p,const struct change *c)
     if ((c->mask&0x07000000) && (old&BIT(31))) return 0;
     uint32_t next=(old&~c->mask)|c->value;
     if (next==old) return 1;
-    p->wrote=1;
+    p->wrote=1;p->changed|=UINT32_C(1)<<(c-changes);
     return timely(p) && p->ops.write(p->cookie,CCU+c->offset,next)==1 && timely(p) &&
         rd(p,CCU+c->offset,&actual) && actual==next;
 }
 static enum a733_media_clock_result finish(struct a733_media_clock *p,enum a733_media_clock_result r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
+/* The fault path's own write: no deadline admission, because a fault may come from an expired deadline; the
+ * register mutex is held. Only an enable this driver made is turned back off. */
+static int off(struct a733_media_clock *p,const struct change *c)
+{
+    uint32_t old,actual;
+    if (p->ops.read(p->cookie,CCU+c->offset,&old)!=1) return 0;
+    if (!(old&c->mask)) return 1;
+    return p->ops.write(p->cookie,CCU+c->offset,old&~c->mask)==1 &&
+        p->ops.read(p->cookie,CCU+c->offset,&actual)==1 && actual==(old&~c->mask);
+}
+/* The register mutex for the fault path: long enough to outlast another holder's bounded CCU section (the longest
+ * known, a display PLL programme with its lock reads, is well under a millisecond; not measured here), short enough
+ * that a lost mutex leaves the fault recorded instead of stalling the task. Its own bound, not the operation's: a
+ * fault may come from the operation's deadline. */
+#define FAULT_LOCK_US 10000u
+int a733_media_clock_contain(struct a733_media_clock *p)
+{
+    if (!p || p->self!=p || !p->initialized) return 0;
+    if (!p->contained && !p->held) {
+        uint64_t now;
+        int entered=p->ops.now_us(p->cookie,&now)!=1 ? 0 : p->ops.enter(p->cookie,now+FAULT_LOCK_US);
+        if (entered!=0) p->held=1;
+        if (entered!=1) {if (p->held) {p->ops.retain(p->cookie);p->held=0;} return 0;}
+    }
+    if (!p->contained) {
+        /* Newest first: module gates, then bus gates, then resets (the reverse of the source order). A source or
+         * divider field stays as written: with the gate closed it drives nothing. */
+        unsigned i=sizeof(changes)/sizeof(*changes),ok=1;
+        while (ok && i--) if ((p->changed&(UINT32_C(1)<<i)) && changes[i].mask==changes[i].value)
+            ok=off(p,&changes[i]);
+        p->contained=ok;
+    }
+    if (p->held) {p->ops.retain(p->cookie);p->held=0;}
+    return (int)p->contained;
+}
 static enum a733_media_clock_result failed(struct a733_media_clock *p)
 {
-    p->fault=1;
-    if (p->held) {p->ops.retain(p->cookie);p->held=0;}
+    /* Once, at the first fault: a later poll only retries the registry, never the hardware. */
+    if (!p->fault) {
+        (void)a733_fault_order_take(&p->fault_order);
+        p->fault=1;
+        if (!p->changed) p->contained=1;
+        if (p->held || !p->contained) (void)a733_media_clock_contain(p);
+    }
     if (p->token.id) {
         enum a733_clock_result r=a733_clock_retain(p->registry,&p->token);
         if (r==A733_CLOCK_BUSY) return finish(p,A733_MEDIA_BUSY);
@@ -194,6 +235,8 @@ enum a733_media_clock_result a733_media_clock_poll(struct a733_media_clock *p)
     if (p->stage==COMPLETE) return finish(p,A733_MEDIA_PREPARED);
     if (!timely(p)) return failed(p);
     if (p->stage==ACQUIRE) {
+        /* No temperature reading, so no clock may rise: the blocks are not started (a733_clock_rise). */
+        if ((p->refusal=a733_clock_rise(p->registry))!=A733_CLOCK_RISE_ALLOWED) return finish(p,A733_MEDIA_REFUSED);
         enum a733_clock_result r=a733_clock_acquire(p->registry,p->config.owner,p->shared,p->exclusive,
             p->config.deadline_us,&p->token);
         if (r==A733_CLOCK_BUSY) return finish(p,A733_MEDIA_BUSY);

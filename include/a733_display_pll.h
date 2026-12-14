@@ -36,7 +36,7 @@ struct a733_display_pll_ops {
     int (*now_us)(void *,uint64_t *);
     int (*enter)(void *,uint64_t deadline); /* 1 held,0 busy,other uncertain. */
     void (*leave)(void *);
-    void (*retain)(void *); /* Keep common mutex owned; prohibit further MMIO. */
+    void (*retain)(void *); /* Fault: give the common mutex back; no further MMIO. */
     int (*authorize)(void *,const struct a733_display_pll_config *);
     int (*read32)(void *,uintptr_t,uint32_t *);
     int (*write32)(void *,uintptr_t,uint32_t);
@@ -67,6 +67,7 @@ struct a733_display_pll {
     enum a733_display_pll_state state;
     enum a733_display_pll_error error;
     unsigned initialized,entered,held,fault,stage,index,substep,locks,writes_attempted;
+    uint32_t fault_order; /* a733_fault_order number of the first fault; 0 while healthy. */
 };
 /* Zero private storage once, privileged serialized owner; no reinitialization.
  * Config, object, registry and callback/context storage stay private, live and
@@ -91,9 +92,13 @@ int a733_display_pll_init(struct a733_display_pll *,const struct a733_display_pl
  * lock samples. One hardware/admission operation per poll (time callbacks and
  * registry metadata checks additional). Registry BUSY yields without MMIO.
  * Success retains the exclusive token and releases only the register mutex.
- * Fault retains any still-held mutex and the registry; metadata BUSY can delay
- * terminal reporting. A late observation after completed mutex release still
- * faults the registry and retains the exclusive token.
+ * A fault is contained, not undone: no further write, so DISPLL1 stays at its
+ * last good setting, the PHY words in expected[] (the step the plan reached;
+ * the one write in flight at the fault may not have landed). Every VO0 consumer
+ * is still inactive (authorize), so nothing runs from it. The mutex is given
+ * back (ops.retain), the token released (a733_clock_retain) and the fault
+ * reported as FAULT_RETAINED with error and fault_order. Restart is
+ * a733_display_pll_init on zeroed storage with a fresh media token.
  * No automatic rollback/disable/reset/release/retry or consumer publication.
  * READY_RETAINED proves observed register/lock state, not electrical qualification.
  */

@@ -61,6 +61,9 @@ int a733_gpu_platform_performance_begin(struct a733_gpu_platform *p,enum a733_pe
         (action!=A733_PERF_READ && action!=A733_PERF_RATE && action!=A733_PERF_VOLTAGE) ||
         (action==A733_PERF_RATE && value!=600 && value!=1008) ||
         (action==A733_PERF_VOLTAGE && value!=800 && value!=960) || timely(p,deadline)<0)return 0;
+    /* No temperature reading, so no clock may rise (a733_clock_rise); a lower rate is still taken. */
+    if(action==A733_PERF_RATE && value*1000000u>p->perf.current_hz &&
+       (p->perf.refusal=a733_clock_rise(p->pmic.config.provider->clocks))!=A733_CLOCK_RISE_ALLOWED)return 0;
     p->perf.action=action;p->perf.value=value;p->perf.deadline=deadline;p->perf.stage=BEGIN;
     return 1;
 }

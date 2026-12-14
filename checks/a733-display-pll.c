@@ -131,7 +131,15 @@ static void fault_cases(const struct fixture *saved)
     struct fixture f;
     restore(&f,saved);f.uncertain_write=1;tick(&f);
     assert(f.pll.error==A733_DISPLAY_PLL_IO && f.writes==1 && f.retained==1 && !f.registry.failed);
+    /* Model case, a shared-parent owner's fault: DISPLL1 keeps the words it had at the fault (nothing is written
+     * after it), the owner's token is released so the parent is free for the next owner, the fault has its number
+     * and it is reported as FAULT_RETAINED with its error. */
+    uint32_t at_fault[128];memcpy(at_fault,f.phy,sizeof(at_fault));
     finish(&f,A733_DISPLAY_PLL_FAULT_RETAINED);
+    assert(!memcmp(at_fault,f.phy,sizeof(at_fault)) && f.writes==1 && f.pll.fault_order);
+    assert(a733_clock_token_status(&f.registry,&f.config.reservation.token)==A733_CLOCK_INVALID);
+    {struct a733_clock_token next;
+     assert(a733_clock_acquire(&f.registry,88,0,A733_CLOCK_VO0|A733_CLOCK_DISPLL1,10000,&next)==A733_CLOCK_OK);}
     restore(&f,saved);f.corrupt_write=1;finish(&f,A733_DISPLAY_PLL_FAULT_RETAINED);
     assert(f.pll.error==A733_DISPLAY_PLL_VERIFY && f.writes==1);
     restore(&f,saved);f.late_write=1;tick(&f);

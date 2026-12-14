@@ -119,7 +119,21 @@ struct a733_clock_leases {
     /* The rail ledger's state word, bound by a733_rail_leases_init; a registry
      * fault also sets A733_POWER_CLOCK_FAULT there. */
     struct a733_power_authority *authority;
+    /* Set when the thermal owner (the holder of THS) faults, and kept: see a733_clock_rise. */
+    atomic_uint no_temperature;
 };
+/* The thermal rule: no temperature reading, so no clock may rise. A higher clock makes more heat, and only the THS
+ * readings tell whether the die can take it; while the thermal owner is down nothing can. So once the holder of THS
+ * faults (a733_clock_retain of a token holding THS), every clock-rise path (CPU and DSU operating points, GPU, NPU,
+ * media) asks this before it raises a rate and refuses with A733_CLOCK_REFUSE_NO_TEMPERATURE. Lowering stays allowed,
+ * since it only reduces heat, and nothing else is held: every other device keeps its clocks. The flag stays set until
+ * the board restarts, because nothing restarts the thermal owner in place. */
+enum a733_clock_refusal { A733_CLOCK_RISE_ALLOWED, A733_CLOCK_REFUSE_NO_TEMPERATURE };
+static inline enum a733_clock_refusal a733_clock_rise(struct a733_clock_leases *m)
+{
+    return atomic_load_explicit(&m->no_temperature,memory_order_acquire) ?
+        A733_CLOCK_REFUSE_NO_TEMPERATURE : A733_CLOCK_RISE_ALLOWED;
+}
 static inline int a733_clock_storage_disjoint(const struct a733_clock_leases *m,
     const void *p,size_t bytes)
 {
@@ -310,7 +324,8 @@ enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *,const 
  * No physical action. A client never faults the registry: one device's fault must not take clocks from the others
  * (an SD fault once froze every service through the registry: board 3-3, run 1797229326214809610-4727d935). A fault of a shared
  * parent (the CPU, media and display PLLs, the fabric registers the CE clock writes, thermal) is board-level and
- * goes to the OS's fault path; the registry does not stand in for it. The two names are one operation.
+ * goes to the OS's fault path; the registry does not stand in for it. The one registry-wide effect is the thermal
+ * rule: when the token holds THS, no_temperature is set (a733_clock_rise). The two names are one operation.
  * INVALID for a token the registry does not hold. */
 enum a733_clock_result a733_clock_retain(struct a733_clock_leases *, const struct a733_clock_token *);
 enum a733_clock_result a733_clock_retain_token(struct a733_clock_leases *, const struct a733_clock_token *);

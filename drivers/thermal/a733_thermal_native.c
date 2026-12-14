@@ -53,8 +53,11 @@ int a733_thermal_native_write(void *cookie,uintptr_t address,uint32_t value)
     else {
         uint32_t old=a733_mmio_read32(address);
         if ((old^value)&~mask) return 0;
-        if (address==CCU+0xfc0 && (old&UINT32_C(0x80000000)) && ((old^value)&mask)) return 0;
-        if (address==CCU+0xfe4 && (old&~value&mask)) return 0;
+        /* Up at startup: GPADC24M configured only while gated, the THS gate and reset only set. Down at a fault
+         * (a733_thermal.c contain): only the GPADC24M gate closed, or THS bits only cleared. */
+        if (address==CCU+0xfc0 && (old&UINT32_C(0x80000000)) && ((old^value)&mask) &&
+            ((old^value)&mask)!=UINT32_C(0x80000000)) return 0;
+        if (address==CCU+0xfe4 && (old&~value&mask) && (value&~old&mask)) return 0;
     }
     a733_mmio_write32(address,value);
     a733_mmio_dsb_sy();return 1;
