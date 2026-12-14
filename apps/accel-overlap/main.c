@@ -51,10 +51,18 @@ static void counters_poll(void);
 
 void accel_overlap_main(void);
 void accel_overlap_init(void);
-#define ACCEL_OVERLAP_REGION_MODELS 0u
-#define ACCEL_OVERLAP_REGION_VECTORS 1u
-/* The ring's depth: the jobs kept in flight, the session's in_flight (apps/accel-overlap/npu.json). */
+/* The ring's depth: the jobs kept in flight, the in_flight of the NPU open (npu_producer). */
 #define ACCEL_OVERLAP_NPU_IN_FLIGHT 8u
+/* The build's result, larger than the OS's fixed 48-byte record (result.h). */
+#if defined(ACCEL_OVERLAP_COUNTERS)
+const uint32_t ss_result_bytes = sizeof(struct accel_overlap_counter_result);
+#elif defined(ACCEL_OVERLAP_LARGE)
+const uint32_t ss_result_bytes = sizeof(struct accel_overlap_large_result);
+#elif defined(ACCEL_OVERLAP_SWEEP)
+const uint32_t ss_result_bytes = sizeof(struct accel_overlap_sweep_result);
+#else
+const uint32_t ss_result_bytes = sizeof(struct accel_overlap_result);
+#endif
 #include <string.h>
 
 #ifdef ACCEL_OVERLAP_LARGE
@@ -470,14 +478,48 @@ static void npu_pipelined(struct accel_overlap_device *d, int continuous)
     d->pipelined_jobs = completed;
     if (npu_output_differs()) { ++d->mismatches; fail(0x026, completed); }
 }
+/* Read the whole file at path into CPU memory from the ledger: 0, or a nonzero step. */
+static unsigned load(const char *path, struct ss_span *span)
+{
+    uint64_t size = 0;
+    int directory = 0;
+    void *base = NULL;
+    if (ss_file_stat(path, &size, &directory) || directory || !size) return 1;
+    if (ss_memory_acquire(size, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY, &base) != SS_MEMORY_OK) return 2;
+    const int fd = ss_file_open(path, SS_FILE_READ);
+    if (fd < 0) return 3;
+    const long got = ss_file_read(fd, 0, base, (size_t)size);
+    (void)ss_file_close(fd);
+    if (got != (long)size) return 4;
+    *span = (struct ss_span){base, (size_t)size};
+    return 0;
+}
 static void npu_producer(void *unused)
 {
     (void)unused;
-    const struct ss_grant *grant = ss_grant();
-    const uint8_t *vectors = grant->regions[ACCEL_OVERLAP_REGION_VECTORS].base;
+    /* The graph pack (tools/npu-external-pack.py: "NMDL", version, a 64-bit count, then the index) and the vectors
+     * (pack.py), the files /input/models and /input/vectors. */
+    struct ss_span models, vectors_span;
+    unsigned step;
+    if (ss_storage_files(1, 512) < 0) fail(0x03c, 0);
+    if ((step = load("/input/models", &models)) != 0) fail(0x03c, 0x10 | step);
+    if ((step = load("/input/vectors", &vectors_span)) != 0) fail(0x03c, 0x20 | step);
+    const uint8_t *vectors = vectors_span.base;
     const struct accel_overlap_vectors *v = (const void *)vectors;
     const struct accel_overlap_vectors2 *v2 = (const void *)vectors;
-    const size_t vectors_bytes = grant->regions[ACCEL_OVERLAP_REGION_VECTORS].bytes;
+    const size_t vectors_bytes = vectors_span.bytes;
+    uint32_t pack_head[2];
+    uint64_t pack_count;
+    if (models.bytes < 16) fail(0x03d, 0);
+    memcpy(pack_head, models.base, sizeof(pack_head));
+    memcpy(&pack_count, (const uint8_t *)models.base + 8, sizeof(pack_count));
+    if (pack_head[0] != 0x4c444d4eu || !pack_count || pack_count > ACCEL_OVERLAP_NPU_GRAPHS) fail(0x03d, pack_head[0]);
+    /* One slot per graph of the pack, each sized from its graph, and the ring's depth in flight. */
+    const struct ss_npu_config config = {.slots = (uint32_t)pack_count, .in_flight = ACCEL_OVERLAP_NPU_IN_FLIGHT,
+        .graphs = (uint32_t)pack_count, .pack = models.base, .pack_bytes = models.bytes};
+    int npu_opened;
+    while ((npu_opened = ss_npu_open(&config)) == 0) { live(); vTaskDelay(1); }
+    if (npu_opened != 1) fail(0x03e, (uint32_t)npu_opened);
     if (v->magic != ACCEL_OVERLAP_VECTORS_MAGIC) fail(0x030, v->magic);
     if (v->version == 1) {
         graph_count = 1;
@@ -903,10 +945,10 @@ static void clock_words(void)
 void accel_overlap_init(void)
 {
     ss_main_task(3, 16384, SS_CORE(6));
-    const struct ss_grant *g = ss_grant();
-    if (!g || g->main_core != MAIN_CORE || g->npu_core != NPU_CORE || !(g->worker_cores >> NPU_CORE & 1u)) ss_fail(0x060);
+    const uint32_t workers = ss_worker_cores();
+    if (ss_main_core() != MAIN_CORE || ss_npu_core() != NPU_CORE || !(workers >> NPU_CORE & 1u)) ss_fail(0x060);
     for (unsigned w = 0; w < STREAM_WORKERS; ++w)
-        if (!(g->worker_cores >> stream_core[w] & 1u)) ss_fail(0x061);
+        if (!(workers >> stream_core[w] & 1u)) ss_fail(0x061);
     npu_task = ss_task_create_static_affinity_set(npu_producer, "npu-producer", sizeof(npu_stack) / sizeof(npu_stack[0]),
         NULL, 3, npu_stack, &npu_tcb, 1ul << NPU_CORE);
     if (!npu_task) ss_fail(0x063);
@@ -916,7 +958,7 @@ void accel_overlap_init(void)
         if (!stream_task[w]) ss_fail(0x064);
     }
 #ifdef ACCEL_OVERLAP_SWEEP
-    if (!(g->worker_cores >> CHASE_CORE & 1u)) ss_fail(0x065);
+    if (!(workers >> CHASE_CORE & 1u)) ss_fail(0x065);
     chase_task = ss_task_create_static_affinity_set(chase_task_entry, "chase", sizeof(chase_stack) / sizeof(chase_stack[0]),
         NULL, 2, chase_stack, &chase_tcb, 1ul << CHASE_CORE);
     if (!chase_task) ss_fail(0x066);
@@ -929,10 +971,9 @@ void accel_overlap_main(void)
     /* The CPU fills the GPU's input, which the GPU reads; the GPU writes its output, which the CPU only reads. The streams and
      * the chase are the CPU's own. */
     void *in, *out, *stream, *chase = 0;
-    if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count != 2 ||
-        ss_memory_acquire(GPU_INPUT_SYNC, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
+    if (ss_memory_acquire(GPU_INPUT_SYNC, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
         ss_memory_acquire(GPU_PIPELINE_JOBS * GPU_SLOT_BYTES, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK)
-        fail(0x070, grant->region_count);
+        fail(0x070, 0);
     if (ss_memory_acquire((size_t)STREAM_AREAS * STREAM_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &stream) != SS_MEMORY_OK) fail(0x062, 0);
     atomic_store_explicit(&stream_area, stream, memory_order_release);
 #ifdef ACCEL_OVERLAP_SWEEP
