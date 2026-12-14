@@ -53,8 +53,8 @@ Terms used throughout:
 
 ## Every service task and where it may run
 
-The table covers the tasks of the OS image: `apps/board/main.c` as patched by
-[main.patch](../../apps/os/main.patch), the `apps/os` services and the drivers they start. Routes come from
+The table covers the tasks of the OS image: the board's own tasks
+([apps/os/main.c](../../apps/os/main.c)), the `apps/os` services and the drivers they start. Routes come from
 the table in [`apps/os/image-tables.c`](../../apps/os/image-tables.c), which EL3 boot code writes once into `GICD_IROUTER`
 (`a733_irq_table_route`, [irq_table.c](../../platform/a733-smp-cached/irq_table.c)). Every route is targeted
 (`Interrupt_Routing_Mode` 0). Nothing rewrites a route while the scheduler runs, except the CPU return, which restores
