@@ -122,16 +122,16 @@ struct a733_radio_rsn {
     uint32_t pairwise, akm;
 };
 _Static_assert(sizeof(struct a733_radio_rsn)==16,"RSN summary tail");
-/* The data stage's one HTTP exchange over TCP (apps/board/radio.c), appended after the address section when head flags
+/* The data stage's one HTTP exchange over TCP (apps/os/board-radio.c), appended after the address section when head flags
  * bit 15 is set. Counts, codes and times only: no address, port or name.
  * step: the last step begun: 1 open, 2 connect, 3 send, 4 receive, 5 close, 6 done.
  * result: the first failing reply's enum sunstone_net_result plus 1, or 0; stack_result is that reply's stack result.
  * flags: bit 0 every body byte arrived and the socket closed, bit 1 the response did not begin "HTTP/1.", bit 2 its
  * status was not 200, bit 3 more bytes came than the header and the body's size, bit 4 the client's bound passed, bit 5
- * the exchange ran with a measurement peer on the local network (apps/board/radio.c, tools/lan_peer.py) in place of the
+ * the exchange ran with a measurement peer on the local network (apps/os/board-radio.c, tools/lan_peer.py) in place of the
  * HTTP request, bit 6 the stack took at least one of the client's asks for a local peer, bit 7 a datagram arrived on
  * the asks' socket, bit 8 rx_rate is in Mbit/s (below), bit 9 the link was lost while the stage ran and the station had
- * rejoined (apps/board/radio.c recover_*) by the record; a loss without bit 9 had not rejoined. With bit 5 the fields mean: the body is the peer's download, us_first runs from the upload's last send reply
+ * rejoined (apps/os/board-radio.c recover_*) by the record; a loss without bit 9 had not rejoined. With bit 5 the fields mean: the body is the peer's download, us_first runs from the upload's last send reply
  * to the download's first bytes, header_bytes and status stay zero, bit 0 means every phase ended and the socket
  * closed, and bit 1 that the peer sent a byte the exchange did not expect.
  * header_bytes counts the response through its blank line, body_bytes after it; receives counts the replies with bytes.
@@ -169,7 +169,7 @@ struct a733_radio_timing {
 };
 _Static_assert(sizeof(struct a733_radio_timing)==60,"timing section");
 /* The radio owner's transmit flow and its passes, written on every return that reached the network, normal or not
- * (apps/board/radio.c flow_record). Counts since the network started; times in microseconds.
+ * (apps/os/board-radio.c flow_record). Counts since the network started; times in microseconds.
  * passes: owner passes; passes_tx, passes_rx: those that put a frame on the bus or handled a received frame.
  * reads: flow-control readings taken for data frames; holds_reserve, holds_cap: readings that held the frame at the
  * buffer reserve or at the frame cap; expired: frames dropped at their deadline; tx_refused: frames the adapter's queues
@@ -221,7 +221,7 @@ struct a733_radio_station {
 };
 _Static_assert(sizeof(struct a733_radio_station)==128,"station section");
 /* The local exchange's phases (head flags bit 19; after the station section, the last), in order: the upload with the
- * reference flow control, the upload with the current one, the download and the frame stream (apps/board/radio.c
+ * reference flow control, the upload with the current one, the download and the frame stream (apps/os/board-radio.c
  * phase_follow). An upload runs from the peer's go to the next phase's start, so it includes the bytes still in the
  * stack when the board's last send returned; the download from its first byte; the stream from its start to the close.
  * us_window: the phase's length. us_wait: the radio owner's blocked time, by what it waited with (0 nothing queued, 1 a

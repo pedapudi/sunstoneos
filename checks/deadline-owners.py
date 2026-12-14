@@ -68,7 +68,7 @@ GATE_RUNS = [['--elf', '{elf:sup}', '--elf', '{elf:ret-gpu}', '--elf', '{elf:ret
 # The sources that create a task or register a deadline owner in the OS images, and the declaration and sizing of the
 # bound: a change to one selects this check. The OS and board applications are listed as directories; a new file
 # outside them that creates a registering task must be added here.
-CHECK_INPUTS = ['apps/os', 'apps/board', 'runtime/deadline.c', 'include/sunstone_deadline.h',
+CHECK_INPUTS = ['apps/os', 'runtime/deadline.c', 'include/sunstone_deadline.h',
                 'include/sunstone_deadline_slot.h', 'apps/os/image-tables.c', 'tools/gate_images.py',
                 'cmake/sunstone-image.cmake', 'drivers/dma/dma_service.c', 'drivers/gpu/gpu_queue.c',
                 'drivers/gpu/pvr_gpu_service.c', 'drivers/net/a733_radio_events.c', 'drivers/net/aic8800_netdev.c',

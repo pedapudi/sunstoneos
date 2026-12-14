@@ -128,7 +128,7 @@ def plan(value=None, changed=None, index=None):
 
     def run_gate(self, *args, label='case', source=None):
         return subprocess.run([sys.executable, str(GATE), str(source or self.source), label, '--cache', str(self.sandbox),
-                               '--min-available-gb', '0', *args], env=self.env, capture_output=True, text=True)
+                               '--min-available-gb', '0', '--max-load', '1e9', *args], env=self.env, capture_output=True, text=True)
 
     def tree(self, source):
         return source.name + '-' + hashlib.sha256(str(source.resolve()).encode()).hexdigest()[:10]
@@ -950,6 +950,18 @@ exec "$REAL" "$@"
         self.assertIn('WAIT ', summary)
         self.assertIn('not started; MemAvailable stayed below 1e+06 GiB', summary)
         self.assertFalse(any(call[0] == 'python' for call in self.records()))
+
+    def test_load_guard_holds_only_wall_time_steps(self):
+        self.full_catalogue()
+        self.env['GATE_TEST_SERIAL'] = 'focused.py'
+        result = self.run_gate('--reason', 'Busy host', '--full', '--max-load', '0', '--memory-wait', '1')
+        self.assertEqual(result.returncode, 1)
+        summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
+        self.assertIn('1-minute load average', summary)
+        self.assertIn('not started; the host stayed busy', summary)
+        ran = [call for call in self.records() if call[0] == 'python']
+        self.assertFalse(any('checks/focused.py' in call for call in ran), 'a wall-time step ran on a busy host')
+        self.assertTrue(ran, 'the load guard held steps that do not measure wall time')
 
     def test_prose_checks_warn_unless_documentation_is_strict(self):
         self.env['GATE_TEST_PROSE'] = json.dumps({'focused.py': True})

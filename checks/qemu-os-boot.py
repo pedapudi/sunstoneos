@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boot the SunstoneOS image on a virtual eight-core board in QEMU, through startup to the first application task.
 
-The image is the OS as it is built for the A733 (apps/os, apps/board, the
+The image is the OS as it is built for the A733 (apps/os, the
 thermal, power-domain, clock-lease and rail-lease drivers, the precise-wait
 runtime, the system registry, the storage service, SMP newlib and a real
 application) on the FreeRTOS SMP port, with a virtual board under
@@ -118,7 +118,7 @@ IMAGE_TARGET = 'sunstone-a733-os'
 IMAGE_CONFIGURE = ['-DSUNSTONE_APPLICATION=', '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
                    '-DSUNSTONE_EXTERNAL_APPLICATIONS=']
 EXCLUDED = [
-    (r'^drivers/net/|^drivers/bluetooth/|^apps/os/bluetooth(-classic|-classic-audio|-classic-hfp)?\.c$|^apps/board/radio\.c$|^apps/os/radio_scan\.c$|^network/(?!allocator\.c$|ssh/)|'
+    (r'^drivers/net/|^drivers/bluetooth/|^apps/os/bluetooth(-classic|-classic-audio|-classic-hfp)?\.c$|^apps/os/board-radio\.c$|^apps/os/radio_scan\.c$|^network/(?!allocator\.c$|ssh/)|'
      r'^apps/os/identity\.c$',
      'the AIC8800 radio, its SDIO transport, its Bluetooth controller with the controller service and its Classic '
      'profiles, the scan producer and the network task (all of which run in the radio owner), and the chip-ID '
@@ -128,7 +128,7 @@ EXCLUDED = [
     (r'^drivers/crypto/|^apps/os/ce\.c$', 'the Crypto Engine and its owner, which the virtual board does not model; '
      'absent.c starts no CE owner'),
     (r'^drivers/usb/(?!a733_usb_platform\.c$)|^apps/os/usb0\.c$|^apps/os/client\.c$|^apps/os/usb-memory\.c$|^platform/a733/typec_native\.c$|'
-     r'^apps/board/host_irq\.c$',
+     r'^apps/os/host_irq\.c$',
      'the USB controllers, Type-C and the USB2 owner with its NC memory and its interrupt binding: board.c gives a fixed-state USB device transport instead; the '
      'platform adapter a733_usb_platform.c is linked'),
     (r'^drivers/storage/(sunxi_mmc|sunxi_sdio|sdio_card|a733_mmc_platform|a733_mmc_platform_native)\.c$|^apps/os/large_sd\.c$',
@@ -287,7 +287,7 @@ class Image:
         rsn = [d for d in sorted(sources.glob('wpa_supplicant-*')) if d.is_dir()][0]
         first = [*([self.scheduler_dir] if self.scheduler_dir else []), ROOT / 'kernel/scheduler', self.work / 'freertos/include']
         return ['-I' + str(p) for p in (
-            *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/board',
+            *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/os/config',
             ROOT / 'platform/a733-smp-cached', ROOT / 'include',
             self.kernel / 'include', self.work / 'freertos', ROOT / 'network/include', ROOT / 'network',
             ROOT / 'network/ssh',

@@ -219,7 +219,7 @@ while the PMIC owner can continue processing transactions.
 
 - **Stages 33 and 34, detail** (`sd_note.h:os_sd_where_detail`, 26 bits): the `RINTSTS` bits 15:1 of both reads taken at the fault in 14:0; the bus timing in 16:15; the IDMAC descriptor reached in 22:17 (61 for slot 61 or above, 62 unreadable, 63 outside the list); the core error, clamped to 7, in 25:23. **Aux** (`os_sd_where_aux`): the 512-byte blocks the card side had taken, `SMHC_TBC0 / 512`, saturated to 511, in 8:0; the IDMAC error bits (`sunxi_mmc.h:sunxi_mmc_idst4`: fatal bus error, descriptor unavailable, card-error summary, abnormal summary) in 12:9; the piece's size class (0 for one sector, 1 for two to 32, 2 for 33 to 255, 3 for 256 or more) in 14:13. The core reads `TBC0` (`0x48`), `TBC1` (`0x4c`) and the current host descriptor (`0x90`) in `sunxi_mmc.c:write_where`.
 - **Stages 37 to 40, value** (`sd_note.h:os_sd_first_fault`, the boot's first fault): `RINTSTS` bits 15:2 of both reads in 13:0; bit 18 (write-busy timeout) in bit 14; the source line of the check that raised the fault (`result.fault_line`, `sunxi_mmc.c:fault_at`) in 25:15. **Aux** (`os_sd_recover_aux`): the platform's result in 2:0 and its fault flag in 3; the `board_live` refusal bits (fatal in 4, service window in 5; 6 is zero in the OS image) in 6:4; the owner's lifetime deadline passed in 7 (zero in the OS image, whose owner configures none); the first fault's size class in 9:8 and IDMAC bits in 13:10; in 14, whether the loop ended on a platform result and not on `board_live()` or the lifetime. The aux of the first stop is kept (`large_sd.c:write_fail` does not overwrite it).
-- **The maintenance hook.** A stop with a non-zero status that left no other note writes one with value `0xfc01` (EL1) or `0xfc03` (EL3); a clean exit leaves none (`apps/board/stop_note.h`).
+- **The maintenance hook.** A stop with a non-zero status that left no other note writes one with value `0xfc01` (EL1) or `0xfc03` (EL3); a clean exit leaves none (`apps/os/stop_note.h`).
 
 **Owner space word.** `ss_storage_owner_space` reports the address space the storage owner's first instruction ran in: bits 1:0 are 1 for the kernel's table, 2 for another table and 0 before the owner has run, and bit 2 is set when the owner's task tag was not null there. The storage-write-test report carries it in bits 34:32 of `app_core`, and `host.py` decodes it as `owner_space`. An owner that starts in an application's table is the creation race that `include/os_space.h` describes.
 
@@ -357,24 +357,20 @@ window of at least 12 taps and retunes at 150 MHz after a narrow 200 MHz window.
 
 **Building an image.** Configure with the cross toolchain and the dependency directories (see `checks/image_dependencies.py`, which prints them), then `-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=storage-write-test` and the scheduler options of `docs/os-image-history.md`, and build the target `sunstone-a733-os-storage-write-test`. The image is `sunstone-a733-os-storage-write-test.elf`.
 
-**The file API on the board.** `apps/storage-fs-test` exercises the SDK file API. `checks/storage-fs-qualify.py` runs the same qualification code on a host card model and checks durability across power cuts. Build with `-DSUNSTONE_APPLICATION=storage-fs-test`, and use the inputs and descriptor of the worked example below. Mode 1 runs the functional and throughput tests. Mode 2 writes until a power cut, and mode 3 checks recovery. Mode 4 checks concurrent open files and long paths. Mode 5 measures writes paced at 8 MB/s, including 1,003-byte records that vary the destination alignment, and verifies those records with 1,000,003-byte reads. `apps/storage-fs-test/host.py` decodes the 2,048-byte result. The application registers its write buffer from `ss_memory_acquire` after the SD owner checks the mapping in `hw_set_write_region`.
+**The file API on the board.** `apps/storage-fs-test` exercises the SDK file API. `checks/storage-fs-qualify.py` runs the same qualification code on a host card model and checks durability across power cuts. Build with `-DSUNSTONE_APPLICATION=storage-fs-test`. The input's name selects the mode: `/input/functional` (1), `/input/cut-write` (2), `/input/cut-check` (3), `/input/limits` (4) or `/input/paced` (5) (`apps/storage-fs-test/main.c`). Mode 1 runs the functional and throughput tests. Mode 2 writes until a power cut, and mode 3 checks recovery. Mode 4 checks concurrent open files and long paths. Mode 5 measures writes paced at 8 MB/s, including 1,003-byte records that vary the destination alignment, and verifies those records with 1,000,003-byte reads. `apps/storage-fs-test/host.py` decodes the 2,048-byte result. The application registers its write buffer from `ss_memory_acquire` after the SD owner checks the mapping in `hw_set_write_region`.
 
 **A board test on the scratch card (port 3-3), worked.** The example reformats the card and writes the 512 MiB test file.
 
 1. *Prediction first.* Write what the run should show, with the record's `reference` and hypothesis: for the format, `status 0`, `written_bytes 15,286,272`, SDR104 at 150 MHz, no restart and no fault.
-2. *Inputs.* The bounds blob for the scratch card, the mode input and the descriptor:
+2. *Inputs.* The mode input, which the application reads as `/input/mode` on the bench volume. The run carries no bounds input: the SD0 owner builds the write fence from the card's own partition table, and the runner names the card from the port's scratch-card listing (`tools/storage_bounds.py:admit_os`).
 
    ```python
-   import hashlib, json, sys
-   sys.path[:0] = ['tools', 'apps/storage-write-test']
-   import storage_bounds, host
-   CID, PARTITION = '2750485344333247120000029d014c47', [2048, 61065216]
-   open('blob.bin', 'wb').write(storage_bounds.encode_scratch(tuple(PARTITION), CID))
+   import sys
+   sys.path[:0] = ['apps/storage-write-test']
+   import host
    open('mode9.bin', 'wb').write(host.mode_input(9))            # 9 format, 0 create the file, 3 verify it
-   image_sha = hashlib.sha256(open('image.elf', 'rb').read()).hexdigest()
-   json.dump({'image_sha256': image_sha, 'storage_scratch': {'card_cid': CID, 'partition': PARTITION}}, open('image.board.json', 'w'))
    ```
-3. *Pre-flight.* `tools/board.py check --kind cpu-return --port 3-3 --storage-write --input blob.bin --input mode9.bin --descriptor image.board.json --state STATE --evidence DIR image.elf` runs the runner's own admission on the host.
+3. *Pre-flight.* `tools/board.py check --kind cpu-return --port 3-3 --storage-write --input mode=mode9.bin --state STATE --evidence DIR image.elf` runs the runner's own admission on the host.
 4. *Submit.* The same arguments with `submit --worker NAME --no-wait --reference DOC#ANCHOR --hypothesis "…"`. The hypothesis states the predicted result, such as the mode record's fields and the file's size; the runner compares nothing with it, and the decode in step 5 gives the result that the coordinator reviews against it. The submission needs the coordinator's approval for the card (`scratch-cards.json` and `storage-card-<cid>.json` in the coordinator's directory) and for the image's new hypothesis text.
 5. *Decode.* `python3 -c` with `host.decode(open('run/output.bin', 'rb').read()[:512])` from `apps/storage-write-test/host.py`, then `host.failures(...)`; a watchdog reset has no report, so read the failure note from `run/result.json` (`first_failure.value` and `aux`) with the tables of section 8.
 6. *Record.* `tools/evidence.py add ENTRY --subsystem storage --verdict … --prediction … --conclusion … --measure …`, then `tools/evidence.py validate` and `sync --check`.

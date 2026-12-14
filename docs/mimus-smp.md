@@ -15,8 +15,7 @@ the asynchronous pipeline remains available only with two workers. The
 [eight-worker design](designs/mimus-eight-workers.md) records the exact engine
 pin, arithmetic parity and memory bounds.
 
-The integrated OS supports eight workers for admitted, supervised recorded
-recognition. Its A76 owner and first worker use cores 6 and 7 at priority 3;
+The integrated OS supports eight workers for recorded recognition. Its A76 owner and first worker use cores 6 and 7 at priority 3;
 six A55 workers use cores 0 through 5 at priority 2, below the OS services.
 Linked worker metadata and the reviewed host entry must agree. Selected resident
 and GPU-linear configurations also have eight-worker software evidence. Their

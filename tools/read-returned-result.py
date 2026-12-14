@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read diagnostics after a failed native session has independently returned to ROM."""
+"""Read diagnostics after a failed native run has independently returned to ROM."""
 import argparse
 import fcntl
 import importlib.util
@@ -13,7 +13,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("evidence", type=Path)
 parser.add_argument("--fel", type=Path, required=True)
 args = parser.parse_args()
-prior = json.loads((args.evidence / "session.json").read_text())
+prior = json.loads((args.evidence / "run.json").read_text())
 spec = importlib.util.spec_from_file_location("access", Path(__file__).with_name("usb-access.py"))
 access = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(access)

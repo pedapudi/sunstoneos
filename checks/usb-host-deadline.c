@@ -32,7 +32,7 @@ int a733_xhci_interrupt_start(struct a733_xhci *core){(void)core;return 1;}
 int a733_xhci_interrupt_begin(struct a733_xhci *core){(void)core;return 1;}
 int a733_xhci_interrupt_finish(struct a733_xhci *core){(void)core;return 1;}
 #ifndef HOST_IRQ_SOURCE
-#define HOST_IRQ_SOURCE "../apps/board/host_irq.c"
+#define HOST_IRQ_SOURCE "../apps/os/host_irq.c"
 #endif
 #include HOST_IRQ_SOURCE
 /* Every blocking notification wait must be the precise, unbounded one, taken

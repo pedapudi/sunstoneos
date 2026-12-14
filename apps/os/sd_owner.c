@@ -20,7 +20,7 @@
 #include "cpu-return.h"
 #include "os_space.h"
 #include "os-task.h"
-#include "../board/application.h"
+#include "board.h"
 #include "os.h"
 #include "application.h"
 #include "sunstone_crumb.h"

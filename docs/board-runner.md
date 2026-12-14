@@ -261,8 +261,9 @@ from captured board words (`--state`), and the runner builds it again under the 
 | `0x52000` | `launch.bin`, at most `0xc00` bytes | `apps/os/bench-launch.c` with `platform/a733-smp-observe/launch.S` |
 
 The contract is `struct a733_smp_contract` (`platform/a733-smp-cached/boot.h`, 224 bytes) as the runner writes it:
-magic 0, version 3, size 224, a random odd 62-bit epoch, generation and lease (the epoch's low 16 bits tag the RTC
-breadcrumbs), `inverse_generation`, the image's build ID, and three words that the OS names through a union over
+magic 0, version 3, size 224, a random odd 62-bit epoch, generation and lease (the epoch names the run: its low 16 bits tag the RTC
+breadcrumbs, and a result record or USB0 result frame is this run's when it carries the epoch; the result's generation word
+is reserved and not read), `inverse_generation`, the image's build ID, and three words that the OS names through a union over
 `reserved[0..2]`: `boot_source` 2 (bench; 1 is a card boot), `volume_base` and `volume_bytes`. The timing and watchdog
 words and the FEL and redirect words are zero.
 
@@ -414,7 +415,7 @@ The gate's image-copying checks write sparse copies (`harness.copy_image`, `cp -
 Three more rules keep a run's FEL work off the load of the gates (measured 2026-11-13; the host stages of run `1794607200843702122-d2ed7876` took
 launch 10.7 s, DRAM 3.0 s and a total of 27.2 s with four gates running, against about 6.7, 2.2 and 21 s):
 
-- **The journal syncs only where recovery needs it.** The runner saved and synced `session.json` before and after every FEL transaction
+- **The journal syncs only where recovery needs it.** The runner saved and synced its journal (then `session.json`, now `run.json`) before and after every FEL transaction
   (182 saves of two syncs each in a 91-transaction run, 364 syncs, and 42 more for the readback files); one `fsync` takes 1.3 ms on an idle host
   and 66 ms at the median, 980 ms at the 99th percentile beside three writers, even in the idle I/O class, because the ext4 journal is shared.
   `tools/board.py` now classifies each transaction (`fel_effects`) and syncs the write-ahead entry only before one that recovery must know:
@@ -424,7 +425,7 @@ launch 10.7 s, DRAM 3.0 s and a total of 27.2 s with four gates running, against
   whole record, carries them to disk. The readback files and the journal are synced once at the end of the run. A host crash in the middle of a
   run can therefore lose the unsynced reads and staging writes of the last stretch; it cannot lose the record of anything that changed the board.
   The queue's own recovery (`Queue.recover`) reads no journal, only `result.json` and the runner's process record; a person or
-  `tools/finish-fel-read.py` reads `session.json` to learn what the board may hold.
+  `tools/finish-fel-read.py` reads `run.json` to learn what the board may hold.
 - **A gate holds its next step during the FEL work.** The runner holds a shared lock on `~/.cache/sunstoneos/board-fel.lock` from the start of the run,
   releases it while the board runs the application, and takes it again for the restore. A gate (`gate_slots.wait_for_board`) asks for the
   lock without waiting before it starts each step and waits while a runner holds it; the steps already running continue. The kernel frees the
@@ -630,7 +631,7 @@ keep their FEL read-back.
 | Outcome | Meaning |
 | --- | --- |
 | `returned` | For an OS bench run: the result was read over USB0 after the halt and the board stopped with `reboot usb` (EL3 stop crumb on core 0, reset words of the stop); for a probe image: matching return breadcrumbs and a valid retirement report. In both, a success result record. The output is recorded, and `decoded` holds the application decoder's result. This does not qualify the device's complete functionality. |
-| `failure-return` | The run ended as `returned` but with a result record that is not a success record: a result with a nonzero status, a foreign session or a malformed report. The breadcrumbs and the result record describe the failure ([where failures end](designs/failure-return.md#where-failures-end)). The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
+| `failure-return` | The run ended as `returned` but with a result record that is not a success record: a result with a nonzero status, a result of another run (another epoch) or a malformed report. The breadcrumbs and the result record describe the failure ([where failures end](designs/failure-return.md#where-failures-end)). The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
 | `watchdog-reset` | A new permitted FEL instance returned with WDT0 still enabled. Breadcrumbs identify the last stage and any first fault. DRAM is lost. The runner disarms WDT0 on the fresh instance and releases it: the result records `dram_released_by_reset`, the instance is not quarantined, and the port is not paused. |
 | `no-return` | No accessible new FEL instance appeared within the watchdog window and margin. Recovery is unresolved. |
 | `refused-before-launch` | Image, session, helper or prerequisite validation stopped the submitted image before launch. Earlier setup helpers may have run. |
@@ -742,6 +743,47 @@ records the reason and run in `ledger.jsonl` (event `released`), and refuses a
 no-return, transport failure, unresolved return or another instance. It does not
 change a pause; `$board resume PORT` does.
 
+## USB safety
+
+The boards share the PC's xHCI controller `0000:80:14.0` with the owner's keyboard and Bluetooth adapter, and that
+controller fails under USB churn. In the owner's mimus project, on 2026-10-14, a board left the bus while a tool kept
+writing to its port. The controller logged "not responding to stop endpoint command" and then "HC died", and every device
+on it was lost until a reboot. On 2026-12-13 port 3-1 stopped enumerating twice. The first time, about 30 FEL
+disconnects 4 to 6 s apart were followed by a FEL ROM that timed out its first request, and then by "device descriptor
+read/64, error -110" until the kernel power-cycled the port. The second time, the card's OS was resetting every 103 s.
+Both ended in a rebind of the controller. The runner follows mimus's design
+([`tools/usb_guard.py`](../tools/usb_guard.py), [`checks/usb-guard.py`](../checks/usb-guard.py)):
+
+- **No requests to a vanished or silent device.** Each FEL request first checks the node's identity. The first failed
+  request ends all requests to that instance. The USB0 console client
+  ([`tools/usb0_console.py`](../tools/usb0_console.py)) closes at the first failed transfer and sends nothing after
+  it, not even its closing channel reset. A device node that changes under it counts as a device that left.
+- **A device that does not answer is final.** A FEL request that times out, or fails with libusb's I/O, pipe or overflow
+  error (EPROTO becomes I/O), records `usb_unresponsive`. So does a console transfer that does the same. The runner then
+  waits for nothing more from that board: no recovery wait, no reclaim. The queue pauses the port with "board
+  unresponsive on the USB bus; needs a power cycle". Nothing in the runner issues a USB reset (USBDEVFS_RESET).
+- **Churn budget.** Every intended re-enumeration is recorded in `/tmp/mimus-usb-churn.json` (the name mimus gave it), which every process
+  shares, one file per host boot. These are: the reset to FEL, each rail helper's return, the image's launch and return,
+  a card boot, and a reclaim's or the console's `reboot`. The next one waits until 15 s after the last start or end on
+  any port. That is three times the controller's 5 s stop-endpoint timeout, mimus's reasoning; tonight's disconnects
+  were 4 to 6 s apart. It also waits while its port has had 20 in the last 10 minutes. A run of an image with the CPU
+  entry guard re-enumerates its board 4 times (reset, the pre-launch rail helper, the return, the post-return rail
+  helper), one more when its OS enumerates USB0. A probe run does it twice, and a card boot twice (its OS, then FEL).
+  The DRAM helper returns within its instance. The count recorded for each event is the number of connects the kernel
+  log shows. The queue starts a run only while the port's budget holds 4 more. The cap of 20 is a judgement, about five
+  guarded runs in 10 minutes; the spacing is the measure the evidence supports.
+- **Reset loops.** Before it starts a run on a port, the queue counts that port's connects in the last 10 minutes that
+  no recorded event covers. Past 2, it pauses the port: a board in a reset loop, a replug, or a cable. `resume`
+  acknowledges the connects seen before it.
+- **Health.** Board work on a port is refused, and the queue pauses the port, while this boot's kernel log shows one of
+  two things. One is a controller with "HC died" or "not responding to stop endpoint" that has not registered its bus
+  since. The other is the port's last enumeration failing (descriptor read, address, enumerate) with no device
+  enumerated there since. The refusal prints the recovery: a power cycle of the board, or a reboot or a rebind of the
+  controller (`/sys/bus/pci/drivers/xhci_hcd/{unbind,bind}`, needs sudo).
+
+`tools/sunstone.py usb run` applies the same health check, records a `reboot` as an event, and stops at the first failed
+transfer.
+
 ## Retain the electrical and storage checks
 
 The reviewed operating points are CPU-L 1794 MHz at 1000 mV, CPU-B 2002 MHz at
@@ -754,7 +796,7 @@ Native probes follow [the probe contract](board-probe-contract.md) and use
 `board.py check` for host-only admission. A raw watchdog-reset diagnostic
 requires `IMAGE.board.json`, schema `sunstone-board-probe-v1`, bound
 to the image SHA-256. It names entry `0x41000000`, report `0x42000000`, watchdog
-mode and session duration, `purpose: watchdog-reset-diagnostic`, storage-write
+mode and run length in seconds (`watchdog: {mode, seconds}`), `purpose: watchdog-reset-diagnostic`, storage-write
 intent and any operating points.
 Declarations describe a reviewed probe; they do not establish electrical facts.
 

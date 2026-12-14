@@ -32,7 +32,7 @@
 #include "sunstone_crumb.h"
 #include "../../apps/os/os-boot.h"
 int os_boot_prepare(const struct a733_smp_contract *c);   /* apps/os/admission.c, declared by apps/os/boot.c */
-#include "../../apps/board/application.h"
+#include "../../apps/os/board.h"
 #include "../../apps/os/os.h"
 #include "../../apps/os/application.h"
 #include "../../apps/os/os-task.h"

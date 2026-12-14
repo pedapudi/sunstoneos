@@ -327,6 +327,16 @@ The contract is `struct a733_smp_contract`
 The image's EL3 admission reads WDT0, the redirect words and the build ID back
 against this contract before it runs.
 
+The layout stays 224 bytes for now. Stage 2 on the cards writes it, and a new
+layout would mean writing a new stage 2 to both cards on the day the OS changes.
+The OS copies `boot_source`, `epoch`, `generation`, `armed_at`,
+`watchdog_mode`, `volume_base` and `volume_bytes` into its boot record.
+`startup_deadline` and `expires_at` follow from `armed_at` and the watchdog
+mode, and the remaining words (`lease`, `diagnostic_deadline`, the FEL and
+redirect words, `alternate_flag`, the watchdog configuration and output words,
+`reserved_os`) hold fixed values that admission checks and nothing else reads.
+The record shrinks to the copied fields at the next stage-2 refresh.
+
 ## The card's files
 
 The image mounts the card's FAT32 partition and reads these files from it:
@@ -404,15 +414,13 @@ against and applies to.
    flat image that `flat_runtime` in `apps/os/card.py` builds from the ELF.
    An image with an application image area adds `--area
    area.bin@0x80000000`, the bytes that `flat_area` builds from its program
-   headers. `tools/card-boot.py` runs these steps and the storage planning
-   from the ELF in one command. The plan orders the slot
+   headers. `tools/card-boot.py` runs these steps from the ELF in one
+   command. The plan orders the slot
    payload, then its header, then boot0 and the TOC1 package, so the new
    monitor is written only after a valid slot exists.
 4. Apply the plan to the working copy and run `boot-slots.py verify` on it.
-   Only the verified plan's extents may be written to the card.
-   `storage-update.py plan` turns them into one bounded storage session per
-   changed extent. Supply the read-only capture as `--sd-status-report`
-   for schema 2. [Planning a boot-card update](storage-update.md#a-boot-slot-plan-becomes-one-session-per-changed-range)
+   Only the verified plan's extents may be written to the card: the
+   board writes them through apps/card-install (below).
 
 ### On the bench
 

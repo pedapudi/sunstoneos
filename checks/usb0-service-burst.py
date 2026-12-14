@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and run the host model of the shared USB0 service loop.
 
-The model compiles apps/board/usb0_service.h with modeled TinyUSB vendor
+The model compiles apps/os/usb0_service.h with modeled TinyUSB vendor
 streams, a polled controller and time (checks/usb0-service-burst.c). Before
 the shared loop, every application serviced at most one packet per direction
 per 1 ms tick. No hardware is accessed."""
@@ -50,7 +50,7 @@ def main():
         assert row['max_tick_busy_us'] <= budget_us and row['max_tick_passes'] <= 64, row
     result = dict(passed=True, physical_access=False,
                   model_sha256=hashlib.sha256((ROOT / 'checks/usb0-service-burst.c').read_bytes()).hexdigest(),
-                  header_sha256=hashlib.sha256((ROOT / 'apps/board/usb0_service.h').read_bytes()).hexdigest(),
+                  header_sha256=hashlib.sha256((ROOT / 'apps/os/usb0_service.h').read_bytes()).hexdigest(),
                   cases=list(cases.values()),
                   limit='Modeled TinyUSB stream, controller events and host turnaround; physical throughput is unmeasured.')
     (args.output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

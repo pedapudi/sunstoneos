@@ -389,7 +389,7 @@ Ticks are milliseconds. The bounds start at three points:
   when the lease came within 12 s.
 
 Each frame has 2 s to transmit and 3 s in the queue. The lease cap is 10 minutes, far beyond the stage. Every bound
-also stops at the station's startup deadline (`bounded_deadline` in `apps/board/radio.c`), which in the OS image has no
+also stops at the station's startup deadline (`bounded_deadline` in `apps/os/board-radio.c`), which in the OS image has no
 end. The bench runner bounds a run from outside (`--run-seconds`, then `reboot usb`).
 
 In the OS image only the firmware bootstrap keeps a bound: 120 s from the moment the radio is built
@@ -630,11 +630,11 @@ no dropped frames) the access point sent HE MCS 11 at 20 MHz, 143 Mbit/s:
 
 ### The exchange is bounded by the traffic's end
 
-The data stage's bound is the traffic's end (`traffic_bound` in `apps/board/radio.c`) rather than the address
+The data stage's bound is the traffic's end (`traffic_bound` in `apps/os/board-radio.c`) rather than the address
 stage's 17 s. In the board application, which stops the module itself before its session ends, that is the 50 s
 startup deadline. In the OS image the OS stops the radio when the OS stops, and the radio's lifetime bound has no
 end, so the traffic runs until the host's `reboot usb` or another stop. The startup deadline bounds bring-up only; as the traffic bound it ended the exchange of station run
-`1797209369332460136-9bd97cba` 48 s into a 600 s returning session. The runtime lease (20 s, renewed 7 s before its
+`1797209369332460136-9bd97cba` 48 s into a 600 s run. The runtime lease (20 s, renewed 7 s before its
 end) renews inside the bound. The client gives every request the time left until 2 s before it, and the close 1 s.
 The owner's offline fence then has the last 1 s. A request still waiting when its time ends returns a timeout and the
 client closes the socket.
@@ -704,7 +704,7 @@ network file on the card idles without scanning until `wifi join` adds one ([Ret
 
 ## Registered return and admission limits
 
-The returning supervisor requests the radio owner before thermal and PMIC stop.
+The supervisor requests the radio owner before thermal and PMIC stop.
 The owner closes admission, drains the accepted SDIO transfer and advances
 partial startup or scan shutdown through the native stop sequence. It uses the
 same absolute deadline as every other owner; existing shorter operation bounds
@@ -714,8 +714,7 @@ deadline. No further firmware or protocol setup begins during return.
 When Bluetooth shares the module, its protocol owner retains access until it
 publishes release. The module owner then asserts and verifies PM2 using explicit
 version 4 authority and reports peer stop, after which Bluetooth closes UART.
-Without that authority, Bluetooth retains FAULT. Returning headset admission
-remains excluded pending physical reset-route and accessory qualification
+Without that authority, Bluetooth retains FAULT
 ([Bluetooth return](bluetooth-return.md)).
 
 A scan-only or association return reports DONE after DOWN readbacks, transport
@@ -739,7 +738,7 @@ cleanup to continue, but prevents per-core terminal release
 ([owner audit](failure-return-audit.md)).
 
 The address and data stages keep a progress trail as they go
-(`board_radio_trail` in `apps/board/radio.h`). The client writes the local
+(`board_radio_trail` in `apps/os/radio.h`). The client writes the local
 exchange's step and the bytes the stack has taken in that step's phase at the
 end of each of its passes. At the end of each poll the owner writes the
 adapter's transmit depth, the class of that poll's session result (BUSY when a
@@ -799,7 +798,7 @@ step 8 (the upload), 252 units of 16 KiB taken from the client, adapter depth 9
 (eight queued and one with the transport, so the queue was full), at least
 16,256 bytes unacknowledged, last poll advanced or waited, and 35 s, then
 counted to the startup bound rather than the stage's. That layout has since
-changed (`apps/board/radio.h`). The owner had stopped
+changed (`apps/os/radio.h`). The owner had stopped
 publishing in the data path. The record does not say what stopped it. One
 defect is found by reading: the IP task can be waiting on the full queue when
 the adapter fails, and the owner then sent nothing and dropped nothing, so the
@@ -1399,7 +1398,7 @@ SunstoneOS adds two checks beyond the vendor handler:
 
 Network absence is a normal state, not a failure: the station retries every
 failure that leaves the device working, for as long as it serves. One machine
-(`recover_poll` in `apps/board/radio.c`) handles a lost link and every
+(`recover_poll` in `apps/os/board-radio.c`) handles a lost link and every
 acquisition that ended without one (no configured network in a scan, a refused
 connection, a failed four-way handshake). It takes the module back to idle
 (link down, supplicant retired, PMK wiped), waits, scans again and joins. Only

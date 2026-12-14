@@ -113,7 +113,7 @@ static void scan_application(void)
     }
     assert(!bootstrap_dispatch.faulted&&bootstrap_dispatch.event_count==4&&transport.rx_paused&&transport.cursor<transport.rx_bytes);
     /* A paused event queue reports no transport work at any time; only the consumer's drain can publish the pass that
-     * resumes it (apps/board/radio.c, board run 1794712987077481541-5b26ea3e). */
+     * resumes it (apps/os/board-radio.c, board run 1794712987077481541-5b26ea3e). */
     assert(!aic8800_transport_event_work(&transport,UINT64_MAX));
     if(mode==2){
         while(!bootstrap_dispatch.faulted)dispatcher_step();

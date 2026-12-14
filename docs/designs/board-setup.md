@@ -219,6 +219,7 @@ Each stage is one deliverable, gated once and run on the board once.
 Stages 1 through 3 serve the bench. The stage 4 resident image uses the same
 card configuration.
 
+<a id="the-stage-4-image-and-its-two-sessions"></a>
 ### The stage 4 image
 
 The resident image is the SSH shell application (`-DSUNSTONE_APPLICATION=ssh-shell`;
@@ -278,11 +279,11 @@ image:
   `0xa`); no other failure was recorded and nobody logged in. The cause is
   not known: the failure did not recur in the three later boots. When a
   service stops renewal now, the supervisor's failure record carries the
-  radio's state word (`board_radio_state` in `apps/board/radio.c`) as its
+  radio's state word (`board_radio_state` in `apps/os/board-radio.c`) as its
   value and the reason, the service named and the age of the stop
   (`board_resident_stop_record` in `apps/os/services.c`) as its caller word.
 - In `1797130139584938171-bc63d87b` login, `wifi list` and logout worked,
   but after the completion stop closed admission the radio's failure
   shutdown found its deadline passed and recorded a failure, so the fault
   word was `0xfa5b0400`. A finished application's stop is the result, so
-  `board_fail_note` (`apps/board/main.c`) records nothing after it.
+  `board_fail_note` (`apps/os/main.c`) records nothing after it.

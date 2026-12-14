@@ -258,7 +258,7 @@ per transition.
    (`apps/gpu-power-id`, board-bundle rows 12 and 13) run two ON/OFF cycles for
    that purpose. Their prediction is in `gpu-vendor-default-two-cycles`.
 2. **EL3 setup on port 3-3.** The [EL3 qualification
-   runbook](../board-runbooks/el3-qualification.md) runs in one fresh port 3-3
+   runbook](../history/el3-qualification-20261213.md) runs in one fresh port 3-3
    lifetime; its prediction is in `gpu-vendor-default-el3-port-3-3`.
 3. **Which step is necessary.** Separate the security writes, the supply and the
    GPU PLL as causes of the readable identity, if the distinction is needed.

@@ -4,10 +4,10 @@
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "sunstone_stack_callbacks.h"
-#include "../board/application.h"
+#include "board.h"
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
-#include "../board/host_irq.h"
+#include "host_irq.h"
 #include <string.h>
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *);
 static struct os_quiesce usb_quiesce={

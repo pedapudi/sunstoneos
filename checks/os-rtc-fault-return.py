@@ -211,6 +211,9 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
     driver_after_request = get(driver + layout['a733_rtc']['state'])
     state['requested'] = 1
     state['stop'] = 1
+    # The owner task's start-time open and close (the crystal selection at OS start) released the lease once already;
+    # the close of the faulted service is judged on its own release.
+    released_before_close = state['released']
     state['closing'] = True
     start, passes, events = state['time'], [], None
     while state['time'] - start < BOUND_US:
@@ -245,7 +248,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         'done_within_bound': passes[-1] == QUIESCE['DONE'], 'elapsed_us': state['time'] - start,
         'phase': get(field('dev.phase')), 'fault': get(field('dev.fault_step')),
         'driver_state': get(driver + layout['a733_rtc']['state']),
-        'notes': [(hex(s), hex(v)) for s, v in state['notes']], 'clock_releases': state['released'],
+        'notes': [(hex(s), hex(v)) for s, v in state['notes']], 'clock_releases': state['released'] - released_before_close,
         'fault_notes': [(hex(s), hex(v)) for s, v in state['fault_notes']], 'inside_stop': inside_stop,
         'close_mask_reads': state['close_mask_reads'],
         'rtc': {hex(k): hex(v) for k, v in sorted(rtc_regs.words.items())},

@@ -20,7 +20,7 @@ Three parts:
 
 Core 0 handles thermal INTID 71 and, in GPU images, GPU INTID 95. The thermal task sleeps until a notification or its next deadline. It reads the sensors every 25 ms or on a thermal interrupt and checks the clock transaction at 1 ms intervals while it has work.
 
-A frequency change does not wait a tick while the cluster is parked. In one pass, the owner repeats driver steps while they make progress, for at most 200 µs (`BURST_US`), as the USB0 service loop does ([usb0_service.h](../../apps/board/usb0_service.h)), and sleeps a tick only after that budget:
+A frequency change does not wait a tick while the cluster is parked. In one pass, the owner repeats driver steps while they make progress, for at most 200 µs (`BURST_US`), as the USB0 service loop does ([usb0_service.h](../../apps/os/usb0_service.h)), and sleeps a tick only after that budget:
 
 1. Park the mux on the oscillator and read it back.
 2. Wait 20 µs on raw counter ticks, as boot0 waits after each CPU mux switch ([cpu-top-opp.md](cpu-top-opp.md)). The settle waits for its first time reading plus 21 µs, because the time source counts whole microseconds and a 20 µs wait on a quantized reading can end about 19 µs after the write.
@@ -80,7 +80,7 @@ The checks are `checks/cpu-clock-check.py` (transition model), `checks/os-cpu-cl
 
 ## Open work
 
-1. **B1**, per board: the supervised A76 build with a grant of no cluster, recognizer on core 6 and worker on core 7, text and CRCs equal to the host reference, recognition time at boot0's CPU-B rate (about 2.10 s predicted). It needs ranks 1 to 5 and 9, ranks 7 and 8 and a reviewed physical entry record in one power cycle. Port 3-3 has not run rank 5 in its lifetime; on port 3-1 rank 7 returned and rank 8 passed ([rank-7-diagnosis.md](../board-runbooks/rank-7-diagnosis.md)). Read-only readings of port 3-3 (speed-bin code 0x04, CPU-B at 1,014 MHz, DCDC3 and DCDC5 at 800 mV, pattern and LFM clear) are in `cpu-a76-dvfs-b1-readings-3-3`; port 3-1 reads word `0x495`, also code 4 ([performance-modes.md](performance-modes.md)).
+1. **B1**, per board: the supervised A76 build with a grant of no cluster, recognizer on core 6 and worker on core 7, text and CRCs equal to the host reference, recognition time at boot0's CPU-B rate (about 2.10 s predicted). It needs ranks 1 to 5 and 9, ranks 7 and 8 and a reviewed physical entry record in one power cycle. Port 3-3 has not run rank 5 in its lifetime; on port 3-1 rank 7 returned and rank 8 passed ([rank-7-diagnosis.md](../history/rank-7-diagnosis-20261213.md)). Read-only readings of port 3-3 (speed-bin code 0x04, CPU-B at 1,014 MHz, DCDC3 and DCDC5 at 800 mV, pattern and LFM clear) are in `cpu-a76-dvfs-b1-readings-3-3`; port 3-1 reads word `0x495`, also code 4 ([performance-modes.md](performance-modes.md)).
 2. **A1, A2, A3**: CPU-B to 1,196 MHz, CPU-B to the bin's top point (2,002 MHz at 1,050 mV on port 3-3; about 1.20 s CPU-only recognition predicted), and optionally CPU-L to 1,196 MHz. Each needs the user's approval and a passed B1 on the same board. [cpu-top-opp.md](cpu-top-opp.md) plans the top-point run.
 3. Record the B1 entry baseline on each board.
 4. Run the `soak8` real-time gate on a lightly loaded host.

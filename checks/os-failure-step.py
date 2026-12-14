@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Check the return registrations of every OS owner and execute the production registry.
+"""Check the stop registrations of every OS owner and execute the production registry.
 
 Every owner with a quiesce descriptor in apps/os is in every image, and each optional service registers when it is opened,
-so a boot's registry holds the owners that are always there (thermal, PMIC, terminals and DMA0's RAM-copy service) and
-any of the others. The runtime cases run that base set alone, the base set with each other owner, and every owner at once.
-Owner delays model publication and scheduler interleaving, not device hardware.
+so a boot's registry holds the owners of the core services and the board (thermal and the CPU clock, the PMIC, the card
+and the storage service) and any of the others. The runtime cases run that base set alone, the base set with each other
+owner, and every owner at once, through the classes a reboot's stop steps (apps/os/cpu-return.c os_stop_supervise).
+Owner delays model publication and scheduler interleaving, not device hardware. An application failure does not step the
+registry: it records itself and fails the board (apps/os/application.c ss_fail), which the source check verifies.
 The source check verifies registration and direct registered callback bodies; it
 is not a C call-graph proof. Device checks cover their owner tasks and adapters.
 """
@@ -16,10 +18,15 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('apps/os', 'apps/board/main.c', 'include/sunstone_app.h', 'include/sunstone_host.h')
-# The owners every boot registers: the thermal owner, the PMIC and terminal steps of the stop (apps/os/cpu-return.c) and the
-# RAM-copy service on the DMA0 the OS owns from startup (apps/os/dma.c).
-BASE = ('DMA', 'PMIC_OWNER', 'TERMINAL_OWNER', 'THERMAL_OWNER')
+CHECK_INPUTS = ('apps/os', 'apps/os/main.c', 'include/sunstone_app.h', 'include/sunstone_host.h')
+# The owners every boot registers before the scheduler: the core services' (thermal and the CPU clock, apps/os/thermal.c;
+# the card, apps/os/large.c os_large_start; the storage service, apps/os/storage.c) and the stop's PMIC step
+# (apps/os/cpu-return.c os_cpu_return_start). The optional services register at their first open (apps/os/os-services.h).
+BASE = ('CPU_CLOCK', 'PMIC_OWNER', 'STORAGE', 'STORAGE_SERVICE', 'THERMAL_OWNER')
+# An application failure: the first-failure record and the board's failure (board_fail_at), never an owner's stop.
+FAILURES = ('ss_fail', 'ss_fail_value')
+OWNER_STOP = r'\b(?:os_npu_thermal|os_npu_close|os_quiesce_\w+|os_stop_request|xTaskResume\w*|vTaskResume\w*)\s*\('
+STOP_MUTATION = '\n os_npu_thermal(0,1,0,0);\n'
 FORBIDDEN = r'\b(?:platform_exit|board_fail(?:_at)?|fail_close|a733_smp_exit_privileged)\s*\('
 
 
@@ -57,8 +64,7 @@ def expected_order(owner):
         return 'WORK'
     if owner in ('NPU', 'GPU', 'STORAGE_SERVICE'):
         return 'QUEUES'
-    return {'CPU_CLOCK': 'CLOCK', 'THERMAL_OWNER': 'THERMAL',
-            'PMIC_OWNER': 'PMIC', 'TERMINAL_OWNER': 'TERMINALS'}.get(owner, 'DEVICES')
+    return {'CPU_CLOCK': 'CLOCK', 'THERMAL_OWNER': 'THERMAL', 'PMIC_OWNER': 'PMIC'}.get(owner, 'DEVICES')
 
 
 def inventory(sources):
@@ -93,13 +99,14 @@ def source_problems(sources, required):
                 errors.append(owner + ': stop in quiesce callback')
             if owner == 'NPU' and re.search(r'\bos_npu_(?:thermal|close|queue_sdk_fail)\s*\(', body):
                 errors.append('NPU: supervisor callback closes the application queue')
-    cpu = sources['apps/os/cpu-return.c']
-    # An application failure records itself and requests the halt; it does not stop owners itself. The halt's classes
-    # and their bounds are the stop's (os_stop_supervise), which the resident stop checks cover.
-    claim = function(cpu, 'os_cpu_return_failure')
-    if re.search(r'\b(?:os_npu_thermal|os_npu_close|xTaskResume\w*|vTaskResume\w*)\s*\(', claim):
-        errors.append('the failure record stops an owner itself')
-    supervisor = function(cpu, 'os_cpu_return_supervise')
+    # An application failure records itself and fails the board; WDT0 ends it. It neither stops an owner nor starts a stop.
+    application = sources['apps/os/application.c']
+    for name in FAILURES:
+        failure = function(application, name)
+        if not re.search(r'\bboard_fail_at\s*\(', failure) or re.search(OWNER_STOP, failure):
+            errors.append(name + ': the failure stops an owner itself')
+    # The stop steps the owners through the registry alone; the NPU queue closes through the application's own close.
+    supervisor = function(sources['apps/os/cpu-return.c'], 'os_stop_supervise')
     if re.search(r'\bos_npu_(?:thermal|close)\s*\(', supervisor):
         errors.append('supervisor closes the application NPU queue')
     clock = function(sources['apps/os/cpu.c'], 'os_cpu_clock_step')
@@ -126,11 +133,11 @@ def source_mutants(sources, required):
             errors = source_problems({**sources, path: stopped}, required)
             assert owner + ': stop in quiesce callback' in errors, (owner, errors)
             count += 2
-    cpu = sources['apps/os/cpu-return.c']
-    for name in ('os_cpu_return_failure', 'os_cpu_return_supervise'):
-        a, _ = function_span(cpu, name)
-        mutated = cpu[:a+1] + '\n os_npu_thermal(0,1,0,0);\n' + cpu[a+1:]
-        assert source_problems({**sources, 'apps/os/cpu-return.c': mutated}, required)
+    for path, name, error in [*(('apps/os/application.c', n, n + ': the failure stops an owner itself') for n in FAILURES),
+                              ('apps/os/cpu-return.c', 'os_stop_supervise', 'supervisor closes the application NPU queue')]:
+        a, _ = function_span(sources[path], name)
+        mutated = sources[path][:a+1] + STOP_MUTATION + sources[path][a+1:]
+        assert error in source_problems({**sources, path: mutated}, required), (path, name)
         count += 1
     clock = sources['apps/os/cpu.c']
     mutated, n = re.subn(r'if\s*\(atomic_load_explicit\(&return_done,[^)]*\)\)\s*return\s+1\s*;', '', clock)
@@ -139,7 +146,7 @@ def source_mutants(sources, required):
     return count + 1
 
 
-def build(root, out, actors, name, registry=None, step=None, publication_probe=False):
+def build(root, out, actors, name, registry=None, publication_probe=False):
     directory = out / name
     directory.mkdir(parents=True, exist_ok=True)
     (directory / 'actors.inc').write_text(''.join('ACTOR(%s, %s)\n' % (owner, expected_order(owner)) for owner in actors))
@@ -151,9 +158,9 @@ def build(root, out, actors, name, registry=None, step=None, publication_probe=F
         registry = registry.replace('#include "quiesce.h"', '#include "quiesce.h"\nextern void os_quiesce_publication_probe(struct os_quiesce *);')
         registry = registry.replace(store, '{' + store + 'os_quiesce_publication_probe(p);}')
     (directory / 'quiesce.c').write_text(registry)
-    (directory / 'cpu-return-step.h').write_text(step if step is not None else (root / 'apps/os/cpu-return-step.h').read_text())
+    # The stop's shared bound of a class whose owners declare none (os_stop_supervise, os_quiesce_class_bound).
     limit = re.search(r'#define OS_FAILURE_RETURN_US UINT64_C\((\d+)\)', (root / 'apps/os/cpu-return.h').read_text())
-    assert limit and int(limit.group(1)) == 3000000, 'return bound changed: review the failure protocol budget'
+    assert limit and int(limit.group(1)) == 3000000, 'stop bound changed: review the modeled owner delays'
     command = ['clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                '-DRETURN_LIMIT_US=' + limit.group(1), '-I' + str(root / 'include'), '-I' + str(directory), str(ROOT / 'checks/os-failure-step.c'),
                str(directory / 'quiesce.c'), '-o', str(directory / 'model')]
@@ -194,8 +201,7 @@ def main():
     binary = build(root, args.output, required, 'all-owner-registry')
     for i, owner in enumerate(required):
         run(binary, 2, i);cases += 1
-        if owner != 'TERMINAL_OWNER':
-            run(binary, 3, i);cases += 1
+        run(binary, 3, i);cases += 1
     run(binary, 4);cases += 1
     orders = ('WORK', 'QUEUES', 'DEVICES', 'CLOCK', 'THERMAL', 'PMIC', 'TERMINALS')
     earliest = min(range(len(required)), key=lambda i: orders.index(expected_order(required[i])))
@@ -209,7 +215,6 @@ def main():
     for ms in range(40):
         run(binary, 1, delay=100000 + ms * 1000);cases += 1
     registry = (root / 'apps/os/quiesce.c').read_text()
-    step = (root / 'apps/os/cpu-return-step.h').read_text()
     changes = [
         ('does-not-wait', 'if(pending)return OS_QUIESCE_PENDING;', 'if(pending&&0)return OS_QUIESCE_PENDING;'),
         ('repeats-failed-owner', 'if(r!=OS_QUIESCE_FAULT){', 'if(1){'),
@@ -226,11 +231,10 @@ def main():
         assert registry.count(old) == 1, name
         bad = build(root, args.output, required, 'mutant-' + name, registry=registry.replace(old, new))
         mode = 3 if name.startswith('fault-') or name == 'repeats-failed-owner' else 1
-        target = next(i for i, owner in enumerate(required) if owner != 'TERMINAL_OWNER')
-        assert not run(bad, mode, target, success=False), 'undetected registry mutant ' + name
+        assert not run(bad, mode, 0, success=False), 'undetected registry mutant ' + name
         mutants += 1
-    # DONE is a stopped proof that remains under observation until terminal
-    # release. A late hardware fault must invalidate that proof while a later
+    # DONE is a stopped proof that remains under observation until the stop
+    # ends. A late hardware fault must invalidate that proof while a later
     # owner is pending, including observers that return FAULT directly.
     stopped = 'if(r!=OS_QUIESCE_FAULT){'
     assert registry.count(stopped) == 1
@@ -265,24 +269,13 @@ def main():
     a, b = function_span(registry, 'os_quiesce_complete')
     bad = build(root, args.output, required, 'mutant-complete-erases-fault',
                 registry=registry[:a] + unsafe_complete + registry[b:])
-    target = next(i for i, owner in enumerate(required) if owner != 'TERMINAL_OWNER')
-    assert not run(bad, 3, target, success=False), 'completion erased an asynchronous fault'
-    mutants += 1
-    timeout = 'return now_us-since_us>=limit_us;'
-    assert timeout in step
-    bad = build(root, args.output, required, 'mutant-timeout', step=step.replace(timeout, '(void)limit_us;return now_us>since_us;'))
-    assert not run(bad, 2, success=False), 'undetected timeout mutant'
-    mutants += 1
-    fatal = 'if(fatal)return npu_line?OS_BOUNDED_FATAL_NPU|(npu_line&0x3ffu):OS_BOUNDED_FATAL;'
-    assert fatal in step
-    bad = build(root, args.output, required, 'mutant-ignores-fatal', step=step.replace(fatal, '(void)fatal;(void)npu_line;'))
-    assert not run(bad, 1, success=False), 'undetected fatal-admission mutant'
+    assert not run(bad, 3, 0, success=False), 'completion erased an asynchronous fault'
     mutants += 1
     report = {'actors': required, 'registrations': {a: inventory(sources)[a] for a in required},
               'scenario_actor_sets': scenarios, 'runtime_cases': cases, 'caught_mutants': mutants,
               'scope': 'registry and direct callback source checks; no hardware or full call-graph proof'}
     (args.output / 'coverage.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('PASS failure return of every owner: %d actors, %d runtime cases, %d caught mutants' % (len(required), cases, mutants))
+    print('PASS stop of every owner: %d actors, %d runtime cases, %d caught mutants' % (len(required), cases, mutants))
 
 
 if __name__ == '__main__':

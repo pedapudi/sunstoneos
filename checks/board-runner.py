@@ -96,6 +96,9 @@ class Model:
         if variant=='card-cold-record':
             # The RTC clock source after boot0's unkeyed gain write, and the ROM redirect words, which must read clear.
             self.registers.update({0x07090000:0x401c})
+        if variant=='card-once-loop-kept':
+            # The card gate recorded one hang reset earlier in this power epoch (include/a733_card_fel_gate.h).
+            self.registers[0x07090100]=0xb0000729
         self.replay_writes = []  # (address, value) of each register store the arming replay made
         self.calls = []
         self.writes = []    # (address, bytes) of every write, in order: the sealed source is gone after the call
@@ -148,7 +151,11 @@ class Model:
                 # The OS's stop on `reboot usb` (over --usb0-run, or the runner's at its limit) reset the system through EL3
                 # with WDT0 disarmed and the FEL request in GP2; the gate kept LAST and stored its request record (D2, D3).
                 self.registers[flag]=0x0c024800
-                self.registers[board.crumbs.RTC+0x100]=0x5c0d0001
+                # A resident OS keeps a TAG with the gate's boot-loop times; card-once-loop-reset: the image hung once
+                # during the run, and the gate recorded that reset's time before it booted the card again.
+                tag=self.registers.get(board.crumbs.RTC+0x100,0)
+                self.registers[board.crumbs.RTC+0x100]=(0xb0000905 if self.variant=='card-once-loop-reset' else
+                                                        tag if tag>>25==0x58 else 0x5c0d0001)
                 self.registers[board.crumbs.RTC+0x104]=board.crumbs.EL3_STOP<<16|0x6000|getattr(self,'stop_target',3)
             self.registers[board.crumbs.WDT_MODE]=0
             return
@@ -323,7 +330,7 @@ class Model:
                     self.registers[board.crumbs.WDT_MODE] = 0xb1
                 elif self.variant == 'missing-return':
                     self.registers[board.crumbs.RTC+0x104] = 0
-                elif self.variant == 'wrong-return-session':
+                elif self.variant == 'wrong-return-epoch':
                     self.registers[board.crumbs.RTC+0x100] ^= 1
                 if self.variant.startswith('resident-'):
                     # The REBOOT_USB stop's ending (the runner's reclaim): EL3 disarmed WDT0 and reset with the FEL request;
@@ -501,7 +508,7 @@ def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=Fals
                 plan.update(format='card-fel-recovery',nonce=1,launch=['exe','0x52000'],launch_seconds=2,uploads=[(0x52000,args.image)],
                     profile={'version':5,'gate_address':0x52000,'gate_bytes':len(CARD_GATE),'gate_watchdog':0xb1,'rtc_stage':0x0c02,
                              'request_record':0x4800,'entry':entry,'gate_sha256':images.hashlib.sha256(CARD_GATE).hexdigest()},
-                    watchdog={'mode':0x41,'gate_mode':0xb1,'session_seconds':60})
+                    watchdog={'mode':0x41,'gate_mode':0xb1,'seconds':60})
             if bench is not None:
                 host=images.load('checked_return_host',ROOT/'apps/os/cpu-return-host.py')
                 plan.update(format='generic',return_host=host,image_ram=host.IMAGE_RAM,input_regions=[],
@@ -1042,6 +1049,17 @@ def boot_once_cases(out):
     assert model.registers[flag]==0 and not model.quarantined,'The gate record is cleared at the return.'
     assert [c for c in model.calls if c[:1]==['version']].__len__()==1,'No second FEL contact before the card boot ends.'
     passed('boot-once-pass')
+    # A TAG with boot-loop times from earlier in the power epoch, kept by the OS, still names this boot's words; a time
+    # the gate recorded during the run means the card booted again, and the run does not pass.
+    result,model,owner=run('card-once-loop-kept')
+    boot=result['boot_once']
+    assert boot['passed'] and boot['decoded']['this_run'] and not boot['card_loop_resets'],boot
+    assert boot['decoded']['card_loop']['newer_units']==0x729 and boot['tag_before']==0xb0000729,boot
+    result,model,owner=run('card-once-loop-reset')
+    boot=result['boot_once']
+    assert not boot['passed'] and boot['card_loop_resets'] and boot['decoded']['this_run'],boot
+    assert not board.result_passed(result,decoded=False),result
+    passed('boot-once-card-loop-times')
     # The runner's own limit sizes the wait: a longer --run-seconds lengthens the run term alone.
     def longer(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.run_seconds=4
     with patch.object(images,'boot_once_slot',return_value=slot):
@@ -1441,13 +1459,13 @@ def transport_cases(out):
     rearm_expiry_cases(out)
     for variant,expected in (
             ('watchdog-before-entry','watchdog-reset'),('missing-return','host-error'),
-            ('wrong-return-session','host-error'),('fel-after-return','host-error'),
+            ('wrong-return-epoch','host-error'),('fel-after-return','host-error'),
             ('decoder-failure','returned'),('decoder-invalid','host-error'),('decoder-bytes','returned'),
             ('restore-failure','host-error'),('restore-clock','host-error'),
             ('normal','returned'),('watchdog','watchdog-reset')):
         result,model,owner=lifecycle(out/('restore-'+variant),variant,restore=True)
         assert result['outcome']==expected,(variant,result)
-        assert bool(model.quarantined)==(variant in ('fel-after-return','missing-return','wrong-return-session')),(variant,model.quarantined)
+        assert bool(model.quarantined)==(variant in ('fel-after-return','missing-return','wrong-return-epoch')),(variant,model.quarantined)
         assert bool(result.get('rails_restored'))==(variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes'))
         assert owner.rail_phases==(['rails','restore-rails'] if variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-failure') else ['rails'])
         if variant=='decoder-bytes':
@@ -1456,8 +1474,8 @@ def transport_cases(out):
             assert 'decoded' not in saved and saved['decoder_failures']==[] and 'bytes' in saved['decode_error']['decoded'],saved
             assert not board.result_passed(saved) and any(l.startswith('decode error: ') for l in board.result_summary(saved))
         if variant=='watchdog-before-entry':
-            assert result['dram_lost'] and not result['breadcrumbs']['session']
-        if variant in ('missing-return','wrong-return-session','watchdog-before-entry'):
+            assert result['dram_lost'] and not result['breadcrumbs']['this_run']
+        if variant in ('missing-return','wrong-return-epoch','watchdog-before-entry'):
             assert not any(c[0]=='read' and int(c[1],0)>=0x41000000 for c in model.calls[model.calls.index(['exe','0x52000'])+1:])
         passed('restore-and-classification-'+variant)
     root=out/'journal-armed';root.mkdir()
@@ -1648,7 +1666,7 @@ def upload_verify_cases(out):
 
 def development_dram_cases(out):
     """A development run transfers no DRAM; --preserve-dram keeps the save, restore and DRAM quarantine."""
-    normal={'session':True,'last':{'stage':board.crumbs.RETURN_ROM,'value':0}}
+    normal={'this_run':True,'last':{'stage':board.crumbs.RETURN_ROM,'value':0}}
     for preserve in (False,True):
         root=out/('dram-mode-'+('preserve' if preserve else 'development'));root.mkdir()
         args=arguments(root,development=not preserve)
@@ -2233,7 +2251,7 @@ def artifacts(out):
     image=root/'watchdog-probe.bin'
     board.save(Path(str(image)+'.board.json'),{'schema':'sunstone-board-probe-v1','purpose':'watchdog-reset-diagnostic','image_sha256':images.sha(image),
         'entry':0x41000000,'report_address':0x42000000,'storage_write':False,'operating_points':[],
-        'watchdog':{'mode':0x41,'session_seconds':1}})
+        'watchdog':{'mode':0x41,'seconds':1}})
     from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
     uc=Uc(UC_ARCH_ARM64,UC_MODE_ARM)
     uc.mem_map(0x41000000,4096);uc.mem_write(0x41000000,image.read_bytes())
@@ -2242,7 +2260,7 @@ def artifacts(out):
     tag,last=struct.unpack('<2I',uc.mem_read(board.crumbs.RTC+0x100,8))
     assert tag==0x5c0d0001 and last==0x01010000
     decoded=board.crumbs.decode(dict(tag=tag,last=last,time=0,fault=0,esr=0,elr=0,far=0),1)
-    assert decoded['session'] and decoded['last']['name']=='EL3_ENTRY'
+    assert decoded['this_run'] and decoded['last']['name']=='EL3_ENTRY'
     import zlib
     (root/'hello-expected.bin').write_bytes(struct.pack('<IIQ',zlib.adler32(b'SunstoneOS board control\n'),0,len(b'SunstoneOS board control\n')))
     passed('watchdog-probe-real-instructions-and-control-expectation')
@@ -2583,7 +2601,7 @@ def owned_ddr_cases(out):
             assert not owner.armed and not owner.failed
         assert not model.quarantined
         assert len(owner.record['dram_record_rejections'])==1 and owner.record['dram_training_record'] is None
-        assert json.loads((root/'dram/session.json').read_text())['complete']==(not failed)
+        assert json.loads((root/'dram/run.json').read_text())['complete']==(not failed)
         passed('actual-ddr-owner-injection-'+('failure' if failed else 'success'))
 
 
@@ -2650,127 +2668,6 @@ def rail_cases(out):
         if expired:assert not (root/'rails/rail-result.bin').exists(),'Never read DRAM after possible WDT expiry.'
         else:assert owner.record['rails']['dcdc5_uv']==800000
         passed('pinned-rail-helper-'+variant)
-
-
-def finite_npu_cases(out, image_root, state, fixture, host_tree=None, cases=()):
-    live = json.loads(state.read_bytes())
-    template = out/'npu-template'
-    template.mkdir()
-    (template/'session.bin').write_bytes((image_root/'session-template.bin').read_bytes())
-    for name in ('local-restart','model-switch','sdk-access','power-cycle'):
-        if cases and name not in cases:
-            continue
-        root = out/('npu-'+name)
-        root.mkdir()
-        image = root/'image.elf'
-        image.write_bytes((image_root/name/'image.elf').read_bytes())
-        (root/'manifest.json').write_bytes((image_root/name/'manifest.json').read_bytes())
-        args = arguments(root,'--kind','npu','--template',str(template))
-        args.image = image
-        if name=='power-cycle':
-            # The current runner must also refuse a frozen parser that still
-            # recognizes and accepts the old POWER geometry. No backend may
-            # be constructed, including when --host-tree selects that parser.
-            def no_backend(*values,**keywords):raise AssertionError('board backend created')
-            assert host_tree is not None, 'Supply --npu-host-tree with the prior POWER-capable parser'
-            frozen_finite=images.load('power_capable_irq',host_tree/'apps/npu-interrupt/host.py').finite
-            records=images.load('power_capable_records',ROOT/'apps/os/host.py')
-            old_facts=images.finite_npu_info(image,records,frozen_finite,
-                json.loads((root/'manifest.json').read_bytes()))
-            assert old_facts['execution_profile']==frozen_finite.POWER
-            for number,tree in enumerate((None,host_tree)):
-                args.host_tree=tree
-                args.evidence=root/('refused-'+str(number))
-                result=board.run_image(args,backend=no_backend)
-                assert result['outcome']=='refused-before-launch' and not result['launch_attempted']
-                assert 'physical NPU OFF' in result['first_failure']['detail'] or \
-                    'supported finite NPU profile' in result['first_failure']['detail']
-            passed('finite-npu-physical-off-refused-before-backend-including-frozen-host')
-            continue
-        info = images.inspect(image,'npu')
-        assert info['finite_npu'] and not info['entry_guard']
-        plan = images.prepare(args,info,live,root/'bundle')
-        assert plan['format']=='npu' and plan['watchdog']=={'mode':0xb1,'session_seconds':20}
-        assert all(source.is_file() for _,source in plan['uploads'])
-        if name == 'model-switch':
-            plan.update(json.loads((fixture/'identities.json').read_bytes()))
-            backup = root/'backup.bin'
-            backup.write_bytes(bytes(plan['finite'].DRAM[1]))
-            plan.update(dram_backup=backup,dram_backup_sha256=images.sha(backup))
-            class Owner:
-                evidence=root
-                record={}
-                restored=[]
-                def read(self,address,size,path):
-                    key={0x42000000:'monitor',plan['geometry']['log']:'platform',plan['geometry']['receipt']:'receipt'}[address]
-                    raw=(fixture/'nominal'/(key+'.bin')).read_bytes()
-                    assert len(raw)==size
-                    path.write_bytes(raw)
-                    return raw
-                def upload(self,address,path):
-                    assert address==0x41000000 and path.stat().st_size==0x1200000
-                    self.restored.append(address)
-                def journal(self):pass
-            owner=Owner()
-            captured=images.capture(owner,plan,args)
-            assert captured['valid'] and owner.restored==[0x41000000] and owner.record['dram_restored']
-            owner.restored.clear()
-            original=owner.read
-            def corrupt(address,size,path):
-                raw=original(address,size,path)
-                return bytes([raw[0]^1])+raw[1:] if address==plan['geometry']['receipt'] else raw
-            owner.read=corrupt
-            try:images.capture(owner,plan,args)
-            except ValueError:pass
-            else:raise AssertionError('Malformed finite retirement accepted')
-            assert not owner.restored
-            model=Model('normal')
-            live_owner=board.Live(args,root,{},access=model,process=model.process,now=model.now,sleep=model.sleep)
-            live_owner.read=corrupt
-            with live_owner.locked():
-                try:live_owner.capture(plan)
-                except board.Mismatch:pass
-                else:raise AssertionError('Malformed report accepted by live capture')
-            assert live_owner.quarantined and not live_owner.record.get('dram_restored')
-        if name == 'local-restart':
-            calls=[]
-            model=Model('normal')
-            owner=board.Live(args,root,{},access=model,process=model.process,now=model.now,sleep=model.sleep)
-            finite=plan['finite']
-            original_check=finite.require_entry_state
-            finite.require_entry_state=lambda tx:calls.append('entry')
-            owner.read=lambda address,size,path:(path.write_bytes(bytes(size)),calls.append(('backup',address,size)))[0]
-            owner.upload=lambda address,path:calls.append(('upload',address))
-            owner.sanity=lambda:calls.append('rom')
-            owner.arm=lambda mode:None
-            def stop(*args):raise RuntimeError('stop before launch')
-            owner.tx=stop
-            try:
-                try:owner.launch(plan)
-                except RuntimeError:pass
-            finally:finite.require_entry_state=original_check
-            assert calls[0]=='entry' and calls[1]==('backup',0x41000000,0x1200000)
-            assert calls[-2:]==['rom','entry'] and owner.record['npu_dirty']
-            assert plan['dram_backup'].stat().st_size==0x1200000
-            owner.tx=lambda *args:None
-            owner.wait=lambda *args:None
-            owner.returned=lambda:(0,0,{})
-            normal={'session':True,'last':{'stage':board.crumbs.RETURN_ROM,'value':0}}
-            with patch.object(finite,'require_entry_state'),patch.object(board.crumbs,'decode',return_value=normal) as decode:
-                assert owner.launch(plan)=='returned'
-                assert decode.call_args.args[2]==image
-            try:
-                with owner.locked():raise ValueError('modeled dirty preload refusal')
-            except ValueError:pass
-            assert owner.quarantined
-            queued=arguments(root,'--kind','npu','--template',str(template),submit=True)
-            queued.image=image
-            job=board.Queue(root/'queue').submit(queued)
-            frozen=Path(job['directory'])/'template'
-            assert (frozen/'manifest.json').read_bytes()==(image.parent/'manifest.json').read_bytes()
-            assert (frozen/'session.bin').read_bytes()==(template/'session.bin').read_bytes()
-            assert not (Path(job['directory'])/'references.json').exists()
-        passed('finite-npu-frozen-preparation-'+name)
 
 
 def removed_cases(out):
@@ -2970,13 +2867,6 @@ def main():
     parser.add_argument('--hello',type=Path)
     parser.add_argument('--card-recovery-image',type=Path,help='Actual RAM-only first-stage RTC recovery ELF.')
     parser.add_argument('--gpu-image',type=Path,action='append',help='Real generic GPU ELF for gpu-capture group; repeat for diagnostic and ordinary images.')
-    parser.add_argument('--npu-images',type=Path)
-    parser.add_argument('--npu-state',type=Path)
-    parser.add_argument('--npu-fixture',type=Path)
-    parser.add_argument('--npu-host-tree',type=Path,help='Frozen host tree whose NPU parser still admits POWER')
-    parser.add_argument('--npu-case',action='append',default=[],
-                        choices=('local-restart','model-switch','sdk-access','power-cycle'),
-                        help='Run only selected finite NPU cases; repeat to resume unfinished cases.')
     parser.add_argument('--only',default='transport,resident,card-recovery,queue,queue-integrity,policy,daemon-code,daemon,stop,artifacts,reports,ddr,rails,offline',help='Comma-separated groups to resume.')
     args=parser.parse_args()
     args.out.mkdir(parents=True,exist_ok=False)
@@ -3004,7 +2894,6 @@ def main():
     if 'ddr' in groups:owned_ddr_cases(args.out)
     if 'rails' in groups:rail_cases(args.out)
     if args.hello and 'offline' in groups:offline(args.out,args.hello)
-    if 'npu' in groups:finite_npu_cases(args.out,args.npu_images,args.npu_state,args.npu_fixture,args.npu_host_tree,args.npu_case)
     board.save(args.out/'results.json',rows)
     print(f'{len(rows)} checks passed; no device access')
 

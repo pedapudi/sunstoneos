@@ -120,13 +120,13 @@ def main():
     workspace_started = False
 
     def save():
-        temporary = args.evidence / 'session.tmp'
+        temporary = args.evidence / 'run.tmp'
         with temporary.open('w') as stream:
             json.dump(record, stream, indent=2)
             stream.write('\n')
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(args.evidence / 'session.json')
+        temporary.replace(args.evidence / 'run.json')
         descriptor = os.open(args.evidence, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(descriptor)

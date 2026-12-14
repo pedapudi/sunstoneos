@@ -27,7 +27,7 @@ a = p.parse_args()
 a.output.mkdir(parents=True, exist_ok=False)
 layout = thermal.geometry(a.image)
 period_us = thermal.report.PERIOD_US if layout['window']['members']['first'] == thermal.report.HEADER_BYTES else 100000
-image = Image(a.image, {'os_thermal_service', 'a733_thermal_policy', 'board_application', 'a733_board_session'})
+image = Image(a.image, {'os_thermal_service', 'a733_thermal_policy', 'os_boot'})
 m = harness_machine()
 m.mem_map(0x41000000, 0x1200000)
 for address, data in image.parts:
@@ -80,10 +80,10 @@ def capture():
     return copied
 
 
-# The embedded USB diagnostic has its own board; use the OS session owner.
-board = image.address('board', 'os-image/main.c') + image.layouts['board_application']['session']
+# The boot record EL3 admission published (apps/os/admission.c): the header names its epoch and generation.
+record = image.address('record', 'apps/os/admission.c')
 for key, value in (('epoch', 11), ('generation', 12)):
-    put(board + image.layouts['a733_board_session'][key], '<Q', value)
+    put(record + image.layouts['os_boot'][key], '<Q', value)
 policy = image.address('thermal', 'apps/os/thermal.c') + image.layouts['os_thermal_service']['policy']
 fields = image.layouts['a733_thermal_policy']
 put(policy + fields['seen'], '<B', 31)

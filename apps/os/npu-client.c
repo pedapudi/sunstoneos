@@ -6,7 +6,7 @@
 #include "application.h"
 #include "sunstone_npu_service.h"
 #include "sunstone_crumb.h"
-#include "../board/application.h"
+#include "board.h"
 #include "sunstone_deadline.h"
 #include <string.h>
 struct os_npu_report os_npu_published_report;

@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_NET_H
 #define SUNSTONE_NET_H
-/* The radio client's requests to the network task and their replies (apps/board/radio.c task_submit and
+/* The radio client's requests to the network task and their replies (apps/os/board-radio.c task_submit and
  * task_receive), and the network's configuration with the tasks that run it. */
 #include "aic8800_netdev.h"
 #include "aic8800_data.h"
@@ -27,7 +27,7 @@ struct sunstone_net_reply {
     uint8_t payload[SUNSTONE_NET_BYTES];
 };
 /* An OS service's call on the network task (an SSH server's listening socket, for example). The radio owner runs the
- * network task, so it performs the call in its own context (apps/board/radio.c owner_calls), once the network has
+ * network task, so it performs the call in its own context (apps/os/board-radio.c owner_calls), once the network has
  * started; the service moves bytes on the socket's rings from its own task, as the radio's client does.
  *  - LISTEN: a TCP listener on port with backlog, whose connections get rings of ring_bytes each way; the listener's
  *    RX index counts the connections queued. sock, shared, tx and rx return it.

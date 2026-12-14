@@ -11,7 +11,7 @@
 #include "a733_rt_partition.h"
 #include "perf.h"
 #include "npu.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_mapping_check.h"
 #include "aarch64_device_memory.h"
 #include "umem.h"
@@ -863,7 +863,7 @@ static int device_take(void)
  * in it and bind the service, the startup and the interrupt. Nothing here touches the NPU's power, clocks or registers:
  * the startup that follows does (bootstrap). 1 constructed; 0 refused, with the reason in the first-failure note, which
  * fails the open and leaves the board live. */
-static int construct(void)
+__attribute__((noinline)) static int construct(void)
 {
     extern int os_npu_sdk_bind(const struct npu_runtime *);
     extern int os_npu_diagnostic_bind(struct npu_runtime *) __attribute__((weak));

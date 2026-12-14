@@ -14,7 +14,7 @@
 #include "os_space.h"
 #include "a733_rt_partition.h"
 #include "sunstone_notify.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_mapping_check.h"
 #include "a733_storage_digest.h"
 #include "sunstone_crumb.h"
@@ -159,26 +159,26 @@ int os_result_memory(void)
     struct ss_result *fixed=(void *)ss_result_record;
     const size_t declared=&ss_result_bytes?ss_result_bytes:0;
     if(declared<=sizeof(struct ss_failure)){
-        *fixed=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,OS_RESULT_FIXED_BYTES,boot->epoch,boot->generation,0,0};
+        *fixed=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,OS_RESULT_FIXED_BYTES,boot->epoch,0,0,0};
         published=fixed;published_capacity=sizeof(struct ss_failure);
         return 1;
     }
     const size_t result_bytes=sizeof(struct ss_result)+declared;
     struct ss_result *r=os_owner_memory_below(result_bytes,0,OS_MEMORY_CACHED,UINT64_C(1)<<32);
     if(!r)return 0;
-    *r=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,result_bytes,boot->epoch,boot->generation,0,0};
+    *r=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,result_bytes,boot->epoch,0,0,0};
     const uint64_t location[2]={(uintptr_t)r,result_bytes};
-    *fixed=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,OS_RESULT_FIXED_BYTES,boot->epoch,boot->generation,
+    *fixed=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,OS_RESULT_FIXED_BYTES,boot->epoch,0,
         SS_RESULT_PUBLISHED,sizeof(location)};
     memcpy(fixed+1,location,sizeof(location));
     published=r;published_capacity=declared;
     return 1;
 }
-void os_application_failed(const struct ss_failure *failure,uint64_t epoch,uint64_t generation)
+void os_application_failed(const struct ss_failure *failure,uint64_t epoch)
 {
     struct ss_result *r=(void *)ss_result_record;
     r->magic=SS_RESULT_MAGIC;r->version=SS_RESULT_VERSION;r->bytes=OS_RESULT_FIXED_BYTES;
-    r->epoch=epoch;r->generation=generation;
+    r->epoch=epoch;r->reserved=0;
     memcpy(r+1,failure,sizeof(*failure));r->payload_bytes=sizeof(*failure);
     atomic_thread_fence(memory_order_release);
     r->status=SS_RESULT_FAILED;

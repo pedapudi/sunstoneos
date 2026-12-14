@@ -19,13 +19,11 @@ set(SUNSTONE_STRICT_ALIGN
   # Before the MMU, at EL3, and the code that enables the translation: data accesses with the MMU off are Device accesses.
   "/platform/"
   "/arch/"
-  "/os-image/(boot|continue|continue-sealed|platform)\\.[cS]$"
+  "/os-image/(boot|continue|platform)\\.[cS]$"
   "/freertos-a733-smp-cached/continue-core\\.c$"
-  "/apps/os/(admission|lifetime|boot|continue|platform|cpu-return[^/]*|sealed|identity)\\.[cS]$"
-  # The session decoder and the digest of it run at EL3 from the boot (a733_smp_boot -> a733_smp_contract_valid and
-  # board_session_prepare), before the MMU is on; checks/codegen-alignment.py finds such units by the calls from the EL3 roots.
-  "/apps/os/(session|grants|capture|npu-declaration)\\.c$"
-  "/drivers/npu/npu_declaration\\.c$"
+  "/apps/os/(admission|boot|continue|platform|cpu-return[^/]*|identity)\\.[cS]$"
+  # The digest runs at EL3 from the boot, before the MMU is on; checks/codegen-alignment.py finds such units by the calls
+  # from the EL3 roots.
   "/drivers/storage/storage_digest[a-z_]*\\.[cS]$"
   # Registers, and the controllers' FIFOs and descriptors in Device or non-cacheable memory.
   "/drivers/[^/]+/[^/]*_native[^/]*\\.[cS]$"
@@ -62,7 +60,7 @@ set(SUNSTONE_RELAXED_ALIGN
   "/network/allocator\\.c$"
   # The OS tasks and services.
   "/apps/os/(application|client|irq|large|npu|npu-client|npu-graph-index|npu-irq|npu-observe|npu-queue|services|start|usb-service|usb0)\\.c$"
-  "/apps/board/(audio|radio)\\.c$"
+  "/apps/os/board-radio\\.c$"
   # The NPU graph decoder and assembler, the runtime that places the graphs and the service ring.
   "/drivers/npu/(nbg_assembly|nbg_checksum|nbg_model|nbg_relocation|a733_npu_runtime|a733_npu_runtime_interim|npu_idle|npu_pool|npu_queue|npu_service)\\.c$"
   # The radio protocol and the file system, which parse frames and directory entries from buffers.

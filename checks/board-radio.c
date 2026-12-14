@@ -1,11 +1,11 @@
 /* Application orchestration only. Lower protocol proofs are reused; their
  * observations below are explicit checkpoints, not RF or entropy evidence.
  *
- * The check is built twice, as apps/board/radio.c is: without SUNSTONE_A733_RADIO_IRQ (the board image), where the radio
+ * The check is built twice, as apps/os/board-radio.c is: without SUNSTONE_A733_RADIO_IRQ (the board image), where the radio
  * has no network, and with it (the OS image), where the address stage's resolve, the HTTP exchange and the local
  * exchange run on the network task. The network task is faked at its boundary (network/net.h and
  * include/aic8800_netdev.h) over the real socket rings of network/sockring.c. */
-#include "../apps/board/radio.c"
+#include "../apps/os/board-radio.c"
 #include "../drivers/net/a733_radio_result.c"
 #include <assert.h>
 #include <stddef.h>

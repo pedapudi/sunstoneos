@@ -64,17 +64,14 @@ The check:
   which also bounds the log bytes that bundles 6 and 7 print before their
   detail lines, and of bundle 4's walk-block acceptance on the walk records
   that port 3-3 returned;
-- with --usb, records the origin of every object of a native USB image built
-  by apps/usb-returning/build.py --platform-build from this tree against
-  rank-9-usb-v4, the base and bundle 6's new provider objects;
 - writes each image's controlled outcomes, which the runner of --tree must
   accept, and build.json for tools/prepare-board-bundles.py.
 
 Run it from the source tree, which must lie outside ~/.cache/sunstoneos: the
 provider objects record the compile directory. No step contacts a device.
 
-  board-bundles-apps.py --central BUILD --rank4 BUILD --bundle2 BUNDLE --bundle2-run SESSION_DIR \\
-      --v4 EVIDENCE --tree TREE [--usb EVIDENCE] --output NEW_DIRECTORY
+  board-bundles-apps.py --central BUILD --rank4 BUILD --bundle2 BUNDLE --bundle2-run RECORD \\
+      --v4 EVIDENCE --tree TREE --output NEW_DIRECTORY
 """
 import argparse
 import hashlib
@@ -580,49 +577,6 @@ def opp_step_outcomes(bundle):
                                           f'STOPPED board bundle {bundle}: thermal limit'])]
 
 
-def usb_origins(usb, origins, provider_new, v4_monitor, linked_elsewhere=(), work=None):
-    """Each object of a native USB image built from this tree: its origin and, for the platform and provider
-    objects, its unit. Platform and provider objects must come from an image that passed, the base or bundle
-    6's new provider objects. Its monitor.c object is the base's (apps/usb-returning/build.py --base-monitor) or
-    this tree's central one with rank-9-usb-v4's instructions. An object that equals, apart from its debug
-    sections, an object that the set's images link (linked_elsewhere) takes that object's origin, as the
-    images themselves choose rank-9-usb-v4's objects; probe.bin carries no debug section. Only the USB units
-    and the accepted TinyUSB objects may be new."""
-    known = dict(origins.known)
-    for unit, path in provider_new.items():
-        known.setdefault(sha(path), 'set-bundle-6')
-    stripped = {}
-    if linked_elsewhere:
-        Path(work).mkdir(exist_ok=True)
-        for path in linked_elsewhere:
-            if sha(path) in known:
-                stripped.setdefault(without_debug(path, work), known[sha(path)] + ', identical apart from debug sections')
-    commands = json.loads((usb / 'commands.json').read_text())
-    record, units = {}, {}
-    for command in commands[:-2]:
-        out = Path(command[command.index('-o') + 1])
-        units[out.name] = command[command.index('-c') + 1]
-    for item in json.loads((usb / 'reused-objects.json').read_text()):
-        units.setdefault(Path(item['path']).name, item['original'])
-    linked = [Path(x) for x in commands[-2] if x.endswith('.obj')]
-    for path in linked:
-        digest = sha(path)
-        unit = units.get(path.name, '')
-        origin = known.get(digest, 'new')
-        if origin == 'new' and stripped:
-            origin = stripped.get(without_debug(path, work), 'new')
-        if origin == 'new' and unit.endswith('a733-power-probe.dir/' + MONITOR_OBJ):
-            require(instructions(path) == instructions(v4_monitor),
-                    'The native USB image\'s monitor.c changes rank-9-usb-v4 monitor instructions.')
-            origin = 'rank-9-usb-v4, same instructions'
-        record[path.name] = {'unit': unit, 'sha256': digest, 'origin': origin}
-    new = sorted(n for n, o in record.items() if o['origin'] == 'new')
-    platform = [n for n in new if n.startswith('provider-') or ('a733-power-probe.dir/' in record[n]['unit'])]
-    require(not platform, f'native USB image: platform or provider objects of no passed image or set image: {platform}')
-    return {'objects': record, 'new': new, 'elf_sha256': sha(usb / 'build/probe.elf'),
-            'bin_sha256': sha(usb / 'probe.bin')}
-
-
 def model_check(out):
     """checks/board-bundles-apps-model.c on the host."""
     work = out / 'model'
@@ -647,11 +601,11 @@ def main():
     parser.add_argument('--central', type=Path, required=True, help='Built central tree of this revision')
     parser.add_argument('--rank4', type=Path, required=True, help='Central build of the passing kernel check')
     parser.add_argument('--bundle2', type=Path, required=True, help='Bundle 2\'s frozen bundle directory')
-    parser.add_argument('--bundle2-run', type=Path, required=True, help='Bundle 2\'s passing run on the board')
+    parser.add_argument('--bundle2-run', type=Path, required=True,
+                        help='The record of bundle 2\'s passing run on the board (its JSON file)')
     parser.add_argument('--v4', type=Path, required=True, help='rank-9-usb-v4 bundle directory')
     parser.add_argument('--tree', type=Path, required=True,
                         help='Source tree whose tools/check-a733-kernel.py carries the controlled-outcome progress record')
-    parser.add_argument('--usb', type=Path, help='Evidence of apps/usb-returning/build.py --platform-build from this tree')
     parser.add_argument('--complete-window', action='store_true',
                         help='Build bundle 6 with the completing-poll window (BB6_COMPLETE_WINDOW=1), a diagnostic '
                         'that lengthens each snapshot step; the default image omits it')
@@ -666,9 +620,9 @@ def main():
     require(sha(rank4 / 'a733-kernel-check.elf') == PASSED_KERNEL_CHECK,
             'The rank 4 build is not the kernel check that passed on both boards.')
     require(sha(bundle2 / 'image.elf') == BUNDLE2_ELF, 'The bundle 2 directory is not bundle 2\'s frozen image.')
-    session = json.loads((args.bundle2_run / 'session.json').read_text())
-    require(session.get('complete') is True and session.get('image_sha256') == sha(bundle2 / 'probe.bin')
-            and session['result']['status'] == 0 and session.get('port') == '3-3',
+    run = json.loads(args.bundle2_run.read_text())
+    require(run.get('complete') is True and run.get('image_sha256') == sha(bundle2 / 'probe.bin')
+            and run['result']['status'] == 0 and run.get('port') == '3-3',
             'bb2-run is not a passing run of bundle 2.')
     out.mkdir(parents=True, exist_ok=False)
     runner = load('apps_runner', tree / 'tools/check-a733-kernel.py')
@@ -728,9 +682,6 @@ def main():
                                    'outcomes': bundle8_outcomes(Path(entry['elf']))}
         builds[name] = (directory, entry)
     result['model'] = model_check(out)
-    if args.usb:
-        result['usb'] = usb_origins(args.usb.resolve(), origins, provider_new, dict(platform)[MONITOR_OBJ],
-                                    [path for _, path in platform] + list(provider.values()), out / 'usb-stripped')
 
     for name, (directory, entry) in builds.items():
         if entry['controlled'] is not None:
@@ -749,8 +700,6 @@ def main():
     (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps({k: {x: v[x] for x in ('elf_sha256', 'new_objects', 'base_objects')}
                       for k, v in result['images'].items()}, indent=1))
-    if 'usb' in result:
-        print(json.dumps({'usb_new': result['usb']['new'], 'usb_elf_sha256': result['usb']['elf_sha256']}))
 
 
 if __name__ == '__main__':

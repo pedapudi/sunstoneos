@@ -63,9 +63,11 @@ SS_STATIC_ASSERT(sizeof(struct ss_host_frame) == 64 && offsetof(struct ss_host_f
  * published record, which the OS took below 4 GiB for an application that declares a larger result (ss_result_bytes)
  * and ss_finish fills. */
 enum { SS_RESULT_FINISHED = 1, SS_RESULT_FAILED = 2, SS_RESULT_PUBLISHED = 3 };
+/* The host matches a result to its run by the epoch alone. reserved is zero; until 2026-12-14 it held the boot's
+ * generation, which the host no longer reads. */
 struct ss_result {
     uint64_t magic, version, bytes;  /* bytes: header plus payload capacity */
-    uint64_t epoch, generation, status, payload_bytes;
+    uint64_t epoch, reserved, status, payload_bytes;
 };
 SS_STATIC_ASSERT(sizeof(struct ss_result) == 56 && offsetof(struct ss_result, status) == 40 &&
     offsetof(struct ss_result, payload_bytes) == 48, "ss_result layout");
@@ -75,8 +77,7 @@ SS_STATIC_ASSERT(sizeof(struct ss_result) == 56 && offsetof(struct ss_result, st
  * value and caller are the words of the first-failure breadcrumb
  * (sunstone_crumb.h), so the RTC record and this record describe one event.
  * Context is 1 for a failure after the scheduler started, 2 for a failure
- * before it and 3 for a software-detected fault. Generation is zero when the
- * failure precedes the boot record. */
+ * before it and 3 for a software-detected fault. */
 #define SS_FAILURE_MAGIC UINT64_C(0x3130454c49414653) /* "SFAILE01" */
 #define SS_FAILURE_VERSION 2u
 enum { SS_FAILURE_RUNNING = 1, SS_FAILURE_STARTUP = 2, SS_FAILURE_FAULT = 3 };

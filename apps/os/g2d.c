@@ -19,7 +19,7 @@ static struct ss_obs_writer observed_clock;
 #include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_clock_reference.h"
 #include "a733_g2d.h"
 #include "a733_g2d_convert.h"

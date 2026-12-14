@@ -3,7 +3,8 @@
 a stop.
 
 The clock driver's transitions, the counter and the clock-token status are modeled; the owner, the driver's report,
-close planner and retained-failure setters, and the breadcrumb recorder are the image's own. The cases:
+close planner and retained-failure setters, and the close's marker (return_clock_last; the OS compiles its EL1
+progress breadcrumbs out) are the image's own. The cases:
   publication   the host's decoder of the owner's packed record (apps/os/cpu-return-host.py decode_clock);
   order         the owner requests CPU-B's top point, then CPU-L's, each once its sensor has a reading;
   formatter     the clock line publishes the applied DSU point once a transition completed it, the decoded boot point
@@ -20,6 +21,7 @@ import argparse,importlib.util,struct
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_PC,UC_ARM64_REG_LR,UC_ARM64_REG_SP
+from unicorn import UC_HOOK_MEM_WRITE
 from harness import Image,save
 GATE_RUNS = [['{elf:os-all-services}', '--out', '{output}']]
 ROOT=Path(__file__).resolve().parents[1]
@@ -49,6 +51,11 @@ class Model(prior.Model):
   for i in range(5):self.put64(self.p+p['seen_us']+i*8,1000000)
   self.read_callback=layout.address('read_word','apps/os/cpu.c')
   self.requests=[];self.crumb_trace=[]
+  # The OS stores no progress breadcrumb (include/sunstone_crumb.h): return_clock_progress still writes each changed
+  # close marker to return_clock_last, and the trace is read from those writes.
+  last=layout.address('return_clock_last','apps/os/cpu.c')
+  self.uc.hook_add(UC_HOOK_MEM_WRITE,lambda uc,access,address,size,value,data:self.crumb_trace.append((0x0204,value&0xffffffff)),
+                   begin=last,end=last+3)
   self.put32(self.owner+owner_fields['phase'],2)
   self.hooks={layout.address('a733_cpu_clock_burst'):lambda:0,
    layout.address('os_stop_requested'):lambda:0,
@@ -61,8 +68,6 @@ class Model(prior.Model):
  def now(self):self.put64(self.uc.reg_read(prior.fault.REGS[1]),1000100);return 1
  def request(self):self.requests.append((self.uc.reg_read(prior.fault.REGS[1]),self.uc.reg_read(prior.fault.REGS[2])));return 1
  def code(self,uc,a,size,unused):
-  if bytes(uc.mem_read(a,4))==bytes.fromhex('a1810bd4'):
-   self.crumb_trace.append((uc.reg_read(prior.fault.REGS[0]),uc.reg_read(prior.fault.REGS[1])))
   if a in self.hooks:
    uc.reg_write(prior.fault.REGS[0],self.hooks[a]());uc.reg_write(UC_ARM64_REG_PC,uc.reg_read(UC_ARM64_REG_LR));return
   super().code(uc,a,size,unused)

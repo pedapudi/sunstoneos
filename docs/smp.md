@@ -220,7 +220,7 @@ round trip 14,147, EL1 12,240). The rule allowed 24 instructions per EL0 send.
 The observe and supervised images take the cached diagnostic's source list and
 its patched kernel, and replace only the boot, vector, diagnostic and
 admission files (`a733_smp_observer` in
-[cmake/a733-smp-observe.cmake](../cmake/a733-smp-observe.cmake)). The build
+cmake/a733-smp-observe.cmake, deleted on 2026-12-14 with both images). The build
 patches one kernel instead of three, and the three CMake files have 200 lines
 instead of 325. Built from the same sources before the port changes, each
 image's instructions matched the previous build. Outside the 32 bytes of
@@ -370,7 +370,7 @@ affinity operations. Those are implemented natively: all eight physical cores
 reach their first FreeRTOS task context, pass the production barrier and 256
 shared atomic increments, and shut down to independently observed OFF. Task
 bodies, timer preemption on every core and sustained workloads remain modeled
-only. [Supervised startup](a733-smp-supervised.md) records the physical
+only. [Supervised startup](history/a733-smp-supervised-20261214.md) records the physical
 checkpoints; the [reference audit](a733-multicore-reference-audit.md) records the
 architectural decisions.
 

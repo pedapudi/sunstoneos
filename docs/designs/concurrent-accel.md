@@ -14,8 +14,8 @@ and "DMA, GPU and NPU completion timing" in [latency.md](../status/latency.md). 
 Before stage 1, every board record exercised the GPU and the NPU in separate images:
 
 - **The returning lifetime refused the NPU beside the GPU.** The OS's grant table (`apps/os/grants.c`) carried a refusal row for
-  that combination, because no host check composed the two retirements. The runner launches only the returning and the
-  resident lifetimes, and a resident run returns no DRAM output, so no measured combined run was possible.
+  that combination, because no host check composed the two retirements. The runner then launched only the returning and the
+  resident lifetimes, and a resident run returned no DRAM output, so no measured combined run was possible.
 - **Shared clock gates and the power-domain controller.** Both devices need the PCK-600 power-domain controller clock
   (R_CCU `+0x1ac` bit 0) and sit behind CCU bus gates in the same words: the NPU AHB gate (`+0x5c0` bit 6) beside the GPU
   AHB gate (bit 7), and the NPU MBUS gate (`+0x5e0` bit 18) beside the GPU MBUS gate (bit 16). The shared-resource manager

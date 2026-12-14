@@ -3,7 +3,7 @@
  * two atomics the application and the return supervisor read. */
 #include "os.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "cpu-return.h"
 #include "radio-quiesce.h"
 #include "a733_radio_result.h"
@@ -25,7 +25,7 @@ struct os_radio_result_descriptor os_radio_result_descriptor __attribute__((used
 /* The record version this image writes. Admission reads it from the image file and refuses the run when the runner's
  * decoder does not read that version (tools/board_images.py radio_record_admission). */
 const uint32_t os_radio_result_version __attribute__((used,retain)) = A733_RADIO_RESULT_VERSION;
-/* The radio's event timeline (apps/board/radio.h): only the image that publishes the record keeps it. */
+/* The radio's event timeline (apps/os/radio.h): only the image that publishes the record keeps it. */
 static struct radio_timeline timeline;
 struct radio_timeline *board_radio_timeline(void){return &timeline;}
 enum { RUNNING, SCANNED, DOWN, FAILED };

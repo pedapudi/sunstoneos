@@ -19,7 +19,7 @@
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_pins.h"
 #include "a733_clock_leases.h"
 #include "a733_clock_reference.h"

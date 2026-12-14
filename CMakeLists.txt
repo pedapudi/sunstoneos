@@ -206,7 +206,6 @@ include(cmake/a733-smp.cmake)
 include(cmake/a733-smp-cached.cmake)
 include(cmake/patch.cmake)
 include(cmake/a733-smp-cached-devices.cmake)
-include(cmake/a733-smp-observe.cmake)
 include(cmake/dma.cmake)
 include(cmake/npu.cmake)
 include(cmake/npu-startup.cmake)
@@ -226,7 +225,6 @@ include(cmake/gpu-freelist-service.cmake)
 include(cmake/gpu-irq.cmake)
 include(cmake/gpu-vm-memory.cmake)
 
-include(cmake/a733-smp-supervised.cmake)
 
 
 

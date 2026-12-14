@@ -20,7 +20,7 @@ p.add_argument('--image', type=Path, required=True)
 p.add_argument('--profile', choices=('os', 'finite'), required=True)
 p.add_argument('--output', type=Path, required=True)
 a = p.parse_args()
-names = ['board_application', 'a733_board_session', 'pvr_gpu_service_request', 'pvr_gpu_service_reply',
+names = ['pvr_gpu_service_request', 'pvr_gpu_service_reply',
          'gpu_application', 'a733_gpu_backend', 'a733_gpu_platform', 'a733_gpu_reserved',
          'pvr_gpu_service', 'a733_gpu_backend_external', 'a733_gpu_queue', 'pvr_compute_queue', 'pvr_compute_queue_client']
 image = Image(a.image, layout_names=names)
@@ -64,7 +64,7 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
     state = dict(time=100, live=1, waiting=0, sent=[], pending=0, collects=0,
                  sequence=0, phase=3, events=[], waits=0, wakes=0, expiries=0, untils=[])
     if a.profile == 'os':
-        gpu = image.address('gpu', '/apps/os/gpu.c'); board = image.address('board')
+        gpu = image.address('gpu', '/apps/os/gpu.c')
         for name in ('started', 'opened'): setf(gpu, 'os_gpu_state', name, 1)
         setf(gpu, 'os_gpu_state', 'epoch', 1, 8)
         put(image.address('os_gpu_client_task', '/apps/os/gpu.c'), 0x1234, 8)
@@ -74,7 +74,6 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
         setf(component, 'pvr_compute_queue', 'clients', submitter, 8)
         setf(component, 'pvr_compute_queue', 'client_count', 1)
         setf(submitter, 'pvr_compute_queue_client', 'completions', 0x8900, 8)
-        setf(field(board, 'board_application', 'session'), 'a733_board_session', 'deadline_us', 60000000, 8)
         service = field(gpu, 'os_gpu_state', 'service')
         hooks = {image.address(n): n for n in ('board_live', 'a733_smp_counter', 'xTaskGetCurrentTaskHandle',
             'xTaskGetTickCount', 'os_thermal_throttled', 'vTaskDelay', 'uxQueueMessagesWaiting', 'pvr_gpu_service_send_epoch',
@@ -176,5 +175,5 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
     results.append(dict(case=case, passed=True, model=state))
 a.output.parent.mkdir(parents=True,exist_ok=True)
 a.output.write_text(json.dumps(dict(passed=True, image_sha256=identity, profile=a.profile, cases=results, physical_access=False,
-    scope='Actual linked caller/backend boundaries; service replies, platform progress, lifetime and scheduler modeled. Device MMIO is unmapped and forbidden. No firmware or numerical execution.'), indent=2) + '\n')
+    scope='Actual linked caller/backend boundaries; service replies, platform progress, board liveness and scheduler modeled. Device MMIO is unmapped and forbidden. No firmware or numerical execution.'), indent=2) + '\n')
 print(f'PASS {len(results)} focused {a.profile} full-image boundary cases')

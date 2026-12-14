@@ -68,7 +68,7 @@ inputs = out / 'inputs'; inputs.mkdir()
 for number, name in enumerate(json.loads(models.read_text())['npu_models']):
     for k, path in enumerate(artifacts[name]['inputs']):
         shutil.copy(path, inputs / ('%02d-%d.bin' % (number, k)))
-includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board',
+includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/os/config',
             ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 exe = host_rtos.build(out / 'exe', [*UNITS, generated / 'npu-models.c'],
                       'os-npu-fault', defines=DEFINES, includes=includes,

@@ -1,5 +1,5 @@
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include <stdbool.h>
 #include "semphr.h"
 #include <stdatomic.h>

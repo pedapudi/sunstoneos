@@ -161,8 +161,7 @@ memory access. The design names that action.
   queued work with `vTaskDelay(1)`.
 - apps/accelerators/usb.c: eight USB polls,
   then one tick, independent of progress.
-- [platform/a733-smp-observe/usb_service.c](../platform/a733-smp-observe/usb_service.c):
-  one USB pass per tick.
+- platform/a733-smp-observe/usb_service.c (since removed): one USB pass per tick.
 
 **Cost.** Each state transition observed by a tick poll costs up to 1 ms of
 latency, and every waiting task wakes 1000 times per second. A GPU compute job
@@ -173,7 +172,7 @@ of execution plus 31 output round trips (section 1.6).
 completion, notifies the waiting task directly, and the waiter blocks on the
 notification with the deadline as its timeout. Driver state machines keep
 their bounded steps; the owner repeats steps while they report progress within
-a time budget, as [apps/board/usb0_service.h](../apps/board/usb0_service.h)
+a time budget, as [apps/os/usb0_service.h](../apps/os/usb0_service.h)
 does for USB0 (200 µs or 64 passes per burst). A service replies to a held
 request when the state changes; `NPU_SERVICE_WAIT` already works this way.
 
@@ -498,7 +497,7 @@ state what the multicore work must reach.
 ### USB0 evidence channel
 
 Baselines come from a host model of the shared
-loop in [apps/board/usb0_service.h](../apps/board/usb0_service.h) with a host
+loop in [apps/os/usb0_service.h](../apps/os/usb0_service.h) with a host
 that services a packet 20 µs after it is written; the model is not a maintained check.
 
 | Metric | Baseline | Budget |

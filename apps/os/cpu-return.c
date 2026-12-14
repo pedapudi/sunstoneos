@@ -9,7 +9,7 @@
 #include "quiesce.h"
 #include "application.h"
 #include "os.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_usb_platform.h"
 #include "platform.h"
 #include "sunstone_crumb.h"

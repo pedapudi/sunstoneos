@@ -107,8 +107,9 @@ data lies at `0x4140_0000` and RAM starts at `0x4160_0000`. The table builder
 read-only and executable at EL1 and EL0 (EL3 executes it too), to each further
 text block, and sets the read-only data block's level-2 entry to AP[2:1] = 0b11
 with UXN and PXN: read-only at EL1 and EL0 and executable at neither. It refuses
-a layout whose read-only data block does not end below the storage session at
-`0x41f0_0000`. Text, read-only data and
+a layout whose read-only data block does not end below `0x41f0_0000`, where
+the storage-maintenance image keeps its session page; the OS image places
+nothing there (`apps/os/link.patch`). Text, read-only data and
 data therefore each remain level-2 block entries: the first 128 MiB of DRAM is
 still 63 valid blocks and no level-3 table, so the TLB reach does not change.
 EL3 keeps its read-write entry for the block, because it writes the boot
@@ -116,7 +117,7 @@ record (`os_boot`, `apps/os/admission.c`) with translation off.
 
 The build identity is read-only data, so in the OS image it lies in this
 block. The EL3 launcher (`platform/a733-smp-supervised/launch.c`), the
-runner's launch request (`apps/board/prepare.py`) and the image check
+runner's launch request (`apps/os/prepare.py`) and the image check
 (`tools/check-a733-smp.py`) admit it from `0x4100_0000` to the end of the
 read-only data block, and only in a load segment that is not writable. The image
 check requires that block to start at most at `0x41a0_0000`, so the launcher and
@@ -124,8 +125,8 @@ the runner bound the identity by `0x41bf_ffe0`.
 
 With the uncached block linked, the device pool must end at or
 below `0x41c0_0000` (`ASSERT(... __device_pool_end <= 0x41c00000 ...)` in
-`platform/a733-smp-cached/link.ld`); without it, at or below the storage
-session at `0x41f0_0000` (`platform/a733-storage-maintenance/link.patch`).
+`platform/a733-smp-cached/link.ld`); without it, at or below `0x41f0_0000`
+(`platform/a733-smp-cached/link.ld`).
 The linker enforces those boundaries for the core. The application image
 grows within its own loader address range.
 

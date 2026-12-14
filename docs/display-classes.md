@@ -44,7 +44,7 @@ a new admitted owner; reconnect cannot publish an earlier sink's modes.
 An explicit mode request never selects a different timing as a fallback. Automatic
 selection checks preferred modes first, then the remaining discovered timings.
 Admission does not program a clock. The HDMI constructor accepts generic pixel
-timing and derives the exact hardware profile key used by the frozen session ABI.
+timing and derives the exact hardware profile key.
 The TV timing controller consumes that pixel timing. HDMI admits its existing
 exact 720p60 and 1080p60 analog profiles; an already prepared owner admits only its authenticated
 profile. DisplayPort admits its existing 720p60 profile by visiting timings as it
@@ -68,11 +68,10 @@ absolute deadline, asynchronous command completion and minimum delays. The
 interface does not infer voltages or physical pins from a model name.
 
 The board description records the LCD connector as four-lane DSI1 with no fitted
-panel. The DSI application copies that route and adds its authenticated session's
-selected panel, exact mode and preparation/enable steps before acquiring supplies.
-Native construction checks the panel identity and exact transport timing against
-this description. The existing session callback executes panel commands under the
-same retained resource ownership. Low-level callers without a board description
+panel. The standalone DSI application that selected a panel, mode and
+preparation/enable steps on that route has been deleted; an OS display service
+comes in a separate stream. Native construction checks the panel identity and
+exact transport timing against this description. Low-level callers without a board description
 retain their existing external authorization requirement.
 
 Two public Linux descriptions exercise the panel interface: Innolux P079ZCA and
@@ -92,8 +91,9 @@ in [the display source manifest](display-class-sources.json). Required legal
 notices are in [the notice file](display-panel-MIT.txt).
 
 The existing scanout and native ownership checks cover the composed retained DMA
-path. The DSI application fixture exercises supported authenticated 720p and 1080p
-sessions through board-route selection, panel description, actual native provider,
-PLL, pins, PMIC, IOMMU and scanout code with modeled hardware. Host success does
+path. The DSI application fixture, which exercised 720p and 1080p modes through
+board-route selection, panel description, native provider, PLL, pins, PMIC,
+IOMMU and scanout code with modeled hardware, was written for the deleted DSI
+application. Host success does
 not establish electrical compatibility, visible pixels, interrupt hotplug delivery,
 backlight operation or fault recovery. No panel is attached for physical tests.

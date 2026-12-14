@@ -43,16 +43,19 @@ uint64_t pvr_gpu_service_epoch(const struct pvr_gpu_service *s)
 {check(s == &gpu.service, 56); return model_epoch;}
 uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
 {return atomic_load(&r->completed);}
-/* The supervised lifetime: the returning branches (apps/os/cpu-return.c) are outside this model and not taken. */
-/* Link the actual registry, with no return requested in this supervised
- * thermal model. Its retained descriptor also references terminal callbacks;
- * reaching those callbacks is outside the model and fails the case. */
+/* The GPU is an optional service (apps/os/os-services.h): each open marks it opened, and each completed OPEN or
+ * RENDER_OPEN publishes it running. The service registry (apps/os/services.c) is outside this model. */
+static unsigned service_opens, service_ready;
+int os_service_open(enum os_service s){check(s==OS_SERVICE_GPU,66);++service_opens;return service_ready?1:0;}
+void os_service_ready(enum os_service s){check(s==OS_SERVICE_GPU,67);++service_ready;}
+/* Link the actual registry, with no stop requested in this thermal model. Its
+ * retained descriptor also references terminal callbacks; reaching those
+ * callbacks is outside the model and fails the case. */
 int os_stop_requested(void){return 0;}
 /* The quiesce step's application test and the untouched proof run only in a stop, which this model never requests. */
 int os_application_finished(void){check(0,44);return 0;}
 TaskHandle_t os_application_main_task(void){check(0,45);return NULL;}
 const struct ss_application ss_application={0};
-const struct ss_grant *ss_grant(void){check(0,41);return NULL;}
 unsigned pvr_gpu_service_quiesce(struct pvr_gpu_service *s,uint64_t deadline)
 {(void)s;(void)deadline;check(0,42);return 3;}
 int a733_gpu_backend_stopped(struct a733_gpu_backend *b,struct pvr_gpu_service *s)
@@ -173,7 +176,7 @@ static void scenario(void *unused)
             throttled=1;check(caller(thermal_entry)==0&&gpu.parked&&!gpu.opened&&!atomic_load(&gpu.waiting),11);
             throttled=0;check(caller(thermal_entry)==1&&!gpu.parked&&gpu.opened&&!atomic_load(&gpu.waiting),12);
         }
-        check(opens==2&&closes==2&&gpu.epoch==3,13);
+        check(opens==2&&closes==2&&gpu.epoch==3&&service_opens==2&&service_ready==2,13);
         /* Each close waits once for the published STOPPED phase, then reads one record. */
         check(polls==2&&event_waits==2&&event_wakes==2&&!deadline_wakes,18);
     }else if(mode==1||mode==2||mode==6){
@@ -239,7 +242,7 @@ static void scenario(void *unused)
         atomic_store(&gpu.component->create_pending,1);
         check(os_gpu_vulkan_open()==SS_GPU_VK_PENDING&&!sends,62);
         atomic_store(&gpu.component->create_pending,0);
-        check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&gpu.opened&&gpu.epoch==1&&opens==1,63);
+        check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&gpu.opened&&gpu.epoch==1&&opens==1&&service_ready==1,63);
         check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&sends==1&&!gpu.component->create_done,64);
         atomic_store(&board.fatal,1);
         check(!os_gpu_vulkan_deadline()&&os_gpu_vulkan_open()==SS_GPU_VK_LOST&&sends==1,65);

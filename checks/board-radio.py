@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the radio coordinator and changed session admission without protocol replay.
 
-apps/board/radio.c ships in two builds: the board image's, without the radio's interrupt and with no network, and the
+apps/os/board-radio.c ships in two builds: the board image's, without the radio's interrupt and with no network, and the
 OS image's (SUNSTONE_A733_RADIO_IRQ), whose client exchanges run on the network task. checks/board-radio.c is built and
 run once for each."""
 import argparse
@@ -39,7 +39,7 @@ def main():
     def preserve():
         dependencies = {Path(__file__).resolve(), ROOT / 'docs/board-radio.md'}
         dependencies.update(ROOT / path for path in [
-            'apps/board/radio.c', 'apps/board/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/board/identity.h',
+            'apps/os/board-radio.c', 'apps/os/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/os/identity.h',
             'checks/board-radio.c', 'checks/board-radio-session.c', 'network/sockring.c', 'network/sockring.h',
             'drivers/net/a733_radio.c', 'include/a733_radio.h',
             'drivers/net/aic8800_sdio_transport.c', 'include/aic8800_sdio_transport.h',
@@ -118,7 +118,7 @@ def main():
             run(name + '-link', [a.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections',
                 str(obj), str(digest_object), *(producers if name != 'board-radio-session' else []), '-o', str(artifact)])
             artifacts.append(artifact)
-        for index, source in enumerate(['apps/board/radio.c', 'drivers/net/a733_radio.c',
+        for index, source in enumerate(['apps/os/board-radio.c', 'drivers/net/a733_radio.c',
                                         'drivers/net/aic8800_sdio_transport.c',
                                         'drivers/net/a733_radio_entropy.c','drivers/net/a733_radio_platform.c','drivers/net/a733_radio_result.c']):
             artifact = out / ('native-' + str(index) + '.o')

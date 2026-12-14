@@ -51,7 +51,7 @@
 #define vApplicationPassiveIdleHook a733_cpu_idle
 #endif
 /* The board application's headers include the network stack's, which adds
- * its own requirements (apps/board/FreeRTOSConfig.h does the same). */
+ * its own requirements (apps/os/config/FreeRTOSConfig.h does the same). */
 #include "../../network/include/FreeRTOSConfig.h"
 #ifdef SS_SCHED_CLOCK_TEST_TIMERS
 #undef configUSE_TIMERS

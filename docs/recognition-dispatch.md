@@ -24,7 +24,7 @@ recognition. The option is off by default. It supports the existing resident
 compositions and supervised recorded recognition with two or eight inference
 workers. Eight workers require admitted A76 cores.
 Recorded GPU recognition composes with CPU clock control, the separate NPU
-application and performance commands in either lifetime. Eight-worker control
+application and performance commands. Eight-worker control
 requires admitted A76 cores. Supervised GPU builds exclude microphone and radio
 services (the radio owner, Wi-Fi or Bluetooth); resident CPU clock and NPU profiles are also restricted
 to recorded input. The NPU application does not accelerate mimus exact sums.
@@ -192,11 +192,9 @@ trustworthy after a GPU fault only if the GPU's MMU enforces its read-only
 mappings, which no board has shown for this recognition path. Caller waits
 now have fixed deadlines: two seconds from job submission and one second
 for a complete OPEN or CLOSE, shortened to the stop's bound once the OS stops
-(`os_stop_deadline_us`). Polling does not extend them. Supervised preparation binds the
-actual ELF's configuration, firmware, placement and interrupt/start entries
-to a reviewed GPU entry with explicit manual power removal and retention.
-See [the bounded reply design](designs/gpu-recognition-wait.md). In a resident
-image, after a GPU fault or when the recognizer's service window expires while
+(`os_stop_deadline_us`). Polling does not extend them.
+See [the bounded reply design](designs/gpu-recognition-wait.md). After a GPU
+fault, or when the recognizer's service window expires while
 the session is being opened or places
 calls, the supervisor's stop detail is `OS_STOP_DETAIL_GPU_LOSS`, and the next
 boot reads it from the retained fault slot and keeps OPEN refused.

@@ -12,7 +12,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "platform.h"
-#include "../../apps/board/application.h"
+#include "../../apps/os/board.h"
 #include "a733_usb_platform_native.h"
 
 #define ABSENT(name) platform_panic("absent service: " name, 0)
@@ -100,7 +100,7 @@ uint32_t os_usb_host_snapshot(void) { return 0; }
 /* The USB0 owner (apps/os/usb0.c) is not linked: board.c's fixed-state transport has no provider to fail. */
 void board_usb0_provider_fail(void *context) { (void)context; ABSENT("usb0 provider failure"); }
 /* Nor its stop registration (apps/os/client.c): there is no host controller to quiesce. Nor the USB2 interrupt's
- * binding (apps/board/host_irq.c), which reads the A733 distributor's state for its line: the line never fires here. */
+ * binding (apps/os/host_irq.c), which reads the A733 distributor's state for its line: the line never fires here. */
 int os_usb_quiesce_start(void) { return 1; }
 int board_host_irq_bind(void) { return 1; }
 void board_host_irq(void) { ABSENT("usb2 interrupt"); }

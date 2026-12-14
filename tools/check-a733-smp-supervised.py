@@ -1,35 +1,31 @@
 #!/usr/bin/env python3
-"""Prepare or launch one supervised RAM-only all-core observer; recovery is manual."""
+"""Prepare the launch bundle of a supervised RAM-only image: the SRAM launcher (platform/a733-smp-supervised/launch.c),
+the launch request, the contract and the image's segments. apps/cpu-runtime-qualification,
+tools/run-native-startup-probe.py and tools/prepare-board-bundles.py build their bundles with these helpers; this tool
+launches nothing, and the runner refuses a standalone image."""
 import argparse
 import hashlib
 import importlib.util
 import json
-import os
 from pathlib import Path
 import secrets
 import shutil
 import struct
 import subprocess
 import sys
-import time
-import fcntl
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location('smp_observe_base', ROOT / 'tools/check-a733-smp.py')
 base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)  # Library import; the old tool's main guard stays inactive.
 require, digest, artifact, save_json = base.require, base.digest, base.artifact, base.save_json
 image_parts, module, sync_file = base.image_parts, base.module, base.sync_file
-observer=base.module('supervised_observer',ROOT/'tools/check-a733-smp-observe.py')
 CONTRACT = base.CONTRACT
 REQUEST_MAGIC = 0x4153373353554c33
-MESSAGE_MAGIC, FRAME_MAGIC = 0x53534f53, 0x415337334f425331
-PRODUCT, SERIAL = 'sunstoneos cached SMP observer', 'sunstoneos-a733-smp-observe'
-WINDOW_TICKS = 20 * 24000000
 CONTRACT_MAGIC = 0x4153373353554333
 
 def request_bytes(build_address, build_id, epoch, generation, lease, reservation, admission_digest):
     require(len(build_id) == 32 and all(type(x) is int and 0 < x < 2**64 for x in (epoch, generation, lease)), 'Invalid launch identity.')
-    require(type(reservation) is int and 0 < reservation < 2**64 and len(admission_digest)==32 and any(admission_digest), 'Native reservation and session digest required.')
+    require(type(reservation) is int and 0 < reservation < 2**64 and len(admission_digest)==32 and any(admission_digest), 'Native reservation and admission digest required.')
     request = struct.pack('<8Q', REQUEST_MAGIC, 3, 128, epoch, generation, generation ^ (2**64-1), lease, build_address) + build_id + admission_digest
     contract = struct.pack('<6Q', 0, 3, 224, epoch, generation, generation ^ (2**64-1)) + build_id
     contract += struct.pack('<14Q', 0, 0, 0, 0, lease, 0, 0, 0, 0, 0, 0, 0, reservation, 0) + admission_digest
@@ -107,188 +103,17 @@ def validate_bundle(bundle):
     return prepared
 
 
-def request(sequence, prepared, challenge):
-    require(type(sequence) is int and 0 < sequence < 2**32 and len(challenge) == 32 and any(challenge), 'Invalid observer request.')
-    return struct.pack('<4I2Q', MESSAGE_MAGIC, sequence, 0x31, 48, prepared['epoch'], prepared['generation']) + challenge
-
-
-def response(frame, sequence, prepared, challenge):
-    """Validate the entire fixed frame before interpreting any reported success."""
-    require(len(frame) == 528, 'Incomplete or oversized observer response.')
-    require(struct.unpack_from('<4I', frame) == (MESSAGE_MAGIC, sequence, 0x80000031, 512), 'Response header/session sequence differs.')
-    p = frame[16:]
-    require(hashlib.sha256(p[:480]).digest() == p[480:], 'Observer frame digest differs.')
-    magic, version, size, status, epoch, generation, lease, start, end, deadline, mask = struct.unpack_from('<QII8Q', p)
-    require((magic, version, size) == (FRAME_MAGIC, 1, 512) and status in (0, 1), 'Unsupported observer frame.')
-    require((epoch, generation, lease) == (prepared['epoch'], prepared['generation'], prepared['lease']) and
-            p[80:112] == challenge and p[112:144] == bytes.fromhex(prepared['build_id']), 'Stale or mismatched observer identity.')
-    require(p[144:160] == bytes(16) and deadline >= WINDOW_TICKS, 'Invalid observer reserved fields/deadline.')
-    rows = [list(struct.unpack_from('<5Q', p, 160 + 40 * c)) for c in range(8)]
-    if status:
-        require(start == end == mask == 0 and not any(p[160:480]), 'Pending frame claims partial completion.')
-    else:
-        require(deadline - WINDOW_TICKS <= start <= end < deadline and mask == 255, 'Observer completion/time mask differs.')
-        require(all(r[0] == 32 and r[1] > 0 and r[2] > 0 and r[3] == 0 for r in rows) and rows[0][4] >= 32,
-                'Eight-core diagnostic criteria are not satisfied.')
-    return {'status':'pending' if status else 'success', 'epoch':epoch, 'generation':generation,
-            'lease':lease, 'build_id':prepared['build_id'], 'start_counter':start, 'end_counter':end,
-            'diagnostic_deadline':deadline, 'completed_mask':mask, 'cores':rows,
-            'frame_sha256':hashlib.sha256(frame).hexdigest()}
-
-
-def durable_frame(path, frame):
-    """Commit exact received bytes before any success/recovery classification."""
-    with path.open('xb') as stream:
-        stream.write(frame); stream.flush(); os.fsync(stream.fileno())
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try: os.fsync(fd)
-    finally: os.close(fd)
-
-
-class CaptureWindowExpired(RuntimeError):
-    """Local budget exhausted after no transfer or a complete valid reply."""
-
-
-def capture(exchange, prepared, challenge, evidence, record, save, deadline,
-            now=time.monotonic, pause=time.sleep):
-    """Only successful pending replies permit another bounded query; no retries."""
-    observed_deadline=None
-    for sequence in range(1, 769):
-        if now() >= deadline: raise CaptureWindowExpired('Observer capture deadline expired.')
-        packet = request(sequence, prepared, challenge)
-        frame = exchange(packet, min(500, max(1, int((deadline - now()) * 1000))))
-        result = response(frame, sequence, prepared, challenge)
-        require(observed_deadline is None or result['diagnostic_deadline']==observed_deadline, 'Observer deadline changed within a session.')
-        observed_deadline=result['diagnostic_deadline']
-        if now() >= deadline: raise CaptureWindowExpired('Valid observer response arrived after capture deadline.')
-        path = evidence / f'observer-{sequence:02}.bin'
-        durable_frame(path, frame)
-        record.setdefault('observer_frames', []).append({'path':path.name, **result})
-        if result['status'] == 'success':
-            record['scheduler_result'] = 'observed-success'
-            record['durable_result'] = {'path':path.name, 'sha256':result['frame_sha256']}
-            save(); return result
-        save()
-        pause(min(.025, max(0, deadline - now())))
-    raise CaptureWindowExpired('Observer exhausted its bounded pending-query budget.')
-
-
-
-
-
-
-
-
-
-
 def validate_admission(value, image_hash, identity=None, port=None):
-    """Validate native session fields, accepting optional recorded target fields.
-
-    The reservation is sent to native code. Historical DDR, survey, recovery and
-    records are optional metadata. The live session checks its target
-    and reserved result memory before upload.
-    """
+    """Validate a bundle's admission record: the native reservation, and the image, USB instance and port when the
+    record names them. The reservation is sent to native code."""
     require(type(value.get('reservation')) is int and 0 < value['reservation'] < 2**64,
             'Invalid native reservation identity.')
     if 'image_sha256' in value:
-        require(value['image_sha256'] == image_hash, 'Native session image differs.')
+        require(value['image_sha256'] == image_hash, 'The admission record names another image.')
     if identity is not None and 'identity' in value:
-        require(value['identity'] == identity, 'Native session covers another USB instance.')
+        require(value['identity'] == identity, 'The admission record names another USB instance.')
     if port is not None and 'port' in value:
-        require(value['port'] == port, 'Native session covers another port.')
-
-
-
-
-def device_software_sources(sources):
-    """A device tool's own source files plus this tool, the base tool and the observer tool."""
-    paths=dict(sources)
-    paths.update({'supervised-host-tool.py':Path(__file__),
-                  'base-host-tool.py':Path(base.__file__),
-                  'observer-host-tool.py':Path(observer.__file__)})
-    return paths
-
-
-
-
-
-
-def launch_once(transaction,observe,bundle,prepared,evidence,record,save,ready,*,result_key="scheduler_result",power_removal_reason=None):
-    require(not record.get('launch_attempted'), 'One supervised attempt only.')
-    base.preload(transaction,bundle,prepared,evidence)
-    require(int(transaction('readl','0x02050014').strip(),16)&1==0, 'Watchdog enabled before launch.')
-    ready()
-    record.update(execution_intent={'entry':0x52000,'epoch':prepared['epoch'],'generation':prepared['generation'],
-                  'native_elapsed_limit_ticks':24000,'recovery':'manual-usb-reconnect'},
-                  backup_sha256=prepared['_backup_hashes'].copy(),launch_attempted=True)
-    if power_removal_reason:
-        record.update(power_removal_required=True,power_removal_reason=power_removal_reason)
-        record['execution_intent']['recovery']='whole-board-power-removal'
-    save();started=time.monotonic();transaction('exe','0x52000');observe(started)
-    record['launch_protocol_complete']=True
-    record['complete']=record.get(result_key)=='observed-success'
-    record['manual_reconnect_required']=not record.get('clean_refusal',False)
-    save()
-
-
-def probe_clean_refusal(transaction,evidence,prepared,record,save,*,same_instance,transport_failed):
-    require(same_instance and not transport_failed, 'Refusal probe requires the unchanged original instance and no transport failure.')
-    require(not record.get('refusal_probe_attempted'), 'One refusal report probe only.')
-    record['refusal_probe_attempted']=True;save()
-    # The helper admits only a nonce-bound pre-RMR refusal, checks the disabled
-    # watchdog and verifies complete SRAM restoration. Any error propagates.
-    base.observe_refusal(transaction,evidence,prepared,record,save)
-    record.update(clean_refusal=True,manual_reconnect_required=False,rom_usable=True)
-    save()
-
-
-def finish_after_observation(record,save,quarantine,hold=base.hold_ownership):
-    if record.get('clean_refusal'):
-        require(record.get('refusal_probe_attempted') and record.get('sram_restored') and
-                record.get('rom_usable') and not record.get('transport_failed'),
-                'Clean refusal requires a verified report and actual SRAM restoration.')
-        if record.get('power_removal_required'):
-            # A nonce-bound pre-entry refusal proves no SD voltage switch ran.
-            record['power_removal_required']=False
-        record['ownership_release_permitted']=True;save()
-        return
-    retain_after_capture(record,save,quarantine,hold)
-
-
-def retain_after_capture(record,save,quarantine,hold=base.hold_ownership):
-    # A frozen snapshot does not stop CPUs or restore ROM. Reuse the existing
-    # coordinator hold on every post-entry outcome, including observed success.
-    # hold() never returns, so report the durable result before quarantine.
-    try:
-        record['manual_reconnect_required']=True
-        save()
-        try:
-            print('Diagnostic: '+str(record.get(record.get('result_key'),'unobserved'))+
-                  '. Manual reconnection required.',flush=True)
-        except OSError: pass  # A closed console must not skip quarantine.
-        quarantine()
-    finally:
-        hold()
-
-
-def run_session(args,bundle,prepared,ready,validate_entry,capture_device,*,
-                product,serial,bcd_device,capture_seconds,result_key,source_files=(),
-                description='Supervised native application; manual reconnection after capture',
-                power_removal_reason=None, capture_limit_seconds=None):
-    """Route supervised CLI launches through the runner; unsupported images fail admission."""
-    sys.path.insert(0, str(ROOT/'tools'))
-    import board
-    raise SystemExit(board.legacy_run(args, image=bundle/'image.elf'))
-
-
-def capture_observer_device(device,same,deadline,prepared,evidence,record,save):
-    challenge=secrets.token_bytes(32);record['challenge']=challenge.hex();save()
-    def exchange(packet,timeout):
-        same();require(device.write(0x02,packet,timeout=timeout)==len(packet),'Incomplete request.')
-        same();remaining=int((deadline-time.monotonic())*1000)
-        require(remaining>0,'Capture deadline expired after write.')
-        return bytes(device.read(0x81,528,timeout=min(timeout,remaining)))
-    return capture(exchange,prepared,challenge,evidence,record,save,deadline)
+        require(value['port'] == port, 'The admission record names another port.')
 
 
 def main(argv=None):
@@ -298,21 +123,9 @@ def main(argv=None):
     for name in ('image-manifest','admission'): prep.add_argument('--'+name,type=Path,help=argparse.SUPPRESS)
     prep.add_argument('--clang',default='clang-21')
     prep.add_argument('--lld',type=Path,default=Path.home()/'.cache/sunstoneos/host/usr/lib/llvm-21/bin/ld.lld')
-    live=sub.add_parser('launch')
-    for name in ('bundle','fel','evidence'):
-        live.add_argument('--'+name,type=Path,required=True)
-    live.add_argument('--supervised-manual-reconnect',action='store_true')
     args=parser.parse_args(argv)
-    if args.operation=='prepare':
-        result=prepare(args.image,args.image_manifest,args.admission,args.output.resolve(),args.clang,args.lld)
-        print(json.dumps(result,indent=2)); return 0
-    bundle=args.bundle.resolve(); prepared=validate_bundle(bundle)
-    return run_session(args,bundle,prepared,
-        lambda:None, lambda identity,port:None,
-        lambda device,same,deadline,record,save:capture_observer_device(
-            device,same,deadline,prepared,args.evidence,record,save),
-        product=PRODUCT,serial=SERIAL,bcd_device=0x0101,capture_seconds=19,
-        result_key='scheduler_result')
+    result=prepare(args.image,args.image_manifest,args.admission,args.output.resolve(),args.clang,args.lld)
+    print(json.dumps(result,indent=2)); return 0
 
 
 if __name__=='__main__':

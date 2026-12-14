@@ -2,7 +2,7 @@
  * network owner allocates socket rings in the kernel's space. */
 #include <sunstone_stack_callbacks.h>
 #include "check.h"
-#include "../board/radio.h"
+#include "../os/radio.h"
 #include "../os/application.h"
 #include "sunstone_deadline.h"
 #include "../../network/sockring.h"

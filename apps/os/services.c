@@ -228,7 +228,7 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry)
 /* Supervising task only, in a halt's quiet state (apps/os/cpu-return.c): the owners a halt keeps are the PMIC, USB0 and
  * thermal monitoring; every other service has stopped and reports nothing. Renewal follows those three exactly as
  * board_resident_renew follows the started services, so a halted board whose USB0 or thermal owner stops is reset. */
-/* BOARD_SERVICE_PMIC and BOARD_SERVICE_USB0 (apps/board/application.h, checked by apps/os/start.c), and thermal. */
+/* BOARD_SERVICE_PMIC and BOARD_SERVICE_USB0 (apps/os/board.h, checked by apps/os/start.c), and thermal. */
 #define HALT_SERVICES ((1u<<0)|(1u<<1)|(1u<<OS_TASK_THERMAL))
 int board_resident_halt_renew(void *supervisor)
 {

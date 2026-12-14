@@ -2,7 +2,7 @@
  * addresses from. EL1 cannot read the SID block, so EL3 reads the words once and publishes the copy. Cached start.S
  * clears BSS before this hook, so the record below keeps its value. */
 #include "os.h"
-#include "../board/identity.h"
+#include "identity.h"
 #include "a733_cpu_coherence.h"
 #include "a733_mmio.h"
 #include "boot.h"

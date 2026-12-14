@@ -100,7 +100,7 @@ and NPU. Three mechanisms prevent combination:
   different devices cannot be combined into one handler.
 - The board composition exposes one link-time application hook,
   `board_application_start` in
-  [application.h](../../apps/board/application.h). Twenty-three files define it,
+  [application.h](../../apps/os/board.h). Twenty-three files define it,
   so any two board applications produce duplicate symbols.
 - Eleven images, including I2S, HDMI, camera, GPU render and NPU runtime,
   define their own `a733_smp_diagnostic_start` and never use the board
@@ -375,7 +375,7 @@ watchdog renewal continues while services progress and stops when one stalls.
   sector range. It denies writes by default, backs up the range first and
   re-authorizes every write command. It reads each write back and binds the
   backup hash to the grant.
-- [storage-update.py](../../tools/storage-update.py) provides backup, prepare and
+- `tools/storage-update.py` (retired 2026-12-13) provides backup, prepare and
   restore flows.
 - Physical FEL recovery through the BOOT and GND pads is documented in the
   [board wiring record](../board-wiring.md).

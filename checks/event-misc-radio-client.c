@@ -1,4 +1,4 @@
-/* The radio client's wait (board_radio_client_wait and task_ready from apps/board/radio.c) on the real FreeRTOS kernel
+/* The radio client's wait (board_radio_client_wait and task_ready from apps/os/board-radio.c) on the real FreeRTOS kernel
  * and deadline runtime. The client is an OS service task: the owner's answers (owner_answer) and the network task's ring
  * publications (aic8800_netdev.c wake_app) wake it with xTaskNotifyGive on index 0, and its deadline waits take index 0.
  * The check shows that it sleeps until one of those or its own timers, never on the tick, and that ready work needs no

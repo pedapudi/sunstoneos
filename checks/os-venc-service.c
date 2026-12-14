@@ -21,7 +21,7 @@
  *                 with the first fault kept. */
 #include "host_rtos.h"
 #include "os.h"
-#include "../apps/board/application.h"
+#include "../apps/os/board.h"
 #include "a733_video_h264_encode.h"
 #include "application.h"
 #include "a733_gpu_resources.h"

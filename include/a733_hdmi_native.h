@@ -14,7 +14,7 @@ enum a733_hdmi_recovery_mode { A733_HDMI_INDEPENDENT_RECOVERY=0,
  * and retains all ownership until manual power removal, even if output cannot
  * be stopped. Supervised mode admits the non-DMA TV0 pattern or the distinct
  * retained-framebuffer profile, both720p60 limited-range. The latter requires
- * an actual immutable DE/memory provider; it never permits DMA reclamation. See docs/a733-smp-supervised.md for the RAM-only recovery policy.
+ * an actual immutable DE/memory provider; it never permits DMA reclamation. See docs/history/a733-smp-supervised-20261214.md for the RAM-only recovery policy.
  * Neither mode establishes drain or permits resource reuse. initial must
  * identify a qualified complete analog image, including charge-pump provenance.
  * No built-in profile or default epoch is provided. These physical facts cannot

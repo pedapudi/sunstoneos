@@ -8,7 +8,7 @@
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "perf.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_cpu_clock.h"
 #include "a733_mmio.h"
 #include "a733_perf_mode.h"

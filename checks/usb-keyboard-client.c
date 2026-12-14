@@ -1,10 +1,10 @@
 /* The fixture compiles the OS client (apps/os/client.c) whole: its actual mailbox, HID
  * callbacks and USB owner task, on the real FreeRTOS kernel under the host shim.
- * The board, the controller and the application are the fixture's. */
+ * The board, the controller, the application and the OS's service table are the fixture's; the service ids are the
+ * OS's (apps/os/os-services.h) and the no-deadline value is os.h's (the check writes it to os-limits.h). */
 #define SUNSTONE_BOARD_APPLICATION_PRIVATE_H
 #define SUNSTONE_OS_H
 #define SUNSTONE_OS_APPLICATION_H
-#define SUNSTONE_BOARD_BOOT_SESSION_H
 #include "host_rtos.h"
 #include "sunstone_app.h"
 #include "sunstone_host.h"
@@ -13,16 +13,15 @@
 #include "a733_usb2_native.h"
 #include "a733_typec_native.h"
 #include "a733_board_application.h"
+#include "os-services.h"
+#include "os-limits.h"
 #include <assert.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
-static const struct ss_grant grant={.devices=SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_STORAGE};
-/* The session deadline bounds the owner's precise waits (apps/os/client.c usb_return_wait). */
-static struct {void *handles[8];struct a733_usb2_native host;struct a733_typec_native typec;uint8_t sector[512];atomic_uint result;
-    struct {uint64_t deadline_us;} session;} board;
+static struct {void *handles[8];struct a733_usb2_native host;struct a733_typec_native typec;uint8_t sector[512];atomic_uint result;} board;
 static atomic_uint owner_notifications,application_notifications;
 static unsigned storage_submissions,storage_complete;
 /* The owner task: every wake the client sends it is a notification given to it. */
@@ -59,16 +58,21 @@ const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *n
 const struct sunstone_uvc_frame *a733_usb2_camera_acquire(struct a733_usb2_native *n){(void)n;assert(0);return NULL;}
 int a733_usb2_camera_release(struct a733_usb2_native *n,const struct sunstone_uvc_frame *f,uint64_t g,uint64_t s)
 {(void)n;(void)f;(void)g;(void)s;assert(0);return -1;}
-const struct ss_grant *ss_grant(void){return &grant;}
-int ss_live(void){return 1;}
-unsigned os_session_devices(void){return grant.devices;}
+/* The application runs and no stop has begun; every class call opens the USB host, an optional service. */
+int os_application_live(void){return 1;}
+static atomic_uint host_opens;
+int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);atomic_fetch_add(&host_opens,1);return 1;}
+int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return atomic_load(&host_opens)>0;}
 void board_fail(void *p){(void)p;assert(0);}
 void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)value;(void)caller;assert(0);}
-/* This mailbox check runs while the session is live, before return. */
+/* This mailbox check runs before any stop. */
 int os_stop_requested(void){return 0;}
 uint64_t os_stop_deadline_us(void){return 0;}
 /* The owner task body (board_host_task) is compiled but not run here. */
+void os_service_await(enum os_service s){(void)s;assert(0);}
+void os_service_ready(enum os_service s){(void)s;assert(0);}
+void os_service_absent(enum os_service s){(void)s;assert(0);}
 void os_usb_service_init(const struct os_usb_service_ops *o,void *c){(void)o;(void)c;assert(0);}
 int a733_usb2_generic_enable(struct a733_usb2_native *n){(void)n;assert(0);return 0;}
 void a733_usb2_set_input(struct a733_usb2_native *n,a733_usb2_input_emit f,void *c){(void)n;(void)f;(void)c;assert(0);}
@@ -77,8 +81,11 @@ int board_live(void *p){(void)p;return 1;}
 void os_application_host_observed(int ready){(void)ready;}
 void a733_usb2_native_lost(struct a733_usb2_native *n){(void)n;}
 int os_usb_service_input(const struct ss_input_event *e){(void)e;return 1;}
-void os_usb_service_connected(unsigned devices){(void)devices;}
-void os_usb_service_disconnected(unsigned devices){(void)devices;}
+/* The broker's attached classes (apps/os/usb-service.c), which the class calls answer from. */
+static atomic_uint attached;
+void os_usb_service_connected(unsigned devices){atomic_fetch_or(&attached,devices);}
+void os_usb_service_disconnected(unsigned devices){atomic_fetch_and(&attached,~devices);}
+unsigned os_usb_service_attached(void){return atomic_load(&attached);}
 #ifndef KEYBOARD_CLIENT_SOURCE
 #define KEYBOARD_CLIENT_SOURCE "../apps/os/client.c"
 #endif
@@ -114,6 +121,9 @@ static void test(void *unused)
 {
     (void)unused;
     uint8_t sector[512];
+    /* With no mass-storage device attached the read answers at once and posts nothing; the call opened the host. */
+    assert(ss_storage_read(7,sector)==SS_USB_NO_DEVICE&&!atomic_load(&owner_notifications)&&atomic_load(&host_opens)==1);
+    board.host.msc_mounted=1;os_usb_service_connected(OS_USB_STORAGE);
     assert(ss_storage_read(7,sector)==0);
     assert(atomic_exchange(&owner_notifications,0)==1);
     assert(serve()==1&&storage_submissions==1&&atomic_load(&storage.state)==2);
@@ -130,7 +140,7 @@ static void test(void *unused)
     assert(atomic_exchange(&application_notifications,0)==2);
     assert(ss_key_report(&report)==0);
     key(1);key(0);detach();
-    assert(ss_key_report(&report)==0);
+    assert(ss_key_report(&report)==SS_USB_NO_DEVICE);
 
     event.generation=11;attach();key(1);
     /* Hold the reader claim while the owner receives key-up. */
@@ -144,7 +154,7 @@ static void test(void *unused)
     assert(atomic_compare_exchange_strong(&keyboard.ready,&ready,2));
     detach();assert(keyboard_pending.invalidate&&!keyboard_pending.dirty);
     atomic_store_explicit(&keyboard.ready,0,memory_order_release);
-    keyboard_publish();assert(ss_key_report(&report)==0);
+    keyboard_publish();assert(ss_key_report(&report)==SS_USB_NO_DEVICE);
 
     /* Detaching another interface leaves the current snapshot intact. */
     event.generation=12;attach();key(1);
@@ -167,7 +177,7 @@ static void test(void *unused)
     assert(ss_key_report(&report)==1&&report.attachment==15&&report.data[2]==5);
     stress_sequence_base=report.sequence;
     other.type=SUNSTONE_HID_DETACH;other.usage=SUNSTONE_HID_KEYBOARD;
-    usb_input(NULL,&other);assert(ss_key_report(&report)==0);
+    usb_input(NULL,&other);assert(ss_key_report(&report)==SS_USB_NO_DEVICE);
 
     /* One owner publishes while the application consumes on another CPU. */
     event.generation=20;attach();

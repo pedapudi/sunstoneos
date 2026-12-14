@@ -58,7 +58,10 @@ BOOT0_STATE = {SMHC0_CLK: 0x81000003, SMHC0_BGR: 0x00010001, POW_MOD_SEL: 0,
                POW_VAL: 0x01155950, POW_VAL_SET_CTL: 1, PF_CFG0: 0x0f222222, PF_PUL0: 0x555,
                0x07090160:0x10000002, CCU:0xf8636300, CCU+0xa0:0xfe106300,
                CCU+0xa8:0, CCU+0xac:0, CCU+0x1908:0x08060806, CCU+0x1988:0x08060000,
-               0x03400000:0,0x03400118:0,0x03400218:0,0x03400318:0}
+               0x03400000:0,0x03400118:0,0x03400218:0,0x03400318:0,
+               # Crumb TAG with one boot-loop time the card gate recorded (include/a733_card_fel_gate.h); stage 2
+               # reads it at entry and puts it back before the OS entry, which these cases do not reach.
+               0x07090100:0xb0000729}
 # Admission's writes: PF6 pull-up, PF6 input, then the module clock gated,
 # moved to SYS_CLK24M / (2 * 30) and enabled.
 SELECTED = [(PF_PUL0, 0x1555), (PF_CFG0, 0x00222222), (SMHC0_CLK, 0x01000003),
@@ -616,7 +619,9 @@ def main():
         per_slot = [struct.unpack_from('<4Q', report, 128 + 32 * s) for s in range(2)]
         status, detail, selected, generation = fields[3], fields[4], fields[5], fields[6]
         assert fields[:3] == (REPORT_MAGIC, 1, 512) and report_writes[-1] == 0x47008200
-        assert not any(report[192:320]) and not any(report[376:]) and not any(report[112:128])
+        assert not any(report[192:320]) and not any(report[384:]) and not any(report[112:128])
+        # reserved1[23]: the TAG word as stage 2 read it at entry (the card gate's boot-loop times).
+        assert struct.unpack_from('<Q', report, 376)[0] == board.values[0x07090100], name
         assert struct.unpack_from('<Q', report, 368)[0] == gate_record, name
         sd=struct.unpack_from('<6Q',report,320)
         if status==11:

@@ -6,7 +6,7 @@
 #include "npu_declaration.h"
 #include "sunstone_crumb.h"
 #include "sunstone_npu_queue.h"
-#include "../board/application.h"
+#include "board.h"
 /* What the image uses of the NPU: one slot for the synchronous service, and under the ring the image's constant edges. */
 static struct npu_image_needs image_needs(const struct ss_npu_config *n)
 {

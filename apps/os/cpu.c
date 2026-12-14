@@ -17,7 +17,7 @@
 #include "sunstone_crumb.h"
 #include "cpu-return.h"
 #include "quiesce.h"
-#include "../board/application.h"
+#include "board.h"
 #include "application.h"
 #include "a733_cpu_clock.h"
 #include "a733_mmio.h"

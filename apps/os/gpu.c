@@ -7,7 +7,7 @@
 #include "sunstone_crumb.h"
 
 
-#include "../board/application.h"
+#include "board.h"
 #include "a733_fault.h"
 #include "a733_gpu_backend.h"
 #include "a733_gpu_queue.h"

@@ -14,7 +14,7 @@
 #include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_gpu_resources.h"
 #include "a733_platform_locks.h"
 #include "a733_power_domains.h"

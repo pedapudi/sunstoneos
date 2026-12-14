@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Run the native GPU finalizer over modeled service replies and stop proof.
 
-The actual OS request bounds, queue ownership checks, worker suspension,
-return receipt and CPU-completion gate execute. Firmware stop and queue APIs
-are model boundaries, covered separately by gpu-queue cases 31 through 33.
+The actual OS request bounds, queue ownership checks, worker suspension and
+return receipt, which names the boot record's epoch and generation, execute.
+Firmware stop and queue APIs are model boundaries, covered separately by
+gpu-queue cases 31 through 33.
 """
 import argparse
 import json
@@ -21,12 +22,11 @@ GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--image',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True)
-p.add_argument('--session',type=Path)
 p.add_argument('--case',action='append')
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
-types={'board_application','a733_board_session','pvr_gpu_service','pvr_compute_queue','pvr_compute_queue_client','a733_gpu_queue',
+types={'os_boot','pvr_gpu_service','pvr_compute_queue','pvr_compute_queue_client','a733_gpu_queue',
        'a733_gpu_platform','a733_pmic_consumer','a733_pmic_request','pvr_gpu_service_reply',
-       'pvr_gpu_service_request','ss_result','a733_gpu_render'}
+       'pvr_gpu_service_request','a733_gpu_render'}
 image=Image(a.image,types)
 identity=hashlib.sha256(a.image.read_bytes()).hexdigest()
 report_version,report_value=1,960000
@@ -46,11 +46,10 @@ with a.image.open('rb') as f:
                 if die.tag=='DW_TAG_variable' and die.attributes.get('DW_AT_name') and die.attributes['DW_AT_name'].value==b'gpu':
                     image.layouts['gpu_private']={d.attributes['DW_AT_name'].value.decode():d.attributes['DW_AT_data_member_location'].value
                         for d in die.get_DIE_from_attribute('DW_AT_type').iter_children() if d.tag=='DW_TAG_member'}
-epoch,generation=struct.unpack_from('<2Q',a.session.read_bytes(),24) if a.session else (123,456)
+epoch,generation=123,456
 rows=[]
 cases=('opened','thermal-parked','borrowed-job','no-completed-job','thermal-parked-no-jobs','sequence-mismatch','unconsumed-record',
              'stop-proof-missing','close-refused','park-failed','park-timeout','reply-epoch','queue-not-empty',
-             'late-finalizer','recognition-cutoff','finalizing-window','finalizing-expired','begin-expired',
              'peer-owed','peer-reserved','peer-submitted','peer-completion','recovering','irq-deferred')
 if 'render' in image.layouts['gpu_private']:
     cases += ('render-only', 'compute-and-render')
@@ -61,15 +60,13 @@ for case in cases:
     u=harness_machine()
     map_segments(u, image.segments, extra=((SCRATCH, 0x10000),))
     skip_crumbs(u,image)
-    u.mem_map(0x02050000,0x1000)  # WDT0: the live supervisor restarts the host-armed watchdog.
     def put(address,value,n=4):u.mem_write(address,int(value).to_bytes(n,'little'))
     def get(address,n=4):return int.from_bytes(u.mem_read(address,n),'little')
     def field(base,typ,name):return base+image.layouts[typ][name]
     def sf(base,typ,name,value,n=4):put(field(base,typ,name),value,n)
     gpu=image.address('gpu','/apps/os/gpu.c');service=field(gpu,'gpu_private','service')
     component=field(field(gpu,'gpu_private','queue'),'a733_gpu_queue','component')
-    power=field(gpu,'gpu_private','power');board=image.address('board')
-    session=field(board,'board_application','session')
+    power=field(gpu,'gpu_private','power')
     zero_jobs=case in ('no-completed-job','thermal-parked-no-jobs','render-only')
     render_jobs = 60 if case in ('render-only', 'compute-and-render') else 0
     if render_jobs:
@@ -92,11 +89,9 @@ for case in cases:
     sf(component,'pvr_compute_queue','completed_jobs',0 if zero_jobs else 7)
     sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
     put(image.address('os_gpu_client_task','/apps/os/gpu.c'),0x1234,8)
-    sf(session,'a733_board_session','deadline_us',60000000,8)
-    # The sealed session is the returning lifetime's (os_sealed, apps/os/sealed.c: ready, then the lifetime word 3): its
-    # finish requests the halt, which only a lifetime that stops accepts (os_stop_request, apps/os/cpu-return.c).
-    sealed=image.address('os_sealed');put(sealed+8,1);put(sealed+12,3)
-    sf(session,'a733_board_session','epoch',epoch,8);sf(session,'a733_board_session','generation',generation,8)
+    # The boot record EL3 admission published (apps/os/admission.c), whose epoch and generation the receipt names.
+    record=image.address('record','apps/os/admission.c')
+    sf(record,'os_boot','epoch',epoch,8);sf(record,'os_boot','generation',generation,8)
     peer=submitter+client_bytes
     if case.startswith('peer-'):
         sf(peer,'pvr_compute_queue_client','completions',0x8900,8)
@@ -110,8 +105,7 @@ for case in cases:
     state={'time':100,'operation':None,'ticket':0,'suspended':0,'requests':[],'exit':None}
     names=('board_live','a733_smp_counter','xTaskGetTickCount','xTaskGetCurrentTaskHandle',
            'a733_gpu_backend_stopped','pvr_gpu_service_send_epoch','pvr_gpu_service_collect',
-           'uxQueueMessagesWaiting','vTaskDelay','vTaskSuspend','board_fail','board_fail_note','platform_exit',
-           'os_session_devices')
+           'uxQueueMessagesWaiting','vTaskDelay','vTaskSuspend','board_fail','board_fail_note','platform_exit')
 
     hooks={image.address(name):name for name in names if name in image.symbols}
     def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
@@ -122,8 +116,6 @@ for case in cases:
         if name=='platform_exit':state['exit']=args[0];uc.emu_stop()
         elif name in ('board_fail','board_fail_note'):ret()
         elif name=='board_live':ret(1)
-        # The modeled session grants the GPU (SS_DEVICE_GPU): every image links the queue, the grant starts it.
-        elif name=='os_session_devices':ret(1<<4)
         elif name=='a733_smp_counter':ret(state['time']*24)
         elif name=='xTaskGetTickCount':ret(state['time']//1000)
         elif name=='xTaskGetCurrentTaskHandle':ret(0x1234)
@@ -156,46 +148,17 @@ for case in cases:
         u.emu_start(image.address(name),SCRATCH,count=2000000)
         assert state['exit'] is not None or u.reg_read(UC_ARM64_REG_PC)==SCRATCH,(case,'budget exhausted')
         return u.reg_read(UC_ARM64_REG_X0)
-    if case in ('recognition-cutoff','finalizing-window','finalizing-expired'):
-        state['time']=56000000 if case=='finalizing-window' else 57000000 if case=='finalizing-expired' else 55000000
-        if case!='recognition-cutoff':put(image.address('return_state','/apps/os/gpu.c'),1)
-        invoke('os_cpu_return_supervise')
-        # Past its cutoff the supervisor notes the progress site and requests the DEADLINE stop (target 4); inside
-        # the GPU's finalizing window it requests none.
-        assert state['exit'] is None,(case,state)
-        stopping=invoke('os_stop_requested')&0xffffffff,get(image.address('target','/apps/os/cpu-return.c'))
-        assert stopping==((0,0) if case=='finalizing-window' else (1,4)),(case,stopping)
-        if 'os_cpu_return_watchdog' in image.symbols:assert get(0x0205000c)==0x14af
-        assert not invoke('os_gpu_return_ready') and not state['requests'] and not state['suspended']
-        rows.append({'name':case,'passed':True,'stop':stopping})
-        continue
-    if case=='late-finalizer':state['time']=55000000
     result=invoke('os_gpu_retire') if zero_jobs else invoke('os_gpu_queue_return',6 if case=='sequence-mismatch' else 7)
-    success=case in ('opened','thermal-parked','begin-expired','no-completed-job','thermal-parked-no-jobs','render-only','compute-and-render')
+    success=case in ('opened','thermal-parked','no-completed-job','thermal-parked-no-jobs','render-only','compute-and-render')
 
-    assert bool(result)==success and state['suspended']==int(success),(case,result,state)
-    assert bool(invoke('os_gpu_return_ready'))==success
+    assert state['exit'] is None and bool(result)==success and state['suspended']==int(success),(case,result,state)
+    # os_gpu_return_ready (inlined in the image): the return state is 2 after a finalized return, 3 after an untouched one.
+    assert (get(image.address('return_state','/apps/os/gpu.c')) in (2,3))==success
     if success:
         raw=bytes(u.mem_read(image.address('os_gpu_return_report'),96))
         assert struct.unpack('<8Q',raw[:64])==(0x3152475033333741,report_version,64,epoch,generation,render_jobs + (0 if zero_jobs else 7),63,report_value)
         assert struct.unpack_from('<4Q',raw,64)==(19,7,3,1000030), 'Counters must be copied after suspension'
         (a.output/(case+'-gpu-report.bin')).write_bytes(raw)
-        text=b'MODEL ONLY GPU application output\n';u.mem_write(SCRATCH + 0x1000,text)
-        state['time']=57000000 if case=='begin-expired' else 56000000
-        if case!='begin-expired':invoke('os_cpu_return_supervise')
-        # ss_finish's record is the one admission published (os_result_memory, apps/os/application.c), here in scratch.
-        result_address=SCRATCH + 0x4000
-        put(image.address('published','/apps/os/application.c'),result_address,8)
-        put(image.address('published_capacity','/apps/os/application.c'),len(text),8)
-        fixed=image.address('ss_result_record')   # names the published record (status SS_RESULT_PUBLISHED)
-        sf(fixed,'ss_result','magic',0x31544c5553455241,8);sf(fixed,'ss_result','status',3,8)
-        sf(result_address,'ss_result','magic',0x31544c5553455241,8)
-        sf(result_address,'ss_result','status',1,8)
-        sf(result_address,'ss_result','payload_bytes',len(text),8)
-        invoke('os_cpu_return_begin',SCRATCH + 0x1000,len(text))
-        assert state['exit']==(0x738 if case=='begin-expired' else None),(case,state)
-        assert bool(invoke('os_stop_requested'))==(case!='begin-expired')
-        (a.output/(case+'-result.bin')).write_bytes(u.mem_read(result_address,56))
         assert state['requests']==([] if parked else [2])+[enums['PVR_GPU_SERVICE_PARK']]
     else:assert get(image.address('os_gpu_return_report'),8)==0
     rows.append({'name':case,'passed':True,'requests':state['requests'],'worker_suspensions':state['suspended']})

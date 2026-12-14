@@ -365,7 +365,7 @@ int main(int argc,char **argv)
         const uint8_t length=vectors[7][2];vectors[7][81]^=1;vectors[7][2]=0xff;inject(7);wait_sup_raw();idle();
         assert(!key_adds&&!ports&&eapol_tx==1);m.now=supplicant.deadline;step();
         /* The handshake's bound passes with nothing held, as with a wrong passphrase: the handshake failed, the transport
-         * stays up, and the pair retires and detaches for the next association (apps/board/radio.c recovery). */
+         * stays up, and the pair retires and detaches for the next association (apps/os/board-radio.c recovery). */
         assert(supplicant.state==AIC8800_SUPPLICANT_FAILED&&transport.state!=AIC8800_TRANSPORT_FAULT&&
             !aic8800_security_open(&security));
         vectors[7][2]=length;inject(7);settled();assert(supplicant.dropped_eapol==1&&!key_adds); /* taken and dropped */
@@ -380,7 +380,7 @@ int main(int argc,char **argv)
     if(!strcmp(argv[2],"window")) {
         /* The board's receive ownership: the session's management stage drives the transport only through the
          * dispatcher, discards ordinary data and drains events and diagnostic records, as a733_radio.c and
-         * apps/board/radio.c do. */
+         * apps/os/board-radio.c do. */
         assert(aic8800_dispatch_init(&dispatcher,&transport));window=1;
         /* window-events: the board's interrupt mode. The owner polls only when the transport reports work or the
          * controller latches the card's function interrupt, and otherwise sleeps to the transport's next deadline. */

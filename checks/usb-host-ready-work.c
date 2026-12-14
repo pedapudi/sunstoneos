@@ -45,7 +45,7 @@ int gicv3_spi_rearm(const struct gicv3_spi *s)
 {assert((host_critical_depth()||host_in_isr())&&s->intid==187);
  assert(!stopped_source);if(gic)gic[0x114/4]|=BIT(27);++rearms;return 1;}
 #ifndef SUNSTONE_HOST_IRQ_SOURCE
-#define SUNSTONE_HOST_IRQ_SOURCE "../apps/board/host_irq.c"
+#define SUNSTONE_HOST_IRQ_SOURCE "../apps/os/host_irq.c"
 #endif
 #include SUNSTONE_HOST_IRQ_SOURCE
 static int delayed_read(void *c,uint32_t off,uint32_t *v)

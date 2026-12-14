@@ -48,7 +48,7 @@ def main():
 
     common = [args.cc, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
               '-fsanitize=address,undefined', '-ffunction-sections', '-fdata-sections']
-    os_flags = [ '-Wno-unused-function', '-Iapps/board',
+    os_flags = [ '-Wno-unused-function', '-Iapps/os/config', '-Iapps/os',
                 '-Iplatform/a733-smp-cached', '-Inetwork/include',
                 '-I' + str(args.freertos / 'include'),
                 '-I' + str(args.freertos / 'portable/GCC/ARM_CR82')]
@@ -72,7 +72,10 @@ def main():
                 (['-pthread'] if name == 'event' else []) + ['-MD', '-MF', dep, '-c', unit, '-o', obj])
             dependencies.update((ROOT / p).resolve() for p in shlex.split(dep.read_text().replace('\\\n', ' ').split(':', 1)[1]))
             objects.append(obj)
-        run('link-' + name, [args.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections',
+        # The sanitizer registers every global through the asan_globals sections, which GNU ld keeps whole through
+        # their __start_/__stop_ references unless start-stop-gc is on. Without it the static task-stack bounds of
+        # os_npu_start (apps/os/npu.c) keep the bootstrap task and its startup code, which no case here runs.
+        run('link-' + name, [args.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections', '-Wl,-z,start-stop-gc',
                             *objects, *(['-pthread'] if name == 'event' else []), '-o', output / name])
     cases = [('host', []), ('host', ['failure']), ('host', ['refused']), ('host', ['jobfault']), ('host', ['graph']), ('host', ['info']),
              *[('interleave', [str(i)]) for i in range(6)],

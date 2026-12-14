@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 /* A driver-level measurement of what the AIC8800 firmware itself can move, with no IP stack on the data path
- * (SUNSTONE_RADIO_CEILING builds only; apps/board/radio.c runs it in place of the local exchange's phases, and
+ * (SUNSTONE_RADIO_CEILING builds only; apps/os/board-radio.c runs it in place of the local exchange's phases, and
  * tools/lan_peer.py --ceiling is its peer).
  *
  * 1. TX: the radio owner packs prebuilt 1,500-byte IPv4 UDP datagrams to the peer, as many as the data worker takes (up

@@ -15,8 +15,9 @@ The generation changes whenever an allocation slot is reused.
 The compact profile takes `__device_pool_size` in multiples of 4 KiB.
 For example, `-Wl,--defsym=__device_pool_size=65536` reserves 64 KiB of backing.
 Without a size declaration, the linker reserves no backing or records.
-It refuses partial pages and a pool that would overlap the session or an
-uncached mapping.
+It refuses partial pages, a pool that would leave the image's RAM reservation
+(below `0x41f00000` in the cached SMP image, `platform/a733-smp-cached/link.ld`)
+and a pool that would overlap an uncached mapping.
 
 The `.device_pool` section reserves memory without adding upload bytes.
 For the compact profile, it places one lease record per backing page

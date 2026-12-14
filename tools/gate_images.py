@@ -40,9 +40,12 @@ IMAGES = {
         '-DSUNSTONE_USB_HOST_DEVICES=127',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     # The OS image with the all-services application (apps/all-services), whose application reads the CPU clock line.
+    # Its NPU worker needs the shufflenet artifacts map, the same host file as ret-npu-load's (see there); without it
+    # apps/all-services/cmake/application.cmake refuses to configure.
     'os-all-services': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=all-services',
+        '-DSUNSTONE_COMPOSE_ARTIFACTS={cache}/build/npu-board/session-artifacts.json',
     ], 'target': 'sunstone-a733-os-all-services', 'elf': 'sunstone-a733-os-all-services.elf'},
     'card-fel-recovery': {'configure': [
         '-DSUNSTONE_A733_CARD_FEL_RECOVERY=ON',
@@ -51,7 +54,10 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
-    # the returning NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md)
+    # the returning NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md). Its artifacts map
+    # (name -> model, inputs, references of the catalogue models) is a host file made by hand on 2026-10-24; no tool in
+    # the tree writes it, and its shufflenet-v2-published entry comes from the vendor SDK example, so the gate cannot
+    # rebuild it. The file name is that file's, not a board session's.
     'ret-npu-load': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_MIMUS_BOARD_APPLICATION=ON',
@@ -70,10 +76,6 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=g2d-check',
     ], 'target': 'sunstone-a733-os-g2d-check', 'elf': 'sunstone-a733-os-g2d-check.elf'},
-    'ret-audio': {'configure': [
-        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=audio-returning',
-        '-DSUNSTONE_APPLICATION_audio-returning_ROOT={source}/apps/audio-returning',
-    ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf'},
     # the returning RTC alarm image (apps/rtc-alarm), whose fault return checks/os-rtc-fault-return.py runs
     'ret-rtc': {'configure': [
         '-DSUNSTONE_APPLICATION=rtc-alarm',
@@ -126,7 +128,7 @@ IMAGES = {
         '-DSUNSTONE_LATENCY_PRECISE=ON',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
     # the bar image with the stage 3b NPU load (apps/latency/npu.h): stage 1b's relu at eight jobs in flight, alone before the
-    # streams and in the middle two of four busy sub-phases, with the NPU's owner, interrupt and producer on CPU0; the session's
+    # streams and in the middle two of four busy sub-phases, with the NPU's owner, interrupt and producer on CPU0; its
     # inputs are the ones checks/latency-npu.py rebuilds from the npu-graphs fixture
     'ret-latency-npu': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
@@ -230,7 +232,7 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=OFF',
     ], 'target': [
-        'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
+        'a733-smp-cached-diagnostic', 'sunstone-a733-smp-cached-devices',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
     # the image that links the services a core option selects: the invalidation task, whose deadline owners
     # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.
@@ -243,7 +245,7 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=radio-scan',
     ], 'target': 'sunstone-a733-os-radio-scan', 'elf': 'sunstone-a733-os-radio-scan.elf'},
-    # The returning Bluetooth diagnostic selects its controller workload from the session.
+    # The Bluetooth diagnostic selects its case from its input file /input/case (apps/bluetooth-check/main.c).
     'ret-bluetooth-check': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=bluetooth-check',
@@ -256,7 +258,7 @@ IMAGES = {
     ], 'target': 'sunstone-a733-os-ssh-shell', 'elf': 'sunstone-a733-os-ssh-shell.elf'},
 }
 for profile in ('ret-gpu', 'ret-ssh-shell', 'ret-latency', 'ret-vdec', 'ret-h264-decode', 'ret-hevc-decode',
-                'ret-venc', 'ret-audio', 'os-usb-ledger', 'os-deadline-owners',
+                'ret-venc', 'os-usb-ledger', 'os-deadline-owners',
                 'ret-bluetooth-check'):
     shipping = IMAGES[profile]
     IMAGES[profile + '-kcfi'] = dict(shipping, configure=[*shipping['configure'],

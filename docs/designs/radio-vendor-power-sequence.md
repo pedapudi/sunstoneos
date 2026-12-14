@@ -92,7 +92,7 @@ pins are unpowered ([service stages](radio-service-stages.md)).
 
 The finite observer `apps/power-supply-observe` already reads the PMIC bytes;
 the pin-block words come from the existing read-only bundle reader
-(`apps/board/radio-facts.json`).
+(`apps/os/radio-facts.json`).
 
 ## The native sequence follows the vendor order
 

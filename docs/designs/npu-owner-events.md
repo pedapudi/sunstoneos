@@ -25,7 +25,7 @@ service slot. Registered tasks remain suspended or blocked after retirement.
 Replies enter their queue before the service notifies the client. A client
 collects without blocking, waits until an absolute two-second reply limit,
 then checks the queue again. Fault images retain their eight-second window.
-The earlier session or stop cutoff bounds each window.
+Once the OS stops, the stop cutoff bounds each window (`apps/os/npu.c`).
 
 A ready interrupt-bound service waits indefinitely for a request. An active
 job waits for its interrupt or controller deadline. GIC propagation, full idle
