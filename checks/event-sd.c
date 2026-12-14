@@ -14,7 +14,6 @@
 #include <stdlib.h>
 #include <string.h>
 #define WAIT_INDEX SS_NOTIFY_REQUEST_WAIT
-#define REGISTER_RECHECK_US 100u
 static atomic_int ready;
 static TaskHandle_t owner_task, test_task;
 static _Atomic(TaskHandle_t) owner;
@@ -33,11 +32,7 @@ static unsigned return_checks;
 static int os_stop_requested(void){return mode==14&&++return_checks>1;}
 /* The returning lifetime: the card closes at the stop (apps/os/sd_owner.c os_sd_closing). */
 static int os_sd_closing(void){return os_stop_requested();}
-static struct { struct { atomic_uint pmic_ready; } shared; } providers;
-static _Atomic(TaskHandle_t) pmic_waiter;
 static struct a733_mmc_platform platform;
-static uint64_t deadline;
-static struct {uint64_t lifetime_deadline_us;} config={UINT64_MAX};
 static uint64_t sd_deadline(uint64_t value){return value;}
 static unsigned polls,retained,events,served;
 static int completed;
@@ -49,7 +44,6 @@ unsigned sunstone_deadline_notify_index(void)
 enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p)
 {
     assert(p==&platform);++polls;
-    if(mode==4 && now_us()>=deadline)return a733_mmc_platform_retain(p);
     return completed?A733_MMC_COMPLETE:A733_MMC_PENDING;
 }
 enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform *p)
@@ -62,9 +56,6 @@ static const struct os_sd_hw hardware;
 static const struct os_sd_hw *hw;
 static _Atomic uint64_t idle_us,wake_count,first_us;
 static _Atomic uint32_t owner_core_mask;
-static _Atomic uint64_t read_started_us,read_closed_us,read_sleep_us,read_wakes,read_irq_recheck;
-static _Atomic uint32_t read_owner_cores,irq_entry_count[8],irq_stray_count;
-static atomic_uint close_proven;
 static atomic_uint storage_state;
 static atomic_uint_fast64_t entry_ttbr0;
 static volatile uint8_t entry_seen, entry_tagged;      /* sd_owner.c: the owner's address space at its first instruction */
@@ -260,23 +251,8 @@ static void event(void *p)
     ++events;
     BaseType_t woken=pdFALSE;
     if(mode==2)vTaskNotifyGiveIndexedFromISR(test_task,WAIT_INDEX,&woken);   /* a stray hint on the waiting index */
-    else if(mode==3||mode==5){completed=1;vTaskNotifyGiveFromISR(owner_task,&woken);}
-    else if(mode==19)completed=1;
-    else if(mode==6){atomic_store_explicit(&providers.shared.pmic_ready,1,memory_order_release);os_sd_pmic_ready();}
-    else if(mode==10)completed=1;
     else if(mode==8){completed=1;vTaskNotifyGiveFromISR(owner_task,&woken);}
     (void)p;portYIELD_FROM_ISR(woken);
-}
-static void worker(void *unused)
-{
-    (void)unused;owner_task=xTaskGetCurrentTaskHandle();assert(sunstone_deadline_register());
-    deadline=now_us()+500000u;
-    enum a733_mmc_platform_result r=read_drive(deadline);
-    if(mode==3||mode==5||mode==10||mode==19)assert(r==A733_MMC_COMPLETE&&polls==(mode==5?1u:mode==10?4u:2u)&&!retained);
-    else assert(r==A733_MMC_RETAINED&&retained==1&&polls==3);
-    assert(read_wakes==(mode==5?0u:mode==10?3u:mode==4?2u:1u));
-    assert(read_irq_recheck==(mode==4?2u:mode==19?1u:0u));
-    xTaskNotifyGiveIndexed(test_task,SS_NOTIFY_DEADLINE);vTaskSuspend(NULL);
 }
 /* The owner's publication of the open's result, as a task at a scripted time (modes 1 and 2). */
 static void publisher(void *unused)
@@ -329,33 +305,6 @@ static void test(void *unused)
         assert(wait_ready()==1);assert(now_us()==123456u);
         assert(host_switches()-initial<=switch_bound(1,mode==2)); /* Finite tick waits exceed this before the publication. */
         puts(mode==1?"PASS ready publication wakes its waiter once":"PASS a stray hint on the waiting index leaves the wait for the open");
-    } else if(mode==3||mode==4||mode==5||mode==10||mode==19){
-        owner_task=host_task_create("sd-read",worker,NULL,3);
-        if(mode==10)host_irq_at(now_us()+250,event,NULL);
-        else if(mode!=4)host_irq_at(now_us()+123456,event,NULL);
-        if(mode==5){/* A hint precedes the owner's predicate check. */completed=1;}
-        assert(sunstone_deadline_wait_until(now_us()+600000)==SUNSTONE_DEADLINE_NOTIFIED);
-        assert(mode==4?now_us()==500000:mode==5?now_us()==0:mode==10?now_us()==300:mode==19?now_us()==500000-OS_SD_PAUSE_US:now_us()==123456);
-        if(mode==5)assert(polls==1);
-        puts("PASS read IRQ completion or retained absolute-deadline fault");
-    } else if(mode==6||mode==7){
-        owner_task=test_task;
-        if(mode==6)host_run_at(now_us()+123456,event,NULL);
-        uint64_t initial=host_switches();
-        assert(read_pmic_ready()==(mode==6));assert(!pmic_waiter);
-        uint64_t switched=host_switches()-initial;
-        printf("PASS PMIC ready publication or one absolute startup expiry: %llu switches\n",(unsigned long long)switched);fflush(stdout);
-        assert(switched<=switch_bound(mode==6,0));   /* mode 6's publication is a script step */
-    } else if(mode==11){
-        struct ss_storage_owner_stats before={0},after={0};
-        assert(!ss_storage_owner_stats(&before));
-        atomic_store(&close_proven,1);atomic_store(&read_owner_cores,1);
-        assert(ss_storage_owner_stats(&before));
-        assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_EXPIRED);
-        assert(ss_storage_owner_stats(&after));
-        assert(after.wakes==before.wakes&&after.elapsed_us-before.elapsed_us==1000000u);
-        assert(after.asleep_us-before.asleep_us==1000000u&&!after.irq_recheck);
-        puts("PASS retired SD loader: zero owner wakes in one measured idle second");
     } else if(mode==9){
         platform.stage=READY;platform.core.state=SUNXI_MMC_READING;
         assert(controller(&platform)==A733_MMC_PENDING&&core_polls==1);

@@ -111,8 +111,9 @@ EXCLUDED = [
     (r'^drivers/usb/(?!a733_usb_platform\.c$)|^apps/os/usb0\.c$|^apps/os/client\.c$|^platform/a733/typec_native\.c$',
      'the USB controllers, Type-C and the USB2 owner: board.c gives a fixed-state USB device transport instead; the '
      'platform adapter a733_usb_platform.c is linked'),
-    (r'^drivers/storage/(sunxi_mmc|sunxi_sdio|sdio_card|a733_mmc_platform|a733_mmc_platform_native)\.c$',
-     'the SD/MMC and SDIO hosts; storage cases link platform/qemu-os/sd_hw.c, a RAM card'),
+    (r'^drivers/storage/(sunxi_mmc|sunxi_sdio|sdio_card|a733_mmc_platform|a733_mmc_platform_native)\.c$|^apps/os/large_sd\.c$',
+     'the SD/MMC and SDIO hosts and the SD0 binding: every image links platform/qemu-os/sd_hw.c, a RAM card, under the '
+     'SD0 owner'),
     (r'^drivers/i2c/a733_twi(_native)?\.c$', 'the TWI controller adapter: mmio.c models S_TWI0 and the PMIC behind it'),
     (r'^drivers/gpu/gicv3_spi\.c$', 'the GICv3 SPI helper: board.c supplies gicv3_spi_mask, _rearm and _masked'),
     (r'^drivers/dram/', 'the DRAM decode probe, which needs the A733 DRAM controller'),
@@ -129,7 +130,7 @@ EXCLUDED = [
 ]
 # Sources the virtual board links that the image does not: apps/board/main.c, which the image links patched as
 # os-image/main.c, and the GPU call stub.
-ADDED = ['apps/board/main.c', 'runtime/gpu_call.S']
+ADDED = ['apps/board/main.c', 'runtime/gpu_call.S', 'platform/qemu-os/sd_hw.c']
 _IMAGE_SOURCES, _IMAGE_SOURCES_LOCK = {}, threading.Lock()
 
 
@@ -755,10 +756,10 @@ def main():
 
     def build_storage_write(name='build-storage-write', extra_defines=()):
         """The storage-write application on the write-capable owner (apps/os/sd_owner.c) over the board's RAM-disk card."""
-        image = Image(out / name, extra_defines=['-DSUNSTONE_A733_OS_SD_WRITE=1', *extra_defines],
-                      extra_sources=['apps/os/sd_owner.c', 'platform/qemu-os/sd_hw.c', 'drivers/storage/a733_storage_bounds.c'])
+        # Its session grants card writes, with the runner's bounds blob as the first input (apps/os/sd_owner.c write_granted).
+        image = Image(out / name, extra_defines=list(extra_defines))
         application = image.application('storage-write', ['apps/storage-write-test/main.c', 'apps/storage-write-test/sha256_ce.S'],
-                                        run_us=55_000_000, result_bytes=512)
+                                        devices=['card-write'], run_us=55_000_000, result_bytes=512)
         # Catch unexpected FAT reservations without overriding the registry's newlib allocator.
         application[1].append((ROOT / 'drivers/storage/fat32_rw.c',
                                ('-Drealloc=qemu_fat_realloc', '-Dfree=qemu_fat_free')))

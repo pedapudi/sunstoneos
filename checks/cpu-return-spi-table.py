@@ -70,7 +70,7 @@ void fixture_monitor_mapping(void){
         index = flags.index(option)
         del flags[index:index+2]
     flags += ['-I'+str(args.tree/'apps/os'), '-I'+str(args.tree/'platform/a733-smp-cached'),
-              '-USUNSTONE_A733_HW_FACTS', '-USUNSTONE_A733_OS_SD_WRITE',
+              '-USUNSTONE_A733_HW_FACTS',
               '-USUNSTONE_A733_OS_GPU', '-USUNSTONE_BOARD_USB2_IRQ',
               '-DSUNSTONE_A733_OS_RADIO_SCAN=1']
     if 'gpu' in profile:

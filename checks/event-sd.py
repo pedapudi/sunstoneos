@@ -47,20 +47,11 @@ def short_readiness_context(patch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--case', action='append', choices=('production', 'idle-mutant', 'ready-mutant', 'route', 'platform', 'register', 'async', 'idle', 'patch', 'stats', 'concurrent', 'progress', 'bounds'))
+    parser.add_argument('--case', action='append', choices=('production', 'idle-mutant', 'ready-mutant', 'route', 'platform', 'async', 'idle', 'patch', 'concurrent', 'progress', 'bounds'))
     args = parser.parse_args()
-    selected=set(args.case or ('production','idle-mutant','ready-mutant','route','platform','register','patch','stats','concurrent','progress','bounds'))
+    selected=set(args.case or ('production','idle-mutant','ready-mutant','route','platform','patch','concurrent','progress','bounds'))
     args.output.mkdir(parents=True, exist_ok=True)
     owner = (ROOT/'apps/os/sd_owner.c').read_text()
-    native = (ROOT/'apps/os/large_sd.c').read_text()
-    waits = '\n'.join(function(native, name) for name in ('read_sleep_until','os_sd_pmic_ready', 'read_pmic_ready', 'read_wait_until', 'read_drive','ss_storage_owner_stats'))
-    # The interrupt-to-loader wake timing that read_sleep_until and ss_storage_owner_stats use, as large_sd.c declares it;
-    # the host has no generic timer, so the counter reads the deadline clock at 24 ticks per microsecond.
-    a = native.index('static _Atomic uint64_t irq_notified_ticks;')
-    timing = native[a:native.index('static int read_sleep_until', a)]
-    counter = '__asm__ volatile("isb\\n mrs %0, cntvct_el0" : "=r"(value) :: "memory");'
-    assert timing.count(counter) == 1, 'the loader no longer reads the generic counter'
-    waits = timing.replace(counter, 'value = sunstone_deadline_now_us() * 24u;') + waits
     entry = function(owner, 'owner_main')
     entry = entry.replace('__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr));', 'ttbr=0;')
     tag = 'entry_tagged = xTaskGetApplicationTaskTag(NULL) != NULL;'
@@ -96,7 +87,7 @@ def main():
     os_wait = application[application.index('struct os_waiter {'):application.index('static atomic_uint main_wake_pending;')] + '\n'.join(function(application, n) for n in ('os_application_main_task', 'os_notify_waiter', 'os_wake', 'os_application_wake_task',
                          'os_wait_begin', 'os_wait_end', 'application_wait_event',
                          'call_unless', 'application_wait_until_unless', 'os_application_wait_unless'))
-    production = (states+'\n'+group+'\n'+declared+'\n'+os_wait+'\n'+function(platform_source,'controller')+'\n'+waits+'\n'+
+    production = (states+'\n'+group+'\n'+declared+'\n'+os_wait+'\n'+function(platform_source,'controller')+'\n'+
                   function(owner,'owner_open_allowed')+'\n'+function(owner,'publish_ready')+'\n'+
                   function(owner,'open_card')+'\n'+entry+'\n'+
                   '\n'.join(function(owner,n) for n in ('is_write','bound_from_now','os_sd_write_progress','main_wait','open_published','main_request_done'))+'\n'+
@@ -110,7 +101,7 @@ def main():
     sources = ['checks/event-sd.c', 'runtime/deadline.c']
     exe = host_rtos.build(args.output/'current', sources, 'event-sd', includes=[args.output], flags=['-Wno-unused-function'],defines=['SUNXI_MMC_READ_ONLY=1'])
     logs = []
-    for case in (*range(9), 19) if 'production' in selected else ():
+    for case in (0, 1, 2, 8) if 'production' in selected else ():
         run = subprocess.run([str(exe), str(case)], capture_output=True, text=True, env=environment(), timeout=30)
         (args.output/f'case-{case}.log').write_text(run.stdout+run.stderr)
         assert not run.returncode, (case, run.stdout, run.stderr)
@@ -154,11 +145,6 @@ def main():
         run=subprocess.run([str(mutant),'9'],capture_output=True,text=True,env=environment(),timeout=30)
         (directory/'result.log').write_text(run.stdout+run.stderr)
         assert run.returncode,'platform ignores IRQ wait hint'
-    if 'register' in selected:
-        run=subprocess.run([str(exe),'10'],capture_output=True,text=True,env=environment(),timeout=30)
-        (args.output/'case-10.log').write_text(run.stdout+run.stderr)
-        assert not run.returncode,run.stdout+run.stderr
-        logs.append(run.stdout.strip())
     if 'async' in selected:
         run=subprocess.run([str(exe),'8'],capture_output=True,text=True,env=environment(),timeout=30)
         (args.output/'case-8.log').write_text(run.stdout+run.stderr)
@@ -300,20 +286,14 @@ def main():
             (directory/'result.log').write_text(run.stdout+run.stderr)
             assert run.returncode and sampler in run.stderr, (name, run.stdout+run.stderr)
             mutants[name] = text
-    if 'stats' in selected:
-        run=subprocess.run([str(exe),'11'],capture_output=True,text=True,env=environment(),timeout=30)
-        (args.output/'case-11.log').write_text(run.stdout+run.stderr)
-        assert not run.returncode,run.stdout+run.stderr
-        logs.append(run.stdout.strip())
-    # The image routes INTID 193 only when it links the card binding (the SD write owner or the large-region loader).
+    # Every image links the SD0 owner, so every image routes INTID 193 to it, unconditionally.
     if 'route' in selected:
-        publisher=(ROOT/'apps/os/main.patch').read_text()
-        assert publisher.index('atomic_store_explicit(&providers.shared.pmic_ready,1,memory_order_release);')<publisher.index('if(os_sd_pmic_ready)os_sd_pmic_ready();')
         tables=(ROOT/'apps/os/image-tables.c').read_text()
-        condition='#if defined(SUNSTONE_A733_OS_SD_WRITE) || defined(SUNSTONE_A733_OS_LARGE_SD)\n'
-        assert condition+'extern void os_sd_irq' in tables
-        assert condition+'    {193,0,0xd8,os_sd_irq},' in tables
-        print('PASS card route only in images that link the card binding')
+        for line in ('extern void os_sd_irq(void);', '    {193,0,0xd8,os_sd_irq},'):
+            a=tables.index(line)
+            before=tables[:a].rstrip('\n').rsplit('\n',1)[-1]
+            assert tables.count(line)==1 and not before.lstrip().startswith('#if'), line
+        print('PASS card route in every image')
     print('\n'.join(logs))
     (args.output/'result.json').write_text(json.dumps({'passed': True, 'physical_access': False,
         'cases': len(logs), 'mutations_refused': [*mutants,'core-batch-poll','readiness-patch-short-context'],

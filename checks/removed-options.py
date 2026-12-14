@@ -45,10 +45,14 @@ REMOVED = {
                             '(os_granted(OS_GRANT_NPU))',
     'SUNSTONE_A733_OS_NPU_QUEUE': 'every OS image links the NPU ring; the session\'s in_flight above one selects it',
     'SUNSTONE_A733_OS_NPU_OBSERVE': 'every OS image links the NPU observer; the session\'s observe flag selects it',
+    'SUNSTONE_A733_OS_SD_WRITE': 'every OS image links the SD0 owner and its bounded writer; the session\'s card-write grant '
+                                 '(SS_DEVICE_CARD_WRITE) enables writes within the bounds that are its first input',
 }
 # Uses that stay on purpose: (tree-relative path, option) -> reason.
 ALLOWED = {
     ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_CPU_RETURN'):
+        'drops the entry from a build directory configured before the removal',
+    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_SD_WRITE'):
         'drops the entry from a build directory configured before the removal',
     ('tools/host_admission.py', 'SUNSTONE_A733_OS_CPU_RETURN'):
         'builds the admission harness of an image built before the removal from that image\'s own flags',

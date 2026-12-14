@@ -218,8 +218,9 @@ card configuration.
 ### The stage 4 image and its two sessions
 
 The resident image is the SSH shell application built with the radio station
-and card writes (`-DSUNSTONE_APPLICATION=ssh-shell -DSUNSTONE_A733_OS_RADIO_SCAN=ON
--DSUNSTONE_A733_OS_SD_WRITE=ON`; MicroPython is on by default). It admits the
+(`-DSUNSTONE_APPLICATION=ssh-shell -DSUNSTONE_A733_OS_RADIO_SCAN=ON`; MicroPython
+is on by default); its session grants card writes (`--device card-write`, with
+the card's bounds as the first input). It admits the
 resident and returning lifetimes. In the resident lifetime the station serves
 the network up to its lifetime deadline, and the SSH service and the shell
 take a zero finish time as no deadline.
@@ -248,7 +249,7 @@ network from `/sunstone/wifi/` on the card. The steps for port 3-1, with `IMG`
 the built ELF and `S` a work directory:
 
 ```
-tools/session.py build IMG --out S/t --input S/bounds.bin --device radio \
+tools/session.py build IMG --out S/t --input S/bounds.bin --device radio --device card-write \
     --device-profile radio-scan --run-us 300000000        # omit --run-us for production
 apps/os/card.py cold-session S/t/template/session.bin --image IMG \
     --link-check BUILD/os-image/sunstone-a733-os-ssh-shell/link-check.json \

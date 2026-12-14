@@ -1,11 +1,11 @@
 /* The storage service (docs/sd-card.md, "The storage service"): the card's FAT32 data partition, mounted when the OS
  * starts, whatever the radio, SSH or network is doing. An image links it when its application lists
- * sunstone-a733-os-storage in LIBRARIES; the image is then write-capable (SUNSTONE_A733_OS_SD_WRITE).
+ * sunstone-a733-os-storage in LIBRARIES (and with the SSH service, which serves the card's files through it).
  *
- * The write bounds are the session's first input. The runner admits that input as the card's bounds for every
- * write-capable image (tools/storage_bounds.py admit), so in such an image it is the session's storage authority, not
- * the application's data. The service checks it against the sealed session's input fact before the SD0 owner verifies
- * it against the card (apps/os/sd_owner.c). Bounds that the owner refuses leave the volume mounted read-only.
+ * The volume is writable when the session grants card writes (SS_DEVICE_CARD_WRITE): its write bounds are then the
+ * session's first input, which the runner admits with the coordinator's approval (tools/storage_bounds.py admit) and the
+ * SD0 owner checks against the sealed session and verifies against the card (apps/os/sd_owner.c). A session without the
+ * grant, and bounds that the owner refuses, leave the volume mounted read-only.
  *
  * One worker task owns the mounted volume and every file and directory descriptor. SSH, the shell, the Wi-Fi and
  * Bluetooth settings and the application reach the volume through its queue; none of them mounts, unmounts or closes
@@ -452,29 +452,15 @@ static int mount_failed(unsigned step, int status)
     return -(int)(step << 8 | ((unsigned)-status & 255u));
 }
 
-/* The session's first input, checked against its fact in the sealed session: the bytes the runner admitted. */
-static int session_bounds(const uint8_t **blob, size_t *bytes)
-{
-    unsigned inputs = 0;
-    const struct ss_input_fact *in = os_session_inputs(&inputs);
-    if (!in || !inputs || !in[0].bytes) return 0;
-    const uint8_t *p = (const uint8_t *)(uintptr_t)in[0].address;
-    uint8_t hash[32];
-    storage_digest_bytes(p, (size_t)in[0].bytes, hash);
-    if (memcmp(hash, in[0].sha256, sizeof hash)) return 0;
-    *blob = p;
-    *bytes = (size_t)in[0].bytes;
-    return 1;
-}
-
-/* Open the card under the session's bounds, or for reading when the owner refuses them, and mount the volume.
- * Steps: 1 memory, 3 device, 4 probe, 5 mount, 6 file table, 7 private directories, 9 no session bounds, 10 card. */
+/* Open the card under the session's write grant (apps/os/sd_owner.c, os_sd_session_bounds), or for reading when the
+ * session grants no writes or the owner refuses the bounds, and mount the volume.
+ * Steps: 1 memory, 3 device, 4 probe, 5 mount, 6 file table, 7 private directories, 10 card. */
 static int mount_card(void)
 {
     const uint8_t *blob;
     size_t bytes;
-    if (!session_bounds(&blob, &bytes)) return -(9 << 8);
-    if (!os_sd_writes_enable(blob, bytes) && !os_sd_reads_open()) return -(10 << 8);
+    const int granted = os_sd_session_bounds(&blob, &bytes);
+    if (!(granted && os_sd_writes_enable(blob, bytes)) && !os_sd_reads_open()) return -(10 << 8);
     writable = os_sd_file_writable();
     struct fwr_config *c = &card.config;
     if (!os_sd_file_device(&c->device)) return mount_failed(3, 0);

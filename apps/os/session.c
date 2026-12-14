@@ -149,6 +149,8 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     if(session_extent(raw,bytes,SS_EXTENT_USB_MEMORY,NULL))REFUSE(A733_DECODE_EXTENT);
 #endif
     if(!time_server_valid(raw,bytes,h->devices))REFUSE(A733_DECODE_EXTENT);
+    /* The card-write grant names its bounds: the session's first input (apps/os/sd_owner.c os_sd_session_bounds). */
+    if((h->devices&SS_DEVICE_CARD_WRITE)&&!session_extent(raw,bytes,SS_EXTENT_INPUTS,NULL))REFUSE(A733_DECODE_EXTENT);
     /* The headset device is retired: a Bluetooth headset is a Hands-Free peer of the bluetooth device's HFP gateway
      * (include/sunstone_classic.h), and no image grants bit 3. */
     if(h->devices&SS_DEVICE_AUDIO_HEADSET)REFUSE(A733_DECODE_DEVICES);

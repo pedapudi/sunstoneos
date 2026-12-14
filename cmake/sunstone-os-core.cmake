@@ -2,7 +2,6 @@
 include("${CMAKE_CURRENT_LIST_DIR}/latency-instrumentation.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/codegen-align.cmake")
 option(SUNSTONE_A733_OS "Build the integrated OS image" OFF)
-option(SUNSTONE_A733_OS_SD_WRITE "OS image whose SD0 owner task writes the card under runner-admitted bounds (write-capable: the runner needs a coordinator approval record)" OFF)
 option(SUNSTONE_A733_OS_SD_SDR104_200 "Use 200 MHz SDR104 at 1.8 V on SMHC0" ON)
 option(SUNSTONE_A733_OS_USB_CLASSES "OS input, serial and camera host services" OFF)
 option(SUNSTONE_A733_OS_USB_JPEG "OS camera MJPEG hardware decoder" OFF)
@@ -69,6 +68,15 @@ if(DEFINED CACHE{SUNSTONE_A733_OS_CPU_RETURN})
   endif()
   unset(SUNSTONE_A733_OS_CPU_RETURN CACHE)
 endif()
+# SUNSTONE_A733_OS_SD_WRITE is removed the same way: every OS image links the SD0 owner and its bounded writer, and the
+# session's SS_DEVICE_CARD_WRITE grant, with the bounds as its first input, decides whether the card is written.
+if(DEFINED CACHE{SUNSTONE_A733_OS_SD_WRITE})
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    message(WARNING "SUNSTONE_A733_OS_SD_WRITE is removed and ignored: every OS image links the card's write path, and the "
+      "session's card-write grant enables it (docs/sd-card.md)")
+  endif()
+  unset(SUNSTONE_A733_OS_SD_WRITE CACHE)
+endif()
 if(NOT SUNSTONE_A733_OS AND NOT SUNSTONE_A733_OS_CORE AND NOT SUNSTONE_A733_OS_HELLO)
   return()
 endif()
@@ -88,9 +96,9 @@ set(os_usb_return OFF)
 # lifetime.
 if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail" OR SUNSTONE_APPLICATION STREQUAL "usb-webcam" OR
    SUNSTONE_APPLICATION STREQUAL "usbserial-probe" OR SUNSTONE_APPLICATION STREQUAL "esp-flash")
-  if(NOT SUNSTONE_A733_OS_USB_CLASSES OR SUNSTONE_A733_OS_USB_JPEG OR SUNSTONE_A733_OS_SD_WRITE OR
+  if(NOT SUNSTONE_A733_OS_USB_CLASSES OR SUNSTONE_A733_OS_USB_JPEG OR
      SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_A733_OS_GPU OR SUNSTONE_A733_OS_DMA)
-    message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires USB classes without JPEG, SD writes, radio, GPU or DMA")
+    message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires USB classes without JPEG, radio, GPU or DMA")
   endif()
   if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
     set(os_usb_failure_test ON)
@@ -205,10 +213,9 @@ set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/ide
   network/ssh/ssh_session.c network/ssh/ssh_shell.c network/ssh/ssh_token.c network/ssh/ssh_commands.c
   network/ssh/ssh_pipe.c
   apps/os/ssh-info.c apps/os/obs-view.c apps/os/console.c)
-if(SUNSTONE_A733_OS_SD_WRITE)
-  # One SD0 owner task serves the loader's reads and the FAT32 write service (apps/os/sd_owner.c); the SD core is built with its write path.
-  list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_update.c drivers/storage/storage_wait.c)
-endif()
+# One SD0 owner task serves the loader's reads and the FAT32 write service (apps/os/sd_owner.c); the SD core is built with
+# its write path, which writes only within the bounds that the session grants (SS_DEVICE_CARD_WRITE, docs/sd-card.md).
+list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_update.c drivers/storage/storage_wait.c)
 set(os_patches "${os_root}/apps/os/boot.patch" "${os_root}/apps/os/continue-sealed.patch" "${os_root}/apps/os/vectors.patch")
 set(os_link_base "${storage_build}/link.ld")
 if(SUNSTONE_A733_OS_USB_CLASSES)
@@ -246,9 +253,7 @@ if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   list(APPEND os_added apps/os/bluetooth-measure.c)
 endif()
 if(SUNSTONE_A733_OS_RADIO_SCAN)
-  if(SUNSTONE_A733_OS_SD_WRITE)
-    list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c)
-  endif()
+  list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c)
   list(APPEND os_added apps/os/radio_scan.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
   # It is in every radio station image; a session that declares the bluetooth device starts it.
@@ -660,25 +665,21 @@ add_library(sunstone-a733-os-core OBJECT EXCLUDE_FROM_ALL ${os_sources})
 if(SUNSTONE_ACCEL_NSI_COUNTERS)
   target_compile_definitions(sunstone-a733-os-gpu PRIVATE SUNSTONE_ACCEL_NSI_COUNTERS=1)
 endif()
-# The loader's SD0 binding (apps/os/large_sd.c) holds three 128 KiB transfer buffers, so an image links it only when
-# it reads or writes the card in large pieces: SUNSTONE_A733_OS_SD_WRITE, or an application that lists sunstone-a733-os-sd in its
-# LIBRARIES (add_sunstone_image decides). Without it the loader's weak stubs report no device and authorize no pins.
+# The SD0 binding of the owner task and the loader (apps/os/large_sd.c), which every OS image links (add_sunstone_image).
 add_library(sunstone-a733-os-sd OBJECT EXCLUDE_FROM_ALL "${os_root}/apps/os/large_sd.c")
 target_link_libraries(sunstone-a733-os-sd PRIVATE sunstone-os-settings)
 list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
 # The storage service (apps/os/storage.c, include/sunstone_storage.h): the card's FAT32 data partition, mounted when the OS
-# starts under the session's write bounds, and the one FAT32 writer for SSH, the settings and the application. An image
-# links it when its application lists sunstone-a733-os-storage in LIBRARIES, in a write-capable build; the definition
-# puts its start entry in the image's tables (apps/os/os-services.h).
-if(SUNSTONE_A733_OS_SD_WRITE)
-  set(os_storage_sources apps/os/storage.c network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
-  list(TRANSFORM os_storage_sources PREPEND "${os_root}/")
-  add_library(sunstone-a733-os-storage OBJECT EXCLUDE_FROM_ALL ${os_storage_sources})
-  target_link_libraries(sunstone-a733-os-storage PRIVATE sunstone-os-settings)
-  target_include_directories(sunstone-a733-os-storage PRIVATE "${os_root}/network" "${os_root}/network/ssh")
-  target_compile_definitions(sunstone-a733-os-storage PRIVATE SUNSTONE_A733_OS_STORAGE=1 INTERFACE SUNSTONE_A733_OS_STORAGE=1)
-  list(APPEND os_external_inputs ${os_storage_sources})
-endif()
+# starts, writable under the session's card-write grant and read-only without it, and the one FAT32 writer for SSH, the
+# settings and the application. An image links it when its application lists sunstone-a733-os-storage in LIBRARIES; the
+# definition puts its start entry in the image's tables (apps/os/os-services.h).
+set(os_storage_sources apps/os/storage.c network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+list(TRANSFORM os_storage_sources PREPEND "${os_root}/")
+add_library(sunstone-a733-os-storage OBJECT EXCLUDE_FROM_ALL ${os_storage_sources})
+target_link_libraries(sunstone-a733-os-storage PRIVATE sunstone-os-settings)
+target_include_directories(sunstone-a733-os-storage PRIVATE "${os_root}/network" "${os_root}/network/ssh")
+target_compile_definitions(sunstone-a733-os-storage PRIVATE SUNSTONE_A733_OS_STORAGE=1 INTERFACE SUNSTONE_A733_OS_STORAGE=1)
+list(APPEND os_external_inputs ${os_storage_sources})
 # The SSH service (apps/os/ssh.c): the SSH transport over the shell every image links (network/ssh), Monocypher's primitives, pinned in sources.lock.json
 # (python3 tools/fetch-sources.py monocypher), and libcrux's ML-KEM-768 (third_party/libcrux-mlkem768). An image links it when its application lists sunstone-a733-os-ssh in
 # LIBRARIES; the definition puts its start entry in the image's tables (apps/os/os-services.h).
@@ -686,13 +687,11 @@ set(os_monocypher "${SUNSTONE_SOURCE_CACHE}/monocypher-4.0.2/src")
 if(EXISTS "${os_monocypher}/monocypher.c")
   set(os_ssh_sources apps/os/ssh.c apps/os/board-name.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
     network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c network/ssh/ssh_mlkem.c
-    network/ssh/ssh_editor.c network/ssh/ssh_file_commands.c apps/os/ssh-control.c)
-  if(SUNSTONE_A733_OS_SD_WRITE)
-    # The card's files for SFTP and the file commands (struct ss_ssh files) come from the storage service, which the image
-    # then links too; the host identity and login keys on the card are read on its worker.
-    list(APPEND os_ssh_sources network/ssh/ssh_identity.c)
-  endif()
-  if(SUNSTONE_A733_OS_SD_WRITE AND SUNSTONE_APPLICATION STREQUAL "ssh-shell")
+    network/ssh/ssh_editor.c network/ssh/ssh_file_commands.c apps/os/ssh-control.c
+    # The card's files for SFTP and the file commands (struct ss_ssh files) come from the storage service, which an image
+    # with the SSH service links too; the host identity and login keys on the card are read on its worker.
+    network/ssh/ssh_identity.c)
+  if(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
     list(APPEND os_ssh_sources apps/os/ssh-settings.c apps/os/ssh-wifi-settings.c apps/os/ssh-bluetooth-settings.c)
   endif()
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
@@ -709,11 +708,6 @@ if(EXISTS "${os_monocypher}/monocypher.c")
     target_compile_definitions(sunstone-a733-os-ssh PUBLIC SUNSTONE_MICROPYTHON=1)
   elseif(SUNSTONE_MICROPYTHON AND SUNSTONE_APPLICATION STREQUAL "ssh-shell")
     message(FATAL_ERROR "Fetch the SSH interpreter with tools/fetch-sources.py micropython")
-  endif()
-  if(SUNSTONE_A733_OS_SD_WRITE)
-    target_compile_definitions(sunstone-a733-os-ssh PRIVATE SSH_FILES=1)
-  else()
-    target_compile_definitions(sunstone-a733-os-ssh PRIVATE SSH_NO_FILE_PROVIDER=1)
   endif()
   if(SUNSTONE_SSH_PROFILE)
     target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_SSH_PROFILE=1)
@@ -879,16 +873,9 @@ get_target_property(os_link sunstone-a733-os-core LINK_OPTIONS)
 list(FILTER os_link EXCLUDE REGEX "Map,")
 set_property(TARGET sunstone-a733-os-core PROPERTY LINK_OPTIONS "${os_link}")
 target_link_options(sunstone-a733-os-core PRIVATE "-Wl,-Map,${os_build}/image.map")
-# The loader's SD0 binding is read-only: the core has no write path (checks/sd-read-only.py scans the image).
-if(SUNSTONE_A733_OS_SD_WRITE)
-  # The write-capable build: the SD core keeps its write path, and the loader's binding and the owner task know it.
-  set_source_files_properties("${os_root}/apps/os/large_sd.c" "${os_root}/apps/os/sd_owner.c" PROPERTIES COMPILE_DEFINITIONS OS_SD_WRITE=1)
-  # The bounded writer's rule in the native register filter exists only where the bounds object is linked.
-  set_source_files_properties("${os_root}/drivers/storage/a733_mmc_platform_native.c" PROPERTIES COMPILE_DEFINITIONS A733_MMC_BOUNDED_WRITER=1)
-else()
-  set_source_files_properties("${os_root}/drivers/storage/sunxi_mmc.c" "${os_root}/drivers/storage/a733_mmc_platform.c"
-    "${os_root}/drivers/storage/a733_mmc_platform_native.c" PROPERTIES COMPILE_DEFINITIONS SUNXI_MMC_READ_ONLY=1)
-endif()
+# The SD core keeps its write path in every OS image; the native register filter admits a write only within bounds that
+# the owner bound for the session's card-write grant (apps/os/sd_owner.c write_granted).
+set_source_files_properties("${os_root}/drivers/storage/a733_mmc_platform_native.c" PROPERTIES COMPILE_DEFINITIONS A733_MMC_BOUNDED_WRITER=1)
 if(SUNSTONE_CONTROL_IRQ)
   if(SUNSTONE_LATENCY OR SUNSTONE_IRQ_COUNT)
     message(FATAL_ERROR "The control interrupts, the latency recorder and the interrupt counter each wrap vApplicationIRQHandler")
@@ -966,9 +953,6 @@ endif()
 if(NOT SUNSTONE_TLBI_ISSUER STREQUAL "")
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_TLBI_ISSUER=${SUNSTONE_TLBI_ISSUER}
     SUNSTONE_TLBI_PERIOD_TICKS=${SUNSTONE_TLBI_PERIOD_TICKS} SUNSTONE_TLBI_CORE=${SUNSTONE_TLBI_CORE})
-endif()
-if(SUNSTONE_A733_OS_SD_WRITE)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_SD_WRITE=1)
 endif()
 if(SUNSTONE_A733_OS_DMA)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_DMA=1)

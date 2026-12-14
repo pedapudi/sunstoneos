@@ -1,11 +1,12 @@
 #ifndef SUNSTONE_STORAGE_H
 #define SUNSTONE_STORAGE_H
-/* The card for an application, in an image built with SUNSTONE_A733_OS_SD_WRITE (docs/sd-card.md). Callable at EL0 from
- * the application's tasks; the card is owned by the OS's SD owner task.
+/* The card for an application (docs/sd-card.md). Callable at EL0 from the application's tasks; the card is owned by the OS's
+ * SD owner task, which writes only under the session's card-write grant (SS_DEVICE_CARD_WRITE) and within the bounds that
+ * are then the session's first input; ss_storage_enable refuses any other bounds.
  *
  * The storage service. An application that lists sunstone-a733-os-storage in LIBRARIES uses the card's FAT32 data
- * partition through the OS: the service mounts it when the OS starts, under the session's first input as the card's
- * write bounds (the runner admits that input for every write-capable image), and unmounts it when the application
+ * partition through the OS: the service mounts it when the OS starts, writable under the session's card-write grant (the
+ * runner admits its bounds, tools/storage_bounds.py) and read-only without it, and unmounts it when the application
  * finishes. Paths are absolute, rooted at the volume, without "." or ".." components. The board's private settings
  * (/sunstone/wifi, /sunstone/bt and the SSH identity, network/ssh/ssh_files.c) are refused. A negative return is
  * a negated errno value; -ENODEV means there is no mounted volume. Each call waits for the startup mount first. */

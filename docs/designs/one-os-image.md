@@ -282,7 +282,7 @@ After the series the gate builds one OS image (`sup` becomes `os`). The images t
 - `ret-gpu`, `ret-latency`, `ret-npu-load`, `ret-radio-scan`: the OS image plus an application, launched in the returning lifetime. `ret-gpu` adds the GPU service and `ret-radio-scan` the scanning radio, which are build options.
 - The probe and diagnostic images built by `cmake/a733-*.cmake` (standalone boot, memtest, SMP observe, hw-facts and similar) stay as probe programs under the [probe contract](../board-probe-contract.md), because each is a raw program with its own interrupt table and cannot share the OS's.
 
-Options outside the 16 variants (`GPU`, `DMA`, `USB_CLASSES`, `USB_JPEG`, `SD_WRITE`, `GPU_RECOVERY_TEST`) follow the same mechanism and are the next series after these. `GPU`, `DMA` and `USB_CLASSES` stay build options: an image with `DMA` admits only the returning lifetime, and an image with `USB_CLASSES` refuses it.
+Options outside the 16 variants (`GPU`, `DMA`, `USB_CLASSES`, `USB_JPEG`, `SD_WRITE`, `GPU_RECOVERY_TEST`) follow the same mechanism and are the next series after these. `SD_WRITE` is removed (2026-12-13): every image links the SD0 owner's write path, and the session's `SS_DEVICE_CARD_WRITE` grant, with the bounds as its first input, enables it; `checks/card-write-grant.py` is its layer-4 proof (docs/sd-card.md section 9). `GPU`, `DMA` and `USB_CLASSES` stay build options: an image with `DMA` admits only the returning lifetime, and an image with `USB_CLASSES` refuses it.
 
 ## Risks
 

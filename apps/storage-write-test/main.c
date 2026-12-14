@@ -1,7 +1,7 @@
 /* storage-write-test: creates /sunstone-test/sunstone-region-test.bin (512 MiB, the counter-mode SHA-256 stream of
  * tools/region_test_file.py) on the card through the FAT32 write service, and measures the write path.
  *
- * It runs only in an image built with SUNSTONE_A733_OS_SD_WRITE, on the runner's bounded-write admission: the first input is the
+ * It runs only in a session that grants card writes (SS_DEVICE_CARD_WRITE), on the runner's bounded-write admission: the first input is the
  * admitted bounds blob (tools/storage_bounds.py), which the OS verifies against the card before any write. The second input
  * selects a mode (a little-endian u32, then a u64):
  *   0  create the file, sync, close, unmount and report (no read-back); a time guard (guard_expired: one ladder walk and the progress window before the session's deadline) stops the write, syncs and
