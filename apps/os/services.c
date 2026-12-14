@@ -81,9 +81,12 @@ void board_service_progress(unsigned service)
         atomic_store_explicit(&seen[service],a733_smp_counter()/24|1,memory_order_release);
     }
 }
-/* Why the first service in *first was judged, with its age in microseconds: 1 its blocked wait's record is missing or
- * failed, or the wait's own limit passed; 2 woken or expired from a blocked wait and not back within its window; 3 it
- * has not reported yet; 4 its last report is older than its window. The supervisor's stop record carries them. */
+/* Why renewal was judged, with an age in microseconds. For the first service in *first: 1 its blocked wait's record is
+ * missing or failed, or the wait's own limit passed; 2 woken or expired from a blocked wait and not back within its
+ * window; 3 it has not reported yet; 4 its last report is older than its window. With every service reporting (no
+ * service named, age 0): 5 a core is in the EL3 fault handler; 6 the watchdog reload was refused (its register lock
+ * could not be taken, as when a failed transaction retains it, or WDT0 or S_WDG no longer read as armed); 7 the
+ * reset-policy write was refused. The supervisor's stop record carries them. */
 static unsigned stale_reason;
 static uint64_t stale_age_us;
 /* As os_services_healthy; *first is the first stale service, or else the
@@ -196,16 +199,21 @@ struct board_radio *os_board_radio(void) __attribute__((weak));
 uint32_t board_radio_state(const struct board_radio *) __attribute__((weak));
 /* Supervising task only: the failure record of a refused renewal, as the supervisor's board_fail_at value (bits 31:0)
  * and caller (bits 63:32). The value is the stopped service's own state where it has one (the radio's and the
- * network's: board_radio_state); the caller word is the reason (services_state) in bits 31:28 and the age in
- * milliseconds, saturated, in bits 27:0. */
+ * network's: board_radio_state); the caller word is the reason (stale_reason) in bits 31:28, the service named, as
+ * its task index plus one (0 none; the STOP detail), in bits 27:24, and the age in milliseconds, saturated, in bits
+ * 23:0. */
+_Static_assert(OS_TASKS<16,"the stop record names a task in four bits");
 uint64_t board_resident_stop_record(void)
 {
     const uint64_t service=stop_detail?stop_detail-1:OS_TASKS;
     const uint32_t value=(service==OS_TASK_RADIO||service==OS_TASK_NETWORK)&&os_board_radio&&board_radio_state?
         board_radio_state(os_board_radio()):0;
     const uint64_t ms=stale_age_us/1000;
-    return value|(uint64_t)((uint32_t)(stale_reason&15u)<<28|(uint32_t)(ms<0xfffffffu?ms:0xfffffffu))<<32;
+    return value|(uint64_t)((uint32_t)(stale_reason&15u)<<28|(uint32_t)(stop_detail&15u)<<24|
+        (uint32_t)(ms<0xffffffu?ms:0xffffffu))<<32;
 }
+/* A refusal that names no service: its reason replaces the last pass's. */
+static int refused(unsigned reason){stale_reason=reason;stale_age_us=0;return 0;}
 /* Supervising task only: renewal while the watched services report within their windows. 1 renewed or not yet due, 0
  * refused, -1 a watched service has not reported yet; *first names the service behind 0 or -1. */
 static int renew(void *supervisor,uint64_t now,unsigned watched,unsigned *first)
@@ -215,13 +223,13 @@ static int renew(void *supervisor,uint64_t now,unsigned watched,unsigned *first)
     /* A core in the EL3 fault handler has marked its byte; that core may be
      * parked with services that still report. One relaxed load: the byte is
      * the only datum, and the next 20 ms pass sees a later store. */
-    if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return 0;
+    if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return refused(5);
 #endif
     /* services_state names a service only when one is stale or silent; a fault byte or a failed reload names none. */
     const int healthy=services_watched(now,first,watched);
     if(healthy!=1)return healthy;
     if(renewed&&now-renewed<OS_RENEW_US)return 1;
-    if(os_watchdog_reload(supervisor)!=1)return 0;
+    if(os_watchdog_reload(supervisor)!=1)return refused(6);
     renewed=now;return 1;
 }
 /* apps/os/cpu-return.c, linked in every OS image. Weak: the host models of this supervisor link no stop. */
@@ -240,7 +248,7 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry)
     /* Every started service has reported, USB0's console among them, so the host can reach this OS. From here a card
      * boot is serving, and a hang of it boots the card again instead of entering FEL (docs/designs/card-boot.md,
      * rule 3). A bench boot's hang keeps the path to FEL, where the runner is, and its record. */
-    if(os_watchdog_policy(supervisor,1)!=1)return 0;
+    if(os_watchdog_policy(supervisor,1)!=1)return refused(7);
     if(stops_on_finish()&&os_application_succeeded()&&os_stop_deadline_request)(void)os_stop_deadline_request();
     return 1;
 }
