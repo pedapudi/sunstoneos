@@ -1402,15 +1402,10 @@ class Live:
         return result
 
     def rails(self, phase='rails'):
-        post = phase == 'restore-rails'
-        if post:
-            require(self.record.get('normal_return') and self.record.get('native_retirement_validated') and
-                    (self.record.get('dram_restored') or self.record.get('dram_unsaved')) and
-                    not self.record.get('dram_lost'),
-                    'Post-ROM rail helper requires validated native retirement and restored DRAM.')
-        # One helper before launch and after a return: it lowers each CPU rail from any voltage between 800 mV and the
-        # bin's top point (board bundle 33), so a return that left DCDC3 raised is restored as well as one that left only
-        # DCDC5 raised.
+        # The pinned helper before an OS launch: it reads both CPU rails at FEL and lowers each one that is off 800 mV,
+        # from any voltage between 800 mV and the bin's top point (board bundle 33), and writes nothing to a rail already
+        # at 800 mV. It runs before the launch, after the run's own DRAM setup, because an OS run ends in a system reset
+        # that loses DRAM, so no helper can run after it: whatever a run leaves, the next OS run's helper restores.
         helper, expected, reservation = self.args.rail_helper, state.RAIL_HELPER_SHA256, RAIL_HELPER_DRAM
         evidence = self.evidence/phase
         evidence.mkdir(parents=True, exist_ok=True)
@@ -1421,17 +1416,11 @@ class Live:
                 'Rail helper requires the enabled raw 26 MHz oscillator.')
         require(len(data) <= reservation[1], 'Rail helper exceeds its linked reservation.')
         regions = [reservation, (0x42000000, 16384)]
-        # The pre-launch helper writes into the load region the image is about to
-        # use, so its bytes are restored in every mode. After a return the helper runs
-        # after the image is retired and nothing later reads that DRAM, so a
-        # development run saves and restores nothing there.
-        save = not post or images.preserving(self.args)
-        backups = []
-        if save:
-            backups = images.backup_dram(self, regions, phase)
-            self.record.update(dram_dirty=True, dram_restored=False)
-            self.record.setdefault('rail_dram_backups', {})[phase] = backups
-            self.journal()
+        # The helper writes into the load region the image is about to use, so its bytes are restored.
+        backups = images.backup_dram(self, regions, phase)
+        self.record.update(dram_dirty=True, dram_restored=False)
+        self.record.setdefault('rail_dram_backups', {})[phase] = backups
+        self.journal()
         self.upload(0x41000000, images.write(evidence/'rail-helper.bin',data))
         self.upload(0x42000000, images.write(evidence/'rail-blank.bin', bytes(16384)))
         # This exact legacy helper returns via RMR but does not disarm WDT0.
@@ -1479,22 +1468,13 @@ class Live:
         log = data[256:256+values[3]].decode(errors='replace')
         (evidence/'rail.log').write_text(log)
         # The helper performs all boot-clock, speed-bin and PMIC readbacks.
-        refusal = None
-        try:
-            self.record['rails'] = images.post_rail_outcome(values, log) if post else images.rail_result(values, log)
-        except images.RailRestoreRefused as error:
-            # The helper's DRAM is still restored below; the refusal is raised afterwards, with its record.
-            refusal = error
-            self.record['rails'] = error.record
+        self.record['rails'] = images.rail_result(values, log)
         run['image_sha256'] = expected
         run['rails'] = self.record['rails']
-        if save:
-            images.restore_dram(self, backups, regions)
-            self.record.update(dram_restored=True, dram_dirty=False)
-            run['dram_restored'] = True
+        images.restore_dram(self, backups, regions)
+        self.record.update(dram_restored=True, dram_dirty=False)
+        run['dram_restored'] = True
         self.journal()
-        if refusal:
-            raise refusal
 
     def live_state(self):
         words = state.WORDS
@@ -2125,7 +2105,7 @@ def run_image(args, backend=Live, guard=None):
             if getattr(args, 'boot_once_slot', None):
                 boot_slot = images.boot_once_slot(args)
                 result['boot_once_slot'] = boot_slot
-            if info['entry_guard'] and getattr(args, 'restore_rails', None) is not False:
+            if info['generic']:
                 require(Path(args.rail_helper).is_file() and images.sha(args.rail_helper) == state.RAIL_HELPER_SHA256,
                         'Approved rail helper is absent or changed; refused before device access.')
             if credential is not None:
@@ -2183,7 +2163,7 @@ def run_image(args, backend=Live, guard=None):
                 else:
                     timed('dram', owner.dram)
                     timed('credential-residue', lambda: owner.clear_stale_residue(credential is not None))
-                if helper_only or info['entry_guard'] or args.kind == 'npu':
+                if helper_only or info['generic'] or args.kind == 'npu':
                     timed('rails', lambda: churned(owner, 'rail helper', 1, owner.rails))
                 if helper_only:
                     result['outcome'] = 'returned'
@@ -2200,30 +2180,6 @@ def run_image(args, backend=Live, guard=None):
                     (evidence/'output.bin').write_bytes(payload)
                     result['return_report'] = captured['report']
                     result['output_sha256'] = hashlib.sha256(payload).hexdigest()
-                    restore, result['rail_restore_choice'] = rail_restore_choice(args, plan)
-                    if info['entry_guard'] and restore:
-                        if plan.get('format') == 'generic':
-                            require(result.get('native_retirement_validated') and
-                                    (result.get('dram_restored') or result.get('dram_unsaved')),
-                                    'Rail restoration requires native retirement and restored DRAM.')
-                        # The clocks as the run left them, for the record. The rail helper checks the boot clock words
-                        # itself before each selector write (apps/board-bundles-power/cpu-rail-change.h); an OS stop
-                        # leaves CPU-B on the oscillator, which needs no write when the rails are already at the target.
-                        after = timed('restore-state', owner.live_state)
-                        save(evidence/'state-after.json', after)
-                        result['clocks_off_boot'] = state.boot_clocks(after['words'])
-                        # Mandatory retirement and RAM restoration precede optional result validation.
-                        # The application's result is valid whatever the helper says: record the helper's outcome
-                        # beside it. A refusal that leaves the rails not shown to be at the target pauses the port
-                        # (the daemon reads rails_unrestored); a board already at the target is a verified no-op.
-                        try:
-                            timed('restore-rails', lambda: churned(owner, 'rail helper', 1, lambda: owner.rails('restore-rails')))
-                            result['rails_restored'] = True
-                        except images.RailRestoreRefused as error:
-                            result['rails_restored'] = False
-                            result['rails_unrestored'] = True
-                            result['first_failure_rails'] = str(error)
-                        result['rail_restore'] = owner.record.get('rails')
                     if owner.record.get('failure_return'):
                         # A normal return that carries a failure record is a
                         # failed result. Retirement, DRAM and rails are already
@@ -2497,17 +2453,6 @@ def application_inputs(args, info, evidence):
     args.input = frozen
 
 
-def rail_restore_choice(args, plan):
-    """Whether the runner restores the CPU rails after a validated normal return, and why.
-
-    --no-restore-rails keeps the raised state for a run that measures it. Otherwise the runner restores: any OS image may
-    raise the CPU clock, and the return lowers only CPU-B, so a run can leave DCDC5 raised for the next one."""
-    chosen = getattr(args, 'restore_rails', None)
-    if chosen is False:
-        return False, 'opted out'
-    return True, 'requested' if chosen else 'default'
-
-
 def load_decoder(args):
     """Execute frozen decoder bytes while retaining its source-relative resource paths."""
     origin = getattr(args, 'decoder_origin', None) or args.decoder
@@ -2535,7 +2480,6 @@ def development(argv=None):
     parser.add_argument('--check-only', action='store_true')
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--normalize-rails', action=argparse.BooleanOptionalAction)
-    parser.add_argument('--restore-rails', action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument('--preserve-dram', action='store_true')
     parser.add_argument('--preserve-budget-s', type=float)
     parser.add_argument('--rail-helper', type=Path, default=state.RAIL_HELPER)
@@ -2559,8 +2503,6 @@ def development(argv=None):
     for name in ('descriptor', 'host_tree', 'objcopy', 'approved_by'):
         if getattr(args, name):
             command += ['--'+name.replace('_','-'), str(getattr(args, name))]
-    if args.restore_rails is not None and args.kind not in ('npu', 'usb-class'):
-        command += ['--restore-rails' if args.restore_rails else '--no-restore-rails']
     if args.preserve_dram:
         command += ['--preserve-dram']
     if getattr(args, 'preserve_budget_s', None) is not None:
@@ -2916,8 +2858,6 @@ class Queue:
             history = [j for j in state['history'] if j.get('assigned_port')==port]
             if len(history)>=2 and all(j['stage']=='dram' and j['outcome']!='returned' for j in history[-2:]):
                 self.pause(state,port,'Two consecutive DRAM bring-ups failed.')
-            if result.get('rails_unrestored'):
-                self.pause(state,port,'The CPU rails were not restored and are not shown to be at 800 mV; check them before resuming.')
 
     def resume(self, port):
         if self.guard:
@@ -3131,7 +3071,6 @@ class Queue:
             flag = '--'+name.replace('_','-')
             if isinstance(value,bool):
                 if value: command.append(flag)
-                elif name in NEGATABLE_OPTIONS: command.append('--no-'+name.replace('_','-'))
             elif isinstance(value,list):
                 for item in value: command += [flag,str(item)]
             elif value is not None:
@@ -3269,9 +3208,7 @@ class Queue:
 
 
 # The caller-controlled launch options a submission freezes in its queue entry.
-# Frozen options whose False differs from leaving them out: --no-restore-rails opts out of the automatic restoration.
-NEGATABLE_OPTIONS = ('restore_rails',)
-FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','volume_mib','run_seconds','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
+FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','preserve_dram','preserve_budget_s','decode_application','objcopy','volume_mib','run_seconds','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
 
 
 def run_seconds(text):
@@ -3368,9 +3305,6 @@ def run_options(parser, submit=False):
                         help='With --boot-once-slot, once the OS USB0 device appears, run COMMAND (repeatable) over USB0, then a '
                         'request the OS must refuse and the first command again, and record their output (tools/usb0_console.py).')
     parser.add_argument('--descriptor', type=Path, help='Hash-bound image metadata; defaults to IMAGE.board.json.')
-    parser.add_argument('--restore-rails', action=argparse.BooleanOptionalAction, default=None,
-                        help='Restore guarded CPU rails after a validated normal return (the default); --no-restore-rails keeps the '
-                        'raised state for a run that measures it.')
     parser.add_argument('--preserve-dram', action='store_true',
                         help='Qualification run: save the image DRAM before launch and restore it after retirement. Development runs skip both.')
     parser.add_argument('--verify', choices=images.VERIFY_MODES, default='digest',

@@ -130,8 +130,8 @@ calls against `platform/a733-smp-cached/boot.c`, `link.ld` and
   interrupts and the recognition core (`apps/os/cpu-return-spi.c:1-20`).
   When the route count differs, the code skips the save without any report.
 - **Build and entry checks:** the build refuses any worker count other than
-  eight (`cmake/a733-os-cpu-return.cmake:2-7`). The entry guard fixes clock
-  rates and a 70 °C trip (`apps/os/cpu-return-entry.c:154-159`).
+  eight (`cmake/a733-os-cpu-return.cmake:2-7`). The entry guard that fixed
+  clock rates and a 70 °C trip has since been removed.
 - **Three fixed upload addresses:** the upload layout is three mimus files
   (two models and a WAV) at fixed addresses with pinned hashes
   (`apps/mimus-board/host.py:11-26`). The EL3 code publishes

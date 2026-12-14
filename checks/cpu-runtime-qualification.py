@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The unicorn model of an OS image that the linked-code checks build on (checks/os-cpu-return-entry.py,
-os-cpu-return-services.py, cpu-npu-integration.py, returning-watchdog.py).
+"""The unicorn model of an OS image that the linked-code checks build on (checks/os-cpu-return-services.py,
+cpu-npu-integration.py, returning-watchdog.py).
 
 It maps the MMIO the OS touches, models system-register reads and writes, routes SVC and SMC to the image's own
 vectors and stops at the EL3 stop call (a733_smp_stop). No hardware access occurs. The success terminal and its

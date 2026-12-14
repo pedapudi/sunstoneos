@@ -298,7 +298,7 @@ def upload(build, manifest, evidence, with_restore):
 # CPU-L, CPU-B and DSU PLL, pattern, LFM and mux words. The wrapper returns
 # CPU-L and the DSU to the boot ROM's words after boot0's board setup
 # (boot/a733/ddr-entry.S, mailbox word 15); CPU-B keeps boot0's. The required
-# words are those the OS entry guard requires (apps/os/cpu-return-entry.c).
+# words are the boot point (tools/board_state.py BOOT_PLL and BOOT_MUX).
 CPU_CLOCKS = tuple((f"{name}_{word}", base + offset)
                    for name, base in (("cpu_l", 0x08871000), ("cpu_b", 0x08872000), ("dsu", 0x08873000))
                    for word, offset in (("pll", 0), ("pattern0", 4), ("pattern1", 8), ("lfm", 0x18), ("mux", 0x1c)))
@@ -331,7 +331,7 @@ def collect(evidence, outcome):
 
 def clock_problems(outcome):
     """Words that differ from the entry point: the boot ROM's CPU-L and DSU
-    words, boot0's CPU-B words, pattern and LFM off (apps/os/cpu-return-entry.c)."""
+    words, boot0's CPU-B words, pattern and LFM off."""
     clocks = outcome["cpu_clocks"]
     wrong = {name: clocks[name] for name, value in ROM_CLOCKS.items() if int(clocks[name], 16) != value}
     wrong.update({name: value for name, value in clocks.items()

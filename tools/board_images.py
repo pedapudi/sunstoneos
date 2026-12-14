@@ -217,7 +217,7 @@ def inspect(image, kind, descriptor=None, host_tree=None, enters=True, *, pinned
     if 'a733_card_fel_profile' in names:
         require(kind == 'probe', 'Card FEL recovery uses --kind probe.')
         recovery = load('card_fel_recovery_contract', ROOT/'tools/card_recovery.py').inspect(image)
-        return {'symbols': names, 'watchdog': recovery['watchdog'], 'generic': False, 'entry_guard': False,
+        return {'symbols': names, 'watchdog': recovery['watchdog'], 'generic': False,
                 'descriptor': descriptor, 'card_fel_recovery': recovery, 'usb_class': False}
     if 'usb_vbus_probe_profile' in names:
         profile = symbol_bytes(image, 'usb_vbus_probe_profile')
@@ -234,7 +234,7 @@ def inspect(image, kind, descriptor=None, host_tree=None, enters=True, *, pinned
         usb_class = 'a733_usb2_native_poll' in names
         native = load('native_probe_contract', ROOT/'tools/board_probe.py').inspect(
             image, usb_pool=host.usb_pool_geometry if usb_class else None)
-        return {'symbols':names,'watchdog':native['watchdog'],'generic':False,'entry_guard':False,
+        return {'symbols':names,'watchdog':native['watchdog'],'generic':False,
                 'descriptor':descriptor,'native_probe':native,'usb_class':usb_class}
     marker = host.watchdog_marker(image) if names else descriptor.get('watchdog')
     require(marker is not None, 'Image does not admit the host-armed watchdog; rebuild with RTC breadcrumbs.')
@@ -266,7 +266,7 @@ def inspect(image, kind, descriptor=None, host_tree=None, enters=True, *, pinned
         require(descriptor.get('entry') == 0x41000000 and descriptor.get('report_address') == 0x42000000,
                 'Probe entry/report reservations differ.')
     return {'symbols': names, 'watchdog': marker, 'generic': generic,
-            'entry_guard': 'os_cpu_return_entry_profile' in names, 'descriptor': descriptor,
+            'descriptor': descriptor,
             'failure_return': 'os_cpu_return_failure' in names,
             'report_geometry': geometry,
             'usb_class': any(name in names for name in USB_HOST_ENTRY_POINTS)}
@@ -332,7 +332,7 @@ def policy(info, args):
                 'Card FEL recovery takes no inputs and uses its fixed retained result decoder.')
         require(not storage and not d.get('storage_bounds') and not d.get('storage_scratch') and not d.get('storage_boot_area') and
                 bounds.classify(args.image) == 'no-core', 'Card FEL recovery must have no SD core or storage-write authority.')
-        require(not d.get('operating_points') and getattr(args, 'restore_rails', None) is not True,
+        require(not d.get('operating_points'),
                 'Card FEL recovery carries no clock, rail or power transition authority.')
         require(not preserving(args), 'Card FEL recovery uses only SRAM and has no DRAM preservation.')
         load('card_fel_recovery_tool', ROOT/'tools/card_recovery.py').fel_bytes(args.fel)
@@ -975,30 +975,3 @@ def rail_result(values, log):
         "result": dict(zip(("magic","stage","status"), values[:3]))}, log)
     require(result["complete"], "Rail helper refused or did not complete normally: "+result.get("reason", ""))
     return dict(result, boot_clock_domains=3, already_normalized=not result["written"])
-
-
-class RailRestoreRefused(ValueError):
-    """The post-ROM rail helper refused or did not complete, and the rails are not shown to be at the restore target."""
-
-    def __init__(self, message, record):
-        super().__init__(message)
-        self.record = record
-
-
-def rail_log_facts(log):
-    """The supplies and clock rows the helper printed from its own readbacks: {'supply': {...}, 'rows': {...}}."""
-    supply = re.findall(r'^SUPPLY (.+)$', log, re.M)
-    fields = dict(x.split('=') for x in supply[0].split()) if len(supply) == 1 else {}
-    return {'supply': {k: int(v, 0) for k, v in fields.items()}, 'refused': re.findall(r'^REFUSED (.+)$', log, re.M),
-            'operations': len(re.findall(r'^VOLT ', log, re.M))}
-
-
-def post_rail_outcome(values, log):
-    """The pinned rail helper after a return: both CPU rails at 800 mV, lowered or already there (the helper writes
-    no rail already at 800 mV); otherwise RailRestoreRefused with the helper's facts."""
-    try:
-        return dict(rail_result(values, log), outcome='restored')
-    except ValueError as error:
-        raise RailRestoreRefused(str(error), {'outcome': 'refused', 'reason': str(error), 'facts': rail_log_facts(log)})
-
-

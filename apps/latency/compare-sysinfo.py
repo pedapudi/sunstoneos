@@ -8,7 +8,7 @@ from pathlib import Path
 def load(path, group):
     run = json.loads(path.read_text())
     if (run['outcome'] != 'returned' or not run['normal_return'] or run['first_failure']
-            or not run['native_retirement_validated'] or not run['rails_restored']):
+            or not run['native_retirement_validated']):
         raise ValueError(f'{path}: board did not complete and restore the returning session')
     result = run['decoded']
     top = result.get('sysinfo_top')

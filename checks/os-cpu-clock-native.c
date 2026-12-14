@@ -7,9 +7,6 @@ uint32_t os_perf_fault_word(int burst){(void)burst;return 0;}
 int os_stop_requested(void){return 0;}
 /* A readiness publication wakes the application's main task (apps/os/application.c); no application runs here. */
 void os_application_wake_main(void){}
-uint32_t os_cpu_return_entry_refusal;
-int os_cpu_return_entry_guard(const struct a733_cpu_clock *c,const struct a733_thermal_policy *p,uint64_t now,
-    int (*read)(void *,uintptr_t,uint32_t *),void *context){(void)c;(void)p;(void)now;(void)read;(void)context;return -1;}
 uint32_t os_cpu_adapter_value;
 int os_cpu_adapter_check(unsigned mode,uintptr_t address,uint32_t value)
 {

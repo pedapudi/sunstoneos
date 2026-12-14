@@ -141,7 +141,7 @@ def main():
     freeze = [sys.executable, '-B', str(args.app / 'host.py'), '--freeze-image', str(elf), '--decoder-output', str(decoder),
               *shlex.split(args.freeze_decoder or '')]
     submit = [sys.executable, '-B', str(ROOT / 'tools/board.py'), 'submit', str(elf), '--kind', 'npu', '--port', 'PORT',
-              '--decoder', str(decoder), '--restore-rails', '--input', 'models=%s' % models, '--input', 'vectors=%s' % vectors,
+              '--decoder', str(decoder), '--input', 'models=%s' % models, '--input', 'vectors=%s' % vectors,
               '--hypothesis', 'TEXT', '--wait']
     (args.out / 'recipe.txt').write_text('\n'.join(' '.join(c) for c in (configure, build, *([freeze] if args.freeze_decoder else []), submit)) + '\n')
     print('%d graphs; models file %d bytes, graph_bytes %d, tensor_bytes %d' % (len(names), models.stat().st_size, *bounds))
