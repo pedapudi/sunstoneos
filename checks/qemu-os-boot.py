@@ -390,6 +390,7 @@ CONTRACT_ADDRESS, SCENARIO_ADDRESS = 0x41e01000, 0x41e00000
 # The bench volume, where the runner may place one: in the OS's memory ledger from 0x48000000 (apps/os/admission.c
 # OS_VOLUME_FLOOR), on a 2 MiB boundary, outside the image and its application image area (0x80000000 here).
 VOLUME_ADDRESS = 0x48000000
+CARD_ADDRESS = 0x44000000           # platform/qemu-os/qemu_os.h QEMU_OS_CARD_ADDRESS
 PL_PULL, PL_DRIVE = 1, 2  # platform/qemu-os/qemu_os.h
 INFINITY = 2 ** 64 - 1
 
@@ -638,6 +639,7 @@ def main():
         return image.build(application, linker=linker)
 
     upper = ['-DQEMU_OS_UPPER=1']
+    STORAGE_WRITE = ['apps/storage-write-test/main.c', 'apps/storage-write-test/sha256_ce.S']
     old_scheduler = unguarded_prestart_scheduler(out / 'prestart-yield-scheduler')
     with ThreadPoolExecutor(max_workers=8) as pool:
         jobs = {
@@ -676,6 +678,14 @@ def main():
             'rt_undeclared': pool.submit(build, 'build-rt-undeclared', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'], upper),
             'rt_invalid': pool.submit(build, 'build-rt-invalid', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'],
                                       upper + ['-DTEST_RT_CORES_MASK=0x03u']),
+            # The storage-write application, which opens the card (ss_card_open) through the SD owner (apps/os/sd_owner.c) over
+            # the board's RAM card (platform/qemu-os/sd_hw.c); with the upper memory mapped, so that the application has an
+            # address space and its main task a tag; and with the service mask spread over cores 0 to 4
+            # (include/a733_smp_placement.h A733_SMP_SERVICE_MASK).
+            'storage_write': pool.submit(build, 'build-storage-write', 'storage-write', STORAGE_WRITE),
+            'storage_write_space': pool.submit(build, 'build-storage-write-space', 'storage-write', STORAGE_WRITE, upper),
+            'storage_write_spread': pool.submit(build, 'build-storage-write-spread', 'storage-write', STORAGE_WRITE,
+                                                upper + ['-DA733_SMP_SERVICE_MASK=0x1Fu']),
         }
         # The invalidation task of apps/os/tlbi-issuer.c on core 5, in each form and period.
         for form, period in ((0, 1), (1, 1), (2, 10), (3, 1)):
@@ -692,6 +702,8 @@ def main():
     memory_elf, notify_elf, wake_race_elf = elfs['memory'], elfs['notify'], elfs['wake_race']
     rt_declared_elf, rt_spread_elf = elfs['rt_declared'], elfs['rt_spread']
     rt_undeclared_elf, rt_invalid_elf = elfs['rt_undeclared'], elfs['rt_invalid']
+    storage_write_elf, storage_write_space_elf = elfs['storage_write'], elfs['storage_write_space']
+    storage_write_spread_elf = elfs['storage_write_spread']
     tlbi_elfs = {(f, p): elfs['tlbi', f, p] for f, p in ((0, 1), (1, 1), (2, 10), (3, 1))}
 
     class Pending:
@@ -1056,6 +1068,83 @@ def main():
     tag, wait, e, take, e3 = struct.unpack('<5q', bytes.fromhex(c.finished['result']))
     c.require(wait == 0 and e < 20000, 'the hint did not end the deadline wait early: status %d after %d us' % (wait, e))
     c.require(take == 0 and e3 >= 38000, 'the next wait on index 0 ended after %d us with %d notifications; expected the 40 ms timeout' % (e3, take))
+
+    # The storage-write application opens the card (mode 4: open and report, no mount, no write) through the SD owner over
+    # the board's RAM card. The card holds a partition table whose FAT32 partition begins at the fence's floor
+    # (include/a733_storage_fence.h), so the owner builds and binds the card's fence; its mode is the volume's /input/mode.
+    storage_host = load('storage_write_host', ROOT / 'apps/storage-write-test/host.py')
+    card_sectors, fence_floor = 0x7a00000, 139264          # platform/qemu-os/sd_hw.c CARD_SECTORS; the fence's floor
+
+    def card_image():
+        disk = bytearray(2048 * 512)
+        entry = struct.pack('<B3sB3sII', 0, b'\0' * 3, 0x0c, b'\0' * 3, fence_floor, card_sectors - fence_floor)
+        disk[446:446 + 16] = entry
+        disk[510:512] = b'\x55\xaa'
+        return bytes(disk)
+    card = [(CARD_ADDRESS, card_image())]
+    mode4 = [('/input/mode', storage_host.mode_input(4))]
+
+    def decode_result(c):
+        chunks = sorted((int(l['offset']), l['hex']) for l in lines(c.output, 'APP-RESULT'))
+        c.require(chunks and [o for o, _ in chunks] == list(range(0, 512, 96)), 'the 512-byte result was not printed whole')
+        return storage_host.decode(bytes.fromhex(''.join(h for _, h in chunks)))
+
+    def opened(c, what):
+        c.clean()
+        d = decode_result(c)
+        c.require(d['status'] == 0 and d['au_sectors'] == 8192,
+                  '%s: status %d, diagnostic %s' % (what, d['status'], [d['diag%d' % i] for i in range(4)]))
+        return lines(c.output, 'TASK-SPACE')
+    opened(run_case('storage-write-card-open', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), mode4, MEMORY, card),
+           'the card did not open')
+    # The SD owner is created by the OS start list and opens the card for the application's first storage call, made from a
+    # task that has an address space: the owner is an OS task and must carry no application tag, so that it runs in the
+    # kernel's space (include/os_space.h). The main task, by contrast, is tagged.
+    c = run_case('storage-write-owner-in-kernel-space', storage_write_space_elf, scenario(usb_ready_ms=usb_delay_ms), mode4, '4G', card)
+    space = opened(c, 'the card did not open with an address space')
+    c.require(len(space) == 1 and space[0].get('main') == '1' and space[0].get('sdowner') == '0' and space[0].get('sdentry') == '0',
+              'the application main task must be tagged and the SD owner untagged, and in the kernel\'s table at its first instruction: %s' % (space,))
+    c.require(space[0].get('sdowner_cores') == '1' and space[0].get('thermal_cores') == '1',
+              'the SD owner or the thermal service runs outside the service core: %s' % (space,))
+    # With the service mask spread over cores 0 to 4 (docs/designs/service-placement.md, stage 2), which leaves core 5 to the
+    # application, both services take that mask, and the card opens.
+    c = run_case('storage-write-services-spread', storage_write_spread_elf, scenario(usb_ready_ms=usb_delay_ms), mode4, '4G', card)
+    space = opened(c, 'the card did not open with the services spread')
+    c.require(len(space) == 1 and space[0].get('sdowner_cores') == '31' and space[0].get('thermal_cores') == '31',
+              'the SD owner or the thermal service does not take the spread service mask: %s' % (space,))
+    # The board's placement leaves the SD owner on core 0, so a second run moves it and the thermal service to cores 1 to 4 at
+    # the board's start: both then work away from core 0, where the OS image routes their interrupts.
+    c = run_case('storage-write-services-off-core-0', storage_write_spread_elf, scenario(usb_ready_ms=usb_delay_ms, fault=14),
+                 mode4, '4G', card)
+    space = opened(c, 'the card did not open with the services off core 0')
+    served = int(space[0].get('sdowner_served', '0')) if len(space) == 1 else 0
+    c.require(space[0].get('thermal_cores') == '30' and served and not served & 1,
+              'the SD owner or the thermal service did not run off core 0: %s' % (space,))
+    # A hint on the application's default notification index during the owner's open (a USB-change event, as application.c sends
+    # them) must not end the wait: the card opens. The host check's mutant of the wait (checks/event-sd.py) is the control.
+    opened(run_case('storage-write-open-stray-notification', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=10),
+                    mode4, MEMORY, card), 'a stray notification ended the owner wait')
+    # A retained platform register lock (what a failed controller transaction leaves) during the fence's binding: the thermal
+    # service cannot read its sensors and, after the five seconds without a reading, ends the run as CRITICAL for lack of a
+    # reading, with the stale marker and the channel in the record (nothing in the SD path is at fault in this record).
+    c = run_case('storage-write-lock-retained', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=11, limit_ms=14000),
+                 mode4, MEMORY, card)
+    c.failed_with('THERMAL')
+    word = int(c.failure['value'], 16)
+    c.require(word >> 31 == 1 and word >> 30 & 1, 'the stop record %#x does not mark a channel lost for lack of a reading' % word)
+    # A failed clock provider ends the thermal owner's liveness: the record names the term (bit 2) and not a reading.
+    c = run_case('storage-write-clocks-failed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=12, limit_ms=8000),
+                 mode4, MEMORY, card)
+    c.failed_with('THERMAL')
+    word = int(c.failure['value'], 16)
+    c.require(word >> 29 == 1 and word >> 2 & 1, 'the stop record %#x does not name the failed clock provider' % word)
+    # A failed open leaves its stage as the first failure record, so a later thermal or watchdog stop cannot hide it.
+    c = run_case('storage-write-open-fails', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=13), mode4, MEMORY, card)
+    c.require(c.failure is not None and c.failure['group'] == 'APPLICATION', 'a failed SD open left no application failure record')
+    word = int(c.failure['value'], 16)
+    # A failed identification (stage 7) has its own layout (apps/os/sd_owner.c diag_word): bit 31, the platform stage in 11:8 and the
+    # result in 14:12 (detail 0x0903: stage 9, result 3), no ENTER_1V8 observation and no PF bank fields (the RAM card has none).
+    c.require(word == 1 << 31 | 9 << 8 | 3 << 12, 'the record %#x does not carry stage 7 with platform stage 9 and result 3' % word)
 
     # Declared real-time cores: placement masks, spread service-mask exclusion, EL0 registry reading and refusal of core 0.
     def decode_rt_result(c):

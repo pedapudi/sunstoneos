@@ -16,6 +16,9 @@ void qemu_os_log(const char *line);
  * contract from that copy (board.c kernel_main). */
 #define QEMU_OS_SCENARIO_ADDRESS UINT64_C(0x41e00000)
 #define QEMU_OS_CONTRACT_ADDRESS UINT64_C(0x41e01000)
+/* The SD0 card's RAM disk (platform/qemu-os/sd_hw.c): below the ledger floor (include/app_region.h APP_REGION_FLOOR), so
+ * no run-time memory overlaps it. */
+#define QEMU_OS_CARD_ADDRESS UINT64_C(0x44000000)
 #define QEMU_OS_SCENARIO_MAGIC UINT64_C(0x514f535343454e31)
 #define QEMU_OS_SCENARIO_VERSION 1u
 /* Pull and drive of the PMIC bus pins (PL0, PL1) as boot0 leaves them; the
