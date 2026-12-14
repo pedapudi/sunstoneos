@@ -61,6 +61,10 @@ static uint64_t lease_token(void)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
 enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
        P_ERST_SIZE,P_ERST_BASE,P_ERDP,P_IMAN,P_CONFIG,P_RUN,P_RUNNING,P_POWER,P_ACTIVE };
+/* Bound on the controller's reset, from the first CNR poll to HCRST and CNR clear. It is not a hardware figure: its
+ * purpose is a failure with the phase and registers recorded before the session ends, and it is long so that it cannot
+ * cut a slow reset that would complete (how long a good reset takes on this board is not measured). */
+#define HCRST_US 10000000u
 enum { S_NONE,S_DRAIN,S_RESET_WAIT,S_CHECK_HALTED,S_DISABLE_IRQ,S_HALT,S_HALT_WAIT,S_DONE };
 /* 40 us at 250 ns per unit, the Linux xhci-plat interval. */
 #define IMOD_INTERVAL 160u
@@ -1117,7 +1121,8 @@ uint64_t a733_xhci_next_deadline(const struct a733_xhci *x)
 {
     if(!owner(x)||x->failed)return 0;
     if(x->stop_phase==S_DONE)return 0;
-    if(x->phase!=P_ACTIVE&&!x->stop_phase)return x->deadline;
+    if(x->phase!=P_ACTIVE&&!x->stop_phase)
+        return x->phase>=P_HALTED&&x->phase<=P_RESET_WAIT&&x->hcrst_deadline&&x->hcrst_deadline<x->deadline?x->hcrst_deadline:x->deadline;
     uint64_t next=x->stop_phase?x->stop_deadline:A733_XHCI_NO_DEADLINE;
     if(x->stop_phase&&x->phase<P_RUNNING&&x->deadline<next)next=x->deadline;
     if(x->stop_phase==S_HALT_WAIT&&x->halt_deadline<next)next=x->halt_deadline;
@@ -1164,19 +1169,26 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
         }
         x->deadline_source=source;
     }
-    int live=guard(x,x->deadline);if(!live)return A733_XHCI_BUSY;if(live<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+    if(x->phase>=P_HALTED&&x->phase<=P_RESET_WAIT){
+        if(!x->hcrst_deadline)x->hcrst_deadline=x->last_now<UINT64_MAX-HCRST_US?x->last_now+HCRST_US:UINT64_MAX;
+        /* Source 6, the controller's reset: the phase in 7:3, the last USBCMD.HCRST (8), USBSTS.CNR (9) and HCH (10). */
+        x->deadline_source=6u|(x->phase&31u)<<3|((x->last_usbcmd>>1)&1u)<<8|((x->last_usbsts>>11)&1u)<<9|(x->last_usbsts&1u)<<10;
+    }
+    int live=guard(x,x->phase>=P_HALTED&&x->phase<=P_RESET_WAIT&&x->hcrst_deadline<x->deadline?x->hcrst_deadline:x->deadline);
+    if(!live)return A733_XHCI_BUSY;if(live<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     uint32_t v;
     switch(x->phase) {
     case P_CAP:if(!capabilities(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_EXT;break;
     case P_EXT:if(!extension(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}break;
     case P_HALTED:
-        if(!rd(x,x->operational,&v)||(v&3)||!rd(x,x->operational+4,&v)||!(v&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+        if(!rd(x,x->operational,&x->last_usbcmd)||(x->last_usbcmd&3)||!rd(x,x->operational+4,&x->last_usbsts)||
+           !((v=x->last_usbsts)&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(v&BIT(11))break;
         if(!rd(x,x->operational+8,&v)||!(v&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_RESET;break;
     case P_RESET:if(!wr(x,x->operational,2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_RESET_WAIT;break;
     case P_RESET_WAIT:
-        if(!rd(x,x->operational,&v)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(v&2)break;
-        if(!rd(x,x->operational+4,&v)||!(v&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(v&BIT(11))break;
+        if(!rd(x,x->operational,&x->last_usbcmd)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(x->last_usbcmd&2)break;
+        if(!rd(x,x->operational+4,&x->last_usbsts)||!((v=x->last_usbsts)&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(v&BIT(11))break;
         x->phase=P_MEMORY;break;
     case P_MEMORY:if(!layout(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_DCBAA;break;
     case P_DCBAA:if(!wr64(x,x->operational+0x30,x->dcbaa_pa)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->publication=1;x->phase=P_COMMAND;break;
@@ -1313,7 +1325,13 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
     switch(x->stop_phase){
     case S_RESET_WAIT:
         if(!rd(x,x->operational,&v)||(v&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
-        if(v&2)return 0;
+        /* A reset still pending needs no wait. Startup stopped at its HCRST write (the entry check above refuses a
+         * publication before P_COMMAND), so the controller holds no address of ours and Run/Stop is clear: it cannot
+         * master memory. The platform stop asserts the block's bus reset next (a733_usb2_platform.c RESET_OFF) and
+         * writes no controller register before it. After the owner's power cycle HCRST stayed set (entries
+         * 1797233135553331201-8f299a5a onward), and waiting here only ran the stop into its deadline
+         * (1797234358936387288-7268f5a9: usb_return_wait, step 2, stop phase S_RESET_WAIT). */
+        if(v&2){x->stop_phase=S_DONE;return 1;}
         if(!rd(x,x->operational+4,&status)||(status&(BIT(2)|BIT(12)))||!(status&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(status&BIT(11))return 0;
         x->stop_phase=S_CHECK_HALTED;return 0;
