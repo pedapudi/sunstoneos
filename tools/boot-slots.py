@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from card_ddr_layout import PAIRED_SECTORS, RECORD_SECTORS
 import memory_layout
+import storage_bounds
 
 SECTOR = 512
 HEADER_SECTORS = {'A': 8192, 'B': 16384}
@@ -328,14 +329,35 @@ def container_writes(manifest_path):
     return writes
 
 
+def session_host():
+    spec = importlib.util.spec_from_file_location('boot_slot_session', Path(__file__).resolve().parents[1] / 'apps/os/host.py')
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    return host
+
+
+def card_write_check(raw, assets, read):
+    """A slot session that grants card-write writes the card's files inside its first input, the write bounds
+    (apps/os/sd_owner.c write_granted). One slot asset must hold that input, and its range must lie inside the FAT32
+    volume of the card image the slot is planned on (tools/storage_bounds.py volume), read through read(sector)."""
+    host = session_host()
+    decoded = host.session_decode(raw)
+    if not decoded['devices'] & host.abi.DEVICES['card-write']:
+        return None
+    address, length, digest = host.INPUT.unpack_from(decoded['extents'][host.INPUTS])
+    held = [data[address - load:address - load + length] for load, data in assets
+            if load <= address and address + length <= load + len(data)]
+    if len(held) != 1 or hashlib.sha256(held[0]).digest() != digest:
+        raise ValueError('No one slot asset holds the session\'s card write bounds')
+    return storage_bounds.admit_card_input(held[0], storage_bounds.volume(read))
+
+
 def os_session_generation(raw, generation, *, legacy=False):
     """Bind a cold session and its requested CPU grant to the selected slot."""
     if type(generation) is not int or not 0 < generation <= MASK64:
         raise ValueError('Slot generation must be a nonzero unsigned 64-bit integer')
     if not legacy:
-        spec = importlib.util.spec_from_file_location('boot_slot_session', Path(__file__).resolve().parents[1] / 'apps/os/host.py')
-        host = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(host)
+        host = session_host()
         decoded = host.session_decode(raw)
         if (struct.unpack_from('<3Q', raw) != (0x4153373342535332, 2, host.PREFIX_BYTES) or
                 struct.unpack_from('<2Q', raw, 24) != (0, 0)):
@@ -404,6 +426,9 @@ def plan(args):
         loads += [(parse_load(a), ASSET) for a in args.asset]
         if getattr(args, 'area', None):
             loads.append((parse_load(args.area), AREA))
+        if bound_session is not None and not getattr(args, 'legacy_os_session', False):
+            card_write_check(bound_session, [(load, Path(path).read_bytes()) for (path, load), kind in loads[2:] if kind == ASSET],
+                             lambda first: read_at(fd, first, 1))
         if len(loads) > EXTENTS:
             raise ValueError('A slot holds one image and at most %d assets or area extents' % (EXTENTS - 1))
         payload, extents, sector = bytearray(), [], region['first']

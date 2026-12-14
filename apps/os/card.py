@@ -2,7 +2,9 @@
 """Offline typed-session checks used by backup-first card packaging.
 
 Card allocation, backup identity and writes remain in tools/boot-slots.py and
-its storage update path. This module grants no storage or physical authority.
+its storage update path. This module grants no physical authority. It admits a
+card session's card-write grant only with write bounds inside the card's own
+FAT32 volume (cold_profile), which the OS's enable then holds every write to.
 """
 import importlib.util
 import hashlib
@@ -48,6 +50,7 @@ def module(name, path):
 
 
 SLOT_LOAD_LIMIT = module('card_memory_layout', 'tools/memory_layout.py').record()['boot_slot_load'][1]  # tools/boot-slots.py
+storage_bounds = module('card_storage_bounds', 'tools/storage_bounds.py')
 
 
 def sha(data):
@@ -125,7 +128,9 @@ def monitor_check(elf_bytes, binary, package):
     package.validate_monitor(binary)
 
 
-def cold_profile(raw, image, linked, radio_asset=None):
+def cold_profile(raw, image, linked, radio_asset=None, card_write=None):
+    """The session of a card slot. card_write is (bounds, volume, cid) for a session that grants card-write: the bytes of
+    its first input as the slot holds them, the card's FAT32 volume (tools/storage_bounds.py volume) and its CID."""
     decoded = template_check(raw, image)
     module('cold_board_prefix', 'apps/board/prepare.py').session_check(raw[:host.PREFIX_BYTES], usb_reference_modes=(1,), lifetime=True)
     host.session_lifetime.check_thermal(host.session_seconds(raw))
@@ -138,6 +143,17 @@ def cold_profile(raw, image, linked, radio_asset=None):
     # below add what a cold entry needs that a FEL entry gets from the runner: the radio's profile in the slot, and the
     # owner tokens of each record distinct from every other provider's.
     require(decoded['flags'] & host.BIND_SID, 'A card session requires SID binding.')
+    if decoded['devices'] & host.abi.DEVICES['card-write']:
+        # The product's own files (the storage service's results, settings, the network file) are written on a card boot
+        # with no runner to admit them, so the slot carries the bounds: the first input, which the OS's enable takes as
+        # the write range (apps/os/sd_owner.c write_granted). It must be the card's FAT32 volume or lie inside it.
+        require(card_write is not None, 'A card session that grants card-write needs the card and its write bounds.')
+        bounds, extent, cid = card_write
+        facts = decoded['extents'][host.INPUTS]
+        _, length, digest = host.INPUT.unpack_from(facts)
+        require(length == len(bounds) and hashlib.sha256(bounds).digest() == digest,
+                'The first input of the card session is not the given write bounds.')
+        storage_bounds.admit_card_input(bounds, extent, cid)
     radio_owner = host.abi.DEVICES['radio'] | host.abi.DEVICES['bluetooth']
     station = bool(decoded['devices'] & host.abi.DEVICES['radio'])
     if decoded['devices'] & radio_owner:
@@ -211,6 +227,21 @@ def cold_profile(raw, image, linked, radio_asset=None):
                 others.add(struct.unpack_from('<Q', decoded['extents'][kind], 24)[0])
         require(owner and owner not in others, 'Cold audio owner aliases another provider.')
     return decoded
+
+
+def card_write(raw, assets, card, record):
+    """cold_profile's card_write for a slot whose session grants card-write, None for one without the grant: the bytes of
+    the first input from the slot asset that holds them, the FAT32 volume of the card image `card` (an OrdinaryCard)
+    and the CID of its card record (tools/storage-update.py card_record)."""
+    decoded = host.session_decode(raw)
+    if not decoded['devices'] & host.abi.DEVICES['card-write']:
+        return None
+    address, length, _ = host.INPUT.unpack_from(decoded['extents'][host.INPUTS])
+    held = [data[address - load:address - load + length] for load, data in assets
+            if load <= address and address + length <= load + len(data)]
+    require(len(held) == 1, 'No one slot asset holds the card session\'s write bounds.')
+    return (held[0], storage_bounds.volume(lambda sector: card.read(sector, 1)),
+            storage_bounds.cid_hex(record['cid']))
 
 
 def asset_check(decoded, assets):
@@ -584,15 +615,9 @@ def prepare(args):
             struct.unpack_from('<Q', elf.read(profile['value'], profile['size']), 8)[0] == 0x415337334f524331,
             'The linked OS does not admit the resident lifetime.')
     require(host.image_info(inputs['image'])['application'] is not None, 'Card bundle requires one linked application.')
-    decoded = cold_profile(inputs['session'], inputs['image'], linked)
-    asset_check(decoded, assets)
     monitor_check(inputs['stage2_elf'], inputs['stage2'], package)
     runtime, area = flat_runtime(inputs['image']), flat_area(inputs['image'])
     allocation, card = metadata(inputs['allocation']), metadata(inputs['card'])
-    p, evidence = policy_check(inputs['policy'], inputs['session'], sha(inputs['image']), sha(inputs['stage2']),
-                              linked, decoded, card, lambda path: read(Path(args.policy).parent / path))
-    require(p['evidence_class'] != 'model-fixture' or args.model_fixture,
-            'Modeled evidence requires explicit --model-fixture.')
     with contextlib.ExitStack() as stack:
         original = OrdinaryCard(args.backup, package)
         stack.callback(original.close)
@@ -600,10 +625,17 @@ def prepare(args):
         stack.callback(current.close)
         slots.check_allocation(allocation, original.sectors, original.read(0, 1))
         slots.check_allocation(allocation, current.sectors, current.read(0, 1))
+        updates.card_record(card, current.sectors)
+        decoded = cold_profile(inputs['session'], inputs['image'], linked,
+                               card_write=card_write(inputs['session'], assets, current, card))
+        asset_check(decoded, assets)
+        p, evidence = policy_check(inputs['policy'], inputs['session'], sha(inputs['image']), sha(inputs['stage2']),
+                                  linked, decoded, card, lambda path: read(Path(args.policy).parent / path))
+        require(p['evidence_class'] != 'model-fixture' or args.model_fixture,
+                'Modeled evidence requires explicit --model-fixture.')
         require(allocation.get('backup') == {'bytes': original.bytes, 'sha256': original.sha256},
                 'Original full backup differs from the allocation.')
         require(original.bytes == current.bytes, 'Original backup and current card capacity differ.')
-        updates.card_record(card, current.sectors)
         frozen = {'runtime.bin': runtime, 'session-template.bin': inputs['session'],
                   'stage2.bin': inputs['stage2'], 'stage2.elf': inputs['stage2_elf'], 'link-check.json': inputs['link_check'],
                   'cold-policy.json': inputs['policy'], 'allocation.json': inputs['allocation'], 'card.json': inputs['card'],
@@ -664,26 +696,56 @@ def prepare(args):
     return result
 
 
+def card_volume(path):
+    """The FAT32 volume of a card image file (a capture of the card the slot goes on); never a block device."""
+    slots = module('card_slots', 'tools/boot-slots.py')
+    fd, _ = slots.open_image(path)
+    try:
+        return storage_bounds.volume(lambda sector: slots.read_at(fd, sector, 1))
+    finally:
+        os.close(fd)
+
+
 if __name__ == '__main__':
     import argparse
-    parser = argparse.ArgumentParser(description='Write the cold card session of a typed FEL session (cold_session).')
-    parser.add_argument('command', choices=('cold-session',))
-    parser.add_argument('template', type=Path, help='session.bin from tools/session.py build')
-    parser.add_argument('--image', type=Path, required=True, help='the image the session was built for')
-    parser.add_argument('--link-check', type=Path, required=True, help="the image's link-check.json")
-    parser.add_argument('--sid', type=lambda v: int(v, 0), nargs=4, required=True, metavar='WORD')
-    parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--radio-stage-limit', type=int, help='for a session that grants the radio: the radio profile\'s '
-                        'stage limit (tools/radio_scan_prepare.py); writes the radio asset to --radio-asset')
-    parser.add_argument('--radio-asset', type=Path, help='the radio asset to load at 0x43000000')
+    parser = argparse.ArgumentParser(description='The write bounds and the cold session of a card slot.')
+    sub = parser.add_subparsers(dest='command', required=True)
+    bounds = sub.add_parser('card-bounds', help='Write the card-write bounds of a card: its FAT32 volume and CID '
+                            '(tools/storage_bounds.py card_write_input), the first --input of tools/session.py build.')
+    cold = sub.add_parser('cold-session', help='Write the cold card session of a typed FEL session (cold_session).')
+    for command in (bounds, cold):
+        command.add_argument('--card-image', type=Path, required=True,
+                             help='a capture of the card the slot goes on (an ordinary file, never the device)')
+        command.add_argument('--cid', required=True, help="the card's CID, 32 lowercase hexadecimal digits")
+        command.add_argument('--output', type=Path, required=True)
+    cold.add_argument('template', type=Path, help='session.bin from tools/session.py build')
+    cold.add_argument('--image', type=Path, required=True, help='the image the session was built for')
+    cold.add_argument('--link-check', type=Path, required=True, help="the image's link-check.json")
+    cold.add_argument('--sid', type=lambda v: int(v, 0), nargs=4, required=True, metavar='WORD')
+    cold.add_argument('--bounds', type=Path, required=True, help='the card-bounds output, the session\'s first input')
+    cold.add_argument('--radio-stage-limit', type=int, help='for a session that grants the radio: the radio profile\'s '
+                      'stage limit (tools/radio_scan_prepare.py); writes the radio asset to --radio-asset')
+    cold.add_argument('--radio-asset', type=Path, help='the radio asset to load at 0x43000000')
     args = parser.parse_args()
+    extent = card_volume(args.card_image)
+    if args.command == 'card-bounds':
+        blob = storage_bounds.encode_scratch((extent[0], extent[1] - extent[0]), args.cid)
+        with open(args.output, 'xb') as out:
+            out.write(blob)
+        print(sha(blob), args.output, 'sectors %d..%d' % extent)
+        raise SystemExit(0)
     raw, image, asset = args.template.read_bytes(), args.image.read_bytes(), None
     require((args.radio_stage_limit is None) == (args.radio_asset is None),
             '--radio-stage-limit and --radio-asset go together.')
+    # The product writes its own files on a card boot (the storage service's results, settings, the network file), so
+    # the card session grants card-write with this card's bounds; cold_profile holds them inside its FAT32 volume.
+    require(host.session_decode(raw)['devices'] & host.abi.DEVICES['card-write'],
+            'A card session grants card-write (tools/session.py build --device card-write --input BOUNDS).')
     if args.radio_asset:
         raw, asset = radio_cold(raw, image, args.radio_stage_limit)
     cold = cold_session(raw, args.sid)
-    cold_profile(cold, image, metadata(args.link_check.read_bytes()), asset)
+    cold_profile(cold, image, metadata(args.link_check.read_bytes()), asset,
+                 card_write=(args.bounds.read_bytes(), extent, args.cid))
     with open(args.output, 'xb') as out:
         out.write(cold)
     if asset is not None:
