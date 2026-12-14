@@ -136,8 +136,8 @@ separate buffers.
 
 The engine lies in PCK600 power domain 1 (DE_SYS), as the G2D does. An open asks the power-domain owner for that
 domain through the helper in [apps/os/device-owner.c](../apps/os/device-owner.c) (`os_owner_domain_on`), which takes
-the same rail, PCK600 and row steps as the G2D service. It then leases DE_SYS exclusively, checks that PERI0's 600 MHz
-output runs, and brings the block up in the vendor's order: module gate closed and reset asserted, the shared DE_SYS
+the same rail, PCK600 and row steps as the G2D service. It then takes a use of DE_SYS (see
+[Sharing DE_SYS](#sharing-de_sys)), checks that PERI0's 600 MHz output runs, and brings the block up in the vendor's order: module gate closed and reset asserted, the shared DE_SYS
 reset released, the DI reset released, the module clock set to PERI0_600M / 2 = 300 MHz (the device tree's rate), the
 bus gate, the module gate. The finish interrupt (INTID 84) is enabled from the open to the close.
 
@@ -155,9 +155,21 @@ pulses the engine's own reset. If the engine then reads idle, its planes are unm
 if it stays busy, its planes stay mapped and every run is refused until the close, which resets the block before it
 detaches the master.
 
-DE_SYS is one exclusive clock lease. The G2D service holds it from its first open to the next boot, so in one boot an
-application can use the deinterlacer or the G2D, not both. MOTION has not run on the board, and which instant its
-output shows is not yet measured.
+MOTION has not run on the board, and which instant its output shows is not yet measured.
+
+### Sharing DE_SYS
+
+DE_SYS holds DE0, the DI and the G2D, and the HDMI display, the deinterlacer and the G2D services use it at once. What
+the three blocks share is power domain 1, the DE bus gates (critical, written by no service) and one reset, DE_SYS_BGR
+bit 16 (CCU 0xa74, the register's only field). DE_SYS has no rate of its own: each block's module clock is its own word
+(DE 0xa00 at 600 MHz from PLL_DE; DI 0xa20 and G2D 0xa40 at 300 MHz from PERI0), which only its service writes, from
+parents leased shared and never retuned. The users therefore never need to agree on a rate.
+
+The clock registry's DE_SYS scope is exclusive, so the users hold it together through
+[apps/os/de-sys.c](../apps/os/de-sys.c): the first use takes the lease for all of them and the last returns it. Each
+service takes a use at its open and returns it at its close; a service releases the shared reset in its own bring-up
+and never asserts it. The last use's return asserts it, after that service has closed its own gates, as the vendor
+asserts it for its last consumer. A service that faulted keeps its use until its close succeeds.
 
 ### PCIe
 
@@ -304,7 +316,7 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
   standalone HDMI images ran. Its PHY PLL settings are the vendor's table rows for the board's 26 MHz oscillator, which
   give 73.9375 MHz rather than the nominal 74.25 MHz (`ss_display_info().pixel_hz`). Every other mode needs a new PLL
   clock point.
-- Setting a mode brings up the display engine first: the DE_SYS clock lease, PCK domain 1 through the power-domain
+- Setting a mode brings up the display engine first: a use of DE_SYS, PCK domain 1 through the power-domain
   owner, the DE resets and its 600 MHz clock. Then it programs the controller, the PHY and TCON TV0, starts TV0, waits
   the vendor's 50 ms and checks the PHY lock, the link and TV0's underflow flags before it clears the AV mute. The
   layer stays disabled, so the output shows black until the first frame.
@@ -317,5 +329,5 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
   IOMMU master and holds every block in reset with its leases returned. Domain 1 stays on, as it does for G2D.
 
 The VO1 power domain (PCK domain 10) has no OS owner yet: the service reads its status and reports the output
-UNAVAILABLE while it is off. The DE_SYS clock lease is exclusive, as G2D's is, so the display and G2D cannot be open
-at the same time. DSI (no panel is fitted) and DisplayPort (Type-C alternate mode) report UNAVAILABLE.
+UNAVAILABLE while it is off. The display shares DE_SYS with the G2D and the deinterlacer
+([Sharing DE_SYS](#sharing-de_sys)). DSI (no panel is fitted) and DisplayPort (Type-C alternate mode) report UNAVAILABLE.

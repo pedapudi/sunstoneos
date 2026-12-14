@@ -32,6 +32,7 @@ static unsigned os_pck_media_client(enum os_pck_media_client r){assert(r==OS_PCK
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
 struct a733_pin_handoff;
 #include "../apps/os/deinterlace.c"
+#include "../apps/os/de-sys.c"
 
 void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
@@ -50,7 +51,9 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 static uint64_t now_us;
 static uint32_t di_clk=UINT32_C(0x80000005),di_bgr=0x10001,de_sys=0;   /* boot left DI clocked at another rate */
 static uint32_t regs[0x2100/4];
-static int clock_held,clock_busy,domain_on,gic_enabled,engine_hangs,reset_clears_busy=1,soft_resets;
+/* parents_held: the DI's shared parent lease. de_sys_leased: the DE_SYS users' one lease (apps/os/de-sys.c).
+ * foreign: a registry client that is not a DE_SYS user holds DE_SYS. */
+static int parents_held,de_sys_leased,foreign,domain_on,gic_enabled,engine_hangs,reset_clears_busy=1,soft_resets;
 static unsigned engine_runs;
 static uint32_t trace[32];static unsigned traced;
 static void record(uint32_t step){assert(traced<32);trace[traced++]=step;}
@@ -65,7 +68,6 @@ uint32_t os_owner_rd(uintptr_t a)
     case DI_CLK:return di_clk;
     case DI_BGR:return di_bgr;
     case DE_SYS_BGR:return de_sys;
-    case DE_CLK:case DE_BGR:case G2D_CLK:case G2D_BGR:return 0;
     }
     assert(a>=DI&&a<DI+sizeof regs&&di_alive());
     return regs[(a-DI)/4];
@@ -104,7 +106,7 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
         if((next&BUS_GATE)&&!(*r&BUS_GATE)){assert(next&RESET);record(6);}
     }
     if(a==DE_SYS_BGR){
-        assert(clock_held);
+        assert(de_sys_leased);
         if((next&RESET)!=(*r&RESET))record(next&RESET?3:8);
     }
     *r=next;
@@ -258,11 +260,20 @@ int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 }
 int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *t)
 {
-    assert(id==OWNER_ID&&!clock_held&&(shared&A733_CLOCK_PERI0)&&exclusive==A733_CLOCK_DE_SYS&&domain_on);
-    if(clock_busy)return 0;
-    clock_held=1;t->id=1;return 1;
+    if(exclusive){
+        assert(id==DE_SYS_OWNER&&!shared&&exclusive==A733_CLOCK_DE_SYS);
+        if(foreign||de_sys_leased)return 0;
+        de_sys_leased=1;*t=(struct a733_clock_token){.id=2,.owner=id,.exclusive=exclusive};return 1;
+    }
+    assert(id==OWNER_ID&&!parents_held&&(shared&A733_CLOCK_PERI0)&&!(shared&A733_CLOCK_DE_SYS)&&domain_on);
+    parents_held=1;*t=(struct a733_clock_token){.id=1,.owner=id,.shared=shared};return 1;
 }
-int os_owner_clock_release(struct a733_clock_token *t){if(t->id){assert(clock_held);clock_held=0;t->id=0;}return 1;}
+int os_owner_clock_release(struct a733_clock_token *t)
+{
+    if(t->id==2){assert(de_sys_leased&&!(de_sys&RESET));de_sys_leased=0;}
+    else if(t->id){assert(t->id==1&&parents_held);parents_held=0;}
+    *t=(struct a733_clock_token){0};return 1;
+}
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==84);gic_enabled=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==84);gic_enabled=0;return 1;}
 int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg){assert(o==&owner&&o->task);return op(arg);}
@@ -359,12 +370,13 @@ int main(void)
     fill(frame1,640,480,640,1);fill(frame2,640,480,640,2);
     j=job(SS_DEINTERLACE_WEAVE,640,480,frame1,NULL,out);
     assert(ss_deinterlace_run(&j,&d)==-1);
-    /* The G2D or the display holds DE_SYS: the open is refused before any CCU write. */
-    clock_busy=1;
-    assert(ss_deinterlace_open()==-1&&traced==0&&di.fault==F_CLOCK);
-    clock_busy=0;di.fault=0;
+    /* A registry client that is not a DE_SYS user holds DE_SYS: the open is refused before any CCU write, with its
+     * parents returned and no use counted. */
+    foreign=1;
+    assert(ss_deinterlace_open()==-1&&traced==0&&di.fault==F_CLOCK&&!parents_held&&!users&&!di.de_sys);
+    foreign=0;di.fault=0;
     /* The open from boot's state (DI clocked at another rate): the order of di_clk_enable after a held reset. */
-    assert(ss_deinterlace_open()==1&&started&&readied&&clock_held&&gic_enabled);
+    assert(ss_deinterlace_open()==1&&started&&readied&&parents_held&&de_sys_leased&&users==1&&gic_enabled);
     static const uint32_t order[]={1,2,3,4,5,6,7};
     assert(traced==sizeof order/sizeof *order&&!memcmp(trace,order,sizeof order));
     assert(di_clk==(CLK_GATE|CLK_300M)&&di_bgr==(RESET|BUS_GATE)&&(de_sys&RESET)&&r32(0x14)==FINISH);
@@ -495,9 +507,37 @@ int main(void)
     /* Reset with the gates closed (1, 2), then the detach (9), then the shared DE_SYS reset (8). */
     static const uint32_t fault_close[]={1,2,9,8};
     assert(traced==sizeof fault_close/sizeof *fault_close&&!memcmp(trace,fault_close,sizeof fault_close));
-    assert(!clock_held&&!gic_enabled&&!attached_model&&!nspans&&!nranges&&!flag_memory&&di_bgr==0&&!(di_clk&CLK_GATE));
+    assert(!parents_held&&!de_sys_leased&&!users&&!gic_enabled&&!attached_model&&!nspans&&!nranges&&!flag_memory&&di_bgr==0&&!(di_clk&CLK_GATE));
     assert(ss_deinterlace_close()==1);
     reset_clears_busy=1;
+
+    /* DE_SYS shared with another user (the display or the G2D, played here through the same helper): opened first by
+     * the other, the DI's open releases nothing new and its close leaves the shared reset released and the lease held;
+     * the other's last put asserts the reset and returns the lease. */
+    unsigned other=0;
+    assert(os_de_sys_get(&other)==1&&other&&users==1&&de_sys_leased);
+    assert(os_owner_update(DE_SYS_BGR,RESET,RESET));          /* the other's bring-up releases the reset */
+    traced=0;
+    assert(ss_deinterlace_open()==1&&users==2);
+    /* From the held reset the close left (gates closed, the 300 MHz word kept): only the DI's own reset and gates
+     * change, no DE_SYS reset write (3) since the other user released it. */
+    static const uint32_t joined[]={4,6,7};
+    assert(traced==sizeof joined/sizeof *joined&&!memcmp(trace,joined,sizeof joined));
+    j=job(SS_DEINTERLACE_WEAVE,640,480,frame1,NULL,out);run_ok(&j,&d);
+    traced=0;
+    assert(ss_deinterlace_close()==1&&users==1&&de_sys_leased&&(de_sys&RESET)&&!parents_held);
+    static const uint32_t left[]={9,1,2};
+    assert(traced==sizeof left/sizeof *left&&!memcmp(trace,left,sizeof left));
+    traced=0;
+    assert(os_de_sys_put(&other)==1&&!other&&!users&&!de_sys_leased&&!(de_sys&RESET)&&traced==1&&trace[0]==8);
+    /* The DI first and the other joining: the DI's close is not the last, the other's put is. */
+    assert(ss_deinterlace_open()==1&&os_de_sys_get(&other)==1&&users==2);
+    traced=0;
+    /* No run, so no master to detach: the DI's gates and reset only. */
+    assert(ss_deinterlace_close()==1&&users==1&&(de_sys&RESET)&&de_sys_leased&&traced==2&&trace[0]==1&&trace[1]==2);
+    assert(os_de_sys_put(&other)==1&&!users&&!de_sys_leased&&!(de_sys&RESET));
+    /* A repeated put or get by one user changes nothing. */
+    assert(os_de_sys_put(&other)==1&&!users);
 
     /* Reopen and close cleanly: the detach with the engine idle and clocked, then gates and reset. */
     traced=0;
@@ -508,7 +548,7 @@ int main(void)
     assert(ss_deinterlace_close()==1);
     static const uint32_t close_order[]={9,1,2,8};
     assert(traced==sizeof close_order/sizeof *close_order&&!memcmp(trace,close_order,sizeof close_order));
-    assert(!clock_held&&!flag_memory&&!nranges&&ss_deinterlace_run(&j,&d)==-1);
+    assert(!parents_held&&!de_sys_leased&&!users&&!flag_memory&&!nranges&&ss_deinterlace_run(&j,&d)==-1);
     struct ss_deinterlace_info info;
     assert(ss_deinterlace_info(&info)==1&&info.module_hz==0);
     puts("PASS deinterlace-service");

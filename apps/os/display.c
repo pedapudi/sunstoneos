@@ -69,6 +69,7 @@ static const struct sunstone_display_mode p720={74250000,1280,720,110,40,220,5,5
 #define VIC 4u
 static struct {
     struct a733_clock_token vo1, de;
+    unsigned de_sys;   /* this service's use of DE_SYS (apps/os/de-sys.c) */
     unsigned up, supply, de_up, on, hdmi_port;
     uint32_t dcxo_hz, state;
     uint8_t edid[EDID_MAX];
@@ -284,24 +285,27 @@ static int pll_de(void)
         (rd(CCU+0x5c0)&(1u<<5))&&(rd(CCU+0x5e0)&(1u<<11))&&(rd(CCU+0x5e4)&0x40302)==0x40302;
 }
 /* The DE clock 0xa00 (gate 31, mux and M 0: PLL_DE 3X undivided, 600 MHz), its bus gate and reset 0xa04, and the
- * DE_SYS reset 0xa74 shared with G2D, which the exclusive DE_SYS lease keeps closed while this service holds it. */
-static const struct step de_down[]={{0xa00,1u<<31,0},{0xa04,1,0},{0xa04,1u<<16,0},{0xa74,1u<<16,0}};
+ * DE_SYS reset 0xa74 shared with the G2D and the DI: this service releases it and never asserts it; the last DE_SYS
+ * user's put does (apps/os/de-sys.c). */
+static const struct step de_down[]={{0xa00,1u<<31,0},{0xa04,1,0},{0xa04,1u<<16,0}};
 static const struct step de_up_steps[]={
     {0xa74,1u<<16,1u<<16},{0xa04,1u<<16,1u<<16},{0xa00,0x0700001f,0},{0xa04,1,1},{0xa00,1u<<31,1u<<31}
 };
 static void de_down_all(void)
 {
-    if(hd.de_up&&!ccu(de_down,4))(void)note(F_DE_RESET,1);
+    if(hd.de_up&&!ccu(de_down,3))(void)note(F_DE_RESET,1);
+    else if(!os_de_sys_put(&hd.de_sys))(void)note(F_DE_RESET,3);
     hd.de_up=0;
     (void)os_owner_clock_release(&hd.de);
 }
 static int de_up(void)
 {
     uint32_t detail;
-    if(!os_owner_clock(OWNER_ID,A733_CLOCK_PLL_DE,A733_CLOCK_DE_SYS,&hd.de))return note(F_DE_CLOCK,0);
-    if(!pll_de()){(void)os_owner_clock_release(&hd.de);return note(F_PLL_DE,rd(CCU+0x2e0));}
+    if(!os_owner_clock(OWNER_ID,A733_CLOCK_PLL_DE,0,&hd.de))return note(F_DE_CLOCK,0);
+    if(!os_de_sys_get(&hd.de_sys)){(void)os_owner_clock_release(&hd.de);return note(F_DE_CLOCK,1);}
+    if(!pll_de()){(void)os_de_sys_put(&hd.de_sys);(void)os_owner_clock_release(&hd.de);return note(F_PLL_DE,rd(CCU+0x2e0));}
     hd.de_up=1;
-    if(!ccu(de_down,4)){de_down_all();return note(F_DE_RESET,0);}
+    if(!ccu(de_down,3)){de_down_all();return note(F_DE_RESET,0);}
     os_owner_sleep_us(10);   /* as for VO1 */
     /* Power before the resets are released, as the DE images did (a733_display_framebuffer.c cold_step). */
     if(!os_display_domain(&detail)){de_down_all();return note(F_DOMAIN1,detail);}

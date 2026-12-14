@@ -21,6 +21,7 @@ static void os_service_ready(enum os_service s){(void)s;}
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
 struct a733_pin_handoff;
 #include "../apps/os/display.c"
+#include "../apps/os/de-sys.c"
 #include "../drivers/display/sunstone_edid.c"
 
 void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
@@ -48,11 +49,14 @@ static uint32_t ccu_w[0x2000/4],tv_w[0x400/4],top_w[0x40/4],phy_w[0x80/4],de_top
 static uint32_t sys160,sys164,pck10_policy=8,pck10_status=8;
 static uint8_t hdmi_b[0x8000];
 static uint16_t phy_internal[32];
-static int hpd_level=1,domain1_on,gic_enabled,supply_held,supply_count,cleans,maps,attached,g2d_holds_de_sys;
+static int hpd_level=1,domain1_on,gic_enabled,supply_held,supply_count,cleans,maps,attached,foreign_de_sys;
+static unsigned de_sys_asserts;
 static int busy_misses;   /* submissions that found the DE between frames */
 static const uint8_t *sink;static unsigned sink_bytes;
 static unsigned ddc_reads;
 static struct a733_clock_token *tokens[4];
+/* The DE_SYS users' lease, which apps/os/de-sys.c copies between its own variables, is kept by value. */
+static int de_sys_leased;
 /* Order of events (sequence numbers; 0 never happened). */
 static unsigned de_opened,vo1_asserts,seq,vo1_assert,vo1_release_seq,de_assert,domain_seq,de_release,de_start,tv_start,unmute,de_stop,detach_seq;
 static uint64_t de_stop_us,detach_us;
@@ -167,7 +171,13 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
     if(o==0xa04&&(old&0x10000)&&!(next&0x10000)){
         assert(!(next&1)&&!(ccu_w[0xa00/4]>>31));
         memset(de_top,0,sizeof de_top);memset(ovl_w,0,sizeof ovl_w);memset(bld_w,0,sizeof bld_w);de_assert=++seq;de_opened=1;}
-    if(o==0xa04&&!(old&0x10000)&&(next&0x10000)){assert(domain1_on);de_release=++seq;}
+    if(o==0xa04&&!(old&0x10000)&&(next&0x10000)){assert(domain1_on&&(ccu_w[0xa74/4]&0x10000));de_release=++seq;}
+    /* The shared DE_SYS reset: written only under the DE_SYS users' lease, and asserted only by the last user's put
+     * (apps/os/de-sys.c), with the DE's gates closed. */
+    if(o==0xa74){
+        assert(de_sys_leased);
+        if((old&0x10000)&&!(next&0x10000)){assert(users==1&&changing&&!(ccu_w[0xa00/4]>>31)&&!(ccu_w[0xa04/4]&1));++de_sys_asserts;}
+    }
     if(o==0xa00&&(mask&0x0700001f))assert(!(old>>31));   /* the divider changes only with the gate off */
     *r=next;return 1;
 }
@@ -203,15 +213,22 @@ int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&owner);}
 int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *t)
 {
-    assert(id==OWNER_ID&&!t->id);
-    if(exclusive==A733_CLOCK_VO1)assert(shared==(A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC));
-    else{assert(exclusive==A733_CLOCK_DE_SYS&&shared==A733_CLOCK_PLL_DE);if(g2d_holds_de_sys)return 0;}
+    assert(!t->id);
+    /* The DE_SYS users' one lease (apps/os/de-sys.c), refused while a registry client that is not a user holds it. */
+    if(id==DE_SYS_OWNER){
+        assert(exclusive==A733_CLOCK_DE_SYS&&!shared&&!de_sys_leased);
+        if(foreign_de_sys)return 0;
+        de_sys_leased=1;*t=(struct a733_clock_token){.id=9,.owner=id,.exclusive=exclusive};return 1;
+    }
+    else if(exclusive==A733_CLOCK_VO1)assert(id==OWNER_ID&&shared==(A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC));
+    else assert(id==OWNER_ID&&!exclusive&&shared==A733_CLOCK_PLL_DE);
     for(unsigned i=0;i<4;++i)if(!tokens[i]){tokens[i]=t;t->id=i+1;t->exclusive=exclusive;return 1;}
     abort();
 }
 int os_owner_clock_release(struct a733_clock_token *t)
 {
     if(!t->id)return 1;
+    if(t->id==9){assert(de_sys_leased&&!(ccu_w[0xa74/4]&0x10000));de_sys_leased=0;*t=(struct a733_clock_token){0};return 1;}
     assert(tokens[t->id-1]==t);tokens[t->id-1]=NULL;*t=(struct a733_clock_token){0};return 1;
 }
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==89);gic_enabled=1;return 1;}
@@ -279,6 +296,8 @@ static void check_down(void)
     assert(!de_opened||(!(ccu_w[0xa04/4]&0x10001)&&!(ccu_w[0xa00/4]>>31)));
     for(unsigned i=0;i<4;++i)assert(!tokens[i]);
     assert(!supply_held&&!gic_enabled&&!attached&&!hd.up&&!hd.de_up&&!hd.on);
+    /* No DE_SYS user left: its lease is returned. */
+    assert(!hd.de_sys&&!users&&!de_sys_leased);
 }
 int main(void)
 {
@@ -388,12 +407,31 @@ int main(void)
     assert(ss_display_off(0)==1);
     check_down();
 
-    /* G2D holds DE_SYS: the set is refused after VO1 came up, and everything is returned. */
-    g2d_holds_de_sys=1;
+    /* A registry client that is not a DE_SYS user holds DE_SYS: the set is refused after VO1 came up, and everything
+     * is returned. */
+    foreign_de_sys=1;
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1);
-    assert(ss_display_info(0,&info)==1&&info.fault==F_DE_CLOCK);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_DE_CLOCK&&!users&&!hd.de_sys);
     check_down();
-    g2d_holds_de_sys=0;
+    foreign_de_sys=0;
+
+    /* The G2D (or the DI) is a DE_SYS user too, played here through the same helper with its bring-up's reset
+     * release: the display shares DE_SYS with it. The display's off leaves the shared reset released and the lease
+     * held; the other user's last put asserts the reset and returns the lease. */
+    unsigned g2d_use=0;
+    assert(os_de_sys_get(&g2d_use)==1&&users==1&&os_owner_update(CCU+0xa74,0x10000,0x10000));
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==1&&users==2&&hd.de_sys);
+    unsigned asserts=de_sys_asserts;
+    assert(ss_display_off(0)==1&&users==1&&!hd.de_sys&&(ccu_w[0xa74/4]&0x10000)&&de_sys_asserts==asserts);
+    assert(!(ccu_w[0xa04/4]&0x10001)&&!(ccu_w[0xa00/4]>>31)&&de_sys_leased);
+    assert(os_de_sys_put(&g2d_use)==1&&!users&&!(ccu_w[0xa74/4]&0x10000)&&de_sys_asserts==asserts+1);
+    check_down();
+    /* The display first and the other joining: the other's put is the last. */
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==1&&os_de_sys_get(&g2d_use)==1&&users==2);
+    asserts=de_sys_asserts;
+    assert(ss_display_off(0)==1&&users==1&&(ccu_w[0xa74/4]&0x10000)&&de_sys_asserts==asserts);
+    assert(os_de_sys_put(&g2d_use)==1&&!users&&de_sys_asserts==asserts+1);
+    check_down();
 
     /* A DVI sink (no HDMI vendor block) offers no mode; a sink that does not answer DDC is a DDC fault. */
     make_edid(0);

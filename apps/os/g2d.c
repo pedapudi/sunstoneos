@@ -37,6 +37,7 @@ static struct ss_obs_writer observed_clock;
 #include "a733_power_domains.h"
 #include "aarch64_device_memory.h"
 #include "device-fault.h"
+#include "device-owner.h"
 #include "quiesce.h"
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
@@ -84,6 +85,7 @@ static struct {
     struct a733_power_domain_row row;
     struct a733_rail_token rail;
     struct a733_clock_token clock;
+    unsigned de_sys;   /* this service's use of DE_SYS (apps/os/de-sys.c), from the open's row request to the close */
     uint64_t pck_token;
     unsigned pck_client;
     struct ss_g2d_info info;
@@ -186,7 +188,7 @@ static int tokens(void)
     }
     while(!g2d.clock.id){
         enum a733_clock_result r=a733_clock_acquire(&providers.shared.clocks,G2D_OWNER,
-            A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC,A733_CLOCK_DE_SYS,OS_NO_DEADLINE_US,&g2d.clock);
+            A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC,0,OS_NO_DEADLINE_US,&g2d.clock);
         if(r==A733_CLOCK_BUSY&&timely()){pause_us(50);continue;}
         if(r!=A733_CLOCK_OK)return refuse(G2D_STEP_CLOCK,r);
     }
@@ -293,6 +295,9 @@ static int do_open(void)
     const uint32_t module=g2d.info.entry[SS_G2D_CCU_G2D_CLK];
     if((module&0x80000000)&&(module&0x7fffffff)!=G2D_MODULE_WORD){refuse(G2D_STEP_MODULE,module);goto refused;}
     g2d.info.pck_bit8=bit8(g2d.info.entry);
+    /* The G2D's CCU words through a use of DE_SYS, which the HDMI display and the DI share (apps/os/de-sys.c). Taken
+     * last before the row request, so that every refusal before it leaves no use; it writes no register. */
+    if(!g2d.de_sys&&!os_de_sys_get(&g2d.de_sys)){refuse(G2D_STEP_CLOCK,0x100);goto refused;}
     /* Power before clocks: the vendor attaches G2D to domain 1 before its probe changes a clock or reset. */
     /* The owner answers on the row's wake, which notifies this task; the wait blocks until that or the deadline. */
     g2d.info.row_request_us=owner_us();
@@ -345,14 +350,16 @@ static int do_open(void)
     atomic_store(&g2d.dev.phase,OS_DEVICE_OPEN);
     return 1;
 refused:
-    /* Nothing was written: the engine stays closed and the leases stay held until the close. The entry words are
-     * those read before the refusal, or zero for a refusal before the read. */
+    /* Nothing was written: the engine stays closed and the leases stay held until the close, except the use of
+     * DE_SYS, which a refused row returns so that a closed G2D holds none. The entry words are those read before the
+     * refusal, or zero for a refusal before the read. */
+    (void)os_de_sys_put(&g2d.de_sys);
     atomic_store(&g2d.dev.phase,OS_DEVICE_CLOSED);
     return -1;
 }
-/* g2d_clock_disable: module clock, bus clock, then the G2D and the shared DE_SYS resets asserted; G2D is the only
- * DE_SYS consumer in the OS image, and the DE_SYS reset is asserted only after the DE and DI module and bus gates read
- * closed (the vendor asserts the shared reset only for its last consumer). g2d_bsp_close's local writes follow the bus gate in the vendor order and reach a
+/* g2d_clock_disable: module clock, bus clock, then the G2D reset asserted; then the use of DE_SYS returned, whose last
+ * user's put asserts the shared DE_SYS reset (apps/os/de-sys.c), as the vendor asserts it only for its last consumer.
+ * The DE and DI gates are still recorded (closed.de_di_open). g2d_bsp_close's local writes follow the bus gate in the vendor order and reach a
  * gated block; asserting the bus reset clears those registers, so they are not written. */
 static unsigned disarm(void);
 static int do_close(void)
@@ -403,7 +410,7 @@ static int do_close(void)
     if(!rd(CCU+0xa00,&de_clk)||!rd(CCU+0xa04,&de_bgr)||!rd(CCU+0xa20,&di_clk)||!rd(CCU+0xa24,&di_bgr))
         return fail(G2D_STEP_CLOSE+6,0);
     g2d.closed.de_di_open=(de_clk>>31)|(de_bgr&1u)<<1|(di_clk>>31)<<2|(di_bgr&1u)<<3;
-    if(!g2d.closed.de_di_open&&ccu(G2D_STEP_CLOSE+4,CCU+0xa74,1u<<16,0)<0)return -1;
+    if(!os_de_sys_put(&g2d.de_sys))return fail(G2D_STEP_CLOSE+4,0);
     if(!rd(CCU+0xa40,&g2d.closed.g2d_clk)||!rd(CCU+0xa44,&g2d.closed.g2d_bgr)||!rd(CCU+0xa74,&g2d.closed.de_sys_bgr)||
        !rd(PCK1+8,&g2d.closed.pck1_status))return fail(G2D_STEP_CLOSE+5,0);
     g2d.closed.closed_ticks=ss_counter_ticks();

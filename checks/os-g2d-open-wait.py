@@ -2,7 +2,9 @@
 """Drive the linked G2D open (apps/os/g2d.c) through its supply wait and its row wait, and refuse two compiled mutants.
 
 The owner task's serve, do_open and tokens run as linked in the OS G2D check image under AArch64 emulation. The
-service's rail, clock and PCK600 leases are already held, so tokens goes straight to the supply wait. The power-domain
+service's rail, clock and PCK600 leases are already held, so tokens goes straight to the supply wait. A G2D that
+is closed holds no use of DE_SYS (apps/os/de-sys.c): an open that passes its supply wait takes one, the first, before
+its row request, with the registry's grant modeled; a refused open takes none. The power-domain
 owner is not linked in: the check sets the fields that the two deadline functions read (include/a733_power_domains.h)
 as apps/os/main.c sets them (the owner's tick, 1,000 us; the provider's startup deadline, none: OS_NO_DEADLINE_US;
 the provider's clock), and it plays the owner by setting the authority word's DCDC2-verified bit and by answering the
@@ -56,6 +58,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, \
     UC_ARM64_REG_X2
+from unicorn import arm64_const
 from harness import machine as harness_machine, environment, flat_members, Image, hook_addresses, save, skip_crumbs, map_segments
 
 GATE_RUNS = [['--build', '{build:ret-g2d}', '--output', '{output}']]
@@ -63,6 +66,9 @@ CHECK_INPUTS = ['apps/os/g2d.c', 'include/a733_power_domains.h', 'include/a733_p
                 'include/sunstone_g2d.h']
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = '/apps/os/g2d.c'
+DE_SYS_OWNER = 0x4445535953000001                     # apps/os/de-sys.c
+DE_SYS_SCOPE = 1 << 22                                # A733_CLOCK_DE_SYS
+DE_SYS_LEASE = 0x5eed                                 # the lease token id the model grants, any nonzero
 ELF_NAME = 'sunstone-a733-os-g2d-check.elf'
 TARGET_DIR = 'CMakeFiles/sunstone-a733-os-g2d-check.dir'
 CORE_DIR = 'CMakeFiles/sunstone-a733-os-core.dir'
@@ -161,7 +167,7 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
     put(field('job_deadline'), deadline, 8)
     put(field('dev.phase'), enums['OS_DEVICE_CLOSED']); put(field('op'), enums['OPEN_OP']); put(field('request'), enums['POSTED'])
 
-    state = {'time': T0, 'waits': [], 'request_at': None, 'answer_at': None, 'stopped': None, 'unmapped': None,
+    state = {'de_sys_at': None, 'time': T0, 'waits': [], 'request_at': None, 'answer_at': None, 'stopped': None, 'unmapped': None,
              'writes': []}
     events = []
     if verified:
@@ -216,6 +222,18 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
             m.emu_stop()
         return hook
 
+    def de_sys_lease(m):
+        # The registry grants the DE_SYS users' lease (apps/os/de-sys.c): the open's only acquire, its own parents'
+        # lease being held already. Its token's id is its first member.
+        # The masks are 128-bit (include/a733_clock_leases.h), each in a register pair: shared x2:x3, exclusive
+        # x4:x5, then the deadline x6 and the token x7.
+        reg = lambda n: m.reg_read(getattr(arm64_const, f'UC_ARM64_REG_X{n}'))
+        assert reg(1) == DE_SYS_OWNER and (reg(2), reg(3), reg(4), reg(5)) == (0, 0, DE_SYS_SCOPE, 0), \
+            'only the DE_SYS users\' lease is taken'
+        put(reg(7), DE_SYS_LEASE, 8)
+        state['de_sys_at'] = state['time']
+        ret(m, 0)                                               # A733_CLOCK_OK
+
     def check(m):
         put(m.reg_read(UC_ARM64_REG_X2), 8)                    # domain 1 ON, its gates and PPU clock consistent
         ret(m, 1)
@@ -236,6 +254,9 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
         'a733_power_domain_check': check,
         'aarch64_device_translate': translate,
         'board_live': lambda m: ret(m, 1),
+        'a733_clock_acquire': de_sys_lease,
+        'vTaskEnterCritical': lambda m: ret(m),
+        'vTaskExitCritical': lambda m: ret(m),
         'a733_platform_lock_enter': stop('first CCU write'),
         'os_application_wake_task': stop('answered'),
     }
@@ -266,6 +287,8 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
     IL, XL = L['ss_g2d_info'], L['ss_g2d_transition']
     record = {'case': name, 'stopped': state['stopped'], 'waits': state['waits'], 'request_at': state['request_at'],
               'answer_at': state['answer_at'], 'end': state['time'], 'phase': get(field('dev.phase')),
+              'de_sys_at': state['de_sys_at'], 'de_sys_held': get(field('de_sys')),
+              'de_sys_users': get(image.address('users', '/apps/os/de-sys.c')),
               'register_writes': state['writes'],
               'fault_step': get(field('dev.fault_step')),
               'result': int.from_bytes(uc.mem_read(field('result'), 4), 'little', signed=True),
@@ -298,7 +321,14 @@ def expect(record, enums, verified=None, answer=None, deadline=T0 + OPEN_ALLOWAN
             problems.append(f'the open must be refused at the supply step, CLOSED: {record}')
         if record['end'] != (T0 if clock_fails else supply):
             problems.append(f'the refusal must come at the supply deadline {supply} us, not {record["end"]} us')
+        if record['de_sys_at'] is not None or record['de_sys_held'] or record['de_sys_users']:
+            problems.append(f'a refused open must hold no use of DE_SYS: {record}')
         return problems
+    # A use of DE_SYS, the first, taken once before the row request and still held.
+    if record['de_sys_at'] is None or record['de_sys_at'] > (record['request_at'] or 0) or \
+            not record['de_sys_held'] or record['de_sys_users'] != 1:
+        problems.append(f"the open must take its DE_SYS use before the row request: at {record['de_sys_at']}, "
+                        f"held {record['de_sys_held']}, users {record['de_sys_users']}")
     request = verified or T0
     if record['request_at'] != request:
         problems.append(f'the row must be requested at {request} us, not {record["request_at"]}')

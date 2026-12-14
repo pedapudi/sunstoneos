@@ -45,6 +45,9 @@ lease, which finds the clock registry busy once and waits 50 us in the owner's t
 - hints-reach-deadline-waits: the power row's wake and INTID 83 (with nothing armed) each give the owner the index
   its deadline waits take, which is not index 0; an owner whose hints stayed on index 0 would sleep each operation's
   completion wait and each row wait to its deadline.
+- shared-de-sys: as fault-after-engine-open with another DE_SYS user (the display or the DI) holding a use: the close
+  returns the G2D's use and leaves the shared DE_SYS reset released and the users' lease held. In every other case
+  that closes, the G2D is the last user: its put asserts the shared reset and returns the lease (apps/os/de-sys.c).
 - deadline-waits-on-index-0: request-during-close with the owner's deadline index forced to 0 (the registration hook
   answers as for sunstone_deadline_register). The case must fail, which shows that request-during-close detects an
   owner whose deadline waits take its inputs' index.
@@ -62,6 +65,7 @@ from harness import machine as harness_machine, flat_members, Image, hook_addres
 
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
 UNIT = '/apps/os/g2d.c'
+DE_SYS_LEASE = 0x5eed                                 # the DE_SYS users' lease token id, any nonzero
 CCU, PCK1, G2D = 0x02002000, 0x07061000, 0x05440000
 STACKS, SENTINEL, NOTE = 0x60000000, 0x60100000, 0x60100100
 BOUND_US, PASS_US = 3_000_000, 10_000
@@ -86,7 +90,7 @@ class Registers:
 
 
 def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, schedule=None, run_after=False,
-             inject=None, mutant=False, hints=False):
+             inject=None, mutant=False, hints=False, de_sys_users=1):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
@@ -108,6 +112,18 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
     def field(name): return g2d + layout[name]
 
     put(field('dev.phase'), FAULT_PHASE); put(field('dev.fault_step'), fault_step); put(field('dev.fault_value'), 0)
+    # The failed open had taken its use of DE_SYS (apps/os/de-sys.c) before its row request; de_sys_users counts it
+    # with any other user's. The users' lease is held; its token's id is its first member.
+    put(field('de_sys'), 1)
+    users = image.address('users', '/apps/os/de-sys.c')
+    put(users, de_sys_users)
+    put(image.address('lease', '/apps/os/de-sys.c'), DE_SYS_LEASE, 8)
+    state['de_sys_released'] = 0
+
+    def de_sys_release(m):
+        assert get(m.reg_read(UC_ARM64_REG_X1), 8) == DE_SYS_LEASE, 'only the DE_SYS users\' lease is released here'
+        state['de_sys_released'] += 1
+        ret(m, 0)                                       # A733_CLOCK_OK
     put(image.address('owner', UNIT), FAKE_TASK, 8)
 
     def ret(m, value=None):
@@ -219,6 +235,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         'aarch64_device_translate': translate,
         'a733_platform_lock_enter': lambda m: ret(m, 1),
         'a733_platform_lock_leave': lambda m: ret(m),
+        'a733_clock_release': de_sys_release,
         'board_live': lambda m: ret(m, 1),
         'os_stop_requested': lambda m: ret(m, state['requested']),
         'os_cpu_return_failing': lambda m: ret(m, 0),
@@ -326,6 +343,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         'notes': [(hex(s), hex(v)) for s, v in state['notes']],
         'ccu': {hex(k): hex(v) for k, v in sorted(ccu.words.items())},
         'g2d_accesses': len(g2d_regs.reads) + len(g2d_regs.writes), 'g2d_20': hex(g2d_regs.words.get(0x20, 0)),
+        'de_sys_users': get(users), 'de_sys_held': get(field('de_sys')), 'de_sys_released': state['de_sys_released'],
     }
 
 
@@ -361,10 +379,11 @@ def main():
                 'deadline-waits-on-index-0': ('request', True)}
     for name in injected:
         cases.append((name, steps['G2D_STEP_TOP'], opened, None))
+    cases.append(('shared-de-sys', steps['G2D_STEP_TOP'], opened, None))
     for name, step, words, stuck in cases:
         inject, mutant = injected.get(name, (None, False))
         row = run_case(image, layout, steps, name, step, words, stuck, run_after=name == 'run-after-failed-close',
-                       inject=inject, mutant=mutant)
+                       inject=inject, mutant=mutant, de_sys_users=2 if name == 'shared-de-sys' else 1)
         problems = []
         if inject:
             p = row['posted']
@@ -400,8 +419,15 @@ def main():
             if row['phase'] != CLOSED_PHASE or row['recorded_fault_step'] != step:
                 problems.append('the service must be CLOSED with its first fault kept')
             ccu = {int(k, 16): int(v, 16) for k, v in row['ccu'].items()}
-            if ccu.get(0xa40, 0) & 0x80000000 or ccu.get(0xa44, 0) & 0x10001 or ccu.get(0xa74, 0) & 0x10000:
-                problems.append('the module and bus gates must be closed and both resets asserted')
+            shared = name == 'shared-de-sys'
+            if ccu.get(0xa40, 0) & 0x80000000 or ccu.get(0xa44, 0) & 0x10001:
+                problems.append('the module and bus gates must be closed and the G2D reset asserted')
+            if bool(ccu.get(0xa74, 0) & 0x10000) != shared:
+                problems.append('the shared DE_SYS reset must be asserted by the last user only')
+            if row['de_sys_held'] or row['de_sys_users'] != (1 if shared else 0) or \
+               row['de_sys_released'] != (0 if shared else 1):
+                problems.append(f"the close must return its DE_SYS use, and the last use the lease: users "
+                                f"{row['de_sys_users']}, held {row['de_sys_held']}, released {row['de_sys_released']}")
             if name == 'fault-before-bus-gate' and row['g2d_accesses']:
                 problems.append('no G2D register may be touched before its bus clock and reset open')
             if name == 'fault-after-engine-open' and int(row['g2d_20'], 16) & 0x50:
