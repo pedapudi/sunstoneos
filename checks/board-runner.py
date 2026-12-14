@@ -2486,11 +2486,14 @@ def report_cases(out,hello):
         else:raise AssertionError('CPU image relabeled as NPU accepted')
         passed('npu-kind-refuses-image-without-native-npu-service')
         try:images.inspect(hello,'gpu-return')
-        except ValueError as error:assert 'GPU kind requires the linked GPU return receipt' in str(error)
+        except ValueError as error:assert 'GPU kind requires an application that submits GPU work' in str(error)
         else:raise AssertionError('CPU image relabeled as GPU accepted')
-        passed('gpu-kind-refuses-image-without-linked-gpu-receipt')
+        passed('gpu-kind-refuses-image-that-submits-no-gpu-work')
         geo=images.inspect(hello,'cpu-return')['report_geometry']
-        assert 'gpu_receipt' not in geo and 'thermal' not in geo
+        # Every OS image links the GPU queue's receipt; a session that grants no GPU returns the never-opened receipt
+        # (version 2, reason 0, apps/os/gpu-return.py), which the runner's capture admits.
+        assert 'gpu_receipt' in geo and 'thermal' not in geo
+        untouched=struct.pack('<8Q',0x3152475033333741,2,64,1,2,0,0,0)+bytes(geo['gpu_receipt']['bytes']-64)
         limit=host.host.FAILURE.size   # the result size of a session that states none (apps/os/host.py run_description)
         for foreign in (False,True):
             control=root/('cpu-foreign-output' if foreign else 'cpu-normal-output');control.mkdir()
@@ -2498,7 +2501,8 @@ def report_cases(out,hello):
             model=Model('normal')
             output=struct.pack('<7Q',0x31544c5553455241,1,56+limit,2 if foreign else 1,2,1,8)+b'complete'+bytes(limit-8)
             fixed=published_fixed(PUBLISHED_AT,len(output),1,2)
-            for address,data in [(geo['report_address'],copied_return_report(1)),(geo['output_address'],fixed),(PUBLISHED_AT,output)]:
+            for address,data in [(geo['report_address'],copied_return_report(1)),(geo['output_address'],fixed),(PUBLISHED_AT,output),
+                                 (geo['gpu_receipt']['address'],untouched)]:
                 model.memory.update({address+n:b for n,b in enumerate(data)})
             class Backend(board.Live):
                 rail_phases=()
@@ -2517,7 +2521,7 @@ def report_cases(out,hello):
                     # The control template's CPU grant (both clusters) admits a transition.
                     plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1,'session_seconds':1},
                             'uploads':[],'launch':['exe','0x52000'],'format':'generic','geometry':geo,'return_host':return_host,
-                            'image_ram':return_host.IMAGE_RAM,'input_regions':[],'cpu_grant_raises':True}
+                            'image_ram':return_host.IMAGE_RAM,'input_regions':[],'cpu_grant_raises':True,'devices':0}
                     plan['preserve_regions']=images.preservation_regions(plan)
                     return plan
             owners=[]

@@ -144,6 +144,20 @@ class Native(terminal.KernelPages, owners.Model):
         # The client's service health window is the board's, not under test (as in checks/cpu-npu-integration.py).
         self.hooks[layout.address('board_service_blocked_until')] = lambda: 1
         self.hooks[layout.address('board_service_blocked_wait')] = lambda: 1
+        # Every image links the GPU queue, and the finish retires it first (apps/os/application.c). This session grants no
+        # GPU, so the retirement is the never-constructed return: checks/os-gpu-untouched.py and os-gpu-unconstructed.py
+        # run the real code for it. Here it publishes what that code publishes, the version-2 receipt with reason 0
+        # (apps/os/gpu-return.py), which the runner's capture decodes.
+        self.gpu_retirements = 0
+        def gpu_retire():
+            self.gpu_retirements += 1
+            board_session = self.board+layout.layouts['board_application']['session']
+            words = (0x3152475033333741, 2, 64,
+                     self.u64(board_session+layout.layouts['a733_board_session']['epoch']),
+                     self.u64(board_session+layout.layouts['a733_board_session']['generation']), 0, 0, 0)
+            self.uc.mem_write(layout.address('os_gpu_return_report'), struct.pack('<8Q', *words) + bytes(32))
+            return 1
+        self.hooks[layout.address('os_gpu_retire')] = gpu_retire
         self.uc.mem_map(POOL, POOL_BYTES)
         self.uc.mem_map(THERMAL_ROWS, THERMAL_BYTES)
         readings, rf = layout.address('readings', 'apps/os/thermal.c'), layout.layouts['os_thermal_readings']
@@ -580,6 +594,7 @@ def ownership(image, layout, payload, *, fault=False, fault_task=MAIN):
     native.api('ss_finish', native.payload_address, len(payload))
     assert native.stop == 'suspended', (native.stop, native.failures)
     assert not native.mutex_counts
+    assert native.gpu_retirements == 1, native.gpu_retirements
     assert native.u32(layout.address('finished', 'apps/os/application.c')) == 1
     assert native.u32(native.flags['closing']) == 1
     native.api('os_cpu_return_supervise', task=0x7000, core=0)
@@ -619,7 +634,7 @@ def runner_cleanup(args, machine, geometry_host, epoch, generation, frozen):
         uploads.append((address, path))
     plan = dict(format='generic', geometry=geo, return_host=geometry_host,
                 image_ram=geometry_host.IMAGE_RAM, app_extents=geo['app_extents'], input_regions=[], uploads=uploads,
-                launch=['exe','0x52000'], watchdog=dict(mode=0xb1,session_seconds=60),
+                launch=['exe','0x52000'], watchdog=dict(mode=0xb1,session_seconds=60), devices=0,
                 epoch=epoch,generation=generation)
     plan['preserve_regions'] = images.preservation_regions(plan)
     owners_seen = []

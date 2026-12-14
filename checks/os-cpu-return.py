@@ -134,10 +134,10 @@ class Model(prior.Model):
         self.swept = set()
         self.regions = cleaned_regions(image.path)
         self.local = {}
-        for name in ('ready', 'arrived'):
-            matches = [value for symbol, value, *_ in symbol_table(image.path) if symbol == name]
-            assert len(matches) == 1, ('ambiguous local native hook', name)
-            self.local[name] = matches[0]
+        # The return's own statics: cpu-return.c's ready (the SD0 owner has another) and the patched runtime's arrived.
+        units = Image(image.path, set())
+        for name, unit in (('ready', '/apps/os/cpu-return.c'), ('arrived', '/return-runtime.c')):
+            self.local[name] = units.address(name, unit)
         stacks, = [size for symbol, _, size, *_ in symbol_table(image.path) if symbol == 'a733_cpu_el1_stacks']
         self.el1_stack_bytes = stacks // 8
         self.el1_stack_tops = [self.s['a733_cpu_el1_stacks'] + (c + 1) * self.el1_stack_bytes for c in range(8)]
