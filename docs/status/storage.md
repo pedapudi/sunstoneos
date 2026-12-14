@@ -2,7 +2,7 @@
 
 **Status: implemented.**
 
-Native SD identification, bounded reads, backup-first updates, slot loading, cold entry, descriptor-DMA reads, the FAT32 write service and UHS-I SDR104 reads have software evidence. Reads, bounded writes and SDR104 reads on the 62.5 GB and 32 GB cards are board-qualified within the scope below. Neither board has populated eMMC or UFS (host-tested only); the failed UFS probe stays disabled.
+Native SD identification, bounded reads, backup-first updates (retired 2026-12-13), slot loading, cold entry, descriptor-DMA reads, the FAT32 write service and UHS-I SDR104 reads have software evidence. Reads, bounded writes and SDR104 reads on the 62.5 GB and 32 GB cards are board-qualified within the scope below. Neither board has populated eMMC or UFS (host-tested only); the failed UFS probe stays disabled.
 
 **Board-qualified scope:** Both ports passed exact SDR104 reads at 150 and 200 MHz with 1.8 V signalling. The scratch
 card on port 3-3 passed exact FAT32 write and read-back at both clocks. Port 3-1 passed bounded CMD25 writes at 50 MHz

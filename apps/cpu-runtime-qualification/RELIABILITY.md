@@ -10,7 +10,7 @@ recurring local interrupts and idle/wake remain unqualified.
 
 The application extends the existing finite CPU workload through the general
 [application kit](../../include/sunstone_app.h). It uses the existing FreeRTOS
-scheduler, CPU clock owner, thermal service, watchdog and returning lifetime.
+scheduler, CPU clock owner, thermal service and watchdog.
 It introduces no startup, interrupt-controller, clock or power sequence.
 The [multicore reference comparison](../../docs/reference-backsolve-cpu.md)
 and [return contract](../os/NORMAL-RETURN.md) describe those retained sequences.
@@ -44,10 +44,9 @@ No voltage table, grant or transition implementation changes.
 At 1,000 ticks per second, the workload spans at least 4,096 tick increments,
 nominally 4.096 seconds. The first increment can consume a partial tick.
 The application bounds its work to 12 seconds from initialization, using
-wrap-safe tick subtraction. The OS retains its independent counter-based
-session deadline, five-second return reserve and host-armed watchdog.
-The prepared image declares a 60-second session and watchdog mode `0xb1`.
-A stopped scheduler tick therefore cannot extend the hardware lifetime.
+wrap-safe tick subtraction. The OS renews the armed WDT0 from a task (`apps/os/watchdog.c`), so a
+stopped scheduler tick ends in the watchdog's board reset rather than
+extending the run.
 
 The round budget is 32,768 floating-point checks and 16 MiB each of payload
 writes and reads. Static payload storage occupies 5 KiB. Eight reserved worker
@@ -100,7 +99,7 @@ completion and verify the immutable result. Decoder cases reject malformed
 headers, too few ticks, incomplete rounds and wrong payload sums.
 No model result establishes physical cache coherence or IRQ delivery timing.
 
-The longer recognition failure remains unlocated. Its saved session is
+The longer recognition failure remains unlocated. Its saved run record is
 `~/.cache/sunstoneos/evidence/sol-cpu-robustness-1031/recognition-return/session.json`.
 It records no ROM return and no recovered native result. The separate
 hello-compute clock race has a first-failure report and a corrected successful
