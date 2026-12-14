@@ -3166,7 +3166,7 @@ to the stated scope:
   ROM's interrupt enables and then refused at the soft-disconnect: its 32-bit
   store to `0x04100040` completed and SoftConn (PCTL bit 6) still read back
   set. The native adapter now writes PCTL with one byte store, the width of
-  the pinned BSP, TinyUSB and ROM ([takeover design](designs/usb-session-takeover.md)).
+  the pinned BSP, TinyUSB and ROM ([takeover design](history/usb-session-takeover-20261214.md)).
   On 2026-10-24 that image passed on port 3-3: SoftConn cleared, the 40-byte
   OUT/IN exchange completed, the USB task quiesced and the ROM return was
   responsive (`r9-v3-usb/`). The detach interval now starts at the first

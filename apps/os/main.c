@@ -438,9 +438,8 @@ void a733_smp_diagnostic_start(void)
     b.pins.authorized[A733_PIN_G]=0x3f;b.pins.authorized[A733_PIN_M]=3;
     b.pins.latch[1]=(struct a733_pin_latch_handoff){A733_BOARD_LATCH_M_IDENTITY,A733_BOARD_LATCH_M_OWNER,0,0};
     b.usb.owner=A733_BOARD_USB0_OWNER;b.usb.handoff=boot->generation;b.usb.deadline_us=OS_NO_DEADLINE_US;
-    /* The reset-from-any-state start (drivers/usb/a733_usb_platform.c BLOCK_RESET): a card boot and a FEL launch
-     * start alike. */
-    b.usb.cold_reference=A733_USB_COLD_REFERENCE;
+    /* USB0 starts from whatever state it finds (drivers/usb/a733_usb_platform.c BLOCK_RESET): a card boot and a FEL
+     * launch start alike. */
     for(unsigned i=0;i<3;++i){b.usb.fabric[i]=fabric[i];b.usb.rate_hz[i]=fabric_hz[i];}
 #ifdef SUNSTONE_SMP_NEWLIB
     /* The board starts newlib's task locks once before admitting the first task. */

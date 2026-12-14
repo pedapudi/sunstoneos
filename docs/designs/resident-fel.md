@@ -94,7 +94,7 @@ it does not measure indefinite resident supervision.
 ## Open work
 
 - USB0 after a FEL entry requires the
-  [ROM takeover mode](usb-session-takeover.md). Its controller, interrupt and
+  [ROM takeover mode](../history/usb-session-takeover-20261214.md). Its controller, interrupt and
   DMA exclusion must be bound before USB0 runs after a FEL entry.
 - USB0 requires current rail readbacks. The failed run captures neither DCDC9
   nor ELDO6; its programmed-voltage expectations differ from an older port-3-3

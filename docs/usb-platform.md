@@ -41,17 +41,20 @@ That scope covers the device, EHCI/OHCI companions, shared PHY and role writers.
 It also reserves fabric and selected parent clocks against retuning. The common
 register mutex serializes writes to shared register words.
 
-Reference initialization additionally acquires exclusive USB01_REF and verifies
-that both ports have their bus gates disabled and resets asserted. Native port
+The start has one form, whatever state it finds USB0 in. It first records the
+USB0, USB1 and reference words and resets USB0's own block: the device, EHCI
+and OHCI resets are asserted, then their bus gates, the PHY reset and the USB0
+clock gate are turned off. After a 1 ms hold it checks the cold baseline and
+initializes the reference. A card boot finds the block already cold; a FEL
+launch finds the ROM's device running (see below).
+
+Reference initialization acquires exclusive USB01_REF and verifies that both
+ports have their bus gates disabled and resets asserted. Native port
 users reserve this parent through the registry. The external authority must
 exclude remote firmware and other consumers that the registry cannot observe.
-The adoption mode requires an enabled 24 MHz PHY reference: selector0
-SYS_CLK24M, or selector1 DCXO only when the decoded oscillator is 24 MHz.
-Reference initialization preserves selector1 for 24 MHz DCXO and selects
-SYS_CLK24M for 19.2 or 26 MHz DCXO. Final verification requires the captured
+Reference initialization selects selector1 DCXO for a 24 MHz DCXO and
+SYS_CLK24M for 19.2 or 26 MHz DCXO. Final verification requires the chosen
 selector and gate unchanged; selector1 also requires DCXO to remain 24 MHz.
-These checks do not authorize taking over an active ROM USB controller: USB0
-must still satisfy the disabled/reset baseline before any mutation.
 
 After final readback, reference initialization atomically replaces its exclusive
 parent scope with a shared reservation. The new token retains USB0 ownership;
@@ -66,20 +69,19 @@ deadline bounds initialization; it does not release completed ownership.
 ## Native sequence and admission
 
 The native adapter permits only the addresses and fields used by this device
-profile. PMIC, watchdog, host, DMA start and upstream fabric writes are
-refused. The explicit ROM takeover mode also permits interrupt masking,
-soft-disconnect and assertion of the USB0 device reset. The
-soft-disconnect is one 8-bit store of PCTL, the low byte of the word at
-USB0+0x40, in `a733_usb_platform_native_write`
-(`drivers/usb/a733_usb_platform_native.c`); it accepts only a word that
-differs from the current word by SoftConn clear. Every consumer of the
-provider reaches it through that function: gpu-display, hdmi-audio and
+profile. PMIC, watchdog, host, DMA start, controller register and upstream
+fabric writes are refused. USB0's own resets may be asserted and its gates
+turned off (the block reset); only the PHY reset and the device reset and bus
+gate may be released or opened again. The checks are in
+`a733_usb_platform_native_write` (`drivers/usb/a733_usb_platform_native.c`).
+Every consumer of the provider reaches it through that function: gpu-display, hdmi-audio and
 npu-convolution call it directly, and the usb-returning and other
 `a733_native_usb` images through `platform/a733/native_usb.c`. All accesses
 use Device mappings and full-system barriers.
 
 | Register | Operation |
 | --- | --- |
+| CCU `0x1304`, `0x1300` | Block reset: assert USB0's device, EHCI and OHCI resets, gate their buses, assert the PHY reset and gate the USB0 clock; hold 1 ms |
 | CCU `0x1340` | Disable the common reference, select a 24 MHz source, enable it; preserve other fields |
 | CCU `0x1304` | Deassert USB0 device reset, then enable its bus gate; preserve host controls |
 | USB0 `0x410` | Clear PHY loopback and SIDDQ; set external VBUS-valid under admitted sink-session ownership |
@@ -119,71 +121,25 @@ retention is busy, later polls retry only that metadata operation. Terminal
 fault polls issue no callbacks or MMIO. There is no release API until a device
 binding can establish complete shutdown and drain.
 
-## Supervised ROM USB0 takeover
+## A FEL launch hands over the ROM's running device
 
-The existing `cold_reference` configuration word is an explicit start mode:
-0 adopts the reference with a cold controller, 1 initializes a cold reference
-and controller, and 2 takes over the ROM device controller. The board image's session
-admission (deleted 2026-12-13) allowed mode 2 only for the
-supervised single-core SD workload, with host preparation binding its takeover
-authority to that image and target.
+After a FEL launch the boot ROM's recovery-mode driver still owns USB0: CCU
+`0x1300` reads `0x40000000`, `0x1304` reads `0x01000100`, the reference
+`0x1340` reads `0x80000000`, and the packed word at USB0+0x40 reads
+`0x00029940` (soft-connect, SESSION, valid VBUS, B-device, endpoint index 2).
+The block reset records these words (`found` in the provider) and resets the
+block, so the host sees a disconnect and the start continues as from a card
+boot. An earlier start mode took the ROM's device over in place: it checked
+the controller, masked its interrupts, removed soft-connect with a PCTL byte
+store, waited 150 ms and reset only the device; its design is kept in
+[history](history/usb-session-takeover-20261214.md).
 
-Mode 2 requires USB0 PHY/reset controls `0x40000000` under mask `0xc0000000`
-and device bus/reset controls `0x01000100` under mask `0x01110111`. The USB0
-host gates and resets must be clear. It reserves the common reference as a
-shared consumer and preserves USB1 and the reference registers.
+Resetting USB0 is safe only if no USB DMA is in flight. The provenance below
+shows that the matched ROM moves USB0 data by PIO, so its FEL session leaves no
+internal USB DMA running. Completion of external DMAC work after storage or
+DDR initialization is a separate question, as before.
 
-Before mutation, the provider applies the admission rule of
-[USB0 takeover from the boot ROM's device session](designs/usb-session-takeover.md)
-to the packed word at USB0+0x40, which holds the byte registers PCTL,
-DEVCTL, EPIND and VEND0. It requires DEVCTL.BDEVICE and refuses HOSTREQ,
-HOSTMODE and VEND0 DMA request selection. It inherits SESSION, the VBUS
-level, LSDEV, FSDEV, the endpoint index, VEND0 bus selection and the PCTL
-bits; SoftConn is then removed. All sixteen internal DMA start bits
-must be clear. The ROM leaves `0x00029940`: soft-connect, SESSION, valid
-VBUS, B-device and endpoint index 2. The matched nonsecure ROM tests
-BDEVICE and VBUS at offsets 0x23bc..0x23e8, and its FEL execute path waits
-for TXPKTRDY before calling the target without resetting USB0. The pinned
-Linux BSP header and TinyUSB's `musb_def.h` name the fields; the A733
-manual 18.5 describes the controller capabilities but omits this register
-table. The detached-core and returning-client checks reject host
-request/mode while allowing SESSION.
-
-The provider masks endpoint, bus, DMA and interface interrupts. It removes
-soft-connect with one 8-bit store of PCTL, the access width that the
-pinned BSP, TinyUSB and the matched ROM use; a 32-bit store of the packed
-word left SoftConn set on the board on 2026-10-23, and the byte store
-cleared it on 2026-10-24. The 150 ms disconnect interval starts at the
-first read with SoftConn clear. The provider checks the bit again before it
-asserts the device reset for 1 ms, keeping its bus gate enabled. It then deasserts
-reset, waits 40 microseconds and verifies the detached core before
-continuing through the existing PHY preparation and TinyUSB consumer.
-The 150 ms and 1 ms intervals reuse the physically exercised
-`drivers/usb/a733_usb.c` sequence; the 40 microsecond interval comes from the
-pinned platform initialization.
-
-Clear DMA start bits alone do not establish completed memory writes: the
-pinned DMA disable routine can clear a channel start bit in software. This
-mode therefore still requires evidence that previous USB DMA is drained or
-that the inspected ROM transfer path used PIO throughout this lifetime, plus
-external DMA exclusion/drain. The disconnect interval supplies no bus-drain
-proof. GIC exclusion, exclusive controller access, supplies and supervised
-power-removal recovery remain admission requirements. Any uncertainty retains
-ownership and prevents further MMIO.
-
-The sanitized composition in
-`~/.cache/sunstoneos/evidence/usb-rom-handoff-20261018-final/` passes the
-existing cold cases and actual second-board clock/control inputs, ordered
-ROM takeover, active DMA/host refusal and every failed or ineffective write.
-Native MMIO guards pass in `usb-rom-handoff-20261018-native/`, reusing those
-host results after correcting the linker path. The focused review accepted
-the corrected sequence. Separate admission cases of that time accepted mode 2 only for the
-supervised single-core SD workload and preserved refusal in other builds.
-These checks model register behavior. The ROM capture below establishes the
-second board's PIO implementation and selector; host admission and physical
-native takeover remain required evidence.
-
-## ROM transfer provenance required for takeover
+## ROM transfer provenance
 
 The captured secure ROM under `rom-copy-20261016-084055/` has SHA-256
 `a8e31821e8a1611d75867825914c58373c732742cb8f2235e8168c1d7e93b5aa` and
@@ -283,12 +239,16 @@ a successful write; partial write/reset state stays retained. Focused software
 checks pass. The corrected image remains physically unqualified and requires
 fresh admission after the failed lifetime's cold recovery.
 
-## USB supplies are the values programmed at handoff
+## USB supplies
 
-The OS image's USB supply values are constants of the board
-(`A733_BOARD_USB_SUPPLY_UV`, `include/a733_board.h`): the values the boards are
-programmed to at handoff, DCDC9 1.24 V and ELDO6 0.8 V (register `0x1a` =
-`0xc8` and `0x3f` = `0x0c`, docs/power.md). The USB platform compares each rail
-exactly with them and writes none. On port 3-1 a USB host run that expected
+USB0 checks each supply it reads against the A733 datasheet (V0.93, table 5.1)
+and writes none (`usb_supply_in_range`, `platform/a733/native_usb.c`):
+DCDC1 and DC1SW2 feed VCC33-USB and VCC33-18-USB, 3.3 V typical, 3.63 V
+maximum; the datasheet's minimum is TBD, and 2.97 V (3.3 V less 10%) is an
+assumption. ELDO6 feeds VDD08-USB, 0.744 to 0.88 V, and DCDC9, its input, must
+be above it. The USB2 host path still compares each rail exactly with the board
+constants (`A733_BOARD_USB_SUPPLY_UV`, `include/a733_board.h`): the values the
+boards are programmed to at handoff, DCDC9 1.24 V and ELDO6 0.8 V (register
+`0x1a` = `0xc8` and `0x3f` = `0x0c`, docs/power.md). On port 3-1 a USB host run that expected
 1.2 V and 0.9 V stopped in the SUPPLY phase (entry
 `1796754875879109206-38965e28`).

@@ -88,7 +88,7 @@ owner. Such a failure would retain that earlier caller, rather than `stop`.
 The frozen session selects cold initialization, mode 1. Its baseline requires
 PHY/reset bits `0xc0000000` at CCU `0x02003300` and device bits `0x01110111`
 at `0x02003304` to be zero. The documented FEL state has `0x40000000` and
-`0x01000100` respectively ([takeover contract](../designs/usb-session-takeover.md)).
+`0x01000100` respectively ([takeover contract](../history/usb-session-takeover-20261214.md)).
 This is an independent entry mismatch. Its retained-callback behavior prevents
 attributing the observed `stop` address to that baseline without further data.
 The existing ROM takeover mode requires explicit controller, interrupt and DMA
