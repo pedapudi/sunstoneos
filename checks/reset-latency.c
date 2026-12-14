@@ -51,6 +51,8 @@ uint64_t os_application_finish_by_us(void){return 0;}
 int os_application_succeeded(void){return 0;}
 /* The modeled NPU service never finishes, so it keeps the periodic-progress path as every other service. */
 int os_npu_complete(void){return 0;}
+/* The GPU queue is in every image; this session does not grant it, so its state is idle (0). */
+unsigned os_gpu_queue_state(void){return 0;}
 const struct os_session *os_session_admitted(void)
 {
 #define EVERY(NAME,bit,with) |OS_GRANT_##NAME
