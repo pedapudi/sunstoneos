@@ -38,7 +38,7 @@ CASES = ['two-generations-pcm-headroom-and-stream-reuse', 'discontinuous-period-
          'self-stopped-stream-refused', 'request-rules', 'progress-reports',
          'formats-periods-and-buffers', 'rates-and-period-sizes', 'full-ring-and-handshakes',
          'cyclic-staging-and-reopen', 'cyclic-copy-refusal-retains-lease', 'reversed-timestamps-retain-lease',
-         'ungranted-service-touches-nothing', 'supervised-progress-silent',
+         'ungranted-service-touches-nothing', 'supervised-progress-reports',
          'return-drains-and-retires-parents', 'return-waits-for-outstanding-request',
          'failure-window-keeps-admission-open', 'return-retains-unproven-phase-until-deadline',
          'return-observes-deadline-between-mutex-attempts', 'return-verifies-final-interrupt-mask',

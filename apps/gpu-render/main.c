@@ -454,7 +454,6 @@ void a733_smp_diagnostic_start(void)
 #endif
     b.pins.latch[0]=(struct a733_pin_latch_handoff){s->latch_identity,s->latch_owner,s->latch_known_mask,s->latch_value};
     b.usb.owner=s->usb0_owner;b.usb.handoff=s->generation;b.usb.deadline_us=s->deadline_us;b.usb.cold_reference=s->usb0_cold_reference;
-    memcpy(b.usb_supply_uv,s->usb_supply_uv,sizeof(b.usb_supply_uv));
     memcpy(b.usb.fabric,s->fabric,sizeof(b.usb.fabric));memcpy(b.usb.rate_hz,s->fabric_hz,sizeof(b.usb.rate_hz));
     /* USB0, GPU PMIC observation, GPU voltage change and domain supply verification. */
     static struct a733_rail_holder rail_holders[4];

@@ -27,7 +27,8 @@ enum a733_thermal_result event_stop(struct a733_thermal *driver,uint64_t until)
 }
 int os_stop_requested(void){return returning;}
 unsigned board_session_lifetime(void){return A733_LIFETIME_RETURN;}
-void board_service_progress(unsigned service){(void)service;abort();}
+/* Both lifetimes report progress (apps/board/application.h BOARD_PROGRESS); the model records none. */
+void board_service_progress(unsigned service){(void)service;}
 
 static void interrupt(void *unused)
 {

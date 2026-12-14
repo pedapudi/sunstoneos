@@ -1519,13 +1519,15 @@ def transport_cases(out):
             ('watchdog-before-entry','watchdog-reset'),('missing-return','host-error'),
             ('wrong-return-session','host-error'),('fel-after-return','host-error'),
             ('decoder-failure','returned'),('decoder-invalid','host-error'),('decoder-bytes','returned'),
-            ('restore-failure','host-error'),('restore-clock','host-error'),
+            ('restore-failure','host-error'),('restore-clock','returned'),
             ('normal','returned'),('watchdog','watchdog-reset')):
         result,model,owner=lifecycle(out/('restore-'+variant),variant,restore=True)
         assert result['outcome']==expected,(variant,result)
         assert bool(model.quarantined)==(variant in ('fel-after-return','missing-return','wrong-return-session')),(variant,model.quarantined)
-        assert bool(result.get('rails_restored'))==(variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes'))
-        assert owner.rail_phases==(['rails','restore-rails'] if variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-failure') else ['rails'])
+        assert bool(result.get('rails_restored'))==(variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-clock'))
+        assert owner.rail_phases==(['rails','restore-rails'] if variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-failure','restore-clock') else ['rails'])
+        # Clocks off the boot words are recorded; the rail helper guards its own writes (tools/board.py restore-state).
+        assert (result.get('clocks_off_boot')==['CPU-L']) if variant=='restore-clock' else not result.get('clocks_off_boot'),(variant,result)
         if variant=='decoder-bytes':
             # result.json was saved (lifecycle reads it back) with the error in place of the answer, and the run does not pass.
             saved=json.loads(Path(result['result_path']).read_text())

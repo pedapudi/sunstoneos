@@ -189,7 +189,6 @@ void kernel_main(void)
     config.usb.owner=3;config.usb.handoff=input.generation;config.usb.deadline_us=deadline;
     config.usb.cold_reference=A733_USB_ROM_DEVICE;
     memcpy(config.usb.fabric,input.fabric,sizeof(input.fabric));memcpy(config.usb.rate_hz,input.rate,sizeof(input.rate));
-    memcpy(config.usb_supply_uv,input.supply_uv,sizeof(input.supply_uv));
     /* USB0 supply. */
     static struct a733_rail_holder rail_holders[1];
     /* PMIC and USB0. */
