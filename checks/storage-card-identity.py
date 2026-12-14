@@ -2,10 +2,10 @@
 """The bounded-write admission is keyed to the card (tools/storage_bounds.py, drivers/storage/a733_storage_bounds.c).
 
 A write-capable image runs on any port whose card has a recorded restore point; the blob and the approval record name the card's CID, the restore
-point must have been captured on the submission's port, and the image's enable refuses when the card in the port reports another CID. Cases:
+point must have been captured on the submission's port, and the image's write filter refuses a card that reports another CID. Cases:
 3-3 admitted with its own blob; 3-3 refused with 3-1's blob (the record is for another port, and a forged record naming 3-1's card on 3-3 is
 refused because that card's restore point is on 3-1); refused with no restore point; the same for 3-1; a restore point is never replaced; the
-image side refuses any other CID at enable. Mutations of the identity tests must each make the check fail."""
+image side refuses any other CID at its write filter. Mutations of the identity tests must each make the check fail."""
 import argparse
 import hashlib
 import importlib.util
@@ -225,7 +225,7 @@ def main():
             raise AssertionError('mutation survived: ' + name)
     source = (ROOT / 'drivers/storage/a733_storage_bounds.c').read_text()
     for name, old, new in (('identity always accepted', "        if (w != cid[i]) return 0;", "        if (0 && w != cid[i]) return 0;"),
-                           ('scratch verified without checking shape', "        if (w != 1 || k != 0 || memcmp(blob + 16, zero, 32)) return 0;", "        (void)zero;"),
+                           ('scratch verified without checking shape', "        if ((w != 1 && w != 3) || k != 0 || memcmp(blob + 16, zero, 32)) return 0;", "        (void)zero;"),
                            ('identity read before verify', "    if (!b || !cid || b->state != A733_BOUNDS_VERIFIED || !a733_storage_bounds_intact(b)) return 0;", "    if (!b || !cid) return 0;")):
         assert source.count(old) == 1, (name, source.count(old))
         mutant = out / ('mutant-' + name.replace(' ', '-') + '.c')

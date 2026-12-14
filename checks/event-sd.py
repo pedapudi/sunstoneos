@@ -11,12 +11,11 @@ import host_rtos
 from harness import environment
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/sd_owner.c', 'apps/os/large_sd.c', 'apps/os/large_load.c',
+CHECK_INPUTS = ['apps/os/sd_owner.c', 'apps/os/large_sd.c',
                 'drivers/storage/a733_mmc_platform.c', 'runtime/deadline.c',
-                'include/sunstone_notify.h', 'apps/os/main.patch', 'apps/board/main.c', 'cmake/patch.cmake', 'apps/os/image-tables.c',
+                'include/sunstone_notify.h', 'apps/os/image-tables.c',
                 'checks/event-sd.c', 'checks/event-sd.py', 'checks/os-quiesce-storage.py', 'apps/os/sd_hw.h',
-                'apps/os/services.c', 'apps/os/application.c', 'apps/os/os-services.h', 'drivers/storage/a733_storage_bounds.c',
-                'include/a733_storage_bounds.h']
+                'apps/os/services.c', 'apps/os/application.c', 'apps/os/os-services.h']
 
 
 def function(source, name):
@@ -26,30 +25,12 @@ def function(source, name):
     return module.function(source, name)
 
 
-def short_readiness_context(patch):
-    """Drop two trailing context lines from the hunk that publishes PMIC readiness.
-
-    The mutant is derived from the current hunk, so later edits to the patch
-    cannot turn it into a copy of the production patch."""
-    lines = patch.split('\n')
-    anchor = lines.index('         else if(ready<0){')
-    header = max(i for i in range(anchor) if lines[i].startswith('@@ '))
-    end = next((i for i in range(anchor + 1, len(lines)) if not lines[i].startswith(' ')), len(lines))
-    assert end - anchor - 1 >= 2, 'readiness hunk lacks two trailing context lines'
-    match = re.fullmatch(r'@@ -(\d+),(\d+) \+(\d+),(\d+) @@(.*)', lines[header])
-    lines[header] = '@@ -%s,%d +%s,%d @@%s' % (match[1], int(match[2]) - 2, match[3], int(match[4]) - 2, match[5])
-    del lines[end - 2:end]
-    mutant = '\n'.join(lines)
-    assert mutant != patch
-    return mutant
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--case', action='append', choices=('production', 'idle-mutant', 'ready-mutant', 'route', 'platform', 'async', 'idle', 'patch', 'concurrent', 'progress', 'bounds'))
+    parser.add_argument('--case', action='append', choices=('production', 'idle-mutant', 'ready-mutant', 'route', 'platform', 'idle', 'concurrent', 'progress', 'bounds'))
     args = parser.parse_args()
-    selected=set(args.case or ('production','idle-mutant','ready-mutant','route','platform','patch','concurrent','progress','bounds'))
+    selected=set(args.case or ('production','idle-mutant','ready-mutant','route','platform','concurrent','progress','bounds'))
     args.output.mkdir(parents=True, exist_ok=True)
     owner = (ROOT/'apps/os/sd_owner.c').read_text()
     entry = function(owner, 'owner_main')
@@ -70,18 +51,12 @@ def main():
     # The bounds and the terms of their derivation, as sd_hw.h defines them.
     terms = hw_header[hw_header.index('#define OS_SD_PAUSE_US'):hw_header.index('struct os_sd_hw {')]
     declared = '\n'.join([terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
-                          line(owner, 'static _Atomic(struct request *) main_request;'),
-                          line(owner, 'static atomic_int loader_done;')])
+                          line(owner, 'static _Atomic(struct request *) main_request;')])
     # The request kinds and the request, as sd_owner.c defines them (the harness's owner serves these).
     a = owner.index('enum kind {')
     request = owner[a:owner.index('\n};', owner.index('struct request {', a)) + 3] + '\n'
     (args.output/'event-sd-request.h').write_text(request)
     kinds = {name.strip(): i for i, name in enumerate(owner[owner.index('{', a) + 1:owner.index('}', a)].split(','))}
-    # The enable's count: the backup sectors of the blob (drivers/storage/a733_storage_bounds.c).
-    bounds_source = (ROOT/'drivers/storage/a733_storage_bounds.c').read_text()
-    backups = '\n'.join([line((ROOT/'include/a733_storage_bounds.h').read_text(), '#define A733_BOUNDS_MAGIC '),
-                         line(bounds_source, '#define HEADER')] +
-                        [function(bounds_source, n) for n in ('le64', 'le32', 'a733_storage_bounds_backup_sectors')])
     # The main task's OS wait, from apps/os/application.c; the harness supplies its state.
     application = (ROOT/'apps/os/application.c').read_text()
     os_wait = application[application.index('struct os_waiter {'):application.index('static atomic_uint main_wake_pending;')] + '\n'.join(function(application, n) for n in ('os_application_main_task', 'os_notify_waiter', 'os_wake', 'os_application_wake_task',
@@ -92,16 +67,15 @@ def main():
                   function(owner,'open_card')+'\n'+entry+'\n'+
                   '\n'.join(function(owner,n) for n in ('is_write','bound_from_now','os_sd_write_progress','main_wait','open_published','main_request_done'))+'\n'+
                   function(owner,'wait_ready')+'\n'+function(owner,'start')+'\n'+
-                  function(owner,'proxy_poll')+'\n'+function(owner,'finish')+'\n'+backups+'\n'+
-                  function(owner,'request_bound_us')+'\n'+function(owner,'wait_request')+'\n'+function(owner,'post')+'\n'+function(owner,'os_large_device_close')+'\n'+
-                  # The application's calls, refused in an image that links the storage service (its weak start entry).
-                  line(owner,'extern int os_storage_start(void)')+'\n'+
-                  '\n'.join(function(owner,n) for n in ('writes_enable','reads_open','ss_storage_enable','ss_storage_open_read'))+'\n')
+                  function(owner,'finish')+'\n'+
+                  function(owner,'request_bound_us')+'\n'+function(owner,'wait_request')+'\n'+function(owner,'post')+'\n'+
+                  # The storage service's calls (apps/os/storage.c): the card's open and its flush region.
+                  '\n'.join(function(owner,n) for n in ('card_open','write_region'))+'\n')
     (args.output/'event-sd-production.h').write_text(production)
     sources = ['checks/event-sd.c', 'runtime/deadline.c']
     exe = host_rtos.build(args.output/'current', sources, 'event-sd', includes=[args.output], flags=['-Wno-unused-function'],defines=['SUNXI_MMC_READ_ONLY=1'])
     logs = []
-    for case in (0, 1, 2, 8) if 'production' in selected else ():
+    for case in (0, 1, 2) if 'production' in selected else ():
         run = subprocess.run([str(exe), str(case)], capture_output=True, text=True, env=environment(), timeout=30)
         (args.output/f'case-{case}.log').write_text(run.stdout+run.stderr)
         assert not run.returncode, (case, run.stdout, run.stderr)
@@ -145,25 +119,10 @@ def main():
         run=subprocess.run([str(mutant),'9'],capture_output=True,text=True,env=environment(),timeout=30)
         (directory/'result.log').write_text(run.stdout+run.stderr)
         assert run.returncode,'platform ignores IRQ wait hint'
-    if 'async' in selected:
-        run=subprocess.run([str(exe),'8'],capture_output=True,text=True,env=environment(),timeout=30)
-        (args.output/'case-8.log').write_text(run.stdout+run.stderr)
-        assert not run.returncode,run.stdout+run.stderr
     if 'idle' in selected:
         run=subprocess.run([str(exe),'0'],capture_output=True,text=True,env=environment(),timeout=30)
         (args.output/'case-0.log').write_text(run.stdout+run.stderr)
         assert not run.returncode,run.stdout+run.stderr
-    if 'patch' in selected:
-        command=['patch','--dry-run','--fuzz=0','--reject-file=-','--output',str(args.output/'main.c.tmp'),str(ROOT/'apps/board/main.c'),str(ROOT/'apps/os/main.patch')]
-        run=subprocess.run(command,capture_output=True,text=True)
-        (args.output/'patch.log').write_text(run.stdout+run.stderr)
-        assert not run.returncode,run.stdout+run.stderr
-        text=short_readiness_context((ROOT/'apps/os/main.patch').read_text())
-        mutant=args.output/'short-context.patch';mutant.write_text(text)
-        command[-1]=str(mutant)
-        run=subprocess.run(command,capture_output=True,text=True)
-        (args.output/'patch-mutant.log').write_text(run.stdout+run.stderr)
-        assert run.returncode,'short readiness context must fail strict patch application'
     if 'concurrent' in selected:
         # Only the test task and the owner hold deadline slots, so a storage call that still registered its caller would take
         # the owner's slot and the open would fail.
@@ -178,15 +137,17 @@ def main():
         refused = 'if (!owner_open_allowed()) { publish_ready(-1); return 0; }'
         failed = 'SUNSTONE_CRUMB_HERE());\n        publish_ready(-1);'
         assert production.count(refused) == 1 and production.count(failed) == 1, 'open_card no longer publishes each result'
-        # One request struct shared by the kit's calls, as before the requests moved to each caller's stack: the refused
-        # caller's assignment overwrites the request in the mailbox, and the owner then answers the refused caller.
+        # One request struct shared by the storage calls, as before the requests moved to each caller's stack: the refused
+        # caller's assignment overwrites the request in the mailbox, and the owner then serves the wrong request.
         shared = 'static struct request shared_request;\n' + production
-        for local, used in (('struct request enable = {.kind = K_ENABLE, .count = backups > UINT32_MAX ? UINT32_MAX : (uint32_t)backups, .source = blob, .bytes = bytes};', 'enable'),
-                            ('struct request unit = {.kind = K_UNIT};', 'unit')):
-            assert shared.count(local) >= 1, local
-            shared = shared.replace(local, 'shared_request = (struct request)' + local[local.index('{'):-1] + ';\n    struct request *const ' + used + '_ = &shared_request;')
-        shared = shared.replace('post(&writer_slot, &enable, 1)', 'post(&writer_slot, enable_, 1)').replace(
-            'post(&writer_slot, &unit, 1)', 'post(&writer_slot, unit_, 1)').replace('unit_sectors = unit.value;', 'unit_sectors = unit_->value;')
+        for local, post_call in (('struct request fence = {.kind = K_FENCE};', 'post(&writer_slot, &fence, 1)'),
+                                 ('struct request unit = {.kind = K_UNIT};', 'post(&writer_slot, &unit, 1)'),
+                                 ('struct request r = {.kind = K_REGION, .buffer = base, .bytes = bytes};', 'post(&writer_slot, &r, 1)')):
+            assert shared.count(local) == 1, local
+            name = local.split()[2]
+            shared = shared.replace(local, 'shared_request = (struct request)' + local[local.index('{'):-1] + ';\n    struct request *const ' + name + '_ = &shared_request;')
+            shared = shared.replace(post_call, post_call.replace('&' + name, name + '_'), 1)
+        shared = shared.replace('unit_sectors = unit.value;', 'unit_sectors = unit_->value;')
         for name, text, case in (('caller-registers', production.replace(start, start.replace('{', '{\n    if(!sunstone_deadline_register())return 0;', 1)), '12'),
                                  ('shared-static-request', shared, '12'),
                                  # The bit cleared when the open's waiters wake: every later caller waits forever.
@@ -204,9 +165,9 @@ def main():
             (directory/'result.log').write_text(run.stdout+run.stderr)
             assert run.returncode, name
             mutants[name] = text
-    # A request-bound case: (mode, kind name, count, loader state); see checks/event-sd.c modes 16 to 18.
-    def bound_case(mode, kind, units=0, loader=0):
-        return [mode, str(kinds[kind]), str(units), str(loader)]
+    # A request-bound case: (mode, kind name); see checks/event-sd.c modes 16 and 17.
+    def bound_case(mode, kind):
+        return [mode, str(kinds[kind])]
     long_inside = bound_case('16', 'K_READ')
     if 'progress' in selected:
         # A slow open, a slow request: the main task waits longer than its window.
@@ -236,45 +197,29 @@ def main():
             assert run.returncode and 'healthy_now' in run.stderr, (name, run.stdout+run.stderr)
             mutants[name] = text
     if 'bounds' in selected:
-        # Every kind the main task waits for (the asynchronous read is posted without a wait), and the enable with no
-        # backup sector and with two: held 1 us inside its bound, and past it.
-        waited = [(k, 0) for k in kinds if k != 'K_ASYNC_READ'] + [('K_ENABLE', 1), ('K_ENABLE', 2), ('K_WRITE', 1), ('K_WRITE', 257), ('K_WRITE_RANGE', 256)]
-        cases = [bound_case(m, k, u) for m in ('16', '17') for k, u in waited]
-        cases += [bound_case('17', 'K_UNIT', loader=2),            # the loader has released the card: no loader term
-                  bound_case('18', 'K_UNIT'), bound_case('18', 'K_WRITE')]   # behind a loader read
+        # Every kind the main task waits for, held 1 us inside its bound and past it.
+        cases = [bound_case(m, k) for m in ('16', '17') for k in kinds]
         for case in cases:
             run=subprocess.run([str(exe),*case],capture_output=True,text=True,env=environment(),timeout=60)
             (args.output/f'case-{"-".join(case)}.log').write_text(run.stdout+run.stderr)
             assert not run.returncode,(case,run.stdout+run.stderr)
             logs.append(run.stdout.strip())
         table = function(owner, 'request_bound_us')
-        lookup = ('uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us + '
-                  '(r->count ? bound[r->kind].first_unit_us : 0);')
-        loader_term = 'if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_LOADER_US;'
-        assert table.count(lookup) == 1 and table.count(loader_term) == 1, 'request_bound_us changed its form'
-        # (name, replacement of the lookup or the loader term, the case it must fail, the sampler that must catch it)
+        lookup = 'return bound[r->kind];'
+        fence = '[K_FENCE] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US,'
+        assert table.count(lookup) == 1 and table.count(fence) == 1, 'request_bound_us changed its form'
+        # (name, replacement of the lookup or a table row, the case it must fail, the sampler that must catch it)
         for name, old, new, case, sampler in (
-                # One bound for every kind, the 2.5 s of one write piece after one loader read without recovery.
-                ('one-fixed-bound', lookup, '(void)bound; uint64_t us = UINT64_C(2500000);', long_inside, 'healthy_now'),
+                # One bound for every kind, the 2.5 s of one write piece: a read's recovery ladder is not covered.
+                ('one-fixed-bound', lookup, '(void)bound; return UINT64_C(2500000);', long_inside, 'healthy_now'),
                 # One bound for every kind, the longest: a short request held past its own bound is not caught.
-                ('one-longest-bound', lookup, '(void)bound; uint64_t us = OS_SD_BOUND_READ_US;', bound_case('17', 'K_UNIT'), 'stale_now'),
-                # The enable bounded without its backup sector re-reads.
-                ('enable-without-reads', lookup, 'uint64_t us = bound[r->kind].fixed_us;', bound_case('16', 'K_ENABLE', 2), 'healthy_now'),
-                # The enable without the first sector's ladder walk: its progress paths alone are shorter than a failing read.
-                ('enable-without-ladder', lookup, 'uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us;',
-                 bound_case('16', 'K_ENABLE', 2), 'healthy_now'),
-                # Every unit walks the ladder: the sum of worst paths that the state machine does not allow.
-                ('ladder-per-unit', lookup, 'uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * (bound[r->kind].per_unit_us + bound[r->kind].first_unit_us + OS_SD_READ_WORST_US);',
-                 bound_case('17', 'K_ENABLE', 2), 'stale_now'),
+                ('one-longest-bound', lookup, '(void)bound; return OS_SD_BOUND_READ_US;', bound_case('17', 'K_UNIT'), 'stale_now'),
+                # The fence without the read of the partition table it is built from.
+                ('fence-without-read', fence, '[K_FENCE] = OS_SD_BOUND_STEP_US,', bound_case('16', 'K_FENCE'), 'healthy_now'),
                 # A run with no progress path for its pieces.
                 ('range-without-progress', 'if (write_until_us)\n', 'if (write_until_us && !limit)\n', ['20'], 'healthy_now'),
                 ('shortened-bound-without-wake', 'if (limit < previous && r->waiter == os_application_main_task())',
-                 'if ((void)previous, 0)', ['21'], 'stale_now'),
-                # No term for a loader read served ahead.
-                ('no-loader-term', loader_term, '', bound_case('18', 'K_UNIT'), 'healthy_now'),
-                # The loader term kept after the loader has released the card.
-                ('loader-term-after-release', loader_term, loader_term.replace(' && !atomic_load(&loader_done)', ''),
-                 bound_case('17', 'K_UNIT', loader=2), 'stale_now')):
+                 'if ((void)previous, 0)', ['21'], 'stale_now')):
             text = production.replace(old, new)
             assert text != production, name
             directory = args.output/name
@@ -296,7 +241,7 @@ def main():
         print('PASS card route in every image')
     print('\n'.join(logs))
     (args.output/'result.json').write_text(json.dumps({'passed': True, 'physical_access': False,
-        'cases': len(logs), 'mutations_refused': [*mutants,'core-batch-poll','readiness-patch-short-context'],
+        'cases': len(logs), 'mutations_refused': [*mutants,'core-batch-poll'],
         'idle_owner_wakes_per_second': 0}, indent=2)+'\n')
     print('PASS SD owner event and deadline cases; hardware completion is modeled')
 

@@ -349,7 +349,7 @@ window of at least 12 taps and retunes at 150 MHz after a narrow 200 MHz window.
 | admission | `checks/storage-card-identity.py` (blob, restore point, scratch card, CID), `checks/storage-bounds.py` |
 | records | `checks/a733-mmc-uhs.c` (the failure words and the report fields), `checks/board-stop-note.py` |
 | FAT32 service | `checks/fat32-rw.py` (every write order, power-loss sweep at write boundaries, recovery), `checks/storage-write-guard.py` (the time guard, formatting), `checks/storage-write-interrupt.py` |
-| session grant | `checks/card-write-grant.py` (writes only under `SS_DEVICE_CARD_WRITE` and the sealed first input), `checks/storage-service.py` (read-only mount without the grant) |
+| write fence | `checks/storage-fence.py` (the fence from the partition table is the only write enable of the SD0 owner and binding) |
 | whole image | `checks/qemu-os-boot.py` (the storage-write image boots and opens the card in QEMU) |
 
 `tools/integration-gate.py --affected main..HEAD` runs the checks a change affects.
