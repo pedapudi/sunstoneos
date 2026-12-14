@@ -133,6 +133,10 @@ static void class_controls(void)
     assert(a733_uart_rx_irq(&u,1,1000)==A733_UART_READY && u.ier==13u && m.regs[1]==13u && a733_uart_rx_irq(&u,2,1000)==-1);
     assert(a733_uart_hold_tx(&u,1,1000)==A733_UART_READY && m.regs[0xa4/4]==3u);
     assert(a733_uart_hold_tx(&u,0,1000)==A733_UART_READY && m.regs[0xa4/4]==2u && a733_uart_hold_tx(&u,2,1000)==-1);
+    /* The peer's hold: MCR[1] low keeps automatic flow control (MCR[5]) and de-asserts rts_n; release restores the plan. */
+    assert(u.plan.mcr==0x22u && a733_uart_hold_rx(&u,1,1000)==A733_UART_READY && m.regs[0x10/4]==0x20u);
+    assert(a733_uart_hold_rx(&u,0,1000)==A733_UART_READY && m.regs[0x10/4]==0x22u && a733_uart_hold_rx(&u,2,1000)==-1);
+    u.plan.mcr=0;assert(a733_uart_hold_rx(&u,1,1000)==-1 && m.regs[0x10/4]==0x22u);u.plan.mcr=0x22u; /* no RTS to hold */
     unsigned before=m.trace_count;
     assert(a733_uart_flush(&u,1000)==A733_UART_READY && m.trace_count==before+2 &&
            m.trace_offset[before]==8 && m.trace_value[before]==0x87u && m.trace_offset[before+1]==8 && m.trace_value[before+1]==0x81u);
@@ -142,7 +146,8 @@ static void class_controls(void)
     assert(a733_uart_line_status(&u,1000,&lsr)==A733_UART_READY && (lsr&2u) && (u.errors&2u) && !m.lsr_error &&
            a733_uart_line_status(&u,1000,0)==-1);
     u.dma_owned=1; /* a DMA lease refuses every control */
-    assert(a733_uart_rx_irq(&u,1,1000)==-1 && a733_uart_hold_tx(&u,1,1000)==-1 && a733_uart_flush(&u,1000)==-1 &&
+    assert(a733_uart_rx_irq(&u,1,1000)==-1 && a733_uart_hold_tx(&u,1,1000)==-1 && a733_uart_hold_rx(&u,1,1000)==-1 &&
+           a733_uart_flush(&u,1000)==-1 &&
            a733_uart_levels(&u,1000,&tx,&rx)==-1 && a733_uart_line_status(&u,1000,&lsr)==-1);
 }
 /* Line modes: each case checks the MCR/RS485 control writes, the ninth-bit

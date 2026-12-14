@@ -705,7 +705,15 @@ def main():
     p.add_argument('--down-seconds', type=float, default=DOWN_S,
                    help='seconds of download (default %(default)s); a longer one loads the station for the length of a '
                         'composition measurement (docs/designs/one-os-image.md)')
+    p.add_argument('--idle-seconds', type=float, default=IDLE_S,
+                   help="seconds of idle round trips before the uploads (default %(default)s); the board waits for 'G' up "
+                        'to its traffic bound, so a longer idle phase moves the uploads later in the session')
+    p.add_argument('--up-seconds', type=float, default=UP_S,
+                   help='seconds of each upload (default %(default)s, at most 65.535: the go message carries 16-bit ms)')
     a = p.parse_args()
+    if not 0 < a.up_seconds <= 65.535:
+        p.error('--up-seconds must be in (0, 65.535]')
+    globals().update(IDLE_S=a.idle_seconds, UP_S=a.up_seconds)
     if (a.entry is None) == (a.card_boot is None):
         p.error('give --entry or --card-boot')
     window = tuple(float(x) for x in a.card_boot.split(':')) if a.card_boot else None

@@ -41,8 +41,10 @@ int os_classic_hfp_recover(void);
  * when the connection did not ask for voice recognition. */
 int os_classic_hfp_voice(unsigned on);
 int os_classic_hfp_service(void);
-/* For a failure word: the SCO error (4 bits), the phase its first link had
- * (5 bits) and the state of the audio connection's ACL (5 bits). */
+/* For a failure word: the SCO error (bits 0-3), the phase its first link had
+ * (bits 4-8), the state of the audio connection's ACL (bits 9-13), whether a
+ * binding failure was an interrupt waiting past its bound (bit 14) and the
+ * IDENTITY check (enum bt_sco_identity_site, bits 16-18). */
 unsigned os_classic_hfp_sco_fault(void);
 int os_classic_hfp_pump(struct bt_rfcomm *);
 int os_classic_hfp_close(struct bt_rfcomm *, uint64_t deadline);
