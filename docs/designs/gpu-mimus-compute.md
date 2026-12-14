@@ -57,7 +57,7 @@ otherwise. Every sum satisfies |sum| <= 3,520 x 32,767 x 128 < 2^34.
 ## Kernel and job construction
 
 - **Program.** `shaders/pvr_mimus_linear.cl` (in the mimus checkout) is
-  compiled on the host by `apps/gpu-program/compile.py --session` with the
+  compiled on the host by `tools/gpu-program-compile.py --session` with the
   profile-three register interface of
   [gpu-compiled-programs.md](../gpu-compiled-programs.md): the argument record
   and the output region, the local index, and workgroup identifiers and counts.

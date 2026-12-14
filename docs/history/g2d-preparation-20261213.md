@@ -280,6 +280,6 @@ their meanings; no second upload or mapping is added.
   an unqualified diagnostic; a plain copy remains an exact, ACK-gating check.
 
 No host check exercises these rules. The register, linked image and launcher
-results are in [the component document](g2d.md) and its evidence.
+results are in [the component document](g2d-20261213.md) and its evidence.
 
-The recorded results of the removed host checks are in [the evidence record](evidence/g2d-preparation.jsonl).
+The recorded results of the removed host checks are in [the evidence record](../evidence/g2d-preparation.jsonl).

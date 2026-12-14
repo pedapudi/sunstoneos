@@ -11,7 +11,7 @@ hardware model does not establish transmitted audio or rendered sound.
 Build `apps/hdmi-audio` with the existing A733 toolchain and select the
 `sunstone-a733-hdmi` target. This enables `SUNSTONE_HDMI_AUDIO`; the default HDMI
 image remains video-only. Audio and the retained framebuffer option cannot be
-combined in this image. The [host preparation guide](hdmi-audio-preparation.md)
+combined in this image. The [host preparation guide](hdmi-audio-preparation-20261213.md)
 describes the immutable file, typed admission records and offline result decoder.
 The USB option supplies copied results through the application transport. Never
 use FEL memory reads against running native firmware.
@@ -23,7 +23,7 @@ The A733 manual identifies I2S3 as an internal HDMI/eDP controller at
 TX hub enabled, two 32-bit wire slots, CPU-generated BCLK/LRCK and no MCLK.
 Its TX FIFO is at `0x02535020`, DMA0 request 6, with 128 entries. This route uses
 no external PB audio pins. The implementation adapts the effective Linux I2S
-and DesignWare HDMI setup listed in the [source manifest](hdmi-audio-sources.json).
+and DesignWare HDMI setup listed in the [source manifest](../hdmi-audio-sources.json).
 Linux is a source reference; the code runs under FreeRTOS on A733.
 
 The application adopts the existing normalized-reference AUDIO1 profile. It
@@ -155,7 +155,7 @@ lower device effects. Scheduling is serialized and cooperative, with actual task
 contexts and selected SVC #105 yield sites, plus tick-relative delays. It does
 not qualify SMP scheduling, preemption, priority inheritance, real interrupt
 latency, MMIO stall recovery, electrical timing, transmitted packets or sound.
-The [host evidence](hdmi-audio-preparation.md) separately covers sealed packaging,
+The [host evidence](hdmi-audio-preparation-20261213.md) separately covers sealed packaging,
 offline decoding and bounded launcher cases for that original profile.
 
 Earlier inputs and failures remain under `hdmi-audio-20261020`. The initial
@@ -200,7 +200,7 @@ supplies RTOS scheduling, architectural services, PMIC/readback effects and DCD
 transfer completion. It establishes neither physical USB operation nor sound,
 serializer drain or DMA visibility. The original finite-operation evidence
 retains its original scope. Root's four new pre-GIC guard cases and the separate
-[host checks](hdmi-audio-preparation.md) cover their respective boundaries.
+[host checks](hdmi-audio-preparation-20261213.md) cover their respective boundaries.
 
 
 ## Bounded streaming uses four reusable DMA periods
@@ -208,7 +208,7 @@ retains its original scope. Root's four new pre-GIC guard cases and the separate
 `SUNSTONE_HDMI_AUDIO_STREAM=ON` requires the audio and USB options. It accepts
 one caller file of up to 576,000 stereo frames at 48 kHz, or twelve seconds,
 within the existing twenty-second supervised lifetime. The
-[reviewed design](designs/hdmi-audio-streaming.md) defines the admission and
+[reviewed design](../designs/hdmi-audio-streaming.md) defines the admission and
 performance budgets. The default finite and copied-observation builds remain
 available.
 
@@ -313,7 +313,7 @@ at most 432 stack bytes in these cases. The model supplies DCD completion,
 scheduling, time and provider health; it does not establish concurrent USB/DMA
 continuity or physical throughput. The host decodes and archives the actual
 full- and high-speed terminal responses, as recorded in the
-[preparation evidence](hdmi-audio-preparation.md).
+[preparation evidence](hdmi-audio-preparation-20261213.md).
 
 Saved task checkpoints also exercise corrupt input, cancellation with an
 outstanding GET or PUT, underrun, unknown drain, repeated queue BUSY, and
@@ -342,4 +342,4 @@ correction; its seven affected cases supply the additional evidence.
 and supervisor-entry check bind the final image separately. Neither image has
 physical streaming qualification.
 
-Results of host checks that no longer exist are kept in the evidence record [hdmi-audio.jsonl](evidence/hdmi-audio.jsonl).
+Results of host checks that no longer exist are kept in the evidence record [hdmi-audio.jsonl](../evidence/hdmi-audio.jsonl).

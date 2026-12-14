@@ -13,7 +13,7 @@ without changing the live or retained controller, including before acquisition
 publishes a token. Host regression cases preserve the complete controller
 across refused initialization in the nominal and retained-failure paths.
 
-The [offline pixel comparator](../apps/hevc/PIXELS.md) compares saved NV12
+The [offline pixel comparator](../hevc-pixel-reference.md) compares saved NV12
 pictures with FFmpeg software decoding. Its host cases validate the comparator
 with CPU-generated copies. They establish no native numerical result.
 
@@ -41,7 +41,7 @@ the parser and the VE's own escape removal read the same bytes.
 
 ## Source provenance and execution location
 
-[The pinned source record](../apps/hevc/sources.json) lists every third-party
+[The pinned source record](../../drivers/video/hevc/sources.json) lists every third-party
 input with its revision and SHA-256. The adapted sources run on the A733 CPU;
 none of them runs on another processor.
 
@@ -246,7 +246,7 @@ control bit, or that copied output implies drained device transactions.
 - Main10, larger pictures, multiple slices, tiles, wavefront parallel
   processing, B pictures, more references and compressed output.
 
-Results of host checks that no longer exist are kept in the evidence record [hevc-native.jsonl](evidence/hevc-native.jsonl).
+Results of host checks that no longer exist are kept in the evidence record [hevc-native.jsonl](../evidence/hevc-native.jsonl).
 
 ## The returning fixture verifies both pictures before retirement
 

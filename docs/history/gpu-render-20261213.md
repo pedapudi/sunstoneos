@@ -508,7 +508,7 @@ CLOSE ownership and their existing wire versions.
 After healthy CLOSE, explicit DISPOSE binds the exact closed client and queue
 epoch. The native backend checks the completed firmware shutdown, retired
 queues, reset/isolation acknowledgment, platform OFF and zero resource token.
-This uses the [accepted normal shutdown contract](gpu-isolation.md); physical
+This uses the [accepted normal shutdown contract](../gpu-isolation.md); physical
 visibility and shutdown remain unqualified. Power OFF alone is insufficient.
 
 The sole GPU worker invalidates complete WB child extents, removes child MIPS
@@ -556,7 +556,7 @@ Focused lifecycle evidence is retained in
 `~/.cache/sunstoneos/evidence/gpu-resource-disposal-20261020/`. Native child
 allocation/disposal/reconstruction and application protocol checks have separate
 model boundaries. Separate linked consumers cover texture/depth and compute. The compute-only
-[three-parent lifecycle check](gpu-compute-service.md#compute-only-disposal-and-reopening)
+[three-parent lifecycle check](../gpu-compute-service.md#compute-only-disposal-and-reopening)
 also exercises copied output across reopening. With the owner supplied through
 the service configuration and bursts of worker steps, both native owner checks
 pass on the texture and compute lifecycle images; their models stop
@@ -699,7 +699,7 @@ GPU writes, firmware replies and transport effects remain modeled.
 
 The native graphics service submits a 64 × 64 RGBA8 clear using actual GPU
 programs, geometry and fragment command rings, firmware render context, and
-[parent-backed graphics resources](gpu-graphics-memory.md). The expected pixel
+[parent-backed graphics resources](../gpu-graphics-memory.md). The expected pixel
 is `0xffc08020`, stored as RGBA bytes `20 80 c0 ff`. GPU execution and physical
 color output remain unqualified.
 
@@ -881,4 +881,4 @@ synchronous; pending texture OPEN publication through STATUS remains source-revi
 Triangle and version-8 texture producer-backed runtime coverage remain pending.
 Physical disposal, memory reuse, visibility and timing remain unqualified.
 
-The recorded results of the removed host checks are in [the evidence record](evidence/gpu-render.jsonl).
+The recorded results of the removed host checks are in [the evidence record](../evidence/gpu-render.jsonl).

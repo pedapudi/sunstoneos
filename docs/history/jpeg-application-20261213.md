@@ -14,7 +14,7 @@ and C-header dependencies. It links the unchanged supervised board startup,
 JPEG parser/executor, cold decoder platform and IOMMU driver. The image has no
 embedded JPEG or reference and requires no registered fixture pair. Existing
 constant and nonconstant diagnostic generators remain available in
-`apps/jpeg/fixture.py`.
+`apps/vdec-check/fixture.py`.
 
 The board composition retains its PMIC, USB0 and software supervisor tasks. The
 JPEG owner waits for an authenticated upload before requesting its resources.
@@ -232,7 +232,7 @@ correctness, confinement and recovery remain outstanding.
 
 ## The 48-by-32 nonconstant fixture has one correct output
 
-The fixture from `apps/jpeg/fixture.py` (`nonconstant`, 520 bytes, SHA-256
+The fixture from `apps/vdec-check/fixture.py` (`nonconstant`, 520 bytes, SHA-256
 `d31a7036…c8e4`) codes, in each 8-by-8 block, only the DC coefficient and the
 three coefficients at horizontal and vertical frequencies 0 and 4. At
 frequency 4 the cosine basis has the same magnitude, √2/2, at every sample, so
@@ -258,4 +258,4 @@ The installed library has no headers; the tool takes the include directory of
 the matching development package, which `apt-get download libjpeg-turbo8-dev`
 and `dpkg-deb -x` provide without installation.
 
-Results of host checks that no longer exist are kept in the evidence record [jpeg-application.jsonl](evidence/jpeg-application.jsonl).
+Results of host checks that no longer exist are kept in the evidence record [jpeg-application.jsonl](../evidence/jpeg-application.jsonl).

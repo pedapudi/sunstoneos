@@ -11,7 +11,7 @@ The closed profile uses four DisplayPort lanes at 5.4 Gb/s, 1280×720 at
 60 Hz, and eight-bit RGB transmission. It accepts Type-C pin assignment C or E.
 A sink must advertise four lanes, the selected rate, and the complete 720p60
 timing in a checksummed
-[EDID record](display-classes.md#discovered-modes-pass-a-separate-hardware-check).
+[EDID record](../display-classes.md#discovered-modes-pass-a-separate-hardware-check).
 Unsupported sinks fail while ownership remains retained. Audio, HDCP, MST, live frame
 replacement and other rates are outside this initial profile.
 
@@ -24,7 +24,7 @@ released after a failure or successful output stop.
 
 ## The source supplies the controller and analog sequence
 
-The [component manifest](../apps/displayport/sources.json) pins the Linux source
+The [component manifest](../../drivers/display/displayport-sources.json) pins the Linux source
 revision, source hashes and licenses. The Cadence adaptation retains the original
 16-bit analog-register accesses, cold bootstrap, 5.4 Gb/s table, signal-level
 tables and four-lane configuration. Every PHY readiness timeout becomes a
@@ -81,7 +81,7 @@ and diagonal marks come from CPU writes before publication.
 The allocation, media clock, DE_SYS power domain, IOMMU and DE use the retained
 framebuffer source `drivers/display/a733_display_framebuffer.c`, shared with the
 HDMI framebuffer and GPU display images and described in the
-[HDMI framebuffer guide](hdmi-framebuffer.md). This image selects TV1 and
+[HDMI framebuffer guide](hdmi-framebuffer-20261213.md). This image selects TV1 and
 supplies the DisplayPort controller states that admit each DE action. Its clock
 token checks wait out registry contention within the original deadline.
 
@@ -144,7 +144,7 @@ pinned Trilinear controller. A lower-capability sink is refused. The Cadence
 rate and signal-level paths select the corresponding existing vendor tables.
 Channel equalization uses training pattern 3 when the sink advertises it and
 pattern 2 otherwise, with the receiver programmed before the source.
-The [rate design](designs/displayport-top-rate.md) records transport values,
+The [rate design](../designs/displayport-top-rate.md) records transport values,
 source functions, cost bounds and qualification requirements.
 
 Host preparation requires an immutable `displayport_link_rate_mbps` marker
@@ -160,7 +160,7 @@ functions for both polarities and all ten legal swing/pre-emphasis pairs, or
 exercises timestamps, transfer-unit fields, the secondary-data window,
 source/receiver rate writes, training patterns 2 and 3, lower-rate sink refusal
 and retained stop. The recorded results are in
-[the rate evidence](evidence/displayport-top-rate.jsonl). Physical link quality,
+[the rate evidence](../evidence/displayport-top-rate.jsonl). Physical link quality,
 visible pixels, unplug behavior, interrupts and drain remain unqualified.
 
-The recorded results of the removed host checks are in [the evidence record](evidence/displayport-native.jsonl).
+The recorded results of the removed host checks are in [the evidence record](../evidence/displayport-native.jsonl).

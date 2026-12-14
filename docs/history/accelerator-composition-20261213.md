@@ -11,7 +11,7 @@ register and I2C locks, pin and rail owners, power service with its PMIC
 provider and power-domain owner, and global GPU/PCK resource manager. GPU resource client 7 uses firmware owner 9 and compute owner 10. Root
 admission rejects collisions with the NPU, PMIC, USB and bridge owners. A borrowed
 provider view refers to the original objects; it grants no authority and creates
-no second provider. The [NPU startup sequencer](npu-startup.md) borrows the
+no second provider. The [NPU startup sequencer](../npu-startup.md) borrows the
 counter, registry, register lock, GPU/PCK manager, rail ledger and power-domain
 owner, and keeps its own bootstrap task and domain-4 row. The NPU binding keeps
 its command admission and permanent allocation checks.

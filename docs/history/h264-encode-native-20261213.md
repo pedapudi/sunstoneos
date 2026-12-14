@@ -35,7 +35,7 @@ its physical prerequisites still apply.
 
 The effective A733 CedarC implementation is available only as pinned library
 instructions. The native image links no foreign library and uses no Linux
-runtime. [The dependency record](../apps/h264-encode/sources.json) pins the package,
+runtime. [The dependency record](../vendor-firmware/h264-encode-sources.json) pins the package,
 libraries, public headers and notices. Older open-source encoder headers do not
 establish this chip's register sequence.
 
@@ -196,4 +196,4 @@ the supervised capture tool to request and acknowledge more than two pictures. A
 recovery, DMA confinement and memory visibility require physical evidence;
 cancellation or software timeouts do not prove drain.
 
-Results of host checks that no longer exist are kept in the evidence record [h264-encode-native.jsonl](evidence/h264-encode-native.jsonl).
+Results of host checks that no longer exist are kept in the evidence record [h264-encode-native.jsonl](../evidence/h264-encode-native.jsonl).

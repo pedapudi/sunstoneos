@@ -54,7 +54,7 @@ Startup took 4.0 ms, and all four ShuffleNetV2 outputs matched in
 inference took 2.91 ms from doorbell to interrupt and about 3.3 ms end to end.
 The added cold master-gate acquisition is software-tested and remains
 physically unqualified.
-The design and its budgets are in [designs/npu-board.md](designs/npu-board.md),
+The design and its budgets are in [designs/npu-board.md](history/npu-board-20261213.md),
 the routing, power order and adoption in
 [designs/npu-sram-route.md](designs/npu-sram-route.md), and the software-model
 counts in [evidence/npu-board.jsonl](evidence/npu-board.jsonl).
@@ -272,7 +272,7 @@ whole-board power removal. Normal stopped startup can use the explicit
 [restart handshake](#normal-restart-within-one-powered-lifetime) below; ordinary
 bindings remain terminal. A later image in the same power lifetime starts again by
 adoption. The board image supplies
-[thermal admission and orderly stop](designs/npu-board.md#thermal-admission-and-orderly-stop),
+[thermal admission and orderly stop](history/npu-board-20261213.md#thermal-admission-and-orderly-stop),
 and the optional [finite thermal image](../apps/npu-finite/ENTRY.md) supplies
 polling admission and bounded cleanup through the same sensor policy.
 The supervised OS profile also supplies an NPU client with thermal admission

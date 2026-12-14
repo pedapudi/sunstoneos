@@ -15,7 +15,7 @@ implementations; physical support on this board requires qualification evidence.
 | [Board schematic and position drawing](https://drive.google.com/drive/folders/199S7SkbqVDjMpPT7tkcbBX6kmbfnz94r) | V1.2; PDF hashes in `sources.lock.json` | Physical recovery pads, connector routing, and component references |
 | [Board user manual](https://drive.google.com/file/d/1R1MC9erKTztd87GvJ_UFE132x6KgPATe/view) | V1.0; PDF hash in `sources.lock.json` | Recovery-pad photograph, power-on procedure, and advertised interfaces |
 | [PowerVR](https://docs.mesa3d.org/drivers/powervr.html) | Documentation inspected 2026-10-16 | Candidate GPU runtime; board software selects BVNC 36.56.104.183, listed under active development; physical identity pending |
-| [Mesa](https://gitlab.freedesktop.org/mesa/mesa/-/tree/86c7176d2dd0065555521bf8c61f208bf53c75d6) | `86c7176d2dd0065555521bf8c61f208bf53c75d6`; archive hash in `sources.lock.json` (`gpu-compute-programs-mesa`); MIT (`docs/license.rst`; per-file SPDX tags in the parts built: `src/imagination`, `src/compiler`, `src/util`, `src/gallium/drivers/llvmpipe`, `src/egl`, `src/drm-shim`) | Host tools only, built from the pinned archive: the shader compiler (`apps/gpu-program/compile.py`), the llvmpipe reference renderer (`tools/gpu-conformance.py`) and the PowerVR Vulkan driver on Mesa's DRM shim, which records the first graphics milestone's frame (`tools/gpu-vulkan.py`). No Mesa code is copied into the repository |
+| [Mesa](https://gitlab.freedesktop.org/mesa/mesa/-/tree/86c7176d2dd0065555521bf8c61f208bf53c75d6) | `86c7176d2dd0065555521bf8c61f208bf53c75d6`; archive hash in `sources.lock.json` (`gpu-compute-programs-mesa`); MIT (`docs/license.rst`; per-file SPDX tags in the parts built: `src/imagination`, `src/compiler`, `src/util`, `src/gallium/drivers/llvmpipe`, `src/egl`, `src/drm-shim`) | Host tools only, built from the pinned archive: the shader compiler (`tools/gpu-program-compile.py`), the llvmpipe reference renderer (`tools/gpu-conformance.py`) and the PowerVR Vulkan driver on Mesa's DRM shim, which records the first graphics milestone's frame (`tools/gpu-vulkan.py`). No Mesa code is copied into the repository |
 | [OpenSSL](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9) | 3.5.9 long-term-support release; archive hash in `sources.lock.json`; Apache-2.0 | Minimal static `libcrypto` for station SAE and, in SAE images, all RSN cryptography; see [radio security](radio-security.md#openssl-supplies-the-elliptic-curve-arithmetic) |
 | [Monocypher](https://monocypher.org/download/monocypher-4.0.2.tar.gz) | 4.0.2; archive and file hashes in `sources.lock.json`; BSD-2-Clause (dual-licensed with CC0-1.0) | X25519, Ed25519 with SHA-512, ChaCha20 and Poly1305 for [the SSH server](designs/ssh.md), compiled from the pinned source; runs in the SSH service task |
 | [libcrux ML-KEM-768](https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.2p1.tar.gz) | `libcrux_mlkem768_sha3.h` from OpenSSH 10.2p1 (archive SHA-256 `ccc42c0419937959263fa1dbd16dafc18c56b984c03562d2937ce56a60f798b2`), extracted by OpenSSH from libcrux revision `84c5d87b3092c59294345aa269ceefe0eb97cc35`; file SHA-256 `c567fa102ccf59ddda657b2bb328b73ff98d0071fcea382b3a997ae430ed7bf9`; MIT (parts MIT or Apache-2.0; SunstoneOS takes MIT) | ML-KEM-768 encapsulation for the SSH server's `mlkem768x25519-sha256` ([the SSH design](designs/ssh.md)); copied unchanged into `third_party/libcrux-mlkem768` with its licence |
@@ -75,7 +75,7 @@ kernel and U-Boot references. Native SHA-256 and AES execution uses repository
 source; the [crypto application](crypto-application.md) loads no opaque CE
 firmware or Linux crypto library. Its fixed AES reference comes from NIST
 SP 800-38A, as recorded in [the cipher evidence](crypto-cipher.md).
-The [H.264 application](h264-native.md) adapts open-source Linux Cedrus control
+The [H.264 application](history/h264-native-20261213.md) adapts open-source Linux Cedrus control
 and uses pinned H6-CedarC source references. Its source manifest records licenses
 and hashes. A733 CedarC libraries provide instruction references; the native
 image does not load those Linux libraries. FFmpeg supplies the host pixel oracle.
@@ -187,7 +187,7 @@ incoming-headset path and outstanding physical qualification.
 
 The JPEG diagnostic uses FFmpeg 8.0.1 (`7:8.0.1-3ubuntu2`) as an open-source
 host decoder reference. It is not linked into SunstoneOS. The
-[numerical reference record](jpeg-application.md#offline-evidence-does-not-qualify-physical-operation)
+[numerical reference record](history/jpeg-application-20261213.md#offline-evidence-does-not-qualify-physical-operation)
 identifies the selected decoder, input/output hashes, executable and shared
 libraries. The native driver uses its own source implementation.
 

@@ -141,7 +141,7 @@ replay output; a single capture retains the legacy command-1 behavior.
 `capture_device(..., frames=N)` saves replay frames as `output-0001.nv16` and
 subsequent numbered files. It validates each sequence and preserves earlier
 outputs when a later transfer or durability check fails. The supervisor's
-existing caller defaults to one capture. See [the replay contract](camera-isp0.md)
+existing caller defaults to one capture. See [the replay contract](camera-isp0-20261213.md)
 for native completion, IRQ handling, reference limits and probe conversion.
 
-Results of host checks that no longer exist are kept in the evidence record [isp0-preparation.jsonl](evidence/isp0-preparation.jsonl).
+Results of host checks that no longer exist are kept in the evidence record [isp0-preparation.jsonl](../evidence/isp0-preparation.jsonl).

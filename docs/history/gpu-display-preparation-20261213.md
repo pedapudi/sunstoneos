@@ -27,7 +27,7 @@ python apps/gpu-display/prepare.py \
 ```
 
 The combined admission also requires the HDMI `clock_profile` described in
-[HDMI preparation](hdmi-application.md). Both producers use the same validator,
+[HDMI preparation](hdmi-application-20261213.md). Both producers use the same validator,
 including during frozen GPU bundle validation. A prior image's physical record
 does not qualify a newly selected SFR parent or TOP PLL profile.
 
@@ -107,7 +107,7 @@ The GPU executes opaque firmware with SHA-256
 The firmware and its `LICENSE.powervr` must match the pins in `sources.lock.json`.
 The preparer also verifies the firmware embedded in the ELF. Source availability,
 execution locations and remaining GPU qualification are described in
-[the GPU component record](gpu.md).
+[the GPU component record](../gpu.md).
 
 ## Bundle and evidence limits
 

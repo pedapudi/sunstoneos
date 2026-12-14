@@ -70,7 +70,7 @@ page table from the native constructor, the rejection of physical launch from
 modeled authority, altered allocation aliases, permissions, guards, table holes
 and geometry, thirteen capture cases over the TinyUSB copied response, or the
 supervisor caller reaching readiness under its 19-second policy. Recorded
-results are in [deinterlace-preparation.jsonl](evidence/deinterlace-preparation.jsonl).
+results are in [deinterlace-preparation.jsonl](../evidence/deinterlace-preparation.jsonl).
 Physical clock, DMA visibility, completion and recovery evidence remain
 required before hardware qualification.
 
@@ -98,7 +98,7 @@ input-length refusals, seven malformed input, mode and result-extent refusals,
 authentication of both source frames, and saving the complete output before
 ACK. The record leaves pixel comparison unchecked. Physical motion output and
 numerical behavior remain unqualified; recorded results are in
-[deinterlace-preparation.jsonl](evidence/deinterlace-preparation.jsonl).
+[deinterlace-preparation.jsonl](../evidence/deinterlace-preparation.jsonl).
 
 TNR selects `--mode tnr` and requires geometry marker revision 3.
 It authenticates two 640 × 480 NV12 frames, previous then current, totaling
@@ -127,7 +127,7 @@ output IOVA, a missing final flag page and a pre-TNR geometry marker) or the
 capture of the native copied response and ACK receipt with planar output and
 metadata before ACK and refusal of a mode2 result header. Numerical TNR
 behavior and physical operation remain unqualified; recorded results are in
-[deinterlace-preparation.jsonl](evidence/deinterlace-preparation.jsonl).
+[deinterlace-preparation.jsonl](../evidence/deinterlace-preparation.jsonl).
 
 ## Repeated jobs
 

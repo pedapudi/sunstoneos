@@ -26,7 +26,7 @@ settled rails, clock and I2S3 route ownership, and sink support for stereo
 a CTA audio descriptor or the CTA Basic Audio flag.
 
 Admission also requires the shared [DMA0 Nonsecure access
-record](dma-pool-session.md) through `dma_nonsecure_access`. It binds the reviewed
+record](../dma-pool-session.md) through `dma_nonsecure_access`. It binds the reviewed
 board identity and port, image, session IDs and complete 104-byte DMA handoff.
 The packer freezes the record and every digest-bound supporting observation.
 Repeated supporting references are refused. Copied USB capture additionally

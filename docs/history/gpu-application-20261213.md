@@ -45,7 +45,7 @@ pixels. A queued submission or a firmware acknowledgement cannot publish output.
 After copying every required output, the client sends CLOSE and waits for
 STOPPED before publishing success. The native backend checks fresh firmware
 idle/off acknowledgements and states, local idle/reset, and bounded platform
-power-off before reclaiming firmware memory. [The shutdown contract](gpu-isolation.md)
+power-off before reclaiming firmware memory. [The shutdown contract](../gpu-isolation.md)
 applies to healthy execution. A failed or uncertain shutdown retains backing and
 outstanding leases without retry. Reserved allocation parents and copied output
 remain owned for USB capture; shared USB and PMIC services retain their lifetime.
@@ -75,7 +75,7 @@ source activation; observation does not qualify electrical operation.
 
 ## Evidence limits
 
-The existing [render evidence](gpu-render.md) covers real paired submission with
+The existing [render evidence](gpu-render-20261213.md) covers real paired submission with
 explicit modeled timelines and poisoned output. Every modeled case rejects the
 poisoned output or retains a transport/deadline failure. It supplies no successful
 rendering evidence. The application reuses those component results.
@@ -196,7 +196,7 @@ The refreshed supervised image includes the PMIC provider's supported APBS1
 source4 route through PLL_REF. Its native adapter permits the required PLL_REF
 read, and the provider retains the selected parent for later baseline checks.
 The source4 checks and native adapter evidence in
-[pmic-runtime.md](pmic-runtime.md) remain applicable.
+[pmic-runtime.md](../pmic-runtime.md) remain applicable.
 
 The artifact refresh under
 `~/.cache/sunstoneos/evidence/gpu-pmic-refresh-20261018/` passes one supervised
@@ -215,7 +215,7 @@ unqualified.
 
 Configure the existing native GPU target with
 `-DSUNSTONE_GPU_COMPUTE_APPLICATION=ON` to run two sequential instances of the
-[pinned arithmetic workload](gpu-compute-job.md). The service API supports
+[pinned arithmetic workload](../gpu-compute-job.md). The service API supports
 further submissions until sequence exhaustion. The bounded application copies
 both 32-word results and their advancing timeline identities before publishing
 success. It uses the actual reserved-memory, native VM, shared PMIC, power,
@@ -273,7 +273,7 @@ The affected compute image builds under
 Its manifest identifies the final ELF and build inputs. The focused host check
 `python3 checks/gpu-compute-application.py` accepts both numerical frames and
 refuses malformed state, identity, sequence, arithmetic and render frames.
-[Service composition checks](gpu-compute-service.md) cover repeated native memory
+[Service composition checks](../gpu-compute-service.md) cover repeated native memory
 publication and acquired result copying with modeled GPU writes. Physical
 numerical execution, arbitrary programs, general graphics and mimus acceleration
 remain unqualified.
@@ -314,12 +314,12 @@ for the selected target and final image:
 | --- | --- |
 | Target and recovery | Identify the stable USB port and current instance, verify reconnect access, and document complete board power removal with every power source removed. A ROM descriptor or USB reconnection alone cannot prove GPU power removal. |
 | RAM exclusion | Establish exclusive ownership of `0x41000000..0x42200000` and `0x48000000..0x79000000`, disabled inherited CPU caches, and exclusion of remote writers. DDR capacity and two successful page transfers do not cover those reservations. |
-| Inherited parent | Read oscillator selection at `0x07090160`, PLL registers at `0x02002000`, `0x020020a0`, `0x020020a8`, `0x020020ac`, and branch configuration/status at `0x02003908`, `0x02003988`. Apply the exact checks in [GPU resources](gpu-resources.md). These establish programmed 400 MHz settings, not measured frequency. |
+| Inherited parent | Read oscillator selection at `0x07090160`, PLL registers at `0x02002000`, `0x020020a0`, `0x020020a8`, `0x020020ac`, and branch configuration/status at `0x02003908`, `0x02003988`. Apply the exact checks in [GPU resources](../gpu-resources.md). These establish programmed 400 MHz settings, not measured frequency. |
 | Inherited supply | Through the reviewed PMIC owner, verify AXP8191 page/identity/revision and enabled DCDC4 selector 30, then establish settling. Register settings alone do not measure an 800 mV rail. The GPU path cannot repair an unsupported supply or PLL baseline. |
 | Initial GPU exclusion | Verify disabled local clock `0x02002b20[31]` and asserted external reset with bus gate disabled at `0x02002b24[16,0]`. Establish complete earlier power removal and no later GPU activity. These register reads cannot prove an inherited transaction drain. |
 | Platform ownership | Establish shared CCU/PCK/PMIC exclusion, exclusion of other GPU masters, and Device mappings for GPU/GIC. Resource tokens and session digests bind records but cannot establish those physical facts. |
 
-The [healthy shutdown contract](gpu-isolation.md) supports normal CLOSE. Entry
+The [healthy shutdown contract](../gpu-isolation.md) supports normal CLOSE. Entry
 still requires actual initial isolation. Failed or uncertain execution retains
 GPU backing and outstanding leases until independent physical recovery.
 
@@ -390,7 +390,7 @@ single-core GPU profile. Native admission and offline preparation accept modes
 and controller already support the takeover. No controller admission has been
 relaxed. Actual absence of earlier undrained USB DMA, exclusion of concurrent
 ROM/firmware access, ownership of USB0 and its clocks, and full power-removal
-recovery remain required by [the USB contract](usb-platform.md).
+recovery remain required by [the USB contract](../usb-platform.md).
 
 Frozen evidence is under `~/.cache/sunstoneos/evidence/gpu-single-core-20261018/`:
 
@@ -478,7 +478,7 @@ full accelerator retry.
 
 The compute client copies both results before CLOSE and requires STOPPED before
 publishing success. Native CLOSE now uses the source-backed healthy shutdown
-sequence in [the shutdown contract](gpu-isolation.md), including independent
+sequence in [the shutdown contract](../gpu-isolation.md), including independent
 firmware state checks and asynchronous platform power-off. This changes the
 candidate's successful behavior; preserved earlier images retain their earlier
 lifetime behavior.
@@ -511,7 +511,7 @@ transport ownership and recovery prerequisites remain required.
 
 ## Finite client for returning-platform composition
 
-The [finite GPU adapter](../apps/gpu-finite/README.md) runs the existing client
+The finite GPU adapter runs the existing client
 without native USB observation, requires normal CLOSE, suspends the GPU worker,
 parks PMIC outside polling, checks interrupt/mutex/request quiescence and reports
 the owned output before entering a task critical section and `platform_exit(0)`.

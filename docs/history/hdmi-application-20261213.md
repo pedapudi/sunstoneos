@@ -10,12 +10,12 @@ engine or another DMA master.
 Visible output is unqualified. A compatible mini-HDMI cable and monitor are
 required for physical observation. Framebuffer-to-HDMI routing remains required;
 the existing display-engine implementation currently feeds LCD1 and DSI1.
-The [remaining HDMI modes](hdmi.md) include wider timing/color support, audio,
+The [remaining HDMI modes](../hdmi.md) include wider timing/color support, audio,
 CEC, HDCP and hotplug interrupts. The application does not reduce that scope.
 
 ## The image retains ownership through supervised recovery
 
-This is a distinct [supervised RAM-only session](a733-smp-supervised.md).
+This is a distinct [supervised RAM-only session](../a733-smp-supervised.md).
 The watchdog must remain disabled. An immutable session identifies the actual
 cold handoff, full analog profile, rail and oscillator admission, PMIC wiring,
 remote-owner exclusion and manual-recovery plan. No default analog image or
@@ -125,7 +125,7 @@ An optional retained framebuffer image extends this application. Configure
 `SUNSTONE_HDMI_FRAMEBUFFER=ON` for the fixed 720p RGB565 DE1→TV0 path. The default
 remains the non-DMA hardware pattern. The framebuffer image requires additional
 initial-isolation and memory admission, and retains its complete DMA allocation
-through stop or failure. See [the framebuffer image](hdmi-framebuffer.md) for its
+through stop or failure. See [the framebuffer image](hdmi-framebuffer-20261213.md) for its
 memory layout, provider bindings and physical qualification requirements.
 
 ## Retained launch session
@@ -153,4 +153,4 @@ boundary. Publication includes readiness as well as every session byte. The
 counter, cache publication and provider entry are modeled. The sole generated
 HDMI boot seals before cached setup. No display bring-up or output was replayed.
 
-Results of host checks that no longer exist are kept in the evidence record [hdmi-application.jsonl](evidence/hdmi-application.jsonl).
+Results of host checks that no longer exist are kept in the evidence record [hdmi-application.jsonl](../evidence/hdmi-application.jsonl).

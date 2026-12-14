@@ -34,7 +34,7 @@ writes nothing. It then asserts the DE bus and module resets and waits 10 µs.
 The framebuffer does not write PCK domain 1. It registers a domain-1 row on
 the image's power-domain owner at boot and, after its own authorization,
 requests the row ON and reads the row state once per step
-([docs/power-domains.md](power-domains.md)). The owner adopts an ON domain
+([docs/power-domains.md](../power-domains.md)). The owner adopts an ON domain
 without writes; for an OFF domain it writes the pinned
 `0x170/0x174/0xc00/0xc04/0xc10` delay row, requests ON and waits at most
 10 ms for the status. A refused or failed row, or a row still pending at the
@@ -103,4 +103,4 @@ The outcomes cover normal start/stop, immutable-authority mutation, registry
 failure before TV0 enable, uncertain DE disable, and cancellation during a
 pending DE start. Each failure keeps the full memory allocation reserved.
 
-Results of host checks that no longer exist are kept in the evidence record [hdmi-framebuffer.jsonl](evidence/hdmi-framebuffer.jsonl).
+Results of host checks that no longer exist are kept in the evidence record [hdmi-framebuffer.jsonl](../evidence/hdmi-framebuffer.jsonl).

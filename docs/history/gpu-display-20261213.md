@@ -23,7 +23,7 @@ at 720p, and cleans it. A tile that the GPU fails to write then reaches HDMI as
 the poison colour instead of pixels from an earlier frame. This application
 reads every frame back through READ slots, and the worker learns whether a
 frame will be read or presented only after completion, so every frame keeps the
-fill. The design in [designs/gpu-graphics.md](designs/gpu-graphics.md) removes
+fill. The design in [designs/gpu-graphics.md](../designs/gpu-graphics.md) removes
 it for scanout: scanout slots are fixed at OPEN and skip the fill, and
 read-back keeps it until a board run shows that every tile is written.
 
@@ -124,7 +124,7 @@ shader execution or visible pixels. The offline fixture’s synthetic GPU proof
 bytes confer no physical admission authority.
 
 Host preparation and the generated SRAM wrapper are described in
-[the preparation guide](gpu-display-preparation.md). Root verifies the unchanged
+[the preparation guide](gpu-display-preparation-20261213.md). Root verifies the unchanged
 native image and accepted host/SRAM evidence under
 `gpu-display-host-20261020/root-integration.json`; six actual AArch32 launcher
 cases stop before reset with CPU state and MMIO modeled. Ordinary production

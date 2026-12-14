@@ -27,7 +27,7 @@ support. The pinned board configuration enables `CONFIG_SUNXI_DI_V3X` and
 `CONFIG_ARCH_SUN60IW2`; DI300 is selected for other SoCs. The broad Kconfig name
 “DI V300” does not select the register implementation by itself.
 
-[The component manifest](../apps/deinterlace/sources.json) records exact primary
+[The component manifest](../../apps/deinterlace/sources.json) records exact primary
 source URLs, revisions, hashes and execution locations. The configuration code
 comes from Orange Pi Linux revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`.
 The effective board configuration is pinned to orangepi-build revision
@@ -137,7 +137,7 @@ queries may repeat the same immutable result; after ACK, queries return only
 the acknowledged header. There is one result slot and no replacement, queue or
 drop policy. The 20-second session deadline bounds upload, execution and USB
 service; expiry stops service and retains memory, even if delivery is incomplete.
-The host workflow is described in [deinterlace preparation](deinterlace-preparation.md).
+The host workflow is described in [deinterlace preparation](deinterlace-preparation-20261213.md).
 
 ## The returning WEAVE probe measures one completed frame
 
@@ -148,7 +148,7 @@ DE_SYS already on and its shared reset released. It reads page 0 of the AXP717
 to check DCDC2 is enabled and programmed to 800 mV. No rail or PCK policy is
 changed. The clock selector and divider choose PERI0_600M ÷ 2. The probe checks
 the PERI0 factors and ignores the PLL register's reserved bits. Port 3-1
-records these inherited prerequisites in the [G2D result](evidence/display-g2d.jsonl)
+records these inherited prerequisites in the [G2D result](../evidence/display-g2d.jsonl)
 for entry `1796969668721552047-b4090851`.
 
 The selected vendor `di_clk_enable` releases DE_SYS and DI reset, sets the
@@ -413,6 +413,6 @@ board deadline and counter before allocation; it excludes bootstrap timing.
 
 Selectable strength (0 to 3, refused outside TNR mode) and repeated jobs have
 no host check. Recorded software results, with the image identities they used,
-are in [deinterlace-native.jsonl](evidence/deinterlace-native.jsonl). None of
+are in [deinterlace-native.jsonl](../evidence/deinterlace-native.jsonl). None of
 them establishes DI arithmetic, the statistics the hardware produces, buffer
 access after finish or any other physical behavior.

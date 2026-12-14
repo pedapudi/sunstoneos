@@ -211,7 +211,7 @@ recovery, thermal throttling and critical-temperature protection, and graphics.
 CPU performance evidence does not establish GPU speedup. Frozen earlier failed
 inputs and fault origins remain in [the hardware worklog](../hardware-worklog-20261031.md).
 See [backend](../gpu-backend.md), [power](../gpu-power.md),
-[rendering](../gpu-render.md) and [compiled programs](../gpu-compiled-programs.md).
+[rendering](gpu-render-20261213.md) and [compiled programs](../gpu-compiled-programs.md).
 
 ## Device execution dominates reference recognition latency
 

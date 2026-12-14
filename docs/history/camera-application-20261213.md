@@ -83,7 +83,7 @@ journal failure leaves success unestablished and requires manual recovery.
 
 The root CMake fragment selects the supervised mode without a separate startup
 framework. Build `sunstone-a733-camera` with the pinned FreeRTOS/TinyUSB sources
-and existing AArch64 toolchain. The [native camera contract](camera-native.md)
+and existing AArch64 toolchain. The [native camera contract](../camera-native.md)
 retains the device ownership and completed-frame requirements. Continuous
 capture, wider modes, interrupts and general reclamation remain outside this
 application and still require implementation and qualification.
@@ -124,7 +124,7 @@ permitted interval between status samples bounds idle observation when no
 interrupt arrives. Hardware routing and status bits follow the A733 manual's
 interrupt table and DMA140 register descriptions. The vendor handler
 acknowledges the channel's observed flags before updating frame addresses.
-[DMA reference and source anchors](camera-dma.md#source-anchors-and-focused-validation)
+[DMA reference and source anchors](../camera-dma.md#source-anchors-and-focused-validation)
 
 The owner consumes any admitted discard frames. It selects a completed
 slot and requests sensor stop before that slot can be programmed again.
@@ -144,7 +144,7 @@ The host collector saves the NV16 image under its existing
 drain and retention fields. The supervised runner treats this as retained
 execution. Version 1 still-image responses use a 72-byte header.
 
-The [application check](../checks/camera-application.py) exercises interrupt
+The application check exercises interrupt
 wake and rearm, retained publication, failed capture, cancellation, reads
 across the plane boundary, and the final short response. Physical sensor
 timing, address latching, visibility and drain require an attached module.
@@ -152,7 +152,7 @@ timing, address latching, visibility and drain require an attached module.
 ## Image-bound sizes and full-frame USB capture
 
 Build with `-DSUNSTONE_CAMERA_SIZE=QSXGA` for 2592 × 1944, or select another
-existing size listed in the [native layout](designs/camera-native-modes.md).
+existing size listed in the [native layout](../designs/camera-native-modes.md).
 The default remains VGA. Both still and supervised finite-stream builds support
 the full size range. No session or wire-layout extension is needed.
 
