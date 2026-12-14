@@ -546,16 +546,6 @@ int a733_typec_native_stop_result(struct a733_typec_native *n)
     unsigned power=atomic_load_explicit(&n->power_stopped,memory_order_acquire);
     return provider==2||power==2?-1:provider==1&&power==1?1:0;
 }
-static int provider_stop_fault(struct a733_typec_native *n)
-{
-    contain(n,0);a733_typec_revoke(&n->provider);
-    if(n->bus.self==&n->bus&&n->bus.state>=A733_TWI_BEGIN&&n->bus.state<A733_TWI_FAULT)
-        (void)a733_twi_retain(&n->bus);
-    /* A valid acquired GPIO lease still permits the independent power task
-     * to lower PL8 after an I2C or provider fault. No pins are released. */
-    atomic_store_explicit(&n->stop_power_ready,1,memory_order_release);
-    atomic_store_explicit(&n->provider_stopped,2,memory_order_release);return -1;
-}
 static int reap(struct a733_typec_native *n,unsigned index)
 {
     if(!n->requests[index].id)return 1;
@@ -564,11 +554,30 @@ static int reap(struct a733_typec_native *n,unsigned index)
     if(r!=A733_PMIC_COMPLETE)return -1;
     n->requests[index]=(struct a733_pmic_request){0};return 1;
 }
+/* The provider's stop failed. Its device is contained at once; the stop turns terminal once the two supply snapshots'
+ * PMIC requests are reaped as well. Those are slots of the shared PMIC, not of S_TWI1, held from preparation (stages 4
+ * and 5) to the stop (phases 2 and 3): left behind, they fail the PMIC's own stop (os_cpu_return_pmic, 0x73a), as an
+ * all-services stop on 3-3 found after a USB host fault (slots 1 and 2 busy). A request the PMIC refuses to reap is
+ * left; one still pending waits for the next poll. */
+static int provider_stop_fault(struct a733_typec_native *n)
+{
+    if(!n->stop_faulted){
+        n->stop_faulted=1;contain(n,0);a733_typec_revoke(&n->provider);
+        if(n->bus.self==&n->bus&&n->bus.state>=A733_TWI_BEGIN&&n->bus.state<A733_TWI_FAULT)
+            (void)a733_twi_retain(&n->bus);
+        /* A valid acquired GPIO lease still permits the independent power task
+         * to lower PL8 after an I2C or provider fault. No pins are released. */
+        atomic_store_explicit(&n->stop_power_ready,1,memory_order_release);
+    }
+    for(unsigned i=0;i<2;++i)if(!reap(n,i))return 0;
+    atomic_store_explicit(&n->provider_stopped,2,memory_order_release);return -1;
+}
 int a733_typec_native_provider_stop_poll(struct a733_typec_native *n)
 {
     if(!current(n))return -1;
     unsigned terminal=atomic_load_explicit(&n->provider_stopped,memory_order_acquire);
     if(terminal)return stop_value(terminal);
+    if(n->stop_faulted)return provider_stop_fault(n);
     uint64_t deadline=atomic_load_explicit(&n->stop_deadline,memory_order_acquire),t;
     if(!deadline)return -1;
     if(!now(n,&t)||!a733_deadline_admit(t,&n->last_now,deadline))return provider_stop_fault(n);

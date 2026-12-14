@@ -45,6 +45,7 @@ struct a733_typec_native {
      * and the bus clears preparation issued: diagnostics. */
     uint32_t apbs1_found,oscillator_found,lcr_found,stat_found;unsigned bus_clears,fault_clears;
     unsigned stage,index,held,bus_fault,setup_fault,power_fault,enable_issued,stop_phase,irq_enabled;
+    unsigned stop_faulted; /* The provider stop failed; it is terminal once its PMIC requests are reaped. */
     /* Why the power task first stopped the source, a diagnostic: 1 ownership not confirmed (BUSY or lost), 2 INT_N
      * low while VBUS was on, 3 the provider's progress or power deadline lapsed, 4 the provider revoked or another
      * stop input, 5 a pin access, 6 the command deadline. */

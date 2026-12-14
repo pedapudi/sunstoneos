@@ -435,7 +435,11 @@ static unsigned stop_check(void)
         if(stage==9)assert(port.provider.state==A733_TYPEC_OFF_RETAINED&&!port.bus.held);
         assert(!queue_owner[A733_PLATFORM_REGISTER_LOCK]&&!queue_owner[A733_PLATFORM_I2C1_LOCK]);
         if(which==2)assert(saw_drain);
-    }else if(stage>=8)assert(port.pin.id);
+    }else{
+        if(stage>=8)assert(port.pin.id);
+        /* A failed stop still gives the shared PMIC its two snapshot slots back (provider_stop_fault). */
+        if(!pmic.failed)assert(!port.requests[0].id&&!port.requests[1].id);
+    }
     if(which==3||which==7||which==15)assert(port.bus_fault&&port.bus.state==A733_TWI_FAULT);
     if(which==4)assert(atomic_load(&port.output_state)==1&&typec_test_time<deadline);
     if(which==18||which==19){
