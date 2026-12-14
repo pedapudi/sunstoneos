@@ -223,7 +223,7 @@ static unsigned first(unsigned pmic)
 {for(unsigned i=0;i<cm.count;++i)if(cm.events[i].pmic==pmic)return i;return cm.count;}
 static void retained(void)
 {
-    assert(cpu.failed && atomic_load(&pm.clocks.failed) && ledger_failed() && cpu.clock.id && cpu.rail.id);
+    assert(cpu.failed && !atomic_load(&pm.clocks.failed) && !ledger_failed() && cpu.clock.id && cpu.rail.id);
     unsigned writes=cm.writes,count=cm.count;
     assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_RETAINED && cm.writes==writes && cm.count==count);
     assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,416,pm.now+1000000)==A733_CPU_CLOCK_RETAINED);

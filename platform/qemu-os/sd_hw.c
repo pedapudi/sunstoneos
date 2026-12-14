@@ -49,8 +49,8 @@ static int allocation_unit(uint32_t *sectors) { *sectors = 8192; return 1; }
 static int fence(const uint8_t *blob, size_t bytes)
 {
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_LOCK_RETAINED) {
-        /* A failed controller transaction retains the shared register lock (a733_mmc_platform_retain): no task can reach registers
-         * again, the thermal service among them. The bind goes on waiting, as a stuck owner would. */
+        /* A failed controller transaction retains the shared register lock (a733_mmc_platform_retain), which gives it back: every
+         * other task keeps the registers. The bind goes on waiting, as a stuck owner would. */
         if (a733_platform_lock_enter(&providers.shared.locks, A733_PLATFORM_REGISTER_LOCK, sunstone_deadline_now_us() + 1000000) != 1 ||
             a733_platform_lock_retain(&providers.shared.locks, A733_PLATFORM_REGISTER_LOCK) != 1) return 0;
         vTaskDelay(pdMS_TO_TICKS(9000));

@@ -152,7 +152,7 @@ int main(void)
     unsigned reads=f.reads;assert(a733_usb_platform_poll(&copied)==A733_USB_PLATFORM_INVALID);
     assert(f.reads==reads && f.writes==writes);
     f.now=100000;assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_PREPARED);
-    assert(a733_clock_retain(&f.registry,&f.p.token)==A733_CLOCK_FAULT);
+    assert(a733_clock_retain(&f.registry,&f.p.token)==A733_CLOCK_OK);
     assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_RETAINED);terminal(&f);
     init(&f,0);assert(run(&f)==A733_USB_PLATFORM_PREPARED && f.p.token.id==f.before.id);
     init(&f,1);memset(&f.p,0,sizeof(f.p));

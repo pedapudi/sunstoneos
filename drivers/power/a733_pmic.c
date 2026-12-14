@@ -332,7 +332,9 @@ enum a733_pmic_status a733_pmic_reap(struct a733_pmic *p,const struct a733_pmic_
     if(p->failed)return leave(p,A733_PMIC_RETAINED);
     if(s->state!=DONE && s->state!=EXPIRED)return leave(p,A733_PMIC_PENDING);
     enum a733_rail_result result=a733_rail_end_borrow(p->rails,&s->borrow);
-    if(result!=A733_RAIL_READY)return leave(p,result==A733_RAIL_BUSY ? A733_PMIC_BUSY : fault(p));
+    /* INVALID: the client's rail claims went with its fault; the slot is freed all the same. */
+    if(result!=A733_RAIL_READY && result!=A733_RAIL_INVALID)
+        return leave(p,result==A733_RAIL_BUSY ? A733_PMIC_BUSY : fault(p));
     *s=(struct a733_pmic_slot){0};return leave(p,A733_PMIC_COMPLETE);
 }
 static int await_status(struct a733_pmic *p,unsigned expected)
@@ -508,6 +510,12 @@ enum a733_pmic_status a733_pmic_poll(struct a733_pmic *p)
     }
     enum a733_rail_result r=a733_rail_borrow_status(p->rails,&s->borrow);
     if(r==A733_RAIL_BUSY)return leave(p,A733_PMIC_BUSY);
+    /* The client faulted and its rail claims were released (a733_rail_retain): its request expires; the provider and
+     * the other clients' requests are unaffected. */
+    if(r==A733_RAIL_INVALID){
+        s->state=EXPIRED;atomic_fetch_sub_explicit(&p->queued,1,memory_order_relaxed);
+        return leave(p,A733_PMIC_EXPIRED);
+    }
     if(r!=A733_RAIL_READY)return leave(p,fault(p));
     /* The pin check waits for REGISTER_LOCK and the bus for the I2C mutex.
      * Both waits run without the provider object, so a live() caller that

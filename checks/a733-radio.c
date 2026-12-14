@@ -328,7 +328,7 @@ static void session_worker(void *unused)
             assert(atomic_load(&client_checked)&&session.fault&&r.radio.fault);
             assert(session.fail_line&&(session.fail_stage&0x1ffu)<=12); /* The radio names the line that decided the failure. */
             /* The radio keeps its own clock lease; the shared clock registry stays healthy for every other holder. */
-            assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_FAULT&&
+            assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_INVALID&&
                 !atomic_load_explicit(&r.power.clocks.failed,memory_order_acquire));
             assert(session.discarded_data==1&&firmware_checkpoint&&association_checkpoint);
             platform_puts("PASS actual radio ownership, pre-network broadcast discard, network refusal without the event-driven owner and a contained SDC1 failure; firmware/association checkpoints are modeled\n");

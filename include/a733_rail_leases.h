@@ -148,7 +148,7 @@ enum a733_rail_result a733_rail_unpin(struct a733_rail_leases *, const struct a7
  * before device access. A token with an outstanding borrow or pin returns BUSY. READY means the slot is free and the token is stale.
  */
 enum a733_rail_result a733_rail_release(struct a733_rail_leases *, const struct a733_rail_token *, uint64_t deadline);
-/* Latch a terminal ledger fault in the state word while preserving live
- * reservations and borrows. No physical action or implicit retry. */
+/* A holder's fault: release exactly that token's borrows, pins and reservations, with no deadline. The ledger and
+ * every other token keep working; the token is then INVALID. No physical action. */
 enum a733_rail_result a733_rail_retain(struct a733_rail_leases *, const struct a733_rail_token *);
 #endif

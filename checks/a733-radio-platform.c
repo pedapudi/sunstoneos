@@ -325,7 +325,7 @@ static void retained_without_io(void)
     unsigned accesses=r.accesses,writes=r.power.writes;
     assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_RETAINED);
     assert(r.accesses==accesses && r.power.writes==writes);
-    assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_FAULT);
+    assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_INVALID);
     /* The radio keeps its own clock and rail leases; the shared registry is not failed by the radio's fault. */
     assert(!atomic_load_explicit(&r.power.clocks.failed,memory_order_acquire)||r.power.provider.failed);
     assert(!r.radio.rail.id||r.radio.rail_retained);
@@ -541,7 +541,7 @@ int main(void)
             r.power.now+=3000000; /* Past the abort's deadline. */
             status=a733_radio_platform_poll(&r.radio);
             assert(status==A733_RADIO_RETAINED&&r.radio.fault&&!r.radio.abort_done&&(r.power.pmic[0x21]&4));
-            assert(!a733_radio_platform_clean(&r.radio)&&a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_FAULT);
+            assert(!a733_radio_platform_clean(&r.radio)&&a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_INVALID);
             /* The retained-note hook ran, and the radio's fault left the shared clock registry healthy. */
             assert(retained_note_calls==1&&retained_note_line&&!retained_note_clocks_failed);
             continue;

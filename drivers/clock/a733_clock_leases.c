@@ -149,7 +149,6 @@ enum a733_clock_result a733_clock_release(struct a733_clock_leases *m,
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
     struct a733_clock_holder *h=find(m,token);
     if(!h)return leave(m,A733_CLOCK_INVALID);
-    if(h->retained)return leave(m,A733_CLOCK_FAULT);
     r=clock_check(m,deadline);if(r!=A733_CLOCK_OK)return leave(m,r);
     h->token=(struct a733_clock_token){.owner=m->free_slot};
     m->free_slot=(unsigned)(h-m->holders);
@@ -165,7 +164,6 @@ enum a733_clock_result a733_clock_publish_audio(struct a733_clock_leases *m,
     struct a733_clock_holder *h=find(m,token);
     if(!h || token->exclusive!=A733_CLOCK_AUDIO_CHANGE ||
         token->shared!=(A733_CLOCK_REF|A733_CLOCK_OSC))return leave(m,A733_CLOCK_INVALID);
-    if(h->retained)return leave(m,A733_CLOCK_FAULT);
     const uint64_t id=next_identifier(m,(unsigned)(h-m->holders));
     if(!id)return leave(m,A733_CLOCK_EXHAUSTED);
     r=clock_check(m,deadline);if(r!=A733_CLOCK_OK)return leave(m,r);
@@ -184,7 +182,6 @@ enum a733_clock_result a733_clock_reclaim_audio(struct a733_clock_leases *m,
     struct a733_clock_holder *h=find(m,&old);
     if(!h || old.exclusive ||
        old.shared!=(parents(A733_CLOCK_AUDIO5)|A733_CLOCK_AUDIO5))return leave(m,A733_CLOCK_INVALID);
-    if(h->retained)return leave(m,A733_CLOCK_FAULT);
     const a733_clock_mask_t shared=A733_CLOCK_REF|A733_CLOCK_OSC;
     for(unsigned i=0;i<m->holder_count;++i){
         const struct a733_clock_token *t=&m->holders[i].token;
@@ -211,7 +208,6 @@ enum a733_clock_result a733_clock_publish_stable(struct a733_clock_leases *m,
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
     struct a733_clock_holder *h=find(m,&old);
     if(!h || (old.exclusive&stable)!=stable)return leave(m,A733_CLOCK_INVALID);
-    if(h->retained)return leave(m,A733_CLOCK_FAULT);
     const uint64_t id=next_identifier(m,(unsigned)(h-m->holders));
     if(!id)return leave(m,A733_CLOCK_EXHAUSTED);
     r=clock_check(m,deadline);if(r!=A733_CLOCK_OK)return leave(m,r);
@@ -221,26 +217,24 @@ enum a733_clock_result a733_clock_publish_stable(struct a733_clock_leases *m,
     ++m->next_generation;h->token=next;
     *out=next;return leave(m,A733_CLOCK_OK);
 }
-/* The return address of the first a733_clock_retain call that failed a registry: a diagnostic. */
+/* The return address of the first a733_clock_retain or a733_clock_retain_token call: a diagnostic of the first fault. */
 uintptr_t a733_clock_failed_by;
-__attribute__((noinline)) enum a733_clock_result a733_clock_retain(struct a733_clock_leases *m,const struct a733_clock_token *token)
+/* A device's fault releases exactly that device's claims: its slot is freed as in a733_clock_release, but with no
+ * deadline, because a faulted holder may have none left. The registry and every other token are unaffected, and the
+ * device acquires again when it restarts after resetting its block. */
+__attribute__((noinline)) enum a733_clock_result a733_clock_retain_token(struct a733_clock_leases *m,const struct a733_clock_token *token)
 {
     if(!a733_clock_failed_by)a733_clock_failed_by=(uintptr_t)__builtin_return_address(0);
     if(!a733_clock_storage_disjoint(m,token,sizeof(*token)))return A733_CLOCK_INVALID;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
-    if(!find(m,token))return leave(m,A733_CLOCK_INVALID);
-    return leave(m,fail(m));
-}
-
-enum a733_clock_result a733_clock_retain_token(struct a733_clock_leases *m,const struct a733_clock_token *token)
-{
-    if(!a733_clock_storage_disjoint(m,token,sizeof(*token)))return A733_CLOCK_INVALID;
-    enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
     struct a733_clock_holder *h=find(m,token);
     if(!h)return leave(m,A733_CLOCK_INVALID);
-    h->retained=1;
+    h->token=(struct a733_clock_token){.owner=m->free_slot};
+    m->free_slot=(unsigned)(h-m->holders);
     return leave(m,A733_CLOCK_OK);
 }
+__attribute__((noinline)) enum a733_clock_result a733_clock_retain(struct a733_clock_leases *m,const struct a733_clock_token *token)
+{return a733_clock_retain_token(m,token);}
 
 /* Status writes nothing, so a token stored inside the registry cannot change
  * its result; only a NULL token is refused. */
@@ -249,5 +243,5 @@ enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *m,const
     if(!token)return A733_CLOCK_INVALID;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
     struct a733_clock_holder *h=find(m,token);
-    return leave(m,!h ? A733_CLOCK_INVALID : h->retained ? A733_CLOCK_FAULT : A733_CLOCK_OK);
+    return leave(m,!h ? A733_CLOCK_INVALID : A733_CLOCK_OK);
 }

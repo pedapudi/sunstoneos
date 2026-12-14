@@ -1131,19 +1131,11 @@ def main():
     # them) must not end the wait: the card opens. The host check's mutant of the wait (checks/event-sd.py) is the control.
     opened(run_case('storage-write-open-stray-notification', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=10),
                     mode4, MEMORY, card), 'a stray notification ended the owner wait')
-    # A retained platform register lock (what a failed controller transaction leaves) during the fence's binding: no task can
-    # reach registers again. The thermal service cannot read its sensors, but its own stop comes only after five seconds
-    # without a reading, past the bench watchdog's four-second window (apps/os/bench-launch.c, mode 0x41). The supervisor's
-    # watchdog reload needs the same lock, so the first stop is the supervisor's refused renewal when its first reload is
-    # due, near the first expiry: the record's caller word names reason 6, the reload refused, and no service
-    # (apps/os/services.c board_resident_stop_record).
-    c = run_case('storage-write-lock-retained', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=11, limit_ms=14000),
-                 mode4, MEMORY, card)
-    c.failed_with('BOARD')
-    word = int(c.failure['caller'], 16)
-    c.require(word >> 28 == 6 and word >> 24 & 15 == 0, 'the stop record %#x does not name the refused watchdog reload' % word)
-    c.require('STOP status=5 detail=0' in c.output and 3_900_000 <= int(c.failure['t_us']) < 4_300_000,
-              'the supervisor did not stop at its first reload: %s us' % c.failure['t_us'])
+    # A failed controller transaction during the fence's binding gives the platform register lock back
+    # (a733_platform_lock_retain): the fault stays the SD controller's own. The thermal service keeps reading its sensors and
+    # the supervisor keeps reloading the watchdog through the 9 s the binding stalls, and the card then opens.
+    opened(run_case('storage-write-lock-retained', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=11, limit_ms=14000),
+                    mode4, MEMORY, card), 'a released register lock stopped the board')
     # A failed clock provider ends the thermal owner's liveness: the record names the term (bit 2) and not a reading.
     c = run_case('storage-write-clocks-failed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=12, limit_ms=8000),
                  mode4, MEMORY, card)

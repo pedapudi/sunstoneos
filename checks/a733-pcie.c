@@ -253,9 +253,11 @@ static void scopes(void)
     assert(a733_clock_acquire(&m,2,A733_CLOCK_SERDES_COMMON|A733_CLOCK_USB_PCIE_DOMAIN,0,10000000,&b)==A733_CLOCK_OK);
     const a733_clock_mask_t conflict[]={A733_CLOCK_SERDES_COMMON,A733_CLOCK_USB_PCIE_DOMAIN,A733_CLOCK_PCIE0,A733_CLOCK_COMB1};
     for(unsigned i=0;i<4;++i)assert(a733_clock_acquire(&m,3,0,conflict[i],10000000,&out)==A733_CLOCK_BUSY&&!out.id);
-    assert(a733_clock_retain(&m,&a)==A733_CLOCK_FAULT&&atomic_load_explicit(&m.failed,memory_order_acquire));
-    assert(a733_clock_token_status(&m,&b)==A733_CLOCK_FAULT);
-    assert(a733_clock_publish_stable(&m,&a,A733_CLOCK_PLL_NPU,10000000,&out)==A733_CLOCK_FAULT&&!out.id);
+    /* A fault of the PCIe token releases exactly its claims; the other holder and the registry keep working. */
+    assert(a733_clock_retain(&m,&a)==A733_CLOCK_OK&&!atomic_load_explicit(&m.failed,memory_order_acquire));
+    assert(a733_clock_token_status(&m,&b)==A733_CLOCK_OK);
+    assert(a733_clock_publish_stable(&m,&a,A733_CLOCK_PLL_NPU,10000000,&out)==A733_CLOCK_INVALID&&!out.id);
+    assert(a733_clock_acquire(&m,3,0,A733_CLOCK_PCIE0,10000000,&out)==A733_CLOCK_OK);
 }
 static void pin_conditions(void)
 {

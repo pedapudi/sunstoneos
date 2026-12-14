@@ -268,8 +268,9 @@ def retained_diagnostics(image,layout,members):
   m.put32(m.c+c['thermal'],origin);m.put32(m.c+c['target_mhz'],1014)
   m.put32(m.c+c['result'],2 if state else 0)
   m.put64(m.c+c['deadline'],2000000)
-  # Real tokens remain live. Retain callbacks poison the modeled managers
-  # after the observer, so a late snapshot would report false causes.
+  # Real tokens remain live. The hooked retain callbacks write a marker word in
+  # each modeled manager, after the observer, so a late snapshot would report
+  # false causes; the real retains release only the CPU clock's own claims.
   for field,value in (('clock',7),('rail',9)):
    m.put64(m.c+c[field],value)
   shared=layout.address('providers')+layout.layouts['board_provider']['shared']

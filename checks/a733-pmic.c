@@ -451,6 +451,27 @@ static void rejects_pck_storage_aliases(void)
     assert(a733_pmic_identity(&provider,&backing.lifetime)==A733_PMIC_INVALID);
     assert(a733_pmic_identity(&provider,&lifetime)==A733_PMIC_READY);
 }
+/* A client's fault releases exactly its own claims (a733_rail_retain): its queued request expires and is reaped,
+ * the provider and a second client's request keep working, and the faulted client acquires again to restart. */
+static void fault_containment_cases(void)
+{
+    struct a733_pmic_request qa,qb;struct a733_pmic_snapshot s;
+    pmic_model_setup(&m);ready(&m);
+    struct a733_rail_token a=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1)),b=rail(&m,11,A733_RAIL_BIT(A733_RAIL_CLDO1));
+    assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
+    assert(a733_pmic_submit(&m.provider,11,&b,A733_RAIL_CLDO1,1000000,&qb)==A733_PMIC_PENDING);
+    assert(a733_rail_retain(&m.rails,&a)==A733_RAIL_READY);
+    assert(a733_rail_status(&m.rails,&a)==A733_RAIL_INVALID && a733_rail_status(&m.rails,&b)==A733_RAIL_READY);
+    finish(&m,&qb,&s);assert(s.rail==A733_RAIL_CLDO1 && s.programmed_uv==1800000 && !m.provider.failed);
+    assert(a733_pmic_reap(&m.provider,&qb)==A733_PMIC_COMPLETE);
+    assert(a733_pmic_result(&m.provider,&qa,&s)==A733_PMIC_EXPIRED && a733_pmic_reap(&m.provider,&qa)==A733_PMIC_COMPLETE);
+    assert(a733_pmic_live(&m.provider,&m.lifetime)==A733_PMIC_READY);
+    a=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));
+    assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
+    finish(&m,&qa,&s);assert(s.programmed_uv==3300000 && a733_pmic_reap(&m.provider,&qa)==A733_PMIC_COMPLETE);
+    assert(a733_rail_release(&m.rails,&a,m.now+1000000)==A733_RAIL_READY && !m.provider.failed);
+    puts("PASS PMIC and rail ledger: a client's fault releases its own claims; the provider and another client keep working");
+}
 static void count_data_write(void *count,uint8_t reg,uint8_t value){(void)reg;(void)value;++*(unsigned *)count;}
 int main(int argc,char **argv)
 {
@@ -462,6 +483,7 @@ int main(int argc,char **argv)
         return 0;
     }
     rejects_pck_storage_aliases();
+    fault_containment_cases();
     pmic_model_setup(&m);ready(&m);
     const enum a733_rail ids[]={A733_RAIL_DCDC1,A733_RAIL_DCDC2,A733_RAIL_DCDC4,A733_RAIL_DCDC8,A733_RAIL_BLDO5,A733_RAIL_CLDO1};
     const unsigned uv[]={3300000,800000,800000,0,1800000,1800000};

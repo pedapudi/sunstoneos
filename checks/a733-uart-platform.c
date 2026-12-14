@@ -177,7 +177,7 @@ static void closed(struct fixture *f)
 static void retained(struct fixture *f,unsigned pin_owned)
 {
     assert(f->binding.clock.id && (!!f->binding.pin_lease.id)==pin_owned);
-    assert(f->binding.fault && clocks.failed);
+    assert(f->binding.fault && !clocks.failed);
     unsigned r=reads,w=writes;
     assert(a733_uart_platform_poll(&f->binding)==A733_UART_PLATFORM_RETAINED);
     assert(reads==r && writes==w);

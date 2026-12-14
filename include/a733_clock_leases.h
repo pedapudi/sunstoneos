@@ -105,7 +105,6 @@ enum a733_clock_result { A733_CLOCK_OK, A733_CLOCK_BUSY, A733_CLOCK_INVALID,
 struct a733_clock_token { uint64_t id, owner; a733_clock_mask_t shared, exclusive; };
 struct a733_clock_holder {
     _Alignas(64) struct a733_clock_token token;
-    unsigned retained;
 };
 struct a733_clock_leases {
     atomic_uint lock;    /* The table lock; its holder runs with interrupts masked (a733_clock_leases.c). */
@@ -306,13 +305,14 @@ enum a733_clock_result a733_clock_publish_stable(struct a733_clock_leases *,
  * token in a healthy registry. One slot is compared. No time sample, state
  * change, token release, or hardware access occurs. */
 enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *,const struct a733_clock_token *);
-/* Retain all reservations and prohibit later acquisition/release/publication.
- * No physical action or implicit reset. */
+/* A holder's fault: release exactly that token's reservations, with no deadline, and leave the registry and every
+ * other token working. The token is then INVALID; the device resets its own block and acquires again to restart.
+ * No physical action. A client never faults the registry: one device's fault must not take clocks from the others
+ * (an SD fault once froze every service through the registry: board 3-3, run 1797229326214809610-4727d935). A fault of a shared
+ * parent (the CPU, media and display PLLs, the fabric registers the CE clock writes, thermal) is board-level and
+ * goes to the OS's fault path; the registry does not stand in for it. The two names are one operation.
+ * INVALID for a token the registry does not hold. */
 enum a733_clock_result a733_clock_retain(struct a733_clock_leases *, const struct a733_clock_token *);
-extern uintptr_t a733_clock_failed_by; /* The first retain caller's return address: a diagnostic. */
-/* Retain one token: its reservations stay held forever, and release, publication and status of this token report FAULT. The registry
- * is not faulted: other tokens, the registry's failed flag and the power authority are unaffected, and a later conflicting acquire sees
- * the held scopes as BUSY. For a device-local fault (one controller's clock, pins and rails); a fault of the provider itself, of a
- * shared parent clock or of the common register lock still uses a733_clock_retain. INVALID for a token the registry does not hold. */
 enum a733_clock_result a733_clock_retain_token(struct a733_clock_leases *, const struct a733_clock_token *);
+extern uintptr_t a733_clock_failed_by; /* The first fault caller's return address: a diagnostic. */
 #endif

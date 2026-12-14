@@ -137,8 +137,8 @@ static void retained(void)
 {
     unsigned a=m.accesses;
     assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_RETAINED&&a==m.accesses);
-    assert(a733_clock_token_status(&m.power.clocks,&m.platform.clock)==A733_CLOCK_FAULT);
-    if(m.platform.rail.id)assert(a733_rail_status(&m.power.rails,&m.platform.rail)==A733_RAIL_RETAINED);
+    assert(a733_clock_token_status(&m.power.clocks,&m.platform.clock)==A733_CLOCK_INVALID);
+    if(m.platform.rail.id)assert(a733_rail_status(&m.power.rails,&m.platform.rail)==A733_RAIL_INVALID);
 }
 static __attribute__((unused)) void reset_boundary(void)
 {

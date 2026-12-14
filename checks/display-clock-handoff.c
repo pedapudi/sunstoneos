@@ -191,14 +191,14 @@ int main(void)
     calls=m.calls;n.media.cookie=&m;
     assert(!a733_display_handoff_request(&handoff,DISPLAY_SCANOUT_OBSERVE,m.now+10000));
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && calls==m.calls);
-    assert(n.registry.failed && handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id);
+    assert(!n.registry.failed && handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id);
     puts("actual media/PLL publication and scanout start; copied/duplicate source and post-adoption mutation passed");
 
     restore_sources();bind();n.pll.config.context=&m;calls=m.calls;
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED);
-    assert(n.registry.failed && !handoff.transferred && handoff.clock.id==handoff.original.id && !handoff.resources.id && calls==m.calls);
+    assert(!n.registry.failed && !handoff.transferred && handoff.clock.id==handoff.original.id && !handoff.resources.id && calls==m.calls);
     restore_sources();bind();n.late=1;
-    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && handoff.failed && n.registry.failed);
+    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && handoff.failed && !n.registry.failed);
     assert(handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id && n.media.transferred && n.pll.transferred);
     assert(handoff.scanout.ownership.resources.id==handoff.clock.id && !handoff.scanout.phy.initialized);
     calls=m.calls;before=m.now;

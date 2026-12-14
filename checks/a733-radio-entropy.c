@@ -33,7 +33,7 @@ BaseType_t xQueueGenericSend(QueueHandle_t queue,const void *item,TickType_t wai
     (void)position;assert(queue && !item && !wait && mutex_owner==current);++pool_calls;
     mutex_owner=NULL;
     if(give_fault && live_adapter->staged) {
-        give_fault=0;assert(a733_clock_retain(&live_model->registry,&live_model->token)==A733_CLOCK_FAULT);
+        give_fault=0;assert(a733_clock_retain(&live_model->registry,&live_model->token)==A733_CLOCK_OK);
     }
     return pdTRUE;
 }
@@ -118,7 +118,7 @@ int main(void)
         assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_PENDING);
     }
     assert(a.active && b.model.service.filled==32);
-    assert(a733_clock_retain(&b.model.registry,&b.model.token)==A733_CLOCK_FAULT);
+    assert(a733_clock_retain(&b.model.registry,&b.model.token)==A733_CLOCK_OK);
     reads=b.model.reads;writes=b.model.writes;current=IP;memset(out,0xa5,sizeof(out));
     assert(!a733_radio_entropy_bytes(&a,out,32));unchanged(out,sizeof(out));
     current=OWNER;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_RETAINED);
@@ -129,7 +129,7 @@ int main(void)
     init(&b,&q,&a);assert(fill(&b,&a)==A733_RADIO_ENTROPY_READY);
     reads=b.model.reads;writes=b.model.writes;current=OTHER;mutex_owner=OTHER;
     assert(a733_ce_engine_retain(b.model.service.engine)==A733_CE_RETAINED);
-    assert(atomic_load(&b.model.service.engine->fault) && atomic_load(&b.model.registry.failed));
+    assert(atomic_load(&b.model.service.engine->fault) && !atomic_load(&b.model.registry.failed));
     current=IP;memset(out,0xa5,sizeof(out));assert(!a733_radio_entropy_bytes(&a,out,32));unchanged(out,sizeof(out));
     current=OWNER;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_BUSY && atomic_load(&a.fault));
     mutex_owner=NULL;

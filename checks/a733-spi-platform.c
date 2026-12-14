@@ -207,7 +207,7 @@ static void uncertain(void)
 {
     struct fixture f;init(&f,A733_SPI3_PE);f.fail_write=f.platform.spi.plan.clock;
     assert(advance(&f,A733_SPI_PLATFORM_RETAINED)==A733_SPI_PLATFORM_RETAINED);
-    assert(f.platform.clock.id&&!f.platform.pin_lease.id&&f.poisoned&&f.locked&&f.clocks.failed);
+    assert(f.platform.clock.id&&!f.platform.pin_lease.id&&f.poisoned&&f.locked&&!f.clocks.failed);
     uint64_t before=f.time;assert(a733_spi_platform_poll(&f.platform,8)==A733_SPI_PLATFORM_RETAINED);
     assert(f.time==before);
     struct a733_spi_route_plan route;
