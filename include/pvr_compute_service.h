@@ -97,7 +97,7 @@ int pvr_compute_service_cleanup_poll(struct pvr_compute_service *);
 /* No I/O: poison retained state when service/control/reset fails. */
 void pvr_compute_service_abort(struct pvr_compute_service *, unsigned error);
 /* Returns 1 for unrelated events, 0 for malformed/reset events. Any firmware
- * reset faults this single-context qualification session, even after completion.
+ * reset faults this single compute context, even after completion.
  * The service forwards unrelated events to their original handlers. */
 int pvr_compute_service_event(struct pvr_compute_service *, const unsigned char[88]);
 #endif

@@ -47,8 +47,8 @@ struct a733_video_platform_ops {
      * caller claims alone never identify silicon. This callback must not change hardware or
      * translations. Nonzero stable token BEFORE any admission; retain always.
      * Also validate rail/operating point, Device mappings and common mutex.
-     * Return1 complete,0 pending,-1 uncertain. The fixed JPEG application supplies the supervised retained authority.
-     * a733_video_decoder_open calls it with no job; the OS decoder service admits from the session's grant.
+     * Return1 complete,0 pending,-1 uncertain. a733_video_decoder_open calls it with no job; the OS decoder service
+     * (apps/os/video_decode.c) admits its own owner and token while the board is live.
      */
     int (*admit)(void *,const struct a733_video_platform_config *,
                  const struct a733_video_jpeg_job *,uint64_t,uint64_t *);
