@@ -3,7 +3,7 @@
 #include "display-power.h"
 #include "os.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "app_large.h"
 #include "iommu.h"
 #include "owner-memory.h"

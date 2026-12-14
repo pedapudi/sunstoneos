@@ -2,7 +2,7 @@
 #include "device-owner.h"
 #include "os.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_clock_reference.h"
 #include "a733_gpu_resources.h"
 #include "a733_mmio.h"

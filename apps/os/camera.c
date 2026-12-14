@@ -147,7 +147,7 @@ static int set(uintptr_t a,uint32_t mask,uint32_t value)
 /* The pin manager's bound for one locked update, as device-owner.c uses; the sensor's close (PWDN) is bounded by it. */
 #define PIN_UPDATE_US 50000u
 #ifndef OS_CAMERA_PIN_WRITE
-#include "../board/application.h"
+#include "board.h"
 static int pin_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
 {
     uint64_t t=0;
