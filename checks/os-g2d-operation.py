@@ -4,7 +4,9 @@
 The owner task's serve and do_run code runs as linked in the image, with the RCQ command builder
 (a733_g2d_commands_at) and the CPU cache maintenance (aarch64_device_cache_rect, whose argument checks run as on the board; its CurrentEL, SCTLR_EL1 and CTR_EL0 reads return
 the board's values).
-The IOMMU owner calls, the large-region slots, the clocks, the G2D registers and the engine are modeled: a launch
+The application's two memory extents, as os_large_extent reports them (region 0, the output's, at SURFACE and region 1,
+the source's, at SOURCE, each 2 MiB, readable and writable), the IOMMU owner calls, the clocks, the G2D registers and
+the engine are modeled. A surface names its extent by base address; the plans below name it by region. A launch
 (0x28 = 1) sets task end and cfg_finish in 0x24, and the owner's wait runs the image's own interrupt handler,
 os_g2d_irq. Writing one to 0x24 clears task end (bit 0) only: cfg_finish (bit 2) stays set once a job has set it.
 Board run 1794722460072814405-2b77c3eb (port 3-1, stage 3) measured that: after the first copy 0x24 read 0x4 through
@@ -104,7 +106,11 @@ from harness import machine as harness_machine, flat_members, Image, hook_addres
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
 UNIT = '/apps/os/g2d.c'
 SURFACE, SOURCE, REGION_BYTES = 0x60000000, 0x60200000, 0x200000
-RCQ, OWNER, SLOT, SLOT1, STACK = 0x60400000, 0x60500000, 0x60502000, 0x60502100, 0x60800000
+RCQ, OWNER, STACK = 0x60400000, 0x60500000, 0x60800000
+REGIONS = (SURFACE, SOURCE)        # a plan's region number to its extent's base address
+# The value of a surface refusal (step 49, G2D_STEP_RUN_SURFACE): the surface's base in 2 MiB units, with bit 31 set for
+# the source.
+OUTPUT_REFUSED, SOURCE_REFUSED = SURFACE >> 21, SOURCE >> 21 | 0x80000000
 BUILT = RCQ + 0x100000          # the builder's own page for the expected arguments
 SESSION = RCQ + 0x101000        # the session that page is built from
 IOVA_BASE = 0x10000000
@@ -336,19 +342,11 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
              'ranges': {}, 'gic_enabled': True, 'gic_pending': False, 'lines': []}
     ol = image.layouts['a733_iommu_owner']
     g2d = image.address('g2d', UNIT)
-    board = image.address('board')
 
     def put(address, value, n=4): uc.mem_write(address, int(value).to_bytes(n, 'little'))
     def get(address, n=4): return int.from_bytes(uc.mem_read(address, n), 'little')
     def field(name): return g2d + fields['g2d'][name]
 
-    # The session and the slot.
-    put(board + image.layouts['board_application']['session'] + image.layouts['a733_board_session']['deadline_us'],
-        60_000_000, 8)
-    slot = image.layouts['large_slot']
-    for at, base in ((SLOT, SURFACE), (SLOT1, SOURCE)):
-        put(at + slot['base'], base, 8); put(at + slot['bytes'], REGION_BYTES, 8)
-        put(at + slot['flags'], 1); put(at + slot['state'], 2)
     # The open service with one posted fill.
     put(field('dev.phase'), OPEN); put(field('op'), RUN_OP); put(field('request'), POSTED)
     put(field('job_deadline'), 20_000_000 if early_return else 240_000 if completes else 140_000, 8)
@@ -359,7 +357,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     dx, dy = width - w, height - h
     put(job + jl['op'], 1); put(job + jl['color'], 0x83b0ce22)
     out = job + jl['output']
-    put(out + sl['region'], 0); put(out + sl['format'], 0); put(out + sl['offset'], offset, 8)
+    put(out + sl['base'], REGIONS[0], 8); put(out + sl['format'], 0); put(out + sl['offset'], offset, 8)
     put(out + sl['width'], width); put(out + sl['height'], height); put(out + sl['stride'], stride)
     put(job + jl['dx'], dx); put(job + jl['dy'], dy); put(job + jl['w'], w); put(job + jl['h'], h)
 
@@ -368,7 +366,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         uc.mem_write(job, bytes(job_bytes))
         put(job + jl['op'], 2)
         for surface, region, fmt in ((job + jl['source'], 1, op['format']), (job + jl['output'], 0, op['output_format'])):
-            put(surface + sl['region'], region); put(surface + sl['format'], fmt); put(surface + sl['offset'], offset, 8)
+            put(surface + sl['base'], REGIONS[region], 8); put(surface + sl['format'], fmt); put(surface + sl['offset'], offset, 8)
             put(surface + sl['width'], width); put(surface + sl['height'], height); put(surface + sl['stride'], stride)
         for k in ('sx', 'sy', 'dx', 'dy', 'w', 'h'):
             put(job + jl[k], op[k])
@@ -386,7 +384,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         if kind != 'fill':
             surfaces.append((job + jl['source'], 1, op.get('format', 0)))
         for surface, region, fmt in surfaces:
-            put(surface + sl['region'], region); put(surface + sl['format'], fmt); put(surface + sl['offset'], 0, 8)
+            put(surface + sl['base'], REGIONS[region], 8); put(surface + sl['format'], fmt); put(surface + sl['offset'], 0, 8)
             put(surface + sl['width'], rw); put(surface + sl['height'], rh); put(surface + sl['stride'], rs)
         for k in ('sx', 'sy', 'dx', 'dy', 'w', 'h', 'degrees', 'flip', 'color'):
             put(job + jl[k], op.get(k, 0))
@@ -400,7 +398,10 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         put(job + jl['op'], {'fill': 1, 'blit': 2, 'rotate': 3, 'convert': 4}[op['op']])
         for key in ('output', 'source'):
             for k, v in op.get(key, {}).items():
-                put(job + jl[key] + sl[k], v, 8 if k in ('offset', 'chroma_offset') else 4)
+                if k == 'region':
+                    put(job + jl[key] + sl['base'], REGIONS[v], 8)
+                else:
+                    put(job + jl[key] + sl[k], v, 8 if k in ('offset', 'chroma_offset') else 4)
         for k in ('sx', 'sy', 'dx', 'dy', 'w', 'h', 'degrees', 'flip', 'color', 'ow', 'oh', 'csc', 'reserved'):
             put(job + jl[k], op.get(k, 0))
         put(field('request'), 0); put(field('op'), RUN_OP); put(field('request'), POSTED)
@@ -480,6 +481,17 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
 
     def g2d_wr(m):
         engine.write(m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1) & 0xffffffff)
+        ret(m, 1)
+
+    def extent(m):
+        # os_large_extent: the extent at a region's base address, readable and writable (SS_ACCESS_READ | WRITE).
+        address = m.reg_read(UC_ARM64_REG_X0)
+        if address not in REGIONS:
+            return ret(m, 0)
+        for register, value, n in ((UC_ARM64_REG_X1, address, 8), (UC_ARM64_REG_X2, REGION_BYTES, 8),
+                                   (arm64_const.UC_ARM64_REG_X3, 3, 4)):
+            if m.reg_read(register):
+                put(m.reg_read(register), value, n)
         ret(m, 1)
 
     def translate(m):
@@ -574,7 +586,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'sunstone_deadline_wait_until': wait,
         'a733_counter_clock_now': counter_now,
         'ss_counter_ticks': ticks,
-        'os_large_slot': lambda m: ret(m, {0: SLOT, 1: SLOT1}.get(m.reg_read(UC_ARM64_REG_X0), 0)),
+        'os_large_extent': extent,
         'os_owner_memory': lambda m: ret(m, RCQ),
         'os_iommu_iova': iova,
         'os_iommu_attach': attach,
@@ -1000,7 +1012,7 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
-    image = Image(a.image, {'board_application', 'a733_board_session', 'large_slot', 'ss_g2d_job', 'ss_g2d_surface',
+    image = Image(a.image, {'ss_g2d_job', 'ss_g2d_surface',
                             'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_session'})
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)
@@ -1069,10 +1081,11 @@ def main():
         'refuse-convert-variant': (dict(convert, reserved=1), 48, 4),
         'refuse-blit-reserved': (dict(op='blit', source=RGB_FRAME, output=rgb_output, w=64, h=32, reserved=8), 48, 2),
         'refuse-blit-scale': (dict(op='blit', source=RGB_FRAME, output=rgb_output, w=64, h=32, ow=64), 48, 2),
-        'refuse-rgb-chroma': (dict(convert, output=dict(convert['output'], chroma_stride=2624)), 49, 0),
-        'refuse-nv16-output': (dict(convert, output=dict(frame, region=0)), 49, 0),
-        'refuse-chroma-outside': (dict(convert, source=dict(frame, chroma_offset=REGION_BYTES - 0x40000)), 49, 0x101),
-        'refuse-chroma-stride': (dict(convert, source=dict(frame, chroma_stride=636)), 49, 0x101),
+        'refuse-rgb-chroma': (dict(convert, output=dict(convert['output'], chroma_stride=2624)), 49, OUTPUT_REFUSED),
+        'refuse-nv16-output': (dict(convert, output=dict(frame, region=0)), 49, OUTPUT_REFUSED),
+        'refuse-chroma-outside': (dict(convert, source=dict(frame, chroma_offset=REGION_BYTES - 0x40000)), 49,
+                                  SOURCE_REFUSED),
+        'refuse-chroma-stride': (dict(convert, source=dict(frame, chroma_stride=636)), 49, SOURCE_REFUSED),
         'refuse-convert-ow-0': (dict(convert, ow=0), 50, 2),
         'refuse-convert-fit': (dict(convert, dx=2), 50, 2)})
     packed = PACKED_OPS[0]
@@ -1084,9 +1097,9 @@ def main():
         # The Lanczos vertical variant is accepted only by the stage-10 image (SUNSTONE_G2D_CONVERT_VARIANTS).
         'refuse-packed-variant': (dict(packed, reserved=1), 48, 4),
         'refuse-packed-chroma': (dict(packed, source=dict(YUYV_FRAME, chroma_offset=0x50000, chroma_stride=640)), 49,
-                                 0x101),
-        'refuse-packed-stride': (dict(packed, source=dict(YUYV_FRAME, stride=1276)), 49, 0x101),
-        'refuse-packed-output': (dict(packed, output=dict(YUYV_FRAME, region=0)), 49, 0)})
+                                 SOURCE_REFUSED),
+        'refuse-packed-stride': (dict(packed, source=dict(YUYV_FRAME, stride=1276)), 49, SOURCE_REFUSED),
+        'refuse-packed-output': (dict(packed, output=dict(YUYV_FRAME, region=0)), 49, OUTPUT_REFUSED)})
     converts = {'convert-session': CONVERT_OPS, 'convert-packed-session': PACKED_OPS}
     cases += [(n, rotate_shape, {'converts': o}) for n, o in converts.items()]
     cases += [(n, rotate_shape, {'converts': [o]}) for n, (o, _, _) in refusals.items() if 'source' in o]
