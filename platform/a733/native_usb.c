@@ -131,9 +131,15 @@ int a733_native_usb_step(struct a733_native_usb *n)
         struct a733_pmic_snapshot *s=&n->usb_snapshot[n->usb_rail_index];
         enum a733_pmic_status r=a733_pmic_result(&n->pmic,&n->usb_request[n->usb_rail_index],s);
         if(r==A733_PMIC_BUSY||r==A733_PMIC_PENDING)return 0;
-        if(r!=A733_PMIC_COMPLETE||s->rail!=rail[n->usb_rail_index]||s->page_before||s->page_after||
+        if(r!=A733_PMIC_COMPLETE)return usb_step_bad(n,r);
+        /* A read that completed but does not match the session: report the bytes read
+         * (status, enable register, selector, chip; bit 28 a page or revision mismatch),
+         * so the stop record says which value differs. */
+        if(s->rail!=rail[n->usb_rail_index]||s->page_before||s->page_after||
            s->chip!=3||s->revision||s->decoded!=1||s->enabled!=1||
-           s->programmed_uv!=n->boot.usb_supply_uv[n->usb_rail_index])return usb_step_bad(n,r);
+           s->programmed_uv!=n->boot.usb_supply_uv[n->usb_rail_index])
+            return usb_step_bad(n,(int)((unsigned)r|(unsigned)s->enable<<8|(unsigned)s->selector<<16|
+                (unsigned)(s->chip&15)<<24|(unsigned)!!(s->page_before|s->page_after|s->revision)<<28));
         n->usb_step=4;return 0;
     }
     if(n->usb_step==4) {
