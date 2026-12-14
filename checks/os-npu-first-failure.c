@@ -22,7 +22,7 @@ static int os_npu_check_constructed(void);
 /* The NPU has no end of its own (npu.end is OS_NO_DEADLINE_US less 10 ms, as the open sets it), so a finite end is a
  * stop's published deadline (apps/os/cpu-return.c os_stop_deadline_us). The deadline cases model a stop that has published
  * it and not yet reached the NPU's class (QUEUES): the real registry has not requested the NPU's quiesce, so its failures
- * stay with the board failure path (apps/os/quiesce.c os_quiesce_fault). Zero: no stop. */
+ * are the NPU's own "no device" (apps/os/quiesce.c os_quiesce_fault_at). Zero: no stop. */
 static uint64_t stop_deadline;
 int os_stop_requested(void){return stop_deadline!=0;}
 uint64_t os_stop_deadline_us(void){return stop_deadline;}
@@ -188,13 +188,15 @@ int main(int argc,char **argv)
             /* A startup that did not come up fails the open, not the board: the stage is in the first note, the
              * service reports absent, and no request failure is recorded. */
             assert(!board_failures&&live_value&&!atomic_load(&npu.failed)&&!atomic_load(&os_npu_first_failure.ready));
-            assert(atomic_load(&npu.absent)&&atomic_load(&npu.stopped)&&service_absent==1&&!service_ready);
+            /* The startup's fault record (os_quiesce_fault_at) and the open's absent() both publish absent; it is idempotent. */
+            assert(atomic_load(&npu.absent)&&atomic_load(&npu.stopped)&&service_absent>=1&&!service_ready);
             assert((first_site>>12&15)==SUNSTONE_CRUMB_FAIL_NPU&&!(first_site&SUNSTONE_CRUMB_NPU_REQUEST));
             assert(first_value==(0x820u|A733_NPU_STARTUP_SUPPLY));
             emit_record();return 0;
         }
-        assert(board_failures==1&&atomic_load(&os_npu_first_failure.ready)==2);
-        assert(!service_absent&&service_ready==(mode==13));
+        /* An NPU fault is the NPU's "no device" (apps/os/npu.c fail_at): recorded, the service absent, no board failure. */
+        assert(!board_failures&&atomic_load(&os_npu_first_failure.ready)==2);
+        assert(service_absent==1&&service_ready==(mode==13));
         unsigned op=mode==13?NPU_SERVICE_CLOSE:NPU_SERVICE_OPEN;
         assert(os_npu_first_failure.operation==op);
         assert(os_npu_first_failure.observed==(mode==12?NPU_SERVICE_DENIED:A733_NPU_PLATFORM_RETAINED));
@@ -209,7 +211,8 @@ int main(int argc,char **argv)
         }
         emit_record();return 0;
     }
-    assert(result==-1&&board_failures==1&&atomic_load(&npu.failed));
+    /* The request's fault is the NPU's "no device": recorded and noted, the service absent, no board failure. */
+    assert(result==-1&&!board_failures&&atomic_load(&npu.failed)&&service_absent==1);
     const struct os_npu_failure *f=&os_npu_first_failure;
     assert(atomic_load(&f->ready)==2&&f->operation==NPU_SERVICE_LOAD&&f->model==2);
     assert(f->ticket==(mode==1||mode>=14?0:sent_ticket));

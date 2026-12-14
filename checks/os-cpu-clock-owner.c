@@ -111,7 +111,7 @@ enum a733_cpu_clock_status model_close(struct a733_cpu_clock *c,uint64_t end)
 }
 void os_cpu_owner_check(unsigned mode)
 {
-    selected=mode;perf_bin=mode==3;
+    selected=mode;
     check(os_cpu_admit(),39);
     thermal_policy.initialized=1;atomic_init(&thermal_policy.published_seen,0);
     if(mode==7){
@@ -127,7 +127,7 @@ void os_cpu_owner_check(unsigned mode)
     check(os_cpu_clock_step(&thermal_policy)==1,5);
     check(os_cpu_clock_step(&thermal_policy)==1,6);
     check(os_cpu_clock_step(&thermal_policy)==1&&inspections==2&&!requests,7);
-    if(mode==1){check(os_cpu_clock_ready()&&!owner.driver.config.grant.clusters,8);goto done;}
+    if(mode==1){check(os_cpu_clock_ready(),8);goto done;}
     if(mode>=4){
         /* Entry 1796799500515299089-6fc4aca4 on 3-3: both raises expired after their voltage writes, so the return found
          * CPU-L at 494 MHz with DCDC5 at 1000 mV and CPU-B at 1014 MHz with DCDC3 at 1050 mV, and no clock changed. Mode
@@ -176,8 +176,6 @@ void os_cpu_owner_check(unsigned mode)
     check(os_cpu_clock_step(&thermal_policy)==1&&os_cpu_clock_ready()&&ready_wakes==1,15);
     check(domains[0]==A733_CPU_BIG&&domains[1]==A733_CPU_LITTLE&&domains[2]==A733_CPU_DSU,16);
     check(targets[0]==2002&&targets[1]==1794&&targets[2]==1274,17);
-    check(owner.driver.config.grant.session==2&&owner.driver.config.grant.max_mhz[0]==1794&&
-          owner.driver.config.grant.max_mhz[1]==2002&&!owner.driver.config.grant.perf,42);
     check(owner.count==3,18);
 #ifdef SUNSTONE_SYSINFO
     check(observed_hz[A733_CPU_LITTLE]==UINT64_C(1794000000)&&

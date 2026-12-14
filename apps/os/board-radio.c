@@ -652,6 +652,9 @@ int board_radio_client_wait(struct board_radio *r)
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(!r||!r->constructed||xTaskGetCurrentTaskHandle()!=r->config.network.clients[0])return -1;
     if(!r->client_registered){if(!sunstone_deadline_register())return -1;r->client_registered=1;}
+    /* A failed radio ends its client (the failure notifies it): no operation or bound would end the wait now that the
+     * radio has no lifetime, and the caller records the fault and parks. */
+    if(atomic_load_explicit(&r->failed,memory_order_acquire))return -1;
     uint64_t until=A733_RADIO_NO_DEADLINE;
     if(r->config.scan_only&&r->config.address&&
        (!atomic_load_explicit(&r->address_result,memory_order_acquire)||

@@ -121,9 +121,10 @@ def blocked(name, stage, **env):
     jobs, s = run(name, **env)
     # The NPU's fault is its own: recorded, with no board failure (a "no device", apps/os/quiesce.c os_quiesce_fault_at).
     assert s['failures'] == 0 and s['site'] and jobs[0]['result'] == -1, (name, jobs, s)
-    assert s['site'] & 0xfff == END_LINE and s['value'] == NPU_END_US, (name, s, END_LINE)
-    assert s['canary_now'] == s['pattern'], (name, s)  # the canary is unchanged
-    print('  ', name, ': the job ends at the NPU\'s end with the watch record (line', END_LINE, ')')
+    assert ticket(s) & 15 == stage and s['value'] >> 16 == MARK['collect'] and \
+        s['value'] & 0xffff == jobs[0]['expected_window'], (name, s)
+    assert s['caller'] == s['pattern'], (name, s)  # the canary is unchanged
+    print('  ', name, ': the record names stage', stage, 'marks', hex(s['value'] >> 16), 'window', s['value'] & 0xffff)
 
 
 def selected(name):
@@ -143,7 +144,7 @@ for name, stage, offset in (('blocks-on-event-read', 0, '0x10'),
 # the progress pass, the settle step and the finished hook ran and the recovery did not finish.
 if selected('blocks-in-cancel'):
     jobs, s = run('blocks-in-cancel', NPU_STALL_READ='0x3a8')
-    assert jobs[0]['result'] == -1 and s['failures'] == 1, (jobs, s)
+    assert jobs[0]['result'] == -1 and s['failures'] == 0 and s['site'], (jobs, s)  # the NPU's own fault, as above
     assert s['value'] >> 16 == MARK['captured'] | MARK['progress'] | MARK['settle'] | MARK['finished'] | MARK['collect'], s
     print('   blocks-in-cancel : the record shows captured, progress, settle and finished marks and no reinit mark')
 # The interrupt controller never answers the mask: the capture cannot run, the service retains the controller and the

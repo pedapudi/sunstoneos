@@ -5,8 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
-from harness import Image, skip_crumbs, map_segments
-from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
+from harness import Image, skip_crumbs, map_segments, machine as harness_machine
+from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_PC
 
 # Linked image sources whose paths are not named by the boundary model.
@@ -42,7 +42,7 @@ identity = hashlib.sha256(a.image.read_bytes()).hexdigest()
 results = []
 for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == 'os' else
              ('power-pending', 'power-failed', 'power-ready')):
-    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc = harness_machine()  # the image's fault order takes its number with LDADD (include/a733_fault_order.h)
     map_segments(uc, image.segments, extra=((SCRATCH, 0x10000),))
     skip_crumbs(uc, image)
     def put(address, value, size=4): uc.mem_write(address, int(value).to_bytes(size, 'little'))
