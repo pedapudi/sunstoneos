@@ -4,7 +4,6 @@ include("${CMAKE_CURRENT_LIST_DIR}/codegen-align.cmake")
 option(SUNSTONE_A733_OS "Build the integrated OS image" OFF)
 option(SUNSTONE_A733_OS_SD_WRITE "OS image whose SD0 owner task writes the card under runner-admitted bounds (write-capable: the runner needs a coordinator approval record)" OFF)
 option(SUNSTONE_A733_OS_SD_SDR104_200 "Use 200 MHz SDR104 at 1.8 V on SMHC0" ON)
-option(SUNSTONE_A733_OS_USB_CLASSES "OS input, serial and camera host services" OFF)
 option(SUNSTONE_A733_OS_USB_JPEG "OS camera MJPEG hardware decoder" OFF)
 option(SUNSTONE_A733_OS_DMA "Adopted DMA0 RAM-copy service with normal retirement" OFF)
 option(SUNSTONE_A733_OS_RADIO_SCAN "Radio station that scans and returns: board workload 3, no USB host, scan-only profile, normal return" OFF)
@@ -80,23 +79,11 @@ include_guard(GLOBAL)
 # returning and resident lifetimes and refuses only the supervised one (SUNSTONE_A733_OS_NO_SUPERVISED).
 set(os_return_only OFF)
 set(os_no_supervised OFF)
+# The empty-port USB diagnostic (apps/usb-empty-fail) fails after measuring its owners; its build records the USB owners'
+# checkpoints and wakes for it (SUNSTONE_A733_USB_FAILURE_TEST).
 set(os_usb_failure_test OFF)
-set(os_usb_return OFF)
-# The USB host diagnostics run in the returning lifetime with the registered host and Type-C retirement: the
-# empty-port diagnostic, which fails after measuring its owners, and the webcam frame and the serial probe, which finish
-# normally. The esp-flash application (apps/esp-flash), a USB serial client that finishes normally, runs in the same
-# lifetime.
-if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail" OR SUNSTONE_APPLICATION STREQUAL "usb-webcam" OR
-   SUNSTONE_APPLICATION STREQUAL "usbserial-probe" OR SUNSTONE_APPLICATION STREQUAL "esp-flash")
-  if(NOT SUNSTONE_A733_OS_USB_CLASSES OR SUNSTONE_A733_OS_USB_JPEG OR SUNSTONE_A733_OS_SD_WRITE OR
-     SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_A733_OS_GPU OR SUNSTONE_A733_OS_DMA)
-    message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires USB classes without JPEG, SD writes, radio, GPU or DMA")
-  endif()
-  if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
-    set(os_usb_failure_test ON)
-  endif()
-  set(os_usb_return ON)
-  set(os_return_only ON)
+if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
+  set(os_usb_failure_test ON)
 endif()
 if(SUNSTONE_A733_OS_DMA OR SUNSTONE_A733_OS_GPU_RECOVERY_TEST OR SUNSTONE_A733_OS_GPU_BISECT)
   set(os_return_only ON)
@@ -108,18 +95,8 @@ if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND
    (NOT SUNSTONE_A733_OS_GPU OR NOT SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle"))
   message(FATAL_ERROR "GPU recovery qualification requires the returning GPU lifecycle image")
 endif()
-# Only the USB host diagnostics select returning USB class retirement.
-if(SUNSTONE_A733_OS_USB_CLASSES AND os_return_only AND NOT os_usb_return)
-  message(FATAL_ERROR "The USB class services exclude the returning lifetime, which this image's options require")
-endif()
-if(SUNSTONE_A733_OS_USB_CLASSES AND NOT SUNSTONE_BOARD_USB2_IRQ)
-  message(FATAL_ERROR "USB class services require SUNSTONE_BOARD_USB2_IRQ=ON")
-endif()
 if(SUNSTONE_A733_OS_USB_JPEG AND SUNSTONE_A733_OS_GPU_LINEAR)
   message(FATAL_ERROR "USB JPEG owns runtime NC allocation; other device owners need allocator serialization")
-endif()
-if(SUNSTONE_A733_OS_USB_JPEG AND NOT SUNSTONE_A733_OS_USB_CLASSES)
-  message(FATAL_ERROR "USB JPEG requires USB class services")
 endif()
 # The OS image programs the IOMMU through its one owner (drivers/iommu/a733_iommu_owner.c, docs/iommu.md). USB JPEG
 # still programs it through drivers/iommu/a733_iommu.c, so the two would share the banks with no common state. The
@@ -211,9 +188,8 @@ if(SUNSTONE_A733_OS_SD_WRITE)
 endif()
 set(os_patches "${os_root}/apps/os/boot.patch" "${os_root}/apps/os/continue-sealed.patch" "${os_root}/apps/os/vectors.patch")
 set(os_link_base "${storage_build}/link.ld")
-if(SUNSTONE_A733_OS_USB_CLASSES)
-  list(APPEND os_added apps/os/usb-memory.c)
-endif()
+# The USB host and its class services take their non-cacheable memory from the ledger (apps/os/usb-memory.c).
+list(APPEND os_added apps/os/usb-memory.c)
 # The sealed session's section, last in the read-only CODE block (apps/os/sealed.c).
 apply_build_patch("${os_build}/link-os.ld" "${os_link_base}" "${os_root}/apps/os/sealed-link.patch")
 list(APPEND os_patches "${os_root}/apps/os/sealed-link.patch")
@@ -756,14 +732,14 @@ endif()
 if(SUNSTONE_G2D_CONVERT_VARIANTS)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_G2D_CONVERT_VARIANTS=1)
 endif()
-if(SUNSTONE_A733_OS_USB_CLASSES)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_USB_CLASSES=1 SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1 SUNSTONE_USB_LEDGER_MEMORY=1)
-  target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
-  if(NOT SUNSTONE_A733_OS_USB_JPEG)
-    # The retained JPEG adapter still needs owner passes for setup and copied
-    # readout. Enable its precise wait only after IRQ81 and readiness are wired.
-    target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
-  endif()
+# Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, cmake/a733-board.cmake)
+# with the interrupt-completed host, and grants them by the session's device bits. Their memory is the ledger's.
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1 SUNSTONE_USB_LEDGER_MEMORY=1)
+target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
+if(NOT SUNSTONE_A733_OS_USB_JPEG)
+  # The retained JPEG adapter still needs owner passes for setup and copied
+  # readout. Enable its precise wait only after IRQ81 and readiness are wired.
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
 endif()
 target_compile_options(sunstone-a733-os-core PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fstack-size-section>")
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_NATIVE_PASSIVE_IDLE_STACK=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
@@ -774,7 +750,6 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   SUNSTONE_DEADLINE_IMAGE_SLOTS=1
   SUNSTONE_IMAGE_TASK_COUNTS=1
   "$<$<BOOL:${os_usb_failure_test}>:SUNSTONE_A733_USB_FAILURE_TEST=1>"
-  "$<$<BOOL:${os_usb_return}>:SUNSTONE_A733_USB_RETURN=1>"
   "$<$<BOOL:${os_return_only}>:SUNSTONE_A733_OS_RETURN_ONLY=1>"
   "$<$<BOOL:${os_no_supervised}>:SUNSTONE_A733_OS_NO_SUPERVISED=1>"
   "$<$<BOOL:${SUNSTONE_GPU_FAST_TIMING}>:SUNSTONE_GPU_FAST_TIMING=1>"
@@ -1014,19 +989,15 @@ foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE
     set_property(TARGET sunstone-os-settings PROPERTY INTERFACE_${property} "${value}")
   endif()
 endforeach()
-if(SUNSTONE_A733_OS_USB_CLASSES)
-  target_compile_definitions(sunstone-os-settings INTERFACE SUNSTONE_USB_LEDGER_MEMORY=1)
-  include("${CMAKE_CURRENT_LIST_DIR}/usb-host-devices.cmake")
-  sunstone_usb_host_devices(sunstone-a733-os-core a733-board-usb2-host sunstone-os-settings)
-endif()
+target_compile_definitions(sunstone-os-settings INTERFACE SUNSTONE_USB_LEDGER_MEMORY=1)
+include("${CMAKE_CURRENT_LIST_DIR}/usb-host-devices.cmake")
+sunstone_usb_host_devices(sunstone-a733-os-core a733-board-usb2-host sunstone-os-settings)
 # Keep libraries with their existing device owner. The main core is built even
 # when no application is selected; descriptors and result storage belong to images.
 file(GLOB os_headers "${os_root}/apps/os/*.h")
-if(SUNSTONE_A733_OS_USB_CLASSES)
-  list(APPEND os_headers "${os_root}/include/a733_usb_memory.h" "${os_root}/include/sunstone_usb_service.h"
-    "${os_root}/include/sunstone_usb_hid.h" "${os_root}/include/sunstone_usb_serial.h"
-    "${os_root}/include/sunstone_usb_uvc.h" "${os_root}/include/sunstone_usb_transport.h")
-endif()
+list(APPEND os_headers "${os_root}/include/a733_usb_memory.h" "${os_root}/include/sunstone_usb_service.h"
+  "${os_root}/include/sunstone_usb_hid.h" "${os_root}/include/sunstone_usb_serial.h"
+  "${os_root}/include/sunstone_usb_uvc.h" "${os_root}/include/sunstone_usb_transport.h")
 if(SUNSTONE_A733_OS_USB_JPEG)
   list(APPEND os_headers "${os_root}/apps/jpeg/native-shared.h" "${os_root}/include/sunstone_usb_jpeg.h")
 endif()

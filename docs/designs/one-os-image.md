@@ -282,7 +282,7 @@ After the series the gate builds one OS image (`sup` becomes `os`). The images t
 - `ret-gpu`, `ret-latency`, `ret-npu-load`, `ret-radio-scan`: the OS image plus an application, launched in the returning lifetime. `ret-gpu` adds the GPU service and `ret-radio-scan` the scanning radio, which are build options.
 - The probe and diagnostic images built by `cmake/a733-*.cmake` (standalone boot, memtest, SMP observe, hw-facts and similar) stay as probe programs under the [probe contract](../board-probe-contract.md), because each is a raw program with its own interrupt table and cannot share the OS's.
 
-Options outside the 16 variants (`GPU`, `DMA`, `USB_CLASSES`, `USB_JPEG`, `SD_WRITE`, `GPU_RECOVERY_TEST`) follow the same mechanism and are the next series after these. `GPU`, `DMA` and `USB_CLASSES` stay build options: an image with `DMA` admits only the returning lifetime, and an image with `USB_CLASSES` refuses it.
+Options outside the 16 variants (`GPU`, `DMA`, `USB_CLASSES`, `USB_JPEG`, `SD_WRITE`, `GPU_RECOVERY_TEST`) follow the same mechanism and are the next series after these. `GPU` and `DMA` stay build options: an image with `DMA` admits only the returning lifetime. `USB_CLASSES` is folded: every OS image links the USB input, serial and camera services, grants them by the session's device bits, and admits every lifetime, the returning one with the registered host and Type-C retirement.
 
 ## Risks
 
