@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build apps/g2d-check/main.c on the host and decode its result with apps/g2d-check/host.py.
 
-checks/g2d-check-host/sdk.c supplies the SDK: host buffers for the two large regions, and an ss_g2d_run that performs
+checks/g2d-check-host/sdk.c supplies the SDK: host buffers for the two surfaces' memory, and an ss_g2d_run that performs
 each copy on the CPU, converting ARGB8888 to BGRA8888 by reversing each word's bytes and writing a pixel with source
 alpha 0 as 0x00000000 (board run 1794723622887180087-445859c1). The application's plan, surfaces, samples and CRC-32
 values must then equal the decoder's reference from the seed: both surfaces' values before, the output after both
