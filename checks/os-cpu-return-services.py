@@ -6,10 +6,9 @@ fixtures. A stop to a reset (here `reboot usb`) steps the registered owners up
 to the PMIC class (os_quiesce_step_to, as apps/os/cpu-return.c os_stop_supervise
 does): the actual thermal owner masks its SPI before its stop and publishes
 completion, and only then is the PMIC owner woken, whose idle predicate
-executes. A halt stops at the CPU clock class and leaves both running. RTOS
-wake-ups and task-local pointers are modeled; this is not physical
-qualification. In an image with the host-armed watchdog, each live supervisor
-pass restarts WDT0 and a pass that fails its liveness check does not.
+executes. A halt stops at the CPU clock class and leaves both running. An
+owner that cannot stop faults its class and the stop goes on. RTOS wake-ups
+and task-local pointers are modeled; this is not physical qualification.
 """
 import argparse
 import hashlib
@@ -23,9 +22,6 @@ GATE_RUNS = [['{elf:ret-gpu}', '--out', '{output}']]
 spec = importlib.util.spec_from_file_location('return_services_prior', ROOT / 'checks/cpu-runtime-qualification.py')
 prior = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prior)
-spec = importlib.util.spec_from_file_location('return_services_terminal', ROOT / 'checks/os-cpu-return.py')
-terminal = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(terminal)
 
 
 class Model(prior.Model):
@@ -68,25 +64,14 @@ class Model(prior.Model):
         # The thermal owner blocks on its precise deadline (apps/os/thermal.c);
         # the modeled wait returns as a notification and yields like a delay.
         self.hooks[layout.address('sunstone_deadline_wait_until')] = self.deadline_wait
-        self.board = layout.address('board', 'os-image/main.c')
+        self.board = layout.address('board', 'apps/os/main.c')
         self.shared = layout.address('providers') + layout.layouts['board_provider']['shared']
         self.pmic = self.shared + layout.layouts['a733_native_usb']['pmic']
         self.thermal = layout.address('thermal', 'apps/os/thermal.c')
         self.flags = {'closing': layout.address('closing', 'cpu-return.c')}
-        self.quiesce = {name: layout.address(name + '_quiesce') for name in ('clock', 'thermal', 'pmic')}
-        self.grants = terminal.service_grants(image)
-        if self.grants & terminal.GRANTS['NPU']:
-            self.quiesce['npu'] = layout.address('npu_quiesce')
-        self.put32(layout.address('granted_word', 'apps/os/grants.c'), 0x80000000 | self.grants)
+        self.quiesce = {name: layout.address(name + '_quiesce') for name in ('clock', 'thermal', 'pmic', 'npu')}
         self.put32(layout.address('return_done', 'apps/os/cpu.c'), 1)
         board_fields = layout.layouts['board_application']
-        session_fields = layout.layouts['a733_board_session']
-        session = self.board + board_fields['session']
-        self.put64(session + session_fields['deadline_us'], 60000000)
-        self.put64(session + session_fields['epoch'], 4660)
-        self.put64(session + session_fields['generation'], 9)
-        self.put32(session + session_fields['workload'], 2)
-        self.put64(self.board + board_fields['live_until'], 60000000)
         self.put64(self.board + board_fields['handles'], 0x1000)
         self.put32(self.pmic + layout.layouts['a733_pmic']['active'], 8)
         tf = layout.layouts['os_thermal_service']
@@ -160,16 +145,11 @@ class Model(prior.Model):
         return self.u32(self.quiesce[name] + self.layout.layouts['os_quiesce'][field])
 
     def register(self):
-        # The returning lifetime's start registers the PMIC owner and creates the terminals; the modeled
-        # completed clock and constructed thermal owner register their actual
-        # descriptors before any return request.
+        # Every boot's start registers the PMIC owner and creates the terminals (os_cpu_return_start); the modeled
+        # completed clock, the constructed thermal owner and the NPU, which registers its step at boot in every image
+        # (os_npu_start), register their actual descriptors before any stop request.
         assert self.call(0, 'os_cpu_return_start') == 1 and self.stop == 'return'
-        names = ['thermal']
-        if self.grants & terminal.GRANTS['CPU_CLOCK']:
-            names.append('clock')
-        if self.grants & terminal.GRANTS['NPU']:
-            names.append('npu')
-        for name in names:
+        for name in ('thermal', 'clock', 'npu'):
             assert self.call(0, 'os_quiesce_register', (self.quiesce[name],)) == 1
 
     def thermal_pass(self):
@@ -233,13 +213,11 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
-    names = {'board_application', 'a733_board_session', 'board_provider', 'a733_native_usb',
+    names = {'board_application', 'board_provider', 'a733_native_usb',
              'a733_pmic', 'a733_pmic_slot', 'a733_platform_locks', 'os_thermal_service', 'os_quiesce'}
     layout = Image(args.elf, names)
     image = prior.fault.Image(args.elf)
     rows = []
-    armed = 'os_cpu_return_watchdog' in image.symbols
-    restarts = lambda m: sum(1 for _, a, _, v in m.writes if a == 0x0205000c and v == 0x14af)
     pending, done, fault = 0, 1, 2
     reset_usb, pmic = 3, quiesce_class('OS_QUIESCE_PMIC')   # OS_STOP_REBOOT_USB (apps/os/cpu-return.h)
 
@@ -248,16 +226,10 @@ def main():
         assert model.call(0, 'os_stop_request', (reset_usb,)) == 1 and model.u32(model.flags['closing']) == 1
         return lambda: model.call(0, 'os_quiesce_step_to', (0, pmic, 0)) & 0xffffffff
 
-    # Live: the supervisor pass restarts WDT0 inside the deadline and starts no stop.
-    model = Model(image, layout)
-    model.register()
-    assert model.handles == [0x2000 + core for core in range(1, 8)]
-    model.call(0, 'os_cpu_return_supervise')
-    assert model.stop == 'return' and restarts(model) == armed and not model.u32(model.flags['closing'])
-    rows.append({'name': 'live-supervisor-restarts-wdt0', 'passed': True, 'watchdog_restarts': restarts(model)})
     # The order: thermal is woken first, and the PMIC owner only once thermal has stopped.
     model = Model(image, layout)
     model.register()
+    assert model.handles == [0x2000 + core for core in range(1, 8)]
     step = stop(model)
     assert step() == pending and model.events == [('notify', 0x3000)] and not model.q('pmic', 'requested')
     model.events.clear()
@@ -315,17 +287,6 @@ def main():
             assert model.stop == 'suspended' and model.q('pmic', 'result') == fault
             assert not model.u32(model.board + layout.layouts['board_application']['fatal'])
             assert step() == fault
-        rows.append({'name': case, 'passed': True, 'events': model.events})
-    # A supervisor pass that is not live restarts no WDT0 and ends the session.
-    for case in ('pmic-deadline', 'session-failed'):
-        model = Model(image, layout)
-        model.register()
-        if case == 'pmic-deadline':
-            model.time = (60000000 - 10000) * 24
-        else:
-            model.put32(model.board + layout.layouts['board_application']['fatal'], 1)
-        model.call(0, 'os_cpu_return_supervise')
-        assert model.stop == 'failure' and restarts(model) == 0, (case, model.events)
         rows.append({'name': case, 'passed': True, 'events': model.events})
     save(args.out / 'results.json', {
         'physical_access': False,

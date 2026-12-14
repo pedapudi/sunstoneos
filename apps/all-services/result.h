@@ -9,11 +9,11 @@
 
 /* The workers, in the order of the result's worker table and status bits. */
 enum { W_NPU, W_HFP, W_GPU, W_DMA, W_CAPTURE, W_STORAGE, W_WIFI, W_USB, WORKERS };
-/* A worker's state: the session does not grant its service; it grants the service but the configuration gives no
- * input for it (the NPU graph, the HFP peer or the LAN peer); running; finished with its checks passed; failed. */
-enum { W_NOT_GRANTED, W_NO_INPUT, W_RUNNING, W_DONE, W_FAILED };
-/* Why the run ended: the configured window, the OS's stop (a `reboot` or `halt` command, or a bounded session's finish
- * less the declared progress window), the session's finish bound, or the session no longer live. */
+/* A worker's state: its service did not open on this board (W_NOT_AVAILABLE); the configuration gives no input for it (the NPU graph, the HFP peer, the LAN peer or the capture frame
+ * count); running; finished with its checks passed; failed. */
+enum { W_NOT_AVAILABLE, W_NO_INPUT, W_RUNNING, W_DONE, W_FAILED };
+/* Why the run ended: the configured window or the OS's stop (a `reboot` or `halt` command). END_FINISH and END_LIVE
+ * are no longer produced; their numbers stay so that the decoder reads older results. */
 enum { END_NONE, END_WINDOW, END_STOP, END_FINISH, END_LIVE };
 /* Ten-second rows, as compose-measure's. ROWS is a ring of the latest 128 rows (21 min 20 s), twice the 10 minutes the
  * resident proof asks for; a longer run keeps its totals and its latest rows. */
@@ -29,12 +29,13 @@ enum { H_GPU, H_DMA, H_CAPTURE, H_STORAGE, H_WIFI, LOG2_HISTOGRAMS };
 /* The inputs the configuration says follow it, in this order. */
 enum { INPUT_NPU = 1, INPUT_HFP = 2, INPUT_LAN = 4 };
 
-/* seconds: the window; 0 runs until the OS stops the application (a resident session without a bound).
+/* seconds: the window; 0 runs until the OS stops the application (the OS runs until stopped).
  * segment_ms: how long each HFP voice activation may last before the application ends it, as mimus does.
- * capture_hz: the I2S capture rate (mimus records speech at 16 kHz).
+ * capture_hz: the I2S capture rate (mimus records speech at 16 kHz). capture_frames: the frames of each capture; 0 runs
+ * no capture worker.
  * wifi_period_us: one datagram to the LAN peer every wifi_period_us.
  * flags: FLAG_READ_BACK returns the result file an earlier run left on the card (a card image), and runs nothing. */
-struct config { uint32_t magic, inputs, seconds, segment_ms, capture_hz, wifi_period_us, flags, reserved; };
+struct config { uint32_t magic, inputs, seconds, segment_ms, capture_hz, wifi_period_us, flags, capture_frames; };
 enum { FLAG_READ_BACK = 1 };
 /* The LAN peer (host.py prepare-peer): its IPv4 address in network order, its UDP port, and a token that every
  * datagram of this run carries, so that the peer echoes this board's run only. Private: it stays in the input file. */
@@ -86,24 +87,24 @@ struct wifi_totals {
     uint32_t errors, bad, rtt_max_us, period_us, payload_bytes, ring_bytes;
 };
 
-/* The USB host classes (main.c usb_poll). classes: the granted class bits. A storage sector read twice must read the
+/* The USB host classes (main.c usb_poll). reserved0: 0. A storage sector read twice must read the
  * same (the application never writes the device): storage_mismatches. Serial: attachments seen, and the halts the host
  * recovered on the latest. Camera: frames acquired and released; camera_failures counts refused releases. */
 struct usb_totals {
     uint64_t storage_bytes, camera_bytes;
-    uint32_t classes, storage_reads, storage_failures, storage_mismatches, storage_max_us;
+    uint32_t reserved0, storage_reads, storage_failures, storage_mismatches, storage_max_us;
     uint32_t input_events, input_dropped, serial_attachments, serial_halts, camera_frames, camera_failures, reserved;
 };
 
 struct result {
     uint64_t tag;
-    uint32_t version, status, end_reason, devices;  /* status: bit w set when worker w failed; devices: the grant's */
+    uint32_t version, status, end_reason, reserved0;  /* status: bit w set when worker w failed; reserved0: 0 */
     uint32_t main_core, capture_frames, rows, loop_gap_max_us;
-    uint64_t finish_by_us, begin_us, end_us, elapsed_us;
+    uint64_t reserved1, begin_us, end_us, elapsed_us;   /* reserved1: 0 */
     uint32_t thermal_samples, level_max, throttled_samples, level_seconds[3];
     int32_t temp_max[5];
     uint32_t reserved;
-    char clock[64];                                 /* ss_clock_info: the CPU operating points the session granted */
+    char clock[64];                                 /* ss_clock_info: the CPU operating points in use */
     struct worker worker[WORKERS];
     struct npu_totals npu;
     struct hfp_totals hfp;

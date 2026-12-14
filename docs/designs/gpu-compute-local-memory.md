@@ -55,7 +55,7 @@ this local-memory lifetime.
 
 ## Compiler metadata defines the admitted resources
 
-`apps/gpu-program/compile.py compile --profile 4 --queue-program` produces a
+`tools/gpu-program-compile.py compile --profile 4 --queue-program` produces a
 session program and its immutable `gpu_queue_program` descriptor. The package
 wire format continues to support its existing profiles only.
 

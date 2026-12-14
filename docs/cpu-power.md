@@ -3,9 +3,10 @@
 Status: **merged in the cached runtime; modeled on all eight cores.** The
 configuration, EL0 nTWI enable, pinned idle affinity and kernel time-slice
 patch are present in the merged images. Single-core WFI has physical evidence;
-the bounded all-core idle/wake qualification is implemented in
-[the private CPU application](../apps/cpu-runtime-qualification/DESIGN.md)
-and still awaits physical execution. Its preceding timer/workload pass used
+the bounded all-core idle/wake qualification was implemented as a standalone
+image (apps/cpu-runtime-qualification, deleted on 2026-12-13 with the board
+session it ran under; its runtime and terminal, later moved to apps/os/qualification, were deleted on
+2026-12-14 with no target building them) and never ran on the board. Its preceding timer/workload pass used
 busy background tasks and did not qualify all-core idle. The design and
 original budgets are in
 [designs/cpu-power-states.md](designs/cpu-power-states.md).
@@ -124,7 +125,7 @@ is written to `result.json` in the evidence directory.
 The instruction model has no A733 power, cache or interconnect timing. It
 shows which interrupts the scheduler sends and which instructions each core
 executes; it does not show that a physical core wakes from `WFI`. A board
-session must show EL0 `WFI` with `nTWI` on all eight cores under the
+run must show EL0 `WFI` with `nTWI` on all eight cores under the
 scheduler, woken by SGI0 and by PPI30, with no time-slice SGIs to idle cores.
 
 Core power-off and power-on through EL3, core retention, cluster or DSU

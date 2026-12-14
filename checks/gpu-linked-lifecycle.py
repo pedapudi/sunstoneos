@@ -5,8 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
-from harness import Image, skip_crumbs, map_segments
-from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
+from harness import Image, skip_crumbs, map_segments, machine as harness_machine
+from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_PC
 
 # Linked image sources whose paths are not named by the boundary model.
@@ -20,7 +20,7 @@ p.add_argument('--image', type=Path, required=True)
 p.add_argument('--profile', choices=('os', 'finite'), required=True)
 p.add_argument('--output', type=Path, required=True)
 a = p.parse_args()
-names = ['board_application', 'a733_board_session', 'pvr_gpu_service_request', 'pvr_gpu_service_reply',
+names = ['pvr_gpu_service_request', 'pvr_gpu_service_reply',
          'gpu_application', 'a733_gpu_backend', 'a733_gpu_platform', 'a733_gpu_reserved',
          'pvr_gpu_service', 'a733_gpu_backend_external', 'a733_gpu_queue', 'pvr_compute_queue', 'pvr_compute_queue_client']
 image = Image(a.image, layout_names=names)
@@ -42,7 +42,7 @@ identity = hashlib.sha256(a.image.read_bytes()).hexdigest()
 results = []
 for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == 'os' else
              ('power-pending', 'power-failed', 'power-ready')):
-    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc = harness_machine()  # the image's fault order takes its number with LDADD (include/a733_fault_order.h)
     map_segments(uc, image.segments, extra=((SCRATCH, 0x10000),))
     skip_crumbs(uc, image)
     def put(address, value, size=4): uc.mem_write(address, int(value).to_bytes(size, 'little'))
@@ -64,18 +64,16 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
     state = dict(time=100, live=1, waiting=0, sent=[], pending=0, collects=0,
                  sequence=0, phase=3, events=[], waits=0, wakes=0, expiries=0, untils=[])
     if a.profile == 'os':
-        gpu = image.address('gpu', '/apps/os/gpu.c'); board = image.address('board')
+        gpu = image.address('gpu', '/apps/os/gpu.c')
         for name in ('started', 'opened'): setf(gpu, 'os_gpu_state', name, 1)
         setf(gpu, 'os_gpu_state', 'epoch', 1, 8)
         put(image.address('os_gpu_client_task', '/apps/os/gpu.c'), 0x1234, 8)
-        component=field(field(gpu, 'os_gpu_state', 'session'), 'a733_gpu_queue', 'component')
+        component=field(field(gpu, 'os_gpu_state', 'queue'), 'a733_gpu_queue', 'component')
         setf(gpu, 'os_gpu_state', 'component', component, 8)
         submitter = SCRATCH + 0x3000
         setf(component, 'pvr_compute_queue', 'clients', submitter, 8)
         setf(component, 'pvr_compute_queue', 'client_count', 1)
         setf(submitter, 'pvr_compute_queue_client', 'completions', 0x8900, 8)
-        setf(board, 'board_application', 'live_until', 3000000, 8)
-        setf(field(board, 'board_application', 'session'), 'a733_board_session', 'deadline_us', 60000000, 8)
         service = field(gpu, 'os_gpu_state', 'service')
         hooks = {image.address(n): n for n in ('board_live', 'a733_smp_counter', 'xTaskGetCurrentTaskHandle',
             'xTaskGetTickCount', 'os_thermal_throttled', 'vTaskDelay', 'uxQueueMessagesWaiting', 'pvr_gpu_service_send_epoch',
@@ -177,5 +175,5 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
     results.append(dict(case=case, passed=True, model=state))
 a.output.parent.mkdir(parents=True,exist_ok=True)
 a.output.write_text(json.dumps(dict(passed=True, image_sha256=identity, profile=a.profile, cases=results, physical_access=False,
-    scope='Actual linked caller/backend boundaries; service replies, platform progress, lifetime and scheduler modeled. Device MMIO is unmapped and forbidden. No firmware or numerical execution.'), indent=2) + '\n')
+    scope='Actual linked caller/backend boundaries; service replies, platform progress, board liveness and scheduler modeled. Device MMIO is unmapped and forbidden. No firmware or numerical execution.'), indent=2) + '\n')
 print(f'PASS {len(results)} focused {a.profile} full-image boundary cases')

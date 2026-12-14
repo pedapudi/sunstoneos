@@ -25,7 +25,7 @@ stay valid within their recorded scope.
 | [Workload VM](gpu-vm.md), [native table publication](gpu-vm-memory.md), and [translation invalidation](gpu-flush.md) | Offline tables and publication exist; live mapping changes and invalidation integration remain required |
 | [Free-list manager](gpu-freelist.md), [event decoding](gpu-events.md), and [native graphics memory](gpu-graphics-memory.md) | Parent-backed allocation, protected mappings, linked render-target records, reconstruction and lifecycle publication exist; firmware execution and physical drain remain unqualified |
 | [Fixed compute programs](gpu-compute-programs.md), [numerical job](gpu-compute-job.md), [service](gpu-compute-service.md), and [reservations](gpu-compute-reserved.md) | Actual shader/command generation, reserved memory, publication and guarded output checking exist; simulated completion does not establish GPU execution |
-| [Fixed offscreen rendering](gpu-render.md) | Native programs, context, paired geometry/fragment commands and acquired pixel/guard checks exist for one 64 × 64 RGBA8 clear; physical rendering remains unqualified |
+| [Fixed offscreen rendering](history/gpu-render-20261213.md) | Native programs, context, paired geometry/fragment commands and acquired pixel/guard checks exist for one 64 × 64 RGBA8 clear; physical rendering remains unqualified |
 | [Core-mode admission](gpu-compute-mode.md) | Post-power native observation must establish the supported single-core profile before startup/submission; physical observation remains required |
 
 The [native graphics owner](../platform/a733/gpu_graphics_memory.c) supplies the
@@ -51,7 +51,7 @@ The render application calls the fixed-clear constructor and submits through the
 same service. It copies output only after timeline, pixel and guard validation.
 The compute-only application does not enable free lists or supply substitute
 graphics resources. Existing source and native composition evidence is recorded
-in [graphics memory](gpu-graphics-memory.md) and [offscreen rendering](gpu-render.md).
+in [graphics memory](gpu-graphics-memory.md) and [offscreen rendering](history/gpu-render-20261213.md).
 
 This document assumes familiarity with device drivers, memory mappings, and
 ELF executable files. PowerVR identifies GPU revisions with four numbers,

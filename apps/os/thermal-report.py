@@ -6,18 +6,15 @@ Only CPU-clock OS images answer it. Version 2 rows use a 125 ms schedule from th
 thermal owner, in physical order CPUB, DDR, NPU, CPUL, GPU. The report survives
 later recognitions; a critical board failure can prevent its USB delivery.
 """
-import importlib.util
-from pathlib import Path
 import struct
-
-_spec = importlib.util.spec_from_file_location('thermal_session_lifetime', Path(__file__).resolve().parents[2] / 'tools/session_lifetime.py')
-lifetime = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(lifetime)
 
 OP, MAGIC = 7, 0x5448524d
 LEGACY_HEADER_BYTES = 72
-HEADER_BYTES, ROW_BYTES = lifetime.THERMAL_HEADER_BYTES, lifetime.THERMAL_ROW_BYTES
-MAX_ROWS = lifetime.THERMAL_MAX_ROWS
+# apps/os/thermal-report.h specifies the 56-byte row, 80-byte header and uint32_t report size.
+HEADER_BYTES, ROW_BYTES = 80, 56
+MAX_ROWS = (0xffffffff - HEADER_BYTES) // ROW_BYTES
+# The reading ring's rows: apps/os/thermal.c OS_THERMAL_ROWS, as many rows as a report under 64 KiB holds.
+RING_ROWS = (0xffff - HEADER_BYTES) // ROW_BYTES
 MAX_BYTES = HEADER_BYTES + ROW_BYTES * MAX_ROWS
 PERIOD_US = 125000
 # configTICK_RATE_HZ=1000: one wakeup tick and one read/publication tick.
@@ -42,7 +39,7 @@ def header(raw, epoch, generation):
     require(len(raw) >= head_bytes, 'Short thermal header.')
     if h['version'] == 2:
         h['scheduled_first_us'] = struct.unpack_from('<Q', raw, LEGACY_HEADER_BYTES)[0]
-    require((h['epoch'], h['generation']) == (epoch, generation), 'Thermal session differs.')
+    require((h['epoch'], h['generation']) == (epoch, generation), 'Thermal report belongs to another boot.')
     require(h['rows'] <= MAX_ROWS and h['bytes'] == head_bytes + h['rows'] * ROW_BYTES,
             'Thermal extent differs.')
     require(h['overflow'] in (0, 1) and h['recognition_ok'] in (0, 1) and h['recognition_generation'] and
@@ -98,10 +95,9 @@ def classify(report):
     return 'complete'
 
 
-def capture(exchange, epoch, generation, *, lifetime_seconds):
-    """Read an already published window within the session's declared table size."""
-    lifetime.check_thermal(lifetime_seconds)
-    max_extent = HEADER_BYTES + lifetime.thermal_rows(lifetime_seconds) * ROW_BYTES
+def capture(exchange, epoch, generation):
+    """Read an already published window, at most the reading ring's rows."""
+    max_extent = HEADER_BYTES + RING_ROWS * ROW_BYTES
 
     def page(offset, count, expected=0, total=None):
         frame = exchange(struct.pack('<BBHIQ', OP, 0, count, offset, expected))

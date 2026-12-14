@@ -712,8 +712,8 @@ A normal return with the receipt of `expect.json` ends the run.
 ### Test graphs through the OS NPU service
 
 SunstoneOS holds 17 single-operation graphs here (23 with the shader graphs below), built by the pinned compiler from the model
-descriptions of `tools/npu-graph-variants.py` (rebuilt by `tools/npu-graph-build.py`) and catalogued in `tools/npu-fixtures.json` (names `graph-*`). The OS session grants at most eight
-jobs (`apps/os/admission.c`), so run A1 sends eight graphs through the OS NPU service one after another, run A2
+descriptions of `tools/npu-graph-variants.py` (rebuilt by `tools/npu-graph-build.py`) and catalogued in `tools/npu-fixtures.json` (names `graph-*`). The session these runs used admitted at
+most eight jobs, so run A1 sends eight graphs through the OS NPU service one after another, run A2
 sends seven and run B sends the last two. The application
 (`apps/npu-graphs`) loads each graph, submits one job with the graph's input and compares the output with the SDK
 simulator's, byte for byte. Operating point 852 MHz at 800 mV; no other change.
@@ -837,8 +837,8 @@ fault state; the reply to the waiting application did not arrive. The reasons th
   failed and answered every waiter with the generic fault, which `npu_runtime_collect` turns into a retained failure.
   Whether the reply or the wait was lost on the board is not shown by R1: the record could not say. The failure record
   of the next image therefore carries a mark for each step from the capture to the wrapper's read of the reply.
-- The wrapper's wait window: `call()` waits `min(2000 ms, (end - now))` for the reply, where `end` is the session
-  end (`npu.end`, the board session deadline minus 10 ms) or, once thermal STOP is
+- The wrapper's wait window: `call()` waits `min(2000 ms, (end - now))` for the reply, where `end` is the NPU's
+  end (`npu.end`, `OS_NO_DEADLINE_US` less 10 ms in `apps/os/npu.c`, so no end of its own) or, once thermal STOP is
   set, the STOP deadline. STOP is set by `os_npu_close`, by a failure, by the bootstrap when the first deadline
   (start plus 1 s) has passed, and by `watch()` when the thermal gate has not been refreshed for 4 s beyond its
   deadline; a STOP deadline is `capped(now)`, that is at most 5 s after the call that set it. So the window can be
@@ -859,7 +859,7 @@ service does the same for an MMU exception during a SUBMIT in runtime mode (`run
    the interrupt enable, the initial command), which is the second vendor branch without the power cycle;
 3. the reply to the application carries result `NPU_SERVICE_JOB_FAULT`, fault `A733_NPU_MMU`, the MMU status and the
    address; the wrapper returns 2 from `os_npu_submit`, the SDK returns -3 from `ss_npu_run` and describes the fault
-   with `ss_npu_last_fault`, and the session stays usable.
+   with `ss_npu_last_fault`, and the NPU stays open and usable.
 
 The faulted job's output is not valid and is not used. A controller fault of any other kind, or a recovery that
 fails, still retains the controller and the image ends at the watchdog.

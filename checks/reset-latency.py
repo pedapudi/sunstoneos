@@ -21,14 +21,14 @@ from harness import environment
 
 ROOT = Path(__file__).resolve().parents[1]
 HZ = 24000000
-DEFINES = ['SUNSTONE_BOARD_SUPERVISED=1', 'SUNSTONE_BOARD_USB2_DUAL=1', 'SUNSTONE_A733_OS=1']
+DEFINES = ['SUNSTONE_BOARD_USB2_DUAL=1', 'SUNSTONE_A733_OS=1']
 
 
 def build_and_run(services, output, name, fault_page, step, compiler):
     defines = DEFINES + [f'SERVICES_SOURCE="{services}"'] + (['SUNSTONE_A733_FAULT_PAGE=1'] if fault_page else [])
     binary = host_rtos.build(output, ['checks/reset-latency.c', 'runtime/deadline.c'], name, defines=defines, deadline=True,
                              includes=[ROOT / 'checks/usb-diagnostic-protocol/include',
-                                       ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/board'])
+                                       ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/os/config'])
     out = subprocess.run([str(binary), str(step)], check=True, capture_output=True, text=True,
                          env=environment()).stdout
     return [json.loads(line) for line in out.splitlines()]
@@ -56,8 +56,12 @@ def verify(rows):
     for r in rows:
         if r['case'] in ('stall', 'silent'):
             assert r['expired'], r
-        if r['case'] == 'silent':
+        if r['case'] == 'silent' and not r['opened']:
+            # A core task that never reports: nothing is renewed, and the first expiry resets the board.
             assert r['expired'] == 4 * HZ and not r['reloads'], r
+        if r['case'] == 'silent' and r['opened']:
+            # An opened task that never reports goes stale from its open; the reset follows the refusal.
+            assert r['refused'] and r['expired'] - r['refused'] <= 4 * HZ + HZ // 50, r
         if r['case'] == 'healthy':
             assert not r['expired'] and not r['refused'] and r['reloads'] >= 28, r
     # The detail names the stalled or silent service: one plus its index.
@@ -81,7 +85,7 @@ def main():
     verify(rows)
     # Negative control: services.c without the pending-park word must fail the same checks.
     mutant = host_rtos.mutated(args.output, 'apps/os/services.c',
-                               'if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return 0;', '(void)0;', 'services-no-pending.c')
+                               'if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return refused(5);', '(void)0;', 'services-no-pending.c')
     try:
         verify(build_and_run(mutant, args.output, 'reset-latency-control', True, 100, args.compiler))
     except AssertionError:

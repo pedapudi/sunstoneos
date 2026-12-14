@@ -4,7 +4,7 @@
 #define NPU_LIFECYCLE_MAGIC UINT64_C(0x454c435946494c4e) /* "NLIFYCLE" little-endian */
 #define NPU_LIFECYCLE_BYTES 1024u
 #define NPU_LIFECYCLE_CYCLES 20u
-/* One cycle: the NPU starts (the first cycle's start is the session's, every later one a restart inside the first run of the
+/* One cycle: the NPU starts (the first cycle's start is the first run's, every later one a restart inside the first run of the
  * cycle), runs both graphs, closes and stops locally. Times are counter ticks (24 MHz). */
 struct npu_lifecycle_cycle {
     uint32_t first;          /* the graph run first: the one the slot kept from the cycle before */

@@ -204,7 +204,7 @@ MAGIC = 0x53524444      # "DDRS"
 
 
 def save():
-    (args.evidence / "session.json").write_text(json.dumps(record, indent=2) + "\n")
+    (args.evidence / "run.json").write_text(json.dumps(record, indent=2) + "\n")
 
 
 spec = importlib.util.spec_from_file_location("usb_access", ROOT / "tools/usb-access.py")
@@ -611,14 +611,14 @@ try:
                     next_evidence = args.evidence
                     if "returned_device" in record:
                         # The trained instance is the one after the WDT0 reset. Later
-                        # runners read a DDR session's top-level instance and result,
-                        # so the fallback directory gets a complete session of its own.
-                        session = {key: record[key] for key in ("tool_sha256", "runner_sha256", "mode")}
-                        session.update(record["fallback"], manifest=fallback, device=record["returned_device"],
-                                       node_identity=record["returned_identity"], complete=True,
-                                       launch_attempted=True, device_access_attempted=True,
-                                       outcome="fallback-full-training", restore_session=str(args.evidence))
-                        (evidence / "session.json").write_text(json.dumps(session, indent=2) + "\n")
+                        # runners read a DDR run's top-level instance and result,
+                        # so the fallback directory gets a complete run record of its own.
+                        fallback_run = {key: record[key] for key in ("tool_sha256", "runner_sha256", "mode")}
+                        fallback_run.update(record["fallback"], manifest=fallback, device=record["returned_device"],
+                                            node_identity=record["returned_identity"], complete=True,
+                                            launch_attempted=True, device_access_attempted=True,
+                                            outcome="fallback-full-training", restore_run=str(args.evidence))
+                        (evidence / "run.json").write_text(json.dumps(fallback_run, indent=2) + "\n")
                         next_evidence = evidence
                     exit_status = 3
                     print(f"FALLBACK PASS: full training reports {record['fallback']['result']['dram_mib']} MiB; "

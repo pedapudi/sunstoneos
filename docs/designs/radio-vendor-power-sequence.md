@@ -92,7 +92,7 @@ pins are unpowered ([service stages](radio-service-stages.md)).
 
 The finite observer `apps/power-supply-observe` already reads the PMIC bytes;
 the pin-block words come from the existing read-only bundle reader
-(`apps/board/radio-facts.json`).
+(`apps/os/radio-facts.json`).
 
 ## The native sequence follows the vendor order
 
@@ -118,8 +118,8 @@ CLDO1 also feeds the LPDDR 1.8 V rail, so the provider never writes it.
 
 ## Registered stop covers partial startup and completed scans
 
-The OS requests stop on the original module owner using the supervisor's absolute
-return deadline. The session closes SDIO admission and drains its accepted
+The OS requests stop on the original module owner using the stop's absolute
+deadline. The station closes SDIO admission and drains its accepted
 operation without extending that operation's bound. Partial startup completes
 only the work needed to prove the reached state. It starts no further firmware
 or protocol setup.
@@ -143,15 +143,18 @@ through the return.
 A completed scan can report DONE only after DOWN readbacks, PMIC request
 retirement and credential cleanup.
 A scan station that fails after its first write runs the failure shutdown
-instead. It drives PM1 low, retires the SDC1 interrupt, gates the module and
-bus clocks with the reset asserted, and powers BLDO5 off and reaps the PMIC
-request, reading back each step. When every step matches, the radio's quiesce
+instead. It drives PM1 low, retires the SDC1 interrupt and gates the module and
+bus clocks with the reset asserted, then, once PM1 reads low, turns BLDO5 off
+and reaps the PMIC request, reading back each step: the order of the bring-up's
+off steps, so the module ends unpowered and held in reset. BLDO5 supplies only
+the radio module, so turning it off touches no other client; the next bring-up
+powers the module on from off. When every step matches, the radio's quiesce
 step reports DONE and the fault returns inside the radio record
 ([failure return](failure-return-audit.md)). The SDIO host moves data through
 its CPU FIFO with DMA disabled, so a transport fault leaves no bus master to
-stop first. A step that does not read back, or a headset session whose
+stop first. A step that does not read back, or a headset station whose
 Bluetooth client never released the module, keeps FAULT with the failure site. An uncertain transfer, write, ownership or readback retains
-FAULT. Full-station and association sessions also own the crypto engine (CE);
+FAULT. Full-station and association stations also own the crypto engine (CE);
 radio shutdown supplies no CE drain proof, so their registered result retains
 FAULT value `0x905`.
 

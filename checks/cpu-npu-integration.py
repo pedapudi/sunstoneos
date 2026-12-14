@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Execute linked CLOSE, local-stop coordination, finish gate, worker park and the stop's NPU retirement.
 
-RTOS queue replies, the counter provider and platform-stop completion are
+RTOS queue replies, the counter provider, platform-stop completion, the NPU's
+construction on its first open and the finish's GPU and storage retirements are
 modeled effects. The linked OS wrappers, bootstrap, immutable publication,
 finish readiness checks, the stop's class steps and the service parked loop
 execute from the ELF.
@@ -34,19 +35,20 @@ class Model(owner.Model):
   self.closed_operation=None;self.stop_calls=0;self.stop_pending=0;self.publish_stop=False
   self.failures=[];self.callback_after_park=0;self.wakes=0;self.waits=[];self.delays=0;self.expire_short=False
   self.hooks[layout.address('os_application_wake_main')]=self.wake_main
-  assert self.grants & terminal.GRANTS['NPU'], 'the application must declare the NPU service'
   self.deadline_wait=layout.address('sunstone_deadline_wait_until')
   self.hooks[layout.address('board_service_blocked_until')]=lambda:1 # the service's health window is the board's, not under test
   self.hooks[layout.address('board_service_blocked_wait')]=lambda:1
+  # The application opened the NPU (os_service_open, apps/os/services.c) and the bootstrap published it ready.
+  self.put32(layout.address('service_state','apps/os/services.c')+4*layout.enums['OS_SERVICE_NPU'],2)
   self.put32(self.n+self.nf['started'],1);self.put32(self.n+self.nf['active'],1)
-  self.put32(self.n+self.nf['opened'],1);self.put64(self.n+self.nf['end'],55000000)
+  # The NPU's end is the OS's, less the 10 ms the other owners keep (npu.end, set by the bootstrap's construct).
+  self.put32(self.n+self.nf['opened'],1);self.put64(self.n+self.nf['end'],(2**64-1)//24-10000)
   self.put64(self.n+self.nf['initial_deadline'],55000000)
   self.put64(self.n+self.nf['gate'],(55000000<<3)|1)
   self.put64(self.n+self.nf['client'],0x3000);self.put64(self.n+self.nf['bootstrap'],0x4000)
   # The application's task has its own handle, which xTaskGetCurrentTaskHandle returns while its SDK entries run (call).
   self.put64(layout.address('main_task','apps/os/application.c'),0x5000)
   self.hooks[layout.address('xTaskGetCurrentTaskHandle')]=lambda:0x5000 if self.application else 0x3000
-  grant=layout.address('grant','apps/os/application.c');self.put64(grant+layout.layouts['ss_grant']['finish_by_us'],55000000)
   # The slot table is carved from the runtime's reservation and the runtime points to it (fail_at reads slot 0).
   self.put64(self.rt+layout.layouts['npu_runtime']['slot'],0x41f01000)
   for k in ('initialized','irq_bound'):self.put32(self.service+self.sf[k],1)
@@ -60,24 +62,29 @@ class Model(owner.Model):
   self.uc.mem_write(0x41f00000,b'producer-receipt')
   # The result record admission publishes in ledger DRAM (os_result_memory, apps/os/application.c), here in the image's
   # scratch above the model's stack.
-  session=self.board+layout.layouts['board_application']['session'];sf=layout.layouts['a733_board_session']
-  self.result=0x41fc0000;self.uc.mem_write(self.result,struct.pack('<7Q',0x31544c5553455241,1,56+4096,
-   self.u64(session+sf['epoch']),self.u64(session+sf['generation']),0,0))
+  # The boot record EL3 admission published (apps/os/admission.c) names the run in the result and the receipts.
+  record=layout.address('record','apps/os/admission.c');bf=layout.layouts['os_boot']
+  self.put64(record+bf['epoch'],4660);self.put64(record+bf['generation'],9)
+  self.result=0x41fc0000;self.uc.mem_write(self.result,struct.pack('<7Q',0x31544c5553455241,1,56+4096,4660,9,0,0))
   self.put64(layout.address('published','apps/os/application.c'),self.result)
   self.put64(layout.address('published_capacity','apps/os/application.c'),4096)
   self.uc.mem_write(layout.address('ss_result_record'),struct.pack('<7Q',0x31544c5553455241,1,104,
-   self.u64(session+sf['epoch']),self.u64(session+sf['generation']),3,16))   # names the published record
+   4660,9,3,16))   # names the published record
   for name,fn in [('a733_counter_clock_now',self.clock_now),('npu_runtime_send',self.send),
    ('npu_runtime_collect',self.collect),('npu_runtime_stop_poll',self.local_stop),
    ('npu_runtime_startup_poll',lambda:0),('npu_service_activate',lambda:0)]:self.hooks[layout.address(name)]=fn
   self.hooks[layout.address('xTaskGetSchedulerState')]=lambda:2
-  # Every image links the GPU queue and the finish retires it first (apps/os/application.c). This session grants no GPU,
-  # so the retirement is the never-constructed return, whose real code checks/os-gpu-untouched.py and
-  # os-gpu-unconstructed.py run; here it publishes that code's version-2 receipt with reason 0 (as cpu-npu-return-chain.py).
+  # Every image links the GPU queue and the finish retires it first (apps/os/application.c). This application never
+  # opens the GPU, so the retirement is the cold return, whose real code checks/os-gpu-untouched.py and
+  # os-gpu-unconstructed.py run; here it publishes that code's version-2 receipt with reason 0.
   def gpu_retire():
    self.uc.mem_write(layout.address('os_gpu_return_report'),struct.pack('<8Q',0x3152475033333741,2,64,
-    self.u64(session+sf['epoch']),self.u64(session+sf['generation']),0,0,0)+bytes(32));return 1
+    4660,9,0,0,0)+bytes(32));return 1
   self.hooks[layout.address('os_gpu_retire')]=gpu_retire
+  # The finish then drains and unmounts the storage service (os_storage_retire, apps/os/storage.c), whose real code
+  # checks/os-quiesce-storage.py runs. This model has no volume, so the retirement is done at once.
+  self.hooks[layout.address('os_storage_retire')]=lambda:0
+  self.hooks[layout.address('os_storage_retired')]=lambda:1
   self.notify_wait=layout.address('ulTaskGenericNotifyTake') if 'ulTaskGenericNotifyTake' in layout.symbols else layout.address('ulTaskNotifyTake')
   self.s['host_bootstrap']=layout.address('bootstrap','apps/os/npu.c')
   self.s['host_runtime_worker']=layout.address('runtime_worker','drivers/npu/npu_service.c')
@@ -128,8 +135,8 @@ class Model(owner.Model):
   self.put32(self.binding+8,1);self.put32(self.binding+12,1)
 
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('elf',type=Path);p.add_argument('--out',type=Path,required=True);p.add_argument('--payload',type=Path);p.add_argument('--late-isr-only',action='store_true');a=p.parse_args();a.out.mkdir(parents=True,exist_ok=False)
-names={'board_application','a733_board_session','board_provider','a733_native_usb','a733_pmic','a733_pmic_slot',
-'a733_platform_locks','os_thermal_service','os_quiesce','os_npu_application','os_npu_device','npu_runtime','npu_runtime_slot','npu_service','npu_service_signals','a733_npu_controller','a733_npu_startup','ss_grant','npu_service_reply'}
+names={'board_application','os_boot','board_provider','a733_native_usb','a733_pmic','a733_pmic_slot',
+'a733_platform_locks','os_thermal_service','os_quiesce','os_npu_application','os_npu_device','npu_runtime','npu_runtime_slot','npu_service','npu_service_signals','a733_npu_controller','a733_npu_startup','npu_service_reply','os_npu_failure'}
 layout=Image(a.elf,names);image=prior.fault.Image(a.elf);results=[]
 if not a.late_isr_only:
  m=Model(image,layout)
@@ -158,36 +165,12 @@ if not a.late_isr_only:
   assert m.call(1,'npu_runtime_stop_poll',(m.rt,))==expected
   assert len(stop_calls)==calls
   results.append(dict(case=f'actual-stop-entry-park{parked}-fault{failed}-pending{pending}',passed=True,startup_stop_calls=len(stop_calls)))
- # Preserve/resume the real bootstrap frame across a separate actual CLOSE.
- # Its precise-deadline wait (sunstone_deadline_wait_until) is an RTOS
- # effect; the local C loop and all stop ordering execute without replacing
- # the bootstrap function. Each resume returns SUNSTONE_DEADLINE_NOTIFIED (0).
- m=Model(image,layout);m.call(1,'host_bootstrap');assert m.stop=='waiting' and m.waits==[55000000]
- context=m.uc.context_save();sp=m.uc.reg_read(UC_ARM64_REG_SP)
- stack=bytes(m.uc.mem_read(sp,m.s['__a733_smp_boot_stack_top']-sp))
- assert m.call(1,'os_npu_close')==1
- m.uc.mem_write(sp,stack);m.uc.context_restore(context)
- m.uc.reg_write(prior.fault.REGS[0],0);m.uc.reg_write(UC_ARM64_REG_PC,m.uc.reg_read(UC_ARM64_REG_LR));m.stop=None
- m.uc.emu_start(m.uc.reg_read(UC_ARM64_REG_PC),0,count=50000)
- assert m.stop=='waiting' and not m.stop_calls and not m.u32(m.n+m.nf['stopped'])
- # Worker park notification then allows local stop to remain pending twice and
- # publish its completion only after the third platform reply.
- context=m.uc.context_save();sp=m.uc.reg_read(UC_ARM64_REG_SP);stack=bytes(m.uc.mem_read(sp,m.s['__a733_smp_boot_stack_top']-sp))
- m.call(1,'host_runtime_worker',(m.service,));assert m.stop=='blocked'
- m.uc.mem_write(sp,stack);m.uc.context_restore(context);m.stop_pending=2;m.expire_short=True
- m.uc.reg_write(prior.fault.REGS[0],0);m.uc.reg_write(UC_ARM64_REG_PC,m.uc.reg_read(UC_ARM64_REG_LR));m.stop=None
- m.uc.emu_start(m.uc.reg_read(UC_ARM64_REG_PC),0,count=100000)
- # Stopped, the bootstrap waits for a restart request (stopped_wait in apps/os/npu.c).
- assert m.stop=='blocked' and m.stop_calls==3 and m.u32(m.n+m.nf['stopped'])==1
- assert m.wakes>=1 # the local stop wakes the application's end wait
- results.append(dict(case='actual-bootstrap-close-park-delayed-local-stop',passed=True,platform_stop_calls=m.stop_calls))
 
- # Bootstrap begins with accepted startup false; force its already-started
- # active loop by resuming the real closed-local-stop interval through a hook.
- # Its local-stop function executes separately below via the finished gate.
 # A real late ISR revokes the stopped proof while the parked worker performs
-# no device callback. The task-side retirement check retains original flags
-# as the first NPU operand before generic completion failure.
+# no device callback. The task-side retirement check records the original flags
+# as the NPU's first failure operand; that fault is the NPU's "no device", so the
+# board runs on and the finish fails at once (ss_finish, OS_NPU_STATE_FAILED)
+# rather than at the application's window.
 m=Model(image,layout);m.stopped()
 notify=next(name for name in ('vTaskGenericNotifyGiveFromISR','vTaskNotifyGiveFromISR') if name in layout.symbols)
 m.hooks[layout.address(notify)]=lambda:0
@@ -195,18 +178,21 @@ m.call(1,'npu_service_irq_notify_from_isr',(m.service,1,0x41f00000))
 assert m.u32(m.sig+m.gf['irq_pending'])==3 and not m.u32(m.sig+m.gf['irq_stopped'])
 assert m.call(6,'os_npu_complete')==0
 m.call(6,'ss_finish',(0x41f00000,16))
-assert m.stop=='failure' and m.failures and m.failures[0][0]&0xf000==0xa000
-assert m.failures[0][1]&3==3
+assert m.stop=='failure' and m.failures and m.failures[0][0]&0x80000fff==0x8000075f and not m.waits,(m.stop,[(hex(x),hex(y)) for x,y in m.failures],m.waits)
+assert m.failures[0][1]&(1<<9)  # OS_NPU_STATE_FAILED
+first=layout.address('os_npu_first_failure');ff=layout.layouts['os_npu_failure']
+assert m.u32(first+ff['ready'])==2 and m.u32(first+ff['site'])&0xf000==0xa000 and m.u64(first+ff['observed'])&3==3
 results.append(dict(case='actual-parked-late-isr-retains-original-flags',passed=True,failures=m.failures))
 if not a.late_isr_only:
- # ss_finish requests the halt, which steps the owners up to the CPU clock class; `reboot usb` then steps on to the PMIC
- # (apps/os/cpu-return.c os_stop_supervise). A late NPU interrupt or runtime fault, before the NPU's class or after the
- # halt, is the NPU owner's fault, with the original flags as its operand. With the devices not drained, the thermal
+ # The application finishes (ss_finish requests no stop), then a halt steps the owners up to the CPU clock class and
+ # `reboot usb` steps on to the PMIC (apps/os/cpu-return.c os_stop_supervise). A late NPU interrupt or runtime fault,
+ # before the NPU's class or after the halt, is the NPU owner's fault, with the original flags as its operand. With the devices not drained, the thermal
  # owner refuses to stop (thermal_quiesce_step in apps/os/thermal.c), so it keeps watching, and the stop goes on to the
  # PMIC. The fault is the stop's record, not a board failure.
  for failure in [None,'before-halt','after-halt','runtime-before-halt','runtime-after-halt']:
   m=Model(image,layout);m.stopped();m.register()
-  m.call(6,'ss_finish',(0x41f00000,16));assert m.stop=='suspended' and m.u32(m.flags['closing'])==1
+  m.call(6,'ss_finish',(0x41f00000,16));assert m.stop=='suspended' and m.u32(m.flags['closing'])==0
+  assert m.call(0,'os_stop_request',(6,))==1      # halt
   def inject():
    if failure.startswith('runtime-'):
     m.put32(m.sig+m.gf['runtime_failed'],1)
@@ -232,36 +218,36 @@ if not a.late_isr_only:
   results.append(dict(case='actual-retirement-owners-'+str(failure),passed=True,failures=m.failures))
 
 if not a.late_isr_only:
- for variant in ['complete','unpublished' ,'pending-local-stop','worker-not-parked','late-irq','late-runtime-fault','reserve-exhausted']:
+ # An incomplete retirement fails the finish: at once for a late interrupt or runtime fault (retirement_fault in
+ # apps/os/npu.c), else when the application's window expires (ss_finish, apps/os/application.c).
+ for variant in ['complete','unpublished' ,'pending-local-stop','worker-not-parked','late-irq','late-runtime-fault']:
   m=Model(image,layout);m.stopped()
   if variant=='unpublished':m.put32(m.report+12,0)
   if variant=='pending-local-stop':m.put32(m.n+m.nf['stopped'],0)
   if variant=='worker-not-parked':m.put32(m.sig+m.gf['runtime_parked'],0)
   if variant=='late-irq':m.put32(m.sig+m.gf['irq_pending'],1)
   if variant=='late-runtime-fault':m.put32(m.sig+m.gf['runtime_failed'],1)
-  if variant=='reserve-exhausted':m.time=55000000*24
-  elif variant!='complete':m.time=(55000000-50)*24
+  m.expire_short=variant!='complete'
   payload=a.payload.read_bytes() if a.payload else b'producer-receipt'
   m.uc.mem_write(0x41f00000,payload)
   m.call(6,'ss_finish',(0x41f00000,len(payload)))
   record=m.result;finished=layout.address('finished','apps/os/application.c')
   if variant=='complete':
    assert m.stop=='suspended' and m.u32(finished)==1 and m.u64(record)==0x31544c5553455241,(m.stop,m.u32(finished),hex(m.u64(record)),m.failures)
-   assert m.u32(m.flags['closing'])==1 and not m.failures
+   assert m.u32(m.flags['closing'])==0 and not m.failures    # the finish requests no stop
    (a.out/'native-result.bin').write_bytes(bytes(m.uc.mem_read(record,56+len(payload))))
   else:
    assert m.stop=='failure' and m.u32(finished)==0 and not m.u32(m.flags['closing']),(variant,m.stop,m.failures)
   results.append(dict(case='finish-'+variant,passed=True,failures=m.failures))
-# A session whose NPU retirement never completes must end with the named failure of ss_finish (site group 4, detail
-# 0x75f, value the unmet NPU conditions), recorded before the supervisor's cutoff test, and the supervisor's own cutoff
-# failure must carry the application's latest progress site and the unmet conditions instead of an empty record.
+# A finish whose NPU retirement does not complete within the application's window (os_application_window_us,
+# ss_progress_window) must end with the named failure of ss_finish (site group 4, detail 0x75f, value the unmet NPU
+# conditions).
 if not a.late_isr_only:
- SECOND=24000000
  for variant in ['unpublished','not-stopped']:
   m=Model(image,layout);m.stopped()
   if variant=='unpublished':m.put32(m.report+12,0)
   else:m.put32(m.n+m.nf['stopped'],0)
-  m.time=(55000000-1000000+50)*24 # inside the last second before the cutoff of the supervisor
+  m.expire_short=True
   m.uc.mem_write(0x41f00000,b'producer-receipt')
   m.call(6,'ss_finish',(0x41f00000,16))
   assert m.stop=='failure' and m.failures,(variant,m.stop)
@@ -269,29 +255,47 @@ if not a.late_isr_only:
   assert site&0x80000fff==0x8000075f and (site>>12)&15==4,(variant,hex(site))
   assert value&0x4000 and value&{'unpublished':1,'not-stopped':8}[variant],(variant,hex(value))
   results.append(dict(case='finish-names-the-unmet-npu-conditions-'+variant,passed=True,failures=m.failures))
- m=Model(image,layout);m.stopped();m.put32(m.report+12,0)
- m.put32(layout.address('progress_site','apps/os/application.c'),0x41234568)
- m.time=55000000*24
- # At the cutoff the supervisor notes the progress site and the unmet NPU conditions, then requests the DEADLINE stop
- # (apps/os/cpu-return.c os_cpu_return_supervise); the stop's reset ends the session with the note in the breadcrumbs.
- notes=[]
- m.hooks[layout.address('board_fail_note')]=lambda:notes.append((m.uc.reg_read(prior.fault.REGS[0]),m.uc.reg_read(prior.fault.REGS[1]))) or 0
- m.call(0,'os_cpu_return_supervise')
- assert m.stop=='return' and not m.failures and notes,(m.stop,m.failures)
- assert m.u32(m.flags['closing'])==1 and m.u32(layout.address('target','cpu-return.c'))==4    # OS_STOP_DEADLINE
- site,value=notes[0]
- assert site&0x80000fff==0x8000073c and (site>>12)&15==3,hex(site)
- assert (site>>16)&0x4001==0x4001 and value==0x41234568,(hex(site),hex(value))
- results.append(dict(case='supervisor-cutoff-notes-progress-site-and-npu-state-then-deadline-stop',passed=True,notes=notes))
-# The retirement wait of ss_finish is an event wait, not a poll: with the retirement incomplete and time to spare, the main
-# task sleeps once in the deadline wait, which ends one second before the cutoff, and calls vTaskDelay never.
+# The retirement wait of ss_finish is an event wait, not a poll: with the retirement incomplete, the main task sleeps once
+# in the deadline wait, which ends the application's window after the finish read the counter (a few modeled counter
+# advances after the time set here), and calls vTaskDelay never.
 if not a.late_isr_only:
  m=Model(image,layout);m.stopped();m.put32(m.report+12,0)
- m.time=(55000000-5000000)*24
+ m.time=50000000*24;window=m.u64(layout.address('os_application_window_us'))
  m.uc.mem_write(0x41f00000,b'producer-receipt')
  m.call(6,'ss_finish',(0x41f00000,16))
- assert m.stop=='waiting' and m.waits==[54000000] and m.delays==0,(m.stop,m.waits,m.delays,[(hex(a),hex(b)) for a,b in m.failures])
+ assert m.stop=='waiting' and len(m.waits)==1 and 0<=m.waits[0]-window-50000000<1000 and m.delays==0,(m.stop,m.waits,m.delays,[(hex(a),hex(b)) for a,b in m.failures])
  results.append(dict(case='finish-waits-for-the-retirement-event',passed=True,wait_until_us=m.waits))
+if not a.late_isr_only:
+ # Preserve/resume the real bootstrap frame across a separate actual CLOSE.
+ # Its precise-deadline wait (sunstone_deadline_wait_until) is an RTOS
+ # effect; the local C loop and all stop ordering execute without replacing
+ # the bootstrap function. Each resume returns SUNSTONE_DEADLINE_NOTIFIED (0). The bootstrap's construction of the
+ # NPU on the application's first open (construct in apps/os/npu.c) is the model's boundary: the device state the
+ # model installs stands for its result.
+ construct=[a for (unit,name),v in layout.functions.items() if name=='construct' and unit.endswith('apps/os/npu.c') for a in v]
+ assert len(construct)==1,('the bootstrap constructs the NPU on its first open (construct in apps/os/npu.c), and the image '
+  'inlines it into bootstrap: this model cannot stand in for the construction and enter the open loop')
+ m=Model(image,layout);m.hooks[construct[0]]=lambda:1
+ # Open and active, the bootstrap waits for the CLOSE until the NPU's end (wait_limit in apps/os/npu.c).
+ m.call(1,'host_bootstrap');assert m.stop=='waiting' and m.waits==[m.u64(m.n+m.nf['end'])],(m.stop,m.waits,m.failures)
+ context=m.uc.context_save();sp=m.uc.reg_read(UC_ARM64_REG_SP)
+ stack=bytes(m.uc.mem_read(sp,m.s['__a733_smp_boot_stack_top']-sp))
+ assert m.call(1,'os_npu_close')==1
+ m.uc.mem_write(sp,stack);m.uc.context_restore(context)
+ m.uc.reg_write(prior.fault.REGS[0],0);m.uc.reg_write(UC_ARM64_REG_PC,m.uc.reg_read(UC_ARM64_REG_LR));m.stop=None
+ m.uc.emu_start(m.uc.reg_read(UC_ARM64_REG_PC),0,count=50000)
+ assert m.stop=='waiting' and not m.stop_calls and not m.u32(m.n+m.nf['stopped'])
+ # Worker park notification then allows local stop to remain pending twice and
+ # publish its completion only after the third platform reply.
+ context=m.uc.context_save();sp=m.uc.reg_read(UC_ARM64_REG_SP);stack=bytes(m.uc.mem_read(sp,m.s['__a733_smp_boot_stack_top']-sp))
+ m.call(1,'host_runtime_worker',(m.service,));assert m.stop=='blocked'
+ m.uc.mem_write(sp,stack);m.uc.context_restore(context);m.stop_pending=2;m.expire_short=True
+ m.uc.reg_write(prior.fault.REGS[0],0);m.uc.reg_write(UC_ARM64_REG_PC,m.uc.reg_read(UC_ARM64_REG_LR));m.stop=None
+ m.uc.emu_start(m.uc.reg_read(UC_ARM64_REG_PC),0,count=100000)
+ # Stopped, the bootstrap waits for a restart request (stopped_wait in apps/os/npu.c).
+ assert m.stop=='blocked' and m.stop_calls==3 and m.u32(m.n+m.nf['stopped'])==1
+ assert m.wakes>=1 # the local stop wakes the application's end wait
+ results.append(dict(case='actual-bootstrap-close-park-delayed-local-stop',passed=True,platform_stop_calls=m.stop_calls))
 save(a.out/'results.json',dict(physical_access=False,model_boundary=__doc__,cases=results,
  image_sha256=hashlib.sha256(a.elf.read_bytes()).hexdigest(),
  sources={name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in CHECK_INPUTS},

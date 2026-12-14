@@ -64,9 +64,12 @@ static int problem(unsigned error, unsigned peer, unsigned detail)
     return 0;
 }
 
+/* Set once the links close: a stop of the OS ends the run, and the close then has CLOSE_US of its own. */
+static int closing;
+
 static int wait_until(uint64_t until)
 {
-    if (now() >= until || ss_live() < 0)
+    if (now() >= until || (!closing && ss_stop_requested()))
         return 0;
     ss_progress();
     ss_wait_until(until);
@@ -256,13 +259,13 @@ static int exchange(unsigned step, uint64_t until)
     return complete == (1u << PEERS) - 1u || problem(step, PEERS, NOT_REACHED);
 }
 
-void bt_check_le_links_run(const struct ss_grant *grant)
+void bt_check_le_links_run(const struct bt_check_input *in)
 {
-    if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) || grant->finish_by_us < CLOSE_US ||
-        grant->region_count != 1 || grant->regions[0].bytes != sizeof(*input))
+    if (in->peer_bytes != sizeof(*input))
         ss_fail(1);
-    const uint64_t until = grant->finish_by_us - CLOSE_US;
-    input = grant->regions[0].base;
+    /* The run has no deadline of its own beyond each operation's: it ends when it completes or the OS stops. */
+    const uint64_t until = UINT64_MAX;
+    input = in->peer;
     for (unsigned i = 0; i < PEERS; ++i) {
         struct peer_result *r = &result.links[i];
         r->scan = r->connect = r->discover = r->read = r->write = r->disconnected = NOT_REACHED;
@@ -279,7 +282,9 @@ void bt_check_le_links_run(const struct ss_grant *grant)
     for (unsigned i = 0; i < PEERS; ++i)
         if (peers[i].open && ss_ble_disconnect(peers[i].link) != 1)
             problem(DISCONNECT, i, BAD_EVENT);
-    while (open_count && next(grant->finish_by_us)) {}
+    closing = 1;
+    const uint64_t close_by = now() + CLOSE_US;
+    while (open_count && next(close_by)) {}
     if (open_count)
         problem(DISCONNECT, PEERS, NOT_REACHED);
     memset(&event, 0, sizeof(event));

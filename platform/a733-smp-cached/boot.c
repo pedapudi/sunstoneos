@@ -95,7 +95,7 @@ void a733_smp_boot(void)
     #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
     if (!a733_device_memory_boot_admit(&admission)) a733_smp_stop(3, 0x107);
     #endif
-    a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.diagnostic_deadline,admission.lease);
+    a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.lease);
     /* GICv3 security/routing sequence follows the existing EL3 monitor. */
     uint32_t ctlr=read32(0x03400000),banks=(read32(0x03400004)&31)+1;
     if(ctlr&(1u<<6))a733_smp_stop(2,2);

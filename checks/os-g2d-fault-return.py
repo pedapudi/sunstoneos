@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Execute the linked return of a faulted G2D service (apps/os/g2d.c) through the production quiesce registry.
 
-The image's own os_quiesce_register, os_quiesce_step_to (to the halt's ceiling) and G2D quiesce step run under AArch64 emulation, with the G2D
+The image's own os_quiesce_register, os_quiesce_step_to over every class and G2D quiesce step run under AArch64 emulation, with the G2D
 owner task run between supervisor passes as its task would be. The CCU, PCK1 and G2D registers are modeled as
 plain registers, and register access passes the image's own Device-mapping check. The distributor calls that mask
 INTID 83 (gicv3_spi_mask, gicv3_spi_masked) report the line masked. Time advances 10 ms per
 supervisor pass; the supervisor's shared bound is 3 s (OS_FAILURE_RETURN_US, apps/os/cpu-return.c), after which the
-image stops at site 0x742 and the watchdog reset ends the session.
+image stops at site 0x742 and the watchdog reset ends the boot.
 
 Cases, each starting from a service that failed during its open (phase FAULT):
 - fault-after-engine-open: the fault came after the engine's bus clock and reset opened (step G2D_STEP_TOP). The
@@ -16,7 +16,7 @@ Cases, each starting from a service that failed during its open (phase FAULT):
 - fault-before-bus-gate: the fault came before the bus clock opened (step G2D_STEP_BUS_GATE, G2D reset deasserted).
   The close touches no G2D register, and the registry reaches DONE.
 - close-step-fails: the CCU bus-gate word does not hold its write. The close fails, the quiesce step reports FAULT
-  with site 0x931 once, with value step << 24, and the registry never reaches DONE: the session fails at the bound.
+  with site 0x931 once, with value step << 24, and the registry never reaches DONE: the return fails at the bound.
 - run-after-failed-close: as close-step-fails, then the application posts a run. The owner refuses it (result -1)
   with nothing recorded: the fault step and value, which ss_g2d_fault returns and the reported 0x931 note carries
   as step << 24 | value, stay those of the first fault. An image whose owner records a refused run on a FAULT service
@@ -106,9 +106,6 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
     def get(address, n=4): return int.from_bytes(uc.mem_read(address, n), 'little')
     def field(name): return g2d + layout[name]
 
-    board = image.address('board')
-    put(board + image.layouts['board_application']['session'] + image.layouts['a733_board_session']['deadline_us'],
-        60_000_000, 8)
     put(field('dev.phase'), FAULT_PHASE); put(field('dev.fault_step'), fault_step); put(field('dev.fault_value'), 0)
     put(image.address('owner', UNIT), FAKE_TASK, 8)
 
@@ -276,7 +273,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         owner_pass()
     start, results, events = state['time'], [], None
     while state['time'] - start < BOUND_US:
-        result = call(image.address('os_quiesce_step_to'), NOTE, halt_ceiling(), 0) & 0xffffffff
+        result = call(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0) & 0xffffffff
         results.append(result)
         if result == QUIESCE['DONE']:
             break
@@ -287,7 +284,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
             cores = TwoCores(uc, shared, SENTINEL)
             enter(task, 0, stack=STACKS + 0x40000)
             writer = uc.context_save()
-            enter(image.address('os_quiesce_step_to'), NOTE, halt_ceiling(), 0)
+            enter(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0)
             reader = uc.context_save()
             events = cores.run(writer, reader, schedule, lambda: state['slice_done'],
                                lambda: uc.reg_read(UC_ARM64_REG_PC) == SENTINEL)
@@ -308,7 +305,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         call(task, 0, stack=STACKS + 0x40000)
         assert state['slice_done'] and get(field('request')) == steps['DONE'], (name, 'the run was not answered')
         result = int.from_bytes(uc.mem_read(field('result'), 4), 'little', signed=True)
-        results.append(call(image.address('os_quiesce_step_to'), NOTE, halt_ceiling(), 0) & 0xffffffff)
+        results.append(call(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0) & 0xffffffff)
         run = {'result': result, 'before': before,
                'after': (get(field('dev.fault_step')), get(field('dev.fault_value')), get(field('dev.phase')))}
     posted = None
@@ -336,7 +333,7 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
-    image = Image(a.image, {'board_application', 'a733_board_session'})
+    image = Image(a.image, set())
     layout, steps = None, {}
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)

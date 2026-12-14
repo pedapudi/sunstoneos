@@ -32,27 +32,13 @@ gives the source of every point.
 
 ## Images that have the service
 
-Every OS image has the service, and the session grants it
-([the one OS image design](designs/one-os-image-cpu.md)). The session's CPU
-clock grant names both clusters at the bin's high points, and its `perf` word
-gives the boot mode: 1 for high, 2 for low. A grant without `perf` does not
-start the service. The session alone carries the grant; the session builder
-writes one:
-
-```sh
-tools/session.py build ... --clock-grant --perf high
-```
-
-The record carries no approval. The board runner records the approval when it
-admits the session, and a point outside `tools/cpu-reviewed-points.json`
-needs `--approved-by coordinator`. Resident card preparation binds the grant to
-the cold policy's runtime performance section, including actual linked points,
-boot mode, finite change budget, GPU rail authority and combined clock evidence.
-See [the OS service](os-image.md#performance-mode-service-usb0-operation-8)
-and [resident authority](designs/resident-performance.md). Resident CPU grants
-and every NPU composition remain restricted to recorded input; supervised
-GPU builds also exclude microphone and radio services (the radio owner covers
-Bluetooth).
+Every OS image has the service. It starts on a chip whose speed bin has
+performance modes (`os_cpu_perf_modes` in `apps/os/cpu.c`), and its boot
+switch to the high mode is the raise of both clusters to the bin's top points
+([CPU clocks](cpu-clock.md#the-speed-bin-bounds-the-operating-points)). On a
+chip of another bin the service does not start. The points are the reviewed
+points of `tools/cpu-reviewed-points.json`. See
+[the OS service](os-image.md#performance-mode-service-usb0-operation-8).
 
 ## Switching from the host
 
@@ -70,11 +56,7 @@ The image refuses a new switch or stops its bounded preparation when:
 - another command is running (the command answers "busy" and retries for
   5 s);
 - the named block is not owned or its service is not ready;
-- the NPU's session is still running 1.5 s after the request;
-- the session's CPU grant has fewer than the needed changes plus two left
-  for thermal restores. The grant allows at most 64 CPU-domain changes per
-  boot, including boot transitions. Exhaustion refuses further CPU changes;
-  it does not end reporting or renew the grant.
+- the NPU's work has not stopped 1.5 s after the request.
 
 A switch stops at the first block that fails. Device release is bounded;
 uncertainty retains ownership. Blocks changed before the failure keep
@@ -83,7 +65,7 @@ the mode as mixed, the failed block and the reason. A thermal interruption
 invalidates the readback and the remaining plan, even if NORMAL returns
 before the current change finishes. Run `status` after the driver settles
 to establish a fresh readback before requesting another mode. Unknown hardware
-state ends the board lifetime and retains its resources.
+state fails the OS and retains its resources.
 
 ## Limits
 
@@ -91,8 +73,8 @@ state ends the board lifetime and retains its resources.
   retaining DCDC4 and PERI0 ownership through the transition. Voltage rises
   before a frequency increase and falls after a decrease. Firmware clock
   publication and idle cancellation complete before jobs resume. A healthy
-  CLOSE removes readiness; uncertainty retains resources and ends the board
-  lifetime. See [the GPU design](designs/gpu-performance.md).
+  CLOSE removes readiness; uncertainty retains resources and fails the
+  OS. See [the GPU design](designs/gpu-performance.md).
 - **NPU.** Retuning requires local stop. Its PLL and power ownership remain
   retained, and each command has a fixed deadline independent of the finite
   application's deadline. Performance commands do not start another inference.
@@ -101,8 +83,8 @@ state ends the board lifetime and retains its resources.
 - **Thermal limits.** Under THROTTLE the CPU clusters drop to 1014 MHz
   when above that rate. At NORMAL the driver restores the points applied
   before throttling; an interrupted mode switch is not resumed.
-- **Resident authority.** Runtime switching requires qualification beyond cold
-  startup at a fixed point. Per-operation deadlines remain finite throughout
-  the resident lifetime. Uncertain transitions stop watchdog renewal and retain
+- **Runtime switching.** Runtime switching requires qualification beyond cold
+  startup at a fixed point. Per-operation deadlines remain finite while the
+  OS runs. Uncertain transitions stop watchdog renewal and retain
   resources for qualified cold recovery; the software checks do not establish
   that physical recovery.

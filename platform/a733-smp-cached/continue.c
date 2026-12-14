@@ -20,7 +20,7 @@
 volatile struct a733_cached_record a733_cached_records[8] MONITOR;
 static struct a733_cpu_coherence coherence[8] MONITOR;
 /* Explicit section placement is required for every mutable pre-cache object. */
-static uint64_t boot_values[4] MONITOR;
+static uint64_t boot_values[3] MONITOR;
 /* Set to 1 before any EL3 write to CLUSTERTHREADSID_EL1 or CLUSTERPARTCR_EL1
  * so a733_cached_el3_fault (continue.S) and failed() clear the partition only
  * when this boot enabled one. Non-declared images keep both zero. */
@@ -83,7 +83,7 @@ static int write32(void *ctx,uintptr_t a,uint32_t value)
 static void prepare_core(unsigned core)
 {
     struct a733_cpu_coherence *s=&coherence[core];
-    if(a733_cpu_coherence_init(s,&a733_cpu_coherence_native_ops,NULL,core,boot_values[3],boot_values[1]/24)!=1)
+    if(a733_cpu_coherence_init(s,&a733_cpu_coherence_native_ops,NULL,core,boot_values[2],boot_values[1]/24)!=1)
         failed(core,1);
     int status;do {status=a733_cpu_coherence_poll(s);}while(!status);
     if(status!=1 || (core && (s->identity.clusteridr!=coherence[0].identity.clusteridr ||
@@ -92,19 +92,18 @@ static void prepare_core(unsigned core)
     a733_cached_records[core].core=core;
     a733_cached_records[core].clusteridr=s->identity.clusteridr;
     a733_cached_records[core].startup_deadline=boot_values[1];
-    a733_cached_records[core].diagnostic_deadline=boot_values[2];
     sync_memory();a733_cached_records[core].state=1;sync_memory();
     a733_cached_block_walks();
 }
-void a733_cached_prepare(uint64_t epoch,uint64_t startup,uint64_t diagnostic,uint64_t token)
+void a733_cached_prepare(uint64_t epoch,uint64_t startup,uint64_t token)
 {
-    if(native_core()!=0 || !epoch || !token || a733_smp_counter()>=startup || startup>=diagnostic)
+    if(native_core()!=0 || !epoch || !token || a733_smp_counter()>=startup)
         a733_smp_stop(2,0x100);
 #if defined(SUNSTONE_A733_FAULT_PAGE)
     /* Previous-boot records move to EL1 .bss before image RAM is published. */
     a733_fault_boot();
 #endif
-    boot_values[0]=epoch;boot_values[1]=startup;boot_values[2]=diagnostic;boot_values[3]=token;
+    boot_values[0]=epoch;boot_values[1]=startup;boot_values[2]=token;
     if(!a733_cached_memory_prepare())a733_smp_stop(2,0x101);
     /* The source image and initial RAM are immutable/idle under external cold-boot
      * ownership. Clean publication is not a substitute for that admission. */
@@ -280,7 +279,7 @@ static void local_boot(unsigned c,uint64_t epoch)
             }
         }
     }
-    a733_cached_enter_el1(c,epoch,boot_values[1],boot_values[2],s.redistributor);
+    a733_cached_enter_el1(c,epoch,boot_values[1],s.redistributor);
 }
 void a733_cpu_continue_primary_boot(uint64_t epoch) {local_boot(0,epoch);}
 void a733_cpu_continue_boot(unsigned long core,uint64_t epoch,
@@ -292,15 +291,14 @@ void a733_cpu_continue_boot(unsigned long core,uint64_t epoch,
        command->core!=core || report->core!=core)park();
     local_boot((unsigned)core,epoch);
 }
-_Noreturn void a733_cached_el1(unsigned c,uint64_t epoch,uint64_t startup,uint64_t diagnostic,uint64_t rdist)
+_Noreturn void a733_cached_el1(unsigned c,uint64_t epoch,uint64_t startup,uint64_t rdist)
 {
     if(c>=8 || native_core()!=c || !epoch || a733_smp_counter()>=startup)a733_cached_smc(3,0x200);
     /* Units built for relaxed alignment (cmake/codegen-align.cmake) and the unaligned memory routines make unaligned accesses to
      * Normal memory. They are legal only with SCTLR_EL1.A clear on this core, which the entry code writes for every core
      * (continue.S) and this read confirms before any task runs. */
     {uint64_t sctlr;__asm__ volatile("mrs %0, sctlr_el1":"=r"(sctlr));if(sctlr&2u)a733_cached_smc(3,0x207);}
-    a733_cached_runtime[c].epoch=epoch;a733_cached_runtime[c].startup_deadline=startup;
-    a733_cached_runtime[c].diagnostic_deadline=diagnostic;a733_cached_runtime[c].redistributor=rdist;
+    a733_cached_runtime[c].epoch=epoch;a733_cached_runtime[c].startup_deadline=startup;a733_cached_runtime[c].redistributor=rdist;
     if(a733_smp_pre_scheduler(c,epoch,startup/24)!=1)a733_cached_smc(3,0x201);
 #ifdef SUNSTONE_A733_CPU_TOPOLOGY
     /* Read architectural identity/cache geometry at EL1 before any task. The

@@ -2,7 +2,7 @@
 /* Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved.
  * Copyright (c) 2020, Martin <wuyan@allwinnertech.com>
  * TypeA calendar/read/alarm operations adapted from pinned rtc-sunxi.c.
- * Native ownership/deadline integration is described in apps/rtc/sources.json. */
+ * Native ownership/deadline integration is described in drivers/rtc/sources.json. */
 #include "a733_rtc.h"
 #include "sunstone_stack_callbacks.h"
 #include "a733_range.h"

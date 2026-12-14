@@ -1,13 +1,15 @@
-/* Admission of the application's large regions through the ledger (docs/designs/large-app-regions.md).
- * It runs once, on one core, before the scheduler starts. The records come from the session
- * (SS_EXTENT_LARGE); the usable upper memory comes from the board: the ranges that the DRAM
- * decode check passed. */
+/* The OS's memory ledger and the application's memory (docs/designs/application-memory-layout.md). The ledger holds
+ * the usable upper memory: the ranges that the DRAM decode check passed. Its first use, before the scheduler starts,
+ * prepares it (ledger_prepare): the application image area and, on a bench boot, the volume the runner placed in DRAM are
+ * taken first, so that nothing else can be given them. os_large_prepare then takes, once and before the scheduler starts,
+ * the memory of the owners that the application's tasks reach from their first instruction. After that the application's
+ * memory comes while it runs: its heap grows from the ledger (runtime_heap_grow, apps/os/memory.c), ss_memory_acquire
+ * takes blocks, and a device class takes what it shares with the application at its open (os_memory_held_acquire). */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 #endif
-#include "app_large.h"
 #include "sunstone_stack_callbacks.h"
-#include "../board/application.h"
+#include "board.h"
 #include "sunstone_crumb.h"
 #include "os.h"
 #include "application.h"
@@ -30,9 +32,6 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "../board/session.h"
-/* The session's large-region records, in index order (SS_EXTENT_LARGE); none without the extent. */
-static const struct ss_large_region *large_records;
 
 /* The usable upper memory is what the installed kernel tables map as the non-global ledger block: the 2 MiB blocks
  * of level-1 slot 1 from 0x48000000 (the first 128 MiB hold the image and the boot areas) and each level-1 slot from
@@ -72,31 +71,21 @@ static unsigned usable_ranges(const uint64_t *base_l1, const uint64_t *base_l2, 
     }
     return count;
 }
-/* The allocator hook of the C library (runtime/newlib.c); absent in an image without one. */
-
-/* The board's report of an admitted region, for consoles that show it; the default is silent. */
-__attribute__((weak)) void os_large_report(const struct large_slot *slot) { (void)slot; }
-
-/* The ledger's owner of the application's extents: its regions, run-time memory and the device memory it holds. */
+/* The ledger's owner of the application's extents: its run-time memory and the device memory it holds. */
 static const uint16_t application_owner = 1;
-static struct large_slot *slots;
 /* One policy byte per 2 MiB chunk managed by the ledger. */
 static struct umem ledger;
 static struct umem_el1_map policy_map;
 static struct umem_policy_table kernel_table;
 static uint8_t chunk_policy[(APP_REGION_LIMIT - APP_REGION_FLOOR) / UMEM_CHUNK];
-static unsigned slot_count;
 static int admitted, ledger_ready;
+/* The bench boot's volume once the ledger holds it for the kernel (os_volume_memory). */
+static uint64_t volume_base, volume_bytes;
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
 static uint64_t scheduler_memory_base, scheduler_memory_bytes;
 #endif
-/* The ledger's allocation interface for large_admit_with, and the one-call forms the admission below uses. Every extent
- * is a whole number of 2 MiB blocks on a block boundary, as the kernel's tables map blocks. Admission runs before the
- * scheduler on one core, so the ledger takes no lock; the memory is raw because the loader fills a region and a region
- * with a source is overwritten up to the source's length. */
 static void ledger_lock(void *ctx);
 static void ledger_unlock(void *ctx);
-static int region_take_at(uint16_t owner, uint64_t base, uint64_t bytes, unsigned access);
 static int ledger_convert(void *ctx, uint64_t chunk, unsigned policy)
 {
     if (chunk < APP_REGION_FLOOR || chunk >= APP_REGION_LIMIT) return -1;
@@ -105,8 +94,9 @@ static int ledger_convert(void *ctx, uint64_t chunk, unsigned policy)
 static const struct umem_hooks umem_boot_hooks = {.ctx = &policy_map, .lock = ledger_lock, .unlock = ledger_unlock,
     .convert_chunk = ledger_convert, .maintain = umem_maintain_el1};
 extern const char __app_image_start[] __attribute__((weak)), __app_image_end[] __attribute__((weak));
-/* Until umem_init sets the cache policies, this array marks pinned chunks. */
-static unsigned mark_session_extent(uint64_t base,uint64_t bytes)
+/* Until umem_init sets the cache policies, this array marks pinned chunks: the ranges that are taken at fixed addresses
+ * (the application image area and the bench volume), which the ledger's own cells must not be placed in. */
+static unsigned mark_pinned(uint64_t base,uint64_t bytes)
 {
     if(base<APP_REGION_FLOOR||!bytes)return 0;
     size_t block=(base-APP_REGION_FLOOR)/UMEM_CHUNK;
@@ -114,20 +104,28 @@ static unsigned mark_session_extent(uint64_t base,uint64_t bytes)
     memset(chunk_policy+block,1,count);
     return 1;
 }
+/* The bench volume's range when the ledger's memory holds all of it: whole 2 MiB blocks inside one usable range. */
+static int volume_range(const struct umem_range *ranges,unsigned count,uint64_t *base,uint64_t *bytes)
+{
+    const struct os_boot *boot=os_boot();
+    if(!boot->volume_bytes)return 0;
+    const uint64_t start=boot->volume_base,end=(start+boot->volume_bytes+UMEM_CHUNK-1)&~(uint64_t)(UMEM_CHUNK-1);
+    if((start&(UMEM_CHUNK-1))||end<=start)return 0;
+    for(unsigned i=0;i<count;++i)
+        if(start>=ranges[i].offset&&end<=ranges[i].offset+ranges[i].bytes){*base=start;*bytes=end-start;return 1;}
+    return 0;
+}
 
-static size_t boot_cells(const struct umem_range *ranges,unsigned count,
-    const struct ss_input_fact *in,unsigned inputs,const struct ss_output_fact *out,unsigned outputs,
-    size_t slot_bytes,struct umem_request *backing)
+static size_t boot_cells(const struct umem_range *ranges,unsigned count,uint64_t volume,uint64_t volume_size,
+    struct umem_request *backing)
 {
     const uint64_t image_start = (uintptr_t)__app_image_start, image_end = (uintptr_t)__app_image_end;
     if (image_end < image_start || image_end > APP_REGION_LIMIT) return 0;
-    unsigned pinned=mark_session_extent(image_start,image_end-image_start);
-    for(unsigned i=0;i<inputs;++i)pinned+=mark_session_extent(in[i].address,in[i].bytes);
-    for(unsigned i=0;i<outputs;++i)pinned+=mark_session_extent(out[i].address,out[i].bytes);
+    unsigned pinned=mark_pinned(image_start,image_end-image_start)+mark_pinned(volume,volume_size);
     /* Each bank needs a cell. Carving a reservation can need two more
-     * cells, including for the allocator's cells and the slot table.
+     * cells, including for the allocator's cells.
      * umem_alloc needs eight spares before carving. */
-    size_t cells=count+2*((size_t)pinned+1+!!slot_bytes)+8;
+    size_t cells=count+2*((size_t)pinned+1)+8;
     if(cells<UMEM_MIN_CELLS)cells=UMEM_MIN_CELLS;
     size_t cell_bytes=(cells*umem_cell_bytes()+UMEM_PAGE-1)&~(UMEM_PAGE-1);
     while(count){
@@ -136,8 +134,8 @@ static size_t boot_cells(const struct umem_range *ranges,unsigned count,
         while(top>r->offset){
             top-=UMEM_CHUNK;
             if(chunk_policy[(top-APP_REGION_FLOOR)/UMEM_CHUNK]){end=top;continue;}
-            if(end-top>=cell_bytes+slot_bytes){
-                *backing=(struct umem_request){.base=end-slot_bytes-cell_bytes,.bytes=cell_bytes,.align=UMEM_PAGE,
+            if(end-top>=cell_bytes){
+                *backing=(struct umem_request){.base=end-cell_bytes,.bytes=cell_bytes,.align=UMEM_PAGE,
                     .owner=UMEM_OWNER_KERNEL,.flags=UMEM_AT|UMEM_RAW};
                 return cells;
             }
@@ -157,8 +155,8 @@ static int image_area_take(void)
                              .flags = UMEM_RAW | UMEM_AT};
     return end > start && !(start & (APP_REGION_BLOCK - 1)) && !(end & (APP_REGION_BLOCK - 1)) && !umem_alloc(&ledger, &r, &b);
 }
-/* Called first at boot, before host construction or application admission. All
- * later callers keep the same ledger, including the owners already granted. */
+/* Called first at boot, before host construction or the application's preparation, in every image (the first guarded
+ * task stack or owner memory request reaches it). All later callers keep the same ledger. */
 static int ledger_prepare(void)
 {
     if (ledger_ready) return ledger_ready > 0;
@@ -169,17 +167,13 @@ static int ledger_prepare(void)
     unsigned count = usable_ranges(l1, l2, usable, APP_REGION_SLOTS);
     struct umem_range ranges[APP_REGION_SLOTS];
     for (unsigned i = 0; i < count; ++i) ranges[i] = (struct umem_range){usable[i].base, usable[i].bytes};
-    unsigned inputs = 0, outputs = 0;
-    const struct ss_input_fact *in = os_session_inputs(&inputs);
-    const struct ss_output_fact *out = os_session_outputs(&outputs);
-    size_t record_bytes;
-    large_records=os_session_extent(SS_EXTENT_LARGE,&record_bytes);
-    if(record_bytes%sizeof(*large_records))return 0;
-    size_t slot_bytes=record_bytes/sizeof(*large_records)*sizeof(*slots);
-    slot_bytes=(slot_bytes+APP_REGION_BLOCK-1)&~(APP_REGION_BLOCK-1);
+    /* A bench volume outside the ledger's memory is not reserved, and the storage service then has no volume
+     * (os_volume_memory): the ledger cannot keep other owners out of memory it does not hold. */
+    uint64_t volume = 0, volume_size = 0;
+    (void)volume_range(ranges, count, &volume, &volume_size);
     struct umem_request metadata;
     struct umem_buf cells;
-    size_t cell_count = boot_cells(ranges, count, in, inputs, out, outputs, slot_bytes, &metadata);
+    size_t cell_count = boot_cells(ranges, count, volume, volume_size, &metadata);
     kernel_table = (struct umem_policy_table){.l2 = os_kernel_l2_mutable()};
     ledger_ready = -1;
     SS_STACK_TABLE(umem_hooks.lock, umem_boot_hooks, lock);
@@ -197,23 +191,17 @@ static int ledger_prepare(void)
         umem_init(&ledger, &umem_boot_hooks, (void *)(uintptr_t)metadata.base, cell_count, chunk_policy,
                   APP_REGION_FLOOR, sizeof chunk_policy, ranges, count) ||
         umem_alloc(&ledger, &metadata, &cells)) return 0;
-    if (slot_bytes) {
-        /* The slot table follows the allocator's cells. */
-        struct umem_request request = {.base = metadata.base + metadata.bytes, .bytes = slot_bytes,
-            .align = APP_REGION_BLOCK, .owner = UMEM_OWNER_KERNEL, .flags = UMEM_AT | UMEM_RAW};
-        struct umem_buf storage;
-        if (umem_alloc(&ledger, &request, &storage)) return 0;
-        slots = (void *)(uintptr_t)storage.base;
-        memset(slots, 0, slot_bytes);
-    }
     if (!image_area_take()) return 0;
-    /* Pin the session's ranges before any device or table allocation. */
-    for (unsigned i = 0; i < inputs; ++i)
-        if (in[i].address >= APP_REGION_FLOOR && in[i].bytes && region_take_at(application_owner, in[i].address, in[i].bytes, APP_REGION_READ))
-            return 0;
-    for (unsigned i = 0; i < outputs; ++i)
-        if (out[i].address >= APP_REGION_FLOOR && out[i].bytes &&
-            region_take_at(application_owner, out[i].address, out[i].bytes, APP_REGION_READ | APP_REGION_WRITE)) return 0;
+    /* The bench volume, before any device or table allocation: the kernel's, and given to no other owner.
+     * The runner filled it and EL3 cleaned it to DRAM, so it is taken raw; the kernel's tables already map it
+     * read-write at EL1 as they map all of the ledger's memory. */
+    if (volume_size) {
+        struct umem_buf held;
+        struct umem_request take = {.bytes = volume_size, .align = APP_REGION_BLOCK, .base = volume,
+                                    .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW | UMEM_AT};
+        if (umem_alloc(&ledger, &take, &held)) return 0;
+        volume_base = volume; volume_bytes = os_boot()->volume_bytes;
+    }
     /* One page per upper gigabyte, taken from the ledger: each upper slot becomes 2 MiB blocks, so a chunk's cache
      * policy or CPU permission changes one level-2 entry. */
     struct umem_buf pages;
@@ -222,7 +210,7 @@ static int ledger_prepare(void)
     uint64_t free_base, free_bytes;
     if (umem_largest(&ledger, &request, &free_base, &free_bytes) || free_bytes < request.bytes) return 0;
     /* Take metadata from the free extent's end, leaving its aligned beginning
-     * available for large application regions and low-address DMA owners. */
+     * available for the application's memory and low-address DMA owners. */
     request.base = free_base + free_bytes - request.bytes;
     request.flags |= UMEM_AT;
     if (umem_alloc(&ledger, &request, &pages)) return 0;
@@ -237,37 +225,14 @@ static int ledger_prepare(void)
     ledger_ready = 1;
     return 1;
 }
-static int region_take(void *ctx, uint16_t owner, uint64_t bytes, unsigned access, uint64_t *base, uint64_t *rounded)
+void *os_volume_memory(uint64_t *bytes)
 {
-    (void)ctx;
-    struct umem_buf b;
-    struct umem_request r = {.bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1), .align = APP_REGION_BLOCK,
-                             .owner = owner, .flags = UMEM_RAW, .access = (uint8_t)access};
-    if (!bytes || bytes > APP_REGION_LIMIT) return APP_REGION_INVALID;
-    int s = umem_alloc(&ledger, &r, &b);
-    if (s) return s == UMEM_NO_SPACE ? APP_REGION_NO_SPACE : APP_REGION_INVALID;
-    *base = b.base; *rounded = b.bytes;
-    return APP_REGION_OK;
+    if (!ledger_prepare() || !volume_bytes) return 0;
+    if (bytes) *bytes = volume_bytes;
+    return (void *)(uintptr_t)volume_base;
 }
-static int region_take_at(uint16_t owner, uint64_t base, uint64_t bytes, unsigned access)
-{
-    struct umem_buf b;
-    struct umem_request r = {.bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1), .align = APP_REGION_BLOCK,
-                             .base = base, .owner = owner, .flags = UMEM_RAW | UMEM_AT, .access = (uint8_t)access};
-    if (!bytes || bytes > APP_REGION_LIMIT || (base & (APP_REGION_BLOCK - 1))) return APP_REGION_INVALID;
-    int s = umem_alloc(&ledger, &r, &b);
-    return s == 0 ? APP_REGION_OK : s == UMEM_NO_SPACE ? APP_REGION_NO_SPACE : APP_REGION_INVALID;
-}
-static int region_give(void *ctx, uint16_t owner, uint64_t base)
-{
-    (void)ctx;
-    struct umem_buf b;
-    struct umem_extent e;
-    if (umem_lookup(&ledger, base, &b) || umem_describe(&ledger, &b, &e, 0) || e.owner != owner) return APP_REGION_NOT_OWNED;
-    return umem_free(&ledger, &b) ? APP_REGION_NOT_OWNED : APP_REGION_OK;
-}
-static const struct large_allocator region_allocator = {0, region_take, region_give};
 int os_thermal_memory(void);
+int os_dma_memory(void);
 static int large_failed(unsigned step);
 /* Tables use the cacheable mapping. Complete their stores before publishing
  * them to the walker. Noncacheable walks also need the lines written to memory. */
@@ -659,8 +624,6 @@ int os_large_application_stacks(const uint32_t *requested, void **stacks, unsign
     return 1;
 }
 
-unsigned os_large_count(void) { return slot_count; }
-const struct large_slot *os_large_slot(unsigned index) { return index < slot_count ? &slots[index] : 0; }
 
 /* A refusal leaves the reason in the failure record (the value is 0x2000 + the number of the refusing step). */
 int os_large_prepare(void);
@@ -669,36 +632,22 @@ static int large_failed(unsigned step)
     board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD), 0x2000u + step, (const void *)os_large_prepare);
     return 0;
 }
+/* Takes, before the scheduler starts, the memory of the owners that the application's tasks read or write from their
+ * first instruction (owner-memory.h), in order: the GPU client and peer records, the thermal readings, DMA0's copy pages,
+ * the result record and the host reply pages. Everything a device class shares with the application later comes at its
+ * open (os_memory_held_acquire), and the application's heap and blocks while it runs. */
 int os_large_prepare(void)
 {
-    size_t record_bytes = 0;
-    large_records = os_session_extent(SS_EXTENT_LARGE, &record_bytes);
-    unsigned count = (unsigned)(record_bytes / sizeof(struct ss_large_region));
     if (admitted) return large_failed(1);
-    /* The application's regions and published result record come from the ledger. */
     if (!ledger_prepare()) return large_failed(3);
-    if (large_admit_with(&region_allocator, application_owner, large_records, count, slots, count)) return large_failed(7);
-    /* The NPU's reservation comes from what the regions left: the largest extent it can address, trimmed to what the runtime
-     * places. It belongs to the application. A refusal is recorded and leaves the NPU unprepared
-     * (os_npu_start refuses); it does not stop the application. */
-    if (!os_npu_pool_prepare(&ledger, application_owner)) return large_failed(9);
-    /* The device owners whose memory the application's tasks reach take it now (owner-memory.h): GPU client and peer
-     * records, thermal readings, granted I2S PCM and DMA copy buffers. */
     os_gpu_client_memory();
-    extern int os_dma_memory(void) __attribute__((weak));
-    if (!os_thermal_memory() || !os_audio_capture_memory() ||
-        (os_dma_memory && !os_dma_memory())) return large_failed(10);
+    if (!os_thermal_memory()) return large_failed(10);
+    /* DMA0's pool is built before the scheduler and backs the RAM-copy channel with pages the application writes
+     * (apps/os/dma.c), so they are taken here. */
+    if (!os_dma_memory()) return large_failed(14);
     /* Results and responses the application writes for the host (apps/os/application.c). */
     if (!os_result_memory() || !os_host_memory()) return large_failed(11);
-    /* Every output starts zeroed, in the window as in upper memory, which the kernel's tables map at EL1. */
-    {
-        unsigned outputs = 0;
-        const struct ss_output_fact *out = os_session_outputs(&outputs);
-        for (unsigned i = 0; i < outputs; ++i) memset((void *)(uintptr_t)out[i].address, 0, (size_t)out[i].bytes);
-    }
-    slot_count = count;
     admitted = 1;
-    for (unsigned i = 0; i < count; ++i) os_large_report(&slots[i]);
     return 1;
 }
 
@@ -710,7 +659,7 @@ int os_large_prepare(void)
 #include <stdatomic.h>
 
 /* The ledger's lock: the kernel's critical section, which also works before the scheduler starts. Run-time allocations (the NPU
- * service's tables, a published device range) take it; admission takes it too, uncontended. The ledger releases it while a
+ * service's tables, a published device range) take it; the preparation before the scheduler takes it too, uncontended. The ledger releases it while a
  * chunk's cache policy changes (umem convert_range), so no caller may hold another critical section around a request that can
  * convert: the release would change nothing and the conversion would run with interrupts masked. */
 static void ledger_lock(void *ctx) { (void)ctx; taskENTER_CRITICAL(); }
@@ -834,7 +783,7 @@ static char kernel_space;
 #define HELD 0x80u
 _Static_assert(!(HELD & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED)),
                "the held mark is outside the access bits");
-static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap_end, uint64_t *base,
+static int acquire(uint64_t bytes, unsigned access, unsigned held, uint32_t devices, uint64_t heap_end, uint64_t *base,
                    struct os_memory_prepare_times *times)
 {
     const unsigned cpu = access & (APP_REGION_READ | APP_REGION_WRITE), uncached = access & SS_ACCESS_UNCACHED;
@@ -851,9 +800,10 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap
                              .owner = application_owner, .access = (uint8_t)((access & ~cpu_only) | (held ? HELD : 0)),
                              .base = heap_end, .phys_min = heap_end, .flags = cpu_only ? UMEM_CPU_ONLY : 0,
                              .policy = uncached ? UMEM_NC : UMEM_WB,
-                             /* GPU memory takes the GPU's ledger attributes: its device limit (umem_device_limit_set)
-                              * and the 256 KiB page alignment of BRN 71317. */
-                             .device_mask = gpu ? UMEM_DEV_GPU : 0};
+                             /* Held memory takes the ledger attributes of the devices that reach it (UMEM_DEV_*), and
+                              * GPU memory the GPU's: its device limit (umem_device_limit_set) and the 256 KiB page
+                              * alignment of BRN 71317. */
+                             .device_mask = devices | (gpu ? UMEM_DEV_GPU : 0)};
     if (heap_end && !(heap_end & (APP_REGION_BLOCK - 1))) r.flags |= UMEM_AT;
     int s = umem_alloc(&ledger, &r, &b);
     if (s && (r.flags & UMEM_AT)) {
@@ -875,7 +825,7 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap
         };
     } else {
         /* The zeroing is the caller's own work: for the main task it is progress (a no-op for any other task). */
-        while ((s = umem_prepare_step(&ledger, &b, APP_REGION_BLOCK)) == 0) board_service_progress(OS_SERVICE_APPLICATION);
+        while ((s = umem_prepare_step(&ledger, &b, APP_REGION_BLOCK)) == 0) board_service_progress(OS_TASK_APPLICATION);
     }
     uint64_t address;
     /* Write-back memory the GPU writes is the one extent the CPU maps read-only (the space above); every other extent keeps
@@ -894,11 +844,11 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap
 }
 int os_large_acquire(uint64_t bytes, unsigned access, uint64_t heap_end, uint64_t *base,
                      struct os_memory_prepare_times *times)
-{ return acquire(bytes, access, 0, heap_end, base, times); }
-int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base)
-{ return acquire(bytes, access, 1, 0, base, NULL); }
-/* Only an extent that os_large_acquire mapped has the CPU space's mapping record, so the stack, the regions and the NPU pool,
- * which admission placed, are refused. Memory that a device space maps, such as a GPU queue's lease, stays: the ledger
+{ return acquire(bytes, access, 0, 0, heap_end, base, times); }
+int os_large_acquire_held(uint64_t bytes, unsigned access, uint32_t devices, uint64_t *base)
+{ return acquire(bytes, access, 1, devices, 0, base, NULL); }
+/* Only an extent that os_large_acquire mapped has the CPU space's mapping record, so the stacks and the owners' memory
+ * are refused. Memory that a device space maps, such as a GPU queue's lease, stays: the ledger
  * would refuse to free it, so the CPU mapping is left as it is. Memory a device class holds is given back only by that
  * class (held 1), and the class's memory only so. */
 int os_large_release(uint64_t base, unsigned held)
@@ -917,13 +867,12 @@ int os_large_release(uint64_t base, unsigned held)
     return s ? s : umem_free(&ledger, &b);
 }
 
-/* A GPU queue lease (platform/a733/gpu_queue.c): memory that os_large_acquire took with GPU access, or an input of the
- * session that starts on a 2 MiB block, which the GPU reads: its blocks hold no other input or output, and nothing writes
- * them after the upload. The access is the SS_ACCESS_* bits.
+/* A GPU queue lease (platform/a733/gpu_queue.c): memory that os_large_acquire took with GPU access. The access is the
+ * SS_ACCESS_* bits.
  *
- * The queue builds its GPU tables once, from its leases, and keeps them for the session. A lease of acquired memory is
- * therefore recorded in the ledger as a mapping in that context's device space. The record makes
- * os_large_release refuse the memory while the context holds it. Each context removes its own record. */
+ * The queue builds its GPU tables once, from its leases, and keeps them. A lease is therefore recorded in the ledger
+ * as a mapping in that context's device space. The record makes os_large_release refuse the memory while the context
+ * holds it. Each context removes its own record. */
 static int queue_map(void *space, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
 {
     (void)space; (void)bytes; (void)prot;
@@ -931,31 +880,9 @@ static int queue_map(void *space, const struct umem_buf *b, uint64_t offset, uin
     return UMEM_OK;
 }
 static const struct umem_space_ops queue_space_ops = {UMEM_SPACE_DEVICE, queue_map, 0, 0, 0};
-static int input_on_blocks(uint64_t address, uint64_t *bytes)
-{
-    unsigned inputs = 0, outputs = 0;
-    const struct ss_input_fact *in = os_session_inputs(&inputs);
-    const struct ss_output_fact *out = os_session_outputs(&outputs);
-    if (address & (APP_REGION_BLOCK - 1)) return 0;
-    for (unsigned i = 0; i < inputs; ++i) {
-        if (in[i].address != address || !in[i].bytes) continue;
-        const uint64_t end = (address + in[i].bytes + APP_REGION_BLOCK - 1) & ~(uint64_t)(APP_REGION_BLOCK - 1);
-        for (unsigned j = 0; j < inputs; ++j)
-            if (j != i && in[j].address < end && in[j].address + in[j].bytes > address) return 0;
-        for (unsigned j = 0; j < outputs; ++j)
-            if (out[j].address < end && out[j].address + out[j].bytes > address) return 0;
-        *bytes = end - address;
-        return 1;
-    }
-    return 0;
-}
 int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access)
 {
     if (!context || !bytes || !access) return 0;
-    if (input_on_blocks(address, bytes)) {
-        *access = SS_ACCESS_READ | SS_ACCESS_GPU_READ;
-        return 1;
-    }
     struct umem_buf b;
     struct umem_extent e;
     if (!admitted || umem_lookup(&ledger, address, &b) || umem_describe(&ledger, &b, &e, 0) ||
@@ -972,8 +899,6 @@ int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, u
 
 int os_large_gpu_lease_drop(const void *context, uint64_t address)
 {
-    uint64_t bytes;
-    if (input_on_blocks(address, &bytes)) return 1;
     struct umem_buf b;
     SS_STACK_TABLE(umem_space_unmap.unmap, queue_space_ops, unmap);
     SS_STACK_TABLE(umem_space_unmap.flush, queue_space_ops, flush);
@@ -987,15 +912,6 @@ volatile uint64_t os_space_app_init_cores;
 /* The application's tag: its address marks an application task (include/os_space.h). */
 const uint64_t os_space_application_tag = 1;
 
-/* A task waiting for a region: a node on its stack, linked into the list while the wait lasts, inside the kernel
- * critical section that the loader's wake-up takes. */
-struct large_waiter { TaskHandle_t task; unsigned region, gave; struct large_waiter *next; };
-static struct large_waiter *large_waiters;
-
-struct large_slot *os_large_slot_mutable(unsigned index) { return index < slot_count ? &slots[index] : 0; }
-const struct ss_large_region *os_large_record(unsigned index)
-{ return index < slot_count ? &large_records[index] : 0; }
-
 const uint64_t *os_large_tag(void) { return &os_space_application_tag; }
 /* Every task of the application carries the tag: it tells the runtime that index 0 of the task is the application's, and
  * the kernel places a tagged task below the service tasks on a service core (include/os_space.h os_space_placed_priority). */
@@ -1005,68 +921,33 @@ void ss_large_attach(void *task)
     if (task) vTaskSetApplicationTaskTag((TaskHandle_t)task, (TaskHookFunction_t)(uintptr_t)os_large_task_tag());
 }
 
-static unsigned state_of(unsigned i) { return __atomic_load_n(&slots[i].state, __ATOMIC_ACQUIRE); }
-
-void *ss_large_base(unsigned index, size_t *bytes)
+/* The application's extent that holds address, for a device class that is handed a buffer by address (a G2D surface, a
+ * video frame): its base, size and SS_ACCESS_* bits. 0 when address is not in memory the application took with
+ * ss_memory_acquire or a device class holds for it. */
+struct extent_search { uint64_t address; struct umem_extent found; };
+static int extent_match(void *ctx, const struct umem_extent *e)
 {
-    if (index >= slot_count || state_of(index) != SS_LARGE_READY) return 0;
-    if (bytes) *bytes = (size_t)slots[index].bytes;
-    return (void *)(uintptr_t)slots[index].base;
+    struct extent_search *x = ctx;
+    if (x->address < e->base || x->address - e->base >= e->bytes) return 0;
+    x->found = *e;
+    return 1;
+}
+int os_large_extent(uint64_t address, uint64_t *base, uint64_t *bytes, unsigned *access)
+{
+    if (!admitted || umem_owner_of(&ledger, address) != application_owner) return 0;
+    struct extent_search x = {.address = address};
+    (void)umem_for_each(&ledger, application_owner, SS_STACK_BIND(umem_for_each.fn, extent_match), &x);
+    if (!x.found.bytes) return 0;
+    if (base) *base = x.found.base;
+    if (bytes) *bytes = x.found.bytes;
+    if (access) *access = x.found.access & ~HELD;
+    return 1;
 }
 
-int ss_large_status(unsigned index, struct ss_large_status *out)
-{
-    if (index >= slot_count || !out) return -1;
-    out->state = state_of(index);
-    out->error = slots[index].error;
-    out->loaded = __atomic_load_n(&slots[index].loaded, __ATOMIC_RELAXED);
-    out->total = slots[index].total;
-    uint64_t end = slots[index].finished_us ? slots[index].finished_us : 0;
-    out->elapsed_us = end ? end - slots[index].started_us : 0;
-    out->copy_us = slots[index].copy_us; out->digest_us = slots[index].digest_us;
-    return 0;
-}
-
-void os_large_finish(unsigned index, unsigned state, uint32_t error)
-{
-    if (index >= slot_count) return;
-    slots[index].error = error;
-    __atomic_store_n(&slots[index].state, state, __ATOMIC_RELEASE);
-#ifdef SUNSTONE_SYSINFO
-    os_obs_large(index);
-#endif
-    taskENTER_CRITICAL();           /* a waiter leaves the list in the same critical section */
-    for (struct large_waiter *w = large_waiters; w; w = w->next)
-        if (w->region == index) {
-            w->gave = 1;
-            xTaskNotifyGiveIndexed(w->task, SS_NOTIFY_DEADLINE);
-        }
-    taskEXIT_CRITICAL();
-}
-
-int ss_large_wait(unsigned index, uint64_t timeout_us)
-{
-    if (index >= slot_count) return -1;
-    struct large_waiter self = {xTaskGetCurrentTaskHandle(), index, 0, 0};
-    taskENTER_CRITICAL();
-    self.next = large_waiters;
-    large_waiters = &self;
-    taskEXIT_CRITICAL();
-    TickType_t ticks = (TickType_t)((timeout_us + 999) / 1000), start = xTaskGetTickCount();
-    int result = 0;
-    for (;;) {
-        unsigned state = state_of(index);
-        if (state == SS_LARGE_READY) { result = 1; break; }
-        if (state == SS_LARGE_FAILED) { result = -1; break; }
-        TickType_t used = xTaskGetTickCount() - start;
-        if (used >= ticks) break;
-        (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE, pdTRUE, ticks - used);
-    }
-    taskENTER_CRITICAL();
-    for (struct large_waiter **w = &large_waiters; *w; w = &(*w)->next)
-        if (*w == &self) { *w = self.next; break; }
-    /* A notification the loader gave after the wait returned would end the application's next wait on index 0. */
-    if (self.gave) (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE, pdTRUE, 0);
-    taskEXIT_CRITICAL();
-    return result;
-}
+/* The "large" start entry (apps/os/os-services.h): the card's pins, which its SD binding declares (apps/os/large_sd.c),
+ * and the card owner's stop registration. The application's run-time memory needs no service: each call runs on the
+ * calling task (apps/os/memory.c). */
+extern int os_large_sd_pins(struct a733_pin_handoff *pins) __attribute__((weak));
+extern int os_sd_quiesce_register(void) __attribute__((weak));
+int os_large_pins(struct a733_pin_handoff *pins) { return os_large_sd_pins ? os_large_sd_pins(pins) : 1; }
+int os_large_start(void) { return !os_sd_quiesce_register || os_sd_quiesce_register(); }

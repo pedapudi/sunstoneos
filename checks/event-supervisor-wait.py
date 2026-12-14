@@ -12,14 +12,14 @@ from harness import CLANG, environment
 ROOT=Path(__file__).resolve().parents[1]
 GATE_RUNS=[['--output','{output}']]
 CHECK_INPUTS=['apps/os/supervisor-wait.c','apps/os/supervisor-wait.h',
-    'apps/board/main.c','apps/os/main.patch','apps/os/os-services.h','cmake/sunstone-os-core.cmake',
+    'apps/os/main.c','apps/os/os-services.h','cmake/sunstone-os-core.cmake',
     'checks/event-supervisor-wait.c','checks/event-supervisor-wait.py',
     'runtime/deadline.c','include/sunstone_deadline.h','checks/host_rtos.py',
     'checks/host/host_rtos.c','checks/host/host_rtos.h','checks/host/host_deadline.c']
 
 
 def binding(source):
-    body=source.split('#elif defined(SUNSTONE_A733_OS)\nstatic void supervise',1)[1].split('\n#else\n',1)[0]
+    body=source.split('\nstatic void supervise(void *unused)\n{',1)[1].split('\n}\n',1)[0]
     assert 'if(!os_supervisor_wait_init(&wait))' in body
     assert 'if(os_supervisor_wait_next(&wait)<0)' in body
     assert 'vTaskDelay' not in body
@@ -32,12 +32,7 @@ def main():
     parser.add_argument('--cases',nargs='*',help='Run only named scenarios when resuming.')
     parser.add_argument('--controls',nargs='*',help='Run only named negative controls when resuming.')
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=False)
-    generated=args.output/'main.c'
-    patched=subprocess.run(['patch','--batch','--fuzz=0','--output',str(generated),
-        str(ROOT/'apps/board/main.c'),str(ROOT/'apps/os/main.patch')],capture_output=True,text=True)
-    (args.output/'patch.log').write_text(patched.stdout+patched.stderr)
-    assert not patched.returncode,patched.stderr
-    caller=generated.read_text();binding(caller)
+    caller=(ROOT/'apps/os/main.c').read_text();binding(caller)
     try:
         binding(caller.replace('if(os_supervisor_wait_next(&wait)<0)','if(0)'))
     except AssertionError:

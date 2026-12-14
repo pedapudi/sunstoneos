@@ -22,7 +22,7 @@ def module(name, path):
 
 
 def rodata_block(elf):
-    """The OS image's read-only, execute-never 2 MiB block, from the link script's __os_rodata_block (apps/os/sealed-link.patch)."""
+    """The OS image's read-only, execute-never 2 MiB block, from the link script's __os_rodata_block (apps/os/link.patch)."""
     found = [s for s in elf.symbols if s['name'] == '__os_rodata_block']
     assert len(found) == 1 and found[0]['value'] % (1 << 21) == 0, 'missing or misaligned __os_rodata_block'
     return found[0]['value'], found[0]['value'] + (1 << 21)
@@ -76,13 +76,13 @@ def check(image, application=None):
     elf = Elf(image.read_bytes())
     # Returning launchers save mutable image RAM. C++ metadata and linker
     # orphans must not introduce writable sections into the read-only blocks.
-    # The one exception is the sealed session (apps/os/sealed.c): a NOLOAD section last in the RODATA block, written only by
+    # The one exception is the boot record (apps/os/admission.c): a NOLOAD section last in the RODATA block, written only by
     # EL3 with translation off, which EL1 and EL0 map read-only and execute-never.
     RODATA = rodata_block(elf)
-    sealed = [s for name, s in zip(elf.names, elf.sections) if name == '.sealed']
-    assert len(sealed) == 1 and sealed[0][1] == 8 and sealed[0][2] & 3 == 3 and \
-        RODATA[0] <= sealed[0][3] < sealed[0][3] + sealed[0][5] <= RODATA[1], 'the sealed session must be NOLOAD inside RODATA'
-    writable = [s for name, s in zip(elf.names, elf.sections) if s[2] & 3 == 3 and s[5] and s[3] < 0x42000000 and name != '.sealed']
+    record = [s for name, s in zip(elf.names, elf.sections) if name == '.os_boot']
+    assert len(record) == 1 and record[0][1] == 8 and record[0][2] & 3 == 3 and \
+        RODATA[0] <= record[0][3] < record[0][3] + record[0][5] <= RODATA[1], 'the boot record must be NOLOAD inside RODATA'
+    writable = [s for name, s in zip(elf.names, elf.sections) if s[2] & 3 == 3 and s[5] and s[3] < 0x42000000 and name != '.os_boot']
     assert all(RODATA[1] <= s[3] < s[3] + s[5] <= 0x42000000 for s in writable), \
         'allocated writable section outside image RAM'
     defined = [s for s in elf.symbols if s['name'] and s['shndx'] not in (0, 0xfff1)]
@@ -123,11 +123,12 @@ def check(image, application=None):
         pointer = struct.unpack_from('<Q', read('ss_application'))[0]
         application = elf.cstring(pointer) if pointer else 'none'
     names_defined = {symbol['name'] for symbol in defined}
-    # The session carries its lifetime (tools/session.py), so a returning image's watchdog marker carries none: version 3
-    # with a zero last word.
+    # An OS run has no length of its own, so the image's watchdog marker carries none: version 4, four words
+    # (apps/os/cpu-return.c).
     if application != 'none' and 'os_cpu_return_watchdog' in names_defined:
-        marker = struct.unpack_from('<5Q', read('os_cpu_return_watchdog'))
-        assert marker[1] == 3 and marker[4] == 0, 'the watchdog marker is not version 3 with no lifetime: %r' % (marker,)
+        raw = read('os_cpu_return_watchdog')
+        assert len(raw) == 32 and struct.unpack_from('<4Q', raw)[1] == 4, \
+            'the watchdog marker is not version 4 with no lifetime: %r' % (raw.hex(),)
     features = {'audio': 'os_audio_stream_open', 'radio': 'os_radio_start',
                 'npu': 'os_npu_start', 'gpu_queue': 'os_gpu_queue_start',
                 'cpu_clock': 'os_cpu_clock_step', 'perf_modes': 'os_perf_boot_mode'}
@@ -135,7 +136,7 @@ def check(image, application=None):
               **{name: symbol in names_defined for name, symbol in features.items()},
               'build_id': read('a733_smp_build_id').hex(),
               'image_sha256': hashlib.sha256(image.read_bytes()).hexdigest()}
-    service_data = read('os_services')
+    service_data = read('os_task_rows')
     assert len(service_data) % 16 == 0 and len(service_data) >= 7 * 16, 'supervision table geometry'
     services = []
     for offset in range(0, len(service_data), 16):
@@ -179,34 +180,6 @@ def memory_routines(objects, nm, image):
             'both': sorted(set(strict) & set(unaligned))}
 
 
-def breadcrumb_lifetime(elf):
-    """The public diagnostic header reads only the sealed four-byte lifetime.
-
-    The sealed-session check separately verifies the EL0 read-only mapping
-    and cache publication. This check admits no other sealed-session symbol.
-    """
-    def one(name):
-        found = [s for s in elf.symbols if s['name'] == name and s['shndx'] != 0]
-        assert len(found) == 1, 'breadcrumb lifetime: ambiguous or absent ' + name
-        return found[0]
-    alias, owner = one('os_crumb_lifetime'), one('os_sealed')
-    RODATA = rodata_block(elf)
-    offset_header = Path(__file__).resolve().parents[1] / 'apps/os/sealed-lifetime.h'
-    offset = int(re.search(r'#define OS_SEALED_LIFETIME_OFFSET (\d+)', offset_header.read_text()).group(1))
-    sections = [(i, s) for i, (name, s) in enumerate(zip(elf.names, elf.sections)) if name == '.sealed']
-    assert len(sections) == 1, 'breadcrumb lifetime: ambiguous sealed section'
-    index, section = sections[0]
-    assert alias['bind'] == owner['bind'] == 1 and alias['type'] == owner['type'] == 1 and \
-        alias['size'] == 4 and alias['shndx'] == owner['shndx'] == index and \
-        alias['value'] == owner['value'] + offset and alias['value'] % 4 == 0 and \
-        owner['value'] <= alias['value'] < alias['value'] + 4 <= owner['value'] + owner['size'] and \
-        section[1] == 8 and section[2] & 7 == 3 and \
-        RODATA[0] <= section[3] <= owner['value'] and \
-        owner['value'] + owner['size'] <= section[3] + section[5] <= RODATA[1], \
-        'breadcrumb lifetime: alias must name only the sealed lifetime word'
-    return 'os_crumb_lifetime'
-
-
 def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     """Applications may use their closure, public calls, FreeRTOS and C/C++."""
     linked = {symbol['name'] for symbol in elf.symbols if symbol['shndx'] != 0}
@@ -245,6 +218,13 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # semicolon and hide that declaration (the comment before ss_usb_serial_write in sunstone_app.h).
     header = re.sub(r'/\*.*?\*/|//[^\n]*', '', header, flags=re.S)
     public_calls = set(re.findall(r'\b((?:ss_|gpu_queue_|gpu_render_)[a-z0-9_]+)\s*\([^;{}]*\)\s*;', header))
+    # Two libraries that every image links and that act only on the caller's memory: the FAT32 writer (include/fat32_rw.h,
+    # drivers/storage/fat32_rw.c; its device is the caller's, such as the card from ss_card_open) and software SHA-256
+    # (include/a733_storage_digest.h). An application that formats or installs files on the card calls them; a second copy
+    # in the application would collide with the image's at link.
+    for library in ('fat32_rw.h', 'a733_storage_digest.h'):
+        text = re.sub(r'/\*.*?\*/|//[^\n]*', '', (kit / library).read_text(), flags=re.S)
+        public_calls |= set(re.findall(r'\b((?:fwr|storage_digest)_[a-z0-9_]+)\s*\([^;{}]*\)\s*;', text))
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
     # sample copy (include/sunstone_tlbi.h), which the scheduler measurement application reads.
     public_calls.add('sunstone_tlbi_sample')
@@ -265,8 +245,6 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # The unaligned memory routines are what an application's memcpy, memmove and memset call (runtime/memory_unaligned.c,
     # include/sunstone_relaxed_memory.h): the same contract as the C library's routines, and stateless.
     allowed |= {'ss_memcpy_unaligned', 'ss_memmove_unaligned', 'ss_memset_unaligned'}
-    if 'os_crumb_lifetime' in external:
-        allowed.add(breadcrumb_lifetime(elf))
     allowed |= {name for name in linked if re.match(r'^(?:[xv]|ux|ul|uc|pv|pc)[A-Z]', name)
                 or name == 'eTaskGetState'}
     # FreeRTOS configASSERT is a board-supplied kernel callback.
@@ -305,7 +283,6 @@ def main():
     parser.add_argument('--image', type=Path, required=True)
     parser.add_argument('--application', required=True)
     parser.add_argument('--build-id', type=Path, required=True)
-    parser.add_argument('--lifetime', choices=('supervised', 'return'), required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--application-objects', type=Path, nargs='*', default=[])
     parser.add_argument('--application-library', type=Path, action='append', default=[])
@@ -328,7 +305,7 @@ def main():
         print('FAIL OS image link:', error, file=sys.stderr)
         return 1
     result.update(passed=True, application=args.application, target=args.image.stem,
-                  lifetime=args.lifetime, build_id=args.build_id.read_text().strip(),
+                  build_id=args.build_id.read_text().strip(),
                   image_sha256=hashlib.sha256(args.image.read_bytes()).hexdigest())
     args.output.write_text(json.dumps(result, indent=2) + '\n')
     print('PASS OS image link:', args.application, len(result['interrupts']), 'interrupts,',

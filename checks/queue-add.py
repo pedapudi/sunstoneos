@@ -17,7 +17,7 @@ a = p.parse_args()
 a.build.mkdir(parents=True, exist_ok=True)
 fixture = r'''
 #include "sunstone_app.h"
-void queue_add_main(const struct ss_grant *grant);
+void queue_add_main(void);
 #include "gpu_queue.h"
 #include <assert.h>
 #include <setjmp.h>
@@ -106,7 +106,7 @@ void __real_vTaskDelay(TickType_t n);
 void __wrap_vTaskDelay(TickType_t n) { assert(n == 1);++delays;__real_vTaskDelay(n); }
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
-int ss_live(void) { return mode == 16 && delays == 2 ? -1 : 1; }
+int ss_stop_requested(void) { return mode == 16 && delays == 2; }
 void ss_progress(void) { ++progress; }
 _Noreturn void ss_fail(uint32_t detail) { terminal=detail;longjmp(done,1); }
 _Noreturn void ss_finish(const void *data, size_t bytes)
@@ -121,10 +121,8 @@ static void scenario(void *arg)
 {
     char **argv = arg;mode=(unsigned)strtoul(argv[1],0,10);fail_at=(unsigned)strtoul(argv[2],0,10);
     assert(fail_at >= 1 && fail_at <= QUEUE_ADD_JOBS);
-    struct ss_grant g={.devices=SS_DEVICE_GPU};
     output[65]=0x12345678;output[66]=0x87654321;
-    if(mode == 1) g.devices=0;
-    if(!setjmp(done)) queue_add_main(&g);
+    if(!setjmp(done)) queue_add_main();
     unsigned expected=mode <= 7 ? mode : mode == 10 ? 6 : 5;
     if(mode == 4 || mode == 16 || mode == 17) expected=0x400u | (fail_at << 4) | GPU_QUEUE_PARKED;
     if(mode >= 11 && mode <= 14) {
@@ -136,7 +134,7 @@ static void scenario(void *arg)
     if(mode == 18) expected=0x400u | (fail_at << 4) | GPU_QUEUE_REFUSED;
     unsigned expected_submits=mode == 0 || mode == 7 || mode == 15 ? QUEUE_ADD_JOBS : mode >= 4 ? fail_at : 0;
     unsigned expected_waits=mode == 4 || (mode >= 11 && mode != 15) ? fail_at-1 : expected_submits;
-    assert(terminal == expected && creates == (mode != 1));
+    assert(terminal == expected && creates == 1);
     assert(submits == expected_submits && waits == expected_waits);
     assert(closes == (mode == 0 || mode == 7 || mode == 15));
     assert(progress == submits + delays && attempts == submits + delays);
@@ -155,11 +153,12 @@ import host_rtos
 from harness import environment
 flags=['-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'include')]
 cases=[]
-case_names=['success-with-partial-workgroup-and-unsigned-wrap','missing-device','create-refused',
+# Mode 1 is unused: it was the missing device grant, which no longer exists (the queue's create reports an absent GPU).
+case_names=['success-with-partial-workgroup-and-unsigned-wrap',None,'create-refused',
             'lease-address-mismatch','submit-parked','wait-timeout','wrong-output','close-fault',
             'wrong-completion-sequence','fault-completion','stale-output',
             'submit-busy','submit-refused','submit-fault','submit-timeout',
-            'parked-then-ready','parked-session-ended','parked-tick-wrap-deadline','parked-then-refused']
+            'parked-then-ready','parked-stop-requested','parked-tick-wrap-deadline','parked-then-refused']
 link=['-Wl,--wrap=vTaskDelay']
 def run_case(binary,mode,fail_at):
     done=subprocess.run([str(binary),str(mode),str(fail_at)],capture_output=True,text=True,
@@ -173,7 +172,7 @@ for jobs,definitions in [(1,[]),(8,['QUEUE_ADD_JOBS=8'])]:
     wrap=host_rtos.build(a.build/'kernel-wrap',[a.build/'fixture.c',ROOT/'apps/queue-add/main.c'],
                          'queue-add-wrap-'+str(jobs),defines=definitions+['configINITIAL_TICK_COUNT=(UINT64_MAX-100)'],
                          includes=[],link=link)
-    injected=[(mode,1) for mode in range(19)]
+    injected=[(mode,1) for mode in range(19) if mode != 1]
     if jobs == 8:injected += [(mode,8) for mode in (4,5,6,8,9,10,11,12,13,14,15,16,17,18)]
     for mode,fail_at in injected:
         assert run_case(wrap if mode == 17 else binary,mode,fail_at)==0,(jobs,mode,fail_at)
@@ -181,8 +180,8 @@ for jobs,definitions in [(1,[]),(8,['QUEUE_ADD_JOBS=8'])]:
     subprocess.run([a.cc,*flags,*['-D'+d for d in definitions],'--target=aarch64-none-elf','-ffreestanding','-mgeneral-regs-only',
                     '-I'+str(host_rtos.KERNEL/'include'),'-I'+str(host_rtos.KERNEL/'portable/GCC/ARM_AARCH64_SRE'),
                     '-c',str(ROOT/'apps/queue-add/main.c'),'-o',str(a.build/('queue-add-'+str(jobs)+'.o'))],check=True)
-# Negative control: a wait that ignores the session end must fail the parked-session-ended case.
-mutant=host_rtos.mutated(a.build,'apps/queue-add/main.c','ss_live() < 0 || ','0 || ')
+# Negative control: a wait that ignores a stop must fail the parked-stop-requested case.
+mutant=host_rtos.mutated(a.build,'apps/queue-add/main.c','ss_stop_requested() || ','0 || ')
 control=host_rtos.build(a.build/'kernel',[a.build/'fixture.c',mutant],'queue-add-control',includes=[ROOT/'apps/queue-add'],
                         link=link,flags=['-w'])
 assert run_case(control,16,1)!=0,'control passed'

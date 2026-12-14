@@ -1,5 +1,7 @@
 # SunstoneOS code redesign and clean-up
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 This report covers the structure of the SunstoneOS code base at commit
 `70a4e63`. It describes how the boot path, kernel ports, drivers, shared
 providers, supervised applications, build and host tools fit together. It then
@@ -73,7 +75,7 @@ controllers use this pattern.
 
 ### 1.3 Supervised applications
 
-[apps/board](../../apps/board/) is the shared board composition. It
+[apps/os](../../apps/os/) is the shared board composition. It
 constructs every provider inside one structure, `struct a733_native_usb`
 ([include/a733_native_usb.h](../../include/a733_native_usb.h)), and runs the
 USB0 vendor channel that carries evidence to the host, the Type-C
@@ -82,7 +84,7 @@ session is a page uploaded by the host at `0x41f00000`, copied into private
 memory and checked against a SHA-256 digest held in the contract.
 
 A device application plugs into the board through three functions declared in
-[apps/board/application.h](../../apps/board/application.h):
+[apps/os/board.h](../../apps/os/board.h):
 `board_application_task_privileged`, `board_application_pins` and
 `board_application_start`. Each application also supplies:
 
@@ -189,7 +191,7 @@ three symbols, so any two of them collide at link time. Their validators also
 conflict: the monitor requires session workload 2, while the mimus-board image
 refuses anything other than workload 0 or 4. Some multi-device images already
 exist, built by hand: the accelerator image (GPU and NPU,
-[docs/accelerator-composition.md](../accelerator-composition.md)), the
+[docs/accelerator-composition.md](../history/accelerator-composition-20261213.md)), the
 monitor (ADC and thermal), mimus-board workload 4 (keyboard, recognition and
 storage) and gpu-display. Each new combination needs a new bespoke
 application that redoes the session envelope, owner identifiers, pin and
@@ -210,16 +212,16 @@ application (`gpu-5`).
 
 ### Evidence
 
-- [apps/board/main.c](../../apps/board/main.c) lines 331-333 call
+- apps/os/main.c lines 331-333 call
   `board_application_start()` and panic on failure.
-- [apps/npu-convolution/native.c](../../apps/npu-convolution/native.c)
+- `apps/npu-convolution/native.c` (since removed)
   lines 195-196 return pointers into the NPU application's own clock,
   registry, locks, GPU manager and PMIC.
-- [cmake/a733-camera-application.cmake](../../cmake/a733-camera-application.cmake)
+- cmake/a733-camera-application.cmake
   lines 9-31 copy and filter the storage-maintenance sources.
 - [drivers/gpu/pvr_gpu_service.c](../../drivers/gpu/pvr_gpu_service.c)
   line 544 calls `gpu_application_disposal_get()`, defined in
-  [apps/gpu-render/main.c](../../apps/gpu-render/main.c).
+  apps/gpu-render/main.c.
 
 ### Proposed design
 
@@ -263,7 +265,7 @@ share.
 
 - **Memory reservation order.** The accelerator image requires the NPU to
   take the first 790 WB pages at `0x41600000` before any GPU allocation
-  ([apps/accelerators/main.c](../../apps/accelerators/main.c) lines 12-15). A
+  (apps/accelerators/main.c lines 12-15). A
   merged image must keep that order and fit the board memory layout.
 - **GPU disposal.** Exact cleanup receipts, a stopped backend and a sole
   client stay required before disposal. Mixed-device images also need shared
@@ -320,7 +322,7 @@ Because behaviour depends on where each line lands, the copies differ:
 
 - Most device handlers run before the core check and the diagnostic-deadline
   exit. The USB2 handler runs after the deadline check and only on core 0.
-- The board USB2 route ([apps/board/host_irq_route.h](../../apps/board/host_irq_route.h))
+- The board USB2 route (apps/os/host_irq_route.h)
   refuses inherited pending or active state, checks the deadline, programs the
   route while distributor groups are disabled and reads back every register.
   The monitor, ADC, thermal and PWM routes do none of this.
@@ -342,12 +344,12 @@ application's `masked` flag, while the application's ISR masks it through
 
 ### Evidence
 
-- [apps/monitor/boot.patch](../../apps/monitor/boot.patch) replaces the
+- apps/monitor/boot.patch replaces the
   board's `board_identity_prepare` call and writes distributor registers for
   INTIDs 70 and 71 directly.
-- [apps/monitor/platform.patch](../../apps/monitor/platform.patch) inserts
+- apps/monitor/platform.patch inserts
   its dispatch before `unsigned c=core();` and the deadline check;
-  [apps/board/host_irq_platform.patch](../../apps/board/host_irq_platform.patch)
+  apps/os/host_irq_platform.patch
   inserts `if(interrupt==187 && !c)` after it.
 - [drivers/pwm/a733_pwm.c](../../drivers/pwm/a733_pwm.c) lines 244-247 write
   `GIC+0x108`.
@@ -410,7 +412,7 @@ two incompatible meanings:
 
 - In board images, `reserved[0]` is the session address, `reserved[1]` its
   size and `reserved[2..5]` its SHA-256
-  ([apps/board/session.c](../../apps/board/session.c) lines 20-27).
+  (apps/os/session.c lines 20-27).
 - In images with the 768 MiB extended device memory, the same words are the
   layout identifier, reservation identity and WB/NC bounds
   ([platform/a733/device_memory_layout.c](../../platform/a733/device_memory_layout.c)
@@ -469,7 +471,7 @@ reservation tables. The arena ends where the cold-boot monitor reservation
    move in the same step.
 4. Add the recognition layout header and replace the literal copies, including
    [apps/mimus/service.cc](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/apps/mimus/service.cc),
-   [apps/bluetooth/application.c](../../apps/bluetooth/application.c) and
+   apps/bluetooth/application.c and
    the `prepare.py` scripts of mimus, i2s and bluetooth.
 
 ### Requirements to preserve
@@ -501,7 +503,7 @@ disagree (`cpu-startup-4`):
 | Copy | `SCR_EL3` | `MDCR_EL3`, `MDCR_EL2` | `SCTLR_EL2` | Entry admission | Set/way invalidate at entry |
 | --- | --- | --- | --- | --- | --- |
 | [platform/a733/monitor.S](../../platform/a733/monitor.S) and [monitor.c](../../platform/a733/monitor.c) | `0x505` (RES1 bits 4-5 clear) | not written | `0` | none | yes |
-| [apps/storage-read-single-core/monitor.c](../../apps/storage-read-single-core/monitor.c) and [start.S](../../apps/storage-read-single-core/start.S) | `0x505` | not written | `0` | yes | yes |
+| apps/storage-read-single-core/monitor.c and start.S | `0x505` | not written | `0` | yes | yes |
 | [platform/a733/cpu_continue.S](../../platform/a733/cpu_continue.S), [platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S) | `0x535` (TF-A) | `MTPME`, `0` | RES1 | yes | no |
 
 The Arm architecture leaves the `MDCR` trap fields UNKNOWN after a warm
@@ -731,7 +733,7 @@ The checks around it are copied:
 - **NC DMA policy.** `dma_memory_accept` admits only WB memory, so the only NC
   DMA consumer (HDMI audio) carries a private admission and cache callback
   (`x-coherence-2`). This is a documented decision in
-  [docs/hdmi-audio.md](../hdmi-audio.md).
+  [docs/hdmi-audio.md](../history/hdmi-audio-20261213.md).
 
 ### Proposed design
 
@@ -835,8 +837,8 @@ configuration descriptors, the string table, the TinyUSB OS hooks, the
 `a733_usb_prepare` and poll hooks, transfer accounting in
 `tud_vendor_tx_cb` and the owner task loop. Thirty-two source files define
 `tud_descriptor_device_cb`; about 25 are close copies, and
-[apps/adc/usb0.c](../../apps/adc/usb0.c) and
-[apps/spi/usb0.c](../../apps/spi/usb0.c) differ only in names, magic and the
+apps/adc/usb0.c and
+apps/spi/usb0.c differ only in names, magic and the
 product string (`usb-2`, `x-bounds-3`). About 21 `usb0.c` files also build the
 same result frame (magic, version, result, epoch, generation, session digest,
 payload digest), and `apps/pcie/snapshot.c` and `apps/pcie-test/snapshot.c`
@@ -860,14 +862,14 @@ iteration. Three device `tusb_config.h` variants differ in FIFO sizes and
 `CFG_TUD_TASK_EVENTS_PER_RUN`.
 
 A dead generator expression on the USB2 host object library in
-[cmake/a733-board.cmake](../../cmake/a733-board.cmake) line 96 evaluates the
+cmake/a733-board.cmake line 96 evaluates the
 library's own name and is always false, which suggests per-image host objects
 that do not exist (`usb-10`).
 
 ### Proposed design
 
 Add one fixed-configuration service, `drivers/usb/usb0_service.c` (or
-`apps/board/result_usb.c`). It takes a `const` descriptor:
+`apps/os/result_usb.c`). It takes a `const` descriptor:
 
 - PID, product and serial strings, result magic;
 - `live()` and `fail()` callbacks supplied by the application;
@@ -1015,7 +1017,7 @@ a few correct a design choice inside the subsystem.
 - **Three hand-built consumers** (`dma-iommu-4`). The pool session, the UART
   application and HDMI audio each build startup, memory, adapter and service
   setup with their own protected-range literals. Proposal: generalize
-  [platform/a733/dma_pool_session.c](../../platform/a733/dma_pool_session.c)
+  [platform/a733/a733_dma_pool.c](../../platform/a733/a733_dma_pool.c)
   into a per-instance constructor that takes a `const` profile (jobs, FIFO
   ports, memory type, parent pool, supervision mode) with optional bootstrap
   task creation, and derive protected ranges from linker symbols. Keep each
@@ -1047,7 +1049,7 @@ a few correct a design choice inside the subsystem.
   geometry. Restate admission as a measured margin of less than one period
   and measure it on the board.
 - **HDMI audio reimplements I2S** (`audio-5`, medium).
-  [apps/hdmi-audio/native.c](../../apps/hdmi-audio/native.c) programs I2S3
+  apps/hdmi-audio/native.c programs I2S3
   itself, clears the interrupt status once and never reads it again, and
   sets TXEN before DRQ. Interim fix: read ISTA at the final stage and fail on
   underrun or overrun, and prime the FIFO or enable DRQ before TXEN.
@@ -1076,9 +1078,9 @@ a few correct a design choice inside the subsystem.
   platform powers domain 4 until it moves onto its row. Proposal: give
   the owner entries for those domains and move their writers onto rows.
 - **Framebuffer pipelines** (`display-5`, medium).
-  [apps/hdmi/framebuffer.c](../../apps/hdmi/framebuffer.c),
-  [apps/displayport/memory.c](../../apps/displayport/memory.c) and
-  [apps/gpu-display/display.c](../../apps/gpu-display/display.c) share lock
+  apps/hdmi/framebuffer.c,
+  apps/displayport/memory.c and
+  apps/gpu-display/display.c share lock
   wrappers, media-clock setup, IOMMU callbacks, DE configuration and the
   prepare/stop state machine; HDMI and DisplayPort differ in about 140 lines.
   Proposal: one retained-framebuffer provider (DE1, IOMMU master 8, media
@@ -1275,7 +1277,7 @@ Findings: `build-system-8`, `build-system-13`, `build-system-14`,
 - **Launcher generation** (`x-bounds-1`). About 14 `prepare.py` scripts
   rewrite the shared launcher's deadline, magic and session-size validation
   with unguarded `str.replace`. A missed anchor fails closed, because image
-  admission ([apps/board/admission.c](../../apps/board/admission.c) lines
+  admission (apps/os/admission.c lines
   91-94) rejects any deadline other than the configured ones, but the refusal
   is opaque.
 - **TinyUSB requirement** (`build-system-14`). The root guards TinyUSB use
@@ -1319,7 +1321,7 @@ Findings: `build-system-8`, `build-system-13`, `build-system-14`,
    `--fuzz=0` to reject existing hunks; regenerate them in the same change.
 2. Move build identities to the shared function. Every identity changes once.
 3. Convert the board-derived recipes in batches; count compile commands for
-   `apps/board/session.c` in `compile_commands.json` to confirm sharing.
+   `apps/os/session.c` in `compile_commands.json` to confirm sharing.
 4. Convert the single-core variants, starting with the stacked PWM patch.
 5. Convert launcher generation.
 
@@ -1343,7 +1345,7 @@ Findings: `host-tools-5`, `host-tools-6`, `host-tools-7`, `host-tools-11`,
 ### 14.1 Board access tools
 
 All physical access goes through the shared session function `run_session` in
-[tools/check-a733-smp-supervised.py](../../tools/check-a733-smp-supervised.py)
+tools/check-a733-smp-supervised.py
 and about 24 per-device wrappers.
 
 - **Copied claim validation** (`host-tools-6`, medium). Twenty-four wrappers
@@ -1371,7 +1373,7 @@ and about 24 per-device wrappers.
   under the old key.
 - **Unreachable success exit** (`host-tools-11`). After a capture,
   `run_session` holds board ownership in an endless loop, as
-  [docs/a733-smp-supervised.md](../a733-smp-supervised.md) documents, so its
+  [docs/a733-smp-supervised.md](../history/a733-smp-supervised-20261214.md) documents, so its
   final `print` and `return 0` never run. Proposal: print the summary inside
   `retain_after_capture` after saving and before quarantine, and remove the
   dead branch.
@@ -1461,7 +1463,7 @@ a stale record sends bring-up work to the wrong place.
 | `npu-11` | [docs/npu-controller.md](../npu-controller.md), [docs/npu-native.md](../npu-native.md), [docs/npu-mmu.md](../npu-mmu.md), [docs/npu.md](../npu.md) | The components are linked into several board images; size comments are per profile; an interrupt profile exists |
 | `video-11` | [docs/video-codecs.md](../video-codecs.md) | H.264 decode includes VGA and full-HD Baseline streaming and a High-profile build; HEVC is partial and unintegrated |
 | `clock-power-pins-14` | [docs/clock-leases.md](../clock-leases.md) | Document LRADC (bit 72) and RTC32K (bit 73); bits 74-127 are invalid |
-| `supervisor-apps-14` | [docs/board-application.md](../board-application.md), [include/a733_board_application.h](../../include/a733_board_application.h) | Header word 1 is the payload kind 1-4; radio profile versions 3-6 are 1,872 bytes; describe the full workload range; remove the duplicate `_Static_assert` |
+| `supervisor-apps-14` | [docs/history/board-application-20261213.md](../history/board-application-20261213.md), [include/a733_board_application.h](../../include/a733_board_application.h) | Header word 1 is the payload kind 1-4; radio profile versions 3-6 are 1,872 bytes; describe the full workload range; remove the duplicate `_Static_assert` |
 | `bringup-gaps-13` | [docs/bringup-sequence.md](../bringup-sequence.md) | Watchdog expiry does not gate unrelated work ([docs/goal.md](../goal.md) line 33); keep the recovery gate on persistent writes and describe the BOOT/GND procedure as documented but not yet qualified |
 
 ## 16. Recommended order of work

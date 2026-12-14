@@ -1,7 +1,6 @@
 include_guard(GLOBAL)
 
-# Application sources are compiled independently of the OS, so one application can be used by images with different
-# lifetimes. The name names the entry points, <name>_main and the optional <name>_init, with '-' replaced by '_'
+# Application sources are compiled independently of the OS image that links them. The name names the entry points, <name>_main and the optional <name>_init, with '-' replaced by '_'
 # (include/sunstone_app.h). LIBRARIES lists what the application links, the OS services with large dependencies among
 # them (cmake/sunstone-image.cmake). AREA_LIBRARIES lists the application-side libraries to place with its code.
 # RUNTIME_LIBRARIES lists platform runtime interfaces linked alongside the OS's C library.

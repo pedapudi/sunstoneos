@@ -24,26 +24,15 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
 #else
     for(unsigned i=0;i<6;++i)if(c->reserved[i])return A733_REFUSAL(A733_REFUSAL_DEVICE_MEMORY,0);
 #endif
-    /* Common timing and four-second watchdog lease checks. Resident images run
-     * with no diagnostic deadline and no FEL return; returning images reserve
-     * at least one second for reset after diagnostic stop. */
+    /* The arming and the startup bound (at most one second ahead), then WDT0's four-second window, armed so that its
+     * reset returns to FEL. The contract's diagnostic_deadline is not read: the image has no finish time, and the
+     * watchdog bounds a hang. */
     if(c->armed_at>now)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
     if(now>=c->startup_deadline || c->startup_deadline-now>A733_SMP_COUNTER_HZ)
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_STARTUP);
-#ifdef SUNSTONE_A733_RESIDENT
-    if(c->diagnostic_deadline!=A733_SMP_NO_DEADLINE)
-        return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_DIAGNOSTIC);
-    if(c->expires_at-c->armed_at!=4*A733_SMP_COUNTER_HZ || c->startup_deadline>=c->expires_at)
-        return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
-    const uint64_t fel_flag=0,redirect_flag=0,redirect_entry=0;
-#else
-    if(c->startup_deadline>=c->diagnostic_deadline || c->diagnostic_deadline>=c->expires_at ||
-       c->expires_at-c->diagnostic_deadline<A733_SMP_COUNTER_HZ)
-        return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_DIAGNOSTIC);
     if(c->expires_at-c->armed_at!=4*A733_SMP_COUNTER_HZ)
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
     const uint64_t fel_flag=UINT64_C(0x5aa5a55a),redirect_flag=UINT64_C(0xfa50392f),redirect_entry=0x20;
-#endif
     if(c->watchdog_mode!=0x41 || c->watchdog_configuration!=1 ||
        c->watchdog_output!=2 || c->fel_flag!=fel_flag ||
        c->redirect_flag!=redirect_flag || c->redirect_entry!=redirect_entry || c->alternate_flag)

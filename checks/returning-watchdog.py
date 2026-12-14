@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Check the host-armed watchdog and RTC breadcrumbs of returning images.
+"""Check the host-armed watchdog and RTC breadcrumbs of OS images.
 
-  returning-watchdog.py --out DIR [--image ELF] [--baseline ELF] [--clang C --lld L]
+  returning-watchdog.py --out DIR [--image ELF] [--baseline ELF]
 
-Without --image, check the breadcrumb layout and decoder. Transport, quarantine
-and watchdog classification use the fake-board cases in checks/board-runner.py.
-The optional image checks execute the actual native watchdog and fatal paths.
+Without --image, check the breadcrumb layout and decoder. Transport, quarantine,
+watchdog classification and the bench launcher's WDT0 restart use the fake-board
+cases in checks/board-runner.py.
+The optional image checks execute the actual native watchdog and fatal paths: the EL1
+breadcrumb SVC, the EL3 first-fault record, the EL3 stop's record (which leaves WDT0
+to the reset it was armed for) and the first board failure's record.
 """
 import argparse
 import contextlib
@@ -74,7 +77,7 @@ def header_cases():
     assert decoded['last']['name'] == 'RECOGNITION_START' and decoded['last']['core'] == 5
     assert decoded['fault']['esr'] == '0x96000045' and 'EL1 fault on core 3' in decoded['summary']
     words['tag'] ^= 1
-    assert not crumbs.decode(words, EPOCH)['session']
+    assert not crumbs.decode(words, EPOCH)['this_run']
     passed('decode-stage-fault-and-foreign-session')
     assert defines['FAIL_SVC'] == 0x5c0e and defines['FAIL_LEVEL'] == crumbs.FAIL_LEVEL
     assert defines['FAIL_RETURN'] == 1 << 31
@@ -112,28 +115,11 @@ def header_cases():
     passed('decode-board-failure-and-stop-status')
 
 
-
-
-
-
-
-
-def launcher_case(out, clang, lld):
-    prepare = load('checked_os_prepare', 'apps/os/prepare.py')
-    for mode, name in ((None, 'disabled'), (0xb1, 'armed')):
-        target = out / ('launcher-' + name); target.mkdir()
-        prepare.build_launcher(target, 904, clang, lld, mode)
-        text = (target / 'launch.c').read_text() + (target / 'board-launch-base.c').read_text()
-        armed = '(rd(0x02050014)&0xffff)==0xb1 && (rd(0x02050010)&0xffff)==1 && (rd(0x02050018)&0xffff)==2 &&'
-        assert (armed in text) == (mode is not None)
-        assert ('!(rd(0x02050014)&1) && !(rd(0x02050010)&0x100) &&' in text) == (mode is None)
-        passed('launcher-' + name, bytes=(target / 'launch.bin').stat().st_size)
-
-
 def native_cases(image_path, baseline):
     host = load('checked_os_host_marker', 'apps/os/host.py')
     marker = host.watchdog_marker(image_path)
-    assert marker == {'mode': 0xb1, 'session_seconds': 60}, marker
+    # Version 4: the WDT0 mode only; an OS run has no length for the marker to name (apps/os/cpu-return.c).
+    assert marker == {'mode': 0xb1}, marker
     if baseline:
         assert host.watchdog_marker(baseline) is None
     passed('image-watchdog-marker')
@@ -141,7 +127,8 @@ def native_cases(image_path, baseline):
     model = lambda: prior.Model(prior.fault.Image(Path(image_path)))
     rtc = lambda m, offset: m.u32(crumbs.RTC + offset)
     # sunstone_crumb (include/sunstone_crumb.h) is inline, so a four-instruction stub makes its SVC: stage
-    # SUNSTONE_CRUMB_THERMAL_DONE (0x0221), value 0. The image's EL1 vector records it and returns by ERET.
+    # SUNSTONE_CRUMB_THERMAL_DONE (0x0221), value 0. The OS stores no progress breadcrumb (LAST holds its stop record):
+    # the image's EL1 vector returns by ERET and writes no RTC word.
     m = model()
     stub = 0x41ef0000
     for n, word in enumerate((0xd2804420, 0xd2800001, 0xd40b81a1, 0xd65f03c0)):   # mov x0/x1, svc #0x5c0d, ret
@@ -149,9 +136,9 @@ def native_cases(image_path, baseline):
     m.s['crumb_stub'] = stub
     for core in (2, 7):
         m.call(core, 'crumb_stub')
-        assert m.stop == 'return' and rtc(m, 0x104) == 0x0221 << 16 and rtc(m, 0x10c) >> 29 == core
+        assert m.stop == 'return' and rtc(m, 0x104) == 0 and rtc(m, 0x10c) == 0, (hex(rtc(m, 0x104)), hex(rtc(m, 0x10c)))
     assert rtc(m, 0x110) == 0, 'a breadcrumb SVC is not a fault'
-    passed('el1-svc-breadcrumb-and-eret')
+    passed('el1-svc-breadcrumb-stores-nothing-and-erets')
     def el3_ready(m):
         # The fault record stores only after the EL3 identity-map checks pass:
         # the cached SCTLR/TCR/MAIR/TTBR state and every core's adopted record.
@@ -184,22 +171,31 @@ def native_cases(image_path, baseline):
     m.call(0, 'a733_cached_smc', (0, 0))
     assert rtc(m, 0x110) == 0, 'the success SMC records no fault'
     passed('success-smc-records-nothing')
-    # The EL3 stop: record EL3_STOP, then shorten only the host-armed WDT0.
+    # The EL3 stop of an OS boot (a staged OS contract, apps/os/boot.c a733_smp_stop): record EL3_STOP and leave WDT0
+    # as it is, whatever its mode. The watchdog armed before the OS owns the reset; the stop never shortens, feeds or
+    # disarms it (the returning lifetime's shortening of the host-armed WDT0 is gone with that lifetime).
     class Stop(prior.Model):
         def code(self, uc, a, size, unused):
             if a != self.s['a733_smp_stop']:
                 super().code(uc, a, size, unused)
-    for mode, shortened in ((0xb1, True), (0, False), (0x41, False)):
+    layout = harness.Image(Path(image_path), {'a733_smp_contract'})
+    magic = int(re.search(r'#define A733_OS_CONTRACT_MAGIC UINT64_C\((0x[0-9a-fA-F]+)\)',
+                          (ROOT / 'include/a733_board_application.h').read_text())[1], 16)
+    staged = layout.address('admission', 'apps/os/boot.c') + layout.layouts['a733_smp_contract']['magic']
+    def stop(status, detail, mode=0xb1):
         m = Stop(prior.fault.Image(Path(image_path)))
+        m.put64(staged, magic)
         m.put32(0x02050014, mode)
-        m.call(0, 'a733_smp_stop', (3, 0x736))
+        m.call(0, 'a733_smp_stop', (status, detail))
         writes = [(a, v) for _, a, size, v in m.writes if 0x02050000 <= a < 0x02051000]
-        assert m.stop == 'park' and rtc(m, 0x104) == 0x0111 << 16 | 3 << 12 | 0x736, hex(rtc(m, 0x104))
-        assert writes == ([(0x02050014, 0x16aa0001), (0x0205000c, 0x14af)] if shortened else []), (mode, writes)
-    passed('el3-stop-shortens-armed-watchdog')
-    m = Stop(prior.fault.Image(Path(image_path)))
-    m.call(0, 'a733_smp_stop', (54, 0x1736))
-    assert m.stop == 'park' and rtc(m, 0x104) == 0x0111 << 16 | 15 << 12 | 0x736, hex(rtc(m, 0x104))
+        assert m.stop == 'park' and not writes, (mode, writes)
+        return rtc(m, 0x104)
+    for mode in (0xb1, 0, 0x41):
+        last = stop(3, 0x736, mode)
+        assert last == 0x0111 << 16 | 3 << 12 | 0x736, hex(last)
+    passed('el3-stop-records-and-leaves-watchdog')
+    last = stop(54, 0x1736)
+    assert last == 0x0111 << 16 | 15 << 12 | 0x736, hex(last)
     passed('el3-stop-clamps-status')
     board_failure_cases(image_path, prior, model, rtc)
 
@@ -219,7 +215,7 @@ def board_failure_cases(image_path, prior, model, rtc):
     from elftools.elf.elffile import ELFFile
     with open(image_path, 'rb') as f:
         symbols = {x.name: x['st_value'] for x in ELFFile(f).get_section_by_name('.symtab').iter_symbols()
-                   if x.name in ('fail_recorded', 'bounded', 'ss_fail')}
+                   if x.name in ('fail_recorded', 'ss_fail')}
     m = model()
     m.call(2, 'board_fail', (0x1234,))
     site = rtc(m, 0x114)
@@ -278,15 +274,6 @@ def board_failure_cases(image_path, prior, model, rtc):
     m.call(2, 'board_fail', (0,))
     assert rtc(m, 0x110) == 0xfa010000 | 3 << 20 | 8 << 8 | 4 and rtc(m, 0x114) == 0, 'an earlier fault is kept'
     passed('board-fail-keeps-earlier-fault')
-    # bounded() with no session window: the record says why board_live refused.
-    m = model()
-    m.s['bounded'] = symbols['bounded']
-    m.time = 24 * 3_000_000
-    m.call(0, 'bounded', budget=2000000)
-    site, value = rtc(m, 0x114), rtc(m, 0x11c)
-    assert rtc(m, 0x110) == 0xfa0b0000 and site == 1 << 31 | 3 << 12 | 0x736, hex(site)
-    assert value >> 28 == 0b0110 and value & 0x0fffffff == 3000, hex(value)
-    passed('bounded-records-refusal-bits', value=hex(value))
 
 
 def main():
@@ -294,15 +281,9 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--image', type=Path)
     parser.add_argument('--baseline', type=Path)
-    parser.add_argument('--clang', type=Path)
-    parser.add_argument('--lld', type=Path)
     args = parser.parse_args()
-    if bool(args.clang) != bool(args.lld):
-        parser.error('the launcher case needs --clang and --lld together')
     args.out.mkdir(parents=True, exist_ok=False)
     header_cases()
-    if args.clang and args.lld:
-        launcher_case(args.out, args.clang, args.lld)
     if args.image:
         native_cases(args.image, args.baseline)
     (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'cases': rows}, indent=1) + '\n')

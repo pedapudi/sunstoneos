@@ -25,7 +25,7 @@ SOURCES = [
 # with the 2 MiB stride that images with 2 MiB block descriptors link, one
 # per 2 MiB block that holds a pool byte.
 LARGE_GRAPH = ['-DSUNSTONE_NPU_LARGE_GRAPH', '-DSUNSTONE_NPU_SINGLE_CORE', '-DSUNSTONE_NPU_RUNTIME_INPUT',
-               '-DSUNSTONE_NPU_INTERRUPT', '-DSUNSTONE_NPU_SUPERVISED']
+               '-DSUNSTONE_NPU_INTERRUPT']
 BLOCKS = ['-DTEST_POOL_STRIDE=0x200000']
 LOCAL_CASES = {
     'unaligned-2mib': (0x41500000, 0x41700000, [], 512 + 512),

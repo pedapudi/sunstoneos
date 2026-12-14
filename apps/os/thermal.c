@@ -1,10 +1,10 @@
 /* Continuous thermal service for the integrated OS image. Its driver
- * adapters follow the bounded thermal application (apps/thermal/native.c).
- * It reads the five channels every 25 ms or on the THS interrupt for the
- * lifetime of the session and feeds each result to the fixed board policy. A CRITICAL level, a driver
- * fault or a lost owner ends the session through board_fail: supervised
- * images stop, resident images stop renewing the watchdog. Faults retain
- * the clock token, the register mutex and the masked interrupt. */
+ * adapters follow the deleted standalone thermal image.
+ * It reads the five channels every 25 ms or on the THS interrupt for as long as the OS runs
+ * and feeds each result to the fixed board policy. A CRITICAL level stops the OS (apps/os/cpu-return.c). A driver
+ * fault or a lost owner is a device fault: the record is kept, the thermal service reports unavailable and the
+ * supervisor stops watching it, and the OS runs on. The load stays CRITICAL, so no clock may rise without a temperature
+ * reading (the clock path enforces it). Faults release the owner's own clock token and mask its interrupt. */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 #endif
@@ -17,8 +17,7 @@
 #include "quiesce.h"
 #include "owner-memory.h"
 #include "platform.h"
-#include "../board/application.h"
-#include "../board/session.h"
+#include "board.h"
 #include "a733_thermal.h"
 #include "a733_thermal_native.h"
 #include "gicv3_spi.h"
@@ -36,7 +35,7 @@ static struct os_thermal_service {
     struct a733_thermal_policy policy;
     StaticTask_t task;TaskHandle_t handle;
     atomic_uint failed,pending;
-    unsigned active,retaining,masked,cpu_pages;
+    unsigned active,retaining,masked;
     uint64_t next_read,rearm_deadline;
     uint32_t cpu_critical_millicelsius;
     uint32_t critical_word;               /* the reading behind a CRITICAL stop, for the failure record (critical_reading) */
@@ -62,7 +61,7 @@ static enum os_quiesce_result thermal_quiesce_step(struct os_quiesce *q)
     return os_quiesce_result(q);
 }
 static struct os_quiesce thermal_quiesce={.owner=OS_QUIESCE_THERMAL_OWNER,
-    .order=OS_QUIESCE_THERMAL,.step=thermal_quiesce_step};
+    .order=OS_QUIESCE_THERMAL,.step=thermal_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_THERMAL)};
 /* Recognition may run before the thermal task or the first complete sensor
  * set. Keep load reduced until all channels have valid, nonstale readings. */
 /* One publication binds level to the inclusive freshness deadline. The
@@ -128,10 +127,12 @@ static uint64_t fresh_until(void)
     }
     return until+A733_THERMAL_STALE_US;
 }
-/* The table holds the session's lifetime: ten rows per second plus an initial and a terminal row
- * (tools/session_lifetime.py thermal_rows), taken from the ledger at admission (os_thermal_memory). One
- * owner appends at most 8 rows/s. Readers acquire the count; published rows never change. No allocation,
- * I/O, wait or additional THS read occurs here. */
+/* The reading table is a ring of OS_THERMAL_ROWS rows that the owner fills at 8 rows a second, overwriting the oldest:
+ * count is the number of rows written since boot and row n lives at n % capacity. The one reader is the report of the
+ * first activity window (os_thermal_record_begin to os_thermal_record_end): from its begin the rows of the window are
+ * kept, so a window longer than the ring sets overflow and loses its later rows, and once the window is published the
+ * table is frozen, because the report stays readable unchanged. Readers acquire the count; rows of a published window
+ * never change. No allocation, I/O, wait or additional THS read occurs here. */
 /* The first count publication releases this immutable cadence origin to the
  * recognizer, which publishes its selected first slot in the version 2 header. */
 static uint64_t thermal_record_origin_us;
@@ -143,6 +144,11 @@ static __attribute__((used)) struct os_thermal_readings {
     atomic_uint count,overflow;
     uint64_t next;
 } readings;
+static struct os_thermal_window {
+    struct os_thermal_report header;
+    unsigned first;
+    atomic_uint collecting,ready;
+} window;
 static void record_reading(uint64_t now,enum a733_thermal_level level)
 {
     if(now<readings.next&&level!=A733_THERMAL_CRITICAL)return;
@@ -153,8 +159,10 @@ static void record_reading(uint64_t now,enum a733_thermal_level level)
     /* The first usable row starts the immutable record phase. Partial startup
      * sensor sets cannot establish a slot that no usable row can cover. */
     if(!readings.next){thermal_record_origin_us=now;readings.next=now;}
-    if(n==readings.capacity){atomic_store_explicit(&readings.overflow,1,memory_order_release);return;}
-    struct os_thermal_reading *r=&readings.rows[n];
+    if(atomic_load_explicit(&window.ready,memory_order_acquire))return;
+    if(atomic_load_explicit(&window.collecting,memory_order_acquire)&&n-window.first==readings.capacity){
+        atomic_store_explicit(&readings.overflow,1,memory_order_release);return;}
+    struct os_thermal_reading *r=&readings.rows[n%readings.capacity];
     r->time_us=now;r->sequence=thermal.policy.sequence;r->seen=thermal.policy.seen;
     r->stale=thermal.policy.stale;r->level=(uint8_t)level;r->sensor=thermal.policy.sensor;
     for(unsigned i=0;i<5;++i){
@@ -168,25 +176,21 @@ static void record_reading(uint64_t now,enum a733_thermal_level level)
         readings.next+=(1+(now-readings.next)/125000)*125000;
     atomic_store_explicit(&readings.count,n+1,memory_order_release);
 }
-/* Only the recognizer writes the first window. Publish once; the USB owner
- * acquires it before copying any header/row bytes. Later recognitions leave
+/* Only the application's main task writes the first window. Publish once; the USB owner
+ * acquires it before copying any header/row bytes. Later activity windows leave
  * it intact, so acknowledgments cannot change a paged diagnostic response. */
-static struct os_thermal_window {
-    struct os_thermal_report header;
-    unsigned first,collecting;
-    atomic_uint ready;
-} window;
 void os_thermal_record_begin(void)
 {
-    if(atomic_load_explicit(&window.ready,memory_order_relaxed)||window.collecting)return;
+    if(atomic_load_explicit(&window.ready,memory_order_relaxed)||atomic_load_explicit(&window.collecting,memory_order_relaxed))return;
     unsigned n=atomic_load_explicit(&readings.count,memory_order_acquire);
-    window.first=n?n-1:0;window.collecting=1;
+    /* The row before the window opens it; the owner keeps every row from it once collecting is set. */
+    window.first=n?n-1:0;atomic_store_explicit(&window.collecting,1,memory_order_release);
     window.header.begin_us=a733_smp_counter()/24;
     window.header.recognition_generation=os_application_activity_generation();
 }
 void os_thermal_record_end(int success)
 {
-    if(!window.collecting||atomic_load_explicit(&window.ready,memory_order_relaxed))return;
+    if(!atomic_load_explicit(&window.collecting,memory_order_relaxed)||atomic_load_explicit(&window.ready,memory_order_relaxed))return;
     unsigned n=atomic_load_explicit(&readings.count,memory_order_acquire);
     struct os_thermal_report *h=&window.header;
     h->end_us=a733_smp_counter()/24;h->magic=OS_THERMAL_REPORT_MAGIC;h->version=2;
@@ -195,11 +199,11 @@ void os_thermal_record_end(int success)
     if(h->rows){
         /* A nonzero acquired count publishes the producer's immutable origin. */
         h->scheduled_first_us=thermal_record_origin_us;
-        uint64_t first=readings.rows[window.first].time_us;
+        uint64_t first=readings.rows[window.first%readings.capacity].time_us;
         h->scheduled_first_us+=(first-thermal_record_origin_us)/125000*125000;
     }
     h->bytes=sizeof(*h)+h->rows*h->row_bytes;
-    h->epoch=board.session.epoch;h->generation=board.session.generation;
+    h->epoch=os_boot()->epoch;h->generation=os_boot()->generation;
     h->overflow=atomic_load_explicit(&readings.overflow,memory_order_acquire);
     h->cpu_critical_millicelsius=thermal.policy.cpu_critical_millicelsius;h->recognition_ok=success!=0;
     atomic_store_explicit(&window.ready,1,memory_order_release);
@@ -218,13 +222,27 @@ int os_thermal_report_copy(uint64_t expected,uint32_t offset,size_t bytes,
     size_t head=offset<sizeof(*h)?sizeof(*h)-offset:0;
     if(head>bytes)head=bytes;
     if(head)memcpy(out,(const uint8_t *)h+offset,head);
-    if(bytes>head)memcpy(out+head,(const uint8_t *)&readings.rows[window.first]+(offset+head-sizeof(*h)),bytes-head);
+    /* The window's rows as one byte stream that starts at row first and wraps at the ring's end. */
+    const size_t ring=(size_t)readings.capacity*sizeof(*readings.rows);
+    size_t at=((size_t)(window.first%readings.capacity)*sizeof(*readings.rows)+(offset+head-sizeof(*h)))%ring;
+    for(size_t done=head;done<bytes;){
+        size_t run=bytes-done<ring-at?bytes-done:ring-at;
+        memcpy(out+done,(const uint8_t *)readings.rows+at,run);
+        done+=run;at=0;
+    }
     *copied=bytes;return 1;
 }
-static uint64_t deadline(void){return board.session.deadline_us-10000;}
+/* The bound of one driver operation (a read of the five channels, or the stop): the policy's staleness period, after
+ * which a reading no longer counts as fresh and the policy throttles whatever the read then returns
+ * (A733_THERMAL_STALE_US, the thermal zones' polling delay). A stop's own bound ends it sooner. */
+static uint64_t deadline(void)
+{
+    const uint64_t until=a733_smp_counter()/24+A733_THERMAL_STALE_US,stop=os_stop_requested()?os_stop_deadline_us():0;
+    return stop&&stop<until?stop:until;
+}
 static int live(void)
-{return board_live(NULL)&&os_application_deadline()&&!atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&
-    !atomic_load_explicit(&thermal.failed,memory_order_acquire)&&a733_smp_counter()/24<deadline();}
+{return board_live(NULL)&&!atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&
+    !atomic_load_explicit(&thermal.failed,memory_order_acquire);}
 static int owner(void)
 {return thermal.handle&&xTaskGetCurrentTaskHandle()==thermal.handle&&live();}
 /* 1 ready, 0 not ready, 2 ready except that another core is inside the clock lease registry at this moment (the status
@@ -242,7 +260,7 @@ uint32_t os_cpu_return_thermal_state(void)
     return (thermal.active?0:1)|(thermal.driver.initialized?0:2)|(thermal.driver.fault?4:0)|(thermal.retaining?8:0)|
         (atomic_load_explicit(&thermal.failed,memory_order_acquire)?16:0)|
         (a733_clock_token_status(&providers.shared.clocks,&thermal.token)==A733_CLOCK_OK?0:32)|(board_live(NULL)?0:64)|
-        (os_application_deadline()?0:128)|(atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?256:0);
+        (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?256:0);
 }
 static int now(void *v,uint64_t *n)
 {return v==&thermal?a733_counter_clock_now(&providers.shared.counter,n):0;}
@@ -260,11 +278,9 @@ static int mappings(void)
     static const uintptr_t a[]={0x02002000,0x02002518,0x02002fc0,0x02002fe4,0x02522000,0x03006244,0x03006248,
         0x0300624c,0x07090160,0x03400000,0x03400108};
     for(unsigned i=0;i<sizeof(a)/sizeof(*a);++i)if(!device(a[i]))return 0;
-    if(thermal.cpu_pages){
-        /* The CPU-L, CPU-B and DSU PLL pages that os_cpu_admit reads. */
-        static const uintptr_t cpu[]={0x08871000,0x08872000,0x08873000};
-        for(unsigned i=0;i<3;++i)if(!device(cpu[i]))return 0;
-    }
+    /* The CPU-L, CPU-B and DSU PLL pages that os_cpu_admit reads. */
+    static const uintptr_t cpu[]={0x08871000,0x08872000,0x08873000};
+    for(unsigned i=0;i<3;++i)if(!device(cpu[i]))return 0;
     return 1;
 }
 static int read_register(void *v,uintptr_t a,uint32_t *out)
@@ -290,7 +306,7 @@ static void cancel_from(uint32_t site,const void *here)
  publish_status(A733_THERMAL_CRITICAL);
  atomic_store_explicit(&thermal.failed,1,memory_order_release);
  uint32_t value=thermal.critical_word?thermal.critical_word:thermal.driver.fault_site;
- if(!os_quiesce_fault(&thermal_quiesce,site,value,here))board_fail_at(site,value,here);}
+ if(!os_quiesce_fault_at(&thermal_quiesce,thermal.driver.fault_order,site,value,here))board_fail_at(site,value,here);}
 /* Each cancel() and fault() call site records its own line and address. */
 #define cancel() cancel_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL),SUNSTONE_CRUMB_HERE())
 static void publish_load(enum a733_thermal_level level)
@@ -307,7 +323,7 @@ static void publish_load(enum a733_thermal_level level)
 /* The recognizer backs off at its checkpoints during THROTTLE, and new GPU
  * placements use the CPU. CRITICAL closes admission through board_fail.
  * The policy calls this only from a733_thermal_policy_update, after which
- * step() records the final policy fields before closing the session. */
+ * step() records the final policy fields before failing the board. */
 static int policy(void *v,enum a733_thermal_level level)
 {
     if(v!=&thermal)return -1;
@@ -363,10 +379,9 @@ static uint32_t critical_reading(void)
     if(c>0xffffff)c=0xffffff;
     return 0x80000000u|((thermal.policy.stale&(1u<<i))?0x40000000u:0)|((uint32_t)i<<24)|(uint32_t)c;
 }
-/* The session left the thermal owner's liveness (owner() false) without a reading or a driver fault behind it. The value word then holds
- * 0x20000000 | which terms of live() failed: bit 0 board_live, 1 the application deadline, 2 the clock provider failed, 3 the thermal
- * service failed, 4 the reading deadline passed, 5 the platform register lock is retained; bits 10:8 board_live_refusal() >> 28
- * (board fatal, service window, session deadline). */
+/* The thermal owner lost its liveness (owner() false) without a reading or a driver fault behind it. The value word then holds
+ * 0x20000000 | which terms of live() failed: bit 0 board_live, 2 the clock provider failed, 3 the thermal service failed,
+ * 5 the platform register lock is retained; bits 10:8 board_live_refusal() >> 28 (bit 8 board fatal). */
 static uint32_t lost_liveness(void)
 {
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
@@ -385,23 +400,23 @@ static uint32_t lost_liveness(void)
         return (uint32_t)a733_clock_failed_by;
     }
 #endif
-    return 0x20000000u|(board_live(NULL)?0u:1u)|(os_application_deadline()?0u:2u)|
+    return 0x20000000u|(board_live(NULL)?0u:1u)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?4u:0u)|
-        (atomic_load_explicit(&thermal.failed,memory_order_acquire)?8u:0u)|(a733_smp_counter()/24<deadline()?0u:16u)|
+        (atomic_load_explicit(&thermal.failed,memory_order_acquire)?8u:0u)|
         ((atomic_load_explicit(&providers.shared.locks.retained,memory_order_acquire)&1u)?32u:0u)|((board_live_refusal()>>28&7u)<<8);
 }
 static int fault_from(uint32_t site,const void *here)
 {cancel_from(site,here);thermal.retaining=1;(void)mask();return -1;}
 #define fault() fault_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL),SUNSTONE_CRUMB_HERE())
-/* A CRITICAL reading stops the session (power-plan D1): the stop recorded as thermal, a reset to the USB loader. This
- * task is the CPU clock owner's only caller, and the clocks that CRITICAL found raised are the ones to lower, so it keeps
- * stepping the owner, which closes when the stop's CLOCK class asks, and retains its own token only after that
- * (cpu-close handoff). Until then the load stays CRITICAL: the NPU is cancelled and no new GPU or CPU raise is admitted.
- * Without a CPU clock grant, or once no stop can begin, the fault ends the session as before. */
+/* A CRITICAL reading stops the OS (power-plan D1): the stop recorded as thermal (a reset to the USB loader). This task is the CPU clock owner's only caller, and the clocks
+ * that CRITICAL found raised are the ones to lower, so it keeps stepping the owner, which closes when the stop's CLOCK
+ * class asks, and retains its own token only after that (cpu-close handoff). Until then the load stays CRITICAL: the
+ * NPU is cancelled and no new GPU or CPU raise is admitted. Once no stop can begin, the fault fails the board. */
 static int critical_from(uint32_t site,const void *here)
 {
     thermal.critical_word=critical_reading();
-    if(!os_stop_critical(site,thermal.critical_word,here))return fault_from(site,here);
+    /* A CRITICAL reading that no stop can follow is the board's: it must not run on at that temperature. */
+    if(!os_stop_critical(site,thermal.critical_word,here)){board_fail_at(site,thermal.critical_word,here);return fault_from(site,here);}
     os_npu_thermal(0,1,0,a733_smp_counter()/24);
     atomic_store_explicit(&load_state,A733_THERMAL_CRITICAL,memory_order_release);
     publish_status(A733_THERMAL_CRITICAL);
@@ -484,8 +499,9 @@ static int step(void)
     /* Snapshot the cached policy at its own deadline, including passes with
      * no THS read. Quantizing this through 25 ms reads can exceed 125 ms. */
     record_reading(a733_smp_counter()/24,a733_thermal_policy_level(&thermal.policy));
-    /* After the thermal step, so a CRITICAL reading ends the session first. */
-    if(os_cpu_clock_step(&thermal.policy)<0)return fault();
+    /* After the thermal step, so a CRITICAL reading stops the OS first. A CPU clock fault is the clock owner's own,
+     * recorded by it (apps/os/cpu.c refused): it leaves the CPU clocks where they are, and temperature monitoring goes on. */
+    (void)os_cpu_clock_step(&thermal.policy);
     return 1;
 }
 /* THS interrupts wake the owner before these deadlines. Admission, GIC RWP
@@ -498,14 +514,13 @@ static uint64_t idle_deadline(void)
     if(!thermal.active||thermal.retaining||thermal.masked||!live()||os_cpu_clock_busy()||
        atomic_load_explicit(&thermal_stop_authorized,memory_order_acquire))
     {
-        until=now+1000<deadline()?now+1000:deadline();
+        until=now+1000;
         if(thermal.rearm_deadline&&thermal.rearm_deadline<until)until=thermal.rearm_deadline;
         return until;
     }
     uint64_t state=atomic_load_explicit(&load_state,memory_order_relaxed);
     if((state&3)==A733_THERMAL_NORMAL&&(state>>2)+1<until)until=(state>>2)+1;
     if(readings.next&&readings.next<until)until=readings.next;
-    if(deadline()<until)until=deadline();
     return until;
 }
 /* The owner performs one stop operation per pass; it never waits inside a
@@ -530,7 +545,7 @@ void os_thermal_task(void *unused)
         if(atomic_load_explicit(&thermal_stop_authorized,memory_order_acquire)&&os_quiesce_result(&thermal_quiesce)!=OS_QUIESCE_FAULT){
             thermal_stop_step();
             if(os_quiesce_result(&thermal_quiesce)==OS_QUIESCE_DONE)for(;;)vTaskSuspend(NULL);
-        }else if(step()==1)BOARD_PROGRESS(OS_SERVICE_THERMAL);
+        }else if(step()==1)BOARD_PROGRESS(OS_TASK_THERMAL);
         /* A retained token needs no further device or scheduler activity. */
         if(thermal.retaining==2){vTaskSuspend(NULL);return;}
         int result=sunstone_deadline_wait_until(idle_deadline());
@@ -541,27 +556,39 @@ void os_thermal_task(void *unused)
         else {++os_thermal_wake_record.errors;(void)fault();vTaskSuspend(NULL);return;}
     }
 }
-static int construct(const struct os_session *s)
+/* A lower CPU-only CRITICAL trip for a test image that exercises the stop without real heat: a build definition in
+ * millicelsius, at most the vendor trip's 110 C. 0, the default, keeps the vendor trip. */
+#ifndef SUNSTONE_THERMAL_TEST_CRITICAL_MC
+#define SUNSTONE_THERMAL_TEST_CRITICAL_MC 0
+#endif
+_Static_assert(SUNSTONE_THERMAL_TEST_CRITICAL_MC>=0&&SUNSTONE_THERMAL_TEST_CRITICAL_MC<=110000,"test CRITICAL trip");
+static int construct(void)
 {
-    if(!board_live(NULL)||board.session.deadline_us<=10000||!mappings())return 0;
-    thermal.cpu_critical_millicelsius=s->cpu_critical_millicelsius;
+    if(!board_live(NULL)||!mappings())return 0;
+    thermal.cpu_critical_millicelsius=SUNSTONE_THERMAL_TEST_CRITICAL_MC;
     thermal.irq=(struct gicv3_spi){0x03400000,A733_THERMAL_INTID};thermal.masked=1;
     atomic_init(&thermal.failed,0);atomic_init(&thermal.pending,0);
-    thermal.config=(struct a733_thermal_config){.owner=s->thermal_owner,.handoff=s->thermal_authority,
-        .startup_deadline_us=deadline(),.alarm_mask=31,.critical_mask=31};
-    /* APB1 and GPADC24M as the boot path left them, not as the session recorded them from a FEL handoff: the FEL ROM
-     * leaves APB1 at PERI0/6 and boot0 at SYS24M/1, so a card boot refused the session's value at startup (stage 3
-     * rerun, 1796773759089937026-957dc553). Read before the lease; startup compares them again under it. */
+    /* The driver's startup runs over the task's first passes and is bounded by the hardware's own progress; its
+     * configuration names no end. */
+    thermal.config=(struct a733_thermal_config){.owner=A733_BOARD_THERMAL_OWNER,.handoff=A733_BOARD_THERMAL_HANDOFF,
+        .startup_deadline_us=OS_NO_DEADLINE_US,.alarm_mask=A733_BOARD_THERMAL_ALARM_MASK,
+        .critical_mask=A733_BOARD_THERMAL_CRITICAL_MASK};
+    /* APB1 and GPADC24M are read, not expected: the FEL ROM leaves APB1 at PERI0/6 and boot0 at SYS24M/1 (stage 3
+     * rerun, 1796773759089937026-957dc553), and the sensor works from either. The driver takes APB1 as it is, because
+     * the bus clock is shared with every APB1 device, and gates GPADC24M on when it finds it off. It refuses only an
+     * APB1 parent whose rate it cannot name and a GPADC24M that already runs from another parent, which some other
+     * user chose. Read before the lease; startup compares them again under it. */
     uint32_t apb1,gpadc,oscillator;
     if(!a733_thermal_native_read(NULL,0x02002518,&apb1)||!a733_thermal_native_read(NULL,0x02002fc0,&gpadc)||
        !a733_thermal_native_read(NULL,0x07090160,&oscillator)||
        !a733_thermal_clock_fields(apb1,gpadc,oscillator,&thermal.config))return 0;
-    for(unsigned i=0;i<5;++i)thermal.config.limits[i]=(struct a733_thermal_limits){s->limits[i][0],s->limits[i][1],s->limits[i][2]};
+    static const uint16_t limits[3]=A733_BOARD_THERMAL_LIMITS;
+    for(unsigned i=0;i<A733_BOARD_THERMAL_SENSORS;++i)thermal.config.limits[i]=(struct a733_thermal_limits){limits[0],limits[1],limits[2]};
     a733_clock_mask_t shared=A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC;
     a733_clock_mask_t exclusive=A733_CLOCK_THS;
     if(thermal.config.configure_adc_clock)exclusive|=A733_CLOCK_GPADC24M;else shared|=A733_CLOCK_GPADC24M;
     if(thermal.config.apb1>>24==3)shared|=A733_CLOCK_PERI0;
-    if(a733_clock_acquire(&providers.shared.clocks,s->thermal_owner,shared,exclusive,deadline(),&thermal.token)!=A733_CLOCK_OK)return 0;
+    if(a733_clock_acquire(&providers.shared.clocks,A733_BOARD_THERMAL_OWNER,shared,exclusive,deadline(),&thermal.token)!=A733_CLOCK_OK)return 0;
     struct a733_thermal_ops ops={
         .now_us=SS_STACK_BIND(a733_thermal_ops.now_us, now),
         .authorize=SS_STACK_BIND(a733_thermal_ops.authorize, authorize),
@@ -573,36 +600,31 @@ static int construct(const struct os_session *s)
     };
     return a733_thermal_init(&thermal.driver,&thermal.config,&ops,&thermal,&providers.shared.clocks,&thermal.token);
 }
-int os_thermal_pins(struct a733_pin_handoff *pins){return pins&&os_session_admitted();}
-/* Admission (os_large_prepare): the reading table, before the application's tables are built, because the
- * application's tasks read it (ss_activity_end reads the window's first row) and so their tables map it read-only. It
- * lies below 4 GiB because the runner copies it over FEL, which has 32-bit addresses, after the return
- * (apps/os/cpu-return-thermal.py). */
+int os_thermal_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
+/* The ring's rows: the most that one reply page of the report operation carries. Operation 7 is read in pages whose
+ * length is the request's 16-bit count, and the OS's reply page is sized for the whole report (os_host_memory,
+ * os_thermal_report_capacity), so the largest report a host reads in one page is 65535 bytes: 1168 rows, 146 s at the
+ * table's 125 ms period. */
+#define OS_THERMAL_ROWS ((UINT16_MAX-sizeof(struct os_thermal_report))/sizeof(struct os_thermal_reading))
+/* os_large_prepare allocates the reading table before the scheduler starts; the application's tasks read it
+ * (ss_activity_end reads the window's first row). */
 int os_thermal_memory(void)
 {
-    const struct os_session *s=os_session_admitted();
     if(readings.rows)return 1;
-    if(!s)return 0;
-    const uint64_t capacity=(uint64_t)a733_board_session_seconds(&s->board)*10u+2u;
-    /* Operation 7 stores the complete report's byte count in a uint32_t. */
-    if(capacity>(UINT32_MAX-sizeof(struct os_thermal_report))/sizeof(*readings.rows))return 0;
-    readings.rows=os_owner_memory_below(capacity*sizeof(*readings.rows),0,OS_MEMORY_CACHED,UINT64_C(1)<<32);
+    readings.rows=os_owner_memory(OS_THERMAL_ROWS*sizeof(*readings.rows),0,OS_MEMORY_CACHED);
     if(!readings.rows)return 0;
-    readings.capacity=(unsigned)capacity;
+    readings.capacity=(unsigned)OS_THERMAL_ROWS;
     return 1;
 }
 int os_thermal_start(void)
 {
-    const struct os_session *s=os_session_admitted();
-    if(!s)return 0;
-    thermal.cpu_pages=os_cpu_boot_point_needed();
     SS_STACK_TARGET(os_quiesce.step, thermal_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_cpu_quiesce_register()||!os_quiesce_register(&thermal_quiesce))return 0;
-    if(!readings.rows||!construct(s))return 0;
-    /* A session that carries the CPU clock record, or an A76 application, starts from boot0's CPU-B point; the check is a
-     * read of the CPU PLL words. Any other session reads nothing of the clock tree. */
-    if(thermal.cpu_pages&&!os_cpu_admit())return 0;
+    /* An image without an application has not taken the table yet. */
+    if(!os_thermal_memory()||!construct())return 0;
+    /* The clock tree as the boot left it, for the CPU clock owner and the record applications read. */
+    if(!os_cpu_admit())return 0;
     thermal.handle=os_guarded_task_create(os_thermal_task,"os-thermal",2048,NULL,4,&thermal.task);
     return thermal.handle!=NULL;
 }

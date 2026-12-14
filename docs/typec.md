@@ -176,8 +176,7 @@ versus receptacle capability fields, and requires the Configure acknowledgment.
 Both CC orientations select their corresponding FUSB302 transmit pin.
 
 Each message wait is bounded by 30 ms, including receive processing and duplicate
-traffic. Negotiation cannot outlive the original `a733_typec_begin` deadline or
-one second after PD service starts. There is one negotiation attempt. Unsupported
+traffic. Negotiation ends at the latest one second after PD service starts. There is one negotiation attempt. Unsupported
 requests, negative responses, malformed packets, bus failure or expiry permanently
 revoke Type-C admission and enter the existing retained shutdown path. Hardware
 packet retries are limited to the FUSB302's three retries; software does not

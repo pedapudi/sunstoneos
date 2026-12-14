@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check the radio coordinator and changed session admission without protocol replay.
+"""Check the radio coordinator and its station's admission without protocol replay.
 
-apps/board/radio.c ships in two builds: the board image's, without the radio's interrupt and with no network, and the
+apps/os/board-radio.c ships in two builds: the board image's, without the radio's interrupt and with no network, and the
 OS image's (SUNSTONE_A733_RADIO_IRQ), whose client exchanges run on the network task. checks/board-radio.c is built and
 run once for each."""
 import argparse
@@ -39,9 +39,9 @@ def main():
     def preserve():
         dependencies = {Path(__file__).resolve(), ROOT / 'docs/board-radio.md'}
         dependencies.update(ROOT / path for path in [
-            'apps/board/radio.c', 'apps/board/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/board/identity.h',
-            'checks/board-radio.c', 'checks/board-radio-session.c', 'network/sockring.c', 'network/sockring.h',
-            'drivers/net/a733_radio_session.c', 'include/a733_radio_session.h',
+            'apps/os/board-radio.c', 'apps/os/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/os/identity.h',
+            'checks/board-radio.c', 'checks/board-radio-security.c', 'network/sockring.c', 'network/sockring.h',
+            'drivers/net/a733_radio.c', 'include/a733_radio.h',
             'drivers/net/aic8800_sdio_transport.c', 'include/aic8800_sdio_transport.h',
             'drivers/net/a733_radio_entropy.c', 'include/a733_radio_entropy.h',
             'drivers/net/a733_radio_platform.c', 'include/a733_radio_platform.h',
@@ -107,7 +107,7 @@ def main():
             producers.append(str(obj))
         builds = {'board-radio': ('checks/board-radio.c', []),
                   'board-radio-event': ('checks/board-radio.c', ['-DSUNSTONE_A733_RADIO_IRQ=1']),
-                  'board-radio-session': ('checks/board-radio-session.c', [])}
+                  'board-radio-security': ('checks/board-radio-security.c', [])}
         for name, (source, defines) in builds.items():
             artifact = out / name
             obj = out / (name + '.o')
@@ -116,9 +116,9 @@ def main():
                 '-c', source, '-o', str(obj)])
             artifacts.append(obj)
             run(name + '-link', [a.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections',
-                str(obj), str(digest_object), *(producers if name != 'board-radio-session' else []), '-o', str(artifact)])
+                str(obj), str(digest_object), *(producers if name != 'board-radio-security' else []), '-o', str(artifact)])
             artifacts.append(artifact)
-        for index, source in enumerate(['apps/board/radio.c', 'drivers/net/a733_radio_session.c',
+        for index, source in enumerate(['apps/os/board-radio.c', 'drivers/net/a733_radio.c',
                                         'drivers/net/aic8800_sdio_transport.c',
                                         'drivers/net/a733_radio_entropy.c','drivers/net/a733_radio_platform.c','drivers/net/a733_radio_result.c']):
             artifact = out / ('native-' + str(index) + '.o')
@@ -131,7 +131,7 @@ def main():
         for name in builds:
             assert 'PASS board radio' in run(name, [str(out / name)])
         (out / 'result.json').write_text(json.dumps({'passed': True,
-            'scope': 'Actual coordinator/profile admission and session busy admission/retention with modeled lower protocol '
+            'scope': 'Actual coordinator/profile admission and station busy admission/retention with modeled lower protocol '
                      'observations, in the board and event builds; the event build runs the address, HTTP and local '
                      'exchanges against a network task faked at net.h over the real socket rings; six actual native '
                      'source compilations.',

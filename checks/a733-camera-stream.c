@@ -143,32 +143,22 @@ static int packet_quiet(void *p,uint64_t t,uint64_t d){
     if(m->writing || m->pending)return 0; /* A frame in flight ends before quiet holds. */
     m->quiet=1;return 1;
 }
-static int analog_admit(void *p,uint64_t d,struct a733_camera_admission *a){
-    struct model *m=p;assert(m->global_held && m->now<d);
-    *a=(struct a733_camera_admission){201,A733_CAMERA_REQUIRED_PROOF,A733_CAMERA_COLD_RESET};return 1;
-}
-static int analog_read(void *p,uint64_t t,uint16_t o,uint32_t *v,uint64_t d){
-    struct model *m=p;assert(t==201 && o<0x2000 && m->now<d);
+static int analog_read(void *p,uint16_t o,uint32_t *v,uint64_t d){
+    struct model *m=p;assert(o<0x2000 && m->now<d);
     if(o==4 && (m->common[1]&2))m->common[1]=(m->common[1]&0x1f7)|8|((m->common[1]&0x1f0)<<12);
     *v=m->common[o/4];return 1;
 }
-static int analog_write(void *p,uint64_t t,uint16_t o,uint32_t v,uint64_t d){
-    struct model *m=p;assert(t==201 && (o==0 || o==4) && m->now<d && !m->local);m->common[o/4]=v;return 1;
+static int analog_write(void *p,uint16_t o,uint32_t v,uint64_t d){
+    struct model *m=p;assert((o==0 || o==4) && m->now<d && !m->local);m->common[o/4]=v;return 1;
 }
-static int mmu_admit(void *p,const struct a733_iommu_tables *x,uint64_t d,struct a733_iommu_admission *a){
-    struct model *m=p;assert(m->global_held && m->now<d && x->count==3 && x->words==table);
-    *a=(struct a733_iommu_admission){.token=202,.excluded_masters=A733_IOMMU_REAL_MASTERS,
-        .powered_masters=A733_IOMMU_REAL_MASTERS,.inherited_resolved=1,.transactions_drained=1,
-        .clocks_held=1,.recovery_qualified=1};return 1;
+static int mmu_read(void *p,uint32_t o,uint32_t *v,uint64_t d){
+    struct model *m=p;assert(o<0x20000 && m->now<d);*v=m->mmu[o/4];return 1;
 }
-static int mmu_read(void *p,uint64_t t,uint32_t o,uint32_t *v,uint64_t d){
-    struct model *m=p;assert(t==202 && o<0x20000 && m->now<d);*v=m->mmu[o/4];return 1;
+static int mmu_write(void *p,uint32_t o,uint32_t v,uint64_t d){
+    struct model *m=p;assert(o<0x20000 && m->now<d && !m->packets);m->mmu[o/4]=v;return 1;
 }
-static int mmu_write(void *p,uint64_t t,uint32_t o,uint32_t v,uint64_t d){
-    struct model *m=p;assert(t==202 && o<0x20000 && m->now<d && !m->packets);m->mmu[o/4]=v;return 1;
-}
-static int mmu_publish(void *p,uint64_t t,const void *x,size_t n,uint64_t d){
-    struct model *m=p;assert(t==202 && x==table && n==sizeof(table) && m->now<d);return 1;
+static int mmu_publish(void *p,const void *x,size_t n,uint64_t d){
+    struct model *m=p;assert(x==table && n==sizeof(table) && m->now<d);return 1;
 }
 static int sensor_acquire(void *p,uint64_t d,uint64_t *t){struct model *m=p;assert(m->now<d);*t=203;return 1;}
 static int sensor_line(void *p,uint64_t t,enum camera_sensor_line l,int a,uint64_t d){
@@ -311,8 +301,8 @@ static int setup_with(const struct ov5640_mode *mode,unsigned port,unsigned slot
         .sensor_bus=&bus,.sensor_drivers=camera_sensor_drivers,.sensor_driver_count=camera_sensor_driver_count,
         .slots=slots,.slot_bytes=slot_bytes,.slot_metadata=slots?metadata:NULL,.color_bars=1,
         .sensor={.acquire=sensor_acquire,.line=sensor_line,.read=sensor_read,.write=sensor_write,.receiver=sensor_receiver,.release=sensor_release},
-        .analog={.admit=analog_admit,.read=analog_read,.write=analog_write},
-        .iommu={.admit=mmu_admit,.read=mmu_read,.write=mmu_write,.publish=mmu_publish},
+        .analog={.read=analog_read,.write=analog_write},
+        .iommu={.read=mmu_read,.write=mmu_write,.publish=mmu_publish},
         .route={.admit=route_admit,.publish=route_publish,.read=route_read,.write=route_write,.drain=route_drain,.release=route_release},
         .csi={.admit=csi_admit,.read=csi_read,.write=csi_write,.drain=csi_drain,.release=csi_release},
         .dma={.admit=dma_admit,.read=dma_read,.write=dma_write,.drain=dma_drain,.sync_cpu=dma_sync,.release=dma_release,
@@ -389,7 +379,7 @@ static void stop(void){
     assert(a733_camera_capture_stop(&capture,model.now+100000000)==1);
     int r=0;for(unsigned i=0;i<20000 && !r;i++)r=poll();
     assert(r==1 && capture.state==A733_CAPTURE_READY && model.final_syncs==1);
-    assert(capture.iommu.admission.token==202 && !capture.dma.token && !capture.sensor.token);
+    assert(!capture.dma.token && !capture.sensor.token);
     assert(model.releases==4 && model.sensor[0x4202]==15 && !(model.parser[capture.config.receiver.port][3]&3));
     /* Both complete spans now belong to the caller. */
     assert(!memcmp(y_cpu,y_device,SPAN) && !memcmp(uv_cpu,uv_device,SPAN));
@@ -428,7 +418,7 @@ static void start_failures(void){
         while(poll()>=0)assert(model.now<600001000);
         assert(capture.state==A733_CAPTURE_FAULT && model.global_held);
         assert(capture.dma.token==205 && capture.sensor.token==203 && capture.receiver.token==206);
-        assert(capture.route.token==204 && capture.iommu.admission.token==202);
+        assert(capture.route.token==204);
         assert(capture.dma.owner==A733_CAMERA_DEVICE && !model.releases && !model.drains);
         assert(!model.syncs && !model.final_syncs && !capture.dma.ring.delivered);
         assert(model.injections==(kind==6?0u:1u));

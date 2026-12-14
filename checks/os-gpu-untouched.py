@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
 """Run constructor refusal and cold-service return proofs over modeled setup APIs.
 
-The linked constructor, failure claim, registered quiesce step, normal return
-branches, worker suspension, receipt predicates and copied report execute.
-Cold cases include no CREATE and a collected refused
-CREATE. Setup APIs, worker clock samples and queue contents are modeled RAM
-metadata. No GPU/MMIO effects, scheduling or power qualification are established.
+The linked constructor, the application finish's GPU retirement (os_gpu_retire), its return branches, worker
+suspension, receipt predicates and copied report execute, and a later stop's registered quiesce step keeps the
+receipt. Cold cases include no CREATE and a collected refused CREATE. The boot record's epoch and generation, setup
+APIs, worker clock samples and queue contents are modeled RAM metadata. No GPU/MMIO effects, scheduling or power
+qualification are established.
 """
 import argparse, hashlib, importlib.util, json, struct, re
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import machine as harness_machine, Image, save, refused, skip_crumbs, seal_lifetime, map_segments
+from harness import machine as harness_machine, Image, save, refused, skip_crumbs, map_segments
 ROOT=Path(__file__).resolve().parents[1]
 SCRATCH = 0x50000000
 
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--image',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--case',action='append');p.add_argument('--session',type=Path)
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--image',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--case',action='append')
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
-types={'board_application','a733_board_session','a733_gpu_platform','a733_gpu_power','a733_pmic_consumer',
+types={'os_boot','a733_gpu_platform','a733_gpu_power','a733_pmic_consumer',
  'os_thermal_service','a733_thermal_policy','a733_gpu_backend','a733_gpu_reserved','a733_gpu_queue','pvr_compute_queue','pvr_compute_queue_client','pvr_gpu_service','pvr_gpu_service_client',
- 'a733_fault_report','a733_fault_record','a733_power_domain_row','a733_pmic_request','a733_rail_token','ss_result','os_quiesce'}
+ 'a733_fault_report','a733_fault_record','a733_power_domain_row','a733_pmic_request','a733_rail_token','os_quiesce'}
 im=Image(a.image,types);enums={};sizes={}
 with a.image.open('rb') as f:
  for cu in ELFFile(f).get_dwarf_info().iter_CUs():
@@ -49,7 +49,8 @@ def require(ok,why):
 def field(base,typ,n):return base+im.layouts[typ][n]
 steps={3:'pvr_compute_queue_client_bind',4:'a733_gpu_platform_native_init',5:'a733_gpu_platform_init',6:'a733_pmic_identity',7:'a733_gpu_platform_bind_pmic',
  9:'a733_gpu_reserved_prepare_pools',10:'a733_gpu_queue_prepare',11:'a733_gpu_backend_bind',12:'pvr_gpu_service_init',13:'pvr_gpu_service_bind'}
-cases=[('constructor-'+str(n),n,None) for n in (1,2,3,4,5,6,7,9,10,11,12,13)]
+# Stage 2 (owner identities) was the board session's PMIC owner check, which the OS no longer has.
+cases=[('constructor-'+str(n),n,None) for n in (1,3,4,5,6,7,9,10,11,12,13)]
 cases += [(name,13,name) for name in ('started','opened','ticket','epoch','owed','runtime-fault','not-suspended',
  'power-token','pmic-request','rail','row-request','row-state','row-count','backend-deadline','service-epoch','reply-pending','context-generation','create-ticket','create-pending','unconsumed-record')]
 cases += [(name,0,None) for name in ('cold-no-create','cold-refused-create','cold-refused-create-pending2','cold-refused-create-failed','cold-ready-no-create','cold-ready-refused-create')]
@@ -68,21 +69,21 @@ cases += [('cold-manual-closed',0,'manual-closed')]
 if a.case:
  assert set(a.case)<={x[0] for x in cases}
  cases=[x for x in cases if x[0] in a.case]
-epoch,generation=struct.unpack_from('<2Q',a.session.read_bytes(),24) if a.session else (11,12)
+epoch,generation=11,12
 rows=[]
 for name,fail_step,mutation in cases:
  u=harness_machine()
  map_segments(u, im.segments, extra=((SCRATCH, 0x20000),))
- skip_crumbs(u,im);seal_lifetime(u,im)
+ skip_crumbs(u,im)
  def put(address,value,n=4):u.mem_write(address,int(value).to_bytes(n,'little'))
  def get(address,n=4):return int.from_bytes(u.mem_read(address,n),'little')
  def sf(base,typ,n,value,size=4):put(field(base,typ,n),value,size)
  gpu=im.address('gpu','/apps/os/gpu.c');power=field(gpu,'gpu_private','power');backend=field(gpu,'gpu_private','backend');service=field(gpu,'gpu_private','service')
- session=field(gpu,'gpu_private','session');component=field(session,'a733_gpu_queue','component');pmic=field(power,'a733_gpu_platform','pmic')
+ queue=field(gpu,'gpu_private','queue');component=field(queue,'a733_gpu_queue','component');pmic=field(power,'a733_gpu_platform','pmic')
  controller=field(power,'a733_gpu_platform','power');row=field(controller,'a733_gpu_power','row')
- board=im.address('board');bs=field(board,'board_application','session');os=SCRATCH + 0x2000
- # Modeled current board metadata; no evidence file or physical authority.
- sf(bs,'a733_board_session','deadline_us',60000000,8);sf(bs,'a733_board_session','epoch',epoch,8);sf(bs,'a733_board_session','generation',generation,8)
+ # The boot record EL3 admission published (apps/os/admission.c), whose epoch and generation the receipt names.
+ record=im.address('record','apps/os/admission.c')
+ sf(record,'os_boot','epoch',epoch,8);sf(record,'os_boot','generation',generation,8)
  put(im.address('os_gpu_client_task','/apps/os/gpu.c'),0x1234,8)
  if fail_step==1:
   previous=im.address('a733_fault_previous');sf(previous,'a733_fault_report','header',0x31544c46|(1<<32),8)
@@ -96,7 +97,7 @@ for name,fail_step,mutation in cases:
  put(im.address('submitter_table','/apps/os/gpu.c'),submitters,8)
  put(im.address('client_table','/apps/os/gpu.c'),clients,8)
  put(im.address('client_table_bytes','/apps/os/gpu.c'),client_count*sizes['pvr_gpu_service_client']+(client_count+2)*sizes['pvr_gpu_service_message'],8)
- hooks={im.address(n):n for n in [*steps.values(),'os_device_pool_init','xTaskGetSchedulerState','os_session_admitted','os_large_umem','pvr_fw_heap_init','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
+ hooks={im.address(n):n for n in [*steps.values(),'os_device_pool_init','xTaskGetSchedulerState','os_large_umem','pvr_fw_heap_init','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
  def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
  def hook(cpu,address,size,unused):
   n=hooks.get(address)
@@ -104,7 +105,6 @@ for name,fail_step,mutation in cases:
   if n=='os_device_pool_init':ret(1)
   elif n=='os_application_activity_generation':ret(1)
   elif n=='xTaskGetSchedulerState':ret(state['scheduler'])
-  elif n=='os_session_admitted':ret(os)
   elif n=='os_large_umem':ret(SCRATCH + 0x17000)
   elif n=='pvr_fw_heap_init':ret(1)
   elif n=='xTaskGetCurrentTaskHandle':ret(0x1234)
@@ -114,15 +114,15 @@ for name,fail_step,mutation in cases:
    assert state['scheduler']==(2 if fail_step==0 else 1) and u.reg_read(UC_ARM64_REG_X0)==0x4567;state['suspended']=True;ret()
   elif n=='eTaskGetState':state['getter']+=1;ret(enums['eSuspended'] if state['suspended'] else enums[state['worker_state']] if state['worker_state'] else enums['eBlocked'] if fail_step==0 and not state['worker_ready'] else enums['eReady'])
   elif n=='uxQueueMessagesWaiting':
-   state['queue_reads']+=1;queue=u.reg_read(UC_ARM64_REG_X0)
+   state['queue_reads']+=1;handle=u.reg_read(UC_ARM64_REG_X0)
    bad={'queued-request':0x8200,'queued-reply':0x8300,'queued-record':0x8100,'peer-record':0x8400}.get(mutation)
-   ret(queue==bad)
+   ret(handle==bad)
   else:
    stage=next(k for k,v in steps.items() if v==n);state['setup'].append(stage)
    if stage==fail_step:ret(0 if stage!=6 else -1);return
    if stage==5:sf(power,'a733_gpu_platform','initialized',1)
    elif stage==10:
-    sf(component,'pvr_compute_queue','owner',session,8);sf(component,'pvr_compute_queue','service',service,8)
+    sf(component,'pvr_compute_queue','owner',queue,8);sf(component,'pvr_compute_queue','service',service,8)
     sf(component,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_BOUND'])
    elif stage==3:
     sf(component,'pvr_compute_queue','clients',submitters,8)
@@ -152,8 +152,6 @@ for name,fail_step,mutation in cases:
   return u.reg_read(UC_ARM64_REG_X0)
  client_size=sizes['pvr_gpu_service_client']
  # Constructor ownership and refusal branches execute with the actual image.
- if fail_step==2:
-  sf(bs,'a733_board_session','pmic_owner',0x4f53475055464d31,8)
  assert call('os_gpu_queue_start',6)==1,(name,state)
  entry=im.address('gpu_quiesce','/apps/os/gpu.c')
  assert get(field(entry,'os_quiesce','registered'))==1
@@ -225,23 +223,12 @@ for name,fail_step,mutation in cases:
   elif mutation in ('owed','context-generation','create-ticket','create-pending','crumb-pending'):
    member={'owed':'owed','context-generation':'generation','create-ticket':'create_ticket','create-pending':'create_pending','crumb-pending':'crumb_pending'}[mutation]
    sf(component,'pvr_compute_queue',member,1,8 if member=='create_ticket' else 4)
- if fail_step==0:
-  result=call('os_gpu_retire')
- else:
-  # The supervisor now reaches the constructor's untouched proof through
-  # the registered owner. Execute the actual claim and registry; no stub
-  # supplies the completion result or substitutes a hardware proof.
-  assert call('os_cpu_return_failure',SCRATCH + 0x4001,1,0x1234)==1
-  assert call('os_stop_requested')==1
-  # The failure's halt: the stop steps the owners up to the CPU clock class (apps/os/cpu-return.c os_stop_supervise).
-  outcome=call('os_quiesce_step_to',0,enums['OS_QUIESCE_CLOCK'],0)
-  assert outcome==enums['OS_QUIESCE_DONE' if mutation is None else 'OS_QUIESCE_FAULT'],(name,outcome,state)
-  assert get(field(entry,'os_quiesce','result'))==outcome
-  if mutation is not None:assert get(field(entry,'os_quiesce','fault_state'))==2
-  result=outcome==enums['OS_QUIESCE_DONE']
+ # A refused constructor leaves the boot on the CPU and the application running: its finish retires the GPU
+ # (ss_finish, apps/os/application.c), as after a cold service.
+ result=call('os_gpu_retire')
  assert bool(result) is (mutation is None),(name,result,state)
  if not result:
-  assert call('os_gpu_return_ready')==0
+  assert get(im.address('return_state','apps/os/gpu.c')) not in (2,3),name   # os_gpu_return_ready: 2 or 3 once a receipt is copied
   assert bytes(u.mem_read(im.address('os_gpu_return_report'),64))==bytes(64)
  if result:
   raw=bytes(u.mem_read(im.address('os_gpu_return_report'),64));decoded=decoder.decode(raw,epoch,generation,require,allow_untouched=True)
@@ -258,30 +245,16 @@ for name,fail_step,mutation in cases:
   assert get(field(gpu,'gpu_private','constructor_refusal'))==fail_step
   refused(lambda:decoder.decode(raw,epoch,generation,require),
           'GPU bisect retirement' if diagnostic_cold else 'not admitted')
-  assert call('os_gpu_return_ready')==1
+  assert get(im.address('return_state','apps/os/gpu.c'))==3   # os_gpu_return_ready: the untouched return's state
   (a.output/(name+'-report.bin')).write_bytes(raw)
-  result_address=im.address('ss_result_record')
-  if fail_step==0:
-   text=b'MODEL ONLY CPU return with GPU never opened\n';u.mem_write(SCRATCH + 0x1000,text)
-   # ss_finish's record is the one admission published (os_result_memory, apps/os/application.c), here in scratch.
-   result_address=SCRATCH + 0x10000
-   put(im.address('published','/apps/os/application.c'),result_address,8)
-   put(im.address('published_capacity','/apps/os/application.c'),len(text),8)
-   fixed=im.address('ss_result_record');sf(fixed,'ss_result','magic',0x31544c5553455241,8);sf(fixed,'ss_result','status',3,8)
-   sf(result_address,'ss_result','magic',0x31544c5553455241,8)
-   sf(result_address,'ss_result','status',1,8)
-   sf(result_address,'ss_result','payload_bytes',len(text),8)
-   call('os_cpu_return_begin',SCRATCH + 0x1000,len(text))
-  else:
-   assert get(field(result_address,'ss_result','magic'),8)==0x31544c5553455241
-   assert get(field(result_address,'ss_result','status'),8)==2
-  assert call('os_stop_requested')==1
-  # Registry completion is idempotent and must preserve the original receipt.
+  # A later stop (here a halt, which steps the owners up to the CPU clock class: apps/os/cpu-return.c
+  # os_stop_supervise) completes the registered GPU step at once and keeps the receipt unchanged.
+  assert call('os_stop_request',enums['OS_STOP_HALT'])==1 and call('os_stop_requested')==1
   assert call('os_quiesce_step_to',0,enums['OS_QUIESCE_CLOCK'],0)==enums['OS_QUIESCE_DONE']
+  assert get(field(entry,'os_quiesce','result'))==enums['OS_QUIESCE_DONE']
   assert bytes(u.mem_read(im.address('os_gpu_return_report'),64))==raw
-  (a.output/(name+'-result.bin')).write_bytes(u.mem_read(result_address,56))
   if thermal_layout is not None:
-   # The table's rows, which os_thermal_start takes from the ledger below 4 GiB: a 60 s session's 602.
+   # The ring's rows, which os_thermal_start takes from the ledger below 4 GiB: the model's 602 hold the window's four.
    rows_address=SCRATCH + 0x20000
    rl=thermal_layout['readings'];u.mem_map(rows_address,0x9000)
    put(rl['address']+rl['members']['rows'],rows_address,8);put(rl['address']+rl['members']['capacity'],602)

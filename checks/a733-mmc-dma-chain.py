@@ -18,7 +18,7 @@ original = (root / 'checks/sunxi-mmc.c').read_text()
 cc = shutil.which('clang-21') or shutil.which('clang')
 test = (root / 'checks/a733-mmc-dma-chain.c').read_text().replace('"../drivers/storage/a733_mmc_platform.c"', '"%s"' % a.platform.resolve())
 (a.evidence / 'dma-chain.c').write_text(test)
-sources = ['drivers/storage/a733_storage_update.c', 'drivers/storage/storage_digest.c', 'drivers/storage/sunxi_mmc.c', 'drivers/clock/a733_clock_leases.c',
+sources = ['drivers/storage/storage_digest.c', 'drivers/storage/sunxi_mmc.c', 'drivers/clock/a733_clock_leases.c',
            'drivers/power/a733_rail_leases.c', 'drivers/power/a733_pmic.c', 'drivers/gpu/a733_gpu_resources.c', 'drivers/pinctrl/a733_pins.c',
            'drivers/pinctrl/a733_pin_tables.c']
 binary = a.evidence / 'dma-chain'

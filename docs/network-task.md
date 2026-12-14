@@ -322,10 +322,10 @@ simulation reads 18 to 20, because its access point sends in the chip's releases
 ## On the board
 
 The OS image (`cmake/sunstone-os-core.cmake`) runs the network task as the board's only network. It needs the radio
-owner's event loop, so it exists only in builds that define `SUNSTONE_A733_RADIO_IRQ`; the board image without the OS
-and the Bluetooth image build the radio without that loop, and there the session refuses to start a network.
+owner's event loop, so it exists only in builds that define `SUNSTONE_A733_RADIO_IRQ`, which every OS image does; a
+radio built without that loop refuses to start a network.
 
-- `drivers/net/aic8800_netdev.c` is the device. The radio owner calls its poll at the session's network stage, on
+- `drivers/net/aic8800_netdev.c` is the device. The radio owner calls its poll at the station's network stage, on
   the network core beside the radio's interrupt (core 5 in the OS image, `A733_SMP_NETWORK_CORE`;
   [service placement](designs/service-placement.md#the-rule)). A poll steps the transport, and keeps stepping while it parses a received
   transfer. It hands each data frame through reordering to `net_rx`, calls `net_rx_end` once the transfer's records
@@ -342,14 +342,15 @@ and the Bluetooth image build the radio without that loop, and there the session
 - Reordering follows the vendor: only frames the firmware marks for it, never a group frame, and an unmarked unicast
   QoS frame flushes its TID first. An A-MSDU is one MPDU with one sequence number, so reordering decides once whether
   it passes, waits or is dropped, and keeps a waiting A-MSDU's subframes together in one slot until it releases them.
-- The owner sleeps until the radio's interrupt, a task notification or the earliest of the session's, the transport's
-  and the task's deadlines (`apps/board/radio.c` `event_work`).
-- The data stage's client (`apps/board/radio.c`) keeps its steps. It moves bytes on the socket rings from its own
+- The owner sleeps until the radio's interrupt, a task notification or the earliest of the station's bring-up bound, the transport's
+  and the task's deadlines (`apps/os/board-radio.c` `event_work`).
+- The data stage's client (`apps/os/board-radio.c`) keeps its steps. It moves bytes on the socket rings from its own
   core and sleeps on the task's `wake_app` notification. The owner opens, connects and closes its sockets and starts
   the name lookup, asked through a request word and a notification (`owner_serve`). The exchange's bytes, its
   phases and its timings are read by `tools/lan_peer.py` and `tools/radio_result.py`.
 
-The image serves the local exchange and the HTTP exchange. A link loss fails the session: nothing reassociates. A
+The image serves the local exchange and the HTTP exchange. A link loss starts the link-loss recovery, which reassociates
+([radio service stages](designs/radio-service-stages.md)). A
 fixed address has no name server, since the task takes its name server from DHCP.
 
 The image records core 0's time per task and per interrupt for each phase (`include/core_load.h`). The network's time

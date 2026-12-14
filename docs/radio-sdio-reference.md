@@ -70,7 +70,7 @@ the schematic does not assign DCDC8 to the radio. The
 [power sequence design](designs/radio-vendor-power-sequence.md) gives the
 sources. The [platform admission contract](radio-platform.md) preserves PM2.
 
-The [radio observation list](../apps/board/radio-facts.json) uses the existing
+The [radio observation list](../apps/os/radio-facts.json) uses the existing
 read-only bundle reader. It contains SID identity, speed-bin and clock words,
 then PM/PG configuration and RTC clock controls behind their prerequisites.
 It never reads an SDIO aperture or communicates with the radio module.
@@ -90,7 +90,7 @@ preserves and verifies the ROM scratch area, and stops after a transport failure
 
 ```sh
 SUNSTONE_USB_PORT=3-3 "$HOME/.cache/sunstoneos/venv/bin/python3" -B \
-  tools/board-bundles-next-read.py apps/board/radio-facts.json \
+  tools/board-bundles-next-read.py apps/os/radio-facts.json \
   "$HOME/.cache/sunstoneos/evidence/radio-facts-3-3-ATTEMPT"
 ```
 

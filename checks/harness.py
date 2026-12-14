@@ -524,23 +524,12 @@ def system_register_access(word):
     return word & 0xffd00000 == 0xd5100000 or word & 0xffd80000 == 0xd5080000
 
 
-# SVC #0x5c0d: the EL1 breadcrumb call of returning images (include/sunstone_crumb.h).
+# SVC #0x5c0d: the EL1 breadcrumb call (include/sunstone_crumb.h); the OS image compiles it out.
 CRUMB_SVC = 0xd40b81a1
 # SVC #0x5c0e: the EL1 first-failure record call (board_fail_at, board_fail_note).
 FAIL_SVC = 0xd40b81c1
 # SVC #0x5c0f: the EL1 result-word call at an application's finish (sunstone_crumb_result).
 RESULT_SVC = 0xd40b81e1
-
-
-LIFETIME_RETURN = 3     # include/a733_board_application.h
-
-
-def seal_lifetime(uc, image, lifetime=LIFETIME_RETURN):
-    """Give a function-level model the sealed session's lifetime copy (apps/os/sealed.c), which os_returning() and
-    BOARD_RESIDENT() read: the ready flag and the lifetime. An image without the sealed object is left as it is."""
-    if 'os_crumb_lifetime' in image.symbols:
-        word = image.address('os_crumb_lifetime')
-        uc.mem_write(word - 4, struct.pack('<2I', 1, lifetime))
 
 
 def skip_crumbs(uc, image, crumbs=None, failures=None):

@@ -31,7 +31,6 @@ int os_watchdog_reload(void *supervisor)
 }
 /* The GP2 policy word is written at most once, under the same refusal as a reload (apps/os/watchdog.c). */
 int os_watchdog_policy(void *supervisor,int running){assert(supervisor==&ticks);(void)running;return ticks<expires;}
-const struct ss_run_fact *os_session_run(void){return NULL;}
 #ifdef SUNSTONE_A733_FAULT_PAGE
 uint64_t a733_fault_pending;
 #endif
@@ -41,34 +40,28 @@ uint64_t a733_fault_pending;
 #include "sunstone_deadline.h"
 #include SERVICES_SOURCE
 #ifdef SUNSTONE_OS_APPLICATION_H
-/* Keep every service selected: the modeled application is present and live,
- * and workload 4 creates the Type-C, power and USB host service tasks. */
-static void model_main(const struct ss_grant *grant){(void)grant;}
+/* The modeled application is present and live, so its task is watched. */
+static void model_main(void){}
 const struct ss_application ss_application={.name="model",.main=model_main};
 int os_application_finished(void){return 0;}
-/* The modeled session has no run bound, so completion never ends it (services.c stops_on_finish). */
-uint64_t os_application_finish_by_us(void){return 0;}
-int os_application_succeeded(void){return 0;}
 /* The modeled NPU service never finishes, so it keeps the periodic-progress path as every other service. */
 int os_npu_complete(void){return 0;}
-/* The GPU queue is in every image; this session does not grant it, so its state is idle (0). */
+/* The GPU queue is in every image; with no GPU fault its state is idle (0). */
 unsigned os_gpu_queue_state(void){return 0;}
-const struct os_session *os_session_admitted(void)
-{
-#define EVERY(NAME,bit,with) |OS_GRANT_##NAME
-    static const struct os_session session={.board={.workload=4},.granted=0 OS_GRANT_ROWS(EVERY)};
-#undef EVERY
-    return &session;
-}
-/* The runtime deadline is the board's own, beyond the longest case here. */
-uint64_t board_runtime_deadline_us(void){return UINT64_C(3600)*1000000;}
-/* The image's table (apps/os/image-tables.c): the board's services, the application, then the declared ones. The
- * model's session grants every service, so the supervisor requires every one of them. */
-const struct os_service os_services[OS_SERVICES]={
+/* The image's table (apps/os/image-tables.c): the board's services, the application, then the declared ones. */
+const struct os_task_row os_task_rows[OS_TASKS]={
     {"board-pmic",1000000},{"board-usb0",1000000},{"board-typec",1000000},
     {"board-power",1000000},{"board-usb2",1000000},
-    {"application",1000000},OS_SERVICE_TABLE
+    {"application",0},OS_TASK_TABLE
 };
+/* The service each task follows (OS_SERVICE_COUNT: a core task, watched from boot). The model opens every optional
+ * service when the tasks start reporting, as an application that uses them all would, so the supervisor watches every
+ * task; an open counts as its tasks' first report (services.c service_opened). */
+static const uint8_t task_service[OS_TASKS]=OS_TASK_SERVICES;
+static void open_all(void){for(unsigned i=0;i<OS_TASKS;++i)if(task_service[i]<OS_SERVICE_COUNT)(void)os_service_open(task_service[i]);}
+/* A core service's task (thermal follows its core service, which can fail) reports from boot like the board's. */
+static int opened_task(int s)
+{return s>=0&&task_service[s]<OS_SERVICE_COUNT&&service_class[task_service[s]]!=OS_CORE;}
 #endif
 
 struct outcome { uint64_t expired,refused,detail,reloads; };
@@ -89,12 +82,13 @@ static struct outcome run(int park_core,uint64_t park_at,int stalled,uint64_t st
         if(parked)((volatile uint8_t *)&a733_fault_pending)[park_core]=1;
 #endif
         if(parked&&park_core==0)continue; /* no tick: no task runs */
-        for(int s=0;s<OS_SERVICES;++s){
+        if(ticks==HZ*3/10)open_all();
+        for(int s=0;s<OS_TASKS;++s){
             if(ticks<HZ*3/10||(s==stalled&&(!stall_at||ticks>=stall_at)))continue;
             if(ms%10==0)board_service_progress((unsigned)s);
         }
         if(!stopped&&ms%20==0&&board_resident_renew(&ticks,4*HZ)!=1){
-            /* apps/board/main.c: board_fail, then a733_smp_exit_privileged(5, detail). */
+            /* apps/os/main.c: board_fail, then a733_smp_exit_privileged(5, detail). */
             stopped=1;o.refused=ticks;
 #ifdef SUNSTONE_A733_FAULT_PAGE
             o.detail=board_resident_stop_detail();
@@ -103,10 +97,10 @@ static struct outcome run(int park_core,uint64_t park_at,int stalled,uint64_t st
     }
     o.reloads=reloads;return o;
 }
-static void report(const char *name,int core,uint64_t at,struct outcome o)
+static void report(const char *name,int core,int stalled,uint64_t at,struct outcome o)
 {
-    printf("{\"case\":\"%s\",\"core\":%d,\"at\":%llu,\"expired\":%llu,\"refused\":%llu,\"detail\":%llu,\"reloads\":%llu}\n",
-        name,core,(unsigned long long)at,(unsigned long long)o.expired,(unsigned long long)o.refused,
+    printf("{\"case\":\"%s\",\"core\":%d,\"opened\":%d,\"at\":%llu,\"expired\":%llu,\"refused\":%llu,\"detail\":%llu,\"reloads\":%llu}\n",
+        name,core,opened_task(stalled),(unsigned long long)at,(unsigned long long)o.expired,(unsigned long long)o.refused,
         (unsigned long long)o.detail,(unsigned long long)o.reloads);
     fflush(stdout);
 }
@@ -119,16 +113,17 @@ static void job_task(void *argument)
     int core=j->core,stalled=j->stalled;uint64_t at=j->at,stall_at=j->stall_at;
     struct outcome o=run(core,at,stalled,stall_at,j->end);
 #ifdef SUNSTONE_A733_FAULT_PAGE
-    if(!stall_at&&stalled>=0){
-        /* The watchdog fires at the loader's first expiry, before the
-         * supervisor's pass there; that pass would refuse and name the
-         * silent service. */
+    if(!stall_at&&stalled>=0&&!opened_task(stalled)){
+        /* A core task that never reports: the watchdog fires at the loader's
+         * first expiry, before the supervisor's pass there; that pass would
+         * refuse and name the silent service. An opened task that never
+         * reports goes stale from its open, and the refusal names it. */
         expires=UINT64_MAX;assert(host_counter()==4*HZ);ticks=host_counter();
         assert(board_resident_renew(&ticks,4*HZ)==0);
         o.detail=board_resident_stop_detail();
     }
 #endif
-    report(j->name,core,at,o);
+    report(j->name,core,stalled,at,o);
 }
 static void fork_run(const char *name,int core,uint64_t at,int stalled,uint64_t stall_at,uint64_t end)
 {
@@ -152,7 +147,7 @@ int main(int argc,char **argv)
             fork_run("park",core,at,-1,0,at+8*HZ);
         }
     /* The stop detail names the first stale or silent service. */
-    for(int s=0;s<OS_SERVICES;++s){
+    for(int s=0;s<OS_TASKS;++s){
         fork_run("stall",-1,0,s,20*HZ,30*HZ);
         fork_run("silent",-1,0,s,0,10*HZ);
     }

@@ -4,15 +4,15 @@
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "sunstone_stack_callbacks.h"
-#include "../board/application.h"
-#include "../board/session.h"
+#include "board.h"
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
-#include "../board/host_irq.h"
+#include "host_irq.h"
 #include <string.h>
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *);
 static struct os_quiesce usb_quiesce={
-    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step
+    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_USB_HOST)
 };
 /* Called before the board creates its host, Type-C and power tasks. */
 int os_usb_quiesce_start(void)
@@ -24,12 +24,18 @@ int os_usb_quiesce_start(void)
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
 {
     if(os_quiesce_result(q)==OS_QUIESCE_DONE)return OS_QUIESCE_DONE;
+    /* A USB host that no call opened has touched nothing: its owners still wait for the open (board_host_task), and a
+     * stop refuses later opens (apps/os/usb-service.c allowed), so there is nothing to stop. */
+    if(!os_service_started(OS_SERVICE_USB_HOST)){os_quiesce_complete(q);return OS_QUIESCE_DONE;}
     if(board.handles[4])xTaskNotifyGive(board.handles[4]);
     return os_quiesce_result(q);
 }
 static void usb_fail_at(uint32_t site,uint32_t value,const void *caller)
 {
-    if(os_quiesce_fault(&usb_quiesce,site,value,caller))return;
+    /* The host platform's number, if it took one, is the record's; Type-C's is noted inside it. */
+    const uint32_t host=board.host.platform.fault_order,typec=board.typec.fault_order;
+    os_quiesce_order_noted(typec);
+    if(os_quiesce_fault_at(&usb_quiesce,host?host:typec,site,value,caller))return;
     board_fail_at(site,value,caller);
 }
 #define usb_fail() usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0,SUNSTONE_CRUMB_HERE())
@@ -131,52 +137,6 @@ static void usb_inventory_snapshot(void)
 }
 uint32_t os_usb_host_state(void);
 #endif
-#ifdef SUNSTONE_A733_OS_USB_JPEG
-#include "sunstone_usb_service.h"
-#include "sunstone_usb_jpeg.h"
-#include "../jpeg/a733_jpeg_application.h"
-#include "a733_usb_memory.h"
-static struct {atomic_uint state;uint64_t token;struct ss_usb_decoded_frame view;int result;} decode;
-int ss_usb_camera_decode(uint64_t token,struct ss_usb_decoded_frame *view)
-{
-    const struct ss_grant *g=ss_grant();
-    if(!token||!view||!g||!(g->devices&SS_DEVICE_USB_CAMERA)||ss_live()<0)return -1;
-    unsigned state=atomic_load_explicit(&decode.state,memory_order_acquire);
-    if(!state){decode.token=token;atomic_store_explicit(&decode.state,1,memory_order_release);
-        if(board.handles[4])xTaskNotifyGive(board.handles[4]);return 0;}
-    if(token!=decode.token)return -1;
-    if(state!=3)return 0;if(decode.result==1)*view=decode.view;return decode.result;
-}
-static void decode_poll(void)
-{
-    unsigned state=atomic_load_explicit(&decode.state,memory_order_acquire);
-    if(state==1){
-        struct ss_usb_camera_frame frame;
-        if(!os_usb_service_camera_pin(decode.token,&frame)){decode.result=-1;atomic_store_explicit(&decode.state,3,memory_order_release);void os_application_usb_changed(void);os_application_usb_changed();return;}
-        static struct ss_usb_jpeg_slice slices[1024];
-        static struct a733_jpeg_session session;
-        size_t bytes=0;const void *raw=os_session_extent(SS_EXTENT_JPEG,&bytes);
-        int r=0;
-        if(raw&&bytes==sizeof(session)&&frame.format==SS_USB_FRAME_MJPEG&&frame.slice_count<=1024){
-            memcpy(&session,raw,sizeof(session));session.board=board.session;
-            for(size_t i=0;i<frame.slice_count;++i)slices[i]=(struct ss_usb_jpeg_slice){frame.slices[i].data,frame.slices[i].bytes};
-            const struct ss_usb_jpeg_frame input={frame.token,slices,frame.slice_count,frame.bytes,frame.width,frame.height};
-            r=ss_usb_jpeg_native_begin(&session,&input);
-        }
-        os_usb_service_camera_unpin(decode.token);
-        if(r!=1){decode.result=-1;atomic_store_explicit(&decode.state,3,memory_order_release);void os_application_usb_changed(void);os_application_usb_changed();return;}
-        atomic_store_explicit(&decode.state,2,memory_order_release);state=2;
-    }
-    if(state==2){struct ss_usb_jpeg_view view;int r=ss_usb_jpeg_native_poll(&view);
-        if(r){decode.result=r;if(r==1)decode.view=(struct ss_usb_decoded_frame){view.data,view.bytes,view.width,view.height};
-            atomic_store_explicit(&decode.state,3,memory_order_release);
-            void os_application_usb_changed(void);os_application_usb_changed();}
-    }
-}
-#else
-int ss_usb_camera_decode(uint64_t token,struct ss_usb_decoded_frame *view)
-{(void)token;(void)view;return -1;}
-#endif
 #include "sunstone_usb_service.h"
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_hid.h"
@@ -214,7 +174,6 @@ static struct camera_lease {
 } *camera_lease;
 static void camera_poll(void)
 {
-    if(!(os_session_devices()&SS_DEVICE_USB_CAMERA))return;
     const unsigned depth=os_usb_service_camera_depth();
     if(!depth)return;
     if(!camera_lease){
@@ -222,16 +181,13 @@ static void camera_poll(void)
         if(!camera_lease){usb_fail();return;}
     }
     if(!camera_started){
-#if  SUNSTONE_A733_OS_USB_JPEG
-        if(!a733_usb2_camera_select_format(&board.host,SUNSTONE_UVC_MJPEG))return;
-#endif
         int r=a733_usb2_camera_start_depth(&board.host,depth);if(r<0){usb_fail();return;}camera_started=r;
     }
     const struct sunstone_uvc_mode *mode=a733_usb2_camera_mode(&board.host);
-    if(!mode){if(camera_connected)os_usb_service_disconnected(SS_DEVICE_USB_CAMERA);camera_connected=0;camera_started=0;return;}
+    if(!mode){if(camera_connected)os_usb_service_disconnected(OS_USB_CAMERA);camera_connected=0;camera_started=0;return;}
     struct sunstone_camera_mode camera_mode;
     if(sunstone_uvc_camera_mode(mode,&camera_mode)!=1){usb_fail();return;}
-    if(!camera_connected){os_usb_service_connected(SS_DEVICE_USB_CAMERA);camera_connected=1;}
+    if(!camera_connected){os_usb_service_connected(OS_USB_CAMERA);camera_connected=1;}
     for(unsigned slot=0;slot<depth;++slot)if(!camera_lease[slot].frame){
         const struct sunstone_uvc_frame *frame=a733_usb2_camera_acquire(&board.host);if(!frame)return;
         struct camera_lease *lease=&camera_lease[slot];
@@ -262,8 +218,8 @@ static void usb_changed(void *unused)
 static void usb_request_wake(void *unused)
 {(void)unused;if(board.handles[4])xTaskNotifyGive(board.handles[4]);}
 static void usb_release(void *unused,unsigned device,uint64_t token)
-{(void)unused;if(device==SS_DEVICE_USB_SERIAL)os_usb_serial_native_release(token);
- else if(device==SS_DEVICE_USB_CAMERA)os_usb_camera_native_release(token);}
+{(void)unused;if(device==OS_USB_SERIAL)os_usb_serial_native_release(token);
+ else if(device==OS_USB_CAMERA)os_usb_camera_native_release(token);}
 static int usb_write(void *unused,uint64_t sequence,const void *data,size_t bytes)
 {
     (void)unused;
@@ -296,9 +252,14 @@ static void keyboard_publish(void)
 }
 int ss_storage_read(uint64_t sector,uint8_t data[512])
 {
-    const struct ss_grant *g=ss_grant();
-    if(!data||sector>UINT32_MAX||!g||!(g->devices&SS_DEVICE_USB_STORAGE)||ss_live()<0)return -1;
+    if(!data||sector>UINT32_MAX||os_application_live()<0||os_stop_requested())return -1;
+    /* The first class call opens the USB host. */
+    (void)os_service_open(OS_SERVICE_USB_HOST);
     unsigned state=atomic_load_explicit(&storage.state,memory_order_acquire);
+    /* The host mounted a device that is not a mass-storage one: this read has nothing to read from. */
+    if(state==5){atomic_store_explicit(&storage.state,0,memory_order_release);return SS_USB_NO_DEVICE;}
+    /* No mass-storage device is attached: the answer is immediate, and nothing is posted to the host. */
+    if(!state&&!(os_usb_service_attached()&OS_USB_STORAGE))return SS_USB_NO_DEVICE;
     if(!state){storage.sector=sector;atomic_store_explicit(&storage.state,1,memory_order_release);
         if(board.handles[4])xTaskNotifyGive(board.handles[4]);return 0;}
     if(storage.sector!=sector)return -1;
@@ -307,11 +268,11 @@ int ss_storage_read(uint64_t sector,uint8_t data[512])
 }
 int ss_key_report(struct ss_key_report *report)
 {
-    const struct ss_grant *g=ss_grant();
-    if(!report||!g||!(g->devices&SS_DEVICE_USB_KEYBOARD)||ss_live()<0)return -1;
+    if(!report||os_application_live()<0||os_stop_requested())return -1;
+    (void)os_service_open(OS_SERVICE_USB_HOST);
     unsigned ready=1;
     if(!atomic_compare_exchange_strong_explicit(&keyboard.ready,&ready,2,
-        memory_order_acq_rel,memory_order_acquire))return 0;
+        memory_order_acq_rel,memory_order_acquire))return os_usb_service_attached()&OS_USB_KEYBOARD?0:SS_USB_NO_DEVICE;
     *report=keyboard.report;atomic_store_explicit(&keyboard.ready,0,memory_order_release);
     if(board.handles[4])xTaskNotifyGive(board.handles[4]);return 1;
 }
@@ -327,7 +288,7 @@ static void usb_input(void *unused,const struct sunstone_hid_event *e)
         devices[slot].address=e->address;devices[slot].instance=e->instance;devices[slot].capabilities=e->usage;
         memset(devices[slot].keys,0,8);devices[slot].buttons=0;
         unsigned connected=0;for(unsigned i=0;i<8;++i)connected|=devices[i].capabilities;
-        os_usb_service_connected((connected&1?SS_DEVICE_USB_KEYBOARD:0)|(connected&2?SS_DEVICE_USB_MOUSE:0));return;
+        os_usb_service_connected((connected&1?OS_USB_KEYBOARD:0)|(connected&2?OS_USB_MOUSE:0));return;
     }
     if(slot==8)return;
     if(e->type==SUNSTONE_HID_DETACH){
@@ -335,7 +296,7 @@ static void usb_input(void *unused,const struct sunstone_hid_event *e)
         if(keyboard_pending.report.attachment==e->generation)keyboard_pending.dirty=0;
         if(keyboard_pending.attachment==e->generation)keyboard_pending.invalidate=1;
         keyboard_publish();
-        os_usb_service_disconnected((connected&1?0:SS_DEVICE_USB_KEYBOARD)|(connected&2?0:SS_DEVICE_USB_MOUSE));return;
+        os_usb_service_disconnected((connected&1?0:OS_USB_KEYBOARD)|(connected&2?0:OS_USB_MOUSE));return;
     }
     uint8_t *keys=devices[slot].keys;
     struct ss_input_event event={.attachment=e->generation,.sequence=++sequence,
@@ -361,8 +322,7 @@ static void usb_input(void *unused,const struct sunstone_hid_event *e)
         }
         event.buttons=devices[slot].buttons;
     }
-    unsigned device=event.kind==SS_INPUT_KEY?SS_DEVICE_USB_KEYBOARD:SS_DEVICE_USB_MOUSE;
-    if((os_session_devices()&device)&&os_usb_service_input(&event)!=1)usb_fail();
+    if(os_usb_service_input(&event)!=1)usb_fail();
 }
 static int serve(void)
 {
@@ -370,7 +330,11 @@ static int serve(void)
     struct a733_usb2_native *n=&board.host;
     unsigned state=atomic_load_explicit(&storage.state,memory_order_acquire);
     if(state==1){
-        if(!a733_usb2_read_sector(n,storage.sector,n->platform.config.lifetime_deadline))return 0;
+        if(!n->msc_mounted){
+            /* What is attached is no mass-storage device: the read is answered, and the host keeps serving. */
+            atomic_store_explicit(&storage.state,5,memory_order_release);os_application_usb_changed();return 1;
+        }
+        if(!a733_usb2_read_sector(n,storage.sector,A733_USB2_NO_DEADLINE))return 0;
         atomic_store_explicit(&storage.state,2,memory_order_release);state=2;
     }
     if(state==2){
@@ -378,23 +342,7 @@ static int serve(void)
         if(r==1){memcpy(board.sector,storage.data,512);atomic_store_explicit(&board.result,1,memory_order_release);
             atomic_store_explicit(&storage.state,3,memory_order_release);os_application_usb_changed();}
     }
-    if(os_session_devices()&SS_DEVICE_USB_KEYBOARD){
-        return 1; /* Report-protocol HID callbacks publish both APIs. */
-        if(!n->hid_mounted||n->hid.subclass!=1||n->hid.protocol!=1)return 0;
-        if(n->hid.pending){
-            struct a733_usb2_hid_report raw;int r=a733_usb2_hid_result(n,&raw);if(r<0)return 0;
-            if(r==1){
-                if(raw.generation!=n->core.generation||raw.generation!=n->platform.attachment.generation||raw.bytes!=8||
-                   atomic_load_explicit(&keyboard.ready,memory_order_acquire))return 0;
-                keyboard.report=(struct ss_key_report){.attachment=raw.generation,.sequence=raw.sequence,.address=raw.address,
-                    .speed=raw.speed,.interface=raw.interface,.protocol=raw.protocol,.endpoint=raw.endpoint,
-                    .subclass=1,.mode=0,.bytes=8};
-                memcpy(keyboard.report.data,raw.data,8);atomic_store_explicit(&keyboard.ready,1,memory_order_release);
-            }
-        }
-        if(!n->hid.pending&&!atomic_load_explicit(&keyboard.ready,memory_order_acquire)&&
-           !a733_usb2_hid_receive(n,n->platform.config.lifetime_deadline))return 0;
-    }
+    /* The report-protocol HID callbacks publish the keyboard's reports and events (usb_input). */
     return 1;
 }
 void os_storage_service(void){if(!serve())usb_fail();}
@@ -448,10 +396,6 @@ static int usb_return_poll(uint64_t deadline)
     result=board_host_irq_retire(deadline);
     if(result<0)return usb_stop_fault(0x802,3);
     if(!result)return usb_return_waits(3,0);
-#ifdef SUNSTONE_A733_OS_USB_JPEG
-    if(atomic_load_explicit(&decode.state,memory_order_acquire)==2)
-        return usb_stop_fault(0x809,2);
-#endif
     /* All slots and the controller have stopped. Aborted broker operations
      * can now release their borrowed pages without a device writer. */
     os_usb_serial_native_stopped();os_usb_service_stopped();os_usb_service_dispatch();
@@ -469,7 +413,8 @@ static int usb_return_poll(uint64_t deadline)
 }
 static void usb_return_wait(uint64_t deadline)
 {
-    uint64_t until=board.session.deadline_us-10000;
+    /* Before the supervisor publishes the stop's bound there is no time to wait for: the publication wakes this task. */
+    uint64_t until=OS_NO_DEADLINE_US;
     if(deadline){
         /* xHCI HCHalted and GIC RWP/active retirement have no completion
          * interrupt. Match the existing host IRQ adapter's 50 us retry. */
@@ -518,12 +463,19 @@ static void host_failure_report(uint32_t stop_value)
         board.typec.stop_reason?UINT32_C(0xa5000000)|board.typec.stop_reason:
         tp->revoked_by?(uint32_t)tp->revoked_by:stop_value,SUNSTONE_CRUMB_HERE());
 }
+static unsigned storage_attached;
 void board_host_task(void *unused)
 {
     unsigned why=0;
+    (void)unused;
+    /* The USB host is an optional service: nothing of the port, the PHY or the controller is touched before the first
+     * class call opens it (apps/os/usb-service.c allowed, ss_storage_read, ss_key_report). */
+    os_service_await(OS_SERVICE_USB_HOST);
     if(!sunstone_deadline_register()){usb_fail();for(;;)vTaskSuspend(NULL);}
     if(os_quiesce_requested(&usb_quiesce))goto stopped;
-    (void)unused;board.host.dual_leaf=!!(os_session_devices()&SS_DEVICE_USB_KEYBOARD);
+    /* The generic host enumerates hubs and any number of devices behind them (drivers/usb/a733_xhci_tinyusb.c), so no
+     * device kind is expected here: the classes answer for what is attached. */
+    board.host.dual_leaf=0;
     static const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
         .release=usb_release,.write=usb_write,.configure=usb_configure,
         .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel,
@@ -547,6 +499,7 @@ void board_host_task(void *unused)
 #ifdef SUNSTONE_BOARD_HOST_DEADLINE
     if(!board_host_irq_deadline_init())usb_fail();
 #endif
+    os_service_ready(OS_SERVICE_USB_HOST);
     for(;;){
         if(usb_return_unpublished()){usb_return_wait(0);continue;}
         if(os_quiesce_requested(&usb_quiesce))break;
@@ -573,11 +526,13 @@ void board_host_task(void *unused)
 #endif
         if(board_host_irq_after()<0){why=5;break;}
         camera_poll();
-#ifdef SUNSTONE_A733_OS_USB_JPEG
-        decode_poll();
-#endif
         os_usb_service_dispatch();
         os_usb_serial_native_poll();
+        /* The storage class's attachment, for ss_storage_read's immediate answer. */
+        if(!!board.host.msc_mounted!=storage_attached){
+            storage_attached=!!board.host.msc_mounted;
+            if(storage_attached)os_usb_service_connected(OS_USB_STORAGE);else os_usb_service_disconnected(OS_USB_STORAGE);
+        }
         os_application_host_observed(r==A733_USB2_READY);
         if(r==A733_USB2_READY&&!serve()){why=6;break;}
         host_wait();
@@ -600,6 +555,9 @@ stopped:
     const uint32_t lines=UINT32_C(0x80000000)|(board.host.core.fault_line&0x7ffu)|(board.host.lost_line&0x7ffu)<<11|
         (board.host.platform.fault_line&0x1ffu)<<22;
     const int located=board.host.failed||board.host.platform.failed;
+    /* The host has failed for good: later opens fail. The failure is recorded below as the USB host's, a device fault:
+     * a failed platform releases only its own claims, so the shared providers serve every other owner and the OS runs on. */
+    os_service_absent(OS_SERVICE_USB_HOST);
     board_host_irq_stop();
     os_usb_service_retire();
     atomic_store_explicit(&storage.state,4,memory_order_release);

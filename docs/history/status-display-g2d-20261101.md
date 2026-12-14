@@ -66,5 +66,5 @@ Evidence is under `~/.cache/sunstoneos/evidence/`:
 Current builds, command-span checks and pinned comparisons pass under
 `~/.cache/sunstoneos/build/integrate-streams-1031/followup/`.
 See [HDMI](../hdmi-native.md), [DSI](../dsi-video.md),
-[DisplayPort](../displayport-native.md), [scanout](../display-scanout.md),
-[G2D](../g2d.md) and [command admission](../designs/display-command-admission.md).
+[DisplayPort](displayport-native-20261213.md), [scanout](../display-scanout.md),
+[G2D](g2d-20261213.md) and [command admission](../designs/display-command-admission.md).

@@ -3,6 +3,7 @@
 #include "a733_uart.h"
 #include "a733_pins.h"
 #include "a733_clock_leases.h"
+#include "a733_fault_block.h"
 #include <stdatomic.h>
 
 /* Each route has a source-backed TX/RX pair and, where provided, RTS/CTS.
@@ -71,6 +72,8 @@ struct a733_uart_platform {
     uint64_t deadline,last_now,wait_since;
     uint32_t initial_bus;
     unsigned count,intid,stage,initialized,fault,held,retained,core_call;
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to the UART's own reset and gate */
 };
 /* No MMIO. Zero private storage once; all inputs, registry and pin manager
  * remain disjoint and live. Callbacks use the same clock as both managers.
@@ -81,7 +84,8 @@ int a733_uart_platform_init(struct a733_uart_platform *,
     const struct a733_uart_platform_config *,const struct a733_uart_platform_ops *,
     void *,struct a733_clock_leases *,struct a733_pins *);
 enum a733_uart_platform_result a733_uart_platform_poll(struct a733_uart_platform *);
-/* Owner-only metadata retention after external authority loss; no device I/O. */
+/* A fault on the owner's request, after external authority loss: as every fault, it releases the claims and, once the
+ * UART has opened its block, asserts its reset and gates it (a733_fault_block.h); no other device I/O. */
 enum a733_uart_platform_result a733_uart_platform_retain(struct a733_uart_platform *);
 /* One owner task may borrow the actual UART for existing task-polled protocol
  * workers after READY. Their guards call live before service. No interrupt
@@ -99,7 +103,7 @@ enum a733_uart_platform_result a733_uart_platform_irq_sync(struct a733_uart_plat
 enum a733_uart_platform_result a733_uart_platform_live(struct a733_uart_platform *,uint64_t deadline);
 /* A successful live guard also installs its admitted next-operation bound on
  * the READY core clock callback. Higher protocol operation deadlines do not
- * extend; callers must retain an independent fixed lifetime/session cap. */
+ * extend; each caller bounds its own operation. */
 /* Requires stopped submissions and peer_quiescent=1. Poll advances real UART
  * drain, reset assertion, gate removal, pin restoration and clock release.
  * Any uncertain step retains every unreleased real token. No auto-retry of data

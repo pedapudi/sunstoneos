@@ -14,7 +14,7 @@
  * GNU General Public License for more details.
  *
  */
-/* Bounded FreeRTOS RCQ adaptation; source pins: apps/g2d/sources.json. */
+/* Bounded FreeRTOS RCQ adaptation; source pins: drivers/g2d/sources.json. */
 #include "a733_g2d.h"
 #include "a733_range.h"
 #include "g2d_mixer_type.h"
@@ -186,11 +186,11 @@ static void block(uint8_t *memory,uint32_t rcq,unsigned h,unsigned at,unsigned s
     struct head *head=(void *)memory;
     head[h]=(struct head){rcq+at,size,1,offset};
 }
-int a733_g2d_commands(void *memory,size_t capacity,const struct a733_g2d_session *s)
+int a733_g2d_commands(void *memory,size_t capacity,const struct a733_g2d_operation *s)
 {
     return a733_g2d_commands_at(memory,capacity,s,A733_G2D_SOURCE_IOVA,A733_G2D_OUTPUT_IOVA,A733_G2D_RCQ_IOVA);
 }
-int a733_g2d_commands_at(void *memory,size_t capacity,const struct a733_g2d_session *s,
+int a733_g2d_commands_at(void *memory,size_t capacity,const struct a733_g2d_operation *s,
     uint32_t source_iova,uint32_t output_iova,uint32_t rcq_iova)
 {
     if(!memory||(uintptr_t)memory%32||capacity!=4096||(rcq_iova&4095)||(source_iova&3)||(output_iova&3)||

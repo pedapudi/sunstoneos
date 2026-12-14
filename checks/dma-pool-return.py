@@ -14,8 +14,8 @@ GATE_RUNS = [
 ]
 
 HERE = Path(__file__).resolve().parent
-CASES = ('normal', 'changed-route', 'cold-start',
-         'return-limit', 'startup-lock-return', 'unopened-cold-stream', 'stream-beside-copy')
+# Each case's number is its DMA_RETURN_CASE in checks/dma-pool-return.c.
+CASES = {'normal': 0, 'changed-route': 1, 'cold-start': 2, 'unopened-cold-stream': 5, 'stream-beside-copy': 6}
 
 
 def sha(path):
@@ -62,7 +62,7 @@ list(FILTER sources EXCLUDE REGEX "^checks/|^platform/qemu-smp/start.S$|/dma-sta
 list(APPEND sources arch/aarch64/device_memory.c runtime/device_memory_pool.c
   platform/a733/memory_reservations.c platform/a733/dma_native.c drivers/dma/dma_memory.c
   drivers/audio/a733_i2s_stream.c drivers/dma/dma_service_i2s_stream.c
-  platform/a733/dma_pool_session.c "{HERE}/dma-pool-return.c"
+  platform/a733/a733_dma_pool.c "{HERE}/dma-pool-return.c"
   "{build}/pool-port.c" "{build}/start.S")
 list(REMOVE_DUPLICATES sources)
 set(absolute_sources)
@@ -88,7 +88,6 @@ target_link_options(dma-pool-return PRIVATE -nostdlib -static -Wl,--gc-sections
   -Wl,--wrap=a733_dma_platform_native_read -Wl,--wrap=a733_dma_platform_native_write
   -Wl,--wrap=a733_dma_native_operations -Wl,--wrap=a733_dma_startup_retire
   -Wl,--wrap=a733_dma_pool_task_privileged
-  -Wl,--wrap=a733_platform_lock_enter
   "-Wl,-T,{linker}" "-Wl,-Map,{build}/dma-pool-return.map")
 set_target_properties(dma-pool-return PROPERTIES SUFFIX ".elf" LINK_DEPENDS "{linker}")
 # The model links the SMP port, which runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
@@ -115,7 +114,7 @@ sunstone_scheduler_partitioned_bind(dma-pool-return "${{smp_kernel}}")
         return result.stdout
 
     try:
-        for number, case in enumerate(CASES):
+        for case, number in CASES.items():
             if args.case and case not in args.case:
                 continue
             if case in results:

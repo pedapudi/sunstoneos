@@ -7,10 +7,11 @@
 #include "result.h"
 #include <stdatomic.h>
 
-void latency_cost_main(const struct ss_grant *grant);
+void latency_cost_main(void);
 void latency_cost_init(void);
 
 static struct cost_result result;
+const uint32_t ss_result_bytes = sizeof(struct cost_result);
 struct cost_irq_control latency_cost_irq;
 static StaticTask_t sender_state[8], receiver_state[8];
 SS_LINKED_TASKS(latency_sender, sender_state);
@@ -66,8 +67,6 @@ static void sender(void *argument)
 void latency_cost_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
-    const struct ss_grant *grant = ss_grant();
-    if (!grant || grant->main_core != 6 || grant->worker_cores != 0xbf) ss_fail(0xc01);
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(result.frequency));
 #ifdef SUNSTONE_LATENCY
     result.enabled = 1;
@@ -89,11 +88,10 @@ static int at_top(void)
     for (unsigned i = 0; i < sizeof(prefix) - 1; ++i) if (clock[i] != prefix[i]) return 0;
     return 1;
 }
-void latency_cost_main(const struct ss_grant *grant)
+void latency_cost_main(void)
 {
-    (void)grant;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0) ss_fail(0xc02);
+        if (ss_stop_requested()) ss_fail(0xc02);
         ss_progress(); vTaskDelay(1);
     }
     if (!at_top()) ss_fail(0xc03);
@@ -105,12 +103,12 @@ void latency_cost_main(const struct ss_grant *grant)
     ss_activity_begin();
     __atomic_store_n(&latency_cost_irq.enabled, 1, __ATOMIC_RELEASE);
     while (__atomic_load_n(&latency_cost_irq.count, __ATOMIC_ACQUIRE) < COST_IRQ_SAMPLES) {
-        if (ss_live() < 0 || ss_throttled()) ss_fail(0xc06);
+        if (ss_stop_requested() || ss_throttled()) ss_fail(0xc06);
         ss_progress(); vTaskDelay(1);
     }
     __atomic_store_n(&latency_cost_irq.enabled, 0, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&latency_cost_irq.acknowledged, __ATOMIC_ACQUIRE)) {
-        if (ss_live() < 0) ss_fail(0xc07);
+        if (ss_stop_requested()) ss_fail(0xc07);
         ss_progress(); vTaskDelay(1);
     }
     for (unsigned i = 0; i < COST_IRQ_SAMPLES; ++i) {
@@ -120,7 +118,7 @@ void latency_cost_main(const struct ss_grant *grant)
     for (unsigned c = 0; c < 8; ++c) {
         xTaskNotifyGive(sender_task[c]);
         while (!atomic_load_explicit(&done[c], memory_order_acquire)) {
-            if (ss_live() < 0 || ss_throttled()) ss_fail(0xc04);
+            if (ss_stop_requested() || ss_throttled()) ss_fail(0xc04);
             ss_progress(); vTaskDelay(1);
         }
     }

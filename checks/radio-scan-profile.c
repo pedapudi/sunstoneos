@@ -1,14 +1,14 @@
 /* The scan-only radio profile that tools/radio_scan_prepare.py writes, against the native code that consumes it:
  * struct layout, startup validation, the firmware, Wi-Fi and runtime initializations and the platform's pin and rail
  * rules. Usage: radio-scan-profile PROFILE FIRMWARE-DIR (the four images in their catalogue order). */
-#include "../apps/board/radio.h"
+#include "../apps/os/radio.h"
 #include "a733_storage_digest.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define OFFSETS(X) X(platform) X(radio_identity) X(transport) X(bootstrap) X(wifi) X(firmware_address) X(firmware_bytes) \
-    X(session_owner) X(runtime_lease_us) X(renew_margin_us) X(binding_timeout_us) X(command_timeout_us) X(refill_timeout_us) \
+    X(station_owner) X(unused) X(binding_timeout_us) X(command_timeout_us) X(refill_timeout_us) \
     X(association_timeout_us) X(security_timeout_us) X(platform_authority) X(platform_evidence) X(network_reserved) \
     X(tx_timeout_us) X(queue_timeout_ticks) X(client_timeout_ticks) X(network_dhcp) X(address_timeout_ticks) X(lease_cap_ticks)
 int main(int argc,char **argv)
@@ -31,8 +31,8 @@ int main(int argc,char **argv)
     assert(f.version==BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION&&f.bytes==sizeof(f)&&board_radio_profile_network_valid(&f));
     /* The runtime form: what board_radio_profile_runtime makes of the upload (version 7, deadlines set). */
     f.version=BOARD_RADIO_PROFILE_SCAN_VERSION;
-    f.platform.handoff=f.ce.handoff=9;f.platform.deadline_us=f.bootstrap_deadline_us=40000000;
-    f.platform.lifetime_deadline_us=59990000;f.startup_deadline_us=50000000;
+    f.platform.handoff=9;f.platform.deadline_us=f.bootstrap_deadline_us=40000000;
+    f.startup_deadline_us=50000000;
     assert(board_radio_profile_scan_only(&f));
     /* The stage limit rides in the first reserved network byte: valid up to identity, only on scan-only profiles. */
     assert(board_radio_profile_stage_limit(&f)<=BOARD_RADIO_STAGE_SERVE);
@@ -83,7 +83,7 @@ int main(int argc,char **argv)
         uint8_t *data=malloc((size_t)f.firmware_bytes[i]);file=fopen(path,"rb");
         assert(data&&file&&fread(data,1,(size_t)f.firmware_bytes[i],file)==(size_t)f.firmware_bytes[i]&&fgetc(file)==EOF);fclose(file);
         fw.blobs[i]=(struct aic8800_firmware_blob){data,(size_t)f.firmware_bytes[i]};
-        assert(f.firmware_address[i]>=0x43010000&&f.firmware_address[i]+f.firmware_bytes[i]<=0x43100000);
+        assert(!f.firmware_address[i]);   /* a file of the volume, named by its size alone (apps/os/radio.c) */
     }
     assert(aic8800_firmware_init(&firmware,&fw));
     static struct aic8800_wifi wifi;static struct aic8800_runtime runtime;
@@ -91,10 +91,10 @@ int main(int argc,char **argv)
     /* Power save off, the board profile's choice for real-time use: ps_on 0, dpsm 0 (docs/radio-wifi.md). */
     assert(f.wifi.power_save==AIC8800_WIFI_POWER_OFF&&!f.wifi.he&&!f.wifi.reserved[0]&&!f.wifi.reserved[1]); /* VHT: docs/radio-wifi.md */
     struct aic8800_runtime_config runtime_config={.binding_timeout=f.binding_timeout_us};
-    assert(!aic8800_runtime_init(&runtime,&runtime_config)); /* The platform-id reader is the session's to supply. */
+    assert(!aic8800_runtime_init(&runtime,&runtime_config)); /* The platform-id reader is the radio's to supply. */
     runtime_config.read_platform_id=(int (*)(void *,uint8_t *))(uintptr_t)1;
     assert(aic8800_runtime_init(&runtime,&runtime_config));
-    assert(f.runtime_lease_us>f.renew_margin_us&&f.session_owner&&f.association_timeout_us);
+    assert(!f.unused[0]&&!f.unused[1]&&f.station_owner&&f.association_timeout_us);
     printf("PASS radio scan profile: native layout, startup form, firmware, Wi-Fi and runtime initializations, pins and rails\n");
     return 0;
 }

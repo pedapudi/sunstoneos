@@ -84,7 +84,9 @@ endfunction()
 # Archives supplied by path must exist at configure time; targets contribute
 # their source closure, including private headers, before their archive exists.
 function(sunstone_application_closure target output_inputs output_settings visited)
-  if(target IN_LIST visited)
+  # sunstone-path-maps holds the checkout paths that identities must not hash (CMakeLists.txt), and its maps are ordered by
+  # root length, so even their portable text depends on where the checkout lives.
+  if(target IN_LIST visited OR target STREQUAL "sunstone-path-maps")
     set(${output_inputs} "" PARENT_SCOPE)
     set(${output_settings} "" PARENT_SCOPE)
     return()
@@ -135,10 +137,9 @@ function(sunstone_application_closure target output_inputs output_settings visit
 endfunction()
 
 function(add_sunstone_image target)
-  cmake_parse_arguments(IMAGE "" "LIFETIME;APPLICATION" "" ${ARGN})
-  if(IMAGE_UNPARSED_ARGUMENTS OR NOT IMAGE_LIFETIME MATCHES "^(supervised|return)$" OR
-     (IMAGE_APPLICATION AND NOT TARGET "${IMAGE_APPLICATION}"))
-    message(FATAL_ERROR "add_sunstone_image requires LIFETIME and a registered APPLICATION")
+  cmake_parse_arguments(IMAGE "" "APPLICATION" "" ${ARGN})
+  if(IMAGE_UNPARSED_ARGUMENTS OR (IMAGE_APPLICATION AND NOT TARGET "${IMAGE_APPLICATION}"))
+    message(FATAL_ERROR "add_sunstone_image takes only a registered APPLICATION")
   endif()
   if(IMAGE_APPLICATION)
     get_target_property(name ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_NAME)
@@ -223,13 +224,9 @@ function(add_sunstone_image target)
   endif()
   target_link_libraries(${target} PRIVATE sunstone-os-settings sunstone-a733-os-core ${devices}
     ${app_archive} a733-os-usb2-host)
-  # The image's tables route the USB0 device controller only in the resident lifetime (apps/os/image-tables.c).
-  if(IMAGE_LIFETIME STREQUAL "supervised")
-    target_compile_definitions(${target} PRIVATE SUNSTONE_IMAGE_RESIDENT=1)
-  endif()
   if(SUNSTONE_PMU_RESULT)
-    if(NOT IMAGE_APPLICATION OR NOT IMAGE_LIFETIME STREQUAL "return")
-      message(FATAL_ERROR "SUNSTONE_PMU_RESULT requires a returning application image")
+    if(NOT IMAGE_APPLICATION)
+      message(FATAL_ERROR "SUNSTONE_PMU_RESULT requires an application image")
     endif()
     target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/runtime/pmu_result.c")
     target_link_options(${target} PRIVATE -Wl,--wrap=ss_activity_begin -Wl,--wrap=ss_activity_end -Wl,--wrap=ss_finish)
@@ -239,8 +236,8 @@ function(add_sunstone_image target)
   if(IMAGE_APPLICATION)
     get_target_property(app_libraries ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_LIBRARIES)
     get_target_property(app_runtime ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_RUNTIME_LIBRARIES)
-    # Every image links the SD0 binding below; an application that still lists it adds nothing.
-    list(REMOVE_ITEM app_libraries sunstone-a733-os-sd)
+    # Every image links the SD0 binding and the storage service below; an application that still lists them adds nothing.
+    list(REMOVE_ITEM app_libraries sunstone-a733-os-sd sunstone-a733-os-storage)
   endif()
   if(SUNSTONE_MICROPYTHON AND "sunstone-a733-os-ssh" IN_LIST app_libraries)
     # Include references to data as well as calls, so the IRQ proof can check who can reach VM method tables.
@@ -251,12 +248,14 @@ function(add_sunstone_image target)
   if(TARGET sunstone-a733-os-sd)
     target_link_libraries(${target} PRIVATE sunstone-a733-os-sd)
   endif()
+  # The storage service is a core service: the volume is mounted before the application starts (apps/os/storage.c).
+  target_link_libraries(${target} PRIVATE sunstone-a733-os-storage)
   # Services with large dependencies (the video decoder and encoder) are linked
   # because the application's registration lists them in LIBRARIES (add_sunstone_application); each carries the definition
   # that puts its start entry in the image's tables (apps/os/os-services.h).
   # The video decoder and encoder services share one unit core (drivers/video/a733_video_unit.c), linked once for an image that
   # carries either or both.
-  if(NOT SUNSTONE_A733_OS_USB_JPEG AND "${app_libraries}" MATCHES "sunstone-a733-os-video-(decode|encode)")
+  if("${app_libraries}" MATCHES "sunstone-a733-os-video-(decode|encode)")
     list(APPEND app_libraries sunstone-a733-os-video-core)
   endif()
   sunstone_prepare_newlib_stack()
@@ -309,8 +308,8 @@ function(add_sunstone_image target)
     list(APPEND inputs "${pack}")
   endif()
   list(REMOVE_DUPLICATES inputs)
-  set(identity "sunstone-image-1;${name};${IMAGE_LIFETIME};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
-  set(identity_text "sunstone-image-1;${name};${IMAGE_LIFETIME};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
+  set(identity "sunstone-image-1;${name};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
+  set(identity_text "sunstone-image-1;${name};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
   get_target_property(newlib_options sunstone-newlib-stack COMPILE_OPTIONS)
   string(APPEND identity ";newlib_overlay_flags=${newlib_options}")
   string(APPEND identity_text "\nnewlib_overlay_flags=${newlib_options}")
@@ -417,10 +416,10 @@ function(add_sunstone_image target)
     COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/tools/sunstone-image-link.py"
       --image "$<TARGET_FILE:${target}>"
       --application "${name}" --build-id "${output}/build-id.txt"
-      --lifetime "${IMAGE_LIFETIME}" --output "${output}/link-check.json"
+      --output "${output}/link-check.json"
       --nm "${CMAKE_NM}" ${symbol_arguments}
     COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/tools/board_readme.py"
-      --manifest "${output}/link-check.json" --image "$<TARGET_FILE:${target}>"
+      --manifest "${output}/link-check.json" --image "$<TARGET_FILE:${target}>" --kind cpu-return
       --output "${output}/README.md"
     COMMAND_EXPAND_LISTS VERBATIM)
 endfunction()

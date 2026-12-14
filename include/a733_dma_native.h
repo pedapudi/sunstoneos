@@ -21,8 +21,7 @@ struct a733_dma_native {
 /* Zero-initialize once. MMIO window is exactly 0x2000 bytes. Initialization
  * inspects CPU translation/cache state but does not read device registers.
  * fatal must not return; invalid callback use traps if it does return.
- * Physical use requires admitted recovery: qualified independent watchdog or
- * an explicitly supervised session retaining all state until manual power removal.
+ * Physical use requires recovery from a hang: the armed WDT0 resets the board.
  * A supervisor deadline never establishes DMA drain or permits buffer reuse.
  */
 int a733_dma_native_init(struct a733_dma_native *, uintptr_t register_cpu,

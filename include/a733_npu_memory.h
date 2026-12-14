@@ -77,7 +77,7 @@ size_t a733_npu_memory_tables_bytes(size_t count);
  * This object, tables, command streams, and allocation identities must remain
  * private and immutable from initialization through successful controller
  * close. Payload bytes may change only when controller ownership permits it.
- * All buffers are reserved for the entire session. Fault retains everything;
+ * All buffers stay reserved until the controller closes. Fault retains everything;
  * only external recovery proving quiescence permits disposal of a faulted
  * instance. This policy does not validate command semantics or SRAM remaps. */
 int a733_npu_memory_init(struct a733_npu_memory *, void *arena, size_t capacity,
@@ -88,13 +88,13 @@ int a733_npu_memory_init(struct a733_npu_memory *, void *arena, size_t capacity,
  * The entire registered allocation is the readable prefetch span. */
 int a733_npu_memory_command(const struct a733_npu_memory *, uint32_t device,
                             struct a733_npu_command *);
-/* Optional session grouping for a service that runs several clients' commands.
+/* Optional client grouping for a service that runs several clients' commands.
  * Assign the buffer whose device base is device to group 1..255 after init and
  * before the bootstrap publication; every buffer starts in shared group 0 and
  * the bootstrap stream stays there. A job publication and its finish then
  * maintain only READ/WRITE buffers of group 0 and of the command buffer's own
- * group, so one session's completion never invalidates lines that another
- * session's CPU owner is still writing. The bootstrap publication and finish
+ * group, so one client's completion never invalidates lines that another
+ * client's CPU owner is still writing. The bootstrap publication and finish
  * keep maintaining every buffer. Refusal leaves the object unchanged. */
 int a733_npu_memory_group(struct a733_npu_memory *, uint32_t device, unsigned group);
 /* Controller callback adapters pass their memory object here. publish checks

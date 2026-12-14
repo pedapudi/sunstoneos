@@ -1,6 +1,6 @@
 # Eight inference workers with GPU recognition
 
-Status: **host-tested**. Supervised recorded recognition with `SUNSTONE_MIMUS_WORKERS=8`, GPU linear placement and admitted A76 cores is implemented in the mimus checkout (`sunstoneos/apps/mimus/parallel_runtime.cc`, `sunstoneos/apps/os/prepare.py`) and the OS link check, and passes focused software checks. Physical execution is **open**. Two workers remain the default, CPU clock grants remain available, and no throughput improvement is claimed.
+Status: **host-tested**. Supervised recorded recognition with `SUNSTONE_MIMUS_WORKERS=8`, GPU linear placement and the A76 cores is implemented in the mimus checkout (`sunstoneos/apps/mimus/parallel_runtime.cc`) and the OS link check, and passes focused software checks. Physical execution is **open**. Two workers remain the default, and no throughput improvement is claimed.
 
 ## The engine joins GPU readout across eight workers
 
@@ -20,7 +20,7 @@ The recognition patch calls the count-aware adapter's init and bind functions, a
 
 ## Admission
 
-Admission is implemented in the eight-worker CMake and `parallel_runtime.h` guards, `prepare.py:image_inference`, the final link check and `gpu_configuration`'s binding to the linked inference record. It permits the supervised eight-worker GPU composition with A76 admission and recorded input, and keeps the exclusions for capture, radio and headset. Resident eight-worker GPU is refused, because cold GPU authority is outside the supervised entry contract.
+Admission is implemented in the eight-worker CMake and `parallel_runtime.h` guards, the final link check and `gpu_configuration`'s binding to the linked inference record. It permits the supervised eight-worker GPU composition on the A76 cores with recorded input, and keeps the exclusions for capture, radio and headset. Resident eight-worker GPU is refused, because cold GPU authority is outside the supervised entry contract.
 
 The linked inference record has version 1, eight workers, owner 6, mask 255, owner priority 3, A55 priority 2 and A76 priority 3. GPU metadata binds the same owner, IRQ, firmware, clock, voltage and placement. The host compares both records with the ELF and requires the reviewed-entry inference record for eight workers; preparation and frozen verification reject a missing record, a relabeled pair, wrong priorities or an owner mismatch. The 808-byte GPU and 904-byte GPU plus CPU contracts are unchanged.
 
@@ -41,5 +41,5 @@ Records: [gpu-eight-workers.jsonl](../evidence/gpu-eight-workers.jsonl). The fix
 
 ## Limitations and open work
 
-- The concurrent GPU and NPU composition owns optional-device conditions, combined session and asset admission and shared-provider lifecycle ([os-gpu-npu.md](os-gpu-npu.md)); this design admits neither NPU nor GPU performance commands.
+- The concurrent GPU and NPU composition owns optional-device conditions, combined asset admission and shared-provider lifecycle ([os-gpu-npu.md](os-gpu-npu.md)); this design admits neither NPU nor GPU performance commands.
 - Open: measure eight-worker throughput, service latency and recovery on a board, and revise the placement table from those measurements.

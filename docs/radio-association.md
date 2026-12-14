@@ -175,8 +175,9 @@ Required follow-on work includes the supplicant and EAPOL path, cryptographic
 handshakes, validated key installation/deletion and lifetime, replay handling,
 controlled-port authorization, protected management frames, supported WPA3 and
 enterprise profiles, firmware-initiated roaming and fast transition, and the
-network data stack. The [radio session](radio-session.md) does not move between
-access points: a link loss fails the session. Credentials and key
+network data stack. The [radio station](radio-station.md) does not move between
+access points: after a link loss the board owner reconnects to the same target
+([board-radio.md](board-radio.md)). Credentials and key
 material are absent from the present API and evidence.
 
 ## Focused source and host evidence

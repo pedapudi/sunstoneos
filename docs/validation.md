@@ -55,7 +55,7 @@ Use the affected-check selector for a worker's Git range:
 
 The selector compares both range endpoints and the checkout's generated check
 index. It includes removed dependencies and both sides of renames. Every plan
-includes one supervised OS baseline with external applications cleared.
+includes one OS baseline (gate variant `sup`) with external applications cleared.
 `--changed PATH...` selects paths directly for uncommitted iteration.
 The gate runs selected pure-host checks once. It records checks requiring images,
 cached evidence, USB or other arguments as PENDING and exits 2 when these remain.
@@ -67,21 +67,16 @@ coverage. Add a literal `CHECK_INPUTS = ['drivers/example', 'include/example.h']
 to a check when inference misses its inputs. Review the changed behavior and
 shared dependencies before accepting the resulting plan.
 
-`--full` explicitly requests all central targets, all configured OS variants of
-[the OS image](os-image.md), including the supervised NPU
-profile (variant `npu`), the two-model EL0 submission ring (variant `npu-queue`),
-all gate checks and every indexed pure-host check once.
+`--full` explicitly requests all central targets, the OS variant of the gate
+(`sup`: [the OS image](os-image.md) with external applications cleared, which
+links every service), all gate checks with the image recipes they name, and every indexed
+pure-host check once.
 The hook fixture remains conditional. Use `--full --affected BASE..HEAD` or
 `--full --changed PATH...` to name its input scope; ordinary full checks still
 run. Without an explicit scope, the gate uses the latest first-parent commit
 change plus staged, unstaged and nonignored untracked paths. A root commit uses
 all its tracked paths. `hook-scope.json` records the inputs and decision.
-The gate lists checks needing external inputs without claiming they ran. The `npu`
-variant builds with the
-catalogue map `~/.cache/sunstoneos/build/npu-board/session-artifacts.json`;
-the OS build verifies every file it names against
-`tools/npu-fixtures.json`, the gate refuses the variant before any
-build when the map is missing, and the summary records its SHA-256.
+The gate lists checks needing external inputs without claiming they ran.
 The optional GPU linear, mSBC, Cortex-A76 and CPU clock options are not
 variants of the gate; build them directly with `cfg.sh` when a change
 affects them.
@@ -129,7 +124,7 @@ check that is not pure-host, the check's own file says what the gate does, in a 
 
 - **Supplied.** `GATE_RUNS = [[ARGUMENT, ...], ...]` lists one argument list for each run. `{output}` is the run's new evidence
   directory and `{cache}/...` a path under the cache. The check takes the images it names. `{elf:NAME}` and `{build:NAME}` name the
-  ELF and the build directory of a gate variant (`sup`, `res`, `headset` and the others of `VARIANTS`) or of a
+  ELF and the build directory of the gate variant `sup` (`VARIANTS`) or of a
   recipe in [tools/gate_images.py](../tools/gate_images.py) (the CPU-return NPU image, the CPU-return GPU image, the latency image). The gate builds each image once
   per tree state, keyed by the revision, the tracked diff and the untracked files, and passes it to the check.
   `{fixture:NAME}` names a fixture of `FIXTURES` in the same file: host data that a cache cleanup may delete. The gate runs the
@@ -219,7 +214,11 @@ then runs the checks in parallel, longest first: the order follows the host seco
 usable cores, below; 8 and `-j 12` for `--full`). The
 gate starts no new check while `MemAvailable` is below `--min-available-gb`
 (default 32); a check that cannot start within `--memory-wait` seconds
-(default 3600) fails as not started. `--check-timeout` bounds each check
+(default 3600) fails as not started. A wall-time step (the timing lock's list, below) also waits, holding the lock, until
+the 1-minute load average is below `--max-load` (default: the core count). Above that, runnable threads outnumber the cores, and QEMU's
+vCPU threads and host-timed bounds stretch with the queue. Landing 244 (2026-12-13) failed latency-npu's warm bound at load averages
+of 44 and 60 on 24 cores, with a guest byte-identical to main's that passed at about 33-35. The core count is therefore a conservative
+choice, not a measured edge. A step that cannot start within the same `--memory-wait` fails as not started. `--check-timeout` bounds each check
 (default 3600 seconds). A check that runs QEMU or times a result runs alone,
 after the parallel group finishes: the kernel and soak checks, every external
 application check, the indexed checks named in `SERIAL_CHECKS` in
@@ -262,22 +261,22 @@ ends early, so the path of the larger delays does not rise monotonically (8,000 
 ### QEMU guest time in the radio checks
 
 A QEMU guest that runs without `-icount` counts a tick, a timeout and a clock reading in the host's time, so a verdict that reads them changes
-with the speed and the load of the host. The four radio checks that start a guest (`a733-radio-session`, `aic8800-dispatch`, `radio-network`
+with the speed and the load of the host. The four radio checks that start a guest (`a733-radio`, then named `a733-radio-session`, `aic8800-dispatch`, `radio-network`
 and `radio-network-dhcp-dns`, 29 guest runs in all) did not use it. With 24 copies of each run at once beside 24 busy host processes
-(48 runs of each of the 29, 1,392 in all), 83 runs failed: 76 of 336 in `a733-radio-session` (six of its seven cases), 3 of 240 in
+(48 runs of each of the 29, 1,392 in all), 83 runs failed: 76 of 336 in `a733-radio` (six of its seven cases), 3 of 240 in
 `aic8800-dispatch` (the deadline case), 1 of 240 in `radio-network-dhcp-dns` (the DHCP case) and 3 of 48 in the `late` case of
 `radio-network`. The console output of the DHCP, static-address and SNTP cases differed in every run, because it prints times.
 
 They now pass `harness.QEMU_DETERMINISTIC` (`-accel tcg,thread=single -icount shift=0,sleep=off`), the flags of the yield models and the
 latency-control models, so that guest time follows the instructions executed. Under the same load all 1,392 runs pass and each case writes
 one console output, byte for byte, in all 48 runs; alone the verdict and the output are the same as before. The slowest run beside the
-busy processes was 3.8 s (`a733-radio-session`), 1.4 s (`aic8800-dispatch`), 1.8 s (`radio-network`) and 7.0 s (the DHCP case); the host
+busy processes was 3.8 s (`a733-radio`), 1.4 s (`aic8800-dispatch`), 1.8 s (`radio-network`) and 7.0 s (the DHCP case); the host
 kill limit of each check is 4 times the slowest run, recorded per check in `qemu_checks` of [tools/gate-slots.json](../tools/gate-slots.json)
 (re-measured at a higher load in "A run the host stops"), and only ends a run that hangs: a run it kills is run once more. `checks/qemu-icount-audit.py` fails a check that starts a guest without `-icount` unless it is listed with the
 reason its verdict does not read guest time: `checks/smp-ticket-lock.py` and `tools/check-smp.py` run multi-threaded TCG on purpose, to
 exercise the ticket lock's atomics on cores that run in parallel, and their guests assert no time. The checks `os-npu-graphs`,
 `os-npu-service` and `os-npu-fault` run on `checks/host/host_rtos.c`, whose clock is virtual and whose tasks switch only at their own
-calls, and `session-lifetime` and `a733-radio-platform` start no guest; none reads host time.
+calls, and `a733-radio-platform` starts no guest; none reads host time.
 
 ### The cause ping
 
@@ -336,15 +335,13 @@ The image's own hash now changes with every commit, even when its sources do not
 id stays source-only. Anything that keys reuse on the image hash instead of the build id treats a rebuilt image as new, so the paths that
 name an image were checked for what they mean:
 
-- **Bytes, and right to be.** A session, an admission and a queue job bind the exact bytes that run on the board:
-  `tools/board_images.py` (descriptor, DMA and session admissions: `image_sha256 == sha(image)`), `tools/session.py`,
-  `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the `tools/check-a733-*-supervised.py` admissions, the frozen and
-  submitted copies of `tools/board_image_store.py` and the job and result hashes of `tools/board.py`. After a rebuild at a new commit the
-  session of the old image names the old bytes, so it is prepared again; its build id, which the image checks on the board, is unchanged.
-  `tools/host_admission.py` caches the host admission harness by image digest: a queued copy of an image has only its bytes to find the
-  harness that was built at submission, and the cost of the change is one more compile per rebuilt image.
-- **Build id, and right to be.** `tools/host_admission.py` (`find_build`) accepts an image only when its `a733_smp_build_id` equals the
-  build's recorded `build-id.c`. The gate reuses a passing gate by the git tree and the inputs of the selected checks
+- **Bytes, and right to be.** An admission and a queue job bind the exact bytes that run on the board:
+  `tools/board_images.py` (descriptor and DMA admissions: `image_sha256 == sha(image)`),
+  `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the frozen and
+  submitted copies of `tools/board_image_store.py` and the job and result hashes of `tools/board.py`. After a rebuild at a new commit an
+  admission of the old image names the old bytes, so it is prepared again; the build id is unchanged.
+- **Build id, and right to be.** EL3 admission (`apps/os/admission.c`) accepts an image only when the contract's build ID equals the
+  image's `a733_smp_build_id`. The gate reuses a passing gate by the git tree and the inputs of the selected checks
   (`tools/land.py`, `gate-record.json`), and builds images once per tree state (`tools/gate_images.py`): neither reads an image hash.
 - **Not affected.** `tools/check-smp.py` and `tools/check-kernel.py` skip a passed case by an identity that holds the image digest, for QEMU
   models and the kernel check, which have no build-id object and so carry no revision. The pinned hashes (the rail helper probes in
@@ -384,7 +381,7 @@ appears. `checks/device-memory-capacity.py` is outside it: its images boot from 
 The kill bound is `kill_multiplier` (4) times the slowest run of any case of the check, measured by `tools/measure-kill-limits.py` with
 every command of the check's result file run 24 at once beside 36 busy processes (a load average of 67 to 121, twice the gate's), and
 recorded with the load reached and the exit statuses in `qemu_checks` and `host_checks` of `tools/gate-slots.json`. The figures changed
-from 3.8, 1.4, 1.8, 7.0 and 5.8 s (24 busy processes) to 7.3 (`a733-radio-session`), 5.3 (`aic8800-dispatch`), 5.5 (`radio-network`), 8.4
+from 3.8, 1.4, 1.8, 7.0 and 5.8 s (24 busy processes) to 7.3 (`a733-radio`), 5.3 (`aic8800-dispatch`), 5.5 (`radio-network`), 8.4
 (the DHCP case) and 9.3 s (`latency-cause-model`, 8 copies); the host checks measured 22.0 s (`scheduler-owner`, an ASan binary) and 27.9 s
 (`scheduler-control-stop`).
 
@@ -576,13 +573,12 @@ follow:
   sentinel and system-register accesses hooks just those. A model that
   advances state on every instruction keeps the unranged hook.
 
-The SRAM launchers that admit a prepared session share one AArch32 model,
+The SRAM launchers share one AArch32 model,
 [checks/sram_launcher.py](../checks/sram_launcher.py). Its `execute` runs the
 actual launcher instructions with modeled system registers, counter and
-reset registers, and its `verify` requires the published deadlines on
-admission and an unchanged contract with restored registers on refusal. The
-per-device `*-launcher.py` checks supply the session and contract formats,
-the supervision deadline and the mutation cases.
+reset registers. [checks/board-runner.py](../checks/board-runner.py) runs it on
+the runner's bench launcher with the 224-byte OS contract: the handoff, the
+watchdog mode and the RVBAR writes.
 
 ## Find the checks that cover a change
 

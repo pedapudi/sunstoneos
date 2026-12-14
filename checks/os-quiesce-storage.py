@@ -12,7 +12,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/sd_owner.c', 'apps/os/sd_hw.h',
-                'apps/os/large_load.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
+                'apps/os/large.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
                 'include/sunstone_stack_callbacks.h']
 
 
@@ -40,8 +40,6 @@ PREAMBLE = r'''
 #define SUNSTONE_CRUMB_HERE() ((const void *)0x1234)
 static int requested, failing;
 int os_stop_requested(void){return requested;}
-/* The returning lifetime: the card closes at the stop (apps/os/sd_owner.c os_sd_closing). */
-static int os_sd_closing(void){return os_stop_requested();}
 static unsigned notified;
 static void xTaskNotifyGive(void *p){assert(p);++notified;}
 static void platform_exit(unsigned status){(void)status;abort();}
@@ -56,7 +54,7 @@ static atomic_uint storage_state, posting;
 static atomic_int closed;
 static unsigned writes_enabled;
 struct request { atomic_int done; };
-static _Atomic(struct request *) loader_slot, writer_slot;
+static _Atomic(struct request *) writer_slot;
 static void finish(struct request *r,int ok){atomic_store(&r->done,ok?1:-1);}
 static uint32_t diag_word(void){return 0x123;}
 struct os_sd_hw {void (*close)(void);int (*closed)(void);};
@@ -77,23 +75,23 @@ int main(int argc,char **argv)
     if(test==6)atomic_store(&posting,1);
     if(test==7)atomic_store(&storage_state,SD_STARTING);
     requested=failing=1;
-    enum os_quiesce_result r=os_quiesce_step(NULL);
+    enum os_quiesce_result r=os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL);
     if(test==0||test==3){assert(r==OS_QUIESCE_DONE);assert(close_calls==0);return 0;}
     if(test==2||test==5){assert(r==OS_QUIESCE_FAULT);assert(close_calls==0);return 0;}
     assert(r==OS_QUIESCE_PENDING);assert(close_calls==0);assert(notified);
     if(test==7){
         assert(!owner_open_allowed());assert(storage_state==SD_CLOSED);
-        assert(os_quiesce_step(NULL)==OS_QUIESCE_DONE);assert(!close_calls);return 0;
+        assert(os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_DONE);assert(!close_calls);return 0;
     }
-    struct request reader={0},writer={0};loader_slot=&reader;writer_slot=&writer;
+    struct request writer={0};writer_slot=&writer;
     assert(owner_quiesce_step());
     if(test==6){
         assert(close_calls==0);assert(storage_quiesce.result==OS_QUIESCE_PENDING);
-        assert(reader.done==0&&writer.done==0);atomic_store(&posting,0);
+        assert(writer.done==0);atomic_store(&posting,0);
         assert(owner_quiesce_step());
     }
-    assert(reader.done==-1&&writer.done==-1);
-    r=os_quiesce_step(NULL);
+    assert(writer.done==-1);
+    r=os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL);
     if(test==2){assert(r==OS_QUIESCE_FAULT);assert(close_calls==0);assert(storage_quiesce.site==0x1902);}
     else if(test==4){assert(r==OS_QUIESCE_FAULT);assert(close_calls==1);}
     else {assert(r==OS_QUIESCE_DONE);assert(close_calls==1);}
@@ -109,7 +107,10 @@ def adapter(source):
     enum = source[a:source.index(';', a)+1]
     a = source.index('static struct os_quiesce storage_quiesce=')
     descriptor = source[a:source.index(';', a)+1]
-    return enum + '\n' + function(source, 'storage_quiesce_step') + '\n' + descriptor + '\n' + function(source, 'os_sd_quiesce_register')
+    # The card's closing as the source has it; the host links no os_stop_resident, so a stop request closes the card.
+    closing = 'extern int os_stop_resident(void) __attribute__((weak));\n' + function(source, 'os_sd_closing')
+    return (enum + '\n' + function(source, 'storage_quiesce_step') + '\n' + descriptor + '\n' + closing + '\n' +
+            function(source, 'os_sd_quiesce_register'))
 
 
 def main():
@@ -118,9 +119,9 @@ def main():
     parser.add_argument('--case',action='append',choices=('owner',))
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     owner=(ROOT/'apps/os/sd_owner.c').read_text()
-    loader=(ROOT/'apps/os/large_load.c').read_text()
-    start=function(loader,'os_large_start')
-    assert start.index('os_sd_quiesce_register') < start.index('os_guarded_task_create_affinity')
+    # The large core service's start registers the card owner's stop, before the scheduler (apps/os/large.c).
+    start=function((ROOT/'apps/os/large.c').read_text(),'os_large_start')
+    assert 'os_sd_quiesce_register()' in start
     assert 'os_sd_closing()' in function(owner,'post')
     assert 'os_sd_closing()' in function(owner,'start')
     assert 'owner_quiesce_step()' in function(owner,'owner_main')

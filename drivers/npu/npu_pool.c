@@ -20,7 +20,8 @@ static void window_release(struct npu_pool *p, void *block, size_t bytes)
 }
 void npu_pool_window_init(struct npu_pool_window *w, void *base, size_t bytes)
 {
-    w->pool.allocate = window_allocate; w->pool.release = window_release;
+    w->pool.allocate = SS_STACK_BIND(npu_pool.allocate, window_allocate);
+    w->pool.release = SS_STACK_BIND(npu_pool.release, window_release);
     w->base = base; w->used = 0; w->limit = bytes;
 }
 
@@ -42,6 +43,7 @@ static void meta_release(struct npu_meta *m, void *block, size_t bytes)
 }
 void npu_meta_window_init(struct npu_meta_window *w, void *base, size_t bytes)
 {
-    w->meta.allocate = meta_allocate; w->meta.release = meta_release;
+    w->meta.allocate = SS_STACK_BIND(npu_meta.allocate, meta_allocate);
+    w->meta.release = SS_STACK_BIND(npu_meta.release, meta_release);
     w->base = base; w->used = 0; w->limit = bytes;
 }

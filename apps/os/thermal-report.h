@@ -22,7 +22,7 @@ struct os_thermal_report {
 };
 _Static_assert(sizeof(struct os_thermal_reading)==56,"thermal row geometry");
 _Static_assert(sizeof(struct os_thermal_report)==80,"thermal report geometry");
-/* Maximum report size, from the admitted row storage. */
+/* Maximum report size, from the reading ring's rows. */
 size_t os_thermal_report_capacity(void);
 /* First recognition only. Its header/range and rows remain immutable until
  * power removal. A zero expected generation selects that first window; later

@@ -1,7 +1,7 @@
 #ifndef SUNSTONE_OS_APPLICATION_H
 #define SUNSTONE_OS_APPLICATION_H
 #include "sunstone_app.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 #include "FreeRTOS.h"
 #include "task.h"
 /* Immutable image binding (apps/os/image-tables.c): the registered name and the entry points; all null in an image without
@@ -9,19 +9,20 @@
 struct ss_application {
     const char *name;
     void (*init)(void);
-    void (*main)(const struct ss_grant *);
+    void (*main)(void);
 };
 extern const struct ss_application ss_application;
 /* The fixed result record in image RAM: a struct ss_result and room for the 48-byte failure record, so that a failure
- * publishes without allocating. From admission it holds SS_RESULT_PUBLISHED and the address and size of the published
- * record, which the OS takes below 4 GiB with the session's result_bytes of payload; a failure overwrites it. */
+ * publishes without allocating. ss_finish fills it when the result fits; for an application that declares a larger
+ * result (ss_result_bytes) it holds SS_RESULT_PUBLISHED and the address and size of the published record, which the OS
+ * takes below 4 GiB; a failure overwrites it. */
 extern uint8_t ss_result_record[];
 #define OS_RESULT_FIXED_BYTES (sizeof(struct ss_result)+sizeof(struct ss_failure))
-/* The record the host reads now: the fixed record after a failure or before admission, else the published one. */
+/* The record the host reads now: the fixed record, or the published one of an application that declared its size. */
 const struct ss_result *os_application_result(void);
-/* The payload capacity of the published record: the session's result_bytes, 0 before admission. */
+/* The payload capacity of the record ss_finish fills; 0 before os_result_memory. */
 size_t os_application_result_capacity(void);
-/* Admission (os_large_prepare): take the published record, before the application's tables are built. */
+/* os_large_prepare: take the published record, before the application's tables are built. */
 int os_result_memory(void);
 /* Allocate the application entry stacks after its init hook has set their sizes. */
 int os_large_application_stacks(const uint32_t *bytes, void **stacks, unsigned count);
@@ -34,7 +35,7 @@ int sunstone_memory_acquire_measured(uint64_t bytes, unsigned access, void **bas
 int os_large_release(uint64_t base, unsigned held);
 /* Memory a device class takes for the application at open (os_memory_held_acquire): mapped with the CPU access given, never
  * with GPU access, and given back only through os_large_release(base, 1). */
-int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base);
+int os_large_acquire_held(uint64_t bytes, unsigned access, uint32_t devices, uint64_t *base);
 /* os_memory_held_acquire and os_memory_held_release, the memory service's form of both, are in owner-memory.h. */
 #include "owner-memory.h"
 int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access);
@@ -59,14 +60,15 @@ void os_application_gpu_peer_memory(void);
 unsigned os_application_gpu_peer_count(void);
 int os_application_gpu_peer_capacity(unsigned *count);
 int os_application_gpu_share_bind(struct pvr_compute_queue *);
-/* The absolute application deadline, or zero when the application has no deadline of its own. */
-uint64_t os_application_finish_by_us(void);
-int os_application_deadline(void);
+/* 1 while the board runs and the application has not finished; -1 afterwards. */
+int os_application_live(void);
+/* 1 once the volume's startup mount has settled: mounted, or no volume (apps/os/storage.c). The application starts
+ * after it, and the storage worker wakes the main task (os_application_wake_main) when it holds. */
+int os_storage_settled(void);
 /* 1 when a task was placed on a Cortex-A76 core before the scheduler started (ss_main_task and the init hook's creations). */
 int os_application_on_a76(void);
 unsigned os_application_activity_generation(void);
 int os_application_finished(void);
-int os_application_succeeded(void);
 /* The application's main task; NULL before the application starts. */
 TaskHandle_t os_application_main_task(void);
 /* Wake the main task from its OS wait, or keep the wake for its next wait (apps/os/application.c). */
@@ -89,9 +91,9 @@ int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
 /* The low 32 bits of the return address of the application's latest ss_progress call (0 before the first): where its
  * waiting loop is. The cutoff failure of the return supervisor records it. */
 uint32_t os_application_progress_site(void);
-/* Publish the failure record as the session result (status SS_RESULT_FAILED)
- * and mark the application finished (apps/os/cpu-return.c os_cpu_return_failure). */
-void os_application_failed(const struct ss_failure *,uint64_t epoch,uint64_t generation);
+/* Publish the failure record as the result (status SS_RESULT_FAILED)
+ * and mark the application finished. The caller holds the failure return. */
+void os_application_failed(const struct ss_failure *,uint64_t epoch);
 void os_application_usb_ready(void);
 /* Logs the application main milestone once main has been entered (include/sunstone_log.h). */
 void os_application_log_main(void);

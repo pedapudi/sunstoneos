@@ -59,13 +59,9 @@ not match. A hunk whose exact context sits a few lines away from its recorded
 line is still accepted. No reject file is written.
 
 The central `CMakeLists.txt` uses this function for every profile it includes.
-The standalone boot-CPU projects `apps/crypto-single-core`,
-`apps/pwm-single-core`, `apps/thermal-single-core` and
-`apps/storage-read-single-core` include the same file. The other standalone
-projects under `apps/` and `platform/` define their own copy, which accepts
-fuzz. A host check exercises exact, offset and fuzzy application, applies the
-boot-CPU PWM `main.patch` to `apps/board/main.c` and to a changed copy of it,
-and checks the board-mode rule described below:
+The standalone projects (`apps/latency`, `apps/latency-cost` and the
+`platform/a733-smp*` projects) include the same file. A host check exercises exact, offset and fuzzy application and checks
+the board-mode rule described below:
 
 ```sh
 PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH" \
@@ -96,32 +92,6 @@ maps are kept out of target `COMPILE_OPTIONS` because several image identities
 hash those options. Standalone projects under `apps/` and `platform/` do not
 use the central `CMakeLists.txt` and therefore do not receive the maps.
 
-The board and storage build identities hash their input files and their
-effective flags: `CMAKE_C_FLAGS`, `CMAKE_ASM_FLAGS`, the flags of the selected
-build type, and the compile options and definitions of the image targets. The
-board inputs include the private headers in `network/include`, `drivers/usb`
-and `drivers/usb/host`. Text recorded from flags uses the fixed names above, so
-moving the checkout or the build directory leaves an identity unchanged.
-
-Applications derived from the supervised board image, such as
-`sunstone-a733-thermal`, `sunstone-a733-crypto` and `sunstone-a733-h264`, are
-defined through `sunstone_board_application` in
-[cmake/a733-board-application.cmake](../cmake/a733-board-application.cmake).
-The function keeps the board's sources, compile options, include directories
-and definitions, and replaces the board's USB0 owner, admission, boot and
-contract magics with the application's. Each recipe lists only what differs:
-its sources, its boot and platform patches, extra definitions, the linker
-script and its identity inputs. The function's `sunstone_build_identity`, also
-used by `sunstone-a733-pcie-test`, hashes the input files, the compiler and
-`ld.lld` binaries, the configuration flags, and the compile definitions,
-options, include directories and link options of the image and its USB2 host
-objects. A change to `CMAKE_C_FLAGS` therefore changes the build ID. Beside
-the image, the application's build directory holds `build-id.txt`,
-`identity-inputs.txt`, `identity-options.txt` with the hashed option text, and,
-after each link, `manifest.json` with the build ID and the SHA-256 of the final
-ELF. `build-id.c` is rewritten only when the ID changes, so reconfiguring does
-not relink an unchanged image.
-
 An OS image's build directory also holds `build-id-inputs.txt`, which lists the
 identity behind its `build-id.txt`: first the text components, one per line,
 then one line `<sha256>  <path>` for each input file and library, in the order
@@ -131,8 +101,10 @@ disagree can be compared line by line with `diff`.
 `checks/build-id-inputs.py` verifies this, with `--build DIRECTORY` for a
 configured image.
 
-`checks/build-identity.py` configures two copies of the repository and checks
-these properties; pass the usual cache options after `--`:
+`checks/build-id-checkout-path.py` configures the tree from two checkout paths
+and requires the same build IDs. `checks/build-identity.py` checks that the OS
+image and cached-devices identities follow their sources, compiler flags and
+options; pass the usual cache options after `--`:
 
 ```sh
 python3 checks/build-identity.py --work "$cache/build/identity-check" -- \
@@ -166,9 +138,7 @@ in `checks/pmic-provider-probe`. `ReturningPlatform` in
 | --- | --- |
 | `apps/rtc-returning/build.py` | read-only RTC client and its check-only policy ELF |
 | `apps/rtc-source-returning/build.py` | RTC source initialization, or alarm with `--operation alarm` |
-| `apps/thermal-returning/build.py` | thermal client, or ADC client with `--device adc` |
 | `apps/npu-returning/build.py` | NPU supply client |
-| `apps/usb-returning/build.py` | finite USB client |
 
 By default the platform is the accepted objects of the
 `pmic-provider-probe-20261018` evidence, with the header check described
@@ -244,58 +214,21 @@ The separate [SMP target](smp.md) tests two-core scheduling with shared memory,
 queues, and mutexes. Select `smp-kernel-model` explicitly to build it; the original
 single-core check and physical board images retain their own ports.
 
-The [storage maintenance image](storage-maintenance-launch.md) connects the native
-PMIC, storage and USB tasks with watchdog supervision. Configure with both
-`FREERTOS_DIR` and `TINYUSB_DIR` pointing to the pinned sources, then select its
-target explicitly:
+The storage maintenance image, which connected the PMIC, storage and USB tasks
+with watchdog supervision, was deleted on 2026-12-13; its
+[record](history/storage-maintenance-launch-20261213.md) remains. The OS image's
+storage service writes the card in its place.
 
-```sh
-cmake --build "$HOME/.cache/sunstoneos/build/qemu-virt" \
-  --target sunstone-a733-storage-maintenance -j 8
-```
+The OS image composes its sources, options and USB host objects in
+`cmake/sunstone-os-core.cmake` on the cached eight-core platform. Its radio needs
+`SUNSTONE_RSN_DIR` to identify the authenticated supplicant source. Every OS image
+runs until it is stopped; `add_sunstone_image` takes only the application.
 
-The resulting ELF requires a separate immutable launch session and physical
-recovery evidence before board execution. Building it does not authorize storage writes.
-
-
-The [native mimus image](mimus-smp.md#native-eight-core-recognition-and-supervised-capture) uses the
-same central build with the SMP C++ runtime and recorded or paced recognition.
-Its target is `sunstone-a733-mimus-native`.
-
-The [fixed NPU application](npu-application.md) is a standalone CMake project at
-`apps/npu-convolution`. Its target is `a733-npu-convolution`; it requires an
-explicit board handoff source and the pinned model, input and reference files.
-The preserved refusal fixture is for software checks and cannot admit a board.
-The root option `A733_NPU_SUPERVISED=ON` instead selects
-`a733-npu-convolution-supervised`, with a separately authenticated session and
-retained resources until full board power removal. It still requires the pinned
-model, input and reference files and real platform admission.
-
-The [native board application](board-application.md) is available as
-`sunstone-a733-board` when `SUNSTONE_RSN_DIR` and `SUNSTONE_NETWORK_C_HEADERS`
-identify the authenticated supplicant source and freestanding C headers. It links USB0 output, USB2 host reads and native radio
-startup. The default mode requires qualified hardware-watchdog admission.
-`SUNSTONE_BOARD_SUPERVISED=ON` selects the separate mode that leaves the watchdog
-disabled and retains resources until manual power removal. Both modes require
-real memory and power admission before physical execution; see the
-[supervised board procedure](board-application.md).
-
-The application profiles built from the supervised board, such as
-`SUNSTONE_A733_PWM`, `SUNSTONE_A733_STORAGE_READ` and `SUNSTONE_A733_THERMAL`,
-require `SUNSTONE_BOARD_SUPERVISED=ON` on the command line. Configuration stops
-before the board target is created when one of them is enabled without it,
-and the profile does not change the mode in the cache. Disabling the profile
-therefore leaves the requested board mode unchanged. A build directory
-configured before this rule may still hold the mode that an earlier profile
-set; pass the mode explicitly or use a fresh directory.
-
-The `sunstone-a733-camera` target connects native OV5640 capture to USB0 output.
-The separate `a733-smp-supervised` target runs the all-core observer with the
-watchdog disabled and manual recovery. Both are available through the central
-build. Their component documents describe distinct physical admission requirements:
-[camera](camera-application.md) and [supervised observer](a733-smp-supervised.md).
-
-The `sunstone-a733-gpu-render` target is enabled when `SUNSTONE_GPU_FIRMWARE`
-points to the pinned firmware described by the [GPU application](gpu-application.md).
-It connects fixed rendering and copied USB output; physical admission remains
-separate from compilation.
+`SUNSTONE_A733_DEINTERLACE` builds the standalone DI301 probe on the board target
+with the watchdog disabled, so it requires `SUNSTONE_BOARD_SUPERVISED=ON` on the
+command line; configuration stops before the board target is created when the
+profile is enabled without it. The camera, supervised-observer and GPU-render
+images were deleted on 2026-12-13 and 2026-12-14; their records are
+[camera](history/camera-application-20261213.md),
+[supervised observer](history/a733-smp-supervised-20261214.md) and
+[GPU application](history/gpu-application-20261213.md).

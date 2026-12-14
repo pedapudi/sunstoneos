@@ -1,33 +1,42 @@
-/* Radio owner entry of the integrated OS image (docs/os-image.md). The
- * board composition owns the AIC8800 module in the radio workload: main.c
- * starts the radio owner and the network client before the start list runs.
- * The session grants the owner for the Wi-Fi station (the radio device) or
- * for the Bluetooth controller alone (the bluetooth device), and then the
- * station stays off. main.c refuses radio and crypto engine owners equal to
- * a board owner, but it cannot see the owners the OS session adds. This entry refuses those collisions before any
- * provider is constructed. */
+/* The radio service of the OS image (docs/os-image.md): the AIC8800 module's one owner, for the Wi-Fi station and the
+ * Bluetooth controller. It is an optional service. main.c creates the owner and network client tasks at boot, and
+ * nothing of the module is touched until the service's first open: a network call or ss_radio_status
+ * (os_radio_station_open), or the Bluetooth controller. The service is running once the module's firmware has started,
+ * and absent (its open answers -1, "no device") when the files or the module are missing. The owner task then builds the radio here (os_radio_bring_up) from the files under
+ * /sunstone/firmware/ on the volume, and stops it again when the OS stops (the quiesce step below). */
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "radio-quiesce.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_mapping_check.h"
 #include "a733_storage_digest.h"
 #include "sunstone_crumb.h"
-#include "sunstone_wifi_credential.h"
+#include "storage.h"
+#include "wifi-card.h"
+#include "owner-memory.h"
 #include <string.h>
 static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *);
 static void radio_quiesce_expired(struct os_quiesce *);
 static struct os_quiesce radio_quiesce={
-    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired
+    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_RADIO)
 };
 static unsigned shutdown_started;
 /* The Bluetooth controller service (apps/os/bluetooth.c): 1 closed, 0 open, -1 retained. Absent outside the radio station. */
 extern int os_bluetooth_closed(void) __attribute__((weak));
+/* The radio's construction: NONE until the first open, BUILDING while the owner task reads the files, BUILT once the
+ * radio runs, CLOSED when the bring-up failed or a stop came first. Only a BUILT radio has anything to shut down. */
+enum { RADIO_NONE, RADIO_BUILDING, RADIO_BUILT, RADIO_CLOSED };
+static atomic_uint built;
 static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *q)
 {
     if(os_quiesce_result(q)==OS_QUIESCE_DONE)return OS_QUIESCE_DONE;
+    /* A radio that was never opened, or whose bring-up failed, holds no hardware: the stop closes it for good. */
+    unsigned none=RADIO_NONE;
+    if(atomic_compare_exchange_strong_explicit(&built,&none,RADIO_CLOSED,memory_order_acq_rel,memory_order_acquire)||
+       none==RADIO_CLOSED){os_quiesce_complete(q);return os_quiesce_result(q);}
     if(board.handles[5])xTaskNotifyGive(board.handles[5]);
     if(board.handles[6])xTaskNotifyGive(board.handles[6]);
     return os_quiesce_result(q);
@@ -49,13 +58,13 @@ static void radio_quiesce_refuse(uint32_t value)
     if(!os_radio_quiesce_fault(value,SUNSTONE_CRUMB_HERE()))
         board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x901u,value,SUNSTONE_CRUMB_HERE());
 }
-static enum board_radio_result radio_terminal_result(struct board_radio *r,enum a733_radio_session_result result)
+static enum board_radio_result radio_terminal_result(struct board_radio *r,enum a733_radio_state result)
 {
     enum board_radio_result terminal=board_radio_stop_result(r,result);
     os_radio_scan_step(r,(int)terminal);
     return terminal;
 }
-/* The owner bypasses ordinary board/session polling as soon as return is
+/* The owner bypasses ordinary board polling as soon as return is
  * requested. The accepted SDIO transfer drains while Bluetooth closes; only
  * its protocol release authorizes the shared module's physical shutdown. */
 /* docs/designs/failure-return-audit.md, "A faulted device service closes before it reports". The failure shutdown
@@ -69,44 +78,42 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     if(!os_radio_quiesce_requested())return 0;
     if(os_quiesce_result(&radio_quiesce)!=OS_QUIESCE_PENDING){
         if(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT)
-            (void)radio_terminal_result(r,A733_SESSION_RETAINED);
+            (void)radio_terminal_result(r,A733_STATION_FAILED);
         return 2;
     }
     if(!shutdown_started){
         uint64_t deadline=os_stop_deadline_us();
         if(!deadline)return 1;
         if(r->config.scan_only&&atomic_load_explicit(&r->failed,memory_order_acquire)){
-            /* A failed station has no session to stop. Its failure shutdown continues on this task; once it has
+            /* A failed station has nothing left to stop. Its failure shutdown continues on this task; once it has
              * read back every step the fault is in the record and the return completes, otherwise it stays FAULT. */
             if(r->platform.aborting&&!r->platform.abort_done){(void)board_radio_external_failure(r);return 1;}
             if(!os_radio_failure_closed(r)){
                 radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
-                    r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
-                (void)radio_terminal_result(r,A733_SESSION_RETAINED);return 2;
+                    r->station.fail_line<<16|0x100u|(r->station.fail_stage&0xfeffu));
+                (void)radio_terminal_result(r,A733_STATION_FAILED);return 2;
             }
-            os_wifi_credential_poll();
-            if(os_wifi_credential_wiped()){os_quiesce_complete(&radio_quiesce);return 2;}
-            return 1;
+            /* The module is off: the networks read from the volume leave memory with it. */
+            os_wifi_card_release();os_quiesce_complete(&radio_quiesce);return 2;
         }
         /* Bluetooth's UART1 closes before the module loses power; a retained port leaves its own fault record. */
         if(os_bluetooth_closed&&!os_bluetooth_closed())return 1;
-        if(!a733_radio_session_stop(&r->session,deadline)){
-            radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_SESSION_RETAINED);return 2;
+        if(!a733_radio_stop(&r->station,deadline)){
+            radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_STATION_FAILED);return 2;
         }
         shutdown_started=1;
     }
-    enum a733_radio_session_result stopped=a733_radio_session_poll(&r->session);
-    if(stopped==A733_SESSION_RETAINED||stopped==A733_SESSION_INVALID){
+    enum a733_radio_state stopped=a733_radio_poll(&r->station);
+    if(stopped==A733_STATION_FAILED||stopped==A733_STATION_INVALID){
         radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
-            r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
+            r->station.fail_line<<16|0x100u|(r->station.fail_stage&0xfeffu));
         (void)radio_terminal_result(r,stopped);return 2;
     }
-    if(stopped==A733_SESSION_DOWN){
+    if(stopped==A733_STATION_DOWN){
         if(radio_terminal_result(r,stopped)!=BOARD_RADIO_DOWN){
             radio_quiesce_refuse(0x908u);return 2;
         }
-        os_wifi_credential_poll();
-        if(os_wifi_credential_wiped()){os_quiesce_complete(&radio_quiesce);return 2;}
+        os_wifi_card_release();os_quiesce_complete(&radio_quiesce);return 2;
     }
     return 1;
 }
@@ -120,32 +127,17 @@ static int radio_blocked_until(unsigned service,unsigned index,uint64_t until)
         if(!board_service_deadline_register(service))return 0;
         radio_wait_registered[index-5]=1;
     }
-    /* The owner's own bounds are inside until already; the session is the only cutoff. */
+    /* The owner's own bounds are inside until already. */
     return board_service_blocked_wait(service,until,UINT64_MAX);
 }
 int os_radio_owner_blocked_until(uint64_t until)
-{return radio_blocked_until(OS_SERVICE_RADIO,5,until);}
+{return radio_blocked_until(OS_TASK_RADIO,5,until);}
 int os_radio_client_blocked_until(uint64_t until)
-{return radio_blocked_until(OS_SERVICE_NETWORK,6,until);}
+{return radio_blocked_until(OS_TASK_NETWORK,6,until);}
 #endif
-static struct board_radio_profile profile;
-/* The end of the station's traffic (apps/board/radio.c traffic_bound). A resident session serves for the radio's
- * lifetime; its stop request stops the radio (radio_quiesce). A returning session starts its return
- * OS_CPU_RETURN_RESERVE_US before its deadline (os_cpu_return_cutoff) and stops the radio in it, so its traffic ends at
- * that cutoff, the exchange's own close and fence before it. A supervised session gets no stop request (os_stop_request)
- * that would stop a live station, so its traffic keeps the startup deadline and the stage's end shuts the module down
- * in order before the session ends. */
-uint64_t os_radio_traffic_end_us(uint64_t startup_deadline_us,uint64_t lifetime_deadline_us)
-{
-    if(board_session_lifetime()==A733_LIFETIME_RESIDENT)return lifetime_deadline_us;
-    if(!os_returning())return startup_deadline_us;
-    const uint64_t cutoff=os_cpu_return_cutoff()/24;
-    return cutoff<lifetime_deadline_us?cutoff:lifetime_deadline_us;
-}
-static unsigned admitted;
 /* The CPU0 supervisor samples the upload (board_radio_watch); outside the owner and quiesce code the checks extract. */
 void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}
-/* Capture the radio platform, session and recovery state in the RTC first-failure
+/* Capture the radio platform, station and recovery state in the RTC first-failure
  * record before a733_clock_retain() marks the shared clock registry failed. */
 void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsigned line,const void *here)
 {
@@ -155,52 +147,143 @@ void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsig
     const uint32_t aux=(p->stage&0x3fu)|((uint32_t)(r->recover&0xfu)<<6)|
         ((uint32_t)(r->stage&0x7u)<<10)|(p->stop_requested?1u<<13:0u)|
         (p->deadline&&p->last_now>=p->deadline?1u<<14:0u);
-    const uint32_t low=r->session.fail_line?
-        ((r->session.fail_line&0xfffu)|((uint32_t)(r->session.fail_stage&0xfu)<<12)):
+    const uint32_t low=r->station.fail_line?
+        ((r->station.fail_line&0xfffu)|((uint32_t)(r->station.fail_stage&0xfu)<<12)):
         (((uint32_t)p->host.state&0xfu)|
          (((uint32_t)p->host.prepare_fail&0xfu)<<4)|
          (((uint32_t)p->host.result.error&0xfu)<<8)|
          (0xfu<<12));
     const uint32_t value=low|
-        (((uint32_t)r->session.transport.error&0xfu)<<16)|
-        (((uint32_t)r->session.wifi.error&0x7u)<<20)|
-        (((uint32_t)r->session.wifi.link&0x7u)<<23)|
+        (((uint32_t)r->station.transport.error&0xfu)<<16)|
+        (((uint32_t)r->station.wifi.error&0x7u)<<20)|
+        (((uint32_t)r->station.wifi.link&0x7u)<<23)|
         ((uint32_t)(p->abort_flags&0x1fu)<<26)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<31:0u);
-    board_fail_note(SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
+    /* In fault order: on 3-3 this note, a knock-on of the SD fault, took the first record from it. */
+    os_quiesce_record(&radio_quiesce,p->fault_order,SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
 }
 /* The board's own radio tasks are privileged by main.c; the network runs in the radio owner, so the service adds none. */
-int os_radio_pins(struct a733_pin_handoff *pins)
-{
-    const struct os_session *s=os_session_admitted();
-    if(!pins||!s)return 0;
-    if(!(s->granted&OS_GRANT_RADIO))return 1; /* no radio session: the pins and the profile stay unread */
-    if(!os_radio_workload(s->board.workload)||s->board.radio_profile_address!=UINT64_C(0x43000000)||
-       s->board.radio_profile_bytes!=sizeof(profile))return 0;
-    static const struct a733_mapping_rule wb={A733_MAPPING_READ,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},0,1};
-    if(!a733_mapping_check_pages(aarch64_device_translate,0x43000000,0x43000000,sizeof(profile),&wb))return 0;
-    /* The profile copy main.c authenticates later has the same owners. */
-    const volatile uint8_t *source=(const void *)UINT64_C(0x43000000);
-    for(size_t i=0;i<sizeof(profile);++i)((uint8_t *)&profile)[i]=source[i];
-    uint8_t hash[32];storage_digest_bytes(&profile,sizeof(profile),hash);
-    if(memcmp(hash,s->board.radio_profile_digest,32))return 0;
-    uint64_t owners[]={s->thermal_owner,(s->granted&OS_GRANT_AUDIO)?s->audio.dma.owner:0};
-    for(unsigned i=0;i<sizeof(owners)/sizeof(owners[0]);++i)
-        if(owners[i]&&(owners[i]==profile.platform.owner||owners[i]==profile.ce.owner))return 0;
-    admitted=1;return 1;
-}
-const struct board_radio_profile *os_radio_profile(void){return admitted?&profile:NULL;}
-/* Without the radio device the owner serves the module's other client, Bluetooth, and the station stays off: the radio
- * runs through the firmware's start confirmation and holds the module there (BOARD_RADIO_STAGE_FIRMWARE), with no Wi-Fi
- * start, scan or association, whatever stage the profile names (apps/board/radio.h). */
-int board_radio_station(void){return !!(os_session_devices()&SS_DEVICE_RADIO);}
-/* main.c created both radio tasks and started the radio before this list. */
+/* The start entry runs at boot in every image. main.c declares the module's pins (banks G and M) with the board's
+ * other pins; nothing here reads the profile or touches the module. */
+int os_radio_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_radio_start(void)
 {
-    const struct os_session *s=os_session_admitted();
-    if(s&&!(s->granted&OS_GRANT_RADIO))return 1;
-    if(!s||!os_radio_workload(s->board.workload)||!board.handles[5]||!board.handles[6])return 0;
+    if(!board.handles[5]||!board.handles[6])return 0;
     SS_STACK_TARGET(os_quiesce.step, radio_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, radio_quiesce_expired);
     return os_quiesce_register(&radio_quiesce);
 }
+/* The Wi-Fi station and the Bluetooth controller share the module, and the radio always runs the station to the stage
+ * the profile names, whichever client opened the service first: a Bluetooth-first boot keeps Wi-Fi for a later network
+ * call, as the board image always did (apps/os/board-radio.c board_radio_station's default). A station with no network
+ * configured on the volume scans once and parks (station_configured). A network call or ss_radio_status opens it. */
+int os_radio_station_open(void){return os_service_open(OS_SERVICE_RADIO);}
+/* The files of the radio, on the volume (the card's FAT32 partition, or the bench volume):
+ *   /sunstone/firmware/radio-profile.bin   the 1,872-byte profile (apps/os/radio_profile.c)
+ * and the module's four firmware images under their upstream names, in the order of the firmware engine's roles
+ * (drivers/net/aic8800_firmware.c), which checks each image's length and SHA-256 against its catalogue before use. */
+#define RADIO_PROFILE_FILE "/sunstone/firmware/radio-profile.bin"
+static const char *const firmware_file[4]={
+    "/sunstone/firmware/fw_adid_8800d80_u02.bin","/sunstone/firmware/fw_patch_8800d80_u02.bin",
+    "/sunstone/firmware/fw_patch_table_8800d80_u02.bin","/sunstone/firmware/fmacfw_8800d80_u02.bin"};
+static struct board_radio_profile raw_profile,profile;
+static uint8_t profile_digest[32];
+static void *firmware[4];
+static uint64_t firmware_bytes[4];
+/* The size of a file of the OS's own on the volume; 0 when it is absent or empty. The call waits for the startup mount. */
+static uint64_t file_size(const char *path)
+{
+    struct ssh_file_request r={.op=SSH_FILE_STAT,.path=path};
+    return os_storage_settings_file_call(&r)==0&&!r.st.directory?r.st.size:0;
+}
+/* Read exactly bytes of the file into out. 1 when every byte was read. */
+static int file_read(const char *path,void *out,uint64_t bytes)
+{
+    const int fd=(int)os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path=path,.flags=SSH_FS_READ});
+    if(fd<0)return 0;
+    uint64_t done=0;
+    while(done<bytes){
+        const long n=os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=done,
+            .data=(uint8_t *)out+done,.bytes=(size_t)(bytes-done)});
+        if(n<=0)break;
+        done+=(uint64_t)n;
+    }
+    (void)os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSE,.fd=fd});
+    return done==bytes;
+}
+/* The firmware images lie where this unit read them (board_radio_startup asks through this). */
+int board_radio_firmware_placed(uint64_t address,uint64_t bytes)
+{
+    for(unsigned i=0;i<4;++i)if(firmware[i]&&address==(uintptr_t)firmware[i]&&bytes==firmware_bytes[i])return 1;
+    return 0;
+}
+static void firmware_release(void)
+{
+    for(unsigned i=0;i<4;++i){if(firmware[i])(void)os_owner_private_memory_release(firmware[i]);firmware[i]=NULL;firmware_bytes[i]=0;}
+}
+int os_radio_profile_runtime(struct board_radio_profile *,const struct board_radio_profile *,uint64_t now_us);
+/* The time client's declared server, tried after the servers DHCP option 42 lists (network/sntp.h): the optional file
+ * /sunstone/time on the volume, one line "a.b.c.d port" (the port may also follow a colon; without one it is 123, the
+ * NTP port). 1 with the address, most significant byte first, and the port; 0 without a well-formed file. The radio
+ * owner reads it while it builds the radio. */
+int os_time_server(uint8_t address[4],uint16_t *port)
+{
+    char line[32]={0};
+    const uint64_t bytes=file_size("/sunstone/time");
+    if(!bytes||bytes>=sizeof(line)||!file_read("/sunstone/time",line,bytes))return 0;
+    const char *p=line;
+    unsigned value[5]={0,0,0,0,123};
+    for(unsigned field=0;field<5;++field){
+        if(field==4){
+            if(*p=='\0'||*p=='\r'||*p=='\n')break;
+            if(*p!=' '&&*p!=':')return 0;
+            while(*p==' '||*p==':')++p;
+            value[4]=0;
+        }else if(field&&*p++!='.')return 0;
+        if(*p<'0'||*p>'9')return 0;
+        unsigned v=0;
+        while(*p>='0'&&*p<='9'){v=v*10u+(unsigned)(*p++-'0');if(v>65535u)return 0;}
+        if(field<4&&v>255u)return 0;
+        value[field]=v;
+    }
+    while(*p=='\r'||*p=='\n'||*p==' ')++p;
+    /* A unicast server: not the zero network, multicast or the reserved top class, and a port. */
+    if(*p||!value[0]||value[0]>=224u||!value[4])return 0;
+    for(unsigned i=0;i<4;++i)address[i]=(uint8_t)value[i];
+    *port=(uint16_t)value[4];
+    return 1;
+}
+/* Radio owner task, once the radio service is opened (apps/os/main.c). */
+int os_radio_bring_up(struct board_radio *r,TaskHandle_t owner,TaskHandle_t client,atomic_uint *watchdog_state)
+{
+    unsigned none=RADIO_NONE;
+    /* A stop that found the radio unopened closed it; one that runs now leaves nothing to build. */
+    if(!atomic_compare_exchange_strong_explicit(&built,&none,RADIO_BUILDING,memory_order_acq_rel,memory_order_acquire))return 0;
+    int ok=r&&owner==xTaskGetCurrentTaskHandle()&&client&&watchdog_state&&board_radio_chip_id()&&!os_stop_requested();
+    ok=ok&&file_size(RADIO_PROFILE_FILE)==sizeof(raw_profile)&&file_read(RADIO_PROFILE_FILE,&raw_profile,sizeof(raw_profile))&&
+        os_radio_profile_runtime(&profile,&raw_profile,a733_smp_counter()/24);
+    for(unsigned i=0;ok&&i<4;++i){
+        /* Each image in memory of its own from the ledger, which only EL1 maps; the radio keeps it for its lifetime. */
+        firmware_bytes[i]=file_size(firmware_file[i]);
+        firmware[i]=firmware_bytes[i]?os_owner_memory(firmware_bytes[i],0,OS_MEMORY_CACHED):NULL;
+        ok=firmware[i]&&file_read(firmware_file[i],firmware[i],firmware_bytes[i]);
+        profile.firmware_address[i]=(uintptr_t)firmware[i];profile.firmware_bytes[i]=firmware_bytes[i];
+    }
+    if(ok){
+        storage_digest_bytes(&profile,sizeof(profile),profile_digest);
+        ok=!os_stop_requested()&&board_radio_startup(r,&providers.shared,&providers.ce,&providers,sizeof(providers),&profile,
+            profile_digest,board_radio_chip_id(),owner,client,watchdog_state);
+    }
+    if(!ok){
+        firmware_release();
+        atomic_store_explicit(&built,RADIO_CLOSED,memory_order_release);
+        return 0;
+    }
+    /* The LAN measurement's exchange carries this boot's identity, so a board pairs only with its own peer. */
+    r->config.lan_run=os_boot()->epoch;
+    atomic_store_explicit(&built,RADIO_BUILT,memory_order_release);
+    return 1;
+}
+/* The profile the radio runs with; NULL until it is built. */
+const struct board_radio_profile *os_radio_profile(void)
+{return atomic_load_explicit(&built,memory_order_acquire)==RADIO_BUILT?&profile:NULL;}

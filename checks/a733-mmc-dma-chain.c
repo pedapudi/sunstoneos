@@ -49,7 +49,7 @@ int main(void)
     static struct a733_mmc_platform p;
     p.base = BASE;
     p.ops.now_us = now; p.ops.read = rd32;
-    p.deadline = UINT64_MAX; p.config.lifetime_deadline_us = UINT64_MAX;
+    p.deadline = UINT64_MAX;
     p.config.dma = chain; p.config.dma_slots = sizeof chain / sizeof *chain;
     p.core.borrowed = source; p.core.borrowed_bytes = sizeof source;
     gctrl = SUNXI_SMHC_GCTRL_DMA_ENABLE; dlba = (uint32_t)((uintptr_t)chain >> 2); bcnt = sizeof source;

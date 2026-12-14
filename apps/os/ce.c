@@ -1,17 +1,17 @@
 /* The Crypto Engine's owner, in every image (docs/status/security.md, "CE board probe"). One owner task on core 0
- * performs every CE step: the vendor's non-secure bring-up with a reset-and-gate cycle at admission, a buffer from the
+ * performs every CE step: the vendor's non-secure bring-up with a reset-and-gate cycle at its start, a buffer from the
  * unified allocator, an initial 32-byte TRNG task, and interrupt-driven refills of an unqualified entropy reservoir
  * (INTID 200, routed to core 0, wakes it). Consumers never touch the engine. A consumer asks for the reservoir once
  * (os_ce_entropy_want), which starts the bring-up on first use and names the task to notify after each refill or a
  * failure; it then takes bytes from any task (os_ce_entropy_bytes, all or nothing), which asks the owner to refill.
- * A session that never asks leaves the CE untouched. The CE's own quiesce step, on the owner, wipes the reservoir and
+ * Until a consumer asks, the CE is untouched: the first request opens the service (OS_SERVICE_CE). The CE's own quiesce step, on the owner, wipes the reservoir and
  * retires the engine (os_ce_retire_step), independent of its consumers: the radio station and the SSH service. */
 #include "os.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "cpu-return.h"
 #include "quiesce.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_ce.h"
 #include "a733_ce_clock.h"
 #include "a733_ce_events.h"
@@ -53,9 +53,13 @@ static struct { uint8_t bytes[256]; unsigned count, requested, failed; } pool;
 /* The consumers to notify, at most one per consumer: the radio owner and the SSH service. */
 #define CE_WAITERS 2u
 static struct { TaskHandle_t owner, waiters[CE_WAITERS]; atomic_uint wanted; StaticTask_t tcb; } service;
+/* The CE's quiesce descriptor, a device owner: a CE fault is recorded there in fault order (apps/os/quiesce.h). */
+static struct os_quiesce ce_quiesce;
 SS_LINKED_TASKS(ce_owner, service.tcb);
 
-static uint64_t deadline_us(void){return board.session.deadline_us-10000;}
+/* The engine's configuration and its clock leases carry a lifetime bound; the OS runs until it is stopped. Each CE
+ * request has its own deadline (a733_ce_request), and a stop retires the engine within the stop's bound. */
+static uint64_t deadline_us(void){return OS_NO_DEADLINE_US;}
 static int now(void *v,uint64_t *n){return v==&ce?a733_counter_clock_now(&providers.shared.counter,n):0;}
 static int enter(void *v,uint64_t d)
 {return v==&ce&&board_live(NULL)?a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,d):-1;}
@@ -82,16 +86,14 @@ static int masked(void)
     if(!device(0x03400118))return 0;
     return !(a733_mmio_read32_dsb_sy_both(0x03400118)&0x300); /* INTIDs 200 and 201 */
 }
-/* a733_ce_request moves the controller's deadline to the request's, which is earlier than the session's: any deadline
- * up to the session's is the same authority. */
+/* The engine asks before each step whether its state is still the one the owner built: the mappings, the masked
+ * interrupts, the descriptor memory and the clock token. */
 static int authorize(void *v,const struct a733_ce_config *c,const struct a733_clock_token *t,const struct a733_ce_memory *m)
 {
     if(v!=&ce||!board_live(NULL)||!mappings()||!masked()||!ce.engine.initialized||m!=ce.memory||
-       c->owner!=CE_OWNER||c->handoff!=board.session.generation||c->profile!=A733_CE_TRNG_ONLY||
-       c->deadline_us>deadline_us()||c->health_profile||c->configure_health||
+       c->owner!=CE_OWNER||c->profile!=A733_CE_TRNG_ONLY||c->health_profile||c->configure_health||
        t->id!=ce.token.id||t->owner!=ce.token.owner||t->shared!=ce.token.shared||t->exclusive!=ce.token.exclusive)return 0;
     for(unsigned i=0;i<4;++i)if(c->health[i])return 0;
-    for(unsigned i=0;i<3;++i)if(c->fabric[i]!=board.session.fabric[i]||c->fabric_hz[i]!=board.session.fabric_hz[i])return 0;
     struct umem_extent e;int state;
     if(umem_describe(os_large_umem(),&ce.buffer,&e,&state)||state!=UMEM_DEVICE||e.base!=ce.physical||
        c->descriptor_physical!=e.base||c->output_physical!=e.base+256)return 0;
@@ -119,10 +121,11 @@ static int op_bring_up(void *v)
     if(a733_clock_acquire(&providers.shared.clocks,CE_OWNER,
            A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M,A733_CLOCK_CE,
            deadline_us(),&ce.token)!=A733_CLOCK_OK){ce.denied|=1u<<8;ce.detail=(ce.denied&0x1ffu)<<12;return -1;}
-    ce.config=(struct a733_ce_config){.owner=CE_OWNER,.handoff=board.session.generation,.deadline_us=deadline_us(),
+    static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
+    ce.config=(struct a733_ce_config){.owner=CE_OWNER,
         .profile=A733_CE_TRNG_ONLY};
-    memcpy(ce.config.fabric,board.session.fabric,sizeof(ce.config.fabric));
-    memcpy(ce.config.fabric_hz,board.session.fabric_hz,sizeof(ce.config.fabric_hz));
+    memcpy(ce.config.fabric,fabric,sizeof(ce.config.fabric));
+    memcpy(ce.config.fabric_hz,fabric_hz,sizeof(ce.config.fabric_hz));
     const struct a733_ce_clock_ops clocks={
         .authorize=SS_STACK_BIND(a733_ce_clock_ops.authorize, clock_authorize),
         .now_us=SS_STACK_BIND(a733_ce_clock_ops.now_us, now),
@@ -222,31 +225,29 @@ static int op_poll(void *v,uint8_t block[A733_CE_PROBE_BYTES])
         ((unsigned)r&7u)<<16|((ce.engine.status_ns>>4)&3u)<<19|(ce.engine.error_ns&7u)<<21;
     return r==A733_CE_RANDOM?1:(r==A733_CE_PENDING||r==A733_CE_BUSY)?0:-1;
 }
-/* Capture the CE engine and reservoir state before a733_clock_retain() marks the
- * shared clock registry failed, so thermal liveness does not mask a CE timeout. */
+/* Capture the CE engine and reservoir state at the controller's first fault, before its containment and token release. */
 void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *here)
 {
     if(p!=&ce.engine)return;
     const unsigned fail_line=(p->fail_line?p->fail_line:line)&0xfffu;
     const uint32_t aux=((uint32_t)p->stage&7u)|(((uint32_t)p->operation&3u)<<3)|
         (pool.requested?1u<<5:0u)|
-        (p->config.deadline_us&&p->last_now>=p->config.deadline_us?1u<<6:0u)|
+        (p->last_now>=p->deadline?1u<<6:0u)|
         (((pool.count/A733_CE_PROBE_BYTES)&0xfu)<<7)|
         (ce.retired?1u<<11:0u)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<12:0u)|
         (ce.finished?1u<<13:0u);
     const uint32_t value=(p->status_ns&0xffffu)|((p->error_ns&0xffffu)<<16);
-    board_fail_note(SUNSTONE_CRUMB_FAIL_CE<<12|fail_line|aux<<16|SUNSTONE_CRUMB_CE_ENGINE,value,here);
+    os_quiesce_record(&ce_quiesce,p->fault_order,SUNSTONE_CRUMB_FAIL_CE<<12|fail_line|aux<<16|SUNSTONE_CRUMB_CE_ENGINE,value,here);
 }
-/* A failure inside the controller retains its own resources. Before the engine exists the bring-up is complete and consistent (or retained by the clock code itself), no task has started, and nothing is retained, so the session returns with its record. */
+/* A failure after the engine exists is the controller's fault (a733_ce_fault): noted once, the CE block reset and
+ * gated, its clock token released. Before the engine exists the bring-up is complete and consistent (or handled by the
+ * clock code itself), no task has started and nothing is retained, so the failure needs only its record. */
 static void op_retain(void *v)
 {
     (void)v;
     (void)a733_ce_events_disarm(&ce.events);
-    if(ce.token.id&&ce.engine.initialized){
-        a733_ce_retained_note(&ce.engine,(unsigned)__LINE__,SUNSTONE_CRUMB_HERE());
-        (void)a733_clock_retain(&providers.shared.clocks,&ce.token);
-    }
+    if(ce.token.id&&ce.engine.initialized)(void)a733_ce_fault(&ce.engine);
 }
 /* The failing step's own detail for the record. Bring-up: the clock provision's first failing source line (bits 11:0)
  * and the admission denial (bits 20:12). Allocation: the step that failed (bits 3:0: 1 no ledger, 2 alloc, 3 prepare,
@@ -277,9 +278,9 @@ static void probe_step(void)
         /* A bring-up failure after admission names the clock step and the CE words (group CE, include/sunstone_crumb.h);
          * the record survives the watchdog that follows a retained write. Any other failure names the failing stage. */
         if((ce.probe.record.failure_stage&0xffu)==A733_CE_PROBE_CLOCKED&&ce.clock.fail_line&&!ce.denied)
-            board_fail_note(SUNSTONE_CRUMB_FAIL_CE<<12|(ce.clock.fail_line&0xfffu)|a733_ce_clock_fail_aux(&ce.clock)<<16,
+            (void)os_quiesce_fault_at(&ce_quiesce,ce.clock.fault_order,SUNSTONE_CRUMB_FAIL_CE<<12|(ce.clock.fail_line&0xfffu)|a733_ce_clock_fail_aux(&ce.clock)<<16,
                 ce.clock.seen_mbus,(const void *)(uintptr_t)ce.clock.entry_mbus);
-        else board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|SUNSTONE_CRUMB_FAIL_RETURN,
+        else (void)os_quiesce_fault_at(&ce_quiesce,ce.clock.fault_order,SUNSTONE_CRUMB_FAIL_SITE(BOARD)|SUNSTONE_CRUMB_FAIL_RETURN,
             ce.probe.record.failure_stage,__builtin_return_address(0));
     }
     if(r)ce.finished=1;
@@ -358,7 +359,10 @@ int os_ce_entropy_want(TaskHandle_t waiter)
         if(__atomic_compare_exchange_n(&service.waiters[i],&empty,waiter,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)||empty==waiter)break;
     }
     if(i==CE_WAITERS)return 0;
-    if(!atomic_exchange_explicit(&service.wanted,1,memory_order_acq_rel))xTaskNotifyGive(service.owner);
+    if(!atomic_exchange_explicit(&service.wanted,1,memory_order_acq_rel)){
+        (void)os_service_open(OS_SERVICE_CE);
+        xTaskNotifyGive(service.owner);
+    }
     return 1;
 }
 int os_ce_entropy_ready(void){return ce.finished&&!ce.probe.record.failed&&!pool.failed&&pool.count>=128;}
@@ -455,7 +459,8 @@ static enum os_quiesce_result ce_quiesce_step(struct os_quiesce *q)
     if(os_quiesce_result(q)==OS_QUIESCE_PENDING&&service.owner)xTaskNotifyGive(service.owner);
     return os_quiesce_result(q);
 }
-static struct os_quiesce ce_quiesce={.owner=OS_QUIESCE_CE,.order=OS_QUIESCE_DEVICES,.step=ce_quiesce_step};
+static struct os_quiesce ce_quiesce={.owner=OS_QUIESCE_CE,.order=OS_QUIESCE_DEVICES,.step=ce_quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_CE)};
 /* As entropy_prepare's RWP retry: the register lock or the GIC's RWP is busy, and neither has an interrupt. */
 #define RETIRE_RETRY_US 50u
 static void ce_owner(void *unused)
@@ -464,8 +469,7 @@ static void ce_owner(void *unused)
     if(sunstone_deadline_register()!=1){pool.failed=1;notify_waiters();for(;;)vTaskSuspend(NULL);}
     unsigned wiped=0;
     for(;;){
-        const uint64_t limit=board.session.deadline_us;
-        uint64_t until=limit;
+        uint64_t until=OS_NO_DEADLINE_US;
         if(os_quiesce_requested(&ce_quiesce)){
             if(os_quiesce_result(&ce_quiesce)!=OS_QUIESCE_PENDING){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);continue;}
             if(!wiped){entropy_wipe();wiped=1;notify_waiters();}
@@ -479,6 +483,9 @@ static void ce_owner(void *unused)
             const unsigned before=pool.count,failed=(unsigned)os_ce_entropy_failed();
             entropy_step();
             if(pool.count!=before||(unsigned)os_ce_entropy_failed()!=failed)notify_waiters();
+            /* The open's result: the reservoir filled, or the engine did not come up (the consumers go without). */
+            if(os_ce_entropy_failed())os_service_absent(OS_SERVICE_CE);
+            else if(!os_service_running(OS_SERVICE_CE)&&os_ce_entropy_ready())os_service_ready(OS_SERVICE_CE);
             const int ready=entropy_prepare(&until);
             if(ready<0){(void)a733_ce_events_disarm(&ce.events);pool.failed=1;notify_waiters();}
             else if(ready)continue;
@@ -494,7 +501,7 @@ int os_ce_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, ce_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_session_admitted()||!os_quiesce_register(&ce_quiesce))return 0;
+    if(!os_quiesce_register(&ce_quiesce))return 0;
     /* Core 0, where INTID 200 is routed: a733_ce_events_begin requires the owner on the route's core. */
     service.owner=os_guarded_task_create_affinity(ce_owner,"os-ce",2048,NULL,4,&service.tcb,1);
     return service.owner!=NULL;

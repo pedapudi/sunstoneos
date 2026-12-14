@@ -34,7 +34,7 @@ CHECK_INPUTS supplies supplementary literal repository paths. The hook fixture
 uses its complete declared inventory plus the hook, harness and fixture itself,
 matching the pre-push hook's conditional fixture policy.
 GATE_RUNS, GATE_BOARD and GATE_WAIVED are the check's own answer to tools/integration-gate.py (checks/gate-inputs.py):
-the argument lists of the runs the gate makes ({output}, {cache}/..., {elf:IMAGE}, {build:IMAGE}, {session:IMAGE},
+the argument lists of the runs the gate makes ({output}, {cache}/..., {elf:IMAGE}, {build:IMAGE},
 {bundle:NAME}); a reason the check needs a board; or "category | reason" for a helper module the gate never runs.
 """
 import argparse
@@ -98,7 +98,7 @@ PROSE_CHECKS = {
 }
 # Pure-host checks that run QEMU or time a result. The gate runs them one at a time,
 # after the parallel group, so that other checks do not distort their deadlines.
-SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py', 'pcie-qemu.py', 'npu-runtime-bounds.py'})
+SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py', 'pcie-qemu.py'})
 # Top-level ~/.cache/sunstoneos area named by a path literal or by a CACHE/cache variable.
 CACHE_AREA = re.compile(r"""(?:\.cache/sunstoneos['"]?\s*/\s*['"]?|\b(?i:cache)\s*/\s*['"])([a-z][a-z0-9-]*)""")
 SIBLING = re.compile(r"""with_name\(\s*['"]([\w.-]+\.py)['"]|['"]checks/([\w.-]+\.py)['"]""")
@@ -107,9 +107,9 @@ USB = re.compile(r"""^\s*(?:import|from)\s+usb\b|usb-access|usb_guard|/dev/bus/u
                  r"""tools/(?:run|usb|prepare)-|sunstoneos-a733-""", re.M)
 PATH_TOKEN = re.compile(r"""[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*""")
 INCLUDE = re.compile(r"""^\s*#\s*include\s+"([^"]+)\"""", re.M)
-# A gate run that names an image ({elf:X}, {build:X}, {session:X} or {bundle:X}) makes the gate configure the top-level
+# A gate run that names an image ({elf:X}, {build:X} or {bundle:X}) makes the gate configure the top-level
 # project for that image, so the CMake files the configure step reads are inputs of the check.
-IMAGE_RUN = re.compile(r"""\{(?:elf|build|session|bundle):""")
+IMAGE_RUN = re.compile(r"""\{(?:elf|build|bundle):""")
 CMAKE_READ = re.compile(r"""^[ \t]*(include|add_subdirectory)[ \t]*\([ \t]*"?([^\s")]+)""", re.M | re.I)
 # A script that a configure or a build runs with cmake -P (cmake/source-revision-write.cmake writes into every image): its text decides the
 # image like an included file does.
@@ -357,7 +357,7 @@ def builds_image(path, revision=None):
     return any(IMAGE_RUN.search(argument) for run in runs for argument in run)
 
 
-IMAGE_NAME = re.compile(r"""\{(?:elf|build|session):([A-Za-z0-9_-]+)\}""")
+IMAGE_NAME = re.compile(r"""\{(?:elf|build):([A-Za-z0-9_-]+)\}""")
 
 
 def run_images(path, revision=None):

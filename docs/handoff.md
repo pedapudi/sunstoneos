@@ -43,7 +43,7 @@ in their subsystem file; host evidence establishes no physical qualification.
 - [USB](status/usb.md) records returning USB0 exchange and empty TYPEC24 source-power controls on port 3-1. On port 3-3, the attached ESP32-S3 passes CDC-ACM SYNC traffic and returning host retirement. No physical HID, webcam or lidar timing is available.
 - [Storage](status/storage.md): implemented; scoped PIO/DMA reads pass, while SDR104, writes and autonomous card boot remain unqualified.
 - [Radio](status/radio.md): implemented; fitted wiring, top-rate SDIO, returning shutdown and physical interoperability remain blocked.
-- [Display/G2D](status/display-g2d.md) records returning G2D fill, copy, rotate and conversion. Display scanout and flip timing still need an admitted sink and a supported physical lifetime.
+- [Display/G2D](status/display-g2d.md) records returning G2D fill, copy, rotate and conversion. Display scanout and flip timing still need an admitted sink and the OS display service, which comes in a separate stream.
 - [Video](status/video.md) records a returning 64-frame JPEG decode stream, exact H.264 and HEVC decode pairs, exact DI301 VGA WEAVE, and measured JPEG and H.264 encoding.
 - [Audio](status/audio.md) records returning OS capture and DMA0 retirement with a biased I2S0 input and standalone loopback with cyclic cancellation, drain and raw-ring overrun on port 3-3. External microphone and headset operation remain unqualified.
 - [Camera/ISP](status/camera-isp.md): implemented; no camera is attached. The ISP control with the 324 MHz video PLL passes; IRQ replay and the pixel comparison remain open. Sensors sit behind a class interface (`include/camera_sensor.h`).

@@ -8,7 +8,9 @@
 enum {
     OUTPUT, WEIGHTS0, WEIGHTS1, ACTIVATION, LEASES,
     TILE = 16, LANES = 32, TAG_BYTES = 131072,
-    REGION_WEIGHTS0 = 0, REGION_WEIGHTS1 = 1, REGION_CASES = 2,
+    /* Result rows per program: the recorded trace's distinct grid shapes and the boundary job's (prepare.py); a trace
+     * with more shapes needs a larger declaration. */
+    MAX_SHAPES = 10,
     JOB_US = 60000,
 };
 #ifdef SUNSTONE_GPU_LINEAR_REPLAY_LAYOUT
@@ -77,7 +79,7 @@ static int submit(struct gpu_queue_context context, const struct gpu_queue_job *
     for (;;) {
         const int status = gpu_queue_submit_fence(context, job, fence);
         if (fence->serial || !(first && status == GPU_QUEUE_PARKED) ||
-            ss_live() < 0 || xTaskGetTickCount() - begin >= WAIT)
+            ss_stop_requested() || xTaskGetTickCount() - begin >= WAIT)
             return status;
         ss_progress();
         vTaskDelay(1);
@@ -121,22 +123,50 @@ static void verify(const struct replay_case *c, const struct ss_span *models, co
 }
 
 void gpu_linear_replay_init(void);
-void gpu_linear_replay_main(const struct ss_grant *grant);
+void gpu_linear_replay_main(void);
+/* The most the result holds: a row per program and shape. */
+const uint32_t ss_result_bytes =
+    sizeof(struct replay_result) + MAX_SHAPES * (sizeof(programs) / sizeof(programs[0])) * sizeof(struct shape_result);
+
+/* Read the whole file at path into memory taken with access: 0, or a nonzero step for ss_fail_value. */
+static unsigned load(const char *path, unsigned access, struct ss_span *span)
+{
+    uint64_t size = 0;
+    int directory = 0;
+    void *base = NULL;
+    if (ss_file_stat(path, &size, &directory) || directory || !size) return 1;
+    if (ss_memory_acquire(size, access, &base) != SS_MEMORY_OK) return 2;
+    const int fd = ss_file_open(path, SS_FILE_READ);
+    if (fd < 0) return 3;
+    const long got = ss_file_read(fd, 0, base, (size_t)size);
+    (void)ss_file_close(fd);
+    if (got != (long)size) return 4;
+    *span = (struct ss_span){base, (size_t)size};
+    return 0;
+}
 
 void gpu_linear_replay_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
 }
 
-void gpu_linear_replay_main(const struct ss_grant *grant)
+void gpu_linear_replay_main(void)
 {
-    if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count != 3)
-        ss_fail(1);
-    const struct ss_span *models = grant->regions;
-    const struct ss_span *descriptor = &grant->regions[REGION_CASES];
+    /* The two weight files are GPU leases; the job list is read by the CPU only. */
+    static struct ss_span models[2], cases;
+    static const char *const weights[2] = {"/input/base-model", "/input/overlay-with-edge.bin"};
+    if (ss_storage_files(1, 512) < 0) ss_fail(1);
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned step = load(weights[i], SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &models[i]);
+        if (step) ss_fail_value(1, i << 4 | step);
+    }
+    const unsigned step = load("/input/cases.bin", SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY, &cases);
+    if (step) ss_fail_value(1, 2u << 4 | step);
+    const struct ss_span *descriptor = &cases;
     const struct replay *trace = descriptor->base;
     if (descriptor->bytes < sizeof(*trace) || memcmp(trace->magic, "GLR1", 4) ||
         trace->boundary + UINT64_C(1) != trace->jobs || !trace->shapes || trace->shapes > trace->jobs ||
+        trace->shapes > MAX_SHAPES ||
         (descriptor->bytes - sizeof(*trace)) % sizeof(struct replay_case) ||
         (descriptor->bytes - sizeof(*trace)) / sizeof(struct replay_case) != trace->jobs)
         ss_fail(2);

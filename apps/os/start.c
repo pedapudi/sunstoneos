@@ -2,12 +2,12 @@
  * application hooks at their existing points: pins before provider
  * construction, start after shared task binding, both before the scheduler.
  * Each hook runs every entry in list order and fails on the first refusal,
- * so main.c keeps its panic codes. Each entry validates its own session. */
+ * so main.c keeps its panic codes. An optional service's entry declares its pins and creates its tasks; its hardware
+ * waits for the service's first open (apps/os/os.h). */
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "cpu-return.h"
-#include "../board/application.h"
-#include "../board/session.h"
+#include "board.h"
 #include "application.h"
 #include "boot.h"
 #include "owner-memory.h"
@@ -29,7 +29,6 @@ _Static_assert(OS_RECOGNITION_CORE==A733_SMP_APPLICATION_CORE,"recognition core 
 #endif
 _Static_assert(BOARD_SERVICE_PMIC==0&&BOARD_SERVICE_USB0==1&&BOARD_SERVICE_TYPEC==2&&BOARD_SERVICE_POWER==3&&BOARD_SERVICE_USB2==4,
     "USB service selection IDs");
-int board_usb0_enabled(void){return os_granted(OS_GRANT_USB0);}
 /* Every task of the OS image runs at EL1 in the kernel's one translation table, the application's among them: the
  * application and the OS are one trust domain (docs/memory-protection.md). The board's port asks this hook for the
  * exception level of each task it creates. */
@@ -39,7 +38,7 @@ int board_application_pins(struct a733_pin_handoff *pins)
 {
 #ifdef SUNSTONE_SYSINFO_LOG
     os_log_boot_start();
-    os_log_boot_milestone("stage-2 handoff",board.session.session_start_ticks);
+    os_log_boot_milestone("stage-2 handoff",os_boot()->armed_at);
 #endif
     for(unsigned i=0;i<os_application_count;++i)if(SS_STACK_CALL(os_applications.pins, os_applications[i].pins)(pins)!=1)return 0;
     return 1;
@@ -59,11 +58,11 @@ int board_application_start(void)
         if(started!=1){
             board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),i,(const void *)os_applications[i].start);return 0;}
     }
-    /* The stop's PMIC and terminal owners and its per-core terminal tasks, in every lifetime (apps/os/cpu-return.c). */
+    /* The stop's PMIC owner and its per-core terminal tasks (apps/os/cpu-return.c). */
     if(!os_cpu_return_start()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffe,(const void *)os_cpu_return_start);return 0;}
 #ifdef SUNSTONE_SYSINFO
-    /* Grants and start entries now describe the devices and tasks present in this image. */
+    /* The start entries now describe the devices and tasks present in this image. */
     if(!os_obs_devices_start()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffd,(const void *)os_obs_devices_start);return 0;}
     if(!os_obs_accels_start()){
@@ -75,13 +74,4 @@ int board_application_start(void)
     os_log_boot_ready();
 #endif
     return 1;
-}
-/* The admitted session, validated in full: the sealed copy, the board prefix the EL3 contract bound, the service
- * records and the build identity. os_session_admitted (apps/os/grants.c) calls this until it succeeds and then
- * keeps the answer: the session is sealed for the boot. */
-const struct os_session *os_session_validated(void)
-{
-    const struct os_session *s=os_session();
-    return s&&!memcmp(&s->board,&board.admitted_session,sizeof(s->board))&&os_session_valid(s)&&
-        !memcmp(s->board.image,a733_smp_build_id,32)?s:NULL;
 }

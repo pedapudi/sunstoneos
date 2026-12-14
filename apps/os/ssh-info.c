@@ -278,15 +278,13 @@ static int step(struct ssh_cmd *cmd)
 
 /* reboot, reboot usb and halt (power-plan D1), from the USB0 console or SSH. The reply goes first: the console's stop
  * is taken once the reply is queued, and the reset waits for USB0 to deliver it (apps/os/cpu-return.c); SSH's once the
- * client has acknowledged it or the connection's RTO has passed (apps/os/ssh.c restart_progress). In the returning
- * lifetime SSH keeps only its plain reboot, which asks the application to finish (the run's host stops the board once
- * it has read the result); the USB0 console's stops are the host's own. State: [0] the reply, [1] bytes of it sent, [2]
- * its status plus one. */
+ * client has acknowledged it or the connection's RTO has passed (apps/os/ssh.c restart_progress). State: [0] the
+ * reply, [1] bytes of it sent, [2] its status plus one. */
 extern int os_ssh_restart_allowed(void) __attribute__((weak));
 extern void os_ssh_restart_reply(unsigned target) __attribute__((weak));
 static const char *const stop_replies[] = {
     "usage: reboot [usb] | halt\n", "unavailable in this session\n", "a stop is already running\n",
-    "rebooting\n", "rebooting to the USB loader\n", "halting\n", "finish requested\n",
+    "rebooting\n", "rebooting to the USB loader\n", "halting\n",
 };
 static int stop_step(struct ssh_cmd *cmd)
 {
@@ -298,10 +296,7 @@ static int stop_step(struct ssh_cmd *cmd)
     if (!st[2]) {
         unsigned reply, status = 1;
         if (argc != 1 && !usb) reply = 0;
-        else if (!console && os_returning()) {
-            reply = 1;
-            if (target == OS_STOP_REBOOT && os_ssh_restart_allowed && os_ssh_restart_allowed()) reply = 6, status = 0;
-        } else if (!console && !(os_ssh_restart_allowed && os_ssh_restart_allowed())) reply = 1;
+        else if (!console && !(os_ssh_restart_allowed && os_ssh_restart_allowed())) reply = 1;
         else if (!os_stop_acceptable(target)) reply = 2;
         else reply = target == OS_STOP_HALT ? 5 : usb ? 4 : 3, status = 0;
         st[0] = reply;
@@ -314,7 +309,7 @@ static int stop_step(struct ssh_cmd *cmd)
     if (st[1] < length) return SSH_CMD_MORE;
     if (!status) {
         if (console) (void)os_stop_request(target);
-        else os_ssh_restart_reply(st[0] == 6 ? OS_STOP_NONE : target);
+        else os_ssh_restart_reply(target);
     }
     return status;
 }

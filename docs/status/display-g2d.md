@@ -22,7 +22,7 @@ a reviewed return path. No MIPI panel is attached or selected.
 | OS-image G2D rotate of ARGB8888 at 0, 90, 180 and 270 degrees through the rotate module ([g2d-os.md](../g2d-os.md#first-rotate-stage)) | board-qualified on 3-1 | 96 by 40 rectangle, every CRC as predicted, alpha-0 pixels copied exactly; 90 turns clockwise; launch to interrupt 16 to 23 us | `1794743298175050163-4ed14c80` |
 | OS-image G2D convert of NV16 camera frames to RGB with scaling, four YUV-to-RGB tables derived from the BT.601 and BT.709 matrices ([g2d-os.md](../g2d-os.md#third-conversion-stage)) | board-qualified on 3-1 | 640 by 480 in 1050 us (292 Mpixel/s) with every table, every CRC as predicted; luma 0 to 255 kept through csc0, rounding to nearest; scales to 320 by 240 and 224 by 224 in 1039 us, equal to the scaler model; one A76 in scalar C without NEON 2478 us | `1794754244027087094-2256ed85`, `1794752244516494656-bd8feb22`, `1794749218366895381-6f184f31` |
 | OS-image G2D convert of packed 4:2:2 frames (YUYV, UYVY, YVYU, VYUY) to RGB with vertical scaling through the vendor's linear vertical bank ([g2d-os.md](../g2d-os.md#packed-conversion-stage)) | board-measured on 3-1 | 640 by 480 YUYV and UYVY in 1050 us (292 Mpixel/s), every CRC as predicted, codes 0x20 and 0x21 are YUYV and UYVY; the 224 by 250 linear scale equals the model, edge rows included; the Lanczos vertical variant never finished (100 ms timeout); the random-frame scales did not run | `1794764737608773205-864354f2` |
-| HDMI output controller and retained G2D images | implemented | archived host results | [HDMI framebuffer](../hdmi-framebuffer.md), [G2D](../g2d.md) |
+| HDMI output controller and retained G2D images | implemented | archived host results | [HDMI framebuffer](../history/hdmi-framebuffer-20261213.md), [G2D](../history/g2d-20261213.md) |
 | Immutable DE replay and DSI scanout composition | host-tested | ordered RCQ replay and separate frame-end observation in register models | [display engine](../display-engine.md), [scanout](../display-scanout.md) |
 | Visible sink output and physical pixels | open | none | open work 1 and 2 |
 
@@ -36,9 +36,9 @@ The display engine check compares register images with the vendor source.
 The native DSI host fixture models ownership, PHY and timing setup.
 HDMI and DisplayPort output lack physical timing or sink evidence.
 The current GPU-to-HDMI replay image needs an admitted HDMI link and a
-supervised lifetime with whole-board power removal.
-[Display engine](../display-engine.md), [native DisplayPort](../displayport-native.md),
-[GPU-to-HDMI preparation](../gpu-display-preparation.md).
+run with whole-board power removal.
+[Display engine](../display-engine.md), [native DisplayPort](../history/displayport-native-20261213.md),
+[GPU-to-HDMI preparation](../history/gpu-display-preparation-20261213.md).
 
 ## G2D
 

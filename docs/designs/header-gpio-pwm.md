@@ -28,4 +28,4 @@ Two classes give an application the 40-pin header's PD pads through `include/sun
 
 - No edge was driven by anything but the pull resistor, so the edge interrupt's latency from a real external signal, the debounce setting and the PD bank's logic thresholds are unqualified.
 - The pads are 1.8 V: a 3.3 V peripheral needs a level shifter, which the header does not provide.
-- Diagnostic capture and pad watching occupy the owner task while sampling. Pad watching stops when the caller's array fills or its window ends. PWM capture uses the caller's timeout for each edge and stops before the 16-bit latch counter wraps after a falling edge. Both respect the application's granted finish time.
+- Diagnostic capture and pad watching occupy the owner task while sampling. Pad watching stops when the caller's array fills or its window ends. PWM capture uses the caller's timeout for each edge and stops before the 16-bit latch counter wraps after a falling edge.

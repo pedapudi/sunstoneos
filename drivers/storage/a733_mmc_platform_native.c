@@ -1,6 +1,5 @@
 #include <sunstone_stack_callbacks.h>
 #include "a733_mmc_platform_native.h"
-#include "a733_storage_update.h"
 #include "a733_platform_locks.h"
 #include "a733_range.h"
 #include "sunxi_smhc.h"
@@ -88,8 +87,7 @@ static uintptr_t fifo_address(const struct a733_mmc_platform_native *n)
 static int allowed(struct a733_mmc_platform_native *n,uintptr_t a,unsigned writing)
 {
     if(!current(n))return 0;
-    int fifo=writing&&a==fifo_address(n)&&n->update;
-    if(!fifo&&!a733_mmc_platform_native_address_selected(n->kind,n->emmc_host,a,writing))return 0;
+    if(!a733_mmc_platform_native_address_selected(n->kind,n->emmc_host,a,writing))return 0;
     return n->holding&&!(atomic_load_explicit(&n->locks->retained,memory_order_acquire)&1u);
 }
 /* Device accesses to one peripheral stay ordered; barriers bracket the burst. */
@@ -113,13 +111,9 @@ static int read_fifo(void *cookie,uintptr_t a,uint32_t *v,unsigned count)
     struct a733_mmc_platform_native *n=cookie;
     return n&&a==fifo_address(n)&&load(n,a,v,count);
 }
+/* No FIFO write: data writes go only by descriptor DMA under a bounds object (a733_mmc_platform_native_bind_bounds). */
 static int write_fifo(void *cookie,uintptr_t a,const uint32_t *v,unsigned count)
-{
-    struct a733_mmc_platform_native *n=cookie;
-    if(!n||!v||!count||count>SUNXI_MMC_FIFO_WORDS||a!=fifo_address(n)||!allowed(n,a,1)||
-       !a733_mmc_platform_native_fifo_allowed(n->kind,n->emmc_host,n->update,a,count))return 0;
-    return store(a,v,count);
-}
+{(void)cookie;(void)a;(void)v;(void)count;return 0;}
 /* The UHS-I profile's PF selector writes: 1.8 V once, and, after this binding stored that write, 3.3 V once at close with the
  * card clock off (the controller's CLKCR enable bits clear). The default aperture filter keeps the selector read-only. */
 static int pf_select(struct a733_mmc_platform_native *n,uint32_t v)
@@ -153,7 +147,7 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
     uintptr_t module=A733_MMC_MODULE(slot);
     unsigned uhs=n->kind==SUNXI_MMC_SD&&n->sd_profile==SUNXI_MMC_SD_UHS_SDR104;
     if(a==base+SUNXI_SMHC_FIFO) {
-        if(!a733_mmc_platform_native_transfer_allowed(n->kind,n->emmc_host,n->update,a,v))return 0;
+        return 0;
     } else if(a==base+SUNXI_SMHC_THLD) {
 #if !defined(SUNXI_MMC_READ_ONLY) && defined(A733_MMC_BOUNDED_WRITER)
         /* The SDR104 read threshold, or the write threshold of a verified bounded writer. */
@@ -161,7 +155,7 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
 #else
         if(!uhs)return 0; /* The SDR104 read threshold; no other profile writes it. */
 #endif
-    } else if(a==0x03400198) {
+    } else if(a==0x03400198||a==0x03400298||a==0x03400398) {
         if(v!=A733_MMC_GIC_BIT(slot))return 0;
     } else if(a==module||a==A733_MMC_BUS(slot)) {
         uint32_t mask=a==module?UINT32_C(0x87001f1f):UINT32_C(0x10001);
@@ -178,9 +172,7 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
         }else if((old^v)&~mask)return 0;
     } else if(a==base+SUNXI_SMHC_CMD) {
         if((v&SUNXI_SMHC_CMD_VOLTAGE_SWITCH)&&(!uhs||(!(v&SUNXI_SMHC_CMD_UPDATE_CLOCK)&&(v&SUNXI_SMHC_CMD_INDEX)!=11)))return 0;
-        if((v&SUNXI_SMHC_CMD_WRITE)&&(v&SUNXI_SMHC_CMD_INDEX)!=25u) {   /* CMD25 has its own bounded rule below */
-            if(!a733_mmc_platform_native_transfer_allowed(n->kind,n->emmc_host,n->update,a,v))return 0;
-        }
+        if((v&SUNXI_SMHC_CMD_WRITE)&&(v&SUNXI_SMHC_CMD_INDEX)!=25u)return 0;   /* CMD25 has its own bounded rule below */
         if((v&SUNXI_SMHC_CMD_INDEX)==25u) {
             /* Whatever its other bits (a clock-update word included), a command with index 25 must pass the bounded rule. */
 #if !defined(SUNXI_MMC_READ_ONLY) && defined(A733_MMC_BOUNDED_WRITER)
@@ -213,7 +205,6 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
                  (argument!=0x00fffff1&&argument!=0x80fffff1&&(!uhs||(argument!=0x00fffff3&&argument!=0x80fffff3&&argument!=0x00fffff2&&argument!=0x80fffff2))))return 0;}
              else return 0;}
             break;
-        case 24:if(!a733_mmc_platform_native_transfer_allowed(n->kind,n->emmc_host,n->update,a,v))return 0;break;
         default:return 0;
         }
     }
@@ -251,7 +242,7 @@ int a733_mmc_platform_native_init_selected(struct a733_mmc_platform_native *n,
         .read_fifo = SS_STACK_BIND(a733_mmc_platform_ops.read_fifo, read_fifo),
         .write_fifo = SS_STACK_BIND(a733_mmc_platform_ops.write_fifo, write_fifo),
     };
-    n->update=NULL;n->bounds=NULL;n->holding=0;n->initialized=1;return 1;
+    n->bounds=NULL;n->holding=0;n->initialized=1;return 1;
 }
 
 int a733_mmc_platform_native_init(struct a733_mmc_platform_native *n,
@@ -270,15 +261,5 @@ int a733_mmc_platform_native_bind_bounds(struct a733_mmc_platform_native *n,cons
        !a733_storage_bounds_card_ok(b,p->config.kind==SUNXI_MMC_SD,p->core.card.sector_addressed,p->core.card.cid))return 0;
     n->write_dma_blocks=sunxi_mmc_dma_write_blocks(p->config.dma_slots,p->config.write_dma_segment);
     n->bounds=b;return 1;
-}
-#endif
-#ifndef SUNXI_MMC_READ_ONLY
-int a733_mmc_platform_native_bind_update(struct a733_mmc_platform_native *n,struct a733_storage_update *u)
-{
-    if(!n||!n->initialized||n->update||!u||!current(n)||!a733_storage_update_owned(u,u->platform)||
-       u->platform->update!=u||u->platform->cookie!=n||u->platform->ops.write!=write32||
-       u->platform->ops.write_fifo!=write_fifo||
-       u->platform->config.kind!=n->kind||u->platform->config.emmc_host!=n->emmc_host)return 0;
-    n->update=u;return 1;
 }
 #endif

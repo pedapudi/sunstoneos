@@ -7,6 +7,7 @@
 #include "a733_mapping_check.h"
 #include "a733_mmio.h"
 #include "a733_range.h"
+#include "a733_fault_order.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
@@ -88,9 +89,41 @@ static int raw_write(void *v,uintptr_t a,uint32_t value)
     if(!f||!f->held||!address(a)||!mapped(a)||!timely(f))return 0;
     a733_mmio_write32_dsb_sy_both(a,value);return timely(f);
 }
+/* The register mutex for the fault path: long enough to outlast another holder's bounded CCU section (the longest
+ * known, a display PLL programme with its lock reads, is well under a millisecond; not measured here), short enough
+ * that a lost mutex leaves the fault recorded instead of stalling the task. */
+#define FAULT_LOCK_US 10000u
+/* The DE's own CCU bits, newest enable first: module gate, bus gate, then both resets; the reverse of the order in
+ * which the media clock's DE rows release and open them (a733_media_clock.c changes[]). */
+static const struct {uint16_t offset;uint32_t bits;} de_off[]={
+    {0xa00,UINT32_C(0x80000000)},{0xa04,1},{0xa04,0x10000},{0xa74,0x10000}};
+/* A fault ends with the DE in reset and gated, so it fetches nothing more; its PCK domain, the DE PLL and the fabric
+ * belong to others and stay as they are, and its memory stays retained (no drain is inferred). Before cold_step
+ * (stage 3) nothing was written. The bound of this pass is its own: a fault may come from the operation's deadline.
+ * Without the mutex, or after a write that does not read back, it stops and contained stays 0. */
+static void contain(fb_t *f)
+{
+    uint64_t t;
+    if(f->stage<3){f->contained=1;return;}
+    if(!f->held){
+        if(a733_counter_clock_now(f->config.counter,&t)!=1||
+           a733_platform_lock_enter(f->config.locks,A733_PLATFORM_REGISTER_LOCK,t+FAULT_LOCK_US)!=1)return;
+        f->held=1;
+    }
+    for(unsigned i=0;i<sizeof(de_off)/sizeof(*de_off);++i){
+        const uintptr_t a=CCU+de_off[i].offset;
+        if(!mapped(a))return;
+        const uint32_t v=a733_mmio_read32_dsb_sy_both(a);
+        if(!(v&de_off[i].bits))continue;
+        a733_mmio_write32_dsb_sy_both(a,v&~de_off[i].bits);
+        if(a733_mmio_read32_dsb_sy_both(a)!=(v&~de_off[i].bits))return;
+    }
+    f->contained=1;
+}
 void a733_display_framebuffer_retain(fb_t *f)
 {
     if(!f||f->self!=f)return;
+    if(!f->failed){(void)a733_fault_order_take(&f->fault_order);contain(f);}
     f->failed=1;
     if(f->held&&a733_platform_lock_retain(f->config.locks,A733_PLATFORM_REGISTER_LOCK)==1)f->held=0;
     if(f->exclusion.id)(void)a733_clock_retain(f->config.clocks,&f->exclusion);
@@ -217,24 +250,12 @@ static int rcq_submit(void *v)
     }
     leave(f);return timely(f)?submitted:-1;
 }
-static int iommu_admit(void *v,const struct a733_iommu_tables *t,uint64_t d,struct a733_iommu_admission *a)
-{
-    fb_t *f=self(v);
-    if(!f||d!=f->config.deadline||!owns(f)||!memory(f)||!a733_media_clock_prepared(&f->media)||
-       memcmp(t,&f->tables,sizeof(*t)))return -1;
-    /* The immutable isolation record authenticates prior drain and exclusion
-     * of every master. This state is not inferred from ENABLE or status bits. */
-    *a=(struct a733_iommu_admission){.token=f->config.authority,
-        .excluded_masters=A733_IOMMU_REAL_MASTERS,.powered_masters=0x100,
-        .inherited_resolved=1,.transactions_drained=1,.clocks_held=1,.retained_power_removal=1};
-    return 1;
-}
-static int iommu_read(void *v,uint64_t token,uint32_t off,uint32_t *out,uint64_t d)
-{fb_t *f=self(v);return f&&token==f->config.authority&&off<0x20000&&d==f->config.deadline&&read32(f,A733_IOMMU_BASE+off,out)?1:-1;}
-static int iommu_write(void *v,uint64_t token,uint32_t off,uint32_t value,uint64_t d)
-{fb_t *f=self(v);return f&&token==f->config.authority&&off<0x20000&&d==f->config.deadline&&write32(f,A733_IOMMU_BASE+off,value)?1:-1;}
-static int publish(void *v,uint64_t token,const void *p,size_t bytes,uint64_t d)
-{fb_t *f=self(v);return f&&token==f->config.authority&&p==f->tables.words&&bytes==f->table_bytes&&d==f->config.deadline&&barrier(f)?1:-1;}
+static int iommu_read(void *v,uint32_t off,uint32_t *out,uint64_t d)
+{fb_t *f=self(v);return f&&off<0x20000&&d==f->config.deadline&&read32(f,A733_IOMMU_BASE+off,out)?1:-1;}
+static int iommu_write(void *v,uint32_t off,uint32_t value,uint64_t d)
+{fb_t *f=self(v);return f&&off<0x20000&&d==f->config.deadline&&write32(f,A733_IOMMU_BASE+off,value)?1:-1;}
+static int publish(void *v,const void *p,size_t bytes,uint64_t d)
+{fb_t *f=self(v);return f&&p==f->tables.words&&bytes==f->table_bytes&&d==f->config.deadline&&barrier(f)?1:-1;}
 /* PCK domain 1 belongs to the power-domain owner. Before the row request the
  * exclusive DE_SYS token, borrowed output PCK lease and the media token's
  * DCDC2 share are authenticated by owns(); the isolation record supplies
@@ -354,7 +375,7 @@ int a733_display_framebuffer_prepare(fb_t *f)
         r=update(f,A733_DE_BASE+offsets[f->index],mask,mask);if(r<0)goto fail;if(!r)return 0;
         if(++f->index==3){f->index=0;++f->stage;}return 0;}
     case 6:{
-        struct a733_iommu_ops ops={now,iommu_admit,iommu_read,iommu_write,publish};
+        struct a733_iommu_ops ops={now,iommu_read,iommu_write,publish};
         if(a733_iommu_init_display(&f->iommu,&ops,f,&f->tables)!=1||a733_iommu_open(&f->iommu,c->deadline)!=1)goto fail;
         ++f->stage;return 0;}
     case 7:

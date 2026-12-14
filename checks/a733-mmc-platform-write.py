@@ -26,7 +26,7 @@ model = model[:model.index('int main(void)')]
 for name in ('finish', 'command', 'update', 'live', 'lock', 'rd', 'wr', 'masked', 'running', 'registers', 'controller', 'metadata', 'profile', 'voltage',
              'presence', 'supply', 'close_idle', 'barrier', 'admit', 'retained', 'outside', 'dma_chain', 'fail', 'timely'):
     model = re.sub(r'(?<![\w.>])%s\b(?=\s*[(,])' % name, 'model_' + name, model)
-assert 'static struct sunxi_mmc h;' in model and 'assert(sunxi_mmc_init(&h, &c));' in model and 'id->session == 77' in model
+assert 'static struct sunxi_mmc h;' in model and 'assert(sunxi_mmc_init(&h, &c));' in model and 'id->token == 77' in model
 # The platform reads the list base and the byte count back to walk the chain before it admits the command.
 assert 'default: assert(!"unexpected controller read"); return 0;' in model
 model = model.replace('default: assert(!"unexpected controller read"); return 0;',
@@ -37,7 +37,7 @@ assert 'static int start(unsigned blocks)' in model
 model = model.replace('static int start(unsigned blocks)', 'static int model_start(unsigned blocks)')
 model = model.replace('static struct sunxi_mmc h;', 'static struct a733_mmc_platform platform;\n#define h (platform.core)')
 model = model.replace('assert(sunxi_mmc_init(&h, &c));', 'assert(platform_core_init(&c));')
-model = model.replace('id->session == 77', 'id->session == (uintptr_t)&platform')
+model = model.replace('id->token == 77', 'id->token == (uintptr_t)&platform')
 head = '''#define _GNU_SOURCE
 #include "%s"
 #include "a733_platform_locks.h"
@@ -76,7 +76,7 @@ static int platform_core_init(const struct sunxi_mmc_config *c)
     platform.base = UINT32_C(0x04020000);
     platform.config.kind = SUNXI_MMC_SD; platform.config.sd_profile = SUNXI_MMC_SD_HIGH_SPEED4; platform.config.dma = c->dma; platform.config.dma_slots = c->dma_slots;
     platform.config.write_dma_segment = c->write_dma_segment;
-    platform.config.lifetime_deadline_us = UINT64_MAX; platform.deadline = UINT64_MAX;
+    platform.deadline = UINT64_MAX;
     platform.clocks = &registry; platform.core_call = 1; platform.held = 1;
     memset(&locks, 0, sizeof locks); locks.initialized = 1;
     memset(&native, 0, sizeof native);
@@ -141,7 +141,7 @@ int main(void)
 '''
 (a.evidence / 'platform-write.c').write_text(head + model + tail)
 cc = shutil.which('clang-21') or shutil.which('clang')
-sources = ['drivers/storage/a733_storage_update.c', 'drivers/storage/storage_digest.c', 'drivers/storage/sunxi_mmc.c', 'drivers/storage/storage_wait.c', 'drivers/clock/a733_clock_leases.c',
+sources = ['drivers/storage/storage_digest.c', 'drivers/storage/sunxi_mmc.c', 'drivers/storage/storage_wait.c', 'drivers/clock/a733_clock_leases.c',
            'drivers/power/a733_rail_leases.c', 'drivers/power/a733_pmic.c', 'drivers/gpu/a733_gpu_resources.c', 'drivers/pinctrl/a733_pins.c', 'drivers/pinctrl/a733_pin_tables.c', 'drivers/storage/a733_storage_bounds.c', 'drivers/storage/a733_mmc_platform_native.c']
 binary = a.evidence / 'platform-write'
 done = subprocess.run([cc, '-std=gnu11', '-O1', '-g', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-DA733_MMC_NATIVE_HOST_TEST=1', '-DA733_MMC_BOUNDED_WRITER=1', '-Iinclude', '-Ichecks/host', '-I' + str(Path.home() / '.cache/sunstoneos/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/include'), '-Ichecks', '-I' + str(root / 'drivers/storage'),

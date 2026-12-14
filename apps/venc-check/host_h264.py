@@ -49,7 +49,7 @@ RESULT = (('magic', 'I', 1), ('stage', 'I', 1), ('status', 'I', 1), ('open_resul
           ('picture', PICTURE, PICTURES), ('files', 'B', FILES))
 SIZE = host.layout(RESULT)[1]
 H264_MAGIC = 0x34363248
-STATUS = {1: 'encoded-and-closed', 2: 'open-refused', 3: 'close-failed', 4: 'stream-failed', 5: 'no-region'}
+STATUS = {1: 'encoded-and-closed', 2: 'open-refused', 3: 'close-failed', 4: 'stream-failed', 5: 'no-memory'}
 TICKS_PER_US = host.TICKS_PER_US
 MIN_LUMA_DB = 34.0
 MEDIAN_WINDOW_DB = 6.0

@@ -17,10 +17,9 @@ struct a733_video_jpeg_ops {
     /* Set a stable nonzero token before acquiring anything. Own the job,
      * input bytes and CPU aliases, both decoder memory masters, shared VE
      * registers, reset/power/clock leases and IRQ81. Establish cold handoff and
-     * qualified independent recovery for the legacy drain path. The explicit
-     * retained-copy entry may instead authenticate supervised whole-board power
-     * removal with permanent device memory/token retention; initial isolation
-     * and prior drain are still mandatory. Exclude every conflicting user. Keep all
+     * qualified independent recovery (the armed WDT0's board reset); the retained-copy entry keeps
+     * device memory and tokens on a fault. Initial isolation
+     * and prior drain are mandatory. Exclude every conflicting user. Keep all
      * leases after every return, including error; no callback may reclaim.
      * Permit only clock/power prerequisites for identity reads before admission;
      * do not reset/select/program engines or alter translations here.

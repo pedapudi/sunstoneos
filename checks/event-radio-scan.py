@@ -16,7 +16,7 @@ import result_cache
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/radio-scan/main.c', 'apps/os/radio_scan.c',
                 'apps/os/application.c', 'include/sunstone_app.h', 'runtime/deadline.c',
-                'apps/board/radio.h', 'checks/event-radio-scan.c', 'checks/event-radio-scan.py', 'checks/result_cache.py']
+                'apps/os/radio.h', 'checks/event-radio-scan.c', 'checks/event-radio-scan.py', 'checks/result_cache.py']
 GATE_RUNS = [['--output', '{output}']]
 
 
@@ -41,7 +41,7 @@ def main():
     app = (ROOT/'apps/radio-scan/main.c').read_text()
     producer = (ROOT/'apps/os/radio_scan.c').read_text()
     runtime = (ROOT/'apps/os/application.c').read_text()
-    board = (ROOT/'apps/board/radio.h').read_text()
+    board = (ROOT/'apps/os/radio.h').read_text()
     enum = board[board.index('enum board_radio_result {'):]
     enum = enum[:enum.index('};')+2]
     declarations = producer[producer.index('enum { RUNNING'):producer.index('static unsigned published;')]
@@ -60,24 +60,21 @@ def main():
             'event-radio-scan', includes=[where])
     executable = build(args.output/'host')
     rows = []
-    for case in range(20):
+    # Cases 5 and 11-14 tested the application's finish time, which is gone.
+    for case in (0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 15, 16, 17, 18, 19, 20):
         result = subprocess.run([str(executable), str(case)], capture_output=True, text=True, env=environment(), timeout=20)
         (args.output/f'case-{case}.log').write_text(result.stdout+result.stderr)
         assert not result.returncode, (case, result.stdout, result.stderr)
         rows.append(case)
     mutations = [
         ('missing-publication', app, producer_unit.replace('os_application_wake_main();', '(void)0;'), runtime_unit, 1),
-        ('tick-polling', app.replace('ss_wait_until(until);', 'ss_usb_wait(1000);'), producer_unit, runtime_unit, 0),
-        ('strict-cap-missing', app, producer_unit, runtime_unit.replace('if(limit&&until>limit)until=limit;', '(void)0;'), 14),
-        ('legacy-cap-added', app, producer_unit, runtime_unit.replace(
-            'if(application_wait_until(now+(wait_us?wait_us:1))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);',
-            'ss_wait_until(now+(wait_us?wait_us:1));'), 10),
-        ('private-cap-added', app, producer_unit, runtime_unit.replace(
-            'static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)\n{',
-            'static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)\n{\n'
-            '    if(atomic_load(&finish_by)&&until>atomic_load(&finish_by))until=atomic_load(&finish_by);'), 7),
+        ('tick-polling', app.replace('ss_wait_until(UINT64_MAX);', 'ss_usb_wait(1000);'), producer_unit, runtime_unit, 0),
+        ('cap-added', app, producer_unit, runtime_unit.replace(
+            'if(until==UINT64_MAX)until=OS_NO_DEADLINE_US;', 'if(until>1000000)until=1000000;'), 7),
         ('past-deadline-fails', app, producer_unit, runtime_unit.replace(
-            'if(limit&&until>limit)until=limit;', 'if(until<=a733_smp_counter()/24)ss_fail(0x757);\n    if(limit&&until>limit)until=limit;'), 16),
+            'if(until==UINT64_MAX)until=OS_NO_DEADLINE_US;',
+            'if(until<=a733_smp_counter()/24)ss_fail(0x757);\n    if(until==UINT64_MAX)until=OS_NO_DEADLINE_US;'), 16),
+        ('absent-module-waits', app, producer_unit.replace('s != RUNNING || open < 0', 's != RUNNING'), runtime_unit, 20),
         ('now-deadline-armed', app, producer_unit, runtime_unit.replace(
             'if(application_wait_until(until)==', 'if(application_wait_until(until+1)=='), 17),
         ('association-miss-unnamed', app, producer_unit.replace('if (r->config.associate &&', 'if (0 &&'), runtime_unit, 9),

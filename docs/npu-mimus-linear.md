@@ -142,7 +142,7 @@ the revision-9.2 engine has a fourth bit, its codes 8–15 are untested.
 Comparing the descriptors of FP16 and BF16 outputs with the INT16 one would
 be the next step to locate it. Patched graphs are simulator-only probe
 artifacts. They are not in the session catalogue, whose admission rests on
-reviewed compiler output ([npu-session.md](npu-session.md)), and never run
+reviewed compiler output ([the deleted session runtime](history/npu-session-runtime-20261214.md)), and never run
 on a board.
 
 ## Base-16 digit partial sums are exact
@@ -176,7 +176,7 @@ compiled functions reproduce the simulator inputs and the reference bytes.
 
 [npu-mimus-cost.c](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/npu-mimus-cost.c) assembles each graph with the
 native assembler at the session placement and derives one job's CPU events
-from the code paths of the [session runtime](npu-session.md): the SUBMIT copy,
+from the code paths of the [session runtime](history/npu-session-runtime-20261214.md): the SUBMIT copy,
 the per-job integrity checks in publication (`model_intact`, `live_mappings`,
 `canonical`), whole-buffer cache maintenance, completion, the output copy and
 the SUBMIT, WAIT and REAP round trips. The counts are derived from the code;
@@ -330,7 +330,7 @@ the board.
 - The INT16 layer rounds each output once and quantizes inputs with one
   static scale per site. It changes recognition results and does not replace
   the shipped model or the CPU kernel.
-- The [session runtime](npu-session.md) can already run the compiled INT16
+- The [session runtime](history/npu-session-runtime-20261214.md) can already run the compiled INT16
   query projection beside other models, with modeled device output. The digit
   graph would be added to the catalogue only after a runtime that passes the
   comparison above.

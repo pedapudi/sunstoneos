@@ -1,5 +1,5 @@
 /* g2d-rotate: the first rotate-module stage (docs/g2d-os.md#rotate-module). It opens the engine and rotates one 96 by
- * 40 ARGB8888 rectangle of the large region "source" into four disjoint rectangles of the large region "surface", by
+ * 40 ARGB8888 rectangle of the memory "source" into four disjoint rectangles of the memory "surface", by
  * 0, 180, 90 and 270 degrees in that order, with no flip. After each rotate it takes the CRC-32 of the output
  * rectangle (its rotated width times 4 bytes of each of its rows, top to bottom) and the output words at the
  * rectangle's four corners and just before its first pixel, also after a rotate that fails. It stops at the first
@@ -8,13 +8,10 @@
  * apps/g2d-rotate/host.py computes every candidate output and decodes the result. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
-#include "sunstone_large.h"
 #include <string.h>
 
-void g2d_rotate_main(const struct ss_grant *grant);
+void g2d_rotate_main(void);
 void g2d_rotate_init(void);
-#define G2D_ROTATE_LARGE_SURFACE 0u
-#define G2D_ROTATE_LARGE_SOURCE 1u
 
 #define G2D_ROTATE_MAGIC UINT32_C(0x52543247) /* "G2TR" */
 #define G2D_ROTATE_SEED UINT32_C(0x3c6ef372)
@@ -50,7 +47,8 @@ struct g2d_rotate_result {
     struct g2d_rotate_plan plan;
     struct g2d_rotate_op op[G2D_ROTATE_OPS];
 };
-_Static_assert(sizeof(struct g2d_rotate_result) <= 2048, "the result fits the --result-bytes of its session");
+/* The result is larger than the OS's fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct g2d_rotate_result);
 _Static_assert(G2D_ROTATE_STRIDE % 8u == 0, "the output pitch is a multiple of 8 bytes");
 
 static uint32_t next(uint32_t *x)
@@ -78,7 +76,7 @@ static int finish_call(int (*call)(void *), void *arg)
     for (;;) {
         const int r = call(arg);
         if (r) return r;
-        if (ss_live() < 0) ss_fail(1);
+        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_g2d_wait(100000);
     }
@@ -87,13 +85,11 @@ static int open_call(void *info) { return ss_g2d_open(info); }
 static int close_call(void *closed) { return ss_g2d_close(closed); }
 static struct ss_g2d_job job;
 static int run_call(void *done) { return ss_g2d_run(&job, done); }
-static uint8_t *region(unsigned index, size_t bytes)
+/* Memory the CPU fills and reads and the engine reads or writes, taken with ss_memory_acquire; null when none is free. */
+static uint8_t *surface_memory(size_t bytes)
 {
-    int ready;
-    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && ss_live() >= 0);
-    size_t capacity = 0;
-    uint8_t *base = ready == 1 ? ss_large_base(index, &capacity) : NULL;
-    return base && capacity >= bytes ? base : NULL;
+    void *base = NULL;
+    return ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &base) == SS_MEMORY_OK ? base : NULL;
 }
 static uint32_t word(const uint8_t *surface, uint32_t x, uint32_t y)
 {
@@ -106,16 +102,15 @@ void g2d_rotate_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
 }
-void g2d_rotate_main(const struct ss_grant *grant)
+void g2d_rotate_main(void)
 {
-    (void)grant;
     static struct g2d_rotate_result result;
     result.magic = G2D_ROTATE_MAGIC;
     result.stage = 6;
     result.plan = (struct g2d_rotate_plan){.seed = G2D_ROTATE_SEED, .width = G2D_ROTATE_WIDTH,
                                            .height = G2D_ROTATE_HEIGHT, .stride = G2D_ROTATE_STRIDE};
     const size_t bytes = (size_t)G2D_ROTATE_STRIDE * G2D_ROTATE_HEIGHT;
-    uint8_t *source = region(G2D_ROTATE_LARGE_SOURCE, bytes), *surface = region(G2D_ROTATE_LARGE_SURFACE, bytes);
+    uint8_t *source = surface_memory(bytes), *surface = surface_memory(bytes);
     if (!source || !surface) {
         result.status = G2D_ROTATE_NO_SURFACE;
         ss_finish(&result, sizeof(result));
@@ -145,9 +140,9 @@ void g2d_rotate_main(const struct ss_grant *grant)
         *o = (struct g2d_rotate_op){.degrees = plan[k][0], .sx = G2D_ROTATE_SX, .sy = G2D_ROTATE_SY,
             .dx = plan[k][1], .dy = plan[k][2], .w = G2D_ROTATE_W, .h = G2D_ROTATE_H};
         job = (struct ss_g2d_job){.op = SS_G2D_ROTATE,
-            .source = {.region = G2D_ROTATE_LARGE_SOURCE, .width = G2D_ROTATE_WIDTH, .height = G2D_ROTATE_HEIGHT,
+            .source = {.base = (uintptr_t)source, .width = G2D_ROTATE_WIDTH, .height = G2D_ROTATE_HEIGHT,
                        .stride = G2D_ROTATE_STRIDE},
-            .output = {.region = G2D_ROTATE_LARGE_SURFACE, .width = G2D_ROTATE_WIDTH, .height = G2D_ROTATE_HEIGHT,
+            .output = {.base = (uintptr_t)surface, .width = G2D_ROTATE_WIDTH, .height = G2D_ROTATE_HEIGHT,
                        .stride = G2D_ROTATE_STRIDE},
             .sx = o->sx, .sy = o->sy, .dx = o->dx, .dy = o->dy, .w = o->w, .h = o->h, .degrees = o->degrees,
             .flip = o->flip};

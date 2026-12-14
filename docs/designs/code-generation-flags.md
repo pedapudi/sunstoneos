@@ -8,7 +8,7 @@ A data access made with the MMU off is a Device access, and so is an access to a
 
 ## The two lists
 
-- **Strict.** Code that runs before the MMU is on or at EL3: `platform/`, the generated boot, continuation and return units, and the session decoder and digest that the EL3 boot calls (`apps/os/session.c`, `grants.c`, `capture.c`, `npu-declaration.c`, `drivers/npu/npu_declaration.c`, `drivers/storage/storage_digest*`). Also every unit that accesses registers, controller queues or descriptors in Device or non-cacheable memory: the `*_native` units, the USB, GPU, power, clock, crypto, pin and thermal drivers, the NPU controller, memory, MMU and sequence units, and the memory routines `runtime/memory.c` and `memmove.c`.
+- **Strict.** Code that runs before the MMU is on or at EL3: `platform/`, the generated boot, continuation and return units, and the contract admission that the EL3 boot calls (`apps/os/admission.c`). Also every unit that accesses registers, controller queues or descriptors in Device or non-cacheable memory: the `*_native` units, the USB, GPU, power, clock, crypto, pin and thermal drivers, the NPU controller, memory, MMU and sequence units, and the memory routines `runtime/memory.c` and `memmove.c`.
 - **Relaxed.** Units that run at EL1 or EL0 on Normal write-back memory only: the scheduler and the unified memory ledger, the OS services and tasks, the NPU graph decoder and assembler and the runtime that places the graphs, the radio protocol and file system parsers, the network stack and the supplicant, and the application objects.
 
 A unit on neither list stays strict. A unit on both is refused when CMake configures.

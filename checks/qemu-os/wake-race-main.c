@@ -1,15 +1,14 @@
 /* Test application of checks/qemu-os-boot.py for the OS's wake-ups that arrive between a test and the registration of a wait.
- * The input region holds a mode (u64).
+ * The file /input/mode holds a mode (u64, mode.h).
  *   mode 0: a host request is offered after ss_host_recv found the mailbox empty and before it registered its wait.
  *   mode 1: the USB state changes (os_application_usb_changed) after ss_usb_wait was called and before it registered.
  * The wrapper in wake-race.c makes the event happen at that point. Each call must end at the event, not at its 2 s timeout.
  * Result {tag, call result, elapsed us}. */
 #include "sunstone_app.h"
+#include "mode.h"
 
-void wake_race_main(const struct ss_grant *grant);
+void wake_race_main(void);
 void wake_race_init(void);
-/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
-#define WAKE_RACE_REGION_INPUT 0u
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -22,9 +21,9 @@ void wake_race_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
-void wake_race_main(const struct ss_grant *grant)
+void wake_race_main(void)
 {
-    const uint64_t mode = ((const uint64_t *)grant->regions[WAKE_RACE_REGION_INPUT].base)[0];
+    const uint64_t mode = qemu_test_mode();
     const uint64_t tag = UINT64_C(0x57414b45);
     struct ss_host_request request;
     int result = 0;

@@ -21,12 +21,12 @@ Mimus runs through the SunstoneOS application kit from its own repository ([apps
 | Recorded 512-frame input, CPU engine on eight workers across the six A55 and two A76 cores | qualified on the board | 599.4 ms compute; text and checksums equal the host engine's | `1794107014170351336-e7854a09` |
 | Eight CPU workers | host-tested for the two-core SMP model and the OS build; run on the board only in the 512-frame record above | The record above | [mimus-eight-workers.md](../designs/mimus-eight-workers.md); [mimus-os-eight-workers.md](../designs/mimus-os-eight-workers.md) |
 | Accelerator-assisted recognition | NPU qualified on the board at 512 frames; GPU host-tested | NPU: compute 422.8 ms against 599.4 ms on the CPU, 308.6 ms with the subsampling on the NPU as well, no conversion between NPU graphs that clips codes, and the entry and convolution jobs on alternating graph copies, 271.5 ms with the subsampling's mask inside its first convolution (`1794512615335201916-41b66297`), 255.3 ms with the position biases and scale folded into the query projection (`1794522682691274524-5eac6fe7`), and 251.3 ms with the front end on all eight workers and the head per tile (`1794590078179771720-1d80956f`); GPU: see [GPU status](gpu.md) | [gpu-recognition.md](../designs/gpu-recognition.md) |
-| Sustained replay, multi-utterance capture, live input, session expiry, retained-state replay, thermal and fault recovery | open | None | None |
+| Sustained replay, multi-utterance capture, live input, retained-state replay, thermal and fault recovery | open | None | None |
 
 ## Open work
 
 1. Qualify sustained replay and multi-utterance capture on the board.
-2. Qualify live input and session expiry.
+2. Qualify live input.
 3. Qualify GPU-assisted recognition on the board.
 4. Qualify retained-state replay and thermal and fault recovery.
 5. Fix the metadata watcher path issue so that reading each result directly from the result file, the current workaround, is no longer needed.

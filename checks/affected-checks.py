@@ -23,7 +23,6 @@ def current_inputs():
     expected = {
         'gpu-linked-lifecycle.py': ('drivers/gpu/gpu_queue.c',),
         # It builds the OS image in the gate, so the configure step's CMake files are its inputs.
-        'os-session-grants.py': ('CMakeLists.txt', 'cmake/a733-smp-cached.cmake', 'cmake/sunstone-os-core.cmake'),
     }
     index = {}
     for name, paths in expected.items():

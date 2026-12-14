@@ -92,8 +92,8 @@ static void setup(unsigned low,unsigned verifier_first)
     assert(a733_gpu_platform_bind_pmic(&gpu,&native,&m.provider,&m.lifetime,9));
     assert(a733_gpu_platform_performance_enable(&gpu,low?A733_GPU_LOW_HZ:A733_GPU_CORE_HZ));
     if(verifier_first)domains_boot();
-    session_deadline=m.now+1000000;
-    assert(a733_gpu_platform_begin(&gpu,session_deadline));
+    gpu_deadline=m.now+1000000;
+    assert(a733_gpu_platform_begin(&gpu,gpu_deadline));
     if(!verifier_first) {
         for(unsigned i=0;i<8;++i)assert(a733_gpu_platform_poll(&gpu)==0);
         assert(!gpu.pmic.rail.id && !rail_writes);

@@ -47,7 +47,7 @@ int ss_gpio_event(unsigned header, uint32_t index, struct ss_gpio_event *event);
 /* Edges lost because the event store was full, and the last pending flag the handler found already set when it read it. */
 int ss_gpio_lost(unsigned header, uint32_t *lost);
 /* A pad watch samples the initial level and each change in the caller's array of count entries. The owner stops when the array
- * fills, window_us elapses, the application's grant ends, or the service shuts down. *taken receives the number stored.
+ * fills, window_us elapses, or the service shuts down. *taken receives the number stored.
  * This diagnostic occupies the owner task on core 0 while sampling. */
 struct ss_gpio_edge { uint64_t ticks; uint32_t level, reserved; };
 int ss_gpio_watch(unsigned header, struct ss_gpio_edge *edges, uint32_t count, uint32_t window_us, uint32_t *taken);

@@ -20,7 +20,7 @@ struct a733_gpu_queue {
     struct pvr_fw_object allocation;
     struct umem_buf host_memory;
     struct pvr_compute_queue_client live_client;
-    /* OS sessions use the unified ledger. Standalone diagnostics supply pools. */
+    /* The OS uses the unified ledger. Standalone diagnostics supply pools. */
     struct umem *ledger;
     struct umem_buf payload_memory, table_memory;
     struct device_memory_lease payload_lease, firmware_lease, table_lease;

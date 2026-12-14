@@ -106,7 +106,9 @@ enum a733_perf_mode a733_perf_mode_of(const struct a733_perf_entry *e,unsigned o
     if(!e || !owned || (owned&read_ok)!=owned)return A733_PERF_UNKNOWN;
     unsigned high=1,low=1;
     for(unsigned b=0;b<A733_PERF_BLOCKS;++b) {
-        if(!(owned&A733_PERF_BIT(b)))continue;
+        /* A block whose clock is stopped (read at 0 MHz: a closed GPU or NPU) runs at no point, so it does not make
+         * the board's mode mixed. */
+        if(!(owned&A733_PERF_BIT(b)) || !read[b].mhz)continue;
         const struct a733_perf_point *h=&e->point[0][b],*l=&e->point[1][b];
         high&=read[b].mhz==h->mhz && read[b].mv==h->mv;
         low&=read[b].mhz==l->mhz && read[b].mv==l->mv;
@@ -169,7 +171,7 @@ int a733_perf_init(struct a733_perf *p,uint32_t sid_word,unsigned owned,const st
 {
     if(!p || !ops || !ops->now || !ops->admit || !ops->act || (owned&~A733_PERF_SELECTABLE))return 0;
     *p=(struct a733_perf){.entry=a733_perf_entry(sid_word),.ops=*ops,.cookie=cookie};
-    /* The DSU shares DCDC5 with CPU-L and changes under CPU-L's grant. */
+    /* The DSU shares DCDC5 with CPU-L and changes with it. */
     p->owned=owned|((owned&BIT(CPU_L)) ? BIT(DSU) : 0u);
     p->record.owned=p->owned;
     if(p->entry)for(unsigned b=0;b<A733_PERF_BLOCKS;++b)p->record.target[b]=p->entry->point[0][b];

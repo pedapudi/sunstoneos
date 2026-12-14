@@ -1,3 +1,5 @@
+#include "a733_fault_order.h"
+#include "npu_construct.h"
 #include "a733_npu_startup.h"
 #include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
@@ -255,20 +257,49 @@ static int check_at(struct a733_npu_startup *s,uintptr_t a,uint32_t mask,uint32_
     (void)site;(void)where;return 0;
 }
 #define check(s,a,mask,expected) check_at(s,a,mask,expected,SUNSTONE_CRUMB_FAIL_SITE(NPU),SUNSTONE_CRUMB_HERE())
+static int route_to_cpu(struct a733_npu_startup *s);
+/* The fault's containment (A733_NPU_CONTAINED), once: local stop's table and the SRAM route back, the order of
+ * a733_npu_startup_stop, under the register lock the fault holds or takes with a bounded wait. The time read is the
+ * raw one: the startup deadline has often passed by the time of a fault. */
+static unsigned contain(struct a733_npu_startup *s)
+{
+    if(!s->clock.id)return A733_NPU_CONTAIN_UNOWNED;
+    const int held=s->register_held!=0;
+    if(!held) {
+        uint64_t t;
+        if(SS_STACK_CALL(npu_startup_ops.now, s->ops.now)(s->cookie,&t)!=1 || t>UINT64_MAX-A733_NPU_CONTAIN_US ||
+           SS_STACK_CALL(npu_startup_ops.enter, s->ops.enter)(s->cookie,t+A733_NPU_CONTAIN_US)!=1)
+            return A733_NPU_CONTAIN_NO_LOCK;
+        s->register_held=1;
+    }
+    const unsigned result=apply(s,local_stop,STEPS(local_stop)) && (!s->sram_routed || route_to_cpu(s)) ?
+        A733_NPU_CONTAINED : A733_NPU_CONTAIN_WRITE;
+    if(held)SS_STACK_CALL(npu_startup_ops.retain, s->ops.retain)(s->cookie);
+    else SS_STACK_CALL(npu_startup_ops.leave, s->ops.leave)(s->cookie);
+    s->register_held=0;
+    return result;
+}
 static enum a733_npu_platform_result fault_at(struct a733_npu_startup *s,uint32_t site,const void *where)
 {
     STARTUP_STATE_FAIL(s,s->stage,site,where);(void)site;(void)where;
     atomic_store_explicit(&s->window_open,0,memory_order_release);
     s->failed=1;
-    if(s->register_held)SS_STACK_CALL(npu_startup_ops.retain, s->ops.retain)(s->cookie);
+    (void)a733_fault_order_take(&s->fault_order);
+    if(!s->contained)s->contained=contain(s);
+    else if(s->register_held){SS_STACK_CALL(npu_startup_ops.retain, s->ops.retain)(s->cookie);s->register_held=0;}
     return RETAINED;
 }
 /* Before local PLL/NPU writes: release tokens. Established shared gates
- * persist for the resource manager lifetime. Uncertain gate effects use fault. */
+ * persist for the resource manager lifetime. Uncertain gate effects use fault.
+ * A refusal is often the startup deadline itself (the supply wait ends there now that the PMIC provider has no
+ * startup deadline), so the releases get one bounded wait from the raw time, as contain() does; a failed or
+ * overflowing read keeps the startup deadline. */
 static enum a733_npu_platform_result refuse_at(struct a733_npu_startup *s,uint32_t site,const void *where)
 {
     STARTUP_STATE_FAIL(s,s->stage,site,where);(void)site;(void)where;
-    const uint64_t deadline=s->config.deadline_us;
+    uint64_t deadline=s->config.deadline_us,t;
+    if(SS_STACK_CALL(npu_startup_ops.now, s->ops.now)(s->cookie,&t)==1 && t<=UINT64_MAX-A733_NPU_CONTAIN_US &&
+       t+A733_NPU_CONTAIN_US>deadline)deadline=t+A733_NPU_CONTAIN_US;
     if(s->pck.token)(void)a733_gpu_resources_release(s->providers.pck,s->config.pck_client,s->pck.token,deadline);
     if(s->rail.id)(void)a733_rail_release(s->providers.rails,&s->rail,deadline);
     if(s->clock.id)(void)a733_clock_release(s->providers.clocks,&s->clock,deadline);
@@ -520,6 +551,9 @@ enum a733_npu_platform_result a733_npu_startup_step(struct a733_npu_startup *s)
     const uint64_t deadline=s->config.deadline_us;
     for(;;) switch(s->stage) {
     case A733_NPU_STARTUP_TOKENS: {
+        /* No temperature reading, so no clock may rise: PLL_NPU is not started (a733_clock_rise). */
+        if(!s->clock.id && !state_ok(s,a733_clock_rise(s->providers.clocks)==A733_CLOCK_RISE_ALLOWED,
+            (uint32_t)A733_CLOCK_REFUSE_NO_TEMPERATURE))return refuse(s);
         if(!s->clock.id) {
             enum a733_clock_result r=a733_clock_acquire(s->providers.clocks,s->config.owner,s->shared,
                 A733_CLOCK_PLL_NPU|A733_CLOCK_NPU,deadline,&s->clock);
@@ -752,6 +786,8 @@ static enum a733_npu_platform_result physical_off_refused(struct a733_npu_startu
     }
     sunstone_crumb(SUNSTONE_CRUMB_NPU_POWER_REFUSED,s->off_refusal);
     STATE_FAIL(s,s->off_refusal);
+    /* A refusal of the board policy, not a hardware fault: the block stays as it is, with no register access. */
+    if(!s->contained)s->contained=A733_NPU_CONTAIN_REFUSAL;
     return fault(s);
 }
 enum a733_npu_platform_result a733_npu_startup_power_off(struct a733_npu_startup *s)
@@ -874,14 +910,14 @@ uint32_t a733_npu_startup_wait_ticks(struct a733_npu_startup *s)
 int a733_npu_startup_rate(struct a733_npu_startup *s,unsigned mhz)
 {
     if(!s || !s->initialized || s->task || (mhz!=492 && mhz!=852) || !privileged() ||
-       xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+       !npu_constructing())return 0;
     s->pll_factors=mhz==852 ? FACTORS_852 : FACTORS_492;return 1;
 }
 int a733_npu_startup_init(struct a733_npu_startup *s,const struct a733_npu_startup_config *c,
     const struct a733_npu_startup_providers *p,const struct a733_npu_startup_ops *o,void *cookie)
 {
     a733_clock_mask_t shared;
-    if(!privileged() || xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED || !s || s->initialized ||
+    if(!privileged() || !npu_constructing() || !s || s->initialized ||
        !c || !p || !c->owner || !c->deadline_us || !a733_gpu_resources_client(p->pck,c->pck_client) ||
        !a733_npu_platform_scopes(&c->fabric,&shared) ||
        !p->counter || !p->counter->initialized || !p->clocks || !p->clocks->initialized ||
@@ -907,7 +943,7 @@ int a733_npu_startup_init(struct a733_npu_startup *s,const struct a733_npu_start
 int a733_npu_startup_bind_task(struct a733_npu_startup *s,TaskHandle_t task)
 {
     if(!s || !s->initialized || s->failed || s->task || !task || !privileged() ||
-       xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+       !npu_constructing())return 0;
     s->task=task;
     /* Before the service first runs, so its first answer already wakes. */
     s->row.wake=SS_STACK_BIND(a733_power_domain_row.wake, row_wake);s->row.wake_context=s;

@@ -292,7 +292,7 @@ int a733_gpu_graphics_memory_validate(struct a733_gpu_graphics_memory *s,
     }
     if (s->draw>=2) {
         struct pvr_render_texture_layout expected;
-        if (!pvr_render_texture_layout_session(s->profile.render.width,s->profile.render.height,s->draw,
+        if (!pvr_render_texture_layout_sampled(s->profile.render.width,s->profile.render.height,s->draw,
                 s->profile.sample_stride,s->profile.sample_height,&expected) ||
             memcmp(&expected,&s->submission.texture_layout,sizeof(expected))) return 0;
     }
@@ -368,7 +368,7 @@ static int prepare(struct a733_gpu_graphics_memory *s,
     struct pvr_render_requirements r;
     struct pvr_render_texture_layout layout = {0};
     if (!pvr_render_target_require(&profile->render, &r) ||
-        (draw>=2 && !pvr_render_texture_layout_session(profile->render.width,profile->render.height,draw,
+        (draw>=2 && !pvr_render_texture_layout_sampled(profile->render.width,profile->render.height,draw,
             profile->sample_stride,profile->sample_height,&layout))) return 0;
     for (unsigned i = 0; i < 5; ++i)
         if (!a733_extents_disjoint_prechecked((uintptr_t)p[i], n[i], (uintptr_t)g->wb_pool, sizeof(*g->wb_pool)) ||

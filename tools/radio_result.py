@@ -213,11 +213,11 @@ def decode(data):
                           'phase': phases[(fw_flags >> 8) & 255] if ((fw_flags >> 8) & 255) < len(phases) else (fw_flags >> 8) & 255,
                           'last_confirmation_ms_mod_65536': fw_flags >> 16,
                           'image_bytes_sent': fw_progress & 0x7ffff, 'table_pairs_done': fw_progress >> 19} if fw_flags else None
-    # fail_site: source line << 16 | 0x100 when the session decided the failure (the platform decided none) | stage.
+    # fail_site: source line << 16 | 0x100 when the station decided the failure (the platform decided none) | stage.
     result['platform_failure'] = {'line': fail_site >> 16, 'stage': fail_site & 0xff,
-                                  'source': 'session' if fail_site & 0x100 else 'platform'} if fail_site else None
+                                  'source': 'station' if fail_site & 0x100 else 'platform'} if fail_site else None
     if fail_site & 0x100 and (fail_site & 0xff) != 1 and (fail_site >> 9) & 0x7f:
-        # A live session fault (drivers/net/a733_radio_session.c): the transport error (0 when the dispatcher or
+        # A live station fault (drivers/net/a733_radio.c): the transport error (0 when the dispatcher or
         # network decided) and the Wi-Fi error.
         transport = ['none', 'host', 'timeout', 'setup', 'rx-bounds', 'unsupported-irq', 'message', 'firmware',
                      'runtime', 'wifi', 'data']
@@ -411,7 +411,7 @@ def decode_profile(raw):
     return out
 
 
-# The diagnostic TCP trace build (SUNSTONE_NET_TCP_TRACE, apps/board/radio.c tcp_trace) carries the exchange
+# The diagnostic TCP trace build (SUNSTONE_NET_TCP_TRACE, apps/os/board-radio.c tcp_trace) carries the exchange
 # connection's TCP state at the end of each upload phase, and samples of its bytes in flight and unsent, in the same way.
 TCP_TRACE_MARK = b'SSTCPTR1'
 
@@ -440,14 +440,14 @@ def decode_host_timeout(raw):
     include/a733_radio_platform.h): its times in microseconds and the controller's registers read at that moment.
     data_over says whether the transfer had in fact finished, so the timeout was found late rather than the card
     stalling; unseen_us is how long the controller driver had not polled before the check."""
-    (submitted, deadline, at, seen, stop_deadline, lease, rint, status, idst, imask, tbc0, tbc1, chda,
+    (submitted, deadline, at, seen, stop_deadline, transport_deadline, rint, status, idst, imask, tbc0, tbc1, chda,
      state) = struct.unpack('<6Q8I', raw)
     host = state & 255
     return {'submitted_us': submitted, 'deadline_us': deadline, 'at_us': at, 'seen_us': seen,
             'allowed_us': deadline - submitted if deadline >= submitted else None,
             'late_us': at - deadline if at >= deadline else None,
             'unseen_us': at - seen if at >= seen else None,
-            'stop_deadline_us': stop_deadline or None, 'lease_us': lease or None,
+            'stop_deadline_us': stop_deadline or None, 'transport_deadline_us': transport_deadline or None,
             'host_state': HOST_STATES[host] if host < len(HOST_STATES) else host,
             'stop_requested': bool(state & 256), 'stop_phase': state >> 9 & 7,
             'response_seen': bool(state & 4096), 'dma_received': bool(state & 8192),
@@ -466,7 +466,7 @@ def decode_phases(raw):
     for i, name in enumerate(EXCHANGE_PHASES):
         window, *rest = struct.unpack_from('<17I', raw, i * 68)
         waits, (sent, received, refused, holds_reserve, holds_cap) = rest[:4], rest[4:9]
-        passes, session_polls, us_poll, us_session, us_live, us_net, transfers = rest[9:]
+        passes, station_polls, us_poll, us_station, _unused, us_net, transfers = rest[9:]
         if not window:
             phases[name] = None
             continue
@@ -478,11 +478,11 @@ def decode_phases(raw):
                         'holds_reserve': holds_reserve, 'holds_cap': holds_cap, 'transfers': transfers,
                         'frames_per_transfer': round(sent / transfers, 2) if transfers else None,
                         'sent_mbit_s': round(sent * 1460 * 8 / window, 2),
-                        'owner': {'passes': passes, 'session_polls': session_polls, 'poll_ms': round(us_poll / 1000, 3),
-                                  'session_ms': round(us_session / 1000, 3), 'live_ms': round(us_live / 1000, 3),
+                        'owner': {'passes': passes, 'station_polls': station_polls, 'poll_ms': round(us_poll / 1000, 3),
+                                  'station_ms': round(us_station / 1000, 3),
                                   'net_ms': round(us_net / 1000, 3),
                                   'us_per_pass': round(us_poll / passes, 1) if passes else None,
-                                  'us_per_session_poll': round(us_session / session_polls, 1) if session_polls else None}}
+                                  'us_per_station_poll': round(us_station / station_polls, 1) if station_polls else None}}
     return phases
 
 
@@ -751,7 +751,7 @@ def decode_transport_trace(raw):
 
 
 def decode_stall_crumbs(esr, elr, far):
-    """The stalled upload's board failure (apps/board/radio.c stall_fail, site 0x90c): the owner's last three samples of
+    """The stalled upload's board failure (apps/os/board-radio.c stall_fail, site 0x90c): the owner's last three samples of
     the stack's pools, newest first (250 ms apart), and the lowest free network buffer count, from the breadcrumbs' ESR,
     ELR and FAR words. Images through run f3522ea6 held MM_GET_STA_INFO answers here instead."""
     if esr & 0xfff != 0x90c or esr >> 12 & 15 != 1:

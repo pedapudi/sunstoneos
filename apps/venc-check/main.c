@@ -1,8 +1,8 @@
 /* venc-check: the video encoder board check on the SunstoneOS interface (include/sunstone_video_encode.h,
  * docs/designs/video-encode.md) and its board record (apps/venc-check/record.h). It waits for the CPU clock owner to
- * finish the session grant's requests, opens the encoder (which powers PCK600 domain 3, cold-starts it with PLL_VE1 at
+ * finish the boot's raise of the clusters, opens the encoder (which powers PCK600 domain 3, cold-starts it with PLL_VE1 at
  * 624 MHz and reads its identity) and then:
- *   1. generates the smooth 640 by 480 NV12 picture of apps/venc-check/frame.h in the large region "frame" and the textured
+ *   1. generates the smooth 640 by 480 NV12 picture of apps/venc-check/frame.h in the memory "frame" and the textured
  *      variant beside it, and encodes the smooth one alone (ss_video_encode_jpeg), which runs the executor's full sequence;
  *   2. streams VENC_CHECK_STREAM pictures through ss_video_encode_submit and ss_video_encode_reap, three smooth ones for
  *      every textured one, keeping the queue full, and records each picture's stamps;
@@ -12,12 +12,10 @@
  *      first textured file.
  * Every smooth picture must come out as the first did (the later ones are started with only the addresses reprogrammed), and
  * every textured one as the first textured one. apps/venc-check/host.py decodes the result.
- * Its session grants the video encoder (--device video-encode), lists the two large regions, "frame" (8 MiB) then "jpeg" (2 MiB), read-write
- * and unfilled (--large), a 5 s run deadline (--run-us) and a 2 MiB result (--result-bytes). */
+ * It takes the memories "frame" and "jpeg" with ss_memory_acquire and declares its result with ss_result_bytes. */
 #include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
-#include "sunstone_large.h"
 #include "sunstone_video_encode.h"
 #include "frame.h"
 #include "record.h"
@@ -32,13 +30,12 @@
 #define VE_CHECK_FILES 1048576u                 /* bytes of the grid's files that the result carries */
 #define VE_CHECK_SMOOTH_MAX 32768u              /* the largest smooth file the result carries */
 #define VE_CHECK_TEXTURED_MAX 262144u           /* the largest textured file the result carries; also each output slot */
-#define VE_CHECK_SLOT_OUT 262144u               /* output slot bytes: 8 slots in the 2 MiB region */
+#define VE_CHECK_SLOT_OUT 262144u               /* output slot bytes: 8 slots in the 2 MiB memory "jpeg" */
 #define VE_CHECK_SMOOTH_OUT 65536u              /* the capacity a smooth picture's job gives the file */
 #define VE_CHECK_SLOT_IN 524288u                /* input slot bytes: smooth at 0, textured at this offset */
 #define VE_CHECK_UNWRITTEN 0x5au
 enum {VE_CHECK_ENCODED = 1, VE_CHECK_REFUSED = 2, VE_CHECK_CLOSE_FAILED = 3, VE_CHECK_ENCODE_FAILED = 4,
-      VE_CHECK_NO_REGION = 5, VE_CHECK_STREAM_FAILED = 6};
-enum {VE_CHECK_REGION_FRAME = 0, VE_CHECK_REGION_JPEG = 1};
+      VE_CHECK_NO_MEMORY = 5, VE_CHECK_STREAM_FAILED = 6};
 /* One streamed picture: the stamps of its answer, and the first eight bytes of the file's SHA-256. */
 struct venc_check_picture {
     uint64_t submit_ticks, trigger_ticks, irq_ticks, done_ticks, busy_ticks;
@@ -75,7 +72,8 @@ struct video_encode_check_result {
     uint8_t textured[VE_CHECK_TEXTURED_MAX];
     uint8_t files[VE_CHECK_FILES];
 };
-_Static_assert(sizeof(struct video_encode_check_result) <= 2097152, "the result fits the manifest's output_limit");
+/* The result carries the files, so it is larger than the OS's fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct video_encode_check_result);
 
 static struct ss_video_encode_job job;
 static int encode(void) { return ss_video_encode_picture(&job); }
@@ -89,7 +87,7 @@ static int finish_call(int (*call)(void))
     for (;;) {
         const int r = call();
         if (r) return r;
-        if (ss_live() < 0) ss_fail(1);
+        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_video_encode_wait(100000);
     }
@@ -111,13 +109,11 @@ static void clock_words(uint64_t out[2])
     out[0] = v[0] | v[1] << 16 | (uint64_t)v[6] << 32 | (uint64_t)v[4] << 40;
     out[1] = v[2] | v[3] << 16 | (uint64_t)v[5] << 32;
 }
-static uint8_t *region(unsigned index, size_t bytes)
+/* Memory the CPU writes and reads and the encoder service reads or writes; null when none is free. */
+static uint8_t *memory(size_t bytes)
 {
-    int ready;
-    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && ss_live() >= 0);
-    size_t capacity = 0;
-    uint8_t *base = ready == 1 ? ss_large_base(index, &capacity) : NULL;
-    return base && capacity >= bytes ? base : NULL;
+    void *base = NULL;
+    return ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &base) == SS_MEMORY_OK ? base : NULL;
 }
 static void record_picture(struct video_encode_check_result *r, unsigned k, unsigned textured, int result,
                            const struct ss_video_encode_done *d)
@@ -166,8 +162,15 @@ static const struct grid_config grid_configs[VE_CHECK_GRID] = {
     {640, 480, 640, SS_VIDEO_FORMAT_NV21, 10},   {1024, 16, 1024, SS_VIDEO_FORMAT_YV12, 75}};
 #define VE_CHECK_720_IN 0x180000u  /* input slot bytes of the 1280 by 720 stream: 1.5 MiB, four of them */
 #define VE_CHECK_720_OUT0 1048576u /* the stream's output slots follow the grid's 1 MiB output */
+/* The input memory holds the 720p stream's four slots, the most any step reads: the grid's largest picture (1920 by
+ * 1080, 4:2:0) and the two 640 by 480 slots fit in it. The output memory holds the eight output slots, which the 720p
+ * stream's slots after the grid's 1 MiB also fill. */
+#define VE_CHECK_FRAME_MEMORY ((size_t)VE_CHECK_QUEUE * VE_CHECK_720_IN)
+#define VE_CHECK_JPEG_MEMORY (8u * VE_CHECK_SLOT_OUT)
+_Static_assert(VE_CHECK_FRAME_MEMORY >= 1920u * 1080u * 3u / 2u && VE_CHECK_FRAME_MEMORY >= VE_CHECK_SLOT_IN + VENC_CHECK_FRAME_BYTES &&
+               VE_CHECK_JPEG_MEMORY >= VE_CHECK_720_OUT0 + VE_CHECK_QUEUE * VE_CHECK_SLOT_OUT, "the memories hold every step");
 
-void venc_check_main(const struct ss_grant *grant);
+void venc_check_main(void);
 void venc_check_init(void);
 
 /* The main task on core 2 with an 8 KiB stack. */
@@ -176,15 +179,14 @@ void venc_check_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
-void venc_check_main(const struct ss_grant *grant)
+void venc_check_main(void)
 {
-    (void)grant;
     static struct video_encode_check_result result;
     result.magic = VE_CHECK_MAGIC;
     result.stage = 2;
     const uint64_t began = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
+        if (ss_stop_requested() || ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
         ss_progress();
         vTaskDelay(1);
     }
@@ -194,8 +196,7 @@ void venc_check_main(const struct ss_grant *grant)
     result.open_result = (uint32_t)finish_call(open_stream);
     if ((int)result.open_result == 1) {
         (void)ss_video_encode_caps(&result.caps);
-        uint8_t *frame = region(VE_CHECK_REGION_FRAME, VE_CHECK_SLOT_IN + VENC_CHECK_FRAME_BYTES);
-        uint8_t *jpeg = region(VE_CHECK_REGION_JPEG, 8u * VE_CHECK_SLOT_OUT);
+        uint8_t *frame = memory(VE_CHECK_FRAME_MEMORY), *jpeg = memory(VE_CHECK_JPEG_MEMORY);
         if (frame && jpeg) {
             const uint64_t g = ss_counter_ticks();
             venc_check_fill(frame);
@@ -208,7 +209,7 @@ void venc_check_main(const struct ss_grant *grant)
             }
             memset(jpeg, VE_CHECK_UNWRITTEN, 8u * VE_CHECK_SLOT_OUT);
             /* 1. The smooth picture alone: the executor's full sequence. */
-            job = (struct ss_video_encode_job){VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG, 0, 0,
+            job = (struct ss_video_encode_job){(uintptr_t)frame, (uintptr_t)jpeg, 0, 0,
                 VENC_CHECK_FRAME_BYTES, VE_CHECK_SMOOTH_OUT, SS_VIDEO_FORMAT_NV12, VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75,
                 VENC_CHECK_WIDTH, SS_VIDEO_ENCODE_HASH, SS_VIDEO_CODEC_JPEG};
             const uint64_t c = ss_counter_ticks();
@@ -225,12 +226,12 @@ void venc_check_main(const struct ss_grant *grant)
                 unsigned submitted = 0, reaped = 0;
                 result.stream_start_ticks = ss_counter_ticks();
                 while (reaped < VE_CHECK_STREAM) {
-                    if (ss_live() < 0) ss_fail(2);
+                    if (ss_stop_requested()) ss_fail(2);
                     ss_progress();
                     int moved = 0;
                     while (submitted < VE_CHECK_STREAM) {
                         const unsigned textured = submitted % 4u == 3u;
-                        struct ss_video_encode_job j = {VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG,
+                        struct ss_video_encode_job j = {(uintptr_t)frame, (uintptr_t)jpeg,
                             textured ? VE_CHECK_SLOT_IN : 0, (uint64_t)(submitted % 8u) * VE_CHECK_SLOT_OUT,
                             VENC_CHECK_FRAME_BYTES, textured ? VE_CHECK_SLOT_OUT : VE_CHECK_SMOOTH_OUT, SS_VIDEO_FORMAT_NV12,
                             VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75, VENC_CHECK_WIDTH, 0, SS_VIDEO_CODEC_JPEG};
@@ -278,7 +279,7 @@ void venc_check_main(const struct ss_grant *grant)
                 e->format = cfg->format; e->quality = cfg->quality;
                 const uint32_t planes = (uint32_t)(((uint64_t)cfg->stride * cfg->height * 3u + 1u) / 2u);
                 fill_picture(frame, cfg->width, cfg->height, cfg->stride, cfg->format);
-                job = (struct ss_video_encode_job){VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG, 0, 0, planes, 1048576u,
+                job = (struct ss_video_encode_job){(uintptr_t)frame, (uintptr_t)jpeg, 0, 0, planes, 1048576u,
                     cfg->format, cfg->width, cfg->height, cfg->quality, cfg->stride, 0, SS_VIDEO_CODEC_JPEG};
                 const int r = finish_call(encode);
                 struct ss_video_encode_done d;
@@ -306,11 +307,11 @@ void venc_check_main(const struct ss_grant *grant)
                 unsigned submitted = 0, reaped = 0;
                 result.stream720_start_ticks = ss_counter_ticks();
                 while (reaped < VE_CHECK_STREAM720) {
-                    if (ss_live() < 0) ss_fail(3);
+                    if (ss_stop_requested()) ss_fail(3);
                     ss_progress();
                     int moved = 0;
                     while (submitted < VE_CHECK_STREAM720) {
-                        struct ss_video_encode_job j = {VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG,
+                        struct ss_video_encode_job j = {(uintptr_t)frame, (uintptr_t)jpeg,
                             (uint64_t)(submitted % VE_CHECK_QUEUE) * VE_CHECK_720_IN, VE_CHECK_720_OUT0 + (uint64_t)(submitted % VE_CHECK_QUEUE) * VE_CHECK_SLOT_OUT,
                             1382400u, VE_CHECK_SLOT_OUT, SS_VIDEO_FORMAT_NV12, 1280, 720, 75, 1280, 0, SS_VIDEO_CODEC_JPEG};
                         const int r = ss_video_encode_submit(&j);
@@ -345,7 +346,7 @@ void venc_check_main(const struct ss_grant *grant)
             }
         }
         result.close_result = (uint32_t)finish_call(ss_video_encode_close);
-        result.status = !frame || !jpeg ? VE_CHECK_NO_REGION :
+        result.status = !frame || !jpeg ? VE_CHECK_NO_MEMORY :
             (int)result.encode_result != 1 ? VE_CHECK_ENCODE_FAILED :
             result.stream_submitted != VE_CHECK_STREAM || result.stream_reaped != VE_CHECK_STREAM ||
             result.grid_count != VE_CHECK_GRID || result.stream720_reaped != VE_CHECK_STREAM720 ? VE_CHECK_STREAM_FAILED :

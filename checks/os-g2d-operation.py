@@ -4,7 +4,9 @@
 The owner task's serve and do_run code runs as linked in the image, with the RCQ command builder
 (a733_g2d_commands_at) and the CPU cache maintenance (aarch64_device_cache_rect, whose argument checks run as on the board; its CurrentEL, SCTLR_EL1 and CTR_EL0 reads return
 the board's values).
-The IOMMU owner calls, the large-region slots, the clocks, the G2D registers and the engine are modeled: a launch
+The application's two memory extents, as os_large_extent reports them (region 0, the output's, at SURFACE and region 1,
+the source's, at SOURCE, each 2 MiB, readable and writable), the IOMMU owner calls, the clocks, the G2D registers and
+the engine are modeled. A surface names its extent by base address; the plans below name it by region. A launch
 (0x28 = 1) sets task end and cfg_finish in 0x24, and the owner's wait runs the image's own interrupt handler,
 os_g2d_irq. Writing one to 0x24 clears task end (bit 0) only: cfg_finish (bit 2) stays set once a job has set it.
 Board run 1794722460072814405-2b77c3eb (port 3-1, stage 3) measured that: after the first copy 0x24 read 0x4 through
@@ -20,11 +22,12 @@ Cases:
   that cover the surface and stay inside its region.
 - cache-refusal: the first cache maintenance refuses. The operation fails at step 59 (RUN_CACHE) with no launch write,
   and the service stays open, so the application's close can run (this check does not run the close).
-- timeout: the engine never sets task end. The operation fails at step 62 (RUN_TIMEOUT) and the service is FAULT,
-  which retains its gates, leases and mapping.
-- Close after a fault (docs/g2d-os.md#operations): the application's close of the FAULT service runs through the image's
-  own close with the CCU and PCK1 registers modeled. The close must stop the engine (0x28 update off, the 0x08 AHB
-  reset pulse) and read it idle before master 10 is detached, and then gate and reset the engine.
+- timeout: the engine never sets task end. The operation fails at step 62 (RUN_TIMEOUT); outside a stop the owner
+  closes the faulted service at once (apps/os/device-fault.h os_device_contain), so it ends CLOSED with step 62 kept.
+- Close after a fault (docs/g2d-os.md#operations): the owner's own close of the FAULT service, in the operation's
+  request, runs through the image's close with the CCU and PCK1 registers modeled; the application's close then finds
+  the service CLOSED. The close must stop the engine (0x28 update off, the 0x08 AHB reset pulse) and read it idle
+  before master 10 is detached, and then gate and reset the engine.
   - timeout-close: after the timeout the engine is still running (0x28 bit 0 and 0x100 bit 31 set) until the reset
     pulse. The close returns 1, the service is CLOSED, and the fault record keeps step 62.
   - timeout-stuck-close: the engine still reads running after the reset pulse. The close fails, the service stays
@@ -104,9 +107,13 @@ from harness import machine as harness_machine, flat_members, Image, hook_addres
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
 UNIT = '/apps/os/g2d.c'
 SURFACE, SOURCE, REGION_BYTES = 0x60000000, 0x60200000, 0x200000
-RCQ, OWNER, SLOT, SLOT1, STACK = 0x60400000, 0x60500000, 0x60502000, 0x60502100, 0x60800000
+RCQ, OWNER, STACK = 0x60400000, 0x60500000, 0x60800000
+REGIONS = (SURFACE, SOURCE)        # a plan's region number to its extent's base address
+# The value of a surface refusal (step 49, G2D_STEP_RUN_SURFACE): the surface's base in 2 MiB units, with bit 31 set for
+# the source.
+OUTPUT_REFUSED, SOURCE_REFUSED = SURFACE >> 21, SOURCE >> 21 | 0x80000000
 BUILT = RCQ + 0x100000          # the builder's own page for the expected arguments
-SESSION = RCQ + 0x101000        # the session that page is built from
+OPERATION = RCQ + 0x101000      # the operation record that page is built from
 IOVA_BASE = 0x10000000
 LINE = 64
 # System registers that the cache maintenance reads, as the image's EL1 tasks see them on the board: CurrentEL 1, the
@@ -336,19 +343,11 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
              'ranges': {}, 'gic_enabled': True, 'gic_pending': False, 'lines': []}
     ol = image.layouts['a733_iommu_owner']
     g2d = image.address('g2d', UNIT)
-    board = image.address('board')
 
     def put(address, value, n=4): uc.mem_write(address, int(value).to_bytes(n, 'little'))
     def get(address, n=4): return int.from_bytes(uc.mem_read(address, n), 'little')
     def field(name): return g2d + fields['g2d'][name]
 
-    # The session and the slot.
-    put(board + image.layouts['board_application']['session'] + image.layouts['a733_board_session']['deadline_us'],
-        60_000_000, 8)
-    slot = image.layouts['large_slot']
-    for at, base in ((SLOT, SURFACE), (SLOT1, SOURCE)):
-        put(at + slot['base'], base, 8); put(at + slot['bytes'], REGION_BYTES, 8)
-        put(at + slot['flags'], 1); put(at + slot['state'], 2)
     # The open service with one posted fill.
     put(field('dev.phase'), OPEN); put(field('op'), RUN_OP); put(field('request'), POSTED)
     put(field('job_deadline'), 20_000_000 if early_return else 240_000 if completes else 140_000, 8)
@@ -359,7 +358,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     dx, dy = width - w, height - h
     put(job + jl['op'], 1); put(job + jl['color'], 0x83b0ce22)
     out = job + jl['output']
-    put(out + sl['region'], 0); put(out + sl['format'], 0); put(out + sl['offset'], offset, 8)
+    put(out + sl['base'], REGIONS[0], 8); put(out + sl['format'], 0); put(out + sl['offset'], offset, 8)
     put(out + sl['width'], width); put(out + sl['height'], height); put(out + sl['stride'], stride)
     put(job + jl['dx'], dx); put(job + jl['dy'], dy); put(job + jl['w'], w); put(job + jl['h'], h)
 
@@ -368,7 +367,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         uc.mem_write(job, bytes(job_bytes))
         put(job + jl['op'], 2)
         for surface, region, fmt in ((job + jl['source'], 1, op['format']), (job + jl['output'], 0, op['output_format'])):
-            put(surface + sl['region'], region); put(surface + sl['format'], fmt); put(surface + sl['offset'], offset, 8)
+            put(surface + sl['base'], REGIONS[region], 8); put(surface + sl['format'], fmt); put(surface + sl['offset'], offset, 8)
             put(surface + sl['width'], width); put(surface + sl['height'], height); put(surface + sl['stride'], stride)
         for k in ('sx', 'sy', 'dx', 'dy', 'w', 'h'):
             put(job + jl[k], op[k])
@@ -386,7 +385,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         if kind != 'fill':
             surfaces.append((job + jl['source'], 1, op.get('format', 0)))
         for surface, region, fmt in surfaces:
-            put(surface + sl['region'], region); put(surface + sl['format'], fmt); put(surface + sl['offset'], 0, 8)
+            put(surface + sl['base'], REGIONS[region], 8); put(surface + sl['format'], fmt); put(surface + sl['offset'], 0, 8)
             put(surface + sl['width'], rw); put(surface + sl['height'], rh); put(surface + sl['stride'], rs)
         for k in ('sx', 'sy', 'dx', 'dy', 'w', 'h', 'degrees', 'flip', 'color'):
             put(job + jl[k], op.get(k, 0))
@@ -400,7 +399,10 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         put(job + jl['op'], {'fill': 1, 'blit': 2, 'rotate': 3, 'convert': 4}[op['op']])
         for key in ('output', 'source'):
             for k, v in op.get(key, {}).items():
-                put(job + jl[key] + sl[k], v, 8 if k in ('offset', 'chroma_offset') else 4)
+                if k == 'region':
+                    put(job + jl[key] + sl['base'], REGIONS[v], 8)
+                else:
+                    put(job + jl[key] + sl[k], v, 8 if k in ('offset', 'chroma_offset') else 4)
         for k in ('sx', 'sy', 'dx', 'dy', 'w', 'h', 'degrees', 'flip', 'color', 'ow', 'oh', 'csc', 'reserved'):
             put(job + jl[k], op.get(k, 0))
         put(field('request'), 0); put(field('op'), RUN_OP); put(field('request'), POSTED)
@@ -480,6 +482,17 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
 
     def g2d_wr(m):
         engine.write(m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1) & 0xffffffff)
+        ret(m, 1)
+
+    def extent(m):
+        # os_large_extent: the extent at a region's base address, readable and writable (SS_ACCESS_READ | WRITE).
+        address = m.reg_read(UC_ARM64_REG_X0)
+        if address not in REGIONS:
+            return ret(m, 0)
+        for register, value, n in ((UC_ARM64_REG_X1, address, 8), (UC_ARM64_REG_X2, REGION_BYTES, 8),
+                                   (arm64_const.UC_ARM64_REG_X3, 3, 4)):
+            if m.reg_read(register):
+                put(m.reg_read(register), value, n)
         ret(m, 1)
 
     def translate(m):
@@ -574,7 +587,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'sunstone_deadline_wait_until': wait,
         'a733_counter_clock_now': counter_now,
         'ss_counter_ticks': ticks,
-        'os_large_slot': lambda m: ret(m, {0: SLOT, 1: SLOT1}.get(m.reg_read(UC_ARM64_REG_X0), 0)),
+        'os_large_extent': extent,
         'os_owner_memory': lambda m: ret(m, RCQ),
         'os_iommu_iova': iova,
         'os_iommu_attach': attach,
@@ -710,8 +723,9 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
             post_convert(op)
             serve('operation %d' % (len(ops) + 1))
             ops.append(op_record())
+    # The operation's events include the owner's own close of a fault outside a stop (apps/os/g2d.c serve).
     run = {'result': struct.unpack('<i', uc.mem_read(field('result'), 4))[0], 'phase': get(field('dev.phase')),
-           'fault_step': get(field('dev.fault_step'))}
+           'fault_step': get(field('dev.fault_step')), 'events': list(state['events'])}
     if close:
         # The application takes the operation's result, then posts its close.
         state['events'].clear()
@@ -746,20 +760,20 @@ def saved(record):
 
 
 def built(uc, image, op, width, height, stride, offset, record):
-    """The image's own builder, a733_g2d_commands_at, run on the session a blit of op names, with the device addresses
+    """The image's own builder, a733_g2d_commands_at, run on the operation record of the blit op names, with the device addresses
     the operation must use: the output region at IOVA_BASE, the source region at IOVA_BASE + 2 MiB and the command
     page after them. Returns whether the service's command page equals it."""
-    sl = image.layouts['a733_g2d_session']
-    uc.mem_write(SESSION, bytes(904))
+    sl = image.layouts['a733_g2d_operation']
+    uc.mem_write(OPERATION, bytes(4096))
     def put(at, value): uc.mem_write(at, int(value).to_bytes(4, 'little'))
     for k, v in (('width', width), ('height', height), ('stride', stride), ('op', 2), ('format', op['format']),
                  ('output_format', op['output_format']), ('sx', op['sx']), ('sy', op['sy']), ('dx', op['dx']),
                  ('dy', op['dy']), ('w', op['w']), ('h', op['h'])):
-        put(SESSION + sl[k], v)
+        put(OPERATION + sl[k], v)
     rcq_iova = IOVA_BASE + 2 * REGION_BYTES
     for register, value in zip((UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, arm64_const.UC_ARM64_REG_X3,
                                 arm64_const.UC_ARM64_REG_X4, arm64_const.UC_ARM64_REG_X5),
-                               (BUILT, 4096, SESSION, IOVA_BASE + REGION_BYTES + offset, IOVA_BASE + offset, rcq_iova)):
+                               (BUILT, 4096, OPERATION, IOVA_BASE + REGION_BYTES + offset, IOVA_BASE + offset, rcq_iova)):
         uc.reg_write(register, value)
     uc.reg_write(UC_ARM64_REG_SP, STACK - 0x100)
     uc.reg_write(UC_ARM64_REG_LR, 0)
@@ -977,8 +991,11 @@ def check_fills(record):
 
 
 def check_close(record, step, closes):
-    name, run, events = record['case'], record['run'], record['events']
-    assert run['result'] == -1 and run['phase'] == FAULT and run['fault_step'] == step, (name, 'operation', run)
+    # Outside a stop the owner closes a faulted service at once (apps/os/device-fault.h os_device_contain), in the
+    # operation's own request; the application's later close finds it CLOSED, or FAULT when that close failed.
+    name, run, events = record['case'], record['run'], record['run']['events']
+    assert run['result'] == -1 and run['phase'] == (CLOSED if closes else FAULT) and run['fault_step'] == step, \
+        (name, 'operation', {k: v for k, v in run.items() if k != 'events'})
     assert record['fault_step'] == step, (name, 'the close must keep the first fault', record['fault_step'])
     stop = [e for e in events if e.startswith('reset-')]
     assert stop[:2] == ['reset-0', 'reset-3'], (name, 'the close must pulse the mixer and rotator resets', events)
@@ -1000,8 +1017,8 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
-    image = Image(a.image, {'board_application', 'a733_board_session', 'large_slot', 'ss_g2d_job', 'ss_g2d_surface',
-                            'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_session'})
+    image = Image(a.image, {'ss_g2d_job', 'ss_g2d_surface',
+                            'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_operation'})
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)
         fields = {}
@@ -1069,10 +1086,11 @@ def main():
         'refuse-convert-variant': (dict(convert, reserved=1), 48, 4),
         'refuse-blit-reserved': (dict(op='blit', source=RGB_FRAME, output=rgb_output, w=64, h=32, reserved=8), 48, 2),
         'refuse-blit-scale': (dict(op='blit', source=RGB_FRAME, output=rgb_output, w=64, h=32, ow=64), 48, 2),
-        'refuse-rgb-chroma': (dict(convert, output=dict(convert['output'], chroma_stride=2624)), 49, 0),
-        'refuse-nv16-output': (dict(convert, output=dict(frame, region=0)), 49, 0),
-        'refuse-chroma-outside': (dict(convert, source=dict(frame, chroma_offset=REGION_BYTES - 0x40000)), 49, 0x101),
-        'refuse-chroma-stride': (dict(convert, source=dict(frame, chroma_stride=636)), 49, 0x101),
+        'refuse-rgb-chroma': (dict(convert, output=dict(convert['output'], chroma_stride=2624)), 49, OUTPUT_REFUSED),
+        'refuse-nv16-output': (dict(convert, output=dict(frame, region=0)), 49, OUTPUT_REFUSED),
+        'refuse-chroma-outside': (dict(convert, source=dict(frame, chroma_offset=REGION_BYTES - 0x40000)), 49,
+                                  SOURCE_REFUSED),
+        'refuse-chroma-stride': (dict(convert, source=dict(frame, chroma_stride=636)), 49, SOURCE_REFUSED),
         'refuse-convert-ow-0': (dict(convert, ow=0), 50, 2),
         'refuse-convert-fit': (dict(convert, dx=2), 50, 2)})
     packed = PACKED_OPS[0]
@@ -1084,9 +1102,9 @@ def main():
         # The Lanczos vertical variant is accepted only by the stage-10 image (SUNSTONE_G2D_CONVERT_VARIANTS).
         'refuse-packed-variant': (dict(packed, reserved=1), 48, 4),
         'refuse-packed-chroma': (dict(packed, source=dict(YUYV_FRAME, chroma_offset=0x50000, chroma_stride=640)), 49,
-                                 0x101),
-        'refuse-packed-stride': (dict(packed, source=dict(YUYV_FRAME, stride=1276)), 49, 0x101),
-        'refuse-packed-output': (dict(packed, output=dict(YUYV_FRAME, region=0)), 49, 0)})
+                                 SOURCE_REFUSED),
+        'refuse-packed-stride': (dict(packed, source=dict(YUYV_FRAME, stride=1276)), 49, SOURCE_REFUSED),
+        'refuse-packed-output': (dict(packed, output=dict(YUYV_FRAME, region=0)), 49, OUTPUT_REFUSED)})
     converts = {'convert-session': CONVERT_OPS, 'convert-packed-session': PACKED_OPS}
     cases += [(n, rotate_shape, {'converts': o}) for n, o in converts.items()]
     cases += [(n, rotate_shape, {'converts': [o]}) for n, (o, _, _) in refusals.items() if 'source' in o]
@@ -1104,11 +1122,11 @@ def main():
                 check_stray_in_mixer(record, vendor)
             elif name == 'rotate-timeout-close':
                 o, run = record['ops'][0], record['run']
-                assert (run['result'], run['phase'], run['fault_step']) == (-1, FAULT, STEP_RUN_TIMEOUT), (name, run)
+                assert (run['result'], run['phase'], run['fault_step']) == (-1, CLOSED, STEP_RUN_TIMEOUT), (name, run)
                 assert o['fault_value'] == ROT_INT_ENABLE, (name, 'the fault keeps the ROT_INT word', hex(o['fault_value']))
                 assert record['result'] == 1 and record['phase'] == CLOSED and record['fault_step'] == STEP_RUN_TIMEOUT, \
                     (name, 'close', record['result'], record['phase'], record['fault_step'])
-                assert record['detach'] == [(1 << G2D_MASTER, False)] and 'reset-0' in record['events'], (name, record)
+                assert record['detach'] == [(1 << G2D_MASTER, False)] and 'reset-0' in run['events'], (name, record)
             elif name in refusals:
                 _, step, value = refusals[name]
                 o = record['ops'][0]
@@ -1136,7 +1154,7 @@ def main():
                 assert not any(o == 0x28 and v & 1 for o, v in engine.writes), (record, 'launched')
             else:
                 assert record['result'] == -1 and record['fault_step'] == STEP_RUN_TIMEOUT, record
-                assert record['phase'] == FAULT, record
+                assert record['phase'] == CLOSED, record  # closed by its owner at once: a contained fault
             record['passed'] = True
             saved(record)
         except AssertionError as error:

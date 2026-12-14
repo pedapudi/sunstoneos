@@ -1,7 +1,8 @@
 /* Host trace of the SD0 platform against the strict controller model of checks/a733-mmc-platform.c, for the OS image's interrupt completion.
  * It runs the actual PMIC, rail, pin, clock and MMC platform core; only MMIO, the card and time are modeled. Cases:
- *  1 the distributor reports INTID 193 enabled when the platform opens (the OS route table enables it at boot): the platform retains
- *    the controller at its baseline check, which is what the first board runs did;
+ *  1 the distributor reports INTID 193 enabled, pending and active when the platform opens (what an earlier stage or the OS route
+ *    table left): the platform disables it and clears both states, and the open completes; if the line is still pending after the
+ *    controller's reset, nothing explains it and the platform retains, faulting its own clock token only;
  *  2 the owner masks it first: the open completes; the polled read of sector 0 is the read-only probe's sequence;
  *  3 irq mode (a733_mmc_platform_irq) with the interrupt enabled: the same read completes by interrupt completion; the register
  *    sequences of 2 and 3 are printed and compared;
@@ -30,6 +31,14 @@ static int traced_write(void *v, uintptr_t a, uint32_t value)
     if (a >= m.platform.base && a <= m.platform.base + 0x300 && a != m.platform.base + 0x200 && trace_count < 4096)
         trace[trace_count++] = (struct trace_entry){'W', (uint32_t)(a - m.platform.base), value};
     else if (a >= 0x03400000 && a < 0x03401000 && trace_count < 4096) trace[trace_count++] = (struct trace_entry){'g', (uint32_t)(a - 0x03400000), value};
+    return r;
+}
+/* Case 1b: the controller's line stays asserted through its reset, so the second pending clear (RESET_WAIT's) does not hold. */
+static unsigned pending_clears, stuck_line;
+static int stuck_write(void *v, uintptr_t a, uint32_t value)
+{
+    int r = storage_write(v, a, value);
+    if (a == 0x03400298 && ++pending_clears >= 2 && stuck_line) *pmic_model_word(&m.power, 0x03400218) |= 2u;
     return r;
 }
 static void hook(void) { real_read = m.platform.ops.read; real_write = m.platform.ops.write; m.platform.ops.read = traced_read; m.platform.ops.write = traced_write; trace_count = 0; }
@@ -68,19 +77,31 @@ int main(int argc, char **argv)
 {
     (void)argv;
     int verbose = argc > 1;
-    /* 1. The interrupt enabled in the distributor at the platform's baseline. */
+    /* 1. The interrupt enabled, pending and active in the distributor at the platform's baseline: cleared, and the open completes. */
     storage_setup(SUNXI_MMC_SD);
+    m.platform.ops.write = stuck_write; pending_clears = 0; stuck_line = 0;
     *pmic_model_word(&m.power, 0x03400118) = 2u;
+    *pmic_model_word(&m.power, 0x03400218) = 2u;
+    *pmic_model_word(&m.power, 0x03400318) = 2u;
     enum a733_mmc_platform_result r = A733_MMC_PENDING;
     for (unsigned i = 0; i < 2000 && r != A733_MMC_READY && r != A733_MMC_RETAINED; ++i) r = step();
-    assert(r == A733_MMC_RETAINED);
-    assert(m.platform.stage != 0 && a733_clock_token_status(&m.power.clocks, &m.platform.clock) == A733_CLOCK_FAULT);
+    assert(r == A733_MMC_READY && pending_clears == 2);
+    assert(!((*pmic_model_word(&m.power, 0x03400118) | *pmic_model_word(&m.power, 0x03400218) | *pmic_model_word(&m.power, 0x03400318)) & 2u));
+    printf("case 1: INTID 193 enabled, pending and active at baseline -> disabled and cleared, platform READY\n");
+    /* 1b. The line still pending after the controller's reset: retained before the reset is released. */
+    storage_setup(SUNXI_MMC_SD);
+    m.platform.ops.write = stuck_write; pending_clears = 0; stuck_line = 1;
+    *pmic_model_word(&m.power, 0x03400218) = 2u;
+    r = A733_MMC_PENDING;
+    for (unsigned i = 0; i < 2000 && r != A733_MMC_READY && r != A733_MMC_RETAINED; ++i) r = step();
+    assert(r == A733_MMC_RETAINED && pending_clears == 2 && !m.card.command_count);
+    assert(m.platform.stage != 0 && a733_clock_token_status(&m.power.clocks, &m.platform.clock) == A733_CLOCK_INVALID);
     /* The platform's fault retains its own clock token only: the registry is not failed and another owner (the thermal service's scope) keeps working. */
     assert(!atomic_load(&m.power.clocks.failed));
     struct a733_clock_token ths;
     assert(a733_clock_acquire(&m.power.clocks, 77, 0, A733_CLOCK_THS, 1000000, &ths) == A733_CLOCK_OK);
     assert(a733_clock_token_status(&m.power.clocks, &ths) == A733_CLOCK_OK);
-    printf("case 1: INTID 193 enabled at baseline -> platform RETAINED (stage %u), clock token faulted: the board's open failure\n", m.platform.stage);
+    printf("case 1b: INTID 193 pending after the controller's reset -> platform RETAINED (stage %u), clock token faulted\n", m.platform.stage);
     /* 2. Masked first: the polled open and read (the read-only probe's sequence). */
     storage_setup(SUNXI_MMC_SD);
     ready_storage();

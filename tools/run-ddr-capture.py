@@ -66,7 +66,7 @@ def main():
               "launch_attempted": False, "device_access_attempted": False}
 
     def save():
-        (args.evidence / "session.json").write_text(json.dumps(record, indent=2) + "\n")
+        (args.evidence / "run.json").write_text(json.dumps(record, indent=2) + "\n")
 
     save()
     spec = importlib.util.spec_from_file_location("usb_access", ROOT / "tools/usb-access.py")

@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_G2D_H
 #define SUNSTONE_G2D_H
-/* G2D 2D engine class: memory-to-memory 2D operations. The session grants the g2d device with SS_DEVICE_G2D (--device). One OS owner task does every register
+/* G2D 2D engine class: memory-to-memory 2D operations. The first ss_g2d_open powers the engine. One OS owner task does every register
  * access (apps/os/g2d.c, docs/g2d-os.md). Every call returns at once: 1 done, 0 not yet (repeat the identical call after
  * ss_g2d_wait), -1 refused or failed. One request is in flight. */
 #include <stddef.h>
@@ -98,15 +98,18 @@ struct ss_g2d_closed {
     uint32_t de_di_open, reserved;
     uint64_t closed_ticks;
 };
-/* A surface: width by height pixels starting offset bytes into one of the application's large regions (the session's --large list; ss_large_base gives its address), rows stride bytes apart. The output's region must be writable.
+/* A surface: width by height pixels starting offset bytes into memory the application took with ss_memory_acquire
+ * (sunstone_app.h); base is the address that call returned. Rows are stride bytes apart. The output's memory must be
+ * writable.
  * format is one of the eight 32-bit RGB orders (0 ARGB8888 to 7 BGRX8888, the vendor's codes), 4 bytes a pixel, or a
  * YUV 4:2:2 format, a source of SS_G2D_CONVERT only. SS_G2D_FORMAT_NV16 has one byte of luma a pixel at offset, and a
  * second plane of interleaved chroma pairs, one pair for two pixels, chroma_stride bytes a row, at chroma_offset in
- * the same region. The packed formats (SS_G2D_FORMAT_YUYV to SS_G2D_FORMAT_VYUY) have one plane of 2 bytes a pixel,
+ * the same memory. The packed formats (SS_G2D_FORMAT_YUYV to SS_G2D_FORMAT_VYUY) have one plane of 2 bytes a pixel,
  * each 4 bytes holding two pixels' luma and their chroma pair. chroma_offset and chroma_stride are zero for an RGB or
  * packed surface. Offsets and strides are multiples of 4. */
 struct ss_g2d_surface {
-    uint32_t region, format;
+    uint64_t base;
+    uint32_t format, reserved0;
     uint64_t offset;
     uint32_t width, height, stride, reserved;
     uint64_t chroma_offset;
@@ -136,8 +139,8 @@ enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709
  * - Fill writes color (ARGB, 32 bits) to the w by h rectangle at dx, dy of an ARGB8888 output; source, sx and sy are
  *   zero.
  * - Blit copies the w by h rectangle at sx, sy of the source to dx, dy of the output, converting from the source's
- *   format to the output's (the native builder's copy, docs/g2d.md). The source and the output have the same width,
- *   height and stride; they may name the same region. color is zero. The engine reads the source through a read-only
+ *   format to the output's (the native builder's copy, docs/history/g2d-20261213.md). The source and the output have the same width,
+ *   height and stride; they may name the same memory. color is zero. The engine reads the source through a read-only
  *   mapping. A source pixel whose alpha byte is 0 is written as 0x00000000: use a blit where alpha is coverage. What a
  *   conversion writes to an X byte (formats 4 to 7) is not yet established on the board.
  * - Rotate copies the w by h rectangle at sx, sy of the source to dx, dy of the output through the rotate module
@@ -202,8 +205,8 @@ _Static_assert(sizeof(struct ss_g2d_done) == 248 && offsetof(struct ss_g2d_done,
                "apps/g2d-check/host.py decodes this layout");
 /* Run one operation on the open engine and wait for its completion interrupt; done receives the record. */
 int ss_g2d_run(const struct ss_g2d_job *job, struct ss_g2d_done *done);
-/* Absolute system-counter microseconds. Zero uses the application's run
- * deadline. Without a run deadline, supply a finite deadline. */
+/* Absolute system-counter microseconds. Zero asks for no deadline of the job's own: the job runs until it completes or a stop ends the OS run (the run has
+ * no time bound). */
 int ss_g2d_run_until(const struct ss_g2d_job *,struct ss_g2d_done *,uint64_t deadline_us);
 /* Power, clock and reset the engine (the vendor's g2d_open order) and read its identity. */
 int ss_g2d_open(struct ss_g2d_info *info);

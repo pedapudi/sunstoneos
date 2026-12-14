@@ -37,7 +37,7 @@ The coordinator runs enable/disarm first, after reviewing a queue proposal:
 ```sh
 python3 tools/check-watchdog-expiry.py --phase arm-disarm \
   --confirm-bridge-stable \
-  --input-evidence /absolute/path/fel-input/session.json \
+  --input-evidence /absolute/path/fel-input/run.json \
   --fel "$HOME/.cache/sunstoneos/build/sunxi-a733/sunxi-fel" \
   --rom "$HOME/.cache/sunstoneos/evidence/rom-copy-20261016-084055/physical-rom.bin" \
   --evidence /absolute/path/watchdog-arm-disarm
@@ -49,14 +49,14 @@ registers. The harness checks the diagnostic result, all saved registers, and
 SRAM restoration. A failed disable can still cause expiry, so the bridge is
 required for this phase too.
 
-Expiry requires the successful enable/disarm session record for the same image
+Expiry requires the successful enable/disarm run record for the same image
 and live USB instance. Invoke it separately:
 
 ```sh
 python3 tools/check-watchdog-expiry.py --phase expiry \
   --confirm-bridge-stable \
-  --input-evidence /absolute/path/fel-input/session.json \
-  --arm-disarm-evidence /absolute/path/watchdog-arm-disarm/session.json \
+  --input-evidence /absolute/path/fel-input/run.json \
+  --arm-disarm-evidence /absolute/path/watchdog-arm-disarm/run.json \
   --fel "$HOME/.cache/sunstoneos/build/sunxi-a733/sunxi-fel" \
   --rom "$HOME/.cache/sunstoneos/evidence/rom-copy-20261016-084055/physical-rom.bin" \
   --evidence /absolute/path/watchdog-expiry

@@ -1,30 +1,38 @@
-"""One OS shell command over USB0 (SS_HOST_CONSOLE_OP, include/sunstone_session.h).
+"""One OS shell command over USB0 (SS_HOST_CONSOLE_OP, include/sunstone_host.h).
 
-An OS image whose session grants usb-device enumerates USB0 with the ROM's IDs 1f3a:efe8, because the host's access rule
+An OS image enumerates USB0 with the ROM's IDs 1f3a:efe8, because the host's access rule
 grants only those IDs on a board's port (tools/usb-access.py session_rule). bcdDevice 0x0100 tells it from the ROM's FEL
 device, 0x02b3 (usb-access.py discover()). The client opens the device, resets the channel with the vendor control
 request, drains what an earlier client left on the IN endpoint, sends the command line and reads frames until the command
 finishes.
 
 Used by tools/sunstone.py (usb run) and tools/board.py (--usb0-run). The caller holds the port's board lock; nothing here
-opens a device other than the node it is given."""
+opens a device other than the node it is given.
+
+USB safety (tools/usb_guard.py, after the owner's mimus project): the first transfer that fails, other than a bulk read
+that simply found no frame yet, ends the channel; nothing is sent on that handle again, not even the closing channel
+reset. A device that left the bus (ENODEV, a changed device node) raises Gone. One whose control or OUT transfer timed
+out or failed with a protocol error (ETIMEDOUT, EPROTO, EPIPE, EIO) raises Unresponsive: it no longer answers its host,
+and every further attempt is another failing transfer through the controller, so nothing retries it."""
 from pathlib import Path
+import errno
+import os
 import re
 import struct
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR, PRODUCT = 0x1f3a, 0xefe8
-OS_REVISION = '0100'    # apps/board/usb0_service.h USB0_BCD
+OS_REVISION = '0100'    # apps/os/usb0_service.h USB0_BCD
 OUT_ENDPOINT, IN_ENDPOINT = 0x02, 0x81
 REQUEST = struct.Struct('<BBHIQ')       # struct ss_host_request (include/sunstone_app.h)
-FRAME = struct.Struct('<8I2Q16s')        # struct ss_host_frame (include/sunstone_session.h)
+FRAME = struct.Struct('<8I2Q16s')        # struct ss_host_frame (include/sunstone_host.h)
 REPLY_BYTES = 4096                       # the payload a reply may carry; the OS sends less when its page is smaller
 DRAIN_MS = 50                            # one IN read that finds nothing ends the drain
 
 
 def header_constant(name):
-    text = (ROOT / 'include/sunstone_session.h').read_text()
+    text = (ROOT / 'include/sunstone_host.h').read_text()
     return int(re.search(r'^#define %s (?:UINT32_C\()?(0x[0-9a-fA-F]+|[0-9]+)u?\)?' % name, text, re.M).group(1), 0)
 
 
@@ -47,6 +55,18 @@ class Refused(RuntimeError):
     """The OS answered with SS_HOST_REFUSED; the message is its reason."""
 
 
+class Gone(RuntimeError):
+    """The OS device left the bus or its node names another device; the channel is closed."""
+
+
+class Unresponsive(RuntimeError):
+    """A control or OUT transfer timed out or failed: the device does not answer its host. Final."""
+
+
+UNRESPONSIVE = 'board unresponsive on the USB bus; needs a power cycle'
+GONE_ERRNOS = (errno.ENODEV, errno.ENOENT, errno.ESHUTDOWN)
+
+
 def frame(raw, op):
     """Decode one reply: (state, total, offset, payload). Raises ValueError for anything but a frame for OP."""
     if len(raw) < FRAME.size:
@@ -65,31 +85,63 @@ class Channel:
             import usb.core
             import usb.util
         self.usb = usb
+        self.node, self.dead = node, None
+        self.identity = self.node_identity()
         self.device = usb.core.find(idVendor=VENDOR, idProduct=PRODUCT, bus=int(node.parent.name), address=int(node.name))
         if self.device is None:
-            raise RuntimeError('The OS USB device left before it was opened.')
+            raise Gone('The OS USB device left before it was opened.')
         if '%04x' % self.device.bcdDevice != OS_REVISION:
             raise RuntimeError('The device is not the OS USB device (bcdDevice %04x).' % self.device.bcdDevice)
         try:
-            self.device.get_active_configuration()
+            self.device.get_active_configuration()      # pyusb's cached value or a GET_CONFIGURATION
+        except usb.core.USBTimeoutError as error:
+            self.dead = str(error) or type(error).__name__
+            raise Unresponsive(f'{UNRESPONSIVE} ({error})') from None
         except usb.core.USBError:
-            self.device.set_configuration()
+            self.transfer(self.device.set_configuration)    # unconfigured: the one case set_configuration is for
         self.reset()
+
+    def node_identity(self):
+        try:
+            info = os.stat(self.node)
+        except OSError:
+            return None
+        return (info.st_ino, info.st_rdev)
+
+    def transfer(self, call, *args, read=False):
+        """One transfer. A bulk read that found no frame in its wait returns None; any other failure ends the channel."""
+        if self.dead:
+            raise Gone('The channel already ended: ' + self.dead)
+        if self.node_identity() != self.identity:
+            self.dead = 'the device node changed'
+            raise Gone('The OS USB device left the bus (its device node changed).')
+        try:
+            return call(*args)
+        except self.usb.core.USBTimeoutError as error:
+            if read:
+                return None
+            self.dead = str(error) or type(error).__name__
+            raise Unresponsive(f'{UNRESPONSIVE} ({error})') from None
+        except self.usb.core.USBError as error:
+            self.dead = str(error) or type(error).__name__
+            if getattr(error, 'errno', None) in GONE_ERRNOS or getattr(error, 'backend_error_code', None) == -4:
+                raise Gone(f'The OS USB device left the bus ({error}).') from None
+            raise Unresponsive(f'{UNRESPONSIVE} ({error})') from None
 
     def reset(self):
         """Reset the channel, then read away anything an earlier client's transfer left on the IN endpoint."""
-        self.device.ctrl_transfer(0x40, RESET_REQUEST, 0, 0, None, TRANSFER_MS)
+        self.transfer(self.device.ctrl_transfer, 0x40, RESET_REQUEST, 0, 0, None, TRANSFER_MS)
         self.drained = 0
         for _ in range(64):
-            try:
-                self.drained += len(self.device.read(IN_ENDPOINT, FRAME.size + REPLY_BYTES, DRAIN_MS))
-            except self.usb.core.USBTimeoutError:
+            data = self.transfer(self.device.read, IN_ENDPOINT, FRAME.size + REPLY_BYTES, DRAIN_MS, read=True)
+            if data is None:
                 return
+            self.drained += len(data)
         raise RuntimeError('The IN endpoint kept sending after the channel reset.')
 
     def send(self, op, flags=0, count=0, offset=0, argument=0, payload=b''):
         data = REQUEST.pack(op, flags, count, offset, argument) + payload
-        if self.device.write(OUT_ENDPOINT, data, TRANSFER_MS) != len(data):
+        if self.transfer(self.device.write, OUT_ENDPOINT, data, TRANSFER_MS) != len(data):
             raise RuntimeError('Incomplete request.')
 
     def receive(self, op, deadline, again=None):
@@ -99,14 +151,15 @@ class Channel:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise TimeoutError('No reply from the OS before the deadline.')
-            try:
-                return frame(bytes(self.device.read(IN_ENDPOINT, FRAME.size + REPLY_BYTES,
-                                                    max(1, min(TRANSFER_MS, int(left * 1000))))), op)
-            except self.usb.core.USBTimeoutError:
-                if again:
-                    again()
+            data = self.transfer(self.device.read, IN_ENDPOINT, FRAME.size + REPLY_BYTES,
+                                 max(1, min(TRANSFER_MS, int(left * 1000))), read=True)
+            if data is not None:
+                return frame(bytes(data), op)
+            if again:
+                again()
 
     def close(self):
+        """Release the handle; this sends nothing to the device."""
         self.usb.util.dispose_resources(self.device)
 
 
@@ -140,8 +193,8 @@ def run(node, line, seconds, output=None, usb=None):
             channel.send(CONSOLE_OP, 0, REPLY_BYTES)
     finally:
         try:
-            if not finished:
-                channel.reset()     # End the command; the next client would reset anyway.
+            if not finished and not channel.dead:
+                channel.reset()     # End the command; the next client would reset anyway. Never on an ended channel.
         finally:
             channel.close()
 

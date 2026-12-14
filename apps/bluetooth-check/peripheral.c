@@ -116,7 +116,7 @@ static unsigned exact_mode, ready_ccc, ready_confirmed, stream_ccc, notify_in_fl
 static uint64_t notify_started_at;
 _Static_assert(sizeof(struct bluetooth_peripheral_input) == 28, "tools/bluetooth_central.py input size");
 _Static_assert(sizeof(struct peripheral_summary) == 88, "apps/bluetooth-check/host.py summary size");
-_Static_assert(sizeof(struct peripheral_result) == 320, "peripheral session result size");
+_Static_assert(sizeof(struct peripheral_result) == 320, "peripheral result size");
 
 static struct peripheral_result result = {
     .summary = { .advertise_start = NOT_REACHED, .advertise_done = NOT_REACHED, .notify_status = NOT_REACHED,
@@ -131,7 +131,7 @@ static uint64_t now(void) { return ss_counter_ticks() / 24; }
 
 static void wait(uint64_t until)
 {
-    if (ss_live() < 0) ss_fail(1);
+    if (ss_stop_requested()) ss_fail(1);
     ss_progress();
     ss_wait_until(until);
 }
@@ -467,12 +467,10 @@ static void advertise(uint64_t until)
     }
 }
 
-_Noreturn void bluetooth_check_peripheral(const struct ss_grant *grant)
+_Noreturn void bluetooth_check_peripheral(const void *in, size_t bytes)
 {
-    /* Keep 5 s for any in-flight HCI command (2 s), disconnection (2 s) and result publication. */
-    const uint64_t ready_until = grant->finish_by_us - 5000000u;
-    input = grant->regions[0].base;
-    exact_mode = grant->regions[0].bytes == sizeof(struct bluetooth_peripheral_exact_input);
+    input = in;
+    exact_mode = bytes == sizeof(struct bluetooth_peripheral_exact_input);
     if (exact_mode) {
         if (((const struct bluetooth_peripheral_exact_input *)input)->exact != 1) ss_fail(6);
         exact_result.exact.update_status = NOT_REACHED;
@@ -481,23 +479,15 @@ _Noreturn void bluetooth_check_peripheral(const struct ss_grant *grant)
     for (;;) {
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
         if (result.bluetooth.state != SS_BLUETOOTH_STARTING) break;
-        if (now() >= ready_until) {
-            result.summary.error = FIXTURE_TIMEOUT;
-            break;
-        }
-        wait(ready_until);
+        /* The controller's start has no deadline of the case's own: a stop of the OS ends the wait (wait). */
+        wait(UINT64_MAX);
     }
     if (result.bluetooth.state == SS_BLUETOOTH_READY) {
         /* One 10.24 s discovery window plus the host's 24 s connect and exchange bound. */
-        const uint64_t exercise_until = now() + 34240000u;
-        advertise(exercise_until < ready_until ? exercise_until : ready_until);
+        advertise(now() + 34240000u);
     }
     memset(&event, 0, sizeof(event));
-    for (;;) {
-        ss_radio_status(&result.radio);
-        if (result.radio.done) break;
-        wait(grant->finish_by_us);
-    }
+    /* result.radio stays zero: the case does not use the Wi-Fi station. */
     if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
     if (exact_mode) {
         exact_result.peripheral = result;

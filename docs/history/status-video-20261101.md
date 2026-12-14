@@ -67,8 +67,8 @@ is in `deinterlace-native-20261020/`, `deinterlace-motion-20261020/` and
 `deinterlace-tnr-20261020/`. Reuse requires physical proof that finish ends buffer
 access and hardware clears START. All resources remain retained.
 
-See [JPEG](../jpeg-application.md), [H.264](../h264-native.md),
-[HEVC](../hevc-native.md), [JPEG encode](../jpeg-encode-native.md),
-[H.264 encode](../h264-encode-native.md) and [deinterlace](../deinterlace-native.md).
+See [JPEG](jpeg-application-20261213.md), [H.264](h264-native-20261213.md),
+[HEVC](hevc-native-20261213.md), [JPEG encode](../jpeg-encode-native.md),
+[H.264 encode](h264-encode-native-20261213.md) and [deinterlace](deinterlace-native-20261213.md).
 Cedrus/GStreamer adaptations execute as FreeRTOS CPU code; opaque encoder
 libraries supply development references and are not linked into native images.

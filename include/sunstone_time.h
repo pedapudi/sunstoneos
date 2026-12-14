@@ -15,7 +15,7 @@
 #define SUNSTONE_TIME_H
 #include <stdint.h>
 
-/* Where the server came from: none, DHCP option 42 (RFC 2132 8.3), or the session's declaration. */
+/* Where the server came from: none, DHCP option 42 (RFC 2132 8.3), or the volume's file /sunstone/time. */
 enum { SS_TIME_SOURCE_NONE, SS_TIME_SOURCE_DHCP, SS_TIME_SOURCE_DECLARED };
 
 struct ss_time_status {

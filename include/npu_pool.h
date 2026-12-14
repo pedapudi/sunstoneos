@@ -17,8 +17,8 @@ struct npu_pool {
     void *(*allocate)(struct npu_pool *, size_t bytes);
     void (*release)(struct npu_pool *, void *block, size_t bytes);
 };
-static inline void *npu_pool_allocate(struct npu_pool *p, size_t bytes) { return p->allocate(p, bytes); }
-static inline void npu_pool_release(struct npu_pool *p, void *block, size_t bytes) { p->release(p, block, bytes); }
+static inline void *npu_pool_allocate(struct npu_pool *p, size_t bytes) { return SS_STACK_CALL(npu_pool.allocate, p->allocate)(p, bytes); }
+static inline void npu_pool_release(struct npu_pool *p, void *block, size_t bytes) { SS_STACK_CALL(npu_pool.release, p->release)(p, block, bytes); }
 
 struct npu_pool_window { struct npu_pool pool; uint8_t *base; size_t used, limit; };
 /* A window over [base, base + bytes); base NULL counts without memory (bytes then bounds the total). */

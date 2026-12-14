@@ -12,9 +12,6 @@
 #define configENABLE_MPU 0
 #define configUSE_PASSIVE_IDLE_HOOK 1
 #define configIDLE_AFFINITY 1
-/* A reader only: checks/qemu-os/large-main.c reads the priority the kernel gave an application task on the service
- * core (include/os_space.h os_space_placed_priority). */
-#define INCLUDE_uxTaskPriorityGet 1
 /* IRQ entry saves the FP and SIMD registers: checks/qemu-os-boot.py builds
  * the QEMU OS images inside its own run, so checks/irq-general-regs.py does
  * not walk them (docs/driver-validation.md, rule 7). */
@@ -54,7 +51,7 @@
 #define vApplicationPassiveIdleHook a733_cpu_idle
 #endif
 /* The board application's headers include the network stack's, which adds
- * its own requirements (apps/board/FreeRTOSConfig.h does the same). */
+ * its own requirements (apps/os/config/FreeRTOSConfig.h does the same). */
 #include "../../network/include/FreeRTOSConfig.h"
 #ifdef SS_SCHED_CLOCK_TEST_TIMERS
 #undef configUSE_TIMERS

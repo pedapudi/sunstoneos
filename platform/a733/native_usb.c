@@ -223,7 +223,7 @@ int a733_native_usb_bind(struct a733_native_usb *n,TaskHandle_t pmic,TaskHandle_
     if(!a733_pmic_native_init(&n->pmic_native,&n->locks,pmic)||
        !a733_pmic_native_bind(&n->pmic,&n->boot.pmic,&n->pmic_native,&n->clocks,&n->rails,&n->pins)||
        !a733_gpu_resources_native_use_pmic(&n->gpu_native,&n->gpu,&n->pmic))return 0;
-    /* A session without USB0 still needs the shared PMIC and rail providers.
+    /* An image without USB0 still needs the shared PMIC and rail providers.
      * Leave the USB platform uninitialized and acquire no USB token. */
     if(!usb)return 1;
     struct a733_usb_platform_ops ops={

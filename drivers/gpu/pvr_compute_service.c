@@ -145,7 +145,7 @@ static int validate(struct pvr_compute_service *s,struct pvr_gpu_service *g,
        !a733_span_excl_nonempty(c->job->programs,sizeof(*c->job->programs))||
        (uintptr_t)c->job->programs%_Alignof(struct pvr_compute_program_config)||
        !a733_span_excl_nonempty(c->job->program_result,sizeof(*c->job->program_result))||
-       (uintptr_t)c->job->program_result%_Alignof(struct pvr_compute_program_result)||!c->job->admit||
+       (uintptr_t)c->job->program_result%_Alignof(struct pvr_compute_program_result)||
        c->vm->phase!=A733_GPU_VM_MEMORY_PREPARED||!c->vm->tables.page_count||
        c->vm->tables.page_count>PVR_COMPUTE_SERVICE_TABLE_PAGES||
        !a733_span_excl_nonempty(c->vm->tables.cpu,c->vm->tables.bytes)||
@@ -206,10 +206,7 @@ static int validate(struct pvr_compute_service *s,struct pvr_gpu_service *g,
             if(i>=6){if(!map_matches(c,i,page))return 0;++data_pages;}
         }
     }
-    if(data_pages!=c->map_count||c->vm->context_physical!=c->firmware[4].pages[0])return 0;
-    /* The admitted builder proves exact table bytes and excludes unlisted
-     * platform reservations, including opaque callback contexts. */
-    return SS_STACK_CALL(pvr_compute_job_config.admit, c->job->admit)(c->job->admission_context,c->job)==1;
+    return data_pages==c->map_count&&c->vm->context_physical==c->firmware[4].pages[0];
 }
 void pvr_compute_service_abort(struct pvr_compute_service *s,unsigned error)
 {
@@ -248,9 +245,6 @@ int pvr_compute_service_prepare(struct pvr_compute_service *s,uint64_t deadline)
 {
     if(!s||s->phase!=PVR_COMPUTE_SERVICE_BOUND||!s->service->epoch)return 0;
     s->deadline=deadline;s->epoch=s->service->epoch;
-    if(!timely(s))return fail(s,PVR_COMPUTE_SERVICE_CLOCK);
-    if(SS_STACK_CALL(pvr_compute_job_config.admit, s->config->job->admit)(s->config->job->admission_context,s->config->job)!=1)
-        return fail(s,PVR_COMPUTE_SERVICE_ADMISSION);
     if(!timely(s))return fail(s,PVR_COMPUTE_SERVICE_CLOCK);
     s->buffer=0;s->page=0;s->phase=PVR_COMPUTE_SERVICE_DATA;return 1;
 }
@@ -334,9 +328,6 @@ int pvr_compute_service_begin(struct pvr_compute_service *s,uint64_t deadline)
        s->epoch!=s->service->epoch)return 0;
     s->deadline=deadline;
     if(pvr_compute_service_admit_mode(s)!=1)return 0;
-    if(SS_STACK_CALL(pvr_compute_job_config.admit, s->config->job->admit)(s->config->job->admission_context,s->config->job)!=1)
-        return fail(s,PVR_COMPUTE_SERVICE_ADMISSION);
-    if(!timely(s))return fail(s,PVR_COMPUTE_SERVICE_CLOCK);
     if(s->phase==PVR_COMPUTE_SERVICE_COMPLETE) {
         if(!pvr_compute_job_repeat(&s->job,deadline))return fail(s,PVR_COMPUTE_SERVICE_JOB);
         s->phase=PVR_COMPUTE_SERVICE_RUNNING;return 1;
@@ -361,11 +352,7 @@ int pvr_compute_service_replace(struct pvr_compute_service *s,uint32_t sequence,
        !pvr_compute_job_can_repeat(&s->job,deadline))return 0;
     if(!pvr_compute_package_input_valid(s->config->job->package,input,bytes))return 0;
     s->deadline=deadline;
-    /* Admission reads the actual native owner/epoch/serial and acquired NC
-     * timeline. Recheck at consumption, before modifying any device backing. */
     if(pvr_compute_service_admit_mode(s)!=1)return -1;
-    if(SS_STACK_CALL(pvr_compute_job_config.admit, s->config->job->admit)(s->config->job->admission_context,s->config->job)!=1)
-        return fail(s,PVR_COMPUTE_SERVICE_ADMISSION),-1;
     uint32_t completed;
     if(!read_fence(s,&completed)||completed!=sequence||!timely(s))
         return fail(s,PVR_COMPUTE_SERVICE_ADMISSION),-1;
@@ -389,7 +376,6 @@ int pvr_compute_service_cleanup_begin(struct pvr_compute_service *s,uint64_t dea
        atomic_load_explicit(&s->input_state,memory_order_acquire))return 0;
     s->deadline=deadline;
     if(deadline!=s->service->deadline||pvr_compute_service_admit_mode(s)!=1||
-       SS_STACK_CALL(pvr_compute_job_config.admit, s->config->job->admit)(s->config->job->admission_context,s->config->job)!=1||
        !timely(s))return fail(s,PVR_COMPUTE_SERVICE_ADMISSION);
     uint32_t expected=0,completed;
     if(s->phase==PVR_COMPUTE_SERVICE_COMPLETE) {

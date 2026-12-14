@@ -4,8 +4,7 @@ Status: implemented and host-tested. Physical validation remains open.
 
 The application's main task waits for GPU peer completion, USB diagnostic
 readiness and USB application-buffer retirement with its registered precise
-deadline. Each wait ends by the earlier of the application's finish limit and
-the session's final 10 ms guard. The waiter rechecks the completion predicate
+deadline. The waiter rechecks the completion predicate
 after registering its notification slot, which closes the publication race.
 
 GPU peer completion publishes its release flag before waking the main task.
@@ -22,16 +21,13 @@ between the initial predicate test and notification registration. Reintroducing
 a tick delay makes the idle case fail. `checks/app-usb-service.py` checks the
 single retirement publication after the final lease release.
 
-These checks model event producers and the session clock. They do not qualify
+These checks model event producers and the clock. They do not qualify
 physical USB interrupts, GPU completion timing or idle power.
 
 The public `ss_wait_until` accepts an absolute microsecond deadline in the
-grant's counter epoch. It clips work waits to the immutable application finish
-limit and fails when that limit is exhausted. Preemption between a caller's
-clock observation and the wait cannot move the deadline. Relative `ss_usb_wait`
-calls retain their interval contract, which the storage cut-lifetime diagnostic
-uses through the session cut point. Private retirement waits use their return
-reserve independently of the work limit.
+`ss_counter_ticks()/24` epoch; `UINT64_MAX` waits without a deadline.
+Preemption between a caller's clock observation and the wait cannot move the
+deadline. Relative `ss_usb_wait` calls retain their interval contract.
 
 ## Periodic invalidations use absolute deadlines
 
@@ -69,11 +65,11 @@ counter-bounded busy loop. Those bursts are measurement work rather than a
 device-completion wait.
 
 `apps/event-waits` is a returning native workload that selects both measurements.
-It verifies the granted CPU clocks, runs two declared background phases, waits
+It verifies the CPU clocks, runs two declared background phases, waits
 for every worker to stop and records counts through the public measurement APIs.
 Its phase and stop waits use their original absolute bounds. The selected native
 image links with the declared deadline storage and public measurement calls.
-Its CPU grant follows the [vendor operating-point sequence](cpu-top-opp.md#the-driver-and-the-vendor-sequence).
+Its CPU operating points follow the [vendor operating-point sequence](cpu-top-opp.md#the-driver-and-the-vendor-sequence).
 The workload requires every worker's stop acknowledgment before reading its
 statistics. Physical validation is recorded in [the owner evidence](../evidence/other-owner-events.jsonl).
 
@@ -81,14 +77,14 @@ statistics. Physical validation is recorded in [the owner evidence](../evidence/
 
 The USB host owner registers its deadline slot before starting. A return claim
 that precedes publication of the shared return deadline sleeps until the
-supervisor's notification. The session's final 10 ms guard bounds that wait.
+supervisor's notification.
 Type-C provider and power stop completion notify the host after their local
 restoration proves complete.
 
 An unfinished xHCI halt or GIC interrupt retirement uses a 50 µs absolute retry,
 capped by the shared return deadline. These status transitions have no separate
 completion interrupt. This uses the same retry policy as
-`apps/board/host_irq.c`; [USB host interrupt ownership](../usb2-host.md) describes
+`apps/os/host_irq.c`; [USB host interrupt ownership](../usb2-host.md) describes
 the mask, deactivation and rearm obligations. Expiry or a failed deadline wait
 retains the failure and parks the task. The host still requires controller halt,
 interrupt retirement, buffer release, local platform restoration and both
@@ -110,7 +106,7 @@ the host return checks do not qualify those paths.
 
 The radio owner, which runs the network task ([network-task.md](../network-task.md)),
 blocks on notifications and precise deadlines (`board_radio_owner_wait` in
-`apps/board/radio.c`). The native radio binding uses INTID 194 for command,
+`apps/os/board-radio.c`). The native radio binding uses INTID 194 for command,
 FIFO and card-function events. The owner preserves platform admission and waits
 through the registered deadline facility. Normal and failed shutdown require
 interrupt retirement before controller clocks close. The unbound composition,

@@ -2,7 +2,9 @@
 /* Compares the application helpers that moved onto include/a733_range.h and
  * include/a733_mapping_check.h with the inline code they replaced. Each
  * former form is copied here verbatim apart from the translate callback, and
- * both forms run against the same translation model over many seeds. */
+ * both forms run against the same translation model over many seeds. The
+ * comment above each former form names where it was; most of those standalone
+ * images were deleted on 2026-12-13, and the copies here are their record. */
 #include "a733_mapping_check.h"
 #include "a733_range.h"
 #include <stdio.h>
@@ -100,7 +102,7 @@ static int old_nc(uintptr_t cpu, uint64_t bus, size_t bytes, int descriptor)
     }
     return 1;
 }
-/* apps/board/radio.c separate() */
+/* apps/os/board-radio.c separate() */
 static int old_separate(const void *a,size_t an,const void *b,size_t bn)
 {
     uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;

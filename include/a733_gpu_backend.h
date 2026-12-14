@@ -32,8 +32,8 @@ struct a733_gpu_backend_external {
     /* Optional nonblocking, IRQ-safe current lifetime admission. Exactly 1
      * permits normal access; any other result permanently faults and retains. */
     int (*live)(void *);
-    /* Current absolute session end, including the owner's return reserve.
-     * Zero disables automatic timeout/reset recovery. */
+    /* The absolute end recovery must meet (the OS: OS_NO_DEADLINE_US while
+     * the board is live, apps/os/gpu.c). Zero disables automatic timeout/reset recovery. */
     uint64_t (*recovery_limit)(void *);
 };
 enum a733_gpu_backend_phase { A733_GPU_BACKEND_NEW, A733_GPU_BACKEND_BOUND,

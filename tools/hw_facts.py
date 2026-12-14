@@ -455,8 +455,6 @@ ROUTES = (  # INTID, core, stored (Secure) priority, route-table file and line, 
     (97, 1, 0xd8, 'apps/os/image-tables.c:77', 'every OS image but the probe (OS_NPU_CORE is 1, apps/os/npu.h:6)'),
     (143, 0, 0xd8, 'apps/os/image-tables.c:98-100', 'images with the DMA service, and resident images (I2S)'),
     (95, 0, 0xd8, 'apps/os/image-tables.c:105', 'GPU images (the service core)'),
-    (149, 0, 0xd8, 'apps/isp0/irq.h:26', 'ISP0 image'), (153, 0, 0xd8, 'apps/isp0/irq.h:26', 'ISP0 image'),
-    (161, 0, 0xd8, 'apps/isp0/irq.h:26', 'ISP0 image'),
 )
 LOCAL_VISIBLE = tuple(range(16)) + (27, 30)  # SGIs and the two timer PPIs that source assigns to Non-secure Group 1
 SOURCE_SCALARS = (

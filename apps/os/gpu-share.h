@@ -3,5 +3,5 @@
 #include "sunstone_app.h"
 /* Pure admission: no task creation or device access. owner_name and owner_priority are the main task's. */
 int os_gpu_share_admit(const struct ss_gpu_share *,const char *owner_name,unsigned owner_priority,
-                       const struct ss_grant *,struct ss_grant *);
+                       uint32_t main_core,uint32_t worker_cores,uint32_t *peer_core);
 #endif

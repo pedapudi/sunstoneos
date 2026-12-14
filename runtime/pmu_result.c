@@ -38,19 +38,19 @@ static int snapshot(struct sunstone_pmu_result *out)
     }
     __asm__ volatile("mrs %0, pmccntr_el0\n mrs %1, pmevcntr3_el0\n mrs %2, cntpct_el0"
                      : "=r"(cycles), "=r"(data), "=r"(ticks) :: "memory");
-    *out = (struct sunstone_pmu_result){SUNSTONE_PMU_RESULT_MAGIC, ss_grant()->main_core,
+    *out = (struct sunstone_pmu_result){SUNSTONE_PMU_RESULT_MAGIC, ss_main_core(),
         cycles, ((uint64_t)(uint32_t)h1 << 32) | (uint32_t)lo, (uint32_t)data, ticks};
     return 1;
 }
 
 static void ready(void)
 {
-    const struct ss_grant *g = ss_grant();
-    if (!g || (g->main_core != 2 && g->main_core != 6) || portGET_CORE_ID() != g->main_core) ss_fail(0x7b01);
+    const uint32_t core = ss_main_core();
+    if ((core != 2 && core != 6) || portGET_CORE_ID() != core) ss_fail(0x7b01);
     for (;;) {
-        long state = ulSunstonePmuReady(g->main_core);
+        long state = ulSunstonePmuReady(core);
         if (state == 1) return;
-        if (state < 0 || ss_live() < 0) ss_fail(0x7b02);
+        if (state < 0 || ss_stop_requested()) ss_fail(0x7b02);
         ss_progress();
         vTaskDelay(1);
     }

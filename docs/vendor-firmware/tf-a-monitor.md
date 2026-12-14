@@ -16,9 +16,8 @@ EL3 and GIC setup are in
 [the multicore reference audit](../a733-multicore-reference-audit.md). The
 step-by-step comparisons of CPU and GPU bring-up with this image are in
 [the CPU backsolve](../reference-backsolve-cpu.md) and
-[the GPU backsolve](../reference-backsolve-gpu.md). The SunstoneOS thermal and GPADC service
-described in [`monitor-application.md`](../monitor-application.md) is
-unrelated; it shares only the word "monitor".
+[the GPU backsolve](../reference-backsolve-gpu.md). The deleted SunstoneOS thermal and GPADC
+monitor image was unrelated; it shared only the word "monitor".
 
 ## How facts are cited and labelled
 
@@ -367,7 +366,7 @@ configured (observed, upstream `gicv3_distif_init`, `gicv3_cpuif_enable`).
 
 The distributor reports `GICD_IIDR = 0x0201643b`, GIC-600 r1p6, and each
 redistributor frame `n` reports `GICR_PWRR = n << 8` (confirmed on a board:
-[ROM interrupt-frame reads](../a733-smp-supervised.md#returning-diagnostics)).
+[ROM interrupt-frame reads](../history/a733-smp-supervised-20261214.md#returning-diagnostics)).
 
 ## CPU errata and implementation-defined registers
 
@@ -598,7 +597,7 @@ Secondary power-on is [`cpu_start.c`](../../platform/a733/cpu_start.c).
    BL31 writes `0xffff` to `0x04601020` and `0x04024020` (`@0xc458`,
    `@0xc460`). A FEL-booted SunstoneOS image inherits their reset value. This
    affects the DMA0 consumers in
-   [the DMA pool session](../dma-pool-session.md) and the DMA1 analysis in
+   [the DMA pool](../dma-pool.md) and the DMA1 analysis in
    [the DMA document](../dma.md#dma1-request-routing-remains-unresolved).
 3. **The CCU and PRCM security switches gate Nonsecure clock writes.**
    `CCMU_SEC_SWITCH_REG = 7` makes PLL, bus and MBUS registers Nonsecure;

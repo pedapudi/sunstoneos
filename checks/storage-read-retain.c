@@ -11,9 +11,6 @@ int main(void)
  atomic_store(&m.platform.busy,1);
  assert(a733_mmc_platform_retain(&m.platform)==A733_MMC_BUSY&&!m.platform.fault);
  atomic_store(&m.platform.busy,0);
- m.platform.update=(void *)1;
- assert(a733_mmc_platform_retain(&m.platform)==A733_MMC_INVALID&&!m.platform.fault);
- m.platform.update=NULL;
  assert(a733_clock_acquire(&m.power.clocks,42,m.platform.shared,A733_CLOCK_SDC0,1000000,&m.platform.clock)==A733_CLOCK_OK);
  assert(a733_rail_acquire(&m.power.rails,42,A733_RAIL_BIT(A733_RAIL_DCDC1),0,1000000,&m.platform.rail)==A733_RAIL_PENDING);
  uint8_t borrowed[512]={7};m.platform.core.borrowed=borrowed;m.platform.core.borrowed_bytes=512;

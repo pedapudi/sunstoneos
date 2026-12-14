@@ -797,7 +797,7 @@ unsigned umem_for_each(struct umem *u, uint16_t owner, int (*fn)(void *, const s
         if ((t->e.flags & E_FREE) || t->e.owner != owner) continue;
         struct umem_extent e = {t->e.base, t->e.bytes, t->e.owner, t->e.policy, t->e.access};
         ++n;
-        if (fn(ctx, &e)) break;
+        if (SS_STACK_CALL(umem_for_each.fn, fn)(ctx, &e)) break;
     }
     unlock(u);
     return n;

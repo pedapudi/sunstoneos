@@ -178,14 +178,14 @@ def main():
     a = module('board_read_access', tools / 'usb-access.py')
     fel = Path.home() / '.cache/sunstoneos/build/sunxi-a733/sunxi-fel'
     evidence = b.unique_directory(evidence)
-    r = {'schema': 'board-read-session-v1', 'complete': False, 'launch_attempted': False, 'physical_access': True,
+    r = {'schema': 'board-read-run-v1', 'complete': False, 'launch_attempted': False, 'physical_access': True,
          'reader_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
          'words_sha256': hashlib.sha256(raw).hexdigest(), 'tool_sha256': b.digest(fel),
          'transactions': [], 'words': {}, 'skipped': [],
          'scratch_restored': False}
 
     def save():
-        b.save_json(evidence / 'session.json', r)
+        b.save_json(evidence / 'run.json', r)
 
     with a.board_lock() as node:
         a.require_session(node)

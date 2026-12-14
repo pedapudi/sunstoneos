@@ -21,7 +21,7 @@
  *                 with the first fault kept. */
 #include "host_rtos.h"
 #include "os.h"
-#include "../apps/board/application.h"
+#include "../apps/os/board.h"
 #include "a733_video_h264_encode.h"
 #include "application.h"
 #include "a733_gpu_resources.h"
@@ -48,10 +48,7 @@ static struct a733_gpu_resource_client encode_client={.id=16};
 struct board_provider providers={
     .shared.gpu={.clients=&encode_client,.client_count=1,.initialized=1},
 };
-static struct os_session session;
 static int live=1,detached,model_closes,model_close_faulted,model_opens,iommu_scan_result=1;
-const struct os_session *os_session_admitted(void){return &session;}
-int os_granted(unsigned m){(void)m;return 0;}
 unsigned os_pck_media_client(enum os_pck_media_client role){assert(role==OS_PCK_VIDEO_ENCODE);return encode_client.id;}
 const struct a733_gpu_resource_lease *a733_gpu_resources_client(
     const struct a733_gpu_resource_manager *m,unsigned id)
@@ -60,15 +57,23 @@ const struct a733_gpu_resource_lease *a733_gpu_resources_client(
     return &m->clients[0].lease;
 }
 int board_live(void *p){(void)p;return live;}
-const struct ss_grant *ss_grant(void){
-    static struct ss_grant g={.devices=SS_DEVICE_VIDEO_ENCODE,.finish_by_us=900000000u};return &g;}
-unsigned board_session_lifetime(void){return A733_LIFETIME_RETURN;}
+/* The boot record names the clock handoff; the service table records the open (apps/os/services.c). */
+static struct os_boot boot_record={.generation=1};
+const struct os_boot *os_boot(void){return &boot_record;}
+static unsigned service_opens,service_ready;
+int os_service_open(enum os_service s){assert(s==OS_SERVICE_VIDEO_ENCODE);++service_opens;return 0;}
+void os_service_ready(enum os_service s){assert(s==OS_SERVICE_VIDEO_ENCODE);++service_ready;}
 static uint64_t model_return_deadline,model_open_ready_at,model_open_limit,model_close_limit;
 static unsigned model_open_calls,model_open_cancelled;
 uint64_t os_stop_deadline_us(void){return model_return_deadline;}
 uint64_t ss_counter_ticks(void){return host_counter();}
 int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller){(void)q;(void)caller;printf("quiesce fault site %#x value %#x\n",site,value);return 0;}
+/* The model's faults are the stop's to report (the quiesce step): no record or containment outside one
+ * (apps/os/device-fault.h os_device_fail, os_device_contain). */
+int os_quiesce_stopping(const struct os_quiesce *q){(void)q;return 1;}
+int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
+{(void)order;return os_quiesce_fault(q,site,value,caller);}
 void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
@@ -162,13 +167,19 @@ int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
     return *base?SS_MEMORY_OK:SS_MEMORY_NO_SPACE;
 }
 int os_memory_held_release(void *base){free(base);return SS_MEMORY_OK;}
-static struct large_slot slots[2];
-const struct large_slot *os_large_slot(unsigned i){return i<2?&slots[i]:NULL;}
+/* The application's two memories, as ss_memory_acquire returned them: the pictures it reads and the files it writes. */
+static struct {uintptr_t base;uint64_t bytes;} slots[2];
+int os_large_extent(uint64_t address,uint64_t *base,uint64_t *bytes,unsigned *access)
+{
+    for(unsigned i=0;i<2;++i)if(slots[i].base&&address>=slots[i].base&&address-slots[i].base<slots[i].bytes){
+        *base=slots[i].base;*bytes=slots[i].bytes;*access=SS_ACCESS_READ|SS_ACCESS_WRITE;return 1;}
+    return 0;
+}
 #define SLOT_IN 0x200000u
 #define SLOT_OUT 0x100000u
 static void make_slot(unsigned i,uint64_t bytes){
     void *p=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);assert(p!=MAP_FAILED);
-    slots[i]=(struct large_slot){.base=(uintptr_t)p,.bytes=bytes,.index=i,.flags=SS_LARGE_WRITE,.state=SS_LARGE_READY};}
+    slots[i].base=(uintptr_t)p;slots[i].bytes=bytes;}
 
 /* The model's functions take the place of the unit core's (the check's object comes first at link time, -Wl,--allow-multiple-definition).
  * --- the encoder's register window, model ---------------------------------------------------------------------------------- */
@@ -228,7 +239,7 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#c);abort();}}while(0)
 static int app_call(int (*f)(void)){for(unsigned i=0;i<2000;++i){const int r=f();if(r)return r;ss_video_encode_wait(10000);}CHECK(!"call did not finish");return 0;}
 static struct ss_video_encode_job job(unsigned k,unsigned w,unsigned h,unsigned codec,unsigned flags){
-    struct ss_video_encode_job j={.input_region=0,.output_region=1,.input_offset=(uint64_t)(k%4)*SLOT_IN,.output_offset=(uint64_t)(k%4)*SLOT_OUT,
+    struct ss_video_encode_job j={.input_base=slots[0].base,.output_base=slots[1].base,.input_offset=(uint64_t)(k%4)*SLOT_IN,.output_offset=(uint64_t)(k%4)*SLOT_OUT,
         .input_bytes=w*h*3/2,.output_bytes=SLOT_OUT,.format=SS_VIDEO_FORMAT_NV12,.width=w,.height=h,.quality=codec?0:75,.stride=w,.flags=flags,.codec=codec};
     return j;}
 static void fill(unsigned k,unsigned w,unsigned h,uint8_t mark){memset((uint8_t *)(uintptr_t)slots[0].base+(uint64_t)(k%4)*SLOT_IN,mark,(size_t)w*h*3/2);}
@@ -289,11 +300,11 @@ static void open_service(int (*open)(void)){
     const int r=app_call(open);
     if(r!=1){uint32_t st=0,v=0;(void)ss_video_encode_fault(&st,&v);fprintf(stderr,"open answered %d, fault step %u value %#x\n",r,st,v);}
     CHECK(r==1);
+    CHECK(service_opens&&service_ready); /* the open is recorded and the service marked running */
 }
 static void test(void *arg){
     const char *name=arg;
-    board.session.deadline_us=1000000000ull;session.board.generation=1;session.board.fabric[1]=session.board.fabric[2]=0x80000000u;
-    for(unsigned i=0;i<3;++i)session.board.fabric_hz[i]=24000000u;providers.domains.self=&providers.domains;
+    providers.domains.self=&providers.domains;
     providers.shared.pmic.pmic_bus_ops.now=pmic_now;
     if(!strcmp(name,"open-deadline")){
         CHECK(os_video_encode_start()==1);

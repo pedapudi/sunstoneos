@@ -5,6 +5,7 @@
 #include "workload.h"
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <vulkan/vk_icd.h>
 
 static struct compute_transfer_result result;
@@ -23,40 +24,60 @@ static uint64_t read_kicks(void)
 }
 
 void vulkan_compute_transfer_init(void);
-void vulkan_compute_transfer_main(const struct ss_grant *);
+void vulkan_compute_transfer_main(void);
 
 void vulkan_compute_transfer_init(void)
 {
     ss_main_task(2, 2u << 20, SS_CORE(6));
 }
 
-void vulkan_compute_transfer_main(const struct ss_grant *grant)
+/* The largest result is a comparison's two filter records; the OS's fixed record holds 48 bytes. */
+const uint32_t ss_result_bytes = sizeof(filter);
+
+/* Read the whole file at path into heap memory: its size, or a negated errno value (-ENOENT when it is absent). */
+static long load(const char *path, void **base)
 {
-    const struct ss_span *shader = grant->regions;
-    if (grant->main_core != 6 || !(grant->devices & SS_DEVICE_GPU) ||
-        (grant->region_count != 1 && grant->region_count != 2) ||
-        shader->bytes < 20 || (shader->bytes & 3) || ((uintptr_t)shader->base & 3))
+    uint64_t size = 0;
+    int directory = 0;
+    const int rc = ss_file_stat(path, &size, &directory);
+    if (rc) return rc;
+    if (directory || !size || !(*base = malloc((size_t)size))) return -1;
+    const int fd = ss_file_open(path, SS_FILE_READ);
+    if (fd < 0) return fd;
+    const long got = ss_file_read(fd, 0, *base, (size_t)size);
+    (void)ss_file_close(fd);
+    return got == (long)size || got < 0 ? got : -1;
+}
+
+void vulkan_compute_transfer_main(void)
+{
+    /* The SPIR-V shader, and an optional four-byte mode selector (fp16, fir1 to fir5) that selects a filter run. */
+    void *shader = NULL, *selector = NULL;
+    if (ss_storage_files(1, 512) < 0) ss_fail(1);
+    const long bytes = load("/input/shader.spv", &shader);
+    const long mode_bytes = load("/input/mode", &selector);
+    if (ss_main_core() != 6 || bytes < 20 || (bytes & 3) || (mode_bytes < 0 && mode_bytes != -ENOENT))
         ss_fail(1);
     if (setenv("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1)) ss_fail(2);
-    if (grant->region_count == 2) {
-        const char *mode_label = shader[1].base;
-        const int is_fp16 = shader[1].bytes == 4 && !memcmp(mode_label, "fp16", 4);
-        const int is_fir = shader[1].bytes == 4 && !memcmp(mode_label, "fir", 3) &&
+    if (mode_bytes > 0) {
+        const char *mode_label = selector;
+        const int is_fp16 = mode_bytes == 4 && !memcmp(mode_label, "fp16", 4);
+        const int is_fir = mode_bytes == 4 && !memcmp(mode_label, "fir", 3) &&
             mode_label[3] >= '1' && mode_label[3] <= '5';
         if (!is_fp16 && !is_fir) ss_fail(3);
         while (!ss_clock_ready() || ss_throttled()) {
-            if (ss_live() < 0 || now_us() >= grant->finish_by_us) ss_fail(4);
+            if (ss_stop_requested()) ss_fail(4);
             ss_progress();
             ss_wait_until(now_us() + 1000);
         }
         if (is_fp16) {
-            compute_fp16_run(vk_icdGetInstanceProcAddr, shader->base, shader->bytes, now_us, read_kicks, filter);
+            compute_fp16_run(vk_icdGetInstanceProcAddr, shader, (size_t)bytes, now_us, read_kicks, filter);
             ss_finish(filter, sizeof(*filter));
         }
         const enum compute_filter_mode mode = mode_label[3] - '1';
-        compute_filter_run(vk_icdGetInstanceProcAddr, shader->base, shader->bytes, mode, now_us, read_kicks, filter);
+        compute_filter_run(vk_icdGetInstanceProcAddr, shader, (size_t)bytes, mode, now_us, read_kicks, filter);
         ss_finish(filter, sizeof(*filter) * compute_filter_cohorts(mode));
     }
-    compute_transfer_run(vk_icdGetInstanceProcAddr, shader->base, shader->bytes, &result);
+    compute_transfer_run(vk_icdGetInstanceProcAddr, shader, (size_t)bytes, &result);
     ss_finish(&result, sizeof(result));
 }

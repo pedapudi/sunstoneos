@@ -152,12 +152,10 @@ static void initialize(void)
     assert(pvr_compute_queue_client_bind(&q, submitters, sizeof(submitters)/sizeof(submitters[0])));
 #endif
 }
-/* apps/os/grants.c (declared in apps/os/os.h, which this fixture does not include). */
+/* apps/os/application.c (declared in apps/os/os.h, which this fixture does not include); checks/gpu-clients.py compiles
+ * these functions alone. */
 uint32_t os_worker_cores(unsigned main_core);
 unsigned os_first_worker(unsigned main_core);
-struct os_session;
-/* The session is not admitted here: apps/os/grants.c, which names the worker cores of a main core, links without it. */
-const struct os_session *os_session_validated(void){return NULL;}
 #ifndef GPU_CLIENT_BASELINE
 /* The worker's effect: it publishes the completion record, then returns the slot. */
 static void complete(unsigned client,unsigned sequence,unsigned result)
@@ -168,26 +166,27 @@ static void complete(unsigned client,unsigned sequence,unsigned result)
     assert(xQueueSend(v.completions,&r,0)==pdTRUE);
     atomic_store(v.sequence,sequence);atomic_store(v.slot_state,PVR_COMPUTE_QUEUE_IDLE);
 }
-static void peer_entry(const struct ss_grant *g){(void)g;}
+static void peer_entry(void){}
 static void admission(void)
 {
     struct gpu_queue_program program={0};
     struct ss_gpu_share share={"peer",2,4096,peer_entry,&program};
     /* A main task on core 2 (a Cortex-A55 core) has the other A55 cores as worker cores, and the peer takes its first. */
-    struct ss_grant grant={.devices=SS_DEVICE_GPU,.main_core=2,.worker_cores=os_worker_cores(2)},out;
-    assert(os_gpu_share_admit(&share,"owner",2,&grant,&out));
-    assert(out.main_core==os_first_worker(2)&&out.main_core==3&&out.worker_cores==0&&out.devices==SS_DEVICE_GPU);
+    uint32_t workers=os_worker_cores(2),core=8;
+    assert(os_gpu_share_admit(&share,"owner",2,2,workers,&core));
+    assert(core==os_first_worker(2)&&core==3);
     share.stack_bytes=32768;
-    assert(os_gpu_share_admit(&share,"owner",2,&grant,&out));
-    grant.worker_cores &= ~(1u << out.main_core);
-    assert(os_gpu_share_admit(&share, "owner", 2, &grant, &out) && out.main_core == 4);
-    for(unsigned i=0;i<14;++i){struct ss_gpu_share a=share;struct ss_grant g=grant;unsigned owner_priority=2;const char *owner="owner";
-        switch(i){case 0:g.worker_cores=0;break;case 1:g.worker_cores=1u<<31;break;case 2:g.worker_cores=1u<<2;break;
-        case 3:g.devices=0;break;case 4:g.main_core=8;break;case 5:g.worker_cores=1u<<6;break;   /* outside its granted cluster */
-        case 6:a.stack_bytes=16392;break;case 7:a.stack_bytes=8;break;case 8:a.stack_bytes=24;break;
-        case 9:a.name="Peer";break;case 10:a.name="peer_x";break;case 11:a.priority=3;break;case 12:owner="peer";break;
-        case 13:a.program=NULL;break;}
-        assert(!os_gpu_share_admit(&a,owner,owner_priority,&g,&out));
+    assert(os_gpu_share_admit(&share,"owner",2,2,workers,&core));
+    workers &= ~(1u << core);
+    assert(os_gpu_share_admit(&share,"owner",2,2,workers,&core) && core == 4);
+    for(unsigned i=0;i<13;++i){struct ss_gpu_share a=share;uint32_t main_core=2,w=workers;unsigned owner_priority=2;const char *owner="owner";
+        switch(i){case 0:w=0;break;case 1:w=1u<<31;break;case 2:w=1u<<2;break;
+        case 3:main_core=8;break;case 4:w=1u<<6;break;   /* outside the main core's cluster */
+        case 5:a.stack_bytes=16392;break;case 6:a.stack_bytes=8;break;case 7:a.stack_bytes=24;break;
+        case 8:a.name="Peer";break;case 9:a.name="peer_x";break;case 10:a.priority=3;break;case 11:owner="peer";break;
+        case 12:a.program=NULL;break;}
+        core=8;
+        assert(!os_gpu_share_admit(&a,owner,owner_priority,main_core,w,&core)&&core==8);
     }
 }
 #endif

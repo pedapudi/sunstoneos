@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the Bluetooth peripheral fixture through this host's BlueZ central.
 
-Start with system Python before building the session. The tool publishes its
-28-byte input once LE discovery is active. It connects only to the advertiser
+Start with system Python before submitting the run. The tool publishes its
+28-byte input, which the board reads as /input/peer, once LE discovery is active. It connects only to the advertiser
 carrying the input's random nonce in its Service Data. Its JSON record holds operation
 results and timings without device identifiers or attribute values.
 """

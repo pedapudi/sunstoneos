@@ -37,24 +37,25 @@ int pvr_compute_queue_clients_idle(struct pvr_compute_queue *q){return !q->owed;
 /* Referenced by the compute-queue paths that no thermal case reaches; the sanitizer's global
  * registration keeps the reference alive. */
 int board_live(void *unused)
-{(void)unused;return !atomic_load(&board.fatal)&&time_us<board.session.deadline_us&&time_us<atomic_load(&board.live_until);}
+{(void)unused;return !atomic_load(&board.fatal);}
 int os_thermal_throttled(void){return throttled;}
 uint64_t pvr_gpu_service_epoch(const struct pvr_gpu_service *s)
 {check(s == &gpu.service, 56); return model_epoch;}
 uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
 {return atomic_load(&r->completed);}
-/* The supervised lifetime: the returning cutoff (apps/os/cpu-return.c) is outside this model and its branch is not taken. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-uint64_t os_cpu_return_cutoff(void){return UINT64_MAX;}
-/* Link the actual registry, with no return requested in this supervised
- * thermal model. Its retained descriptor also references terminal callbacks;
- * reaching those callbacks is outside the model and fails the case. */
+/* The GPU is an optional service (apps/os/os-services.h): each open marks it opened, and each completed OPEN or
+ * RENDER_OPEN publishes it running. The service registry (apps/os/services.c) is outside this model. */
+static unsigned service_opens, service_ready;
+int os_service_open(enum os_service s){check(s==OS_SERVICE_GPU,66);++service_opens;return service_ready?1:0;}
+void os_service_ready(enum os_service s){check(s==OS_SERVICE_GPU,67);++service_ready;}
+/* Link the actual registry, with no stop requested in this thermal model. Its
+ * retained descriptor also references terminal callbacks; reaching those
+ * callbacks is outside the model and fails the case. */
 int os_stop_requested(void){return 0;}
 /* The quiesce step's application test and the untouched proof run only in a stop, which this model never requests. */
 int os_application_finished(void){check(0,44);return 0;}
 TaskHandle_t os_application_main_task(void){check(0,45);return NULL;}
 const struct ss_application ss_application={0};
-const struct ss_grant *ss_grant(void){check(0,41);return NULL;}
 unsigned pvr_gpu_service_quiesce(struct pvr_gpu_service *s,uint64_t deadline)
 {(void)s;(void)deadline;check(0,42);return 3;}
 int a733_gpu_backend_stopped(struct a733_gpu_backend *b,struct pvr_gpu_service *s)
@@ -169,14 +170,13 @@ static void scenario(void *unused)
 {
     (void)unused;
     os_gpu_client_task=xTaskGetCurrentTaskHandle();
-    gpu.started=gpu.opened=1;gpu.epoch=1;gpu.component=&gpu.session.component;
-    board.session.deadline_us=60000000;atomic_store(&board.live_until,3000000);
+    gpu.started=gpu.opened=1;gpu.epoch=1;gpu.component=&gpu.queue.component;
     if(mode==0){
         for(unsigned i=0;i<2;++i){
             throttled=1;check(caller(thermal_entry)==0&&gpu.parked&&!gpu.opened&&!atomic_load(&gpu.waiting),11);
             throttled=0;check(caller(thermal_entry)==1&&!gpu.parked&&gpu.opened&&!atomic_load(&gpu.waiting),12);
         }
-        check(opens==2&&closes==2&&gpu.epoch==3,13);
+        check(opens==2&&closes==2&&gpu.epoch==3&&service_opens==2&&service_ready==2,13);
         /* Each close waits once for the published STOPPED phase, then reads one record. */
         check(polls==2&&event_waits==2&&event_wakes==2&&!deadline_wakes,18);
     }else if(mode==1||mode==2||mode==6){
@@ -196,8 +196,8 @@ static void scenario(void *unused)
               event_waits==1&&deadline_wakes==1&&!event_wakes,20);
     }else if(mode==4){check(caller(thermal_entry)==-1&&!sends,21);}
     else if(mode==5){
-        atomic_store(&board.live_until,time_us);check(caller(thermal_entry)==-1&&!sends,22);
-        atomic_store(&board.live_until,3000000);check(caller(thermal_entry)==-1&&!sends&&gpu.failed,25);
+        atomic_store(&board.fatal,1);check(caller(thermal_entry)==-1&&!sends,22);
+        atomic_store(&board.fatal,0);check(caller(thermal_entry)==-1&&!sends&&gpu.failed,25);
     }else if(mode>=7&&mode<=14){
         if(mode==12)pending=PVR_GPU_SERVICE_STATUS+1;
         if(mode==8)busy=1;
@@ -223,7 +223,7 @@ static void scenario(void *unused)
              * publication, one wait ends at the window's end and no STATUS is sent. */
             if(mode==14)check(xTaskGetTickCount()>=1000&&time_us==1000100&&last_until==1000100&&
                               closes==1&&!polls&&event_waits==1&&deadline_wakes==1&&!event_wakes,37);
-            atomic_store(&board.fatal,0);atomic_store(&board.live_until,3000000);
+            atomic_store(&board.fatal,0);
             check(!caller(retire_entry)&&caller(thermal_entry)==-1&&sends==before,38);
         }
     }else if(mode==15){
@@ -234,7 +234,7 @@ static void scenario(void *unused)
         check(time_us==1000100&&event_waits==2&&event_wakes==1&&deadline_wakes==1,45);
     }else if(mode==16){
         gpu.opened=0;gpu.epoch=model_epoch=0;model_phase=PVR_GPU_SERVICE_COLD;
-        check(os_gpu_vulkan_deadline()==2990000,58);
+        check(os_gpu_vulkan_deadline()==OS_NO_DEADLINE_US,58);
         host_call(other_task,render_open_entry,NULL);
         check(result_value==SS_GPU_VK_REFUSED&&!sends,59);
         gpu.manual_closed=1;check(os_gpu_vulkan_open()==SS_GPU_VK_REFUSED&&!sends,60);gpu.manual_closed=0;
@@ -242,9 +242,9 @@ static void scenario(void *unused)
         atomic_store(&gpu.component->create_pending,1);
         check(os_gpu_vulkan_open()==SS_GPU_VK_PENDING&&!sends,62);
         atomic_store(&gpu.component->create_pending,0);
-        check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&gpu.opened&&gpu.epoch==1&&opens==1,63);
+        check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&gpu.opened&&gpu.epoch==1&&opens==1&&service_ready==1,63);
         check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&sends==1&&!gpu.component->create_done,64);
-        atomic_store(&board.live_until,time_us);
+        atomic_store(&board.fatal,1);
         check(!os_gpu_vulkan_deadline()&&os_gpu_vulkan_open()==SS_GPU_VK_LOST&&sends==1,65);
     }else check(0,23);
     }

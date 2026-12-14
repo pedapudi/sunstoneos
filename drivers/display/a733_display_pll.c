@@ -5,6 +5,7 @@
  */
 #include "a733_display_pll.h"
 #include "a733_range.h"
+#include "a733_fault_order.h"
 #include <stddef.h>
 #include <string.h>
 
@@ -98,7 +99,7 @@ static const struct baseline_word baseline[]={
 enum {ENTER,AUTHORIZE,BASELINE,PROFILE,PROGRAM,FILTER,SETTLE,FINAL_BASELINE,
     FINAL_PROFILE,FINAL_AUTHORIZE,FINAL_BARRIER,LEAVE};
 static void fail(struct a733_display_pll *p,enum a733_display_pll_error e)
-{if (!p->fault) p->error=e;p->fault=1;}
+{if (!p->fault) {p->error=e;(void)a733_fault_order_take(&p->fault_order);}p->fault=1;}
 static int timely(struct a733_display_pll *p)
 {
     uint64_t n=0;

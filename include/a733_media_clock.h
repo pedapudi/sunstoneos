@@ -21,15 +21,15 @@ struct a733_media_clock_config {
     uint32_t fabric[3], rate_hz[3]; /* Masked AHB/NSI/MBUS selectors and rates. */
 };
 enum a733_media_clock_result { A733_MEDIA_PENDING, A733_MEDIA_BUSY,
-    A733_MEDIA_PREPARED, A733_MEDIA_RETAINED, A733_MEDIA_INVALID };
+    A733_MEDIA_PREPARED, A733_MEDIA_RETAINED, A733_MEDIA_INVALID,
+    A733_MEDIA_REFUSED /* Nothing touched; refusal names why (a733_clock_rise). */ };
 struct a733_media_clock_ops {
     int (*now_us)(void *,uint64_t *);
     /* 1 authenticated; 0 pending without mutation; any other result fails.
      * Authenticate owner/handoff, the exact live common token and borrowed PCK
      * lease, inherited supplies/operating points, all selected-domain writers,
      * local quiescence, reset safety, Device mappings and independent recovery
-     * or an image-owned supervised retained session under
-     * docs/a733-smp-supervised.md. Initial transaction drain remains required;
+     * (the armed WDT0). Initial transaction drain remains required;
      * manual power removal permits no table, buffer or resource reuse.
      * IOMMU mode also reserves VI, DE_SYS and VE_DEC against known native masters.
      * IOMMU additionally requires both banks disabled, inherited tables resolved,
@@ -65,6 +65,10 @@ struct a733_media_clock {
     uint32_t selected_mhz[3];
     unsigned pck_client, stage, step;
     unsigned initialized, fault, held, wrote;
+    uint32_t changed;     /* changes[] entries this driver wrote, bit per entry: the ones a fault turns back off. */
+    uint32_t fault_order; /* a733_fault_order number of the first fault; 0 while healthy. */
+    unsigned contained;   /* 1 once a fault left every block it enabled gated and in reset; 0: may still be clocked. */
+    unsigned refusal;     /* A733_CLOCK_REFUSE_NO_TEMPERATURE when the start was refused for it. */
 };
 /* Zero private storage once. Config, ops, registry, manager and object must be
  * disjoint and remain alive. All callbacks are bounded, task-only, non-reentrant,
@@ -81,6 +85,12 @@ int a733_media_clock_init(struct a733_media_clock *,const struct a733_media_cloc
 enum a733_media_clock_result a733_media_clock_poll(struct a733_media_clock *);
 /* Serialized, callback-free completion observation. No physical revalidation. */
 int a733_media_clock_prepared(const struct a733_media_clock *);
+/* A fault of the media clock or of the successor holding its token: under the register mutex (held, or entered once
+ * with a short bound of its own), close the module and bus gates this driver opened and assert the resets it released,
+ * newest first, each read back; then retain the mutex. PLLs, fabric words and PCK domains are only read by this
+ * driver and stay as they are. Stops at the first refused step. Sets and returns contained. Restart is
+ * a733_media_clock_init on zeroed storage, then polls. */
+int a733_media_clock_contain(struct a733_media_clock *);
 /* No release API: prepared or faulted clocks and authority remain retained.
  * PREPARED is a historical initialization result, not a current readiness scan.
  * BUSY can mean registry fault retention is pending; retry metadata polling.

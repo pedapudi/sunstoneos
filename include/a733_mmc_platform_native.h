@@ -2,7 +2,6 @@
 #define SUNSTONE_A733_MMC_PLATFORM_NATIVE_H
 #include "a733_mmc_platform.h"
 #include "a733_mmc_read.h"
-#include "a733_storage_update.h"
 #include "a733_storage_bounds.h"
 struct a733_platform_locks;
 struct a733_mmc_platform_native {
@@ -12,7 +11,6 @@ struct a733_mmc_platform_native {
     int (*admit)(void *,const struct a733_mmc_platform_config *,const struct a733_clock_token *);
     enum sunxi_mmc_kind kind;
     enum a733_mmc_emmc_host emmc_host;
-    struct a733_storage_update *update;
     const struct a733_storage_bounds *bounds; /* Bounded descriptor-DMA writer; write-capable builds only. */
     uint32_t write_dma_blocks; /* Derived from the bound platform's descriptor area. */
     unsigned initialized;
@@ -57,7 +55,8 @@ static inline int a733_mmc_platform_native_address_selected(enum sunxi_mmc_kind 
         }
     }
     if(a==0x02000040||a==0x02000048||a==0x02000070||a==0x07090160)return !writing;
-    if(a==0x03400198)return 1;
+    /* GICD_ICENABLER, ICPENDR and ICACTIVER of the controller's interrupt (the native adapter admits its bit only). */
+    if(a==0x03400198||a==0x03400298||a==0x03400398)return 1;
     return !writing&&(a==0x03400000||a==0x03400118||a==0x03400218||a==0x03400318);
 }
 static inline int a733_mmc_platform_native_address(enum sunxi_mmc_kind kind,uintptr_t a,unsigned writing)
@@ -71,29 +70,6 @@ int a733_mmc_platform_native_init(struct a733_mmc_platform_native *,
 int a733_mmc_platform_native_init_selected(struct a733_mmc_platform_native *,
     struct a733_platform_locks *,void *owner_task,enum sunxi_mmc_kind,enum a733_mmc_emmc_host,
     int (*admit)(void *,const struct a733_mmc_platform_config *,const struct a733_clock_token *),void *);
-/* Exact data-write boundary used by the native adapter after task/mutex
- * admission. It adds no write authority to the default aperture filter. */
-static inline int a733_mmc_platform_native_transfer_allowed(enum sunxi_mmc_kind kind,
-    enum a733_mmc_emmc_host host,const struct a733_storage_update *u,uintptr_t a,uint32_t v)
-{
-#ifdef SUNXI_MMC_READ_ONLY
-    (void)kind;(void)host;(void)u;(void)a;(void)v;return 0; /* A read-only core links no write boundary. */
-#else
-    return u&&u->platform&&u->platform->config.kind==kind&&u->platform->config.emmc_host==host&&
-        a733_storage_update_mmio(u,a,v);
-#endif
-}
-/* The same boundary for one FIFO write burst of count words. */
-static inline int a733_mmc_platform_native_fifo_allowed(enum sunxi_mmc_kind kind,
-    enum a733_mmc_emmc_host host,const struct a733_storage_update *u,uintptr_t a,unsigned count)
-{
-#ifdef SUNXI_MMC_READ_ONLY
-    (void)kind;(void)host;(void)u;(void)a;(void)count;return 0;
-#else
-    return u&&u->platform&&u->platform->config.kind==kind&&u->platform->config.emmc_host==host&&
-        a733_storage_update_fifo(u,a,count);
-#endif
-}
 /* The adapter's rule for a write of `v` to the SMHC module register whose current value is `old`, with the controller bus register at
  * `bus`: only the module's own fields change; the running settings of the profile are admitted; and the terminal close, which restores
  * the inherited setting, is admitted for the high-speed and UHS-I profiles only once the module is off (neither value has bit 31) and the
@@ -115,9 +91,6 @@ static inline int a733_mmc_platform_native_module_write_allowed(enum sunxi_mmc_k
     /* Terminal close: the exact inherited factors, only after module and bus are off with reset asserted. */
     return (profile==SUNXI_MMC_SD_HIGH_SPEED4||uhs)&&!((old|v)&UINT32_C(0x80000000))&&!(bus&UINT32_C(0x10001));
 }
-/* Bind once after the actual service owns this exact platform. Existing native
- * initialization and address helper remain read-only until this binding. */
-int a733_mmc_platform_native_bind_update(struct a733_mmc_platform_native *,struct a733_storage_update *);
 /* Bind once the runner-admitted bounds object (a733_storage_bounds.h). CMD25 and the write threshold register are
  * then writable, each only while the object is verified and the command's whole sector range lies in a write range.
  * The binding refuses unless the platform that owns this adapter has identified an SD card addressed by sector: the

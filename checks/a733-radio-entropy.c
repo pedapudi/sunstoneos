@@ -19,7 +19,7 @@ static struct a733_radio_entropy *live_adapter;
 static struct model *live_model;
 static unsigned give_fault,pool_calls;
 struct backing {struct model model;StaticSemaphore_t mutex;struct a733_counter_clock clock;};
-struct qualification {struct a733_ce_session *engine;unsigned calls,accepted;};
+struct qualification {struct a733_ce_engine *engine;unsigned calls,accepted;};
 TaskHandle_t xTaskGetCurrentTaskHandle(void) {return current;}
 BaseType_t xTaskGetSchedulerState(void) {return scheduler;}
 int a733_counter_clock_now(void *cookie,uint64_t *value)
@@ -33,11 +33,11 @@ BaseType_t xQueueGenericSend(QueueHandle_t queue,const void *item,TickType_t wai
     (void)position;assert(queue && !item && !wait && mutex_owner==current);++pool_calls;
     mutex_owner=NULL;
     if(give_fault && live_adapter->staged) {
-        give_fault=0;assert(a733_clock_retain(&live_model->registry,&live_model->token)==A733_CLOCK_FAULT);
+        give_fault=0;assert(a733_clock_retain(&live_model->registry,&live_model->token)==A733_CLOCK_OK);
     }
     return pdTRUE;
 }
-static int qualified(void *cookie,const struct a733_ce_session *e,uint64_t record)
+static int qualified(void *cookie,const struct a733_ce_engine *e,uint64_t record)
 {struct qualification *q=cookie;assert(e==q->engine && record==19);++q->calls;return q->accepted;}
 static void init(struct backing *b,struct qualification *q,struct a733_radio_entropy *a)
 {
@@ -118,23 +118,23 @@ int main(void)
         assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_PENDING);
     }
     assert(a.active && b.model.service.filled==32);
-    assert(a733_clock_retain(&b.model.registry,&b.model.token)==A733_CLOCK_FAULT);
+    assert(a733_clock_retain(&b.model.registry,&b.model.token)==A733_CLOCK_OK);
     reads=b.model.reads;writes=b.model.writes;current=IP;memset(out,0xa5,sizeof(out));
     assert(!a733_radio_entropy_bytes(&a,out,32));unchanged(out,sizeof(out));
     current=OWNER;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_RETAINED);
-    assert(b.model.reads==reads && b.model.writes==writes);
+    contained(&b.model,reads,writes);
     cleared(b.model.service.staging,sizeof(b.model.service.staging));cleared(a.reservoir,sizeof(a.reservoir));
 
     /* Another typed client's fault is visible while that client still holds the pool. */
     init(&b,&q,&a);assert(fill(&b,&a)==A733_RADIO_ENTROPY_READY);
     reads=b.model.reads;writes=b.model.writes;current=OTHER;mutex_owner=OTHER;
-    assert(a733_ce_session_retain(b.model.service.engine)==A733_CE_RETAINED);
-    assert(atomic_load(&b.model.service.engine->fault) && atomic_load(&b.model.registry.failed));
+    assert(a733_ce_engine_retain(b.model.service.engine)==A733_CE_RETAINED);
+    assert(atomic_load(&b.model.service.engine->fault) && !atomic_load(&b.model.registry.failed));
     current=IP;memset(out,0xa5,sizeof(out));assert(!a733_radio_entropy_bytes(&a,out,32));unchanged(out,sizeof(out));
     current=OWNER;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_BUSY && atomic_load(&a.fault));
     mutex_owner=NULL;
     assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_RETAINED);
-    assert(b.model.reads==reads && b.model.writes==writes);
+    contained(&b.model,reads,writes);
 
     /* An admitted refill expires even while another pool user holds its mutex. */
     init(&b,&q,&a);assert(fill(&b,&a)==A733_RADIO_ENTROPY_READY);
@@ -147,7 +147,7 @@ int main(void)
     assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_BUSY && atomic_load(&a.fault) && !a.count);
     current=IP;memset(out,0xa5,sizeof(out));assert(!a733_radio_entropy_bytes(&a,out,1));unchanged(out,sizeof(out));
     current=OWNER;mutex_owner=NULL;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_RETAINED);
-    assert(b.model.reads==reads && b.model.writes==writes);empty_staging(&b.model);
+    contained(&b.model,reads,writes);empty_staging(&b.model);
 
     /* Waiting for the same occupied CE client does not renew the refill bound. */
     init(&b,&q,&a);uint64_t old=0;struct a733_ce_entropy other={0};

@@ -3,7 +3,7 @@
  * two atomics the application and the return supervisor read. */
 #include "os.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "cpu-return.h"
 #include "radio-quiesce.h"
 #include "a733_radio_result.h"
@@ -25,7 +25,7 @@ struct os_radio_result_descriptor os_radio_result_descriptor __attribute__((used
 /* The record version this image writes. Admission reads it from the image file and refuses the run when the runner's
  * decoder does not read that version (tools/board_images.py radio_record_admission). */
 const uint32_t os_radio_result_version __attribute__((used,retain)) = A733_RADIO_RESULT_VERSION;
-/* The radio's event timeline (apps/board/radio.h): only the image that publishes the record keeps it. */
+/* The radio's event timeline (apps/os/radio.h): only the image that publishes the record keeps it. */
 static struct radio_timeline timeline;
 struct radio_timeline *board_radio_timeline(void){return &timeline;}
 enum { RUNNING, SCANNED, DOWN, FAILED };
@@ -73,9 +73,9 @@ void os_radio_scan_step(struct board_radio *r, int result)
     unsigned current = atomic_load_explicit(&state, memory_order_acquire);
     const struct a733_radio_report *seen = board_radio_report(r);
 #ifdef SUNSTONE_SYSINFO_NET
-    os_observe_wifi(r->stage, result == BOARD_RADIO_DOWN ? AIC8800_WIFI_LINK_DOWN : r->session.wifi.link,
+    os_observe_wifi(r->stage, result == BOARD_RADIO_DOWN ? AIC8800_WIFI_LINK_DOWN : r->station.wifi.link,
         result == BOARD_RADIO_RETAINED || result == BOARD_RADIO_INVALID,
-        r->session.netdev.initialized ? r->session.netdev.net : NULL, a733_smp_counter() / 24);
+        r->station.netdev.initialized ? r->station.netdev.net : NULL, a733_smp_counter() / 24);
 #endif
     if (seen) atomic_store_explicit(&stage_seen, seen->head.stage, memory_order_release);
     if (result == BOARD_RADIO_SCANNED && current == RUNNING) {
@@ -89,17 +89,17 @@ void os_radio_scan_step(struct board_radio *r, int result)
         /* The first failure record names where the platform failed (source line and stage), so a run that
          * cannot return still says it; the descriptor's record carries the same site. */
         uint32_t value = r->platform.fail_line ? r->platform.fail_line << 16 | (r->platform.fail_stage & 0xffffu) :
-            r->session.fail_line << 16 | 0x100u | (r->session.fail_stage & 0xfeffu);
-        /* An association miss (a refusal, a timeout or a handshake that never completes) fails no platform or session
+            r->station.fail_line << 16 | 0x100u | (r->station.fail_stage & 0xfeffu);
+        /* An association miss (a refusal, a timeout or a handshake that never completes) fails no platform or station
          * site. When its failure shutdown leaves the platform unclean, the return ends at the watchdog and the record
          * is lost, so the crumb carries the association tail's codes instead: bits 31:16 the association status code,
          * bit 15 set, 14:12 the link, 11:8 EAPOL frames sent and 7:4 received (each at most 15), 3:0 the association
          * stage. No SSID, BSSID or key byte. */
         /* Once the address stage has started, the association succeeded and the progress trail replaces the tail
          * (board_radio_trail: bit 15 clear). */
-        if (r->config.associate && !r->platform.fail_line && !r->session.fail_line && r->address_started)
+        if (r->config.associate && !r->platform.fail_line && !r->station.fail_line && r->address_started)
             value = board_radio_trail(r);
-        else if (r->config.associate && !r->platform.fail_line && !r->session.fail_line) {
+        else if (r->config.associate && !r->platform.fail_line && !r->station.fail_line) {
             const struct a733_radio_assoc *a = &r->assoc;
             value = (a->status & 0xffffu) << 16 | 0x8000u | (a->link & 7u) << 12 |
                 (a->eapol_tx < 15 ? a->eapol_tx : 15u) << 8 | (a->eapol_rx < 15 ? a->eapol_rx : 15u) << 4 | (a->stage & 15u);
@@ -115,7 +115,8 @@ void os_radio_scan_step(struct board_radio *r, int result)
 }
 void ss_radio_status(struct ss_radio_status *status)
 {
+    const int open = os_radio_station_open();
     unsigned s = atomic_load_explicit(&state, memory_order_acquire);
-    *status = (struct ss_radio_status){0, s == FAILED, s != RUNNING, 0};
+    *status = (struct ss_radio_status){0, s == FAILED || open < 0, s != RUNNING || open < 0, open < 0};
     status->stage = atomic_load_explicit(&stage_seen, memory_order_acquire);
 }

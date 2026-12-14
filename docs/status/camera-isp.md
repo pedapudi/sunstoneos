@@ -24,14 +24,13 @@ remain unqualified. See [the ISP0 evidence](../evidence/camera-isp.jsonl).
 
 ## Open work
 
-1. Establish a finite recorded-input ISP0 replay that drains TOP, ISP/VIPP, output DMA and IOMMU before return. Measure frame and IRQ timing, and compare output against the reference.
+1. Add the camera and ISP0 OS service (a separate stream; the standalone `camera` and `isp0` images were deleted on 2026-12-13, and the drivers and their unit checks stay). On it, replay a recorded input through ISP0 that drains TOP, ISP/VIPP, output DMA and IOMMU, measure frame and IRQ timing, and compare output against the reference.
 2. Qualify the module wiring, electrical operation, sensor writes, deskew, address latching, DMA visibility, frame capture and drain.
 3. Complete ongoing native frame delivery.
 4. Establish whether the interpolation and color-conversion algorithm is equivalent to ISP600.
 5. Qualify repeated operation. Both IOMMU masters, allocations and provider leases stay owned until fresh status and fault checks pass.
 
-The native stream diagnostic requires both `SUNSTONE_CAMERA_STREAM=ON` and
-`SUNSTONE_CAMERA_SUPERVISED=ON`. The A733 boards have no CSI module attached.
+The A733 boards have no CSI module attached.
 The USB host's UVC camera path uses a separate controller and buffers.
 
 ## Evidence

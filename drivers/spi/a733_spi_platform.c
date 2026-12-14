@@ -43,8 +43,24 @@ static int time_ok(struct a733_spi_platform *s)
     uint64_t now;
     return s->ops.now(s->context,&now)==1&&a733_deadline_admit(now,&s->last_now,s->deadline);
 }
+/* A fault's containment, in the order of the close (S_RESET, S_RESTORE): the bus reset asserted, then the bus gate and
+ * the module clock gate off (plan.reset bits 16 and 0, plan.clock bit 31; both words are this controller's own). Only
+ * between S_ENABLE, where this driver opens them, and S_RESTORE, where its close has put them back: outside that the
+ * block is as the driver found it. The source (SYS24M or DCXO) and its selector bits are never written. */
+static void block_off(struct a733_spi_platform *s)
+{
+    if(s->stage<S_ENABLE||s->stage>S_RESTORE)return;
+    uint64_t now;uint32_t b,c;unsigned held=s->held;
+    s->block=A733_FAULT_BLOCK_UNKNOWN;
+    if(!held&&(s->ops.now(s->context,&now)!=1||s->ops.enter(s->context,now+A733_FAULT_LOCK_US)!=1))return;
+    if(s->ops.read(s->context,s->spi.plan.reset,&b)==1&&s->ops.write(s->context,s->spi.plan.reset,b&~0x10000u)==1&&
+       s->ops.write(s->context,s->spi.plan.reset,b&~0x10001u)==1&&s->ops.read(s->context,s->spi.plan.clock,&c)==1&&
+       s->ops.write(s->context,s->spi.plan.clock,c&~BIT(31))==1)s->block=A733_FAULT_BLOCK_OFF;
+    if(!held)s->ops.leave(s->context);
+}
 static enum a733_spi_platform_result fault(struct a733_spi_platform *s)
 {
+    if(!s->fault){(void)a733_fault_order_take(&s->fault_order);block_off(s);}
     s->fault=1;
     if(s->held){s->ops.retain(s->context);s->held=0;}
     if(s->clock.id&&!s->retained) {
@@ -110,14 +126,6 @@ static int tokens(struct a733_spi_platform *s,unsigned pins)
         if(r==A733_PINS_BUSY)return 0;if(r!=A733_PINS_OK||!held)return -1;
     }
     return time_ok(s)?1:-1;
-}
-static int core_admit(void *p,const struct a733_spi_format *f,const struct a733_spi_plan *plan)
-{
-    struct a733_spi_platform *s=p;const struct a733_spi_format *c=&s->config.format;
-    return !s->fault&&s->held&&s->core_call&&f->port==c->port&&f->cs==c->cs&&f->mode==c->mode&&
-        f->lsb_first==c->lsb_first&&f->active_high==c->active_high&&f->max_hz==c->max_hz&&
-        f->setup_us==c->setup_us&&f->hold_us==c->hold_us&&f->lanes==c->lanes&&f->dma==c->dma&&
-        plan==&s->spi.plan&&profile(s);
 }
 static int core_read(void *p,uintptr_t a,uint32_t *v)
 {struct a733_spi_platform *s=p;return s->held&&s->core_call&&!s->fault&&rd(s,a,v);}
@@ -203,7 +211,8 @@ static enum a733_spi_platform_result metadata(struct a733_spi_platform *s)
 static enum a733_spi_platform_result registers(struct a733_spi_platform *s,unsigned budget)
 {
     int held=lock(s);if(held<0)return fault(s);if(!held)return BUSY;
-    /* Stages that run profile() revalidate the parent there. */
+    /* PIN_CHECK and DRAIN revalidate the parent in profile(); READY does so
+     * only while the core is idle. */
     uint32_t v;int ok=s->stage==S_PIN_CHECK||s->stage==S_READY||s->stage==S_DRAIN||parent(s);
     if(!ok)return fault(s);
     switch(s->stage) {
@@ -224,16 +233,15 @@ static enum a733_spi_platform_result registers(struct a733_spi_platform *s,unsig
             ok=update(s,s->spi.plan.reset,0x10001,1,0x10001);if(ok)s->stage=S_BEGIN;
         }break;
     case S_BEGIN:case S_CONFIGURE:{
-        struct a733_spi_ops ops={core_admit,core_read,core_write,core_read8,core_write8,core_now};
+        struct a733_spi_ops ops={core_read,core_write,core_read8,core_write8,core_now};
         s->core_call=1;int r=s->stage==S_BEGIN?a733_spi_begin(&s->spi,&ops,s,&s->config.format,s->deadline):a733_spi_poll(&s->spi,budget);
         s->core_call=0;ok=r==A733_SPI_RESETTING||r==A733_SPI_FIFO_RESET||r==A733_SPI_READY;
         if(ok)s->stage=r==A733_SPI_READY?S_PIN_CHECK:S_CONFIGURE;break;}
     case S_PIN_CHECK:
         ok=profile(s)&&inactive(s);if(ok)s->stage=S_PINS;break;
     case S_READY: {
-        /* A transfer in progress runs admission(), and so profile(), inside
-         * the core poll under this same mutex hold. Otherwise the core returns
-         * early and this is the only clock, reset and GIC revalidation. */
+        /* An idle core returns early from its poll; this revalidates the
+         * clock, reset and GIC profile then. A running transfer is polled. */
         unsigned st=s->spi.state;
         ok=(st!=A733_SPI_CLOSED&&st!=A733_SPI_READY&&st!=A733_SPI_COMPLETE&&st!=A733_SPI_FAULT)||profile(s);
         if(ok){s->core_call=1;int r=a733_spi_poll(&s->spi,budget);s->core_call=0;ok=r!=A733_SPI_FAULT&&r>=0;}break;}

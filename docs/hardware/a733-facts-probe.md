@@ -39,7 +39,7 @@ therefore names its view. Facts read on the virtual board (`checks/qemu-os-boot.
 
 ## The probe image
 
-`apps/hw-facts` is an OS application of the returning lifetime. The OS configuration is
+`apps/hw-facts` is an OS application. The OS configuration is
 `SUNSTONE_A733_CPU_TOPOLOGY` and `SUNSTONE_A733_HW_FACTS`, with `SUNSTONE_APPLICATION=hw-facts`. Every core calls `hwf_capture`
 (`platform/a733/hw_facts.c`) from `ss_cpu_observe_boot`, at EL1, before the scheduler starts. The application waits for all eight cores, then returns the 9,504-byte table with
 `ss_finish`. The returned table has this layout (`include/a733_hw_facts.h`, little-endian).
@@ -55,7 +55,7 @@ value and a 64-bit value. The slot order comes from `tools/hw_facts.py`, which w
 `include/a733_hw_facts_table.inc`; `checks/hw-facts.py` compares the two. The slot counts are not constants: the
 decoder takes them from the catalogue, `include/a733_hw_facts.h` counts the entries of the generated slot table, and
 the check compiles the header and compares its counts and size with the decoder's. A catalogue change therefore resizes
-the table on both sides; only the manifest's `output_limit` is written by hand, and the check compares it with the size.
+the table on both sides.
 
 ### What the probe measures
 
@@ -72,8 +72,8 @@ the table on both sides; only the manifest's `output_limit` is written by hand, 
 
 ### What the probe writes
 
-The probe changes no clock, voltage, reset or power domain. A returning session must carry the CPU clock grant
-(`os_session_valid`, `apps/os/admission.c`), so the session is built with `tools/session.py build --clock-grant`; the OS may then run the clusters at the approved points. The probe reads
+The probe changes no clock, voltage, reset or power domain. The OS runs the clusters at the top operating points of
+the chip's speed bin (`a733_cpu_clock_top`, `apps/os/cpu.c`). The probe reads
 registers and makes these writes, each of a value that every image writes in the same boot, and each restored.
 
 | Register | Value | Why it is allowed |
@@ -198,7 +198,7 @@ measurement.
 | 8 | `GICD_CTLR` ARE_S and ARE_NS set and group enables clear at route time | `platform/a733-smp-cached/irq_table.c` (a733_irq_table_route) | `checks/a733-irq-table.c` | `gic.dist.gicd_ctlr.*` |
 | 9 | `GICD_TYPER` line count bounds each routed INTID | `platform/a733-smp-cached/irq_table.c` | `checks/a733-irq-table.c` | `gic.dist.gicd_typer.itlinesnumber` |
 | 10 | INTID 97 group, configuration, enable, pending, active, priority, route (bind clauses 3 to 9) | `platform/a733/npu_irq.c` bind_refusal | no host check (evidence: npu-board-image-checks) | `gic.dist.spi97.*` |
-| 11 | INTID 187 configuration and priority 0xb0 | `apps/board/host_irq.c` board_host_irq_bind | `checks/usb-host-irq.c` | `gic.dist.spi187.*` |
+| 11 | INTID 187 configuration and priority 0xb0 | `apps/os/host_irq.c` board_host_irq_bind | `checks/usb-host-irq.c` | `gic.dist.spi187.*` |
 | 12 | INTID 71 and 143 routes at priority 0xd8 | `apps/os/image-tables.c` route table, `apps/os/thermal.c`, `apps/os/audio.c` | `checks/a733-irq-table.c` | `gic.dist.spi71.*`, `spi143.*` |
 | 13 | Other device SPIs: 56 to 61, 67, 69, 70, 80, 81, 95, 149, 153, 161, 185, 200, 201, 228, 242 | `drivers/spi`, `include/a733_pwm.h`, `a733_lradc.h`, `a733_adc.h`, `a733_gpu_backend.h`, `a733_ce.h`, `drivers/rtc/a733_rtc_boot.c`, `apps/isp0/irq.h`, `apps/pcie-*/irq.c` | per-driver checks | `gic.dist.spiN.*` |
 | 14 | SGI 0 to 3 priorities and group (Secure 0xd8, 0xf0, 0xe8 and 0xe0 since 1a1c6b061; Non-secure view) | `platform/a733-smp-cached/continue.c`, port | `checks/hw-facts.py` (`test_image_state`) | `gic.redist.intid0.priority` to `intid3.priority` |
@@ -245,7 +245,7 @@ Remaining, in order:
    contradicts fails there, not on a board.
 2. `platform/a733/platform.c` and `apps/os/cpu-return.c`: replace the literal `0xf0` and `0xff` comparisons
    by a constant generated from the table (`gic.cpuif.icc_pmr_el1.readback_after_write_ff`).
-3. `apps/board/host_irq.c`, `platform/a733/npu_irq.c`, `apps/npu-finite/deadline.c`: replace the expected
+3. `apps/os/host_irq.c`, `platform/a733/npu_irq.c`, `apps/npu-finite/deadline.c`: replace the expected
    Non-secure priority byte by `NS_VIEW(route priority)` taken from the measured pair for INTID 187, 97 and 27.
 4. `platform/qemu-os/platform.c` and the QEMU board registers: seed `CNTFRQ_EL0`, `MIDR_EL1`, `MPIDR_EL1` and
    the PMR read-back from the table where QEMU allows it, and state where QEMU differs.

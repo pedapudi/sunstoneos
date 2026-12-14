@@ -1,5 +1,6 @@
-/* Host card model for the qualification steps of the SDK file API (apps/storage-fs-test/qualify.c). The card is a RAM copy of
- * a mkfs.fat image behind the block-device interface of the FAT32 service. A model write persists its sectors in ascending order
+/* Host card model for the qualification steps of the storage service's file calls (apps/storage-fs-test/qualify.c). The card is a
+ * RAM copy of a mkfs.fat image behind the block-device interface of the FAT32 service, and the file calls are the OS volume
+ * adapter's mapping onto the SDK file service (storage-file-calls.h). A model write persists its sectors in ascending order
  * and refuses any sector outside the FAT copies, FSInfo and the data area. Commands (see checks/storage-fs-qualify.py):
  *   functional IMAGE BASE SECTORS AU OUT   the functional pass and three scaled throughput steps; writes the final image to OUT
  *   sweep IMAGE BASE SECTORS AU CAP SYNC STEP DUMPS...
@@ -9,6 +10,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "qualify.h"
 #include "sunstone_fs.h"
+#include "storage-file-calls.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -109,6 +111,7 @@ static int mount_volume(void)
     if (getenv("SFQ_MAP")) c.grow_bytes = 64u << 20;     /* the board application's step, on a volume large enough for it */
     if (limits_mode) c.grow_bytes = SFQ_LIMIT_BYTES;
     int rc = fwr_mount(&volume, &c);
+    storage_file_volume = &fs;
     return rc ? rc : ss_fs_init_files(&fs, &volume, pool, BUFFER, POOL_FILES);
 }
 static int remount(void *x) { (void)x; int rc = fwr_unmount(&volume); return rc ? rc : mount_volume(); }
@@ -157,7 +160,7 @@ static void dump(const char *path)
 }
 static struct sfq_env env(void)
 {
-    return (struct sfq_env){.fs = &fs, .ticks = model_ticks, .progress = progress, .remount = remount, .buffer = scratch, .buffer_bytes = sizeof scratch};
+    return (struct sfq_env){.ticks = model_ticks, .progress = progress, .remount = remount, .buffer = scratch, .buffer_bytes = sizeof scratch};
 }
 
 static int cmd_limits(const char *out)
@@ -166,17 +169,14 @@ static int cmd_limits(const char *out)
     struct sfq_result *r = &report.result;
     r->tag = UINT64_C(0x5346515445535421);
     r->mode = 4;
-    r->partition_base = part_base;
-    r->limits.partition_sectors = part_sectors;
-    r->limits.card_sectors = card_bytes / 512;
-    r->sdmode[0] = 1;
-    r->sdmode[1] = 50000000;
     struct sfq_env e = env();
     limits_mode = 1;
     assert(mount_volume() == 0);
     int rc = sfq_limits(&e, &r->limits);
     if (rc) r->status = 0x22;
-    assert(ss_open(&fs, "/sdk-limit-check", SS_O_RDONLY) == -ENOENT);
+    uint64_t size = 0;
+    int directory = 0;
+    assert(ss_file_stat("/sdk-limit-check", &size, &directory) == 0 && directory);    /* the directories stay for the next run */
     assert(!fs.files && !fs.writers && !volume.files);
     assert(fwr_unmount(&volume) == 0);
     FILE *f = fopen(out, "wb");
@@ -307,6 +307,25 @@ static void check_ring(int force)
     assert(fwr_unlink(&volume, path) == FWR_OK);
 }
 
+/* A sync while the file's own write-behind run is in flight: the owner's transaction settles the run before its own device
+ * calls (fat32_rw.c transaction_enter). The application's file calls have no fsync and a close settles first, so the
+ * qualification steps no longer meet this; on the board the storage service's own sync (SSH and the shell) still can. */
+static void check_sync_in_flight(void)
+{
+    const size_t unit = volume.au * FWR_SECTOR;
+    assert(2 * unit <= sizeof pool && unit + 100 < sizeof scratch / 2);
+    sfq_fill(scratch, 23, 0, unit + 100);
+    struct fwr_file f;
+    assert(fwr_open(&volume, &f, "/flight.bin", FWR_O_CREATE, 2 * unit, pool, 2 * unit) == FWR_OK);
+    assert(fwr_write(&f, scratch, unit) == unit);
+    assert(fwr_service(&f, 0) == 0 && run.active);
+    assert(fwr_write(&f, scratch + unit, 100) == 100);
+    assert(fwr_sync(&f) == FWR_OK && !run.active);
+    assert(fwr_close(&f) == FWR_OK);
+    expect_file("/flight.bin", scratch, unit + 100);
+    assert(fwr_unlink(&volume, "/flight.bin") == FWR_OK);
+}
+
 static int cmd_functional(const char *out)
 {
     static struct sfq_result result;
@@ -320,12 +339,12 @@ static int cmd_functional(const char *out)
     printf("\nrepl "); for (unsigned i = 0; i < 32; ++i) printf("%02x", r->func_repl_hash[i]); puts("");
     static const struct { uint64_t request, total; } plan[SFQ_RATES] = {{4096, 1u << 20}, {65536, 2u << 20}, {1u << 20, 4u << 20}};
     for (unsigned i = 0; i < SFQ_RATES; ++i) {
-        sfq_rate(&e, r, i, plan[i].request, plan[i].total, 0);
+        sfq_rate(&e, r, i, plan[i].request, plan[i].total);
         printf("rate %u status=%llu mismatches=%llu requests=%llu p50us=%.1f p99us=%.1f maxus=%.1f\n", i, (unsigned long long)r->rate[i].status,
                (unsigned long long)r->rate[i].mismatches, (unsigned long long)r->rate[i].requests, r->rate[i].p50 / 24.0, r->rate[i].p99 / 24.0, r->rate[i].max / 24.0);
     }
     for (unsigned i = 0; i < SFQ_RATES; ++i) {
-        sfq_paced(&e, r, i, plan[i].request, plan[i].total, 4000, 0);
+        sfq_paced(&e, r, i, plan[i].request, plan[i].total, 4000);
         printf("paced %u status=%llu mismatches=%llu requests=%llu p50us=%.1f p99us=%.1f maxus=%.1f\n", i, (unsigned long long)r->paced[i].status,
                (unsigned long long)r->paced[i].mismatches, (unsigned long long)r->paced[i].requests, r->paced[i].p50 / 24.0, r->paced[i].p99 / 24.0, r->paced[i].max / 24.0);
     }
@@ -333,6 +352,7 @@ static int cmd_functional(const char *out)
     if (volume.align_ok) {
         check_ring(0);
         check_ring(1);
+        check_sync_in_flight();
     }
     assert(fwr_unmount(&volume) == 0);
     printf("runs started=%u busy_polls=%u reads=%u data_start_mod_spc=%llu align_ok=%u\n", runs_started, runs_polled_busy, device_reads, (unsigned long long)(volume.data_start % volume.spc), volume.align_ok);

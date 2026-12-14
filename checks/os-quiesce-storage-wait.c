@@ -18,11 +18,11 @@
 #define PLATX(r) (r)
 static struct {struct {atomic_uint pmic_ready;} shared;} providers;
 static struct a733_mmc_platform platform;
-static struct a733_mmc_platform_config config={.deadline_us=5000000,.lifetime_deadline_us=60000000};
+/* As apps/os/os.h: a bound no operation reaches. */
+#define OS_NO_DEADLINE_US (UINT64_MAX/24u)
+static struct a733_mmc_platform_config config={.deadline_us=5000000};
 static struct sunxi_mmc_result result;
 static struct sunxi_mmc_card card={.card_hz=25000000,.bus_width=4};
-static unsigned blocks_in_flight;
-static int async_value;
 static uint64_t last_sector;
 static uint32_t last_count;
 static uint8_t *last_dma;
@@ -47,7 +47,7 @@ static struct device_memory_pool descriptor_pool={.initialized=1};
 static uint64_t now_us(void){return clock_us;}
 static uint64_t os_stop_deadline_us(void){return closing;}
 static int os_stop_requested(void){return requested;}
-/* The returning lifetime: the card closes at the stop (apps/os/sd_owner.c os_sd_closing). */
+/* The card's closing (apps/os/sd_owner.c os_sd_closing): with no resident stop linked, the stop request itself. */
 static int os_sd_closing(void){return os_stop_requested();}
 static int board_live(void *p){(void)p;return 1;}
 static int in_region(const uint8_t *p,size_t n){(void)p;(void)n;return 1;}
@@ -78,7 +78,7 @@ enum a733_mmc_platform_result a733_mmc_platform_sd_status(struct a733_mmc_platfo
 enum a733_mmc_platform_result a733_mmc_platform_read(struct a733_mmc_platform *p,uint64_t sector,
     uint32_t blocks,uint8_t *buffer,size_t bytes,uint64_t deadline)
 {
-    assert(p==&platform && scenario==15 && sector==last_sector && blocks==last_count &&
+    assert(p==&platform && scenario>=14 && sector==last_sector && blocks==last_count &&
            buffer==last_dma && bytes==(size_t)blocks*512 && deadline>clock_us);
     ++starts;
     return A733_MMC_PENDING;
@@ -95,10 +95,10 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
         p->core.result.submitted=SUNXI_MMC_BLOCK_BYTES;
         return A733_MMC_COMPLETE;
     }
-    if(scenario==14)return clock_us>=150000u?A733_MMC_COMPLETE:A733_MMC_PENDING;
+    if(scenario==14)return clock_us>=105000u?A733_MMC_COMPLETE:A733_MMC_PENDING;
     if(scenario==15){
         if(!recoveries)return clock_us>=90000u?A733_MMC_ERROR:A733_MMC_PENDING;
-        if(!starts){
+        if(starts==1){              /* identification after the recovery takes 200 ms */
             clock_us+=200000u;
             return A733_MMC_READY;
         }
@@ -145,16 +145,19 @@ int main(int argc,char **argv)
     static uint8_t payload[512] __attribute__((aligned(64)));
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
     if(scenario>=14){
-        /* The owner receives no interrupt. A timer must collect the large
-         * read after the one-sector budget, including one actual restart. */
-        blocks_in_flight=last_count=2040;
-        last_dma=payload;
-        if(scenario==16)config.lifetime_deadline_us=150000u;
-        int ok=hw_wait_async();
-        if(scenario==16)assert(!ok && retained==1 && !takes && clock_us==150000u);
+        /* The owner receives no interrupt. The timer recheck must collect a full-buffer read after a one-sector read's
+         * budget and inside its own, including one actual restart; at the stop deadline the read ends untaken. */
+        static uint8_t large[131072] __attribute__((aligned(64)));
+        last_sector=8;last_count=(uint32_t)(buffer_bytes/512u);last_dma=large;
+        const uint64_t one=read_attempt_us(1,SUNXI_MMC_BLOCK_BYTES),full=read_attempt_us(last_count,SUNXI_MMC_BLOCK_BYTES);
+        assert(sizeof large==buffer_bytes&&one<105000u&&full>105000u);
+        if(scenario==16)closing=105000u;
+        int ok=read_blocking(last_sector,last_count,last_dma);
+        if(scenario==16)assert(!ok && !takes && !recoveries && starts==1 && clock_us==105000u);
         else {
-            assert(ok && takes==1 && !retained && clock_us>105000u);
-            assert(recoveries==(scenario==15) && starts==(scenario==15));
+            assert(ok && takes==1 && !retained && clock_us>=105000u);
+            assert(recoveries==(scenario==15) && starts==1+(scenario==15));
+            if(scenario==14)assert(clock_us<=full);
         }
     } else if(scenario==11){assert(!identify_owner());assert(polls==1&&retained==1);}
     else if(scenario==12){assert(!reentry_close());assert(close_calls==1&&retained==1&&clock_us==1000);}

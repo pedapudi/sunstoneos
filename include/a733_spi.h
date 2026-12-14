@@ -50,10 +50,8 @@ struct a733_spi_transfer {
 /* Every callback is bounded and returns exactly 1 on success. Access failure
  * or expiration after a side effect retains FAULT, buffers and all leases.
  * read8/write8 are byte FIFO accesses, never widened to 32-bit accesses.
- * admit revalidates the owned controller, stable clock and masked interrupt.
- * It does not acquire ownership. now_us is monotonic and nonwrapping. */
+ * now_us is monotonic and nonwrapping. */
 struct a733_spi_ops {
-    int (*admit)(void *, const struct a733_spi_format *, const struct a733_spi_plan *);
     int (*read32)(void *, uintptr_t, uint32_t *);
     int (*write32)(void *, uintptr_t, uint32_t);
     int (*read8)(void *, uintptr_t, uint8_t *);
@@ -77,8 +75,7 @@ struct a733_spi {
  * pins. Boot storage and alternate functions must be excluded by the platform.
  * Serialize all calls; callbacks cannot reenter. Keep callback context and
  * controller storage immutable to other tasks. All objects and buffers must
- * be disjoint. Operation-specific recovery must be qualified before physical use. Supervised
- * RAM-only operation may retain all resources until manual power removal.
+ * be disjoint. Operation-specific recovery must be qualified before physical use.
  * Software deadlines cannot recover stalled MMIO; qualify the physical recovery
  * path and all independently powered peers.
  * Invalid arguments return -1 without I/O. Otherwise return current state. */

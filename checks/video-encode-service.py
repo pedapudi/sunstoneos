@@ -39,7 +39,7 @@ CASES = ['open-close', 'close-mask-busy', 'close-mask-enabled', 'open-deadline',
 UNITS = ['checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
          'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_jpeg_encode_tables.c',
          'drivers/storage/storage_digest.c', 'runtime/deadline.c']
-DEFINES = ['SUNSTONE_A733_OS=1', 'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_SUPERVISED=1']
+DEFINES = ['SUNSTONE_A733_OS=1', 'SUNSTONE_BOARD_APPLICATION=1']
 MUTANTS = [
     ('the codec is not latched', 'if(job->codec>SS_VIDEO_CODEC_H264||(ve.requested_codec&&ve.requested_codec!=job->codec+1u))', 'if(job->codec>SS_VIDEO_CODEC_H264)'),
     ('another size is accepted', 'j->width!=h->width||j->height!=h->height||j->stride!=h->stride||fmt-1u!=h->format', '0'),
@@ -57,7 +57,7 @@ args = parser.parse_args()
 verdicts = None if args.all_mutants else CACHE / 'gate-results/video-encode-service'
 out = args.output
 out.mkdir(parents=True, exist_ok=False)
-includes = [ROOT / 'apps/os', ROOT / 'checks', ROOT / 'apps/board', ROOT / 'platform/a733-storage-update', ROOT / 'platform/a733-smp-cached',
+includes = [ROOT / 'apps/os', ROOT / 'checks', ROOT / 'apps/os/config', ROOT / 'platform/a733-smp-cached',
             ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 
 

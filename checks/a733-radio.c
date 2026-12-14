@@ -1,0 +1,411 @@
+/* One native radio composition: platform, firmware, runtime, dispatcher, Wi-Fi and data workers under the
+ * radio's owner task. Existing firmware and association proofs supply explicit lower-worker checkpoints; no prior suite is
+ * run. The host model has no event-driven owner, so the network task is not attached here (checks/net-task.py). */
+#include "a733_radio.h"
+#include "platform.h"
+#define main station_sdio_unused_main
+#include "sdio-controller.c"
+#undef main
+#define main station_platform_unused_main
+#include "a733-radio-platform.c"
+#undef main
+static struct a733_radio station;
+static TaskHandle_t station_task,client_task;
+static StaticTask_t station_task_storage,client_task_storage;
+static StackType_t station_stack[8192],client_stack[4096];
+static atomic_uint phase_late,inject_fault,client_checked;
+static unsigned open_authorized;
+static uint64_t clock_bias;
+static unsigned firmware_checkpoint,association_checkpoint,sdc_fail;
+static unsigned stop_case,stop_started,stop_commands,stop_extra,stop_transport_state;
+static unsigned firmware_hold,firmware_held,firmware_hold_commands;
+static unsigned recover_case,recover_phase;
+static uint64_t stop_deadline,stop_hash;
+extern const uint8_t firmware_blob0[],firmware_blob1[],firmware_blob2[],firmware_blob3[];
+static uint8_t receive[4096];
+static unsigned transmissions, receive_commands, credit_reads, enable_reads, pad_writes;
+static int add_unrelated, malformed, response_status, ready_delay, zero_credit, fail_setup;
+static uint64_t pad_time, byte_mode_time;
+static int drop_setup_confirmation, fail_pad_restore, setup_write_applied, fail_tx;
+static uint32_t get32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+static void put32(uint8_t *p, uint32_t v)
+{
+    for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (8 * i));
+}
+static void confirmation(uint8_t *p, uint32_t address, uint32_t value)
+{
+    p[0] = 20; p[2] = 0x11; p[4] = 1; p[5] = 4; p[10] = 8;
+    put32(p + 16, address); put32(p + 20, value);
+}
+static void tx_done(void)
+{
+    ++transmissions;
+    int write_setup = transmissions == 1;
+    assert(m.transmitted[0] == (write_setup ? 20 : 16) && m.transmitted[2] == 0x11);
+    assert(m.transmitted[3] == (write_setup ? 0x7e : 0xd5));
+    assert(m.transmitted[8] == (write_setup ? 2 : 0) && m.transmitted[9] == 4);
+    assert(m.transmitted[14] == (write_setup ? 8 : 4));
+    for (unsigned i = write_setup ? 24 : 20; i < 512; ++i) assert(m.transmitted[i] == 0);
+    uint32_t address = get32(m.transmitted + 16);
+    if (write_setup) {
+        assert(address == 0x40500058 && get32(m.transmitted + 20) == 0x40);
+        setup_write_applied = 1;
+    } else {
+        assert(address == (transmissions == 2 ? 0x40500000u : 4u));
+        assert(station.transport.setup_confirmed && setup_write_applied);
+        if (station.transport.config.pad == AIC8800_PAD_WRITE_80)
+            assert(m.card[0][0xf1] == 0 && m.now - pad_time >= 10);
+    }
+    memset(receive, 0, sizeof(receive));
+    unsigned at = 0;
+    if (add_unrelated && transmissions == 1) {
+        confirmation(receive, 0x12345678, 0xabcdef12); at = 24;
+    }
+    if (write_setup) {
+        /* The published sender imposes no echo semantics on these CFM fields. */
+        confirmation(receive + at, 0xdeadbeef, 0x11223344); receive[at + 4] = 3;
+    } else confirmation(receive + at, address, transmissions == 2 ? 0x00c30000u : 0x70u);
+    if (malformed) receive[10] = 9; /* Both confirmations declare eight bytes. */
+    m.card[1][4] = drop_setup_confirmation && write_setup ? 0 :
+        response_status ? (uint8_t)response_status : 1;
+    m.card[1][5] = 128;
+}
+static int transport_read(void *context, uint32_t offset, uint32_t *out)
+{
+    if (offset != 0x200) return read_cb(context, offset, out);
+    ++m.accesses;
+    if (m.fail_fifo && m.position == 4) return 0;
+    assert(m.active && !m.write && !m.stall_fifo && m.position + 4 <= m.bytes);
+    *out = get32(receive + m.position); m.position += 4; ++m.words;
+    if (m.position == m.bytes) { m.regs[0x38 / 4] |= 8; m.card[1][4] = 0; }
+    return 1;
+}
+static int transport_write(void *context, uint32_t offset, uint32_t value)
+{
+    if (offset == 0x18 && !(value & (1u << 21))) {
+        uint32_t arg = m.regs[0x1c / 4]; unsigned cmd = value & 63;
+        unsigned fn = (arg >> 28) & 7, addr = (arg >> 9) & 0x1ffff;
+        if (cmd == 52 && (arg >> 31)) {
+            if (fn == 0 && addr == 2 && !ready_delay) m.card[0][3] |= (uint8_t)arg;
+            if (fn == 0 && (addr == 0xf1 || addr == 0xf2)) { ++pad_writes; pad_time = m.now; }
+            if (fail_pad_restore && fn == 0 && addr == 0xf1 && (uint8_t)arg == 0) {
+                assert(write_cb(context, offset, value)); return 0;
+            }
+            if (fn == 1 && addr == 7) byte_mode_time = m.now;
+            if (fail_setup && fn == 0 && addr == 0x111) {
+                assert(write_cb(context, offset, value)); return 0; /* Write took effect. */
+            }
+        } else if (cmd == 52) {
+            if (fn == 0 && addr == 3 && ++enable_reads >= 3) m.card[0][3] |= 2;
+            if (fn == 1 && addr == 3) { ++credit_reads; m.card[1][3] = zero_credit || credit_reads < 3 ? 0 : 1; }
+        } else if (cmd == 53) {
+            assert(fn == 1 && !(arg & (1u << 26))); /* Fixed FIFO address. */
+            assert(m.card[0][0x110] == 0 && m.card[0][0x111] == 2 && (m.card[0][3] & 2));
+            if (arg >> 31) assert(addr == 0x10 && m.regs[0x14 / 4] == 512);
+            else { assert(addr == 0x0f); ++receive_commands; }
+        }
+    }
+    if (fail_tx && offset == 0x200 && m.write && m.position == 4) { ++m.accesses; return 0; }
+    int result = write_cb(context, offset, value);
+    if (offset == 0x200 && m.write && m.position == m.bytes) tx_done();
+    return result;
+}
+static uint8_t local_mac[]={2,1,2,3,4,5},peer_mac[]={2,17,34,51,68,85};
+static uint8_t peer_ip[]={10,0,0,1};
+static struct {uint8_t bytes[1514];unsigned length;} peer_rx[8];
+static unsigned peer_head,peer_count;
+static void store16(uint8_t *p,uint16_t x){p[0]=(uint8_t)(x>>8);p[1]=(uint8_t)x;}
+static void enqueue(const uint8_t *p,unsigned n)
+{assert(peer_count<8&&n<=1514);unsigned at=(peer_head+peer_count)%8;memcpy(peer_rx[at].bytes,p,n);peer_rx[at].length=n;++peer_count;}
+static int model_id(void *context,uint8_t id[16])
+{assert(context==&m);for(unsigned i=0;i<16;++i)id[i]=(uint8_t)(i+32);return 1;}
+static void open_rx(void)
+{
+    struct aic8800_sdio_transport *t=&station.transport;
+    if(!peer_count||m.card[1][4]||t->pending||t->rx_paused||t->cursor!=t->rx_bytes)return;
+    const uint8_t *p=peer_rx[peer_head].bytes;unsigned n=peer_rx[peer_head].length;
+    memset(receive,0,sizeof(receive));unsigned bytes=24+8+n-14;
+    receive[0]=(uint8_t)bytes;receive[1]=(uint8_t)(bytes>>8);
+    receive[48]=0x40;receive[49]=1;receive[50]=3;receive[51]=0xff;
+    receive[60]=8;receive[61]=2;memcpy(receive+64,p,6);memcpy(receive+70,station.wifi.target.bssid,6);memcpy(receive+76,p+6,6);
+    const uint8_t snap[]={0xaa,0xaa,3,0,0,0};memcpy(receive+84,snap,6);memcpy(receive+90,p+12,n-12);
+    m.card[1][4]=(uint8_t)((60+bytes+511)/512);peer_head=(peer_head+1)%8;--peer_count;
+}
+static int station_now(void *context,uint64_t *out)
+{
+    return radio_now(context,out);
+}
+static int station_current(void *context)
+{return context==&r && xTaskGetCurrentTaskHandle()==station_task;}
+static int station_read(void *context,uintptr_t a,uint32_t *out)
+{
+    if(a>=0x04021000&&a<=0x04021300){host_accessible(context);return sdc_fail?0:transport_read(&m,a-0x04021000,out);}
+    return radio_read(context,a,out);
+}
+static void runtime_tx_done(void)
+{
+    if(!recover_case||m.transmitted[2]!=0x11)return;
+    uint16_t id=(uint16_t)m.transmitted[8]|((uint16_t)m.transmitted[9]<<8);
+    memset(receive,0,sizeof(receive));
+    if(id==0x1803){ /* SM_DISCONNECT_REQ -> SM_DISCONNECT_CFM + SM_DISCONNECT_IND */
+        assert(m.transmitted[16]==3&&m.transmitted[17]==0&&m.transmitted[18]==1);
+        receive[0]=12;receive[2]=0x11;receive[4]=0x04;receive[5]=0x18;receive[10]=0;
+        receive[16]=17;receive[18]=0x11;receive[20]=0x05;receive[21]=0x18;receive[26]=5;
+        receive[32]=3;receive[33]=0;receive[34]=1;receive[35]=0;receive[36]=0;
+        m.card[1][4]=1;
+    }else if(id==0x1800){ /* SM_CONNECT_REQ -> SM_CONNECT_CFM + SM_CONNECT_IND */
+        receive[0]=13;receive[2]=0x11;receive[4]=0x01;receive[5]=0x18;receive[10]=1;receive[16]=0;
+        unsigned at=20;
+        receive[at]=864&0xff;receive[at+1]=864>>8;receive[at+2]=0x11;
+        receive[at+4]=0x02;receive[at+5]=0x18;receive[at+10]=852&0xff;receive[at+11]=852>>8;
+        uint8_t *p=receive+at+16;
+        memcpy(p+2,peer_mac,6);p[9]=1;p[10]=3;p[822]=0;p[824]=2412&0xff;p[825]=2412>>8;
+        m.card[1][4]=(uint8_t)((at+4+864+511)/512);
+    }
+}
+static int station_write(void *context,uintptr_t a,uint32_t value)
+{
+    if(a>=0x04021000&&a<=0x04021300){
+        host_accessible(context);
+        if(station.transport.state==AIC8800_TRANSPORT_RUNTIME){
+            int ok=write_cb(&m,a-0x04021000,value);
+            if(ok&&a-0x04021000==0x200&&m.write&&m.position==m.bytes)runtime_tx_done();
+            return ok;
+        }
+        return transport_write(&m,a-0x04021000,value);
+    }
+    return radio_write(context,a,value);
+}
+static void model_setup(void)
+{
+    memset(&r,0,sizeof(r));pmic_model_setup(&r.power);memset(&m,0,sizeof(m));
+    *pmic_model_word(&r.power,0x02002000)=0xf8000000u|(99u<<16)|(99u<<8);
+    *pmic_model_word(&r.power,0x02002580)=1u<<31;*pmic_model_word(&r.power,0x02002588)=1u<<31;
+    *pmic_model_word(&r.power,0x020025c0)=1u<<24;*pmic_model_word(&r.power,0x020025e0)=1u<<30;
+    *pmic_model_word(&r.power,0x0200259c)=0x30001;
+    m.regs[0x300/4]=0x03050530;m.regs[0x5c/4]=0x81710000;
+    cis(0,0x0082);cis(1,0);cis(2,0x0182);m.card[0][0]=0x43;m.card[0][1]=3;m.card[0][8]=2;
+    m.card[0][2]=4;m.card[0][3]=4;m.card[0][4]=0x80;m.card[1][0]=0x40;m.card[0][0x110]=64;
+    struct a733_radio_platform_config p={.owner=42,.handoff=200,.deadline_us=50000000,
+        .topology={201,A733_RADIO_DCDC1,A733_RADIO_BLDO5,A733_RADIO_CLDO1,A733_RADIO_BLDO5},
+        .fabric={0,1u<<31,1u<<31},.fabric_hz={24000000,24000000,24000000},
+        .card={.supported_ocr=0x00300000,.command_timeout=20000,.ready_poll_interval=1000}};
+    for(unsigned i=0;i<8;++i)p.desired[i].function=i<6?2:i==6?0:1;
+    struct a733_radio_platform_ops ops={station_now,station_current,radio_enter,radio_leave,radio_retain,station_read,station_write,radio_barrier};
+    assert(a733_radio_platform_init(&r.radio,&p,&ops,&r,&r.power.clocks,&r.power.pins,&r.power.rails,&r.power.provider));
+    struct a733_radio_config c={.owner_task=station_task,.owner=80,.bootstrap_deadline=60000000,
+        .identity_only=firmware_hold,.enumeration_only=firmware_hold,.firmware_only=firmware_hold,
+        .transport={.variant=AIC8800_TRANSPORT_D80_BOOTSTRAP,.pad=AIC8800_PAD_KEEP,.ticks_per_ms=1000,.command_timeout=100000,.poll_interval=1000},
+        .bootstrap={1,0x40500058,0x40,1,1},
+        .firmware={.identity={.chip_word=0x00c30000,.subrevision_word=0x70},.profile=1,
+            .blobs={{firmware_blob0,1708},{firmware_blob1,28468},{firmware_blob2,23272},{firmware_blob3,341260}}},
+        .runtime={model_id,&m,1000000},
+        .wifi={.rf_profile_record=1,.channel_policy_record=2,.profile=1,.channel_count=1,.channels={{2412,0,1,17}}}};
+    const uint8_t *blob=c.firmware.blobs[0].data;
+    c.firmware.blobs[0].data=(const uint8_t *)&r.power.now;
+    assert(!a733_radio_init(&station,&r.radio,&c)&&!station.self);
+    c.firmware.blobs[0].data=blob;
+    assert(a733_radio_init(&station,&r.radio,&c));
+}
+static void adopted_checkpoints(void)
+{
+    struct aic8800_sdio_transport *t=&station.transport;
+    /* Reuse the authenticated upload transcript only after actual card,
+     * identity and firmware-owner admission. No station state is fabricated. */
+    if(!firmware_checkpoint&&t->firmware==&station.firmware&&station.firmware.hash_offset>=64){
+        assert(t->state==AIC8800_TRANSPORT_FIRMWARE&&station.firmware.owner==t);
+        assert(t->card==&r.radio.card&&station.borrow.generation==r.radio.clock.id);
+        assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_OK);
+        assert(!t->pending&&r.radio.host.state==SUNXI_SDIO_READY);
+        station.firmware.state=AIC8800_FW_START_CONFIRMED;t->state=AIC8800_TRANSPORT_START_CONFIRMED;
+        firmware_checkpoint=1;
+    }
+    /* Existing management/association evidence supplies only lower-worker
+     * state, after actual runtime, dispatcher and Wi-Fi owner attachment. */
+    if(!association_checkpoint&&t->wifi==&station.wifi){
+        struct aic8800_wifi *w=&station.wifi;
+        assert(firmware_checkpoint&&w->owner==t&&t->dispatcher==&station.dispatcher);
+        assert(station.dispatcher.initialized&&station.dispatcher.transport==t);
+        w->state=AIC8800_WIFI_READY;w->vif=1;w->max_stations=8;w->max_vifs=4;w->ap_index=3;
+        w->link=AIC8800_WIFI_ASSOCIATED_OPEN;w->association_generation=1;
+        memcpy(w->mac,local_mac,6);memcpy(w->target.bssid,peer_mac,6);w->target.security=AIC8800_WIFI_OPEN;
+        association_checkpoint=1;m.card[1][3]=3;
+    }
+}
+static void stop_request_case(void)
+{
+    if((!stop_case&&!firmware_hold)||stop_started)return;
+    struct aic8800_sdio_transport *t=&station.transport;
+    if(firmware_hold && firmware_held!=2)return;
+    if(stop_case==7){
+        /* An outside retain with the dispatcher running, as the board owner's association miss makes one: it is not a
+         * station failure site, and failing the receive stops the started firmware engine with the transport error. */
+        if(t->state!=AIC8800_TRANSPORT_RUNTIME||!station.dispatcher.initialized)return;
+        stop_started=1;
+        assert(station.firmware.state==AIC8800_FW_START_CONFIRMED&&!station.fail_line);
+        assert(a733_radio_fail(&station)==A733_STATION_FAILED);
+        assert(!station.fail_line&&station.fault&&t->state==AIC8800_TRANSPORT_FAULT&&t->error==AIC8800_TRANSPORT_MESSAGE_ERROR);
+        assert(station.firmware.state==AIC8800_FW_FAULT&&station.firmware.error==AIC8800_FW_TRANSPORT_ERROR);
+        platform_puts("PASS outside retain at runtime: no station site; the firmware engine stops with the transport error\n");
+        platform_exit(0);
+    }
+    int ready=stop_case==1?r.radio.stage==RSTAGE_PREPARING:
+        stop_case==2?t->state==AIC8800_TRANSPORT_SETUP&&t->pending:
+        stop_case==3?t->state==AIC8800_TRANSPORT_FIRMWARE&&station.firmware.hash_offset>=64:
+        stop_case==4?t->state==AIC8800_TRANSPORT_RUNTIME&&station.dispatcher.initialized:
+        stop_case==5?t->state==AIC8800_TRANSPORT_IDENTITY&&t->setup_confirmed:r.radio.stage==RSTAGE_READY;
+    if(!ready)return;
+    stop_started=1;stop_commands=m.command_count;
+    stop_extra=r.radio.host.state==SUNXI_SDIO_QUEUED;
+    stop_transport_state=t->state;stop_hash=station.firmware.hash_offset;
+    stop_deadline=r.power.now+(stop_case==6?100:3000000);
+    assert(a733_radio_stop(&station,stop_deadline));
+    assert(a733_radio_stop(&station,stop_deadline+1000)&&r.radio.stop_deadline==stop_deadline);
+}
+static void stop_result_case(enum a733_radio_state status)
+{
+    if(!stop_started)return;
+    assert(station.transport.state==(enum aic8800_transport_state)stop_transport_state);
+    assert(station.firmware.hash_offset==stop_hash&&m.command_count<=stop_commands+stop_extra);
+    if(stop_case==6){
+        if(status!=A733_STATION_FAILED)return;
+        assert(!r.radio.aborting&&r.radio.stop_deadline==stop_deadline);
+    }else{
+        assert(status!=A733_STATION_FAILED&&status!=A733_STATION_INVALID);
+        if(status!=A733_STATION_DOWN)return;
+        assert(m.command_count==stop_commands+stop_extra&&!r.radio.pmic_request.id);
+        assert(r.radio.host.state==SUNXI_SDIO_QUIESCED&&!station.fault);
+        assert(!a733_radio_scan(&station,stop_deadline));
+        assert(!a733_radio_authorize_open(&station,1));
+        uint64_t generation=0;assert(a733_radio_bootstrap(&station,&generation)==-1&&!generation);
+        assert(a733_radio_stop_held(&station)==-1&&!a733_radio_peer_stopped(&station));
+    }
+    unsigned accesses=m.accesses+r.accesses;
+    assert(a733_radio_poll(&station)==status&&m.accesses+r.accesses==accesses);
+    if(firmware_hold)platform_puts("PASS firmware-only module stays ready beyond bootstrap and closes without another SDIO command\n");
+    else platform_puts("PASS actual station stop preserves protocol records, drains accepted SDIO only and closes admission\n");
+    platform_exit(0);
+}
+static void station_worker(void *unused)
+{
+    (void)unused;uint64_t borrowed=0;
+    for(unsigned iteration=0;iteration<20000;++iteration){
+        r.power.now=100+(uint64_t)xTaskGetTickCount()*1000+clock_bias;m.now=r.power.now;
+        if(!station.fault)assert(pmic_model_step(&r.power)!=A733_PMIC_RETAINED);
+        if(open_authorized)open_rx();
+        /* An SDC1 register read fails while the frame is in flight. */
+        if(atomic_load(&inject_fault)&&station.transport.pending&&!station.fault)sdc_fail=1;
+        unsigned had_pins=r.radio.pin_lease.id!=0,enabled=*pmic_model_word(&r.power,0x07025040)&2;
+        stop_request_case();
+        enum a733_radio_state status=a733_radio_poll(&station);
+        if(!had_pins&&r.radio.pin_lease.id)r.pins_at=r.power.now;
+        if(!enabled&&(*pmic_model_word(&r.power,0x07025040)&2))r.enabled_at=r.power.now;
+        stop_result_case(status);
+        if(stop_started){vTaskDelay(1);continue;}
+        if(firmware_hold && status==A733_STATION_ENUMERATED) {
+            assert(firmware_checkpoint&&station.firmware.state==AIC8800_FW_START_CONFIRMED);
+            assert(station.transport.state==AIC8800_TRANSPORT_START_CONFIRMED&&!station.runtime.owner);
+            assert(station.deadline==A733_RADIO_NO_DEADLINE&&r.radio.deadline==A733_RADIO_NO_DEADLINE);
+            assert(!aic8800_transport_event_deadline(&station.transport,r.power.now));
+            if(!firmware_held) {
+                firmware_hold_commands=m.command_count;
+                clock_bias+=station.config.bootstrap_deadline-r.power.now+1;
+                firmware_held=1;
+            }else{
+                assert(r.power.now>station.config.bootstrap_deadline&&m.command_count==firmware_hold_commands);
+                firmware_held=2;
+            }
+        }
+        if(status==A733_STATION_FAILED){
+            assert(atomic_load(&inject_fault)&&sdc_fail);
+            assert(atomic_load(&client_checked)&&station.fault&&r.radio.fault);
+            assert(station.fail_line&&(station.fail_stage&0x1ffu)<=12); /* The radio names the line that decided the failure. */
+            /* The radio keeps its own clock lease; the shared clock registry stays healthy for every other holder. */
+            assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_INVALID&&
+                !atomic_load_explicit(&r.power.clocks.failed,memory_order_acquire));
+            assert(station.discarded_data==1&&firmware_checkpoint&&association_checkpoint);
+            platform_puts("PASS actual radio ownership, pre-network broadcast discard, network refusal without the event-driven owner and a contained SDC1 failure; firmware/association checkpoints are modeled\n");
+            platform_exit(0);
+        }else assert(status!=A733_STATION_INVALID);
+        if(station.borrow.generation){if(!borrowed)borrowed=station.borrow.generation;assert(station.borrow.generation==borrowed);}
+        if(stop_case!=3)adopted_checkpoints();
+        if(status==A733_STATION_MANAGEMENT&&recover_case){
+            if(recover_phase==0&&a733_radio_disconnect(&station,3u,r.power.now+2000000)){
+                recover_phase=1;
+            }else if(recover_phase==1&&station.wifi.state==AIC8800_WIFI_READY&&station.wifi.link==AIC8800_WIFI_LINK_DOWN){
+                struct aic8800_wifi_target target={.connection_authority=92,.beacon_evidence=92,
+                    .channel_index=0,.security=AIC8800_WIFI_OPEN,.ssid={'t','e','s','t'},.ssid_bytes=4};
+                memcpy(target.bssid,peer_mac,6);
+                if(a733_radio_connect(&station,&target,r.power.now+2000000))recover_phase=2;
+            }else if(recover_phase==2&&station.wifi.state==AIC8800_WIFI_READY&&station.wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN){
+                assert(station.wifi.association_generation==2&&!station.fault&&!r.radio.fault);
+                assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_OK);
+                assert(a733_radio_authorize_open(&station,92));
+                platform_puts("PASS self-caused SM_DISCONNECT_REQ and reconnect keep station, platform and clocks healthy\n");
+                platform_exit(0);
+            }
+            vTaskDelay(1);continue;
+        }
+        if(status==A733_STATION_MANAGEMENT&&!atomic_load(&phase_late)){
+            if(!open_authorized&&a733_radio_authorize_open(&station,91)){
+                /* A broadcast received after port authorization but before
+                 * socket attachment must be discarded, not held forever. */
+                uint8_t arp[42]={0xff,0xff,0xff,0xff,0xff,0xff};memcpy(arp+6,peer_mac,6);
+                store16(arp+12,0x806);store16(arp+14,1);store16(arp+16,0x800);arp[18]=6;arp[19]=4;store16(arp+20,1);
+                memcpy(arp+22,peer_mac,6);memcpy(arp+28,peer_ip,4);memcpy(arp+38,(uint8_t[]){10,0,0,99},4);
+                enqueue(arp,sizeof(arp));open_authorized=1;
+            }
+            if(open_authorized&&station.discarded_data==1&&!peer_count&&
+               aic8800_transport_attachment_ready(&station.transport)){
+                /* Without the event-driven owner the network cannot attach, and the refusal leaves the station whole. */
+                struct sunstone_net_config c={.network={.transport=&station.transport,.dispatcher=&station.dispatcher},
+                    .bootstrap=station_task,.clients={client_task}};
+                assert(!a733_radio_start_network(&station,&c)&&!station.fault);
+                /* A second frame is admitted with the port open, and an SDC1 read fails while it is in flight. */
+                uint8_t arp[42]={0xff,0xff,0xff,0xff,0xff,0xff};memcpy(arp+6,peer_mac,6);
+                store16(arp+12,0x806);store16(arp+14,1);store16(arp+16,0x800);arp[18]=6;arp[19]=4;store16(arp+20,1);
+                memcpy(arp+22,peer_mac,6);memcpy(arp+28,peer_ip,4);memcpy(arp+38,(uint8_t[]){10,0,0,99},4);
+                enqueue(arp,sizeof(arp));atomic_store(&phase_late,1);atomic_store(&inject_fault,1);
+            }
+        }
+        vTaskDelay(1);
+    }
+    assert(0);
+}
+static void client_worker(void *unused)
+{
+    (void)unused;while(!atomic_load(&phase_late))vTaskDelay(1);
+    /* Only the owner task polls the station. */
+    assert(a733_radio_poll(&station)==A733_STATION_INVALID);
+    atomic_store(&client_checked,1);
+    for(;;)vTaskDelay(1000);
+}
+_Noreturn void __assert_func(const char *file,int line,const char *function,const char *expression)
+{(void)function;platform_puts(expression);platform_puts("\n");platform_panic(file,(unsigned)line);}
+void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
+{(void)task;platform_panic(name,0);}
+void kernel_main(void)
+{
+    platform_init();
+    char command[128]={0};uint64_t block[2]={(uintptr_t)command,sizeof(command)};
+    register uint64_t operation __asm__("x0")=0x15;register uint64_t *arg __asm__("x1")=block;
+    __asm__ volatile("hlt #0xf000":"+r"(operation):"r"(arg):"memory");
+    const char *names[]={"stop-start","stop-setup","stop-upload","stop-runtime","stop-held","stop-deadline","retain-runtime"};
+    if(operation==0)for(unsigned n=0;n<7;++n)for(unsigned i=0;i+strlen(names[n])<sizeof(command);++i)
+        if(!memcmp(command+i,names[n],strlen(names[n])))stop_case=n+1;
+    if(operation==0) {
+        const char mode[]="firmware-hold";
+        for(size_t i=0;i+sizeof(mode)<=sizeof(command);++i)
+            if(!memcmp(command+i,mode,sizeof(mode)))firmware_hold=1;
+        const char rmode[]="recover";
+        for(size_t i=0;i+sizeof(rmode)<=sizeof(command);++i)
+            if(!memcmp(command+i,rmode,sizeof(rmode)))recover_case=1;
+    }
+    if(stop_case==5)add_unrelated=1;
+    station_task=xTaskCreateStatic(station_worker,"radio-station",8192,NULL,4,station_stack,&station_task_storage);assert(station_task);
+    client_task=xTaskCreateStatic(client_worker,"socket-client",4096,NULL,5,client_stack,&client_task_storage);assert(client_task);
+    model_setup();vTaskStartScheduler();assert(0);
+}

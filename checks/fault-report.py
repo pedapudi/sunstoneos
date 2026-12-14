@@ -42,7 +42,7 @@ def device_rules():
     op, condition = re.search(
         r'if\(request.op==(5)\)\{if\(([^)]*)\)\{refuse\(request.op,"malformed fault request"\);return;\}', text).groups()
     assert re.search(
-        r'if\(request.op==6&&os_granted\(OS_GRANT_NPU\)\)\{\s*if\(([^)]*)\)\{refuse\(request.op,"malformed NPU request"\);return;\}',
+        r'if\(request.op==6&&os_service_started\(OS_SERVICE_NPU\)\)\{\s*if\(([^)]*)\)\{refuse\(request.op,"malformed NPU request"\);return;\}',
         text)[1] == condition
     header = (ROOT / 'include/sunstone_app.h').read_text()
     fields = re.search(r'struct ss_host_request \{([^}]+)\}', header)[1]

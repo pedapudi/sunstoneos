@@ -13,7 +13,7 @@ for the NPU, so all eight cores are busy throughout. Core 1 also holds the NPU's
 
 The image links no graph. The application carries both graphs and their inputs and references, which
 `apps/npu-graphs/vectors.py` checks against the catalogue's digests at configuration, and registers the graphs at run time.
-The NPU bounds (`npu.json`) come from the OS layout of the larger graph (`tools/npu_graph_layout.py`): ShuffleNetV2 is
+The application opens the NPU with the declaration of `npu.json` (`ss_npu_open`), whose bounds come from the OS layout of the larger graph (`tools/npu_graph_layout.py`): ShuffleNetV2 is
 964,224 bytes (`graph_bytes` 966,656, whole pages) and its write region of memory pool and output is 1,097,728 bytes
 (`tensor_bytes`). The application declares a 520 KiB command stream budget and gives each synchronous hardware submit
 1.5 s. These values exercise admission above one fetch and a caller deadline above one second.
@@ -27,12 +27,10 @@ or a clock change. The OS record `npu_register` gives the NPU's starts and stops
 Build and run:
 
 ```text
-cfg.sh <source> <build> -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON -DSUNSTONE_MIMUS_BOARD_APPLICATION=ON
+cfg.sh <source> <build> -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON
     -DSUNSTONE_APPLICATION=npu-lifecycle -DSUNSTONE_APPLICATION_npu-lifecycle_ROOT=<source>/apps/npu-lifecycle
     -DSUNSTONE_NPU_LIFECYCLE_ARTIFACTS=<artifact-map.json>
 cmake --build <build> --target sunstone-a733-os
-tools/session.py build <build>/sunstone-a733-os.elf --out <session> --npu apps/npu-lifecycle/npu.json
-    --run-us 8000000 --result-bytes 1024 --clock-grant --decoder apps/npu-lifecycle/host.py
-tools/board.py submit <build>/sunstone-a733-os.elf --kind cpu-return --template <session>/template
-    --decoder <session>/decoder.py --hypothesis TEXT --wait
+tools/board.py submit <build>/sunstone-a733-os.elf --kind cpu-return --decoder apps/npu-lifecycle/host.py
+    --hypothesis TEXT --wait
 ```

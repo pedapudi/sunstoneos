@@ -1,17 +1,17 @@
-/* Fixed RAM-copy catalogue, adopted DMA0 and explicit normal retirement.
- * The OS owns DMA0 from startup (apps/os/dma-open.c) and this service runs in every session the OS owns it in
- * (os_dma_owned), on channel 1 (OS_DMA_COPY_CHANNELS). DMA0 has one owner per boot (platform/a733/dma_pool_session.c).
- * Without the I2S stream this service is that owner: its pool session, worker and INTID 143 handler. In a session that
- * grants the I2S stream too, the audio service's pool is the owner (apps/os/audio.c): it carries the copy channel as a
- * RAM-copy job after the stream's, and this service binds the application's task to it as the pool's second client,
- * keeps the copy buffers, and leaves the pool's interrupt and retirement to the audio service. */
+/* The RAM-copy service (include/sunstone_dma.h): a fixed catalogue on DMA0's channel 1 (OS_DMA_COPY_CHANNELS).
+ * DMA0 has one owner per boot (platform/a733/a733_dma_pool.c), whose pool, worker and INTID 143 handler are
+ * built before the scheduler and serve every channel: the I2S stream's channel 0 and this service's channel 1. That owner
+ * is the audio service's pool (apps/os/audio.c), in every image, because the hardware gives the two clients one
+ * controller, one interrupt line and one adoption. This service is the pool's second client: it keeps the copy buffers,
+ * binds the application's main task to the copy job, and leaves the pool's interrupt and retirement to the audio
+ * service. The copy channel needs nothing of the I2S stream: it works whether or not the stream is ever opened. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "a733_rt_partition.h"
 #include "application.h"
-#include "../board/application.h"
-#include "a733_dma_pool_session.h"
+#include "board.h"
+#include "a733_dma_pool.h"
 #include "device-memory.h"
 #include "dma_address_width.h"
 #include "owner-memory.h"
@@ -25,19 +25,12 @@
 #include "sunstone_deadline.h"
 
 static struct {
-    struct a733_dma_handoff handoff;
-    struct a733_dma_pool_config config;
-    struct device_memory_pool descriptors;
-    struct a733_dma_pool_session pool;
-    /* The pool this service's client uses (&pool, or the audio service's), its job there and its client slot. */
-    struct a733_dma_pool_session *p;
-    unsigned job,slot,closed;
+    /* The pool (the audio service's), this service's job there, and whether its client closed the job. */
+    struct a733_dma_pool *p;
+    unsigned job,closed;
     void *data;size_t data_bytes;
-    struct dma_service_i2s_irq irq;
     uint64_t ticket;
-    unsigned operation,retire_reply,mask_fault;
-    int mask_result;
-    uint64_t mask_deadline,mask_now;
+    unsigned operation;
     atomic_uint ready;
     atomic_uint_fast64_t events;
     uint64_t request_event,completion_event;
@@ -49,173 +42,79 @@ static void client_event(void *cookie,unsigned event)
     if(event&DMA_SERVICE_PROGRESS_EVENT)atomic_fetch_add_explicit(&dma.events,1,memory_order_release);
     os_application_wake_main();
 }
-static int shared(void){return dma.p&&dma.p!=&dma.pool;}
 static enum os_quiesce_result dma_quiesce_step(struct os_quiesce *q)
 {
     if(atomic_load_explicit(&dma.ready,memory_order_acquire))return OS_QUIESCE_DONE;
-    if(!dma.p)return OS_QUIESCE_DONE; /* not granted: nothing started */
+    if(!dma.p)return OS_QUIESCE_DONE; /* no pool or no application: nothing started */
     unsigned state=atomic_load_explicit(&dma.p->state,memory_order_acquire);
     if(state==A733_DMA_POOL_WAITING)return OS_QUIESCE_PENDING;
-    if(shared()&&state==A733_DMA_POOL_READY){
-        /* The audio service's return retires the shared pool; this owner is done when the pool is. */
+    if(state==A733_DMA_POOL_READY){
+        /* The audio service's stop retires the pool; this owner is done when the pool is. */
         if(!atomic_load_explicit(&dma.p->retired,memory_order_acquire))return OS_QUIESCE_PENDING;
         atomic_store_explicit(&dma.ready,1,memory_order_release);return OS_QUIESCE_DONE;
     }
-    if(!shared()&&state==A733_DMA_POOL_READY){
-        int stopped=dma_service_quiesce(&dma.pool.service);
-        if(!stopped)return OS_QUIESCE_PENDING;
-        if(stopped>0){
-            int retired=a733_dma_pool_session_retire(&dma.pool);
-            if(!retired)return OS_QUIESCE_PENDING;
-            if(retired>0){atomic_store_explicit(&dma.ready,1,memory_order_release);return OS_QUIESCE_DONE;}
-        }
-    }
     (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x811,
-        state|(atomic_load_explicit(&dma.p->service.quiesce_fault,memory_order_acquire)<<8)|
-        (dma.mask_fault<<24),SUNSTONE_CRUMB_HERE());
+        state|(atomic_load_explicit(&dma.p->service.quiesce_fault,memory_order_acquire)<<8),SUNSTONE_CRUMB_HERE());
     return OS_QUIESCE_FAULT;
 }
 static struct os_quiesce dma_quiesce={.owner=OS_QUIESCE_DMA,
     .order=OS_QUIESCE_DEVICES,.step=dma_quiesce_step};
-static _Noreturn void fatal(void *unused)
-{
-    (void)unused;
-    if(os_quiesce_fault(&dma_quiesce,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x812,
-        atomic_load_explicit(&dma.pool.state,memory_order_acquire),SUNSTONE_CRUMB_HERE()))
-        for(;;)vTaskSuspend(NULL);
-    platform_panic("DMA retained state",1);
-}
 int os_dma_pins(struct a733_pin_handoff *unused)
-{(void)unused;return os_session_admitted()!=NULL;}
-static int mask_timely(void)
-{
-    uint64_t shared=os_stop_deadline_us();
-    if(shared&&shared<dma.mask_deadline)dma.mask_deadline=shared;
-    if(!shared&&!board_live(NULL)){dma.mask_fault=6;return 0;}
-    if(!a733_counter_clock_now(&providers.shared.counter,&dma.mask_now)||
-       dma.mask_now>=dma.mask_deadline){dma.mask_fault=3;return 0;}
-    return 1;
-}
-static int mask(void *cookie)
-{
-    struct dma_service_i2s_irq *irq=cookie;
-    TaskHandle_t worker=dma.pool.service.worker;
-    if(irq!=&dma.irq||!a733_task_context_owner_el1(worker)){dma.mask_fault=5;return -1;}
-    for(unsigned i=0;i<A733_PLATFORM_LOCK_COUNT;++i)
-        if(xSemaphoreGetMutexHolder(providers.shared.locks.mutex[i])==worker){dma.mask_fault=5;return -1;}
-    dma.mask_deadline=os_stop_deadline_us();
-    /* Explicit application retirement can precede supervisor closing. The
-     * admitted session bounds it until the shared return deadline exists. */
-    if(!dma.mask_deadline)dma.mask_deadline=board.session.deadline_us;
-    if(!dma.mask_deadline){dma.mask_fault=4;return -1;}
-    if(!sunstone_deadline_register()){dma.mask_fault=7;return -1;}
-    if(!mask_timely())return -1;
-    int result=dma.mask_result=gicv3_spi_mask(&irq->spi);
-    if(result!=1){dma.mask_fault=1;return result;}
-    /* Admission and ISR rearming are already stopped. GICD_CTLR.RWP must
-     * clear before ISENABLER proves the SPI disabled. The worker can sleep
-     * here: retire/quiesce_idle released the scheduler critical section and
-     * every channel is CLOSED, with no platform mutex held. */
-    for(;;){
-        if(!mask_timely())return -1;
-        result=dma.mask_result=gicv3_spi_masked(&irq->spi);
-        if(result<0){dma.mask_fault=2;return -1;}
-        if(!mask_timely())return -1;
-        if(result==1){
-            taskENTER_CRITICAL();irq->masked=1;taskEXIT_CRITICAL();return 1;
-        }
-        /* GICD_CTLR.RWP has no interrupt. Retain the existing 1 ms
-         * observation interval with an absolute compare, bounded by the
-         * admitted return deadline, rather than the scheduler tick phase. */
-        uint64_t retry=dma.mask_deadline-dma.mask_now<1000?
-            dma.mask_deadline:dma.mask_now+1000;
-        if(sunstone_deadline_wait_until(retry)<0){dma.mask_fault=7;return -1;}
-    }
-}
+{(void)unused;return 1;}
 int os_dma0_handoff(uint16_t service_channels,uint64_t deadline_us,struct a733_dma_handoff *out)
 {
-    const struct os_session *s=os_session_admitted();
-    if(!s||!out||!service_channels)return 0;
+    if(!out||!service_channels)return 0;
     /* DMA0 as the EL3 step leaves it (apps/os/dma-open.c): open, every channel routed to the CPU and none to the MCU,
-     * auto gate 4. The board prefix names the fabric (admission compared it with the board's), and its lease names this
-     * session as the handoff identity. The established facts are the ones the EL3 step and the admitted lifetime
-     * give. */
+     * auto gate 4. The fabric is the board's, and this boot's generation is the handoff identity. */
+    static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
+    const uint64_t generation=os_boot()->generation;
     *out=(struct a733_dma_handoff){
         .allowed={.expected_cpu=OS_DMA0_CPU_ROUTE,.desired_cpu=OS_DMA0_CPU_ROUTE,.owner=OS_DMA0_OWNER,
-                  .handoff=s->board.lease,.deadline_us=deadline_us,.cold=0},
-        .controller=0x04601000,.evidence=s->board.lease,.established=OS_AUDIO_DMA_ESTABLISHED(os_lifetime()),
+                  .handoff=generation,.deadline_us=deadline_us,.cold=0},
+        .controller=0x04601000,.evidence=generation,.established=OS_AUDIO_DMA_ESTABLISHED,
         .owned_channels=0xffff,.service_channels=service_channels};
-    for(unsigned i=0;i<3;++i){out->allowed.fabric[i]=s->board.fabric[i];out->allowed.rate_hz[i]=s->board.fabric_hz[i];}
+    for(unsigned i=0;i<3;++i){out->allowed.fabric[i]=fabric[i];out->allowed.rate_hz[i]=fabric_hz[i];}
     return 1;
 }
+/* os_large_prepare, in an image with an application: the copy's source and destination pages, which the application
+ * writes and reads, so they are taken before its tables are built. They lie below DMA0's data limit. The pool takes
+ * them as its backing when the audio service builds it (os_dma_copy_data). */
 int os_dma_memory(void);
 int os_dma_memory(void)
 {
-    if(!os_granted(OS_GRANT_DMA))return 1;
-    const struct os_session *s=os_session_admitted();
-    if(!s||dma.data)return 0;
+    if(dma.data)return 0;
     const size_t descriptors=(size_t)__builtin_popcount(OS_DMA_COPY_CHANNELS)*DEVICE_MEMORY_PAGE;
-    /* Allocate data before the application page tables are published. Its
-     * writable blocks contain only the copy's input/output, never DMA links. */
+    /* Its writable blocks contain only the copy's input/output, never DMA links. */
     void *data=os_owner_memory_below(2*descriptors,DEVICE_MEMORY_PAGE,OS_MEMORY_CACHED,A733_DMA0_DATA_LIMIT);
     if(!data)return 0;
     dma.data=data;dma.data_bytes=2*descriptors;
-    /* With the I2S stream granted, the audio service's pool takes the data and the descriptor pages
-     * (os_dma_copy_data). */
-    if(os_granted(OS_GRANT_AUDIO))return 1;
-    return os_device_pool_init(&dma.descriptors,descriptors,1,DEVICE_MEMORY_WRITE_BACK,A733_DMA0_DESCRIPTOR_LIMIT) &&
-        a733_dma_pool_session_backing(&dma.descriptors,data,2*descriptors);
+    return 1;
 }
+/* 1 with the copy buffers; 0 in an image without an application, whose pool then carries no copy channel. */
 int os_dma_copy_data(void **data,size_t *bytes)
 {
-    if(!data||!bytes||!dma.data||!os_granted(OS_GRANT_AUDIO))return 0;
+    if(!data||!bytes||!dma.data)return 0;
     *data=dma.data;*bytes=dma.data_bytes;return 1;
 }
 int os_dma_start(void)
 {
-    /* The decode grants the RAM-copy service wherever the OS owns DMA0 (os_dma_owned); elsewhere no DMA0 state is
-     * touched. */
-    if(!os_granted(OS_GRANT_DMA))return 1;
-    const struct os_session *s=os_session_admitted();
-    uint64_t now;
-    if(!s||dma.p||!os_application_main_task()||!a733_counter_clock_now(&providers.shared.counter,&now)||
-       now>UINT64_MAX-100000)return 0;
+    /* The audio service started first (OS_SERVICE_ROWS) and its pool carries this service's channels after the
+     * stream's. The application's main task is the pool's second client, bound to the first of those jobs. With no
+     * application, or no pool, there is no client and nothing to bind: ss_dma_open then answers -1. */
+    struct a733_dma_pool *pool=os_audio_dma_pool();
+    if(dma.p)return 0;
+    if(!os_application_main_task()||!pool||pool->ram_count!=(unsigned)__builtin_popcount(OS_DMA_COPY_CHANNELS))return 1;
     SS_STACK_TARGET(os_quiesce.step, dma_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&dma_quiesce))return 0;
     os_accel_event(OS_ACCEL_DMA, OS_ACCEL_ADMIT, 0);
-    if(os_granted(OS_GRANT_AUDIO)){
-        /* The audio service started first (OS_START_ROWS) and its pool carries this record's channels after the
-         * stream's. The application's task is the pool's second client, bound to the first of those jobs. */
-        struct a733_dma_pool_session *pool=os_audio_dma_pool();
-        if(!pool||!pool->ram_count||pool->ram_count!=(unsigned)__builtin_popcount(OS_DMA_COPY_CHANNELS))
-            return 0;
-        dma.p=pool;dma.job=pool->count;dma.slot=1;
-        return dma_service_bind(&pool->service,1,os_application_main_task(),1u<<dma.job)&&
-            dma_service_bind_event(&pool->service,1,SS_STACK_BIND(dma_service_client.notify, client_event),&dma);
-    }
-    dma.p=&dma.pool;
-    if(!os_dma0_handoff(OS_DMA_COPY_CHANNELS,now+100000,&dma.handoff))return 0;
-    dma.config=(struct a733_dma_pool_config){
-        .handoff=&dma.handoff,.clock=&providers.shared.counter,
-        .registry=&providers.shared.clocks,.locks=&providers.shared.locks,
-        .drain_ticks=A733_SMP_COUNTER_HZ/100,.copy_bytes=4096,
-        .priority=4,.affinity=a733_rt_effective_service_mask(),.fatal=SS_STACK_BIND(a733_dma_pool_config.fatal, fatal)
-    };
-    /* The admitted lifetime chose the handoff's established facts (OS_AUDIO_DMA_ESTABLISHED); the pool takes the same. */
-    return (os_lifetime()!=A733_LIFETIME_SUPERVISED?a733_dma_pool_session_init(&dma.pool,&dma.config):
-            a733_dma_pool_session_supervised_init(&dma.pool,&dma.config))&&
-        dma_service_bind(&dma.pool.service,0,os_application_main_task(),1)&&
-        dma_service_bind_event(&dma.pool.service,0,SS_STACK_BIND(dma_service_client.notify, client_event),&dma)&&
-        dma_service_i2s_irq_bind(&dma.irq,&dma.pool.service,A733_SMP_COUNTER_HZ)&&
-        dma_service_bind_retirement(&dma.pool.service,SS_STACK_BIND(dma_service.retirement_mask, mask),&dma.irq);
+    dma.p=pool;dma.job=pool->count;
+    return dma_service_bind(&pool->service,1,os_application_main_task(),1u<<dma.job)&&
+        dma_service_bind_event(&pool->service,1,SS_STACK_BIND(dma_service_client.notify, client_event),&dma);
 }
-void os_dma_irq(void){dma_service_i2s_irq_handler(&dma.irq);}
 /* DMA0 has one interrupt line, INTID 143, for all sixteen channels, and the table one route for it. The line belongs
- * to the pool's owner: the audio service's whenever the session grants the I2S stream (its pool then also carries the
- * RAM-copy channels), this service's otherwise. The owner's worker polls every channel it serves after each
- * delivery, so one handler serves both clients. Only a granted owner enables the line. */
-void os_dma0_irq(void){if(os_granted(OS_GRANT_AUDIO))os_audio_irq();else os_dma_irq();}
+ * to the pool's owner, the audio service, whose worker polls every channel it serves after each delivery. */
+void os_dma0_irq(void){os_audio_irq();}
 int os_dma_return_ready(void)
 {return atomic_load_explicit(&dma.ready,memory_order_acquire)!=0;}
 static int caller(void)
@@ -246,6 +145,8 @@ int ss_dma_open(struct ss_dma_buffers *out)
 {
     struct dma_service_reply r;
     if(!out)return -1;
+    /* The copy channel has no bring-up of its own: the pool is DMA0's from boot. */
+    if(dma.p&&!os_service_started(OS_SERVICE_DMA)){(void)os_service_open(OS_SERVICE_DMA);os_service_ready(OS_SERVICE_DMA);}
     int ready=request(DMA_SERVICE_OPEN,&r);
     if(ready!=1)return ready;
     if(r.phase!=DMA_SERVICE_READY||!r.owns_session||r.holds_buffers)return -1;
@@ -288,21 +189,9 @@ int ss_dma_close(void)
 int ss_dma_retire(void)
 {
     if(os_dma_return_ready())return 1;
-    if(shared()){
-        /* The client's part of the shared pool ends with its CLOSE; the audio service's return retires the pool. */
-        if(!caller()||!dma.closed)return -1;
-        atomic_store_explicit(&dma.ready,1,memory_order_release);return 1;
-    }
-    if(!dma.retire_reply){
-        struct dma_service_reply reply;int r=request(DMA_SERVICE_RETIRE,&reply);
-        if(r!=1)return r;
-        dma.retire_reply=1;
-    }
-    if(!caller())return -1;
-    if(!dma_service_retired(&dma.p->service))return 0;
-    int r=a733_dma_pool_session_retire(&dma.pool);
-    if(r==1)atomic_store_explicit(&dma.ready,1,memory_order_release);
-    return r;
+    /* The client's part of the pool ends with its CLOSE; the audio service's stop retires the pool. */
+    if(!caller()||!dma.closed)return -1;
+    atomic_store_explicit(&dma.ready,1,memory_order_release);return 1;
 }
 int os_dma_stats_snapshot(struct ss_dma_owner_stats *out)
 {

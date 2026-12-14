@@ -3,7 +3,7 @@
 
 tools/boot_chain.py is the shared WDT0 model: it classifies each arming as from mode 0 or as a re-arm without a disarm,
 and grants a stage recovery only when the board has shown that arming expire in the same state. checks/card-fel-recovery.py
-and checks/stage2-session.py run the gate and stage-2 code and compare their armings with the table; this check covers
+and checks/stage2-entry.py run the gate and stage-2 code and compare their armings with the table; this check covers
 the model, the table's board records and the runner's refusal. docs/designs/card-boot-chain.md explains the chain.
 """
 import argparse

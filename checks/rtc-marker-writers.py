@@ -9,10 +9,9 @@ would change which resets boot the card. This check finds every tracked
 source that names the register, by absolute address in any spelling, by its
 manual name, or as RTC base plus offset 0x1f0, and requires each to be one of
 the reviewed writers or their checks. The search covers literal spellings
-only. The RTC owners that write by a caller's offset (apps/os/rtc.c,
-apps/rtc/initialize.c, apps/rtc/native.c, apps/rtc/runtime.c and
-apps/rtc/service-port.c) admit fixed offsets at or below 0x30, which exclude
-0x1f0; an offset computed elsewhere is outside this check.
+only. The RTC owner that writes by a caller's offset (apps/os/rtc.c) admits
+fixed offsets at or below 0x30, which exclude 0x1f0; an offset computed
+elsewhere is outside this check.
 """
 import re
 import subprocess

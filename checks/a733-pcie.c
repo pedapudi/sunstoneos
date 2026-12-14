@@ -16,7 +16,7 @@ static struct pmic_model model;
 static struct a733_pcie port;
 static struct { uintptr_t address; unsigned width; uint32_t value; } trace[2048];
 static unsigned trace_count,reg_retained,stall_phy,stall_atu,bad_caps,late_fault,raise_before_adopt,not_ready,phy_polls;
-static uint64_t phy_done,reset_rise;
+static uint64_t phy_done,reset_rise,perst_fall;
 /* Configured target speed and the speed a modeled directed change reaches. */
 static unsigned link_speed=1,negotiated=1,speed_pending,speed_stuck;
 static uint64_t speed_since;
@@ -75,6 +75,8 @@ static int pcie_gpu_init(struct a733_gpu_resource_manager *g,const struct a733_g
 static int pcie_pin_write(void *v,uintptr_t a,uint32_t value)
 {
     struct pmic_model *m=v;
+    /* When PD22 is driven low over a found high level (the acquire asserting PERST#). */
+    if(a==0x02000218&&(value&(1u<<22))&&(*pmic_model_word(m,0x02000210)&(1u<<22)))perst_fall=m->now;
     if(a==0x02000214||a==0x02000218) {
         uint32_t *data=pmic_model_word(m,0x02000210);
         if(a==0x02000214)*data|=value;else *data&=~value;
@@ -98,9 +100,9 @@ static int pcie_pin_enter(void *v,uint64_t deadline)
 }
 static int pcie_pins_init(struct a733_pins *p,const struct a733_pins_operations *source,void *v,const struct a733_pin_handoff *h)
 {struct a733_pins_operations o=*source;o.write=pcie_pin_write;o.enter=pcie_pin_enter;return a733_pins_init_banks(p,&o,v,h);}
+/* The deadline the checks' callers give each operation after bring-up. */
+#define CALLER_DEADLINE UINT64_C(10000000)
 static int pcie_current(void *v){return !((struct pmic_model *)v)->worker;}
-static int pcie_admit(void *v,const struct a733_pcie_config *c)
-{assert(v==&model&&c->identity==88&&c->topology==12&&!trace_count);return 1;}
 static int pcie_enter(void *v,uint64_t deadline)
 {
     struct pmic_model *m=v;assert(!m->worker);
@@ -199,9 +201,9 @@ static void setup(void)
     *pmic_model_word(&model,0x20000070)=0x00029010;
     *pmic_model_word(&model,0x20000090)=5;
     struct a733_pcie_config c={.owner=99,.identity=88,.topology=12,.deadline=900000,
-        .lifetime_deadline=10000000,.pck_client=2,.inherited={{0,0,0},{0,0,0},{1,0,0},{0,0,0}},
+        .pck_client=2,.inherited={{0,0,0},{0,0,0},{1,0,0},{0,0,0}},
         .fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},.link_speed=link_speed};
-    const struct a733_pcie_ops ops={pmic_model_now,pcie_current,pcie_admit,pcie_enter,pcie_leave,
+    const struct a733_pcie_ops ops={pmic_model_now,pcie_current,pcie_enter,pcie_leave,
         pcie_retain,pcie_read,pcie_write,pmic_model_outside};
     assert(a733_pcie_init(&port,&c,&ops,&model,&model.clocks,&model.pins,&model.rails,&model.provider,&model.gpu));
 }
@@ -251,9 +253,11 @@ static void scopes(void)
     assert(a733_clock_acquire(&m,2,A733_CLOCK_SERDES_COMMON|A733_CLOCK_USB_PCIE_DOMAIN,0,10000000,&b)==A733_CLOCK_OK);
     const a733_clock_mask_t conflict[]={A733_CLOCK_SERDES_COMMON,A733_CLOCK_USB_PCIE_DOMAIN,A733_CLOCK_PCIE0,A733_CLOCK_COMB1};
     for(unsigned i=0;i<4;++i)assert(a733_clock_acquire(&m,3,0,conflict[i],10000000,&out)==A733_CLOCK_BUSY&&!out.id);
-    assert(a733_clock_retain(&m,&a)==A733_CLOCK_FAULT&&atomic_load_explicit(&m.failed,memory_order_acquire));
-    assert(a733_clock_token_status(&m,&b)==A733_CLOCK_FAULT);
-    assert(a733_clock_publish_stable(&m,&a,A733_CLOCK_PLL_NPU,10000000,&out)==A733_CLOCK_FAULT&&!out.id);
+    /* A fault of the PCIe token releases exactly its claims; the other holder and the registry keep working. */
+    assert(a733_clock_retain(&m,&a)==A733_CLOCK_OK&&!atomic_load_explicit(&m.failed,memory_order_acquire));
+    assert(a733_clock_token_status(&m,&b)==A733_CLOCK_OK);
+    assert(a733_clock_publish_stable(&m,&a,A733_CLOCK_PLL_NPU,10000000,&out)==A733_CLOCK_INVALID&&!out.id);
+    assert(a733_clock_acquire(&m,3,0,A733_CLOCK_PCIE0,10000000,&out)==A733_CLOCK_OK);
 }
 static void pin_conditions(void)
 {
@@ -277,6 +281,19 @@ static unsigned written(unsigned from,uintptr_t address,unsigned width,uint32_t 
     for(unsigned i=from;i<trace_count;++i)
         if(trace[i].address==address&&trace[i].width==width&&(trace[i].value&mask)==value)return i+1;
     return 0;
+}
+/* The fault's containment (a733_fault_block.h) is the last five writes from write number from: the port's own resets
+ * asserted, then its own gates off, each word's other bits kept. The SERDES and fabric words are read-only to the port
+ * and the COMB1 words (0x0709016c, 0x06c00004) are not among them. */
+static void contained(unsigned from)
+{
+    static const uintptr_t at[]={0x0200338c,0x02002574,0x02003380,0x02003384,0x02002574};
+    static const uint32_t own[]={0x30000,1u<<16,1u<<31,1u<<31,2};
+    assert(port.failed&&port.block==A733_FAULT_BLOCK_OFF&&port.fault_order&&trace_count==from+5);
+    for(unsigned i=0;i<5;++i)assert(trace[from+i].address==at[i]&&trace[from+i].width==4&&!(trace[from+i].value&own[i]));
+    assert(!(*pmic_model_word(&model,0x0200338c)&0x30000)&&!(*pmic_model_word(&model,0x02002574)&0x10002));
+    assert(!(*pmic_model_word(&model,0x02003380)>>31)&&!(*pmic_model_word(&model,0x02003384)>>31));
+    assert(*pmic_model_word(&model,0x020033c0)==0x81000005&&*pmic_model_word(&model,0x020033c4)==1u<<16);
 }
 static void windows(void)
 {
@@ -307,7 +324,7 @@ static void speeds(void)
     negotiated=2;setup();speed_stuck=1;retained();assert(port.speed_change&&!written(0,0x06300004,4,UINT32_MAX,0));
     /* A later retrain to another speed fails the exact identity check. */
     setup();assert(complete()==A733_PCIE_READY);*pmic_model_word(&model,0x06000080)=0x00110000;
-    assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model)==A733_PCIE_RETAINED&&port.failed&&!port.test);
+    assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model,CALLER_DEADLINE)==A733_PCIE_RETAINED&&port.failed&&!port.test);
     /* Vendor Gen3 target, including slower endpoints, binds the negotiated
      * status only after the directed change completes. */
     link_speed=3;
@@ -320,7 +337,7 @@ static void speeds(void)
     negotiated=3;setup();speed_stuck=1;retained();
     assert(port.speed_change&&!written(0,0x06300004,4,UINT32_MAX,0));
     setup();assert(complete()==A733_PCIE_READY);*pmic_model_word(&model,0x06000080)=0x00120000;
-    assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model)==A733_PCIE_RETAINED&&port.failed&&!port.test);
+    assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model,CALLER_DEADLINE)==A733_PCIE_RETAINED&&port.failed&&!port.test);
     /* Only speeds 1..3 are admitted; the Gen1 profile issues no directed change. */
     static struct a733_pcie other;struct a733_pcie_config c=port.config;
     for(unsigned i=0;i<2;++i){c.link_speed=i?4:0;assert(!a733_pcie_init(&other,&c,&port.ops,&model,&model.clocks,&model.pins,
@@ -354,18 +371,18 @@ static void atu_latency(void)
     setup();assert(complete()==A733_PCIE_READY);atu_off_us=4000;
     start=model.now;before=trace_count;
     assert(a733_pcie_config_read(&port,0,0,start+1000,&value)==A733_PCIE_RETAINED);
-    assert(model.now-start>=1000&&model.now-start<1100&&trace_count==before+1);
+    assert(model.now-start>=1000&&model.now-start<1100);contained(before+1);
     assert(port.atu_failure==2&&port.atu_address==0x06300004&&!port.atu_expected&&(port.last_value&(1u<<31)));
     /* A stuck disable cannot be followed by address programming. */
     setup();assert(complete()==A733_PCIE_READY);atu_stall_off=1;
     start=model.now;before=trace_count;
     assert(a733_pcie_config_read(&port,0,0,start+500000,&value)==A733_PCIE_RETAINED);
-    assert(trace_count==before+1&&atu_effect.pending&&model.now-start<20100);
+    assert(atu_effect.pending&&model.now-start<20100);contained(before+1);
     /* Frozen fixture time leaves readback stale; the finite read cap ends it. */
     setup();assert(complete()==A733_PCIE_READY);model.now_step=0;
     start=model.now;reads=atu_reads;before=trace_count;
     assert(a733_pcie_config_read(&port,0,0,start+500000,&value)==A733_PCIE_RETAINED);
-    assert(model.now==start&&atu_reads-reads==(1u<<20)&&trace_count==before+1&&reg_retained);
+    assert(model.now==start&&atu_reads-reads==(1u<<20)&&reg_retained);contained(before+1);
     assert(port.atu_failure==3&&port.atu_address==0x06300004&&!port.atu_expected&&port.atu_started==start);
     printf("ATU frozen clock: %u acknowledgment reads, retained without address writes\n",atu_reads-reads);
 }
@@ -389,7 +406,7 @@ static void hold_boundaries(void)
     setup();while(port.phase!=11)assert(step()!=A733_PCIE_RETAINED);
     port.config.deadline=port.perst_since+100000;model.now=port.config.deadline;model.now_step=0;
     unsigned before=trace_count;
-    assert(a733_pcie_poll(&port)==A733_PCIE_RETAINED&&trace_count==before&&!reset_rise);
+    assert(a733_pcie_poll(&port)==A733_PCIE_RETAINED&&!reset_rise);contained(before);
     puts("PCIe minimum holds: fractional origin, costly GPIO completion, exact100ms pending and original deadline retained");
 }
 static void references(void)
@@ -414,7 +431,7 @@ static void references(void)
         if(bad==1)*pmic_model_word(&model,0x07090160)&=~(1u<<28);
         if(bad==2)*pmic_model_word(&model,0x07090160)&=~2u;
         if(bad==3)*pmic_model_word(&model,0x02002000)&=~(1u<<28);
-        retained();assert(!phy_done&&!trace_count);
+        retained();assert(!phy_done&&!trace_count&&port.block==A733_FAULT_BLOCK_UNOPENED&&port.fault_order);
     }
 }
 int main(int argc,char **argv)
@@ -444,9 +461,12 @@ int main(int argc,char **argv)
     setup();*pmic_model_word(&model,0x20000000)=0x56780001;retained();
     references();
     setup();model.pmic[0x20]=0;retained();assert(!phy_done&&!port.pin.id);
-    setup();*pmic_model_word(&model,0x02000210)=1u<<22;retained();assert(!phy_done&&!port.pin.id);
-    setup();raise_before_adopt=1;retained();
-    assert(!raise_before_adopt&&!phy_done&&!port.pin.id&&(*pmic_model_word(&model,0x02000210)&(1u<<22)));
+    /* PD22 found high (PERST# released by an earlier stage): the acquire drives it low, the endpoint is held in reset
+     * from there, and the PHY and release follow as from a low pin; the release is at least 100 ms after the PHY. */
+    setup();perst_fall=0;*pmic_model_word(&model,0x02000210)=1u<<22;
+    assert(complete()==A733_PCIE_READY&&perst_fall&&phy_done>perst_fall&&reset_rise-phy_done>=100000);
+    setup();perst_fall=0;raise_before_adopt=1;
+    assert(complete()==A733_PCIE_READY&&!raise_before_adopt&&perst_fall&&phy_done>perst_fall);
     setup();*pmic_model_word(&model,0x02003908)&=~2u;retained();assert(!phy_done);
     setup();*pmic_model_word(&model,0x02003988)&=~(1u<<25);retained();assert(!phy_done);
     setup();stall_phy=1;retained();assert(!reset_rise);
@@ -456,6 +476,17 @@ int main(int argc,char **argv)
     speeds();
     atu_latency();
     hold_boundaries();
-    puts("PASS: PCIe references, Gen2/Gen3 change/fallback, delayed ATU and minimum holds, retained failures");
+    /* Model case: a fault after READY ends with the port's own resets asserted and gates off, the shared parents as
+     * they were, and the next fault number taken once. */
+    setup();assert(complete()==A733_PCIE_READY);
+    uint32_t order=atomic_load(&a733_fault_order_counter),serdes=*pmic_model_word(&model,0x020033c0);
+    uint32_t comb=*pmic_model_word(&model,0x0709016c),phy=*pmic_model_word(&model,0x06c00004);
+    unsigned from=trace_count;late_fault=0;
+    atomic_store_explicit(&model.clocks.failed,1,memory_order_release);
+    assert(a733_pcie_config_read(&port,0,0,model.now+10000,&value)==A733_PCIE_RETAINED);
+    contained(from);assert(port.fault_order==order+1&&serdes==0x81000005);
+    assert(*pmic_model_word(&model,0x0709016c)==comb&&*pmic_model_word(&model,0x06c00004)==phy);
+    from=trace_count;assert(a733_pcie_poll(&port)==A733_PCIE_RETAINED&&trace_count==from&&port.fault_order==order+1);
+    puts("PASS: PCIe references, Gen2/Gen3 change/fallback, delayed ATU and minimum holds, retained failures, contained faults");
     return 0;
 }

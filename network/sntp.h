@@ -1,7 +1,7 @@
 /* The network task's time client (docs/designs/wall-clock.md): SNTP (RFC 4330) with the clock filter and the step, slew
  * and frequency rules of NTPv4 (RFC 5905), disciplining the OS's UTC clock (include/wallclock.h).
  *
- * Servers come from DHCP option 42 first, then from the session's declaration; there is no default server. The client
+ * Servers come from DHCP option 42 first, then from the file /sunstone/time on the volume; there is no default server. The client
  * asks one server at a time: a burst of BCOUNT requests 2 s apart when it starts on a server (RFC 5905 13, iburst), then
  * one request per poll interval, from 64 s, doubling after each update the clock follows, to 1,024 s. Eight polls in a
  * row without a usable reply, or a kiss of DENY or RSTR, move it to the next server.

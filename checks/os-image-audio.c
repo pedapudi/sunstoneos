@@ -1,6 +1,7 @@
 /* Native OS capture and stream state machines against modeled DMA replies,
- * audio-parent readiness and session admission. Provider construction remains
- * at the existing fixture boundary; capture receives the real stream API. */
+ * audio-parent readiness and the audio service's first open. Provider
+ * construction remains at the existing fixture boundary; capture receives the
+ * real stream API. */
 #include "../apps/os/audio.c"
 #include "../apps/os/application.h"
 #include "../apps/os/capture.h"
@@ -18,7 +19,7 @@ static unsigned pcm_reservations;
 struct umem *os_large_umem(void){check(0,238);return NULL;}
 int umem_alloc(struct umem *m,const struct umem_request *r,struct umem_buf *b)
 {(void)m;(void)r;(void)b;check(0,238);return UMEM_NO_SPACE;}
-int a733_dma_pool_session_storage(const void *p,size_t n){(void)p;(void)n;check(0,238);return 0;}
+int a733_dma_pool_storage(const void *p,size_t n){(void)p;(void)n;check(0,238);return 0;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {
     check(bytes&&align==0&&attributes==OS_MEMORY_CACHED,233);
@@ -26,30 +27,41 @@ void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
     ++pcm_reservations;
     return capture_storage;
 }
+/* ss_capture_open takes the PCM buffer, with its headroom, from the ledger (apps/os/capture.c take). */
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
-{(void)bytes;(void)access;(void)base;check(0,234);return SS_MEMORY_NO_SPACE;}
-static const struct ss_audio_format capture_format={16000,1,16,16000,CAPTURE_MAX_FRAMES};
-static void model_main(const struct ss_grant *grant){(void)grant;}
+{
+    check(bytes&&access==(SS_MEMORY_READ|SS_MEMORY_WRITE)&&base,234);
+    if(bytes>sizeof(capture_storage))return SS_MEMORY_NO_SPACE;
+    ++pcm_reservations;*base=capture_storage;return SS_MEMORY_OK;
+}
+int os_memory_held_release(void *base){check(base==capture_storage&&pcm_reservations,239);--pcm_reservations;return SS_MEMORY_OK;}
+/* A capture of `frames` mono 16 kHz frames: ss_capture_open takes the buffer for max_frames, and a capture is that many. */
+static struct ss_audio_format capture_format(unsigned frames){return (struct ss_audio_format){16000,1,16,1,frames};}
+static void model_main(void){}
 const struct ss_application ss_application={.name="model",.main=model_main};
-static struct os_session session;
-static struct ss_grant grant={.devices=SS_DEVICE_AUDIO_I2S};
-const struct ss_grant *ss_grant(void){return &grant;}
-int ss_live(void){return board_up&&!board_failed?1:-1;}
+int os_application_live(void){return board_up&&!board_failed?1:-1;}
+/* The audio service (apps/os/services.c): ss_capture_open opens it; the stream task starts at its first open. */
+static unsigned service_opens,service_state;
+int os_service_open(enum os_service service)
+{check(service==OS_SERVICE_AUDIO,240);++service_opens;if(!service_state)service_state=1;return service_state==2?1:0;}
+int os_service_started(enum os_service service){check(service==OS_SERVICE_AUDIO,241);return service_state!=0;}
+void os_service_ready(enum os_service service){check(service==OS_SERVICE_AUDIO,242);service_state=2;}
+void os_service_absent(enum os_service service){check(service==OS_SERVICE_AUDIO,243);service_state=3;}
+void os_service_owner(enum os_service service,TaskHandle_t task){check(service==OS_SERVICE_AUDIO&&task,244);}
 static uint32_t failure_site,failure_detail;
 void board_fail_note(uint32_t site,uint32_t detail,const void *where)
 {(void)where;failure_site=site;failure_detail=detail;}
 uint32_t board_live_refusal(void){return board_failed?1u<<28:!board_up?1u<<29:0;}
-const struct os_session *os_session_admitted(void){return &session;}
-int os_granted(unsigned mask){return mask&&(session.granted&mask)==mask;}
 /* The provider, pin and DMA-pool constructors are outside this model, as in
  * the earlier stream fixture. Preserve the actual client's validation and
  * stream state machine while supplying their configured provider boundary. */
 static unsigned stream_opens;
 static struct os_audio_state *private_audio;
 int __wrap_os_audio_stream_open(const struct os_audio_stream_config *c)
-{++stream_opens;capture_task=audio->handle;grant.capture_frames=session.audio.capture_samples;return configure(c);}
+{++stream_opens;capture_task=audio->handle;return configure(c);}
+/* NULL when no application waits yet: a fault outside a stop wakes the capture's waiter (audio.c fail_with). */
 void os_application_wake_task(TaskHandle_t task)
-{check(task==audio->handle||task==(TaskHandle_t)(uintptr_t)2,235);}
+{check(!task||task==audio->handle||task==(TaskHandle_t)(uintptr_t)2,235);}
 #undef os_application_wait_unless
 int os_application_wait_unless(uint64_t until,int (*done)(void))
 {
@@ -67,16 +79,16 @@ static uint64_t lock_deadline;
 static TaskHandle_t mutex_owner,current_task;
 static unsigned mask_mode,mask_attempts,mask_reads,mask_publications,late_irqs;
 int sunstone_deadline_register(void){return 1;}
-int board_service_deadline_register(unsigned service){check(service==OS_SERVICE_AUDIO,220);return 1;}
+int board_service_deadline_register(unsigned service){check(service==OS_TASK_AUDIO,220);return 1;}
 int board_service_blocked_until(unsigned service,uint64_t until)
-{check(service==OS_SERVICE_AUDIO&&until<=board.session.deadline_us&&until>model_ticks/24,221);return 1;}
+{check(service==OS_TASK_AUDIO&&until<=OS_NO_DEADLINE_US&&until>model_ticks/24,221);return 1;}
 uint64_t a733_audio_parent_sample_at(const struct a733_audio_parent *p){(void)p;return 0;}
 int sunstone_deadline_wait_until(uint64_t until)
 {
     if(mode!=19&&mode!=20&&mode!=21){check(until>model_ticks/24&&!model_critical,222);++model_delays;model_ticks=until*24;return 1;}
     ++event_waits;
     if(!event_idle){
-        check(audio->stage==IDLE&&until==board.session.deadline_us&&!sent&&!event_hints,223);
+        check(audio->stage==IDLE&&until==OS_NO_DEADLINE_US&&!sent&&!event_hints,223);
         /* One second of scheduler ticks produces no owner return. The
          * admitted wait stays armed until this application request. */
         model_ticks=UINT64_C(1000127)*24;event_idle=1;
@@ -96,7 +108,7 @@ int sunstone_deadline_wait_until(uint64_t until)
 }
 void vTaskSuspend(TaskHandle_t task){
     (void)task;
-    check(mode==21&&atomic_load(&audio->failed)&&board_failed&&sent==4&&model_ticks/24==2000127,228);
+    check(mode==21&&atomic_load(&audio->failed)&&!board_failed&&service_state==3&&sent==4&&model_ticks/24==2000127,228);
     os_check_result=1;__asm__ volatile("brk #0");for(;;){}
 }
 uint32_t ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t ticks)
@@ -134,8 +146,6 @@ int os_stop_requested(void){return model_failing!=0;}
 uint64_t os_stop_deadline_us(void){return return_deadline_pending?0:3000000;}
 void os_quiesce_complete(struct os_quiesce *q)
 {check(service_retired&&pool_retired&&parent_retired&&!audio->pending&&!held_ticket&&phase==DMA_SERVICE_CLOSED,182);atomic_store(&q->result,OS_QUIESCE_DONE);}
-int a733_dma_pool_session_return_limit(struct a733_dma_pool_session *s,uint64_t d)
-{check(s==&audio->pool&&d==3000000,183);return 1;}
 int dma_service_retired(const struct dma_service *s)
 {check(s==&audio->pool.service,184);return service_retired;}
 int dma_service_quiesce(struct dma_service *s)
@@ -144,7 +154,7 @@ int dma_service_quiesce(struct dma_service *s)
     if(retire_block==1)return -1;
     service_retired=1;return 1;
 }
-int a733_dma_pool_session_retire(struct a733_dma_pool_session *s)
+int a733_dma_pool_retire(struct a733_dma_pool *s)
 {
     check(s==&audio->pool&&service_retired,186);
     if(retire_block==2)return 0;
@@ -161,10 +171,14 @@ enum a733_i2s_resource_result a733_audio_parent_retire(struct a733_audio_parent 
 int os_quiesce_register(struct os_quiesce *q){q->registered=1;return 1;}
 int os_quiesce_requested(const struct os_quiesce *q){return atomic_load(&q->requested)!=0;}
 enum os_quiesce_result os_quiesce_result(const struct os_quiesce *q){return atomic_load(&q->result);}
+/* As apps/os/quiesce.c: in a stop the fault is held for its record (1); outside one a device owner's fault is its
+ * service's "no device" (2) and the OS runs on. */
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
 {
-    if(!model_failing&&!os_quiesce_requested(q))return 0;
+    const int stopping=model_failing||os_quiesce_requested(q);
+    if(!stopping&&!q->device)return 0;
     if(!atomic_exchange(&q->fault_state,2)){q->site=site;q->value=value;q->caller=caller;++quiesce_notes;}
+    if(!stopping){os_service_absent((enum os_service)(q->device-1u));return 2;}
     atomic_store(&q->result,OS_QUIESCE_FAULT);return 1;
 }
 BaseType_t xTaskGenericNotify(TaskHandle_t task,UBaseType_t index,uint32_t value,eNotifyAction action,uint32_t *previous)
@@ -186,7 +200,7 @@ static void reset(void)
     atomic_store(&audio_quiesce.requested,0);atomic_store(&audio_quiesce.result,OS_QUIESCE_PENDING);
     atomic_store(&audio_quiesce.fault_state,0);model_failing=quiesce_notes=0;
     model_ticks=0;service_retired=pool_retired=parent_retired=retire_block=0;
-    event_waits=event_hints=event_available=event_idle=0;board.session.deadline_us=60000000;
+    event_waits=event_hints=event_available=event_idle=0;service_opens=service_state=0;
     lock_attempts=lock_late=lock_counter_fail=return_deadline_pending=lock_delay_ticks=0;lock_deadline=0;mutex_owner=current_task=NULL;
     mask_mode=mask_attempts=mask_reads=mask_publications=late_irqs=model_critical=model_delays=0;
     memset(&providers,0,sizeof(providers));audio->handle=(TaskHandle_t)(uintptr_t)1;
@@ -250,13 +264,15 @@ static void delivery(struct os_audio_stream_config c,unsigned frame)
 }
 void os_check_run(unsigned selected,unsigned samples)
 {
-    /* Mode 12 is mode 4 in the supervised lifetime; every other mode runs in the resident one. */
-    if(selected==12){selected=4;model_lifetime=A733_LIFETIME_SUPERVISED;}
+    /* Mode 12 tested the supervised lifetime, which is gone. */
+    check(selected!=12,245);
     mode=selected;reset();
     void *pcm;size_t bytes;
     if(mode==19||mode==20||mode==21){
         struct os_audio_stream_config c=config(16000,1,16,4096,4);
-        check(configure(&c),230);audio->stage=IDLE;
+        /* The service has been opened (the task waits for that before it touches the I2S side) and its stream has come
+         * up, so a failure fails the board rather than the open. */
+        check(configure(&c),230);audio->stage=IDLE;service_state=2;audio->up=1;
         os_audio_task(NULL);check(0,231);
     }
     if(mode==13){
@@ -355,14 +371,12 @@ void os_check_run(unsigned selected,unsigned samples)
         os_check_result=1;return;
     }
     if(mode==11){
-        /* A session that does not grant the I2S service: the start entry succeeds without opening the stream, which is
-         * the only path to the pins, the clocks, the DMA channel and the interrupt. The device bit and the record are the
-         * grant (apps/os/session.c); neither is present. */
-        session.audio.capture_samples=samples;session.granted=0;
-        stream_opens=0;check(os_capture_start()==1&&stream_opens==0,150);
-        check(ss_capture(1,&pcm,&bytes)<0,151);
-        session.granted=OS_GRANT_AUDIO;
-        check(os_capture_start()==1&&stream_opens==1,152);
+        /* Before the first ss_capture_open: the start entry binds the stream and opens nothing; the service, whose first
+         * open is the only path to the pins, the clocks, the DMA channel and the interrupt, has not started, and a
+         * capture is refused without opening it. */
+        stream_opens=0;check(os_capture_start()==1&&stream_opens==1&&!service_opens,150);
+        check(ss_capture(1,&pcm,&bytes)<0&&!service_opens&&!os_service_started(OS_SERVICE_AUDIO),151);
+        check(!os_capture_start()&&stream_opens==1,152);
         os_check_result=1;return;
     }
     if(mode==5){
@@ -448,16 +462,6 @@ void os_check_run(unsigned selected,unsigned samples)
         os_check_result=1;return;
     }
     if(mode==22){
-#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
-        /* Preserve the actual low-level caller, register address and value
-         * before the DMA status reply can reduce it to RECOVERY. */
-        const struct a733_i2s_stream opened={.profile.cookie=&audio->binding};
-        audio->binding.stage=5;
-        audio->last_io=(struct audio_io_sample){A733_I2S0_BASE+20,0x40301,1};
-        a733_i2s_fault_observed(&opened,0x41000000);
-        check((failure_site&0xfff)==5&&(failure_site>>16&0x7ff)==(5u<<5|1u<<2|2u)&&
-              failure_detail==0x40301,296);
-#endif
         /* The stream's run-time configuration: one ring, before the first run, with the binding's container width,
          * period size and mode; the DMA service's copy of the stream profile takes the rate and channels. */
         struct os_audio_stream_config bind=config(16000,1,16,4096,0),ring48=config(48000,2,16,4096,4);
@@ -476,49 +480,49 @@ void os_check_run(unsigned selected,unsigned samples)
         check(!os_audio_stream_configure(&ring48),252);
         reset();check(configure(&bind),253);atomic_store(&audio->failed,1);
         check(!os_audio_stream_configure(&ring48),254);
-        /* The open: validation before any memory, the session's length within the open's bounds, 16-bit samples with
-         * I2S, the buffer's size, a refused rate giving the memory back, and a repeated open. */
-        reset();session.audio.capture_samples=samples;session.granted=OS_GRANT_AUDIO;stream_opens=0;
-        check(os_audio_capture_memory()&&pcm_reservations==1,279);
+        /* The open: validation before any memory, 16-bit samples with I2S, the buffer taken for max_frames, a refused
+         * rate giving the memory back, and a repeated open. */
+        reset();stream_opens=0;
         check(os_capture_start()==1&&stream_opens==1&&audio->client.period_bytes==OS_AUDIO_CAPTURE_PERIOD_BYTES&&
               !audio->client.buffer&&!audio->client.periods,255);
-        check(ss_capture(1,&pcm,&bytes)<0&&os_audio_stream_start()==-1&&ss_capture_open(NULL)==-1,256);
+        check(ss_capture(1,&pcm,&bytes)<0&&os_audio_stream_start()==-1&&ss_capture_open(NULL)==-1&&!pcm_reservations,256);
         const struct ss_audio_format bad[]={{7999,1,16,1,80000},{192001,1,16,1,80000},{16000,0,16,1,80000},
             {16000,3,16,1,80000},{16000,1,8,1,80000},{16000,1,24,1,80000},{16000,1,32,1,80000},{16000,1,16,0,80000},
-            {16000,1,16,2,1},{16000,1,16,16001,80000},{16000,1,16,1,15999}};
-        for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i)check(ss_capture_open(&bad[i])==-1&&pcm_reservations==1,260+i);
+            {16000,1,16,2,1}};
+        for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i)check(ss_capture_open(&bad[i])==-1&&!pcm_reservations,260+i);
         const struct ss_audio_format unplanned={44100,1,16,1,CAPTURE_MAX_FRAMES};
-        check(ss_capture_open(&unplanned)==-1&&pcm_reservations==1&&!audio->client.buffer,282);
-        check(ss_capture_open(&capture_format)==1&&pcm_reservations==1&&audio->client.buffer==capture_storage+SS_CAPTURE_HEADROOM&&
+        check(ss_capture_open(&unplanned)==-1&&!pcm_reservations&&!audio->client.buffer,282);
+        const struct ss_audio_format f=capture_format(samples);
+        check(ss_capture_open(&f)==1&&pcm_reservations==1&&audio->client.buffer==capture_storage+SS_CAPTURE_HEADROOM&&
               audio->client.periods==(2*samples+OS_AUDIO_CAPTURE_PERIOD_BYTES-1)/OS_AUDIO_CAPTURE_PERIOD_BYTES&&
               service->rate_hz==16000&&service->channels==1,283);
-        struct ss_audio_format other=capture_format;other.max_frames=CAPTURE_MAX_FRAMES-1;
-        check(ss_capture_open(&capture_format)==1&&ss_capture_open(&other)==-1&&pcm_reservations==1,284);
+        struct ss_audio_format other=f;other.max_frames=samples-1;
+        check(ss_capture_open(&f)==1&&ss_capture_open(&other)==-1&&pcm_reservations==1,284);
         os_check_result=1;return;
     }
     if(mode==23){
-        session.granted=OS_GRANT_AUDIO;
-        session.audio.capture_samples=MODELED_SLOTS*(OS_AUDIO_CAPTURE_PERIOD_BYTES/2)+1;
-        check(!os_audio_capture_memory()&&!pcm_reservations,286);
-        session.audio.capture_samples-=OS_AUDIO_CAPTURE_PERIOD_BYTES/2;
-        check(os_audio_capture_memory()&&os_capture_start(),285);
-        const struct ss_audio_format large={16000,1,16,1,session.audio.capture_samples};
+        /* A capture longer than the memory the ledger can give (the model's capture_storage) is refused at the open,
+         * with nothing taken; one of MODELED_SLOTS periods, more than 64, fits and runs. */
+        check(os_capture_start(),285);
+        const struct ss_audio_format over=capture_format(MODELED_SLOTS*OS_AUDIO_CAPTURE_PERIOD_BYTES+1);
+        check(ss_capture_open(&over)==-1&&!pcm_reservations,286);
+        const struct ss_audio_format large=capture_format(MODELED_SLOTS*(OS_AUDIO_CAPTURE_PERIOD_BYTES/2));
         memset(capture_storage,0xa5,SS_CAPTURE_HEADROOM);
         check(ss_capture_open(&large)==1&&pcm_reservations==1&&audio->client.periods==MODELED_SLOTS,287);
         check(capture_run(1,&pcm,&bytes)==1&&pcm==capture_storage+SS_CAPTURE_HEADROOM&&
-              bytes==2u*session.audio.capture_samples,288);
+              bytes==2u*large.max_frames,288);
         const uint8_t *data=pcm;
         for(size_t i=0;i<bytes;++i)check(data[i]==sample(1,i/OS_AUDIO_CAPTURE_PERIOD_BYTES,i%OS_AUDIO_CAPTURE_PERIOD_BYTES),289);
         for(unsigned i=0;i<SS_CAPTURE_HEADROOM;++i)check(capture_storage[i]==0xa5,290);
         os_check_result=1;return;
     }
-    session.audio.capture_samples=samples;session.granted=OS_GRANT_AUDIO;
     memset(capture_storage,0xa5,SS_CAPTURE_HEADROOM);
-    check(os_audio_capture_memory()&&os_capture_start()&&!os_capture_start(),20);
+    check(os_capture_start()&&!os_capture_start()&&!service_opens,20);
     /* Model the EL0 view: the public open/lookup have no audio state.
      * Only the owner step invoked by the wait can see that state. */
     private_audio=audio;audio=NULL;current_task=(TaskHandle_t)(uintptr_t)2;
-    check(ss_capture_open(&capture_format)==1,21);
+    const struct ss_audio_format format=capture_format(samples);
+    check(ss_capture_open(&format)==1&&service_opens==1,21);
     check(!audio,291);audio=private_audio;private_audio=NULL;current_task=NULL;
     if(mode==4){
         /* Each task pass without an unanswered request reports progress; a
@@ -532,7 +536,9 @@ void os_check_run(unsigned selected,unsigned samples)
         silent=0;pass();
         check(audio->stage==OPENING&&!audio->pending&&reports==REPORTS(12),74);
         board_up=0;pass();pass();
-        check(board_failed&&atomic_load(&audio->failed)&&reports==REPORTS(12),75);
+        /* The fault is the audio service's "no device", recorded with the owner (os_quiesce_fault). */
+        check(!board_failed&&service_state==3&&atomic_load(&audio->failed)&&reports==REPORTS(12),75);
+        const uint32_t failure_site=audio_quiesce.site,failure_detail=audio_quiesce.value;
         check((failure_site&0xfff)==(0xa20|OPENING)&&(failure_site>>16&7)==FAIL_LIVE&&
               (failure_site>>19&7)==MILE_ACTIVE&&failure_detail==UINT32_C(1)<<29,295);
         os_check_result=1;return;
@@ -556,8 +562,9 @@ void os_check_run(unsigned selected,unsigned samples)
     int r=capture_run(1,&pcm,&bytes);
     if(mode){
         /* A discontinuous period or a stream that stopped by itself refuses
-         * the capture with the stream and its leases held. */
-        check(r<0&&board_failed&&!reaps&&!closes&&ss_capture(1,&pcm,&bytes)<0,60+mode);
+         * the capture with the stream and its leases held. The fault is the
+         * audio service's "no device": the service is absent, the board runs on. */
+        check(r<0&&!board_failed&&service_state==3&&quiesce_notes==1&&!reaps&&!closes&&ss_capture(1,&pcm,&bytes)<0,60+mode);
         os_check_result=1;return;
     }
     unsigned periods=(2*samples+4095)/4096;

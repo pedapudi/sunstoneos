@@ -1,0 +1,357 @@
+/* card-install: installs files, a boot slot and the monitor package (stage 2) onto the microSD card that stays in a board,
+ * from a bench run. The runner's volume carries one input, /input/install, which `apps/os/card.py install` builds from a
+ * slot plan (tools/boot-slots.py) and the card's files. The card is not the volume on a bench boot, so the application
+ * opens it as a block device (ss_card_open) and writes through the card's write fence (include/a733_storage_fence.h): the
+ * FAT32 partition with this application's FAT32 code, and below the partition only the window of the one boot target being
+ * written (ss_card_boot_begin).
+ *
+ * The input is a sequence of records, each a 512-byte header followed by its data padded to whole sectors, little-endian:
+ *   0   magic "SSINST01"
+ *   8   u32 kind: 1 a boot target, 2 a file
+ *   12  u32 the boot target (SS_CARD_SLOT_A, SS_CARD_SLOT_B, SS_CARD_MONITOR); 0 for a file
+ *   16  u64 the data's bytes
+ *   kind 1: 24 u64 payload first sector, 32 u64 payload sectors, 40 SHA-256 of the payload, 72 SHA-256 of the payload the
+ *           plan found on the card, 104 SHA-256 of the header sector, 136 SHA-256 of the header sector the plan found. Data:
+ *           the payload sectors, then the header sector, which lies at the target's header sector (SS_CARD_HEADERS).
+ *   kind 2: 24 u32 the path's bytes, 32 SHA-256 of the file, 64 the absolute path on the card's FAT32 partition. Data: the
+ *           file.
+ * A slot's header is the slot header (docs/boot-slots.md); the monitor's is the first sector of the TOC1 package.
+ *
+ * The order keeps the board recoverable to FEL at every step (docs/designs/card-boot.md, "Failure modes"):
+ * 1. Every record's data is checked against its SHA-256 before the card is touched.
+ * 2. Every boot target is read and checked before anything is written: its header must hold what the plan found, the new
+ *    header or zeros (a run of this application stopped there), and unless the header is zero its payload what the plan
+ *    found or the new payload. A card that changed since the plan is refused whole, as `boot-slots.py apply` refuses it:
+ *    the plan chose the standby slot from the card as it was, and writing another slot could overwrite the one that boots.
+ *    A target that already holds the new header and payload is left alone, so a stopped run is resumed by running it again.
+ * 3. The files are written, each with FWR_O_REPLACE: a reader finds the previous file or the complete new one.
+ * 4. The boot targets, in the input's order (the plan's: the slot, then the monitor package). For each: the header sector
+ *    is written as zeros and read back, so nothing selects the target while its payload is incomplete; the payload is
+ *    written and read back; then the header is written and read back. If that read-back differs, the header is written as
+ *    zeros again. An interrupted slot leaves the other slot selected (the loader falls back on a missing or invalid header);
+ *    an interrupted monitor package leaves no TOC1 header, and boot0 then hangs or returns, which the gate's watchdog arming
+ *    ends in FEL (failure mode F4). The first stage at sector 16, whose gate gives that recovery, is never written here.
+ * The result reports, per record, what was done and the SHA-256 of what reads back from the card: sizes and digests, never
+ * contents. apps/card-install/host.py decodes it. */
+#include "sunstone_app.h"
+#include "a733_storage_digest.h"
+#include "fat32_rw.h"
+#include <sunstone_stack_callbacks.h>
+#include <string.h>
+
+void card_install_main(void);
+void card_install_init(void);
+
+#define INPUT "/input/install"
+#define SECTOR 512u
+#define PIECE 256u                       /* sectors per read: one read request carries at most 256 blocks (docs/sd-card.md section 5) */
+#define REGION_BYTES (2u << 20)          /* the flush buffer the controller writes from; ss_memory_acquire's granule */
+#define MAX_RECORDS 16u
+#define TAG UINT64_C(0x4c4c54534e494453)   /* "SDINSTLL" */
+
+enum { KIND_BOOT = 1, KIND_FILE = 2 };
+enum { DONE_EQUAL = 1, DONE_WRITTEN = 2 };
+enum { OK = 0, E_INPUT = 1, E_MEMORY = 2, E_OPEN = 3, E_READ = 4, E_CHANGED = 5, E_MOUNT = 6, E_FILE = 7, E_WINDOW = 8,
+       E_WRITE = 9, E_MISMATCH = 10, E_UNMOUNT = 11, E_READ_ONLY = 12 };
+
+struct record_result {
+    uint32_t kind, target, done, recoveries;   /* recoveries: 1 the header re-zeroed after a bad read-back, 2 that failed too */
+    uint64_t bytes, first;                     /* data bytes; a boot target's payload first sector */
+    uint8_t sha256[32];                        /* what reads back from the card */
+};
+struct result {
+    uint64_t tag, status, detail, record;      /* record: the index the status concerns */
+    uint64_t records, card;                    /* card: ss_card_open's answer */
+    uint64_t written_sectors, read_sectors;
+    struct record_result each[MAX_RECORDS];
+};
+const uint32_t ss_result_bytes = sizeof(struct result);
+static struct result r;
+
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t le64(const uint8_t *p) { return le32(p) | (uint64_t)le32(p + 4) << 32; }
+static uint64_t round_up(uint64_t n) { return (n + SECTOR - 1) / SECTOR * SECTOR; }
+
+static int fat_mounted;
+static struct fwr_volume volume;
+static SS_NORETURN void finish(uint64_t status, uint64_t detail)
+{
+    if (fat_mounted) { (void)fwr_unmount(&volume); fat_mounted = 0; }
+    if (!r.status) { r.status = status; r.detail = detail; }
+    ss_finish(&r, sizeof r);
+}
+
+struct record { const uint8_t *head, *data; };
+static struct record records[MAX_RECORDS];
+static const uint64_t headers[3] = SS_CARD_HEADERS;
+
+static void digest(const void *p, size_t n, uint8_t out[32])
+{
+    struct storage_digest d;
+    storage_digest_init(&d);
+    (void)storage_digest_add(&d, p, n);
+    storage_digest_end(&d, out);
+}
+
+/* Split the input into records and check each against its digest and the rules above. */
+static unsigned parse(const uint8_t *in, uint64_t bytes)
+{
+    unsigned n = 0;
+    for (uint64_t at = 0; at < bytes; ++n) {
+        r.record = n;
+        if (n == MAX_RECORDS || bytes - at < SECTOR) finish(E_INPUT, 1);
+        const uint8_t *h = in + at;
+        const uint64_t size = le64(h + 16);
+        if (memcmp(h, "SSINST01", 8) || size > bytes - at - SECTOR || round_up(size) > bytes - at - SECTOR) finish(E_INPUT, 2);
+        records[n] = (struct record){h, h + SECTOR};
+        uint8_t sha[32];
+        if (le32(h + 8) == KIND_BOOT) {
+            const uint32_t target = le32(h + 12);
+            const uint64_t first = le64(h + 24), sectors = le64(h + 32);
+            if (target > SS_CARD_MONITOR || !sectors || sectors > UINT32_MAX || size != (sectors + 1) * SECTOR) finish(E_INPUT, 3);
+            digest(h + SECTOR, sectors * SECTOR, sha);
+            if (memcmp(sha, h + 40, 32)) finish(E_INPUT, 4);
+            digest(h + SECTOR + sectors * SECTOR, SECTOR, sha);
+            if (memcmp(sha, h + 104, 32)) finish(E_INPUT, 5);
+            r.each[n] = (struct record_result){.kind = KIND_BOOT, .target = target, .bytes = size, .first = first};
+        } else if (le32(h + 8) == KIND_FILE) {
+            const uint32_t path = le32(h + 24);
+            if (le32(h + 12) || !path || path > FWR_NAME_MAX || h[64] != '/' || memchr(h + 64, 0, path) || h[64 + path]) finish(E_INPUT, 6);
+            digest(h + SECTOR, size, sha);
+            if (memcmp(sha, h + 32, 32)) finish(E_INPUT, 7);
+            r.each[n] = (struct record_result){.kind = KIND_FILE, .bytes = size};
+        } else finish(E_INPUT, 8);
+        at += SECTOR + round_up(size);
+        ss_progress();
+    }
+    r.records = n;
+    return n;
+}
+
+static struct fwr_device device;
+static uint8_t *region;
+static int card_read(uint64_t sector, uint32_t count, uint8_t *out)
+{
+    r.read_sectors += count;
+    return SS_STACK_LOAD(fwr_device.read, device.read)(device.context, sector, count, out) == 1;
+}
+/* The SHA-256 of sectors [first, first + count) as the card holds them. */
+static void card_digest(uint64_t first, uint64_t count, uint8_t out[32])
+{
+    struct storage_digest d;
+    storage_digest_init(&d);
+    for (uint64_t done = 0; done < count;) {
+        const uint32_t n = count - done < PIECE ? (uint32_t)(count - done) : PIECE;
+        if (!card_read(first + done, n, region)) finish(E_READ, first + done);
+        (void)storage_digest_add(&d, region, (size_t)n * SECTOR);
+        done += n;
+        ss_progress();
+    }
+    storage_digest_end(&d, out);
+}
+
+/* Step 2 for one boot target: 1 when the card already holds it, 0 when it must be written; refuses a changed card. */
+static int boot_check(unsigned i)
+{
+    const uint8_t *h = records[i].head;
+    static const uint8_t zero_sector[SECTOR];
+    uint8_t zeros[32], header[32], payload[32];
+    digest(zero_sector, SECTOR, zeros);
+    card_digest(headers[le32(h + 12)], 1, header);
+    const int header_new = !memcmp(header, h + 104, 32), header_zero = !memcmp(header, zeros, 32);
+    if (!header_new && !header_zero && memcmp(header, h + 136, 32)) { r.record = i; finish(E_CHANGED, 1); }
+    card_digest(le64(h + 24), le64(h + 32), payload);
+    const int payload_new = !memcmp(payload, h + 40, 32);
+    if (!header_zero && !payload_new && memcmp(payload, h + 72, 32)) { r.record = i; finish(E_CHANGED, 2); }
+    return header_new && payload_new;
+}
+
+/* Write count sectors of data (zeros when NULL) at first, in pieces from the flush buffer, through the open window. */
+static int boot_write(uint64_t first, uint64_t count, const uint8_t *data)
+{
+    const uint32_t piece = REGION_BYTES / SECTOR;
+    for (uint64_t done = 0; done < count;) {
+        const uint32_t n = count - done < piece ? (uint32_t)(count - done) : piece;
+        if (data) memcpy(region, data + done * SECTOR, (size_t)n * SECTOR);
+        else memset(region, 0, (size_t)n * SECTOR);
+        if (!ss_card_boot_write(first + done, n, region)) return 0;
+        r.written_sectors += n;
+        done += n;
+        ss_progress();
+    }
+    return 1;
+}
+/* 1 when sectors [first, first + count) read back as data (zeros when NULL). */
+static int boot_same(uint64_t first, uint64_t count, const uint8_t *data)
+{
+    for (uint64_t done = 0; done < count;) {
+        const uint32_t n = count - done < PIECE ? (uint32_t)(count - done) : PIECE;
+        if (!card_read(first + done, n, region)) finish(E_READ, first + done);
+        for (size_t k = 0; k < (size_t)n * SECTOR; ++k)
+            if (region[k] != (data ? data[done * SECTOR + k] : 0)) return 0;
+        done += n;
+        ss_progress();
+    }
+    return 1;
+}
+
+/* Step 4 for one boot target. */
+static void boot_install(unsigned i)
+{
+    const uint8_t *h = records[i].head, *payload = records[i].data;
+    const unsigned target = le32(h + 12);
+    const uint64_t first = le64(h + 24), sectors = le64(h + 32), header = headers[target];
+    const uint8_t *header_data = payload + sectors * SECTOR;
+    struct record_result *e = &r.each[i];
+    r.record = i;
+    if (!ss_card_boot_begin(target, first, sectors)) finish(E_WINDOW, target);
+    if (!boot_write(header, 1, NULL)) finish(E_WRITE, header);
+    if (!boot_same(header, 1, NULL)) finish(E_MISMATCH, header);
+    if (!boot_write(first, sectors, payload)) finish(E_WRITE, first);
+    if (!boot_same(first, sectors, payload)) finish(E_MISMATCH, first);    /* the header stays zero */
+    if (!boot_write(header, 1, header_data)) finish(E_WRITE, header);
+    if (!boot_same(header, 1, header_data)) {
+        e->recoveries = boot_write(header, 1, NULL) && boot_same(header, 1, NULL) ? 1 : 2;
+        finish(E_MISMATCH, header);
+    }
+    if (!ss_card_boot_end()) finish(E_WINDOW, 0x100 | target);
+    e->done = DONE_WRITTEN;
+}
+
+/* Create each directory of path's parent. */
+static int parents(const char *path)
+{
+    char dir[FWR_NAME_MAX + 1];
+    for (const char *p = strchr(path + 1, '/'); p; p = strchr(p + 1, '/')) {
+        memcpy(dir, path, (size_t)(p - path));
+        dir[p - path] = 0;
+        const int rc = fwr_mkdir(&volume, dir);
+        if (rc && rc != FWR_EXISTS) return rc;
+    }
+    return FWR_OK;
+}
+/* The SHA-256 of the file at path as the volume holds it; 0, or a negative status. */
+static int file_digest(const char *path, uint64_t size, uint8_t out[32])
+{
+    struct storage_digest d;
+    storage_digest_init(&d);
+    struct fwr_cursor cursor = {0};
+    for (uint64_t at = 0; at < size;) {
+        size_t got = 0;
+        const size_t n = size - at < REGION_BYTES ? (size_t)(size - at) : REGION_BYTES;
+        const int rc = fwr_read_cursor(&volume, &cursor, path, at, region, n, &got);
+        if (rc || got != n) return rc ? rc : FWR_IO;
+        (void)storage_digest_add(&d, region, n);
+        at += n;
+        ss_progress();
+    }
+    storage_digest_end(&d, out);
+    return FWR_OK;
+}
+/* Step 3 for one file. */
+static void file_install(unsigned i)
+{
+    const uint8_t *h = records[i].head, *data = records[i].data;
+    const char *path = (const char *)h + 64;
+    const uint64_t size = le64(h + 16);
+    struct record_result *e = &r.each[i];
+    r.record = i;
+    uint64_t have = 0;
+    int directory = 0;
+    if (fwr_exists(&volume, path, &have, &directory) == FWR_OK && !directory && have == size &&
+        file_digest(path, size, e->sha256) == FWR_OK && !memcmp(e->sha256, h + 32, 32)) { e->done = DONE_EQUAL; return; }
+    int rc = parents(path);
+    if (rc) finish(E_FILE, (uint64_t)-rc);
+    static struct fwr_file file;
+    if ((rc = fwr_open(&volume, &file, path, FWR_O_REPLACE, size, region, REGION_BYTES))) finish(E_FILE, 0x100 | (uint64_t)-rc);
+    for (uint64_t put = 0; put < size;) {
+        const size_t k = fwr_write(&file, data + put, size - put);
+        put += k;
+        int64_t flushed = fwr_service(&file, 0);
+        if (flushed >= 0 && !k && !flushed) flushed = fwr_wait(&file);   /* the buffer is full while the card writes it */
+        if (flushed < 0) { (void)fwr_close(&file); finish(E_FILE, 0x200 | (uint64_t)-flushed); }
+        ss_progress();
+    }
+    if ((rc = fwr_close(&file))) finish(E_FILE, 0x300 | (uint64_t)-rc);
+    if ((rc = file_digest(path, size, e->sha256))) finish(E_FILE, 0x400 | (uint64_t)-rc);
+    if (memcmp(e->sha256, h + 32, 32)) finish(E_MISMATCH, 0);
+    e->done = DONE_WRITTEN;
+}
+
+/* Mount the card's FAT32 partition with buffers from the ledger. */
+static void mount(void)
+{
+    struct fwr_config c = {0};
+    uint8_t sector[FWR_SECTOR];
+    c.device = device;
+    int rc = fwr_probe(&device, sector, &c.base, &c.sectors, &c.cluster_buffer_bytes, &c.recovery_bitmap_bytes);
+    if (rc) finish(E_MOUNT, (uint64_t)-rc);
+    void *cluster, *window, *bitmap;
+    if (ss_memory_acquire(c.cluster_buffer_bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &cluster) != SS_MEMORY_OK ||
+        ss_memory_acquire(2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR, SS_MEMORY_READ | SS_MEMORY_WRITE, &window) != SS_MEMORY_OK ||
+        ss_memory_acquire(c.recovery_bitmap_bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &bitmap) != SS_MEMORY_OK) finish(E_MEMORY, 2);
+    c.cluster_buffer = cluster; c.fat_window = window; c.recovery_bitmap = bitmap;
+    SS_STACK_TARGET(fwr_config.now, 0);
+    if ((rc = fwr_mount(&volume, &c))) finish(E_MOUNT, 0x100 | (uint64_t)-rc);
+    fat_mounted = 1;
+}
+
+void card_install_init(void)
+{
+    ss_main_task(2, 32768, SS_CORE(1));
+}
+
+void card_install_main(void)
+{
+    r.tag = TAG;
+    if (ss_storage_files(1, SECTOR) < 0) finish(E_INPUT, 0x10);
+    uint64_t bytes = 0;
+    int directory = 0;
+    if (ss_file_stat(INPUT, &bytes, &directory) || directory || !bytes) finish(E_INPUT, 0x11);
+    void *in;
+    if (ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &in) != SS_MEMORY_OK) finish(E_MEMORY, 0);
+    const int fd = ss_file_open(INPUT, SS_FILE_READ);
+    if (fd < 0) finish(E_INPUT, 0x12);
+    for (uint64_t at = 0; at < bytes;) {
+        const long got = ss_file_read(fd, at, (uint8_t *)in + at, bytes - at < REGION_BYTES ? (size_t)(bytes - at) : REGION_BYTES);
+        if (got <= 0) finish(E_INPUT, 0x13);
+        at += (uint64_t)got;
+        ss_progress();
+    }
+    (void)ss_file_close(fd);
+    const unsigned n = parse(in, bytes);
+
+    void *flush;
+    if (ss_memory_acquire(REGION_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &flush) != SS_MEMORY_OK) finish(E_MEMORY, 1);
+    region = flush;
+    const int card = ss_card_open(region, REGION_BYTES, &device);
+    r.card = (uint64_t)(int64_t)card;
+    if (card < 0) finish(E_OPEN, (uint64_t)-card);
+    if (card != 2) finish(E_READ_ONLY, 0);
+
+    int boot_left = 0;
+    for (unsigned i = 0; i < n; ++i)
+        if (r.each[i].kind == KIND_BOOT) {
+            if (boot_check(i)) r.each[i].done = DONE_EQUAL;
+            else boot_left = 1;
+        }
+    int files = 0;
+    for (unsigned i = 0; i < n; ++i) files |= r.each[i].kind == KIND_FILE;
+    if (files) {
+        mount();
+        for (unsigned i = 0; i < n; ++i) if (r.each[i].kind == KIND_FILE) file_install(i);
+        const int rc = fwr_unmount(&volume);
+        fat_mounted = 0;
+        if (rc) finish(E_UNMOUNT, (uint64_t)-rc);
+    }
+    for (unsigned i = 0; boot_left && i < n; ++i)
+        if (r.each[i].kind == KIND_BOOT && !r.each[i].done) boot_install(i);
+    for (unsigned i = 0; i < n; ++i)
+        if (r.each[i].kind == KIND_BOOT) {
+            const uint8_t *h = records[i].head;
+            card_digest(le64(h + 24), le64(h + 32), r.each[i].sha256);   /* the payload as the card now holds it */
+            if (memcmp(r.each[i].sha256, h + 40, 32)) { r.record = i; finish(E_MISMATCH, 1); }
+        }
+    r.record = 0;
+    finish(OK, 0);
+}

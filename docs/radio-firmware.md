@@ -117,7 +117,7 @@ individual word writes in record order. With the pinned table, the Bluetooth
 table needs 126 commands instead of 2,878, and the complete upload needs 509
 instead of 3,261.
 
-Staged OS radio sessions enable block writes for the pinned table. A qualification
+Staged OS radio stations enable block writes for the pinned table. A qualification
 build with `SUNSTONE_RADIO_TEST_TABLE_BURSTS` read back all 2,763 block-written words
 and matched them against the artifact before starting Wi-Fi. The measured table
 write phase was 23.6 ms with bursts, excluding 602 ms of diagnostic reads, versus

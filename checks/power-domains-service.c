@@ -336,11 +336,11 @@ int main(int argc,char **argv)
             uint64_t snapshot_us;
         } rows[]={
             {"measured costs",505,403,527,145,23,1,739},
-            {"measured costs, lighter barriers",465,364,527,145,23,1,732},
-            {"poll term fitted to the board median",505,403,1500,145,23,2,783},
+            {"measured costs, lighter barriers",465,364,527,145,23,1,731},
+            {"poll term fitted to the board median",505,403,1500,145,23,2,782},
             {"fitted poll term, lighter barriers",465,364,1500,145,23,1,775},
             {"poll term matched to the measured completing-poll spans",505,395,919,145,23,1,758},
-            {"poll term matched to the spans of the lighter placement",475,331,896,145,23,1,748},
+            {"poll term matched to the spans of the lighter placement",475,331,896,145,23,1,750},
             {"register accesses only, DSB SY pairs",419,281,0,35,23,1,712},
             {"register accesses only, lighter barriers",378,235,0,35,23,1,694}};
         const uint64_t wire_snapshot_ns=6*(3*2+4*9)*UINT64_C(2500);

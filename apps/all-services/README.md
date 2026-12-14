@@ -1,18 +1,19 @@
 # all-services
 
-An application that uses every service of the OS image at the same time in one session, for as long as the session runs.
-It records what each service did in 10-second rows and in totals, and publishes them as one 27,984-byte result.
-Its purpose is the resident proof: one card-booted session that uses every service together for at least 10 minutes.
+An application that uses every service of the OS image at the same time, for as long as its configuration says or
+until the OS stops. It records what each service did in 10-second rows and in totals, and publishes them as one
+27,984-byte result. Its purpose is the resident proof: one card-booted OS that uses every service together for at
+least 10 minutes.
 
 Status: the image builds and links, and the host check passes (`checks/all-services.py`). It has not run on a board.
-The image's admission refuses two of the combinations that the full session needs (see "What is missing").
 
 ## Workers
 
-Each worker runs only when the session grants its service. A worker whose service is not granted is recorded as
-`not granted`. A granted worker whose configuration gives it no input (the NPU graph, the HFP peer or the LAN peer) is
-recorded as `no input`. A failing worker stops alone and records a detail code, and the other workers continue. Every
-worker except storage and Wi-Fi is a state machine that the main task polls; the main task runs on core 6, an A76.
+The application uses a service by calling it, so every worker runs that has what it needs. A worker whose service does
+not open (no such hardware on this board, or its bring-up failed) is recorded as `not available`. A worker whose configuration gives it no input (the NPU graph, the HFP peer, the LAN peer
+or the capture frame count) is recorded as `no input`. A failing worker stops alone and records a detail code, and the
+other workers continue. Every worker except storage and Wi-Fi is a state machine that the main task polls; the main
+task runs on core 6, an A76.
 
 | Worker | What it does | What it records |
 |---|---|---|
@@ -20,17 +21,17 @@ worker except storage and Wi-Fi is a state machine that the main task polls; the
 | HFP | Runs the Bluetooth hands-free gateway for the host peer's repeated voice activations (copied from compose-measure). | Frames, lost frames, markers, activations, segments, tone checks, and the largest frame gap per row. |
 | GPU | Runs vector-add jobs through the GPU queue one after another (the program from `apps/queue-add`) and checks every output element. | Jobs, failures, mismatches, PARKED and BUSY submits, and kick-to-done latency. |
 | DMA | Makes 4 KiB RAM-to-RAM copies through the DMA0 copy service one after another and verifies each copy. | Copies, bytes, mismatches, and the latency of each copy. |
-| Capture | Takes I2S captures of the session's frame count one after another (`grant->capture_frames` at `capture_hz`). | Captures, frames, non-zero samples, failures, and each capture's time against the duration of its frames. Each capture starts and stops the stream (`apps/os/audio.c` `capture_step`), so the buffer cannot overrun and no overrun count exists. |
+| Capture | Takes I2S captures of the configured frame count at `capture_hz` one after another; `ss_capture_open` sizes the buffer for that count. | Captures, frames, non-zero samples, failures, and each capture's time against the duration of its frames. Each capture starts and stops the stream (`apps/os/audio.c` `capture_step`), so the buffer cannot overrun and no overrun count exists. |
 | Storage | Writes a 28,160-byte rolling file every row, reads it back and compares it. It also writes the result file `/all-services.bin` every row and at the end. It runs as a task on an A55 core, because each file call waits for the card. | Writes, mismatches, failures, write and read times, and the mount state. |
 | Wi-Fi | Sends one 1,472-byte UDP datagram to the LAN peer every `wifi_period_us` and checks each echo's token and pattern. It runs on the radio's client task at EL1 (`station.c`), because the OS has no socket call for applications yet. | Bytes sent and received, errors, bad echoes, and round-trip time. |
-| USB host | Uses each granted USB host class through its own call. Storage reads sectors 0 to 63 in turn, and a later read of a sector must match its first read. Input counts keyboard and mouse events. Serial reads the device identity once a second. Camera acquires and releases frames. | Sectors read, failures, re-read mismatches, input events and drops, serial attachments, and camera frames and bytes. |
+| USB host | Uses each USB host class through its own call. Storage reads sectors 0 to 63 in turn, and a later read of a sector must match its first read. Input counts keyboard and mouse events. Serial reads the device identity once a second. Camera acquires and releases frames. A class with no device attached answers "no device" and is asked again. | Sectors read, failures, re-read mismatches, input events and drops, serial attachments, and camera frames and bytes. |
 
-The result also records the CPU clock the session granted (`ss_clock_info`), the thermal policy sampled every second, and
-the longest gap between two passes of the main task. The device word in the result shows whether the session granted the
-USB0 host channel (the `usb-device` bit); the application needs nothing from that channel.
+The result also records the CPU clocks (`ss_clock_info`), the thermal policy sampled every second, and the longest gap
+between two passes of the main task. The application needs nothing from the USB0 host channel.
 
-The run ends at the configured window (`seconds`), at the OS's stop, or at the session's finish less the 8 s that the
-application declares as its progress window. Those 8 s are the HFP close (6 s) plus the final result write (2 s).
+The run ends at the configured window (`seconds`) or at the OS's stop (`reboot`, `reboot usb` or `halt`). The
+application declares 8 s as its progress window, so the stop leaves it the HFP close (6 s) and the final result write
+(2 s).
 
 ## Building
 
@@ -53,62 +54,45 @@ Stack sizes come from `tools/task-stack-depth.py` on the linked image:
   reservation that totals 9,952 bytes. The GPU queue's calls have no proof yet, because the tool stops at an indirect call
   in `os_usb_memory_alias`. The main task therefore keeps compose-measure's 16 KiB.
 
-The application uses no heap. Its static data is 90,076 bytes of its 2 MiB `.app_bss` region.
+## Inputs
 
-## Inputs, in order
+The inputs are files under `/input/` on the volume:
 
-1. The card's write bounds, when the session grants `card-write`. They must be the coordinator-approved bounds for the
-   card in the board (`tools/storage_bounds.py`).
-2. The 32-byte configuration, from `host.py config OUT --inputs npu,hfp,lan --seconds 0 --segment-ms 6000
-   --capture-hz 16000 --wifi-period-us 10000`. `--seconds 0` runs until the OS stops the application.
-3. The NPU graph pack (`models.region`) and its input vectors (`vectors.region`), when `--inputs` names `npu`. Make
-   them as for compose-measure with `tools/npu-app-image.py` and `apps/cpu-npu-concurrency/vectors.py --region`.
-4. The HFP peer's 20-byte record, when `--inputs` names `hfp`. `tools/bluetooth_hfp_peer.py --input FILE` writes it.
-5. The LAN peer's 16-byte record, when `--inputs` names `lan`. `host.py prepare-peer OUT` writes it from the address in
-   the environment variable `SUNSTONE_LAN_PEER`, with mode 0600. The address stays out of the repository and of any record.
+| File | Contents | Made by |
+|---|---|---|
+| `config` | The 32-byte configuration | `host.py config OUT --inputs npu,hfp,lan --seconds 0 --segment-ms 6000 --capture-hz 16000 --capture-frames 16000 --wifi-period-us 10000`. `--seconds 0` runs until the OS stops the application; `--capture-frames 0` runs no capture. |
+| `models`, `vectors` | The NPU graph pack and its input vectors, when `--inputs` names `npu` | As for compose-measure, with `tools/npu-app-image.py` and `apps/cpu-npu-concurrency/vectors.py --region` |
+| `hfp-peer` | The HFP peer's 20-byte record, when `--inputs` names `hfp` | `tools/bluetooth_hfp_peer.py --input FILE` |
+| `lan-peer` | The LAN peer's 16-byte record, when `--inputs` names `lan` | `host.py prepare-peer OUT`, from the address in the environment variable `SUNSTONE_LAN_PEER`, with mode 0600. The address stays out of the repository and of any record. |
 
-## The session
+## Running
 
-The session for every service together is:
-
-```
-tools/session.py build BUILD/sunstone-a733-os-all-services.elf --out SESSION --npu npu.json \
-  --input bounds.bin --input config.bin --input models.region --input vectors.region --input hfp.bin --input lan-peer.bin \
-  --device gpu --device bluetooth --device radio --device usb-device --device card-write \
-  --device audio-i2s --capture-samples 16000 --device usb-storage \
-  --device-profile radio-scan --run-us 0 --result-bytes 27984 --decoder apps/all-services/host.py
-```
-
-- `--run-us 0` makes the session unbounded, which needs `usb-device`.
-- `--capture-samples 16000` is one second at 16 kHz, so each capture lasts about one second.
-- The command has no `--clock-grant`, because admission refuses a CPU clock grant beside audio or the radio in the
-  resident lifetime (`apps/os/grants.c:73` and `apps/os/grants.c:75`).
-
-`session.py` refuses this command today (see "What is missing"). The largest session that builds and that the image
-admits as resident (`tools/session.py check SESSION --image ELF --admit --lifetime resident`) leaves out `radio` and
-`audio-i2s`, and the input order stays the same:
+On the bench, each input is an `--input NAME=FILE` of the runner, which places it at `/input/NAME`
+([board runner](../../docs/board-runner.md#the-bench-volume)). The Wi-Fi worker needs a network, which `--wifi NAME`
+delivers as `/sunstone/wifi/network`. The application links the USB host class calls, so the run needs
+`--approved-by coordinator`:
 
 ```
-  --device gpu --device bluetooth --device usb-device --device card-write --device usb-storage
+tools/board.py submit BUILD/sunstone-a733-os-all-services.elf --kind cpu-return --port 3-3 \
+  --input config=config.bin --input models=models.region --input vectors=vectors.region \
+  --input hfp-peer=hfp.bin --input lan-peer=lan-peer.bin --wifi NAME --run-seconds S \
+  --decode-application --approved-by coordinator --hypothesis TEXT --reference PATH#ANCHOR
 ```
 
-The card slot follows compose-measure's recipe. The radio stage limit is 3 for the Bluetooth controller alone and 8 for
-the Wi-Fi station serving traffic:
+From a card, the slot holds the image and the card's FAT32 partition holds the files
+([boot slots](../../docs/boot-slots.md#the-cards-files)):
 
 ```
-apps/os/card.py cold-session SESSION/template/session.bin --image ELF \
-  --link-check BUILD/os-image/sunstone-a733-os-all-services/link-check.json --sid W0 W1 W2 W3 \
-  --output CARD/cold.bin --radio-stage-limit 3 --radio-asset CARD/radio.bin
-tools/boot-slots.py plan --allocation ALLOC --card-image CARD_IMAGE --image CARD/runtime.bin@0x41000000 \
-  --entry 0x41000000 --os-session CARD/cold.bin --asset CARD/radio.bin@0x43000000 --asset CARD/bounds.bin@0x44000000 \
-  --asset CARD/inputs.bin@0x44200000 --area CARD/area.bin@0x80000000 --output PLAN
+tools/card-boot.py --image ELF --link-check BUILD/os-image/sunstone-a733-os-all-services/link-check.json \
+  --stage2 ... --stage2-elf ... --boot0 ... --allocation ... --backup ... --card-image ... --card ... --output BUNDLE
+apps/os/card.py files TARGET --firmware-for ELF --radio-profile radio-profile.bin \
+  --file input/config=config.bin --file input/models=models.region --file input/vectors=vectors.region \
+  --file input/hfp-peer=hfp.bin --file input/lan-peer=lan-peer.bin
 ```
 
-`CARD/runtime.bin` and `CARD/area.bin` come from `card.flat_runtime` and `card.flat_area` (`apps/os/card.py`).
-`CARD/bounds.bin` is the first input. `CARD/inputs.bin` holds the other inputs at their session addresses from
-0x44200000, as compose-measure's preparation script places them.
+`tools/sunstone.py card init` writes the card's Wi-Fi network files.
 
-## What the host runs during the session
+## What the host runs during the run
 
 - The HFP peer: `tools/bluetooth_hfp_peer.py --input hfp.bin --msbc TONE --voice --activations 0 --segment-seconds 6`.
   It must hold the lock `~/.cache/sunstoneos/locks/bluetooth-peer.lock` for its whole run.
@@ -116,20 +100,18 @@ tools/boot-slots.py plan --allocation ALLOC --card-image CARD_IMAGE --image CARD
   the run's token, and it records counts without any address.
   It must hold an exclusive lock on `~/.cache/sunstoneos/locks/lan-peer.lock` for its whole run: a card boot's peer
   pairs with the first board request in a time window, so two peers at once can pair with each other's board.
-- A USB mass-storage device on the USB host port, when the session grants `usb-storage`. The application reads it and
-  never writes it.
+- A USB mass-storage device on the USB host port, for the USB storage class. The application reads it and never
+  writes it.
 
 ## Reading the result
 
-`host.py decode FILE` prints the result as JSON. The result reaches the host through the USB0 host channel when the
-session ends. A card session also leaves the result in `/all-services.bin` on the card. A later session whose
+`host.py decode FILE` prints the result as JSON. The OS keeps the result readable over the USB0 host channel after the
+application finishes. On a writable volume the application also leaves it in `/all-services.bin`. A later run whose
 configuration has `--read-back` and no other input returns that file and runs nothing.
 
 ## What is missing
 
-- The image's admission refuses the NPU beside the Wi-Fi station in every lifetime (`apps/os/grants.c:69`).
-  `tools/session.py:493` refuses the same combination earlier.
 - The OS has no socket call for applications (network-stack.md, stage 4). For that reason the Wi-Fi worker runs at EL1
   inside the radio's client task.
-- A card-booted session with the Wi-Fi station needs the station's credentials. The way they reach a card-booted session
-  is not established here.
+- The NPU beside the Wi-Fi station and beside I2S capture has not been measured
+  ([one OS image](../../docs/designs/one-os-image.md#shared-hardware)).

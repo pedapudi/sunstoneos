@@ -57,5 +57,5 @@ question: published ISP dimensions are below a full 64 MP frame; lower modes or
 bypass need independent evidence.
 
 See [camera](../camera.md), [capture](../camera-capture.md),
-[native path](../camera-native.md), [application](../camera-application.md),
-[platform](../camera-platform.md), [CSI](../csi-receiver.md) and [ISP0](../camera-isp0.md).
+[native path](../camera-native.md), [application](camera-application-20261213.md),
+[platform](../camera-platform.md), [CSI](../csi-receiver.md) and [ISP0](camera-isp0-20261213.md).

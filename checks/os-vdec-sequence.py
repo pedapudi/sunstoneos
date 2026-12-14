@@ -25,7 +25,7 @@ def load(name, path):
 
 
 base = load('vdec_owner', Path(__file__).with_name('os-vdec-fault-return.py'))
-host = load('codec_host', Path(__file__).resolve().parents[1]/'apps/h264/return-host.py')
+host = load('codec_host', Path(__file__).resolve().parents[1]/'apps/vdec-check/return-host.py')
 
 
 class Codec(base.Registers):
@@ -80,8 +80,11 @@ def run(elf, codec, scenario, reference):
         uc.mem_map(ARENA, 0x400000)
         uc.mem_write(IN, data)
         uc.mem_write(OUT, host.HEADER.pack(0x51454456, codec, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-        facts = IN + 0x100000
-        uc.mem_write(facts, struct.pack('<2Q32x2Q', IN, len(data), OUT, host.REPORT_BYTES+2*picture_bytes))
+        # The stream and the report buffer as vdec_check_sequence records them for the owner (struct sequence_io in
+        # apps/os/video_decode.c: stream, stream_bytes, report, report_bytes). The compiler splits the static into one
+        # object per member, sequence_io.0 to sequence_io.3.
+        for k, value in enumerate((IN, len(data), OUT, host.REPORT_BYTES+2*picture_bytes)):
+            put(image.address(f'sequence_io.{k}'), value, 8)
         alloc = ARENA
         next_io = base.IOVA_BASE
         spans = []
@@ -90,10 +93,6 @@ def run(elf, codec, scenario, reference):
         scans = []
         cache = []
         events = []
-
-        def facts_at(m, at):
-            put(m.reg_read(UC_ARM64_REG_X0), 1)
-            ret(m, at)
 
         def allocate(m):
             nonlocal alloc
@@ -143,9 +142,7 @@ def run(elf, codec, scenario, reference):
                 events.append('invalidate')
             ret(m, 1)
 
-        for name, fn in (('os_session_inputs', lambda m: facts_at(m, facts)),
-                         ('os_session_outputs', lambda m: facts_at(m, facts+48)),
-                         ('os_owner_memory_below', allocate), ('os_owner_memory', allocate),
+        for name, fn in (('os_owner_memory_below', allocate), ('os_owner_memory', allocate),
                          ('os_owner_private_memory_release', lambda m: ret(m, 1)),
                          ('os_iommu_iova', iova), ('os_iommu_attach', attach),
                          ('os_iommu_scan', scan), ('aarch64_device_cache', maintain)):

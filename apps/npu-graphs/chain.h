@@ -3,8 +3,8 @@
 #include <stdint.h>
 /* The chain study (NPU_GRAPHS_CHAIN): graph g of the model list takes the output of graph g - 1 as its first input, rescaled
  * from the fixed-point position of that output to the one of this input, and the last graph's output is decoded. The data
- * come from an input region of the application, which a packing tool fills; this file is the format of that region. All
- * numbers are little-endian; offsets are bytes from the start of the region. */
+ * come from the file /input/chain, which a packing tool writes; this file is the format of that file. All
+ * numbers are little-endian; offsets are bytes from the start of the file. */
 #define NPU_CHAIN_MAGIC UINT64_C(0x4e49414843555053)  /* "SPUCHAIN" */
 #define NPU_CHAIN_VERSION 1u
 #define NPU_CHAIN_MAX_GRAPHS 24u

@@ -1,8 +1,8 @@
 /* Optional diagnostic sampling on the serialized runtime worker. The app
  * callback receives ordinary data; this adapter owns all register access.
- * Every image links it; only an application whose session sets
- * npu.observe may register, and the admission refuses that declaration
- * outside the returning lifetime (OS_NPU_OBSERVE, apps/os/npu-session.h). */
+ * Every image links it; an application registers its observer before it
+ * opens the NPU, and the open binds it to the service. */
+#include "os.h"
 #include "npu.h"
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_app.h"
@@ -14,7 +14,7 @@ static struct ss_npu_observation running;
 static unsigned first_irq;
 int ss_npu_observe(int (*fn)(void *,unsigned,const struct ss_npu_observation *),void *cookie)
 {
-    if(!fn||callback||!os_npu_observed()||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+    if(!fn||callback||runtime||os_service_started(OS_SERVICE_NPU))return 0;
     callback=fn;context=cookie;return 1;
 }
 void ss_npu_observer_kick(void)
@@ -53,8 +53,7 @@ static void sample(void *cookie,const struct npu_service *s,unsigned event)
 }
 int os_npu_diagnostic_bind(struct npu_runtime *rt)
 {
-    /* Application init precedes service starts (board_application_start).
-     * An absent observer leaves the service callback null: no per-trigger
+    /* Called by the open's construction. An absent observer leaves the service callback null: no per-trigger
      * timestamps, callback passes or additional MMIO. */
     if(!callback)return 1;
     if(!rt||runtime)return 0;

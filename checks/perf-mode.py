@@ -128,11 +128,10 @@ def os_model(out, npu):
     of checks/perf-os-host, laid out as the OS tree so its includes resolve."""
     host = out / ('os-host-npu' if npu else 'os-host')
     (host / 'os').mkdir(parents=True)
-    (host / 'board').mkdir()
     for path in ('apps/os/perf.c', 'apps/os/perf.h', 'checks/perf-os-host/os.h', 'checks/perf-os-host/npu.h',
                  'checks/perf-os-host/a733_mmio.h', 'checks/perf-os-model.c'):
         (host / 'os' / Path(path).name).write_bytes((ROOT / path).read_bytes())
-    (host / 'board/application.h').write_bytes((ROOT / 'checks/perf-os-host/board/application.h').read_bytes())
+    (host / 'os/board.h').write_bytes((ROOT / 'checks/perf-os-host/board.h').read_bytes())
     name = 'perf-os-model' + ('-npu' if npu else '')
     exe = build(out, name, [host / 'os/perf-os-model.c', *ENGINE], ['-DPERF_MODEL_NPU=1'] if npu else [])
     lines = run(out, name, [exe]).splitlines()
@@ -161,7 +160,7 @@ def main():
     for path in sorted({*ENGINE, *STARTUP, 'checks/perf-mode-model.c', 'include/a733_perf_mode.h',
                         'apps/os/perf.h', 'apps/os/perf.c', 'checks/perf-os-model.c', 'checks/perf-os-host/os.h',
                         'checks/perf-os-host/npu.h', 'checks/perf-os-host/a733_mmio.h',
-                        'checks/perf-os-host/board/application.h', 'checks/perf-mode.py'}):
+                        'checks/perf-os-host/board.h', 'checks/perf-mode.py'}):
         inputs[path] = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
     result['inputs'] = inputs
     (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

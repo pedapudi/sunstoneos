@@ -3,10 +3,14 @@
  * The board stands in for what runs before the OS on the A733 and for the
  * hardware the OS image cannot find in QEMU:
  *
- *   - the stage-2 loader: it stamps the launch contract's times, admits it
- *     with the OS's own admission (apps/os/admission.c), seals the session
- *     (apps/board/session.c) and hands the OS the runtime record that the EL3
- *     monitor publishes (a733_cached_runtime);
+ *   - the bench launcher and the EL3 admission: it stamps the runner's bench
+ *     contract as apps/os/bench-launch.c does (the arming time, the startup
+ *     and watchdog deadlines, the watchdog words and the magic), arms the
+ *     four-second watchdog, admits the contract with the OS's own admission
+ *     (apps/os/admission.c), writes the boot record (os_boot_prepare) and
+ *     hands the OS the runtime record that the EL3 monitor publishes
+ *     (a733_cached_runtime). The contract's volume is the FAT32 image the
+ *     check loads into DRAM, which the storage service mounts;
  *   - the register-level providers (mmio.c): thermal sensors with scripted
  *     temperatures and timing, the S_TWI0 controller and the PMIC;
  *   - a fixed-state USB device transport;
@@ -26,12 +30,14 @@
 #include "a733_rt_partition.h"
 #include "cached.h"
 #include "sunstone_crumb.h"
-#include "../../apps/board/session.h"
-#include "../../apps/board/application.h"
+#include "../../apps/os/os-boot.h"
+int os_boot_prepare(const struct a733_smp_contract *c);   /* apps/os/admission.c, declared by apps/os/boot.c */
+#include "../../apps/os/board.h"
 #include "../../apps/os/os.h"
 #include "../../apps/os/application.h"
 #include "../../apps/os/os-task.h"
 TaskHandle_t os_application_main_task(void);
+int os_storage_mounted(void);
 TaskHandle_t os_sd_owner_task(void) __attribute__((weak));
 uint32_t os_sd_owner_cores_served(void) __attribute__((weak));   /* only an image with the SD owner has one */
 const uint64_t *os_large_tag(void);
@@ -56,8 +62,8 @@ void __wrap_vApplicationGetPassiveIdleTaskMemory(StaticTask_t **tcb, StackType_t
         platform_panic("passive idle stack guard", (unsigned)index);
 }
 
-/* Identity of the image. The session names it and the OS refuses a session
- * that does not (os_session_admitted). */
+/* Identity of the image. The contract names it and the admission refuses a
+ * contract that does not (apps/os/admission.c). */
 const unsigned char a733_smp_build_id[32] = {
     'q','e','m','u','-','o','s','-','b','o','a','r','d','-','v','1',
     0x53,0x75,0x6e,0x73,0x74,0x6f,0x6e,0x65,0x4f,0x53,0x01,0x02,0x03,0x04,0x05,0x06};
@@ -103,10 +109,12 @@ static unsigned core_id(void) { return (unsigned)portGET_CORE_ID(); }
 
 /* ---- Breadcrumbs and the end of the run --------------------------------- */
 /* The first board failure is the record the board keeps in the RTC words
- * (include/sunstone_crumb.h). On the A733 the failure stops the watchdog's
- * renewal and the board resets; here the record is printed and the run ends,
- * which is that reset. Printed from the supervisor call, so one core at a time
- * and with the lock the other cores use. */
+ * (include/sunstone_crumb.h). On the A733 a failure that closes the board
+ * stops the watchdog's renewal and the board resets; here the record is
+ * printed and the run ends once the board is closed, which is that reset. A
+ * device fault leaves its record and the board open (apps/os/quiesce.c): the
+ * OS runs on, and so does the run. Printed from the supervisor call, so one
+ * core at a time and with the lock the other cores use. */
 static atomic_uint failed;
 static atomic_uint_fast64_t failed_at;
 #define FAILURE_GRACE_US 60000u
@@ -116,7 +124,7 @@ void qemu_os_crumb(uint64_t stage, uint64_t value) { (void)stage; (void)value; }
 void qemu_os_crumb_fail(uint64_t site, uint64_t value, uint64_t caller)
 {
     /* A later failure is printed too, as LATER-FAILURE: on the A733 the EL1 vector lets a device failure that follows an
-     * application failure replace the RTC words (apps/os/vectors.patch, .Lfail_second), so the host needs the sequence. */
+     * application failure replace the RTC words (apps/os/continue.S, .Lfail_second), so the host needs the sequence. */
     const int later = (int)atomic_exchange(&failed, 1);
     struct line l = {.used = 0};
     const unsigned group = (unsigned)(site >> 12) & 0xf;
@@ -182,7 +190,7 @@ int a733_smp_device_preparation_admitted(void)
 }
 int a733_cpu_coherence_publish(uint64_t base, uint64_t bytes, uint64_t deadline)
 { (void)base; (void)bytes; (void)deadline; return 1; }
-/* The virtual board has no cache to flush: it seals at EL1 and keeps the sealed session in .bss (apps/os/sealed.c). */
+/* The virtual board has no cache to flush: it admits at EL1 and keeps the boot record in .bss (apps/os/admission.c). */
 int a733_cpu_coherence_flush(uint64_t base, uint64_t bytes, uint64_t deadline)
 { (void)base; (void)bytes; (void)deadline; return 1; }
 
@@ -234,15 +242,16 @@ void board_usb0_task(void *unused)
 /* ---- Application observation -------------------------------------------- */
 static atomic_uint_fast64_t entered_at;
 static atomic_uint entered;
-void qemu_os_app_entry(const char *name, const struct ss_grant *grant)
+void qemu_os_app_entry(const char *name)
 {
     struct line l = {.used = 0};
     put(&l, "APP-MAIN name="); put(&l, name);
     put(&l, " core="); put_dec(&l, core_id());
-    put(&l, " live="); put_dec(&l, (uint64_t)(int64_t)ss_live() & 0xff);
+    put(&l, " live="); put_dec(&l, (uint64_t)(int64_t)os_application_live() & 0xff);
     put(&l, " throttled="); put_dec(&l, (uint64_t)ss_throttled());
     put(&l, " t_us="); put_dec(&l, now_us());
-    put(&l, " regions="); put_dec(&l, grant->region_count);
+    /* The volume's state when the application starts: 1 mounted, else the failed step (apps/os/storage.c). */
+    put(&l, " storage="); put_dec(&l, (uint64_t)(int64_t)os_storage_mounted() & 0xffffffffu);
     put(&l, " stack="); put_hex(&l, (uintptr_t)&l);
     flush(&l);
     atomic_store(&entered_at, now_us());
@@ -267,7 +276,7 @@ static void monitor(void *unused)
         vTaskDelay(1);
         const uint64_t t = now_us();
         const uint64_t failure = atomic_load(&failed_at);
-        if (failure && t >= failure + FAILURE_GRACE_US) {
+        if (failure && t >= failure + FAILURE_GRACE_US && !board_live(NULL)) {
             put(&l, "APP-TASK-STATE state="); put_dec(&l, (uint64_t)eTaskGetState(os_application_main_task()));
             flush(&l);
             board_exit(3);
@@ -346,98 +355,38 @@ void kernel_main(void)
 {
     platform_init();
     qemu_os_registers_init();
-    /* The stage-2 loader: stamp the contract, then admit and seal the session. */
+    /* The bench launcher (apps/os/bench-launch.c): the runner uploaded the contract with the timing and watchdog words
+     * zero; the launcher restarts WDT0, stamps them from that instant and publishes the magic. */
     struct a733_smp_contract c;
     memcpy(&c, (const void *)(uintptr_t)QEMU_OS_CONTRACT_ADDRESS, sizeof(c));
+    qemu_os_watchdog_arm();
     const uint64_t start = a733_smp_counter();
     c.armed_at = start;
     c.startup_deadline = start + A733_BOARD_STARTUP_SECONDS * A733_SMP_COUNTER_HZ;
-    if (qemu_os_scenario()->lifetime == A733_LIFETIME_RESIDENT) {
-        /* The resident loader arms the four-second watchdog; no diagnostic deadline, no FEL return. */
-        c.diagnostic_deadline = A733_SMP_NO_DEADLINE;
-        c.expires_at = start + 4 * A733_SMP_COUNTER_HZ;
-        c.watchdog_mode = 0x41; c.watchdog_configuration = 1; c.watchdog_output = 2;
-        c.magic = A733_OS_RESIDENT_CONTRACT_MAGIC;
-        qemu_os_watchdog_arm();
-    } else {
-        /* The runner's launcher: the diagnostic deadline ends the lifetime the session carries. */
-        c.diagnostic_deadline = start + (uint64_t)((const struct a733_board_session *)(uintptr_t)A733_BOARD_SESSION_ADDRESS)
-            ->lifetime_seconds * A733_SMP_COUNTER_HZ;
-        c.expires_at = c.diagnostic_deadline;
-        c.magic = A733_OS_CONTRACT_MAGIC;
-    }
+    c.diagnostic_deadline = A733_SMP_NO_DEADLINE;
+    c.expires_at = start + 4 * A733_SMP_COUNTER_HZ;
+    c.watchdog_mode = 0x41; c.watchdog_configuration = 1; c.watchdog_output = 2;
+    c.magic = A733_OS_CONTRACT_MAGIC;
+    /* EL3: the admission, then the boot record the OS reads (apps/os/boot.c). */
     if (!a733_smp_contract_valid(&c, a733_smp_counter())) platform_panic("launch contract refused", 1);
-    if (!board_session_prepare(&c)) platform_panic("session seal refused", 2);
+    if (!os_boot_prepare(&c)) platform_panic("boot record refused", 2);
     a733_cached_runtime[0] = (struct a733_cached_runtime){.epoch = c.epoch, .startup_deadline = c.startup_deadline,
-        .diagnostic_deadline = c.diagnostic_deadline, .redistributor = 0x080a0000};
+        .redistributor = 0x080a0000};
     struct line l = {.used = 0};
     put(&l, "BOOT board=qemu-os cores="); put_dec(&l, configNUMBER_OF_CORES);
-    put(&l, " epoch="); put_dec(&l, c.epoch); put(&l, " workload="); put_dec(&l, board_session_snapshot()->workload);
+    put(&l, " epoch="); put_dec(&l, c.epoch); put(&l, " volume="); put_hex(&l, os_boot()->volume_base);
+    put(&l, " volume_bytes="); put_dec(&l, os_boot()->volume_bytes);
     put(&l, " t_us="); put_dec(&l, now_us());
     flush(&l);
-    /* This board creates its monitor before the production board's tasks.
-     * Admission of the first TCB already allocates its observation record. */
-    extern void runtime_smp_init(void);
-    runtime_smp_init();
-    configASSERT(os_scheduler_tasks_prepare());
-    configASSERT(xTaskCreateStaticAffinitySet(monitor, "board-monitor", 2048, NULL, 1, monitor_stack,
-        &monitor_task, 1u << 1));
+    /* The OS's start (apps/os/main.c): newlib's task locks, the scheduler's task records, the OS's tasks and the
+     * scheduler's start. */
     a733_smp_diagnostic_start();
 }
-
-#ifdef QEMU_OS_UPPER
-#include "app_large.h"
-/* Every image links the SD owner, whose os_large_device serves the loader through the owner. An image without
- * QEMU_OS_SD_OWNER gives the loader this RAM disk instead, with its fault scenarios: the link wraps os_large_device
- * (checks/qemu-os-boot.py Image.build). */
-#ifndef QEMU_OS_SD_OWNER
-/* The virtual board's block device: a 40 MiB RAM disk that the check loads at 0x48000000 (a bare FAT32 volume). */
-#define LARGE_DISK ((const uint8_t *)(uintptr_t)0x48000000)
-#define LARGE_DISK_SECTORS 81920u
-static uint8_t large_buffers[2][128u * 1024u] __attribute__((aligned(64)));
-static unsigned large_polls;
-static int large_read(void *unused, uint64_t sector, uint32_t count, uint8_t *buffer)
+/* The board's monitor is created as soon as the OS has prepared the scheduler's task records, before the OS's own
+ * tasks: the check links every image with --wrap=os_scheduler_tasks_prepare. */
+int __real_os_scheduler_tasks_prepare(void);
+int __wrap_os_scheduler_tasks_prepare(void)
 {
-    (void)unused;
-    if (!count || sector + count > LARGE_DISK_SECTORS) return 0;
-    if (qemu_os_scenario()->fault == QEMU_OS_FAULT_DISK_MOUNT && sector < 64) return 0;
-    memcpy(buffer, LARGE_DISK + sector * 512u, (size_t)count * 512u);
-    return 1;
+    if (!__real_os_scheduler_tasks_prepare()) return 0;
+    return xTaskCreateStaticAffinitySet(monitor, "board-monitor", 2048, NULL, 1, monitor_stack, &monitor_task, 1u << 1) != 0;
 }
-static unsigned large_requests;
-static int large_submit(void *unused, uint64_t sector, uint32_t count, uint8_t *buffer)
-{
-    large_polls = 0;
-    ++large_requests;
-    if (qemu_os_scenario()->fault == QEMU_OS_FAULT_DISK_SUBMIT) return 0;
-    return large_read(unused, sector, count, buffer);
-}
-/* The request completes on the second poll: the loader's busy path runs. */
-static int large_poll(void *unused)
-{
-    (void)unused;
-    if (qemu_os_scenario()->fault == QEMU_OS_FAULT_DISK_MIDWAY && large_requests == 5) return -1;
-    return ++large_polls >= 2;
-}
-const struct os_large_device *__wrap_os_large_device(void)
-{
-    if (qemu_os_scenario()->fault == QEMU_OS_FAULT_DISK_ABSENT) return 0;
-    static const struct os_large_device device = {{0, large_read, LARGE_DISK_SECTORS}, {0, large_submit, large_poll},
-                                                  0, LARGE_DISK_SECTORS, large_buffers[0], sizeof large_buffers[0] / 512u};
-    SS_STACK_TABLE(fat32_device.read, device, sync.read);
-    SS_STACK_TABLE(fat32_async.submit, device, async.submit);
-    SS_STACK_TABLE(fat32_async.poll, device, async.poll);
-    return &device;
-}
-#endif
-void os_large_report(const struct large_slot *slot)
-{
-    struct line l = {.used = 0};
-    put(&l, "LARGE-ADMITTED index="); put_dec(&l, slot->index);
-    put(&l, " base="); put_hex(&l, slot->base);
-    put(&l, " bytes="); put_hex(&l, slot->bytes);
-    put(&l, " flags="); put_dec(&l, slot->flags);
-    put(&l, " state="); put_dec(&l, slot->state);
-    flush(&l);
-}
-#endif

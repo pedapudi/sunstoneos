@@ -1,6 +1,6 @@
 # Route the shared SRAM to the NPU in every NPU startup
 
-Status: **implemented** in the NPU startup sequencer, the NPU backends and the finite image's EL3 return path; **qualified on the board** for the routing effect and the finite startup; **host-tested** for the second start in one power lifetime and the failure classes. The [three-start runbook](../board-runbooks/npu-starts.md) tests the production sequence, the power-first order and adoption of a running PLL_NPU on a board. Records: [npu-sram-route.jsonl](../evidence/npu-sram-route.jsonl).
+Status: **implemented** in the NPU startup sequencer, the NPU backends and the finite image's EL3 return path; **qualified on the board** for the routing effect and the finite startup; **host-tested** for the second start in one power lifetime and the failure classes. The three-start runbook (since removed with the finite image) tests the production sequence, the power-first order and adoption of a running PLL_NPU on a board. Records: [npu-sram-route.jsonl](../evidence/npu-sram-route.jsonl).
 
 ## Problem and reference
 
@@ -36,15 +36,15 @@ Local stop leaves PLL_NPU enabled, locked at the profile and with its output gat
 
 ## Register window
 
-The startup structure holds one atomic word, `window_open`. The bootstrap task stores 1 with release order when it reaches READY, and 0 at the start of local stop and on any failure. The three NPU backends that bind a startup, [`npu_convolution.c`](../../drivers/npu/npu_convolution.c), [`a733_npu_runtime.c`](../../drivers/npu/a733_npu_runtime.c) and [`npu_session.c`](../../drivers/npu/npu_session.c), load it with acquire order before every register read and write and refuse the access while it is 0. A refusal makes no bus access; the controller then faults with an I/O failure and retains its resources. READY requires the routing, so an open window implies the SRAM belongs to the NPU. The window costs one acquire load and one compare per register access.
+The startup structure holds one atomic word, `window_open`. The bootstrap task stores 1 with release order when it reaches READY, and 0 at the start of local stop and on any failure. The NPU backends that bind a startup, [`npu_convolution.c`](../../drivers/npu/npu_convolution.c) and [`a733_npu_runtime.c`](../../drivers/npu/a733_npu_runtime.c) (and the deleted `npu_session.c`), load it with acquire order before every register read and write and refuse the access while it is 0. A refusal makes no bus access; the controller then faults with an I/O failure and retains its resources. READY requires the routing, so an open window implies the SRAM belongs to the NPU. The window costs one acquire load and one compare per register access.
 
 The raw adapter ([`npu_native.c`](../../platform/a733/npu_native.c)) has no startup and keeps no window. Only host models call it directly.
 
 ## Return to the ROM
 
-The finite image's EL3 receipt path ([`monitor.c`](../../apps/npu-finite/monitor.c)) reads `0x03000008` after the GIC and secondary-core cleanup and before it publishes the report. If bit 1 reads clear, it first requires CCU `+0xb04` to hold the NPU's AHB, AXI and core resets asserted with the bus gate closed and the `+0xb00` module gate closed, then sets bit 1. It parks with `a733_smp_stop(7, 0x03000008)` if that check fails or the readback still shows the NPU routing. Only then does it call `npu_finite_rom_return`, which holds the image's only `RMR_EL3` write. This step does not depend on the EL1 restore at local stop. The default, thermal, interrupt and entry-checkpoint profiles of the finite image share this monitor.
+The finite image's EL3 receipt path (`apps/npu-finite/monitor.c`, since removed) reads `0x03000008` after the GIC and secondary-core cleanup and before it publishes the report. If bit 1 reads clear, it first requires CCU `+0xb04` to hold the NPU's AHB, AXI and core resets asserted with the bus gate closed and the `+0xb00` module gate closed, then sets bit 1. It parks with `a733_smp_stop(7, 0x03000008)` if that check fails or the readback still shows the NPU routing. Only then does it call `npu_finite_rom_return`, which holds the image's only `RMR_EL3` write. This step does not depend on the EL1 restore at local stop. The default, thermal, interrupt and entry-checkpoint profiles of the finite image share this monitor.
 
-The other images that link the startup do not return to the ROM. The supervised OS with the NPU profile, the NPU board image, the convolution images and the accelerator composition end in a terminal halt that needs a power removal. Their local stop restores the CPU routing at EL1.
+The other images that link the startup do not return to the ROM. The NPU board image, the convolution images and the accelerator composition end in a terminal halt that needs a power removal. The OS image runs until `reboot`, `reboot usb` or a watchdog reset (below). In each of them the local stop restores the CPU routing at EL1.
 
 ## Exit paths while the SRAM is routed to the NPU
 
@@ -61,7 +61,7 @@ The bit is clear from the open stage until local stop. Every way out of that win
 
 The parked paths do not restore the bit, and they never return control to the ROM: `a733_smp_stop` waits in `WFE` at EL3 with interrupts masked and writes no reset flag. Only a power removal recovers them, and that is a cold entry at `0x0`, which sets bit 1 before touching the SRAM.
 
-That bound depends on the watchdog staying disabled. A watchdog reset would re-enter the ROM without the EL3 restore, and the state of SYSCTRL after such a reset is unknown. The finite host refuses to launch when `0x02050014` bit 0 is set (`apps/npu-finite/host.py`), and the monitor refuses entry when it is set (`apps/storage-read-single-core/monitor.c`). The OS also admits the NPU in the resident lifetime (the resident soak, 1797184389530580263-b2e185c4), whose watchdog can reset the board while the bit is set; what the ROM and the next entry then see is not measured ([resident NPU](resident-npu.md#card-layout-and-admission)).
+That bound depends on the watchdog staying disabled. A watchdog reset would re-enter the ROM without the EL3 restore, and the state of SYSCTRL after such a reset is unknown. The finite host refuses to launch when `0x02050014` bit 0 is set (`apps/npu-finite/host.py`), and the monitor refuses entry when it is set (`apps/storage-read-single-core/monitor.c`). The OS also runs the NPU (the resident soak, 1797184389530580263-b2e185c4), and its watchdog can reset the board while the bit is set; what the ROM and the next entry then see is not measured ([resident NPU](resident-npu.md)).
 
 ## Shared SRAM use while it belongs to the NPU
 

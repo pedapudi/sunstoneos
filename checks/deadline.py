@@ -88,8 +88,6 @@ def main():
     # Negative controls: each reintroduced bug must fail the scenario that guards it.
     controls={}
     for name,scenario,source,old,new in (
-        ('sealed-deadline-bound','services','apps/os/services.c','deadline>board_runtime_deadline_us()',
-         'deadline>session->board.deadline_us'),
         ('no-notified-wake-time','runtime','runtime/deadline.c','if(!s->woken_us)s->woken_us=sunstone_deadline_now_us();',
          '(void)0;'),
         ('wake-every-due-owner','runtime','runtime/deadline.c','if(d&&(!*first||d<*first)){*first=d;slot=s;}',

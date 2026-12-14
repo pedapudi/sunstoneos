@@ -2,11 +2,11 @@
 #include "a733_cpu_off.h"
 #include <stddef.h>
 
-/* Resident entry checks either FEL dynamic OFF or stage-2 static OFF before
- * the first startup write. Only static OFF needs a dynamic-policy release.
+/* Resident entry starts from FEL dynamic OFF or stage-2 static OFF; only a
+ * policy other than dynamic OFF needs the dynamic-policy release.
  * Returning FEL entry keeps its existing register sequence. */
 enum { OFF, CONTROL, MODE,
-    HELD_POLICY, HELD_STATUS,
+    HELD_POLICY,
     ARCH, ENTRY_LO, ENTRY_HI, ENTRY_LO_CHECK, ENTRY_HI_CHECK, ARCH_WRITE, ARCH_CHECK, PUBLISH,
     DYNAMIC_RELEASE, DYNAMIC_POLICY, DYNAMIC_ACK,
     MODE_ON, CONTROL_ON,
@@ -62,15 +62,18 @@ enum a733_cpu_start_state a733_cpu_start_poll(struct a733_cpu_start *s)
     if(!time_ok(s))goto out;
     unsigned c=s->config.core;uint32_t v=0;int advance=1;
     switch(s->step) {
+    /* A core whose power status is not OFF is executing: its entry words cannot be rewritten under it. That is the
+     * one state this start refuses; everything else the boot left is set below. */
     case OFF:
         if(!read_reg(s,status(c),&s->power_status))break;
         if(!a733_cpu_off_status_valid(s->power_status))fail(s,A733_CPU_START_INITIAL_STATE);
         break;
+    /* A hotplug request bit left set is cleared: MODE_ON and CONTROL_ON set it, the CLEAR steps write these values. */
     case CONTROL:
-        if(read_reg(s,ctrl(c),&s->control) && !a733_cpu_hotplug_clear(s->control))fail(s,A733_CPU_START_INITIAL_STATE);
+        if(read_reg(s,ctrl(c),&s->control))s->control&=~UINT32_C(1);
         break;
     case MODE:
-        if(read_reg(s,mode(c),&s->mode) && !a733_cpu_hotplug_clear(s->mode))fail(s,A733_CPU_START_INITIAL_STATE);
+        if(read_reg(s,mode(c),&s->mode))s->mode&=~UINT32_C(1);
         break;
     case ARCH: (void)read_reg(s,cfg(c),&s->architecture);break;
     case ENTRY_LO: (void)write_reg(s,cfg(c)+4,(uint32_t)s->config.entry);break;
@@ -89,14 +92,10 @@ enum a733_cpu_start_state a733_cpu_start_poll(struct a733_cpu_start *s)
         if(s->config.ops.barrier(s->config.context)!=1)fail(s,A733_CPU_START_IO);
         break;
     /* Admission precedes every startup write, including RVBAR. */
+    /* The power policy as the boot left it: FEL's dynamic OFF (0x100) needs no write; any other value, stage 2's static
+     * OFF among them, is replaced by dynamic OFF in DYNAMIC_RELEASE after the entry is published. */
     case HELD_POLICY:
-        if(!read_reg(s,status(c)-8,&v))break;
-        if(!a733_cpu_held_policy_valid(v,s->control,s->config.held==A733_CPU_START_RESIDENT))
-            fail(s,A733_CPU_START_INITIAL_STATE);
-        else s->static_off=v!=A733_CPU_DYNAMIC_OFF;
-        break;
-    case HELD_STATUS:
-        if(read_reg(s,status(c),&v) && !a733_cpu_held_status_valid(v,s->static_off))fail(s,A733_CPU_START_INITIAL_STATE);
+        if(read_reg(s,status(c)-8,&v))s->static_off=v!=A733_CPU_DYNAMIC_OFF;
         break;
     /* cpu_entry armed the mailbox before POWER. PUBLISH completed the entry
      * stores; an immediate wake parks until POWERED/request cleanup. */

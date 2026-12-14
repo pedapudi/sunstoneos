@@ -30,11 +30,6 @@ static uint32_t ulTaskNotifyTake(int clear, TickType_t ticks) { (void)clear; sle
 static void os_usb0_notify(void) { ++usb0_wakes; }
 static uint64_t sunstone_deadline_now_us(void) { return clock_us; }
 static uint32_t a733_rt_effective_service_mask(void) { return 1; }
-/* A session that grants USB0 (apps/os/grants.c). */
-#define OS_GRANT_USB0 1u
-static unsigned granted = OS_GRANT_USB0;
-static const void *os_session_admitted(void) { return &granted; }
-static int os_granted(unsigned mask) { return (granted & mask) == mask; }
 #define os_guarded_task_create_affinity(entry, name, words, arg, priority, tcb, affinity) \
     ((void)(entry), (void)(name), (void)(words), (void)(arg), (void)(priority), (void)(tcb), (void)(affinity), \
      ++created, (TaskHandle_t)(tcb))
@@ -94,10 +89,7 @@ static int run(const char *line, size_t page, size_t *bytes)
 
 int main(void)
 {
-    /* Without the USB0 grant the console starts nothing; the image's start list goes on. */
-    granted = 0;
-    assert(os_console_start() == 1 && created == 0);
-    granted = OS_GRANT_USB0;
+    /* The console starts in every boot, as USB0 does. */
     assert(os_console_start() && created == 1);
     size_t n;
     /* All output reaches the owner before the status, though the line ends while the ring is full. */

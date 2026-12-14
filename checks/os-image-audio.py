@@ -2,18 +2,18 @@
 """Run native OS PCM capture and stream checks against a modeled DMA service.
 
 The fixture includes apps/os/audio.c unchanged and links apps/os/capture.c
-and the I2S format planner. DMA replies, audio-parent readiness and admitted
-session facts are modeled. Provider construction is replaced at the existing
+and the I2S format planner. DMA replies, audio-parent readiness, the ledger's
+buffer and the audio service's first open are modeled. Provider construction is replaced at the existing
 stream-fixture boundary. The runner uses the flags of apps/os/audio.c from
 a configured build with CMAKE_EXPORT_COMPILE_COMMANDS=ON.
 
 The cases cover two capture generations at three lengths, exact PCM bytes,
 returned buffer identity and untouched 64-byte caller headroom; the open's
-format validation, its buffer size, the session's capture length against the
-open's bounds, the 16-bit rule with I2S, a repeated open, and the stream's
-run-time configuration, refused after a run has started; discontinuous
-or stopped DMA; request refusals; resident progress and its absence in a
-supervised session; accepted formats and the vendor rate families; direct
+format validation, the buffer it takes for max_frames, the 16-bit rule with
+I2S, a repeated open, nothing opened before the first ss_capture_open, and
+the stream's run-time configuration, refused after a run has started;
+discontinuous or stopped DMA; request refusals; progress reports; accepted
+formats and the vendor rate families; direct
 stream delivery and timestamps; and full-ring and start/stop handshakes. No
 device or audio hardware is opened.
 
@@ -38,7 +38,8 @@ CASES = ['two-generations-pcm-headroom-and-stream-reuse', 'discontinuous-period-
          'self-stopped-stream-refused', 'request-rules', 'progress-reports',
          'formats-periods-and-buffers', 'rates-and-period-sizes', 'full-ring-and-handshakes',
          'cyclic-staging-and-reopen', 'cyclic-copy-refusal-retains-lease', 'reversed-timestamps-retain-lease',
-         'ungranted-service-touches-nothing', 'supervised-progress-reports',
+         # Mode 12 tested the supervised lifetime, which is gone; the numbers of the later modes stay.
+         'unopened-service-touches-nothing', None,
          'return-drains-and-retires-parents', 'return-waits-for-outstanding-request',
          'failure-window-keeps-admission-open', 'return-retains-unproven-phase-until-deadline',
          'return-observes-deadline-between-mutex-attempts', 'return-verifies-final-interrupt-mask',
@@ -115,6 +116,8 @@ def main():
     segments, symbols = image(command, out, 'os-image-audio')
     results, pcms = {}, {}
     for mode, case in enumerate(CASES):
+        if case is None:
+            continue
         lengths = LENGTHS if mode == 0 else [16000]
         for samples in lengths:
             read = ['os_check_pcm'] if mode == 0 else ['os_check_accepted', 'os_check_rates'] if mode == 5 else []
@@ -133,7 +136,7 @@ def main():
                 assert set(families[24576000]) <= set(rates) and set(families[22579200]) <= set(rates)
                 results['accepted-rates'] = accepted
     # Every image links the I2S service: the OS image holds a pointer to the stream's state, which the ledger supplies
-    # when a session opens the stream, and no state of its own.
+    # when the stream is bound, and no state of its own.
     # Other units (the Bluetooth Classic audio and HFP services) have a static named audio too; the local symbols that
     # follow audio.c's STT_FILE entry are apps/os/audio.c's.
     with (args.build / 'sunstone-a733-os.elf').open('rb') as stream:
@@ -146,7 +149,6 @@ def main():
     assert len(state) == 1 and state[0]['st_size'] == 8, [s['st_size'] for s in state]
     results['state-from-the-ledger'] = 1
     record = {'passed': True, 'physical_access': False, 'cases': results, 'command': command,
-              'lifetimes': ['resident', 'supervised'],
               'vendor_rate_families': {str(k): v for k, v in families.items()},
               'sources_sha256': {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in
                                  ('apps/os/audio.c', 'apps/os/audio-stream.h', 'apps/os/capture.c',
@@ -175,7 +177,7 @@ def main():
                                                          check=True, capture_output=True, text=True).stdout.strip(),
                               'identical_pcm_sha256': identical, 'command': command}
     (out / 'result.json').write_text(json.dumps(record, indent=2) + '\n')
-    print('PASS OS audio stream: ' + ', '.join(CASES) + (', baseline PCM identical' if args.baseline else ''))
+    print('PASS OS audio stream: ' + ', '.join(c for c in CASES if c) + (', baseline PCM identical' if args.baseline else ''))
 
 
 if __name__ == '__main__':

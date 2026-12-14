@@ -1,18 +1,17 @@
 /* storage-check: the storage service (apps/os/storage.c) as an application without a network sees it. The OS mounted the
- * card's FAT32 partition before this application started, under the session's first input as the write bounds. The
- * application reads a one-byte boot count from /storage-check (absent: 0), writes the count plus one beside it and
- * renames it over the old file, reads it back, and finishes; the service unmounts the volume in ss_finish. Two sessions
- * in a row, two card boots for instance, show the write persisting: the second reads what the first wrote.
+ * volume before this application started: the card's FAT32 partition on a card boot, the bench volume on a bench boot.
+ * The application reads a one-byte boot count from /storage-check (absent: 0), writes the count plus one beside it and
+ * renames it over the old file, reads it back, and finishes. Two card boots in a row show the write persisting: the
+ * second reads what the first wrote.
  *
- * The result's first word survives a watchdog reset (sunstone_crumb_result), which ends a bounded card boot, so it
- * carries the whole verdict (host.py): byte 0 the tag 0xc5, byte 1 the mount (2 writable, 1 read-only, 0x80 | step when
+ * The result's first word survives a watchdog reset (sunstone_crumb_result), so it carries the whole verdict (host.py): byte 0 the tag 0xc5, byte 1 the mount (2 writable, 1 read-only, 0x80 | step when
  * the mount failed), byte 2 the count read, byte 3 the first failed step (0 none). */
 #include "sunstone_app.h"
 #include "sunstone_storage.h"
 #include <errno.h>
 #include <stdint.h>
 
-void storage_check_main(const struct ss_grant *grant);
+void storage_check_main(void);
 void storage_check_init(void);
 
 #define TAG 0xc5u
@@ -44,9 +43,8 @@ void storage_check_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
-void storage_check_main(const struct ss_grant *grant)
+void storage_check_main(void)
 {
-    (void)grant;
     result.mounted = ss_storage_mounted();
     if (result.mounted != 2) finish(E_MOUNT, result.mounted, 0);
     /* One writer at a time, with a 4 KiB flush buffer: the file is one byte. */

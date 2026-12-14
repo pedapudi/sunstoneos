@@ -8,7 +8,7 @@ at `c2dcb5a9`. The [application interface](designs/app-abi.md) and
 
 ## Current merged boundary
 
-The OS owns device services, session admission, supervision and generic
+The OS owns device services, contract admission, supervision and generic
 application launch/result handling. The application owns recognition, its
 models, capture wrappers and recognition checks. The merged
 reference cleanup keeps the shared USB emulator in SunstoneOS and accepts
@@ -34,7 +34,7 @@ Inspect current source before assigning work from a historical finding.
 | --- | --- | --- |
 | L0, SoC and board support | Register-level drivers, clocks, rails, PMIC, the EL3 monitor, boot | No |
 | L1, OS kernel and services | Scheduling, memory and DMA, interrupt routing, power, clock and thermal policy, and device services with generic interfaces: GPU compute queue, NPU job submission, audio capture, USB transport, storage | No |
-| L2, application framework | Image composition, the application interface, the session contract, the host launch and return protocol, the host channel, the test harness | Only through the session |
+| L2, application framework | Image composition, the application interface, the launch contract, the host launch and return protocol, the host channel, the test harness | Only through the application's input files |
 | L3, applications | mimus and other applications: their models, kernels, input sizes, output formats, deadlines and policies | Yes |
 
 A **leak** is L0–L2 code that names, is sized for, or branches on one
@@ -56,8 +56,8 @@ Each finding below carries one of three severities:
   compute-job encoders in `include/pvr_compute_job.h`.
 - **NPU core:** NBG decoding, the general assembler and relocation, the NPU
   MMU, memory and controller code, `npu_service` (OPEN, SUBMIT, WAIT, LOAD
-  and CLOSE with up to eight clients), and `npu_runtime` and `npu_session`,
-  which size every allocation from the model's own plan.
+  and CLOSE with up to eight clients), and `npu_runtime`,
+  which sizes every allocation from the model's own plan.
 - **Platform:** the GIC save and restore in `platform/a733/monitor.c`, the
   declarative interrupt table in `platform/a733-smp-cached/irq_table.c`, the
   I2S format and clock plan, the DMA job service, storage and FatFs, the
@@ -92,24 +92,21 @@ The OS cannot be configured without a mimus checkout
 - **Numbered workloads:** one integer, `workload` (`apps/os/os.h:17-33`,
   `include/a733_board_application.h:54-59`), combines the device set with
   mimus interaction modes. The return path admits workload 2 only.
-- **Boot loader reads OS session layout:** the stage-2 loader includes
-  `apps/os/os.h` and branches on `workload == 2`
-  (`boot/a733/stage2/loader.c:18,471-515`).
-- **Per-application session overlays:** mimus overlays its own fields on the
-  storage session at fixed offsets
-  (`platform/a733-storage-maintenance/session.h:7-13`).
-- **Correct structure:** the application's code states its placement, and the
-  session states devices, inputs, outputs, deadlines and an
-  opaque parameter block. The session becomes a generic prefix, a list of
-  typed extents and the hashed application block. The boot loader checks the
-  session length and digest only.
+- **Boot loader reads OS session layout** and **per-application session
+  overlays:** resolved on 2026-12-13. The OS has no session; the stage-2
+  loader no longer includes `apps/os/os.h`, and the storage session that mimus
+  overlaid is gone.
+- **Correct structure:** the application's code states its placement. Its
+  inputs and outputs are files on the volume, and every service that the
+  image links is available to it. The boot loader writes the launch
+  contract and reads no application layout.
 - **Severity:** blocks a second application. **Effort:** medium to large.
 
 ### 3. OS features reach applications through source patches
 
 The build inserts OS behaviour into mimus source files with text patches:
 capture source selection, CPU clock waits, worker binding and the GPU
-session (`apps/os/application.patch`, `apps/os/recognition*.patch`). The
+queue (`apps/os/application.patch`, `apps/os/recognition*.patch`). The
 monitor is composed the same way, with more than 20 `apply_build_patch`
 calls against `platform/a733-smp-cached/boot.c`, `link.ld` and
 `continue.S`.
@@ -140,8 +137,8 @@ calls against `platform/a733-smp-cached/boot.c`, `link.ld` and
   (`apps/mimus-board/host.py:11-26`). The EL3 code publishes
   `mimus_asset_address[3]` (`apps/os/identity.c:226`).
 - **Correct structure:** a generic `ss_finish(result, bytes)` that writes an
-  OS-owned result record. Cleaned and backed-up ranges, upload regions and
-  reserves all come from the session. The interrupt save list is derived
+  OS-owned result record. Inputs and outputs are files on the volume, which
+  the host builds and backs up whole. The interrupt save list is derived
   from the interrupt table, and the host decodes results with the
   application's decoder.
 - **Severity:** blocks a second application. **Effort:** medium.
@@ -176,8 +173,8 @@ memory implicitly.
 
 - **Admission table in the driver:** the admission table, including
   `linear-i16-per-row`, is a source file in `drivers/npu`
-  (`drivers/npu/npu_session_models.inc:19-22`). The table generator writes
-  that file into the driver tree (`tools/npu-session-catalogue.py:23-24`).
+  (`drivers/npu/npu_models.inc`). The table generator writes
+  that file into the driver tree (`drivers/npu/catalogue.py`).
 - **One OS-created client:** the OS NPU service has one slot and one client
   task that the OS creates. Its policy is fixed: a 1 s submit cap and a 60 s
   work window (`apps/os/npu.c:185,248-250,291-297`).
@@ -192,7 +189,7 @@ memory implicitly.
   `drivers/npu/nbg_sh_nt.c:28-61`).
 - **Correct structure:** a model table supplied at link time and composed
   from the applications' registrations, runtime slots handed to registered
-  application tasks, and per-session deadline limits. The single-model
+  application tasks, and deadlines per request. The single-model
   path is retired in favour of `npu_runtime`.
 - **Severity:** blocks a second application. **Effort:** medium.
 
@@ -200,8 +197,8 @@ memory implicitly.
 
 - **Recognizer limits in the OS:** the capture call returns one complete
   16 kHz mono WAV of 1–5 s per "recognition generation"
-  (`apps/os/os.h:70-72,158-163`). Session admission enforces the length
-  limits (`apps/os/admission.c:49`).
+  (`apps/os/os.h:70-72,158-163`). Admission enforced the length limits
+  (`apps/os/admission.c:49`) until the session's removal on 2026-12-13.
 - **Fixed rate:** the I2S platform binding refuses every rate other than
   16 kHz (`drivers/audio/a733_i2s_platform.c:272`), although the I2S core
   supports 8–192 kHz.
@@ -229,7 +226,8 @@ and the EL3 terminal also hard-codes it (`apps/mimus/recorded.h:9`,
 the default application pair in `include/a733_smp_placement.h`. They select
 A55 cores 2 and 3 before A76 admission, and A76 cores 6 and 7 afterwards.
 The legacy application adapter and the GPU compatibility interrupt route use
-these defaults. Application-kit grants select their own main and worker cores.
+these defaults. Applications select their own main and worker cores in their
+init hook (`ss_main_task`).
 
 - **Remaining compatibility name:** `OS_RECOGNITION_CORE` still names the
   GPU compatibility image's core selection.
@@ -251,7 +249,7 @@ these defaults. Application-kit grants select their own main and worker cores.
   literals, and the OS keeps a second renewal implementation
   (`platform/a733/maintenance_watchdog.c`, `apps/os/watchdog.c`).
 - **Duplicate admission in mimus:** mimus keeps its own contract magic
-  numbers, session admission and mapping checks
+  numbers, its own admission and mapping checks
   (`apps/mimus/admission.c:7-22`).
 
 ### 12. Tooling has no generic launcher
@@ -262,21 +260,21 @@ these defaults. Application-kit grants select their own main and worker cores.
   adapter and runner against fixed addresses.
 - **Gate assumes mimus:** the integration gate configures every OS variant
   with the mimus application (`tools/integration-gate.py:225,232`).
-- **Correct structure:** one launcher driven by the session, with prepare
+- **Correct structure:** one launcher driven by the contract, with prepare
   and run steps, and one shared helper module. The gate builds the OS
   without applications, then runs each application's own checks.
 - **Severity:** awkward. **Effort:** large.
-- **Status:** implemented for CPU-return images. `tools/dev-run.py` builds
-  the typed session, uploads and backups from the session and runs
-  hello-compute or an external application such as mimus through
-  `apps/os/prepare.py` and `apps/os/cpu-return-host.py`. GPU-return and NPU
-  images still have per-application runners.
+- **Status:** implemented for OS images. `tools/board.py` launches every OS
+  image from its load segments, the bench volume and one contract
+  ([board-runner.md](board-runner.md#launch-an-os-image-on-the-bench));
+  `tools/dev-run.py` passes its commands to it. GPU-return and NPU images
+  still have per-application runners.
 
 ### 13. Application headers and tools sit in OS directories
 
 - **Demonstration headers:** thirteen `include/a733_*_application.h`
   headers are per-demonstration wire formats. Some drivers take them as
-  arguments: `a733_g2d_commands` takes the G2D demonstration session, and
+  arguments: `a733_g2d_commands` takes the G2D demonstration's operation, and
   the DisplayPort driver includes the demonstration's 720p constants.
 - **mimus code:** the mimus float read-out (`include/pvr_compute_mimus_readout.h`)
   and the mimus NPU tools (`tools/npu-mimus-*`) also sit outside mimus.
@@ -302,16 +300,16 @@ interface before the services that use it.
    `add_sunstone_application()`. In the same step:
    - generate the start list from the applications' names;
    - replace workload numbers with a device bitmap;
-   - make the boot loader treat the session as opaque.
+   - make the boot loader read no application layout.
 
    mimus becomes the first application, and a minimal second application
    proves the interface.
 3. **Generic launch, return and host channel:**
    - `ss_finish()` for results;
-   - ranges to clean and back up, taken from the session;
+   - inputs and outputs as files on the volume, which the host backs up;
    - an interrupt save list derived from the interrupt table;
    - an OS-owned host channel with operation ranges;
-   - one launcher driven by the session.
+   - one launcher driven by the contract.
 4. **Device services:**
    - the GPU compute queue, replacing both current compute services;
    - the NPU link-time model table and multi-client slots;

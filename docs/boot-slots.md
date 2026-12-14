@@ -1,27 +1,24 @@
 # Two boot slots keep a verified previous image on the card
 
-A SunstoneOS microSD card holds two boot slots, A and B. Each slot contains a
-runtime image, up to three assets such as mimus models, and a one-sector header
-that records their card extents, load addresses and SHA-256 hashes. A stage-2
-loader in the boot0 monitor payload reads both headers, copies the newest slot
-whose hashes match into memory and reports the outcome. An update writes the
+A SunstoneOS microSD card holds two boot slots, A and B. Each slot contains an
+OS image and a one-sector header that records the image's card extents, load
+addresses, SHA-256 hashes and build ID. Stage 2, the loader in the boot0
+monitor payload, reads both headers, copies the newest slot whose hashes match
+into memory, writes the OS contract and enters the image. An update writes the
 standby slot and commits its header last, so an interrupted update leaves the
 previous slot selectable.
 
-Status: the card layout, the host tool [boot-slots.py](../tools/boot-slots.py)
-and the loader in [boot/a733/stage2](../boot/a733/stage2) are implemented and
-pass host checks. No card has been written and no board has run the loader.
-The loader admits the SD controller state that boot0 leaves after reading the
-card. It checks that state against the pinned boot0 and the A733 manual; host
-models cover the check.
-The loader's entry path, which arms the watchdog, builds the resident contract
-of the [integrated OS image](os-image.md) and branches to it, is implemented
-and host-modeled. Remote-writer, CPU/cache, local-entry and reset-policy checks
-are implemented. The supported cold route requires the caller-owned predecessor
-contract; an arbitrary warm or FEL launch is unsupported. Physical cold boot
-and reset coverage remain unqualified. The
-[boundary section](#the-loader-stops-before-entering-the-image) lists what each
-prerequisite needs.
+A slot holds only the image. The image reads its configuration, its firmware
+and its inputs as files from the card's FAT32 partition
+([card files](#the-cards-files)).
+
+Status: the host tool [boot-slots.py](../tools/boot-slots.py), the loader in
+[boot/a733/stage2](../boot/a733/stage2) and the card tools in
+[apps/os/card.py](../apps/os/card.py) are implemented and pass host checks.
+Earlier builds of the loader have booted cards on ports 3-1 and 3-3
+([card-boot.md](designs/card-boot.md)). The loader described here, which takes
+the build ID from the header and writes version 3 of the contract, has not run
+on a board.
 
 ## Card layout
 
@@ -77,32 +74,40 @@ SHA-256 of bytes 0..479.
 | 0 | Magic `0x41533733534c4f54` (`AS73SLOT` read as big-endian bytes) |
 | 8, 12 | Version 1; slot index, 0 for A and 1 for B |
 | 16, 24 | Generation, nonzero; its bitwise complement |
-| 32, 36 | Extent count, 1..6; flags: bit 0 the autonomous-boot flag ([card boot, stage 4](designs/card-boot.md#stage-4-autonomous-power-on)), other bits zero |
-| 40 | Entry address, 4-byte aligned, inside the runtime image |
+| 32, 36 | Extent count, 1..6; flags: bit 0 the autonomous-boot flag ([card boot, rule 3](designs/card-boot.md#the-escape-one-arming-per-card-boot)), other bits zero |
+| 40 | Entry address, 4-byte aligned, inside the image |
 | 48..63 | Reserved, zero |
 | 64 + 64*i | Extent i: first sector, byte length, load address, kind, reserved word, SHA-256 |
-| 448..479 | Reserved, zero |
+| 448..479 | The image's build ID, not all zero |
 | 480..511 | SHA-256 of bytes 0..479 |
 
-Extent 0 has kind 1 and holds the runtime image. Extents 1..5 have kind 2 and
-hold assets, except that at most one of them may have kind 3 and hold the
+The build ID is the image's 32-byte `a733_smp_build_id`. The image's EL3
+admission requires the contract to name it, and stage 2 cannot find it inside
+the flat image, so the header carries it. `boot-slots.py plan --elf` reads the
+symbol's address from the image's ELF and takes the 32 bytes that the flat
+image holds there. A header whose build ID is zero is invalid: the image would
+refuse the contract, and after entry only the watchdog returns the board. A
+slot written before the header carried a build ID therefore reads as invalid
+to this loader, and a header with a build ID reads as invalid to the earlier
+loader, which required these bytes to be zero.
+
+Extent 0 has kind 1 and holds the image's bytes below the application image
+area. At most one further extent has kind 3 and holds the
 [application image area](designs/application-memory-layout.md#application-image-area):
-the image's load segments from `0x80000000`, with zero gaps between them.
-Unused extents are zero. Every used extent must start at or beyond sector
-40960 and end within the card. The load range of a kind 1 or kind 2 extent
-must lie in `0x41000000..0x47000000`, below the monitor reservation that holds
-the loader; that of a kind 3 extent must lie in `0x80000000..0x100000000`, the
-area of `tools/memory_layout.py`. Within one header, extents may not overlap on
-the card or in memory. Six extents fill the header up to its last 32 reserved
-bytes; the first loaders read four, and a header written for four reads the
-same to both, since its fifth and sixth extents are zero. A radio station's
-slot uses five: the runtime, the session, the radio profile and firmware at
-`0x43000000`, the storage bounds input and the application area.
+the image's load segments from `0x80000000`, with zero gaps between them. The
+loader also accepts extents of kind 2, which it copies to their load addresses
+and verifies; `boot-slots.py plan --asset` writes them, and the card bundle
+uses none. Unused extents are zero. Every used extent must start at or beyond
+sector 40960 and end within the card. The load range of a kind 1 or kind 2
+extent must lie in `0x41000000..0x47000000`, below the monitor reservation
+that holds the loader. The load range of a kind 3 extent must lie in
+`0x80000000..0x100000000`, the area of `tools/memory_layout.py`. Within one
+header, extents may not overlap on the card or in memory.
 
 ## The loader selects the newest verified slot
 
 The loader first requires separate remote-writer and CPU/cache ownership
-admission. Both currently refuse without the missing cold-chain evidence.
+admission ([below](#checks-before-card-access-and-before-entry)).
 The [cold-entry gate](cold-entry.md) establishes local EL3 state with
 translation and caches off; it does not establish exclusive memory ownership.
 
@@ -129,7 +134,7 @@ clock changes and final controller stop use the same lifetime bound.
    bounce buffer. Padding never overwrites bytes beyond an extent.
 4. A digest mismatch after clean read completion tries the other valid slot.
    A transfer fault retains the descriptors and borrowed destination and parks.
-5. Before the [entry path](#the-entry-path-builds-the-resident-contract) or
+5. Before the [entry path](#the-entry-path-writes-the-os-contract) or
    ROM return, require the core to be READY without a borrowed buffer or DMA
    ownership. Verify controller and IDMAC idle, stop the card clock through
    the existing UPDATE command, then gate only the SDC0 module. A failed stop
@@ -137,7 +142,8 @@ clock changes and final controller stop use the same lifetime bound.
 
 The report holds status, detail, selected slot and generation, card capacity,
 start and end counter values and the last SD core result. Per slot it records
-the header state, generation, load state and failing extent.
+the header state, generation, load state and failing extent. A header without
+a build ID, like any header that breaks a field rule, has the state "fields".
 
 | Status | Meaning | Detail |
 | --- | --- | --- |
@@ -146,9 +152,9 @@ the header state, generation, load state and failing extent.
 | 3 | Neither header is valid | SD core error |
 | 4 | Every valid slot failed to load | SD core error |
 | 5 | The system counter does not advance; the card was not accessed | Zero |
-| 6 | The resident contract was published and the image entered | Entry address |
-| 7 | Session extent size refused (1); base identity/header refused (2); recorded profile/epoch refused (3); SID differs (4); CPU grant refused (5) | Refusal number |
-| 8 | WDT0, the ROM redirect words or the RTC FEL flag was not in the cold state, or arming did not read back | Zero when the loader did not enable WDT0 mode; otherwise the arming counter value |
+| 6 | The contract was written and the image entered | Entry address |
+| 7 | The card first stage's record in GP2 did not clear | 5 |
+| 8 | The boot is not one that enters the image, or WDT0, the ROM redirect words or GP2 was not in the card first stage's cold state | `0xb1` for a boot that does not enter; zero for a changed state; `0x1b1` when a stop build saw no reset |
 | 9 | Remote-writer ownership refused before SD access | Unproven-master mask |
 | 10 | CPU/cache ownership refused before SD access | Zero |
 | 11 | SD ownership remains retained; the loader parks | Original loader status; SD diagnostic fields remain available |
@@ -246,7 +252,7 @@ does not predict throughput. CPU caches remain disabled. A practical cold
 boot still requires resolved CPU/cache ownership, physical DMA qualification
 and measured end-to-end loading time.
 
-## The loader stops before entering the image
+## Checks before card access and before entry
 
 Before card access or slot copies, [admission.c](../boot/a733/stage2/admission.c)
 checks remote-writer exclusion and CPU/cache ownership. An early remote refusal
@@ -258,87 +264,134 @@ failure retains that ownership and parks.
   historical bit 1 remains reserved. The generic provider requires both CE resets
   asserted. This cold monitor also accepts the reviewed no-submission predecessor
   contract after SID, eGON, media and BOOT mismatch checks, preserving every
-  other writer bit. This depends on a trusted fixed package and caller-owned
-  initial quiescence, not a session Boolean or late idle sample. See the
+  other writer bit. This depends on a trusted fixed package and on the caller
+  having left those agents idle. See the
   [ordinary SD entry contract](remote-writers.md#ordinary-nonsecure-sd-boot-has-a-caller-owned-entry-contract).
 - **CPU/cache ownership.** The loader identifies each secondary PPU, admits
   the fixed OFF policy and clear start requests, then waits for acknowledged
   static OFF. It retains that policy through loading and cleans the documented
-  CPU/DSU hierarchy before DMA. The resident OS publishes each target's entry
+  CPU/DSU hierarchy before DMA. The OS publishes each target's entry
   before restoring dynamic policy. A policy-write failure retains ownership
   and parks; an OFF sample alone never admits memory. See the
   [cold CPU contract](designs/cold-cpu-static-off.md). This protects subsequent
-  stage2 loads, not monitor bytes already loaded by boot0; the pinned
+  stage-2 loads. It does not protect the monitor bytes that boot0 already loaded; the pinned
   predecessor and prior remote-write contract remain separate prerequisites.
 
-Before OS entry, the loader checks the local EL3/core-0/A55 state, masked
-interrupts, disabled data cache and translation, and the counter-frequency
-contract. The reset policy requires disabled WDT0, zero ROM redirect words
-and a zero RTC FEL flag. Normal card boot permits the BOOT input to select
-storage. These readbacks establish the selected reset policy; physical
-watchdog expiry and successful card reboot remain unqualified.
+Before entry, the loader checks the local EL3, core 0 and A55 state, masked
+interrupts, a disabled data cache and translation, and the counter frequency.
+The reset policy requires WDT0, the ROM redirect words and GP2 to be in one of
+the two entry states that [stage 2](../boot/a733/stage2/README.md) accepts.
 
-## The entry path builds the resident contract
+## The entry path writes the OS contract
 
-With the prerequisites granted, the loader enters only the integrated OS
-image. Its slot carries the OS session as an asset loaded at `0x41f00000`;
-the slot header's extent digest has already authenticated it. The session is
-808 bytes, 904 bytes for recorded workload 2 with a CPU grant, or 992 bytes
-in the microphone build. The recorded profile's input epochs are zero; its
-board and optional grant generation both equal the selected slot generation.
+After a slot loads and the card clock stops, the loader does the following.
 
-1. Refuse with status 7 unless that extent exists with one of these three
-   sizes, the session's board magic, version 2, size, nonzero lease and
-   generation equal the slot's, and its OS magic, version and size field
-   match, the size field being equal to the extent. Recorded workload 2 also
-   requires a zero board epoch, an SID authority and the SHA-256 of the four
-   live SID identity words. Its 904-byte form requires a valid CPU grant,
-   zero grant epoch, matching generation, both clusters and a bounded change
-   count. A 904-byte session with another workload refuses.
-2. If the image result record at `0x42000000` holds the resident OS result
-   magic, copy its 128 bytes into report bytes 192..319 and clear its magic.
-   Each boot of a slot repeats its generation, and the image refuses a
-   contract whose generation a retained result already holds.
-3. Unless the card first stage's cold path ran and its record carries ONCE
-   (a boot-once boot), return to FEL through ROM `0x20` with status 8 and
-   detail `0xb1`. Refuse with status 8 and detail 0 unless WDT0 still holds
-   the gate's arming (mode `0xb1`, configuration 1, output 2), the ROM
-   redirect words are zero and GP2 is clear. Then write the WDT0 restart key
-   and read the counter as `armed_at`. Stage 2 writes no WDT0 mode,
-   configuration or output register
-   ([card-boot.md](designs/card-boot.md), rule 2).
-4. Write `armed_at` into the board session and optional recorded CPU grant
-   as their fresh epoch, then hash every session byte.
-5. Clear the contract magic at `0x42004000`. Write version 2, the epoch, the
-   slot generation and its inverse, the build ID named by the session and the
-   session lease. Write `armed_at`, a startup deadline one second later, no
-   diagnostic deadline (`UINT64_MAX`) and expiry 16 s after `armed_at`.
-   Write the gate's watchdog fields, zero FEL fields, and the session address,
-   size and digest. Write the resident OS contract magic last.
+1. If the result record at `0x42000000` holds the OS result magic, copy its
+   128 bytes into report bytes 192..319 and clear its magic. Each boot of a
+   slot repeats its generation, so a result left in RAM by the previous boot
+   would otherwise read as this boot's.
+2. Return to FEL through ROM `0x20` with status 8 and detail `0xb1` unless the
+   card first stage's cold path ran, and either its record marks a boot-once
+   boot or the slot header carries the autonomous-boot flag.
+3. Close the console UART0 that boot0 opened.
+4. Refuse with status 8 and detail 0 unless WDT0 still holds the card first
+   stage's arming (mode `0xb1`, configuration 1, output 2), the ROM redirect
+   words are zero and GP2 is clear. Then write the WDT0 restart key and read
+   the counter as `armed_at`. Stage 2 writes no WDT0 mode, configuration or
+   output register ([card-boot.md](designs/card-boot.md), rule 2).
+5. Clear the contract magic at `0x42004000` and write the fields below. Write
+   the magic last.
 6. Publish the report with status 6, `armed_at` in report bytes 112..119 and
-   the contract address in bytes 120..127, then mask interrupts, invalidate
-   the instruction cache and branch to the slot entry at EL3 with
-   translation and caches off.
+   the contract address in bytes 120..127. Mask interrupts, invalidate the
+   instruction cache and branch to the slot entry at EL3 with translation and
+   caches off.
 
-The OS image's armed boot reads WDT0, the redirect words and the FEL flag
-back against this contract before it admits it. A slot has one image and at
-most five further extents: assets, and at most one area extent. [Cold OS preparation](designs/autonomous-card-os.md) combines
-both models in one span at `0x44000000`, preserving their fixed addresses.
-The other two assets are the session and the WAV. `boot-slots.py plan
---os-session` accepts an unassigned zero-epoch recorded template and binds
-both board and grant generation before computing the slot's extent hashes.
-When the session grants `card-write`, one asset must hold its first input,
-the card's write bounds, and their range must lie inside the FAT32 volume of
-the card image being planned (`card_write_check`; the volume is the MBR's
-FAT32 entry sized by the boot sector's `BPB_TotSec32`).
+The contract is `struct a733_smp_contract`
+([boot.h](../platform/a733-smp-cached/boot.h)), 224 bytes:
+
+| Field | Value |
+| --- | --- |
+| `magic`, `version`, `bytes` | The OS contract magic `0x415337334f534331`, 3, 224 |
+| `epoch`, `armed_at`, `lease` | The counter value of the watchdog restart |
+| `generation`, `inverse_generation` | The slot header's generation and its complement |
+| `build_id` | The slot header's build ID |
+| `startup_deadline` | `armed_at` plus one second |
+| `diagnostic_deadline` | `UINT64_MAX`: no deadline |
+| `expires_at` | `armed_at` plus 16 seconds, the nominal interval of mode `0xb1` |
+| `watchdog_mode`, `watchdog_configuration`, `watchdog_output` | `0xb1`, 1, 2 |
+| `fel_flag`, `redirect_flag`, `redirect_entry`, `alternate_flag` | Zero |
+| `boot_source` | 1: a card boot. The bench runner writes 2 |
+| `volume_base`, `volume_bytes` | Zero: the card's FAT32 partition is the volume |
+| `reserved_os` | Zero |
+
+The image's EL3 admission reads WDT0, the redirect words and the build ID back
+against this contract before it runs.
+
+The layout stays 224 bytes for now. Stage 2 on the cards writes it, and a new
+layout would mean writing a new stage 2 to both cards on the day the OS changes.
+The OS copies `boot_source`, `epoch`, `generation`, `armed_at`,
+`watchdog_mode`, `volume_base` and `volume_bytes` into its boot record.
+`startup_deadline` and `expires_at` follow from `armed_at` and the watchdog
+mode, and the remaining words (`lease`, `diagnostic_deadline`, the FEL and
+redirect words, `alternate_flag`, the watchdog configuration and output words,
+`reserved_os`) hold fixed values that admission checks and nothing else reads.
+The record shrinks to the copied fields at the next stage-2 refresh.
+
+## The card's files
+
+The image mounts the card's FAT32 partition and reads these files from it:
+
+| Path | Contents | Written by |
+| --- | --- | --- |
+| `/sunstone/wifi/NAME` | A Wi-Fi credential record | `tools/sunstone.py card init`, or the board's own `wifi` command |
+| `/sunstone/ssh/authorized_keys`, `/sunstone/name` | SSH public keys; the board's name | `tools/sunstone.py card init` |
+| `/sunstone/firmware/radio-profile.bin` | The radio profile | `apps/os/card.py files --radio-profile` |
+| `/sunstone/firmware/NAME` | A radio firmware image, under the name the image's firmware catalogue gives it | `apps/os/card.py files --firmware-for ELF` |
+| `/input/NAME` | An input of the application | `apps/os/card.py files --file input/NAME=FILE` |
+| `/output/NAME` | An output the application writes | The application |
+
+`card.py files TARGET` writes into a mounted partition directory, or into a
+card image file through mtools. `--firmware-for ELF` selects the firmware set
+whose Wi-Fi image hash the OS image's catalogue carries, and refuses a
+firmware file whose size or hash differs from that set
+(`tools/radio_scan_prepare.py`). Each file is written under a temporary name
+and renamed, so a reader sees the previous file or the complete new one. The
+command prints each file's size and SHA-256 and never its contents.
+
+For `apps/all-services` the inputs are `input/config`, `input/models`,
+`input/vectors`, `input/hfp-peer` and `input/lan-peer`
+([all-services](../apps/all-services/README.md)).
+
+On the bench nobody can remove a card. The board's own `wifi` command writes
+a credential file on a running board, and a bench run of `apps/card-install`
+writes the other files ([On the bench](#on-the-bench)).
+
+## The OS writes only the FAT32 partition and an opened slot
+
+The OS builds its card write fence when it opens the card, from the card's own
+partition table and identity
+([a733_storage_fence.h](../include/a733_storage_fence.h),
+`fence_build` in [sd_owner.c](../apps/os/sd_owner.c)). The fence's one standing
+range is the FAT32 partition: the MBR's one entry of type `0x0b` or `0x0c`, and
+only when it starts at or after sector 139264, past boot0, the TOC1 package,
+both slot headers and the slot payloads. A card whose partition starts lower,
+or that has no such partition, is mounted read-only. Every write command is
+checked against the fence, which is bound to the card's CID, so a card swapped
+under the OS is not written.
+
+`os_sd_slot_update_begin(slot, first, sectors)` opens one slot's header sector
+and a payload extent inside sectors 40960..139263 for the duration of an update;
+`os_sd_slot_write` writes whole sectors inside that window, and
+`os_sd_slot_update_end` closes it. Only OS code on the storage worker can make
+these calls; no application call reaches them, and no OS command uses them yet.
+`checks/storage-fence.py` covers the fence's edges and the slot window.
 
 ## Install, update and rollback
 
-None of these procedures may run on a physical card until recovery is
-established and both existing cards are preserved, as the project goal
-requires. The tool only reads and writes ordinary regular files; no command
-opens a block device. The physical write step therefore remains a separate,
-reviewed operation that writes only the extents of a checked plan.
+The tool only reads and writes ordinary regular files; no command opens a
+block device. The physical write is a separate operation that writes only the
+extents of a checked plan, through the board runner's storage runs
+([card-boot.md](designs/card-boot.md)).
 
 Every procedure starts from a full-card host backup, verified by hash and kept
 read-only. The working copy of that backup is the image the tool plans
@@ -356,17 +409,42 @@ against and applies to.
    binds the card size, the backup hash and the partition sector hash.
 3. Package the loader with `prepare-microsd-boot.py`, then plan:
    `boot-slots.py plan --allocation allocation.json --card-image WORKING
-   --image os.bin@0x41000000 --entry 0x41000000 --asset base.mimus@0x44000000
-   --container PREFIX.manifest.json --output install`. An image with an
-   application image area adds `--area area.bin@0x80000000`, the bytes that
-   `flat_area` in `apps/os/card.py` builds from its program headers. The plan orders the slot
+   --image runtime.bin@0x41000000 --entry 0x41000000 --elf os.elf
+   --container PREFIX.manifest.json --output install`. `runtime.bin` is the
+   flat image that `flat_runtime` in `apps/os/card.py` builds from the ELF.
+   An image with an application image area adds `--area
+   area.bin@0x80000000`, the bytes that `flat_area` builds from its program
+   headers. `tools/card-boot.py` runs these steps from the ELF in one
+   command. The plan orders the slot
    payload, then its header, then boot0 and the TOC1 package, so the new
    monitor is written only after a valid slot exists.
 4. Apply the plan to the working copy and run `boot-slots.py verify` on it.
-   Only the verified plan's extents may be written to the card.
-   `storage-update.py plan` turns them into one bounded storage session per
-   changed extent. Supply the read-only capture as `--sd-status-report`
-   for schema 2. [Planning a boot-card update](storage-update.md#a-boot-slot-plan-becomes-one-session-per-changed-range)
+   Only the verified plan's extents may be written to the card: the
+   board writes them through apps/card-install (below).
+
+### On the bench
+
+`apps/os/card.py install --output FILE [--plan DIR --card-image IMAGE]
+[--firmware-for ELF] [--radio-profile FILE] [--file CARD_PATH=FILE]...` packs
+a slot plan and the card's files into one input, which a bench run of
+`apps/card-install` installs on the card in the board (`--input install=FILE
+--storage-write --approved-by coordinator`). The plan's boot0 write is left
+out: the OS never writes the first stage, whose gate returns a failed boot to
+FEL. The command refuses the board's private settings (`sunstone/wifi`,
+`sunstone/bt`, `sunstone/ssh`) and a card image other than the plan's.
+
+The application checks every target against the plan before it writes: a
+header must hold the plan's previous header, zeros or the new header, and a
+payload its previous or new bytes; otherwise it stops with status 5 and
+writes nothing. It then replaces each file atomically (`FWR_O_REPLACE`) and
+reads it back, and writes each boot target through the fence's window for
+that target: the header as zeros, the payload, the header last, each read
+back, a header that reads back wrong written as zeros again. The slot comes
+before the monitor package, so a new stage 2 is in place only after a slot it
+accepts. A second run finds everything in place and writes nothing; a run
+after a reset completes the install. `checks/card-install.py` runs the
+application on a model card behind the real fence and resets it at every
+write.
 
 **Update.** Plan against a current image of the card. The tool selects the
 standby slot, the one the loader would not choose, and sets its generation one
@@ -381,7 +459,7 @@ An interrupted plan must be resumed by running `apply` again with the same
 plan directory. Once its header is written, the new slot is selected, so a
 fresh plan would choose the slot that holds the previous image as its standby
 and overwrite it. `plan` refuses when the selected slot already holds the
-requested image, assets and entry address. This covers an install that
+requested image, build ID and entry address. This covers an install that
 stopped after its header but before boot0 and the TOC1 package. The same
 check refuses a plan that copies the active image into the standby slot, so
 the two slots never hold the same image. `plan` also refuses in two other
@@ -406,70 +484,24 @@ full backup is the only way to restore it.
 
 ## Checks
 
-[standalone-boot-loader.py](../checks/standalone-boot-loader.py) runs the linked
-AArch64 loader after the pinned boot0 parser and cleanup model. Sparse card
-images come from the actual host slot producer. Remote-writer and CPU/cache
-ownership are explicit model grants; the native prerequisites still refuse.
+- [standalone-boot-loader.py](../checks/standalone-boot-loader.py) runs the
+  linked AArch64 loader after the pinned boot0 parser and cleanup model.
+  Sparse card images come from the host slot producer. Remote-writer and
+  CPU/cache ownership are model grants. The cases cover slot selection and
+  fallback, a header without a build ID, the extent rules, maximum-size direct
+  transfers, partial sectors, unaligned destinations, DMA errors, clock-parent
+  and interrupt refusal, card removal and counter failures.
+- [stage2-entry.py](../checks/stage2-entry.py) runs the linked entry path for
+  the three builds: every contract field, the single watchdog write, the
+  console close, the entry decision and the stop builds' resets.
+- [standalone-boot-slots.py](../checks/standalone-boot-slots.py) covers
+  allocation refusals, the install order with container extents, an
+  interrupted and resumed update, refusal of a changed image before any write,
+  rollback, the build ID from an argument or an ELF, and the header rules.
+- [card-boot.py](../checks/card-boot.py) builds the card bundle from a real OS
+  image and stage 2, applies two generations to a model card and writes the
+  card's files into a directory.
 
-The focused high-speed/DMA cases exercise maximum-size direct transfers,
-partial-sector canaries, unaligned destinations, digest fallback, exact
-chain refusal, DMA errors, reset/idle retention, clock-parent and interrupt
-refusal, changed provider state, card removal and counter/deadline failures.
-The model observes the actual DMA ownership callbacks and validates every
-submitted descriptor against the current extent before producing card bytes.
-Completion must precede the AFTER callback, and all reset/idle checks must
-precede clean stop or return. Retained cases require no ROM reset or image entry.
-
-Evidence is under `~/.cache/sunstoneos/evidence/resume-stage2-sd-1026/`.
-The affected runtime provider's sanitizer and native build checks also pass.
-Existing arithmetic, SD protocol and physical high-speed PIO evidence retain
-their prior scope. These checks model system registers, clock/IRQ state,
-DMA and cache visibility; they do not qualify cold boot or physical DMA.
-
-[standalone-boot-slots.py](../checks/standalone-boot-slots.py) covers
-allocation refusals, the install order with container extents, an interrupted
-and resumed update, an interrupted install that refuses a new plan and then
-resumes, refusal of a changed image before any write, rollback and its
-refusal, plan refusals and the header rules. The plan refusals include a
-foreign header with an extent in the standby region and the 64-bit limits.
-The retired `checks/os-image-stage2.py` ran the same monitor and
-cold SD admission with the three entry prerequisites modeled as granted
-unless a case refuses one, and with WDT0, the redirect words, the RTC FEL flag
-and CCU word `0x24` modeled. Its slot holds an image, the OS session and an
-asset. Fifteen cases cover:
-
-- entry with and without a retained result, and entry with the 992-byte
-  microphone session;
-- all three prerequisites refused, and each one refused alone;
-- a missing session extent, an extent of another size, an 808-byte session
-  whose size field claims 992 bytes, and a session generation that differs
-  from the slot's;
-- an enabled watchdog, a ROM redirect or an RTC FEL flag left by another
-  owner, and a WDT0 mode write that does not read back.
-
-The entry cases check the four arming writes, every contract field, the
-stamped session epoch and digest and the branch to the entry, then pass the
-contract and session to the OS image's resident admission
-([os-image-model.c](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/os-image-model.c)), which must accept them. The
-check compiles that model a second time for the resident microphone build and
-uses it for the 992-byte session.
-The refusal cases check that no contract is published. The mode readback
-case checks the four arming writes and a nonzero detail; every other refusal
-case checks that no register write happens and, for status 8, a zero detail.
-
-The checks run on the development host:
-
-```sh
-cmake -S boot/a733/stage2 -B BUILD -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/aarch64-clang.cmake \
-  -DSUNSTONE_LLD=/path/to/ld.lld
-cmake --build BUILD --target a733-stage2
-python checks/standalone-boot-loader.py --build BUILD --boot0 boot0_sdcard_orangepizero3w.fex --output NEW
-python checks/standalone-boot-slots.py --output NEW
-```
-
-The stage-2 entry check and the resident model that it used moved to the external
-port with the application fixtures, so no command for them remains here.
-
-The loader uses the Python environment with Unicorn, Capstone and pyelftools.
-The cold-entry recorder built by `tools/prepare-cold-entry.py` is unchanged;
-the stage-2 build selects the loader with `A733_COLD_STAGE2`.
+These checks model system registers, clock and interrupt state, DMA and cache
+visibility. They do not qualify a cold boot or physical DMA. The commands are
+in the [stage-2 README](../boot/a733/stage2/README.md#host-checks).

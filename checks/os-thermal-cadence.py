@@ -28,8 +28,8 @@ a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
 spec=importlib.util.spec_from_file_location('thermal_report',ROOT/'apps/os/thermal-report.py')
 report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
 DEFINES=['SUNSTONE_A733_FAULT_PAGE=1','SUNSTONE_A733_OS=1','SUNSTONE_BOARD_APPLICATION=1',
-         'SUNSTONE_BOARD_SUPERVISED=1','SUNSTONE_BOARD_USB2_DUAL=1']
-INCLUDES=[ROOT/'apps/os',ROOT/'apps/board',ROOT/'platform/a733-smp-cached',ROOT/'drivers/usb',ROOT/'network/include']
+         'SUNSTONE_BOARD_USB2_DUAL=1']
+INCLUDES=[ROOT/'apps/os',ROOT/'apps/os/config',ROOT/'platform/a733-smp-cached',ROOT/'drivers/usb',ROOT/'network/include']
 
 class Model:
     """The fixture process, driven one command per line."""
@@ -188,15 +188,16 @@ assert r['rows']>=5 and report.classify(r)=='complete',[x['time_us'] for x in r[
 cases.append('idle-sleep-wakes-for-each-record-slot')
 # A read that faults the driver retains the clock token. The owner stops on that pass and the failure value is the driver's
 # fault site, not the owner's lost-liveness word (board run 1796812119762570071-958c0ace recorded only 0x20000004, the
-# clock registry's flag, and the driver's site was lost).
+# clock registry's flag, and the driver's site was lost). It is the thermal service's own record: a "no device" with no
+# board failure (apps/os/quiesce.c os_quiesce_fault_at).
 SITE=0x30077
 m.call(0,1000000);step(m,1000000);m.call(15,1025000,SITE)
-assert step(m,1025000)==0xffffffff and m.state()[4]==1 and m.call(16,1025000)==SITE,hex(m.call(16,1025000))
+assert step(m,1025000)==0xffffffff and m.state()[4]==0 and m.call(16,1025000)==SITE,hex(m.call(16,1025000))
 cases.append('driver-fault-in-read-reports-its-site')
 # The pass after a driver fault finds the owner lost: the failure value is still the driver's site (op 17 sets the fault,
 # its site and the registry's flag, as the retaining driver leaves them).
 m.call(0,1000000);step(m,1000000);m.call(17,1025000,SITE)
-assert step(m,1025000)==0xffffffff and m.state()[4]==1 and m.call(16,1025000)==SITE,hex(m.call(16,1025000))
+assert step(m,1025000)==0xffffffff and m.state()[4]==0 and m.call(16,1025000)==SITE,hex(m.call(16,1025000))
 cases.append('lost-owner-after-driver-fault-reports-its-site')
 controls={}
 if not a.no_control:

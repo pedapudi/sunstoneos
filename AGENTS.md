@@ -152,9 +152,9 @@ in a design or status document.
   tests a prediction from that diff and changes one variable against a
   known-good image and input. Write the prediction in the run's evidence
   record before the run. Never guess one power cycle at a time.
-- Make every failure observable. Returning images, which hand the board back to
-  the USB boot ROM when they finish, run under the host-armed WDT0 watchdog
-  and record progress in RTC breadcrumbs that survive its reset
+- Make every failure observable. A bench run, which the runner ends with
+  `reboot usb` or at its own time limit, runs under the host-armed WDT0
+  watchdog, and the image records progress in RTC breadcrumbs that survive its reset
   ([include/sunstone_crumb.h](include/sunstone_crumb.h), decoded by
   `tools/a733-crumbs.py`). Run development images with `tools/dev-run.py`.
   The [board runner and run queue](docs/board-runner.md) provide fresh-FEL
@@ -162,8 +162,10 @@ in a design or status document.
   the [probe contract](docs/board-probe-contract.md); `board.py check`
   validates their marker, inputs and result layout without USB.
 - Start with identity queries and RAM-only execution. Write paths may be
-  implemented and host-checked at any time; images refuse writes unless their
-  session grants them. Physical writes follow section 4 of
+  implemented and host-checked at any time; the OS refuses card writes outside
+  its write fence ([include/a733_storage_fence.h](include/a733_storage_fence.h)):
+  the card's FAT32 partition at or after sector 139264, and one boot slot while
+  a slot update holds it open. Physical writes follow section 4 of
   [docs/goal.md](docs/goal.md) and leave the rest of both microSD cards intact:
   - boot area (boot0, TOC1 and the stage-2 slots): only through the
     backup-first update path with slot fallback, after a host backup of the card;
@@ -187,10 +189,9 @@ in a design or status document.
   peripherals as qualification blockers. Source inspection and emulation are
   not physical qualification.
 
-## Build, session and submit tools
+## Build and submit tools
 
-- Configure with `tools/configure.py`, build the session with `tools/session.py build`,
-  and submit with `tools/board.py submit --wait`. Do not write configure, packaging
+- Configure with `tools/configure.py` and submit with `tools/board.py submit --wait`. Do not write configure, packaging
   or submit scripts under `~/.cache/sunstoneos/build/`; when a tool lacks an option
   you need, add it to the tool.
 

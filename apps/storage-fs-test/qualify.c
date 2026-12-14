@@ -82,6 +82,8 @@ static const size_t FIRST_PIECES[] = {1, 511, 512, 513, 4096, 65536, 100003, 104
 static const size_t SECOND_PIECES[] = {777, 3, 262144, 1000003};
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define REPL_BYTES 100000u
+#define WRITE_NEW (SS_FILE_WRITE | SS_FILE_CREATE | SS_FILE_EXCLUSIVE)
+#define WRITE_END (SS_FILE_WRITE | SS_FILE_APPEND)
 
 static void tick(struct sfq_env *e)
 {
@@ -102,12 +104,25 @@ static uint8_t *dst(struct sfq_env *e) { return e->buffer + half(e); }
 #define NEED(step, call) do { long rc_ = (long)(call); if (rc_ < 0) FAIL(step, rc_); } while (0)
 #define EXPECT(step, cond) do { if (!(cond)) FAIL(step, 0); } while (0)
 
+/* Bytes [offset, offset + n) of the stream, written at the file's end, which is offset. */
 static int write_all(struct sfq_env *e, int fd, uint64_t seed, uint64_t offset, size_t n)
 {
     sfq_fill(src(e), seed, offset, n);
-    ssize_t w = ss_write(e->fs, fd, src(e), n);
+    long w = ss_file_write(fd, offset, src(e), n);
     tick(e);
-    return w < 0 ? (int)w : w == (ssize_t)n ? 0 : -EIO;
+    return w < 0 ? (int)w : w == (long)n ? 0 : -EIO;
+}
+
+/* The durable point the calls offer: close the writer, which flushes its data and metadata, and open it again at its end. */
+static int durable(const char *path, int *fd)
+{
+    int rc = ss_file_close(*fd);
+    *fd = -1;
+    if (rc) return rc;
+    rc = ss_file_open(path, WRITE_END);
+    if (rc < 0) return rc;
+    *fd = rc;
+    return 0;
 }
 
 /* Reads the whole file, hashes what it read and counts the bytes that differ from the stream. When requested, records the
@@ -115,38 +130,39 @@ static int write_all(struct sfq_env *e, int fd, uint64_t seed, uint64_t offset, 
 static int read_check_sized(struct sfq_env *e, const char *path, uint64_t seed, uint64_t *size, uint8_t hash[32],
                             uint64_t *mismatches, uint64_t *first, size_t request, uint64_t *read_ticks)
 {
-    int fd = ss_open(e->fs, path, SS_O_RDONLY);
+    int fd = ss_file_open(path, SS_FILE_READ);
     if (fd < 0) return fd;
     struct sha s; sha_init(&s);
     uint64_t off = 0, bad = 0;
     for (;;) {
         uint64_t t0 = read_ticks ? ticks(e) : 0;
-        ssize_t got = ss_read(e->fs, fd, dst(e), request);
-        if (got < 0) { (void)ss_close(e->fs, fd); return (int)got; }
+        long got = ss_file_read(fd, off, dst(e), request);
+        if (got < 0) { (void)ss_file_close(fd); return (int)got; }
         if (!got) break;
         if (read_ticks) *read_ticks += ticks(e) - t0;
         sha_add(&s, dst(e), (size_t)got);
         sfq_fill(src(e), seed, off, (size_t)got);
         if (memcmp(src(e), dst(e), (size_t)got))
-            for (ssize_t i = 0; i < got; ++i) if (src(e)[i] != dst(e)[i]) { if (!bad++ && first) *first = off + (uint64_t)i; }
+            for (long i = 0; i < got; ++i) if (src(e)[i] != dst(e)[i]) { if (!bad++ && first) *first = off + (uint64_t)i; }
         off += (uint64_t)got;
         tick(e);
     }
     sha_end(&s, hash);
     if (size) *size = off;
     if (mismatches) *mismatches += bad;
-    return ss_close(e->fs, fd);
+    return ss_file_close(fd);
 }
 
 static int read_check(struct sfq_env *e, const char *path, uint64_t seed, uint64_t *size, uint8_t hash[32], uint64_t *mismatches, uint64_t *first)
 { return read_check_sized(e, path, seed, size, hash, mismatches, first, 65536, NULL); }
 
-static int size_is(struct sfq_env *e, const char *path, uint64_t want)
+static int size_is(const char *path, uint64_t want)
 {
-    struct ss_stat st;
-    return ss_stat(e->fs, path, &st) == 0 && !st.is_directory && st.size == want;
+    uint64_t size = 0;
+    int directory = 0;
+    return ss_file_stat(path, &size, &directory) == 0 && !directory && size == want;
 }
-static int gone(struct sfq_env *e, const char *path) { struct ss_stat st; return ss_stat(e->fs, path, &st) == -ENOENT; }
+static int gone(const char *path) { uint64_t size; int directory; return ss_file_stat(path, &size, &directory) == -ENOENT; }
 static int remount(struct sfq_env *e)
 {
     int (*mount)(void *) = SS_STACK_LOAD(sfq_env.remount, e->remount);
@@ -160,69 +176,63 @@ void sfq_functional(struct sfq_env *e, struct sfq_result *r)
     uint8_t hash[32];
     for (unsigned i = 0; i < COUNT(FIRST_PIECES); ++i) t1 += FIRST_PIECES[i];
     for (unsigned i = 0; i < COUNT(SECOND_PIECES); ++i) t2 += SECOND_PIECES[i];
-    int rc = ss_mkdir(e->fs, SFQ_DIR);
+    int rc = ss_file_mkdir(SFQ_DIR);
     if (rc && rc != -EEXIST) FAIL(1, rc);
     const char *old[] = {tmp, bin, repl};                             /* the files of an earlier, interrupted pass */
-    for (unsigned i = 0; i < 3; ++i) { rc = ss_unlink(e->fs, old[i]); if (rc && rc != -ENOENT) FAIL(2, rc); }
+    for (unsigned i = 0; i < 3; ++i) { rc = ss_file_remove(old[i]); if (rc && rc != -ENOENT) FAIL(2, rc); }
 
-    /* create, write in odd pieces, fsync, close */
-    int fd = ss_open(e->fs, tmp, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL);
+    /* create, write in odd pieces, close */
+    int fd = ss_file_open(tmp, WRITE_NEW);
     NEED(3, fd);
     uint64_t off = 0;
     for (unsigned i = 0; i < COUNT(FIRST_PIECES); ++i) { NEED(3, write_all(e, fd, SEED_FUNC, off, FIRST_PIECES[i])); off += FIRST_PIECES[i]; }
-    NEED(3, ss_fsync(e->fs, fd));
-    struct ss_stat st;
-    NEED(3, ss_fstat(e->fs, fd, &st));
-    EXPECT(3, st.size == t1);
-    NEED(3, ss_close(e->fs, fd));
-    EXPECT(4, ss_open(e->fs, tmp, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL) == -EEXIST);          /* exclusive create refuses an existing file */
-    EXPECT(4, size_is(e, tmp, t1));
+    EXPECT(3, ss_file_write(fd, off - 1, src(e), 1) == -ENOTSUP);                            /* a writer takes bytes only at its end */
+    NEED(3, ss_file_close(fd));
+    EXPECT(3, size_is(tmp, t1));
+    EXPECT(4, ss_file_open(tmp, WRITE_NEW) == -EEXIST);                                      /* exclusive create refuses an existing file */
+    EXPECT(4, size_is(tmp, t1));
 
-    /* reopen for append, write more, fsync, close */
-    fd = ss_open(e->fs, tmp, SS_O_WRONLY | SS_O_APPEND);
+    /* reopen at the end, write more, close */
+    fd = ss_file_open(tmp, WRITE_END);
     NEED(5, fd);
     for (unsigned i = 0; i < COUNT(SECOND_PIECES); ++i) { NEED(5, write_all(e, fd, SEED_FUNC, off, SECOND_PIECES[i])); off += SECOND_PIECES[i]; }
-    NEED(5, ss_fsync(e->fs, fd));
-    NEED(5, ss_close(e->fs, fd));
-    EXPECT(5, off == t1 + t2 && size_is(e, tmp, off));
+    NEED(5, ss_file_close(fd));
+    EXPECT(5, off == t1 + t2 && size_is(tmp, off));
     r->func_bytes = off;
 
-    /* read back by hash, then through seeks */
+    /* read back by hash, then at offsets */
     NEED(6, read_check(e, tmp, SEED_FUNC, &size, r->func_hash, &mism, &first));
     EXPECT(6, size == off && !mism);
-    fd = ss_open(e->fs, tmp, SS_O_RDONLY);
+    fd = ss_file_open(tmp, SS_FILE_READ);
     NEED(7, fd);
-    EXPECT(7, ss_lseek(e->fs, fd, 1000, SS_SEEK_SET) == 1000);
-    EXPECT(7, ss_read(e->fs, fd, dst(e), 5000) == 5000);
+    EXPECT(7, ss_file_read(fd, 1000, dst(e), 5000) == 5000);
     sfq_fill(src(e), SEED_FUNC, 1000, 5000);
     EXPECT(7, !memcmp(src(e), dst(e), 5000));
-    EXPECT(7, ss_lseek(e->fs, fd, 0, SS_SEEK_END) == (int64_t)off);
-    EXPECT(7, ss_read(e->fs, fd, dst(e), 10) == 0);
-    NEED(7, ss_close(e->fs, fd));
+    EXPECT(7, ss_file_read(fd, off, dst(e), 10) == 0);
+    NEED(7, ss_file_close(fd));
 
-    /* unmount and mount again: the file is as it was */
+    /* the host model: unmount and mount again, and the file is as it was */
     if (e->remount) {
         NEED(8, remount(e));
         r->func_remounts++;
-        EXPECT(8, size_is(e, tmp, off));
+        EXPECT(8, size_is(tmp, off));
         NEED(8, read_check(e, tmp, SEED_FUNC, &size, hash, &mism, &first));
         EXPECT(8, size == off && !mism && !memcmp(hash, r->func_hash, 32));
     }
 
     /* rename to a new name */
-    NEED(9, ss_rename(e->fs, tmp, bin));
-    EXPECT(9, gone(e, tmp) && size_is(e, bin, off));
+    NEED(9, ss_file_rename(tmp, bin));
+    EXPECT(9, gone(tmp) && size_is(bin, off));
     NEED(9, read_check(e, bin, SEED_FUNC, &size, hash, &mism, &first));
     EXPECT(9, size == off && !mism && !memcmp(hash, r->func_hash, 32));
 
     /* rename over an existing file replaces it */
-    fd = ss_open(e->fs, repl, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL);
+    fd = ss_file_open(repl, WRITE_NEW);
     NEED(10, fd);
     NEED(10, write_all(e, fd, SEED_REPL, 0, REPL_BYTES));
-    NEED(10, ss_fsync(e->fs, fd));
-    NEED(10, ss_close(e->fs, fd));
-    NEED(10, ss_rename(e->fs, repl, bin));
-    EXPECT(10, gone(e, repl) && size_is(e, bin, REPL_BYTES));
+    NEED(10, ss_file_close(fd));
+    NEED(10, ss_file_rename(repl, bin));
+    EXPECT(10, gone(repl) && size_is(bin, REPL_BYTES));
     mism = 0;
     NEED(10, read_check(e, bin, SEED_REPL, &size, r->func_repl_hash, &mism, &first));
     EXPECT(10, size == REPL_BYTES && !mism);
@@ -230,16 +240,16 @@ void sfq_functional(struct sfq_env *e, struct sfq_result *r)
     if (e->remount) {
         NEED(11, remount(e));
         r->func_remounts++;
-        EXPECT(11, size_is(e, bin, REPL_BYTES));
+        EXPECT(11, size_is(bin, REPL_BYTES));
         NEED(11, read_check(e, bin, SEED_REPL, &size, hash, &mism, &first));
         EXPECT(11, !mism && !memcmp(hash, r->func_repl_hash, 32));
     }
 
     /* delete */
-    NEED(12, ss_unlink(e->fs, bin));
-    EXPECT(12, gone(e, bin));
-    EXPECT(12, ss_unlink(e->fs, bin) == -ENOENT);
-    EXPECT(13, ss_open(e->fs, bin, SS_O_RDONLY) == -ENOENT);
+    NEED(12, ss_file_remove(bin));
+    EXPECT(12, gone(bin));
+    EXPECT(12, ss_file_remove(bin) == -ENOENT);
+    EXPECT(13, ss_file_open(bin, SS_FILE_READ) == -ENOENT);
     tick(e);
 }
 
@@ -255,10 +265,13 @@ static int64_t limit_result(struct sfq_env *e, struct sfq_limit_result *r,
     return rc;
 }
 
-static int io_size(ssize_t actual, size_t expected)
+static int io_size(long actual, size_t expected)
 {
     return actual < 0 ? (int)actual : (size_t)actual != expected ? -EIO : 0;
 }
+
+/* A directory that an earlier run left is the one this run needs. */
+static int made(int rc) { return rc == -EEXIST ? 0 : rc; }
 
 #define TIMED(op, call) (start = ticks(e), limit_result(e, r, op, start, (call)))
 #define TRY(op, call) do { \
@@ -283,42 +296,44 @@ int sfq_limits(struct sfq_env *e, struct sfq_limit_result *r)
     int fd[SFQ_LIMIT_FILES];
     for (unsigned j = 0; j < SFQ_LIMIT_FILES; ++j) fd[j] = -1;
     unsigned i = 0;
-    int root_created = 0, child_created = 0, rc;
+    int rc;
     uint64_t start;
-    TRY(SFQ_LIMIT_MKDIR, ss_mkdir(e->fs, root));
-    root_created = 1;
+    TRY(SFQ_LIMIT_MKDIR, made(ss_file_mkdir(root)));
     *suffix = '\0';
-    TRY(SFQ_LIMIT_MKDIR, ss_mkdir(e->fs, path));
-    child_created = 1;
+    TRY(SFQ_LIMIT_MKDIR, made(ss_file_mkdir(path)));
     *suffix = '/';
+    for (i = 0; i < SFQ_LIMIT_FILES; ++i) {                          /* the files of an earlier, interrupted run */
+        suffix[1] = (char)('a' + i);
+        rc = ss_file_remove(path);
+        if (rc && rc != -ENOENT) { r->error_operation = SFQ_LIMIT_UNLINK + 1; goto cleanup; }
+    }
     for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
         suffix[1] = (char)('a' + i);
-        TRY(SFQ_LIMIT_OPEN, ss_open(e->fs, path, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL));
+        TRY(SFQ_LIMIT_OPEN, ss_file_open(path, WRITE_NEW));
         fd[i] = rc;
         ++r->writers;
     }
     for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
-        size_t n = i ? FWR_SECTOR : SFQ_LIMIT_BYTES;
+        size_t n = i ? 512u : SFQ_LIMIT_BYTES;
         sfq_fill(src(e), i, 0, n);
-        TRY(SFQ_LIMIT_WRITE, io_size(ss_write(e->fs, fd[i], src(e), n), n));
+        TRY(SFQ_LIMIT_WRITE, io_size(ss_file_write(fd[i], 0, src(e), n), n));
         r->written_bytes += n;
-        TRY(SFQ_LIMIT_SYNC, ss_fsync(e->fs, fd[i]));
     }
     for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
         int closing = fd[i];
         fd[i] = -1;
-        TRY(SFQ_LIMIT_CLOSE, ss_close(e->fs, closing));
+        TRY(SFQ_LIMIT_CLOSE, ss_file_close(closing));
     }
-    TRY(SFQ_LIMIT_REMOUNT, remount(e));
+    if (e->remount) TRY(SFQ_LIMIT_REMOUNT, remount(e));
     for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
         suffix[1] = (char)('a' + i);
-        TRY(SFQ_LIMIT_REOPEN, ss_open(e->fs, path, SS_O_RDONLY));
+        TRY(SFQ_LIMIT_REOPEN, ss_file_open(path, SS_FILE_READ));
         fd[i] = rc;
         ++r->readers;
     }
     for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
-        size_t n = i ? FWR_SECTOR : SFQ_LIMIT_BYTES;
-        TRY(SFQ_LIMIT_READ, io_size(ss_read(e->fs, fd[i], dst(e), n), n));
+        size_t n = i ? 512u : SFQ_LIMIT_BYTES;
+        TRY(SFQ_LIMIT_READ, io_size(ss_file_read(fd[i], 0, dst(e), n), n));
         sfq_fill(src(e), i, 0, n);
         if (memcmp(src(e), dst(e), n)) {
             r->error_operation = SFQ_LIMIT_READ + 1;
@@ -326,7 +341,7 @@ int sfq_limits(struct sfq_env *e, struct sfq_limit_result *r)
             goto cleanup;
         }
         r->read_bytes += n;
-        TRY(SFQ_LIMIT_EOF, io_size(ss_read(e->fs, fd[i], dst(e), 1), 0));
+        TRY(SFQ_LIMIT_EOF, io_size(ss_file_read(fd[i], n, dst(e), 1), 0));
     }
     rc = 0;
 cleanup:
@@ -337,7 +352,7 @@ cleanup:
     }
     for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
         if (fd[i] < 0) continue;
-        int closed = (int)TIMED(SFQ_LIMIT_READ_CLOSE, ss_close(e->fs, fd[i]));
+        int closed = (int)TIMED(SFQ_LIMIT_READ_CLOSE, ss_file_close(fd[i]));
         if (!rc && closed < 0) {
             r->error_operation = SFQ_LIMIT_READ_CLOSE + 1;
             r->error_file = i;
@@ -348,16 +363,7 @@ cleanup:
     int unlink_error = 0;
     for (i = 0; i < r->writers; ++i) {
         suffix[1] = (char)('a' + i);
-        int unlinked = (int)TIMED(SFQ_LIMIT_UNLINK, ss_unlink(e->fs, path));
-        if (!unlink_error && unlinked < 0) unlink_error = unlinked;
-    }
-    *suffix = '\0';
-    if (child_created) {
-        int unlinked = (int)TIMED(SFQ_LIMIT_UNLINK, ss_unlink(e->fs, path));
-        if (!unlink_error && unlinked < 0) unlink_error = unlinked;
-    }
-    if (root_created) {
-        int unlinked = (int)TIMED(SFQ_LIMIT_UNLINK, ss_unlink(e->fs, root));
+        int unlinked = (int)TIMED(SFQ_LIMIT_UNLINK, ss_file_remove(path));
         if (!unlink_error && unlinked < 0) unlink_error = unlinked;
     }
     if (!rc && unlink_error) {
@@ -379,7 +385,7 @@ static void sort_ticks(uint32_t *v, unsigned n)
 }
 
 static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uint64_t request, uint64_t total, uint64_t period,
-                      uint64_t deadline, uint64_t *odd_read_ticks)
+                      uint64_t *odd_read_ticks)
 {
     char path[] = SFQ_DIR "/rate-0.bin";
     path[sizeof path - 6] = (char)('0' + index + (period ? 3 : 0));
@@ -388,12 +394,11 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
     if (!request || request > half(e) || read_request > half(e) || total % request || total / request > SFQ_MAX_REQUESTS) {
         s->status = (uint64_t)EINVAL; return;
     }
-    if (deadline && ticks(e) >= deadline) { s->status = (uint64_t)ETIMEDOUT; return; }
-    int rc = ss_mkdir(e->fs, SFQ_DIR);
+    int rc = ss_file_mkdir(SFQ_DIR);
     if (rc && rc != -EEXIST) { s->status = (uint64_t)-rc; return; }
-    rc = ss_unlink(e->fs, path);
+    rc = ss_file_remove(path);
     if (rc && rc != -ENOENT) { s->status = (uint64_t)-rc; return; }
-    int fd = ss_open(e->fs, path, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL);
+    int fd = ss_file_open(path, WRITE_NEW);
     if (fd < 0) { s->status = (uint64_t)-fd; return; }
     const uint64_t n = total / request, seed = SEED_RATE + index + (period ? 3 : 0);
     uint64_t due = ticks(e);                                          /* when the next request is due, for a paced producer */
@@ -401,9 +406,9 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
         sfq_fill(src(e), seed, i * request, (size_t)request);                  /* not timed: the caller's data exists before the call */
         while (period && ticks(e) < due) tick(e);
         uint64_t t0 = ticks(e);
-        ssize_t w = ss_write(e->fs, fd, src(e), (size_t)request);
+        long w = ss_file_write(fd, i * request, src(e), (size_t)request);
         uint64_t t1 = ticks(e), dt = t1 - t0;
-        if (w != (ssize_t)request) { s->status = (uint64_t)(w < 0 ? -w : EIO); (void)ss_close(e->fs, fd); return; }
+        if (w != (long)request) { s->status = (uint64_t)(w < 0 ? -w : EIO); (void)ss_file_close(fd); return; }
         latency[i] = dt > UINT32_MAX ? UINT32_MAX : (uint32_t)dt;
         s->write_ticks += dt; ++s->requests;
         if (dt > 5 * 24000u) { if (s->slow_calls < 4) { s->slow_at[s->slow_calls] = i; s->slow_ticks[s->slow_calls] = dt; } ++s->slow_calls; }
@@ -412,12 +417,9 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
         tick(e);
     }
     uint64_t t0 = ticks(e);
-    rc = ss_fsync(e->fs, fd);
-    s->fsync_ticks = ticks(e) - t0;
-    t0 = ticks(e);
-    int rc2 = ss_close(e->fs, fd);
+    rc = ss_file_close(fd);
     s->close_ticks = ticks(e) - t0;
-    if (rc || rc2) { s->status = (uint64_t)-(rc ? rc : rc2); return; }
+    if (rc) { s->status = (uint64_t)-rc; return; }
     sort_ticks(latency, (unsigned)n);
     s->p50 = latency[n / 2];
     s->p99 = latency[n * 99 / 100 < n ? n * 99 / 100 : n - 1];
@@ -427,41 +429,42 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
     rc = read_check_sized(e, path, seed, &size, hash, &s->mismatches, &first, read_request, odd_read_ticks);
     if (rc) { s->status = (uint64_t)-rc; return; }
     if (size != total) { s->status = (uint64_t)EIO; return; }
-    rc = ss_unlink(e->fs, path);
+    rc = ss_file_remove(path);
     if (rc) s->status = (uint64_t)-rc;
 }
-void sfq_rate(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t deadline)
-{ rate_step(e, &r->rate[index], index, request, total, 0, deadline, NULL); }
-void sfq_paced(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t period, uint64_t deadline)
-{ rate_step(e, &r->paced[index], index, request, total, period, deadline, NULL); }
-void sfq_odd(struct sfq_env *e, struct sfq_result *r, uint64_t period, uint64_t deadline)
-{ rate_step(e, &r->rate[0], SFQ_RATES, SFQ_ODD_WRITE_REQUEST, SFQ_ODD_WRITE_REQUEST * SFQ_MAX_REQUESTS, period, deadline, &r->odd_read_ticks); }
+void sfq_rate(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total)
+{ rate_step(e, &r->rate[index], index, request, total, 0, NULL); }
+void sfq_paced(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t period)
+{ rate_step(e, &r->paced[index], index, request, total, period, NULL); }
+void sfq_odd(struct sfq_env *e, struct sfq_result *r, uint64_t period)
+{ rate_step(e, &r->rate[0], SFQ_RATES, SFQ_ODD_WRITE_REQUEST, SFQ_ODD_WRITE_REQUEST * SFQ_MAX_REQUESTS, period, &r->odd_read_ticks); }
 
 /* --- power loss -------------------------------------------------------------------------------------------------------------- */
 struct mark { uint64_t size, check; };
 
 int sfq_cut_writer(struct sfq_env *e, uint64_t cap, uint64_t sync_every)
 {
-    int rc = ss_mkdir(e->fs, SFQ_DIR);
+    int rc = ss_file_mkdir(SFQ_DIR);
     if (rc && rc != -EEXIST) return rc;
-    rc = ss_unlink(e->fs, SFQ_CUT_LOG); if (rc && rc != -ENOENT) return rc;
-    rc = ss_unlink(e->fs, SFQ_CUT_MARK); if (rc && rc != -ENOENT) return rc;
-    int log = ss_open(e->fs, SFQ_CUT_LOG, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL);
+    rc = ss_file_remove(SFQ_CUT_LOG); if (rc && rc != -ENOENT) return rc;
+    rc = ss_file_remove(SFQ_CUT_MARK); if (rc && rc != -ENOENT) return rc;
+    int log = ss_file_open(SFQ_CUT_LOG, WRITE_NEW);
     if (log < 0) return log;
-    int mark = ss_open(e->fs, SFQ_CUT_MARK, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL);
+    int mark = ss_file_open(SFQ_CUT_MARK, WRITE_NEW);
     if (mark < 0) return mark;
-    uint64_t synced = 0;
+    uint64_t synced = 0, marks = 0;
     for (uint64_t off = 0; off < cap; off += SFQ_CUT_CHUNK) {
         rc = write_all(e, log, SEED_CUT, off, SFQ_CUT_CHUNK);
         if (rc) return rc;
         if (off + SFQ_CUT_CHUNK - synced >= sync_every) {
-            rc = ss_fsync(e->fs, log);                                  /* the data is durable once this returns ... */
+            rc = durable(SFQ_CUT_LOG, &log);                            /* the data is durable once this returns ... */
             if (rc) return rc;
             synced = off + SFQ_CUT_CHUNK;
             struct mark m = {synced, synced ^ SFQ_MARK_MAGIC};          /* ... and only then is the marker written */
-            ssize_t w = ss_write(e->fs, mark, &m, sizeof m);
-            if (w != (ssize_t)sizeof m) return w < 0 ? (int)w : -EIO;
-            rc = ss_fsync(e->fs, mark);
+            long w = ss_file_write(mark, marks * sizeof m, &m, sizeof m);
+            if (w != (long)sizeof m) return w < 0 ? (int)w : -EIO;
+            ++marks;
+            rc = durable(SFQ_CUT_MARK, &mark);
             if (rc) return rc;
         }
         tick(e);
@@ -471,50 +474,54 @@ int sfq_cut_writer(struct sfq_env *e, uint64_t cap, uint64_t sync_every)
 
 #define CUT_NO_LOG 0x10u
 #define CUT_NO_MARKS 0x11u
-#define CUT_LOST 0x12u            /* the data file is shorter than a size that an fsync had made durable */
+#define CUT_LOST 0x12u            /* the data file is shorter than a size that a close had made durable */
 #define CUT_MISMATCH 0x13u
 #define CUT_BAD_MARK 0x14u
 #define CUT_WRITE 0x15u
 
 void sfq_cut_check(struct sfq_env *e, struct sfq_result *r)
 {
-    struct ss_stat st;
     r->status = 0;
-    /* the markers: each is a size that an fsync of the data file had completed before the marker was written */
-    uint64_t marker = 0, records = 0, bad = 0;
-    int fd = ss_open(e->fs, SFQ_CUT_MARK, SS_O_RDONLY);
+    /* the markers: each is a size that a close of the data file had completed before the marker was written */
+    uint64_t marker = 0, records = 0, bad = 0, at = 0;
+    int fd = ss_file_open(SFQ_CUT_MARK, SS_FILE_READ);
     if (fd >= 0) {
         for (;;) {
-            ssize_t got = ss_read(e->fs, fd, dst(e), (half(e) / sizeof(struct mark)) * sizeof(struct mark));
+            long got = ss_file_read(fd, at, dst(e), (half(e) / sizeof(struct mark)) * sizeof(struct mark));
             if (got <= 0) { if (got < 0) ++bad; break; }
             for (size_t i = 0; i + sizeof(struct mark) <= (size_t)got; i += sizeof(struct mark)) {
                 struct mark m; memcpy(&m, dst(e) + i, sizeof m);
                 if (m.check != (m.size ^ SFQ_MARK_MAGIC) || m.size < marker) ++bad; else marker = m.size;
                 ++records;
             }
-            if (got % (ssize_t)sizeof(struct mark)) ++bad;
+            if (got % (long)sizeof(struct mark)) ++bad;
+            at += (uint64_t)got;
         }
-        (void)ss_close(e->fs, fd);
+        (void)ss_file_close(fd);
     }
     r->cut_marker = marker; r->cut_records = records; r->cut_bad_records = bad;
-    if (ss_stat(e->fs, SFQ_CUT_LOG, &st) < 0) { r->status = records ? CUT_LOST : CUT_NO_LOG; return; }     /* a marker promised the file */
-    r->cut_size = st.size;
+    uint64_t log_size = 0;
+    int directory = 0;
+    if (ss_file_stat(SFQ_CUT_LOG, &log_size, &directory) < 0) { r->status = records ? CUT_LOST : CUT_NO_LOG; return; }     /* a marker promised the file */
+    r->cut_size = log_size;
     if (!records) { r->status = CUT_NO_MARKS; return; }
     if (bad) { r->status = CUT_BAD_MARK; return; }
-    if (st.size < marker) { r->status = CUT_LOST; return; }
-    /* every byte that the volume holds is the stream: sizes grow only at an fsync, so none is torn */
+    if (log_size < marker) { r->status = CUT_LOST; return; }
+    /* every byte that the volume holds is the stream: sizes grow only at a close, so none is torn */
     uint8_t hash[32]; uint64_t size = 0, first = 0, mism = 0;
-    if (read_check(e, SFQ_CUT_LOG, SEED_CUT, &size, hash, &mism, &first) || size != st.size) { r->status = CUT_MISMATCH; r->cut_first_mismatch = size; return; }
+    if (read_check(e, SFQ_CUT_LOG, SEED_CUT, &size, hash, &mism, &first) || size != log_size) { r->status = CUT_MISMATCH; r->cut_first_mismatch = size; return; }
     r->cut_mismatches = mism; r->cut_first_mismatch = first;
     if (mism) { r->status = CUT_MISMATCH; return; }
     /* the volume takes new writes after recovery */
     const size_t more = 1u << 20 < half(e) ? 1u << 20 : half(e);
-    fd = ss_open(e->fs, SFQ_CUT_LOG, SS_O_WRONLY | SS_O_APPEND);
-    if (fd < 0 || write_all(e, fd, SEED_CUT, st.size, more) || ss_fsync(e->fs, fd) || ss_close(e->fs, fd)) { r->status = CUT_WRITE; return; }
+    fd = ss_file_open(SFQ_CUT_LOG, WRITE_END);
+    if (fd < 0) { r->status = CUT_WRITE; return; }
+    int wrote = write_all(e, fd, SEED_CUT, log_size, more), closed = ss_file_close(fd);
+    if (wrote || closed) { r->status = CUT_WRITE; return; }
     mism = 0;
-    if (read_check(e, SFQ_CUT_LOG, SEED_CUT, &size, hash, &mism, &first) || size != st.size + more || mism) { r->status = CUT_WRITE; return; }
+    if (read_check(e, SFQ_CUT_LOG, SEED_CUT, &size, hash, &mism, &first) || size != log_size + more || mism) { r->status = CUT_WRITE; return; }
     r->cut_post_write = 1;
-    (void)ss_unlink(e->fs, SFQ_CUT_LOG);
-    (void)ss_unlink(e->fs, SFQ_CUT_MARK);
-    if (!gone(e, SFQ_CUT_LOG) || !gone(e, SFQ_CUT_MARK)) r->status = CUT_WRITE;
+    (void)ss_file_remove(SFQ_CUT_LOG);
+    (void)ss_file_remove(SFQ_CUT_MARK);
+    if (!gone(SFQ_CUT_LOG) || !gone(SFQ_CUT_MARK)) r->status = CUT_WRITE;
 }

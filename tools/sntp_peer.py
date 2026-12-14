@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """An SNTP server on a high port, serving this host's clock to a board run (docs/designs/wall-clock.md).
 
-The board's session declares this host and port as its time server (tools/session.py --time-server). Each request in
+The board takes this host and port as its time server from DHCP option 42 or the card's file /sunstone/time, one line
+"a.b.c.d port" (apps/os/radio.c). Each request in
 client mode gets a server reply (RFC 4330 5): version as asked, stratum, root delay, root dispersion, reference
 identifier and leap indicator from chrony's tracking (chronyc -c tracking), so the board's error bound covers this
 host's own distance from UTC. The receive time is the kernel's time stamp of the datagram (SO_TIMESTAMPNS) and the

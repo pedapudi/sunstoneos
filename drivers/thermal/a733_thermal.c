@@ -5,6 +5,7 @@
 #include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
 #include "a733_range.h"
+#include "a733_fault_order.h"
 #include <stddef.h>
 #define BIT(n) (UINT32_C(1)<<(n))
 #define THS UINT32_C(0x02522000)
@@ -183,11 +184,46 @@ static int startup(struct a733_thermal *p)
 }
 static enum a733_thermal_result finish(struct a733_thermal *p,enum a733_thermal_result r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
+/* The register mutex for the fault path: long enough to outlast another holder's bounded CCU section (the longest
+ * known, a display PLL programme with its lock reads, is well under a millisecond; not measured here), short enough
+ * that a lost mutex leaves the fault recorded instead of stalling the task. */
+#define FAULT_LOCK_US 10000u
+/* A fault ends with the THS in reset and its bus clock gated (CCU+0xfe4 bit 0, then bit 16: the reverse of startup),
+ * and the GPADC24M module gate closed (CCU+0xfc0 bit 31) only when this driver opened it (configure_adc_clock);
+ * otherwise that clock is the ADC's and stays. APB1, PLL_REF and PERI0 are only read. Before START nothing was
+ * written. The pass has its own lock bound and no deadline admission, because a fault may come from the deadline;
+ * without the mutex, or after a write that does not read back, it stops with contained 0. The clock registry then
+ * refuses every clock rise (a733_clock_rise) from the release of the THS token below. */
+static void contain(struct a733_thermal *p)
+{
+    static const struct {uint32_t offset,bits;} off[]={{0xfe4,1},{0xfe4,BIT(16)},{0xfc0,BIT(31)}};
+    const unsigned count=p->config.configure_adc_clock ? 3u : 2u;
+    uint64_t t;uint32_t v,actual;
+    if (p->stage<START) {p->contained=1;return;}
+    if (!p->held) {
+        int entered=SS_STACK_CALL(a733_thermal_ops.now_us, p->ops.now_us)(p->cookie,&t)!=1 ? 0 :
+            SS_STACK_CALL(a733_thermal_ops.enter, p->ops.enter)(p->cookie,t+FAULT_LOCK_US);
+        if (entered!=0) p->held=1;
+        if (entered!=1) return;
+    }
+    for (unsigned i=0;i<count;++i) {
+        const uintptr_t a=CCU+off[i].offset;
+        if (SS_STACK_CALL(a733_thermal_ops.read, p->ops.read)(p->cookie,a,&v)!=1) return;
+        if (!(v&off[i].bits)) continue;
+        if (SS_STACK_CALL(a733_thermal_ops.write, p->ops.write)(p->cookie,a,v&~off[i].bits)!=1 ||
+            SS_STACK_CALL(a733_thermal_ops.read, p->ops.read)(p->cookie,a,&actual)!=1 || actual!=(v&~off[i].bits)) return;
+    }
+    p->contained=1;
+}
 /* Each fault site names its line in fault_site, for the board failure record. */
 #define fault(p) fault_at((p),__LINE__)
 static enum a733_thermal_result fault_at(struct a733_thermal *p,unsigned line)
 {
-    if (!p->fault) p->fault_site=p->stage<<16|((p->step?p->step:line)&0xffffu);
+    if (!p->fault) {
+        p->fault_site=p->stage<<16|((p->step?p->step:line)&0xffffu);
+        (void)a733_fault_order_take(&p->fault_order);
+        contain(p);
+    }
     p->fault=1;
     if (p->held) {SS_STACK_CALL(a733_thermal_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
     if (a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY) return finish(p,A733_THERMAL_BUSY);

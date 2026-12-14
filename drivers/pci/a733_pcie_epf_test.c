@@ -143,23 +143,24 @@ static int contents(struct a733_pcie_epf_test *t)
         if(src[n]!=expected||dst[n]!=(n>=4096&&n<8192?pattern(t,n-4096):0xa5))return 0;}
     return 1;
 }
-enum a733_pcie_result a733_pcie_epf_poll(struct a733_pcie_epf_test *t)
+enum a733_pcie_result a733_pcie_epf_poll(struct a733_pcie_epf_test *t,uint64_t deadline)
 {
     if(!t||t->self!=t)return A733_PCIE_INVALID;
     if(t->failed)return A733_PCIE_RETAINED;
     struct a733_pcie *p=t->port;
     uint64_t now;
-    if(p->ops.current(p->cookie)!=1||p->ops.now(p->cookie,&now)!=1||now>=p->config.lifetime_deadline){
+    if(p->ops.current(p->cookie)!=1||p->ops.now(p->cookie,&now)!=1){
         a733_pcie_epf_stop(t);return A733_PCIE_RETAINED;}
 
-    if(t->stage==CLAIM){enum a733_pcie_result r=a733_pcie_test_claim(p,t);
+    if(t->stage==CLAIM){enum a733_pcie_result r=a733_pcie_test_claim(p,t,deadline);
         if(r==A733_PCIE_READY){t->claimed=1;t->stage=BAR;}else if(r!=A733_PCIE_BUSY&&r!=A733_PCIE_PENDING)a733_pcie_epf_stop(t);
         return t->failed?A733_PCIE_RETAINED:A733_PCIE_PENDING;}
     if(t->stage==ARM){int r=t->irq.arm(t->irq.cookie);if(r<0){a733_pcie_epf_stop(t);return A733_PCIE_RETAINED;}if(!r)return A733_PCIE_PENDING;t->stage=SUBMIT;}
     if(t->stage==WAIT&&now>=t->operation_deadline){a733_pcie_epf_stop(t);return A733_PCIE_RETAINED;}
     if(t->stage>=WAIT){uint32_t count=0;int r=t->irq.event(t->irq.cookie,&count);
         if(r<0||count>1||(r==1&&count!=1)){a733_pcie_epf_stop(t);return A733_PCIE_RETAINED;}t->event_count=count;}
-    uint64_t deadline=t->stage==WAIT?t->operation_deadline:p->config.lifetime_deadline;
+    /* The wait for the endpoint's completion ends at its own deadline. */
+    if(t->stage==WAIT&&t->operation_deadline<deadline)deadline=t->operation_deadline;
     enum a733_pcie_result r=a733_pcie_test_lock(p,t,deadline);
     if(r!=A733_PCIE_READY){if(r!=A733_PCIE_BUSY&&r!=A733_PCIE_PENDING)a733_pcie_epf_stop(t);return r;}
     int ok=1;
@@ -173,7 +174,7 @@ enum a733_pcie_result a733_pcie_epf_poll(struct a733_pcie_epf_test *t)
         if(ok){
             for(unsigned i=0;i<3;++i){struct device_memory_allocation *a=device_memory_lookup(t->pool,t->leases[i]);if(!a||a->state!=DEVICE_MEMORY_CPU){ok=0;break;}a->state=DEVICE_MEMORY_DEVICE;}
             if(ok){t->operation_deadline=p->last_now+t->config.timeout_us;
-                if(t->operation_deadline<p->last_now||t->operation_deadline>p->config.lifetime_deadline)ok=0;}
+                if(t->operation_deadline<p->last_now)ok=0;}
             if(ok)ok=wr(t,CFG+4,2,(t->command&~0x407u)|0x406)&&wr(t,MEM+4,4,B(5));
             if(ok){t->submitted=1;t->stage=WAIT;}
         }
@@ -198,16 +199,16 @@ enum a733_pcie_result a733_pcie_epf_poll(struct a733_pcie_epf_test *t)
     if(r!=A733_PCIE_READY&&r!=A733_PCIE_BUSY){a733_pcie_epf_stop(t);return A733_PCIE_RETAINED;}
     return r==A733_PCIE_READY&&t->stage==DONE?A733_PCIE_READY:A733_PCIE_PENDING;
 }
-enum a733_pcie_result a733_pcie_epf_copy(struct a733_pcie_epf_test *t,uint8_t out[4096])
+enum a733_pcie_result a733_pcie_epf_copy(struct a733_pcie_epf_test *t,uint8_t out[4096],uint64_t deadline)
 {
     if(!t||t->self!=t||!out||t->published||t->stage!=DONE||t->failed||
        !a733_ranges_disjoint(out,4096,t,sizeof(*t))||!a733_ranges_disjoint(out,4096,t->pool,sizeof(*t->pool))||
        !a733_ranges_disjoint(out,4096,(void *)t->pool->backing.cpu,t->pool->backing.bytes)||
        a733_pcie_output_outside(t->port,out,4096)!=1)return A733_PCIE_INVALID;
-    enum a733_pcie_result r=a733_pcie_epf_poll(t);if(r!=A733_PCIE_READY)return r;
+    enum a733_pcie_result r=a733_pcie_epf_poll(t,deadline);if(r!=A733_PCIE_READY)return r;
     if(!contents(t)){a733_pcie_epf_stop(t);return A733_PCIE_RETAINED;}
     memcpy(out,(void *)(t->memory[1].cpu+4096),4096);
-    r=a733_pcie_epf_poll(t);if(r!=A733_PCIE_READY)return r;
+    r=a733_pcie_epf_poll(t,deadline);if(r!=A733_PCIE_READY)return r;
     t->published=1;retain_memory(t);return A733_PCIE_READY;
 }
 static const struct a733_pcie_epf_test *native_test(const struct a733_pcie *p)

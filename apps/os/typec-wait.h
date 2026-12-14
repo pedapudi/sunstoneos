@@ -10,7 +10,7 @@
  *   power task (platform/a733/typec_native.c); PMIC readiness, once, before the provider starts; a stop request
  *   (apps/os/client.c).
  * - a deadline: the provider's wait_until (drivers/usb/a733_typec.c) and the power task's next lease expiry
- *   (a733_typec_native_power_next), each capped at the service deadline, where the loop revokes the provider.
+ *   (a733_typec_native_power_next).
  *
  * The USB2 host task waits in its ATTACH phase for the provider's first publication (a733_usb2_host_deadline): the
  * provider notifies it once when that publication appears and once when the provider is revoked
@@ -23,8 +23,8 @@
  * Their own operations carry their own deadlines; the USB quiesce stops them in order once D is published.
  *
  * The owners and the handler run on core 0 (the route in apps/os/image-tables.c and the board task affinity in
- * apps/os/main.patch), so when an owner runs the handler has returned; the kernel critical section orders the
- * handler's mask against the provider's rearm. Include once, from apps/os/main.patch, after the board state. */
+ * apps/os/main.c), so when an owner runs the handler has returned; the kernel critical section orders the
+ * handler's mask against the provider's rearm. Include once, from apps/os/main.c, after the board state. */
 #ifndef SUNSTONE_OS_TYPEC_WAIT_H
 #define SUNSTONE_OS_TYPEC_WAIT_H
 #include "gicv3_spi.h"
@@ -98,16 +98,15 @@ static void typec_owner_bind(unsigned service)
     if(board_service_deadline_register(service))typec_wait.precise[service-BOARD_SERVICE_TYPEC]=1;
     else a733_typec_revoke(&board.typec.provider);
 }
-/* Sleep until `until` or a notification. The certificate tells the supervisor the owner is blocked, not stalled,
- * until the session's end; after it only a stop request follows. */
+/* Sleep until `until` or a notification. The certificate tells the supervisor the owner is blocked, not stalled;
+ * only a stop request ends the wait otherwise. */
 static void typec_owner_wait(unsigned service,uint64_t until)
 {
     unsigned *precise=&typec_wait.precise[service-BOARD_SERVICE_TYPEC];
     TYPEC_COUNT_WAKE(service);
     if(!*precise){vTaskDelay(1);return;}
-    const uint64_t now=typec_now_us(),revoke=service_deadline(),limit=board.session.deadline_us;
+    const uint64_t now=typec_now_us(),limit=OS_NO_DEADLINE_US;
     if(now>=limit){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);return;}
-    if(now<revoke&&until>revoke)until=revoke;
     if(until>limit)until=limit;
     if(until<=now)return;
     if(service==BOARD_SERVICE_TYPEC)TYPEC_WHERE(3);

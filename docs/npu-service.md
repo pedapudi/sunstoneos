@@ -5,8 +5,8 @@ Application tasks at EL0, the unprivileged execution level, send copied requests
 to one preemptible driver task at EL1. That task exclusively calls the
 [controller core](npu-controller.md) and its [native CPU adapter](npu-native.md).
 The finite interrupt image uses this service for physically qualified
-ShuffleNetV2 inference. The runtime also supplies the board and supervised OS
-profiles; those application profiles retain their separate qualification limits.
+ShuffleNetV2 inference. The runtime also supplies the OS image's NPU service,
+which keeps its own qualification limits.
 
 The [interface](../include/npu_service.h) uses static storage and FreeRTOS queues.
 The [implementation](../drivers/npu/npu_service.c) owns the controller state,
@@ -29,7 +29,7 @@ client. Initialization and client binding refuse after the scheduler starts.
 
 Commands must already have validated semantics, register permissions, relocations,
 and termination. Registration does not validate arbitrary compiled-model commands.
-The [runtime](npu-application.md) supplies native model loading and controls
+The runtime of the native convolution application (since removed) supplied native model loading and controls
 command-catalogue replacement. Platform power, clocks, reset ownership, masked
 NPU interrupts, reserved RAM and the admitted recovery plan must precede OPEN.
 
@@ -81,8 +81,8 @@ automatic fault reset and task-deletion cleanup remain unimplemented.
 ## Shared mode gives each client its own session
 
 `npu_service_share`, called after initialization and before scheduling, lets
-several clients use the controller at once. The [session runtime](npu-session.md)
-uses it to run several models. Each bound client opens its own session: the
+several clients use the controller at once. The deleted [session runtime](history/npu-session-runtime-20261214.md)
+used it to run several models. Each bound client opens its own session: the
 first OPEN boots the controller and later OPENs join it, even while the
 bootstrap is still running. Sharing refuses a command table in which any
 command overlaps the internal-SRAM window, because the controller would refuse
@@ -184,7 +184,7 @@ installs, together with the pointer through which the worker enters the
 runtime loop. An image that never calls `npu_service_runtime` therefore links
 neither the loop nor its state.
 
-[npu-session-runtime.c](../checks/npu-session-runtime.c) checks the mode with
+`checks/npu-session-runtime.c` (deleted on 2026-12-13, with no driver left) checked the mode with
 the runtime; no host check runs it with
 `--mode runtime`. The shared-mode, session, reserved, exclusive and interrupt
 checks pass with the changed source.

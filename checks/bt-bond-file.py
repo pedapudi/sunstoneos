@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check both bond types on the SDK's FAT32 API across process restart."""
+"""Check both bond types on the SDK's FAT32 API across process restart, and bluetooth-check's bond store (bond_store.c)
+over the storage service's file calls as checks/storage-file-calls.h models them."""
 
 import argparse
 from pathlib import Path
@@ -15,7 +16,8 @@ CHECK_INPUTS = [
     'drivers/bluetooth/bt_le_security.c',
     'drivers/storage/fat32_rw.c',
     'drivers/storage/sunstone_fs.c',
-    'apps/bluetooth-check/bond_card.c',
+    'apps/bluetooth-check/bond_store.c',
+    'checks/storage-file-calls.h',
     'include/sunstone_ble.h',
     'include/sunstone_bonds.h',
     'drivers/bluetooth/bt_bond_record.h',
@@ -27,7 +29,7 @@ CHECK_INPUTS = [
     'include/fat32_dir.h',
     'include/sunstone_storage.h',
     'include/sunstone_app.h',
-    'apps/bluetooth-check/bond_card.h',
+    'apps/bluetooth-check/bond_store.h',
 ]
 SOURCES = [name for name in CHECK_INPUTS if name.endswith('.c')]
 GATE_RUNS = [['--output', '{output}']]

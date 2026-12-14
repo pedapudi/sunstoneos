@@ -108,7 +108,7 @@ their positions and the largest code difference.
   fault state. Output files use the simulator entry's layout and names, so the
   board comparison reuses the simulator comparison code. No capture code
   exists. The producer is the board application listed under remaining work in
-  [npu-session.md](../npu-session.md).
+  [the deleted session runtime](../history/npu-session-runtime-20261214.md).
 
 ## Job order and cache visibility
 
@@ -120,7 +120,7 @@ differs. On each pinned-compiler model, one input-line vector follows for every
 that line, which gets seeded bytes. It runs in the simulator only and needs no
 reference. Its expected output must differ from the preceding job's; otherwise
 the line is reported uncovered and the run fails. The session runtime aligns
-every allocation to 4 KiB ([npu-session.md](../npu-session.md)), so lines
+every allocation to 4 KiB ([the deleted session runtime](../history/npu-session-runtime-20261214.md)), so lines
 counted from a tensor's first byte are physical cache lines. The last job of
 each model's invocation repeats a base vector with an unsaturated output, and
 the two outputs must be equal; this detects simulator nondeterminism.

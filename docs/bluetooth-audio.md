@@ -82,7 +82,7 @@ lengths; these are separate from HCI packet lengths.
 The module also has wired PCM signals on I2S1 pins PG11–PG14. Board wiring and
 an enabled PCM build option do not identify the controller's routing command or
 framing. This worker therefore does not configure that physical path. Controller-specific physical PCM routing and LC3-SWB remain unimplemented.
-The optional [native mSBC path](bluetooth-native.md#wideband-capture-through-the-existing-recognizer)
+The optional [native mSBC path](history/bluetooth-native-20261213.md#wideband-capture-through-the-existing-recognizer)
 uses transparent HCI data, explicit codec negotiation and copied16kHz PCM.
 Controller support and physical operation remain unqualified.
 
@@ -195,7 +195,7 @@ and the pinned [published CVSD setup](https://github.com/orangepi-xunlong/linux-
 
 
 The native recognition application also supports [successive copied CVSD
-segments](bluetooth-native.md#repeated-headset-capture-and-recognition) within
+segments](history/bluetooth-native-20261213.md#repeated-headset-capture-and-recognition) within
 one bounded supervised session. Two input slots and exact transcript delivery
 acknowledgments provide backpressure; capture stops on backlog or loss. This
 application extension keeps the existing CVSD negotiation and disconnect path.
@@ -207,6 +207,6 @@ feed the existing codec and HCI owner. Caller consumption, local UART completion
 controller-buffer release and disconnect flushing remain separate observations;
 none establishes headset rendering. Playback-only releases and counts incoming
 audio. Duplex preserves accepted capture/transcript ownership when backpressure
-stops admission. See the [native application contract](bluetooth-native.md#caller-pcm-playback-and-duplex)
+stops admission. See the [native application contract](history/bluetooth-native-20261213.md#caller-pcm-playback-and-duplex)
 for input, result, cancellation and rate limits. Physical playback and duplex
 operation remain unqualified.

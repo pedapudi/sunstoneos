@@ -103,13 +103,19 @@ int main(void)
         struct a733_cpu_start s={0};struct a733_cpu_start_config c=config(&m,7);m.late_at=i;
         assert(a733_cpu_start_init(&s,&c));run(&s,&m);assert(s.state==A733_CPU_START_RETAINED && s.error==A733_CPU_START_TIME);quiet(&s,&m);
     }
-    for(unsigned r=3;r<6;++r) {
+    /* A hotplug request bit a boot left set is cleared by the start; a core that is not OFF is the one refusal. */
+    for(unsigned r=3;r<5;++r) {
         struct a733_cpu_start s={0};struct a733_cpu_start_config c=config(&m,2);m.regs[r]|=1;
+        assert(a733_cpu_start_init(&s,&c));run(&s,&m);
+        assert(s.state==A733_CPU_START_POWERED && !(m.regs[r]&1));quiet(&s,&m);
+    }
+    {
+        struct a733_cpu_start s={0};struct a733_cpu_start_config c=config(&m,2);m.regs[5]|=1;
         assert(a733_cpu_start_init(&s,&c));run(&s,&m);assert(s.error==A733_CPU_START_INITIAL_STATE && !m.writes);quiet(&s,&m);
     }
     const unsigned verify[]={
 #ifdef CPU_START_HELD
-        9,10,12,15,23,24
+        8,9,11,14,22,23
 #else
         7,8,10,18,19
 #endif
@@ -154,11 +160,12 @@ int main(void)
         assert(immediate?s.state==A733_CPU_START_POWERED:s.error==A733_CPU_START_TIME);
         assert(m.regs[6]==0x100 && (m.regs[3]&2));quiet(&s,&m);
     }
-    for(unsigned bad=0;bad<2;++bad) {
+    /* Any policy left by the boot: 0x100 needs no release, any other value is replaced by dynamic OFF. */
+    for(unsigned other=0;other<2;++other) {
         struct a733_cpu_start s={0};struct a733_cpu_start_config c=config(&m,1);
-        if(bad)m.regs[6]=0x100;else m.regs[3]&=~2u;
+        if(other)m.regs[6]=0x100;else m.regs[3]&=~2u;
         assert(a733_cpu_start_init(&s,&c));run(&s,&m);
-        assert(s.error==A733_CPU_START_INITIAL_STATE && !m.writes && m.regs[6]==(bad?0x100u:0u));quiet(&s,&m);
+        assert(s.state==A733_CPU_START_POWERED && m.writes==(other?7u:8u) && m.regs[6]==0x100);quiet(&s,&m);
     }
 #endif
     for(unsigned core=0;core<8;++core) {

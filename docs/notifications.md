@@ -10,7 +10,7 @@ The indices are defined in [include/sunstone_notify.h](../include/sunstone_notif
 | --- | --- | --- |
 | 0 | `SS_NOTIFY_OWN` | The owning task. For an application task, the application alone: no OS, SDK or runtime code gives or takes it. For an OS service task, that service. The G2D and video decoder owners take it only where they block for an input: the application's request and the quiesce |
 | 1 | `SS_NOTIFY_REQUEST_WAIT` | A caller sleeping for a request that an OS service serves for it: the SD owner's callers (`apps/os/sd_owner.c`); legacy GPU diagnostic tasks also use this index |
-| 2 | `SS_NOTIFY_DEADLINE` | The waits of an application task inside the runtime and the OS: the deadline wait (timer interrupt and device hints), `ss_large_wait` and the OS waits that register with `os_wake`. Native GPU fence and lifecycle waits also use it. The G2D and video decoder owners' deadline waits use it too, given by their device interrupt and their power row's wake. A wait takes only this index on its way out |
+| 2 | `SS_NOTIFY_DEADLINE` | The waits of an application task inside the runtime and the OS: the deadline wait (timer interrupt and device hints) and the OS waits that register with `os_wake`. Native GPU fence and lifecycle waits also use it. The G2D and video decoder owners' deadline waits use it too, given by their device interrupt and their power row's wake. A wait takes only this index on its way out |
 
 The deadline wait obtains its index from `sunstone_deadline_notify_index()`. The default is index 0 (an OS service
 task keeps its own); `apps/os/application.c` returns index 2 for a task that carries the application tag, which the
@@ -30,10 +30,9 @@ startup-ready publication also gives index 2. OS service tasks keep index 0.
 | --- | --- | --- | --- |
 | `os_application_usb_ready`, `os_application_usb_changed`, `os_application_host_observed` (`apps/os/application.c`) | main task, index 2 | Always. It ended any index 0 wait of the main task, including the application's deadline wait (status "notified" after microseconds) | Only while the main task sleeps in an OS wait that registered (`application_wait_until`: `main_entry`, `ss_usb_wait`, `ss_host_recv`); that wait removes what the OS gave |
 | `os_host_offer` (mailbox) | the task in `ss_host_recv` | Always | Same gating |
-| `os_large_finish` (`apps/os/large.c`) | a task registered in `ss_large_wait` | Without a lock; a notification after the wait returned stayed pending | Under the kernel lock the waiter also takes; the waiter removes what the loader gave |
 | SD owner request and ready waits (`apps/os/sd_owner.c`) | the caller | Index 1 for both waits; the ready wait repeated until the owner answered or its time bound passed | A request wait (`post`) repeats on index 1 until the owner has finished the request. The ready wait (`wait_ready`) waits for an event-group bit that the owner sets once the open's result is stored and never clears, so no task notification ends it. The main task first waits in its OS wait on index 2 (`os_application_wait_unless`), which the owner ends through `os_application_wake_task` |
 
-`ss_host_recv` also repeats its wait until a request arrives, the session ends or the timeout has passed, so a wake-up
+`ss_host_recv` also repeats its wait until a request arrives, the OS stops or the timeout has passed, so a wake-up
 for another reason does not end the call.
 
 ## Waits that run in an application task
@@ -41,7 +40,6 @@ for another reason does not end the call.
 | Wait | Index | Ended by | An OS wake-up ends it early? |
 | --- | --- | --- | --- |
 | `sunstone_deadline_wait_until` (`runtime/deadline.c`) | 2 for an application task | the timer interrupt, or a device hint at index 2 (status "notified") | No: the OS gives index 2 only inside its own waits, and the application's index 0 does not end it |
-| `ss_large_wait` | 2 | the loader (`os_large_finish`), the timeout; the call repeats on any other wake | Not by an OS event; a stray one repeats the wait |
 | `ss_usb_wait`, `ss_host_recv`, the pre-main wait in `main_entry` | 2 | USB or live-state events by design, the deadline | These are the OS waits that register |
 | SD owner callers | 1 | the owner | No |
 | Native GPU fence waits | 2 | the completion interrupt, transport-lock release or precise deadline | The wait rechecks its fence after every hint |

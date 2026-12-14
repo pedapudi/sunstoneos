@@ -2,8 +2,8 @@
 
 Status: **blocked**. Nothing here has run. The switches need a host sender
 for USB0 operation 8, and none exists ([performance modes](../performance-modes.md#switching-from-the-host)).
-Until one is written, only the boot row below can run: an image whose grant
-asks for the high or the low boot mode.
+Until one is written, only the boot row below can run: an OS image on a chip
+whose speed bin has performance modes boots in high.
 
 ## What the run tests
 
@@ -24,7 +24,7 @@ between them.
    at the top points. This run makes the same changes in one lifetime and in
    both directions, so it adds nothing that those steps have not each shown.
 2. **OS NPU profile.** One supervised run of the OS NPU profile has returned
-   a matched NPU report (operation 6), so the NPU session itself is known to
+   a matched NPU report (operation 6), so the NPU service itself is known to
    work in the OS image.
 3. **Merged sources.** The CPU top-point branch and this branch are merged,
    and the integration gate and `checks/perf-mode.py` pass on the merged
@@ -33,12 +33,12 @@ between them.
 ## Images and records
 
 - **Image A** (this lifetime): the one OS image with the NPU service and an
-  application whose NPU declaration names two jobs.
-- **Session.** `tools/session.py build ... --clock-grant --perf high` writes
-  the CPU grant: both clusters, 1794 MHz for CPU-L and 2002 MHz for CPU-B,
-  with `perf` 1 (high). The record carries no approval. The board queue
-  records the approver (`--approved-by coordinator`); these are the reviewed
-  points of `tools/cpu-reviewed-points.json`.
+  application that opens the NPU (`ss_npu_open`) and submits two jobs.
+- **CPU points.** The OS takes the top points from the chip's speed bin
+  (`a733_cpu_clock_top`, `apps/os/cpu.c`), and the performance service boots
+  in high (`os_perf_boot_mode`, `apps/os/perf.c`): 1794 MHz for CPU-L and
+  2002 MHz for CPU-B, from the bin-4 row of `drivers/power/a733_perf_mode.c`.
+  The board queue records the approver (`--approved-by coordinator`).
 - **Launch.** `tools/board.py submit --kind npu --restore-rails ...` for the
   boot row. The switch rows need the host sender first.
 
@@ -79,11 +79,7 @@ earlier lifetime.
 
 ## NPU work at low
 
-The OS NPU service runs one session per lifetime, before the first switch, so
-image A runs NPU jobs only at 852 MHz. NPU work at 492 MHz needs a second
-lifetime: image A with a session whose grant is built with `--perf low`. Its
-predictions: the boot switch lowers the CPU domains to the low row's words,
-the NPU starts at 492 MHz and its report is matched with the same output
-digest as in the first lifetime, and the switches low, high, low give the
-switch rows above in the other order. This lifetime may follow the first only
-after the first passed.
+The OS NPU service opens once per lifetime, before the first switch, so
+image A runs NPU jobs only at 852 MHz. Every OS boot is in high, and the NPU
+starts at the boot mode's rate when its service opens (`apps/os/perf.c`), so
+this runbook has no run of NPU work at 492 MHz.

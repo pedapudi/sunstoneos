@@ -54,7 +54,7 @@ struct a733_i2s_stream_slot {
 };
 /* Private zero-initialized storage; exactly one serialized worker owns this
  * object, its controller and callbacks. No copied objects or independent channel
- * polling. Only a clean CLOSED session may be reset for another open; preserve
+ * polling. Only a clean CLOSED stream may be reset for another open; preserve
  * its generation sequence. Parent allocations remain reserved for lifetime.
  * Failure retains every resource; there is no automatic reset/retry. */
 struct a733_i2s_stream {

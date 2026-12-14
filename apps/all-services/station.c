@@ -4,14 +4,14 @@
  * exists yet (docs/designs/network-stack.md section 8, stage 4), so the exchange runs on the radio's client task at
  * EL1, beside its address stage, as apps/wifi-udp-check/client.c runs its one exchange: the image wraps
  * board_radio_client_poll. Every step here returns at once, because the client task must keep polling; it polls once a
- * kernel tick (apps/board/main.c radio_client).
+ * kernel tick (apps/os/main.c radio_client).
  *
  * Each datagram is STATION_PAYLOAD_BYTES: the run's token, its sequence number, the send time, and a pattern of the
  * sequence. The peer (host.py serve-peer) returns each datagram unchanged; the board checks every byte of the echo and
  * takes the round trip from the send time it carried. */
 #include <sunstone_stack_callbacks.h>
 #include "station.h"
-#include "../board/radio.h"
+#include "../os/radio.h"
 #include "../os/application.h"
 #include "sunstone_deadline.h"
 #include "../../network/sockring.h"

@@ -1,6 +1,7 @@
 /* The storage service (apps/os/storage.c) with its real worker, FAT32 volume and the host FreeRTOS scheduler. The only
- * device here is the fixture's disk image; the SD0 owner, the session's input fact and the Wi-Fi card list are stubs
- * that record what the service asks of them. */
+ * device here is the fixture's disk image: on a card boot behind a stub SD0 owner, on a bench boot loaded into memory
+ * as the runner's volume. The SD0 owner, the boot record and the Wi-Fi card list are stubs that record what the service
+ * asks of them. */
 #include "host_rtos.h"
 #include "os-task.h"
 #include "storage.h"
@@ -9,12 +10,11 @@
 #include "sd-file-region.h"
 #include "sunstone_storage.h"
 #include "sunstone_board_name.h"
-#include "sunstone_session.h"
-#include "a733_storage_digest.h"
+#include "os-boot.h"
 #include "wifi-card.h"
 #include "quiesce.h"
 #include "sd_hw.h"
-#include "../apps/board/application.h"
+#include "../apps/os/board.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -27,7 +27,10 @@ static uint64_t sectors;
 enum { FILE_SLOTS = 9, FLUSH_BYTES = 8192 };
 static unsigned writes, reads, slot_writes[FILE_SLOTS];
 static bool flight;
-static int grant;
+/* grant: the card's fence is bound (the card volume is writable); bench: the boot is a bench boot, whose volume is the
+ * image in memory. */
+static int grant, bench;
+static uint8_t *ram_volume;
 static const char *host_key, *public_key;
 static size_t registered, owner_bytes;
 static void *pool, *interrupt_open;
@@ -76,41 +79,31 @@ static int disk_status(void *ctx, int wait)
     return 1;
 }
 
-/* --- the SD0 owner --------------------------------------------------------------------------------------------- */
-static const uint8_t bounds[80] = "SSBW0004 fixture bounds";
-static unsigned enables, read_opens;
-int os_sd_writes_enable(const void *blob, size_t bytes)
+/* --- the boot record and the SD0 owner --------------------------------------------------------------------------- */
+static struct os_boot boot_record;
+const struct os_boot *os_boot(void) { return &boot_record; }
+/* The bench volume (apps/os/large.c os_volume_memory): the image the runner placed in DRAM. */
+void *os_volume_memory(uint64_t *bytes)
 {
-    assert(blob == bounds && bytes == sizeof bounds && !enables++);
-    return grant;
+    assert(bench);
+    *bytes = sectors * FWR_SECTOR;
+    return ram_volume;
 }
-int os_sd_reads_open(void) { assert(!read_opens++ && !grant); return 1; }
-/* The owner's grant (apps/os/sd_owner.c os_sd_session_bounds): the first input, when the session grants card writes and the
- * input's bytes are those the sealed session names. */
-static bool card_write, bound;
-const struct ss_input_fact *os_session_inputs(unsigned *count);
-int os_sd_session_bounds(const uint8_t **blob, size_t *bytes)
-{
-    unsigned count = 0;
-    const struct ss_input_fact *in = os_session_inputs(&count);
-    uint8_t hash[32];
-    if (!card_write || !count || !in->bytes) return 0;
-    storage_digest_bytes((const void *)(uintptr_t)in->address, (size_t)in->bytes, hash);
-    if (memcmp(hash, in->sha256, sizeof hash)) return 0;
-    *blob = (const uint8_t *)(uintptr_t)in->address;
-    *bytes = (size_t)in->bytes;
-    return 1;
-}
+/* The card's open (apps/os/sd_owner.c): the owner binds the fence when the card's partition table allows, which grant
+ * models. A bench boot never opens the card. */
+static unsigned card_opens;
+int os_sd_card_open(void) { assert(!bench && !card_opens++); return 1; }
 int os_sd_file_device(struct fwr_device *d)
 {
+    assert(!bench && card_opens == 1);
     *d = (struct fwr_device){.read=disk_read, .write=disk_write, .write_start=disk_start, .write_status=disk_status,
                              .sectors=sectors, .au_sectors=8, .max_write_sectors=8};
     return 1;
 }
-int os_sd_file_writable(void) { return grant; }
+int os_sd_file_writable(void) { assert(!bench); return grant; }
 int os_sd_file_region(void *base, size_t bytes)
 {
-    assert(grant && base && !pool && !registered && !((uintptr_t)base & 63u));
+    assert(grant && !bench && base && !pool && !registered && !((uintptr_t)base & 63u));
     pool = base;
     registered = bytes;
     return 1;
@@ -122,21 +115,17 @@ int os_sd_release_file_region(void *base, size_t bytes)
     return 1;
 }
 
-/* --- the session and the application --------------------------------------------------------------------------- */
-static struct ss_input_fact fact;
-static unsigned inputs = 1;
-const struct ss_input_fact *os_session_inputs(unsigned *count) { *count = inputs; return &fact; }
+/* --- the application -------------------------------------------------------------------------------------------- */
 TaskHandle_t os_application_main_task(void) { return NULL; }
+/* The mount's settling starts the application's main task (apps/os/application.c). */
+static unsigned main_wakes;
+void os_application_wake_main(void) { ++main_wakes; }
 void os_application_wake_task(TaskHandle_t task) { xTaskNotifyGive(task); }
 int os_application_wait_ready(uint64_t until, int (*ready)(void *), void *context)
 { (void)until; (void)ready; (void)context; abort(); }
 
 /* --- the radio's Wi-Fi list (apps/os/wifi_card.c) -------------------------------------------------------------- */
 struct board_application board;
-static struct board_radio_profile profile;
-const struct board_radio_profile *os_radio_profile(void) { return &profile; }
-/* The session's radio device: the station runs, so the profile's stage decides the Wi-Fi read (apps/os/radio.c). */
-int board_radio_station(void) { return 1; }
 static int wifi_state;   /* 0 not wanted, 1 loading, 2 loaded */
 static unsigned wifi_records;
 static char wifi_names[4][OS_WIFI_NAME_BYTES];
@@ -151,17 +140,6 @@ int os_wifi_card_load(const char *name, const uint8_t record[OS_WIFI_CARD_BYTES]
     return 1;
 }
 void os_wifi_card_loaded(void) { assert(wifi_state == 1); wifi_state = 2; }
-/* `wifi save`'s record (apps/os/wifi-card-format.c, checked in checks/wifi-shell-format.py): none until a delivery,
- * then a record the next startup pass recognizes by its name's first letter. The worker must call it, not the caller. */
-static int wifi_delivered;
-static TaskHandle_t wifi_save_caller;
-int os_wifi_delivered_card_record(uint8_t out[OS_WIFI_CARD_BYTES])
-{
-    assert(xTaskGetCurrentTaskHandle() != wifi_save_caller);
-    if (!wifi_delivered) return -ENOENT;
-    for (unsigned i = 0; i < OS_WIFI_CARD_BYTES; ++i) out[i] = (uint8_t)(i ^ (unsigned char)'s');
-    return 0;
-}
 
 /* --- memory and tasks ------------------------------------------------------------------------------------------ */
 struct extent_header { _Alignas(64) size_t bytes; };
@@ -192,7 +170,7 @@ void sunstone_net_memory_release(void *memory)
 static unsigned card_mounted;
 void os_log_milestone(const char *event)
 {
-    assert(!strcmp(event, "card mounted"));
+    assert(!strcmp(event, "volume mounted"));
     ++card_mounted;
 }
 
@@ -324,7 +302,7 @@ static void writer_capacity(const struct ssh_fs *f)
         snprintf(names[i], sizeof names[i], "/slot%u.bin", i);
         fds[i] = f->open(f->ctx, names[i], flags);
         assert(fds[i] >= 0 && f->write(f->ctx, fds[i], 0, data, sizeof data) == sizeof data);
-        assert(slot_writes[i]);  /* first-fit writer, backed by its registered buffer */
+        assert(bench || slot_writes[i]);  /* first-fit writer, backed by its registered buffer */
     }
     assert(f->open(f->ctx, "/overflow.bin", flags) == -EMFILE);
     assert(f->open(f->ctx, "/script.py", SSH_FS_READ) == -EMFILE);
@@ -332,7 +310,7 @@ static void writer_capacity(const struct ssh_fs *f)
     assert(!f->close(f->ctx, fds[hole]));
     unsigned before = slot_writes[hole];
     assert(f->open(f->ctx, names[hole], flags) == fds[hole]);
-    assert(f->write(f->ctx, fds[hole], 0, data, sizeof data) == sizeof data && slot_writes[hole] > before);
+    assert(f->write(f->ctx, fds[hole], 0, data, sizeof data) == sizeof data && (bench || slot_writes[hole] > before));
     for (unsigned i = 0; i < FILE_SLOTS; ++i) {
         assert(!f->close(f->ctx, fds[i]));
         assert(!f->remove(f->ctx, names[i]));
@@ -379,17 +357,17 @@ static void run(void *unused)
 {
     assert(os_storage_start());
     assert(os_storage_mounted() == (grant ? 2 : 1) && ss_storage_mounted() == os_storage_mounted());
-    assert(card_mounted == 1);
-    /* Without the session's grant (no card-write device, or a first input that differs from the sealed one) the owner is
-     * never asked to enable writes, and the volume mounts read-only. */
-    assert(enables == (unsigned)bound && read_opens == !grant);
+    assert(card_mounted == 1 && os_storage_settled());
+    /* A card boot opens the card once and is writable only with the card's fence bound; a bench boot never opens it. */
+    assert(card_opens == !bench);
     /* Before a declaration the volume opens no file; a declaration too large for memory is refused. */
     assert(os_storage_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path="/script.py",.flags=SSH_FS_READ}) ==
            -EMFILE);
     assert(os_storage_declare(FILE_SLOTS, SIZE_MAX & ~(size_t)(FWR_SECTOR - 1)) == -EINVAL);
     assert(os_storage_declare(FILE_SLOTS, FLUSH_BYTES) == 0);
     assert(os_storage_declare(FILE_SLOTS - 1, FLUSH_BYTES) == 0 && os_storage_declare(FILE_SLOTS + 1, FLUSH_BYTES) == -EBUSY);
-    assert(registered == (grant ? FILE_SLOTS * FLUSH_BYTES : 0));
+    /* The card's controller writes from one registered region; the bench volume in memory registers none. */
+    assert(registered == (grant && !bench ? FILE_SLOTS * FLUSH_BYTES : 0));
     uint8_t line[SS_BOARD_NAME_READ_BYTES];
     assert(!os_storage_board_name(line));
     const struct ssh_fs *f = os_storage_file_system();
@@ -465,7 +443,8 @@ static void run(void *unused)
     assert(os_storage_clean());
     assert(!registered && !pool && !owner_bytes && !os_storage_file_queue() && os_storage_mounted() == -ENODEV);
     assert(ops->submit(ops->ctx, &r, &ticket) == -ENODEV);
-    assert((writes != 0) == (grant != 0));
+    assert((writes != 0) == (grant && !bench));
+    assert(main_wakes == 1);   /* the settled mount woke the application's main task once */
 }
 
 static void card_config(void *mode)
@@ -510,17 +489,6 @@ static void card_config(void *mode)
                 assert(!os_storage_file_replace(path, "/sunstone/wifi/.new", record, sizeof record));
             }
             assert(!os_storage_file_replace("/sunstone/wifi/short", "/sunstone/wifi/.new", record, 100));
-            /* `wifi save`: refused without a delivered record, before the temporary file exists; with one, the worker
-             * writes the whole record. */
-            wifi_save_caller = xTaskGetCurrentTaskHandle();
-            assert(os_storage_wifi_save("/sunstone/wifi/saved", "/sunstone/wifi/.new") == -ENOENT);
-            assert(os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_STAT,
-                .path="/sunstone/wifi/saved"}) == -ENOENT);
-            assert(os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_STAT,
-                .path="/sunstone/wifi/.new"}) == -ENOENT);
-            wifi_delivered = 1;
-            assert(!os_storage_wifi_save("/sunstone/wifi/saved", "/sunstone/wifi/.new"));
-            assert(os_storage_wifi_save("/sunstone/wifi/saved", "/sunstone/wifi/saved") == -EINVAL);
         }
         import_file(f, "/sunstone/ssh/authorized_keys", public_key);
         assert(!f->mkdir(f->ctx, "/ssh"));
@@ -529,13 +497,11 @@ static void card_config(void *mode)
             int fd = f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE);
             assert(fd >= 0 && f->write(f->ctx, fd, UINT64_MAX, "?", 1) == 1 && !f->close(f->ctx, fd));
         }
-    } else if (!strcmp(phase, "session")) {
+    } else if (!strcmp(phase, "next-boot")) {
         /* The startup pass found the two whole records with valid names. */
-        assert(wifi_state == 2 && wifi_records == 3);
-        unsigned seen = 0;
-        for (unsigned i = 0; i < 3; ++i)
-            seen |= !strcmp(wifi_names[i], "first") | !strcmp(wifi_names[i], "second") << 1 | !strcmp(wifi_names[i], "saved") << 2;
-        assert(seen == 7);
+        assert(wifi_state == 2 && wifi_records == 2);
+        const bool ordered = !strcmp(wifi_names[0], "first");
+        assert(!strcmp(wifi_names[!ordered], "first") && !strcmp(wifi_names[ordered], "second"));
         assert(!strcmp(board_name, "setup-fixture"));
         assert(os_storage_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", "unused", 6) == -EROFS);
         assert(f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_READ) == -EACCES);
@@ -587,19 +553,24 @@ int main(int argc, char **argv)
     host_key = argv[3];
     public_key = argv[4];
     const char *mode = argv[2];
-    bool legacy = !strcmp(mode, "rw") || !strcmp(mode, "ro") || !strcmp(mode, "unbound") || !strcmp(mode, "nogrant");
-    card_write = strcmp(mode, "nogrant");
-    bound = card_write && strcmp(mode, "unbound");
-    grant = !strcmp(mode, "rw") || !strcmp(mode, "prepare") || !strcmp(mode, "create") || !strcmp(mode, "damage");
-    disk = fopen(argv[1], grant ? "r+b" : "rb");
+    /* rw: a card whose fence is bound; ro: a card without one (read-only); bench: the runner's volume in memory. */
+    bool files = !strcmp(mode, "rw") || !strcmp(mode, "ro") || !strcmp(mode, "bench");
+    bench = !strcmp(mode, "bench");
+    grant = bench || !strcmp(mode, "rw") || !strcmp(mode, "prepare") || !strcmp(mode, "create") || !strcmp(mode, "damage");
+    boot_record = (struct os_boot){.boot_source = bench ? A733_BOOT_SOURCE_BENCH : A733_BOOT_SOURCE_CARD, .ready = 1};
+    disk = fopen(argv[1], grant && !bench ? "r+b" : "rb");
     assert(disk && !fseek(disk, 0, SEEK_END));
     sectors = (uint64_t)ftell(disk) / FWR_SECTOR;
-    fact = (struct ss_input_fact){.address = (uintptr_t)bounds, .bytes = sizeof bounds};
-    storage_digest_bytes(bounds, sizeof bounds, fact.sha256);
-    if (!strcmp(mode, "unbound")) fact.sha256[31] ^= 1;
-    /* A station that associates takes its networks from the card. */
-    profile.network_reserved[0] = BOARD_RADIO_STAGE_SERVE;
-    host_rtos_run(legacy ? run : card_config, (void *)mode, 3, 100000);
+    uint8_t *original = NULL;
+    if (bench) {
+        ram_volume = malloc(sectors * FWR_SECTOR);
+        original = malloc(sectors * FWR_SECTOR);
+        assert(ram_volume && original && !fseek(disk, 0, SEEK_SET) && fread(ram_volume, FWR_SECTOR, sectors, disk) == sectors);
+        memcpy(original, ram_volume, sectors * FWR_SECTOR);
+    }
+    host_rtos_run(files ? run : card_config, (void *)mode, 3, 100000);
+    /* The bench volume took the writes in memory; the card image is untouched. */
+    if (bench) assert(memcmp(original, ram_volume, sectors * FWR_SECTOR) && !writes);
     assert(!fclose(disk));
     return 0;
 }

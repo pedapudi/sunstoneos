@@ -2,7 +2,7 @@
 
 Status: **implemented and host-tested**; no image links the code. The measured host figures are in [dram-bus-priority.jsonl](../evidence/dram-bus-priority.jsonl). Non-secure EL1 reads of NSI registers are **qualified on the board** by the [DRAM bandwidth](dram-bandwidth.md) study; the hook's writes, the window and the decode check are not run on a board. Section numbers refer to [performance architecture](../performance-architecture.md).
 
-The [DRAM controller design](dram-controller.md) is the specification for the port table, the window rules, the evidence block layout and the board session. This document covers how `drivers/dram/` implements it, and the `a733_dram_decode_check()` function that [CPU table walks](cpu-table-walks.md#stage-2-blocks-above-the-boot-image) requires.
+The [DRAM controller design](dram-controller.md) is the specification for the port table, the window rules, the evidence block layout and the board run. This document covers how `drivers/dram/` implements it, and the `a733_dram_decode_check()` function that [CPU table walks](cpu-table-walks.md#stage-2-blocks-above-the-boot-image) requires.
 
 ## Files
 
@@ -26,7 +26,7 @@ Board facts: Non-secure EL1 reads the nine boot0 NSI target-agent words, the mod
 Not yet shown on the board:
 
 - Writes to the priority fields of ports 2, 14 and 15.
-- Whether `MBUS_DFS_EN` is clear. With it set, the MBUS rate can change, so a period written in MBUS cycles would not span 50 ms; the first start of a session reads `+0x588` and refuses the session when the bit is set.
+- Whether `MBUS_DFS_EN` is clear. With it set, the MBUS rate can change, so a period written in MBUS cycles would not span 50 ms; the first start of a run reads `+0x588` and refuses the run when the bit is set.
 - Whether the clear bit clears itself, whether the counters hold at the end of the period, and the unit of the latency sum. The window's refusal rules cover the clear bit (an idle refusal shows a stuck bit) and the counter hold (the free-running fallback); the statistic compares the two load images at the same MBUS rate, so the unit cancels.
 
 A Secure-only NSI would answer a Non-secure access with an external abort, and one that ignores Non-secure writes shows as a read-back mismatch. An `NSI_CLK_REG` that reads zero from the Non-secure side refuses the hook before any NSI access.
@@ -45,7 +45,7 @@ A Secure-only NSI would answer a Non-secure access with an external abort, and o
 - **Polling.** The NSI interrupt (SPI 43) has no qualified delivery, and a 50 ms period spans many ticks. Section 1.3 permits a tick wait for that case. The window adds no task, timer or interrupt; its pending check is one counter read and one compare per tick.
 - **Copy tasks.** Each task blocks on a task notification until phase B begins. It calls `vTaskSuspend(NULL)` once the phase word reads ended or the application state is not 1, and never returns.
 - **Memory.** Window state, evidence and pass slots are normal write-back memory that no device reads, so they need no cache maintenance. The write-back pool is mapped at EL1 with 2 MiB blocks, which meets section 2.8 for the lease.
-- **Barriers.** The component adds no `DSB` or `DMB`. The framebuffer's raw path keeps its `DSB SY` before and after each access: up to 58 for the hook's 29 accesses, 12 per start (14 for the first start of a session) and 12–14 per collect. That pair also completes the last NSI access of a phase before the counter read that ends the phase, the case section 1.2 names. Timestamps are an `ISB` followed by `MRS CNTPCT_EL0`.
+- **Barriers.** The component adds no `DSB` or `DMB`. The framebuffer's raw path keeps its `DSB SY` before and after each access: up to 58 for the hook's 29 accesses, 12 per start (14 for the first start of a run) and 12–14 per collect. That pair also completes the last NSI access of a phase before the counter read that ends the phase, the case section 1.2 names. Timestamps are an `ISB` followed by `MRS CNTPCT_EL0`.
 - **Barriers after the raw path moves to plain accessors.** Each sequence reaches one peripheral, which Device-nGnRnE already orders. The hook needs no barrier: it runs before any master on ports 2, 14 and 15 starts, and every write is followed by a read-back that the hook compares. Start needs one `a733_mmio_dsb_sy()` before the `ISB` and counter read that give t1, because that read is not a memory access. Collect needs one before the t_end read. The pending check and the t0 read follow no NSI access and need none.
 - **Cross-core order.** The output task stores the phase word with release. Each copy task loads the phase word and the application state with acquire once per 2 MiB pass. The output task reads the pass slots with acquire after it stores the end phase. No lock.
 
@@ -80,7 +80,7 @@ The baseline is a tree without the component. The measured values are in `dram-b
 | Metric | Budget | Measured by |
 | --- | --- | --- |
 | Hook accesses | 2 CCU reads; at most 27 NSI; 9 at the table; 0 when the NSI is off; 1 lock pair | Counting register model, `checks/dram-priority.c`; the lock pair belongs to the framebuffer caller |
-| Window accesses per phase | Start 6, plus one `+0x588` read in the first start; collect 6, or 7 after the fallback; pending 0; at most 4,100 per 20 s session | Counting model, `checks/dram-window.c` |
+| Window accesses per phase | Start 6, plus one `+0x588` read in the first start; collect 6, or 7 after the fallback; pending 0; at most 4,100 per 20 s run | Counting model, `checks/dram-window.c` |
 | Accesses, `enter` calls and counter reads after a failure | 0 | `checks/dram-window.c` |
 | Instructions outside the I/O callbacks | Hook at most 600; start 200; collect 300; pending step 50 | Unicorn run of the AArch64 objects with counting stubs |
 | `DSB` and `DMB` in objects | 0 (2 after the raw path moves to plain accessors) | `llvm-objdump` scan |
@@ -90,7 +90,7 @@ The baseline is a tree without the component. The measured values are in `dram-b
 | Code size | Outside the load mode at most 2 KiB text and 128 B data; decode check at most 16 B | `llvm-size` |
 | Added tasks, timers, interrupts and tick wake-ups in HDMI, DisplayPort and steady-state images | 0 | `llvm-nm`: no `a733_dram_` symbol |
 | CPU time per window phase | At most 20 µs (480 ticks); each raw access costs an estimated 1–2 µs at 494 MHz | `phase_ticks_max` from both load images |
-| Scan-out latency | The scan-out row of the DRAM controller design | Both load images in one board session |
+| Scan-out latency | The scan-out row of the DRAM controller design | Both load images in one board run |
 
 ## Left out
 

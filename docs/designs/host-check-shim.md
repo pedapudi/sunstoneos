@@ -6,7 +6,7 @@ Status: **implemented**. This is host-only test infrastructure. It runs the unmo
 
 A check that replaces the RTOS under the code it tests passes or fails on the check's own assumptions. Writing its own `FreeRTOS.h`, `task.h` and `queue.h`, defining `xTaskGetCurrentTaskHandle` as a function that returns a constant, or copying functions out of a driver by regular expression and compiling the copy each hide faults. Two faults escaped host checks that way:
 
-- `checks/deadline-host.c` used a fake session with a nonzero deadline. The board's sealed session has zero time fields, and the service wait certificate compared against that value, so every application wait was refused on the board.
+- `checks/deadline-host.c` used a fake run description with a nonzero deadline. The board's run description had zero time fields, and the service wait certificate compared against that value, so every application wait was refused on the board.
 - The CPU and NPU concurrency fixture stubbed the thermal throttle flag to zero. The OS reports throttled until the first complete sensor set, so the first worker faulted on the board.
 
 Such checks also break when the code is refactored, because an extracted function or a hand-written stub stops matching the source. The shim links the real kernel and the real compilation units, so a check exercises the code the image runs. The survey of checks by pattern is in `docs/evidence/host-check-shim.jsonl` (record `host-check-shim-survey`).
@@ -38,14 +38,14 @@ Each converted check links the real compilation unit of the code it tests and ru
 
 | Check | Real units | Negative control (fails as required) |
 | --- | --- | --- |
-| `deadline.py` / `deadline-host.c` | `runtime/deadline.c`, `apps/os/services.c` with the zero sealed deadline | The wait certificate bound read from the sealed session; no wake time on a notified return; waking every due owner instead of the earliest |
+| `deadline.py` / `deadline-host.c` | `runtime/deadline.c`, `apps/os/services.c` | No wake time on a notified return; waking every due owner instead of the earliest |
 | `reset-latency.py` | `apps/os/services.c`, `runtime/deadline.c` | `services.c` without the pending-park word |
 | `gpu-clients.py` | `drivers/gpu/gpu_queue.c`, `apps/os/gpu-share.c` | A `gpu_queue.c` with reversible close; a foreign task joining as the peer |
 | `gpu-texture-frame.py` | `drivers/gpu/pvr_gpu_service.c` compiled whole, render and texture units | Three scheduling mutants with `--verify-mutations` (burst overrun, task starvation, submission delay) |
-| `usb-host-deadline.py` | `runtime/deadline.c`, `apps/board/host_irq.c` | Burst bound raised by one; retry rounded up to 5 ms |
+| `usb-host-deadline.py` | `runtime/deadline.c`, `apps/os/host_irq.c` | Burst bound raised by one; retry rounded up to 5 ms |
 | `usb-host-ready-work.py` (and `usb-host-irq.c`) | USB host ready-work source, host IRQ source | The original wait condition; claiming a pending IRQ without masking the source |
 | `usb-keyboard-client.py` | `apps/os/client.c` compiled whole | Dropping the reader-claim test |
-| `queue-add.py` | `apps/queue-add/main.c` | Removing the session-live test in the wait loop |
+| `queue-add.py` | `apps/queue-add/main.c` | Removing the stop test in the wait loop |
 | `gpu-job-timing.py` | `apps/os/gpu-timing.c` | A receive that clears the blocked-IRQ pairing |
 | `os-gpu-thermal.py` | `apps/os/gpu.c` | A close that ignores clients |
 | `os-thermal-cadence.py` | thermal service source | A 25 ms phase advance replaced by a fixed time |

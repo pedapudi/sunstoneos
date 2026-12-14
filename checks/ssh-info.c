@@ -71,12 +71,11 @@ size_t ssh_cmd_write(struct ssh_cmd *cmd, const void *s, size_t n)
 size_t ssh_cmd_write_err(struct ssh_cmd *cmd, const void *s, size_t n) { return ssh_cmd_write(cmd, s, n); }
 void *ssh_cmd_ctx(const struct ssh_cmd *cmd) { return cmd->ctx; }
 struct ssh_server *ssh_cmd_server(const struct ssh_cmd *cmd) { return cmd->server; }
-/* The stop commands' collaborators: the console's server, the session's lifetime, the stop routine and SSH. */
+/* The stop commands' collaborators: the console's server, the stop routine and SSH. */
 static struct ssh_server *const console_server = (struct ssh_server *)&console_server;
 int os_console_server(const struct ssh_server *s) { return s == console_server; }
-static unsigned lifetime = A733_LIFETIME_RESIDENT, current = OS_STOP_NONE, requested, ssh_target = ~0u;
+static unsigned current = OS_STOP_NONE, requested, ssh_target = ~0u;
 static bool serving;
-unsigned board_session_lifetime(void) { return lifetime; }
 int os_stop_acceptable(enum os_stop_target t) { return current == OS_STOP_NONE || (current == OS_STOP_HALT && t != OS_STOP_HALT); }
 int os_stop_request(enum os_stop_target t) { assert(os_stop_acceptable(t)); requested = current = t; return 1; }
 int os_ssh_restart_allowed(void) { return serving; }
@@ -436,16 +435,6 @@ static void stops(void)
     cmd = COMMAND("reboot");
     while (def->step(&cmd) == SSH_CMD_MORE) assert(ssh_target == ~0u);
     assert(!strcmp(cmd.output, "rebooting\n") && ssh_target == OS_STOP_REBOOT && !requested);
-    /* The returning lifetime keeps only SSH's reboot, the application's finish; the USB0 console's stops are the run's
-     * host's. */
-    lifetime = A733_LIFETIME_RETURN;
-    cmd = COMMAND("reboot");
-    while (def->step(&cmd) == SSH_CMD_MORE) {}
-    assert(!strcmp(cmd.output, "finish requested\n") && ssh_target == OS_STOP_NONE);
-    cmd = COMMAND("halt");
-    cmd.ctx = (void *)1;
-    while (command("halt")->step(&cmd) == SSH_CMD_MORE) {}
-    assert(!strcmp(cmd.output, "unavailable in this session\n") && ssh_target == OS_STOP_NONE);
     cmd = COMMAND("reboot", "usb");
     cmd.server = console_server;
     current = requested = OS_STOP_NONE;

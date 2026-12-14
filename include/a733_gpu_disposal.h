@@ -32,9 +32,8 @@ enum a733_gpu_disposal_phase { A733_GPU_DISPOSAL_NEW, A733_GPU_DISPOSAL_CACHE,
     A733_GPU_DISPOSAL_REBUILD, A733_GPU_DISPOSAL_LIVE, A733_GPU_DISPOSAL_FAILED };
 /* Return the configured owner only to the running service worker, while the
  * owner names a backend bound to this service and its firmware memory, has a
- * nonzero session limit, and client slot zero is the sole registered client.
- * A NULL configuration, as in every image except the standalone lifecycle
- * image, returns NULL. */
+ * nonzero limit, and client slot zero is the sole registered client.
+ * A NULL configuration, as in every current image, returns NULL. */
 struct a733_gpu_disposal *a733_gpu_disposal_owner(struct pvr_gpu_service *);
 int a733_gpu_disposal_begin(struct pvr_gpu_service *,uint64_t epoch);
 int a733_gpu_disposal_poll(struct pvr_gpu_service *);

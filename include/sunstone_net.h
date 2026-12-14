@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_NET_H
 #define SUNSTONE_NET_H
-/* The radio client's requests to the network task and their replies (apps/board/radio.c task_submit and
+/* The radio client's requests to the network task and their replies (apps/os/board-radio.c task_submit and
  * task_receive), and the network's configuration with the tasks that run it. */
 #include "aic8800_netdev.h"
 #include "aic8800_data.h"
@@ -27,7 +27,7 @@ struct sunstone_net_reply {
     uint8_t payload[SUNSTONE_NET_BYTES];
 };
 /* An OS service's call on the network task (an SSH server's listening socket, for example). The radio owner runs the
- * network task, so it performs the call in its own context (apps/board/radio.c owner_calls), once the network has
+ * network task, so it performs the call in its own context (apps/os/board-radio.c owner_calls), once the network has
  * started; the service moves bytes on the socket's rings from its own task, as the radio's client does.
  *  - LISTEN: a TCP listener on port with backlog, whose connections get rings of ring_bytes each way; the listener's
  *    RX index counts the connections queued. sock, shared, tx and rx return it.
@@ -39,8 +39,8 @@ struct sunstone_net_reply {
  *  - SSH_HOSTNAME: read the current mDNS name into hostname, or replace it with name and re-probe.
  *    hostname holds at least 64 bytes.
  *  - UNDISCOVER_SSH: withdraw the SSH records when the service stops.
- *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the session's epoch. For a returning
- *    interactive run, serve_until is the application's absolute finish deadline. Zero keeps the ordinary serve bound.
+ *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the boot's epoch. Zero serve_until keeps the
+ *    ordinary serve bound; no OS caller sets another.
  * The listener and its connections wake task. The caller keeps the call's memory until state is
  * SUNSTONE_NET_CALL_DONE, and the owner notifies task when it is. */
 enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,SUNSTONE_NET_CALL_CLOSE,
@@ -84,7 +84,7 @@ struct sunstone_net_call {
 };
 /* 1 when posted; 0 when this image runs no network owner. */
 int sunstone_net_call_post(struct sunstone_net_call *c);
-/* The session-declared resolver wait, or zero when the caller must supply one. */
+/* The radio configuration's resolver wait (resolve_timeout), or zero when the caller must supply one. */
 uint64_t sunstone_net_query_timeout_us(void);
 void sunstone_net_query_cancel(struct sunstone_net_query *);
 /* The kernel call of a service's socket rings (network/sockring.h rule 3): the network task reads s at its next pass. */

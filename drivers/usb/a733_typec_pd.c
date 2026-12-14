@@ -146,7 +146,6 @@ int a733_typec_pd_service(struct a733_typec *s)
     struct a733_typec_pd *p=&s->pd;int r;
     if(!p->deadline){
         if(!a733_deadline_after(s->now,1000000,&p->deadline))return -1;
-        if(p->deadline>s->startup_deadline)p->deadline=s->startup_deadline;
         if(!p->deadline)return -1;
     }
     if(!p->ready&&s->now>=p->deadline)return -1;

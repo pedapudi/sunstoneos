@@ -1,10 +1,9 @@
 # The same arithmetic runs as a CPU control when the application is built without its graph.
 set(cpu_npu_sources "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${CMAKE_CURRENT_LIST_DIR}/../platform-puts.c")
-# Neither the OS image nor the application links the graph or the input: the runner uploads them as the session's two inputs,
-# models then vectors (tools/npu-app-image.py packs them), and the application registers the graph from the first at run time.
-# The artifacts give the application its reference output. With them the application uses the NPU, and its session states the
-# NPU bounds of npu.json and grants the NPU service; without them it is the CPU control, which has no input. Both sessions
-# grant an 8 s run deadline (--run-us) and a 1728-byte result (--result-bytes).
+# Neither the OS image nor the application links the graph or the input: they are the files /input/models and
+# /input/vectors (tools/npu-app-image.py packs them), and the application registers the graph from the first at run time.
+# The artifacts give the application its reference output. With them the application uses the NPU, which it opens with the
+# declaration of npu.json; without them it is the CPU control, which has no input.
 set(SUNSTONE_CPU_NPU_ARTIFACTS "" CACHE FILEPATH "Artifacts map of the reviewed shufflenet-v2-published graph and vectors (empty: the CPU control)")
 if(NOT SUNSTONE_CPU_NPU_ARTIFACTS STREQUAL "")
   if(NOT EXISTS "${SUNSTONE_CPU_NPU_ARTIFACTS}")
@@ -24,6 +23,8 @@ add_sunstone_application(cpu-npu-load
 target_compile_options(cpu-npu-load PRIVATE -ffp-contract=off)
 if(NOT SUNSTONE_CPU_NPU_ARTIFACTS STREQUAL "")
   target_compile_definitions(cpu-npu-load PRIVATE CPU_NPU_WITH_NPU=1)
+  include("${SUNSTONE_SOURCE_ROOT}/cmake/npu-declaration.cmake")
+  sunstone_npu_declaration(cpu-npu-load "${CMAKE_CURRENT_LIST_DIR}/../npu.json")
 endif()
 # OS/service code intentionally uses general registers. This FP application
 # uses the already-enabled/saved task FP context; override those two target

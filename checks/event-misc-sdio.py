@@ -68,7 +68,7 @@ def main():
     if a.plan_only:
         spec=importlib.util.spec_from_file_location('events',ROOT/'checks/event-misc-application.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        board=(ROOT/'apps/board/radio.c').read_text()
+        board=(ROOT/'apps/os/board-radio.c').read_text()
         definitions=board[board.index('static uint64_t event_min'):]
         # event_work wakes the owner for the serve stage's end, one fence bound before the startup deadline.
         (a.output/'radio-plan-events.inc').write_text(re.search(r'#define ADDRESS_FENCE_BOUND_US .*\n',board)[0]+module.function(definitions,'event_min')+module.function(definitions,'certify')+module.function(definitions,'event_work'))
@@ -76,7 +76,7 @@ def main():
         (a.output/'radio-protocol-deadline.inc').write_text(re.search(r'#define POWER_IDLE_MS .*\n',transport)[0]+''.join(module.function(transport,n) for n in
             ('power_quiet','power_sleep_at','active_state','earlier_future','earlier_timer','aic8800_transport_event_deadline')))
         exe=host_rtos.build(a.output/'build',['checks/event-misc-radio-plan.c','runtime/deadline.c'],'plan',
-            includes=[a.output,ROOT/'apps/board',ROOT/'network/include'],
+            includes=[a.output,ROOT/'apps/os/config',ROOT/'apps/os',ROOT/'network/include'],
             defines=['SUNSTONE_A733_RADIO_IRQ=1','SUNSTONE_AIC8800_RSN=1'])
         r=subprocess.run([str(exe)],text=True,capture_output=True,env=environment(),timeout=30)
         (a.output/'plan.log').write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
@@ -86,13 +86,13 @@ def main():
     if a.client_only:
         spec=importlib.util.spec_from_file_location('events',ROOT/'checks/event-misc-application.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        board=(ROOT/'apps/board/radio.c').read_text()
+        board=(ROOT/'apps/os/board-radio.c').read_text()
         # task_ready is declared before its definition; the definition is the one with a body.
         ready=board[board.index('static int task_ready(struct board_radio *r)\n{'):]
         production=module.function(board,'event_min')+module.function(board,'certify')+module.function(ready,'task_ready')+\
             module.function(board,'board_radio_client_wait')
         (a.output/'radio-client-events.inc').write_text(production)
-        includes=[a.output,ROOT/'apps/board',ROOT/'network/include']
+        includes=[a.output,ROOT/'apps/os/config',ROOT/'apps/os',ROOT/'network/include']
         sources=['checks/event-misc-radio-client.c','runtime/deadline.c','network/sockring.c']
         exe=host_rtos.build(a.output/'build',sources,'client-events',includes=includes,
             defines=['SUNSTONE_A733_RADIO_IRQ=1'],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
@@ -109,7 +109,7 @@ def main():
             'idle_poll_wakes_per_second_after':0,'tick_mutation_rejected':True},indent=2)+'\n')
         print('PASS radio client sleeps until an answer, a ring publication, a slot or its bound');return
     if a.native_only:
-        units=['apps/board/radio.c','drivers/net/a733_radio_events.c','drivers/net/a733_radio_platform.c',
+        units=['apps/os/board-radio.c','drivers/net/a733_radio_events.c','drivers/net/a733_radio_platform.c',
                'drivers/net/a733_radio_platform_native.c','drivers/net/aic8800_sdio_transport.c','drivers/storage/sunxi_sdio.c']
         kernel=CACHE/'sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
         headers=CACHE/'host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include'

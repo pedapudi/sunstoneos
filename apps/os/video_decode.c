@@ -1,4 +1,4 @@
-/* Video decoder service (SS_DEVICE_VIDEO_DECODE, include/sunstone_video_decode.h, docs/video-decode-os.md). One owner
+/* Video decoder service (include/sunstone_video_decode.h, docs/video-decode-os.md). One owner
  * task, priority 3 pinned to CPU 4, does every register access through the decoder platform binding
  * (drivers/video/a733_video_platform.c) and its JPEG executor (drivers/video/a733_video_jpeg_run.c). Open is the
  * binding's a733_video_decoder_open: it requests PCK600 domain 2 through the shared power-domain owner, and its cold
@@ -14,7 +14,7 @@
 #include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_gpu_resources.h"
 #include "aarch64_device_memory.h"
 #include "a733_platform_locks.h"
@@ -61,7 +61,7 @@
 #define VD_MAX_LUMA (VD_MAX_WIDTH * ((VD_MAX_HEIGHT + 31u) & ~31u))
 #define VD_GUARD 4096u     /* an unmapped page on each side of every decoder buffer, in memory and in device addresses */
 #define VD_POISON 0xa5u
-#define VD_TOKEN VD_OWNER  /* the binding's admission token: the session's grant of the device to this owner */
+#define VD_TOKEN VD_OWNER  /* the binding's token: this owner's */
 enum op {OPEN_OP=1,CLOSE_OP,DECODE_OP};
 enum {POSTED=1,DONE=2};
 /* Fault steps (ss_video_decode_fault). Steps below VD_STEP_WRITES write nothing, so a refusal there leaves the decoder
@@ -83,8 +83,10 @@ struct vd_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped;struct os_iommu_iov
 #ifndef SUNSTONE_VDEC_CODEC
 static const uint32_t capacity[3]={VD_MAX_INPUT,VD_MAX_LUMA,VD_MAX_LUMA/2u};
 #endif
-const struct large_slot *os_large_slot(unsigned index);
+/* The application's memory that holds a buffer: an extent it took with ss_memory_acquire, named by its base address. */
+struct large_slot {uint64_t base,bytes;unsigned access;};
 static TaskHandle_t owner;
+static struct os_quiesce video_decode_quiesce;
 static struct {
     struct a733_power_domain_row row;
     struct a733_rail_token rail;
@@ -115,14 +117,13 @@ static struct {
     unsigned op;int result;
     uint64_t limit, job_deadline;
     TaskHandle_t waiter;
-} vd={.dev={.site=0x941,.owner=&owner},.gic={GICD,VD_INTID}};
+} vd={.dev={.site=0x941,.owner=&owner,.quiesce=&video_decode_quiesce},.gic={GICD,VD_INTID}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_decode, owner_tcb);
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
 static uint64_t owner_us(void){uint64_t t=0;return a733_pmic_now(&providers.shared.pmic,&t)==1?t:0;}
-static uint64_t session_deadline(void){return board.session.deadline_us-10000;}
 static int timely(void){uint64_t t=lease_now();return t&&t<vd.limit&&board_live(NULL);}
 static void pause_us(uint32_t us){const uint64_t t=now_us()+us;while(now_us()<t)(void)sunstone_deadline_wait_until(t);}
 static int refuse(unsigned step,uint32_t value){return os_device_refuse(&vd.dev,step,value);}
@@ -157,7 +158,7 @@ static int op_leave(void *cookie){(void)cookie;a733_platform_lock_leave(&provide
 /* --- the binding's decode callbacks (include/a733_video_platform.h) ------------------------------------------------ */
 static int admit_decoder(const struct a733_video_platform_config *c,uint64_t *token)
 {
-    if(!token||(*token&&*token!=VD_TOKEN)||c->owner!=VD_OWNER||!os_session_admitted()||!board_live(NULL))return -1;
+    if(!token||(*token&&*token!=VD_TOKEN)||c->owner!=VD_OWNER||!board_live(NULL))return -1;
     *token=VD_TOKEN;
     return 1;
 }
@@ -268,7 +269,7 @@ static int tokens(void)
 {
     while(!vd.rail.id){
         enum a733_rail_result r=a733_rail_acquire(&providers.shared.rails,VD_OWNER,A733_RAIL_BIT(A733_RAIL_DCDC2),0,
-            session_deadline(),&vd.rail);
+            OS_NO_DEADLINE_US,&vd.rail);
         if(r==A733_RAIL_BUSY&&timely()){pause_us(50);continue;}
         if(r!=A733_RAIL_READY&&r!=A733_RAIL_PENDING)return refuse(VD_STEP_RAIL,r);
     }
@@ -278,20 +279,19 @@ static int tokens(void)
         if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||!timely())return refuse(VD_STEP_RAIL,r);
         pause_us(50);
     }
-    const struct os_session *s=os_session_admitted();
-    if(!s)return refuse(VD_STEP_CONFIG,0);
+    static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
     struct a733_video_platform_config *c=&vd.config;
     if(!c->owner){
         *c=(struct a733_video_platform_config){.clocks=&providers.shared.clocks,.power=&providers.shared.gpu,
-            .owner=VD_OWNER,.handoff=s->board.generation,.module=VD_MODULE,.module_hz=VD_MODULE_HZ,
+            .owner=VD_OWNER,.handoff=os_boot()->generation,.module=VD_MODULE,.module_hz=VD_MODULE_HZ,
             .start=A733_VIDEO_COLD_NS_ROM,.row=&vd.row};
-        memcpy(c->fabric,s->board.fabric,sizeof(c->fabric));memcpy(c->fabric_hz,s->board.fabric_hz,sizeof(c->fabric_hz));
+        memcpy(c->fabric,fabric,sizeof(c->fabric));memcpy(c->fabric_hz,fabric_hz,sizeof(c->fabric_hz));
     }
     a733_clock_mask_t scopes;
     if(!a733_video_platform_scopes(c,&scopes))return refuse(VD_STEP_CONFIG,1);
     while(!c->clock.id){
         enum a733_clock_result r=a733_clock_acquire(c->clocks,VD_OWNER,scopes,a733_video_platform_exclusive(c),
-            session_deadline(),&c->clock);
+            OS_NO_DEADLINE_US,&c->clock);
         if(r==A733_CLOCK_BUSY&&timely()){pause_us(50);continue;}
         if(r!=A733_CLOCK_OK)return refuse(VD_STEP_CLOCK,r);
     }
@@ -299,7 +299,7 @@ static int tokens(void)
         vd.pck_client=os_pck_media_client(OS_PCK_VIDEO_DECODE);
         struct a733_gpu_power_resources ready={0};
         enum a733_gpu_resource_result r=a733_gpu_resources_acquire(c->power,vd.pck_client,
-            A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,session_deadline(),&vd.pck_token,&ready);
+            A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,OS_NO_DEADLINE_US,&vd.pck_token,&ready);
         if(r==A733_GPU_RESOURCE_BUSY&&timely()){vd.pck_token=0;pause_us(50);continue;}
         if(r==A733_GPU_RESOURCE_FAULT)return fail(VD_STEP_PCK,r|vd.pck_client<<8);
         if(r!=A733_GPU_RESOURCE_OK){vd.pck_token=0;return refuse(VD_STEP_PCK,r|vd.pck_client<<8);}
@@ -308,7 +308,7 @@ static int tokens(void)
     c->pck=(struct a733_gpu_resource_lease){vd.pck_token,A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,
         A733_GPU_RESOURCE_STABLE};
     if(!vd.initialized){
-        /* The decoder's authority is the session's grant of the device to this owner (admit). The supply is the
+        /* The supply is the
          * power-domain owner's: it answers the domain-2 row ON only with DCDC2 verified at 800 mV and this task's
          * rail token pinned. The masters reach only the decode's three buffers (memory). */
         /* The binding's init checks the pages once, outside every hold; a page that fails the check refuses the
@@ -370,7 +370,7 @@ static int do_open(void)
     os_device_open_begin(&vd.dev);
     RECORD(memset(&vd.info,0,sizeof(vd.info));vd.info.magic=VDEC_CHECK_INFO_MAGIC;vd.info.bytes=sizeof(vd.info);
         vd.info.requested_ticks=ss_counter_ticks();)
-    vd.limit=os_media_return_clip(vd.job_deadline,board.session.deadline_us);
+    vd.limit=vd.job_deadline;
     if(!timely()||atomic_load_explicit(&vd.dev.quiesce_wanted,memory_order_acquire)){
         refuse(VD_STEP_ENTRY,0);
         goto refused;
@@ -438,12 +438,12 @@ refused:
 }
 /* --- the decode --------------------------------------------------------------------------------------------------- */
 #define VD_INTID_BIT (1u<<(VD_INTID%32u))
-/* An application large region holding bytes at offset, writable for the output. */
+/* The application's memory at base holding bytes at offset, writable for the output. */
 #ifndef SUNSTONE_VDEC_CODEC
-static const struct large_slot *region(uint32_t index,uint64_t offset,uint32_t bytes,int write)
+static const struct large_slot *region(uint64_t base,uint64_t offset,uint32_t bytes,int write,struct large_slot *l)
 {
-    const struct large_slot *l=os_large_slot(index);
-    if(!l||__atomic_load_n(&l->state,__ATOMIC_ACQUIRE)!=SS_LARGE_READY||(write&&!(l->flags&SS_LARGE_WRITE))||!bytes)
+    if(!base||!os_large_extent(base,&l->base,&l->bytes,&l->access)||l->base!=base||!(l->access&SS_ACCESS_READ)||
+       (write&&!(l->access&SS_ACCESS_WRITE))||!bytes)
         return NULL;
     return offset<=l->bytes&&bytes<=l->bytes-offset?l:NULL;
 }
@@ -578,12 +578,13 @@ static int do_decode(void)
     memset(o,0,sizeof(*o));
     o->magic=SS_VIDEO_DECODE_DONE_MAGIC;o->bytes=sizeof(*o);
     os_device_clear_fault(&vd.dev);
-    vd.limit=os_media_return_clip(vd.job_deadline,board.session.deadline_us);
+    vd.limit=vd.job_deadline;
     if(!timely()||atomic_load_explicit(&vd.dev.quiesce_wanted,memory_order_acquire))return refuse(VD_STEP_DECODE_TIMEOUT,0);
     RECORD(vd.info.decode.begin_ticks=ss_counter_ticks();)
     const struct ss_video_decode_jpeg *j=&vd.job;
-    const struct large_slot *in=region(j->input_region,j->input_offset,j->input_bytes,0);
-    const struct large_slot *out=region(j->output_region,j->output_offset,j->output_bytes,1);
+    struct large_slot input_memory,output_memory;
+    const struct large_slot *in=region(j->input_base,j->input_offset,j->input_bytes,0,&input_memory);
+    const struct large_slot *out=region(j->output_base,j->output_offset,j->output_bytes,1,&output_memory);
     if(!in||j->input_bytes>VD_MAX_INPUT)return refuse(VD_STEP_DECODE_INPUT,0);
     if(!out)return refuse(VD_STEP_DECODE_OUTPUT,0);
     const uint8_t *src=(const uint8_t *)(uintptr_t)(in->base+j->input_offset);
@@ -694,6 +695,8 @@ static int do_decode(void)
     return now_us()<vd.limit?1:refuse(VD_STEP_DECODE_TIMEOUT,0);
 }
 #else
+/* The sequence check's stream and its report buffer (vdec_check_sequence). */
+static struct sequence_io {const void *stream;size_t stream_bytes;void *report;size_t report_bytes;} sequence_io;
 #include "video_decode_sequence.h"
 #endif
 /* The close of an open service, and the one close of a FAULT service
@@ -707,7 +710,7 @@ static int do_decode(void)
 static int do_close(void)
 {
     const unsigned faulted=os_device_close_begin(&vd.dev);
-    vd.limit=os_media_close_deadline(lease_now(),session_deadline());
+    vd.limit=os_media_close_deadline(lease_now());
     RECORD(const uint32_t at_fault=vd.info.failed;)
     {
         atomic_store(&vd.armed,0);
@@ -760,6 +763,8 @@ static void serve(void)
     else if(vd.op==CLOSE_OP)r=closable()?do_close():phase==OS_DEVICE_CLOSED?1:-1;
     /* A decode on a service that is not OPEN is refused with nothing recorded (apps/os/device-fault.h). */
     else if(vd.op==DECODE_OP)r=phase==OS_DEVICE_OPEN?do_decode():-1;
+    /* A fault outside a stop: the service is unavailable, and its close puts the decoder in reset with its clocks gated. */
+    if(os_device_contain(&vd.dev,1))(void)do_close();
     vd.result=r;
     atomic_store_explicit(&vd.request,DONE,memory_order_release);
     os_application_wake_task(vd.waiter);
@@ -820,15 +825,16 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
     if(result==OS_QUIESCE_PENDING)wake_owner(NULL);
     return result;
 }
-static struct os_quiesce video_decode_quiesce={.owner=OS_QUIESCE_VIDEO_DECODE,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
+static struct os_quiesce video_decode_quiesce={.owner=OS_QUIESCE_VIDEO_DECODE,.order=OS_QUIESCE_DEVICES,.step=quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_VIDEO_DECODE)};
 int os_video_decode_start(void)
 {
-    const struct ss_grant *grant=ss_grant();
-    if(!grant||!(grant->devices&SS_DEVICE_VIDEO_DECODE))return 1;
+    /* The owner task exists from boot and sleeps until a request: the decoder's domain, clocks and interrupt come up in
+     * the application's open and go down in its close. */
     os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_ADMIT, 0);
     SS_STACK_TARGET(os_quiesce.step, quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_session_admitted()||!os_quiesce_register(&video_decode_quiesce))return 0;
+    if(!os_quiesce_register(&video_decode_quiesce))return 0;
     /* The row is registered before the power service first runs; the rail token is acquired by the owner task before
      * the first request. */
     if(!a733_power_domain_row_init(&vd.row,&providers.domains,2,VD_OWNER,&vd.rail))return 0;
@@ -844,14 +850,15 @@ int os_video_decode_start(void)
 }
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
-static int granted(void){const struct ss_grant *g=ss_grant();return g&&(g->devices&SS_DEVICE_VIDEO_DECODE)&&owner;}
+static int serving(void){return owner!=NULL;}
 static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t deadline_us)
 {
-    if(!granted()||atomic_load(&vd.dev.quiesce_wanted))return -1;
+    if(!serving()||atomic_load(&vd.dev.quiesce_wanted))return -1;
     const unsigned state=atomic_load_explicit(&vd.request,memory_order_acquire);
     if(state==DONE){
         if(vd.op!=op)return -1;
         const int r=vd.result;
+        if(op==OPEN_OP&&r==1)os_service_ready(OS_SERVICE_VIDEO_DECODE);
         atomic_store_explicit(&vd.request,0,memory_order_release);
         return r;
     }
@@ -860,9 +867,11 @@ static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t dead
 #ifdef SUNSTONE_VDEC_CODEC
        ||op==DECODE_OP
 #endif
-      )vd.job_deadline=os_media_job_deadline(ss_grant(),deadline_us);
+      )vd.job_deadline=os_media_job_deadline(deadline_us);
+    /* A service a fault made unavailable refuses the open: no device. */
+    if(op==OPEN_OP&&os_service_open(OS_SERVICE_VIDEO_DECODE)<0)return -1;
     if(job){
-        uint64_t deadline=os_media_job_deadline(ss_grant(),deadline_us);
+        uint64_t deadline=os_media_job_deadline(deadline_us);
         if(deadline<=now_us())return -1;
         vd.job=*job;vd.job_deadline=deadline;
     }
@@ -875,7 +884,13 @@ int ss_video_decode_open_until(uint64_t deadline_us){return call(OPEN_OP,NULL,de
 int ss_video_decode_open(void){return ss_video_decode_open_until(0);}
 int ss_video_decode_close(void){return call(CLOSE_OP,NULL,0);}
 #ifdef SUNSTONE_VDEC_CODEC
-int vdec_check_sequence(void){return call(DECODE_OP,NULL,0);}
+/* The sequence check's stream and its report buffer, both the caller's memory, kept until the request completes. */
+int vdec_check_sequence(const void *stream,size_t stream_bytes,void *report,size_t report_bytes)
+{
+    const unsigned state=atomic_load_explicit(&vd.request,memory_order_acquire);
+    if(state!=POSTED&&state!=DONE)sequence_io=(struct sequence_io){stream,stream_bytes,report,report_bytes};
+    return call(DECODE_OP,NULL,0);
+}
 #else
 int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job,uint64_t deadline_us)
 {return job?call(DECODE_OP,job,deadline_us):-1;}
@@ -883,14 +898,14 @@ int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job)
 {return ss_video_decode_jpeg_until(job,0);}
 int ss_video_decode_done(struct ss_video_decode_done *out)
 {
-    if(!granted()||!out)return -1;
+    if(!serving()||!out)return -1;
     if(atomic_load(&vd.request)==POSTED||vd.done.magic!=SS_VIDEO_DECODE_DONE_MAGIC)return 0;
     *out=vd.done;return 1;
 }
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
 int vdec_check_record(struct vdec_check_record *out)
 {
-    if(!granted()||!out)return -1;
+    if(!serving()||!out)return -1;
     if(atomic_load(&vd.request)==POSTED||vd.info.magic!=VDEC_CHECK_INFO_MAGIC)return 0;
     *out=vd.info;return 1;
 }
@@ -898,7 +913,7 @@ int vdec_check_record(struct vdec_check_record *out)
 #endif
 int ss_video_decode_fault(uint32_t *step,uint32_t *value)
 {
-    if(!granted())return -1;
+    if(!serving())return -1;
     if(step)*step=vd.dev.fault_step;
     if(value)*value=vd.dev.fault_value;
     return vd.dev.fault_step?1:0;

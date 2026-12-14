@@ -213,7 +213,7 @@ def main():
         # The fixture image is a model file, which the storage classification refuses by default; this case tests the VBUS
         # probe policy, so the classification is answered 'no-core' (an image without an SD core).
         real_load = board.images.load
-        stub = types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda image: 'no-core')
+        stub = types.SimpleNamespace(OS_CARD_OPEN='ss_card_open',OS_CARD_BOOT='ss_card_boot_begin',classify=lambda image: 'no-core')
         try:
             with patch.object(board.images, 'load', lambda name, path: stub if name == 'storage_bounds' else real_load(name, path)):
                 board.images.policy(info, options)
@@ -252,7 +252,7 @@ def main():
     real_load = board.images.load
     def load(name, path):
         if name == 'native_probe_contract':
-            return types.SimpleNamespace(inspect=lambda *a, **kw: {'watchdog': {'mode': 0xb1, 'session_seconds': 20}})
+            return types.SimpleNamespace(inspect=lambda *a, **kw: {'watchdog': {'mode': 0xb1, 'seconds': 20}})
         return real_load(name, path)
     names = {'usb_vbus_probe_profile': 1, 'sunstone_probe_marker': 1}
     for mode, valid in ((0, True), (1, True), (10, True), (2, False)):

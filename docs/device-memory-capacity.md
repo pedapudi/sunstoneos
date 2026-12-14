@@ -167,10 +167,10 @@ constraints. Current DMA descriptors must remain below `0xfffff800`; CE and NPU
 physical fields and GPU mappings retain their existing validators. Camera's
 legacy IOMMU builder covers four 4 MiB windows and eight spans; the explicit
 36 KiB camera arena covers five windows for the maximum ring. Enlarging the CPU
-pool does not enlarge that mapping coverage. The camera application uses its
-own [bounded 32 MiB profile](designs/camera-native-modes.md), with sealed image
-admission and sixteen matching EL1/EL3 blocks, independently of this general
-extended reservation. GPU free-list growth and
+pool does not enlarge that mapping coverage. The standalone camera application,
+now deleted, used its own [bounded 32 MiB profile](designs/camera-native-modes.md),
+with sixteen matching EL1/EL3 blocks, independently of this general extended
+reservation. GPU free-list growth and
 future camera or codec modes may require further bounded consumer work.
 
 ## Focused validation covers the changed native path

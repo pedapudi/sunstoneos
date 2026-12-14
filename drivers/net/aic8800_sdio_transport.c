@@ -325,19 +325,6 @@ int aic8800_transport_start_runtime(struct aic8800_sdio_transport *t,
 }
 static int data_busy(const struct aic8800_sdio_transport *t)
 { return t->data && (t->data->state == AIC8800_DATA_REQUEST || t->data->state == AIC8800_DATA_WAITING); }
-int aic8800_transport_renew_runtime(struct aic8800_sdio_transport *t, uint64_t deadline)
-{
-    if (!t || !t->initialized || t->entered || t->state != AIC8800_TRANSPORT_RUNTIME ||
-        !t->runtime || t->runtime->state != AIC8800_RUNTIME_RECEIVING || t->rx_paused || t->pending ||
-        data_busy(t) || t->cursor != t->rx_bytes || t->card->host->state != SUNXI_SDIO_READY ||
-        t->card->host->last_now >= t->deadline || deadline <= t->deadline ||
-        (t->wifi && t->wifi->state != AIC8800_WIFI_READY && t->wifi->state != AIC8800_WIFI_SCAN_DONE) ||
-        (t->phase != RUNTIME_STEP && t->phase != RX_STATUS)) return 0;
-    uint64_t now; t->entered = 1;
-    int ok = observe(t, &now);
-    if (ok) t->deadline = deadline;
-    t->entered = 0; return ok;
-}
 static int runtime_idle(const struct aic8800_sdio_transport *t)
 {
     return t && t->initialized && !t->entered && t->state == AIC8800_TRANSPORT_RUNTIME &&
@@ -1247,7 +1234,7 @@ static void poll_step(struct aic8800_sdio_transport *t, uint64_t now, int read_c
     size_t cursor = t->cursor;
     uint64_t host_progress = t->card->host->progress;
     unsigned timer_fired = 0; int did_cmd53 = 0;
-    /* A caller's reading taken before another call read the clock (the session's lease renewal, say) is older than
+    /* A caller's reading taken before another call read the clock (another owner call, say) is older than
      * the host's last reading but is no clock regression: the later reading stands. */
     if (!read_clock && now < t->card->host->last_now) now = t->card->host->last_now;
     if (!(read_clock ? observe(t, &now) : observe_at(t, now))) goto out;

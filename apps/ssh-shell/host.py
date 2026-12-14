@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Host side of ssh-shell: the 44-byte result that ss_finish returns (apps/ssh-shell/main.c).
 
-A shell-only session supplies authorized_keys. A file-service session supplies the card's write bounds followed by
-an optional authorized_keys test input. With bounds alone, the service reads its identity and login keys from the card. The radio's full record is read after the return from the
-descriptor at the image symbol os_radio_result_descriptor (tools/radio_result_channel.py)."""
+A test run supplies its authorized_keys as /input/authorized_keys (tools/board.py run --input authorized_keys=FILE);
+without it the service reads its identity and login keys from the volume's /sunstone/ssh. The application finishes when
+the OS stops (reboot, reboot usb or halt)."""
 import struct
 
 RESULT = struct.Struct('<8IiiI')

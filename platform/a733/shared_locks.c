@@ -90,6 +90,8 @@ int a733_platform_lock_retain(struct a733_platform_locks *p, enum a733_platform_
 {
     if (!p || !p->initialized || (unsigned)lock >= A733_PLATFORM_LOCK_COUNT || !a733_task_context_any_no_el_check() ||
         xSemaphoreGetMutexHolder(p->mutex[lock]) != xTaskGetCurrentTaskHandle()) return 0;
-    atomic_fetch_or_explicit(&p->retained, 1u << lock, memory_order_release);
+    /* The faulted holder gives the lock back: its fault is its own device's, and every other client of the lock keeps
+     * working. The device resets its own block before it uses the lock again. */
+    configASSERT(xSemaphoreGive(p->mutex[lock]) == pdTRUE);
     return 1;
 }
