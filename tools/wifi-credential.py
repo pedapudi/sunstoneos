@@ -46,8 +46,9 @@ RECORD_BYTES = 256
 RECORD_MAGIC = b'SSWIFIC1'
 RECORD_VERSION = 1
 FLAG_PMK, FLAG_PASSWORD = 1, 2
-# Fixed address in the EL1-only profile span (apps/os/identity.c); the runner uploads the record here.
-RECORD_ADDRESS = 0x43004000
+# A network file /sunstone/wifi/NAME on the card or the bench volume (apps/os/wifi-card.h OS_WIFI_CARD_BYTES): the record,
+# then the network's priority as a signed 32-bit word.
+CARD_FILE_BYTES = RECORD_BYTES + 4
 # IEEE 802.11i-2004 annex H.4: passphrase, SSID, PSK.
 VECTORS = (
     ('password', 'IEEE', 'f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e'),
@@ -181,6 +182,11 @@ def board_record(entry):
     record = RECORD_MAGIC + struct.pack('<II', RECORD_VERSION, 0) + body
     assert len(record) <= RECORD_BYTES
     return record.ljust(RECORD_BYTES, b'\0')
+
+
+def card_file(entry, priority=0):
+    """The bytes of the network file /sunstone/wifi/NAME that the OS's storage service loads at startup."""
+    return board_record(entry) + struct.pack('<i', priority)
 
 
 def secrets_of(entry):

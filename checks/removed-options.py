@@ -67,8 +67,6 @@ ALLOWED = {
         'drops the entry from a build directory configured before the removal',
     ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_SD_WRITE'):
         'drops the entry from a build directory configured before the removal',
-    ('tools/host_admission.py', 'SUNSTONE_A733_OS_CPU_RETURN'):
-        'builds the admission harness of an image built before the removal from that image\'s own flags',
     ('checks/removed-options.py', None): 'this check',
 }
 NAMES = '|'.join(sorted(REMOVED, key=len, reverse=True))

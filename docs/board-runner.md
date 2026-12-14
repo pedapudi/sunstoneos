@@ -106,7 +106,7 @@ an image that only reports register values. It is accepted only with
 `--approved-by coordinator` and a nonempty `--reference-reason`; the reason is
 stored with the entry and the result.
 
-`submit` copies the image, inputs and session template into
+`submit` copies the image and inputs into
 `~/.cache/sunstoneos/board-queue/entries/`. It blocks until a result exists and
 prints its JSON path. `--no-wait` prints the future result path immediately.
 `--wait` also prints the outcome, the stage, the first failure and the decoded
@@ -115,7 +115,7 @@ no failure or the exact expected resident stop described below.
 
 ### Time budget in the hypothesis
 
-Every hypothesis states a worked time budget: the stage durations summed and compared with the session's limits, so that an overrun fails cleanly. Take each term from the result's `durations` of a recent run of the same kind, and count every byte the run uploads. The runner uploads the image's segments and every `--input` file over USB FEL and reads each back to verify it (`upload_verify`, mode `readback`), all inside the `launch` stage, before the image starts.
+Every hypothesis states a worked time budget: the stage durations summed and compared with the run's limits, so that an overrun fails cleanly. Take each term from the result's `durations` of a recent run of the same kind, and count every byte the run uploads. The runner uploads the image's segments and the bench volume (its bytes up to the last used cluster, which hold every `--input` file) over USB FEL and verifies them (`upload_verify`), all inside the `launch` stage, before the image starts.
 
 | Term | Development run on port 3-3, 2026-11-13 | Port 3-1, 87 cpu-return runs, 2026-11-13 to 2026-11-15: median, worst |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ Every hypothesis states a worked time budget: the stage durations summed and com
 | `dram` | 2.2 s | 2.14 s, 17.43 s (run `1794709523506388744-2c14e520`) |
 | `prepare` | about 0.8 s with `capture` and `identity` | 0.71 s, 1.62 s (run `1794709282140895201-ecaca3d5`) |
 | `launch`: start-up and the image's own segments | about 7 s for the 2 MB storage-write-test image | about 5 s for a 1.2 MB OS image |
-| `launch`: the uploaded inputs, written and read back | about 3.6 s per MB of input | |
+| `launch`: the bench volume, written and verified | about 3.6 s per MB of input, plus the 0.4 MB of radio firmware and the FAT (0.26 MB at the smallest size) | |
 | `launch`: the image's own work | what the hypothesis predicts | |
 | `capture` | in `prepare`'s 0.8 s | 0.56 s, 2.78 s (run `1794709360767028442-88474900`) |
 | `identity` | in `prepare`'s 0.8 s | 0.10 s, 1.36 s (run `1794709523506388744-2c14e520`) |
@@ -133,39 +133,26 @@ Every hypothesis states a worked time budget: the stage durations summed and com
 
 A bound in a hypothesis takes the worst measured value of its term, not the last run's.
 
-The upload term is the one most often left out. On 2026-11-13 an 8.4 MB raw-extent input added 29.6 s to `launch` (run `1794597286400818219-efba4fcf`: 51.1 s in total against a predicted 23 s), and a 2.1 MB input added 7.6 s (run `1794597791506349833-a4fde388`). The image's own work runs inside the OS session limit (`lifetime_seconds` in the admission record, 63 s for a returning image), which starts when the image does; the upload comes before it. A preserving run adds its two DRAM transfers, as measured above.
+The upload term is the one most often left out. On 2026-11-13 an 8.4 MB raw-extent input added 29.6 s to `launch` (run `1794597286400818219-efba4fcf`: 51.1 s in total against a predicted 23 s), and a 2.1 MB input added 7.6 s (run `1794597791506349833-a4fde388`). The image's own work runs inside the runner's wait (`session_seconds` of the plan's watchdog: 60 s for an image whose marker carries no time, `RUN_SECONDS` in `apps/os/host.py`), which starts when the image does; the upload comes before it. A preserving run adds its two DRAM transfers, as measured above.
 
 ### Build, package, submit and wait
 
-Four commands take a source tree to a board result. None needs a script of its own:
+Three commands take a source tree to a board result. None needs a script of its own:
 
 ```sh
 python3 tools/configure.py SRC BUILD -DSUNSTONE_A733_OS=ON ...        # every pinned dependency path
 PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build BUILD --target sunstone-a733-os -j8
-python3 tools/session.py build BUILD/sunstone-a733-os.elf --out DIR --input IN0 --input IN1 \
-    [--npu BOUNDS.json] [--decoder FILE]
 python3 tools/board.py submit BUILD/sunstone-a733-os.elf --kind cpu-return --port any --worker NAME \
-    --template DIR/template --hypothesis TEXT --reference PATH#ANCHOR --wait
+    --input model.nb=IN0 --input IN1 [--decoder FILE] --hypothesis TEXT --reference PATH#ANCHOR --wait
 ```
 
 `tools/configure.py` takes the dependency paths from `sources.lock.json` through
 `checks/image_dependencies.py`, and refuses with the fetch command when one is
-missing. `tools/session.py build` writes the typed session of the image: the
-image's build identity, the run description (the inputs with the addresses the
-host chose, the outputs, the run deadline, the return
-reserve and the result capacity), the service records the image links (thermal,
-CPU clock grant, NPU), the NPU bounds of `--npu`, and the board and evidence facts of `tools/session-facts.json`.
-It uses the encoder of `apps/os/host.py`, which the runner and the host admission
-also use, and it reads no earlier queue entry. A field that no source determines
-is an error that names it; an image with a DMA service is refused because the facts file pins nothing for it.
-The session grants each device class that `--device` names when the image links its service and the facts file pins what the class needs. The GPU has no session record and needs only the device bit and the
-control profile's workload 2. The NPU is a service, not a device bit; `--npu` selects it. A named class that the image cannot serve, or whose facts the file does not pin (USB storage and keyboard, I2S and headset capture, the USB class devices, the radio), is an error that names what is missing.
-`tools/session.py check DIR [--admit]` decodes the session, compares it with the
-image and, with `--admit`, runs the image's own EL3 admission on it. An image
-whose application uses the NPU (it links an NPU entry point, `NPU_ENTRY_POINTS` in `tools/sunstone_abi.py`) needs `--npu`, a JSON object of the session's NPU
-bounds (`slots`, `in_flight`, `graphs`, `links`, `graph_bytes`, `tensor_bytes`,
-`sequences`, `observe` and `graph_input`), because the image does not carry
-them; any other image refuses it.
+missing. The application reads each `--input [NAME=]PATH` as `/input/NAME` on the
+bench volume (NAME defaults to the file's own name), and writes its outputs there
+(see [Launch an OS image on the bench](#launch-an-os-image-on-the-bench)). There is
+no session to build: the image carries its code, the contract carries the run's
+identity and the volume, and the files carry the data.
 `--decoder` copies the application's decoder, which the application's own tool writes (for the graph study,
 `apps/npu-graphs/host.py`).
 `watch ENTRY_ID` waits for that entry; `watch` prints status when it changes.
@@ -174,33 +161,24 @@ board, respecting submission order among entries eligible for that board.
 
 The hypothesis is the prediction: it states the result that the diff of our code against the vendor sequence leads
 us to expect, and the runner does not compare the output with any expected value. The coordinator compares the
-decoded result with the hypothesis in review. The queue freezes the image, inputs and template bytes at submission;
-the runner refuses a claim whose frozen bytes changed. The result records the session and daemon revisions. `--input FILE` supplies each input in order. Without an
-input argument, hello-compute receives `SunstoneOS board control` followed by a
-newline. Its result is the little-endian Adler-32 checksum, a zero reserved
+decoded result with the hypothesis in review. The queue freezes the image and input bytes at submission, each input
+as `input-I/NAME` in command-line order; the runner refuses a claim whose frozen bytes changed. The result records the
+submitted and daemon revisions. Without an input argument, hello-compute receives `SunstoneOS board control` followed by a
+newline as `/input/input-0`. Its result is the little-endian Adler-32 checksum, a zero reserved
 word and the input length, packed as `<IIQ`.
 
-`--template DIR` selects a typed-session bundle containing `session.bin` and
-`input-N.bin`, or a legacy bundle containing `board/session-template.bin` and
-`assets/`. Generic images preserve typed service extents and regenerate the input
-facts. Preparation refreshes the JPEG extent's embedded board prefix with
-the outer session identity. The default CPU template supplies the
-cached board, thermal and CPU grant records. GPU ladder images use the cached
-GPU template. For the firmware ladder image the daemon loads the historical
-geometry and retirement parser from the commit recorded in its manifest
-(`fed5813f75958065ced6b252bc47729cb4874038`). The daemon applies its current
-storage classification and CPU operating-point checks to that image. The OS's generic path has no mimus dependency.
+`--template DIR` and `--records FILE` serve only the finite NPU images of `apps/npu-finite`, which keep their own
+session and build manifest. The OS's generic path has no mimus dependency.
 
-The entry inventories its image, decoder, inputs, template and host admission
-executable by SHA-256. The daemon checks them at claim. The rail helper has
+The entry inventories its image, decoder and inputs by SHA-256. The daemon checks them at claim. The rail helper has
 its own binary pin, and DRAM initialization uses the runner's training records. Status includes running entries, eligible queued entries and the last
 20 completed entries per board. `ledger.jsonl` appends each queue submission,
 start, result, withdrawal, pause and resume. Entry files and earlier evidence are retained.
 `--queue DIR`, before the subcommand, selects an isolated queue.
 
 The queue keeps each image once. An entry holds its image in up to four places: the submitted copy (`image.elf`), the
-runner's frozen copy (`run/image.elf`), the prepared bundle's copy (`run/bundle/image.elf`) and a template copy
-(`template/board/image.elf`). After a run has finished, the daemon replaces each copy with a hard link to
+runner's frozen copy (`run/image.elf`), the prepared bundle's copy (`run/bundle/image.elf`) and, in entries made before
+the session was removed, a template copy (`template/board/image.elf`). After a run has finished, the daemon replaces each copy with a hard link to
 `images/SHA256.elf` (or `.bin`) in the queue directory, and records an `images-folded` ledger event. Each path keeps its
 bytes, so nothing that the runner uploads or admits changes and no reader needs to resolve a hash. A copy is replaced
 only after its SHA-256 and size match the stored file, whose own SHA-256 is checked against its name first, and the
@@ -213,30 +191,28 @@ daemon cases of `checks/board-runner.py` check this.
 
 ## Resident completion test
 
-`--lifetime resident` selects the linked resident contract and requires
-a typed session and the immutable diagnostic marker
-from `SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH`. The default lifetime remains
-returning. A resident test uses development DRAM mode; `--preserve-dram` is
+`--lifetime resident` selects the resident expectation of the end for an OS
+image (`--kind cpu-return`). The default lifetime remains returning. USB0 is a
+core service of every OS image, so the runner reclaims a run still serving at its
+deadline with `reboot usb` (`Live.wait`, `reclaim_os`), and the four-second WDT0
+resets a hung one; no stop-on-finish profile is required. A resident test uses development DRAM mode; `--preserve-dram` is
 refused because the expected reset destroys DRAM.
 
-The launcher publishes no diagnostic deadline, an initial expiry four seconds
-after its timestamp, WDT0 mode `0x41`, configuration 1 and output 2. It requires
-zero FEL and redirect fields, timestamps immediately before one WDT0 restart,
-and verifies the readbacks. The runner creates a fresh session identity and
-authenticates the complete typed session. Its observation bound remains the
-image's session duration, 60 seconds for the hello-compute diagnostic.
+Both lifetimes use the one bench launch ([Launch an OS image on the
+bench](#launch-an-os-image-on-the-bench)). The observation bound is the image's
+run time, 60 seconds for the hello-compute diagnostic.
 
-The session ends with the OS's DEADLINE stop (power-plan D2): at its finish
+The run ends with the OS's DEADLINE stop (power-plan D2): at its finish
 time the OS runs its stop routine and EL3 writes LAST, sets the FEL request in
 GP2, disarms WDT0 and resets the system through `WDT_SRST_REG`. The card gate
 keeps LAST and stores its request record (D3); a board without the gate keeps
 the request itself. The runner recognizes that reset by the record or the
 request in GP2, since WDT0 then reads disarmed. The expected end retains
 outcome `watchdog-reset` and records `expected_reset: true`. Success requires
-the session's RTC tag, an EL3 stop on core 0 with stage `0x0111` and value
+the run's RTC tag, an EL3 stop on core 0 with stage `0x0111` and value
 `0x6004` (status 6, target DEADLINE, no overrun, faulted-owner or unparked-core
 flag), no fault or board-failure record, and no cleanup failure. Every other
-reset fails, including the WDT0 expiry with value `0x5000` that ended sessions
+reset fails, including the WDT0 expiry with value `0x5000` that ended runs
 before D2. The runner disarms WDT0 on the
 new FEL instance and reads no DRAM result or application output. The status and
 submit commands accept this exact expected end as successful.
@@ -256,66 +232,117 @@ as returning entry. Cold card boot retains stage 2's static-OFF contract.
   `~/.config/sunstoneos/wifi`. A missing file, a directory that is not mode 0700, a file that is not a plain mode 0600
   file owned by the user, or a fingerprint that differs from the submitted one refuses the run as
   `refused-before-launch` with the reason. The result carries `wifi: {name, fingerprint}`.
-- The image must link `ss_wifi_credential`; any other image is refused before device access.
-- At launch the runner uploads the 256-byte record to `0x43004000` as a separate transfer, after the image's uploads.
-  The source and the readback are anonymous memory files, so the record is written to no file, and it is compared
-  in memory. The host copy is zeroed after the upload and the result records `wifi_delivered`. A preserving run
-  includes the record's extent in its saved and restored DRAM.
+- The image must link `os_wifi_card_load`, the loader of the card's network files; any other image is refused before
+  device access.
+- The bench volume reserves `/sunstone/wifi/NAME` as 260 zero bytes (`CARD_FILE_BYTES`: the 256-byte record and the
+  network's priority), so the bundle holds no credential byte. At launch, after the volume's upload, the runner writes
+  the file's bytes (`card_file` of `tools/wifi-credential.py`) into the file's cluster as a separate transfer. The
+  source and the readback are anonymous memory files, so the bytes are written to no file, and they are compared in
+  memory. The host copy is zeroed after the upload and the result records `wifi_delivered`.
+- On every exit of the run the runner writes the cluster with zeros and reads it back (`credential_wipe`:
+  `wiped-by-os` when it already read zero, else `zeroed-by-runner`). If that cannot run, a marker under the queue's
+  `credential-residue` directory keeps the port's next credential run from starting until a zero write succeeds.
 
-An association run without `--wifi` requires an image that links the card
-configuration loader. The runner checks the same radio grant and workload,
-initializes the record to zero, and verifies the wipe after the run. This
-prevents a record left in DRAM from taking precedence over the card.
+A run whose radio stage associates (`--radio-stage-limit` 5 to 8) needs `--wifi`: on the bench the OS reads its networks
+only from the volume. A boot-once card run reads the card's own `/sunstone/wifi` files.
 
-## The runner checks the image's own admission before the board
+## Launch an OS image on the bench
 
-`check` and `submit` run, on the host, the same EL3 admission code the image runs
-([host_admission.py](../tools/host_admission.py)). The tool builds
-`a733_smp_contract_refusal` and `os_session_decode_why` (`apps/os/admission.c`
-or its cpu-return copy, `apps/os/session.c`, `apps/board/admission.c`) with the
-compile definitions of the image's own configured build, links the image's build
-ID, and runs them on the exact session bytes the runner
-uploads and the contract the launcher completes (arming time, startup, the
-session's lifetime). A refusal stops `check` and `submit` before any device access
-and names the term the board's stop would name:
+An OS image on the bench is its load segments, the bench volume and one contract. `check` builds the same plan offline
+from captured board words (`--state`), and the runner builds it again under the port lock (`tools/board_images.py`
+`bench_plan`). The uploads, in order:
 
-    EL3 admission would stop the board with a733_smp_stop(1, 0x168): session_decode (run_deadline);
-    run_us 300000000 plus return_reserve_us 5000000 exceeds the 60 s session lifetime by 245000000 us;
-    the decoder needs a lifetime of at least 305 s, and tools/session.py derives 308 s with the 1 s startup and
-    2 s setup allowance
+| Address | Upload | Notes |
+| --- | --- | --- |
+| each `PT_LOAD` address | the image's segments | `tools/check-a733-smp.py` `image_parts` |
+| the volume base | `volume.bin`, the bench volume up to its last used cluster | [The bench volume](#the-bench-volume) |
+| `0x42000000` | 16 KiB of zeros, the result page | |
+| `0x42004000` | `contract.bin`, the 4 KiB contract page | below |
+| `0x52d00` | 8 bytes of zeros, the launcher's report word | |
+| `0x52000` | `launch.bin`, at most `0xc00` bytes | `apps/os/bench-launch.c` with `platform/a733-smp-observe/launch.S` |
 
-`submit` builds the session from the frozen inputs with the recorded board words
-(`board_images.offline_words`) in place of a live read. The result is stored in
-the queue entry as `preflight`, copied into the run's `result.json`, and printed.
-The harness uses the CMake definitions and build identity of the submitted ELF.
-It compiles the admission sources and headers in the detached session tree.
-The cache key includes the ELF digest and the session commit. The entry keeps
-the executable that admitted the image so the runner can test fresh board words
-with the same code. [Host admission checks](../checks/admission-preflight.py)
+The contract is `struct a733_smp_contract` (`platform/a733-smp-cached/boot.h`, 224 bytes) as the runner writes it:
+magic 0, version 3, size 224, a random odd 62-bit epoch, generation and lease (the epoch's low 16 bits tag the RTC
+breadcrumbs), `inverse_generation`, the image's build ID, and three words that the OS names through a union over
+`reserved[0..2]`: `boot_source` 2 (bench; 1 is a card boot), `volume_base` and `volume_bytes`. The timing and watchdog
+words and the FEL and redirect words are zero.
 
-An EL3 refusal stops admission. If the executable or recorded board words are
-unavailable, `--no-preflight REASON` records why the coordinator can proceed.
-Image inspection, hardware prerequisites and storage approval still apply.
-Native probes and the pinned rail helper have their own admission contracts.
+The runner then arms WDT0 over FEL in mode `0x41` (a four-second reset, configuration 1, output 2; `Live.arm`) and
+executes `exe 0x52000`. The launcher, in AArch32 on CPU0:
+
+1. requires CNTFRQ to be zero or 24 MHz;
+2. requires the contract to be the unpublished version-3 bench contract above, with nonzero identities;
+3. requires the FEL request and redirect words (`0x070501c0`, `0x070501c4`, `0x070501d4`, RTC GP2 `0x07090108`) to be
+   zero, so that a watchdog reset takes the ROM's path back to FEL;
+4. requires WDT0 to hold mode `0x41`, configuration 1 and output 2, restarts it (`0x14af` to `0x0205000c`), which starts
+   the window at `armed_at`, and requires the same words again;
+5. writes `armed_at`, `startup_deadline` = `armed_at` + `A733_BOARD_STARTUP_SECONDS`, `diagnostic_deadline` =
+   `UINT64_MAX` (none), `expires_at` = `armed_at` + 4 s and the watchdog words, then publishes the magic
+   `A733_OS_CONTRACT_MAGIC`;
+6. returns to `launch.S`, which sets RVBAR to `0x41000000`; the last check requires that RVBAR and that the reset
+   follows the restart within 1 ms, writes 9 to the report word, and the RMR warm reset enters the image at EL3 in
+   AArch64.
+
+Any refusal writes its step (1 to 8) to the report word and parks the core; the armed WDT0 then resets the board to FEL
+within four seconds. The image's EL3 admission checks the published contract again. `checks/board-runner.py` runs the
+launcher's own instructions (`bench_launcher_cases`) on the contract the runner writes and on each refused variant.
+
+The run is bounded by the runner's wait (`session_seconds` of the plan's watchdog, 60 s for an image whose marker
+carries no time), after which a still-serving OS is reclaimed with `reboot usb`, and by WDT0, which the OS restarts while
+it runs. An OS image whose application links a USB host class entry point (`USB_HOST_ENTRY_POINTS` in
+`tools/board_images.py`) is a USB class launch and needs `--approved-by coordinator`.
+
+What the runner no longer checks, and why: it builds no session, so there is no host admission of one, no
+device-grant, card-write-grant or CPU-grant admission and no session lifetime. The OS starts its optional services
+when the application opens them, bounds each wait by the operation's own timeout, and opens the SD card for writing only
+when asked (`--storage-write`, still classified and approved by `tools/storage_bounds.py`). The rails are restored after
+every normal return unless `--no-restore-rails`.
+
+## The bench volume
+
+The volume is a FAT32 disk built in memory (`tools/fat32_image.py`): an MBR with one partition of type `0x0c` at
+sector 1, as the OS's `fwr_probe` expects, and one FAT. It holds:
+
+- `/input/NAME` for each `--input [NAME=]PATH`, in command-line order;
+- `/input` and `/output`, the directory the application writes its outputs to;
+- `/sunstone/wifi/NAME` for `--wifi NAME`, reserved as zero bytes ([Deliver a Wi-Fi credential](#deliver-a-wi-fi-credential));
+- `/sunstone/firmware/radio-profile.bin` and the four radio firmware blobs it names, for an image whose catalogue pins
+  one of the known firmware sets (every OS image links the radio owner, an optional service). The profile is the one a
+  card run uses, with the firmware addresses zero: the OS reads the blobs from the files.
+
+The size is the files (each rounded to 512 bytes, plus 512 for its entries) plus a margin of 32 MiB for outputs,
+rounded up to 2 MiB, and at least the smallest FAT32 volume (65,541 clusters of 512 bytes, about 33 MB). The runner
+cannot know how much an application writes, so the margin is a default, not a bound: free clusters cost DRAM only, as
+they are not uploaded, and a run that writes more passes `--volume-mib N` (an even number of MiB). The cluster size is
+the largest that keeps at least 65,541 clusters, which keeps the FAT between 256 and 512 KiB up to 2 GiB; the FAT is
+uploaded whole.
+
+The volume lies at the lowest 2 MiB-aligned base, below 4 GiB (the reach of FEL's 32-bit addresses), that overlaps none
+of the image's load segments or application extents, the OS image RAM and monitor block (`0x41000000` to
+`0x42200000`) and stage 2's window (`0x47000000` to `0x47400000`); it tries the run-data window, then level-1 slot 1,
+then the upper memory (`tools/memory_layout.py`). A preserving run backs up the whole volume, since the OS may write
+anywhere in it. Results come back over USB0; files the application wrote under `/output` are read back the same way.
+`checks/fat32-image.py` mounts volumes of four sizes with the OS's own FAT32 code and `fsck.fat`, and writes and reads
+back an output.
 
 ### Source revisions for a queued run
 
 Each entry names two Git commits. The daemon commit owns the physical board.
-The submitted commit owns the session and application formats. A queued entry
+The submitted commit owns the application formats. A queued entry
 uses detached copies of those commits even if either working branch moves.
 
 | Source used by the runner | Files and reason |
 | --- | --- |
 | Daemon | The queue, USB access and power control, DRAM initialization and ownership, watchdog and ROM return, rail and clock checks, DMA authority, storage classification and approvals, boot-chain recovery, and the SRAM launchers decide which physical operations may take place. These checks use the daemon's own parsers and operating-point table. |
 | Daemon | The native probe, finite NPU and CPU-return host validators select physical read addresses or authorize restoration after retirement. Their mandatory receipts and linked memory bounds belong to the same revision as the transport. |
-| Submitted commit | The OS session producer, application record encoder, image-specific EL3 admission harness, its C units and headers, optional result decoders and application ABI describe the image's input and output. This includes `include/sunstone_app.h`, the counter clock interfaces and network headers. |
-| Both | A record reader can serve two callers. For example, the session producer uses its own `apps/os/host.py` to encode grants. The daemon reads the resulting bytes with its own copy before permitting a CPU clock transition. A decoder that reads an application result cannot authorize DRAM restoration. |
+| Daemon | The bench launch: the launcher (`apps/os/bench-launch.c`), the contract it completes and the bench volume (`tools/fat32_image.py`). |
+| Submitted commit | Optional result decoders and the application ABI describe the image's output. This includes `include/sunstone_app.h`, the counter clock interfaces and network headers. |
+| Both | A record reader can serve two callers. A decoder that reads an application result cannot authorize DRAM restoration. |
 
 The [board policy paths](../tools/board-policy-paths.txt) list the files whose
 contents must agree, grouped by the decision each protects. This classification
 also covers physical drivers and launcher inputs outside the host import
-closure. All other files in the session closure belong to the submitted commit
-for session work. Where a policy module uses one of those files, it resolves it
+closure. All other files belong to the submitted commit. Where a policy module uses one of those files, it resolves it
 inside the daemon copy. The runner reports each differing policy path before it
 publishes the entry.
 
@@ -327,34 +354,20 @@ daemon's revision, in `policy-approvals.json` in the queue
 directory. Admission and the claim admit a committed difference whose content
 matches an approved object ID. Any later edit of that file, and any uncommitted
 change, is refused again. Approval admits the reviewed content into the
-submitted image and session; the daemon still executes its own runner code. Physical helpers, the launcher and its linker script, and
+submitted image; the daemon still executes its own runner code. Physical helpers, the launcher and its linker script, and
 native retirement validators always execute from reviewed sources. Queue
 bookkeeping (`board_image_store`, `gate_slots`, `host_priority`, `host_space`
 and `host_evidence`) also runs with the daemon.
 
-Among the remaining Python sources, `apps/os/prepare.py` and `apps/os/host.py`
-build the typed records, and `tools/session.py` builds the input template.
 The application decoder reads its repository-relative data from the submitted
-tree. A generated standalone decoder travels with the entry. The C admission
-units and transitively included application, driver, network and platform
-headers supply the image's sizes, constants and declarations to the host build.
-This rule covers the remaining headers under `include/`, `apps/` and
-`network/`, including the transitive radio, storage, accelerator and network
-declarations. The remaining driver units define NPU declarations, storage
-digests and thermal record data. Their use in the image or admission build
-follows the submitted sources.
+tree. A generated standalone decoder travels with the entry. The CPU
+qualification, thermal, GPU and NPU report readers used during physical capture
+come from the daemon's return validator. Application payload and radio result
+decoding use the submitted revision.
 
-The closure also reaches build tools through path literals. The storage session
-and TOC packagers, the image linker and the NPU model table describe packaged
-inputs. For a boot-slot identity check the daemon uses its own card flattener.
-The CPU qualification, thermal, GPU and NPU report readers used during physical
-capture come from the daemon's return validator. Application payload and radio
-result decoding use the submitted revision.
-
-The queue assumes trusted local developers. Session producers, host admission
-executables and Python decoders run under the board user's account. The file
-comparison enforces revision consistency for reviewed board policy. The
-physical runner also checks the encoded grants and input ranges.
+The queue assumes trusted local developers. Python decoders run under the board
+user's account. The file comparison enforces revision consistency for reviewed
+board policy.
 
 ### The daemon follows main between runs
 
@@ -373,21 +386,18 @@ this protocol needs one coordinator restart while the queue is idle.
 
 ### The recorded board words
 
-The offline build needs board words that a live run reads under the port lock:
-the CPU, thermal and clock state words of the session (with the PF pin bank's withstand mode, level and supply selector at `0x02000040`, `0x02000048` and `0x02000070`, read just before launch), and the NPU entry state (the
+An offline `check` needs board words that a live run reads under the port lock:
+the CPU, thermal and clock state words (with the PF pin bank's withstand mode, level and supply selector at `0x02000040`, `0x02000048` and `0x02000070`, read just before launch), and the NPU entry state (the
 three entry gates at `0x070101ac`, `0x020025c0`, `0x020025e0` and the two PCK4
-words at `0x07064000` and `0x07064008`). The runner keeps them in
+words at `0x07064000` and `0x07064008`). `--state FILE` supplies them from a run's
+`state-after.json`. The runner also keeps them in
 `~/.cache/sunstoneos/board-words.json`, each with the run that read it, and
 refreshes the file whenever a run completes: the NPU entry state from the
-result's `npu_on_admission` when its status is ON, and the session state words
+result's `npu_on_admission` when its status is ON, and the state words
 from `live_words` when the run returned. A refused entry state never refreshes
-the file. When the file does not exist, the first pre-flight builds it from the
-finished runs already in the queue. The evidence capture of the CPU thermal state
-is the base the recorded words are laid over. The words are consistency inputs,
-not liveness: admission validates them against each other. A machine with no
-finished run that read the NPU entry state, and so no recorded gate words, has
-to take one fresh read from the board (the first NPU run, with
-`--no-preflight`) before its NPU images pre-flight.
+the file. The evidence capture of the CPU thermal state is the base the recorded
+words are laid over. The words are consistency inputs, not liveness: the state
+check (`tools/board_state.py state_check`) validates them against each other.
 
 ## Board runs keep their timing while the gate runs
 
@@ -478,9 +488,9 @@ time. A wait for a new instance extends by 30 s once an instance has enumerated
 but udev's permission grant is late. Ordinary returning images use their
 breadcrumb contract and the existing RTC watchdog clock.
 
-Preparation creates fresh session identities, checks the native allocations and
-CPU grants, and builds the SRAM launcher for the image's watchdog mode and
-session lifetime. Every upload is verified before the image is launched, by
+Preparation creates fresh run identities, checks the native allocations, builds
+the bench volume and the contract, and builds the one SRAM launcher (see
+[Launch an OS image on the bench](#launch-an-os-image-on-the-bench)). Every upload is verified before the image is launched, by
 reading it back or by an on-board digest (see
 [Verify uploads by digest](#verify-uploads-by-digest)). WDT0 supervises DRAM
 helpers, rail normalization and the submitted image. The returned watchdog state
@@ -499,7 +509,7 @@ The FEL loader in the boot ROM is a USB full-speed device (12 Mbit/s). It moves
 about 0.56 MB/s in each direction: in the DRAM stage of a run on 2026-11-12, the
 246,776 bytes of boot0 and its entry code took 0.442 s to write and 0.442 s to
 read back. Reading every upload back therefore doubles the upload time. A speech
-recognition session that uploads about 44 MB of image, session and inputs spends
+recognition run that uploaded about 44 MB of image, session and inputs spent
 about 155 s of its 170 s run in the `launch` stage, about 79 s of it reading
 bytes back.
 
@@ -512,7 +522,7 @@ follows:
    ([boot/a733/upload-digest.S](../boot/a733/upload-digest.S)), 1,152 bytes of
    A32 code, and uploads it with a readback to `0x52000`, the start of the
    launcher's SRAM reservation (`0x52000..0x52d80`).
-2. It writes the image segments, session, inputs and other DRAM uploads without
+2. It writes the image segments, the bench volume and other DRAM uploads without
    reading them back.
 3. For each batch of ranges, it arms WDT0 in mode `0xb1` (16 s), writes the
    request block at `0x52800`, executes the helper and reads the block back,
@@ -578,13 +588,10 @@ under Unicorn against hashlib and holds it to the accesses described in its
 source; [checks/board-runner.py](../checks/board-runner.py) runs both modes on
 the fake board, including a flipped byte and a short write.
 
-The images authenticate only part of what they receive. EL3 admission checks the
-typed session's SHA-256 against the contract, the radio service checks its
-profile against a digest the session carries, and the OS application checks
-each input's SHA-256 before the application starts (`ss_fail(0x753)`,
-which the runner reports as an image failure). The image's load segments are
-bound only by the 32-byte build identity that the contract names. The contract,
-the request, the launcher and the zeroed result and report pages have field or
+The images authenticate only part of what they receive. The image's load
+segments are bound only by the 32-byte build identity that the contract names;
+the bench volume is checked by the OS's FAT32 mount and nothing more. The
+contract, the launcher and the zeroed result and report pages have field or
 sentinel checks at most. The runner's verification therefore covers every
 upload itself, before launch.
 
@@ -709,9 +716,9 @@ change a pause; `$board resume PORT` does.
 
 The reviewed operating points are CPU-L 1794 MHz at 1000 mV, CPU-B 2002 MHz at
 1050 mV, GPU 1008 MHz at 960 mV and NPU 852 MHz at 800 mV. The rail helper's
-normalization point is 800 mV. Image descriptors and CPU session grants outside
-that set require `--approved-by coordinator`. The flag does not bypass native
-speed-bin, clock, voltage or session checks.
+normalization point is 800 mV. Image descriptors outside that set require
+`--approved-by coordinator`. The flag does not bypass native speed-bin, clock or
+voltage checks.
 
 Native probes follow [the probe contract](board-probe-contract.md) and use
 `board.py check` for host-only admission. A raw watchdog-reset diagnostic
@@ -722,16 +729,15 @@ intent and any operating points.
 Declarations describe a reviewed probe; they do not establish electrical facts.
 
 Storage-write intent requires coordinator approval. This runner does not create
-storage grants or execute storage-write sessions, even with that flag. Those
+storage grants or execute storage-write runs, even with that flag. Those
 operations remain in the existing backup-first update path and must meet
 [goal section 4](goal.md). Read-only execution grants no card or NVMe writes.
 
 `--kind npu` supports two returning image formats. Generic OS images require
 both the returning watchdog contract and an application that uses the NPU
-(it links an NPU entry point), and use
-typed service sessions. `--host-tree` selects the commit for session production
-and application decoding. The daemon verifies retirement with its own parser.
-With `--preserve-dram`, before image uploads the runner saves the image and monitor DRAM, uploaded input spans and the linked NPU pool. It merges
+(it links an NPU entry point), and launch on the bench like any OS image.
+`--host-tree` selects the commit for application decoding. The daemon verifies retirement with its own parser.
+With `--preserve-dram`, before image uploads the runner saves the image and monitor DRAM, the whole bench volume and the linked NPU pool. It merges
 overlapping preservation spans and refuses uploads outside protected DRAM or
 the launcher SRAM reservation. Backups use chunks of at most four MiB with
 SHA-256 hashes.
@@ -833,12 +839,12 @@ in seconds from the arming of WDT0:
 | `start_s` | 3 | the software reset request's bound |
 | `gate_watchdog_s` | 16 | the gate's cold-path WDT0 (`0xb1`), which covers boot0, DRAM training (about 5.1 s) and the package load |
 | `slot_load_s` | 30 | the stage-2 loader's bound for the whole slot load |
-| `resident_session_s` | the image's session duration, 60 for the hello-compute diagnostic | the watchdog marker the image declares, as for `--lifetime resident` |
+| `resident_session_s` | the image's run time, 60 for the hello-compute diagnostic | the watchdog marker the image declares, as for `--lifetime resident` |
 | `stop_s` | 23 | the OS's stop after the finish time: six quiesce classes and the park of cores 1-7 at the shared 3 s bound (`OS_FAILURE_RETURN_US`, chosen) and the console reply's 2 s drain; an image whose owners declare longer bounds can end unresolved |
 | `reset_fallback_s` | 16 | EL3's WDT0 `0xb1` arming if its software reset does not come |
 | `margin_s` | 10 | FEL re-enumeration, as in every other wait |
 
-The total is 158 s for a 60 s session. A board that has not reappeared by then
+The total is 158 s for a 60 s run. A board that has not reappeared by then
 is a no-return: the instance is quarantined, the port pauses, and the runner
 never retries or resets again.
 
@@ -856,12 +862,12 @@ after a `reboot usb` over USB0) and no fault; the outcome is then `watchdog-rese
 OS USB0 device (the ROM's IDs with bcdDevice `0x0100`) appears on the port
 with access, the runner runs each command over USB0 on a newly opened channel
 (`tools/usb0_console.py`, `SS_HOST_CONSOLE_OP` in
-`include/sunstone_session.h`), then sends a request the OS must refuse, then
+`include/sunstone_app.h`), then sends a request the OS must refuse, then
 runs the first command again. Each step is bounded by 10 s and all of them by
 the boot's deadline. `boot_once.usb0_run` records each step's exit status and
 output, the refusal's reason, or the first failure, which ends the steps. The
 wait, its deadline and the pass rule are those of the same boot without the
-option. The slot's session must grant `usb-device`. The step `@stall` sends
+option. The step `@stall` sends
 usb0-hold's stall request (`apps/usb0-hold/main.c`, operation `0x10`): the image
 replies and stops reporting, WDT0 resets the board, and the steps go on with
 the OS device of the next boot (`recovered_s`) or end when FEL appears first.
@@ -877,12 +883,9 @@ in `tools/board.py`); a boot-once wait whose deadline finds the OS still
 serving does the same once. The wait for FEL is the stop's bound plus the
 gate's `0xb1` interval and the 10 s margin, because a stop that hangs ends in
 WDT0's reset and the gate's warm path. The result lists each reclaim under
-`reclaimed` (phase `contact` or `deadline`). A boot-once run passes after a
-deadline reclaim with the `reboot usb` stop only when the slot session has no
-end; a bounded session that needed one did not end itself and fails. A
-resident boot-once run without the stop-on-finish profile needs a slot
-session that bounds the run or grants `usb-device`, so that it can be
-reclaimed.
+`reclaimed` (phase `contact` or `deadline`). The slot's OS has no end of its
+own, so a boot-once run passes after a deadline reclaim with the `reboot usb`
+stop.
 
 `--boot-once-measure os` adds to a boot-once run the measurement of the OS
 row's WDT0 arming after boot0 ([card-boot-chain.md](designs/card-boot-chain.md),
@@ -1002,9 +1005,7 @@ establish whether VBUS is touched. No control image or OS class image is frozen
 while these prerequisites remain unresolved. A watchdog reset records failure
 and loses DRAM; it does not authorize reading retained application output.
 
-The generic session parser accepts an optional USB memory extent only with the
-fixed `0x42200000..0x42a00000` arena and `0x7a000000` application alias. Its digest
-does not establish RAM ownership. Backup geometry includes that arena only when
+Backup geometry includes the fixed `0x42200000..0x42a00000` USB memory arena only when
 the actual writable, non-executable `.uncached_pool` load allocation and strong
 linker bounds cover the exact range. Application result bounds remain unchanged.
 

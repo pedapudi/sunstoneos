@@ -97,9 +97,10 @@ and then the rows at the address the head holds.
 The image itself compiles no lifetime: its watchdog marker (version 3) leaves the
 lifetime word zero, and the runner takes the lifetime from the session.
 
-`tools/session.py build` writes the lifetime given with `--lifetime-seconds`, or
-by default the one [session_lifetime.py](../tools/session_lifetime.py) derives
-from the run's deadlines:
+Until 2026-12-13 `tools/session.py build` wrote the lifetime given with `--lifetime-seconds`, or
+by default the one `tools/session_lifetime.py` derived from the run's deadlines (both removed with the session; the bench
+launch publishes no diagnostic deadline, and the runner waits `--run-seconds`, see
+[Launch an OS image on the bench](board-runner.md#launch-an-os-image-on-the-bench)):
 
     lifetime = max(60 s, ceil(1 s startup + 2 s setup + run_us + return_reserve_us))
 

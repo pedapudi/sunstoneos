@@ -57,3 +57,13 @@ run = subprocess.run([str(binary), str(args.output/'profile.bin'), str(args.firm
 sys.stdout.write(run.stdout + run.stderr)
 assert run.returncode == 0 and 'PASS' in run.stdout
 assert len(uploads) == 5 and uploads[0][0] == prep.PROFILE_ADDRESS
+# The volume form carries the same profile for the board facts the session prefix above held, with each firmware image
+# named by its size alone (address 0), and the four images as files of the catalogue's names.
+import hashlib
+files = dict(prep.volume_files(firmware_dir=args.firmware))
+volume = files.pop(prep.VOLUME_DIRECTORY + '/radio-profile.bin')
+named = bytearray(prep.apply(bytearray(prefix), hashlib.sha256(prep.REFERENCE.read_bytes()).digest(), args.firmware)[0])
+named[prep.PROFILE['firmware_address']:prep.PROFILE['firmware_address'] + 32] = bytes(32)
+assert volume == bytes(named)
+assert sorted(files.items()) == sorted((prep.VOLUME_DIRECTORY + '/' + name[len('radio-'):], data)
+                                       for _, name, data in uploads[1:])

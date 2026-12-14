@@ -19,7 +19,9 @@ from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_UN
 from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR,
                                  UC_ARM64_REG_PSTATE, UC_ARM64_REG_TPIDR_EL1)
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--image', '{elf:ret-npu-load}', '--session', '{session:ret-npu-load}', '--output', '{output}']]
+GATE_WAIVED = ('stale | runs the session decoder of the image on session bytes, which tools/gate_session.py built; the runner '
+               'no longer builds sessions (docs/board-runner.md), and the OS reads its run from the contract and the bench '
+               'volume once the session leaves the OS')
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness
 import importlib.util

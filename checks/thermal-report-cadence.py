@@ -7,7 +7,7 @@ from pathlib import Path
 import struct
 from harness import refused
 ROOT=Path(__file__).resolve().parents[1]
-CHECK_INPUTS=['tools/session_lifetime.py','apps/os/thermal-report.py','apps/os/cpu-return-thermal.py','apps/os/thermal-report.h','include/FreeRTOSConfig.h']
+CHECK_INPUTS=['apps/os/thermal-report.py','apps/os/cpu-return-thermal.py','apps/os/thermal-report.h','include/FreeRTOSConfig.h']
 def load(name,path):
  spec=importlib.util.spec_from_file_location(name,path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 report=load('report_cadence',ROOT/'apps/os/thermal-report.py')
@@ -42,7 +42,7 @@ x=fixture();x['begin_us']=x['scheduled_first_us']+report.PERIOD_US+report.LATENE
 for change,expected in ((lambda x:x.update(overflow=1),'overflow'),(lambda x:x.update(recognition_ok=0),'recognition-failed'),(lambda x:x['readings'][1].update(level=2),'thermal-stop'),(lambda x:x['readings'][1].update(stale=1),'incomplete'),(lambda x:x['readings'][1].update(age_us=[1000001]*5),'incomplete')):
  x=fixture();change(x);assert classify(x)==expected
 cases.append('overflow-failure-critical-and-freshness-rules')
-ROWS=report.lifetime.thermal_rows(60)    # the table of a 60 s session; admission sizes it from the session's lifetime
+ROWS=report.thermal_rows(60)    # the table of a 60 s run (apps/os/thermal.c sizes it from the run time)
 # Both transport paths receive the same real header bytes and must classify alike.
 for version in (1,2):
  x=fixture(version=version);raw=encode(x)
