@@ -31,7 +31,6 @@ struct umem_el1_map {
     uint64_t (*split_pages)[512];      /* a zeroed 4 KiB page for each upper slot that may split */
     struct umem_policy_table split[UMEM_POLICY_UPPER_SLOTS];
     unsigned split_mask;
-    unsigned spaces;                   /* application roots copied from l1 */
 };
 
 /* kernel_slot1: the kernel's level-2 table for 0x4000_0000..0x8000_0000. */
@@ -39,9 +38,6 @@ int umem_policy_init(struct umem_el1_map *, const struct umem_cpu_ops *, uint64_
                      uint64_t (*split_pages)[512]);
 /* Register the private level-2 copy of an application space; its entries for free chunks follow every conversion. */
 void umem_policy_add_table(struct umem_el1_map *, struct umem_policy_table *);
-/* An application root now copies l1: slots that are still 1 GiB blocks can no longer split (the copies would keep the
- * block). Split the slots before any space is built. */
-void umem_policy_note_space(struct umem_el1_map *);
 /* Replace the 1 GiB block of an upper slot by a level-2 table of 2 MiB blocks with the same attributes. Boot only: no
  * other core may touch that gigabyte meanwhile. */
 int umem_policy_split(struct umem_el1_map *, unsigned slot);

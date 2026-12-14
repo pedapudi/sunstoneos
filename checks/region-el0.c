@@ -188,9 +188,7 @@ static void umem_phase(void)
     check(umem_free(&led, &mid) == 0, "free", 0, 0);
     check(umem_owner_of(&led, mid.base) == 0, "freed memory has no owner", 0, 0);
 
-    /* With roots copied from the table, a 1 GiB slot can no longer split, and a chunk that needs the split is refused. */
-    umem_policy_note_space(&el1_map);
-    check(umem_policy_split(&el1_map, 4) == -1, "no split once a root exists", 0, 0);
+    /* A conversion never splits a 1 GiB slot: a chunk in an unsplit slot is refused. */
     struct umem_buf refused;
     struct umem_request rr = {.bytes = 4096, .owner = 3, .policy = UMEM_NC, .flags = UMEM_AT, .base = 0x100000000UL};
     check(umem_alloc(&led, &rr, &refused) == UMEM_HW && attr_of(0x100000000UL) == 0xff, "an unsplit slot refuses the conversion", 0, 0);

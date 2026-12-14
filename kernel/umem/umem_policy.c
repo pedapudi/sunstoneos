@@ -16,7 +16,6 @@ int umem_policy_init(struct umem_el1_map *p, const struct umem_cpu_ops *cpu, uin
     p->l1 = l1;
     p->split_pages = split_pages;
     p->split_mask = 0;
-    p->spaces = 0;
     kernel_slot1->base = SLOT1_BASE;
     kernel_slot1->next = 0;
     p->tables = kernel_slot1;
@@ -29,11 +28,9 @@ void umem_policy_add_table(struct umem_el1_map *p, struct umem_policy_table *t)
     p->tables = t;
 }
 
-void umem_policy_note_space(struct umem_el1_map *p) { ++p->spaces; }
-
 int umem_policy_split(struct umem_el1_map *p, unsigned slot)
 {
-    if (slot < 2 || slot >= 2 + UMEM_POLICY_UPPER_SLOTS || !p->split_pages || p->spaces) return -1;
+    if (slot < 2 || slot >= 2 + UMEM_POLICY_UPPER_SLOTS || !p->split_pages) return -1;
     unsigned i = slot - 2;
     if (p->split_mask & (1u << i)) return 0;
     uint64_t block = p->l1[slot];
@@ -62,7 +59,7 @@ int umem_policy_split(struct umem_el1_map *p, unsigned slot)
 
 int umem_policy_adopt(struct umem_el1_map *p, unsigned slot, uint64_t *page)
 {
-    if (!p || !page || slot < 2 || slot >= 2 + UMEM_POLICY_UPPER_SLOTS || p->spaces || (p->l1[slot] & 3) != 3) return -1;
+    if (!p || !page || slot < 2 || slot >= 2 + UMEM_POLICY_UPPER_SLOTS || (p->l1[slot] & 3) != 3) return -1;
     unsigned i = slot - 2;
     if (p->split_mask & (1u << i)) return 0;
     uint64_t base = (uint64_t)slot << 30;

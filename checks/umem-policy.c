@@ -140,8 +140,6 @@ static void setup(void)
     private_tables[1] = (struct umem_policy_table){private_l2[1], UINT64_C(0x40000000), 0};
     umem_policy_add_table(&map, &private_tables[0]);
     umem_policy_add_table(&map, &private_tables[1]);
-    umem_policy_note_space(&map);
-    umem_policy_note_space(&map);
 }
 
 static int convert(uint64_t chunk, unsigned policy)
@@ -182,8 +180,6 @@ static void case_slot1(void)
 static void case_split(void)
 {
     setup();
-    /* Splitting is a boot step, before any application root copies the table. */
-    map.spaces = 0;
     uint64_t chunk = UINT64_C(0x100000000) + 3 * BLOCK;
     CHECK(convert(chunk, UMEM_NC) == -1, "an unsplit slot refuses", 0, 0);
     for (unsigned r = 0; r < 3; ++r) {
@@ -199,12 +195,7 @@ static void case_split(void)
     CHECK((l1[0][4] & 3) == 3 && ((l1[0][4] & ~UINT64_C(0xfff)) == (uint64_t)(uintptr_t)split_pages_storage[2]), "level-1 entry is the table", l1[0][4], 0);
     CHECK(umem_policy_split(&map, 4) == 0, "split twice", 0, 0);
     CHECK(umem_policy_split(&map, 1) == -1 && umem_policy_split(&map, 13) == -1, "slots that cannot split", 0, 0);
-    /* The application roots still hold 1 GiB blocks; the conversion would leave them write-back, so it is refused
-     * for a slot that has roots to copy. */
     setup();
-    CHECK(umem_policy_split(&map, 4) == -1, "no split once an application root exists", 0, 0);
-    setup();
-    map.spaces = 0;
     CHECK(umem_policy_split(&map, 4) == 0, "split", 0, 0);
     /* Only the kernel root and the split page remain as tables of that gigabyte; the application roots copy later. */
     watched = 0;
@@ -219,7 +210,6 @@ static void case_adopt(void)
 {
     static uint64_t area[512] __attribute__((aligned(4096)));
     setup();
-    map.spaces = 0;
     const uint64_t base = UINT64_C(0x80000000), ro = UINT64_C(3) << 6, xn = UINT64_C(3) << 53;
     for (unsigned j = 0; j < 512; ++j) area[j] = (l1[0][2] & ~UINT64_C(0x0000ffffc0000000)) | (base + j * BLOCK);
     CHECK(umem_policy_adopt(&map, 2, area) == -1, "a slot that is a block refuses", 0, 0);
@@ -239,9 +229,6 @@ static void case_adopt(void)
     watched = 0;
     CHECK(convert(base + 3 * BLOCK, UMEM_NC) == 0 && ATTR(area[3]) == 2 && ATTR(area[2]) == 1, "convert in the adopted page", 0, 0);
     CHECK((area[0] & (UINT64_C(3) << 6)) == ro && !(area[0] & xn), "the text block keeps its permissions", area[0], 0);
-    setup();
-    for (unsigned r = 0; r < 3; ++r) l1[r][2] = (uint64_t)(uintptr_t)area | 3;
-    CHECK(umem_policy_adopt(&map, 2, area) == -1, "no adoption once an application root exists", 0, 0);
 }
 
 static void case_refusals(void)
