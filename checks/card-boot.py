@@ -22,11 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/card.py', 'tools/card-boot.py', 'tools/boot-slots.py', 'tools/storage-update.py',
                 'apps/sd-backup-probe/input.py', 'checks/sd_status_fixture.py', 'tools/card_ddr_layout.py',
                 'tools/prepare-microsd-boot.py', 'tools/sunstone-image-link.py', 'tools/session_lifetime.py',
-                'drivers/clock/a733_cpu_clock.c']
+                'drivers/clock/a733_cpu_clock.c', 'tools/radio_scan_prepare.py', 'apps/cpu-npu-concurrency/npu.json']
 GATE_RUNS = [[
     '--image', '{elf:card-profile}',
     '--link-check', '{build:card-profile}/os-image/sunstone-a733-os-hello/link-check.json',
     '--cpu-image', '{elf:card-profile}', '--diagnostic-image', '{elf:resident-stop}',
+    '--npu-image', '{elf:ret-npu-load}', '--npu', '{source}/apps/cpu-npu-concurrency/npu.json',
+    '--bluetooth-image', '{elf:ret-bluetooth-check}',
     '--stage2', '{build:stage2}/a733-stage2.bin', '--stage2-elf', '{elf:stage2}',
     '--boot0', '{cache}/sources/board-boot/boot0_sdcard_orangepizero3w.fex', '--output', '{output}',
 ]]
@@ -237,12 +239,63 @@ def end_to_end(base, root):
     passed('end-to-end-%d-extents-two-generations-and-preservation' % len(result['extents']))
 
 
+def cold_from(root, image, radio_stage_limit=None, **build):
+    """A cold card session of IMAGE from a typed FEL session (tools/session.py build), as apps/os/card.py cold-session
+    makes it; with radio_stage_limit, the radio owner's session and its radio asset."""
+    session_tool.build(image, root, **build)
+    raw, asset = (root/'template/session.bin').read_bytes(), None
+    if radio_stage_limit is not None:
+        raw, asset = card.radio_cold(raw, image.read_bytes(), radio_stage_limit)
+    return card.cold_session(raw, [1, 2, 3, 4]), asset
+
+
+def cold_npu_and_bluetooth(args):
+    """The NPU record and the bluetooth device in the cold card profile (apps/os/card.py cold_profile): an NPU session with
+    a CPU grant and a Bluetooth controller session without one pass; each term the two branches add is refused, and so is
+    a CPU grant beside the radio owner (the resident CPU_CLOCK|RADIO row of apps/os/grants.c)."""
+    root = args.output/'cold-npu-bluetooth'
+    root.mkdir()
+    inputs = [write(root/('input-%d.bin' % i), b'model card input %d\n' % i) for i in range(2)]
+    raw, _ = cold_from(root/'npu', args.npu_image, npu=args.npu, inputs=inputs, clock_grant=True)
+    linked = checker.check(args.npu_image)
+    card.cold_profile(raw, args.npu_image, linked)
+    decoded = card.host.session_decode(raw)
+    npu, thermal = decoded['offsets'][card.host.NPU], decoded['offsets'][card.host.THERMAL]
+    thermal_owner, = struct.unpack_from('<Q', raw, thermal + 24)
+    board_pck, = struct.unpack_from('<I', raw, card.PCK_CLIENT)
+    edits = [('owner', 24, '<Q', 0), ('owner-is-thermal', 24, '<Q', thermal_owner), ('command-admission', 32, '<Q', 0),
+             ('supervisor', 40, '<Q', 0), ('clock-client-is-board', 48, '<I', board_pck),
+             ('pool-in-slot-extents', 64, '<2Q', (0x44000000, 0x100000))]
+    edits += [(name, offset, '32s', bytes(32)) for name, offset in card.NPU_EVIDENCE.items()]
+    for name, offset, fmt, value in edits:
+        changed = bytearray(raw)
+        struct.pack_into(fmt, changed, npu + offset, *(value if isinstance(value, tuple) else (value,)))
+        try:card.cold_profile(bytes(changed), args.npu_image, linked)
+        except ValueError:pass
+        else:raise AssertionError('Cold NPU term accepted: ' + name)
+    raw, asset = cold_from(root/'bluetooth', args.bluetooth_image, radio_stage_limit=3, devices=('bluetooth',),
+                           device_profile='radio-scan')
+    linked = checker.check(args.bluetooth_image)
+    card.cold_profile(raw, args.bluetooth_image, linked, asset)
+    refusals = {'no-radio-asset': (raw, None), 'other-radio-profile': (raw, bytes([asset[0] ^ 1]) + asset[1:])}
+    refusals['bluetooth-with-CPU-grant'] = cold_from(root/'bluetooth-cpu', args.bluetooth_image, radio_stage_limit=3,
+                                                     devices=('bluetooth',), device_profile='radio-scan', clock_grant=True)
+    for name, (changed, given) in refusals.items():
+        try:card.cold_profile(changed, args.bluetooth_image, linked, given)
+        except ValueError:pass
+        else:raise AssertionError('Cold Bluetooth term accepted: ' + name)
+    passed('cold-NPU-%d-and-Bluetooth-%d-refusals' % (len(edits), len(refusals)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('image', 'link-check', 'stage2', 'stage2-elf', 'boot0', 'output'):
         parser.add_argument('--'+name, type=Path, required=True)
     parser.add_argument('--cpu-image', type=Path, help='Optional actual image whose session takes a CPU clock grant.')
     parser.add_argument('--diagnostic-image', type=Path, help='Actual stop-on-finish ELF for the production-image refusal.')
+    parser.add_argument('--npu-image', type=Path, help='Actual NPU image for the cold NPU profile.')
+    parser.add_argument('--npu', type=Path, help="The NPU image's npu.json (tools/session.py --npu).")
+    parser.add_argument('--bluetooth-image', type=Path, help='Actual radio-owner image with the Classic profiles, for the cold Bluetooth profile.')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     base = fixture(args.output/'fixture', args)
@@ -379,6 +432,9 @@ def main():
         passed('CPU-canonical-hash-binds-perf-reserved-and-vendor-policy')
     else:
         raise AssertionError('Provide --cpu-image to cover the CPU grant ABI.')
+    if not (args.npu_image and args.npu and args.bluetooth_image):
+        raise AssertionError('Provide --npu-image, --npu and --bluetooth-image to cover the cold NPU and Bluetooth profiles.')
+    cold_npu_and_bluetooth(args)
     # The stream guard detects truncation and same-size writes before helper reuse.
     package = card.module('guard_package', 'tools/prepare-microsd-boot.py')
     with patch.object(card.os,'pread',return_value=b''):

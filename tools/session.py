@@ -453,7 +453,9 @@ def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_pr
         plan['audio'] = {'owner': owner, 'capture_samples': frames}
     selection = (DEVICE_PROFILES[device_profile][0], *PROFILE_ALTERNATIVES.get(device_profile, ())) if device_profile else ()
     if device_profile and any(granted & names[name] for name in selection):
-        if 'npu' in plan['services']:
+        # The NPU beside the radio owner is measured with the Bluetooth controller alone (apps/os/grants.c), not beside
+        # the Wi-Fi station or another profile's device.
+        if 'npu' in plan['services'] and (device_profile != 'radio-scan' or granted & names['radio']):
             raise SessionError('device profile: %s has no reviewed NPU combination' % device_profile)
         plan['device_profile'] = device_profile
     return plan
@@ -487,7 +489,9 @@ def device_profile_facts(plan, data):
         for source in RADIO_SCAN_SOURCES:
             if hashlib.sha256((ROOT / source).read_bytes()).hexdigest() != sources[source]:
                 raise SessionError('radio-scan: source hash differs for %s' % source)
-    plan['profile'] = expected
+    # The radio owner serving the Bluetooth controller alone beside the NPU (plan() admits no other device profile with
+    # the NPU) takes the NPU's board facts; the profile's own records are the radio's.
+    plan['profile'] = 'npu' if name == 'radio-scan' and 'npu' in plan['services'] else expected
     return selected
 
 

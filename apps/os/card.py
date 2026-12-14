@@ -35,6 +35,9 @@ POLICY = 'sunstone-card-boot-policy-v1'
 BUNDLE = 'sunstone-card-boot-bundle-v1'
 SCOPE = 'resident-cold-boot'
 EVIDENCE = {'qualification': 80, 'wiring': 216, 'memory': 248, 'recovery': 280}
+# The five reviewed digests of the NPU record (tools/session.py NPU: admission, clock, power, supervision, ddr).
+NPU_EVIDENCE = dict(zip(('npu_admission', 'npu_clock', 'npu_power', 'npu_supervision', 'npu_ddr'), (80, 112, 144, 176, 208)))
+PCK_CLIENT = 540     # the board prefix's PCK600 client (tools/session.py PREFIX pck_client)
 THERMAL_EVIDENCE = dict(zip(('thermal_initial', 'thermal_electrical', 'thermal_clocks', 'thermal_supervision'),
                             (40, 72, 104, 136)))
 
@@ -44,6 +47,9 @@ def module(name, path):
     value = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(value)
     return value
+
+
+SLOT_LOAD_LIMIT = module('card_memory_layout', 'tools/memory_layout.py').record()['boot_slot_load'][1]  # tools/boot-slots.py
 
 
 def sha(data):
@@ -130,9 +136,12 @@ def cold_profile(raw, image, linked, radio_asset=None):
             'Cold board prefix differs from the linked image.')
     # usb-device is the wired host channel (include/sunstone_session.h SS_HOST_CONSOLE_OP); it may join either profile.
     usb = host.abi.DEVICES['usb-device']
-    if decoded['devices'] & ~usb == host.abi.DEVICES['radio']:
-        # A radio station (radio_cold): stage 2 loads its profile and firmware from the slot (radio_asset). The resident
-        # lifetime refuses a CPU clock grant together with the radio (apps/os/grants.c).
+    station = False
+    if decoded['devices'] & ~usb in (host.abi.DEVICES['radio'], host.abi.DEVICES['bluetooth']):
+        # The radio owner (radio_cold): stage 2 loads its profile and firmware from the slot (radio_asset). With the radio
+        # device it runs the Wi-Fi station; with the bluetooth device alone it serves the Bluetooth controller with the
+        # station off. The resident lifetime refuses a CPU clock grant beside the radio owner either way (apps/os/grants.c).
+        station = decoded['devices'] & ~usb == host.abi.DEVICES['radio']
         scan = module('cold_radio', 'tools/radio_scan_prepare.py')
         address, size = struct.unpack_from('<2Q', raw, scan.SESSION['radio_profile_address'])
         digest = raw[scan.SESSION['radio_profile_digest']:scan.SESSION['radio_profile_digest'] + 32]
@@ -146,8 +155,8 @@ def cold_profile(raw, image, linked, radio_asset=None):
         require(not decoded['devices'] & ~usb and decoded['flags'] == host.BIND_SID and
                 struct.unpack_from('<I', raw, 400)[0] == 2,
                 'Card profile requires workload 2, SID binding and no device grant other than usb-device.')
-    require(set(decoded['extents']) <= {host.THERMAL, host.CPU_GRANT, host.INPUTS, host.RUN_FACT},
-            'Card profile supports only thermal, CPU, input and run records.')
+    require(set(decoded['extents']) <= {host.THERMAL, host.CPU_GRANT, host.NPU, host.INPUTS, host.RUN_FACT},
+            'Card profile supports only thermal, CPU, NPU, input and run records.')
     require(raw[80:112] == raw[280:312], 'Qualification and recovery identities differ.')
     # Pure service terms of apps/os/admission.c; physical authority remains external.
     thermal = decoded['extents'][host.THERMAL]
@@ -172,6 +181,24 @@ def cold_profile(raw, image, linked, radio_asset=None):
         require(owner and clusters == 3 and little and big and 1 <= changes <= 64 and not any(grant[64:96]),
                 'Cold CPU grant requires both clusters, a finite transition budget and zero perf/reserved bytes.')
         require(owner != thermal_owner and owner not in owners, 'Cold CPU owner aliases another provider.')
+    npu = decoded['extents'].get(host.NPU)
+    if npu is not None:
+        # The NPU's cold entry is its FEL entry: its startup requires the SRAM route, resets and PLL_NPU as reset left them
+        # (drivers/npu/a733_npu_startup.c) and stage 2 samples it among the remote writers before it reads the card
+        # (boot/a733/stage2/admission.c). The NPU and the Wi-Fi station are refused together (apps/os/grants.c). The pool
+        # comes from the OS's memory ledger, which holds the session's inputs (the slot's assets) as on a FEL entry; an
+        # explicit pool request (apps/os/npu-session.h pool_request) must lie above every slot extent.
+        require(not station, 'The NPU card profile refuses the Wi-Fi station.')
+        owner, admission, supervisor = struct.unpack_from('<3Q', npu, 24)
+        pck_client, = struct.unpack_from('<I', npu, 48)
+        pool = struct.unpack_from('<2Q', npu, 64)
+        cpu_owner = struct.unpack_from('<Q', grant, 24)[0] if grant is not None else None
+        require(owner and admission and supervisor and owner not in (thermal_owner, cpu_owner) and owner not in owners and
+                pck_client != struct.unpack_from('<I', raw, PCK_CLIENT)[0],
+                'Cold NPU owner, command admission, supervisor or clock client aliases another provider.')
+        require(all(any(npu[offset:offset + 32]) for offset in NPU_EVIDENCE.values()), 'Cold NPU evidence is missing.')
+        require(pool == (0, 0) or (pool[1] and pool[0] >= SLOT_LOAD_LIMIT),
+                'Cold NPU pool request reaches the slot extents.')
     return decoded
 
 
@@ -230,6 +257,8 @@ def policy_check(policy_raw, raw, image_sha, stage2_sha, linked, decoded, card, 
             'Cold policy SID binding differs.')
     offsets = dict(EVIDENCE)
     offsets.update({name: decoded['offsets'][host.THERMAL] + offset for name, offset in THERMAL_EVIDENCE.items()})
+    if host.NPU in decoded['extents']:
+        offsets.update({name: decoded['offsets'][host.NPU] + offset for name, offset in NPU_EVIDENCE.items()})
     require(isinstance(p['evidence'], dict) and set(p['evidence']) == set(offsets) | ({'cpu_b1'} if grant else set()),
             'Cold policy evidence set differs.')
     frozen = {}

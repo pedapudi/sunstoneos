@@ -61,7 +61,7 @@ The bit is clear from the open stage until local stop. Every way out of that win
 
 The parked paths do not restore the bit, and they never return control to the ROM: `a733_smp_stop` waits in `WFE` at EL3 with interrupts masked and writes no reset flag. Only a power removal recovers them, and that is a cold entry at `0x0`, which sets bit 1 before touching the SRAM.
 
-That bound depends on the watchdog staying disabled. A watchdog reset would re-enter the ROM without the EL3 restore, and the state of SYSCTRL after such a reset is unknown. The finite host refuses to launch when `0x02050014` bit 0 is set (`apps/npu-finite/host.py`), and the monitor refuses entry when it is set (`apps/storage-read-single-core/monitor.c`). The OS NPU profile is supervised only: configuration refuses it with the resident lifetime, whose watchdog would reset the board.
+That bound depends on the watchdog staying disabled. A watchdog reset would re-enter the ROM without the EL3 restore, and the state of SYSCTRL after such a reset is unknown. The finite host refuses to launch when `0x02050014` bit 0 is set (`apps/npu-finite/host.py`), and the monitor refuses entry when it is set (`apps/storage-read-single-core/monitor.c`). The OS also admits the NPU in the resident lifetime (the resident soak, 1797184389530580263-b2e185c4), whose watchdog can reset the board while the bit is set; what the ROM and the next entry then see is not measured ([resident NPU](resident-npu.md#card-layout-and-admission)).
 
 ## Shared SRAM use while it belongs to the NPU
 

@@ -1,6 +1,6 @@
 # Resident OS NPU application and card assets
 
-Status: **host-tested**; the resident cold-boot path has no board run (open).
+Status: **host-tested**; the resident NPU runs from FEL (resident soak, 1797184389530580263-b2e185c4); a card boot of an NPU session has no board run yet (open).
 
 The resident recorded-audio OS can run its existing finite NPU catalogue
 application alongside CPU recognition. Every image links the NPU service and admits
@@ -55,55 +55,59 @@ no per-inference model hashes, address translations or allocations.
 
 ## Card layout and admission
 
-[card.py](../../apps/os/card.py) uses the existing four-extent card format and
-[ordinary-file preparation procedure](autonomous-card-os.md). The extents are
-the linked runtime at `0x41000000`, session at `0x41f00000`, combined Mimus
-models at `0x44000000`, and recorded WAV at `0x45000000`. The model extent
-preserves the existing overlay offset of 8 MiB. The NPU pool
-`0x47400000..0x47c00000` receives no card payload: it is reserved for runtime
-model, command and tensor allocations. The loader's `0x47000000` load limit
-excludes both that pool and the stage-2 monitor reservation.
+A card slot carries the typed session that a FEL run of the same image would
+take. `apps/os/card.py cold-session` makes its cold form (zero epochs, the
+target's SID binding) and, for a radio-owner session, the radio asset; the
+session's inputs (the graph pack and its vectors) become slot assets at the
+addresses the session places them, as `tools/boot-slots.py plan` loads them,
+all below the loader's `0x47000000` limit. The NPU pool is not a slot extent:
+the OS takes it from the unified memory ledger when it admits the application
+([npu.h](../../apps/os/npu.h) `os_npu_pool_prepare`), which holds the session's
+inputs on a card entry as on a FEL entry. The session's pool request stays
+`0:0`; `card.py` refuses an explicit request below the load limit.
 
-The NPU session adds 272 bytes to the 808-byte recorded profile. Its size is
-1,080 bytes without a CPU grant and 1,176 bytes with the trailing 96-byte grant.
-The slot producer binds the generation; stage 2 checks zero persisted epochs,
-binds the board SID identity and stamps a fresh epoch into the board record
-and optional CPU grant. The linked OS then validates the complete session.
-The monitor retains its fixed 32 KiB initialized-image limit.
+`card.py cold_profile` admits the NPU record beside the thermal, CPU grant,
+input and run records. It refuses the NPU with the Wi-Fi station (the
+`NPU|STATION` row of [grants.c](../../apps/os/grants.c)), an NPU owner,
+command admission or supervisor that is zero or aliases another provider, an
+NPU clock client equal to the board's, and a missing digest among the five
+the record carries (admission, clock, power, supervision, DDR). The image's
+own admission checks the rest on entry, as on a FEL entry. For the bundle path
+(`card.py prepare`), `policy_check` binds those five digests to evidence files.
 
-The selected ShuffleNet entry contains a 964,224-byte model, a 150,528-byte
-input and a two-byte expected output. OS generation places those const,
-64-byte-aligned arrays in `.data.os_npu_assets`, which the existing linker
-collects into initialized RAM starting at `0x41200000`. Metadata and executable
-code remain in the fixed 2 MiB CODE block. The flat runtime extent includes the
-asset bytes, and startup's existing publication covers that extent. The payload
-precedes BSS, heap and device allocations and ends below the session page.
-The CPU RAM mapping is writable and non-executable; asset immutability relies
-on trusted ownership. The mapping supplies no hardware read-only protection.
+The NPU's cold entry is its FEL entry. Nothing on the card path is specific to
+the NPU:
 
-The card producer follows the actual linked model and vector pointers and
-checks their sizes and hashes against the selected catalogue entry. Runtime
-preparation authenticates the model again before copying it into the private
-NPU pool. No additional model extent or loader ABI is introduced.
-
-The cold policy binds the selected entry, catalogue digest, job count, owner,
-command admission, supervisor, clock client, pool, work deadline and operating
-point. Its five NPU records bind admission, clock, power, supervision and DDR
-reservation to the board identity, SID authority and image digest. Every
-condition reference is hashed and copied into the bundle. The existing
-supervised NPU schema remains separate from this cold authority.
-
-Cold records must establish cross-PLL disturbance qualification, watchdog-reset
-retirement of NPU activity and memory access, and exclusion of remote writers
-at the following cold entry. A normal local stop retains clock, rail, power
-domain and memory ownership; it does not prove those reset and entry facts.
-A finite period without observed writes is insufficient evidence of retirement.
-The `--model-fixture` path only exercises the producer and admission checks.
-It cannot qualify a physical installation, even when every software check
-passes.
+- The OS's NPU startup refuses unless the SRAM route, the NPU resets and
+  PLL_NPU are as a reset or a local stop left them
+  ([a733_npu_startup.c](../../drivers/npu/a733_npu_startup.c)), at every
+  entry.
+- Stage 2 samples every DMA-capable master, the NPU among them, before it
+  reads the card ([admission.c](../../boot/a733/stage2/admission.c)
+  `a733_stage2_remote_writers_excluded`; [remote writers](../remote-writers.md)).
+  This is the exclusion of remote writers at a cold entry.
+- PLL_NPU next to the raised CPU and DRAM PLLs is the same OS code on both
+  paths. FEL runs cover it: NPU 852 MHz at 800 mV with CPU-L 1794 MHz,
+  CPU-B 2002 MHz and DRAM 2040 MHz (`docs/evidence/npu.jsonl`,
+  1794505489803680032-17215a28), and the 150 s resident NPU soak
+  (1797184389530580263-b2e185c4).
+- A watchdog reset during a card boot returns to FEL through the gate's warm
+  path, and the next cold entry is a power-up or a boot-once request, which
+  both checks above re-examine. Whether a watchdog reset with NPU jobs in
+  flight leaves the SRAM route or the NPU in a state those checks refuse is a
+  FEL recovery question ([npu-sram-route.md](npu-sram-route.md)); it is not
+  answered here.
 
 ## Evidence and limits
 
-The resident build, card producer, linked stage-2 entry, cold-policy validator and the late-IRQ, runtime-fault and stopped-exemption cases are host-tested with modeled RTOS replies, counters, SID and watchdog registers. Stage-2 is 32,608 bytes with two recognition workers (160 bytes under the fixed limit) and the CPU monitor build with eight workers is 32,688 bytes (80 bytes under). The checks execute no NPU inference, reset or physical card operation, and earlier ShuffleNet inference and local-stop results do not qualify the resident cold-boot path. Figures and case counts are in [resident-npu.jsonl](../evidence/resident-npu.jsonl), records `resident-npu-selected-shufflenet-build` and `resident-npu-cpu8-build`.
+Host checks: `checks/card-boot.py` builds cold sessions of the returning NPU
+image and of the Bluetooth radio-owner image and checks that `cold_profile`
+admits them and refuses each NPU and Bluetooth term above. The 2026-10-26 build
+records in [resident-npu.jsonl](../evidence/resident-npu.jsonl) describe an
+earlier design that linked the model into the image (`.data.os_npu_assets`)
+with a fixed pool; the NPU applications now take the graph pack as session
+inputs.
 
-Open work: a physical resident cold-boot run of the NPU application, and the cold records that establish cross-PLL disturbance qualification, watchdog-reset retirement and remote-writer exclusion.
+Open work: a card boot of an NPU session on the board (the composition
+measurement's step 4 on port 3-3 is the first), and the watchdog-reset question
+above.
