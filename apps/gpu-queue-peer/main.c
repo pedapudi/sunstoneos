@@ -14,7 +14,7 @@ int gpu_queue_peer_accepted(uint32_t ticks)
 {
     TickType_t began=xTaskGetTickCount();
     while (!atomic_load_explicit(&accepted,memory_order_acquire)) {
-        if (ss_stop_requested() || xTaskGetTickCount()-began>=ticks) return 0;
+        if (xTaskGetTickCount()-began>=ticks) return 0;
         ss_progress();vTaskDelay(1);
     }
     return 1;
@@ -23,7 +23,7 @@ int gpu_queue_peer_wait(uint32_t ticks)
 {
     TickType_t began=xTaskGetTickCount();
     while (!atomic_load_explicit(&completed,memory_order_acquire)) {
-        if (ss_stop_requested() || xTaskGetTickCount()-began>=ticks) return 0;
+        if (xTaskGetTickCount()-began>=ticks) return 0;
         ss_progress();vTaskDelay(1);
     }
     return 1;
@@ -37,7 +37,7 @@ static int submit(struct gpu_queue_context c,const struct gpu_queue_job *job,uin
     TickType_t began=xTaskGetTickCount();
     int r;
     while ((r=gpu_queue_submit(c,job))==GPU_QUEUE_PARKED) {
-        if (ss_stop_requested() || xTaskGetTickCount()-began>=ticks) return r;
+        if (xTaskGetTickCount()-began>=ticks) return r;
         ss_progress();vTaskDelay(1);
     }
     return r;
@@ -45,7 +45,6 @@ static int submit(struct gpu_queue_context c,const struct gpu_queue_job *job,uin
 void gpu_queue_peer_main(void)
 {
     while (!atomic_load_explicit(&released,memory_order_acquire)) {
-        if (ss_stop_requested()) ss_fail(0x761);
         ss_progress();vTaskDelay(1);
     }
     struct gpu_queue_context c;

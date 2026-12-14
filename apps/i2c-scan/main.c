@@ -94,7 +94,6 @@ void i2c_scan_main(void)
     /* The CPU clock owner raises both clusters while the application starts. Like the other CPU-return applications,
      * scan only once it has finished and the thermal policy is not throttling, so the scan sees a settled system. */
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_stop_requested())ss_fail(0x1c20);
         ss_progress();
         ss_usb_wait(1000);
     }

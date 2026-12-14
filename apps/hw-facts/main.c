@@ -20,7 +20,7 @@ void hw_facts_main(void)
 {
     const unsigned all = (1u << HWF_CORES) - 1;
     for (unsigned waits = 0; __atomic_load_n(&hwf_table.header.done_mask, __ATOMIC_ACQUIRE) != all; ++waits) {
-        if (ss_stop_requested() || waits > 1000000) ss_fail(0xfac1);
+        if (waits > 1000000) ss_fail(0xfac1);
         ss_progress();
     }
     ss_finish(&hwf_table, sizeof(hwf_table));

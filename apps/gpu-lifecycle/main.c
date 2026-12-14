@@ -45,7 +45,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
     /* Thermal parking queues no job. Allow bounded startup or reopen settling
      * while the thermal owner runs; other results still stop the diagnostic. */
     while ((result = gpu_queue_submit(context, job)) == GPU_QUEUE_PARKED) {
-        if (ss_stop_requested() || xTaskGetTickCount() - began >= SUBMIT_WAIT_TICKS) break;
+        if (xTaskGetTickCount() - began >= SUBMIT_WAIT_TICKS) break;
         ss_progress();
         vTaskDelay(1);
     }
@@ -101,7 +101,7 @@ void gpu_lifecycle_main(void)
     ss_progress();
     for (;;) {
         const uint64_t now = ss_counter_ticks();
-        if (now < began || ss_stop_requested()) ss_fail(13);
+        if (now < began) ss_fail(13);
         if (now >= idle_until) break;
         ss_usb_wait((uint32_t)((idle_until - now + 23) / 24));
     }

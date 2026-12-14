@@ -46,7 +46,6 @@ static int finish_call(int (*call)(void))
     for (;;) {
         const int r = call();
         if (r) return r;
-        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_video_decode_wait(100000);
     }
@@ -88,7 +87,7 @@ void vdec_check_main(void)
     unsigned recorded_first = 0;
     const uint64_t began = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested() || ss_counter_ticks() - began > VD_CHECK_CLOCK_TICKS) break;
+        if (ss_counter_ticks() - began > VD_CHECK_CLOCK_TICKS) break;
         ss_progress();
         vTaskDelay(1);
     }

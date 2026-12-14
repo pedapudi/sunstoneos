@@ -44,7 +44,7 @@ void wifi_udp_check_main(void)
     if (client) xTaskNotifyGive(client);
     while (!atomic_load_explicit(&check.done, memory_order_acquire)) {
         ss_radio_status(&radio_status);
-        if (ss_stop_requested() || radio_status.done) ss_fail_value(0xa62, radio_status.stage);
+        if (radio_status.done) ss_fail_value(0xa62, radio_status.stage);
         ss_progress();
         /* The client wakes the main task when the exchange is done, the radio owner at each change of the station. */
         ss_wait_until(UINT64_MAX);

@@ -57,7 +57,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
     for (;;) {
         const int status = gpu_queue_submit_fence(context, job, fence);
         if (fence->serial || !(first && status == GPU_QUEUE_PARKED) ||
-            ss_stop_requested() || xTaskGetTickCount() - began >= WAIT_TICKS)
+            xTaskGetTickCount() - began >= WAIT_TICKS)
             return status;
         ss_progress();
         vTaskDelay(1);
@@ -223,8 +223,6 @@ void gpu_throughput_main(void)
     if (ss_main_core() != 6)
         ss_fail(1);
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested())
-            ss_fail_value(15, (uint32_t)ss_clock_ready() | ((uint32_t)ss_throttled() << 1));
         ss_progress();
         ss_wait_until(now_us() + 1000);
     }

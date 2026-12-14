@@ -81,7 +81,7 @@ static void run_phase(struct split_phase *p,unsigned mode)
         if(n>CAPACITY_CORES-done)ss_fail(0xcb40);done+=n;
     }
     if(ss_clock_ready()&&!ss_throttled())p->readiness|=2;
-    if(ss_stop_requested())ss_fail(0xcb41);ss_progress();
+    ss_progress();
 }
 void cpu_split_init(void)
 {
@@ -97,7 +97,7 @@ void cpu_split_main(void)
     controller=xTaskGetCurrentTaskHandle();
     /* Initial service startup is outside every measured job window. */
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_stop_requested())ss_fail(0xcb03);ss_progress();vTaskDelay(1);
+        ss_progress();vTaskDelay(1);
     }
     if(!top_clock(result.clock_before))ss_fail(0xcb04);
     prepare_ranges();

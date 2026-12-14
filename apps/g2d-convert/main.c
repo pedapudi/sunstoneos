@@ -172,7 +172,6 @@ static int finish_call(int (*call)(void *), void *arg)
     for (;;) {
         const int r = call(arg);
         if (r) return r;
-        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_g2d_wait(100000);
     }
@@ -295,7 +294,6 @@ void g2d_convert_main(void)
     /* The CPU clock owner finishes the boot's raise (CPU-B to its top point) before any timing; the line it
      * reports is recorded, not required. */
     while (!ss_clock_ready()) {
-        if (ss_stop_requested()) ss_fail(2);
         ss_progress();
         ss_wait_until(ss_counter_ticks() / 24 + 1000);
     }

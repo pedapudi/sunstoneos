@@ -66,7 +66,6 @@ static int finish_call(int (*call)(void))
     for (;;) {
         const int r = call();
         if (r) return r;
-        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_video_encode_wait(100000);
     }
@@ -125,7 +124,7 @@ void venc_h264_main(void)
     result.key_picture = VENC_H264_KEY;
     const uint64_t began = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested() || ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
+        if (ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
         ss_progress();
         vTaskDelay(1);
     }
@@ -143,7 +142,7 @@ void venc_h264_main(void)
             result.generate_ticks = ss_counter_ticks() - g;
             unsigned submitted = 0, reaped = 0;
             result.stream_start_ticks = ss_counter_ticks();
-            while (reaped < VENC_H264_PICTURES && !ss_stop_requested()) {
+            while (reaped < VENC_H264_PICTURES) {
                 ss_progress();
                 unsigned moved = 0;
                 while (submitted < VENC_H264_PICTURES) {

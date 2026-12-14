@@ -32,7 +32,7 @@ void rtc_crystal_init(void)
 }
 void rtc_crystal_main(void)
 {
-    while(!ss_clock_ready()||ss_throttled()){if(ss_stop_requested())ss_fail(0x1c22);ss_progress();ss_usb_wait(1000);}
+    while(!ss_clock_ready()||ss_throttled()){ss_progress();ss_usb_wait(1000);}
     report.magic=MAGIC;report.version=1;
     STEP(ss_rtc_open_with(&report.info,SS_RTC_KEEP_RC));
     ss_progress();

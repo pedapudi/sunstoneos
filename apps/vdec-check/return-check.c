@@ -15,7 +15,6 @@ static int finish_call(int (*fn)(void))
     for (;;) {
         const int result = fn();
         if (result) return result;
-        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_video_decode_wait(100000);
     }
@@ -67,7 +66,7 @@ void CHECK_MAIN(void)
     /* The clock owner reports ready before the device is opened. */
     const uint64_t ready_deadline = ss_counter_ticks() + UINT64_C(48000000);
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested() || ss_counter_ticks()>=ready_deadline) ss_fail(3);
+        if (ss_counter_ticks()>=ready_deadline) ss_fail(3);
         ss_progress();
         vTaskDelay(1);
     }

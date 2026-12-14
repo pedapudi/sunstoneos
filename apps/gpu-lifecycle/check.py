@@ -71,7 +71,7 @@ int gpu_queue_submit(struct gpu_queue_context ctx,const struct gpu_queue_job *j)
  assert(j->groups[0]==3 && j->groups[1]==1 && j->groups[2]==1 && !j->not_after_us);
  assert(j->binding[0].sync_bytes==260 && j->binding[1].sync_bytes==520);
  if(submits==fail_at){
-  if(mode==4 || mode==16 || mode==17 || ((mode==15 || mode==18) && delays<3))return GPU_QUEUE_PARKED;
+  if(mode==4 || mode==17 || ((mode==15 || mode==18) && delays<3))return GPU_QUEUE_PARKED;
   if(mode==18)return GPU_QUEUE_REFUSED;
  }
  for(unsigned i=0;i<65;++i){unsigned at=(i+j->sequence-1)%65;
@@ -102,7 +102,6 @@ uint64_t ss_counter_ticks(void){return mode==21 && idle_waits?2376:counter_ticks
 void ss_usb_wait(uint32_t us)
 {assert(creates==1 && !submits && us==(idle_waits?750000:1000000));
  counter_ticks+=(uint64_t)(idle_waits?us:250000)*24;++idle_waits;}
-int ss_stop_requested(void){return (mode==16 && delays==2) || (mode==19 && idle_waits);}
 void ss_progress(void) {}
 _Noreturn void ss_fail(uint32_t detail){terminal=detail;longjmp(done,1);}
 _Noreturn void ss_fail_value(uint32_t detail,uint32_t value)
@@ -126,21 +125,21 @@ int main(int argc,char **argv)
   submits==1 && accepted==1 && releases==1 && !waits && !closes && !opens && !recovers);
   return 0;}
 #endif
- unsigned expected=mode>=19?13:mode==15?0:mode>=16?4:mode;
+ unsigned expected=mode>=20?13:mode==15?0:mode>=17?4:mode;
  if(mode==5)expected=GPU_LIFECYCLE_RECOVERY && fail_at==1?9:5;
  if(mode==12)expected=6;if(mode==13)expected=GPU_LIFECYCLE_RECOVERY && fail_at==1?9:5;
  if(mode==14)expected=12;
  assert(terminal==expected && creates==1);
  if(!mode || mode==15){assert(submits==(GPU_LIFECYCLE_RECOVERY?2:10) && waits==submits);assert(closes==(GPU_LIFECYCLE_RECOVERY?1:10));assert(opens==(GPU_LIFECYCLE_RECOVERY?0:9));assert(recovers==GPU_LIFECYCLE_RECOVERY && releases==1 && peers==1);}
- if(mode==4 || (mode>=16 && mode<=18))assert(submits==fail_at && waits==submits-1);
- if(mode>=19)assert(!submits && !waits && idle_waits==(mode==20?0:1));
+ if(mode==4 || mode==17 || mode==18)assert(submits==fail_at && waits==submits-1);
+ if(mode>=20)assert(!submits && !waits && idle_waits==(mode==20?0:1));
  if(mode==5 || mode==6 || mode==12 || mode==13)assert(submits==fail_at && waits==fail_at);
  if(mode==7)assert(closes==fail_at);
  if(mode==8)assert(opens==fail_at && submits==fail_at);
  if(mode==9 || mode==10)assert(submits==1 && !closes);
  if(mode==11)assert(peers==1 && !closes);
  assert(attempts==submits+delays);
- assert(delays==(mode==4 || mode==17?500:mode==16?2:mode==15 || mode==18?3:0));
+ assert(delays==(mode==4 || mode==17?500:mode==15 || mode==18?3:0));
  assert(output[65]==0x12345678 && output[66]==0x87654321);return 0;
 }
 '''
@@ -153,8 +152,8 @@ for recovery in (0, 1):
     binary=a.build/('lifecycle-'+str(recovery))
     subprocess.run([a.cc,*flags,*definitions,'-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     str(a.build/'fixture.c'),str(ROOT/'apps/gpu-lifecycle/main.c'),'-o',str(binary)],check=True)
-    selected=[(mode,1) for mode in ((0,2,3,4,5,6,7,8,11,13,15,16,17,18,19,20,21) if not recovery else (0,2,3,4,5,7,9,10,11,13,14,15,16,17,18,19,20,21))]
-    selected += ([(mode,10) for mode in (4,5,6,7,12,13,15,16,17,18)] + [(8,9)] if not recovery else [(mode,2) for mode in (4,5,6,13,15,16,17,18)])
+    selected=[(mode,1) for mode in ((0,2,3,4,5,6,7,8,11,13,15,17,18,20,21) if not recovery else (0,2,3,4,5,7,9,10,11,13,14,15,17,18,20,21))]
+    selected += ([(mode,10) for mode in (4,5,6,7,12,13,15,17,18)] + [(8,9)] if not recovery else [(mode,2) for mode in (4,5,6,13,15,17,18)])
     for mode,at in selected:
         subprocess.run([str(binary),str(mode),str(at)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
         cases.append({'recovery':bool(recovery),'injected_failure':mode,'at':at})

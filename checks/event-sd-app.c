@@ -3,8 +3,8 @@
  * measure native throughput.
  * Scenarios: 0 the read and the idle second; 1 the same with every wait returning early (the idle second must still be
  * whole); 2 the owner wakes during the idle second; 3 an interrupt recheck; 4 a read fails; 5 the owner's counters are
- * unavailable (a bench boot); 6 a stop during the idle second; 7 the file is absent; 8 the file is larger than the
- * memory. */
+ * unavailable (a bench boot); 7 the file is absent; 8 the file is larger than the memory. 6 was a stop during the idle
+ * second, which the application no longer polls (the OS's stop parks it). */
 #include "sunstone_app.h"
 #include "sunstone_storage.h"
 #include <assert.h>
@@ -57,7 +57,6 @@ void ss_progress(void){}
 uint64_t ss_counter_ticks(void){return clock_us*24;}
 unsigned ss_main_core(void){return 6;}
 void ss_large_attach(void *task){assert(task==peer_handle);}
-int ss_stop_requested(void){return scenario==6&&waits;}
 int ss_memory_acquire(uint64_t bytes,unsigned flags,void **base)
 {assert(bytes==MEMORY_BYTES&&flags==(SS_MEMORY_READ|SS_MEMORY_WRITE|SS_MEMORY_CPU_ONLY));*base=BASE;return SS_MEMORY_OK;}
 int ss_file_stat(const char *path,uint64_t *size,int *directory)
@@ -114,10 +113,9 @@ int main(int argc,char **argv)
     if(!setjmp(ending))large_region_main();
     assert(!open_files);
     if(scenario==5)assert(terminal==0x1e02);
-    else if(scenario==6)assert(terminal==0x1e03);
     else assert(terminal==1);
     const int read=scenario!=4&&scenario<7;
     assert(read?file_at==FILE_BYTES&&rounds==3&&reads==13:reads==0);
-    if(read&&scenario!=5&&scenario!=6)assert(clock_us>=1000000&&stats_calls==2&&waits>=1);
+    if(read&&scenario!=5)assert(clock_us>=1000000&&stats_calls==2&&waits>=1);
     puts("PASS region read, result and precise idle observation");
 }

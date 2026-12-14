@@ -56,7 +56,7 @@ static void worker(void *argument)
     while (!atomic_load_explicit(&started, memory_order_acquire) && !atomic_load_explicit(&stopping, memory_order_acquire)) {
         ss_progress(); vTaskDelay(1);
     }
-    while (!atomic_load_explicit(&stopping, memory_order_acquire) && !ss_stop_requested()) { unit(core); ss_progress(); }
+    while (!atomic_load_explicit(&stopping, memory_order_acquire)) { unit(core); ss_progress(); }
     atomic_store_explicit(&ack[core], 1, memory_order_release);
     for (;;) vTaskSuspend(NULL);
 }
@@ -81,7 +81,7 @@ static void clock_words(uint64_t out[2])
 }
 static void live(uint64_t since, unsigned stage, uint32_t value)
 {
-    if (ss_stop_requested() || (ss_counter_ticks() - since) / 24 > REQUEST_LIMIT_US) ss_fail_value(stage, value);
+    if ((ss_counter_ticks() - since) / 24 > REQUEST_LIMIT_US) ss_fail_value(stage, value);
     ss_progress();
 }
 /* Run graph g once: the main task runs products while the NPU works, then compares every output byte. */
@@ -107,7 +107,7 @@ void npu_lifecycle_main(void)
 {
     uint64_t t = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested() || ss_counter_ticks() - t > 240000000) ss_fail_value(STAGE_CLOCK, 0);
+        if (ss_counter_ticks() - t > 240000000) ss_fail_value(STAGE_CLOCK, 0);
         vTaskDelay(1);
     }
     clock_words(receipt.clock_before);

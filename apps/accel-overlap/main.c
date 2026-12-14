@@ -205,7 +205,6 @@ static _Noreturn void fail(unsigned site, uint32_t value)
 { ss_fail_value((phase_index << 16) | (site & 0xfffu), value); }
 static void live(void)
 {
-    if (ss_stop_requested()) fail(0x001, 0);
     ss_progress();
 }
 
@@ -736,7 +735,7 @@ static void gpu_submit(void)
     const TickType_t began = xTaskGetTickCount();
     int r;
     while ((r = gpu_queue_submit(context, &gpu_job)) == GPU_QUEUE_PARKED) {
-        if (ss_stop_requested() || xTaskGetTickCount() - began >= GPU_WAIT_TICKS) break;
+        if (xTaskGetTickCount() - began >= GPU_WAIT_TICKS) break;
         ss_progress(); vTaskDelay(1);
     }
     if (r != GPU_QUEUE_OK) fail(0x040, (uint32_t)r);

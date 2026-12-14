@@ -144,7 +144,6 @@ static void run(uint32_t mask, unsigned fill, unsigned mode, unsigned stagger)
         if (counter() > deadline) ss_fail(0xc720 | fill);
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
     }
-    if (ss_stop_requested()) ss_fail(0xc730);
     ss_progress();
 }
 void dram_scaling_main(void)
@@ -154,7 +153,6 @@ void dram_scaling_main(void)
     if (ss_memory_acquire(DS_BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(0xc703);
     buffer = taken;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested()) ss_fail(0xc704);
         ss_progress();
         vTaskDelay(1);
     }

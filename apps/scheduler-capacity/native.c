@@ -50,7 +50,7 @@ void cpu_capacity_main(void)
 {
     controller=xTaskGetCurrentTaskHandle();
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_stop_requested())ss_fail(0xca03);ss_progress();vTaskDelay(1);
+        ss_progress();vTaskDelay(1);
     }
     result.magic=CAPACITY_MAGIC;
     __asm__ volatile("mrs %0,cntfrq_el0":"=r"(result.counter_hz));
@@ -66,7 +66,6 @@ void cpu_capacity_main(void)
         if(ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(1000))!=1)ss_fail(0xca40|core);
         if(ss_clock_info(c->clock_after,sizeof(c->clock_after))<=0)ss_fail(0xca50|core);
         c->readiness|=(ss_clock_ready()?4u:0u)|(!ss_throttled()?8u:0u);
-        if(ss_stop_requested())ss_fail(0xca60|core);
         ss_progress();
     }
     ss_activity_end(1);ss_finish(&result,sizeof(result));

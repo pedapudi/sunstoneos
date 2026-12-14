@@ -34,11 +34,11 @@ def main():
                     '-I'+str(ROOT/'include'),'-I'+str(args.output),
                     str(ROOT/'checks/event-sd-app.c'),'-o',str(executable)],check=True,env=environment())
     decoder=load('sd_app_decoder',app/'host.py')
-    for case in range(9):
+    for case in (0,1,2,3,4,5,7,8):
         payload=args.output/f'case-{case}.bin'
         run=subprocess.run([str(executable),str(case),str(payload)],capture_output=True,text=True,env=environment())
         (args.output/f'case-{case}.log').write_text(run.stdout+run.stderr);assert not run.returncode,run.stdout+run.stderr
-        if case in (5,6):continue
+        if case==5:continue
         decoded=decoder.decode(payload.read_bytes())
         failures=decoder.failures(decoded)
         assert bool(failures)==(case in (2,3,4,7,8)),(case,failures)
@@ -51,9 +51,9 @@ def main():
             card = decoded['card']
             assert card['hz'] == 200000000 and card['timing'] == 3 and card['signal_1v8'], card
             assert card['sdr104_200_window'] == {'start': 30, 'width': 34}, card
-    (args.output/'result.json').write_text(json.dumps(dict(passed=True,physical_access=False,cases=9,
+    (args.output/'result.json').write_text(json.dumps(dict(passed=True,physical_access=False,cases=8,
         scope='Application control flow, native result layout and decoder; file, device and memory effects are modeled.'),indent=2)+'\n')
-    print('PASS nine large-region-test application/decoder cases; storage and memory effects are modeled')
+    print('PASS eight large-region-test application/decoder cases; storage and memory effects are modeled')
 
 
 if __name__=='__main__':main()

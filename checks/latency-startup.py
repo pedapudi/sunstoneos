@@ -24,8 +24,7 @@ TRAFFIC = SCRATCH + 0x8000
 TICK_US = 1000
 COUNTER_TICKS_PER_US = 24
 CLOCK = b'CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 '
-CASES = ('delayed-thermal', 'delayed-clock', 'ready-at-entry', 'stop-during-warmup',
-         'measurement-thermal-failure', 'measurement-stop', 'measurement-progress')
+CASES = ('delayed-thermal', 'delayed-clock', 'ready-at-entry', 'measurement-thermal-failure', 'measurement-progress')
 
 
 class Image:
@@ -51,12 +50,11 @@ class Image:
 
 
 class Machine:
-    def __init__(self, image, clock_after=0, thermal_until=0, stop_at=None, baseline=False):
+    def __init__(self, image, clock_after=0, thermal_until=0, baseline=False):
         self.image = image
         self.cpu = harness_machine()
         self.tick = self.progress = self.delays = self.waits = self.workloads = 0
         self.clock_after, self.thermal_until = clock_after, thermal_until
-        self.stop_at = stop_at
         self.buffer_bound = False
         self.failure = self.failure_return_address = self.stop = None
         self.activity = []
@@ -78,11 +76,14 @@ class Machine:
         self.cpu.mem_map(SCRATCH, SCRATCH_BYTES)
         for address, _, data in image.parts:
             self.cpu.mem_write(address, data)
-        names = ('ss_stop_requested', 'ss_clock_ready', 'ss_throttled', 'ss_progress', 'ss_fail',
+        names = ('ss_clock_ready', 'ss_throttled', 'ss_progress', 'ss_fail',
                  'ss_clock_info', 'ss_activity_begin', 'ss_activity_end', 'ss_finish',
                  'vTaskDelay', 'latency_workload_bind', 'latency_workload_run', 'ss_memory_acquire')
         if not baseline:
             names += ('ss_counter_ticks', 'ss_wait_until')
+        else:
+            # An image from before the kit's stop poll was removed still calls it; no stop is modeled.
+            names += ('ss_stop_requested',)
         # Hooks cover only function entry instructions; application logic executes.
         self.hooks = {image.address(name): name for name in names}
         for address in (*self.hooks, RETURN):
@@ -101,7 +102,7 @@ class Machine:
         self.calls.append(dict(name=name, tick=self.tick))
         arg0, arg1 = cpu.reg_read(UC_ARM64_REG_X0), cpu.reg_read(UC_ARM64_REG_X1)
         if name == 'ss_stop_requested':
-            self.returned(int(self.stop_at is not None and self.tick >= self.stop_at))
+            self.returned(0)
         elif name == 'ss_clock_ready':
             self.returned(self.tick >= self.clock_after)
         elif name == 'ss_throttled':
@@ -113,10 +114,9 @@ class Machine:
             self.returned(self.tick * TICK_US * COUNTER_TICKS_PER_US)
         elif name == 'ss_wait_until':
             assert arg0 == (1 << 64) - 1, arg0
-            # The readiness wait has no bound: a readiness transition, a stop or a supervisor notification ends it.
+            # The readiness wait has no bound: a readiness transition or a supervisor notification ends it.
             self.waits += 1
-            wakes = [tick for tick in (self.clock_after, self.thermal_until, self.stop_at)
-                     if tick is not None and self.tick < tick]
+            wakes = [tick for tick in (self.clock_after, self.thermal_until) if self.tick < tick]
             assert wakes, 'The readiness wait has nothing to end it.'
             self.tick = min(wakes)
             self.returned()
@@ -184,20 +184,10 @@ def run_case(image, name, baseline=False):
             assert machine.tick == max(clock, thermal)
             assert machine.delays == 0 and machine.progress == machine.waits == (2 if clock else 0)
         return machine.report()
-    if name == 'stop-during-warmup':
-        machine = Machine(image, clock_after=4, stop_at=1, baseline=baseline)
-        machine.call('latency_main')
-        assert machine.failure == 0xb01 and machine.workloads == 0
-        assert machine.progress == 1
-        assert (machine.delays, machine.waits) == ((1, 0) if baseline else (0, 1))
-        return machine.report()
-    machine = Machine(image, thermal_until=1 if name == 'measurement-thermal-failure' else 0,
-                      stop_at=0 if name == 'measurement-stop' else None, baseline=baseline)
+    machine = Machine(image, thermal_until=1 if name == 'measurement-thermal-failure' else 0, baseline=baseline)
     machine.call('latency_workload_progress')
     if name == 'measurement-thermal-failure':
         assert machine.failure == (0xb01 if baseline else 0xb05)
-    elif name == 'measurement-stop':
-        assert machine.failure == 0xb01
     else:
         assert machine.stop == 'returned' and machine.failure is None and machine.progress == 1
     assert machine.delays == machine.waits == machine.workloads == 0

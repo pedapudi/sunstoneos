@@ -348,7 +348,6 @@ void pin_rt_main(void)
         {25000,15000,1000},{10000,5000,600},{25000,2500,1000},{2000000,1000000,12000}};
     vTaskCoreAffinitySet(xTaskGetCurrentTaskHandle(),1u<<APP_CORE);
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_stop_requested())ss_fail(0x1c21);
         ss_progress();
         ss_usb_wait(1000);
     }

@@ -76,7 +76,6 @@ static void wait_clocks_ready(uint32_t frequency)
     const uint64_t began = counter();
     const uint64_t limit = (uint64_t)frequency * 5u;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested()) fail_diag(PHASE_CLOCK, 1, 0, 0, ss_clock_ready(), (uint32_t)ss_throttled());
         if (counter() - began >= limit) fail_diag(PHASE_CLOCK, 2, 0, 0, ss_clock_ready(), (uint32_t)ss_throttled());
         ss_progress();
         vTaskDelay(1);
@@ -103,7 +102,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
     TickType_t began = xTaskGetTickCount();
     int r;
     while ((r = gpu_queue_submit(context, job)) == GPU_QUEUE_PARKED) {
-        if (ss_stop_requested() || xTaskGetTickCount() - began >= 500) return r;
+        if (xTaskGetTickCount() - began >= 500) return r;
         ss_progress(); vTaskDelay(1);
     }
     return r;
@@ -277,7 +276,7 @@ static void measure_dispatch(struct gpu_queue_context primary, const struct gpu_
                 if (r != GPU_QUEUE_PARKED) break;
                 ss_progress();
                 vTaskDelay(1);
-            } while (!ss_stop_requested() && xTaskGetTickCount() - began < pdMS_TO_TICKS(500));
+            } while (xTaskGetTickCount() - began < pdMS_TO_TICKS(500));
             if (r != GPU_QUEUE_OK) fail_diag(PHASE_DISPATCH, 16, mode, i, r, sequence);
             int wr = mode == ORDINARY_WARM ?
                 gpu_queue_wait(context[c], &record, GPU_QUEUE_WAIT_FOREVER) :

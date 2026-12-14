@@ -206,7 +206,6 @@ void serial_loopback_main(void)
     /* The CPU clock owner raises both clusters while the application starts; run once it has finished and the thermal policy
      * is not throttling, so the measurement sees a settled system. */
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_stop_requested())ss_fail(0x1c21);
         ss_progress();
         ss_usb_wait(1000);
     }

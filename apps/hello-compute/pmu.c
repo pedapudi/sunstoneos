@@ -7,7 +7,6 @@ extern void __real_hello_compute_main(void);
 void __wrap_hello_compute_main(void)
 {
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested()) ss_fail(0x7a10);
         ss_progress();
         vTaskDelay(1);
     }

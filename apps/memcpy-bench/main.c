@@ -154,7 +154,7 @@ void memcpy_bench_main(void)
     void *taken;
     if (ss_memory_acquire(16u << 20, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(2);
     uint8_t *const work = taken;
-    while (!ss_clock_ready()) { if (ss_stop_requested()) ss_fail(1); ss_progress(); }
+    while (!ss_clock_ready()) ss_progress();
     for (size_t i = 0; i < (16u << 20); i += 8) *(volatile uint64_t *)(work + i) = i * 0x9e3779b97f4a7c15ull;
     result.counter_hz = 24000000;
     static const uint32_t sizes[] = {64, 1024, 4096, 32768, 262144, 4194304};

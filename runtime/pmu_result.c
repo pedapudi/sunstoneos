@@ -50,7 +50,7 @@ static void ready(void)
     for (;;) {
         long state = ulSunstonePmuReady(core);
         if (state == 1) return;
-        if (state < 0 || ss_stop_requested()) ss_fail(0x7b02);
+        if (state < 0) ss_fail(0x7b02);
         ss_progress();
         vTaskDelay(1);
     }

@@ -77,7 +77,6 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
     memset(*base, 0, rounded);
     return SS_MEMORY_OK;
 }
-int ss_stop_requested(void) { return 0; }
 void ss_progress(void) {}
 int ss_clock_ready(void) { return 1; }
 int ss_throttled(void) { return 0; }
