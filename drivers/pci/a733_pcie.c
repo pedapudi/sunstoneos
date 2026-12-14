@@ -8,7 +8,7 @@
 #define CFG UINT32_C(0x20000000)
 #define BIT(n) (UINT32_C(1)<<(n))
 #define IRQ_MASK UINT32_C(0x0300ff00)
-enum { CLOCK,RAIL,RAIL_WAIT,ADMIT,PCK,SUPPLY,PINS,BASELINE,ENABLE,PHY,RC,
+enum { CLOCK,RAIL,RAIL_WAIT,IDENTITY,PCK,SUPPLY,PINS,BASELINE,ENABLE,PHY,RC,
     RESET_WAIT,RESET_RELEASE,TRAIN,LINK,IDENTIFY,READY,STOP_RESET,STOP_DOWN,STOPPED };
 static const enum a733_rail supplies[]={A733_RAIL_DCDC2,A733_RAIL_BLDO1};
 static const uint32_t uv[]={800000,1800000};
@@ -50,7 +50,7 @@ int a733_pcie_init(struct a733_pcie *p,const struct a733_pcie_config *c,
         !clocks->initialized||!pins->initialized||rails->self!=rails||pmic->self!=pmic||
         !a733_gpu_resources_client(pck,c->pck_client)||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
         pmic->clocks!=clocks||pmic->rails!=rails||pmic->pins!=pins||
-        !o->now||!o->current||!o->admit||!o->enter||!o->leave||!o->retain||
+        !o->now||!o->current||!o->enter||!o->leave||!o->retain||
         !o->read||!o->write||!o->outside||!config_valid(c)||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
         !a733_clock_storage_disjoint(clocks,p,sizeof(*p))||!a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||
@@ -360,8 +360,7 @@ enum a733_pcie_result a733_pcie_poll(struct a733_pcie *p)
         if(r==A733_GPU_RESOURCE_BUSY)return finish(p,A733_PCIE_PENDING);
         if(r!=A733_GPU_RESOURCE_OK)return finish(p,fault(p));
         p->pck_lease.mask=A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK;p->pck_lease.mode=A733_GPU_RESOURCE_STABLE;++p->phase;
-    } else if(p->phase==ADMIT) {
-        if(p->ops.admit(p->cookie,&p->config)!=1||!timely(p))return finish(p,fault(p));
+    } else if(p->phase==IDENTITY) {
         enum a733_pmic_status r=a733_pmic_identity(p->pmic,&p->pmic_lifetime);
         if(r==A733_PMIC_BUSY)return finish(p,A733_PCIE_PENDING);
         if(r!=A733_PMIC_READY)return finish(p,fault(p));++p->phase;

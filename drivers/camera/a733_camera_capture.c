@@ -19,15 +19,11 @@ static int tick(struct a733_camera_capture *s){
 #define CALL(group,name,...) s->config.group.name(s->config.context,__VA_ARGS__)
 #define SIMPLE(fn,group,name) \
 static int fn(void *p,uint64_t t,uint64_t d){BEGIN;return CALL(group,name,t,d);}
-static int analog_admit(void *p,uint64_t d,struct a733_camera_admission *a){BEGIN;return CALL(analog,admit,d,a);}
-static int analog_read(void *p,uint64_t t,uint16_t o,uint32_t *v,uint64_t d){BEGIN;return CALL(analog,read,t,o,v,d);}
-static int analog_write(void *p,uint64_t t,uint16_t o,uint32_t v,uint64_t d){BEGIN;return CALL(analog,write,t,o,v,d);}
-static int mmu_admit(void *p,const struct a733_iommu_tables *x,uint64_t d,struct a733_iommu_admission *a){
-    BEGIN;return CALL(iommu,admit,x,d,a);
-}
-static int mmu_read(void *p,uint64_t t,uint32_t o,uint32_t *v,uint64_t d){BEGIN;return CALL(iommu,read,t,o,v,d);}
-static int mmu_write(void *p,uint64_t t,uint32_t o,uint32_t v,uint64_t d){BEGIN;return CALL(iommu,write,t,o,v,d);}
-static int mmu_publish(void *p,uint64_t t,const void *x,size_t n,uint64_t d){BEGIN;return CALL(iommu,publish,t,x,n,d);}
+static int analog_read(void *p,uint16_t o,uint32_t *v,uint64_t d){BEGIN;return CALL(analog,read,o,v,d);}
+static int analog_write(void *p,uint16_t o,uint32_t v,uint64_t d){BEGIN;return CALL(analog,write,o,v,d);}
+static int mmu_read(void *p,uint32_t o,uint32_t *v,uint64_t d){BEGIN;return CALL(iommu,read,o,v,d);}
+static int mmu_write(void *p,uint32_t o,uint32_t v,uint64_t d){BEGIN;return CALL(iommu,write,o,v,d);}
+static int mmu_publish(void *p,const void *x,size_t n,uint64_t d){BEGIN;return CALL(iommu,publish,x,n,d);}
 static int sensor_acquire(void *p,uint64_t d,uint64_t *t){BEGIN;return CALL(sensor,acquire,d,t);}
 static int sensor_line(void *p,uint64_t t,enum camera_sensor_line l,int a,uint64_t d){BEGIN;return CALL(sensor,line,t,l,a,d);}
 static int sensor_read(void *p,uint64_t t,uint8_t a,uint16_t r,uint8_t *v,uint64_t d){BEGIN;return CALL(sensor,read,t,a,r,v,d);}
@@ -130,7 +126,7 @@ SIMPLE(dma_release,dma,release)
 
 static int callbacks(const struct a733_camera_capture_config *c){
     return c->ops.now_us && c->ops.acquire && c->ops.handoff && c->ops.packets_quiet &&
-        c->analog.admit && c->analog.read && c->analog.write && c->iommu.admit &&
+        c->analog.read && c->analog.write &&
         c->iommu.read && c->iommu.write && c->iommu.publish && c->sensor.acquire &&
         c->sensor.line && c->sensor.read && c->sensor.write && c->sensor.receiver &&
         c->sensor.release && c->route.admit && c->route.read && c->route.write &&
@@ -139,7 +135,7 @@ static int callbacks(const struct a733_camera_capture_config *c){
         c->dma.admit && c->dma.read && c->dma.write && c->dma.drain &&
         c->dma.sync_cpu && c->dma.release;
 }
-static int initialize(struct a733_camera_capture *s,const struct a733_camera_capture_config *c,unsigned supervised){
+int a733_camera_capture_init(struct a733_camera_capture *s,const struct a733_camera_capture_config *c){
     const struct camera_mode *mode=c?&c->mode:NULL;
     size_t table_bytes=c?c->table_bytes:0;
     struct a733_camera_format format={mode?mode->width:0,mode?mode->height:0,
@@ -186,8 +182,8 @@ static int initialize(struct a733_camera_capture *s,const struct a733_camera_cap
     s->config=*c;s->initialized=1;
     for(unsigned i=0;i<3;++i)s->spans[i]=spans[i];
     if(a733_iommu_build(&s->tables,c->table_words,table_bytes,c->table_physical,s->spans,3)!=1)return fail(s);
-    struct a733_camera_platform_ops a={clock_read,analog_admit,analog_read,analog_write};
-    struct a733_iommu_ops i={clock_read,mmu_admit,mmu_read,mmu_write,mmu_publish};
+    struct a733_camera_platform_ops a={clock_read,analog_read,analog_write};
+    struct a733_iommu_ops i={clock_read,mmu_read,mmu_write,mmu_publish};
     struct camera_sensor_bus_ops o={clock_read,sensor_acquire,sensor_line,sensor_read,sensor_write,sensor_receiver,sensor_release,
         c->sensor.write_block?sensor_write_block:NULL,sensor_before_stream};
     struct a733_route_ops r={clock_read,route_admit,route_publish,route_read,route_write,stopped,route_drain,route_release};
@@ -197,7 +193,7 @@ static int initialize(struct a733_camera_capture *s,const struct a733_camera_cap
     struct a733_route_config rc={c->memory[0].iova,c->memory[0].bytes,c->receiver.parser};
     struct a733_camera_dma_config dc={
         {c->memory[1].iova,c->memory[1].bytes},{c->memory[2].iova,c->memory[2].bytes},c->frame_id,0};
-    if((supervised?a733_camera_platform_supervised_init(&s->analog,&a,s):a733_camera_platform_init(&s->analog,&a,s))!=1 || (supervised?a733_iommu_init_camera_supervised(&s->iommu,&i,s,&s->tables):a733_iommu_init(&s->iommu,&i,s,&s->tables))!=1 ||
+    if(a733_camera_platform_init(&s->analog,&a,s)!=1 || a733_iommu_init(&s->iommu,&i,s,&s->tables)!=1 ||
        camera_sensor_init(&s->sensor,&o,s,c->sensor_bus,c->sensor_drivers,c->sensor_driver_count,mode,c->color_bars)!=1 ||
        a733_camera_route_init_format(&s->route,&r,s,&rc,&format)!=1 ||
        a733_csi_init_format(&s->receiver,&v,s,&c->receiver,&format)!=1 ||
@@ -214,10 +210,6 @@ static int initialize(struct a733_camera_capture *s,const struct a733_camera_cap
     s->status_us=half-half/100-2;
     return 1;
 }
-int a733_camera_capture_init(struct a733_camera_capture *s,const struct a733_camera_capture_config *c)
-{return initialize(s,c,0);}
-int a733_camera_capture_supervised_init(struct a733_camera_capture *s,const struct a733_camera_capture_config *c)
-{return initialize(s,c,1);}
 int a733_camera_capture_open(struct a733_camera_capture *s,uint64_t d){
     if(!s || !s->initialized || s->entered || s->state!=A733_CAPTURE_NEW || !d)return -1;
     s->deadline=d;s->state=A733_CAPTURE_ACQUIRE;return 1;

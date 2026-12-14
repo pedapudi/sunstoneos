@@ -101,8 +101,6 @@ static int pcie_pin_enter(void *v,uint64_t deadline)
 static int pcie_pins_init(struct a733_pins *p,const struct a733_pins_operations *source,void *v,const struct a733_pin_handoff *h)
 {struct a733_pins_operations o=*source;o.write=pcie_pin_write;o.enter=pcie_pin_enter;return a733_pins_init_banks(p,&o,v,h);}
 static int pcie_current(void *v){return !((struct pmic_model *)v)->worker;}
-static int pcie_admit(void *v,const struct a733_pcie_config *c)
-{assert(v==&model&&c->identity==88&&c->topology==12&&!trace_count);return 1;}
 static int pcie_enter(void *v,uint64_t deadline)
 {
     struct pmic_model *m=v;assert(!m->worker);
@@ -203,7 +201,7 @@ static void setup(void)
     struct a733_pcie_config c={.owner=99,.identity=88,.topology=12,.deadline=900000,
         .lifetime_deadline=10000000,.pck_client=2,.inherited={{0,0,0},{0,0,0},{1,0,0},{0,0,0}},
         .fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},.link_speed=link_speed};
-    const struct a733_pcie_ops ops={pmic_model_now,pcie_current,pcie_admit,pcie_enter,pcie_leave,
+    const struct a733_pcie_ops ops={pmic_model_now,pcie_current,pcie_enter,pcie_leave,
         pcie_retain,pcie_read,pcie_write,pmic_model_outside};
     assert(a733_pcie_init(&port,&c,&ops,&model,&model.clocks,&model.pins,&model.rails,&model.provider,&model.gpu));
 }

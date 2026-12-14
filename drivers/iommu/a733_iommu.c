@@ -207,29 +207,19 @@ static int tick(struct a733_iommu *s)
 }
 static int read_reg(struct a733_iommu *s,uint32_t off,uint32_t *v)
 {
-    if(s->ops.read(s->context,s->admission.token,off,v,s->deadline)!=1 || tick(s)!=1)return fail(s);
+    if(s->ops.read(s->context,off,v,s->deadline)!=1 || tick(s)!=1)return fail(s);
     return 1;
 }
 static int write_reg(struct a733_iommu *s,uint32_t off,uint32_t v)
 {
-    if(s->ops.write(s->context,s->admission.token,off,v,s->deadline)!=1 || tick(s)!=1)return fail(s);
+    if(s->ops.write(s->context,off,v,s->deadline)!=1 || tick(s)!=1)return fail(s);
     return 1;
-}
-static int admitted(const struct a733_iommu *s)
-{
-    const struct a733_iommu_admission *a=&s->admission;
-    return a->token && a->excluded_masters==A733_IOMMU_REAL_MASTERS &&
-        a->powered_masters==s->accessible_masters && a->inherited_resolved==1 &&
-        a->transactions_drained==1 && a->clocks_held==1 &&
-        (s->camera_supervised ? (a->recovery_qualified==0 && a->retained_power_removal==1) :
-         (a->recovery_qualified==1 || ((s->translated_masters==0x8 || s->translated_masters==0xc0 || s->translated_masters==0x100 || s->translated_masters==0x400 || s->translated_masters==0x200) &&
-          a->recovery_qualified==0 && a->retained_power_removal==1)));
 }
 int a733_iommu_init(struct a733_iommu *s,const struct a733_iommu_ops *ops,
                     void *ctx,const struct a733_iommu_tables *t)
 {
     if(!s || !ops || !t || s->initialized || s->state!=A733_IOMMU_NEW ||
-       !ops->now_us || !ops->admit || !ops->read || !ops->write || !ops->publish ||
+       !ops->now_us || !ops->read || !ops->write || !ops->publish ||
        a733_ranges_overlap_or_wrap(s,sizeof(*s),ops,sizeof(*ops)) ||
        a733_ranges_overlap_or_wrap(s,sizeof(*s),t,sizeof(*t)) ||
        a733_ranges_overlap_or_wrap(s,sizeof(*s),t->words,t->bytes) ||
@@ -240,13 +230,6 @@ int a733_iommu_init(struct a733_iommu *s,const struct a733_iommu_ops *ops,
         if(t->spans[i].iova+t->spans[i].bytes>A733_IOMMU_IOVA_LIMIT)return -1;
     *s=(struct a733_iommu){.ops=*ops,.tables=*t,.context=ctx,.initialized=1,
         .translated_masters=2,.accessible_masters=A733_IOMMU_REAL_MASTERS};return 1;
-}
-int a733_iommu_init_camera_supervised(struct a733_iommu *s,const struct a733_iommu_ops *ops,
-    void *ctx,const struct a733_iommu_tables *tables)
-{
-    int r=a733_iommu_init(s,ops,ctx,tables);
-    if(r==1)s->camera_supervised=1;
-    return r;
 }
 int a733_iommu_init_decoder(struct a733_iommu *s,const struct a733_iommu_ops *ops,
     void *ctx,const struct a733_iommu_tables *tables)
@@ -266,7 +249,7 @@ int a733_iommu_init_isp0(struct a733_iommu *s,const struct a733_iommu_ops *ops,
     void *ctx,const struct a733_iommu_tables *tables)
 {
     int r=a733_iommu_init(s,ops,ctx,tables);
-    if(r==1){s->translated_masters=6;s->accessible_masters=6;s->camera_supervised=1;}
+    if(r==1){s->translated_masters=6;s->accessible_masters=6;}
     return r;
 }
 int a733_iommu_init_g2d(struct a733_iommu *s,const struct a733_iommu_ops *ops,
@@ -301,7 +284,7 @@ static int accessible(const struct a733_iommu *s,unsigned master)
 int a733_iommu_open(struct a733_iommu *s,uint64_t d)
 {
     if(!s || !s->initialized || s->state!=A733_IOMMU_NEW || !d || d<=s->now)return -1;
-    s->deadline=d;s->state=A733_IOMMU_ADMIT;return 1;
+    s->deadline=d;s->state=A733_IOMMU_CHECK;return 1;
 }
 /* Each ordinary write receives its own readback; flush request writes have no
  * invented completion bit. kind1 waits, kind2 writes without readback. */
@@ -386,7 +369,7 @@ static int scan_step(struct a733_iommu *s)
 }
 int a733_iommu_scan(struct a733_iommu *s,uint64_t d)
 {
-    if(!s || !s->initialized || !admitted(s) || !d || d<=s->now ||
+    if(!s || !s->initialized || !d || d<=s->now ||
        (s->state!=A733_IOMMU_ACTIVE && s->state!=A733_IOMMU_FAULT))return -1;
     s->phase=s->state==A733_IOMMU_FAULT;s->deadline=d;s->index=0;
     s->fault=(struct a733_iommu_fault){0};s->state=A733_IOMMU_SCAN;return 1;
@@ -398,17 +381,8 @@ int a733_iommu_poll(struct a733_iommu *s)
     if(s->state==A733_IOMMU_ACTIVE)return 1;
     if(tick(s)!=1)return -1;
     switch(s->state) {
-    case A733_IOMMU_ADMIT: {
-        uint64_t token=s->admission.token;
-        r=s->ops.admit(s->context,&s->tables,s->deadline,&s->admission);
-        if(token && s->admission.token!=token) { s->admission.token=token;return fail(s); }
-        if(r<0 || r>1 || tick(s)!=1)return fail(s);
-        if(!r)return 0;
-        if(!admitted(s) || a733_iommu_validate(&s->tables)!=1)return fail(s);
-        s->state=A733_IOMMU_CHECK;return 0;
-    }
     case A733_IOMMU_CHECK:
-        /* Enabled inherited mappings are never replaced, even with a token. */
+        /* Enabled inherited mappings are never replaced. */
         if(s->index<2) {
             if(read_reg(s,s->index*0x10000+0x14,&v)!=1)return -1;
         } else if(s->index<4) {
@@ -423,7 +397,7 @@ int a733_iommu_poll(struct a733_iommu *s)
         if(v)return fail(s);
         ++s->index;return 0;
     case A733_IOMMU_PUBLISH:
-        r=s->ops.publish(s->context,s->admission.token,s->tables.words,s->tables.bytes,s->deadline);
+        r=s->ops.publish(s->context,s->tables.words,s->tables.bytes,s->deadline);
         if(r<0 || r>1 || tick(s)!=1)return fail(s);
         if(r) { s->index=0;s->state=A733_IOMMU_PROGRAM; }return 0;
     case A733_IOMMU_PROGRAM:return program(s);

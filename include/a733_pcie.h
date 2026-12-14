@@ -29,7 +29,6 @@ struct a733_pcie_config {
 struct a733_pcie_ops {
     int (*now)(void *,uint64_t *);
     int (*current)(void *);
-    int (*admit)(void *,const struct a733_pcie_config *);
     int (*enter)(void *,uint64_t);
     void (*leave)(void *);
     void (*retain)(void *);

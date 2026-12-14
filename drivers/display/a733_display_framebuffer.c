@@ -217,24 +217,12 @@ static int rcq_submit(void *v)
     }
     leave(f);return timely(f)?submitted:-1;
 }
-static int iommu_admit(void *v,const struct a733_iommu_tables *t,uint64_t d,struct a733_iommu_admission *a)
-{
-    fb_t *f=self(v);
-    if(!f||d!=f->config.deadline||!owns(f)||!memory(f)||!a733_media_clock_prepared(&f->media)||
-       memcmp(t,&f->tables,sizeof(*t)))return -1;
-    /* The immutable isolation record authenticates prior drain and exclusion
-     * of every master. This state is not inferred from ENABLE or status bits. */
-    *a=(struct a733_iommu_admission){.token=f->config.authority,
-        .excluded_masters=A733_IOMMU_REAL_MASTERS,.powered_masters=0x100,
-        .inherited_resolved=1,.transactions_drained=1,.clocks_held=1,.retained_power_removal=1};
-    return 1;
-}
-static int iommu_read(void *v,uint64_t token,uint32_t off,uint32_t *out,uint64_t d)
-{fb_t *f=self(v);return f&&token==f->config.authority&&off<0x20000&&d==f->config.deadline&&read32(f,A733_IOMMU_BASE+off,out)?1:-1;}
-static int iommu_write(void *v,uint64_t token,uint32_t off,uint32_t value,uint64_t d)
-{fb_t *f=self(v);return f&&token==f->config.authority&&off<0x20000&&d==f->config.deadline&&write32(f,A733_IOMMU_BASE+off,value)?1:-1;}
-static int publish(void *v,uint64_t token,const void *p,size_t bytes,uint64_t d)
-{fb_t *f=self(v);return f&&token==f->config.authority&&p==f->tables.words&&bytes==f->table_bytes&&d==f->config.deadline&&barrier(f)?1:-1;}
+static int iommu_read(void *v,uint32_t off,uint32_t *out,uint64_t d)
+{fb_t *f=self(v);return f&&off<0x20000&&d==f->config.deadline&&read32(f,A733_IOMMU_BASE+off,out)?1:-1;}
+static int iommu_write(void *v,uint32_t off,uint32_t value,uint64_t d)
+{fb_t *f=self(v);return f&&off<0x20000&&d==f->config.deadline&&write32(f,A733_IOMMU_BASE+off,value)?1:-1;}
+static int publish(void *v,const void *p,size_t bytes,uint64_t d)
+{fb_t *f=self(v);return f&&p==f->tables.words&&bytes==f->table_bytes&&d==f->config.deadline&&barrier(f)?1:-1;}
 /* PCK domain 1 belongs to the power-domain owner. Before the row request the
  * exclusive DE_SYS token, borrowed output PCK lease and the media token's
  * DCDC2 share are authenticated by owns(); the isolation record supplies
@@ -354,7 +342,7 @@ int a733_display_framebuffer_prepare(fb_t *f)
         r=update(f,A733_DE_BASE+offsets[f->index],mask,mask);if(r<0)goto fail;if(!r)return 0;
         if(++f->index==3){f->index=0;++f->stage;}return 0;}
     case 6:{
-        struct a733_iommu_ops ops={now,iommu_admit,iommu_read,iommu_write,publish};
+        struct a733_iommu_ops ops={now,iommu_read,iommu_write,publish};
         if(a733_iommu_init_display(&f->iommu,&ops,f,&f->tables)!=1||a733_iommu_open(&f->iommu,c->deadline)!=1)goto fail;
         ++f->stage;return 0;}
     case 7:

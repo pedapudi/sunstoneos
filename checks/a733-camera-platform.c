@@ -5,12 +5,11 @@
 #include <string.h>
 
 struct model {
-    uint32_t regs[0x1900/4],trace[16],proof;
-    unsigned operations,reads,writes,admissions,pending,delay,cal_reads;
+    uint32_t regs[0x1900/4],trace[16];
+    unsigned operations,reads,writes,delay,cal_reads;
     unsigned fail_operation,drop_write,late_operation,regress_operation;
-    unsigned change_token,stuck,corrupt_control,corrupt_final;
+    unsigned stuck,corrupt_control,corrupt_final;
     uint64_t now;
-    enum a733_camera_origin origin;
 };
 static int now(void *p,uint64_t *n){struct model *m=p;*n=m->now++;return 1;}
 static int operation(struct model *m){
@@ -19,15 +18,8 @@ static int operation(struct model *m){
     if(m->regress_operation==m->operations)m->now=0;
     return m->fail_operation!=m->operations;
 }
-static int admit(void *p,uint64_t d,struct a733_camera_admission *a){
-    struct model *m=p;assert(d==10000);++m->admissions;
-    a->token=(m->change_token && m->admissions>1)?43:42;
-    a->proof=m->proof;a->origin=m->origin;
-    if(!operation(m))return -1;
-    return m->admissions>m->pending;
-}
-static int read_reg(void *p,uint64_t token,uint16_t off,uint32_t *v,uint64_t d){
-    struct model *m=p;assert(token==42 && d==10000 && !(off&3));
+static int read_reg(void *p,uint16_t off,uint32_t *v,uint64_t d){
+    struct model *m=p;assert(d==10000 && !(off&3));
     assert(off==0 || off==4 || off==0x100 || off==0x200 || off==0x300 ||
            off==0x1000 || off==0x1400 || off==0x1800);
     ++m->reads;if(!operation(m))return -1;
@@ -41,8 +33,8 @@ static int read_reg(void *p,uint64_t token,uint16_t off,uint32_t *v,uint64_t d){
     if(off==0 && m->corrupt_final && m->cal_reads)m->regs[0]^=0x100;
     *v=m->regs[off/4];return 1;
 }
-static int write_reg(void *p,uint64_t token,uint16_t off,uint32_t v,uint64_t d){
-    struct model *m=p;assert(token==42 && d==10000 && (off==0 || off==4));
+static int write_reg(void *p,uint16_t off,uint32_t v,uint64_t d){
+    struct model *m=p;assert(d==10000 && (off==0 || off==4));
     ++m->writes;assert(m->writes<=6);
     m->trace[m->writes-1]=v;
     if(off==4){assert(!(v&~0x1f7u));assert(!(v&1));assert((v&4)==(m->regs[1]&4));}
@@ -54,10 +46,10 @@ static int write_reg(void *p,uint64_t token,uint16_t off,uint32_t v,uint64_t d){
     }
     return 1;
 }
-static const struct a733_camera_platform_ops ops={now,admit,read_reg,write_reg};
+static const struct a733_camera_platform_ops ops={now,read_reg,write_reg};
 static void prepare(struct model *m,struct a733_camera_platform *s){
     memset(m,0,sizeof(*m));memset(s,0,sizeof(*s));
-    m->now=1;m->proof=A733_CAMERA_REQUIRED_PROOF;m->origin=A733_CAMERA_COLD_RESET;
+    m->now=1;
     m->regs[0]=0x360500;m->regs[1]=0xa5;
     for(unsigned i=1;i<=3;i++)m->regs[i*0x100/4]=0x40000;
     assert(a733_camera_platform_init(s,&ops,m)==1);
@@ -71,7 +63,7 @@ static int run(struct model *m,struct a733_camera_platform *s){
     assert(r);
     unsigned n=m->operations;uint64_t time=m->now;
     assert(a733_camera_platform_poll(s)==r);
-    assert(m->operations==n && m->now==time && s->admission.token==42);
+    assert(m->operations==n && m->now==time);
     assert(a733_camera_platform_open(s,20000)==-1);
     return r;
 }
@@ -83,7 +75,7 @@ int main(int argc,char **argv){
     prepare(&m,&s);assert(run(&m,&s)==1);
     assert(m.writes==6 && m.regs[0]==0x360b0f && m.regs[1]==0x10010e);
     assert(s.observed[0]==0x360500 && s.observed[1]==0xa5);
-    assert(s.calibration==0x10010e && s.admission.origin==A733_CAMERA_COLD_RESET);
+    assert(s.calibration==0x10010e);
     unsigned normal_operations=m.operations;
     /* Final TOP plus the four power/reset writes compare with unmodified
      * source setters. Calibration has its separate manual-defined model.
@@ -91,16 +83,10 @@ int main(int argc,char **argv){
     uint32_t source_image[5]={m.regs[0],m.trace[2],m.trace[3],m.trace[4],m.trace[5]};
     FILE *f=fopen(argv[1],"wb");assert(f);
     assert(fwrite(source_image,sizeof(source_image),1,f)==1);assert(!fclose(f));
-    prepare(&m,&s);m.pending=3;m.delay=5;m.origin=A733_CAMERA_RESOLVED_RESET_HANDOFF;
-    assert(run(&m,&s)==1 && m.admissions==4 && m.cal_reads==6);
+    prepare(&m,&s);m.delay=5;
+    assert(run(&m,&s)==1 && m.cal_reads==6);
     /* Preserve automatic-mode RESETN, even when clear; software ignores it. */
     prepare(&m,&s);m.regs[1]=0x1f00a1;assert(run(&m,&s)==1);assert(m.regs[1]==0x10010a);
-    for(unsigned bit=0;bit<10;bit++){
-        prepare(&m,&s);m.proof&=~(1u<<bit);assert_fault(&m,&s);assert(!m.reads && !m.writes);
-    }
-    prepare(&m,&s);m.proof|=0x400;assert_fault(&m,&s);assert(!m.reads);
-    prepare(&m,&s);m.origin=A733_CAMERA_ORIGIN_UNKNOWN;assert_fault(&m,&s);assert(!m.reads);
-    prepare(&m,&s);m.pending=1;m.change_token=1;assert_fault(&m,&s);assert(!m.reads);
     const uint16_t active_offsets[]={0,0x100,0x200,0x300,0x1000,0x1400,0x1800};
     for(unsigned i=0;i<sizeof(active_offsets)/sizeof(active_offsets[0]);i++){
         prepare(&m,&s);m.regs[active_offsets[i]/4]|=1;assert_fault(&m,&s);assert(!m.writes);
@@ -112,7 +98,7 @@ int main(int argc,char **argv){
     for(unsigned i=1;i<=3;i++){
         prepare(&m,&s);m.regs[i*0x100/4]|=0x040001f0;assert_fault(&m,&s);assert(!m.writes);
     }
-    /* Every callback boundary fails once, including admission and final read.
+    /* Every callback boundary fails once, including the final read.
      * This sweep covers partial writes without rerunning lower-level drivers.
      */
     for(unsigned i=1;i<=normal_operations;i++){
