@@ -31,7 +31,11 @@ static _Noreturn void stop(unsigned reason,int result)
     for(;;)vTaskSuspend(NULL);
 }
 void board_usb0_provider_fail(void *unused)
-{(void)unused;stop(USB0_STOP_PROVIDER_RETAIN,providers.shared.usb.failure.callback_result);}
+{
+    /* The value names the platform's first failure: its kind, stage and the low half of the register address. */
+    const struct a733_usb_failure *f=&providers.shared.usb.failure;
+    (void)unused;stop(USB0_STOP_PROVIDER_RETAIN,(int)((f->kind&255)|(f->stage&255)<<8|((uint32_t)f->address&0xffff)<<16));
+}
 static int usb0_live(void){return board_live(NULL);}
 /* The ROM's IDs in every lifetime, because the host's access rule grants only those on a board's port; bcdDevice
  * (USB0_BCD, 0x0100) tells this device from the ROM's FEL device (tools/usb-access.py discover()). */
