@@ -188,13 +188,13 @@ def main():
     assert session.devices_for((), linked, names) == 0
     assert session.devices_for(('gpu',), linked, names) == names['gpu']
     refusal(lambda: session.devices_for(('gpu',), {}, names), 'devices', 'gpu', 'service')              # no GPU service in the image
-    refusal(lambda: session.devices_for(('usb-storage',), linked, names), 'devices', 'usb-storage', 'pins no facts')
+    refusal(lambda: session.devices_for(('usb-storage',), linked, names), 'devices', 'usb-storage', 'ss_storage_read')
     refusal(lambda: session.devices_for(('radio',), linked, names), 'devices', 'radio')
     usb_linked = {session.GRANTABLE['usb-device']: (0, 0)}
     assert session.devices_for((), usb_linked, names) == 0
     assert session.devices_for(('usb-device',), usb_linked, names) == names['usb-device']
     refusal(lambda: session.devices_for(('usb-device',), {}, names), 'devices', 'usb-device', 'service')
-    passed.append('devices: none named grants none; the GPU and the USB0 device service are granted when named and linked; a class that is not linked or has no pinned facts is refused naming it')
+    passed.append('devices: none named grants none; the GPU and the USB0 device service are granted when named and linked; a class whose service or entry point is not linked is refused naming it')
     # one source tree
     image = built['control'][0]
     build_dir = admission.find_build(image)[0]
