@@ -163,8 +163,8 @@ static TaskHandle_t owner;
 static unsigned sets;
 
 /* Thermal callbacks: the common register mutex through the ADC native
- * binding, as the returning thermal image (apps/thermal-returning/main.c)
- * binds them. Neither analog interrupt may be pending or enabled. */
+ * binding, as the deleted returning thermal image (apps/thermal-returning/main.c)
+ * bound them. Neither analog interrupt may be pending or enabled. */
 static int now_us(void *unused, uint64_t *out)
 { (void)unused; return a733_counter_clock_now(&bb_power.counter, out); }
 static int quiet(void)

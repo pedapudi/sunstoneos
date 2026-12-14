@@ -4,7 +4,7 @@ The session runtime is **implemented** and passes FreeRTOS emulator checks on tw
 QEMU cores with a register model in place of the NPU. It runs up to eight
 compiled models on the one NPU, each owned by its own client task, and starts
 their jobs one at a time in round-robin order. This concurrent-session
-implementation has no board consumer. The [supervised NPU board image](designs/npu-board.md)
+implementation has no board consumer. The [supervised NPU board image](history/npu-board-20261213.md)
 uses its replacement, the model-loading runtime with one slot and one client.
 Physical execution, memory confinement and numerical inference remain unqualified.
 
@@ -189,7 +189,7 @@ cache visibility on the board, interrupt delivery or confinement.
 
 - A board application that links the session runtime. The supervised board
   image links the single-slot runtime instead
-  ([designs/npu-board.md](designs/npu-board.md)). The single-core NPU images
+  ([designs/npu-board.md](history/npu-board-20261213.md)). The single-core NPU images
   construct their providers in `apps/npu-convolution/native.c`, which is
   written for the single-model registration; an image that runs the session
   runtime needs that file to select it.

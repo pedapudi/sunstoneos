@@ -6,7 +6,7 @@ raw compute contexts are implemented and checked in the host firmware model.
 Recovery from a shader that prevents the GPU from becoming idle remains
 unqualified.
 
-The GPU compute queue is the OS service through which an application runs a compute program on the A733 GPU. The application creates a context with one program from `apps/gpu-program/compile.py` and declares leases of memory it holds, submits jobs, and waits for each job's completion record. The application interface is [`include/gpu_queue.h`](../../include/gpu_queue.h). The service worker uses [`include/pvr_compute_queue.h`](../../include/pvr_compute_queue.h) (`drivers/gpu/pvr_compute_queue.c`), and the A733 constructor is [`platform/a733/gpu_queue.c`](../../platform/a733/gpu_queue.c). Every OS image links the service, and a session that grants the gpu device starts it. The external mimus application and [`apps/queue-add`](../../apps/queue-add/README.md) use the same application kit.
+The GPU compute queue is the OS service through which an application runs a compute program on the A733 GPU. The application creates a context with one program from `tools/gpu-program-compile.py` and declares leases of memory it holds, submits jobs, and waits for each job's completion record. The application interface is [`include/gpu_queue.h`](../../include/gpu_queue.h). The service worker uses [`include/pvr_compute_queue.h`](../../include/pvr_compute_queue.h) (`drivers/gpu/pvr_compute_queue.c`), and the A733 constructor is [`platform/a733/gpu_queue.c`](../../platform/a733/gpu_queue.c). Every OS image links the service, and a session that grants the gpu device starts it. The external mimus application and [`apps/queue-add`](../../apps/queue-add/README.md) use the same application kit.
 
 Finding 6 of [the layering audit](../layering-audit.md) classes a per-application GPU session as a defect that blocks a second application. An image classifier with a GPU preprocessing kernel must use the queue by adding files under its own `apps/<name>/` directory only. The qualification service (`drivers/gpu/pvr_compute_service.c`), with its 4,096-byte input and 3,968-byte output limits (`include/pvr_compute_package.h:7-8`), is separate.
 
@@ -143,7 +143,7 @@ Creation refuses a region with both CPU write and GPU write, because a CPU store
 
 ### Programs keep the compiler's two-pointer register layout
 
-Profile 3 of `compile.py` admits programs with two 64-bit pointer arguments in unified registers 0-3, the flat local index in unified register 4, the workgroup IDs in coefficients 0-2 and the group counts in coefficients 4-6 (`include/pvr_compute_package.h:20-25`, `apps/gpu-program/compile.py:161-167`). The queue assigns the two pointers:
+Profile 3 of `compile.py` admits programs with two 64-bit pointer arguments in unified registers 0-3, the flat local index in unified register 4, the workgroup IDs in coefficients 0-2 and the group counts in coefficients 4-6 (`include/pvr_compute_package.h:20-25`, `tools/gpu-program-compile.py:161-167`). The queue assigns the two pointers:
 
 - **Unified registers 0-1:** the job's argument block, holding the GPU addresses of bindings 1 to n-1 as 64-bit words, then the job's argument bytes.
 - **Unified registers 2-3:** the GPU address of binding 0 (the second pointer register).

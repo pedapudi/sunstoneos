@@ -1,6 +1,6 @@
 /* The two finite stream diagnostics use the video decoder service's normal
  * power, clock, interrupt, IOMMU and returning lifetime. */
-#include "../h264/return-check.h"
+#include "../vdec-check/return-check.h"
 
 #if SUNSTONE_VDEC_CODEC == 264
 typedef struct a733_h264_job sequence_job;

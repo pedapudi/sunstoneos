@@ -166,9 +166,7 @@ in `checks/pmic-provider-probe`. `ReturningPlatform` in
 | --- | --- |
 | `apps/rtc-returning/build.py` | read-only RTC client and its check-only policy ELF |
 | `apps/rtc-source-returning/build.py` | RTC source initialization, or alarm with `--operation alarm` |
-| `apps/thermal-returning/build.py` | thermal client, or ADC client with `--device adc` |
 | `apps/npu-returning/build.py` | NPU supply client |
-| `apps/usb-returning/build.py` | finite USB client |
 
 By default the platform is the accepted objects of the
 `pmic-provider-probe-20261018` evidence, with the header check described
@@ -290,9 +288,9 @@ The `sunstone-a733-camera` target connects native OV5640 capture to USB0 output.
 The separate `a733-smp-supervised` target runs the all-core observer with the
 watchdog disabled and manual recovery. Both are available through the central
 build. Their component documents describe distinct physical admission requirements:
-[camera](camera-application.md) and [supervised observer](a733-smp-supervised.md).
+[camera](history/camera-application-20261213.md) and [supervised observer](a733-smp-supervised.md).
 
 The `sunstone-a733-gpu-render` target is enabled when `SUNSTONE_GPU_FIRMWARE`
-points to the pinned firmware described by the [GPU application](gpu-application.md).
+points to the pinned firmware described by the [GPU application](history/gpu-application-20261213.md).
 It connects fixed rendering and copied USB output; physical admission remains
 separate from compilation.

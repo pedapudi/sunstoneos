@@ -40,7 +40,7 @@ maintenance. Its result is 2,944 bytes (version 3).
 `-DSUNSTONE_ACCEL_OVERLAP_WIDTH=ON` builds the GPU-width run: the larger-job build with
 the add of [add4/vector_add4.cl](add4/vector_add4.cl), in which each lane adds four consecutive elements, and only the
 GPU-alone phase. A job runs 2,048 workgroups. [add4/program.h](add4/program.h) holds the compiled program and
-[add4/sources.json](add4/sources.json) its compiler record; `apps/gpu-program/compile.py compile --profile 3
+[add4/sources.json](add4/sources.json) its compiler record; `tools/gpu-program-compile.py compile --profile 3
 --queue-program --inline-arguments` reproduces it. Like the one-element add, it receives its arguments in unified
 registers once per task. The result keeps the 2,944-byte layout with version 4 and the later phases zero.
 

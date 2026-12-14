@@ -43,8 +43,8 @@ transition complete only when the cited reference assigns that meaning.
   `bsp/drivers/iommu/sunxi-iommu-v2.c:516–540` (`sunxi_tlb_flush`) and
   `sunxi_iommu_hw_init`; SHA-256
   `2cfa66d29a1223d259486c29ef6722fc6eb3679990f39592c8c4d4b11442e31d`.
-- **CE:** [security sources](../apps/crypto/security-sources.json) and
-  [clock sources](../apps/crypto/clock-sources.json), same Linux revision,
+- **CE:** [security sources](../drivers/crypto/security-sources.json) and
+  [clock sources](../drivers/crypto/clock-sources.json), same Linux revision,
   `bsp/drivers/ce/v5/sunxi_ce_reg.c:393–474` and `sunxi_ce_proc.c`.
 - **GIC:** Arm IHI 0069G §12.9.1, GICD_CTLR.RWP, and §12.9.7,
   GICD_ICENABLER. Cached text and hash record are indexed in

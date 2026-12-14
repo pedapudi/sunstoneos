@@ -87,7 +87,7 @@ The GPU/display application can therefore use USB0 programmed I/O while retainin
 the display mask `0x0100`. It does not enable USB DMA, install USB translations,
 or inspect USB micro-register faults. Initial exclusion and drain still cover
 every DMA master, and unexpected global bank faults retain the session.
-The [G2D fill/copy application](g2d.md) uses the same exclusion rule with its
+The [G2D fill/copy application](history/g2d-20261213.md) uses the same exclusion rule with its
 master-10 profile. Its fixed source, output and command mappings remain owned
 until whole-board power removal.
 

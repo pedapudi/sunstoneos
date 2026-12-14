@@ -213,7 +213,7 @@ therefore join objects that disagree on that layout.
   `sunstone_returning_image` function.
 - Fix: move the shared closure, tool-hash and evidence-freeze logic into one
   helper.
-- Keep `apps/rtc-returning`. The [RTC application record](../rtc-application.md)
+- Keep `apps/rtc-returning`. The RTC application record
   documents it as the read-only finite client; add a path reference to it there.
 
 **No index or runner for checks (`checks-harness-10`).** Of 537 tracked Python
@@ -752,9 +752,9 @@ frame with verified dimensions and ordering, then repeated stop and start.
   `color_bars=0` in
   [a733_camera_native.c](../../drivers/camera/a733_camera_native.c), and no
   record field selects the pattern. Add a test-pattern field to the boot record
-  and bind it in [prepare.py](../../apps/camera/prepare.py), updating the record
+  and bind it in prepare.py, updating the record
   version and layout checks. Add an NV16 decoder and bar check in
-  [observe.py](../../apps/camera/observe.py). Take the bar layout from the
+  observe.py. Take the bar layout from the
   OV5640 source or datasheet.
 - **One frame per boot (`camera-1`).** The coordinator, receiver and frame DMA
   have no restart lifecycle, so the image captures one frame per power cycle.
@@ -811,7 +811,7 @@ mimus session first needs a larger DRAM reservation.
 - **HEVC sources are absent (`video-8`).** The HEVC CMake file lists nine
   sources that do not exist here. The parser and controller live in a separate,
   unreviewed worktree. *Offline:* replace the existing misleading error in
-  [a733-hevc.cmake](../../cmake/a733-hevc.cmake) with one that names the missing
+  a733-hevc.cmake with one that names the missing
   integration. After review, integrate onto the shared decoder platform.
 - **JPEG limited to about 64 by 64 pixels (`video-9`).** The native application
   is a 4 KiB fixture profile. The decoder supports 1920 by 1080. *Offline,* after

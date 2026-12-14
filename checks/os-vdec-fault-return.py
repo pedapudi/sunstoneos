@@ -58,7 +58,7 @@ words and the published nonsecure boot ROM mapped:
 - record-layout: every member offset of the board record (struct vdec_check_record, with the binding's cold record,
   the owner's transition record and the decode record embedded) and of the decode's answer in apps/vdec-check/host.py
   equals the image's DWARF, so the host decodes the bytes the image returns; and apps/vdec-check/fixture.h holds the
-  bytes of apps/jpeg/fixture.py.
+  bytes of apps/vdec-check/fixture.py.
 Three cases run the owner task without a break at its deadline waits, with each task notification index's pending
 count modeled: a give adds one to the owner's count at its index, a deadline wait returns at once (notified) when its
 index has a count and otherwise at its deadline (expired), and takes its index's count on its way out, and the
@@ -545,7 +545,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     host = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(host)
     fspec = importlib.util.spec_from_file_location('jpeg_fixture', Path(__file__).resolve().parents[1] /
-                                                   'apps/jpeg/fixture.py')
+                                                   'apps/vdec-check/fixture.py')
     fixture = importlib.util.module_from_spec(fspec)
     fspec.loader.exec_module(fixture)
     jpeg, reference = fixture.nonconstant(), fixture.nonconstant_reference()
@@ -848,7 +848,7 @@ def record_layout(image):
     except (TypeError, ValueError) as error:
         problems.append(f'host.py decode() output does not serialize as JSON: {error}')
     if not host.fixture_header_matches(Path(__file__).resolve().parents[1]):
-        problems.append('apps/vdec-check/fixture.h differs from apps/jpeg/fixture.py')
+        problems.append('apps/vdec-check/fixture.h differs from apps/vdec-check/fixture.py')
     return problems
 
 

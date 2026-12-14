@@ -15,7 +15,7 @@ implementations; physical support on this board requires qualification evidence.
 | [Board schematic and position drawing](https://drive.google.com/drive/folders/199S7SkbqVDjMpPT7tkcbBX6kmbfnz94r) | V1.2; PDF hashes in `sources.lock.json` | Physical recovery pads, connector routing, and component references |
 | [Board user manual](https://drive.google.com/file/d/1R1MC9erKTztd87GvJ_UFE132x6KgPATe/view) | V1.0; PDF hash in `sources.lock.json` | Recovery-pad photograph, power-on procedure, and advertised interfaces |
 | [PowerVR](https://docs.mesa3d.org/drivers/powervr.html) | Documentation inspected 2026-10-16 | Candidate GPU runtime; board software selects BVNC 36.56.104.183, listed under active development; physical identity pending |
-| [Mesa](https://gitlab.freedesktop.org/mesa/mesa/-/tree/86c7176d2dd0065555521bf8c61f208bf53c75d6) | `86c7176d2dd0065555521bf8c61f208bf53c75d6`; archive hash in `sources.lock.json` (`gpu-compute-programs-mesa`); MIT (`docs/license.rst`; per-file SPDX tags in the parts built: `src/imagination`, `src/compiler`, `src/util`, `src/gallium/drivers/llvmpipe`, `src/egl`, `src/drm-shim`) | Host tools only, built from the pinned archive: the shader compiler (`apps/gpu-program/compile.py`), the llvmpipe reference renderer (`tools/gpu-conformance.py`) and the PowerVR Vulkan driver on Mesa's DRM shim, which records the first graphics milestone's frame (`tools/gpu-vulkan.py`). No Mesa code is copied into the repository |
+| [Mesa](https://gitlab.freedesktop.org/mesa/mesa/-/tree/86c7176d2dd0065555521bf8c61f208bf53c75d6) | `86c7176d2dd0065555521bf8c61f208bf53c75d6`; archive hash in `sources.lock.json` (`gpu-compute-programs-mesa`); MIT (`docs/license.rst`; per-file SPDX tags in the parts built: `src/imagination`, `src/compiler`, `src/util`, `src/gallium/drivers/llvmpipe`, `src/egl`, `src/drm-shim`) | Host tools only, built from the pinned archive: the shader compiler (`tools/gpu-program-compile.py`), the llvmpipe reference renderer (`tools/gpu-conformance.py`) and the PowerVR Vulkan driver on Mesa's DRM shim, which records the first graphics milestone's frame (`tools/gpu-vulkan.py`). No Mesa code is copied into the repository |
 | [OpenSSL](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9) | 3.5.9 long-term-support release; archive hash in `sources.lock.json`; Apache-2.0 | Minimal static `libcrypto` for station SAE and, in SAE images, all RSN cryptography; see [radio security](radio-security.md#openssl-supplies-the-elliptic-curve-arithmetic) |
 | [Monocypher](https://monocypher.org/download/monocypher-4.0.2.tar.gz) | 4.0.2; archive and file hashes in `sources.lock.json`; BSD-2-Clause (dual-licensed with CC0-1.0) | X25519, Ed25519 with SHA-512, ChaCha20 and Poly1305 for [the SSH server](designs/ssh.md), compiled from the pinned source; runs in the SSH service task |
 | [libcrux ML-KEM-768](https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.2p1.tar.gz) | `libcrux_mlkem768_sha3.h` from OpenSSH 10.2p1 (archive SHA-256 `ccc42c0419937959263fa1dbd16dafc18c56b984c03562d2937ce56a60f798b2`), extracted by OpenSSH from libcrux revision `84c5d87b3092c59294345aa269ceefe0eb97cc35`; file SHA-256 `c567fa102ccf59ddda657b2bb328b73ff98d0071fcea382b3a997ae430ed7bf9`; MIT (parts MIT or Apache-2.0; SunstoneOS takes MIT) | ML-KEM-768 encapsulation for the SSH server's `mlkem768x25519-sha256` ([the SSH design](designs/ssh.md)); copied unchanged into `third_party/libcrux-mlkem768` with its licence |
@@ -72,10 +72,10 @@ The [native DMA memory record](dma-memory.md) identifies the cache-maintenance
 and translation references used by the EL1 adapter.
 The [crypto-engine record](crypto-engine.md) identifies the pinned A733 CE v5
 kernel and U-Boot references. Native SHA-256 and AES execution uses repository
-source; the [crypto application](crypto-application.md) loads no opaque CE
-firmware or Linux crypto library. Its fixed AES reference comes from NIST
+source; the CE drivers load no opaque CE
+firmware or Linux crypto library. The fixed AES reference comes from NIST
 SP 800-38A, as recorded in [the cipher evidence](crypto-cipher.md).
-The [H.264 application](h264-native.md) adapts open-source Linux Cedrus control
+The [H.264 application](history/h264-native-20261213.md) adapts open-source Linux Cedrus control
 and uses pinned H6-CedarC source references. Its source manifest records licenses
 and hashes. A733 CedarC libraries provide instruction references; the native
 image does not load those Linux libraries. FFmpeg supplies the host pixel oracle.
@@ -84,18 +84,18 @@ Trusted Firmware-A GIC-600 redistributor power protocol. The
 `cpu-continue-gic600-power` entry in `sources.lock.json` pins the reference source.
 Repository source executes the bounded sequence; it adds no runtime firmware
 blob. Physical operation remains unqualified.
-The [native RTC application](rtc-application.md) adapts the pinned board kernel's
+The RTC driver (`drivers/rtc/a733_rtc.c`) adapts the pinned board kernel's
 GPL-2.0-or-later SoC RTC calendar and alarm operations, with crystal-control
 sequences from the pinned RTC clock driver. Its
-[source manifest](../apps/rtc/sources.json) records the exact driver, clock and
+[source manifest](../drivers/rtc/sources.json) records the exact driver, clock and
 board-description inputs. Repository source executes these operations under
 FreeRTOS; no RTC firmware blob or Linux runtime is loaded. The component document
 records conflicting manual descriptions and the unresolved external-RTC board variant.
 The [PCIe implementation](pcie.md) uses the pinned board kernel and U-Boot as
-register and sequence references. The [native application](pcie-application.md)
+register and sequence references. The driver
 executes repository controller and PHY source under FreeRTOS; it loads neither
 a PCIe firmware blob nor either reference operating environment.
-The [SPI application](spi-application.md) uses repository controller and platform
+The SPI driver (`drivers/spi/`) uses repository controller and platform
 source under FreeRTOS. Board-kernel and U-Boot sources provide register and routing
 references; the AXP8191 table in the pinned U-Boot supplies the BLDO1 voltage
 decoder fields. The native image loads no SPI firmware blob. Its component
@@ -104,7 +104,7 @@ The [PWM driver](pwm.md) adapts the pinned U-Boot PWM register and sequencing
 semantics with their GPL notices preserved. Repository source supplies the
 FreeRTOS ownership, deadlines and retained stop path. The native application
 loads no PWM firmware blob or bootloader runtime.
-The [GPADC application](adc-application.md) uses repository driver source based
+The GPADC driver (`drivers/adc/`) uses repository driver source based
 on the pinned U-Boot continuous-sampling sequence and A733 register documentation.
 The AXP8191 source table supplies the read-only CLDO3 voltage decoder. The board
 schematic and A733 datasheet separately establish routing and nominal supply
@@ -178,16 +178,16 @@ release.
 Linux drivers provide implementation references; Linux is not a board runtime.
 The native Bluetooth application reuses Zephyr's open-source BR/EDR secure
 pairing and RAM link-key policy through the existing FreeRTOS HCI owner.
-[The source manifest](../apps/bluetooth/security-source.json) pins commit
+[The source manifest](../drivers/bluetooth/security-source.json) pins commit
 `64e98eb5278d790f3b3e5279ca8b39b45097bbc0`, individual file hashes and the
 Apache-2.0 license. The build compiles the adapted policy into the native image;
 it does not run a Zephyr kernel. Controller firmware remains a separate opaque
-dependency. [Bluetooth integration](bluetooth-native.md) records the exercised
+dependency. [Bluetooth integration](history/bluetooth-native-20261213.md) records the exercised
 incoming-headset path and outstanding physical qualification.
 
 The JPEG diagnostic uses FFmpeg 8.0.1 (`7:8.0.1-3ubuntu2`) as an open-source
 host decoder reference. It is not linked into SunstoneOS. The
-[numerical reference record](jpeg-application.md#offline-evidence-does-not-qualify-physical-operation)
+[numerical reference record](history/jpeg-application-20261213.md#offline-evidence-does-not-qualify-physical-operation)
 identifies the selected decoder, input/output hashes, executable and shared
 libraries. The native driver uses its own source implementation.
 

@@ -6,13 +6,14 @@ configuration access to one directly attached endpoint. The configuration-read,
 endpoint-test and NVMe applications request Gen3 (8 GT/s), with negotiated
 x1 Gen1 or Gen2 fallback. FreeRTOS owns the
 controller. Linux and U-Boot supply register semantics and comparison helpers;
-neither is a runtime dependency. The [supervised native application](pcie-application.md)
-connects these providers to authenticated entry and copied USB results. Physical
-PCIe operation remains unqualified.
+neither is a runtime dependency. No image links these drivers now: the three
+standalone PCIe images (configuration read, endpoint test and NVMe read) were
+deleted on 2026-12-13 with the board session, and no OS service owns PCIe yet.
+Physical PCIe operation remains unqualified.
 
 The controller has sixteen inbound and sixteen outbound translation windows,
-four embedded DMA read channels and four write channels. The separate
-[endpoint test application](pcie-test-application.md) implements one selected
+four embedded DMA read channels and four write channels. The endpoint test
+client (`drivers/pci/a733_pcie_epf_test.c`) implements one selected
 BAR, one MSI and one endpoint-DMA COPY offline. Configuration-only READY does
 not authorize those operations.
 
@@ -20,9 +21,7 @@ A general function client configures any cold type-0 endpoint function: it
 assigns every memory BAR and delivers interrupts by polling, INTx or MSI-X. It
 also moves the function between D0 and D3hot and stops it in order. A
 read-only NVMe driver is its first consumer, and the port itself can stop by
-holding the endpoint in PERST. Host models cover these paths, and the
-supervised [NVMe block-read image](pcie-nvme.md), `sunstone-a733-pcie-nvme`,
-links both units. None of them has run on hardware. Bridges and switches, embedded root DMA, ASPM, physical
+holding the endpoint in PERST. Host models cover these paths. None of them has run on hardware. Bridges and switches, embedded root DMA, ASPM, physical
 Gen2/Gen3 links and physical power transitions remain required.
 
 ## The board handoff identifies the actual endpoint circuit

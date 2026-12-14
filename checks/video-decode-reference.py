@@ -3,7 +3,7 @@
 
 The vendor's AArch64 libraries (libawmjpeg.so, libVE.so, libvideoengine.so from the pinned CedarC package, under
 ~/.cache/sunstoneos/sources/video-codecs/runtime) run in Unicorn with service stubs; no codec hardware is emulated.
-For the 48-by-32 nonconstant fixture that the board decodes (apps/jpeg/fixture.py), the check compares:
+For the 48-by-32 nonconstant fixture that the board decodes (apps/vdec-check/fixture.py), the check compares:
 
 - the quantization writes, Huffman SRAM words, frame size, restart and format with the native parser and table builder;
 - the complete register image before the trigger, the trigger byte and the completion handling with the native
@@ -33,7 +33,7 @@ CHECK_INPUTS = ['checks/video-reference/jpeg.py', 'checks/video-reference/reset.
                 'drivers/video/a733_video_jpeg.c', 'drivers/video/a733_video_jpeg_run.c',
                 'drivers/video/a733_video_platform.c', 'drivers/video/a733_video_unit.c',
                 'drivers/gpu/a733_gpu_resources.c', 'drivers/clock/a733_clock_leases.c',
-                'apps/jpeg/fixture.py', 'apps/jpeg/fixtures.json']
+                'apps/vdec-check/fixture.py', 'apps/vdec-check/fixtures.json']
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = Path.home() / '.cache/sunstoneos/sources/video-codecs/runtime/usr/lib/aarch64-linux-gnu'
 PINS = {'libawmjpeg.so': 'c6c0fff04dcddc633544831430727b445a3f1fe4873c881a16aeaed958513e65',
@@ -61,7 +61,7 @@ def run(label, command):
 
 for name, digest in PINS.items():
     assert hashlib.sha256((LIBRARIES / name).read_bytes()).hexdigest() == digest, name
-spec = importlib.util.spec_from_file_location('jpeg_fixture', ROOT / 'apps/jpeg/fixture.py')
+spec = importlib.util.spec_from_file_location('jpeg_fixture', ROOT / 'apps/vdec-check/fixture.py')
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 jpeg = out / 'nonconstant.jpg'

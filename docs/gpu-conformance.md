@@ -31,7 +31,7 @@ run it and what it has shown.
 
 `gpu-conformance.py build` extracts
 `mesa-86c7176d2dd0065555521bf8c61f208bf53c75d6.tar.gz` after checking its
-SHA-256 against the pin in [gpu-render.md](gpu-render.md), and builds
+SHA-256 against the pin in [gpu-render.md](history/gpu-render-20261213.md), and builds
 llvmpipe with OpenGL and EGL only, using the GPU compiler producer's clang-21
 and LLVM 21.1.8, `nice -n 10` and six jobs. A stamp of archive hash, options,
 compiler versions and `LP_NUM_THREADS=4` skips unchanged rebuilds. A clean

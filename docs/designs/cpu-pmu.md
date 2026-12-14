@@ -134,7 +134,7 @@ changed the measured task's affinity), a changed generation (another region
 began on the core, which also refuses nested regions), or `PMCR_EL0.E` reading 0.
 A task moved to a second core and back inside one region passes these checks
 and gets a wrong record, so no task changes a measured task's affinity during a region. In the tree, one task sets another's affinity only at creation
-(`apps/board/main.c`, `apps/spi/main.c`) and in scheduler migration checks.
+(`apps/board/main.c`) and in scheduler migration checks.
 Every refusal happens before any device access and retains nothing (section 1.8
 class 1).
 

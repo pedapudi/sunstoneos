@@ -74,18 +74,18 @@ def main():
         cache = (out / name / 'CMakeCache.txt').read_text()
         return [line for line in cache.splitlines() if line.startswith('SUNSTONE_BOARD_SUPERVISED:')]
 
-    harness.refused(lambda: configure('thermal', '-DSUNSTONE_A733_THERMAL=ON'),
-                    'SUNSTONE_A733_THERMAL builds on the supervised board', RuntimeError)
-    assert mode('thermal') == [], mode('thermal')
-    harness.refused(lambda: configure('pwm-armed', '-DSUNSTONE_A733_PWM=ON', '-DSUNSTONE_BOARD_SUPERVISED=OFF'),
-                    'SUNSTONE_A733_PWM builds on the supervised board', RuntimeError)
-    assert mode('pwm-armed') == ['SUNSTONE_BOARD_SUPERVISED:UNINITIALIZED=OFF'], mode('pwm-armed')
+    harness.refused(lambda: configure('deinterlace', '-DSUNSTONE_A733_DEINTERLACE=ON'),
+                    'SUNSTONE_A733_DEINTERLACE builds on the supervised board', RuntimeError)
+    assert mode('deinterlace') == [], mode('deinterlace')
+    harness.refused(lambda: configure('deinterlace-armed', '-DSUNSTONE_A733_DEINTERLACE=ON', '-DSUNSTONE_BOARD_SUPERVISED=OFF'),
+                    'SUNSTONE_A733_DEINTERLACE builds on the supervised board', RuntimeError)
+    assert mode('deinterlace-armed') == ['SUNSTONE_BOARD_SUPERVISED:UNINITIALIZED=OFF'], mode('deinterlace-armed')
     # With the mode requested, configuration passes the guard and stops at the
     # first missing dependency instead.
-    harness.refused(lambda: configure('pwm-supervised', '-DSUNSTONE_A733_PWM=ON', '-DSUNSTONE_BOARD_SUPERVISED=ON'),
+    harness.refused(lambda: configure('deinterlace-supervised', '-DSUNSTONE_A733_DEINTERLACE=ON', '-DSUNSTONE_BOARD_SUPERVISED=ON'),
                     'Set FREERTOS_DIR', RuntimeError)
     results['board-mode'] = 'explicit'
-    for name in ('thermal', 'pwm-armed', 'pwm-supervised'):
+    for name in ('deinterlace', 'deinterlace-armed', 'deinterlace-supervised'):
         shutil.rmtree(out / name)
     harness.save(out / 'results.json', results)
     print(json.dumps(results, indent=2))

@@ -42,16 +42,11 @@ endforeach()
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" OR CMAKE_C_COMPILER_VERSION VERSION_LESS 21)
   message(FATAL_ERROR "Clang 21 or later is required; found ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}")
 endif()
-option(SUNSTONE_A733_PWM "Supervised native PWM0 fan application" OFF)
-option(SUNSTONE_A733_STORAGE_READ "Supervised read-only SD0 application" OFF)
 # These profiles derive their images from the supervised board target, which
 # leaves the watchdog disabled. That mode must be requested explicitly, and
 # before the board target is created; a profile that switched it on itself
 # would also leave it on in the cache after the profile was disabled.
-foreach(profile SUNSTONE_A733_PWM SUNSTONE_A733_STORAGE_READ SUNSTONE_A733_CRYPTO
-    SUNSTONE_A733_THERMAL SUNSTONE_A733_RTC SUNSTONE_A733_PCIE SUNSTONE_A733_PCIE_TEST
-    SUNSTONE_A733_SPI SUNSTONE_A733_ADC SUNSTONE_A733_MONITOR SUNSTONE_A733_DEINTERLACE
-    SUNSTONE_JPEG_FIXTURE SUNSTONE_BLUETOOTH_APPLICATION
+foreach(profile SUNSTONE_A733_DEINTERLACE
     )
   if(${profile} AND NOT SUNSTONE_BOARD_SUPERVISED)
     message(FATAL_ERROR "${profile} builds on the supervised board; configure with -DSUNSTONE_BOARD_SUPERVISED=ON")
@@ -218,7 +213,6 @@ endif()
 include(cmake/patch.cmake)
 include(cmake/a733-smp-cached-devices.cmake)
 include(cmake/a733-storage-maintenance.cmake)
-include(cmake/a733-camera-application.cmake)
 include(cmake/a733-smp-observe.cmake)
 include(cmake/dma.cmake)
 include(cmake/npu.cmake)
@@ -239,78 +233,11 @@ include(cmake/gpu-freelist-service.cmake)
 include(cmake/gpu-irq.cmake)
 include(cmake/gpu-vm-memory.cmake)
 
-include(cmake/a733-gpu-application.cmake)
 include(cmake/a733-smp-supervised.cmake)
-include(cmake/a733-hdmi-application.cmake)
-set(SUNSTONE_I2S_RECORDED_WAV "" CACHE FILEPATH "Pinned existing recorded PCM fixture")
-if(SUNSTONE_I2S_RECORDED_WAV)
-  include(cmake/a733-i2s-application.cmake)
-endif()
-if(SUNSTONE_JPEG_FIXTURE)
-  include(cmake/a733-jpeg.cmake)
-endif()
-option(SUNSTONE_BLUETOOTH_APPLICATION "Build the supervised Bluetooth application" OFF)
-if(SUNSTONE_BLUETOOTH_APPLICATION)
-  include(cmake/a733-bluetooth.cmake)
-endif()
 
 
-option(SUNSTONE_A733_CRYPTO "Build supervised native CE SHA/AES diagnostic" OFF)
-if(SUNSTONE_A733_CRYPTO)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-crypto.cmake")
-endif()
 
-option(SUNSTONE_A733_THERMAL "Build supervised native thermal monitoring" OFF)
-if(SUNSTONE_A733_THERMAL)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-thermal.cmake")
-endif()
-
-option(SUNSTONE_A733_RTC "Build supervised native RTC read/alarm diagnostic" OFF)
-if(SUNSTONE_A733_RTC)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-rtc.cmake")
-endif()
-
-option(SUNSTONE_A733_PCIE "Build supervised native PCIe direct-endpoint observation" OFF)
-if(SUNSTONE_A733_PCIE)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pcie.cmake")
-endif()
-
-option(SUNSTONE_A733_PCIE_TEST "Build supervised PCIe endpoint DMA copy with MSI completion" OFF)
-if(SUNSTONE_A733_PCIE_TEST)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pcie-test.cmake")
-endif()
-include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pcie-nvme.cmake")
-
-if(SUNSTONE_A733_STORAGE_READ)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-storage-read.cmake")
-endif()
-
-option(SUNSTONE_A733_NPU_BOARD "Build the supervised board image with the NPU runtime" OFF)
-if(SUNSTONE_A733_NPU_BOARD)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-npu-board.cmake")
-endif()
-
-option(SUNSTONE_A733_SPI "Build the supervised native SPI application" OFF)
-if(SUNSTONE_A733_SPI)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-spi.cmake")
-endif()
-
-if(SUNSTONE_A733_PWM)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pwm.cmake")
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pwm-single-core.cmake")
-endif()
-
-option(SUNSTONE_A733_ADC "Build the supervised native GPADC board monitor" OFF)
-if(SUNSTONE_A733_ADC)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-adc.cmake")
-endif()
-
-option(SUNSTONE_A733_MONITOR "Build supervised repeated thermal/GPADC monitoring" OFF)
-if(SUNSTONE_A733_MONITOR)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-monitor.cmake")
-endif()
-
-option(SUNSTONE_A733_DEINTERLACE "Build supervised native DI301 offline weave" OFF)
+option(SUNSTONE_A733_DEINTERLACE "Build the native DI301 WEAVE probe" OFF)
 if(SUNSTONE_A733_DEINTERLACE)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-deinterlace.cmake")
 endif()

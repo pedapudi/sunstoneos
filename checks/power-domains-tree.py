@@ -56,11 +56,8 @@ OWNER = {'drivers/power/a733_power_domains.c', 'drivers/power/a733_power_domains
 READERS = {
     'drivers/video/a733_video_unit.c': ('2', 'names the decoder\'s domain-2 base, whose policy and status the baseline reads'),
     'drivers/video/a733_video_platform.c': ('2', 'admits the domain-2 policy and status reads in its native allowlist'),
-    'apps/deinterlace/native.c': ('1', 'requires domain 1 already ON before its clocks'),
     'apps/deinterlace/probe.c': ('1', 'checks the inherited DE_SYS policy and status before enabling DI301'),
-    'apps/gpu-finite/return.c': ('5', 'confirms domain 5 OFF at the finite return'),
     'drivers/gpu/a733_gpu_resources_native.c': ('5', 'reads domain-5 status at the LOCAL lease release'),
-    'apps/g2d/admission.c': ('1', 'records the domain-1 base in the admission profile'),
     # The OS-image G2D service (docs/g2d-os.md) keeps the raw domain-1 policy, status and delay words in its open
     # and close records, and samples the status at each row wake. The owner's only accessor,
     # a733_power_domain_check, returns the status as 0 or 8 and not these words. Domain 1 is powered through the
@@ -74,7 +71,6 @@ READERS = {
     'apps/board-bundles-dram/sequence.h': ('1', 'defines the domain-1 status that the bundle 8 gate reads'),
     'apps/board-bundles-dram/sequence.c': ('1', 'reads the domain-1 status as the bundle 8 gate'),
     'apps/board-bundles-dram/main.c': ('1', 'maps the domain-1 PPU page read-only for the bundle 8 gate'),
-    'apps/gpu-power-id/main.c': ('5', 'reads domain-5 words in its read-only CORE6 prerequisite snapshot'),
 }
 SUFFIX = r'(?:[uU][lL]{0,2}|[lL]{1,2}[uU]?)?'
 DOMAIN_REGISTER = re.compile(r'\b0[xX]0*706(?P<literal>[125])[0-9a-fA-F]{3}' + SUFFIX + r'\b|'
@@ -86,21 +82,13 @@ MACRO = re.compile(r'^\s*#\s*define\s+(?P<name>[A-Za-z_]\w*)\b(?P<body>.*)$')
 # Writers of the delay row for domains the owner does not hold: HDMI and
 # DisplayPort (10). The NPU and the video decoder request domains 4 and 2
 # through their rows, and nothing writes the GPU_CORE (6) row.
-DELAY_WRITERS = {'drivers/power/a733_power_domains.c', 'platform/a733/hdmi_native.c', 'apps/displayport/native.c'}
+DELAY_WRITERS = {'drivers/power/a733_power_domains.c', 'platform/a733/hdmi_native.c'}
 DELAY_ALLOWLISTS = set()
 # Image: (source, service creation, USB0 creation or priority fact, core-0 placement).
 IMAGES = {
-    'GPU': ('apps/gpu-render/main.c',
-            'xTaskCreateStaticAffinitySet(functions[i],names[i],4096,NULL,i?2:1,',
-            'xTaskCreateStatic(functions[i],names[i],4096,NULL,i?2:1,', None),
     'accelerator': ('apps/npu-convolution/native.c',
                     'xTaskCreateStaticAffinitySet(pmic_task,"npu-pmic",4096,&app,3,app.stack[0],&app.task[0],1)',
                     None, None),
-    'GPU display': ('apps/gpu-display/main.c',
-                    'xTaskCreateStatic(functions[i],names[i],4096,NULL,!i||i==2?2:i==3?3:4,',
-                    None, 'if(!i)vTaskCoreAffinitySet(app.handles[i],1);'),
-    'HDMI': ('apps/hdmi/main.c', 'xTaskCreateStatic(functions[i],names[i],2048,NULL,i?4:3,',
-             None, 'if(!i)vTaskCoreAffinitySet(app.handles[i],1);'),
     'OS': ('apps/os/main.c',
            'xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==2||i==3?5:4,',
            None, 'vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);'),
@@ -234,8 +222,8 @@ def main():
     print(f'PASS power-domain tree facts in {scanned} sources: domains 1, 2 and 5 written only by the owner; '
           f'{len(writers)} delay-row writers and {len(allowlists)} native allowlists, the GPU adapter reaching only '
           f'the CORE6 page and no delay-row word (two seeded mutants refused), a decoder write through its PCK macro refused; {len(domain4_rows)} '
-          'domain-4 row sources and no NPU write to domain 4; five images run their PMIC work from one service '
-          'task below USB0 on core 0; '
+          'domain-4 row sources and no NPU write to domain 4; '
+          f'{len(IMAGES)} images run their PMIC work from one service task below USB0 on core 0; '
           'no critical section, scheduler suspension or wait in the owner')
 
 

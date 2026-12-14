@@ -25,8 +25,7 @@ from pathlib import Path
 import re
 import sys
 GATE_RUNS = [
-    ['--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80', '--four-bit', '--profile', 'radio'],
-    ['--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80', '--four-bit', '--profile', 'headset'],
+    ['--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80', '--four-bit'],
 ]
 
 sys.dont_write_bytecode = True
@@ -69,8 +68,6 @@ def main():
     parser.add_argument("--output", type=Path, help="Write the computed budget as JSON")
     parser.add_argument("--four-bit", action="store_true",
                         help="Evaluate the optional four-bit default-speed platform profile")
-    parser.add_argument("--profile", choices=("radio", "headset"), default="radio",
-                        help="Use the radio 40 s or recognition-headset 30 s bootstrap bound")
     args = parser.parse_args()
     data = {}
     for name, expected in BLOBS.items():
@@ -95,10 +92,6 @@ def main():
         module_hz, lines = 400000000 // divisor, 4
     bootstrap_us = int(source("apps/os/radio_profile.c",
                               r"#define OS_RADIO_BOOTSTRAP_US (\d+)u").group(1))
-    if args.profile == "headset":
-        bootstrap_us = int(source("apps/bluetooth/bluetooth.c",
-                                  r"static uint64_t bootstrap_offset[\s\S]*?\?([0-9]+):40000000;",
-                                  ).group(1))
     bus_hz = module_hz // 2   # sunxi_sdio selects the SDR divide-by-two path.
     # Minimum waits the radio platform holds before the first card command.
     power_up_us = sum(int(source("drivers/net/a733_radio_platform.c",
@@ -146,7 +139,7 @@ def main():
                           "minimum_unbatched_tick_seconds": (polls - 1) / tick_hz}
     worst = max(r["lower_bound_seconds"] for r in results.values())
     budget = (bootstrap_us - power_up_us) / 1e6
-    report = {"profile": args.profile, "module_hz": module_hz, "bus_hz": bus_hz, "data_lines": lines, "patch_table_pairs": pairs,
+    report = {"module_hz": module_hz, "bus_hz": bus_hz, "data_lines": lines, "patch_table_pairs": pairs,
               "bootstrap_offset_seconds": bootstrap_us / 1e6, "power_up_wait_seconds": power_up_us / 1e6,
               "bootstrap_budget_seconds": budget, "images": results,
               "lower_bound_seconds": worst, "within_budget": worst < budget,

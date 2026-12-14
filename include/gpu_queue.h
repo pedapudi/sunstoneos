@@ -75,7 +75,7 @@ struct gpu_queue_fence {
     uint32_t serial, sequence;
 };
 
-/* A program from apps/gpu-program/compile.py, compile --profile 3 or 4, as the
+/* A program from tools/gpu-program-compile.py, compile --profile 3 or 4, as the
  * descriptor that the compiler step generates. The queue copies the code into
  * the context's program pages at creation. Programs are trusted: the queue
  * checks the descriptor's shape, never the code's memory behaviour. Source
