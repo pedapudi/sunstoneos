@@ -301,7 +301,7 @@ write. Assert that the core retries and reaches READY instead of RETAINED.
 authority once per poll and check only fatal conditions inside a sequence,
 weakens the documented contract and was dropped. The scenario named the
 single-core mimus image, which uses only the TinyUSB device role; the
-affected images are `apps/board` and `apps/mimus-board`. The one-tick sleep
+affected images are `apps/os` and `apps/mimus-board`. The one-tick sleep
 while the PMIC holds its busy flag happens only when a PMIC transfer is
 queued; the common trigger is short CAS overlaps. One reviewer rated the
 defect medium because the path fails closed and is not physically qualified.
@@ -1048,7 +1048,7 @@ reading [launch.c](../../platform/a733-smp-supervised/launch.c) and chaining
 Python `str.replace` calls for the request magic, request and contract
 versions, session-size admission and the 20 s to 60 s deadline
 (apps/monitor/prepare.py:55-57,
-apps/board/prepare.py:131-133).
+apps/os/prepare.py:131-133).
 `str.replace` does nothing when its anchor is missing. A few scripts assert the
 anchor (hevc, isp0, g2d, displayport, deinterlace, gpu-render, camera, mimus);
 h264 and h264-encode guard only some anchors; board, monitor, rtc,
@@ -1059,7 +1059,7 @@ has happened once already (commit 235e52b, corrected by 6407e26).
 
 **Failure scenario.** Reformatting `20*A733_SMP_COUNTER_HZ` as `20u*` leaves
 the monitor launcher at 20 s. The image's contract admission
-(apps/board/admission.c:93) refuses it at
+(apps/os/admission.c:93) refuses it at
 boot, before device work, so the session fails closed and one scarce board
 attempt is wasted.
 
@@ -1186,13 +1186,13 @@ accepts hunks with up to two mismatched context lines and with offsets, and
 `--silent` hides the warning. The function is redefined in about 31
 CMakeLists files and applied at about 152 sites, and patches chain several
 levels deep. Five single-core `main.patch` files already apply with fuzz 2 at
-an offset of 26 lines against apps/board/main.c.
+an offset of 26 lines against apps/os/main.c.
 Those patches insert `msr daifset,#15` interrupt masking before the native USB
 bind, the radio startup and the scheduler start. Base-file hash guards exist
 only in the storage-maintenance, smp-supervised and smp-observe fragments.
 
 **Failure scenario.** An edit to an unguarded intermediate patch such as
-apps/board/boot.patch, or to a base near
+apps/os/boot.patch, or to a base near
 repeated context, lets a downstream hunk land elsewhere. The image builds with
 startup code no one reviewed, for example leaving interrupts unmasked during
 single-core startup.
@@ -1616,7 +1616,7 @@ workload; all 20 s images admit only workload 2. This is a maintenance hazard.
 images compile this file; guard it with `#if
 A733_BOARD_SUPERVISED_SECONDS==60` or compile the file only when radio is
 admitted. In `apps/monitor/prepare.py`, substitute the macro as
-`apps/board/prepare.py` does.
+`apps/os/prepare.py` does.
 
 ### build-system-3: build identity omits headers and compile flags
 

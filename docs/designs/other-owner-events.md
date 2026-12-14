@@ -84,7 +84,7 @@ restoration proves complete.
 An unfinished xHCI halt or GIC interrupt retirement uses a 50 µs absolute retry,
 capped by the shared return deadline. These status transitions have no separate
 completion interrupt. This uses the same retry policy as
-`apps/board/host_irq.c`; [USB host interrupt ownership](../usb2-host.md) describes
+`apps/os/host_irq.c`; [USB host interrupt ownership](../usb2-host.md) describes
 the mask, deactivation and rearm obligations. Expiry or a failed deadline wait
 retains the failure and parks the task. The host still requires controller halt,
 interrupt retirement, buffer release, local platform restoration and both
@@ -106,7 +106,7 @@ the host return checks do not qualify those paths.
 
 The radio owner, which runs the network task ([network-task.md](../network-task.md)),
 blocks on notifications and precise deadlines (`board_radio_owner_wait` in
-`apps/board/radio.c`). The native radio binding uses INTID 194 for command,
+`apps/os/board-radio.c`). The native radio binding uses INTID 194 for command,
 FIFO and card-function events. The owner preserves platform admission and waits
 through the registered deadline facility. Normal and failed shutdown require
 interrupt retirement before controller clocks close. The unbound composition,

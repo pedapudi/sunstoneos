@@ -184,7 +184,10 @@ void a733_smp_boot(void)
     for(unsigned i=0;i<sizeof(admission)/8;++i)out[i]=in[i];
     barrier();
     if(admission.magic==A733_OS_CONTRACT_MAGIC){
-        sunstone_crumb_el3_start(admission.epoch);
+        /* The boot keeps the card gate's boot-loop times in TAG (include/a733_card_fel_gate.h). */
+        const uint32_t tag=read32(SUNSTONE_CRUMB_RTC+SUNSTONE_CRUMB_TAG);
+        sunstone_crumb_el3_start_tag(tag>>25==A733_CARD_LOOP_MAGIC>>1?tag:
+            SUNSTONE_CRUMB_TAG_MAGIC<<16|(uint32_t)(admission.epoch&0xffff));
         sunstone_crumb_el3(SUNSTONE_CRUMB_EL3_ENTRY,0);
     }
     if(!boot_state() || !a733_smp_contract_valid(&admission,a733_smp_counter()) ||

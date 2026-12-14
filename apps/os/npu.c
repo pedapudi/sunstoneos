@@ -11,7 +11,7 @@
 #include "a733_rt_partition.h"
 #include "perf.h"
 #include "npu.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_mapping_check.h"
 #include "aarch64_device_memory.h"
 #include "umem.h"
@@ -968,7 +968,7 @@ __attribute__((noinline)) static int construct(void)
     int ok=0;
     struct npu_runtime_config config={.models=models,.count=model_count,.slots=slots,.bounds=bounds,.cpu=(uintptr_t)base,
         .physical=base,.bytes=need,.register_cpu=0x03600000,
-        .register_physical=0x03600000,.fatal=SS_STACK_BIND(npu_native.fatal, fatal),.meta=meta,.now_us=prepare_clock};
+        .register_physical=0x03600000,.fatal=SS_STACK_BIND(npu_native.fatal, fatal),.meta=meta,.now_us=SS_STACK_BIND(npu_runtime.now_us, prepare_clock)};
     uint64_t layout_begin=0,layout_end=0;
     (void)clock_now(&layout_begin);
     const int layout_ok=npu_runtime_prepare(&RT,&config);

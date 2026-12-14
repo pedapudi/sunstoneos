@@ -4,7 +4,7 @@
 /* Ordered EL1 MMIO for the media controller under its common register mutex.
  * Caller supplies authenticated Device mappings and an admitted recovery
  * contract; supervised callers retain ownership until manual power removal
- * under docs/a733-smp-supervised.md. Initial drain remains separate.
+ * under docs/history/a733-smp-supervised-20261214.md. Initial drain remains separate.
  * Parent PLL, fabric/global gates, PCK, PMIC and device registers are read-only.
  * Writes cannot assert reset, disable an enabled gate or retune a live module. */
 int a733_media_clock_native_read(void *,uintptr_t,uint32_t *);

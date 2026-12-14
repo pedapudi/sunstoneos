@@ -104,7 +104,7 @@ enum os_service { OS_SERVICE_ROWS(OS_SERVICE_ID_) OS_SERVICE_USB_HOST, OS_SERVIC
     X(RADIO, "radio", 1000000, OS_SERVICE_RADIO, OS_ALWAYS) \
     X(NETWORK, "network", 1000000, OS_SERVICE_RADIO, OS_ALWAYS)
 
-/* What the rows define. The supervised tasks' ids: the board's five (apps/board/application.h BOARD_SERVICE_*), the
+/* What the rows define. The supervised tasks' ids: the board's five (apps/os/board.h BOARD_SERVICE_*), the
  * application, then the rows. */
 #define OS_TASK_ID_(NAME, name, window_us, service, with) with(OS_TASK_##NAME,)
 enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };

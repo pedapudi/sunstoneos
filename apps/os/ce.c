@@ -11,7 +11,7 @@
 #include "sunstone_task_capacity.h"
 #include "cpu-return.h"
 #include "quiesce.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_ce.h"
 #include "a733_ce_clock.h"
 #include "a733_ce_events.h"

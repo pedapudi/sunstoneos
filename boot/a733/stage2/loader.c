@@ -16,6 +16,7 @@
 #include "a733_board_application.h"
 #include "../../../platform/a733-smp-cached/boot.h"
 #include "marks.h"
+#include "a733_card_fel_gate.h"
 #include <stddef.h>
 #include <string.h>
 
@@ -79,8 +80,9 @@ _Static_assert(sizeof(struct slot_header) == SUNXI_MMC_BLOCK_BYTES, "slot header
 /* reserved1 words: 0..15 the retained OS result, 16 card timing, 17 card
  * clock, 18 card reads, 19 bytes read, 20 card stopped, 21 DMA ownership
  * transfers, 22 the card gate's record (RTC GP2 as read at entry, zero when
- * the entry state was not the gate's cold state). Status 7 detail 5: the gate
- * record's clear did not read back. */
+ * the entry state was not the gate's cold state), 23 the TAG word as read at
+ * entry. Status 7 detail 5: the gate record's clear did not read back; detail
+ * 6: the boot-loop times did not read back in TAG before the OS entry. */
 struct stage2_report {
     uint64_t magic, version, bytes, status, detail, selected, generation;
     uint64_t card_sectors, start_counter, end_counter;
@@ -103,6 +105,9 @@ static _Alignas(64) struct sunxi_mmc_dma_descriptor descriptors[SUNXI_MMC_DMA_SL
 static uint64_t last_counter, lifetime_end;
 static unsigned stalled_samples, dma_owned, stopped;
 static int admitted, gated;
+/* The gate's boot-loop times (include/a733_card_fel_gate.h, A733_CARD_LOOP_*), read from TAG before stage 2's own tag
+ * replaces it, and put back before the OS is entered; 0 when TAG held none. */
+static uint32_t loop_times;
 static uint64_t restarted;  /* counter() at the last restart of the gate's WDT0 */
 #ifdef A733_STAGE2_STOP_ARMED
 /* The stop build's wait for the gate's 0xb1 expiry: the nominal 16 s interval
@@ -677,6 +682,12 @@ static _Noreturn void enter(const struct slot_header *h)
         finish(WATCHDOG, 0xb1);
     console_close();
     if (!(armed = keep())) finish(WATCHDOG, 0);
+    /* The boot-loop times go back to TAG, where the OS keeps them and the gate reads them at the next hang reset. A
+     * boot that cannot keep them would let a loop run unbounded: FEL instead. */
+    if (loop_times) {
+        a733_mark_word(A733_MARK_TAG, loop_times);
+        if (rd(0x07090100) != loop_times) finish(ENTRY_REFUSED, 6);
+    }
     mark(0x0f00);
 #endif
     c->magic = 0;
@@ -722,6 +733,9 @@ _Noreturn void a733_stage2_main(void)
     a733_stage2_report.bytes = sizeof(a733_stage2_report);
     a733_stage2_report.selected = UINT64_MAX;
     a733_stage2_report.start_counter = counter();
+    const uint32_t tag = rd(0x07090100);
+    a733_stage2_report.reserved1[23] = tag;
+    loop_times = tag >> 25 == A733_CARD_LOOP_MAGIC >> 1 ? tag : 0;
     a733_mark_word(A733_MARK_TAG, A733_MARK_TAG_VALUE);
     /* The card first stage's cold state is consumed before anything else, so
      * its 16 s watchdog, started before boot0's DRAM training, restarts now. */

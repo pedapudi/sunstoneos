@@ -43,7 +43,7 @@
 #include <errno.h>
 #include <string.h>
 #include "wifi-card.h"
-#include "../board/application.h"
+#include "board.h"
 #include "os-boot.h"
 
 void *sunstone_net_memory(size_t bytes);
@@ -376,6 +376,8 @@ static void serve(struct job *j)
     taskEXIT_CRITICAL();
     long result;
     mount->settings_access = j->settings;
+    /* Every image links this service; only an image whose callers keep os_storage_exclusive binds a run (apps/os/ssh.c). */
+    SS_STACK_EMPTY_IF_DEAD(storage_exclusive.run, os_storage_exclusive);
     if (j->declare) result = declare(j->declare);
     else if (j->exclusive)
         result = SS_STACK_CALL(storage_exclusive.run, j->exclusive->run)(mount, j->exclusive->context);
@@ -523,7 +525,7 @@ static int mount_card(void)
 }
 
 /* The Wi-Fi networks under /sunstone/wifi, for the radio owner, which waits for this pass while it is loading
- * (apps/board/radio.c). A record holds a secret: it is read into this stack, and the volume's cluster buffer, through
+ * (apps/os/board-radio.c). A record holds a secret: it is read into this stack, and the volume's cluster buffer, through
  * which the read passed, is wiped. */
 static void wifi_networks(void)
 {

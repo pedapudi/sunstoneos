@@ -57,7 +57,7 @@ int a733_radio_entropy_init(struct a733_radio_entropy *s,const struct a733_radio
             !a733_ranges_disjoint_nonempty(objects[i],sizes[i],c.provider_state,c.provider_bytes) ||
             !a733_ranges_disjoint_nonempty(objects[i],sizes[i],c.qualification_context,c.qualification_bytes) ||
             !a733_ce_session_outside(e,objects[i],sizes[i]))return 0;
-    if(c.qualified(c.qualification_context,e,c.qualification_record)!=1 ||
+    if(SS_STACK_CALL(a733_radio_entropy.qualified, c.qualified)(c.qualification_context,e,c.qualification_record)!=1 ||
         c.source->engine!=e || c.source->bound_engine!=e || c.source->active || c.source->fault ||
         !a733_ce_session_bound(e) || a733_clock_token_status(e->binding.registry,&e->binding.token)!=A733_CLOCK_OK)return 0;
     s->config=c;s->engine=e;s->self=s;

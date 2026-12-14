@@ -1,4 +1,4 @@
-/* The failure note of the storage-maintenance hook (apps/board/stop_note.h): a clean exit (status 0) leaves nothing, from EL1 or EL3; a stop with a status leaves the first-failure note,
+/* The failure note of the storage-maintenance hook (apps/os/stop_note.h): a clean exit (status 0) leaves nothing, from EL1 or EL3; a stop with a status leaves the first-failure note,
  * through the SVC path at EL1 and the direct-store path at EL3, with the value that names the level. */
 #include <assert.h>
 #include <stdint.h>
@@ -8,7 +8,7 @@
 static unsigned el1_notes, el3_notes; static uint32_t el1_value, el3_value;
 static void board_fail_note(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)caller; ++el1_notes; el1_value = value; }
 static void sunstone_crumb_el3_fail(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)caller; ++el3_notes; el3_value = value; }
-#include "../apps/board/stop_note.h"
+#include "../apps/os/stop_note.h"
 int main(void)
 {
     a733_storage_maintenance_note(0, 1, 0); a733_storage_maintenance_note(0, 3, 0); a733_storage_maintenance_note(0, 0, 0);

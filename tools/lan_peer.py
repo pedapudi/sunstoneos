@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The radio data stage's measurement peer on the local network (apps/board/radio.c, lan_submit).
+"""The radio data stage's measurement peer on the local network (apps/os/board-radio.c, lan_submit).
 
 Run it on a host on the board's network for one queued stage 7 run; it serves one exchange and writes its measurements
 as JSON. Submit the run with `board.py submit ... --no-wait`, start the peer with --entry set to the entry ID (or the
@@ -67,7 +67,7 @@ import struct
 import threading
 import time
 
-# These match apps/board/radio.c (LAN_*).
+# These match apps/os/board-radio.c (LAN_*).
 PORT = 41730
 ASK = b'sunstone-lan-peer?'
 ANSWER = b'sunstone-lan-peer!'
@@ -83,7 +83,7 @@ FRAMES = 150
 FRAME_RATE = 30
 HEAD = struct.Struct('<4sIII')
 REPORT = struct.Struct('<4sII')
-# Reference flow control, then current (apps/board/radio.h BOARD_RADIO_LAN_UPLOADS).
+# Reference flow control, then current (apps/os/radio.h BOARD_RADIO_LAN_UPLOADS).
 UPLOADS = ('up', 'up_current')
 # hal_desc.h FORMATMOD_* for union rwnx_rate_ctrl_info formatModTx.
 TX_FORMATS = ['non-HT', 'non-HT-dup-OFDM', 'HT-MF', 'HT-GF', 'VHT', 'HE-SU', 'HE-MU', 'HE-ER']

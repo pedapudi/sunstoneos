@@ -61,7 +61,7 @@ def selected_port(port=None):
 
 
 # bcdDevice tells the boot ROM's FEL device from an OS image's USB0 device, which keeps the ROM's IDs so that the
-# access rule below grants it too (apps/board/usb0_service.h USB0_BCD; tools/usb0_console.py).
+# access rule below grants it too (apps/os/usb0_service.h USB0_BCD; tools/usb0_console.py).
 ROM_REVISION, OS_REVISION = "02b3", "0100"
 # The access actions (enable-session, status, check-session, grant, revoke) concern the node, not the protocol behind
 # it: the session rule grants both devices, so they take a board in either state and need no card pulled to reach FEL

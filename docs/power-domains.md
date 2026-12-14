@@ -293,7 +293,7 @@ write.
 | --- | --- | --- | --- |
 | GPU (`apps/gpu-render/main.c`) | priority 1, core 0 | `gpu-usb` 2, core 0 | `app.domains` |
 | Accelerator (`apps/npu-convolution/native.c`) | 3, core 0; ties with `gpu-service` (3, core 0) and preempts `gpu-compute` (2, core 0) | `accelerator-usb` 4, core 0 | `app.domains` |
-| DisplayPort and G2D (`apps/board/main.c`) | 3, core 0 | `board-usb0` 4 | `providers.domains` |
+| DisplayPort and G2D (`apps/os/main.c`) | 3, core 0 | `board-usb0` 4 | `providers.domains` |
 
 In the accelerator image a service step can therefore delay the GPU compute
 client by up to 1 ms of bus-phase spin per step while a PMIC request is

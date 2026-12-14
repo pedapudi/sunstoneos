@@ -60,7 +60,7 @@ struct aic8800_netdev {
      * the data worker refused. Reordering counts its own (struct reorder) and the data worker its transfers. */
     uint64_t rx_frames,rx_dropped,rx_subframes,rx_transfers,tx_frames,tx_refused;
     uint64_t sent_base; /* the data worker's frames_sent at activation */
-    /* Measurement, set by the radio client's image when it keeps a timeline (apps/board/radio.c): the TCP order and
+    /* Measurement, set by the radio client's image when it keeps a timeline (apps/os/board-radio.c): the TCP order and
      * acknowledgements of the frames handed to net_rx and committed (aic8800_tcp_trace.h). */
     uint8_t trace,trace_based;
     struct aic8800_tcp_trace tcp;

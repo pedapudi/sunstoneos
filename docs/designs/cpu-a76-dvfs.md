@@ -20,7 +20,7 @@ Three parts:
 
 Core 0 handles thermal INTID 71 and, in GPU images, GPU INTID 95. The thermal task sleeps until a notification or its next deadline. It reads the sensors every 25 ms or on a thermal interrupt and checks the clock transaction at 1 ms intervals while it has work.
 
-A frequency change does not wait a tick while the cluster is parked. In one pass, the owner repeats driver steps while they make progress, for at most 200 µs (`BURST_US`), as the USB0 service loop does ([usb0_service.h](../../apps/board/usb0_service.h)), and sleeps a tick only after that budget:
+A frequency change does not wait a tick while the cluster is parked. In one pass, the owner repeats driver steps while they make progress, for at most 200 µs (`BURST_US`), as the USB0 service loop does ([usb0_service.h](../../apps/os/usb0_service.h)), and sleeps a tick only after that budget:
 
 1. Park the mux on the oscillator and read it back.
 2. Wait 20 µs on raw counter ticks, as boot0 waits after each CPU mux switch ([cpu-top-opp.md](cpu-top-opp.md)). The settle waits for its first time reading plus 21 µs, because the time source counts whole microseconds and a 20 µs wait on a quantized reading can end about 19 µs after the write.

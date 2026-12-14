@@ -464,7 +464,7 @@ loader uses none of them.
 | `boot0-spinor-a733` | `sources/board-boot/boot0_spinor_a733.fex` | No repository consumer; reference analysis only |
 | `boot0-ufs-a733` | `sources/board-boot/boot0_ufs_a733.fex` | No repository consumer; reference analysis only |
 | `boot0-ufs-orangepizero3w` | `sources/board-boot/boot0_ufs_orangepizero3w.fex` | No repository consumer; reference analysis only |
-| `monitor` | `sources/cpu-startup/monitor.fex` | [a733-cpu-start.py](../../checks/a733-cpu-start.py), [cpu-start.md](../../docs/cpu-start.md), [a733-smp-supervised.md](../../docs/a733-smp-supervised.md), [cpu-pmu.md](../../docs/designs/cpu-pmu.md) |
+| `monitor` | `sources/cpu-startup/monitor.fex` | [a733-cpu-start.py](../../checks/a733-cpu-start.py), [cpu-start.md](../../docs/cpu-start.md), [a733-smp-supervised.md](../history/a733-smp-supervised-20261214.md), [cpu-pmu.md](../../docs/designs/cpu-pmu.md) |
 | `scp` | `sources/board-boot/scp.fex` | [gpu-power.md](../../docs/gpu-power.md) |
 | `boot-package-cfg` | `sources/board-boot/boot_package.cfg` | [microsd-boot-package.md](../../docs/microsd-boot-package.md) |
 | `sys-config` | `sources/board-boot/sys_config-sys_config.fex` | [admission.c](../../boot/a733/stage2/admission.c), [boot-slots.md](../../docs/boot-slots.md) |

@@ -18,7 +18,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('apps/os', 'apps/board/main.c', 'include/sunstone_app.h', 'include/sunstone_host.h')
+CHECK_INPUTS = ('apps/os', 'apps/os/main.c', 'include/sunstone_app.h', 'include/sunstone_host.h')
 # The owners every boot registers before the scheduler: the core services' (thermal and the CPU clock, apps/os/thermal.c;
 # the card, apps/os/large.c os_large_start; the storage service, apps/os/storage.c) and the stop's PMIC step
 # (apps/os/cpu-return.c os_cpu_return_start). The optional services register at their first open (apps/os/os-services.h).

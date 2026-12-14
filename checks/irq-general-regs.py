@@ -99,7 +99,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'platform/a733-smp-cached/continue.S', 'kernel/scheduler', 'drivers', 'docs/driver-validation.md',
                 # the configuration chain that sets configSS_IRQ_SAVES_FP, and the builds the check discovers it in
                 'include/FreeRTOSConfig.h',
-                'apps/board/FreeRTOSConfig.h',
+                'apps/os/config/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
                 'apps/os/application.h', 'apps/os/image-tables.c',
@@ -132,7 +132,6 @@ TASK_ONLY = {
     ('worker', APP): ((APP,), 'the cpu-gemm task entry of the CPU and NPU load application, which its init hook '
                       'creates'),
     ('worker', 'platform/a733-smp-cached/diagnostic.c'): (('platform/a733-smp-cached/diagnostic.c',), FP_TASK),
-    ('worker', 'platform/a733-smp-observe/diagnostic.c'): (('platform/a733-smp-observe/diagnostic.c',), FP_TASK),
     ('main_entry', 'a733-smp-cached-diagnostic.dir/application.c'): (
         ('a733-smp-cached-diagnostic.dir/application.c',), 'the cpu-rel-main task entry of the CPU reliability model '
         '(checks/cpu-reliability-model/application.c), which its init creates'),
@@ -142,6 +141,8 @@ TASK_ONLY = {
     ('put_bytes', PY_SERVICE): ((PY_SERVICE,), 'the output function in that same VM invocation'),
     ('relay_task', 'apps/ssh-shell/main.c'): (('apps/ssh-shell/main.c',), 'the relay task entry of the ssh-shell '
                                              'application, which its main creates once the SSH service answers'),
+    ('storage_main', 'apps/all-services/main.c'): (('apps/all-services/main.c',), 'the storage task entry of the all-services '
+                                                   'application, which its main creates when the storage workload runs'),
     ('worker', 'apps/cpu-runtime-qualification/reliability.c'): (
         ('apps/cpu-runtime-qualification/reliability.c',), 'the cpu-rel task entry of the CPU reliability '
         'qualification, which its main creates on each worker core'),
@@ -312,7 +313,9 @@ class Image:
                     value = operands[1].imm
                 elif instruction.mnemonic == 'add' and len(operands) == 3 and operands[2].type == arm64.ARM64_OP_IMM \
                         and operands[1].reg in pages:
-                    value = pages[operands[1].reg] + operands[2].imm
+                    # ADD (immediate) may shift its 12-bit immediate left by 12 (add x8, x8, #0x200, lsl #12).
+                    shift = operands[2].shift
+                    value = pages[operands[1].reg] + (operands[2].imm << (shift.value if shift.type == arm64.ARM64_SFT_LSL else 0))
                 if value in self.functions:
                     taken[value].add(self.unit(address))
         return taken

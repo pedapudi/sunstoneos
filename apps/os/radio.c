@@ -9,7 +9,7 @@
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "radio-quiesce.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_mapping_check.h"
 #include "a733_storage_digest.h"
 #include "sunstone_crumb.h"
@@ -173,7 +173,7 @@ int os_radio_start(void)
 }
 /* The Wi-Fi station and the Bluetooth controller share the module, and the radio always runs the station to the stage
  * the profile names, whichever client opened the service first: a Bluetooth-first boot keeps Wi-Fi for a later network
- * call, as the board image always did (apps/board/radio.c board_radio_station's default). A station with no network
+ * call, as the board image always did (apps/os/board-radio.c board_radio_station's default). A station with no network
  * configured on the volume scans once and parks (station_configured). A network call or ss_radio_status opens it. */
 int os_radio_station_open(void){return os_service_open(OS_SERVICE_RADIO);}
 /* The files of the radio, on the volume (the card's FAT32 partition, or the bench volume):

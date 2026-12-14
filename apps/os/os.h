@@ -196,7 +196,7 @@ int os_gpu_return_started(void);
 /* The recognizer's capture source: the I2S microphone. */
 int os_capture(unsigned g,const uint8_t **wav,size_t *bytes);
 
-/* Resident services after the board's own (apps/board/application.h): the linked application reports as the first of them,
+/* Resident services after the board's own (apps/os/board.h): the linked application reports as the first of them,
  * then the services of OS_SUPERVISED_ROWS (apps/os/os-services.h), whose ids OS_SERVICE_* are defined there. The
  * supervisor requires progress only from the core services and the optional ones coming up or running (apps/os/services.c). */
 struct os_task_row { const char *name; uint64_t window_us; };

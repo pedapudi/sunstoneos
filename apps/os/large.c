@@ -9,7 +9,7 @@
 #include "os_obs_devices.h"
 #endif
 #include "sunstone_stack_callbacks.h"
-#include "../board/application.h"
+#include "board.h"
 #include "sunstone_crumb.h"
 #include "os.h"
 #include "application.h"
@@ -936,7 +936,7 @@ int os_large_extent(uint64_t address, uint64_t *base, uint64_t *bytes, unsigned 
 {
     if (!admitted || umem_owner_of(&ledger, address) != application_owner) return 0;
     struct extent_search x = {.address = address};
-    (void)umem_for_each(&ledger, application_owner, extent_match, &x);
+    (void)umem_for_each(&ledger, application_owner, SS_STACK_BIND(umem_for_each.fn, extent_match), &x);
     if (!x.found.bytes) return 0;
     if (base) *base = x.found.base;
     if (bytes) *bytes = x.found.bytes;

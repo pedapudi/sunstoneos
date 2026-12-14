@@ -1,7 +1,7 @@
 /* The OS image's IOMMU wiring (apps/os/iommu.h): the owner's register access, its table memory from the unified
  * ledger, the A733_CLOCK_IOMMU_SYS lease, one mutex that serializes every caller, and the device address space. */
 #include "os.h"
-#include "../board/application.h"
+#include "board.h"
 #include "iommu.h"
 #include "a733_clock_leases.h"
 #include "a733_counter_clock.h"

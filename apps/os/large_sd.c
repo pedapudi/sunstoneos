@@ -10,7 +10,7 @@
 #include "task.h"
 #include "app_region.h"
 #include "owner-memory.h"
-#include "../board/application.h"
+#include "board.h"
 #include "os.h"
 #include "a733_mmc_platform_native.h"
 #include "a733_mapping_check.h"
@@ -547,7 +547,6 @@ static uint8_t fence_blob[2][A733_STORAGE_FENCE_BYTES]; static unsigned fence_cu
 /* The wait loop: poll, then sleep on the interrupt or a one-shot timer, as the core's hint says. */
 struct drive {
     enum a733_mmc_platform_result r;
-    int (*poll)(void);
     uint32_t write_bytes, observed_bytes;
     int stopped;
 };
@@ -555,7 +554,6 @@ static int dr_poll(void *c)
 {
     struct drive *d = c;
     if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}
-    if (d->poll) return SS_STACK_CALL(sd_drive.poll, d->poll)();
     d->r = a733_mmc_platform_poll(&platform);
     if (d->write_bytes && !d->stopped && (d->r == A733_MMC_PENDING || d->r == A733_MMC_COMPLETE)) {
         const struct sunxi_mmc_result *result = &platform.core.result;
@@ -658,6 +656,9 @@ static int hw_fence(const uint8_t *blob, size_t bytes)
         return DIAG(20, card.sector_addressed);
     memcpy(fence_blob[0], blob, bytes);
     if (!a733_storage_bounds_parse(&bounds, fence_blob[0], bytes)) return DIAG(22, bytes);
+    /* a733_storage_bounds_verify re-reads backup sectors only for bounds that are not a fence, and refuses those without
+     * a reader: the OS installs no read callback. */
+    SS_STACK_TARGET(a733_storage_bounds.read, 0);
     if (!a733_storage_bounds_verify(&bounds, NULL, NULL)) return DIAG(23, bounds.state);
     if (!a733_storage_bounds_card_is(&bounds, card.cid)) return DIAG(25, card.cid[3]);          /* a fence for another card: nothing is writable */
     if (!a733_mmc_platform_native_bind_bounds(&native, &platform, &bounds)) return DIAG(24, 0);

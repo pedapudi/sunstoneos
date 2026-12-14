@@ -14,7 +14,7 @@ FIXTURES = {
 }
 
 IMAGES = {
-    # the returning video decoder check image (apps/vdec-check, docs/video-decode-os.md), whose fault return
+    # the video decoder check image (apps/vdec-check, docs/video-decode-os.md), whose fault return
     # checks/os-vdec-fault-return.py runs
     'ret-vdec': {'configure': [
         '-DSUNSTONE_APPLICATION=vdec-check',
@@ -28,7 +28,7 @@ IMAGES = {
     'di301': {'configure': ['-DSUNSTONE_A733_OS=OFF', '-DSUNSTONE_A733_DEINTERLACE=ON',
                            '-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
               'target': 'sunstone-a733-deinterlace-probe', 'elf': 'sunstone-a733-deinterlace-probe.elf'},
-    # the returning video encoder check image (apps/venc-check, docs/designs/video-encode.md)
+    # the video encoder check image (apps/venc-check, docs/designs/video-encode.md)
     'ret-venc': {'configure': [
         '-DSUNSTONE_APPLICATION=venc-check',
     ], 'target': 'sunstone-a733-os-venc-check', 'elf': 'sunstone-a733-os-venc-check.elf'},
@@ -54,33 +54,32 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
-    # the returning NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md). Its artifacts map
+    # the NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md). Its artifacts map
     # (name -> model, inputs, references of the catalogue models) is a host file made by hand on 2026-10-24; no tool in
     # the tree writes it, and its shufflenet-v2-published entry comes from the vendor SDK example, so the gate cannot
     # rebuild it. The file name is that file's, not a board session's.
     'ret-npu-load': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_MIMUS_BOARD_APPLICATION=ON',
         '-DSUNSTONE_APPLICATION=cpu-npu-load',
         '-DSUNSTONE_APPLICATION_cpu-npu-load_ROOT={source}/apps/cpu-npu-concurrency',
         '-DSUNSTONE_CPU_NPU_ARTIFACTS={cache}/build/npu-board/session-artifacts.json',
     ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf'},
-    # the returning GPU image of apps/gpu-lifecycle (apps/gpu-lifecycle/README.md)
+    # the GPU image of apps/gpu-lifecycle (apps/gpu-lifecycle/README.md)
     'ret-gpu': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=gpu-lifecycle',
     ], 'target': 'sunstone-a733-os-gpu-lifecycle', 'elf': 'sunstone-a733-os-gpu-lifecycle.elf'},
-    # the returning G2D check image (apps/g2d-check, docs/g2d-os.md), whose fault return checks/os-g2d-fault-return.py
+    # the G2D check image (apps/g2d-check, docs/g2d-os.md), whose fault return checks/os-g2d-fault-return.py
     # and operation path checks/os-g2d-operation.py run
     'ret-g2d': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=g2d-check',
     ], 'target': 'sunstone-a733-os-g2d-check', 'elf': 'sunstone-a733-os-g2d-check.elf'},
-    # the returning RTC alarm image (apps/rtc-alarm), whose fault return checks/os-rtc-fault-return.py runs
+    # the RTC alarm image (apps/rtc-alarm), whose fault return checks/os-rtc-fault-return.py runs
     'ret-rtc': {'configure': [
         '-DSUNSTONE_APPLICATION=rtc-alarm',
     ], 'target': 'sunstone-a733-os-rtc-alarm', 'elf': 'sunstone-a733-os-rtc-alarm.elf'},
-    # the returning serial loopback image (apps/serial-loopback), whose handlers checks/serial-irq-regs.py reads
+    # the serial loopback image (apps/serial-loopback), whose handlers checks/serial-irq-regs.py reads
     'ret-serial': {'configure': [
         '-DSUNSTONE_APPLICATION=serial-loopback',
     ], 'target': 'sunstone-a733-os-serial-loopback', 'elf': 'sunstone-a733-os-serial-loopback.elf'},
@@ -93,7 +92,7 @@ IMAGES = {
     'ret-serial-spread': {'configure': [
         '-DSUNSTONE_APPLICATION=serial-loopback', '-DSUNSTONE_SERVICE_MASK=0x0Fu',
     ], 'target': 'sunstone-a733-os-serial-loopback', 'elf': 'sunstone-a733-os-serial-loopback.elf'},
-    # the returning latency diagnostic image
+    # the latency diagnostic image
     'ret-latency': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_LATENCY=ON',
@@ -232,7 +231,7 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=OFF',
     ], 'target': [
-        'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
+        'a733-smp-cached-diagnostic', 'sunstone-a733-smp-cached-devices',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
     # the image that links the services a core option selects: the invalidation task, whose deadline owners
     # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.
@@ -240,7 +239,7 @@ IMAGES = {
         '-DSUNSTONE_TLBI_ISSUER=1',
         '-DSUNSTONE_APPLICATION=storage-write-test',
     ], 'target': 'sunstone-a733-os-storage-write-test', 'elf': 'sunstone-a733-os-storage-write-test.elf'},
-    # the returning scanning radio image
+    # the scanning radio image
     'ret-radio-scan': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=radio-scan',
@@ -251,7 +250,7 @@ IMAGES = {
         '-DSUNSTONE_APPLICATION=bluetooth-check',
         '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
     ], 'target': 'sunstone-a733-os-bluetooth-check', 'elf': 'sunstone-a733-os-bluetooth-check.elf'},
-    # the returning radio image with the SSH service, for the SSH server's board stages
+    # the radio image with the SSH service, for the SSH server's board stages
     'ret-ssh-shell': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=ssh-shell',

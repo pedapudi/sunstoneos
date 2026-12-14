@@ -21,8 +21,9 @@ static int overlap(void)
 {
     _Alignas(32) uint8_t arena[8192], saved[sizeof(arena)];
     uint8_t *commands=arena+1024;
-    /* Session contained in output, session overlapping either edge. */
-    const unsigned at[]={1024, 1056, 128, 5112};
+    /* Session contained in output, session overlapping either edge by 8 bytes
+     * (the commands span arena offsets 1024 to 5120). */
+    const unsigned at[]={1024, 1056, 1024+8-(unsigned)sizeof(struct a733_g2d_session), 5112};
     for (unsigned i=0; i<sizeof(at)/sizeof(*at); ++i) {
         memset(arena, 0xa5, sizeof(arena));
         struct a733_g2d_session *s=(void *)(arena+at[i]);

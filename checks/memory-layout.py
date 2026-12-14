@@ -37,7 +37,7 @@ TODAY = {
     'image.bss_limit': 0x42000000,
     'image.writable_ceiling': 0x41c00000,
     'image.uncached_block': (0x41c00000, 0x41e00000),
-    'image.session': 0x41f00000,
+    'image.ram_bound': 0x41f00000,
     'monitor.range': (0x42000000, 0x42200000),
     'monitor.result': (0x42000000, 0x42004000),
     'monitor.contract': (0x42004000, 0x42005000),
@@ -169,8 +169,8 @@ def check_shape(record):
             'code, RAM and monitor are not one contiguous image range')
     require(image['entry'] == code[0], 'entry is not the first code byte')
     require(ram[0] <= image['writable_ceiling'] <= image['bss_limit'] <= ram[1], 'writable ceiling lies outside RAM')
-    require(image['uncached_block'][0] == image['writable_ceiling'] and image['uncached_block'][1] <= image['session'], 'uncached block overlaps the session')
-    require(ram[0] <= image['session'] < ram[1], 'session lies outside RAM')
+    require(image['uncached_block'][0] == image['writable_ceiling'] and image['uncached_block'][1] <= image['ram_bound'], 'uncached block crosses the RAM bound')
+    require(ram[0] <= image['ram_bound'] < ram[1], 'RAM bound lies outside RAM')
     result, contract = monitor['result'], monitor['contract']
     require(result[1] == contract[0] and contract[1] <= monitor['bss_first'] < monitor['tables'] < monitor['range'][1],
             'monitor records overlap')
@@ -262,7 +262,7 @@ def check_image(path, record):
     # read-only data block of os_rodata_bytes; other images keep the one CODE block.
     code_end = symbols.get('__os_rodata_block', image['code'][1])
     require(image['code'][1] <= code_end and not code_end % (2 * MIB) and
-            code_end + image['os_rodata_bytes'] <= image['session'], '%s: text blocks misplaced' % path)
+            code_end + image['os_rodata_bytes'] <= image['ram_bound'], '%s: text blocks misplaced' % path)
     for segment in elf.iter_segments():
         if segment['p_type'] != 'PT_LOAD' or not segment['p_memsz']:
             continue
@@ -276,7 +276,7 @@ def check_image(path, record):
         if segment['p_flags'] & 1:
             require(high <= code_end, '%s: executable segment outside the text blocks' % path)
         if segment['p_filesz']:
-            require(low + segment['p_filesz'] <= monitor['range'][0] or low >= image['session'], '%s: file bytes in the monitor interval' % path)
+            require(low + segment['p_filesz'] <= monitor['range'][0] or low >= image['ram_bound'], '%s: file bytes in the monitor interval' % path)
     require(symbols.get('__a733_smp_result') == monitor['result'][0], '%s: result address differs' % path)
     require(symbols.get('__a733_smp_contract') == monitor['contract'][0], '%s: contract address differs' % path)
     require(symbols['__bss_end'] <= image['bss_limit'], '%s: bss ends above the limit' % path)

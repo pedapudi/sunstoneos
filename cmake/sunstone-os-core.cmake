@@ -157,7 +157,7 @@ set(os_sources
   drivers/usb/a733_typec.c drivers/usb/a733_typec_pd.c platform/a733/typec_native.c drivers/i2c/a733_twi.c drivers/i2c/a733_twi_native.c
   drivers/usb/a733_usb2_platform.c drivers/usb/a733_usb2_native.c drivers/usb/a733_xhci.c drivers/usb/a733_usb3_phy.c
   runtime/device_memory_pool.c
-  apps/board/radio.c drivers/net/a733_radio_session.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
+  apps/os/board-radio.c drivers/net/a733_radio_session.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
   drivers/net/a733_radio_platform_native.c drivers/net/a733_radio_entropy.c
   drivers/net/aic8800_sdio_transport.c drivers/net/aic8800_sdio_codec.c
   drivers/net/aic8800_runtime.c drivers/net/aic8800_data.c drivers/net/aic8800_dispatch.c
@@ -167,7 +167,7 @@ set(os_sources
   drivers/crypto/a733_ce_session.c drivers/crypto/a733_ce_hash.c drivers/crypto/a733_ce_cipher.c
   drivers/crypto/a733_ce_clock.c drivers/crypto/a733_ce_probe.c
   # The USB2 owner's interrupt binding (CPU0 completes the host's interrupt) and its SPI helper.
-  apps/board/host_irq.c drivers/gpu/gicv3_spi.c)
+  apps/os/host_irq.c drivers/gpu/gicv3_spi.c)
 if(SUNSTONE_A733_PERF_SESSION)
   list(APPEND os_sources platform/a733-smp-cached/perf_session.c)
 endif()
@@ -256,7 +256,7 @@ list(APPEND os_external_inputs ${os_tinyusb_sources})
 list(APPEND os_patches ${os_tinyusb_patches})
 # The USB host stack (drivers/usb/host): the pinned TinyUSB host with the SuperSpeed and stack patches, the Cadence USB3
 # PHY tables taken from the pinned vendor source, the xHCI adapter, and the input, serial and camera class services,
-# which call the OS's USB service (apps/os/usb-service.c). The host's exports are namespaced (apps/board/host-symbols.h)
+# which call the OS's USB service (apps/os/usb-service.c). The host's exports are namespaced (apps/os/host-symbols.h)
 # so that they never meet the USB0 device stack's.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(os_usb_host "${os_build}/usb-host")
@@ -301,13 +301,13 @@ add_library(a733-os-usb2-host OBJECT ${os_host_sources} "${os_cdc_source}" ${os_
 set_property(TARGET a733-os-usb2-host PROPERTY COMPILE_OPTIONS -march=armv8-a -mstrict-align
   "$<$<COMPILE_LANGUAGE:C>:-mgeneral-regs-only>" -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables
   -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse)
-target_compile_options(a733-os-usb2-host PRIVATE -include "${os_root}/apps/board/host-symbols.h")
+target_compile_options(a733-os-usb2-host PRIVATE -include "${os_root}/apps/os/host-symbols.h")
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_OS_HOST=1
   SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
 set_source_files_properties("${os_cdc_source}" TARGET_DIRECTORY a733-os-usb2-host
   PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")
 target_include_directories(a733-os-usb2-host BEFORE PRIVATE "${os_cached}/include" "${os_host_tiny}")
-target_include_directories(a733-os-usb2-host PRIVATE "${os_root}/drivers/usb/host" "${os_root}/apps/board"
+target_include_directories(a733-os-usb2-host PRIVATE "${os_root}/drivers/usb/host" "${os_root}/apps/os/config"
   "${os_root}/platform/a733-smp-cached" "${os_root}/include" "${os_root}/runtime/include" "${FREERTOS_DIR}/include"
   "${os_cached}" "${TINYUSB_DIR}/src" "${TINYUSB_DIR}/src/host")
 set(os_host_inputs ${os_host_sources} ${os_host_class_sources} ${os_host_stack_patches} "${os_cadence_source}"
@@ -315,10 +315,10 @@ set(os_host_inputs ${os_host_sources} ${os_host_class_sources} ${os_host_stack_p
   "${os_root}/drivers/usb/host/serial-source.py" "${os_root}/drivers/usb/host/serial-control.inc"
   "${os_root}/drivers/usb/host/hub.patch" "${TINYUSB_DIR}/src/host/hub.c" "${TINYUSB_DIR}/src/class/cdc/cdc_host.c"
   "${os_root}/sources.lock.json")
-file(GLOB os_host_headers "${os_root}/apps/board/*.h" "${os_root}/drivers/usb/*.h" "${os_root}/drivers/usb/host/*.h"
+file(GLOB os_host_headers "${os_root}/apps/os/*.h" "${os_root}/drivers/usb/*.h" "${os_root}/drivers/usb/host/*.h"
   "${os_root}/network/include/*.h")
 list(APPEND os_host_inputs ${os_host_headers})
-# The radio service is in every image: the board's radio composition (apps/board/radio.c), built on the radio owner task
+# The radio service is in every image: the board's radio composition (apps/os/board-radio.c), built on the radio owner task
 # at the service's first open from the files under /sunstone/firmware/ on the volume (apps/os/radio.c).
 list(APPEND os_added apps/os/radio.c drivers/net/a733_radio_events.c)
 if(SUNSTONE_A733_BLUETOOTH_MEASURE)
@@ -371,7 +371,7 @@ if(SUNSTONE_LAN_PEER)
 endif()
 # The network task (docs/network-task.md) on the radio's data path: the radio owner runs it on core 5 beside the radio's
 # interrupt (drivers/net/aic8800_netdev.c), and the data stage's client uses its sockets. It serves the local and HTTP
-# exchanges (apps/board/radio.c). The sources and lwIP files are those checks/net-task.py builds, from the pinned lwIP
+# exchanges (apps/os/board-radio.c). The sources and lwIP files are those checks/net-task.py builds, from the pinned lwIP
 # (sources.lock.json).
 set(os_network_task)
 set(os_lwip "${SUNSTONE_SOURCE_CACHE}/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/src")
@@ -755,7 +755,7 @@ set_property(TARGET sunstone-a733-os-core PROPERTY COMPILE_OPTIONS -march=armv8-
   "$<$<COMPILE_LANGUAGE:C>:-mgeneral-regs-only>" -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables
   -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse
   "$<$<COMPILE_LANGUAGE:C>:-include;stdint.h>")
-target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/apps/board"
+target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/apps/os/config"
   "${os_root}/platform/a733-smp-cached" "${os_root}/drivers/usb"
   "${TINYUSB_DIR}/src" "${os_root}/include" "${FREERTOS_DIR}/include" "${os_cached}")
 # The EL3 secure monitor, the supervised boot, the USB0 device stack and the USB2 owner's interrupt completion.

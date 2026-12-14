@@ -38,7 +38,7 @@
 #include "a733_mapping_check.h"
 #include "sunstone_npu_queue_service.h"
 #include "npu_runtime_queue.h"
-#include "../apps/board/application.h"
+#include "../apps/os/board.h"
 #include <assert.h>
 #include <sys/mman.h>
 #include <stdio.h>

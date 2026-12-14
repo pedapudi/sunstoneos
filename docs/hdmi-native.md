@@ -24,7 +24,7 @@ scheduling. Construction performs no device access.
 The immutable image configuration identifies an actual cold handoff. The
 default mode identifies independently qualified recovery. A distinct supervised
 mode admits only the non-DMA TV0 720p60 limited-range pattern under the
-[supervised RAM policy](a733-smp-supervised.md). It supplies a supervision epoch
+[supervised RAM policy](history/a733-smp-supervised-20261214.md). It supplies a supervision epoch
 and leaves the independent-recovery epoch zero. The controller rejects both
 epochs present or both absent. Supervised mode retains ownership until manual
 power removal; output can remain enabled if a fault prevents stopping it.

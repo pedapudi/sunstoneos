@@ -45,6 +45,7 @@ STAGE=card.RTC_STAGE<<16
 WARM,COLD,UNMARKED,ONCE,REQUESTED=0x4000,0x8000,0x2000,0x1000,0x0800
 BOOT_ONCE=crumbs.BOOT_ONCE
 RUNNING=crumbs.RUNNING
+LOOP_MAGIC,LOOP_HELD,CAL_DAY,CAL_HMS=0xb0,0x01000000,0x07090010,0x07090014
 IMAGE_CRUMB=0x01116004          # an image's own LAST record (here an OS DEADLINE stop), which every entry keeps (D3)
 
 
@@ -329,7 +330,7 @@ def boot_once_cases(name,raw,cases):
     cases.append(name+'-cold-power-on-with-boot-once')
 
 
-def running_cases(name,raw,cases):
+def running_cases(name,raw,policy,cases):
     """A serving resident OS's running value (include/a733_card_fel_gate.h A733_CARD_FEL_RUNNING): its hang reset takes
     the cold path as a power-up does (no ONCE), and the cold record spends the value."""
     for mode in (0xb1,0x41,1):
@@ -337,8 +338,10 @@ def running_cases(name,raw,cases):
         assert m.run()=='cold' and m.regs[MARKER]==KEYED and m.untouched()
         assert m.regs[card.RTC_FLAG]==STAGE|COLD|mode and m.regs[card.RTC_LAST]==IMAGE_CRUMB
         assert (m.regs[WDT_OUTPUT],m.regs[WDT_CONFIG],m.regs[WDT_MODE],m.restarts)==(2,1,0xb1,1)
-        assert [e[1] for e in m.writes()]==[MARKER,card.RTC_FLAG,WDT_MODE,WDT_OUTPUT,WDT_CONFIG,WDT_MODE,WDT_RESTART]
+        assert [e[1] for e in m.writes()]==[card.RTC_TAG,MARKER,card.RTC_FLAG,WDT_MODE,WDT_OUTPUT,WDT_CONFIG,WDT_MODE,
+                                            WDT_RESTART]
         assert [e[2] for e in m.writes() if e[1]==WDT_MODE]==[0x16aa0000,0x16aa0000|card.GATE_WATCHDOG]
+        assert m.regs[card.RTC_TAG]==LOOP_MAGIC<<24|1   # no times before (a crumb TAG): this reset's, calendar 0
         cases.append('%s-running-hang-from-mode-%x-takes-the-cold-path'%(name,mode))
         # Spent: a hang of boot0 or stage 2 (the gate's record still in GP2) or of the OS before it serves again (stage 2
         # cleared GP2) enters FEL.
@@ -356,6 +359,64 @@ def running_cases(name,raw,cases):
     cases.append(name+'-near-running-values-enter-FEL')
     # The value differs from every other word the gate tests.
     assert RUNNING not in (BOOT_ONCE,0x5aa5a55a) and RUNNING>>16!=card.RTC_STAGE
+    loop_cases(name,raw,policy,cases)
+
+
+def calendar(seconds):
+    """RTC DAY and HMS (A733 manual 9.1.7) for SECONDS since day 0."""
+    day,rest=divmod(seconds,86400)
+    return {CAL_DAY:day,CAL_HMS:(rest//3600)<<16|(rest//60%60)<<8|rest%60}
+
+
+def units(seconds):
+    return (seconds>>2)&0xfff|1
+
+
+def hang(raw,tag,seconds):
+    """One WDT0 reset that finds the running value, at SECONDS on the calendar, with TAG."""
+    m=Machine(raw,entry='warm');m.regs.update({card.RTC_FLAG:RUNNING,WDT_MODE:0xb1,card.RTC_TAG:tag,**calendar(seconds)})
+    return m.run(),m
+
+
+def loop_cases(name,raw,policy,cases):
+    """The boot-loop rate (include/a733_card_fel_gate.h, A733_CARD_LOOP_*): a third hang reset within 600 s of the first
+    of the two before it takes the warm path to FEL and marks TAG held; slower hangs keep booting the card."""
+    start=5*86400+3*3600+17*60+9
+    tag=0x5c0d0123                       # a crumb TAG: no times
+    for gap in (103,250,310):
+        when=start;tag=0x5c0d0123;seen=[]
+        for n in range(3):
+            terminal,m=hang(raw,tag,when);seen.append(terminal);tag=m.regs[card.RTC_TAG];when+=gap
+        assert seen[:2]==['cold','cold'],seen
+        if 2*gap<600:
+            assert seen[2]=='rom' and tag==(LOOP_MAGIC<<24|LOOP_HELD|units(start)<<12|units(start+gap)),hex(tag)
+            assert m.regs[card.RTC_FLAG]&(WARM|COLD)==WARM and m.regs[WDT_MODE]==policy and m.untouched()
+            # Held: the next reset finds the gate's record, not the running value, and stays in FEL.
+            n=Machine(raw,entry='warm');n.regs.update({card.RTC_FLAG:m.regs[card.RTC_FLAG],card.RTC_TAG:tag})
+            assert n.run()=='rom'
+            # A further running reset within the window, after the host booted the card again, is held at once.
+            assert hang(raw,tag,start+590)[0]=='rom' and hang(raw,tag,start+610)[0]=='cold'
+            cases.append('%s-third-hang-in-%d-s-enters-FEL-and-stays'%(name,2*gap))
+        else:
+            assert seen[2]=='cold' and tag==(LOOP_MAGIC<<24|units(start+gap)<<12|units(start+2*gap)),hex(tag)
+            cases.append('%s-hangs-%d-s-apart-keep-booting-the-card'%(name,gap))
+    # Across midnight and the 4.55 h wrap the elapsed time is modulo 4096 units.
+    for first in (86400-100,4096*4-100):
+        tag=LOOP_MAGIC<<24|units(first-100)<<12|units(first)
+        assert hang(raw,tag,first+200)[0]=='rom'
+        assert hang(raw,tag,first+1200)[0]=='cold'
+    cases.append(name+'-window-across-midnight-and-the-wrap')
+    # A TAG without the magic holds no times, whatever its bits.
+    for other in (0,0x53320001,0x5c0d0123,0xaf123456,0xb2123456):
+        terminal,m=hang(raw,other,start)
+        assert terminal=='cold' and m.regs[card.RTC_TAG]==LOOP_MAGIC<<24|units(start),(hex(other),hex(m.regs[card.RTC_TAG]))
+    cases.append(name+'-foreign-TAG-counts-nothing')
+    # Only the running value counts: power-up, boot-once and the FEL request leave TAG as it is.
+    held=LOOP_MAGIC<<24|units(start)<<12|units(start+10)
+    for entry,flag in (('cold',0),('warm',BOOT_ONCE),('request',card.FEL_FLAG)):
+        m=Machine(raw,entry=entry);m.regs.update({card.RTC_FLAG:flag,card.RTC_TAG:held,**calendar(start+20)});m.run()
+        assert m.regs[card.RTC_TAG]==held,entry
+    cases.append(name+'-only-running-resets-count')
 
 
 def main():
@@ -384,7 +445,7 @@ def main():
         warm_cases(name,raw,policy,code,cold,cases)
         cold_cases(name,raw,cases)
         boot_once_cases(name,raw,cases)
-        running_cases(name,raw,cases)
+        running_cases(name,raw,policy,cases)
     # The warm proof as the runner sets it: WDT0 armed at 0x41, marker set.
     m=Machine(upload,entry='warm');m.regs[WDT_MODE]=0x41
     assert m.run()=='rom' and m.regs[WDT_MODE]==0xb1 and m.restarts==1

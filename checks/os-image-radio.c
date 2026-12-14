@@ -41,7 +41,7 @@ int main(void)
         assert(!memcmp(out.ce.fabric,fabric,sizeof(fabric))&&!memcmp(out.ce.fabric_hz,fabric_hz,sizeof(fabric_hz)));
         assert(out.platform_authority==raw.platform_authority);
         assert(!memcmp(out.platform_evidence,raw.platform_evidence,sizeof(raw.platform_evidence)));
-        /* The OS runs until stopped: the radio, the station's startup and traffic (apps/board/radio.c traffic_bound) and
+        /* The OS runs until stopped: the radio, the station's startup and traffic (apps/os/board-radio.c traffic_bound) and
          * the client have no end; the firmware bootstrap keeps its configured 120 s from the build. */
         assert(out.bootstrap_deadline_us==now+120000000u&&out.platform.deadline_us==now+120000000u&&
                out.ce.deadline_us==now+120000000u);

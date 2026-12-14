@@ -38,7 +38,7 @@ struct a733_gpu_resource_native {
  * watchdog recovery, valid mappings, and inherited I2C initialization are caller
  * prerequisites for isolated legacy I2C users. PCK-only acquisition with the
  * shared read-only PMIC provider may use the supervised RAM recovery policy in
- * docs/a733-smp-supervised.md; it retains ownership until manual power removal.
+ * docs/history/a733-smp-supervised-20261214.md; it retains ownership until manual power removal.
  * This PCK-only exception does not admit GPU/DMA work or prove prior drain.
  * The integrated OS's supervised recorded GPU caller has a separate concrete
  * entry/recovery contract in docs/designs/gpu-recognition-wait.md; it binds

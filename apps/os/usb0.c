@@ -10,7 +10,7 @@
 #include "cpu-return.h"
 #include "sunstone_stack_callbacks.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "boot.h"
 #include "platform.h"
 #include "tusb.h"
@@ -51,7 +51,7 @@ static void usb0_wait_retry(void);
  * (device/usbd.c). The assertion fails its call and TinyUSB stalls the request, so the OS logs the first and serves on. */
 static void usb0_assert(void);
 #define USB0_ASSERT() usb0_assert()
-#include "../board/usb0_service.h"
+#include "usb0_service.h"
 #include "usb0-wait.h"
 #ifdef SUNSTONE_A733_FAULT_PAGE
 #include "a733_fault.h"

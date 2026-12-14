@@ -102,7 +102,7 @@ static int old_nc(uintptr_t cpu, uint64_t bus, size_t bytes, int descriptor)
     }
     return 1;
 }
-/* apps/board/radio.c separate() */
+/* apps/os/board-radio.c separate() */
 static int old_separate(const void *a,size_t an,const void *b,size_t bn)
 {
     uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;

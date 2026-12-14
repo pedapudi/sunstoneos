@@ -13,7 +13,7 @@ static struct ss_obs_writer observed_clock;
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_rtc.h"
 #include "a733_platform_locks.h"
 #include "a733_mmio.h"
@@ -310,6 +310,28 @@ void os_rtc_task(void *unused)
         SS_STACK_BIND(a733_rtc_ops.read, ops_read),
         SS_STACK_BIND(a733_rtc_ops.write, ops_write)
     };
+    /* The calendar runs on the 32.768 kHz crystal from OS start, when the crystal is healthy (do_open selects it; an
+     * unhealthy one leaves the RC): the card gate's boot-loop window (include/a733_card_fel_gate.h) counts in RTC
+     * seconds, and the RC's are about 1.19 s (docs/status/buses-rtc.md), so on the RC 10 minutes would be about 12 to
+     * 14. The RTC domain keeps the selection across watchdog resets, so after the first boot of a power epoch the open
+     * finds the crystal already selected. The open needs a quiet RTC, so the start quiets a kept alarm first; the device
+     * closes again at once and an application opens it as before. If the RTC does not answer here, the application's
+     * first request tries again and the service reports the RTC absent then. */
+    {
+        struct a733_rtc scratch;unsigned found=0;
+        if(a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found)){
+            quieted=1;os_service_ready(OS_SERVICE_RTC);
+            if(atomic_load(&rtc.dev.phase)==OS_DEVICE_CLOSED&&do_open()==1){
+                if(a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)!=A733_CLOCK_OK)fail(9);
+                else{
+                    (void)os_device_close_begin(&rtc.dev);
+                    rtc.clock=(struct a733_clock_token){0};
+                    memset(&rtc.rtc,0,sizeof(rtc.rtc));
+                    atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);
+                }
+            }
+        }
+    }
     for(;;){
         uint64_t next=now_us()+10000000;
         if(!quieted&&atomic_load_explicit(&rtc.request,memory_order_acquire)==POSTED){

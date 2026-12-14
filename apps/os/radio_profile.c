@@ -7,12 +7,12 @@
  * compared with them.
  *
  * Times. The OS runs until it is stopped, so the radio's lifetime, the station's startup deadline and the client's
- * deadline have no end (OS_NO_DEADLINE_US): a station without a network retries (apps/board/radio.c recover_poll).
+ * deadline have no end (OS_NO_DEADLINE_US): a station without a network retries (apps/os/board-radio.c recover_poll).
  * The firmware bootstrap keeps its bound from the moment the radio is built: 120 s, the bound the resident radio
  * has run with for the upload at four bits and 25 MHz. It is a configured bound, not a board measurement; a module
  * that misses it fails the radio, not the board. */
 #include "os.h"
-#include "../board/application.h"
+#include "board.h"
 #include <string.h>
 #define OS_RADIO_BOOTSTRAP_US 120000000u
 /* The radio's owner tokens in the clock, rail and pin providers, distinct from the board's (include/a733_board.h) and

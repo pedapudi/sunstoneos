@@ -27,7 +27,7 @@ or a clock change. The OS record `npu_register` gives the NPU's starts and stops
 Build and run:
 
 ```text
-cfg.sh <source> <build> -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON -DSUNSTONE_MIMUS_BOARD_APPLICATION=ON
+cfg.sh <source> <build> -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON
     -DSUNSTONE_APPLICATION=npu-lifecycle -DSUNSTONE_APPLICATION_npu-lifecycle_ROOT=<source>/apps/npu-lifecycle
     -DSUNSTONE_NPU_LIFECYCLE_ARTIFACTS=<artifact-map.json>
 cmake --build <build> --target sunstone-a733-os

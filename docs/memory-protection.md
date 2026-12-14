@@ -117,7 +117,7 @@ record (`os_boot`, `apps/os/admission.c`) with translation off.
 
 The build identity is read-only data, so in the OS image it lies in this
 block. The EL3 launcher (`platform/a733-smp-supervised/launch.c`), the
-runner's launch request (`apps/board/prepare.py`) and the image check
+runner's launch request (`apps/os/prepare.py`) and the image check
 (`tools/check-a733-smp.py`) admit it from `0x4100_0000` to the end of the
 read-only data block, and only in a load segment that is not writable. The image
 check requires that block to start at most at `0x41a0_0000`, so the launcher and

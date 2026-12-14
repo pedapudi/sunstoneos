@@ -59,13 +59,9 @@ not match. A hunk whose exact context sits a few lines away from its recorded
 line is still accepted. No reject file is written.
 
 The central `CMakeLists.txt` uses this function for every profile it includes.
-The standalone boot-CPU projects `apps/crypto-single-core`,
-`apps/pwm-single-core`, `apps/thermal-single-core` and
-`apps/storage-read-single-core` include the same file. The other standalone
-projects under `apps/` and `platform/` define their own copy, which accepts
-fuzz. A host check exercises exact, offset and fuzzy application, applies the
-boot-CPU PWM `main.patch` to `apps/board/main.c` and to a changed copy of it,
-and checks the board-mode rule described below:
+The standalone projects (`apps/latency`, `apps/latency-cost` and the
+`platform/a733-smp*` projects) include the same file. A host check exercises exact, offset and fuzzy application and checks
+the board-mode rule described below:
 
 ```sh
 PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH" \
@@ -105,8 +101,10 @@ disagree can be compared line by line with `diff`.
 `checks/build-id-inputs.py` verifies this, with `--build DIRECTORY` for a
 configured image.
 
-`checks/build-identity.py` configures two copies of the repository and checks
-these properties; pass the usual cache options after `--`:
+`checks/build-id-checkout-path.py` configures the tree from two checkout paths
+and requires the same build IDs. `checks/build-identity.py` checks that the OS
+image and cached-devices identities follow their sources, compiler flags and
+options; pass the usual cache options after `--`:
 
 ```sh
 python3 checks/build-identity.py --work "$cache/build/identity-check" -- \
@@ -243,7 +241,7 @@ The `sunstone-a733-camera` target connects native OV5640 capture to USB0 output.
 The separate `a733-smp-supervised` target runs the all-core observer with the
 watchdog disabled and manual recovery. Both are available through the central
 build. Their component documents describe distinct physical admission requirements:
-[camera](history/camera-application-20261213.md) and [supervised observer](a733-smp-supervised.md).
+[camera](history/camera-application-20261213.md) and [supervised observer](history/a733-smp-supervised-20261214.md).
 
 The `sunstone-a733-gpu-render` target is enabled when `SUNSTONE_GPU_FIRMWARE`
 points to the pinned firmware described by the [GPU application](history/gpu-application-20261213.md).

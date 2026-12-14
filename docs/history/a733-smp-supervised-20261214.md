@@ -269,7 +269,7 @@ every launcher predicate before the native initialization checkpoint.
 
 ## Returning diagnostics
 
-Each returning diagnostic extends the preserved native image with a fixed overlay, runs one bounded step on the board, restores the changed state and returns to ROM. The host restores the saved DRAM intervals and confirms responsive ROM after each. The text that described each run is kept verbatim in [a733-smp-supervised.jsonl](evidence/a733-smp-supervised.jsonl), one record per diagnostic.
+Each returning diagnostic extends the preserved native image with a fixed overlay, runs one bounded step on the board, restores the changed state and returns to ROM. The host restores the saved DRAM intervals and confirms responsive ROM after each. The text that described each run is kept verbatim in [a733-smp-supervised.jsonl](../evidence/a733-smp-supervised.jsonl), one record per diagnostic.
 
 | Diagnostic | Scope | Result | Status | Record |
 | --- | --- | --- | --- | --- |

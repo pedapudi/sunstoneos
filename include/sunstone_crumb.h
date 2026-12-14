@@ -25,7 +25,8 @@
  * a deliberate stop returns to FEL about half a second later.
  *
  * Words (RTC base 0x07090000):
- *   0x100 TAG   0x5c0d << 16 | low 16 bits of the session epoch
+ *   0x100 TAG   0x5c0d << 16 | low 16 bits of the boot epoch; a boot keeps the card gate's boot-loop
+ *               times instead (A733_CARD_LOOP_MAGIC in 31:25, include/a733_card_fel_gate.h)
  *   0x104 LAST  stage << 16 | low 16 bits of value
  *   0x10c TIME  core << 29 | (CNTPCT >> 10) & 0x1fffffff (42.7 us units)
  *   0x110 FAULT 0xfa << 24 | core << 20 | level << 16 | vector slot << 8 | x0 low byte
@@ -371,20 +372,25 @@ static inline void sunstone_watchdog_restart(void)
     *(volatile uint32_t *)(uintptr_t)SUNSTONE_CRUMB_WDT_RESTART = 0x14afu;
     __asm__ volatile("dsb sy" ::: "memory");
 }
-/* Boot core at EL3 entry: tag this session and clear the other words. */
-static inline void sunstone_crumb_el3_start(uint64_t epoch)
+/* Boot core at EL3 entry: tag this boot with `tag` and clear the other words. */
+static inline void sunstone_crumb_el3_start_tag(uint32_t tag)
 {
     volatile uint32_t *rtc = (volatile uint32_t *)(uintptr_t)SUNSTONE_CRUMB_RTC;
     rtc[SUNSTONE_CRUMB_LAST / 4] = 0; rtc[SUNSTONE_CRUMB_TIME / 4] = 0;
     rtc[SUNSTONE_CRUMB_FAULT / 4] = 0; rtc[SUNSTONE_CRUMB_ESR / 4] = 0;
     rtc[SUNSTONE_CRUMB_ELR / 4] = 0; rtc[SUNSTONE_CRUMB_FAR / 4] = 0;
-    rtc[SUNSTONE_CRUMB_TAG / 4] = SUNSTONE_CRUMB_TAG_MAGIC << 16 | (uint32_t)(epoch & 0xffff);
+    rtc[SUNSTONE_CRUMB_TAG / 4] = tag;
     __asm__ volatile("dsb sy" ::: "memory");
+}
+static inline void sunstone_crumb_el3_start(uint64_t epoch)
+{
+    sunstone_crumb_el3_start_tag(SUNSTONE_CRUMB_TAG_MAGIC << 16 | (uint32_t)(epoch & 0xffff));
 }
 #else
 static inline void sunstone_crumb(uint32_t stage, uint32_t value) { SUNSTONE_GPU_TIMING_CRUMB(stage,value); (void)stage; (void)value; }
 static inline void sunstone_crumb_el3(uint32_t stage, uint32_t value) { (void)stage; (void)value; }
 static inline void sunstone_crumb_el3_start(uint64_t epoch) { (void)epoch; }
+static inline void sunstone_crumb_el3_start_tag(uint32_t tag) { (void)tag; }
 static inline void sunstone_watchdog_restart(void) {}
 static inline void sunstone_crumb_fail(uint32_t site, uint64_t value, const void *caller) { (void)site; (void)value; (void)caller; }
 static inline void sunstone_crumb_result(uint32_t word, uint32_t bytes) { (void)word; (void)bytes; }

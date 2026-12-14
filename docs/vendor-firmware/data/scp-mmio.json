@@ -46,7 +46,7 @@
    "sunstoneos_touches_block": true,
    "example_files": [
     "apps/accelerators/admission.c",
-    "apps/board/admission.c",
+    "apps/os/admission.c",
     "apps/camera/admission.c",
     "apps/os/qualification/runtime.c"
    ]
@@ -159,7 +159,7 @@
    "sunstoneos_touches_block": true,
    "example_files": [
     "apps/bluetooth/identity.c",
-    "apps/board/identity.c",
+    "apps/os/identity.c",
     "apps/monitor/native.c",
     "apps/npu-board/thermal.c"
    ]
@@ -285,7 +285,7 @@
    "example_files": [
     "apps/accelerators/prepare.py",
     "apps/board-bundles-cpu/main.c",
-    "apps/board/prepare.py",
+    "apps/os/prepare.py",
     "apps/camera/prepare.py"
    ]
   },
@@ -766,7 +766,7 @@
     ],
     "sunstoneos_files": [
      "apps/accelerators/admission.c",
-     "apps/board/admission.c",
+     "apps/os/admission.c",
      "apps/camera/admission.c",
      "apps/gpu-display/admission.c",
      "apps/gpu-render/admission.c",
@@ -954,7 +954,7 @@
     ],
     "sunstoneos_files": [
      "apps/accelerators/admission.c",
-     "apps/board/admission.c",
+     "apps/os/admission.c",
      "apps/camera/admission.c",
      "apps/os/qualification/runtime.c",
      "apps/gpu-display/admission.c",

@@ -7,7 +7,7 @@
 #include "irq_table.h"
 #include "a733_smp_placement.h"
 #include "sunstone_stack_callbacks.h"
-#include "../board/application.h"
+#include "board.h"
 
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
 #include "sunstone_task_capacity.h"

@@ -1,4 +1,4 @@
-#include "application.h"
+#include "board.h"
 #include "host_irq.h"
 #include "gicv3_spi.h"
 #include "a733_gic_priority.h"

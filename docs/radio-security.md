@@ -114,7 +114,7 @@ the caller acts. When the deadline passes without a frame, the caller must call
   with the SAE suite and the SAE PMK and PMKID has no host check yet.
 - **Board profile.** The board radio profile has no security-mode field and
   carries a PMK, not a password. Adding one changes the profile layout that
-  `apps/board/prepare.py` writes.
+  `apps/os/prepare.py` writes.
 
 Physical qualification also needs a WPA3 access point.
 

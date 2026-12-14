@@ -130,7 +130,7 @@ def main():
         raise SystemExit('--freeze-decoder: the application decoder has no --freeze-image')
     image = args.out / 'image'
     configure = [str(args.cfg), str(ROOT), str(image),
-                 '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_MIMUS_BOARD_APPLICATION=ON', '-DSUNSTONE_APPLICATION=' + name,
+                 '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=' + name,
                  '-DSUNSTONE_APPLICATION_%s_ROOT=%s' % (name, args.app),
                  '-DSUNSTONE_NPU_DECLARATION=%s' % (args.out / 'npu.json'),
                  '-DSUNSTONE_MIMUS_WORKERS=2',

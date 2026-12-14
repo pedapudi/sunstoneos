@@ -3,7 +3,7 @@
 /* Diagnostic build only (SUNSTONE_RADIO_PROFILE): the radio owner's CPU time per step of a transfer, in ticks of the
  * virtual counter (CNTVCT, 24 MHz), summed over the upload and download phases that the owner switches it on for. The
  * record's host timeout section carries the first 14 regions; the timeline's list carries them all when each phase
- * ends (apps/board/radio.c load_follow). Regions nest: the owner's pass holds the network task's poll, which holds
+ * ends (apps/os/board-radio.c load_follow). Regions nest: the owner's pass holds the network task's poll, which holds
  * the dispatcher's poll and the drain, and so on. Every other build compiles the marks to nothing. */
 #include <stdint.h>
 enum a733_radio_profile_region {
@@ -31,7 +31,7 @@ enum a733_radio_profile_region {
     A733_PROFILE_DMA_CLEAN,    /* cleaning a CMD53 buffer before the transfer (a733_radio_platform.c host_dma_sync) */
     A733_PROFILE_DMA_INVALIDATE, /* invalidating a read's buffer after it */
     A733_PROFILE_PARSE,        /* the transport's walk of a received transfer (drain_rx), its frames' delivery included */
-    A733_PROFILE_EVENT_WORK,   /* the owner's check of its interrupt sources before it sleeps (apps/board/radio.c event_work) */
+    A733_PROFILE_EVENT_WORK,   /* the owner's check of its interrupt sources before it sleeps (apps/os/board-radio.c event_work) */
     A733_PROFILE_NET_SOCKETS,  /* the stack pass's socket reads and publications (net_pass sock_take, sock_publish) */
     A733_PROFILE_NET_OUTPUT,   /* the stack pass's output (net_pass output): segments and acknowledgements built and handed on */
     A733_PROFILE_NET_TX,       /* the device's packing of one handed frame (aic8800_netdev.c tx_commit), inside the output */

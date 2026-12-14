@@ -16,7 +16,7 @@ p.add_argument('--baseline-source',type=Path)
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
 defines=['SUNSTONE_A733_FAULT_PAGE=1','SUNSTONE_A733_OS=1','SUNSTONE_BOARD_APPLICATION=1',
          'SUNSTONE_BOARD_SUPERVISED=1','SUNSTONE_BOARD_USB2_DUAL=1']
-includes=[ROOT/'apps/os',ROOT/'apps/board',ROOT/'platform/a733-smp-cached',ROOT/'drivers/usb',ROOT/'network/include']
+includes=[ROOT/'apps/os',ROOT/'apps/os/config',ROOT/'platform/a733-smp-cached',ROOT/'drivers/usb',ROOT/'network/include']
 
 def build(name,extra=()):
     return host_rtos.build(a.output/name,['checks/event-thermal.c','drivers/thermal/a733_thermal.c',
