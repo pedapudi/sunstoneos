@@ -21,30 +21,60 @@
 #include "a733_mmio.h"
 #include "a733_card_fel_gate.h"
 #define GP2 UINT32_C(0x07090108)
+/* The CPUS-domain watchdog (WDT_CPUS, S_WDG): the WDT0 register layout at its own base (A733 manual 8.3.5). */
+#define S_WDG UINT32_C(0x07021000)
 static int mappings(void)
 {
-    static const uintptr_t addresses[]={0x0205000c,0x02050010,0x02050014,0x02050018,
-        0x070501c0,0x070501c4,0x070501d4,GP2};
-    /* CTRL and GP2 (os_watchdog_policy) are written; the other registers are only read. */
+    static const uintptr_t addresses[]={0x0205000c,S_WDG+0xc,S_WDG+0x10,S_WDG+0x14,S_WDG+0x18,GP2,
+        0x02050010,0x02050014,0x02050018,0x070501c0,0x070501c4,0x070501d4};
+    /* WDT0's CTRL, S_WDG's words and GP2 (os_watchdog_policy) are written; the other registers are only read. */
     static const struct a733_mapping_rule readable={A733_MAPPING_READ,1,{{A733_MAIR_DEVICE_NGNRNE,A733_SH_ANY}},0,1},
         writable={A733_MAPPING_WRITE,1,{{A733_MAIR_DEVICE_NGNRNE,A733_SH_ANY}},0,1};
     for(unsigned i=0;i<sizeof(addresses)/sizeof(addresses[0]);++i)
         if(!a733_mapping_check(aarch64_device_translate,addresses[i],addresses[i],
-                               i==0||addresses[i]==GP2?&writable:&readable))return 0;
+                               i<6?&writable:&readable))return 0;
     return 1;
 }
 /* GP2 holds the policy word for the next WDT0 reset (os_watchdog_policy): zero (the card gate's warm path, FEL) or the
  * running value (the card again); never the vendor FEL request or a boot-once value while renewal runs. */
 static uint32_t policy;
+/* S_WDG is armed at the first renewal of each epoch (backstop_arm()); later renewals restart it. */
+static int backstop;
 /* Armed in either mode, reset output, no ROM redirect, and GP2 holding the policy word this unit last wrote. */
 static int armed(void)
 {
-    const uint32_t mode=a733_mmio_read32_dsb_sy_both(0x02050014)&0xffff;
-    return (mode==0x41||mode==0xb1)&&
-        (a733_mmio_read32_dsb_sy_both(0x02050010)&0xffff)==1&&
+    const uint32_t mode=a733_mmio_read32_dsb_sy_both(0x02050014)&0xffff,
+        configuration=a733_mmio_read32_dsb_sy_both(0x02050010)&0xffff;
+    return (mode==0x41||mode==0xb1)&&configuration==1&&
         (a733_mmio_read32_dsb_sy_both(0x02050018)&0xffff)==2&&
         !a733_mmio_read32_dsb_sy_both(0x070501c0)&&!a733_mmio_read32_dsb_sy_both(0x070501c4)&&
         !a733_mmio_read32_dsb_sy_both(0x070501d4)&&a733_mmio_read32_dsb_sy_both(GP2)==policy;
+}
+/* S_WDG armed for a whole-system reset in its 16 s mode, counted on the RTC 32 kHz clock. */
+static int backstop_armed(void)
+{
+    return (a733_mmio_read32_dsb_sy_both(S_WDG+0x14)&0xffff)==0xb1&&(a733_mmio_read32_dsb_sy_both(S_WDG+0x10)&0xffff)==1&&
+        (a733_mmio_read32_dsb_sy_both(S_WDG+0x18)&0xffff)==2;
+}
+/* Two watchdogs, so that a hang resets the board in every epoch.
+ *
+ * WDT0 fails in an epoch that its own expiry started after boot0 ran: neither its expiry nor its SRST resets the board
+ * (docs/designs/card-boot-chain.md; port 3-1 runs 1797220648872508626-be829686 and 1797223355638102757-b0b554ca, where
+ * S_WDG's SRST did reset it). Re-arming WDT0 from mode 0 with its words rewritten did not help, and moving it to DCXO/750
+ * left it with no expiry at all (1797224171580466432-3f9a39a9), so it keeps the arming the gate and the runner made.
+ *
+ * S_WDG, the CPUS-domain watchdog, shares no register with WDT0. The first renewal arms it in WDT0's 16 s mode on the
+ * same RTC 32 kHz clock, and every renewal restarts it after WDT0, so wherever WDT0 works its expiry resets the board
+ * first, and S_WDG's resets it a few microseconds later where WDT0's does not. It reset the board three times in a row
+ * in that run, twice in epochs its own expiry had started. The ROM disarms S_WDG at every reset (fixs-brom 0x1e4: mode
+ * 0x16aa0000 to 0x07021014), so it never outlives the epoch that armed it. */
+static void backstop_arm(void)
+{
+    a733_mmio_write32_dsb_sy_both(S_WDG+0x14,0x16aa0000);
+    a733_mmio_write32_dsb_sy_both(S_WDG+0x18,0x16aa0002);
+    a733_mmio_write32_dsb_sy_both(S_WDG+0x10,0x16aa0001);
+    a733_mmio_write32_dsb_sy_both(S_WDG+0x14,0x16aa00b1);
+    backstop=1;
 }
 int os_watchdog_reload(void *supervisor)
 {
@@ -53,10 +83,13 @@ int os_watchdog_reload(void *supervisor)
     if(!a733_maintenance_hw_task(supervisor)||!mappings()||
        a733_counter_clock_now(&providers.shared.counter,&now)!=1||
        a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,now+100000)!=1)return 0;
-    if(!armed()){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);return 0;}
+    if(!armed()||(backstop&&!backstop_armed())){
+        a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);return 0;}
+    if(!backstop)backstop_arm();
     a733_mmio_write32_dsb_sy_both(0x0205000c,0x14af);
+    a733_mmio_write32_dsb_sy_both(S_WDG+0xc,0x14af);
     /* CTRL has no restart acknowledgment; readback only rejects a changed mode. */
-    if(!armed()){(void)a733_platform_lock_retain(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);return 0;}
+    if(!armed()||!backstop_armed()){(void)a733_platform_lock_retain(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);return 0;}
     a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);
     return 1;
 }
