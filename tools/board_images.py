@@ -330,6 +330,9 @@ def policy(info, args):
     """Check board policy before any device access."""
     d = info['descriptor']
     approved = args.approved_by == 'coordinator'
+    if info.get('generic'):
+        # An OS bench run ends with the stop's system reset (tools/board.py Live.bench), which loses DRAM.
+        require(not preserving(args), 'An OS bench run ends with a system reset; --preserve-dram is incompatible.')
     if getattr(args, 'lifetime', 'returning') == 'resident':
         require(info.get('generic') and args.kind == 'cpu-return',
                 'Resident FEL qualification requires a generic CPU OS image.')
@@ -639,12 +642,12 @@ def preserving(args):
 
 
 def preservation_regions(plan):
-    """Union the linked image/monitor, application, input and device DRAM extents."""
+    """Union the linked image/monitor, application, input and device DRAM extents. The monitor's range
+    (tools/memory_layout.py) holds the launch's result and contract pages."""
     geo = plan['geometry']
-    extents = [plan['image_ram'], (geo['report_address'], geo['report_bytes']),
-               (geo['output_address'], geo['output_bytes'])]
-    extents += [(geo[name][0], geo[name][1] - geo[name][0])
-                for name in ('monitor', 'cached_writable')]
+    monitor = memory_layout.record()['monitor']['range']
+    extents = [plan['image_ram'], (monitor[0], monitor[1] - monitor[0]), (geo['output_address'], geo['output_bytes']),
+               (geo['cached_writable'][0], geo['cached_writable'][1] - geo['cached_writable'][0])]
     extents += [(r['address'], r['bytes']) for r in geo['application_regions']]
     extents += [(r['address'], r['bytes']) for r in plan['input_regions']]
     # The image's application area (tools/memory_layout.py app_extents): uploaded, so backed up and restored too.
@@ -887,10 +890,12 @@ def capture(owner, plan, args):
         (out/'output.bin').write_bytes(payload)
         return {'valid': values[:3] == (0x534b4552, 5, 0), 'payload': payload,
                 'report': {'magic': values[0], 'stage': values[1], 'status': values[2]}}
+    # An OS bench run (tools/board.py Live.bench): the board has halted after its application and serves USB0, and every
+    # read below goes over USB0 (SS_HOST_MEMORY_OP) before the runner sends `reboot usb`.
     records = plan['return_host']
     geo = plan['geometry']
-    reads = [('return-report', geo['report_address'], geo['report_bytes']),
-             ('output-record', geo['output_address'], geo['output_bytes'])]
+    require(owner.record.get('usb0_serving'), 'The OS records are read over USB0 while the board is halted.')
+    reads = [('output-record', geo['output_address'], geo['output_bytes'])]
     if 'gpu_receipt' in geo:
         gpu = geo['gpu_receipt']
         reads.append(('gpu-report', gpu['address'], gpu['bytes']))
@@ -902,8 +907,7 @@ def capture(owner, plan, args):
         reads.append(('cpu-rails', geo['cpu_rails']['address'], geo['cpu_rails']['bytes']))
     for name, place in geo.get('cpu_clock', {}).items():
         reads.append(('cpu-clock-' + name.replace('_', '-'), place['address'], place['bytes']))
-    for name, key in (('device-ranges-head', 'device_ranges_head'), ('return-walk', 'return_walk'), ('npu-guard', 'npu_guard'),
-                      ('npu-register', 'npu_register'), ('npu-prepare', 'npu_prepare')):
+    for name, key in (('npu-guard', 'npu_guard'), ('npu-register', 'npu_register'), ('npu-prepare', 'npu_prepare')):
         if key in geo:
             reads.append((name, geo[key]['address'], geo[key]['bytes']))
     if 'radio_result' in geo:
@@ -912,8 +916,6 @@ def capture(owner, plan, args):
     # application result must not hide the native retirement or GPU receipt.
     copied = {name: owner.read(address, size, out/(name + '.bin'))
               for name, address, size in reads}
-    require(owner.record.get('normal_return') and not owner.record.get('dram_lost'),
-            'DRAM restoration requires a verified normal return.')
     thermal_rows_error = None
     if 'thermal' in geo:
         # The rows are in ledger DRAM that the OS took at run time, so their address comes from the copied table head;
@@ -931,23 +933,11 @@ def capture(owner, plan, args):
             copied['result-record'] = owner.read(location[0], location[1], out/'result-record.bin')
     except (ValueError, struct.error) as error:
         published_error = str(error)
-    if 'device-ranges-head' in copied:
-        # The first page of the published list is in DRAM that the OS chose at run time, so its address comes from the copied head.
-        head = struct.unpack('<Q', copied['device-ranges-head'])[0]
-        if head:
-            records.require_listable_head(head)   # a ValueError naming the head, as every runner requirement
-            copied['device-ranges-page'] = owner.read(head, 4096, out/'device-ranges-page.bin')
-    if hasattr(records, 'mandatory_return'):
-        decoded = records.mandatory_return(copied, geo, plan['epoch'], plan['generation'],
-                                           failure_return=bool(owner.record.get('failure_return')))
-    else:
-        require('npu_stop' not in geo, 'NPU retirement parser is missing.')
-        decoded = records.decode_return_report(copied['return-report'], plan['epoch'])
-    if hasattr(records, 'decode_published'):
-        try:
-            decoded.update(records.decode_published(copied, geo))
-        except (ValueError, struct.error) as error:     # a malformed publication does not hide the native retirement
-            decoded['device_ranges_error'] = str(error)
+    decoded = records.mandatory_return(copied, geo, plan['epoch'], plan['generation'])
+    try:
+        decoded.update(records.decode_published(copied, geo))
+    except (ValueError, struct.error) as error:     # a malformed publication does not hide the native retirement
+        decoded['published_error'] = str(error)
     owner.record['native_retirement_validated'] = True
     owner.journal()
     try:
@@ -956,8 +946,7 @@ def capture(owner, plan, args):
             decoded['npu_capture_sha256'] = hashlib.sha256(copied['npu-stop']).hexdigest()
             try:
                 decoded['npu_report'] = records.npu_capture.decode(
-                    copied['npu-stop'], plan['epoch'], decoded['npu_stop'].get('generation', plan['generation']),
-                    never_started=decoded['npu_stop']['finished'] == 2)
+                    copied['npu-stop'], plan['epoch'], decoded['npu_stop'].get('generation', plan['generation']))
                 valid = not (decoded['npu_report']['mismatches'] or decoded['npu_report']['refused'])
                 decoded['npu_capture_status'] = 'decoded'
             except (ValueError, KeyError, struct.error) as error:
@@ -1005,8 +994,8 @@ def capture(owner, plan, args):
             application = (load('capture_application_layout', args.host_tree/'apps/os/host.py')
                            if getattr(args, 'session_revision', None) else records.host)
             if owner.record.get('failure_return'):
-                # The image returned after its first failure. The record is
-                # the failure result, never an application result.
+                # The application failed: the OS published the failure record
+                # as its result and halted. It is never an application result.
                 valid = False
                 try:
                     decoded['failure'], payload = application.decode_failure(
@@ -1053,10 +1042,6 @@ def capture(owner, plan, args):
     finally:
         require(plan['preserve_regions'] == preservation_regions(plan),
                 'Preservation plan changed after launch.')
-        if preserving(args):
-            restore_dram(owner, plan['dram_backups'], plan['preserve_regions'])
-            owner.record.update(dram_restored=True, dram_dirty=False)
-            owner.journal()
 
 
 

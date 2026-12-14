@@ -48,7 +48,6 @@ int a733_usb_platform_native_write(void *c, uintptr_t a, uint32_t v) { (void)c; 
 /* No Crypto Engine: its owner (apps/os/ce.c) is not linked, its start creates no task and INTID 200 never fires. */
 struct a733_pin_handoff;
 int os_ce_start(void) { return 1; }
-int os_ce_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
 int os_ce_pins(struct a733_pin_handoff *pins) { return pins != 0; }
 void os_ce_irq(void) { ABSENT("CE interrupt"); }
 /* No radio: workload 2 starts neither the radio owner nor the network client. */
@@ -75,7 +74,6 @@ uint32_t board_radio_trail(const struct board_radio *r) { (void)r; return 0; }
 
 /* No Bluetooth controller: the radio owner, which would start it, is absent; the route table names its UART line. */
 int os_bluetooth_start(void) { return 1; }
-int os_bluetooth_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
 int os_bluetooth_pins(struct a733_pin_handoff *pins) { return pins != 0; }
 void os_bluetooth_irq(void) { ABSENT("bluetooth interrupt"); }
 
@@ -83,7 +81,6 @@ void os_bluetooth_irq(void) { ABSENT("bluetooth interrupt"); }
 #include "gpu_queue.h"
 #include "perf.h"
 int os_gpu_queue_start_entry(void) { return 1; }
-int os_gpu_queue_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
 int os_gpu_queue_pins(struct a733_pin_handoff *pins) { return pins != 0; }
 void os_gpu_queue_irq(void) { ABSENT("GPU interrupt"); }
 void os_gpu_client_memory(void) {}
@@ -126,24 +123,19 @@ void board_host_irq_schedule(uint64_t deadline, int ready) { (void)deadline; (vo
 #include "../../apps/os/cpu-return.h"
 uint32_t os_cpu_return_entry_refusal;
 int os_stop_requested(void) { return 0; }
-int os_cpu_return_failing(void) { return 0; }
 uint64_t os_stop_deadline_us(void) { return 0; }
 int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
 { (void)site;(void)value;(void)caller;return 0; }
 uint64_t os_cpu_return_cutoff(void) { return UINT64_MAX; }
-int os_cpu_return_owner_failure(uint32_t site,uint32_t value,const void *caller) { (void)site;(void)value;(void)caller;return 0; }
 void os_cpu_return_pmic(void) {}
 int os_stop_supervise(void *supervisor) { (void)supervisor; ABSENT("stop supervise"); }
 /* The stop routine is in apps/os/cpu-return.c too, which is not linked: its start, which every boot calls,
  * registers nothing here, no stop command is taken, no terminal needs EL1, and a CRITICAL reading takes the thermal
  * owner's failure path. */
 int os_cpu_return_start(void) { return 1; }
-int os_cpu_return_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
 int os_stop_acceptable(enum os_stop_target t) { (void)t; return 0; }
 int os_stop_request(enum os_stop_target t) { (void)t; return 0; }
 int os_stop_critical(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)value; (void)caller; return 0; }
-void os_cpu_return_begin(const uint8_t *data, size_t bytes) { (void)data; (void)bytes; ABSENT("cpu return begin"); }
-void os_cpu_return_thermal_done(void) { ABSENT("cpu return thermal"); }
 int os_cpu_return_devices_ready(void) { ABSENT("cpu return devices"); }
 int os_cpu_return_entry_guard(const struct a733_cpu_clock *c, const struct a733_thermal_policy *p, uint64_t now,
     int (*read)(void *, uintptr_t, uint32_t *), void *context)

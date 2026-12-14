@@ -35,7 +35,6 @@ uint32_t board_live_refusal(void){return 0;}
 /* This fixture measures normal service cadence before any return claim. The
  * real registry must leave thermal faults on their ordinary board-fail path. */
 int os_stop_requested(void){return 0;}
-int os_cpu_return_failing(void){return 0;}
 /* No stop begins at CRITICAL here: the fault takes its board-fail path (apps/os/cpu-return.c os_stop_critical). */
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller){(void)site;(void)value;(void)caller;return 0;}
 int os_application_deadline(void){return 1;}

@@ -7,6 +7,21 @@
 /* Handles are addresses of these stand-ins; the registry never dereferences them. */
 static _Alignas(64) unsigned char tasks[1024][64];
 static struct ss_kernel_registry r;
+#ifdef SS_OWNER_RUNTIME_STORAGE
+/* The image layout: the kernel binds the registry to storage it maps (kernel/scheduler/freertos.c). Here 128 slots. */
+_Atomic unsigned ss_owner_slots = 128;
+unsigned ss_owner_slot_shift = 7;
+static struct ss_owner_descriptor descriptors[2][128];
+static bool registered[2][128], mapped[2][128];
+static void bind(struct ss_kernel_registry *registry)
+{
+    const unsigned i = registry != &r; /* r, or home()'s empty registry */
+    registry->descriptor = descriptors[i];
+    registry->registered = registered[i];
+    registry->mapped = mapped[i];
+}
+#define ss_kernel_registry_init(registry, backend) (bind(registry), ss_kernel_registry_init(registry, backend))
+#endif
 static unsigned initialized;
 static void count_init(void *context, unsigned slot, uint64_t incarnation)
 { (void)context; (void)slot; (void)incarnation; ++initialized; }
@@ -106,7 +121,7 @@ static void stale_key(void)
 static void full_table(void)
 {
     ss_kernel_registry_init(&r, NULL);
-    unsigned used[SS_OWNER_SLOTS] = {0}, homes = 0;
+    unsigned used[128] = {0}, homes = 0;
     for (unsigned i = 0; i < SS_OWNER_SLOTS; ++i) {
         unsigned slot = ss_kernel_handle_register(&r, tasks[i], NULL, NULL);
         assert(slot < SS_OWNER_SLOTS && !used[slot]++);
@@ -214,6 +229,35 @@ static void exhausted_incarnations(void)
     assert(ss_kernel_handle_register(&r, tasks[1], NULL, NULL) == SS_KERNEL_NO_SLOT);
 }
 
+/* A growing kernel's registry (ss_kernel_registry_extend, ss_kernel_registry_sparse): blocks of 32, 32 and 64
+ * slots each take keys from zero up to half their slots, a lookup finds every key, and retired tombstones return
+ * to zero at the end of their runs, so a second round finds the same room. */
+#ifdef SS_OWNER_RUNTIME_STORAGE
+static void sparse_blocks(void)
+{
+    ss_kernel_registry_init(&r, NULL);
+    r.first = 32;
+    ss_kernel_registry_sparse(&r);
+    static unsigned slots[2][64];
+    for (unsigned round = 0; round < 2; ++round) {
+        unsigned count = 0, in_block[3] = {0};
+        for (unsigned i = 0; i < 1024; ++i) {
+            unsigned slot = ss_kernel_handle_register(&r, tasks[(i * 7 + round * 512) % 1024], NULL, NULL);
+            if (slot == SS_KERNEL_NO_SLOT) continue;
+            assert(count < 64);
+            slots[round][count++] = slot;
+            ++in_block[slot < 32 ? 0 : slot < 64 ? 1 : 2];
+        }
+        assert(count == 64 && in_block[0] == 16 && in_block[1] == 16 && in_block[2] == 32);
+        for (unsigned i = 0; i < 64; ++i)
+            assert(pin_slot(r.descriptor[slots[round][i]].task) == slots[round][i]);
+        for (unsigned i = 0; i < 64; ++i) retire(slots[round][i]);
+        for (unsigned i = 0; i < SS_OWNER_SLOTS; ++i) assert(!r.descriptor[i].key);
+        assert(!r.used[0] && !r.used[1] && !r.used[2]);
+    }
+}
+#endif
+
 int main(void)
 {
     assert(sizeof(struct ss_owner_descriptor) == 64 && _Alignof(struct ss_owner_descriptor) == 64);
@@ -224,6 +268,11 @@ int main(void)
     full_table();
     metadata_across_reuse();
     exhausted_incarnations();
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    sparse_blocks();
+    puts("scheduler registry, image storage: the above and half-filled growth blocks pass");
+#else
     puts("scheduler registry: home slots, collision chains, tombstones, recycled addresses, "
          "stale keys and concurrent metadata reuse pass");
+#endif
 }

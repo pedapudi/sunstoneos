@@ -292,7 +292,7 @@ set_property(TARGET a733-os-usb2-host PROPERTY COMPILE_OPTIONS -march=armv8-a -m
   "$<$<COMPILE_LANGUAGE:C>:-mgeneral-regs-only>" -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables
   -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse)
 target_compile_options(a733-os-usb2-host PRIVATE -include "${os_root}/apps/board/host-symbols.h")
-target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1
+target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_OS_HOST=1
   SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
 set_source_files_properties("${os_cdc_source}" TARGET_DIRECTORY a733-os-usb2-host
   PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")
@@ -555,33 +555,11 @@ file(GLOB os_gpu_headers "${os_root}/include/pvr_*.h" "${os_root}/include/a733_g
 list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers} "${os_root}/drivers/gpu/pvr_compute_probe.inc"
   "${os_root}/drivers/gpu/pvr_compute_usc.inc")
 list(APPEND os_include_dirs "${os_build}")
-# The returning lifetime (apps/os/cpu-return.c, docs/designs/failure-return.md) in every image: the qualification
-# runtime and terminal of the finite CPU qualification (apps/os/qualification), adapted to the OS (apps/os/return-*.patch), the per-core
-# interrupt save, and the panic and unexpected-interrupt hooks. Each hook runs only under that lifetime.
-set(os_qualification "${os_root}/apps/os/qualification")
-configure_file("${os_qualification}/runtime.h" "${os_build}/cpu-return-runtime.h" COPYONLY)
-foreach(pair "return-runtime.c|return-runtime|${os_qualification}/runtime.c"
-             "return-terminal.S|return-terminal|${os_qualification}/terminal.S"
-             "continue.c|continue|${os_root}/platform/a733-smp-cached/continue.c")
-  string(REPLACE "|" ";" parts "${pair}")
-  list(GET parts 0 unit)
-  list(GET parts 1 patch_name)
-  list(GET parts 2 original)
-  set(patch_file "${os_root}/apps/os/${patch_name}.patch")
-  set(patched "${os_build}/${unit}")
-  apply_build_patch("${patched}" "${original}" "${patch_file}")
-  list(REMOVE_ITEM os_sources "${original}")
-  list(APPEND os_sources "${patched}")
-  list(APPEND os_generated "${patched}")
-  list(APPEND os_patches "${patch_file}")
-  list(APPEND os_external_inputs "${original}")
-endforeach()
 # The video unit core is shared by the decoder and encoder services: its own library, linked once whichever of them an
 # image carries (cmake/sunstone-image.cmake).
 list(APPEND os_added drivers/video/a733_video_unit.c)
-list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c apps/os/cpu-return-el0.S apps/os/cpu-return-spi.c apps/os/cpu-return-entry.c)
+list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c apps/os/cpu-return-entry.c)
 list(APPEND os_include_dirs "${os_build}")
-list(APPEND os_external_inputs "${os_qualification}/runtime.h" "${os_build}/cpu-return-runtime.h")
 # The video decoder service (apps/os/video_decode.c) runs the decoder platform binding. Both are an object library
 # that an image links only when its application declares the video-decode device (cmake/sunstone-image.cmake).
 if(SUNSTONE_A733_CPU_TOPOLOGY)
@@ -615,7 +593,6 @@ option(SUNSTONE_CONTROL_IRQ "Hard real-time control interrupts above the kernel 
 if(SUNSTONE_CONTROL_IRQ)
   list(APPEND os_sources "${os_root}/runtime/control_irq.c")
 endif()
-option(SUNSTONE_CONTROL_TASK_EL1 "Run the woken task of the control-interrupt measurement at EL1 (measurement)" OFF)
 set(SUNSTONE_TLBI_ISSUER "" CACHE STRING "A task that issues broadcast TLB invalidations from one core (measurement): 0 wake only, 1 TLBI VAE1IS, 2 TLBI ASIDE1IS, 3 TLBI VMALLE1IS")
 set(SUNSTONE_TLBI_PERIOD_TICKS "1" CACHE STRING "Kernel ticks between the invalidations of SUNSTONE_TLBI_ISSUER")
 set(SUNSTONE_TLBI_CORE "5" CACHE STRING "The core that issues them")
@@ -793,9 +770,20 @@ endif()
 if(SUNSTONE_G2D_CONVERT_VARIANTS)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_G2D_CONVERT_VARIANTS=1)
 endif()
+# A test image for the device-width table (docs/designs/unified-memory.md, "Each device has one measured width"): BASE:END
+# in hexadecimal puts every ledger request that may lie above 4 GiB, and is not pinned, in that physical window
+# (kernel/umem/umem.c). Empty in every other image.
+set(SUNSTONE_UMEM_TEST_WINDOW "" CACHE STRING "Test images only: the physical window BASE:END for device memory above 4 GiB")
+if(SUNSTONE_UMEM_TEST_WINDOW)
+  if(NOT SUNSTONE_UMEM_TEST_WINDOW MATCHES "^(0x[0-9a-fA-F]+):(0x[0-9a-fA-F]+)$")
+    message(FATAL_ERROR "SUNSTONE_UMEM_TEST_WINDOW is BASE:END in hexadecimal")
+  endif()
+  target_compile_definitions(sunstone-a733-os-core PRIVATE
+    "SUNSTONE_UMEM_TEST_WINDOW_BASE=UINT64_C(${CMAKE_MATCH_1})" "SUNSTONE_UMEM_TEST_WINDOW_END=UINT64_C(${CMAKE_MATCH_2})")
+endif()
 # Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, a733-os-usb2-host above)
 # with the interrupt-completed host; an application opens them. Their memory is the ledger's.
-target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1 SUNSTONE_USB_LEDGER_MEMORY=1)
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
 target_compile_options(sunstone-a733-os-core PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fstack-size-section>")
@@ -933,10 +921,6 @@ endif()
 target_compile_definitions(sunstone-a733-os-core PRIVATE SS_PULL_MOVES_PER_PASS=${SUNSTONE_PULL_MOVES_PER_PASS}u)
 if(SUNSTONE_OWNER_COUNTERS)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_OWNER_COUNTERS=1)
-endif()
-if(SUNSTONE_CONTROL_TASK_EL1)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CONTROL_TASK_EL1=1)
-  set_source_files_properties("${os_root}/runtime/control_irq.c" PROPERTIES COMPILE_DEFINITIONS SUNSTONE_CONTROL_TASK_EL1=1)
 endif()
 if(SUNSTONE_IRQ_COUNT)
   if(SUNSTONE_LATENCY)

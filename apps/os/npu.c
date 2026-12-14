@@ -17,7 +17,6 @@
 #include "umem.h"
 #include "owner-memory.h"
 #include "app_large.h"
-#include "device-ranges.h"
 #include "application.h"
 #include "cpu-return.h"
 #include "sunstone_crumb.h"
@@ -124,7 +123,6 @@ static struct npu_meta *meta_init(struct umem *ledger)
     return &meta_state.meta;
 }
 static atomic_uint bootstrap_ran; /* The bootstrap task has run: the service may have powered or submitted. */
-static unsigned creating; /* Only while os_npu_start creates its two tasks. */
 /* The application's declaration, kept from the first ss_npu_open: 0 none, 1 being written, 2 complete. */
 static struct ss_npu_config declared;
 static atomic_uint declared_state;
@@ -246,14 +244,9 @@ static int fail_at(uint32_t line,enum npu_service_operation op,unsigned model,ui
         if(watch){f->watch_valid=1;f->now=watch->now;f->end=watch->end;f->gate=watch->gate;}
         /* These fields have atomic publication. A timeout does not authorize
          * reading mutable controller fields owned by the NPU worker. The
-         * runtime and its slot table are in kernel ledger pages, which an
-         * application's tables do not map. Every task of an application runs
-         * at EL0, so an EL0 caller (a retirement failure in ss_finish, or any
-         * other task of the application) records slot_state 0 and reads only
-         * the signal words in the image. The device state is null before
-         * the open and the slot pointer before prepare. */
-        extern int os_task_at_el1(void);
-        f->slot_state=os_task_at_el1()&&npu.device&&RT.slot?
+         * device state is null before the open and the slot pointer before
+         * prepare. */
+        f->slot_state=npu.device&&RT.slot?
             atomic_load_explicit(&RT.slot[0].state,memory_order_acquire):0;
         f->runtime_failed=atomic_load_explicit(&npu.signals.runtime_failed,memory_order_acquire);
         f->irq_pending=atomic_load_explicit(&npu.signals.irq_pending,memory_order_acquire);
@@ -378,12 +371,6 @@ static int retirement_fault(void)
     }
     return 0;
 }
-/* The service never ran: its bootstrap task did not start and no activation
- * happened, so nothing was powered, clocked or submitted and nothing is
- * retained. Startup that refuses before the scheduler is this case; its
- * allocations are DRAM state that the host restores. */
-int os_npu_never_ran(void)
-{return !atomic_load_explicit(&bootstrap_ran,memory_order_acquire)&&!atomic_load_explicit(&npu.active,memory_order_acquire);}
 unsigned os_npu_retirement_state(void)
 {
     unsigned s=OS_NPU_STATE_LINKED;
@@ -833,9 +820,6 @@ failed:
 /* The bootstrap and the registered client call a733_counter_clock_now, which
  * masks DAIF, so both start at EL1t. Only their two creations in
  * os_npu_start qualify; any other task with these entries starts at EL0. */
-int os_npu_task_privileged(void (*entry)(void *),void *context)
-{return (creating&&!context&&(entry==bootstrap||entry==os_npu_client_task))||
-    npu_service_task_privileged(entry,context)==pdTRUE;}
 /* The NPU has no pin. */
 int os_npu_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 /* Each refusal records its own source line (group NPU) with the detail that says what did not fit. */
@@ -962,8 +946,8 @@ static int construct(void)
     const size_t need=npu_runtime_requirements_with(models,model_count,slots,&bounds);
     if(bounds.scratch){npu_meta_release(meta,bounds.scratch,scratch_bytes);bounds.scratch=NULL;bounds.scratch_bytes=0;}
     if(!need)return REFUSE(0x804);
-    /* The reservation is the application's memory: its tensor windows and its ring are in it, so the memory service maps
-     * it in the application's space. The NPU reaches it through its own page tables, whose entries the driver limits to
+    /* The reservation is the application's memory: its tensor windows and its ring are in it, and the kernel's table maps
+     * it at EL1, where every task runs. The NPU reaches it through its own page tables, whose entries the driver limits to
      * 4 GiB of physical address until a board test covers more, and whose tables share one 4 GiB physical window
      * (drivers/npu/a733_npu_mmu.c; docs/designs/unified-memory.md). The request names the NPU, so the ledger places the
      * extent within the NPU's limit (UMEM_DEV_NPU, kernel/umem/umem.c device_limit) and its alignment rule. */
@@ -973,8 +957,6 @@ static int construct(void)
     npu.pool=pool;
     (void)clock_now(&reserve_end);
     if(!a733_mapping_check_stride(aarch64_device_translate,(uintptr_t)base,base,need,0x200000,&wb))return REFUSE(0x806);
-    /* The NPU can write the reservation from here on: published before anything can use it (apps/os/device-ranges.h). */
-    if(!os_device_range_publish(base,need))return REFUSE(0x807);
     /* From here this task constructs objects that the NPU's other tasks read without a lock (include/npu_construct.h).
      * They are all pinned to this core: the client waits for this task's notification, and the worker that the bind
      * creates waits until the constructor's name is cleared. */
@@ -1067,10 +1049,8 @@ int os_npu_start(void)
     SS_STACK_TARGET(os_quiesce.step, npu_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&npu_quiesce))return 0;
-    creating=1;
     npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,4,&npu_tasks[0],OS_NPU_AFFINITY);
     npu.client=os_guarded_task_create_affinity(os_npu_client_task,"os-npu-app",STACK,NULL,3,&npu_tasks[1],OS_NPU_AFFINITY);
-    creating=0;
     if(!npu.bootstrap||!npu.client)return 0;
     os_service_owner(OS_SERVICE_NPU,npu.bootstrap);
     return 1;

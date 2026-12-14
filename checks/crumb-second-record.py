@@ -33,7 +33,7 @@ if not __debug__:
 def block():
     lines = (ROOT / 'apps/os/continue.S').read_text().split('\n')
     i = next(k for k, l in enumerate(lines) if l.startswith('.Lfail_record:'))
-    j = next(k for k in range(i, len(lines)) if lines[k].startswith('.Lqualification:'))
+    j = next(k for k in range(i, len(lines)) if lines[k].startswith('.Lexit:'))
     return '\n'.join(lines[i:j])
 
 

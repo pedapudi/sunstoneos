@@ -498,7 +498,7 @@ static int step(void)
      * no THS read. Quantizing this through 25 ms reads can exceed 125 ms. */
     record_reading(a733_smp_counter()/24,a733_thermal_policy_level(&thermal.policy));
     /* After the thermal step, so a CRITICAL reading stops the OS first. */
-    if(os_cpu_clock_step(&thermal.policy)<0&&!os_cpu_return_failing())return fault();
+    if(os_cpu_clock_step(&thermal.policy)<0)return fault();
     return 1;
 }
 /* THS interrupts wake the owner before these deadlines. Admission, GIC RWP
@@ -531,7 +531,7 @@ static void thermal_stop_step(void)
     enum a733_thermal_result result=a733_thermal_stop(&thermal.driver,deadline());
     if(result==A733_THERMAL_BUSY)return;
     if(result!=A733_THERMAL_STOPPED||!live()){cancel();return;}
-    os_cpu_return_thermal_done();os_quiesce_complete(&thermal_quiesce);
+    sunstone_crumb(SUNSTONE_CRUMB_THERMAL_DONE,0);os_quiesce_complete(&thermal_quiesce);
 }
 void os_thermal_task(void *unused)
 {
@@ -597,20 +597,18 @@ static int construct(void)
     };
     return a733_thermal_init(&thermal.driver,&thermal.config,&ops,&thermal,&providers.shared.clocks,&thermal.token);
 }
-int os_thermal_task_privileged(void (*entry)(void *),void *context)
-{return !context&&entry==os_thermal_task;}
 int os_thermal_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 /* The ring's rows: the most that one reply page of the report operation carries. Operation 7 is read in pages whose
  * length is the request's 16-bit count, and the OS's reply page is sized for the whole report (os_host_memory,
  * os_thermal_report_capacity), so the largest report a host reads in one page is 65535 bytes: 1168 rows, 146 s at the
  * table's 125 ms period. */
 #define OS_THERMAL_ROWS ((UINT16_MAX-sizeof(struct os_thermal_report))/sizeof(struct os_thermal_reading))
-/* os_large_prepare, before the application's tables are built, because the application's tasks read the table
- * (ss_activity_end reads the window's first row) and so their tables map it read-only. */
+/* os_large_prepare allocates the reading table before the scheduler starts; the application's tasks read it
+ * (ss_activity_end reads the window's first row). */
 int os_thermal_memory(void)
 {
     if(readings.rows)return 1;
-    readings.rows=os_owner_memory(OS_THERMAL_ROWS*sizeof(*readings.rows),0,OS_MEMORY_EL0_READ);
+    readings.rows=os_owner_memory(OS_THERMAL_ROWS*sizeof(*readings.rows),0,OS_MEMORY_CACHED);
     if(!readings.rows)return 0;
     readings.capacity=(unsigned)OS_THERMAL_ROWS;
     return 1;

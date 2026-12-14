@@ -30,7 +30,7 @@ def rodata_block(elf):
 
 HOOKS = ('board_application_task_privileged', 'board_application_pins', 'board_application_start',
          'a733_smp_diagnostic_start', 'a733_smp_contract_valid', 'vApplicationIRQHandler')
-ROUTE_BYTES, APPLICATION_BYTES = 16, 32
+ROUTE_BYTES, APPLICATION_BYTES = 16, 24
 
 
 class Elf:
@@ -112,7 +112,7 @@ def check(image, application=None):
     raw = read('os_applications')
     assert len(raw) % APPLICATION_BYTES == 0, 'start table geometry'
     for offset in range(0, len(raw), APPLICATION_BYTES):
-        name, *hooks = struct.unpack_from('<4Q', raw, offset)
+        name, *hooks = struct.unpack_from("<3Q", raw, offset)
         assert all(hook in functions for hook in hooks), 'unlinked start hook'
         starts.append({'name': elf.cstring(name)})
     names = [s['name'] for s in starts]

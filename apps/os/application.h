@@ -40,10 +40,6 @@ int os_large_acquire_held(uint64_t bytes, unsigned access, uint32_t devices, uin
 #include "owner-memory.h"
 int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access);
 int os_large_gpu_lease_drop(const void *context, uint64_t address);
-/* The memory service's task: created by the large start entry, at EL1. */
-int os_memory_start(void);
-int os_memory_task_privileged(void (*entry)(void *));
-int os_task_at_el1(void);
 void *os_memory_shared_acquire(size_t bytes);
 void os_memory_shared_release(void *base);
 int os_large_shared_acquire(uint64_t bytes, uint64_t *base);
@@ -51,13 +47,11 @@ int os_large_shared_release(uint64_t base);
 struct a733_pin_handoff;
 struct os_application {
     const char *name;
-    int (*task_privileged)(void (*)(void *),void *);
     int (*pins)(struct a733_pin_handoff *);
     int (*start)(void);
 };
 extern const struct os_application os_applications[];
 extern const unsigned os_application_count;
-int os_application_task_privileged(void (*)(void *),void *);
 int os_application_pins(struct a733_pin_handoff *);
 int os_application_start(void);
 int os_application_prepare(void);

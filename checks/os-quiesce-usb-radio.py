@@ -23,8 +23,8 @@ static uint64_t published_deadline;
 static int usb_opened=1;
 static int os_service_started(enum os_service s) {assert(s==OS_SERVICE_USB_HOST); return usb_opened;}
 static int os_stop_requested(void) {return closing;}
-/* The returning lifetime: no resident stop holds a failure, and no owner is excluded (apps/os/quiesce.c). */
-static int resident_stop(void) {return 0;}
+/* FAILING: a stop runs (its target set), which holds every owner's failure; no owner is excluded (apps/os/quiesce.c). */
+static int resident_stop(void) {return failing;}
 static int skipped(const struct os_quiesce *q) {(void)q; return 0;}
 static uint64_t os_stop_deadline_us(void) {return published_deadline;}
 static struct {
@@ -40,7 +40,6 @@ static struct {
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 #define SUNSTONE_CRUMB_FAIL_SITE(group) (1u<<12)
 static int os_returning(void) { return returning; }
-static int os_cpu_return_failing(void) { return failing; }
 static void xTaskNotifyGive(void *task) { assert(task); ++notifications; }
 static void os_application_wake_main(void) { ++application_wakes; }
 static void platform_exit(unsigned detail) { (void)detail; abort(); }

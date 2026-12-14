@@ -1,8 +1,10 @@
 # DMA address widths and the path above 4 GiB
 
 Status: **implemented** for DMA0, the system IOMMU, the native camera, NVMe and
-xHCI, with host checks of the limit values and the NVMe pool. No transfer above 4 GiB has run on hardware, so every
-rule below is unqualified until the board evidence at the end exists.
+xHCI, with host checks of the limit values and the NVMe pool. DMA0 data, the IOMMU (through G2D), SD, the GPU and the
+NPU have run transfers above 4 GiB on the board, with physical bit 32, bit 33 and both set; the runs and each device's
+limit are in [unified-memory.md](designs/unified-memory.md), "Each device has one measured width". The xHCI, PCIe and
+crypto rules below have no board run above 4 GiB.
 
 DRAM occupies physical `0x4000_0000`–`0x3_4000_0000`: 3 GiB below 4 GiB and
 9 GiB above it, so a DRAM address uses physical bits 32 and 33. Every device

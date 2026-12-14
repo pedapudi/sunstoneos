@@ -21,15 +21,15 @@ FreeRTOS form one ELF image.
   and declares them itself. The name is the one given to
   `add_sunstone_application`. Returning from `<name>_main` is a failure; the
   application ends with `ss_finish` or `ss_fail`.
-- **Plain calls to the OS.** The application calls `ss_*` functions. Each call is
-  an ordinary function call that loads or stores shared memory with atomics and
-  notifies the OS task that owns the device, which does the register work. There
-  is no system-call trap.
-- **Trusted.** Application tasks run at EL0 in the application's own
-  translation table, but kernel data, stacks and heap stay writable at EL0
-  ([memory protection](memory-protection.md)). The table keeps applications
-  apart from memory that is not theirs; it does not protect the OS from the
-  application.
+- **One trust domain with the OS.** The application's tasks are ordinary
+  FreeRTOS tasks at EL1 in the kernel's one translation table, as the OS's tasks
+  are ([memory protection](memory-protection.md)). Nothing protects the OS from
+  the application: a stray write can reach any OS state, and a fault in an
+  application task is a fault of the OS.
+- **Plain calls to the OS.** The application calls FreeRTOS and the `ss_*`
+  functions directly. Each `ss_*` call is an ordinary function call that loads or
+  stores shared memory with atomics and notifies the OS task that owns the
+  device, which does the register work. There is no system-call trap.
 
 ## The application uses a service by calling it
 
@@ -137,17 +137,26 @@ which.
   (`application_entry_ready` in [apps/os/application.c](../apps/os/application.c)).
 - **The init hook**, `<name>_init`, runs once before the scheduler starts. It
   places the main task (`ss_main_task`) and sets the supervision window
-  (`ss_progress_window`); both calls are refused outside the hook. Tasks created
-  in the hook must use `ss_task_create_static_affinity_set`; a direct FreeRTOS
-  creation there has no address space to take and fails with detail `0x7a1`.
+  (`ss_progress_window`); both calls are refused outside the hook. It may also
+  create tasks.
 - **Tasks the application creates**, from the init hook or from any running
-  application task, with `ss_task_create_static_affinity_set` or, from a running
-  application task, a direct FreeRTOS creation call. The new task takes the
-  application's address space from its creator
-  ([include/os_space.h](../include/os_space.h)). The OS creates no worker task.
+  application task, with FreeRTOS (`xTaskCreate`, `xTaskCreateAffinitySet`,
+  `xTaskCreateStatic`, `xTaskCreateStaticAffinitySet`) or with the kit's
+  `ss_task_create_static_affinity_set`
+  ([include/sunstone_app.h](../include/sunstone_app.h)), which also checks the
+  Cortex-A76 boot point for a task placed there after the scheduler starts.
+  Either way the new task carries the application's task tag
+  (`os_space_inherit` in [include/os_space.h](../include/os_space.h)): the
+  kernel runs it below the service tasks on a service core, and a task created
+  without an affinity gets the application's cores. A task from `xTaskCreate`
+  takes its TCB from the heap and its stack from the guarded stack allocator,
+  above an unmapped guard page; `vTaskDelete` returns both. Memory, not a
+  declared count, bounds the number of tasks. The stack size the caller gives
+  and the guard page protect such a task; the stack-depth proof covers the OS's
+  own tasks. The OS creates no worker task.
 
 **Every task has its own `thread_local` variables.** C11 `thread_local`
-(`_Thread_local`) works in every task, at EL0 and at EL1. When the kernel
+(`_Thread_local`) works in every task. When the kernel
 creates a task, it copies the image's thread-local template (the `.tdata` and
 `.tbss` sections of the whole image) to the top of the task's stack and points
 the task's `TPIDR_EL0` at it, as the AArch64 TLS ABI lays it out. A task's stack
@@ -479,7 +488,6 @@ partition:
 | `0x756` | `ss_finish` from a task other than the main task, a second time, or with more bytes than the result record holds. |
 | `0x757` | An OS wait failed: `ss_wait_until` or `ss_usb_wait` from a task without a deadline slot. |
 | `0x758` to `0x75a` | A class wait (`ss_i2c_wait`, `ss_serial_wait`, `ss_rtc_wait`, `ss_pin_wait`, `ss_g2d_wait`) from a task without a deadline slot. |
-| `0x7a1` | A direct FreeRTOS task creation in `<name>_init`. |
 
 Device calls state their own failure values in their headers.
 
@@ -494,8 +502,8 @@ Device calls state their own failure values in their headers.
   through the result record.
 - **No stable ABI version for the calls.** An application compiles with the OS
   image and must be rebuilt with each OS change.
-- **Applications are trusted.** EL0 can write kernel data
-  ([memory protection](memory-protection.md)).
+- **Applications are trusted.** The application and the OS are one trust
+  domain ([memory protection](memory-protection.md)).
 - **One client per device.** The OS assumes one application: most device owners
   hold one request slot (G2D, the video decoder, the RTC, DMA, the NPU mailbox,
   the USB0 mailbox) or one per bus or port (I2C, UART) and wake only the main

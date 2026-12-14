@@ -168,7 +168,7 @@ static _Noreturn void dma_fatal(void *unused)
     /* The DMA worker or bootstrap owns this path. Its pool publication is
      * safe to sample without reading the audio owner's current stream stage. */
     fail_with(31,FAIL_DMA,atomic_load_explicit(&audio->pool.state,memory_order_acquire),SUNSTONE_CRUMB_HERE());
-    if(os_cpu_return_failing()||os_quiesce_requested(&audio_quiesce))
+    if(os_quiesce_requested(&audio_quiesce))
         for(;;)vTaskSuspend(NULL);
     platform_panic("OS retained DMA",1);
 }
@@ -511,8 +511,6 @@ static int mask(void *cookie)
         if(time>=end||sunstone_deadline_wait_until(end-time<1000?end:time+1000)<0)return -1;
     }
 }
-int os_audio_task_privileged(void (*entry)(void *),void *context)
-{return (!context&&entry==os_audio_task)||a733_dma_pool_task_privileged(entry,context)==pdTRUE;}
 /* PB5, PB6 and PB8 join the board pin manager's authority; the stream leases them at its open. */
 int os_audio_pins(struct a733_pin_handoff *pins)
 {

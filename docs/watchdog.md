@@ -120,23 +120,22 @@ reset may destroy this RAM snapshot; RTC alone cannot reconstruct a full
 failure SVC `0x5c0e` in function-level models without exception vectors.
 That model support establishes no physical reset result.
 
-## A normal return requires RETURN_ROM and mode 0
+## A bench run returns through the stop, with WDT0 disarmed
 
-The [success terminal](../apps/os/return-terminal.patch) completes native
-retirement, disarms WDT0, reads its mode and records `RETURN_ROM` (`0x0503`)
-with that value. It parks if the enable bit remains set. A successful path
-returns through the reviewed CPU-local forced-FEL entry.
+A bench run no longer returns to the ROM with DRAM kept. The runner halts the OS
+once its application has finished, reads the result over USB0 and then sends
+`reboot usb`;
+the EL3 stop disarms WDT0, writes the FEL request to GP2 and resets the system
+([the bench ending](designs/failure-return.md#the-ending)). At FEL the host
+reads WDT0 mode, disarms it, reads mode again and captures the RTC words on the
+new ROM instance. The run is `returned` only when:
 
-Before reading DRAM, the host reads WDT0 mode, disarms it, reads mode again
-and captures the RTC words on the new ROM instance. Normal return requires:
-
-- The watchdog was disabled before the host's disarm.
+- The runner read the result over USB0 and its `reboot usb` stopped the board.
 - The breadcrumb tag matches this session.
-- The last stage is `RETURN_ROM`, with recorded mode 0.
+- The last stage is `EL3_STOP` on core 0 with the REBOOT_USB stop value, and
+  GP2 holds the FEL request (or the card gate's request record).
 
-Only then does the application-specific decoder inspect native results and
-restore saved RAM. A disabled watchdog without the matching success breadcrumb
-is an unresolved transition.
+DRAM is lost in every case; the result was read before the stop.
 
 If the enable bit was set on return, the transport records a watchdog reset
 and writes `watchdog-report.json`. Mode `0x01` identifies the EL3 shortening.

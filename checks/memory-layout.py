@@ -88,24 +88,13 @@ def linker_script(path, record):
     return text
 
 
-def check_device_ranges():
-    """The NPU's reservation is taken from the ledger when the application is admitted and published for the return: the terminal
-    reads the published list, the EL3 tables map every DRAM block that the decode check passed, and nothing names a pool at link
-    or build time."""
-    terminal = (ROOT / 'apps/os/return-terminal.patch').read_text()
-    require('os_device_ranges_head' in terminal and '.Lranges_next' in terminal and '__os_npu_pool' not in terminal,
-            'apps/os/return-terminal.patch: the return does not clean the published device ranges')
-    memory = (ROOT / 'platform/a733-smp-cached/memory.c').read_text()
-    require('a733_cached_el3_l1[g]' in memory and 'dram_map[r]' in memory and '__os_npu_pool' not in memory,
-            'platform/a733-smp-cached/memory.c: the EL3 tables do not map all DRAM for the published ranges')
+def check_npu_reservation():
+    """The NPU's reservation is taken from the ledger when the application is admitted: nothing names a pool at link or build
+    time."""
     for path in ('cmake/sunstone-os-core.cmake', 'apps/os/npu.h', 'apps/os/npu.c', 'apps/os/large.c', 'apps/os/admission.c'):
         text = (ROOT / path).read_text()
         for name in ('OS_NPU_POOL', 'SUNSTONE_OS_NPU_POOL', '__os_npu_pool', 'SUNSTONE_OS_NPU_LINKS', 'os-npu-meta', 'OS_NPU_META'):
             require(name not in text, '%s still names %s' % (path, name))
-    require(memory_layout.device_range_valid(0x60000000, 0x400000) and memory_layout.device_range_valid(0x100000000, 0x200000) and
-            not memory_layout.device_range_valid(0x41f00000, 0x1000) and not memory_layout.device_range_valid(0x60000001, 64) and
-            not memory_layout.device_range_valid(0x33ffffe00, 0x400) and not memory_layout.device_range_valid(0x60000000, 0),
-            'tools/memory_layout.py device_range_valid')
 
 
 def check_sources(record):
@@ -156,15 +145,6 @@ def check_consumers(record):
     require(returning.IMAGE_RAM == memory_layout.extent(record['image']['image_ram']), 'CPU-return image RAM differs')
     # What the run publishes: the list head and first page, the terminal walk's counters and the placement guard.
     import struct
-    page = struct.pack('<2Q', 0, 2) + struct.pack('<2Q', 0x180000000, 0x4000000) + struct.pack('<2Q', 0x80000000, 0x4000000)
-    page += bytes(4096 - len(page))
-    walk = b''.join(struct.pack('<2Q', 1000 + core, 1000 + core + 24000) for core in range(8))
-    guard = struct.pack('<8Q', 0x180000000, 0x4000000, 0x80000000, 0x4000000, 1, 0, 0, 0xa5a5a5a5a5a5a5a5)
-    out = returning.decode_published({'device-ranges-head': struct.pack('<Q', 0x70000000), 'device-ranges-page': page,
-                                      'return-walk': walk, 'npu-guard': guard}, {})
-    require(out['device_ranges']['ranges'] == [{'base': 0x180000000, 'bytes': 0x4000000}, {'base': 0x80000000, 'bytes': 0x4000000}] and
-            out['return_walk'][3]['ticks'] == 24000 and abs(out['return_walk'][3]['microseconds'] - 1000.0) < 1e-6 and
-            out['npu_guard']['differing_words'] == 0 and out['npu_guard']['checked'] == 1, 'the published ranges and the walk do not decode')
     registered = returning.decode_published({'npu-register': struct.pack('<8Q', 80, 13815360, 8000, 4000, 36000, 0, 0, 0)}, {})['npu_register']
     require(registered['graphs'] == 80 and registered['per_graph_us'] == {'copy': 100.0, 'decode': 50.0, 'layout': 450.0},
             'the graph registration record does not decode')
@@ -175,41 +155,6 @@ def check_consumers(record):
             'the admission timing record does not decode')
     require(returning.decode_published({'npu-register': bytes(64)}, {})['npu_register']['per_graph_us'] is None,
             'an empty registration record does not decode')
-    require(returning.decode_published({'device-ranges-head': bytes(8)}, {})['device_ranges'] == {'head': 0, 'ranges': []},
-            'an empty range list does not decode')
-    for name, bad in (('a range below the image', struct.pack('<2Q', 0, 1) + struct.pack('<2Q', 0x41000000, 4096)),
-                      ('an unaligned range', struct.pack('<2Q', 0, 1) + struct.pack('<2Q', 0x60000001, 4096)),
-                      ('a count over a page', struct.pack('<2Q', 0, 256))):
-        try:
-            returning.decode_published({'device-ranges-head': struct.pack('<Q', 0x70000000),
-                                        'device-ranges-page': bad + bytes(4096 - len(bad))}, {})
-        except ValueError:
-            continue
-        require(False, name + ' decodes')
-    returning.require_listable_head(0x48000000)
-    for name, head in (('a head at 12 GiB', 0x301380000), ('a head just above 4 GiB', 1 << 32), ('an unaligned head', 0x48000010),
-                       ('a head below the image', 0x41000000)):
-        try:
-            returning.require_listable_head(head)
-        except ValueError as error:
-            require(('4 GiB' in str(error)) == (head >= 1 << 32), name + ' is refused for the wrong reason: ' + str(error))
-            continue
-        require(False, name + ' is accepted')
-    # The published-range head: an OS image must carry it, a probe may omit it, and nothing else is accepted.
-    ram = (0x41200000, 0x42000000)
-    head = {'os_device_ranges_head': (0x41800000, 8)}
-    os_image = {'os_large_prepare': (0x41000000, 64)}
-    require(returning.device_ranges_geometry({**os_image, **head}, ram) == {'address': 0x41800000, 'bytes': 8}, 'an OS image with its list head is refused')
-    require(returning.device_ranges_geometry({}, ram) is None, 'a probe without a list head is refused')
-    for name, symbols in (('an OS image without the list head', os_image),
-                          ('a list head outside image RAM', {**os_image, 'os_device_ranges_head': (0x42100000, 8)}),
-                          ('a list head of the wrong size', {**os_image, 'os_device_ranges_head': (0x41800000, 16)}),
-                          ('a list head in a probe', head)):
-        try:
-            returning.device_ranges_geometry(symbols, ram)
-        except ValueError:
-            continue
-        require(False, name + ' is accepted')
 
 
 def check_shape(record):
@@ -427,7 +372,7 @@ def main():
     require(record is not memory_layout.record(), 'the record is shared between calls')
     check_shape(record)
     check_sources(record)
-    check_device_ranges()
+    check_npu_reservation()
     check_consumers(record)
     check_placement(record)
     check_app_area_image(record, args.output / 'app-area')

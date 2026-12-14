@@ -21,8 +21,6 @@ extern void os_usb_failure_checkpoint(unsigned);
 #include "stop_note.h"
 #include "fail_record.h"
 #include "sunstone_task_stack.h"
-#include "cpu-return-el0.h"
-extern int os_task_at_el1(void);
 #include "cached.h"
 #include "a733_memory_uncached.h"
 #include "platform.h"
@@ -143,20 +141,18 @@ void a733_storage_maintenance_stop(unsigned status)
     fail_close();a733_typec_revoke(&board.typec.provider);
 }
 static _Noreturn void park(void){for(;;)vTaskSuspend(NULL);}
-/* Every board task that stops for good parks here. Outside a return, and before a failure closed the board, a stop is
+/* Every board task that stops for good parks here. Outside a stop, and before a failure closed the board, a park is
  * a failure: it is recorded at the caller's site with the owner's state as the value, so no task parks silently.
- * During a return, or after a recorded failure, the return or that failure carries the record. */
+ * During a stop, or after a recorded failure, the stop or that failure carries the record. */
 static __attribute__((noinline)) _Noreturn void board_park_at(uint32_t site,uint32_t value,const void *caller)
 {
-    if(!atomic_load_explicit(&board.fatal,memory_order_acquire)&&!os_stop_requested()&&!os_cpu_return_failing())
+    if(!atomic_load_explicit(&board.fatal,memory_order_acquire)&&!os_stop_requested())
         board_fail_at(site,value,caller);
     park();
 }
 #define PARK(value) board_park_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(value),SUNSTONE_CRUMB_HERE())
 void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
 {
-    /* The EL0 fault vector abandons its task on a reserved stack, outside the task's own. */
-    if(os_cpu_return_el0_stack_current())return;
     (void)task;platform_panic(name,2);
 }
 /* The power service task: every PMIC transaction and domain transition. It
@@ -167,7 +163,7 @@ static void pmic(void *unused)
     (void)unused;unsigned typec_ready_notified=0;
     unsigned radio_ready_notified=0;
     for(;;){
-        /* The returning lifetime's PMIC stop, once its supervisor requests it (apps/os/cpu-return.c). */
+        /* A stop's PMIC class, once its supervisor requests it (apps/os/cpu-return.c). */
         os_cpu_return_pmic();
         if(!board_live(NULL))PARK(board_live_refusal());
         const uint32_t ticks=a733_power_service_step(&providers.domains);
@@ -311,20 +307,13 @@ radio_return_wait:
         if(waited<0){
             atomic_store_explicit(&board.radio_result,3,memory_order_release);
             const uint32_t trail=board_radio_trail(&radio);
-            int claimed=0;
+            /* Outside a stop the failure is the board's, with the trail. */
             if(!os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE())){
-                /* No return yet. The radio is still this task's to stop, so claim the failure return and keep running:
-                 * the radio's quiesce step shuts it down and the record comes back. Where no return can be claimed,
-                 * fail the board with the trail. */
-                claimed=os_cpu_return_owner_failure(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,trail,SUNSTONE_CRUMB_HERE());
-                if(!claimed){
-                    board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,trail,SUNSTONE_CRUMB_HERE());
-                    atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
-                    a733_typec_revoke(&board.typec.provider);
-                }
+                board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,trail,SUNSTONE_CRUMB_HERE());
+                atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
+                a733_typec_revoke(&board.typec.provider);
             }
             if(board.handles[6])xTaskNotifyGive(board.handles[6]);
-            if(claimed)continue;
             PARK(trail);
         }
         if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
@@ -366,20 +355,13 @@ radio_client_wait:
         if(waited<0){
             atomic_store_explicit(&board.radio_result,3,memory_order_release);
             const uint32_t trail=board_radio_trail(&radio);
-            int claimed=0;
+            /* Outside a stop the failure is the board's, with the trail. */
             if(!os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE())){
-                /* No return yet. The radio is still this task's to stop, so claim the failure return and keep running:
-                 * the radio's quiesce step shuts it down and the record comes back. Where no return can be claimed,
-                 * fail the board with the trail. */
-                claimed=os_cpu_return_owner_failure(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,trail,SUNSTONE_CRUMB_HERE());
-                if(!claimed){
-                    board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,trail,SUNSTONE_CRUMB_HERE());
-                    atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
-                    a733_typec_revoke(&board.typec.provider);
-                }
+                board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,trail,SUNSTONE_CRUMB_HERE());
+                atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
+                a733_typec_revoke(&board.typec.provider);
             }
             if(board.handles[5])xTaskNotifyGive(board.handles[5]);
-            if(claimed)continue;
             PARK(trail);
         }
         if(!waited)vTaskDelay(1); /* Unbound reference composition only. */

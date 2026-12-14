@@ -77,8 +77,9 @@ with `--decoder`. For hello-compute, a run passes when the returned checksum
 equals the Adler-32 of the input.
 
 The thermal reading table is a ring in the image (`OS_THERMAL_ROWS` in
-`apps/os/thermal.c`) that the thermal owner fills at 8 rows a second. After a
-run the runner copies the table's head from image RAM and then the rows.
+`apps/os/thermal.c`) that the thermal owner fills at 8 rows a second. The runner
+reads the table's head and then the rows from image RAM over USB0, once the OS
+has halted (`SS_HOST_MEMORY_OP`).
 
 The RTC breadcrumb TIME word stores the low 29 bits of the 24 MHz counter
 shifted right by 10. Its power-on timestamp wraps after about 22,906 s.
@@ -179,10 +180,14 @@ A new service is therefore:
 
 ## Host messages and results
 
-The OS owns USB0 and the 64-byte frame header. Operations 5–8 preserve fault,
-NPU, thermal and performance reports. Operation `0x80` reads the generic
-`ss_result_record`; its 56-byte header binds epoch, generation, status and
-payload length. Application payloads are opaque to the OS.
+The OS owns USB0 and the 64-byte frame header on every boot. Operations 5–8
+preserve fault, NPU, thermal and performance reports. Operation `0x80` reads
+the generic `ss_result_record`; its 56-byte header binds epoch, generation,
+status and payload length. Application payloads are opaque to the OS.
+Operation `0x82` reads physical memory that the OS maps as Normal, one reply
+frame at a time, and only once the OS has halted (`include/sunstone_host.h`
+`SS_HOST_MEMORY_OP`): the runner reads the result and output regions with it
+before it stops the board.
 
 Application requests use a declared operation range. The USB owner wakes the
 responder through a task notification. It admits the next request only after

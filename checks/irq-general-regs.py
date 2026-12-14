@@ -136,10 +136,8 @@ TASK_ONLY = {
     ('main_entry', 'a733-smp-cached-diagnostic.dir/application.c'): (
         ('a733-smp-cached-diagnostic.dir/application.c',), 'the cpu-rel-main task entry of the CPU reliability model '
         '(checks/cpu-reliability-model/application.c), which its init creates'),
-    ('task', 'apps/os/ssh.c'): (('apps/os/ssh.c',), 'the SSH service entry, passed to task creation or compared '
-        'with a proposed privileged task entry by os_ssh_task_privileged'),
-    ('interpreter', PY_SERVICE): ((PY_SERVICE,), 'the Python task entry passed to task creation and compared '
-        'by os_python_task_privileged'),
+    ('task', 'apps/os/ssh.c'): (('apps/os/ssh.c',), 'the SSH service entry, passed to task creation'),
+    ('interpreter', PY_SERVICE): ((PY_SERVICE,), 'the Python task entry passed to task creation'),
     ('get_byte', PY_SERVICE): ((PY_SERVICE,), 'the input function in the interpreter task-local ss_python_io'),
     ('put_bytes', PY_SERVICE): ((PY_SERVICE,), 'the output function in that same VM invocation'),
     ('relay_task', 'apps/ssh-shell/main.c'): (('apps/ssh-shell/main.c',), 'the relay task entry of the ssh-shell '

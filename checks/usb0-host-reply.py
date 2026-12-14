@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the native mailbox and frame exchange with a modeled USB FIFO: application replies, paged OS results, refusals
-of malformed or unknown requests, the console operation, and the channel reset (vendor request, mount, unmount) with a
+of malformed or unknown requests, the console operation, memory reads once halted, and the channel reset (vendor request, mount, unmount) with a
 request the application holds or a packet in flight."""
 import argparse
 from pathlib import Path
@@ -11,6 +11,7 @@ from harness import CLANG, environment
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['apps/os/application.c', 'apps/os/application.h', 'apps/os/large.c', 'apps/os/usb0.c', 'apps/os/console.h',
+                'include/a733_mapping_check.h',
                 'apps/os/thermal.c', 'include/sunstone_app.h', 'include/sunstone_host.h',
                 'include/sunstone_stack_callbacks.h']
 
@@ -31,8 +32,7 @@ FIXTURE = r'''
 #define LARGE_REPLY ((uint32_t)UINT16_MAX+4177)
 #define OS_RESULT_FIXED_BYTES (sizeof(struct ss_result)+sizeof(struct ss_failure))
 #define OS_NPU_REPORT_BYTES 104u
-enum { OS_SERVICE_NPU=1, OS_MEMORY_CACHED=0,
-       OS_MEMORY_EL0_WRITE=4, SUNSTONE_DEADLINE_ERROR=-1 };
+enum { OS_SERVICE_NPU=1, OS_MEMORY_CACHED=0, SUNSTONE_DEADLINE_ERROR=-1 };
 enum { SMALL_OP=1, LARGE_OP=9, FIFO_BYTES=4096, PANEL_BYTES=512 };
 
 static uint8_t source[LARGE_REPLY], wire[sizeof(struct ss_host_frame)+LARGE_REPLY];
@@ -58,12 +58,12 @@ static jmp_buf stopped;
 typedef void *TaskHandle_t;
 static void app(void){}
 static const struct {void (*main)(void);} ss_application={app};
-/* The OS's own frame is kernel memory; the application's mailbox frame is the one EL0 writes. */
+/* os_host_memory takes the OS's own frame first and the application's mailbox frame second. */
 static void *os_owner_memory(size_t bytes,size_t align,unsigned attrs)
 {
-    assert(!align&&(attrs==OS_MEMORY_EL0_WRITE||attrs==OS_MEMORY_CACHED));
+    assert(!align&&attrs==OS_MEMORY_CACHED);
     ++allocated;alloc_bytes=bytes;
-    if(attrs==OS_MEMORY_CACHED)os_bytes=bytes;else app_bytes=bytes;
+    if(allocated%2==0)os_bytes=bytes;else app_bytes=bytes;
     return deny_alloc?NULL:calloc(1,bytes);
 }
 size_t os_thermal_report_capacity(void){return 0;}
@@ -81,6 +81,14 @@ static TaskHandle_t xTaskGetCurrentTaskHandle(void){return NULL;}
 static uint64_t a733_smp_counter(void){return 0;}
 static int application_wait_until_unless(uint64_t until,int (*done)(void)){(void)until;(void)done;abort();}
 static void os_usb0_notify(void){++notifications;}
+/* SS_HOST_MEMORY_OP: the OS serves memory once halted, and only what its tables map as Normal. The model maps the
+ * process's memory as Normal write-back, except the page of `unmapped`. */
+#include "a733_mapping_check.h"
+static int halted;
+static int os_stop_halted(void){return halted;}
+static _Alignas(4096) uint8_t unmapped[4096];
+int aarch64_device_translate(uintptr_t a,int write,struct aarch64_translation *t)
+{(void)write;if(a>>12==(uintptr_t)unmapped>>12)return 0;t->physical=a;t->attributes=0xff;t->shareability=3;return 1;}
 static _Noreturn void stop(unsigned site,int result_code){(void)result_code;reason=site;longjmp(stopped,1);}
 
 static unsigned tud_vendor_available(void){return (unsigned)(rx_len-rx_cursor);}
@@ -194,6 +202,19 @@ static void channel_cases(void)
         .argument=SS_HOST_CONSOLE_LINE_MAX+1},"a command line has 1 to 256 bytes");
     refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.flags=SS_HOST_CONSOLE_RUN},"malformed console request");
     refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.flags=7,.count=8},"malformed console request");
+    /* Memory: malformed, before the halt, unmapped, then a read once halted. */
+    static uint8_t memory[100];
+    for(unsigned i=0;i<sizeof memory;++i)memory[i]=(uint8_t)(i*7+3);
+    refused_with((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.argument=(uintptr_t)memory},"malformed memory request");
+    refused_with((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.count=100,.argument=(uintptr_t)memory},
+        "memory is read only once the board has halted");
+    halted=1;
+    refused_with((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.count=8,.argument=(uintptr_t)unmapped},
+        "the OS does not map that memory as Normal");
+    feed((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.count=100,.argument=(uintptr_t)memory});
+    {struct ss_host_frame m=os_frame_sent();
+     assert(m.op==SS_HOST_MEMORY_OP&&m.state==1&&m.bytes==100&&m.total==100&&!memcmp(wire+sizeof(m),memory,100));}
+    halted=0;
     /* A console command: the line follows its request, possibly in pieces; output pages of count bytes, then the end
      * with the exit status. */
     static const char text[]="log -i usb";

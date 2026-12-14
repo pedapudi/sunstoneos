@@ -1,16 +1,15 @@
-/* One finite staged CPU recognition. Service callbacks run on their existing
- * owners. Only the final per-core terminal stops the scheduler context. */
+/* The one stop routine (power-plan D1). Every stop (`reboot`, `reboot usb`, `halt`, a CRITICAL reading) ends through
+ * os_stop_supervise: the owners stop class by class, cores 1-7 park, and the EL3 stop resets the system (apps/os/boot.c
+ * resident_reset) with GP2 naming the next boot, or, in a halt, the board waits with USB0 serving. */
 #include "cpu-return.h"
 #include "os-task.h"
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "cpu-return-step.h"
 #include "quiesce.h"
-#include "cpu-return-el0.h"
 #include "application.h"
 #include "os.h"
 #include "../board/application.h"
-#include "cpu-return-runtime.h"
 #include "a733_usb_platform.h"
 #include "platform.h"
 #include "sunstone_crumb.h"
@@ -26,55 +25,17 @@
 __attribute__((used,retain)) const uint64_t os_cpu_return_watchdog[5]={
     UINT64_C(0x31544457534f5243),3,SUNSTONE_CRUMB_WATCHDOG_MODE,SUNSTONE_CRUMB_RTC,0
 };
-static atomic_uint closing,thermal_done,pmic_done,ready;
-static atomic_uint_fast64_t return_since_us;
-/* A resident stop: its target (os_stop_request), the deadline of the class being stepped (0 in a halt's quiet state),
- * the secondary cores parked (1 << core) and the halt's quiet state. */
+static atomic_uint closing,pmic_done;
+/* The stop: its target (os_stop_request), the deadline of the class being stepped (0 in a halt's quiet state), the
+ * secondary cores parked (1 << core) and the halt's quiet state. */
 static atomic_uint target,parked,halted;
 static atomic_uint_fast64_t stop_deadline;
-/* Failure return (docs/designs/failure-return.md). failing: a failure claimed
- * the return, so the same stop sequence runs as for success and the first
- * failure leaves with it. prefail: that failure came before the scheduler
- * started, when no service task has run and nothing needs stopping. */
-static atomic_uint failing,prefail;
-static atomic_uint_fast64_t failing_since_us;
 static StaticTask_t terminal_state[8];
 SS_LINKED_TASKS(terminal, terminal_state);
 static TaskHandle_t terminal_handle[8];
 /* The site is the detail; the caller symbolizes the failing check. */
 __attribute__((noinline)) static _Noreturn void fail(unsigned detail)
 {board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|(detail&0xfff),0,__builtin_return_address(0));platform_exit(detail);}
-/* The cutoff failure says what the session was waiting on: the value is the application's latest progress site (the
- * return address of its last ss_progress call) and the auxiliary field of the site holds the unmet NPU retirement
- * conditions (os_npu_retirement_state, 15 bits; zero for a session that does not grant the NPU). */
-__attribute__((noinline)) static _Noreturn void fail_cutoff(void)
-{
-    unsigned npu=os_service_started(OS_SERVICE_NPU)?os_npu_retirement_state()&0x7fffu:0;
-    board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x73c|(uint32_t)npu<<16,
-        os_application_progress_site(),__builtin_return_address(0));
-    platform_exit(0x73c);
-}
-/* A session that grants the GPU retires its linear queue in the return phase, which takes up to 2 s of the reserve
- * (apps/os/gpu.c); every other session's return phase starts at the ordinary cutoff. */
-static int gpu_granted(void){return os_service_started(OS_SERVICE_GPU);}
-static uint64_t completion_cutoff(void)
-{
-    if(gpu_granted())return (OS_NO_DEADLINE_US-(OS_CPU_RETURN_RESERVE_US-2000000))*24;
-    return os_cpu_return_cutoff();
-}
-/* A refusal records why: board_live_refusal() bits, bit 31 for the last
- * 10 ms before the deadline, and the deadline in seconds in the site. */
-__attribute__((noinline)) static void bounded(void)
-{
-    const int late=a733_smp_counter()/24>=OS_NO_DEADLINE_US-10000;
-    const unsigned npu_line=atomic_load_explicit(&os_npu_first_failure.ready,memory_order_acquire)==2?os_npu_first_failure.site&0xfffu:0;
-    const unsigned detail=os_cpu_return_bounded_detail(atomic_load_explicit(&board.fatal,memory_order_acquire),a733_smp_counter()/24,
-        OS_NO_DEADLINE_US,OS_NO_DEADLINE_US,late,npu_line);
-    if(!detail)return;
-    board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x736|(uint32_t)((OS_NO_DEADLINE_US/1000000)&0x7fff)<<16,
-        board_live_refusal()|(late?1u<<31:0),__builtin_return_address(0));
-    platform_exit(detail);
-}
 uint64_t os_cpu_return_cutoff(void)
 {return (OS_NO_DEADLINE_US-OS_CPU_RETURN_RESERVE_US)*24;}
 uint64_t os_stop_deadline_us(void){return atomic_load_explicit(&stop_deadline,memory_order_acquire);}
@@ -91,19 +52,18 @@ int os_stop_requested(void){return atomic_load_explicit(&closing,memory_order_ac
 enum os_stop_target os_stop_target(void)
 {
     if(!os_stop_requested())return OS_STOP_NONE;
-    if(os_returning())return OS_STOP_RETURN;
     return (enum os_stop_target)atomic_load_explicit(&target,memory_order_acquire);
 }
-/* The thermal owner at a CRITICAL reading (apps/os/thermal.c): the reading starts a stop, the resident lifetime's
- * recorded as thermal or the returning lifetime's failure return, and 1 means the thermal task, the CPU clock owner's
- * only caller, is to keep stepping that owner until its close is done. 0 with no CPU clock grant, a close already done,
- * or no stop running: the thermal fault then ends the session as before. */
+/* The thermal owner at a CRITICAL reading (apps/os/thermal.c): the reading starts the THERMAL stop, and 1 means the
+ * thermal task, the CPU clock owner's only caller, is to keep stepping that owner until its close is done. 0 with no CPU
+ * close already done, or no stop running: the thermal fault then fails the board. */
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
 {
-    const int stopping=os_returning()?os_cpu_return_owner_failure(site,value,caller):os_stop_request(OS_STOP_THERMAL);
+    (void)site;(void)value;(void)caller;
+    const int stopping=os_stop_request(OS_STOP_THERMAL);
     return !os_cpu_return_clock_done()&&(stopping||os_stop_requested());
 }
-int os_stop_resident(void){return !os_returning()&&atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
+int os_stop_resident(void){return atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
 int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquire);}
 /* Whether os_stop_request would take T now: no stop yet, or a halt that a reboot or a CRITICAL reading follows. */
 int os_stop_acceptable(enum os_stop_target t)
@@ -114,11 +74,8 @@ int os_stop_acceptable(enum os_stop_target t)
 }
 int os_stop_request(enum os_stop_target t)
 {
-    /* The resident lifetime only: the returning lifetime has its own stop, and the supervised lifetime's supervisor steps
-     * none (apps/os/main.patch supervise). */
     if(t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
-    /* The target first, then the stop: a reader that sees closing (os_stop_target) sees its target. In a resident
-     * session nothing else sets closing (os_cpu_return_begin and failure_claim are the returning lifetime's). */
+    /* The target first, then the stop: a reader that sees closing (os_stop_target) sees its target. */
     unsigned none=OS_STOP_NONE;
     if(atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
         atomic_store_explicit(&closing,1,memory_order_release);
@@ -133,21 +90,10 @@ int os_stop_request(enum os_stop_target t)
     if(board.handles[7])xTaskNotifyGive(board.handles[7]);
     return 1;
 }
-/* Task-context gates retain the original NPU fault. The EL3 terminal calls
- * ready() after selecting its Secure Device stack; its health read stays
- * side-effect free because breadcrumb SVC is not available at EL3. */
 int os_cpu_return_devices_ready(void)
 {return os_npu_retirement_check();}
-int os_cpu_return_ready(void)
-{
-    if(!atomic_load_explicit(&ready,memory_order_acquire))return 0;
-    /* Before the scheduler no service task has run, so no device was opened. */
-    if(atomic_load_explicit(&prefail,memory_order_acquire))return 1;
-    if(os_service_started(OS_SERVICE_NPU)&&!os_npu_complete())return 0;
-    return 1;
-}
-/* A resident stop's end of a secondary core: interrupts masked, its timers and its GIC group off, so it takes no
- * interrupt and writes no breadcrumb again, and WFI. The core stays at EL1 (an EL3 entry would mark the fault page,
+/* A stop's end of a secondary core: interrupts masked, its timers and its GIC group off, so it takes no interrupt and
+ * writes no breadcrumb again, and WFI. The core stays at EL1 (an EL3 entry would mark the fault page,
  * apps/os/services.c board_resident_renew) until the reset or the removal of power. */
 static _Noreturn void park_core(unsigned core)
 {
@@ -159,14 +105,9 @@ static _Noreturn void park_core(unsigned core)
 static void terminal(void *argument)
 {
     unsigned core=(unsigned)(uintptr_t)argument;
-    if(ulTaskNotifyTake(pdTRUE,portMAX_DELAY)!=1||portGET_CORE_ID()!=core)fail(0x737);
-    if(!os_returning()){if(!core)fail(0x737);park_core(core);}
-    if(!os_cpu_return_devices_ready()||!os_cpu_return_ready())fail(0x737);
-    sunstone_crumb(SUNSTONE_CRUMB_TERMINAL,core);
-    a733_qualification_worker_done(core);
+    if(ulTaskNotifyTake(pdTRUE,portMAX_DELAY)!=1||portGET_CORE_ID()!=core||!core)fail(0x737);
+    park_core(core);
 }
-int os_cpu_return_task_privileged(void (*entry)(void *),void *argument)
-{(void)argument;return entry==terminal;}
 static enum os_quiesce_result pmic_quiesce_step(struct os_quiesce *q)
 {
     if(atomic_load_explicit(&pmic_done,memory_order_acquire))return OS_QUIESCE_DONE;
@@ -176,168 +117,20 @@ static struct os_quiesce pmic_quiesce={.owner=OS_QUIESCE_PMIC_OWNER,
     .order=OS_QUIESCE_PMIC,.step=pmic_quiesce_step};
 int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault(&pmic_quiesce,site,value,caller);}
-static enum os_quiesce_result terminal_quiesce_step(struct os_quiesce *q)
-{
-    if(!os_quiesce_drained_before(OS_QUIESCE_TERMINALS))return OS_QUIESCE_FAULT;
-    (void)q;
-    return OS_QUIESCE_DONE;
-}
-static struct os_quiesce terminal_quiesce={.owner=OS_QUIESCE_TERMINAL_OWNER,
-    .order=OS_QUIESCE_TERMINALS,.step=terminal_quiesce_step};
 int os_cpu_return_start(void)
 {
-    /* Every lifetime registers the PMIC and terminal owners and creates the terminals: a resident stop parks the
-     * secondary cores with them. Only the returning lifetime checks its deadline. Every image registers the radio
-     * owner's quiesce and the USB host's and Type-C's retirement (apps/os/client.c usb_return_poll), so any workload
-     * the session decode computed from the device grant can return. */
-    if(!os_returning())goto owners;
-    if(OS_NO_DEADLINE_US<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
-owners:
+    /* Every boot registers the PMIC owner and creates the terminals, which park the secondary cores at a stop's end. */
     providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);
     providers.shared.pin_native.locks.now=SS_STACK_BIND(a733_pin_lock.now,return_pin_now);
     SS_STACK_TARGET(os_quiesce.step,pmic_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.step,terminal_quiesce_step);
-    if(!os_quiesce_register(&pmic_quiesce)||!os_quiesce_register(&terminal_quiesce))return 0;
-    for(unsigned c=0;c<8;++c){
+    if(!os_quiesce_register(&pmic_quiesce))return 0;
+    for(unsigned c=1;c<8;++c){
         terminal_handle[c]=os_guarded_task_create_affinity(terminal,"os-cpu-return",1024,(void *)(uintptr_t)c,
             configMAX_PRIORITIES-1,&terminal_state[c],(UBaseType_t)1<<c);
         if(!terminal_handle[c])return 0;
     }
     return 1;
 }
-/* The recognizer is the sole producer. Its parallel adapter has already
- * collected every job and every worker's explicit terminal acknowledgment. */
-void os_cpu_return_begin(const uint8_t *text,size_t bytes)
-{
-    if((!text&&bytes)||bytes>os_application_result_capacity()||os_stop_requested()||
-       a733_smp_counter()>=completion_cutoff())fail(0x738);
-    if(gpu_granted()&&!os_gpu_return_ready())fail(0x740);
-    if(!os_cpu_return_devices_ready())fail(0x741);
-    const struct ss_result *result=os_application_result();
-    if(result->magic!=SS_RESULT_MAGIC||result->status!=SS_RESULT_FINISHED||result->payload_bytes!=bytes)fail(0x738);
-    sunstone_crumb(SUNSTONE_CRUMB_OUTPUT,(uint32_t)bytes);
-    unsigned none=0;
-    if(!atomic_compare_exchange_strong_explicit(&closing,&none,1,memory_order_acq_rel,memory_order_acquire))fail(0x738);
-}
-int os_cpu_return_failing(void){return atomic_load_explicit(&failing,memory_order_acquire);}
-int os_cpu_return_prescheduler_requested(void){return atomic_load_explicit(&prefail,memory_order_acquire);}
-/* Interrupts and priorities open on this core: the scheduler can still run a
- * task here, and a pinned terminal can take the core. */
-static int core_can_schedule(void)
-{
-    uint64_t daif,mask;
-    __asm__ volatile("mrs %0,daif\n mrs %1,icc_pmr_el1":"=r"(daif),"=r"(mask)::"memory");
-    return !(daif&0x80)&&mask>portMAX_API_PRIORITY_MASK;
-}
-extern volatile uint8_t ucPrimaryCoreInitDoneFlag;
-/* Claim the return for the first failure. The caller has recorded the
- * breadcrumb. Returns 1 when the board returns to the ROM (after the
- * scheduler) or when a claimed return is already running, and does not return
- * to a caller before the scheduler. Returns 0 when the failure keeps its
- * watchdog ending. Device failures never claim a return: their owners retain
- * resources that only the watchdog reset releases. */
-static int failure_claim(unsigned context,uint32_t site,uint64_t value,const void *caller)
-{
-    if(atomic_load_explicit(&failing,memory_order_acquire))return 1;
-    /* A retained device failure already closed admission: only the watchdog ends it. */
-    if(atomic_load_explicit(&board.fatal,memory_order_acquire))return 0;
-    unsigned none=0;
-    const int before_scheduler=xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED;
-    if(before_scheduler){
-        /* Core 0 before it releases the other cores: all of them wait in the
-         * start sequence and take the terminal without a task. */
-        if(portGET_CORE_ID()||ucPrimaryCoreInitDoneFlag||a733_smp_counter()>=completion_cutoff())return 0;
-    }else{
-        if(a733_smp_counter()>=completion_cutoff())return 0;
-    }
-    if(!atomic_compare_exchange_strong_explicit(&closing,&none,1,memory_order_acq_rel,memory_order_acquire))return 0;
-    struct ss_failure record={.magic=SS_FAILURE_MAGIC,.version=SS_FAILURE_VERSION,
-        .context=before_scheduler?SS_FAILURE_STARTUP:context,.value=value,.caller=(uintptr_t)caller,
-        .core=(uint32_t)portGET_CORE_ID(),.site=site,.counter=a733_smp_counter()};
-    atomic_store_explicit(&failing_since_us,a733_smp_counter()/24,memory_order_release);
-    /* An application task calls this at EL0: only EL1 code, which runs before
-     * the scheduler, may read the monitor's epoch. */
-    uint64_t epoch=os_boot()->epoch;
-    if(!epoch&&before_scheduler)epoch=a733_cached_runtime[0].epoch;
-    os_application_failed(&record,epoch,os_boot()->generation);
-    /* The host validates the NPU stop report of every failure return of a session that grants the NPU. Before the
-     * scheduler no NPU task can run, so a service that has not run (a refusal
-     * in os_npu_start, or a failure before it) publishes that nothing was
-     * started. After the scheduler started, the service's own client publishes
-     * the report when it stops; a bootstrap task that has not run yet could still
-     * power the NPU, so no such report is made here. The session may not be decoded yet, so the report is published
-     * whatever it grants; the host reads it only for a session that grants the NPU. */
-    if(before_scheduler)os_npu_report_unstarted(epoch,os_boot()->generation);
-    atomic_store_explicit(&failing,1,memory_order_release);
-    /* The claim also runs where the task API is not legal (the unexpected-interrupt handler with interrupts masked, the SVC handler of
-     * ss_fail, the EL0 fault stub), so it only publishes `failing`; the supervisor, a task, drives registered owner steps. */
-    if(!before_scheduler)return 1;
-    atomic_store_explicit(&prefail,1,memory_order_release);
-    atomic_store_explicit(&ready,1,memory_order_release);
-    sunstone_crumb(SUNSTONE_CRUMB_CLOSE,0);
-    a733_qualification_worker_done(0);
-}
-/* Synchronous exceptions from an application task at EL0 (docs/designs/
- * failure-return.md). The EL1 vector calls os_cpu_return_el0_try
- * (apps/os/cpu-return-el0.S), which admits the exception, abandons the faulting
- * context (its stack pointer and registers may be corrupt, and the kernel stack
- * is not used) and returns the task to EL0 in the function below on a reserved
- * stack. A fault that is not admitted ends at the watchdog. */
-/* Runs at EL0 on the faulting task, in place of the faulting instruction: the
- * same claim as ss_fail, with the ESR class as the detail, the low ESR syndrome
- * bits as the site's auxiliary field, the faulting address as the value and
- * ELR_EL1 as the caller. The task never runs application code again. The
- * address is meaningful only for instruction aborts, data aborts and PC
- * alignment faults. */
-__attribute__((noinline)) _Noreturn void os_cpu_return_el0_fault(uint64_t esr,uint64_t far,uint64_t elr)
-{
-    const uint32_t site=os_cpu_return_el0_site(esr);
-    const uint64_t value=os_cpu_return_el0_value(esr,far);
-    board_fail_note(site,(uint32_t)value,(const void *)(uintptr_t)elr);
-    if(!failure_claim(SS_FAILURE_FAULT,site,value,(const void *)(uintptr_t)elr))board_fail(NULL);
-    for(;;)vTaskSuspend(NULL);
-}
-/* An application failure (ss_fail) takes the failure return in any phase. */
-int os_cpu_return_failure(uint32_t site,uint32_t value,const void *caller)
-{
-    if(((site>>12)&15u)!=SUNSTONE_CRUMB_FAIL_APPLICATION)return 0;
-    return failure_claim(SS_FAILURE_RUNNING,site,value,caller);
-}
-/* Unlike a device failure, which retains resources that only the watchdog reset releases, an owner whose wait failed
- * still holds a device it can stop: it is not parked, so its registered quiesce step runs in the return. */
-int os_cpu_return_owner_failure(uint32_t site,uint32_t value,const void *caller)
-{
-    if(atomic_load_explicit(&closing,memory_order_acquire)&&!atomic_load_explicit(&failing,memory_order_acquire))return 0;
-    board_fail_note(site,value,caller);
-    if(xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED||!core_can_schedule())return 0;
-    return failure_claim(SS_FAILURE_RUNNING,site,value,caller);
-}
-/* platform_panic and the unexpected-interrupt path: a software-detected
- * fault on a core that can still run. A fault with interrupts or priorities
- * masked, in a critical section or in an interrupt, cannot be handed to a
- * terminal task, and keeps its watchdog ending. */
-int os_cpu_return_panic(const char *file,unsigned line,const void *caller)
-{
-    const uint32_t site=SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|(line&0xfffu);
-    if(atomic_load_explicit(&failing,memory_order_acquire)||atomic_load_explicit(&closing,memory_order_acquire))return 0;
-    /* Note the file and the caller before the masked-context exit below, so a panic with the mask raised, which
-     * ends with the watchdog, still leaves the source file and return address in the breadcrumbs. */
-    board_fail_note(site,(uint32_t)(uintptr_t)file,caller);
-    if(xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED&&!core_can_schedule())return 0;
-    return failure_claim(SS_FAILURE_FAULT,site,(uint32_t)(uintptr_t)file,caller);
-}
-/* An interrupt nothing owns, taken by a running core. The caller masked the
- * source. The interrupted task reaches its terminal after this handler. */
-int os_cpu_return_unexpected_interrupt(unsigned interrupt,const void *caller)
-{
-    const uint32_t site=SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|(0x800u|(interrupt&0x7ffu));
-    if(xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED||
-       atomic_load_explicit(&failing,memory_order_acquire)||atomic_load_explicit(&closing,memory_order_acquire))return 0;
-    board_fail_note(site,interrupt,caller);
-    return failure_claim(SS_FAILURE_FAULT,site,interrupt,caller);
-}
-void os_cpu_return_thermal_done(void)
-{sunstone_crumb(SUNSTONE_CRUMB_THERMAL_DONE,0);atomic_store_explicit(&thermal_done,1,memory_order_release);}
 /* Called at the top of the sole PMIC owner loop, before another service step. */
 void os_cpu_return_pmic(void)
 {
@@ -359,49 +152,7 @@ void os_cpu_return_pmic(void)
     }
     for(;;)vTaskSuspend(NULL);
 }
-extern void os_radio_watch(void) __attribute__((weak));
-void os_cpu_return_supervise(void)
-{
-    bounded();
-    /* Live and before the deadline: restart WDT0. fail() never returns, and a
-     * stalled supervisor stops the restarts, so WDT0 resets one interval later. */
-    sunstone_watchdog_restart();
-    if(!os_stop_requested()){
-        /* The radio's stall watch (apps/os/radio.c), in images with the radio station. */
-        if(os_radio_watch)os_radio_watch();
-        uint64_t cutoff=os_cpu_return_cutoff();
-        /* The recognizer starts this phase before its original cutoff, after
-         * every inference worker stopped. Recognition itself gets no extension. */
-        if(os_gpu_return_started())cutoff=completion_cutoff();
-        if(a733_smp_counter()>=cutoff)fail_cutoff();
-        return;
-    }
-    uint64_t now=a733_smp_counter()/24;
-    uint64_t since=atomic_load_explicit(&return_since_us,memory_order_acquire);
-    if(!since){
-        since=os_cpu_return_failing()?atomic_load_explicit(&failing_since_us,memory_order_acquire):now;
-        atomic_store_explicit(&return_since_us,since,memory_order_release);
-    }
-    SS_STACK_TARGET(os_quiesce.note,board_fail_note);
-    if(os_cpu_return_expired(now,since,OS_FAILURE_RETURN_US)){
-        os_quiesce_expire();os_quiesce_note_faults(board_fail_note);fail(0x742);}
-    if(os_quiesce_step(board_fail_note)!=OS_QUIESCE_DONE)return;
-    /* The readiness task never calls USB0 startup. Constructors
-     * alone cannot acquire USB ownership or invoke controller callbacks. */
-    const struct a733_native_usb *p=&providers.shared;
-    if(p->usb_step||atomic_load_explicit(&p->usb_prepared,memory_order_acquire)||
-       p->usb.wrote||p->usb.writes_attempted||p->usb.token.id||p->usb_rail.id||p->usb_power.provider)fail(0x73d);
-    for(unsigned i=0;i<4;++i)if(p->usb_request[i].id)fail(0x73e);
-    atomic_store_explicit(&ready,1,memory_order_release);
-    /* The supervisor is pinned to CPU0. Notify it last so its higher-priority
-     * terminal cannot preempt publication to the other seven CPUs. */
-    if(portGET_CORE_ID()!=0)fail(0x73f);
-    sunstone_crumb(SUNSTONE_CRUMB_CLOSE,0);
-    for(unsigned c=1;c<8;++c)xTaskNotifyGive(terminal_handle[c]);
-    xTaskNotifyGive(terminal_handle[0]);
-    for(;;)vTaskSuspend(NULL);
-}
-/* The resident stop (power-plan D1). The supervisor steps it on each pass; nothing here waits. */
+/* The stop itself. The supervisor steps it on each pass; nothing here waits. */
 extern int os_watchdog_reload(void *supervisor);
 extern int board_resident_halt_renew(void *supervisor);
 struct board_radio;
@@ -416,7 +167,7 @@ extern int os_usb0_sending(void);
 #include "sunstone_host.h"
 /* The host's last reply has left: the console holds no command or status and USB0 no frame. The wait for it is bounded
  * by one bulk wait and one transfer of the host (SS_HOST_CONSOLE_WAIT_MS each), as a console command's own host bound
- * (apps/os/console.c CONSOLE_HOST_GONE_US). A session without USB0 has nothing to drain. */
+ * (apps/os/console.c CONSOLE_HOST_GONE_US). */
 #define STOP_REPLY_US (2u*1000u*SS_HOST_CONSOLE_WAIT_MS)
 static int reply_drained(void){return os_console_idle()&&!os_usb0_sending();}
 /* WDT0 is restarted every OS_RENEW_US while the stop is inside its bound, as board_resident_renew does outside it. */

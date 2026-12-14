@@ -3,7 +3,6 @@
 #include "a733_memory_uncached.h"
 #include "a733_usb_memory.h"
 #include "owner-memory.h"
-#include "usb-memory.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -51,7 +50,6 @@ struct device_memory_pool *a733_memory_uncached_init(void)
     size_t count=device_memory_record_count(bytes);
     struct device_memory_allocation *records=os_owner_memory_below(count*sizeof(*records),0,OS_MEMORY_CACHED,0);
     if(!records||
-       !os_usb_memory_alias(base,A733_USB_MEMORY_PARENT_BYTES)||
        !device_memory_pool_init_typed(&pool,base,base,(size_t)bytes,DEVICE_MEMORY_CLASS_NONE,
                                       DEVICE_MEMORY_NON_CACHEABLE,records,count))return NULL;
     parent_base=base;

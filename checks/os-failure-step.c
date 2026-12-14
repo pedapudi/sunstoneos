@@ -10,7 +10,8 @@
 
 static int requested, failing;
 int os_stop_requested(void) { return requested; }
-int os_cpu_return_failing(void) { return failing; }
+/* A stop is running (its target set): it holds every owner's failure (apps/os/quiesce.c os_quiesce_fault). */
+int os_stop_resident(void) { return failing; }
 
 struct actor {
     struct os_quiesce step;
@@ -144,7 +145,9 @@ int main(int argc,char **argv)
             if(actors[i].step.order==OS_QUIESCE_TERMINALS)assert(!actors[i].finished);
     }else if(mode==3||mode==4){
         assert(now_us==RETURN_LIMIT_US && result!=OS_QUIESCE_DONE);
-        assert(notes==(mode==3?1u:COUNT-1u));
+        unsigned terminals=0;
+        for(unsigned i=0;i<COUNT;++i)terminals+=actors[i].step.order==OS_QUIESCE_TERMINALS;
+        assert(notes==(mode==3?1u:COUNT-terminals));
         for(unsigned i=0;i<COUNT;++i)assert(actors[i].calls);
         assert(!os_quiesce_drained_before(OS_QUIESCE_TERMINALS));
     }else{
