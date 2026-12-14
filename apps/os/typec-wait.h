@@ -45,26 +45,29 @@ static struct {
 } typec_wait={.masked=1};
 
 static uint64_t typec_now_us(void){return a733_smp_counter()/24;}
-#ifdef SUNSTONE_A733_USB_FAILURE_TEST
 /* Where the provider task last was (1 entered its wait, 2 yielding with no wait, 3 sleeping in typec_owner_wait, 4 back
- * from the wait, 5 a pass of its stop loop) and when, for a733_typec's observation_revoke record: where in bits 27:24, the milliseconds since in
- * bits 23:18 (saturating at 63); and the return's state: the USB failure checkpoints in bits 11:8 (8 a device mounted),
- * a return requested (closing) in bit 12, its deadline published in bit 13, a failure claimed in bit 14. */
+ * from the wait, 5 a pass of its stop loop) and when, in every build: two stores a pass. For a733_typec's
+ * observation_revoke record and the USB stop's Type-C wait (apps/os/client.c): where in bits 27:24, the milliseconds
+ * since in bits 23:18 (saturating at 63); in the diagnostic build also the return's state: the USB failure checkpoints
+ * in bits 11:8 (8 a device mounted), a return requested (closing) in bit 12, its deadline published in bit 13. */
 static volatile unsigned typec_where;
 static volatile uint64_t typec_where_at;
 #define TYPEC_WHERE(v) (typec_where_at=a733_smp_counter()/24,typec_where=(v))
 uint32_t a733_typec_diagnostic(void)
 {
     const uint64_t since=(a733_smp_counter()/24-typec_where_at)/1000;
+    uint32_t state=0;
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
     extern unsigned os_usb_failure_state(void);
-    return (typec_where&15u)<<24|(uint32_t)(since>63?63:since)<<18|(os_usb_failure_state()&15u)<<8|
-        !!os_stop_requested()<<12|!!os_stop_deadline_us()<<13;
+    state=(os_usb_failure_state()&15u)<<8|!!os_stop_requested()<<12|!!os_stop_deadline_us()<<13;
+#endif
+    return (typec_where&15u)<<24|(uint32_t)(since>63?63:since)<<18|state;
 }
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
 #include "owner-wakes.h"
 #define TYPEC_COUNT_WAKE(service) atomic_fetch_add_explicit((service)==BOARD_SERVICE_TYPEC?&os_usb_owner_wakes.typec:\
     &os_usb_owner_wakes.power,1,memory_order_relaxed)
 #else
-#define TYPEC_WHERE(v) ((void)0)
 #define TYPEC_COUNT_WAKE(service) ((void)0)
 #endif
 /* The provider task is the only writer of its publication, so it reads it here without the publication lock. */
