@@ -13,6 +13,7 @@
 #include "owner-memory.h"
 #include "sunstone_classic.h"
 #include "sunstone_deadline.h"
+#include "a733_range.h"
 
 #include <stdatomic.h>
 #include <string.h>
@@ -147,11 +148,10 @@ static uint64_t earlier(uint64_t first, uint64_t second)
 
 static uint64_t limit(uint64_t now, uint64_t timeout)
 {
-    const uint64_t result = timeout > UINT64_MAX - now ? UINT64_MAX : now + timeout;
-    return earlier(result, classic.deadline);
+    return earlier(a733_deadline_after_saturating(now, timeout), classic.deadline);
 }
 
-/* The HFP gateway serves for the whole session: a connection that ends is
+/* The HFP gateway serves for as long as the OS runs: a connection that ends is
  * followed by the next one instead of ending the service. */
 static int resident(void)
 {

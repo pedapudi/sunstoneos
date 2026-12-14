@@ -1,5 +1,5 @@
 /* Continuous thermal service for the integrated OS image. Its driver
- * adapters follow the bounded thermal application (apps/thermal/native.c).
+ * adapters follow the deleted standalone thermal image.
  * It reads the five channels every 25 ms or on the THS interrupt for as long as the OS runs
  * and feeds each result to the fixed board policy. A CRITICAL level stops the OS (apps/os/cpu-return.c); a driver
  * fault or a lost owner fails the board through board_fail, and the supervisor stops renewing the watchdog. Faults
