@@ -120,15 +120,37 @@ def main():
         linked = dict.fromkeys(symbols, (0, 0))
         bit = names[device]
         assert session.devices_for((device,), linked, names, profile_name) == bit
-        refusal(profile_name + ' device without its profile', lambda: session.devices_for((device,), linked, names), 'devices', device)
+        if device not in session.USB_HOST_CLASSES:   # a USB host class needs no profile (below)
+            refusal(profile_name + ' device without its profile', lambda: session.devices_for((device,), linked, names), 'devices', device)
         for symbol in symbols:
             absent = {key: value for key, value in linked.items() if key != symbol}
             refusal(profile_name + ' missing ' + symbol,
                     lambda absent=absent: session.devices_for((device,), absent, names, profile_name), 'service', symbol)
         refusal(profile_name + ' without its device', lambda: session.devices_for((), linked, names, profile_name), '--device', device)
-        refusal(profile_name + ' with a class it cannot serve',
-                lambda: session.devices_for((device, 'usb-storage'), linked, names, profile_name), 'usb-storage', 'pins no facts')
+        refusal(profile_name + ' with a class the image does not link',
+                lambda: session.devices_for((device, 'usb-storage'), linked, names, profile_name), 'usb-storage', 'ss_storage_read')
         passed.append(profile_name + ' service selection')
+    # Every USB host class is granted without a profile when the image links the host service and the class's entry point,
+    # beside the radio owner's profile too, and puts the usb-host prefix facts over the control or NPU records.
+    hosts = dict.fromkeys((*session.USB_HOST_SERVICE, *(s for e in session.USB_HOST_CLASSES.values() for s in e),
+                           *session.DEVICE_PROFILES['radio-scan'][1]), (0, 0))
+    every = sum(names[c] for c in session.USB_HOST_CLASSES)
+    assert session.devices_for(tuple(session.USB_HOST_CLASSES), hosts, names) == every
+    assert session.devices_for((*session.USB_HOST_CLASSES, 'radio'), hosts, names, 'radio-scan') == every | names['radio']
+    for symbol in hosts:
+        if symbol in session.DEVICE_PROFILES['radio-scan'][1]:
+            continue
+        absent = {k: v for k, v in hosts.items() if k != symbol}
+        refusal('host classes missing ' + symbol,
+                lambda absent=absent: session.devices_for(tuple(session.USB_HOST_CLASSES), absent, names), 'service', symbol)
+    for services, expected in (((), 'usb-host'), (('npu',), 'npu+usb-host')):
+        plan = {'usb_host': True, 'services': list(services), 'device_profile': 'radio-scan'}
+        session.device_profile_facts(plan, data)
+        assert plan['profile'] == expected, plan
+    layered, npu = session.layered_profile(data, 'npu+usb-host'), data['profiles']['npu']
+    assert all(layered[kind] == {**npu[kind], **data['profiles']['usb-host'].get(kind, {})} for kind in npu)
+    assert layered['prefix']['workload'] == 0
+    passed.append('USB host classes without a profile, beside radio-scan, and the usb-host prefix over the NPU records')
     # The USB host profiles select the usb-host board profile, the control profile plus the host facts that
     # tools/session-facts.json cites; a profile whose base is missing or itself has a base is refused.
     for profile_name in ('usb-host', 'usb-camera'):
