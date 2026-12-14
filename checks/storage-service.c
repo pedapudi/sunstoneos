@@ -135,6 +135,17 @@ int os_wifi_card_load(const char *name, const uint8_t record[OS_WIFI_CARD_BYTES]
     return 1;
 }
 void os_wifi_card_loaded(void) { assert(wifi_state == 1); wifi_state = 2; }
+/* `wifi save`'s record (apps/os/wifi-card-format.c, checked in checks/wifi-shell-format.py): none until a delivery,
+ * then a record the next startup pass recognizes by its name's first letter. The worker must call it, not the caller. */
+static int wifi_delivered;
+static TaskHandle_t wifi_save_caller;
+int os_wifi_delivered_card_record(uint8_t out[OS_WIFI_CARD_BYTES])
+{
+    assert(xTaskGetCurrentTaskHandle() != wifi_save_caller);
+    if (!wifi_delivered) return -ENOENT;
+    for (unsigned i = 0; i < OS_WIFI_CARD_BYTES; ++i) out[i] = (uint8_t)(i ^ (unsigned char)'s');
+    return 0;
+}
 
 /* --- memory and tasks ------------------------------------------------------------------------------------------ */
 struct extent_header { _Alignas(64) size_t bytes; };
@@ -481,6 +492,17 @@ static void card_config(void *mode)
                 assert(!os_storage_file_replace(path, "/sunstone/wifi/.new", record, sizeof record));
             }
             assert(!os_storage_file_replace("/sunstone/wifi/short", "/sunstone/wifi/.new", record, 100));
+            /* `wifi save`: refused without a delivered record, before the temporary file exists; with one, the worker
+             * writes the whole record. */
+            wifi_save_caller = xTaskGetCurrentTaskHandle();
+            assert(os_storage_wifi_save("/sunstone/wifi/saved", "/sunstone/wifi/.new") == -ENOENT);
+            assert(os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_STAT,
+                .path="/sunstone/wifi/saved"}) == -ENOENT);
+            assert(os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_STAT,
+                .path="/sunstone/wifi/.new"}) == -ENOENT);
+            wifi_delivered = 1;
+            assert(!os_storage_wifi_save("/sunstone/wifi/saved", "/sunstone/wifi/.new"));
+            assert(os_storage_wifi_save("/sunstone/wifi/saved", "/sunstone/wifi/saved") == -EINVAL);
         }
         import_file(f, "/sunstone/ssh/authorized_keys", public_key);
         assert(!f->mkdir(f->ctx, "/ssh"));
@@ -491,9 +513,11 @@ static void card_config(void *mode)
         }
     } else if (!strcmp(phase, "session")) {
         /* The startup pass found the two whole records with valid names. */
-        assert(wifi_state == 2 && wifi_records == 2);
-        const bool ordered = !strcmp(wifi_names[0], "first");
-        assert(!strcmp(wifi_names[!ordered], "first") && !strcmp(wifi_names[ordered], "second"));
+        assert(wifi_state == 2 && wifi_records == 3);
+        unsigned seen = 0;
+        for (unsigned i = 0; i < 3; ++i)
+            seen |= !strcmp(wifi_names[i], "first") | !strcmp(wifi_names[i], "second") << 1 | !strcmp(wifi_names[i], "saved") << 2;
+        assert(seen == 7);
         assert(!strcmp(board_name, "setup-fixture"));
         assert(os_storage_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", "unused", 6) == -EROFS);
         assert(f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_READ) == -EACCES);

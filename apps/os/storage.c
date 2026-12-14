@@ -54,7 +54,8 @@ _Static_assert(SS_FILE_READ == SSH_FS_READ && SS_FILE_WRITE == SSH_FS_WRITE && S
                SS_FILE_TRUNCATE == SSH_FS_TRUNCATE && SS_FILE_EXCLUSIVE == SSH_FS_EXCLUSIVE &&
                SS_FILE_APPEND == SSH_FS_APPEND, "the application's open flags are the volume adapter's");
 
-struct replace_request { const char *path, *temp; const void *data; size_t bytes; };
+/* delivered_wifi: the data is the session's delivered Wi-Fi record, which the worker reads itself (replace_job). */
+struct replace_request { const char *path, *temp; const void *data; size_t bytes; bool delivered_wifi; };
 struct declare_request { unsigned files; size_t each; };
 struct exclusive_request { int (*run)(struct ssh_files *, void *); void *context; };
 
@@ -188,6 +189,25 @@ static int replace_file(const struct replace_request *r)
     if (rc < 0)
         (void)SS_STACK_CALL(ssh_volume_ops.remove, fs->remove)(fs->ctx, r->temp);
     return rc;
+}
+
+/* The session's delivered Wi-Fi record as a card network file (`wifi save`). Only an EL1 task can read the record's span,
+ * so the worker, which runs at EL1, encodes it into its own stack and wipes that copy; the record never enters the
+ * caller's memory. A refusal (no delivered record) comes before the temporary file exists. The written bytes then
+ * pass through the volume's buffers as every card network file's do. */
+static int replace_job(const struct replace_request *r)
+{
+#ifdef SUNSTONE_A733_OS_RADIO_SCAN
+    if (r->delivered_wifi) {
+        uint8_t record[OS_WIFI_CARD_BYTES];
+        int rc = os_wifi_delivered_card_record(record);
+        if (!rc) rc = replace_file(&(struct replace_request){ r->path, r->temp, record, sizeof record, false });
+        volatile uint8_t *p = record;
+        for (size_t i = 0; i < sizeof record; ++i) p[i] = 0;
+        return rc;
+    }
+#endif
+    return r->delivered_wifi ? -ENOENT : replace_file(r);
 }
 
 /* The FAT buffers live for the mount. The data pool stays registered until the card owner acknowledges
@@ -376,7 +396,7 @@ static void serve(struct job *j)
     if (j->declare) result = declare(j->declare);
     else if (j->exclusive)
         result = SS_STACK_CALL(storage_exclusive.run, j->exclusive->run)(mount, j->exclusive->context);
-    else if (j->replace) result = replace_file(j->replace);
+    else if (j->replace) result = replace_job(j->replace);
     else result = skip ? -ECANCELED : execute(&j->request);
     mount->settings_access = false;
     struct job *unused = j->handle;
@@ -693,7 +713,15 @@ size_t os_storage_board_name(uint8_t line[SS_BOARD_NAME_READ_BYTES])
 int os_storage_file_replace(const char *path, const char *temp, const void *data, size_t bytes)
 {
     if (!rooted(path) || !rooted(temp) || !strcmp(path, temp) || (!data && bytes)) return -EINVAL;
-    const struct replace_request replace = { path, temp, data, bytes };
+    const struct replace_request replace = { path, temp, data, bytes, false };
+    struct job j = { .replace = &replace, .settings = true };
+    return call_borrowed(&j);
+}
+
+int os_storage_wifi_save(const char *path, const char *temp)
+{
+    if (!rooted(path) || !rooted(temp) || !strcmp(path, temp)) return -EINVAL;
+    const struct replace_request replace = { path, temp, NULL, 0, true };
     struct job j = { .replace = &replace, .settings = true };
     return call_borrowed(&j);
 }
