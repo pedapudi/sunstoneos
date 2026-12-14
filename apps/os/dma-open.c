@@ -1,7 +1,6 @@
-/* The OS owns DMA0 from startup, in every session: Secure EL3 opens it before any core enters EL1, sets every channel's
- * security explicitly and routes every channel to the CPU, and EL1 adopts it (cold 0) for the RAM-copy service and,
- * when the session grants it, the I2S stream, which share it through one owner (apps/os/dma.c, apps/os/audio.c). The
- * one exception is the returning I2S fixture's lifetime, whose own EL3 step owns DMA0 (apps/os/audio-return.c).
+/* The OS owns DMA0 from startup: Secure EL3 opens it before any core enters EL1, sets every channel's security
+ * explicitly and routes every channel to the CPU, and EL1 adopts it (cold 0) for the RAM-copy service and the I2S
+ * stream, which share it through one owner (apps/os/audio.c, apps/os/dma.c).
  *
  * Why EL3 sets the security word: DMA_SEC_REG (+0x20) decides whether a channel may reach Non-secure memory, and the
  * manual gives two readings of its value after reset: 13.1.7.1 tabulates 0x0000ffff (every channel Non-secure),
@@ -9,24 +8,22 @@
  * Secure EL3 may. It writes 0xffff, every channel Non-secure, and reads it back, so the channels are Non-secure by
  * this write whichever reading holds. Under 13.1.7.1 the word reads 0xffff before the write and the write changes
  * nothing; under 13.1.4.4 it reads 0 and the write sets every channel. The vendor's BL31 writes the same 0xffff on
- * every cold boot (include/a733_el3_security.h), and the returning I2S fixture's EL3 sets its channel the same way
- * (apps/os/audio-return.c, board-qualified on 3-3).
+ * every cold boot (include/a733_el3_security.h).
  *
- * Why the controller may be opened here: the facts EL1 adopts (OS_AUDIO_DMA_ESTABLISHED, apps/os/os.h: 0x3f, 0x5f in
- * the supervised lifetime) are made true by this step before any other writer exists. DMA0 is either gated and in
- * reset, or open with every channel quiet (boot0 may leave it so on a card boot; stage 2 admits that state,
- * boot/a733/stage2/admission.c); an open controller is put back through its reset, so every register starts from its
- * reset value (drained). The E902, the only remote DMA0 writer, is held (MCU quiet). The DMA interrupt (SPI 143) is
- * neither enabled, pending nor active, and every channel's interrupt enable is clear (interrupts masked). No core runs
- * EL1 yet (CPU quiet). The I2S bus and module are closed (producers quiet). Recovery is the lifetime's: the watchdog,
- * or manual power removal in the supervised lifetime.
+ * Why the controller may be opened here: the facts EL1 adopts (OS_AUDIO_DMA_ESTABLISHED, apps/os/os.h: 0x3f) are made
+ * true by this step before any other writer exists. DMA0 is either gated and in reset, or open with every channel
+ * quiet (boot0 may leave it so on a card boot); an open controller is put back through its reset, so every register
+ * starts from its reset value (drained). The E902, the only remote DMA0 writer, is held (MCU quiet). The DMA interrupt
+ * (SPI 143) is neither enabled, pending nor active, and every channel's interrupt enable is clear (interrupts masked).
+ * No core runs EL1 yet (CPU quiet). The I2S bus and module are closed (producers quiet). Recovery is the watchdog's.
+ * A controller with a transfer in flight, a running E902, a live interrupt or an open I2S producer is refused, because
+ * another writer is then using the controller that this step would reset.
  *
  * The routes and auto gate are what EL1's adoption reads back (drivers/dma/a733_dma_platform.c controller): CPU route
- * 0xffff, MCU route 0, auto gate 4 (OS_DMA0_CPU_ROUTE). With the I2S device the audio gate is enabled and forced on, as
- * the returning fixture does, because the audio parent waits for its effective status after it enables PLL_AUDIO1
- * (manual 4.1.4.6). In the returning lifetime EL3 closes DMA0 again after EL1 has retired it (os_dma_open_restore),
- * so the ROM gets the controller back gated and in reset, as it handed it over. This step writes no rail and no PLL;
- * the gates it opens are DMA0's own. */
+ * 0xffff, MCU route 0, auto gate 4 (OS_DMA0_CPU_ROUTE). The audio gate is enabled and forced on for the I2S stream,
+ * because the audio parent waits for its effective status after it enables PLL_AUDIO1 (manual 4.1.4.6), and only EL3
+ * runs before every audio consumer. This step writes no rail and no PLL; the gates it opens are DMA0's own and the
+ * audio gate. */
 #include "dma-open.h"
 #include "os.h"
 #include "a733_dma_regs.h"
@@ -61,7 +58,7 @@ uint64_t a733_smp_counter(void);
 
 static struct {
     unsigned audio, requested, active;
-    uint32_t security, gates;   /* the values the open replaced, for the returning lifetime's restore */
+    uint32_t security, gates;   /* the values the open replaced, for os_dma_open_restore */
 } open_state __attribute__((section(".bss.a733_smp_monitor")));
 
 #ifdef __aarch64__
@@ -133,8 +130,6 @@ static unsigned baseline(void)
 
 unsigned os_dma_open_check(void)
 {
-    if(!os_dma_owned())return 0;
-    open_state.audio=!!(os_session_devices()&SS_DEVICE_AUDIO_I2S);
     /* The generic security setup that follows writes DMA_SEC_REG of an open controller; stop before it touches one that
      * is not quiet. */
     const unsigned refused=baseline();
@@ -149,7 +144,10 @@ unsigned os_dma_open_prepare(uint64_t deadline)
     if(open_state.active)return 2;
     const unsigned refused=baseline();
     if(refused)return refused;
-    if(open_state.audio&&((rd(AUDIO_PLL)&(BIT(31)|BIT(29)|BIT(27)))||!audio_consumers_closed()))return 7;
+    /* The audio gate is set for the I2S stream while PLL_AUDIO1 is off and no audio consumer is open, which is how the
+     * boot stages leave them. If one of them is already running, the gate stays as it was found and the boot goes on:
+     * the stream's own startup then meets that state under its leases, and its open fails if it cannot start from it. */
+    open_state.audio=!(rd(AUDIO_PLL)&(BIT(31)|BIT(29)|BIT(27)))&&audio_consumers_closed();
     /* An open, quiet controller (boot0's, on a card boot) goes back through its reset, so the routes, auto gate and
      * security word below start from their reset values and no earlier configuration survives. */
     if(dma_state()==1&&(!update(MBUS,MBUS_GATE,0)||!update(DMA_BUS,BUS_GATE,0)||!update(DMA_BUS,RESET_RELEASE,0)||
@@ -161,8 +159,7 @@ unsigned os_dma_open_prepare(uint64_t deadline)
        !update(DMA_BUS,RESET_RELEASE,RESET_RELEASE)||!update(DMA_BUS,BUS_GATE,BUS_GATE)||
        !update(MBUS,MBUS_GATE,MBUS_GATE)||dma_state()!=1)return 4;
     if(!dma_quiet())return 5;
-    /* Every channel Non-secure, by this Secure write and its read-back. The value it replaces is the reset value; the
-     * returning lifetime writes it back before reset, so the ROM gets it whether or not the reset restores it. */
+    /* Every channel Non-secure, by this Secure write and its read-back. The value it replaces is the reset value. */
     open_state.security=rd(SEC)&CHANNELS;
     open_state.gates=rd(AUDIO_GATE)&AUDIO_GATE_MASK;
     if(!update(SEC,CHANNELS,CHANNELS)||
@@ -179,14 +176,13 @@ unsigned os_dma_open_prepare(uint64_t deadline)
 
 unsigned os_dma_open_restore(uint64_t deadline)
 {
-    if(!open_state.requested||os_lifetime()!=A733_LIFETIME_RETURN)return 0;
+    if(!open_state.requested)return 0;
     /* EL1 has verified its retirement (a733_dma_platform_verify_adopted): every channel quiet, the routes as opened. */
     if(!open_state.active||a733_smp_counter()>=deadline||dma_state()!=1||!dma_quiet()||!e902_held()||!spi_quiet()||
        !i2s_closed()||(rd(SEC)&CHANNELS)!=CHANNELS||(rd(DMA+A733_DMA_REG_CPU_ROUTE)&CHANNELS)!=OS_DMA0_CPU_ROUTE||
        (rd(DMA+A733_DMA_REG_MCU_ROUTE)&CHANNELS))return 1;
     if(open_state.audio){
-        /* The audio gate goes back to what the ROM handed over; a branch that was forced has a defined status, bounded
-         * as in the returning I2S fixture (apps/os/audio-return.c). */
+        /* The audio gate goes back to what the ROM handed over; a branch that was forced has a defined status. */
         if(!audio_consumers_closed()||!update(AUDIO_GATE,AUDIO_GATE_MASK,open_state.gates))return 3;
         const uint32_t forced=(open_state.gates&AUDIO_GATE_MODE)<<16;
         const uint64_t now=a733_smp_counter(),bound=100000u*24u;

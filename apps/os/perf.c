@@ -15,13 +15,10 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "npu.h"
-/* The session's grant decides: perf with both clusters, boot mode 1 (high) or 2 (low) (a733_cpu_clock_grant_load). */
-int os_perf_enabled(void)
-{
-    const struct os_session *s=os_session_admitted();
-    return s&&(s->granted&OS_GRANT_CPU_CLOCK)&&s->cpu_clock.perf!=0;
-}
-unsigned os_perf_boot_mode(void){return os_perf_enabled()?os_session_admitted()->cpu_clock.perf:0;}
+/* The service runs on a chip whose speed bin has performance modes (os_cpu_perf_modes, apps/os/cpu.c); its boot mode
+ * is the high one, the bin's top operating points. */
+int os_perf_enabled(void){return os_cpu_perf_modes();}
+unsigned os_perf_boot_mode(void){return os_perf_enabled()?A733_PERF_HIGH:0;}
 __attribute__((used,retain)) const uint32_t os_perf_usb_operation=OS_PERF_OP;
 
 #define CCU UINT32_C(0x02002000)
@@ -232,7 +229,7 @@ static enum a733_perf_status act(void *v,enum a733_perf_action a,enum a733_perf_
         return perf.cpu_done ? map((int)perf.cpu_result) : A733_PERF_PENDING;
     }
     case A733_PERF_HOLD:
-        /* The NPU changes only once its session has stopped. */
+        /* The NPU changes only once it has stopped. */
         if(b!=A733_PERF_NPU || !os_npu_perf_ready())return A733_PERF_REFUSED;
         if(os_npu_perf_stopped())return A733_PERF_DONE;
         if(!now(&perf,&t))return A733_PERF_FAILED;
@@ -285,7 +282,7 @@ static void publish(void)
     struct os_perf_block *block=(struct os_perf_block *)&words[24];
     for(unsigned b=0;b<A733_PERF_BLOCKS;++b)
         block[b]=(struct os_perf_block){r->target[b].mhz,r->target[b].mv,r->read[b].mhz,r->read[b].mv};
-    /* The USB0 task fills the sequence, session and answer words itself. */
+    /* The USB0 task fills the sequence, boot identity and answer words itself. */
     for(unsigned i=10;i<OS_PERF_REPORT_BYTES/4;++i)put(i,words[i]);
     put(0,words[0]);put(1,words[1]);put(2,words[2]);
     atomic_store_explicit(&report_sequence,s+1u,memory_order_release);
@@ -302,10 +299,9 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
         if(!cpu || !policy || !now(&perf,&t))return 1;
         perf.cpu=cpu;perf.policy=policy;perf.initialized=1;perf.boot_until=t+BOOT_WAIT_US;
         perf.thermal_level=a733_thermal_policy_level(policy);
-        unsigned owned=cpu_owned();
-        if(os_granted(OS_GRANT_NPU))owned|=A733_PERF_BIT(A733_PERF_NPU);
-        /* The GPU queue is linked into every image; its block is this owner's only when the session grants it. */
-        if(os_session_devices()&SS_DEVICE_GPU)owned|=A733_PERF_BIT(A733_PERF_GPU);
+        /* The NPU and the GPU are in every image and are this owner's blocks. Each starts at the boot mode's rate when
+         * its service is opened, and a switch that names one before then is refused as not ready (admit). */
+        const unsigned owned=cpu_owned()|A733_PERF_BIT(A733_PERF_NPU)|A733_PERF_BIT(A733_PERF_GPU);
         /* A bin without an entry still reads back; every switch is refused. */
         SS_STACK_TABLE(a733_perf_ops.now, ops, now);
         SS_STACK_TABLE(a733_perf_ops.admit, ops, admit);
@@ -404,11 +400,11 @@ void os_perf_usb(unsigned command,uint32_t selection,uint64_t epoch,uint8_t out[
     struct os_perf_report *r=(struct os_perf_report *)words;
     if(!stable)memset(words,0,sizeof(words));
     r->magic=OS_PERF_REPORT_MAGIC;r->version=1;r->bytes=OS_PERF_REPORT_BYTES;
-    r->epoch=board.session.epoch;r->generation=board.session.generation;
+    r->epoch=os_boot()->epoch;r->generation=os_boot()->generation;
     r->answer=OS_PERF_ANSWER_REPORT;r->number=0;
     if(command!=OS_PERF_REPORT) {
         uint64_t empty=0;
-        if(command==OS_PERF_SWITCH && epoch!=board.session.epoch)r->answer=OS_PERF_ANSWER_STALE;
+        if(command==OS_PERF_SWITCH && epoch!=os_boot()->epoch)r->answer=OS_PERF_ANSWER_STALE;
         else if(!stable || r->state ||
                 !atomic_compare_exchange_strong_explicit(&mailbox,&empty,(uint64_t)next<<32|command<<12|selection,
                     memory_order_acq_rel,memory_order_acquire))r->answer=OS_PERF_ANSWER_BUSY;

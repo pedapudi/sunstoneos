@@ -118,6 +118,13 @@ uint32_t a733_cpu_clock_opp_mv(const struct a733_cpu_opp *o,unsigned bin)
     for(unsigned i=0;i<A733_CPU_VF_BINS;++i){if(!o->mv[i])return 0;if(o->mv[i]>mv)mv=o->mv[i];}
     return mv;
 }
+uint32_t a733_cpu_clock_top(enum a733_cpu_domain d,unsigned bin)
+{
+    unsigned count;const struct a733_cpu_opp *t=a733_cpu_clock_opps(d,&count);
+    uint32_t top=0;
+    for(unsigned i=0;t && i<count;++i)if(a733_cpu_clock_opp_mv(&t[i],bin) && t[i].mhz>top)top=t[i].mhz;
+    return top;
+}
 uint32_t a733_cpu_clock_dsu_top(unsigned bin,uint32_t little_mhz,uint32_t big_mhz)
 {
     uint32_t ceiling=0,top=0;

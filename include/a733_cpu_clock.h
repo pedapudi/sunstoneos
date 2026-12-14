@@ -22,6 +22,9 @@ struct a733_cpu_opp { uint32_t mhz; uint16_t mv[A733_CPU_VF_BINS]; };
 const struct a733_cpu_opp *a733_cpu_clock_opps(enum a733_cpu_domain,unsigned *count);
 /* Voltage of one row for a bin column or the envelope; 0 if unsupported. */
 uint32_t a733_cpu_clock_opp_mv(const struct a733_cpu_opp *,unsigned bin);
+/* The top operating point of a domain for a bin column or the envelope: the highest row of its table that has a
+ * voltage there, which is the vendor's maximum for chips of that bin. 0 when the bin supports no row. */
+uint32_t a733_cpu_clock_top(enum a733_cpu_domain,unsigned bin);
 /* The vendor dsufreq rule's DSU point for the bin with the clusters at these
  * rates (CPU-L at a row of its table): the fastest supported DSU row whose
  * voltage does not exceed CPU-L's and whose rate is at most three quarters of
@@ -58,8 +61,8 @@ int a733_cpu_clock_address(uintptr_t,int write);
  * The last check before the register in apps/os/cpu.c, independent of any grant. */
 int a733_cpu_clock_write_allowed(uintptr_t,uint32_t value);
 
-/* What a session admits: the clusters and the highest operating point of each. Within it a change costs a PLL relock
- * and the rail ramp, not an approval, so the grant does not count changes. */
+/* What the owner lets the driver change: the clusters and the highest operating point of each. The OS image names both
+ * clusters with the speed bin's top points (apps/os/cpu.c). Within it a change costs a PLL relock and the rail ramp. */
 struct a733_cpu_clock_grant {
     uint64_t session;            /* Zero refuses every transition. */
     uint32_t clusters;           /* Bit per admitted enum a733_cpu_domain (LITTLE, BIG);

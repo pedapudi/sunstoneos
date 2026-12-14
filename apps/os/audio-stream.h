@@ -17,7 +17,7 @@
  * When every slot is read but not released, the stream drops the
  * completed period instead, and the next delivered period's first frame
  * shows the gap. A stream fault, a discontinuity reported by the DMA service
- * or a stream that stops by itself ends the session through board_fail and
+ * or a stream that stops by itself fails the board through board_fail and
  * keeps every reservation, lease and the stream held.
  *
  * Run-time calls belong to the EL1 stream owner. The application uses the
@@ -47,7 +47,7 @@ struct os_audio_stream_config {
      * periods and buffer_bytes defer ring setup until configure. */
     uint32_t periods;
     /* PCM slots followed by period records. Align to struct os_audio_period.
-     * The client keeps the buffer reserved for the session and writes none
+     * The client keeps the buffer reserved while the stream exists and writes none
      * of its bytes while a run is active. */
     uint8_t *buffer;
     /* 0 finite periods; 1 hardware-linked RX with guarded staging copies.

@@ -1,15 +1,14 @@
-/* CPU cluster record of the integrated OS image with the Cortex-A76 cores
- * admitted (docs/designs/cpu-a76-dvfs.md). Before the scheduler, the thermal
- * start reads the clock configuration once and refuses a CPU-B cluster that
- * is not on its PLL at boot0's 1014 MHz. Applications read the clock record through ss_clock_info().
+/* The CPU clusters' clocks in the OS image (docs/designs/cpu-a76-dvfs.md). Before the scheduler, the thermal start
+ * reads the clock configuration once for the record that applications read through ss_clock_info().
  *
- * When the session grants the CPU clock the thermal task also owns the CPU clock
- * driver. It inspects both clusters read-only, then requests each cluster
- * that the session's grant names at the grant's highest point once (and, for
- * a grant of both clusters, the DSU), and afterwards lets the driver follow
- * the thermal level. At a stop it closes the driver (a733_cpu_clock_close):
- * every granted domain to its boot point and each granted rail to 800 mV. A
- * grant that names no cluster leaves every clock and voltage unchanged. */
+ * The thermal task owns the CPU clock driver. It inspects both clusters read-only, then raises each cluster to the top
+ * operating point of the chip's speed bin (the vendor table's highest row with a voltage in the bin's column,
+ * a733_cpu_clock_top) and the DSU to the vendor dsufreq point for those rates, and afterwards lets the driver follow the
+ * thermal level. In a bin that has performance modes (drivers/power/a733_perf_mode.c) the performance service makes the
+ * raise as its boot switch to the high mode and then serves mode changes (apps/os/perf.c). At a stop it closes the
+ * driver (a733_cpu_clock_close): every domain to its boot point and each rail to 800 mV. A chip whose fuse code has no
+ * column in the vendor tables keeps every clock and voltage as the boot left them: there is no voltage to pair with a
+ * rate. */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 #endif
@@ -23,6 +22,7 @@
 #include "a733_cpu_clock.h"
 #include "a733_mmio.h"
 #include "perf.h"
+#include "a733_perf_mode.h"
 #include "FreeRTOS.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -53,31 +53,33 @@ static int read_word(void *cookie,uintptr_t a,uint32_t *v)
 static uint32_t mhz(enum a733_cpu_domain d)
 {return report.domain[d].decoded?(uint32_t)(report.domain[d].hz/1000000u):0;}
 static atomic_uint boot_point;
-/* The boot-point check is needed by a session that carries the CPU clock record (the owner reads the clock tree, and a
- * grant starts from boot0's CPU-B point) and by an application with a task placed on the A76 cores before the scheduler
- * starts (apps/os/application.c). */
-int os_cpu_boot_point_needed(void)
-{
-    const struct os_session *s=os_session_admitted();
-    return (s&&(s->granted&OS_GRANT_CPU_CLOCK))||os_application_on_a76();
-}
-/* 1 once os_cpu_admit has passed; EL0-safe. */
+/* 1 once os_cpu_admit has read the clock tree; EL0-safe. */
 int os_cpu_boot_point_ok(void){return (int)atomic_load_explicit(&boot_point,memory_order_acquire);}
+/* The clock tree as the boot left it, read once before the scheduler. It refuses only a failed register read. The
+ * rates it finds are a starting point, not a requirement: the driver's own sequence takes a cluster from any decodable
+ * source to a table point (it parks the mux on the oscillator, programs and relocks the PLL, and checks the rail
+ * against the point's voltage under its leases), and it leaves a cluster it cannot decode unchanged and reports it. */
 int os_cpu_admit(void)
 {
     if(!a733_cpu_clock_report(SS_STACK_BIND(a733_cpu_clock_report.read, read_word),NULL,&report))return 0;
-    const struct a733_cpu_clock_domain *big=&report.domain[A733_CPU_BIG];
-    /* CPU-B at boot0's 1014 MHz point. The FEL ROM resets only the CPU-L and
-     * DSU PLLs on a return, so an earlier image of the same lifetime can leave
-     * CPU-B raised; B1's baseline and every grant start from boot0's point
-     * (docs/designs/cpu-top-opp.md). */
-    if(!big->decoded||big->source!=3||big->hz!=UINT64_C(1014000000))return 0;
     const uint32_t points[2]={mhz(A733_CPU_LITTLE),mhz(A733_CPU_BIG)},mv[2]={0,0};
     atomic_store_explicit(&dsu_mhz,mhz(A733_CPU_DSU),memory_order_relaxed);
     atomic_store_explicit(&record,pack(points,mv,0),memory_order_release);
     atomic_store_explicit(&boot_point,1,memory_order_release);
     return 1;
 }
+/* The top operating points of this chip's speed bin, both zero when the bin has no column in the vendor tables. */
+static void bin_tops(uint32_t top[2])
+{
+    top[0]=top[1]=0;
+    if(!report.binned)return;
+    const uint32_t little=a733_cpu_clock_top(A733_CPU_LITTLE,report.bin),big=a733_cpu_clock_top(A733_CPU_BIG,report.bin);
+    if(little&&big){top[0]=little;top[1]=big;}
+}
+/* 1 when the clusters' clocks are this owner's to change: the chip's bin names its operating points. */
+static int clocks_owned(void){uint32_t top[2];bin_tops(top);return top[0]!=0;}
+/* The performance service runs in a bin that has performance modes; its boot switch is the raise to the top points. */
+int os_cpu_perf_modes(void){return clocks_owned()&&a733_perf_entry(report.sid_word)!=NULL;}
 /* EL0-safe; the recognizer task. */
 int os_cpu_clock_line(char *line,size_t bytes)
 {
@@ -115,7 +117,6 @@ static struct os_quiesce clock_quiesce={.owner=OS_QUIESCE_CPU_CLOCK,
     .order=OS_QUIESCE_CLOCK,.step=clock_quiesce_step};
 int os_cpu_quiesce_register(void)
 {
-    if(!os_granted(OS_GRANT_CPU_CLOCK))return 1;
     SS_STACK_TARGET(os_quiesce.step, clock_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     return os_quiesce_register(&clock_quiesce);
@@ -214,11 +215,10 @@ static void publish(void)
 int os_cpu_clock_busy(void)
 {
     if(os_stop_requested())return !os_cpu_return_clock_done();
-    return os_granted(OS_GRANT_CPU_CLOCK)&&
-        (owner.phase!=FOLLOW||owner.driver.state!=0||owner.driver.cooling_work||(owner.perf&&os_perf_busy()));
+    return (owner.phase!=FOLLOW||owner.driver.state!=0||owner.driver.cooling_work||(owner.perf&&os_perf_busy()));
 }
 /* EL0-safe: the recognizer waits for this before each timed run. */
-int os_cpu_clock_ready(void){return !os_granted(OS_GRANT_CPU_CLOCK)||(int)atomic_load_explicit(&owner.ready,memory_order_acquire);}
+int os_cpu_clock_ready(void){return (int)atomic_load_explicit(&owner.ready,memory_order_acquire);}
 static void publish_ready(void)
 {
     if(!atomic_exchange_explicit(&owner.ready,1,memory_order_release))os_application_wake_main();
@@ -226,7 +226,7 @@ static void publish_ready(void)
 static uint64_t later(uint64_t us)
 {uint64_t now;return a733_counter_clock_now(&providers.shared.counter,&now)?now+us:0;}
 /* Each refusal records its line, phase, cluster and full status word before
- * the thermal owner's fault() ends the session (include/sunstone_crumb.h). */
+ * the thermal owner's fault() ends the boot (include/sunstone_crumb.h). */
 static int refused(uint32_t site,const void *here,uint32_t status)
 {
     site|=SUNSTONE_CRUMB_CPU_AUX|((uint32_t)owner.phase<<8|(owner.cluster&0xffu))<<16;
@@ -249,12 +249,9 @@ static int close_clocks(struct a733_cpu_clock *c,enum a733_cpu_clock_status r)
     }
     if(s!=A733_CPU_CLOCK_READY)return REFUSED(s);
     return_clock_progress(4);
-    /* The FEL ROM resets the CPU-L and DSU PLLs on a return but not CPU-B's, so the next image of a returning lifetime
-     * starts from CPU-B as this one leaves it (os_cpu_admit requires boot0's 1014 MHz). */
-    struct a733_cpu_clock_report final;
-    if(!a733_cpu_clock_report(read_word,NULL,&final)||!final.domain[A733_CPU_BIG].decoded||
-       final.domain[A733_CPU_BIG].source!=3||final.domain[A733_CPU_BIG].hz!=UINT64_C(1014000000)||
-       c->clock.id||c->rail.id||c->request.id)return REFUSED(0);
+    /* The close has released every lease. The rates it leaves are not checked against a fixed point: the stop ends in a
+     * system reset, after which boot0 programs the clusters again. */
+    if(c->clock.id||c->rail.id||c->request.id)return REFUSED(0);
     os_cpu_return_rail_uv[0]=c->rail_uv[0];os_cpu_return_rail_uv[1]=c->rail_uv[1];
     publish();
     atomic_store_explicit(&return_done,1,memory_order_release);
@@ -263,28 +260,29 @@ static int close_clocks(struct a733_cpu_clock *c,enum a733_cpu_clock_status r)
 int os_cpu_clock_step(const struct a733_thermal_policy *policy)
 {
     struct a733_cpu_clock *c=&owner.driver;
-    /* A session without the CPU clock record reaches no register here: no read of the clock tree, no rail, no PMIC. */
-    if(!os_granted(OS_GRANT_CPU_CLOCK))return 0;
     if(atomic_load_explicit(&return_done,memory_order_acquire))return 1;
     if(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_FAULT)return -1;
     /* A stop may come in any phase, including before the raises finish: an application need not wait for
      * ss_clock_ready(). From then on the driver is closing, so the owner starts no inspection or request, the driver
-     * no thermal transition, and a transition in flight finishes without raising. The close then lowers every granted
-     * domain that is above its boot point and settles each granted rail to the voltage its cluster's rate needs
+     * no thermal transition, and a transition in flight finishes without raising. The close then lowers every
+     * domain that is above its boot point and settles each rail to the voltage its cluster's rate needs
      * (a733_cpu_clock_close): both rails end at 800 mV, the CPU-B rate at boot0's 1014 MHz. */
     const int stopping=os_stop_requested();
     if(owner.phase==START){
-        /* The session is read once, here: later steps (1 kHz while the driver works) need nothing from it. */
-        const struct os_session *s=os_session_admitted();
         SS_STACK_TABLE(a733_cpu_clock_ops.now, clock_ops, now);
         SS_STACK_TABLE(a733_cpu_clock_ops.read, clock_ops, read);
         SS_STACK_TABLE(a733_cpu_clock_ops.write, clock_ops, write);
         SS_STACK_TABLE(a733_cpu_clock_report.read, clock_ops, read);
-        struct a733_cpu_clock_config config;
-        if(!s||!a733_cpu_clock_grant_load(&s->cpu_clock,s->board.epoch,s->board.generation,&config)||
-           !a733_cpu_clock_init(c,&config,&clock_ops,&owner,&providers.shared.clocks,&providers.shared.rails,
+        /* What the driver may change: both clusters up to the bin's top points, named with this boot's generation. A
+         * chip without a bin column gets an empty grant, under which the driver inspects and reports and changes
+         * nothing. */
+        struct a733_cpu_clock_config config={.owner=A733_BOARD_CPU_OWNER};
+        uint32_t top[2];bin_tops(top);
+        owner.perf=os_cpu_perf_modes();
+        if(top[0])config.grant=(struct a733_cpu_clock_grant){.session=os_boot()->generation,.clusters=3,
+            .max_mhz={top[0],top[1]},.perf=owner.perf?A733_PERF_HIGH:0};
+        if(!a733_cpu_clock_init(c,&config,&clock_ops,&owner,&providers.shared.clocks,&providers.shared.rails,
                &providers.shared.pmic,policy))return REFUSED(0);
-        owner.perf=config.grant.perf!=0;
         owner.phase=INSPECT;owner.cluster=A733_CPU_LITTLE;
         /* A stop before the first pass inspects nothing: the close reads what it needs. */
         if(!stopping){
@@ -294,14 +292,10 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
     }
     if(stopping){c->closing=1;return_clock_progress(close_steps?3u:1u);}
     enum a733_cpu_clock_status r=a733_cpu_clock_burst(c,BURST_US);
-    /* The performance-mode service (a grant with perf) replaces the one-request-per-cluster
-     * start: its boot switch moves the CPU domains to the boot mode, and it
-     * then serves USB0 operation 8 (apps/os/perf.c). It sees every burst
-     * result, including a retained driver, before the session ends. A grant
-     * without perf reaches FOLLOW after its own requests and has no service:
-     * USB0, the GPU and the NPU answer no performance command for it, so the
-     * service's readback would only add PMIC snapshots. Its refusal records
-     * the service's state word (os_perf_fault_word). */
+    /* In a bin with performance modes the service replaces the one-request-per-cluster start: its boot switch moves the
+     * CPU domains to the high mode, and it then serves USB0 operation 8 (apps/os/perf.c). It sees every burst result,
+     * including a retained driver, before the boot ends. Its refusal records the service's state word
+     * (os_perf_fault_word). In any other bin the requests below raise the clusters and nothing serves mode changes. */
     if(owner.phase==FOLLOW&&owner.perf) {
         /* During a stop too: a closing driver makes the service release its shared rail lease and refuse commands. */
         int ready=os_perf_step(c,policy,(int)r);
@@ -333,12 +327,9 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
             entry_checked=1;
             sunstone_crumb(SUNSTONE_CRUMB_CLOCK_GUARD,0);
         }
-        /* One request per granted domain once its sensor has a reading (CPUL
-         * is physical channel 3, CPUB channel 0), in the default path's order
-         * (docs/designs/cpu-top-opp.md): CPU-B, CPU-L, then the DSU at the
-         * vendor dsufreq point for the granted cluster maxima. Only a grant
-         * of both clusters (the top points) moves the DSU; a one-cluster grant
-         * keeps the boot DSU point, as before. */
+        /* One request per domain once its sensor has a reading (CPUL is physical channel 3, CPUB channel 0), in the
+         * default path's order (docs/designs/cpu-top-opp.md): CPU-B, CPU-L, then the DSU at the vendor dsufreq point
+         * for the clusters' top points. A chip without a bin column has no points and gets no request. */
         static const unsigned order[3]={A733_CPU_BIG,A733_CPU_LITTLE,A733_CPU_DSU};
         static const unsigned sensor[3]={1u<<0,1u<<3,1u<<3};
         const struct a733_cpu_clock_grant *g=&c->config.grant;
