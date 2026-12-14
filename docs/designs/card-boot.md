@@ -63,7 +63,7 @@ addresses are in the board's captured ROM (SHA-256 `a8e31821…`,
    `1796751333886765364-7fb32cab`). An OS image now ends with its stop's
    system reset (`reboot usb`: GP2 = `0x5aa5a55a`, which the gate turns into
    FEL; [the ending](failure-return.md)). A watchdog reset of a hung image, the
-   runner's session reset and a power-up start at the same vector.
+   runner's reset between runs and a power-up start at the same vector.
 2. **Two software redirects are checked first.** At `0x164`–`0x178` the ROM
    loads the program counter from `0x070501c4` when `0x070501c0` holds
    `0xfa50392f`; at `0x1e4`–`0x1fc` it tests the low half of `0x070501d4`
@@ -127,7 +127,7 @@ at first contact. The running value is the OS's claim that it was serving
 when the reset came ([rule 3](#the-escape-one-arming-per-card-boot)); every
 other warm reset, including a hang before the OS served, still enters FEL.
 
-The board queue's session records for port 3-3 from 2026-11-12 to the start
+The board queue's run records for port 3-3 from 2026-11-12 to the start
 of 2026-12-08 hold 60 first contacts and 58 returns that passed through the
 warm path, and none failed to return. Most returns are the RMR warm resets of
 step 1; the rest are WDT0 expiries. Twenty of those returns followed images that
@@ -383,7 +383,7 @@ Still open: the runner's refusal of redirect-writing images on a gated port
 | F5 | The gate's arming does not expire after boot0 | The stopping stage 2 resets the system itself and falls back to the RMR return after 26 s; a hang in boot0 or stage 2 in this case needs a replug | Measured not to happen on port 3-3 in an epoch started by a software reset (`1796771435750716143-dc72d2c9`) and in one started by a power-up; the two card boots that started from a WDT0 expiry and did not return remain unexplained |
 | F6 | A healthy image restarts WDT0 indefinitely | The runner reclaims it with `reboot usb` over USB0. An image that does not serve USB0 would hold the board until power is removed, and every power-up would repeat the boot | Rule 3; the OS serves USB0 on every boot |
 | F7 | A first-stage write is interrupted | The header is absent (FEL) or the complete new image is present | Header-last order |
-| F8 | A header reads back wrong after its write | The writer writes the header sector as zeros again in the same session; if that also fails, the ROM's checksum refuses a damaged body and enters FEL | Step 6; bit 18 of `0x000f3504` and `0x03006210` read set on port 3-3 (stage 0) |
+| F8 | A header reads back wrong after its write | The writer writes the header sector as zeros again in the same write; if that also fails, the ROM's checksum refuses a damaged body and enters FEL | Step 6; bit 18 of `0x000f3504` and `0x03006210` read set on port 3-3 (stage 0) |
 | F9 | Power is lost during a card boot | The next power-up repeats the cold path; the boot path writes nothing to the card | Stage 2 and the OS card path issue no card write |
 | F10 | The ROM hangs, or a power-up hangs before the gate arms WDT0 | A replug | Nothing is armed yet |
 | F11 | boot0's DRAM initialization fails | boot0 branches to ROM `0x20` (FEL); no replug | boot0's failure path |
@@ -482,7 +482,7 @@ order; for the first stage the header sector is sector 16:
    first sector stays zero.
 3. Write the first sector and read the extent back.
 4. If that read-back differs, write the first sector as zeros again in the
-   same session and read it back. The report's `recoveries` word is 1 when
+   same write and read it back. The report's `recoveries` word is 1 when
    the zeros read back and 2 when they did not.
 
 The same order serves the TOC1 and slot headers. Removing card boot takes one
