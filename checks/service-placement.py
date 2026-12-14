@@ -60,6 +60,12 @@ CORE0 = {
     'os_ce_irq': ('os_ce_start', 'a733_ce_events_begin requires the owner on the route\'s core; TRNG refills are rare'),
     'os_i2c_irq_': ('os_i2c_start', 'the owner\'s critical section excludes its handler only on the same core'),
     'os_serial_irq_': ('os_serial_start', 'the owner\'s critical section excludes its handler only on the same core'),
+    'os_adc_irq': ('os_adc_start', 'the handler and the owner share only atomics; the owner was placed with its route, '
+                   'as every device owner of apps/os/device-owner.h is'),
+    'os_spi_irq_': ('os_spi_start', 'the owner stops a timed-out transfer inside its critical section, which excludes the '
+                    'handler only on the same core'),
+    'os_deinterlace_irq': ('os_deinterlace_start', 'the handler and the owner share only atomics; the owner was placed with '
+                           'its route, as every device owner of apps/os/device-owner.h is'),
     'os_hio_irq': ('os_hio_start', 'the owner\'s pin-manager calls and the handler share only atomics and the status register, which the handler alone acknowledges'),
     'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.patch pins it there'),
     'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.patch pins it '

@@ -135,7 +135,7 @@ int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
         clock_bytes(32);
         now_us+=1;
         level();
-        if(gic_enabled&&(isr&ier)){++irqs;os_spi_irq3();}
+        if(gic_enabled&&(isr&ier)){++irqs;os_spi_irq_3();}
         else if(!(tcr&0x80000000u)||stall_at>=0)break;
     }
     if(ready(context))return 1;

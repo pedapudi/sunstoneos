@@ -412,6 +412,7 @@ static int run_op(void *p)
     const uint64_t started=os_owner_now_us();
     done.prepare_us=(uint32_t)(started-called);
     os_owner_wr(DI_START,1);
+    SS_STACK_TARGET(os_owner.ready,finished);
     if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,finished),NULL,started+run_bound_us(&j))&&
        atomic_exchange_explicit(&di.armed,0,memory_order_acq_rel)){
         /* No finish: the vendor's recovery (di_drv_wait4finish) pulses the engine's own reset and clears the finish.
@@ -453,10 +454,6 @@ int os_deinterlace_task_privileged(void (*entry)(void *),void *context){return !
 int os_deinterlace_pins(struct a733_pin_handoff *pins){(void)pins;return 1;}
 int os_deinterlace_start(void)
 {
-    SS_STACK_TARGET(os_owner.op,open_op);
-    SS_STACK_TARGET(os_owner.op,run_op);
-    SS_STACK_TARGET(os_owner.op,close_op);
-    SS_STACK_TARGET(os_owner.ready,finished);
     /* The row is registered before the power service first runs; the owner's first open requests it. */
     if(!os_owner_domain_register(&di.domain,&owner,1,OWNER_ID))return 0;
     owner.task=os_guarded_task_create_affinity(deinterlace_task,"os-deinterlace",2048,NULL,4,&owner_tcb,1);
@@ -467,12 +464,14 @@ int ss_deinterlace_open(void)
 {
     if(!os_service_started(OS_SERVICE_DEINTERLACE)){
         (void)os_service_open(OS_SERVICE_DEINTERLACE);os_service_ready(OS_SERVICE_DEINTERLACE);}
+    SS_STACK_TARGET(os_owner.op,open_op);
     return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,open_op),NULL);
 }
 int ss_deinterlace_run(const struct ss_deinterlace_job *job,struct ss_deinterlace_done *done)
 {
     if(!job)return -1;
     struct run_args a={job,done};
+    SS_STACK_TARGET(os_owner.op,run_op);
     return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,run_op),&a);
 }
 int ss_deinterlace_info(struct ss_deinterlace_info *info)
@@ -481,4 +480,8 @@ int ss_deinterlace_info(struct ss_deinterlace_info *info)
     *info=(struct ss_deinterlace_info){di.ip_version,di.open?MODULE_HZ:0,di.fault,di.fault_detail};
     return 1;
 }
-int ss_deinterlace_close(void){return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,close_op),NULL);}
+int ss_deinterlace_close(void)
+{
+    SS_STACK_TARGET(os_owner.op,close_op);
+    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,close_op),NULL);
+}

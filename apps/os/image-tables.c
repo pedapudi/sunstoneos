@@ -159,7 +159,7 @@ extern void os_video_encode_irq(void);
 extern void os_usb0_irq(void);
 extern void os_typec_irq(void);
 extern void os_adc_irq(void);
-extern void os_spi_irq3(void);
+extern void os_spi_irq_3(void);
 extern void os_deinterlace_irq(void);
 const struct a733_irq_route a733_irq_routes[] = {
     {71,0,0xd8,os_thermal_irq},
@@ -230,7 +230,7 @@ const struct a733_irq_route a733_irq_routes[] = {
     /* GPADC0 (GIC_SPI 38): its owner enables the line only while an open waits for the first conversions (apps/os/adc.c). */
     {70,0,0xd8,os_adc_irq},
     /* SPI3 (GIC_SPI 27), the header's SPI: its owner enables the line at open (apps/os/spi.c). */
-    {59,0,0xd8,os_spi_irq3},
+    {59,0,0xd8,os_spi_irq_3},
     /* DI301 (GIC_SPI 52): its owner enables the line from the open to the close (apps/os/deinterlace.c). */
     {84,0,0xd8,os_deinterlace_irq},
 #ifdef SUNSTONE_A733_HW_FACTS

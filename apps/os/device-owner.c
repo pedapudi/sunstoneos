@@ -181,8 +181,6 @@ static int supply_ended(void *unused)
 static int row_answered(void *row){return a733_power_domain_state(row)!=A733_POWER_ROW_PENDING;}
 int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t owner_id)
 {
-    SS_STACK_TARGET(os_owner.ready,supply_ended);
-    SS_STACK_TARGET(os_owner.ready,row_answered);
     if(!d||!o||!a733_power_domain_row_init(&d->row,&providers.domains,domain,owner_id,&d->rail))return 0;
     d->row.wake=SS_STACK_BIND(a733_power_domain_row.wake,domain_wake);
     d->row.wake_context=(void *)o;
@@ -220,11 +218,13 @@ int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *d
     }
     /* The owner verifies DCDC2 once per boot and wakes every row when it publishes the result, within the bound the
      * owner's header derives (a733_power_supply_deadline). */
+    SS_STACK_TARGET(os_owner.ready,supply_ended);
     (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,supply_ended),NULL,
         a733_power_supply_deadline(&providers.domains,OS_NO_DEADLINE_US));
     const unsigned w=a733_power_authority_load(&providers.shared.rails.authority);
     if(!(w&A733_POWER_DCDC2_VERIFIED)){*detail=3u<<24|w;return 0;}
     if(!a733_power_domain_request(&d->row,1)){*detail=4u<<24;return 0;}
+    SS_STACK_TARGET(os_owner.ready,row_answered);
     (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,row_answered),&d->row,
         a733_power_row_deadline(&providers.domains,os_owner_now_us(),OS_NO_DEADLINE_US));
     const enum a733_power_row_state s=a733_power_domain_state(&d->row);

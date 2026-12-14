@@ -93,7 +93,7 @@ static void irq(struct port *p)
     atomic_store_explicit(&p->ended,1,memory_order_release);
     os_owner_notify_from_isr(&owner);
 }
-void os_spi_irq3(void){irq(&ports[3]);}
+void os_spi_irq_3(void){irq(&ports[3]);}
 
 /* --- owner ---------------------------------------------------------------------------------------------------------- */
 static void note(struct port *p,unsigned step,uint32_t detail){if(!p->fault){p->fault=step;p->fault_detail=detail;}}
@@ -195,6 +195,7 @@ static int transfer_op(void *a)
         taskENTER_CRITICAL();
         arm(p);
         taskEXIT_CRITICAL();
+        SS_STACK_TARGET(os_owner.ready,ended);
         if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,ended),p,until))break;
     }
     /* The transaction outlived its bound: the controller is reset, and the port must be opened again. The interrupt runs
@@ -238,10 +239,6 @@ int os_spi_pins(struct a733_pin_handoff *pins)
 }
 int os_spi_start(void)
 {
-    SS_STACK_TARGET(os_owner.op,open_op);
-    SS_STACK_TARGET(os_owner.op,transfer_op);
-    SS_STACK_TARGET(os_owner.op,close_op);
-    SS_STACK_TARGET(os_owner.ready,ended);
     owner.task=os_guarded_task_create_affinity(spi_task,"os-spi",2048,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }
@@ -253,6 +250,7 @@ int ss_spi_open(unsigned port,const struct ss_spi_config *config)
     if(!routed(port)||!config)return -1;
     if(!os_service_started(OS_SERVICE_SPI)){(void)os_service_open(OS_SERVICE_SPI);os_service_ready(OS_SERVICE_SPI);}
     struct open_args a={port,config};
+    SS_STACK_TARGET(os_owner.op,open_op);
     return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,open_op),&a);
 }
 int ss_spi_transfer(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *rx,uint32_t rx_bytes,uint32_t flags,
@@ -263,6 +261,7 @@ int ss_spi_transfer(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *r
     if(flags&SS_SPI_DUPLEX){if(tx_bytes!=rx_bytes)return -1;kind=A733_SPI_FULL_DUPLEX;}
     else kind=!rx_bytes?A733_SPI_WRITE:!tx_bytes?A733_SPI_READ:A733_SPI_WRITE_READ;
     struct transfer_args a={port,{.kind=kind,.tx=tx,.rx=rx,.tx_bytes=tx_bytes,.rx_bytes=rx_bytes},timeout_us};
+    SS_STACK_TARGET(os_owner.op,transfer_op);
     return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,transfer_op),&a);
 }
 int ss_spi_info(unsigned port,struct ss_spi_info *info)
@@ -276,5 +275,6 @@ int ss_spi_info(unsigned port,struct ss_spi_info *info)
 int ss_spi_close(unsigned port)
 {
     if(!routed(port))return -1;
+    SS_STACK_TARGET(os_owner.op,close_op);
     return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,close_op),&port);
 }

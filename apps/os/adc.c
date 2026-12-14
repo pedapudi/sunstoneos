@@ -132,6 +132,7 @@ static int open_op(void *p)
      * slowest period, and first_conversion_us reports what each open took, so the first board run can replace it with
      * a measured value. */
     const uint64_t rounds=(uint64_t)(SS_ADC_CHANNELS+1u)*period/24u;
+    SS_STACK_TARGET(os_owner.ready,all_seen);
     if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,all_seen),NULL,started+10000u+rounds)){
         note(F_FIRST,atomic_load_explicit(&adc.seen,memory_order_acquire));(void)stop();return -1;}
     adc.first_us=(uint32_t)(os_owner_now_us()-started);
@@ -165,10 +166,6 @@ int os_adc_task_privileged(void (*entry)(void *),void *context){return !context&
 int os_adc_pins(struct a733_pin_handoff *pins){(void)pins;return 1;}
 int os_adc_start(void)
 {
-    SS_STACK_TARGET(os_owner.op,open_op);
-    SS_STACK_TARGET(os_owner.op,read_op);
-    SS_STACK_TARGET(os_owner.op,close_op);
-    SS_STACK_TARGET(os_owner.ready,all_seen);
     owner.task=os_guarded_task_create_affinity(adc_task,"os-adc",1024,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }
@@ -177,12 +174,14 @@ int ss_adc_open(uint32_t channels,uint32_t source_ohms)
 {
     if(!os_service_started(OS_SERVICE_ADC)){(void)os_service_open(OS_SERVICE_ADC);os_service_ready(OS_SERVICE_ADC);}
     struct open_args a={channels,source_ohms};
+    SS_STACK_TARGET(os_owner.op,open_op);
     return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,open_op),&a);
 }
 int ss_adc_read(uint32_t channels,uint16_t code[SS_ADC_CHANNELS])
 {
     if(!code)return -1;
     struct read_args a={channels,code};
+    SS_STACK_TARGET(os_owner.op,read_op);
     return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,read_op),&a);
 }
 int ss_adc_info(struct ss_adc_info *info)
@@ -191,4 +190,8 @@ int ss_adc_info(struct ss_adc_info *info)
     *info=(struct ss_adc_info){adc.open?adc.channels:0,adc.acquire,adc.period,adc.first_us,adc.fault,adc.fault_detail};
     return 1;
 }
-int ss_adc_close(void){return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,close_op),NULL);}
+int ss_adc_close(void)
+{
+    SS_STACK_TARGET(os_owner.op,close_op);
+    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,close_op),NULL);
+}
