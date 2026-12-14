@@ -1,8 +1,8 @@
-/* large-region-test: a 1 GiB region loaded from the card, read at EL0 in the application's own address space
- * (docs/designs/large-app-regions.md). It waits for /sunstone-test/sunstone-region-test.bin (512 MiB, the
+/* large-region-test: a 1 GiB region loaded from the card (docs/designs/large-app-regions.md). It waits for /sunstone-test/sunstone-region-test.bin (512 MiB, the
  * stream of tools/region_test_file.py) to load, then reads the region with the 128-byte vector loads of
  * apps/dram-bandwidth/kernel.c and times the passes with the 24 MHz counter. It also times the task switch
- * between a task in its space and one in none. When the file is absent, the loader fails, or the digest
+ * between two application tasks and between an application task and an untagged one; every task runs in the
+ * kernel's table, so the two figures measure the same switch. When the file is absent, the loader fails, or the digest
  * differs, it reports that and returns normally; it runs the measurements as soon as the file is there.
  *
  * The bandwidth is a figure only for an image at the approved top operating points (run it in the OS image
@@ -108,7 +108,7 @@ void large_region_main(const struct ss_grant *grant)
     size_t bytes;
     const uint64_t *base = ss_large_base(LARGE_REGION_LARGE_WEIGHTS, &bytes);
     if (!base || bytes != (1u << 30)) ss_fail(0x1e01);
-    /* The task switch with and without a TTBR0 write. */
+    /* The task switch between two tagged tasks and between a tagged and an untagged task. */
     main_handle = xTaskGetCurrentTaskHandle();
     peer_handle = xTaskCreateStaticAffinitySet(peer, "peer", 512, NULL, 3, peer_stack, &peer_state, (UBaseType_t)1 << grant->main_core);
     ss_large_attach(peer_handle);

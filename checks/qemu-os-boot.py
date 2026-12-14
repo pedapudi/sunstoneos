@@ -54,7 +54,8 @@ OBJCOPY = '/usr/lib/llvm-21/bin/llvm-objcopy'
 
 
 def freertos_dir():
-    found = sorted((CACHE / 'sources').glob('FreeRTOS-Kernel-*'))
+    # The source cache keeps a digest file beside the unpacked tree (FreeRTOS-Kernel-<commit>.sha256).
+    found = sorted(p for p in (CACHE / 'sources').glob('FreeRTOS-Kernel-*') if p.is_dir())
     assert len(found) == 1, 'the pinned FreeRTOS kernel source is missing from the source cache'
     return found[0]
 
@@ -1082,25 +1083,19 @@ def main():
         c.require(4_000_000 <= int(c.failure['t_us']) < 4_300_000, 'the stop came at %s us' % c.failure['t_us'])
     c.require(c.main is None, 'the application started with the transport silent')
 
-    # 8. A data abort at EL0 (the failure return's admission, apps/os/cpu-return-el0.S): the real
-    # translation fault reaches the EL1 vector, which abandons the task on a reserved stack. The
-    # board's function records the application failure with the exception class, the faulting
-    # address and the faulting instruction, and suspends the task. The other cores go on until the
-    # monitor ends the run, with no unhandled-exception report.
-    c = run_case('el0-data-abort', el0_elf, scenario(usb_ready_ms=usb_delay_ms))
-    c.failed_with('APPLICATION', 0xe24)
-    c.require('EXCEPTION' not in c.output, 'the vector did not admit the EL0 exception')
+    # 8. A data abort in an application task. The task runs at EL1, so the fault is an EL1 exception: the vector reports
+    # it with the syndrome, the faulting instruction and the address, and the board stops (status 4).
+    c = run_case('application-data-abort', el0_elf, scenario(usb_ready_ms=usb_delay_ms))
     c.require(c.main is not None and c.main['name'] == 'el0-abort' and c.main['core'] == '2', 'the application did not start')
-    c.require(int(c.failure['value'], 16) == 0x7a000000, 'the record holds the address %s' % c.failure['value'])
-    # Bit 31 marks a return address, bits 30:16 hold ESR bits 14:0 (WnR and a level 2 translation fault: 0x46).
-    c.require(int(c.failure['site'], 16) == 0x80464e24, 'the record holds the site %s' % c.failure['site'])
+    exception = lines(c.output, 'EXCEPTION')
+    c.require(c.status == 4 and len(exception) == 1, 'no exception report (status %d)' % c.status)
+    # EC 0x25: a data abort taken without a change of exception level; WnR and a level 2 translation fault (0x46).
+    c.require(int(exception[0]['ESR'], 16) == 0x96000046 and int(exception[0]['FAR'], 16) == 0x7a000000,
+              'the exception report differs: %s' % exception[0]['line'])
     symbol = [x for x in host.ELFFile(open(el0_elf, 'rb')).get_section_by_name('.symtab').iter_symbols()
               if x.name == 'el0_abort_main'][0]
-    c.require(symbol['st_value'] <= int(c.failure['caller'], 16) < symbol['st_value'] + symbol['st_size'],
-              'the faulting instruction %s lies outside the application main' % c.failure['caller'])
-    c.require(c.failure['core'] == '2', 'the fault was taken on core %s' % c.failure['core'])
-    state = lines(c.output, 'APP-TASK-STATE')
-    c.require(state and state[0]['state'] == '3', 'the faulting task is not suspended: %s' % state)
+    c.require(symbol['st_value'] <= int(exception[0]['ELR'], 16) < symbol['st_value'] + symbol['st_size'],
+              'the faulting instruction %s lies outside the application main' % exception[0]['ELR'])
     c.require(c.finished is None, 'the application went on past the fault')
 
     # 8a. C11 thread_local at EL0 (checks/qemu-os/thread-local-main.c): two tasks on core 2 switch at every tick
@@ -1331,11 +1326,15 @@ def main():
               'upper memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
 
     # The main stack's virtual span starts above installed DRAM and leaves its first page unmapped.
+    # The main task runs at EL1 on SP_EL0: its first store into the guard faults, and the vector, which checks SP_EL0 at
+    # every exception taken from a task, reports a stack pointer in the guard page (status 6).
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    guard = int(c.failure['value'], 16)
+    violation = lines(c.output, 'SP-EL0-VIOLATION')
+    c.require(c.status == 6 and len(violation) == 1 and violation[0]['core'] == '2',
+              'no stack-pointer report from the main task (status %d)' % c.status)
+    guard = int(violation[0]['SP_EL0'], 16)
     guard_base = host.memory_layout.record()['upper_area'][1]
-    c.require(guard_base <= guard < guard_base + 4096, 'FAR %#x is outside the stack guard page' % guard)
+    c.require(guard_base <= guard < guard_base + 4096, 'SP_EL0 %#x is outside the stack guard page' % guard)
     c = run_case('main-stack-exceeds-one-block', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(4), '4G')
     c.clean()
     c = run_case('main-stack-exceeds-free-memory', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(5), '4G')
