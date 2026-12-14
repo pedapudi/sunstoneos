@@ -761,7 +761,7 @@ regression. Re-run the lock, watchdog and DMA host checks.
 ### Keep service tasks off recognition cores
 
 **Findings:** `usb-4` (low), `supervisor-apps-12` (low).
-**Files:** [apps/board/main.c](../../apps/board/main.c),
+**Files:** apps/board/main.c,
 [drivers/usb/a733_typec.c](../../drivers/usb/a733_typec.c),
 [include/a733_typec.h](../../include/a733_typec.h),
 [drivers/i2c/a733_twi.c](../../drivers/i2c/a733_twi.c).
@@ -838,7 +838,7 @@ session spends moving evidence, and they gate devices that later feed mimus.
 **Files:** [drivers/usb/diagnostic.c](../../drivers/usb/diagnostic.c),
 [drivers/usb/tusb_config.h](../../drivers/usb/tusb_config.h),
 [patches/tinyusb-a733-dcd.patch](../../patches/tinyusb-a733-dcd.patch),
-[apps/board/usb0.c](../../apps/board/usb0.c),
+apps/board/usb0.c,
 [apps/camera/usb0.c](../../apps/camera/usb0.c),
 [apps/h264/stream-usb.c](../../apps/h264/stream-usb.c),
 [apps/gpu-display/usb.c](../../apps/gpu-display/usb.c),
@@ -1240,7 +1240,7 @@ accesses; the existing QEMU kernel and board fixtures.
 **Finding:** `usb-9` (low).
 **Files:** [drivers/usb/a733_xhci.c](../../drivers/usb/a733_xhci.c),
 [drivers/usb/a733_xhci_tinyusb.c](../../drivers/usb/a733_xhci_tinyusb.c),
-[apps/board/client.c](../../apps/board/client.c).
+apps/board/client.c.
 
 **Current behavior.** In polling mode the USB host owner calls
 `a733_usb2_native_poll` once per tick. Each call performs one xHCI event or one
@@ -1264,7 +1264,7 @@ mass-storage enumeration plus a 64-sector read before and after.
 ### Repeat transport steps while they progress
 
 **Finding:** `radio-net-2` (medium).
-**Files:** [apps/board/main.c](../../apps/board/main.c),
+**Files:** apps/board/main.c,
 [drivers/net/a733_radio_session.c](../../drivers/net/a733_radio_session.c),
 [drivers/net/aic8800_sdio_transport.c](../../drivers/net/aic8800_sdio_transport.c),
 [drivers/storage/sunxi_sdio.c](../../drivers/storage/sunxi_sdio.c).
@@ -1275,7 +1275,7 @@ record parse. At the current 1-bit 400 kHz bus (about 50 KB/s), the bus itself
 is the throughput limit, so the 16-word budget does not bind. The tick costs
 time around small control steps, mainly the 2880 Bluetooth patch-table word
 writes. The cold bootstrap's bus time alone is about 43 s, longer than the 40 s
-bootstrap deadline in [apps/board/radio_profile.c](../../apps/board/radio_profile.c).
+bootstrap deadline in apps/board/radio_profile.c.
 
 **Proposed change.** Report "made progress" or "waiting" from the transport and
 dispatcher. In the radio owner, repeat the session poll while it progresses,

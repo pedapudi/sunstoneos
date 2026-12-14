@@ -271,14 +271,11 @@ The root option `A733_NPU_SUPERVISED=ON` instead selects
 retained resources until full board power removal. It still requires the pinned
 model, input and reference files and real platform admission.
 
-The [native board application](board-application.md) is available as
-`sunstone-a733-board` when `SUNSTONE_RSN_DIR` and `SUNSTONE_NETWORK_C_HEADERS`
-identify the authenticated supplicant source and freestanding C headers. It links USB0 output, USB2 host reads and native radio
-startup. The default mode requires qualified hardware-watchdog admission.
-`SUNSTONE_BOARD_SUPERVISED=ON` selects the separate mode that leaves the watchdog
-disabled and retains resources until manual power removal. Both modes require
-real memory and power admission before physical execution; see the
-[supervised board procedure](board-application.md).
+The OS image builds on the board composition of `cmake/a733-board.cmake` (the
+shared providers, USB, Type-C and the radio), which needs `SUNSTONE_RSN_DIR` and
+`SUNSTONE_NETWORK_C_HEADERS` to identify the authenticated supplicant source and
+freestanding C headers, and `SUNSTONE_BOARD_SUPERVISED=ON` for its supervised boot.
+That composition has no image of its own.
 
 The application profiles built from the supervised board, such as
 `SUNSTONE_A733_PWM`, `SUNSTONE_A733_STORAGE_READ` and `SUNSTONE_A733_THERMAL`,

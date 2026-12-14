@@ -86,7 +86,7 @@ EL1 progress calls use SVC `0x5c0d`; EL3 progress writes directly.
 The last-stage word is shared across cores, so later progress can replace it.
 It is not a complete event trace.
 
-[apps/board/main.c](../apps/board/main.c) implements `board_fail_at()` and
+[apps/os/main.c](../apps/os/main.c) implements `board_fail_at()` and
 `board_fail_note()`. An atomic claim selects the first software failure before
 closing admission. SVC `0x5c0e` stores its group, source line or detail, caller
 and value in the RTC failure words. Later failures preserve that record.

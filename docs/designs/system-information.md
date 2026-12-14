@@ -204,7 +204,7 @@ Start records use a linear prefix sized from the image's declared boot events an
 the end of startup and retain it for this boot. Runtime records wrap in the per-core rings. `dmesg` starts with
 the sealed prefix and the oldest retained runtime record even on the first login hours later. Overflow or an
 oversized record produces a counted gap. Earlier ROM output is outside this capture. RTC breadcrumbs continue to
-carry reset-surviving progress and fault state. [Board start](../../apps/board/main.c) · [RTC breadcrumbs](../../include/sunstone_crumb.h)
+carry reset-surviving progress and fault state. [Board start](../../apps/os/main.c) · [RTC breadcrumbs](../../include/sunstone_crumb.h)
 
 An image with SSH reserves 4,096 live log bytes per core by default. The one-minute system-information workload
 opens 22 SSH connections. Each first-attempt login uses 88 bytes. A peer disconnect uses 56 bytes and a TCP EOF uses

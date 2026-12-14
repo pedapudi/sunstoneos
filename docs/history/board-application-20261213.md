@@ -94,7 +94,7 @@ loading moves about 2.04 MB over the bus because the engine pads each
 patch-table write to a 512-byte block, so it needs at least 46.7 seconds at the
 admitted one-bit 400 kHz SDIO rate. The four-second watchdog therefore requires
 renewal during radio startup. That load also exceeds the forty-second bootstrap
-bound described below; [the radio component](board-radio.md) records the
+bound described below; [the radio component](../board-radio.md) records the
 budget check and the resulting restriction on board tests.
 
 The radio supervisor uses the existing hardware reload mechanism. Only an
@@ -140,7 +140,7 @@ linker.
 
 Physical execution requires qualified boot, memory and power admission,
 independent watchdog recovery, the populated switch identity, a suitable
-high-speed storage device on TYPEC24 and observable USB0 output. Radio additionally requires the [native radio profile](board-radio.md), matching
+high-speed storage device on TYPEC24 and observable USB0 output. Radio additionally requires the [native radio profile](../board-radio.md), matching
 read-only firmware spans, qualified CE raw-source characterization and startup
 for the actual silicon and health-enable epoch, an access point and a fixed TCP
 peer. Missing qualification refuses construction. No board operation, reset or
@@ -239,7 +239,7 @@ selected operation: selection two reports USB0/provider service; selection three
 would require a verified TCP response, but that response belonged to the full
 station's exchange, which ran on the removed FreeRTOS+TCP service. Admission now
 refuses a full-station profile, so no admitted profile produces it
-([board radio](board-radio.md)).
+([board radio](../board-radio.md)).
 Selections zero and one require the copied sector. Independent watchdog behavior is not part of this experiment.
 
 The software-only supervised checkpoint is retained under
@@ -270,7 +270,7 @@ USB and FEL boundaries and a private host lock; they establish no physical resul
 An application image supplies `board_application_task_privileged`,
 `board_application_pins` and `board_application_start`; `main.c` calls them
 at fixed points. A single-application image defines them itself. The
-[integrated OS image](os-image.md) has its own `apps/os/main.c`, which calls
+[integrated OS image](../os-image.md) has its own `apps/os/main.c`, which calls
 the same hooks (`apps/os/start.c`).
 `board_session_sealed` returns the complete sealed session span for a board
 image whose session extends the 592-byte board prefix.

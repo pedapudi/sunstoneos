@@ -2,8 +2,7 @@
 
 Status: **the USB0 device, Type-C and GPIO power owners wait on their events
 (host-checked); nothing here is measured on the board**. The scope is the PMIC, USB0, Type-C, GPIO power and supervisor tasks
-assembled from [`apps/board/main.c`](../../apps/board/main.c) and
-[`apps/os/main.c`](../../apps/os/main.c). Radio waits have a separate
+assembled in [`apps/os/main.c`](../../apps/os/main.c). Radio waits have a separate
 owner. The legacy USB diagnostic adapter remains in scope as a separate path.
 
 ## Idle wake rates

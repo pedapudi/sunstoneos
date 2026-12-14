@@ -2258,7 +2258,7 @@ to the stated scope:
   The [radio entropy provider](radio-entropy.md) connects asynchronous crypto
   engine requests to a bounded buffer for copied network random bytes. Shared
   engine faults invalidate buffered bytes; focused checks and native compilation
-  pass. The [native board application](board-application.md) connects actual
+  pass. The [native board application](history/board-application-20261213.md) connects actual
   platform identity, radio startup, entropy, association and a bounded TCP client.
   A boot-CPU-only image now retains all four USB/radio workload selectors.
   Fifteen actual startup cases, nine host cases and native session-identity
@@ -3189,7 +3189,7 @@ to the stated scope:
   are recorded in the image guide. Full Type-C detach needs a new admitted
   session. Focused checks cover attachment, independent power cutoff,
   mass-storage enumeration, copied sector reads, malformed responses,
-  cancellation and disconnects. The [native board application](board-application.md)
+  cancellation and disconnects. The [native board application](history/board-application-20261213.md)
   connects startup, separate Type-C tasks, host reads and simultaneous USB0
   output. A supervised mode retains resources until manual power removal;
   USB0-only and USB0-with-radio selections can run without a powered host
