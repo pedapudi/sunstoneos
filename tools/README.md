@@ -176,14 +176,10 @@ file and every pinned dependency path (`checks/image_dependencies.py` derives
 them from `sources.lock.json`); it refuses with the fetch command when one is
 missing, and a `-D` option of yours replaces the pinned one.
 
-`session.py build IMAGE --out DIR` writes the typed board session of an image to
-`DIR/template/session.bin`, from the image's own symbols, the run's options (`--input`, `--output`, `--large`,
-`--run-us`, `--return-reserve-us`, `--result-bytes`, `--device`) and the
-board facts in `session-facts.json`. It grants the devices that `--device` names and the image can serve. `session.py check DIR [--admit]` decodes it
-and runs the image's EL3 admission. `board.py submit IMAGE --template
-DIR/template ... --wait` queues the run, waits, and prints the outcome, stage,
-first failure and decoded summary. [The runner document](../docs/board-runner.md)
-gives the four commands in order. Do not write packaging or configure scripts
+`board.py submit IMAGE --input [NAME=]PATH ... --wait` queues the run: the runner puts each input on a FAT32 bench
+volume (`fat32_image.py`) as `/input/NAME`, uploads it with the image and the contract, and launches the image
+(`apps/os/bench-launch.c`); it waits, and prints the outcome, stage, first failure and decoded summary.
+[The runner document](../docs/board-runner.md) gives the commands in order. Do not write packaging or configure scripts
 under the build cache.
 
 `clean-generated.py` deletes generated files under the build cache, the trash

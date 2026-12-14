@@ -2150,7 +2150,7 @@ to the stated scope:
   mid-recognition cancellation suppresses copied output. Outgoing composition,
   native USB audio framing, physical headset operation and inference timing
   remain unqualified. The earlier identification evidence remains valid.
-  [Startup binding](board-session-seal.md) now retains authenticated session and
+  Startup binding (`docs/board-session-seal.md`, removed on 2026-12-13) now retains authenticated session and
   Bluetooth profile copies before SID and provider access. The board and headset
   images and 15 focused binding cases pass. The recognition-enabled image also
   links, and one focused case verifies its retained model-configuration handoff.
