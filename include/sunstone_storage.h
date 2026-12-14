@@ -37,6 +37,34 @@ int ss_file_remove(const char *path);
 /* Replaces to when it exists. */
 int ss_file_rename(const char *from, const char *to);
 
+/* The microSD card as a block device, on a bench boot. There the volume above is the runner's image in DRAM and the OS
+ * does not open the card, so an application may: to install files on the card's FAT32 partition with its own FAT32 code
+ * (fat32_rw.h), to test that code on the card, or to install a boot slot or the monitor package. The writes go through the
+ * card's write fence (include/a733_storage_fence.h): the FAT32 partition alone, and below it only the window that
+ * ss_card_boot_begin opens. On a card boot the storage service has the card's partition mounted, and a second writer could
+ * not keep that volume consistent: the open returns -EBUSY.
+ *
+ * ss_card_open opens the card and fills *device for fwr_mount or raw sector reads and writes. region, when not NULL, is a
+ * flush buffer (64-byte aligned, at least 4 KiB, a multiple of 512, from ss_memory_acquire) that the controller then
+ * writes from without a copy. 2 with the partition writable, 1 read-only (the card's table gives no fence), -ENODEV when
+ * the card did not open, -EBUSY on a card boot or a second open, -EINVAL. One open per run; the OS closes the card when
+ * it stops, after the application has unmounted what it mounted. */
+struct fwr_device;
+int ss_card_open(void *region, size_t bytes, struct fwr_device *device);
+/* A boot update, after ss_card_open: begin opens one target's window, SS_CARD_SLOT_A, SS_CARD_SLOT_B or SS_CARD_MONITOR (the
+ * TOC1 package with stage 2): its header sector (8192, 16384 or 32800) and the payload extent [first, first + sectors),
+ * which must lie in the slots' area 40960..139263 or, for the monitor, 32801..40959. write writes whole sectors inside that
+ * window and nothing else; end closes it. Sector 0 and the first stage at sector 16 are never opened. The boot chain
+ * stays recoverable only if the caller writes each header sector last (docs/designs/card-boot.md, "Writing and removing
+ * the first stage"); apps/card-install does. Each returns 1 on success, 0 otherwise. */
+#define SS_CARD_SLOT_A 0u
+#define SS_CARD_SLOT_B 1u
+#define SS_CARD_MONITOR 2u
+#define SS_CARD_HEADERS {UINT64_C(8192), UINT64_C(16384), UINT64_C(32800)}   /* each target's header sector, in target order */
+int ss_card_boot_begin(unsigned target, uint64_t first, uint64_t sectors);
+int ss_card_boot_write(uint64_t sector, uint32_t count, const void *data);
+int ss_card_boot_end(void);
+
 /* CPU time of the SD owner task: wall time since the first call, time spent asleep (waiting for the interrupt, a timer or
  * a request), and the number of wakes. Busy time is the difference; preemption by other tasks counts as busy. */
 /* irq_cores, owner_cores and caller_cores are bit masks of the cores that took the SD0 interrupt, ran the owner task, and

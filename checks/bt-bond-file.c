@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#include "bond_card.h"
+#include "bond_store.h"
+#include "storage-file-calls.h"
 #include "bt_le_security.h"
 #include "sunstone_app.h"
 #include "sunstone_bonds.h"
@@ -58,67 +59,13 @@ static void require_empty_le_table(void)
     }
 }
 
-/* The application defines its one file system in bond_disk.c, which this check of the card store does not link. */
-struct ss_fs bond_files;
-static const uint8_t bounds[] = {'S', 'S', 'B', 'W', '0', '0', '0', '4'};
-static struct fwr_device card;
-static int opened, writable, registered;
+/* The card image mounted read-write for the save phase and read-only for the restore phase's process. */
+static struct fwr_volume volume;
+static struct ss_fs files;
+static uint8_t file_buffer[FWR_SECTOR] __attribute__((aligned(64)));
+static uint8_t *cluster, *fat;
+static int writable;
 static uint64_t written;
-static void *arena;
-
-int ss_storage_enable(const void *blob, size_t bytes)
-{
-    assert(!opened && !registered && bytes == sizeof(bounds) && !memcmp(blob, bounds, bytes));
-    opened = writable = 1;
-    return 1;
-}
-
-int ss_storage_open_read(void)
-{
-    assert(!opened && !registered);
-    opened = 1;
-    return 1;
-}
-
-int ss_storage_region(void *base, size_t bytes)
-{
-    assert(opened && writable && !registered && base == arena);
-    assert((uintptr_t)base % 64 == 0);
-    assert(bytes == 4096);
-    registered = 1;
-    return 1;
-}
-
-int ss_storage_device(struct fwr_device *device)
-{
-    assert(opened);
-    *device = card;
-    return 1;
-}
-
-int ss_storage_close(void)
-{
-    assert(opened && writable == registered);
-    opened = 0;
-    return 1;
-}
-
-int ss_memory_acquire(uint64_t bytes, unsigned access, void **out)
-{
-    assert(!arena && access == (SS_MEMORY_READ | SS_MEMORY_WRITE));
-    assert(posix_memalign(&arena, 64, bytes) == 0);
-    memset(arena, 0, bytes);
-    *out = arena;
-    return 0;
-}
-
-int ss_memory_release(void *address)
-{
-    assert(address == arena && !opened);
-    free(arena);
-    arena = NULL;
-    return 0;
-}
 
 static int card_read(void *context, uint64_t lba, uint32_t count, uint8_t *bytes)
 {
@@ -131,9 +78,59 @@ static int card_write(void *context, uint64_t lba, uint32_t count, const uint8_t
 {
     const int disk = *(const int *)context;
     const size_t length = (size_t)count * FWR_SECTOR;
-    assert(opened && writable && registered && (fcntl(disk, F_GETFL) & O_ACCMODE) == O_RDWR);
+    assert(writable && (fcntl(disk, F_GETFL) & O_ACCMODE) == O_RDWR);
     written += length;
     return pwrite(disk, bytes, length, (off_t)(lba * FWR_SECTOR)) == (ssize_t)length;
+}
+
+static void mount(const struct fwr_device *card)
+{
+    uint8_t probe[FWR_SECTOR] __attribute__((aligned(64)));
+    uint64_t first, sectors;
+    size_t cluster_bytes, bitmap_bytes;
+    assert(!fwr_probe(card, probe, &first, &sectors, &cluster_bytes, &bitmap_bytes));
+    cluster = aligned_alloc(64, cluster_bytes);
+    fat = aligned_alloc(64, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
+    assert(cluster && fat);
+    const struct fwr_config config = {
+        .device = *card, .base = first, .sectors = sectors,
+        .cluster_buffer = cluster, .cluster_buffer_bytes = cluster_bytes,
+        .fat_window = fat, .grow_bytes = cluster_bytes,
+    };
+    assert(!fwr_mount(&volume, &config));
+    assert(!ss_fs_init_files(&files, &volume, file_buffer, FWR_SECTOR, 1));
+    storage_file_volume = &files;
+}
+
+/* The LE HID case's store (apps/bluetooth-check/bond_store.c): one key record, as a BONDED event carries it, in memory
+ * and in a volume file that the restore phase reads back in a fresh process through the storage service's file calls. */
+static const char store_path[] = "/BSTORE.BIN";
+
+static void store_save(void)
+{
+    struct ss_ble_bond_record le = le_bond(3);
+    assert(bond_store_load(NULL) == -ENOENT);
+    assert(!bond_store_save(NULL, &le));
+    assert(!bond_store_load(NULL));
+    assert(!memcmp(&le.bond, &ss_ble.bond_storage[0], sizeof(le.bond)));
+    bond_store_close();
+    assert(bond_store_load(NULL) == -ENOENT);
+    assert(ss_ble_bonds_clear() == 1);
+    assert(!bond_store_absent(store_path));
+    assert(!bond_store_save(store_path, &le));
+    assert(bond_store_absent(store_path) == -EEXIST);
+    assert(bond_store_save(store_path, &le) == -EEXIST);
+}
+
+static void store_restore(void)
+{
+    require_empty_le_table();
+    assert(!bond_store_load(store_path));
+    const struct ss_ble_bond_record expected = le_bond(3);
+    assert(!memcmp(&expected.bond, &ss_ble.bond_storage[0], sizeof(expected.bond)));
+    assert(bond_store_load(corrupt_path) == -EBADMSG);   /* two records, not one */
+    assert(bond_store_load("/MISSING.BIN") == -ENOENT);
+    assert(ss_ble_bonds_clear() == 1);
 }
 
 static void save(struct ss_fs *fs)
@@ -222,18 +219,25 @@ int main(int argc, char **argv)
     struct stat st;
     assert(disk >= 0 && !fstat(disk, &st) && st.st_size > 0 && st.st_size % FWR_SECTOR == 0);
 
-    card = (struct fwr_device) {
+    const struct fwr_device card = {
         .context = &disk, .read = card_read, .write = card_write,
         .sectors = st.st_size / FWR_SECTOR, .au_sectors = 1,
     };
-    assert(!bond_card_start(bounds, sizeof(bounds), !writing));
+    writable = writing;
+    mount(&card);
+    if (writing) {
+        save(&files);
+        store_save();
+    } else {
+        restore(&files);
+        store_restore();
+    }
+    /* The read-only phase writes nothing: it unmounts only after a save. */
     if (writing)
-        save(&bond_files);
-    else
-        restore(&bond_files);
-    struct fwr_wear wear = {0};
-    assert(!bond_card_close(&wear) && !opened && !arena);
-    assert(wear.bytes_written == written && (written != 0) == writing);
+        assert(!fwr_unmount(&volume));
+    assert((written != 0) == writing);
+    free(cluster);
+    free(fat);
     if (writing)
         assert(!fsync(disk));
     assert(!close(disk));

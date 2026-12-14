@@ -1,8 +1,8 @@
 /* The single SD0 owner task of the OS image (docs/sd-card.md). Every image links the card's write path. A write leaves
  * the controller only inside the card's fence (include/a733_storage_fence.h), which this task builds from the card's own
  * partition table when the card is opened (fence_build): the FAT32 partition, and only when it begins at or after the
- * boot area and the boot slots. A card without such a partition is read-only. A boot-slot update opens that slot's
- * sectors for its duration (os_sd_slot_update_begin).
+ * boot area and the boot slots. A card without such a partition is read-only. A boot update opens one target's sectors
+ * (a slot, or the monitor package) for its duration (os_sd_boot_update_begin).
  *
  * The native adapter admits register access only from the task that opened the card, so one task, the owner, performs
  * every card operation. It serves one mailbox holding at most one request. A write piece fits in the device's admitted
@@ -28,6 +28,8 @@
 #include "sunstone_deadline.h"
 #include "sunstone_storage.h"
 #include "a733_storage_fence.h"
+#include "os-boot.h"
+#include <errno.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -36,7 +38,7 @@
 #include "sunstone_notify.h"
 #define WAIT_INDEX SS_NOTIFY_REQUEST_WAIT   /* notification index a caller sleeps on; index 0 is the owner's */
 
-enum kind { K_READ, K_FENCE, K_UNIT, K_REGION, K_CLOSE, K_TRANSACTION, K_CLASSIFIED_WRITE, K_WRITE_RANGE, K_RELEASE_REGION, K_SLOT_OPEN, K_SLOT_WRITE, K_SLOT_CLOSE };
+enum kind { K_READ, K_FENCE, K_UNIT, K_REGION, K_CLOSE, K_TRANSACTION, K_CLASSIFIED_WRITE, K_WRITE_RANGE, K_RELEASE_REGION, K_BOOT_OPEN, K_BOOT_WRITE, K_BOOT_CLOSE };
 struct request {
     enum kind kind;
     uint64_t sector;
@@ -63,7 +65,7 @@ static const struct os_sd_hw *hw;
 static struct request *active_write; /* The owner alone accesses this pointer. */
 static int is_write(enum kind kind)
 {
-    return kind == K_CLASSIFIED_WRITE || kind == K_WRITE_RANGE || kind == K_SLOT_WRITE;
+    return kind == K_CLASSIFIED_WRITE || kind == K_WRITE_RANGE || kind == K_BOOT_WRITE;
 }
 static atomic_int ready, closed;           /* 0 starting, 1 open, -1 failed */
 static uint32_t unit_sectors;
@@ -75,8 +77,8 @@ extern uint64_t os_sd_mode[5];                  /* apps/os/large_sd.c: the bus s
 
 enum { SD_UNOPENED, SD_STARTING, SD_OPEN, SD_CLOSED, SD_FAILED };
 static atomic_uint storage_state, posting;
-/* Owner-only: 1 once the fence is bound to the card; 1 while a slot update's window is open. */
-static unsigned writes_enabled, slot_open;
+/* Owner-only: 1 once the fence is bound to the card; 1 while a boot update's window is open. */
+static unsigned writes_enabled, boot_open;
 /* Owner-only fields; the supervisor observes one coherent release snapshot.
  * The high word names the write session, the low byte its unsafe phase. */
 static struct {
@@ -181,7 +183,7 @@ int os_sd_quiesce_register(void)
     return os_quiesce_register(&storage_quiesce);
 }
 
-/* The fence for the card in the slot, built from its own sector 0, its size and its CID, with the slot-update window
+/* The fence for the card in the slot, built from its own sector 0, its size and its CID, with a boot update's window
  * when one is open. 0 leaves the card read-only: no FAT32 partition in the table, or one that begins below the boot
  * area's end (A733_STORAGE_FENCE_FLOOR). Stage 26 names that result for the diagnostic words. */
 static size_t fence_build(const struct a733_storage_fence_window *window, uint8_t blob[A733_STORAGE_FENCE_BYTES])
@@ -279,24 +281,24 @@ static void serve(struct request *r)
         if(ok){writes_enabled=1;ok=retirement_enable();}
         break;
     }
-    case K_SLOT_OPEN: case K_SLOT_CLOSE: {
+    case K_BOOT_OPEN: case K_BOOT_CLOSE: {
         /* The window opens only on a card whose fence is bound, one at a time, and closes by binding the fence without
          * it. The filesystem's state is untouched: slot sectors lie outside the partition. */
         uint8_t blob[A733_STORAGE_FENCE_BYTES];
-        const int opening = r->kind == K_SLOT_OPEN;
+        const int opening = r->kind == K_BOOT_OPEN;
         const struct a733_storage_fence_window window = {r->value, r->sector, r->count};
         size_t bytes = 0;
-        ok = writes_enabled && (opening ? !slot_open : slot_open) && (bytes = fence_build(opening ? &window : NULL, blob)) != 0 &&
+        ok = writes_enabled && (opening ? !boot_open : boot_open) && (bytes = fence_build(opening ? &window : NULL, blob)) != 0 &&
             SS_STACK_CALL(os_sd_hw.fence_renew, hw->fence_renew)(blob, bytes);
-        if (ok) slot_open = (unsigned)opening;
+        if (ok) boot_open = (unsigned)opening;
         break;
     }
-    case K_SLOT_WRITE: {
+    case K_BOOT_WRITE: {
         /* Pieces of one run inside the open window; the bound fence refuses anything else at the command. */
         uint64_t sector = r->sector;
         uint32_t left = r->count;
         const uint8_t *data = r->source;
-        ok = slot_open != 0;
+        ok = boot_open != 0;
         while (left && ok) {
             const uint32_t n = left < d->buffer_sectors ? left : d->buffer_sectors;
             ok = SS_STACK_CALL(os_sd_hw.write_piece, hw->write_piece)(sector, n, data);
@@ -460,8 +462,8 @@ static uint64_t request_bound_us(const struct request *r)
         [K_UNIT] = OS_SD_BOUND_UNIT_US, [K_REGION] = OS_SD_BOUND_STEP_US, [K_CLOSE] = OS_SD_BOUND_CLOSE_US,
         [K_TRANSACTION] = OS_SD_BOUND_STEP_US, [K_CLASSIFIED_WRITE] = OS_SD_BOUND_WRITE_US,
         [K_WRITE_RANGE] = OS_SD_BOUND_WRITE_US, [K_RELEASE_REGION] = OS_SD_BOUND_STEP_US,
-        [K_SLOT_OPEN] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US, [K_SLOT_WRITE] = OS_SD_BOUND_WRITE_US,
-        [K_SLOT_CLOSE] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US,
+        [K_BOOT_OPEN] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US, [K_BOOT_WRITE] = OS_SD_BOUND_WRITE_US,
+        [K_BOOT_CLOSE] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US,
     };
     return bound[r->kind];
 }
@@ -665,26 +667,53 @@ int os_sd_card_open(void) { return card_open(); }
 int os_sd_file_region(void *base, size_t bytes) { return write_region(base, bytes); }
 int os_sd_file_device(struct fwr_device *d) { return writer_device(d); }
 
-/* --- a boot-slot update (sd-file-region.h) --------------------------------------------------------------------------- */
-int os_sd_slot_update_begin(unsigned slot, uint64_t first_sector, uint64_t sectors)
+/* --- a boot update (sd-file-region.h) ------------------------------------------------------------------------------ */
+int os_sd_boot_update_begin(unsigned target, uint64_t first_sector, uint64_t sectors)
 {
-    const struct a733_storage_fence_window window = {slot, first_sector, sectors};
+    const struct a733_storage_fence_window window = {target, first_sector, sectors};
     if (!hw || sectors > UINT32_MAX || !a733_storage_fence_window_valid(&window)) return 0;
-    struct request r = {.kind = K_SLOT_OPEN, .value = slot, .sector = first_sector, .count = (uint32_t)sectors};
+    struct request r = {.kind = K_BOOT_OPEN, .value = target, .sector = first_sector, .count = (uint32_t)sectors};
     return post(&writer_slot, &r, 1);
 }
-int os_sd_slot_write(uint64_t sector, uint32_t count, const uint8_t *data)
+int os_sd_boot_write(uint64_t sector, uint32_t count, const uint8_t *data)
 {
     if (!hw || !count || !data) return 0;
-    struct request r = {.kind = K_SLOT_WRITE, .sector = sector, .count = count, .source = data};
+    struct request r = {.kind = K_BOOT_WRITE, .sector = sector, .count = count, .source = data};
     return post(&writer_slot, &r, 1);
 }
-int os_sd_slot_update_end(void)
+int os_sd_boot_update_end(void)
 {
     if (!hw) return 0;
-    struct request r = {.kind = K_SLOT_CLOSE};
+    struct request r = {.kind = K_BOOT_CLOSE};
     return post(&writer_slot, &r, 1);
 }
+
+/* --- the card as a block device for an application (include/sunstone_storage.h) --------------------------------------- */
+/* On a bench boot the volume is the runner's image in DRAM and nothing else opens the card, so the application that opens it
+ * is the owner's only client and its requests never meet another in the mailbox. On a card boot the storage service has
+ * mounted the card's partition: a second writer of that volume could not keep it consistent, so the open is refused. */
+_Static_assert(SS_CARD_SLOT_A == A733_STORAGE_FENCE_SLOT_A && SS_CARD_SLOT_B == A733_STORAGE_FENCE_SLOT_B &&
+               SS_CARD_MONITOR == A733_STORAGE_FENCE_MONITOR, "the application's boot targets are the fence's");
+static atomic_int card_client;
+int ss_card_open(void *region, size_t bytes, struct fwr_device *device)
+{
+    if (!device || (!region) != (!bytes)) return -EINVAL;
+    if (os_boot()->boot_source != A733_BOOT_SOURCE_BENCH) return -EBUSY;
+    int none = 0;
+    if (!atomic_compare_exchange_strong(&card_client, &none, 1)) return -EBUSY;
+    if (!card_open() || (region && !write_region(region, bytes)) || !writer_device(device)) {
+        atomic_store(&card_client, 0);
+        return -ENODEV;
+    }
+    atomic_store(&card_client, 2);
+    return os_sd_file_writable() ? 2 : 1;
+}
+static int card_client_open(void) { return atomic_load(&card_client) == 2; }
+int ss_card_boot_begin(unsigned target, uint64_t first, uint64_t sectors)
+{ return card_client_open() && os_sd_boot_update_begin(target, first, sectors); }
+int ss_card_boot_write(uint64_t sector, uint32_t count, const void *data)
+{ return card_client_open() && os_sd_boot_write(sector, count, data); }
+int ss_card_boot_end(void) { return card_client_open() && os_sd_boot_update_end(); }
 
 /* --- the application kit (include/sunstone_storage.h): diagnostics ------------------------------------------------------- */
 int ss_storage_diagnostic(uint64_t out[4])

@@ -4,7 +4,9 @@
 A card boots the image in its newest valid slot, and the image reads its configuration, firmware and inputs as files
 from the card's FAT32 partition. `prepare` freezes the boot side for one card: the flat runtime and application area of
 an OS image, the stage-2 monitor package, the slot plan and the backup-first storage sessions (tools/card-boot.py).
-`files` writes the file side into a mounted partition directory or a card image. No command opens a block device.
+`files` writes the file side into a mounted partition directory or a card image. `install` packs a slot plan and the card's
+files into the one input of apps/card-install, which installs them on a card that stays in a board from a bench run. No
+command opens a block device.
 """
 import importlib.util
 import hashlib
@@ -12,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import struct
 import sys
 from types import SimpleNamespace
 
@@ -419,17 +422,96 @@ def write_files(target, files):
     sunstone_card.write_files(Path(target), files)
 
 
+# apps/card-install's input (its main.c gives the format): records of a 512-byte header and sector-padded data.
+INSTALL_MAGIC = b'SSINST01'
+INSTALL_BOOT, INSTALL_FILE = 1, 2
+# The boot targets and their header sectors (include/sunstone_storage.h SS_CARD_HEADERS, include/a733_storage_fence.h).
+SLOT_TARGETS = {'A': 0, 'B': 1}
+MONITOR_TARGET = 2
+TARGET_HEADERS = (8192, 16384, 32800)
+# The board's private settings: Wi-Fi credentials, Bluetooth bonds and the SSH identity. They never pass through a file on
+# the host (`tools/sunstone.py card init` and the board's own commands write them), so no install input carries them.
+PRIVATE = ('sunstone/wifi', 'sunstone/bt', 'sunstone/ssh')
+
+
+def pad(data):
+    return data + bytes(-len(data) % 512)
+
+
+def install_input(files=None, plan=None, card_image=None):
+    """apps/card-install's input and a summary [(what, bytes, sha256)].
+
+    files: {card path: bytes} (card_files). plan: a tools/boot-slots.py plan directory; card_image: the card image it was
+    planned against, which gives what the plan found at each target's header and payload sectors. The plan's slot payload
+    and header become one slot record, and its monitor package one monitor record (its first sector, the TOC1 header,
+    written last). The plan's boot0 write is not carried: sector 16 holds the first stage with the gate that returns a
+    failed card boot to FEL, which only an approved storage_boot_area run replaces (tools/storage_bounds.py)."""
+    out, summary = bytearray(), []
+    for path, data in sorted((files or {}).items()):
+        name = '/' + path.strip('/')
+        require(not any(name.lower().startswith('/' + p + '/') or name.lower() == '/' + p for p in PRIVATE),
+                name + ' is a private setting of the board; it is not installed from a host file.')
+        encoded = name.encode()
+        require(len(encoded) <= 255 and b'\0' not in encoded and '//' not in name and not name.endswith('/'), 'Invalid card path ' + name)
+        head = INSTALL_MAGIC + struct.pack('<IIQI4x', INSTALL_FILE, 0, len(data), len(encoded)) + hashlib.sha256(data).digest() + encoded
+        out += head.ljust(512, b'\0') + pad(data)
+        summary.append((name, len(data), sha(data)))
+    if plan is not None:
+        require(card_image is not None, 'A plan is installed against the card image it was planned on (--card-image).')
+        plan = Path(plan)
+        record = json.loads((plan / 'plan.json').read_text())
+        writes = {}
+        with open(card_image, 'rb') as card:
+            def found(first, count):
+                card.seek(first * 512)
+                data = card.read(count * 512)
+                return data + bytes(count * 512 - len(data))
+            for w in record['writes']:
+                data = (plan / w['file']).read_bytes()
+                require(len(data) == w['sectors'] * 512 and sha(data) == w['sha256'], 'Plan file %s differs from its plan.' % w['file'])
+                require(sha(found(w['first_sector'], w['sectors'])) == w['previous_sha256'],
+                        'The card image is not the one the plan was made on (%s).' % w['name'])
+                require(w['name'] not in writes, 'The plan writes %s twice.' % w['name'])
+                writes[w['name']] = (w['first_sector'], data)
+            require(set(writes) <= {'payload', 'header', 'boot0', 'monitor-package'}, 'Unknown plan writes: %s' % sorted(writes))
+            boot = []
+            if 'payload' in writes or 'header' in writes:
+                require('payload' in writes and 'header' in writes, 'A slot plan writes its payload and its header.')
+                target = SLOT_TARGETS[record['slot']]
+                (first, payload), (at, header) = writes['payload'], writes['header']
+                require(at == TARGET_HEADERS[target] and len(header) == 512, 'The slot header is not at slot %s\'s header sector.' % record['slot'])
+                boot.append(('slot ' + record['slot'], target, first, payload, header))
+            if 'monitor-package' in writes:
+                at, package = writes['monitor-package']
+                require(at == TARGET_HEADERS[MONITOR_TARGET] and len(package) >= 1024, 'The monitor package does not start at sector 32800.')
+                boot.append(('monitor', MONITOR_TARGET, at + 1, package[512:], package[:512]))
+            for what, target, first, payload, header in boot:
+                sectors = len(payload) // 512
+                head = (INSTALL_MAGIC + struct.pack('<IIQQQ', INSTALL_BOOT, target, len(payload) + 512, first, sectors) +
+                        hashlib.sha256(payload).digest() + hashlib.sha256(found(first, sectors)).digest() +
+                        hashlib.sha256(header).digest() + hashlib.sha256(found(TARGET_HEADERS[target], 1)).digest())
+                out += head.ljust(512, b'\0') + payload + header
+                summary.append((what, len(payload) + 512, sha(payload + header)))
+    require(out, 'Nothing to install.')
+    return bytes(out), summary
+
+
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
     files = sub.add_parser('files', help='write firmware, configuration and input files into a card\'s FAT32 partition')
     files.add_argument('target', type=Path, help='the mounted partition directory, or a card image file (needs mtools)')
-    files.add_argument('--firmware-for', type=Path, metavar='ELF',
-                       help='write the radio firmware that this OS image\'s catalogue names to /' + FIRMWARE_DIRECTORY)
-    files.add_argument('--radio-profile', type=Path, metavar='FILE', help='write this radio profile to /' + RADIO_PROFILE)
-    files.add_argument('--file', action='append', default=[], metavar='CARD_PATH=FILE',
-                       help='write FILE to CARD_PATH, relative to the volume root (for example all-services/config.bin)')
+    install = sub.add_parser('install', help='pack a slot plan and card files into the input of apps/card-install')
+    install.add_argument('--output', type=Path, required=True, help='the input file to write (the run\'s --input install=FILE)')
+    install.add_argument('--plan', type=Path, help='a tools/boot-slots.py plan directory (a card bundle\'s slot/)')
+    install.add_argument('--card-image', type=Path, help='the card image the plan was made on')
+    for each in (files, install):
+        each.add_argument('--firmware-for', type=Path, metavar='ELF',
+                          help='the radio firmware that this OS image\'s catalogue names, to /' + FIRMWARE_DIRECTORY)
+        each.add_argument('--radio-profile', type=Path, metavar='FILE', help='this radio profile, to /' + RADIO_PROFILE)
+        each.add_argument('--file', action='append', default=[], metavar='CARD_PATH=FILE',
+                          help='FILE to CARD_PATH, relative to the volume root (for example all-services/config.bin)')
     args = parser.parse_args(argv)
     try:
         named = []
@@ -437,14 +519,22 @@ def main(argv=None):
             path, separator, source = value.partition('=')
             require(separator and path and source, '--file takes CARD_PATH=FILE: ' + value)
             named.append((path.strip('/'), Path(source).read_bytes()))
+        named_any = args.firmware_for or args.radio_profile or named
         result = card_files(args.firmware_for.read_bytes() if args.firmware_for else None,
-                            args.radio_profile.read_bytes() if args.radio_profile else None, named)
-        write_files(args.target, result)
-    except (ValueError, OSError) as error:
+                            args.radio_profile.read_bytes() if args.radio_profile else None, named) \
+            if args.command == 'files' or named_any else {}
+        if args.command == 'files':
+            write_files(args.target, result)
+            summary = [('/' + path, len(data), sha(data)) for path, data in sorted(result.items())]
+        else:
+            data, summary = install_input(result, args.plan, args.card_image)
+            require(not os.path.lexists(args.output), 'The output exists: %s' % args.output)
+            args.output.write_bytes(data)
+    except (ValueError, OSError, KeyError) as error:
         parser.exit(1, 'card: %s\n' % error)
     # Sizes and digests only: a file's contents, such as a peer's address, are not printed.
-    for path, data in sorted(result.items()):
-        print('%s  %9d  /%s' % (sha(data), len(data), path))
+    for what, size, digest in summary:
+        print('%s  %9d  %s' % (digest, size, what))
     return 0
 
 

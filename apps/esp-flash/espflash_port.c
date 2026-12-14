@@ -114,7 +114,7 @@ static void recover(struct espflash_port *port)
         struct ss_usb_serial_identity id;
         int r = ss_usb_serial_identity(&id);
         if(r == 1 && id.attachment != old) { port->device = id; return; }
-        if(r < 0 || !class_wait(deadline)) { port->gone = 1; return; }
+        if(r == -1 || !class_wait(deadline)) { port->gone = 1; return; }
     }
 }
 
@@ -310,7 +310,7 @@ int espflash_port_attached(struct espflash_port *port, uint32_t wait_ms)
     for(;;) {
         int r = ss_usb_serial_identity(&port->device);
         if(r == 1) { port->gone = 0; return 1; }
-        if(r < 0 || !class_wait(deadline)) return 0;
+        if(r == -1 || !class_wait(deadline)) return 0;
     }
 }
 
@@ -323,6 +323,6 @@ int espflash_port_reattached(struct espflash_port *port, uint32_t wait_ms)
         struct ss_usb_serial_identity id;
         int r = ss_usb_serial_identity(&id);
         if(r == 1 && id.attachment != old) { port->device = id; port->gone = 0; return 1; }
-        if(r < 0 || !class_wait(deadline)) return 0;
+        if(r == -1 || !class_wait(deadline)) return 0;
     }
 }

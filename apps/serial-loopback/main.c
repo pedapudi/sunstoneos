@@ -10,7 +10,7 @@
 #include "sunstone_serial.h"
 #include <string.h>
 
-void serial_loopback_main(const struct ss_grant *grant);
+void serial_loopback_main(void);
 void serial_loopback_init(void);
 
 #define MAGIC UINT64_C(0x31504f4f4c524553)   /* "SERLOOP1" little-endian, checked by host.py */
@@ -46,6 +46,8 @@ _Static_assert(sizeof(struct config_record)==16*4+4*4+16*4+3*sizeof(struct ss_se
 struct report {uint64_t magic;uint32_t version,records,records_expected,failed;uint64_t reserved;struct config_record record[CONFIGS];};
 _Static_assert(sizeof(struct report)==32+CONFIGS*sizeof(struct config_record),"report size");
 static struct report report;
+/* The report is larger than the fixed 48-byte result record. */
+const uint32_t ss_result_bytes = sizeof(struct report);
 static uint8_t pattern[MAX_FIFO+16u];
 static uint8_t received[MAX_FIFO+16u];
 
@@ -198,14 +200,13 @@ void serial_loopback_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
     ss_progress_window(2000000);
 }
-void serial_loopback_main(const struct ss_grant *grant)
+void serial_loopback_main(void)
 {
-    (void)grant;
     static const struct {unsigned port;uint32_t baud;} configs[CONFIGS]={{2,115200},{2,1500000},{7,115200},{7,1500000}};
     /* The CPU clock owner raises both clusters while the application starts; run once it has finished and the thermal policy
      * is not throttling, so the measurement sees a settled system. */
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_live()<0)ss_fail(0x1c21);
+        if(ss_stop_requested())ss_fail(0x1c21);
         ss_progress();
         ss_usb_wait(1000);
     }
