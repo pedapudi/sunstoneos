@@ -307,13 +307,19 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-6g")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c")
   add_sunstone_image(sunstone-a733-os-large-6g LIFETIME ${os_lifetime} APPLICATION large-6g)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
-  # Creates the region test file through the FAT32 write service; its session grants card writes, so the runner needs the
-  # coordinator's approval record for its bounds (tools/storage_bounds.py).
+  # Creates the region test file on the card through the FAT32 writer that every image links (ss_card_open on a bench
+  # boot); the runner admits it on a listed scratch card (tools/storage_bounds.py admit_os).
   add_sunstone_application(storage-write
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/main.c"
-            "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c")
+            "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S")
   add_sunstone_image(sunstone-a733-os-storage-write-test LIFETIME ${os_lifetime} APPLICATION storage-write)
+elseif(SUNSTONE_APPLICATION STREQUAL "card-install")
+  # Installs files, a boot slot and the monitor package onto the card from a bench run (apps/card-install/main.c); its input
+  # comes from `apps/os/card.py install`. It links the card's boot-update calls, so the runner admits it only on a listed
+  # scratch card whose record covers the boot area (tools/storage_bounds.py admit_os).
+  add_sunstone_application(card-install
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/card-install/main.c")
+  add_sunstone_image(sunstone-a733-os-card-install LIFETIME ${os_lifetime} APPLICATION card-install)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
   # The storage service as an application without a network sees it (apps/storage-check/main.c): a boot count on the
   # card, read and rewritten each session. Its session grants card writes, so the runner needs the coordinator's approval

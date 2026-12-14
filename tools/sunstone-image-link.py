@@ -230,6 +230,13 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # semicolon and hide that declaration (the comment before ss_usb_serial_write in sunstone_app.h).
     header = re.sub(r'/\*.*?\*/|//[^\n]*', '', header, flags=re.S)
     public_calls = set(re.findall(r'\b((?:ss_|gpu_queue_|gpu_render_)[a-z0-9_]+)\s*\([^;{}]*\)\s*;', header))
+    # Two libraries that every image links and that act only on the caller's memory: the FAT32 writer (include/fat32_rw.h,
+    # drivers/storage/fat32_rw.c; its device is the caller's, such as the card from ss_card_open) and software SHA-256
+    # (include/a733_storage_digest.h). An application that formats or installs files on the card calls them; a second copy
+    # in the application would collide with the image's at link.
+    for library in ('fat32_rw.h', 'a733_storage_digest.h'):
+        text = re.sub(r'/\*.*?\*/|//[^\n]*', '', (kit / library).read_text(), flags=re.S)
+        public_calls |= set(re.findall(r'\b((?:fwr|storage_digest)_[a-z0-9_]+)\s*\([^;{}]*\)\s*;', text))
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
     # sample copy (include/sunstone_tlbi.h), which the scheduler measurement application reads.
     public_calls.add('sunstone_tlbi_sample')

@@ -353,8 +353,8 @@ For `apps/all-services` the inputs are `input/config`, `input/models`,
 ([all-services](../apps/all-services/README.md)).
 
 On the bench nobody can remove a card. The board's own `wifi` command writes
-a credential file on a running board. No host tool yet writes the other files
-to a card that is in a board.
+a credential file on a running board, and a bench run of `apps/card-install`
+writes the other files ([On the bench](#on-the-bench)).
 
 ## The OS writes only the FAT32 partition and an opened slot
 
@@ -413,6 +413,30 @@ against and applies to.
    `storage-update.py plan` turns them into one bounded storage session per
    changed extent. Supply the read-only capture as `--sd-status-report`
    for schema 2. [Planning a boot-card update](storage-update.md#a-boot-slot-plan-becomes-one-session-per-changed-range)
+
+### On the bench
+
+`apps/os/card.py install --output FILE [--plan DIR --card-image IMAGE]
+[--firmware-for ELF] [--radio-profile FILE] [--file CARD_PATH=FILE]...` packs
+a slot plan and the card's files into one input, which a bench run of
+`apps/card-install` installs on the card in the board (`--input install=FILE
+--storage-write --approved-by coordinator`). The plan's boot0 write is left
+out: the OS never writes the first stage, whose gate returns a failed boot to
+FEL. The command refuses the board's private settings (`sunstone/wifi`,
+`sunstone/bt`, `sunstone/ssh`) and a card image other than the plan's.
+
+The application checks every target against the plan before it writes: a
+header must hold the plan's previous header, zeros or the new header, and a
+payload its previous or new bytes; otherwise it stops with status 5 and
+writes nothing. It then replaces each file atomically (`FWR_O_REPLACE`) and
+reads it back, and writes each boot target through the fence's window for
+that target: the header as zeros, the payload, the header last, each read
+back, a header that reads back wrong written as zeros again. The slot comes
+before the monitor package, so a new stage 2 is in place only after a slot it
+accepts. A second run finds everything in place and writes nothing; a run
+after a reset completes the install. `checks/card-install.py` runs the
+application on a model card behind the real fence and resets it at every
+write.
 
 **Update.** Plan against a current image of the card. The tool selects the
 standby slot, the one the loader would not choose, and sets its generation one
