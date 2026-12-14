@@ -13,9 +13,10 @@ capacity and attached peripherals require evidence for the selected board.
 
 ## Use the maintained build and submission path
 
-Use `tools/configure.py`, the configured build target, `tools/session.py build`
-and `tools/board.py submit --wait`. The session builder derives records from the
-image; the queue freezes required inputs and runs preflight before admission.
+Use `tools/configure.py`, the configured build target and
+`tools/board.py submit --wait`. The runner builds the bench volume from the
+`--input NAME=PATH` files; the queue freezes the image and its inputs and runs
+preflight before admission.
 Add a missing option to these tools rather than creating another configure,
 packaging or submission script. Use the configured host virtualenv.
 

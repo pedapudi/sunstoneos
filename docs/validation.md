@@ -277,7 +277,7 @@ kill limit of each check is 4 times the slowest run, recorded per check in `qemu
 reason its verdict does not read guest time: `checks/smp-ticket-lock.py` and `tools/check-smp.py` run multi-threaded TCG on purpose, to
 exercise the ticket lock's atomics on cores that run in parallel, and their guests assert no time. The checks `os-npu-graphs`,
 `os-npu-service` and `os-npu-fault` run on `checks/host/host_rtos.c`, whose clock is virtual and whose tasks switch only at their own
-calls, and `session-lifetime` and `a733-radio-platform` start no guest; none reads host time.
+calls, and `a733-radio-platform` starts no guest; none reads host time.
 
 ### The cause ping
 
@@ -336,11 +336,11 @@ The image's own hash now changes with every commit, even when its sources do not
 id stays source-only. Anything that keys reuse on the image hash instead of the build id treats a rebuilt image as new, so the paths that
 name an image were checked for what they mean:
 
-- **Bytes, and right to be.** A session, an admission and a queue job bind the exact bytes that run on the board:
-  `tools/board_images.py` (descriptor, DMA and session admissions: `image_sha256 == sha(image)`), `tools/session.py`,
+- **Bytes, and right to be.** An admission and a queue job bind the exact bytes that run on the board:
+  `tools/board_images.py` (descriptor and DMA admissions: `image_sha256 == sha(image)`),
   `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the `tools/check-a733-*-supervised.py` admissions, the frozen and
-  submitted copies of `tools/board_image_store.py` and the job and result hashes of `tools/board.py`. After a rebuild at a new commit the
-  session of the old image names the old bytes, so it is prepared again; its build id, which the image checks on the board, is unchanged.
+  submitted copies of `tools/board_image_store.py` and the job and result hashes of `tools/board.py`. After a rebuild at a new commit an
+  admission of the old image names the old bytes, so it is prepared again; the build id is unchanged.
   `tools/host_admission.py` caches the host admission harness by image digest: a queued copy of an image has only its bytes to find the
   harness that was built at submission, and the cost of the change is one more compile per rebuilt image.
 - **Build id, and right to be.** `tools/host_admission.py` (`find_build`) accepts an image only when its `a733_smp_build_id` equals the
