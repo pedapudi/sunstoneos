@@ -335,6 +335,14 @@ Each entry names two Git commits. The daemon commit owns the physical board.
 The submitted commit owns the application formats. A queued entry
 uses detached copies of those commits even if either working branch moves.
 
+The copies are a few fixed checkouts in the queue's `sources` directory, one per concurrent user, each moved in place
+to the commit it needs (`tools/board_revisions.py`): `daemon` (the daemon and its runners, moved only when the daemon is
+idle and follows main), `submit` (a submission's admission, held by one submission at a time) and `run-PORT` (the
+entry a port runs, moved at the claim, when the port runs nothing). A move writes only the files that differ between
+the two commits. Each checkout must be exactly its commit with no change, ignored files included, before and after a
+move, or the run is refused; nothing deletes files there. A finished entry keeps no source copy: its result names the
+submitted commit, from which a checkout can be made again.
+
 | Source used by the runner | Files and reason |
 | --- | --- |
 | Daemon | The queue, USB access and power control, DRAM initialization and ownership, watchdog and ROM return, rail and clock checks, DMA authority, storage classification and approvals, boot-chain recovery, and the SRAM launchers decide which physical operations may take place. These checks use the daemon's own parsers and operating-point table. |

@@ -1875,6 +1875,9 @@ BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wai
 # only delays the reclaim of a run that stalls while its OS stays healthy; an OS that hangs is reset by WDT0 regardless. A
 # run of a length its caller chooses (an interactive login, tools/sunstone.py) passes its own.
 RUN_SECONDS = 180
+# The fixed source checkouts of the queue's store (tools/board_revisions.py): the daemon's, and the one a submission's
+# admission uses; each port's runner has 'run-PORT'.
+DAEMON_SOURCE, SUBMIT_SOURCE = 'daemon', 'submit'
 # --usb0-run's hang step and the request it sends (apps/usb0-hold/main.c USB0_HOLD_STALL).
 STALL_STEP, USB0_HOLD_STALL = '@stall', 0x10
 
@@ -2718,7 +2721,7 @@ class Queue:
         """Record the content of every policy path at REVISION that differs from the daemon's policy."""
         record = self.root/'daemon.json'
         policy = (revisions.snapshot(self.revision_store, Path(json.loads(record.read_text())['root']),
-                                     json.loads(record.read_text())['started_revision'])
+                                     json.loads(record.read_text())['started_revision'], DAEMON_SOURCE)
                   if record.is_file() else ROOT)
         revision = revisions.head(ROOT, revision)
         # Only files the branch itself changed. A difference inherited from an older main is not a reviewed change;
@@ -2754,11 +2757,11 @@ class Queue:
                 require(running.get('session_protocol') == 1,
                         'The daemon at %s predates frozen branch sessions. The coordinator must install the runner '
                         'and start it once while idle.' % running.get('started_revision', 'unknown'))
-                policy = revisions.snapshot(self.revision_store, Path(running['root']), running['started_revision'])
+                policy = revisions.snapshot(self.revision_store, Path(running['root']), running['started_revision'], DAEMON_SOURCE)
             else:
                 # An offline queue has no daemon yet. Its first daemon rechecks the policy at claim.
                 ref = 'refs/heads/main' if self.root == CACHE/'board-queue' else 'HEAD'
-                policy = revisions.snapshot(self.revision_store, ROOT, revisions.head(ROOT, ref))
+                policy = revisions.snapshot(self.revision_store, ROOT, revisions.head(ROOT, ref), DAEMON_SOURCE)
             if policy != ROOT:
                 if source != ROOT:
                     revisions.require_policy(policy, ROOT, working_files=True)
@@ -2768,7 +2771,12 @@ class Queue:
                 os.execve(sys.executable, command, dict(os.environ, SUNSTONE_BOARD_ADMISSION_FD=str(lock.fileno())))
             revisions.require_policy(policy, source, working_files=True, approved=self.policy_approvals())
             revision = revisions.head(source)
-            tree = revisions.snapshot(self.revision_store, source, revision)
+            # One submission checkout, held for the whole admission: submissions take their turn on it. The entry's
+            # options name it only until the claim moves them to the port's checkout.
+            self.revision_store.mkdir(parents=True, exist_ok=True)
+            held = (self.revision_store/(SUBMIT_SOURCE+'-use.lock')).open('a')
+            fcntl.flock(held, fcntl.LOCK_EX)
+            tree = revisions.snapshot(self.revision_store, source, revision, SUBMIT_SOURCE)
             revisions.require_policy(policy, tree, approved=self.policy_approvals())
             if args.decoder:
                 path = args.decoder.resolve()
@@ -2783,7 +2791,10 @@ class Queue:
                     args.reference = str(Path(path).relative_to(source)) + mark + anchor
             args.host_tree = tree
             args.session_revision = revision
-            yield
+            try:
+                yield
+            finally:
+                held.close()
 
     def submit(self, args):
         require(re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', args.worker), 'Invalid worker name.')
@@ -2889,8 +2900,13 @@ class Queue:
                 return None
             if job.get('session_revision'):
                 try:
-                    tree = revisions.snapshot(self.revision_store, ROOT, job['session_revision'])
+                    # The port runs nothing now, so its checkout moves to this entry's commit in place.
+                    tree = revisions.snapshot(self.revision_store, ROOT, job['session_revision'], 'run-'+port)
                     revisions.require_policy(ROOT, tree, approved=self.policy_approvals())
+                    submitted = job['options'].get('host_tree')
+                    origin = job['options'].get('decoder_origin')
+                    if submitted and origin and Path(origin).is_relative_to(submitted):
+                        job['options']['decoder_origin'] = str(tree/Path(origin).relative_to(submitted))
                     job['options']['host_tree'] = str(tree)
                     job['options']['session_revision'] = job['session_revision']
                 except (ValueError, OSError) as error:
@@ -3170,7 +3186,8 @@ class Queue:
         return command
 
     def exec_revision(self, source, revision, once, daemon_lock, admission_lock, follow_main, previous=None):
-        tree = revisions.snapshot(self.revision_store, source, revision)
+        # The daemon is idle and holds the admission lock exclusively here, so nothing runs from its checkout while it moves.
+        tree = revisions.snapshot(self.revision_store, source, revision, DAEMON_SOURCE)
         for lock in (daemon_lock, admission_lock):
             os.set_inheritable(lock.fileno(), True)
         env = dict(os.environ, SUNSTONE_BOARD_SERVE=json.dumps({

@@ -1,4 +1,6 @@
-"""Git sources for a board entry. A detached tree is shared by entries naming the same commit."""
+"""Git sources for a board entry: a few fixed detached checkouts under the queue's store, one per concurrent user (the daemon,
+each port's runner, the admission of a submission), each checked out in place at the commit it needs. A checkout in place
+writes only the files that differ between the two commits, where a new worktree per commit wrote the whole tree each time."""
 import fcntl
 from pathlib import Path
 import re
@@ -16,17 +18,29 @@ def head(tree, ref='HEAD'):
     return git(tree, 'rev-parse', '--verify', ref + '^{commit}')
 
 
-def snapshot(store, tree, revision):
-    """Publish once under a per-commit lock. HEAD never follows a branch."""
+def clean(target):
+    return not git(target, 'status', '--porcelain', '--ignored', '--untracked-files=all')
+
+
+def snapshot(store, tree, revision, name):
+    """The checkout NAME of STORE, detached at REVISION, under a per-checkout lock. HEAD never follows a branch.
+
+    The caller owns NAME while it uses the checkout (the daemon its own, the daemon's claim a port's while that port runs
+    nothing, an admission the submission checkout under its lock), so nothing else moves it. A checkout with any change,
+    before or after the move, is refused: nothing here deletes files."""
     if not re.fullmatch('[0-9a-f]{40}', revision):
         raise ValueError('Expected a full Git commit ID.')
     store.mkdir(parents=True, exist_ok=True)
-    target = store / revision
-    with (store / (revision + '.lock')).open('a') as lock:
+    target = store / name
+    with (store / (name + '.lock')).open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not target.exists():
             git(tree, 'worktree', 'add', '-q', '--detach', str(target), revision)
-        if head(target) != revision or git(target, 'status', '--porcelain', '--ignored', '--untracked-files=all'):
+        elif head(target) != revision:
+            if not clean(target):
+                raise ValueError('The source checkout has changes; it is left as found: ' + str(target))
+            git(target, 'checkout', '-q', '--detach', revision)
+        if head(target) != revision or not clean(target):
             raise ValueError('The frozen source tree changed: ' + str(target))
     return target
 
