@@ -204,8 +204,11 @@ const struct a733_irq_route a733_irq_routes[] = {
 #ifndef SUNSTONE_A733_HW_FACTS
     {143,0,0xd8,os_dma0_irq},
 #endif
-    /* The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker. */
+    /* The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker. The hardware-facts probe
+     * takes the line itself. */
+#ifndef SUNSTONE_A733_HW_FACTS
     {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},
+#endif
     /* The header GPIO class's one bank (GPIOD, non-secure, INTID 105): its owner enables the line at the first edge pin's open. */
     {105,0,0xd8,os_hio_irq},
     /* The I2C buses (include/sunstone_i2c.h) and serial ports (include/sunstone_serial.h, the console UART0 and the
