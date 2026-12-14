@@ -170,21 +170,21 @@ def main():
     assert data[:512] == backup.read_bytes()[:512]
     cases.append('install-slot-a-then-monitor-extents-only')
 
-    # The autonomous-boot flag goes only to an image that carries the stop-on-finish profile.
+    # Every planned slot carries the autonomous-boot flag (power-plan D3), whatever its image, and the option is gone.
     flagged = out / 'flagged.img'
     shutil.copyfile(working, flagged)
     refused(lambda: plan(flagged, 2, 'plan-flag-refused', '--autonomous'))
     assert not (out / 'plan-flag-refused').exists()
-    (out / 'image3').write_bytes(payloads['image2'] + slots.STOP_ON_FINISH_PROFILE)
-    tool('plan', '--allocation', allocation, '--card-image', flagged, '--image', '%s@0x41000000' % (out / 'image3'),
-         '--entry', '0x41000100', '--asset', '%s@0x44000000' % (out / 'asset2'), '--autonomous', '--output', out / 'plan-flag')
+    assert plan_1['autonomous'] and struct.unpack_from('<I', (first.parent / 'header.bin').read_bytes(), 36)[0] == slots.AUTONOMOUS
+    tool('plan', '--allocation', allocation, '--card-image', flagged, '--image', '%s@0x41000000' % (out / 'image2'),
+         '--entry', '0x41000100', '--asset', '%s@0x44000000' % (out / 'asset2'), '--output', out / 'plan-flag')
     plan_flag = json.loads((out / 'plan-flag/plan.json').read_text())
     assert plan_flag['autonomous'] and plan_flag['slot'] == 'B'
     header = (out / 'plan-flag/header.bin').read_bytes()
     assert struct.unpack_from('<I', header, 36)[0] == slots.AUTONOMOUS
     tool('apply', '--plan', out / 'plan-flag/plan.json', '--card-image', flagged)
     assert verify(flagged)['selected'] == 'B'
-    cases.append('autonomous-flag-only-for-stop-on-finish-image')
+    cases.append('every-slot-autonomous')
 
     # An install that stopped after its header must be resumed: planning the
     # same contents again would overwrite the slot that holds the old image.

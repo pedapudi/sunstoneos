@@ -1,6 +1,6 @@
 /* storage-fs-test: qualifies the SDK file API (include/sunstone_fs.h) on the microSD card of the board, through the same
- * code that a host card model runs (qualify.c). It runs only in an image built with SUNSTONE_A733_OS_SD_WRITE, on the runner's
- * bounded-write admission: the first input is the admitted bounds blob (tools/storage_bounds.py), and the application writes
+ * code that a host card model runs (qualify.c). It runs only in a session that grants card writes (SS_DEVICE_CARD_WRITE), on the
+ * runner's bounded-write admission: the first input is the admitted bounds blob (tools/storage_bounds.py), and the application writes
  * only below SFQ_DIR inside the scratch card's FAT32 partition. The second input selects a mode (a little-endian u32):
  *   1  the functional pass (create, append, fsync, close, reopen, SHA-256 read-back, rename, replace, unlink, across unmount and
  *      mount), then sequential writes at three request sizes with their latencies; every file is read back and deleted;

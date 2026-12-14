@@ -45,12 +45,6 @@
 #else
 #define OS_WITH_SSH(...)
 #endif
-/* The write-capable image's SD0 owner task (apps/os/sd_owner.c, linked with SUNSTONE_A733_OS_SD_WRITE). */
-#ifdef SUNSTONE_A733_OS_SD_WRITE
-#define OS_WITH_SD_WRITE(...) __VA_ARGS__
-#else
-#define OS_WITH_SD_WRITE(...)
-#endif
 /* The storage service (apps/os/storage.c): an image links it when its application lists sunstone-a733-os-storage in
  * LIBRARIES. */
 #ifdef SUNSTONE_A733_OS_STORAGE
@@ -93,9 +87,8 @@
  * start function creates, and the tasks those tasks create. The count assumes that each creation call creates one task.
  * checks/deadline-owners.py derives the same number from the linked code of each image and refuses a column that
  * differs. The audio and dma rows both count the DMA0 pool's two tasks (OS_DMA_POOL_OWNERS). The npu row counts
- * the EL0 queue's idle power owner, which the queue's open starts. The large row counts none: its loader registers
- * only through the read-only SD0 binding (OS_LARGE_SD_DEADLINES). The sd row's task, the write-capable image's SD0
- * owner, registers when it opens the card for the first storage call. */
+ * the EL0 queue's idle power owner, which the queue's open starts. The large row counts none: its loader reads through
+ * the SD0 owner. The sd row's task, the SD0 owner, registers when it opens the card for the first storage call. */
 #ifdef SUNSTONE_MICROPYTHON
 #define OS_SSH_DEADLINE_OWNERS 1u
 #else
@@ -119,7 +112,7 @@
     X("video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1) \
     X("video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1) \
     X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_ALWAYS, 1) \
-    X("sd", os_sd, os_sd_start, OS_WITH_SD_WRITE, 1) \
+    X("sd", os_sd, os_sd_start, OS_ALWAYS, 1) \
     X("storage", os_storage, os_storage_start, OS_WITH_STORAGE, 0) \
     X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS) \
     X("console", os_console, os_console_start, OS_ALWAYS, 0)
@@ -152,19 +145,11 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;
  * - the supervised application's main task (apps/os/application.c);
- * - the large-region loader task in an image that links the loader's read-only SD0 binding (apps/os/large_sd.c,
- *   SUNSTONE_A733_OS_LARGE_SD, set by cmake/sunstone-image.cmake for the image's tables). In a write-capable image the
- *   loader reads through the SD0 owner (the sd row) and registers none;
  * - the background load's tasks (runtime/bg_load.c), a measurement option;
  * - the latency diagnostic's wake tasks in its precise mode (apps/latency/workload.c), a measurement option. */
 #define OS_DMA_POOL_OWNERS 2u
 #define OS_BOARD_DEADLINE_OWNERS 7u
 #define OS_APPLICATION_DEADLINE_OWNERS 1u
-#if defined(SUNSTONE_A733_OS_LARGE_SD) && !defined(SUNSTONE_A733_OS_SD_WRITE)
-#define OS_LARGE_SD_DEADLINES 1u
-#else
-#define OS_LARGE_SD_DEADLINES 0u
-#endif
 #ifdef SUNSTONE_BG_LOAD
 #include "sunstone_bg_count.h"
 #define OS_BG_DEADLINES SUNSTONE_BG_TASKS
@@ -181,7 +166,7 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
 #endif
 #define OS_START_OWNERS_(name, prefix, start, with, owners) with((owners) +)
 #define OS_DEADLINE_OWNERS (OS_START_ROWS(OS_START_OWNERS_) 0u - OS_DMA_POOL_OWNERS + \
-    OS_BOARD_DEADLINE_OWNERS + OS_APPLICATION_DEADLINE_OWNERS + OS_LARGE_SD_DEADLINES + OS_BG_DEADLINES + \
+    OS_BOARD_DEADLINE_OWNERS + OS_APPLICATION_DEADLINE_OWNERS + OS_BG_DEADLINES + \
     OS_LATENCY_DEADLINES)
 /* The supervision table's rows after the application's, and the grant each one needs, indexed by service id. */
 #define OS_SERVICE_ENTRY_(NAME, name, window_us, grant, with) with({name, window_us},)

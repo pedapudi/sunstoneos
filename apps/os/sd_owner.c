@@ -1,4 +1,5 @@
-/* The single SD0 owner task of a write-capable OS image (OS_SD_WRITE; docs/sd-card.md).
+/* The single SD0 owner task of the OS image (docs/sd-card.md). Every image links the card's write path; a session writes
+ * only when it grants SS_DEVICE_CARD_WRITE, and then only inside the bounds that are its first input (write_granted).
  *
  * The native adapter admits register access only from the task that opened the card, so one task, the owner, performs
  * every card operation. It serves two mailboxes, each holding at most one request: the loader's reads (high priority)
@@ -7,8 +8,8 @@
  * Each request lives on its caller's stack, and the caller sleeps on a task notification until the owner finishes it; the
  * owner sleeps on one until a request arrives. Tasks that wait for the card to open wait on one event-group bit. Controller completion and bounded register waits are served inside a request by apps/os/large_sd.c.
  *
- * os_large_device() here replaces the read-only binding's entry for the loader (large_sd.c names its own
- * os_sd_open_owner_device in this build) and returns a proxy whose requests the owner runs. */
+ * os_large_device() here is the loader's entry (large_sd.c names its own open os_sd_open_owner_device) and returns a proxy
+ * whose requests the owner runs. */
 #include <sunstone_stack_callbacks.h>
 #include "FreeRTOS.h"
 #include "sunstone_task_capacity.h"
@@ -28,6 +29,7 @@
 #include "sunstone_deadline.h"
 #include "sunstone_storage.h"
 #include "a733_storage_bounds.h"
+#include "a733_storage_digest.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -182,6 +184,35 @@ int os_sd_quiesce_register(void)
     return os_quiesce_register(&storage_quiesce);
 }
 
+/* The card's write grant. The owner's rule (AGENTS.md, "images refuse writes unless their session grants them") was a build
+ * option before every image linked the write path: an image without SUNSTONE_A733_OS_SD_WRITE had no write path, and the
+ * runner admitted write-capable images only with the coordinator's approval of their exact bounds. The session now carries
+ * the grant: SS_DEVICE_CARD_WRITE in its sealed device set, with the bounds as its first input, whose SHA-256 the sealed
+ * session holds (the runner admits exactly that input, tools/storage_bounds.py). Any other bounds, and any bounds in a
+ * session without the bit, enable nothing, so the native filter never binds a write range (a733_mmc_platform_native.c) and
+ * the card stays read-only. The runner reads this marker to know that the image enforces the session's grant. */
+__attribute__((used, retain)) const uint32_t os_card_write_session_gate = 1;
+int os_sd_session_bounds(const uint8_t **blob, size_t *bytes)
+{
+    if (!(os_session_devices() & SS_DEVICE_CARD_WRITE)) return 0;
+    unsigned inputs = 0;
+    const struct ss_input_fact *in = os_session_inputs(&inputs);
+    if (!in || !inputs || !in[0].bytes) return 0;
+    const uint8_t *p = (const uint8_t *)(uintptr_t)in[0].address;
+    uint8_t hash[32];
+    storage_digest_bytes(p, (size_t)in[0].bytes, hash);
+    if (memcmp(hash, in[0].sha256, sizeof hash)) return 0;
+    *blob = p;
+    *bytes = (size_t)in[0].bytes;
+    return 1;
+}
+static int write_granted(const uint8_t *blob, size_t bytes)
+{
+    const uint8_t *granted;
+    size_t granted_bytes;
+    return blob && os_sd_session_bounds(&granted, &granted_bytes) && granted_bytes == bytes && !memcmp(granted, blob, bytes);
+}
+
 /* The waiter is read before `done` is stored, because the request lives on the waiter's stack and is gone once the waiter
  * sees `done`. The main task waits in its OS wait (post), which a notification on its own index ends. */
 static void finish(struct request *r, int ok)
@@ -265,6 +296,8 @@ static void serve(struct request *r)
     }
     case K_TRANSACTION: ok = retirement_event(r->event, r->operation, &r->token); break;
     case K_ENABLE:
+        /* Stage 26: the session does not grant these bounds (write_granted); like the other enable refusals, a result. */
+        if (!write_granted(r->source, r->bytes)) { if (!os_sd_diag[0]) os_sd_diag[0] = 26; ok = 0; break; }
         ok = !writes_enabled && transaction.session != UINT32_MAX &&
             SS_STACK_CALL(os_sd_hw.enable_writes, hw->enable_writes)(r->source, r->bytes);
         if(ok){writes_enabled=1;ok=retirement_enable();}
@@ -281,10 +314,10 @@ static void serve(struct request *r)
         else atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
         break;
     }
-    /* A refused request leaves its stage as a note, except the enable refusals (stages 20 to 24: preconditions, parse, verify mismatch, binding), which are results the
-     * application reports. The first failure record names the SD0 binding when it came first, and a thermal or
+    /* A refused request leaves its stage as a note, except the enable refusals (stages 20 to 24: preconditions, parse, verify mismatch, binding;
+     * 26: no session grant), which are results the application reports. The first failure record names the SD0 binding when it came first, and a thermal or
      * watchdog stop that follows the controller's retention cannot hide it. */
-    if (!ok && !(os_sd_diag[0] >= 20 && os_sd_diag[0] <= 24)) {
+    if (!ok && !((os_sd_diag[0] >= 20 && os_sd_diag[0] <= 24) || os_sd_diag[0] == 26)) {
         /* A failed write also carries its pieces written and the bus timing in the record's aux field (bits 30:16 of the site word). */
         uint32_t aux = (os_sd_diag[0] == 33 || os_sd_diag[0] == 34 || (os_sd_diag[0] >= 37 && os_sd_diag[0] <= 40)) ? (uint32_t)(os_sd_diag[2] & 0x7fff) : 0;
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(APPLICATION) | aux << 16, diag_word(), SUNSTONE_CRUMB_HERE());
@@ -487,7 +520,7 @@ static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
 int os_sd_task_privileged(void (*entry)(void *), void *context) { (void)context; return entry == owner_main; }
 /* The card's pins are the loader's binding's (os_large_sd_pins, apps/os/large_sd.c). */
 int os_sd_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
-/* The start entry of a write-capable image (apps/os/os-services.h): the owner task, which opens nothing until a storage
+/* The start entry of the SD0 owner (apps/os/os-services.h, in every image): the owner task, which opens nothing until a storage
  * call asks. It is an OS service task and runs in the kernel's table from its first instruction (include/os_space.h). */
 int os_sd_start(void)
 {

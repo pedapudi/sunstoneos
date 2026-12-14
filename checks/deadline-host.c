@@ -227,6 +227,8 @@ static int os_application_finished(void){return 0;}
 static uint64_t os_application_finish_by_us(void){return 0;}
 static int os_application_succeeded(void){return 0;}
 static int os_watchdog_reload(void *owner){(void)owner;return 1;}
+int os_watchdog_policy(void *owner,int running){(void)owner;(void)running;return 1;}
+const struct ss_run_fact *os_session_run(void){return NULL;}
 /* The NPU service is in every image; this session does not grant it, so its finished state is never asked. */
 static int os_npu_complete(void){return 0;}
 extern uint64_t os_application_window_us;     /* apps/os/os.h; services.c defines it */

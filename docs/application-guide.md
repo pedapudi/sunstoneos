@@ -367,8 +367,8 @@ grouped by device class; the header comments define each one.
 | I2C | `ss_i2c_*` | [sunstone_i2c.h](../include/sunstone_i2c.h) |
 | UART | `ss_serial_*` | [sunstone_serial.h](../include/sunstone_serial.h) |
 | RTC | `ss_rtc_*` | [sunstone_rtc.h](../include/sunstone_rtc.h) |
-| microSD storage service (write-capable images that link `sunstone-a733-os-storage`) | `ss_storage_mounted`, `ss_storage_files`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename` | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md#the-storage-service) |
-| microSD block device (write-capable images without the storage service) | `ss_storage_enable`, `ss_storage_open_read`, `ss_storage_region`, `ss_storage_close` and diagnostics | [sunstone_storage.h](../include/sunstone_storage.h) |
+| microSD storage service (images that link `sunstone-a733-os-storage`; writable when the session grants `card-write`) | `ss_storage_mounted`, `ss_storage_files`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename` | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md#the-storage-service) |
+| microSD block device (images without the storage service; writes when the session grants `card-write`) | `ss_storage_enable`, `ss_storage_open_read`, `ss_storage_region`, `ss_storage_close` and diagnostics | [sunstone_storage.h](../include/sunstone_storage.h) |
 | Radio | `ss_radio_status`; the statement `ss_wifi` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_wifi.h](../include/sunstone_wifi.h) |
 
 The USB class calls return 1 for a result, 0 while pending and -1 on refusal
@@ -534,8 +534,8 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
   most one GPU peer.
 - **Storage is block access and FAT32, not POSIX.** Applications read USB
   storage in 512-byte sectors (`ss_storage_read`), use the card's FAT32
-  volume through the storage service or the raw card through the SD owner in
-  write-capable images, and receive card files as large regions. The POSIX-like file calls in
+  volume through the storage service or the raw card through the SD owner,
+  which writes only in a session that grants `card-write`, and receive card files as large regions. The POSIX-like file calls in
   [include/sunstone_fs.h](../include/sunstone_fs.h) are append-only and allow
   eight open files. They are qualified on the board's scratch card
   (`apps/storage-fs-test`); an open for writing of a nonempty file needs

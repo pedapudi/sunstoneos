@@ -626,10 +626,11 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     cache_starts = [image.address(symbol) for symbol in
                     ('aarch64_device_cache_stride', 'aarch64_device_cache', 'aarch64_device_cache_rect')
                     if image.symbols.get(symbol)]
-    sites = instruction_sites(image.parts, lambda w: w & 0xffffffe0 in MRS or w & 0xffffffe0 in CMO)
-    for address in sites:
-        if not any(start <= address < start + 0x200 for start in cache_starts):
-            continue
+    # Only the first 0x200 bytes of the cache maintenance functions are hooked, so only those are scanned (the whole image
+    # is 2.8 million words, and this runs for every case).
+    windows = [(start, data[start - base:start - base + 0x200]) for start in cache_starts
+               for base, data in image.parts if base <= start < base + len(data)]
+    for address in sorted(set(instruction_sites(windows, lambda w: w & 0xffffffe0 in MRS or w & 0xffffffe0 in CMO))):
         word = int.from_bytes(uc.mem_read(address, 4), 'little')
         hook_addresses(uc, [address], mrs if word & 0xffffffe0 in MRS else maintenance)
 

@@ -33,6 +33,8 @@ def main():
     with args.image.open('rb') as stream:
         for cu in ELFFile(stream).get_dwarf_info().iter_CUs():
             unit = cu.get_top_DIE().attributes['DW_AT_name'].value.decode()
+            if not unit.endswith((POWER, START, STOP)):
+                continue                       # every other unit's enumerators are in image.enums
             local = enums.setdefault(unit, {})
             for die in cu.iter_DIEs():
                 if die.tag == 'DW_TAG_enumerator':
@@ -46,7 +48,7 @@ def main():
     def values(unit):
         return next(v for u, v in enums.items() if u.endswith(unit))
     pe, se, te = values(POWER), values(START), values(STOP)
-    all_enums = {k: v for v in enums.values() for k, v in v.items() if k.startswith(('A733_', 'PVR_'))}
+    all_enums = {k: v for k, v in image.enums.items() if k.startswith(('A733_', 'PVR_'))}
     rows = []
 
     class Model:

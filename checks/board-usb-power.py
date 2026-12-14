@@ -213,7 +213,7 @@ def main():
         # The fixture image is a model file, which the storage classification refuses by default; this case tests the VBUS
         # probe policy, so the classification is answered 'no-core' (an image without an SD core).
         real_load = board.images.load
-        stub = types.SimpleNamespace(classify=lambda image: 'no-core')
+        stub = types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda image: 'no-core')
         try:
             with patch.object(board.images, 'load', lambda name, path: stub if name == 'storage_bounds' else real_load(name, path)):
                 board.images.policy(info, options)

@@ -1,10 +1,9 @@
-/* The read-only SD0 binding for the OS large-region loader.
- * The loader owns the platform and its providers, identifies the card, enables
- * INTID 193 for DMA reads, then masks it and restores resources after its last
- * read. Controller completion wakes its task notification; register and card
- * holds use precise deadlines. SUNXI_MMC_READ_ONLY excludes write and erase
- * commands (checks/sd-read-only.py). A failure retains every uncertain resource.
- * The read-only interrupt composition awaits physical qualification. */
+/* The SD0 binding of the OS image: the platform and the hardware operations that the SD0 owner task
+ * (apps/os/sd_owner.c) runs for the large-region loader, the storage service and the application. The
+ * owner identifies the card, enables INTID 193 for DMA, then masks it and restores resources after its
+ * last request. Controller completion wakes its task notification; register and card holds use precise
+ * deadlines. Writes need bounds that the owner verified for the session's card-write grant
+ * (hw_enable_writes, sd_owner.c write_granted). A failure retains every uncertain resource. */
 #include <sunstone_stack_callbacks.h>
 #include "FreeRTOS.h"
 #include "task.h"
@@ -31,48 +30,24 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sd_hw.h"
-#ifdef OS_SD_WRITE
 #include "a733_storage_bounds.h"
 #include "storage_wait.h"
-/* A write-capable image: the read binding below is the shared setup of both images. sd_owner.c runs the one owner task,
- * so the two entry points get other names here and sd_owner.c supplies os_large_device() as a proxy for the loader. */
-#endif
+/* The card's binding: sd_owner.c runs the one owner task, so the two entry points get other names here and sd_owner.c
+ * supplies os_large_device() as a proxy for the loader. */
 
 #define SMHC0 UINT32_C(0x04020000)
-/* The write-capable open's wait for the PMIC service: 1 ms pauses. */
+/* The open's wait for the PMIC service: 1 ms pauses. */
 #define PMIC_PAUSES 10000u
-#ifdef OS_SD_WRITE
 /* The cap on the pauses of each wait for the distributor: the mask (sd_irq_mask_settled) and the re-arm (irq_resume,
  * os_sd_open_owner). */
 #define GIC_TRIES 100u
 /* The main task's bounds (sd_hw.h) are sums of these terms. */
 _Static_assert(OS_SD_PMIC_PAUSES == PMIC_PAUSES && OS_SD_GIC_TRIES == GIC_TRIES, "the open's terms in sd_hw.h are this file's constants");
-#endif
-/* The initial busy retry cadence of sunxi_mmc.c:busy_wait, also used for
- * register conditions whose admitted interface supplies no notification. */
-#define REGISTER_RECHECK_US 100u
-
-extern void os_ssh_card_name_ready(const uint8_t *, size_t) __attribute__((weak));
-
-/* True when the session lists a large region that the card loads (SS_EXTENT_LARGE): the PF bank must then be authorized at
- * boot. */
-int os_large_sd_declared(void)
-{
-#ifdef OS_SD_WRITE
-    return 1;                           /* a write-capable image always uses the card */
-#else
-    if (os_ssh_card_name_ready) return 1;
-    size_t bytes = 0;
-    const struct ss_large_region *r = os_session_extent(SS_EXTENT_LARGE, &bytes);
-    for (size_t i = 0; r && i < bytes / sizeof(*r); ++i)
-        if (!(r[i].flags & SS_LARGE_UNFILLED)) return 1;
-    return 0;
-#endif
-}
-/* PF0 to PF6 are SD0 and its card detect (apps/sd-read-probe/main.c). */
+/* PF0 to PF6 are SD0 and its card detect (apps/sd-read-probe/main.c). Every image's SD0 owner can open the card for a
+ * storage call, so the bank is authorized at boot. */
 int os_large_sd_pins(struct a733_pin_handoff *pins)
 {
-    if (os_large_sd_declared()) pins->authorized[A733_PIN_F] |= UINT32_C(0x7f);
+    pins->authorized[A733_PIN_F] |= UINT32_C(0x7f);
     return 1;
 }
 
@@ -92,70 +67,8 @@ static struct os_large_device device;
 static unsigned blocks_in_flight;
 static int opened;
 static atomic_uint close_proven;
-#ifndef OS_SD_WRITE
-/* A read-only image publishes the existing storage statistics after close. */
-static _Atomic uint64_t read_started_us,read_closed_us,read_sleep_us,read_wakes,read_irq_recheck;
-static _Atomic uint32_t read_owner_cores;
-/* The interrupt-to-loader wake (struct ss_storage_owner_stats): os_sd_irq stamps its notification, and the loader times
- * a wait that the interrupt ended after the wait began. Only the loader writes the totals. */
-static _Atomic uint64_t irq_notified_ticks;
-static uint32_t read_wake_count,read_wake_max_ticks;
-static uint64_t read_wake_sum_ticks;
-static uint16_t read_wake_bins[SS_STORAGE_WAKE_BINS];
-static inline uint64_t counter_ticks(void)
-{
-    uint64_t value;
-    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(value) :: "memory");
-    return value;
-}
-static int read_sleep_until(uint64_t until,enum sunxi_mmc_wait hint)
-{
-    const uint64_t from=sunstone_deadline_now_us(),from_ticks=counter_ticks();
-    const int result=sunstone_deadline_wait_until(until);
-    const uint64_t woke_ticks=counter_ticks(),notified=atomic_exchange_explicit(&irq_notified_ticks,0,memory_order_acquire);
-    if(result==SUNSTONE_DEADLINE_NOTIFIED&&notified>from_ticks&&notified<=woke_ticks){
-        const uint64_t ticks=woke_ticks-notified;
-        const uint64_t bin=ticks/SS_STORAGE_WAKE_BIN_TICKS;
-        ++read_wake_count;read_wake_sum_ticks+=ticks;
-        if(ticks>read_wake_max_ticks)read_wake_max_ticks=ticks>UINT32_MAX?UINT32_MAX:(uint32_t)ticks;
-        uint16_t *b=&read_wake_bins[bin<SS_STORAGE_WAKE_BINS?bin:SS_STORAGE_WAKE_BINS-1u];
-        if(*b<UINT16_MAX)++*b;
-    }
-    atomic_fetch_add_explicit(&read_sleep_us,sunstone_deadline_now_us()-from,memory_order_relaxed);
-    atomic_fetch_add_explicit(&read_wakes,1,memory_order_relaxed);
-    if(hint==SUNXI_MMC_WAIT_IRQ&&result!=SUNSTONE_DEADLINE_NOTIFIED)
-        atomic_fetch_add_explicit(&read_irq_recheck,1,memory_order_relaxed);
-    return result;
-}
-#endif
-#ifndef OS_SD_WRITE
-enum { SD_UNOPENED, SD_OPENING, SD_OPEN, SD_CLOSED, SD_FAILED };
-static atomic_uint storage_state;
-static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
-{
-    unsigned state=SD_UNOPENED;
-    if(atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_CLOSED,memory_order_acq_rel,memory_order_acquire))
-        return OS_QUIESCE_DONE;
-    if(state==SD_CLOSED)return OS_QUIESCE_DONE;
-    if(state==SD_FAILED){
-        (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x911,0,SUNSTONE_CRUMB_HERE());
-        return OS_QUIESCE_FAULT;
-    }
-    return os_quiesce_result(q);             /* the loader finishes its current read and closes */
-}
-static struct os_quiesce storage_quiesce={.owner=OS_QUIESCE_STORAGE,
-    .order=OS_QUIESCE_DEVICES,.step=storage_quiesce_step};
-int os_sd_quiesce_register(void)
-{
-    SS_STACK_TARGET(os_quiesce.step, storage_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
-    return !os_large_sd_declared()||os_quiesce_register(&storage_quiesce);
-}
-#endif
-#ifdef OS_SD_WRITE
 static struct a733_storage_bounds bounds;
 static uint8_t *write_region; static size_t write_region_bytes;
-#endif
 
 static uint64_t now_us(void)
 {
@@ -181,16 +94,10 @@ static uint64_t read_attempt_us(uint32_t blocks, uint32_t block_bytes)
     return SUNXI_SD_READ_ACCESS_US + OS_SD_PAUSE_US + sunxi_mmc_wire_us(card.card_hz, card.bus_width, blocks, block_bytes);
 }
 /* The card's own closing (apps/os/sd_owner.c os_sd_closing) where the SD0 owner serves writes; otherwise any stop. */
-#ifdef OS_SD_WRITE
 int os_sd_closing(void);
-#endif
 static int sd_closing(void)
 {
-#ifdef OS_SD_WRITE
     return os_sd_closing();
-#else
-    return os_stop_requested();
-#endif
 }
 static int sd_time_left(uint64_t deadline)
 {
@@ -204,13 +111,8 @@ static int sd_admission(void)
 }
 static void sd_pause(void)
 {
-#ifdef OS_SD_WRITE
     uint64_t until=sd_deadline(now_us()+1000u);
     if(now_us()<until)(void)sunstone_deadline_wait_until(until);
-#else
-    uint64_t now=now_us(),until=sd_deadline(now+REGISTER_RECHECK_US);
-    if(now<until)(void)read_sleep_until(until,SUNXI_MMC_WAIT_NONE);
-#endif
 }
 static int memory_ok(uintptr_t a, size_t bytes, uint8_t attributes, uint8_t shareability)
 {
@@ -236,11 +138,9 @@ static int dma_sync(void *cookie, uint8_t *b, size_t n, unsigned phase)
 {
     (void)cookie;
     uintptr_t start = (uintptr_t)b, base = (uintptr_t)buffers, size = SD_BUFFER_COUNT * buffer_bytes;
-#ifdef OS_SD_WRITE
     if (write_region && start >= (uintptr_t)write_region && start <= (uintptr_t)write_region + write_region_bytes) {
         base = (uintptr_t)write_region; size = write_region_bytes;
     }
-#endif
     if ((phase != SUNXI_MMC_DMA_BEFORE && phase != SUNXI_MMC_DMA_AFTER) || start < base || start > base + size ||
         n > base + size - start) return 0;
     return aarch64_device_cache(phase == SUNXI_MMC_DMA_BEFORE ? AARCH64_CACHE_CLEAN : AARCH64_CACHE_INVALIDATE, (uintptr_t)b, n) == 1;
@@ -273,11 +173,6 @@ static inline int diag_set(uint64_t stage, uint64_t detail)
 static const struct os_large_device *open_refused(unsigned stage,uint64_t detail)
 {
     (void)DIAG(stage,detail);
-#ifndef OS_SD_WRITE
-    atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
-    (void)os_quiesce_fault(&storage_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x912,
-        stage|((uint32_t)detail<<8),SUNSTONE_CRUMB_HERE());
-#endif
     return NULL;
 }
 #define DIAGP(stage, detail) open_refused((stage),(uint64_t)(detail))
@@ -310,9 +205,7 @@ static int configure(unsigned start18)
     config = (struct a733_mmc_platform_config){.owner = owner, .handoff = s->lease | 1, .topology = generation ^ owner,
         .deadline_us = opened_by, .lifetime_deadline_us = s->deadline_us, .kind = SUNXI_MMC_SD,
         .voltage_mask = 0x00300000, .sd_profile = SUNXI_MMC_SD_UHS_SDR104, .start_1v8 = (uint8_t)start18, .dma = descriptors, .dma_slots = descriptor_slots,
-#ifdef OS_SD_WRITE
         .write_dma_segment = SUNXI_MMC_BLOCK_BYTES,
-#endif
         /* Board description: CLDO5 supplies VCC18-PF for 1.8 V signalling (docs/clock-audit.md), so the PF bank's supply is switchable. */
         .pf_switchable = 1};
     if (!config.topology || !fabric()) return 0;
@@ -390,9 +283,6 @@ void os_sd_irq(void)
     atomic_fetch_or_explicit(&irq_bits, mista, memory_order_release);
     *(volatile uint32_t *)(uintptr_t)(SMHC0 + 0x38) = mista;
     BaseType_t woken = pdFALSE;
-#ifndef OS_SD_WRITE
-    atomic_store_explicit(&irq_notified_ticks, counter_ticks(), memory_order_release);
-#endif
     vTaskNotifyGiveFromISR(owner_task, &woken);
     portYIELD_FROM_ISR(woken);
 }
@@ -409,13 +299,7 @@ static int sd_irq_mask_settled(void)
     if(!sd_time_left(UINT64_MAX))return 0;
     if (!os_sd_diag[0]) os_sd_diag[2] = sd_irq_state() | (uint64_t)atomic_load_explicit(&irq_stray_count, memory_order_relaxed) << 8;     /* before the mask */
     if (!gicv3_spi_mask(&sd_gic)) return 0;
-#ifdef OS_SD_WRITE
     for (unsigned tries = 0; tries < GIC_TRIES; ++tries) {
-#else
-    const uint64_t until=now_us()+100000u;
-    for (;;) {
-        if(now_us()>=until)return 0;
-#endif
         if(!sd_time_left(UINT64_MAX))return 0;
         int r = gicv3_spi_masked(&sd_gic);
         /* The owner may run on another core than the handler (A733_SMP_SERVICE_MASK): a handler taken before the mask
@@ -446,13 +330,7 @@ static int irq_resume(void)
     if (!irq_owner_on) return 1;
     if (!a733_mmc_platform_irq(&platform, 1)) return 0;
     irq_live = 1;
-#ifdef OS_SD_WRITE
     for (unsigned tries = 0; tries < GIC_TRIES; ++tries) {
-#else
-    const uint64_t until=now_us()+100000u;
-    for (;;) {
-        if(now_us()>=until){irq_live=0;return 0;}
-#endif
         if(!sd_admission()||!sd_time_left(config.lifetime_deadline_us)){irq_live=0;return 0;}
         int r = gicv3_spi_rearm(&sd_gic);
         if (r < 0) { irq_live = 0; return 0; }
@@ -463,29 +341,6 @@ static int irq_resume(void)
 }
 
 
-#ifndef OS_SD_WRITE
-static int read_wait_until(uint64_t deadline);
-#endif
-#ifndef OS_SD_WRITE
-static _Atomic(TaskHandle_t) pmic_waiter;
-void os_sd_pmic_ready(void)
-{
-    TaskHandle_t waiter=atomic_load_explicit(&pmic_waiter,memory_order_acquire);
-    if(waiter)xTaskNotifyGive(waiter);
-}
-static int read_pmic_ready(void)
-{
-    const uint64_t until=now_us()+10000000u;
-    atomic_store_explicit(&pmic_waiter,owner_task,memory_order_release);
-    while(!atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
-        if(!board_live(NULL)||now_us()>=until||
-           read_sleep_until(until,SUNXI_MMC_WAIT_NONE)==SUNSTONE_DEADLINE_ERROR){
-            atomic_store_explicit(&pmic_waiter,NULL,memory_order_release);return 0;
-        }
-    }
-    atomic_store_explicit(&pmic_waiter,NULL,memory_order_release);return 1;
-}
-#endif
 /* A recovery that did not complete (stages 37 to 40) leaves the fault that began it: os_sd_diag[1] is the core's error, protocol step and interrupt status at the first failed
  * request, and os_sd_diag[2] the platform's result in 2:0, its fault flag and the rest as sd_note.h os_sd_recover_aux lays them out, for the record's aux field. */
 static int recover_fail(unsigned stage, enum a733_mmc_platform_result r)
@@ -513,25 +368,15 @@ static int recover_blocking(void)
     ++restarts;
     for (;;) {
         uint64_t wake = now_us();
-#ifndef OS_SD_WRITE
-        (void)wake;
-#endif
         for (;;) {
             if(!sd_admission()||!sd_time_left(deadline))return recover_fail(38,A733_MMC_ERROR);
             r = a733_mmc_platform_poll(&platform);
             if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) break;
-#ifndef OS_SD_WRITE
-            if(!read_wait_until(deadline))return recover_fail(38,A733_MMC_ERROR);
-            break;
-#else
             if (now_us() - wake >= 1000 || !board_live(NULL)) break;
-#endif
         }
         if (r == A733_MMC_READY) break;
         if ((r != A733_MMC_PENDING && r != A733_MMC_BUSY) || !board_live(NULL) || now_us() >= config.lifetime_deadline_us) return recover_fail(38, r);
-#ifdef OS_SD_WRITE
         sd_pause();
-#endif
     }
     do {
         if(!sd_admission()||!sd_time_left(deadline))return recover_fail(39,A733_MMC_ERROR);
@@ -543,48 +388,10 @@ static int recover_blocking(void)
     if (!irq_resume()) return recover_fail(40, r);
     return 1;
 }
-#ifndef OS_SD_WRITE
-/* The core supplies timer holds for busy/retry states. Reset, FIFO and
- * identification status have no notification in its admitted interface. */
-static int read_wait_until(uint64_t deadline)
-{
-    deadline=sd_deadline(deadline);
-    uint64_t now=now_us(),until=deadline;
-    if(now>=deadline)return 0;
-    uint32_t delay=0;
-    enum sunxi_mmc_wait hint=sunxi_mmc_wait_hint(&platform.core,&delay);
-    if(hint==SUNXI_MMC_WAIT_IRQ){
-        if(deadline-now>OS_SD_PAUSE_US)until=deadline-OS_SD_PAUSE_US;
-    }else{
-        uint64_t pause=hint==SUNXI_MMC_WAIT_TIMER&&delay?delay:REGISTER_RECHECK_US;
-        if(pause<deadline-now)until=now+pause;
-    }
-    return read_sleep_until(until,hint)!=SUNSTONE_DEADLINE_ERROR;
-}
-static enum a733_mmc_platform_result read_drive(uint64_t deadline)
-{
-    for(;;){
-        if(!board_live(NULL)||!sd_time_left(config.lifetime_deadline_us))return a733_mmc_platform_retain(&platform);
-        enum a733_mmc_platform_result r=a733_mmc_platform_poll(&platform);
-        if(r!=A733_MMC_PENDING&&r!=A733_MMC_BUSY)return r;
-        if(!read_wait_until(deadline)){
-            if(!sd_time_left(config.lifetime_deadline_us))return a733_mmc_platform_retain(&platform);
-            if(now_us()>=deadline){
-                r=a733_mmc_platform_poll(&platform);
-                if(r!=A733_MMC_PENDING&&r!=A733_MMC_BUSY)return r;
-            }
-            return a733_mmc_platform_retain(&platform);
-        }
-    }
-}
-static uint64_t read_deadline;
-#endif
 /* One request at a time into dma, to completion or failure; the loader's metadata reads. */
-#ifdef OS_SD_WRITE
 static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us, uint32_t write_blocks);
 static int sd_irq_mask_settled(void);
 static uint32_t recheck_for(uint32_t blocks, int write);
-#endif
 static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
 {
     enum a733_mmc_platform_result r;
@@ -593,16 +400,9 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
         do {
             if(!sd_admission()||!sd_time_left(deadline))return DIAG(30,PLATX(A733_MMC_ERROR));
             r=a733_mmc_platform_read(&platform,sector,count,dma,count*512u,sd_deadline(deadline));
-#ifndef OS_SD_WRITE
-        if(r==A733_MMC_BUSY)sd_pause();
-#endif
         } while(r==A733_MMC_BUSY&&board_live(NULL));
         if (r != A733_MMC_PENDING) return DIAG(30, PLATX(r));
-#ifdef OS_SD_WRITE
         r = drive_platform(deadline, recheck_for(count, 0), 0);
-#else
-        r=read_drive(deadline);
-#endif
         if (r == A733_MMC_ERROR && attempt < A733_MMC_RECOVERIES && recover_blocking()) continue;      /* identify again or step down, then the same request again */
         break;
     }
@@ -610,9 +410,6 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
     do {
         if(!sd_time_left(config.lifetime_deadline_us))return DIAG(32,PLATX(A733_MMC_ERROR));
         r=a733_mmc_platform_take(&platform,&result,sd_deadline(config.lifetime_deadline_us));
-#ifndef OS_SD_WRITE
-        if(r==A733_MMC_BUSY)sd_pause();
-#endif
     } while(r==A733_MMC_BUSY);
     if (r == A733_MMC_READY && result.error == SUNXI_MMC_OK && result.received == count * 512u) return 1;
     return DIAG(32, PLATX(r));
@@ -620,9 +417,6 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
 static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 {
     (void)unused;
-#ifndef OS_SD_WRITE
-    if(os_stop_requested())return 0;
-#endif
     if (!count || count > buffer_bytes / 512u || sector + count > card.sectors) return 0;
     uint8_t *dma = buffers + SD_BOUNCE_BUFFER * buffer_bytes;
     if (!read_blocking(sector, count, dma)) return 0;
@@ -632,35 +426,15 @@ static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 static int sd_submit(void *unused, uint64_t sector, uint32_t count, uint8_t *dma)
 {
     (void)unused;
-#ifndef OS_SD_WRITE
-    if(os_stop_requested())return 0;
-#endif
     if (!count || count > buffer_bytes / 512u || sector + count > card.sectors) return 0;
     enum a733_mmc_platform_result r;
     uint64_t deadline=sd_attempt_deadline(read_attempt_us(count, SUNXI_MMC_BLOCK_BYTES));
     do {
         if(!sd_admission()||!sd_time_left(deadline))return 0;
         r=a733_mmc_platform_read(&platform,sector,count,dma,count*512u,sd_deadline(deadline));
-#ifndef OS_SD_WRITE
-        if(r==A733_MMC_BUSY)sd_pause();
-#endif
     } while(r==A733_MMC_BUSY&&board_live(NULL));
     blocks_in_flight = count; last_sector = sector; last_count = count; last_dma = dma;
-#ifndef OS_SD_WRITE
-    read_deadline=deadline;
-#endif
     if (r != A733_MMC_PENDING) return 0;
-#ifndef OS_SD_WRITE
-    /* The request is accepted but the command is issued by the polls that follow, and the loader hashes the previous piece
-     * before it polls: without these steps the card would sit idle for that whole time. Step the controller until the
-     * command is issued (command_step 2 is the wait for it to finish), so that the data moves while the caller works. A
-     * step that fails or completes is seen again by sd_poll. */
-    for (unsigned steps = 0; steps < 64 && platform.core.command_step < 2; ++steps) {
-        r = a733_mmc_platform_poll(&platform);
-        if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) break;
-        if(platform.core.command_step<2&&!read_wait_until(deadline))break;
-    }
-#endif
     return 1;
 }
 static int sd_poll(void *unused)
@@ -668,11 +442,7 @@ static int sd_poll(void *unused)
     (void)unused;
     if(!sd_time_left(config.lifetime_deadline_us))return -1;
     enum a733_mmc_platform_result r;
-#ifdef OS_SD_WRITE
     r=a733_mmc_platform_poll(&platform);
-#else
-    r=read_drive(read_deadline);
-#endif
     if (r == A733_MMC_PENDING || r == A733_MMC_BUSY) return board_live(NULL) ? 0 : -1;
     if (r == A733_MMC_ERROR) {
         /* A failed read: identify again (or step down) and submit the same request again; the caller keeps waiting. */
@@ -681,59 +451,30 @@ static int sd_poll(void *unused)
         do {
             if(!sd_admission()||!sd_time_left(deadline))return -1;
             r=a733_mmc_platform_read(&platform,last_sector,last_count,last_dma,last_count*512u,sd_deadline(deadline));
-#ifndef OS_SD_WRITE
-        if(r==A733_MMC_BUSY)sd_pause();
-#endif
         } while(r==A733_MMC_BUSY&&board_live(NULL));
-#ifndef OS_SD_WRITE
-        read_deadline=deadline;
-#endif
         return r == A733_MMC_PENDING ? 0 : -1;
     }
     if (r != A733_MMC_COMPLETE) return -1;
     do {
         if(!sd_time_left(config.lifetime_deadline_us))return -1;
         r=a733_mmc_platform_take(&platform,&result,sd_deadline(config.lifetime_deadline_us));
-#ifndef OS_SD_WRITE
-        if(r==A733_MMC_BUSY)sd_pause();
-#endif
     } while(r==A733_MMC_BUSY);
     return r == A733_MMC_READY && result.error == SUNXI_MMC_OK && result.received == blocks_in_flight * 512u ? 1 : -1;
 }
 
 /* Runs in the loader task, which becomes the platform's owner task. */
-#ifdef OS_SD_WRITE
 const struct os_large_device *os_sd_open_owner_device(void)
-#else
-const struct os_large_device *os_large_device(void)
-#endif
 {
-#ifndef OS_SD_WRITE
-    unsigned state=SD_UNOPENED;
-    if(sd_closing()||!atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_OPENING,memory_order_acq_rel,memory_order_acquire))return NULL;
-#endif
-    if (!os_large_sd_declared() || opened) return DIAGP(1, opened);
-#ifndef OS_SD_WRITE
-    owner_task=xTaskGetCurrentTaskHandle();
-    if(!sunstone_deadline_register())return DIAGP(9,0);
-    atomic_store_explicit(&read_started_us,sunstone_deadline_now_us(),memory_order_relaxed);
-    atomic_fetch_or_explicit(&read_owner_cores,1u<<portGET_CORE_ID(),memory_order_relaxed);
-#endif
+    if (opened) return DIAGP(1, opened);
     /* The PMIC service must be up before the SD rail can be leased. */
-#ifndef OS_SD_WRITE
-    if(!read_pmic_ready())return DIAGP(2,0);
-#else
     for (unsigned waited = 0; !atomic_load_explicit(&providers.shared.pmic_ready, memory_order_acquire); ++waited) {
         if (!sd_admission() || waited > PMIC_PAUSES || !board_live(NULL)) return DIAGP(2, waited);
         sd_pause();
     }
-#endif
     struct device_memory_extent extent;
     size_t descriptor_bytes = DEVICE_MEMORY_PAGE;
-#ifdef OS_SD_WRITE
     /* Preserve the staging span with one IDMAC completion per write block. */
     descriptor_bytes = (OS_SD_SECTORS + 1u) * SUNXI_SMHC_DMA_DESCRIPTOR_BYTES;
-#endif
     const size_t pool_bytes = (descriptor_bytes + DEVICE_MEMORY_PAGE - 1) & ~(size_t)(DEVICE_MEMORY_PAGE - 1);
     /* IDMAC encodes the descriptor table's address in 32 bits at four-byte granularity. */
     if ((!descriptor_pool.initialized &&
@@ -742,12 +483,7 @@ const struct os_large_device *os_large_device(void)
                                &descriptor_lease, &extent)) return DIAGP(3, 0);
     descriptors = (volatile struct sunxi_mmc_dma_descriptor *)extent.cpu;
     descriptor_slots = descriptor_bytes / sizeof *descriptors;
-#ifdef OS_SD_WRITE
     buffer_bytes = (size_t)sunxi_mmc_dma_write_blocks(descriptor_slots, SUNXI_MMC_BLOCK_BYTES) * SUNXI_MMC_BLOCK_BYTES;
-#else
-    buffer_bytes = os_large_reads_card() ?
-        (size_t)sunxi_mmc_dma_blocks(descriptor_slots) * SUNXI_MMC_BLOCK_BYTES : SUNXI_MMC_BLOCK_BYTES;
-#endif
     buffers = os_owner_memory_below(SD_BUFFER_COUNT * buffer_bytes, 64, OS_MEMORY_CACHED,
                                     UINT64_C(1) << 34);
     if (!buffers) {
@@ -768,20 +504,12 @@ const struct os_large_device *os_large_device(void)
         /* Identification polls for up to a millisecond per wake and yields so that the PMIC task can answer. */
         for (;;) {
             uint64_t wake = now_us();
-#ifndef OS_SD_WRITE
-            (void)wake;
-#endif
             enum a733_mmc_platform_result r;
             for (;;) {
                 if(!sd_admission()||!sd_time_left(config.deadline_us)){r=A733_MMC_ERROR;break;}
                 r = a733_mmc_platform_poll(&platform);
                 if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) break;
-#ifndef OS_SD_WRITE
-                if(!read_wait_until(config.deadline_us)){r=A733_MMC_ERROR;break;}
-                break;
-#else
                 if (now_us() - wake >= 1000 || !board_live(NULL)) break;
-#endif
             }
             if (r == A733_MMC_READY) break;
             if ((r != A733_MMC_PENDING && r != A733_MMC_BUSY) || !board_live(NULL) || now_us() >= config.deadline_us) {
@@ -790,9 +518,7 @@ const struct os_large_device *os_large_device(void)
                 memcpy(os_sd_bank_reopen, reopened ? platform.bank_raw : (const uint32_t[3]){0}, sizeof os_sd_bank_reopen);
                 return DIAGP(7, PLAT(r) | (uint64_t)platform.enter_obs << 40);   /* bits 47:40: what stage ENTER_1V8 found (a733_mmc_platform.h) */
             }
-#ifdef OS_SD_WRITE
             sd_pause();
-#endif
         }
         enum a733_mmc_platform_result r;
         do {
@@ -822,45 +548,18 @@ const struct os_large_device *os_large_device(void)
     memcpy(reopened ? os_sd_bank_reopen : os_sd_bank_first, platform.bank_raw, sizeof os_sd_bank_first);
     os_sd_pf_open = platform.pf_found; os_sd_pf_closed = 0;
     record_mode();
-#ifndef OS_SD_WRITE
-    if(!sunxi_mmc_set_irq(&platform.core,SS_STACK_BIND(sunxi_mmc.irq_taken, irq_taken),NULL)||!a733_mmc_platform_irq(&platform,1))return DIAGP(9,1);
-    irq_owner_on=1;
-    if(!irq_resume())return DIAGP(9,2);
-    atomic_store_explicit(&storage_state,SD_OPEN,memory_order_release);
-#endif
     device = (struct os_large_device){
-#ifdef OS_SD_WRITE
         .sync = {NULL, SS_STACK_BIND(os_sd_hw.sync_read, sd_read), card.sectors},
         .async = {NULL, SS_STACK_BIND(os_sd_hw.async_submit, sd_submit), SS_STACK_BIND(os_sd_hw.async_poll, sd_poll)},
-#else
-        .sync = {NULL, SS_STACK_BIND(fat32_device.read, sd_read), card.sectors},
-        .async = {NULL, SS_STACK_BIND(fat32_async.submit, sd_submit), SS_STACK_BIND(fat32_async.poll, sd_poll)},
-#endif
         .buffers = buffers, .buffer_sectors = (uint32_t)(buffer_bytes / 512u),
     };
     return &device;
 }
 
 /* Restore the clock, the pins and the rail when the last region has loaded. */
-#ifdef OS_SD_WRITE
 void os_sd_close_owner_device(void)
-#else
-void os_large_device_close(void)
-#endif
 {
     if (!opened) return;
-#ifndef OS_SD_WRITE
-    if(platform.irq_mode){
-        irq_live=0;
-        if(!sd_irq_mask_settled()||!a733_mmc_platform_irq(&platform,0)){
-            (void)a733_mmc_platform_retain(&platform);
-            atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
-            (void)os_quiesce_fault(&storage_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x915,0,SUNSTONE_CRUMB_HERE());
-            return;
-        }
-        irq_owner_on=0;
-    }
-#endif
     enum a733_mmc_platform_result r=A733_MMC_ERROR;
     uint64_t deadline=sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
     do {
@@ -870,68 +569,18 @@ void os_large_device_close(void)
     } while(r==A733_MMC_BUSY||r==A733_MMC_PENDING);
     if (r != A733_MMC_CLOSED) {
         (void)a733_mmc_platform_retain(&platform);
-#ifndef OS_SD_WRITE
-        atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
-        (void)os_quiesce_fault(&storage_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x913,
-            (uint32_t)PLATX(r),SUNSTONE_CRUMB_HERE());
-#endif
         return;                             /* uncertain DMA retains its descriptors */
     }
     if (descriptor_lease.pool && device_memory_release(&descriptor_pool, descriptor_lease)!=1) {
-#ifndef OS_SD_WRITE
-        atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
-        (void)os_quiesce_fault(&storage_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x914,
-            0,SUNSTONE_CRUMB_HERE());
-#endif
         return;
     }
     descriptor_lease=(struct device_memory_lease){0};opened=0;
     buffers = NULL;
     os_sd_pf_closed = (uint8_t)(8u | platform.pf_found);
-#ifndef OS_SD_WRITE
-    atomic_store_explicit(&read_closed_us,sunstone_deadline_now_us(),memory_order_relaxed);
-#endif
     atomic_store_explicit(&close_proven,1,memory_order_release);
-#ifndef OS_SD_WRITE
-    atomic_store_explicit(&storage_state,SD_CLOSED,memory_order_release);
-    os_quiesce_complete(&storage_quiesce);
-    extern void os_application_wake_main(void);
-    os_application_wake_main();
-#endif
 }
 
-#ifndef OS_SD_WRITE
-int ss_storage_mode(uint64_t out[5])
-{
-    if (!out || !atomic_load_explicit(&close_proven, memory_order_acquire)) return 0;
-    memcpy(out, os_sd_mode, sizeof os_sd_mode);
-    return 1;
-}
 
-int ss_storage_owner_stats(struct ss_storage_owner_stats *out)
-{
-    if(!out||!atomic_load_explicit(&close_proven,memory_order_acquire))return 0;
-    const uint64_t now=sunstone_deadline_now_us();
-    const uint64_t closed=atomic_load_explicit(&read_closed_us,memory_order_relaxed);
-    *out=(struct ss_storage_owner_stats){
-        .elapsed_us=now-atomic_load_explicit(&read_started_us,memory_order_relaxed),
-        .asleep_us=atomic_load_explicit(&read_sleep_us,memory_order_relaxed)+(now-closed),
-        .wakes=atomic_load_explicit(&read_wakes,memory_order_relaxed),
-        .owner_cores=atomic_load_explicit(&read_owner_cores,memory_order_relaxed),
-        .caller_cores=atomic_load_explicit(&read_owner_cores,memory_order_relaxed),
-        .irq_stray=atomic_load_explicit(&irq_stray_count,memory_order_relaxed),
-        .irq_recheck=(uint32_t)atomic_load_explicit(&read_irq_recheck,memory_order_relaxed),
-        .wake_count=read_wake_count,.wake_max_ticks=read_wake_max_ticks,.wake_sum_ticks=read_wake_sum_ticks};
-    memcpy(out->wake_bins,read_wake_bins,sizeof out->wake_bins);
-    for(unsigned c=0;c<8;++c){
-        out->irq_entries[c]=atomic_load_explicit(&irq_entry_count[c],memory_order_relaxed);
-        if(out->irq_entries[c])out->irq_cores|=1u<<c;
-    }
-    return 1;
-}
-#endif
-
-#ifdef OS_SD_WRITE
 _Static_assert(OS_SD_RECOVERIES == A733_MMC_RECOVERIES,
                "the request terms in sd_hw.h are this file's constants");
 static uint8_t *blob_copy;                       /* sized from the input at enable time, kept for the image's lifetime */
@@ -1161,9 +810,6 @@ static int hw_write_piece(uint64_t sector, uint32_t count, const uint8_t *src)
     do {
         if(!sd_time_left(config.lifetime_deadline_us))return write_fail(34,A733_MMC_ERROR,sector,count);
         r=a733_mmc_platform_take(&platform,&result,sd_deadline(config.lifetime_deadline_us));
-#ifndef OS_SD_WRITE
-        if(r==A733_MMC_BUSY)sd_pause();
-#endif
     } while(r==A733_MMC_BUSY);
     int ok = r == A733_MMC_READY && result.error == SUNXI_MMC_OK && result.confirmed_blocks == count;
     if (ok) { ++os_sd_write_pieces; os_sd_write_sectors += count; }
@@ -1217,4 +863,3 @@ void os_sd_close_owner(void)
     if(!sd_irq_mask_settled()||!a733_mmc_platform_irq(&platform,0))return;
     os_sd_close_owner_device();
 }
-#endif

@@ -4,7 +4,6 @@ import argparse,copy,hashlib,importlib.util,json,struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from elftools.elf.elffile import ELFFile
-from unicorn import UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_X0
 ROOT=Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--image', '{elf:storage-read}', '--output', '{output}']]
@@ -26,12 +25,11 @@ def default_session(image, output):
 
 class Machine(base.Machine):
  def __init__(self,image,session,byte_addressed=False):
-  self.current=1;self.present=True;self.incoming=bytearray();self.dirty=set();self.created=[];self.byte_addressed=byte_addressed
+  self.current=1;self.present=True;self.incoming=bytearray();self.created=[];self.byte_addressed=byte_addressed
   super().__init__(image,session,'service');self.max_tx=4384;self.first_sector=0;self.api_busy=False
   if byte_addressed:
    csd=(9<<80)|((5|(1<<10))<<84)|(4095<<62)|(7<<47)|(0x32<<96);self.csd=[(csd>>(96-32*i))&0xffffffff for i in range(4)]
   for name in ('xTaskCreateStatic','xQueueCreateMutexStatic'):self.hooks[image.address(name)]=name
-  self.cpu.hook_add(UC_HOOK_MEM_WRITE,lambda cpu,access,a,n,v,unused:self.dirty.update(range(a&~4095,(a+n+4095)&~4095,4096)))
  def code(self,cpu,a,size,unused):
   name=self.hooks.get(a);args=[cpu.reg_read(UC_ARM64_REG_X0+i) for i in range(8)]
   if name=='xTaskGetCurrentTaskHandle':self.ret(self.current)
@@ -116,10 +114,14 @@ class Machine(base.Machine):
   assert all(self.state_of(i)==3 for i in range(2))
   assert self.call('a733_mmc_platform_scopes',self.base+self.layout['config'],0x50031000)==1
  def checkpoint(self):
-  pages=set(self.dirty)
-  for name in ('storage_read','storage_read_consumer','board','providers'):
-   a=self.image.address(name);n=self.image.symbol_sizes[name];pages.update(range(a&~4095,(a+n+4095)&~4095,4096))
-  return {a:bytes(self.cpu.mem_read(a,4096)) for a in pages}
+  # The pages that differ from a fresh machine's, which is where clone() starts. A store hook that recorded every written page
+  # called into Python on every emulated store.
+  fresh=Machine(self.image,self.session,self.byte_addressed).cpu;pages={}
+  for low,high,_ in self.cpu.mem_regions():
+   now,then=bytes(self.cpu.mem_read(low,high+1-low)),bytes(fresh.mem_read(low,high+1-low))
+   for at in range(0,high+1-low,4096):
+    if now[at:at+4096]!=then[at:at+4096]:pages[low+at]=now[at:at+4096]
+  return pages
  def clone(self,pages):
   m=Machine(self.image,self.session,self.byte_addressed)
   for a,data in pages.items():m.cpu.mem_write(a,data)
@@ -158,7 +160,7 @@ def run(image,session,out,cases=None):
   initial.regs={int(a):v for a,v in initial.regs.items()}
  else:
   initial.establish();pages=initial.checkpoint()
-  state={k:v for k,v in initial.__dict__.items() if k not in ('cpu','image','session','hooks','dirty','incoming','mode_data')}
+  state={k:v for k,v in initial.__dict__.items() if k not in ('cpu','image','session','hooks','incoming','mode_data')}
   checkpoint.write_text(json.dumps(dict(image_sha256=hashlib.sha256(image.read_bytes()).hexdigest(),session_sha256=hashlib.sha256(raw).hexdigest(),pages={str(a):body.hex() for a,body in pages.items()},state=state))+'\n')
  assert 'apbs0' in e.layouts['a733_pmic']
  (out/'preflight.json').write_text(json.dumps(dict(image_sha256=hashlib.sha256(image.read_bytes()).hexdigest(),symbols={n:e.address(n) for n in required},layouts=e.layouts,sizes=e.sizes,checkpoint_pages=len(pages),initial_commands=initial.commands,physical_access=False),indent=2)+'\n')

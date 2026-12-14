@@ -62,8 +62,9 @@ consumers use named values, including patch context and computed-value fixtures:
 The Python reader exports `CACHED_WALK` and `UNCACHED_WALK` for fixed profiles,
 and `SINGLE_CORE` and `EIGHT_CORE` for the corresponding current image defaults.
 Frozen fixtures select a fixed profile independently of those defaults.
-`SUNSTONE_A733_TABLE_WALKS=cached|uncached` selects either experimental image
-through CMake. The default selection follows the header. Each linked image
+The selection follows the header. (The core-6 comparison selected either
+profile through the CMake option `SUNSTONE_A733_TABLE_WALKS`, retired with it;
+see "Core-6 measurement".) Each linked image
 exports its effective value as the absolute symbol `a733_cpu_coherence_tcr`;
 the Python reader's `for_image()` reads it when checking an overridden build.
 
@@ -137,8 +138,8 @@ The remaining writer audit covers these paths:
 
 Cold builders retain their MMU-off store contract. Their descriptors already
 reach memory before a cacheable walker starts. The linked host cases in
-`checks/table-walks.py` verify application publication before space exposure,
-reject omitted barriers and uncached cleans, and check both build selections.
+`checks/table-walks.py` verify application publication before space exposure
+in the eight-core image and reject an omitted completion barrier.
 
 The primitive `a733_cpu_coherence_flush(base, bytes, deadline)` in
 `platform/a733/cpu_coherence.S` requires EL3 or EL1 with the MMU and data cache
@@ -277,7 +278,12 @@ within their main-core application activity intervals.
 
 ## Core-6 measurement
 
-The OS diagnostic in `apps/table-walks/` runs one pinned EL1 worker on core 6.
+This comparison is finished: it admitted cacheable walks, which are now the
+default. Its diagnostic, decoder, CMake option and gate images were retired on
+2026-12-13 and remain in git history before that date; the records stay in the
+evidence file. The method is kept below.
+
+The OS diagnostic in `apps/table-walks/` ran one pinned EL1 worker on core 6.
 Its controller uses the application kit and waits for the CPU clock owner to
 reach the granted top points. The image-side privilege hook grants EL1 only
 to that diagnostic worker. The linked OS, scheduler and returning lifetime

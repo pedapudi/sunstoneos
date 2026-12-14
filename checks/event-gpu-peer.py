@@ -12,7 +12,6 @@ import argparse
 import hashlib
 from functools import lru_cache
 from pathlib import Path
-from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
 from harness import Image, machine, save, skip_crumbs, map_segments
@@ -32,14 +31,8 @@ TYPES = {'board_application', 'a733_board_session', 'ss_application', 'ss_grant'
 @lru_cache(maxsize=None)
 def load(path):
     image = Image(path, TYPES)
-    with path.open('rb') as stream:
-        for cu in ELFFile(stream).get_dwarf_info().iter_CUs():
-            for die in cu.iter_DIEs():
-                if (die.tag == 'DW_TAG_structure_type' and die.attributes.get('DW_AT_name') and
-                        die.attributes['DW_AT_name'].value in (b'pvr_mips_buffer', b'pvr_compute_queue_client') and
-                        'DW_AT_byte_size' in die.attributes):
-                    setattr(image, die.attributes['DW_AT_name'].value.decode() + '_bytes',
-                            die.attributes['DW_AT_byte_size'].value)
+    image.pvr_mips_buffer_bytes = image.sizes['pvr_mips_buffer']
+    image.pvr_compute_queue_client_bytes = image.sizes['pvr_compute_queue_client']
     return image
 
 

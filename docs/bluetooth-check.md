@@ -29,8 +29,8 @@ The LE HID case covers both pairing roles and the RAM-backed bond reload
 in one run. Classic peer roles and the native LE peripheral require
 their own sessions.
 
-The scratch-card bond check uses the same application target with
-`SUNSTONE_A733_OS_SD_WRITE=ON`. Supply approved storage bounds first,
+The scratch-card bond check uses the same image in a session that grants
+card writes (`--device card-write`). Supply approved storage bounds first,
 the case 2 selector second and the card fixture third. Reserve 168 bytes
 for its result. The runner admits the card-enabled executable through
 its storage-write checks.

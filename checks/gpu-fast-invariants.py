@@ -6,7 +6,6 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
-from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_PSTATE
 from harness import Image, machine, save, map_segments
@@ -51,12 +50,7 @@ def run_linked_invariants(image_path):
              'pvr_gpu_service_request', 'pvr_compute_queue', 'pvr_compute_fast',
              'pvr_gpu_start_ops'}
     image = Image(image_path, types)
-    enums = {}
-    with image_path.open('rb') as stream:
-        for cu in ELFFile(stream).get_dwarf_info().iter_CUs():
-            for die in cu.iter_DIEs():
-                if die.tag == 'DW_TAG_enumerator':
-                    enums[die.attributes['DW_AT_name'].value.decode()] = die.attributes['DW_AT_const_value'].value
+    enums = dict(image.enums)
 
     def setup():
         u = machine()

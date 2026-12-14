@@ -501,6 +501,10 @@ int os_stop_supervise(void *supervisor)
     const uint64_t now=a733_smp_counter()/24;
     const enum os_stop_target t=os_stop_target();
     const int halt=t==OS_STOP_HALT;
+    /* Only a reboot keeps the running policy word: if its stop hangs, WDT0's reset still boots the card, which is where
+     * the reboot goes. Every other target ends serving (FEL, a deadline, a CRITICAL reading, a halt awaiting power-off),
+     * so a hang in it takes the gate's warm path to FEL (apps/os/watchdog.c os_watchdog_policy). */
+    if(t!=OS_STOP_REBOOT&&os_watchdog_policy(supervisor,0)!=1)return 0;
     if(halt&&atomic_load_explicit(&halted,memory_order_acquire)){
         /* A bounded session's run ends at its finish time even when halted (D2): the halt becomes its DEADLINE reset,
          * inside the session's lifetime, which renewal must not outlive. */

@@ -48,7 +48,10 @@ enum {
     SS_DEVICE_VIDEO_DECODE = 1u << 11, /* Video decoder */
     SS_DEVICE_VIDEO_ENCODE = 1u << 12, /* Video encoder */
     SS_DEVICE_BLUETOOTH = 1u << 13,    /* Bluetooth controller of the radio module */
-    SS_DEVICE_ALL = (1u << 14) - 1
+    /* Writes to the microSD card, within the bounds that are the session's first input (tools/storage_bounds.py): the
+     * one grant of the card's write path, which every image links. Without it the card is read-only. */
+    SS_DEVICE_CARD_WRITE = 1u << 14,
+    SS_DEVICE_ALL = (1u << 15) - 1
 };
 enum {
     SS_ACCESS_READ = 1u << 0,      /* CPU read at the application's level */

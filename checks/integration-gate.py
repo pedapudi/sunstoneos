@@ -333,10 +333,15 @@ def plan(value=None, changed=None, index=None):
             self.assertTrue(any(call[0] == 'cfg.sh' and '-DSUNSTONE_A733_OS=ON' in call for call in calls), calls)
             record = json.loads((self.sandbox / 'build' / ('gate-' + label) / 'gate-record.json').read_text())
             self.assertEqual(sorted(record['checks']), only)
-        for args in (('--changed', 'focused.py', '--only', 'nonesuch.py'), ('--affected', 'base..HEAD', '--only', 'focused.py')):
-            result = self.run_gate(*args, label='refused')
-            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-            self.assertIn('--only', result.stderr)
+        # A check that this tree removed has nothing to run (tools/land.py also selects through the recorded trees' inputs).
+        self.calls.unlink(missing_ok=True)
+        result = self.run_gate('--changed', 'focused.py', '--record-base', 'HEAD', '--only', 'progress.py', 'removed.py', label='only-removed')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('not in this tree, nothing to run: removed.py', result.stdout)
+        self.assertEqual([call[1] for call in self.records() if call[0] == 'python'], ['checks/progress.py'])
+        result = self.run_gate('--affected', 'base..HEAD', '--only', 'focused.py', label='refused')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('--only', result.stderr)
 
     def test_parallel_checks_start_longest_first_by_earlier_timings(self):
         # The selection lists focused.py before progress.py. One worker shows the start order: the longest recorded step first.

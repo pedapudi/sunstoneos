@@ -265,27 +265,36 @@ def main():
         return
 
     if args.positive:
+        from concurrent.futures import ThreadPoolExecutor
         plugin = build_plugin()
-        for name, marker, cores in (
-            ('scheduler-partitioned-qemu', 'PASS partitioned concurrent:', 8),
-            ('scheduler-partitioned-storm-qemu', 'PASS partitioned concurrent:', 8),
-            ('scheduler-objects-qemu', 'PASS objects:', 8),
-            ('scheduler-yield-qemu', 'PASS yield:', 8),
-            ('scheduler-yield-storm-qemu', 'PASS yield:', 8),
-            ('scheduler-partitioned-heap-qemu', 'PASS partitioned heap lifecycle:', 2),
-            ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
-            ('scheduler-idle-timer-qemu', 'PASS idle timer:', 2),
-        ):
+
+        # The models run side by side in the sweep's pool. Running alone never fixed their interleaving: a model's vCPU order
+        # can differ from run to run either way, which is why each runs fresh, and every assertion must hold for any order.
+        # Side by side on 2026-12-13 the eight took 33 s against 86 s one after another, with the same verdicts and
+        # critical paths (only scheduler-partitioned-qemu's counters differed; the docstring says interleaving varies between runs).
+        def positive(model):
+            name, marker, cores = model
             directory = output / name
             directory.mkdir(exist_ok=True)
             if name in YIELD_MODELS:
                 worst, core, wakes, _ = yield_critical_path(name, directory, plugin)
                 assert worst <= CRITICAL_PATH_BOUND, (name, 'critical path', worst, 'instructions on core', core, 'exceeds', CRITICAL_PATH_BOUND)
-                print(f'PASS linked model: {name} (critical path {worst} instructions of {CRITICAL_PATH_BOUND}, core {core}, {wakes} wakes)', flush=True)
-                continue
+                return f'PASS linked model: {name} (critical path {worst} instructions of {CRITICAL_PATH_BOUND}, core {core}, {wakes} wakes)'
             status, log = execute(build / (name + '.elf'), directory, cores)
             assert status == 0 and marker in log and 'FAIL' not in log, (name, directory / 'qemu.log')
-            print('PASS linked model: ' + name, flush=True)
+            return 'PASS linked model: ' + name
+
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            for verdict in pool.map(positive, (
+                    ('scheduler-partitioned-qemu', 'PASS partitioned concurrent:', 8),
+                    ('scheduler-partitioned-storm-qemu', 'PASS partitioned concurrent:', 8),
+                    ('scheduler-objects-qemu', 'PASS objects:', 8),
+                    ('scheduler-yield-qemu', 'PASS yield:', 8),
+                    ('scheduler-yield-storm-qemu', 'PASS yield:', 8),
+                    ('scheduler-partitioned-heap-qemu', 'PASS partitioned heap lifecycle:', 2),
+                    ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
+                    ('scheduler-idle-timer-qemu', 'PASS idle timer:', 2))):
+                print(verdict, flush=True)
         # The bound must still catch a regression: extra work on the wake path, with every other input equal, crosses it. The model may
         # also fail its own accounting at this size; the critical path of the wakes it did serve is what is asserted.
         directory = output / 'yield-wake-path-regression'

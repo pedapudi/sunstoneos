@@ -6,7 +6,7 @@
  * DMA, times every read, stores a few single sectors for the card layout, closes
  * the card and returns a binary report. The SD core is built read-only
  * (SUNXI_MMC_READ_ONLY): no write or erase command can reach the card. The
- * structure follows apps/storage-read-returning, whose private EL3 return wrapper
+ * structure follows the retired apps/storage-read-returning probe (in git history), whose private EL3 return wrapper
  * the probe ABI replaces with sunstone_probe_quiesce(). */
 #include "FreeRTOS.h"
 #include "task.h"

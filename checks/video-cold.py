@@ -14,7 +14,9 @@ addresses under the run's own deadline: 661 writes. The run with the board's dec
 which this check saves as write-log.json for apps/vdec-check/host.py. Every read the binding makes must pass the
 native read allowlist. The unit's unlocked read (the PLL lock wait and the ROM identity) is also run alone: refused
 with the record untouched while the mutex is held or the unit has failed, and uncertain on a read that fails. Each mutant changes one text in one driver source; the model must
-fail with it.
+fail with it. A mutant's verdict follows from this check's own files, the fixture and the mutated source text, so it is recorded
+under their content (checks/result_cache.py control) and runs again only when one of them changes; --all-mutants runs every one.
+The units are compiled once; a mutant recompiles only the units whose dependencies include the mutated file.
 """
 import argparse
 import hashlib
@@ -25,7 +27,8 @@ import struct
 import subprocess
 import sys
 
-from harness import CLANG, SANITIZE, environment
+from harness import CACHE, CLANG, SANITIZE, environment
+import result_cache
 
 sys.dont_write_bytecode = True
 GATE_RUNS = [['--output', '{output}']]
@@ -44,7 +47,9 @@ CHECK_INPUTS = ['drivers/video/a733_video_platform.c', 'drivers/video/a733_video
                 'drivers/power/a733_power_domains.c', 'checks/a733-video-cold.c', 'checks/a733-video-platform.c', 'checks/power-domains-model.h',
                 'checks/a733-pmic.c', 'include/a733_pll_lock.h', 'include/a733_video_platform.h', 'include/a733_video_unit.h',
                 'include/a733_power_domains.h', 'include/a733_power_domain_row.h', 'apps/jpeg/fixture.py',
-                'apps/jpeg/fixtures.json']
+                'apps/jpeg/fixtures.json', 'checks/result_cache.py']
+# The check's own machinery and fixture: with the mutated text, what a mutant's verdict follows from.
+CHECKER = [Path(__file__), ROOT / 'checks/harness.py', *(ROOT / name for name in CHECK_INPUTS if name.startswith(('checks/', 'apps/jpeg/')))]
 LOG_SHA256 = '58ebb5de9912c5c19c82363f51375300ea653df9cf3381721612971ccf233707'
 MUTANTS = [
     ('drivers/video/a733_video_unit.c',
@@ -154,7 +159,9 @@ MUTANTS = [
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--all-mutants', action='store_true', help='run every mutant, recorded verdicts included')
 args = parser.parse_args()
+verdicts = None if args.all_mutants else CACHE / 'gate-results/video-cold'
 out = args.output.resolve()
 out.mkdir(parents=True, exist_ok=False)
 assert hashlib.sha256(ROM.read_bytes()).hexdigest() == ROM_SHA256, 'published nonsecure ROM differs'
@@ -167,15 +174,32 @@ flags = ['-std=c11', '-Wall', '-Wextra', '-O1', '-g', *SANITIZE]
 runtime = {**environment(), 'UBSAN_OPTIONS': 'halt_on_error=1', 'ASAN_OPTIONS': 'detect_leaks=0', 'TMPDIR': str(out)}
 
 
-def build(root, binary, log):
+UNITS = [*SOURCES, 'checks/a733-video-cold.c']
+
+
+def compile_unit(root, unit, directory, strict):
+    """Compile one unit (from the mutant tree root when it holds the file) to an object with its dependency file."""
     include = ['-I', root / 'include'] if root != ROOT else []
-    units = [root / s if (root / s).exists() else ROOT / s for s in SOURCES]
-    strict = ['-Werror'] if root == ROOT else []  # a mutant may leave a variable unused
-    result = subprocess.run(list(map(str, [CLANG, *flags, *strict, *include, '-I', ROOT / 'include', '-I', ROOT / 'checks', *units,
-                                           ROOT / 'checks/a733-video-cold.c', '-o', binary])),
+    source = root / unit if (root / unit).exists() else ROOT / unit
+    obj = directory / (unit.replace('/', '_') + '.o')
+    obj.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(list(map(str, [CLANG, *flags, *(['-Werror'] if strict else []), *include, '-I', ROOT / 'include',
+                                           '-I', ROOT / 'checks', '-MD', '-MF', obj.with_suffix('.d'), '-c', source, '-o', obj])),
                             capture_output=True, text=True, env=runtime)
-    log.write_text(result.stdout + result.stderr)
-    assert result.returncode == 0, log.read_text()[-2000:]
+    obj.with_suffix('.log').write_text(result.stdout + result.stderr)
+    assert result.returncode == 0, (result.stdout + result.stderr)[-2000:]
+    return obj
+
+
+def dependencies(obj):
+    """The files a unit's object was compiled from: its Make dependency file, resolved."""
+    text = obj.with_suffix('.d').read_text().replace('\\\n', ' ')
+    return {str(Path(word).resolve()) for word in text.split(':', 1)[1].split()}
+
+
+def link(objects, binary):
+    result = subprocess.run(list(map(str, [CLANG, *flags, *objects, '-o', binary])), capture_output=True, text=True, env=runtime)
+    assert result.returncode == 0, (result.stdout + result.stderr)[-2000:]
 
 
 def model(binary, *extra):
@@ -183,7 +207,9 @@ def model(binary, *extra):
 
 
 binary = out / 'cold'
-build(ROOT, binary, out / 'build.log')
+objects = {unit: compile_unit(ROOT, unit, out / 'objects', strict=True) for unit in UNITS}
+depends = {unit: dependencies(obj) for unit, obj in objects.items()}
+link(objects.values(), binary)
 runs = {}
 for extra in ([], ['--reset']):
     result = model(binary, *extra)
@@ -212,31 +238,40 @@ assert write_log['sha256'] == LOG_SHA256, write_log['sha256']
 assert sum(line.startswith('fault') and ' closed' in line for line in runs['cold']) == 4
 holds = [line for line in runs['cold'] if line.startswith('holds ')]
 refused = []
+checker = result_cache.checker(*CHECKER, extra=(result_cache.compiler(CLANG, flags),))
 for i, (path, old, new, name) in enumerate(MUTANTS):
     text = (ROOT / path).read_text()
     assert text.count(old) == 1, (name, old)
-    root = out / 'mutants' / str(i)
-    (root / Path(path).parent).mkdir(parents=True)
-    (root / path).write_text(text.replace(old, new))
-    binary = root / 'cold'
-    build(root, binary, root / 'build.log')
-    result = model(binary)
-    (root / 'run.log').write_text(result.stdout + result.stderr)
-    # A mutant that changes the programming's values passes the model's own assertions; the digest of its decode's log shows it.
-    if result.returncode == 0:
+    mutated = text.replace(old, new)
+
+    def control():
+        root = out / 'mutants' / str(i)
+        (root / Path(path).parent).mkdir(parents=True)
+        (root / path).write_text(mutated)
+        target = str((ROOT / path).resolve())
+        changed = [unit for unit in UNITS if target in depends[unit]]
+        assert changed, (name, 'no unit depends on', path)
+        binary = root / 'cold'
+        link([compile_unit(root, unit, root / 'objects', strict=False) if unit in changed else obj  # a mutant may leave a variable unused
+              for unit, obj in objects.items()], binary)
+        result = model(binary)
+        (root / 'run.log').write_text(result.stdout + result.stderr)
+        if result.returncode != 0:
+            return dict(source=path, mutant=name, failed='model')
+        # A mutant that changes the programming's values passes the model's own assertions; the digest of its decode's log shows it.
         again = model(binary, '--reset')
         lines = [line.split() for line in again.stdout.splitlines() if line.startswith('write ')]
         digest = hashlib.sha256(b''.join(struct.pack('<2I', int(w[2], 16) | int(w[3]) << 24, int(w[4], 16)) for w in lines)).hexdigest()
-        if again.returncode == 0 and digest == LOG_SHA256:
-            assert False, ('mutant survived', name)
         (root / 'run-reset.log').write_text(again.stdout[-2000:] + again.stderr[-2000:])
-    else:
-        assert result.returncode != 0
-    refused.append(dict(source=path, mutant=name))
+        assert again.returncode != 0 or digest != LOG_SHA256, ('mutant survived', name)
+        return dict(source=path, mutant=name, failed='write log')
+
+    verdict, reused = result_cache.control(verdicts, result_cache.key(checker, path, old, new, mutated), control)
+    refused.append(dict(verdict, recorded=reused))
 record = dict(rom_sha256=ROM_SHA256, fixture_sha256=hashlib.sha256(jpeg.read_bytes()).hexdigest(), runs=runs, holds=holds,
               write_log_sha256=write_log['sha256'],
               mutants_refused=refused,
               inputs={name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in CHECK_INPUTS})
 (out / 'result.json').write_text(json.dumps(record, indent=1) + '\n')
 print(f'PASS video cold start on the power-domain owner: PLL_VE0, domain 2, critical-gate and two-lifetime cases, '
-      f'{len(refused)} mutants refused')
+      f'{len(refused)} mutants refused ({sum(r["recorded"] for r in refused)} by their recorded verdicts)')

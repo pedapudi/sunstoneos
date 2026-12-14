@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "cases.h"
-#ifdef BLUETOOTH_HID_CARD_BONDS
+/* The bonds are stored on the card in a session that grants card writes (bond_card.c), and otherwise on a RAM disk
+ * (bond_disk.c). */
 #include "bond_card.h"
+#include "bond_disk.h"
 #include "sunstone_bonds.h"
 #include <errno.h>
-#else
-#include "bond_disk.h"
-#endif
+#include <stddef.h>
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
 #include "sunstone_hogp.h"
@@ -17,11 +17,8 @@ enum { GAP = 1, NAME_DECL, NAME_VALUE, APPEARANCE_DECL, APPEARANCE_VALUE,
 enum { UUID_BYTES = 16 };
 enum { FIRST_LINK, RECONNECTED_LINK, CENTRAL_LINKS };
 enum { SCAN_MS = 10240, CONNECT_MS = 6000, CLOSE_RESERVE_US = 5000000 };
-#ifdef BLUETOOTH_HID_CARD_BONDS
-static char bond_path[2 + 2 * UUID_BYTES + sizeof(".BIN")];
-#else
-static const char bond_path[] = "/BONDS.BIN";
-#endif
+static char bond_path[2 + 2 * UUID_BYTES + sizeof(".BIN")] = "/BONDS.BIN";
+static int card_bonds;
 
 struct peer_input {
     uint8_t service[UUID_BYTES], characteristic[UUID_BYTES], peripheral[UUID_BYTES];
@@ -71,16 +68,12 @@ struct hid_result {
     uint32_t peripheral_connected, peripheral_security, peripheral_bonds, protected_writes;
     uint64_t elapsed_us, peripheral_us;
     struct central_result central[CENTRAL_LINKS];
-#ifdef BLUETOOTH_HID_CARD_BONDS
+    /* The card's bonds only: a session without them finishes with the result up to phase. */
     uint64_t phase, file_bytes, data_written, metadata_written, interval_us;
-#endif
 };
 _Static_assert(sizeof(struct peer_input) == 48, "BlueZ fixture input size");
-#ifdef BLUETOOTH_HID_CARD_BONDS
 _Static_assert(sizeof(struct hid_result) == 168, "host.py SD result size");
-#else
-_Static_assert(sizeof(struct hid_result) == 128, "host.py result size");
-#endif
+_Static_assert(offsetof(struct hid_result, phase) == 128, "host.py result size");
 
 static struct hid_result result;
 static struct ss_ble_event event;
@@ -182,10 +175,8 @@ static int next(void)
             if (r != 1) return failed(REQUEST, r);
             continue;
         }
-#ifdef BLUETOOTH_HID_CARD_BONDS
-        if (central && event.link == link && event.type == SS_BLE_EVENT_PARAMS_UPDATED && !event.status)
+        if (card_bonds && central && event.link == link && event.type == SS_BLE_EVENT_PARAMS_UPDATED && !event.status)
             result.interval_us = 1250u * event.params.interval_min;
-#endif
         int handled = security_event();
         if (handled < 0) return 0;
         /* A security event itself can satisfy a stage's completion condition. */
@@ -231,9 +222,7 @@ static int scan_and_connect(int reconnect)
         if (event.type != SS_BLE_EVENT_CONNECTED || event.link != link) continue;
         if (event.status) return failed(PROTOCOL, event.status);
         central->connected = 1;
-#ifdef BLUETOOTH_HID_CARD_BONDS
-        result.interval_us = 1250u * event.params.interval_min;
-#endif
+        if (card_bonds) result.interval_us = 1250u * event.params.interval_min;
         return 1;
     }
     return 0;
@@ -371,7 +360,6 @@ static int round_trip(unsigned index)
     return ok;
 }
 
-#ifndef BLUETOOTH_HID_CARD_BONDS
 static int peripheral(void)
 {
     result.stage = PERIPHERAL_ADVERTISE;
@@ -415,7 +403,6 @@ static int peripheral(void)
     return disconnect(0);
 }
 
-#else
 enum card_phase { PAIR_ON_SD = 1, RESTORE_FROM_SD };
 
 struct card_input {
@@ -478,29 +465,28 @@ static int card_run(const struct ss_span *bounds, int restore)
     r = stored_bond();
     return !r || failed(STORAGE, r);
 }
-#endif
 
 void bt_check_hid_run(const struct ss_grant *grant)
 {
     const uint64_t started = now();
     if (!grant || grant->finish_by_us <= started + CLOSE_RESERVE_US ||
         !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(1);
-#ifdef BLUETOOTH_HID_CARD_BONDS
-    if (grant->region_count < 2 || grant->regions[1].bytes != sizeof(struct card_input)) ss_fail(1);
-    const struct card_input *card = grant->regions[1].base;
-    if (card->phase != PAIR_ON_SD && card->phase != RESTORE_FROM_SD) ss_fail(1);
-    input = &card->peer;
-    result.phase = card->phase;
-#else
-    if (!grant->region_count || grant->regions[0].bytes != sizeof(*input)) ss_fail(1);
-    input = grant->regions[0].base;
-#endif
+    card_bonds = (grant->devices & SS_DEVICE_CARD_WRITE) != 0;
+    const struct card_input *card = NULL;
+    if (card_bonds) {
+        if (grant->region_count < 2 || grant->regions[1].bytes != sizeof(struct card_input)) ss_fail(1);
+        card = grant->regions[1].base;
+        if (card->phase != PAIR_ON_SD && card->phase != RESTORE_FROM_SD) ss_fail(1);
+        input = &card->peer;
+        result.phase = card->phase;
+    } else {
+        if (!grant->region_count || grant->regions[0].bytes != sizeof(*input)) ss_fail(1);
+        input = grant->regions[0].base;
+    }
     deadline = grant->finish_by_us - CLOSE_RESERVE_US;
 
     int state, r;
-#ifdef BLUETOOTH_HID_CARD_BONDS
     struct fwr_wear wear = {0};
-#endif
     while (!(state = ready(1))) {
         if (result.error || !wait()) goto finish;
     }
@@ -515,10 +501,11 @@ void bt_check_hid_run(const struct ss_grant *grant)
     memcpy(attributes[FIXTURE - 1].uuid, input->peripheral, UUID_BYTES);
     memcpy(attributes[PROTECTED_VALUE - 1].uuid, input->characteristic, UUID_BYTES);
 
-#ifdef BLUETOOTH_HID_CARD_BONDS
-    if (card_run(&grant->regions[0], card->phase == RESTORE_FROM_SD))
-        result.stage = COMPLETE;
-#else
+    if (card) {
+        if (card_run(&grant->regions[0], card->phase == RESTORE_FROM_SD))
+            result.stage = COMPLETE;
+        goto finish;
+    }
     r = bond_disk_start();
     if (r) { failed(STORAGE, r); goto finish; }
     if (!round_trip(FIRST_LINK)) goto finish;
@@ -541,20 +528,19 @@ void bt_check_hid_run(const struct ss_grant *grant)
     int ok = peripheral();
     result.peripheral_us = now() - peripheral_started;
     if (ok) result.stage = COMPLETE;
-#endif
 
 finish:
-#ifdef BLUETOOTH_HID_CARD_BONDS
-    r = bond_card_close(&wear);
-    result.data_written = wear.data_bytes;
-    result.metadata_written = wear.metadata_bytes;
-    if (!r && card->phase == RESTORE_FROM_SD && wear.bytes_written)
-        r = -EIO;
-#else
-    r = bond_disk_close();
-#endif
+    if (card) {
+        r = bond_card_close(&wear);
+        result.data_written = wear.data_bytes;
+        result.metadata_written = wear.metadata_bytes;
+        if (!r && card->phase == RESTORE_FROM_SD && wear.bytes_written)
+            r = -EIO;
+    } else {
+        r = bond_disk_close();
+    }
     if (r && !result.error) failed(STORAGE, r);
     memset(&event, 0, sizeof(event));
     result.elapsed_us = now() - started;
-    ss_finish(&result, sizeof(result));
+    ss_finish(&result, card ? sizeof(result) : offsetof(struct hid_result, phase));
 }

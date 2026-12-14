@@ -16,7 +16,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from elftools.elf.elffile import ELFFile
 from harness import machine as harness_machine, Image, hook_addresses, map_segments, skip_crumbs
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_PC
@@ -26,14 +25,9 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--image',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True)
 a=p.parse_args()
-image=Image(a.image,['pvr_compute_queue','pvr_compute_queue_client','pvr_gpu_service','pvr_gpu_service_client','gpu_queue_job',
+image=Image(a.image,['pvr_gpu_service_reply','pvr_compute_queue','pvr_compute_queue_client','pvr_gpu_service','pvr_gpu_service_client','gpu_queue_job',
                      'gpu_queue_binding','gpu_queue_lease_info','gpu_queue_record','gpu_queue_program','gpu_queue_context_config'])
-enums={}
-with a.image.open('rb') as stream:
-    for cu in ELFFile(stream).get_dwarf_info().iter_CUs():
-        for die in cu.iter_DIEs():
-            if die.tag=='DW_TAG_enumerator':
-                enums[die.attributes['DW_AT_name'].value.decode()]=die.attributes['DW_AT_const_value'].value
+enums=dict(image.enums)
 
 def ev(name):return enums[name]
 SCRATCH=0x50000000
@@ -113,7 +107,6 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
             sf(args[1],'gpu_queue_record','detail',ev('GPU_QUEUE_RESET') if result==ev('GPU_QUEUE_FAULT') else 0,2)
             ret(1)
         else:raise AssertionError(name)
-    image.layouts.update(Image(a.image,['pvr_gpu_service_reply']).layouts)
     hook_addresses(u,hooks,hook)
     sf(q,'pvr_compute_queue','service',service,8)
     lease=SCRATCH+0x54000

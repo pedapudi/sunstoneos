@@ -29,6 +29,9 @@ int os_watchdog_reload(void *supervisor)
     if(ticks>=expires)return 0;
     expires=ticks+4*HZ;++reloads;last_reload=ticks;return 1;
 }
+/* The GP2 policy word is written at most once, under the same refusal as a reload (apps/os/watchdog.c). */
+int os_watchdog_policy(void *supervisor,int running){assert(supervisor==&ticks);(void)running;return ticks<expires;}
+const struct ss_run_fact *os_session_run(void){return NULL;}
 #ifdef SUNSTONE_A733_FAULT_PAGE
 uint64_t a733_fault_pending;
 #endif

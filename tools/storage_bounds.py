@@ -5,7 +5,10 @@ Classification is default-deny. An image is
 - without an SD core when it has no sunxi_mmc_ symbol and no SMHC0 base address in its loadable
   sections (a literal word, or a MOVZ that loads it);
 - write-capable in every other case, including an image that renamed its write functions.
-Read-only images and images without an SD core pass unchanged. A write-capable image runs only when:
+Read-only images and images without an SD core pass unchanged. An image that carries os_card_write_session_gate (every OS
+image, apps/os/sd_owner.c) writes only when its session grants SS_DEVICE_CARD_WRITE, with the bounds as the session's first
+input; the runner admits such a run exactly when its session grants that device or the submission asks for --storage-write
+(tools/board_images.py policy), and runs one whose session grants no writes unchanged. A write-capable run proceeds only when:
 - the submission carries --storage-write;
 - the descriptor and the record name the card (card_cid, its CID), a restore point is recorded for that card
   (restore_point below) on the submission's port, and the record's port is the submission's port; the image's enable
@@ -55,6 +58,10 @@ RESTORE_POINTS = Path(os.environ.get('SUNSTONE_RESTORE_POINTS') or Path.home() /
 SCRATCH_CARDS = Path(os.environ.get('SUNSTONE_SCRATCH_CARDS') or Path.home() / '.cache/sunstoneos/coordinator-1031/scratch-cards.json')
 ANY_IMAGE = 'any-image-from-tree'
 BASE_SOURCE = ROOT / 'include/a733_mmc_platform.h'   # A733_MMC_BASE(slot): SMHC0 is slot 0
+# An image that writes only under its session's card-write grant marks itself with this symbol (apps/os/sd_owner.c).
+SESSION_GATE = 'os_card_write_session_gate'
+# The session's card-write device bit (include/sunstone_app.h SS_DEVICE_CARD_WRITE).
+CARD_WRITE = 1 << 14
 
 
 def require(ok, message):

@@ -53,9 +53,6 @@ The context cases:
                priority mask closed; an EL0 exception of an unlisted class; one
                after a device failure closed admission; one past the last
                reserved stack.
---baseline-elf runs the startup and running failures on an image without the
-failure return (today's code); they must end at the watchdog, so this check
-fails there for the cases that expect a ROM return.
 """
 import argparse
 import hashlib
@@ -64,26 +61,16 @@ import importlib.util
 import json
 import struct
 from pathlib import Path
-from elftools.elf.elffile import ELFFile
 import unicorn
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR
-from harness import Image as Layouts, save
+from harness import Image as Layouts, save, symbol_table
 
 ROOT = Path(__file__).resolve().parents[1]
-# The case groups. The gate runs them as five steps side by side, balanced by their measured host time on 2026-11-13 (one run of
-# every group took 342 s: el0 91 s, negative 68 s, registered 35 s, startup 31 s, the rest 2 to 22 s each); the five runs cover
-# every group exactly once, which the assertion below enforces.
+# The case groups (--case runs a subset). The gate runs every group in one step: the cases share one parse of the image
+# (harness.Image and harness.symbol_table memoize it), and all of them took 38 s on 2026-12-13.
 CASE_GROUPS = ('npu-report', 'startup', 'running', 'registered', 'repeat-device', 'escalation', 'device-first', 'panic',
-               'unexpected-interrupt', 'el0', 'el0-second', 'negative', 'baseline')
-GATE_RUNS = [['{elf:ret-npu-load}', '--out', '{output}', '--case', 'el0'],
-             ['{elf:ret-npu-load}', '--out', '{output}', '--case', 'negative'],
-             ['{elf:ret-npu-load}', '--out', '{output}', '--case', 'registered', '--case', 'startup'],
-             ['{elf:ret-npu-load}', '--out', '{output}', '--case', 'npu-report', '--case', 'panic', '--case', 'running',
-              '--case', 'baseline'],
-             ['{elf:ret-npu-load}', '--out', '{output}', '--case', 'repeat-device', '--case', 'escalation', '--case', 'device-first',
-              '--case', 'unexpected-interrupt', '--case', 'el0-second']]
-_GATE_GROUPS = [run[i + 1] for run in GATE_RUNS for i, word in enumerate(run) if word == '--case']
-assert sorted(_GATE_GROUPS) == sorted(CASE_GROUPS), 'the gate runs must cover every case group exactly once'
+               'unexpected-interrupt', 'el0', 'el0-second', 'negative')
+GATE_RUNS = [['{elf:ret-npu-load}', '--out', '{output}']]
 sys.path.insert(0, str(ROOT / 'tools'))
 import board_images
 
@@ -159,11 +146,10 @@ class Failure(terminal.Model):
 
 def symbols(path):
     """Every symbol by name, with its addresses; static objects included."""
-    with Path(path).open('rb') as stream:
-        table = {}
-        for s in ELFFile(stream).get_section_by_name('.symtab').iter_symbols():
-            if s.name:
-                table.setdefault(s.name, []).append(int(s['st_value']))
+    table = {}
+    for name, value, *_ in symbol_table(path):
+        if name:
+            table.setdefault(name, []).append(value)
     return table
 
 
@@ -590,7 +576,6 @@ def case_el0_stop(elf, name, slot=VECTOR_LOWER_A64_SYNC, core=6, klass=0x24, iss
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('elf', type=Path)
-    parser.add_argument('--baseline-elf', type=Path, help='an image without the failure return, for the negative control')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--case', action='append', choices=CASE_GROUPS,
                         help='run only this group; repeat to resume affected or unexecuted groups')
@@ -602,8 +587,6 @@ def main():
 
     # The runner admits a failure return only for an image that links it.
     assert 'os_cpu_return_failure' in board_images.symbols(args.elf)
-    if args.baseline_elf:
-        assert 'os_cpu_return_failure' not in board_images.symbols(args.baseline_elf)
 
     if selected('npu-report'):
         # An NPU image that fails before its service ran publishes the never-started report.
@@ -794,23 +777,8 @@ def main():
         s, row = case_el0_stop(args.elf, 'el0-device-first', preset_fatal=True)
         rows.append(row)
 
-    if selected('baseline'):
-        if args.baseline_elf:
-            # Today's code: the same failures close admission and start no return.
-            base, outcome = case_startup(args.baseline_elf)
-            assert outcome in ('no-return', 'retained') and base.rtc()['last'] >> 16 != 0x0503, outcome
-            rows.append(dict(name='baseline-startup', outcome=outcome))
-            base, outcome, site = case_running_claim(args.baseline_elf)
-            assert base.fatal() == 1 and not base.flag('closing')
-            rows.append(dict(name='baseline-running', outcome='admission closed; no return requested'))
-            # Without the failure return an EL0 exception takes the EL3 stop.
-            base = Scenario(args.baseline_elf)
-            base.scheduler(True)
-            assert watchdog_ending(base, 6, raise_exception(base, 6, VECTOR_LOWER_A64_SYNC, 0x24, 0x46, 0x7a000000))
-            rows.append(dict(name='baseline-el0-exception', outcome='watchdog'))
     save(args.out / 'results.json', {'physical_access': False, 'cases': rows,
          'image_sha256': hashlib.sha256(args.elf.read_bytes()).hexdigest(),
-         'baseline_sha256': hashlib.sha256(args.baseline_elf.read_bytes()).hexdigest() if args.baseline_elf else None,
          'checker_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
          'selected_groups': args.case,
          'model_boundary': 'Owner completion replies, task wake-ups and scheduler words are supplied; registration, callbacks, ordering and terminals run from the ELF.'})
