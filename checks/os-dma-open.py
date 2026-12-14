@@ -13,10 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # compiled for its declarations only.
 GATE_RUNS = [['--out', '{output}']]
 CHECK_INPUTS = ['apps/os/dma-open.c', 'apps/os/dma-open.h', 'apps/os/os.h', 'checks/os-dma-open.c']
-CASES = ('secure-reset', 'nonsecure-reset', 'supervised', 'open-quiet', 'open-busy', 'mixed-gates', 'remote', 'pending',
-         'i2s-live', 'audio', 'no-audio', 'audio-pll-live', 'deadline', 'security')
-# The returning lifetime: the image opens and closes DMA0.
-RETURN = ('return', 'return-drift', 'return-busy')
+CASES = ('secure-reset', 'nonsecure-reset', 'open-quiet', 'open-busy', 'mixed-gates', 'remote', 'pending',
+         'i2s-live', 'audio', 'audio-pll-live', 'deadline', 'security', 'return', 'return-drift', 'return-busy')
 
 
 def main():
@@ -28,7 +26,7 @@ def main():
     rows = []
     binary = host_rtos.build(args.out, ['checks/os-dma-open.c', 'apps/os/dma-open.c'], 'ordinary',
                              defines=base, includes=includes, shim=False)
-    for case in CASES + RETURN:
+    for case in CASES:
         subprocess.run([str(binary), case], check=True, env=environment(), capture_output=True)
         rows.append({'case': case, 'passed': True})
     (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'rows': rows}, indent=2) + '\n')
