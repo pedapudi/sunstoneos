@@ -2250,7 +2250,7 @@ to the stated scope:
   radio build runs this station beside recognition.
   The radio owner now repeats session polls while the transport or session
   advances, and receive accepts reorder-flagged MPDUs and validated A-MSDU
-  subframes; neither form occurs until an HT profile exists. The [native radio session](radio-session.md) keeps
+  subframes; neither form occurs until an HT profile exists. The [native radio session](radio-station.md) keeps
   platform startup, transport, receive dispatch and socket polling on one task.
   Emulator checks pass for actual provider ownership, bounded renewal, a TCP
   exchange and retained failure. Firmware upload and association checkpoints
@@ -2342,7 +2342,7 @@ to the stated scope:
   authentication, protected management frames and SAE association are missing
   ([details](radio-security.md#wpa3-personal-authenticates-but-cannot-yet-associate)).
   Physical power save, roaming, time accuracy and loss timing remain unqualified.
-  A full Wi-Fi session can also [serve a Bluetooth client](radio-session.md#a-bluetooth-client-shares-the-firmware-generation)
+  A full Wi-Fi session can also [serve a Bluetooth client](radio-station.md#a-bluetooth-client-shares-the-firmware-generation)
   on the same module. The session reports its firmware generation while it
   reconnects or recovers a lost link, so the client keeps its H4 binding, and
   the native adapter accepts one added admission, for the Bluetooth wake pins,
