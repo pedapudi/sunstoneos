@@ -728,7 +728,7 @@ Both ended in a rebind of the controller. The runner follows mimus's design
   error (EPROTO becomes I/O), records `usb_unresponsive`. So does a console transfer that does the same. The runner then
   waits for nothing more from that board: no recovery wait, no reclaim. The queue pauses the port with "board
   unresponsive on the USB bus; needs a power cycle". Nothing in the runner issues a USB reset (USBDEVFS_RESET).
-- **Churn budget.** Every intended re-enumeration is recorded in `/tmp/sunstoneos-usb-churn.json`, which every process
+- **Churn budget.** Every intended re-enumeration is recorded in `/tmp/mimus-usb-churn.json` (the name mimus gave it), which every process
   shares, one file per host boot. These are: the reset to FEL, each rail helper's return, the image's launch and return,
   a card boot, and a reclaim's or the console's `reboot`. The next one waits until 15 s after the last start or end on
   any port. That is three times the controller's 5 s stop-endpoint timeout, mimus's reasoning; tonight's disconnects
