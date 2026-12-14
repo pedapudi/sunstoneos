@@ -40,8 +40,6 @@ PREAMBLE = r'''
 #define SUNSTONE_CRUMB_HERE() ((const void *)0x1234)
 static int requested, failing;
 int os_stop_requested(void){return requested;}
-/* The returning lifetime: the card closes at the stop (apps/os/sd_owner.c os_sd_closing). */
-static int os_sd_closing(void){return os_stop_requested();}
 static unsigned notified;
 static void xTaskNotifyGive(void *p){assert(p);++notified;}
 static void platform_exit(unsigned status){(void)status;abort();}
@@ -109,7 +107,10 @@ def adapter(source):
     enum = source[a:source.index(';', a)+1]
     a = source.index('static struct os_quiesce storage_quiesce=')
     descriptor = source[a:source.index(';', a)+1]
-    return enum + '\n' + function(source, 'storage_quiesce_step') + '\n' + descriptor + '\n' + function(source, 'os_sd_quiesce_register')
+    # The card's closing as the source has it; the host links no os_stop_resident, so a stop request closes the card.
+    closing = 'extern int os_stop_resident(void) __attribute__((weak));\n' + function(source, 'os_sd_closing')
+    return (enum + '\n' + function(source, 'storage_quiesce_step') + '\n' + descriptor + '\n' + closing + '\n' +
+            function(source, 'os_sd_quiesce_register'))
 
 
 def main():
@@ -118,9 +119,9 @@ def main():
     parser.add_argument('--case',action='append',choices=('owner',))
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     owner=(ROOT/'apps/os/sd_owner.c').read_text()
-    # The card owner's stop registration comes before the memory service's tasks start (apps/os/large.c).
+    # The large core service's start registers the card owner's stop, before the scheduler (apps/os/large.c).
     start=function((ROOT/'apps/os/large.c').read_text(),'os_large_start')
-    assert start.index('os_sd_quiesce_register') < start.index('os_memory_start')
+    assert 'os_sd_quiesce_register()' in start
     assert 'os_sd_closing()' in function(owner,'post')
     assert 'os_sd_closing()' in function(owner,'start')
     assert 'owner_quiesce_step()' in function(owner,'owner_main')

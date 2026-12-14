@@ -7,8 +7,11 @@ Physical interrupt and idle-core qualification remains open.
 ## DMA retirement observes distributor propagation at absolute times
 
 The DMA application adapter already receives service replies without a periodic
-owner task. Its idle timer wake count is zero. The retirement callback runs on
-the DMA worker after admission closes and every channel is closed.
+owner task. Its idle timer wake count is zero. DMA0 has one pool, which the
+audio service owns; the RAM-copy service (`apps/os/dma.c`) leaves the pool's
+interrupt and retirement to it. The retirement callback, `mask` in
+`apps/os/audio.c`, runs on the DMA worker after admission closes and every
+channel is closed.
 
 The callback masks DMA0's interrupt and waits for distributor propagation before
 publishing `irq.masked`. The GIC architecture defines the Register Write Pending
