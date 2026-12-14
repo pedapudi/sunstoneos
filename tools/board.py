@@ -112,7 +112,7 @@ class TransportFailure(RuntimeError):
 #                                                       may hold the image; later writes of the epoch add nothing to know
 #   register writes (writel and any unknown command)    rail, clock, watchdog and power state: always synced
 #   execution (exe, reset64, spl)                       the launch and every code run: always synced, and they start a new DRAM epoch
-# The longest a gate holds a step for one run's FEL work: the returning lifetime of a session (tools/session.py, 60 s).
+# The longest a gate holds a step for one run's FEL work: the runner's default wait for a returning run (apps/os/host.py RUN_SECONDS, 60 s).
 FEL_HOLD_SECONDS = 60
 FEL_READS = frozenset({'version', 'ver', 'hexdump', 'dump', 'read', 'readl', 'sid'})
 FEL_COMMANDS = FEL_READS | {'write', 'writel', 'exe', 'reset64', 'spl', 'fill', 'clear'}
@@ -3028,7 +3028,15 @@ class Queue:
 # The caller-controlled launch options a submission freezes in its queue entry.
 # Frozen options whose False differs from leaving them out: --no-restore-rails opts out of the automatic restoration.
 NEGATABLE_OPTIONS = ('restore_rails',)
-FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','volume_mib','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
+FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','volume_mib','run_seconds','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
+
+
+def run_seconds(text):
+    """Argument type of --run-seconds: a positive whole number of seconds."""
+    value = int(text, 10)
+    if value <= 0:
+        raise argparse.ArgumentTypeError('give a positive number of seconds')
+    return value
 
 
 def volume_mib(text):
@@ -3074,6 +3082,10 @@ def run_options(parser, submit=False):
     parser.add_argument('--kind', choices=('cpu-return','gpu-return','npu','probe','usb-class','rail-helper'), default='cpu-return', required=submit)
     parser.add_argument('--manifest', type=Path, help='Exact finite NPU build manifest.')
     parser.add_argument('--objcopy', type=Path, default=Path('/usr/bin/llvm-objcopy-21'))
+    parser.add_argument('--run-seconds', type=run_seconds, metavar='S',
+                        help='How long the runner waits for the OS image before it reclaims the board with `reboot usb` '
+                        '(default: the image\'s watchdog marker, 60 s for one that carries no time). The run\'s hang bound '
+                        'stays the four-second WDT0 that the OS restarts.')
     parser.add_argument('--volume-mib', type=volume_mib, metavar='MIB',
                         help='Size of the bench volume in MiB, a multiple of 2 (default: the files plus a 32 MiB margin for outputs, '
                         'at least the smallest FAT32 volume; tools/board_images.py VOLUME_MARGIN).')

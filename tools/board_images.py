@@ -524,7 +524,9 @@ def bench_plan(args, info, out, tree=ROOT):
                 (LAUNCHER_SRAM[0], launcher(out, tree))]
     returning = load('prepare_return_geometry', tree/'apps/os/cpu-return-host.py')
     plan = dict(epoch=epoch, generation=generation, lease=lease, uploads=uploads, launch=['exe', hex(LAUNCHER_SRAM[0])],
-                watchdog={'mode': 0x41, 'session_seconds': info['watchdog']['session_seconds']},
+                # How long the runner waits for the run before it reclaims the board: --run-seconds, else the image's
+                # marker (60 s, apps/os/host.py RUN_SECONDS, for a marker that carries none).
+                watchdog={'mode': 0x41, 'session_seconds': getattr(args, 'run_seconds', None) or info['watchdog']['session_seconds']},
                 lifetime=getattr(args, 'lifetime', 'returning'), format='generic', geometry=info['report_geometry'],
                 return_host=returning, image_ram=returning.IMAGE_RAM, app_extents=memory_layout.app_extents(args.image),
                 volume={'base': volume_base, 'bytes': size, 'uploaded_bytes': len(volume.image),
