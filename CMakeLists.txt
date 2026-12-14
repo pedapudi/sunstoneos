@@ -204,12 +204,6 @@ foreach(checkout IN LISTS SUNSTONE_EXTERNAL_APPLICATIONS)
 endforeach()
 include(cmake/a733-smp.cmake)
 include(cmake/a733-smp-cached.cmake)
-option(A733_NPU_SUPERVISED "Build retained supervised native NPU application" OFF)
-if(A733_NPU_SUPERVISED)
-  include(cmake/a733-npu-supervised.cmake)
-endif()
-# The standalone NPU project defines its own apply_build_patch, which would
-# replace the exact one for every later profile.
 include(cmake/patch.cmake)
 include(cmake/a733-smp-cached-devices.cmake)
 include(cmake/a733-smp-observe.cmake)

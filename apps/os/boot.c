@@ -29,11 +29,11 @@ static uint32_t read32(uintptr_t a) {barrier();uint32_t v=*(volatile uint32_t *)
 static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v;barrier();}
 /* The resident stop's reset ending (power-plan D1 and D3; os_stop_supervise in apps/os/cpu-return.c), on core 0 with
  * cores 1-7 parked at EL1 and the EL3_STOP crumb in LAST. GP2 names where the next boot goes: boot-once runs the card
- * again (a reboot); the boot ROM's FEL request returns to the USB loader (reboot usb, the session deadline, a CRITICAL
+ * again (a reboot); the boot ROM's FEL request returns to the USB loader (reboot usb, a CRITICAL
  * reading). The reset is the stage-2 loader's (boot/a733/stage2/loader.c system_reset): with WDT0 disarmed first, as
  * the manual asks of WDT_SRST_REG (A733 manual 8.3.6.3), and the ROM redirect words cleared, since the gate refuses a
  * nonzero one. If the board still runs 100 ms later the reset did not happen: GP2 gets back the policy word it held
- * (apps/os/watchdog.c os_watchdog_policy: the running value only in a serving session's reboot, else 0, so the gate's
+ * (apps/os/watchdog.c os_watchdog_policy: the running value only in a serving boot's reboot, else 0, so the gate's
  * expiry boots the card again or takes its warm path and keeps LAST), and WDT0 is armed again in the gate's order
  * (output, configuration, mode, restart), the arming the board has shown to expire. */
 /* The resets outside WDT0, for a resident stop whose SRST did not reset the board. On port 3-1 a board whose epoch a

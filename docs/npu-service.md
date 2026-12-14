@@ -29,7 +29,7 @@ client. Initialization and client binding refuse after the scheduler starts.
 
 Commands must already have validated semantics, register permissions, relocations,
 and termination. Registration does not validate arbitrary compiled-model commands.
-The [runtime](npu-application.md) supplies native model loading and controls
+The runtime of the native convolution application (since removed) supplied native model loading and controls
 command-catalogue replacement. Platform power, clocks, reset ownership, masked
 NPU interrupts, reserved RAM and the admitted recovery plan must precede OPEN.
 

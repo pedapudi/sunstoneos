@@ -7,7 +7,7 @@
 #include "a733_board.h"
 #include "os-boot.h"
 #include "sunstone_app.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 struct a733_native_usb_config;
 struct a733_rail_holder;
 struct a733_clock_holder;
@@ -188,7 +188,7 @@ struct board_radio *os_board_radio(void);
 void os_gpu_client_memory(void);
 #define OS_GPU_CLIENT 7u
 #define OS_GPU_FIRMWARE_OWNER UINT64_C(0x4f53475055464d31)
-#define OS_GPU_SESSION_OWNER UINT32_C(0x4f534731)
+#define OS_GPU_QUEUE_OWNER UINT32_C(0x4f534731)
 #define OS_STOP_DETAIL_GPU_LOSS UINT64_C(0x4750554c)
 enum { OS_GPU_CALL_LOST=-1,OS_GPU_CALL_TIMEOUT=-2 };
 int os_gpu_queue_task_privileged(void (*)(void *),void *);
@@ -224,7 +224,6 @@ int board_service_blocked_until(unsigned,uint64_t);
 int board_service_blocked_wait(unsigned,uint64_t,uint64_t);
 void os_usb0_notify(void);
 int os_application_finished(void);
-int os_application_succeeded(void);
 /* Interval between watchdog renewals while every service is in its window. */
 #define OS_RENEW_US 1000000u
 /* 1 when every service has fresh progress or a valid bounded wait certificate;

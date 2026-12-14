@@ -16,7 +16,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('apps/os', 'apps/board/main.c', 'include/sunstone_app.h', 'include/sunstone_session.h')
+CHECK_INPUTS = ('apps/os', 'apps/board/main.c', 'include/sunstone_app.h', 'include/sunstone_host.h')
 # The owners every boot registers: the thermal owner, the PMIC and terminal steps of the stop (apps/os/cpu-return.c) and the
 # RAM-copy service on the DMA0 the OS owns from startup (apps/os/dma.c).
 BASE = ('DMA', 'PMIC_OWNER', 'TERMINAL_OWNER', 'THERMAL_OWNER')

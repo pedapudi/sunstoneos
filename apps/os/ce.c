@@ -242,7 +242,7 @@ void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *her
     const uint32_t value=(p->status_ns&0xffffu)|((p->error_ns&0xffffu)<<16);
     board_fail_note(SUNSTONE_CRUMB_FAIL_CE<<12|fail_line|aux<<16|SUNSTONE_CRUMB_CE_ENGINE,value,here);
 }
-/* A failure inside the controller retains its own resources. Before the engine exists the bring-up is complete and consistent (or retained by the clock code itself), no task has started, and nothing is retained, so the session returns with its record. */
+/* A failure inside the controller retains its own resources. Before the engine exists the bring-up is complete and consistent (or retained by the clock code itself), no task has started, and nothing is retained, so the failure needs only its record. */
 static void op_retain(void *v)
 {
     (void)v;

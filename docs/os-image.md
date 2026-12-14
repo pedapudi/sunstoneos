@@ -7,7 +7,7 @@ application, which uses a service by calling it
 ([services start at boot or at first use](#services-start-at-boot-or-at-first-use)).
 
 The application kit consists of `include/sunstone_app.h`,
-`include/sunstone_session.h` (the host frame and result layouts),
+`include/sunstone_host.h` (the host frame and result layouts),
 `tools/sunstone_abi.py`, and the CMake functions
 `add_sunstone_application()` and `add_sunstone_image()`.
 [The application guide](application-guide.md) shows how to write, build and

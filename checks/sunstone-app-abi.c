@@ -4,7 +4,7 @@
  * produces, with the payload capacity of a session's default result size.
  * Device calls refuse; liveness is always 1. */
 #include "sunstone_app.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

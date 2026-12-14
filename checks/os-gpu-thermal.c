@@ -167,7 +167,7 @@ static void scenario(void *unused)
 {
     (void)unused;
     os_gpu_client_task=xTaskGetCurrentTaskHandle();
-    gpu.started=gpu.opened=1;gpu.epoch=1;gpu.component=&gpu.session.component;
+    gpu.started=gpu.opened=1;gpu.epoch=1;gpu.component=&gpu.queue.component;
     board.session.deadline_us=60000000;atomic_store(&board.live_until,3000000);
     if(mode==0){
         for(unsigned i=0;i<2;++i){

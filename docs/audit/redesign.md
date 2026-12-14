@@ -212,7 +212,7 @@ application (`gpu-5`).
 
 - apps/board/main.c lines 331-333 call
   `board_application_start()` and panic on failure.
-- [apps/npu-convolution/native.c](../../apps/npu-convolution/native.c)
+- `apps/npu-convolution/native.c` (since removed)
   lines 195-196 return pointers into the NPU application's own clock,
   registry, locks, GPU manager and PMIC.
 - cmake/a733-camera-application.cmake

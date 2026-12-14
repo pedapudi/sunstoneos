@@ -42,7 +42,7 @@ x=fixture();x['begin_us']=x['scheduled_first_us']+report.PERIOD_US+report.LATENE
 for change,expected in ((lambda x:x.update(overflow=1),'overflow'),(lambda x:x.update(recognition_ok=0),'recognition-failed'),(lambda x:x['readings'][1].update(level=2),'thermal-stop'),(lambda x:x['readings'][1].update(stale=1),'incomplete'),(lambda x:x['readings'][1].update(age_us=[1000001]*5),'incomplete')):
  x=fixture();change(x);assert classify(x)==expected
 cases.append('overflow-failure-critical-and-freshness-rules')
-ROWS=report.thermal_rows(60)    # the table of a 60 s run (apps/os/thermal.c sizes it from the run time)
+ROWS=report.RING_ROWS    # the reading ring (apps/os/thermal.c OS_THERMAL_ROWS)
 # Both transport paths receive the same real header bytes and must classify alike.
 for version in (1,2):
  x=fixture(version=version);raw=encode(x)
@@ -50,7 +50,7 @@ for version in (1,2):
   op,unused,count,offset,expected=struct.unpack('<BBHIQ',request);assert op==7 and expected in (0,7)
   body=raw[offset:offset+count]
   return struct.pack('<8I2Q16x',0x424d494d,1,1,len(body),len(raw),offset,0,7,11,12)+body
- usb=report.decode(report.capture(exchange,11,12,lifetime_seconds=60),11,12)
+ usb=report.decode(report.capture(exchange,11,12),11,12)
  head=report.HEADER_BYTES if version==2 else report.LEGACY_HEADER_BYTES
  w=raw[:head]+struct.pack('<3I4x',0,1,1)
  # The table's head in image RAM (rows pointer, capacity, count, overflow, next) and its rows, read at the pointer.

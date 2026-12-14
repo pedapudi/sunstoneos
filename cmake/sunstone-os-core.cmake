@@ -37,8 +37,6 @@ option(SUNSTONE_A733_OS_CORE "Build the OS core without an application" OFF)
 option(SUNSTONE_A733_CPU_TOPOLOGY "Expose read-only topology and per-core architectural observations" OFF)
 option(SUNSTONE_A733_OS_HELLO "Build the hello-compute OS image" OFF)
 option(SUNSTONE_A733_OS_STACK_WATERMARK "Measure native EL1 stack writes and verify task guard translations" OFF)
-option(SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-  "Diagnostic resident image: stop watchdog renewal when the application finishes" OFF)
 option(SUNSTONE_A733_HW_FACTS "Record the hardware facts table on every core before the scheduler (docs/hardware/a733-facts-probe.md)" OFF)
 # SUNSTONE_A733_OS_CPU_RETURN is removed. A build directory configured before the removal keeps it in its cache,
 # and CMake cannot tell a cached value from one on this configure's command line, so the entry is dropped with a
@@ -52,18 +50,18 @@ if(DEFINED CACHE{SUNSTONE_A733_OS_CPU_RETURN})
 endif()
 # SUNSTONE_A733_OS_RADIO_SCAN, SUNSTONE_A733_OS_CLASSIC_PROFILES and SUNSTONE_A733_OS_GPU are removed the same way:
 # every OS image links the radio owner, its Wi-Fi station, the Bluetooth controller with the Classic profiles, and the
-# GPU queue, and the session's radio, bluetooth and gpu device bits grant them (apps/os/session.c).
+# GPU queue, and each starts on its first open (apps/os/os-services.h).
 foreach(removed SUNSTONE_A733_OS_RADIO_SCAN SUNSTONE_A733_OS_CLASSIC_PROFILES SUNSTONE_A733_OS_GPU)
   if(DEFINED CACHE{${removed}})
     unset(${removed} CACHE)
   endif()
 endforeach()
 # SUNSTONE_A733_OS_SD_WRITE is removed the same way: every OS image links the SD0 owner and its bounded writer, and the
-# session's SS_DEVICE_CARD_WRITE grant, with the bounds as its first input, decides whether the card is written.
+# write fence comes from the card's MBR (drivers/storage/a733_storage_fence.c).
 if(DEFINED CACHE{SUNSTONE_A733_OS_SD_WRITE})
   if(SUNSTONE_A733_OS_SD_WRITE)
     message(WARNING "SUNSTONE_A733_OS_SD_WRITE is removed and ignored: every OS image links the card's write path, and the "
-      "session's card-write grant enables it (docs/sd-card.md)")
+      "write fence comes from the card's MBR (docs/sd-card.md)")
   endif()
   unset(SUNSTONE_A733_OS_SD_WRITE CACHE)
 endif()
@@ -120,7 +118,7 @@ if(SUNSTONE_A733_OS_GPU_BISECT)
   set(os_gpu_bisect_definitions SUNSTONE_A733_OS_GPU_BISECT=1
     OS_GPU_BISECT_STAGE=${os_bisect_stage} OS_GPU_BISECT_LIMIT=${os_bisect_limit}u)
 endif()
-# The GPU compute queue is in every OS image, and the session's gpu device grants it.
+# The GPU compute queue is in every OS image; it powers up on its first open.
 set(SUNSTONE_GPU_FIRMWARE "" CACHE FILEPATH "Pinned A733 GPU firmware")
 if(NOT SUNSTONE_GPU_FIRMWARE)
   message(FATAL_ERROR "The OS image links the GPU queue: name the pinned GPU firmware (SUNSTONE_GPU_FIRMWARE)")
@@ -327,7 +325,7 @@ endif()
 # The radio owner's progress observer and the Wi-Fi settings on the card.
 list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c apps/os/radio_scan.c)
 # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
-# It is in every image; a session that declares the bluetooth device starts it.
+# It is in every image and starts on its first open.
 list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
   drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c drivers/bluetooth/bt_gatts.c
   drivers/bluetooth/bt_le_security.c drivers/bluetooth/bt_smp.c drivers/bluetooth/bt_smp_crypto.c
@@ -412,8 +410,8 @@ list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
 list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800_netdev.h")
 # The radio profile's bounds for an OS that runs until it is stopped (apps/os/radio_profile.c).
 list(APPEND os_added apps/os/radio_profile.c)
-# The I2S capture service and the RAM-copy service are in every image, and a session grants each (docs/designs/
-# one-os-image.md). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
+# The I2S capture service and the RAM-copy service are in every image, and each starts on its first open (apps/os/
+# os-services.h). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
 # (the deleted cmake/a733-i2s-application.cmake).
 list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/dma_pool_session.c platform/a733/dma_startup.c
     platform/a733/dma_native.c drivers/dma/dma_memory.c drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c
@@ -421,9 +419,9 @@ list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/dma_pool_sessio
     drivers/dma/dma_service_i2s.c drivers/dma/dma_service_i2s_stream.c drivers/audio/a733_i2s.c
     drivers/audio/a733_i2s_stream.c drivers/audio/a733_i2s_platform.c drivers/audio/a733_i2s_platform_native.c
     drivers/audio/a733_audio_leases.c drivers/audio/dma_service_i2s_irq.c)
-# Secure EL3 opens DMA0 for them before EL1 when a resident or supervised session asks EL1 to adopt it (apps/os/dma-open.c).
+# Secure EL3 opens DMA0 for them before EL1, which adopts it (apps/os/dma-open.c).
 list(APPEND os_added apps/os/dma-open.c)
-# The NPU service is in every image, and a session grants it (docs/designs/one-os-image.md).
+# The NPU service is in every image and starts on the application's ss_npu_open.
 list(APPEND os_added apps/os/npu.c apps/os/npu-declaration.c apps/os/npu-graph-index.c apps/os/npu-client.c apps/os/npu-irq.c
   platform/a733/npu_native.c runtime/counter_clock.c drivers/npu/a733_npu_runtime.c drivers/npu/a733_npu_runtime_interim.c drivers/npu/npu_pool.c drivers/npu/npu_declaration.c
   drivers/npu/npu_service.c drivers/npu/npu_queue.c drivers/npu/npu_runtime_queue.c drivers/npu/npu_idle.c drivers/npu/a733_npu_sequence.c drivers/npu/npu_runtime_sequence.c
@@ -507,8 +505,8 @@ foreach(name IN ITEMS sbc sbc_primitives)
   list(APPEND os_external_inputs "${patch}")
 endforeach()
 list(APPEND os_sources ${os_sbc_sources})
-# A76 placement, CPU operating-point grants and the performance-mode service are in every image, and a session grants
-# them (docs/designs/one-os-image-cpu.md). The admission record reads the CPU clock words once before the scheduler.
+# A76 placement, the CPU clock owner and the performance-mode service are in every image; the top operating points come
+# from the chip's speed bin (apps/os/cpu.c). The admission record reads the CPU clock words once before the scheduler.
 list(APPEND os_added apps/os/cpu.c drivers/clock/a733_cpu_clock.c apps/os/perf.c drivers/power/a733_perf_mode.c)
 list(APPEND os_external_inputs "${os_root}/include/a733_cpu_clock.h" "${os_root}/include/a733_perf_mode.h"
   "${os_root}/include/a733_clock_reference.h")
@@ -723,7 +721,7 @@ add_library(sunstone-a733-os-sd OBJECT EXCLUDE_FROM_ALL "${os_root}/apps/os/larg
 target_link_libraries(sunstone-a733-os-sd PRIVATE sunstone-os-settings)
 list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
 # The storage service (apps/os/storage.c, include/sunstone_storage.h): the card's FAT32 data partition, mounted when the OS
-# starts, writable under the session's card-write grant and read-only without it, and the one FAT32 writer for SSH, the
+# starts, writable inside the fence its MBR gives (drivers/storage/a733_storage_fence.c), and the one FAT32 writer for SSH, the
 # settings and the application. An image links it when its application lists sunstone-a733-os-storage in LIBRARIES; the
 # definition puts its start entry in the image's tables (apps/os/os-services.h).
 set(os_storage_sources apps/os/storage.c network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
@@ -821,7 +819,7 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   "$<$<BOOL:${SUNSTONE_ACCEL_NSI_COUNTERS}>:SUNSTONE_ACCEL_NSI_COUNTERS=1>"
   "$<$<BOOL:${SUNSTONE_RADIO_TEST_REASSOCIATE}>:SUNSTONE_RADIO_TEST_REASSOCIATE=1>"
   ${os_lan_peer})
-# The EL0 ring is linked too; the application's declaration selects it (apps/os/npu-session.h, os_npu_session_queued).
+# The EL0 ring is linked too; ss_npu_open's configuration selects it (apps/os/npu.c os_npu_queued).
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/npu_app_queue.c" "${os_root}/apps/os/npu-queue.c")
 # The memory routines of the relaxed units (cmake/codegen-align.cmake); runtime/memory.c and memmove.c stay for the rest.
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/memory_unaligned.c")
@@ -896,18 +894,12 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE PVR_GPU_PERFORMANCE=1)
 if(SUNSTONE_A733_OS_SD_SDR104_200)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_SD_SDR104_200=1)
 endif()
-if(SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH)
-  if(NOT SUNSTONE_APPLICATION)
-    message(FATAL_ERROR "Resident completion diagnostic requires an application")
-  endif()
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH=1)
-endif()
 get_target_property(os_link sunstone-a733-os-core LINK_OPTIONS)
 list(FILTER os_link EXCLUDE REGEX "Map,")
 set_property(TARGET sunstone-a733-os-core PROPERTY LINK_OPTIONS "${os_link}")
 target_link_options(sunstone-a733-os-core PRIVATE "-Wl,-Map,${os_build}/image.map")
 # The SD core keeps its write path in every OS image; the native register filter admits a write only within bounds that
-# the owner bound for the session's card-write grant (apps/os/sd_owner.c write_granted). The rule exists only where the
+# the owner bound from the card's fence (apps/os/sd_owner.c fence_build). The rule exists only where the
 # bounds object is linked: the OS core, not the board applications that compile the same source in this directory.
 set_source_files_properties("${os_root}/drivers/storage/a733_mmc_platform_native.c" PROPERTIES COMPILE_DEFINITIONS
   "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-os-core>:A733_MMC_BOUNDED_WRITER=1>")

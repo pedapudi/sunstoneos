@@ -78,7 +78,7 @@ for name,fail_step,mutation in cases:
  def get(address,n=4):return int.from_bytes(u.mem_read(address,n),'little')
  def sf(base,typ,n,value,size=4):put(field(base,typ,n),value,size)
  gpu=im.address('gpu','/apps/os/gpu.c');power=field(gpu,'gpu_private','power');backend=field(gpu,'gpu_private','backend');service=field(gpu,'gpu_private','service')
- session=field(gpu,'gpu_private','session');component=field(session,'a733_gpu_queue','component');pmic=field(power,'a733_gpu_platform','pmic')
+ queue=field(gpu,'gpu_private','queue');component=field(queue,'a733_gpu_queue','component');pmic=field(power,'a733_gpu_platform','pmic')
  controller=field(power,'a733_gpu_platform','power');row=field(controller,'a733_gpu_power','row')
  board=im.address('board');bs=field(board,'board_application','session');os=SCRATCH + 0x2000
  # Modeled current board metadata; no evidence file or physical authority.
@@ -122,7 +122,7 @@ for name,fail_step,mutation in cases:
    if stage==fail_step:ret(0 if stage!=6 else -1);return
    if stage==5:sf(power,'a733_gpu_platform','initialized',1)
    elif stage==10:
-    sf(component,'pvr_compute_queue','owner',session,8);sf(component,'pvr_compute_queue','service',service,8)
+    sf(component,'pvr_compute_queue','owner',queue,8);sf(component,'pvr_compute_queue','service',service,8)
     sf(component,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_BOUND'])
    elif stage==3:
     sf(component,'pvr_compute_queue','clients',submitters,8)

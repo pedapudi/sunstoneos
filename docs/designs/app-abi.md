@@ -21,7 +21,7 @@ and run an application against this interface.
 - `include/sunstone_app.h`: the application calls and the init-hook calls that
   place the main task.
 - `include/sunstone_storage.h`: the file calls on the volume.
-- `include/sunstone_session.h`: the host frame and result layouts, which the OS
+- `include/sunstone_host.h`: the host frame and result layouts, which the OS
   and host tools share. Applications do not read them.
 - `apps/os/os-services.h`: the service table (`OS_SERVICE_ROWS`), each service
   marked core (started at boot) or optional (started at first open).

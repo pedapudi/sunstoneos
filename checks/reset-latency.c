@@ -44,7 +44,6 @@ uint64_t a733_fault_pending;
 static void model_main(void){}
 const struct ss_application ss_application={.name="model",.main=model_main};
 int os_application_finished(void){return 0;}
-int os_application_succeeded(void){return 0;}
 /* The modeled NPU service never finishes, so it keeps the periodic-progress path as every other service. */
 int os_npu_complete(void){return 0;}
 /* The GPU queue is in every image; with no GPU fault its state is idle (0). */

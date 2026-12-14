@@ -226,15 +226,6 @@ The [native mimus image](mimus-smp.md#native-eight-core-recognition-and-supervis
 same central build with the SMP C++ runtime and recorded or paced recognition.
 Its target is `sunstone-a733-mimus-native`.
 
-The [fixed NPU application](npu-application.md) is a standalone CMake project at
-`apps/npu-convolution`. Its target is `a733-npu-convolution`; it requires an
-explicit board handoff source and the pinned model, input and reference files.
-The preserved refusal fixture is for software checks and cannot admit a board.
-The root option `A733_NPU_SUPERVISED=ON` instead selects
-`a733-npu-convolution-supervised`, with a separately authenticated session and
-retained resources until full board power removal. It still requires the pinned
-model, input and reference files and real platform admission.
-
 The OS image composes its sources, options and USB host objects in
 `cmake/sunstone-os-core.cmake` on the cached eight-core platform. Its radio needs
 `SUNSTONE_RSN_DIR` to identify the authenticated supplicant source.

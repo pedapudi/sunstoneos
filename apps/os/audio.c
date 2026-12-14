@@ -1,7 +1,7 @@
 /* I2S microphone capture stream of the integrated OS image (docs/os-image.md,
  * apps/os/audio-stream.h). The stream task drives the DMA service's I2S0
- * receive stream with the I2S image's composition (apps/i2s/main.c) and
- * client protocol (apps/i2s/client.c): it copies each completed DMA period
+ * receive stream with the composition and client protocol of the deleted I2S
+ * image (docs/history/i2s-application-20261213.md): it copies each completed DMA period
  * once into the next free slot of the client's ring, returns the period, and
  * at a stop cancels and waits until the service reports CANCELED with its
  * reservations held. Before the next run it reaps and closes the stream, then

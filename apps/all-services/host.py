@@ -23,7 +23,6 @@ from pathlib import Path
 import secrets
 import socket
 import struct
-import sys
 import time
 
 TAG = 0x3153454349565241
@@ -37,7 +36,7 @@ PAYLOAD_BYTES = 1472  # station.h STATION_PAYLOAD_BYTES
 TOKEN_BYTES = 8
 
 WORKERS = ('npu', 'hfp', 'gpu', 'dma', 'capture', 'storage', 'wifi', 'usb')
-STATES = ('not granted', 'no input', 'running', 'done', 'failed')
+STATES = ('not available', 'no input', 'running', 'done', 'failed')
 ENDS = ('none', 'window', 'stop', 'finish', 'not live')
 ROWS, ROW_SECONDS, OCTAVES, SUB, LOW_US, LOG2_BINS = 128, 10, 12, 256, 256, 32
 LOG2 = ('gpu_kick_to_done', 'dma_copy', 'capture', 'storage_write', 'wifi_rtt')
@@ -60,7 +59,7 @@ DETAILS = {1: 'setup', 2: 'controller or registration', 3: 'connect or lease', 4
            5: 'collect, bond or registration refused', 6: 'connected or fault record', 7: 'audio event or close',
            8: 'disconnected with status', 9: 'unexpected event', 10: 'event release', 11: 'disconnect refused',
            12: 'final check', 13: 'voice event or final write', 14: 'audio config', 15: 'voice send',
-           17: 'no activation within setup', 20: 'NPU job', 21: 'NPU close', 22: 'NPU closed as not granted',
+           17: 'no activation within setup', 20: 'NPU job', 21: 'NPU close', 22: 'NPU closed as not available',
            0x30: 'end bound'}
 # The USB worker's own (main.c usb_open, usb_poll).
 WORKER_DETAILS = {'usb': {1: 'input queue refused', 3: 'storage read timed out', 4: 'storage sector read differently',
@@ -107,7 +106,7 @@ def decode(payload):
         parts.append(part.unpack_from(payload, at))
         at += part.size
     head = parts[0]
-    (tag, version, status, end_reason, devices, main_core, capture_frames, rows, loop_gap, finish_by, begin, end,
+    (tag, version, status, end_reason, _, main_core, capture_frames, rows, loop_gap, _, begin, end,
      elapsed, thermal_samples, level_max, throttled_samples) = head[:16]
     level_seconds, temp_max, clock = head[16:19], head[19:24], head[25]
     if tag != TAG or version != 1:
@@ -135,21 +134,12 @@ def decode(payload):
     s = fields('writes mismatches failures bytes_each write_max_us read_max_us mounted last_error result_writes '
                'reserved', storage)
     w = fields('tx_bytes rx_bytes sent echoed errors bad rtt_max_us period_us payload_bytes ring_bytes', wifi)
-    u = fields('storage_bytes camera_bytes classes storage_reads storage_failures storage_mismatches storage_max_us '
+    u = fields('storage_bytes camera_bytes reserved0 storage_reads storage_failures storage_mismatches storage_max_us '
                'input_events input_dropped serial_attachments serial_halts camera_frames camera_failures reserved', usb)
-    from_abi = {}
-    try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
-        import sunstone_abi
-        from_abi = {name: bit for name, bit in sunstone_abi.DEVICES.items()}
-    except Exception:
-        pass
     result = {
         'status': status, 'failed': [name for i, name in enumerate(WORKERS) if status >> i & 1],
         'end_reason': ENDS[end_reason] if end_reason < len(ENDS) else end_reason,
-        'devices': devices, 'device_names': sorted(name for name, bit in from_abi.items() if devices & bit),
-        'usb0_host_channel_granted': bool(devices & from_abi.get('usb-device', 1 << 9)),
-        'main_core': main_core, 'capture_frames': capture_frames, 'finish_by_us': finish_by, 'window_s': window_s, 'elapsed_s': elapsed / 1e6,
+        'main_core': main_core, 'capture_frames': capture_frames, 'window_s': window_s, 'elapsed_s': elapsed / 1e6,
         'loop_gap_max_ms': loop_gap / 1e3, 'cpu_clock': clock.split(b'\0', 1)[0].decode('ascii', 'replace'),
         'workers': workers,
         'npu': {'jobs': n['jobs'], 'mismatches': n['mismatches'], 'output_bytes': n['output_bytes'],
@@ -168,8 +158,7 @@ def decode(payload):
         'capture': {**c, 'latency': log2_summary(log2['capture'])},
         'storage': {**s, 'write_latency': log2_summary(log2['storage_write'])},
         'wifi': {**w, 'missing_echoes': w['sent'] - w['echoed'], 'rtt': log2_summary(log2['wifi_rtt'])},
-        'usb': {**{k: v for k, v in u.items() if k != 'reserved'},
-                'class_names': sorted(name for name, bit in from_abi.items() if u['classes'] & bit)},
+        'usb': {k: v for k, v in u.items() if not k.startswith('reserved')},
         'thermal': {'samples': thermal_samples, 'level_max': level_max, 'level_seconds': list(level_seconds),
                     'throttled_samples': throttled_samples,
                     'max_celsius': {k: t / 1000 for k, t in zip(('cpub', 'ddr', 'npu', 'cpul', 'gpu'), temp_max)}},

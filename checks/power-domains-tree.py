@@ -86,9 +86,6 @@ DELAY_WRITERS = {'drivers/power/a733_power_domains.c', 'platform/a733/hdmi_nativ
 DELAY_ALLOWLISTS = set()
 # Image: (source, service creation, USB0 creation or priority fact, core-0 placement).
 IMAGES = {
-    'accelerator': ('apps/npu-convolution/native.c',
-                    'xTaskCreateStaticAffinitySet(pmic_task,"npu-pmic",4096,&app,3,app.stack[0],&app.task[0],1)',
-                    None, None),
     'OS': ('apps/os/main.c',
            'xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==2||i==3?5:4,',
            None, 'vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);'),
