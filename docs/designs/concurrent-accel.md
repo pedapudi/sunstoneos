@@ -79,7 +79,7 @@ start. Stage 1 accepts the warning for its run and measures its effect:
   bit (bit 28) clear, and the site of the first read that differed. The application fails the run on any difference or
   lock loss, and on any NPU output that differs from the simulator reference.
 
-## Stage 1: GPU, NPU and streaming in the returning lifetime
+## Stage 1: GPU, NPU and streaming in one OS image
 
 The application [accel-overlap](../../apps/accel-overlap/README.md) runs on the A76 cluster with seven workers:
 
@@ -101,7 +101,7 @@ stamps are `gpu_queue_last_irq_counter` and `gpu_queue_last_wake_counter`; the N
 image built with `SUNSTONE_NPU_WAKE_TIMING`. Each distribution is a histogram of 2-tick buckets up to 1.365 ms, with the
 count above it and the true maximum kept separately.
 
-The run ends within 25 s, inside the 60 s returning lifetime. The application
+The run ends within 25 s. The application
 stops at the first output mismatch, PLL_NPU difference or lock loss, or thermal throttle. The decoder checks the other
 limits from the result: each phase within 3 s, at least 1,000 NPU completions while a GPU job was in flight in the two
 overlap phases together, the PLL write counts, wake sample counts and the top CPU point at the start and end.

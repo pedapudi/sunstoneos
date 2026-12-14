@@ -125,7 +125,7 @@ void os_nsi_counters_power_on(unsigned bank)
     atomic_fetch_add(&ons, 1u);
     if (take()) release();
 }
-/* A failed session's GPU quiesce (apps/os/gpu.c): restore and close, unless a call is in progress (the board's reset
+/* The GPU's quiesce in a stop (apps/os/gpu.c): restore and close, unless a call is in progress (the board's reset
  * then restores the words). */
 void os_nsi_counters_quiesce(void)
 {

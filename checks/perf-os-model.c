@@ -222,7 +222,7 @@ int main(void)
      * CPU rail at 800 mV; DCDC4 at 960 mV; the NPU at 852 MHz, running. */
     m.mhz[L]=494;m.mhz[B]=1014;m.mhz[D]=494;m.mhz[N]=852;
     m.mv[L]=m.mv[B]=m.mv[D]=800;m.mv[G]=960;m.mv[N]=800;
-    cpu.config.owner=77;cpu.config.grant.clusters=3;cpu.report.sid_word=0x496;
+    cpu.config.owner=77;cpu.report.sid_word=0x496;cpu.report.bin=4;cpu.report.binned=1;
     m.level=A733_THERMAL_THROTTLE;m.seen=0x1f;
 #ifdef PERF_MODEL_NPU
     m.npu_ready=1;

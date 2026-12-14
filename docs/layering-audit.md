@@ -56,8 +56,8 @@ Each finding below carries one of three severities:
   compute-job encoders in `include/pvr_compute_job.h`.
 - **NPU core:** NBG decoding, the general assembler and relocation, the NPU
   MMU, memory and controller code, `npu_service` (OPEN, SUBMIT, WAIT, LOAD
-  and CLOSE with up to eight clients), and `npu_runtime` and `npu_session`,
-  which size every allocation from the model's own plan.
+  and CLOSE with up to eight clients), and `npu_runtime`,
+  which sizes every allocation from the model's own plan.
 - **Platform:** the GIC save and restore in `platform/a733/monitor.c`, the
   declarative interrupt table in `platform/a733-smp-cached/irq_table.c`, the
   I2S format and clock plan, the DMA job service, storage and FatFs, the
@@ -92,12 +92,10 @@ The OS cannot be configured without a mimus checkout
 - **Numbered workloads:** one integer, `workload` (`apps/os/os.h:17-33`,
   `include/a733_board_application.h:54-59`), combines the device set with
   mimus interaction modes. The return path admits workload 2 only.
-- **Boot loader reads OS session layout:** the stage-2 loader includes
-  `apps/os/os.h` and branches on `workload == 2`
-  (`boot/a733/stage2/loader.c:18,471-515`).
-- **Per-application session overlays:** mimus overlays its own fields on the
-  storage session at fixed offsets
-  (`platform/a733-storage-maintenance/session.h:7-13`).
+- **Boot loader reads OS session layout** and **per-application session
+  overlays:** resolved on 2026-12-13. The OS has no session; the stage-2
+  loader no longer includes `apps/os/os.h`, and the storage session that mimus
+  overlaid is gone.
 - **Correct structure:** the application's code states its placement. Its
   inputs and outputs are files on the volume, and every service that the
   image links is available to it. The boot loader writes the launch
@@ -108,7 +106,7 @@ The OS cannot be configured without a mimus checkout
 
 The build inserts OS behaviour into mimus source files with text patches:
 capture source selection, CPU clock waits, worker binding and the GPU
-session (`apps/os/application.patch`, `apps/os/recognition*.patch`). The
+queue (`apps/os/application.patch`, `apps/os/recognition*.patch`). The
 monitor is composed the same way, with more than 20 `apply_build_patch`
 calls against `platform/a733-smp-cached/boot.c`, `link.ld` and
 `continue.S`.
@@ -175,8 +173,8 @@ memory implicitly.
 
 - **Admission table in the driver:** the admission table, including
   `linear-i16-per-row`, is a source file in `drivers/npu`
-  (`drivers/npu/npu_session_models.inc:19-22`). The table generator writes
-  that file into the driver tree (`tools/npu-session-catalogue.py:23-24`).
+  (`drivers/npu/npu_models.inc`). The table generator writes
+  that file into the driver tree (`drivers/npu/catalogue.py`).
 - **One OS-created client:** the OS NPU service has one slot and one client
   task that the OS creates. Its policy is fixed: a 1 s submit cap and a 60 s
   work window (`apps/os/npu.c:185,248-250,291-297`).
@@ -191,7 +189,7 @@ memory implicitly.
   `drivers/npu/nbg_sh_nt.c:28-61`).
 - **Correct structure:** a model table supplied at link time and composed
   from the applications' registrations, runtime slots handed to registered
-  application tasks, and per-session deadline limits. The single-model
+  application tasks, and deadlines per request. The single-model
   path is retired in favour of `npu_runtime`.
 - **Severity:** blocks a second application. **Effort:** medium.
 
@@ -199,8 +197,8 @@ memory implicitly.
 
 - **Recognizer limits in the OS:** the capture call returns one complete
   16 kHz mono WAV of 1–5 s per "recognition generation"
-  (`apps/os/os.h:70-72,158-163`). Session admission enforces the length
-  limits (`apps/os/admission.c:49`).
+  (`apps/os/os.h:70-72,158-163`). Admission enforced the length limits
+  (`apps/os/admission.c:49`) until the session's removal on 2026-12-13.
 - **Fixed rate:** the I2S platform binding refuses every rate other than
   16 kHz (`drivers/audio/a733_i2s_platform.c:272`), although the I2S core
   supports 8–192 kHz.
@@ -251,7 +249,7 @@ init hook (`ss_main_task`).
   literals, and the OS keeps a second renewal implementation
   (`platform/a733/maintenance_watchdog.c`, `apps/os/watchdog.c`).
 - **Duplicate admission in mimus:** mimus keeps its own contract magic
-  numbers, session admission and mapping checks
+  numbers, its own admission and mapping checks
   (`apps/mimus/admission.c:7-22`).
 
 ### 12. Tooling has no generic launcher
@@ -276,7 +274,7 @@ init hook (`ss_main_task`).
 
 - **Demonstration headers:** thirteen `include/a733_*_application.h`
   headers are per-demonstration wire formats. Some drivers take them as
-  arguments: `a733_g2d_commands` takes the G2D demonstration session, and
+  arguments: `a733_g2d_commands` takes the G2D demonstration's operation, and
   the DisplayPort driver includes the demonstration's 720p constants.
 - **mimus code:** the mimus float read-out (`include/pvr_compute_mimus_readout.h`)
   and the mimus NPU tools (`tools/npu-mimus-*`) also sit outside mimus.

@@ -1,6 +1,6 @@
 """One OS shell command over USB0 (SS_HOST_CONSOLE_OP, include/sunstone_host.h).
 
-An OS image whose session grants usb-device enumerates USB0 with the ROM's IDs 1f3a:efe8, because the host's access rule
+An OS image enumerates USB0 with the ROM's IDs 1f3a:efe8, because the host's access rule
 grants only those IDs on a board's port (tools/usb-access.py session_rule). bcdDevice 0x0100 tells it from the ROM's FEL
 device, 0x02b3 (usb-access.py discover()). The client opens the device, resets the channel with the vendor control
 request, drains what an earlier client left on the IN endpoint, sends the command line and reads frames until the command

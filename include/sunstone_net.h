@@ -39,8 +39,8 @@ struct sunstone_net_reply {
  *  - SSH_HOSTNAME: read the current mDNS name into hostname, or replace it with name and re-probe.
  *    hostname holds at least 64 bytes.
  *  - UNDISCOVER_SSH: withdraw the SSH records when the service stops.
- *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the session's epoch. For a returning
- *    interactive run, serve_until is the application's absolute finish deadline. Zero keeps the ordinary serve bound.
+ *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the boot's epoch. Zero serve_until keeps the
+ *    ordinary serve bound; no OS caller sets another.
  * The listener and its connections wake task. The caller keeps the call's memory until state is
  * SUNSTONE_NET_CALL_DONE, and the owner notifies task when it is. */
 enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,SUNSTONE_NET_CALL_CLOSE,
@@ -84,7 +84,7 @@ struct sunstone_net_call {
 };
 /* 1 when posted; 0 when this image runs no network owner. */
 int sunstone_net_call_post(struct sunstone_net_call *c);
-/* The session-declared resolver wait, or zero when the caller must supply one. */
+/* The radio configuration's resolver wait (resolve_timeout), or zero when the caller must supply one. */
 uint64_t sunstone_net_query_timeout_us(void);
 void sunstone_net_query_cancel(struct sunstone_net_query *);
 /* The kernel call of a service's socket rings (network/sockring.h rule 3): the network task reads s at its next pass. */

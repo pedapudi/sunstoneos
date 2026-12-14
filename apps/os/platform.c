@@ -9,15 +9,12 @@
 #ifdef SUNSTONE_A733_CACHED_DEVICES
 #include "a733_cached_devices.h"
 #endif
-/* Keep CPU0's mutable tick compare on its own 64-byte line away from the
- * read-mostly diagnostic deadline that all eight cores inspect on every IRQ.
- * `used` keeps each whole line: without it the compiler keeps only the words
- * read, drops the padding, and the next object shares the tick's line. */
+/* Keep CPU0's mutable tick compare on its own 64-byte line, away from the data the other cores read. `used` keeps the
+ * whole line: without it the compiler keeps only the words read, drops the padding, and the next object shares the
+ * tick's line. */
 static struct { uint64_t interval, next, pad[6]; } tick_state __attribute__((aligned(64), used));
-static struct { uint64_t deadline, pad[7]; } diagnostic_state __attribute__((aligned(64), used));
 static uint32_t probe_lock,probe_count,probe_arrived[8],probe_finished[8],probe_release;
 struct a733_smp_core_result a733_smp_core_results[8] __attribute__((aligned(128)));
-extern uint64_t a733_smp_diagnostic_deadline(void);
 extern void FreeRTOS_SGI_Handler(void);
 extern void ss_kernel_timebase(uint64_t epoch,uint64_t period);
 #if configSS_LOCAL_TIMERS
@@ -145,7 +142,6 @@ void a733_smp_primary_el1(void)
 #endif
     __asm__ volatile("dsb sy":::"memory");
     while(*(volatile uint32_t *)r&8)a733_smp_startup_check();
-    diagnostic_state.deadline=a733_smp_diagnostic_deadline();
     for(unsigned c=0;c<8;++c)vInterruptCore(0,c);
     a733_smp_diagnostic_start();
     a733_cached_smc(4,1);
@@ -181,8 +177,6 @@ void platform_tick_ack(void)
 void vApplicationIRQHandler(uint64_t interrupt)
 {
     unsigned c=core();
-    const uint64_t deadline=diagnostic_state.deadline;
-    if(deadline!=A733_SMP_NO_DEADLINE && a733_smp_counter()>=deadline)a733_smp_exit_privileged(3,interrupt);
     if(interrupt==30 && !c) {
 #ifdef SUNSTONE_CPU0_ONESHOT
         if (tick_due()) {
@@ -250,5 +244,3 @@ void a733_smp_startup_check(void)
     if(c>=8 || a733_smp_counter()>=a733_cached_runtime[c].startup_deadline)
         a733_cached_smc(3,0x205);
 }
-uint64_t a733_smp_diagnostic_deadline(void)
-{return a733_cached_runtime[core()].diagnostic_deadline;}

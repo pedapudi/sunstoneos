@@ -305,7 +305,7 @@ int a733_npu_memory_publish(struct a733_npu_memory *m, const struct a733_npu_mmu
         (!bootstrap && !m->booted) || !live_mappings(m, bootstrap) || !canonical(m)) return fault(m);
     m->active = *cmd; m->active_index = found; m->state = A733_NPU_MEMORY_DEVICE;
     /* Validate everything before publishing any range. A partial failure
-     * retains the complete session even if the controller never triggers.
+     * retains every buffer even if the controller never triggers.
      * Immutable tables, streams and CONSTANT data were cleaned by the
      * bootstrap publication; canonical() still checks the tables per job. */
     if (bootstrap && !SS_STACK_CALL(npu_memory_ops.cache, m->ops.cache)(m->cookie, AARCH64_CACHE_CLEAN, m->arena, m->image.bytes))

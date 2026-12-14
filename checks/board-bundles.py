@@ -641,11 +641,10 @@ def main():
             relative = Path(os.path.relpath(bundle/'image.elf', Path.cwd()))
             assert str((bundle/'image.elf').resolve()) in renderer.render(bundle.parent/'board-image.json', relative)
             record = json.loads((bundle.parent/'board-image.json').read_text())
-            record['board_image'].update(template='session', inputs=['input.bin'])
+            record['board_image'].update(inputs=['input.bin'])
             paths_manifest = bundle.parent/'relative-inputs.json'
             paths_manifest.write_text(json.dumps(record))
             rendered = renderer.render(paths_manifest)
-            assert str((bundle.parent/'session').resolve()) in rendered
             assert str((bundle.parent/'input.bin').resolve()) in rendered
         prepared[name] = {'files': len(files), 'timeout_seconds': timeout}
     assert (run_dir / 'read-good/bundle/board-read.py').read_bytes() == (ROOT / tool.READER).read_bytes()

@@ -7,7 +7,7 @@
 struct camera_sensor_bus;
 struct sunstone_display_port;
 /* Wiring and module selection describe a board configuration. They do not
- * establish attachment, electrical compatibility or session authority. */
+ * establish attachment or electrical compatibility. */
 struct sunstone_usb_port {
     const char *name;
     uint8_t controller, typec_i2c_controller, typec_address;

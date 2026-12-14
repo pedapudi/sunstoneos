@@ -71,7 +71,7 @@ static uint32_t ceiling_answers; /* the station statistics answers already kept 
 #ifdef SUNSTONE_RADIO_PROFILE
 struct a733_radio_profile a733_radio_profile;
 /* The profile of the upload phase, carried in the record's host timeout section in place of a timeout that did not
- * occur: the bytes "SSPROFL1" at offset 40, where the timeout keeps its lease time, and each region as 5 bytes, its
+ * occur: the bytes "SSPROFL1" at offset 40, where the timeout keeps the transport's deadline, and each region as 5 bytes, its
  * ticks divided by 16 in the low 22 bits and its count in the high 18 (both saturating), from offset 0 and then 48. */
 static void profile_report(struct a733_radio_report *report)
 {
@@ -91,7 +91,7 @@ static void profile_report(struct a733_radio_report *report)
 #endif
 static int event_work(void *);
 #endif
-/* Elapsed time before an owner stops repeating advancing session steps. At
+/* Elapsed time before an owner stops repeating advancing station steps. At
  * 25 MHz four-bit SDIO this covers the largest 4,096-byte receive. */
 #define BOARD_RADIO_POLL_BUDGET_US 500u
 /* The address stage's fence after the exchange: the network task parks once its last transfer has left
@@ -142,7 +142,7 @@ static void address_refill(struct board_radio *r)
 static void report_release(void *context,void *memory){(void)context;sunstone_net_memory_release(memory);}
 int board_radio_init(struct board_radio *r,const struct board_radio_config *input)
 {
-    if(!r||r->self||!input||!constructing(input->session.owner_task)||
+    if(!r||r->self||!input||!constructing(input->station.owner_task)||
         !a733_ranges_disjoint(r,sizeof(*r),input,sizeof(*input)))return 0;
     const struct board_radio_config *c=input;
     unsigned staged=c->report_memory.allocate!=NULL;
@@ -153,7 +153,7 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     if(c->address&&(!c->associate||!staged||!c->address_timeout_us||!c->network.network.dhcp||
         !c->network.network.entropy_record||!c->network.network.tx_timeout||
         !c->network.network.address_timeout||!c->network.clients[0]||
-        c->network.bootstrap!=c->session.owner_task||
+        c->network.bootstrap!=c->station.owner_task||
         !c->resolve_name||!c->resolve_bytes||c->resolve_bytes>=SUNSTONE_NET_NAME_BYTES||
         !c->resolve_timeout||c->resolve_timeout>portMAX_DELAY/2))return 0;
 #ifndef SUNSTONE_A733_RADIO_IRQ
@@ -167,12 +167,12 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     /* The serve stage: an address-stage owner whose startup deadline leaves the fence its bound. */
     if(c->serve&&(!c->address||c->data||c->startup_deadline_us<=ADDRESS_FENCE_BOUND_US))return 0;
     if(staged&&(!c->report_memory.release||!c->scan_timeout_us))return 0;
-    if(!c->shared||!c->shared->used||!c->admit||!c->chip_id||!c->chip_id->secure_read_record||
+    if(!c->shared||!c->shared->used||!c->chip_id||!c->chip_id->secure_read_record||
         !c->recovery_state||!a733_ranges_disjoint(r,sizeof(*r),c->recovery_state,sizeof(*c->recovery_state))||
         !a733_ranges_disjoint(r,sizeof(*r),c->shared,sizeof(*c->shared))||
         !a733_ranges_disjoint(r,sizeof(*r),c->chip_id,sizeof(*c->chip_id))||
         (!c->scan_only&&(
-        c->session.owner_task!=c->entropy.owner||c->network.bootstrap!=c->session.owner_task||
+        c->station.owner_task!=c->entropy.owner||c->network.bootstrap!=c->station.owner_task||
         c->entropy.clock!=&c->shared->counter||!c->entropy.source||!c->entropy.source->engine||
         c->entropy.source->engine->binding.registry!=&c->shared->clocks||
         c->target.security!=AIC8800_WIFI_WPA2_PSK_CCMP||
@@ -180,41 +180,37 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
         c->security.entropy_record!=c->entropy.qualification_record||
         c->network.network.entropy_record!=c->entropy.qualification_record||
         !c->association_timeout_us||!c->security_timeout_us))||
-        c->startup_deadline_us<c->session.bootstrap_deadline||
-        c->startup_deadline_us>c->platform.lifetime_deadline_us)return 0;
+        c->startup_deadline_us<c->station.bootstrap_deadline)return 0;
     r->self=r;r->config=*c;atomic_init(&r->failed,1);atomic_init(&r->network_started,0);
-    atomic_init(&r->completed_transfers,0);
-    atomic_init(&r->watchdog_deadline,0);atomic_init(&r->snapshot_busy,0);
     atomic_init(&r->client_status,0);atomic_init(&r->verified_received,0);
     atomic_init(&r->net_random_put,0);atomic_init(&r->net_random_take,0);atomic_init(&r->net_random_short,0);
     atomic_init(&r->address_result,0);atomic_init(&r->address_resolved,0);
     struct board_radio_config *p=&r->config;
-    p->session.runtime.read_platform_id=SS_STACK_BIND(aic8800_runtime_config.read_platform_id, platform_id);
-    p->session.runtime.context=(void *)p->chip_id;
+    p->station.runtime.read_platform_id=SS_STACK_BIND(aic8800_runtime_config.read_platform_id, platform_id);
+    p->station.runtime.context=(void *)p->chip_id;
     /* The association stage brings its own (unqualified) entropy callback in the configuration. */
     if(!p->associate){p->security.entropy=SS_STACK_BIND(aic8800_supplicant_config.entropy, a733_radio_entropy_bytes);p->security.entropy_context=&r->entropy;}
     p->network.network.random32=p->address?SS_STACK_BIND(aic8800_network_config.random32, address_random32):
         SS_STACK_BIND(aic8800_network_config.random32, a733_radio_entropy_random32);
     p->network.network.entropy_context=p->address?(void *)r:(void *)&r->entropy;
-    p->network.network.transport=&r->session.transport;
-    p->network.network.dispatcher=&r->session.dispatcher;
+    p->network.network.transport=&r->station.transport;
+    p->network.network.dispatcher=&r->station.dispatcher;
     if(staged&&!a733_radio_report_init(&r->report,&p->report_memory))return 0;
     /* The buffers of every CMD53: the transport's receive and command buffers and the data path's frame. SDC1 moves
      * them by descriptor DMA, as the board kernel moves all SMHC data. */
     const struct a733_radio_dma_region dma_regions[]={
-        {r->session.transport.rx,sizeof(r->session.transport.rx)},{r->session.transport.tx,sizeof(r->session.transport.tx)},
-        {r->session.data.request,sizeof(r->session.data.request)}};
+        {r->station.transport.rx,sizeof(r->station.transport.rx)},{r->station.transport.tx,sizeof(r->station.transport.tx)},
+        {r->station.data.request,sizeof(r->station.data.request)}};
     if((!p->scan_only&&!a733_radio_entropy_init(&r->entropy,&p->entropy))||
-        !a733_radio_platform_native_init(&r->native,&p->shared->locks,p->session.owner_task,
-            p->admit,p->admission_context)||
+        !a733_radio_platform_native_init(&r->native,&p->shared->locks,p->station.owner_task)||
         !a733_radio_platform_native_dma(&r->native,dma_regions,sizeof(dma_regions)/sizeof(dma_regions[0]))||
         !a733_radio_platform_init(&r->platform,&p->platform,&r->native.operations,&r->native,
             &p->shared->clocks,&p->shared->pins,&p->shared->rails,&p->shared->pmic)||
         ((!p->enumeration_only||p->four_bit)&&!a733_radio_platform_four_bit(&r->platform))||
         (p->first_run_guard&&!a733_radio_platform_first_run_guard(&r->platform))||
-        !a733_radio_session_init(&r->session,&r->platform,&p->session))return 0;
+        !a733_radio_init(&r->station,&r->platform,&p->station))return 0;
 #ifdef SUNSTONE_A733_RADIO_IRQ
-    if(!a733_radio_events_init(&r->events,&r->platform,p->session.owner_task))return 0;
+    if(!a733_radio_events_init(&r->events,&r->platform,p->station.owner_task))return 0;
     atomic_init(&r->call_head,NULL);call_radio=r;
 #endif
     r->constructed=1;atomic_store_explicit(&r->failed,0,memory_order_release);return 1;
@@ -239,9 +235,8 @@ static int event_work(void *cookie)
     struct board_radio *r=cookie;
     if(!r||!r->constructed||!a733_radio_events_begin(&r->events))return -1;
     r->wake_cause=0;
-    uint64_t now=sunstone_deadline_now_us(),until=r->platform.config.lifetime_deadline_us;
+    uint64_t now=sunstone_deadline_now_us(),until=A733_RADIO_NO_DEADLINE;
     struct a733_radio_platform *p=&r->platform;
-    if(now>=until)return -1;
     unsigned stopping=p->stop_requested||p->aborting||r->stage==SHUTTING_DOWN||
         atomic_load_explicit(&r->failed,memory_order_acquire);
     unsigned software=r->event_ready;r->event_ready=0;
@@ -252,8 +247,7 @@ static int event_work(void *cookie)
     }
     r->event_caller_due=0;until=event_min(until,r->event_caller_limit);
     if(p->stop_requested)until=event_min(until,p->stop_deadline);
-    /* The station's end before its network has started (poll_once): the lifetime in a resident session, the stage's end
-     * inside the session otherwise. Retries wait inside it. */
+    /* The station's end before its network has started (poll_once): the startup deadline. Retries wait inside it. */
     else if(!stopping&&!atomic_load_explicit(&r->network_started,memory_order_relaxed)&&
             r->stage!=ONLINE&&r->stage!=SCANNED&&r->stage!=DOWN)until=event_min(until,r->config.startup_deadline_us);
     /* The address stage's bound wakes the owner itself; no DHCP retransmission has to come first. So does the serve
@@ -277,16 +271,13 @@ static int event_work(void *cookie)
         return 0;
     }
     if(!stopping){
-        until=event_min(until,r->session.deadline);
-        if(r->session.deadline>r->session.config.renew_margin_us&&
-           r->session.deadline-r->session.config.renew_margin_us>now)
-            until=event_min(until,r->session.deadline-r->session.config.renew_margin_us);
-        if(r->session.transport.initialized){
-            if(aic8800_transport_event_work(&r->session.transport,now)){r->wake_cause=5;return 1;}
-            until=event_min(until,aic8800_transport_event_deadline(&r->session.transport,now));
+        until=event_min(until,r->station.deadline);
+        if(r->station.transport.initialized){
+            if(aic8800_transport_event_work(&r->station.transport,now)){r->wake_cause=5;return 1;}
+            until=event_min(until,aic8800_transport_event_deadline(&r->station.transport,now));
         }
-        if(aic8800_netdev_work(&r->session.netdev,now)){r->wake_cause=11;return 1;}
-        until=event_min(until,aic8800_netdev_deadline(&r->session.netdev));
+        if(aic8800_netdev_work(&r->station.netdev,now)){r->wake_cause=11;return 1;}
+        until=event_min(until,aic8800_netdev_deadline(&r->station.netdev));
         if(p->card.state==SDIO_CARD_ENUMERATING&&p->card.retry_at>now)
             until=event_min(until,p->card.retry_at);
     }
@@ -319,12 +310,12 @@ static int event_work(void *cookie)
 /* The local exchange's phases (struct a733_radio_phases), timed by the owner from the client's lan_phase. */
 static void phase_counts(const struct board_radio *r,uint64_t c[12])
 {
-    const struct aic8800_sdio_transport *t=&r->session.transport;
-    const struct aic8800_netdev *n=&r->session.netdev;
+    const struct aic8800_sdio_transport *t=&r->station.transport;
+    const struct aic8800_netdev *n=&r->station.netdev;
     c[0]=aic8800_netdev_sent(n);c[1]=n->rx_frames;c[2]=n->tx_refused;
     c[3]=t->flow.holds_reserve;c[4]=t->flow.holds_cap;
     for(unsigned i=0;i<4u;++i)c[5+i]=r->profile[i];
-    c[9]=r->session.live_us;c[10]=r->session.net_us;c[11]=r->session.data.transfers;
+    c[9]=0; /* unused (struct a733_radio_phase) */c[10]=r->station.net_us;c[11]=r->station.data.transfers;
 }
 /* Writes the phase being timed as it stands at now. */
 static void phase_close(struct board_radio *r,uint64_t now)
@@ -337,9 +328,9 @@ static void phase_close(struct board_radio *r,uint64_t now)
     for(unsigned i=0;i<4u;++i)p->us_wait[i]=u32(r->phase_wait[i]);
     p->sent=u32(c[0]-r->phase_base[0]);p->received=u32(c[1]-r->phase_base[1]);p->refused=u32(c[2]-r->phase_base[2]);
     p->holds_reserve=u32(c[3]-r->phase_base[3]);p->holds_cap=u32(c[4]-r->phase_base[4]);
-    p->passes=u32(c[5]-r->phase_base[5]);p->session_polls=u32(c[6]-r->phase_base[6]);
-    p->us_poll=u32(c[7]-r->phase_base[7]);p->us_session=u32(c[8]-r->phase_base[8]);
-    p->us_live=u32(c[9]-r->phase_base[9]);p->us_net=u32(c[10]-r->phase_base[10]);
+    p->passes=u32(c[5]-r->phase_base[5]);p->station_polls=u32(c[6]-r->phase_base[6]);
+    p->us_poll=u32(c[7]-r->phase_base[7]);p->us_station=u32(c[8]-r->phase_base[8]);
+    p->unused=0;p->us_net=u32(c[10]-r->phase_base[10]);
     p->transfers=u32(c[11]-r->phase_base[11]);
 #undef u32
 }
@@ -369,7 +360,7 @@ static void load_follow(struct board_radio *r,unsigned ended)
         radio_timeline_list(t,RADIO_TL_LOAD_IRQ,ended,id,load.irq[i].us);
         radio_timeline_list(t,RADIO_TL_LOAD_IRQS,ended,id,load.irq[i].count);
     }
-    const struct aic8800_netdev *d=&r->session.netdev;const struct reorder *o=&d->reorder;
+    const struct aic8800_netdev *d=&r->station.netdev;const struct reorder *o=&d->reorder;
     const struct aic8800_tcp_trace *tcp=&d->tcp;
     /* The exchange connection's pacing waits since it opened (struct stcp_info), 0 with no connection. */
     uint64_t pacing_waits=0;
@@ -388,8 +379,8 @@ static void load_follow(struct board_radio *r,unsigned ended)
         radio_timeline_list(t,RADIO_TL_PROFILE,k,ended,us>UINT32_MAX?UINT32_MAX:(uint32_t)us);
         radio_timeline_list(t,RADIO_TL_PROFILE,k|128u,ended,a733_radio_profile.count[k]);
     }
-    /* Firmware advances on the session's microsecond clock. */
-    const struct aic8800_firmware *f=&r->session.firmware;
+    /* Firmware advances on the station's microsecond clock. */
+    const struct aic8800_firmware *f=&r->station.firmware;
     const uint64_t write_us=f->table_elapsed-f->verify_elapsed;
     radio_timeline_list(t,RADIO_TL_PROFILE,A733_PROFILE_TABLE_WRITE_US,ended,
         write_us>UINT32_MAX?UINT32_MAX:(uint32_t)write_us);
@@ -422,7 +413,7 @@ static void tcp_trace(struct board_radio *r,unsigned phase)
     /* Receive reordering at the phase's end: gaps given up after the hold, since the connection opened, and the
      * longest a filled gap waited in the phase, in 100 us, as 16-bit values at offset 32, 36, 58 or 74; at 62, the
      * agreements ended by an unmarked frame. */
-    struct reorder *ro=&r->session.netdev.reorder;
+    struct reorder *ro=&r->station.netdev.reorder;
     static const uint8_t reorder_at[4]={32,36,58,74};
     const uint64_t ro_v[3]={ro->expired_holds,ro->fill_wait_max_us/100u,ro->flushes};
     for(unsigned k=0;k<3u;++k){
@@ -486,9 +477,9 @@ static void tcp_sample(struct board_radio *r)
 static void sample_follow(struct board_radio *r,uint64_t now)
 {
     if(!r->timeline||r->phase_seen!=3u){r->sample_at=0;return;}
-    struct aic8800_netdev *n=&r->session.netdev;const struct aic8800_data *d=r->session.transport.data;
+    struct aic8800_netdev *n=&r->station.netdev;const struct aic8800_data *d=r->station.transport.data;
     if(!n->initialized||!d)return;
-    struct aic8800_sdio_transport *tr=&r->session.transport;
+    struct aic8800_sdio_transport *tr=&r->station.transport;
     const uint64_t v[23]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,d->rx_rate_sum,(uint64_t)d->rx_rssi_sum,n->rx_frames,
         n->reorder.held_frames,aic8800_netdev_sent(n),d->confirmations,tr->flow.holds_cap,tr->flow.holds_reserve,
         r->platform.host.counts.reads,r->platform.host.counts.read_blocks,r->waits.sched,r->waits.irq_wakes,
@@ -501,7 +492,7 @@ static void sample_follow(struct board_radio *r,uint64_t now)
             for(unsigned k=0;k<9u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,16u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
             for(unsigned k=9;k<17u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,20u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
             for(unsigned k=17;k<23u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,30u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
-            const struct aic8800_wifi *w=&r->session.wifi;
+            const struct aic8800_wifi *w=&r->station.wifi;
             radio_timeline_list(t,RADIO_TL_SAMPLE,53,ms,w->answers);
             if(w->answers){const unsigned at=(w->answers-1u)%AIC8800_WIFI_ANSWERS;
                 radio_timeline_list(t,RADIO_TL_SAMPLE,54,ms,w->answer[at].rate);
@@ -521,7 +512,7 @@ static void sample_follow(struct board_radio *r,uint64_t now)
             radio_timeline_list(t,RADIO_TL_SAMPLE,27,ms,(uint32_t)r->data.body_bytes);
             radio_timeline_list(t,RADIO_TL_SAMPLE,28,ms,(uint32_t)(now-r->sample_at));
         }else{
-            r->sample_origin=now;const struct aic8800_wifi *w=&r->session.wifi;
+            r->sample_origin=now;const struct aic8800_wifi *w=&r->station.wifi;
             for(unsigned k=0;k<4u;++k){radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,56u+k,0,w->ap_edca[k]);
                 radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,61u+k,0,w->reported_edca[k]);}
             radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,60,0,w->ap_edca_found);
@@ -542,7 +533,7 @@ static void sample_follow(struct board_radio *r,uint64_t now)
  * MPDU's format and bandwidth byte, 26 its MCS byte and 28 the interval in microseconds. */
 static void ceiling_sample(struct board_radio *r,uint64_t now)
 {
-    const struct aic8800_data *d=r->session.transport.data;
+    const struct aic8800_data *d=r->station.transport.data;
     if(!r->timeline||!d||atomic_load_explicit(&ceiling.mode,memory_order_acquire)!=CEILING_RX){r->sample_at=0;return;}
     const uint64_t v[10]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,(uint64_t)d->rx_rssi_sum,r->platform.host.counts.reads,
         r->platform.host.counts.read_blocks,ceiling.head.rx,d->frames_sent,d->confirmations,d->confirm_acked};
@@ -586,8 +577,8 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
 #if defined(SUNSTONE_A733_RADIO_IRQ)&&defined(SUNSTONE_NET_TCP_TRACE)
     tcp_sample(r);
 #endif
-#define NETWORK_LIVE (r->session.netdev.initialized&&!r->session.netdev.parked)
-#define NETWORK_DEPTH aic8800_netdev_tx_depth(&r->session.netdev)
+#define NETWORK_LIVE (r->station.netdev.initialized&&!r->station.netdev.parked)
+#define NETWORK_DEPTH aic8800_netdev_tx_depth(&r->station.netdev)
     if(r->stage==ONLINE&&!atomic_load_explicit(&r->failed,memory_order_acquire)&&!r->platform.aborting&&
        NETWORK_LIVE&&!r->platform.stop_requested){
         /* The wait is split at the radio's first interrupt, if it came while the owner was blocked: before it the
@@ -596,19 +587,19 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         const int request=state==SUNXI_SDIO_QUEUED||state==SUNXI_SDIO_ACTIVE;
         atomic_store_explicit(&r->events.irq_us,0,memory_order_relaxed);
         /* What the wait holds: 0 nothing queued, 1 a data frame held for buffers, 2 an SD request, 3 a frame queued. */
-        const struct aic8800_sdio_transport *t=&r->session.transport;
+        const struct aic8800_sdio_transport *t=&r->station.transport;
         const unsigned reason=request?2u:t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->credit_until>t->card->host->last_now?1u:
             NETWORK_DEPTH?3u:0u;
         const uint64_t blocked=sunstone_deadline_now_us();
         if(!r->timeline&&board_radio_timeline&&(r->timeline=board_radio_timeline())){
             radio_timeline_start(r->timeline,SS_STACK_BIND(radio_timeline.now_us, sunstone_deadline_now_us));
             load_follow(r,0); /* the load from here is the first phase's */
-            r->session.transport.timeline=r->timeline;
+            r->station.transport.timeline=r->timeline;
         }
 #ifdef SUNSTONE_RADIO_CEILING
-        if(!r->session.netdev.ceiling){
-            r->session.netdev.ceiling=&ceiling;
-            if(r->session.transport.data)r->session.transport.data->ceiling=&ceiling;
+        if(!r->station.netdev.ceiling){
+            r->station.netdev.ceiling=&ceiling;
+            if(r->station.transport.data)r->station.transport.data->ceiling=&ceiling;
         }
 #endif
         phase_follow(r,blocked);
@@ -636,7 +627,7 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
 #undef NETWORK_LIVE
 #undef NETWORK_DEPTH
         if(irq&&irq>=blocked&&irq<=running){
-            if(!request)aic8800_transport_card_interrupt(&r->session.transport);
+            if(!request)aic8800_transport_card_interrupt(&r->station.transport);
             *(request?&r->waits.card:&r->waits.idle)+=irq-blocked;r->waits.sched+=running-irq;++r->waits.irq_wakes;
         }else{r->waits.other+=running-blocked;++r->waits.other_wakes;}
         return woke?1:-1;
@@ -648,8 +639,8 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
     if(result==SUNSTONE_DEADLINE_ERROR)return -1;
     const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
     if(irq&&irq>=blocked&&irq<=running&&!r->platform.stop_requested&&!r->platform.aborting&&
-       r->session.transport.initialized&&!r->session.transport.pending)
-        aic8800_transport_card_interrupt(&r->session.transport);
+       r->station.transport.initialized&&!r->station.transport.pending)
+        aic8800_transport_card_interrupt(&r->station.transport);
     ++r->events.wakes;if(result==SUNSTONE_DEADLINE_EXPIRED)++r->events.deadline_wakes;
     return 1;
 #else
@@ -661,7 +652,10 @@ int board_radio_client_wait(struct board_radio *r)
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(!r||!r->constructed||xTaskGetCurrentTaskHandle()!=r->config.network.clients[0])return -1;
     if(!r->client_registered){if(!sunstone_deadline_register())return -1;r->client_registered=1;}
-    uint64_t until=r->platform.config.lifetime_deadline_us;
+    /* A failed radio ends its client (the failure notifies it): no operation or bound would end the wait now that the
+     * radio has no lifetime, and the caller records the fault and parks. */
+    if(atomic_load_explicit(&r->failed,memory_order_acquire))return -1;
+    uint64_t until=A733_RADIO_NO_DEADLINE;
     if(r->config.scan_only&&r->config.address&&
        (!atomic_load_explicit(&r->address_result,memory_order_acquire)||
         ((r->lan_step||r->data_step)&&!atomic_load_explicit(&r->data_done,memory_order_acquire)))&&
@@ -705,12 +699,12 @@ static void capture_trace(struct board_radio *r,struct aic8800_transport_trace *
 #ifdef SUNSTONE_A733_RADIO_IRQ
     /* A write completed in the current pass has no wait after it: its counts are zero. */
     masked=r->events.masked;
-    if(r->session.transport.trace_tx_at==r->trace_tx_at){
+    if(r->station.transport.trace_tx_at==r->trace_tx_at){
         interrupts=r->events.interrupts-r->trace_interrupts;wakes=r->events.wakes-r->trace_wakes;}
 #endif
     uint32_t raw=0,mask=0;unsigned controller=a733_radio_platform_sdio_irq_view(&r->platform,&raw,&mask);
-    aic8800_transport_trace_capture(trace,&r->session.transport,
-        r->session.dispatcher.initialized?&r->session.dispatcher:0,masked,interrupts,wakes,controller,raw,mask);
+    aic8800_transport_trace_capture(trace,&r->station.transport,
+        r->station.dispatcher.initialized?&r->station.dispatcher:0,masked,interrupts,wakes,controller,raw,mask);
 }
 static void trail_owner(struct board_radio *);
 static enum board_radio_result retain(struct board_radio *r)
@@ -721,15 +715,15 @@ static enum board_radio_result retain(struct board_radio *r)
     uint64_t now=0;
     int have=a733_counter_clock_now(&r->config.shared->counter,&now);
     if(!r->failing){
-        /* The failing poll's trail, once: its session result's class (3 for a fault) and what it sent and received. */
+        /* The failing poll's trail, once: its station result's class (3 for a fault) and what it sent and received. */
         trail_owner(r);
         r->failing=1;r->failing_since=now;
         a733_radio_report_sdio(&r->report,&r->platform.host); /* before the failure shutdown uses the controller */
         /* A failure once the runtime runs names its site, before the failure shutdown changes anything: in management
          * the confirmation the Wi-Fi worker waits for, in the security stage the security worker's. */
-        if(r->config.report_memory.allocate&&(r->session.transport.runtime||r->session.transport.security)){
+        if(r->config.report_memory.allocate&&(r->station.transport.runtime||r->station.transport.security)){
             struct aic8800_fault_site site;struct aic8800_transport_trace trace;
-            aic8800_fault_site_capture(&site,&r->session.transport,&r->session.supplicant,(unsigned)(now/1000u)&0xffffu);
+            aic8800_fault_site_capture(&site,&r->station.transport,&r->station.supplicant,(unsigned)(now/1000u)&0xffffu);
             capture_trace(r,&trace);a733_radio_report_fault_site(&r->report,&site,&trace);
         }
     }
@@ -740,7 +734,7 @@ static enum board_radio_result retain(struct board_radio *r)
     (void)was_failed;
 #endif
     /* The first retain starts the failure shutdown when the module is powered; a later one never cuts it short. */
-    if(!r->wiped)(void)a733_radio_session_retain(&r->session);
+    if(!r->wiped)(void)a733_radio_fail(&r->station);
     unsigned waiting=r->platform.aborting&&!r->platform.abort_done&&!r->platform.fault&&have&&
         now-r->failing_since<FAILURE_SHUTDOWN_BOUND_US;
     if(waiting){
@@ -749,7 +743,7 @@ static enum board_radio_result retain(struct board_radio *r)
     }
     /* The board's failure bit waits for the failure shutdown. A failure that left nothing powered (a
      * refusal before any write, or a failure shutdown that finished with every readback matched) leaves it alone, so
-     * the session ends normally and the record can be read; a watchdog reset would lose DRAM. */
+     * the board runs on and the record can be read; a watchdog reset would lose DRAM. */
     if(!waiting&&!a733_radio_platform_clean(&r->platform)&&
        (!os_radio_quiesce_fault||!os_radio_quiesce_fault(r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu),
            __builtin_return_address(0))))atomic_fetch_or_explicit(r->config.recovery_state,4,memory_order_acq_rel);
@@ -757,17 +751,17 @@ static enum board_radio_result retain(struct board_radio *r)
     if(waiting)return BOARD_RADIO_PENDING;
     if(r->config.report_memory.allocate){
         a733_radio_report_platform(&r->report,&r->platform);
-        a733_radio_report_firmware_progress(&r->report,&r->session.firmware,r->session.transport.config.ticks_per_ms);
-        a733_radio_report_session_failure(&r->report,r->session.fail_line,r->session.fail_stage);
+        a733_radio_report_firmware_progress(&r->report,&r->station.firmware,r->station.transport.config.ticks_per_ms);
+        a733_radio_report_station_failure(&r->report,r->station.fail_line,r->station.fail_stage);
         assoc_update(r);
     }
-    /* The failure is final: nothing polls the session again, so every credential-derived byte leaves RAM now, at EL1. */
+    /* The failure is final: nothing polls the station again, so every credential-derived byte leaves RAM now, at EL1. */
     wipe_secrets(r);
     return BOARD_RADIO_RETAINED;
 }
 static uint64_t bounded_deadline(struct board_radio *r,uint64_t now,uint64_t duration)
 {
-    uint64_t end=r->session.deadline;
+    uint64_t end=r->station.deadline;
     if(end>r->config.startup_deadline_us)end=r->config.startup_deadline_us;
     if(end<=now)return now; /* the caller's step is refused; the stage's own bound ends it */
     return duration<end-now?now+duration:end;
@@ -775,7 +769,7 @@ static uint64_t bounded_deadline(struct board_radio *r,uint64_t now,uint64_t dur
 enum board_radio_result board_radio_external_failure(struct board_radio *r)
 {
     if(!r||r->self!=r||!r->constructed||
-        xTaskGetCurrentTaskHandle()!=r->config.session.owner_task)return BOARD_RADIO_INVALID;
+        xTaskGetCurrentTaskHandle()!=r->config.station.owner_task)return BOARD_RADIO_INVALID;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(!a733_radio_events_begin(&r->events))return retain(r);
 #endif
@@ -786,8 +780,8 @@ enum board_radio_result board_radio_external_failure(struct board_radio *r)
 static void flow_pass(struct board_radio *r)
 {
 #ifdef SUNSTONE_A733_RADIO_IRQ
-    if(!r->session.netdev.initialized)return;
-    const struct aic8800_netdev *n=&r->session.netdev;struct board_radio_flow *f=&r->flow;
+    if(!r->station.netdev.initialized)return;
+    const struct aic8800_netdev *n=&r->station.netdev;struct board_radio_flow *f=&r->flow;
     const uint64_t now=r->platform.host.last_now,sent=aic8800_netdev_sent(n),received=n->rx_frames+n->rx_dropped;
     const unsigned depth=aic8800_netdev_tx_depth(n);
     const uint64_t tx=sent-f->sent,rx=received-f->received;f->sent=sent;f->received=received;
@@ -798,8 +792,8 @@ static void flow_pass(struct board_radio *r)
     if(f->last_rx>f->max_rx)f->max_rx=f->last_rx;
     if(tx||!depth)f->last_tx_us=now;
     else if(now-f->last_tx_us>f->stall_max){
-        f->stall_max=now-f->last_tx_us;f->stall_credit=r->session.transport.credit_read;
-        f->stall_reason=r->session.transport.flow.reason;f->stall_depth=(uint8_t)(depth<255u?depth:255u);
+        f->stall_max=now-f->last_tx_us;f->stall_credit=r->station.transport.credit_read;
+        f->stall_reason=r->station.transport.flow.reason;f->stall_depth=(uint8_t)(depth<255u?depth:255u);
     }
     if(rx){if(now-f->last_rx_us>f->rx_gap_max)f->rx_gap_max=now-f->last_rx_us;f->last_rx_us=now;}
 #else
@@ -814,8 +808,8 @@ static void trail_owner(struct board_radio *r)
     const uint64_t bound=r->stage==ONLINE&&r->config.address?r->operation_deadline:r->config.startup_deadline_us;
     unsigned depth=0,tx=0,rx=0;
 #ifdef SUNSTONE_A733_RADIO_IRQ
-    if(r->session.netdev.initialized){
-        const struct aic8800_netdev *n=&r->session.netdev;
+    if(r->station.netdev.initialized){
+        const struct aic8800_netdev *n=&r->station.netdev;
         depth=aic8800_netdev_tx_depth(n);
         /* Frames the pass put on the bus and received frames it handled (to the network task or dropped). */
         const uint64_t sent=aic8800_netdev_sent(n),received=n->rx_frames+n->rx_dropped;
@@ -824,7 +818,7 @@ static void trail_owner(struct board_radio *r)
         r->trail_sent=sent;r->trail_received=received;
     }
 #endif
-    const struct aic8800_sdio_transport *t=&r->session.transport;
+    const struct aic8800_sdio_transport *t=&r->station.transport;
     const unsigned credit=t->credit_read<31u?t->credit_read:31u,status=t->raw_rx_status<7u?t->raw_rx_status:7u;
     const unsigned held=t->initialized&&t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->credit_until>r->platform.host.last_now;
     /* The controller's card-interrupt state as it stands, read without changing it. The platform's view reads only
@@ -844,7 +838,7 @@ static void trail_owner(struct board_radio *r)
  * then fails the board with its last three samples and the pool's lowest free count, as the first failure, so that the
  * breadcrumbs keep them through the watchdog reset that loses the DRAM record.
  * In 49022362 a check in the owner never fired: the owner had stopped running its periodic work. The watch therefore
- * runs on the CPU0 supervisor, which restarts the watchdog every 20 ms while the session is live
+ * runs on the CPU0 supervisor, which restarts the watchdog every 20 ms while the OS runs
  * (os_cpu_return_supervise), and reads the owner's counters without writing them. */
 #define WATCH_US 250000u
 #define STALL_FAIL_MS 1500u
@@ -868,7 +862,7 @@ void board_radio_watch(struct board_radio *r,uint64_t now)
     if(!w||!r->constructed||w->done||!board_fail_at||!atomic_load_explicit(&r->sampling,memory_order_acquire)||
        atomic_load_explicit(&r->data_done,memory_order_acquire)||atomic_load_explicit(&r->failed,memory_order_acquire))return;
     /* The network task has no buffer pool: its samples carry the sent frames and a free count of 0. */
-    const uint64_t sent=__atomic_load_n(&r->session.data.frames_sent,__ATOMIC_RELAXED);
+    const uint64_t sent=__atomic_load_n(&r->station.data.frames_sent,__ATOMIC_RELAXED);
     if(!w->due){w->due=now;w->origin=sent;w->sent=sent;w->sent_at=now;}
     if(sent!=w->sent){w->sent=sent;w->sent_at=now;}
     if(now<w->due)return;
@@ -893,7 +887,7 @@ uint32_t board_radio_trail(const struct board_radio *r)
         (atomic_load_explicit(&r->trail_owner,memory_order_relaxed)&0x7fffffu);
 }
 /* Where the owner stands, for the supervisor's record when the radio's service stops reporting (apps/os/services.c,
- * board_resident_stop_fail). Read from core 0 without the owner's cooperation, so a field can be one step stale. Bits:
+ * board_resident_stop_record). Read from core 0 without the owner's cooperation, so a field can be one step stale. Bits:
  * 3:0 the board stage, 9:4 the platform stage, 13:10 the SDIO host state, 16:14 the card state, 17 card network
  * loading, 18 card network loaded, 19 failed, 20 PMIC ready, 21 scan started, 22 recovering, 27:23 the last wake
  * cause, 28 transport initialized, 29 network initialized, 31:30 while recovering the wait's kind (RETRY_LINK 0,
@@ -910,7 +904,7 @@ uint32_t board_radio_state(const struct board_radio *r)
         card<<17|(atomic_load_explicit(&r->failed,memory_order_relaxed)?1u:0u)<<19|
         (atomic_load_explicit(&r->config.shared->pmic_ready,memory_order_relaxed)?1u:0u)<<20|
         (r->scan_started?1u:0u)<<21|(r->recover?1u:0u)<<22|SAT(r->wake_cause,5)<<23|
-        (r->session.transport.initialized?1u:0u)<<28|(r->session.netdev.initialized?1u:0u)<<29|
+        (r->station.transport.initialized?1u:0u)<<28|(r->station.netdev.initialized?1u:0u)<<29|
         (r->recover?(uint32_t)(r->retry_kind&3u)<<30:0u);
 #undef SAT
 }
@@ -920,37 +914,26 @@ static enum board_radio_result publish(struct board_radio *r,enum board_radio_re
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(r->stage!=r->event_before_stage)r->event_ready=1;
 #endif
-    uint64_t watch=r->stage==ONLINE?r->platform.config.lifetime_deadline_us:r->config.startup_deadline_us;
-    if(r->stage==ONLINE&&r->startup_profile&&r->startup_profile->client_deadline_us<watch)
-        watch=r->startup_profile->client_deadline_us;
-    if(r->stage!=STARTING&&r->stage!=ONLINE&&r->operation_deadline<watch)watch=r->operation_deadline;
-    if(r->session.deadline<watch)watch=r->session.deadline;
-    unsigned unlocked=0;
-    if(atomic_compare_exchange_strong_explicit(&r->snapshot_busy,&unlocked,1,memory_order_acquire,memory_order_relaxed)){
-        atomic_store_explicit(&r->completed_transfers,r->session.transport.completed_transfers,memory_order_relaxed);
-        atomic_store_explicit(&r->watchdog_deadline,watch,memory_order_relaxed);
-        atomic_store_explicit(&r->snapshot_busy,0,memory_order_release);
-    }
     return result;
 }
-struct progress {uint64_t host,transport;unsigned platform,session;};
+struct progress {uint64_t host,transport;unsigned platform,station;};
 static struct progress progress(const struct board_radio *r)
-{return (struct progress){r->platform.host.progress,r->session.transport.progress,r->platform.stage,r->session.stage};}
+{return (struct progress){r->platform.host.progress,r->station.transport.progress,r->platform.stage,r->station.stage};}
 static int advanced(const struct board_radio *r,const struct progress *before)
 {
     struct progress now=progress(r);
     return now.host!=before->host||now.transport!=before->transport||
-        now.platform!=before->platform||now.session!=before->session;
+        now.platform!=before->platform||now.station!=before->station;
 }
 int board_radio_shutdown(struct board_radio *r,uint64_t deadline)
 {
-    if(!r||r->self!=r||!r->constructed||r->stage!=SCANNED||xTaskGetCurrentTaskHandle()!=r->config.session.owner_task||
+    if(!r||r->self!=r||!r->constructed||r->stage!=SCANNED||xTaskGetCurrentTaskHandle()!=r->config.station.owner_task||
        atomic_load_explicit(&r->failed,memory_order_acquire)||
        (atomic_load_explicit(r->config.recovery_state,memory_order_acquire)&4))return 0;
-    const struct aic8800_sdio_transport *t=&r->session.transport;
+    const struct aic8800_sdio_transport *t=&r->station.transport;
     /* The transport must be quiet: nothing in flight on the bus and no record unread. */
-    if(t->pending||t->rx_paused||t->cursor<t->rx_bytes||r->session.fault||r->platform.host.state!=SUNXI_SDIO_READY)return 0;
-    if(!a733_radio_platform_shutdown(&r->platform,&r->session.borrow,deadline))return 0;
+    if(t->pending||t->rx_paused||t->cursor<t->rx_bytes||r->station.fault||r->platform.host.state!=SUNXI_SDIO_READY)return 0;
+    if(!a733_radio_platform_shutdown(&r->platform,&r->station.borrow,deadline))return 0;
     r->stage=SHUTTING_DOWN;return 1;
 }
 const struct a733_radio_report *board_radio_report(const struct board_radio *r)
@@ -961,7 +944,7 @@ static void assoc_update(struct board_radio *r)
     if(!r->config.associate||r->wiped||!r->config.report_memory.allocate)return;
     struct a733_radio_assoc *a=&r->assoc;
     a->flags|=1u; /* the entropy is unqualified: bring-up only */
-    if(r->session.wifi.band_5g)a->flags|=128u; /* the firmware's stack-start confirmation offers 5 GHz */
+    if(r->station.wifi.band_5g)a->flags|=128u; /* the firmware's stack-start confirmation offers 5 GHz */
     if(r->cand_found)a->flags=(a->flags&~(3u<<9))|(uint32_t)r->cand_width<<9;
     if(os_ce_entropy_stats){
         unsigned blocks=0,irqs=0,wakes=0,deadlines=0;
@@ -972,9 +955,9 @@ static void assoc_update(struct board_radio *r)
         if(deadlines>31u)deadlines=31u;
         a->flags=(a->flags&0x7ffu)|(1u<<11)|(blocks<<12)|(irqs<<17)|(wakes<<22)|(deadlines<<27);
     }
-    a->link=(uint32_t)r->session.wifi.link;a->status=r->session.wifi.station_event.status;
-    a->supplicant=(uint32_t)r->session.supplicant.state;a->rsn=(uint32_t)r->session.supplicant.rsn_state;
-    a->eapol_rx=r->session.supplicant.eapol_rx;a->eapol_tx=r->session.supplicant.eapol_tx;
+    a->link=(uint32_t)r->station.wifi.link;a->status=r->station.wifi.station_event.status;
+    a->supplicant=(uint32_t)r->station.supplicant.state;a->rsn=(uint32_t)r->station.supplicant.rsn_state;
+    a->eapol_rx=r->station.supplicant.eapol_rx;a->eapol_tx=r->station.supplicant.eapol_tx;
     if(r->cand_found)a->frequency_rssi=(uint32_t)r->cand_frequency|(uint32_t)(uint16_t)(int16_t)r->cand_rssi<<16;
     a733_radio_report_association(&r->report,a);
 }
@@ -996,18 +979,18 @@ static void wipe_owner_secrets(struct board_radio *r)
     SCRUB(r->config.target);SCRUB(r->config.security);
     SCRUB(r->cand_bssid);SCRUB(r->cand_rsn);SCRUB(r->startup_event);SCRUB(r->diagnostic);
 }
-/* Every place a credential-derived byte lives, once the module is down or the failure shutdown is done and the session is
+/* Every place a credential-derived byte lives, once the module is down or the failure shutdown is done and the station is
  * never polled again: the SSID in the target and in the management layer's request, held records and scan results; the
  * PMK and the PTK/GTK in the supplicant (whose slots are its only heap), the key store and the transport's buffers; the
  * dispatcher's queued events and the owner's copies of them; the entropy reservoir. Kept: what the record and the later
- * failure notes read (the report, the platform, the session's failure site and firmware progress). EL1 only. */
+ * failure notes read (the report, the platform, the station's failure site and firmware progress). EL1 only. */
 static void wipe_secrets(struct board_radio *r)
 {
     if(!r->config.associate||r->wiped)return;
     r->wiped=1;
     wipe_pmk(r);
     wipe_owner_secrets(r);
-    struct a733_radio_session *s=&r->session;
+    struct a733_radio *s=&r->station;
     SCRUB(s->transport.tx);SCRUB(s->transport.rx);SCRUB(s->transport.confirmations);
     SCRUB(s->transport.setup_confirmation);SCRUB(s->transport.last_result);
     SCRUB(s->wifi);SCRUB(s->data);SCRUB(s->security);SCRUB(s->supplicant);SCRUB(s->dispatcher);
@@ -1015,7 +998,7 @@ static void wipe_secrets(struct board_radio *r)
 }
 static void wipe_pmk(struct board_radio *r)
 {
-    volatile uint8_t *a=r->config.security.pmk,*b=r->session.supplicant.config.pmk;
+    volatile uint8_t *a=r->config.security.pmk,*b=r->station.supplicant.config.pmk;
     for(unsigned i=0;i<32;++i){a[i]=0;b[i]=0;}
 }
 /* A scan result that carries the credential's SSID and an RSN element offering PSK and CCMP. The element is found in the
@@ -1059,7 +1042,7 @@ static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_
             /* The access point this chip can expect the highest rate from, by band, width and RSSI
              * (aic8800_wifi_expected_kbit); the stronger one at an equal rate. */
             unsigned width=20;
-            const uint32_t kbit=aic8800_wifi_expected_kbit(sc->band,r->config.session.wifi.he,
+            const uint32_t kbit=aic8800_wifi_expected_kbit(sc->band,r->config.station.wifi.he,
                 sc->rssi_dbm,e->payload+36,e->bytes-36u,&width);
             if(!r->cand_found||preference>0||(!preference&&(kbit>r->cand_kbit||(kbit==r->cand_kbit&&sc->rssi_dbm>r->cand_rssi)))){
 #ifdef SUNSTONE_A733_OS
@@ -1095,8 +1078,8 @@ static int assoc_build(struct board_radio *r)
         !ssid_bytes||ssid_bytes>sizeof(r->config.target.ssid))return 0;
     r->assoc.flags|=32u;
     unsigned index=~0u;
-    for(unsigned i=0;i<r->config.session.wifi.channel_count;++i)
-        if(r->config.session.wifi.channels[i].frequency==r->cand_frequency){index=i;break;}
+    for(unsigned i=0;i<r->config.station.wifi.channel_count;++i)
+        if(r->config.station.wifi.channels[i].frequency==r->cand_frequency){index=i;break;}
     if(index==~0u)return 0;
     struct aic8800_wifi_target *t=&r->config.target;
     memset(t,0,sizeof(*t));
@@ -1115,14 +1098,15 @@ static void report_progress(struct board_radio *r)
 {
     if(!r->config.report_memory.allocate)return;
     a733_radio_report_platform(&r->report,&r->platform);
-    if(r->report.has_host_timeout&&!r->report.host_timeout.lease_us)r->report.host_timeout.lease_us=r->session.transport.deadline;
-    if(r->session.transport.have[0]&&r->session.transport.have[1])
-        a733_radio_report_identity(&r->report,r->session.transport.identity.chip_word,
-            r->session.transport.identity.subrevision_word);
-    a733_radio_report_firmware_progress(&r->report,&r->session.firmware,r->session.transport.config.ticks_per_ms);
-    if(r->session.firmware.state==AIC8800_FW_START_CONFIRMED)a733_radio_report_firmware(&r->report);
-    if(r->session.dispatcher.initialized)a733_radio_report_set_aside(&r->report,r->session.dispatcher.unclaimed_scan_results);
-    a733_radio_report_scan_skips(&r->report,&r->session.wifi.skips);
+    if(r->report.has_host_timeout&&!r->report.host_timeout.transport_deadline_us)
+        r->report.host_timeout.transport_deadline_us=r->station.transport.deadline;
+    if(r->station.transport.have[0]&&r->station.transport.have[1])
+        a733_radio_report_identity(&r->report,r->station.transport.identity.chip_word,
+            r->station.transport.identity.subrevision_word);
+    a733_radio_report_firmware_progress(&r->report,&r->station.firmware,r->station.transport.config.ticks_per_ms);
+    if(r->station.firmware.state==AIC8800_FW_START_CONFIRMED)a733_radio_report_firmware(&r->report);
+    if(r->station.dispatcher.initialized)a733_radio_report_set_aside(&r->report,r->station.dispatcher.unclaimed_scan_results);
+    a733_radio_report_scan_skips(&r->report,&r->station.wifi.skips);
     /* The timeline is finished once the exchange's phases are over or the radio stops; until then the copy after
      * the last silence may still be filling. */
     if(r->phase_seen>4u||r->stage==SHUTTING_DOWN||r->stage==DOWN)radio_timeline_finish(r->timeline);
@@ -1130,22 +1114,22 @@ static void report_progress(struct board_radio *r)
     /* Identity is read before the firmware loads; keep the later stage. */
     assoc_update(r);
 }
-enum board_radio_result board_radio_stop_result(struct board_radio *r,enum a733_radio_session_result result)
+enum board_radio_result board_radio_stop_result(struct board_radio *r,enum a733_radio_state result)
 {
-    if(!r||r->self!=r||!r->constructed||xTaskGetCurrentTaskHandle()!=r->config.session.owner_task||
-       (result!=A733_SESSION_DOWN&&result!=A733_SESSION_RETAINED&&result!=A733_SESSION_INVALID))return BOARD_RADIO_INVALID;
-    if(result==A733_SESSION_DOWN&&(!r->session.stop_requested||r->platform.stage!=RSTAGE_DOWN||
+    if(!r||r->self!=r||!r->constructed||xTaskGetCurrentTaskHandle()!=r->config.station.owner_task||
+       (result!=A733_STATION_DOWN&&result!=A733_STATION_FAILED&&result!=A733_STATION_INVALID))return BOARD_RADIO_INVALID;
+    if(result==A733_STATION_DOWN&&(!r->station.stop_requested||r->platform.stage!=RSTAGE_DOWN||
        r->platform.fault||r->platform.pmic_request.id))return BOARD_RADIO_INVALID;
     if(!r->wiped){
         report_progress(r);
         if(r->config.report_memory.allocate)
-            a733_radio_report_session_failure(&r->report,r->session.fail_line,r->session.fail_stage);
+            a733_radio_report_station_failure(&r->report,r->station.fail_line,r->station.fail_stage);
         /* A refused stop can still own an accepted SDIO transfer. Preserve
          * its protocol storage and ownership until physical drain is proved. */
-        if(result==A733_SESSION_DOWN)wipe_secrets(r);
+        if(result==A733_STATION_DOWN)wipe_secrets(r);
         else wipe_owner_secrets(r);
     }
-    if(result==A733_SESSION_DOWN){r->stage=DOWN;return BOARD_RADIO_DOWN;}
+    if(result==A733_STATION_DOWN){r->stage=DOWN;return BOARD_RADIO_DOWN;}
     atomic_store_explicit(&r->failed,1,memory_order_release);return BOARD_RADIO_RETAINED;
 }
 static uint32_t bytes32(const uint8_t b[4]){return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;}
@@ -1154,10 +1138,10 @@ static uint32_t bytes32(const uint8_t b[4]){return (uint32_t)b[0]|(uint32_t)b[1]
 static void flow_record(struct board_radio *r)
 {
 #ifdef SUNSTONE_A733_RADIO_IRQ
-    if(!r->session.netdev.initialized)return;
-    const struct aic8800_netdev *n=&r->session.netdev;
+    if(!r->station.netdev.initialized)return;
+    const struct aic8800_netdev *n=&r->station.netdev;
 #endif
-    const struct aic8800_sdio_transport *t=&r->session.transport;const struct board_radio_flow *f=&r->flow;
+    const struct aic8800_sdio_transport *t=&r->station.transport;const struct board_radio_flow *f=&r->flow;
     const uint64_t tpm=t->config.ticks_per_ms?t->config.ticks_per_ms:1u,now=r->platform.host.last_now;
 #define us32(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
 #define u8(v) ((uint8_t)((v)<255u?(v):255u))
@@ -1190,7 +1174,7 @@ static void flow_record(struct board_radio *r)
 #undef us32
 #undef u8
     a733_radio_report_flow(&r->report,&flow);
-    const struct aic8800_wifi *w=&r->session.wifi;
+    const struct aic8800_wifi *w=&r->station.wifi;
     if(w->answers){
         struct a733_radio_station s={.answers=(uint8_t)(w->answers<255u?w->answers:255u),.first=r->station_index[0],
             .stall=t->probe.answer,.second=r->station_index[1]};
@@ -1199,9 +1183,9 @@ static void flow_record(struct board_radio *r)
             const unsigned k=(w->answers-count+i)%AIC8800_WIFI_ANSWERS;
             s.rate[i]=w->answer[k].rate;s.failed[i]=w->answer[k].failed;s.rssi[i]=w->answer[k].rssi;
         }
-        for(unsigned i=0;i<8u;++i)s.rx_drop[i]=r->session.data.rx_drop[i];
-        for(unsigned i=0;i<8u;++i)s.rx_seen[i]=r->session.data.rx_seen[i];
-        const struct aic8800_dispatch *dp=&r->session.dispatcher;
+        for(unsigned i=0;i<8u;++i)s.rx_drop[i]=r->station.data.rx_drop[i];
+        for(unsigned i=0;i<8u;++i)s.rx_seen[i]=r->station.data.rx_seen[i];
+        const struct aic8800_dispatch *dp=&r->station.dispatcher;
         s.indications=dp->recent_count;
         s.rx_unlatched=(t->unlatched.found<0xffffu?t->unlatched.found:0xffffu)|(uint32_t)t->unlatched.blocks_max<<16|
             (uint32_t)(t->unlatched.reads>>10<255u?t->unlatched.reads>>10:255u)<<24;
@@ -1229,8 +1213,8 @@ static void address_record(struct board_radio *r,uint32_t flags)
 #ifdef SUNSTONE_A733_RADIO_IRQ
     /* The record's IP-task wakes and cores stay 0: the network runs on the owner. The network task drops frames only
      * when the data worker refuses them. */
-    if(r->session.netdev.initialized){
-        const struct aic8800_netdev *n=&r->session.netdev;a=n->address_trace.record;
+    if(r->station.netdev.initialized){
+        const struct aic8800_netdev *n=&r->station.netdev;a=n->address_trace.record;
         a.dns_lookups=(uint8_t)(r->net_resolves<255u?r->net_resolves:255u);
         a.tx_dropped=(uint8_t)(n->tx_refused<255u?n->tx_refused:255u);
     }
@@ -1245,12 +1229,12 @@ static void address_record(struct board_radio *r,uint32_t flags)
     /* The data section once the client has ended its exchange; the client stops before the stage's bound. */
     if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire)){
 #ifdef SUNSTONE_A733_RADIO_IRQ
-        const uint64_t dropped=r->session.netdev.rx_dropped;
+        const uint64_t dropped=r->station.netdev.rx_dropped;
         if(r->recover_count&&r->recover_restored_us)r->data.flags|=A733_RADIO_DATA_REJOINED;
 #else
         const uint64_t dropped=0;
 #endif
-        r->data.rx_rate=r->session.data.rx_rate;r->data.flags|=A733_RADIO_DATA_RATE_MBIT;r->data.rx_dropped=(uint8_t)(dropped<255u?dropped:255u);
+        r->data.rx_rate=r->station.data.rx_rate;r->data.flags|=A733_RADIO_DATA_RATE_MBIT;r->data.rx_dropped=(uint8_t)(dropped<255u?dropped:255u);
         a733_radio_report_data(&r->report,&r->data);
         if(r->timing_state==2)a733_radio_report_timing(&r->report,&r->timing);
     }
@@ -1293,7 +1277,7 @@ static void timing_window(struct board_radio *r,int done)
 /* Ask the firmware for the station's statistics through the Wi-Fi worker; 1 if sent. */
 static int station_ask(struct board_radio *r)
 {
-    struct aic8800_sdio_transport *t=&r->session.transport;struct aic8800_wifi *w=&r->session.wifi;
+    struct aic8800_sdio_transport *t=&r->station.transport;struct aic8800_wifi *w=&r->station.wifi;
     /* The transport's clock, which the worker's deadlines use. */
     const uint64_t now=t->card?t->card->host->last_now:0u;uint64_t until=0;
     if(t->wifi!=w||!now||!a733_deadline_after(now,w->confirm_ticks,&until))return 0;
@@ -1302,7 +1286,7 @@ static int station_ask(struct board_radio *r)
 }
 static void station_poll(struct board_radio *r)
 {
-    struct aic8800_sdio_transport *t=&r->session.transport;struct aic8800_wifi *w=&r->session.wifi;
+    struct aic8800_sdio_transport *t=&r->station.transport;struct aic8800_wifi *w=&r->station.wifi;
     if(!r->flow_set){r->flow_set=1;t->flow_reference=r->config.lan?1u:0u;}
     const int idle=w->state==AIC8800_WIFI_READY&&!w->probing;
     if(r->station_asking&&idle)r->station_asking=0;
@@ -1359,10 +1343,9 @@ static void station_poll(struct board_radio *r)
 #undef SAMPLE_US
 }
 /* The end of the station's traffic once it is online: the data stage's exchange and the serve stage when the
- * application names no end (SUNSTONE_NET_CALL_DISCOVER_SSH's serve_until). It is the startup deadline: the board
- * application's stage ends early enough to shut the module down in order, and the OS image runs until it is stopped, so
- * its profile puts that deadline at the radio's lifetime (apps/os/radio_profile.c) and its station's traffic runs until
- * power-off, a stop or the application's END_SERVE. Station run 1797209369332460136-9bd97cba: an OS run whose startup
+ * application names no end (SUNSTONE_NET_CALL_DISCOVER_SSH's serve_until). It is the startup deadline, and the OS image
+ * runs until it is stopped, so its profile sets that deadline to none (apps/os/radio_profile.c) and its station's
+ * traffic runs until power-off, a stop or the application's END_SERVE. Station run 1797209369332460136-9bd97cba: an OS run whose startup
  * deadline was 50 s ended its exchange 48 s in, with ten minutes of the run left. */
 static uint64_t traffic_bound(const struct board_radio *r)
 {
@@ -1370,7 +1353,7 @@ static uint64_t traffic_bound(const struct board_radio *r)
 }
 /* The address stage once the network has started. The client's resolve waits in the network task for the lease and
  * then queries the leased DNS server. When it has replied and the data stage has ended, the network parks (no
- * DHCPRELEASE is sent, so the lease expires on the server); the session then returns to the management layer and the
+ * DHCPRELEASE is sent, so the lease expires on the server); the station then returns to the management layer and the
  * stage ends at SCANNED, after which the module shuts down in order. A reply without a lease or the stage's bound is a
  * failure, and the failure shutdown runs. */
 static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
@@ -1399,19 +1382,19 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
          * up (it retries at 1, 2, 4, ... 32 s, then every 60 s; dhcp.c DHCP_REQUEST_BACKOFF_SEQUENCE), so a serve
          * stage without a lease is a network without a DHCP answer yet, and its end is fenced like any other. In run
          * bbd48ecd the station had re-associated and sent its DHCP discover when this failed it. */
-        if(!net_address(r->session.netdev.net)&&!r->config.serve){address_record(r,0);return retain(r);}
+        if(!net_address(r->station.netdev.net)&&!r->config.serve){address_record(r,0);return retain(r);}
         if (r->config.serve) {
-            net_ssh_discovery_stop(r->session.netdev.net);
-            r->session.netdev.next = 0;
+            net_ssh_discovery_stop(r->station.netdev.net);
+            r->station.netdev.next = 0;
         }
 #endif
         r->address_offline=1;
     }
 #ifdef SUNSTONE_A733_RADIO_IRQ
-    if (r->config.serve && net_control_pending(r->session.netdev.net))
+    if (r->config.serve && net_control_pending(r->station.netdev.net))
         return publish(r, BOARD_RADIO_PENDING);
 #endif
-    if(!a733_radio_session_park_network(&r->session))return publish(r,BOARD_RADIO_PENDING);
+    if(!a733_radio_park_network(&r->station))return publish(r,BOARD_RADIO_PENDING);
     address_record(r,AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED);
     r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);
 }
@@ -1432,7 +1415,7 @@ static void owner_resolved(void *context,uint32_t address)
 {
     struct board_radio *r=context;
     const enum sunstone_net_result res=address?SUNSTONE_NET_OK:
-        r->session.netdev.link_lost?SUNSTONE_NET_LINK_LOST:SUNSTONE_NET_IO;
+        r->station.netdev.link_lost?SUNSTONE_NET_LINK_LOST:SUNSTONE_NET_IO;
     r->net_answer=address;owner_answer(r,r->net_resolving,res);
 }
 /* Owner: the client's operation, once the network task can take it. A resolve waits for the lease, which brings the
@@ -1440,7 +1423,7 @@ static void owner_resolved(void *context,uint32_t address)
  * operations fail fast with SUNSTONE_NET_LINK_LOST. */
 static void owner_serve(struct board_radio *r)
 {
-    struct aic8800_netdev *d=&r->session.netdev;
+    struct aic8800_netdev *d=&r->station.netdev;
     const unsigned op=atomic_load_explicit(&r->net_op,memory_order_acquire),number=op>>8;
     if(!op||!d->initialized||d->failed)return;
     if((op&255u)==NET_OP_CLOSE){
@@ -1541,7 +1524,7 @@ static int serve_query(struct sunstone_net_call *c,struct aic8800_netdev *d,int 
 /* A survey (wifi scan) takes the scanner only while no join needs it: online, or waiting between attempts. */
 static int scan_idle(const struct board_radio *r)
 {
-    return r->session.transport.initialized&&r->session.wifi.state==AIC8800_WIFI_READY&&
+    return r->station.transport.initialized&&r->station.wifi.state==AIC8800_WIFI_READY&&
         ((r->stage==ONLINE&&!r->recover)||r->recover==RECOVER_BACKOFF);
 }
 #endif
@@ -1558,7 +1541,7 @@ static void owner_calls(struct board_radio *r,int live)
     struct sunstone_net_call **tail=&r->call_pending;
     while(*tail)tail=&(*tail)->next;
     *tail=order;
-    struct aic8800_netdev *d=&r->session.netdev;
+    struct aic8800_netdev *d=&r->station.netdev;
     const int network=live>0&&d->initialized&&!d->failed&&!d->parked;
     for(struct sunstone_net_call **p=&r->call_pending,*c;(c=*p);){
         int done=0,result=0;
@@ -1570,7 +1553,7 @@ static void owner_calls(struct board_radio *r,int live)
         else if(c->op==SUNSTONE_NET_CALL_WIFI_SCAN){
             struct aic8800_wifi_scan_summary summary;
             if(live_survey==c->wifi_scan){
-                if(a733_radio_session_take_scan(&r->session,&summary)){
+                if(a733_radio_take_scan(&r->station,&summary)){
                     live_survey=NULL;
                     done=result=1;
                 }
@@ -1578,16 +1561,16 @@ static void owner_calls(struct board_radio *r,int live)
             else {
                 const uint64_t now=sunstone_deadline_now_us();
                 uint64_t deadline=now+r->config.scan_timeout_us;
-                if(deadline>r->session.deadline)deadline=r->session.deadline;
+                if(deadline>r->station.deadline)deadline=r->station.deadline;
                 if(r->operation_deadline&&deadline>r->operation_deadline)deadline=r->operation_deadline;
-                if(a733_radio_session_scan(&r->session,deadline)){
+                if(a733_radio_scan(&r->station,deadline)){
                     live_survey=c->wifi_scan;
                     r->event_ready=1;
                 }else done=1;
             }
         }else if(c->op==SUNSTONE_NET_CALL_WIFI_UPDATE){
             done=1;
-            if(r->config.serve&&live>=0&&r->session.transport.initialized)
+            if(r->config.serve&&live>=0&&r->station.transport.initialized)
                 result=wifi_update(r,c->wifi_update);
         }
 #endif
@@ -1616,8 +1599,7 @@ static void owner_calls(struct board_radio *r,int live)
                 if (c->serve_until) {
                     /* Preserve the startup bound and reserve the radio's cleanup budget
                      * and its network fence inside the application's remaining time. */
-                    if (c->serve_until > r->platform.config.lifetime_deadline_us ||
-                        c->serve_until <= sunstone_deadline_now_us() +
+                    if (c->serve_until <= sunstone_deadline_now_us() +
                             FAILURE_SHUTDOWN_BOUND_US + ADDRESS_FENCE_BOUND_US) break;
                     r->serve_fence_by = c->serve_until - FAILURE_SHUTDOWN_BOUND_US;
                 }
@@ -1675,7 +1657,7 @@ void sunstone_net_query_cancel(struct sunstone_net_query *q)
 void sunstone_net_call_notify(struct net_sock *s)
 {
     struct board_radio *r=call_radio;
-    if(r&&s)net_notify(r->session.netdev.net,s);
+    if(r&&s)net_notify(r->station.netdev.net,s);
 }
 /* Client: an operation for the owner, which a task notification wakes. */
 static void client_post(struct board_radio *r,unsigned op)
@@ -1685,7 +1667,7 @@ static void client_post(struct board_radio *r,unsigned op)
     xTaskNotifyGive(r->events.owner);
 }
 static void client_kernel_call(void *context)
-{struct board_radio *r=context;net_notify(r->session.netdev.net,r->net_socket);}
+{struct board_radio *r=context;net_notify(r->station.netdev.net,r->net_socket);}
 /* As board_radio_submit: starts the operation and gives its ticket. */
 static int task_submit(struct board_radio *r,const struct sunstone_net_request *q,uint64_t *ticket)
 {
@@ -1779,11 +1761,11 @@ static int task_ready(struct board_radio *r)
  * enabled network (scan.c:1101). Every wait is the owner's timed block (event_work), so the owner keeps reporting. */
 #define RECOVER_BEACON_US 102400u
 enum { RETRY_LINK, RETRY_NETWORK, RETRY_CONNECT, RETRY_AUTH };
-/* A step's deadline: inside the session, the address stage's bound, and before the network has started the station's
- * end (the lifetime in a resident session, the stage's end otherwise). */
+/* A step's deadline: the station's own bound (the bring-up's until the firmware has started, then none), the address
+ * stage's bound, and before the network has started the startup deadline. */
 static uint64_t recover_deadline(const struct board_radio *r,uint64_t now,uint64_t duration)
 {
-    uint64_t end=r->session.deadline;
+    uint64_t end=r->station.deadline;
     if(r->config.address&&r->operation_deadline&&end>r->operation_deadline)end=r->operation_deadline;
     if(!atomic_load_explicit(&r->network_started,memory_order_relaxed)&&end>r->config.startup_deadline_us)
         end=r->config.startup_deadline_us;
@@ -1861,7 +1843,7 @@ static int wifi_update(struct board_radio *r, const struct os_wifi_update *updat
     int reconnect=os_wifi_card_update(update);
     if(reconnect>0){
         if(!r->recover){
-            (void)a733_radio_session_link_down(&r->session);
+            (void)a733_radio_link_down(&r->station);
             recover_begin(r,sunstone_deadline_now_us());
         }else if(r->recover==RECOVER_BACKOFF){
             /* A new network ends the wait for the old one, and its failures are its own. */
@@ -1901,10 +1883,10 @@ static void survey_result(struct os_wifi_scan *survey,const struct aic8800_dispa
 static void recover_retry_if_idle(struct board_radio *r)
 {
 #ifdef SUNSTONE_A733_RADIO_IRQ
-    const struct aic8800_sdio_transport *t=&r->session.transport;
-    if(!r->session.fault&&t->state==AIC8800_TRANSPORT_RUNTIME&&!t->pending&&!t->data_tx&&
-       r->session.data.state==AIC8800_DATA_IDLE&&r->session.wifi.state==AIC8800_WIFI_READY&&
-       r->session.security.state==AIC8800_SECURITY_IDLE)
+    const struct aic8800_sdio_transport *t=&r->station.transport;
+    if(!r->station.fault&&t->state==AIC8800_TRANSPORT_RUNTIME&&!t->pending&&!t->data_tx&&
+       r->station.data.state==AIC8800_DATA_IDLE&&r->station.wifi.state==AIC8800_WIFI_READY&&
+       r->station.security.state==AIC8800_SECURITY_IDLE)
         r->event_ready=1;
 #else
     (void)r;
@@ -1915,49 +1897,49 @@ static enum board_radio_result recover_disconnect(struct board_radio *r,uint64_t
 {
     const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
     if(dl<=now)return retain(r);
-    if(a733_radio_session_disconnect(&r->session,3u,dl)){
+    if(a733_radio_disconnect(&r->station,3u,dl)){
         r->recover_step_deadline=dl;r->recover=RECOVER_DISCONNECT;
     }else recover_retry_if_idle(r);
     return publish(r,BOARD_RADIO_PENDING);
 }
-static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,enum a733_radio_session_result result)
+static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,enum a733_radio_state result)
 {
     if(r->config.address)address_refill(r);
     if(r->config.address&&now>=r->operation_deadline){
         address_record(r,AIC8800_ADDRESS_DEADLINE|(r->address_offline?AIC8800_ADDRESS_PUBLISHED:0u));
         return retain(r);
     }
-    if(now>=r->session.deadline)return retain(r);
+    if(now>=r->station.deadline)return retain(r);
     switch(r->recover){
     case RECOVER_PARK:
-        if(result==A733_SESSION_NETWORK&&!a733_radio_session_park_network(&r->session))
+        if(result==A733_STATION_NETWORK&&!a733_radio_park_network(&r->station))
             return publish(r,BOARD_RADIO_PENDING);
-        if(r->session.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
-        if(r->session.wifi.link!=AIC8800_WIFI_LINK_DOWN)return recover_disconnect(r,now);
-        r->session.transport.data_link_lost=0;r->session.wifi.pktloss_detected=0;
+        if(r->station.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
+        if(r->station.wifi.link!=AIC8800_WIFI_LINK_DOWN)return recover_disconnect(r,now);
+        r->station.transport.data_link_lost=0;r->station.wifi.pktloss_detected=0;
         r->recover=RECOVER_RETIRE;
         /* fall through */
     case RECOVER_RETIRE:
-        if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
-        if(!r->session.transport.supplicant){
+        if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+        if(!r->station.transport.supplicant){
             recover_schedule_backoff(r,now);
             return publish(r,BOARD_RADIO_PENDING);
         }
-        if(r->session.supplicant.state==AIC8800_SUPPLICANT_FAULT)return retain(r);
-        if(r->session.supplicant.state==AIC8800_SUPPLICANT_RETIRED){
+        if(r->station.supplicant.state==AIC8800_SUPPLICANT_FAULT)return retain(r);
+        if(r->station.supplicant.state==AIC8800_SUPPLICANT_RETIRED){
             r->recover=RECOVER_FINISH;
         }else{
-            if(r->session.supplicant.state!=AIC8800_SUPPLICANT_RETIRING){
+            if(r->station.supplicant.state!=AIC8800_SUPPLICANT_RETIRING){
                 const uint64_t dl=recover_deadline(r,now,r->config.security_timeout_us);
                 if(dl<=now)return retain(r);
-                if(!a733_radio_session_retire_security(&r->session,dl))recover_retry_if_idle(r);
+                if(!a733_radio_retire_security(&r->station,dl))recover_retry_if_idle(r);
             }
             return publish(r,BOARD_RADIO_PENDING);
         }
         /* fall through */
     case RECOVER_FINISH:
-        if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
-        if(!a733_radio_session_finish_security(&r->session)){
+        if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+        if(!a733_radio_finish_security(&r->station)){
             recover_retry_if_idle(r);
             return publish(r,BOARD_RADIO_PENDING);
         }
@@ -1965,8 +1947,8 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_DISCONNECT:
         if(now>=r->recover_step_deadline)return retain(r);
-        if(r->session.wifi.state==AIC8800_WIFI_READY&&r->session.wifi.link==AIC8800_WIFI_LINK_DOWN){
-            r->session.transport.data_link_lost=0;r->session.wifi.pktloss_detected=0;
+        if(r->station.wifi.state==AIC8800_WIFI_READY&&r->station.wifi.link==AIC8800_WIFI_LINK_DOWN){
+            r->station.transport.data_link_lost=0;r->station.wifi.pktloss_detected=0;
             r->recover_step_deadline=0;r->recover=RECOVER_RETIRE;
 #ifdef SUNSTONE_A733_RADIO_IRQ
             r->event_ready=1;
@@ -1974,7 +1956,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         }
         return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_BACKOFF:
-        if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+        if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
         if(r->serve_ended)return recover_end(r);
         if(now<r->recover_backoff_until)return publish(r,BOARD_RADIO_PENDING);
         r->recover_backoff_until=0;
@@ -1986,7 +1968,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
             const uint64_t span=r->config.scan_timeout_us?r->config.scan_timeout_us:r->config.association_timeout_us;
             const uint64_t dl=recover_deadline(r,now,span);
             if(dl<=now)return retain(r);
-            if(a733_radio_session_scan(&r->session,dl)){
+            if(a733_radio_scan(&r->station,dl)){
                 r->stage=SCANNING;r->recover=RECOVER_SCAN;r->recover_step_deadline=dl;
             }else recover_retry_if_idle(r);
             return publish(r,BOARD_RADIO_PENDING);
@@ -1994,21 +1976,21 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         {
             const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
             if(dl<=now)return retain(r);
-            if(a733_radio_session_connect(&r->session,&r->config.target,dl)){
+            if(a733_radio_connect(&r->station,&r->config.target,dl)){
                 r->stage=CONNECTING;r->recover=RECOVER_CONNECT;r->recover_step_deadline=dl;
             }else recover_retry_if_idle(r);
         }
         return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_SCAN:
         if(now>=r->recover_step_deadline)return retain(r);
-        if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+        if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
         {
             struct aic8800_wifi_scan_summary summary;
-            if(!a733_radio_session_take_scan(&r->session,&summary))return publish(r,BOARD_RADIO_PENDING);
+            if(!a733_radio_take_scan(&r->station,&summary))return publish(r,BOARD_RADIO_PENDING);
             if(!r->serve_ended&&r->cand_found&&assoc_build(r)){
                 const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
                 if(dl<=now)return retain(r);
-                if(a733_radio_session_connect(&r->session,&r->config.target,dl)){
+                if(a733_radio_connect(&r->station,&r->config.target,dl)){
                     r->stage=CONNECTING;r->recover=RECOVER_CONNECT;r->recover_step_deadline=dl;
                     return publish(r,BOARD_RADIO_PENDING);
                 }
@@ -2019,27 +2001,27 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_CONNECT:
         if(now>=r->recover_step_deadline)return retain(r);
-        if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
-        if(r->session.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
-        if(r->serve_ended&&r->session.wifi.state==AIC8800_WIFI_READY&&
-           (r->session.wifi.link==AIC8800_WIFI_SECURITY_PENDING||r->session.wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN)){
+        if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+        if(r->station.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
+        if(r->serve_ended&&r->station.wifi.state==AIC8800_WIFI_READY&&
+           (r->station.wifi.link==AIC8800_WIFI_SECURITY_PENDING||r->station.wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN)){
             if(r->config.associate)wipe_pmk(r);
             return recover_disconnect(r,now);
         }
-        if(r->session.wifi.link==AIC8800_WIFI_SECURITY_PENDING){
+        if(r->station.wifi.link==AIC8800_WIFI_SECURITY_PENDING){
             const uint64_t dl=recover_deadline(r,now,r->config.security_timeout_us);
             if(dl<=now)return retain(r);
-            const int ok=r->session.supplicant.initialized?
-                a733_radio_session_rearm_security(&r->session,&r->config.security,dl):
-                a733_radio_session_start_security(&r->session,&r->config.security,dl);
+            const int ok=r->station.supplicant.initialized?
+                a733_radio_rearm_security(&r->station,&r->config.security,dl):
+                a733_radio_start_security(&r->station,&r->config.security,dl);
             if(ok){
                 r->stage=SECURING;r->recover=RECOVER_SECURITY;r->recover_step_deadline=dl;
                 if(r->config.associate)wipe_pmk(r);
             }else recover_retry_if_idle(r);
             return publish(r,BOARD_RADIO_PENDING);
         }
-        if(r->session.wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN){
-            if(a733_radio_session_authorize_open(&r->session,r->config.target.connection_authority)){
+        if(r->station.wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN){
+            if(a733_radio_authorize_open(&r->station,r->config.target.connection_authority)){
                 r->conn_failures=0;r->auth_failures=0;
                 r->recover_step_deadline=0;r->recover=RECOVER_RESUME;
 #ifdef SUNSTONE_A733_RADIO_IRQ
@@ -2048,17 +2030,17 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
             }else recover_retry_if_idle(r);
             return publish(r,BOARD_RADIO_PENDING);
         }
-        if(r->session.wifi.link==AIC8800_WIFI_LINK_DOWN&&r->session.wifi.state==AIC8800_WIFI_READY){
+        if(r->station.wifi.link==AIC8800_WIFI_LINK_DOWN&&r->station.wifi.state==AIC8800_WIFI_READY){
             if(r->config.associate)wipe_pmk(r);
             recover_failed(r,RETRY_CONNECT);
             recover_schedule_backoff(r,now);
         }
         return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_SECURITY:
-        if(r->session.supplicant.state==AIC8800_SUPPLICANT_FAULT)return retain(r);
-        if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
-        if(r->session.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
-        if(r->session.wifi.link==AIC8800_WIFI_LINK_DOWN){
+        if(r->station.supplicant.state==AIC8800_SUPPLICANT_FAULT)return retain(r);
+        if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+        if(r->station.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
+        if(r->station.wifi.link==AIC8800_WIFI_LINK_DOWN){
             recover_failed(r,RETRY_AUTH);
             r->recover_step_deadline=0;
             r->recover=RECOVER_RETIRE;
@@ -2067,11 +2049,11 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
 #endif
             return publish(r,BOARD_RADIO_PENDING);
         }
-        if(now>=r->recover_step_deadline||r->serve_ended||r->session.supplicant.state==AIC8800_SUPPLICANT_FAILED){
+        if(now>=r->recover_step_deadline||r->serve_ended||r->station.supplicant.state==AIC8800_SUPPLICANT_FAILED){
             if(!r->serve_ended)recover_failed(r,RETRY_AUTH);
             return recover_disconnect(r,now);
         }
-        if(r->session.wifi.link==AIC8800_WIFI_SECURED&&r->session.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
+        if(r->station.wifi.link==AIC8800_WIFI_SECURED&&r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
             r->conn_failures=0;r->auth_failures=0;
             r->recover_step_deadline=0;r->recover=RECOVER_RESUME;
 #ifdef SUNSTONE_A733_RADIO_IRQ
@@ -2080,8 +2062,8 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         }
         return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_RESUME:
-        if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
-        if(!r->session.netdev.initialized){
+        if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+        if(!r->station.netdev.initialized){
             /* The network has never started: the initial path's authorized branch starts it and takes the address
              * stage's bound from there. */
             r->recover=RECOVER_NONE;r->recover_attempts=0;r->recover_rescan=0;r->recover_step_deadline=0;
@@ -2092,7 +2074,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
 #endif
             return publish(r,BOARD_RADIO_PENDING);
         }
-        if(!a733_radio_session_resume_network(&r->session)){
+        if(!a733_radio_resume_network(&r->station)){
             recover_retry_if_idle(r);
             return publish(r,BOARD_RADIO_PENDING);
         }
@@ -2109,7 +2091,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
 }
 /* An acquisition of the initial path that ended without a link: recovery takes the module back to idle and retries
  * after the wait kind sets. */
-static enum board_radio_result acquire_retry(struct board_radio *r,uint64_t now,enum a733_radio_session_result result,
+static enum board_radio_result acquire_retry(struct board_radio *r,uint64_t now,enum a733_radio_state result,
     unsigned kind)
 {
     recover_begin(r,now);
@@ -2136,7 +2118,7 @@ enum board_radio_result board_radio_poll(struct board_radio *r)
 static enum board_radio_result poll_once(struct board_radio *r)
 {
     if(!r||r->self!=r||!r->constructed||
-        xTaskGetCurrentTaskHandle()!=r->config.session.owner_task)return BOARD_RADIO_INVALID;
+        xTaskGetCurrentTaskHandle()!=r->config.station.owner_task)return BOARD_RADIO_INVALID;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(!a733_radio_events_begin(&r->events))return retain(r);
     r->event_ready=0;r->event_before_stage=r->stage;
@@ -2166,37 +2148,37 @@ static enum board_radio_result poll_once(struct board_radio *r)
 #ifdef SUNSTONE_A733_RADIO_IRQ
         owner_calls(r,-1);
 #endif
-        /* Only the platform's shutdown runs; the session and transport are not polled again. */
+        /* Only the platform's shutdown runs; the station and transport are not polled again. */
         enum a733_radio_platform_result down=a733_radio_platform_poll(&r->platform);
         if(down==A733_RADIO_RETAINED||down==A733_RADIO_INVALID)return retain(r);
         if(down==A733_RADIO_DOWN){
             if(!r->wiped)report_progress(r);
-            r->stage=DOWN;wipe_secrets(r); /* nothing polls the session again */
+            r->stage=DOWN;wipe_secrets(r); /* nothing polls the station again */
             return BOARD_RADIO_DOWN;
         }
         return publish(r,BOARD_RADIO_SCANNED);
     }
     if(!atomic_load_explicit(&r->network_started,memory_order_relaxed)&&
         r->stage!=ONLINE&&r->stage!=SCANNED&&now>=r->config.startup_deadline_us)return retain(r);
-    /* The address stage's bound comes before the session poll, which can return BUSY on every pass while a shared lock or
+    /* The address stage's bound comes before the station poll, which can return BUSY on every pass while a shared lock or
      * clock is held elsewhere; checked only after it, the bound would never end the stage. */
     if((r->stage==ONLINE||r->recover)&&r->config.address&&now>=r->operation_deadline){
         address_record(r,AIC8800_ADDRESS_DEADLINE|(r->address_offline?AIC8800_ADDRESS_PUBLISHED:0u));return retain(r);}
-    /* Repeat whole session polls, each with its own platform and deadline
+    /* Repeat whole station polls, each with its own platform and deadline
      * checks, while a step advances. Yield on the first call that only waits:
      * an in-flight bus operation without FIFO progress, a poll interval, an
      * idle receive status or event backpressure. */
-    enum a733_radio_session_result result;
+    enum a733_radio_state result;
     for(uint64_t start=now;;){
         struct progress before=progress(r);
 #ifdef SUNSTONE_A733_RADIO_IRQ
-        const uint64_t session_began=sunstone_deadline_now_us();
-        result=a733_radio_session_poll(&r->session);
-        ++r->profile[1];r->profile[3]+=sunstone_deadline_now_us()-session_began;
+        const uint64_t poll_began=sunstone_deadline_now_us();
+        result=a733_radio_poll(&r->station);
+        ++r->profile[1];r->profile[3]+=sunstone_deadline_now_us()-poll_began;
 #else
-        result=a733_radio_session_poll(&r->session);
+        result=a733_radio_poll(&r->station);
 #endif
-        if((result!=A733_SESSION_PENDING&&result!=A733_SESSION_MANAGEMENT&&result!=A733_SESSION_NETWORK)||
+        if((result!=A733_STATION_PENDING&&result!=A733_STATION_MANAGEMENT&&result!=A733_STATION_NETWORK)||
             !advanced(r,&before))break;
         if(!a733_counter_clock_now(&r->config.shared->counter,&now))return retain(r);
         if(now-start>=BOARD_RADIO_POLL_BUDGET_US){
@@ -2208,15 +2190,15 @@ static enum board_radio_result poll_once(struct board_radio *r)
         }
     }
 #ifdef SUNSTONE_A733_RADIO_IRQ
-    if((r->session.transport.trace_tx_flags&2u)&&r->session.transport.trace_tx_at!=r->trace_tx_at){
-        r->trace_tx_at=r->session.transport.trace_tx_at;r->trace_interrupts=r->events.interrupts;r->trace_wakes=r->events.wakes;}
+    if((r->station.transport.trace_tx_flags&2u)&&r->station.transport.trace_tx_at!=r->trace_tx_at){
+        r->trace_tx_at=r->station.transport.trace_tx_at;r->trace_interrupts=r->events.interrupts;r->trace_wakes=r->events.wakes;}
 #endif
-    r->trail_result=result==A733_SESSION_BUSY?1u:
-        result==A733_SESSION_PENDING||result==A733_SESSION_MANAGEMENT||result==A733_SESSION_NETWORK?0u:3u;
-    if(result==A733_SESSION_RETAINED||result==A733_SESSION_INVALID)return retain(r);
-    if(result==A733_SESSION_BUSY)return publish(r,BOARD_RADIO_PENDING);
+    r->trail_result=result==A733_STATION_BUSY?1u:
+        result==A733_STATION_PENDING||result==A733_STATION_MANAGEMENT||result==A733_STATION_NETWORK?0u:3u;
+    if(result==A733_STATION_FAILED||result==A733_STATION_INVALID)return retain(r);
+    if(result==A733_STATION_BUSY)return publish(r,BOARD_RADIO_PENDING);
     report_progress(r);
-    if(r->session.dispatcher.initialized){
+    if(r->station.dispatcher.initialized){
         /* A staged owner records every scan result as it arrives: the queue holds one result at a time and applies
          * backpressure, so none is lost. */
         unsigned taken=0;
@@ -2225,7 +2207,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
         collect|=live_survey!=NULL;
 #endif
         while(collect&&
-            a733_radio_session_take_event(&r->session,&r->startup_event)){
+            a733_radio_take_event(&r->station,&r->startup_event)){
             taken=1;
 #if defined(SUNSTONE_A733_OS) && defined(SUNSTONE_A733_RADIO_IRQ)
             if(live_survey){
@@ -2246,26 +2228,26 @@ static enum board_radio_result poll_once(struct board_radio *r)
 #ifdef SUNSTONE_A733_RADIO_IRQ
         /* A full queue pauses the transport's receive loop at the next event record. Taking an event frees the slot
          * that record waits for, so the pass publishes ready work; without it the owner sleeps to the command deadline. */
-        if(taken&&r->session.transport.cursor<r->session.transport.rx_bytes)r->event_ready=1;
+        if(taken&&r->station.transport.cursor<r->station.transport.rx_bytes)r->event_ready=1;
 #else
         (void)taken;
 #endif
-        if(a733_radio_session_take_record(&r->session,&r->diagnostic)&&
+        if(a733_radio_take_record(&r->station,&r->diagnostic)&&
             r->diagnostic_records!=UINT64_MAX)++r->diagnostic_records;
     }
 #ifdef SUNSTONE_A733_RADIO_IRQ
-    if(r->session.netdev.initialized&&!r->session.netdev.failed)owner_serve(r);
-    owner_calls(r,r->stage==ONLINE&&result==A733_SESSION_NETWORK&&!r->session.netdev.link_lost);
+    if(r->station.netdev.initialized&&!r->station.netdev.failed)owner_serve(r);
+    owner_calls(r,r->stage==ONLINE&&result==A733_STATION_NETWORK&&!r->station.netdev.link_lost);
 #endif
     if(r->recover)return recover_poll(r,now,result);
     if(r->stage==ONLINE&&!r->address_offline){
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE
         if(atomic_load_explicit(&r->reassoc_trigger,memory_order_acquire)==1u){
             atomic_store_explicit(&r->reassoc_trigger,2u,memory_order_release);
-            (void)a733_radio_session_link_down(&r->session);
+            (void)a733_radio_link_down(&r->station);
         }
 #endif
-        if(r->session.netdev.initialized&&r->session.netdev.link_lost){
+        if(r->station.netdev.initialized&&r->station.netdev.link_lost){
 #if defined(SUNSTONE_A733_OS) && defined(SUNSTONE_A733_RADIO_IRQ)
             /* The survey must consume its completion before recovery uses the scanner. */
             if(live_survey)return publish(r,BOARD_RADIO_PENDING);
@@ -2274,8 +2256,8 @@ static enum board_radio_result poll_once(struct board_radio *r)
             return recover_poll(r,now,result);
         }
 #ifdef SUNSTONE_A733_RADIO_IRQ
-        if(r->recover_count&&!r->recover_restored_us&&r->session.netdev.initialized&&
-            net_address(r->session.netdev.net)){
+        if(r->recover_count&&!r->recover_restored_us&&r->station.netdev.initialized&&
+            net_address(r->station.netdev.net)){
             r->recover_restored_us=now;
             if(r->config.network.clients[0])xTaskNotifyGive(r->config.network.clients[0]);
         }
@@ -2284,16 +2266,16 @@ static enum board_radio_result poll_once(struct board_radio *r)
     if(r->stage==ONLINE&&r->config.address)return address_poll(r,now);
     if(r->stage==ONLINE){
 #ifdef SUNSTONE_A733_RADIO_IRQ
-        return publish(r,result==A733_SESSION_NETWORK&&net_address(r->session.netdev.net)?
+        return publish(r,result==A733_STATION_NETWORK&&net_address(r->station.netdev.net)?
             BOARD_RADIO_NETWORK:BOARD_RADIO_PENDING);
 #endif
     }
-    if(result==A733_SESSION_ENUMERATED){
-        /* Enumeration-only session: the card is enumerated and borrowed; this is its end state. */
+    if(result==A733_STATION_ENUMERATED){
+        /* Enumeration-only station: the card is enumerated and borrowed; this is its end state. */
         r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);
     }
-    if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
-    if(now>=r->session.deadline)return retain(r);
+    if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+    if(now>=r->station.deadline)return retain(r);
     if(r->stage==SCANNED)return publish(r,BOARD_RADIO_SCANNED);
     if(r->stage==STARTING&&r->config.report_memory.allocate&&!r->scan_started){
 #ifdef SUNSTONE_A733_OS
@@ -2302,13 +2284,13 @@ static enum board_radio_result poll_once(struct board_radio *r)
         /* No configured network: no scan; recovery idles until one is joined. */
         if(r->config.associate&&!station_configured())return acquire_retry(r,now,result,RETRY_NETWORK);
         uint64_t deadline=bounded_deadline(r,now,r->config.scan_timeout_us);
-        if(a733_radio_session_scan(&r->session,deadline)){
+        if(a733_radio_scan(&r->station,deadline)){
             r->scan_started=1;r->operation_deadline=deadline;r->stage=SCANNING;
         }
     }else if(r->stage==SCANNING){
         if(now>=r->operation_deadline)return retain(r);
         struct aic8800_wifi_scan_summary summary;
-        if(a733_radio_session_take_scan(&r->session,&summary)){
+        if(a733_radio_take_scan(&r->station,&summary)){
             a733_radio_report_scan_done(&r->report,summary.reported_results);
             r->scan_done=1;r->stage=r->config.scan_only&&!r->config.associate?SCANNED:STARTING;
             if(r->stage==SCANNED)return publish(r,BOARD_RADIO_SCANNED);
@@ -2321,52 +2303,52 @@ static enum board_radio_result poll_once(struct board_radio *r)
         r->assoc.stage=2;r->assoc.flags|=16u;
         if(!assoc_build(r))return acquire_retry(r,now,result,RETRY_NETWORK);
         uint64_t deadline=bounded_deadline(r,now,r->config.connect_timeout_us);
-        if(a733_radio_session_connect(&r->session,&r->config.target,deadline)){
+        if(a733_radio_connect(&r->station,&r->config.target,deadline)){
             r->operation_deadline=deadline;r->stage=CONNECTING;r->assoc.stage=3;r->assoc.ms_connect=(uint32_t)(now/1000u)&0xffffu;
         }
     }else if(r->stage==STARTING){
         if(entropy!=A733_RADIO_ENTROPY_READY)return publish(r,BOARD_RADIO_PENDING);
         uint64_t deadline=bounded_deadline(r,now,r->config.association_timeout_us);
-        if(a733_radio_session_connect(&r->session,&r->config.target,deadline)){
+        if(a733_radio_connect(&r->station,&r->config.target,deadline)){
             r->operation_deadline=deadline;r->stage=CONNECTING;
         }
     }else if(r->stage==CONNECTING){
         if(now>=r->operation_deadline)return retain(r);
-        if(r->session.wifi.link==AIC8800_WIFI_SECURITY_PENDING){
+        if(r->station.wifi.link==AIC8800_WIFI_SECURITY_PENDING){
             uint64_t deadline=bounded_deadline(r,now,r->config.security_timeout_us);
-            if(a733_radio_session_start_security(&r->session,&r->config.security,deadline)){
+            if(a733_radio_start_security(&r->station,&r->config.security,deadline)){
                 r->operation_deadline=deadline;r->stage=SECURING;r->assoc.stage=5;
                 if(r->config.associate)wipe_pmk(r);
             }
-        }else if(r->session.wifi.link==AIC8800_WIFI_LINK_DOWN){
+        }else if(r->station.wifi.link==AIC8800_WIFI_LINK_DOWN){
             /* The access point refused the connection. */
-            if(r->session.wifi.state!=AIC8800_WIFI_READY)return publish(r,BOARD_RADIO_PENDING);
+            if(r->station.wifi.state!=AIC8800_WIFI_READY)return publish(r,BOARD_RADIO_PENDING);
             if(r->config.associate)wipe_pmk(r);
             return acquire_retry(r,now,result,RETRY_CONNECT);
-        }else if(r->session.wifi.link!=AIC8800_WIFI_CONNECTING)return retain(r);
-        if(r->session.wifi.link==AIC8800_WIFI_SECURITY_PENDING&&r->assoc.stage<4)r->assoc.stage=4;
+        }else if(r->station.wifi.link!=AIC8800_WIFI_CONNECTING)return retain(r);
+        if(r->station.wifi.link==AIC8800_WIFI_SECURITY_PENDING&&r->assoc.stage<4)r->assoc.stage=4;
     }else if(r->stage==SECURING){
-        if(r->session.supplicant.state==AIC8800_SUPPLICANT_FAULT||(r->address_started&&now>=r->operation_deadline)){
+        if(r->station.supplicant.state==AIC8800_SUPPLICANT_FAULT||(r->address_started&&now>=r->operation_deadline)){
             if(r->address_started)address_record(r,now>=r->operation_deadline?AIC8800_ADDRESS_DEADLINE:0u);
             return retain(r);
         }
         /* The handshake failed (its bound, the supplicant's failure, or the access point's disconnection, which is how
          * a wrong passphrase ends), or the link went before the network started. */
-        const int authorized=r->session.wifi.link==AIC8800_WIFI_SECURED&&
-            r->session.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED;
-        if(!authorized&&(now>=r->operation_deadline||r->session.supplicant.state==AIC8800_SUPPLICANT_FAILED||
-           (r->session.wifi.link!=AIC8800_WIFI_SECURITY_PENDING&&r->session.wifi.link!=AIC8800_WIFI_SECURED)))
+        const int authorized=r->station.wifi.link==AIC8800_WIFI_SECURED&&
+            r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED;
+        if(!authorized&&(now>=r->operation_deadline||r->station.supplicant.state==AIC8800_SUPPLICANT_FAILED||
+           (r->station.wifi.link!=AIC8800_WIFI_SECURITY_PENDING&&r->station.wifi.link!=AIC8800_WIFI_SECURED)))
             return acquire_retry(r,now,result,r->address_started?RETRY_LINK:RETRY_AUTH);
         if(authorized){r->conn_failures=0;r->auth_failures=0;}
         if(r->config.associate){
-            if(r->session.wifi.link==AIC8800_WIFI_SECURED&&r->session.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
+            if(r->station.wifi.link==AIC8800_WIFI_SECURED&&r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
                 /* Authorized. The trace keeps the slowest confirmation. Without the address stage this is the end. */
                 if(r->assoc.stage<6){
                     r->assoc.stage=6;r->assoc.ms_authorized=(uint32_t)(now/1000u)&0xffffu;
 #ifdef SUNSTONE_RADIO_CEILING
                     /* The measurement's origin is the handshake's end; the credit indications are kept from here. */
                     aic8800_ceiling_start(&ceiling,sunstone_deadline_now_us);
-                    if(r->session.transport.data)r->session.transport.data->ceiling=&ceiling;
+                    if(r->station.transport.data)r->station.transport.data->ceiling=&ceiling;
 #endif
                     if(r->config.report_memory.allocate){struct aic8800_transport_trace trace;capture_trace(r,&trace);
                         a733_radio_report_trace(&r->report,&trace);}
@@ -2374,7 +2356,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 }
                 if(!r->config.address){r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);}
                 /* The address stage's bound runs from here: the network's start, the lease, the resolve and the fence. The
-                 * data and serve stages' bound is the traffic's end; the runtime lease renews inside it. */
+                 * data and serve stages' bound is the traffic's end. */
                 if(!r->address_started){
                     r->address_started=1;r->operation_deadline=r->config.data||r->config.serve?traffic_bound(r):
                         bounded_deadline(r,now,r->config.address_timeout_us);
@@ -2392,7 +2374,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
 #endif
                 if(atomic_load_explicit(&r->net_random_put,memory_order_relaxed)-
                    atomic_load_explicit(&r->net_random_take,memory_order_acquire)>=ADDRESS_START_WORDS&&
-                   a733_radio_session_start_network(&r->session,&r->config.network)){
+                   a733_radio_start_network(&r->station,&r->config.network)){
                     r->stage=ONLINE;atomic_store_explicit(&r->network_started,1,memory_order_release);
 #ifdef SUNSTONE_RADIO_CEILING
                     ceiling.head.network_us=aic8800_ceiling_us(&ceiling);
@@ -2402,40 +2384,16 @@ static enum board_radio_result poll_once(struct board_radio *r)
 #endif
                 }
             }
-        }else if(r->session.wifi.link==AIC8800_WIFI_SECURED&&
-            r->session.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED&&
-            a733_radio_session_start_network(&r->session,&r->config.network)){
+        }else if(r->station.wifi.link==AIC8800_WIFI_SECURED&&
+            r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED&&
+            a733_radio_start_network(&r->station,&r->config.network)){
             r->stage=ONLINE;atomic_store_explicit(&r->network_started,1,memory_order_release);
 #ifdef SUNSTONE_A733_RADIO_IRQ
             if(r->config.network.clients[0])xTaskNotifyGive(r->config.network.clients[0]);
 #endif
         }
     }
-    return r->session.fault?retain(r):publish(r,BOARD_RADIO_PENDING);
-}
-uint64_t board_radio_completed_transfers(const struct board_radio *r)
-{
-    if(!r||r->self!=r||!r->constructed||atomic_load_explicit(&r->failed,memory_order_acquire)||
-        (atomic_load_explicit(r->config.recovery_state,memory_order_acquire)&4))return 0;
-    uint64_t count=atomic_load_explicit(&r->completed_transfers,memory_order_acquire);
-    return atomic_load_explicit(&r->failed,memory_order_acquire)||
-        (atomic_load_explicit(r->config.recovery_state,memory_order_acquire)&4)?0:count;
-}
-int board_radio_watchdog(struct board_radio *r,uint64_t *progress,uint64_t *deadline)
-{
-    if(!r||r->self!=r||!r->constructed||!progress||!deadline||
-        !a733_ranges_disjoint(r,sizeof(*r),progress,sizeof(*progress))||!a733_ranges_disjoint(r,sizeof(*r),deadline,sizeof(*deadline)))return -1;
-    if(!a733_ranges_disjoint(progress,sizeof(*progress),deadline,sizeof(*deadline)))return -1;
-    if(atomic_load_explicit(&r->failed,memory_order_acquire)||
-        (atomic_load_explicit(r->config.recovery_state,memory_order_acquire)&4))return -1;
-    unsigned unlocked=0;
-    if(!atomic_compare_exchange_strong_explicit(&r->snapshot_busy,&unlocked,1,memory_order_acquire,memory_order_relaxed))return 0;
-    uint64_t p=atomic_load_explicit(&r->completed_transfers,memory_order_relaxed);
-    uint64_t d=atomic_load_explicit(&r->watchdog_deadline,memory_order_relaxed);
-    atomic_store_explicit(&r->snapshot_busy,0,memory_order_release);
-    if(atomic_load_explicit(&r->failed,memory_order_acquire)||
-        (atomic_load_explicit(r->config.recovery_state,memory_order_acquire)&4))return -1;
-    if(!p||!d)return 0;*progress=p;*deadline=d;return 1;
+    return r->station.fault?retain(r):publish(r,BOARD_RADIO_PENDING);
 }
 static int evidence(const uint8_t bytes[32])
 {unsigned value=0;for(unsigned i=0;i<32;++i)value|=bytes[i];return value!=0;}
@@ -2469,28 +2427,22 @@ static int ce_authorize(void *cookie,const struct a733_ce_config *c,const struct
     struct board_radio_ce_provider *p=cookie;
     const struct board_radio_profile *f=p->profile;
     if(!p->used||!f->ce_authority||!f->secure_ce_authority||!evidence(f->ce_evidence)||
-        !p->source||p->source->engine!=&p->source->owned_session||
+        !p->source||p->source->engine!=&p->source->owned_engine||
         memory!=p->source->engine->controller.memory||t->id!=p->token.id||
         t->owner!=p->token.owner||t->shared!=p->token.shared||t->exclusive!=p->token.exclusive||
-        c->owner!=f->ce.owner||c->handoff!=f->ce.handoff||c->profile!=A733_CE_TRNG_ONLY||
+        c->owner!=f->ce.owner||c->profile!=A733_CE_TRNG_ONLY||
         c->health_profile!=f->ce.health_profile||c->configure_health)return 0;
     for(unsigned i=0;i<4;++i)if(c->health[i]!=f->ce.health[i])return 0;
     for(unsigned i=0;i<3;++i)if(c->fabric[i]!=f->ce.fabric[i]||c->fabric_hz[i]!=f->ce.fabric_hz[i])return 0;
     return 1;
 }
-static int entropy_qualified(void *cookie,const struct a733_ce_session *engine,uint64_t record)
+static int entropy_qualified(void *cookie,const struct a733_ce_engine *engine,uint64_t record)
 {
     struct board_radio_ce_provider *p=cookie;const struct board_radio_profile *f=p->profile;
-    return p->used&&p->source&&engine==p->source->engine&&engine==&p->source->owned_session&&
+    return p->used&&p->source&&engine==p->source->engine&&engine==&p->source->owned_engine&&
         record==f->entropy_record&&record&&f->characterization_record&&f->startup_test_record&&
         f->health_enable_epoch&&evidence(f->entropy_evidence)&&engine->binding.token.id==p->token.id&&
-        engine->binding.config.health_profile==f->ce.health_profile&&!f->ce.configure_health;
-}
-static int radio_authorize(void *cookie,const struct a733_radio_platform_config *c,const struct a733_clock_token *token)
-{
-    struct board_radio_ce_provider *p=cookie;const struct board_radio_profile *f=p->profile;
-    return p->used&&f->platform_authority&&evidence(f->platform_evidence)&&
-        token->owner==f->platform.owner&&memcmp(c,&f->platform,sizeof(*c))==0;
+        engine->controller.config.health_profile==f->ce.health_profile&&!f->ce.configure_health;
 }
 /* The address stage's one lookup (BOARD_RADIO_STAGE_ADDRESS): an A query for this name through the leased DNS server. */
 static const char address_name[]="example.com";
@@ -2534,8 +2486,7 @@ static int startup_profile_valid(const struct board_radio_profile *f,const uint8
         if(board_radio_stage_addresses(board_radio_profile_stage_limit(f))&&
             (!f->tx_timeout_us||!f->queue_timeout_ticks||f->queue_timeout_ticks>(uint32_t)(portMAX_DELAY/2)||
              !f->client_timeout_ticks||f->client_timeout_ticks>(uint32_t)(portMAX_DELAY/2)))return 0;
-        if(f->tcp_mode||!f->association_timeout_us||f->startup_deadline_us<f->bootstrap_deadline_us||
-            f->startup_deadline_us>f->platform.lifetime_deadline_us)return 0;
+        if(f->tcp_mode||!f->association_timeout_us||f->startup_deadline_us<f->bootstrap_deadline_us)return 0;
     }else if(!f->ce_authority||!f->secure_ce_authority||
         !evidence(f->ce_evidence)||!evidence(f->entropy_evidence)||
         !f->entropy_record||!f->characterization_record||!f->startup_test_record||!f->health_enable_epoch||
@@ -2543,7 +2494,7 @@ static int startup_profile_valid(const struct board_radio_profile *f,const uint8
         !f->peer_port||!f->request_bytes||f->request_bytes>sizeof(f->request)||
         !f->response_bytes||f->response_bytes>sizeof(f->response)||!f->client_timeout_ticks||
         f->client_timeout_ticks>(uint32_t)(portMAX_DELAY/2)||
-        f->client_deadline_us<=f->startup_deadline_us||f->client_deadline_us>f->platform.lifetime_deadline_us)return 0;
+        f->client_deadline_us<=f->startup_deadline_us)return 0;
     uint8_t actual[32];storage_digest_bytes(f,sizeof(*f),actual);
     if(memcmp(actual,expected,sizeof(actual)))return 0;
     for(unsigned i=0;i<4;++i){
@@ -2570,7 +2521,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         p->used=1;p->shared=shared;p->profile=f;
         struct board_radio_config sc={.shared=shared,.platform=f->platform,.chip_id=id,.recovery_state=recovery_state,
             .network={.bootstrap=owner,.clients={client}},
-            .admit=SS_STACK_BIND(a733_radio_platform_native.admit, radio_authorize),.admission_context=p,.startup_deadline_us=f->startup_deadline_us,
+            .startup_deadline_us=f->startup_deadline_us,
             .scan_only=1,.first_run_guard=1,.scan_timeout_us=f->association_timeout_us,
             .associate=board_radio_stage_associates(stage),
             .connect_timeout_us=f->refill_timeout_us,.security_timeout_us=f->security_timeout_us,
@@ -2589,9 +2540,8 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
             .four_bit=stage==BOARD_RADIO_STAGE_FIRMWARE, /* the firmware upload needs 4 bits at 25 MHz */
             .report_memory={SS_STACK_BIND(a733_radio_allocator.allocate, report_allocate),
                 SS_STACK_BIND(a733_radio_allocator.release, report_release),NULL}};
-        sc.session=(struct a733_radio_session_config){.owner_task=owner,.owner=f->session_owner,
-            .bootstrap_deadline=f->bootstrap_deadline_us,.runtime_lease_us=f->runtime_lease_us,
-            .renew_margin_us=f->renew_margin_us,.proof_us=BOARD_RADIO_POLL_BUDGET_US,.transport=f->transport,.bootstrap=f->bootstrap,
+        sc.station=(struct a733_radio_config){.owner_task=owner,.owner=f->station_owner,
+            .bootstrap_deadline=f->bootstrap_deadline_us,.transport=f->transport,.bootstrap=f->bootstrap,
             .firmware={.identity=f->radio_identity,.profile=1,.table_bursts=1,
                 .bluetooth_baud=bluetooth_boot_baud()},
             .runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
@@ -2600,10 +2550,10 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
                 !board_radio_stage_associates(stage),
             .firmware_only=stage==BOARD_RADIO_STAGE_FIRMWARE};
 #ifdef SUNSTONE_RADIO_TEST_TABLE_BURSTS
-        sc.session.firmware.table_verify=1;
+        sc.station.firmware.table_verify=1;
 #endif
         if(sc.data){sc.resolve_name=data_name;sc.resolve_bytes=sizeof(data_name)-1u;}
-        for(unsigned i=0;i<4;++i)sc.session.firmware.blobs[i]=(struct aic8800_firmware_blob){
+        for(unsigned i=0;i<4;++i)sc.station.firmware.blobs[i]=(struct aic8800_firmware_blob){
             (const uint8_t *)(uintptr_t)f->firmware_address[i],(size_t)f->firmware_bytes[i]};
         if(sc.address){
             sc.network.network=(struct aic8800_network_config){.entropy_record=f->platform_authority,
@@ -2618,7 +2568,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
     p->pool_mutex=xSemaphoreCreateMutexStatic(&p->mutex_storage);
     if(!p->pool_mutex)return 0;
     a733_clock_mask_t stable=A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M;
-    if(a733_clock_acquire(&shared->clocks,f->ce.owner,stable,A733_CLOCK_CE,f->ce.deadline_us,&p->token)!=A733_CLOCK_OK)return 0;
+    if(a733_clock_acquire(&shared->clocks,f->ce.owner,stable,A733_CLOCK_CE,f->bootstrap_deadline_us,&p->token)!=A733_CLOCK_OK)return 0;
     struct a733_ce_ops ops={.now_us=SS_STACK_BIND(a733_ce_ops.now_us, ce_now),.authorize=SS_STACK_BIND(a733_ce_ops.authorize, ce_authorize),.enter=SS_STACK_BIND(a733_ce_ops.enter, ce_enter),.leave=SS_STACK_BIND(a733_ce_ops.leave, ce_leave),.retain=SS_STACK_BIND(a733_ce_ops.retain, ce_retain),
         .read=a733_ce_native_read,.write=a733_ce_native_write,.sync=a733_ce_native_sync};
     if(xSemaphoreTake(p->pool_mutex,0)!=pdTRUE)return 0;
@@ -2626,19 +2576,17 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
     BaseType_t released=xSemaphoreGive(p->pool_mutex);
     if(!bound||released!=pdTRUE)return 0;
     struct board_radio_config c={.shared=shared,.platform=f->platform,.chip_id=id,.recovery_state=recovery_state,
-        .admit=SS_STACK_BIND(a733_radio_platform_native.admit, radio_authorize),.admission_context=p,
         .entropy={.source=&r->ce_source,.owner=owner,.pool_mutex=p->pool_mutex,.clock=&shared->counter,
             .qualification_record=f->entropy_record,.request_timeout_us=f->refill_timeout_us,
             .provider_state=providers,.provider_bytes=provider_bytes,.qualified=SS_STACK_BIND(a733_radio_entropy.qualified, entropy_qualified),
             .qualification_context=p,.qualification_bytes=sizeof(*p)},
         .target=f->target,.startup_deadline_us=f->startup_deadline_us,
         .association_timeout_us=f->association_timeout_us,.security_timeout_us=f->security_timeout_us};
-    c.session=(struct a733_radio_session_config){.owner_task=owner,.owner=f->session_owner,
-        .bootstrap_deadline=f->bootstrap_deadline_us,.runtime_lease_us=f->runtime_lease_us,
-        .renew_margin_us=f->renew_margin_us,.proof_us=BOARD_RADIO_POLL_BUDGET_US,.transport=f->transport,.bootstrap=f->bootstrap,
+    c.station=(struct a733_radio_config){.owner_task=owner,.owner=f->station_owner,
+        .bootstrap_deadline=f->bootstrap_deadline_us,.transport=f->transport,.bootstrap=f->bootstrap,
         .firmware={.identity=f->radio_identity,.profile=1,.bluetooth_baud=bluetooth_boot_baud()},
         .runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f)};
-    for(unsigned i=0;i<4;++i)c.session.firmware.blobs[i]=(struct aic8800_firmware_blob){
+    for(unsigned i=0;i<4;++i)c.station.firmware.blobs[i]=(struct aic8800_firmware_blob){
         (const uint8_t *)(uintptr_t)f->firmware_address[i],(size_t)f->firmware_bytes[i]};
     c.security=(struct aic8800_supplicant_config){.entropy_record=f->entropy_record,
         .beacon_record=f->target.beacon_evidence,.ticks_per_second=1000000,.command_timeout=f->command_timeout_us,
@@ -3107,7 +3055,7 @@ static int address_client(struct board_radio *r)
 #endif
 int board_radio_client_poll(struct board_radio *r)
 {
-    /* A scan-only session has no network and no client exchange: the client task idles, except for the address stage's
+    /* A scan-only station has no network and no client exchange: the client task idles, except for the address stage's
      * one resolve. Reporting failure here would revoke the owner's recovery state before its first poll. */
     if(r&&r->self==r&&r->constructed&&r->config.scan_only){
         if(!r->config.address)return 0;

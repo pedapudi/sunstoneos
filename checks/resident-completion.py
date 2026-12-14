@@ -18,7 +18,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     rows = []
-    definitions = ['SUNSTONE_BOARD_SUPERVISED=1', 'SUNSTONE_BOARD_USB2_DUAL=1',
+    definitions = ['SUNSTONE_BOARD_USB2_DUAL=1',
                    'SUNSTONE_A733_OS=1', 'SUNSTONE_A733_FAULT_PAGE=1',
                    'SERVICES_SOURCE="%s"' % (ROOT / 'apps/os/services.c')]
     binary = host_rtos.build(args.out, ['checks/resident-completion.c', 'runtime/deadline.c'], 'production',

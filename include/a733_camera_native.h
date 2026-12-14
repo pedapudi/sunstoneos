@@ -31,6 +31,27 @@
  * and rearmed over, unread, before the image that becomes readable; zero keeps
  * the single exposure. Each is a complete stop/start cycle of the sensor.
  */
+/* Boot-record origin and proof vocabulary. */
+enum a733_camera_origin {
+    A733_CAMERA_ORIGIN_UNKNOWN,
+    A733_CAMERA_COLD_RESET,
+    A733_CAMERA_RESOLVED_RESET_HANDOFF
+};
+enum a733_camera_proof {
+    A733_CAMERA_RESET_PROVEN = 1u << 0,
+    A733_CAMERA_HANDOFF_RESOLVED = 1u << 1,
+    A733_CAMERA_ALL_PATHS_EXCLUDED = 1u << 2,
+    A733_CAMERA_PRODUCERS_QUIET = 1u << 3,
+    A733_CAMERA_CLOCKS_HELD = 1u << 4,
+    A733_CAMERA_POWER_HELD = 1u << 5,
+    A733_CAMERA_PINS_QUALIFIED = 1u << 6,
+    A733_CAMERA_RAW_TRIM_APPROVED = 1u << 7,
+    A733_CAMERA_RECOVERY_QUALIFIED = 1u << 8,
+    A733_CAMERA_TRANSACTIONS_DRAINED = 1u << 9,
+    A733_CAMERA_MANUAL_POWER_REMOVAL = 1u << 10
+};
+#define A733_CAMERA_REQUIRED_PROOF 0x3ffu
+#define A733_CAMERA_SUPERVISED_PROOF 0x6ffu
 struct a733_camera_boot_record {
     uint64_t version,bytes,owner,epoch,generation,lease,deadline_us;
     uint64_t build[4],evidence[4];
@@ -46,7 +67,7 @@ struct a733_camera_boot_record {
 /* Exactly one connector: media.camera_mclk_mask 2 selects CAM1; 4 selects
  * CAM2. The authenticated media and camera records bind this choice to the
  * inherited pin roles, reset wiring, settle/deskew and electrical evidence.
- * Other masks refuse before allocation. The session/boot record ABI is unchanged. */
+ * Other masks refuse before allocation. The boot record ABI is unchanged. */
 struct a733_camera_native_config {
     const struct a733_camera_boot_record *boot; /* Protected retained record. */
     struct a733_media_clock *media;
@@ -100,11 +121,10 @@ struct a733_camera_native {
  * This does not qualify the 4 KiB guard policy; the boot evidence must do so.
  * Parent/media/pin/rail/provider objects remain private and platform-lived. */
 int a733_camera_native_init(struct a733_camera_native *,const struct a733_camera_native_config *);
-/* Version 2 boot record and exact SUPERVISED_PROOF; same retained providers and
- * controllers. Manual whole-board power removal replaces watchdog admission,
- * never actual reset/drain/exclusion, mapped guards or live ownership. */
-int a733_camera_native_supervised_init(struct a733_camera_native *,const struct a733_camera_native_config *);
-/* Finite supervised continuous mode. The caller supplies a private metadata
+/* Finite continuous mode, admitted only with a version 2 boot record and exact
+ * SUPERVISED_PROOF: the supervised lifetime's manual whole-board power removal in
+ * place of watchdog admission. No image links this driver, and the OS has no such
+ * lifetime (it recovers through WDT0). The caller supplies a private metadata
  * record for each of at least three slots. The native owner sizes the guarded
  * plane spans for those slots and admits them against the IOMMU table and
  * device-memory reservation. The metadata remains live through stop or fault.

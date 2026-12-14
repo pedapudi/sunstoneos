@@ -94,7 +94,6 @@ TERMINAL_STOP = ('Stop after the first failure. The runner keeps the A733 port l
 TERMINAL_COUNTS = (' The record also reports, per job, interrupt_completions, fallback_completions and '
                    'client_wakeups. These counts are measurements, not pass conditions; zero fallback '
                    'completions over the run is the evidence that removes the tick wait.')
-TRANSPORT_SOURCES = ['tools/check-a733-smp-supervised.py', SUPERVISED_TRANSPORT]
 
 SINGLE_CORE_SOURCES = ['tools/prepare-board-bundles.py', READER, *HOST_TOOLS]
 RETURNING_SOURCES = ['tools/prepare-board-bundles.py', 'checks/board-bundles-apps.py', 'tools/check-a733-kernel.py',

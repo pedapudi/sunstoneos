@@ -391,7 +391,7 @@ application is registered in [cmake/a733-os.cmake](../cmake/a733-os.cmake):
 ```cmake
 add_sunstone_application(hello-compute
   SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/hello-compute/main.c")
-add_sunstone_image(sunstone-a733-os-hello LIFETIME ${os_lifetime} APPLICATION hello-compute)
+add_sunstone_image(sunstone-a733-os-hello APPLICATION hello-compute)
 ```
 
 To add an application, add an `elseif(SUNSTONE_APPLICATION STREQUAL "<name>")`
@@ -405,8 +405,7 @@ PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build "$build" -
 
 `tools/configure.py` supplies every pinned dependency path and refuses with the
 fetch command when one is missing. The build ends with the image link check,
-which prints `PASS OS image link: hello-compute ...`. `add_sunstone_image` still
-requires a `LIFETIME` argument; the OS has one lifetime whatever its value. To
+which prints `PASS OS image link: hello-compute ...`. To
 run hello-compute's main task on a Cortex-A76 core, configure with
 `-DSUNSTONE_HELLO_CLUSTER=a76`, which compiles an init hook that calls
 `ss_main_task(2, 4096, SS_CORE(6))`.
@@ -454,8 +453,8 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
   WDT0 that the OS restarts while it runs.
 - `--volume-mib N` sizes the volume when the application writes more than the
   32 MiB the runner leaves free for outputs.
-- `--wifi NAME` places a stored Wi-Fi credential at `/sunstone/wifi/NAME`
-  without writing it to disk ([Wi-Fi credential](board-runner.md#deliver-a-wi-fi-credential)).
+- `--wifi NAME` places a stored Wi-Fi credential at `/sunstone/wifi/network`
+  without writing it to disk; the name stays in the option ([Wi-Fi credential](board-runner.md#deliver-a-wi-fi-credential)).
 - `check` needs `--state` with board words captured on a live board. `submit`
   needs `--hypothesis` and `--reference`, and `--wait` prints the outcome, the
   first failure and the decoded result. The runner decodes the result with

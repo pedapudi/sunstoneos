@@ -19,7 +19,7 @@ static unsigned pcm_reservations;
 struct umem *os_large_umem(void){check(0,238);return NULL;}
 int umem_alloc(struct umem *m,const struct umem_request *r,struct umem_buf *b)
 {(void)m;(void)r;(void)b;check(0,238);return UMEM_NO_SPACE;}
-int a733_dma_pool_session_storage(const void *p,size_t n){(void)p;(void)n;check(0,238);return 0;}
+int a733_dma_pool_storage(const void *p,size_t n){(void)p;(void)n;check(0,238);return 0;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {
     check(bytes&&align==0&&attributes==OS_MEMORY_CACHED,233);
@@ -59,8 +59,9 @@ static unsigned stream_opens;
 static struct os_audio_state *private_audio;
 int __wrap_os_audio_stream_open(const struct os_audio_stream_config *c)
 {++stream_opens;capture_task=audio->handle;return configure(c);}
+/* NULL when no application waits yet: a fault outside a stop wakes the capture's waiter (audio.c fail_with). */
 void os_application_wake_task(TaskHandle_t task)
-{check(task==audio->handle||task==(TaskHandle_t)(uintptr_t)2,235);}
+{check(!task||task==audio->handle||task==(TaskHandle_t)(uintptr_t)2,235);}
 #undef os_application_wait_unless
 int os_application_wait_unless(uint64_t until,int (*done)(void))
 {
@@ -107,7 +108,7 @@ int sunstone_deadline_wait_until(uint64_t until)
 }
 void vTaskSuspend(TaskHandle_t task){
     (void)task;
-    check(mode==21&&atomic_load(&audio->failed)&&board_failed&&sent==4&&model_ticks/24==2000127,228);
+    check(mode==21&&atomic_load(&audio->failed)&&!board_failed&&service_state==3&&sent==4&&model_ticks/24==2000127,228);
     os_check_result=1;__asm__ volatile("brk #0");for(;;){}
 }
 uint32_t ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t ticks)
@@ -145,8 +146,6 @@ int os_stop_requested(void){return model_failing!=0;}
 uint64_t os_stop_deadline_us(void){return return_deadline_pending?0:3000000;}
 void os_quiesce_complete(struct os_quiesce *q)
 {check(service_retired&&pool_retired&&parent_retired&&!audio->pending&&!held_ticket&&phase==DMA_SERVICE_CLOSED,182);atomic_store(&q->result,OS_QUIESCE_DONE);}
-int a733_dma_pool_session_return_limit(struct a733_dma_pool_session *s,uint64_t d)
-{check(s==&audio->pool&&d==3000000,183);return 1;}
 int dma_service_retired(const struct dma_service *s)
 {check(s==&audio->pool.service,184);return service_retired;}
 int dma_service_quiesce(struct dma_service *s)
@@ -155,7 +154,7 @@ int dma_service_quiesce(struct dma_service *s)
     if(retire_block==1)return -1;
     service_retired=1;return 1;
 }
-int a733_dma_pool_session_retire(struct a733_dma_pool_session *s)
+int a733_dma_pool_retire(struct a733_dma_pool *s)
 {
     check(s==&audio->pool&&service_retired,186);
     if(retire_block==2)return 0;
@@ -172,10 +171,14 @@ enum a733_i2s_resource_result a733_audio_parent_retire(struct a733_audio_parent 
 int os_quiesce_register(struct os_quiesce *q){q->registered=1;return 1;}
 int os_quiesce_requested(const struct os_quiesce *q){return atomic_load(&q->requested)!=0;}
 enum os_quiesce_result os_quiesce_result(const struct os_quiesce *q){return atomic_load(&q->result);}
+/* As apps/os/quiesce.c: in a stop the fault is held for its record (1); outside one a device owner's fault is its
+ * service's "no device" (2) and the OS runs on. */
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
 {
-    if(!model_failing&&!os_quiesce_requested(q))return 0;
+    const int stopping=model_failing||os_quiesce_requested(q);
+    if(!stopping&&!q->device)return 0;
     if(!atomic_exchange(&q->fault_state,2)){q->site=site;q->value=value;q->caller=caller;++quiesce_notes;}
+    if(!stopping){os_service_absent((enum os_service)(q->device-1u));return 2;}
     atomic_store(&q->result,OS_QUIESCE_FAULT);return 1;
 }
 BaseType_t xTaskGenericNotify(TaskHandle_t task,UBaseType_t index,uint32_t value,eNotifyAction action,uint32_t *previous)
@@ -533,7 +536,9 @@ void os_check_run(unsigned selected,unsigned samples)
         silent=0;pass();
         check(audio->stage==OPENING&&!audio->pending&&reports==REPORTS(12),74);
         board_up=0;pass();pass();
-        check(board_failed&&atomic_load(&audio->failed)&&reports==REPORTS(12),75);
+        /* The fault is the audio service's "no device", recorded with the owner (os_quiesce_fault). */
+        check(!board_failed&&service_state==3&&atomic_load(&audio->failed)&&reports==REPORTS(12),75);
+        const uint32_t failure_site=audio_quiesce.site,failure_detail=audio_quiesce.value;
         check((failure_site&0xfff)==(0xa20|OPENING)&&(failure_site>>16&7)==FAIL_LIVE&&
               (failure_site>>19&7)==MILE_ACTIVE&&failure_detail==UINT32_C(1)<<29,295);
         os_check_result=1;return;
@@ -557,8 +562,9 @@ void os_check_run(unsigned selected,unsigned samples)
     int r=capture_run(1,&pcm,&bytes);
     if(mode){
         /* A discontinuous period or a stream that stopped by itself refuses
-         * the capture with the stream and its leases held. */
-        check(r<0&&board_failed&&!reaps&&!closes&&ss_capture(1,&pcm,&bytes)<0,60+mode);
+         * the capture with the stream and its leases held. The fault is the
+         * audio service's "no device": the service is absent, the board runs on. */
+        check(r<0&&!board_failed&&service_state==3&&quiesce_notes==1&&!reaps&&!closes&&ss_capture(1,&pcm,&bytes)<0,60+mode);
         os_check_result=1;return;
     }
     unsigned periods=(2*samples+4095)/4096;

@@ -25,7 +25,7 @@ def main():
     assert raw.count('.sd_profile = SUNXI_MMC_SD_UHS_SDR104') == 1
     (e / 'mmc-high-speed-fixture.h').write_text(raw.replace('.sd_profile = SUNXI_MMC_SD_UHS_SDR104',
                                                         '.sd_profile = selected_profile'))
-    sources = ['drivers/storage/a733_storage_update.c', 'drivers/storage/storage_digest.c',
+    sources = ['drivers/storage/storage_digest.c',
                'drivers/storage/a733_mmc_platform.c', 'drivers/storage/sunxi_mmc.c',
                'drivers/clock/a733_clock_leases.c', 'drivers/power/a733_rail_leases.c',
                'drivers/power/a733_pmic.c', 'drivers/gpu/a733_gpu_resources.c',

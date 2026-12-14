@@ -24,8 +24,7 @@ retirement reports.
 | Public application API | Two matching models, three interrupt completions, normal return and restored DRAM | `1793514867262701593-6a1aa965/` |
 | Physical domain OFF and restart | Unsupported; the frozen diagnostic has no accessible return within 46 seconds, and the instance is quarantined | `1793514996007883230-40e64d60/` |
 
-The [board queue](board-runner.md) validates finite NPU sessions and retirement
-receipts. The power-cycle run has no returned breadcrumb or first-failure record;
+The power-cycle run has no returned breadcrumb or first-failure record;
 its failing sub-step is unknown. Port 3-3 is physically reconnected in FEL mode;
 power-state changes require coordinator approval. The finite SDK diagnostic uses an EL1 application task;
 full OS EL0 mappings remain unqualified. These bounded successes do not qualify
@@ -216,13 +215,13 @@ and host numerical references do not establish physical inference. An independen
 boot-CPU profile is implemented alongside the cached all-core profile. All-core
 hardware support remains required.
 
-The [session runtime](npu-session.md) runs up to eight catalogue models on
+The deleted [session runtime](history/npu-session-runtime-20261214.md) ran up to eight catalogue models on
 the NPU at once, one client task per model, with round-robin job starts
 through the service's shared mode. The general assembler now accepts graphs
 with several inputs and outputs, UINT8, INT8 and INT16 tensors, and the
 transpose steps that the compiler emits around fully connected layers; its
-output matches the pinned SDK loader for every catalogue graph. Sessions take
-their memory from the platform pool by model size, which in the extended
+output matches the pinned SDK loader for every catalogue graph. That runtime took
+its memory from the platform pool by model size, which in the extended
 cached profile is the DDR reservation. Emulator checks with modeled device
 output pass. The bounded two-model runtime above also has physical evidence. The
 [mimus layer study](npu-mimus-linear.md) shows that the simulator computes a
@@ -235,10 +234,8 @@ review pass under `npu-usb-terminal-20261018/`. The corrected image has not
 established physical USB reporting or NPU execution; the reporting defect does
 not identify the earlier physical failure's cause.
 
-Recovery depends on the selected profile. The watchdog profile requires qualified
-watchdog recovery and ROM return. The supervised RAM-only profile instead uses
-reviewed manual whole-board power removal, storage preservation and one bounded
-attempt. Independent watchdog qualification is not a blanket prerequisite.
+Recovery from a hang is the armed WDT0's board reset, which the OS keeps armed
+while it runs (`apps/os/watchdog.c`).
 Every resource remains reserved until the selected recovery condition is met.
 
 This document assumes familiarity with drivers, virtual memory, and neural
@@ -494,16 +491,16 @@ owned internal SRAM; its physical confinement remains unqualified.
    reset, stale interrupts, repeated loads, concurrent CPU access and power
    transitions remain required hardware coverage.
 4. **Extend admission beyond the trusted catalogue.** Concurrent models from
-   the [session catalogue](npu-session.md) are implemented, including
-   multi-tensor graphs and compiled fully connected layers, and are checked
-   only in emulation. Uncatalogued model uploads, runtime model switching and
+   the [session catalogue](history/npu-session-runtime-20261214.md) were implemented, including
+   multi-tensor graphs and compiled fully connected layers, and checked
+   only in emulation; that runtime is deleted. Uncatalogued model uploads, runtime model switching and
    tensor-processor, shader or software operations in general graphs are
    unsupported. Establish complete descriptor access extents, command
    permissions, operator semantics and output padding for each added profile.
    Reuse published source and representative compiler output; inspect binary
    loader references where source is insufficient.
 5. **Broaden application inference after the fixed path works.** The current
-   service already provides model/session lifetime, copied tensor input and
+   service already provides open-to-close model ownership, copied tensor input and
    output, asynchronous jobs, deadlines and explicit result reaping. Wider
    capability queries, limits and concurrent-client behavior need an explicit
    supported contract and hardware evidence. Required NPU behavior must work

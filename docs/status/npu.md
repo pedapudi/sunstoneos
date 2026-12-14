@@ -14,7 +14,7 @@ The NPU path is implemented: native model decoding, mappings, shared-provider st
 | --- | --- | --- | --- |
 | Startup and SRAM routing | qualified on the board | startup 4.0 ms | [sram route](../designs/npu-sram-route.md), [startup timing](../designs/npu-irq-completion.md) |
 | Interrupt 97 completion and job timing | qualified on the board | doorbell to interrupt 2.91 ms | [irq completion](../designs/npu-irq-completion.md) |
-| OS owner notifications and precise deadlines | one recognition session passes | 512 frames, exact output, zero outer-loop idle deadline wakes | [owner waits](../designs/npu-owner-events.md), [owner evidence](../evidence/npu-owner-events.jsonl) |
+| OS owner notifications and precise deadlines | one recognition run passes | 512 frames, exact output, zero outer-loop idle deadline wakes | [owner waits](../designs/npu-owner-events.md), [owner evidence](../evidence/npu-owner-events.jsonl) |
 | Per-job overhead removed, vendor operating point | host-tested; default point qualified | 852 MHz at 800 mV | [job overhead](../designs/npu-job-overhead.md) |
 | Loader admission and page-table containment | qualified on the board | MMU fault recovery about 32 ms | [loader admission](../designs/npu-loader-admission.md), `npu-status-admission-qualified` |
 | Graph kinds NN, SP, ACT, transpose, shader | qualified on the board | byte-equal to the simulator | `npu-status-board-scope` |

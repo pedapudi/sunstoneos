@@ -5,7 +5,7 @@ Status: implemented and host-modeled; not run on a board.
 The video engine's PLLs are disabled at FEL entry (record
 `video-pll-fel-clock-dump` in [video-pll.jsonl](../evidence/video-pll.jsonl)),
 and the [clock audit](../clock-audit.md) found that the decoder and encoder
-bindings otherwise admit only a PLL already running at the session's rate. The
+bindings otherwise admitted only a PLL already running at the rate their launch named. The
 decoder's cold start therefore programs PLL_VE0 to the vendor's 624 MHz. The
 decoder serves the H.264, HEVC and JPEG decode applications. The encoder, which
 also serves JPEG encoding, has its own cold start (see
@@ -59,7 +59,7 @@ also serves JPEG encoding, has its own cold start (see
   (`apps/jpeg/admission.c:15`, `apps/hevc/admission.c:20`,
   `apps/h264/admission.c:24`). DCDC2 also feeds DRAM, so no CPU-L operating
   point constrains the video engine. Performance-mode work must keep DCDC2 at
-  800 mV or more while a video session runs; DCDC5 carries no such floor.
+  800 mV or more while the video engine runs; DCDC5 carries no such floor.
 
 ## Decoder cold start
 
@@ -130,8 +130,8 @@ cold start that programs PLL_VE1 at 624 MHz. See the
   decoder's selector and divider only while the decoder's module gate is
   closed. The SMP boots make the CCU's PLL registers non-secure before EL1 runs
   (`include/a733_el3_security.h`, write 14).
-- **Sessions.** The HEVC, H.264 encoder and JPEG encoder session producers
-  default to module `0x01000000` at 624,000,000 Hz. The decoder's mux 1 is
+- **Launch producers (deleted 2026-12-13).** The HEVC, H.264 encoder and JPEG encoder launch producers
+  defaulted to module `0x01000000` at 624,000,000 Hz; the OS encoder programs PLL_VE1 at its start (`apps/os/video_encode.c`). The decoder's mux 1 is
   PLL_VE0, and the encoder's is PLL_VE1, the vendor's parent for each.
 
 ### Cost of a cold start
@@ -170,9 +170,7 @@ device trees and the schematic text and the port 3-3 dump words. The comparison
 includes the order of the vendor's enable, lock wait, lock-enable toggle and
 module clock gates. `checks/video-cold.py` builds and runs the cold model, composed with the
 power-domain owner, with address and undefined-behavior sanitizers, and
-twenty-eight driver mutants that it must refuse. It checks the three session producers' defaults and compiles the
-H.264, HEVC and JPEG applications' `native.c` with their configured flags and
-warnings as errors (`--app-compile-commands` names the configured builds). It
+twenty-eight driver mutants that it must refuse. It
 also compiles the changed drivers for AArch64. `checks/a733-video-cold.c` is
 the cold-start model, `checks/a733-video-platform.c` the inherited-start model.
 
@@ -184,8 +182,8 @@ the cold-start model, `checks/a733-video-platform.c` the inherited-start model.
    domain stays off. This qualifies the factors, LOCK and the write order.
 2. Decode at 624 MHz: the JPEG decode application's cold start on port 3-3,
    comparing the decoded picture with the host decoder and reading the PLL
-   word after the run. It needs the physical evidence records that its session
-   requires ([JPEG application](../history/jpeg-application-20261213.md)); none exist.
+   word after the run. It needed the physical evidence records that its launch
+   required ([JPEG application](../history/jpeg-application-20261213.md)); none exist.
 3. Encoder: a cold start for PLL_VE1, then the H.264 and JPEG encoder
    applications with frame timing.
 

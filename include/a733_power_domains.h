@@ -44,7 +44,7 @@ _Static_assert(((A733_POWER_SUPPLY_DONE | A733_POWER_DCDC2_VERIFIED | A733_POWER
  * timed on the board with measure_transitions set (struct
  * a733_power_transition); their command-to-status times then size it. */
 #define A733_POWER_PCK_SPIN_US 50u
-/* Bound from pck600_domains.c lines 112-121, capped by the service deadline.
+/* Bound from pck600_domains.c lines 112-121.
  * Target status must be observed and checked strictly before that bound. */
 #define A733_POWER_PCK_BOUND_US 10000u
 /* Longest PMIC byte-phase spin in one service step. */
@@ -59,14 +59,12 @@ struct a733_power_domain_ops {
     int (*write)(void *, uintptr_t, uint32_t);
     void (*notify)(void *);
 };
-/* owner: rail-ledger owner of the supply-verification token. deadline: the
- * session end in the PMIC clock's microseconds; no new PCK command is admitted
- * at or after it, and pending PCK completion must precede it.
+/* owner: rail-ledger owner of the supply-verification token.
  * tick_us: one scheduler tick.
  * idle_us: the longest idle block, for images whose service reports progress
- * to a watchdog; 0 blocks until the deadline. */
+ * to a watchdog; 0 blocks until the next timed event. */
 struct a733_power_service_config {
-    uint64_t owner, deadline;
+    uint64_t owner;
     uint32_t tick_us, idle_us;
 };
 /* Domain states, service task only. */
@@ -151,27 +149,19 @@ static inline int a733_power_domain_row_init(struct a733_power_domain_row *r, st
     return 1;
 }
 /* The bounds on the owner's answer to a row, for the consumer that waits on it (the video decoder, G2D and the NPU
- * startup). Both are stateless and callable from any task: they read only the owner's immutable configuration, the
- * provider's startup deadline and its clock, a733_pmic_now, never a field that the service task writes. The result is
+ * startup). Both are stateless and callable from any task: they read only the owner's immutable configuration and
+ * the provider's clock, a733_pmic_now, never a field that the service task writes. The result is
  * on that clock, the architectural counter in microseconds: the same epoch and scale as a733_counter_clock_now and
  * sunstone_deadline_now_us, so a consumer compares it with either. Each is clipped to limit, the caller's own
  * deadline on the same clock. The caller stores the bound when its wait begins and reads the row state and the
  * authority word itself.
  *
- * Before supply verification has ended: verification starts A733_POWER_SUPPLY_SETTLE_US after the service's first
- * step at the latest, ends within A733_POWER_SUPPLY_BUDGET_US once the provider is READY, and READY comes by the
- * provider's startup deadline. The bound is anchored at that deadline or now, whichever is later, plus one tick for
- * the service's wake when it publishes the result. 0 when the clock read fails. The OS image sets the startup deadline
- * to the session deadline (apps/os/main.c), so there the anchor lies past any caller's limit and the caller's limit
- * is the supply bound: 500 ms for G2D. */
+ * Before supply verification has ended: the PMIC provider's startup has no deadline of its own, so the provider gives
+ * no earlier bound and the caller's limit is the bound. 0 when the clock read fails. */
 static inline uint64_t a733_power_supply_deadline(const struct a733_power_domains *d, uint64_t limit)
 {
     uint64_t t;
-    if (a733_pmic_now(d->pmic, &t) != 1) return 0;
-    const uint64_t anchor = d->pmic->config.startup_deadline > t ? d->pmic->config.startup_deadline : t;
-    const uint64_t bound = a733_deadline_after_saturating(anchor,
-        (uint64_t)A733_POWER_SUPPLY_SETTLE_US + A733_POWER_SUPPLY_BUDGET_US + d->config.tick_us);
-    return bound < limit ? bound : limit;
+    return a733_pmic_now(d->pmic, &t) == 1 ? limit : 0;
 }
 /* Once supply verification has ended, from now, the time the consumer first saw it ended or made its request: the
  * owner admits the row at its next step and the transition ends within A733_POWER_PCK_BOUND_US of its command. Two
@@ -188,7 +178,7 @@ static inline uint64_t a733_power_row_deadline(const struct a733_power_domains *
  * supply verification and every domain transition, and returns the ticks to
  * block in ulTaskNotifyTake(pdTRUE, ticks): 1 while PMIC work, a held I2C
  * mutex, a BUSY lock or a domain transition is pending; otherwise the ticks
- * to the next timed event or the session deadline, capped by idle_us.
+ * to the next timed event, capped by idle_us.
  * UINT32_MAX means no timed event remains. */
 uint32_t a733_power_service_step(struct a733_power_domains *);
 /* Service task only: the PMIC provider is idle, no supply-verification request

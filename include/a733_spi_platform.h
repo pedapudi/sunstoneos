@@ -3,6 +3,7 @@
 #include "a733_spi.h"
 #include "a733_pins.h"
 #include "a733_clock_leases.h"
+#include "a733_fault_block.h"
 #include <stdatomic.h>
 
 enum a733_spi_route {
@@ -38,8 +39,7 @@ struct a733_spi_platform_ops {
      * this controller before enabling it. Every subsequent SPI mux writer
      * must honor the same exclusive controller lease. The four-pin lease
      * alone does not establish whole-controller pad exclusion. START
-     * establishes stable24MHz source, rail/PIO mappings and operation-specific qualified recovery. Supervised
-     * permanent retention/manual power removal is permitted; a software deadline
+     * establishes stable24MHz source, rail/PIO mappings and operation-specific qualified recovery; a software deadline
      * cannot recover stalled MMIO or establish reset of an independently powered peer.
      * STOP excludes submissions/peer activity and authorizes original pin-state
      * restoration. Every route, including SPI0 storage pins and SPI1 display
@@ -70,6 +70,8 @@ struct a733_spi_platform {
     uint32_t initial_clock,initial_bus;
     unsigned initialized,stage,fault,held,retained,core_call,pins_released;
     unsigned interrupt_armed,interrupt_service;
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to the controller's own reset and gates */
 };
 /* Private zero-once state; objects/managers/input spans are disjoint and live.
  * Callbacks are bounded and cannot reenter. All providers share one monotonic

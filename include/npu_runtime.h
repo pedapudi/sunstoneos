@@ -302,8 +302,7 @@ int npu_runtime_bind_resident(struct npu_runtime *, struct a733_npu_startup *, T
  * qualifies INTID 97 delivery. */
 int npu_runtime_bind_irq(struct npu_runtime *, const struct npu_service_irq_ops *, void *cookie,
                          UBaseType_t route, unsigned idle_hint);
-/* Designated EL1 startup task only, as npu_session_startup_poll and
- * npu_session_stop_poll. The stop poll requires every slot's successful CLOSE. */
+/* Designated EL1 startup task only. The stop poll requires every slot's successful CLOSE. */
 enum a733_npu_platform_result npu_runtime_startup_poll(struct npu_runtime *);
 enum a733_npu_platform_result npu_runtime_stop_poll(struct npu_runtime *);
 /* Start the stopped NPU again in the same lifetime (docs/designs/npu-lifecycle.md). Enable once, after the interrupt's

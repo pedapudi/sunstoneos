@@ -64,7 +64,7 @@ enum sunxi_mmc_uhs_outcome { SUNXI_MMC_UHS_NONE, SUNXI_MMC_UHS_SDR104,
 enum sunxi_mmc_mode_reason { SUNXI_MMC_MODE_NONE, SUNXI_MMC_MODE_NO_WINDOW, SUNXI_MMC_MODE_CARD_LACKS, SUNXI_MMC_MODE_CEILING,
     SUNXI_MMC_MODE_ERRORS, SUNXI_MMC_MODE_RETUNE_FAILED, SUNXI_MMC_MODE_RETUNE };
 /* from and to are card.timing values. A step taken after a failed request keeps what the core saw at the fault: its error code (sunxi_mmc_error), the protocol step
- * it was in and the low 16 bits of the controller's raw interrupt status, so a session that steps down and completes still says why. Zero for a step with no fault. */
+ * it was in and the low 16 bits of the controller's raw interrupt status, so a request that steps down and completes still says why. Zero for a step with no fault. */
 struct sunxi_mmc_mode_event { uint8_t from, to, reason, signal_1v8, error, protocol; uint16_t interrupts; uint16_t blocks; uint8_t descriptor, idst, piece; /* where a write fault stopped: 512-byte blocks the card side had taken (SMHC_TBC0), the descriptor reached, the IDMAC error bits (4 bits, sd_note.h) and the piece's size class (0: 1 sector, 1: 2 to 32, 2: 33 to 255, 3: 256) */ };
 #define SUNXI_MMC_MODE_LOG 6u
 /* The sample phase (SMHC_NTSR data and command phase fields, 0: 90 degrees, 1: 180 degrees) of the new timing mode that a tuned card's data write runs in; the tuned old mode
@@ -227,18 +227,16 @@ struct sunxi_mmc_write_request {
     uint64_t deadline_us;
 };
 struct sunxi_mmc_write_identity {
-    uintptr_t core, session;
+    uintptr_t core, token;   /* token: the writer's config.token */
     enum sunxi_mmc_kind kind;
     struct sunxi_mmc_card card;
 };
 struct sunxi_mmc_write_authority {
     void *context;
-    /* Exactly 1 authorizes this exact immutable request for this actual card
-     * session. Bounded, non-reentrant; temporary arguments must not be retained
-     * or changed. The provider must own the range and enforce qualified recovery,
-     * durable backup and physical write-protect policy. The concrete storage update service binds this policy to actual backup reads,
-     * immutable range ownership and trusted host artifacts. An arbitrary callback
-     * is not evidence of that authority. */
+    /* Exactly 1 allows this exact immutable request on this card. Bounded,
+     * non-reentrant; temporary arguments must not be retained or changed. The
+     * OS's provider is the card's write fence (drivers/storage/a733_storage_bounds.c),
+     * which allows only sectors inside the ranges its verified table declares. */
     int (*admit)(void *,const struct sunxi_mmc_write_identity *,
                  const struct sunxi_mmc_write_request *);
 };

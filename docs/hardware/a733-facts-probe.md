@@ -39,7 +39,7 @@ therefore names its view. Facts read on the virtual board (`checks/qemu-os-boot.
 
 ## The probe image
 
-`apps/hw-facts` is an OS application of the returning lifetime. The OS configuration is
+`apps/hw-facts` is an OS application. The OS configuration is
 `SUNSTONE_A733_CPU_TOPOLOGY` and `SUNSTONE_A733_HW_FACTS`, with `SUNSTONE_APPLICATION=hw-facts`. Every core calls `hwf_capture`
 (`platform/a733/hw_facts.c`) from `ss_cpu_observe_boot`, at EL1, before the scheduler starts. The application waits for all eight cores, then returns the 9,504-byte table with
 `ss_finish`. The returned table has this layout (`include/a733_hw_facts.h`, little-endian).

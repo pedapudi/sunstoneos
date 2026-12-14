@@ -11,7 +11,8 @@
 #include <string.h>
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *);
 static struct os_quiesce usb_quiesce={
-    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step
+    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_USB_HOST)
 };
 /* Called before the board creates its host, Type-C and power tasks. */
 int os_usb_quiesce_start(void)
@@ -31,7 +32,10 @@ static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
 }
 static void usb_fail_at(uint32_t site,uint32_t value,const void *caller)
 {
-    if(os_quiesce_fault(&usb_quiesce,site,value,caller))return;
+    /* The host platform's number, if it took one, is the record's; Type-C's is noted inside it. */
+    const uint32_t host=board.host.platform.fault_order,typec=board.typec.fault_order;
+    os_quiesce_order_noted(typec);
+    if(os_quiesce_fault_at(&usb_quiesce,host?host:typec,site,value,caller))return;
     board_fail_at(site,value,caller);
 }
 #define usb_fail() usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0,SUNSTONE_CRUMB_HERE())
@@ -330,7 +334,7 @@ static int serve(void)
             /* What is attached is no mass-storage device: the read is answered, and the host keeps serving. */
             atomic_store_explicit(&storage.state,5,memory_order_release);os_application_usb_changed();return 1;
         }
-        if(!a733_usb2_read_sector(n,storage.sector,n->platform.config.lifetime_deadline))return 0;
+        if(!a733_usb2_read_sector(n,storage.sector,A733_USB2_NO_DEADLINE))return 0;
         atomic_store_explicit(&storage.state,2,memory_order_release);state=2;
     }
     if(state==2){
@@ -551,8 +555,8 @@ stopped:
     const uint32_t lines=UINT32_C(0x80000000)|(board.host.core.fault_line&0x7ffu)|(board.host.lost_line&0x7ffu)<<11|
         (board.host.platform.fault_line&0x1ffu)<<22;
     const int located=board.host.failed||board.host.platform.failed;
-    /* The host has failed for good: later opens fail. The failure is also the board's, recorded below, because a
-     * failed platform keeps its clock and rail leases, which fails the shared providers every other owner uses. */
+    /* The host has failed for good: later opens fail. The failure is recorded below as the USB host's, a device fault:
+     * a failed platform releases only its own claims, so the shared providers serve every other owner and the OS runs on. */
     os_service_absent(OS_SERVICE_USB_HOST);
     board_host_irq_stop();
     os_usb_service_retire();

@@ -11,7 +11,8 @@ A fake network lives in a temporary config directory under the output directory,
   ledger, state.json or the result;
 - the scan fails when the PMK or the password is written into the entry (mutation);
 - a missing file, a changed fingerprint, a bad file mode and a bad directory mode refuse the run before launch;
-- the bench volume reserves /sunstone/wifi/NAME as zero bytes of the card file's size, and the plan names its cluster;
+- the bench volume reserves the fixed /sunstone/wifi/network as zero bytes of the card file's size, the credential's
+  name appears nowhere in the volume, and the plan names the file's cluster;
 - the OS's card file size is the tool's, and the radio's card network list (apps/os/wifi_card.c) takes the files of
   /sunstone/wifi, refuses malformed ones, selects by priority, updates and forgets networks and wipes every record.
 
@@ -46,7 +47,7 @@ GATE_RUNS = [['--output', '{output}']]  # the live queue directory it reads is o
 CONFIG_ENVIRONMENT = 'SUNSTONEOS_WIFI_CONFIG_DIR'
 REAL_CONFIG = Path(os.path.expanduser('~'))/'.config/sunstoneos/wifi'
 SSID, PASSWORD = 'SunstoneCheckNet', 'fake-pass-1103-xyz'
-# Where the modeled bench volume's /sunstone/wifi/home file lies (tools/board_images.py bench_plan, plan['credential']).
+# Where the modeled bench volume's /sunstone/wifi/network file lies (tools/board_images.py bench_plan, plan['credential']).
 WIFI_FILE = 0x44010000
 rows = []
 
@@ -387,18 +388,21 @@ def refusal_cases(wifi, config, work):
 
 
 def volume_rule_cases(work):
-    """The bench volume reserves /sunstone/wifi/NAME as zero bytes of the card file's size, and the plan's credential
+    """The bench volume reserves the fixed /sunstone/wifi/network as zero bytes of the card file's size, and the plan's credential
     names that file's cluster in the uploaded volume (tools/board_images.py volume_files and bench_plan): the bundle
-    holds no credential byte."""
+    holds no credential byte, and the credential's name is nowhere in the volume (its FAT directory included): the name
+    stays in the job's --wifi option."""
     import fat32_image
     image = work/'no-radio.elf'
     image.write_bytes(b'not a radio image')
     args = types.SimpleNamespace(input=[], wifi='home', image=image, radio_stage_limit=0)
     files = images.volume_files(args, {})
-    assert files == [('/sunstone/wifi/home', wifi_module().CARD_FILE_BYTES)], files
+    assert files == [('/sunstone/wifi/network', wifi_module().CARD_FILE_BYTES)], files
     volume = fat32_image.build(fat32_image.minimum_size(), files, ['/input', '/output'])
-    offset, count = volume.files['/sunstone/wifi/home']
+    offset, count = volume.files['/sunstone/wifi/network']
     assert count == 260 and offset % volume.geometry['cluster_bytes'] == 0 and not any(volume.image[offset:offset + count])
+    for spelling in (b'home', b'HOME', 'home'.encode('utf-16-le')):
+        assert spelling not in bytes(volume.image), ('the credential name is in the volume', spelling)
     passed('bench-volume-reserves-the-wifi-file-and-holds-no-credential-byte')
 
 

@@ -100,8 +100,8 @@ int os_dma_start(void);
 void os_dma0_irq(void);
 int os_dma_return_ready(void);
 int os_dma_copy_data(void **,size_t *);
-struct a733_dma_pool_session;
-struct a733_dma_pool_session *os_audio_dma_pool(void);
+struct a733_dma_pool;
+struct a733_dma_pool *os_audio_dma_pool(void);
 /* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c): every bus the board description routes to the header. A
  * bus is touched only between its open and its close. */
 void os_i2c_task(void *);

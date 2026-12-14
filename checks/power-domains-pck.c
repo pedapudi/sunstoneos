@@ -227,29 +227,6 @@ static void transition_deadlines(void)
             assert(d.owner.failed==(mode>=5));
         }
     }
-    /* An earlier session deadline bounds both directions. A session that
-     * already expired cannot write a delay row or a power policy. */
-    for(unsigned on=0;on<2;++on)for(unsigned expired=0;expired<2;++expired) {
-        setup();
-        struct a733_rail_token token={0};struct a733_power_domain_row row={0};
-        assert(a733_power_domain_row_init(&row,&d.owner,5,77,&token));
-        domains_boot();token=domains_rail(77,A733_RAIL_DCDC4);
-        if(!on) {
-            assert(a733_power_domain_request(&row,1));service_step();
-            assert(a733_power_domain_state(&row)==A733_POWER_ROW_ON);
-        }
-        d.owner.config.deadline=m.now+(expired ? 0 : 1000);
-        const unsigned from=d.trace_n;
-        d.stall[5]=1;assert(a733_power_domain_request(&row,on));service_step();
-        if(!expired) {
-            assert(a733_power_domain_state(&row)==A733_POWER_ROW_PENDING);
-            assert(d.owner.domain[2].deadline==d.owner.config.deadline);
-            m.now=d.owner.config.deadline;m.now_step=0;d.stall[5]=0;d.ack_at[5]=0;
-            const unsigned reads=d.ppu_reads;service_step();assert(d.ppu_reads==reads);
-        } else assert(!writes_since(from));
-        assert(a733_power_domain_state(&row)==A733_POWER_ROW_FAILED && row.counted);
-        assert(a733_rail_release(&m.rails,&token,m.now+1000)==A733_RAIL_BUSY);
-    }
 }
 static const unsigned delay_offsets[]={0x170,0x174,0xc00,0xc04,0xc10};
 static const uint32_t delay_values[]={0x1f1f1f,0x1f1f,0x08080808,0x0808,8};
@@ -269,7 +246,6 @@ static int delay_read(void *v,uintptr_t a,uint32_t *out)
         ++delay_hits;
         if(delay_fault==2)return 0;
         if(delay_fault==3)*out^=1;
-        if(delay_fault==4)m.now=d.owner.config.deadline;
         if(delay_fault>=5)clock_fault_pending=delay_fault-4;
     }
     return result;
@@ -278,6 +254,7 @@ static void npu_transition_failures(void)
 {
     fault_domain=4;
     for(unsigned fault=1;fault<=6;++fault)for(unsigned index=0;index<(fault<=3 ? 5u : 1u);++index) {
+        if(fault==4)continue; /* 4 is unused; 5 and 6 fail the clock read */
         setup();d.ack_us=0;
         struct a733_rail_token token={0};struct a733_power_domain_row row={0};
         assert(a733_power_domain_row_init(&row,&d.owner,4,78,&token));
@@ -362,10 +339,11 @@ static void transition_delays(void)
         assert(a733_rail_release(&m.rails,&token,m.now+1000)==A733_RAIL_READY);
         printf("delay initialization: inherited %s, two ON/OFF cycles, retained NPU untouched\n",inherited ? "ON" : "OFF");
     }
-    /* Fault each first-OFF delay write/read/readback. Also cross the deadline
-     * or fail/regress time after the last readback, before the policy write. */
+    /* Fault each first-OFF delay write/read/readback. Also fail or regress
+     * time after the last readback, before the policy write. */
     unsigned faults=0;
     for(unsigned fault=1;fault<=6;++fault)for(unsigned index=0;index<(fault<=3 ? 5u : 1u);++index) {
+        if(fault==4)continue; /* 4 is unused; 5 and 6 fail the clock read */
         setup();d.ack_us=0;d.ppu[5][0]|=8;d.ppu[5][2]|=8;
         struct a733_rail_token token={0};struct a733_power_domain_row row={0};
         assert(a733_power_domain_row_init(&row,&d.owner,5,78,&token));

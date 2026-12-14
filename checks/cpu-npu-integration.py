@@ -136,7 +136,7 @@ class Model(owner.Model):
 
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('elf',type=Path);p.add_argument('--out',type=Path,required=True);p.add_argument('--payload',type=Path);p.add_argument('--late-isr-only',action='store_true');a=p.parse_args();a.out.mkdir(parents=True,exist_ok=False)
 names={'board_application','os_boot','board_provider','a733_native_usb','a733_pmic','a733_pmic_slot',
-'a733_platform_locks','os_thermal_service','os_quiesce','os_npu_application','os_npu_device','npu_runtime','npu_runtime_slot','npu_service','npu_service_signals','a733_npu_controller','a733_npu_startup','npu_service_reply'}
+'a733_platform_locks','os_thermal_service','os_quiesce','os_npu_application','os_npu_device','npu_runtime','npu_runtime_slot','npu_service','npu_service_signals','a733_npu_controller','a733_npu_startup','npu_service_reply','os_npu_failure'}
 layout=Image(a.elf,names);image=prior.fault.Image(a.elf);results=[]
 if not a.late_isr_only:
  m=Model(image,layout)
@@ -167,8 +167,10 @@ if not a.late_isr_only:
   results.append(dict(case=f'actual-stop-entry-park{parked}-fault{failed}-pending{pending}',passed=True,startup_stop_calls=len(stop_calls)))
 
 # A real late ISR revokes the stopped proof while the parked worker performs
-# no device callback. The task-side retirement check retains original flags
-# as the first NPU operand before generic completion failure.
+# no device callback. The task-side retirement check records the original flags
+# as the NPU's first failure operand; that fault is the NPU's "no device", so the
+# board runs on and the finish fails at once (ss_finish, OS_NPU_STATE_FAILED)
+# rather than at the application's window.
 m=Model(image,layout);m.stopped()
 notify=next(name for name in ('vTaskGenericNotifyGiveFromISR','vTaskNotifyGiveFromISR') if name in layout.symbols)
 m.hooks[layout.address(notify)]=lambda:0
@@ -176,8 +178,10 @@ m.call(1,'npu_service_irq_notify_from_isr',(m.service,1,0x41f00000))
 assert m.u32(m.sig+m.gf['irq_pending'])==3 and not m.u32(m.sig+m.gf['irq_stopped'])
 assert m.call(6,'os_npu_complete')==0
 m.call(6,'ss_finish',(0x41f00000,16))
-assert m.stop=='failure' and m.failures and m.failures[0][0]&0xf000==0xa000,(m.stop,[(hex(x),hex(y)) for x,y in m.failures],m.waits)
-assert m.failures[0][1]&3==3
+assert m.stop=='failure' and m.failures and m.failures[0][0]&0x80000fff==0x8000075f and not m.waits,(m.stop,[(hex(x),hex(y)) for x,y in m.failures],m.waits)
+assert m.failures[0][1]&(1<<9)  # OS_NPU_STATE_FAILED
+first=layout.address('os_npu_first_failure');ff=layout.layouts['os_npu_failure']
+assert m.u32(first+ff['ready'])==2 and m.u32(first+ff['site'])&0xf000==0xa000 and m.u64(first+ff['observed'])&3==3
 results.append(dict(case='actual-parked-late-isr-retains-original-flags',passed=True,failures=m.failures))
 if not a.late_isr_only:
  # The application finishes (ss_finish requests no stop), then a halt steps the owners up to the CPU clock class and

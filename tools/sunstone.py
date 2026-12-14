@@ -84,7 +84,7 @@ def bench_image(image):
     # Two ports can submit together without rebuilding an image in use.
     with (BUILD / 'bench-build.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        # One image for both: a session that grants card writes makes its card files writable.
+        # One image for both bench runs, with and without card writes.
         build = BUILD / 'bench-image'
         run(tool('configure.py', ROOT, build, '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
                  '-DSUNSTONE_APPLICATION=ssh-shell'),

@@ -964,8 +964,7 @@ static int load_work(struct npu_runtime *rt)
  * Output preparation must stay clean and invalidate: the OS NPU client
  * (apps/os/npu-client.c) writes a fill pattern to the outputs before SUBMIT
  * and detects a job that writes nothing by the bytes that keep it. An
- * invalidate alone would discard that pattern and expose stale memory.
- * checks/npu-session-runtime.c requires the whole output span flushed. */
+ * invalidate alone would discard that pattern and expose stale memory. */
 static void prepare_work(struct npu_runtime *rt, struct npu_runtime_slot *s);
 static void prepare_step(struct npu_runtime *rt, struct npu_runtime_slot *s)
 {
@@ -1415,7 +1414,11 @@ static enum a733_npu_platform_result platform_step(struct npu_runtime *rt, int s
     /* The bootstrap allocation and the NPU tables are checked once, at
      * activation (prepared); the startup and stop tables write only clock and
      * reset words. */
+    /* A runtime fault resets the NPU's own block through the startup, once no job can still be running: the stop's
+     * own order, which closes the controller and stops its interrupt first. While a job may be in flight (its interrupt
+     * not stopped, or no interrupt bound to tell) the block is left clocked: a reset mid-transfer is not known safe. */
     if (!good(rt)) {
+        if (npu_service_irq_stopped(&rt->service)) a733_npu_startup_retain(rt->startup);
         fault(rt); return A733_NPU_PLATFORM_RETAINED;
     }
     /* A collected CLOSE reply can precede the worker's last runtime step.

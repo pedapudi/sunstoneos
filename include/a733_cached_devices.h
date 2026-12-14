@@ -30,7 +30,7 @@ extern const struct a733_cached_device_inputs a733_cached_device_inputs;
  */
 int a733_smp_device_preparation_admitted(void);
 /* Called once by the primary before task creation. Full parent leases remain
- * reserved on success or failure. No entropy session, hardware startup, command,
+ * reserved on success or failure. No entropy engine, hardware startup, command,
  * reset or drain provider is supplied. Failed preparation cannot retry.
  * Other pool users must remain idle here and serialize all later mutations.
  */

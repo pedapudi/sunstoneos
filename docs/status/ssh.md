@@ -10,7 +10,7 @@ runs its own commands in its own tasks through two rings per run (`include/sunst
 **Software evidence:** host, against OpenSSH 10.2 (`checks/ssh.py`).
 
 **Board-tested scope.** The `ssh-shell` image is board-tested on the Orange Pi Zero 3W over Wi-Fi, with the
-radio's serve stage (`--radio-stage-limit 8`) keeping the network up for 49 s of a 60 s session: OpenSSH logs in with
+radio's serve stage (`--radio-stage-limit 8`) keeping the network up for 49 s of a 60 s run: OpenSSH logs in with
 `mlkem768x25519-sha256` and a per-run Ed25519 key; the shell, exec and its exit statuses, 1 MiB through `cat`, and the
 application's `relay` command all work. `relay` carries 8 MiB each way intact, returns the exit status its argument
 names, ends with 130 at Ctrl-C, and gives up the run when the connection drops mid-transfer. SFTP, scp and shell file

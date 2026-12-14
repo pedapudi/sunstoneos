@@ -109,10 +109,12 @@ static unsigned core_id(void) { return (unsigned)portGET_CORE_ID(); }
 
 /* ---- Breadcrumbs and the end of the run --------------------------------- */
 /* The first board failure is the record the board keeps in the RTC words
- * (include/sunstone_crumb.h). On the A733 the failure stops the watchdog's
- * renewal and the board resets; here the record is printed and the run ends,
- * which is that reset. Printed from the supervisor call, so one core at a time
- * and with the lock the other cores use. */
+ * (include/sunstone_crumb.h). On the A733 a failure that closes the board
+ * stops the watchdog's renewal and the board resets; here the record is
+ * printed and the run ends once the board is closed, which is that reset. A
+ * device fault leaves its record and the board open (apps/os/quiesce.c): the
+ * OS runs on, and so does the run. Printed from the supervisor call, so one
+ * core at a time and with the lock the other cores use. */
 static atomic_uint failed;
 static atomic_uint_fast64_t failed_at;
 #define FAILURE_GRACE_US 60000u
@@ -274,7 +276,7 @@ static void monitor(void *unused)
         vTaskDelay(1);
         const uint64_t t = now_us();
         const uint64_t failure = atomic_load(&failed_at);
-        if (failure && t >= failure + FAILURE_GRACE_US) {
+        if (failure && t >= failure + FAILURE_GRACE_US && !board_live(NULL)) {
             put(&l, "APP-TASK-STATE state="); put_dec(&l, (uint64_t)eTaskGetState(os_application_main_task()));
             flush(&l);
             board_exit(3);
@@ -369,7 +371,7 @@ void kernel_main(void)
     if (!a733_smp_contract_valid(&c, a733_smp_counter())) platform_panic("launch contract refused", 1);
     if (!os_boot_prepare(&c)) platform_panic("boot record refused", 2);
     a733_cached_runtime[0] = (struct a733_cached_runtime){.epoch = c.epoch, .startup_deadline = c.startup_deadline,
-        .diagnostic_deadline = c.diagnostic_deadline, .redistributor = 0x080a0000};
+        .redistributor = 0x080a0000};
     struct line l = {.used = 0};
     put(&l, "BOOT board=qemu-os cores="); put_dec(&l, configNUMBER_OF_CORES);
     put(&l, " epoch="); put_dec(&l, c.epoch); put(&l, " volume="); put_hex(&l, os_boot()->volume_base);

@@ -19,7 +19,7 @@ original = (root / 'checks/sunxi-mmc.c').read_text()
 model = original[original.index('struct model {'):original.index('static int barrier(void *ctx)')]
 (a.evidence / 'mmc-card-model.h').write_text(model)
 cc = shutil.which('clang-21') or shutil.which('clang')
-sources = ['drivers/storage/a733_storage_update.c', 'drivers/storage/storage_digest.c', 'drivers/storage/a733_mmc_platform.c', 'drivers/storage/sunxi_mmc.c',
+sources = ['drivers/storage/storage_digest.c', 'drivers/storage/a733_mmc_platform.c', 'drivers/storage/sunxi_mmc.c',
            'drivers/clock/a733_clock_leases.c', 'drivers/power/a733_rail_leases.c', 'drivers/power/a733_pmic.c', 'drivers/gpu/a733_gpu_resources.c',
            'drivers/pinctrl/a733_pins.c', 'drivers/pinctrl/a733_pin_tables.c', 'checks/a733-mmc-gic-irq.c']
 binary = a.evidence / 'gic-irq'

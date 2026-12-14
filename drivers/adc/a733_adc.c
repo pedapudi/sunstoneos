@@ -84,6 +84,7 @@ static int startup(struct a733_adc *p)
 {
  uint32_t status,cold_source;
  if(!clocks(p,0,&cold_source)||!masked(p))return 0;
+ p->opened=1; /* From here a fault resets and gates the block (block_off). */
  if(p->config.configure_adc_clock&&(!update(p,CCU+0xfc0,0x0700001f,cold_source)||!update(p,CCU+0xfc0,BIT(31),BIT(31))))return 0;
  if(!update(p,CCU+0xfc4,BIT(16),BIT(16))||!update(p,CCU+0xfc4,1,1))return 0;
  /* Adopt only an inactive, non-DMA controller. Never erase inherited activity. */
@@ -105,8 +106,24 @@ static int startup(struct a733_adc *p)
 }
 static enum a733_adc_result finish(struct a733_adc *p,enum a733_adc_result r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
+/* A fault's containment once startup has opened the block: the bus reset asserted, then the bus gate off (CCU+0xfc4
+ * bits 16 and 0, the bits startup sets), then, with configure_adc_clock, the module gate (CCU+0xfc0 bit 31), which
+ * only then is this driver's own (exclusive GPADC24M). APB1 (CCU+0x518), PLL_REF and PERI0 are never written. */
+static void block_off(struct a733_adc *p)
+{
+    if (!p->opened) return;
+    uint64_t now;uint32_t b,m;unsigned held=p->held;
+    p->block=A733_FAULT_BLOCK_UNKNOWN;
+    if (!held && (p->ops.now_us(p->cookie,&now)!=1 || p->ops.enter(p->cookie,now+A733_FAULT_LOCK_US)!=1)) return;
+    if (p->ops.read(p->cookie,CCU+0xfc4,&b)==1 && p->ops.write(p->cookie,CCU+0xfc4,b&~BIT(16))==1 &&
+        p->ops.write(p->cookie,CCU+0xfc4,b&~(BIT(16)|1u))==1 && (!p->config.configure_adc_clock ||
+        (p->ops.read(p->cookie,CCU+0xfc0,&m)==1 && p->ops.write(p->cookie,CCU+0xfc0,m&~BIT(31))==1)))
+        p->block=A733_FAULT_BLOCK_OFF;
+    if (!held) p->ops.leave(p->cookie);
+}
 static enum a733_adc_result fault(struct a733_adc *p)
 {
+    if (!p->fault) {(void)a733_fault_order_take(&p->fault_order);block_off(p);}
     p->fault=1;
     if (p->held) {p->ops.retain(p->cookie);p->held=0;}
     if (a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY) return finish(p,A733_ADC_BUSY);

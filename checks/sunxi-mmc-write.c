@@ -31,7 +31,7 @@ static int authorization(void *v,const struct sunxi_mmc_write_identity *identity
                          const struct sunxi_mmc_write_request *request)
 {
     struct writer_model *w=v;++w->authority_calls;
-    assert(identity->core==(uintptr_t)&h&&identity->session==77&&identity->kind==(enum sunxi_mmc_kind)w->card.kind);
+    assert(identity->core==(uintptr_t)&h&&identity->token==77&&identity->kind==(enum sunxi_mmc_kind)w->card.kind);
     assert(identity->card.cid[0]==0x12345678&&identity->card.sectors==32);
     if(w->mutate==1)((struct sunxi_mmc_write_request *)request)->first_sector++;
     if(w->mutate==2)((struct sunxi_mmc_write_identity *)identity)->card.cid[0]++;

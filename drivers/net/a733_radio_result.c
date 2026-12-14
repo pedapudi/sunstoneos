@@ -61,7 +61,8 @@ void a733_radio_report_platform(struct a733_radio_report *r,const struct a733_ra
     h->platform_stage=p->stage;
     h->fail_site=p->fail_line?(p->fail_line<<16)|(p->fail_stage&0xffffu):0;
     if(p->host_timeout.at_us&&!r->has_host_timeout){
-        const uint64_t lease=r->host_timeout.lease_us;r->host_timeout=p->host_timeout;r->host_timeout.lease_us=lease;
+        const uint64_t transport=r->host_timeout.transport_deadline_us;r->host_timeout=p->host_timeout;
+        r->host_timeout.transport_deadline_us=transport;
         r->has_host_timeout=1;}
     h->rail_count=0;
     for(unsigned i=0;i<p->rail_count&&i<A733_RADIO_RESULT_RAILS;++i) {
@@ -90,7 +91,7 @@ void a733_radio_report_platform(struct a733_radio_report *r,const struct a733_ra
     }
     a733_radio_report_sdio(r,&p->host);
 }
-void a733_radio_report_session_failure(struct a733_radio_report *r,unsigned line,unsigned stage)
+void a733_radio_report_station_failure(struct a733_radio_report *r,unsigned line,unsigned stage)
 {if(line&&!r->head.fail_site)r->head.fail_site=(line<<16)|0x100u|(stage&0xfeffu);}
 void a733_radio_report_firmware_progress(struct a733_radio_report *r,const struct aic8800_firmware *f,uint64_t ticks_per_ms)
 {

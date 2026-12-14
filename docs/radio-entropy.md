@@ -10,8 +10,8 @@ unqualified.
 The adapter is defined in [a733_radio_entropy.h](../include/a733_radio_entropy.h)
 and implemented in [a733_radio_entropy.c](../drivers/net/a733_radio_entropy.c).
 It borrows an initialized [CE entropy client](entropy.md), its actual shared
-session and the existing common pool mutex. It creates no allocator, CE owner,
-clock token or mutex. Other CE clients must use the same session and mutex.
+engine and the existing common pool mutex. It creates no allocator, CE owner,
+clock token or mutex. Other CE clients must use the same engine and mutex.
 The dedicated entropy client cannot have another request owner.
 
 ## The association stage's bring-up source is not this adapter
@@ -24,14 +24,14 @@ unqualified before the stage runs. The qualification requirement below applies t
 ## Physical qualification remains an independent prerequisite
 
 Construction requires an external qualification callback bound to the actual
-CE session and an immutable qualification record. That authority must establish
+CE engine and an immutable qualification record. That authority must establish
 raw-source characterization and successful startup testing for the current
-health-test enable epoch. It must also cover the session's retained lifetime.
+health-test enable epoch. It must also cover the engine's retained lifetime.
 Neither programmed health thresholds nor a count of conditioned output requests
 establishes those facts. This adapter supplies no successful production callback.
 
 The qualification context, CE callback backing, task identities, source client,
-pool and session remain allocated throughout the image lifetime. All consumers
+pool and engine remain allocated throughout the image lifetime. All consumers
 preserve the exact retained CE token. Reset, token release and profile replacement
 require a separate recovery protocol and invalidate this adapter's assumptions.
 No configuration field can make the current board entropy physically qualified.
@@ -59,7 +59,7 @@ even when another pool consumer prevents CE access. Partial source staging is
 erased when the owner can obtain the mutex and complete metadata retention.
 
 The application must prefill before starting WPA2 or the network stack, then
-poll often enough for its admitted workload. No new radio-session call is wired
+poll often enough for its admitted workload. No new radio-station call is wired
 by this component alone. Full native association still requires concrete boot
 admission, firmware artifacts, SoC identity and an application coordinator.
 
@@ -99,12 +99,13 @@ on actual consumers and CE service time.
 
 ## Faults preserve resources and discard private copies
 
-The consumer checks the actual atomic session, counter and registry fault flags
-before copying bytes. The session publishes its fault before attempting registry
-retention, so registry contention cannot hide another CE client's failure.
+The consumer checks the adapter's and the CE engine's atomic fault flags, the
+counter's, and the CE's own clock token before copying bytes. A CE fault
+releases the CE's clock claims and leaves the registry healthy, so another CE
+client's failure is seen through the token, not through the registry.
 An observed fault closes admission and erases reservoir contents. Owner polling
 also checks CE binding, request results, deadlines and final token authority.
-Failure erases adapter staging, retains the actual CE session and invokes the
+Failure erases adapter staging, retains the actual CE engine and invokes the
 entropy client's retained path to erase partial conditioned bytes. Pending
 retention retries metadata only. The device-owned page is never cleared or
 released while DMA access may remain possible.
@@ -117,7 +118,7 @@ do not protect private state from arbitrary privileged corruption.
 ## Validation scope
 
 The adapter has no retained host check. A sanitizer run of fixtures that
-composed the actual entropy service, CE session, controller, clock registry
+composed the actual entropy service, CE engine, controller, clock registry
 and pool covered refill and circular-buffer consumption, copied and wrong-task
 refusal, output aliases, exhaustion, mutex contention, final-token contention,
 late authority loss, deadline retention, the sequence reserve and concurrent

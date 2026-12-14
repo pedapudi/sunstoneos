@@ -20,7 +20,7 @@ static void init_dma(const char *which)
     if(!strcmp(which,"six-records"))reg[1]=(1u<<24)|(1u<<8)|A733_XHCI_DEVICES;
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
     const struct a733_xhci_ops ops={cn,current,live,rd,wr,wr64,barrier,outside,notice};
-    assert(a733_xhci_init(&x,&ops,&pool,&pool,lease,7,now+10000000,now+100000000));
+    assert(a733_xhci_init(&x,&ops,&pool,&pool,lease,7,now+10000000));
     if(!strcmp(which,"full-speed"))model_speed=1;
     UNTIL(portsc_reads&&(portsc&BIT(9)));step();attach(1);enumerate(1);
 }

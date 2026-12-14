@@ -27,7 +27,7 @@ struct a733_capture_ops {
      * Quiet sensor and all masters; acquisition must not enable any producer.
      */
     int (*acquire)(void *,const struct a733_camera_capture_config *,uint64_t,uint64_t *);
-    /* Authenticate the retained global/analog/IOMMU tokens and assembled path.
+    /* Authenticate the retained global token and the assembled path.
      * LOCAL permits only this owner's selected receiver to configure its quiet
      * local PHY/parser. PACKETS permits only this sensor to emit into armed
      * SCAP/route/DMA0. No register mutation or producer enable in this callback.
@@ -134,10 +134,6 @@ struct a733_camera_capture {
  * the object but does not touch hardware. No allocations or hidden retries.
  */
 int a733_camera_capture_init(struct a733_camera_capture *,const struct a733_camera_capture_config *);
-/* Same controller path, explicit manual-power-removal retained lifetime.
- * All non-recovery physical admission requirements remain unchanged. */
-int a733_camera_capture_supervised_init(struct a733_camera_capture *,
-    const struct a733_camera_capture_config *);
 int a733_camera_capture_open(struct a733_camera_capture *,uint64_t deadline);
 /* Source-defined still-frame access while every resource stays reserved.
  * After actual CAPTURE_DONE, record receiver status without acknowledging it,
@@ -191,7 +187,7 @@ int a733_camera_capture_give(struct a733_camera_capture *,unsigned slot);
 int a733_camera_capture_stop(struct a733_camera_capture *,uint64_t deadline);
 /* One platform/MMIO/cache operation at most, plus nested monotonic clock reads.
  * READY transfers the NV16 Y/UV payloads to this caller, stride width each.
- * Global/analog/IOMMU tokens and mappings remain retained even after READY.
+ * The global token and IOMMU mappings remain retained even after READY.
  * No close-path restart, dispose, cancellation or automatic rollback; only the
  * retained readout can rearm. FAULT retains every unreleased sublease and the
  * global reservation; it performs no further I/O.

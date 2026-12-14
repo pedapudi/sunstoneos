@@ -228,14 +228,15 @@ _Static_assert(sizeof(struct a733_radio_station)==128,"station section");
  * data frame held for the chip's buffers, 2 an SD request in flight, 3 a frame queued and not held); the rest of the
  * window the owner ran. sent, received: frames put on the bus and received; refused: frames the adapter's queues
  * refused; holds_reserve, holds_cap: flow-control readings that held a frame at the buffer reserve or at the frame cap.
- * passes: the owner's calls of board_radio_poll, and us_poll the time spent in them; session_polls: the radio session
- * polls those passes made, and us_session the time spent in them (the transport, the SDIO host and the network service);
- * us_live, of that, proving the platform live on each session poll, and us_net in the network service. transfers: the
+ * passes: the owner's calls of board_radio_poll, and us_poll the time spent in them; station_polls: the radio driver's
+ * polls those passes made (a733_radio_poll), and us_station the time spent in them (the transport, the SDIO host and
+ * the network service); unused: always 0 (it held a per-poll liveness proof's time, which is gone); us_net, of
+ * us_station, the time in the network service. transfers: the
  * CMD53 writes that carried the sent frames (aic8800_data transfers), so sent / transfers is the frames per transfer.
  * A phase not reached is zero. */
 struct a733_radio_phase {
     uint32_t us_window,us_wait[4],sent,received,refused,holds_reserve,holds_cap;
-    uint32_t passes,session_polls,us_poll,us_session,us_live,us_net,transfers;
+    uint32_t passes,station_polls,us_poll,us_station,unused,us_net,transfers;
 };
 struct a733_radio_phases { struct a733_radio_phase phase[4]; };
 _Static_assert(sizeof(struct a733_radio_phases)==272,"phases section");
@@ -299,9 +300,9 @@ void a733_radio_report_release(struct a733_radio_report *);
  * enumeration, and the card's identity. Later stages keep what a caller has
  * already set. Copies only; no hardware access. */
 void a733_radio_report_platform(struct a733_radio_report *,const struct a733_radio_platform *);
-/* The session's failure site, when the platform decided none (its fail_site is zero): source line << 16 | 0x100 |
+/* The station's failure site, when the platform decided none (its fail_site is zero): source line << 16 | 0x100 |
  * stage. Call after a733_radio_report_platform. */
-void a733_radio_report_session_failure(struct a733_radio_report *,unsigned line,unsigned stage);
+void a733_radio_report_station_failure(struct a733_radio_report *,unsigned line,unsigned stage);
 /* Set the RSN summary (and head flags bit 11). */
 void a733_radio_report_rsn(struct a733_radio_report *,const struct a733_radio_rsn *);
 /* Set the fault site section (head flags bit 12) and the transport trace after it (bit 13); the first pair set is kept.

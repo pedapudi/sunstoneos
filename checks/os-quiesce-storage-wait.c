@@ -18,7 +18,9 @@
 #define PLATX(r) (r)
 static struct {struct {atomic_uint pmic_ready;} shared;} providers;
 static struct a733_mmc_platform platform;
-static struct a733_mmc_platform_config config={.deadline_us=5000000,.lifetime_deadline_us=60000000};
+/* As apps/os/os.h: a bound no operation reaches. */
+#define OS_NO_DEADLINE_US (UINT64_MAX/24u)
+static struct a733_mmc_platform_config config={.deadline_us=5000000};
 static struct sunxi_mmc_result result;
 static struct sunxi_mmc_card card={.card_hz=25000000,.bus_width=4};
 static uint64_t last_sector;
@@ -144,12 +146,12 @@ int main(int argc,char **argv)
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
     if(scenario>=14){
         /* The owner receives no interrupt. The timer recheck must collect a full-buffer read after a one-sector read's
-         * budget and inside its own, including one actual restart; at the lifetime deadline the read ends untaken. */
+         * budget and inside its own, including one actual restart; at the stop deadline the read ends untaken. */
         static uint8_t large[131072] __attribute__((aligned(64)));
         last_sector=8;last_count=(uint32_t)(buffer_bytes/512u);last_dma=large;
         const uint64_t one=read_attempt_us(1,SUNXI_MMC_BLOCK_BYTES),full=read_attempt_us(last_count,SUNXI_MMC_BLOCK_BYTES);
         assert(sizeof large==buffer_bytes&&one<105000u&&full>105000u);
-        if(scenario==16)config.lifetime_deadline_us=105000u;
+        if(scenario==16)closing=105000u;
         int ok=read_blocking(last_sector,last_count,last_dma);
         if(scenario==16)assert(!ok && !takes && !recoveries && starts==1 && clock_us==105000u);
         else {

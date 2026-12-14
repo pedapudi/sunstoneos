@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include "a733_clock_leases.h"
+#include "a733_fault_block.h"
 
 enum a733_usb_start_mode { A733_USB_ADOPT_REFERENCE=0, A733_USB_COLD_REFERENCE=1,
     A733_USB_ROM_DEVICE=2 };
@@ -41,18 +42,13 @@ struct a733_usb_failure {
 struct a733_usb_platform_ops {
     int (*now_us)(void *,uint64_t *);
     /* 1 authenticates the exact owner/handoff/token, persistent rail and sink
-     * session ownership, 24 MHz selected PHY reference and Device mappings. USB0 device,
+     * ownership, 24 MHz selected PHY reference and Device mappings. USB0 device,
      * EHCI and OHCI GIC INTIDs188/189/190 must be disabled with no active or
      * pending interrupt and no ISR executing or retaining controller access.
      * The same authority establishes
-     * independent recovery, external DMA exclusion/drain and USB0 reset safety.
-     * A supervised RAM-only USB0 PIO image may instead bind an explicit manual
-     * whole-board power-removal plan: retain every resource on uncertainty,
-     * never enable USB0 DMA, and never reuse this lifetime before confirmed
-     * removal of every board power source. This supplies no autonomous cutoff
-     * or live DMA-drain guarantee. Initial external DMA exclusion/drain and
-     * reset safety remain required. Host/source ports need separate authority.
-     * ROM_DEVICE additionally requires a supervised PIO ROM lifetime with no
+     * independent recovery (the armed WDT0's board reset), external DMA exclusion/drain and USB0 reset
+     * safety. Host/source ports need separate authority.
+     * ROM_DEVICE additionally requires no
      * prior undrained USB DMA, no concurrent ROM/firmware controller access,
      * and exclusive USB0 takeover authority. Active DMA is refused, never
      * stopped speculatively. The 150 ms detach interval is not bus-drain proof.
@@ -86,6 +82,9 @@ struct a733_usb_platform {
     uint64_t last_now, wait_until;
     a733_clock_mask_t shared, exclusive;
     uint32_t reference; /* Admitted gate/selector; retained through verification. */
+    /* CCU+0x1300, 0x1304, 0x1308, 0x130c and 0x1340 as the start found them, before the USB0 block reset: a
+     * diagnostic of what the boot handed over (a card boot, a FEL launch or a watchdog reset). */
+    uint32_t found[5];
     unsigned parent_mhz[3], stage, step, initialized, fault, held, wrote;
     struct a733_usb_failure failure;
     uintptr_t last_address;
@@ -93,6 +92,9 @@ struct a733_usb_platform {
     uint32_t last_observed;
     unsigned last_observed_valid,io_busy,poll_writes,writes_attempted,writes_completed;
     int last_callback_result;
+    unsigned opened; /* this start has put USB0 through reset itself: a fault then resets and gates it */
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to USB0's own resets and gates */
 };
 /* Zero once. Objects/config/ops/registry are private, disjoint and live until
  * disposal. Callbacks are bounded and non-reentrant, return exactly 1 on

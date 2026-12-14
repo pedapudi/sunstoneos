@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Execute the linked return of a faulted G2D service (apps/os/g2d.c) through the production quiesce registry.
 
-The image's own os_quiesce_register, os_quiesce_step_to over every class (os_quiesce_step, which the image inlines
-into its one caller) and G2D quiesce step run under AArch64 emulation, with the G2D
+The image's own os_quiesce_register, os_quiesce_step_to over every class and G2D quiesce step run under AArch64 emulation, with the G2D
 owner task run between supervisor passes as its task would be. The CCU, PCK1 and G2D registers are modeled as
 plain registers, and register access passes the image's own Device-mapping check. The distributor calls that mask
 INTID 83 (gicv3_spi_mask, gicv3_spi_masked) report the line masked. Time advances 10 ms per
@@ -296,7 +295,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         owner_pass()
     start, results, events = state['time'], [], None
     while state['time'] - start < BOUND_US:
-        result = call(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_TERMINALS'], 0) & 0xffffffff
+        result = call(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0) & 0xffffffff
         results.append(result)
         if result == QUIESCE['DONE']:
             break
@@ -307,7 +306,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
             cores = TwoCores(uc, shared, SENTINEL)
             enter(task, 0, stack=STACKS + 0x40000)
             writer = uc.context_save()
-            enter(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_TERMINALS'], 0)
+            enter(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0)
             reader = uc.context_save()
             events = cores.run(writer, reader, schedule, lambda: state['slice_done'],
                                lambda: uc.reg_read(UC_ARM64_REG_PC) == SENTINEL)
@@ -328,7 +327,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         call(task, 0, stack=STACKS + 0x40000)
         assert state['slice_done'] and get(field('request')) == steps['DONE'], (name, 'the run was not answered')
         result = int.from_bytes(uc.mem_read(field('result'), 4), 'little', signed=True)
-        results.append(call(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_TERMINALS'], 0) & 0xffffffff)
+        results.append(call(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0) & 0xffffffff)
         run = {'result': result, 'before': before,
                'after': (get(field('dev.fault_step')), get(field('dev.fault_value')), get(field('dev.phase')))}
     posted = None

@@ -38,7 +38,7 @@ rate that boot firmware left and does not program it.
 | DSU (L3) | 494 | 1274 at 1000 mV | Not stated | 2.6× below; no SunstoneOS DSU control |
 | GPU | 1008 at 960 mV | 1008 at 960 mV | Not stated | None |
 | NPU | 492 at 800 mV (852 profile exists) | 852 at 800 mV | Not stated; the table's highest row for any bin is 1188 | 1.7× below until the 852 default merges |
-| Video engine, JPEG | Decoder: 624, its cold start programs PLL_VE0. Encoder: session-supplied from an inherited PLL | 624 at 800 mV | Not stated | Decoder at the vendor rate in software, not run on a board; encoder needs a cold start |
+| Video engine, JPEG | Decoder: 624, its cold start programs PLL_VE0. Encoder: 624, the OS encoder's start programs PLL_VE1 (`apps/os/video_encode.c`) | 624 at 800 mV | Not stated | Decoder at the vendor rate in software, not run on a board; encoder needs a cold start |
 | Display engine | 600 | 600 | 696 for 4K output (manual note) | None |
 | G2D | 300 from `53f2f75c`; 100 before | 300 | Not stated | None |
 | DRAM | 2040, P-state 0 | 2040 for this board's strap | 2400 (LPDDR5) | None against the vendor; 15% below the SoC limit |
@@ -101,11 +101,11 @@ first board step: CPU-B to 1404 MHz at 800 mV with the A76 cores off.
 | --- | --- | --- | --- | --- |
 | GPU | 1008: PLL_GPU0 N=84, P0=2 (`0xe9105300` locked), GPU clock `0x80000000`; DCDC4 960 mV (`include/a733_gpu_opp.h:12-18`, `drivers/gpu/a733_gpu_power.c:22-25`) | 1008 at 960 mV, the node's `vfdefault` (dtsi:4736-4739). The vf0400 column lists 900 mV (dtsi:4751), but the vendor kernel tree carries no speed-bin map for the GPU, so its driver takes `vfdefault` ([GPU power](gpu-power.md)) | Not stated; UM 4.1.3.2 gives PLL_GPU0 a 1.8 GHz typical VCO | None |
 | NPU | 492: PLL_NPU N=82, P0=4 at 800 mV, the startup default (`drivers/npu/a733_npu_startup.c:14-28`). 852 (N=71, P0=2) is a second profile, which today only `apps/npu-convolution` selects | 852 at 800 mV (vf.dtsi:2069-2091, vf0400 at 2077 and 2087). The 1008 MHz row has no vf0400 entry (vf.dtsi:2093) | Not stated. Rows up to 1188 exist for other bins (vf.dtsi:2133) | 1.7×. `work/npu-job-overhead-1025`, in review, makes 852 the default |
-| Video decoder, encoder and JPEG encoder | The decoder's cold start at the vendor point programs PLL_VE0 to N=78, P0=3 and runs the module at 624 ([video PLL design](designs/video-pll.md)). Other configurations, and the encoder, derive the rate from a running PLL_VE0 or PLL_VE1 and require it to equal the session's value, at most 720. The board leaves both PLLs disabled (dump: `0x41305a00`, `0x41205600`) | 624 at 800 mV (vf.dtsi:2169-2172) | Not stated; UM 4.1.3.2 gives PLL_VE a 1.872 GHz typical VCO, which divides to 624 | Decoder: vendor rate, board-run. Encoder: cold start at the vendor rate host-modeled ([design](designs/video-encode.md)), no board run |
+| Video decoder, encoder and JPEG encoder | The decoder's cold start at the vendor point programs PLL_VE0 to N=78, P0=3 and runs the module at 624 ([video PLL design](designs/video-pll.md)). Other configurations derived the rate from a running PLL_VE0 or PLL_VE1 and required it to equal the value their launch named, at most 720; the OS encoder now programs PLL_VE1 to 624 at its start (`apps/os/video_encode.c`). The board leaves both PLLs disabled (dump: `0x41305a00`, `0x41205600`) | 624 at 800 mV (vf.dtsi:2169-2172) | Not stated; UM 4.1.3.2 gives PLL_VE a 1.872 GHz typical VCO, which divides to 624 | Decoder: vendor rate, board-run. Encoder: cold start at the vendor rate host-modeled ([design](designs/video-encode.md)), no board run |
 | ISP and CSI | 324 each, from PLL_VIDEO0 4X (`drivers/clock/a733_media_clock.c:120-122`) | 324 each on this board (dts:3626-3627); the SoC tree gives 600 and 540 (dtsi:2567-2568) | Not stated | None for this board |
 | Display engine | 600 from PLL_DE 3X (`a733_media_clock.c:124-126`) | 600 from PLL_DE 3X (dtsi:3764-3766, dts:2715) | UM 4.1.4.3: 696 when DE drives 4K | None at the vendor rate |
 | TCON and HDMI | Pixel clock 74.25 or 148.5 from the HDMI TOP PLL at a 24 MHz oscillator; 73.9375 or 147.875 at the board's 26 MHz ([HDMI](hdmi.md)) | Mode-dependent | 4K at 60 fps (DS:30) | Modes above 1080p are not implemented; the 26 MHz rows run 0.42% slow |
-| G2D | 300: PERI0_300M ÷ 1, fixed by the session check (`include/a733_g2d.h`, `apps/g2d/admission.c`); 100 before `53f2f75c` | 300 (dtsi:3383-3384) | Not stated | None ([MBUS and G2D design](designs/mbus-restore.md)) |
+| G2D | 300: PERI0_300M ÷ 1, fixed by the OS's module check (`G2D_MODULE_WORD` in `apps/os/g2d.c`); 100 before `53f2f75c` | 300 (dtsi:3383-3384) | Not stated | None ([MBUS and G2D design](designs/mbus-restore.md)) |
 | Deinterlacer | 300: PERI0_600M ÷ 2 (`apps/deinterlace/admission.c:24`) | 300 (dtsi:3364) | DS:1299: 500 for 1080p60 YUV420, 550 for YUV422 with every function | None against the vendor |
 
 ### Memory and buses
@@ -346,7 +346,7 @@ GPU and NPU clock and voltage changes and the microSD 1.8 V switch.
    - *Reference:* boot0's value `0x81000000`, the ROM's live-change sequence
      at `0x2084`, and the manual's maximum and divider-first rule (UM 4.1.4.3).
    - *Change:* every EL3 entry restores `0x81000000` when it finds the ROM's
-     `0x84000000`; session fabric records name 600 MHz.
+     `0x84000000`; the session fabric records of that time named 600 MHz.
    - *Approval:* a clock-only change, which the coordinator directed under the
      performance policy.
    - *Board run:* the refrozen dump's reads A and B and the returning image's
@@ -368,18 +368,18 @@ GPU and NPU clock and voltage changes and the microSD 1.8 V switch.
    - *Board run:* the ShuffleNetV2 timing with MBUS held at 600 MHz.
 4. **G2D to 300 MHz.** Implemented in `53f2f75c`.
    - *Reference:* dtsi:3383-3384.
-   - *Change:* PERI0_300M ÷ 1 in the G2D session check and module write.
+   - *Change:* PERI0_300M ÷ 1 in the G2D module check and module write.
    - *Approval:* a clock-only change, which the coordinator directed.
    - *Board run:* the G2D application with identical output digests at 100 and
      300 MHz.
 5. **Video engine and JPEG at 624 MHz.**
    - *Reference:* vf.dtsi:2169-2172.
    - *Change:* the decoder's cold start programs PLL_VE0 for 624 MHz, and the
-     HEVC and encoder session producers default to it ([video PLL design](designs/video-pll.md)).
+     HEVC and encoder launch producers of that time defaulted to it ([video PLL design](designs/video-pll.md)).
      The encoder first needs a cold start.
    - *Approval:* the coordinator directed it.
    - *Board run:* the PLL table alone through FEL, then a JPEG decode at
-     624 MHz once its session's physical evidence exists.
+     624 MHz once its physical evidence exists.
 6. **microSD SDR104 at 150 MHz.**
    - *Reference:* dts:1637, 1644.
    - *Change:* none; it is built.

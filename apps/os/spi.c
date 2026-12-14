@@ -62,13 +62,12 @@ static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(spi, owner_tcb);
 
 /* --- the engine's access ------------------------------------------------------------------------------------------- */
-static int admit(void *c,const struct a733_spi_format *f,const struct a733_spi_plan *p){(void)c;(void)f;(void)p;return 1;}
 static int read32(void *c,uintptr_t a,uint32_t *v){(void)c;*v=os_owner_rd(a);return 1;}
 static int write32(void *c,uintptr_t a,uint32_t v){(void)c;os_owner_wr(a,v);return 1;}
 static int read8(void *c,uintptr_t a,uint8_t *v){(void)c;*v=a733_mmio_read8(a);return 1;}
 static int write8(void *c,uintptr_t a,uint8_t v){(void)c;a733_mmio_write8(a,v);return 1;}
 static int now(void *c,uint64_t *t){(void)c;*t=sunstone_deadline_now_us();return 1;}
-static const struct a733_spi_ops engine_ops={admit,read32,write32,read8,write8,now};
+static const struct a733_spi_ops engine_ops={read32,write32,read8,write8,now};
 
 /* --- interrupt ------------------------------------------------------------------------------------------------------ */
 /* The sources the running transfer still needs. Level sources are cleared first: each re-asserts while its FIFO
@@ -120,7 +119,6 @@ static int stop(struct port *p)
 static int bring_up(struct port *p,const struct a733_spi_format *format)
 {
     const uint64_t until=os_owner_now_us()+64u*p->plan.divisor/24u+10u;
-    SS_STACK_TABLE(a733_spi_ops.admit,engine_ops,admit);
     SS_STACK_TABLE(a733_spi_ops.read32,engine_ops,read32);
     SS_STACK_TABLE(a733_spi_ops.write32,engine_ops,write32);
     SS_STACK_TABLE(a733_spi_ops.read8,engine_ops,read8);

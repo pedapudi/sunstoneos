@@ -227,19 +227,14 @@ int aic8800_transport_load_firmware(struct aic8800_sdio_transport *,
                                   struct aic8800_firmware *, uint64_t deadline);
 /* Attach a zero-initialized runtime after START_CONFIRMED under uninterrupted
  * power/reset and exclusive ownership. Imports any retained early challenge.
- * The lease deadline bounds ongoing receive, including consumer backpressure.
+ * The deadline bounds ongoing receive, including consumer backpressure; the
+ * radio passes A733_RADIO_NO_DEADLINE (each operation has its own bound).
  * There are no arbitrary application commands or implicit Wi-Fi/HCI readiness.
  */
 int aic8800_transport_start_runtime(struct aic8800_sdio_transport *,
                                   struct aic8800_runtime *, uint64_t deadline);
-/* Lease extension with one bounded clock observation, only between aggregates,
- * with no pending controller request, held record, or unfinished binding action.
- * Caller reaffirms continued awake platform ownership. Expired leases cannot be
- * revived: renewal checks the old deadline against the shared clock.
- */
-int aic8800_transport_renew_runtime(struct aic8800_sdio_transport *, uint64_t deadline);
 /* Normal D80 management initialization, then separately admitted passive scan.
- * Both admissions require idle runtime ownership and a deadline within its lease.
+ * Both admissions require idle runtime ownership and a deadline within the runtime's.
  * A late binding challenge runs before the next Wi-Fi command; an outstanding
  * Wi-Fi confirmation is drained first. No RF permission follows from these APIs.
  */
@@ -258,7 +253,7 @@ int aic8800_transport_take_scan(struct aic8800_sdio_transport *, struct aic8800_
  * buffer CMD53 then borrows through completion or fault. One TX and one RX are retained;
  * ordinary TX completion means bus transfer only. EAPOL additionally waits for
  * firmware status; its ACK bit is reported separately from transfer completion.
- * Pending TX excludes connect/disconnect/lease renewal. Unsolicited link loss
+ * Pending TX excludes connect/disconnect. Unsolicited link loss
  * faults the owner and retains uncertain TX. No automatic retry/disposal.
  */
 int aic8800_transport_start_data(struct aic8800_sdio_transport *, struct aic8800_data *);
@@ -308,7 +303,7 @@ void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *);
 int aic8800_transport_event_work(const struct aic8800_sdio_transport *,uint64_t now);
 uint64_t aic8800_transport_event_deadline(const struct aic8800_sdio_transport *,uint64_t now);
 /* Serialized owner query for a drained runtime/data boundary. No authority or
- * deadline extension; permits session attachment to retry transient activity
+ * deadline extension; permits the network's attachment to retry transient activity
  * before consuming supplicant or socket-service private storage. */
 int aic8800_transport_attachment_ready(const struct aic8800_sdio_transport *);
 #endif

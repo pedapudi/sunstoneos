@@ -22,7 +22,7 @@ RETURN_ROM = 0x0503  # SUNSTONE_CRUMB_RETURN_ROM: value is the WDT0 mode after t
 EL3_STOP = 0x0111    # SUNSTONE_CRUMB_EL3_STOP: value is min(status, 15) << 12 | detail & 0xfff
 FAIL_LEVEL = 0xb     # SUNSTONE_CRUMB_FAIL_LEVEL: the first board failure, from EL0 or EL1
 FAIL_LEVEL_SECOND = 0xc  # SUNSTONE_CRUMB_FAIL_LEVEL_SECOND: a device failure that followed an application failure
-CUTOFF = 0x73c       # cpu-return fail_cutoff(): the session reached the supervisor's cutoff without a return request
+CUTOFF = 0x73c       # older images' cpu-return fail_cutoff(): no return request before the supervisor's cutoff
 NPU_RETIREMENT_FAILED = 0x75f  # application ss_finish: the NPU retirement wait gave up before the cutoff
 # OS_NPU_STATE_* of apps/os/npu.h, bit by bit (os_npu_retirement_state).
 NPU_RETIREMENT_STATE = ('report not published', 'report not stopped', 'report retains a failure', 'os_npu_stopped false',
@@ -412,7 +412,7 @@ def board_failure(words, defines, elf):
         aux = record['aux']
         board_stages = ('STARTING', 'CONNECTING', 'SECURING', 'ONLINE', 'SCANNING', 'SCANNED', 'SHUTTING_DOWN', 'DOWN')
         recovers = ('NONE', 'PARK', 'DISCONNECT', 'RETIRE', 'FINISH', 'BACKOFF', 'SCAN', 'CONNECT', 'SECURITY', 'RESUME')
-        session_stages = ('PLATFORM', 'ADOPT', 'SETUP', 'IDENTITY', 'FIRMWARE', 'START_RUNTIME', 'DISPATCH',
+        station_stages = ('PLATFORM', 'ADOPT', 'SETUP', 'IDENTITY', 'FIRMWARE', 'START_RUNTIME', 'DISPATCH',
                           'WIFI', 'DATA', 'MANAGEMENT', 'NETWORK', 'BOOTSTRAP', 'ENUMERATED')
         transport_errors = ('NO_ERROR', 'HOST_ERROR', 'TIMEOUT', 'SETUP_ERROR', 'RX_BOUNDS',
                             'UNSUPPORTED_IRQ', 'MESSAGE_ERROR', 'FIRMWARE_ERROR', 'RUNTIME_ERROR',
@@ -440,8 +440,8 @@ def board_failure(words, defines, elf):
             recover=rec, recover_name=recovers[rec] if rec < len(recovers) else 'UNKNOWN',
             board_stage=bstage, board_stage_name=board_stages[bstage] if bstage < len(board_stages) else 'UNKNOWN',
             stop_requested=bool(aux >> 13 & 1), deadline_expired=bool(aux >> 14 & 1),
-            session_fail_line=sline, session_stage=sstage,
-            session_stage_name=session_stages[sstage] if sstage < len(session_stages) else 'UNKNOWN',
+            station_fail_line=sline, station_stage=sstage,
+            station_stage_name=station_stages[sstage] if sstage < len(station_stages) else 'UNKNOWN',
             transport_error=terr,
             transport_error_name=transport_errors[terr] if terr < len(transport_errors) else 'UNKNOWN',
             wifi_error=werr, wifi_error_name=wifi_errors[werr] if werr < len(wifi_errors) else 'UNKNOWN',
@@ -575,7 +575,7 @@ def decode(words, epoch, elf=None):
             result['last']['status'] = v >> 12 if v >> 12 < 15 else '15 or more'
             result['last']['detail'] = hex(v & 0xfff)
             d = v & 0xfff
-            # the supervisor's stops of a return (apps/os/cpu-return.c, cpu-return-step.h)
+            # the supervisor's stops in older images' records (their cpu-return-step.h); no current image emits these
             named = {0x736: 'bounded(): the session deadline passed', 0x744: 'bounded(): board.fatal is set (no NPU record)',
                      0x741: 'devices not ready in a normal return', 0x742: 'the failure return took longer than 3 s',
                      0x73c: 'no return request before the cutoff'}.get(d)
@@ -659,7 +659,7 @@ def decode(words, epoch, elf=None):
         if f['group'] == 'radio':
             detail = (f"host {f['host_state_name']} prepare_fail {f['prepare_fail_name']} error {f['host_error_name']}"
                       if 'prepare_fail_name' in f else
-                      f"session line {f['session_fail_line']} stage {f['session_stage_name']}")
+                      f"station line {f['station_fail_line']} stage {f['station_stage_name']}")
             text += (f"; radio platform stage {f['platform_stage']}, board stage {f['board_stage_name']}, "
                      f"recover {f['recover_name']}, stop_requested={f['stop_requested']}, "
                      f"deadline_expired={f['deadline_expired']}, {detail}, transport {f['transport_error_name']}, "

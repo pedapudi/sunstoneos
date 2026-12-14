@@ -27,7 +27,7 @@ def main():
     a=p.parse_args();root=Path(__file__).resolve().parents[1]
     a.output.mkdir(parents=True,exist_ok=False);snapshot=a.output/'source';snapshot.mkdir()
     paths=['include/a733_usb_platform.h','include/a733_clock_reference.h','include/a733_usb_platform_native.h','include/a733_clock_leases.h',
-           'include/a733_power_authority.h','include/a733_range.h','include/sunstone_stack_callbacks.h',
+           'include/a733_power_authority.h','include/a733_range.h','include/sunstone_stack_callbacks.h','include/a733_fault_block.h','include/a733_fault_order.h',
            'drivers/usb/a733_usb_platform.c','drivers/usb/a733_usb_platform_native.c',
            'drivers/clock/a733_clock_leases.c','checks/a733-usb-platform.c','checks/a733-usb-rom-handoff.c','checks/a733-usb-platform.py']
     hashes={}
@@ -117,7 +117,13 @@ __usbc_otg_t h={0};cell=old;USBC_Phyx_Write(&h,0x188);return cell;}
     writecase(0x02003340,0x20000005,0x21000005,1)
     writecase(0x02003340,0xa0000005,0xa1000005,0)
     writecase(0x02003304,0x20000000,0x21000100,1)
-    writecase(0x02003304,0x21000100,0x20000000,0)
+    writecase(0x02003304,0x21000100,0x20000000,1)
+    writecase(0x02003304,0x21110111,0x20000000,1)
+    writecase(0x02003304,0x20000000,0x20000001,0)
+    writecase(0x02003304,0x20000000,0x20010000,0)
+    writecase(0x02003300,0xd0000000,0x10000000,1)
+    writecase(0x02003300,0x10000000,0x50000000,1)
+    writecase(0x02003300,0x10000000,0x90000000,0)
     writecase(0x02003304,0x21000100,0x20000100,1)
     writecase(0x04100040,0x01400360,0x01400320,1)
     writecase(0x04100040,0x01400020,0x01400060,0)

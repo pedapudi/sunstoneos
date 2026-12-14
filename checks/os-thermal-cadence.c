@@ -32,8 +32,8 @@ static int32_t temperature;
 int a733_counter_clock_now(void *v,uint64_t *out){(void)v;*out=model_time;return 1;}
 int board_live(void *v){(void)v;return 1;}
 uint32_t board_live_refusal(void){return 0;}
-/* This fixture measures normal service cadence before any return claim. The
- * real registry must leave thermal faults on their ordinary board-fail path. */
+/* This fixture measures normal service cadence before any return claim. Outside a stop the real registry keeps a
+ * thermal fault as the service's own record; only a CRITICAL reading fails the board. */
 int os_stop_requested(void){return 0;}
 /* No stop begins at CRITICAL here: the fault takes its board-fail path (apps/os/cpu-return.c os_stop_critical). */
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller){(void)site;(void)value;(void)caller;return 0;}
@@ -100,6 +100,7 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
         memset(&board,0,sizeof(board));memset(cadence_state,0,sizeof(cadence_state));
         memset(cadence_report,0,sizeof(cadence_report));
         thermal_record_origin_us=0;
+        atomic_store_explicit(&thermal_quiesce.fault_state,0,memory_order_relaxed);thermal_quiesce.visited=0;
         clock_busy=0;reads=clocks=failures=read_fault=0;last_fail_value=0;read_delay=0;poll_ready=0;rearm_ok=1;temperature=40000;valid_mask=31;
         thermal.handle=xTaskGetCurrentTaskHandle();thermal.active=1;thermal.masked=1;
         thermal.driver.initialized=1;
@@ -132,7 +133,9 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
     else if(op==14){rearm_ok=0;thermal.masked=1;}
     else if(op==15)read_fault=(unsigned)value;
     else if(op==17){thermal.driver.fault=1;thermal.driver.fault_site=(uint32_t)value;atomic_store_explicit(&providers.shared.clocks.failed,1,memory_order_release);}
-    else if(op==16)result=(int)last_fail_value;
+    /* The failure value: the thermal service's own record where the registry holds one (a fault outside a stop), else
+     * the board's. */
+    else if(op==16)result=(int)(os_quiesce_recorded(&thermal_quiesce)?thermal_quiesce.value:last_fail_value);
     cadence_state[0]=atomic_load_explicit(&readings.count,memory_order_acquire);
     cadence_state[1]=readings.next;cadence_state[2]=reads;cadence_state[3]=clocks;
     cadence_state[4]=failures;cadence_state[5]=thermal.active;
@@ -140,8 +143,9 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
     cadence_state[8]=(uint64_t)os_thermal_throttled();
     cadence_state[9]=thermal.next_read;cadence_state[10]=thermal_record_origin_us;
     cadence_state[11]=model_time;
+    /* No stop runs here: a thermal fault outside one is recorded as the thermal service's "no device" (fault_state) and
+     * leaves the stop's result PENDING (apps/os/quiesce.c os_quiesce_fault_at). */
     if(os_quiesce_requested(&thermal_quiesce)||os_quiesce_result(&thermal_quiesce)!=OS_QUIESCE_PENDING||
-       atomic_load_explicit(&thermal_quiesce.fault_state,memory_order_acquire)||
        atomic_load_explicit(&thermal_stop_authorized,memory_order_acquire))abort();
     return result;
 }

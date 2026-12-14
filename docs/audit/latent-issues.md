@@ -1,5 +1,7 @@
 # Latent issues
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 This document lists confirmed defects in SunstoneOS at commit 70a4e63
 (branch `audit/integration`), ordered from high to low severity. Each entry
 gives the symptom, the root cause with links to the code, a concrete failure
@@ -541,7 +543,7 @@ launch is expected to stop during preload, before the image runs, and
 quarantine the board.
 
 **Root cause.** `transaction()` in
-[check-a733-smp-supervised.py:333](../../tools/check-a733-smp-supervised.py#L333)
+check-a733-smp-supervised.py:333
 runs every `sunxi-fel` invocation with `timeout=15`. `preload` sends each
 segment as one invocation that writes the whole extent and reads it back
 ([check-a733-smp.py:253](../../tools/check-a733-smp.py#L253)). The mimus
@@ -678,7 +680,7 @@ watchdog qualification.
 
 **Failure scenario.** If the Secure PMR resets below 0x80, the tick and SGI0
 are never delivered. The deadline is checked only inside the IRQ handler
-([platform/a733-smp/platform.c:108](../../platform/a733-smp/platform.c#L108)),
+(platform/a733-smp/platform.c:108),
 so the image hangs until the external watchdog resets the board and records no
 result. Separately, a contended EL0 `WFE` may trap with exception class 0x01
 into the abort loop.
@@ -747,7 +749,7 @@ SDXC card, leaving a started write, retained resources and a host intent with
 no result. Recovery needs a new qualified backup and restore session.
 
 **Root cause.** Each request gets `operation_deadline = now + min(remaining,
-1 s)` ([a733_storage_update.c:112](../../drivers/storage/a733_storage_update.c#L112)).
+1 s)` (a733_storage_update.c:112).
 A WRITE chunk carries two sectors, each a separate CMD24 followed by CMD13
 polling through programming, and the verify read must finish by the same
 deadline. SDXC cards may stay write-busy for 500 ms per block; Linux allows
@@ -792,7 +794,7 @@ a record is held, the transport does not drain the aggregate
 so the runtime step that promotes the supplicant to AUTHORIZED never runs, and
 `attachment_ready` (which requires no held record) stays false. The reconnect
 path already discards such frames
-([a733_radio_session.c:136](../../drivers/net/a733_radio_session.c#L136)).
+([a733_radio_session.c:136](../../drivers/net/a733_radio.c)).
 
 **Failure scenario.** The access point sends a broadcast ARP or mDNS frame
 that the firmware places after the SET_CONTROL_PORT confirmation in the same
@@ -1044,7 +1046,7 @@ applications generate launchers with the wrong deadline, magic or version, and
 preparation still succeeds.
 
 **Root cause.** Each board-derived application builds its SRAM launcher by
-reading [launch.c](../../platform/a733-smp-supervised/launch.c) and chaining
+reading launch.c and chaining
 Python `str.replace` calls for the request magic, request and contract
 versions, session-size admission and the 20 s to 60 s deadline
 (apps/monitor/prepare.py:55-57,
@@ -1701,7 +1703,7 @@ measured, so a computed budget is premature.
 **Root cause.** `session_node()` maps ENOENT and ENODEV to absent
 ([usb-access.py:158](../../tools/usb-access.py#L158)), but callers then call
 `access.identity(candidate)` again without that mapping
-([check-a733-smp-supervised.py:346](../../tools/check-a733-smp-supervised.py#L346),
+(check-a733-smp-supervised.py:346,
 [a733-returning-host.py:50](../../tools/a733-returning-host.py#L50), and about
 a dozen other tools).
 

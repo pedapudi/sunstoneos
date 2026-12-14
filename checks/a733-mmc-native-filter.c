@@ -33,9 +33,6 @@ int a733_platform_lock_enter(struct a733_platform_locks *l, enum a733_platform_l
 void a733_platform_lock_leave(struct a733_platform_locks *l, enum a733_platform_lock k) { (void)l; (void)k; }
 int a733_platform_lock_retain(struct a733_platform_locks *l, enum a733_platform_lock k) { (void)l; (void)k; return 1; }
 _Noreturn void platform_panic(const char *file, unsigned line) { fprintf(stderr, "platform panic %s:%u\n", file, line); abort(); }
-int a733_storage_update_mmio(const struct a733_storage_update *u, uintptr_t a, uint32_t v) { (void)u; (void)a; (void)v; return 0; }
-int a733_storage_update_fifo(const struct a733_storage_update *u, uintptr_t a, unsigned c) { (void)u; (void)a; (void)c; return 0; }
-int a733_storage_update_owned(const struct a733_storage_update *u, const struct a733_mmc_platform *p) { (void)u; (void)p; return 0; }
 
 #define EXACT ((1u << 31) | (1u << 13) | (1u << 12) | (1u << 10) | (1u << 9) | (1u << 8) | (1u << 6) | 25u)
 

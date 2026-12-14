@@ -1,5 +1,7 @@
 # Performance optimizations
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 This report lists performance changes for SunstoneOS on the Orange Pi Zero 3W
 (Allwinner A733). It is ordered by impact on the project goal in
 [docs/goal.md](../goal.md): complete warm mimus speech recognition in at most
@@ -1023,7 +1025,7 @@ fires once per terminal transition.
 
 **Finding:** `dma-iommu-8` (low).
 **Files:** [platform/a733/dma_native.c](../../platform/a733/dma_native.c),
-[platform/a733/dma_pool_session.c](../../platform/a733/dma_pool_session.c),
+[platform/a733/a733_dma_pool.c](../../platform/a733/a733_dma_pool.c),
 [arch/aarch64/device_memory.c](../../arch/aarch64/device_memory.c),
 [drivers/dma/dma_memory.c](../../drivers/dma/dma_memory.c).
 
@@ -1168,8 +1170,8 @@ step.
 
 **Finding:** `storage-5` (medium).
 **Files:** platform/a733-storage-maintenance/session.c,
-[include/a733_storage_update.h](../../include/a733_storage_update.h),
-[drivers/storage/a733_storage_update.c](../../drivers/storage/a733_storage_update.c),
+include/a733_storage_update.h,
+drivers/storage/a733_storage_update.c,
 `tools/storage-update.py` (retired 2026-12-13).
 
 **Current behavior.** The maintenance image is the only one allowed to write.
@@ -1265,7 +1267,7 @@ mass-storage enumeration plus a 64-sector read before and after.
 
 **Finding:** `radio-net-2` (medium).
 **Files:** apps/os/main.c,
-[drivers/net/a733_radio_session.c](../../drivers/net/a733_radio_session.c),
+[drivers/net/a733_radio.c](../../drivers/net/a733_radio.c),
 [drivers/net/aic8800_sdio_transport.c](../../drivers/net/aic8800_sdio_transport.c),
 [drivers/storage/sunxi_sdio.c](../../drivers/storage/sunxi_sdio.c).
 
@@ -1681,7 +1683,7 @@ renewal window.
 **Findings:** `security-misc-11` (low), `supervisor-apps-11` (low).
 **Files:** [drivers/storage/storage_digest.c](../../drivers/storage/storage_digest.c),
 [apps/mimus/native.c](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/apps/mimus/native.c),
-[platform/a733-smp/launch.c](../../platform/a733-smp/launch.c).
+platform/a733-smp/launch.c.
 
 **Current behavior.** `a733_smp_diagnostic_start` hashes the whole input bundle
 (14,346,688 bytes for the bench bundle, up to 32 MiB) before inference can earn

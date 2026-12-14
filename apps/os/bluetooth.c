@@ -364,8 +364,8 @@ extern struct board_radio *os_board_radio(void);
 static int module_ready(void)
 {
     struct board_radio *r=os_board_radio();
-    return r&&!atomic_load_explicit(&r->failed,memory_order_acquire)&&!r->platform.fault&&!r->session.fault&&
-        r->session.firmware.state==AIC8800_FW_START_CONFIRMED&&r->session.firmware.bt_patch_applied;
+    return r&&!atomic_load_explicit(&r->failed,memory_order_acquire)&&!r->platform.fault&&!r->station.fault&&
+        r->station.firmware.state==AIC8800_FW_START_CONFIRMED&&r->station.firmware.bt_patch_applied;
 }
 /* H4's binding check, before every transport step: the module still runs and the port is still this lifetime's. */
 static int binding_current(void *context,uint64_t firmware,uint64_t uart)
@@ -546,7 +546,7 @@ static void open_port(void)
 {
     const struct a733_uart_port_data *d=a733_uart_port_data(PORT);
     const uint64_t limit=lease_now()+SETTLE_US,wall=now_us()+SETTLE_US;
-    const uint32_t baud=os_board_radio()->session.firmware.config.bluetooth_baud;
+    const uint32_t baud=os_board_radio()->station.firmware.config.bluetooth_baud;
     const int faster=baud!=AIC8800_BT_UART_VENDOR_BAUD;
     const uint32_t clock_hz=16u*baud;
     bt.status.open_us=now_us();
@@ -1615,7 +1615,7 @@ void os_bluetooth_poll(void)
         }
         else{
             struct board_radio *r=os_board_radio();
-            if(r&&(atomic_load_explicit(&r->failed,memory_order_acquire)||r->platform.fault||r->session.fault)){
+            if(r&&(atomic_load_explicit(&r->failed,memory_order_acquire)||r->platform.fault||r->station.fault)){
                 note(F_RADIO,0);bt.phase=CLOSED;publish(SS_BLUETOOTH_FAILED);
             }
         }

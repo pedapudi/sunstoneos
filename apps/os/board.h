@@ -22,9 +22,9 @@ _Static_assert(sizeof(struct board_radio_profile)==BOARD_RADIO_PROFILE_BYTES &&
 _Static_assert(offsetof(struct board_radio_profile,platform)==184 &&
     offsetof(struct a733_radio_platform_config,handoff)==8 &&
     offsetof(struct a733_radio_platform_config,deadline_us)==16 &&
-    offsetof(struct a733_radio_platform_config,lifetime_deadline_us)==24 &&
-    offsetof(struct board_radio_profile,ce)==336 && offsetof(struct a733_ce_config,handoff)==8 &&
-    offsetof(struct a733_ce_config,deadline_us)==24 &&
+    offsetof(struct a733_radio_platform_config,reserved)==24 &&
+    offsetof(struct board_radio_profile,ce)==336 && offsetof(struct a733_ce_config,reserved0)==8 &&
+    offsetof(struct a733_ce_config,reserved1)==24 &&
     offsetof(struct board_radio_profile,bootstrap_deadline_us)==1232 &&
     offsetof(struct board_radio_profile,startup_deadline_us)==1288 &&
     offsetof(struct board_radio_profile,client_deadline_us)==1320,"offline relative-profile fields");
@@ -68,7 +68,7 @@ void board_fail_note(uint32_t site,uint32_t value,const void *caller);
 /* Why board_live() is false: bit 28 board.fatal (the OS has no end time);
  * bits 27:0 the counter in ms. */
 uint32_t board_live_refusal(void);
-/* Resident lifetime. Each listed service calls board_service_progress after
+/* Watchdog renewal. Each listed service calls board_service_progress after
  * every bounded iteration of its loop; recording is one atomic store, safe at
  * EL0. The supervising task calls board_resident_renew every 20 ms with the
  * loader's first watchdog expiry in counter ticks; it renews the armed
@@ -98,9 +98,6 @@ void board_usb0_task(void *);
 void board_host_task(void *);
 static inline int board_usb0_enabled(void){return 1;}
 #ifdef SUNSTONE_BOARD_APPLICATION
-#ifndef SUNSTONE_BOARD_SUPERVISED
-#error Board application hooks require supervised startup
-#endif
 /* Fixed image-owned callbacks, not dynamically registered extensions
  * (apps/os/start.c). Match exact task entry/context pairs. pins runs before
  * provider construction; start runs after shared task binding. Both run

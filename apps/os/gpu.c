@@ -1,4 +1,4 @@
-/* OS GPU device ownership, thermal transitions and returning-image proof.
+/* OS GPU device ownership, thermal transitions and the stop's retirement proof.
  * Application programs and data leases enter through gpu_queue.h. */
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_accel_obs.h"
@@ -60,7 +60,7 @@ static struct {
     struct pvr_compute_queue *component;
     /* Set once in start; read by the application after the scheduler starts. */
     unsigned started;
-    /* Written only by a refused pre-scheduler constructor, never by runtime. The returning lifetime reads them. */
+    /* Written only by a refused pre-scheduler constructor, never by runtime. The stop's GPU report reads them. */
     unsigned constructor_refusal, constructor_worker_suspended;
     /* Application task lifecycle; job admission belongs to the queue. */
     atomic_uint opened, parked, failed, retired, manual_closed;
@@ -79,7 +79,7 @@ static enum os_quiesce_result gpu_quiesce_step(struct os_quiesce *);
 void os_nsi_counters_quiesce(void);   /* drivers/dram/a733_nsi_counters_guard.c */
 #endif
 static struct os_quiesce gpu_quiesce={.owner=OS_QUIESCE_GPU,
-    .order=OS_QUIESCE_QUEUES,.step=gpu_quiesce_step};
+    .order=OS_QUIESCE_QUEUES,.step=gpu_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_GPU)};
 
 /* A GPU loss recorded by the previous boot's supervisor exit
  * (board_resident_stop_detail): OPEN stays refused for this boot, which
@@ -169,7 +169,6 @@ static int gpu_start_body(unsigned core)
 {
     if (core >= configNUMBER_OF_CORES || gpu.started || !os_gpu_client_task ||
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
-    if(os_returning()&&gpu.constructor_refusal)return 0;
     /* Each refusal below leaves OPEN refused and the boot on the CPU; pages
      * acquired before it stay retained. */
     struct a733_pmic_lifetime lifetime;
@@ -518,7 +517,7 @@ static int gpu_retire_body(void)
     atomic_store(&gpu.waiting,0);
     return 1;
 }
-/* The returning lifetime's GPU retirement (apps/os/cpu-return.c). */
+/* The GPU's retirement in a stop (apps/os/cpu-return.c). */
 __attribute__((used,retain)) const uint32_t os_gpu_untouched_return_version=2;
 __attribute__((used,retain)) const uint32_t os_gpu_failure_return_version=4;
 __attribute__((used,retain)) uint64_t os_gpu_return_report[12];
@@ -795,9 +794,10 @@ void os_gpu_queue_irq(void)
     gpu_queue_timing_irq();
 #endif
     BaseType_t woken = pdFALSE;
-    /* A mask that cannot hold leaves delivery enabled: end the boot. */
+    /* A mask that cannot hold leaves delivery enabled: end the boot. Unlike the GPU's other faults this one is the
+     * board's even outside a stop, because an interrupt that cannot be masked takes the core it is delivered to. */
     if (!gpu.started || !pvr_gpu_service_interrupt(&gpu.service, &woken)) {
-        if(!os_quiesce_fault(&gpu_quiesce,SUNSTONE_CRUMB_FAIL_SITE(GPU),PVR_GPU_SERVICE_INTERRUPT,SUNSTONE_CRUMB_HERE()))
+        if(os_quiesce_fault(&gpu_quiesce,SUNSTONE_CRUMB_FAIL_SITE(GPU),PVR_GPU_SERVICE_INTERRUPT,SUNSTONE_CRUMB_HERE())!=1)
             board_fail(NULL);
     }
     portYIELD_FROM_ISR(woken);

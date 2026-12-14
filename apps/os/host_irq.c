@@ -111,9 +111,9 @@ void board_host_irq_wait(void)
 #ifdef SUNSTONE_A733_OS
     extern int board_service_blocked_until(unsigned,uint64_t);
     /* Holds and deferred enumeration expire normally. The certificate covers
-     * this wait within the immutable session budget, then bounds observation
-     * after wake; poll still enforces each earlier command/transfer timeout. */
-    if(!board_service_blocked_until(BOARD_SERVICE_USB2,board.host.platform.config.lifetime_deadline)){
+     * this wait, which has no bound of its own (A733_USB2_NO_DEADLINE); poll
+     * still enforces each earlier command/transfer timeout after the wake. */
+    if(!board_service_blocked_until(BOARD_SERVICE_USB2,A733_USB2_NO_DEADLINE)){
         taskENTER_CRITICAL();irq.fault=1;taskEXIT_CRITICAL();return;
     }
 #endif

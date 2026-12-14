@@ -96,7 +96,7 @@ only with `SUNSTONE_GPU_DISPLAY_DRAM_LOAD`. The gpu-display output task calls
 programs port 2's counters for 50 ms and then reads six counts. Phase A has
 scan-out only. Phase B adds the copy load on all eight cores.
 
-- **MBUS frequency scaling.** The first start of a session reads CCU
+- **MBUS frequency scaling.** The first start of a run reads CCU
   `+0x588` before its six accesses. With `MBUS_DFS_EN` (bit 28) set, the
   MBUS rate can change, so a period written in MBUS cycles would not span
   50 ms. That start then makes no port access, ends the phases early and
@@ -197,7 +197,7 @@ UndefinedBehaviorSanitizer against counting register models:
   access of a start and a collect and after a failed `enter`, the
   `MBUS_DFS_EN` refusal at each of the 32 bits of `+0x588`, backward
   counter samples, the phase spans and their saturation, abandon in phase A
-  and in phase B, the copy-load stop rule, an 18 s session and the block
+  and in phase B, the copy-load stop rule, an 18 s run and the block
   layout.
 
 Each program also prints the register facts its model observed: the CCU
@@ -214,7 +214,7 @@ register callbacks.
 | Metric | Budget | Result |
 | --- | --- | --- |
 | Hook accesses | 2 CCU reads; at most 27 NSI accesses; 9 at the table; 0 with the NSI not running | 21 NSI accesses from reset values, 9 at the table, 27 worst case; 9 reads-only; 0 with the NSI not running |
-| Window accesses | Start 6 (and one `+0x588` read in the first start), collect 6 (7 after the fallback), pending 0; at most 4,100 per session | As budgeted; 4,009 register accesses over an 18 s session of 40 phase A and 294 phase B windows |
+| Window accesses | Start 6 (and one `+0x588` read in the first start), collect 6 (7 after the fallback), pending 0; at most 4,100 per run | As budgeted; 4,009 register accesses over an 18 s run of 40 phase A and 294 phase B windows |
 | Accesses, `enter` calls and counter reads after a failure | 0 | 0 |
 | Instructions outside the callbacks | Hook 600, start 200, collect 300, pending step 50 | Hook 552 worst case (307 reads-only), start 161, collect 158, pending step 39 |
 | `DSB` and `DMB` in the component's objects | 0 | 0 |

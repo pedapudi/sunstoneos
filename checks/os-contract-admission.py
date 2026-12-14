@@ -15,10 +15,10 @@ registers, and requires for each image:
                the record; every term the admission names refuses with its named detail
                (a733_smp_refusal_detail(1, 1), the board's stop detail): magic,
                version and size; build ID; epoch, generation and inverse generation; boot source; armed after now;
-               startup deadline other than one second after arming, or passed; any diagnostic deadline; expiry other
-               than the mode's interval; the other source's watchdog mode, the FEL flag and the redirect; a bench
+               startup deadline other than one second after arming, or passed; expiry other than the mode's interval; the other source's watchdog mode, the FEL flag and the redirect; a bench
                volume below the floor, unaligned, empty, of partial sectors, beyond 4 GiB or over the application image;
-               a card contract with a volume; the reserved words;
+               a card contract with a volume; the reserved words; and the diagnostic_deadline word, the old finish
+               time, is not read: a bench contract with any value there is admitted;
   record       os_boot_prepare refuses after a refused admission and on a second call;
   stop detail  a stop other than the admission's keeps its detail; after an admission, a staged contract that changed
                names the stale source, and one that did not names the stale result;
@@ -172,7 +172,6 @@ def one_image(path):
         ('armed-after-now', 'bench', {}, ARMED - 1, timing('A733_TIMING_ARMED')),
         ('startup-other-than-one-second', 'bench', {'startup_deadline': ARMED + 2 * HZ}, NOW, timing('A733_TIMING_STARTUP')),
         ('startup-passed', 'bench', {}, ARMED + HZ, timing('A733_TIMING_STARTUP')),
-        ('diagnostic-deadline', 'bench', {'diagnostic_deadline': ARMED + 60 * HZ}, NOW, timing('A733_TIMING_DIAGNOSTIC')),
         ('bench-expiry-16s', 'bench', {'expires_at': ARMED + 16 * HZ}, NOW, timing('A733_TIMING_EXPIRY')),
         ('card-expiry-4s', 'card', {'expires_at': ARMED + 4 * HZ}, NOW, timing('A733_TIMING_EXPIRY')),
         ('bench-card-mode', 'bench', {'watchdog_mode': 0xb1, 'expires_at': ARMED + 16 * HZ}, NOW,
@@ -199,6 +198,11 @@ def one_image(path):
         a = Admission(image)
         assert a.admit(a.contract('bench', **over), NOW) == 0, 'a volume across an empty application area'
         cases['admits-volume-across-empty-application-area'] = True
+    # The finish-time word is not a term: the writers put A733_SMP_NO_DEADLINE there, and any other value is admitted.
+    for value in (0, ARMED + 60 * HZ):
+        a = Admission(image)
+        assert a.admit(a.contract('bench', diagnostic_deadline=value), NOW) == 0, ('diagnostic deadline read', value)
+    cases['ignores-diagnostic-deadline'] = True
     for name, source, change, now, expected in refused:
         a = Admission(image)
         assert a.admit(a.contract(source, **change), now) == expected, (name, hex(a.admit(a.contract(source, **change), now)))

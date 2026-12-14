@@ -60,13 +60,12 @@ a733_cpu_primary_continue:
 .global a733_cached_enter_el1
 .type a733_cached_enter_el1,%function
 a733_cached_enter_el1:
-    // x0 core, x1 epoch, x2 startup ticks, x3 diagnostic ticks, x4 redistributor.
+    // x0 core, x1 epoch, x2 startup ticks, x3 redistributor.
     // All EL3 participants already use canonical tables.
     mov x20, x0
     mov x21, x1
     mov x22, x2
     mov x23, x3
-    mov x24, x4
     mov x2, #15
     msr icc_sre_el3, x2
     isb
@@ -206,7 +205,6 @@ a733_cached_enter_el1:
     mov x1, x21
     mov x2, x22
     mov x3, x23
-    mov x4, x24
     bl a733_cached_el1
     b a733_cached_el1_fault
 .size a733_cached_enter_el1,.-a733_cached_enter_el1

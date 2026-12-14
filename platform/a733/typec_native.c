@@ -91,10 +91,36 @@ static int bus_owned(struct a733_typec_native *n)
 static void bus_leave(void *p)
 {struct a733_typec_native *n=p;if(!bus_owned(n)){n->bus_fault=1;return;}
  a733_platform_lock_leave(n->config.locks,A733_PLATFORM_I2C1_LOCK);n->held=0;}
+/* A provider-task fault's containment once stage 8 has opened S_TWI1: its gate off, then its reset asserted (R_CCU+0x19c
+ * bits 1 and 17, the order of stop phases 6 and 7), under the register lock. The word is shared with S_TWI0, the PMIC
+ * bus (bits 0 and 16), whose bits are kept; APBS1, the parent, is never written. The PMIC rails stay as the PMIC's
+ * other clients need them, and VBUS is the power task's to switch off (the revoke below). Only between stage 8 and
+ * the stop's phase 7, which leaves the bits cleared itself. */
+static void block_off(struct a733_typec_native *n,unsigned held)
+{
+    if(!n->opened||n->stop_phase>=8)return;
+    uint64_t t;
+    n->block=A733_FAULT_BLOCK_UNKNOWN;
+    if(!held&&(SS_STACK_CALL(a733_platform_locks.now, n->config.locks->now)(n->config.locks->context,&t)!=1||
+       a733_platform_lock_step(n->config.locks,A733_PLATFORM_REGISTER_LOCK,t+A733_FAULT_LOCK_US)!=1))return;
+    uint32_t v=a733_mmio_read32_dsb_sy_both(BGR);
+    a733_mmio_write32_dsb_sy_both(BGR,v&~UINT32_C(2));a733_mmio_write32_dsb_sy_both(BGR,v&~UINT32_C(0x20002));
+    n->block=A733_FAULT_BLOCK_OFF;
+    if(!held)a733_platform_lock_leave(n->config.locks,A733_PLATFORM_REGISTER_LOCK);
+}
+/* A provider-task fault holding the lock `held` (n->held's encoding; 0 none). The I2C lock is given back first, as no
+ * platform lock is taken inside another; at the first fault, the fault number and the block's containment; then the
+ * register lock, if held, is given back. n->held is left as it was: the fault paths and the stop read it as before. */
+static void contain(struct a733_typec_native *n,unsigned held)
+{
+    if(held==(unsigned)A733_PLATFORM_I2C1_LOCK+1){
+        configASSERT(a733_platform_lock_retain(n->config.locks,A733_PLATFORM_I2C1_LOCK)==1);held=0;}
+    if(!n->fault_order){(void)a733_fault_order_take(&n->fault_order);block_off(n,held==(unsigned)A733_PLATFORM_REGISTER_LOCK+1);}
+    if(held)configASSERT(a733_platform_lock_retain(n->config.locks,(enum a733_platform_lock)(held-1))==1);
+}
 static void bus_retain(void *p)
 {struct a733_typec_native *n=p;if(!current(n))return;
- if(n->held)configASSERT(a733_platform_lock_retain(n->config.locks,(enum a733_platform_lock)(n->held-1))==1);
- n->bus_fault=1;a733_typec_revoke(&n->provider);}
+ contain(n,n->held);n->bus_fault=1;a733_typec_revoke(&n->provider);}
 static int bus_read(void *p,uintptr_t a,uint32_t *out)
 {
     uint64_t t;
@@ -171,6 +197,7 @@ static int prepare(void *p,uint64_t d)
         /* S_TWI1 shares TWI0's register set. The PMU registers of S_TWI0 are
          * absent from its manual register map and are never probed here. */
         if(!observed(n,BGR,0x20002,0)||!before(n))goto fault;
+        n->opened=1; /* The gate and reset were found off: from here a fault gates and resets S_TWI1 (block_off). */
         /* APBS1 (R_CCU+0x10, manual 4.2.5.3) with M=1: source 0 is the raw DCXO, source 4 SYS_CLK24M, the normalized
          * PLL_REF output. The boot firmware hands off source 4 (0x04000000 at every FEL handoff on both boards, with a
          * 26 MHz DCXO), as apps/os/i2c.c accepts for S_TWI2. The shared OSC/APBS1/REF leases and remote exclusion
@@ -198,8 +225,7 @@ static int prepare(void *p,uint64_t d)
     }
     if(!before(n))goto fault;return 0;
 fault:
-    if(n->held)configASSERT(a733_platform_lock_retain(n->config.locks,(enum a733_platform_lock)(n->held-1))==1);
-    n->setup_fault=1;a733_typec_revoke(&n->provider);return -1;
+    contain(n,n->held);n->setup_fault=1;a733_typec_revoke(&n->provider);return -1;
 }
 static int vbus(void *p,unsigned on,uint64_t d)
 {
@@ -422,7 +448,7 @@ int a733_typec_native_stop_result(struct a733_typec_native *n)
 }
 static int provider_stop_fault(struct a733_typec_native *n)
 {
-    a733_typec_revoke(&n->provider);
+    contain(n,0);a733_typec_revoke(&n->provider);
     if(n->bus.self==&n->bus&&n->bus.state>=A733_TWI_BEGIN&&n->bus.state<A733_TWI_FAULT)
         (void)a733_twi_retain(&n->bus);
     /* A valid acquired GPIO lease still permits the independent power task
@@ -451,7 +477,7 @@ int a733_typec_native_provider_stop_poll(struct a733_typec_native *n)
     case 0:
         if(n->stage>9||n->setup_fault||n->bus_fault)return provider_stop_fault(n);
         if(n->stage<9){
-            /* No controller programming pass has completed and no session
+            /* No controller programming pass has completed and no
              * operation has enabled VBUS. Pin acquisition admitted only the
              * original input/disabled functions and primed PL8 low. */
             if(n->enable_issued||n->provider.enabled||n->held||n->bus.self||
@@ -500,10 +526,7 @@ int a733_typec_native_provider_stop_poll(struct a733_typec_native *n)
             observed(n,BASE+0x20,0x35,0x30)&&update(n,BASE+0xc,0xfd,0);
         else if(n->stop_phase==6)r=update(n,BGR,2,0);
         else r=update(n,BGR,0x20000,0)&&observed(n,BGR,0x20002,0);
-        if(!r){
-            configASSERT(a733_platform_lock_retain(n->config.locks,A733_PLATFORM_REGISTER_LOCK)==1);
-            return provider_stop_fault(n);
-        }
+        if(!r){contain(n,n->held);return provider_stop_fault(n);} /* contain() gives the register lock back */
         a733_platform_lock_leave(n->config.locks,A733_PLATFORM_REGISTER_LOCK);n->held=0;
         ++n->stop_phase;return 0;}
     case 8:

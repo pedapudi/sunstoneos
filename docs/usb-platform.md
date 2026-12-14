@@ -123,9 +123,9 @@ binding can establish complete shutdown and drain.
 
 The existing `cold_reference` configuration word is an explicit start mode:
 0 adopts the reference with a cold controller, 1 initializes a cold reference
-and controller, and 2 takes over the ROM device controller. The board session
-layout remains unchanged. Native session admission allows mode 2 only for the
-supervised single-core SD workload; host preparation must bind its takeover
+and controller, and 2 takes over the ROM device controller. The board image's session
+admission (deleted 2026-12-13) allowed mode 2 only for the
+supervised single-core SD workload, with host preparation binding its takeover
 authority to that image and target.
 
 Mode 2 requires USB0 PHY/reset controls `0x40000000` under mask `0xc0000000`
@@ -177,8 +177,8 @@ existing cold cases and actual second-board clock/control inputs, ordered
 ROM takeover, active DMA/host refusal and every failed or ineffective write.
 Native MMIO guards pass in `usb-rom-handoff-20261018-native/`, reusing those
 host results after correcting the linker path. The focused review accepted
-the corrected sequence. Separate session cases accept mode 2 only for the
-supervised single-core SD workload and preserve refusal in other builds.
+the corrected sequence. Separate admission cases of that time accepted mode 2 only for the
+supervised single-core SD workload and preserved refusal in other builds.
 These checks model register behavior. The ROM capture below establishes the
 second board's PIO implementation and selector; host admission and physical
 native takeover remain required evidence.

@@ -38,7 +38,7 @@ UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_decla
          # The owners wait on precise deadlines (runtime/deadline.c), as in checks/os-npu-service.py.
          'runtime/deadline.c')
 DEFINES = ['SUNSTONE_A733_OS=1',
-           'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_SUPERVISED=1', 'OS_NPU_CORE=0u']
+           'SUNSTONE_BOARD_APPLICATION=1', 'OS_NPU_CORE=0u']
 ran = []
 for label, listing in (('a1', 'models-a1.json'), ('a2', 'models-a2.json'), ('b', 'models-b.json'), ('sh', 'models-sh.json')):
     work = out / label

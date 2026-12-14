@@ -1,6 +1,0 @@
-cmake_minimum_required(VERSION 3.24)
-project(a733_smp_diagnostic LANGUAGES C ASM)
-get_filename_component(SUNSTONE_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
-set(FREERTOS_DIR "" CACHE PATH "Pinned FreeRTOS source")
-include("${SUNSTONE_SOURCE_ROOT}/cmake/patch.cmake")
-include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-smp.cmake")

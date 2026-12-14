@@ -88,7 +88,7 @@ static const struct a733_deinterlace_word statistics[]={
 const struct a733_deinterlace_word *a733_deinterlace_statistics(size_t *n)
 {if(!n)return NULL;*n=sizeof(statistics)/sizeof(*statistics);return statistics;}
 /* Source fixed strength, then the pinned adaptive initial gains for the
- * LOW, MIDDLE and HIGH levels, indexed by session strength. */
+ * LOW, MIDDLE and HIGH levels, indexed by the job strength. */
 static const uint32_t strengths[]={0x003a3a3a,0x00262626,0x00303030,0x003e3e3e};
 /* di_alg_fixed_para gain bounds for LOW, MIDDLE and HIGH. */
 static const uint32_t gain_low[]={0,16,28,52},gain_high[]={0,38,48,62};
@@ -159,7 +159,7 @@ int a733_deinterlace_plan_valid(const struct a733_deinterlace_plan *p)
   w[0x70/4]==640&&w[0x74/4]==640&&w[0x78/4]==640;
 }
 /* The pinned client, its algorithm history and framebuffer descriptions
- * persist in the plan between the jobs of one session. */
+ * persist in the plan between the jobs of one sequence. */
 struct sequence {
  struct di_client c;struct di_dev_cdata data;
  struct di_dma_fb input,output,current;struct di_fb in,out,cur;
@@ -167,14 +167,14 @@ struct sequence {
  uint32_t mode,strength,repeats;
 };
 _Static_assert(sizeof(struct sequence)<=A733_DEINTERLACE_CLIENT_BYTES,"DI301 client state");
-static int gain_valid(const struct a733_deinterlace_plan *p,const struct a733_deinterlace_session *s)
+static int gain_valid(const struct a733_deinterlace_plan *p,const struct a733_deinterlace_job *s)
 {
  if(s->mode!=A733_DEINTERLACE_TNR)return 1;
  uint32_t word=p->words[0x4000/4],gain=word&255;
  if(!p->job||!s->strength)return word==strengths[s->strength];
  return word==gain*0x010101u&&gain>=gain_low[s->strength]&&gain<=gain_high[s->strength];
 }
-int a733_deinterlace_commands(struct a733_deinterlace_plan *p,const struct a733_deinterlace_session *s)
+int a733_deinterlace_commands(struct a733_deinterlace_plan *p,const struct a733_deinterlace_job *s)
 {
  if(!p||p->self||!a733_deinterlace_geometry_valid(s))return 0;
  memset(p,0,sizeof(*p));di_port_violation=0;
@@ -227,7 +227,7 @@ int a733_deinterlace_commands(struct a733_deinterlace_plan *p,const struct a733_
  p->self=(uintptr_t)p;p->ready=1;
  return a733_deinterlace_plan_valid(p)&&gain_valid(p,s);
 }
-int a733_deinterlace_next(struct a733_deinterlace_plan *p,const struct a733_deinterlace_session *s)
+int a733_deinterlace_next(struct a733_deinterlace_plan *p,const struct a733_deinterlace_job *s)
 {
  struct sequence *q=p?(struct sequence *)p->client:NULL;
  if(!a733_deinterlace_plan_valid(p)||!a733_deinterlace_geometry_valid(s)||

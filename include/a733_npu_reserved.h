@@ -6,11 +6,11 @@
 #define A733_NPU_RESERVED_TABLE_BYTES NPU_CONVOLUTION_TABLE_BYTES
 #define A733_NPU_RESERVED_BYTES NPU_CONVOLUTION_RESERVED_BYTES
 
-/* Zero-initialize once. Private pre-scheduler session; keep it and the native
+/* Zero-initialize once. Private pre-scheduler object; keep it and the native
  * linker pool alive. Serialize this constructor with every pool allocation or
- * mutation. Session storage, fatal callback and its cookie retain platform lifetime.
+ * mutation. Its storage, fatal callback and its cookie live for the boot.
  * One parent lease covers every buffer and all table storage. DEVICE means
- * the convolution service owns the complete session, including CPU input/output
+ * the convolution service owns the whole allocation, including CPU input/output
  * access authorized by its existing client protocol. The allocator cannot
  * release it at individual job completion. Preparation failure marks the parent RETAINED; later convolution faults
  * leave it permanently reserved as DEVICE unless explicitly retained.
@@ -27,7 +27,7 @@ struct a733_npu_reserved {
  * native linker pool must provide one contiguous A733_NPU_RESERVED_BYTES
  * allocation (1,085,440 bytes in the baseline profile, 2,916,352 in the SH/NT
  * large profile and 3,235,840 in the NN-pool profile).
- * Inputs and session metadata must be outside that complete pool. The selected catalogue model is
+ * Inputs and their metadata must be outside that complete pool. The selected catalogue model is
  * copied and authenticated by npu_convolution_prepare. register_cpu must map
  * the NPU's physical Device page at 0x03600000. Caller provides valid pointers,
  * independent recovery, exclusive remote/CPU ownership and pinned mappings.
@@ -36,7 +36,7 @@ struct a733_npu_reserved {
  * binding, startup polling and client APIs. This does not activate the service,
  * supply physical startup evidence or authorize device commands. Once admitted,
  * the parent allocation remains reserved through all jobs and all failures.
- * Argument/capacity refusal before admission leaves the session unchanged.
+ * Argument/capacity refusal before admission leaves the object unchanged.
  */
 struct npu_convolution *a733_npu_reserved_prepare(struct a733_npu_reserved *,
     uint64_t owner, const void *model, size_t model_bytes, uintptr_t register_cpu,

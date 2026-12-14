@@ -9,6 +9,7 @@
 #include "supervisor-wait.h"
 #include "cpu-return.h"
 #include "radio-quiesce.h"
+#include "quiesce.h"
 #include "a733_smp_placement.h"
 #include "sunstone_stack_callbacks.h"
 #include "a733_rt_partition.h"
@@ -217,7 +218,7 @@ static void typec(void *unused)
         }
         if(!board_live(NULL))a733_typec_revoke(&board.typec.provider);
         if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
-            if(a733_typec_begin(&board.typec.provider,OS_NO_DEADLINE_US)<0)a733_typec_revoke(&board.typec.provider);
+            if(a733_typec_begin(&board.typec.provider)<0)a733_typec_revoke(&board.typec.provider);
             started=1;
         }
         if(started)(void)a733_typec_poll(&board.typec.provider);
@@ -267,7 +268,7 @@ static void radio_owner(void *unused)
     unsigned opened=0;
     for(;;){
         if(!opened){
-            if(radio.session.firmware.state==AIC8800_FW_START_CONFIRMED){os_service_ready(OS_SERVICE_RADIO);opened=1;}
+            if(radio.station.firmware.state==AIC8800_FW_START_CONFIRMED){os_service_ready(OS_SERVICE_RADIO);opened=1;}
             else if(atomic_load_explicit(&board.radio_result,memory_order_acquire)==3){os_service_absent(OS_SERVICE_RADIO);opened=1;}
         }
         int parked=os_radio_quiesce_parked();
@@ -298,7 +299,9 @@ radio_return_wait:
         /* The same owner task serves the module's Bluetooth client, the controller service. */
         if(os_bluetooth_poll)os_bluetooth_poll();
         if(parked&&(!os_bluetooth_closed||os_bluetooth_closed()))PARK(board_radio_trail(&radio));
-        /* A failed radio stops reporting, so the resident watchdog resets the board; a failure that left nothing powered (a guard refusal or a completed failure shutdown) keeps reporting, as the network client does. */
+        /* A failed radio stops reporting; its fault made the radio service unavailable (apps/os/quiesce.c), so the
+         * supervisor no longer watches it and the OS runs on. A failure that left nothing powered (a guard refusal or a
+         * completed failure shutdown) keeps reporting, as the network client does. */
         if(atomic_load_explicit(&board.radio_result,memory_order_acquire)!=3||a733_radio_platform_clean(&radio.platform))BOARD_PROGRESS(OS_TASK_RADIO);
         uint64_t until=OS_NO_DEADLINE_US;
         if(os_bluetooth_next_deadline){
@@ -309,13 +312,16 @@ radio_return_wait:
         if(waited<0){
             atomic_store_explicit(&board.radio_result,3,memory_order_release);
             const uint32_t trail=board_radio_trail(&radio);
-            /* Outside a stop the failure is the board's, with the trail. */
-            if(!os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE())){
+            /* Recorded: a stop holds it, or outside a stop the radio is a device that failed and the OS runs on.
+             * Otherwise the failure is the board's, with the trail. */
+            const int recorded=os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE());
+            if(!recorded){
                 board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,trail,SUNSTONE_CRUMB_HERE());
                 atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
                 a733_typec_revoke(&board.typec.provider);
             }
             if(board.handles[6])xTaskNotifyGive(board.handles[6]);
+            if(recorded)park();
             PARK(trail);
         }
         if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
@@ -357,13 +363,16 @@ radio_client_wait:
         if(waited<0){
             atomic_store_explicit(&board.radio_result,3,memory_order_release);
             const uint32_t trail=board_radio_trail(&radio);
-            /* Outside a stop the failure is the board's, with the trail. */
-            if(!os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE())){
+            /* Recorded: a stop holds it, or outside a stop the radio is a device that failed and the OS runs on.
+             * Otherwise the failure is the board's, with the trail. */
+            const int recorded=os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE());
+            if(!recorded){
                 board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,trail,SUNSTONE_CRUMB_HERE());
                 atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
                 a733_typec_revoke(&board.typec.provider);
             }
             if(board.handles[5])xTaskNotifyGive(board.handles[5]);
+            if(recorded)park();
             PARK(trail);
         }
         if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
@@ -382,8 +391,13 @@ static void supervise(void *unused)
          * still silent at the first expiry after the handoff (os_boot_first_expiry) or a refused renewal closes the
          * board and stops renewal; the watchdog then resets it. A stop (apps/os/cpu-return.c) renews while it is inside
          * its bound and ends the OS itself. */
+        /* Device faults recorded since the last pass, lowest number first (apps/os/quiesce.c); a fault whose cause has
+         * not been recorded yet waits for it. */
+        os_quiesce_note_recorded(board_fail_note,0);
         if(os_stop_requested()?!os_stop_supervise(board.handles[7]):(!board_live(NULL)||
            board_resident_renew(board.handles[7],os_boot_first_expiry())!=1)){
+            /* The boot ends here: every recorded fault is noted, in number order, before the stop's own record. */
+            os_quiesce_note_recorded(board_fail_note,1);
             {const uint64_t w=board_resident_stop_record();board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(uint32_t)w,(const void *)(uintptr_t)(w>>32));}
             a733_typec_revoke(&board.typec.provider);
             /* Status 5: renewal stopped. The reason reaches this core's retained slot, and on core 0 the result. */
@@ -399,11 +413,6 @@ int a733_storage_native_task_privileged(void (*entry)(void *),void *context)
 {
     if(board_application_task_privileged(entry,context)==1)return 1;
 return !context&&(entry==pmic||entry==typec||entry==power||entry==board_host_task||entry==board_usb0_task||entry==radio_owner||entry==radio_client||entry==supervise);}
-static int host_admit(void *context,const struct a733_usb2_platform_config *c)
-{
-    struct board_application *b=context;
-    return b==&board&&board_live(NULL)&&!memcmp(c,&b->host_config,sizeof(*c))?1:-1;
-}
 void a733_smp_diagnostic_start(void)
 {
     if(!a733_smp_device_preparation_admitted())platform_panic("board bootstrap",1);
@@ -417,7 +426,7 @@ void a733_smp_diagnostic_start(void)
     static const uint8_t pmic_pins[2][3]=A733_BOARD_PMIC_PINS;
     static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ,supply_uv[5]=A733_BOARD_USB_SUPPLY_UV;
     struct a733_native_usb_config b={.identity=boot->generation};
-    b.pmic.owner=A733_BOARD_PMIC_OWNER;b.pmic.identity=boot->generation;b.pmic.startup_deadline=OS_NO_DEADLINE_US;
+    b.pmic.owner=A733_BOARD_PMIC_OWNER;b.pmic.identity=boot->generation;
     for(unsigned i=0;i<2;++i)b.pmic.pins[i]=(struct a733_pin_config){pmic_pins[i][0],pmic_pins[i][1],pmic_pins[i][2]};
     /* Bank L: PL0 and PL1 the PMIC's TWI; PL7 the status LED, which the halt flashes (apps/os/cpu-return.c halt_led);
      * PL8, PL9, PL12 and PL13 the Type-C port's. PL9, the FUSB302 INT_N, is an EINT (platform/a733/typec_native.c); no
@@ -431,8 +440,9 @@ void a733_smp_diagnostic_start(void)
     b.pins.authorized[A733_PIN_G]=0x3f;b.pins.authorized[A733_PIN_M]=3;
     b.pins.latch[1]=(struct a733_pin_latch_handoff){A733_BOARD_LATCH_M_IDENTITY,A733_BOARD_LATCH_M_OWNER,0,0};
     b.usb.owner=A733_BOARD_USB0_OWNER;b.usb.handoff=boot->generation;b.usb.deadline_us=OS_NO_DEADLINE_US;
-    b.usb.cold_reference=A733_BOARD_USB0_COLD_REFERENCE;
-    for(unsigned i=0;i<4;++i)b.usb_supply_uv[i]=supply_uv[i];
+    /* The reset-from-any-state start (drivers/usb/a733_usb_platform.c BLOCK_RESET): a card boot and a FEL launch
+     * start alike. */
+    b.usb.cold_reference=A733_USB_COLD_REFERENCE;
     for(unsigned i=0;i<3;++i){b.usb.fabric[i]=fabric[i];b.usb.rate_hz[i]=fabric_hz[i];}
 #ifdef SUNSTONE_SMP_NEWLIB
     /* The board starts newlib's task locks once before admitting the first task. */
@@ -480,23 +490,22 @@ void a733_smp_diagnostic_start(void)
         .rails=&providers.shared.rails,.pmic=&providers.shared.pmic,.locks=&providers.shared.locks,
         .provider_task=board.handles[2],.power_task=board.handles[3]};
     tc.electrical=(struct a733_typec_config){.owner=A733_BOARD_TYPEC_OWNER,.generation=boot->generation,
-        .qualification=A733_BOARD_TOPOLOGY,.recovery=A733_BOARD_RECOVERY,.source_min_mv=A733_BOARD_SOURCE_MIN_MV,
+        .source_min_mv=A733_BOARD_SOURCE_MIN_MV,
         .source_max_mv=A733_BOARD_SOURCE_MAX_MV,.source_ma=A733_BOARD_SOURCE_MA,
         .zero_threshold_max_mv=A733_BOARD_ZERO_THRESHOLD_MAX_MV,.device_id=A733_BOARD_FUSB_DEVICE_ID};
     if(!a733_typec_native_init(&board.typec,&tc))platform_panic("board typec",7);
     struct a733_usb2_platform_config *hc=&board.host_config;
     *hc=(struct a733_usb2_platform_config){.owner=A733_BOARD_USB2_OWNER,.identity=boot->generation,
-        .topology=A733_BOARD_TOPOLOGY,.deadline=OS_NO_DEADLINE_US,.lifetime_deadline=OS_NO_DEADLINE_US,
         .pck_client=A733_BOARD_USB2_PCK_CLIENT,.revision=A733_BOARD_USB2_REVISION};
     memcpy(hc->fabric,fabric,sizeof(hc->fabric));memcpy(hc->fabric_hz,fabric_hz,sizeof(hc->fabric_hz));
     memcpy(hc->supply_uv,supply_uv,sizeof(hc->supply_uv));
     struct device_memory_pool *pool=a733_memory_uncached_init();
     if(!pool||!a733_usb2_native_init(&board.host,hc,&providers.shared.locks,board.handles[4],pool,
        &providers.shared.clocks,&providers.shared.rails,&providers.shared.pmic,&providers.shared.gpu,
-       &board.typec.provider,SS_STACK_BIND(a733_usb2_native.admit, host_admit),&board))platform_panic("board usb2",8);
+       &board.typec.provider))platform_panic("board usb2",8);
     if(!board_host_irq_bind())platform_panic("board usb2 irq",8);
     /* The PMIC service reports progress to the supervisor (1 s window). */
-    const struct a733_power_service_config service={A733_BOARD_PMIC_OWNER,OS_NO_DEADLINE_US,1000000u/configTICK_RATE_HZ,500000u};
+    const struct a733_power_service_config service={A733_BOARD_PMIC_OWNER,1000000u/configTICK_RATE_HZ,500000u};
     if(!a733_power_domains_native_init(&providers.domains_native,board.handles[0])||
        !a733_power_domains_init(&providers.domains,&providers.shared.pmic,&providers.domains_native.operations,
            &providers.domains_native,&service))platform_panic("board power domains",12);

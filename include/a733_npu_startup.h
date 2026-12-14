@@ -25,8 +25,8 @@ struct a733_npu_startup_providers {
     struct a733_rail_leases *rails;
     struct a733_power_domains *domains;
 };
-/* owner: the clock, rail and row owner. deadline_us: the session end in the
- * counter's microseconds. pck_client: the image's PCK client of the NPU. */
+/* owner: the clock, rail and row owner. deadline_us: the NPU's end in the
+ * counter's microseconds (the OS: none of its own, apps/os/npu.c end()). pck_client: the image's PCK client of the NPU. */
 struct a733_npu_startup_config {
     struct a733_npu_platform_config fabric;
     uint64_t owner, deadline_us;
@@ -104,12 +104,28 @@ struct a733_npu_startup {
      * register window may be accessed. Written by the bootstrap task with
      * release order; read by the service worker before each access. */
     atomic_uint window_open;
-    /* First physical-OFF refusal, sampled only from retained session state.
+    /* First physical-OFF refusal, sampled only from the provider's retained state.
      * No PMIC or domain access is needed to enforce the board policy.
      * off_counted is UINT32_MAX if the service request was still pending. */
     unsigned off_refusal, off_authority, off_request, off_counted, off_sram_routed;
     uint64_t off_rail_shared, off_rail_exclusive;
+    /* The first fault's place in the board's fault order (a733_fault_order.h), zero while healthy, and how its
+     * containment ended (A733_NPU_CONTAINED and the values after it), zero until it ran. Bootstrap task only. */
+    uint32_t fault_order;
+    unsigned contained;
 };
+/* A startup fault ends, once, on the bootstrap task, with the NPU's own block stopped as local stop leaves it: under
+ * the register lock, the module gate (CCU+0xb00 bit 31), the bus gate (CCU+0xb04 bit 0), then the AHB, AXI and core
+ * resets (CCU+0xb04 bits 18, 17, 16) asserted, each read back, and the shared SRAM routed back to the CPU if it was
+ * routed to the NPU. PLL_NPU, the SRAM reset (bit 19), PCK domain 4 and the tokens stay as they are. */
+enum { A733_NPU_CONTAINED=1,        /* local stop done, read back */
+       A733_NPU_CONTAIN_NO_LOCK=2,  /* the register lock was not had within A733_NPU_CONTAIN_US: left as it was */
+       A733_NPU_CONTAIN_WRITE=3,    /* a write or its readback failed */
+       A733_NPU_CONTAIN_UNOWNED=4,  /* failed before the NPU-local clock token: the words are not the NPU's to write */
+       A733_NPU_CONTAIN_REFUSAL=5 };/* a refused physical OFF, which makes no register access (power_off, below) */
+/* The containment's wait for the register lock. Each holder keeps it for a bounded register sequence; one that keeps
+ * it longer is itself stuck. Chosen as two 1 ms scheduler ticks, not measured. */
+#define A733_NPU_CONTAIN_US 2000u
 /* EL1, before the scheduler starts and before the power service first runs:
  * copies the configuration and providers and registers the domain-4 row. */
 int a733_npu_startup_init(struct a733_npu_startup *, const struct a733_npu_startup_config *,
@@ -139,7 +155,7 @@ enum a733_npu_platform_result a733_npu_startup_stop(struct a733_npu_startup *);
  * startup as every startup fault does. */
 int a733_npu_startup_retune(struct a733_npu_startup *, unsigned mhz);
 /* A new stopped-provider command, with its own fixed absolute deadline.
- * The caller grants this operation under its still-live lifetime authority.
+ * The caller is the NPU's owner, which is still live.
  * Checks retained ownership and time even at the current rate. Does not alter
  * config.deadline_us, reopen the register window or authorize a restart. */
 int a733_npu_startup_retune_until(struct a733_npu_startup *, unsigned mhz, uint64_t deadline_us);
@@ -158,8 +174,10 @@ enum a733_npu_platform_result a733_npu_startup_restart(struct a733_npu_startup *
  * Use stop/restart for the supported local clock and reset operation. */
 enum a733_npu_platform_result a733_npu_startup_power_off(struct a733_npu_startup *);
 enum a733_npu_platform_result a733_npu_startup_power_restart(struct a733_npu_startup *);
-/* Bound bootstrap only: close software register admission after a failed
- * restart handshake. No hardware write, token release or ownership reset. */
+/* Bound bootstrap only: a fault found outside the startup (a failed restart
+ * handshake, a runtime fault): close software register admission and contain
+ * the block as every startup fault does (A733_NPU_CONTAINED). No token
+ * release or ownership reset. The caller makes sure no job is running. */
 void a733_npu_startup_retain(struct a733_npu_startup *);
 /* The bound task, after a PENDING step: the ticks to block in
  * ulTaskNotifyTake(pdTRUE, ticks) before the next step. A wait for the

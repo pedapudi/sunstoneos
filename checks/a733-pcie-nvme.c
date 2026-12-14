@@ -198,6 +198,7 @@ static void policy_read(uintptr_t a,unsigned width)
 static int native_write(uintptr_t a,unsigned width,uint32_t v)
 {
     if(!a733_pcie_native_address(a,width,1)&&!a733_pcie_function_native_address(&port,a,width,1))return 0;
+    if(a733_pcie_native_fault_write(a,width,*pmic_model_word(&model,a),v))return 1;
     if(a==0x06000004&&v!=0x102&&!a733_pcie_function_native_write(&port,a,width,v))return 0;
     if((port.function||!a733_pcie_native_address(a,width,1))&&!a733_pcie_function_native_write(&port,a,width,v))return 0;
     if(a>=0x06300000&&a<0x06302000&&!a733_pcie_atu_write_allowed(&port,a,v))return 0;
@@ -292,8 +293,8 @@ static enum a733_pcie_result advance(enum a733_pcie_result (*poll)(void *),void 
     if(r!=A733_PCIE_RETAINED)assert(pmic_model_step(&model)!=A733_PMIC_RETAINED);
     model.now+=100;return r;
 }
-static enum a733_pcie_result nvme_poll(void *n){return a733_pcie_nvme_poll(n);}
-static enum a733_pcie_result function_poll(void *f){return a733_pcie_function_poll(f);}
+static enum a733_pcie_result nvme_poll(void *n){return a733_pcie_nvme_poll(n,CALLER_DEADLINE);}
+static enum a733_pcie_result function_poll(void *f){return a733_pcie_function_poll(f,CALLER_DEADLINE);}
 static enum a733_pcie_result until(enum a733_pcie_result (*poll)(void *),void *object,enum a733_pcie_result want)
 {
     enum a733_pcie_result r=A733_PCIE_PENDING;
@@ -367,7 +368,7 @@ static void nominal(unsigned mode)
         assert(!*w(0x06000828)&&*w(0x0600082c)==UINT32_MAX&&(*w(0x20000090)>>16&0xc000)==0x4000);
     }
     if(mode==A733_PCIE_IRQ_INTX)assert(!*w(0x06400e00));
-    assert(a733_pcie_nvme_poll(&nvme)==A733_PCIE_STOPPED);
+    assert(a733_pcie_nvme_poll(&nvme,CALLER_DEADLINE)==A733_PCIE_STOPPED);
 }
 static void refused(unsigned bme)
 {
@@ -375,7 +376,7 @@ static void refused(unsigned bme)
     retained_memory();
     /* Without a quiescence proof bus mastering and PERST release stay as they were. */
     assert(!!(command16()&4)==bme&&(*w(0x02000210)&(1u<<22)));
-    unsigned writes=trace_count;assert(a733_pcie_nvme_poll(&nvme)==A733_PCIE_RETAINED&&trace_count==writes);
+    unsigned writes=trace_count;assert(a733_pcie_nvme_poll(&nvme,CALLER_DEADLINE)==A733_PCIE_RETAINED&&trace_count==writes);
 }
 static void check_data(unsigned slot,const struct a733_pcie_nvme_read_request *request,uint8_t *out)
 {
@@ -485,7 +486,7 @@ static void forged(void)
      * and BAR writes need a driver session. */
     assert(!native_write(0x22000014,4,0x00460001));
     uint32_t events;
-    assert(a733_pcie_function_begin(&nvme.function,port.config.lifetime_deadline,&events)==A733_PCIE_READY);
+    assert(a733_pcie_function_begin(&nvme.function,CALLER_DEADLINE,&events)==A733_PCIE_READY);
     assert(!native_write(0x22000014,4,0x00460000)&&!native_write(0x22000014,4,0x00464001)&&
         !native_write(0x22000028,4,0x41c00000)&&!native_write(0x22001004,4,1)&&
         !native_write(0x22002000,4,0)&&!native_write(0x2200200c,4,0)&&!native_write(0x22003000,4,0)&&
@@ -511,10 +512,10 @@ static void pm_boundary(struct a733_pcie_function *f)
     unsigned phase=f->stage,accesses=ep_accesses;
     assert(pm_returned_ns&&end==pm_returned_ns/1000+A733_PCIE_D3_WAIT_US+1);
     model.now=end-1;model.frac_ns=0;
-    assert(a733_pcie_function_poll(f)==A733_PCIE_PENDING&&f->stage==phase&&ep_accesses==accesses);
+    assert(a733_pcie_function_poll(f,CALLER_DEADLINE)==A733_PCIE_PENDING&&f->stage==phase&&ep_accesses==accesses);
     assert(model.now*1000-pm_returned_ns<A733_PCIE_D3_WAIT_US*1000u);
     ++model.now;
-    enum a733_pcie_result r=a733_pcie_function_poll(f);
+    enum a733_pcie_result r=a733_pcie_function_poll(f,CALLER_DEADLINE);
     assert((r==A733_PCIE_PENDING||r==A733_PCIE_READY)&&f->stage!=phase);
     assert(model.now*1000-pm_returned_ns>=A733_PCIE_D3_WAIT_US*1000u);
 }
@@ -529,22 +530,22 @@ static void function_case(const char *mode)
         no_soft_reset=!strcmp(mode,"suspend-keep");device();memset(&plain,0,sizeof(plain));
         assert(a733_pcie_function_init(&plain,&port,&c,&memory,&irq));
         assert(until(function_poll,&plain,A733_PCIE_READY)==A733_PCIE_READY);
-        uint32_t events=7;assert(a733_pcie_function_begin(&plain,port.config.lifetime_deadline,&events)==A733_PCIE_READY&&!events);
+        uint32_t events=7;assert(a733_pcie_function_begin(&plain,CALLER_DEADLINE,&events)==A733_PCIE_READY&&!events);
         assert(!a733_pcie_function_write(&plain,0,0x14,1)&&a733_pcie_function_master(&plain,1));
         assert(!a733_pcie_function_suspend(&plain)&&a733_pcie_function_end(&plain,1)==A733_PCIE_READY);
         assert(!a733_pcie_function_suspend(&plain));
-        assert(a733_pcie_function_begin(&plain,port.config.lifetime_deadline,&events)==A733_PCIE_READY);
+        assert(a733_pcie_function_begin(&plain,CALLER_DEADLINE,&events)==A733_PCIE_READY);
         assert(a733_pcie_function_master(&plain,0)&&a733_pcie_function_end(&plain,1)==A733_PCIE_READY);
         model.now_step=0;model.frac_ns=23;pm_cost_ns=25023;
         assert(a733_pcie_function_suspend(&plain));
-        assert(a733_pcie_function_poll(&plain)==A733_PCIE_PENDING&&plain.stage==8);
+        assert(a733_pcie_function_poll(&plain,CALLER_DEADLINE)==A733_PCIE_PENDING&&plain.stage==8);
         pm_boundary(&plain);
         for(unsigned i=0;i<200&&!(plain.stage==9);++i)assert(advance(function_poll,&plain)==A733_PCIE_PENDING);
         assert(d3&&plain.stage==9&&plain.soft_reset==!no_soft_reset);
-        assert(a733_pcie_function_begin(&plain,port.config.lifetime_deadline,&events)==A733_PCIE_INVALID);
+        assert(a733_pcie_function_begin(&plain,CALLER_DEADLINE,&events)==A733_PCIE_INVALID);
         assert(a733_pcie_function_resume(&plain));
         model.frac_ns=23;
-        assert(a733_pcie_function_poll(&plain)==A733_PCIE_PENDING&&plain.stage==11);
+        assert(a733_pcie_function_poll(&plain,CALLER_DEADLINE)==A733_PCIE_PENDING&&plain.stage==11);
         pm_boundary(&plain);model.now_step=1;pm_cost_ns=0;
         assert(until(function_poll,&plain,A733_PCIE_READY)==A733_PCIE_READY&&!d3&&d3_writes==2);
         /* Restored or retained: identical BARs, decode and both MSI-X entries. */
@@ -554,18 +555,20 @@ static void function_case(const char *mode)
         assert(a733_pcie_function_stop(&plain));
         assert(until(function_poll,&plain,A733_PCIE_STOPPED)==A733_PCIE_STOPPED);
         enum a733_pcie_result r=A733_PCIE_PENDING;
-        for(unsigned i=0;i<100&&r==A733_PCIE_PENDING;++i){r=a733_pcie_stop(&port,port.config.lifetime_deadline);model.now+=100;}
+        for(unsigned i=0;i<100&&r==A733_PCIE_PENDING;++i){r=a733_pcie_stop(&port,CALLER_DEADLINE);model.now+=100;}
         assert(r==A733_PCIE_STOPPED);stopped();
-        /* An expired original lifetime permits no access during a PM hold. */
+        /* A caller deadline already expired when the PM hold ends permits no access. */
         irq_armed=irq_stopped=0;pm_since=0;
         device();memset(&plain,0,sizeof(plain));
         assert(a733_pcie_function_init(&plain,&port,&c,&memory,&irq));
         assert(until(function_poll,&plain,A733_PCIE_READY)==A733_PCIE_READY);
         assert(a733_pcie_function_suspend(&plain));
-        assert(a733_pcie_function_poll(&plain)==A733_PCIE_PENDING&&plain.stage==8);
-        model.now=port.config.lifetime_deadline;unsigned accesses=ep_accesses;
-        assert(a733_pcie_function_poll(&plain)==A733_PCIE_RETAINED&&ep_accesses==accesses);
-        puts("PCIe PM holds: costly fractional D0/D3hot writes, exact10ms pending and expired lifetime retained");return;
+        assert(a733_pcie_function_poll(&plain,CALLER_DEADLINE)==A733_PCIE_PENDING&&plain.stage==8);
+        model.now=CALLER_DEADLINE;unsigned accesses=ep_accesses;
+        /* No endpoint access; the port's fault containment reads and clears its five CCU words. */
+        assert(a733_pcie_function_poll(&plain,CALLER_DEADLINE)==A733_PCIE_RETAINED&&ep_accesses==accesses+10&&
+            port.block==A733_FAULT_BLOCK_OFF);
+        puts("PCIe PM holds: costly fractional D0/D3hot writes, exact10ms pending and expired deadline retained");return;
     }
     if(!strcmp(mode,"multifunction")){
         siblings=1u<<3;sibling[3][0]=0x0001144d;sibling[3][2]=0x08800000;device();
@@ -598,9 +601,9 @@ static void port_case(const char *mode)
     setup();assert(complete()==A733_PCIE_READY);
     port.ops.read=ep_read;port.ops.write=ep_write;
     if(!strcmp(mode,"stop-test")){
-        assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model)==A733_PCIE_READY);
+        assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model,CALLER_DEADLINE)==A733_PCIE_READY);
         unsigned writes=trace_count;
-        assert(a733_pcie_stop(&port,port.config.lifetime_deadline)==A733_PCIE_INVALID&&trace_count==writes);
+        assert(a733_pcie_stop(&port,CALLER_DEADLINE)==A733_PCIE_INVALID&&trace_count==writes);
         assert(*w(0x02000210)&(1u<<22));return;
     }
     link_stuck=!strcmp(mode,"stop-link-stuck");
@@ -608,7 +611,7 @@ static void port_case(const char *mode)
     for(unsigned i=0;i<200&&r==A733_PCIE_PENDING;++i){r=a733_pcie_stop(&port,deadline);model.now+=100;}
     if(link_stuck){
         assert(r==A733_PCIE_RETAINED&&port.failed&&port.phase==18);
-        assert(a733_pcie_stop(&port,port.config.lifetime_deadline)==A733_PCIE_RETAINED);return;
+        assert(a733_pcie_stop(&port,CALLER_DEADLINE)==A733_PCIE_RETAINED);return;
     }
     assert(r==A733_PCIE_STOPPED&&port.phase==19);
     assert(!(*w(0x02000210)&(1u<<22))&&!(*w(0x06400c00)&1)&&!(*w(0x06300004)&(1u<<31)));

@@ -1,5 +1,5 @@
 /* The two finite stream diagnostics use the video decoder service's normal
- * power, clock, interrupt, IOMMU and returning lifetime. */
+ * power, clock, interrupt, IOMMU and stop path. */
 #include "../vdec-check/return-check.h"
 
 #if SUNSTONE_VDEC_CODEC == 264
@@ -75,7 +75,7 @@ static int sequence_faults_clear(void)
 
 /* The executor first observes completion and the final MB/CTB count, disables
  * the codec IRQ and acknowledges its status. A subsequent idle read and two
- * IOMMU scans complete the same drain proof used by the returning JPEG path. */
+ * IOMMU scans complete the same drain proof used by the JPEG path. */
 static int sequence_drained(uint64_t token)
 {
     if(token!=VD_TOKEN)return -1;
@@ -259,7 +259,7 @@ static int sequence_memory(sequence_job *job)
 static int sequence_fail(unsigned step)
 {
     /* An expired software wait does not prove VE DMA stopped. Retain its
-     * spans and let the supervised failure path hold the board for recovery. */
+     * spans and let the failure path hold the board until WDT0 resets it. */
     if(sequence.dma_pending)vd.platform.decoder.unit.uncertain=1;
     return fail(step,(uint32_t)sequence.run.state<<16|sequence.run.index);
 }

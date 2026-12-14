@@ -25,7 +25,7 @@ def main():
     drive=source.index('struct drive {')
     helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
     helpers+='static volatile enum sunxi_mmc_wait last_hint;\nstatic _Atomic uint64_t recheck_count,sleep_us,sleep_count;\n'
-    helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_operations','drive_platform','read_blocking','hw_write_piece','hw_allocation_unit'])
+    helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_operations','drive_platform','read_blocking','hw_write_piece','hw_allocation_unit','retain_platform'])
     start=source.index('/* Restore the clock, the pins and the rail when the last region has loaded. */')
     start=source.index('void os_sd_close_owner_device(void)\n{',start)+len('void os_sd_close_owner_device(void)\n');depth,end=1,start+1
     while depth:depth+=(source[end]=='{')-(source[end]=='}');end+=1
@@ -60,7 +60,7 @@ def main():
     mutations={
         'no-shared-deadline':helpers.replace('if(closing&&closing<deadline)deadline=closing;','(void)closing;'),
         'retry-after-return':helpers.replace('if(sd_closing())return 0;',''),
-        'poll-after-expiry':helpers.replace('if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}',''),
+        'poll-after-expiry':helpers.replace('if(!sd_time_left(OS_NO_DEADLINE_US)){d->r=A733_MMC_ERROR;return 1;}',''),
         'unknown-deadline':helpers.replace('if(sd_closing()&&!os_stop_deadline_us())return 0;',''),
         # The close polls past its deadline, or frees the buffers before the controller proved them closed.
         'close-poll-after-deadline':helpers.replace('if(!sd_time_left(deadline)){r=A733_MMC_ERROR;break;}',''),

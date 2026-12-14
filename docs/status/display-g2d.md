@@ -36,7 +36,7 @@ The display engine check compares register images with the vendor source.
 The native DSI host fixture models ownership, PHY and timing setup.
 HDMI and DisplayPort output lack physical timing or sink evidence.
 The current GPU-to-HDMI replay image needs an admitted HDMI link and a
-supervised lifetime with whole-board power removal.
+run with whole-board power removal.
 [Display engine](../display-engine.md), [native DisplayPort](../history/displayport-native-20261213.md),
 [GPU-to-HDMI preparation](../history/gpu-display-preparation-20261213.md).
 

@@ -3,9 +3,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "a733_board_application.h"
-/* The OS has one lifetime: it runs until it is stopped. No boot selects the returning lifetime (the return to the boot
- * ROM with DRAM kept), so this is constant; the code it still guards goes with the returning stop path. */
-static inline int os_returning(void){return 0;}
 /* The application's NPU retirement wait in ss_finish gives up this many counter ticks (one second) before the supervisor's
  * cutoff, so its failure, which names the unmet conditions, is recorded first. */
 #define OS_NPU_RETIREMENT_MARGIN_TICKS UINT64_C(24000000)
@@ -16,7 +13,7 @@ uint64_t a733_smp_counter(void);
 struct board_radio;
 void os_radio_scan_step(struct board_radio *,int result);
 /* The one stop routine (apps/os/cpu-return.c, power-plan D1). A trigger sets the stop and its target; the supervisor
- * steps the registered owners (apps/os/quiesce.c) class by class and ends the session by the target:
+ * steps the registered owners (apps/os/quiesce.c) class by class and ends the boot by the target:
  * REBOOT, REBOOT_USB  the `reboot` and `reboot usb` commands: a system reset with GP2 asking the card gate for one card
  *         boot or for FEL (power-plan D3);
  * THERMAL  a CRITICAL temperature: the CPU close, then reset to FEL as REBOOT_USB;

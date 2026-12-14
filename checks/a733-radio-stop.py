@@ -10,8 +10,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['checks/a733-radio-stop.c', 'checks/a733-radio-platform.c',
                 'checks/a733-pmic.c', 'drivers/net/a733_radio_platform.c',
-                'include/a733_radio_platform.h', 'drivers/net/a733_radio_session.c',
-                'include/a733_radio_session.h']
+                'include/a733_radio_platform.h', 'drivers/net/a733_radio.c',
+                'include/a733_radio.h']
 GATE_RUNS = [['--evidence', '{output}']]
 SOURCES = ['drivers/net/a733_radio_platform.c', 'drivers/net/a733_radio_result.c',
            'drivers/storage/sunxi_sdio.c', 'drivers/storage/sdio_card.c',

@@ -16,7 +16,7 @@ static int outside(struct a733_radio_entropy *s,const void *p,size_t n)
     return a733_ranges_disjoint_nonempty(s,sizeof(*s),p,n) && a733_ranges_disjoint_nonempty(s->config.source,sizeof(*s->config.source),p,n) &&
         a733_ranges_disjoint_nonempty(s->config.provider_state,s->config.provider_bytes,p,n) &&
         a733_ranges_disjoint_nonempty(s->config.qualification_context,s->config.qualification_bytes,p,n) &&
-        a733_ce_session_outside(s->engine,p,n);
+        a733_ce_engine_outside(s->engine,p,n);
 }
 static int identity(struct a733_radio_entropy *s)
 {return s && s->self==s;}
@@ -25,7 +25,8 @@ static int healthy(struct a733_radio_entropy *s)
     return !atomic_load_explicit(&s->fault,memory_order_acquire) &&
         !atomic_load_explicit(&s->engine->fault,memory_order_acquire) &&
         !atomic_load_explicit(&s->config.clock->failed,memory_order_acquire) &&
-        !atomic_load_explicit(&s->engine->binding.registry->failed,memory_order_acquire);
+        /* The CE's own clock claims: a CE fault releases them (a733_clock_retain), the registry stays healthy. */
+        a733_clock_token_status(s->engine->binding.registry,&s->engine->binding.token)==A733_CLOCK_OK;
 }
 static void fault(struct a733_radio_entropy *s)
 {
@@ -45,21 +46,21 @@ int a733_radio_entropy_init(struct a733_radio_entropy *s,const struct a733_radio
         !c.owner || !c.pool_mutex || !c.clock || !c.clock->initialized ||
         !c.qualification_record || !c.request_timeout_us ||
         !c.qualified || !c.qualification_context || !c.qualification_bytes ||
-        !a733_ce_session_bound(c.source->engine) ||
-        !contains(c.provider_state,c.provider_bytes,c.source->engine->binding.cookie,1) ||
+        !c.source->engine || !c.source->engine->initialized || c.source->engine->fault ||
+        !contains(c.provider_state,c.provider_bytes,c.source->engine->controller.cookie,1) ||
         !contains(c.provider_state,c.provider_bytes,c.pool_mutex,sizeof(StaticSemaphore_t)) ||
         !contains(c.provider_state,c.provider_bytes,c.clock,sizeof(*c.clock)))return 0;
-    struct a733_ce_session *e=c.source->engine;
+    struct a733_ce_engine *e=c.source->engine;
     if(e->binding.registry->now!=a733_counter_clock_now || e->binding.registry->context!=c.clock)return 0;
     const void *objects[]={s,input};const size_t sizes[]={sizeof(*s),sizeof(*input)};
     for(unsigned i=0;i<2;++i)
         if(!a733_ranges_disjoint_nonempty(objects[i],sizes[i],c.source,sizeof(*c.source)) ||
             !a733_ranges_disjoint_nonempty(objects[i],sizes[i],c.provider_state,c.provider_bytes) ||
             !a733_ranges_disjoint_nonempty(objects[i],sizes[i],c.qualification_context,c.qualification_bytes) ||
-            !a733_ce_session_outside(e,objects[i],sizes[i]))return 0;
+            !a733_ce_engine_outside(e,objects[i],sizes[i]))return 0;
     if(SS_STACK_CALL(a733_radio_entropy.qualified, c.qualified)(c.qualification_context,e,c.qualification_record)!=1 ||
         c.source->engine!=e || c.source->bound_engine!=e || c.source->active || c.source->fault ||
-        !a733_ce_session_bound(e) || a733_clock_token_status(e->binding.registry,&e->binding.token)!=A733_CLOCK_OK)return 0;
+        !e->initialized || e->fault || a733_clock_token_status(e->binding.registry,&e->binding.token)!=A733_CLOCK_OK)return 0;
     s->config=c;s->engine=e;s->self=s;
     atomic_init(&s->busy,0);atomic_init(&s->reservoir_busy,0);atomic_init(&s->fault,0);
     return 1;
@@ -72,7 +73,7 @@ static enum a733_radio_entropy_result retain(struct a733_radio_entropy *s)
     if(s->retained)return A733_RADIO_ENTROPY_RETAINED;
     if(xSemaphoreGetMutexHolder(s->config.pool_mutex)==xTaskGetCurrentTaskHandle() ||
         xSemaphoreTake(s->config.pool_mutex,0)!=pdTRUE)return A733_RADIO_ENTROPY_BUSY;
-    enum a733_ce_result r=a733_ce_session_retain(s->engine);
+    enum a733_ce_result r=a733_ce_engine_retain(s->engine);
     /* The service owns partial conditioned bytes separately from the CE page.
      * Its retained path erases them without further device operations. */
     if(s->active)
@@ -109,8 +110,8 @@ enum a733_radio_entropy_result a733_radio_entropy_poll(struct a733_radio_entropy
     if(xSemaphoreGetMutexHolder(s->config.pool_mutex)==s->config.owner ||
         xSemaphoreTake(s->config.pool_mutex,0)!=pdTRUE)return finish(s,A733_RADIO_ENTROPY_BUSY);
     unsigned failed=0;
-    if(!a733_ce_session_bound(s->engine) || s->config.source->engine!=s->engine ||
-        SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->binding.ops.now_us)(s->engine->binding.cookie,&now)!=1 || !a733_monotonic_advance(now,&s->last_now))failed=1;
+    if(!s->engine->initialized || s->engine->fault || s->config.source->engine!=s->engine ||
+        SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->controller.ops.now_us)(s->engine->controller.cookie,&now)!=1 || !a733_monotonic_advance(now,&s->last_now))failed=1;
     else {
         if(!s->deadline && !a733_deadline_after(now,s->config.request_timeout_us,&s->deadline))failed=1;
         if(now>=s->deadline)failed=1;
@@ -134,7 +135,7 @@ enum a733_radio_entropy_result a733_radio_entropy_poll(struct a733_radio_entropy
      * revoke already buffered bytes before that retention can finish. */
     if(s->config.source->fault || s->engine->fault || s->engine->controller.fault)failed=1;
     if(!failed && s->staged) {
-        if(SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->binding.ops.now_us)(s->engine->binding.cookie,&now)!=1 ||
+        if(SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->controller.ops.now_us)(s->engine->controller.cookie,&now)!=1 ||
             !a733_deadline_admit(now,&s->last_now,s->deadline))failed=1;
         else {
             enum a733_clock_result r=a733_clock_token_status(s->engine->binding.registry,&s->engine->binding.token);

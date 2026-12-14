@@ -2,4 +2,4 @@
 add_sunstone_application(dma-events
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/..")
-add_sunstone_image(sunstone-a733-os-dma-events LIFETIME return APPLICATION dma-events)
+add_sunstone_image(sunstone-a733-os-dma-events APPLICATION dma-events)

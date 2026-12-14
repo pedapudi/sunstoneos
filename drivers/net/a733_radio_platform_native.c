@@ -37,14 +37,6 @@ static int now_owned(void *cookie,uint64_t *v)
     const uint64_t limit=l->deadline?SS_STACK_LOAD(a733_platform_locks.deadline, l->deadline)(l->context):0;
     return !limit||*v<limit;
 }
-static int admit(void *cookie,const struct a733_radio_platform_config *c,const struct a733_clock_token *t)
-{
-    struct a733_radio_platform_native *n=cookie;
-    if(!current(n))return -1;
-    int r=SS_STACK_LOAD(a733_radio_platform_native.admit, n->admit)(n->admission_cookie,c,t);
-    SS_STACK_EMPTY_IF_DEAD(a733_radio_platform_native.extension, a733_radio_platform_native_extend);
-    return r==1&&n->extension?SS_STACK_LOAD(a733_radio_platform_native.extension, n->extension)(n->extension_cookie,c,t):r;
-}
 static int enter(void *cookie,uint64_t deadline)
 {
     struct a733_radio_platform_native *n=cookie;
@@ -84,6 +76,13 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
         if(v!=4)return 0;
     } else if(a==UINT32_C(0x02002d10)||a==UINT32_C(0x02002d1c)) {
         uint32_t mask=a==UINT32_C(0x02002d10)?UINT32_C(0x87001f1f):UINT32_C(0x10001);
+        a733_mmio_dsb_sy();
+        uint32_t old=a733_mmio_read32(a);
+        /* The fault's containment (a733_radio_platform.c contain) clears the module gate alone, whatever route and
+         * divisor the clock was left with. */
+        if(a==UINT32_C(0x02002d10)&&(old&UINT32_C(0x80000000))&&v==(old&~UINT32_C(0x80000000))) {
+            a733_mmio_write32_dsb_sy_both(a,v);return 1;
+        }
         if(a==UINT32_C(0x02002d10)) {
             /* Identification: SYS24M / 30. The bus points (a733_radio_platform.c
              * points): PERI0 400 MHz / 8, / 4 and / 1, and PERI0 300 MHz / 1.
@@ -93,8 +92,6 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
             if(clock!=29&&clock!=UINT32_C(0x01000007)&&clock!=UINT32_C(0x01000003)&&
                clock!=UINT32_C(0x01000000)&&clock!=UINT32_C(0x02000000))return 0;
         }
-        a733_mmio_dsb_sy();
-        uint32_t old=a733_mmio_read32(a);
         if((old^v)&~mask)return 0;
     }
     a733_mmio_write32_dsb_sy_both(a,v);return 1;
@@ -153,7 +150,7 @@ int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,
             !a733_mapping_check_pages(aarch64_device_translate,a,a,b,&wb))return 0;
     }
 #ifdef SUNSTONE_A733_OS
-    /* IDMAC stores a 32-bit word address. The session owns this descriptor
+    /* IDMAC stores a 32-bit word address. The platform owns this descriptor
      * table for the life of the radio and never releases it at runtime. */
     uintptr_t descriptors=(uintptr_t)os_owner_memory_below(list,64,OS_MEMORY_DEVICE,UINT64_C(1)<<34);
     if(!descriptors)return 0;
@@ -171,15 +168,13 @@ int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,
     return 1;
 }
 int a733_radio_platform_native_init(struct a733_radio_platform_native *n,
-    struct a733_platform_locks *locks,void *task,
-    int (*admission)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *),void *cookie)
+    struct a733_platform_locks *locks,void *task)
 {
-    if(!n||n->initialized||!locks||!locks->initialized||!task||!admission)return 0;
-    n->locks=locks;n->owner_task=task;n->admit=admission;n->admission_cookie=cookie;
+    if(!n||n->initialized||!locks||!locks->initialized||!task)return 0;
+    n->locks=locks;n->owner_task=task;
     n->operations = (struct a733_radio_platform_ops){
         .now_us = SS_STACK_BIND(a733_radio_platform_ops.now_us, now),
         .current = SS_STACK_BIND(a733_radio_platform_ops.current, current),
-        .admit = SS_STACK_BIND(a733_radio_platform_ops.admit, admit),
         .enter = SS_STACK_BIND(a733_radio_platform_ops.enter, enter),
         .leave = SS_STACK_BIND(a733_radio_platform_ops.leave, leave),
         .retain = SS_STACK_BIND(a733_radio_platform_ops.retain, retain),
@@ -191,10 +186,4 @@ int a733_radio_platform_native_init(struct a733_radio_platform_native *n,
         .now_owned = SS_STACK_BIND(a733_radio_platform_ops.now_owned, now_owned),
     };
     n->initialized=1;return 1;
-}
-int a733_radio_platform_native_extend(struct a733_radio_platform_native *n,
-    int (*admission)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *),void *cookie)
-{
-    if(!n||!n->initialized||n->extension||!admission||!constructing(n->owner_task))return 0;
-    n->extension=admission;n->extension_cookie=cookie;return 1;
 }

@@ -21,17 +21,18 @@ struct a733_pmic_snapshot {
 /* Immutable privileged boot admission, authenticated before init. It excludes
  * every legacy reader, remote/secure owner, DMA/IRQ handler and autonomous PMU
  * writer. Device mappings, PL voltage/pullups and recovery must already be
- * established. While it has issued no selector write, the provider may use
- * supervised RAM recovery under docs/history/a733-smp-supervised-20261214.md, retaining every
- * lease until manual power removal.
+ * established (the OS: the armed WDT0's board reset).
  * An identity or register read does not prove these facts. This first profile
  * adopts an enabled, idle APBS1 bus: source0 detected DCXO or source4
  * PLL_REF, divider0. PLL_REF must decode to exactly24MHz from the detected DCXO.
  * The selected route, raw DCXO rate when used, and inherited TWI divisor stay
  * fixed for the lifetime; the exact baud rate must remain within 10–400 kHz.
  */
+/* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
+ * counter ticks without overflow. The bring-up's leases take it; each PMIC request carries its own deadline. */
+#define A733_PMIC_NO_DEADLINE (UINT64_MAX/24)
 struct a733_pmic_config {
-    uint64_t owner, identity, startup_deadline;
+    uint64_t owner, identity;
     struct a733_pin_config pins[2]; /* Exact inherited PL0/PL1 mux2 fields. */
 };
 struct a733_pmic_ops {
@@ -43,6 +44,13 @@ struct a733_pmic_ops {
     int (*read)(void *,uintptr_t,uint32_t *);
     int (*write)(void *,uintptr_t,uint32_t);
     int (*outside)(void *,const void *,size_t); /* Exclude adapter/lock/clock backing. */
+    /* Optional, both or neither: the platform register lock, for the read-modify-writes of S_TWI0's gate and reset
+     * bits in R_CCU's TWI bus gate/reset word, which S_TWI1 and S_TWI2 share: startup opening S_TWI0 from reset
+     * (a733_pmic.c open_twi0) and the fault path closing it (contain). Entered only while the I2C mutex is not held,
+     * since platform locks do not nest. NULL: startup requires S_TWI0 already open, and a fault leaves it as it is and
+     * records A733_PMIC_CONTAIN_NO_PATH. */
+    int (*registers_enter)(void *,uint64_t);
+    void (*registers_leave)(void *);
 };
 struct a733_pmic_slot {
     struct a733_pmic_request request;
@@ -82,7 +90,29 @@ struct a733_pmic {
      * bus phase now being waited for, in truncated microseconds. Last, so
      * that the fields before it keep their offsets. */
     uint64_t phase_at;
+    /* The first fault's place in the board's fault order (a733_fault_order.h), zero while healthy, and how far its
+     * containment on the provider task got (A733_PMIC_CONTAINED and the values after it); zero until it ran. */
+    uint32_t fault_order;
+    unsigned contained;
 };
+/* A provider fault ends, on the provider task, with S_TWI0, the provider's own block, gated and held in reset: R_CCU
+ * 0x0701019c bit 0 (gate) then bit 16 (reset) cleared, S_TWI1's and S_TWI2's bits of that word unchanged. No PMIC
+ * output is written: every output stays as last programmed. A byte cut short by the reset is not latched by the PMIC,
+ * which takes a register write only with the data byte's acknowledge. Clients see the fault as before: live, submit,
+ * result and reap return RETAINED, and the OS power service reports it. */
+enum { A733_PMIC_CONTAINED=1,        /* gate and reset cleared, each read back */
+       A733_PMIC_CONTAIN_NO_LOCK=2,  /* the register lock was not had within A733_PMIC_CONTAIN_US: may still be clocked */
+       A733_PMIC_CONTAIN_WRITE=3,    /* a write or its readback failed: may still be clocked */
+       A733_PMIC_CONTAIN_NO_PATH=4 };/* the adapter has no register-lock operations: left clocked */
+/* The wait for the register lock, on the fault path and in startup's opening of S_TWI0. Every holder keeps the lock for a bounded register sequence; a holder
+ * that keeps it longer is itself stuck, and the fault path does not wait on it. Chosen as two 1 ms scheduler ticks,
+ * not measured. */
+#define A733_PMIC_CONTAIN_US 2000u
+/* A bus phase that a poll finds unfinished this long after the write that started it means the bus or the PMIC is
+ * stuck: SMBus defines a device that holds the clock low for longer than tTIMEOUT,MAX (35 ms) as failed. One byte at the
+ * slowest admitted bus rate (10 kHz) takes 0.9 ms, so the bound leaves room for any clock stretching I2C allows. It is
+ * the provider's own bound on a transfer; a client's request deadline only decides admission. */
+#define A733_PMIC_PHASE_STALL_US 35000u
 /* Zero private, disjoint storage once; all arguments/callback metadata and
  * shared managers have platform lifetime. No MMIO. All clocks use the same
  * monotonic microseconds. The actual native adapter performs direct I/O.
@@ -114,15 +144,15 @@ int a733_pmic_bind_service(struct a733_pmic *,void (*kick)(void *),void *context
  * the caller's time read after the last poll.
  * FAILED comes from one acquire load of the state word, so a fault that a
  * client latched on another core is seen without reading its plain fields.
- * FAILED with RETAIN means the provider task still holds the I2C mutex and
- * has not marked it retained: it must poll until the poll no longer returns
- * BUSY, and that poll retains the mutex. */
+ * FAILED with RETAIN means the provider task has not yet taken its fault
+ * steps: giving the I2C mutex back and resetting S_TWI0 (contained). It must
+ * poll until the poll no longer returns BUSY; that poll takes them. */
 #define A733_PMIC_WORK_STARTUP (1u << 0) /* startup has not reached READY */
 #define A733_PMIC_WORK_QUEUED  (1u << 1) /* a request waits for activation */
 #define A733_PMIC_WORK_ACTIVE  (1u << 2) /* a transfer holds the I2C mutex */
 #define A733_PMIC_WORK_WAITING (1u << 3) /* that transfer waits for a bus phase */
 #define A733_PMIC_WORK_FAILED  (1u << 4) /* a provider, clock or ledger fault is set */
-#define A733_PMIC_WORK_RETAIN  (1u << 5) /* with FAILED: the mutex is not yet retained */
+#define A733_PMIC_WORK_RETAIN  (1u << 5) /* with FAILED: the fault steps are not yet taken */
 unsigned a733_pmic_work(const struct a733_pmic *,uint64_t now,uint64_t *spin_until);
 /* identity returns READY when the metadata copy succeeds, even during startup.
  * Only live reports provider readiness. Neither performs hardware discovery.
@@ -133,22 +163,28 @@ unsigned a733_pmic_work(const struct a733_pmic *,uint64_t now,uint64_t *spin_unt
 enum a733_pmic_status a733_pmic_identity(struct a733_pmic *,struct a733_pmic_lifetime *);
 enum a733_pmic_status a733_pmic_live(struct a733_pmic *,const struct a733_pmic_lifetime *);
 /* One designated task advances one bounded state per call. No busy waits,
- * retries, clock/reset writes or bus-recovery pulses. The only PMIC data
+ * retries or bus-recovery pulses, and no clock or reset write but S_TWI0's
+ * own gate and reset: opened by startup when found closed, closed by a fault
+ * (contained, above). The only PMIC data
  * writes are an admitted selector write (a733_pmic_submit_write) and the
  * BLDO5 power-on (a733_pmic_submit_power_on). An
  * accepted transaction retains the common I2C mutex across worker calls.
- * Startup verifies the S_TWI0 gate and reset and the idle engines once, and
+ * Startup opens S_TWI0 if its reset or gate is found closed, verifies its gate and reset and the idle engines once, and
  * sets A733_POWER_PROVIDER_READY. A request is admitted once against the
- * clock registry, its rail borrow, the unchanged clock route and divisor and
- * an idle bus; each later bus phase checks only the state word, and the
- * deadline once after its register accesses. After each STOP the control
+ * clock registry, its rail borrow, the unchanged clock route and divisor, an
+ * idle bus and its deadline; a request whose deadline passes before admission
+ * expires. An admitted request runs to its end: each later bus phase checks
+ * only the state word, and a wait phase still unfinished
+ * A733_PMIC_PHASE_STALL_US after the write that started it is a fault. A
+ * client deadline that passes during the transfer makes the client late, not
+ * the provider failed. After each STOP the control
  * register must clear M_STP and read 0x40 and the status must read 0xf8; until
  * then the phase is pending. The final STOP of a request also requires the
- * idle line state. A register access makes no time read, so a phase that
- * starts before the deadline completes its accesses, at most three.
- * Failure retains any still-owned mutex, request ticket and all leases. A
- * client-detected fault is latched immediately; the provider task must poll
- * once more to mark its own mutex retained. No client unlocks another task.
+ * idle line state.
+ * Failure gives back any still-owned mutex, resets S_TWI0 (contained, above)
+ * and keeps request tickets and leases. A client-detected fault is latched
+ * immediately; the provider task must poll once more to take its own fault
+ * steps. No client unlocks another task.
  */
 enum a733_pmic_status a733_pmic_poll(struct a733_pmic *);
 /* Nonblocking client metadata. Supports DCDC1/2/3/4/5/8/9, BLDO1/2/5,

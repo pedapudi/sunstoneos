@@ -55,8 +55,9 @@ int a733_pcie_nvme_init(struct a733_pcie_nvme *,struct a733_pcie *,
     const struct a733_pcie_nvme_config *,struct device_memory_pool *,
     const struct a733_pcie_irq_ops *);
 /* READY: idle with I/O queues; DONE data waits for copy. PENDING: progressing.
- * STOPPED: controller shut down, function stopped and port held in PERST. */
-enum a733_pcie_result a733_pcie_nvme_poll(struct a733_pcie_nvme *);
+ * STOPPED: controller shut down, function stopped and port held in PERST.
+ * deadline bounds this call's port access; each command keeps timeout_us. */
+enum a733_pcie_result a733_pcie_nvme_poll(struct a733_pcie_nvme *,uint64_t deadline);
 enum a733_pcie_result a733_pcie_nvme_identity(struct a733_pcie_nvme *,struct a733_pcie_nvme_identity *);
 /* Publish the batch with one SQ doorbell. The owner serializes all calls.
  * The submitted array is copied and may be reused on return. A new batch

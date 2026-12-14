@@ -125,9 +125,10 @@ def main():
     assert done.returncode == 0, done.stdout[-600:] + done.stderr[-600:]
     listed = (configured / 'source-revision-targets.txt').read_text().split()
     images = {path.parent.name for path in configured.rglob('build-id.txt')}
-    # An OS configure makes four images: the OS image and the three platform images (diagnostic, cached diagnostic, cached
-    # devices); the standalone board, observer and supervised images that made up the rest are deleted.
-    assert len(listed) >= len(images) >= 4, (len(listed), sorted(images))
+    # An OS configure makes the OS image and the two cached platform images (diagnostic and devices); every image it
+    # makes is listed for the revision object.
+    assert {'os-image', 'freertos-a733-smp-cached', 'a733-smp-cached-devices'} <= images, sorted(images)
+    assert len(listed) >= len(images), (len(listed), sorted(images))
     print('PASS a configure lists %d images for the revision object (%d build ids)' % (len(listed), len(images)))
 
     selected = subprocess.run([sys.executable, str(ROOT / 'checks/check-index.py'), '--changed', 'cmake/source-revision-write.cmake'],

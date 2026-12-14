@@ -355,7 +355,7 @@ uint32_t pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
     uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_relaxed);
     if (value < completed || value > submitted) { latch_fault(q, GPU_QUEUE_TIMELINE, value, __LINE__); return 0; }
 #ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
-    /* Qualification image only: until the first completion of the session is
+    /* Qualification image only: until the boot's first completion is
      * observed, observe none, so the owner's first job reaches its deadline on
      * the path applications use and jobs submitted behind it are in flight at
      * the reset. The firmware still executes every job. */

@@ -296,7 +296,7 @@ static uint64_t after(uint64_t original,uint64_t previous_end)
 { return original>previous_end?original:previous_end; }
 static uint32_t zls_side(uint32_t n)
 { return n<=32?32u:1u<<(32u-(unsigned)__builtin_clz(n-1)); }
-int pvr_render_texture_layout_session(uint32_t width,uint32_t height,uint32_t profile,uint32_t sample_stride,
+int pvr_render_texture_layout_sampled(uint32_t width,uint32_t height,uint32_t profile,uint32_t sample_stride,
     uint32_t sample_height,struct pvr_render_texture_layout *out)
 {
     uint32_t stride,bytes;
@@ -324,7 +324,7 @@ int pvr_render_texture_layout_session(uint32_t width,uint32_t height,uint32_t pr
     *out=l;return 1;
 }
 int pvr_render_texture_layout_profile(uint32_t width,uint32_t height,uint32_t profile,struct pvr_render_texture_layout *out)
-{ return pvr_render_texture_layout_session(width,height,profile,0,0,out); }
+{ return pvr_render_texture_layout_sampled(width,height,profile,0,0,out); }
 int pvr_render_texture_layout(uint32_t width,uint32_t height,struct pvr_render_texture_layout *out)
 { return pvr_render_texture_layout_profile(width,height,2,out); }
 int pvr_render_texture_state_valid(uint32_t profile,uint32_t state)

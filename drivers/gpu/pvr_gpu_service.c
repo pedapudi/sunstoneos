@@ -555,7 +555,7 @@ static int opening_clock(struct pvr_gpu_service *s)
 static int flush_publish(void *ctx)
 {
     /* The tables' owner cleaned them to memory before the flush: the
-     * session's before the firmware started, a replay's before its flush. */
+     * open's before the firmware started, a replay's before its flush. */
     struct pvr_gpu_service *s = instance;
     if (!s || ctx != s->config.context) return 0;
     __asm__ volatile("dsb sy" ::: "memory");
@@ -939,7 +939,7 @@ static void advance_locked(struct pvr_gpu_service *s)
         !s->irq_masked && !s->recovery_stage && !attaching_compute_context(s) &&
         !(s->config.render_queue && a733_gpu_render_active(s->config.render_queue)) &&
 #ifdef PVR_GPU_PERFORMANCE
-        /* A session without the performance service has no begin hook: one pointer test, nothing more. */
+        /* An image without the performance service has no begin hook: one pointer test, nothing more. */
         (!s->config.performance_begin || (!s->performance.ticket && !performance_controlling(s))) &&
 #endif
         atomic_load_explicit(&s->config.compute_queue->fast.enabled,memory_order_acquire)) {

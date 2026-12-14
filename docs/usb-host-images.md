@@ -174,14 +174,13 @@ The archived images must be rebuilt before current qualification. The runner
 must establish physical ownership, remote-writer exclusion and restoration
 for the new arena; linker and host checks establish no physical authority.
 TYPEC24 also needs its existing qualified source, PHY, clock and rail records.
-VBUS enable requires coordinator approval and an explicit admitted source
-session. These host checks grant neither.
+VBUS enable requires coordinator approval and an explicit admitted source. These host checks grant neither.
 No Type-C source admission record is established by these host checks.
 
 The protected runner supports `--kind usb-class` for finite native probes,
 using the shared watchdog contract and verified quiescence/normal-return
 receipt. Coordinator approval is mandatory. The four OS images retain
-resources and lack that returning lifetime, so the new route refuses them.
+resources and have no normal-return receipt, so the new route refuses them.
 It supplies no substitute for host halt, completed DMA writes or decoder
 retirement. An executable class launch command is therefore not supplied.
 
@@ -210,8 +209,8 @@ For cameras, qualify real MJPEG/YUYV contents, payload continuity and delivery
 latency. The available public camera traffic does not supply this evidence.
 
 Device hot-plug is implemented while the Type-C adapter or hub remains connected.
-Removing TYPEC24 revokes the admitted source session; a fresh Type-C attachment
-needs a new session. After a retained run, supervised recovery requires removing
+Removing TYPEC24 revokes the admitted source; a fresh Type-C attachment
+needs a new admission. After a retained run, supervised recovery requires removing
 all board and externally supplied hub/accessory power, then restoring the same
 board's ROM access. Preserve both microSD cards. No board command was run for
 this change, and no reconnect is requested from a cached board-state conclusion.

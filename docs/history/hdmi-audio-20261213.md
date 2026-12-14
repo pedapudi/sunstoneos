@@ -208,7 +208,7 @@ retains its original scope. Root's four new pre-GIC guard cases and the separate
 `SUNSTONE_HDMI_AUDIO_STREAM=ON` requires the audio and USB options. It accepts
 one caller file of up to 576,000 stereo frames at 48 kHz, or twelve seconds,
 within the existing twenty-second supervised lifetime. The
-[reviewed design](../designs/hdmi-audio-streaming.md) defines the admission and
+[reviewed design](hdmi-audio-streaming-20261214.md) defines the admission and
 performance budgets. The default finite and copied-observation builds remain
 available.
 

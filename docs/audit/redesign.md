@@ -1,5 +1,7 @@
 # SunstoneOS code redesign and clean-up
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 This report covers the structure of the SunstoneOS code base at commit
 `70a4e63`. It describes how the boot path, kernel ports, drivers, shared
 providers, supervised applications, build and host tools fit together. It then
@@ -1015,7 +1017,7 @@ a few correct a design choice inside the subsystem.
 - **Three hand-built consumers** (`dma-iommu-4`). The pool session, the UART
   application and HDMI audio each build startup, memory, adapter and service
   setup with their own protected-range literals. Proposal: generalize
-  [platform/a733/dma_pool_session.c](../../platform/a733/dma_pool_session.c)
+  [platform/a733/a733_dma_pool.c](../../platform/a733/a733_dma_pool.c)
   into a per-instance constructor that takes a `const` profile (jobs, FIFO
   ports, memory type, parent pool, supervision mode) with optional bootstrap
   task creation, and derive protected ranges from linker symbols. Keep each
@@ -1343,7 +1345,7 @@ Findings: `host-tools-5`, `host-tools-6`, `host-tools-7`, `host-tools-11`,
 ### 14.1 Board access tools
 
 All physical access goes through the shared session function `run_session` in
-[tools/check-a733-smp-supervised.py](../../tools/check-a733-smp-supervised.py)
+tools/check-a733-smp-supervised.py
 and about 24 per-device wrappers.
 
 - **Copied claim validation** (`host-tools-6`, medium). Twenty-four wrappers

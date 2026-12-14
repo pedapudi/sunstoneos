@@ -43,8 +43,7 @@ option(SUNSTONE_A733_HW_FACTS "Record the hardware facts table on every core bef
 # warning instead of failing the configure. Nothing reads it.
 if(DEFINED CACHE{SUNSTONE_A733_OS_CPU_RETURN})
   if(SUNSTONE_A733_OS_CPU_RETURN)
-    message(WARNING "SUNSTONE_A733_OS_CPU_RETURN is removed and ignored: every OS image links the returning lifetime, "
-      "and the runner's contract selects it (docs/designs/one-os-image.md)")
+    message(WARNING "SUNSTONE_A733_OS_CPU_RETURN is removed and ignored: every OS image runs until it is stopped")
   endif()
   unset(SUNSTONE_A733_OS_CPU_RETURN CACHE)
 endif()
@@ -69,22 +68,15 @@ if(NOT SUNSTONE_A733_OS AND NOT SUNSTONE_A733_OS_CORE AND NOT SUNSTONE_A733_OS_H
   return()
 endif()
 include_guard(GLOBAL)
-# Every OS image links the returning lifetime and selects it at run time from the contract magic. The GPU qualification
-# builds make an image that admits the returning lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY). The radio owner's
-# quiesce is registered in every lifetime, and the one stop routine steps it in each, so the radio admits every lifetime.
-set(os_return_only OFF)
 # The empty-port USB diagnostic (apps/usb-empty-fail) fails after measuring its owners; its build records the USB owners'
 # checkpoints and wakes for it (SUNSTONE_A733_USB_FAILURE_TEST).
 set(os_usb_failure_test OFF)
 if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
   set(os_usb_failure_test ON)
 endif()
-if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST OR SUNSTONE_A733_OS_GPU_BISECT)
-  set(os_return_only ON)
-endif()
 if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND
    NOT SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
-  message(FATAL_ERROR "GPU recovery qualification requires the returning GPU lifecycle image")
+  message(FATAL_ERROR "GPU recovery qualification requires the GPU lifecycle image")
 endif()
 # The OS builds on the cached eight-core platform (cmake/a733-smp-cached.cmake): it compiles that platform's generated
 # kernel units (the partitioned scheduler's tasks.c, queue.c and event_groups.c, the port and continue-core.c).
@@ -157,14 +149,14 @@ set(os_sources
   drivers/usb/a733_typec.c drivers/usb/a733_typec_pd.c platform/a733/typec_native.c drivers/i2c/a733_twi.c drivers/i2c/a733_twi_native.c
   drivers/usb/a733_usb2_platform.c drivers/usb/a733_usb2_native.c drivers/usb/a733_xhci.c drivers/usb/a733_usb3_phy.c
   runtime/device_memory_pool.c
-  apps/os/board-radio.c drivers/net/a733_radio_session.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
+  apps/os/board-radio.c drivers/net/a733_radio.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
   drivers/net/a733_radio_platform_native.c drivers/net/a733_radio_entropy.c
   drivers/net/aic8800_sdio_transport.c drivers/net/aic8800_sdio_codec.c
   drivers/net/aic8800_runtime.c drivers/net/aic8800_data.c drivers/net/aic8800_dispatch.c
   drivers/net/aic8800_firmware.c drivers/net/aic8800_wifi.c
   drivers/storage/sdio_card.c drivers/storage/sunxi_sdio.c
   drivers/crypto/a733_ce.c drivers/crypto/a733_ce_native.c drivers/crypto/a733_ce_entropy.c
-  drivers/crypto/a733_ce_session.c drivers/crypto/a733_ce_hash.c drivers/crypto/a733_ce_cipher.c
+  drivers/crypto/a733_ce_engine.c drivers/crypto/a733_ce_hash.c drivers/crypto/a733_ce_cipher.c
   drivers/crypto/a733_ce_clock.c drivers/crypto/a733_ce_probe.c
   # The USB2 owner's interrupt binding (CPU0 completes the host's interrupt) and its SPI helper.
   apps/os/host_irq.c drivers/gpu/gicv3_spi.c)
@@ -220,7 +212,7 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/irq.c
   apps/os/ssh-info.c apps/os/obs-view.c apps/os/console.c)
 # One SD0 owner task serves the storage service (apps/os/sd_owner.c); the SD core is built with its write path, which
 # writes only inside the card's fence, built from the card's partition table (drivers/storage/a733_storage_fence.c).
-list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/a733_storage_update.c drivers/storage/storage_wait.c)
+list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/storage_wait.c)
 # The USB host and its class services take their non-cacheable memory from the ledger (apps/os/usb-memory.c).
 list(APPEND os_added apps/os/usb-memory.c)
 # The device services that the standalone images used to drive (docs/os-device-services.md), each an optional service
@@ -418,7 +410,7 @@ list(APPEND os_added apps/os/radio_profile.c)
 # The I2S capture service and the RAM-copy service are in every image, and each starts on its first open (apps/os/
 # os-services.h). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
 # (the deleted cmake/a733-i2s-application.cmake).
-list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/dma_pool_session.c platform/a733/dma_startup.c
+list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/a733_dma_pool.c platform/a733/dma_startup.c
     platform/a733/dma_native.c drivers/dma/dma_memory.c drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c
     drivers/dma/a733_dma_platform.c drivers/dma/a733_dma_platform_native.c drivers/dma/dma_service.c
     drivers/dma/dma_service_i2s.c drivers/dma/dma_service_i2s_stream.c drivers/audio/a733_i2s.c
@@ -588,7 +580,7 @@ endif()
 list(REMOVE_DUPLICATES os_added)
 list(TRANSFORM os_added PREPEND "${os_root}/")
 option(SUNSTONE_PMU_ACCOUNT "Enable per-core PMU counters with EL0 read access for region accounting (needs SUNSTONE_IRQ_COUNT)" OFF)
-option(SUNSTONE_PMU_RESULT "Prefix returning application results with main-core PMU activity counts" OFF)
+option(SUNSTONE_PMU_RESULT "Prefix application results with main-core PMU activity counts" OFF)
 option(SUNSTONE_BG_LOAD "Add the unpinned background load of the scheduler comparison (measurement)" OFF)
 if(SUNSTONE_BG_LOAD)
   list(APPEND os_sources "${os_root}/runtime/bg_load.c")
@@ -758,9 +750,9 @@ set_property(TARGET sunstone-a733-os-core PROPERTY COMPILE_OPTIONS -march=armv8-
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/apps/os/config"
   "${os_root}/platform/a733-smp-cached" "${os_root}/drivers/usb"
   "${TINYUSB_DIR}/src" "${os_root}/include" "${FREERTOS_DIR}/include" "${os_cached}")
-# The EL3 secure monitor, the supervised boot, the USB0 device stack and the USB2 owner's interrupt completion.
+# The EL3 secure monitor, the USB0 device stack and the USB2 owner's interrupt completion.
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1
-  SUNSTONE_BOARD_SUPERVISED=1 SUNSTONE_A733_USB=1 SUNSTONE_BOARD_USB2_IRQ=1)
+  SUNSTONE_A733_USB=1 SUNSTONE_BOARD_USB2_IRQ=1)
 # The radio's authenticated supplicant (cmake/radio-security.cmake) and the partitioned scheduler's kernel units.
 sunstone_enable_radio_security(sunstone-a733-os-core "${SUNSTONE_RSN_DIR}")
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/include")
@@ -805,7 +797,6 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   SUNSTONE_DEADLINE_IMAGE_SLOTS=1
   SUNSTONE_IMAGE_TASK_COUNTS=1
   "$<$<BOOL:${os_usb_failure_test}>:SUNSTONE_A733_USB_FAILURE_TEST=1>"
-  "$<$<BOOL:${os_return_only}>:SUNSTONE_A733_OS_RETURN_ONLY=1>"
   "$<$<BOOL:${SUNSTONE_GPU_FAST_TIMING}>:SUNSTONE_GPU_FAST_TIMING=1>"
   "$<$<BOOL:${SUNSTONE_NPU_WAKE_TIMING}>:SUNSTONE_NPU_WAKE_TIMING=1>"
   "$<$<BOOL:${SUNSTONE_ACCEL_PLL_WATCH}>:SUNSTONE_ACCEL_PLL_WATCH=1>"

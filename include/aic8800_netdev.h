@@ -28,7 +28,7 @@ struct aic8800_network_config {
      * failure refuses activation. */
     int (*random32)(void *,uint32_t *);
     void *entropy_context;
-    uint64_t entropy_record; /* the entropy qualification record the session admitted */
+    uint64_t entropy_record; /* the entropy qualification record the station admitted */
     uint8_t dhcp;
     TickType_t address_timeout; /* the bound on acquiring an address by DHCP */
     /* The time client's declared server (network/sntp.h), tried after DHCP option 42's; time_port 0 for none. */

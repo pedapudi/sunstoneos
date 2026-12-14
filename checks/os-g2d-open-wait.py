@@ -38,7 +38,8 @@ Cases:
 - row-answer-after-supply: DCDC2 is verified at T + 3,000 us and the owner answers the row 11,000 us after the request,
   inside the 12,000 us row deadline. The open proceeds.
 - row-timeout: DCDC2 is verified before the open and the row is never answered. The row wait targets the row deadline
-  and the open fails there with G2D_STEP_ROW_TIMEOUT, the service FAULT.
+  and the open fails there with G2D_STEP_ROW_TIMEOUT, the service FAULT; outside a stop the owner then begins the
+  service's close, where the model ends.
 - row-deadline-clipped: as row-timeout, with the caller's deadline 8 ms after T: the row wait targets the open's
   deadline, T + 8,000 us, not T + 12,000 us, and the open fails there.
 
@@ -154,7 +155,6 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
     put(domains + L['a733_power_domains']['pmic'], pmic, 8)
     put(domains + L['a733_power_domains']['config'] + L['a733_power_service_config']['tick_us'], TICK_US)
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)     # its first member, now
-    put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], NO_DEADLINE_US, 8)
     if verified == 0:
         put(authority, DCDC2_VERIFIED)
     # The leases the start entry and an earlier open left held, the domain-1 row that the start entry registered, and
@@ -274,6 +274,12 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
     for base, size in ((CCU, 0x2000), (R_CCU, 0x1000), (PCK1, 0x1000), (RTC, 0x1000), (GICD, 0x1000)):
         uc.hook_add(UC_HOOK_MEM_WRITE, written, begin=base, end=base + size - 1)
     hook_addresses(uc, {NOTIFY}, lambda m, a, s, u: notify(m))
+    # A failed open outside a stop is closed by its owner at once (apps/os/device-fault.h os_device_contain): the
+    # close's first store, close_started set (the open clears it), ends the model there, with the service still FAULT.
+    # The close's own path is os-g2d-operation's.
+    close_started = field('dev.close_started')
+    uc.hook_add(UC_HOOK_MEM_WRITE, lambda m, access, address, size, value, data: value and stop('contained close')(m),
+                begin=close_started, end=close_started + 3)
 
     def unmapped(m, access, address, size, value, data):
         state['unmapped'] = (access, hex(address), hex(m.reg_read(UC_ARM64_REG_PC)))
@@ -338,9 +344,10 @@ def expect(record, enums, verified=None, answer=None, deadline=T0 + OPEN_ALLOWAN
     if not row_waits or row_waits[0][2] != row:
         problems.append(f'the row wait must target {row} us: {row_waits}')
     if answer is None:
-        if record['result'] != -1 or record['fault_step'] != enums['G2D_STEP_ROW_TIMEOUT'] or \
+        if record['stopped'] != 'contained close' or record['fault_step'] != enums['G2D_STEP_ROW_TIMEOUT'] or \
                 record['phase'] != enums['OS_DEVICE_FAULT'] or record['end'] != row:
-            problems.append(f'the open must fail at the row deadline {row} us with ROW_TIMEOUT, FAULT: {record}')
+            problems.append(f'the open must fail at the row deadline {row} us with ROW_TIMEOUT, and its owner '
+                            f'begin the close: {record}')
         if record['de_sys_at'] is not None or record['de_sys_held'] or record['de_sys_users']:
             problems.append(f'a row timeout must take no use of DE_SYS: {record}')
         return problems

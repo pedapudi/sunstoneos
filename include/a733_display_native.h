@@ -12,8 +12,8 @@ struct a733_display_native_config {
     struct device_memory_pool *pool;
     struct device_memory_lease frame, tables;
     struct display_request request;
-    /* Optional board binding for an explicitly selected, fitted panel. NULL
-     * retains the externally authenticated session contract. */
+    /* Optional board binding for an explicitly selected, fitted panel, whose
+     * timing the request must match. NULL takes the request's timing as given. */
     const struct sunstone_display_port *port;
     struct a733_platform_locks *locks;
     void *task, *context;

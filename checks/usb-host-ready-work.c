@@ -90,7 +90,7 @@ static void initialize(void)
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;
     reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
     const struct a733_xhci_ops ops={cn,current,delayed_live,delayed_read,delayed_write,wr64,barrier,outside,notice};
-    assert(a733_xhci_init(&x,&ops,&pool,&pool,lease,7,now+100000,now+100000000));
+    assert(a733_xhci_init(&x,&ops,&pool,&pool,lease,7,now+100000));
     board.host.core_started=1;
 }
 static void return_isr(void *unused){(void)unused;board_host_irq();}
@@ -152,7 +152,7 @@ static void test(void *unused)
     uint8_t data[512];unsigned base=notice_count;
     assert(a733_xhci_transfer(&x,1,0x81,data,sizeof(data),now+1000000));
     /* A transfer carries no host deadline: the owner may sleep until its next event however long the device NAKs. */
-    assert(a733_xhci_next_deadline(&x)==x.lifetime_deadline);
+    assert(a733_xhci_next_deadline(&x)==A733_XHCI_NO_DEADLINE);
     assert(a733_xhci_work_pending(&x));owner_wait();
     assert(a733_xhci_poll(&x)==A733_XHCI_READY);
     assert(x.devices[0].endpoints[1].pending==2&&!a733_xhci_work_pending(&x));
@@ -170,7 +170,7 @@ static void test(void *unused)
     while(now<complete_at){assert(a733_xhci_poll(&x)==A733_XHCI_READY);owner_wait();}
     assert(x.command_kind);command_step();
     assert(a733_xhci_poll(&x)==A733_XHCI_READY&&!x.command_kind);
-    assert(a733_xhci_next_deadline(&x)==x.lifetime_deadline);
+    assert(a733_xhci_next_deadline(&x)==A733_XHCI_NO_DEADLINE);
     printf("startup_us=%llu startup_waits=%u ready_steps=%u ready_waits=%u\n",
         (unsigned long long)startup_us,startup_waits,ready_steps,ready_waits);
     /* A truthful ready hint with a contended guard cannot spin forever. */
@@ -178,11 +178,9 @@ static void test(void *unused)
     busy=1;irq.burst=0;unsigned before=waits;
     for(unsigned i=0;i<32;++i){assert(a733_xhci_poll(&x)==A733_XHCI_BUSY);board_host_irq_wait();}
     assert(waits==before+(baseline?32:1));
-    /* The transfer sets no bound; the host's own next deadline does. */
-    assert(a733_xhci_next_deadline(&x)>now+100000);
-    elapse(a733_xhci_next_deadline(&x)-now);assert(a733_xhci_poll(&x)==A733_XHCI_RETAINED&&memory()==DEVICE_MEMORY_RETAINED);
-    assert(!a733_xhci_work_pending(&x));
-    puts("PASS delayed reset/run/command/TD, idle enqueue, bounded BUSY and deadline retention");
+    /* The transfer sets no bound, and the running host has none of its own. */
+    assert(a733_xhci_next_deadline(&x)==A733_XHCI_NO_DEADLINE);
+    puts("PASS delayed reset/run/command/TD, idle enqueue and bounded BUSY");
 }
 int main(int argc,char **argv)
 {

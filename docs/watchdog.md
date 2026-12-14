@@ -74,7 +74,7 @@ The words occupy the RTC general-purpose region at `0x07090000`:
 
 | Offset | Meaning |
 | --- | --- |
-| `0x100` | Session tag: magic `0x5c0d` and the epoch's low 16 bits |
+| `0x100` | Boot tag: magic `0x5c0d` and the low 16 bits of the epoch the runner gives the boot |
 | `0x104` | Last stage and the value's low 16 bits |
 | `0x10c` | Core number and a truncated counter sample |
 | `0x110` | First failure tag: core and exception level, or software-failure level `0xb` |
@@ -83,7 +83,7 @@ The words occupy the RTC general-purpose region at `0x07090000`:
 | `0x11c` | Fault address or software failure value, low 32 bits |
 
 Offset `0x108` is the FEL request flag and is never used for breadcrumbs.
-The boot core clears the record and tags the session on EL3 entry.
+The boot core clears the record and tags the boot on EL3 entry.
 EL1 progress calls use SVC `0x5c0d`; EL3 progress writes directly. The OS image
 compiles its EL1 progress calls out, so LAST holds its stop record.
 The last-stage word is shared across cores, so later progress can replace it.
@@ -113,7 +113,7 @@ clock or device read follows a refusal.
 
 The retained `os_npu_first_failure` snapshot keeps full request and reply
 tickets, model, expected and observed operands, and atomically published
-runtime/IRQ state. Watch refusals also keep sampled time, session end and the
+runtime/IRQ state. Watch refusals also keep sampled time, the end the watch held (the stop's deadline, or none) and the
 gate used for the decision. Its ready value is two after copying completes.
 An earlier provider or register record remains authoritative in RTC. Watchdog
 reset may destroy this RAM snapshot; RTC alone cannot reconstruct a full
@@ -134,7 +134,7 @@ reads WDT0 mode, disarms it, reads mode again and captures the RTC words on the
 new ROM instance. The run is `returned` only when:
 
 - The runner read the result over USB0 and its `reboot usb` stopped the board.
-- The breadcrumb tag matches this session.
+- The breadcrumb tag matches this run's epoch.
 - The last stage is `EL3_STOP` on core 0 with the REBOOT_USB stop value, and
   GP2 holds the FEL request (or the card gate's request record).
 
@@ -195,7 +195,7 @@ establishes no RAM-restoration proof. The fix remains on the unmerged
 
 The host-armed `0xb1` returning profile is distinct from the existing
 four-second `0x41` launcher contracts. The latter are written by
-[the SMP launcher](../platform/a733-smp/launch.c) and
+the deleted SMP launcher and the
 [stage-2 loader](../boot/a733/stage2/loader.c).
 Their validators and [maintenance reload verifier](../platform/a733/maintenance_watchdog.c)
 require their own mode, configuration and output values. The returning image's

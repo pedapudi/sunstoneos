@@ -119,7 +119,7 @@ int a733_radio_events_wait(struct a733_radio_events *e,uint64_t until)
     int ready=a733_radio_events_prepare(e,&until);
     if(ready<0)return 0;
     if(ready)return 1;
-    if(!until)return 0; /* All native waits retain the immutable session end. */
+    if(!until)return 0; /* A wait without an end is refused: every caller passes its bound. */
     int result=sunstone_deadline_wait_until(until);
     if(result==SUNSTONE_DEADLINE_ERROR)return 0;
     ++e->wakes;

@@ -42,8 +42,6 @@ one definition, `include/a733_el3_security.h`:
   application and OS images use through their boot patches. It makes the writes
   after starting the secondaries, which wait for the primary's continuation, and
   before that continuation;
-- `platform/a733-smp/boot.c`, the same sequence in the uncached eight-core
-  diagnostic `a733-smp-diagnostic`.
 
 The two assembly interrupt probes (`boot/a733/primary-interrupt-probe.S` and
 `secondary-interrupt-probe.S`) also enter EL1, only to take a timer or software

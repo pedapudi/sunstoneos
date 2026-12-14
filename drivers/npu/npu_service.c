@@ -147,7 +147,7 @@ static int irq_mask(struct npu_service *s)
     if(s->irq_retained)return -1;
     int r=irq_call(s, IRQ_MASK_WAIT, &s->irq_ops.mask);
     if(r==1){s->irq_masked=1;s->irq_rearming=0;s->irq_waiting&=~(1u<<IRQ_REARM_WAIT);}
-    else if(r<0){s->irq_retained=1;irq_fault(s);}
+    else if(r<0){s->irq_retained=1;irq_fault(s);npu_service_irq_mask_lost(s->signals);}
     return r;
 }
 #ifdef SUNSTONE_NPU_ACTIVE_CANCEL
@@ -377,7 +377,7 @@ SERVICE_INLINE int irq_progress(struct npu_service *s)
         if(!atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire)) {
             int r=irq_call(s, IRQ_REARM_WAIT, &s->irq_ops.rearm);
             if(r>=0){s->irq_masked=0;s->irq_rearming=r==0;}
-            else {s->irq_retained=1;irq_fault(s);}
+            else {s->irq_retained=1;irq_fault(s);npu_service_irq_mask_lost(s->signals);}
         }
         taskEXIT_CRITICAL();
     }
@@ -834,7 +834,7 @@ static void runtime_settle(struct npu_service *s)
         /* An NPU MMU exception during a job: fail that job only, then recover as the vendor driver does
          * (vip2/task/vip_drv_task_common.c:463-535). The slot is released first, so that its read-only region is
          * checked like that of a finished job; the reply carries the status and the address; then the NPU is
-         * cancelled and re-initialized and the session goes on. */
+         * cancelled and re-initialized and the service goes on. */
         const unsigned client = s->running;
         rt->marks |= NPU_MARK_CAPTURED | NPU_MARK_SETTLE;
         SS_STACK_CALL(npu_runtime_hooks.finished, rt->hooks.finished)(rt->context, client, NPU_SERVICE_JOB_FAULT);
@@ -1025,7 +1025,7 @@ static void worker(void *argument)
             continue;
         }
         /* Keep the native counter extension current even during long idle
-         * sessions. A faulted backend must not receive any further callbacks. */
+         * periods. A faulted backend must not receive any further callbacks. */
         if (!active(s->controller.state) && s->controller.state != A733_NPU_FAULT)
             (void)SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
         /* At most one request between polls: queued STATUS traffic cannot

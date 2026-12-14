@@ -141,7 +141,7 @@ static void return_without_application(void)
     struct fwr_run *reservations = file.runs;
     /* The owner has no usable filesystem object or application lock. */
     memset(&volume,0xa5,sizeof volume);memset(&file,0x5a,sizeof file);
-    enum os_quiesce_result q=os_quiesce_step(NULL);
+    enum os_quiesce_result q=os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL);
     if(oracle_dirty){
         assert(q==OS_QUIESCE_FAULT&&close_calls==0);
         assert(storage_quiesce.value==1&&storage_quiesce.site>=0x1921&&storage_quiesce.site<=0x192c);

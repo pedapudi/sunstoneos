@@ -137,10 +137,9 @@ function(sunstone_application_closure target output_inputs output_settings visit
 endfunction()
 
 function(add_sunstone_image target)
-  cmake_parse_arguments(IMAGE "" "LIFETIME;APPLICATION" "" ${ARGN})
-  if(IMAGE_UNPARSED_ARGUMENTS OR NOT IMAGE_LIFETIME MATCHES "^(supervised|return)$" OR
-     (IMAGE_APPLICATION AND NOT TARGET "${IMAGE_APPLICATION}"))
-    message(FATAL_ERROR "add_sunstone_image requires LIFETIME and a registered APPLICATION")
+  cmake_parse_arguments(IMAGE "" "APPLICATION" "" ${ARGN})
+  if(IMAGE_UNPARSED_ARGUMENTS OR (IMAGE_APPLICATION AND NOT TARGET "${IMAGE_APPLICATION}"))
+    message(FATAL_ERROR "add_sunstone_image takes only a registered APPLICATION")
   endif()
   if(IMAGE_APPLICATION)
     get_target_property(name ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_NAME)
@@ -225,13 +224,9 @@ function(add_sunstone_image target)
   endif()
   target_link_libraries(${target} PRIVATE sunstone-os-settings sunstone-a733-os-core ${devices}
     ${app_archive} a733-os-usb2-host)
-  # The image's tables route the USB0 device controller only in the resident lifetime (apps/os/image-tables.c).
-  if(IMAGE_LIFETIME STREQUAL "supervised")
-    target_compile_definitions(${target} PRIVATE SUNSTONE_IMAGE_RESIDENT=1)
-  endif()
   if(SUNSTONE_PMU_RESULT)
-    if(NOT IMAGE_APPLICATION OR NOT IMAGE_LIFETIME STREQUAL "return")
-      message(FATAL_ERROR "SUNSTONE_PMU_RESULT requires a returning application image")
+    if(NOT IMAGE_APPLICATION)
+      message(FATAL_ERROR "SUNSTONE_PMU_RESULT requires an application image")
     endif()
     target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/runtime/pmu_result.c")
     target_link_options(${target} PRIVATE -Wl,--wrap=ss_activity_begin -Wl,--wrap=ss_activity_end -Wl,--wrap=ss_finish)
@@ -313,8 +308,8 @@ function(add_sunstone_image target)
     list(APPEND inputs "${pack}")
   endif()
   list(REMOVE_DUPLICATES inputs)
-  set(identity "sunstone-image-1;${name};${IMAGE_LIFETIME};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
-  set(identity_text "sunstone-image-1;${name};${IMAGE_LIFETIME};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
+  set(identity "sunstone-image-1;${name};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
+  set(identity_text "sunstone-image-1;${name};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
   get_target_property(newlib_options sunstone-newlib-stack COMPILE_OPTIONS)
   string(APPEND identity ";newlib_overlay_flags=${newlib_options}")
   string(APPEND identity_text "\nnewlib_overlay_flags=${newlib_options}")
@@ -421,10 +416,10 @@ function(add_sunstone_image target)
     COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/tools/sunstone-image-link.py"
       --image "$<TARGET_FILE:${target}>"
       --application "${name}" --build-id "${output}/build-id.txt"
-      --lifetime "${IMAGE_LIFETIME}" --output "${output}/link-check.json"
+      --output "${output}/link-check.json"
       --nm "${CMAKE_NM}" ${symbol_arguments}
     COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/tools/board_readme.py"
-      --manifest "${output}/link-check.json" --image "$<TARGET_FILE:${target}>"
+      --manifest "${output}/link-check.json" --image "$<TARGET_FILE:${target}>" --kind cpu-return
       --output "${output}/README.md"
     COMMAND_EXPAND_LISTS VERBATIM)
 endfunction()

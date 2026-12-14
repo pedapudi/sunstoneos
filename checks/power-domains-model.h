@@ -130,7 +130,7 @@ static void domains_model_setup(uint32_t divider,uint64_t wire_us)
     d.ccu_e0=0x41104500; /* PLL_GPU0 as boot0 leaves it */
     for(unsigned i=0;i<11;++i){d.ppu[i][0]=0xa5a50000;d.ppu[i][2]=0x42000000;}
     d.ack_us=10;
-    d.config=(struct a733_power_service_config){50,4000000,TICK_US,0};
+    d.config=(struct a733_power_service_config){50,TICK_US,0};
     const struct a733_power_domain_ops ops={owner_read,owner_write,owner_notify};
     assert(a733_power_domains_init(&d.owner,&m.provider,&ops,&d,&d.config));
 }

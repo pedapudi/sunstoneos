@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_A733_PWM_H
 #define SUNSTONE_A733_PWM_H
 #include "a733_clock_leases.h"
+#include "a733_fault_block.h"
 #include "a733_pins.h"
 #include "a733_pmic.h"
 #define A733_PWM_BASE UINT32_C(0x02527000)
@@ -58,7 +59,9 @@ struct a733_pwm {
  atomic_uint busy;
  uint64_t last_now;
  uint32_t initial_bgr;
- unsigned initialized,fault,held,clock_retained,rail_retained;
+ unsigned initialized,fault,held,clock_retained,rail_retained,opened;
+ uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+ enum a733_fault_block block; /* what the first fault did to the PWM's own reset and gate */
  unsigned service_step,service_run,service_ticks,rail_index,led_level,configure_step;
  uint64_t service_deadline,service_completed;
 };
@@ -72,8 +75,9 @@ enum a733_pwm_result a733_pwm_poll(struct a733_pwm *,unsigned irq_notice);
 /* Caller has configured/rearmed the actual primary Group1NS level GIC interrupt67 (SPI index35).
  * Hardware pulse start is last, after complete plan and control readbacks. */
 enum a733_pwm_result a733_pwm_start(struct a733_pwm *);
-/* Owner-only metadata after revocation, including expiry. BUSY bookkeeping
- * retries are explicit. A retained result never claims the fan stopped. */
+/* A fault on the owner's request after revocation, including expiry: once ENABLE has opened the block it asserts
+ * the reset and gates it (a733_fault_block.h). BUSY bookkeeping retries are explicit. A retained result never claims
+ * the fan stopped: block is the record of what the fault did. */
 enum a733_pwm_result a733_pwm_retain(struct a733_pwm *);
 /* Continuous service (config.pulses==0) at the planned rate and polarity.
  * active_ticks is 0..plan.ticks in prescaled clocks: 0 holds the inactive and

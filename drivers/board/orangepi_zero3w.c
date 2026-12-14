@@ -9,7 +9,7 @@
 
 /* V1.2 schematic sheets 13 and 17, recorded in docs/board-wiring.md.
  * The reference camera module uses two of each connector's four lanes.
- * Module supplies and optional RESET wiring require a session-bound module
+ * Module supplies and optional RESET wiring require the module's own
  * description: UINT16_MAX denotes an unspecified supply, never rail zero. */
 static const struct camera_sensor_bus cameras[] = {
     {.port=0,.parser=0,.lanes=2,.virtual_channel=0,

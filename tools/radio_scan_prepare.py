@@ -58,15 +58,15 @@ IDENTITY = {'chip_word': 0xfb078820, 'subrevision_word': 0x821}
 # Offsets of struct board_radio_profile (apps/os/radio.h) and its members.
 PROFILE = {'magic': 0, 'version': 8, 'bytes': 12, 'platform_authority': 16, 'platform_evidence': 88, 'platform': 184,
            'radio_identity': 496, 'transport': 512, 'bootstrap': 544, 'wifi': 568, 'firmware_address': 432,
-           'firmware_bytes': 464, 'session_owner': 1224, 'runtime_lease_us': 1240, 'renew_margin_us': 1248,
+           'firmware_bytes': 464, 'station_owner': 1224, 'unused': 1240,
            'binding_timeout_us': 1256, 'command_timeout_us': 1264, 'refill_timeout_us': 1272, 'association_timeout_us': 1296,
            'security_timeout_us': 1304, 'tx_timeout_us': 1280, 'queue_timeout_ticks': 1312, 'client_timeout_ticks': 1316,
            'network_dhcp': 1856, 'address_timeout_ticks': 1864, 'lease_cap_ticks': 1868}
 PLATFORM = {'owner': 0, 'topology': 32, 'fabric': 56, 'fabric_hz': 68, 'expected': 80, 'desired': 104, 'card': 128}
 RAIL = {'dcdc1': 0, 'bldo5': 2, 'cldo1': 3}   # enum a733_radio_rail
-# The owner tokens of the radio's platform record, its firmware session (the radio driver's own, struct
-# a733_radio_session_config) and the PM latch (apps/os/radio_profile.c OS_RADIO_*_OWNER, include/a733_board.h).
-PLATFORM_OWNER, SESSION_OWNER, PM_OWNER = 0x5241444f5053, 0x5241444f5353, 0x5241444f504d
+# The owner tokens of the radio's platform record, its station (the radio driver's own, struct a733_radio_config) and
+# the PM latch (apps/os/radio_profile.c OS_RADIO_*_OWNER, include/a733_board.h).
+PLATFORM_OWNER, STATION_OWNER, PM_OWNER = 0x5241444f5053, 0x5241444f5353, 0x5241444f504d
 # The board facts the profile's platform record repeats: the topology owner token and the three fabric clock words with
 # their rates, as include/a733_board.h has them (A733_BOARD_TOPOLOGY, A733_BOARD_FABRIC, A733_BOARD_FABRIC_HZ, with
 # their source); checks/radio-scan-profile.py compares the two.
@@ -174,8 +174,7 @@ def profile_bytes(board, evidence, firmware, stage_limit=0):
     for i, (address, _, data) in enumerate(firmware):
         struct.pack_into('<Q', raw, PROFILE['firmware_address'] + 8 * i, address)
         struct.pack_into('<Q', raw, PROFILE['firmware_bytes'] + 8 * i, len(data))
-    struct.pack_into('<Q', raw, PROFILE['session_owner'], SESSION_OWNER)
-    struct.pack_into('<QQ', raw, PROFILE['runtime_lease_us'], 20000000, 5000000)
+    struct.pack_into('<Q', raw, PROFILE['station_owner'], STATION_OWNER)
     struct.pack_into('<QQ', raw, PROFILE['binding_timeout_us'], 5000000, 1000000)
     if stage_limit in ASSOCIATING_STAGES:
         # The stage bounds (the firmware confirmed near 16.7 s after the radio's start): scan 10 s, authentication and
@@ -184,13 +183,11 @@ def profile_bytes(board, evidence, firmware, stage_limit=0):
         # Each supplicant command (EAPOL transmit, key add, port open) waits up to 6 s for its confirmation: the
         # reference's RWNX_80211_CMD_TIMEOUT_MS for SDIO (aic8800_fdrv/rwnx_cmds.h), scaled by its queue size, which is
         # 1 with one command outstanding as here. The security stage (14 s) covers a handshake of up to 8 s and the
-        # pairwise key add's full wait after it, so that wait ends at the security worker's own deadline. The runtime
-        # lease renews 7 s before its end, more than one command's bound, so a lease never cuts a command's wait short.
+        # pairwise key add's full wait after it, so that wait ends at the security worker's own deadline.
         struct.pack_into('<Q', raw, PROFILE['command_timeout_us'], 6000000)
         struct.pack_into('<Q', raw, PROFILE['refill_timeout_us'], 8000000)     # authentication and association
         struct.pack_into('<Q', raw, PROFILE['association_timeout_us'], 10000000)   # bounds the scan
         struct.pack_into('<Q', raw, PROFILE['security_timeout_us'], 14000000)  # the security stage
-        struct.pack_into('<QQ', raw, PROFILE['runtime_lease_us'], 20000000, 7000000)
         if stage_limit in ADDRESSING_STAGES:
             address_profile(raw)
         return bytes(raw)

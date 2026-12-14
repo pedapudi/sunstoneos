@@ -195,7 +195,7 @@ int main(int argc,char **argv)
     if(argc==2&&!strcmp(argv[1],"--admission")){
         static uint8_t buffer[4096];struct sunxi_mmc_result result;
         setup_read();u.base.reg[SUNXI_SMHC_DMAC/4]=0x80;
-        assert(close_step()==A733_MMC_RETAINED&&!gate_order);retained();
+        assert(close_step()==A733_MMC_RETAINED&&gate_order==3);retained(); /* contained, as below */
         setup_read();m.power.worker=1;unsigned before=m.accesses;
         assert(close_step()==A733_MMC_INVALID&&m.accesses==before);m.power.worker=0;
         assert(a733_mmc_platform_read(&m.platform,8,8,buffer,sizeof(buffer),9000000)==A733_MMC_PENDING);
@@ -221,18 +221,22 @@ int main(int argc,char **argv)
     setup_read();assert(close_step()==A733_MMC_PENDING);
     before=m.accesses;assert(a733_mmc_platform_close(&m.platform,9000001)==A733_MMC_INVALID&&m.accesses==before);
     m.power.now=9000000;assert(close_step()==A733_MMC_RETAINED);retained();
+    /* A close refused for DMA still active: the fault's containment (a733_fault_block.h) gates the module and the bus
+     * and asserts the reset, in the close's own order; the module's setting is not restored. */
     setup_read();u.base.reg[SUNXI_SMHC_IDST/4]=1u<<4;
-    assert(close_step()==A733_MMC_RETAINED&&!gate_order);retained();
+    assert(close_step()==A733_MMC_RETAINED&&gate_order==3&&m.platform.block==A733_FAULT_BLOCK_OFF);retained();
     setup_read();u.base.reg[SUNXI_SMHC_DMAC/4]=SUNXI_SMHC_DMAC_ON;
-    assert(close_step()==A733_MMC_RETAINED&&!gate_order);retained();
+    assert(close_step()==A733_MMC_RETAINED&&gate_order==3&&m.platform.block==A733_FAULT_BLOCK_OFF);retained();
     }
     setup_read();u.base.busy=1;
-    assert(close_step()==A733_MMC_RETAINED&&!gate_order);retained();
+    assert(close_step()==A733_MMC_RETAINED&&gate_order==3);retained();
     setup_read();stall_update=1;assert(close_step()==A733_MMC_PENDING);
     assert(close_step()==A733_MMC_PENDING&&!gate_order);
     m.power.now=9000000;assert(close_step()==A733_MMC_RETAINED);retained();
     setup_read();fail_gate=1;assert(close_step()==A733_MMC_PENDING);
-    assert(close_step()==A733_MMC_RETAINED&&gate_order==1&&m.platform.pin.id);retained();
+    /* The close's module gate write is refused (the model keeps the value): the containment gates the bus and asserts
+     * the reset. */
+    assert(close_step()==A733_MMC_RETAINED&&gate_order==3&&m.platform.pin.id&&m.platform.block==A733_FAULT_BLOCK_OFF);retained();
     setup_read();assert(close_step()==A733_MMC_PENDING);assert(close_step()==A733_MMC_PENDING);
     assert(close_step()==A733_MMC_PENDING&&!m.platform.pin.id&&m.platform.rail.id);
     m.power.now=9000000;assert(close_step()==A733_MMC_RETAINED&&m.platform.rail.id&&m.platform.clock.id);retained();

@@ -162,7 +162,8 @@ def build(root, out, actors, name, registry=None, publication_probe=False):
     limit = re.search(r'#define OS_FAILURE_RETURN_US UINT64_C\((\d+)\)', (root / 'apps/os/cpu-return.h').read_text())
     assert limit and int(limit.group(1)) == 3000000, 'stop bound changed: review the modeled owner delays'
     command = ['clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-               '-DRETURN_LIMIT_US=' + limit.group(1), '-I' + str(root / 'include'), '-I' + str(directory), str(ROOT / 'checks/os-failure-step.c'),
+               '-DRETURN_LIMIT_US=' + limit.group(1), '-I' + str(root / 'include'), '-I' + str(directory), '-I' + str(root / 'apps/os'),
+               str(ROOT / 'checks/os-failure-step.c'),
                str(directory / 'quiesce.c'), '-o', str(directory / 'model')]
     compiled = subprocess.run(command, capture_output=True, text=True)
     (directory / 'compile.log').write_text(compiled.stdout + compiled.stderr)
@@ -203,7 +204,7 @@ def main():
         run(binary, 2, i);cases += 1
         run(binary, 3, i);cases += 1
     run(binary, 4);cases += 1
-    orders = ('WORK', 'QUEUES', 'DEVICES', 'CLOCK', 'THERMAL', 'PMIC', 'TERMINALS')
+    orders = ('WORK', 'QUEUES', 'DEVICES', 'CLOCK', 'THERMAL', 'PMIC')
     earliest = min(range(len(required)), key=lambda i: orders.index(expected_order(required[i])))
     for mode in (6, 8):
         run(binary, mode, earliest);cases += 1

@@ -33,8 +33,7 @@ static int faulted(const struct a733_rail_leases *m)
 static enum a733_rail_result time_check(struct a733_rail_leases *m,uint64_t deadline)
 {
     uint64_t now;
-    if(m->binding.now!=m->sealed_now || m->binding.context!=m->sealed_context ||
-       SS_STACK_CALL(a733_rail_binding.now, m->binding.now)(m->binding.context,&now)!=1 || !a733_monotonic_advance(now,&m->last_now))return fault(m);
+    if(SS_STACK_CALL(a733_rail_binding.now, m->binding.now)(m->binding.context,&now)!=1 || !a733_monotonic_advance(now,&m->last_now))return fault(m);
     return now<deadline ? A733_RAIL_READY : A733_RAIL_EXPIRED;
 }
 static a733_rail_mask_t expand(a733_rail_mask_t mask)
@@ -79,7 +78,7 @@ int a733_rail_leases_init(struct a733_rail_leases *m,const struct a733_rail_bind
     const unsigned bits=count>1 ? 32u-(unsigned)__builtin_clz(count-1) : 0u;
     *m=(struct a733_rail_leases){.self=m,.holders=holders,.holder_count=count,
         .index_mask=(unsigned)((UINT64_C(1)<<bits)-1),.index_bits=bits,
-        .next_generation=1,.next_borrow=1,.binding=b,.sealed_now=b.now,.sealed_context=b.context};
+        .next_generation=1,.next_borrow=1,.binding=b};
     for(unsigned i=0;i<count;++i)
         holders[i]=(struct a733_rail_holder){.slot.owner=(uint64_t)i+1};
     atomic_init(&m->authority.word,0);atomic_init(&m->busy,0);
@@ -183,6 +182,17 @@ enum a733_rail_result a733_rail_unpin(struct a733_rail_leases *m,const struct a7
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
     --h->pins;return leave(m,A733_RAIL_READY);
 }
+/* Free a holder's reservations and slot. */
+static void drop(struct a733_rail_leases *m,struct a733_rail_holder *h)
+{
+    m->exclusive_held&=~h->slot.exclusive;
+    for(a733_rail_mask_t bits=h->slot.shared;bits;bits&=bits-1) {
+        const unsigned rail=(unsigned)__builtin_ctzll(bits);
+        if(!--m->sharers[rail])m->shared_held&=~(UINT64_C(1)<<rail);
+    }
+    h->slot=(struct a733_rail_slot){.owner=m->free_slot};
+    m->free_slot=(unsigned)(h-m->holders);
+}
 enum a733_rail_result a733_rail_release(struct a733_rail_leases *m,const struct a733_rail_token *t,uint64_t deadline)
 {
     if(!m || m->self!=m || !t)return A733_RAIL_INVALID;
@@ -191,18 +201,17 @@ enum a733_rail_result a733_rail_release(struct a733_rail_leases *m,const struct 
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
     if(h->pins)return leave(m,A733_RAIL_BUSY);
     r=time_check(m,deadline);if(r!=A733_RAIL_READY)return leave(m,r);
-    m->exclusive_held&=~h->slot.exclusive;
-    for(a733_rail_mask_t bits=h->slot.shared;bits;bits&=bits-1) {
-        const unsigned rail=(unsigned)__builtin_ctzll(bits);
-        if(!--m->sharers[rail])m->shared_held&=~(UINT64_C(1)<<rail);
-    }
-    h->slot=(struct a733_rail_slot){.owner=m->free_slot};
-    m->free_slot=(unsigned)(h-m->holders);
-    return leave(m,A733_RAIL_READY);
+    drop(m,h);return leave(m,A733_RAIL_READY);
 }
+/* A holder's fault releases exactly its own claims: its borrows (a PMIC request that still names one finds it gone
+ * and expires, a733_pmic.c), its pins and its reservations. The ledger and every other token keep working; the device
+ * acquires again when it restarts after resetting its block. */
 enum a733_rail_result a733_rail_retain(struct a733_rail_leases *m,const struct a733_rail_token *t)
 {
     if(!m || m->self!=m || !t)return A733_RAIL_INVALID;
     enum a733_rail_result r=enter(m);if(r!=A733_RAIL_READY)return r;
-    return leave(m,find(m,t) ? fault(m) : A733_RAIL_INVALID);
+    struct a733_rail_holder *h=find(m,t);if(!h)return leave(m,A733_RAIL_INVALID);
+    for(unsigned i=0;i<A733_RAIL_BORROWS;++i)
+        if(m->borrows[i].id && m->borrows[i].parent==t->id)m->borrows[i]=(struct a733_rail_borrow_slot){0};
+    h->pins=0;drop(m,h);return leave(m,A733_RAIL_READY);
 }

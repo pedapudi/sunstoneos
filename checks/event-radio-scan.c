@@ -45,7 +45,7 @@ struct a733_radio_assoc {
 };
 struct board_radio {
     struct {unsigned associate;} config;
-    struct {uint32_t fail_line,fail_stage;} platform,session;
+    struct {uint32_t fail_line,fail_stage;} platform,station;
     struct a733_radio_assoc assoc;
     unsigned address_started;
     uint32_t trail;
@@ -135,7 +135,7 @@ static void producer_cases(void)
     os_radio_scan_step(&radio,BOARD_RADIO_RETAINED);ss_radio_status(&status);
     assert(status.failed&&status.done&&faults==1&&fault_value==3u<<16&&atomic_exchange(&main_wake_pending,0));
     os_radio_scan_step(&radio,BOARD_RADIO_RETAINED);assert(!atomic_load(&main_wake_pending)&&faults==1);
-    /* An association miss with no platform or session site names the association tail's codes; a platform site
+    /* An association miss with no platform or station site names the association tail's codes; a platform site
      * still wins when one exists. Frame counts above 15 saturate. */
     radio.config.associate=1;radio.assoc=(struct a733_radio_assoc){.stage=5,.link=1,.status=17,.eapol_rx=1,.eapol_tx=40};
     atomic_store(&state,RUNNING);

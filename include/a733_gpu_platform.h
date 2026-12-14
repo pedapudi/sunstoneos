@@ -43,6 +43,7 @@ struct a733_gpu_platform {
         uint64_t deadline, settled, last_now;
         uint32_t selected_hz, current_hz, current_uv, value;
         unsigned enabled, action, stage, startup, off_normalized;
+        unsigned refusal; /* Why the last rate rise was refused (a733_clock_rise); 0 when none was. */
     } perf;
 };
 /* Zero storage, initialize once, then serialize all calls through one privileged

@@ -39,7 +39,7 @@ UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_decla
          'drivers/npu/npu_runtime_sequence.c', 'drivers/npu/a733_npu_sequence.c',
          'runtime/deadline.c')
 DEFINES = ['SUNSTONE_A733_OS=1',
-           'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_SUPERVISED=1', 'OS_NPU_CORE=0u',
+           'SUNSTONE_BOARD_APPLICATION=1', 'OS_NPU_CORE=0u',
            'SUNSTONE_NPU_FAULT_HOOK=1', 'SUNSTONE_NPU_MMU_CAPTURE_ON_TIMEOUT=1',
            'SUNSTONE_NPU_CASE_SLOTS=1,2,1,2,1,-1', 'SUNSTONE_NPU_CASE_ADDRESSES=0,0,0,0,0x180,0']
 MARK = {'captured': 1, 'progress': 2, 'settle': 4, 'finished': 8, 'reply': 16, 'cancel': 32, 'reinit': 64,
@@ -119,7 +119,8 @@ def recovered(name, **env):
 def blocked(name, stage, **env):
     """The worker blocks: the first job's wait ends in the failure record, which names the stage and the marks."""
     jobs, s = run(name, **env)
-    assert s['failures'] == 1 and jobs[0]['result'] == -1, (name, jobs, s)
+    # The NPU's fault is its own: recorded, with no board failure (a "no device", apps/os/quiesce.c os_quiesce_fault_at).
+    assert s['failures'] == 0 and s['site'] and jobs[0]['result'] == -1, (name, jobs, s)
     assert ticket(s) & 15 == stage and s['value'] >> 16 == MARK['collect'] and \
         s['value'] & 0xffff == jobs[0]['expected_window'], (name, s)
     assert s['caller'] == s['pattern'], (name, s)  # the canary is unchanged
@@ -143,15 +144,16 @@ for name, stage, offset in (('blocks-on-event-read', 0, '0x10'),
 # the progress pass, the settle step and the finished hook ran and the recovery did not finish.
 if selected('blocks-in-cancel'):
     jobs, s = run('blocks-in-cancel', NPU_STALL_READ='0x3a8')
-    assert jobs[0]['result'] == -1 and s['failures'] == 1, (jobs, s)
+    assert jobs[0]['result'] == -1 and s['failures'] == 0 and s['site'], (jobs, s)  # the NPU's own fault, as above
     assert s['value'] >> 16 == MARK['captured'] | MARK['progress'] | MARK['settle'] | MARK['finished'] | MARK['collect'], s
     print('   blocks-in-cancel : the record shows captured, progress, settle and finished marks and no reinit mark')
 # The interrupt controller never answers the mask: the capture cannot run, the service retains the controller and the
-# job fails with a controller fault, not with an MMU record. The failure is the image's.
+# job fails with a controller fault, not with an MMU record. The GIC is shared, so a mask it never confirmed is not
+# contained by retaining the NPU: the board stops (apps/os/npu.c os_npu_quiesce_fault), as for the GPU's interrupt.
 if selected('blocks-in-mask'):
     jobs, s = run('blocks-in-mask', NPU_GIC_HANG='1')
-    assert jobs[0]['result'] == -1 and s['failures'] == 1 and s['value'] == 4, (jobs, s)  # NPU_SERVICE_FAULT
-    print('   blocks-in-mask : the job fails with a service fault (value', s['value'], '), no MMU record, as the code says')
+    assert jobs[0]['result'] == -1 and s['failures'] >= 1 and s['site'] and s['value'] == 4, (jobs, s)  # NPU_SERVICE_FAULT
+    print('   blocks-in-mask : the job fails with a service fault (value', s['value'], ') and the board stops')
 # Controls: an access that is let through completes the job. The record has ticket byte 0xee and the canary CRC.
 if selected('bypass-read'):
     jobs, s = run('bypass-read', UNMAPPED_BYPASS='1')

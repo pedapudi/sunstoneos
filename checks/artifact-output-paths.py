@@ -5,7 +5,6 @@ import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import harness
 
@@ -44,17 +43,6 @@ def main():
             cases[name] = {'passed': False, 'failure': 'Existing artifact destination was accepted.'}
 
     refuses('slot-plan', slots.new_directory)
-    for name in ('smp', 'smp-observe', 'smp-supervised'):
-        host = module('artifact_' + name.replace('-', '_'), 'tools/check-a733-' + name + '.py')
-        def prepare(destination, host=host, name=name):
-            arguments = [args.output / 'version-two.elf', None]
-            if name == 'smp-supervised':
-                arguments.append(None)
-            arguments += [destination, 'clang-21', harness.LLD]
-            with patch.object(host, 'image_parts', return_value=([], 0x41000000, bytes([2]) * 32)), \
-                    patch.object(host.subprocess, 'run', side_effect=AssertionError('Compiler reached after stale output.')):
-                host.prepare(*arguments)
-        refuses(name, prepare)
     memory = module('artifact_memory', 'apps/memtest/check.py')
     refuses('memory-test', lambda destination: memory.prepare(SimpleNamespace(output=destination)))
     (args.output / 'results.json').write_text(json.dumps(cases, indent=2) + '\n')

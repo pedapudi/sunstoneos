@@ -126,7 +126,7 @@ Run it when changed inputs require physical validation:
 The check stops at the first failed request. It does not retry connections or
 reset the board after a failure. Inspect host USB metadata to establish that
 ROM returned independently before using `tools/read-returned-result.py` to
-retrieve retained diagnostics. Pass the failed session's evidence directory
+retrieve retained diagnostics. Pass the failed run's evidence directory
 and the same `--fel` executable. That reader refuses an active native service.
 
 The host model in `checks/usb-diagnostic-protocol/check.py` compiles the
@@ -163,24 +163,24 @@ Raw evidence is in `~/.cache/sunstoneos/evidence/usb-20261015-234013`.
 It includes transactions, input hashes, upload readback, and the returned result.
 The result reports stage 5 and status 0. The compiled-driver result is recorded
 in `usb-zlp.json`; monitor renewal evidence is in `monitor-renewal.json` under
-the same evidence root. Earlier failed sessions returned automatically and
+the same evidence root. Earlier failed runs returned automatically and
 retain traces that distinguish control-transfer and zero-length-packet defects.
 
 The host script now preserves the previous diagnostic header while waiting for
 the USB cooldown and checks the returned ROM revision explicitly. These host
-sequencing changes followed the successful session and received source and
+sequencing changes followed the successful run and received source and
 syntax checks; they did not change the firmware image. No repeat of the physical
-session was needed for those changes.
+run was needed for those changes.
 
-This result establishes one bounded diagnostic session from a ROM-initialized
+This result establishes one bounded diagnostic run from a ROM-initialized
 board. It does not establish sustained throughput, long-duration stability,
 full-speed operation, suspend/resume, other USB classes, or arbitrary fault
 recovery. Those checks remain part of the USB qualification issue.
 
 ## Native application USB0 service
 
-Supervised native applications own USB0 through the board providers and
-expose a vendor result channel on the same endpoints. Most applications
+The OS owns USB0 through the board providers and
+exposes a vendor result channel on the same endpoints. Most applications
 derived from the board image include the shared header
 `apps/os/usb0_service.h`.
 It supplies their device, configuration, qualifier and string descriptors
