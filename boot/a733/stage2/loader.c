@@ -4,8 +4,8 @@
  * writes storage or enables caches. Entering the loaded image needs the
  * entry prerequisites in admission.c: remote-writer and CPU/cache ownership
  * before card access, the normal-card reset policy and local entry state; with
- * them, the loader arms the watchdog, builds the integrated OS image's
- * resident contract and branches to the image entry.
+ * them, the loader restarts the gate's watchdog, writes the OS image's
+ * contract and branches to the image entry.
  * Proven idle completion stops the card clock before handoff or ROM return.
  * Uncertain transfers and failed stop checks retain all memory and park. */
 #include "sunxi_mmc.h"
@@ -15,10 +15,6 @@
 #include "a733_cpu_reset.h"
 #include "a733_board_application.h"
 #include "../../../platform/a733-smp-cached/boot.h"
-#include "sunstone_session.h"
-#include "sunstone_app.h"
-#include "sunstone_wifi_credential.h"
-#include "session.h"
 #include "marks.h"
 #include <stddef.h>
 #include <string.h>
@@ -30,9 +26,8 @@
  * not only a boot-once boot (rule 3 of docs/designs/card-boot.md, stage 4).
  * tools/boot-slots.py sets it only for a stop-on-finish image. */
 #define SLOT_FLAG_AUTONOMOUS 1u
-/* Six extents fill the header up to its last 32 reserved bytes: the image, the session, the application area and
- * three assets, such as a radio station's profile and firmware and one input. A header written for four extents
- * reads the same, since its unused extents and reserved bytes are zero. */
+/* Six extents fill the header up to the image's build ID: the image, the application area and four assets. A
+ * header written for fewer extents reads the same, since its unused extents are zero. */
 #define SLOT_EXTENTS 6u
 #define EXTENT_IMAGE 1u
 #define EXTENT_ASSET 2u
@@ -70,10 +65,14 @@ struct slot_header {
     uint32_t count, flags;
     uint64_t entry, reserved0[2];
     struct slot_extent extent[SLOT_EXTENTS];
-    uint8_t reserved1[32], sha256[32]; /* SHA-256 of bytes 0..479. */
+    /* The image's a733_smp_build_id, which tools/boot-slots.py reads from the image's ELF. The image's EL3 admission
+     * requires the contract to name it, so stage 2 copies it into the contract. */
+    uint8_t build_id[32];
+    uint8_t sha256[32]; /* SHA-256 of bytes 0..479. */
 };
 _Static_assert(sizeof(struct slot_extent) == 64, "slot extent ABI");
 _Static_assert(offsetof(struct slot_header, extent) == 64, "slot header ABI");
+_Static_assert(offsetof(struct slot_header, build_id) == 448, "slot header ABI");
 _Static_assert(offsetof(struct slot_header, sha256) == 480, "slot header ABI");
 _Static_assert(sizeof(struct slot_header) == SUNXI_MMC_BLOCK_BYTES, "slot header ABI");
 
@@ -414,8 +413,6 @@ static int extent_valid(const struct slot_header *h, unsigned i)
         e->first_sector > total || sectors > total - e->first_sector ||
         !payload_within(base, span, e->load, e->bytes))
         return 0;
-    if (i && e->load == A733_BOARD_SESSION_ADDRESS && e->bytes > A733_BOARD_SESSION_STAGING_BYTES)
-        return 0;
     for (unsigned j = 0; j < i; ++j) {
         const struct slot_extent *o = &h->extent[j];
         uint64_t other = (o->bytes + SUNXI_MMC_BLOCK_BYTES - 1) / SUNXI_MMC_BLOCK_BYTES;
@@ -432,7 +429,11 @@ static unsigned header_check(const struct slot_header *h, unsigned slot)
     if (memcmp(digest, h->sha256, sizeof(digest))) return HEADER_DIGEST;
     if (h->version != SLOT_VERSION || h->slot != slot || !h->generation ||
         h->inverse_generation != ~h->generation || !h->count || h->count > SLOT_EXTENTS ||
-        (h->flags & ~SLOT_FLAG_AUTONOMOUS) || h->reserved0[0] || h->reserved0[1] || !zero(h->reserved1, sizeof(h->reserved1)))
+        (h->flags & ~SLOT_FLAG_AUTONOMOUS) || h->reserved0[0] || h->reserved0[1] ||
+        /* The image refuses a contract that does not name its build ID, and after entry only the watchdog's expiry
+         * returns the board. A header without one (a slot written before the header carried it) is refused here,
+         * where the other slot can still be tried. */
+        zero(h->build_id, sizeof(h->build_id)))
         return HEADER_FIELDS;
     for (unsigned i = 0; i < SLOT_EXTENTS; ++i)
         if (i < h->count ? !extent_valid(h, i) : !zero(&h->extent[i], sizeof(h->extent[i])))
@@ -586,36 +587,7 @@ static uint64_t keep(void)
     return restarted;
 }
 #endif
-static const struct slot_extent *session_extent(const struct slot_header *h)
-{
-    for (unsigned i = 1; i < h->count; ++i)
-        if (h->extent[i].load == A733_BOARD_SESSION_ADDRESS) return &h->extent[i];
-    return 0;
-}
 #ifndef A733_STAGE2_STOP_ARMED
-/* A card boot has no independent runner upload. The authenticated profile
- * asset can span the reserved record if that part of the asset is all zero. */
-static int prepare_card_wifi(const struct slot_header *h, const struct a733_board_session *s)
-{
-    const uint64_t profile = UINT64_C(0x43000000);
-    const uint64_t address = SS_WIFI_CREDENTIAL_ADDRESS;
-    const size_t bytes = SS_WIFI_CREDENTIAL_RECORD_BYTES;
-    uint8_t *record = (void *)(uintptr_t)address;
-    if (s->radio_profile_address != profile || !s->radio_profile_bytes ||
-        s->radio_profile_bytes > address - profile) return 0;
-    int profile_loaded = 0;
-    for (unsigned i = 0; i < h->count; ++i) {
-        const struct slot_extent *e = &h->extent[i];
-        int owns_profile = e->kind == EXTENT_ASSET && e->load == profile && e->bytes >= s->radio_profile_bytes;
-        profile_loaded |= owns_profile;
-        if (disjoint(address, bytes, e->load, e->bytes)) continue;
-        if (!owns_profile || e->bytes < address - profile + bytes) return 0;
-        for (size_t j = 0; j < bytes; ++j) if (record[j]) return 0;
-    }
-    if (!profile_loaded) return 0;
-    memset(record, 0, bytes);
-    return 1;
-}
 /* Close the console UART0 that boot0 opened, so the OS starts with UART0 as
  * the FEL path leaves it: gate and reset off. Stage 2 never writes UART0, so
  * boot0's output is its last. The Bluetooth controller's UART1 needs the shared
@@ -646,36 +618,20 @@ static void console_close(void)
     wr(CONSOLE_BGR, bgr & ~0x10001u);
 }
 #endif
-/* Resident contract for the integrated OS image (docs/os-image.md). The slot
- * supplies the session as an asset authenticated by the slot's extent digest.
- * Framing and persisted epochs are checked before the watchdog restart. The loader
- * stamps a fresh board epoch, binds its new
- * digest, its size and the image build ID that the session names, and
- * publishes the contract magic last. Deadlines count from that restart. */
+/* The OS image's contract (platform/a733-smp-cached/boot.h, version 3; docs/boot-slots.md). The slot header,
+ * authenticated by its own digest, supplies the generation and the image's build ID. The epoch is the counter value
+ * of the watchdog restart, and the deadlines count from it. Boot source 1 names a card boot: the image reads its
+ * configuration and firmware as files from the card's FAT32 partition, so the contract names no RAM volume. The
+ * magic is written last. */
 static _Noreturn void enter(const struct slot_header *h)
 {
-    const struct slot_extent *e = session_extent(h);
-    struct a733_board_session *s = (struct a733_board_session *)(uintptr_t)A733_BOARD_SESSION_ADDRESS;
     volatile struct a733_smp_contract *c =
         (volatile struct a733_smp_contract *)(uintptr_t)A733_SMP_CONTRACT_ADDRESS;
     volatile uint64_t *result = (volatile uint64_t *)(uintptr_t)A733_SMP_RESULT_ADDRESS;
-    const struct ss_session_header *session = (const void *)((const uint8_t *)s + SS_SESSION_PREFIX_BYTES);
-    mark(0x0b00);
-    /* The selected asset passed the staging limit in extent_valid before loading. */
-    if (!e || e->bytes < SS_SESSION_PREFIX_BYTES + sizeof(*session) ||
-        session->bytes != e->bytes) finish(ENTRY_REFUSED, 1);
-    if (!a733_stage2_session_valid(s, (size_t)e->bytes, h->generation)) finish(ENTRY_REFUSED, 2);
-    mark(0x0c00);
-    if (session->flags & SS_SESSION_BIND_SID) {
-        uint32_t sid[4]; uint8_t digest[32];
-        for (unsigned i = 0; i < 4; ++i) sid[i] = rd(0x03006200 + 4*i);
-        storage_digest_bytes(sid, sizeof(sid), digest);
-        if (!s->sid_authority || memcmp(digest, s->sid_evidence, sizeof(digest))) finish(ENTRY_REFUSED, 4);
-    }
-    /* The image refuses a contract whose generation a retained result already
-     * holds. Each boot of a slot repeats its generation, so a result left by
-     * the previous boot moves into this report before it is cleared. */
-    if (result[0] == A733_OS_RESIDENT_RESULT_MAGIC) {
+    /* Each boot of a slot repeats its generation, so a result left in RAM by
+     * the previous boot would read as this boot's. It moves into this report
+     * before it is cleared. */
+    if (result[0] == A733_OS_RESULT_MAGIC) {
         for (unsigned i = 0; i < 16; ++i) a733_stage2_report.reserved1[i] = result[i];
         result[0] = 0;
         __asm__ volatile("dsb sy" ::: "memory");
@@ -719,39 +675,36 @@ static _Noreturn void enter(const struct slot_header *h)
      * to FEL through ROM 0x20 (detail 0xb1), as in the stopping build. */
     if (!gated || !((a733_stage2_report.reserved1[22] & 0x1000u) || (h->flags & SLOT_FLAG_AUTONOMOUS)))
         finish(WATCHDOG, 0xb1);
-    if ((session->devices & SS_DEVICE_RADIO) && a733_board_radio_workload(s->workload) &&
-        !prepare_card_wifi(h, s)) finish(ENTRY_REFUSED, 5);
     console_close();
     if (!(armed = keep())) finish(WATCHDOG, 0);
     mark(0x0f00);
 #endif
-    s->epoch = armed;
-    uint64_t digest[4];
-    storage_digest_bytes(s, (size_t)e->bytes, (uint8_t *)digest);
     c->magic = 0;
     __asm__ volatile("dsb sy" ::: "memory");
-    c->version = 2;
+    c->version = 3;
     c->bytes = sizeof(struct a733_smp_contract);
     c->epoch = armed;
     c->generation = h->generation;
     c->inverse_generation = ~h->generation;
-    for (unsigned i = 0; i < 32; ++i) c->build_id[i] = s->image[i];
+    for (unsigned i = 0; i < 32; ++i) c->build_id[i] = h->build_id[i];
     c->armed_at = armed;
     c->startup_deadline = armed + A733_BOARD_STARTUP_SECONDS * A733_SMP_COUNTER_HZ;
     c->diagnostic_deadline = A733_SMP_NO_DEADLINE;
     /* The gate's mode 0xb1 counts 16 s nominal; on the board's RC clock it
      * measured 16.97 to 18.17 s (docs/designs/card-boot.md, rule 2). */
     c->expires_at = armed + 16 * A733_SMP_COUNTER_HZ;
-    c->lease = s->lease;
+    /* The lease identifies this arming to the image's services. The shared contract check refuses zero
+     * (platform/a733-smp-cached/admission.c); the restart's counter value is this boot's own nonzero identity. */
+    c->lease = armed;
     c->watchdog_mode = 0xb1;
     c->watchdog_configuration = 1;
     c->watchdog_output = 2;
     c->fel_flag = c->redirect_flag = c->redirect_entry = c->alternate_flag = 0;
-    c->reserved[0] = A733_BOARD_SESSION_ADDRESS;
-    c->reserved[1] = e->bytes;
-    for (unsigned i = 0; i < 4; ++i) c->reserved[2 + i] = digest[i];
+    c->boot_source = 1;
+    c->volume_base = c->volume_bytes = 0;
+    c->reserved_os[0] = c->reserved_os[1] = c->reserved_os[2] = 0;
     __asm__ volatile("dsb sy" ::: "memory");
-    c->magic = A733_OS_RESIDENT_CONTRACT_MAGIC;
+    c->magic = A733_OS_CONTRACT_MAGIC;
     a733_stage2_report.reserved0[0] = armed;
     a733_stage2_report.reserved0[1] = A733_SMP_CONTRACT_ADDRESS;
     publish(ENTERED, h->entry);

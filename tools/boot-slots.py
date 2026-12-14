@@ -6,7 +6,6 @@ such as a working copy of a card backup; it never writes a card.
 """
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -17,7 +16,6 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from card_ddr_layout import PAIRED_SECTORS, RECORD_SECTORS
 import memory_layout
-import storage_bounds
 
 SECTOR = 512
 HEADER_SECTORS = {'A': 8192, 'B': 16384}
@@ -28,16 +26,18 @@ LEGACY_ALLOCATION_UNIT = 8192  # Historical schema 1 extent granularity.
 SD_ALLOCATION_UNITS = (32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
                        16384, 24576, 32768, 49152, 65536, 131072)
 SLOT_MAGIC = int.from_bytes(b'AS73SLOT', 'big')
-# Six extents fill the 512-byte header up to its last 32 reserved bytes (boot/a733/stage2/loader.c, SLOT_EXTENTS); a
-# header written for four extents reads the same.
+# Six extents fill the 512-byte header up to the image's build ID (boot/a733/stage2/loader.c, SLOT_EXTENTS).
 VERSION, EXTENTS, IMAGE, ASSET = 1, 6, 1, 2
-RESERVED = 480 - 64 - 64 * EXTENTS
+# The image's a733_smp_build_id, at bytes 448..479. Stage 2 copies it into the OS contract, and the image's EL3 admission
+# requires the contract to name its own build ID, so a header without one is not a valid slot.
+BUILD_ID = slice(64 + 64 * EXTENTS, 480)
+BUILD_ID_SYMBOL = 'a733_smp_build_id'
 # The application image area's extent: the image's load segments from app_area[0], copied as one span
 # (docs/designs/application-memory-layout.md). A header holds at most one, after extent 0.
 AREA = 3
 # Header flag: stage 2 enters the slot on any cold boot of the card gate, not only a boot-once boot (rule 3 of
-# docs/designs/card-boot.md). Every slot carries it (power-plan D3): the host reclaims a serving OS with `reboot usb`
-# over USB0 (tools/board.py reclaim_os), a bounded session ends by itself, and a hang before the OS serves enters FEL.
+# docs/designs/card-boot.md). Every slot carries it: the OS serves USB0 on every boot, so the host reclaims a serving OS
+# with `reboot usb` (tools/board.py reclaim_os), and a hang before the OS serves enters FEL.
 # Stage 2 still reads the bit; it goes at the next stage-2 rewrite.
 AUTONOMOUS = 1
 LOAD_BASE, LOAD_LIMIT = memory_layout.record()['boot_slot_load']
@@ -74,13 +74,13 @@ def read_at(fd, sector, count):
     return data
 
 
-def pack_header(slot, generation, entry, extents, flags=0):
+def pack_header(slot, generation, entry, extents, build_id, flags=0):
     body = HEADER.pack(SLOT_MAGIC, VERSION, 'AB'.index(slot), generation,
                        ~generation & MASK64, len(extents), flags, entry)
     for e in extents:
         body += EXTENT.pack(e['first_sector'], e['bytes'], e['load'], e['kind'], 0,
                             bytes.fromhex(e['sha256']))
-    body += bytes(EXTENT.size * (EXTENTS - len(extents)) + RESERVED)
+    body += bytes(EXTENT.size * (EXTENTS - len(extents))) + build_id
     return body + hashlib.sha256(body).digest()
 
 
@@ -93,7 +93,7 @@ def check_header(raw, slot, card_sectors):
         return 'digest', None
     if (version != VERSION or index != 'AB'.index(slot) or not generation
             or inverse != ~generation & MASK64 or not 1 <= count <= EXTENTS or flags & ~AUTONOMOUS
-            or any(raw[48:64]) or any(raw[480 - RESERVED:480])):
+            or any(raw[48:64]) or not any(raw[BUILD_ID])):
         return 'fields', None
     extents = []
     for i in range(EXTENTS):
@@ -122,7 +122,7 @@ def check_header(raw, slot, card_sectors):
     if entry & 3 or entry < image['load'] or entry - image['load'] >= image['bytes']:
         return 'fields', None
     return 'valid', {'slot': slot, 'generation': generation, 'entry': entry, 'extents': extents,
-                     'autonomous': bool(flags & AUTONOMOUS)}
+                     'autonomous': bool(flags & AUTONOMOUS), 'build_id': raw[BUILD_ID].hex()}
 
 
 def inspect(fd, card_sectors):
@@ -329,68 +329,26 @@ def container_writes(manifest_path):
     return writes
 
 
-def session_host():
-    spec = importlib.util.spec_from_file_location('boot_slot_session', Path(__file__).resolve().parents[1] / 'apps/os/host.py')
-    host = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(host)
-    return host
+def elf_build_id(elf_path, image, load):
+    """The 32 bytes of the ELF's a733_smp_build_id, which the flat image loaded at `load` must hold at that symbol's
+    address: the header then names the build ID of the image the slot boots."""
+    from elftools.elf.elffile import ELFFile
+    with open(elf_path, 'rb') as stream:
+        symbols = ELFFile(stream).get_section_by_name('.symtab')
+        found = [s for s in symbols.iter_symbols() if s.name == BUILD_ID_SYMBOL and s['st_shndx'] != 'SHN_UNDEF'] if symbols else []
+    if len(found) != 1 or found[0]['st_size'] != 32:
+        raise ValueError('The ELF does not define one 32-byte %s' % BUILD_ID_SYMBOL)
+    offset = found[0]['st_value'] - load
+    if not 0 <= offset <= len(image) - 32:
+        raise ValueError('%s lies outside the slot image' % BUILD_ID_SYMBOL)
+    return bytes(image[offset:offset + 32])
 
 
-def card_write_check(raw, assets, read):
-    """A slot session that grants card-write writes the card's files inside its first input, the write bounds
-    (apps/os/sd_owner.c write_granted). One slot asset must hold that input, and its range must lie inside the FAT32
-    volume of the card image the slot is planned on (tools/storage_bounds.py volume), read through read(sector)."""
-    host = session_host()
-    decoded = host.session_decode(raw)
-    if not decoded['devices'] & host.abi.DEVICES['card-write']:
-        return None
-    address, length, digest = host.INPUT.unpack_from(decoded['extents'][host.INPUTS])
-    held = [data[address - load:address - load + length] for load, data in assets
-            if load <= address and address + length <= load + len(data)]
-    if len(held) != 1 or hashlib.sha256(held[0]).digest() != digest:
-        raise ValueError('No one slot asset holds the session\'s card write bounds')
-    return storage_bounds.admit_card_input(held[0], storage_bounds.volume(read))
-
-
-def os_session_generation(raw, generation, *, legacy=False):
-    """Bind a cold session and its requested CPU grant to the selected slot."""
-    if type(generation) is not int or not 0 < generation <= MASK64:
-        raise ValueError('Slot generation must be a nonzero unsigned 64-bit integer')
-    if not legacy:
-        host = session_host()
-        decoded = host.session_decode(raw)
-        if (struct.unpack_from('<3Q', raw) != (0x4153373342535332, 2, host.PREFIX_BYTES) or
-                struct.unpack_from('<2Q', raw, 24) != (0, 0)):
-            raise ValueError('Expected an unassigned zero-epoch typed OS template')
-        # Every slot boots on a power-up (AUTONOMOUS). Nobody can replug the bench, so an image with no end of its own
-        # must be one the host can stop: a session with no run time must grant usb-device, for `reboot usb` over USB0
-        # (docs/designs/card-boot.md, rule 3, failure mode F6).
-        if not host.decode_run(decoded['extents'])['run_us'] and not decoded['devices'] & host.abi.DEVICES['usb-device']:
-            raise ValueError('A slot session with no run time must grant usb-device, so the host can stop it')
-        grant = decoded['extents'].get(host.CPU_GRANT)
-        if grant is not None and struct.unpack_from('<2Q', grant, 32) != (0, 0):
-            raise ValueError('Expected an unassigned typed CPU grant')
-        result = bytearray(raw)
-        struct.pack_into('<Q', result, 32, generation)
-        if grant is not None and struct.unpack_from('<I', grant, 48)[0]:
-            struct.pack_into('<Q', result, decoded['offsets'][host.CPU_GRANT] + 40, generation)
-        return bytes(result)
-    # Historical launch profiles explicitly select their fixed layout.
-    if (len(raw) not in (808, 904, 1080, 1176) or struct.unpack_from('<3Q', raw) !=
-            (0x4153373342535332, 2, 592) or struct.unpack_from('<2Q', raw, 24) != (0, 0) or
-            struct.unpack_from('<I', raw, 400)[0] != 2 or
-            struct.unpack_from('<3Q', raw, 592) != (0x415337334f534131, 1, len(raw))):
-        raise ValueError('Expected an unassigned zero-epoch recorded OS template')
-    result = bytearray(raw)
-    struct.pack_into('<Q', result, 32, generation)
-    if len(raw) in (904, 1176):
-        base = len(raw) - 96
-        if (struct.unpack_from('<3Q', raw, base) != (0x4153373343505531, 1, 96) or
-                struct.unpack_from('<2Q', raw, base + 32) != (0, 0) or
-                struct.unpack_from('<I', raw, base + 48)[0] != 3):
-            raise ValueError('Expected an unassigned recorded-card CPU grant')
-        struct.pack_into('<Q', result, base + 40, generation)
-    return bytes(result)
+def parse_build_id(text):
+    value = bytes.fromhex(text)
+    if len(value) != 32:
+        raise ValueError('A build ID is 32 bytes, 64 hexadecimal digits')
+    return value
 
 
 def plan(args):
@@ -417,23 +375,22 @@ def plan(args):
                             region['first'], region['blocks']):
                     raise ValueError('Valid slot %s header has an extent in the slot %s region'
                                      % (name, slot))
-        session_path = getattr(args, 'os_session', None)
-        bound_session = os_session_generation(Path(session_path).read_bytes(), generation,
-                                              legacy=getattr(args, 'legacy_os_session', False)) if session_path else None
         loads = [(parse_load(args.image), IMAGE)]
-        if session_path:
-            loads.append(((Path(session_path), 0x41f00000), ASSET))
         loads += [(parse_load(a), ASSET) for a in args.asset]
         if getattr(args, 'area', None):
             loads.append((parse_load(args.area), AREA))
-        if bound_session is not None and not getattr(args, 'legacy_os_session', False):
-            card_write_check(bound_session, [(load, Path(path).read_bytes()) for (path, load), kind in loads[2:] if kind == ASSET],
-                             lambda first: read_at(fd, first, 1))
+        elf, build_id = getattr(args, 'elf', None), getattr(args, 'build_id', None)
+        if (elf is None) == (build_id is None):
+            raise ValueError('Name the image\'s build ID with exactly one of --elf and --build-id')
+        if elf is not None:
+            build_id = elf_build_id(elf, Path(loads[0][0][0]).read_bytes(), loads[0][0][1])
+        if len(build_id) != 32 or not any(build_id):
+            raise ValueError('The image\'s build ID is 32 bytes and not all zero')
         if len(loads) > EXTENTS:
             raise ValueError('A slot holds one image and at most %d assets or area extents' % (EXTENTS - 1))
         payload, extents, sector = bytearray(), [], region['first']
         for (path, load), kind in loads:
-            data = bound_session if session_path and load == 0x41f00000 and Path(path) == Path(session_path) else Path(path).read_bytes()
+            data = Path(path).read_bytes()
             sector = region['first'] + (len(payload) // SECTOR + 7) // 8 * 8
             payload += bytes((sector - region['first']) * SECTOR - len(payload))
             payload += data + bytes(sectors(len(data)) * SECTOR - len(data))
@@ -442,7 +399,7 @@ def plan(args):
         if len(payload) > region['blocks'] * SECTOR:
             raise ValueError('Payload exceeds slot %s' % slot)
         flags = AUTONOMOUS
-        header = pack_header(slot, generation, args.entry, extents, flags)
+        header = pack_header(slot, generation, args.entry, extents, build_id, flags)
         if check_header(header, slot, card_sectors)[0] != 'valid':
             raise ValueError('Slot contents violate the loader admission rules')
         # After an interrupted apply that wrote its header, the new slot is
@@ -450,6 +407,7 @@ def plan(args):
         active = current['slots'][current['selected']]['parsed'] if current['selected'] else None
         same = lambda e: (e['bytes'], e['load'], e['kind'], e['sha256'])
         if active and active['entry'] == args.entry and active['autonomous'] == bool(flags) and \
+                active['build_id'] == build_id.hex() and \
                 [same(e) for e in active['extents']] == [same(e) for e in extents]:
             raise ValueError('Selected slot %s already holds these contents; if an earlier plan '
                              'stopped, resume it with apply' % current['selected'])
@@ -471,13 +429,12 @@ def plan(args):
             if overlaps(a['first_sector'], a['sectors'], b['first_sector'], b['sectors']):
                 raise ValueError('Planned writes overlap')
     output = new_directory(args.output)
-    if bound_session is not None:
-        write_new(output / 'os-session.bin', bound_session)
     for (name, _, data), record in zip(writes, records):
         write_new(output / record['file'], data)
     result = {'schema': 1, 'kind': PLAN_KIND, 'card_sectors': card_sectors,
               'allocation_sha256': sha(allocation_raw), 'slot': slot, 'generation': generation,
-              'entry': args.entry, 'autonomous': bool(flags), 'extents': extents, 'before': public(current),
+              'entry': args.entry, 'autonomous': bool(flags), 'build_id': build_id.hex(), 'extents': extents,
+              'before': public(current),
               'writes': records,
               'output_directory': str(output)}
     write_new(output / 'plan.json', (json.dumps(result, indent=2) + '\n').encode())
@@ -580,8 +537,9 @@ def main(argv=None):
     p.add_argument('--asset', action='append', default=[], metavar='PATH@LOAD')
     p.add_argument('--area', metavar='PATH@LOAD',
                    help='The application image area: the bytes of the image\'s load segments from LOAD, gaps zero')
-    p.add_argument('--os-session', help='Unassigned zero-epoch typed OS session; bind its slot generation')
-    p.add_argument('--legacy-os-session', action='store_true', help='Use the historical fixed recorded OS session layout')
+    p.add_argument('--elf', help='The image\'s ELF: the header takes the bytes that the flat image holds at its '
+                   'a733_smp_build_id')
+    p.add_argument('--build-id', type=parse_build_id, metavar='HEX', help='The image\'s build ID, in place of --elf')
     p.add_argument('--container', help='prepare-microsd-boot.py manifest to install after the slot')
     p.add_argument('--output', required=True, help='New plan directory')
     p = sub.add_parser('apply', help='Apply a plan to an ordinary card image file')

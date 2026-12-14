@@ -93,7 +93,7 @@ The table cannot drift from the code:
 - `checks/card-fel-recovery.py` runs the gate's cold path from the boot-once
   state with WDT0 at `0x41`, `0xb1` and 1, and requires its arming to equal
   the boot0 and stage-2 rows.
-- `checks/stage2-session.py` runs stage 2's linked entry from the gate's cold
+- `checks/stage2-entry.py` runs stage 2's linked entry from the gate's cold
   state and requires its arming to equal the OS row.
 - `checks/card-boot-chain.py` covers the model, the cited evidence entries,
   the effect of an acceptance, the measuring rule and the runner's refusal.
@@ -141,7 +141,7 @@ stopped card boot reads where stage 2 stopped. Stage 2 writes no other RTC
 word through them: GP2 (`0x07090108`) is cleared only by the gate-entry
 code, and the cold-boot marker `0x070901f0` is never written. The stage-2
 instruction models (`checks/standalone-boot-loader.py`,
-`checks/remote-writers-model.py` and `checks/stage2-session.py`) allow an
+`checks/remote-writers-model.py` and `checks/stage2-entry.py`) allow an
 RTC write only to those words other than GP2, through
 `checks/stage2_marks.py`, and each has negative cases for GP2, the marker,
 a word past `0x1c`, an unaligned address and a narrow write.
@@ -170,11 +170,9 @@ The steps, each written before the code it names runs:
 | `08` | Slot load | Slot index |
 | `09` | Entry policy and entry state | Slot index |
 | `0a` | Card stop | Slot index |
-| `0b` | Session framing | 0 |
-| `0c` | SID evidence | 0 |
-| `0d` | WDT0 `0x41` arming started | 0 |
-| `0e` | `0x41` written and restarted | 0 |
-| `0f` | Armed, before the OS entry | 0 |
+| `0d` | OS entry decision | 0 |
+| `0e` | The gate's `0xb1` arming restarted; in the stop builds, the stop | 0; stop builds: 1 the system reset did not happen, 2 a ROM redirect word was cleared, 3 no expiry came |
+| `0f` | Before the OS entry; in the stop builds, no reset came | 0 |
 
 SD admission writes SNAPSHOT once, with boot0's state as it found it: the
 SMHC0 module clock fields (bits 31, 26:24, 12:8 and 4:0), the PF bank
