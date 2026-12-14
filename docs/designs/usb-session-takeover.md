@@ -1,7 +1,7 @@
 # USB0 takeover from the boot ROM's device session
 
 This is the design of the USB0 ROM device mode (`A733_USB_ROM_DEVICE`) as it stood when the mode was deleted on
-2026-12-14. Its last users, the single-core supervised images, went with the board session; the USB0 start now resets
+2026-12-14; it stays at this path because evidence records name it. Its last users, the single-core supervised images, went with the board session; the USB0 start now resets
 the block from whatever state it finds ([USB platform](../usb-platform.md)). Paths and identifiers below are in git
 history only.
 

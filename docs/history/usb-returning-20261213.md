@@ -57,7 +57,7 @@ adapter now writes PCTL with one byte store; the provider starts the 150 ms
 disconnect interval at the first read with SoftConn clear and checks the bit
 again before the device reset. The admission rule also refuses VEND0 DMA
 request selection.
-[USB0 takeover from the boot ROM's device session](usb-session-takeover-20261214.md)
+[USB0 takeover from the boot ROM's device session](../designs/usb-session-takeover.md)
 gives the decoding, the rule and its sources. Evidence is
 `~/.cache/sunstoneos/evidence/board-session-20261023/port-3-3/r9-v2-usb/`.
 

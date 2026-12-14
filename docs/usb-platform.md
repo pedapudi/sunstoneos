@@ -132,7 +132,7 @@ block, so the host sees a disconnect and the start continues as from a card
 boot. An earlier start mode took the ROM's device over in place: it checked
 the controller, masked its interrupts, removed soft-connect with a PCTL byte
 store, waited 150 ms and reset only the device; its design is kept in
-[history](history/usb-session-takeover-20261214.md).
+[USB0 takeover](designs/usb-session-takeover.md).
 
 Resetting USB0 is safe only if no USB DMA is in flight. The provenance below
 shows that the matched ROM moves USB0 data by PIO, so its FEL session leaves no
