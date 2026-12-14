@@ -81,10 +81,6 @@ class Model(owner.Model):
    self.uc.mem_write(layout.address('os_gpu_return_report'),struct.pack('<8Q',0x3152475033333741,2,64,
     4660,9,0,0,0)+bytes(32));return 1
   self.hooks[layout.address('os_gpu_retire')]=gpu_retire
-  # The finish then drains and unmounts the storage service (os_storage_retire, apps/os/storage.c), whose real code
-  # checks/os-quiesce-storage.py runs. This model has no volume, so the retirement is done at once.
-  self.hooks[layout.address('os_storage_retire')]=lambda:0
-  self.hooks[layout.address('os_storage_retired')]=lambda:1
   self.notify_wait=layout.address('ulTaskGenericNotifyTake') if 'ulTaskGenericNotifyTake' in layout.symbols else layout.address('ulTaskNotifyTake')
   self.s['host_bootstrap']=layout.address('bootstrap','apps/os/npu.c')
   self.s['host_runtime_worker']=layout.address('runtime_worker','drivers/npu/npu_service.c')
@@ -216,6 +212,26 @@ if not a.late_isr_only:
    assert m.q('npu','result')==fault and m.q('npu','value')&expected==expected,(failure,hex(m.q('npu','value')))
    assert m.q('thermal','result')==fault and ('notify',0x3000) not in m.events and m.events[-1]==('notify',0x1000),(failure,m.events)
   results.append(dict(case='actual-retirement-owners-'+str(failure),passed=True,failures=m.failures))
+
+if not a.late_isr_only:
+ # The stop arrives while the application holds the NPU open and is blocked in a call, so it never finishes: the stop's
+ # application step has parked it (application.c `stopped`). The NPU's step then asks the NPU's own terminal stop, with
+ # the stop's QUEUES deadline as the cutoff, and wakes the client and the bootstrap; it stays pending until the client
+ # has closed the queue and the local stop is published (modeled by stopped), then is done with no fault and no board
+ # failure. The USB class handles in the same stop: checks/os-quiesce-usb-radio.py (the step retires the service).
+ m=Model(image,layout);m.register()
+ m.put32(layout.address('stopped','apps/os/application.c'),1)
+ assert m.call(0,'os_stop_request',(3,))==1     # reboot usb
+ step=lambda:m.call(0,'os_quiesce_step_to',(0,quiesce_class('OS_QUIESCE_QUEUES'),0))&0xffffffff
+ now=m.time//24
+ assert step()==0 and m.q('npu','result')==0,m.q('npu','result')     # pending
+ gate=m.u64(m.n+m.nf['gate'])
+ assert gate&4 and gate>>3>=now,hex(gate)     # STOP, its cutoff not before the request
+ assert ('notify',0x3000) in m.events and ('notify',0x4000) in m.events,m.events
+ m.stopped()
+ assert step()==1 and m.q('npu','result')==1 and not m.failures,(m.q('npu','result'),m.failures)
+ assert not m.u32(m.board+layout.layouts['board_application']['fatal'])
+ results.append(dict(case='stop-parks-application-with-open-npu-and-npu-closes-it',passed=True,failures=m.failures))
 
 if not a.late_isr_only:
  # An incomplete retirement fails the finish: at once for a late interrupt or runtime fault (retirement_fault in

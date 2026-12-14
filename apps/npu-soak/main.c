@@ -42,7 +42,6 @@ void npu_soak_main(void)
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }
     struct ss_span models_file, vectors_file;
     int rc;
-    require((rc = ss_storage_files(1, 512)) == 0, 1, (uint32_t)-rc);
     require((rc = input_load("/input/models", &models_file)) == 0, 1, (uint32_t)-rc);
     require((rc = input_load("/input/vectors", &vectors_file)) == 0, 1, (uint32_t)-rc);
     const uint8_t *const models = models_file.base;

@@ -13,11 +13,13 @@
  * One worker task owns the mounted volume and every file and directory descriptor. SSH, the shell, the Wi-Fi and
  * Bluetooth settings and the application reach the volume through its queue; none of them mounts, unmounts or closes
  * it. The worker's first work is the startup pass: open the device, mount the volume (a dirty volume is recovered here,
- * once, by this owner), read the board name and the Wi-Fi networks. The application's finish retires the service
- * (apps/os/application.c ss_finish): the queue drains, every descriptor closes and the volume is unmounted clean.
+ * once, by this owner), read the board name and the Wi-Fi networks. The volume serves for as long as the OS runs: SSH
+ * and the shell use it after an application has ended. Only the OS stop retires the service (storage_quiesce_step):
+ * the queue drains, every descriptor closes and the volume is unmounted clean.
  *
- * A writable file needs one of the declared flush buffers. The first declaration (ss_storage_files, or SSH's on behalf
- * of its client) sizes them; before it, the volume serves metadata, the startup pass and no descriptors.
+ * Any open is served at once. A reader needs only its descriptor. A writer takes a flush buffer of
+ * SS_FILE_WRITE_BUFFER_BYTES from the heap when it opens and returns it when it closes; the SD owner copies a flush
+ * from it into the controller's own DMA buffer (apps/os/large_sd.c hw_write_piece), as it copies every FAT write.
  *
  * A client may leave a request running when it goes away (an SSH channel that disconnects). Its copied operands and
  * its reserved close record then outlive it. */
@@ -54,12 +56,10 @@ _Static_assert(SS_FILE_READ == SSH_FS_READ && SS_FILE_WRITE == SSH_FS_WRITE && S
                SS_FILE_APPEND == SSH_FS_APPEND, "the application's open flags are the volume adapter's");
 
 struct replace_request { const char *path, *temp; const void *data; size_t bytes; };
-struct declare_request { unsigned files; size_t each; };
 struct exclusive_request { int (*run)(struct ssh_files *, void *); void *context; };
 
 struct job {
     struct job *next;
-    const struct declare_request *declare;
     const struct exclusive_request *exclusive;
     const struct replace_request *replace;
     struct ssh_file_request request;
@@ -86,8 +86,7 @@ static EventGroupHandle_t ready_group;
 static _Atomic(TaskHandle_t) main_waiting;
 
 static struct ssh_files *mount;
-static unsigned file_limit;
-static TaskHandle_t worker, retire_waiter;
+static TaskHandle_t worker;
 static StaticTask_t tcb;
 SS_LINKED_TASKS(storage, tcb);
 static struct job *head, *tail, *handles;
@@ -132,10 +131,6 @@ static long execute(struct ssh_file_request *r)
     }
     switch (r->op) {
     case SSH_FILE_OPEN:
-        /* The worker serializes ss_open and ss_close. Each writable descriptor
-         * therefore has one of the registered flush buffers. A login reads its
-         * private FAT cursor without consuming a regular-file descriptor. */
-        if (mount->volume->open_files >= file_limit) return -EMFILE;
         return SS_STACK_CALL(ssh_volume_ops.open, f->open)(ctx, r->path, r->flags);
     case SSH_FILE_READ: return SS_STACK_CALL(ssh_volume_ops.read, f->read)(ctx, r->fd, r->offset, r->data, r->bytes);
     case SSH_FILE_WRITE: return SS_STACK_CALL(ssh_volume_ops.write, f->write)(ctx, r->fd, r->offset, r->data, r->bytes);
@@ -173,7 +168,6 @@ static bool rooted(const char *path)
 static int replace_file(const struct replace_request *r)
 {
     if (!writable) return -EROFS;
-    if (mount->volume->open_files >= file_limit) return -EMFILE;
     const struct ssh_fs *fs = &mount->fs;
     int fd = SS_STACK_CALL(ssh_volume_ops.open, fs->open)(fs->ctx, r->temp,
         SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_TRUNCATE);
@@ -189,44 +183,17 @@ static int replace_file(const struct replace_request *r)
     return rc;
 }
 
-/* The FAT buffers live for the mount. The data pool stays registered until the card owner acknowledges
- * its release; an uncertain controller retains it through the end of the image. */
+/* The FAT buffers live for the mount. */
 static struct {
     struct ssh_files files;
     struct ss_fs fs;
     struct fwr_volume volume;
     struct fwr_config config;
-    uint8_t *pool;
-    size_t pool_bytes, each;
-    bool registered, mounted;
+    bool mounted;
     /* The bench volume in DRAM (os_volume_memory); NULL when the volume is the card's. */
     uint8_t *ram;
     uint64_t ram_sectors;
 } card;
-
-/* The first declaration sizes the flush buffers: files writable descriptors of each bytes, one registered region. A
- * later declaration that fits inside it is satisfied by it. */
-static long declare(const struct declare_request *d)
-{
-    if (!d->files || !d->each || d->each % FWR_SECTOR || d->each > SIZE_MAX / d->files) return -EINVAL;
-    if (file_limit) return d->files <= file_limit && d->each <= card.each ? 0 : -EBUSY;
-    if (writable) {
-        uint8_t *pool = sunstone_net_memory((size_t)d->files * d->each);
-        if (!pool) return -ENOMEM;
-        /* The card's controller writes a flush straight from the registered pool; the RAM device has nothing to register. */
-        if (!card.ram && !os_sd_file_region(pool, (size_t)d->files * d->each)) {
-            sunstone_net_memory_release(pool);
-            return -EIO;
-        }
-        card.pool = pool;
-        card.pool_bytes = (size_t)d->files * d->each;
-        card.registered = !card.ram;
-    }
-    if (ss_fs_init_files(&card.fs, &card.volume, card.pool, d->each, writable ? d->files : 0)) return -EINVAL;
-    card.each = d->each;
-    file_limit = d->files;
-    return 0;
-}
 
 static int validate(const struct ssh_file_request *r, bool borrowed)
 {
@@ -378,8 +345,7 @@ static void serve(struct job *j)
     mount->settings_access = j->settings;
     /* Every image links this service; only an image whose callers keep os_storage_exclusive binds a run (apps/os/ssh.c). */
     SS_STACK_EMPTY_IF_DEAD(storage_exclusive.run, os_storage_exclusive);
-    if (j->declare) result = declare(j->declare);
-    else if (j->exclusive)
+    if (j->exclusive)
         result = SS_STACK_CALL(storage_exclusive.run, j->exclusive->run)(mount, j->exclusive->context);
     else if (j->replace) result = replace_file(j->replace);
     else result = skip ? -ECANCELED : execute(&j->request);
@@ -440,15 +406,12 @@ static int release_card(void)
         if (writable && fwr_unmount(&card.volume) != FWR_OK) ok = false;
         card.mounted = false;
     }
-    if (card.registered && os_sd_release_file_region(card.pool, card.pool_bytes)) card.registered = false;
-    if (!card.registered && card.pool) sunstone_net_memory_release(card.pool);
     struct fwr_config *c = &card.config;
     if (c->cluster_buffer) release(NULL, c->cluster_buffer, c->cluster_buffer_bytes);
     if (c->fat_window) release(NULL, c->fat_window, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
     if (c->recovery_bitmap) release(NULL, c->recovery_bitmap, c->recovery_bitmap_bytes);
     *c = (struct fwr_config){0};
-    if (!card.registered) card.pool = NULL;
-    return ok && !card.registered;
+    return ok;
 }
 
 static int mount_failed(unsigned step, int status)
@@ -515,7 +478,8 @@ static int mount_card(void)
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
     card.mounted = true;
     os_log_milestone("volume mounted");
-    if (ss_fs_init_files(&card.fs, &card.volume, NULL, FWR_SECTOR, 0)) return mount_failed(6, FWR_INVALID);
+    if (ss_fs_init_files(&card.fs, &card.volume, NULL, SS_FILE_WRITE_BUFFER_BYTES, 0))
+        return mount_failed(6, FWR_INVALID);
     SS_STACK_TABLE(ssh_env.alloc, environment, alloc);
     SS_STACK_TABLE(ssh_env.release, environment, release);
     ssh_files_init(&card.files, &card.fs, &environment);
@@ -601,10 +565,8 @@ static void storage_worker(void *unused)
             mount = NULL;
             taskENTER_CRITICAL();
             retiring = false;
-            TaskHandle_t waiter = retire_waiter;
             atomic_store_explicit(&state, RETIRED, memory_order_release);
             taskEXIT_CRITICAL();
-            if (waiter) os_application_wake_task(waiter);
         }
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     }
@@ -686,13 +648,6 @@ int os_storage_mounted(void)
     const unsigned s = wait_started();
     if (s == MOUNTED) return writable ? 2 : 1;
     return s == ABSENT ? mount_status : -ENODEV;
-}
-
-int os_storage_declare(unsigned files, size_t each)
-{
-    const struct declare_request d = { files, each };
-    struct job j = { .declare = &d };
-    return call_borrowed(&j);
 }
 
 int os_storage_exclusive(int (*run)(struct ssh_files *, void *), void *context)
@@ -812,28 +767,12 @@ const struct ssh_fs *os_storage_file_system(void)
     return os_storage_file_queue() ? &fs : NULL;
 }
 
-/* The application's finish: close admission, drain the accepted requests, close every remaining descriptor and
- * unmount (the worker does each step); os_storage_retired then holds. */
-void os_storage_retire(void)
-{
-    if (wait_started() != MOUNTED) return;
-    taskENTER_CRITICAL();
-    if (admitting) {
-        admitting = false;
-        retiring = true;
-        retire_waiter = xTaskGetCurrentTaskHandle();
-    }
-    taskEXIT_CRITICAL();
-    xTaskNotifyGive(worker);
-}
-int os_storage_retired(void) { return atomic_load_explicit(&state, memory_order_acquire) != MOUNTED; }
-
 /* A stop's storage step (apps/os/cpu-return.c), in the QUEUES class after the application's, so the volume is unmounted
- * before the SD0 owner closes the card in DEVICES (apps/os/sd_owner.c): the same retirement as the application's finish,
- * asked without waiting. Its bound counts the writes left: each queued job's flush buffer, the declared buffers (the
- * dirty data a close can still flush), and per declared file a directory entry, a FAT run and its second FAT copy, plus
- * the unmount's FSInfo and clean flag; each write is one SD0 write command, bounded by OS_SD_WRITE_US (sd_hw.h, from the
- * SD specification's busy bound, not a measured p99). */
+ * before the SD0 owner closes the card in DEVICES (apps/os/sd_owner.c): admission closes, the accepted requests drain,
+ * every descriptor closes and the volume unmounts, asked without waiting. Its bound counts the writes left: each queued
+ * job's flush buffer, each open file's buffer (the dirty data its close can still flush), a directory entry, a FAT run
+ * and its second FAT copy, plus the unmount's FSInfo and clean flag; each write is one SD0 write command, bounded by
+ * OS_SD_WRITE_US (sd_hw.h, from the SD specification's busy bound, not a measured p99). */
 static uint64_t retire_bound(void)
 {
     const uint64_t chunk = (uint64_t)OS_SD_SECTORS * 512u;
@@ -841,16 +780,16 @@ static uint64_t retire_bound(void)
     taskENTER_CRITICAL();
     for (const struct job *j = head; j; j = j->next) ++jobs;
     taskEXIT_CRITICAL();
-    const uint64_t each = card.each ? (card.each + chunk - 1) / chunk : 0;
-    const uint64_t writes = jobs * (each ? each : 1) + (card.pool_bytes + chunk - 1) / chunk + 3u * file_limit + 2u;
+    const uint64_t each = (SS_FILE_WRITE_BUFFER_BYTES + chunk - 1) / chunk;
+    const uint64_t files = mount ? mount->volume->open_files : 0;
+    const uint64_t writes = (jobs + files) * each + 3u * files + 2u;
     return writes * OS_SD_WRITE_US;
 }
 /* Weak: the host checks link no stop. */
 extern int os_stop_resident(void) __attribute__((weak));
 static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
 {
-    /* A stop unmounts a volume still mounted: after a finish the application's retire has already unmounted it, after
-     * a failure or a stop command this step does. */
+    /* A commanded stop unmounts the volume; the application's finish leaves it serving. */
     if (!os_stop_resident || !os_stop_resident()) return OS_QUIESCE_DONE;
     const unsigned s = atomic_load_explicit(&state, memory_order_acquire);
     if (s == STARTING) return OS_QUIESCE_PENDING;
@@ -868,7 +807,6 @@ int os_storage_clean(void) { return clean; }
 
 /* --- the application kit (include/sunstone_storage.h) ------------------------------------------------------------- */
 int ss_storage_mounted(void) { return os_storage_mounted(); }
-int ss_storage_files(unsigned files, size_t each) { return os_storage_declare(files, each); }
 int ss_file_open(const char *path, unsigned flags) { return sync_open(NULL, path, flags); }
 long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes) { return sync_read(NULL, fd, offset, data, bytes); }
 long ss_file_write(int fd, uint64_t offset, const void *data, size_t bytes) { return sync_write(NULL, fd, offset, data, bytes); }

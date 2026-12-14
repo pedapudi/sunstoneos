@@ -967,6 +967,15 @@ def main():
               lowest and lowest_again == lowest,
               'tasks result tag %#x created %d ran %d, again %d ran %d, lowest stacks %#x %#x, init task ran %d' %
               (tag, created, ran, again, ran_again, lowest, lowest_again, init))
+    # A stop needs nothing from the application (apps/os/application.c application_quiesce_step): an OS task's calls
+    # suspend an application blocked in OS calls, leave a task that holds a kernel mutex running until it releases it,
+    # then suspend that task too while it spins (checks/qemu-os/tasks-main.c mode 2).
+    c = run_case('stop-suspends-application-without-cooperation', tasks_elf, scenario(usb_ready_ms=usb_delay_ms),
+                 heap_input(2), '4G')
+    c.clean()
+    tag, calls, first, held_ran, states, free, still, _ = struct.unpack('<8Q', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x5441534b53204f4b, 'stop result: %d calls, first count %d, holder ran holding %d, suspended %#x, '
+              'mutex free %d, spin stopped %d' % (calls, first, held_ran, states, free, still))
     # A task whose recursion runs off the bottom of its stack writes the unmapped guard page below it. On the virtual
     # board the exception entry finds SP_EL0 there, outside every task stack (platform/qemu-os/start.S, check_task_sp),
     # and stops the board: the overflow ends the run instead of writing memory below the stack.

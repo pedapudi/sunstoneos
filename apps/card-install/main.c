@@ -304,7 +304,6 @@ void card_install_init(void)
 void card_install_main(void)
 {
     r.tag = TAG;
-    if (ss_storage_files(1, SECTOR) < 0) finish(E_INPUT, 0x10);
     uint64_t bytes = 0;
     int directory = 0;
     if (ss_file_stat(INPUT, &bytes, &directory) || directory || !bytes) finish(E_INPUT, 0x11);

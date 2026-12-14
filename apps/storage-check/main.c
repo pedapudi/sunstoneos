@@ -47,13 +47,10 @@ void storage_check_main(void)
 {
     result.mounted = ss_storage_mounted();
     if (result.mounted != 2) finish(E_MOUNT, result.mounted, 0);
-    /* One writer at a time, with a 4 KiB flush buffer: the file is one byte. */
-    int rc = ss_storage_files(1, 4096);
-    if (rc) finish(E_DECLARE, rc, 0);
     uint64_t size = 0;
     int directory = 0;
     uint8_t count = 0;
-    rc = ss_file_stat(PATH, &size, &directory);
+    int rc = ss_file_stat(PATH, &size, &directory);
     if (!rc) {
         if (directory || size != 1) finish(E_STAT, -1, 0);
         int fd = ss_file_open(PATH, SS_FILE_READ);

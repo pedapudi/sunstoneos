@@ -117,6 +117,12 @@ int os_dma_start(void)
 void os_dma0_irq(void){os_audio_irq();}
 int os_dma_return_ready(void)
 {return atomic_load_explicit(&dma.ready,memory_order_acquire)!=0;}
+void os_dma_abandon_parked(void)
+{
+    /* The application's main task is the pool's client 1 (os_dma_start). Once the stop has parked it, or it has finished,
+     * it makes no more calls; the worker closes what it left open, so the pool can retire. */
+    if(dma.p&&os_application_stopped())(void)dma_service_abandon(&dma.p->service,1);
+}
 static int caller(void)
 {
     return dma.p&&xTaskGetCurrentTaskHandle()==os_application_main_task()&&

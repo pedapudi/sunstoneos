@@ -195,7 +195,7 @@ static void vectors(void)
 {
     struct ss_npu_model model;
     struct ss_span models_file,vectors_file;
-    require(ss_storage_files(1,512)==0&&input_load("/input/models",&models_file)==0&&
+    require(input_load("/input/models",&models_file)==0&&
         input_load("/input/vectors",&vectors_file)==0,0x85,6);
     const uint8_t *const models=models_file.base;
     const size_t models_bytes=models_file.bytes;

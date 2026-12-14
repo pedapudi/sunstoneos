@@ -23,17 +23,17 @@
 
 static FILE *disk;
 static uint64_t sectors;
-/* Nine files exercise a declaration beyond the eight buffers of the legacy initializer. */
+/* Nine files, beyond the eight buffers of the FAT layer's legacy initializer, all open at once with nothing declared. */
 enum { FILE_SLOTS = 9, FLUSH_BYTES = 8192 };
-static unsigned writes, reads, slot_writes[FILE_SLOTS];
+static unsigned writes, reads, behind_writes;
 static bool flight;
 /* grant: the card's fence is bound (the card volume is writable); bench: the boot is a bench boot, whose volume is the
  * image in memory. */
 static int grant, bench;
 static uint8_t *ram_volume;
 static const char *host_key, *public_key;
-static size_t registered, owner_bytes;
-static void *pool, *interrupt_open;
+static size_t owner_bytes;
+static void *interrupt_open;
 static const struct ssh_file_ops *ops;
 
 static void cancel_open(void *ticket) { ops->cancel(ops->ctx, ticket); }
@@ -53,19 +53,13 @@ static int disk_write(void *ctx, uint64_t sector, uint32_t count, const uint8_t 
     return fwrite(in, FWR_SECTOR, count, disk) == count;
 }
 
-/* The real SD owner can issue direct data writes only from its registered
- * region. Check every file write-behind against that range and its individual
- * buffer, including when a closed writer's slot is reused. */
+/* A file's write-behind, from the writer's own heap buffer: the real SD owner copies each piece into its DMA buffer
+ * (apps/os/large_sd.c hw_write_piece). */
 static int disk_start(void *ctx, uint64_t sector, uint32_t count, const uint8_t *data, uint32_t token)
 {
     (void)token;
-    assert(!flight && registered == FILE_SLOTS * FLUSH_BYTES);
-    uintptr_t base = (uintptr_t)pool, addr = (uintptr_t)data;
-    size_t bytes = (size_t)count * FWR_SECTOR;
-    assert(!(addr & 63u) && addr >= base && addr - base < registered);
-    size_t offset = addr - base;
-    assert(bytes <= FLUSH_BYTES - offset % FLUSH_BYTES);
-    ++slot_writes[offset / FLUSH_BYTES];
+    assert(!flight);
+    ++behind_writes;
     assert(disk_write(ctx, sector, count, data));
     flight = true;
     return 1;
@@ -101,19 +95,6 @@ int os_sd_file_device(struct fwr_device *d)
     return 1;
 }
 int os_sd_file_writable(void) { assert(!bench); return grant; }
-int os_sd_file_region(void *base, size_t bytes)
-{
-    assert(grant && !bench && base && !pool && !registered && !((uintptr_t)base & 63u));
-    pool = base;
-    registered = bytes;
-    return 1;
-}
-int os_sd_release_file_region(void *base, size_t bytes)
-{
-    assert(base == pool && registered && bytes == registered && !flight);
-    registered = 0;
-    return 1;
-}
 
 /* --- the application -------------------------------------------------------------------------------------------- */
 TaskHandle_t os_application_main_task(void) { return NULL; }
@@ -162,7 +143,6 @@ void sunstone_net_memory_release(void *memory)
     struct extent_header *h = (struct extent_header *)memory - 1;
     assert(owner_bytes >= h->bytes);
     owner_bytes -= h->bytes;
-    if (memory == pool) { assert(!registered); pool = NULL; }
     free(h);
 }
 
@@ -207,14 +187,8 @@ static int identity_run(struct ssh_files *f, void *context)
     return ssh_files_identity(f, r->seed, r->writable);
 }
 
-static void retire(void)
-{
-    os_storage_retire();
-    while (!os_storage_retired()) (void)ulTaskNotifyTake(pdTRUE, 10);
-}
-
-/* The stop routine's storage step (apps/os/cpu-return.c steps it from the supervisor): the same retirement, asked
- * without waiting, with a bound derived from the writes left. */
+/* The stop routine's storage step (apps/os/cpu-return.c steps it from the supervisor), the service's one retirement:
+ * asked without waiting, with a bound derived from the writes left. */
 static struct os_quiesce *stop_owner;
 int os_stop_resident(void) { return 1; }
 int os_quiesce_register(struct os_quiesce *q)
@@ -230,7 +204,7 @@ static void stop_retire(void)
         assert(stop_owner->bound_us >= 2u * OS_SD_WRITE_US);
         (void)ulTaskNotifyTake(pdTRUE, 1);
     }
-    assert(r == OS_QUIESCE_DONE && os_storage_retired());
+    assert(r == OS_QUIESCE_DONE && os_storage_mounted() == -ENODEV);
 }
 
 static long finish(void *ticket, struct ssh_file_request *out)
@@ -291,46 +265,46 @@ static void import_file(const struct ssh_fs *f, const char *path, const char *so
     free(data);
 }
 
+/* Every writer opens with nothing declared, each with its own buffer: nine writers, a reader beside eight of them, and
+ * a closed writer's descriptor reused. Each writer's full allocation units go to the card behind it. */
 static void writer_capacity(const struct ssh_fs *f)
 {
     char names[FILE_SLOTS][24];
     int fds[FILE_SLOTS];
     unsigned flags = SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_TRUNCATE;
     static const uint8_t data[FLUSH_BYTES];
-    memset(slot_writes, 0, sizeof slot_writes);
     for (unsigned i = 0; i < FILE_SLOTS; ++i) {
         snprintf(names[i], sizeof names[i], "/slot%u.bin", i);
+        const unsigned before = behind_writes;
         fds[i] = f->open(f->ctx, names[i], flags);
         assert(fds[i] >= 0 && f->write(f->ctx, fds[i], 0, data, sizeof data) == sizeof data);
-        assert(bench || slot_writes[i]);  /* first-fit writer, backed by its registered buffer */
+        assert(bench || behind_writes > before);
     }
-    assert(f->open(f->ctx, "/overflow.bin", flags) == -EMFILE);
-    assert(f->open(f->ctx, "/script.py", SSH_FS_READ) == -EMFILE);
     size_t hole = FILE_SLOTS / 2;
     assert(!f->close(f->ctx, fds[hole]));
-    unsigned before = slot_writes[hole];
+    const int reader = f->open(f->ctx, names[hole], SSH_FS_READ);
+    assert(reader >= 0 && !f->close(f->ctx, reader));
+    const unsigned before = behind_writes;
     assert(f->open(f->ctx, names[hole], flags) == fds[hole]);
-    assert(f->write(f->ctx, fds[hole], 0, data, sizeof data) == sizeof data && (bench || slot_writes[hole] > before));
+    assert(f->write(f->ctx, fds[hole], 0, data, sizeof data) == sizeof data && (bench || behind_writes > before));
     for (unsigned i = 0; i < FILE_SLOTS; ++i) {
         assert(!f->close(f->ctx, fds[i]));
         assert(!f->remove(f->ctx, names[i]));
     }
 }
 
-static void login_with_full_table(const struct ssh_fs *f, const char *path)
+static void login_with_many_readers(const struct ssh_fs *f, const char *path)
 {
-    /* The caller holds one file and one directory. Fill the rest with readers.
-     * Identity uses a private FAT cursor without borrowing a public slot. */
+    /* The caller holds one file and one directory; more readers open beside them. Identity reads through a private
+     * FAT cursor of its own. */
     int fds[FILE_SLOTS - 1];
     for (unsigned i = 0; i < FILE_SLOTS - 1; ++i) {
         fds[i] = f->open(f->ctx, path, SSH_FS_READ);
         assert(fds[i] >= 0);
     }
-    assert(f->open(f->ctx, path, SSH_FS_READ) == -EMFILE);
     const uint8_t *keys;
     size_t n;
     assert(login_keys(&keys, &n) && n > 12 && !memcmp(keys, "ssh-ed25519 ", 12));
-    assert(f->open(f->ctx, path, SSH_FS_READ) == -EMFILE);
     for (unsigned i = 0; i < FILE_SLOTS - 1; ++i) assert(!f->close(f->ctx, fds[i]));
 }
 
@@ -360,14 +334,9 @@ static void run(void *unused)
     assert(card_mounted == 1 && os_storage_settled());
     /* A card boot opens the card once and is writable only with the card's fence bound; a bench boot never opens it. */
     assert(card_opens == !bench);
-    /* Before a declaration the volume opens no file; a declaration too large for memory is refused. */
-    assert(os_storage_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path="/script.py",.flags=SSH_FS_READ}) ==
-           -EMFILE);
-    assert(os_storage_declare(FILE_SLOTS, SIZE_MAX & ~(size_t)(FWR_SECTOR - 1)) == -EINVAL);
-    assert(os_storage_declare(FILE_SLOTS, FLUSH_BYTES) == 0);
-    assert(os_storage_declare(FILE_SLOTS - 1, FLUSH_BYTES) == 0 && os_storage_declare(FILE_SLOTS + 1, FLUSH_BYTES) == -EBUSY);
-    /* The card's controller writes from one registered region; the bench volume in memory registers none. */
-    assert(registered == (grant && !bench ? FILE_SLOTS * FLUSH_BYTES : 0));
+    /* The first open is served at once: the file system answers, with nothing declared. */
+    assert(os_storage_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path="/absent.bin",.flags=SSH_FS_READ}) ==
+           -ENOENT);
     uint8_t line[SS_BOARD_NAME_READ_BYTES];
     assert(!os_storage_board_name(line));
     const struct ssh_fs *f = os_storage_file_system();
@@ -428,7 +397,7 @@ static void run(void *unused)
     ops->cancel(ops->ctx, ticket);
     int fd = f->open(f->ctx, name, SSH_FS_READ);
     assert(fd >= 0);
-    if (!grant) login_with_full_table(f, name);
+    if (!grant) login_with_many_readers(f, name);
     char bytes[32];
     r = (struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=UINT64_MAX,.bytes=6};
     assert(!ops->submit(ops->ctx, &r, &ticket));
@@ -438,10 +407,10 @@ static void run(void *unused)
     ops->abandon(ops->ctx, fd, false);
     assert(f->open(f->ctx, name, SSH_FS_READ) == fd);
     assert(f->readdir(f->ctx, dir, bytes, sizeof bytes, &st) == 1 && !strcmp(bytes, "script.py"));
-    /* The remaining open file and directory belong to the application's finish. */
-    retire();
+    /* The remaining open file and directory belong to the OS stop. */
+    stop_retire();
     assert(os_storage_clean());
-    assert(!registered && !pool && !owner_bytes && !os_storage_file_queue() && os_storage_mounted() == -ENODEV);
+    assert(!owner_bytes && !os_storage_file_queue() && os_storage_mounted() == -ENODEV);
     assert(ops->submit(ops->ctx, &r, &ticket) == -ENODEV);
     assert((writes != 0) == (grant && !bench));
     assert(main_wakes == 1);   /* the settled mount woke the application's main task once */
@@ -453,7 +422,6 @@ static void card_config(void *mode)
     const bool prepare = !strcmp(phase, "prepare");
     const bool damage = !strcmp(phase, "damage");
     assert(os_storage_start() && os_storage_mounted() == (grant ? 2 : 1));
-    assert(!os_storage_declare(FILE_SLOTS, FLUSH_BYTES));
     const struct ssh_fs *f = os_storage_file_system();
     uint8_t line[SS_BOARD_NAME_READ_BYTES];
     char board_name[SS_BOARD_NAME_MAX + 1] = {0};
@@ -527,7 +495,7 @@ static void card_config(void *mode)
         if (!strcmp(phase, "invalid")) {
             assert(rc == -EINVAL && writes == before);
             for (unsigned i = 0; i < 32; ++i) assert(!seed[i]);
-            retire();
+            stop_retire();
             return;
         }
         assert(!rc && (writes != before) == create);
@@ -541,9 +509,8 @@ static void card_config(void *mode)
         assert(f->open(f->ctx, "/sunstone/ssh/host_key.tmp", SSH_FS_READ) == -EACCES);
         assert(f->rename(f->ctx, "/SUNSTONE", "/other") < 0);
     }
-    /* The created card retires through the stop's step; the others through the application's finish. */
-    if (!strcmp(phase, "create")) stop_retire(); else retire();
-    assert(os_storage_clean() && !registered && !pool && !owner_bytes);
+    stop_retire();
+    assert(os_storage_clean() && !owner_bytes);
     assert((writes != 0) == (grant != 0));
 }
 

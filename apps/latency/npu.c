@@ -105,7 +105,7 @@ static void device_open(void)
 {
     struct ss_span models, vectors;
     int rc;
-    if ((rc = ss_storage_files(1, 512)) != 0 || (rc = input_load("/input/models", &models)) != 0 ||
+    if ((rc = input_load("/input/models", &models)) != 0 ||
         (rc = input_load("/input/vectors", &vectors)) != 0) fail(LATENCY_NPU_FAIL_VECTORS, (uint32_t)-rc);
     const uint8_t *base = vectors.base;
     const size_t bytes = vectors.bytes;

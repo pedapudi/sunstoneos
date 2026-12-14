@@ -30,6 +30,9 @@ extern const uint64_t os_space_application_tag;
 /* The cores of every task the init hook creates, so that the OS checks the A76 boot point when one of them may run there
  * (apps/os/application.c). */
 extern volatile uint64_t os_space_app_init_cores;
+/* A stop suspends every application task without its cooperation (kernel/scheduler/freertos.c): the number its owner
+ * CPU has not yet stopped, 0 once none runs or waits. */
+unsigned os_space_stop_application(void);
 #define os_space_assign(creator, created, requested) \
     do { const void *const *selected_space = (requested); \
          if (selected_space) \

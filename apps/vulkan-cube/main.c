@@ -68,7 +68,6 @@ void vulkan_cube_main(void)
     static const char *const paths[5] = {"/input/cube.vert.spv", "/input/cube.frag.spv", "/input/matrices.bin",
                                          "/input/reference.bgra", "/input/edge-mask.bin"};
     struct ss_span s[5];
-    if (ss_storage_files(1, 512) < 0) ss_fail(1);
     for (unsigned i = 0; i < 5; ++i)
         if (load(paths[i], &s[i])) ss_fail_value(1, i);
     if (ss_main_core() != 6 ||

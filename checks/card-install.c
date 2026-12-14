@@ -49,7 +49,6 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
     memset(*base, 0, rounded);
     return SS_MEMORY_OK;
 }
-int ss_storage_files(unsigned files, size_t each) { (void)files; (void)each; return 0; }
 int ss_file_stat(const char *path, uint64_t *size, int *directory)
 {
     struct stat st;

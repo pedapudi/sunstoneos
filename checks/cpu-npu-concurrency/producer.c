@@ -157,7 +157,6 @@ static uint8_t vectors_region[32];
 static const struct { const char *path; const uint8_t *data; size_t bytes; } files[]={
     {"/input/models",models_region,sizeof(models_region)},{"/input/vectors",vectors_region,sizeof(vectors_region)}};
 static int file_index(const char *path){for(int i=0;i<2;++i)if(!strcmp(path,files[i].path))return i;return -1;}
-int ss_storage_files(unsigned count,size_t each){return count&&each?0:-22;}
 int ss_file_stat(const char *path,uint64_t *size,int *directory){int i=file_index(path);if(i<0)return -2;*size=files[i].bytes;*directory=0;return 0;}
 int ss_file_open(const char *path,unsigned flags){return flags==SS_FILE_READ?file_index(path):-22;}
 long ss_file_read(int fd,uint64_t offset,void *data,size_t bytes)

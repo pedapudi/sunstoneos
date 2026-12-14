@@ -14,7 +14,6 @@ static const char *scenario;
  * budget set it. */
 static const uint64_t heat_length_us = 12000000;
 
-int ss_storage_files(unsigned files, size_t each) { (void)files; (void)each; return 0; }
 int ss_file_open(const char *path, unsigned flags) { return strcmp(path, "/input/heat-us") || flags != SS_FILE_READ ? -2 : 3; }
 long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes)
 {

@@ -34,15 +34,11 @@ struct ss_ssh {
     size_t authorized_keys_bytes;
     const struct ss_ssh_command *commands;
     size_t command_count;
-    /* The card's files (docs/designs/ssh.md 8). With files > 0 the shell and SFTP serve the card's FAT32 partition,
-     * which the storage service mounted when the OS started (include/sunstone_storage.h), and can open up to files
-     * regular-file descriptors at once: the service declares them to the storage service (ss_storage_files) before it
-     * answers. A writable volume reserves files * file_buffer_bytes in addition to the volume's own memory. Each flush
-     * buffer is a multiple of 512 bytes and holds one allocation unit (4 MiB on the boards' cards) plus what a client
-     * sends during the card's slowest unit write, 0.75 s (include/sunstone_fs.h ss_fs_init_files). Without a mounted
-     * volume the service serves no files. Requires an image that links the storage service. */
+    /* The card's files (docs/designs/ssh.md 8). Nonzero: the shell and SFTP serve the card's FAT32 partition, which the
+     * storage service mounted when the OS started (include/sunstone_storage.h); each open is served at once, and a
+     * writer's flush buffer is the storage service's. Without a mounted volume the service serves no files. Requires an
+     * image that links the storage service. */
     unsigned files;
-    size_t file_buffer_bytes;
     /* Per-channel editor history and the interval for periodic commands, in bytes and microseconds. */
     size_t history_bytes;
     uint64_t refresh_us;
@@ -56,13 +52,12 @@ struct ss_ssh {
 /* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until
  * ss_ssh_stop or the OS stops. 0 when the image lacks the service, the call repeats, or the arguments are refused.
  * Negative when the card's files could not be served: bits 15:8 name the step and bits 7:0 hold the FAT32 status
- * (include/fat32_rw.h FWR_) or errno. Step 7 is the provisioned host key and step 8 the declaration of the file
- * descriptors; with card_identity and no volume, the storage service's own mount step (include/sunstone_storage.h
+ * (include/fat32_rw.h FWR_) or errno. Step 7 is the provisioned host key; with card_identity and no volume, the storage service's own mount step (include/sunstone_storage.h
  * ss_storage_mounted). The service then serves nothing. */
 int ss_ssh_serve(const struct ss_ssh *config);
 /* Ends the service: every connection ends, which closes its open files and removes unfinished replacements, and the
  * listening socket closes. 1 once that is done. The volume stays mounted; the storage service unmounts it when the
- * application finishes. */
+ * OS stops. */
 int ss_ssh_stop(void);
 /* True once the service asks the application to finish. The stop commands (reboot, halt) stop the OS through
  * ss_stop_requested instead, so today nothing sets it. */

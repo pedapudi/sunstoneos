@@ -101,6 +101,9 @@ int os_dma_pins(struct a733_pin_handoff *);
 int os_dma_start(void);
 void os_dma0_irq(void);
 int os_dma_return_ready(void);
+/* The pool's return (apps/os/audio.c), before it quiesces the pool: a parked application makes no more calls, so the copy
+ * service ends its channel for it (dma_service_abandon). */
+void os_dma_abandon_parked(void);
 int os_dma_copy_data(void **,size_t *);
 struct a733_dma_pool;
 struct a733_dma_pool *os_audio_dma_pool(void);

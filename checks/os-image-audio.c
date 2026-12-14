@@ -148,8 +148,12 @@ void os_quiesce_complete(struct os_quiesce *q)
 {check(service_retired&&pool_retired&&parent_retired&&!audio->pending&&!held_ticket&&phase==DMA_SERVICE_CLOSED,182);atomic_store(&q->result,OS_QUIESCE_DONE);}
 int dma_service_retired(const struct dma_service *s)
 {check(s==&audio->pool.service,184);return service_retired;}
+/* The copy client's release before the pool's quiesce (apps/os/dma.c); this image has no application client. */
+static unsigned abandon_calls;
+void os_dma_abandon_parked(void){++abandon_calls;}   /* repeated when the pool step is retried */
 int dma_service_quiesce(struct dma_service *s)
 {
+    check(abandon_calls,297);
     check(s==&audio->pool.service&&!audio->pending&&!held_ticket&&phase==DMA_SERVICE_CLOSED,185);
     if(retire_block==1)return -1;
     service_retired=1;return 1;

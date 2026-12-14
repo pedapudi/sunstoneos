@@ -65,7 +65,7 @@ struct dma_service_message { struct dma_service_request request;uint64_t ticket;
 struct dma_service_client { unsigned replies,jobs;uint64_t pending,next_ticket; };
 struct dma_service_reply { uint64_t ticket,job_ticket,stream_frames;unsigned result,period,phase,outcome,owns_session,holds_buffers; };
 struct dma_service {
-    atomic_uint activation_state,quiesce_requested,retirement_collected,irq_pending,idle_waiting;
+    atomic_uint activation_state,quiesce_requested,retirement_collected,irq_pending,idle_waiting,abandoned;
     struct { struct a733_dma_channel channels[2];uint64_t stop_timeout;unsigned events; } controller;
     struct dma_service_channel channels[2];
     struct { unsigned channel,kind; } jobs[2];unsigned job_count;
@@ -82,6 +82,8 @@ static struct { uint64_t waits,wakes,idle_us,idle_notifications,idle_timeouts,de
 static jmp_buf parked;
 static void dma_service_notify_clients(struct dma_service *s){assert(s==&service);}
 static void quiesce_idle(struct dma_service *s){(void)s;assert(0);}
+/* No client is parked in these wake cases (checks/dma-retirement.py parked-client-released runs the release). */
+static int release_abandoned(struct dma_service *s){(void)s;assert(0);return 1;}
 static int event_driven(struct dma_service *s,unsigned i){
  return i==0&&s->channels[i].phase==DMA_SERVICE_RUNNING&&s->controller.channels[i].status==A733_DMA_ACTIVE&&
     now_us<1000041&&!(selected==3&&!passes);

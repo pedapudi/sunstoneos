@@ -24,8 +24,6 @@
 #define MIB (UINT64_C(1) << 20)
 #define COUNTER_HZ UINT64_C(24000000)
 #define TAG UINT64_C(0x5346515445535421)                  /* "SFQTEST!" */
-#define BUFFER_BYTES (16 * MIB)                           /* one file's flush buffer: a 4 MiB unit in flight and 12 MiB behind it, 1.5 s of an 8 MB/s producer */
-#define WRITE_BUFFERS 2u                                  /* the cut workload writes its log and marker concurrently */
 #define SCRATCH_BYTES (4 * MIB)                           /* the source and read-back halves of qualify.c */
 #ifndef SYNC_EVERY
 #define SYNC_EVERY MIB
@@ -100,10 +98,7 @@ void storage_fs_main(void)
     if (!mode_id) { r.status = E_MODE; finish_report(); }
     const int mounted = ss_storage_mounted();
     if (mounted != 2) { r.status = E_VOLUME; r.detail = (uint64_t)(int64_t)mounted; finish_report(); }
-    const unsigned files = mode_id == 4 ? SFQ_LIMIT_FILES : WRITE_BUFFERS;
-    r.buffer_bytes = mode_id == 4 ? SFQ_LIMIT_BYTES : BUFFER_BYTES;
-    int rc = ss_storage_files(files, (size_t)r.buffer_bytes);
-    if (rc) { r.status = E_DECLARE; r.detail = (uint64_t)-rc; finish_report(); }
+    r.buffer_bytes = SS_FILE_WRITE_BUFFER_BYTES;
     void *scratch;
     if (ss_memory_acquire(SCRATCH_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &scratch) != SS_MEMORY_OK) ss_fail(0x5f2);
     while (!ss_clock_ready()) ss_progress();
@@ -157,7 +152,7 @@ void storage_fs_main(void)
         finish_report();
     }
     /* mode 2: the writer, until the cap or the cut */
-    rc = sfq_cut_writer(&env, 512 * MIB, sync_interval());
+    const int rc = sfq_cut_writer(&env, 512 * MIB, sync_interval());
     if (rc) { r.status = E_FS; r.detail = (uint64_t)-rc; finish_report(); }       /* an error before the cut: report it */
     /* The cap came first: nothing was cut. The stop's finish closes the files. */
     while (!ss_stop_requested()) { ss_progress(); ss_wait_until(UINT64_MAX); }

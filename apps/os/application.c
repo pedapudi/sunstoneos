@@ -215,17 +215,22 @@ static void os_wake(TaskHandle_t task)
 }
 /* The OS services that the application's end waits for (the NPU's retirement) wake the main task through here. */
 void os_application_wake_main(void){os_wake(main_task);}
-/* The application's step of a stop (apps/os/cpu-return.c), the WORK class before every service: ss_stop_requested turns true and
- * the main task's wait returns, and the step is done once the application has finished. Its bound is the window the
- * application declared (ss_progress_window): the time it may already spend without reporting. An application still
- * running at the bound is recorded with its latest progress site (0x769). */
-static unsigned stop_told;
+/* The application's step of a stop (apps/os/cpu-return.c), the WORK class before every service. The application is
+ * threads of the OS, so the stop needs nothing from it: the step suspends every application task where it stands,
+ * running, ready or blocked inside an OS call (kernel/scheduler/freertos.c os_space_stop_application), and is done once
+ * their cores have taken them off. The services they used then stop in their own classes, as after a failure. Its bound
+ * is the stop's shared one; what it waits for is each owner CPU's next scheduling pass. A task still not stopped at the
+ * bound is recorded (0x769) with the application's latest progress site. */
+static atomic_uint stopped;
+int os_application_stopped(void)
+{return os_application_finished()||atomic_load_explicit(&stopped,memory_order_acquire);}
 static enum os_quiesce_result application_quiesce_step(struct os_quiesce *q)
 {
-    if(!main_task||os_application_finished())return OS_QUIESCE_DONE;
-    q->bound_us=os_application_window_us;
-    if(!stop_told){stop_told=1;os_wake(main_task);}
-    return OS_QUIESCE_PENDING;
+    (void)q;
+    if(!main_task||os_application_stopped())return OS_QUIESCE_DONE;
+    if(os_space_stop_application())return OS_QUIESCE_PENDING;
+    atomic_store_explicit(&stopped,1,memory_order_release);
+    return OS_QUIESCE_DONE;
 }
 static void application_quiesce_expired(struct os_quiesce *q)
 {
@@ -548,11 +553,7 @@ static void main_entry(void *unused)
     if(!board_service_deadline_register(OS_TASK_APPLICATION))ss_fail(0x756);
     int live;
     while(!(live=application_entry_ready())){
-        /* A stop before entry ends the application with no result: it never ran, and the stop's WORK step
-         * (application_quiesce_step) waits for its end, which only a finish gives. The finish retires the services
-         * the application opened, as at any other end. Without this the step expires at the window and the stop becomes a
-         * fault (0x769 at this loop; run 1797222105737298800-c260bb20, usb-storage granted with no device attached). */
-        if(os_stop_requested())ss_finish(NULL,0);
+        /* A stop before entry suspends this task here like any other (application_quiesce_step). */
         ss_progress();
         if(application_wait_until_unless(OS_NO_DEADLINE_US,SS_STACK_BIND(app_wait_unless,live_changed))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }
@@ -576,9 +577,6 @@ static void main_entry(void *unused)
     ss_application.main();
     {
         uint32_t observation_us;
-        /* No file opens until the image declares its descriptors (ss_storage_files): one, read only, as
-         * hello-compute declares (entry 1797254713859374185-340e93d9 failed 0x818, EMFILE, without it). */
-        if(ss_storage_files(1,512)<0)ss_fail(0x797);
         const int fd=ss_file_open("/input/observation",SS_FILE_READ);
         if(fd>=0){
             if(ss_file_read(fd,0,&observation_us,sizeof(observation_us))!=(long)sizeof(observation_us))ss_fail(0x795);
@@ -777,8 +775,16 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *),const char *name,
         (StackType_t *)stack,(StaticTask_t *)tcb,(UBaseType_t)affinity);
 }
 /* The first-failure record names the detail and the caller of ss_fail. */
+/* An application task's failure after a stop has begun is the stop's to end: the task suspends, as the stop's
+ * application step would suspend it (application_quiesce_step), and the board does not fail. Many applications fail
+ * when they see ss_stop_requested; that failure is not the board's. An OS task's failure is still the board's. */
+static void stop_owns_failure(void)
+{
+    if(os_stop_requested()&&xTaskGetApplicationTaskTag(NULL))for(;;)vTaskSuspend(NULL);
+}
 __attribute__((noinline)) _Noreturn void ss_fail_value(uint32_t detail,uint32_t value)
 {
+    stop_owns_failure();
     /* A USB application's failure that names no aux carries the host's state there. */
     uint32_t os_usb_host_snapshot(void);
     if(!(detail&UINT32_C(0x7fff0000)))detail|=(os_usb_host_snapshot()&0x7fffu)<<16;
@@ -788,16 +794,12 @@ __attribute__((noinline)) _Noreturn void ss_fail_value(uint32_t detail,uint32_t 
 }
 __attribute__((noinline)) _Noreturn void ss_fail(uint32_t detail)
 {
+    stop_owns_failure();
     board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_APPLICATION<<12|(detail&0xfff),detail,
         __builtin_return_address(0));
     for(;;)vTaskSuspend(NULL);
 }
 static int npu_retired(void){return os_npu_complete();}
-/* The storage service, in an image that links it (apps/os/storage.c). */
-extern void os_storage_retire(void) __attribute__((weak));
-extern int os_storage_retired(void) __attribute__((weak));
-/* The wait's callback is linked in every image, so that its binding exists where the service is not. */
-static int storage_retired(void){return os_storage_retired&&os_storage_retired();}
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
     if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished())ss_fail(0x756);
@@ -810,12 +812,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     if(!os_gpu_retire())ss_fail(0x757);
     os_usb_service_retire();
     application_wait_for(os_usb_service_idle,0x758);
-    /* The storage service drains the accepted requests, closes every descriptor and unmounts the volume, so that the
-     * card holds a clean volume. */
-    if(os_storage_retire){
-        os_storage_retire();
-        application_wait_for(storage_retired,0x764);
-    }
+    /* The volume keeps serving SSH and the shell; the OS stop unmounts it (apps/os/storage.c storage_quiesce_step). */
     /* The closed NPU mailbox takes no further run, and its owner publishes its report. */
     (void)ss_npu_service_retire();
     /* SDK CLOSE transfers no bootstrap/local-stop authority. Wait for its

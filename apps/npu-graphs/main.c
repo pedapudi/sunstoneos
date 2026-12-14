@@ -664,7 +664,7 @@ static _Noreturn void npu_graphs_chain_main(void)
 {
     struct ss_span file;
     int rc;
-    if ((rc = ss_storage_files(1, 512)) != 0 || (rc = input_load("/input/chain", &file)) != 0) queue_fault(0, (uint32_t)-rc);
+    if ((rc = input_load("/input/chain", &file)) != 0) queue_fault(0, (uint32_t)-rc);
     const uint8_t *base = file.base;
     const struct npu_chain_header *h = (const void *)base;
     if (file.bytes < sizeof(*h) || h->magic != NPU_CHAIN_MAGIC || h->version != NPU_CHAIN_VERSION ||

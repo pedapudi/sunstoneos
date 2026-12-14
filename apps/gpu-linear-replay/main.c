@@ -155,7 +155,6 @@ void gpu_linear_replay_main(void)
     /* The two weight files are GPU leases; the job list is read by the CPU only. */
     static struct ss_span models[2], cases;
     static const char *const weights[2] = {"/input/base-model", "/input/overlay-with-edge.bin"};
-    if (ss_storage_files(1, 512) < 0) ss_fail(1);
     for (unsigned i = 0; i < 2; ++i) {
         const unsigned step = load(weights[i], SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &models[i]);
         if (step) ss_fail_value(1, i << 4 | step);

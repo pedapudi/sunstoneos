@@ -60,6 +60,7 @@ int a733_usb2_camera_release(struct a733_usb2_native *n,const struct sunstone_uv
 {(void)n;(void)f;(void)g;(void)s;assert(0);return -1;}
 /* The application runs and no stop has begun; every class call opens the USB host, an optional service. */
 int os_application_live(void){return 1;}
+int os_application_stopped(void){return 0;}
 static atomic_uint host_opens;
 int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);atomic_fetch_add(&host_opens,1);return 1;}
 int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return atomic_load(&host_opens)>0;}

@@ -357,7 +357,7 @@ void storage_write_main(void)
     /* The mode: the first 32 bytes of /input/mode (a missing tail reads as zero). */
     static uint8_t m[32];
     {
-        int fd = ss_storage_files(1, 512) < 0 ? -1 : ss_file_open(MODE_INPUT, SS_FILE_READ);
+        int fd = ss_file_open(MODE_INPUT, SS_FILE_READ);
         long got = fd < 0 ? -1 : ss_file_read(fd, 0, m, sizeof m);
         if (fd >= 0) (void)ss_file_close(fd);
         if (got < 4) ss_fail(0x5f2);

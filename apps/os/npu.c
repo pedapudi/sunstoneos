@@ -167,11 +167,20 @@ static int wait_until(uint64_t until,unsigned owner,int idle)
 }
 int os_npu_wait(void)
 {return wait_until(wait_limit(),1,1);}
+/* Weak: the NPU's host checks link no application. */
+extern int os_application_stopped(void) __attribute__((weak)),os_application_finished(void) __attribute__((weak));
 static enum os_quiesce_result npu_quiesce_step(struct os_quiesce *q)
 {
-    /* Only the application closes its producer at a safe point. Forcing its
-     * queue closed here would turn an outstanding completion into retention. */
     if(os_npu_retirement_check())return OS_QUIESCE_DONE;
+    /* The stop's application step has parked the application (os_application_stopped), so it closes nothing; the OS
+     * owns its queue. The step asks the NPU's own terminal STOP, the one a CRITICAL reading asks (os_npu_thermal): the
+     * worker lets an admitted job finish if it ends a cancel interval before the cutoff and otherwise cancels it in
+     * hardware (npu_service.c runtime_thermal_stop, a733_npu_cancel), and the client, the queue's sole owner, then
+     * fails and closes the application's queue and stops the NPU (npu-client.c). No queue is closed under an
+     * outstanding completion, which is why a cooperating application used to close its producer itself. The cutoff is
+     * the stop's own QUEUES deadline (end, os_stop_deadline_us). A finished application closed it in ss_finish. */
+    uint64_t now;
+    if(os_application_stopped&&os_application_stopped()&&!os_application_finished()&&clock_now(&now))os_npu_thermal(0,1,0,now);
     return os_quiesce_result(q);
 }
 static struct os_quiesce npu_quiesce={.owner=OS_QUIESCE_NPU,

@@ -64,10 +64,12 @@ routes, image identity and the application's external symbol references.
 
 An OS image runs until it is stopped: by `reboot`, `reboot usb` or `halt`
 over the USB0 console or the SSH shell, by the runner at the end of its wait
-(`--run-seconds`, then `reboot usb`), or by a failure. The application sees a
-stop through `ss_stop_requested()` and then has the progress window it
-declared to finish. Faults retain resources unless their owning path proves
-retirement.
+(`--run-seconds`, then `reboot usb`), or by a failure. The application is
+threads of the OS, so a stop needs nothing from it: the stop's first step
+suspends every application task wherever it stands, also blocked inside an OS
+call, and the services it used then stop in their own classes
+(`application_quiesce_step` in [application.c](../apps/os/application.c)).
+Faults retain resources unless their owning path proves retirement.
 
 The runner launches an image on the bench with `tools/board.py submit`. It
 builds the bench volume from the `--input` files, uploads the image and the

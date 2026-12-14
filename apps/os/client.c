@@ -8,6 +8,7 @@
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
 #include "host_irq.h"
+#include "sunstone_usb_service.h"
 #include <string.h>
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *);
 static struct os_quiesce usb_quiesce={
@@ -27,6 +28,9 @@ static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
     /* A USB host that no call opened has touched nothing: its owners still wait for the open (board_host_task), and a
      * stop refuses later opens (apps/os/usb-service.c allowed), so there is nothing to stop. */
     if(!os_service_started(OS_SERVICE_USB_HOST)){os_quiesce_complete(q);return OS_QUIESCE_DONE;}
+    /* A parked application releases nothing: the service ends its pending requests and returns its borrowed serial and
+     * camera pages on its behalf (apps/os/usb-service.c os_usb_service_dispatch), as ss_finish asks of a finishing one. */
+    if(os_application_stopped())os_usb_service_retire();
     if(board.handles[4])xTaskNotifyGive(board.handles[4]);
     return os_quiesce_result(q);
 }

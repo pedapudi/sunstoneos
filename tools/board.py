@@ -3033,8 +3033,35 @@ class Queue:
                         'port':port,'durations':{},'evidence_path':job['directory'],
                         'first_failure':{'site':'daemon-interrupted','detail':'No child result; image is not replayed.'}})
 
+    def stop_board(self, port, evidence, backend=Live):
+        """After the host side is retired, stop the board itself: an OS serving USB0 is sent `reboot usb` and its return
+        to FEL awaited (Live.reclaim_os, the runner's own reclaim), so the OS does not serve on until the next run's
+        contact. A board already in FEL needs nothing. An OS that does not answer, or does not reach FEL, is recorded and
+        the port stays paused, as for a runner whose reclaim failed (Live.quarantine); the lock is released either way."""
+        evidence.mkdir(parents=True, exist_ok=True)
+        record = {}
+        live = backend(argparse.Namespace(port=port), evidence, record, guard=self.guard)
+        node = live.os_node()
+        if node is None:
+            try:
+                live.access.discover(port)
+                record['board_stop'] = {'state': 'fel'}
+            except (OSError, ValueError):
+                record['board_stop'] = {'state': 'unreachable', 'detail': 'neither an OS USB0 device nor FEL on the port'}
+        else:
+            try:
+                with live.access.board_lock(node) as node:
+                    live.reclaim_os(node, 'host-stop')
+                record['board_stop'] = {'state': 'fel', 'reclaimed': record['reclaimed'][-1]}
+            except (NoReturn, OSError, ValueError) as error:
+                record['board_stop'] = {'state': 'no-return', 'detail': str(error)[:300],
+                                        'reclaimed': (record.get('reclaimed') or [None])[-1]}
+        live.journal()
+        self.event('board-stop', port=port, **record['board_stop'])
+        return record['board_stop']
+
     def stop(self, port, reason, identifier=None):
-        """Pause one port and retire its verified host runner without device commands."""
+        """Pause one port, retire its verified host runner, then stop the board (stop_board)."""
         require(port in PORTS,'Invalid port.')
         require(bool(reason.strip()),'A nonempty reason is required.')
         with self.locked() as state:
@@ -3049,6 +3076,8 @@ class Queue:
             idle = port_idle(port)
             self.event('host-stop',port=port,reason=reason.strip(),retired=idle)
             require(idle,'The host port lock is held without a recorded running entry; host retirement is unresolved.')
+            board = self.stop_board(port, self.root/'host-stops'/f'{time.time_ns()}-{port}')
+            require(board['state']=='fel', f"The board on port {port} did not stop: {board}")
             return None
         try:
             identity = job.get('process')
@@ -3071,9 +3100,11 @@ class Queue:
                 'schema':'sunstone-board-result-v1','outcome':'host-error','image_sha256':job['image_sha256'],'port':port,
                 'durations':{},'evidence_path':job['directory'], 'quarantined':True,
                 'first_failure':{'site':'host-stop','detail':'Host execution cancelled; board retirement is unverified.'}}
-            result['host_stop'] = {'reason':reason.strip(),'host_retired':True,'device_commands':False}
+            board = self.stop_board(port, Path(job['directory'])/'host-stop')
+            result['host_stop'] = {'reason':reason.strip(),'host_retired':True,'device_commands':True,'board':board}
             self.complete(job['id'],result)
             self.event('host-stop',port=port,job=job['id'],reason=reason.strip(),retired=True)
+            require(board['state']=='fel', f"The board on port {port} did not stop: {board}")
             return job['id']
         except (ValueError,OSError) as error:
             self.event('host-stop',port=port,job=job['id'],reason=reason.strip(),retired=False,error=str(error))
@@ -3402,7 +3433,8 @@ def main(argv=None):
     withdraw = commands.add_parser('withdraw',help='Coordinator only: refuse one queued entry before launch.')
     withdraw.add_argument('entry')
     withdraw.add_argument('--reason',required=True)
-    stop = commands.add_parser('stop',help='Coordinator only: pause one port and stop its verified host processes without board I/O.')
+    stop = commands.add_parser('stop',help='Coordinator only: pause one port, stop its verified host processes, then send '
+                               '`reboot usb` to a serving OS and wait for FEL.')
     stop.add_argument('port',choices=PORTS)
     stop.add_argument('--entry',help='Require this running entry on the selected port.')
     stop.add_argument('--reason',required=True)
@@ -3455,7 +3487,7 @@ def main(argv=None):
         print(f'{args.entry} withdrawn')
     elif args.command=='stop':
         identifier = queue.stop(args.port,args.reason,args.entry)
-        print(f"{args.port} paused; host processes retired"+(f' (run {identifier})' if identifier else ''))
+        print(f"{args.port} paused; host processes retired; board in FEL"+(f' (run {identifier})' if identifier else ''))
     elif args.command=='serve':
         def terminate(signum, frame):
             raise SystemExit(128+signum)

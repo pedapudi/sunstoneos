@@ -434,7 +434,6 @@ int ss_stop_requested(void) { return 0; }
 
 /* The storage service with the one input file, /input/package. */
 static const char package_path[] = "/input/package";
-int ss_storage_files(unsigned files, size_t each) { return files && each && each % 512 == 0 ? 0 : -EINVAL; }
 int ss_file_stat(const char *path, uint64_t *size, int *directory)
 {
     if(strcmp(path, package_path)) return -ENOENT;

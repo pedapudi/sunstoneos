@@ -1,7 +1,9 @@
 /* hello-compute: the smallest application on the SunstoneOS interface
  * (docs/designs/app-abi.md). It computes the Adler-32 checksum (RFC 1950)
  * of its one input, the file /input/data on the volume, and returns it with
- * ss_finish. It uses no device beyond the volume. Built with
+ * ss_finish. It uses no device beyond the volume. With a second input,
+ * /input/block, it instead waits inside an OS call until a stop suspends it:
+ * the stop's application step on the board (docs/board-runner.md). Built with
  * SUNSTONE_HELLO_CLUSTER=a76 (cmake/a733-os.cmake) its main task runs on
  * core 6, a Cortex-A76. It runs on the host model in
  * checks/sunstone-app-abi.py and links into the hello-compute OS image, the
@@ -39,7 +41,6 @@ void hello_compute_main(void)
 {
     static uint8_t buffer[BLOCK * BLOCKS_PER_READ];
     /* One descriptor, read only: no writer needs a flush buffer beyond the smallest. */
-    if (ss_storage_files(1, 512) < 0) ss_fail(2);
     const int fd = ss_file_open("/input/data", SS_FILE_READ);
     if (fd < 0) ss_fail(2);
     uint32_t a = 1, b = 0;
@@ -65,6 +66,11 @@ void hello_compute_main(void)
         ss_progress();
     }
     (void)ss_file_close(fd);
+    const int block = ss_file_open("/input/block", SS_FILE_READ);
+    if (block >= 0) {
+        (void)ss_file_close(block);
+        for (;;) ss_wait_until(UINT64_MAX);
+    }
     const struct hello_compute_result result = {b << 16 | a, 0, bytes};
     ss_finish(&result, sizeof(result));
 }

@@ -213,7 +213,7 @@ struct os_task_row { const char *name; uint64_t window_us; };
 const struct os_task_row os_task_rows[OS_TASKS]={
     {"pmic",1000000},{"usb0",100},{"typec",1000000},{"power",1000000},
     {"usb2",1000000},{"application",0},OS_TASK_TABLE};
-static int os_application_finished(void){return 0;}
+static int os_application_stopped(void){return 0;}
 static int os_watchdog_reload(void *owner){(void)owner;return 1;}
 int os_watchdog_policy(void *owner,int running){(void)owner;(void)running;return 1;}
 /* The NPU service is in every image; it is not opened here, so its finished state is never asked. */

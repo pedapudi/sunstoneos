@@ -142,6 +142,7 @@ struct dma_service {
     uint64_t retirement_ticket;
     atomic_uint retirement_collected;
     atomic_uint quiesce_requested, quiesce_fault;
+    atomic_uint abandoned; /* Clients the OS has parked (dma_service_abandon), one bit each. */
     atomic_uint idle_waiting; /* Native indefinite-wait intent, diagnostic observation only. */
     TaskHandle_t worker;
     StaticTask_t worker_state;
@@ -206,9 +207,16 @@ int dma_service_retired(const struct dma_service *);
 /* Trusted EL1 return owner: close admission and ask the worker to retire an
  * idle service. No caller may own a channel, result, queued request or reply.
  * The worker uses the existing IRQ mask and final-access acknowledgment.
- * Returns 1 retired, 0 pending, -1 retained or invalid. An abandoned client
- * keeps its buffers; this entry never cancels or reaps its work. */
+ * Returns 1 retired, 0 pending, -1 retained or invalid. This entry never
+ * cancels or reaps a client's work; for a parked client, dma_service_abandon
+ * comes first. */
 int dma_service_quiesce(struct dma_service *);
+/* Trusted EL1 return owner, before dma_service_quiesce: CLIENT's task is parked and will make no further call, so the
+ * worker ends its work with the client's own operations: it answers a request the client had queued, cancels a running
+ * transfer, waits for the drain, reaps the result, closes the channel and drops the replies nobody will collect. A
+ * channel that does not drain stays in RECOVERY and the service is retained, as for any client.
+ * Returns 0 once asked, -1 for an invalid call. */
+int dma_service_abandon(struct dma_service *,unsigned client);
 /* ISR only, after the platform has masked the SPI; mask_ok is its result. */
 void dma_service_irq_notify_from_isr(struct dma_service *, int mask_ok, BaseType_t *woken);
 /* Task-only. Identity comes from FreeRTOS. send copies the request, never

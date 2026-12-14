@@ -52,8 +52,8 @@ SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 64, 6, UINT
  * CLOSE_US: the HFP close, one response interval each for SCO, RFCOMM/L2CAP and ACL (compose-measure).
  * SETUP_US: the HFP connection's inquiry and page (ss_classic_connect_discovered's 60 s bound) and the peer's first
  * activation, compose-measure's setup bound.
- * END_US: what the end needs after the last job: the HFP close, then the final result write; the progress window
- * declares it, so a stop of the OS gives the application that long to finish.
+ * END_US: what the end at the window needs after the last job: the HFP close, then the final result write; the
+ * progress window declares it, since the end reports no progress meanwhile. The OS's stop parks the application.
  * GPU_WAIT_TICKS and GPU_JOB_US: apps/queue-add's waits and job bound for the same program.
  * WIFI_CLOSE_US: the socket close, apps/wifi-udp-check's bound. */
 #define POLL_US 250u
@@ -722,8 +722,8 @@ static void usb_close(void)
 /* --- storage: a rolling file and the result file, once a row --------------------------------------------------- */
 #define ROLL_PATH "/all-services-roll.bin"
 #define RESULT_PATH "/all-services.bin"
-/* One flush buffer the size of the result rounded up to a sector, so that each file is one flush (ss_storage_files);
- * the rolling file is the same size, so a row writes and reads back two result-sized files. */
+/* The result rounded up to a sector; the rolling file is the same size, so a row writes and reads back two result-sized
+ * files, each one flush. */
 #define STORAGE_BYTES ((sizeof(struct result) + 511u) & ~(size_t)511u)
 static uint8_t storage_buffer[STORAGE_BYTES];
 static StaticTask_t storage_tcb;
@@ -800,10 +800,6 @@ static void storage_main(void *unused)
     t->mounted = ss_storage_mounted();
     /* 2 writable; 1 read-only: the card has no partition the write fence can open (apps/os/sd_owner.c). */
     if (t->mounted != 2) out.worker[W_STORAGE].state = W_NOT_AVAILABLE;
-    else {
-        const int rc = ss_storage_files(1, STORAGE_BYTES);
-        if (rc) out.worker[W_STORAGE] = (struct worker){W_FAILED, (uint32_t)-rc, now()};
-    }
     uint32_t written = 0;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -869,7 +865,7 @@ void all_services_init(void)
      * snprintf) 8,000, plus the 848 bytes every task stack reserves: 9,952 bytes. The GPU queue's calls have no proof
      * yet (tools/task-stack-depth.py stops at an indirect call in os_usb_memory_alias), so 16 KiB is compose-measure's
      * figure kept, 6,432 bytes above the proven part, not a bound for the GPU calls.
-     * The progress window is the end's need (END_US), so the OS's stop leaves the HFP close and the final write room. */
+     * The progress window is the end's need (END_US): the HFP close and the final write report no progress. */
     ss_main_task(2, 16384, SS_CORE(6));
     ss_progress_window(END_US);
 }
@@ -902,9 +898,7 @@ static int input_load(const char *path, struct ss_span *span)
 void all_services_main(void)
 {
     const uint64_t started = now();
-    /* One descriptor at a time, with a flush buffer of the storage worker's file size (its declaration is this one). */
-    int rc = ss_storage_files(1, STORAGE_BYTES);
-    if (rc) ss_fail_value(0xf00, (uint32_t)-rc);
+    int rc;
     static struct config configuration;
     if ((rc = input_read("/input/config", &configuration, sizeof configuration)) != 0) ss_fail_value(0xf01, (uint32_t)-rc);
     const struct config *config = &configuration;

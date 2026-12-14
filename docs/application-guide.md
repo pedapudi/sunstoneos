@@ -92,9 +92,8 @@ runs:
 
 An application reads its inputs from files under `/input/` and writes its
 outputs as files under `/output/`, with the calls of
-[sunstone_storage.h](../include/sunstone_storage.h). It first declares how many
-files it keeps open at once and the flush buffer of each writer
-(`ss_storage_files`), then opens, reads and writes by path. Paths are absolute.
+[sunstone_storage.h](../include/sunstone_storage.h): it opens, reads and writes
+by path, with nothing declared first. Paths are absolute.
 Every call returns a negated `errno` value on failure. The board's private
 settings under `/sunstone/wifi`, `/sunstone/bt` and the SSH identity are refused.
 
@@ -104,7 +103,6 @@ settings under `/sunstone/wifi`, `/sunstone/bt` and the SSH identity are refused
 void example_main(void)
 {
     static uint8_t buffer[65536];
-    if (ss_storage_files(1, 512) < 0) ss_fail(1);
     const int fd = ss_file_open("/input/data", SS_FILE_READ);
     if (fd < 0) ss_fail(2);
     uint64_t total = 0;
@@ -317,9 +315,10 @@ throughput ([board measurement](designs/scheduler-realtime.md#board-measurement)
   failure, with the caller's address, in the result record and in the RTC
   breadcrumbs ([watchdog record](watchdog.md)).
 - **A stop of the OS** (`reboot`, `reboot usb` or `halt` from the shell or the
-  host) makes `ss_stop_requested()` return 1 and ends the main task's waits.
-  The application then has its supervision window to call `ss_finish`; the stop
-  goes ahead without an application still running at its end.
+  host) makes `ss_stop_requested()` return 1, and its first step suspends
+  every application task wherever it stands, also inside an OS call. The
+  application need not finish: the result is whatever `ss_finish` published
+  before, and an `ss_fail` after the stop began only suspends its task.
 - **No run time.** Nothing in the image bounds how long the application runs:
   it has no finish time, and a wait with no deadline of its own waits until it
   completes or a stop ends it. The host decides how long a run may take: the
@@ -328,8 +327,8 @@ throughput ([board measurement](designs/scheduler-realtime.md#board-measurement)
   [the runner](board-runner.md)).
 
 An application that runs until the board stops calls `ss_progress` within its
-window, checks `ss_stop_requested()` in its loop, and calls `ss_finish` when it
-returns 1.
+window and needs no stop handling: the stop suspends it. One that has a
+result to keep publishes it with `ss_finish` before then.
 
 ## The kit is FreeRTOS plus the ss_* calls
 
@@ -341,7 +340,7 @@ define each call.
 | Life cycle and supervision | `ss_progress`, `ss_stop_requested`, `ss_finish`, `ss_fail`, `ss_fail_value` | [sunstone_app.h](../include/sunstone_app.h) |
 | Tasks, placement, time and CPU | `ss_main_task`, `ss_progress_window`, `ss_task_create_static_affinity_set`, `ss_main_core`, `ss_worker_cores`, `ss_npu_core`, `ss_wait_until`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
 | Memory | `ss_memory_acquire`, `ss_memory_release` | [sunstone_app.h](../include/sunstone_app.h) |
-| Files on the volume | `ss_storage_mounted`, `ss_storage_files`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename`; POSIX-like calls and newlib `fopen` in [sunstone_fs.h](../include/sunstone_fs.h) | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md) |
+| Files on the volume | `ss_storage_mounted`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename`; POSIX-like calls and newlib `fopen` in [sunstone_fs.h](../include/sunstone_fs.h) | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md) |
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |
 | System information and logs | `ss_obs_*`, `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire`; `ss_log_batch`, `ss_log_next` | [sunstone_obs.h](../include/sunstone_obs.h), [sunstone_log.h](../include/sunstone_log.h) |
 | Host channel over USB0 | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |

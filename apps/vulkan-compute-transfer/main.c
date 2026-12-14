@@ -53,7 +53,6 @@ void vulkan_compute_transfer_main(void)
 {
     /* The SPIR-V shader, and an optional four-byte mode selector (fp16, fir1 to fir5) that selects a filter run. */
     void *shader = NULL, *selector = NULL;
-    if (ss_storage_files(1, 512) < 0) ss_fail(1);
     const long bytes = load("/input/shader.spv", &shader);
     const long mode_bytes = load("/input/mode", &selector);
     if (ss_main_core() != 6 || bytes < 20 || (bytes & 3) || (mode_bytes < 0 && mode_bytes != -ENOENT))

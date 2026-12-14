@@ -60,7 +60,6 @@ void ss_large_attach(void *task){assert(task==peer_handle);}
 int ss_stop_requested(void){return scenario==6&&waits;}
 int ss_memory_acquire(uint64_t bytes,unsigned flags,void **base)
 {assert(bytes==MEMORY_BYTES&&flags==(SS_MEMORY_READ|SS_MEMORY_WRITE|SS_MEMORY_CPU_ONLY));*base=BASE;return SS_MEMORY_OK;}
-int ss_storage_files(unsigned files,size_t each){assert(files==1&&each==512);return 0;}
 int ss_file_stat(const char *path,uint64_t *size,int *directory)
 {
     assert(!strcmp(path,INPUT));
