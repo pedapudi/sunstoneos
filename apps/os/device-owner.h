@@ -25,6 +25,8 @@ struct os_owner {
 int os_owner_call(struct os_owner *, int (*op)(void *), void *arg);
 /* The owner task's body after its deadline registration: serve calls forever. */
 _Noreturn void os_owner_serve(struct os_owner *);
+/* For an owner with other work of its own (the Crypto Engine's refills): serve the oldest queued call, if any. 1 served. */
+int os_owner_serve_one(struct os_owner *);
 
 /* Owner task only. */
 uint32_t os_owner_rd(uintptr_t);

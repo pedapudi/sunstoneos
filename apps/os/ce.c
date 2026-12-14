@@ -17,6 +17,7 @@
 #include "a733_ce_events.h"
 #include "a733_ce_native.h"
 #include "a733_ce_probe.h"
+#include "ce-app.h"
 #include "a733_mapping_check.h"
 #include "a733_mmio.h"
 #include "aarch64_device_memory.h"
@@ -29,6 +30,8 @@
 struct umem *os_large_umem(void);
 
 #define CE_OWNER UINT64_C(0x434550524f4245) /* "CEPROBE" */
+/* The TRNG for the reservoir; the hash and AES units for applications (apps/os/ce-app.c). */
+#define CE_PROFILE A733_CE_TRNG_SHA256_AES128
 static struct {
     struct a733_ce_probe probe;
     struct a733_ce engine;
@@ -89,7 +92,7 @@ static int masked(void)
 static int authorize(void *v,const struct a733_ce_config *c,const struct a733_clock_token *t,const struct a733_ce_memory *m)
 {
     if(v!=&ce||!board_live(NULL)||!mappings()||!masked()||!ce.engine.initialized||m!=ce.memory||
-       c->owner!=CE_OWNER||c->profile!=A733_CE_TRNG_ONLY||c->health_profile||c->configure_health||
+       c->owner!=CE_OWNER||c->profile!=CE_PROFILE||c->health_profile||c->configure_health||
        t->id!=ce.token.id||t->owner!=ce.token.owner||t->shared!=ce.token.shared||t->exclusive!=ce.token.exclusive)return 0;
     for(unsigned i=0;i<4;++i)if(c->health[i])return 0;
     struct umem_extent e;int state;
@@ -121,7 +124,7 @@ static int op_bring_up(void *v)
            deadline_us(),&ce.token)!=A733_CLOCK_OK){ce.denied|=1u<<8;ce.detail=(ce.denied&0x1ffu)<<12;return -1;}
     static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
     ce.config=(struct a733_ce_config){.owner=CE_OWNER,.handoff=os_boot()->generation,.deadline_us=deadline_us(),
-        .profile=A733_CE_TRNG_ONLY};
+        .profile=CE_PROFILE};
     memcpy(ce.config.fabric,fabric,sizeof(ce.config.fabric));
     memcpy(ce.config.fabric_hz,fabric_hz,sizeof(ce.config.fabric_hz));
     const struct a733_ce_clock_ops clocks={
@@ -350,6 +353,17 @@ static void entropy_wipe(void)
     clean(pool.bytes,sizeof(pool.bytes));
 }
 void os_ce_irq(void){a733_ce_events_irq(&ce.events);}
+struct os_owner os_ce_app_calls;
+struct a733_ce *os_ce_engine(void){return &ce.engine;}
+struct a733_ce_events *os_ce_events(void){return &ce.events;}
+int os_ce_engine_usable(void){return ce.finished&&!ce.probe.record.failed&&!ce.retired&&a733_ce_idle(&ce.engine);}
+int os_ce_app_open(void)
+{
+    if(!service.owner)return 0;
+    os_ce_app_calls.task=service.owner;
+    if(!atomic_exchange_explicit(&service.wanted,1,memory_order_acq_rel))(void)os_service_open(OS_SERVICE_CE);
+    return 1;
+}
 int os_ce_entropy_want(TaskHandle_t waiter)
 {
     if(!service.owner||!waiter)return 0;
@@ -485,6 +499,9 @@ static void ce_owner(void *unused)
             /* The open's result: the reservoir filled, or the engine did not come up (the consumers go without). */
             if(os_ce_entropy_failed())os_service_absent(OS_SERVICE_CE);
             else if(!os_service_running(OS_SERVICE_CE)&&os_ce_entropy_ready())os_service_ready(OS_SERVICE_CE);
+            /* Applications' calls run between refills, and fail once the engine has (apps/os/ce-app.c). */
+            if(os_ce_app_calls.head&&(os_ce_entropy_failed()||(ce.finished&&!pool.requested))){
+                (void)os_owner_serve_one(&os_ce_app_calls);continue;}
             const int ready=entropy_prepare(&until);
             if(ready<0){(void)a733_ce_events_disarm(&ce.events);pool.failed=1;notify_waiters();}
             else if(ready)continue;

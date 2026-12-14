@@ -34,6 +34,7 @@ then returns its clock and pin leases.
 | --- | --- | --- | --- | --- |
 | GPADC0 | [sunstone_adc.h](../include/sunstone_adc.h) | [apps/os/adc.c](../apps/os/adc.c) | `checks/adc-service.py` | `apps/adc-read` |
 | SPI (SPI3 on the header) | [sunstone_spi.h](../include/sunstone_spi.h) | [apps/os/spi.c](../apps/os/spi.c) | `checks/spi-service.py` | `apps/spi-loopback` |
+| Crypto Engine (hash, HMAC, AES) | [sunstone_ce.h](../include/sunstone_ce.h) | [apps/os/ce-app.c](../apps/os/ce-app.c), in the owner of [apps/os/ce.c](../apps/os/ce.c) | `checks/ce-app-service.py` | `apps/ce-vectors` |
 
 ### GPADC0
 
@@ -91,3 +92,31 @@ A transfer that outlives the caller's timeout resets the controller, and the por
 
 Pins that another class also routes go to whichever class opens first: I2C2 and I2C3 use PE1 to PE4, and UART6 uses
 PE0 and PE1.
+
+### Crypto Engine
+
+The Crypto Engine already had an OS owner, `apps/os/ce.c`, which brings the engine up and keeps the OS entropy
+reservoir filled from its random number generator. Applications' hashes, HMACs and AES calls go to the same owner
+rather than to a second one, because the engine runs one task at a time and every task shares its descriptor page and
+its completion interrupt (INTID 200).
+
+The owner admits the engine with the random number generator and the hash and AES units together
+(`A733_CE_TRNG_SHA256_AES128`). The clock admission in `drivers/crypto/a733_ce_clock.c` accepts any admitted profile,
+and holds RC16M only when the profile includes the random number generator.
+
+The owner serves an application's call when no refill is in flight. The call is split into engine tasks, and the
+service chains them in software, as the engine's own hash stream (`drivers/crypto/a733_ce_hash.c`) does:
+
+- A hash carries its state from one compression of at most 2048 bytes to the next, and adds the method's padding
+  before the last compression.
+- HMAC is an inner and an outer hash over the block-sized key (RFC 2104). A key longer than the block is replaced by its
+  hash first.
+- AES runs tasks of at most 1024 bytes. CBC continues from the last ciphertext block, and CTR continues from the counter
+  advanced by the blocks already done. The engine's key, IV and data lines are cleared after every AES task.
+
+Each task has the bound that the reservoir's refills have (`A733_CE_PROBE_STEP_LIMIT_US`, 2 s). A task that fails or
+outlives its bound leaves the engine retained, as before, and both the reservoir and the applications' calls are then
+out of service until the next boot.
+
+The random number generator's bytes are not offered to applications: they are unqualified
+([radio-entropy.md](radio-entropy.md)).
