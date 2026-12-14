@@ -99,7 +99,11 @@ static int write_model(void *cookie,uintptr_t a,uint32_t v)
             handled=1; break;
         }
         if (a==irq(b)+0x10) {
-            assert(!((*word(a)^v)&~mask)); *word(a)=v; handled=1; break;
+            /* An enable outside the leases may only be cleared, and only in a bank whose interrupts the handoff gives
+             * the manager. */
+            const uint32_t changed=(*word(a)^v)&~mask;
+            assert(!changed || ((m.handoff.irq_banks&(1u<<b)) && !(changed&v)));
+            *word(a)=v; handled=1; break;
         }
         if (a==irq(b)+0x18) {
             assert(m.handoff.irq_banks&(1u<<b));
@@ -387,6 +391,20 @@ int main(int argc,char **argv)
     assert(a733_pins_release_banked(&m,&b,1,100)==A733_PINS_OK);
     assert(*word(irq(A733_PIN_K)+0x18)==0x80000000);
     assert(*word(irq(A733_PIN_K)+0x14)==(1u<<21));
+    /* Interrupt state an earlier boot stage left is reset, not refused. A GPIO request clears its own pin's enable
+     * only; an EINT request disables every enable in its bank that no lease holds as an interrupt and acknowledges
+     * its own pending latch (write 1 to clear), leaving the other latches. Release restores neither. */
+    setup(0); a=(struct a733_pin_lease_banked){0}; b=(struct a733_pin_lease_banked){0};
+    *word(irq(A733_PIN_K)+0x10)=(1u<<5)|(1u<<9);
+    *word(irq(A733_PIN_K)+0x14)=(1u<<23)|(1u<<21);
+    struct a733_pin_request_banked gk=req(A733_PIN_K,5,0);
+    assert(a733_pins_acquire_banked(&m,1,&gk,1,&a,100)==A733_PINS_OK);
+    assert(*word(irq(A733_PIN_K)+0x10)==(1u<<9) && *word(irq(A733_PIN_K)+0x14)==((1u<<23)|(1u<<21)));
+    e=req(A733_PIN_K,23,14); e.irq_mode=4; e.debounce=0x31;
+    assert(a733_pins_acquire_banked(&m,2,&e,1,&b,100)==A733_PINS_OK);
+    assert(!*word(irq(A733_PIN_K)+0x10) && *word(irq(A733_PIN_K)+0x14)==(1u<<21));
+    assert(a733_pins_release_banked(&m,&b,1,100)==A733_PINS_OK && a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK);
+    assert(!*word(irq(A733_PIN_K)+0x10) && *word(irq(A733_PIN_K)+0x14)==(1u<<21));
     /* Always-on IRQ layout and edge mode share the same native authority. */
     e=req(A733_PIN_M,4,14); e.irq_mode=0;
     assert(a733_pins_acquire_banked(&m,1,&e,1,&a,100)==A733_PINS_OK);
@@ -410,6 +428,6 @@ int main(int argc,char **argv)
     assert(!a733_pins_native_address(A733_PINS_BASE+0x48,1));
     assert(!a733_pins_native_address(A733_PINS_R_BASE+0x340,1));
     assert(!a733_pins_native_address(A733_PINS_BASE+0x110,1));
-    puts("Expanded pins: full-inventory batch, camera/UART leases, GPIO input/output, latch authority, owned IRQ/debounce, legacy contention, reentry and retained faults passed");
+    puts("Expanded pins: full-inventory batch, camera/UART leases, GPIO input/output, latch authority, owned IRQ/debounce, inherited IRQ state reset, legacy contention, reentry and retained faults passed");
     return 0;
 }

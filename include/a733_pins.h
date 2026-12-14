@@ -186,8 +186,13 @@ enum a733_pins_result a733_pins_read_inputs_banked(struct a733_pins *,
 enum a733_pins_result a733_pins_write_outputs(struct a733_pins *,
     const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask,
     uint32_t levels, uint64_t deadline);
-/* IRQ acquisition leaves lines masked. Bind the corresponding GIC handler
- * before enabling. Pending reads and W1C acknowledge touch only leased EINTs.
+/* IRQ acquisition leaves lines masked and their pending latches clear: an
+ * enable no lease holds (on a requested pin, or in a handoff interrupt bank on
+ * any pin no lease holds as an interrupt) is disabled, then the requested
+ * interrupt pins are acknowledged, before any mux change. A debounce other than
+ * the one the bank's leased interrupts use is a conflict. Bind the corresponding
+ * GIC handler before enabling. Pending reads and W1C acknowledge touch only
+ * leased EINTs.
  * Release requires the handler and peripheral producers to be quiescent. */
 enum a733_pins_result a733_pins_irq_enable(struct a733_pins *,
     const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask,

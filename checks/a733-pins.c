@@ -9,8 +9,9 @@ static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
 static uint32_t words[0x600/4];
 static uint64_t now;
 static unsigned held, reads, writes, fail_read, fail_write, ignore_write, expire_write, refuse_lock;
-static uint32_t expected_masks[5];
-static const unsigned offsets[]={0x100,0x104,0x120,0x124,0x130};
+static uint32_t expected_masks[6];
+/* Mux 0/1, drive 0/1, pull, and the bank's interrupt enable (irq_base(B)+0x10). */
+static const unsigned offsets[]={0x100,0x104,0x120,0x124,0x130,0x150};
 static int enter(void *cookie,uint64_t deadline)
 {
     assert(cookie==&manager && now<deadline);
@@ -31,7 +32,7 @@ static int write_reg(void *cookie,uintptr_t address,uint32_t value)
 {
     assert(cookie==&manager && held && a733_pins_native_address(address,1));
     unsigned offset=address-A733_PINS_BASE, index=0;
-    while (offsets[index]!=offset) { ++index; assert(index<5); }
+    while (offsets[index]!=offset) { ++index; assert(index<6); }
     assert(!((words[offset/4]^value)&~expected_masks[index]));
     ++writes;
     if (writes!=ignore_write) words[offset/4]=value;
@@ -54,6 +55,7 @@ static void expected_writes(uint32_t mask)
         expected_masks[pin/8]|=15u<<((pin%8)*4);
         expected_masks[pin/8+2]|=15u<<((pin%8)*4);
         expected_masks[4]|=3u<<(pin*2);
+        expected_masks[5]|=1u<<pin;
     }
 }
 static void setup(void)
@@ -135,8 +137,11 @@ int main(void)
     assert(a733_pins_acquire(&manager,1,r,3,&audio,100)==A733_PINS_OK && audio.id);
     assert(a733_pins_release(&manager,&audio,1,100)==A733_PINS_OK);
     for (unsigned i=0;i<5;++i) assert(words[offsets[i]/4]==baseline[offsets[i]/4]);
+    /* An interrupt enable a boot stage left on a requested pin is cleared; the other pins' enables stay, and the
+     * release does not set it again. */
     setup(); words[0x150/4]|=1u<<6;
-    assert(a733_pins_acquire(&manager,1,r,3,&audio,100)==A733_PINS_CONFLICT && !writes);
+    assert(a733_pins_acquire(&manager,1,r,3,&audio,100)==A733_PINS_OK && audio.id && words[0x150/4]==0x80000003);
+    assert(a733_pins_release(&manager,&audio,1,100)==A733_PINS_OK && words[0x150/4]==0x80000003);
     setup(); struct a733_pin_request invalid=request(5,2);
     assert(a733_pins_acquire(&manager,1,&invalid,1,&audio,100)==A733_PINS_INVALID && !reads);
     invalid=request(5,3); invalid.desired.drive=4;

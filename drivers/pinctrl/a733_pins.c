@@ -311,7 +311,7 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
     }
     struct expanded_plan plan[EXPANDED_PIN_CAPACITY];
     uint32_t masks[A733_PIN_BANKS]={0},irqs[A733_PIN_BANKS]={0};
-    uint32_t deb_old[A733_PIN_BANKS]={0},deb_new[A733_PIN_BANKS]={0},deb_banks=0;
+    uint32_t deb_old[A733_PIN_BANKS]={0},deb_new[A733_PIN_BANKS]={0},deb_banks=0,stale[A733_PIN_BANKS]={0};
     unsigned new_groups[10]={0};
     for (size_t i=0;i<count;++i) {
         unsigned b=r[i].bank,p=r[i].pin;
@@ -357,14 +357,16 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
         uint32_t enabled;
         if (!in_time(m,deadline)) return leave(m,A733_PINS_BUSY);
         if (!rd(m,irq_base(b)+0x10,&enabled)) return leave(m,fault(m));
-        if (enabled&masks[b]) return leave(m,A733_PINS_CONFLICT);
+        /* An interrupt enable that no lease holds is what an earlier boot stage left: on a requested pin, and, in a
+         * bank whose interrupts the handoff gives this manager, on any pin no lease holds as an interrupt. The write
+         * phase disables those lines. */
+        stale[b]=enabled&(masks[b]|(irqs[b] ? ~m->banks[b].irq_pins : 0));
         if (irqs[b]) {
-            if (enabled&~m->banks[b].irq_pins) return leave(m,A733_PINS_CONFLICT);
-            uint32_t pending,deb;
-            if (!rd(m,irq_base(b)+0x14,&pending) || !rd(m,irq_base(b)+0x18,&deb)) return leave(m,fault(m));
-            if (pending&irqs[b]) return leave(m,A733_PINS_CONFLICT);
+            uint32_t deb;
+            if (!rd(m,irq_base(b)+0x18,&deb)) return leave(m,fault(m));
             if (m->banks[b].irq_pins) {
                 if ((deb&DEBOUNCE_MASK)!=m->banks[b].debounce) return leave(m,fault(m));
+                /* Kept: the debounce register is one per bank and times the interrupts other leases hold there. */
                 if (deb_new[b]!=m->banks[b].debounce) return leave(m,A733_PINS_CONFLICT);
             } else { deb_old[b]=deb&DEBOUNCE_MASK; deb_banks|=1u<<b; }
         }
@@ -398,7 +400,14 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
             .initial_irq=q->old_irq,.current_irq=q->irq,.banked=(uint8_t)banked};
     }
     unsigned attempted=0;
-    result=apply_expanded(m,plan,count,deb_old,deb_new,deb_banks,deadline,&attempted);
+    /* Before any pin changes function: disable the stale lines, then clear the requested interrupt pins' pending
+     * latches (write 1 to clear, as a733_pins_irq_ack), so the lease's first enable sees only its own events. */
+    result=A733_PINS_OK;
+    for (unsigned b=1;b<A733_PIN_BANKS && result==A733_PINS_OK;++b) {
+        if (stale[b]) result=rmw(m,irq_base(b)+0x10,stale[b],stale[b],0,deadline,&attempted);
+        if (result==A733_PINS_OK && irqs[b]) result=put(m,irq_base(b)+0x14,irqs[b],deadline,&attempted);
+    }
+    if (result==A733_PINS_OK) result=apply_expanded(m,plan,count,deb_old,deb_new,deb_banks,deadline,&attempted);
     if (result==A733_PINS_BUSY) {
         for (size_t i=0;i<count;++i) m->pins[plan[i].b][plan[i].p]=(struct a733_pin_state){0};
         *out=(struct a733_pin_lease_banked){0};
