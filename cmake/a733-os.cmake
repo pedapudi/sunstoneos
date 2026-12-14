@@ -198,8 +198,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "wifi-udp-check")
   add_sunstone_image(sunstone-a733-os-wifi-udp-check LIFETIME return APPLICATION wifi-udp-check)
   target_link_options(sunstone-a733-os-wifi-udp-check PRIVATE -Wl,--wrap=board_radio_client_poll)
 elseif(SUNSTONE_APPLICATION STREQUAL "time-check")
-  # The wall clock's board run (docs/designs/wall-clock.md): the radio station's serve stage keeps the network up while the
-  # network task's time client follows the session's declared server.
+  # The wall clock's board run (docs/designs/wall-clock.md): the Wi-Fi station keeps the network up while the network
+  # task's time client follows the server that DHCP or the volume's /sunstone/time names.
   add_sunstone_application(time-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/time-check/main.c")
   add_sunstone_image(sunstone-a733-os-time-check LIFETIME ${os_lifetime} APPLICATION time-check)

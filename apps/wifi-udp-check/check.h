@@ -17,7 +17,6 @@ struct wifi_udp_check {
     struct udp_result result;
     uint8_t token[TOKEN_BYTES];
     uint32_t peer;
-    uint64_t finish_by_us;
     _Atomic(TaskHandle_t) client_task;
     atomic_uint requested, done;
 };

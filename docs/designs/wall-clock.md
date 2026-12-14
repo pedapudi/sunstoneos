@@ -35,7 +35,7 @@ dispersion extend the bound to UTC.
 [Clock discipline](../../network/sntp.c), [POSIX clock implementation](../../runtime/wallclock.c),
 [RFC 5905 section 7.3](https://www.rfc-editor.org/rfc/rfc5905.html#section-7.3)
 
-The returning `time-check` application records the POSIX readings before
+The `time-check` application records the POSIX readings before
 synchronization and at the first observed step. It also records the status
 of up to eight accepted samples. The host peer timestamps requests using
 the host's chrony-disciplined clock.
