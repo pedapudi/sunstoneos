@@ -9,9 +9,9 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_X0
 ROOT=Path(__file__).resolve().parents[1]
-GATE_RUNS = [
-    ['--image', '{elf:storage-read}', '--session', '{session:storage-read}', '--output', '{output}', '--case', 'single-read', '--case', 'two-clients', '--case', 'usb-final-in', '--case', 'bounds-alias', '--case', 'mapping-descriptor', '--case', 'mapping-buffer', '--case', 'cache-contract', '--case', 'cache-before-fail', '--case', 'cache-after-fail', '--case', 'loss-active', '--case', 'deadline-active', '--case', 'native-client'],
-]
+GATE_WAIVED = ('stale | runs the image against session bytes, which tools/gate_session.py built from '
+               'checks/storage-read-fixture.py; the runner no longer builds sessions (docs/board-runner.md), and the OS '
+               'reads its run from the contract and the bench volume once the session leaves the OS')
 def module(name,path):
  s=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
 modes=module('read_dma_modes',ROOT/'checks/storage-read-sd-modes.py')

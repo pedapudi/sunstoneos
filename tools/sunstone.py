@@ -14,7 +14,6 @@ import sys
 import tempfile
 
 import dnssd
-from session_lifetime import derive, US
 from storage_bounds import encode_scratch, scratch_cards
 from sunstone_ssh import CACHE, QUEUE, Entry, KEY_TYPE, SSHError, WAIT_SECONDS, decode_key, ssh_command
 
@@ -29,7 +28,7 @@ DEFAULT_KEY = Path.home() / '.ssh/id_ed25519'
 STARTUP_SECONDS = 50  # Returning radio's startup bound, apps/board/radio_profile.c.
 FENCE_SECONDS = 1  # Radio's ADDRESS_FENCE_BOUND_US, apps/board/radio.c.
 RADIO_CLEANUP_SECONDS = 3  # Radio's FAILURE_SHUTDOWN_BOUND_US, apps/board/radio.c.
-RETURN_SECONDS = 5  # The typed session's default return reserve, apps/os/host.py.
+RETURN_SECONDS = 5  # The OS's return after the last login ends: the stop and the ROM return.
 REFERENCE = 'docs/designs/board-setup.md#stages'
 
 
@@ -126,16 +125,14 @@ def submit(image, args, authorized, seconds):
     mode.write_bytes(b'bench-v1')
 
     # Budget radio startup and its address fence around the requested login
-    # interval. The session builder adds OS startup/setup and return reserve.
-    run_s = STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS
-    reserve = RETURN_SECONDS * US
-    lifetime = derive(run_s * US, reserve)
-    inputs = ['--input', keys, '--input', mode]
+    # interval, and the return: the runner waits that long (--run-seconds).
+    run_s = STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS + RETURN_SECONDS
+    # The image reads them as /input/authorized_keys and /input/mode on the bench volume.
+    inputs = ['--input', f'authorized_keys={keys}', '--input', f'mode={mode}']
     plan = [str(image), '--kind', 'cpu-return', '--port', args.port, '--reference', REFERENCE,
-            '--template', str(work / 'session/template'), '--decode-application', '--radio-stage-limit', '8']
+            '--run-seconds', str(run_s), '--decode-application', '--radio-stage-limit', '8']
     if args.wifi:
         plan.extend(('--wifi', args.wifi))
-    devices = []
     if args.scratch_card:
         cards = [(cid, record['partition']) for cid, record in scratch_cards().items()
                  if record.get('port') == args.port]
@@ -149,21 +146,16 @@ def submit(image, args, authorized, seconds):
             digest = hashlib.file_digest(elf, 'sha256').hexdigest()
         desc.write_text(json.dumps({'image_sha256': digest,
                                    'storage_scratch': {'card_cid': cid, 'partition': partition}}) + '\n')
-        inputs = ['--input', bounds, *inputs]
-        devices = ['--device', 'radio', '--device', 'bluetooth', '--device', 'card-write', '--device-profile', 'radio-scan']
-        plan.extend(('--storage-write', '--approved-by', 'coordinator', '--descriptor', str(desc),
-                     *map(str, inputs)))
-    run(tool('session.py', 'build', image, '--out', work / 'session', *inputs, *devices,
-             '--clock-grant', '--run-us', run_s * US, '--return-reserve-us', reserve, '--result-bytes', 48),
-        'Building the bench session', output=sys.stderr)
+        inputs = ['--input', f'bounds={bounds}', *inputs]
+        plan.extend(('--storage-write', '--approved-by', 'coordinator', '--descriptor', str(desc)))
+    plan.extend(map(str, inputs))
     run(tool('board.py', 'check', *plan, '--state', args.state or last_capture(args.port),
              '--evidence', work / 'check'), 'Checking board admission', output=subprocess.DEVNULL)
 
     hypothesis = (f'Expect one SSH service for the queued epoch and a clean return after the last login ends. '
                   f'Budget {STARTUP_SECONDS} s for radio startup, {seconds} s for login, '
                   f'{FENCE_SECONDS} s to fence the network, {RADIO_CLEANUP_SECONDS} s for radio cleanup '
-                  f'and {RETURN_SECONDS} s for return. '
-                  f'The typed session sets the watchdog lifetime to {lifetime} s, including OS setup.')
+                  f'and {RETURN_SECONDS} s for return: the runner waits {run_s} s.')
     if args.hypothesis:
         hypothesis = args.hypothesis.read_text().strip() + '\n' + hypothesis
     (work / 'hypothesis.txt').write_text(hypothesis + '\n')
@@ -182,9 +174,7 @@ def ssh(args):
     if private.suffix == '.pub':
         private = private.with_suffix('')
     authorized = public_key(private)
-    # Validate the session's supported bound before starting a build.
     seconds = args.minutes * 60
-    derive((STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS) * US, RETURN_SECONDS * US)
     with bench_image(args.image) as image:
         entry = submit(image, args, authorized, seconds)
     print(f'Queued run {entry.id} on port {args.port}. Waiting for its SSH service.', file=sys.stderr)

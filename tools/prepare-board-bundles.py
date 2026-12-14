@@ -95,9 +95,6 @@ TERMINAL_COUNTS = (' The record also reports, per job, interrupt_completions, fa
                    'client_wakeups. These counts are measurements, not pass conditions; zero fallback '
                    'completions over the session is the evidence that removes the tick wait.')
 TRANSPORT_SOURCES = ['tools/check-a733-smp-supervised.py', SUPERVISED_TRANSPORT]
-OS_SOURCES = ['apps/os/prepare.py', 'tools/check-a733-os-supervised.py', 'apps/os/host.py',
-              'apps/thermal/prepare.py', 'apps/board/prepare.py', 'tools/prepare-board-bundles.py',
-              *TRANSPORT_SOURCES]
 
 SINGLE_CORE_SOURCES = ['tools/prepare-board-bundles.py', READER, *HOST_TOOLS]
 RETURNING_SOURCES = ['tools/prepare-board-bundles.py', 'checks/board-bundles-apps.py', 'tools/check-a733-kernel.py',
@@ -1115,19 +1112,6 @@ ROWS = [
                        'abort and no expired DMA0 deadline. Such a record retains the board: no further upload of '
                        'any kind, including rank 8 and the Terminal rows, until the user reviews the record, and '
                        'after a DMA0 expiry not until a FEL read also shows DMA0 quiet.'},
-    {'name': 'npu-service-os-image', 'class': 'terminal', 'admission': None,
-     'transport': SUPERVISED_TRANSPORT,
-     'component': 'NPU service in the integrated OS image',
-     'module': 'apps/os/prepare.py', 'runner': 'tools/check-a733-os-supervised.py',
-     'sources': OS_SOURCES + ['drivers/npu/npu_service.c', 'apps/os/services.c'],
-     'expected_result': 'One admitted model completes and its output matches its host reference.' + TERMINAL_COUNTS},
-    {'name': 'gpu-service-os-image', 'class': 'terminal', 'admission': None,
-     'transport': SUPERVISED_TRANSPORT,
-     'component': 'GPU service in the integrated OS image',
-     'module': 'apps/os/prepare.py', 'runner': 'tools/check-a733-os-supervised.py',
-     'sources': OS_SOURCES + ['drivers/gpu/pvr_gpu_service.c', 'apps/os/services.c'],
-     'expected_result': 'Every submitted GPU job completes and its output matches its host reference.'
-                        + TERMINAL_COUNTS},
     {'name': 'accelerator-arbiter', 'class': 'terminal', 'admission': None,
      'transport': SUPERVISED_TRANSPORT,
      'component': 'GPU and NPU jobs under the memory and power arbiter',

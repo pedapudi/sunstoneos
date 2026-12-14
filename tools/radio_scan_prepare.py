@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Session fields, radio profile and firmware uploads for the scanning radio image.
+"""The radio profile and firmware images for the radio owner, as the files of the OS's volume or as session uploads.
 
-A session whose radio station scans and shuts the module down (any OS image links the station). It needs a board session
-with workload 3 (radio, no USB host) that grants the radio device, a fixed 1,872-byte
-scan-only radio profile (version 8, the supervised upload form of version 7) at 0x43000000, and the four firmware images
-the profile names, in the retained range from 0x43010000. The profile carries no WPA2 target, entropy or TCP exchange.
+volume_files() gives the files an OS run carries under /sunstone/firmware on its volume (the bench volume the runner
+builds, tools/board_images.py bench_volume): the fixed 1,872-byte scan profile (version 8) and the four firmware images it
+names, of the firmware set the image's catalogue pins. apply() is the older form for a board session: it patches the
+session prefix and returns the profile and firmware as uploads at 0x43000000 and from 0x43010000 (apps/os/card.py).
 
 Every offset below is checked against the compiled C layout by checks/radio-scan-profile.py.
 """
@@ -74,6 +74,13 @@ SESSION = {'topology': 184, 'sid_authority': 312, 'sid_evidence': 320, 'radio_pr
            'usb0_owner': 464, 'fabric': 488, 'fabric_hz': 500}
 RAIL = {'dcdc1': 0, 'bldo5': 2, 'cldo1': 3}   # enum a733_radio_rail
 PLATFORM_OWNER, SESSION_OWNER, PM_OWNER = 0x5241444f5053, 0x5241444f5353, 0x5241444f504d
+# The board facts the profile's platform record repeats: the topology owner token and the three fabric clock words with
+# their rates. Source: the reviewed control session (SHA-256 777113d6...bed7, the board runner's default template until
+# sessions were removed), fields topology, fabric and fabric_hz of struct a733_board_session.
+BOARD = {'topology': 101, 'fabric': (0x03000002, 0x83000000, 0x81000000), 'fabric_hz': (200000000, 600000000, 600000000)}
+# The reviewed reference whose digest fills the profile's evidence and authority words (they only have to be nonzero).
+REFERENCE = Path(__file__).resolve().parents[1] / 'docs/designs/radio-vendor-power-sequence.md'
+VOLUME_DIRECTORY = '/sunstone/firmware'
 
 
 def require(ok, reason):
@@ -128,21 +135,21 @@ def check_stage_limit(limit):
     return limit
 
 
-def profile_bytes(prefix, evidence, firmware, stage_limit=0):
-    """The 1,872-byte scan-only profile for this board session prefix. evidence is 32 bytes naming the reviewed
-    reference; it fills the platform evidence and authority fields, which only have to be nonzero."""
+def profile_bytes(board, evidence, firmware, stage_limit=0):
+    """The 1,872-byte scan-only profile for the board facts BOARD (topology, fabric, fabric_hz). evidence is 32 bytes
+    naming the reviewed reference; it fills the platform evidence and authority fields, which only have to be nonzero.
+    firmware is [(address, name, data)]; an address of 0 names a file of the volume."""
     require(len(evidence) == 32 and any(evidence), 'Evidence digest required.')
     raw = bytearray(PROFILE_BYTES)
     struct.pack_into('<QII', raw, 0, 0x3152464f52545353, SCAN_SUPERVISED_VERSION, PROFILE_BYTES)
     struct.pack_into('<Q', raw, PROFILE['platform_authority'], int.from_bytes(evidence[:8], 'little') | 1)
     raw[PROFILE['platform_evidence']:PROFILE['platform_evidence'] + 32] = evidence
     p = PROFILE['platform']
-    topology = struct.unpack_from('<Q', prefix, SESSION['topology'])[0]
     struct.pack_into('<Q', raw, p + PLATFORM['owner'], PLATFORM_OWNER)
     # Vendor topology: VBAT is DCDC1, PG is BLDO5, PM is CLDO1, module VDDIO is BLDO5.
-    struct.pack_into('<QIIII', raw, p + PLATFORM['topology'], topology, RAIL['dcdc1'], RAIL['bldo5'], RAIL['cldo1'], RAIL['bldo5'])
-    raw[p + PLATFORM['fabric']:p + PLATFORM['fabric'] + 12] = prefix[SESSION['fabric']:SESSION['fabric'] + 12]
-    raw[p + PLATFORM['fabric_hz']:p + PLATFORM['fabric_hz'] + 12] = prefix[SESSION['fabric_hz']:SESSION['fabric_hz'] + 12]
+    struct.pack_into('<QIIII', raw, p + PLATFORM['topology'], board['topology'], RAIL['dcdc1'], RAIL['bldo5'], RAIL['cldo1'], RAIL['bldo5'])
+    struct.pack_into('<3I', raw, p + PLATFORM['fabric'], *board['fabric'])
+    struct.pack_into('<3I', raw, p + PLATFORM['fabric_hz'], *board['fabric_hz'])
     # PG0..PG5 then PM0, PM1: inherited disabled with the reset pull (off) and drive (level 1); desired SDC1 function 2
     # with pull-up (drive level 1 on PG0, the clock, level 0 on the rest, as the vendor pin state: 20 and 10 mA), PM0
     # input and PM1 output.
@@ -223,7 +230,10 @@ def apply(prefix, evidence, firmware_dir=None, stage_limit=0, image=None):
     (USB host with storage) becomes 1, as the session decode computes it from the device bits (apps/os/session.c)."""
     require(len(prefix) == 592, 'Board prefix size differs.')
     firmware = firmware_files(firmware_dir, image)
-    profile = profile_bytes(prefix, evidence, firmware, stage_limit)
+    board = {'topology': struct.unpack_from('<Q', prefix, SESSION['topology'])[0],
+             'fabric': struct.unpack_from('<3I', prefix, SESSION['fabric']),
+             'fabric_hz': struct.unpack_from('<3I', prefix, SESSION['fabric_hz'])}
+    profile = profile_bytes(board, evidence, firmware, stage_limit)
     workload = struct.unpack_from('<I', prefix, SESSION['workload'])[0]
     require(workload in (0, 1, 2, 3), 'The radio joins the USB host workload 0 or the host-free workload 2, not %d.' % workload)
     struct.pack_into('<I', prefix, SESSION['workload'], workload | 1)
@@ -236,3 +246,14 @@ def apply(prefix, evidence, firmware_dir=None, stage_limit=0, image=None):
     uploads = [(PROFILE_ADDRESS, 'radio-profile.bin', profile)]
     uploads += [(address, 'radio-' + name, data) for address, name, data in firmware]
     return profile, uploads
+
+
+def volume_files(stage_limit=0, image=None, firmware_dir=None):
+    """[(path, data)]: the radio profile and the four firmware images of the set that the OS image's bytes select, as
+    files under VOLUME_DIRECTORY. The profile names each image by its size alone (address 0): the OS loads the image of
+    the catalogue's name from the same directory."""
+    firmware = firmware_files(firmware_dir, image)
+    profile = profile_bytes(BOARD, hashlib.sha256(REFERENCE.read_bytes()).digest(),
+                            [(0, name, data) for _, name, data in firmware], stage_limit)
+    return [(VOLUME_DIRECTORY + '/radio-profile.bin', profile)] + \
+        [(VOLUME_DIRECTORY + '/' + name, data) for _, name, data in firmware]

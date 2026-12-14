@@ -134,7 +134,7 @@ A shared byte array in an instruction model cannot verify security-tagged cache
 visibility. Keep monitor writes away from unpublished dirty application lines.
 
 Startup must retain and validate session inputs before provider initialization.
-The [session contract](../../../docs/board-session-seal.md) binds identities and
+The [bench launch](../../../docs/board-runner.md#launch-an-os-image-on-the-bench) binds identities and
 geometry; test fixtures that fabricate its authority cannot become launch evidence.
 Trace the application's manifest and device requirements through session
 encoding, the native validator and the boot identity hook. Build with the feature

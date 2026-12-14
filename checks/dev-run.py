@@ -104,7 +104,6 @@ def offline(out):
     captured=out/'captured.json';captured.write_text(json.dumps({'words':words}))
     with patch.object(board, 'Live', side_effect=AssertionError('Offline preparation touched USB')), contextlib.redirect_stdout(io.StringIO()):
         assert board.development(['cpu-return','--image',str(IMAGE),'--state',str(captured),
-                                  '--no-preflight','the control image is a cached build whose admission sources are not in this tree',
                                   '--evidence',str(out/'offline'),'--queue',str(out/'private-queue')]) == 0
     report=json.loads((out/'offline/admission.json').read_text())
     assert report['admitted'] and report['physical_access'] is False
@@ -115,7 +114,6 @@ def offline(out):
     try:
         with patch.object(board, 'Live', side_effect=AssertionError('Offline refusal touched USB')), contextlib.redirect_stdout(io.StringIO()):
             board.development(['cpu-return','--image',str(IMAGE),'--state',str(captured),
-                               '--no-preflight','the control image is a cached build whose admission sources are not in this tree',
                                '--force','--evidence',str(out/'unsafe'),'--queue',str(out/'private-queue')])
     except ValueError as error:
         assert 'CPU-L PLL/mux' in str(error)
@@ -195,7 +193,6 @@ def queued_decoder(out):
     parser=argparse.ArgumentParser()
     board.run_options(parser, submit=True)
     args=parser.parse_args([str(IMAGE),'--kind','cpu-return','--port','3-1',
-                           '--no-preflight','cached control image; its admission sources are not in this tree',
                            '--decode-application','--decoder',str(decoder),
                            '--reference','docs/board-runner.md#submit-a-frozen-image-and-hypothesis'])
     args.worker='compatibility';args.hypothesis='Frozen decoder inputs retain submission bytes'

@@ -6,12 +6,12 @@ A fake network lives in a temporary config directory under the output directory,
 - the PMK derivation matches the IEEE 802.11i test vectors, and the fingerprint is HMAC-SHA256 of the PMK under the label;
 - `add` runs under a pseudo-terminal, never echoes the password, and writes the directory at 0700 and the file at 0600;
 - `list` prints names and SSIDs only;
-- a submission records the name and the fingerprint, a dry-run launch delivers the record to a modeled board's memory by
-  readback, and no byte of the password or the PMK, raw, hex or base64, appears in any file of the queue, the entry, the
+- a submission records the name and the fingerprint, a dry-run launch writes the network file to its cluster in the
+  modeled board's bench volume by readback, and no byte of the password or the PMK, raw, hex or base64, appears in any file of the queue, the entry, the
   ledger, state.json or the result;
 - the scan fails when the PMK or the password is written into the entry (mutation);
-- a missing file, a changed fingerprint, a bad file mode and a bad directory mode refuse the run before launch, and a
-  session that does not grant the radio device, or has no radio workload, is refused at its preparation;
+- a missing file, a changed fingerprint, a bad file mode and a bad directory mode refuse the run before launch;
+- the bench volume reserves /sunstone/wifi/NAME as zero bytes of the card file's size, and the plan names its cluster;
 - the OS receiver (apps/os/wifi_credential.c) decodes the record, refuses malformed ones and wipes it.
 
 No device is opened.
@@ -45,6 +45,8 @@ GATE_RUNS = [['--output', '{output}']]  # the live queue directory it reads is o
 CONFIG_ENVIRONMENT = 'SUNSTONEOS_WIFI_CONFIG_DIR'
 REAL_CONFIG = Path(os.path.expanduser('~'))/'.config/sunstoneos/wifi'
 SSID, PASSWORD = 'SunstoneCheckNet', 'fake-pass-1103-xyz'
+# Where the modeled bench volume's /sunstone/wifi/home file lies (tools/board_images.py bench_plan, plan['credential']).
+WIFI_FILE = 0x44010000
 rows = []
 
 
@@ -220,8 +222,8 @@ class Dry(board.Live):
     def reset(self): pass
     def dram(self): pass
     def prepare(self, info):
-        return {'format': 'generic', 'uploads': [], 'credential': {'address': wifi_module().RECORD_ADDRESS,
-                                                                   'bytes': wifi_module().RECORD_BYTES}}
+        return {'format': 'generic', 'uploads': [], 'credential': {'address': WIFI_FILE,
+                                                                   'bytes': wifi_module().CARD_FILE_BYTES}}
 
     def launch(self, plan):
         self.deliver_credential(plan)
@@ -252,7 +254,7 @@ def dry_run(queue, job, wifi, entry):
     stubs = {'storage_bounds': stub}
     with patch.object(images, 'inspect', return_value=info), patch.object(images, 'policy'), \
          patch.object(board, 'application_inputs'), \
-         patch.object(images, 'symbols', return_value={'ss_wifi_credential': (0x41000000, 4)}), \
+         patch.object(images, 'symbols', return_value={'os_wifi_card_load': (0x41000000, 4)}), \
          patch.object(images, 'load', side_effect=lambda n, p: stubs[n] if n in stubs else real_load(n, p)), \
          contextlib.redirect_stdout(io.StringIO()):
         result = board.run_image(run, backend=lambda a, e, r: Dry(a, e, r))
@@ -277,18 +279,18 @@ def queue_cases(wifi, config, work):
     passed('submit-records-only-name-and-fingerprint')
     result, model = dry_run(queue, job, wifi, entry)
     assert result['outcome'] == 'returned' and result['wifi'] == {'name': 'home', 'fingerprint': fingerprint}, result
-    record = wifi.board_record(entry)
-    assert model.memory[wifi.RECORD_ADDRESS] == record and len(record) == 256
+    record = wifi.card_file(entry)
+    assert model.memory[WIFI_FILE] == record and len(record) == 260
     done = queue.job(job['id'])
     assert done['result']['wifi'] == {'name': 'home', 'fingerprint': fingerprint}
     assert json.loads((Path(job['directory'])/'run/result.json').read_text())['wifi']['name'] == 'home'
     assert json.loads((Path(job['directory'])/'run/result.json').read_text())['wifi_delivered'] is True
     transfers = [t['arguments'] for t in json.loads((Path(job['directory'])/'run/session.json').read_text())['transactions']]
-    assert any(a[0] == 'write' and a[1] == hex(wifi.RECORD_ADDRESS) and a[2].startswith('/proc/self/fd/') for a in transfers)
+    assert any(a[0] == 'write' and a[1] == hex(WIFI_FILE) and a[2].startswith('/proc/self/fd/') for a in transfers)
     passed('dry-run-launch-delivers-the-record-by-readback-from-memory')
     needles = forms(wifi, entry)
     # Positive control: the scanner sees the secret where it really is, in the modeled board memory and the record.
-    assert any(n in model.memory[wifi.RECORD_ADDRESS] for n in needles)
+    assert any(n in model.memory[WIFI_FILE] for n in needles)
     count = scan(queue.root, needles)
     assert count >= 8, count
     kinds = {p.name for p in queue.root.rglob('*') if p.is_file()}
@@ -379,56 +381,31 @@ def refusal_cases(wifi, config, work):
     (config/'home.json').unlink()
     (config/'moved').rename(config/'home.json')
     passed('bad-file-mode-bad-directory-mode-and-link-refused-before-launch')
-    session_rule_cases(images.load('wifi_rule_records', ROOT/'apps/os/host.py'))
+    volume_rule_cases(work)
     wifi.load('home', config)
 
 
-def session_rule_cases(host):
-    """The session that receives a credential is one that wipes it: tools/board_images.py credential_session, which
-    prepare calls whenever a credential is named, refuses any other session before an upload."""
-    import inspect
-    radio = host.abi.DEVICES['radio']
-    admitted = {'admitted': True}
-
-    def session(workload, devices):
-        raw = bytearray(592 + 64)
-        struct.pack_into('<I', raw, 400, workload)
-        struct.pack_into('<I', raw, 592 + 24, devices)
-        return bytes(raw)
-
-    def refusal(raw, admission):
-        try:
-            images.credential_session(raw, admission, radio)
-        except ValueError as error:
-            return str(error)
-        return None
-    for workload in (1, 3):
-        assert refusal(session(workload, radio | 1), admitted) is None, workload
-    for workload, devices, admission, text in (
-            (1, 1, admitted, 'grants the radio device'),          # the radio workload without the radio grant
-            (3, 0, admitted, 'grants the radio device'),
-            (0, radio | 1, admitted, 'radio workload'),           # the radio grant with a workload whose failure does not wipe
-            (2, radio, admitted, 'radio workload'),
-            (4, radio | 1, admitted, 'radio workload'),
-            (1, radio | 1, {'admitted': None, 'unavailable': 'no harness'}, 'host admission is unavailable'),
-            (1, radio | 1, {}, 'host admission is unavailable')):
-        detail = refusal(session(workload, devices), admission)
-        assert detail and text in detail, (workload, devices, admission, detail)
-    # prepare names the rule wherever a credential is named, after the host admission of the session it uploads.
-    source = inspect.getsource(images.prepare)
-    branch = source[source.index("if getattr(args, 'wifi', None) or card_wifi_requested(args):"):]
-    assert branch.index('credential_session(session, host_admission,') < branch.index("plan['credential'] ="), branch[:400]
-    assert source.index('host_admission = preflight_admission(') < source.index('credential_session(')
-    passed('credential-refused-unless-the-session-has-the-radio-grant-a-radio-workload-and-host-admission')
+def volume_rule_cases(work):
+    """The bench volume reserves /sunstone/wifi/NAME as zero bytes of the card file's size, and the plan's credential
+    names that file's cluster in the uploaded volume (tools/board_images.py volume_files and bench_plan): the bundle
+    holds no credential byte."""
+    import fat32_image
+    image = work/'no-radio.elf'
+    image.write_bytes(b'not a radio image')
+    args = types.SimpleNamespace(input=[], wifi='home', image=image, radio_stage_limit=0)
+    files = images.volume_files(args, {})
+    assert files == [('/sunstone/wifi/home', wifi_module().CARD_FILE_BYTES)], files
+    volume = fat32_image.build(fat32_image.minimum_size(), files, ['/input', '/output'])
+    offset, count = volume.files['/sunstone/wifi/home']
+    assert count == 260 and offset % volume.geometry['cluster_bytes'] == 0 and not any(volume.image[offset:offset + count])
+    passed('bench-volume-reserves-the-wifi-file-and-holds-no-credential-byte')
 
 
 def board_side_cases(wifi, work):
     header = (ROOT/'include/sunstone_wifi_credential.h').read_text()
-    assert int(re.search(r'SS_WIFI_CREDENTIAL_ADDRESS UINT64_C\((0x[0-9a-f]+)\)', header).group(1), 16) == wifi.RECORD_ADDRESS
     assert int(re.search(r'RECORD_BYTES (\d+)u', header).group(1)) == wifi.RECORD_BYTES
-    span = (0x43000000, 0x43100000)
-    assert span[0] <= wifi.RECORD_ADDRESS and wifi.RECORD_ADDRESS + wifi.RECORD_BYTES <= span[1]
-    assert wifi.RECORD_ADDRESS >= 0x43000000+1872 and wifi.RECORD_ADDRESS+wifi.RECORD_BYTES <= 0x43008000, 'overlaps a profile'
+    card = (ROOT/'apps/os/wifi-card.h').read_text()
+    assert int(re.search(r'#define OS_WIFI_CARD_BYTES[^\n]*?(\d+)', card).group(1)) == wifi.CARD_FILE_BYTES, 'the card file size'
     entry = {'ssid': SSID, 'pmk': wifi.pmk(PASSWORD, SSID), 'password': PASSWORD}
     record = wifi.board_record(entry)
     (work/'record.bin').write_bytes(record)
