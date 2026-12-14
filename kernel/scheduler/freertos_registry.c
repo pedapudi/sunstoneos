@@ -25,6 +25,10 @@ static bool next_block(const struct ss_kernel_registry *r, struct block *b)
     *b = (struct block){ base, base ? base : r->first };
     return true;
 }
+static unsigned block_index(const struct ss_kernel_registry *r, unsigned slot)
+{
+    return slot < r->first ? 0 : 32u - (unsigned)__builtin_clz(slot / r->first);
+}
 static unsigned block_slot(struct block b, uint64_t mix, unsigned n)
 {
     unsigned bits = (unsigned)__builtin_ctz(b.length);
@@ -54,6 +58,8 @@ void ss_kernel_registry_init_retirement(struct ss_kernel_registry *r,
     r->backend = backend;
     r->next_incarnation = 1;
     r->first = SS_OWNER_SLOTS;
+    r->sparse = false;
+    for (unsigned i = 0; i < sizeof r->used / sizeof r->used[0]; ++i) r->used[i] = 0;
     r->notify = notify;
     r->context = context;
     r->coordinator = coordinator;
@@ -62,6 +68,10 @@ void ss_kernel_registry_init_retirement(struct ss_kernel_registry *r,
 void ss_kernel_registry_extend(struct ss_kernel_registry *r, unsigned from, unsigned to)
 {
     init_range(r, from, to);
+}
+void ss_kernel_registry_sparse(struct ss_kernel_registry *r)
+{
+    r->sparse = true;
 }
 
 unsigned ss_kernel_handle_register(struct ss_kernel_registry *r, void *task,
@@ -82,12 +92,22 @@ unsigned ss_kernel_handle_register(struct ss_kernel_registry *r, void *task,
     /* Take the first free slot on a chain, from the first block. A lookup that
      * saw a retired key can briefly increment a closed slot's references before
      * rejecting admission. Skip such a slot without spinning inside administration. */
-    for (struct block b = {0, 0}; next_block(r, &b);)
+    for (struct block b = {0, 0}; next_block(r, &b);) {
+        const unsigned index = block_index(r, b.base);
+        const bool room = r->used[index] < (r->sparse ? b.length / 2u : b.length);
         for (unsigned n = 0; n < b.length; ++n) {
             unsigned slot = block_slot(b, mix, n);
             struct ss_owner_descriptor *d = &r->descriptor[slot];
-            const bool end = !atomic_load_explicit(&d->key, memory_order_relaxed);
-            if (r->registered[slot] || !ss_owner_references_retired(d)) {
+            bool end = !atomic_load_explicit(&d->key, memory_order_relaxed);
+            if (end && room && !r->registered[slot] && !ss_owner_references_retired(d)) {
+                /* A lookup that saw this slot's key before it returned to zero
+                 * still holds a reference. Make it a tombstone again and go on. */
+                atomic_store_explicit(&d->key, TOMBSTONE, memory_order_relaxed);
+                ++r->used[index];
+                end = false;
+                continue;
+            }
+            if (r->registered[slot] || !ss_owner_references_retired(d) || (end && !room)) {
                 if (end) break;
                 continue;
             }
@@ -99,9 +119,11 @@ unsigned ss_kernel_handle_register(struct ss_kernel_registry *r, void *task,
                 continue;
             }
             r->registered[slot] = r->mapped[slot] = true;
+            r->used[index] += end;
             atomic_store_explicit(&d->key, handle, memory_order_release);
             return slot;
         }
+    }
     return SS_KERNEL_NO_SLOT;
 }
 
@@ -206,5 +228,20 @@ bool ss_kernel_handle_retire(struct ss_kernel_registry *r, unsigned slot,
 {
     if (!ss_kernel_handle_unmap(r, slot, owners_drained)) return false;
     r->registered[slot] = false;
+    /* A retired tombstone followed by zero lies on no mapped key's chain: a
+     * chain holds no zero. Return it to zero, and the retired tombstones
+     * before it; a lookup that misses then ends sooner. */
+    const unsigned index = block_index(r, slot);
+    const unsigned base = index ? r->first << (index - 1u) : 0, length = index ? base : r->first;
+    unsigned at = slot - base;
+    while (atomic_load_explicit(&r->descriptor[base + ((at + 1u) & (length - 1u))].key,
+                                memory_order_relaxed) == 0 && length > 1u) {
+        struct ss_owner_descriptor *d = &r->descriptor[base + at];
+        if (r->registered[base + at] || atomic_load_explicit(&d->key, memory_order_relaxed) != TOMBSTONE)
+            break;
+        atomic_store_explicit(&d->key, 0, memory_order_release);
+        --r->used[index];
+        at = (at - 1u) & (length - 1u);
+    }
     return true;
 }

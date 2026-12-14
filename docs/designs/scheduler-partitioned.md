@@ -71,7 +71,7 @@ The native OS sizes its task storage from the tasks it links and grows it at
 run time, so memory alone bounds the number of tasks an application creates
 with `xTaskCreate`. Linked service contributions, application declarations and
 one idle task per CPU give the boot count; the slot count starts at the power
-of two that holds it. When registration finds no free slot, the creating task
+of two that holds twice it. When registration finds no free slot, the creating task
 doubles the slot count (`ssKernelGrow`): it maps the new slots' entries of every
 slot-indexed array, makes their descriptors closed, and stores the new count
 under administration. The arrays never move, so no CPU holds a stale pointer:
@@ -84,16 +84,22 @@ ledger's free memory cannot be held. On a 4 GiB board the limit is 16,384
 slots; the banks reach memory long before it (4,096 tasks take 256 MiB of
 banks). The outbox entry's slot bits are sized for the limit at boot, so an
 entry written before a growth decodes after it; above 2,048 slots the entries
-are 32 bits wide. The registry's table is a sequence of blocks: the boot count,
+are 32 bits wide. The registry's table is a sequence of blocks: the boot block,
 then one block for each doubling, each with its own home slot for a handle, so
 a growth moves no key and a task registered at boot is still found in one
-line. The scans over slot bitmaps read the current count, so their cost follows
+line. A lookup visits the blocks in order, so each block takes keys up to half
+its slots: a lookup that misses a block ends at a zero key after a few lines.
+The boot block is therefore twice the boot count. A retired tombstone that
+ends its run returns to zero with the retired tombstones before it, since no
+mapped key's chain crosses a zero; without that, tasks created and deleted in
+turn would fill the blocks with tombstones and grow the table without more
+tasks. The scans over slot bitmaps read the current count, so their cost follows
 the tasks that exist, not the limit: the publication scan of a critical-section
 exit is 7 instructions and one store per 64 slots, and an object wake's waiter
 scan 6 instructions and one atomic swap per 64 slots (instruction counts of the
 all-services image). At the 4 GiB limit a fixed count would cost 1,792 and
 1,536 instructions with 256 atomic swaps on every flush and wake; at the boot
-count of the all-services image (64 slots) each is one word. The standalone
+count of the all-services image (128 slots) each is two words. The standalone
 models, which have no growing storage, admit as many tasks as their slots hold.
 A deleted task keeps its slot charged until all owners acknowledge its
 outstanding references and cleanup finishes. The standalone diagnostic

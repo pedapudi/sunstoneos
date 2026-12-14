@@ -24,7 +24,9 @@
  * the count (ss_kernel_registry_extend). Each block is its own table with its
  * own home slot for a handle, so a growth moves no key. Lookup and
  * registration visit the blocks from the first: a task registered at boot is
- * found in one line, and a new task takes a free slot of the lowest block. */
+ * found in one line, and a new task takes a free slot of the lowest block.
+ * A retired tombstone that ends its run returns to zero, with the retired
+ * tombstones before it, so tombstones do not accumulate under task churn. */
 struct ss_kernel_registry {
 #ifdef SS_OWNER_RUNTIME_STORAGE
     struct ss_owner_descriptor *descriptor;
@@ -36,6 +38,11 @@ struct ss_kernel_registry {
     uint64_t next_incarnation;
     const struct ss_owner_backend *backend;
     unsigned first;
+    /* Keys that are not zero (mapped or tombstones) in each block. A sparse
+     * registry fills a block to half of its slots with keys from zero, so a
+     * lookup that misses a block ends after a few lines; a full one fills it. */
+    unsigned used[32];
+    bool sparse;
     void (*notify)(void *, unsigned, unsigned);
     void *context;
     unsigned coordinator;
@@ -55,6 +62,9 @@ void ss_kernel_registry_init_retirement(struct ss_kernel_registry *,
  * from `from` to `to`: called by the administrator before it stores the new
  * count, after their storage is mapped. */
 void ss_kernel_registry_extend(struct ss_kernel_registry *, unsigned from, unsigned to);
+/* Fill each block to half its slots (set before the first registration, by a
+ * kernel that grows the slot count when the blocks are full). */
+void ss_kernel_registry_sparse(struct ss_kernel_registry *);
 /* NULL and UINTPTR_MAX are reserved keys. Registration initializes all slot
  * state before release-publishing a key. Returns SS_KERNEL_NO_SLOT on exhaustion
  * or duplicate handle. An optional nonblocking initializer fills external slot

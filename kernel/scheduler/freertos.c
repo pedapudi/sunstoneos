@@ -812,6 +812,7 @@ extern void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align) __attribu
 _Atomic unsigned ss_owner_slots;
 unsigned ss_owner_slot_shift;
 static unsigned ssKernelSlotLimit;
+static bool ssKernelGrows;
 static void *ssKernelOwnerBacking;
 
 /* One pass over the layout: `reserve` slots place every array, the arrays' entries for `committed` slots are
@@ -925,14 +926,16 @@ static size_t ssKernelBindStorage(struct ssKernelLayout *l)
  * the power of two that holds them; the count grows by doubling (ssKernelGrow) up to a limit set by memory: each task's
  * command bank holds 16 bytes for every slot, so n slots need n * n * 16 bytes, and the first power of two at which
  * that reaches the memory the ledger has free is a count that memory cannot hold. The slot encoding of outbox entries
- * is sized for that limit at boot and does not change. */
+ * is sized for that limit at boot and does not change. A growing registry fills each block to half its slots
+ * (ss_kernel_registry_sparse), so the boot block holds twice the boot count. */
 int ss_kernel_admit_owner_tasks(unsigned count)
 {
+    const bool grows = os_scheduler_owner_bound && os_scheduler_owner_reserve && os_scheduler_owner_commit;
     if (ssKernelOwnerBacking || ssKernelInitialized || count < configNUMBER_OF_CORES ||
-        count > SS_OWNER_HINT_SLOT_COUNT) return 0;
+        count > SS_OWNER_HINT_SLOT_COUNT / 2u) return 0;
+    if (grows) count *= 2u;
     const unsigned shift = count > 1 ? 32u - (unsigned)__builtin_clz(count - 1u) : 0;
     unsigned limit = 1u << shift;
-    const bool grows = os_scheduler_owner_bound && os_scheduler_owner_reserve && os_scheduler_owner_commit;
     if (grows) {
         const uint64_t memory = os_scheduler_owner_bound();
         while (limit < SS_OWNER_HINT_SLOT_COUNT && (uint64_t)limit * limit * 16u < memory) limit *= 2u;
@@ -948,6 +951,7 @@ int ss_kernel_admit_owner_tasks(unsigned count)
     if (layout.status) return 0;
     ssKernelOwnerBacking = layout.base;
     ssKernelSlotLimit = limit;
+    ssKernelGrows = grows;
     ss_owner_slot_shift = (unsigned)__builtin_ctz(limit);
     atomic_store_explicit(&ss_owner_slots, 1u << shift, memory_order_relaxed);
     return 1;
@@ -1019,6 +1023,9 @@ static void ssKernelInitialize(void)
 #endif
     ss_kernel_registry_init_retirement(&ssKernelRegistry, NULL,
                                        SS_STACK_BIND(owner.retirement.notify, ssKernelRetirement), NULL, 0);
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    if (ssKernelGrows) ss_kernel_registry_sparse(&ssKernelRegistry);
+#endif
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
         ss_control_attach_inbox(&ssKernelControl, c, &ssKernelCPUs[c].run.inbox);
         unsigned deadlines = SS_OWNER_SLOTS;
@@ -1138,10 +1145,10 @@ retry:;
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     ssKernelAdminEnter();
 #ifdef SS_OWNER_RUNTIME_STORAGE
-    /* Before the scheduler starts, keep a slot for each idle task still to come. A full table grows (ssKernelGrow)
-     * until memory refuses. */
+    /* Before the scheduler starts, keep a slot for each idle task still to come. A full table, half the slots of a
+     * growing one, grows (ssKernelGrow) until memory refuses. */
     const unsigned remaining_idle = configNUMBER_OF_CORES - ssKernelIdleNext, slots = SS_OWNER_SLOTS;
-    if (uxCurrentNumberOfTasks >= slots - (idle ? 0 : remaining_idle)) {
+    if (uxCurrentNumberOfTasks >= (ssKernelGrows ? slots / 2u : slots) - (idle ? 0 : remaining_idle)) {
         ssKernelAdminExit();
         portCLEAR_INTERRUPT_MASK(irq);
         if (ssKernelGrow(slots)) goto retry;
