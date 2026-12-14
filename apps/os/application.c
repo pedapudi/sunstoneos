@@ -183,8 +183,6 @@ int os_result_memory(void)
     published=r;published_capacity=declared;
     return 1;
 }
-int os_application_succeeded(void)
-{return os_application_finished()&&published&&published->status==SS_RESULT_FINISHED;}
 void os_application_failed(const struct ss_failure *failure,uint64_t epoch,uint64_t generation)
 {
     struct ss_result *r=(void *)ss_result_record;

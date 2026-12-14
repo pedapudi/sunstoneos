@@ -18,7 +18,6 @@ static int policy_word;static unsigned policy_writes;
 int os_watchdog_policy(void *owner,int running)
 {assert(owner==&ticks);if(running!=policy_word){++policy_writes;policy_word=running;}return 1;}
 int os_application_finished(void){return finished;}
-int os_application_succeeded(void){return succeeded;}
 int os_npu_complete(void){return 0;}
 static void model_main(void){}
 const struct ss_application ss_application={.name="model",.main=model_main};

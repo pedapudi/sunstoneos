@@ -224,7 +224,6 @@ int board_service_blocked_until(unsigned,uint64_t);
 int board_service_blocked_wait(unsigned,uint64_t,uint64_t);
 void os_usb0_notify(void);
 int os_application_finished(void);
-int os_application_succeeded(void);
 /* Interval between watchdog renewals while every service is in its window. */
 #define OS_RENEW_US 1000000u
 /* 1 when every service has fresh progress or a valid bounded wait certificate;
