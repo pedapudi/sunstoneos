@@ -98,8 +98,11 @@ unsigned sunstone_uvc_fps_max(const struct sunstone_uvc_catalog *, unsigned mode
 /* The catalog mode a selection names (include/sunstone_app.h ss_usb_camera_select). A zero field means any: format 0
  * any (else SUNSTONE_UVC_MJPEG or SUNSTONE_UVC_YUYV), width or height 0 any, fps 0 the highest that mode allows, else
  * a mode must list an interval of that rate (rounded to whole frames per second). Of the matches the largest picture
- * wins, then the higher rate, then the earlier mode. Returns its index and the frame interval to negotiate (100 ns
+ * wins, then the higher fps_max, then the earlier mode. Returns its index and the frame interval to negotiate (100 ns
  * units), or -1 when none matches. */
+/* The rates mode i offers as whole frames per second, bit f-1 for f fps, f up to 64: each a frame interval of the mode
+ * that sunstone_uvc_select would negotiate for that rate. */
+uint64_t sunstone_uvc_rates(const struct sunstone_uvc_catalog *, unsigned mode);
 int sunstone_uvc_select(const struct sunstone_uvc_catalog *, unsigned format, unsigned width,
                         unsigned height, unsigned fps, uint32_t *interval);
 int sunstone_uvc_negotiate_begin(struct sunstone_uvc_negotiation *,

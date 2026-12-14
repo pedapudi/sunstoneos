@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -73,8 +74,14 @@ class Machine:
     def words(self):return struct.unpack('<10Q',self.uc.mem_read(self.image.address('fixture_trace'),80))
 
 
+# The ledger build's data pool (include/a733_usb_memory.h: the first A733_USB_MEMORY_DATA_BYTES, under
+# SUNSTONE_USB_LEDGER_MEMORY); the parent is 256 KiB of control and head records before it.
+DATA_BYTES=int(re.search(r'#define A733_USB_MEMORY_DATA_BYTES (0x[0-9a-f]+)',
+                         (ROOT/'include/a733_usb_memory.h').read_text()).group(1),16)
+
+
 def native_cases(image,count):
-    parent=0x440000+max(0,count-4)*0xa000
+    parent=0x40000+DATA_BYTES+max(0,count-4)*0xa000
     total=(parent+0x300000+0x1fffff)&~0x1fffff
     base=0x50000000
     cases=[]

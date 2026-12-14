@@ -100,7 +100,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (deleted mode) (`do
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-41 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+44 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -145,4 +145,7 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1797229900677073780-4aa1580e` | 2026-12-14 | 3-1 | `8859f48bcd9e` | returned | passed | run_total 33.331 s, frame_width 640, frame_height 480, frame_bytes 614400 B, isochronous_slices_per_frame 230 |
 | `1797230093063200088-b97a5522` | 2026-12-14 | 3-1 | `e9ca9fdb63af` | returned | passed | run_total 48.632 s, frame_width 640, frame_height 480, frame_bytes 614400 B, isochronous_slices_per_frame 230 |
 | `1797263931740738906-f156f33a` | 2026-12-14 | 3-1 | `55f226e0677c` | returned | passed | run_total 178.708 s, frame_width 640, frame_height 480, frame_bytes 614400 B, frames 4 |
+| `1797266169341284703-50787437` | 2026-12-14 | 3-1 | `a7595cd862d9` | returned | passed | run_total 74.396 s, frames 4, modes 34 |
+| `1797268058395008246-8dc6df9e` | 2026-12-14 | 3-1 | `e25cc3575b4d` | returned | passed | run_total 60.499 s, frames 2 |
+| `1797268195448166869-07c4e151` | 2026-12-14 | 3-1 | `5fe229402c1b` | watchdog-reset | inconclusive | run_total 45.095 s |
 <!-- evidence-table:end -->

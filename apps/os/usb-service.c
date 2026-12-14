@@ -128,22 +128,40 @@ int ss_usb_camera_open(unsigned frames)
 }
 /* The application's selection: bit 63 set, then format (bits 55:48), width (47:32), height (31:16) and fps (15:0). */
 static atomic_ullong camera_want;
-/* The attached camera's catalog under a sequence count: odd while the host owner writes it; no modes when none. */
-static struct {atomic_uint count;struct sunstone_uvc_catalog value;} catalog;
+/* The attached camera's modes under a sequence count (odd while the host owner writes them), in the order
+ * ss_usb_camera_modes lists them and ss_usb_camera_select prefers them: largest picture first, then the higher fps_max,
+ * then the camera's order (sunstone_uvc_select's rule). Each keeps the rates it offers up to 64 fps (sunstone_uvc_rates);
+ * a rate above 64 fps is offered only as a mode's fps_max. A summary, not the camera's catalog, so the service holds no
+ * owner memory of its own (checks/owner-static-memory.py). */
+static struct {atomic_uint count;unsigned modes;struct {struct ss_usb_camera_mode mode;uint64_t rates;} mode[SUNSTONE_UVC_MODES];} catalog;
 static unsigned uvc_format(uint32_t f){return f==SS_USB_FRAME_MJPEG?SUNSTONE_UVC_MJPEG:f==SS_USB_FRAME_YUYV?SUNSTONE_UVC_YUYV:0;}
 static uint32_t app_format(unsigned f){return f==SUNSTONE_UVC_MJPEG?SS_USB_FRAME_MJPEG:SS_USB_FRAME_YUYV;}
-void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *v)
+void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *c)
 {
     atomic_fetch_add_explicit(&catalog.count,1,memory_order_acq_rel);
     atomic_thread_fence(memory_order_release);
-    if(v)catalog.value=*v;else memset(&catalog.value,0,sizeof(catalog.value));
+    const unsigned count=c&&c->modes<=SUNSTONE_UVC_MODES?c->modes:0;
+    uint64_t placed=0;
+    for(unsigned k=0;k<count;++k){
+        unsigned best=count;uint64_t best_area=0;unsigned best_fps=0;
+        for(unsigned i=0;i<count;++i){
+            if(placed>>i&1u)continue;
+            const uint64_t area=(uint64_t)c->mode[i].width*c->mode[i].height;const unsigned fps=sunstone_uvc_fps_max(c,i);
+            if(best==count||area>best_area||(area==best_area&&fps>best_fps)){best=i;best_area=area;best_fps=fps;}
+        }
+        placed|=UINT64_C(1)<<best;
+        catalog.mode[k].mode=(struct ss_usb_camera_mode){app_format(c->mode[best].format),c->mode[best].width,
+            c->mode[best].height,best_fps};
+        catalog.mode[k].rates=sunstone_uvc_rates(c,best);
+    }
+    catalog.modes=count;
     atomic_fetch_add_explicit(&catalog.count,1,memory_order_release);
 }
-/* The catalog's sequence count when it is readable, or 0 while the owner writes it or none is published. */
+/* The modes' sequence count when they are readable, or 0 while the owner writes them or none is published. */
 static unsigned catalog_begin(void)
 {
     const unsigned before=atomic_load_explicit(&catalog.count,memory_order_acquire);
-    return before&1u||!catalog.value.modes||catalog.value.modes>SUNSTONE_UVC_MODES?0:before|0x80000000u;
+    return before&1u||!catalog.modes?0:before|0x80000000u;
 }
 static int catalog_end(unsigned before)
 {atomic_thread_fence(memory_order_acquire);return (atomic_load_explicit(&catalog.count,memory_order_relaxed)|0x80000000u)==before;}
@@ -155,19 +173,8 @@ int ss_usb_camera_modes(struct ss_usb_camera_mode *modes,unsigned max)
     const unsigned before=catalog_begin();
     if(!before)return atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_CAMERA?0:
         atomic_load_explicit(&catalog.count,memory_order_acquire)&1u?0:absent(OS_USB_CAMERA);
-    const struct sunstone_uvc_catalog *c=&catalog.value;const unsigned count=c->modes;
-    /* Largest first, then the higher rate, then catalog order: each place takes the best mode not yet placed. */
-    uint64_t placed=0;
-    for(unsigned k=0;k<count&&k<max;++k){
-        unsigned best=count;uint64_t best_area=0;unsigned best_fps=0;
-        for(unsigned i=0;i<count;++i){
-            if(placed>>i&1u)continue;
-            const uint64_t area=(uint64_t)c->mode[i].width*c->mode[i].height;const unsigned fps=sunstone_uvc_fps_max(c,i);
-            if(best==count||area>best_area||(area==best_area&&fps>best_fps)){best=i;best_area=area;best_fps=fps;}
-        }
-        placed|=UINT64_C(1)<<best;
-        modes[k]=(struct ss_usb_camera_mode){app_format(c->mode[best].format),c->mode[best].width,c->mode[best].height,best_fps};
-    }
+    const unsigned count=catalog.modes;
+    for(unsigned k=0;k<count&&k<max;++k)modes[k]=catalog.mode[k].mode;
     return catalog_end(before)?(int)count:0;
 }
 int ss_usb_camera_select(const struct ss_usb_camera_mode *want,struct ss_usb_camera_mode *chosen)
@@ -178,13 +185,18 @@ int ss_usb_camera_select(const struct ss_usb_camera_mode *want,struct ss_usb_cam
     const unsigned before=catalog_begin();
     struct ss_usb_camera_mode found=w;
     if(before){
-        uint32_t interval;const struct sunstone_uvc_catalog *c=&catalog.value;
-        const int i=sunstone_uvc_select(c,uvc_format(w.format),w.width,w.height,w.fps_max,&interval);
-        if(i>=0)found=(struct ss_usb_camera_mode){app_format(c->mode[i].format),c->mode[i].width,c->mode[i].height,
-            (UINT32_C(10000000)+interval/2)/interval};
+        /* The first listed mode that matches: the list is in the order of preference. */
+        unsigned k=0;
+        for(;k<catalog.modes;++k){
+            const struct ss_usb_camera_mode *m=&catalog.mode[k].mode;
+            if((w.format&&m->format!=w.format)||(w.width&&m->width!=w.width)||(w.height&&m->height!=w.height))continue;
+            if(!w.fps_max||(w.fps_max<=64?catalog.mode[k].rates>>(w.fps_max-1)&1u:w.fps_max==m->fps_max))break;
+        }
+        const int listed=k<catalog.modes;
+        if(listed){found=catalog.mode[k].mode;if(w.fps_max)found.fps_max=w.fps_max;}
         /* An overlapping update is read as no catalog: the selection is kept and applied at the start. */
         if(!catalog_end(before))found=w;
-        else if(i<0)return -1;
+        else if(!listed)return -1;
     }
     atomic_store_explicit(&camera_want,1ull<<63|(unsigned long long)w.format<<48|(unsigned long long)w.width<<32|
         (unsigned long long)w.height<<16|w.fps_max,memory_order_release);
