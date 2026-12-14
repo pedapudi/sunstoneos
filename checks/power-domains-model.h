@@ -4,7 +4,7 @@
  * It composes the actual PMIC provider, rail ledger, clock registry, GPU
  * resource manager and pin manager of checks/a733-pmic.c with the actual
  * owner in drivers/power/a733_power_domains.c. The owner's register callbacks
- * reach a model of PPU domains 1, 4 and 5 and of the CCU and R_CCU words the
+ * reach a model of PPU domains 0 to 5 and 10 and of the CCU and R_CCU words the
  * owner reads. A PPU acknowledges a policy write ack_us after it, or never
  * when stalled. The service task is the provider's worker; service_step()
  * runs one step as that task and records what a FreeRTOS shim would see: the
@@ -30,10 +30,10 @@ struct access { unsigned write; uintptr_t address; uint32_t value; };
 struct domains_model {
     struct a733_power_domains owner;
     struct a733_power_service_config config;
-    uint32_t ppu[6][0x1000/4];
+    uint32_t ppu[11][0x1000/4]; /* by domain: 0 to 5 and 10 */
     uint32_t ccu_5c0,ccu_5e0,ccu_b20,ccu_b24,rccu_1ac,ccu_e0;
-    uint64_t ack_at[6];
-    unsigned target[6],pending[6],stall[6],status_override[6];
+    uint64_t ack_at[11];
+    unsigned target[11],pending[11],stall[11],status_override[11];
     unsigned in_step,notified,notifies,self_notifies;
     unsigned steps,tick_waits,wakes,ppu_reads,ppu_writes,level_reads,fail_read;
     uint64_t ack_us,wake_at,longest_step_us;
@@ -72,9 +72,9 @@ MODEL_UNSANITIZED static uint32_t *level_word(uintptr_t a)
 }
 MODEL_UNSANITIZED static int ppu_block(uintptr_t a,unsigned *id,unsigned *offset)
 {
-    if(a<UINT32_C(0x07061000) || a>=UINT32_C(0x07066000))return 0;
+    if(a<UINT32_C(0x07060000) || a>=UINT32_C(0x0706b000))return 0;
     *id=(unsigned)((a-UINT32_C(0x07060000))>>12);*offset=(unsigned)(a&0xfff);
-    return *id==1 || *id==2 || *id==3 || *id==4 || *id==5;
+    return *id<=5 || *id==10;
 }
 MODEL_UNSANITIZED static int owner_read(void *v,uintptr_t a,uint32_t *out)
 {
@@ -128,7 +128,7 @@ static void domains_model_setup(uint32_t divider,uint64_t wire_us)
     d.ccu_5c0=0x04000000|(1u<<5)|(1u<<6)|(1u<<7);d.ccu_5e0=(1u<<11)|(1u<<16)|(1u<<18);
     d.rccu_1ac=0x00400001;d.ccu_b20=0x10200100;d.ccu_b24=0x24680000;
     d.ccu_e0=0x41104500; /* PLL_GPU0 as boot0 leaves it */
-    for(unsigned i=1;i<6;++i){d.ppu[i][0]=0xa5a50000;d.ppu[i][2]=0x42000000;}
+    for(unsigned i=0;i<11;++i){d.ppu[i][0]=0xa5a50000;d.ppu[i][2]=0x42000000;}
     d.ack_us=10;
     d.config=(struct a733_power_service_config){50,TICK_US,0};
     const struct a733_power_domain_ops ops={owner_read,owner_write,owner_notify};

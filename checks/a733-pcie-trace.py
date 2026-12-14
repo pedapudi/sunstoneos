@@ -19,7 +19,7 @@ import io
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-UNITS = ["drivers/pci/a733_pcie.c", "drivers/pci/a733_pcie_phy.c", "drivers/pci/a733_pcie_epf_test.c",
+UNITS = ["drivers/pci/a733_pcie.c", "drivers/pci/a733_pcie_phy.c", "drivers/pci/a733_pcie_phy_table.c", "drivers/pci/a733_pcie_epf_test.c",
          "drivers/power/a733_pmic.c", "drivers/power/a733_rail_leases.c",
          "drivers/clock/a733_clock_leases.c", "drivers/pinctrl/a733_pins.c",
          "drivers/pinctrl/a733_pin_tables.c", "drivers/gpu/a733_gpu_resources.c",

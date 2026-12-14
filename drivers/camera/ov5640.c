@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "ov5640_tables.h"
+#include "sunstone_stack_callbacks.h"
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define ADDRESS 0x3cu
@@ -187,8 +188,9 @@ static const struct ov5640_reg verify[] = {
 static int fault(struct ov5640 *s) { s->state = OV5640_FAULT; return -1; }
 static int time_ok(struct ov5640 *s)
 {
-    return a733_camera_clock(s->ops.now_us, s->context, &s->now, s->deadline) ?
-           1 : fault(s);
+    uint64_t n;
+    return SS_STACK_CALL(ov5640_ops.now_us, s->ops.now_us)(s->context, &n) == 1 &&
+           a733_deadline_admit(n, &s->now, s->deadline) ? 1 : fault(s);
 }
 static int delay(struct ov5640 *s, uint64_t us)
 {
@@ -262,11 +264,11 @@ int ov5640_close(struct ov5640 *s, uint64_t deadline)
 }
 static int write_reg(struct ov5640 *s, uint16_t reg, uint8_t value)
 {
-    return s->ops.write(s->context, s->token, ADDRESS, reg, value, s->deadline);
+    return SS_STACK_CALL(ov5640_ops.write, s->ops.write)(s->context, s->token, ADDRESS, reg, value, s->deadline);
 }
 static int read_reg(struct ov5640 *s, uint16_t reg, uint8_t *value)
 {
-    return s->ops.read(s->context, s->token, ADDRESS, reg, value, s->deadline);
+    return SS_STACK_CALL(ov5640_ops.read, s->ops.read)(s->context, s->token, ADDRESS, reg, value, s->deadline);
 }
 /* Entry i of the configuration sequence. local reports whether it belongs
  * to a table of this file, whose clock, timing and format values follow
@@ -356,7 +358,7 @@ static int configure(struct ov5640 *s)
             const struct ov5640_reg *b = entry(s, s->index + i, &local);
             values[i] = value_of(s, b, local);
         }
-        r = s->ops.write_block(s->context, s->token, ADDRESS, e->reg, values, n,
+        r = SS_STACK_LOAD(ov5640_ops.write_block, s->ops.write_block)(s->context, s->token, ADDRESS, e->reg, values, n,
                                s->deadline);
         if (r != 1 || time_ok(s) != 1) return fault(s);
         s->index = (uint16_t)(s->index + n);
@@ -409,7 +411,7 @@ int ov5640_poll(struct ov5640 *s)
     switch (s->state) {
     case OV5640_ACQUIRE:
         token = s->token;
-        r = s->ops.acquire(s->context, s->deadline, &token);
+        r = SS_STACK_CALL(ov5640_ops.acquire, s->ops.acquire)(s->context, s->deadline, &token);
         if (s->token && token != s->token) return fault(s);
         if (!s->token) s->token = token;
         if (r < 0 || r > 1 || (r == 1 && !s->token) ||
@@ -421,7 +423,7 @@ int ov5640_poll(struct ov5640 *s)
         s->state = OV5640_PWDN;
         return 0;
     case OV5640_PWDN:
-        r = s->ops.line(s->context, s->token, OV5640_PWDN_LINE, 0, s->deadline);
+        r = SS_STACK_CALL(ov5640_ops.line, s->ops.line)(s->context, s->token, OV5640_PWDN_LINE, 0, s->deadline);
         if (r != 1 || time_ok(s) != 1) return fault(s);
         s->state = OV5640_RESET_WAIT;
         return delay(s, 1000);
@@ -430,7 +432,7 @@ int ov5640_poll(struct ov5640 *s)
         return 0;
     case OV5640_RESET:
         if (!s->pwdn_only) {
-            r = s->ops.line(s->context, s->token, OV5640_RESET_LINE, 0,
+            r = SS_STACK_CALL(ov5640_ops.line, s->ops.line)(s->context, s->token, OV5640_RESET_LINE, 0,
                             s->deadline);
             if (r != 1 || time_ok(s) != 1) return fault(s);
         }
@@ -448,7 +450,7 @@ int ov5640_poll(struct ov5640 *s)
     case OV5640_CONFIGURE:
         return configure(s);
     case OV5640_RECEIVER:
-        r = s->ops.receiver(s->context, s->token, s->receiver_token,
+        r = SS_STACK_CALL(ov5640_ops.receiver, s->ops.receiver)(s->context, s->token, s->receiver_token,
                             &s->mode, s->deadline);
         if (r < 0 || r > 1 || time_ok(s) != 1) return fault(s);
         if (!r) return 0;
@@ -472,7 +474,7 @@ int ov5640_poll(struct ov5640 *s)
         return 0;
     }
     case OV5640_RELEASING:
-        r = s->ops.release(s->context, s->token, s->deadline);
+        r = SS_STACK_CALL(ov5640_ops.release, s->ops.release)(s->context, s->token, s->deadline);
         if (r == 1) s->token = 0; /* A completed release cannot be undone. */
         if (r < 0 || r > 1 || time_ok(s) != 1) return fault(s);
         if (!r) return 0;

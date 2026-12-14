@@ -8,14 +8,18 @@ supply verification over modeled PCK600, CCU and R_CCU registers (checks/power-d
 - its domain-2 cases (--domain2): no master-gate read, the delay row
   and ON command, adoption, refusals that set only bit 14, timeout retention, no power-off, the transition record
   and the back-to-back measurement mode;
+- its domain-0 and domain-10 cases (--domains-0-10), the camera's VI and the HDMI output's VO1: no master-gate read,
+  the delay row and ON command in their own blocks, adoption, no power-off, refusal while the row's token does not
+  hold DCDC2, and refusals and timeouts that set only bit 16 or 17. Their delay rows and ON commands must equal the
+  vendor's SUN60IW2_PCK_VI and SUN60IW2_PCK_VO1 rows, as domain 2's must equal VE_DEC's;
 - its access traces of domains 1, 4 and 5 (--domain-traces), which must equal checks/data/power-domains-traces.txt.
   That file is the same output from the owner at bringup 3ab4c296d, before domain 2 was added, so adding domain 2
   changes no access of the other domains;
 - checks/power-domains-service.c, the service task's PMIC and step bounds;
 - verified_at, the DCDC2 supply-verification time: written once, at the step that first publishes DCDC2 as verified,
   both with a settled supply (DCDC2 alone, at its own result) and without (with the done bit);
-- the two row deadlines that the video decoder, G2D and the NPU startup wait on (--row-deadlines): for domains 1, 2,
-  4 and 5, verification by the supply deadline and the ON answer by the row deadline, also after one busy-ledger
+- the two row deadlines that the video decoder, G2D and the NPU startup wait on (--row-deadlines): for domains 0, 1, 2,
+  4, 5 and 10, verification by the supply deadline and the ON answer by the row deadline, also after one busy-ledger
   retry. checks/os-g2d-open-wait.py checks a consumer's use of the two deadlines.
 
 The five delay words and the policy nibble that the owner writes to domain 2 must equal the SUN60IW2_PCK_VE_DEC row
@@ -68,8 +72,7 @@ MUTANTS = [
     ('else {t->pending_at=now;t->pending_word=v;}', 'else {t->pending_word=v;}', 'last pending read untimed'),
     ('(!d->measure_transitions && now-m->command_at>=A733_POWER_PCK_SPIN_US)', '(now-m->command_at>=A733_POWER_PCK_SPIN_US)',
      'measurement mode ignored'),
-    ('{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : id==2 ? 3 : id==3 ? 4 : -1;}',
-     '{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : id==3 ? 4 : -1;}', 'domain 2 without a slot'),
+    ('id==5 ? 2 : id==2 ? 3 : id==3 ? 4 :', 'id==5 ? 2 : id==3 ? 4 :', 'domain 2 without a slot'),
     ('    {3,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},',
      '    {3,BIT(1),BIT(12),A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},', 'domain 3 requires the VE gates'),
     ('    {3,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},',
@@ -84,6 +87,13 @@ MUTANTS = [
      'boot verification leaves verified_at unwritten'),
     ('    if(k>=0)r->transition=r->domains->transition[k];\n', '', 'row answered without its transition record'),
     ('d->running=1;d->started_at=now;', 'd->running=1;', 'first step not stamped'),
+    ('id==0 ? 5 : id==10 ? 6 : -1;}', 'id==10 ? 6 : -1;}', 'domain 0 without a slot'),
+    ('    {0,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN0_FAULT,0},',
+     '    {0,BIT(2),BIT(24),A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN0_FAULT,0},', 'domain 0 requires the VI gates'),
+    ('    {10,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN10_FAULT,0},',
+     '    {10,0,0,A733_RAIL_DCDC4,A733_POWER_DCDC4_VERIFIED,A733_POWER_DOMAIN10_FAULT,0},', 'domain 10 on DCDC4'),
+    ('    {10,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN10_FAULT,0},',
+     '    {10,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN0_FAULT,0},', 'domain 10 fault on bit 16'),
 ]
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -137,10 +147,19 @@ def vendor_row():
              (offset['logic_power_switch0_delay_offset'], logic0), (offset['logic_power_switch1_delay_offset'], logic1),
              (offset['off2on_delay_offset'], off2on)]
     command_on = int(re.search(r'#define COMMAND_ON\s+(0x[0-9a-f]+)', text)[1], 16)
-    return words, offset['pwr_offset'], smask, command_on
+    # VI (0) and VO1 (10) take their own rows, which the owner writes for them.
+    rows = {}
+    for name, number in (('VI', 0), ('VO1', 10)):
+        assert re.search(rf'#define SUN60IW2_PCK_{name}\s+{number}\b', BINDING.read_text())
+        row = re.search(rf'\[SUN60IW2_PCK_{name}\]\s*=\s*DOMAIN\(SUN60IW2_PCK_{name},([^)]*)\)', text)
+        c0, c1, l0, l1, o2o, mask = (int(v, 16) for v in row[1].split(','))
+        rows[number] = ([(offset['device_ctrl0_delay_offset'], c0), (offset['device_ctrl1_delay_offset'], c1),
+                         (offset['logic_power_switch0_delay_offset'], l0), (offset['logic_power_switch1_delay_offset'], l1),
+                         (offset['off2on_delay_offset'], o2o)], mask)
+    return words, offset['pwr_offset'], smask, command_on, rows
 
 
-words, power_offset, status_mask, command_on = vendor_row()
+words, power_offset, status_mask, command_on, vendor_rows = vendor_row()
 objects = {unit: compile_unit(ROOT / unit, out / 'objects' / (unit.replace('/', '_') + '.o')) for unit in [*UNITS, OWNER_SOURCE]}
 models = {name: compile_unit(ROOT / 'checks' / name, out / 'objects' / (name + '.o')) for name in ('power-domains-pck.c', 'power-domains-service.c')}
 binary = out / 'pck'
@@ -150,6 +169,15 @@ assert whole.returncode == 0, whole.stdout[-2000:] + whole.stderr[-2000:]
 assert whole.stdout.splitlines()[-1].startswith('PASS power-domain owner')
 domain3 = run(binary, '--domain3')
 assert domain3.returncode == 0 and 'PASS domain 3' in domain3.stdout, domain3.stdout[-2000:] + domain3.stderr[-2000:]
+new_domains = run(binary, '--domains-0-10')
+assert new_domains.returncode == 0, new_domains.stdout[-2000:] + new_domains.stderr[-2000:]
+assert new_domains.stdout.splitlines()[-1].startswith('PASS domains 0 and 10')
+for number, (row_words, row_mask) in vendor_rows.items():
+    got = [(int(a, 16), int(v, 16)) for a, v in (line.split()[1:] for line in new_domains.stdout.splitlines()
+                                                 if line.startswith(f'domain{number}-delay '))]
+    assert got == row_words, (number, got, row_words)
+    on = [int(line.split()[1], 16) for line in new_domains.stdout.splitlines() if line.startswith(f'domain{number}-policy ')]
+    assert len(on) == 1 and on[0] & row_mask == command_on and on[0] & ~row_mask == 0xa5a50000, (number, on)
 domain2 = run(binary, '--domain2')
 assert domain2.returncode == 0, domain2.stdout[-2000:] + domain2.stderr[-2000:]
 lines = domain2.stdout.splitlines()
@@ -195,7 +223,8 @@ for i, (old, new, name) in enumerate(MUTANTS):
         mutant = root / 'pck'
         owner = compile_unit(root / OWNER_SOURCE, root / 'owner.o', strict=False)
         link([models['power-domains-pck.c'], *(owner if unit == OWNER_SOURCE else obj for unit, obj in objects.items())], mutant)
-        failed = [mode for mode in ([], ['--domain2'], ['--domain3']) if run(mutant, *mode).returncode != 0]
+        failed = [mode for mode in ([], ['--domain2'], ['--domain3'], ['--domains-0-10'])
+                  if run(mutant, *mode).returncode != 0]
         assert failed, ('mutant survived', name)
         return dict(mutant=name, failed=[' '.join(m) or 'whole model' for m in failed])
 
@@ -208,4 +237,4 @@ summary = dict(vendor_sha256=VENDOR_SHA256, domain2_delay_row=[f'{a:#x}={v:#x}' 
                inputs={name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in CHECK_INPUTS})
 (out / 'result.json').write_text(json.dumps(summary, indent=1) + '\n')
 print(f'PASS power-domain owner models: domains 1, 4 and 5 with {trace_lines} accesses as committed, '
-      f'domain 2 programmed as the vendor VE_DEC row, the service task, {len(refused)} mutants refused ({sum(r["recorded"] for r in refused)} by their recorded verdicts)')
+      f'domain 2 programmed as the vendor VE_DEC row, domains 0 and 10 as its VI and VO1 rows, the service task, {len(refused)} mutants refused ({sum(r["recorded"] for r in refused)} by their recorded verdicts)')

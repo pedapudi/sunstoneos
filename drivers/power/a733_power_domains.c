@@ -30,7 +30,14 @@
  * 622 and 663) and belong to the decoder, so its masks are empty; its supply,
  * VDD-VE, is DCDC2 (schematic v1.2, sheets 2 and 6). Slots keep their order:
  * domain 2 was added after them and domain 3 last. Domain 3, VE_ENC, is the video encoder's, with the
- * same supply (VDD-VE on DCDC2) and, like domain 2, critical master gates that its consumer opens. */
+ * same supply (VDD-VE on DCDC2) and, like domain 2, critical master gates that its consumer opens.
+ * Domains 0 (VI: CSI and ISP) and 10 (VO1: HDMI, eDP and the TCON TV top) came after them. Their master gates are
+ * also CLK_IS_CRITICAL (ccu-sun60iw2.c lines 602-615 and 648: VI 0x5c0 bit 2 and 0x5e0 bit 24, VO1 0x5c0 bit 4,
+ * with no VO1 MBUS gate), and their consumers handle them after ON, as the HDMI image opened the VO1 gate after the
+ * domain's status read ON (hdmi_native.c at 6da3eb2aa, CCU_PREPARE after POWER_WAIT), so their masks are empty. Their
+ * logic supply is VDD-SYS, which DCDC2 feeds (schematic v1.2 power tree, "VDD-SYS/.../VDD08-HDMI 0.8V DCDC2"); the
+ * schematic names no other core supply for VI or VO1, so the switched islands are on it. The HDMI PHY's 1.8 V IO
+ * supply, CLDO2 (VCC18-HDMI), is not switched by domain 10; its consumer checks it. */
 struct profile { unsigned id; uint32_t ahb, mbus; enum a733_rail rail; unsigned verified, fault, gates_after_on; };
 static const struct profile profiles[A733_POWER_DOMAINS]={
     {1,BIT(5),BIT(11),A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN1_FAULT,0},
@@ -38,9 +45,11 @@ static const struct profile profiles[A733_POWER_DOMAINS]={
     {5,BIT(7),BIT(16),A733_RAIL_DCDC4,A733_POWER_DCDC4_VERIFIED,A733_POWER_DOMAIN5_FAULT,1},
     {2,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN2_FAULT,0},
     {3,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},
+    {0,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN0_FAULT,0},
+    {10,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN10_FAULT,0},
 };
 static int slot(unsigned id)
-{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : id==2 ? 3 : id==3 ? 4 : -1;}
+{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : id==2 ? 3 : id==3 ? 4 : id==0 ? 5 : id==10 ? 6 : -1;}
 static struct a733_power_authority *word(const struct a733_power_domains *d)
 {return &d->pmic->rails->authority;}
 static int clock(struct a733_power_domains *d,uint64_t *now)
@@ -55,18 +64,21 @@ static int wr(struct a733_power_domains *d,uintptr_t a,uint32_t v)
 {return SS_STACK_CALL(a733_power_domain_ops.write, d->ops.write)(d->context,a,v)==1;}
 static int bits(const struct a733_power_domains *d,uintptr_t a,uint32_t mask,uint32_t expected)
 {uint32_t v;return rd(d,a,&v) && (v&mask)==expected;}
+/* A row's wake, kept out of line: inlined into the service step's loops, the compiler duplicated the call and one
+ * copy lost its slot record, which the stack analysis then could not resolve. One call site, one record. */
+__attribute__((noinline)) static void wake_row(const struct a733_power_domain_row *r)
+{if(r->wake)SS_STACK_CALL(a733_power_domain_row.wake, r->wake)(r->wake_context);}
 static void publish(struct a733_power_domain_row *r,unsigned generation,enum a733_power_row_state s)
 {
     const int k=slot(r->domain);
     if(k>=0)r->transition=r->domains->transition[k];
     atomic_store_explicit(&r->state,generation<<3|s,memory_order_release);
-    if(r->wake)SS_STACK_CALL(a733_power_domain_row.wake, r->wake)(r->wake_context);
+    wake_row(r);
 }
 /* After the authority word changes: every row's consumer may be waiting on it. */
 static void wake_rows(const struct a733_power_domains *d)
 {
-    for(const struct a733_power_domain_row *r=d->rows;r;r=r->next)
-        if(r->wake)SS_STACK_CALL(a733_power_domain_row.wake, r->wake)(r->wake_context);
+    for(const struct a733_power_domain_row *r=d->rows;r;r=r->next)wake_row(r);
 }
 static unsigned answered(const struct a733_power_domain_row *r)
 {return atomic_load_explicit(&r->state,memory_order_relaxed)>>3;}

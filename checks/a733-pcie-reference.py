@@ -33,11 +33,11 @@ root = Path(__file__).resolve().parents[1]
 out = args.evidence.resolve()
 out.mkdir(parents=True, exist_ok=False)
 compiler = Path(shutil.which("clang-21")).resolve()
-units = ["checks/a733-pcie.c", "drivers/pci/a733_pcie.c", "drivers/pci/a733_pcie_phy.c",
+units = ["checks/a733-pcie.c", "drivers/pci/a733_pcie.c", "drivers/pci/a733_pcie_phy.c", "drivers/pci/a733_pcie_phy_table.c",
          "drivers/power/a733_pmic.c", "drivers/power/a733_rail_leases.c",
          "drivers/clock/a733_clock_leases.c", "drivers/pinctrl/a733_pins.c",
          "drivers/pinctrl/a733_pin_tables.c", "drivers/gpu/a733_gpu_resources.c"]
-native_units = ["drivers/pci/a733_pcie.c", "drivers/pci/a733_pcie_phy.c",
+native_units = ["drivers/pci/a733_pcie.c", "drivers/pci/a733_pcie_phy.c", "drivers/pci/a733_pcie_phy_table.c",
                 "drivers/pci/a733_pcie_native.c", "drivers/power/a733_pmic.c", "drivers/pinctrl/a733_pins.c"]
 phy_path = args.kernel / "bsp/drivers/phy/sunxi-cadence-combophy.c"
 rc_path = args.kernel / "bsp/drivers/pci/controller/allwinner/pcie-sunxi-rc.c"
