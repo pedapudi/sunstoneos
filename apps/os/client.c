@@ -634,6 +634,16 @@ uint32_t os_usb_host_snapshot(void);
  * detaching (1), connected (2), the root device's port readiness (5:3), the host mounted (6), the class state (9:7: in a
  * session that grants the camera its stage, a733_usb2_camera_stage, else the serial class's port 0 state,
  * os_usb_serial_native_state), the last PORTSC's CCS (10) and PED (11), root ATTACH notices up to 7 (14:12). */
+/* The controller's attachment for the application entry wait's cutoff (15 bits): the xHCI startup phase (4:0, a733_xhci.c
+ * P_CAP to P_ACTIVE = 16), the last PORTSC read's CCS (5), PED (6), link state PLS (10:7) and port power PP (11), the root
+ * port announced (12), connected (13) and the host mounted (14). PORTSC is read on every poll from P_ACTIVE on, so a zero
+ * there before P_ACTIVE means no read, not an empty port. */
+uint32_t os_usb_host_attach(void)
+{
+    const struct a733_xhci *x=&board.host.core;const uint32_t v=x->last_portsc;
+    return (x->phase<31?x->phase:31u)|(v&3u)<<5|((v>>5)&15u)<<7|((v>>9)&1u)<<11|(x->announced?1u:0u)<<12|
+        (x->connected?1u:0u)<<13|(board.host.mounted?1u:0u)<<14;
+}
 uint32_t os_usb_host_snapshot(void)
 {
     const struct a733_xhci *x=&board.host.core;
