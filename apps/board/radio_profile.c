@@ -13,7 +13,7 @@ int board_radio_profile_runtime(struct board_radio_profile *out,const struct boa
 {
     if(!out||!raw||!session||!digest||out==raw||raw->magic!=BOARD_RADIO_PROFILE_MAGIC||
        raw->version!=BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION||raw->bytes!=sizeof(*raw)||!board_radio_profile_network_valid(raw)||raw->platform.handoff||raw->ce.handoff||
-       raw->platform.deadline_us||raw->platform.lifetime_deadline_us||raw->ce.deadline_us||
+       raw->platform.deadline_us||raw->platform.reserved||raw->ce.deadline_us||
        raw->bootstrap_deadline_us||raw->startup_deadline_us||raw->client_deadline_us||
        BOARD_RADIO_STARTUP_US>=BOARD_RADIO_SESSION_US(session)-BOARD_RADIO_CLIENT_MARGIN_US||
        !session->generation||session->session_start_ticks/24>UINT64_MAX-BOARD_RADIO_SESSION_US(session)||
@@ -24,7 +24,7 @@ int board_radio_profile_runtime(struct board_radio_profile *out,const struct boa
     uint64_t start=session->session_start_ticks/24;
     out->platform.handoff=out->ce.handoff=session->generation;
     out->platform.deadline_us=out->ce.deadline_us=out->bootstrap_deadline_us=start+BOARD_RADIO_BOOTSTRAP_US;
-    out->platform.lifetime_deadline_us=out->client_deadline_us=session->deadline_us-BOARD_RADIO_CLIENT_MARGIN_US;
+    out->client_deadline_us=session->deadline_us-BOARD_RADIO_CLIENT_MARGIN_US;
     out->startup_deadline_us=start+BOARD_RADIO_STARTUP_US;
     storage_digest_bytes(out,sizeof(*out),digest);
     return 1;

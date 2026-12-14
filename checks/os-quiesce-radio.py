@@ -29,7 +29,7 @@ static void platform_exit(unsigned detail){(void)detail;abort();}
 static void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)value;(void)caller;++fatal;}
 #include "quiesce.c"
-enum a733_radio_session_result {A733_SESSION_PENDING,A733_SESSION_BUSY,A733_SESSION_DOWN,A733_SESSION_RETAINED,A733_SESSION_INVALID};
+enum a733_radio_state {A733_STATION_PENDING,A733_STATION_BUSY,A733_STATION_DOWN,A733_STATION_FAILED,A733_STATION_INVALID};
 enum board_radio_result {BOARD_RADIO_DOWN,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
 struct board_radio {
     struct {unsigned scan_only,associate;} config;
@@ -49,13 +49,13 @@ static enum board_radio_result board_radio_external_failure(struct board_radio *
 {++abort_passes;if(abort_left&&!--abort_left){r->platform.aborting=0;r->platform.abort_done=1;}return BOARD_RADIO_RETAINED;}
 static unsigned stop_calls,poll_calls,retain_calls,released,stop_accept=1;
 static uint64_t accepted_deadline;
-static enum a733_radio_session_result session_result=A733_SESSION_PENDING;
-static enum board_radio_result board_radio_stop_result(struct board_radio *r,enum a733_radio_session_result status)
-{(void)r;return status==A733_SESSION_DOWN?BOARD_RADIO_DOWN:BOARD_RADIO_RETAINED;}
-static int a733_radio_session_stop(void *s,uint64_t d)
+static enum a733_radio_state session_result=A733_STATION_PENDING;
+static enum board_radio_result board_radio_stop_result(struct board_radio *r,enum a733_radio_state status)
+{(void)r;return status==A733_STATION_DOWN?BOARD_RADIO_DOWN:BOARD_RADIO_RETAINED;}
+static int a733_radio_stop(void *s,uint64_t d)
 {(void)s;++stop_calls;accepted_deadline=d;return stop_accept;}
-static enum a733_radio_session_result a733_radio_session_poll(void *s){(void)s;++poll_calls;return session_result;}
-static enum a733_radio_session_result a733_radio_session_retain(void *s){(void)s;++retain_calls;return A733_SESSION_RETAINED;}
+static enum a733_radio_state a733_radio_poll(void *s){(void)s;++poll_calls;return session_result;}
+static enum a733_radio_state a733_radio_fail(void *s){(void)s;++retain_calls;return A733_STATION_FAILED;}
 /* The networks read from the volume leave memory with the module (apps/os/wifi_card.c). */
 static void os_wifi_card_release(void){++released;}
 static void os_radio_scan_step(struct board_radio *r,int result){(void)r;(void)result;}
@@ -70,7 +70,7 @@ static void reset(void)
     shutdown_started=stop_calls=poll_calls=retain_calls=0;
     released=0;
     stop_accept=1;failing=1;deadline=2500000;
-    session_result=A733_SESSION_PENDING;clean=abort_passes=abort_left=0;
+    session_result=A733_STATION_PENDING;clean=abort_passes=abort_left=0;
 }
 int main(void)
 {
@@ -88,17 +88,17 @@ int main(void)
     assert(os_radio_quiesce_poll(&r,0)==1&&stop_calls==1&&poll_calls==1);
     assert(accepted_deadline==deadline); /* The remaining supervisor window, not now+3s. */
     assert(os_radio_quiesce_poll(&r,0)==1&&stop_calls==1&&poll_calls==2);
-    session_result=A733_SESSION_DOWN;
+    session_result=A733_STATION_DOWN;
     assert(os_radio_quiesce_poll(&r,0)==2&&released==1&&os_radio_quiesce_parked());
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&!fatal&&!retain_calls);
     reset();deadline=0;assert(os_radio_quiesce_poll(&r,0)==1&&!stop_calls&&!poll_calls);
-    reset();session_result=A733_SESSION_RETAINED;r.platform.fail_line=19;r.platform.fail_stage=7;
+    reset();session_result=A733_STATION_FAILED;r.platform.fail_line=19;r.platform.fail_stage=7;
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==(19u<<16|7));
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
     os_quiesce_complete(&radio_quiesce);assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT);
     /* Association: the networks leave memory with the module and the return completes; the CE retires in its own
      * owner's return (apps/os/ce.c), so nothing here waits for it. */
-    reset();r.config.scan_only=1;r.config.associate=1;session_result=A733_SESSION_DOWN;
+    reset();r.config.scan_only=1;r.config.associate=1;session_result=A733_STATION_DOWN;
     assert(os_radio_quiesce_poll(&r,0)==2&&released==1);
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&!fatal);
     /* A failed scan station closes before it reports (docs/designs/failure-return-audit.md). Board run
@@ -118,7 +118,7 @@ int main(void)
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==(328u<<16|0x100u|9u));
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!stop_calls&&!fatal);
     atomic_store(&r.failed,0);r.session.fail_line=0;r.session.fail_stage=0;
-    reset();failing=0;session_result=A733_SESSION_RETAINED;
+    reset();failing=0;session_result=A733_STATION_FAILED;
     assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
     /* The return's bound with the owner stopped: the radio's quiesce is still PENDING, so the bound records the trail
      * (code 0x90b). A quiesce that already reported a fault or completed keeps its own result. */

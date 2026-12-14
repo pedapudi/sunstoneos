@@ -12,11 +12,11 @@ int main(void)
     memset(&app,0,sizeof(app));atomic_store(&recovery_state,1);atomic_store(&shared.pmic_ready,1);
     time_us=100;app.self=&app;app.constructed=1;app.config.shared=&shared;app.config.recovery_state=&recovery_state;
     app.config.session.owner_task=task;app.config.scan_only=app.config.associate=1;
-    app.config.startup_deadline_us=8000;app.platform.config.lifetime_deadline_us=10000;
+    app.config.startup_deadline_us=8000;
     app.platform.stage=RSTAGE_READY;app.platform.host.state=SUNXI_SDIO_READY;
     app.session.deadline=9000;app.session.transport.initialized=1;
     app.stage=SCANNING;app.operation_deadline=8000;app.entropy_begun=1;
-    entropy_is_ready=1;entropy_is_failed=0;scan_finished=1;session_result=A733_SESSION_MANAGEMENT;
+    entropy_is_ready=1;entropy_is_failed=0;scan_finished=1;session_result=A733_STATION_MANAGEMENT;
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==STARTING&&app.event_ready);
     assert(board_radio_owner_wait(&app,0)==1&&!blocks&&!app.event_ready&&time_us==100);
     /* A bounded session pass advances to the pure-CPU START_RUNTIME transition. */
@@ -35,15 +35,15 @@ int main(void)
     /* Board run 1794712987077481541-5b26ea3e: a scan burst fills the dispatcher's four-event queue, so the next
      * scan record stays held in the transport, which then reports no work while its function interrupt stays
      * masked. The pass that drains the queue must publish ready work; otherwise the owner sleeps to the scan's
-     * command deadline and the transport faults (a733_radio_session.c line 328, stage MANAGEMENT). */
+     * command deadline and the transport faults (a733_radio.c, stage MANAGEMENT). */
     memset(&app,0,sizeof(app));atomic_store(&recovery_state,1);blocks=0;
     time_us=100;app.self=&app;app.constructed=1;app.config.shared=&shared;app.config.recovery_state=&recovery_state;
     app.config.session.owner_task=task;app.config.scan_only=1;
-    app.config.startup_deadline_us=8000;app.platform.config.lifetime_deadline_us=10000;
+    app.config.startup_deadline_us=8000;
     app.platform.stage=RSTAGE_READY;app.platform.host.state=SUNXI_SDIO_READY;
     app.session.deadline=9000;app.session.transport.initialized=1;app.session.dispatcher.initialized=1;
     app.stage=SCANNING;app.scan_started=1;app.operation_deadline=8000;
-    scan_finished=0;session_result=A733_SESSION_MANAGEMENT;staged=0; /* each pass takes one queued event */
+    scan_finished=0;session_result=A733_STATION_MANAGEMENT;staged=0; /* each pass takes one queued event */
     app.session.transport.rx_paused=1;app.session.transport.rx_bytes=64;app.session.transport.cursor=0;
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SCANNING&&app.event_ready);
     assert(board_radio_owner_wait(&app,0)==1&&!blocks&&time_us==100);

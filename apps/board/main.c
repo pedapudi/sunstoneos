@@ -376,7 +376,7 @@ static const struct board_radio_profile *radio_profile(void)
     /* A scan-only profile builds no crypto engine, so its CE facts are not checked. */
     unsigned scan=board_radio_profile_scan_only(p);
     if(p->platform.handoff!=s->generation||
-       p->platform.topology.identity!=s->topology||p->platform.lifetime_deadline_us>s->deadline_us-10000||
+       p->platform.topology.identity!=s->topology||
        (!scan&&(p->ce.handoff!=s->generation||
        memcmp(p->ce.fabric,s->fabric,sizeof(s->fabric))||memcmp(p->ce.fabric_hz,s->fabric_hz,sizeof(s->fabric_hz))))||
        memcmp(p->platform.fabric,s->fabric,sizeof(s->fabric))||

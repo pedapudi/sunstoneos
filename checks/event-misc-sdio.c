@@ -249,7 +249,7 @@ static void owner(void *unused)
 }
 int main(int argc,char **argv)
 {
-    platform.initialized=1;platform.deadline=5000000;platform.config.lifetime_deadline_us=5000000;
+    platform.initialized=1;platform.deadline=5000000;
     platform.ops=(struct a733_radio_platform_ops){.now_us=now,.current=current,.read=read32,.write=write32,.barrier=barrier};
     struct sunxi_sdio_config config={{host_read,host_write,host_barrier,host_time,NULL},&platform,800000};
     assert(sunxi_sdio_init(&platform.host,&config));model.regs[SUNXI_SMHC_VERSION/4]=0x50300;

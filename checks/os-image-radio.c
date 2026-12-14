@@ -45,7 +45,7 @@ int main(void)
          * the client have no end; the firmware bootstrap keeps its configured 120 s from the build. */
         assert(out.bootstrap_deadline_us==now+120000000u&&out.platform.deadline_us==now+120000000u&&
                out.ce.deadline_us==now+120000000u);
-        assert(out.platform.lifetime_deadline_us==OS_NO_DEADLINE_US&&out.client_deadline_us==OS_NO_DEADLINE_US&&
+        assert(out.client_deadline_us==OS_NO_DEADLINE_US&&
                out.startup_deadline_us==OS_NO_DEADLINE_US);
     }
     /* A file without record words takes this boot's generation for both. */

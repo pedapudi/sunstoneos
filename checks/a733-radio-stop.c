@@ -80,7 +80,7 @@ static void bluetooth_cases(void)
         assert(sunxi_sdio_submit(&r.radio.host,&request,r.power.now+20000));
         unsigned commands=r.commands;uint64_t deadline=r.power.now+3000000;
         assert(a733_radio_platform_stop(&r.radio,&token,deadline));
-        assert(a733_radio_platform_live(&r.radio,&token,deadline)==A733_RADIO_INVALID);
+        {unsigned level=9;assert(a733_radio_platform_wake(&r.radio,&token,deadline,&level)==A733_RADIO_INVALID&&level==9);}
         for(unsigned i=0;i<500;++i)assert(stop_step()==A733_RADIO_PENDING);
         assert(r.radio.stop_phase==1&&r.radio.stop_completed&&r.radio.stop_result.response==0x7a);
         assert(r.commands==commands+1&&r.radio.stage==RSTAGE_READY&&!r.radio.peer_stopped);
@@ -227,6 +227,7 @@ int main(void)
     assert(!a733_radio_platform_bluetooth(&r.radio,&wake));
     for(unsigned off=0;off<2;++off)for(unsigned stage=RSTAGE_ACQUIRE;stage<=RSTAGE_READY;++stage){
         if(!off&&stage>=RSTAGE_POWER_ON&&stage<=RSTAGE_VERIFY_RAILS)continue;
+        if(stage==RSTAGE_ADMIT)continue; /* No longer entered. */
         startup(stage,off);
         unsigned commands=r.commands,enabled=!!(r.power.pmic[0x21]&4);
         struct a733_radio_borrow token={0};uint64_t deadline=r.power.now+3000000;

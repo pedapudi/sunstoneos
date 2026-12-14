@@ -64,10 +64,10 @@ int board_radio_client_poll(struct board_radio *r) { (void)r; ABSENT("radio clie
 int board_radio_client_result(const struct board_radio *r, unsigned *bytes) { (void)r; (void)bytes; ABSENT("radio result"); }
 int board_radio_owner_wait(struct board_radio *r, uint64_t caller_limit) { (void)r; (void)caller_limit; ABSENT("radio owner wait"); }
 int board_radio_client_wait(struct board_radio *r) { (void)r; ABSENT("radio client wait"); }
-enum board_radio_result board_radio_stop_result(struct board_radio *r, enum a733_radio_session_result s)
+enum board_radio_result board_radio_stop_result(struct board_radio *r, enum a733_radio_state s)
 { (void)r; (void)s; ABSENT("radio stop result"); }
-enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session *s) { (void)s; ABSENT("radio session poll"); }
-int a733_radio_session_stop(struct a733_radio_session *s, uint64_t deadline) { (void)s; (void)deadline; ABSENT("radio session stop"); }
+enum a733_radio_state a733_radio_poll(struct a733_radio *s) { (void)s; ABSENT("radio session poll"); }
+int a733_radio_stop(struct a733_radio *s, uint64_t deadline) { (void)s; (void)deadline; ABSENT("radio session stop"); }
 int board_radio_watchdog(struct board_radio *r, uint64_t *progress, uint64_t *deadline)
 { (void)r; (void)progress; (void)deadline; ABSENT("radio watchdog"); }
 /* The radio quiesce's expiry records the radio's trail (apps/os/radio.c); there is no radio here and no trail. */

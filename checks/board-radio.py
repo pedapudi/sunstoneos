@@ -41,7 +41,7 @@ def main():
         dependencies.update(ROOT / path for path in [
             'apps/board/radio.c', 'apps/board/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/board/identity.h',
             'checks/board-radio.c', 'checks/board-radio-session.c', 'network/sockring.c', 'network/sockring.h',
-            'drivers/net/a733_radio_session.c', 'include/a733_radio_session.h',
+            'drivers/net/a733_radio.c', 'include/a733_radio.h',
             'drivers/net/aic8800_sdio_transport.c', 'include/aic8800_sdio_transport.h',
             'drivers/net/a733_radio_entropy.c', 'include/a733_radio_entropy.h',
             'drivers/net/a733_radio_platform.c', 'include/a733_radio_platform.h',
@@ -118,7 +118,7 @@ def main():
             run(name + '-link', [a.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections',
                 str(obj), str(digest_object), *(producers if name != 'board-radio-session' else []), '-o', str(artifact)])
             artifacts.append(artifact)
-        for index, source in enumerate(['apps/board/radio.c', 'drivers/net/a733_radio_session.c',
+        for index, source in enumerate(['apps/board/radio.c', 'drivers/net/a733_radio.c',
                                         'drivers/net/aic8800_sdio_transport.c',
                                         'drivers/net/a733_radio_entropy.c','drivers/net/a733_radio_platform.c','drivers/net/a733_radio_result.c']):
             artifact = out / ('native-' + str(index) + '.o')

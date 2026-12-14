@@ -44,7 +44,7 @@ static a733_rail_mask_t rail_scope(enum a733_radio_rail rail)
 }
 int a733_radio_platform_rails(const struct a733_radio_platform_config *c,a733_rail_mask_t *out)
 {
-    if(!c||!out||!c->owner||!c->handoff||!c->deadline_us||c->lifetime_deadline_us<c->deadline_us||!c->topology.identity||
+    if(!c||!out||!c->owner||!c->handoff||!c->deadline_us||!c->topology.identity||
         c->topology.vbat!=A733_RADIO_DCDC1||c->topology.pg!=A733_RADIO_BLDO5||c->topology.pm!=A733_RADIO_CLDO1||
         (c->topology.vddio!=A733_RADIO_BLDO5&&c->topology.vddio!=A733_RADIO_CLDO1))return 0;
     *out=rail_scope(c->topology.vbat)|rail_scope(c->topology.pg)|rail_scope(c->topology.pm)|rail_scope(c->topology.vddio);
@@ -63,13 +63,13 @@ int a733_radio_platform_scopes(const struct a733_radio_platform_config *c,a733_c
     }
     *out=shared;return 1;
 }
-#define ABORT_US 2000000u /* The failure shutdown has this long, within the lifetime. */
+#define ABORT_US 2000000u /* The failure shutdown has this long. */
 static int supply_live(struct a733_radio_platform *p);
 static int abort_possible(struct a733_radio_platform *p)
 {
     if(p->fault||p->stop_requested||p->aborting||p->abort_done||!(p->power_on||p->already_on)||
        p->stage<RSTAGE_SUPPLY_WAIT||p->stage>RSTAGE_READY||!p->pin_lease.id||
-       p->last_now+ABORT_US>p->config.lifetime_deadline_us||SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1||
+       SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1||
        a733_rail_status(p->rails,&p->rail)!=A733_RAIL_READY||
        a733_pmic_live(p->pmic,&p->pmic_lifetime)!=A733_PMIC_READY)return 0;
     return 1;
@@ -104,21 +104,20 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
     p->fault=1;
     if(p->host.initialized)sunxi_sdio_stop(&p->host,SUNXI_SDIO_IO_ERROR);
     if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
+    /* The module's state is uncertain: the radio keeps its own clock and rail leases, so that no other client changes
+     * SDC1's clocks or BLDO5 under it. Other holders of the shared clock registry and rail ledger are unaffected. */
     if(p->clock.id&&!p->retained) {
-        enum a733_clock_result r=a733_clock_retain(p->clocks,&p->clock);
+        enum a733_clock_result r=a733_clock_retain_token(p->clocks,&p->clock);
         if(r!=A733_CLOCK_BUSY)p->retained=1;
     }
-    if(p->rail.id&&!p->rail_retained) {
-        enum a733_rail_result r=a733_rail_retain(p->rails,&p->rail);
-        if(r!=A733_RAIL_BUSY)p->rail_retained=1;
-    }
+    if(p->rail.id)p->rail_retained=1;
     return A733_RADIO_RETAINED;
 }
 #define fail(p) fail_at((p),(unsigned)__LINE__,SUNSTONE_CRUMB_HERE(),1)
 static int observe(struct a733_radio_platform *p)
 {
     uint64_t now;
-    return SS_STACK_LOAD(a733_radio_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)==1&&a733_deadline_admit(now,&p->last_now,p->config.lifetime_deadline_us);
+    return SS_STACK_LOAD(a733_radio_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)==1&&a733_monotonic_advance(now,&p->last_now);
 }
 static int timely(struct a733_radio_platform *p)
 {return observe(p)&&p->last_now<p->deadline;}
@@ -126,7 +125,7 @@ static int timely(struct a733_radio_platform *p)
 static int observe_owned(struct a733_radio_platform *p)
 {
     uint64_t now;
-    return SS_STACK_LOAD(a733_radio_platform_ops.now_owned, p->ops.now_owned)(p->cookie,&now)==1&&a733_deadline_admit(now,&p->last_now,p->config.lifetime_deadline_us);
+    return SS_STACK_LOAD(a733_radio_platform_ops.now_owned, p->ops.now_owned)(p->cookie,&now)==1&&a733_monotonic_advance(now,&p->last_now);
 }
 static enum a733_radio_platform_result finish(struct a733_radio_platform *p,enum a733_radio_platform_result r)
 {
@@ -460,7 +459,7 @@ int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_rad
     struct a733_pins *pins,struct a733_rail_leases *rails,struct a733_pmic *pmic)
 {
     a733_clock_mask_t shared;
-    if(!p||p->initialized||!c||!o||!o->now_us||!o->current||!o->admit||!o->enter||!o->leave||
+    if(!p||p->initialized||!c||!o||!o->now_us||!o->current||!o->enter||!o->leave||
         !o->retain||!o->read||!o->write||!o->barrier||!o->dma_sync!=!o->dma||!o->read_owned!=!o->write_owned||!clocks||!clocks->initialized||!pins||!pins->initialized||!rails||rails->self!=rails||rails->binding.clocks!=clocks||!pmic||
         !a733_radio_platform_scopes(c,&shared)||!c->card.supported_ocr||
         (c->card.supported_ocr&~UINT32_C(0x00300000))||!c->card.command_timeout||!c->card.ready_poll_interval||
@@ -561,13 +560,7 @@ static enum a733_radio_platform_result metadata(struct a733_radio_platform *p)
         if(r==A733_RAIL_BUSY)return A733_RADIO_BUSY;
         if(r==A733_RAIL_PENDING)return A733_RADIO_PENDING;
         if(r!=A733_RAIL_READY)return fail(p);
-        p->stage=RSTAGE_ADMIT;return A733_RADIO_PENDING;
-    }
-    if(p->stage==RSTAGE_ADMIT) {
-        int r=SS_STACK_LOAD(a733_radio_platform_ops.admit, p->ops.admit)(p->cookie,&p->config,&p->clock);
-        if((r!=0&&r!=1)||!timely(p))return fail(p);
-        if(r==1)p->stage=RSTAGE_RAILS;
-        return A733_RADIO_PENDING;
+        p->stage=RSTAGE_RAILS;return A733_RADIO_PENDING;
     }
     if(p->stage==RSTAGE_RAILS) {
         int r=supply_poll(p);
@@ -873,7 +866,7 @@ int a733_radio_platform_shutdown(struct a733_radio_platform *p,const struct a733
     int ok=!p->fault&&!p->stop_requested&&SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1&&p->stage==RSTAGE_READY&&token->generation&&
         token->generation==p->borrower.generation&&token->owner==p->borrower.owner&&
         p->host.state==SUNXI_SDIO_READY&&p->card.state==SDIO_CARD_READY&&observe(p)&&
-        deadline>p->last_now&&deadline<=p->config.lifetime_deadline_us;
+        deadline>p->last_now;
     if(ok){p->deadline=deadline;p->stage=RSTAGE_SHUTDOWN_PM1;}
     (void)finish(p,A733_RADIO_PENDING);return ok;
 }
@@ -883,7 +876,7 @@ int a733_radio_platform_stop(struct a733_radio_platform *p,const struct a733_rad
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
     int ok=SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1&&token->generation==p->borrower.generation&&
-        token->owner==p->borrower.owner&&deadline&&deadline<=p->config.lifetime_deadline_us;
+        token->owner==p->borrower.owner&&deadline;
     if(ok){
         /* Admission closes even if the clock or existing lifetime has failed.
          * That failure must not obtain the legacy fresh abort allowance. */
@@ -1128,7 +1121,7 @@ enum a733_radio_platform_result a733_radio_platform_poll(struct a733_radio_platf
         if(!health)return finish(p,A733_RADIO_BUSY);
     }
     enum a733_radio_platform_result result;
-    if(p->stage==RSTAGE_ACQUIRE||p->stage==RSTAGE_RESERVE_RAILS||p->stage==RSTAGE_WAIT_RAILS||p->stage==RSTAGE_ADMIT||p->stage==RSTAGE_RAILS||p->stage==RSTAGE_PINS||
+    if(p->stage==RSTAGE_ACQUIRE||p->stage==RSTAGE_RESERVE_RAILS||p->stage==RSTAGE_WAIT_RAILS||p->stage==RSTAGE_RAILS||p->stage==RSTAGE_PINS||
         p->stage==RSTAGE_POWER_ON||p->stage==RSTAGE_POWER_WAIT||p->stage==RSTAGE_VERIFY_RAILS||p->stage==RSTAGE_SUPPLY_WAIT||p->stage==RSTAGE_ENABLE_MODULE||p->stage==RSTAGE_MODULE_SETTLE)result=metadata(p);
     else {
         int live=clock_live(p);
@@ -1146,7 +1139,8 @@ int a733_radio_platform_borrow(struct a733_radio_platform *p,uint64_t owner,
     int ok=!p->fault&&!p->stop_requested&&SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1&&p->stage==RSTAGE_READY&&!p->borrower.generation&&
         p->host.state==SUNXI_SDIO_READY&&p->card.state==SDIO_CARD_READY;
     if(ok&&!observe(p)){fail(p);ok=0;}
-    if(ok){p->borrower=(struct a733_radio_borrow){p->clock.id,owner};*out=p->borrower;*card=&p->card;}
+    /* The bring-up's bound (config.deadline_us) ends here: each host request the borrower submits carries its own. */
+    if(ok){p->borrower=(struct a733_radio_borrow){p->clock.id,owner};*out=p->borrower;*card=&p->card;p->deadline=A733_RADIO_NO_DEADLINE;}
     (void)finish(p,A733_RADIO_PENDING);return ok;
 }
 static enum a733_radio_platform_result live_proof(struct a733_radio_platform *p,
@@ -1167,7 +1161,7 @@ static enum a733_radio_platform_result live_proof(struct a733_radio_platform *p,
         if(stopping&&p->host.deadline&&p->last_now>=p->host.deadline)return finish(p,fail(p));
         if(deadline!=p->deadline)return finish(p,A733_RADIO_INVALID);
     }
-    if(deadline<=p->last_now||deadline>p->config.lifetime_deadline_us)return finish(p,A733_RADIO_INVALID);
+    if(deadline<=p->last_now)return finish(p,A733_RADIO_INVALID);
     p->deadline=deadline;
     int live=clock_live(p),held=0;
     if(live<0)return finish(p,fail(p));if(!live)return finish(p,A733_RADIO_BUSY);
@@ -1180,21 +1174,24 @@ static enum a733_radio_platform_result live_proof(struct a733_radio_platform *p,
     if(p->pins->failed||!timely(p))return finish(p,fail(p));
     return finish(p,A733_RADIO_READY);
 }
-enum a733_radio_platform_result a733_radio_platform_live(struct a733_radio_platform *p,
-    const struct a733_radio_borrow *token,uint64_t deadline)
-{return live_proof(p,token,deadline,0);}
 enum a733_radio_platform_result a733_radio_platform_stop_held(struct a733_radio_platform *p,
     const struct a733_radio_borrow *token)
 {return p?live_proof(p,token,p->stop_deadline,1):A733_RADIO_INVALID;}
+/* The borrower's token on a ready, running platform, with an operation deadline still ahead. */
+static int borrowed(struct a733_radio_platform *p,const struct a733_radio_borrow *token,uint64_t deadline)
+{
+    return !p->fault&&!p->stop_requested&&p->stage==RSTAGE_READY&&
+        SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1&&token->generation&&
+        token->generation==p->borrower.generation&&token->owner==p->borrower.owner&&observe(p)&&deadline>p->last_now;
+}
 enum a733_radio_platform_result a733_radio_platform_wake(struct a733_radio_platform *p,
     const struct a733_radio_borrow *token,uint64_t deadline,unsigned *level)
 {
     if(!p||!p->initialized||!output_disjoint(p,level,sizeof(*level))||
         !a733_ranges_disjoint(token,sizeof(*token),level,sizeof(*level)))return A733_RADIO_INVALID;
-    enum a733_radio_platform_result live=a733_radio_platform_live(p,token,deadline);
-    if(live!=A733_RADIO_READY)return live;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return A733_RADIO_BUSY;
+    if(!borrowed(p,token,deadline))return finish(p,p->fault?fail(p):A733_RADIO_INVALID);
     uint32_t value;
     enum a733_pins_result r=a733_pins_read_inputs_banked(p->pins,&p->pin_lease,A733_PIN_M,1,&value,deadline);
     if(!timely(p))return finish(p,fail(p));
@@ -1207,10 +1204,9 @@ enum a733_radio_platform_result a733_radio_platform_bluetooth_wake(struct a733_r
 {
     if(!p||!p->initialized||!p->bluetooth.authority||!output_disjoint(p,level,sizeof(*level))||
         !a733_ranges_disjoint(token,sizeof(*token),level,sizeof(*level)))return A733_RADIO_INVALID;
-    enum a733_radio_platform_result live=a733_radio_platform_live(p,token,deadline);
-    if(live!=A733_RADIO_READY)return live;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return A733_RADIO_BUSY;
+    if(!borrowed(p,token,deadline))return finish(p,p->fault?fail(p):A733_RADIO_INVALID);
     uint32_t value;
     enum a733_pins_result r=a733_pins_read_inputs_banked(p->pins,&p->pin_lease,A733_PIN_M,16,&value,deadline);
     if(!timely(p))return finish(p,fail(p));if(r==A733_PINS_BUSY)return finish(p,A733_RADIO_BUSY);

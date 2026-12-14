@@ -379,7 +379,7 @@ int main(int argc,char **argv)
     }
     if(!strcmp(argv[2],"window")) {
         /* The board's receive ownership: the session's management stage drives the transport only through the
-         * dispatcher, discards ordinary data and drains events and diagnostic records, as a733_radio_session.c and
+         * dispatcher, discards ordinary data and drains events and diagnostic records, as a733_radio.c and
          * apps/board/radio.c do. */
         assert(aic8800_dispatch_init(&dispatcher,&transport));window=1;
         /* window-events: the board's interrupt mode. The owner polls only when the transport reports work or the

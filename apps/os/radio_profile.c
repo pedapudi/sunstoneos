@@ -40,6 +40,6 @@ int os_radio_profile_runtime(struct board_radio_profile *out,const struct board_
     for(unsigned i=0;i<sizeof(out->platform_evidence);++i)evidence|=out->platform_evidence[i];
     if(!evidence)memcpy(out->platform_evidence,&boot->generation,sizeof(boot->generation));
     out->platform.deadline_us=out->ce.deadline_us=out->bootstrap_deadline_us=now_us+OS_RADIO_BOOTSTRAP_US;
-    out->platform.lifetime_deadline_us=out->client_deadline_us=out->startup_deadline_us=OS_NO_DEADLINE_US;
+    out->client_deadline_us=out->startup_deadline_us=OS_NO_DEADLINE_US;
     return 1;
 }

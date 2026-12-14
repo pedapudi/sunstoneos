@@ -25,7 +25,7 @@ _Static_assert(sizeof(struct board_radio_profile)==BOARD_RADIO_PROFILE_BYTES &&
 _Static_assert(offsetof(struct board_radio_profile,platform)==184 &&
     offsetof(struct a733_radio_platform_config,handoff)==8 &&
     offsetof(struct a733_radio_platform_config,deadline_us)==16 &&
-    offsetof(struct a733_radio_platform_config,lifetime_deadline_us)==24 &&
+    offsetof(struct a733_radio_platform_config,reserved)==24 &&
     offsetof(struct board_radio_profile,ce)==336 && offsetof(struct a733_ce_config,handoff)==8 &&
     offsetof(struct a733_ce_config,deadline_us)==24 &&
     offsetof(struct board_radio_profile,bootstrap_deadline_us)==1232 &&

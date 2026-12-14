@@ -57,7 +57,7 @@ static void radio_quiesce_refuse(uint32_t value)
     if(!os_radio_quiesce_fault(value,SUNSTONE_CRUMB_HERE()))
         board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x901u,value,SUNSTONE_CRUMB_HERE());
 }
-static enum board_radio_result radio_terminal_result(struct board_radio *r,enum a733_radio_session_result result)
+static enum board_radio_result radio_terminal_result(struct board_radio *r,enum a733_radio_state result)
 {
     enum board_radio_result terminal=board_radio_stop_result(r,result);
     os_radio_scan_step(r,(int)terminal);
@@ -77,7 +77,7 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     if(!os_radio_quiesce_requested())return 0;
     if(os_quiesce_result(&radio_quiesce)!=OS_QUIESCE_PENDING){
         if(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT)
-            (void)radio_terminal_result(r,A733_SESSION_RETAINED);
+            (void)radio_terminal_result(r,A733_STATION_FAILED);
         return 2;
     }
     if(!shutdown_started){
@@ -90,25 +90,25 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
             if(!os_radio_failure_closed(r)){
                 radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
                     r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
-                (void)radio_terminal_result(r,A733_SESSION_RETAINED);return 2;
+                (void)radio_terminal_result(r,A733_STATION_FAILED);return 2;
             }
             /* The module is off: the networks read from the volume leave memory with it. */
             os_wifi_card_release();os_quiesce_complete(&radio_quiesce);return 2;
         }
         /* Bluetooth's UART1 closes before the module loses power; a retained port leaves its own fault record. */
         if(os_bluetooth_closed&&!os_bluetooth_closed())return 1;
-        if(!a733_radio_session_stop(&r->session,deadline)){
-            radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_SESSION_RETAINED);return 2;
+        if(!a733_radio_stop(&r->session,deadline)){
+            radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_STATION_FAILED);return 2;
         }
         shutdown_started=1;
     }
-    enum a733_radio_session_result stopped=a733_radio_session_poll(&r->session);
-    if(stopped==A733_SESSION_RETAINED||stopped==A733_SESSION_INVALID){
+    enum a733_radio_state stopped=a733_radio_poll(&r->session);
+    if(stopped==A733_STATION_FAILED||stopped==A733_STATION_INVALID){
         radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
             r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
         (void)radio_terminal_result(r,stopped);return 2;
     }
-    if(stopped==A733_SESSION_DOWN){
+    if(stopped==A733_STATION_DOWN){
         if(radio_terminal_result(r,stopped)!=BOARD_RADIO_DOWN){
             radio_quiesce_refuse(0x908u);return 2;
         }

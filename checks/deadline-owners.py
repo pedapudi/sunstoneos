@@ -72,7 +72,7 @@ CHECK_INPUTS = ['apps/os', 'apps/board', 'runtime/deadline.c', 'include/sunstone
                 'include/sunstone_deadline_slot.h', 'apps/os/image-tables.c', 'tools/gate_images.py',
                 'cmake/sunstone-image.cmake', 'drivers/dma/dma_service.c', 'drivers/gpu/gpu_queue.c',
                 'drivers/gpu/pvr_gpu_service.c', 'drivers/net/a733_radio_events.c', 'drivers/net/aic8800_netdev.c',
-                'drivers/net/a733_radio_session.c', 'network', 'drivers/npu/npu_runtime_queue.c', 'drivers/npu/npu_service.c',
+                'drivers/net/a733_radio.c', 'network', 'drivers/npu/npu_runtime_queue.c', 'drivers/npu/npu_service.c',
                 'drivers/npu/a733_npu_runtime.c', 'platform/a733/dma_pool_session.c', 'runtime/bg_load.c',
                 'apps/latency/workload.c', 'runtime/latency.c']
 OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'

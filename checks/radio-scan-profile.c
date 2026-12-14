@@ -32,7 +32,7 @@ int main(int argc,char **argv)
     /* The runtime form: what board_radio_profile_runtime makes of the upload (version 7, deadlines set). */
     f.version=BOARD_RADIO_PROFILE_SCAN_VERSION;
     f.platform.handoff=f.ce.handoff=9;f.platform.deadline_us=f.bootstrap_deadline_us=40000000;
-    f.platform.lifetime_deadline_us=59990000;f.startup_deadline_us=50000000;
+    f.startup_deadline_us=50000000;
     assert(board_radio_profile_scan_only(&f));
     /* The stage limit rides in the first reserved network byte: valid up to identity, only on scan-only profiles. */
     assert(board_radio_profile_stage_limit(&f)<=BOARD_RADIO_STAGE_SERVE);
