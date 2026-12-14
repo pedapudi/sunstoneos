@@ -23,7 +23,6 @@ tools/training-record.py
 tools/card_recovery.py
 tools/boot_chain.py
 tools/a733-crumbs.py
-tools/vendor-mbus.py
 patches/sunxi-a733-sram.patch
 boot/a733/launch-survey.S
 boot/a733/rearm-stage2.S

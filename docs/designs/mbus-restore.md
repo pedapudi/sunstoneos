@@ -42,7 +42,7 @@ MBUS clocks the memory-bus fabric between the DRAM controller and the bus master
 
 In the OS image the fabric is a compile-time constant: `A733_BOARD_FABRIC` in `include/a733_board.h` names MBUS `0x81000000` at 600,000,000 Hz, and the clock provider holds that word shared for every bus client. The standalone images that compared a session's fabric record with the live MBUS word were deleted with the session on 2026-12-13.
 
-[`tools/vendor-mbus.py`](../../tools/vendor-mbus.py) rewrote a session's fabric record that named the ROM's word and rate to boot0's. Every producer of such records is deleted, so it has no caller.
+`tools/vendor-mbus.py`, which rewrote such a record's ROM word and rate to boot0's, was deleted with the last of its callers.
 
 A frozen bundle keeps its own image, which runs at 400 MHz after a ROM return. The frozen sets that name `0x84000000` are listed in `mbus-restore-board-qualification`.
 
