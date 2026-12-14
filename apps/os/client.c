@@ -11,6 +11,7 @@
 #include "sunstone_usb_service.h"
 #include <string.h>
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *);
+static int usb_stop_fault(unsigned detail,unsigned value);
 static struct os_quiesce usb_quiesce={
     .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step,
     .device=OS_QUIESCE_DEVICE(OS_SERVICE_USB_HOST)
@@ -31,6 +32,23 @@ static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
     /* A parked application releases nothing: the service ends its pending requests and returns its borrowed serial and
      * camera pages on its behalf (apps/os/usb-service.c os_usb_service_dispatch), as ss_finish asks of a finishing one. */
     if(os_application_stopped())os_usb_service_retire();
+    /* A host that failed outside the stop has contained itself (board_host_task: a733_usb2_native_lost, then the result
+     * 2) and its task is suspended, so there is nothing of it to wait on. Only the Type-C stop is left: the reset must not
+     * land on a transfer to the FUSB302, which a warm reset does not power-cycle. The step requests it, waits only for it
+     * (S_TWI1 idle after a STOP, or contained), and completes; a failed Type-C stop is recorded as at step 6. */
+    if(atomic_load_explicit(&board.result,memory_order_acquire)==2){
+        const uint64_t deadline=os_stop_deadline_us();
+        if(!deadline)return OS_QUIESCE_PENDING;
+        if(a733_typec_native_stop_request(&board.typec,deadline)!=1){(void)usb_stop_fault(0x804,1);return os_quiesce_result(q);}
+        const int typec=a733_typec_native_stop_result(&board.typec);
+        if(!typec){
+            if(board.handles[2])xTaskNotifyGive(board.handles[2]);
+            if(board.handles[3])xTaskNotifyGive(board.handles[3]);
+            return OS_QUIESCE_PENDING;
+        }
+        if(typec<0){(void)usb_stop_fault(0x804,2);return os_quiesce_result(q);}
+        os_quiesce_complete(q);return OS_QUIESCE_DONE;
+    }
     if(board.handles[4])xTaskNotifyGive(board.handles[4]);
     return os_quiesce_result(q);
 }
