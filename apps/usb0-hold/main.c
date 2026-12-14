@@ -2,7 +2,8 @@
  * "The OS host channel and console"). The image links neither the radio nor the SSH service: the console and its
  * command table are in every image. The result is the seconds it held.
  *
- * It holds until the OS stops (a console command, apps/os/ssh-info.c).
+ * It holds until the OS stops: a `reboot`, `reboot usb` or `halt` command over the console (apps/os/ssh-info.c), which
+ * is how the host ends a run.
  *
  * One application request, USB0_HOLD_STALL (header-only, no payload), makes it stop reporting progress after its reply:
  * the supervisor then refuses WDT0's renewal, as for any application that hangs, and the board resets by the watchdog.
@@ -35,8 +36,8 @@ void usb0_hold_main(void)
             const struct ss_host_reply reply = {.version = 1, .state = 1};
             if (ss_host_send(&reply) != 1) ss_fail(3);
             /* A hang, not a sleep: a wait would register a certified blocked wait, which the supervisor accepts as
-             * healthy until the session's end, and a session with no end has none (apps/os/services.c). Spinning
-             * without a wait or a report lets the application's window lapse, so renewal stops. */
+             * healthy for as long as it lasts (apps/os/services.c). Spinning without a wait or a report lets the
+             * application's window lapse, so renewal stops. */
             if (request.op == USB0_HOLD_STALL)
                 for (;;) __asm__ volatile("yield" ::: "memory");
         }

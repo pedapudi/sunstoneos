@@ -4,8 +4,7 @@
 #include "os-services.h"
 
 extern int os_stop_requested(void);
-extern int os_cpu_return_failing(void);
-/* Weak: the host checks of the returning lifetime link no resident stop. */
+/* Weak: the host checks of the quiesce classes link no stop. */
 extern int os_stop_resident(void) __attribute__((weak));
 static struct os_quiesce *owners;
 static atomic_flag registration = ATOMIC_FLAG_INIT;
@@ -57,10 +56,10 @@ void os_quiesce_complete(struct os_quiesce *q)
     unsigned expected=OS_QUIESCE_PENDING;
     (void)atomic_compare_exchange_strong_explicit(&q->result,&expected,OS_QUIESCE_DONE,memory_order_acq_rel,memory_order_acquire);
 }
-/* A resident stop holds every owner's failure for its record and goes on to its ending (apps/os/cpu-return.c), except
- * an owner it leaves running (os_quiesce_exclude), whose failure is as outside a stop. */
+/* A stop holds every owner's failure for its record and goes on to its ending (apps/os/cpu-return.c), except an owner
+ * it leaves running (os_quiesce_exclude), whose failure is as outside a stop. */
 int os_quiesce_stopping(const struct os_quiesce *q)
-{return os_cpu_return_failing()||os_quiesce_requested(q)||(resident_stop()&&!skipped(q));}
+{return os_quiesce_requested(q)||(resident_stop()&&!skipped(q));}
 int os_quiesce_recorded(const struct os_quiesce *q)
 {return atomic_load_explicit(&q->fault_state,memory_order_acquire)==2;}
 /* The first fault's record; a later one is still marked recorded, so it leaves no gap in the numbers. own_site: note

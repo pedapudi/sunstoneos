@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Decode and classify the OS NPU client's report.
 
-USB0 operation 6 of an integrated OS image whose session grants the NPU
-answers with the 104-byte report of apps/os/npu.h and no frame header. Other
-sessions stop USB0 on this operation. This module opens no device;
+USB0 operation 6 of an OS image answers with the 104-byte report of
+apps/os/npu.h and no frame header. This module opens no device;
 tools/check-a733-os-supervised.py requests the report once after its capture
 for an image whose link check records the NPU profile.
 
@@ -34,11 +33,8 @@ FIELDS = ('magic', 'version', 'bytes', 'finished', 'epoch', 'generation', 'model
 LAYOUT = '<4I2Q10I'
 
 
-def decode(raw, epoch, generation, never_started=False):
-    """The report's fields; raises ValueError for another layout or session.
-
-    never_started accepts finished=2, the report of a failure return before the
-    NPU service ran (apps/os/npu.h): stopped=1, retained=0, nothing else set."""
+def decode(raw, epoch, generation):
+    """The report's fields; raises ValueError for another layout or boot."""
     raw = bytes(raw)
     if len(raw) != REPORT_BYTES:
         raise ValueError('NPU report size differs.')
@@ -48,13 +44,7 @@ def decode(raw, epoch, generation, never_started=False):
     if (r['magic'], r['version'], r['bytes']) != (MAGIC, 1, REPORT_BYTES):
         raise ValueError('Not an NPU report.')
     if (r['epoch'], r['generation']) != (epoch, generation):
-        raise ValueError('NPU report names another session.')
-    if never_started and r['finished'] == 2:
-        if (r['stopped'], r['retained']) != (1, 0) or any(r[k] for k in FIELDS[6:] if k not in ('retained', 'stopped')) \
-                or any(raw[72:]):
-            raise ValueError('A never-started NPU report carries results or retention.')
-        r['mode'] = 'never-started'
-        return r
+        raise ValueError('NPU report names another boot.')
     flags = ('finished', 'refused', 'retained', 'stopped')
     if any(r[k] not in (0, 1) for k in flags):
         raise ValueError('Invalid NPU report flag.')
@@ -78,8 +68,6 @@ def classify(report):
     """One outcome per report; numerical mismatch never hides a retention."""
     if not report['finished']:
         return 'pending'
-    if report['finished'] == 2:
-        return 'never-started'
     if report['retained']:
         return 'retained'
     if report['mismatches']:

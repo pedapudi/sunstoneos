@@ -7,16 +7,19 @@
 #include <stdio.h>
 #include <sys/mman.h>
 struct board_application board;
-static void model_main(const struct ss_grant *grant){(void)grant;}
+static void model_main(void){}
 const struct ss_application ss_application={.name="model",.main=model_main};
 const unsigned os_npu_client_model=0;
-static struct os_session session;
 static char input[4]="abc",output[4],tensor_input[4],tensor_output[4];
 static unsigned loads,submits,ready,closed,waits,progresses,notifications;
 static jmp_buf ended;
-const struct os_session *os_session(void){return &session;}
 int os_npu_progress(void){++progresses;return 1;}
 int os_npu_open(void){return 1;}
+/* The open has constructed the runtime (apps/os/npu.c); the application uses the mailbox, not the queue. */
+int os_npu_client_await(void){return 1;}
+int os_npu_queued(void){return 0;}
+static const struct os_boot boot_record={.epoch=1,.generation=2,.ready=1};
+const struct os_boot *os_boot(void){return &boot_record;}
 int board_service_deadline_register(unsigned service){assert(service==OS_TASK_NPU);return 1;}
 int os_npu_wait(void){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);return 1;}
 void os_npu_publish_wakes(void){}
@@ -39,13 +42,8 @@ int os_npu_close(void){closed=1;return 1;}
 static unsigned reopens;
 int os_npu_reopen(void){assert(closed);closed=0;++reopens;return 1;}
 int board_live(void *v){assert(!v);return 1;}
-/* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
- * resident progress. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 void os_application_wake_main(void){}   /* the application's end wait (apps/os/application.c); no application runs here */
-int os_task_at_el1(void){return 1;}   /* the failure records are made as the NPU's own (EL1) tasks here */
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)value;(void)caller;assert(0);return 0;}
 void board_fail_note(uint32_t s,uint32_t v,const void *p){(void)s;(void)v;(void)p;assert(0);}

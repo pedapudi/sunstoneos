@@ -24,7 +24,7 @@ abi = module('ss_host_abi', ROOT / 'tools/sunstone_abi.py')
 memory_layout = module('ss_host_memory_layout', ROOT / 'tools/memory_layout.py')
 RESULT_MAGIC, RESULT_VERSION, RESULT_FINISHED = 0x31544c5553455241, 1, 1
 RESULT_FAILED, RESULT_PUBLISHED = 2, 3
-# struct ss_failure (include/sunstone_session.h)
+# struct ss_failure (include/sunstone_host.h)
 FAILURE = struct.Struct('<Q2I2Q2IQ')
 FAILURE_V1 = struct.Struct('<Q4IQ2IQ')
 FAILURE_MAGIC, FAILURE_VERSION = 0x3130454c49414653, 2
@@ -100,7 +100,7 @@ def decode_result(raw, epoch, generation):
     magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
     require((magic, version, capacity, actual, actual_generation, status) ==
             (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, generation, RESULT_FINISHED),
-            'Application result is incomplete or belongs to another session.')
+            'Application result is incomplete or belongs to another boot.')
     require(used <= len(raw) - RESULT.size, 'Application result payload exceeds capacity.')
     return raw[RESULT.size:RESULT.size + used]
 
@@ -108,7 +108,7 @@ def decode_result(raw, epoch, generation):
 def published_location(raw, epoch, generation, result_bytes=None):
     """(address, bytes) of the published record that the fixed record names (status PUBLISHED), or None when the fixed
     record holds a failure. The record lies below 4 GiB, where the runner's FEL reads reach; with result_bytes (the
-    session's) its size must be that capacity plus the header."""
+    application's ss_result_bytes) its size must be that capacity plus the header."""
     raw = bytes(raw)
     require(len(raw) == RESULT_FIXED_BYTES, 'The fixed result record is %d bytes.' % RESULT_FIXED_BYTES)
     magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
@@ -116,7 +116,7 @@ def published_location(raw, epoch, generation, result_bytes=None):
         return None
     require((magic, version, capacity, actual, actual_generation, status, used) ==
             (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, generation, RESULT_PUBLISHED, 16),
-            'The fixed result record publishes no record of this session.')
+            'The fixed result record publishes no record of this boot.')
     address, size = struct.unpack_from('<2Q', raw, RESULT.size)
     require(RESULT.size <= size and 0x40000000 <= address and address + size <= 1 << 32 and
             (result_bytes is None or size == RESULT.size + result_bytes),
@@ -127,13 +127,13 @@ def published_location(raw, epoch, generation, result_bytes=None):
 def decode_failure(raw, epoch, generation):
     """The record of a failure return: the fixed record with status FAILED and an ss_failure payload.
 
-    The generation is zero when the failure preceded the sealed session.
+    The generation is zero when the failure preceded the boot record.
     Returns the decoded fields and the payload bytes."""
     raw = bytes(raw)
     require(len(raw) >= RESULT.size, 'Truncated failure result.')
     magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
     require((magic, version, capacity, actual, status) == (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, RESULT_FAILED) and
-            actual_generation in (generation, 0), 'Failure result is absent or belongs to another session.')
+            actual_generation in (generation, 0), 'Failure result is absent or belongs to another boot.')
     require(used == FAILURE.size and used <= len(raw) - RESULT.size, 'Failure record has the wrong length.')
     payload = raw[RESULT.size:RESULT.size + used]
     magic, version = struct.unpack_from('<QI', payload)
@@ -176,22 +176,21 @@ def read_result(exchange, image, epoch, generation):
     return decode_result(raw, epoch, generation)
 
 
-WATCHDOG_MARKER, WATCHDOG_VERSIONS, CRUMB_RTC = 0x31544457534f5243, (2, 3), 0x07090000
-# How long the runner gives a bench run before it reclaims the board with `reboot usb` (tools/board.py Live.wait), for an
-# image whose marker carries no time of its own (version 3): the 60 s that sessions without a run bound had
-# (FLOOR_SECONDS of the removed tools/session_lifetime.py), which held the applications of the 2026-11-02 queue except
-# those that move hundreds of MiB.
-RUN_SECONDS = 60
+WATCHDOG_MARKER, CRUMB_RTC = 0x31544457534f5243, 0x07090000
+# The marker's size by version: version 2, another returning image's, holds its compiled lifetime in a fifth word;
+# version 4, the OS's, holds none, as an OS run has no length. Version 3, an earlier OS image's, is refused.
+WATCHDOG_BYTES = {2: 40, 4: 32}
+# The longest compiled lifetime a version 2 marker may hold: the board prefix's 32-bit seconds field.
+WATCHDOG_MAX_SECONDS = (1 << 32) - 1
 
 
 def watchdog_marker(image):
-    """{'mode', 'session_seconds'} of a returning image's watchdog, or None (apps/os/cpu-return.c).
+    """{'mode'} of an OS image's watchdog, {'mode', 'session_seconds'} of another returning image's, or None
+    (apps/os/cpu-return.c, apps/npu-finite/watchdog.c).
 
-    The host arms that WDT0 mode before launch. The image restarts it while it
-    runs, disarms it on its only normal return and records breadcrumbs in RTC
-    words (include/sunstone_crumb.h). A version 2 marker holds the image's
-    compiled run time; a version 3 marker holds none, and session_seconds is then
-    RUN_SECONDS."""
+    The host arms that WDT0 mode before launch. The image restarts it while it is live and records breadcrumbs in RTC
+    words (include/sunstone_crumb.h). A version 2 marker holds the image's compiled lifetime, which its own EL3 ends.
+    A version 4 marker, the OS's, holds none: the runner's own limit bounds the run (docs/board-runner.md)."""
     raw = Path(image).read_bytes() if isinstance(image, (str, Path)) else bytes(image)
     elf = ELFFile(io.BytesIO(raw))
     table = elf.get_section_by_name('.symtab')
@@ -199,18 +198,21 @@ def watchdog_marker(image):
              s['st_shndx'] != 'SHN_UNDEF'] if table else []
     if not found:
         return None
-    require(len(found) == 1 and found[0]['st_size'] == 40 and type(found[0]['st_shndx']) is int,
+    size = found[0]['st_size']
+    require(len(found) == 1 and size in WATCHDOG_BYTES.values() and type(found[0]['st_shndx']) is int,
             'Watchdog marker geometry differs.')
     section, address = elf.get_section(found[0]['st_shndx']), int(found[0]['st_value'])
     offset = address - section['sh_addr']
-    data = section.data()[offset:offset + 40]
-    require(section['sh_type'] == 'SHT_PROGBITS' and len(data) == 40, 'Watchdog marker has no image bytes.')
-    magic, version, mode, rtc, seconds = struct.unpack('<5Q', data)
-    if version == 3:
-        require(not seconds, 'A version 3 watchdog marker carries no lifetime.')
-        seconds = RUN_SECONDS
-    require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and version in WATCHDOG_VERSIONS and mode & 0xff0f == 1 and
-            1 <= mode >> 4 <= 11 and 1 <= seconds < 1 << 32, 'Watchdog marker differs.')
+    data = section.data()[offset:offset + size]
+    require(section['sh_type'] == 'SHT_PROGBITS' and len(data) == size, 'Watchdog marker has no image bytes.')
+    magic, version, mode, rtc = struct.unpack_from('<4Q', data)
+    require(version != 3, 'A version 3 watchdog marker belongs to an earlier OS image; rebuild the image.')
+    require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and WATCHDOG_BYTES.get(version) == size and
+            mode & 0xff0f == 1 and 1 <= mode >> 4 <= 11, 'Watchdog marker differs.')
+    if version == 4:
+        return {'mode': mode}
+    seconds, = struct.unpack_from('<Q', data, 32)
+    require(1 <= seconds <= WATCHDOG_MAX_SECONDS, 'Watchdog marker differs.')
     return {'mode': mode, 'session_seconds': seconds}
 
 

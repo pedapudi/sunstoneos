@@ -146,7 +146,11 @@ class CLI(unittest.TestCase):
         self.assertEqual((name, Path(path).read_bytes()), ('authorized_keys', self.authorized))
         name, _, path = check[check.index('--input', first + 1) + 1].partition('=')
         self.assertEqual((name, Path(path).read_bytes()), ('mode', b'bench-v1'))
-        self.assertEqual(check[check.index('--run-seconds') + 1], str(50 + 120 + 1 + 3 + 5))
+        # The runner's limit covers OS setup, radio startup, the login, the address fence and radio cleanup; check and
+        # submit carry the same plan.
+        for command in (check, submit):
+            self.assertEqual(command[command.index('--run-seconds') + 1], str(3 + 120 + 120 + 1 + 3))
+        self.assertNotIn('--run-us', check)
         self.assertEqual(check[3], 'check')
         self.assertEqual(submit[3], 'submit')
         self.assertEqual(submit[submit.index('--port') + 1], '3-3')

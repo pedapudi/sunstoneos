@@ -35,8 +35,8 @@ The caller must meet three conditions:
 - **It runs at EL1.** The task-privilege hook of the SMP port
   (`npu_service_task_privileged` in
   [patches/freertos-smp-privileged.patch](../patches/freertos-smp-privileged.patch))
-  starts the NPU, DMA and pool workers at EL1. In the board image
-  ([apps/board/main.c](../apps/board/main.c)), the hook also starts the tasks
+  starts the NPU, DMA and pool workers at EL1. In the OS image
+  ([apps/os/main.c](../apps/os/main.c)), the hook also starts the tasks
   that `board_application_task_privileged` selects, such as a board-test
   bundle's workload task, at EL1. At EL0 the first `DAIF` or PMU access traps, because
   `PMUSERENR_EL0` is zero, and the EL1 synchronous-exception handler panics.

@@ -64,7 +64,7 @@ static enum board_radio_result radio_terminal_result(struct board_radio *r,enum 
     os_radio_scan_step(r,(int)terminal);
     return terminal;
 }
-/* The owner bypasses ordinary board/session polling as soon as return is
+/* The owner bypasses ordinary board polling as soon as return is
  * requested. The accepted SDIO transfer drains while Bluetooth closes; only
  * its protocol release authorizes the shared module's physical shutdown. */
 /* docs/designs/failure-return-audit.md, "A faulted device service closes before it reports". The failure shutdown
@@ -163,7 +163,6 @@ void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsig
     os_quiesce_record(&radio_quiesce,0,SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
 }
 /* The board's own radio tasks are privileged by main.c; the network runs in the radio owner, so the service adds none. */
-int os_radio_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}
 /* The start entry runs at boot in every image. main.c declares the module's pins (banks G and M) with the board's
  * other pins; nothing here reads the profile or touches the module. */
 int os_radio_pins(struct a733_pin_handoff *pins){return pins!=NULL;}

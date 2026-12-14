@@ -8,11 +8,11 @@
 #include "a733_range.h"
 #include "a733_task_context.h"
 #include "task.h"
-#if SUNSTONE_USB_APP_ALIAS
+#if SUNSTONE_USB_OS_HOST
 #include "a733_usb_memory.h"
 _Static_assert(A733_XHCI_MEMORY_BYTES==A733_USB_MEMORY_PARENT_BYTES&&
     A733_XHCI_DATA_OFFSET==A733_USB_MEMORY_DATA_OFFSET&&
-    A733_XHCI_DATA_BYTES==A733_USB_MEMORY_DATA_BYTES,"USB application alias geometry");
+    A733_XHCI_DATA_BYTES==A733_USB_MEMORY_DATA_BYTES,"the OS USB arena geometry");
 #endif
 #if INCLUDE_xTaskGetSchedulerState != 1 || INCLUDE_xTaskGetCurrentTaskHandle != 1 || INCLUDE_xSemaphoreGetMutexHolder != 1
 #error "USB2 requires scheduler, current-task and mutex-owner APIs"
@@ -189,7 +189,7 @@ int a733_usb2_native_init(struct a733_usb2_native *n,const struct a733_usb2_plat
     if(!mappings(0x06a00000,0x8000,0))return 0;
     if(c->superspeed&&(!mappings(0x06c01000,4096,0)||!mappings(0x06c06000,8192,0)||
        !mappings(0x06c80000,0x20000,0)||!mappings(0x06a0d000,4096,0)))return 0;
-#if SUNSTONE_USB_APP_ALIAS
+#if SUNSTONE_USB_OS_HOST
 #if defined(SUNSTONE_USB_LEDGER_MEMORY) && SUNSTONE_USB_LEDGER_MEMORY
     if(!a733_usb_memory_pool_valid(pool))return 0;
 #else
@@ -199,7 +199,7 @@ int a733_usb2_native_init(struct a733_usb2_native *n,const struct a733_usb2_plat
 #endif
     *n=(struct a733_usb2_native){.self=n,.locks=locks,.owner_task=task,.parent_pool=pool};
     if(!device_memory_acquire(pool,c->owner,A733_XHCI_MEMORY_BYTES,&n->parent,&n->backing))return 0;
-#if SUNSTONE_USB_APP_ALIAS
+#if SUNSTONE_USB_OS_HOST
     if(n->backing.cpu!=a733_usb_memory_parent_base()||n->backing.physical!=n->backing.cpu){
         device_memory_retain(pool,n->parent);return 0;
     }

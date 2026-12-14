@@ -51,11 +51,9 @@ boundaries: a short USB packet or negotiated maximum payload terminates a payloa
 The transport adapter supplies start and end markers through the fragment entry
 point.
 
-The optional [hardware JPEG consumer](usb-jpeg.md) gathers MJPEG payloads once
-into the existing decoder's contiguous input. Raw frame delivery retains the
-original USB buffers. The native camera owner can select MJPEG explicitly
-before starting; the JPEG demo uses that selection and refuses YUYV fallback.
-The default camera demo prefers VGA YUYV when available.
+Raw frame delivery retains the original USB buffers. The native camera owner can
+select MJPEG explicitly before starting. The default camera demo prefers VGA YUYV
+when available.
 
 The host test checks probe sizes, bandwidth selection, actual retained image
 bytes, detach ownership, overflow, malformed payloads and queue backpressure.

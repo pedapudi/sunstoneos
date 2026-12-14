@@ -15,7 +15,7 @@
 #undef os_stop_requested
 #include "sunstone_deadline.h"
 
-static unsigned stops,stop_done;
+static unsigned stops;
 static int returning;
 static uint32_t gic_control;
 static uint64_t phase;
@@ -25,10 +25,10 @@ enum a733_thermal_result event_stop(struct a733_thermal *driver,uint64_t until)
     assert(driver==&thermal.driver&&until>host_time_us());
     ++stops;return A733_THERMAL_STOPPED;
 }
-void os_cpu_return_thermal_done(void){++stop_done;}
 int os_stop_requested(void){return returning;}
-unsigned board_session_lifetime(void){return A733_LIFETIME_RETURN;}
-void board_service_progress(unsigned service){(void)service;abort();}
+/* The owner reports each completed step to the supervisor (BOARD_PROGRESS). */
+static unsigned progress;
+void board_service_progress(unsigned service){assert(service==OS_TASK_THERMAL);++progress;}
 
 static void interrupt(void *unused)
 {
@@ -56,6 +56,7 @@ static void test(void *unused)
     wait_until(phase+1000000);
     const unsigned wakes=clocks-1;
     printf("idle_wakes=%u reads=%u phase_us=%llu\n",wakes,reads,(unsigned long long)phase);
+    assert(progress>0);
     fflush(stdout);
 #ifndef THERMAL_EVENT_BASELINE
     assert(os_thermal_wake_record.errors==0);
@@ -80,7 +81,7 @@ static void test(void *unused)
     returning=1;
     assert(os_quiesce_step(NULL)==OS_QUIESCE_PENDING);
     wait_until(phase+1001000);
-    assert(stops==1&&stop_done==1&&os_quiesce_step(NULL)==OS_QUIESCE_DONE);
+    assert(stops==1&&os_quiesce_step(NULL)==OS_QUIESCE_DONE);
     unsigned before=clocks;wait_until(phase+1025000);assert(clocks==before);
     puts("PASS thermal owner: exact cadence, interrupt wake and quiesce stop");
 #else

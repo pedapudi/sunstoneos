@@ -12,7 +12,7 @@
  * ROM's pad sample. A resident reset goes to the card's first-stage gate,
  * which chooses FEL itself (docs/designs/card-boot.md), and the boards read
  * the input high (docs/board-wiring.md), as the EL3 resident admission
- * already allows (apps/os/boot.patch). */
+ * already allows (apps/os/boot.c). */
 #include "os.h"
 #include "../board/application.h"
 #include "a733_maintenance_watchdog_internal.h"

@@ -1,4 +1,4 @@
-"""One OS shell command over USB0 (SS_HOST_CONSOLE_OP, include/sunstone_session.h).
+"""One OS shell command over USB0 (SS_HOST_CONSOLE_OP, include/sunstone_host.h).
 
 An OS image whose session grants usb-device enumerates USB0 with the ROM's IDs 1f3a:efe8, because the host's access rule
 grants only those IDs on a board's port (tools/usb-access.py session_rule). bcdDevice 0x0100 tells it from the ROM's FEL
@@ -18,17 +18,23 @@ VENDOR, PRODUCT = 0x1f3a, 0xefe8
 OS_REVISION = '0100'    # apps/board/usb0_service.h USB0_BCD
 OUT_ENDPOINT, IN_ENDPOINT = 0x02, 0x81
 REQUEST = struct.Struct('<BBHIQ')       # struct ss_host_request (include/sunstone_app.h)
-FRAME = struct.Struct('<8I2Q16s')        # struct ss_host_frame (include/sunstone_session.h)
+FRAME = struct.Struct('<8I2Q16s')        # struct ss_host_frame (include/sunstone_host.h)
 REPLY_BYTES = 4096                       # the payload a reply may carry; the OS sends less when its page is smaller
 DRAIN_MS = 50                            # one IN read that finds nothing ends the drain
 
 
 def header_constant(name):
-    text = (ROOT / 'include/sunstone_session.h').read_text()
+    text = (ROOT / 'include/sunstone_host.h').read_text()
     return int(re.search(r'^#define %s (?:UINT32_C\()?(0x[0-9a-fA-F]+|[0-9]+)u?\)?' % name, text, re.M).group(1), 0)
 
 
 CONSOLE_OP, RUN = header_constant('SS_HOST_CONSOLE_OP'), header_constant('SS_HOST_CONSOLE_RUN')
+RESULT_OP, MEMORY_OP = header_constant('SS_HOST_RESULT_OP'), header_constant('SS_HOST_MEMORY_OP')
+# struct ss_result (include/sunstone_app.h): magic, version, bytes, epoch, generation, status, payload_bytes; the status
+# values of apps/os/host.py.
+RESULT_HEADER = struct.Struct('<7Q')
+RESULT_FINISHED, RESULT_FAILED = 1, 2
+POLL_S = 0.1
 LINE_MAX, REFUSED = header_constant('SS_HOST_CONSOLE_LINE_MAX'), header_constant('SS_HOST_REFUSED')
 RESET_REQUEST, FRAME_MAGIC = header_constant('SS_HOST_RESET_REQUEST'), header_constant('SS_FRAME_MAGIC')
 OUTPUT, DONE = 0, 1     # SS_HOST_CONSOLE_OUTPUT, SS_HOST_CONSOLE_DONE
@@ -138,6 +144,50 @@ def run(node, line, seconds, output=None, usb=None):
                 channel.reset()     # End the command; the next client would reset anyway.
         finally:
             channel.close()
+
+
+def result_status(channel, deadline):
+    """Poll SS_HOST_RESULT_OP until the OS reports its result ready (the application finished or failed) and return the
+    record's status (RESULT_FINISHED or RESULT_FAILED); None when DEADLINE (time.monotonic) passes first."""
+    while time.monotonic() < deadline:
+        channel.send(RESULT_OP, 0, RESULT_HEADER.size, 0, 0)
+        state, _, _, payload = channel.receive(RESULT_OP, deadline)
+        if state == REFUSED:
+            raise Refused(payload.decode(errors='replace'))
+        if state == DONE:
+            if len(payload) < RESULT_HEADER.size:
+                raise ValueError('The result reply is shorter than the record header.')
+            return RESULT_HEADER.unpack_from(payload)[5]
+        time.sleep(POLL_S)
+    return None
+
+
+def read_memory(channel, address, size, deadline):
+    """SIZE bytes at physical ADDRESS from a halted OS (SS_HOST_MEMORY_OP), one reply page at a time. Raises Refused when
+    the OS refuses (not halted, or memory it does not map as Normal)."""
+    data = bytearray()
+    while len(data) < size:
+        count = min(REPLY_BYTES, size - len(data))
+        channel.send(MEMORY_OP, 0, count, 0, address + len(data))
+        state, total, _, payload = channel.receive(MEMORY_OP, deadline)
+        if state == REFUSED:
+            raise Refused(payload.decode(errors='replace'))
+        if not payload or len(payload) != total or len(payload) > count:
+            raise ValueError('Memory reply of %d bytes for a %d-byte request.' % (len(payload), count))
+        data += payload
+    return bytes(data)
+
+
+def await_halt(channel, address, deadline):
+    """Wait until the OS has halted: it serves memory reads only then. ADDRESS is any word it maps (the result record)."""
+    while True:
+        try:
+            read_memory(channel, address, 8, deadline)
+            return
+        except Refused as error:
+            if 'halted' not in str(error) or time.monotonic() >= deadline:
+                raise
+        time.sleep(POLL_S)
 
 
 def request(node, op, seconds, usb=None):

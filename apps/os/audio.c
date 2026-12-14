@@ -1,7 +1,7 @@
 /* I2S microphone capture stream of the integrated OS image (docs/os-image.md,
  * apps/os/audio-stream.h). The stream task drives the DMA service's I2S0
- * receive stream with the I2S image's composition (apps/i2s/main.c) and
- * client protocol (apps/i2s/client.c): it copies each completed DMA period
+ * receive stream with the composition and client protocol of the deleted I2S
+ * image (docs/history/i2s-application-20261213.md): it copies each completed DMA period
  * once into the next free slot of the client's ring, returns the period, and
  * at a stop cancels and waits until the service reports CANCELED with its
  * reservations held. Before the next run it reaps and closes the stream, then
@@ -506,8 +506,6 @@ static int mask(void *cookie)
         if(time>=end||sunstone_deadline_wait_until(end-time<1000?end:time+1000)<0)return -1;
     }
 }
-int os_audio_task_privileged(void (*entry)(void *),void *context)
-{return (!context&&entry==os_audio_task)||a733_dma_pool_task_privileged(entry,context)==pdTRUE;}
 /* PB5, PB6 and PB8 join the board pin manager's authority; the stream leases them at its open. */
 int os_audio_pins(struct a733_pin_handoff *pins)
 {

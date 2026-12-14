@@ -98,16 +98,13 @@ for class in input serial camera; do
   cmake --build "$build/$class" --target "sunstone-a733-os-usb-$class" -j2
 done
 
-"$cfg" "$PWD" "$build/camera-jpeg" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON \
-  -DSUNSTONE_APPLICATION=usb-camera -DSUNSTONE_A733_OS_USB_JPEG=ON \
-  -DCMAKE_C_COMPILER=/usr/bin/clang-21 -DCMAKE_ASM_COMPILER=/usr/bin/clang-21 \
-  -DCMAKE_CXX_COMPILER=/usr/bin/clang++-21 -DPython3_EXECUTABLE="$py" \
-  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-cmake --build "$build/camera-jpeg" --target sunstone-a733-os-usb-camera -j2
-
 "$py" -B apps/usb-host/package.py --build-root "$build" \
   --output "$scratch/images"
 ```
+
+The `camera-jpeg` image's build option, `SUNSTONE_A733_OS_USB_JPEG`, was removed with the session
+(2026-12-13): its decoder took a JPEG session the OS no longer has. The tables keep its 2026-11 results.
+
 
 The package tool refuses an existing destination and verifies the native link
 record against each ELF hash. It also checks that the linked symbols contain

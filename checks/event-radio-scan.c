@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 
+/* A time the cases wait past: one second. */
 #define LIMIT UINT64_C(1000000)
 static unsigned scenario,finished,detail,wait_calls,wait_returns,live=1;
 static uint64_t finished_at;

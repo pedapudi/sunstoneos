@@ -117,12 +117,12 @@ static int at_top(void)
 void latency_main(void)
 {
     /* The thermal service publishes reduced load until its first fresh sensor
-     * set. Both it and the clock owner notify the application on readiness. */
-    const uint64_t ready_by = ss_counter_ticks() / 24u + SUNSTONE_LATENCY_RUN_US;
+     * set. Both it and the clock owner notify the application on readiness, so
+     * the wait has no bound of its own. */
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_counter_ticks() / 24u >= ready_by || ss_stop_requested()) ss_fail(0xb01);
+        if (ss_stop_requested()) ss_fail(0xb01);
         ss_progress();
-        ss_wait_until(ready_by);
+        ss_wait_until(UINT64_MAX);
     }
     if (!at_top()) ss_fail(0xb03);
 #ifdef SUNSTONE_LATENCY_FORCE_FAILURE

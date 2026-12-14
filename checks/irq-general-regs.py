@@ -83,8 +83,8 @@ import result_cache  # noqa: E402
 
 # The gate builds whose configuration sets SUNSTONE_IRQ_FP_UNSAVED; main refuses a GATE_RUNS that walks a different set.
 GATE_RUNS = [[
-    '--walk', '{build:sup}', '--walk', '{build:os-usb-ledger}',
-    '--walk', '{build:resident-stop}', '--walk', '{build:card-profile}', '--walk', '{build:ret-npu-load}',
+    '--walk', '{build:sup}', '--walk', '{build:os-all-services}', '--walk', '{build:os-usb-ledger}',
+    '--walk', '{build:card-profile}', '--walk', '{build:ret-npu-load}',
     '--walk', '{build:ret-gpu}', '--walk', '{build:ret-g2d}', '--walk', '{build:ret-latency}',
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',
     '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}',
@@ -98,7 +98,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'platform/a733-smp-cached/platform.c', 'platform/a733-smp-cached/irq_table.c',
                 'platform/a733-smp-cached/continue.S', 'kernel/scheduler', 'drivers', 'docs/driver-validation.md',
                 # the configuration chain that sets configSS_IRQ_SAVES_FP, and the builds the check discovers it in
-                'include/FreeRTOSConfig.h', 'platform/a733-storage-maintenance/FreeRTOSConfig.h',
+                'include/FreeRTOSConfig.h',
                 'apps/board/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
@@ -136,10 +136,8 @@ TASK_ONLY = {
     ('main_entry', 'a733-smp-cached-diagnostic.dir/application.c'): (
         ('a733-smp-cached-diagnostic.dir/application.c',), 'the cpu-rel-main task entry of the CPU reliability model '
         '(checks/cpu-reliability-model/application.c), which its init creates'),
-    ('task', 'apps/os/ssh.c'): (('apps/os/ssh.c',), 'the SSH service entry, passed to task creation or compared '
-        'with a proposed privileged task entry by os_ssh_task_privileged'),
-    ('interpreter', PY_SERVICE): ((PY_SERVICE,), 'the Python task entry passed to task creation and compared '
-        'by os_python_task_privileged'),
+    ('task', 'apps/os/ssh.c'): (('apps/os/ssh.c',), 'the SSH service entry, passed to task creation'),
+    ('interpreter', PY_SERVICE): ((PY_SERVICE,), 'the Python task entry passed to task creation'),
     ('get_byte', PY_SERVICE): ((PY_SERVICE,), 'the input function in the interpreter task-local ss_python_io'),
     ('put_bytes', PY_SERVICE): ((PY_SERVICE,), 'the output function in that same VM invocation'),
     ('relay_task', 'apps/ssh-shell/main.c'): (('apps/ssh-shell/main.c',), 'the relay task entry of the ssh-shell '

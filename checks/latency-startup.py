@@ -22,13 +22,10 @@ SCRATCH, SCRATCH_BYTES = 0x81000000, 0x10000
 RETURN = SCRATCH + 0x100
 TRAFFIC = SCRATCH + 0x8000
 TICK_US = 1000
-# The readiness bound: SUNSTONE_LATENCY_RUN_US after entry (apps/latency/cmake/application.cmake), 12 s for this image.
-RUN_TICKS = 12000000 // TICK_US
 COUNTER_TICKS_PER_US = 24
 CLOCK = b'CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 '
 CASES = ('delayed-thermal', 'delayed-clock', 'ready-at-entry', 'stop-during-warmup',
-         'readiness-timeout', 'measurement-thermal-failure', 'measurement-stop',
-         'measurement-progress')
+         'measurement-thermal-failure', 'measurement-stop', 'measurement-progress')
 
 
 class Image:
@@ -60,7 +57,6 @@ class Machine:
         self.tick = self.progress = self.delays = self.waits = self.workloads = 0
         self.clock_after, self.thermal_until = clock_after, thermal_until
         self.stop_at = stop_at
-        self.finish_tick = RUN_TICKS
         self.buffer_bound = False
         self.failure = self.failure_return_address = self.stop = None
         self.activity = []
@@ -116,13 +112,13 @@ class Machine:
         elif name == 'ss_counter_ticks':
             self.returned(self.tick * TICK_US * COUNTER_TICKS_PER_US)
         elif name == 'ss_wait_until':
-            assert arg0 == self.finish_tick * TICK_US, arg0
-            # A readiness transition or supervisor notification can wake the task
-            # early. With neither pending, the wait ends at the readiness bound.
+            assert arg0 == (1 << 64) - 1, arg0
+            # The readiness wait has no bound: a readiness transition, a stop or a supervisor notification ends it.
             self.waits += 1
-            self.tick = min(tick for tick in (self.clock_after, self.thermal_until,
-                                             self.stop_at, self.finish_tick)
-                            if tick is not None and self.tick < tick <= self.finish_tick)
+            wakes = [tick for tick in (self.clock_after, self.thermal_until, self.stop_at)
+                     if tick is not None and self.tick < tick]
+            assert wakes, 'The readiness wait has nothing to end it.'
+            self.tick = min(wakes)
             self.returned()
         elif name == 'vTaskDelay':
             assert arg0 == 1, arg0
@@ -195,13 +191,6 @@ def run_case(image, name, baseline=False):
         assert machine.progress == 1
         assert (machine.delays, machine.waits) == ((1, 0) if baseline else (0, 1))
         return machine.report()
-    if name == 'readiness-timeout':
-        assert not baseline
-        machine = Machine(image, clock_after=RUN_TICKS + 1)
-        machine.call('latency_main')
-        assert machine.failure == 0xb01 and machine.workloads == 0
-        assert machine.tick == RUN_TICKS and machine.progress == machine.waits == 1 and machine.delays == 0
-        return machine.report()
     machine = Machine(image, thermal_until=1 if name == 'measurement-thermal-failure' else 0,
                       stop_at=0 if name == 'measurement-stop' else None, baseline=baseline)
     machine.call('latency_workload_progress')
@@ -230,7 +219,7 @@ def main():
     report = dict(passed=False, physical_access=False, modeled_os_api=True, native_workload=False,
                   image=str(args.image.resolve()), image_sha256=image.sha256, baseline=args.baseline, cases={})
     destination = args.output / 'result.json'
-    cases = args.case or tuple(case for case in CASES if not args.baseline or case != 'readiness-timeout')
+    cases = args.case or CASES
     for name in cases:
         report['cases'][name] = run_case(image, name, args.baseline)
         destination.write_text(json.dumps(report, indent=2) + '\n')

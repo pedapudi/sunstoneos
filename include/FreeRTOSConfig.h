@@ -60,10 +60,15 @@ _Noreturn void platform_panic(const char *file, unsigned line);
 #define configUSE_16_BIT_TICKS 0
 #define configIDLE_SHOULD_YIELD 1
 #define configSUPPORT_STATIC_ALLOCATION 1
-#define configSUPPORT_DYNAMIC_ALLOCATION 0
 #ifdef SUNSTONE_A733_OS
+/* The native OS creates tasks as an ordinary FreeRTOS system does: xTaskCreate takes the TCB from the
+ * ledger-backed heap (apps/os/shared-heap.c) and the stack from the guarded stack allocator, above an
+ * unmapped guard page (pvPortMallocStack, apps/os/large.c). Memory bounds the task count. */
+#define configSUPPORT_DYNAMIC_ALLOCATION 1
+#define configSTACK_ALLOCATION_FROM_SEPARATE_HEAP 1
 #define configKERNEL_PROVIDED_STATIC_MEMORY 0
 #else
+#define configSUPPORT_DYNAMIC_ALLOCATION 0
 #define configKERNEL_PROVIDED_STATIC_MEMORY 1
 #endif
 #define configUSE_MUTEXES 1

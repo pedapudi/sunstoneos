@@ -5,8 +5,8 @@
  * ss_card_open (include/sunstone_storage.h), whose writes the card's write fence admits only inside the FAT32 partition. The
  * runner admits it on a listed scratch card (tools/storage_bounds.py admit_os). The input /input/mode selects a mode (a
  * little-endian u32; bytes 16..31 are mode 9's range):
- *   0  create the file, sync, close, unmount and report (no read-back); a time guard (guard_expired: the runner's wait less the
- *      owner's recovery ladder and one progress window) stops the write, syncs and closes, and reports E_TIMEOUT with the bytes written;
+ *   0  create the file, sync, close, unmount and report (no read-back); in the host guard check a time guard (guard_expired, GUARD_US) stops the
+ *      write, syncs and closes, and reports E_TIMEOUT with the bytes written;
  *   5  continue the file to FILE_BYTES: the existing file must be a whole number of CHUNKs and at most FILE_BYTES, and its first CHUNK must be the
  *      stream's; the stream then appends from that offset under the same guard, with the per-phase timings (volume_size is the size found);
  *   3  read the whole file back against the stream and report (a separate run; the file must be FILE_BYTES long);
@@ -26,7 +26,6 @@
 #include "sunstone_app.h"
 #include "fat32_rw.h"
 #include <sunstone_stack_callbacks.h>
-#include "../os/sd_hw.h"                          /* the owner's ladder walk (OS_SD_SESSION_LADDER_US), for the time guard */
 #include <string.h>
 
 void storage_write_main(void);
@@ -44,20 +43,15 @@ void storage_write_init(void);
 #define PROGRESS_WINDOW_US UINT64_C(2000000)
 #define TAG UINT64_C(0x5357544553544f4b)          /* "SWTESTOK" */
 #define COUNTER_HZ UINT64_C(24000000)
-/* Stop starting writes with enough time left for the owner's recovery ladder and a final sync. The time is the runner's
- * wait for a bench run (60 s, apps/os/host.py RUN_SECONDS), counted from the main task's start; the wait starts earlier,
- * when the image does, by the OS's start-up, which this count leaves out. The host fixture sets its own guard. */
-#ifndef RUN_US
-#define RUN_US UINT64_C(60000000)
-#endif
-#ifndef CLOSE_RESERVE_US
-#define CLOSE_RESERVE_US (OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)
-#endif
-#ifndef GUARD_US
-#define GUARD_US (RUN_US - CLOSE_RESERVE_US)
-#endif
+/* A run ends when its work ends; the runner's --run-seconds (default 180 s) covers the whole 512 MiB write. The host guard
+ * check gives a duration from the main task's start (GUARD_US) so that the stop and clean close of a write or read-back on a
+ * slow card can be checked. */
 static uint64_t main_ticks;                       /* the main task's start */
+#ifdef GUARD_US
 static int guard_expired(void) { return (ss_counter_ticks() - main_ticks) * 1000000u / COUNTER_HZ >= GUARD_US; }
+#else
+static int guard_expired(void) { return 0; }
+#endif
 
 /* One SHA-256 compression of a 64-byte block from the standard initial state (sha256_ce.S; ARMv8 Cryptographic Extension). */
 void sha256_block_ce(const uint8_t block[64], uint8_t digest[32]);
@@ -156,7 +150,7 @@ struct result {
     uint32_t irq_entries[8];                         /* handler entries of INTID 193 per core */
     uint64_t sdmode[5];                              /* the bus speed mode and its steps (ss_storage_mode; apps/os/large_sd.c, os_sd_mode) */
 };
-_Static_assert(sizeof(struct result) == 512, "result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct result) == 512, "result size is the runner's --result-bytes");
 const uint32_t ss_result_bytes = sizeof(struct result);
 static struct result r;
 
@@ -226,7 +220,7 @@ static void verify(const char *path, uint64_t bytes)
 {
     uint64_t t0 = ss_counter_ticks();
     /* The phases of a read-back, for the result: flush_ticks is the time inside fwr_read, generate_ticks the stream, close_ticks the compare;
-     * flushes counts the reads and written_bytes the bytes compared. A guard (guard_expired, since the start of the verify) stops it with E_TIMEOUT
+     * flushes counts the reads and written_bytes the bytes compared. A guard (guard_expired, host check only) stops it with E_TIMEOUT
      * and the offset in detail, so a slow read still returns what it measured. */
     size_t step = CHUNK;
     uint8_t *rd = check, *gen = chunk;

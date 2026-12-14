@@ -928,7 +928,6 @@ void os_g2d_irq(void)
     portYIELD_FROM_ISR(woken);
 }
 
-int os_g2d_task_privileged(void (*entry)(void *),void *context){return !context&&entry==os_g2d_task;}
 int os_g2d_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 /* A FAULT service first gets its close: DONE when every close step read back, FAULT (site 0x931) when one failed
  * (apps/os/device-fault.h). */

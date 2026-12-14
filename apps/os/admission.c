@@ -18,14 +18,6 @@ int a733_cpu_coherence_flush(uint64_t,uint64_t,uint64_t);
 #define OS_CONTRACT_VERSION 3u
 /* The OS contract's magic and version, for the tools that write it (the card's stage 2 and the runner's launcher). */
 __attribute__((used,retain)) const uint64_t os_contract_profile[2]={A733_OS_CONTRACT_MAGIC,OS_CONTRACT_VERSION};
-/* The vectors and the stop path test these two words for the lifetime (apps/os/sealed-lifetime.h). The OS has one
- * lifetime, run until stopped: both hold its word, the EL3 one from the moment a contract is admitted. The words and the
- * tests go with the returning stop path's code. */
-#include "sealed-lifetime.h"
-_Static_assert(A733_LIFETIME_RESIDENT==OS_LIFETIME_RESIDENT_WORD&&A733_LIFETIME_RETURN==OS_LIFETIME_RETURN_WORD,
-    "the vectors' lifetime words");
-unsigned a733_smp_lifetime __attribute__((section(".bss.a733_smp_monitor")));
-const volatile uint32_t os_crumb_lifetime=OS_LIFETIME_RESIDENT_WORD;
 uint64_t a733_smp_result_magic(void){return A733_OS_RESULT_MAGIC;}
 /* Where a bench volume may lie: in the memory the ledger manages, which starts above the image, its EL3 monitor block
  * and the stage-2 loader's window (0x48000000, apps/os/large.c APP_REGION_FLOOR), because the ledger is what keeps
@@ -62,7 +54,7 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
     if(!card&&!bench)return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
     /* WDT0 as armed before the OS, which never re-arms it (docs/designs/card-boot.md, rule 2): the card's gate arms 16 s
      * (mode 0xb1), the runner 4 s (0x41). The supervisor's first renewal must come before expires_at, so the times have
-     * to be the ones that arming gives; EL3 reads the registers back against these words (apps/os/boot.patch). */
+     * to be the ones that arming gives; EL3 reads the registers back against these words (apps/os/boot.c). */
     const uint64_t window=os_boot_watchdog_ticks(c->watchdog_mode);
     if(c->armed_at>now||c->armed_at>UINT64_MAX-window)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
     if(c->startup_deadline!=c->armed_at+A733_SMP_COUNTER_HZ||now>=c->startup_deadline)
@@ -86,7 +78,6 @@ int a733_smp_contract_valid(const struct a733_smp_contract *c,uint64_t now)
     const unsigned why=a733_smp_contract_refusal(c,now);
     refusal.state=why?2:1;refusal.why=why;
     if(c){refusal.magic=c->magic;refusal.generation=c->generation;}
-    if(!why)a733_smp_lifetime=A733_LIFETIME_RESIDENT;
     return !why;
 }
 /* The stop of a refused admission is a733_smp_stop(1,1). Name it: the refused term of the contract check, a
@@ -104,7 +95,7 @@ uint64_t a733_smp_refusal_detail(unsigned status,uint64_t detail)
 }
 /* The boot record, in the image's read-only data block (apps/os/link.patch): EL3 writes it with translation off and
  * flushes the Secure alias before and after, and each core flushes the Nonsecure alias before it enables EL1
- * translation (apps/os/continue-boot.patch), so that the first cached read misses to DRAM. */
+ * translation (apps/os/continue.S), so that the first cached read misses to DRAM. */
 static struct os_boot record __attribute__((section(".bss.os_boot"),aligned(64)));
 __asm__(".globl os_boot_record\n.set os_boot_record, record");
 const struct os_boot *os_boot(void){return &record;}

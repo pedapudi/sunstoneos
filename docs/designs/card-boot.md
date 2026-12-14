@@ -55,12 +55,14 @@ addresses are in the board's captured ROM (SHA-256 `a8e31821…`,
    arms WDT0 in mode `0x41` (4 s nominal, 4.5 s at the RC rate) and waits up
    to 14 s for a new FEL instance. `sanity()` then checks the ROM's
    forced-FEL words at `0x20`, and `mark_power_epoch()` records the reset
-   words. An image that ends normally makes an AArch32 warm reset through
-   RMR (`a733_cpu_reset_aarch32`) after writing `0x20` to `0x08001004`.
-   That reset also starts at the ROM reset vector `0x44` and reaches the
-   card: on port 3-3 every normal return leaves the gate's warm record in
-   GP2 (for example `0x0c024000` after the stage 0 capture,
-   `1796751333886765364-7fb32cab`). A watchdog reset of a hung image, the
+   words. Until 2026-12-13 an image that ended normally made an AArch32
+   warm reset through RMR (`a733_cpu_reset_aarch32`) after writing `0x20` to
+   `0x08001004`. That reset also started at the ROM reset vector `0x44` and
+   reached the card: on port 3-3 every normal return left the gate's warm
+   record in GP2 (for example `0x0c024000` after the stage 0 capture,
+   `1796751333886765364-7fb32cab`). An OS image now ends with its stop's
+   system reset (`reboot usb`: GP2 = `0x5aa5a55a`, which the gate turns into
+   FEL; [the ending](failure-return.md)). A watchdog reset of a hung image, the
    runner's session reset and a power-up start at the same vector.
 2. **Two software redirects are checked first.** At `0x164`–`0x178` the ROM
    loads the program counter from `0x070501c4` when `0x070501c0` holds
@@ -186,8 +188,9 @@ runs after it:
    literal of `0x0205xxxx`;
    [boot0 analysis](../vendor-firmware/boot-rom-and-boot0.md#boot0-takes-the-same-path-after-a-watchdog-reset-as-after-a-power-up)).
    Stage 2 and the OS write only the restart key; neither writes the mode,
-   configuration or output register, and neither disarms. Every stage ends
-   either with the RMR return to ROM `0x20` or by ceasing restarts, after
+   configuration or output register, and neither disarms outside the OS
+   stop's own reset. Every stage ends either with that stop's system reset
+   (`apps/os/boot.patch` `resident_reset`) or by ceasing restarts, after
    which the arming expires within 18.2 s and the reset enters the gate's
    warm path.
 3. **Every slot boots on a power-up; a serving OS that hangs boots again;
@@ -196,7 +199,8 @@ runs after it:
    bench. The bench stays reachable because the OS serves USB0 on every boot
    and the runner can end it: it sends `reboot usb` (the OS stops, EL3 writes
    the vendor request and the gate enters FEL), at the start of a run that
-   finds the OS device instead of FEL and at a boot-once run's deadline
+   finds the OS device instead of FEL and at the end of a boot-once run's
+   wait (`--run-seconds`)
    ([board runner](../board-runner.md), reclaiming a serving OS). So
    `tools/boot-slots.py` sets the slot header's autonomous-boot flag on
    every slot, and stage 2 enters the slot's image on any cold record
@@ -215,9 +219,11 @@ runs after it:
    ends in the warm path and FEL after one retry, and the board never loops
    on a boot that cannot serve. No count is needed: the proof is spent by
    the reset that uses it. The stop clears the running value for every
-   target except `reboot` (the `reboot usb`, deadline, thermal and halt
-   stops end serving, so a hang in them goes to FEL); EL3's software-reset
-   fallback keeps the running value only for a `reboot`.
+   target except `reboot` (the `reboot usb`, thermal and halt stops end
+   serving, so a hang in them goes to FEL); EL3's software-reset fallback
+   keeps the running value only for a `reboot`. A bench boot never writes
+   the value, so its hangs keep the warm path to FEL with the breadcrumbs
+   intact for the runner.
 4. **Card writes put the header sector last and re-zero it on a failed
    read-back.** See
    [Writing and removing the first stage](#writing-and-removing-the-first-stage).
@@ -533,7 +539,7 @@ Core 7's power-down crumb is the last of the seven secondary power-downs
 that core 0 requests in turn; core 0 then waits for core 7 to power off,
 restores the interrupt controller and writes `RETURN_ROM`. Any failed wait
 there parks core 0 (`retained()` in
-`apps/cpu-runtime-qualification/runtime.c`) with the reason only in the
+`apps/os/qualification/runtime.c`) with the reason only in the
 DRAM report, which the reset lost. In 844 earlier runs whose last crumb was
 `RETURN_ROM` no return stopped at this point, and the return-path sources are
 identical to those of images that returned on 2026-12-08. The stop reason
@@ -589,7 +595,8 @@ save.
 The route table carries INTID 188 only in an image that routes the USB
 device (a resident image), as it does for the services the image links
 (`apps/os/image-tables.c`). The case `usb0-held` in
-`checks/cpu-return-spi-table.py` holds the line asserted after the save. The
+`checks/cpu-return-spi-table.py` (deleted with the ROM return on 2026-12-13)
+held the line asserted after the save. The
 generated tables return, and the mutation that restores the route in every
 image refuses with reason 32's condition. The SD driver is unchanged, and the
 CARD_RD_THLD read threshold (manual 11.3.8.30) stays open work for the SD
@@ -976,7 +983,7 @@ The QEMU board of `checks/qemu-os-boot.py` ran the same OS and application
 sources (resident lifetime, stop on finish) with that input record twice. The
 RTC words follow from the printed failures: LAST from the EL3 stop, and FAULT
 by running the `.Lfail_record` block of the stage 3 image's
-`apps/os/vectors.patch` in Unicorn on the failure sequence.
+`apps/os/continue.S` in Unicorn on the failure sequence.
 
 | Run | Application | Failures | LAST | FAULT |
 |---|---|---|---|---|

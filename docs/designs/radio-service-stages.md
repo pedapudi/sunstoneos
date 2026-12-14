@@ -392,6 +392,10 @@ Each frame has 2 s to transmit and 3 s in the queue. The lease cap is 10 minutes
 also stops at the station's startup deadline (`bounded_deadline` in `apps/board/radio.c`), which in the OS image has no
 end. The bench runner bounds a run from outside (`--run-seconds`, then `reboot usb`).
 
+In the OS image only the firmware bootstrap keeps a bound: 120 s from the moment the radio is built
+(`OS_RADIO_BOOTSTRAP_US` in `apps/os/radio_profile.c`). The radio's lifetime, the station's startup deadline and the
+client's deadline have no end.
+
 - **Nominal.** On the board, firmware is confirmed about 2 s into the run and association authorizes about 4.5 s
   in. The lease should follow within 1 to 2 s and the DNS answer within tens of milliseconds; with the fence and the
   normal shutdown, the stage ends near 8 s.
@@ -628,9 +632,8 @@ no dropped frames) the access point sent HE MCS 11 at 20 MHz, 143 Mbit/s:
 
 The data stage's bound is the traffic's end (`traffic_bound` in `apps/board/radio.c`) rather than the address
 stage's 17 s. In the board application, which stops the module itself before its session ends, that is the 50 s
-startup deadline. In the OS image the OS stops the radio when the session stops, so the traffic runs while the session
-serves: a returning session's ends at its return cutoff, 5 s before its deadline, and other lifetimes' at the radio's
-lifetime bound. The startup deadline bounds bring-up only; as the traffic bound it ended the exchange of station run
+startup deadline. In the OS image the OS stops the radio when the OS stops, and the radio's lifetime bound has no
+end, so the traffic runs until the host's `reboot usb` or another stop. The startup deadline bounds bring-up only; as the traffic bound it ended the exchange of station run
 `1797209369332460136-9bd97cba` 48 s into a 600 s returning session. The runtime lease (20 s, renewed 7 s before its
 end) renews inside the bound. The client gives every request the time left until 2 s before it, and the close 1 s.
 The owner's offline fence then has the last 1 s. A request still waiting when its time ends returns a timeout and the

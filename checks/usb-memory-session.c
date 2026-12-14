@@ -19,7 +19,7 @@ int main(void)
     /* The retired record's actual linked geometry, independent of the new
      * profile, which defines no fixed physical arena. */
     *m=(struct ss_usb_memory_extent){.version=1,.base=UINT64_C(0x42200000),
-        .bytes=UINT64_C(0x800000),.alias=A733_USB_MEMORY_ALIAS_BASE};
+        .bytes=UINT64_C(0x800000),.alias=UINT64_C(0x7a000000)};
     h->bytes+=sizeof(*e)+sizeof(*m);h->extents=1;
 #if defined(SUNSTONE_USB_LEDGER_MEMORY) && SUNSTONE_USB_LEDGER_MEMORY
     assert(!usb_memory_extent_valid(record,h->bytes));

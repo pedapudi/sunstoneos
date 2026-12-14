@@ -15,7 +15,7 @@ static void generic_wire(void);
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
 #include "usb-client-write.inc"
-#if SUNSTONE_USB_APP_ALIAS
+#if SUNSTONE_USB_OS_HOST
 #define MODEL_PHYSICAL A733_USB_MEMORY_BASE
 #else
 #define MODEL_PHYSICAL UINT64_C(0x79000000)
@@ -445,15 +445,12 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
 }
 int main(int argc,char **argv)
 {
-#if SUNSTONE_USB_APP_ALIAS
+#if SUNSTONE_USB_OS_HOST
     int fd=memfd_create("sunstone-usb-model",MFD_CLOEXEC);assert(fd>=0);
     assert(ftruncate(fd,A733_XHCI_MEMORY_BYTES)==0);
     dma_pages=mmap((void *)A733_USB_MEMORY_BASE,A733_XHCI_MEMORY_BYTES,PROT_READ|PROT_WRITE,
                    MAP_SHARED|MAP_FIXED_NOREPLACE,fd,0);
     assert((void *)dma_pages==(void *)A733_USB_MEMORY_BASE);
-    void *alias=mmap((void *)A733_USB_MEMORY_APP_START,A733_USB_MEMORY_DATA_BYTES,PROT_READ,
-                    MAP_SHARED|MAP_FIXED_NOREPLACE,fd,A733_USB_MEMORY_DATA_OFFSET);
-    assert(alias==(void *)A733_USB_MEMORY_APP_START);
 #endif
     assert(argc==2);hid_large=!strcmp(argv[1],"hid-large");
     hid_error=!strcmp(argv[1],"hid-error");
@@ -513,8 +510,10 @@ int main(int argc,char **argv)
          * 1796804818953652501-f8b3176c: the stack refused that read on the board). */
         struct ss_usb_serial_identity id;
         assert(ss_usb_serial_identity(&id)==1&&id.vid==0x10c4&&id.pid==0xea60&&id.attachment==1&&!strcmp(id.serial,"0001"));
-#if SUNSTONE_USB_APP_ALIAS
-        assert((uintptr_t)b.data>=A733_USB_MEMORY_APP_START&&(uintptr_t)b.data+64<=A733_USB_MEMORY_APP_END);
+#if SUNSTONE_USB_OS_HOST
+        /* The application reads the payload where the controller wrote it: every task runs at EL1 in the kernel's table. */
+        assert((uintptr_t)b.data>=A733_USB_MEMORY_BASE+A733_USB_MEMORY_DATA_OFFSET&&
+               (uintptr_t)b.data+64<=A733_USB_MEMORY_BASE+A733_USB_MEMORY_DATA_OFFSET+A733_USB_MEMORY_DATA_BYTES);
 #else
         assert(b.data>=dma&&b.data<dma+sizeof(dma));
 #endif

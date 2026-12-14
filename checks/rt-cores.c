@@ -11,7 +11,6 @@
 #include "a733_rt_partition.h"
 #include "a733_thermal.h"
 #include "a733_pmic.h"
-#include "app_large.h"
 #include "umem.h"
 #include <assert.h>
 #include <errno.h>
@@ -28,7 +27,8 @@ const struct ss_rt_cores ss_rt_cores = {
 
 static uint64_t now = 1000;
 volatile uint8_t os_space_app_init_active;
-void os_space_refuse_create(void) { abort(); }
+volatile uint64_t os_space_app_init_cores;
+const uint64_t os_space_application_tag = 1;
 void os_obs_directory_lock(void) {}
 void os_obs_directory_unlock(void) {}
 const char *os_obs_app_name(void) { return "rt-fixture"; }
@@ -36,12 +36,7 @@ bool os_obs_app_lifetime_ended(void) { return false; }
 uint64_t ss_counter_ticks(void) { return ++now; }
 uint64_t a733_counter_model_frequency(void) { return 24000000; }
 size_t runtime_heap_peak(void) { return 0x1000; }
-unsigned os_large_count(void) { return 0; }
-struct large_slot *os_large_slot_mutable(unsigned i) { (void)i; abort(); }
-const struct os_application os_applications[] = {{.name = "thermal"}};
-const unsigned os_application_count = 1;
-const struct os_session *os_session_admitted(void) { static struct os_session s; return &s; }
-const struct ss_grant *ss_grant(void) { static struct ss_grant g; return &g; }
+int os_service_started(enum os_service s) { return s == OS_SERVICE_THERMAL; }
 void os_cpu_obs_publish(void) {}
 int os_hio_obs_start(void) { return 1; }
 int os_i2c_obs_start(void) { return 1; }

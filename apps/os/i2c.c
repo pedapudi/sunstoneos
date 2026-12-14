@@ -111,8 +111,6 @@ static a733_clock_mask_t scope_of(unsigned bus)
     default:return 0;
     }
 }
-int os_i2c_task_privileged(void (*entry)(void *),void *context)
-{return !context&&entry==os_i2c_task;}
 /* The pins of every header route, before the pin manager exists. The service touches a bus's pins only between its open
  * and its close. Declaring a pin only lets an owner lease it: where another device routes the same pin (the I2S stream
  * takes PB8, which TWI1 also routes), whichever opens first holds the pin's lease and the other's open is refused by

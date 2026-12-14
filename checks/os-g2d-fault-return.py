@@ -58,7 +58,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2)
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, TwoCores, map_segments
+from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, TwoCores, map_segments, halt_ceiling
 
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
 UNIT = '/apps/os/g2d.c'
@@ -221,7 +221,6 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         'a733_platform_lock_leave': lambda m: ret(m),
         'board_live': lambda m: ret(m, 1),
         'os_stop_requested': lambda m: ret(m, state['requested']),
-        'os_cpu_return_failing': lambda m: ret(m, 0),
         'os_application_wake_task': lambda m: ret(m),
         'gicv3_spi_mask': mask,
         'gicv3_spi_masked': lambda m: ret(m, 1),

@@ -177,7 +177,7 @@ int main(void)
     map.va += UMEM_GIB;
     assert(a733_vk_vm_map(&vm, &map) == SS_GPU_VK_NO_MEMORY);
     assert(!walk(fw, map.va) && umem_device_maps(&u, &block) == 97);
-    assert(umem_device_limit_set(&u, 1, 4 * UMEM_GIB) == UMEM_OK);
+    assert(umem_device_limit_set(&u, 1, UINT64_C(1) << 36) == UMEM_OK);
     fail_clean = 1;
     assert(a733_vk_vm_map(&vm, &map) == SS_GPU_VK_LOST);
     assert(a733_vk_vm_finish(&vm) == SS_GPU_VK_LOST && umem_device_maps(&u, &block) == 98);

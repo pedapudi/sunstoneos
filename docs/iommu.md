@@ -316,11 +316,9 @@ drain.
   failure's step, address and readback value. Faulted partial detach can leave
   reservations linked while peers hold the directory.
 
-The owner is the only IOMMU programmer in an OS image. The OS build refuses
-`SUNSTONE_A733_OS_USB_JPEG`, whose decoder still programs the banks through
-drivers/iommu/a733_iommu.c, until that decoder attaches through the owner. The
-two files also define one symbol, `a733_iommu_programmer`, so a link of both
-fails.
+The owner is the only IOMMU programmer in an OS image. drivers/iommu/a733_iommu.c,
+which the standalone images use, defines the same symbol, `a733_iommu_programmer`,
+so a link of both fails.
 
 Table memory comes from the caller through an allocation callback; the OS image
 supplies non-cacheable pages from the unified allocator. The owner never writes

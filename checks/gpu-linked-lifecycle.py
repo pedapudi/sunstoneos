@@ -68,13 +68,12 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
         for name in ('started', 'opened'): setf(gpu, 'os_gpu_state', name, 1)
         setf(gpu, 'os_gpu_state', 'epoch', 1, 8)
         put(image.address('os_gpu_client_task', '/apps/os/gpu.c'), 0x1234, 8)
-        component=field(field(gpu, 'os_gpu_state', 'session'), 'a733_gpu_queue', 'component')
+        component=field(field(gpu, 'os_gpu_state', 'queue'), 'a733_gpu_queue', 'component')
         setf(gpu, 'os_gpu_state', 'component', component, 8)
         submitter = SCRATCH + 0x3000
         setf(component, 'pvr_compute_queue', 'clients', submitter, 8)
         setf(component, 'pvr_compute_queue', 'client_count', 1)
         setf(submitter, 'pvr_compute_queue_client', 'completions', 0x8900, 8)
-        setf(board, 'board_application', 'live_until', 3000000, 8)
         setf(field(board, 'board_application', 'session'), 'a733_board_session', 'deadline_us', 60000000, 8)
         service = field(gpu, 'os_gpu_state', 'service')
         hooks = {image.address(n): n for n in ('board_live', 'a733_smp_counter', 'xTaskGetCurrentTaskHandle',

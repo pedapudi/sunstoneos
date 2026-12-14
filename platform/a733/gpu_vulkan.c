@@ -18,7 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern uint16_t os_large_gpu_asid(void);
+extern uint16_t os_large_application_owner(void);
 extern int os_gpu_vulkan_admit(void);
 /* The bound of one request the OS's GPU owner gives (apps/os/gpu.c): 0 when the GPU cannot take requests from this
  * task. A wait's own bound is the caller's timeout (ss_gpu_vk_wait). */
@@ -202,7 +202,7 @@ static int need_flush(void)
 }
 static int new_space(void)
 {
-    const uint16_t owner = os_large_gpu_asid();
+    const uint16_t owner = os_large_application_owner();
     if (!owner || vk.next_id == UINT64_MAX) return SS_GPU_VK_REFUSED;
     struct umem_buf record;
     struct space *s = meta(sizeof(*s), &record);

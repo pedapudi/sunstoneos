@@ -1,5 +1,5 @@
 /* Continuous thermal service for the integrated OS image. Its driver
- * adapters follow the bounded thermal application (apps/thermal/native.c).
+ * adapters follow the deleted standalone thermal image.
  * It reads the five channels every 25 ms or on the THS interrupt for as long as the OS runs
  * and feeds each result to the fixed board policy. A CRITICAL level stops the OS (apps/os/cpu-return.c). A driver
  * fault or a lost owner is a device fault: the record is kept, the thermal service reports unavailable and the
@@ -381,7 +381,7 @@ static uint32_t critical_reading(void)
 }
 /* The thermal owner lost its liveness (owner() false) without a reading or a driver fault behind it. The value word then holds
  * 0x20000000 | which terms of live() failed: bit 0 board_live, 2 the clock provider failed, 3 the thermal service failed,
- * 5 the platform register lock is retained; bits 10:8 board_live_refusal() >> 28 (board fatal, service window). */
+ * 5 the platform register lock is retained; bits 10:8 board_live_refusal() >> 28 (bit 8 board fatal). */
 static uint32_t lost_liveness(void)
 {
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
@@ -534,7 +534,7 @@ static void thermal_stop_step(void)
     enum a733_thermal_result result=a733_thermal_stop(&thermal.driver,deadline());
     if(result==A733_THERMAL_BUSY)return;
     if(result!=A733_THERMAL_STOPPED||!live()){cancel();return;}
-    os_cpu_return_thermal_done();os_quiesce_complete(&thermal_quiesce);
+    sunstone_crumb(SUNSTONE_CRUMB_THERMAL_DONE,0);os_quiesce_complete(&thermal_quiesce);
 }
 void os_thermal_task(void *unused)
 {
@@ -600,20 +600,18 @@ static int construct(void)
     };
     return a733_thermal_init(&thermal.driver,&thermal.config,&ops,&thermal,&providers.shared.clocks,&thermal.token);
 }
-int os_thermal_task_privileged(void (*entry)(void *),void *context)
-{return !context&&entry==os_thermal_task;}
 int os_thermal_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 /* The ring's rows: the most that one reply page of the report operation carries. Operation 7 is read in pages whose
  * length is the request's 16-bit count, and the OS's reply page is sized for the whole report (os_host_memory,
  * os_thermal_report_capacity), so the largest report a host reads in one page is 65535 bytes: 1168 rows, 146 s at the
  * table's 125 ms period. */
 #define OS_THERMAL_ROWS ((UINT16_MAX-sizeof(struct os_thermal_report))/sizeof(struct os_thermal_reading))
-/* os_large_prepare, before the application's tables are built, because the application's tasks read the table
- * (ss_activity_end reads the window's first row) and so their tables map it read-only. */
+/* os_large_prepare allocates the reading table before the scheduler starts; the application's tasks read it
+ * (ss_activity_end reads the window's first row). */
 int os_thermal_memory(void)
 {
     if(readings.rows)return 1;
-    readings.rows=os_owner_memory(OS_THERMAL_ROWS*sizeof(*readings.rows),0,OS_MEMORY_EL0_READ);
+    readings.rows=os_owner_memory(OS_THERMAL_ROWS*sizeof(*readings.rows),0,OS_MEMORY_CACHED);
     if(!readings.rows)return 0;
     readings.capacity=(unsigned)OS_THERMAL_ROWS;
     return 1;

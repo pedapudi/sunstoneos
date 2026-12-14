@@ -8,7 +8,6 @@
 #include "os.h"
 #include "a733_thermal.h"
 #include "a733_pmic.h"
-#include "app_large.h"
 #include "umem.h"
 #include "sunstone_usb_serial.h"
 #include <assert.h>
@@ -18,7 +17,6 @@
 #include <string.h>
 
 static struct umem memory={.usable_bytes=0x1000000,.free_bytes=0xf00000,.meta_bytes=4096};
-static struct large_slot region={.bytes=0x200000};
 static uint64_t now=500;
 void os_obs_directory_lock(void) {}
 void os_obs_directory_unlock(void) {}
@@ -27,12 +25,8 @@ bool os_obs_app_lifetime_ended(void) { return false; }
 uint64_t ss_counter_ticks(void) { return ++now; }
 uint64_t a733_counter_model_frequency(void) { return 24000000; }
 size_t runtime_heap_peak(void) { return 0x1000; }
-unsigned os_large_count(void) { return 1; }
-struct large_slot *os_large_slot_mutable(unsigned i) { assert(i==0); return &region; }
-const struct os_application os_applications[]={{.name="thermal"},{.name="npu"}};
-const unsigned os_application_count=2;
-const struct os_session *os_session_admitted(void) { static struct os_session s; return &s; }
-const struct ss_grant *ss_grant(void) { static struct ss_grant g; return &g; }
+/* A device row's started field is whether its service has started: here thermal has, the NPU has not. */
+int os_service_started(enum os_service s) { return s==OS_SERVICE_THERMAL; }
 void os_cpu_obs_publish(void) { os_obs_clock(0,1014000000,3); }
 int os_hio_obs_start(void) { return 1; }
 int os_i2c_obs_start(void) { return 1; }
@@ -137,7 +131,7 @@ static void ledger_readers(void)
 int main(void)
 {
     assert(os_obs_devices_start());
-    assert(field("device/thermal","admitted").value==1 && field("device/npu","admitted").value==0);
+    assert(field("device/thermal","started").value==1 && field("device/npu","started").value==0);
     struct os_obs_device bus={0};
     assert(os_obs_device_register(&bus,"fixture-bus",OS_OBS_I2C,1,1));
     os_obs_port_fault(&bus,15,27);
@@ -157,8 +151,6 @@ int main(void)
     assert(field("mem/ledger","free_bytes").value==memory.free_bytes);
     ledger_readers();
     assert(field("mem/heap","peak_bytes").value==runtime_heap_peak());
-    region.state=SS_LARGE_FAILED; region.error=22; os_obs_large(0);
-    assert(field("mem/large-0","error").value==22);
     assert(field("cpu/0","idle_ticks").value==234 && field("cpu/0","type").present);
     assert(field("cpu/0","irq_ticks").value==345);
     assert(field("clock/cpu-l","rate").value==1014000000);

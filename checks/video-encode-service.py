@@ -57,7 +57,7 @@ args = parser.parse_args()
 verdicts = None if args.all_mutants else CACHE / 'gate-results/video-encode-service'
 out = args.output
 out.mkdir(parents=True, exist_ok=False)
-includes = [ROOT / 'apps/os', ROOT / 'checks', ROOT / 'apps/board', ROOT / 'platform/a733-storage-update', ROOT / 'platform/a733-smp-cached',
+includes = [ROOT / 'apps/os', ROOT / 'checks', ROOT / 'apps/board', ROOT / 'platform/a733-smp-cached',
             ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 
 

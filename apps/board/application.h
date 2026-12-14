@@ -8,9 +8,6 @@
 #include "a733_maintenance_watchdog_internal.h"
 #include "task.h"
 #include "radio.h"
-_Static_assert(offsetof(struct a733_board_session,radio_profile_digest)==368,"observer session digest");
-_Static_assert(offsetof(struct a733_board_session,workload)==400,"observer workload");
-_Static_assert(offsetof(struct a733_board_session,source_ma)==552,"SS source admission");
 _Static_assert(offsetof(struct board_radio_profile,response_bytes)==BOARD_RADIO_PROFILE_RESPONSE_BYTES_OFFSET,
     "observer response extent");
 _Static_assert(offsetof(struct board_radio_profile,response)==1596 &&
@@ -31,14 +28,8 @@ _Static_assert(offsetof(struct board_radio_profile,platform)==184 &&
     offsetof(struct board_radio_profile,bootstrap_deadline_us)==1232 &&
     offsetof(struct board_radio_profile,startup_deadline_us)==1288 &&
     offsetof(struct board_radio_profile,client_deadline_us)==1320,"offline relative-profile fields");
+/* The board facts are include/a733_board.h; what EL3 admitted is the boot record (apps/os/os-boot.h). */
 struct board_application {
-#ifndef SUNSTONE_A733_OS
-    /* The OS image has no session: its board facts are include/a733_board.h and its boot record apps/os/os-boot.h. */
-    struct a733_board_session session;
-#ifdef SUNSTONE_BOARD_SUPERVISED
-    struct a733_board_session admitted_session;
-#endif
-#endif
     struct a733_typec_native typec;
     struct a733_usb2_native host;
     struct a733_usb2_platform_config host_config;
@@ -51,7 +42,6 @@ struct board_application {
 #endif
     TaskHandle_t handles[8];
     atomic_uint fatal,result,watchdog_state,radio_result,radio_bytes;
-    atomic_uint_fast64_t live_until;
     uint8_t sector[512];
     uint8_t dual_result[1088];
     uint8_t ss_result[544];
@@ -65,11 +55,6 @@ struct board_provider {
     struct a733_power_domains domains;
     struct a733_power_domains_native domains_native;
 };
-#ifdef SUNSTONE_BOARD_SUPERVISED
-/* Outputs are private, mutually disjoint and separate from immutable inputs. */
-int board_radio_profile_runtime(struct board_radio_profile *,const struct board_radio_profile *,
-    const struct a733_board_session *,uint8_t[32]);
-#endif
 extern struct board_application board;
 extern struct board_provider providers;
 int board_live(void *);
@@ -80,8 +65,8 @@ void board_fail_at(uint32_t site,uint32_t value,const void *caller);
 /* Records a failure that the caller's caller will make through board_fail_at
  * without failing yet, so the specific site wins the record. */
 void board_fail_note(uint32_t site,uint32_t value,const void *caller);
-/* Why board_live() is false: bit 28 board.fatal, bit 29 the service window
- * (live_until), bit 30 the session deadline; bits 27:0 the counter in ms. */
+/* Why board_live() is false: bit 28 board.fatal (the OS has no end time);
+ * bits 27:0 the counter in ms. */
 uint32_t board_live_refusal(void);
 /* Resident lifetime. Each listed service calls board_service_progress after
  * every bounded iteration of its loop; recording is one atomic store, safe at
@@ -116,11 +101,10 @@ static inline int board_usb0_enabled(void){return 1;}
 #ifndef SUNSTONE_BOARD_SUPERVISED
 #error Board application hooks require supervised startup
 #endif
-/* Fixed image-owned callbacks, not dynamically registered extensions.
- * Match exact task entry/context pairs. Validate the complete immutable image
- * session before extending pin authority or constructing application tasks.
- * pins runs before provider construction; start runs after shared task binding.
- * Both run before the scheduler and return exactly 1 on success. */
+/* Fixed image-owned callbacks, not dynamically registered extensions
+ * (apps/os/start.c). Match exact task entry/context pairs. pins runs before
+ * provider construction; start runs after shared task binding. Both run
+ * before the scheduler and return exactly 1 on success. */
 int board_application_task_privileged(void (*)(void *),void *);
 int board_application_pins(struct a733_pin_handoff *);
 int board_application_start(void);

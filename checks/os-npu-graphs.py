@@ -53,7 +53,7 @@ for label, listing in (('a1', 'models-a1.json'), ('a2', 'models-a2.json'), ('b',
     for number, name in enumerate(names):
         for k, path in enumerate(artifacts[name]['inputs']):
             shutil.copy(path, inputs / ('%02d-%d.bin' % (number, k)))
-    includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-storage-update',
+    includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board',
                 ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
     exe = host_rtos.build(work / 'exe', [*UNITS, generated / 'npu-models.c'],
                           'os-npu-graphs', defines=DEFINES, includes=includes,
@@ -118,7 +118,7 @@ subprocess.run([sys.executable, str(ROOT / 'tools/npu-test-models.py'), '--artif
 inputs = work / 'inputs'; inputs.mkdir()
 for k, path in enumerate(unseen['inputs']):
     shutil.copy(path, inputs / ('00-%d.bin' % k))
-includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-storage-update',
+includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board',
             ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 exe = host_rtos.build(work / 'exe', [*UNITS, generated / 'npu-models.c'], 'os-npu-graphs', defines=DEFINES, includes=includes,
                       flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
