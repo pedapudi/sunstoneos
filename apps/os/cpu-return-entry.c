@@ -29,8 +29,8 @@ int os_cpu_return_entry_guard(const struct a733_cpu_clock *c,
      * there) says busy, which is a pass to try again, not a refusal. */
     const int thermal=os_cpu_return_thermal_ready();
     if(thermal==2&&p->initialized){
-        /* Bounded: a registry that stays busy for 100 ms is a fault, and the session deadline ends the guard in any case
-         * (the thermal task stops being the owner once the board is no longer live). */
+        /* Bounded: a registry that stays busy for 100 ms is a fault, and the guard ends in any case once the board is
+         * no longer live (the thermal task then stops being the owner). */
         if(!os_cpu_return_entry_busy_since)os_cpu_return_entry_busy_since=now?now:1;
         if(now-os_cpu_return_entry_busy_since<=OS_BUSY_LIMIT_US)return 0;
         return REFUSE(0x7ff);
