@@ -7,7 +7,7 @@
  * (one job at a time, a blocking wait, the completion latency of every job) and a pipelined segment of one second (the job
  * rate at the declared depth). Every GPU output of the serial segment and the last of the pipelined one is compared with
  * its arithmetic result; every NPU output of the serial segment and the last of the pipelined one is compared with the
- * simulator reference. The first difference ends the session with a failure record.
+ * simulator reference. The first difference ends the run with a failure record.
  *
  * Built with ACCEL_OVERLAP_SWEEP, the five phases instead run both accelerators pipelined together for one second each, with
  * outputs checked as above, under a different set of streaming workers: none, core 2, cores 2-4, cores 2-5 and 7, and core 7
