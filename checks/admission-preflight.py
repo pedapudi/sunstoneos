@@ -204,12 +204,10 @@ def one_build(build, out, tools=True):
     run('another contract magic', ('magic_version', 'magic'), edit=lambda c: c.__setitem__(CONTRACT_MAGIC, c[CONTRACT_MAGIC] ^ 1))
     # The image admits the magics its os_contract_profile names. A returning-only image (SUNSTONE_A733_OS_RETURN_ONLY)
     # refuses the supervised and resident ones. Any other image admits them; this contract carries the returning
-    # lifetime's diagnostic deadline, which the resident timing rule refuses (a resident session has none). A session
-    # that grants the radio with a CPU clock grant, as the radio station's does, is refused first, as it decodes: the
-    # resident lifetime refuses that composition (apps/os/grants.c).
-    decoded = host.session_decode(session)
-    radio_clock = bool(decoded['devices'] & host.abi.DEVICES['radio']) and host.CPU_GRANT in decoded['extents']
-    resident = ('session_decode', 'service') if radio_clock else ('timing', 'diagnostic')
+    # lifetime's diagnostic deadline, which the resident timing rule refuses (a resident session has none). The radio
+    # with a CPU clock grant is no longer a refused resident composition (f3e6ece16), so the radio station's session
+    # reaches that rule too.
+    resident = ('timing', 'diagnostic')
     for name, magic, admitted in (('supervised', SUPERVISED_CONTRACT_MAGIC, None),
                                   ('resident', RESIDENT_CONTRACT_MAGIC, resident)):
         run('the %s contract magic' % name, admitted if magic in facts['profile'] else ('magic_version', 'magic'),

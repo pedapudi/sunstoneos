@@ -18,6 +18,8 @@ static int fault(struct bt_sco *q,enum bt_sco_error e)
 {if(!q->error){q->error=e;
     for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED){q->fault_phase=q->links[i].phase;break;}}
     for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED && q->links[i].phase!=BT_SCO_CLOSED)q->links[i].phase=BT_SCO_RETAINED;return -1;}
+static int identity(struct bt_sco *q,enum bt_sco_identity_site site)
+{if(!q->error)q->fault_site=site;return fault(q,BT_SCO_IDENTITY);}
 static int valid(const struct bt_sco *q)
 {return q && q->self==q && q->initialized && q->acl && q->acl->state==BT_ACL_ACTIVE &&
  q->acl->synchronous_context==q && q->acl->hci->self==q->acl->hci && q->acl->hci->acl_owner==q->acl &&
@@ -66,7 +68,7 @@ static int prepare(void *ctx)
     if(h->now<q->now || h->state!=BT_H4_ACTIVE)return fault(q,BT_SCO_LOWER);
     q->now=h->now;
     if(SS_STACK_LOAD(bt_sco_binding.current, q->binding.current)(q->binding.context,&h->binding,q->binding.scheduling_generation,q->binding.service_latency_us)!=1)
-        return fault(q,BT_SCO_IDENTITY);
+        return identity(q,BT_SCO_SITE_BINDING);
     for(unsigned i=0;i<q->link_count;++i){struct bt_sco_link *l=&q->links[i];
         if(l->phase==BT_SCO_UNUSED || l->phase==BT_SCO_CLOSED)continue;
         const struct bt_acl_link *acl=parent(q,l->acl_generation);
@@ -88,14 +90,14 @@ static int prepare(void *ctx)
          * a new AT+BAC list does not require closing open audio); a different
          * selection faults. */
         if(l->phase==BT_SCO_OPEN&&l->ag->local_codecs&&(l->ag->hf_features&128)&&
-           l->ag->selected_codec&&l->ag->selected_codec!=l->codec)return fault(q,BT_SCO_IDENTITY);
+           l->ag->selected_codec&&l->ag->selected_codec!=l->codec)return identity(q,BT_SCO_SITE_CODEC);
         if(l->phase!=BT_SCO_OPEN && q->now>=l->deadline)return fault(q,BT_SCO_EXPIRED);
     }
     /* No other submitter can replace the H4 payload before this post-step
      * observation. ACL invokes prepare before and after its HCI step. */
     if(q->active_tx<BT_SCO_PACKETS && h->tx_offset==h->tx_length){
         struct bt_sco_packet *t=&q->tx[q->active_tx];
-        if(h->tx_payload!=t->bytes || t->state!=BT_SCO_PARTIAL)return fault(q,BT_SCO_IDENTITY);
+        if(h->tx_payload!=t->bytes || t->state!=BT_SCO_PARTIAL)return identity(q,BT_SCO_SITE_TX_PAYLOAD);
         t->state=BT_SCO_SENT;q->active_tx=BT_SCO_PACKETS;
     }
     for(unsigned i=0;i<BT_SCO_PACKETS;++i){struct bt_sco_packet *t=&q->tx[i];
@@ -211,13 +213,13 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
         for(unsigned i=0;i<q->acl->hci->transport.count;++i)held|=q->held_rx[i]==r->serial;
         if(l->phase!=BT_SCO_OPEN && l->phase!=BT_SCO_DISCONNECT_QUEUED && l->phase!=BT_SCO_DISCONNECT_STATUS && l->phase!=BT_SCO_DISCONNECT_WAIT &&
            !(l->phase==BT_SCO_CLOSED && held && r->serial<l->closed_after))return fault(q,BT_SCO_PROTOCOL);
-        if(q->next_packet==UINT64_MAX)return fault(q,BT_SCO_IDENTITY);
+        if(q->next_packet==UINT64_MAX)return identity(q,BT_SCO_SITE_SERIAL);
         unsigned slot=q->acl->hci->transport.count,earlier=0;
         for(unsigned i=0;i<q->acl->hci->transport.count;++i){
             if(&q->acl->hci->transport.records[i]==r)slot=i;
             if(q->held_rx[i] && q->held_rx[i]<r->serial)earlier=1;
         }
-        if(slot==q->acl->hci->transport.count)return fault(q,BT_SCO_IDENTITY);
+        if(slot==q->acl->hci->transport.count)return identity(q,BT_SCO_SITE_RX_SLOT);
         if(!earlier)for(unsigned i=0;i<BT_SCO_PACKETS;++i)if(q->rx[i].state==BT_SCO_FREE){
             struct bt_sco_packet *t=&q->rx[i];*t=(struct bt_sco_packet){.serial=q->next_packet++,
                 .link=l->generation,.acquired=r->serial,.length=p[2],.status=(le16(p)>>12)&3,.state=BT_SCO_RECEIVED};
@@ -286,7 +288,7 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
                 q->refuse_deadline=a733_deadline_after_saturating(q->now,q->binding.response_timeout_us);q->refuse=1;}
             return release(q,r);
         }
-        if(bt_hci_incoming_bound(q->acl->hci,q->binding.response_timeout_us)!=1)return fault(q,BT_SCO_IDENTITY);
+        if(bt_hci_incoming_bound(q->acl->hci,q->binding.response_timeout_us)!=1)return identity(q,BT_SCO_SITE_INCOMING);
         l->requested=1;l->request_type=p[11];l->request_serial=r->serial;
         l->request_deadline=a733_deadline_after_saturating(q->now,q->binding.response_timeout_us);
         if(l->deadline>l->request_deadline)l->deadline=l->request_deadline;
@@ -302,14 +304,14 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
         if(q->refuse==3 && q->now<q->refuse_deadline && p[2] && equal(q->refuse_address,p+5) &&
            r->serial>q->refuse_acknowledgement){
             q->refuse=0;return release(q,r);}
-        if(q->command_link>=q->link_count)return p[2] ? 0 : fault(q,BT_SCO_IDENTITY);
+        if(q->command_link>=q->link_count)return p[2] ? 0 : identity(q,BT_SCO_SITE_COMPLETE);
         struct bt_sco_link *l=&q->links[q->command_link];
-        if(!equal(l->address,p+5))return p[2] ? 0 : fault(q,BT_SCO_IDENTITY);
+        if(!equal(l->address,p+5))return p[2] ? 0 : identity(q,BT_SCO_SITE_COMPLETE);
         if((l->phase!=BT_SCO_SETUP_WAIT && l->phase!=BT_SCO_REJECT_WAIT) || r->serial<=l->acknowledgement)return fault(q,BT_SCO_PROTOCOL);
         if(p[2]){completed_failure(q,l,p[2]);return release(q,r);}
         unsigned h=le16(p+3),type=l->profile<=2||l->codec==2 ? 2 : 0;
         if(l->phase==BT_SCO_REJECT_WAIT || h>0xeff || handle(q,h) || p[11]!=type || p[18]!=(l->codec==2?3:2))return fault(q,BT_SCO_PROTOCOL);
-        for(unsigned i=0;i<q->acl->link_count;++i)if(q->acl->links[i].handle_valid && q->acl->links[i].handle==h)return fault(q,BT_SCO_IDENTITY);
+        for(unsigned i=0;i<q->acl->link_count;++i)if(q->acl->links[i].handle_valid && q->acl->links[i].handle==h)return identity(q,BT_SCO_SITE_COMPLETE);
         if((!type && (p[12] || p[13] || le16(p+14) || le16(p+16))) ||
            (type && (!p[12] || !le16(p+14) || !le16(p+16))))return fault(q,BT_SCO_PROTOCOL);
         l->handle=(uint16_t)h;l->handle_valid=1;l->type=p[11];l->interval=p[12];l->retransmission=p[13];
@@ -517,7 +519,7 @@ int bt_sco_send(struct bt_sco *q,uint64_t generation,const uint8_t *bytes,size_t
        !external(q,bytes,n) || !external(q,serial,sizeof(*serial)) || !bt_range_disjoint(bytes,n,serial,sizeof(*serial)))return -1;
     struct bt_sco_link *l=link(q,generation);if(!l || l->phase!=BT_SCO_OPEN || (l->codec!=2&&((n&1)||n>254)))return -1;
     if(prepare(q)!=1)return -1;
-    if(q->next_packet==UINT64_MAX)return fault(q,BT_SCO_IDENTITY);
+    if(q->next_packet==UINT64_MAX)return identity(q,BT_SCO_SITE_SERIAL);
     for(unsigned i=0;i<BT_SCO_PACKETS;++i)if(q->tx[i].state==BT_SCO_FREE){struct bt_sco_packet *t=&q->tx[i];
         *t=(struct bt_sco_packet){.serial=q->next_packet++,.link=generation,.deadline=deadline,.length=n,.state=BT_SCO_QUEUED};
         for(size_t j=0;j<n;++j)t->bytes[j]=bytes[j];*serial=t->serial;return 1;}

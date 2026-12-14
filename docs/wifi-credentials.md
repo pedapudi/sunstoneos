@@ -5,7 +5,9 @@ that names the network receives the credential from the runner. The password rea
 no build-cache file and no board-queue record.
 
 
-The writable shell's `wifi join` also creates records in this format. It uses
+The writable shell's `wifi join` also creates records in this format, and its `wifi save NAME` writes the record
+the runner delivered for the session to the card as `/sunstone/wifi/NAME` without the record entering the shell's
+memory ([shell settings](designs/board-setup.md#shell-settings)). It uses
 the same pinned wpa_supplicant SHA-1 implementation as the native supplicant,
 with the BSD-licensed `src/crypto/sha1-pbkdf2.c` from that source archive
 running on the CPU. The [shell settings](designs/board-setup.md#shell-settings)

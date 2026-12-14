@@ -113,7 +113,9 @@ static struct {
     unsigned mask_step;
     unsigned classic;
     _Atomic uint64_t hfp_irq_at;   /* Interrupt time plus one. */
-    _Atomic uint64_t hfp_irq_budget;
+    unsigned hfp_irq_late;         /* The binding failed on an interrupt waiting past its bound. */
+    _Atomic uint64_t hfp_irq_bound; /* Interrupt to service (configure_synchronous); nonzero once HFP is configured. */
+    uint64_t hfp_latency_us;       /* The receive latency bt_hci admits with. */
     uint64_t mask_tag;
     uint32_t inherited_parent, selected_parent;
     atomic_uint pending, masked, live, closed, close_wanted;
@@ -300,6 +302,15 @@ static int configured(void)
     if(a733_uart_poll(&bt.uart)<0||bt.uart.state==A733_UART_FAULT)return 1;
     return bt.uart.state==A733_UART_READY;
 }
+/* The controller has stopped sending: with RTS de-asserted (a733_uart_hold_rx), whatever it had started lands within a
+ * character time, so after a flush the FIFO staying empty for two character times (10 bits each at the planned rate)
+ * shows the line has stopped. */
+static int rx_stopped(void)
+{
+    if(a733_uart_flush(&bt.uart,now_us()+CALL_US)!=A733_UART_READY)return 1; /* the later steps report the state */
+    delay_us((uint32_t)((20u*1000000u+bt.uart.plan.actual_baud-1u)/bt.uart.plan.actual_baud));
+    return a733_uart_rx_empty(&bt.uart,now_us()+CALL_US)!=0;
+}
 static int line_idle(void)
 {
     uint32_t lsr=0;
@@ -351,29 +362,46 @@ static int synchronous_current(void *context, const struct bt_h4_binding *bindin
                                uint64_t generation, uint64_t latency)
 {
     const uint64_t irq = atomic_load_explicit(&bt.hfp_irq_at, memory_order_acquire);
-    const uint64_t budget = atomic_load_explicit(&bt.hfp_irq_budget, memory_order_relaxed);
-    return context == &bt && binding == &bt.hci.transport.binding &&
-        bt.hci.transport.deferred_irq && bt.uart.plan.mcr == 0x22u &&
-        generation == binding->uart_generation && budget && latency == 5 * budget &&
-        binding_current(NULL, binding->firmware_generation, binding->uart_generation) &&
-        (!irq || now_us() - (irq - 1) <= budget);
+    const uint64_t bound = atomic_load_explicit(&bt.hfp_irq_bound, memory_order_relaxed);
+    if (!(context == &bt && binding == &bt.hci.transport.binding &&
+          bt.hci.transport.deferred_irq && bt.uart.plan.mcr == 0x22u &&
+          generation == binding->uart_generation && bound && latency == bt.hfp_latency_us &&
+          binding_current(NULL, binding->firmware_generation, binding->uart_generation))) return 0;
+    if (irq && now_us() - (irq - 1) > bound) {
+        bt.hfp_irq_late = 1;
+        return 0;
+    }
+    return 1;
 }
+unsigned os_bluetooth_irq_late(void) { return bt.hfp_irq_late; }
 
 static int configure_synchronous(void)
 {
     if (bt.uart.plan.fcr != A733_UART_FCR_HALF || !bt.uart.plan.actual_baud) return -1;
-    /* A 256-byte 8N1 FIFO has one half remaining after the trigger.
-     * The receive timeout follows four character times. Even a burst
-     * arriving just before successive timeouts triggers within four
-     * half-FIFO wire times. Bound the IRQ-to-drain part by the remaining
-     * half-FIFO wire time and check it again before rearming the IRQ. */
+    /* Receive latency, from a controller event to its classification, has two parts.
+     * Trigger: a 256-byte 8N1 FIFO with the half trigger and a four-character receive timeout interrupts within four
+     * half-FIFO wire times (1280 bits each) of an event's first byte, even for a burst arriving just before successive
+     * timeouts.
+     * Service: the interrupt notifies the radio owner, which serves Bluetooth after its Wi-Fi pass. The bound is the
+     * radio service's window (apps/os/os-services.h, RADIO: 1 s), the time a resident supervisor allows the owner
+     * between progress reports, which it makes after every pass; synchronous_current holds each interrupt to it in any
+     * lifetime. The service may take that long:
+     * automatic RTS/CTS (MCR 0x22, checked in synchronous_current) de-asserts rts_n while the FIFO is above its
+     * trigger (A733 manual 18.10.9.9), so a late service holds the controller's bytes and loses none, and an overrun
+     * would still be a line error. One half-FIFO wire time (410 us at 3.125 Mbaud) is not a bound the shared owner
+     * keeps: an upload's Wi-Fi pass is longer (card boot 1797213785325101494-3bc74fdc).
+     * bt_hci admits an incoming request only when the response timeout plus this latency is under the controller's
+     * accept timeout (docs/bluetooth-config.md): 2 s plus about 1 s, under the 5 s default (Core 5.4 Vol 4 Part E
+     * 7.3.14). */
     const uint64_t baud = bt.uart.plan.actual_baud;
     const uint64_t bits = 10u * (bt.uart.plan.fifo_bytes / 2u);
-    const uint64_t budget = (bits * 1000000u + baud - 1) / baud;
-    atomic_store_explicit(&bt.hfp_irq_budget, budget, memory_order_relaxed);
+    const uint64_t trigger = 4u * ((bits * 1000000u + baud - 1) / baud);
+    const uint64_t service = os_services[OS_SERVICE_RADIO].window_us;
+    bt.hfp_latency_us = trigger + service;
+    atomic_store_explicit(&bt.hfp_irq_bound, service, memory_order_relaxed);
     const struct bt_hci_incoming_config configuration = {
         .service_generation = bt.hci.transport.binding.uart_generation,
-        .receive_latency_us = 5 * budget,
+        .receive_latency_us = bt.hfp_latency_us,
         .synchronous_audio = 1,
         .current = SS_STACK_BIND(bt_hci_incoming_config.current, synchronous_current), .context = &bt,
     };
@@ -392,6 +420,11 @@ static void teardown(void)
     atomic_store_explicit(&bt.masked,1,memory_order_release);
     if(bt.stage>=S_UART&&u->state==A733_UART_READY){
         int s;
+        /* A controller left with open links after a stack fault keeps sending (an eSCO link every 7.5 ms), so the
+         * receiver never drains. De-asserting RTS stops it at a character boundary; whatever it held is the module's
+         * to discard when the radio powers it off. */
+        s=a733_uart_hold_rx(u,1,now_us()+CALL_US);
+        if(s!=A733_UART_READY||!settle(rx_stopped,wall)){note(F_CLOSE_LINE,0x200u|(uint32_t)s);bt.phase=RETAINED;return;}
         taskENTER_CRITICAL();
         s=a733_uart_tx_irq(u,0,now_us()+CALL_US);
         if(s==A733_UART_READY)s=a733_uart_flush(u,now_us()+CALL_US);
@@ -1394,7 +1427,7 @@ void os_bluetooth_irq(void)
     bt_measure_interrupt();
 #endif
     (void)gicv3_spi_mask(&bt.gic);
-    if(atomic_load_explicit(&bt.hfp_irq_budget,memory_order_relaxed))
+    if(atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed))
         atomic_store_explicit(&bt.hfp_irq_at,now_us()+1,memory_order_release);
     atomic_store_explicit(&bt.masked,1,memory_order_release);
     atomic_store_explicit(&bt.pending,1,memory_order_release);
@@ -1455,12 +1488,9 @@ static void serve(void)
         ble.deferred=0;
         if(bt.classic&&(bt.phase==OPEN||bt.phase==CLOSING)){
             const uint64_t old_classic=os_classic_progress();
-            if(os_classic_step(BT_H4_BUDGET,bound)!=1){
-                note(F_LINK,os_classic_fault_detail());
-                bt.phase=RETAINED;
-                publish(SS_BLUETOOTH_FAILED);
-                return;
-            }
+            /* The stack's state is lost, not the port's: close the port as any failure does (fail), and the radio's
+             * power-off ends the controller's links. */
+            if(os_classic_step(BT_H4_BUDGET,bound)!=1)ABANDON(F_LINK,os_classic_fault_detail());
             if(old_classic!=os_classic_progress()||before!=progress())continue;
             break;
         }
@@ -1520,13 +1550,13 @@ static void serve(void)
     /* The interrupt masks itself; the line is rearmed once the transport can take bytes again. A level still asserted
      * after the rearm interrupts again at once. */
     if(bt_h4_irq_ready(&bt.hci.transport)&&atomic_exchange_explicit(&bt.masked,0,memory_order_acq_rel)){
-        const uint64_t budget=atomic_load_explicit(&bt.hfp_irq_budget,memory_order_relaxed);
+        const uint64_t bound=atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed);
         uint64_t rearm_by=0;
-        if(budget){
+        if(bound){
             if(!synchronous_current(&bt,&bt.hci.transport.binding,
-                bt.hci.transport.binding.uart_generation,5*budget))ABANDON(F_SETUP,5);
+                bt.hci.transport.binding.uart_generation,bt.hfp_latency_us))ABANDON(F_SETUP,5);
             const uint64_t irq=atomic_exchange_explicit(&bt.hfp_irq_at,0,memory_order_acq_rel);
-            rearm_by=(irq ? irq - 1 : now_us())+budget;
+            rearm_by=(irq ? irq - 1 : now_us())+bound;
         }
         /* Cleared first: an interrupt during the rearm masks the line again and records it. */
         int r=0;
@@ -1607,11 +1637,7 @@ void os_bluetooth_poll(void)
         serve();
         if(bt.classic){
             if(bt.phase==CLOSING&&os_classic_stopped())teardown();
-            else if(bt.phase==CLOSING&&now_us()>=bt.close_by){
-                note(F_DEADLINE,0x10000u);
-                bt.phase=RETAINED;
-                publish(SS_BLUETOOTH_FAILED);
-            }
+            else if(bt.phase==CLOSING&&now_us()>=bt.close_by)fail(F_DEADLINE,0x10000u);
             break;
         }
         if(bt.phase==CLOSING&&(bluetooth_idle()||now_us()>=bt.close_by))teardown();

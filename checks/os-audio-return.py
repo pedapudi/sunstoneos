@@ -59,7 +59,10 @@ def main():
                    'desired_mcu': 1, 'service_channels': 3, 'established': 0x5f, 'inherited': 1}
     for field, value in corruptions.items():
         corrupt = bytearray(raw)
-        corrupt[base+session.offset('audio', field)] = value
+        at = base + session.offset('audio', field)
+        # Each value differs from what the builder writes, except that the evidence digest names the image and can
+        # already begin with it: then the case writes another byte, so that every case changes the record.
+        corrupt[at] = value if raw[at] != value else value ^ 0xff
         assert not session.admit(args.image, corrupt)['admitted'], field
     # Without the fixture profile, audio-i2s is a capture session: it needs the capture length the fixture declares.
     try:

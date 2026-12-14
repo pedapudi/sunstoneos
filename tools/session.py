@@ -219,9 +219,6 @@ def quiesce_actors(plan):
     by_record = {extent.removeprefix('SS_EXTENT_').lower(): grant
                  for grant, extent, *_ in tool.os_service_rows('OS_RECORD_ROWS')}
     by_record.update({name.lower(): name for name in grants})
-    # STATION names the radio owner's Wi-Fi station (apps/os/os-services.h): no task of its own, the radio owner quiesces it.
-    if 'STATION' in grants:
-        by_record['station'] = 'RADIO'
     # No terminal or USB0 owner: the stop parks the cores itself, and USB0 serves until the stop's reset (apps/os/cpu-return.c).
     actors = {'THERMAL_OWNER', 'PMIC_OWNER'}
     # The RAM-copy service on the DMA0 the OS owns runs in every session but the returning I2S fixture's (os_dma_owned).
@@ -496,11 +493,9 @@ def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_pr
         raise SessionError('audio-i2s: --capture-samples needs --device audio-i2s')
     selection = (DEVICE_PROFILES[device_profile][0], *PROFILE_ALTERNATIVES.get(device_profile, ())) if device_profile else ()
     if device_profile and any(granted & names[name] for name in selection):
-        # The NPU beside the radio owner is measured with the Bluetooth controller alone; apps/os/grants.c refuses it
-        # beside the Wi-Fi station. The NPU beside a USB host class has no refusal there: the session takes the NPU
-        # records with the usb-host prefix facts (board_profile_name).
-        if 'npu' in plan['services'] and device_profile == 'radio-scan' and granted & names['radio']:
-            raise SessionError('device profile: radio-scan has no reviewed NPU combination with the Wi-Fi station')
+        # The NPU beside the radio owner, with its station or the Bluetooth controller alone, is measured
+        # (docs/designs/one-os-image.md, "The two NPU rows"). The NPU beside a USB host class has no refusal either: the
+        # session takes the NPU records with the usb-host prefix facts (board_profile_name).
         plan['device_profile'] = device_profile
     return plan
 

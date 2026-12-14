@@ -29,6 +29,10 @@ long os_storage_file_call(struct ssh_file_request *request);
 long os_storage_settings_file_call(struct ssh_file_request *request);
 /* Write and close the sibling temporary file before replacing path. The caller reserves the temp name. */
 int os_storage_file_replace(const char *path, const char *temp, const void *data, size_t bytes);
+/* Replace path, through temp, with the session's delivered Wi-Fi record as a card network file (apps/os/wifi-card.h
+ * os_wifi_delivered_card_record), encoded by the storage worker at EL1. -ENOENT when the session holds no delivered
+ * record, and no file is written. */
+int os_storage_wifi_save(const char *path, const char *temp);
 /* The application's finish (ss_finish): closes admission, drains accepted requests, closes every remaining descriptor
  * and unmounts; os_storage_retired holds once the worker has done so, and os_storage_clean says whether every close
  * and the unmount succeeded. */

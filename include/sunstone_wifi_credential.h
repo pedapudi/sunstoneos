@@ -41,6 +41,13 @@ void os_wifi_credential_wipe(void);
 /* 1 once the record has been wiped. */
 int os_wifi_credential_wiped(void);
 
+/* EL1 only (the record's span has no EL0 access): copy the runner's record while the slot still holds it. Returns 0
+ * with a valid record in out, -ENOENT when the session holds no delivered record (none was uploaded, a card network
+ * was installed over it, the slot was cleared or the record wiped), -EINVAL when it is malformed; out is then zero.
+ * The caller wipes out after use. `wifi save` (apps/os/ssh-wifi-settings.c) writes it to the card through the storage
+ * worker (os_storage_wifi_save), so the record never enters EL0 memory. */
+int os_wifi_delivered_copy(uint8_t out[SS_WIFI_CREDENTIAL_RECORD_BYTES]);
+
 /* EL1 only, from a task that every session end passes: wipe once the application has finished. The wipe
  * executes cache maintenance (dc civac), which EL0 may not do, so ss_finish never calls it; the radio owner
  * polls this every pass, the return supervisor before it lets the return proceed, and board_fail wipes

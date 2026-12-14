@@ -577,6 +577,7 @@ def decode_data(raw):
             'complete': bool(flags & 1), 'malformed': bool(flags & 2), 'status_not_200': bool(flags & 4),
             'excess': bool(flags & 8), 'deadline_passed': bool(flags & 16),
             'local_peer': bool(flags & 32), 'asked_local': bool(flags & 64), 'heard_local': bool(flags & 128),
+            'rejoined': bool(flags & 512),
             'failure': ((NET_RESULTS[reply - 1] if reply - 1 < len(NET_RESULTS) else reply - 1) if reply else None),
             'stack_result': stack_result if reply else None,
             'http_status': status or None, 'header_bytes': header, 'body_bytes': body, 'receives': receives,

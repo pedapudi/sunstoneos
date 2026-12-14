@@ -156,7 +156,6 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     /* Each service extent that the session carries is copied and grants its service. A service is granted only when
      * the image has it, and the I2S receive record only with the I2S device. An absent record grants nothing. */
     if(radio)out->granted|=OS_GRANT_RADIO; /* the radio owner, whichever of its clients the session grants */
-    if(h->devices&SS_DEVICE_RADIO)out->granted|=OS_GRANT_STATION; /* and its Wi-Fi station */
     /* USB0 serves on every boot: the host reads the result, failure records and reports over it and stops the board
      * with `reboot usb`. The application's own requests need its USB device (apps/os/usb0.c). */
     out->granted|=OS_GRANT_USB0;

@@ -153,6 +153,17 @@ static int join(struct ss_ssh_run *run, const char *name, const char *ssid, cons
     return rc;
 }
 
+/* The network the runner delivered for this session (board.py --wifi), saved as the card file NAME. The storage worker
+ * reads and encodes it at EL1 (os_storage_wifi_save), so no byte of it reaches this task, and the command prints
+ * nothing about it. The radio keeps its current network; the card's files are read when the OS next starts. */
+static int save(const char *path)
+{
+    int rc = (int)path_op(SSH_FILE_MKDIR, "/sunstone");
+    if (!rc || rc == -EEXIST) rc = (int)path_op(SSH_FILE_MKDIR, wifi_directory);
+    if (!rc || rc == -EEXIST) rc = os_storage_wifi_save(path, wifi_temp);
+    return rc;
+}
+
 int shell_wifi(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until)
 {
     if (argc == 2 && !strcmp(argv[1], "scan")) return survey(run, until);
@@ -163,6 +174,13 @@ int shell_wifi(struct ss_ssh_run *run, int argc, const char *const *argv, uint64
         snprintf(path, sizeof path, "%s/%s", wifi_directory, argv[2]);
         if ((argc == 3 || argc == 4) && !strcmp(argv[1], "join"))
             rc = join(run, argv[2], argc == 4 ? argv[3] : argv[2], path, until);
+        else if (argc == 3 && !strcmp(argv[1], "save")) {
+            rc = save(path);
+            if (rc == -ENOENT) {
+                shell_write(run, "No delivered Wi-Fi network to save.\n", until);
+                return 1;
+            }
+        }
         else if (argc == 3 && !strcmp(argv[1], "forget")) {
             rc = (int)path_op(SSH_FILE_REMOVE, path);
             if (!rc && !radio_call(&(struct sunstone_net_call){.op=SUNSTONE_NET_CALL_WIFI_UPDATE,
@@ -175,6 +193,6 @@ int shell_wifi(struct ss_ssh_run *run, int argc, const char *const *argv, uint64
     return rc ? 1 : 0;
 
 usage:
-    shell_write(run, "usage: wifi scan|list|join NAME [SSID]|forget NAME\n", until);
+    shell_write(run, "usage: wifi scan|list|join NAME [SSID]|save NAME|forget NAME\n", until);
     return 2;
 }

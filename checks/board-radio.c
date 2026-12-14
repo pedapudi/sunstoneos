@@ -163,6 +163,11 @@ int a733_radio_session_start_security(struct a733_radio_session *s,const struct 
  * aic8800_netdev_activate does. Without the radio's interrupt the session refuses the start. The fence parks the
  * network: the first request stops the network task's passes, and the park completes when park_ok allows. */
 static unsigned park_calls,park_ok=1;
+/* The OS image's end of the station's traffic (apps/os/radio.c os_radio_traffic_end_us), modelled: 0 is an image whose
+ * traffic keeps the startup deadline, as the board application's does. */
+static uint64_t model_traffic_end;
+uint64_t os_radio_traffic_end_us(uint64_t startup_deadline_us,uint64_t lifetime_deadline_us)
+{(void)lifetime_deadline_us;return model_traffic_end?model_traffic_end:startup_deadline_us;}
 #ifdef SUNSTONE_A733_RADIO_IRQ
 static unsigned network_admit=1;
 static uint32_t start_words[ADDRESS_START_WORDS];
@@ -1455,6 +1460,78 @@ int main(void)
                 assert(n==a733_radio_report_bytes(done));
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,lan_address,4)&&memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,lan_address,4));
+            }
+            {
+                /* Station run 1797209369332460136-9bd97cba: a returning OS session's exchange ended at the startup
+                 * deadline, 48 s into a 600 s session, and the access point later disassociated the idle station. The
+                 * OS image now ends the traffic with the session (here 55 s, past the 20 s startup deadline). A link
+                 * loss after the startup deadline is then a rejoin on wpa_supplicant's backoff (recover_*), bounded by
+                 * the traffic's end; under the startup deadline the stage would have ended at the loss. */
+                a733_radio_report_release(&app.report);
+                memset(&app,0,sizeof(app));report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
+                platform_steps=0;entropy_is_ready=0;entropy_is_failed=0;scan_events_left=0;scan_finished=0;abort_model=0;
+                ce_bytes=0;ce_draws=0;network_admit=1;resolver=-1;resolve_done=NULL;net_has_address=1;park_ok=1;
+                struct board_radio_config held=local;held.platform.lifetime_deadline_us=60000000;
+                model_traffic_end=55000000;
+                assert(board_radio_init(&app,&held));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);scan_events_left=3;
+                (void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);entropy_is_ready=1;
+                (void)board_radio_poll(&app);app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;(void)board_radio_poll(&app);
+                app.session.wifi.link=AIC8800_WIFI_SECURED;app.session.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+                app.session.wifi.state=AIC8800_WIFI_READY;
+                time_us=500;ce_bytes=64;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&app.operation_deadline==model_traffic_end);
+                session_result=A733_SESSION_NETWORK;ce_bytes=8;
+                /* The access point disassociates the station a second past the startup deadline. The session's own
+                 * deadline is the radio's lifetime (the fake session's is the scan's). */
+                app.session.deadline=held.platform.lifetime_deadline_us;time_us=held.startup_deadline_us+1000000u;
+                const unsigned parks=park_calls,retires=retire_sec_calls,finishes=finish_sec_calls,conns=connects,
+                    rearms=rearm_sec_calls,resumes=resume_net_calls,secs=security_calls;
+                app.session.wifi.link=AIC8800_WIFI_LINK_DOWN;app.session.wifi.state=AIC8800_WIFI_READY;
+                app.session.netdev.link_lost=1;app.session.netdev.parked=1;net_has_address=0;
+                /* Recovery starts at the loss (not the stage's end) and parks the network. */
+                for(unsigned n=0;app.recover!=RECOVER_RETIRE;++n)
+                    assert(n<4&&board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover&&!atomic_load(&app.failed));
+                assert(park_calls==parks+1);
+                session_result=A733_SESSION_MANAGEMENT;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&retire_sec_calls==retires+1);
+                app.session.supplicant.state=AIC8800_SUPPLICANT_RETIRED;
+                /* One beacon interval, capped at the connect's span (this fixture's 500 us), then a direct connect, as
+                 * wpa_supplicant reconnects to the same BSS (events.c:5176); not cut off by the startup deadline. */
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&finish_sec_calls==finishes+1&&app.recover==RECOVER_BACKOFF&&
+                    app.recover_backoff_until==time_us+(held.connect_timeout_us<RECOVER_BEACON_US?held.connect_timeout_us:RECOVER_BEACON_US));
+                time_us=app.recover_backoff_until;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns+1);
+                app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
+                /* The handshake again (this fixture's supplicant is not marked initialized, so it starts rather than
+                 * rearms), then the network resumes. */
+                app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SECURITY&&
+                    security_calls==secs+1&&rearm_sec_calls==rearms);
+                app.session.wifi.link=AIC8800_WIFI_SECURED;app.session.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_NONE&&app.stage==ONLINE);
+                assert(resume_net_calls==resumes+1&&app.recover_count==1&&!app.session.netdev.link_lost&&
+                    !atomic_load(&app.failed)&&app.operation_deadline==model_traffic_end);
+                /* The lease comes back, and the exchange then runs to its end on the rejoined link; the record says the
+                 * station rejoined (data flags bit 9). */
+                net_has_address=1;session_result=A733_SESSION_NETWORK;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover_restored_us);
+                data_variant=DATA_COMPLETE;data_request_seen=0;data_offset=0;data_chunk=0;data_closes=0;
+                lan_variant=LAN_COMPLETE;lan_asks=lan_closes=lan_go=lan_go_part=lan_ends=lan_down=lan_acks=lan_frames=lan_frame_at=lan_reports=0;
+                lan_up=lan_end_at=lan_stall_until=0;lan_skipped=lan_jumped=0;lan_last_slot=-1;local_state=LOCAL_GO;
+                net_full_passes=stream_full_passes=tx_waits=0;resolver=1;
+                assert(client_poll()==0&&app.net_q.operation==SUNSTONE_NET_RESOLVE);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
+                assert(client_poll()==0&&app.net_q.operation==SUNSTONE_NET_OPEN_UDP);
+                exchange(200000);
+                session_result=A733_SESSION_MANAGEMENT;
+                for(unsigned n=0;app.stage!=SCANNED;++n)assert(n<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
+                const struct a733_radio_report *done=board_radio_report(&app);
+                assert(done->has_data&&(done->data.flags&A733_RADIO_DATA_REJOINED)&&(done->data.flags&A733_RADIO_DATA_COMPLETE)&&
+                    !(done->data.flags&A733_RADIO_DATA_DEADLINE)&&!atomic_load(&app.failed));
+                model_traffic_end=0;
             }
             session_result=A733_SESSION_MANAGEMENT;ce_bytes=0;resolver=-1;
 #endif
