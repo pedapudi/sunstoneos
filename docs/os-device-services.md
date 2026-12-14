@@ -36,6 +36,7 @@ then returns its clock and pin leases.
 | SPI (SPI3 on the header) | [sunstone_spi.h](../include/sunstone_spi.h) | [apps/os/spi.c](../apps/os/spi.c) | `checks/spi-service.py` | `apps/spi-loopback` |
 | Crypto Engine (hash, HMAC, AES) | [sunstone_ce.h](../include/sunstone_ce.h) | [apps/os/ce-app.c](../apps/os/ce-app.c), in the owner of [apps/os/ce.c](../apps/os/ce.c) | `checks/ce-app-service.py` | `apps/ce-vectors` |
 | Fan (PD5, PWM0 channel 5) | [sunstone_pwm.h](../include/sunstone_pwm.h), `SS_PWM_FAN` | [apps/os/hio.c](../apps/os/hio.c), the header PWM class | `checks/hio-service.py` | `apps/fan-pwm` |
+| DI301 deinterlacer | [sunstone_deinterlace.h](../include/sunstone_deinterlace.h) | [apps/os/deinterlace.c](../apps/os/deinterlace.c) | `checks/deinterlace-service.py` | `apps/deinterlace-check` |
 
 ### GPADC0
 
@@ -121,3 +122,35 @@ out of service until the next boot.
 
 The random number generator's bytes are not offered to applications: they are unqualified
 ([radio-entropy.md](radio-entropy.md)).
+
+### DI301 deinterlacer
+
+The DI301 (A733 manual 14.4) reads the two fields of an interlaced NV12 picture from memory and writes one progressive
+NV12 frame. A run either weaves the fields (WEAVE) or interpolates where the picture moves (MOTION). The service accepts
+pictures from 32 by 32 to 2048 by 1280 pixels in multiples of 4. Fields may be the alternate rows of one frame or two
+separate buffers.
+
+The engine lies in PCK600 power domain 1 (DE_SYS), as the G2D does. An open asks the power-domain owner for that
+domain through the helper in [apps/os/device-owner.c](../apps/os/device-owner.c) (`os_owner_domain_on`), which takes
+the same rail, PCK600 and row steps as the G2D service. It then leases DE_SYS exclusively, checks that PERI0's 600 MHz
+output runs, and brings the block up in the vendor's order: module gate closed and reset asserted, the shared DE_SYS
+reset released, the DI reset released, the module clock set to PERI0_600M / 2 = 300 MHz (the device tree's rate), the
+bus gate, the module gate. The finish interrupt (INTID 84) is enabled from the open to the close.
+
+A run maps the job's planes for IOMMU master 9 (inputs read-only), cleans the inputs from the CPU caches and cleans and
+drops the output's lines, writes every register of the job, and starts the engine. The finish interrupt wakes the
+owner, which checks the engine idle and the IOMMU clean, drops the output's lines again and unmaps the planes. The
+register values are derived from the fields of the vendor's register description and the values its configuration
+code writes. The host check compares them with the words that `drivers/deinterlace/a733_deinterlace.c` generated at
+640 x 480; the WEAVE program from that generator ran on the board ([deinterlace-native.md](deinterlace-native.md)).
+MOTION keeps two motion-flag buffers, read and written in turn from run to run; they are taken at the first MOTION run
+and returned at the close.
+
+A run that outlives its bound (the manual's 4.02 cycles a pixel at 300 MHz, times a chosen 10, plus a chosen 1 ms)
+pulses the engine's own reset. If the engine then reads idle, its planes are unmapped and the next run may go ahead;
+if it stays busy, its planes stay mapped and every run is refused until the close, which resets the block before it
+detaches the master.
+
+DE_SYS is one exclusive clock lease. The G2D service holds it from its first open to the next boot, so in one boot an
+application can use the deinterlacer or the G2D, not both. MOTION has not run on the board, and which instant its
+output shows is not yet measured.

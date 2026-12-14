@@ -57,6 +57,7 @@ enum board_rail_holder {
     BOARD_RAIL_VIDEO_ENCODE,
     BOARD_RAIL_GPU_PMIC,
     BOARD_RAIL_GPU_VOLTAGE,
+    BOARD_RAIL_DEINTERLACE,
     BOARD_RAIL_HOLDER_COUNT
 };
 static struct a733_rail_holder board_rail_holders[BOARD_RAIL_HOLDER_COUNT];
@@ -84,6 +85,7 @@ enum board_clock_holder {
     BOARD_CLOCK_VIDEO_ENCODE,
     BOARD_CLOCK_GPU_PARENT,
     BOARD_CLOCK_BLUETOOTH,
+    BOARD_CLOCK_DEINTERLACE,
     BOARD_CLOCK_HOLDER_COUNT
 };
 static struct a733_clock_holder board_clock_holders[BOARD_CLOCK_HOLDER_COUNT
