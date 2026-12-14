@@ -74,28 +74,41 @@ int os_session_valid(const struct os_session *s)
     const int returning=os_lifetime()==A733_LIFETIME_RETURN;
     if(returning&&!(s->granted&OS_GRANT_CPU_CLOCK))return 0;
     if(s->granted&OS_GRANT_AUDIO){
-        /* The I2S image's DMA0 handoff rules, bound to this session:
-         * one service channel, the board fabric, the board lease as handoff and
-         * evidence identity, and a deadline that only the image derives. */
+        /* The I2S stream's own terms: its owner token (the I2S clock and pin owner, apps/os/audio.c, carried in the
+         * record's DMA0 configuration word), the capture length, the audio parent's cold start and the inherited pins. */
         const struct os_audio_session *a=&s->audio;
         const struct a733_dma_platform_config *d=&a->dma;
-        const uint64_t lease=returning?0:s->board.lease;
         if(a->magic!=OS_AUDIO_SESSION_MAGIC||a->version!=OS_AUDIO_SESSION_VERSION||a->bytes!=sizeof(*a)||
-           !present(a->evidence,32)||!d->owner||d->owner==s->thermal_owner||d->handoff!=lease||
-           a->dma_evidence!=lease||d->deadline_us||a->dma_established!=OS_AUDIO_DMA_ESTABLISHED(os_lifetime())||
-           a->dma_owned_channels!=0xffff||a->dma_service_channels!=1||a->dma_controller!=0x04601000||
-           memcmp(d->fabric,s->board.fabric,sizeof(d->fabric))||memcmp(d->rate_hz,s->board.fabric_hz,sizeof(d->rate_hz))||
+           !present(a->evidence,32)||!d->owner||d->owner==s->thermal_owner||d->owner==OS_DMA0_OWNER||
            a->audio_cold>1||!a->capture_samples||present(a->reserved,7))
             return 0;
         for(unsigned i=0;i<4;++i)if(owners[i]==d->owner)return 0;
+        if(os_dma_owned()){
+            /* DMA0 is the OS's (apps/os/dma-open.c): the stream takes channel 0 of the handoff the OS derives
+             * (os_dma0_handoff), so the record names no DMA0 configuration. Every DMA0 field but the owner is zero, so
+             * that a record written for an image whose session described DMA0 is refused rather than half read. The
+             * fields were the session's description of an inherited controller (fabric, routes, the lease as handoff
+             * identity, the established facts, the channels); with DMA0 opened by this image's own EL3, each is derived
+             * from the board prefix and the lifetime instead. */
+            if(d->fabric[0]|d->fabric[1]|d->fabric[2]|d->rate_hz[0]|d->rate_hz[1]|d->rate_hz[2]|d->expected_cpu|
+               d->expected_mcu|d->desired_cpu|d->desired_mcu|d->route_change_mask|d->cold||d->handoff||d->deadline_us||
+               a->dma_controller||a->dma_evidence||a->dma_established||a->dma_owned_channels||a->dma_service_channels)
+                return 0;
+        }
 #ifdef SUNSTONE_A733_OS_AUDIO_RETURN
-        /* The sealed record requests the only live EL3 profile the audio
-         * fixture implements. Its private lease is assigned after sealing. */
-        if(returning&&(s->granted!=(OS_GRANT_AUDIO|OS_GRANT_CPU_CLOCK)||s->board.workload!=2||
-           memcmp(a->evidence,s->board.image,sizeof(a->evidence))||d->owner!=OS_AUDIO_RETURN_OWNER||
-           d->expected_cpu!=1||d->desired_cpu!=1||d->expected_mcu||d->desired_mcu||d->route_change_mask||
-           d->cold||a->audio_cold!=1||a->capture_samples!=OS_AUDIO_RETURN_FRAMES||
-           present(a->inherited,sizeof(a->inherited))))return 0;
+        else{
+            /* The returning I2S fixture's EL3 owns DMA0 (apps/os/audio-return.c): the sealed record requests the only
+             * live EL3 profile it implements, one service channel on the board fabric. Its private lease is assigned
+             * after sealing. */
+            if(d->handoff||a->dma_evidence||d->deadline_us||a->dma_established!=OS_AUDIO_DMA_ESTABLISHED(os_lifetime())||
+               a->dma_owned_channels!=0xffff||a->dma_service_channels!=1||a->dma_controller!=0x04601000||
+               memcmp(d->fabric,s->board.fabric,sizeof(d->fabric))||memcmp(d->rate_hz,s->board.fabric_hz,sizeof(d->rate_hz))||
+               s->granted!=(OS_GRANT_AUDIO|OS_GRANT_CPU_CLOCK)||s->board.workload!=2||
+               memcmp(a->evidence,s->board.image,sizeof(a->evidence))||d->owner!=OS_AUDIO_RETURN_OWNER||
+               d->expected_cpu!=1||d->desired_cpu!=1||d->expected_mcu||d->desired_mcu||d->route_change_mask||
+               d->cold||a->audio_cold!=1||a->capture_samples!=OS_AUDIO_RETURN_FRAMES||
+               present(a->inherited,sizeof(a->inherited)))return 0;
+        }
 #endif
     }
     if(s->granted&OS_GRANT_CPU_CLOCK){
@@ -123,36 +136,13 @@ int os_session_valid(const struct os_session *s)
         for(unsigned i=0;i<4;++i)if(n->owner==owners[i])return 0;
         if(n->pck_client==OS_GPU_CLIENT||n->owner==OS_GPU_FIRMWARE_OWNER||n->owner==OS_GPU_SESSION_OWNER)return 0;
     }
-    if(s->granted&OS_GRANT_DMA){
-        /* The RAM-copy service's DMA0 handoff: its channels routed to the CPU, the recovery the admitted lifetime
-         * gives (OS_AUDIO_DMA_ESTABLISHED, as for the I2S stream), the board fabric and lease. */
-        const struct os_dma_session *dm=&s->dma;
-        const struct a733_dma_handoff *h=&dm->handoff;
-        const struct a733_dma_platform_config *d=&h->allowed;
-        if(dm->magic!=OS_DMA_SESSION_MAGIC||dm->version!=1||dm->bytes!=sizeof(*dm)||
-           !present(dm->evidence,32)||h->controller!=0x04601000||h->established!=OS_AUDIO_DMA_ESTABLISHED(os_lifetime())||
-           h->evidence!=s->board.lease||h->owned_channels!=0xffff||!h->service_channels||
-           (h->service_channels&~d->desired_cpu)||
-           d->handoff!=s->board.lease||!d->owner||d->deadline_us||d->cold||d->route_change_mask||
-           d->expected_cpu!=d->desired_cpu||d->expected_mcu!=d->desired_mcu||
-           memcmp(d->fabric,s->board.fabric,sizeof(d->fabric))||
-           memcmp(d->rate_hz,s->board.fabric_hz,sizeof(d->rate_hz))||d->owner==s->thermal_owner)return 0;
-        for(unsigned i=0;i<4;++i)if(owners[i]==d->owner)return 0;
-        if(cpu_owner&&d->owner==cpu_owner)return 0;
-        if(s->granted&OS_GRANT_AUDIO){
-            /* With the I2S stream, DMA0 has one owner: the audio service's pool carries these channels beside the
-             * stream's (apps/os/audio.c), under the stream's handoff. The two records must describe that one owner and
-             * platform (the handoff identity aside, which the returning lifetime assigns to the stream after sealing)
-             * and disjoint channels. */
-            const struct a733_dma_platform_config *a=&s->audio.dma;
-            if(memcmp(a->fabric,d->fabric,sizeof(d->fabric))||memcmp(a->rate_hz,d->rate_hz,sizeof(d->rate_hz))||
-               a->expected_cpu!=d->expected_cpu||a->expected_mcu!=d->expected_mcu||a->desired_cpu!=d->desired_cpu||
-               a->desired_mcu!=d->desired_mcu||a->route_change_mask!=d->route_change_mask||a->owner!=d->owner||
-               a->deadline_us!=d->deadline_us||a->cold!=d->cold||s->audio.dma_owned_channels!=h->owned_channels||
-               s->audio.dma_controller!=h->controller||s->audio.dma_established!=h->established||
-               (h->service_channels&s->audio.dma_service_channels))return 0;
-        }
-    }
+    /* DMA0's owner token (OS_DMA0_OWNER) is the OS's in every session: no other provider may name it. The RAM-copy
+     * service's grant is the decode's (os_dma_owned) and carries no record. */
+    if(s->thermal_owner==OS_DMA0_OWNER||s->thermal_authority==OS_DMA0_OWNER||cpu_owner==OS_DMA0_OWNER||
+       ((s->granted&OS_GRANT_NPU)&&(s->npu.owner==OS_DMA0_OWNER||s->npu.command_admission==OS_DMA0_OWNER||
+                                    s->npu.supervisor==OS_DMA0_OWNER)))return 0;
+    for(unsigned i=0;i<4;++i)if(owners[i]==OS_DMA0_OWNER)return 0;
+    if(!(s->granted&OS_GRANT_DMA)!=!os_dma_owned())return 0;
     if(os_composition_refused(s->granted,os_lifetime()))return 0;
     return 1;
 }

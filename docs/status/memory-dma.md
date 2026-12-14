@@ -46,7 +46,7 @@ The returning media fixtures exercise IOMMU translation and retirement for VE0 m
 
 The DMA0 RAM-copy service needs physical channel, controller and data-access authority and transfer tests. DMA1 is blocked by an unresolved CPUS request and DRAM encoding. Additional IOMMU masters, concurrent media traffic and DMA-engine load on the memory system need physical evidence. See [memory map](../memory-protection.md), [DMA](../dma.md), [IOMMU](../iommu.md) and [storage](storage.md) for the physical SD DMA reads.
 
-`tools/session.py` refuses the OS RAM-copy profile (`os_dma_profile` in `apps/os/dma.c`) because the session facts supply neither its service record nor its physical authority. The RAM-copy client, catalogue and `dma-events` application have host and emulator evidence.
+The OS owns DMA0 from startup (2026-12-13): its EL3 opens the controller, sets every channel Non-secure by a Secure write and read-back, and routes every channel to the CPU (`apps/os/dma-open.c`), so the RAM-copy service runs in every session without a session record or runner authority. The RAM-copy client, catalogue and `dma-events` application have host and emulator evidence; a card boot of `dma-events` is the first physical copy (hypothesis in `apps/os/dma-open.c`).
 
 ## Evidence
 

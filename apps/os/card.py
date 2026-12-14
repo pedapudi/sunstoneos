@@ -195,13 +195,6 @@ def cold_profile(raw, image, linked, radio_asset=None):
         require(all(any(npu[offset:offset + 32]) for offset in NPU_EVIDENCE.values()), 'Cold NPU evidence is missing.')
         require(pool == (0, 0) or (pool[1] and pool[0] >= SLOT_LOAD_LIMIT),
                 'Cold NPU pool request reaches the slot extents.')
-    # The RAM-copy service's DMA0 record is admitted only with a physical authority (tools/board_images.py dma_admission,
-    # tools/dma-nonsecure-access.py): a runner record of the gates it found open, the writers it excluded and the channels'
-    # non-secure state, bound to the USB instance it held under its lock. A card entry has no runner, and its own cold
-    # start cannot supply that record: DMA0 is gated and in reset then, and after EL1 releases the reset the channels'
-    # security is the register's reset value, which the manual contradicts (A733 User Manual V1.00 13.1.4.4 against
-    # 13.1.7.1; docs/dma.md). Until something before EL1 opens DMA0 and sets the channels, a card session carries none.
-    require(host.DMA not in decoded['extents'], 'A card session cannot carry the DMA0 RAM-copy record: it has no DMA0 authority.')
     audio = decoded['extents'].get(host.AUDIO)
     if audio is not None:
         # The I2S owner adopts the board lease as on a FEL entry (audio_cold, tools/session.py); its owner token must not

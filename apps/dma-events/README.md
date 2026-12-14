@@ -28,10 +28,17 @@ The coordinator includes [the application registration](cmake/application.cmake)
 from the `dma-events` branch of `cmake/a733-os.cmake`. Select
 `SUNSTONE_A733_OS=ON` and
 `SUNSTONE_APPLICATION=dma-events`; every OS image links the RAM-copy service; build `sunstone-a733-os-dma-events`.
-A session needs the typed 160-byte DMA record and actual
-DMA0 handoff, access and recovery authority. The required facts are in
-[the pool contract](../../docs/dma-pool-session.md); the application cannot
-establish them. It performs no storage write.
+Any session runs it: the OS owns DMA0 from startup, its EL3 opens the
+controller and sets every channel Non-secure before EL1
+(`apps/os/dma-open.c`), and the RAM-copy service runs on channel 1 in every
+session, so the session carries no DMA record. It performs no storage write.
+
+A card boot of this image is the first physical RAM copy. Read back the
+result record with [the decoder](host.py): magic `ODMAEVT1`, `jobs` 2,
+`compared_bytes` 8192 (every byte of both copies matched its pattern), each
+`job_irqs` at least 1 with `job_deadline_expiries` 0, and `stopped.retired`
+set. A stop with detail `0x340+n` is the EL3 open's refusal `n`
+(`apps/os/dma-open.c`).
 
 [The host consumer check](../../checks/dma-events.py) models successful bus
 movement, a corrupt byte, operation expiry and an idle wake. It also executes

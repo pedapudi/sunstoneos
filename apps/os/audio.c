@@ -715,24 +715,24 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&audio_quiesce))return 0;
     const struct os_audio_session *a=&s->audio;
+    /* The record's owner is the stream's: the I2S clock and pin owner. */
     uint64_t deadline=board.session.deadline_us,owner=a->dma.owner;
-    audio->dma=(struct a733_dma_handoff){a->dma,a->dma_controller,a->dma_evidence,a->dma_established,
-        a->dma_owned_channels,a->dma_service_channels};
-    if(os_lifetime()==A733_LIFETIME_RETURN){
-        /* Secure EL3 has established this sealed session's DMA0 access. The
-         * runner can reseed a template without restamping private DMA IDs. */
+    uint16_t copies=0;void *copy_data=NULL;size_t copy_bytes=0;
+    if(os_dma_owned()){
+        /* DMA0 is the OS's (apps/os/dma-open.c): the stream takes channel 0 of the derived handoff, and the RAM-copy
+         * service, which runs in every such session, its channel 1 in this pool, whose worker and interrupt then serve
+         * both clients; apps/os/dma.c binds the application's task to it. */
+        copies=OS_DMA_COPY_CHANNELS;
+        if(!os_dma0_handoff(OS_DMA_STREAM_CHANNELS|copies,deadline,&audio->dma)||
+           !os_dma_copy_data(&copy_data,&copy_bytes))return 0;
+    }else{
+        /* The returning I2S fixture: its EL3 step established this sealed session's DMA0 access
+         * (apps/os/audio-return.c). The runner can reseed a template without restamping private DMA IDs. */
+        audio->dma=(struct a733_dma_handoff){a->dma,a->dma_controller,a->dma_evidence,a->dma_established,
+            a->dma_owned_channels,a->dma_service_channels};
         audio->dma.allowed.handoff=s->board.lease;
         audio->dma.evidence=s->board.lease;
-    }
-    audio->dma.allowed.deadline_us=deadline;
-    /* One DMA0 owner: a session that also grants the RAM-copy service adds that record's channels to this pool, whose
-     * worker and interrupt then serve both clients, and apps/os/dma.c binds the application's task to them. Admission
-     * has checked that the two records name the same owner and platform and disjoint channels (apps/os/admission.c). */
-    uint16_t copies=0;void *copy_data=NULL;size_t copy_bytes=0;
-    if(os_granted(OS_GRANT_DMA)){
-        copies=s->dma.handoff.service_channels;
-        if(!os_dma_copy_data(&copy_data,&copy_bytes))return 0;
-        audio->dma.service_channels|=copies;
+        audio->dma.allowed.deadline_us=deadline;
     }
     audio->handle=os_guarded_task_create(os_audio_task,"os-audio",2048,NULL,4,&audio->task);
     if(!audio->handle)return 0;

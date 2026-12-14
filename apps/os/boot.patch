@@ -1,6 +1,6 @@
 --- boot.c
 +++ boot-os.c
-@@ -2,8 +2,17 @@
+@@ -2,8 +2,18 @@
  #include "a733_device_memory_layout.h"
  #endif
  #include "cached.h"
@@ -11,6 +11,7 @@
 +#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
 +#include "audio-return.h"
 +#endif
++#include "dma-open.h"
  #include "session.h"
 +#include "irq_table.h"
  #include "a733_cpu_continue.h"
@@ -18,7 +19,7 @@
  #include <stddef.h>
  static struct a733_smp_contract admission __attribute__((section(".bss.a733_smp_monitor")));
  static struct a733_cpu_start power[7] __attribute__((section(".bss.a733_smp_monitor")));
-@@ -17,16 +26,75 @@
+@@ -17,16 +27,75 @@
  }
  static uint32_t read32(uintptr_t a) {barrier();uint32_t v=*(volatile uint32_t *)a;barrier();return v;}
  static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v;barrier();}
@@ -96,7 +97,7 @@
  static int boot_state(void)
  {
      uint64_t el,mpidr,sctlr;unsigned core;
-@@ -74,17 +142,46 @@
+@@ -74,17 +143,46 @@
      uint64_t *out=(uint64_t *)&admission;
      for(unsigned i=0;i<sizeof(admission)/8;++i)out[i]=in[i];
      barrier();
@@ -147,7 +148,7 @@
      RESULT->generation=admission.generation;RESULT->start_counter=a733_smp_counter();
      RESULT->status=UINT64_MAX;RESULT->stage=1;
      extern int board_session_prepare(const struct a733_smp_contract *);
-@@ -94,9 +191,15 @@
+@@ -94,9 +192,15 @@
      #endif
      extern int board_identity_prepare(uint64_t);
      if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
@@ -164,7 +165,7 @@
      /* GICv3 security/routing sequence follows the existing EL3 monitor. */
      uint32_t ctlr=read32(0x03400000),banks=(read32(0x03400004)&31)+1;
      if(ctlr&(1u<<6))a733_smp_stop(2,2);
-@@ -108,22 +211,37 @@
+@@ -108,22 +212,43 @@
      for(unsigned i=1;i<banks;++i)write32(0x03400180+i*4,UINT32_MAX);
      wait_clear(0x03400000,1u<<31);
      write32(0x03400000,(ctlr&~7u)|0x30);wait_clear(0x03400000,1u<<31);
@@ -194,11 +195,17 @@
 +    unsigned audio_fault=os_audio_return_check();
 +    if(audio_fault)a733_smp_stop(3,0x320+audio_fault);
 +#endif
++    /* The OS owns DMA0 from startup: EL3 opens it, sets every channel Non-secure and routes every channel to the CPU
++     * (apps/os/dma-open.c). Check its state before the generic setup writes its security. */
++    unsigned dma_fault=os_dma_open_check();
++    if(dma_fault)a733_smp_stop(3,0x340+dma_fault);
      a733_el3_security_setup();
 +#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
 +    audio_fault=os_audio_return_prepare(admission.startup_deadline);
 +    if(audio_fault)a733_smp_stop(3,0x320+audio_fault);
 +#endif
++    dma_fault=os_dma_open_prepare(admission.startup_deadline);
++    if(dma_fault)a733_smp_stop(3,0x340+dma_fault);
 +    RETURN_CRUMB(SUNSTONE_CRUMB_EL3_SECURITY,0);
      RESULT->stage=2;barrier();
      a733_cpu_primary_continue(admission.epoch);

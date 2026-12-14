@@ -125,6 +125,8 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     if(memcmp(h->image_sha256,a733_smp_build_id,32))REFUSE(A733_DECODE_IMAGE);
     /* The USB host's memory comes from the ledger after admission (apps/os/usb-memory.c); a session cannot describe it. */
     if(session_extent(raw,bytes,SS_EXTENT_USB_MEMORY,NULL))REFUSE(A733_DECODE_EXTENT);
+    /* DMA0 is the OS's from startup (apps/os/dma-open.c); a session cannot describe it either. */
+    if(session_extent(raw,bytes,SS_EXTENT_DMA,NULL))REFUSE(A733_DECODE_EXTENT);
     if(!time_server_valid(raw,bytes,h->devices))REFUSE(A733_DECODE_EXTENT);
     /* The card-write grant names its bounds: the session's first input (apps/os/sd_owner.c os_sd_session_bounds). */
     if((h->devices&SS_DEVICE_CARD_WRITE)&&!session_extent(raw,bytes,SS_EXTENT_INPUTS,NULL))REFUSE(A733_DECODE_EXTENT);
@@ -157,6 +159,7 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     if(radio)out->granted|=OS_GRANT_RADIO; /* the radio owner, whichever of its clients the session grants */
     if(h->devices&SS_DEVICE_RADIO)out->granted|=OS_GRANT_STATION; /* and its Wi-Fi station */
     if(h->devices&SS_DEVICE_USB_DEVICE)out->granted|=OS_GRANT_USB0;
+    if(os_dma_owned())out->granted|=OS_GRANT_DMA; /* the RAM-copy service, on the DMA0 the OS owns */
     {
         /* The declared records (apps/os/os-services.h). need is 0 for an optional record, OS_RECORD_LINKED for one the
          * image requires whenever it links the service, or the device bit that the session holds exactly when the record
