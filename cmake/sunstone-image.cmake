@@ -222,7 +222,7 @@ function(add_sunstone_image target)
     set(app_archive "-Wl,--whole-archive" "${app_archive}" "-Wl,--no-whole-archive")
   endif()
   target_link_libraries(${target} PRIVATE sunstone-os-settings sunstone-a733-os-core ${devices}
-    ${app_archive} a733-board-usb2-host)
+    ${app_archive} a733-os-usb2-host)
   # The image's tables route the USB0 device controller only in the resident lifetime (apps/os/image-tables.c).
   if(IMAGE_LIFETIME STREQUAL "supervised")
     target_compile_definitions(${target} PRIVATE SUNSTONE_IMAGE_RESIDENT=1)

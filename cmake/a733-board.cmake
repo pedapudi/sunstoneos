@@ -17,11 +17,11 @@ if(SUNSTONE_BOARD_USB_AUDIO AND NOT SUNSTONE_BOARD_SUPERVISED)
 endif()
 option(SUNSTONE_BOARD_USB2_IRQ "CPU0 interrupt completion for the supervised board USB2 owner" OFF)
 # The OS image builds on this board composition and always links the USB host's input, serial and camera class
-# services, which wait on the host's interrupt (apps/os/client.c); the board application keeps both as options.
-set(board_usb_classes OFF)
+# services, which wait on the host's interrupt (apps/os/client.c); the board application keeps both as options. The
+# classes call the OS's USB service (apps/os/usb-service.c), so they are compiled into the OS's own host objects
+# (a733-os-usb2-host, below), not into a733-board-usb2-host, which the board applications of the same build link.
 set(board_usb2_irq ${SUNSTONE_BOARD_USB2_IRQ})
 if(SUNSTONE_A733_OS)
-  set(board_usb_classes ON)
   set(board_usb2_irq ON)
 endif()
 set(board_root "${SUNSTONE_SOURCE_ROOT}")
@@ -44,7 +44,8 @@ if(SUNSTONE_BOARD_SUPERVISED)
   apply_build_patch("${board_build}/boot-supervised.c" "${board_build}/boot.c"
     "${board_root}/platform/a733-smp-supervised/boot.patch")
   list(APPEND board_sources "${board_build}/boot-supervised.c")
-  if(board_usb2_irq AND NOT board_usb_classes)
+  # The OS composition patches its own boot and platform for the host interrupt (cmake/sunstone-os-core.cmake).
+  if(board_usb2_irq AND NOT SUNSTONE_A733_OS)
     apply_build_patch("${board_build}/boot-host-irq.c" "${board_build}/boot-supervised.c"
       "${board_root}/apps/board/host_irq_boot.patch")
     list(REMOVE_ITEM board_sources "${board_build}/boot-supervised.c" "${storage_build}/platform.c")
@@ -118,37 +119,43 @@ set(board_host_sources "${board_root}/drivers/usb/a733_xhci_tinyusb.c"
 if(SUNSTONE_BOARD_USB_AUDIO)
   list(APPEND board_host_sources "${board_host_tiny}/class/audio/audio_host.c")
 endif()
-if(board_usb_classes)
+add_library(a733-board-usb2-host OBJECT ${board_host_sources})
+set(board_host_targets a733-board-usb2-host)
+set(board_os_host_inputs)
+if(SUNSTONE_A733_OS)
+  # The OS's host: the same stack with the generic class configuration and the class services.
   set(board_cdc_source "${board_build}/cdc-native.c")
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${board_root}/drivers/usb/host/serial-source.py"
     --source "${TINYUSB_DIR}/src/class/cdc/cdc_host.c" --output "${board_cdc_source}"
     COMMAND_ERROR_IS_FATAL ANY)
-  list(APPEND board_host_sources "${board_cdc_source}"
-    "${board_root}/drivers/usb/host/hid.c" "${board_root}/drivers/usb/host/serial.c"
+  set(board_class_sources "${board_root}/drivers/usb/host/hid.c" "${board_root}/drivers/usb/host/serial.c"
     "${board_root}/drivers/usb/host/uvc.c" "${board_root}/drivers/usb/host/uvc-camera.c"
     "${board_root}/drivers/usb/host/serial-native.c")
+  add_library(a733-os-usb2-host OBJECT ${board_host_sources} "${board_cdc_source}" ${board_class_sources})
+  target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1)
+  set_source_files_properties("${board_cdc_source}" TARGET_DIRECTORY a733-os-usb2-host
+    PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")
+  list(APPEND board_host_targets a733-os-usb2-host)
+  set(board_os_host_inputs ${board_class_sources} "${board_root}/drivers/usb/host/serial-source.py"
+    "${board_root}/drivers/usb/host/serial-control.inc" "${TINYUSB_DIR}/src/class/cdc/cdc_host.c")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${board_root}/drivers/usb/host/serial-source.py"
     "${board_root}/drivers/usb/host/serial-control.inc")
 endif()
-add_library(a733-board-usb2-host OBJECT ${board_host_sources})
-if(board_usb_classes)
-  target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1)
-  set_source_files_properties("${board_cdc_source}" TARGET_DIRECTORY a733-board-usb2-host
-    PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")
-endif()
-if(SUNSTONE_BOARD_USB_AUDIO)
- target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_USB_HOST_AUDIO=1)
-endif()
-target_include_directories(a733-board-usb2-host BEFORE PRIVATE "${board_host_tiny}")
 get_target_property(board_options sunstone-a733-storage-maintenance COMPILE_OPTIONS)
-set_property(TARGET a733-board-usb2-host PROPERTY COMPILE_OPTIONS "${board_options}")
-target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
-target_compile_options(a733-board-usb2-host PRIVATE -include "${board_root}/apps/board/host-symbols.h")
-target_include_directories(a733-board-usb2-host PRIVATE "${board_root}/drivers/usb/host"
-  "${board_root}/apps/board" "${board_root}/platform/a733-smp-cached"
-  "${board_root}/include" "${board_root}/runtime/include" "${FREERTOS_DIR}/include"
-  "${storage_base}" "${TINYUSB_DIR}/src" "${TINYUSB_DIR}/src/host")
+foreach(host IN LISTS board_host_targets)
+  if(SUNSTONE_BOARD_USB_AUDIO)
+   target_compile_definitions(${host} PRIVATE SUNSTONE_USB_HOST_AUDIO=1)
+  endif()
+  target_include_directories(${host} BEFORE PRIVATE "${board_host_tiny}")
+  set_property(TARGET ${host} PROPERTY COMPILE_OPTIONS "${board_options}")
+  target_compile_definitions(${host} PRIVATE SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
+  target_compile_options(${host} PRIVATE -include "${board_root}/apps/board/host-symbols.h")
+  target_include_directories(${host} PRIVATE "${board_root}/drivers/usb/host"
+    "${board_root}/apps/board" "${board_root}/platform/a733-smp-cached"
+    "${board_root}/include" "${board_root}/runtime/include" "${FREERTOS_DIR}/include"
+    "${storage_base}" "${TINYUSB_DIR}/src" "${TINYUSB_DIR}/src/host")
+endforeach()
 list(APPEND board_sources "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/portable/MemMang/heap_5.c")
 sunstone_scheduler_partitioned_sources(board_sources "${storage_base}")
 add_executable(sunstone-a733-board EXCLUDE_FROM_ALL ${board_sources} $<TARGET_OBJECTS:a733-board-usb2-host>)
@@ -227,4 +234,6 @@ file(WRITE "${board_build}/build-id.txt" "${board_build_id}\n")
 target_sources(sunstone-a733-board PRIVATE "${board_build}/build-id.c")
 
 sunstone_scheduler_partitioned_bind(sunstone-a733-board "${storage_base}")
-target_include_directories(a733-board-usb2-host BEFORE PRIVATE "${storage_base}/include")
+foreach(host IN LISTS board_host_targets)
+  target_include_directories(${host} BEFORE PRIVATE "${storage_base}/include")
+endforeach()
