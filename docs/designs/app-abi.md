@@ -369,35 +369,6 @@ options `NEWLIB_ROOT`, `NEWLIB_SMP_ROOT`, `SUNSTONE_BT_SECURITY_DIR` and
 `SUNSTONE_BT_SBC_DIR` name pinned source or toolchain roots, and
 `SUNSTONE_BLUETOOTH_MSBC` selects the wideband provider.
 
-### Standalone device images keep their own session hooks
-
-The standalone I2S, camera, HDMI and storage-maintenance images are not OS
-images: they keep their own board session and launcher. A port that supplies a
-session header for their storage-derived launch path defines
-`SUNSTONE_APPLICATION_SESSION`, which enables the boot hook
-`sunstone_application_session_prepare(const uint8_t *session, uint64_t deadline)`.
-The hook may be a macro or a static inline function visible through that
-header. The image calls it after publishing its immutable session and before
-cached CPU startup. The deadline uses the architectural counter's tick units.
-The hook validates its application fields and completes publication of its
-inputs before the deadline. It returns nonzero on success and zero on refusal
-or publication failure; zero stops boot with code `0x309`. It starts no device
-work and grants no storage writes.
-
-An application-specific SRAM request additionally defines
-`A733_APPLICATION_REQUEST_MAGIC` and `sunstone_application_wire_valid(session)`.
-The launcher checks that request identity and validator before entry
-(`platform/a733-storage-launch/launch.c`).
-
-The Bluetooth preparation functions of the standalone Bluetooth image
-(`apps/bluetooth/prepare.py`) accept the keyword callback
-`application_admission(record, profile, manifest, image_hash, cache, frozen)`,
-which validates application-specific memory reservations, input extents and
-hashes and raises on refusal. It must not communicate with a device. When
-`frozen` is true, the callback uses only the cached bytes and refuses a missing
-input; when false, it may read a declared input, verify its digest and retain
-its bytes in the cache.
-
 ## USB input, serial and camera classes
 
 The USB host is an optional service: the first class call starts the Type-C
