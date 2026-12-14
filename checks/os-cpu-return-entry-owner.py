@@ -1,40 +1,58 @@
 #!/usr/bin/env python3
-"""Execute the actual patched owner ordering and THS readiness accessor.
+"""Execute the CPU clock owner of the linked image (apps/os/cpu.c): its request order, its publication and its close at
+a stop.
 
-Clock driver completion/request and counter APIs are modeled. The actual
-initial-state guard executes before the first requested transition.
-The return cases request the return in each owner phase. A modeled
-transition completion writes its domain's PLL and mux words; the actual
-owner and the driver's close planner then lower what is above its boot point
-and settle the rails, and the owner reads the CPU-B words back. CPU-L and the
-DSU are compared with their boot words after a modeled ROM reset of both.
+The clock driver's transitions, the counter and the clock-token status are modeled; the owner, the driver's report,
+close planner and retained-failure setters, and the breadcrumb recorder are the image's own. The cases:
+  publication   the host's decoder of the owner's packed record (apps/os/cpu-return-host.py decode_clock);
+  order         the owner requests CPU-B's top point, then CPU-L's, each once its sensor has a reading;
+  formatter     the clock line publishes the applied DSU point once a transition completed it, the decoded boot point
+                before;
+  stop          a stop requested while the owner is in each phase: the owner then starts no inspection or request,
+                and the close lowers every domain above its boot point and settles both rails to 800 mV; a modeled
+                transition completion writes its domain's PLL and mux words; CPU-L and the DSU are compared with their
+                boot words after a modeled ROM reset of both, CPU-B with what the close left;
+  retained      a retained driver failure in each driver state records its cause once, with the owner's phase.
+The returning lifetime's initial-state guard (apps/os/cpu-return-entry.c) runs only when os_returning(), which no
+image is, so no image links it and no case runs it.
 """
 import argparse,importlib.util,struct
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_PC,UC_ARM64_REG_LR,UC_ARM64_REG_SP
 from harness import Image,save
-GATE_RUNS = [['{elf:ret-npu-load}', '--out', '{output}']]
-spec_crumb=importlib.util.spec_from_file_location('owner_cpu_crumbs',Path(__file__).resolve().parents[1]/'tools/a733-crumbs.py')
-cpu_crumbs=importlib.util.module_from_spec(spec_crumb);spec_crumb.loader.exec_module(cpu_crumbs)
+GATE_RUNS = [['{elf:os-all-services}', '--out', '{output}']]
 ROOT=Path(__file__).resolve().parents[1]
-spec=importlib.util.spec_from_file_location('owner_entry_check',ROOT/'checks/os-cpu-return-entry.py')
-entry=importlib.util.module_from_spec(spec);spec.loader.exec_module(entry)
+spec_crumb=importlib.util.spec_from_file_location('owner_cpu_crumbs',ROOT/'tools/a733-crumbs.py')
+cpu_crumbs=importlib.util.module_from_spec(spec_crumb);spec_crumb.loader.exec_module(cpu_crumbs)
+spec=importlib.util.spec_from_file_location('entry_prior',ROOT/'checks/cpu-runtime-qualification.py')
+prior=importlib.util.module_from_spec(spec);spec.loader.exec_module(prior)
 spec=importlib.util.spec_from_file_location('owner_return_host',ROOT/'apps/os/cpu-return-host.py')
 return_host=importlib.util.module_from_spec(spec);spec.loader.exec_module(return_host)
-spec=importlib.util.spec_from_file_location('owner_return_terminal',ROOT/'checks/os-cpu-return.py')
-terminal=importlib.util.module_from_spec(spec);spec.loader.exec_module(terminal)
-prior=entry.prior
-class Model(entry.Model):
+class Model(prior.Model):
+ """The clock words of boot0 (CPU-L and the DSU on their PLLs at 1014 and 494 MHz class rates, CPU-B at 1014), SID bin
+ 4, the thermal policy with every sensor read, and the owner's driver granted both clusters up to bin 4's top points."""
  def __init__(self,image,layout,owner_fields):
-  super().__init__(image,layout);self.requests=[];self.crumb_trace=[];self.check_ready_fixture=True;self.owner=layout.address('owner','apps/os/cpu.c')
-  self.uc.mem_write(self.owner,bytes(self.uc.mem_read(self.c,owner_fields['phase'])))
-  self.c=self.owner;self.put32(self.owner+owner_fields['phase'],2)
-  grants=terminal.service_grants(image)
-  assert grants&terminal.GRANTS['CPU_CLOCK'], 'the application must declare CPU clock control'
-  self.put32(layout.address('granted_word','apps/os/grants.c'),0x80000000|grants)
+  super().__init__(image);self.layout=layout
+  for a,n in ((0x08871000,0x3000),(0x03006000,0x1000)):
+   self.uc.mem_map(a,n)
+  self.put32(0x07090160,0x10008002);self.put32(0x0300624c,0x400)
+  for i,(pll,mux) in enumerate(zip((0xf8802600,0xf8802700,0xf8802600),(0x03010000,0x03000000,0x03010105))):
+   self.put32(0x08871000+4096*i,pll);self.put32(0x0887101c+4096*i,mux)
+  self.owner=layout.address('owner','apps/os/cpu.c');self.c=self.owner;self.p=0x41ee0000
+  c=layout.layouts['a733_cpu_clock'];p=layout.layouts['a733_thermal_policy'];g=layout.layouts['a733_cpu_clock_grant']
+  grant=self.c+c['config']+layout.layouts['a733_cpu_clock_config']['grant']
+  self.put32(grant+g['clusters'],3);self.put32(grant+g['max_mhz'],1794);self.put32(grant+g['max_mhz']+4,2002)
+  self.put32(self.c+c['inherited'],3)
+  self.put32(self.c+c['rail_uv'],800000);self.put32(self.c+c['rail_uv']+4,800000)
+  self.put32(self.c+c['report']+layout.layouts['a733_cpu_clock_report']['sid_word'],0x400)
+  self.put32(self.p+p['initialized'],1);self.put32(self.p+p['cpu_critical_millicelsius'],110000)
+  self.put32(self.p+p['published_seen'],31)
+  for i in range(5):self.put64(self.p+p['seen_us']+i*8,1000000)
+  self.read_callback=layout.address('read_word','apps/os/cpu.c')
+  self.requests=[];self.crumb_trace=[]
+  self.put32(self.owner+owner_fields['phase'],2)
   self.hooks={layout.address('a733_cpu_clock_burst'):lambda:0,
-   layout.address('os_session_admitted'):lambda:0,
    layout.address('os_stop_requested'):lambda:0,
    layout.address('a733_cpu_clock_request'):self.request,
    layout.address('a733_counter_clock_now'):self.now,
@@ -46,8 +64,6 @@ class Model(entry.Model):
    self.crumb_trace.append((uc.reg_read(prior.fault.REGS[0]),uc.reg_read(prior.fault.REGS[1])))
   if a in self.hooks:
    uc.reg_write(prior.fault.REGS[0],self.hooks[a]());uc.reg_write(UC_ARM64_REG_PC,uc.reg_read(UC_ARM64_REG_LR));return
-  if not self.check_ready_fixture and a==self.layout.address('os_cpu_return_thermal_ready'):
-   prior.Model.code(self,uc,a,size,unused);return
   super().code(uc,a,size,unused)
  def step(self):return self.call(0,'os_cpu_clock_step',(self.p,))&0xffffffff
 
