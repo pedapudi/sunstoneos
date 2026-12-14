@@ -100,7 +100,7 @@ The returning lifetime refuses the grant until USB0 shutdown is qualified.
   - every application address space that `apps/os/large.c` builds from `os_kernel_l1_head` and `os_kernel_l2_slot1`, and the ranges the unified allocator maps into it.
   
   Two mutations must fail it: the section placed in `.bss` (the check walks a range of the same size at `__bss_start`), and clearing AP[2] on the CODE block. Device MMU mappings (GPU, NPU, IOMMU) are outside this check.
-- **QEMU:** `platform/qemu-os` seals at EL1 under its own link script and places `.sealed` in writable RAM. It is a host model and enforces no protection. It runs the EL3 admission at EL1, so `platform/qemu-os/lifetime.c` replaces `apps/os/lifetime.c`: the sealed copy once the session is sealed, and before that the lifetime under admission or the admitted word.
+- **QEMU:** `platform/qemu-os` runs under its own link script. It is a host model and enforces no protection. It runs the EL3 admission at EL1: the board admits the bench contract with `a733_smp_contract_valid` and writes the boot record with `os_boot_prepare`.
 
 ### I2S capture (formerly `SUNSTONE_A733_OS_AUDIO`)
 

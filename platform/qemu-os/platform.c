@@ -135,7 +135,7 @@ _Noreturn void platform_panic(const char *name, unsigned code) {
     qemu_os_dec(code); qemu_os_puts("\n");
     platform_exit(2);
 }
-/* Stop of the supervising task (resident lifetime): renewal refused. */
+/* The OS's stop: the boot's end, a renewal refused or a failure. */
 _Noreturn void a733_smp_exit_privileged(unsigned status, uint64_t detail) {
     __asm__ volatile("msr daifset, #15" ::: "memory");
     qemu_os_puts("STOP status="); qemu_os_dec(status);
@@ -226,13 +226,14 @@ void platform_init(void) {
     /* Below 1 GiB: Device-nGnRnE, which is where the A733 peripherals sit. */
     level1[0] = (1UL << 54) | (1UL << 53) | (1UL << 10) | (1UL << 6) | 1;
     level1[1] = (uintptr_t)level2 | 3;
-    for (unsigned i = 0; i < 128; ++i)
+    for (unsigned i = 0; i < 64; ++i)
         level2[i] = (0x40000000UL + i * 0x200000UL) | (1UL << 10) |
             (3UL << 8) | (1UL << 6) | (1UL << 2) | (1UL << 54) | (1UL << 53) | 1;
-    /* Level-1 slot 1 above the first 256 MiB, which the virtual board keeps EL0 read-write for its RAM disk and
-     * scenario pages: EL1-only write-back blocks that carry an ASID (nG), as the A733 tables map DRAM behind the
-     * decode check. Without QEMU_OS_UPPER they end at 0x60000000; the ledger (apps/os/large.c) serves the OS's run-time
-     * memory, such as the thermal reading table, from them, as it does from DRAM on the A733. */
+    /* Level-1 slot 1 from 0x48000000, above the image and the scenario and contract pages, which the virtual board keeps
+     * EL0 read-write for its monitor: EL1-only write-back blocks that carry an ASID (nG), as the A733 tables map DRAM
+     * behind the decode check. Without QEMU_OS_UPPER they end at 0x60000000; the ledger (apps/os/large.c) serves the
+     * OS's run-time memory, such as the thermal reading table, from them, and holds the bench volume there, as it does
+     * from DRAM on the A733 (apps/os/admission.c OS_VOLUME_FLOOR). */
     unsigned slot1_end = (0x60000000UL - 0x40000000UL) / 0x200000UL;
     /* The upper memory of the 4 GiB virtual board (0x80000000 to 0x140000000), where every image's application image
      * area starts (platform/qemu-os/link.ld). */
@@ -242,7 +243,7 @@ void platform_init(void) {
     /* Slot 1 up to 0x79000000, where the A733 profile stops mapping DRAM. */
     slot1_end = (0x79000000UL - 0x40000000UL) / 0x200000UL;
 #endif
-    for (unsigned i = 128; i < slot1_end; ++i)
+    for (unsigned i = 64; i < slot1_end; ++i)
         level2[i] = (0x40000000UL + i * 0x200000UL) | (1UL << 54) | (1UL << 53) | (1UL << 11) | (1UL << 10) | (3UL << 8) | (1UL << 2) | 1;
     level2[(0x41c00000UL - 0x40000000UL) >> 21] = 0;
     configASSERT(area_tables());
@@ -278,7 +279,7 @@ void platform_secondary(void) {
     local_init();
     __atomic_add_fetch(&cpu_online, 1, __ATOMIC_RELEASE);
     /* The primary signals after publishing the scheduler. Admission can do
-     * work proportional to the session while these cores wait. */
+     * work proportional to the contract while these cores wait. */
     while (!__atomic_load_n(&ucPrimaryCoreInitDoneFlag, __ATOMIC_ACQUIRE))
         __asm__ volatile("wfe" ::: "memory");
     __atomic_store_n(&ucSecondaryCoresReadyFlags[core() - 1], 1, __ATOMIC_RELEASE);

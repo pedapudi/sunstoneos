@@ -7,7 +7,9 @@
 #include "task.h"
 #include <string.h>
 
-void rt_cores_test_main(const struct ss_grant *grant);
+void rt_cores_test_main(void);
+/* The result is eighteen words, more than the 48 bytes of the fixed record. */
+const uint32_t ss_result_bytes = 18 * 8;
 
 #ifdef TEST_RT_CORES_MASK
 const struct ss_rt_cores ss_rt_cores = { .mask = TEST_RT_CORES_MASK };
@@ -66,9 +68,8 @@ static uint64_t read_obs_field(const char *path, const char *name, uint64_t abse
     return value;
 }
 
-void rt_cores_test_main(const struct ss_grant *grant)
+void rt_cores_test_main(void)
 {
-    (void)grant;
     TaskHandle_t child = xTaskCreateStatic(child_entry, "rt-child", 512, NULL, 1, child_stack, &child_tcb);
     if (!child) ss_fail(0xd01);
 

@@ -12,7 +12,8 @@
  *   the S_TWI0 controller and the AXP PMIC behind it: START, address, byte
  *     and STOP events that complete after the documented bit times, the
  *     status codes the controller reports, and the PMIC registers the power
- *     provider reads and writes.
+ *     provider reads and writes;
+ *   the CPU PLLs: a manual update that completes at once, and the lock.
  *
  * An access to an address no device or seed names is memory too; a driver
  * that reads a register the model does not describe sees zero. */
@@ -188,7 +189,7 @@ static int twi_write(uintptr_t a, uint32_t v)
 }
 
 /* ---- Watchdog WDT0 ------------------------------------------------------ */
-/* Armed by the loader for the resident lifetime in its four-second mode with
+/* Armed by the bench launcher at every boot in its four-second mode with
  * reset output; the control register restarts it. Nothing here resets: the
  * board's monitor ends the run when the interval has passed. */
 static struct { unsigned armed; uint64_t expires_us; } wdt;
@@ -212,8 +213,22 @@ static int device_read(uintptr_t a, uint32_t *v)
     if (a >= TWI && a < TWI + 0x400) return twi_read(a, v);
     return 0;
 }
+/* ---- CPU PLLs ----------------------------------------------------------- */
+/* The CPU-L, CPU-B and DSU PLL words (drivers/clock/a733_cpu_clock.c): a write that requests the manual update (bit 26)
+ * takes effect at once, so the bit reads clear, and an enabled PLL reads locked (bit 28). The CPU clock owner raises
+ * the clusters to the speed bin's top points in every image. */
+#define CPU_PLL_UPDATE (UINT32_C(1) << 26)
+#define CPU_PLL_LOCK (UINT32_C(1) << 28)
+static int cpu_pll_write(uintptr_t a, uint32_t v)
+{
+    if (a != 0x08871000 && a != 0x08872000 && a != 0x08873000) return 0;
+    v &= ~CPU_PLL_UPDATE;
+    *word(a, 1) = v >> 31 ? v | CPU_PLL_LOCK : v & ~CPU_PLL_LOCK;
+    return 1;
+}
 static int device_write(uintptr_t a, uint32_t v)
 {
+    if (cpu_pll_write(a, v)) return 1;
     if (a >= THS && a < THS + 0x100) return ths_write(a, v);
     if (a >= TWI && a < TWI + 0x400) return twi_write(a, v);
     return wdt_write(a, v);
@@ -239,11 +254,24 @@ static void write_word(uintptr_t a, uint32_t v)
     if (device_write(a, v)) return;
     *word(a, 1) = v;
 }
-static void lock(void) { while (atomic_flag_test_and_set_explicit(&guard, memory_order_acquire)) __asm__ volatile("yield"); }
-static void unlock(void) { atomic_flag_clear_explicit(&guard, memory_order_release); }
+/* The guard is held with interrupts masked: a task that the tick preempted while it held the guard would otherwise
+ * leave a task of the same core spinning on it for ever. Register accesses come from the OS's EL1 tasks and the start,
+ * where DAIF is writable. */
+static uint64_t lock(void)
+{
+    uint64_t daif;
+    __asm__ volatile("mrs %0, daif\n msr daifset, #2" : "=r"(daif) :: "memory");
+    while (atomic_flag_test_and_set_explicit(&guard, memory_order_acquire)) __asm__ volatile("yield");
+    return daif;
+}
+static void unlock(uint64_t daif)
+{
+    atomic_flag_clear_explicit(&guard, memory_order_release);
+    __asm__ volatile("msr daif, %0" :: "r"(daif) : "memory");
+}
 uint64_t qemu_os_mmio_read(uintptr_t address, unsigned bytes)
 {
-    lock();
+    const uint64_t daif = lock();
     uint64_t v = 0;
     for (unsigned i = 0; i < bytes; i += 4) {
         const uintptr_t a = (address + i) & ~(uintptr_t)3;
@@ -251,19 +279,19 @@ uint64_t qemu_os_mmio_read(uintptr_t address, unsigned bytes)
         if (bytes < 4) v = (w >> ((address & 3) * 8)) & (bytes == 1 ? 0xffu : 0xffffu);
         else v |= w << (8 * i);
     }
-    unlock();
+    unlock(daif);
     return v;
 }
 void qemu_os_mmio_write(uintptr_t address, unsigned bytes, uint64_t value)
 {
-    lock();
+    const uint64_t daif = lock();
     if (bytes >= 4) for (unsigned i = 0; i < bytes; i += 4) write_word(address + i, (uint32_t)(value >> (8 * i)));
     else {
         const unsigned shift = (address & 3) * 8;
         const uint32_t mask = (bytes == 1 ? 0xffu : 0xffffu) << shift;
         write_word(address & ~(uintptr_t)3, (read_word(address & ~(uintptr_t)3) & ~mask) | ((uint32_t)value << shift & mask));
     }
-    unlock();
+    unlock(daif);
 }
 
 /* The state boot0 leaves, before the first access. */
