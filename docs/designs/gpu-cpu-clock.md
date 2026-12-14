@@ -21,7 +21,7 @@ The CPU driver requests the top points of the chip's speed bin in CPU-B, CPU-L, 
 ## Startup and admission
 
 - The GPU recognition patch (`recognition-dispatch.patch` in the mimus checkout, as the ordinary recognition patch) contains the bounded `os_cpu_clock_ready()` wait. After input authentication and before the first GPU OPEN it waits at most 1000 one-tick delays, checking the board lifetime on every delayed pass and entering the terminal failure path on expiry or revocation. GPU OPEN and timed inference therefore follow resolution of the initial CPU requests, and no wait is added per GPU job.
-- The GPU's owner tokens (`OS_GPU_FIRMWARE_OWNER`, `OS_GPU_SESSION_OWNER`, `apps/os/os.h`) are fixed constants, distinct from the board, thermal and CPU owner tokens of `include/a733_board.h`.
+- The GPU's owner tokens (`OS_GPU_FIRMWARE_OWNER`, `OS_GPU_QUEUE_OWNER`, `apps/os/os.h`) are fixed constants, distinct from the board, thermal and CPU owner tokens of `include/a733_board.h`.
 - CMake and the link check permit supervised recorded GPU with the two-worker placement on the A76 cores. The performance, eight-worker ([gpu-eight-workers.md](gpu-eight-workers.md)), NPU ([os-gpu-npu.md](os-gpu-npu.md)) and supervised capture, radio and headset extensions are separate compositions. Resident GPU uses [resident-gpu.md](resident-gpu.md).
 
 Readiness means the CPU owner's startup requests have resolved. It does not claim that a thermally refused request reached its target; the CLOCK report records the applied rates. A retained CPU transition fails the board before GPU OPEN, and a pre-write refusal preserves the CPU owner's safe behavior.

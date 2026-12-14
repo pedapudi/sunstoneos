@@ -188,7 +188,7 @@ struct board_radio *os_board_radio(void);
 void os_gpu_client_memory(void);
 #define OS_GPU_CLIENT 7u
 #define OS_GPU_FIRMWARE_OWNER UINT64_C(0x4f53475055464d31)
-#define OS_GPU_SESSION_OWNER UINT32_C(0x4f534731)
+#define OS_GPU_QUEUE_OWNER UINT32_C(0x4f534731)
 #define OS_STOP_DETAIL_GPU_LOSS UINT64_C(0x4750554c)
 enum { OS_GPU_CALL_LOST=-1,OS_GPU_CALL_TIMEOUT=-2 };
 int os_gpu_queue_task_privileged(void (*)(void *),void *);

@@ -46,7 +46,7 @@ for case in a.case or CASES:
     def field(base,typ,name):return base+image.layouts[typ][name]
     def sf(base,typ,name,value,n=4):put(field(base,typ,name),value,n)
     gpu=image.address('gpu','/apps/os/gpu.c');service=field(gpu,'gpu_private','service')
-    q=field(field(gpu,'gpu_private','session'),'a733_gpu_queue','component')
+    q=field(field(gpu,'gpu_private','queue'),'a733_gpu_queue','component')
     backend=field(gpu,'gpu_private','backend');power=field(gpu,'gpu_private','power')
     board=image.address('board');session=field(board,'board_application','session')
     # The main task's handle, as the OS sets it when it creates the task: the address of its task storage.
