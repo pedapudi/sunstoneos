@@ -56,9 +56,10 @@ and MaxPorts because the controller was inactive.
 4. Close the real-time gaps in the [real-time audit](driver-realtime-audit.md): a bounded privileged serial submission interface, more than one outstanding TX per endpoint, a connected IRQ wake path for the JPEG variant, and physical timing and idle current.
 5. Complete native exact-mode selection, shared application-kit lifecycle binding and verified stream stop; the compatibility camera API still serves current applications.
 6. Add wider classes, isochronous OUT, higher SuperSpeed modes, PD, VCONN, role swaps and applicable alternate modes.
-7. Webcam faults seen on 3-1. With a camera attached, the Type-C stop on the failure return does not complete: the
-   return fails in `usb_return_wait` with value 6, and the second failure replaces the application's breadcrumb
-   (entry `1797229602589969381-83685ca1`). Runs that started after an orderly RMR return saw no USB connection
+7. Webcam faults seen on 3-1. A failure return failed in `usb_return_wait` at the Type-C step (value 6), and the
+   second failure replaced the application's breadcrumb (entry `1797229602589969381-83685ca1`). On 3-3 the same failure
+   (no overrun, the provider still measuring its discharge) was the 50 µs retry interval overrun by the Type-C task's
+   preemption, not a stall; `usb_return_wait` now fails only at the stop's bound. The 3-1 run is probably the same. Runs that started after an orderly RMR return saw no USB connection
    (`6d121ad1`, `6f069cc6`; cutoff value 0x8128d0d0: Type-C MONITOR, platform ready, no root-port activity). Runs
    that started after a reset connected; the RMR return is being replaced by a full chip reset.
 8. Resolve the device-class overlap files: `apps/os/client.c`, `drivers/usb/host/uvc-camera.c`, `include/sunstone_uvc_camera.h`, `checks/device-classes-usb.c` and `checks/device-classes-usb.py`.
@@ -80,7 +81,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (deleted mode) (`do
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-37 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+40 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -121,4 +122,7 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1796938843694057933-114428e9` | 2026-12-10 | 3-1 | `32f9c48dcb2b` | returned | passed | run_total 30.775 s, devices 0, controller_capabilities_read 0, launch 15.8724 s |
 | `1796969311680322318-d299754f` | 2026-12-11 | 3-3 | `9b9afaa102f4` | returned | passed | run_total 28.344 s, sync_commands 32 count, sync_replies 256 count, receive_completions 256 count, write_p50 550.75 µs, write_p95 2025.21 µs, write_max 2026.29 µs, first_rx_p50 718.292 µs, first_rx_p95 2193.12 µs, first_rx_max 2195.38 µs, last_rx_p50 5825.83 µs, last_rx_p95 7350.12 µs, last_rx_max 7385.96 µs, rx_gap_p50 565.417 µs, rx_gap_p95 1962.62 µs, rx_gap_max 2080.62 µs |
 | `1796969423102935228-ba12d102` | 2026-12-11 | 3-3 | `4d635e967b34` | returned | passed | run_total 26.69 s, sync_commands 32 count, sync_replies 256 count, receive_completions 256 count, write_p50 564.083 µs, write_p95 2036.79 µs, write_max 2041.17 µs, first_rx_p50 732.583 µs, first_rx_p95 2210.46 µs, first_rx_max 2211 µs, last_rx_p50 5483.08 µs, last_rx_p95 6970.71 µs, last_rx_max 7012.83 µs, rx_gap_p50 472.917 µs, rx_gap_p95 1943.12 µs, rx_gap_max 1989.08 µs |
+| `1797229602589969381-83685ca1` | 2026-12-14 | 3-1 | `9f0e52a79d9e` | watchdog-reset | failed | run_total 54.558 s |
+| `1797229900677073780-4aa1580e` | 2026-12-14 | 3-1 | `8859f48bcd9e` | returned | passed | run_total 33.331 s, frame_width 640, frame_height 480, frame_bytes 614400 B, isochronous_slices_per_frame 230 |
+| `1797230093063200088-b97a5522` | 2026-12-14 | 3-1 | `e9ca9fdb63af` | returned | passed | run_total 48.632 s, frame_width 640, frame_height 480, frame_bytes 614400 B, isochronous_slices_per_frame 230 |
 <!-- evidence-table:end -->
