@@ -124,7 +124,7 @@ The runner sequence is as follows:
 1. Reset the board to a fresh FEL instance and upload both loads with the
    tool's `write` command.
 2. Clear the crumb words and arm WDT0 in mode `0x41` (a four-second interval).
-3. Write the session tag to `0x07090100` and the request to `0x07090108`, and
+3. Write the run's tag to `0x07090100` and the request to `0x07090108`, and
    read both back.
 4. Execute `0x52000`, ending that transaction after at most 2 seconds.
 5. Wait for a new FEL instance, read the request word, then read WDT0, disarm
@@ -169,7 +169,7 @@ and by the time from the execute request to the new instance:
 
 Acceptance requires the first row together with GP2 holding the request
 record `0x0c024841` (WARM, REQUESTED and the entry mode `0x41`), LAST as the
-runner cleared it, the matching session tag, no fault word and WDT0 mode zero after
+runner cleared it, the matching run tag, no fault word and WDT0 mode zero after
 the runner's disarm. Any other receipt fails the proof; a normal return with an
 invalid receipt quarantines the instance. The ROM's FEL entry clears SRAM
 `0x44000..0xf4000`, so the runner reads no SRAM after the return.
@@ -182,8 +182,8 @@ cache helper. `checks/board-runner.py` models the execute disconnect, the
 bounded transaction, the ordering of uploads, arming and execution, both
 outcomes in the table and each invalid receipt.
 
-The session budget is 60 seconds, with `finish_by` 55 seconds and a 3-second
-native progress window. The worst-case allocations below take their bases from
+The qualified run's session (removed on 2026-12-13; the runner's limit now bounds a run) had a
+60-second budget, with `finish_by` 55 seconds and a 3-second native progress window. The worst-case allocations below take their bases from
 the run named above.
 
 | Stage | Re-enumerated (s) | Not re-enumerated (s) | Basis |
@@ -199,7 +199,7 @@ the run named above.
 | Total | 24.5 | 38.5 | |
 
 The re-enumerated path leaves 30.5 seconds before `finish_by`. The other leaves
-16.5 seconds before `finish_by` and 21.5 seconds in the session. In the
+16.5 seconds before `finish_by` and 21.5 seconds in the run. In the
 re-enumerated path the runner must disarm WDT0 before the 16-second interval
 ends: execute end, enumeration and capture take at most 8 seconds, a margin of
 8 seconds. The initial `0x41` interval covers arming and execution, about
@@ -307,7 +307,7 @@ Software cannot clear the marker. On 2026-11-12 the runner wrote `0x16aa0000`
 to IC_CHARA at first contact, with WDT0 disarmed, and the register still read
 `0x16aa16aa`; the restoring write read `0x16aa16aa` too (entry
 `1794507398722683063-15ee0c89`). Any keyed write sets bits 15:0 to `0x16aa`,
-as §9.1.7.20 says. A test session therefore cannot make one reset look cold.
+as §9.1.7.20 says. A test run therefore cannot make one reset look cold.
 
 It uses a one-shot value in GP2 instead, the boot-once value `0xb0070c02`
 (`A733_CARD_FEL_BOOT_ONCE`). It differs from the vendor request and from every
@@ -328,7 +328,7 @@ gate record. The sequence is:
 
 At first contact the runner clears a boot-once value left in GP2, as it clears
 a gate record, so a board that came back to FEL before a reset consumed the
-value does not boot the card at the session's reset.
+value does not boot the card at the run's first reset.
 `checks/card-fel-recovery.py` covers both points of this sequence. A boot-once
 entry takes the cold path once, from WDT0 modes `0x41`, `0xb1` and 1. The
 reset after it enters FEL in every WDT0 mode, with or without stage 2's clear.
@@ -384,7 +384,7 @@ lie outside every partition.
   [monitor notes](../../boot/a733/stage2/README.md)). It then switches WDT0 to
   the four-second mode, after a disarm, when it arms the loaded image.
 - **Runner marker and reads.** At every new FEL instance, before the
-  session's first watchdog reset, `tools/board.py` reads `0x07090108`,
+  run's first watchdog reset, `tools/board.py` reads `0x07090108`,
   `0x070901f0`, `0x07090160` and the WDT0 configuration and output words, and
   records them under `power_epoch`, together with the eight RTC
   general-purpose words `0x07090100..0x0709011c` and the WDT0 interrupt
@@ -439,9 +439,9 @@ captured ROM admits the length `0x3c400`.
 ### Results of steps A to C
 
 - **Step A** ran on the request-path SRAM proof of the revised gate, because
-  every session already includes a WDT0 reset before launch. IC_CHARA read
+  every run already includes a WDT0 reset before launch. IC_CHARA read
   `0` at first contact, `0x16aa16aa` after the runner's keyed write, after the
-  session's WDT0 reset and after the gate's ROM re-entry. WDT0 configuration
+  run's WDT0 reset and after the gate's ROM re-entry. WDT0 configuration
   and output read `1` and `2` after a WDT0 reset, the first measurement of
   those two words.
 - **Step B** matched its prediction: GP2 `0x0c024041`, WDT0 `0xb1` when first
@@ -471,9 +471,9 @@ Step D writes exactly one extent:
 | 16 | 482 | 246,784 | Pinned boot0 with the patched branch, length and checksum, then the two gate sectors | Step C records 16..497 |
 
 The OS verifies the backup digest before its first write, so a card that
-changed after step C is refused. The session needs about 1 s for the card
+changed after step C is refused. The OS needs about 1 s for the card
 opening, under 50 ms for the two CMD25 pieces and under 10 ms for the
-readback, within the 60-second session and its 55-second finish.
+readback, well inside the run's 60 seconds.
 
 ### Predicted boot records
 
@@ -507,12 +507,12 @@ The ROM's card loader finds a valid boot0 header at sector 16 and copies
   the gate stored warm record `0x0c0240b1`, disarmed WDT0 and entered FEL.
   The result keeps only that last return record, so the route of the image's
   own return is not recorded.
-- **Step E**, the next session's WDT0 reset, also came back to FEL through
+- **Step E**, the next run's WDT0 reset, also came back to FEL through
   the gate, with warm record `0x0c024041`. The prediction was `0x0c024001`.
   At gate entry WDT0 still reads the mode armed before the reset (`0x41`);
   the mode `1` read in FEL after earlier watchdog resets is written later.
   Bit 0 is set in both values, so the runner's watchdog-reset test
-  (`mode & 1`) is unchanged. The session reset took 4.8 seconds against 6.0
+  (`mode & 1`) is unchanged. The run's reset took 4.8 seconds against 6.0
   before the install.
 
 ### Restoring the card over FEL

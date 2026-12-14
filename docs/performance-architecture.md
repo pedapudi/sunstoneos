@@ -27,7 +27,7 @@ section 3 come from a host model of the shared service loop, run on
 - **Tick.** One FreeRTOS scheduler period. `configTICK_RATE_HZ` is 1000 in
   [include/FreeRTOSConfig.h](../include/FreeRTOSConfig.h), so a tick is 1 ms.
 - **Admission.** The point at which an owner validates a resource before using
-  it: a session open, a model load, a DMA job table registration or the sealing
+  it: a service open, a model load, a DMA job table registration or the sealing
   of the page tables. State that cannot change after admission without a
   recorded event needs no further check until that event.
 - **Hot path.** Code that runs once per register access, per packet, per
@@ -184,14 +184,14 @@ design states its period and the condition that removes it.
 
 ### 1.4 Re-hashing immutable buffers on every request
 
-**Where.** The standalone model session checks immutable data with SHA-256 on
-each job in npu_session.c. The finite convolution
+**Where.** The standalone NPU model driver (npu_session.c, since removed) checked immutable data with
+SHA-256 on each job. The finite convolution
 adapter hashes at OPEN and CLOSE. The OS runtime uses CRC32C for its interim
 command, table and read-only checks.
 
 **Cost.** For a portable SHA-256 at 15–25 cycles per byte on the A55, one
 mebibyte adds about 8–14 ms at 1.8 GHz or 30–50 ms at 494 MHz. This estimate
-applies to the standalone session.
+applied to that standalone driver.
 
 **Lighter design.** Hash once at admission, then remove the writers. Map the
 verified model, coefficient and command regions read-only at EL1 and EL0 after
@@ -341,22 +341,22 @@ keep the manager lock.
   that timed out under contention; `fail` retains the clock, the rail and any
   held register lock.
 - apps/npu-runtime/main.c (since removed) retained the NPU
-  session on any refused request.
+  on any refused request.
 
 **Cost.** The project retains resources when a driver cannot tell whether
 hardware finished an operation ([docs/audit/README.md](audit/README.md),
 "Retained resources"). Applied to refusals and contention, the policy removes a
 device until power-off after one transient condition. For the GPU and NPU
-work, one refused job would end accelerator use for the session.
+work, one refused job would end accelerator use until the next boot.
 
 **Lighter design.** Each failure path classifies the device state:
 
-1. **Refused before any device access.** Return the error; the session stays
+1. **Refused before any device access.** Return the error; the device stays
    usable.
 2. **Device in a known terminal state** with a verified quiesce, such as the
    DMA channel readback, an idle NPU controller or a firmware stop
    acknowledgement. Reset the device, rerun admission, and report the job as
-   failed. Bound the number of recoveries per session.
+   failed. Bound the number of recoveries per boot.
 3. **State unknown,** such as a timeout with DMA possibly outstanding. Retain
    only what the device can still reach: its memory, its clock and rail,
    and the register lock only if a shared-register sequence stopped midway.
@@ -394,7 +394,7 @@ it.
 4. **Verify once at admission.** Mappings, model and firmware integrity, job
    tables, FIFO endpoints and lease ownership are checked when admitted and
    trusted until a recorded event invalidates them: a mapping generation
-   change, a lease revocation or a session reset. Hot paths keep only checks
+   change, a lease revocation or a device reset. Hot paths keep only checks
    whose inputs change per operation, such as an index or length supplied with
    the request.
 5. **Batch MMIO and DMA.** A register sequence runs under one lock acquisition
@@ -444,13 +444,13 @@ most 768 MiB.
 | Slot comparisons per acquire | At most 33 × 32 = 1,056 (counted) | Unchanged at admission; zero allocations on any hot path |
 | Allocations per inference, frame or DMA period | Zero in current GPU, NPU and DMA paths | Zero |
 | Largest free extent after the image's admission sequence plus one retained allocation of each kind | Not modeled | At least the largest buffer the image allocates after admission; checked by replaying the admission order in `checks/device-memory-capacity.c` |
-| Free extents after every session of the image opens and closes once | Not modeled | Identical to the free extents before the cycle, checked in the same replay |
+| Free extents after every service of the image opens and closes once | Not modeled | Identical to the free extents before the cycle, checked in the same replay |
 
 ### DMA
 
 | Metric | Baseline | Budget |
 | --- | --- | --- |
-| Bytes per descriptor, memory-to-memory and bulk device transfers | 4 KiB in the DMA pool session (`exact_mapping` in [platform/a733/a733_dma_pool.c](../platform/a733/a733_dma_pool.c)); policy limit 1 MiB | At least 64 KiB when the transfer is that large |
+| Bytes per descriptor, memory-to-memory and bulk device transfers | 4 KiB in the DMA pool (`exact_mapping` in [platform/a733/a733_dma_pool.c](../platform/a733/a733_dma_pool.c)); policy limit 1 MiB | At least 64 KiB when the transfer is that large |
 | Bytes per descriptor, cyclic audio | 4 KiB per period | Period of at least 5 ms of audio |
 | Interrupts per transfer | One when the interrupt is bound; tick polling otherwise | One per transfer or period |
 | Address translations per submit | One per 4 KiB of every mapping (counted) | Zero for an admitted job table |
@@ -566,7 +566,7 @@ Review findings name the section of this document they apply.
   [docs/validation.md](validation.md) requires.
 - An unexplained regression in a section 3 metric blocks the merge. An
   explained regression records the requirement that causes it.
-- Physical timing runs only in scheduled board sessions after functional
+- Physical timing runs only in scheduled board runs after functional
   coverage, under the measurement rules of [docs/validation.md](validation.md).
 
 ### Changes that need the primary agent
