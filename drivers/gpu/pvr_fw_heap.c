@@ -77,8 +77,11 @@ int pvr_fw_heap_alloc(struct pvr_fw_heap *h, struct pvr_fw_object *o,
     if (!h || !h->ledger || h->publishing || h->failed || !o || o->buffer.cell || !owner ||
         (unsigned)kind > PVR_FW_OBJECT_COMPUTE || !bytes || bytes > MAIN_PAGES * PAGE) return 0;
     struct umem *u = h->ledger;
+    /* Firmware objects stay below 4 GiB until a board run starts the firmware with them above it (the MIPS remap and page
+     * tables are unproven there, and a failed firmware start recovers only through the watchdog); GPU data has its 36 bits
+     * (docs/designs/unified-memory.md, "Each device has one measured width"). */
     const struct umem_request request = {.bytes = bytes, .owner = UMEM_OWNER_KERNEL, .policy = UMEM_NC,
-                                         .device_mask = UMEM_DEV_GPU, .phys_max = UINT64_C(1) << 36};
+                                         .device_mask = UMEM_DEV_GPU, .phys_max = UINT64_C(1) << 32};
     struct umem_buf b;
     if (umem_alloc(u, &request, &b) != UMEM_OK) return 0;
     uint64_t address;

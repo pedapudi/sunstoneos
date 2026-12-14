@@ -982,7 +982,7 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
     if(queued){bounds.queue=1;bounds.queue_links=declared.links;bounds.queue_image_links=(unsigned)ss_npu_queue_edges.count;
         bounds.queue_depth=declared.in_flight;bounds.sequences=declared.sequences;}
     /* Reserve the largest extent the NPU can address inside one 4 GiB window (its tables share one physical window and its
-     * working address limit is the device-width table's), let prepare place the declaration from the start of it, then give
+     * address limit is the device-width table's), let prepare place the declaration from the start of it, then give
      * back what it did not use. Sizing the reservation first would admit every graph twice before the scheduler, which the
      * secondary cores wait for one second at most: a layout takes tens of milliseconds on a Cortex-A55 at the boot clock. */
     uint64_t base,bytes;
@@ -990,11 +990,9 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
     const uint64_t request_base=g->pool_request[0],request_bytes=g->pool_request[1];
     const int requested=request_base||request_bytes;
     if(requested){
-        /* A placement request: exactly this extent, or a refusal. The ledger refuses it unless it is free DRAM above the image,
-         * and refuses one that crosses a 4 GiB window. The NPU's working limit in the device-width table is raised to its source
-         * width for this boot, so an extent above 4 GiB is allowed; the table itself keeps 4 GiB. */
+        /* A placement request: exactly this extent, or a refusal. The ledger refuses it unless it is free DRAM above the image
+         * below the NPU's width, and refuses one that crosses a 4 GiB window. */
         if(!request_base||!request_bytes||((request_base|request_bytes)&(NPU_RUNTIME_GROUP_BYTES-1)))return UNPREPARED(0x810);
-        if(umem_device_limit_set(led,0,UINT64_C(1)<<40)!=UMEM_OK)return UNPREPARED(0x811);
         base=request_base;bytes=request_bytes;
     }else{
         const struct umem_request shape={.policy=UMEM_WB,.device_mask=UMEM_DEV_NPU,.window=UINT64_C(1)<<32};
