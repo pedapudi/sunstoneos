@@ -710,7 +710,7 @@ endif()
 # Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, cmake/a733-board.cmake)
 # with the interrupt-completed host, and grants them by the session's device bits. Their memory is the ledger's.
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1 SUNSTONE_USB_LEDGER_MEMORY=1)
-target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
+target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
 if(NOT SUNSTONE_A733_OS_USB_JPEG)
   # The retained JPEG adapter still needs owner passes for setup and copied
   # readout. Enable its precise wait only after IRQ81 and readiness are wired.
@@ -759,8 +759,8 @@ target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network")
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_SYSINFO_LOG=1
   SUNSTONE_SYSINFO_ACCOUNT=1 SUNSTONE_SYSINFO_NET=1
   "$<$<BOOL:${SUNSTONE_SYSINFO_NO_RT_TASK_TIME}>:SUNSTONE_SYSINFO_NO_RT_TASK_TIME=1>")
-target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_STACK_CALLBACK_METADATA=1)
-target_compile_options(a733-board-usb2-host PRIVATE -fstack-size-section)
+target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_STACK_CALLBACK_METADATA=1)
+target_compile_options(a733-os-usb2-host PRIVATE -fstack-size-section)
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
 if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
@@ -818,8 +818,10 @@ list(FILTER os_link EXCLUDE REGEX "Map,")
 set_property(TARGET sunstone-a733-os-core PROPERTY LINK_OPTIONS "${os_link}")
 target_link_options(sunstone-a733-os-core PRIVATE "-Wl,-Map,${os_build}/image.map")
 # The SD core keeps its write path in every OS image; the native register filter admits a write only within bounds that
-# the owner bound for the session's card-write grant (apps/os/sd_owner.c write_granted).
-set_source_files_properties("${os_root}/drivers/storage/a733_mmc_platform_native.c" PROPERTIES COMPILE_DEFINITIONS A733_MMC_BOUNDED_WRITER=1)
+# the owner bound for the session's card-write grant (apps/os/sd_owner.c write_granted). The rule exists only where the
+# bounds object is linked: the OS core, not the board applications that compile the same source in this directory.
+set_source_files_properties("${os_root}/drivers/storage/a733_mmc_platform_native.c" PROPERTIES COMPILE_DEFINITIONS
+  "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-os-core>:A733_MMC_BOUNDED_WRITER=1>")
 if(SUNSTONE_CONTROL_IRQ)
   if(SUNSTONE_LATENCY OR SUNSTONE_IRQ_COUNT)
     message(FATAL_ERROR "The control interrupts, the latency recorder and the interrupt counter each wrap vApplicationIRQHandler")
@@ -932,7 +934,7 @@ foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE
 endforeach()
 target_compile_definitions(sunstone-os-settings INTERFACE SUNSTONE_USB_LEDGER_MEMORY=1)
 include("${CMAKE_CURRENT_LIST_DIR}/usb-host-devices.cmake")
-sunstone_usb_host_devices(sunstone-a733-os-core a733-board-usb2-host sunstone-os-settings)
+sunstone_usb_host_devices(sunstone-a733-os-core a733-os-usb2-host sunstone-os-settings)
 # Keep libraries with their existing device owner. The main core is built even
 # when no application is selected; descriptors and result storage belong to images.
 file(GLOB os_headers "${os_root}/apps/os/*.h")
@@ -942,7 +944,7 @@ list(APPEND os_headers "${os_root}/include/a733_usb_memory.h" "${os_root}/includ
 if(SUNSTONE_A733_OS_USB_JPEG)
   list(APPEND os_headers "${os_root}/apps/jpeg/native-shared.h" "${os_root}/include/sunstone_usb_jpeg.h")
 endif()
-set(os_inputs ${board_inputs} ${os_sources} ${os_headers} ${os_generated} ${os_patches} ${os_external_inputs}
+set(os_inputs ${board_inputs} ${board_os_host_inputs} ${os_sources} ${os_headers} ${os_generated} ${os_patches} ${os_external_inputs}
   "${os_root}/include/os_memory_tables.h" "${os_root}/include/umem.h"
   "${os_root}/include/umem_policy.h" "${os_root}/include/umem_cpu.h"
   "${os_root}/platform/a733-smp-cached/irq_table.h" "${os_root}/include/a733_fault.h"
