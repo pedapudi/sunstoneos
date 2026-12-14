@@ -35,7 +35,7 @@ Register the application with these root-project CMake settings, using the
 repository's existing compiler and dependency configuration:
 
 ```text
--DSUNSTONE_A733_OS=ON -DSUNSTONE_MIMUS_BOARD_APPLICATION=ON
+-DSUNSTONE_A733_OS=ON
 -DSUNSTONE_APPLICATION=cpu-npu-load
 -DSUNSTONE_APPLICATION_cpu-npu-load_ROOT=<source>/apps/cpu-npu-concurrency
 ```

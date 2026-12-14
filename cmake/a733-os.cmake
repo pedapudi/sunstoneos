@@ -34,7 +34,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "hello-compute")
     target_link_options(sunstone-a733-os-hello PRIVATE -Wl,--wrap=hello_compute_main)
   endif()
 elseif(SUNSTONE_APPLICATION STREQUAL "vdec-check")
-  # Links the video decoder service, so the image routes INTID 81 and a session may grant the device (docs/video-decode-os.md).
+  # Links the video decoder service, so the image routes INTID 81 (docs/video-decode-os.md).
   # Stage 1 measures PCK600 transitions back to back (docs/power-domains.md).
   add_sunstone_application(vdec-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/main.c"
@@ -70,7 +70,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "h264-decode" OR SUNSTONE_APPLICATION STREQ
   target_compile_definitions(${SUNSTONE_APPLICATION} PRIVATE SUNSTONE_VDEC_CODEC=${codec})
   add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "venc-check")
-  # Links the video encoder service, so the image routes INTID 80 and a session may grant the device (docs/designs/video-encode.md).
+  # Links the video encoder service, so the image routes INTID 80 (docs/designs/video-encode.md).
   add_sunstone_application(venc-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/venc-check/main.c"
     LIBRARIES sunstone-a733-os-video-encode)
@@ -92,7 +92,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "venc-h264")
   target_compile_definitions(sunstone-a733-os-video-encode PRIVATE SUNSTONE_VIDEO_ENCODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-venc-h264 LIFETIME ${os_lifetime} APPLICATION venc-h264)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-check")
-  # Declares the G2D device: the session grants it and the image routes INTID 83 (docs/g2d-os.md).
+  # Links the G2D service, so the image routes INTID 83 (docs/g2d-os.md).
   option(SUNSTONE_G2D_CHECK_IOVA "Exercise IOMMU reuse across distinct G2D surfaces" OFF)
   if(SUNSTONE_G2D_CHECK_IOVA)
     set(g2d_check_source iova.c)
@@ -317,8 +317,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "card-install")
   add_sunstone_image(sunstone-a733-os-card-install LIFETIME ${os_lifetime} APPLICATION card-install)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
   # The storage service as an application without a network sees it (apps/storage-check/main.c): a boot count on the
-  # card, read and rewritten each session. Its session grants card writes, so the runner needs the coordinator's approval
-  # record.
+  # card, read and rewritten each run. It writes the card, so the runner needs the coordinator's approval record for its
+  # bounds (tools/storage_bounds.py).
   add_sunstone_application(storage-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-check/main.c"
     LIBRARIES sunstone-a733-os-storage)
