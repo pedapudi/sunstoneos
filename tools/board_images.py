@@ -921,12 +921,12 @@ def preserving(args):
 
 
 def preservation_regions(plan):
-    """Union the linked image/monitor, application, input and device DRAM extents."""
+    """Union the linked image/monitor, application, input and device DRAM extents. The monitor's range
+    (tools/memory_layout.py) holds the launch's result and contract pages."""
     geo = plan['geometry']
-    extents = [plan['image_ram'], (geo['report_address'], geo['report_bytes']),
-               (geo['output_address'], geo['output_bytes'])]
-    extents += [(geo[name][0], geo[name][1] - geo[name][0])
-                for name in ('monitor', 'cached_writable')]
+    monitor = memory_layout.record()['monitor']['range']
+    extents = [plan['image_ram'], (monitor[0], monitor[1] - monitor[0]), (geo['output_address'], geo['output_bytes']),
+               (geo['cached_writable'][0], geo['cached_writable'][1] - geo['cached_writable'][0])]
     extents += [(r['address'], r['bytes']) for r in geo['application_regions']]
     extents += [(r['address'], r['bytes']) for r in plan['input_regions']]
     # The image's application area (tools/memory_layout.py app_extents): uploaded, so backed up and restored too.
