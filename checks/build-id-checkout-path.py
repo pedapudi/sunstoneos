@@ -28,7 +28,8 @@ GATE_RUNS = [['--output', '{output}']]
 OPTIONS = ['-DPython3_EXECUTABLE=' + sys.executable, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON',
            '-DSUNSTONE_APPLICATION=gpu-lifecycle']
 OS_IMAGE = 'os-image/sunstone-a733-os-gpu-lifecycle'
-MINIMUM_IDS = 4  # the OS image and the three platform images; the standalone board images that made up the rest are deleted
+# The images this configure makes: the OS image (with its application) and the two cached platform images.
+EXPECTED_IDS = {OS_IMAGE, 'freertos-a733-smp-cached', 'a733-smp-cached-devices'}
 
 
 def copy_tree(destination):
@@ -41,7 +42,7 @@ def build_ids(source, build):
     configured = subprocess.run([str(harness.CACHE / 'bin/cfg.sh'), str(source), str(build), *OPTIONS], capture_output=True, text=True)
     assert configured.returncode == 0, ('configure failed', source, configured.stdout[-800:] + configured.stderr[-800:])
     ids = {str(path.parent.relative_to(build)): path.read_text().strip() for path in sorted(build.rglob('build-id.txt'))}
-    assert len(ids) >= MINIMUM_IDS and OS_IMAGE in ids, ('too few build ids to compare', sorted(ids))
+    assert EXPECTED_IDS <= set(ids), ('build ids missing', sorted(EXPECTED_IDS - set(ids)), sorted(ids))
     return ids
 
 
