@@ -58,9 +58,10 @@ static int storage_write(void *v,uintptr_t a,uint32_t value)
     if(a>=s->platform.base&&a<=s->platform.base+0x300) {
         accessible(s);return write32(&s->card,(uint32_t)(a-s->platform.base),value);
     }
-    if(a==0x03400198) {
+    if(a==0x03400198||a==0x03400298||a==0x03400398) {
+        /* GICD_ICENABLER, ICPENDR, ICACTIVER: each clears the bit in its set register's model word. */
         assert(value==(s->platform.config.kind==SUNXI_MMC_SD?2u:s->platform.config.emmc_host==A733_MMC_EMMC_SDC3?16u:8u));
-        *pmic_model_word(&s->power,0x03400118)&=~value;
+        *pmic_model_word(&s->power,a-0x80)&=~value;
     } else {
         assert(a==s->platform.module||a==s->platform.bus);
         if(a==s->platform.module&&(value&(1u<<31)))s->module_at=s->power.now;
