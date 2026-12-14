@@ -281,6 +281,8 @@ class Live:
         self.sequence = 0
         self.ddr_arguments = []
         self.armed = False
+        # S_WDG armed beside WDT0 for the rail helper (arm_s_wdg); every WDT0 disarm also disarms it while set.
+        self.s_wdg_armed = False
         self.deadline = None
         self.journal_error = None
         self.fel = None               # gate_slots.BoardFel: held while this runner does FEL work, released while the board runs
@@ -788,22 +790,45 @@ class Live:
         if enforce:
             usb_power.enforce(self)
 
-    def arm(self, mode, clear=True, configuration=1):
+    def arm(self, mode, clear=True):
         self.recovery_deadline = self.now()+crumbs.interval(mode)+10
         args = crumbs.arm_arguments(mode)
-        require(configuration in (1,0x101), 'Unreviewed watchdog clock configuration.')
-        for index,value in enumerate(args):
-            if value==hex(crumbs.WDT_CONFIG):
-                args[index+1]=hex(crumbs.KEY|configuration)
         if not clear:
             args = args[len(crumbs.WORDS)*3:]
         self.armed = True
         self.tx(*args)
         values = [int(x,16)&0xffff for x in self.tx('readl', hex(crumbs.WDT_MODE), 'readl', hex(crumbs.WDT_CONFIG),
                                                   'readl', hex(crumbs.WDT_OUTPUT)).split()]
-        require(values == [mode, configuration, 2], 'WDT0 arm readback differs.')
+        require(values == [mode, 1, 2], 'WDT0 arm readback differs.')
+
+    def arm_s_wdg(self):
+        """Arm S_WDG, the CPUS-domain watchdog, beside WDT0: WDT0's 16 s mode, whole-system reset, the RTC clock."""
+        self.s_wdg_armed = True     # before the first write, so a failure part way through is disarmed too
+        self.tx('writel', hex(S_WDG_MODE), hex(crumbs.KEY), 'writel', hex(S_WDG_OUTPUT), hex(crumbs.KEY|2),
+                'writel', hex(S_WDG_CONFIG), hex(crumbs.KEY|1), 'writel', hex(S_WDG_MODE), hex(crumbs.KEY|0xb1),
+                'writel', hex(S_WDG_RESTART), '0x14af')
+        values = [int(x,16)&0xffff for x in self.tx('readl', hex(S_WDG_MODE), 'readl', hex(S_WDG_CONFIG),
+                                                  'readl', hex(S_WDG_OUTPUT)).split()]
+        require(values == [0xb1, 1, 2], 'S_WDG arm readback differs.')
+
+    def disarm_s_wdg(self):
+        """Disarm S_WDG after a return that was not a reset (the helper's RMR); the ROM disarms it only on its reset path."""
+        raw = self.tx('writel', hex(S_WDG_MODE), hex(crumbs.KEY), 'readl', hex(S_WDG_MODE))
+        try:
+            mode = int(raw, 16)
+        except ValueError as error:
+            self.failed = True
+            raise TransportFailure('Invalid S_WDG disarm readback; state unknown.') from error
+        if mode & 1:
+            self.failed = True
+            raise TransportFailure('S_WDG disarm readback stayed enabled; state unknown.')
+        self.s_wdg_armed = False
 
     def disarm(self):
+        # The failure paths that disarm WDT0 come here, so an S_WDG the runner armed is disarmed with it; left armed, it
+        # would reset the board about 18 s later, in the middle of the next run.
+        if self.s_wdg_armed:
+            self.disarm_s_wdg()
         raw = self.tx('writel', hex(crumbs.WDT_MODE), hex(crumbs.KEY), 'readl', hex(crumbs.WDT_MODE))
         try:
             value = int(raw,16)
@@ -1344,14 +1369,18 @@ class Live:
         self.upload(0x41000000, images.write(evidence/'rail-helper.bin',data))
         self.upload(0x42000000, images.write(evidence/'rail-blank.bin', bytes(16384)))
         # This exact legacy helper returns via RMR but does not disarm WDT0.
-        # A733 manual 8.3.6.5-6: configuration bit 8 selects DCXO/750;
-        # interval b counts 512k cycles (14.769 s at raw 26 MHz). Complete
-        # return/disarm strictly before 14 s; never infer live DDR after that.
+        # Both watchdogs count interval b, 512k cycles of the RTC 32 kHz clock: 16 s on a crystal, 18.2 s on the RC
+        # oscillator the boards run on. WDT0 on DCXO/750 (configuration 0x101) never expired on port 3-1
+        # (1797224171580466432-3f9a39a9, and this helper's hang in 1797224585906014487-d3b029d4, which needed a replug),
+        # and WDT0 cannot reset the board in an epoch its own expiry started, which a helper may run in; S_WDG resets it
+        # there (apps/os/watchdog.c). Complete return/disarm strictly before 14 s; never infer live DDR after that.
         # BOOTTIME includes host suspend, unlike monotonic().
         armed_at, armed_wall = self.elapsed_now(), self.wall_now()
-        self.arm(0xb1,configuration=0x101)
+        self.arm(0xb1)
+        self.arm_s_wdg()
         self.tx('reset64', '0x41000000')
         self.wait(26)
+        self.disarm_s_wdg()
         before, after, words = self.returned()
         elapsed = self.elapsed_now()-armed_at
         # The host's elapsed time includes its own scheduling: under load a normal run measured 16.8 s against a usual 2 s,
@@ -1370,8 +1399,8 @@ class Live:
         usable = enumerated is not None and 0 <= enumerated < 3600
         basis, deciding = ('kernel', enumerated) if usable else ('host', elapsed)
         self.record['rail_return'] = {'seconds':elapsed,'enumerated_seconds':enumerated,'decided_by':basis,
-            'watchdog_configuration':0x101,
-            'source_hz':26000000/750,'mode_before_disarm':before,'mode_after_disarm':after,'cutoff_seconds':14}
+            'watchdog_configuration':1,'s_wdg':True,
+            'source_hz':32768,'mode_before_disarm':before,'mode_after_disarm':after,'cutoff_seconds':14}
         run = {'return': self.record['rail_return'], 'evidence': str(evidence)}
         self.record.setdefault('rail_runs', {})[phase] = run
         if not (before&0xffff==0xb1 and not after&1 and 0<=deciding<14):
@@ -1724,6 +1753,8 @@ STALL_STEP, USB0_HOLD_STALL = '@stall', 0x10
 REARM_WINDOW_S = 5  # a reset counts as the 16 s interval when it appears within this many seconds after it
 # --rearm-expiry srst: WDT0's software reset register (A733 manual 8.3.6.3) and the key with bit 0, which resets the system.
 WDT_SRST, WDT_SRST_RESET = 0x02050008, 0x16aa0001
+# S_WDG (WDT_CPUS), the CPUS-domain watchdog: WDT0's register layout at 0x07021000 (A733 manual 8.3.5).
+S_WDG_RESTART, S_WDG_CONFIG, S_WDG_MODE, S_WDG_OUTPUT = 0x0702100c, 0x07021010, 0x07021014, 0x07021018
 # The FEL request's own bound: the board may leave USB while the request is in flight, and the wait for a new instance starts after it.
 SRST_REQUEST_S = 3
 # The wait for the reset's new instance: the request bound, the gate's warm path and enumeration (about 2 s measured after a WDT0

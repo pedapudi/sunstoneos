@@ -54,7 +54,7 @@ OBJCOPY = '/usr/lib/llvm-21/bin/llvm-objcopy'
 
 
 def freertos_dir():
-    # The source cache keeps a digest file beside the unpacked tree (FreeRTOS-Kernel-<commit>.sha256).
+    # Directories only: tools/fetch-sources.py keeps the tree's stamp, FreeRTOS-Kernel-<rev>.sha256, beside it.
     found = sorted(p for p in (CACHE / 'sources').glob('FreeRTOS-Kernel-*') if p.is_dir())
     assert len(found) == 1, 'the pinned FreeRTOS kernel source is missing from the source cache'
     return found[0]

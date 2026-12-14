@@ -462,9 +462,13 @@ clocks. It accepts either rail already at 800 mV, writes raised DCDC3 before
 DCDC5, and verifies each changed rail. Helper refusals stop the run. A reset alone does not establish PMIC rail values.
 
 The pinned helper returns without disarming WDT0 or writing breadcrumbs. For
-this helper, the runner verifies the raw 26 MHz oscillator and selects its
-divided watchdog clock. The interval is 512,000 cycles of DCXO/750, about
-14.769 seconds. The countdown runs on the board, so the runner decides from
+this helper, the runner arms WDT0 and S_WDG, the CPUS-domain watchdog, both in
+mode `0xb1` on the RTC 32 kHz clock: 16 s on a crystal and 18.2 s on the RC
+oscillator the boards run on. It disarms S_WDG after the helper's return, which
+is a core reset, not the system reset whose ROM path disarms S_WDG. WDT0 on
+DCXO/750 (configuration `0x101`) never expired on port 3-1, and WDT0 cannot reset
+the board in an epoch that its own expiry started; S_WDG can
+([resident watchdogs](../apps/os/watchdog.c)). The countdown runs on the board, so the runner decides from
 what the board and the kernel report, not from how long the host took to notice:
 the kernel's creation time of the new instance's device node (`statx` birth time)
 minus the host's stamp before the arm must be under 14 seconds, WDT0 must read

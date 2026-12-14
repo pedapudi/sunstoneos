@@ -25,6 +25,7 @@ GATE_RUNS = [['--output', '{output}']]
 
 def check_el3_dsu_programming(out: Path):
     """Cross-compile the A733 EL3 startup/exit objects and verify DSU L3 partition MSRs and cleanup."""
+    # Directories only: tools/fetch-sources.py keeps the tree's stamp, FreeRTOS-Kernel-<rev>.sha256, beside it.
     freertos = sorted(p for p in (harness.CACHE / 'sources').glob('FreeRTOS-Kernel-*') if p.is_dir())
     assert len(freertos) == 1, 'FreeRTOS kernel source missing from cache'
     port_dir = out / 'port'
