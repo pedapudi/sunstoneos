@@ -109,13 +109,17 @@ class Boot(linked.Model):
         assert (self.arg(5), self.arg(6)) == (rails, self.capacities['board_rail_holders'])
         assert self.arg(7) == clocks
         # AAPCS64 puts arguments nine onward on the stack. With no USB2 or
-        # NPU grant, the resident composition registers one PCK client for G2D.
+        # NPU grant, the resident composition registers two PCK clients: the
+        # GPU queue's (OS_GPU_CLIENT, in every image) and G2D's, which takes
+        # the lowest free id.
         stack = self.uc.reg_read(UC_ARM64_REG_SP)
         assert self.u32(stack) == self.capacities['board_clock_holders']
         clients = self.layout.address('pck_clients', 'apps/os/image-tables.c')
         assert self.u64(stack + 8) == clients
-        assert self.u64(stack + 16) == 1 <= self.capacities['pck_clients']
-        assert self.u32(clients + layouts['a733_gpu_resource_client']['id']) == 0
+        assert self.u64(stack + 16) == 2 <= self.capacities['pck_clients']
+        record = layouts['a733_gpu_resource_client']
+        assert self.u32(clients + record['id']) == 7
+        assert self.u32(clients + self.layout.sizes['a733_gpu_resource_client'] + record['id']) == 0
         self.provider_initializations += 1
         self.put32(shared + layouts['a733_native_usb']['used'], 1)
         return 1

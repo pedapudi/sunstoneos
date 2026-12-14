@@ -47,6 +47,8 @@ const struct os_session *os_session_admitted(void)
 const struct os_service os_services[OS_SERVICES]={
     {"pmic",1000000},{"usb0",1000000},{"typec",1000000},
     {"power",1000000},{"usb2",1000000},{"application",1000000},OS_SERVICE_TABLE};
+/* Every image links the GPU queue; with no GPU fault and no waiting recognizer its state is idle (0). */
+unsigned os_gpu_queue_state(void){return 0;}
 #include SERVICES_SOURCE
 static void task(void *argument)
 {
