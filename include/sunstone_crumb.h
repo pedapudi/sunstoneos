@@ -16,8 +16,8 @@
  * another core can replace LAST but cannot tear it. Images without
  * SUNSTONE_CRUMBS compile all calls to nothing.
  *
- * While the image runs, its supervisor restarts WDT0 (the OS: apps/os/watchdog.c; a probe:
- * sunstone_watchdog_restart). A failure stops the restarts, so WDT0 resets
+ * While the OS runs, its supervisor restarts WDT0 (apps/os/watchdog.c;
+ * sunstone_watchdog_restart below has no caller). A failure stops the restarts, so WDT0 resets
  * the board one interval after the failure.
  * A probe's normal ROM return disarms WDT0, records RETURN_ROM with the mode read
  * back, and parks instead of returning if the enable bit is still set. The
