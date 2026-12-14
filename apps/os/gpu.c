@@ -1,4 +1,4 @@
-/* OS GPU device ownership, thermal transitions and returning-image proof.
+/* OS GPU device ownership, thermal transitions and the stop's retirement proof.
  * Application programs and data leases enter through gpu_queue.h. */
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_accel_obs.h"
