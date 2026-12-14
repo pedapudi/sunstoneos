@@ -78,7 +78,7 @@ struct a733_ce_memory {
  * counter ticks without overflow. The bring-up's lock entries take it; each request carries its own (a733_ce_request). */
 #define A733_CE_NO_DEADLINE (UINT64_MAX/24)
 struct a733_ce_config {
-    /* reserved0 and reserved1 are unused; they keep the radio profile's byte layout (apps/board/application.h). */
+    /* reserved0 and reserved1 are unused; they keep the radio profile's byte layout (apps/os/board.h). */
     uint64_t owner, reserved0, health_profile, reserved1;
     uint64_t descriptor_physical, output_physical;
     uint32_t fabric[3], fabric_hz[3]; /* AHB0500, NSI0580, MBUS0588. */

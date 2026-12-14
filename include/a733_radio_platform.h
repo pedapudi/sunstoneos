@@ -23,7 +23,7 @@ struct a733_radio_topology {
 #define A733_RADIO_NO_DEADLINE (UINT64_MAX/24)
 struct a733_radio_platform_config {
     uint64_t owner,handoff,deadline_us; /* deadline_us bounds the bring-up to READY and the borrow. */
-    uint64_t reserved; /* Unused and ignored; keeps the radio profile's layout (apps/board/application.h). */
+    uint64_t reserved; /* Unused and ignored; keeps the radio profile's layout (apps/os/board.h). */
     struct a733_radio_topology topology;
     /* AHB, NSI and MBUS selector/divider snapshots and resulting rates. */
     uint32_t fabric[3],fabric_hz[3];

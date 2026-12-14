@@ -217,7 +217,7 @@ def decode(data):
     result['platform_failure'] = {'line': fail_site >> 16, 'stage': fail_site & 0xff,
                                   'source': 'session' if fail_site & 0x100 else 'platform'} if fail_site else None
     if fail_site & 0x100 and (fail_site & 0xff) != 1 and (fail_site >> 9) & 0x7f:
-        # A live session fault (drivers/net/a733_radio_session.c): the transport error (0 when the dispatcher or
+        # A live session fault (drivers/net/a733_radio.c): the transport error (0 when the dispatcher or
         # network decided) and the Wi-Fi error.
         transport = ['none', 'host', 'timeout', 'setup', 'rx-bounds', 'unsupported-irq', 'message', 'firmware',
                      'runtime', 'wifi', 'data']
