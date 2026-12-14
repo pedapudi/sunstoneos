@@ -214,8 +214,8 @@ Current finite-operation evidence is under
   notification for completion.
 
 The images include post-bootstrap settling and native startup-register
-breadcrumbs. [The inference comparison](../../apps/npu-finite/INFERENCE-SEQUENCE.md)
-states the vendor sequence and [startup failure decoding](../../apps/npu-finite/STARTUP-FAILURE.md)
+breadcrumbs. The inference comparison (since removed)
+states the vendor sequence and startup failure decoding (since removed)
 retains the original setting check and inputs. Three independent review roles
 cover correctness, hardware safety and recovery; review/build evidence is in
 `land-review-*/`, `land-checks/` and `land-baselines/` under the same build root.

@@ -31,7 +31,7 @@ power-state changes require coordinator approval. The finite SDK diagnostic uses
 full OS EL0 mappings remain unqualified. These bounded successes do not qualify
 repeated transition reliability. Active-job reset recovery, thermal transitions,
 long-duration operation and representative concurrent workloads remain unqualified.
-The [native application record](npu-application.md) preserves narrower historical
+The native application record (since removed) preserved narrower historical
 attempts and their recovery evidence.
 
 ## The supported NPU power boundary preserves shared SRAM
@@ -150,7 +150,7 @@ policy and status operation. `NPU_POWER_PRECHECK`/`NPU_POWER_REFUSED` distinguis
 policy refusal from a later generic failure. The first-failure value has bit 0
 for shared DCDC2, bit 1 for SRAM power dependence, and bit 2 for a previously
 verified supply. Full ownership observations remain in the startup object.
-The [power contract](../apps/npu-finite/POWER-CYCLE.md) specifies these limits.
+The power contract of the finite image (since removed) specifies these limits.
 The current development runner refuses physical-OFF profiles before capture.
 The board-image inspector independently refuses them even when a selected
 frozen host parser still accepts the old image. Host cases exercise the failed
@@ -208,7 +208,7 @@ has native decoding support. The [directory investigation](nbg-directory.md)
 records its changed layouts and checksum coverage. Native checksum verification
 passes host checks. The [convolution capture](nbg-conv-loader.md) supplies allocation
 and command evidence now matched by native assembly with no working-pool allocation.
-The [native convolution application](npu-application.md) implements platform
+The native convolution application (since removed) implemented platform
 resource ownership, private memory, trusted compiled-model registration and
 repeated-job inference through the FreeRTOS service. Three pinned convolution
 artifacts are selectable before scheduling; their native modeled-output checks

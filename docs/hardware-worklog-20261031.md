@@ -106,7 +106,7 @@ concurrency and E902 management retain their existing qualification gaps.
   modeled followup checks preserve CPU parity, complete thermal evidence and
   safe cleanup while GPU qualification remains false. This claims no GPU OFF,
   isolation or voltage state and does not identify the physical failure's cause.
-- The [NPU startup diagnostic](../apps/npu-finite/ENTRY.md) now reuses scheduled
+- The NPU startup diagnostic (since removed) now reuses scheduled
   startup, OPEN/bootstrap READY and ordinary CLOSE with one interrupt and no
   inference. Linked, host and FreeRTOS composition checks pass; its staged
   package has no current board admission. Physical startup remains unqualified.
@@ -2697,7 +2697,7 @@ to the stated scope:
   power-domain owner: it enables PLL_NPU from its disabled state by method 2
   ([PLL table](npu-pll.md)), opens the local clocks and resets, and requests
   domain 4 through the owner. Host-model, two-core QEMU and linked-image checks
-  pass. The [native convolution application](npu-application.md)
+  pass. The native convolution application (since removed)
   connects cached startup, reserved memory, actual providers, the convolution
   client and checked USB results. Native linking and modeled application checks
   pass; modeled output does not establish numerical inference. The supervised

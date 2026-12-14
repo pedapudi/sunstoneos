@@ -12,7 +12,7 @@ The finite returning image runs it; the OS NPU profile is not needed. The retain
 - `apps/npu-finite/link.ld` places the fixed 4 MiB device pool at `0x41600000..0x41a00000`, the pool the large graph's buffers require (`include/npu_convolution_layout.h`). The returned clean range is `0x41200000..0x41a00000`, 131,072 cache lines, inside the 18 MiB that the host saves and restores.
 - The retained image's USB staging keeps its fixed addresses under its own linker symbol, `__npu_graph_staging` (`apps/npu-convolution-single-core/link.ld`).
 
-The finite client, service, interrupt path, startup and host are those of the reviewed interrupt host (`board-bundles-20261025-13`); the host fixtures also cover a reference shorter than 100 bytes. The run is described in [the runbook](../board-runbooks/npu-full-model.md).
+The finite client, service, interrupt path, startup and host are those of the reviewed interrupt host (`board-bundles-20261025-13`); the host fixtures also cover a reference shorter than 100 bytes. Its board runbook was removed with the finite image.
 
 ## What each job records
 
