@@ -738,7 +738,7 @@ class Live:
         # are the only record of where it stopped.
         entry = {'sequence': self.sequence, 'words': values, 'contact': contact, 'gate': crumbs.gate_record(values['flag'])}
         commands = []
-        # A boot-once or running value left in GP2 would boot the card at the session's reset; clear it with any gate
+        # A boot-once or running value left in GP2 would boot the card at the run's reset; clear it with any gate
         # record. FEL never sees the running value from a gated card (the gate consumes it), only from a board that reset
         # without one.
         boots = values['flag'] in (crumbs.BOOT_ONCE, crumbs.RUNNING)
@@ -1056,7 +1056,7 @@ class Live:
             self.journal()
             if kind == 'run' and step['status'] == 0 and line == STALL_STEP:
                 # The image stops reporting: WDT0 resets the board, and the gate's cold path boots the card again when
-                # the OS was serving a session with no end (GP2's running value), or enters FEL.
+                # the OS was serving until stopped (GP2's running value), or enters FEL.
                 node = os_device(node)
                 if node is None:
                     self.journal()
@@ -1630,7 +1630,7 @@ BOOT_ONCE_RETURN_RECORD = crumbs.GATE_STAGE << 16 | crumbs.GATE_FLAGS['warm'] | 
 BOOT_ONCE_STOP = crumbs.EL3_STOP << 16 | resident_stop_value(OS_STOP_DEADLINE)
 # The stop's own bound after the finish time, for the wait: six quiesce classes (WORK to PMIC) at the shared bound
 # OS_FAILURE_RETURN_US, 3 s, a chosen value (apps/os/cpu-return.h); the console reply's drain, 2 x SS_HOST_CONSOLE_WAIT_MS
-# (include/sunstone_session.h); and the park of cores 1-7 at the shared bound. An image whose owners declare longer bounds
+# (include/sunstone_host.h); and the park of cores 1-7 at the shared bound. An image whose owners declare longer bounds
 # (an application window, storage writes) can take longer; its run then ends unresolved at the deadline, not misjudged.
 STOP_CLASSES, STOP_SHARED_S, STOP_REPLY_S = 6, 3, 2
 STOP_BOUND_S = STOP_CLASSES * STOP_SHARED_S + STOP_REPLY_S + STOP_SHARED_S
@@ -1879,7 +1879,7 @@ def source_revisions(host_tree, image=None):
 
     An image carries its own revision and a flag for uncommitted changes to tracked files, recorded at its build (cmake/sunstone-source-
     revision.cmake; board_images.embedded_source_revision). git_revision is that revision with git_revision_source 'image' and
-    git_revision_dirty from the image. The HEAD of the host tree (--host-tree: the geometry, the session and the return validation come
+    git_revision_dirty from the image. The HEAD of the host tree (--host-tree: the geometry, the run description and the return validation come
     from it) is read at run time, so it is not the image's revision when a worker committed after building: it is host_tree_git_revision,
     and git_revision_host_tree_mismatch is true when it differs from the image's (None without a host tree or an embedded revision).
     An image with no embedded revision (an older build) takes git_revision from the host tree, else from the board-queue checkout,
@@ -2127,7 +2127,7 @@ def run_image(args, backend=Live):
                         owner.journal()
                 raise
             finally:
-                # Every exit of a session that began a credential upload ends with the region zero and read back as zero,
+                # Every exit of a run that began a credential upload ends with the region zero and read back as zero,
                 # or with the entry recording that the credential may remain (and the marker keeping the port's next
                 # credential run from starting).
                 owner.finish_credential(result)
