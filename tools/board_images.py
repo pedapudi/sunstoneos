@@ -223,7 +223,7 @@ def credential_session(session, host_admission, radio_device):
 
 def cpu_grant_raises(grant):
     """True when a CPU clock grant record (struct a733_cpu_clock_grant_record, include/a733_cpu_clock.h) admits a
-    transition: a cluster in its cluster mask and a change in its change count. Either cluster's transition can raise its
+    transition: a cluster in its cluster mask. Either cluster's transition can raise its
     rail (DCDC5 for CPU-L and the DSU, DCDC3 for CPU-B), and the return lowers only CPU-B, so such a session can end with
     a rail above the boot point. None for a record of another size. The field offsets come from the record's layout in tools/session.py, which
     checks/board-runner.py compares with the header's offsetof."""
@@ -233,7 +233,7 @@ def cpu_grant_raises(grant):
         return False
     if len(grant) != size:
         return None             # a record this layout does not describe: the runner restores (board.py rail_restore_choice)
-    return all(struct.unpack_from('<I', grant, layout.offset('cpu_grant', name))[0] for name in ('clusters', 'changes'))
+    return bool(struct.unpack_from('<I', grant, layout.offset('cpu_grant', 'clusters'))[0])
 
 
 def sha(path):
@@ -585,8 +585,8 @@ def policy(info, args, session=None):
         if layout.session_layout(session)[1]:
             grant = session[-layout.GRANT_BYTES:]
     if grant:
-        clusters, little, big, changes = struct.unpack_from('<4I', grant, 48)
-        require(clusters <= 3 and changes <= 64, 'Invalid CPU grant limits.')
+        clusters, little, big = struct.unpack_from('<3I', grant, 48)
+        require(clusters <= 3, 'Invalid CPU grant limits.')
         require(approved or ((little == reviewed['cpu-l'][0] if clusters & 1 else little == 0) and
                              (big == reviewed['cpu-b'][0] if clusters & 2 else big == 0)),
                 'CPU grant outside reviewed operating points requires --approved-by coordinator.')

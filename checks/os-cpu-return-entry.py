@@ -26,7 +26,7 @@ class Model(prior.Model):
         c=layout.layouts['a733_cpu_clock'];p=layout.layouts['a733_thermal_policy'];g=layout.layouts['a733_cpu_clock_grant']
         config=self.c+c['config'];grant=config+layout.layouts['a733_cpu_clock_config']['grant']
         self.put32(grant+g['clusters'],3);self.put32(grant+g['max_mhz'],1794);self.put32(grant+g['max_mhz']+4,2002)
-        self.put32(grant+g['changes'],4);self.put32(self.c+c['changes'],4);self.put32(self.c+c['inherited'],3)
+        self.put32(self.c+c['inherited'],3)
         self.put32(self.c+c['rail_uv'],800000);self.put32(self.c+c['rail_uv']+4,800000)
         self.put32(self.c+c['report']+layout.layouts['a733_cpu_clock_report']['sid_word'],0x400)
         self.put32(self.p+p['initialized'],1);self.put32(self.p+p['cpu_critical_millicelsius'],70000)
@@ -60,7 +60,8 @@ def main():
         ('critical',lambda m:m.uc.mem_write(m.p+policy['critical'],b'\x01'),-1),
         ('wrong-thermal-trip',lambda m:m.put32(m.p+policy['cpu_critical_millicelsius'],110000),-1),
         ('inspection-incomplete',lambda m:m.put32(m.c+c['inherited'],1),-1),
-        ('changed-since-inspection',lambda m:m.put32(m.c+c['changes'],3),-1),
+        ('grant-below-top-point',lambda m:m.put32(m.c+c['config']+m.layout.layouts['a733_cpu_clock_config']['grant']+
+            m.layout.layouts['a733_cpu_clock_grant']['max_mhz'],1404),-1),
         ('wrong-bin',lambda m:m.put32(0x0300624c,0x300),-1),
         ('unstable-oscillator',lambda m:m.put32(0x07090160,0x8002),-1),
         ('wrong-reference',lambda m:m.put32(0x07090160,0x10000002),-1)]

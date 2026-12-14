@@ -102,9 +102,9 @@ def fixture(root, args, image=None, link_check=None):
         b1_path = record(root/'cpu-b1.json', b1)
         evidence['cpu_b1'] = {'path': b1_path.name, 'sha256': card.sha(b1_path.read_bytes())}
         vendor = card.vendor_cpu_points(b1['sid_word'])
-        clusters, little, big, changes = struct.unpack_from('<4I', raw, offset+48)
+        clusters, little, big = struct.unpack_from('<3I', raw, offset+48)
         policy['cpu'] = {'clusters': clusters, 'max_mhz': [little, big], 'vendor_mv': [p['mv'] for p in vendor['points']],
-                         'bin_column': vendor['bin_column'], 'changes_per_boot': changes}
+                         'bin_column': vendor['bin_column']}
     policy['canonical_session_sha256'] = card.sha(card.canonical_session(raw))
     raw_path = write(root/'cold-session.bin', raw)
     policy_path = record(root/'policy.json', policy)

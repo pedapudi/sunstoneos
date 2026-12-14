@@ -109,8 +109,7 @@
     "cpu_critical_millicelsius": 70000
    },
    "cpu_grant": {
-    "owner": 109,
-    "changes": 4
+    "owner": 109
    }
   },
   "npu": {
@@ -215,8 +214,7 @@
     "cpu_critical_millicelsius": 70000
    },
    "cpu_grant": {
-    "owner": 109,
-    "changes": 4
+    "owner": 109
    },
    "npu": {
     "owner": 8504805823118237562,

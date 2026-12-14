@@ -26,9 +26,9 @@ A performance section in that policy binds the linked boot mode and operation 8,
 
 NPU cold authority binds the actual boot rate and authorizes stopped PLL retunes between 492 and 852 MHz at 800 mV on a supported bin. The finite NPU work record binds the selected catalogue, owner, pool and 60-second budget. GPU composition additionally binds its linked high/low capability and cold combined-PLL conditions; a fixed-point GPU record does not establish runtime-transition authority. Model fixtures are nondeployable.
 
-## Finite grants and thermal precedence
+## Grants and thermal precedence
 
-The CPU grant allows at most 64 transitions per boot. Each requested CPU domain change consumes a change, and admission reserves two for thermal restores. This authority budget is distinct from operation deadlines and the service's lifetime. Budget exhaustion refuses further CPU-changing switches; it does not reset the budget, renew authority or end reporting. Thermal lowering of owned CPU points stays available; a restore without remaining authority leaves the lowered point in place.
+The CPU grant admits operating points (both clusters' maxima), not a number of transitions: a change costs a PLL relock and a rail ramp, not an approval. A resident session switches modes and restores thermal lowerings for as long as it runs. Thermal lowering of owned CPU points is always available, and a restore returns the point the cooling lowered once the readings are NORMAL again.
 
 The thermal owner admits switches only with fresh NORMAL readings. THROTTLE cancels the remaining plan after the outstanding bounded owner action resolves; CRITICAL ends the board lifetime. GPU thermal handling stays with the GPU owner. No automatic rollback writes follow an uncertain failure. An NPU retune keeps its module gated and resets asserted throughout.
 

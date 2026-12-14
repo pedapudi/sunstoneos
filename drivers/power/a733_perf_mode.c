@@ -215,9 +215,7 @@ enum a733_perf_reason a733_perf_request(struct a733_perf *p,enum a733_perf_comma
         if(to[b].mhz==r->read[b].mhz && (b<=A733_PERF_DSU || to[b].mv==r->read[b].mv))change&=~A733_PERF_BIT(b);
     const int n=a733_perf_plan(p->entry,change,r->read,to,p->plan);
     if(n<0)return refuse(p,A733_PERF_RULE);
-    unsigned cpu=0;
-    for(int i=0;i<n;++i)cpu+=p->plan[i].action==A733_PERF_CHANGE_CPU;
-    const enum a733_perf_reason admitted=SS_STACK_CALL(a733_perf_ops.admit, p->ops.admit)(p->cookie,change,cpu);
+    const enum a733_perf_reason admitted=SS_STACK_CALL(a733_perf_ops.admit, p->ops.admit)(p->cookie,change);
     if(admitted!=A733_PERF_OK)return refuse(p,admitted);
     for(unsigned b=0;b<A733_PERF_BLOCKS;++b)r->target[b]=to[b];
     p->count=(unsigned)n;p->phase=APPLY;

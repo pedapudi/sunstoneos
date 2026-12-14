@@ -76,7 +76,7 @@ enum a733_cpu_clock_status fake_cpu_clock_request(struct a733_cpu_clock *c,enum 
     assert(c==&cpu && deadline>m.now);
     if(m.active)return ++m.busy_answers,A733_CPU_CLOCK_BUSY;
     assert(!m.leases); /* The readback's shared lease is released before a change. */
-    ++m.requests;--cpu.changes;
+    ++m.requests;
     m.active=1;m.block=domain_block(d);m.target=mhz;m.steps=4;
     return A733_CPU_CLOCK_PENDING;
 }
@@ -213,7 +213,7 @@ int main(void)
      * CPU rail at 800 mV; DCDC4 at 960 mV; the NPU at 852 MHz, running. */
     m.mhz[L]=494;m.mhz[B]=1014;m.mhz[D]=494;m.mhz[N]=852;
     m.mv[L]=m.mv[B]=m.mv[D]=800;m.mv[G]=960;m.mv[N]=800;
-    cpu.config.owner=77;cpu.config.grant.clusters=3;cpu.changes=64;cpu.report.sid_word=0x496;
+    cpu.config.owner=77;cpu.config.grant.clusters=3;cpu.report.sid_word=0x496;
     m.level=A733_THERMAL_THROTTLE;m.seen=0x1f;m.npu_ready=1;
     /* Boot: nothing until NORMAL with every sensor read. */
     for(unsigned i=0;i<10;++i)assert(tick()==0);
@@ -227,7 +227,7 @@ int main(void)
     struct os_perf_report r=usb(OS_PERF_REPORT,0,0);
     assert(m.mhz[L]==1794 && m.mhz[B]==2002 && m.mhz[D]==1274 && m.mv[L]==1000 && m.mv[B]==1050);
     assert(r.mode==A733_PERF_HIGH && !r.state && r.boot_mode==1 && r.bin==0x400 && r.owned==(OWNED|4u) &&
-        r.read_ok==0x1f && r.changes_left==61 && r.block[L].mhz==1794 && r.block[B].mv==1050 &&
+        r.read_ok==0x1f && !r.reserved0 && r.block[L].mhz==1794 && r.block[B].mv==1050 &&
         r.block[G].mhz==0 && (r.stopped&8u) && r.accepted==0 && r.completed==0 && !m.leases);
     ++cases;
     /* Idle service overhead includes no register reads, snapshots or
@@ -260,7 +260,7 @@ int main(void)
 #endif
     assert(r.result==A733_PERF_RESULT_DONE && !r.reason && r.mode==A733_PERF_LOW && r.command==A733_PERF_COMMAND_SWITCH);
     assert(m.mhz[L]==1196 && m.mhz[B]==1404 && m.mhz[D]==910 && m.mv[L]==800 && m.mv[B]==800 && !m.leases);
-    assert(r.changes_left==58 && r.block[D].target_mhz==910);
+    assert(!r.reserved0 && r.block[D].target_mhz==910);
     ++cases;
     /* A read back: numbered, completed, nothing changed. */
     const unsigned requests=m.requests;
@@ -314,23 +314,22 @@ int main(void)
     cpu.closing=0;
     r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);assert(r.read_ok==0x1f);
     ++cases;
-    /* Refusals: the grant's changes, the thermal level, a block not owned
-     * (the GPU), the DSU named. Each completes its number with nothing changed. */
-    struct { const char *name; uint32_t selection; unsigned changes, level; enum a733_perf_reason reason; } refusals[]={
-        {"changes",0x200|0x3u,3,A733_THERMAL_NORMAL,A733_PERF_BUDGET},
-        {"thermal",0x200|0x3u,40,A733_THERMAL_THROTTLE,A733_PERF_NOT_READY},
-        {"gpu",0x200|0x8u,40,A733_THERMAL_NORMAL,A733_PERF_NOT_OWNED},
-        {"dsu",0x200|0x4u,40,A733_THERMAL_NORMAL,A733_PERF_REQUEST},
-        {"no mode",0x003u,40,A733_THERMAL_NORMAL,A733_PERF_REQUEST}};
+    /* Refusals: the thermal level, a block not owned (the GPU), the DSU
+     * named. Each completes its number with nothing changed. */
+    struct { const char *name; uint32_t selection; unsigned level; enum a733_perf_reason reason; } refusals[]={
+        {"thermal",0x200|0x3u,A733_THERMAL_THROTTLE,A733_PERF_NOT_READY},
+        {"gpu",0x200|0x8u,A733_THERMAL_NORMAL,A733_PERF_NOT_OWNED},
+        {"dsu",0x200|0x4u,A733_THERMAL_NORMAL,A733_PERF_REQUEST},
+        {"no mode",0x003u,A733_THERMAL_NORMAL,A733_PERF_REQUEST}};
     for(unsigned i=0;i<sizeof(refusals)/sizeof(*refusals);++i) {
-        cpu.changes=refusals[i].changes;m.level=refusals[i].level;
+        m.level=refusals[i].level;
         const unsigned before=m.requests;
         r=usb(OS_PERF_SWITCH,refusals[i].selection,board.session.epoch);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
         r=wait(r.number,10);
         assert(r.result==A733_PERF_RESULT_REFUSED && r.reason==refusals[i].reason && m.requests==before && !m.leases);
         ++cases;
     }
-    m.level=A733_THERMAL_NORMAL;cpu.changes=40;
+    m.level=A733_THERMAL_NORMAL;
     /* A report copied while the thermal task writes it is answered busy,
      * and a command is not posted on an unstable copy. */
     atomic_fetch_add(&report_sequence,1);

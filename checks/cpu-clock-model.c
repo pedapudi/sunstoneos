@@ -229,7 +229,7 @@ static void retained(void)
     assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_RETAINED && cm.writes==writes && cm.count==count);
     assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,416,pm.now+1000000)==A733_CPU_CLOCK_RETAINED);
 }
-static const struct a733_cpu_clock_grant both={77,3,{1404,1508},8,0};
+static const struct a733_cpu_clock_grant both={77,3,{1404,1508},0};
 /* Exercise adoption through the same read-only inspection used by the OS.
  * Only the register and thermal samples are modeled; leases, PMIC snapshots,
  * bin/OPP admission and transition control execute their actual providers. */
@@ -240,28 +240,27 @@ static void inherited_cases(void)
         *word(PLL(cluster))=LOCKED|(46u<<8);*word(SEL(cluster))=0x03000000;
         assert(a733_cpu_clock_inspect(&cpu,cluster,pm.now+120000)==A733_CPU_CLOCK_PENDING);
         assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[cluster]==1196 &&
-            cpu.inherited==1u<<cluster && !cm.writes && first(1)==cm.count && cpu.changes==8);
+            cpu.inherited==1u<<cluster && !cm.writes && first(1)==cm.count);
         assert(heat(95000)==A733_THERMAL_THROTTLE);
-        assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[cluster]==1014 && cpu.changes==7);
+        assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[cluster]==1014);
         assert(first(1)==cm.count && released());
         assert(heat(50000)==A733_THERMAL_NORMAL);
-        assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[cluster]==1196 && cpu.changes==6);
+        assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[cluster]==1196);
         assert(first(1)==cm.count && released() && cpu.inherited==1u<<cluster);
         assert(heat(95000)==A733_THERMAL_THROTTLE);
-        assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[cluster]==1014 && cpu.changes==5);
-        printf("BUDGET inherited_cluster=%u repeated_clock_writes=%u pmic_writes=%u changes=%u\n",
-            cluster,cm.writes,cm.count-first(1),cpu.changes);
+        assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[cluster]==1014);
+        printf("BUDGET inherited_cluster=%u repeated_clock_writes=%u pmic_writes=%u\n",
+            cluster,cm.writes,cm.count-first(1));
         assert(cm.writes==15 && first(1)==cm.count);
     }
     for(unsigned mode=0;mode<19;++mode){
         struct a733_cpu_clock_grant grant=both;
         if(mode==0)grant=(struct a733_cpu_clock_grant){0};
-        if(mode==1)grant.changes=0;
+        if(mode==1)grant.clusters=0;
         if(mode==2)grant.clusters=2;
         if(mode==3)grant.max_mhz[0]=416;
         if(mode==4)grant.session=0;
         if(mode==10)grant.max_mhz[0]=1014; /* Lower allowed, restoration is not. */
-        if(mode==11)grant.changes=1;
         setup(0x00000100,1,45,45,30,&grant);
         *word(PLL(0))=LOCKED|(46u<<8);*word(SEL(0))=0x03000000;
         if(mode==5)*word(0x0300624c)=0x1100; /* Unknown bin. */
@@ -272,7 +271,6 @@ static void inherited_cases(void)
         if(mode==18)*word(PLL(2))=LOCKED|(44u<<8); /* DSU requires more than observed rail. */
         assert(a733_cpu_clock_inspect(&cpu,A733_CPU_LITTLE,pm.now+120000)==A733_CPU_CLOCK_PENDING);
         assert(run(400)==A733_CPU_CLOCK_COMPLETE && !cm.writes && first(1)==cm.count);
-        unsigned changes=cpu.changes;
         if(mode==8){*word(PLL(0))=LOCKED|(32u<<8);*word(SEL(0))=0x03010000;} /* External 416 MHz. */
         if(mode==9)pm.pmic[REG_DCDC5]=30; /* Insufficient inherited rail after inspection. */
         if(mode==12){assert(heat(115000)==A733_THERMAL_CRITICAL);assert(run(400)==A733_CPU_CLOCK_READY);}
@@ -280,29 +278,29 @@ static void inherited_cases(void)
             if(mode==13){pm.now+=1000000;assert(a733_thermal_policy_update(&policy,pm.now,A733_THERMAL_AGAIN,0)==A733_THERMAL_THROTTLE);}
             else assert(heat(95000)==A733_THERMAL_THROTTLE);
             enum a733_cpu_clock_status r=run(400);
-            if(mode<=7 || mode>=16)assert(r==A733_CPU_CLOCK_READY && cpu.changes==changes);
+            if(mode<=7 || mode>=16)assert(r==A733_CPU_CLOCK_READY);
             else if(mode==8 || mode==9){
-                /* Refused before any write: the change is not consumed. */
-                assert(r==A733_CPU_CLOCK_REFUSED && cpu.changes==changes && released());
+                /* Refused before any write. */
+                assert(r==A733_CPU_CLOCK_REFUSED && released());
                 unsigned reads=cm.reads;
-                assert(run(400)==A733_CPU_CLOCK_READY && cm.reads==reads && cpu.changes==changes);
+                assert(run(400)==A733_CPU_CLOCK_READY && cm.reads==reads);
                 assert(heat(50000)==A733_THERMAL_NORMAL && run(400)==A733_CPU_CLOCK_READY);
                 *word(PLL(0))=LOCKED|(46u<<8);*word(SEL(0))=0x03000000;pm.pmic[REG_DCDC5]=45;
                 assert(heat(95000)==A733_THERMAL_THROTTLE);
-                assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.changes==changes-1 && first(1)==cm.count);
+                assert(run(400)==A733_CPU_CLOCK_COMPLETE && first(1)==cm.count);
             } else {
-                assert(r==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[0]==1014 && cpu.changes==changes-1);
+                assert(r==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[0]==1014);
                 if(mode==14)pm.pmic[REG_DCDC5]=30; /* Restore must not raise voltage. */
                 if(mode==15){*word(PLL(0))=LOCKED|(32u<<8);*word(SEL(0))=0x03010000;}
                 unsigned writes=cm.writes;
                 assert(heat(50000)==A733_THERMAL_NORMAL);
                 r=run(400);
-                if(mode==10 || mode==11)assert(r==A733_CPU_CLOCK_READY && cm.writes==writes);
+                if(mode==10)assert(r==A733_CPU_CLOCK_READY && cm.writes==writes);
                 else if(mode>=14)assert(r==A733_CPU_CLOCK_REFUSED && cm.writes==writes && released());
                 else assert(r==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[0]==1196);
             }
         }
-        if(mode<=7 || mode==12 || mode>=16)assert(!cm.writes && cpu.changes==changes);
+        if(mode<=7 || mode==12 || mode>=16)assert(!cm.writes);
         assert(first(1)==cm.count);
     }
     puts("PASS inherited thermal: both clusters, repeated lower/restore, grant limits, unsupported source, "
@@ -359,10 +357,10 @@ static void late_policy_cases(int reproduce)
         assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[cluster]==1014);
         assert(heat(50000)==A733_THERMAL_NORMAL);
         assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_PENDING);
-        before_park();unsigned writes=cm.writes,events=cm.count,changes=cpu.changes;
+        before_park();unsigned writes=cm.writes,events=cm.count;
         assert(heat(95000)==A733_THERMAL_THROTTLE);
         assert(run(400)==A733_CPU_CLOCK_REFUSED && released() && cm.writes==writes && cm.count==events);
-        assert(cpu.applied_mhz[cluster]==1014 && rate(cluster)==1014000000 && cpu.changes==changes);
+        assert(cpu.applied_mhz[cluster]==1014 && rate(cluster)==1014000000);
         assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY && cm.writes==writes);++cases;
         /* A user point at the ceiling remains permitted at THROTTLE. */
         setup(0x00000200,2,45,45,30,&both);
@@ -403,7 +401,7 @@ static unsigned pmic_writes(void){unsigned n=0;for(unsigned i=0;i<cm.count;++i)n
  * at least one UPDATE read sees N=77 while N=39 is staged. */
 static void close_update_setup(void)
 {
-    const struct a733_cpu_clock_grant g={77,2,{0,2002},4,0};
+    const struct a733_cpu_clock_grant g={77,2,{0,2002},0};
     board33(&g);
     assert(a733_cpu_clock_inspect(&cpu,A733_CPU_BIG,pm.now+120000)==A733_CPU_CLOCK_PENDING);
     assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.rail_uv[1]==800000);
@@ -425,7 +423,7 @@ static void update_cases(void)
     for(unsigned i=0;i<cm.count;++i)if(!cm.events[i].pmic)last_clock=i;
     assert(last_clock<first(1));covered();
     /* The same staged-readback rule applies to a raise at sufficient voltage. */
-    const struct a733_cpu_clock_grant g={77,2,{0,2002},2,0};
+    const struct a733_cpu_clock_grant g={77,2,{0,2002},0};
     board33(&g);pm.pmic[REG_DCDC3]=55;
     cm.ramp[1].from_uv=cm.ramp[1].to_uv=1050000;
     assert(a733_cpu_clock_request(&cpu,A733_CPU_BIG,2002,pm.now+120000)==A733_CPU_CLOCK_PENDING);
@@ -518,20 +516,20 @@ static void top_cases(void)
     /* Step 1: CPU-B 1,014 -> 1,404 -> 1,014 MHz at the inherited 800 mV, with
      * a lock that reads clear twice after it first sets: the driver selects
      * the PLL only after three consecutive lock reads and 20 us. */
-    const struct a733_cpu_clock_grant step1={77,2,{0,1404},2,0};
+    const struct a733_cpu_clock_grant step1={77,2,{0,1404},0};
     board33(&step1);cm.glitch=2;
     assert(a733_cpu_clock_inspect(&cpu,A733_CPU_BIG,pm.now+120000)==A733_CPU_CLOCK_PENDING);
     assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.rail_uv[1]==800000 && !cm.writes);
     assert(settle_run(A733_CPU_BIG,1404)==A733_CPU_CLOCK_COMPLETE && released() && !cm.glitch);
     assert(*word(PLL(1))==(LOCKED|(54u<<8)) && *word(SEL(1))==0x03000000 && cm.max_lock_run>=3);
     const uint64_t parked=cpu.parked_max_us;
-    assert(settle_run(A733_CPU_BIG,1014)==A733_CPU_CLOCK_COMPLETE && released() && !cpu.changes);
+    assert(settle_run(A733_CPU_BIG,1014)==A733_CPU_CLOCK_COMPLETE && released());
     assert(*word(PLL(1))==(LOCKED|(39u<<8)) && !pmic_writes() && cm.writes==10 && pm.pmic[REG_DCDC3]==30);
     assert(*word(PLL(0))==0xf8802600 && *word(SEL(0))==0x03010000 && *word(SEL(2))==0x03010105);
     printf("BUDGET step1 clock_writes=%u pmic_writes=%u model_parked_us=%llu,%llu\n",cm.writes,pmic_writes(),
         (unsigned long long)parked,(unsigned long long)cpu.parked_max_us);
     /* A 10 mV raise still waits the vendor's whole millisecond. */
-    const struct a733_cpu_clock_grant ten={77,2,{0,1508},1,0};
+    const struct a733_cpu_clock_grant ten={77,2,{0,1508},0};
     board33(&ten);pm.pmic[REG_DCDC3]=31;cm.ramp[1].from_uv=cm.ramp[1].to_uv=810000;
     assert(settle_run(A733_CPU_BIG,1508)==A733_CPU_CLOCK_COMPLETE && pm.pmic[REG_DCDC3]==32);
     assert(first(1)<first(0) && cm.events[first(0)].at-cm.events[first(1)].at>=1000);
@@ -539,7 +537,7 @@ static void top_cases(void)
      * CPU-L to 1,794 MHz; then the DSU to 1,274 MHz with no voltage write. The
      * DSU is refused first, while three quarters of the faster cluster is
      * below it, and while DCDC5 does not cover it. */
-    const struct a733_cpu_clock_grant top={77,3,{1794,2002},8,0};
+    const struct a733_cpu_clock_grant top={77,3,{1794,2002},0};
     board33(&top);
     /* 910 MHz needs only 800 mV, but three quarters of 1,014 MHz is 754 MHz. */
     assert(settle_run(A733_CPU_DSU,910)==A733_CPU_CLOCK_REFUSED && !cm.writes && !pmic_writes() && released());
@@ -552,8 +550,8 @@ static void top_cases(void)
     assert(settle_run(A733_CPU_DSU,1274)==A733_CPU_CLOCK_COMPLETE && released() && cpu.applied_mhz[2]==1274);
     assert(*word(PLL(2))==(LOCKED|(49u<<8)) && *word(SEL(2))==0x03000105 && cm.count-events==5);
     for(unsigned i=events;i<cm.count;++i)assert(!cm.events[i].pmic);
-    assert(rate(0)==1794000000 && rate(1)==2002000000 && rate(2)==1274000000 && cpu.changes==2); /* Refused requests consume changes too. */
-    printf("BUDGET top clock_writes=%u pmic_writes=%u changes_used=%u\n",cm.writes,pmic_writes(),8-cpu.changes);
+    assert(rate(0)==1794000000 && rate(1)==2002000000 && rate(2)==1274000000); 
+    printf("BUDGET top clock_writes=%u pmic_writes=%u\n",cm.writes,pmic_writes());
     /* CPU-L lowered under the raised DSU keeps the DSU's 1,000 mV. */
     events=cm.count;
     assert(settle_run(A733_CPU_LITTLE,1014)==A733_CPU_CLOCK_COMPLETE && pm.pmic[REG_DCDC5]==50);
@@ -562,13 +560,13 @@ static void top_cases(void)
     assert(settle_run(A733_CPU_DSU,780)==A733_CPU_CLOCK_COMPLETE && pm.pmic[REG_DCDC5]==50 && rate(2)==780000000);
     /* A CPU-L grant at 800 mV bounds the DSU at 800 mV points even with a
      * higher DCDC5; without a CPU-L grant the DSU is refused before access. */
-    const struct a733_cpu_clock_grant low={77,3,{1196,2002},4,0};
+    const struct a733_cpu_clock_grant low={77,3,{1196,2002},0};
     board33(&low);pm.pmic[REG_DCDC5]=50;cm.ramp[0].from_uv=cm.ramp[0].to_uv=1000000;
     assert(settle_run(A733_CPU_BIG,2002)==A733_CPU_CLOCK_COMPLETE);
     events=cm.count;
     assert(settle_run(A733_CPU_DSU,1066)==A733_CPU_CLOCK_REFUSED && cm.count==events);
     assert(settle_run(A733_CPU_DSU,910)==A733_CPU_CLOCK_COMPLETE && rate(2)==910000000 && cm.count-events==5);
-    const struct a733_cpu_clock_grant big_only={77,2,{0,2002},4,0};
+    const struct a733_cpu_clock_grant big_only={77,2,{0,2002},0};
     board33(&big_only);
     assert(a733_cpu_clock_request(&cpu,A733_CPU_DSU,598,pm.now+120000)==A733_CPU_CLOCK_REFUSED && !cm.reads);
     /* At THROTTLE the DSU is held to 780 MHz. */
@@ -623,40 +621,39 @@ static void dsu_rule(void)
     uint64_t cap=(l>b ? l : b)*3u/4u;cap-=cap%26000000u;
     assert((s<=cap || s<=780000000u) && (b<1488000000u || s>=910000000u));
 }
-/* Run a733_cpu_clock_close to READY: each step completes, keeps every rate covered and the vendor DSU rule, consumes no
- * change and releases its leases. steps lists the clock steps' domains in order (a settle is 3 + its cluster). */
+/* Run a733_cpu_clock_close to READY: each step completes, keeps every rate covered and the vendor DSU rule, and
+ * releases its leases. steps lists the clock steps' domains in order (a settle is 3 + its cluster). */
 static void close_expect(const unsigned *steps,unsigned count,unsigned writes)
 {
-    const uint32_t changes=cpu.changes;const unsigned before=pmic_writes();
+    const unsigned before=pmic_writes();
     unsigned n=0;enum a733_cpu_clock_status r;
     while((r=a733_cpu_clock_close(&cpu,pm.now+120000))==A733_CPU_CLOCK_PENDING) {
         assert(n<count && steps[n]==(cpu.settling ? 3u+cpu.cluster : cpu.cluster));++n;
         assert(run(400)==A733_CPU_CLOCK_COMPLETE && released());
         covered();dsu_rule();
     }
-    assert(r==A733_CPU_CLOCK_READY && n==count && cpu.changes==changes && pmic_writes()-before==writes);
+    assert(r==A733_CPU_CLOCK_READY && n==count && pmic_writes()-before==writes);
     assert(cpu.closing && a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY);
 }
 static void thermal_steps(void)
 {
-    const struct a733_cpu_clock_grant top={77,3,{1794,2002},20,0};
+    const struct a733_cpu_clock_grant top={77,3,{1794,2002},0};
     static const unsigned reduce[]={A733_CPU_DSU,A733_CPU_BIG,A733_CPU_LITTLE};
     static const unsigned restore[]={A733_CPU_LITTLE,A733_CPU_DSU,A733_CPU_BIG};
     set_rates(&top,1794,2002,1274);
     assert(heat(95000)==A733_THERMAL_THROTTLE);
     expect_steps(reduce,3);
     expect_rates(1196,1404,910,800,800);
-    assert(pmic_writes()==2 && cm.writes==15 && cpu.changes==17);
+    assert(pmic_writes()==2 && cm.writes==15);
     assert(heat(100000)==A733_THERMAL_THROTTLE);
     cm.count=cm.writes=0;
     expect_steps(reduce,3);
     expect_rates(1014,1014,598,800,800);
-    assert(!pmic_writes() && cm.writes==15 && cpu.changes==17);
+    assert(!pmic_writes() && cm.writes==15);
     assert(heat(89000)==A733_THERMAL_THROTTLE && a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY);
     assert(heat(87000)==A733_THERMAL_NORMAL);
     expect_steps(restore,3);
     expect_rates(1794,2002,1274,1000,1050);
-    assert(cpu.changes==14);
 
     /* Heat arrives after the confirmed upward voltage write but before the
      * clock switch. The existing clock stays low and the supply settles. */
@@ -687,14 +684,12 @@ static void thermal_steps(void)
     assert(run(400)==A733_CPU_CLOCK_COMPLETE);
     expect_rates(1196,1404,910,800,800);
 
-    /* The close from THROTTLE's intermediate point, with no change left: the DSU first (its 910 MHz exceeds the
+    /* The close from THROTTLE's intermediate point: the DSU first (its 910 MHz exceeds the
      * 884 MHz cap that CPU-B's boot point would leave beside CPU-L's 1196), then CPU-B, then CPU-L. Every rate there
      * already runs at 800 mV, so no voltage is written. */
-    cpu.changes=0;
     static const unsigned from_middle[]={A733_CPU_DSU,A733_CPU_BIG,A733_CPU_LITTLE};
     close_expect(from_middle,3,0);
     expect_rates(1014,1014,598,800,800);
-    assert(!cpu.changes);
 
     /* A refused DSU step still allows an independent DCDC3 reduction.
      * DCDC5 stays high if the requested CPU-L rate would violate the ratio. */
@@ -723,7 +718,7 @@ static void regrant(const struct a733_cpu_clock_grant *grant)
  * (apps/board-bundles-power/cpu-opp-step.c), then a thermal stop of step 5. */
 static void lifetime_cases(void)
 {
-    const struct a733_cpu_clock_grant g22={1,1,{1196,0},5,0},g23={1,3,{1196,2002},7,0},g24={1,1,{1794,0},5,0};
+    const struct a733_cpu_clock_grant g22={1,1,{1196,0},0},g23={1,3,{1196,2002},0},g24={1,1,{1794,0},0};
     board33(&g22);cm.count=0;
     assert(settle_run(A733_CPU_LITTLE,1196)==A733_CPU_CLOCK_COMPLETE && *word(PLL(0))==L0(46) &&
         *word(SEL(0))==0x03000000);
@@ -753,7 +748,7 @@ static void lifetime_cases(void)
      * 1050 mV, inspection applies the point and a lowering to 1014 MHz then
      * writes DCDC3 to that point's 800 mV: what an earlier image left on the
      * rail is not a floor. */
-    const struct a733_cpu_clock_grant g27={1,2,{0,1014},2,0};
+    const struct a733_cpu_clock_grant g27={1,2,{0,1014},0};
     board33(&g27);pm.pmic[REG_DCDC3]=55;pm.pmic[REG_DCDC5]=50;cm.ramp[1].from_uv=cm.ramp[1].to_uv=1050000;
     cm.ramp[0].from_uv=cm.ramp[0].to_uv=1000000;*word(PLL(1))=LOCKED|(77u<<8);cm.count=0;
     assert(a733_cpu_clock_inspect(&cpu,A733_CPU_BIG,pm.now+120000)==A733_CPU_CLOCK_PENDING);
@@ -783,18 +778,18 @@ static void settle_cases(void)
         const uint8_t reg=cluster?REG_DCDC3:REG_DCDC5;
         assert(a733_cpu_clock_request(&cpu,cluster,cluster?1508:1196,pm.now+3000)==A733_CPU_CLOCK_PENDING);
         assert(run(400)==A733_CPU_CLOCK_EXPIRED && released() && !cm.writes && pm.pmic[reg]>30);
-        const uint32_t changes=cpu.changes,pll=*word(PLL(cluster)),sel=*word(SEL(cluster));
+        const uint32_t pll=*word(PLL(cluster)),sel=*word(SEL(cluster));
         assert(heat(95000)==A733_THERMAL_THROTTLE);
         assert(a733_cpu_clock_settle(&cpu,cluster,pm.now+100000)==A733_CPU_CLOCK_PENDING);
         assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && pm.pmic[reg]==30 && !cm.writes);
-        assert(cpu.changes==changes && *word(PLL(cluster))==pll && *word(SEL(cluster))==sel);
+        assert(*word(PLL(cluster))==pll && *word(SEL(cluster))==sel);
         assert(cpu.rail_uv[cluster]==800000 && cpu.applied_mhz[cluster]==(cluster?1014u:494u));
         const unsigned writes=pmic_writes();
         assert(a733_cpu_clock_settle(&cpu,cluster,pm.now+100000)==A733_CPU_CLOCK_PENDING);
-        assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && pmic_writes()==writes && cpu.changes==changes);
+        assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && pmic_writes()==writes);
     }
     assert(a733_cpu_clock_settle(&cpu,A733_CPU_DSU,pm.now+100000)==A733_CPU_CLOCK_INVALID);
-    const struct a733_cpu_clock_grant little={77,1,{1404,0},8,0};
+    const struct a733_cpu_clock_grant little={77,1,{1404,0},0};
     setup(0x00000100,1,30,40,30,&little);assert(heat(50000)==A733_THERMAL_NORMAL);
     assert(a733_cpu_clock_settle(&cpu,A733_CPU_BIG,pm.now+100000)==A733_CPU_CLOCK_REFUSED && !pmic_writes());
     puts("PASS settle: an expired raise's rail lowered to its rate's point on each cluster without a clock write or a change, "
@@ -806,7 +801,7 @@ static void settle_cases(void)
  * with both rails at 800 mV and no change consumed. */
 static void close_cases(void)
 {
-    const struct a733_cpu_clock_grant top={77,3,{1794,2002},6,0};
+    const struct a733_cpu_clock_grant top={77,3,{1794,2002},0};
     /* From the top points: CPU-B first (the DSU's 1274 MHz fits the 1345 MHz cap that CPU-L leaves), then the DSU to
      * 598 MHz, then CPU-L: three clock steps and two voltage writes, as cpufreq lowering CPU-B then CPU-L would. */
     static const unsigned from_top[]={A733_CPU_BIG,A733_CPU_DSU,A733_CPU_LITTLE};
@@ -823,7 +818,7 @@ static void close_cases(void)
     expect_rates(1014,1014,598,800,800);
     /* A DSU above the cap of CPU-B's intermediate point: the DSU to 910 MHz first (not lower while CPU-B is fast),
      * then CPU-B straight to 1014 MHz, the DSU to 598 MHz and CPU-L. */
-    const struct a733_cpu_clock_grant constrained={77,3,{1404,2002},5,0};
+    const struct a733_cpu_clock_grant constrained={77,3,{1404,2002},0};
     static const unsigned from_constrained[]={A733_CPU_DSU,A733_CPU_BIG,A733_CPU_DSU,A733_CPU_LITTLE};
     set_rates(&constrained,1404,2002,1066);
     close_expect(from_constrained,4,2);
@@ -868,7 +863,7 @@ static void close_cases(void)
     expect_rates(1014,1014,780,800,800);
     /* A CPU-B-only grant is never coordinated and has no authority over the DSU: CPU-B goes straight to its boot point
      * with boot0's 780 MHz DSU above the 754 MHz cap, and CPU-L's rail is not this session's. */
-    const struct a733_cpu_clock_grant big_only={77,2,{0,2002},2,0};
+    const struct a733_cpu_clock_grant big_only={77,2,{0,2002},0};
     static const unsigned big_step[]={A733_CPU_BIG};
     setup(0x00000496,4,30,30,30,&big_only);*word(PLL(0))=L0(39);*word(SEL(0))=0x03000000;
     assert(heat(50000)==A733_THERMAL_NORMAL);
@@ -962,7 +957,7 @@ int main(int argc,char **argv)
      * not admit the little cluster. */
     assert(heat(50000)==A733_THERMAL_NORMAL);
     assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,1196,pm.now+1000000)==A733_CPU_CLOCK_REFUSED);
-    const struct a733_cpu_clock_grant little={77,1,{1196,0},2,0};
+    const struct a733_cpu_clock_grant little={77,1,{1196,0},0};
     setup(0x00000100,1,30,30,30,&little);
     assert(a733_thermal_policy_level(&policy)==A733_THERMAL_NORMAL);
     assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,1196,pm.now+1000000)==A733_CPU_CLOCK_REFUSED);
@@ -988,13 +983,15 @@ int main(int argc,char **argv)
     assert(v<f && cm.events[f].at-cm.events[v].at>=1000 && cm.events[v].address==REG_DCDC5);
     assert(cm.events[f].address==SEL(0) && cm.events[f].value==0x00010000);
     assert(cm.events[cm.count-1].address==SEL(0) && cm.events[cm.count-1].value==0x03000000);
-    assert(cpu.applied_mhz[0]==1196 && cpu.changes==1);
+    assert(cpu.applied_mhz[0]==1196);
     /* Lower to 1014 MHz: frequency first, then DCDC5 back to 800 mV. */
     cm.count=0;
     assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,1014,pm.now+1000000)==A733_CPU_CLOCK_PENDING);
-    assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && !cpu.changes);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE && released());
     assert(first(0)<first(1) && pm.pmic[REG_DCDC5]==(0x80|30) && *word(PLL(0))==L0(39));
-    assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,416,pm.now+1000000)==A733_CPU_CLOCK_REFUSED);
+    /* A grant admits points, not a number of changes: a third change is admitted like the first. */
+    assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,416,pm.now+1000000)==A733_CPU_CLOCK_PENDING);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && cpu.applied_mhz[0]==416);
 
     /* Enough inherited voltage: no PMIC write. 416 MHz uses N=32, P=/2. */
     setup(0x00000200,2,30,30,30,&both);assert(heat(50000)==A733_THERMAL_NORMAL);
@@ -1032,25 +1029,24 @@ int main(int argc,char **argv)
     assert(run(400)==A733_CPU_CLOCK_COMPLETE && pm.pmic[REG_DCDC5]==35);
     assert(heat(95000)==A733_THERMAL_THROTTLE);
     assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,1196,pm.now+1000000)==A733_CPU_CLOCK_REFUSED);
-    unsigned changes=cpu.changes;cm.count=0;
+    cm.count=0;
     assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && cpu.applied_mhz[0]==1014);
-    assert(cpu.changes==changes && first(1)==cm.count && pm.pmic[REG_DCDC5]==35);
+    assert(first(1)==cm.count && pm.pmic[REG_DCDC5]==35);
     assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY);
-    /* NORMAL restores the earlier point once, consuming a change. The kept
+    /* NORMAL restores the earlier point once. The kept
      * voltage covers it, so no PMIC write occurs. */
     assert(heat(87000)==A733_THERMAL_NORMAL);cm.count=0;
     assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && cpu.applied_mhz[0]==1404);
-    assert(cpu.changes==changes-1 && first(1)==cm.count && *word(PLL(0))==L0(54));
+    assert(first(1)==cm.count && *word(PLL(0))==L0(54));
     assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY);
     /* A stale channel throttles without any CPU reading: the lowering needs no
-     * reading. Without a change left, NORMAL keeps the ceiling. */
+     * reading. NORMAL restores the point the cooling lowered. */
     pm.now+=1100000;
     assert(a733_thermal_policy_update(&policy,pm.now,A733_THERMAL_AGAIN,NULL)==A733_THERMAL_THROTTLE);
     assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[0]==1014 && cpu.throttled==1);
-    cpu.changes=0;assert(heat(50000)==A733_THERMAL_NORMAL);
-    assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY && !cpu.throttled && cpu.applied_mhz[0]==1014);
+    assert(heat(50000)==A733_THERMAL_NORMAL);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE && !cpu.throttled && cpu.applied_mhz[0]==1404);
     assert(heat(115000)==A733_THERMAL_CRITICAL && heat(50000)==A733_THERMAL_CRITICAL);
-    cpu.changes=1;
     assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,416,pm.now+1000000)==A733_CPU_CLOCK_REFUSED);
     assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY && cpu.critical);
     /* A restore is refused, before any write, when THROTTLE returns first. */
@@ -1058,9 +1054,9 @@ int main(int argc,char **argv)
     assert(a733_cpu_clock_request(&cpu,A733_CPU_BIG,1508,pm.now+1000000)==A733_CPU_CLOCK_PENDING);
     assert(run(400)==A733_CPU_CLOCK_COMPLETE && heat(95000)==A733_THERMAL_THROTTLE);
     assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.applied_mhz[1]==1014 && heat(50000)==A733_THERMAL_NORMAL);
-    changes=cpu.changes;cm.count=0;cm.writes=0;
+    cm.count=0;cm.writes=0;
     assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_PENDING && cpu.thermal==2 && heat(95000)==A733_THERMAL_THROTTLE);
-    assert(run(400)==A733_CPU_CLOCK_REFUSED && released() && !cm.writes && cpu.changes==changes-1);
+    assert(run(400)==A733_CPU_CLOCK_REFUSED && released() && !cm.writes);
     assert(cpu.applied_mhz[1]==1014 && a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY);
 
     /* A throttle lowering that is refused is not retried while idle. */
@@ -1200,11 +1196,11 @@ int main(int argc,char **argv)
     struct a733_cpu_clock_grant_record g={A733_CPU_CLOCK_GRANT_MAGIC,1,96,4242,0,0,0,{0,0},0,0,{0}};
     struct a733_cpu_clock_config loaded;memset(&loaded,0x5a,sizeof(loaded));
     assert(a733_cpu_clock_grant_load(&g,11,12,&loaded) && loaded.owner==4242 && !loaded.grant.session &&
-        !loaded.grant.clusters && !loaded.grant.max_mhz[0] && !loaded.grant.max_mhz[1] && !loaded.grant.changes);
-    g.epoch=11;g.generation=12;g.clusters=3;g.max_mhz[0]=1196;g.max_mhz[1]=2002;g.changes=64;
+        !loaded.grant.clusters && !loaded.grant.max_mhz[0] && !loaded.grant.max_mhz[1]);
+    g.epoch=11;g.generation=12;g.clusters=3;g.max_mhz[0]=1196;g.max_mhz[1]=2002;
     assert(a733_cpu_clock_grant_load(&g,11,12,&loaded) && loaded.grant.session==11 && loaded.grant.clusters==3 &&
-        loaded.grant.max_mhz[0]==1196 && loaded.grant.max_mhz[1]==2002 && loaded.grant.changes==64);
-    g.clusters=1;g.max_mhz[1]=0;g.changes=2;
+        loaded.grant.max_mhz[0]==1196 && loaded.grant.max_mhz[1]==2002);
+    g.clusters=1;g.max_mhz[1]=0;
     assert(a733_cpu_clock_grant_load(&g,11,12,&loaded) && loaded.grant.clusters==1 && !loaded.grant.max_mhz[1]);
     const struct a733_cpu_clock_config kept=loaded;
     for(unsigned i=0;i<20;++i) {
@@ -1216,7 +1212,7 @@ int main(int argc,char **argv)
         case 6:r.epoch=epoch=0;break;       case 7:r.generation=generation=0;break;
         case 8:r.clusters=5;break;          case 9:r.max_mhz[0]=1100;break;
         case 10:r.max_mhz[1]=1014;break;    case 11:r.clusters=2;break; /* 1196 kept for LITTLE. */
-        case 12:r.changes=0;break;          case 13:r.changes=65;break;
+        case 12:r.reserved[1]=1;break;      case 13:r.reserved[26]=1;break;
         case 14:r.reserved[27]=1;break;
         case 15:r=(struct a733_cpu_clock_grant_record){A733_CPU_CLOCK_GRANT_MAGIC,1,96,4242,11,0,0,{0,0},0,0,{0}};break;
         case 16:r.perf=1;break;             /* the performance service needs both clusters: g names one */
@@ -1232,12 +1228,16 @@ int main(int argc,char **argv)
         assert(a733_cpu_clock_grant_load(&both,11,12,&c2) && c2.grant.perf==2 && c2.grant.clusters==3);
         both.perf=0;assert(a733_cpu_clock_grant_load(&both,11,12,&c2) && !c2.grant.perf);
     }
+    {   /* The former change count is ignored: a recorded template's count of 4 loads like a zero. */
+        struct a733_cpu_clock_grant_record counted=g;struct a733_cpu_clock_config c3;counted.unused=4;
+        assert(a733_cpu_clock_grant_load(&counted,11,12,&c3) && !memcmp(&c3,&loaded,sizeof(c3)));
+    }
     assert(!a733_cpu_clock_grant_load(0,11,12,&loaded) && !a733_cpu_clock_grant_load(&g,11,12,0));
     /* The loaded grant admits its point through the actual driver. */
     setup(0x00000100,1,30,30,30,&loaded.grant);assert(heat(50000)==A733_THERMAL_NORMAL);
     assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,1300,pm.now+1000000)==A733_CPU_CLOCK_REFUSED);
     assert(a733_cpu_clock_request(&cpu,A733_CPU_LITTLE,1196,pm.now+1000000)==A733_CPU_CLOCK_PENDING);
-    assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && cpu.applied_mhz[0]==1196 && cpu.changes==1);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && cpu.applied_mhz[0]==1196);
 
     /* Cycle timing names the core, its cluster and both rates. */
     struct a733_cpu_cycle_sample b={0x410fd055,0x81000000,1000,24000000},e=b;
@@ -1282,7 +1282,7 @@ int main(int argc,char **argv)
     /* A2 on board 3-3: CPU-B 1014 -> 2002 MHz at 1,050 mV with the OS owner's
      * 120 ms deadline, one burst per 1 ms tick with a 200 us budget. A lock of
      * 20 us leaves no tick boundary inside the parked window. */
-    const struct a733_cpu_clock_grant a2={77,2,{0,2002},1,0};
+    const struct a733_cpu_clock_grant a2={77,2,{0,2002},0};
     setup(0x00000496,4,35,40,30,&a2);assert(heat(50000)==A733_THERMAL_NORMAL);
     assert(a733_cpu_clock_request(&cpu,A733_CPU_BIG,2002,pm.now+120000)==A733_CPU_CLOCK_PENDING);
     unsigned ticks=0,parked_ticks=0;enum a733_cpu_clock_status r2=A733_CPU_CLOCK_PENDING;

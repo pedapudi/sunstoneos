@@ -76,7 +76,6 @@
 #define BURST_US 200u
 #define VOLT_SETTLE_US 1000u /* The vendor's wait for any change of up to 250 mV. */
 #define RATE_TICKS 24000u    /* 1 ms of the 24 MHz counter. */
-#define UNWIND_CHANGES 3u    /* DSU, CPU-B and CPU-L lowerings of a thermal stop. */
 
 enum { OP_CLOCK, OP_VOLT, OP_RATE };
 /* OP_CLOCK: one domain to mhz, with mv the planned voltage of its rail.
@@ -544,14 +543,10 @@ static void client(void *unused)
     if (sensor_set() != A733_THERMAL_NORMAL || hottest_mc >= OPP_LIMIT_MC)
         refuse("thermal level");
 
-    /* The grant names the plan's clusters and maxima, with a change for each
-     * transition and for each lowering of a thermal stop; the session is this
+    /* The grant names the plan's clusters and maxima; the session is this
      * image, bound to port 3-3 by the approval record beside it. */
-    unsigned transitions = 0;
-    for (unsigned i = 0; i < plan.count; ++i)
-        transitions += plan.ops[i].kind == OP_CLOCK;
     const struct a733_cpu_clock_config config = {CPU_OWNER, {plan.clusters ? 1u : 0u, plan.clusters,
-        {plan.max_mhz[0], plan.max_mhz[1]}, plan.clusters ? transitions + UNWIND_CHANGES : 0, 0}};
+        {plan.max_mhz[0], plan.max_mhz[1]}, 0}};
     static const struct a733_cpu_clock_ops ops = {cpu_now, cpu_read, cpu_write};
     REQUIRE(a733_cpu_clock_init(&cpu, &config, &ops, NULL, &bb_power.clocks, &bb_power.rails, &bb_power.pmic,
                                 &policy), "CPU clock init");
