@@ -922,7 +922,7 @@ to the stated scope:
   rail settling and lock time remain unqualified. The user reviewed
   the CPU clock plan and agreed with the design on 2026-10-21. Each physical
   clock or voltage change still needs the user's approval.
-  A separate [finite returning application](../apps/thermal-returning/README.md)
+  A separate finite returning application
   gathers two sets with the actual driver and disables configured acquisition.
   Thirteen linked cases and Astra review pass; all 46 compiled inputs match
   integration under `thermal-returning-final-20261018/`. Clocks and configuration
@@ -1346,7 +1346,7 @@ to the stated scope:
   4 GiB. NVMe refuses queue memory above 4 GiB. No transfer above 4 GiB has run
   on hardware.
 
-  DMA-copy [host admission](dma-pool-session.md#the-host-command-reuses-the-sealed-compact-launcher)
+  DMA-copy [host admission](history/dma-copy-application-20261213.md#the-host-command-reuses-the-sealed-compact-launcher)
   now requires external digest/session-bound authority for selected-channel
   Nonsecure access, controller EL1 access and descriptor/data access through
   recovery. Eight focused host cases pass under
@@ -1393,7 +1393,7 @@ to the stated scope:
   for AArch64. The [stream service](i2s-stream.md) adds bounded capture and playback
   periods, client-held buffer exclusion and explicit FIFO discontinuities.
   A two-core composition passes actual resource ownership, delayed DMA drain and
-  retained failures; affected central targets link. The [native I2S application](i2s-application.md)
+  retained failures; affected central targets link. The [native I2S application](history/i2s-application-20261213.md)
   connects the stream service to DMA0, a retained memory pool and USB0 result
   capture. Capture and recorded playback constructors pass instruction checks;
   USB failure revokes further device work. Optional native mimus transcription
@@ -1431,7 +1431,7 @@ to the stated scope:
   and the writer must lead the counter and cursor, by less than one period
   each. No such record exists; CPU-cache review alone does not establish it.
   Runtime PCM direction 6 accepts copied 16 kHz mono S16LE periods through
-  finite TX leases. The [file-input protocol](i2s-application.md#complete-file-input-retains-unknown-serial-completion)
+  finite TX leases. The [file-input protocol](history/i2s-application-20261213.md#complete-file-input-retains-unknown-serial-completion)
   adds BEGIN_FILE and END_INPUT, with an exact short final period and no guard
   padding. Normal EOF requires every declared frame's DMA consumption and an
   observed empty FIFO. Serial-wire completion remains unknown: TX/GEN, clocks,

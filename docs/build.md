@@ -166,9 +166,7 @@ in `checks/pmic-provider-probe`. `ReturningPlatform` in
 | --- | --- |
 | `apps/rtc-returning/build.py` | read-only RTC client and its check-only policy ELF |
 | `apps/rtc-source-returning/build.py` | RTC source initialization, or alarm with `--operation alarm` |
-| `apps/thermal-returning/build.py` | thermal client, or ADC client with `--device adc` |
 | `apps/npu-returning/build.py` | NPU supply client |
-| `apps/usb-returning/build.py` | finite USB client |
 
 By default the platform is the accepted objects of the
 `pmic-provider-probe-20261018` evidence, with the header check described

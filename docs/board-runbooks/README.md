@@ -3,7 +3,7 @@
 These runbooks list every command the coordinator runs, on each board, for
 ranks 6 to 9 of the [ranked board test plan](../audit/board-test-plan.md):
 
-1. [Rank 6: returning thermal application](rank-6-thermal.md)
+1. Rank 6: returning thermal application ([record](../history/rank-6-thermal-runbook-20261213.md); the image was deleted on 2026-12-13)
 2. [Rank 7: all-core first-task diagnostic](rank-7-first-task.md)
 3. [Rank 8: full returning eight-core workload](rank-8-workload.md)
    and its [bisection with a CPU0 return deadline](rank-8-workload-bisect.md)

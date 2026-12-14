@@ -1,8 +1,8 @@
 # Preserve uncertain supply observations before electrical admission
 
-Status: **implemented and host-tested** (decoder and observing client). The
-finite diagnostic image is **open** on the board: it awaits a qualified launch
-wrapper. Physical voltage and fitted radio wiring remain unresolved.
+Status: the decoder is **implemented and host-tested**
+(`checks/pmic-supply-decode.py`). The finite diagnostic image was deleted on
+2026-12-13 without a board run; the board observation is **open**. Physical voltage and fitted radio wiring remain unresolved.
 
 The runtime PMIC decoder follows the pinned AXP8191 bootloader table. Its
 DCDC8 and DCDC9 selectors disagree with the pinned Linux table from code 88
@@ -24,7 +24,8 @@ accesses, locks, barriers, allocations, sleeps and extra copies.
 
 ## Observation through the existing provider
 
-The finite diagnostic (`apps/power-supply-observe`) uses the production
+The finite diagnostic (`apps/power-supply-observe`, deleted on 2026-12-13
+without a board run; the observation is open) used the production
 runtime provider to observe DCDC1, DCDC8, DCDC9, BLDO5, CLDO1 and CLDO3
 sequentially under one stable rail lease. Each snapshot is the six-read
 sequence of page, chip, revision, enable, selector and page. The provider

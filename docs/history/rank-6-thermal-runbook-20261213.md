@@ -1,14 +1,16 @@
 # Rank 6: returning thermal application
 
+This runbook drove the returning thermal and ADC images (`apps/thermal-returning`), deleted on 2026-12-13 with the other superseded returning probes. The OS thermal service (`apps/os/thermal.c`) reads the sensors in every image; links to the deleted files are plain text.
+
 Status: **ready** once the coordinator accepts
-[the admission patch](README.md#admission-after-the-forced-stall-return).
+[the admission patch](../board-runbooks/README.md#admission-after-the-forced-stall-return).
 Bundle: `~/.cache/sunstoneos/evidence/board-bundles-20261023/rank-6-thermal/`.
 
 The image runs the production thermal driver in one FreeRTOS task. It starts
 all five sensors, gathers two complete calibrated sets, disables acquisition
 and returns to the boot ROM through the monitor. It configures no interrupt
 distributor, takes over no USB controller, starts no secondary core and
-changes no supply voltage. [The application README](../../apps/thermal-returning/README.md)
+changes no supply voltage. The application README
 gives its contract.
 
 ## Bundle
@@ -44,7 +46,7 @@ Host checks: `apps/thermal-returning/check.py` passes all 13 linked cases
 
 ## Commands
 
-Set the variables in [the README](README.md#names-used-in-every-runbook).
+Set the variables in [the README](../board-runbooks/README.md#names-used-in-every-runbook).
 The board is on the forced-stall return's instance.
 
 1. Turn the instruction cache off and survey the current instance:
@@ -122,6 +124,6 @@ If the coordinator rejects `common/primary.patch`, either initialize DDR
 again with `tools/run-ddr.py --full-training` before step 1 and pass only the new DDR
 session and survey (no `--warm-return`), or omit `--ddr-evidence`,
 `--platform-survey` and both `--warm-return` options and use the runner's
-signature path. [The README](README.md#cheapest-valid-order) compares the
+signature path. [The README](../board-runbooks/README.md#cheapest-valid-order) compares the
 two. Either works with the unpatched `tools/check-a733-kernel.py` in
 `main`.

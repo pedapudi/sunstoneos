@@ -288,7 +288,7 @@ list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800
 list(APPEND os_added apps/os/radio_profile.c)
 # The I2S capture service and the RAM-copy service are in every image, and a session grants each (docs/designs/
 # one-os-image.md). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
-# (cmake/a733-i2s-application.cmake).
+# (the deleted cmake/a733-i2s-application.cmake).
 list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/dma_pool_session.c platform/a733/dma_startup.c
     platform/a733/dma_native.c drivers/dma/dma_memory.c drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c
     drivers/dma/a733_dma_platform.c drivers/dma/a733_dma_platform_native.c drivers/dma/dma_service.c

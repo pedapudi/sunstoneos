@@ -154,7 +154,7 @@ in [continue.c:96](../../platform/a733-smp-cached/continue.c#L96) zeroes a
 Device memory. The newlib images remove it and `runtime/memmove.c`
 ([a733-mimus-native.cmake:18](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/cmake/a733-mimus-native.cmake#L18),
 [a733-mimus-board.cmake:20](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/cmake/a733-mimus-board.cmake#L20),
-[a733-i2s-application.cmake:60](../../cmake/a733-i2s-application.cmake#L60),
+a733-i2s-application.cmake:60,
 a733-bluetooth.cmake:128), so the
 calls resolve to newlib's AArch64 assembly `memset`. That routine uses SIMD
 registers, overlapping unaligned 16-byte pair stores for the head and tail,
@@ -623,7 +623,7 @@ builds an image whose parts disagree on the layout of
 directory (`pmic-provider-probe-20261018`), including
 `01-shared_locks.obj` and `03-a733_clock_leases.obj`, and link them with units
 compiled from the current tree
-([thermal-returning/build.py:37](../../apps/thermal-returning/build.py#L37)).
+(thermal-returning/build.py:37).
 The only check is each object's SHA-256. Commit 19582ec on 2026-10-20 grew
 the struct from two locks to three
 ([a733_platform_locks.h](../../include/a733_platform_locks.h)), which moves
@@ -635,7 +635,7 @@ object does not know.
 two-lock offsets. The new
 npu-returning/main.c:157 (since removed) reads
 `locks.mutex[0]` at the three-lock offset, and
-[thermal-returning/main.c:55](../../apps/thermal-returning/main.c#L55) passes
+thermal-returning/main.c:55 passes
 a NULL mutex to `xSemaphoreGetMutexHolder`, which stops at a `configASSERT`.
 The NPU image most likely fails at a `REQUIRE` during GPU adapter
 initialization. Each outcome wastes a board attempt.
@@ -901,7 +901,7 @@ TX enabled, the serializer underruns one frame (about 62 µs at 16 kHz) after
 the FIFO empties, and the worker polls only once per millisecond. The
 `publish()` step already checked errors after the last DMA completion, so an
 underrun seen here can only mean the FIFO drained. The runtime provider model
-([checks/i2s-runtime-provider.c:53](../../checks/i2s-runtime-provider.c#L53))
+(checks/i2s-runtime-provider.c:53)
 never sets the underrun bit.
 
 **Failure scenario.** The worker sees FIFO empty and the underrun flag in the

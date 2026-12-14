@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_SD_READ_PROBE_H
 #define SUNSTONE_SD_READ_PROBE_H
-/* Wire formats of the read-only microSD backup probe (apps/sd-backup-probe/README.md), a fork of apps/sd-read-probe. */
+/* Wire formats of the read-only microSD backup probe (apps/sd-backup-probe/README.md), a fork of apps/sd-read-probe (deleted 2026-12-13). */
 #include <stdint.h>
 
 #define SDP_INPUT_MAGIC UINT64_C(0x3144524450445353)   /* "SSPDRD1" in little-endian bytes */
@@ -53,7 +53,7 @@ struct sdp_fat {
     uint32_t entry_count, entries_seen;
     struct sdp_fat_entry entry[SDP_FAT_ENTRIES];
 };
-/* The large application region test (apps/sd-read-probe/region.c). */
+/* The large application region test (region.c). */
 #define SDP_RT_CASES 16u
 #define SDP_RT_PASSES 20u
 #define SDP_RT_PREPARED 1u

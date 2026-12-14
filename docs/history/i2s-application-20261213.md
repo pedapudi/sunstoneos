@@ -1,5 +1,7 @@
 # Native I2S capture and recorded playback
 
+This is the record of the standalone I2S image (`sunstone-a733-i2s`) and its returning probe as they stood when both were deleted on 2026-12-13 with the board session. The OS audio service (`apps/os/audio.c`) runs the I2S0 receive stream in every image; links to the deleted image files are plain text.
+
 The dedicated `sunstone-a733-i2s` image connects the existing I2S0 stream service
 to actual DMA0 startup, native clock and pin providers, linker-owned memory and
 USB0 observation. One launch selects receive, transmit, or simultaneous receive and transmit at
@@ -18,7 +20,7 @@ FIFO route. The existing RAM-copy constructor keeps its original API
 and admission requirements.
 
 Every I2S admission also requires the shared
-[DMA0 Nonsecure access authority](dma-pool-session.md), bound to its exact
+[DMA0 Nonsecure access authority](../dma-pool-session.md), bound to its exact
 104-byte DMA configuration and session IDs. Duplex authority must cover both
 service channels. Preparation and supervised capture preserve and recheck all
 supporting bytes; this adds no native register probe or image rebuild.
@@ -77,7 +79,7 @@ satisfy actual launch admission before opening the selected device.
 Build through `apps/i2s/CMakeLists.txt` with the existing AArch64 toolchain,
 pinned FreeRTOS/TinyUSB sources and `SUNSTONE_I2S_RECORDED_WAV` pointing to the
 pinned recording. The CMake fragment is `cmake/a733-i2s-application.cmake`.
-The [stream contract](i2s-stream.md) retains the FIFO scheduling, cache ownership,
+The [stream contract](../i2s-stream.md) retains the FIFO scheduling, cache ownership,
 period ticket and teardown requirements. Software checks cannot qualify external
 electrical wiring, clock stability, FIFO continuity, microphone sampling or wire
 playback.
@@ -274,7 +276,7 @@ providers, two-channel duplex binding and admitted lifetime as finite modes.
 Transcription remains receive-only and finite. Playback repeats the embedded PCM
 periods; it does not accept arbitrary live playback data.
 
-Repeated modes use [fixed hardware-linked rings](i2s-stream.md#hardware-linked-repeated-streaming).
+Repeated modes use [fixed hardware-linked rings](../i2s-stream.md#hardware-linked-repeated-streaming).
 Playback sources stay immutable while DMA repeats them. Capture uses the service's
 checked private staging copy, then copies its 4,096-byte period into one of four
 private USB slots. Physical RX admission remains blocked by the documented

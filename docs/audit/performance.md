@@ -991,9 +991,9 @@ exceeds. That must be fixed before any physical mimus timing run.
 
 **Finding:** `dma-iommu-1` (low).
 **Files:** [drivers/dma/dma_service.c](../../drivers/dma/dma_service.c),
-[apps/dma-copy/main.c](../../apps/dma-copy/main.c),
+apps/dma-copy/main.c,
 apps/uart/dma.c,
-[apps/i2s/client.c](../../apps/i2s/client.c).
+apps/i2s/client.c.
 
 **Current behavior.** The DMA worker polls all channels, blocks up to one tick
 for a request, then executes it without polling again. STATUS, PERIOD_GET and
@@ -1068,7 +1068,7 @@ three mutex enter and leave pairs.
 **Proposed change.** Drop the post-copy invalidate and replace the byte loop with
 `memcpy` after the invalidate and barrier. Both the documented contract in
 [docs/i2s-stream.md](../i2s-stream.md) and the count asserted in
-[checks/i2s-cyclic.c](../../checks/i2s-cyclic.c) must change with it. Either
+checks/i2s-cyclic.c must change with it. Either
 drop the stream's re-read and state in the I/O contract that a successful write
 has been read back, or drop the platform read-back and keep its flush-bit
 masking. A multi-slot client ring is optional; at 16 kHz the four-period raw
