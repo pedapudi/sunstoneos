@@ -16,18 +16,24 @@ static uint64_t handle_mix(uintptr_t handle)
 }
 
 /* Block b of the slots: [base, base + length), with the boot count as block 0
- * and each later block as long as all before it. */
+ * and each later block as long as all before it. A fixed table is one block, so
+ * a lookup there reads no registry field besides the descriptors. */
+#ifdef SS_OWNER_RUNTIME_STORAGE
+#define FIRST(r) ((r)->first)
+#else
+#define FIRST(r) ((void)(r), SS_OWNER_SLOTS)
+#endif
 struct block { unsigned base, length; };
 static bool next_block(const struct ss_kernel_registry *r, struct block *b)
 {
     unsigned base = b->base + b->length;
     if (base >= SS_OWNER_SLOTS) return false;
-    *b = (struct block){ base, base ? base : r->first };
+    *b = (struct block){ base, base ? base : FIRST(r) };
     return true;
 }
 static unsigned block_index(const struct ss_kernel_registry *r, unsigned slot)
 {
-    return slot < r->first ? 0 : 32u - (unsigned)__builtin_clz(slot / r->first);
+    return slot < FIRST(r) ? 0 : 32u - (unsigned)__builtin_clz(slot / FIRST(r));
 }
 static unsigned block_slot(struct block b, uint64_t mix, unsigned n)
 {
@@ -57,13 +63,15 @@ void ss_kernel_registry_init_retirement(struct ss_kernel_registry *r,
 {
     r->backend = backend;
     r->next_incarnation = 1;
+#ifdef SS_OWNER_RUNTIME_STORAGE
     r->first = SS_OWNER_SLOTS;
+#endif
     r->sparse = false;
     for (unsigned i = 0; i < sizeof r->used / sizeof r->used[0]; ++i) r->used[i] = 0;
     r->notify = notify;
     r->context = context;
     r->coordinator = coordinator;
-    init_range(r, 0, r->first);
+    init_range(r, 0, FIRST(r));
 }
 void ss_kernel_registry_extend(struct ss_kernel_registry *r, unsigned from, unsigned to)
 {
@@ -232,7 +240,7 @@ bool ss_kernel_handle_retire(struct ss_kernel_registry *r, unsigned slot,
      * chain holds no zero. Return it to zero, and the retired tombstones
      * before it; a lookup that misses then ends sooner. */
     const unsigned index = block_index(r, slot);
-    const unsigned base = index ? r->first << (index - 1u) : 0, length = index ? base : r->first;
+    const unsigned base = index ? FIRST(r) << (index - 1u) : 0, length = index ? base : FIRST(r);
     unsigned at = slot - base;
     while (atomic_load_explicit(&r->descriptor[base + ((at + 1u) & (length - 1u))].key,
                                 memory_order_relaxed) == 0 && length > 1u) {
