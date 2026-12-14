@@ -253,11 +253,17 @@ static void keyboard_publish(void)
 int ss_storage_read(uint64_t sector,uint8_t data[512])
 {
     if(!data||sector>UINT32_MAX||os_application_live()<0||os_stop_requested())return -1;
-    /* The first class call opens the USB host. */
-    (void)os_service_open(OS_SERVICE_USB_HOST);
+    /* The first class call opens the USB host; -1 once the host has failed for good. */
+    const int host=os_service_open(OS_SERVICE_USB_HOST);
     unsigned state=atomic_load_explicit(&storage.state,memory_order_acquire);
     /* The host mounted a device that is not a mass-storage one: this read has nothing to read from. */
     if(state==5){atomic_store_explicit(&storage.state,0,memory_order_release);return SS_USB_NO_DEVICE;}
+    /* The read in flight failed with the host: this call reports it, and later calls ask again. */
+    if(state==4){atomic_store_explicit(&storage.state,0,memory_order_release);return -1;}
+    /* A host that has failed has no device: nothing can attach, and the failure is the host's own record. A read posted
+     * as it failed was never taken, so it reports as failed once. */
+    if(host<0&&(state==1||state==2)){atomic_store_explicit(&storage.state,0,memory_order_release);return -1;}
+    if(host<0&&!state)return SS_USB_NO_DEVICE;
     /* No mass-storage device is attached: the answer is immediate, and nothing is posted to the host. */
     if(!state&&!(os_usb_service_attached()&OS_USB_STORAGE))return SS_USB_NO_DEVICE;
     if(!state){storage.sector=sector;atomic_store_explicit(&storage.state,1,memory_order_release);
@@ -560,7 +566,10 @@ stopped:
     os_service_absent(OS_SERVICE_USB_HOST);
     board_host_irq_stop();
     os_usb_service_retire();
-    atomic_store_explicit(&storage.state,4,memory_order_release);
+    /* A read posted or in flight fails with the host. An idle class stays idle: its next read finds no device
+     * (ss_storage_read), where a failed state would answer every later read as a failure. */
+    {unsigned s=atomic_load_explicit(&storage.state,memory_order_acquire);
+     while((s==1||s==2)&&!atomic_compare_exchange_weak_explicit(&storage.state,&s,4,memory_order_acq_rel,memory_order_acquire)){}}
     a733_usb2_native_lost(&board.host);a733_typec_revoke(&board.typec.provider);
     atomic_store_explicit(&board.result,2,memory_order_release);
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
