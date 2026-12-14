@@ -214,7 +214,7 @@ static void load_package(void)
     static const char path[] = "/input/package";
     uint64_t size = 0;
     int directory = 0;
-    if (ss_storage_files(1, 512) || ss_file_stat(path, &size, &directory) || directory || !size || size > UINT32_MAX)
+    if (ss_file_stat(path, &size, &directory) || directory || !size || size > UINT32_MAX)
         ss_fail(1);
     void *base = NULL;
     if (ss_memory_acquire(size, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY, &base) != SS_MEMORY_OK) ss_fail(2);

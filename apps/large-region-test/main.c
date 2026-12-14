@@ -92,7 +92,7 @@ static int read_input(struct large_region_test_result *r, uint8_t *base)
 {
     uint64_t size = 0;
     int directory = 0, rc;
-    if ((rc = ss_storage_files(1, 512)) != 0 || (rc = ss_file_stat(INPUT, &size, &directory)) != 0) return r->error = (uint64_t)(int64_t)rc, 1;
+    if ((rc = ss_file_stat(INPUT, &size, &directory)) != 0) return r->error = (uint64_t)(int64_t)rc, 1;
     if (directory || !size || size > MEMORY_BYTES) return r->error = size, 5;
     r->file_bytes = size;
     const int fd = ss_file_open(INPUT, SS_FILE_READ);

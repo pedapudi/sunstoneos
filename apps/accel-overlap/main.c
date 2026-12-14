@@ -501,7 +501,6 @@ static void npu_producer(void *unused)
      * (pack.py), the files /input/models and /input/vectors. */
     struct ss_span models, vectors_span;
     unsigned step;
-    if (ss_storage_files(1, 512) < 0) fail(0x03c, 0);
     if ((step = load("/input/models", &models)) != 0) fail(0x03c, 0x10 | step);
     if ((step = load("/input/vectors", &vectors_span)) != 0) fail(0x03c, 0x20 | step);
     const uint8_t *vectors = vectors_span.base;

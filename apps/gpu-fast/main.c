@@ -308,7 +308,7 @@ static void read_config(struct bench_input *input)
 {
     uint64_t size = 0;
     int directory = 0;
-    if (ss_storage_files(1, 512) < 0 || ss_file_stat("/input/config", &size, &directory) || directory ||
+    if (ss_file_stat("/input/config", &size, &directory) || directory ||
         size != sizeof(*input)) ss_fail(1);
     const int fd = ss_file_open("/input/config", SS_FILE_READ);
     if (fd < 0 || ss_file_read(fd, 0, input, sizeof(*input)) != (long)sizeof(*input)) ss_fail(1);

@@ -36,12 +36,6 @@
 #define RELAY_RING_BYTES (256u << 10)
 #define RELAY_CORE 3u
 #define RELAY_STACK_WORDS 2048u
-/* The card's files: an upload that replaces a file holds two at once (the new file and, at its close, the original), and
- * a download beside it a third. Each buffer holds the card's 4 MiB allocation unit while the card writes the one before
- * it, plus 12 MiB that a client fills in the card's slowest unit write (0.75 s) at up to 16 MB/s, beyond this link's
- * rate (include/sunstone_fs.h ss_fs_init_files). */
-#define FILES 3u
-#define FILE_BUFFER_BYTES (16u << 20)
 
 void ssh_shell_main(void);
 void ssh_shell_init(void);
@@ -207,10 +201,7 @@ void ssh_shell_main(void)
                          .tcp_buffer_bytes = TCP_BUFFER_BYTES,
                          .commands = commands,
                          .command_count = sizeof commands / sizeof commands[0]};
-    /* The service's own declaration of its file descriptors (ss_ssh_serve), made first so that the keys can be read: a
-     * later declaration within the first one is satisfied by it (include/sunstone_storage.h ss_storage_files). Without a
-     * volume it fails, the keys file is absent and ss_ssh_serve reports the volume's mount step. */
-    (void)ss_storage_files(FILES, FILE_BUFFER_BYTES);
+    /* Without a volume the keys file is absent and ss_ssh_serve reports the volume's mount step. */
     void *keys = NULL;
     /* The service copies the keys during ss_ssh_serve; the buffer is the application's until it finishes. */
     ssh.authorized_keys_bytes = read_keys(&keys);
@@ -230,8 +221,7 @@ void ssh_shell_main(void)
 #endif
     /* The storage service mounted the volume when the OS started. */
     result.storage = ss_storage_mounted();
-    ssh.files = FILES;
-    ssh.file_buffer_bytes = FILE_BUFFER_BYTES;
+    ssh.files = 1;
     result.answer = ss_ssh_serve(&ssh);
     result.serving = result.answer == 1;
     if (result.serving && !ss_task_create_static_affinity_set(relay_task, "relay", RELAY_STACK_WORDS, NULL, 2,

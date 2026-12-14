@@ -724,8 +724,8 @@ static void usb_close(void)
 /* --- storage: a rolling file and the result file, once a row --------------------------------------------------- */
 #define ROLL_PATH "/all-services-roll.bin"
 #define RESULT_PATH "/all-services.bin"
-/* One flush buffer the size of the result rounded up to a sector, so that each file is one flush (ss_storage_files);
- * the rolling file is the same size, so a row writes and reads back two result-sized files. */
+/* The result rounded up to a sector; the rolling file is the same size, so a row writes and reads back two result-sized
+ * files, each one flush. */
 #define STORAGE_BYTES ((sizeof(struct result) + 511u) & ~(size_t)511u)
 static uint8_t storage_buffer[STORAGE_BYTES];
 static StaticTask_t storage_tcb;
@@ -802,10 +802,6 @@ static void storage_main(void *unused)
     t->mounted = ss_storage_mounted();
     /* 2 writable; 1 read-only: the card has no partition the write fence can open (apps/os/sd_owner.c). */
     if (t->mounted != 2) out.worker[W_STORAGE].state = W_NOT_AVAILABLE;
-    else {
-        const int rc = ss_storage_files(1, STORAGE_BYTES);
-        if (rc) out.worker[W_STORAGE] = (struct worker){W_FAILED, (uint32_t)-rc, now()};
-    }
     uint32_t written = 0;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -904,9 +900,7 @@ static int input_load(const char *path, struct ss_span *span)
 void all_services_main(void)
 {
     const uint64_t started = now();
-    /* One descriptor at a time, with a flush buffer of the storage worker's file size (its declaration is this one). */
-    int rc = ss_storage_files(1, STORAGE_BYTES);
-    if (rc) ss_fail_value(0xf00, (uint32_t)-rc);
+    int rc;
     static struct config configuration;
     if ((rc = input_read("/input/config", &configuration, sizeof configuration)) != 0) ss_fail_value(0xf01, (uint32_t)-rc);
     const struct config *config = &configuration;

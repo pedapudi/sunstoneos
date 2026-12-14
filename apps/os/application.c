@@ -791,11 +791,6 @@ __attribute__((noinline)) _Noreturn void ss_fail(uint32_t detail)
     for(;;)vTaskSuspend(NULL);
 }
 static int npu_retired(void){return os_npu_complete();}
-/* The storage service, in an image that links it (apps/os/storage.c). */
-extern void os_storage_retire(void) __attribute__((weak));
-extern int os_storage_retired(void) __attribute__((weak));
-/* The wait's callback is linked in every image, so that its binding exists where the service is not. */
-static int storage_retired(void){return os_storage_retired&&os_storage_retired();}
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
     if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished())ss_fail(0x756);
@@ -808,12 +803,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     if(!os_gpu_retire())ss_fail(0x757);
     os_usb_service_retire();
     application_wait_for(os_usb_service_idle,0x758);
-    /* The storage service drains the accepted requests, closes every descriptor and unmounts the volume, so that the
-     * card holds a clean volume. */
-    if(os_storage_retire){
-        os_storage_retire();
-        application_wait_for(storage_retired,0x764);
-    }
+    /* The volume keeps serving SSH and the shell; the OS stop unmounts it (apps/os/storage.c storage_quiesce_step). */
     /* The closed NPU mailbox takes no further run, and its owner publishes its report. */
     (void)ss_npu_service_retire();
     /* SDK CLOSE transfers no bootstrap/local-stop authority. Wait for its

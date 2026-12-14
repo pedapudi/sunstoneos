@@ -41,7 +41,6 @@ void hello_compute_main(void)
 {
     static uint8_t buffer[BLOCK * BLOCKS_PER_READ];
     /* One descriptor, read only: no writer needs a flush buffer beyond the smallest. */
-    if (ss_storage_files(1, 512) < 0) ss_fail(2);
     const int fd = ss_file_open("/input/data", SS_FILE_READ);
     if (fd < 0) ss_fail(2);
     uint32_t a = 1, b = 0;

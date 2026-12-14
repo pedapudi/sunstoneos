@@ -294,14 +294,13 @@ int os_application_wait_unless(uint64_t until,int (*ready)(void))
     return SUNSTONE_DEADLINE_NOTIFIED;
 }
 
+/* The volume is served with nothing declared: files only switches it on. */
 static void test_file_declaration(void)
 {
-    struct ss_ssh config={.tcp_buffer_bytes=4096,.pending_opens=1,.files=9,.file_buffer_bytes=8192};
+    struct ss_ssh config={.tcp_buffer_bytes=4096,.pending_opens=1,.files=1};
     owner=(TaskHandle_t)(uintptr_t)READER;
-    assert(ss_ssh_serve(&config)==1&&ssh.request.files==9);
+    assert(ss_ssh_serve(&config)==1&&ssh.request.files==1);
     atomic_store(&ssh.requested,0u);
-    config.file_buffer_bytes=SIZE_MAX&~(size_t)511;
-    assert(ss_ssh_serve(&config)==0&&!atomic_load(&ssh.requested));
     owner=NULL;
 }
 

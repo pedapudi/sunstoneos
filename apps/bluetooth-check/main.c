@@ -44,7 +44,6 @@ static size_t read_input(const char *path, const void **data)
 void bluetooth_check_main(void)
 {
     /* One descriptor at a time: the inputs here, and the LE HID case's bond file (bond_store.c). */
-    if (ss_storage_files(1, 512)) ss_fail(0x100);
     const uint8_t *selector = NULL;
     if (read_input("/input/case", (const void **)&selector) != 4 ||
         selector[0] != 'B' || selector[1] != 'T' || selector[2] != 1)

@@ -19,10 +19,11 @@
 /* 2 when the volume is mounted writable, 1 when read-only (the card has no write fence), otherwise negative: the
  * startup step that failed in bits 15:8 of its negation and its status in bits 7:0 (apps/os/storage.c mount_card). */
 int ss_storage_mounted(void);
-/* Declare the flush buffers: at most files descriptors open at once, each writer with a buffer of each bytes (a
- * multiple of 512). The first declaration sizes them, and a later one within it returns 0; until one
- * is made no file opens. 0 or a negated errno value. */
-int ss_storage_files(unsigned files, size_t each);
+/* Every open is served at once, with no declaration. A writer's flush buffer, which the storage service takes when the
+ * file opens and returns at its close: the 4 MiB allocation unit the card is programming (docs/sd-card.md, "The write
+ * order") and 12 MiB behind it, what a 16 MB/s producer sends during the card's slowest unit write, 0.75 s
+ * (docs/sd-card.md section 11). A reader needs no buffer. */
+#define SS_FILE_WRITE_BUFFER_BYTES (16u << 20)
 /* A descriptor, or a negated errno value. A file opened for writing accepts writes only at its end. */
 int ss_file_open(const char *path, unsigned flags);
 /* Bytes read (0 at the end) or written, or a negated errno value. */

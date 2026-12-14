@@ -65,7 +65,7 @@ void vulkan_replay_main(void)
     uint64_t bytes = 0, fence_bytes = 0;
     int directory = 0;
     char selector[8] = {0};
-    if (ss_storage_files(1, 512) < 0 || ss_file_stat("/input/replay.bin", &bytes, &directory) || directory) ss_fail(1);
+    if (ss_file_stat("/input/replay.bin", &bytes, &directory) || directory) ss_fail(1);
     const int fence = !ss_file_stat("/input/fence", &fence_bytes, &directory) && !directory && fence_bytes == 8 &&
         !read_input("/input/fence", selector, 8) && !memcmp(selector, "FENCE212", 8);
     if (fence_bytes && !fence) ss_fail(1);

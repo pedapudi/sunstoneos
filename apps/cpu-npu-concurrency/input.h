@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* An input file under /input/ on the volume (include/sunstone_storage.h), whole, in memory taken from the ledger for its
- * length (ss_memory_acquire, CPU-only: the NPU service copies a graph into memory of its own before it admits it). The
- * application declares its descriptors (ss_storage_files) before the first call. Reads go 8 MiB at a time, with the
+ * length (ss_memory_acquire, CPU-only: the NPU service copies a graph into memory of its own before it admits it). Reads go 8 MiB at a time, with the
  * supervision record stored between them. 0, or the negated errno (or ss_memory_status) of the step that failed. */
 #ifndef CPU_NPU_INPUT_H
 #define CPU_NPU_INPUT_H

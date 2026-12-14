@@ -54,7 +54,7 @@ void CHECK_MAIN(void)
     /* The stream, /input/stream, and the report the service fills: memory the decoder service reads and writes. */
     int directory = 0;
     void *in = NULL, *out = NULL;
-    if (ss_storage_files(1, 512) < 0 || ss_file_stat("/input/stream", &stream_bytes, &directory) || directory ||
+    if (ss_file_stat("/input/stream", &stream_bytes, &directory) || directory ||
         !stream_bytes || ss_memory_acquire(stream_bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &in) != SS_MEMORY_OK ||
         ss_memory_acquire(REPORT_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &out) != SS_MEMORY_OK)
         ss_fail(2);

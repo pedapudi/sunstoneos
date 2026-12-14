@@ -7,7 +7,6 @@
 static inline uint64_t qemu_test_mode(void)
 {
     uint64_t mode = 0;
-    if (ss_storage_files(1, 512) < 0) ss_fail(0xe7f0);
     const int fd = ss_file_open("/input/mode", SS_FILE_READ);
     if (fd < 0) return 0;
     if (ss_file_read(fd, 0, &mode, sizeof mode) != (long)sizeof mode) ss_fail(0xe7f1);

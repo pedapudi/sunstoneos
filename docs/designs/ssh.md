@@ -454,18 +454,15 @@ a FAT32 disk image through the board's own file code (`checks/ssh-linux.c --card
 
 The volume is the storage service's ([SD card](../sd-card.md#the-storage-service), `apps/os/storage.c`): it mounts the
 card's FAT32 partition when the OS starts, under the write fence from the card's MBR, and recovers a dirty volume there. SSH
-uses it and does not own it. The application declares how many regular files can be open and how many bytes each
-write buffer holds (`files` and `file_buffer_bytes` in `include/sunstone_ssh.h`); before `ss_ssh_serve` answers, the
-service declares them to the storage service, which on a writable volume reserves one flush buffer per declared file
-and registers the buffers with the SD owner for direct writes. A read-only volume needs no flush buffers. Without a
+uses it and does not own it. With `files` nonzero (`include/sunstone_ssh.h`) the service serves the volume; every open
+is served at once, and a writer's flush buffer is the storage service's (`SS_FILE_WRITE_BUFFER_BYTES`). Without a
 volume the service serves no files, unless its identity is on the card, when it serves nothing.
 
 The storage worker serializes requests from SFTP, shell commands, Python, the settings commands and the
-application. When the declared number of regular files is open, another open returns `EMFILE` until a client closes
-a file. Login reads the private key policy on the worker through a separate FAT cursor; the host identity is read
+application. Login reads the private key policy on the worker through a separate FAT cursor; the host identity is read
 there too, and on first boot published from a seed the service draws from its generator. The SD owner carries out
 each card request. A common allocation-unit write takes 0.35 to 0.75 s. `ss_ssh_stop` closes the connections, which
-closes their files, and the listening socket; the volume stays mounted until the application finishes.
+closes their files, and the listening socket; the volume stays mounted until the OS stops.
 
 | SFTP | Board file service | Gap |
 | --- | --- | --- |

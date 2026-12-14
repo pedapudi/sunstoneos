@@ -915,8 +915,6 @@ static void task(void *unused)
         uint8_t line[SS_BOARD_NAME_READ_BYTES];
         const size_t n=os_storage_board_name(line);
         if(n)(void)os_board_name_parse(ssh.name,line,n);
-        const int rc=os_storage_declare(ssh.request.files,ssh.request.file_buffer_bytes);
-        if(rc<0)ssh.answer=-(int)(8u<<8|((unsigned)-rc&255u));
     }else ssh.request.files=0;
     if(ssh.answer==1&&ssh.request.card_identity){
         if(storage<=0)ssh.answer=storage<0?storage:-ENODEV;
@@ -1042,8 +1040,6 @@ int ss_ssh_serve(const struct ss_ssh *config)
 #endif
        (!!config->python_heap_bytes!=!!config->python_stack_bytes)||
        (!!config->python_heap_bytes!=!!config->python_ring_bytes)||
-       (config->files&&(!config->file_buffer_bytes||config->file_buffer_bytes%512u||
-                        config->file_buffer_bytes>SIZE_MAX/config->files))||
        !atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
     /* The application's commands, copied here, where its memory is mapped: the service's task does not see it. */
     size_t bytes=config->command_count*sizeof(struct app_command);

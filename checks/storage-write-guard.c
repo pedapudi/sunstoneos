@@ -113,7 +113,6 @@ int ss_card_open(void *region, size_t bytes, struct fwr_device *d)
     if (r.mode == 9) { d->transaction = format_transaction; d->write_classified = format_write; }
     return 2;
 }
-int ss_storage_files(unsigned files, size_t each) { (void)files; (void)each; return 0; }
 int ss_file_open(const char *path, unsigned flags) { return strcmp(path, "/input/mode") || flags != SS_FILE_READ ? -1 : 3; }
 long ss_file_read(int fd, uint64_t offset, void *data, size_t n)
 {

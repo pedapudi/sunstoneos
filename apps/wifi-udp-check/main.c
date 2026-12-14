@@ -20,7 +20,7 @@ static void read_peer(uint8_t input[INPUT_BYTES])
 {
     uint64_t size = 0;
     int directory = 0;
-    if (ss_storage_files(1, 512) || ss_file_stat("/input/peer", &size, &directory) || directory || size != INPUT_BYTES)
+    if (ss_file_stat("/input/peer", &size, &directory) || directory || size != INPUT_BYTES)
         ss_fail(0xa61);
     const int fd = ss_file_open("/input/peer", SS_FILE_READ);
     if (fd < 0) ss_fail(0xa61);

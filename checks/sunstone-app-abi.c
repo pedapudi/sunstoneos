@@ -20,19 +20,12 @@ void hello_compute_main(void);
 static unsigned long progress;
 static const char *input_path, *result_path;
 static FILE *input;
-static unsigned descriptors;
 
 int ss_stop_requested(void) { return 0; }
 void ss_progress(void) { ++progress; }
-int ss_storage_files(unsigned files, size_t each)
-{
-    if (!files || !each) return -1;
-    descriptors = files;
-    return 0;
-}
 int ss_file_open(const char *path, unsigned flags)
 {
-    if (!descriptors || input || flags != SS_FILE_READ || strcmp(path, "/input/data")) return -1;
+    if (input || flags != SS_FILE_READ || strcmp(path, "/input/data")) return -1;
     input = fopen(input_path, "rb");
     return input ? 3 : -1;
 }

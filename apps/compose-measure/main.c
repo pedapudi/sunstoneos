@@ -45,8 +45,6 @@ enum { TONE_HZ = 500, PERIODS = 32, ROW_SECONDS = 10, ROWS = 128, OCTAVES = 12, 
 #define CONFIG_MAGIC 0x31504d43u          /* "CMP1" */
 #define TAG UINT64_C(0x315341454d504d43)  /* "CMPMEAS1" */
 #define PATH "/compose-measure.bin"
-/* One flush buffer of 32 KiB for the result file (card_write): the first declaration (ss_storage_files) sizes it. */
-#define FILE_BUFFER_BYTES 32768u
 /* Budget one response interval each for SCO, RFCOMM/L2CAP and ACL close, as apps/bluetooth-check/classic_hfp.c. */
 #define CLOSE_US (UINT64_C(6) * 1000000u)
 /* Polls of a job in flight: the job's latency is known to this much; 0.1 % of a 251 ms job. */
@@ -375,7 +373,7 @@ void compose_measure_main(void)
 {
     struct ss_span config_file;
     int rc;
-    if ((rc = ss_storage_files(1, FILE_BUFFER_BYTES)) != 0 || (rc = input_load("/input/config", &config_file)) != 0)
+    if ((rc = input_load("/input/config", &config_file)) != 0)
         ss_fail_value(0xf01, (uint32_t)-rc);
     if (config_file.bytes != sizeof(struct config)) ss_fail_value(0xf01, 0);
     const struct config *config = config_file.base;

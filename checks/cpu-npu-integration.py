@@ -81,10 +81,6 @@ class Model(owner.Model):
    self.uc.mem_write(layout.address('os_gpu_return_report'),struct.pack('<8Q',0x3152475033333741,2,64,
     4660,9,0,0,0)+bytes(32));return 1
   self.hooks[layout.address('os_gpu_retire')]=gpu_retire
-  # The finish then drains and unmounts the storage service (os_storage_retire, apps/os/storage.c), whose real code
-  # checks/os-quiesce-storage.py runs. This model has no volume, so the retirement is done at once.
-  self.hooks[layout.address('os_storage_retire')]=lambda:0
-  self.hooks[layout.address('os_storage_retired')]=lambda:1
   self.notify_wait=layout.address('ulTaskGenericNotifyTake') if 'ulTaskGenericNotifyTake' in layout.symbols else layout.address('ulTaskNotifyTake')
   self.s['host_bootstrap']=layout.address('bootstrap','apps/os/npu.c')
   self.s['host_runtime_worker']=layout.address('runtime_worker','drivers/npu/npu_service.c')
