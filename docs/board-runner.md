@@ -11,8 +11,9 @@ images without opening a USB device.
 `--state` always selects offline preparation; force and skip-normalization
 options cannot bypass admission. Offline application checks use `board.py check
 IMAGE --kind cpu-return --state CAPTURE --evidence OUTPUT`; native probes keep
-the default `probe` kind. The [admission inventory](launch-admission.md) lists
-retired transports, retained hardware checks and generated READMEs.
+the default `probe` kind. `tools/board_readme.py --manifest BUILD_MANIFEST --image IMAGE_ELF` writes an image's
+README (path, SHA-256, queue command, first-failure decode) from its build manifest; it admits nothing. The
+[admission inventory of 2026-10-31](history/launch-admission-20261031.md) records the launch checks retired then.
 
 Use `~/.cache/sunstoneos/venv/bin/python3 -B tools/board.py` in this checkout.
 The examples abbreviate that command as `$board`:
@@ -57,8 +58,8 @@ instance returns.
 DRAM as described below and records `dram_mode` as `preserved`. A run is a
 qualification run, and requires the flag, when any of these holds:
 
-- Its claim includes that the returning lifetime leaves DRAM as it found it,
-  for example a qualification of the returning CPU or accelerator lifetime.
+- Its claim includes that the run leaves DRAM as it found it, for example a
+  qualification of a CPU or accelerator run.
   Other passing records come from development runs; each record states its
   `dram_mode`.
 - It exercises the save, restoration, readback or quarantine path itself, such as
@@ -150,9 +151,9 @@ python3 tools/board.py submit BUILD/sunstone-a733-os.elf --kind cpu-return --por
 `checks/image_dependencies.py`, and refuses with the fetch command when one is
 missing. The application reads each `--input [NAME=]PATH` as `/input/NAME` on the
 bench volume (NAME defaults to the file's own name), and writes its outputs there
-(see [Launch an OS image on the bench](#launch-an-os-image-on-the-bench)). There is
-no session to build: the image carries its code, the contract carries the run's
-identity and the volume, and the files carry the data.
+(see [Launch an OS image on the bench](#launch-an-os-image-on-the-bench)). The image
+carries its code, the contract carries the run's identity and the volume, and the files
+carry the data.
 `--decoder` copies the application's decoder, which the application's own tool writes (for the graph study,
 `apps/npu-graphs/host.py`).
 `watch ENTRY_ID` waits for that entry; `watch` prints status when it changes.
@@ -167,8 +168,7 @@ submitted and daemon revisions. Without an input argument, hello-compute receive
 newline as `/input/input-0`. Its result is the little-endian Adler-32 checksum, a zero reserved
 word and the input length, packed as `<IIQ`.
 
-`--template DIR` and `--records FILE` serve only the finite NPU images of `apps/npu-finite`, which keep their own
-session and build manifest. The OS's generic path has no mimus dependency.
+The OS's generic path has no mimus dependency.
 
 The entry inventories its image, decoder and inputs by SHA-256. The daemon checks them at claim. The rail helper has
 its own binary pin, and DRAM initialization uses the runner's training records. Status includes running entries, eligible queued entries and the last
@@ -291,8 +291,8 @@ The run is bounded by the runner's limit (`--run-seconds`, below), after which a
 `reboot usb`, and by WDT0, which the OS restarts while it runs. An OS image whose application links a USB host class entry point (`USB_HOST_ENTRY_POINTS` in
 `tools/board_images.py`) is a USB class launch and needs `--approved-by coordinator`.
 
-What the runner no longer checks, and why: it builds no session, so there is no host admission of one, no
-device-grant, card-write-grant or CPU-grant admission and no session lifetime. The OS starts its optional services
+What the runner does not check, and why: the OS owns every device, so there is no host admission of devices, card
+writes or CPU operating points, and no run length in the image. The OS starts its optional services
 when the application opens them, bounds each wait by the operation's own timeout, and opens the SD card for writing only
 when asked (`--storage-write`, still classified and approved by `tools/storage_bounds.py`). The rails are restored after
 every normal return unless `--no-restore-rails`.
@@ -333,7 +333,7 @@ uses detached copies of those commits even if either working branch moves.
 | Source used by the runner | Files and reason |
 | --- | --- |
 | Daemon | The queue, USB access and power control, DRAM initialization and ownership, watchdog and ROM return, rail and clock checks, DMA authority, storage classification and approvals, boot-chain recovery, and the SRAM launchers decide which physical operations may take place. These checks use the daemon's own parsers and operating-point table. |
-| Daemon | The native probe, finite NPU and CPU-return host validators select physical read addresses or authorize restoration after retirement. Their mandatory receipts and linked memory bounds belong to the same revision as the transport. |
+| Daemon | The native probe and CPU-return host validators select physical read addresses or authorize restoration after retirement. Their mandatory receipts and linked memory bounds belong to the same revision as the transport. |
 | Daemon | The bench launch: the launcher (`apps/os/bench-launch.c`), the contract it completes and the bench volume (`tools/fat32_image.py`). |
 | Submitted commit | Optional result decoders and the application ABI describe the image's output. This includes `include/sunstone_app.h`, the counter clock interfaces and network headers. |
 | Both | A record reader can serve two callers. A decoder that reads an application result cannot authorize DRAM restoration. |
@@ -450,7 +450,7 @@ $board run /absolute/image.elf --port 3-1 --kind cpu-return
 ```
 
 A direct run prints a one-line outcome and result path. It does not enter the
-queue. Its evidence directory contains the frozen image, session, transfers,
+queue. Its evidence directory contains the frozen image, `run.json`, transfers,
 readbacks, outputs, return report, decoded breadcrumbs and `result.json`.
 `--evidence DIR` selects a new destination.
 
@@ -574,7 +574,7 @@ instruction from SRAM. Enabling the instruction cache for the helper's duration 
 first change to measure.
 
 The digest path applies to a plan that executes `0x52000` and uploads into the
-launcher's reservation: generic, legacy and finite NPU images. It verifies each
+launcher's reservation: generic and legacy images. It verifies each
 DRAM upload whose address is a multiple of 4 and that no later upload overlaps;
 the helper's loads need 4-byte alignment, because with the MMU off a data access
 is to Device memory, where an unaligned access faults. These transfers keep the
@@ -634,7 +634,7 @@ keep their FEL read-back.
 | `failure-return` | The run ended as `returned` but with a result record that is not a success record: a result with a nonzero status, a result of another run (another epoch) or a malformed report. The breadcrumbs and the result record describe the failure ([where failures end](designs/failure-return.md#where-failures-end)). The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
 | `watchdog-reset` | A new permitted FEL instance returned with WDT0 still enabled. Breadcrumbs identify the last stage and any first fault. DRAM is lost. The runner disarms WDT0 on the fresh instance and releases it: the result records `dram_released_by_reset`, the instance is not quarantined, and the port is not paused. |
 | `no-return` | No accessible new FEL instance appeared within the watchdog window and margin. Recovery is unresolved. |
-| `refused-before-launch` | Image, session, helper or prerequisite validation stopped the submitted image before launch. Earlier setup helpers may have run. |
+| `refused-before-launch` | Image, input, helper or prerequisite validation stopped the submitted image before launch. Earlier setup helpers may have run. |
 | `upload-fault` | An upload read back, or hashed on the board, differently from the bytes the runner sent, before launch. No image ran and the instance is not quarantined; an unchanged resubmission may pass. `first_failure` names the method (`upload-readback` or `upload-digest`), the address, size, source file and offset, and the expected and observed SHA-256 or the first differing byte. |
 | `host-error` | Host code, transport or evidence handling failed, including an upload that reads back differently after launch and a result that the decoder cannot decode. Inspect the first failure and quarantine fields. |
 
@@ -800,14 +800,13 @@ mode and run length in seconds (`watchdog: {mode, seconds}`), `purpose: watchdog
 intent and any operating points.
 Declarations describe a reviewed probe; they do not establish electrical facts.
 
-Storage-write intent requires coordinator approval. This runner does not create
-storage grants or execute storage-write runs, even with that flag. Those
-operations remain in the existing backup-first update path and must meet
-[goal section 4](goal.md). Read-only execution grants no card or NVMe writes.
+Storage-write intent requires coordinator approval. The runner executes no
+storage write from a probe declaration, even with that flag; card writes run from
+an OS image with `--storage-write` (`tools/storage_bounds.py` `admit_os`) and must
+meet [goal section 4](goal.md). Read-only execution grants no card or NVMe writes.
 
-`--kind npu` supports two returning image formats. Generic OS images require
-both the returning watchdog contract and an application that uses the NPU
-(it links an NPU entry point), and launch on the bench like any OS image.
+`--kind npu` takes an OS image whose application uses the NPU (it links an NPU
+entry point); it launches on the bench like any OS image.
 `--host-tree` selects the commit for application decoding. The daemon verifies retirement with its own parser.
 With `--preserve-dram`, before image uploads the runner saves the image and monitor DRAM, the whole bench volume and the linked NPU pool. It merges
 overlapping preservation spans and refuses uploads outside protected DRAM or
@@ -827,9 +826,8 @@ and verified boot clocks, including when functional result validation fails.
 The post-ROM helper is the pre-launch helper: it lowers either CPU rail from any
 approved operating point to 800 mV. Each helper preserves its
 full linked DRAM image, including BSS, stacks and heap, and its result buffer.
-It restores those bytes after its validated normal return. Finite native NPU diagnostics use the preparation and
-retirement rules described below. Neither format's serialization establishes
-physical qualification.
+It restores those bytes after its validated normal return. The serialization
+establishes no physical qualification.
 
 ## First-stage FEL recovery uses its own SRAM proof
 
@@ -843,8 +841,8 @@ power-transition authority, and the runner initializes no DRAM. The runner
 refuses any FEL binary other than the reviewed one, which disables the
 instruction cache before each register command, and runs a frozen copy.
 
-At first contact with a board, before the session's watchdog reset, every
-session reads the cold-boot marker (RTC `IC_CHARA`, `0x070901f0`), the GP2 gate
+At first contact with a board, before the run's watchdog reset, every
+run reads the cold-boot marker (RTC `IC_CHARA`, `0x070901f0`), the GP2 gate
 record, the crystal control word and the WDT0 configuration and output words,
 and records them as `power_epoch`. The same read-only transaction also reads
 all eight RTC general-purpose words `0x07090100..0x0709011c` (tag, LAST, GP2,
@@ -862,7 +860,7 @@ loss short enough to keep VDD_RTC up. After a run that never returned, they
 are the only record of where the boot stopped, so nothing is written before
 they are read. It then clears the gate record and, if the
 marker's low half does not read `0x16aa`, writes the keyed value `0x16aa16aa`.
-A session whose marker or cleared record does not read back stops before
+A run whose marker or cleared record does not read back stops before
 launch. The marker is an RTC-domain register; it survives watchdog resets and
 reads 0 only after VDD_RTC loses power. After each watchdog return the runner
 records the same words, decodes and then clears any gate record, and treats
@@ -970,7 +968,7 @@ warm record `0x0c024041`, the marker `0x16aa16aa`, the stage-2 tag
 stage-2 progress words under `boot_once.decoded.stage2`.
 
 The runner uploads both loads, arms WDT0 in mode `0x41`, sets and reads back
-the session tag and the entry state, and executes `0x52000`. The request image
+the run's RTC tag and the entry state, and executes `0x52000`. The request image
 sets the vendor RTC request `0x5aa5a55a`. The warm-entry image sets no request
 and requires the marker set at first contact; the gate then takes the path a
 watchdog-reset card boot takes. Either path re-arms WDT0 for 16 seconds and
@@ -1052,24 +1050,15 @@ deadline, whether a reset came and its time.
 `--kind usb-class` uses the existing [native probe contract](board-probe-contract.md).
 The ELF must link `a733_usb2_native_poll`, the immutable probe marker and the
 strong device-quiescence and interrupt-restoration hooks. Preparation creates
-the standard probe session and uploads; capture validates the standard nonce,
+the standard probe launch record and uploads; capture validates the standard nonce,
 cleanup flags, retired CPU mask, disabled watchdog and payload checksum.
-The route needs no CPU session template or captured CPU clock state.
+The route needs no captured CPU clock state.
 
 Every USB class probe requires `--approved-by coordinator` after review of the
 source and current-cutoff evidence. Selecting `--kind probe` for the same linked
 USB image preserves that requirement. The approval field records coordinator
 authorization; it supplies no electrical evidence. VBUS approval remains pending.
 The development wrapper accepts the same kind, descriptor and approval fields.
-
-The input, serial, camera and camera-JPEG OS images remain inadmissible. Their
-supervised lifetime publishes application output while retaining controller
-resources. It lacks native USB host and USB0 drain, interrupt restoration and a
-finite normal return. Service-buffer release does not establish controller DMA
-completion. The CPU-return supervisor rejects USB startup, and the native probe
-requires all secondary CPUs to remain statically OFF. These lifetimes cannot be
-substituted for each other. A power-removal marker is refused before device
-access, including when coordinator approval is supplied.
 
 A finite accessory-free control must first implement a source-backed stop and
 restore sequence under the probe contract. Its source and selected image must
@@ -1111,7 +1100,7 @@ failure; it is physical evidence requiring investigation.
 
 The final probe records `EL3_ENTRY` and parks without touching storage or
 processor operating points. Its expected outcome is `watchdog-reset`, with
-`breadcrumbs.session=true`, last stage `EL3_ENTRY`, `dram_lost=true` and
+`breadcrumbs.this_run=true`, last stage `EL3_ENTRY`, `dram_lost=true` and
 `quarantined=false`. Its CLI exit code is 1 because a watchdog reset is a failed
 image run. It tests recovery without repeating a failed workload. Stop after
 any unexpected transport failure or no-return and preserve the result path.
@@ -1123,38 +1112,13 @@ requires the existing NPU AHB and MBUS gates at `0x020025c0` bit 6 and
 `0x020025e0` bit 18 before reading PCK4 policy and status at `0x07064000`
 and `0x07064008`. Both low nibbles must be 8. This admission writes no gate,
 clock or power register and accesses no NPU engine register. CPU-only images
-skip these reads. The session journal retains the fresh raw observations.
+skip these reads. The run's journal (`run.json`) retains the fresh raw observations.
 
 Offline `board.py check` requires captured values for all five registers;
 missing, OFF or uncertain values refuse preparation. Modeled values in host
 checks are specimens and establish no physical admission. A historical ON
 observation cannot replace the live runner check.
 
-Finite NPU diagnostics use `--kind npu`. Supply a `--template` directory with
-`session.bin`, the reviewed 456-byte native NPU session template. The matching
-`manifest.json` may be in that directory or beside the ELF. Submission copies
-both files into the queue entry and hashes the finite NPU host dependencies.
-`--host-tree` selects the NPU source tree when it differs from the runner.
-The runner checks the image, manifest and template before opening the board.
-
-The finite adapter initializes DDR through the shared queue path, captures the
-NPU system-register set and rebinds the native session through the existing NPU
-preparation helper. Before each NPU run, the pinned rail helper confirms DCDC3 and DCDC5 at
-800 mV. The helper preserves its own DRAM uploads. With `--preserve-dram`, before
-image uploads the runner saves the complete 18 MiB NPU DRAM reservation; a
-development run does not. Immediately before watchdog arming it
-checks the reviewed ROM instructions and native NPU entry state again.
-
-After normal return, the interrupt-profile parser validates the monitor,
-platform log and cleanup receipt before restoring the saved DRAM, if one exists. A numerical
-difference in the decoded result still permits restoration after validated retirement; the reviewer reads it. An invalid receipt or incomplete restoration quarantines the
-instance. The new ROM retains ownership of SRAM; the adapter never restores
-old SRAM over it. Watchdog recovery follows the shared runner path and does
-not restore potentially invalid DRAM. These host paths do not qualify hardware.
-
-The development wrapper accepts a finite NPU session file through `--records`
-and an exact build record through `--manifest`. Both inputs reach the same
-runner preparation as `--template`; `--state` selects offline checking.
 A decoder's `decode` result is recorded as `decoded`, and the value of its optional `failures` function as `decoder_failures`; neither changes the outcome. A value that JSON cannot hold, such as bytes, is left out, and `decode_error` names the field and the serialization error instead; result.json is still saved, output.bin keeps the payload for a later decode, and `submit --wait` reports the run as not passed.
 Malformed or incomplete thermal captures yield `failure-return` while retaining
 the native return, application, GPU and thermal bytes.

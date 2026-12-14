@@ -1,11 +1,15 @@
 # Board-image launch admission
 
+Record of the 2026-10-31 audit, moved from `docs/launch-admission.md` on 2026-12-14. Many of the tools it lists, the
+session and the supervised and finite images were removed since; [the board runner](../board-runner.md) describes
+admission now.
+
 This audit covers launch checks in the source checkout, using `5e0737ea` as
 the comparison revision. The intended reader maintains native images or host
 tools. FEL is the Allwinner USB boot-ROM transport. WDT0 is the hardware
 watchdog that bounds a native run.
 
-[The board runner](board-runner.md) owns physical image admission and transport.
+[The board runner](../board-runner.md) owns physical image admission and transport.
 Its implementation includes `tools/board_images.py`, `tools/board_probe.py` and
 `tools/board_state.py`. Moving a check into those modules keeps it under the
 runner. Native checks still enforce conditions that can change after host
