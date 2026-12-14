@@ -71,6 +71,13 @@ enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
 enum { S_NONE,S_DRAIN,S_RESET_WAIT,S_CHECK_HALTED,S_DISABLE_IRQ,S_HALT,S_HALT_WAIT,S_DONE };
 /* 40 us at 250 ns per unit, the Linux xhci-plat interval. */
 #define IMOD_INTERVAL 160u
+/* 1 ms while an isochronous ring is open. Its completions come one per service interval (125 us at bInterval 1), so at
+ * 40 us every completion is its own interrupt and owner pass, and a pass costs about 80 us of core 0 on this board
+ * whatever it consumes: a 1920x1080 MJPEG stream held the service core for most of each second and starved the PMIC
+ * owner past its 1 s supervision window (entries 1797271342483293493-2be26cc0, 1797271401636214428-f4ceccce). At 1 ms
+ * a pass takes about 8 completions. The ring covers depth x interval (31.75 ms at 254 x 125 us), far longer; other
+ * transfers during a stream wait at most 1 ms for their interrupt. */
+#define IMOD_STREAM 4000u
 #define HALT_US 16000u /* xHCI 1.2 section 5.4.1 Run/Stop maximum halt latency. */
 #define STATUS_FAULT (BIT(2)|BIT(11)|BIT(12)) /* HSE, CNR, HCE. */
 enum { C_ENABLE=9,C_DISABLE=10,C_ADDRESS=11,C_CONFIGURE=12,C_EVALUATE=13,C_RESET_ENDPOINT=14,C_STOP=15,C_SET_DEQUEUE=16 };
@@ -114,7 +121,9 @@ static int fault_at(struct a733_xhci *x,unsigned line)
  * returns it. Inside the operation, checked() repeats the observation without
  * MMIO until the deadline. A refused or expired guard after an I/O or
  * publication retains its uncertain externally visible state. */
-static int guard(struct a733_xhci *x,uint64_t deadline)
+/* The DMA memory is still the controller's and the deadline has not passed: what reading or ordering that memory
+ * needs. 1, or -1 with the refusal recorded. */
+static int memory_held(struct a733_xhci *x,uint64_t deadline)
 {
     uint64_t now;struct device_memory_extent e;enum device_memory_state s;
 #define GUARD_REFUSE(why) do{if(!x->guard_fault)x->guard_fault=(why);return -1;}while(0)
@@ -122,6 +131,14 @@ static int guard(struct a733_xhci *x,uint64_t deadline)
        e.cpu!=x->extent.cpu||e.physical!=x->extent.physical||e.bytes!=x->extent.bytes)GUARD_REFUSE(1);
     if(SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1)GUARD_REFUSE(2);
     if(!a733_deadline_admit(now,&x->last_now,deadline))GUARD_REFUSE(3);
+#undef GUARD_REFUSE
+    return 1;
+}
+static int guard(struct a733_xhci *x,uint64_t deadline)
+{
+    uint64_t now;
+#define GUARD_REFUSE(why) do{if(!x->guard_fault)x->guard_fault=(why);return -1;}while(0)
+    if(memory_held(x,deadline)!=1)return -1;
     int live=SS_STACK_CALL(a733_xhci.live, x->ops.live)(x->context,x->generation,deadline);
     if(live!=0&&live!=1)GUARD_REFUSE(4);
     if(SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,deadline))GUARD_REFUSE(5);
@@ -148,8 +165,17 @@ static int wr(struct a733_xhci *x,uint32_t offset,uint32_t v)
 {return offset<MAX_OFFSET&&!(offset&3)&&checked(x)&&SS_STACK_CALL(a733_xhci.write32, x->ops.write32)(x->context,offset,v)==1&&checked(x);}
 static int wr64(struct a733_xhci *x,uint32_t offset,uint64_t v)
 {return offset<MAX_OFFSET-7&&!(offset&7)&&checked(x)&&SS_STACK_CALL(a733_xhci.write64, x->ops.write64)(x->context,offset,v)==1&&checked(x);}
+/* A barrier orders the CPU's view of the DMA memory and touches no controller register, so it needs that memory
+ * still held and the deadline not passed, not the platform observation a register access needs (guard's live: clock,
+ * rail, PMIC and Type-C state). Every isochronous TD crosses several barriers (its event, its acquire and release), and
+ * with that observation on both sides of each the owner spent about 120 us per TD at 1920x1080 MJPEG, against the
+ * 125 us the controller takes to fill one (entry 1797270808354364522-c4474b1e: 17 guards per event). A platform lost
+ * meanwhile is found by the next register access, which every pass makes. */
 static int barrier(struct a733_xhci *x)
-{return checked(x)&&SS_STACK_CALL(a733_xhci.barrier, x->ops.barrier)(x->context)==1&&checked(x);}
+{
+    if(memory_held(x,x->deadline)!=1)return fault(x);
+    return SS_STACK_CALL(a733_xhci.barrier, x->ops.barrier)(x->context)==1&&(memory_held(x,x->deadline)==1||fault(x));
+}
 static unsigned dci(unsigned address)
 {return (address&15)?2*(address&15)+!!(address&128):1;}
 static struct a733_xhci_device *device_address(struct a733_xhci *x,unsigned address)
@@ -620,6 +646,26 @@ static int isoch_refill(struct a733_xhci *x,struct a733_xhci_device *d,struct a7
     }
     e->pending=s->count>s->done?6:0;
     return !e->pending||wr(x,x->doorbell+d->slot*4,e->number);
+}
+/* Refill the open isochronous ring when the class has taken TDs from it: -1 on failure, 1 when TDs were queued. */
+static int isoch_top_up(struct a733_xhci *x)
+{
+    if(!x->isoch.requested||x->isoch.count>=x->isoch.depth)return 0;
+    struct a733_xhci_device *d=&x->devices[x->isoch.device-1];
+    struct a733_xhci_endpoint *e=&d->endpoints[x->isoch.endpoint];
+    if(d->detach||d->port_ready!=3||!e->configured||e->aborted)return 0;
+    const unsigned before=x->isoch.count;
+    return !isoch_refill(x,d,e)?-1:x->isoch.count>before;
+}
+/* Whether the next event is a completion on the open isochronous endpoint (Transfer Event TRB, xHCI 1.2 section
+ * 6.4.2.1: slot ID in bits 31:24 of the control word, endpoint ID in bits 20:16). */
+static int isoch_next(struct a733_xhci *x)
+{
+    if(!x->isoch.requested||!barrier(x))return 0;
+    const uint32_t control=x->events[x->event_index].control;
+    const struct a733_xhci_device *d=&x->devices[x->isoch.device-1];
+    return (control&1)==x->event_cycle&&((control>>10)&63)==32&&(control>>24)==d->slot&&
+        ((control>>16)&31)==d->endpoints[x->isoch.endpoint].number;
 }
 /* Under teardown, a TD may still finish by itself, by a halting error or by
  * the requested stop. No completion reaches the class. A forced stop event may
@@ -1132,6 +1178,12 @@ uint64_t a733_xhci_next_deadline(const struct a733_xhci *x)
     if(!x->require_ss&&(x->stop_phase?x->port_reset==2:
        x->port_reset&&!x->detaching&&x->devices[0].port_ready<3)&&x->reset_deadline<next)next=x->reset_deadline;
     if(x->command_kind&&x->command_deadline<next)next=x->command_deadline;
+    /* Queued isochronous TDs complete one per service interval, each with an event, so the owner may sleep on
+     * interrupts; a controller that stops posting them is found only by waking at the bound (isoch_expired). */
+    if(!x->stop_phase&&x->isoch.requested){
+        const struct a733_xhci_endpoint *e=&x->devices[x->isoch.device-1].endpoints[x->isoch.endpoint];
+        if(e->pending==6&&e->deadline<next)next=e->deadline;
+    }
     for(unsigned j=0;j<a733_xhci_device_count(x);++j){
         const struct a733_xhci_device *d=&x->devices[j];
         if(x->stop_phase&&d->detach==3)continue;
@@ -1214,7 +1266,26 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
     case P_ACTIVE:
         if(!rd(x,x->operational+4,&v)||(v&(1|BIT(2)|BIT(11)|BIT(12)))||!port(x,0)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(x->failed){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
-        if(!x->irq_mode||x->irq_service){int e=event_step(x);if(e<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(e>0)break;}
+        if(x->irq_mode&&x->irq_streaming!=!!x->isoch.requested){
+            if(!wr(x,x->runtime+0x24,x->isoch.requested?IMOD_STREAM:IMOD_INTERVAL)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+            x->irq_streaming=!!x->isoch.requested;
+        }
+        if(!x->irq_mode||x->irq_service){
+            int e=event_step(x);if(e<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+            if(e>0){
+                /* The controller completes one isochronous TD per service interval and retires it from the ring only
+                 * when the class takes it; the ring of depth TDs covers depth intervals (31.75 ms at 254 x 125 us).
+                 * One event per poll, with the refill waiting for an empty event ring, returned TDs at the owner's
+                 * pass rate, about half the controller's at 1920x1080 MJPEG: the ring ran empty every 63.5 ms (Ring
+                 * Overrun, xHCI 1.2 section 4.10.3.1) and half the stream was lost. A run of isochronous completions
+                 * is consumed together and the ring topped up from what the class has taken, so each pass returns
+                 * every TD finished since the last one. */
+                for(unsigned n=1;n<x->isoch.depth&&isoch_next(x);++n)
+                    if(event_step(x)<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+                if(!x->command_kind&&isoch_top_up(x)<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+                break;
+            }
+        }
         if(isoch_expired(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(x->command_kind)break;
         {
@@ -1228,11 +1299,7 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
             }
             if(waiting&&!borrowers){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         }
-        if(x->isoch.requested&&x->isoch.count<x->isoch.depth){
-            struct a733_xhci_device *d=&x->devices[x->isoch.device-1];
-            struct a733_xhci_endpoint *e=&d->endpoints[x->isoch.endpoint];
-            if(!d->detach&&d->port_ready==3&&e->configured&&!e->aborted){unsigned before=x->isoch.count;if(!isoch_refill(x,d,e)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(x->isoch.count>before)goto done;}
-        }
+        {int r=isoch_top_up(x);if(r<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(r>0)goto done;}
         if(x->detaching){unsigned held=0;for(unsigned j=0;j<a733_xhci_device_count(x);++j)held|=x->devices[j].detach;if(held)goto done;x->detaching=x->announced=x->removed=x->port_reset=x->speed=0;goto done;}
         for(unsigned j=0;j<a733_xhci_device_count(x);++j){
             struct a733_xhci_device *d=&x->devices[j];
@@ -1870,7 +1937,7 @@ int a733_xhci_interrupt_start(struct a733_xhci *x)
        !wr(x,x->operational,command|BIT(2))||
        !rd(x,x->operational,&command)||command!=5){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     /* Own the startup backlog even when no CPU interrupt was delivered. */
-    x->irq_mode=1;x->irq_service=1;x->irq_events=0;x->irq_asserted=!!(iman&1);return 1;
+    x->irq_mode=1;x->irq_service=1;x->irq_streaming=0;x->irq_events=0;x->irq_asserted=!!(iman&1);return 1;
 failed:fault(x);return -1;
 }
 int a733_xhci_interrupt_finish(struct a733_xhci *x)

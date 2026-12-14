@@ -117,7 +117,35 @@ cable and peripheral.
 The isochronous queue holds up to one negotiated frame of service
 intervals within the transfer ring and the page budget remaining after
 reserving the requested frames. The queue depth multiplied by the endpoint
-service interval is the time available to replenish the ring. Serial backpressure uses the
+service interval is the time available to replenish the ring. At 1920x1080
+MJPEG the camera's commit asks for 3072 bytes per interval
+(dwMaxPayloadTransferSize), which selects the 3 x 1024-byte alternate setting
+at bInterval 1: one TD per 125 us microframe, 8000 per second. The ring holds
+254 TDs (the TRB limit; a frame of dwMaxVideoFrameSize would need 1350), so it
+covers 31.75 ms, and the owner must return TDs at 8000 per second on average.
+When the ring runs empty, the controller reports Ring Overrun, takes the
+endpoint off its schedule until the next doorbell (xHCI 1.2 section 4.10.3.1),
+and the camera's packets for those intervals are lost. Three causes kept the
+owner below that rate. Each is fixed where it arose:
+
+- The core consumed one event per poll and refilled only once the event ring
+  was empty. It returned about 4000 TDs per second, and the ring ran empty
+  every 63.5 ms. The poll now consumes each run of isochronous completions
+  together and tops the ring up after it.
+- Each barrier around DMA memory repeated the platform liveness observation
+  that a register access needs: 17 observations per TD at about 6 us each. A
+  barrier now checks only that the memory is still held and that the deadline
+  has not passed.
+- About 80% of the camera's packets are empty (zero-length) intervals. UVC
+  assembly took them for broken headers and dropped the frame around them; it
+  now skips them, as Linux uvc_video_decode_isoc does.
+
+The 100 ms isochronous bound is also part of the owner's wake deadline, so a
+controller that stops posting completions is found even when no interrupt
+arrives. While the ring is open, interrupts are moderated to 1 ms instead of
+40 us. At 40 us each completion was its own interrupt and owner pass, about
+80 us of core 0 each. That held the service core and starved the PMIC owner
+past its supervision window. At 1 ms, a pass takes about 8 completions. Serial backpressure uses the
 bridge's supported flow control or an application hold-time bound; finite
 receive memory cannot preserve an indefinitely stalled UART source.
 

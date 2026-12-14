@@ -1825,7 +1825,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
         camera.failed=1;camera.starting=0;return;
     }
     sunstone_uvc_expect_mode(&camera.stream,&camera.negotiation.mode);
-    camera.starting=0;camera.active=1;camera.bulk_bytes=0;camera.dropped=host->core.isoch.dropped;
+    camera.starting=0;camera.active=1;camera.bulk_bytes=0;camera.dropped=host->core.isoch.dropped+host->core.isoch.overruns;
 }
 int a733_usb2_camera_select(struct a733_usb2_native *n,unsigned format,unsigned width,unsigned height,unsigned fps)
 {
@@ -1891,14 +1891,22 @@ static void camera_poll(void)
     if(!camera.active)return;
     const struct sunstone_uvc_alt *a=&camera.negotiation.alt;
     if(a->type==1){
-        const uint8_t *buffer;unsigned bytes;uint64_t token;
-        int got=a733_xhci_isoch_acquire(&host->core,camera.address,a->endpoint,&buffer,&bytes,&token);
-        if(got>0){
-            unsigned gap=camera.dropped!=host->core.isoch.dropped;
-            camera.dropped=host->core.isoch.dropped;
+        /* Every completed TD in one pass: a TD returns to the ring only once its payload is taken here, and the core's
+         * poll consumes a run of completions at once (a733_xhci_poll, P_ACTIVE), several per pass when the controller
+         * completes one per 125 us service interval. Taking one per pass would leave the rest holding ring entries. */
+        for(unsigned taken=0;taken<A733_XHCI_ISOCH_MAX_TDS;++taken){
+            const uint8_t *buffer;unsigned bytes;uint64_t token;
+            int got=a733_xhci_isoch_acquire(&host->core,camera.address,a->endpoint,&buffer,&bytes,&token);
+            if(got<0){camera.failed=1;camera.active=0;break;}
+            if(!got)break;
+            /* Intervals lost since the last payload break the frame being assembled: TDs that ended without data, and
+             * the ring running empty (Ring Overrun, xHCI 1.2 section 4.10.3.1: the endpoint left the schedule, so the
+             * camera's packets for those intervals were never received). */
+            const uint32_t lost=host->core.isoch.dropped+host->core.isoch.overruns;
+            unsigned gap=camera.dropped!=lost;
+            camera.dropped=lost;
             (void)sunstone_uvc_payload(&camera.stream,camera.generation,buffer,bytes,(void *)(uintptr_t)token,(int)gap);
         }
-        else if(got<0){camera.failed=1;camera.active=0;}
     }else if(!camera.bulk_token){
         unsigned bytes;uint8_t *buffer;uint64_t token;
         if(a733_xhci_dma_acquire(&host->core,camera.address,a->endpoint,&buffer,&bytes,&token)!=1)return;
