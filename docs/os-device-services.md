@@ -215,9 +215,10 @@ If the link is not up 1 s after PERST# release, nothing is attached: the open pu
 None of these waits has an interrupt to end it, so each checks its condition at doubling intervals from 100 µs.
 Each wait therefore ends within twice the time its condition took. Two waits have no published bound:
 
-- **PLL lock.** The PHY's start-up timers in the table add up to 582 counts. A count is about 40 ns: the timers
-  scale with the reference clock in the Linux Cadence Torrent tables, which suggests a 25 MHz count clock here. That
-  makes the lock about 23 µs. The count clock is an inference, not documented, so the bound is 1 ms.
+- **PLL lock.** The board measured the lock at 0.3 to 0.75 ms (run 1797256041174670136-b2d50fa6). That fits the
+  table's start-up timers counting microseconds, with SSM_BIAS (0x1a) the one-microsecond prescaler of the 26 MHz
+  reference: 556 µs. It rules out the earlier estimate of about 23 µs, which read every timer as reference counts. The
+  bound is 10 ms, a choice about 13 times the measured upper end; the spread across boards and runs is unmeasured.
   `ss_pcie_info().pll_lock_us` records the lock time on every open.
 - **iATU enable.** The bound is the vendor's own, 20 × 1 ms.
 

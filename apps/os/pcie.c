@@ -116,13 +116,14 @@
 #define READY_US 1000000u
 /* The PHY sets its lock bit when its start-up state machine has run its timers, which the table programs (names from
  * the vendor's COMB0 sequence, sunxi-cadence-combophy.c): SSM_BIAS 0x1a (phy+0x44), BGCAL init and iteration 0x82 each
- * (+0xc8, +0xca), IBCAL 0x1a (+0xe8), PLLSM0 pre-lock 0x34 (+0x54) and lock 0xda (+0x58): 582 counts. The count clock
- * is not documented. In the Linux Cadence Torrent tables the same timers scale with the reference up to about 25 MHz
- * (SSM_BIAS 0x14 at 19.2 MHz, 0x19 at 25 MHz: one microsecond) and a faster reference is divided down, so a count here
- * is about 40 ns (100 MHz / 4) and the lock about 23 us after the PHY's resets release. The bound is 1 ms, about 40
- * times that, because the count clock is inferred: moderate confidence in the 23 us, high confidence that a healthy PHY
- * locks within 1 ms. pll_lock_us records every open's lock time. */
-#define PLL_LOCK_BOUND_US 1000u
+ * (+0xc8, +0xca), IBCAL 0x1a (+0xe8), PLLSM0 pre-lock 0x34 (+0x54) and lock 0xda (+0x58). The count clock is not
+ * documented. The board measured the lock at 0.3 to 0.75 ms (run 1797256041174670136-b2d50fa6: unlocked at the check
+ * near 300 us, locked at 753 us). That fits SSM_BIAS as a one-microsecond prescaler of the 26 MHz reference (0x1a = 26
+ * counts, as SSM_BIAS is one microsecond of the reference in the Linux Cadence Torrent tables) and the other timers
+ * counting microseconds: 556 us. It excludes the earlier reading, every timer in reference counts (about 23 us). The
+ * bound is 10 ms, a choice about 13 times the measured upper end: one board and one run, so the spread is unmeasured.
+ * pll_lock_us records every open's lock time. */
+#define PLL_LOCK_BOUND_US 10000u
 /* The iATU enable reads back within the vendor's bound, 20 x 1 ms (pcie-sunxi-rc.c sunxi_pcie_prog_outbound_atu,
  * LINK_WAIT_MAX_RETRIE and WAIT_ATU in pcie-sunxi.h). */
 #define ATU_BOUND_US 20000u
