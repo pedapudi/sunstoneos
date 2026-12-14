@@ -15,6 +15,18 @@ import types
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+# S_WDG's mode register (tools/board.py S_WDG_MODE): the runner arms S_WDG beside WDT0 around the rail helper and
+# disarms it after the return. The modeled board reads it back armed, then disarmed.
+S_WDG_MODE = '0x7021014'
+
+
+def s_wdg_reply(values):
+    """The modeled board's reply to the runner's S_WDG arming, readback and disarm; None for any other request."""
+    if values[1:2] != (S_WDG_MODE,):
+        return None
+    if values[0] == 'readl':
+        return '0xb1 0x1 0x2'
+    return '0x0' if values[-2:] == ('readl', S_WDG_MODE) else ''
 
 
 def main():
@@ -76,9 +88,12 @@ def main():
                 assert expected_sha256 is None or hashlib.sha256(data).hexdigest()==expected_sha256
                 self.memory[address]=data+self.memory[address][len(data):]
             def arm(self,*values,**kwargs):pass
+            # The runner's own S_WDG arming and disarm, against the model's replies (s_wdg_reply).
+            arm_s_wdg=board.Live.arm_s_wdg;disarm_s_wdg=board.Live.disarm_s_wdg;s_wdg_armed=False;failed=False
             def wait(self,*values):self.clock=1
             def returned(self):return (0 if variant=='uncertain' else 0xb1),0,{}
             def tx(self,*values):
+                if (reply:=s_wdg_reply(values)) is not None:return reply
                 if values==('readl','0x07090160'):return '0x10008002'
                 assert values==('reset64','0x41000000')
                 self.memory[0x41000000]=bytes([109])*len(self.memory[0x41000000])
@@ -123,6 +138,7 @@ def main():
                 self.memory[0x41000000]=bytes([71])*board.RAIL_HELPER_DRAM[1]
                 self.before=self.memory.copy()
             def tx(self,*values):
+                if (reply:=s_wdg_reply(values)) is not None:return reply
                 if values==('readl','0x07090160'):return '0x10008002'
                 assert values==('reset64','0x41000000')
                 self.memory[0x41000000]=bytes([109])*len(self.memory[0x41000000])
