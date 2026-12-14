@@ -1,9 +1,9 @@
 # Native A733 thermal monitoring
 
 The thermal driver implements cold initialization, factory calibration and
-polling for the A733's five physical sensors. The supervised
-[thermal application](thermal-application.md) binds it to the native shared
-providers, deferred interrupt service and copied USB observation. It also programs alarm, hysteresis
+polling for the A733's five physical sensors. The OS thermal service
+(`apps/os/thermal.c`, a core service in every image) binds it to the shared
+providers and its interrupt. The driver also programs alarm, hysteresis
 and critical-temperature interrupt thresholds and collects their pending events.
 Physical temperature accuracy and interrupt delivery remain unqualified.
 

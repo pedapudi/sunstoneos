@@ -104,7 +104,7 @@ The [PWM driver](pwm.md) adapts the pinned U-Boot PWM register and sequencing
 semantics with their GPL notices preserved. Repository source supplies the
 FreeRTOS ownership, deadlines and retained stop path. The native application
 loads no PWM firmware blob or bootloader runtime.
-The [GPADC application](adc-application.md) uses repository driver source based
+The GPADC driver (`drivers/adc/`) uses repository driver source based
 on the pinned U-Boot continuous-sampling sequence and A733 register documentation.
 The AXP8191 source table supplies the read-only CLDO3 voltage decoder. The board
 schematic and A733 datasheet separately establish routing and nominal supply

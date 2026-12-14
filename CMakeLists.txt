@@ -49,8 +49,8 @@ option(SUNSTONE_A733_STORAGE_READ "Supervised read-only SD0 application" OFF)
 # before the board target is created; a profile that switched it on itself
 # would also leave it on in the cache after the profile was disabled.
 foreach(profile SUNSTONE_A733_PWM SUNSTONE_A733_STORAGE_READ SUNSTONE_A733_CRYPTO
-    SUNSTONE_A733_THERMAL SUNSTONE_A733_PCIE SUNSTONE_A733_PCIE_TEST
-    SUNSTONE_A733_SPI SUNSTONE_A733_ADC SUNSTONE_A733_MONITOR SUNSTONE_A733_DEINTERLACE
+    SUNSTONE_A733_PCIE SUNSTONE_A733_PCIE_TEST
+    SUNSTONE_A733_SPI SUNSTONE_A733_DEINTERLACE
     SUNSTONE_JPEG_FIXTURE SUNSTONE_BLUETOOTH_APPLICATION
     )
   if(${profile} AND NOT SUNSTONE_BOARD_SUPERVISED)
@@ -263,11 +263,6 @@ if(SUNSTONE_A733_CRYPTO)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-crypto.cmake")
 endif()
 
-option(SUNSTONE_A733_THERMAL "Build supervised native thermal monitoring" OFF)
-if(SUNSTONE_A733_THERMAL)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-thermal.cmake")
-endif()
-
 option(SUNSTONE_A733_PCIE "Build supervised native PCIe direct-endpoint observation" OFF)
 if(SUNSTONE_A733_PCIE)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pcie.cmake")
@@ -296,16 +291,6 @@ endif()
 if(SUNSTONE_A733_PWM)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pwm.cmake")
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pwm-single-core.cmake")
-endif()
-
-option(SUNSTONE_A733_ADC "Build the supervised native GPADC board monitor" OFF)
-if(SUNSTONE_A733_ADC)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-adc.cmake")
-endif()
-
-option(SUNSTONE_A733_MONITOR "Build supervised repeated thermal/GPADC monitoring" OFF)
-if(SUNSTONE_A733_MONITOR)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-monitor.cmake")
 endif()
 
 option(SUNSTONE_A733_DEINTERLACE "Build supervised native DI301 offline weave" OFF)

@@ -838,7 +838,7 @@ to the stated scope:
   is under `build/buses-rtc-1031/` in the local cache. The rebuilt returning RTC
   images need host-armed WDT0, retained breadcrumbs and current runner support
   before physical use. Alarm IRQ, crystal, wakeup and retention remain open.
-- Combined monitoring: **implemented** [repeated thermal/ADC sampling](monitor-application.md)
+- Combined monitoring: **implemented** repeated thermal/ADC sampling
   through separate native owners with a shared stable clock parent and copied
   coherent snapshots. Stop requires both owners to verify converter-disable
   readback; all resources remain retained. Thirteen controller stop cases,
@@ -872,7 +872,7 @@ to the stated scope:
   pass under `resume-thermal-1025/`. Physical response remains unqualified, and
   critical termination does not guarantee report delivery over USB.
   The [controller](thermal.md) and
-  [native application](thermal-application.md) are also implemented. The controller
+  native application are also implemented. The controller
   implements calibrated sampling for CPU, DDR, NPU and GPU sensors, alarm and
   critical thresholds, and interrupt-status acknowledgement. Host checks, source
   comparisons and native compilation pass. The native application connects shared
@@ -1230,7 +1230,7 @@ to the stated scope:
   before an owner can reserve it. Other channels, capture, input counting and
   other operating modes remain required.
   [Board routing](board-wiring.md#pwm-outputs-and-analog-inputs-have-specific-board-uses)
-  identifies the analog inputs. [Native ADC monitoring](adc-application.md) is
+  identifies the analog inputs. Native ADC monitoring is
   **implemented** for two raw observation sets from the GPADC0–3 board-selection
   dividers, with actual shared providers, deferred interrupts and copied USB output.
   Eighteen core cases, admission checks, sixteen modeled native cases and four
@@ -1248,7 +1248,7 @@ to the stated scope:
   and FIFO/DMA remain required.
   GPADC4 reaches the display connector; the remaining GPADC channels have no
   documented usable connection. Accessory GPADC4 qualification remains outstanding.
-  [LRADC0 raw observation](adc-application.md#lradc0-raw-observations-require-separate-electrical-authority)
+  LRADC0 raw observation
   is implemented as ADC session version 2, preserving GPADC version 1. It takes
   two fresh channel-0 six-bit observations with timestamps/sequences, then verifies
   configured disable while retaining all resources. It provides no key map,

@@ -1047,7 +1047,7 @@ preparation still succeeds.
 reading [launch.c](../../platform/a733-smp-supervised/launch.c) and chaining
 Python `str.replace` calls for the request magic, request and contract
 versions, session-size admission and the 20 s to 60 s deadline
-([apps/monitor/prepare.py:55-57](../../apps/monitor/prepare.py#L55),
+(apps/monitor/prepare.py:55-57,
 [apps/board/prepare.py:131-133](../../apps/board/prepare.py#L131)).
 `str.replace` does nothing when its anchor is missing. A few scripts assert the
 anchor (hevc, isp0, g2d, displayport, deinterlace, gpu-render, camera, mimus);
@@ -1527,7 +1527,7 @@ exposure is about 1e-4 per run; a long-running consumer would hit it.
 readback once. A second nonzero readback still faults, because two conversions
 cannot complete within microseconds. Simply accepting the reasserted bit would
 remove the only proof the acknowledge worked. Document the tolerance in
-[docs/adc-application.md](../adc-application.md).
+docs/adc-application.md.
 
 **Verification.** In a model of the LRADC core, reassert DATA0 between the
 acknowledge and readback and assert a sample, not retention.
@@ -1649,7 +1649,7 @@ already do.
 default board target then stays supervised after the profile is turned off.
 
 **Root cause.** About 20 fragments write the option with `CACHE ... FORCE`
-after the board target exists ([a733-thermal.cmake:5](../../cmake/a733-thermal.cmake#L5)),
+after the board target exists (a733-thermal.cmake:5),
 and [CMakeLists.txt:3-10](../../CMakeLists.txt#L3) forces it for PWM and
 storage-read even over an explicit OFF.
 

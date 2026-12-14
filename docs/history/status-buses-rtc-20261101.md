@@ -67,7 +67,7 @@ remain open. Evidence is in `adc-application-20261018/`,
 LRADC is electrically blocked: V1.2 R23 pulls toward nominal 1.8 V AVCC while
 the converter range is 0–1.35 V. Fitted population, idle-overrange authority and
 key ladder remain unresolved. `lradc-20261020/root-integration.json` is modeled.
-See [PWM](../pwm.md), [ADC](../adc-application.md) and
+See [PWM](../pwm.md), ADC and
 [LRADC sources](../../apps/adc/lradc-sources.json).
 
 ## SPI
