@@ -1,5 +1,6 @@
 /* Actual application, producer/status and public/private wait entries.
- * Device/report/entropy effects are model boundaries, not board evidence. */
+ * Device/report/entropy effects are model boundaries, not board evidence. The application has no finish time: its
+ * waits end at their own deadline, at the OS's no-deadline value for UINT64_MAX, or at an OS wake. */
 #include "host_rtos.h"
 #include "sunstone_app.h"
 #include "sunstone_notify.h"
@@ -18,16 +19,14 @@ static uint64_t finished_at;
 static jmp_buf app_return;
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
-static atomic_uint_fast64_t finish_by;
 enum {OS_TASK_APPLICATION};
 static uint64_t os_application_window_us=1000000;
-static struct {struct {uint64_t deadline_us;} session;} board={.session={3000000}};
 static int board_service_blocked_until(unsigned service,uint64_t until)
-{assert(service==OS_TASK_APPLICATION&&until<=board.session.deadline_us);return 1;}
-/* As apps/os/services.c: the wait's end plus the window, within the session. */
+{assert(service==OS_TASK_APPLICATION&&until>host_time_us());return 1;}
+/* As apps/os/services.c: the wait's end plus the window, never past the cutoff. */
 static int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t cutoff)
-{const uint64_t w=os_application_window_us,end=board.session.deadline_us;uint64_t limit=until>UINT64_MAX-w?UINT64_MAX:until+w;
- if(cutoff>end)cutoff=end;return board_service_blocked_until(service,limit<cutoff?limit:cutoff);}
+{const uint64_t w=os_application_window_us;uint64_t limit=until>UINT64_MAX-w?UINT64_MAX:until+w;
+ return board_service_blocked_until(service,limit<cutoff?limit:cutoff);}
 static uint64_t a733_smp_counter(void){return host_time_us()*24;}
 unsigned sunstone_deadline_notify_index(void){return SS_NOTIFY_DEADLINE;}
 _Noreturn void ss_fail(uint32_t code)
@@ -61,6 +60,9 @@ static uint32_t fault_value;
 static int os_radio_quiesce_fault(uint32_t value,const void *here)
 {(void)here;fault_value=value;++faults;return 1;}
 static int os_radio_failure_closed(const struct board_radio *r){(void)r;return 0;}
+/* The radio service's open (apps/os/radio.c): 1 running, -1 when the module is absent (case 20). */
+static int station_open=1;
+static int os_radio_station_open(void){return station_open;}
 static void board_fail_note(uint32_t site,uint32_t value,const void *here)
 {(void)site;(void)value;(void)here;assert(0);}
 #define SUNSTONE_CRUMB_FAIL_SITE(group) 0u
@@ -75,7 +77,6 @@ static void inject(void)
 {
     if(!wait_calls&&scenario==2){report.head.stage=7;os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);}
     if(!wait_calls&&(scenario==5||scenario==6))host_advance_us(250000);
-    if(!wait_calls&&scenario==13)host_advance_us(LIMIT+1);
 }
 void ss_wait_until(uint64_t until)
 {inject();++wait_calls;actual_ss_wait_until(until);++wait_returns;}
@@ -93,15 +94,12 @@ static int64_t edge_offset(void)
 static void app_entry(void *unused)
 {
     (void)unused;main_task=xTaskGetCurrentTaskHandle();assert(sunstone_deadline_register());
-    atomic_store(&finish_by,scenario==11?0:LIMIT);
+    if(scenario==20)station_open=-1;
     if(!setjmp(app_return)){
         if(scenario==6)ss_usb_wait((uint32_t)LIMIT);
         else if(scenario==7)(void)application_wait_until(LIMIT+250000);
         else if(scenario==8)actual_ss_wait_until(100000);
         else if(scenario==10)ss_usb_wait(1000);
-        else if(scenario==11)actual_ss_wait_until(LIMIT+250000);
-        else if(scenario==12)actual_ss_wait_until(LIMIT+1000);
-        else if(scenario==14)actual_ss_wait_until(LIMIT+250000);
         else if(scenario>=16&&scenario<=19)actual_ss_wait_until(EDGE_NOW+edge_offset());
         else radio_scan_main();
         finished_at=host_time_us();finished=1;
@@ -157,8 +155,8 @@ static void test(void *unused)
     (void)unused;
     host_timer_handler(sunstone_deadline_irq);
     if(scenario==9){producer_cases();puts("PASS all changed scan/entropy/failure/down states publish once");return;}
-    if(scenario==4){host_advance_us(LIMIT);report.head.stage=7;atomic_store(&state,SCANNED);}
-    if(scenario==10||scenario==12)host_advance_us(LIMIT);
+    if(scenario==4){host_advance_us(LIMIT);report.head.stage=7;os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);atomic_store(&main_wake_pending,0);}
+    if(scenario==10)host_advance_us(LIMIT);
     if(scenario>=16&&scenario<=19)host_advance_us(EDGE_NOW);
     (void)host_task_create("scan-app",app_entry,NULL,3);
     if(scenario==16||scenario==17){
@@ -172,36 +170,31 @@ static void test(void *unused)
         host_advance_us(1);assert(finished&&!detail&&finished_at==until);unarmed();return;
     }
     if(scenario==2){assert(finished&&!detail&&finished_at==0&&wait_calls==1);return;}
-    if(scenario==4){assert(finished&&detail==2&&!wait_calls);return;}
-    if(scenario==12){assert(finished&&detail==0x757&&finished_at==LIMIT&&!wait_calls);return;}
-    if(scenario==13){assert(finished&&detail==0x757&&finished_at==LIMIT+1&&wait_calls==1);return;}
-    assert(!finished&&wait_calls==(scenario==7||scenario==8||scenario==11||scenario==14?0u:1u));
-    if(scenario==6||scenario==7||scenario==11){armed_at(LIMIT+250000);host_advance_us(LIMIT+250000-host_time_us());assert(finished&&!detail&&finished_at==LIMIT+250000);return;}
+    /* A scan that ended before the application's first status call finishes it without a wait, however late. */
+    if(scenario==4){assert(finished&&!detail&&!wait_calls&&output.stage==7&&output.done&&!output.failed);return;}
+    /* An absent module fails the open: the first status call reports it done, failed and without a device. */
+    if(scenario==20){assert(finished&&!detail&&!wait_calls&&output.done&&output.failed);return;}
+    assert(!finished&&wait_calls==(scenario==7||scenario==8?0u:1u));
+    if(scenario==6||scenario==7){armed_at(LIMIT+250000);host_advance_us(LIMIT+250000-host_time_us());assert(finished&&!detail&&finished_at==LIMIT+250000);return;}
     if(scenario==10){armed_at(LIMIT+1000);assert(wait_calls==1&&!finished);host_advance_us(1000);assert(finished&&!detail&&wait_returns==1&&finished_at==LIMIT+1000);return;}
     if(scenario==8){armed_at(100000);host_advance_us(100000);assert(finished&&!detail&&finished_at==100000);return;}
-    armed_at(LIMIT);
+    /* ss_wait_until(UINT64_MAX) waits until the OS's no-deadline value. */
+    armed_at(OS_NO_DEADLINE_US);
     if(scenario==0){
         for(unsigned i=0;i<10;++i){report.head.stage=i;os_radio_scan_step(&radio,BOARD_RADIO_PENDING);}
         host_advance_us(250000);assert(!finished&&wait_calls==1&&!wait_returns);
     }else if(scenario==1)host_advance_us(123);
     if(scenario==15){live=0;os_application_wake_main();assert(finished&&detail==1);return;}
-    if(scenario==0||scenario==1){
-        report.head.stage=7;os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);
-        assert(finished&&!detail&&output.stage==7&&output.done&&!output.failed);
-        assert(finished_at==(scenario==1?123u:250000u)&&wait_returns==1);
-        os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);assert(!atomic_load(&main_wake_pending));
-    }else{
-        if(scenario==3){
-            host_advance_us(250000);os_application_wake_main();armed_at(LIMIT);
-            host_advance_us(250000);os_application_wake_main();armed_at(LIMIT);
-            assert(wait_calls==3&&wait_returns==2);
-        }
-        host_advance_us(LIMIT-host_time_us());
-        if(!(finished&&detail==0x757&&finished_at==LIMIT))
-            fprintf(stderr,"expiry detail=%x finished=%u at=%llu now=%llu waits=%u returns=%u\n",
-                detail,finished,(unsigned long long)finished_at,(unsigned long long)host_time_us(),wait_calls,wait_returns);
-        assert(finished&&detail==0x757&&finished_at==LIMIT);
+    if(scenario==3){
+        /* Wakes without a change: the application checks again and waits again, with no deadline of its own. */
+        host_advance_us(250000);os_application_wake_main();armed_at(OS_NO_DEADLINE_US);
+        host_advance_us(LIMIT);os_application_wake_main();armed_at(OS_NO_DEADLINE_US);
+        assert(!finished&&wait_calls==3&&wait_returns==2);
     }
+    report.head.stage=7;os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);
+    assert(finished&&!detail&&output.stage==7&&output.done&&!output.failed);
+    assert(finished_at==(scenario==1?123u:scenario==3?LIMIT+250000u:250000u)&&wait_returns==(scenario==3?3u:1u));
+    os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);assert(!atomic_load(&main_wake_pending));
 }
 int main(int argc,char **argv)
 {assert(argc==2);scenario=(unsigned)strtoul(argv[1],NULL,10);host_rtos_run(test,NULL,2,2000000);puts("PASS radio/public-wait case");return 0;}
