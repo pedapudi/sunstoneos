@@ -24,6 +24,7 @@ static uint64_t published_deadline;
 static int usb_opened=1;
 static int os_service_started(enum os_service s) {assert(s==OS_SERVICE_USB_HOST); return usb_opened;}
 static int os_stop_requested(void) {return closing;}
+uint32_t a733_typec_diagnostic(void) {return 0;}
 /* FAILING: a stop runs (its target set), which holds every owner's failure; no owner is excluded (apps/os/quiesce.c). */
 static int resident_stop(void) {return failing;}
 static int skipped(const struct os_quiesce *q) {(void)q; return 0;}

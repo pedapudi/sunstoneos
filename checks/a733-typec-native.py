@@ -374,7 +374,8 @@ stop_cases=[(1,9,'stop-constructor'),*((1,10+i,'stop-stage-'+str(i)) for i in ra
  (16,18,'stop-lock-held-before-request'),(1,20,'stop-enable-pending'),(17,21,'stop-already-discharged'),
  (18,3,'stop-local-deadline-between-accesses'),(19,3,'stop-shared-deadline-between-accesses'),
  (20,3,'stop-pin-readback-after-one-tick'),(21,18,'stop-lock-contention-pending'),
- (22,3,'stop-shared-deadline-between-clock-samples')]
+ (22,3,'stop-shared-deadline-between-clock-samples'),
+ *((23+k,3,'stop-in-shutdown-measure-'+str(k)) for k in range(4))]
 if args.stop_cases:
  assert set(args.stop_cases)<=set(name for _,_,name in stop_cases)
  stop_cases=[case for case in stop_cases if case[2] in args.stop_cases]
@@ -385,7 +386,7 @@ for fault,point,name in stop_cases:
  u.context_restore(context);state=copy.deepcopy(hardware);put(symbols['typec_stop_case'],fault)
  event_start=len(state['events'])
  execute(name,u.reg_read(UC_ARM64_REG_PC))
- if fault in (1,2,9,10,17,20,21):
+ if fault in (1,2,9,10,17,20,21,23,24,25,26):
   assert get(0x0701019c)&0x20002==0
   assert get(0x07025004)==0
   # Register restoration follows GPIO-low readback, discharge and the power

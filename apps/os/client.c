@@ -510,13 +510,18 @@ static int usb_return_poll(uint64_t deadline)
     if(result<0)return usb_stop_fault(0x804,2);
     /* The Type-C provider's and power task's stop flags (bits 1:0 and 3:2), the provider's state (8:4), the native
      * stop phase (12:9), the TWI bus state (16:13), whether the provider began its shutdown (17) and was revoked (18),
-     * its MEASURE step (20:19), I2C transaction (21) and entered flag (22): which task has not finished its stop, and
-     * where the provider stands in it. */
+     * its MEASURE step (20:19), I2C transaction (21) and entered flag (22), and in the diagnostic build where the
+     * provider task last was (25:23, apps/os/typec-wait.h TYPEC_WHERE) and how long ago (27:26: under 1 ms, under 10 ms,
+     * under 63 ms, longer): which task has not finished its stop, where the provider stands in it, and whether its task
+     * still runs. */
+    uint32_t a733_typec_diagnostic(void);
+    const uint32_t where=a733_typec_diagnostic(),since=(where>>18)&63u;
     if(!result)return usb_return_waits(6,(atomic_load_explicit(&board.typec.provider_stopped,memory_order_acquire)&3u)|
         (atomic_load_explicit(&board.typec.power_stopped,memory_order_acquire)&3u)<<2|((unsigned)board.typec.provider.state&31u)<<4|
         (board.typec.stop_phase&15u)<<9|((unsigned)board.typec.bus.state&15u)<<13|!!board.typec.provider.shutdown_attempted<<17|
         !!atomic_load_explicit(&board.typec.provider.revoked,memory_order_acquire)<<18|(board.typec.provider.measuring&3u)<<19|
-        !!board.typec.provider.transaction<<21|!!atomic_load_explicit(&board.typec.provider.entered,memory_order_acquire)<<22);
+        !!board.typec.provider.transaction<<21|!!atomic_load_explicit(&board.typec.provider.entered,memory_order_acquire)<<22|
+        ((where>>24)&7u)<<23|(since<1?0u:since<10?1u:since<63?2u:3u)<<26);
     os_quiesce_complete(&usb_quiesce);return 1;
 }
 static void usb_return_wait(uint64_t deadline)

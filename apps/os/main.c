@@ -207,7 +207,7 @@ static void typec(void *unused)
     typec_owner_bind(BOARD_SERVICE_TYPEC);
     for(;;){
         if(a733_typec_native_stop_requested(&board.typec)){
-            typec_irq_retire();
+            TYPEC_WHERE(5);typec_irq_retire();
             if(a733_typec_native_provider_stop_poll(&board.typec)){
                 if(board.handles[4])xTaskNotifyGive(board.handles[4]);PARK((uint32_t)board.typec.provider.state);
             }

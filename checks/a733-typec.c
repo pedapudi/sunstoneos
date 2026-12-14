@@ -328,6 +328,15 @@ static unsigned stop_check(void)
         for(unsigned i=0;i<1000&&!port.requests[index].id;i++)assert(service(1)>=0);
         assert(port.requests[index].id);
     }
+    if(which>=23&&which<=26){
+        /* The provider was revoked before the stop (the board stopped being live) and is inside its own shutdown's
+         * discharge measurement when the stop arrives: MEASURE step which-23 (entry 1797254996404240015-6a9baa4b
+         * stalled there, revoked, shutdown begun, the bus idle). */
+        a733_typec_revoke(&port.provider);
+        for(unsigned i=0;i<4000&&!(port.provider.shutdown_attempted&&port.provider.state==A733_TYPEC_MEASURE&&
+            port.provider.measuring==which-23);i++)(void)service(1);
+        assert(port.provider.shutdown_attempted&&port.provider.state==A733_TYPEC_MEASURE&&port.provider.measuring==which-23);
+    }
     if(which==4)typec_external_vbus=1;
     if(which==5)typec_low_fault=1;
     if(which==12)typec_restore_fault=1;
@@ -403,7 +412,7 @@ static unsigned stop_check(void)
         if(a733_typec_native_stop_result(&port)==1)assert(provider_terminal&&power_terminal);
     }
     assert(provider_terminal&&power_terminal);
-    int expected=(which==1||which==2||which==9||which==10||which==17||which==20||which==21)?1:-1;
+    int expected=(which==1||which==2||which==9||which==10||which==17||which==20||which==21||(which>=23&&which<=26))?1:-1;
     assert(a733_typec_native_stop_result(&port)==expected);
     if(expected==1){
         assert(!port.pin.id&&!port.requests[0].id&&!port.requests[1].id);
