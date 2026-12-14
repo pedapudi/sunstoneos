@@ -81,7 +81,8 @@ static int board_host_irq_retire(uint64_t deadline) {assert(deadline==3000000&&h
 static int a733_usb2_native_stop(void *host,uint64_t deadline)
 {(void)host;assert(deadline==3000000&&halt_result==1&&irq_result==1&&broker_idle);++platform_calls;return platform_result;}
 static int a733_typec_native_stop_request(void *typec,uint64_t deadline)
-{(void)typec;assert(deadline==3000000&&platform_result==1);++typec_requests;return request_result;}
+{(void)typec;assert(deadline==3000000&&(platform_result==1||halt_result<0||irq_result<0||platform_result<0));
+ ++typec_requests;return request_result;}
 static int a733_typec_native_stop_result(void *typec) {(void)typec;return typec_result;}
 '''
 
@@ -92,7 +93,7 @@ static void reset_usb(void)
  atomic_store(&usb_quiesce.fault_state,0);atomic_store(&usb_quiesce.requested,1);
  halt_result=irq_result=platform_result=typec_result=0;broker_idle=request_result=1;
  halt_calls=irq_calls=platform_calls=broker_stops=typec_requests=0;
- usb_now=0;
+ usb_now=0;usb_held_detail=usb_held_value=0;
  board.host.core_started=1;
 }
 int main(void)
@@ -154,6 +155,25 @@ int main(void)
     reset_usb();board.host.core_started=0;
     halt_result=irq_result=platform_result=typec_result=1;
     assert(usb_return_poll(3000000)==1&&os_quiesce_result(&usb_quiesce)==OS_QUIESCE_DONE);
+    /* A host step fails before the Type-C step (the controller's halt, the interrupt retirement, the platform stop):
+     * the Type-C stop is requested at once, and the USB part of the stop stays pending, its fault unrecorded, until the
+     * Type-C stop is terminal (its S_TWI1 idle after a STOP). Then the first fault is recorded as it was. At the bound it
+     * is recorded as it stands. */
+    for(unsigned fault=0;fault<4;++fault){
+      reset_usb();halt_result=irq_result=platform_result=1;
+      if(fault==0)halt_result=-1;if(fault==1)irq_result=-1;if(fault==2)platform_result=-1;if(fault==3)halt_result=-1;
+      const unsigned detail=fault==0||fault==3?0x801:fault==1?0x802:0x803;
+      assert(!usb_return_poll(3000000)&&typec_requests==1);
+      assert(os_quiesce_result(&usb_quiesce)==OS_QUIESCE_PENDING&&!atomic_load(&usb_quiesce.fault_state)&&!fatal);
+      /* The host steps are not repeated while the fault is held. */
+      halt_result=irq_result=platform_result=1;
+      const unsigned halts=halt_calls,irqs=irq_calls,platforms=platform_calls;
+      assert(!usb_return_poll(3000000)&&os_quiesce_result(&usb_quiesce)==OS_QUIESCE_PENDING&&typec_requests==1);
+      assert(halt_calls==halts&&irq_calls==irqs&&platform_calls==platforms);
+      if(fault==3)usb_now=3000000;else typec_result=fault==2?-1:1;
+      assert(usb_return_poll(3000000)==-1&&os_quiesce_result(&usb_quiesce)==OS_QUIESCE_FAULT&&!fatal);
+      assert((usb_quiesce.site&0xfffu)==detail);
+    }
     for(unsigned fault=0;fault<5;++fault){
       reset_usb();halt_result=irq_result=platform_result=typec_result=1;
       if(fault==0)halt_result=-1;if(fault==1)irq_result=-1;
@@ -208,7 +228,7 @@ def build(out, name, body, cases):
 def usb(out):
     source = (ROOT / 'apps/os/client.c').read_text()
     body = source[source.index('static enum os_quiesce_result usb_quiesce_step'):source.index('void os_application_usb_changed(void);')]
-    body += USB_SUPPORT + function(source, 'static int usb_return_poll(')
+    body += USB_SUPPORT + function(source, 'static unsigned usb_held_detail') + function(source, 'static int usb_return_poll(')
     result = build(out, 'usb', body, USB_CASES)
     assert result.returncode == 0, result.stderr
     registration = 'os_quiesce_register(&usb_quiesce)'
@@ -219,6 +239,10 @@ def usb(out):
     assert build(out, 'usb-exit-in-return', body.replace(step, step.replace('return;', '{platform_exit(6);return;}')), USB_CASES).returncode != 0
     halt = 'int result=a733_usb2_native_halt(&board.host,deadline);'
     assert build(out, 'usb-skip-halt-proof', body.replace(halt, 'int result=1;'), USB_CASES).returncode != 0
+    # A host step's fault recorded at once, as before: the reset could land on a Type-C transfer still in flight.
+    hold = 'if(a733_smp_counter()/24<deadline&&!a733_typec_native_stop_result(&board.typec))'
+    assert body.count(hold) == 1
+    assert build(out, 'usb-host-fault-not-held', body.replace(hold, 'if(0)'), USB_CASES).returncode != 0
     typec = 'result=a733_typec_native_stop_result(&board.typec);'
     assert build(out, 'usb-skip-typec-proof', body.replace(typec, 'result=1;'), USB_CASES).returncode != 0
     assert 'if(usb_return_unpublished())' in source
@@ -234,7 +258,7 @@ def usb(out):
     # energized output on a 10 ms freshness lease, shorter than the supervisor's 20 ms cadence (apps/os/typec-wait.h).
     assert patch.count('os_returning()&&os_stop_requested()&&!os_stop_deadline_us()') == 0
     assert '(!os_usb_quiesce_start||!os_usb_quiesce_start())' in patch
-    print('PASS USB stop: a parked application\'s class handles are retired; original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; four mutants fail')
+    print('PASS USB stop: a parked application\'s class handles are retired; original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; a host step\'s fault waits for the Type-C stop; five mutants fail')
 
 
 RETURN_WAIT_PRELUDE = r'''
