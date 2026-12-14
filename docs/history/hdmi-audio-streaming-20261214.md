@@ -1,7 +1,9 @@
 # Bounded HDMI audio streaming through the existing I2S service
 
+**Retired on 2026-12-14.** The streaming image (`SUNSTONE_HDMI_AUDIO_STREAM`, `apps/hdmi`) and its supervised session were deleted on 2026-12-13; no build carries this design. The I2S stream provider it used remains ([I2S streaming](../i2s-stream.md)).
+
 Status: implemented and host-tested; physical streaming is unqualified. The
-component record is [hdmi-audio.md](../history/hdmi-audio-20261213.md#bounded-streaming-uses-four-reusable-dma-periods).
+component record is [hdmi-audio.md](hdmi-audio-20261213.md#bounded-streaming-uses-four-reusable-dma-periods).
 This design is for maintainers of the FreeRTOS audio, DMA and HDMI bindings.
 
 The opt-in streaming image (`SUNSTONE_HDMI_AUDIO_STREAM`, which requires the
@@ -13,7 +15,7 @@ the 20-second supervised lifetime. Every launch retains its resources afterward.
 
 ## Reused mechanisms
 
-[Finite HDMI audio](../history/hdmi-audio-20261213.md) provides EDID admission, I2S3 clock
+[Finite HDMI audio](hdmi-audio-20261213.md) provides EDID admission, I2S3 clock
 ownership, HDMI automatic CTS, DMA0 startup, exact non-cacheable memory checks
 and retained completion. Its USB option copies results through actual TinyUSB
 transfers, including terminal zero-length packets.
@@ -23,7 +25,7 @@ finite refill with two to eight periods. GET grants a fresh ticket; PUT commits
 a filled period; END commits a partial final period. DMA completion,
 stop/drain and FIFO observations govern reuse. Hardware-cyclic TX repeats
 immutable storage and grants no refill lease, so streaming caller audio uses
-finite periods. [Native I2S playback](../history/i2s-application-20261213.md) provides the
+finite periods. [Native I2S playback](i2s-application-20261213.md) provides the
 pattern for partial-upload exclusion, credits and final input (`apps/i2s/runtime.c`).
 
 Source references: the cached hashes are in

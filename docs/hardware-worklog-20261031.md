@@ -967,7 +967,7 @@ to the stated scope:
   binds the actual platform to one identified card range, preserves a durable
   host backup, authenticates candidate chunks and checks readback before advancing.
   Connected host/core checks pass; the default platform entry remains read-only.
-  The [maintenance watchdog](maintenance-watchdog.md) passes focused progress,
+  The [maintenance watchdog](history/maintenance-watchdog-20261214.md) passes focused progress,
   cutoff and permanent-loss checks. The native tasks and USB binding
   are implemented. Focused supply, native MMC admission and USB callback checks
   pass. The complete [maintenance image and launcher](history/storage-maintenance-launch-20261213.md)
