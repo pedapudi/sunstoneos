@@ -61,12 +61,13 @@ def main():
         corrupt = bytearray(raw)
         corrupt[base+session.offset('audio', field)] = value
         assert not session.admit(args.image, corrupt)['admitted'], field
+    # Without the fixture profile, audio-i2s is a capture session: it needs the capture length the fixture declares.
     try:
         session.build(args.image, args.out, **{**producer, 'device_profile': None})
     except session.SessionError as failure:
-        assert 'cannot be granted' in str(failure)
+        assert '--capture-samples' in str(failure), failure
     else:
-        raise AssertionError('the session builder granted audio without its profile')
+        raise AssertionError('the session builder granted audio without its profile or a capture length')
     print(f'PASS {len(cases)} modeled EL3 cases, returning and reseeded session, {len(corruptions)} extent refusals')
 
 
