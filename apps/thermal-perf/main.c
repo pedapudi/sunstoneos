@@ -115,7 +115,8 @@ static void set_heat(enum heat_state state)
 static uint64_t heat_us(void)
 {
     uint64_t us = 0;
-    int fd;
+    const int fd = ss_file_open(THERMAL_PERF_INPUT, SS_FILE_READ);
+    if (fd < 0) ss_fail(0xaa04);
     const long got = ss_file_read(fd, 0, &us, sizeof us);
     (void)ss_file_close(fd);
     if (got != (long)sizeof us || !us) ss_fail_value(0xaa04, (uint32_t)got);
