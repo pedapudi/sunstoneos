@@ -441,7 +441,7 @@ static enum a733_pmic_status phase(struct a733_pmic *p)
     case P_STOP:ok=wr(p,TWI+0xc,0x58);break;
     case P_WAIT_STOP:
         /* Wait for M_STP to clear, then for the idle status 0xf8, each
-         * bounded by the request deadline. The bootloader's twi_stop() waits
+         * bounded by A733_PMIC_PHASE_STALL_US. The bootloader's twi_stop() waits
          * for 0xf8 alone; the provider adds the M_STP wait. The STOP write
          * cleared INT_FLAG and M_STA cleared after the START, so CNTR then
          * holds BUS_EN alone (A733 manual 18.11.10.4); any other value is an
@@ -472,14 +472,13 @@ static enum a733_pmic_status phase(struct a733_pmic *p)
         if(++p->byte_index<count){p->phase=P_START;return A733_PMIC_PENDING;}break;
     case P_PUBLISH: {
         /* The bus was idle after the last STOP; startup verified the rest.
-         * The state word and the deadline were checked after that STOP, or
-         * at the entry of this poll. */
+         * The state word was checked after that STOP, or at the entry of
+         * this poll. */
         struct a733_pmic_snapshot snapshot;
         a733_pmic_decode(s->snapshot.rail,p->values[s->write==REQUEST_POWER_ON||s->write==REQUEST_POWER_OFF ? 9 : 3],
             p->values[s->write ? 7 : 4],&snapshot);
         snapshot.page_before=p->values[0];snapshot.chip=p->values[1];snapshot.revision=p->values[2];snapshot.page_after=p->values[5];
         SS_STACK_CALL(a733_pmic_ops.leave, p->pmic_bus_ops.leave)(p->cookie);p->held=0;
-        if(!timely(p))return fault(p);
 #ifdef SUNSTONE_SYSINFO
         if(os_obs_pmic)os_obs_pmic(&snapshot);
 #endif
@@ -509,10 +508,13 @@ static enum a733_pmic_status transfer(struct a733_pmic *p)
          * without a time read: the time read before it, after the previous
          * phase or at the entry of this poll, is at most two reads old, and
          * the next poll reads the time before any access. */
-        if(p->phase==before && p->byte_index==index){p->waiting=1;return r;}
-        /* One time read per completed phase: the deadline and, after a
-         * phase-start write, the time the service spins from. */
-        if(!timely(p))return fault(p);
+        if(p->phase==before && p->byte_index==index){
+            if(p->last_now-p->phase_at>=A733_PMIC_PHASE_STALL_US)return fault(p);
+            p->waiting=1;return r;
+        }
+        /* One time read per completed phase: after a phase-start write, the
+         * time the service spins from and a stall is measured from. */
+        if(!time_now(p))return fault(p);
         if(!waits(before) && before!=P_DATA)p->phase_at=p->last_now;
         if(n==POLL_PHASES)return r;
         if(!authorized(p))return fault(p);
@@ -526,7 +528,6 @@ enum a733_pmic_status a733_pmic_poll(struct a733_pmic *p)
     if(p->failed)return leave(p,fault(p));
     if(!time_now(p))return leave(p,fault(p));
     if(p->stage!=S_READY && p->last_now>=p->deadline)return leave(p,fault(p));
-    if(p->active<A733_PMIC_REQUESTS && p->last_now>=p->deadline)return leave(p,fault(p));
     if(p->stage==S_CLOCK) {
         enum a733_clock_result r=a733_clock_acquire(p->clocks,p->config.owner,A733_CLOCK_APBS0|A733_CLOCK_APBS1,
             A733_CLOCK_S_TWI0,p->deadline,&p->clock);
@@ -559,7 +560,9 @@ enum a733_pmic_status a733_pmic_poll(struct a733_pmic *p)
         if(p->stage==S_READY)a733_power_authority_set(&p->rails->authority,A733_POWER_PROVIDER_READY);
         return leave(p,p->stage==S_READY ? A733_PMIC_READY : A733_PMIC_PENDING);
     }
-    /* The deadline of an active transfer was checked above. */
+    /* An active transfer runs to its end: the client's deadline admitted it, and from then on only a stuck bus phase
+     * (A733_PMIC_PHASE_STALL_US, checked in transfer) ends it early. A client whose deadline passes meanwhile is late,
+     * which is the client's own matter; the provider keeps serving the others. */
     if(p->active<A733_PMIC_REQUESTS)return leave(p,transfer(p));
     unsigned selected=A733_PMIC_REQUESTS;
     for(unsigned i=0;i<A733_PMIC_REQUESTS;++i)if(p->slots[i].state==QUEUED &&
@@ -600,8 +603,14 @@ enum a733_pmic_status a733_pmic_poll(struct a733_pmic *p)
      * and divisor, which set the bus timing, and requires an idle bus. Each
      * STOP is followed by the idle control and status values, and the final
      * STOP of a request by the idle line state. */
-    if(!route(p) || !bus_idle(p) || !timely(p))return leave(p,fault(p));
-    p->active=selected;s->state=ACTIVE;p->byte_index=0;p->phase=P_START;
+    if(!route(p) || !bus_idle(p) || !time_now(p))return leave(p,fault(p));
+    /* The deadline passed during admission's reads: nothing was written, so the request expires and the bus is free. */
+    if(p->last_now>=p->deadline){
+        SS_STACK_CALL(a733_pmic_ops.leave, p->pmic_bus_ops.leave)(p->cookie);p->held=0;
+        s->state=EXPIRED;atomic_fetch_sub_explicit(&p->queued,1,memory_order_relaxed);
+        return leave(p,A733_PMIC_EXPIRED);
+    }
+    p->active=selected;s->state=ACTIVE;p->byte_index=0;p->phase=P_START;p->phase_at=p->last_now;
     atomic_fetch_sub_explicit(&p->queued,1,memory_order_relaxed);
     return leave(p,A733_PMIC_PENDING);
 }

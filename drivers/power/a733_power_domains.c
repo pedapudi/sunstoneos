@@ -306,8 +306,9 @@ static int verify(struct a733_power_domains *d,uint64_t now)
         /* After a failure: a complete or expired request ends its borrow. */
         enum a733_pmic_status r=a733_pmic_reap(p,&d->supply_request);
         if(r==A733_PMIC_BUSY)return 1;
-        /* A queued or active request ends at its deadline while the provider
-         * runs; after a provider fault it stays uncertain. */
+        /* A queued request expires at its deadline and an admitted one runs to
+         * its end while the provider runs; after a provider fault it stays
+         * uncertain. */
         if(r==A733_PMIC_PENDING && !(a733_power_authority_load(word(d))&A733_POWER_PMIC_TRANSFER))return 1;
         if(r!=A733_PMIC_COMPLETE){d->supply_stage=V_DONE;return 0;}
         d->supply_request=(struct a733_pmic_request){0};d->supply_stage=V_RELEASE;return 1;

@@ -110,6 +110,11 @@ enum { A733_PMIC_CONTAINED=1,        /* gate and reset cleared, each read back *
  * that keeps it longer is itself stuck, and the fault path does not wait on it. Chosen as two 1 ms scheduler ticks,
  * not measured. */
 #define A733_PMIC_CONTAIN_US 2000u
+/* A bus phase that a poll finds unfinished this long after the write that started it means the bus or the PMIC is
+ * stuck: SMBus defines a device that holds the clock low for longer than tTIMEOUT,MAX (35 ms) as failed. One byte at the
+ * slowest admitted bus rate (10 kHz) takes 0.9 ms, so the bound leaves room for any clock stretching I2C allows. It is
+ * the provider's own bound on a transfer; a client's request deadline only decides admission. */
+#define A733_PMIC_PHASE_STALL_US 35000u
 /* Zero private, disjoint storage once; all arguments/callback metadata and
  * shared managers have platform lifetime. No MMIO. All clocks use the same
  * monotonic microseconds. The actual native adapter performs direct I/O.
@@ -168,13 +173,16 @@ enum a733_pmic_status a733_pmic_live(struct a733_pmic *,const struct a733_pmic_l
  * accepted transaction retains the common I2C mutex across worker calls.
  * Startup opens S_TWI0 if its reset or gate is found closed, verifies its gate and reset and the idle engines once, and
  * sets A733_POWER_PROVIDER_READY. A request is admitted once against the
- * clock registry, its rail borrow, the unchanged clock route and divisor and
- * an idle bus; each later bus phase checks only the state word, and the
- * deadline once after its register accesses. After each STOP the control
+ * clock registry, its rail borrow, the unchanged clock route and divisor, an
+ * idle bus and its deadline; a request whose deadline passes before admission
+ * expires. An admitted request runs to its end: each later bus phase checks
+ * only the state word, and a wait phase still unfinished
+ * A733_PMIC_PHASE_STALL_US after the write that started it is a fault. A
+ * client deadline that passes during the transfer makes the client late, not
+ * the provider failed. After each STOP the control
  * register must clear M_STP and read 0x40 and the status must read 0xf8; until
  * then the phase is pending. The final STOP of a request also requires the
- * idle line state. A register access makes no time read, so a phase that
- * starts before the deadline completes its accesses, at most three.
+ * idle line state.
  * Failure gives back any still-owned mutex, resets S_TWI0 (contained, above)
  * and keeps request tickets and leases. A client-detected fault is latched
  * immediately; the provider task must poll once more to take its own fault

@@ -321,11 +321,17 @@ static void stop_cases(void)
     finish(&m,&q,&s);
     assert(s.programmed_uv==3300000 && m.status_waits==6*3 && !m.retained && !m.i2c_held);
     assert(a733_pmic_reap(&m.provider,&q)==A733_PMIC_COMPLETE);
-    /* Never 0xf8: pending with no further write until the deadline retains. */
+    /* Never 0xf8: pending with no further write while the STOP phase is younger than A733_PMIC_PHASE_STALL_US, whatever
+     * the client's deadline; a poll that still finds it unfinished at the stall bound retains. */
     pmic_model_setup(&m);ready(&m);t=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));m.stop_status_reads=UINT32_MAX;
-    assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,1000000,&q)==A733_PMIC_PENDING);
+    const uint64_t client_deadline=m.now+50;
+    assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,client_deadline,&q)==A733_PMIC_PENDING);
     assert(run(&m,&q,40)==A733_PMIC_PENDING && m.stops==1 && m.writes==10 && m.status_waits>=20);
-    m.now=1000000;assert(pmic_model_step(&m)==A733_PMIC_RETAINED && m.retained && m.i2c_held && m.writes==10);
+    const uint64_t stop_at=m.provider.phase_at;
+    m.now=stop_at+A733_PMIC_PHASE_STALL_US-2;assert(m.now>=client_deadline);
+    assert(pmic_model_step(&m)==A733_PMIC_PENDING && !m.retained && !m.provider.failed && m.writes==10);
+    m.now=stop_at+A733_PMIC_PHASE_STALL_US;
+    assert(pmic_model_step(&m)==A733_PMIC_RETAINED && m.retained && m.i2c_held && m.writes==10);
     assert(a733_pmic_result(&m.provider,&q,&s)==A733_PMIC_RETAINED);
     /* A control value other than 0x40 once M_STP clears is an error state. */
     pmic_model_setup(&m);ready(&m);t=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));m.stop_control=0x48;
@@ -341,14 +347,12 @@ static void stop_cases(void)
     assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,1000000,&q)==A733_PMIC_PENDING);
     assert(run(&m,&q,60)==A733_PMIC_RETAINED && m.retained && m.stops==6);
 }
-/* The deadline once per bus phase: each register access costs 1 us and a
- * time read nothing, so a deadline k us after submission falls before the
- * k-th access. A deadline that passes during admission retains the request
- * in the admitting poll, before any transfer write, so a per-tick image does
- * not hold the expired request's I2C mutex until its next poll; one that
- * passes during the transfer retains it after at most three accesses that
- * start at or after the deadline, also inside a poll that advances several
- * phases. */
+/* The client's deadline decides admission only: each register access costs
+ * 1 us and a time read nothing, so a deadline k us after submission falls
+ * before the k-th access. A deadline that passes during admission expires the
+ * request in the admitting poll, before any transfer write, with the I2C mutex
+ * given back and the provider serving the next request; one that passes during
+ * the transfer leaves it to run to its end and complete, the client late. */
 static void deadline_cases(void)
 {
     struct a733_rail_token t;struct a733_pmic_request q;
@@ -363,18 +367,20 @@ static void deadline_cases(void)
         m.access_ns=1000;const uint64_t deadline=m.now+k;m.late_after=deadline;
         assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,deadline,&q)==A733_PMIC_PENDING);
         if(k<=admission) {
-            assert(pmic_model_step(&m)==A733_PMIC_RETAINED && !m.writes && m.late<=admission && m.retained);
-            assert(a733_pmic_result(&m.provider,&q,&(struct a733_pmic_snapshot){0})==A733_PMIC_RETAINED);
+            assert(pmic_model_step(&m)==A733_PMIC_EXPIRED && !m.writes && !m.retained && !m.i2c_held && !m.provider.failed);
+            assert(a733_pmic_result(&m.provider,&q,&(struct a733_pmic_snapshot){0})==A733_PMIC_EXPIRED);
+            assert(a733_pmic_reap(&m.provider,&q)==A733_PMIC_COMPLETE);
+            /* The provider serves the next request. */
+            assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,m.now+1000000,&q)==A733_PMIC_PENDING);
+            assert(run(&m,&q,200)==A733_PMIC_COMPLETE && !m.provider.failed);
             ++admitted;continue;
         }
         const enum a733_pmic_status r=run(&m,&q,200);
-        if(r==A733_PMIC_COMPLETE){assert(m.now<=deadline+1 && !m.late);++completed;continue;}
-        assert(r==A733_PMIC_RETAINED && m.provider.failed);
-        assert(m.writes && m.late<=3);++transferred;
-        if(m.writes && m.late>worst)worst=m.late;
+        assert(r==A733_PMIC_COMPLETE && !m.provider.failed && !m.retained && !m.i2c_held);
+        if(m.late){++transferred;if(m.late>worst)worst=m.late;}else ++completed;
     }
     assert(admitted==admission && transferred>=150 && completed);
-    printf("deadline: %u admission reads; %u deadlines inside admission, %u inside the transfer, at most %u late accesses, %u complete\n",
+    printf("deadline: %u admission reads; %u deadlines inside admission expire, %u inside the transfer complete late (up to %u accesses after), %u complete in time\n",
         admission,admitted,transferred,worst,completed);
 }
 /* Revocation between phases: a clock fault that another core sets while the
@@ -389,15 +395,6 @@ static void revoke(struct pmic_model *m)
     if(!m->in_time_read || revoked || !m->provider.held || ++held_reads<revoke_after)return;
     a733_power_authority_set(&m->rails.authority,A733_POWER_CLOCK_FAULT);
     revoked=1;revoked_writes=m->writes;revoked_reads=m->reads;
-}
-/* The deadline passes after the final STOP wait, at the time read of the
- * publish phase: the only time read with the request active and the I2C
- * mutex already released. */
-static unsigned published_late;
-static void publish_late(struct pmic_model *m)
-{
-    if(!m->in_time_read || m->provider.held || m->provider.active>=A733_PMIC_REQUESTS || published_late)return;
-    m->now=m->provider.deadline;published_late=1;
 }
 static void phase_cases(void)
 {
@@ -416,15 +413,14 @@ static void phase_cases(void)
         assert(m.writes==revoked_writes && m.reads==revoked_reads);
         assert(a733_pmic_result(&m.provider,&q,&s)==A733_PMIC_RETAINED);
     }
-    /* Publication after the deadline is a fault, and the request is not
-     * completed. */
+    /* A provider task that is not scheduled for longer than the stall bound
+     * is not a stuck bus: a late poll that finds each phase finished goes on. */
     pmic_model_setup(&m);ready(&m);t=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));
-    assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,1000000,&q)==A733_PMIC_PENDING);
-    published_late=0;m.concurrent=publish_late;s=(struct a733_pmic_snapshot){.programmed_uv=99};
-    for(unsigned i=0;i<150 && !m.provider.failed && a733_pmic_result(&m.provider,&q,&s)==A733_PMIC_PENDING;++i)
-        pmic_model_step(&m);
-    assert(published_late && m.provider.failed && m.stops==6 && !m.i2c_held && s.programmed_uv==99);
-    assert(a733_pmic_result(&m.provider,&q,&s)==A733_PMIC_RETAINED && s.programmed_uv==99);
+    assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,m.now+1000000,&q)==A733_PMIC_PENDING);
+    for(unsigned i=0;i<200 && a733_pmic_result(&m.provider,&q,&s)==A733_PMIC_PENDING;++i){
+        m.now+=A733_PMIC_PHASE_STALL_US+1000;pmic_model_step(&m);
+    }
+    assert(!m.provider.failed && a733_pmic_result(&m.provider,&q,&s)==A733_PMIC_COMPLETE && s.programmed_uv==3300000);
     /* The STOP spin starts at the time read after the STOP write. With a
      * 25 us byte and a 5 us edge, a spin from the receive phase's write
      * would end before the next poll's quarter bit. */
@@ -443,7 +439,7 @@ static void phase_cases(void)
     const uint64_t stop_spin_us=stop_end-m.stop_read;
     assert(run(&m,&q,20000)==A733_PMIC_COMPLETE && a733_pmic_reap(&m.provider,&q)==A733_PMIC_COMPLETE);
     printf("phases: revocation at each of %u time reads under the I2C mutex stops the transfer before its next access; "
-           "late publication retained; STOP spin ends %llu us after the STOP time read\n",
+           "STOP spin ends %llu us after the STOP time read\n",
            cases,(unsigned long long)stop_spin_us);
 }
 static void rejects_pck_storage_aliases(void)
@@ -638,16 +634,20 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<m.trace_count;++i)assert(m.trace[i].address!=0x0708300c || m.trace[i].value!=0x58);
     assert(a733_pmic_result(&m.provider,&q,&s)==A733_PMIC_RETAINED && s.programmed_uv==99);
     assert(a733_pmic_reap(&m.provider,&q)==A733_PMIC_RETAINED);
-    /* Queued expiry has no bus effects and can be reaped; active expiry cannot. */
+    /* Queued expiry has no bus effects and can be reaped; an admitted request runs to its end. */
     pmic_model_setup(&m);ready(&m);t=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));
     assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,200,&q)==A733_PMIC_PENDING);
     m.now=200;assert(pmic_model_step(&m)==A733_PMIC_EXPIRED && !m.writes);
     assert(a733_pmic_reap(&m.provider,&q)==A733_PMIC_COMPLETE);
-    /* The bus is still busy when the active transfer expires. */
+    /* The bus is still busy when the client's deadline passes: a slow bus that answers is not a stuck one, so the
+     * transfer runs to its end, the client reads its result late and the provider stays ready. */
     m.wire_us=1000;
     assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,300,&q)==A733_PMIC_PENDING);
     assert(pmic_model_step(&m)==A733_PMIC_PENDING);assert(pmic_model_step(&m)==A733_PMIC_PENDING);
-    m.now=300;assert(pmic_model_step(&m)==A733_PMIC_RETAINED && m.retained);
+    m.now=300;assert(pmic_model_step(&m)==A733_PMIC_PENDING && !m.retained && !m.provider.failed);
+    for(unsigned i=0;i<2000 && a733_pmic_result(&m.provider,&q,&s)==A733_PMIC_PENDING;++i){m.now+=100;pmic_model_step(&m);}
+    assert(a733_pmic_result(&m.provider,&q,&s)==A733_PMIC_COMPLETE && !m.provider.failed && !m.i2c_held);
+    assert(a733_pmic_reap(&m.provider,&q)==A733_PMIC_COMPLETE);
     /* Aliased outputs never corrupt the actual provider/registry/rail state. */
     pmic_model_setup(&m);ready(&m);t=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));
     assert(a733_pmic_submit(&m.provider,10,&t,A733_RAIL_DCDC1,1000000,
@@ -675,9 +675,9 @@ int main(int argc,char **argv)
     assert(!a733_pmic_native_address(0x07083018,1) && !a733_pmic_native_address(0x07083314,1) &&
         !a733_pmic_native_address(0x07083014,1));
     stop_cases();deadline_cases();phase_cases();
-    puts("PASS actual PMIC state machine, shared rail borrows, six snapshots, engine exclusion, arbitration and deadline retention, "
-         "late and missing STOP status, STOP control error, line control at the final STOP, deadline per bus phase, "
-         "revocation between phases, deadline at publication, STOP spin from its write");
+    puts("PASS actual PMIC state machine, shared rail borrows, six snapshots, engine exclusion, arbitration, admission expiry and a transfer completing past the client deadline, "
+         "late and missing STOP status, STOP control error, line control at the final STOP, a stuck phase retained at the stall bound, "
+         "revocation between phases, a late poll is no stall, STOP spin from its write");
     return 0;
 }
 #endif

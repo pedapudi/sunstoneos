@@ -772,7 +772,8 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
         return A733_CPU_CLOCK_READY;
     }
     if(c->state==S_RELEASE)return release(c);
-    /* The PMIC provider bounds its requests with the same deadline. Once the
+    /* The PMIC provider expires a queued request at the same deadline and runs
+     * an admitted one to its end, so S_READ and S_WRITTEN wait for it. Once the
      * PLL has been touched, expiry is a fault. Before that, any confirmed
      * voltage covers the present rate, so expiry ends the transition. A
      * lowering whose voltage write completed finishes its ramp wait. */
