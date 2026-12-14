@@ -790,10 +790,10 @@ static void restart_client(void)
             /* Stopped: nothing may run, and the state of the first start is back except the slot's graph. */
             assert(os_npu_stopped() && rt->slot[0].state == NPU_RUNTIME_CLOSED && os_npu_submit(1000000) == 0);
             if (cycle == 2 && getenv("RESTART_COLD")) {
-                os_npu_thermal(0, 0, npu.end, host_time_us());           /* readings withheld: neither ALLOW nor STOP */
+                os_npu_thermal(0, 0, npu.end, host_time_us(), OS_NPU_STOP_UNKNOWN);           /* readings withheld: neither ALLOW nor STOP */
                 assert(os_npu_reopen() == 0 && os_npu_stopped() && !npu.opened);
                 ++restart_cold_refused;
-                os_npu_thermal(1, 0, npu.end, host_time_us());
+                os_npu_thermal(1, 0, npu.end, host_time_us(), OS_NPU_STOP_UNKNOWN);
             }
             const int r = os_npu_reopen();
             if (r != 1) { restart_reopen_result = r; restart_failed = 1; return; }
@@ -852,7 +852,7 @@ static void verify(void *unused)
     for (unsigned waited = 0; !finished && live_value && waited < (long_run ? 2000000u : fault_case ? 30000u : npu.device->runtime.slots > 40 ? 200000u : 5000u); ++waited) {
         if (stop_during_job && !thermal_stop_at && model.running && !model.bootstrap) {
             thermal_stop_at = host_time_us();
-            os_npu_thermal(0, 1, 0, thermal_stop_at);
+            os_npu_thermal(0, 1, 0, thermal_stop_at, OS_NPU_STOP_THERMAL_LEVEL);
         }
         vTaskDelay(pdMS_TO_TICKS(1));
     }
@@ -1063,7 +1063,7 @@ int main(int argc, char **argv)
         assert(os_npu_start() == 1 && npu.bootstrap && npu.client && npu_owner == npu.bootstrap && guarded_task_stacks == 2 &&
                rows_registered == 1);
         assert(!npu.started && !npu.attempted && !npu.device && !start_reached);
-        os_npu_thermal(1, 0, 1000000, 1);
+        os_npu_thermal(1, 0, 1000000, 1, OS_NPU_STOP_UNKNOWN);
         assert(!npu.started && os_npu_retirement_check() == 1);
         printf("PASS case 32: an unopened NPU service touches nothing\n");
         return 0;
@@ -1364,7 +1364,7 @@ int main(int argc, char **argv)
     atomic_init(&npu.gate, npu.initial_deadline << 3);
     npu.started = 1; npu.attempted = 1; npu_opened = 1;
     /* The thermal owner allows work until its first deadline. */
-    os_npu_thermal(1, 0, npu.end, 0);
+    os_npu_thermal(1, 0, npu.end, 0, OS_NPU_STOP_UNKNOWN);
     host_rtos_run(verify, NULL, 6, long_run ? UINT64_C(4000000000) : 30000000);
     return 0;
 }

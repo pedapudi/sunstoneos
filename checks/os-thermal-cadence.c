@@ -43,7 +43,8 @@ static unsigned clock_busy;
 int os_cpu_clock_step(const struct a733_thermal_policy *p){(void)p;++clocks;return 1;}
 int os_cpu_clock_busy(void){return (int)clock_busy;}
 /* The NPU admission window that the step publishes; this model checks the CPU path only. */
-void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now){(void)allow;(void)stop;(void)until;(void)now;}
+void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now,enum os_npu_stop_issuer issuer)
+{(void)allow;(void)stop;(void)until;(void)now;(void)issuer;}
 static uint32_t last_fail_value;
 void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)caller;last_fail_value=value;++failures;}

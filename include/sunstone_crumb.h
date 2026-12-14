@@ -174,6 +174,14 @@
  * byte index <<8 | actual byte; bit31 instead denotes an actual byte length. */
 #define SUNSTONE_CRUMB_NPU_OUTPUT 0x02000000u
 #define SUNSTONE_CRUMB_NPU_OUTPUT_LENGTH 0x80000000u
+/* Site code (bits 11:0 in place of a source line) of the NPU's refusal at its terminal STOP's cutoff (apps/os/npu.c
+ * watch), in the NPU's own record and in the quiesce record of the NPU owner, which keeps the code. FAR:
+ *   bits 31:28 who set the STOP (enum os_npu_stop_issuer, apps/os/npu.h): 1 the stop's QUEUES step for a parked
+ *              application, 2 a stale thermal reading (watch), 3 the startup deadline, 4 the thermal cancel, 5 a CRITICAL
+ *              reading, 6 a reading above NORMAL, 7 the admission expired between readings; 0 not recorded
+ *   bits 27:14 the cutoff the STOP set, in ms after the STOP (at most 16383)
+ *   bits 13:0  the refusal, in ms after the STOP (at most 16383) */
+#define SUNSTONE_CRUMB_NPU_STOP_CUTOFF 0xfffu
 #define SUNSTONE_CRUMB_FAIL_RETURN 0x80000000u /* site flag: caller is a return address */
 #define SUNSTONE_CRUMB_FAIL_SITE(group) (SUNSTONE_CRUMB_FAIL_##group << 12 | ((uint32_t)__LINE__ & 0xfffu))
 /* The address of this statement, for the caller word of a board failure.

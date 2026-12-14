@@ -24,6 +24,10 @@ FAIL_LEVEL = 0xb     # SUNSTONE_CRUMB_FAIL_LEVEL: the first board failure, from 
 FAIL_LEVEL_SECOND = 0xc  # SUNSTONE_CRUMB_FAIL_LEVEL_SECOND: a device failure that followed an application failure
 CUTOFF = 0x73c       # older images' cpu-return fail_cutoff(): no return request before the supervisor's cutoff
 NPU_RETIREMENT_FAILED = 0x75f  # application ss_finish: the NPU retirement wait gave up before the cutoff
+# enum os_npu_stop_issuer of apps/os/npu.h: who set the NPU's terminal STOP (SUNSTONE_CRUMB_NPU_STOP_CUTOFF).
+NPU_STOP_ISSUERS = ('not recorded', 'the stop\'s QUEUES step for a parked application', 'a stale thermal reading',
+                    'the startup deadline', 'the thermal cancel', 'a CRITICAL reading', 'a reading above NORMAL',
+                    'the admission expiring between readings')
 # OS_NPU_STATE_* of apps/os/npu.h, bit by bit (os_npu_retirement_state).
 NPU_RETIREMENT_STATE = ('report not published', 'report not stopped', 'report retains a failure', 'os_npu_stopped false',
                         'SDK closed', 'local stop done', 'active', 'started', 'opened', 'failed', 'runtime failed',
@@ -293,6 +297,11 @@ def board_failure(words, defines, elf):
         record.update(ticket_low_bits=site>>16&511,ticket_bits=9)
         if value&defines['NPU_OUTPUT_LENGTH']:record['output_bytes']=value&0x7fffffff
         else:record.update(output_byte_index=value>>8,output_byte=value&255)
+    if (record['group'] == 'npu' or record.get('source_group') == 'npu') and site & 0xfff == defines['NPU_STOP_CUTOFF']:
+        # The NPU's refusal at its terminal STOP's cutoff (include/sunstone_crumb.h, SUNSTONE_CRUMB_NPU_STOP_CUTOFF): who
+        # set the STOP, its cutoff and the refusal, in ms after the STOP.
+        record['npu_stop'] = {'issuer': NPU_STOP_ISSUERS[value >> 28] if value >> 28 < len(NPU_STOP_ISSUERS) else value >> 28,
+                              'cutoff_ms': value >> 14 & 0x3fff, 'refusal_ms': value & 0x3fff}
     if record['group'] == 'thermal' and value >> 31:
         # apps/os/thermal.c critical_reading(): the reading behind a CRITICAL stop.
         record['thermal_reading'] = {'channel': value >> 24 & 7, 'celsius': (value & 0xffffff) / 1000,
@@ -663,6 +672,9 @@ def decode(words, epoch, elf=None):
         if 'usb0_guard' in f:
             text += (f"; USB0 guard {f['usb0_guard']}, provider step {f['provider_step']}, "
                      f"rail index {f['rail_index']}, result {f['provider_result']}")
+        if 'npu_stop' in f:
+            text += (f"; NPU STOP cutoff passed: STOP by {f['npu_stop']['issuer']}, cutoff {f['npu_stop']['cutoff_ms']} ms "
+                     f"and refusal {f['npu_stop']['refusal_ms']} ms after the STOP")
         if 'register_offset' in f:
             text += f"; register offset {f['register_offset']}"
         if 'startup_stage' in f:

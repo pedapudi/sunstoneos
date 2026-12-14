@@ -58,6 +58,9 @@ static struct os_npu_application {
     /* The deadline of the transition under way: a CLOSE's local stop, or a restart and its OPEN (zero when none). The client
      * sets it, the bootstrap clears it when the stop or the restart completes; watch() fails the NPU at it. */
     atomic_uint_fast64_t transition_by;
+    /* When the terminal STOP was set and by whom (os_npu_thermal), for the record of a refusal at its cutoff. */
+    atomic_uint_fast64_t stop_at;
+    atomic_uint stop_issuer;
     /* A restart the client asks for (os_npu_reopen) and the bootstrap's answer. */
     atomic_uint restart;
     uint64_t initial_deadline,end;
@@ -180,7 +183,7 @@ static enum os_quiesce_result npu_quiesce_step(struct os_quiesce *q)
      * outstanding completion, which is why a cooperating application used to close its producer itself. The cutoff is
      * the stop's own QUEUES deadline (end, os_stop_deadline_us). A finished application closed it in ss_finish. */
     uint64_t now;
-    if(os_application_stopped&&os_application_stopped()&&!os_application_finished()&&clock_now(&now))os_npu_thermal(0,1,0,now);
+    if(os_application_stopped&&os_application_stopped()&&!os_application_finished()&&clock_now(&now))os_npu_thermal(0,1,0,now,OS_NPU_STOP_QUEUES);
     return os_quiesce_result(q);
 }
 static struct os_quiesce npu_quiesce={.owner=OS_QUIESCE_NPU,
@@ -296,7 +299,7 @@ static int live(void)
 {return npu.started&&board_live(NULL)&&!atomic_load_explicit(&npu.failed,memory_order_acquire);}
 static uint64_t capped(uint64_t now)
 {const uint64_t last=end();return now>last||last-now<5000000?last:now+5000000;}
-void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now)
+void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now,enum os_npu_stop_issuer issuer)
 {
     if(!npu.started)return;
     uint64_t old=atomic_load_explicit(&npu.gate,memory_order_acquire),next;
@@ -307,6 +310,8 @@ void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now)
         next=(end<<3)|(old&ACCEPTED)|(stop?STOP:allow?ALLOW:0);
     } while(!atomic_compare_exchange_weak_explicit(&npu.gate,&old,next,memory_order_acq_rel,memory_order_acquire));
     if(!((old^next)&(STOP|ALLOW)))return;
+    if(stop){atomic_store_explicit(&npu.stop_at,now,memory_order_relaxed);
+        atomic_store_explicit(&npu.stop_issuer,issuer,memory_order_release);}
     /* Fresh readings update admission time. Policy changes wake the owners.
      * A terminal STOP also wakes the worker to drain an outstanding job. */
     if(stop&&npu.device)npu_service_runtime_stop(&RT.service,next>>3);
@@ -329,11 +334,21 @@ static int claim(void)
     }
     return 0;
 }
-#define WATCH_REFUSE(want,got) do { \
-    *why=(struct watch_failure){.line=__LINE__,.expected=(uint64_t)(want),.observed=(uint64_t)(got), \
+/* The refusal at the STOP's cutoff: its value names the STOP's issuer, its cutoff and the refusal in ms after the
+ * STOP (SUNSTONE_CRUMB_NPU_STOP_CUTOFF). */
+static uint32_t stop_cutoff_value(uint64_t now,uint64_t cutoff)
+{
+    const unsigned issuer=atomic_load_explicit(&npu.stop_issuer,memory_order_acquire);
+    const uint64_t at=atomic_load_explicit(&npu.stop_at,memory_order_relaxed);
+    const uint64_t granted=cutoff>at?(cutoff-at)/1000:0,after=now>at?(now-at)/1000:0;
+    return (uint32_t)(issuer&15)<<28|(uint32_t)(granted<16383?granted:16383)<<14|(uint32_t)(after<16383?after:16383);
+}
+#define WATCH_REFUSE_AT(site,want,got) do { \
+    *why=(struct watch_failure){.line=(site),.expected=(uint64_t)(want),.observed=(uint64_t)(got), \
         .now=sampled,.end=end(),.gate=gate_sampled?word:atomic_load_explicit(&npu.gate,memory_order_acquire), \
         .where=SUNSTONE_CRUMB_HERE()};return 0; \
 } while(0)
+#define WATCH_REFUSE(want,got) WATCH_REFUSE_AT(__LINE__,want,got)
 static int watch(uint64_t *now,struct watch_failure *why)
 {
     uint64_t sampled=0,word=0;unsigned gate_sampled=0;
@@ -347,15 +362,16 @@ static int watch(uint64_t *now,struct watch_failure *why)
     word=atomic_load_explicit(&npu.gate,memory_order_acquire);gate_sampled=1;
     const uint64_t until=word>>3;
     if(!(word&STOP)&&*now>=until&&*now-until>=4000000) {
-        os_npu_thermal(0,1,0,*now);
+        os_npu_thermal(0,1,0,*now,OS_NPU_STOP_STALE);
         word=atomic_load_explicit(&npu.gate,memory_order_acquire);
     }
-    if((word&STOP)&&*now>=word>>3)WATCH_REFUSE(word>>3,*now);
+    if((word&STOP)&&*now>=word>>3)WATCH_REFUSE_AT(SUNSTONE_CRUMB_NPU_STOP_CUTOFF,word>>3,stop_cutoff_value(*now,word>>3));
     const uint64_t transition=atomic_load_explicit(&npu.transition_by,memory_order_acquire);
     if(transition&&*now>=transition)WATCH_REFUSE(transition,*now);
     return 1;
 }
 #undef WATCH_REFUSE
+#undef WATCH_REFUSE_AT
 static int progress(uint64_t *now)
 {
     struct watch_failure why;
@@ -773,7 +789,7 @@ static void bootstrap(void *unused)
         uint64_t now;struct watch_failure why;
         if(!watch(&now,&why)){(void)fail_watch(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,&why);goto failed;}
         if(!begun) {
-            if(now>=npu.initial_deadline)os_npu_thermal(0,1,0,now);
+            if(now>=npu.initial_deadline)os_npu_thermal(0,1,0,now,OS_NPU_STOP_STARTUP);
             if(os_npu_stopping()) {
                 /* No startup step or activation has occurred; nothing can restart it. The thermal policy refused the
                  * start, so the open fails. */

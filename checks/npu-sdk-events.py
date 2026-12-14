@@ -2,6 +2,7 @@
 """Check NPU mailbox wakeups, SDK dispatch, malformed-metadata refusal and idle health without hardware."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,32 @@ CHECK_INPUTS = [
     'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/npu-client.c', 'checks/npu-sdk-host.c',
     'checks/npu-sdk-interleave.c', 'checks/npu-sdk-event.c', 'checks/npu-sdk-metadata.c',
     'checks/os-npu-sdk-events.c', 'checks/os-npu-health-events.c', 'checks/npu-queue-unlinked.c',
+    'include/sunstone_crumb.h', 'tools/a733-crumbs.py',
 ]
+ISSUERS = ('the stop\'s QUEUES step for a parked application', 'a stale thermal reading', 'the startup deadline',
+           'the thermal cancel', 'a CRITICAL reading', 'a reading above NORMAL', 'the admission expiring between readings')
+
+
+def decode_stop_cutoff(log):
+    """The health case's refusals at a terminal STOP's cutoff, one per issuer, decoded by tools/a733-crumbs.py from the RTC
+    words they would leave: the NPU's own record (a request site) and the quiesce record of the NPU owner in a stop."""
+    spec = importlib.util.spec_from_file_location('crumbs', ROOT / 'tools/a733-crumbs.py')
+    crumbs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(crumbs)
+    defines, _ = crumbs.header()
+    lines = [line.split() for line in log.splitlines() if line.startswith('STOP-CUTOFF ')]
+    assert [int(f[2]) for f in lines] == list(range(1, 8)), lines
+    for fields in lines:
+        issuer, code, value = int(fields[2]), int(fields[4], 16), int(fields[6], 16)
+        assert code == defines['NPU_STOP_CUTOFF']
+        own = defines['FAIL_NPU'] << 12 | code | defines['NPU_REQUEST']
+        held = (own & 0x80000fff) | defines['FAIL_QUIESCE'] << 12 | defines['QUIESCE_NPU'] << 16 | defines['FAIL_NPU'] << 24
+        for site, group in ((own, 'npu'), (held, 'quiesce')):
+            record = crumbs.board_failure({'fault': 0xfa0b0000, 'esr': site, 'elr': 0x41001234, 'far': value}, defines, None)
+            assert record['group'] == group, record
+            assert record['npu_stop'] == {'issuer': ISSUERS[issuer - 1], 'cutoff_ms': 5000, 'refusal_ms': 5000 + issuer}, record
+    return len(lines)
+
 
 
 def sha(path):
@@ -85,6 +111,8 @@ def main():
             continue
         run(f'case-{index}-{name}', [output / name, *arguments])
     count = sum(name in sources for name, unused in cases)
+    if 'health' in sources:
+        count += decode_stop_cutoff((output / f'case-{len(cases) - 1}-health.log').read_text())
     record = {'passed': True, 'physical_access': False, 'cases': count,
               'inputs': {str(path): sha(path) for path in sorted(dependencies)},
               'tools': {str(path): sha(path) for path in (args.cc.resolve(), Path(sys.executable).resolve())},
