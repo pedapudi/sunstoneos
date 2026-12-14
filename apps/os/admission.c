@@ -122,6 +122,8 @@ int os_session_valid(const struct os_session *s)
             return 0;
         for(unsigned i=0;i<4;++i)if(n->owner==owners[i])return 0;
         if(n->pck_client==OS_GPU_CLIENT||n->owner==OS_GPU_FIRMWARE_OWNER||n->owner==OS_GPU_SESSION_OWNER)return 0;
+        /* Beside live I2S capture, each of the two providers keeps its own owner identity. */
+        if((s->granted&OS_GRANT_AUDIO)&&n->owner==s->audio.dma.owner)return 0;
     }
     if(s->granted&OS_GRANT_DMA){
         /* The RAM-copy service's DMA0 handoff: its channels routed to the CPU, the recovery the admitted lifetime

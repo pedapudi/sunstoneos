@@ -179,6 +179,10 @@ def main():
     for lifetime in (1, 2):
         assert not rows[lifetime][npu | grants['RADIO']][1], lifetime
         assert rows[lifetime][npu | station][1], lifetime
+    # The NPU and live I2S capture share no hardware: the NPU has its own clock client, interrupt and pool, and the I2S
+    # stream has DMA0 and its pins. They are admitted together in every lifetime that admits each.
+    for lifetime in (1, 2):
+        assert not rows[lifetime][npu | grants['AUDIO']][1], lifetime
     # The grant bits are distinct, one per row, and every record names a grant. The supervised ids follow the application
     # (5) in row order, every row's grant is a set of declared grants, and every service has its id in every image.
     assert len(grants) == len(set(grants.values())) and all(b and not b & (b - 1) for b in grants.values()), grants

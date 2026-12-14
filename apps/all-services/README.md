@@ -114,6 +114,8 @@ tools/boot-slots.py plan --allocation ALLOC --card-image CARD_IMAGE --image CARD
   It must hold the lock `~/.cache/sunstoneos/locks/bluetooth-peer.lock` for its whole run.
 - The LAN echo peer: `host.py serve-peer lan-peer.bin --seconds S --out peer.json`. It echoes only datagrams that carry
   the run's token, and it records counts without any address.
+  It must hold an exclusive lock on `~/.cache/sunstoneos/locks/lan-peer.lock` for its whole run: a card boot's peer
+  pairs with the first board request in a time window, so two peers at once can pair with each other's board.
 - A USB mass-storage device on the USB host port, when the session grants `usb-storage`. The application reads it and
   never writes it.
 
@@ -125,8 +127,6 @@ configuration has `--read-back` and no other input returns that file and runs no
 
 ## What is missing
 
-- The image's admission refuses the NPU beside I2S capture in every lifetime (`apps/os/grants.c:64`). A session with
-  `--npu` and `--device audio-i2s` stops at `session_decode (service)`.
 - The image's admission refuses the NPU beside the Wi-Fi station in every lifetime (`apps/os/grants.c:69`).
   `tools/session.py:493` refuses the same combination earlier.
 - `tools/session.py` writes no RAM-copy (DMA) record (`tools/session.py:38`). Without that record the image constructs
