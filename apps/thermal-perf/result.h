@@ -6,12 +6,16 @@
 #define THERMAL_PERF_MAGIC "THRMPF01"
 #define HEAT_WORKERS 6
 #define HEAT_MASK 0xbeu /* CPUs 1 through 5 and 7; 0 owns services and 6 runs the observer. */
-#define CPU_PASSIVE_MC 44000
-#define CPU_CLEAR_MC 42000
+/* After the heat: 20 s for natural cooling through the 2 C hysteresis and the restore to top (the slowest recorded
+ * cooling, -0.34 C/s, crosses 2 C in about 6 s), then 2 s to join the workers and report. The heat runs until the
+ * session's finish time less these. */
+#define COOL_US 20000000u
+#define JOIN_US 2000000u
 
 enum thermal_step { TOP_BEFORE, PASSIVE, MIDDLE, CLEARED, TOP_AFTER, STEP_COUNT };
+/* SOAKED: the heat ran for the whole session without a passive crossing; the clocks stayed at top. */
 enum trial_status { COMPLETE, CLOCK_LINE, UNAVAILABLE, START_TIMEOUT, HEAT_TIMEOUT,
-                    COOL_TIMEOUT, JOIN_TIMEOUT, WORK_ERROR, NO_BUDGET };
+                    COOL_TIMEOUT, JOIN_TIMEOUT, WORK_ERROR, NO_BUDGET, SOAKED };
 
 struct observed_point { uint32_t little_mhz, big_mhz, little_mv, big_mv, transitions, dsu_mhz; };
 struct trial_sample {

@@ -157,8 +157,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb0-hold")
   # Holds a bounded session while the host runs OS commands over USB0 (apps/usb0-hold/main.c).
   include("${SUNSTONE_SOURCE_ROOT}/apps/usb0-hold/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "thermal-perf")
-  # Exercise real heat with the return profile's 70 C CPU protection enabled.
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_THERMAL_PERF_PASSIVE_MC=44000)
+  # Real heat against the session's trips (the vendor's 90 C passive and 110 C critical). The 2026-12-11 step
+  # qualification lowered the CPU passive trip to 44 C, because the heat could not reach 90 C in its 8 s window; give
+  # -DSUNSTONE_THERMAL_PERF_PASSIVE_MC=44000 to repeat it.
+  set(SUNSTONE_THERMAL_PERF_PASSIVE_MC "" CACHE STRING "thermal-perf only: a lowered CPU passive trip in millicelsius")
+  if(SUNSTONE_THERMAL_PERF_PASSIVE_MC)
+    target_compile_definitions(sunstone-a733-os-core PRIVATE
+      SUNSTONE_THERMAL_PERF_PASSIVE_MC=${SUNSTONE_THERMAL_PERF_PASSIVE_MC})
+  endif()
   include("${SUNSTONE_SOURCE_ROOT}/apps/thermal-perf/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "esp-flash")
   if(NOT SUNSTONE_A733_OS_USB_CLASSES)
