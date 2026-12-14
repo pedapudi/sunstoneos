@@ -20,6 +20,8 @@
 
 extern uint16_t os_large_gpu_asid(void);
 extern int os_gpu_vulkan_admit(void);
+/* The bound of one request the OS's GPU owner gives (apps/os/gpu.c): 0 when the GPU cannot take requests from this
+ * task. A wait's own bound is the caller's timeout (ss_gpu_vk_wait). */
 extern uint64_t os_gpu_vulkan_deadline(void);
 
 struct space {
@@ -918,8 +920,6 @@ int ss_gpu_vk_wait(const struct ss_gpu_vk_request *q, uint64_t absolute_timeout_
         struct ss_gpu_vk_reply reply;
         int status = ss_gpu_vk_call(q, &reply);
         if (status != SS_GPU_VK_PENDING) return status;
-        uint64_t session = os_gpu_vulkan_deadline();
-        if (session < end) end = session;
         if (sunstone_deadline_now_us() >= end) return SS_GPU_VK_TIMEOUT;
         struct pvr_gpu_service *s = vk.r->service;
         const uint64_t seq = pvr_gpu_service_event_sequence(s);
