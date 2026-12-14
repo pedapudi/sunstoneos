@@ -40,6 +40,9 @@ struct a733_typec_native {
      * 1 authority, 2 pins held, 3 register lock, 4 S_TWI1 gate and reset, 5 APBS1 and oscillator, 6 divider, 7 gate and
      * reset release and controller reset values, 8 controller init), diagnostics. */
     uint32_t check_address,check_value;unsigned fault_point;
+    /* APBS1 and the oscillator word as preparation found them, S_TWI1's line control and status right after its reset,
+     * and the bus clears preparation issued: diagnostics. */
+    uint32_t apbs1_found,oscillator_found,lcr_found,stat_found;unsigned bus_clears;
     unsigned stage,index,held,bus_fault,setup_fault,power_fault,enable_issued,stop_phase,irq_enabled;
     /* Why the power task first stopped the source, a diagnostic: 1 ownership not confirmed (BUSY or lost), 2 INT_N
      * low while VBUS was on, 3 the provider's progress or power deadline lapsed, 4 the provider revoked or another
