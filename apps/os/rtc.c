@@ -315,7 +315,8 @@ void os_rtc_task(void *unused)
      * seconds, and the RC's are about 1.19 s (docs/status/buses-rtc.md), so on the RC 10 minutes would be about 12 to
      * 14. The RTC domain keeps the selection across watchdog resets, so after the first boot of a power epoch the open
      * finds the crystal already selected. The device closes again at once and an application opens it as before. */
-    if(atomic_load(&rtc.dev.phase)==OS_DEVICE_CLOSED&&do_open()==1){
+    static int selected_at_start;
+    if(!selected_at_start&&(selected_at_start=1)&&atomic_load(&rtc.dev.phase)==OS_DEVICE_CLOSED&&do_open()==1){
         if(a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)!=A733_CLOCK_OK)fail(9);
         else{
             (void)os_device_close_begin(&rtc.dev);
