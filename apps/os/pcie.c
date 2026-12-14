@@ -19,7 +19,8 @@
  * 600 MHz outputs, the SERDES AHB and MBUS gates, and power domain 7 (USB/PCIe) on with its PCK bus clock, as boot
  * leaves them for the USB2 host as well. The SERDES clock and reset are common to every SERDES user: the port adopts
  * them at 100 MHz, or, after a FEL boot where nothing has set them, sets them under an exclusive lease as the USB2 host
- * does. No rail is written: the supplies are the boot-on PMIC outputs (docs/os-device-services.md).
+ * does. No rail is written: the port reads back the PD bank's supply (BLDO2) and holds it shared while open, and drives
+ * the carrier's slot power enable (PD23) on before the PHY starts and off after PERST# at close.
  *
  * For a driver of the device (apps/os/nvme.c, through apps/os/pcie.h) the port places memory BARs in its memory window
  * and delivers the device's INTx: the root port receives the Assert_INTx message, the SII block sets the pin's status
@@ -35,6 +36,7 @@
 #include "a733_clock_reference.h"
 #include "a733_pcie_phy.h"
 #include "a733_pins.h"
+#include "a733_rail_leases.h"
 #include <stdatomic.h>
 
 #define B(n) (UINT32_C(1)<<(n))
@@ -80,32 +82,55 @@
 #define ATU_MEM 0u
 #define BUS1 UINT32_C(0x01000000)    /* bus 1, device 0: the device directly behind the port */
 #define PERST 22u                    /* PD22, active low */
+/* PD23 drives PCIE_PWREN_H (schematic v1.2 sheet 9, the PD23 ball P2 net, schematic-v1.2.txt line 1140) to pin 13 of the
+ * FPC connector (sheet 16, line 1936): the carrier's slot power enable, active high as its _H suffix names it. The
+ * board has no switch of its own on the connector's 5 V pins 1 and 2. */
+#define PWREN 23u
+/* VCC-PD, the supply of the PD bank that drives PERST# and PCIE_PWREN_H, is BLDO2 at 1.8 V (schematic v1.2 sheet 2,
+ * power sequence: "VCC-PD/VCC-LVDS0/VCC-PJ/VCC18-LCD BLDO2(0.5A) 1.8V"). The A733 datasheet V0.93 Table 5-2 gives VCC-PD
+ * 1.8 V typical with its minimum and maximum TBD, so the programmed setpoint must equal 1.8 V. BLDO1, which the vendor
+ * device tree names pcie1v8, supplies VCC-PE/VCC-PK/VCC-MCSI on this board (same sheet) and nothing of the port. The
+ * COMB1 PHY's pins are all on VDD-SYS (datasheet Table 4-21), DCDC2, which the whole system runs on. */
+#define PD_RAIL A733_RAIL_BLDO2
+#define PD_RAIL_UV 1800000u
 #define TARGET_SPEED 3u              /* max-link-speed = <3> (sun60iw2p1.dtsi pcie@6000000) */
 #define OWNER_ID UINT64_C(0x5043494500000001)  /* "PCIE" */
 #define SHARED (A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC|A733_CLOCK_SERDES_COMMON|A733_CLOCK_USB_PCIE_DOMAIN)
 #define EXCLUSIVE (A733_CLOCK_PCIE0|A733_CLOCK_COMB1)
 /* PCIe CEM T_PVPERL and the vendor U-Boot (pcie_sunxi_rc.c: 100 ms with PERST# low after the PHY): the reference clock
- * and power are stable for 100 ms before PERST# rises. PCIe Base 6.6.1: 100 ms after link training before the first
+ * and power are stable for 100 ms before PERST# rises; here 100 ms after both the slot power enable and the PLL lock.
+ * The carrier's own supply ramp after PCIE_PWREN_H rises is not known (no carrier schematic) and is assumed to be
+ * inside those 100 ms. PCIe Base 6.6.1: 100 ms after link training before the first
  * configuration request (a port above 5 GT/s), and 1 s after reset for the device to become ready. */
 #define PERST_HOLD_US 100000u
 #define CONFIG_WAIT_US 100000u
 #define READY_US 1000000u
-/* The PLL lock and the iATU enable have no specified time. The vendor waits for the lock without a bound and for the
- * iATU enable 20 x 1 ms (pcie-sunxi-rc.c sunxi_pcie_prog_outbound_atu); 20 ms bounds both here. It is a guess far above
- * what either should take, not a measurement: pll_lock_us records each open's lock time for the first board run. */
-#define SETTLE_BOUND_US 20000u
+/* The PHY sets its lock bit when its start-up state machine has run its timers, which the table programs (names from
+ * the vendor's COMB0 sequence, sunxi-cadence-combophy.c): SSM_BIAS 0x1a (phy+0x44), BGCAL init and iteration 0x82 each
+ * (+0xc8, +0xca), IBCAL 0x1a (+0xe8), PLLSM0 pre-lock 0x34 (+0x54) and lock 0xda (+0x58): 582 counts. The count clock
+ * is not documented. In the Linux Cadence Torrent tables the same timers scale with the reference up to about 25 MHz
+ * (SSM_BIAS 0x14 at 19.2 MHz, 0x19 at 25 MHz: one microsecond) and a faster reference is divided down, so a count here
+ * is about 40 ns (100 MHz / 4) and the lock about 23 us after the PHY's resets release. The bound is 1 ms, about 40
+ * times that, because the count clock is inferred: moderate confidence in the 23 us, high confidence that a healthy PHY
+ * locks within 1 ms. pll_lock_us records every open's lock time. */
+#define PLL_LOCK_BOUND_US 1000u
+/* The iATU enable reads back within the vendor's bound, 20 x 1 ms (pcie-sunxi-rc.c sunxi_pcie_prog_outbound_atu,
+ * LINK_WAIT_MAX_RETRIE and WAIT_ATU in pcie-sunxi.h). */
+#define ATU_BOUND_US 20000u
 /* The first check interval of settled: the vendor's PHY lock poll step (udelay(100)), a choice of theirs. */
 #define FIRST_STEP_US 100u
 
 enum fault { F_NONE, F_PARENT, F_CLOCK, F_SERDES, F_PINS, F_RESET, F_PHY, F_ROOT, F_ATU, F_READY, F_CLOSE, F_BAR, F_GIC,
-    F_BUSY };
+    F_BUSY, F_RAIL };
 struct os_owner os_pcie_owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(pcie, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
 static struct {
     struct a733_clock_token clock;
-    struct a733_pin_lease_banked perst;
+    struct a733_pin_lease_banked perst;   /* PD22 PERST# and PD23 PCIE_PWREN_H */
+    struct a733_rail_token rail;
+    uint64_t powered_at, locked_at;
     struct ss_pcie_info info;
     unsigned open, cfg_function;
     uint32_t next_bar, intx;
@@ -189,7 +214,9 @@ static int hold_reset(void)
         os_owner_wr(SII_MASK,0);
         os_owner_wr(LTSSM,os_owner_rd(LTSSM)&~1u);
     }
-    if(port.perst.id&&!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),0)){note(F_PINS,1);return 0;}
+    /* PERST# asserted, then the slot's power off (CEM: PERST# goes low before the power leaves its tolerance). */
+    if(port.perst.id&&(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),0)||
+                       !os_owner_pins_write(&port.perst,A733_PIN_D,B(PWREN),0))){note(F_PINS,1);return 0;}
     if((os_owner_rd(SUBSYS_PCIE)&(7u<<16))==(7u<<16)){
         os_owner_wr(COMB1_TOP,os_owner_rd(COMB1_TOP)&~1u);
         os_owner_wr(COMB1_TOP+0x100,os_owner_rd(COMB1_TOP+0x100)&~1u);
@@ -203,6 +230,7 @@ static int stop(void)
     if(port.clock.id&&!hold_reset())ok=0;
     if(!os_owner_pins_release(&port.perst)){note(F_CLOSE,1);ok=0;}
     if(!os_owner_clock_release(&port.clock)){note(F_CLOSE,2);ok=0;}
+    if(!os_owner_rail_release(&port.rail)){note(F_CLOSE,3);ok=0;}
     return ok;
 }
 
@@ -231,9 +259,10 @@ static int bring_up(void)
     os_owner_wr(COMB1_PIPE,1);
     const uint64_t started=os_owner_now_us();
     for(unsigned i=0;i<a733_pcie_phy_sequence_count;++i)phy_write(&a733_pcie_phy_sequence[i]);
-    if(!os_pcie_settled(A733_PCIE_PHY_LOCK,1,1,os_owner_now_us()+SETTLE_BOUND_US)){
+    if(!os_pcie_settled(A733_PCIE_PHY_LOCK,1,1,os_owner_now_us()+PLL_LOCK_BOUND_US)){
         note(F_PHY,os_owner_rd(A733_PCIE_PHY_LOCK));return 0;}
-    port.info.pll_lock_us=(uint32_t)(os_owner_now_us()-started);
+    port.locked_at=os_owner_now_us();
+    port.info.pll_lock_us=(uint32_t)(port.locked_at-started);
     for(unsigned i=0;i<a733_pcie_phy_finish_count;++i)phy_write(&a733_pcie_phy_finish[i]);
     return 1;
 }
@@ -282,7 +311,7 @@ static int atu(unsigned r,uint32_t type,uint32_t cpu,uint32_t bytes,uint32_t tar
     os_owner_wr(a+8,cpu);os_owner_wr(a+12,0);os_owner_wr(a+16,cpu+bytes-1u);
     os_owner_wr(a+20,target);os_owner_wr(a+24,0);os_owner_wr(a,type);
     os_owner_wr(a+4,ATU_ENABLE);
-    if(os_pcie_settled(a+4,ATU_ENABLE,ATU_ENABLE,os_owner_now_us()+SETTLE_BOUND_US))return 1;
+    if(os_pcie_settled(a+4,ATU_ENABLE,ATU_ENABLE,os_owner_now_us()+ATU_BOUND_US))return 1;
     note(F_ATU,r);return 0;
 }
 static int config_target(unsigned function)
@@ -296,13 +325,24 @@ int os_pcie_port_open(void)
 {
     if(!stop())return -1;
     port.info=(struct ss_pcie_info){0};
-    if(!parents()||!take_clock()){(void)stop();return -1;}
-    /* PD22 a GPIO output driving 0: PERST# asserted, whatever an earlier stage left. */
-    const struct a733_pin_request_banked perst={.bank=A733_PIN_D,.pin=PERST,.desired={1,0,1},.output_value=0};
+    if(!parents()){(void)stop();return -1;}
+    /* The PD bank's supply, held shared while the port is open, before anything drives the slot. */
+    unsigned enabled=0;uint32_t uv=0;
+    if(!os_owner_rail(OWNER_ID,PD_RAIL,&port.rail,&enabled,&uv)){note(F_RAIL,0);(void)stop();return -1;}
+    if(!enabled||uv!=PD_RAIL_UV){note(F_RAIL,enabled?uv:1u);(void)stop();return -1;}
+    if(!take_clock()){(void)stop();return -1;}
+    /* PD22 and PD23 GPIO outputs driving 0: PERST# asserted and the slot unpowered, whatever an earlier stage left. */
+    const struct a733_pin_request_banked pins[2]={
+        {.bank=A733_PIN_D,.pin=PERST,.desired={1,0,1},.output_value=0},
+        {.bank=A733_PIN_D,.pin=PWREN,.desired={1,0,1},.output_value=0}};
     int retained=0;
-    if(!os_owner_pins(OWNER_ID,&perst,1,&port.perst,&retained)){note(F_PINS,(uint32_t)retained);(void)stop();return -1;}
-    if(!hold_reset()||!bring_up()||!root_setup()){(void)stop();return -1;}
-    os_owner_sleep_us(PERST_HOLD_US);
+    if(!os_owner_pins(OWNER_ID,pins,2,&port.perst,&retained)){note(F_PINS,(uint32_t)retained);(void)stop();return -1;}
+    if(!hold_reset()){(void)stop();return -1;}
+    if(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PWREN),B(PWREN))){note(F_PINS,3);(void)stop();return -1;}
+    port.powered_at=os_owner_now_us();
+    if(!bring_up()||!root_setup()){(void)stop();return -1;}
+    const uint64_t hold_from=port.powered_at>port.locked_at?port.powered_at:port.locked_at;
+    if(os_owner_now_us()<hold_from+PERST_HOLD_US)os_owner_sleep_us(hold_from+PERST_HOLD_US-os_owner_now_us());
     if(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),B(PERST))){note(F_PINS,2);(void)stop();return -1;}
     const uint64_t released=os_owner_now_us();
     os_owner_wr(LTSSM,os_owner_rd(LTSSM)|1u);
@@ -409,11 +449,11 @@ static void pcie_task(void *unused)
     os_owner_serve(&os_pcie_owner);
 }
 int os_pcie_task_privileged(void (*entry)(void *),void *context){return !context&&entry==pcie_task;}
-/* PD22, PERST# of the FPC connector (schematic v1.2 sheets 9 and 16): the one pin the port drives. */
+/* PD22 PERST# and PD23 PCIE_PWREN_H of the FPC connector (schematic v1.2 sheets 9 and 16): the pins the port drives. */
 int os_pcie_pins(struct a733_pin_handoff *pins)
 {
     if(!pins)return 0;
-    pins->authorized[A733_PIN_D]|=B(PERST);
+    pins->authorized[A733_PIN_D]|=B(PERST)|B(PWREN);
     return 1;
 }
 int os_pcie_start(void)

@@ -7,6 +7,7 @@
 #include "a733_gpu_resources.h"
 #include "a733_mmio.h"
 #include "a733_platform_locks.h"
+#include "a733_pmic.h"
 #include "a733_power_domains.h"
 #include "a733_pins.h"
 #include "sunstone_deadline.h"
@@ -145,6 +146,66 @@ int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,
         const enum a733_pins_result r=a733_pins_write_outputs(&providers.shared.pins,lease,bank,mask,levels,limit);
         if(r==A733_PINS_OK)return 1;
         if(r!=A733_PINS_BUSY||lease_now()>=limit)return 0;
+        os_owner_sleep_us(50);
+    }
+}
+/* The rail registry refuses with BUSY while another owner's change is in progress, bounded as os_owner_clock's
+ * retries. The snapshot is bounded by the budget the power owner allows its own supply verification, which is the same
+ * PMIC read (A733_POWER_SUPPLY_BUDGET_US), plus one service tick; the PMIC provider gives no completion notification,
+ * so the result is checked at doubling intervals from 100 us. */
+int os_owner_rail(uint64_t owner_id,unsigned rail,struct a733_rail_token *lease,unsigned *enabled,uint32_t *uv)
+{
+    if(!lease||!enabled||!uv||rail>=A733_RAIL_COUNT)return 0;
+    const uint64_t limit=lease_now()+50000;
+    while(!lease->id){
+        const enum a733_rail_result r=a733_rail_acquire(&providers.shared.rails,owner_id,A733_RAIL_BIT(rail),0,
+            OS_NO_DEADLINE_US,lease);
+        if(r==A733_RAIL_READY||r==A733_RAIL_PENDING)break;
+        *lease=(struct a733_rail_token){0};
+        if(r!=A733_RAIL_BUSY||lease_now()>=limit)return 0;
+        os_owner_sleep_us(50);
+    }
+    for(;;){
+        const enum a733_rail_result r=a733_rail_poll(&providers.shared.rails,lease);
+        if(r==A733_RAIL_READY)break;
+        if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||lease_now()>=limit)return 0;
+        os_owner_sleep_us(50);
+    }
+    const uint64_t deadline=lease_now()+A733_POWER_SUPPLY_BUDGET_US+providers.domains.config.tick_us;
+    struct a733_pmic_request request={0};
+    for(;;){
+        const enum a733_pmic_status s=a733_pmic_submit(&providers.shared.pmic,owner_id,lease,(enum a733_rail)rail,
+            deadline,&request);
+        if(s==A733_PMIC_PENDING&&request.id)break;
+        if(s!=A733_PMIC_BUSY||lease_now()>=deadline)return 0;
+        os_owner_sleep_us(50);
+    }
+    struct a733_pmic_snapshot shot={0};
+    enum a733_pmic_status s;
+    for(uint64_t step=100;;step*=2){
+        s=a733_pmic_result(&providers.shared.pmic,&request,&shot);
+        if((s!=A733_PMIC_PENDING&&s!=A733_PMIC_BUSY)||lease_now()>=deadline)break;
+        os_owner_sleep_us(step);
+    }
+    /* A request that is not reaped stays the provider's, and with it the lease (a733_pmic.h). */
+    for(;;){
+        const enum a733_pmic_status r=a733_pmic_reap(&providers.shared.pmic,&request);
+        if(r==A733_PMIC_COMPLETE)break;
+        if(r!=A733_PMIC_BUSY||lease_now()>=deadline+50000)return 0;
+        os_owner_sleep_us(50);
+    }
+    if(s!=A733_PMIC_COMPLETE||shot.rail!=(enum a733_rail)rail||!shot.decoded)return 0;
+    *enabled=shot.enabled;*uv=shot.programmed_uv;
+    return 1;
+}
+int os_owner_rail_release(struct a733_rail_token *lease)
+{
+    if(!lease||!lease->id)return 1;
+    const uint64_t limit=lease_now()+50000;
+    for(;;){
+        const enum a733_rail_result r=a733_rail_release(&providers.shared.rails,lease,OS_NO_DEADLINE_US);
+        if(r==A733_RAIL_READY){*lease=(struct a733_rail_token){0};return 1;}
+        if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||lease_now()>=limit)return 0;
         os_owner_sleep_us(50);
     }
 }

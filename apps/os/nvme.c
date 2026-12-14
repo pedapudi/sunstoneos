@@ -13,10 +13,10 @@
  *  - The owner runs one call at a time and a call runs one command at a time, so a queue never holds more than one
  *    command. A queue of two entries is the smallest the specification allows (one slot always stays empty) and holds
  *    that command; CAP.MQES (zero-based) must allow two.
- *  - A command moves at most MDTS (in units of the 4 KiB minimum page, CAP.MPSMIN = 0) pages. Where MDTS sets no limit,
- *    the service uses 512 pages (2 MiB), what one PRP list page addresses with PRP1; this is a chosen size.
- *    The data of a command passes through one bounce buffer of that size, so a call longer than that runs as several
- *    commands.
+ *  - A command moves at most MDTS (in units of the 4 KiB minimum page, CAP.MPSMIN = 0) pages, and at most what PRP1 and
+ *    one PRP list page address (1 + 512 pages), because the service does not chain lists (NVMe Base 2.0e 4.1.1). That
+ *    second limit applies only to a controller whose MDTS is 0 (no limit) or above 9. The data of a command passes
+ *    through one bounce buffer of that size, so a call longer than that runs as several commands.
  *  - The memory (queues, identify page, PRP list, bounce buffer) is non-cacheable from the OS allocator, below 4 GiB.
  *    The port has no IOMMU and no inbound translation, so the drive's addresses are the CPU's physical addresses.
  * The memory goes back to the allocator only after the drive is in reset (PERST#), when it can no longer write it. */
@@ -45,12 +45,18 @@
 #define CSTS_SHST (3u<<2)
 #define CSTS_SHST_DONE (2u<<2)
 #define ENTRIES 2u
-#define LIST_PAGES 512u                 /* PRP1 and one list page of 511 entries: 2 MiB, chosen where MDTS is 0 */
-/* Command bound: none is specified. 30 s is the Linux driver's default I/O timeout (nvme_core io_timeout), chosen. */
-#define COMMAND_US 30000000u
-/* Shutdown: RTD3E where the controller reports it; the Linux driver's 5 s default (shutdown_timeout) is the floor,
- * because a drive that reports none still needs one. Chosen. */
-#define SHUTDOWN_FLOOR_US 5000000u
+#define CRTO 0x68u                      /* NVMe Base 2.0e 3.1.4.21, mandatory from revision 2.0 */
+#define LIST_PAGES (1u+PAGE/8u)         /* PRP1 and the 512 entries of one PRP list page */
+/* Command bounds. The NVMe Base Specification 2.0e gives the host no command timeout: it bounds only the ready
+ * transitions (CAP.TO, CRTO) and recommends the shutdown wait (3.6). The OCP
+ * Datacenter NVMe SSD Specification v2.5 section 4.7 bounds a command at queue depth 1, which is how this service runs
+ * every command: an admin command 10 s (CTO-1), an I/O command 8 s (CTO-3). A drive built to it completes within
+ * these; a client drive that is not may legitimately take longer, and is then treated as hung. */
+#define ADMIN_US 10000000u
+#define IO_US 8000000u
+/* Shutdown: "It is recommended that the host wait a minimum of the RTD3 Entry Latency ... if the value reported in
+ * RTD3 Entry Latency is 0h, then the host should wait for a minimum of one second" (NVMe Base 2.0e 3.6). */
+#define SHUTDOWN_UNREPORTED_US 1000000u
 /* The control pages: admin SQ and CQ, I/O SQ and CQ, identify, PRP list. */
 enum { P_ASQ, P_ACQ, P_IOSQ, P_IOCQ, P_IDENTIFY, P_LIST, P_COUNT };
 enum nvme_fault { N_NONE, N_PORT, N_CLASS, N_BAR, N_CAP, N_MEMORY, N_DISABLE, N_ENABLE, N_INTX, N_IDENTIFY, N_NAMESPACE,
@@ -60,7 +66,7 @@ struct queue { volatile uint32_t *sq, *cq; uint16_t tail, head; uint32_t phase; 
 static struct {
     struct ss_nvme_info info;
     uintptr_t bar;
-    uint32_t stride, ready_us, shutdown_us, lba_shift;
+    uint32_t stride, ready_us, enable_us, shutdown_us, lba_shift;
     uint8_t *control, *data;
     struct queue q[2];
     uint16_t cid;
@@ -91,7 +97,7 @@ static int run(unsigned y,uint32_t command[16])
     q->tail=(uint16_t)((q->tail+1u)%ENTRIES);
     doorbell(2u*y,q->tail);            /* the write's leading DSB orders the entry before the doorbell */
     SS_STACK_TARGET(os_owner.ready,completed);
-    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,completed),q,os_owner_now_us()+COMMAND_US)){
+    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,completed),q,os_owner_now_us()+(y?IO_US:ADMIN_US))){
         drive.hung=1;nvme_note(N_TIMEOUT,command[0]&0xffu);return 0;}
     atomic_thread_fence(memory_order_acquire);      /* the entry, then the data it completes */
     const uint32_t dw3=q->cq[q->head*4u+3u];
@@ -146,7 +152,12 @@ static int start(uint32_t nsid)
     drive.stride=4u<<(cap>>32&15u);
     /* Two entries, the NVM command set, 4 KiB pages, and doorbells for queues 0 and 1 inside the BAR. */
     if(mqes<ENTRIES-1u||!(cap>>37&1u)||(cap>>48&15u)||bytes<0x1000u+4u*drive.stride)return fail(N_CAP,(uint32_t)cap);
-    drive.ready_us=to*500000u;           /* CAP.TO, in 500 ms units */
+    /* CAP.TO (500 ms units) bounds CSTS.RDY both ways. From revision 2.0, CRTO.CRWMT bounds the enable with CC.CRIME
+     * clear and may exceed CAP.TO, which saturates at FFh (NVMe Base 2.0e Figure 38 TO, Figure 64). */
+    drive.ready_us=to*500000u;
+    drive.info.version=rd(VS);
+    const uint32_t crwmt=drive.info.version>=0x00020000u?rd(CRTO)&0xffffu:0u;
+    drive.enable_us=(crwmt>to?crwmt:to)*500000u;
     drive.control=os_owner_memory_below(P_COUNT*PAGE,PAGE,OS_MEMORY_DEVICE,UINT64_C(1)<<32);
     if(!drive.control)return fail(N_MEMORY,0);
     for(unsigned y=0;y<2;++y){
@@ -159,9 +170,8 @@ static int start(uint32_t nsid)
     wr(ASQ,physical(page(P_ASQ)));wr(ASQ+4,0);
     wr(ACQ,physical(page(P_ACQ)));wr(ACQ+4,0);
     wr(CC,CC_QUEUE_ENTRIES|CC_EN);
-    if(!settled(CSTS,CSTS_RDY,CSTS_RDY,drive.ready_us))return fail(N_ENABLE,rd(CSTS));
+    if(!settled(CSTS,CSTS_RDY,CSTS_RDY,drive.enable_us))return fail(N_ENABLE,rd(CSTS));
     if(!os_pcie_intx(1))return fail(N_INTX,0);
-    drive.info.version=rd(VS);
 
     /* Identify Controller (CNS 1): vendor, serial, model, firmware, MDTS, RTD3E, the number of namespaces. */
     const uint8_t *id=page(P_IDENTIFY);
@@ -170,7 +180,7 @@ static int start(uint32_t nsid)
     memcpy(&drive.info.vendor,id,2);memcpy(drive.info.serial,id+4,20);memcpy(drive.info.model,id+24,40);
     memcpy(drive.info.firmware,id+64,8);memcpy(&rtd3e,id+88,4);memcpy(&nn,id+516,4);
     const unsigned mdts=id[77];
-    drive.shutdown_us=rtd3e>SHUTDOWN_FLOOR_US?rtd3e:SHUTDOWN_FLOOR_US;
+    drive.shutdown_us=rtd3e?rtd3e:SHUTDOWN_UNREPORTED_US;
     if(!nsid||nsid>nn)return fail(N_NAMESPACE,nn);
 
     /* Identify Namespace (CNS 0): size and the format in use (NVM Command Set 4.1.5.1). */
@@ -182,7 +192,7 @@ static int start(uint32_t nsid)
     if(!nsze)return fail(N_NAMESPACE,nsid);
     drive.lba_shift=lbaf>>16&0xffu;
     /* A format the namespace lists, without metadata, with blocks of 512 bytes or more that fit the bounce buffer. */
-    const uint32_t pages=mdts&&mdts<9?1u<<mdts:LIST_PAGES;
+    const uint32_t pages=mdts&&mdts<10&&(1u<<mdts)<LIST_PAGES?1u<<mdts:LIST_PAGES;
     if(format>id[25]||(lbaf&0xffffu)||drive.lba_shift<9||drive.lba_shift>31)return fail(N_FORMAT,lbaf);
     const uint64_t blocks=((uint64_t)pages*PAGE)>>drive.lba_shift;
     if(!blocks)return fail(N_FORMAT,lbaf);
