@@ -267,10 +267,8 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
         # The headset device (bit 3) is retired: a headset is a Hands-Free peer of the bluetooth device (apps/os/session.c).
         require(not devices & abi.DEVICES['audio-headset'], 'The headset device is retired; use the bluetooth device.')
         capture = devices & abi.DEVICES['audio-i2s']
-
-        dedicated_audio = devices == abi.DEVICES['audio-i2s'] and AUDIO in extents
-        require(devices & 1 or flags & BIND_SID and (not capture or dedicated_audio),
-                'A session without storage requires SID binding and admits only dedicated I2S capture.')
+        # A session without USB storage binds to the board's SID; I2S capture needs no storage (apps/os/session.c).
+        require(devices & 1 or flags & BIND_SID, 'A session without storage requires SID binding.')
         workload = struct.unpack_from('<I', raw, 400)[0]
         expected = 0 if devices & 0xe2 else 0 if devices & 1 else 2
         if devices & (abi.DEVICES['radio'] | abi.DEVICES['bluetooth']):

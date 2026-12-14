@@ -152,18 +152,13 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     /* The headset device is retired: a Bluetooth headset is a Hands-Free peer of the bluetooth device's HFP gateway
      * (include/sunstone_classic.h), and no image grants bit 3. */
     if(h->devices&SS_DEVICE_AUDIO_HEADSET)REFUSE(A733_DECODE_DEVICES);
-    const uint32_t capture=h->devices&SS_DEVICE_AUDIO_I2S;
 #ifndef SUNSTONE_A733_OS_USB_CLASSES
     if(h->devices&(SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA))REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_USB_KEYBOARD)&&!(h->devices&SS_DEVICE_USB_STORAGE))REFUSE(A733_DECODE_DEVICES);
 #endif
-    if(!(h->devices&SS_DEVICE_USB_STORAGE)){
-        int audio_return=0;
-#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
-        audio_return=os_lifetime()==A733_LIFETIME_RETURN&&h->devices==SS_DEVICE_AUDIO_I2S;
-#endif
-        if((capture&&!audio_return)||!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
-    }
+    /* A session without USB storage binds to the board's SID, which the loader checks (include/sunstone_session.h). I2S
+     * capture needs no storage: the stream goes to the application (ss_capture), not to a file on a USB stick. */
+    if(!(h->devices&SS_DEVICE_USB_STORAGE)&&!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
     /* The video decoder and encoder are linked only into an image whose application lists them in LIBRARIES. */
     if((h->devices&SS_DEVICE_VIDEO_DECODE)&&!os_video_decode_start)REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_VIDEO_ENCODE)&&!os_video_encode_start)REFUSE(A733_DECODE_DEVICES);
