@@ -211,10 +211,10 @@ static void typec(void *unused)
             if(a733_typec_native_provider_stop_poll(&board.typec)){
                 if(board.handles[4])xTaskNotifyGive(board.handles[4]);PARK((uint32_t)board.typec.provider.state);
             }
-            BOARD_PROGRESS(BOARD_SERVICE_TYPEC);
+            BOARD_PROGRESS(BOARD_SERVICE_TYPEC);TYPEC_WHERE(6);
             if(board.typec.bus.state>=A733_TWI_BEGIN&&board.typec.bus.state<=A733_TWI_COMPLETE)taskYIELD();
             else vTaskDelay(1);
-            continue;
+            TYPEC_WHERE(7);continue;
         }
         if(!board_live(NULL))a733_typec_revoke(&board.typec.provider);
         if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){

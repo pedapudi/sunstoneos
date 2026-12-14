@@ -535,7 +535,12 @@ static void usb_return_wait(uint64_t deadline)
         until=now>UINT64_MAX-50?UINT64_MAX:now+50;
         if(deadline<until)until=deadline;
     }
-    if(sunstone_deadline_now_us()>=until||sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR){
+    /* Only the stop's bound (or, before it is published, the no-deadline limit) ends the return here, or a wait the kernel
+     * refuses. A retry interval that is already over is no failure: this task runs below the Type-C owners, which
+     * preempt it for an I2C pass between the two clock reads, and it polls again (entries 1797254996404240015-6a9baa4b
+     * and 1797255870953064006-285b8c47 failed here with no overrun, the provider still measuring). */
+    const uint64_t now=sunstone_deadline_now_us();
+    if((deadline?now>=deadline:now>=until)||sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR){
         usb_fail_value(usb_return_state);for(;;)vTaskSuspend(NULL);
     }
 }

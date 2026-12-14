@@ -46,7 +46,7 @@ static struct {
 
 static uint64_t typec_now_us(void){return a733_smp_counter()/24;}
 /* Where the provider task last was (1 entered its wait, 2 yielding with no wait, 3 sleeping in typec_owner_wait, 4 back
- * from the wait, 5 a pass of its stop loop) and when, in every build: two stores a pass. For a733_typec's
+ * from the wait; in its stop loop 5 entered, 6 its pass done and about to sleep a tick or yield, 7 back) and when, in every build: two stores a pass. For a733_typec's
  * observation_revoke record and the USB stop's Type-C wait (apps/os/client.c): where in bits 27:24, the milliseconds
  * since in bits 23:18 (saturating at 63); in the diagnostic build also the return's state: the USB failure checkpoints
  * in bits 11:8 (8 a device mounted), a return requested (closing) in bit 12, its deadline published in bit 13. */
