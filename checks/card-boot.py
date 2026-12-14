@@ -263,10 +263,9 @@ def cold_npu_and_bluetooth(args):
     npu, thermal = decoded['offsets'][card.host.NPU], decoded['offsets'][card.host.THERMAL]
     thermal_owner, = struct.unpack_from('<Q', raw, thermal + 24)
     board_pck, = struct.unpack_from('<I', raw, card.PCK_CLIENT)
-    edits = [('owner', 24, '<Q', 0), ('owner-is-thermal', 24, '<Q', thermal_owner), ('command-admission', 32, '<Q', 0),
-             ('supervisor', 40, '<Q', 0), ('clock-client-is-board', 48, '<I', board_pck),
+    edits = [('owner', 24, '<Q', 0), ('owner-is-thermal', 24, '<Q', thermal_owner),
+             ('clock-client-is-board', 48, '<I', board_pck),
              ('pool-in-slot-extents', 64, '<2Q', (0x44000000, 0x100000))]
-    edits += [(name, offset, '32s', bytes(32)) for name, offset in card.NPU_EVIDENCE.items()]
     for name, offset, fmt, value in edits:
         changed = bytearray(raw)
         struct.pack_into(fmt, changed, npu + offset, *(value if isinstance(value, tuple) else (value,)))

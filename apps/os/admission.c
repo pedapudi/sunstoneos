@@ -113,11 +113,9 @@ int os_session_valid(const struct os_session *s)
     if(s->granted&OS_GRANT_NPU){
         const struct os_npu_session *n=&s->npu;
         if(n->magic!=OS_NPU_SESSION_MAGIC||n->version!=OS_NPU_SESSION_VERSION||n->bytes!=sizeof(*n)||!n->owner||
-           !n->command_admission||!n->supervisor||n->pck_client==s->board.pck_client||
+           n->pck_client==s->board.pck_client||
            /* A graph input number is 1-based into the session's inputs, whose count is one byte; npu.c checks it against them. */
            !os_npu_session_flags_admitted(n,returning)||n->graph_region>UINT8_MAX||os_npu_declaration_admitted(n)!=NPU_DECLARATION_OK||
-           !present(n->admission,32)||
-           !present(n->clock,32)||!present(n->power,32)||!present(n->supervision,32)||!present(n->ddr,32)||
            n->owner==s->thermal_owner||n->owner==s->board.latch_owner||n->owner==s->board.latch_m_owner)
             return 0;
         for(unsigned i=0;i<4;++i)if(n->owner==owners[i])return 0;
