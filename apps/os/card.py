@@ -3,7 +3,7 @@
 
 A card boots the image in its newest valid slot, and the image reads its configuration, firmware and inputs as files
 from the card's FAT32 partition. `prepare` freezes the boot side for one card: the flat runtime and application area of
-an OS image, the stage-2 monitor package, the slot plan and the backup-first storage sessions (tools/card-boot.py).
+an OS image, the stage-2 monitor package, the slot plan, checked against the card's full backup (tools/card-boot.py).
 `files` writes the file side into a mounted partition directory or a card image. `install` packs a slot plan and the card's
 files into the one input of apps/card-install, which installs them on a card that stays in a board from a bench run. No
 command opens a block device.
