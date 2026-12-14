@@ -99,7 +99,7 @@ def histogram_upper(value):
     return min((1 << 64) - 1, ((value >> shift) + 1) * (1 << shift) - 1)
 
 def inputs():
-    return []
+    return {}
 
 
 def decode_scheduler_trace(payload, frequency, *, restore_spans=None):

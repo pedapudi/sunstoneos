@@ -14,7 +14,7 @@ WORDS, ROUNDS, WARM, REPS = 4096, 64, 3, 7
 
 
 def inputs():
-    return []
+    return {}
 
 
 def expected_digest():

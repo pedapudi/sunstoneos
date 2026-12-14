@@ -2478,11 +2478,14 @@ def application_inputs(args, info, evidence):
             binding = decoder.BINDING
             require(isinstance(binding, dict) and binding.get('image_sha256') == images.sha(args.image),
                     'Frozen decoder BINDING must name the selected image SHA-256.')
+    # Each input's name under /input is the one the image opens: NAME of --input NAME=FILE, or the name the
+    # application's host.py declares in inputs() ({name: bytes}). The runner supplies no input of its own.
     named = [(images.input_name(p), p.read_bytes()) for p in args.input]
     if not named and getattr(args, 'decode_application', False) and decoder and hasattr(decoder, 'inputs'):
-        named = [(f'input-{i}', value) for i, value in enumerate(decoder.inputs())]
-    if not named and application == 'hello-compute':
-        named = [('input-0', b'SunstoneOS board control\n')]
+        declared = decoder.inputs()
+        require(isinstance(declared, dict) and all(isinstance(k, str) and isinstance(v, bytes) for k, v in declared.items()),
+                'The decoder\'s inputs() must return {name: bytes}, each name the file the image opens under /input.')
+        named = list(declared.items())
     fat32 = images.load('runner_fat32', ROOT/'tools/fat32_image.py')
     for name, _ in named:
         fat32.check_name(name)

@@ -26,7 +26,8 @@ def application():
 
 def inputs():
     app = application()
-    return app.inputs() if hasattr(app, 'inputs') else []
+    # An application declares {name: bytes} (tools/board.py); expected() takes the values in that order.
+    return list(dict(app.inputs()).values()) if hasattr(app, 'inputs') else []
 
 
 def decode(payload):
