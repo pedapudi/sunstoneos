@@ -40,7 +40,7 @@ then returns its clock and pin leases.
 
 GPADC0 has seven 12-bit channels on dedicated analog pads. On this board, channels 0 to 3 observe the selection
 dividers, channel 4 reaches the display connector, and channels 5 and 6 are not connected
-([adc-application.md](adc-application.md)).
+(recorded by the retired standalone GPADC page, `git show 73bc531f8^:docs/adc-application.md`).
 
 An open does the following:
 
