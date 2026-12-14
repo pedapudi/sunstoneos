@@ -106,8 +106,8 @@ the specification gives each kind of event.
 
 ## Declaration
 
-A session uses Bluetooth by granting `SS_DEVICE_BLUETOOTH` together with
-`SS_DEVICE_RADIO`, as today. The application states what it needs with one
+An application uses Bluetooth by calling it: the Bluetooth service starts at
+the first call (`apps/os/bluetooth.c`). The application states what it needs with one
 macro, which defines the constant `ss_ble` that the OS reads at start, as
 `ss_wifi` does for the Wi-Fi station, and the storage sized from it:
 
@@ -358,8 +358,8 @@ RAM-backed FAT32 volume for the read-only returning session. A board run
 qualified Just Works in both roles and encrypted reconnect with the reloaded
 bond. BlueZ emulated the keyboard and mouse.
 
-The SD-write build of the fixture uses an admitted scratch-card FAT32 data
-partition. The pair phase creates a fresh bond file through the SDK, then
+The SD-write build of the fixture uses the FAT32 data partition of a scratch
+card. The pair phase creates a fresh bond file through the SDK, then
 syncs the file and unmounts and closes the card before the runner retires the
 session. The restore phase starts from FEL with a fresh runtime. It opens
 the card with writes disabled, clears the live bond table, and loads the

@@ -170,7 +170,7 @@ status stripping; it does not establish UART operation or one-megabaud timing.
 ## Serial completion timing
 
 The returning `usbserial-probe` image times 32 successive ROM SYNC commands
-when the session supplies a 4,864-byte output region and result capacity.
+into a 4,864-byte timing output.
 It drains a warm-up exchange before recording. Each timed command expects
 eight replies and records the architectural counter at application submission,
 write-result delivery and each receive buffer acquisition. The decoder

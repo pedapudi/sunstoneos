@@ -378,14 +378,14 @@ A full client ring drops the completed copy and still returns its ticket.
 The next delivered frame offset exposes that gap. The declared span holds the
 PCM slots and one record per slot. Finite capture acquires a single ledger
 allocation for the declared maximum PCM, the last DMA period's padding, and
-the number of complete periods needed for the session's frame count.
+the number of complete periods needed for the open's `max_frames`.
 
 Finite mode remains the default. Admission requires whole PCM frames and
 whole DMA bursts. The completion path checks the remaining FIFO hold time and
 retains or stops when it cannot keep up. The available time depends on the FIFO
 occupancy at completion and the sample rate. Cyclic mode also requires the
-physical completion and reuse ordering described above. Existing OS session tools
-have no cyclic-mode admission record, so no cyclic OS board launch is queued.
+physical completion and reuse ordering described above. No cyclic OS board
+launch is queued.
 The native audio launcher's existing ordering condition remains required.
 
 The OS checks period kind, ticket order, frame continuity, arithmetic overflow

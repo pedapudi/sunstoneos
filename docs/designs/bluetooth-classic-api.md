@@ -8,8 +8,9 @@ gives the owner its ACL link, L2CAP channel and link-key counts. The owner
 allocates those records from the unified memory ledger. The application
 declares and supplies the shared event and payload storage it can consume.
 
-The session grants the radio and Bluetooth devices. The application chooses
-Classic or LE for that session. The radio owner's one H4 connection serves
+The Bluetooth service starts at the application's first Bluetooth call
+(`apps/os/bluetooth.c`). The application chooses Classic or LE. The radio
+owner's one H4 connection serves
 the selected host. The Classic security worker binds one peer for the
 controller lifetime. The separate audio-headset service was retired on
 2026-12-13: a headset is a Hands-Free peer of this interface's HFP gateway

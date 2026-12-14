@@ -17,11 +17,11 @@ the board description supplies them behind the interfaces the OS already uses:
 | Thermal sensors (THS) | `mmio.c` models the update flags that clear by writing one and the data registers. Each sensor has a first-reading time, a period, a temperature and a slope from the scenario; the efuse words describe the factory calibration |
 | PMIC and its bus | `mmio.c` models the S_TWI0 controller (START, address, byte and STOP events that finish after the documented bit times, with the controller's status codes) and the AXP register file that the power provider reads and writes. The provider driver is the A733 one |
 | Power domains, clock and rail leases, pins | The A733 cores with their adapters; the adapters read inherited register state that the board seeds as boot0 leaves it |
-| Sealed session and launch contract | The stage-2 loader's part is `kernel_main` in `board.c`. It stamps the contract's times, admits it with the OS's own admission and seals the session with `apps/board/session.c`. The check builds the session with `apps/os/host.py` and loads it at the address the loader uses |
+| Launch contract | The stage-2 loader's part is `kernel_main` in `board.c`. It stamps the contract's times and admits it with the OS's own admission (`apps/os/admission.c`). The board is not converted to the OS's boot record (`os_boot`, `apps/os/os-boot.h`): `board.c` still seals a session with `apps/board/session.c`, and the check still builds one with `apps/os/host.py`, although the OS reads none |
 | USB device transport | `board_usb0_task` in `board.c` reports a fixed state, enumerated and ready, a scenario-set time after its task starts, and carries no requests. A scenario fault makes it stall or stay silent |
 | Watchdog WDT0 (resident lifetime) | `mmio.c` holds the interval that the loader arms; a write of `0x14af` to the control register restarts it. The board's monitor ends the run with status 5 when the interval passes |
 | Shared peripheral interrupt controller | `gicv3_spi_*` in `board.c` hold an enable flag; the thermal interrupt never fires |
-| NPU, GPU, Type-C, USB host, radio | Not linked or absent; `absent.c` names any call that reaches them. The session selects workload 2, which starts none of their tasks |
+| NPU, GPU, Type-C, USB host, radio | Not linked or absent; `absent.c` names any call that reaches them. They are optional services (`apps/os/os-services.h`), and the check's applications open none of them |
 
 The counter of QEMU runs at 62.5 MHz. Each core writes 24 MHz to
 `CNTFRQ_EL0` at startup, which the highest implemented level may do, so the
@@ -43,11 +43,11 @@ The OS reports its first board failure through the breadcrumb supervisor
 calls of the returning images (`include/sunstone_crumb.h`). The board's vector
 code prints that record as `FAILURE-RECORD group=... detail=...` and ends the
 run 60 ms later, which stands for the watchdog reset that follows a failure on
-the board. A supervising task that stops the session in that time adds its
+the board. A supervising task that stops the run in that time adds its
 stop line (`STOP status=... detail=...`).
 Other console lines mark the stages: `BOOT`, `APP-MAIN` (the first instruction
-of the application's main, with the OS's `ss_live()` and `ss_throttled()`
-values), `THROTTLE-CLEARED` and `APP-FINISHED` with the result.
+of the application's main, with the OS's `ss_throttled()`
+value), `THROTTLE-CLEARED` and `APP-FINISHED` with the result.
 
 ## Inherited stack register and the context-save check
 

@@ -55,7 +55,7 @@ value and a 64-bit value. The slot order comes from `tools/hw_facts.py`, which w
 `include/a733_hw_facts_table.inc`; `checks/hw-facts.py` compares the two. The slot counts are not constants: the
 decoder takes them from the catalogue, `include/a733_hw_facts.h` counts the entries of the generated slot table, and
 the check compiles the header and compares its counts and size with the decoder's. A catalogue change therefore resizes
-the table on both sides; only the manifest's `output_limit` is written by hand, and the check compares it with the size.
+the table on both sides.
 
 ### What the probe measures
 
@@ -72,8 +72,8 @@ the table on both sides; only the manifest's `output_limit` is written by hand, 
 
 ### What the probe writes
 
-The probe changes no clock, voltage, reset or power domain. A returning session must carry the CPU clock grant
-(`os_session_valid`, `apps/os/admission.c`), so the session is built with `tools/session.py build --clock-grant`; the OS may then run the clusters at the approved points. The probe reads
+The probe changes no clock, voltage, reset or power domain. The OS runs the clusters at the top operating points of
+the chip's speed bin (`a733_cpu_clock_top`, `apps/os/cpu.c`). The probe reads
 registers and makes these writes, each of a value that every image writes in the same boot, and each restored.
 
 | Register | Value | Why it is allowed |

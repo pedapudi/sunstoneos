@@ -12,8 +12,8 @@ The tool refuses these rows:
 - the memory row: the capped renewal handler `monitor_renewal_cap` does not
   exist (`platform/a733/monitor.S` renews without limit) and `apps/memtest/check.py`
   has `prepare()` but no `validate_bundle()`;
-- the NPU service, GPU service and dispatcher rows (`apps/os/prepare.py` does
-  not admit those builds) and the arbiter row (`apps/accelerators/prepare.py`
+- the NPU service, GPU service and dispatcher rows (no preparation module
+  admits those builds) and the arbiter row (`apps/accelerators/prepare.py`
   names no admission values);
 - every row whose `admission` is `None`: no owning package has named the
   values that identify the row's build;
@@ -176,8 +176,7 @@ refuses each retaining record.
    `validate_bundle(output)`, the path's admission rule and hash check; the
    step takes that value as the admission result. Each row names, in
    `admission`, the fields of that value that identify its build, such as the
-   workload or service flag `apps/os/prepare.py` records for the NPU service
-   build, or the arbiter's schema. The step refuses the row when a field
+   arbiter's schema. The step refuses the row when a field
    differs, so an image admitted for another path cannot carry that row's
    expected result. A row whose `admission` is `None` is refused. The bundle
    layout is what the runner's `--bundle` expects; the OS-image bundle keeps its

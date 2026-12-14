@@ -120,19 +120,17 @@ configures coexistence.
 ## The Bluetooth service is the module's second client on the radio owner
 
 The AIC8800 module has one owner, the radio owner task. Every OS image links
-the Bluetooth service, and a session
-starts it when the application declares the bluetooth device
-(`SS_DEVICE_BLUETOOTH`, bit 13, `--device bluetooth`). Either the bluetooth
-device or the radio device grants the radio owner (the radio workload in the
-board prefix). Without the radio device the Wi-Fi station stays off: the
-session's radio profile stops at the firmware stage (stage limit 3), which
-`apps/os/radio.c` requires then, and `tools/session.py` and
-`tools/board_images.py` write. The Bluetooth service is UART1's only owner in
+the Bluetooth service, an optional service that starts when the application
+declares Bluetooth (a linked `ss_ble` or `ss_bluetooth_classic`) or makes its
+first Bluetooth call (`bluetooth_open` in `apps/os/bluetooth.c`). Starting it
+opens the radio service, whose bring-up loads the module's firmware. The Wi-Fi
+station runs only when a network call came before the owner built the radio;
+otherwise the radio stops at the firmware's start confirmation
+(`os_radio_station_open` in `apps/os/radio.c`). The Bluetooth service is UART1's only owner in
 the OS image, and the UART1 interrupt goes to it on the radio owner's core
 (`apps/os/image-tables.c`). The headset library that also drove UART1 was
 retired on 2026-12-13: a Bluetooth headset is a Hands-Free peer of this
-service's HFP gateway (`include/sunstone_classic.h`, [HFP](../bluetooth-hfp.md)),
-and the session decode refuses the old headset device in every session. The
+service's HFP gateway (`include/sunstone_classic.h`, [HFP](../bluetooth-hfp.md)). The
 Bluetooth service (`apps/os/bluetooth.c`) runs on the radio owner task as the
 module's second client:
 
@@ -297,7 +295,7 @@ connection intervals (30 to 50 ms each); the value matches; Disconnection
 Complete reports reason 0x16 (connection terminated by local host); the peer
 records one read, one connection and one disconnection. Bounds: the attempt has
 Linux's `HCI_LE_CONN_TIMEOUT` of 20 s and each ATT transaction 30 s, both inside
-the application's grant, so a stall fails the run cleanly at the grant's end.
+the run's time limit, so a stall fails the run cleanly at that limit.
 Budget: ready about 16.8 s into the session, the scan to about 27.1 s, the link
 done by about 29 s, a launch phase of about 16 s against stage 2's 25.48 s.
 

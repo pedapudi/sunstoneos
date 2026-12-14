@@ -40,7 +40,7 @@ entries. Rebuild them after the empty-port results pass and finite class
 cleanup is integrated. No physical host result is claimed.
 
 The native images implement OS-owned HID input, USB serial and UVC camera
-services. Sessions grant each class separately. Host checks and
+services. Each class starts on the application's first call to it. Host checks and
 native links pass; physical device operation and sustained traffic remain
 unqualified. The accepted objective remains incomplete.
 
@@ -165,14 +165,9 @@ changed during this integration.
 ## The coordinator must establish launch and physical authority
 
 The archived package READMEs give offline `apps/os/prepare.py` commands for the
-older images. Their mandatory USB memory extent describes the old reservation.
-Current source uses the existing memory owner and accepts an optional extent
-type 6 only when its geometry matches the linked reservation. Preparation
-still uses a sealed board prefix and thermal extent type 1.
-Input grants are `0x2` for keyboard,
-`0x20` for mouse or `0x22` for both; serial uses `0x40`, camera `0x80`.
-The JPEG image also requires its version-4 extent type 5. These records must
-identify actual board authority; the package supplies none.
+older images; current source has no such tool. Rebuilt images are launched as
+any OS image is ([board-runner.md](board-runner.md#launch-an-os-image-on-the-bench)),
+and the USB host uses the existing memory owner.
 
 The current linker reserves `0x42200000..0x42a00000` as an 8 MiB uncached arena.
 The existing allocator owns it; USB takes the first 5 MiB lease and retained

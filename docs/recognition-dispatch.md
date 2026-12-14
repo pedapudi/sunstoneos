@@ -26,7 +26,7 @@ workers. Eight workers require admitted A76 cores.
 Recorded GPU recognition composes with CPU clock control, the separate NPU
 application and performance commands in either lifetime. Eight-worker control
 requires admitted A76 cores. Supervised GPU builds exclude microphone and radio
-services (the radio owner, Wi-Fi or Bluetooth); resident CPU-grant and NPU profiles are also restricted
+services (the radio owner, Wi-Fi or Bluetooth); resident CPU clock and NPU profiles are also restricted
 to recorded input. The NPU application does not accelerate mimus exact sums.
 See [eight-worker GPU ownership](designs/gpu-eight-workers.md),
 [CPU/GPU startup](designs/gpu-cpu-clock.md) and
@@ -108,8 +108,9 @@ measurements replace, are:
 | Per-job overhead | 25 µs submit, 25 µs firmware, 25 µs wake; 10 µs to hand work to the second worker |
 
 The recognition core pair is a build constant: cores 6 and 7 of the A76
-cluster, at 2,002 MHz when the session grants the CPU clock and at boot0's
-1,014 MHz otherwise. The recognizer runs on the first core and the engine's
+cluster, at the top operating point of the chip's speed bin (at most
+2,002 MHz, [cpu-clock.md](cpu-clock.md)) once the CPU clock owner has raised
+it, and at boot0's 1,014 MHz before that. The recognizer runs on the first core and the engine's
 second inference worker (`apps/mimus/parallel_runtime.cc`) on the second,
 in the two-worker GPU build. The eight-worker GPU composition keeps the
 recognizer and GPU worker on core 6 while CPU read-out work uses all eight
@@ -190,8 +191,8 @@ RESET ends the boot like LOST because the models and the code span are
 trustworthy after a GPU fault only if the GPU's MMU enforces its read-only
 mappings, which no board has shown for this recognition path. Caller waits
 now have fixed deadlines: two seconds from job submission and one second
-for a complete OPEN or CLOSE, shortened by session admission. Neither polling
-nor a later lifetime renewal extends them. Supervised preparation binds the
+for a complete OPEN or CLOSE, shortened to the stop's bound once the OS stops
+(`os_stop_deadline_us`). Polling does not extend them. Supervised preparation binds the
 actual ELF's configuration, firmware, placement and interrupt/start entries
 to a reviewed GPU entry with explicit manual power removal and retention.
 See [the bounded reply design](designs/gpu-recognition-wait.md). In a resident
@@ -230,8 +231,8 @@ stops unless:
 
 - supervised builds use recorded recognition with two or eight workers and
   exclude microphone and radio services; CPU clock control requires
-  admitted A76 workers and its exact session grant; optional NPU and performance
-  services must satisfy their own session and runtime authority checks;
+  admitted A76 workers; optional NPU and performance services must satisfy
+  their own runtime checks;
 - `A733_GPU_OUTPUT_EL0_READ_ONLY` is not given: the branch sets it itself,
   which maps `0x46C00000`–`0x47000000` read-only at EL0 and EL1 as two 2 MiB
   blocks, so no CPU store can leave a dirty line whose eviction overwrites
@@ -254,7 +255,7 @@ cmake -S . -B BUILD ... -DSUNSTONE_MIMUS_BOARD_APPLICATION=ON -DSUNSTONE_A733_OS
 
 The same build runs resident when the contract carries the resident magic. Fixed-point
 GPU builds retain their permitted capture options, with the recognizer patch
-applied after the capture patch. Adding CPU grants or the NPU requires recorded
+applied after the capture patch. Adding CPU clock control or the NPU requires recorded
 input; the resident performance service inherits that restriction.
 
 The optional [performance service](performance-modes.md) changes GPU operating

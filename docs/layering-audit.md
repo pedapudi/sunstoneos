@@ -8,7 +8,7 @@ at `c2dcb5a9`. The [application interface](designs/app-abi.md) and
 
 ## Current merged boundary
 
-The OS owns device services, session admission, supervision and generic
+The OS owns device services, contract admission, supervision and generic
 application launch/result handling. The application owns recognition, its
 models, capture wrappers and recognition checks. The merged
 reference cleanup keeps the shared USB emulator in SunstoneOS and accepts
@@ -34,7 +34,7 @@ Inspect current source before assigning work from a historical finding.
 | --- | --- | --- |
 | L0, SoC and board support | Register-level drivers, clocks, rails, PMIC, the EL3 monitor, boot | No |
 | L1, OS kernel and services | Scheduling, memory and DMA, interrupt routing, power, clock and thermal policy, and device services with generic interfaces: GPU compute queue, NPU job submission, audio capture, USB transport, storage | No |
-| L2, application framework | Image composition, the application interface, the session contract, the host launch and return protocol, the host channel, the test harness | Only through the session |
+| L2, application framework | Image composition, the application interface, the launch contract, the host launch and return protocol, the host channel, the test harness | Only through the application's input files |
 | L3, applications | mimus and other applications: their models, kernels, input sizes, output formats, deadlines and policies | Yes |
 
 A **leak** is L0–L2 code that names, is sized for, or branches on one
@@ -98,11 +98,10 @@ The OS cannot be configured without a mimus checkout
 - **Per-application session overlays:** mimus overlays its own fields on the
   storage session at fixed offsets
   (`platform/a733-storage-maintenance/session.h:7-13`).
-- **Correct structure:** the application's code states its placement, and the
-  session states devices, inputs, outputs, deadlines and an
-  opaque parameter block. The session becomes a generic prefix, a list of
-  typed extents and the hashed application block. The boot loader checks the
-  session length and digest only.
+- **Correct structure:** the application's code states its placement. Its
+  inputs and outputs are files on the volume, and every service that the
+  image links is available to it. The boot loader writes the launch
+  contract and reads no application layout.
 - **Severity:** blocks a second application. **Effort:** medium to large.
 
 ### 3. OS features reach applications through source patches
@@ -140,8 +139,8 @@ calls against `platform/a733-smp-cached/boot.c`, `link.ld` and
   (`apps/mimus-board/host.py:11-26`). The EL3 code publishes
   `mimus_asset_address[3]` (`apps/os/identity.c:226`).
 - **Correct structure:** a generic `ss_finish(result, bytes)` that writes an
-  OS-owned result record. Cleaned and backed-up ranges, upload regions and
-  reserves all come from the session. The interrupt save list is derived
+  OS-owned result record. Inputs and outputs are files on the volume, which
+  the host builds and backs up whole. The interrupt save list is derived
   from the interrupt table, and the host decodes results with the
   application's decoder.
 - **Severity:** blocks a second application. **Effort:** medium.
@@ -229,7 +228,8 @@ and the EL3 terminal also hard-codes it (`apps/mimus/recorded.h:9`,
 the default application pair in `include/a733_smp_placement.h`. They select
 A55 cores 2 and 3 before A76 admission, and A76 cores 6 and 7 afterwards.
 The legacy application adapter and the GPU compatibility interrupt route use
-these defaults. Application-kit grants select their own main and worker cores.
+these defaults. Applications select their own main and worker cores in their
+init hook (`ss_main_task`).
 
 - **Remaining compatibility name:** `OS_RECOGNITION_CORE` still names the
   GPU compatibility image's core selection.
@@ -262,15 +262,15 @@ these defaults. Application-kit grants select their own main and worker cores.
   adapter and runner against fixed addresses.
 - **Gate assumes mimus:** the integration gate configures every OS variant
   with the mimus application (`tools/integration-gate.py:225,232`).
-- **Correct structure:** one launcher driven by the session, with prepare
+- **Correct structure:** one launcher driven by the contract, with prepare
   and run steps, and one shared helper module. The gate builds the OS
   without applications, then runs each application's own checks.
 - **Severity:** awkward. **Effort:** large.
-- **Status:** implemented for CPU-return images. `tools/dev-run.py` builds
-  the typed session, uploads and backups from the session and runs
-  hello-compute or an external application such as mimus through
-  `apps/os/prepare.py` and `apps/os/cpu-return-host.py`. GPU-return and NPU
-  images still have per-application runners.
+- **Status:** implemented for OS images. `tools/board.py` launches every OS
+  image from its load segments, the bench volume and one contract
+  ([board-runner.md](board-runner.md#launch-an-os-image-on-the-bench));
+  `tools/dev-run.py` passes its commands to it. GPU-return and NPU images
+  still have per-application runners.
 
 ### 13. Application headers and tools sit in OS directories
 
@@ -302,16 +302,16 @@ interface before the services that use it.
    `add_sunstone_application()`. In the same step:
    - generate the start list from the applications' names;
    - replace workload numbers with a device bitmap;
-   - make the boot loader treat the session as opaque.
+   - make the boot loader read no application layout.
 
    mimus becomes the first application, and a minimal second application
    proves the interface.
 3. **Generic launch, return and host channel:**
    - `ss_finish()` for results;
-   - ranges to clean and back up, taken from the session;
+   - inputs and outputs as files on the volume, which the host backs up;
    - an interrupt save list derived from the interrupt table;
    - an OS-owned host channel with operation ranges;
-   - one launcher driven by the session.
+   - one launcher driven by the contract.
 4. **Device services:**
    - the GPU compute queue, replacing both current compute services;
    - the NPU link-time model table and multi-client slots;

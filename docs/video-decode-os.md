@@ -1,7 +1,7 @@
 # Video decoder in the OS image
 
 The OS image has a JPEG service for the VE decoder at `0x01c0e000`.
-The session grants access through `SS_DEVICE_VIDEO_DECODE`. Applications call
+It is an optional service: the first `ss_video_decode_open` powers the decoder. Applications call
 [the decoder API](../include/sunstone_video_decode.h). The priority-3
 owner task on CPU 4 uses the shared platform binding for decoder registers.
 The power-domain owner controls PCK600 domain 2.
@@ -17,9 +17,9 @@ See the [video evidence](evidence/video.jsonl).
 
 Applications can set an absolute job deadline with `ss_video_decode_jpeg_until`.
 Open accepts an absolute deadline through `ss_video_decode_open_until`.
-The original calls use the application run deadline. A resident application
-without a run deadline supplies one for open and each job. Returning sessions
-reserve time for device and CPU return. A return request wakes the owner
+A call without a deadline (`ss_video_decode_open`, `ss_video_decode_jpeg`)
+waits for the engine's completion interrupt, and a stop ends that wait
+(`apps/os/media-deadline.h`). A return request wakes the owner
 even during an interrupt wait. An unfinished job enters the retained failure
 path so the owner can close the device before detaching its mappings.
 
@@ -79,8 +79,8 @@ images.
 The service follows the rule in [the failure-return audit](designs/failure-return-audit.md#a-faulted-device-service-closes-before-it-reports): a faulted device service closes before it reports.
 
 1. A failure after the first write puts the service in FAULT. The open returns -1, and `ss_video_decode_fault` gives the step and value. The service keeps its tokens and gates and starts nothing new.
-2. The application's close, or the session quiesce if it comes first, runs the binding's close once with `faulted` set ([video-platform.md, Close](video-platform.md#close)).
-3. When every step reads back, the service is CLOSED and stays closed for the power lifetime. The close answers -1, the fault stays in `ss_video_decode_fault`, and the quiesce reports DONE. The session therefore ends with a normal return and its result record.
+2. The application's close, or the stop's quiesce if it comes first, runs the binding's close once with `faulted` set ([video-platform.md, Close](video-platform.md#close)).
+3. When every step reads back, the service is CLOSED and stays closed for the power lifetime. The close answers -1, the fault stays in `ss_video_decode_fault`, and the quiesce reports DONE. The run therefore ends with a normal return and its result record.
 4. Two cases make the service stay FAULT, and the quiesce then reports fault site `0x941`, with the failing step in bits 31:24 and its value in bits 23:0:
    - a close step whose readback differs;
    - a binding failure whose effect is unknown, which the close does not touch.

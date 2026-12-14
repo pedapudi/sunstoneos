@@ -133,14 +133,14 @@ reviewed Nonsecure maintenance mapping. See the [publication audit](../../../doc
 A shared byte array in an instruction model cannot verify security-tagged cache
 visibility. Keep monitor writes away from unpublished dirty application lines.
 
-Startup must retain and validate session inputs before provider initialization.
+Startup must retain and validate its boot inputs before provider initialization.
 The [bench launch](../../../docs/board-runner.md#launch-an-os-image-on-the-bench) binds identities and
 geometry; test fixtures that fabricate its authority cannot become launch evidence.
-Trace the application's manifest and device requirements through session
-encoding, the native validator and the boot identity hook. Build with the feature
-flags that select those actual branches. Use `tools/session.py check --admit`
-and the current runner's offline check; an isolated callback cannot establish
-that the complete native entry accepts its session.
+Trace the contract (`platform/a733-smp-cached/boot.h`) through EL3 admission
+(`apps/os/admission.c`) and the boot record (`os_boot()`). Build with the feature
+flags that select those actual branches. Use the current runner's offline check;
+an isolated callback cannot establish that the complete native entry accepts its
+contract.
 When adapting startup, trace where validated inputs live across exception-level
 transitions and BSS clearing. Preserve those inputs until their consumers finish;
 matching structure layouts alone do not establish their lifetime.
@@ -272,8 +272,7 @@ Prevent recurring fixture failures at setup:
   Configure with `tools/configure.py`, which supplies pinned dependency paths,
   and select the real OS or external-application target and feature flags.
   Preserve the accepted generator, compiler and linker invocations. Use
-  `tools/session.py build` for typed sessions and `tools/board.py` for checking
-  and submission. Retired application selectors and cached configure scripts are
+  `tools/board.py` for checking and submission. Retired application selectors and cached configure scripts are
   not the current build interface.
   Resolving a linker symlink can change invocation behavior; system Python may
   lack the native tooling's packages. Keep builds and downloads in the cache.

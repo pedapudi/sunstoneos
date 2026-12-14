@@ -237,5 +237,4 @@ available.
   AArch64 application linking the SDK library and ten compiled programs across
   twelve measured slots (eight compute kernels plus four diagnostic probes:
   `gemm_f32_k128`, `bw_ld4_slc`, `bw_ld4_dram`, `bw_ld16_rep`). Passes
-  `tools/sunstone-image-link.py`, offline EL3 session admission
-  (`tools/session.py check --admit`), and offline `tools/board.py check`.
+  `tools/sunstone-image-link.py` and offline `tools/board.py check`.

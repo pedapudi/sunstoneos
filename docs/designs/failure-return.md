@@ -1,7 +1,7 @@
 # Return to the boot ROM after a failure
 
 Status: **implemented and host-tested**. Registered return steps cover every
-session grant; [the owner audit](failure-return-audit.md) distinguishes complete
+started service; [the owner audit](failure-return-audit.md) distinguishes complete
 stop paths from retained faults. Selected GPU, NPU and storage-read failures
 return to FEL without a watchdog reset; [the return evidence](../evidence/failure-return.jsonl) defines those
 inputs and retirement proofs. USB and radio failure-injection stages await
@@ -38,7 +38,7 @@ shortens the watchdog to 0.5 s. The runner classifies that result
 | Device failure before a return claim | Level 0xb record | Watchdog: admission is closed and resources are retained |
 | Registered owner fault during a return | Per-owner RAM record; first secondary RTC record at level 0xc after an application failure | Remaining stop steps run. Unproved ownership keeps terminals blocked until the shared timeout; see [the audit](failure-return-audit.md) |
 | A check inside the return sequence itself (`cpu-return.c` `fail`, `bounded`) | Level 0xb record | Watchdog |
-| Session deadline or return cutoff | Level 0xb record | Watchdog |
+| Return cutoff | Level 0xb record | Watchdog |
 | `platform_panic` with interrupts or priorities masked, in a critical section or in an interrupt; stack overflow hook | Level 1 fault word | Watchdog: a terminal task cannot take the core |
 | EL1 synchronous exception, SError, EL3 exception (vectors `a733_cached_cold_fault`, `a733_cached_el3_fault`) | Fault page and level 1 or 3 fault words | Watchdog |
 | EL0 synchronous exception of another class, or from a task in a critical section or with interrupts masked, or after the last reserved stack | Fault page and level 1 fault words | Watchdog |
@@ -98,7 +98,7 @@ so a failure and a success cannot both proceed.
 **After the scheduler started.** The claim publishes the failure record in the
 OS result record (status `SS_RESULT_FAILED`, payload `struct ss_failure` in
 `include/sunstone_session.h`), marks the application finished so that
-`ss_live()` is -1 and `ss_finish` refuses, and leaves `board.fatal` clear.
+`ss_finish` refuses, and leaves `board.fatal` clear.
 The CPU0 supervisor then runs the same stop sequence as for a successful finish,
 through each service's own stop path:
 
@@ -112,13 +112,13 @@ through each service's own stop path:
    a device remains unretired. A fault cannot authorize terminal release.
 4. One three-second budget (`OS_FAILURE_RETURN_US`) bounds all classes in both
    normal and failure returns. An unfinished or unsafe return ends at the
-   watchdog when this budget or the session deadline expires.
+   watchdog when this budget expires.
 5. Once every owner reports DONE, the supervisor wakes one terminal task per
    core. Each runs at the highest priority, cleans caches, restores interrupt
    and power state, disarms the watchdog and returns to ROM.
 
-An application's NPU producer closes its queue at a safe point after
-`ss_live()` becomes negative. The GPU worker can finish accepted work after the
+An application's NPU producer closes its queue at a safe point once the
+return begins. The GPU worker can finish accepted work after the
 application is suspended; its failure receipt identifies abandoned completed
 outputs. Storage finishes the issued transfer and closes only when its owner-held
 record proves an untouched write session or a completed consistent transaction.
@@ -126,8 +126,7 @@ An unsafe filesystem phase immediately records the session ID and phase as FAULT
 return does not issue another metadata write, retry or recovery transaction.
 
 The supervisor publishes the absolute return deadline before requesting owners.
-The limit is three seconds from the return origin and ends before the session's
-final 10 ms guard. Shared lock waiters recheck it during existing tick waits and after
+The limit is three seconds from the return origin. Shared lock waiters recheck it during existing tick waits and after
 acquisition. Shared pin reads and writes also check it before register access.
 An earlier transaction deadline still applies; observing closing before the
 shared deadline is published permits no new hardware work.
@@ -152,7 +151,7 @@ interrupt controller before the claim, so that it cannot repeat.
 
 ## Device owner audit
 
-[The grant audit](failure-return-audit.md) lists every owner, its admission
+[The owner audit](failure-return-audit.md) lists every owner, its admission
 source, order, stop proof and remaining gap. Registration precedes startup;
 closing refuses new registrations. The registry publishes all requests in an
 order class before releasing that class to its tasks. This preserves shared
@@ -183,7 +182,7 @@ when it stops.
 
 The host accepts `finished` 2 only for a failure return whose CPU return
 report is valid, and only with the failure record's generation (zero when the
-failure preceded the sealed session). A missing, stale, retained or
+failure preceded EL3 admission). A missing, stale, retained or
 other-generation report is refused and the port is quarantined.
 
 ## The record

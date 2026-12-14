@@ -43,10 +43,9 @@ and MaxPorts because the controller was inactive.
 
 1. Qualify HID, UVC and additional serial devices with their admitted
    topology, interrupt timing and the registered return path. The
-   `usb-host` board profile in `tools/session-facts.json` pins the
-   launch facts with their sources. The session builder selects keyboard,
-   webcam or serial with `--device-profile usb-host`, `usb-camera` or
-   `usb-serial`. The hardware supplies the FUSB302 Device ID and DWC_usb31
+   board's USB supply, pin and Type-C source facts are constants with
+   their sources in `include/a733_board.h`. The application's first class
+   call starts the USB host; nothing selects a device. The hardware supplies the FUSB302 Device ID and DWC_usb31
    release at startup. Gen1 requires admitted source current, COMB0 and
    topology authority.
 2. Qualify physical devices, DMA visibility, interrupt delivery, source current and cutoff, sustained traffic, capture contents and continuity, serial flow control and overruns, repeated attachment and recovery. An overloaded output may stay above the controller threshold, so VBUS loss does not always reveal an overload.
@@ -59,7 +58,7 @@ and MaxPorts because the controller was inactive.
 ## Host and Type-C
 
 **Board-qualified scope:** On port 3-1 with TYPEC24 empty, the Type-C, GPIO power and USB host owners
-wake on events and the session returns through the registered USB path
+wake on events and the run returns through the registered USB path
 (entry `1796755470812831084-aaa770a3`). On port 3-3, the attached serial
 device exercises xHCI startup and the class, controller and Type-C return
 path (entry `1796806484924109101-9476a4b9`).
