@@ -642,7 +642,10 @@ class HandsFreePeer(ClassicPeer):
                 if error.errno in (ECONNRESET, ENOTCONN, EPIPE):
                     return b''
                 raise
-        while self.ready(channel, GLib.IO_IN, read, 'hfp-rfcomm-close'):
+        # The board's disconnection may end the channel with no data left to
+        # read (HUP alone, board run 1797208031365862405-9ace08f4): the end is
+        # what this waits for.
+        while self.ready(channel, GLib.IO_IN | RX_END, read, 'hfp-rfcomm-close'):
             pass
 
     def run(self):
