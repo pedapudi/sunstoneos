@@ -1,6 +1,5 @@
 /* A register model for the EL3 step that opens the OS's DMA0 (apps/os/dma-open.c). The DMA registers take their reset
- * values while the controller is in reset and may be read only while it is open, as the fixture model
- * (checks/os-audio-return.c) requires. The security word's value after reset is a parameter: the manual's two readings
+ * values while the controller is in reset and may be read only while it is open. The security word's value after reset is a parameter: the manual's two readings
  * (13.1.7.1: 0xffff; 13.1.4.4: 0). No hardware is accessed. */
 #include <assert.h>
 #include <stdint.h>

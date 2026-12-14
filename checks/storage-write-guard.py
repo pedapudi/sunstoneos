@@ -2,22 +2,18 @@
 """Check the time guard of apps/storage-write-test (the path that protects the card when the write rate is lower than expected).
 
 checks/storage-write-guard.c compiles the application's main.c unchanged except for a 24 MiB file and a 50 ms guard (the board
-runs 512 MiB and derives its guard from the session deadline), over a file-backed card whose every write call sleeps. Cases, each on a fresh mkfs.fat image:
+runs 512 MiB and derives its guard from the runner's wait), over a file-backed card whose every write call takes time on a
+virtual clock. Cases, each on a fresh mkfs.fat image:
   slow       the guard fires: status 11, fewer bytes than the file, the file closed at the length written, `fsck.fat -n` clean,
              the file equal to the first `written_bytes` of the tools/region_test_file.py stream, a clean-flagged volume;
   fast       no delay and no guard: status 0, the whole file, fsck clean, the whole stream;
   append     mode 5 on the slow image: the file reaches the full length, equals the stream, the volume is clean; on a whole file or an absent file nothing is written;
   read-back  mode 3 on the fast image: status 0 and no mismatches; on the slow image: status 12 (the file is short);
-  extent     mode 10 on a fresh image: the candidate lands on its extent below the partition and reads back equal, nothing else changes, and an extent
-             that differs from the blob's single write range, a partial sector, two write ranges or an extent reaching the partition write nothing;
-             the first sector is written as zeros first and with the candidate last; a body that reads back wrong leaves it zero, and a first sector
-             that reads back wrong is written as zeros again (recoveries 1);
   fresh      (fresh_format_cases) mode 9 with a new volume range inside a 1.1 GiB image's partition: a target outside the partition, or under the FAT32 cluster minimum,
              writes nothing; otherwise `fsck.fat -n` is clean at the volume's offset, the BPB equals `mkfs.fat -F 32 -s 32 -R 32 -a -h FIRST`, only the boot, FSInfo, backup
              boot, backup FSInfo, both FATs and the root cluster are written (the boot sector last) and nothing outside the volume changes; mode 0 then creates the file once
-             sector 0 points at the volume. Mode 10 at sector 0 writes an MBR that moves the partition to the volume and mounts it there; an MBR pointing at an unformatted area
-             fails at the mount (status 5), an MBR with no FAT32 entry at status 4, a sector 0 write the card drops at status 13, a write elsewhere that changes sector 0 at status 15;
-  slot       (boot_slot_case) mode 10 with one boot slot of 40,960 sectors writes and reads back equal, and the mode input is the header plus those sectors;
+             sector 0 points at the volume;
+  derived    without GUARD_US the guard is the runner's wait (RUN_US) less the close reserve, from the main task's start;
   format     mode 9 on the whole-file image (a scratch card's restore): status 0, `fsck.fat -n` clean, the file and its directory gone, the whole partition outside the
              FATs, the boot sector's label and the FSInfo counts the only other writes, the geometry kept; the region file then created again by mode 0, whole and equal to the stream.
 """
@@ -130,29 +126,20 @@ def main():
     assert len(data) > 0 and data == stream(len(data)), 'file differs from the stream prefix'
     synced = len(data)
 
-    # derived: with no GUARD_US the guard is CLOSE_RESERVE_US before the session's own deadline (grant->finish_by_us); a deadline
-    # 40 ms after the start (on the model's virtual clock, which advances by the 1.5 ms per write call) and a 20 ms close reserve
-    # stop the write about 20 ms in and leave time to close, and no deadline means no guard
+    # derived: with no GUARD_US the guard is CLOSE_RESERVE_US before the runner's wait (RUN_US) ends, counted from the main task's
+    # start; a 40 ms wait (on the model's virtual clock, which advances by the 1.5 ms per write call) and a 20 ms close reserve
+    # stop the write about 20 ms in and leave time to close
     derived = out / 'guard-derived'
-    r = subprocess.run([c for c in cc[:-2] if not c.startswith('-DGUARD_US')] + ['-DCLOSE_RESERVE_US=20000', '-o', str(derived)],
+    r = subprocess.run([c for c in cc[:-2] if not c.startswith('-DGUARD_US')] + ['-DRUN_US=40000', '-DCLOSE_RESERVE_US=20000', '-o', str(derived)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     derived_img = out / 'derived.img'; make_image(derived_img)
-    r = subprocess.run([str(derived), str(derived_img), str(BASE), str(PART), '0', str(out / 'derived.result'), '1500'],
-                       capture_output=True, text=True, env={**harness.environment(), 'FINISH_AFTER_US': '40000'})
-    assert r.returncode == 0, f'model exited {r.returncode}: {r.stdout}{r.stderr}'
-    d8 = host.decode((out / 'derived.result').read_bytes())
+    d8 = run(derived, derived_img, 0, out / 'derived.result', 1500)
     assert d8['status'] == 11 and 0 < d8['written_bytes'] < FILE and d8['detail'] == d8['written_bytes'], d8
-    assert 0 < d8['total_ticks'] / 24 <= 40000, d8['total_ticks']      # the write stopped and closed inside the session's 40 ms deadline (virtual clock)
+    assert 0 < d8['total_ticks'] / 24 <= 40000, d8['total_ticks']      # the write stopped and closed inside the 40 ms wait (virtual clock)
     fsck_clean(derived_img)
     data8, clean8 = volume_state(derived_img)
     assert clean8 and data8 == stream(len(data8)) and len(data8) <= d8['written_bytes'], 'derived-guard file differs from the stream prefix'
-    open_img = out / 'derived-open.img'; make_image(open_img)
-    r = subprocess.run([str(derived), str(open_img), str(BASE), str(PART), '0', str(out / 'derived-open.result'), '0'],
-                       capture_output=True, text=True, env=harness.environment())
-    assert r.returncode == 0, r.stderr
-    d9 = host.decode((out / 'derived-open.result').read_bytes())
-    assert d9['status'] == 0 and d9['written_bytes'] == FILE, d9          # no session deadline: no guard
 
     # fast: no delay, no guard
     fast_img = out / 'fast.img'; make_image(fast_img)
@@ -206,79 +193,16 @@ def main():
     odd_img = out / 'odd.img'; make_image(odd_img)
     d7 = run(fast, odd_img, 5, out / 'append-absent.result', 0)
     assert d7['status'] == 7, d7                                  # no file: E_OPEN, nothing written
-    extent_cases(fast, out)
+    d13 = run(fast, odd_img, 4, out / 'open.result', 0)
+    assert d13['status'] == 0 and d13['mode'] == 4 and d13['written_bytes'] == 0, d13          # the open only
     fresh_format_cases(fast, out)
-    boot_slot_case(fast, out)
     print(f"PASS storage-write guard: stopped at {d['written_bytes']} of {FILE} bytes, file closed at {synced} bytes, fsck clean, "
           f"stream prefix intact; fast run whole and clean; read-back status {d3['status']} and {d4['status']}")
-
-
-def extent_cases(binary, out):
-    """Mode 10 on a fresh image: the candidate lands on exactly its extent below the partition and reads back equal; sector 0 and the
-    partition stay as they were and fsck stays clean; an extent that is not the blob's single write range, a partial candidate sector, a
-    blob with two write ranges and an extent that reaches the partition each write nothing and report status 14."""
-    spec = importlib.util.spec_from_file_location('storage_bounds_extent', ROOT / 'tools/storage_bounds.py')
-    sb = importlib.util.module_from_spec(spec); spec.loader.exec_module(sb)
-    cid = '2750485344333247120000029d014c47'
-    candidate = bytes((i * 131 + (i >> 9)) & 0xff for i in range(481 * 512))
-    assert host.extent_input(16, candidate) == sb.write_extent_input(16, candidate), 'host and runner encode the raw-extent input differently'
-
-    def blob(ranges):
-        return sb.encode_input(ranges, [(0, 1), (16, 496)], '00' * 32, cid)
-
-    def run10(image, name, bounds_blob, mode_input):
-        (out / f'{name}.bounds').write_bytes(bounds_blob)
-        (out / f'{name}.mode').write_bytes(mode_input)
-        env = {**harness.environment(), 'BOUNDS': str(out / f'{name}.bounds'), 'MODE_INPUT': str(out / f'{name}.mode')}
-        r = subprocess.run([str(binary), str(image), str(BASE), str(PART), '10', str(out / f'{name}.result'), '0'],
-                           capture_output=True, text=True, env=env)
-        assert r.returncode == 0, f'model exited {r.returncode}: {r.stdout}{r.stderr}'
-        return host.decode((out / f'{name}.result').read_bytes())
-
-    image = out / 'extent.img'; make_image(image)
-    before = image.read_bytes()
-    d, writes, _ = run_model(binary, image, BASE, PART, 10, 'extent', out, host.extent_input(16, candidate), blob([(16, 481)]))
-    after = image.read_bytes()
-    want = hashlib.sha256(candidate).hexdigest()
-    assert d['status'] == 0 and not host.failures(d, want), d
-    # The first sector is zeroed first and written last (docs/designs/card-boot.md, "Writing and removing the first stage").
-    assert writes == [(16, 1), (17, 256), (273, 224), (16, 1)], writes
-    assert d['written_bytes'] == len(candidate) + 512 and d['flushes'] == 4 and d['extent']['readback_sha256'] == want, d['extent']
-    assert d['recoveries'] == 0, d
-    for name, flip, header in (('extent-body-flipped', '17:1', bytes(512)), ('extent-header-flipped', '16:2', bytes(512))):
-        image2 = out / f'{name}.img'; image2.write_bytes(before)
-        d2, writes2, _ = run_model(binary, image2, BASE, PART, 10, name, out, host.extent_input(16, candidate), blob([(16, 481)]),
-                                   env={'FLIP_WRITE': flip})
-        got = image2.read_bytes()
-        assert d2['status'] == 13 and host.failures(d2, want), (name, d2['status'])
-        assert got[16 * 512:17 * 512] == header, name + ': the first sector is not zero'
-        if name == 'extent-body-flipped':
-            assert writes2 == [(16, 1), (17, 256), (273, 224)] and d2['recoveries'] == 0, (name, writes2, d2['recoveries'])
-        else:
-            assert writes2 == [(16, 1), (17, 256), (273, 224), (16, 1), (16, 1)] and d2['recoveries'] == 1, (name, writes2, d2['recoveries'])
-            assert got[17 * 512:497 * 512] == candidate[512:], name
-    assert after[16 * 512:497 * 512] == candidate, 'the extent does not hold the candidate'
-    assert after[:16 * 512] == before[:16 * 512] and after[497 * 512:] == before[497 * 512:], 'a sector outside the extent changed'
-    fsck_clean(image)
-    assert host.failures(dict(d, extent=dict(d['extent'], sector0_expected=False)), want)
-    assert host.failures(d, '0' * 64) and host.failures(dict(d, mismatches=1), want)
-    for name, bounds_blob, mode_input in (
-            ('extent-shifted', blob([(16, 481)]), host.extent_input(17, candidate)),
-            ('extent-short', blob([(16, 481)]), host.extent_input(16, candidate)[:-100]),
-            ('extent-two-ranges', blob([(16, 481), (600, 1)]), host.extent_input(16, candidate)),
-            ('extent-into-partition', blob([(BASE - 8, 16)]), host.extent_input(BASE - 8, bytes(16 * 512)))):
-        clean = out / f'{name}.img'; clean.write_bytes(after)
-        d = run10(clean, name, bounds_blob, mode_input)
-        assert d['status'] == 14 and d['written_bytes'] == 0, (name, d['status'], d['written_bytes'])
-        assert clean.read_bytes() == after, name + ' changed the card'
 
 
 FIRST, COUNT = 139264, 2_200_000          # the new volume, 32 sectors per cluster: 68,7xx clusters, just above the FAT32 minimum
 END = FIRST + COUNT
 OLD_BASE, OLD_PART = 2048, END - 2048     # the card's present partition, which ends where the new volume ends
-SPEC = importlib.util.spec_from_file_location('storage_bounds_modes', ROOT / 'tools/storage_bounds.py')
-SB = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(SB)
-CID = '2750485344333247120000029d014c47'
 
 
 def mbr(first, count, signature=True):
@@ -290,7 +214,7 @@ def mbr(first, count, signature=True):
     return bytes(sector)
 
 
-def run_model(binary, image, base, sectors, mode, name, out, mode_input=None, bounds=None, env=None, delay=0):
+def run_model(binary, image, base, sectors, mode, name, out, mode_input=None, env=None, delay=0):
     """One run of the model; returns (decoded result, write calls as (sector, count), read calls). Every run gets its own logs."""
     logs = {k: out / f'{name}.{k}.log' for k in ('write', 'read')}
     for log in logs.values():
@@ -298,8 +222,6 @@ def run_model(binary, image, base, sectors, mode, name, out, mode_input=None, bo
     extra = {'WRITE_LOG': str(logs['write']), 'READ_LOG': str(logs['read']), **(env or {})}
     if mode_input is not None:
         (out / f'{name}.mode').write_bytes(mode_input); extra['MODE_INPUT'] = str(out / f'{name}.mode')
-    if bounds is not None:
-        (out / f'{name}.bounds').write_bytes(bounds); extra['BOUNDS'] = str(out / f'{name}.bounds')
     r = subprocess.run([str(binary), str(image), str(base), str(sectors), str(mode), str(out / f'{name}.result'), str(delay)],
                        capture_output=True, text=True, env={**harness.environment(), **extra})
     assert r.returncode == 0, f'{name}: model exited {r.returncode}: {r.stdout}{r.stderr}'
@@ -331,7 +253,7 @@ def copy_image(src, dst):
 
 
 def fresh_format_cases(binary, out):
-    """Mode 9 with a new volume range, and the mode 10 MBR write that makes it the partition."""
+    """Mode 9 with a new volume range."""
     work = out / 'fresh'; work.mkdir(exist_ok=True)
     pristine, image = work / 'pristine.img', work / 'fresh.img'
     make_image(pristine, OLD_BASE, OLD_PART)
@@ -380,61 +302,6 @@ def fresh_format_cases(binary, out):
     data = fat.Volume(image, FIRST).file(PATH)
     assert data == stream(FILE), 'the file on the new volume differs from the stream'
     fsck_clean(image, FIRST, COUNT)
-
-    # mode 10 writes sector 0: an MBR that moves the partition to the new volume, then mounts it (the reads show the mount at FIRST and not at the old start)
-    formatted = work / 'formatted.img'
-    copy_image(pristine, formatted)
-    d, _, _ = run_model(binary, formatted, OLD_BASE, OLD_PART, 9, 'format-again', work, host.format_input(FIRST, COUNT))
-    assert d['status'] == 0, d
-    candidate = mbr(FIRST, COUNT)
-    bounds = SB.encode_input([(0, 1)], [(0, 1), (16, 496)], '00' * 32, CID)
-    d, writes, reads = run_model(binary, formatted, OLD_BASE, OLD_PART, 10, 'mbr', work, host.extent_input(0, candidate), bounds)
-    assert d['status'] == 0 and not host.failures(d, hashlib.sha256(candidate).hexdigest()) and d['extent']['sector0_expected'], d
-    assert writes == [(0, 1)] and formatted.read_bytes()[:512] == candidate, 'the MBR write wrote more than sector 0, or not the candidate'
-    assert (FIRST, 1) in reads and all(r[0] != OLD_BASE for r in reads), 'the mount did not use the new partition entry'
-    # an MBR candidate that points at an unformatted area fails at the mount with status 5 (the detail is the mount's error), after the MBR is written
-    stale = work / 'stale.img'; copy_image(pristine, stale)
-    nowhere = mbr(1_500_000, 600_000)
-    d, writes, _ = run_model(binary, stale, OLD_BASE, OLD_PART, 10, 'mbr-unformatted', work, host.extent_input(0, nowhere), bounds)
-    assert d['status'] == 5 and d['detail'] != 0 and d['mismatches'] == 0 and host.failures(d), d
-    assert writes == [(0, 1)] and stale.read_bytes()[:512] == nowhere
-    # an MBR without a FAT32 entry fails with status 4
-    d, _, _ = run_model(binary, stale, OLD_BASE, OLD_PART, 10, 'mbr-none', work, host.extent_input(0, bytes(510) + b'\x55\xaa'), bounds)
-    assert d['status'] == 4 and host.failures(d), d
-    # an extent at sector 0 whose read-back differs (the card keeps the old sector) fails on the mismatch and on sector 0
-    kept = work / 'kept.img'; copy_image(pristine, kept)
-    d, writes, _ = run_model(binary, kept, OLD_BASE, OLD_PART, 10, 'mbr-dropped', work, host.extent_input(0, candidate), bounds, env={'DROP_SECTOR0': '1'})
-    assert d['status'] == 13 and d['mismatches'] > 0 and not d['extent']['sector0_expected'] and host.failures(d), d
-    # an extent elsewhere must leave sector 0 as it was: a write that also changes sector 0 is status 15
-    other = bytes(range(256)) * 2
-    d, _, _ = run_model(binary, kept, OLD_BASE, OLD_PART, 10, 'sector0-clobbered', work, host.extent_input(16, other),
-                        SB.encode_input([(16, 1)], [(0, 1), (16, 496)], '00' * 32, CID), env={'CLOBBER_SECTOR0': '1'})
-    assert d['status'] == 15 and not d['extent']['sector0_expected'] and host.failures(d), d
-
-
-def boot_slot_case(binary, out):
-    """Mode 10 with one boot slot: 40,960 sectors (20 MiB) below the partition write and read back equal; the mode input holds them."""
-    work = out / 'slot'; work.mkdir(exist_ok=True)
-    base, part = 65536, 262144
-    image = work / 'slot.img'; make_image(image, base, part)
-    candidate = bytes((i * 7 + (i >> 9) * 3) & 0xff for i in range(40960 * 512))
-    first = 16
-    mode_input = host.extent_input(first, candidate)
-    assert len(mode_input) == 512 + 40960 * 512, len(mode_input)
-    try:
-        host.extent_input(first, candidate + bytes(512))
-        raise AssertionError('a candidate longer than the mode region was accepted')
-    except ValueError:
-        pass
-    before = image.read_bytes()
-    d, writes, _ = run_model(binary, image, base, part, 10, 'slot', work, mode_input, SB.encode_input([(first, 40960)], [(0, 1), (16, 496)], '00' * 32, CID))
-    want = hashlib.sha256(candidate).hexdigest()
-    assert d['status'] == 0 and not host.failures(d, want) and d['written_bytes'] == len(candidate) + 512 and d['extent']['readback_sha256'] == want, d
-    after = image.read_bytes()
-    assert after[first * 512:(first + 40960) * 512] == candidate and after[:first * 512] == before[:first * 512] and after[(first + 40960) * 512:] == before[(first + 40960) * 512:]
-    assert sectors_of(writes) == set(range(first, first + 40960))
-    fsck_clean(image, base, part)
-
 
 if __name__ == '__main__':
     main()

@@ -2,7 +2,7 @@
 
 Two outcomes pass. A step: the policy's CPU passive trip was crossed under the heat, the owners lowered the clusters
 to the intermediate point, and natural cooling restored the top point. A soak (status SOAKED): the heat ran until the
-session's finish time left only the cooling budget, no trip acted, and the clocks stayed at the top point; the
+length that /input/heat-us gives had passed, no trip acted, and the clocks stayed at the top point; the
 temperature series is in the run's thermal report."""
 import argparse
 import json
@@ -83,8 +83,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("result", type=Path, nargs="?")
     parser.add_argument("--result-bytes", action="store_true")
+    parser.add_argument("--heat-input", nargs=2, metavar=("SECONDS", "FILE"),
+                        help="write the input /input/heat-us: the heat's length, the longest the run heats without a trip")
     args = parser.parse_args()
-    if args.result_bytes:
+    if args.heat_input:
+        Path(args.heat_input[1]).write_bytes(struct.pack("<Q", round(float(args.heat_input[0]) * 1e6)))
+    elif args.result_bytes:
         print(RESULT_BYTES)
     elif args.result:
         print(json.dumps(decode(args.result.read_bytes()), indent=2))

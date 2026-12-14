@@ -41,18 +41,17 @@ static uint64_t time_us;
 static unsigned selected,site,phase,pending,answered,jobs,snapshots;
 static unsigned char source[4096],destination[4096];
 static struct dma_event_result captured;
-static const struct ss_grant grant={.main_core=6,.finish_by_us=5000000};
-const struct ss_grant *ss_grant(void){return &grant;}
 uint64_t ss_counter_ticks(void){return time_us*24;}
 int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
 int ss_progress_window(uint64_t window_us){(void)window_us;return 0;}
-int ss_live(void){return 1;}
+int ss_stop_requested(void){return 0;}
 void ss_progress(void){}
 int ss_clock_ready(void){return 1;}
 int ss_throttled(void){return 0;}
 int ss_clock_info(char *out,size_t n){const char *s="CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 ";assert(n>strlen(s));strcpy(out,s);return strlen(s);}
 void ss_wait_until(uint64_t until){
-    assert(until>time_us&&time_us<grant.finish_by_us);
+    /* A wait for the owner has no deadline of its own; the idle windows wait to theirs. */
+    assert(until>time_us&&(pending||until!=UINT64_MAX));
     time_us+=250; /* A preemption gap cannot move the requested deadline. */
     if(!pending){time_us=until;return;}
     if(selected==2&&pending==6){time_us=until;ss_fail(0x757);}
@@ -90,7 +89,7 @@ int main(int argc,char **argv){
     assert(argc==2);
     for(selected=0;selected<7;++selected){
         time_us=1;site=phase=pending=answered=jobs=snapshots=0;
-        int result=setjmp(ended);if(!result)dma_events_main(&grant);
+        int result=setjmp(ended);if(!result)dma_events_main();
         if(!selected){assert(result==2&&captured.jobs==2&&captured.compared_bytes==8192&&
             captured.idle_end_us-captured.idle_begin_us==1000000&&captured.stopped.retired&&snapshots==7&&
             captured.job_irqs[0]==1&&captured.job_irqs[1]==1);

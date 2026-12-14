@@ -10,24 +10,30 @@ endif()
 # No graph is linked into the OS image: the list the vectors tool takes for linked models is empty.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/npu-graphs-linked.json" "{\"npu_models\": []}\n")
 set(npu_graph_runtime_option --runtime-models "${SUNSTONE_NPU_GRAPHS_MODELS}")
-set(SUNSTONE_NPU_GRAPHS_EXTERNAL_VECTORS "" CACHE FILEPATH "Vectors held by a runner input region or the card, named by address and length (tools/npu-external-pack.py)")
-if(NOT SUNSTONE_NPU_GRAPHS_EXTERNAL_VECTORS STREQUAL "")
-  list(APPEND npu_graph_runtime_option --external "${SUNSTONE_NPU_GRAPHS_EXTERNAL_VECTORS}")
-endif()
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/../vectors.py"
   --artifacts "${SUNSTONE_NPU_GRAPHS_ARTIFACTS}" --models "${CMAKE_CURRENT_BINARY_DIR}/npu-graphs-linked.json" --output "${npu_graph_vectors}"
   ${npu_graph_runtime_option}
   COMMAND_ERROR_IS_FATAL ANY)
 # The backpressure study: the application opens the EL0 ring on the routed core (a Cortex-A55) and declares the 31 slots
-# and the 64 in-flight jobs that select the ring (apps/os/npu-session.h). The study's main task runs on a Cortex-A55 core, the
-# one-run-each loop's on a Cortex-A76 core (npu_graphs_init). Both sessions grant a 1728-byte result (--result-bytes) and a 20 s
-# run deadline for the study, 8 s for the loop (--run-us).
+# and the 64 in-flight jobs that select the ring (npu-queue.json; npu-joined.json adds the joined sequence). The study's main
+# task runs on a Cortex-A55 core, the one-run-each loop's on a Cortex-A76 core (npu_graphs_init). The chain study
+# (NPU_GRAPHS_CHAIN) reads its records from /input/chain (chain.h).
 set(SUNSTONE_NPU_GRAPHS_QUEUE OFF CACHE BOOL "Run the EL0 queue backpressure study instead of the one-run-each loop")
 add_sunstone_application(npu-graphs
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${npu_graph_vectors}"
-  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.."
+  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.." "${SUNSTONE_SOURCE_ROOT}/apps/cpu-npu-concurrency"
   INPUTS "${CMAKE_CURRENT_LIST_DIR}/../vectors.py" "${CMAKE_CURRENT_LIST_DIR}/../vectors.h" "${CMAKE_CURRENT_LIST_DIR}/../receipt.h")
 set(SUNSTONE_NPU_GRAPHS_QUEUE_DEFS "" CACHE STRING "Definitions for the queue study: QUEUE_JOBS=n, QUEUE_KMAX=n, NPU_GRAPHS_QUEUE_NO_LINK=1")
 if(SUNSTONE_NPU_GRAPHS_QUEUE)
   target_compile_definitions(npu-graphs PRIVATE NPU_GRAPHS_QUEUE=1 ${SUNSTONE_NPU_GRAPHS_QUEUE_DEFS})
 endif()
+# The NPU declaration: the joined sequence's, the queue's or the loop's.
+if(SUNSTONE_NPU_GRAPHS_QUEUE AND SUNSTONE_NPU_GRAPHS_QUEUE_DEFS MATCHES "NPU_GRAPHS_JOINED")
+  set(npu_graphs_declaration npu-joined.json)
+elseif(SUNSTONE_NPU_GRAPHS_QUEUE)
+  set(npu_graphs_declaration npu-queue.json)
+else()
+  set(npu_graphs_declaration npu.json)
+endif()
+include("${SUNSTONE_SOURCE_ROOT}/cmake/npu-declaration.cmake")
+sunstone_npu_declaration(npu-graphs "${CMAKE_CURRENT_LIST_DIR}/../${npu_graphs_declaration}")

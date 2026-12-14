@@ -16,14 +16,14 @@ int os_sd_file_region(void *base, size_t bytes);
 int os_sd_release_file_region(void *base, size_t bytes);
 int os_sd_file_device(struct fwr_device *);
 
-/* A boot-slot update: the one way to write below the FAT32 partition. begin opens slot 0 (A) or 1 (B): its header
- * sector and the payload extent [first_sector, first_sector + sectors), which must lie inside the slots' area
- * (include/a733_storage_fence.h); write writes whole sectors inside that window (anything else is refused at the write
- * command); end closes the window, and the fence is the partition alone again. One window at a time, on a card whose
- * fence is bound. Each returns 1 on success. The caller is OS code at EL1 running on the storage worker
- * (os_storage_exclusive, apps/os/storage.h), so that no file operation shares the card's one request mailbox with the
- * update; no application call reaches these. */
-int os_sd_slot_update_begin(unsigned slot, uint64_t first_sector, uint64_t sectors);
-int os_sd_slot_write(uint64_t sector, uint32_t count, const uint8_t *data);
-int os_sd_slot_update_end(void);
+/* A boot update: the one way to write below the FAT32 partition. begin opens one target, A733_STORAGE_FENCE_SLOT_A, _SLOT_B
+ * or _MONITOR (include/a733_storage_fence.h): its header sector and the payload extent [first_sector, first_sector +
+ * sectors), which must lie inside that target's area; write writes whole sectors inside that window (anything else is
+ * refused at the write command); end closes the window, and the fence is the partition alone again. One window at a time,
+ * on a card whose fence is bound. Each returns 1 on success. The card's one request mailbox serves one client at a time:
+ * the application that opened the card on a bench boot (ss_card_boot_begin, include/sunstone_storage.h), or OS code on the
+ * storage worker (os_storage_exclusive, apps/os/storage.h) while the storage service has the card mounted. */
+int os_sd_boot_update_begin(unsigned target, uint64_t first_sector, uint64_t sectors);
+int os_sd_boot_write(uint64_t sector, uint32_t count, const uint8_t *data);
+int os_sd_boot_update_end(void);
 #endif

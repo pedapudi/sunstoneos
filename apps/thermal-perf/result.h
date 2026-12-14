@@ -6,14 +6,17 @@
 #define THERMAL_PERF_MAGIC "THRMPF01"
 #define HEAT_WORKERS 6
 #define HEAT_MASK 0xbeu /* CPUs 1 through 5 and 7; 0 owns services and 6 runs the observer. */
+/* The heat's length, microseconds as a little-endian 64-bit word: how long the run may heat without a passive
+ * crossing before it reports a soak (host.py heat-input). */
+#define THERMAL_PERF_INPUT "/input/heat-us"
 /* After the heat: 20 s for natural cooling through the 2 C hysteresis and the restore to top (the slowest recorded
- * cooling, -0.34 C/s, crosses 2 C in about 6 s), then 2 s to join the workers and report. The heat runs until the
- * session's finish time less these. */
+ * cooling, -0.34 C/s, crosses 2 C in about 6 s), then 2 s to join the workers and report. */
 #define COOL_US 20000000u
 #define JOIN_US 2000000u
 
 enum thermal_step { TOP_BEFORE, PASSIVE, MIDDLE, CLEARED, TOP_AFTER, STEP_COUNT };
-/* SOAKED: the heat ran for the whole session without a passive crossing; the clocks stayed at top. */
+/* SOAKED: the heat ran for its whole length without a passive crossing; the clocks stayed at top. NO_BUDGET: the OS
+ * stopped the application. */
 enum trial_status { COMPLETE, CLOCK_LINE, UNAVAILABLE, START_TIMEOUT, HEAT_TIMEOUT,
                     COOL_TIMEOUT, JOIN_TIMEOUT, WORK_ERROR, NO_BUDGET, SOAKED };
 

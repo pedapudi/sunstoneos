@@ -387,14 +387,14 @@ def policy(info, args):
                 'Card FEL recovery carries no clock, rail or power transition authority.')
         require(not preserving(args), 'Card FEL recovery uses only SRAM and has no DRAM preservation.')
         load('card_fel_recovery_tool', ROOT/'tools/card_recovery.py').fel_bytes(args.fel)
-    if info.get('generic') or bounds.SESSION_GATE in (info.get('symbols') or {}):
-        # An OS image launched on the bench mounts its uploaded volume (contract boot_source 2), not the card, and
-        # writes the card only through the SD owner's write fence (apps/os/sd_owner.c): the run asks for card writes
-        # with --storage-write, and only then needs the admission.
-        writes = storage
-    else:
-        writes = storage or bounds.classify(args.image) == 'write-capable'
-    if writes:
+    if info.get('generic'):
+        # An OS image launched on the bench mounts its uploaded volume (contract boot_source 2), not the card. It opens the
+        # card only when its application calls ss_card_open, and writes it only through the card's write fence
+        # (apps/os/sd_owner.c, include/a733_storage_fence.h); the admission names the card it may write.
+        names = info.get('symbols') or {}
+        if bounds.OS_CARD_OPEN in names:
+            bounds.admit_os(args, bounds.OS_CARD_BOOT in names)
+    elif storage or bounds.classify(args.image) == 'write-capable':
         bounds.admit(d, args, sha(args.image))
     # The reviewed operating points are data (tools/cpu-reviewed-points.json, protected).
     reviewed = {k: tuple(v) for k, v in json.loads((ROOT / 'tools/cpu-reviewed-points.json').read_text())['points'].items()}

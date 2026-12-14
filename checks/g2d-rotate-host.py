@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build apps/g2d-rotate/main.c on the host and decode its result with apps/g2d-rotate/host.py.
 
-checks/g2d-rotate-host/sdk.c supplies the SDK: host buffers for the two large regions, and an ss_g2d_run that performs
+checks/g2d-rotate-host/sdk.c supplies the SDK: host buffers for the two surfaces' memory, and an ss_g2d_run that performs
 each rotate on the CPU with the predicted outcome (exact pixels; identity, half turn, clockwise for 90 and
 counter-clockwise for 270). The application's plan, rectangle CRC-32 values, corner samples and whole-surface CRC-32
 values must then equal the decoder's reference, and the decoder must name each rotate's predicted model. Three mutants

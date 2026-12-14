@@ -28,10 +28,10 @@ The coordinator includes [the application registration](cmake/application.cmake)
 from the `dma-events` branch of `cmake/a733-os.cmake`. Select
 `SUNSTONE_A733_OS=ON` and
 `SUNSTONE_APPLICATION=dma-events`; every OS image links the RAM-copy service; build `sunstone-a733-os-dma-events`.
-Any session runs it: the OS owns DMA0 from startup, its EL3 opens the
+It needs no input: the OS owns DMA0 from startup, its EL3 opens the
 controller and sets every channel Non-secure before EL1
 (`apps/os/dma-open.c`), and the RAM-copy service runs on channel 1 in every
-session, so the session carries no DMA record. It performs no storage write.
+image. It performs no storage write.
 
 A card boot of this image is the first physical RAM copy. Read back the
 result record with [the decoder](host.py): magic `ODMAEVT1`, `jobs` 2,

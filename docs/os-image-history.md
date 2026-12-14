@@ -115,7 +115,7 @@ each loop exists yet. One radio owner pass repeats session polls with a
 ([board radio](board-radio.md)); the network client never waits on its
 socket queues. The radio owner and network client are the board's own tasks
 in `apps/board/main.c`; the radio build compiles that file with a build patch
-([main.patch](../apps/os/main.patch)) that adds the two reports. A radio
+(`apps/os/main.patch`, since replaced by `apps/os/main.c`) that adds the two reports. A radio
 failure, including an absent access point, a refused association or a failed
 TCP exchange, stops both reports, and the watchdog resets the board. A
 headset failure, including a lost link or a capture that stops, stops the

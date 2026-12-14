@@ -21,7 +21,7 @@
 #include <string.h>
 
 void pin_rt_init(void);
-void pin_rt_main(const struct ss_grant *grant);
+void pin_rt_main(void);
 
 #define MAGIC UINT64_C(0x31545249505F5F31)   /* "1__PIRT1" little-endian, checked by host.py */
 #define VERSION 1u
@@ -81,6 +81,8 @@ struct report {
     struct sample idle_samples[TOGGLES];
 };
 static struct report report;
+/* The report is larger than the fixed 48-byte result record. */
+const uint32_t ss_result_bytes = sizeof(struct report);
 static uint32_t samples_a[SAMPLES], samples_b[SAMPLES];
 
 static atomic_uint load_level;
@@ -339,15 +341,14 @@ static void idle_curve(struct idle_curve *c)
         summarize(&c[i].lateness,samples_a,n,0);
     }
 }
-void pin_rt_main(const struct ss_grant *grant)
+void pin_rt_main(void)
 {
-    (void)grant;
     static const struct {uint32_t period_ns,duty_ns,window_us;} cases[PWM_CASES]={
         {1000000,500000,6000},{100000,50000,2000},{100000,25000,2000},{100000,90000,2000},
         {25000,15000,1000},{10000,5000,600},{25000,2500,1000},{2000000,1000000,12000}};
     vTaskCoreAffinitySet(xTaskGetCurrentTaskHandle(),1u<<APP_CORE);
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_live()<0)ss_fail(0x1c21);
+        if(ss_stop_requested())ss_fail(0x1c21);
         ss_progress();
         ss_usb_wait(1000);
     }

@@ -1,31 +1,21 @@
-/* large-6g: a 6 GiB read-write region with no source, in upper memory above 4 GiB (docs/designs/large-app-regions.md).
- * The OS places it at the first free 1 GiB boundary and the application reports the base it got. The region is not
- * loaded from the card and nothing in a timed loop checks or hashes data.
+/* large-6g: 6 GiB of DRAM taken with ss_memory_acquire, read-write and CPU-only, in upper memory above 4 GiB
+ * (docs/designs/application-memory-layout.md). The application reports the base it got and how long the acquire, which
+ * zeroes and maps the memory, took. Nothing in a timed loop checks or hashes data.
  *
- *   LARGE_6G_PROBE 0: bandwidth and integrity.
- *       Bandwidth: read, write and copy by one core with 64-byte-per-instruction vector accesses (the kernels of
- *       apps/dram-bandwidth/kernel.c for the read), over a 40 MiB window (two warm-up and eight timed passes) and over
- *       the whole region (two timed passes); a copy moves the first half of the region onto the second. Every pass is
- *       timed with the 24 MHz counter. The only code between a pass's two counter reads is the pass itself and, in the
- *       full passes, one store of the supervision record per 256 MiB.
- *       Integrity, afterwards and untimed: write the 64-bit hash of each word's address over the whole region, read it
- *       back, count the words that differ.
- *   LARGE_6G_PROBE 1: the byte below the region, read at EL0 in the application's space: a fault.
- *   LARGE_6G_PROBE 2: the byte above the region: a fault.
- *   LARGE_6G_PROBE 3: a task that runs in no application space reads the region's first byte: a fault.
- * Probes 1 to 3 first read the region's first and last words, so a fault they report is the probe's own. */
+ *   Bandwidth: read, write and copy by one core with 64-byte-per-instruction vector accesses (the kernels of
+ *   apps/dram-bandwidth/kernel.c for the read), over a 40 MiB window (two warm-up and eight timed passes) and over the
+ *   whole extent (two timed passes); a copy moves the first half of the extent onto the second. Every pass is timed with
+ *   the 24 MHz counter. The only code between a pass's two counter reads is the pass itself and, in the full passes, one
+ *   store of the supervision record per 256 MiB.
+ *   Integrity, afterwards and untimed: write the 64-bit hash of each word's address over the whole extent, read it back,
+ *   count the words that differ.
+ * Faults at the edges of acquired memory and from a task in no application space are heap-test's modes 1 and 2. */
 #include "sunstone_app.h"
-#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
-void large_6g_main(const struct ss_grant *grant);
+void large_6g_main(void);
 void large_6g_init(void);
-#define LARGE_6G_LARGE_BIG 0u
-
-#ifndef LARGE_6G_PROBE
-#define LARGE_6G_PROBE 0
-#endif
 #define MIB (UINT64_C(1) << 20)
 #define GIB (UINT64_C(1) << 30)
 #define WINDOW_BYTES (40 * MIB)
@@ -34,7 +24,8 @@ void large_6g_init(void);
 #define FULL_PASSES 2u
 #define CHUNK (256 * MIB)
 #define TAG_DONE UINT64_C(0x36474f4e45)        /* "6GONE" */
-#define TAG_NOT_READY UINT64_C(0x36474e4f54)   /* "6GNOT" */
+#define TAG_NOT_READY UINT64_C(0x36474e4f54)   /* "6GNOT": the acquire failed, its status in state */
+#define BYTES (6 * GIB)
 
 /* The kernels. Each processes a multiple of 128 bytes. */
 __attribute__((noinline)) static uint64_t k_read(const uint64_t *p, size_t bytes)
@@ -120,7 +111,7 @@ static uint64_t timed(unsigned op, uint64_t *base, uint64_t bytes, uint64_t *oth
 
 /* The result, little-endian, 512 bytes. */
 struct result {
-    uint64_t tag, state, error, region_bytes, region_base, probe;
+    uint64_t tag, state, acquire_ticks, region_bytes, region_base, reserved0;
     uint64_t window_bytes, full_bytes;                       /* bytes read, written or copied per pass */
     uint64_t window_ticks[3][WINDOW_PASSES];                 /* read, write, copy */
     uint64_t full_ticks[3][FULL_PASSES];
@@ -128,59 +119,27 @@ struct result {
     uint64_t sink;
     uint64_t reserved[64 - 8 - 3 * WINDOW_PASSES - 3 * FULL_PASSES - 6];
 };
-_Static_assert(sizeof(struct result) == 512, "result size is the --result-bytes of its session");
-
-#if LARGE_6G_PROBE == 3
-static StaticTask_t intruder_state;
-SS_LINKED_TASKS(workers, intruder_state);
-static StackType_t intruder_stack[512];
-static volatile uint8_t *intruder_target;
-static void intruder(void *unused)
-{
-    (void)unused;
-    (void)*intruder_target;                    /* no application space: a permission fault at EL0 */
-    ss_fail(0xe03);
-}
-#endif
+_Static_assert(sizeof(struct result) == 512, "result layout");
+const uint32_t ss_result_bytes = sizeof(struct result);
 
 void large_6g_init(void)
 {
     ss_main_task(2, 16384, SS_CORE(6));
     ss_progress_window(2000000);
 }
-void large_6g_main(const struct ss_grant *grant)
+void large_6g_main(void)
 {
-    (void)grant;
     static struct result r;
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }
-    int ready;
-    do { ss_progress(); ready = ss_large_wait(LARGE_6G_LARGE_BIG, 1000000); } while (ready == 0 && ss_live() >= 0);
-    struct ss_large_status status;
-    ss_large_status(LARGE_6G_LARGE_BIG, &status);
-    r.state = status.state; r.error = status.error; r.probe = LARGE_6G_PROBE;
-    size_t bytes = 0;
-    uint64_t *base = ready == 1 ? ss_large_base(LARGE_6G_LARGE_BIG, &bytes) : 0;
+    void *taken = 0;
+    const uint64_t t0 = ss_counter_ticks();
+    const int status = ss_memory_acquire(BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY, &taken);
+    r.acquire_ticks = ss_counter_ticks() - t0;
+    r.state = (uint64_t)(int64_t)status;
+    if (status != SS_MEMORY_OK) { r.tag = TAG_NOT_READY; ss_finish(&r, sizeof r); }
+    uint64_t *const base = taken;
+    const uint64_t bytes = BYTES;
     r.region_bytes = bytes; r.region_base = (uint64_t)(uintptr_t)base;
-    /* 6 GiB on the board; a smaller region is accepted so that the emulator can run the same code (the passes need
-     * the 40 MiB window and its copy target inside the region). */
-    if (!base || bytes < 256 * MIB) { r.tag = TAG_NOT_READY; ss_finish(&r, sizeof r); }
-#if LARGE_6G_PROBE
-    /* The region itself is reachable, so what follows is the probe's own fault. */
-    sink ^= base[0] ^ base[bytes / 8 - 1];
-    ss_progress();
-#if LARGE_6G_PROBE == 1
-    sink ^= *(volatile const uint8_t *)((const uint8_t *)base - 1);
-#elif LARGE_6G_PROBE == 2
-    sink ^= *(volatile const uint8_t *)((const uint8_t *)base + bytes);
-#else
-    intruder_target = (volatile uint8_t *)base;
-    xTaskCreateStatic(intruder, "intruder", 512, NULL, 3, intruder_stack, &intruder_state);
-    for (;;) { ss_progress(); vTaskDelay(10); }
-#endif
-    /* Reached only if the probe did not fault. */
-    r.tag = TAG_DONE; r.sink = sink;
-    ss_finish(&r, sizeof r);
-#else
     uint64_t *copy_dst = base + (bytes / 2) / 8;
     r.window_bytes = WINDOW_BYTES; r.full_bytes = bytes;
     for (unsigned op = 0; op < 3; ++op) {
@@ -200,23 +159,22 @@ void large_6g_main(const struct ss_grant *grant)
     /* Integrity: the address hash over the whole region, written and read back; untimed in the sense that no figure
      * of speed is taken from it (the two durations are recorded for the deadline only). */
     uint64_t words = bytes / 8, bad = 0, first = 0;
-    uint64_t t0 = ss_counter_ticks();
+    uint64_t t1 = ss_counter_ticks();
     for (uint64_t off = 0; off < words; off += CHUNK / 8) {
         uint64_t end = off + CHUNK / 8 < words ? off + CHUNK / 8 : words;
         for (uint64_t i = off; i < end; ++i) base[i] = pattern((uint64_t)(uintptr_t)&base[i]);
         ss_progress();
     }
-    r.integrity_write_ticks = ss_counter_ticks() - t0;
-    t0 = ss_counter_ticks();
+    r.integrity_write_ticks = ss_counter_ticks() - t1;
+    t1 = ss_counter_ticks();
     for (uint64_t off = 0; off < words; off += CHUNK / 8) {
         uint64_t end = off + CHUNK / 8 < words ? off + CHUNK / 8 : words;
         for (uint64_t i = off; i < end; ++i)
             if (base[i] != pattern((uint64_t)(uintptr_t)&base[i])) { if (!bad) first = (uint64_t)(uintptr_t)&base[i]; ++bad; }
         ss_progress();
     }
-    r.integrity_read_ticks = ss_counter_ticks() - t0;
+    r.integrity_read_ticks = ss_counter_ticks() - t1;
     r.integrity_words = words; r.integrity_mismatches = bad; r.integrity_first_bad = first;
     r.sink = sink; r.tag = TAG_DONE;
     ss_finish(&r, sizeof r);
-#endif
 }

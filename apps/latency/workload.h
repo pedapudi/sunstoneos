@@ -32,7 +32,7 @@
 #endif
 
 #define LATENCY_CORES 8U
-/* The result size a session must grant (--result-bytes of tools/session.py): the traced
+/* The most the result holds (its ss_result_bytes is its size): the traced
  * and control profiles 131072 bytes and the cause profile 147456.
  * Each cause section adds its own allowance: service cycles 32768, band
  * probes 4096, wake segments 65536, the NPU load 4096 and the non-cacheable allocation load 4096. */

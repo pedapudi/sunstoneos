@@ -7,10 +7,11 @@
 #include <stdatomic.h>
 #include <string.h>
 
-void cpu_split_main(const struct ss_grant *grant);
+void cpu_split_main(void);
 void cpu_split_init(void);
 _Static_assert(configNUMBER_OF_CORES==CAPACITY_CORES,"eight-core diagnostic");
 _Static_assert(configTASK_NOTIFICATION_ARRAY_ENTRIES>=2,"private completion notification");
+const uint32_t ss_result_bytes=sizeof(struct split_result);
 static _Alignas(64) struct split_result result;
 static _Alignas(64) struct split_phase warmup;
 static _Alignas(64) uint32_t data[CAPACITY_CORES][CAPACITY_WORDS];
@@ -45,7 +46,7 @@ static void worker(void *arg)
     }
 }
 /* Choose the immutable maximum weights only for the verified top-point window. */
-static void prepare_ranges(const struct ss_grant *g)
+static void prepare_ranges(void)
 {
     struct ss_cpu_topology_info info;
     struct ss_cpu_info cpus[CAPACITY_CORES];
@@ -53,7 +54,7 @@ static void prepare_ranges(const struct ss_grant *g)
     if(ss_cpu_topology_info(&info)||info.cpu_count!=CAPACITY_CORES||
        !info.calibration_epoch||
        ss_cpu_topology(cpus,CAPACITY_CORES,&count)||count!=CAPACITY_CORES)ss_fail(0xcb20);
-    uint64_t mask=g->worker_cores|(UINT64_C(1)<<g->main_core);
+    uint64_t mask=ss_worker_cores()|(UINT64_C(1)<<ss_main_core());
     for(unsigned c=0;c<CAPACITY_CORES;++c){
         if(!(cpus[c].flags&SS_CPU_CAPACITY_MAX_VALID)||!cpus[c].capacity_max||
            cpus[c].performance_domain>=info.domain_count)ss_fail(0xcb21|c);
@@ -80,28 +81,26 @@ static void run_phase(struct split_phase *p,unsigned mode)
         if(n>CAPACITY_CORES-done)ss_fail(0xcb40);done+=n;
     }
     if(ss_clock_ready()&&!ss_throttled())p->readiness|=2;
-    if(ss_live()<0)ss_fail(0xcb41);ss_progress();
+    if(ss_stop_requested())ss_fail(0xcb41);ss_progress();
 }
 void cpu_split_init(void)
 {
     ss_main_task(2, 16384, SS_CORE(6));
-    const struct ss_grant *g=ss_grant();
-    if(!g||g->main_core!=6||g->worker_cores!=0xbf)ss_fail(0xcb01);
     for(unsigned c=0;c<CAPACITY_CORES;++c){
         workers[c]=ss_task_create_static_affinity_set(worker,"capacity-split",1024,
             (void *)(uintptr_t)c,2,stacks[c],&states[c],1u<<c);
         if(!workers[c])ss_fail(0xcb02);
     }
 }
-void cpu_split_main(const struct ss_grant *g)
+void cpu_split_main(void)
 {
     controller=xTaskGetCurrentTaskHandle();
     /* Initial service startup is outside every measured job window. */
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_live()<0)ss_fail(0xcb03);ss_progress();vTaskDelay(1);
+        if(ss_stop_requested())ss_fail(0xcb03);ss_progress();vTaskDelay(1);
     }
     if(!top_clock(result.clock_before))ss_fail(0xcb04);
-    prepare_ranges(g);
+    prepare_ranges();
     result.magic=SPLIT_MAGIC;
     __asm__ volatile("mrs %0,cntfrq_el0":"=r"(result.counter_hz));
     result.units=SPLIT_UNITS;result.warm=SPLIT_WARM;result.reps=SPLIT_REPS;result.cores=CAPACITY_CORES;

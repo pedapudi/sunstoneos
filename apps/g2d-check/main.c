@@ -1,18 +1,15 @@
 /* g2d-check: the G2D board check on the SunstoneOS interface (include/sunstone_g2d.h, docs/g2d-os.md). It opens the
- * engine, which powers, clocks and resets it and reads its identity; runs two copies from the large region "source"
- * into the large region "surface" in one session, the first converting ARGB8888 to BGRA8888 and the second
+ * engine, which powers, clocks and resets it and reads its identity; runs two copies from the memory "source"
+ * into the memory "surface", both taken with ss_memory_acquire, the first converting ARGB8888 to BGRA8888 and the second
  * unconverted into a rectangle that overlaps the first; closes the engine; and returns the open, run and close records
  * with the CRC-32 of both surfaces before and after. The geometry, both rectangles and both surfaces' contents all
  * come from one seed, from which apps/g2d-check/host.py computes the expected CRC-32 values and decodes the result. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
-#include "sunstone_large.h"
 #include <string.h>
 
-void g2d_check_main(const struct ss_grant *grant);
+void g2d_check_main(void);
 void g2d_check_init(void);
-#define G2D_CHECK_LARGE_SURFACE 0u
-#define G2D_CHECK_LARGE_SOURCE 1u
 
 #define G2D_CHECK_MAGIC UINT32_C(0x4b433247) /* "G2CK" */
 #define G2D_CHECK_SEED UINT32_C(0xbb67ae85)
@@ -39,7 +36,8 @@ struct g2d_check_result {
     struct g2d_check_plan plan;
     struct g2d_check_op op[G2D_CHECK_OPS];
 };
-_Static_assert(sizeof(struct g2d_check_result) <= 2048, "the result fits the --result-bytes of its session");
+/* The result is larger than the OS's fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct g2d_check_result);
 
 static uint32_t next(uint32_t *x)
 {
@@ -66,7 +64,7 @@ static int finish_call(int (*call)(void *), void *arg)
     for (;;) {
         const int r = call(arg);
         if (r) return r;
-        if (ss_live() < 0) ss_fail(1);
+        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_g2d_wait(100000);
     }
@@ -107,22 +105,19 @@ static uint32_t find_alpha(const uint8_t *source, uint32_t stride, const struct 
     }
     return UINT32_MAX;
 }
-static uint8_t *region(unsigned index, size_t bytes)
+/* Memory for a surface, which the CPU fills and reads and the engine reads or writes; null when none is free. */
+static uint8_t *surface_memory(size_t bytes)
 {
-    int ready;
-    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && ss_live() >= 0);
-    size_t capacity = 0;
-    uint8_t *base = ready == 1 ? ss_large_base(index, &capacity) : NULL;
-    return base && capacity >= bytes ? base : NULL;
+    void *base = NULL;
+    return ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &base) == SS_MEMORY_OK ? base : NULL;
 }
 
 void g2d_check_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
 }
-void g2d_check_main(const struct ss_grant *grant)
+void g2d_check_main(void)
 {
-    (void)grant;
     static struct g2d_check_result result;
     result.magic = G2D_CHECK_MAGIC;
     result.stage = 3;
@@ -130,8 +125,7 @@ void g2d_check_main(const struct ss_grant *grant)
     result.plan.seed = G2D_CHECK_SEED;
     plan(&result, &x);
     const size_t bytes = (size_t)result.plan.stride * result.plan.height;
-    /* The regions have no source: the loader marks them ready after the application starts. */
-    uint8_t *source = region(G2D_CHECK_LARGE_SOURCE, bytes), *surface = region(G2D_CHECK_LARGE_SURFACE, bytes);
+    uint8_t *source = surface_memory(bytes), *surface = surface_memory(bytes);
     if (!source || !surface) {
         result.status = G2D_CHECK_NO_SURFACE;
         ss_finish(&result, sizeof(result));
@@ -160,9 +154,9 @@ void g2d_check_main(const struct ss_grant *grant)
     for (unsigned k = 0; k < G2D_CHECK_OPS && !failed; ++k) {
         struct g2d_check_op *o = &result.op[k];
         job = (struct ss_g2d_job){.op = SS_G2D_BLIT,
-            .source = {.region = G2D_CHECK_LARGE_SOURCE, .format = o->format, .width = width, .height = height,
+            .source = {.base = (uintptr_t)source, .format = o->format, .width = width, .height = height,
                        .stride = stride},
-            .output = {.region = G2D_CHECK_LARGE_SURFACE, .format = o->output_format, .width = width, .height = height,
+            .output = {.base = (uintptr_t)surface, .format = o->output_format, .width = width, .height = height,
                        .stride = stride},
             .sx = o->sx, .sy = o->sy, .dx = o->dx, .dy = o->dy, .w = o->w, .h = o->h};
         o->result = (uint32_t)finish_call(run_call, &o->done);

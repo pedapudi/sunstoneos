@@ -1,19 +1,22 @@
-/* NPU job timing: the time of single jobs and of pipelined jobs of each graph the OS takes from the models region (timing.h). */
+/* NPU job timing: the time of single jobs and of pipelined jobs of each graph of the pack /input/models, which the NPU's
+ * open registers (timing.h). /input/vectors (pack.py) names each graph's jobs, inputs and reference outputs. */
 #include "sunstone_app.h"
 #include "sunstone_npu_queue.h"
 #include "sunstone_npu_queue_service.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "timing.h"
+#include "input.h"
 #include <string.h>
 
-void npu_timing_main(const struct ss_grant *grant);
+void npu_timing_main(void);
 void npu_timing_init(void);
 
 #define TIMEOUT_US 1000000u
-/* The ring's depth, within the session's in_flight (npu.json). */
+/* The ring's depth: the in_flight of the open. */
 #define DEPTH 64u
 static struct npu_timing_result result;
+const uint32_t ss_result_bytes = sizeof(struct npu_timing_result);
 static uint32_t ticks[NPU_TIMING_JOBS];
 static struct ss_npu_queue *queue;
 static ss_npu_handle handle[NPU_TIMING_GRAPHS];
@@ -49,7 +52,7 @@ static void submit(unsigned g, struct ss_npu_fence *fence, unsigned job)
 static void finish(struct ss_npu_fence fence, unsigned job)
 {
     int r;
-    while ((r = ss_npu_queue_status(queue, fence)) == 0) if (ss_live() < 0) fault(0x21, job);
+    while ((r = ss_npu_queue_status(queue, fence)) == 0) if (ss_stop_requested()) fault(0x21, job);
     if (r < 0) fault(0x22, job);
     if (ss_npu_queue_release(queue, fence) != 1) fault(0x23, job);
 }
@@ -91,7 +94,7 @@ static void time_graph(unsigned g, const uint8_t *region, const struct npu_timin
         const uint64_t t0 = ss_counter_ticks();
         submit(g, &f, job);
         int done;
-        while ((done = ss_npu_queue_status(queue, f)) == 0) if (ss_live() < 0) fault(0x21, job);
+        while ((done = ss_npu_queue_status(queue, f)) == 0) if (ss_stop_requested()) fault(0x21, job);
         ticks[job] = (uint32_t)(ss_counter_ticks() - t0);
         if (done < 0 || ss_npu_queue_release(queue, f) != 1) fault(0x22, job);
         ss_progress();      /* outside the timed span: a subsampling job takes 15 ms, and the progress window is 1 s */
@@ -145,7 +148,7 @@ static void time_prefixes(unsigned g, const struct npu_timing_graph_desc *d)
             const uint64_t t0 = ss_counter_ticks();
             submit(g, &f, job);
             int done;
-            while ((done = ss_npu_queue_status(queue, f)) == 0) if (ss_live() < 0) fault(0x41, job);
+            while ((done = ss_npu_queue_status(queue, f)) == 0) if (ss_stop_requested()) fault(0x41, job);
             ticks[job] = (uint32_t)(ss_counter_ticks() - t0);
             if (done < 0 || ss_npu_queue_release(queue, f) != 1) fault(0x42, job);
             ss_progress();
@@ -157,25 +160,43 @@ static void time_prefixes(unsigned g, const struct npu_timing_graph_desc *d)
     }
     queue->cut = (struct ss_npu_queue_cut){0};
 }
-void npu_timing_main(const struct ss_grant *grant)
+static uint64_t index_word(const uint8_t *at)
+{
+    uint64_t v = 0;
+    for (unsigned i = 0; i < 8; ++i) v |= (uint64_t)at[i] << (8 * i);
+    return v;
+}
+void npu_timing_main(void)
 {
     uint64_t begin = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || ss_counter_ticks() - begin > 240000000) fault(0x01, 0);
+        if (ss_stop_requested() || ss_counter_ticks() - begin > 240000000) fault(0x01, 0);
         vTaskDelay(1);
     }
-    if (grant->region_count < 2) fault(0x02, grant->region_count);
-    const uint8_t *region = grant->regions[1].base;
+    struct ss_span models, vectors;
+    int rc;
+    if ((rc = ss_storage_files(1, 512)) != 0 || (rc = input_load("/input/models", &models)) != 0 ||
+        (rc = input_load("/input/vectors", &vectors)) != 0) fault(0x02, (uint32_t)-rc);
+    const uint8_t *region = vectors.base;
     const struct npu_timing_header *h = (const void *)region;
-    if (h->magic != NPU_TIMING_MAGIC || h->version != NPU_TIMING_VERSION || !h->count || h->count > NPU_TIMING_GRAPHS) fault(0x03, h->magic);
+    if (vectors.bytes < sizeof(*h) || models.bytes < 16 || h->magic != NPU_TIMING_MAGIC || h->version != NPU_TIMING_VERSION || !h->count || h->count > NPU_TIMING_GRAPHS) fault(0x03, h->magic);
     for (unsigned g = 0; g < h->count; ++g) {
         const struct npu_timing_graph_desc *d = &h->graph[g];
-        if (d->input_offset > grant->regions[1].bytes || d->input_bytes > grant->regions[1].bytes - d->input_offset ||
-            d->reference_offset > grant->regions[1].bytes || d->reference_bytes > grant->regions[1].bytes - d->reference_offset)
+        if (d->input_offset > vectors.bytes || d->input_bytes > vectors.bytes - d->input_offset ||
+            d->reference_offset > vectors.bytes || d->reference_bytes > vectors.bytes - d->reference_offset)
             fault(0x04, g);
     }
+    /* The pack's graphs are graph i of slot i; the open sizes each slot from its own graph. */
+    if (index_word(models.base + 8) != h->count) fault(0x03, (uint32_t)index_word(models.base + 8));
+    const struct ss_npu_config declaration = {.slots = h->count, .in_flight = DEPTH, .graphs = h->count,
+                                              .pack = models.base, .pack_bytes = models.bytes};
     begin = ss_counter_ticks();
     int opened;
+    while ((opened = ss_npu_open(&declaration)) == 0) {
+        if ((ss_counter_ticks() - begin) / 24 > 8000000) fault(0x05, 0);
+        ss_progress(); vTaskDelay(1);
+    }
+    if (opened != 1) fault(0x05, (uint32_t)opened);
     while ((opened = ss_npu_queue_open(DEPTH, 0, &queue)) != 1) {
         if (opened < 0 || (ss_counter_ticks() - begin) / 24 > 8000000) fault(0x05, (uint32_t)opened);
         ss_progress(); vTaskDelay(1);

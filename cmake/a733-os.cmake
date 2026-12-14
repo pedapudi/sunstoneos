@@ -150,7 +150,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "memcpy-bench")
 elseif(SUNSTONE_APPLICATION STREQUAL "dma-events")
   include("${SUNSTONE_SOURCE_ROOT}/apps/dma-events/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "usb0-hold")
-  # Holds a bounded session while the host runs OS commands over USB0 (apps/usb0-hold/main.c).
+  # Holds the OS running while the host runs OS commands over USB0 (apps/usb0-hold/main.c).
   include("${SUNSTONE_SOURCE_ROOT}/apps/usb0-hold/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "thermal-perf")
   # Real heat against the session's trips (the vendor's 90 C passive and 110 C critical). The 2026-12-11 step
@@ -198,8 +198,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "wifi-udp-check")
   add_sunstone_image(sunstone-a733-os-wifi-udp-check LIFETIME return APPLICATION wifi-udp-check)
   target_link_options(sunstone-a733-os-wifi-udp-check PRIVATE -Wl,--wrap=board_radio_client_poll)
 elseif(SUNSTONE_APPLICATION STREQUAL "time-check")
-  # The wall clock's board run (docs/designs/wall-clock.md): the radio station's serve stage keeps the network up while the
-  # network task's time client follows the session's declared server.
+  # The wall clock's board run (docs/designs/wall-clock.md): the Wi-Fi station keeps the network up while the network
+  # task's time client follows the server that DHCP or the volume's /sunstone/time names.
   add_sunstone_application(time-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/time-check/main.c")
   add_sunstone_image(sunstone-a733-os-time-check LIFETIME ${os_lifetime} APPLICATION time-check)
@@ -212,18 +212,13 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
     SOURCES "${bluetooth_check_dir}/main.c" "${bluetooth_check_dir}/le.c" "${bluetooth_check_dir}/peripheral.c"
             "${bluetooth_check_dir}/hid.c" "${bluetooth_check_dir}/le_links.c"
             "${bluetooth_check_dir}/classic.c" "${bluetooth_check_dir}/classic_audio.c"
-            "${bluetooth_check_dir}/classic_hfp.c" "${bluetooth_check_dir}/bond_disk.c"
-            "${bluetooth_check_dir}/bond_card.c"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
+            "${bluetooth_check_dir}/classic_hfp.c" "${bluetooth_check_dir}/bond_store.c")
   target_compile_definitions(bluetooth-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
-  # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
-  # while the SSH service serves; built like radio-scan, with the SSH service and the storage service linked, so it serves
-  # the card's files too (stage 5). A session that grants card writes gives the card's write bounds as its first input,
-  # which the runner admits with the coordinator's approval record (tools/storage_bounds.py); without the grant the
-  # card's files are read-only.
+  # The SSH server's board stages (docs/designs/ssh.md 11): the Wi-Fi station keeps the network up while the SSH
+  # service serves; built like radio-scan, with the SSH service and the storage service linked, so it serves the
+  # volume's files too (stage 5), writable where the storage service mounts them writable.
   if(NOT TARGET sunstone-a733-os-ssh)
     message(FATAL_ERROR "ssh-shell needs Monocypher (tools/fetch-sources.py monocypher)")
   endif()
@@ -233,26 +228,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   add_sunstone_image(sunstone-a733-os-ssh-shell LIFETIME ${os_lifetime} APPLICATION ssh-shell)
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
-  # The 1 GiB region needs the upper memory mapped, which the table builder does only after the address-test
-  # decode check (cmake/a733-smp-cached.cmake).
+  # 1 GiB of acquired memory needs the upper memory mapped, which the table builder does only after the address-test
+  # decode check (cmake/a733-smp-cached.cmake). The test reads /input/read-test into it (apps/large-region-test/main.c).
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "large-region-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
-  # The test runs on the A76 cluster with CPU clock grants. Its session lists the card file as large region 0
-  # (tools/session.py --large) and grants a 120 s run deadline (--run-us), 40 s for the short read and the failure
-  # variant; the lifetime follows the run deadline (tools/session_lifetime.py). The image links the card loader.
-  set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
-  option(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ "Fail the application after the card file listed in the session passes its digest check" OFF)
-  option(SUNSTONE_LARGE_REGION_SHORT_READ "Read the card file listed in the session and report SD waits" OFF)
-  if(SUNSTONE_LARGE_REGION_SHORT_READ AND SUNSTONE_LARGE_REGION_FAIL_AFTER_READ)
-    message(FATAL_ERROR "The short read requires the normal application result")
-  endif()
-  if(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ)
-    set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/failure.c")
-  endif()
+  option(SUNSTONE_LARGE_REGION_SHORT_READ "Report the SD owner's counters across an idle second after the read (a card boot)" OFF)
   add_sunstone_application(large-region
-    SOURCES "${large_region_source}"
-    LIBRARIES sunstone-a733-os-sd)
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
   if(SUNSTONE_LARGE_REGION_SHORT_READ)
     target_compile_definitions(large-region PRIVATE SUNSTONE_LARGE_REGION_SD_COUNTERS=1)
   endif()
@@ -310,23 +293,28 @@ elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   target_compile_definitions(slot1-test PRIVATE SLOT1_TEST_MODE=${SUNSTONE_SLOT1_TEST_MODE})
   add_sunstone_image(sunstone-a733-os-slot1-test LIFETIME ${os_lifetime} APPLICATION slot1-test)
 elseif(SUNSTONE_APPLICATION STREQUAL "large-6g")
-  # A 6 GiB region with no source: bandwidth and integrity (probe 0), or one isolation fault (probes 1 to 3).
+  # 6 GiB of acquired memory: bandwidth and integrity (apps/large-6g/main.c). The ledger hands out upper memory only after
+  # the address-test decode check (cmake/a733-smp-cached.cmake).
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "large-6g needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
-  set(SUNSTONE_LARGE_6G_PROBE 0 CACHE STRING "large-6g: 0 bandwidth and integrity, 1 below, 2 above, 3 other space")
-  set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c" PROPERTIES COMPILE_DEFINITIONS LARGE_6G_PROBE=${SUNSTONE_LARGE_6G_PROBE})
   add_sunstone_application(large-6g
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c")
   add_sunstone_image(sunstone-a733-os-large-6g LIFETIME ${os_lifetime} APPLICATION large-6g)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
-  # Creates the region test file through the FAT32 write service; its session grants card writes, so the runner needs the
-  # coordinator's approval record for its bounds (tools/storage_bounds.py).
+  # Creates the region test file on the card through the FAT32 writer that every image links (ss_card_open on a bench
+  # boot); the runner admits it on a listed scratch card (tools/storage_bounds.py admit_os).
   add_sunstone_application(storage-write
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/main.c"
-            "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c")
+            "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S")
   add_sunstone_image(sunstone-a733-os-storage-write-test LIFETIME ${os_lifetime} APPLICATION storage-write)
+elseif(SUNSTONE_APPLICATION STREQUAL "card-install")
+  # Installs files, a boot slot and the monitor package onto the card from a bench run (apps/card-install/main.c); its input
+  # comes from `apps/os/card.py install`. It links the card's boot-update calls, so the runner admits it only on a listed
+  # scratch card whose record covers the boot area (tools/storage_bounds.py admit_os).
+  add_sunstone_application(card-install
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/card-install/main.c")
+  add_sunstone_image(sunstone-a733-os-card-install LIFETIME ${os_lifetime} APPLICATION card-install)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
   # The storage service as an application without a network sees it (apps/storage-check/main.c): a boot count on the
   # card, read and rewritten each session. Its session grants card writes, so the runner needs the coordinator's approval
@@ -336,13 +324,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
     LIBRARIES sunstone-a733-os-storage)
   add_sunstone_image(sunstone-a733-os-storage-check LIFETIME ${os_lifetime} APPLICATION storage-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
-  # Qualifies the SDK file API (include/sunstone_fs.h) on the card; its session grants card writes like storage-write-test's,
-  # so the runner needs the coordinator's approval record for its bounds.
+  # Qualifies the storage service's file calls (include/sunstone_storage.h) on the volume.
   add_sunstone_application(storage-fs
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/qualify.c"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c"
     INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test")
   add_sunstone_image(sunstone-a733-os-storage-fs-test LIFETIME ${os_lifetime} APPLICATION storage-fs)
 elseif(SUNSTONE_APPLICATION STREQUAL "latency-cost")

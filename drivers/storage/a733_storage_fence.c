@@ -7,10 +7,15 @@
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void put64(uint8_t *p, uint64_t v) { for (unsigned i = 0; i < 8; ++i) p[i] = (uint8_t)(v >> (8 * i)); }
 
+static const uint64_t headers[3] = A733_STORAGE_FENCE_HEADERS;
+
 int a733_storage_fence_window_valid(const struct a733_storage_fence_window *w)
 {
-    return w && w->slot < 2 && w->sectors && w->first >= A733_STORAGE_FENCE_SLOTS_FIRST &&
-           w->first < A733_STORAGE_FENCE_FLOOR && w->sectors <= A733_STORAGE_FENCE_FLOOR - w->first;
+    if (!w || w->target > A733_STORAGE_FENCE_MONITOR || !w->sectors) return 0;
+    const int monitor = w->target == A733_STORAGE_FENCE_MONITOR;
+    const uint64_t low = monitor ? headers[A733_STORAGE_FENCE_MONITOR] + 1 : A733_STORAGE_FENCE_SLOTS_FIRST;
+    const uint64_t high = monitor ? A733_STORAGE_FENCE_SLOTS_FIRST : A733_STORAGE_FENCE_FLOOR;
+    return w->first >= low && w->first < high && w->sectors <= high - w->first;
 }
 
 int a733_storage_fence_partition(const uint8_t mbr[512], uint64_t card_sectors, uint64_t *first, uint64_t *sectors)
@@ -43,8 +48,7 @@ size_t a733_storage_fence_build(const uint8_t mbr[512], uint64_t card_sectors, c
     out[8] = (uint8_t)ranges;                      /* write ranges, little-endian u32; no backup ranges, a zero digest */
     uint8_t *p = out + 48;
     if (window) {
-        static const uint64_t header[2] = A733_STORAGE_FENCE_SLOT_HEADERS;
-        put64(p, header[window->slot]); put64(p + 8, 1); p += 16;
+        put64(p, headers[window->target]); put64(p + 8, 1); p += 16;
         put64(p, window->first); put64(p + 8, window->sectors); p += 16;
     }
     put64(p, first); put64(p + 8, sectors); p += 16;

@@ -11,12 +11,15 @@
 #include <string.h>
 #ifdef CPU_NPU_WITH_NPU
 #include "vectors.h"
+#include "input.h"
+#include "npu-declaration.h"
 #endif
 
-void cpu_npu_load_main(const struct ss_grant *grant);
+void cpu_npu_load_main(void);
 void cpu_npu_load_init(void);
 static struct cpu_npu_matrix matrix[8];
 static struct cpu_npu_receipt receipt;
+const uint32_t ss_result_bytes=CPU_NPU_BYTES;
 static StaticTask_t tasks[8];
 SS_LINKED_TASKS(workers, tasks);
 static StackType_t stacks[8][2048];
@@ -27,6 +30,8 @@ static atomic_uint throttle_armed;
 struct cpu_npu_counter { _Alignas(64) atomic_uint_fast64_t value; };
 static struct cpu_npu_counter chunks[8];
 static uint64_t work_cutoff;
+/* Work admits no new CPU unit after this cutoff from its start; the decoder (host.py) bounds the work by it and the drain. */
+#define CPU_NPU_WORK_US 5000000u
 #ifdef CPU_NPU_WITH_NPU
 static atomic_uint pending_overlap;
 static void overlap_kick(void)
@@ -85,7 +90,7 @@ static void require(int condition,unsigned stage,unsigned core)
 {if(!condition)fault(stage,core,0,0,1);}
 static void live(unsigned core)
 {
-    int state=ss_live();if(state<0)fault(0x81,core,0,(uint32_t)state,1);
+    if(ss_stop_requested())fault(0x81,core,0,1,0);
     /* Startup throttling precedes the first complete sensor set; it is not a
      * thermal event. Judge load only after the grant is complete. */
     if(atomic_load_explicit(&throttle_armed,memory_order_acquire)){
@@ -184,22 +189,31 @@ static uint64_t index_word(const uint8_t *at,unsigned bytes)
     for(unsigned i=0;i<bytes;++i)v|=(uint64_t)at[i]<<(8*i);
     return v;
 }
-/* The runner uploads two input regions (the session's models and vectors inputs). The first starts with an index: "NMDL", version 1,
- * the graph count, then each graph's offset and length (tools/npu-external-pack.py). The second holds the input tensors. */
-static void vectors(const struct ss_grant *grant)
+/* Two input files: /input/models starts with an index: "NMDL", version 1, the graph count, then each graph's offset and
+ * length (tools/npu-external-pack.py); /input/vectors holds the input tensors. The NPU opens with npu.json's declaration. */
+static void vectors(void)
 {
     struct ss_npu_model model;
-    require(grant->region_count>=2,0x85,6);
-    const uint8_t *const models=grant->regions[0].base;
-    const size_t models_bytes=grant->regions[0].bytes;
+    struct ss_span models_file,vectors_file;
+    require(ss_storage_files(1,512)==0&&input_load("/input/models",&models_file)==0&&
+        input_load("/input/vectors",&vectors_file)==0,0x85,6);
+    const uint8_t *const models=models_file.base;
+    const size_t models_bytes=models_file.bytes;
     require(models_bytes>=32&&index_word(models,4)==0x4c444d4eu&&index_word(models+4,4)==1&&index_word(models+8,8)==1,0x85,6);
     const uint64_t graph_offset=index_word(models+16,8),graph_bytes=index_word(models+24,8);
     require(graph_bytes&&graph_offset>=32&&graph_offset<=models_bytes&&graph_bytes<=models_bytes-graph_offset,0x85,6);
     const uint8_t *const graph=models+graph_offset;
-    input=grant->regions[1].base;
+    input=vectors_file.base;
+    const struct ss_npu_config declaration=NPU_DECLARATION;
+    uint64_t begin=ss_counter_ticks();
+    int opened;
+    while((opened=ss_npu_open(&declaration))==0){
+        if(ss_counter_ticks()-begin>240000000)fault(0x85,6,0,2,1);
+        live(6);vTaskDelay(1);
+    }
+    require(opened==1,0x85,6);
     /* The image links no graph: hand the NPU this one and read its description from its own header. */
     int registered;
-    uint64_t begin=ss_counter_ticks();
     while((registered=ss_npu_register_graph(graph,(size_t)graph_bytes,&selected))==0){
         if(ss_counter_ticks()-begin>240000000)fault(0x85,6,0,0,1);
         live(6);vTaskDelay(1);
@@ -213,34 +227,30 @@ static void vectors(const struct ss_grant *grant)
     }
     require(described==1,0x85,6);
     input_bytes=model.input_bytes;output_bytes=cpu_npu_reference_bytes;
-    require(input_bytes<=grant->regions[1].bytes&&output_bytes==model.output_bytes&&
+    require(input_bytes<=vectors_file.bytes&&output_bytes==model.output_bytes&&
         input_bytes<=SS_NPU_MAX_TENSOR_BYTES&&output_bytes<=sizeof(output),0x85,6);
 }
 
 #endif
 /* Main task only. Quiesce every core, close the NPU client, and return the
- * failure record through the normal finish path, so the board returns with
- * its RAM and rails restored. The client is closed even when no job ran: the
- * session grants the NPU, and ss_finish waits for the client's report, which
- * only the close publishes. A check that cannot quiesce within the session
- * falls back to the recorded failure and the watchdog. */
+ * failure record through the normal finish path. The client is closed even
+ * when no job ran. A check that cannot quiesce before the OS stops falls back
+ * to the recorded failure. */
 static _Noreturn void failure_finish(void)
 {
     while(!atomic_load_explicit(&failed,memory_order_acquire))vTaskDelay(1);
-    const struct ss_grant *g=ss_grant();
     uint32_t detail=(uint32_t)((failure.stage<<4)|failure.core|(failure.job<<16)),value=(uint32_t)failure.observed;
-    uint64_t limit=g&&g->finish_by_us>500000?g->finish_by_us-500000:0;
     atomic_store_explicit(&stop_epoch,1,memory_order_release);
     atomic_store_explicit(&ack[6],1,memory_order_release);
     for(unsigned c=0;c<8;++c)
         while(atomic_load_explicit(&ack[c],memory_order_acquire)!=1){
-            if(ss_live()<0||ss_counter_ticks()/24>=limit)ss_fail_value(detail,value);
+            if(ss_stop_requested())ss_fail_value(detail,value);
             ss_progress();vTaskDelay(1);
         }
     failure.ack_mask=255;
 #ifdef CPU_NPU_WITH_NPU
     for(;;){
-        if(ss_live()<0||ss_counter_ticks()/24>=limit)ss_fail_value(detail,value);
+        if(ss_stop_requested())ss_fail_value(detail,value);
         int closed=ss_npu_close();if(closed<0)ss_fail_value(detail,value);
         if(closed==1){failure.sdk_closed=1;break;}
         ss_progress();vTaskDelay(1);
@@ -251,8 +261,6 @@ static _Noreturn void failure_finish(void)
 void cpu_npu_load_init(void)
 {
     ss_main_task(2, 16384, SS_CORE(6));
-    const struct ss_grant *g=ss_grant();
-    require(g&&g->main_core==6&&g->worker_cores==0xbf,0x86,6);
 #ifdef CPU_NPU_WITH_NPU
     require(ss_npu_observe(SS_STACK_BIND(npu_observer.callback, observe),NULL)==1,0x84,6);
 #endif
@@ -261,7 +269,7 @@ void cpu_npu_load_init(void)
         require(ss_task_create_static_affinity_set(worker,"cpu-gemm",2048,(void *)(uintptr_t)c,
             2,stacks[c],&tasks[c],(UBaseType_t)1<<c)!=NULL,0x86,c);
 }
-void cpu_npu_load_main(const struct ss_grant *grant)
+void cpu_npu_load_main(void)
 {
     /* Wait for the clock owner and a complete, fresh thermal set. The load
      * hint is not checked before the workload starts; a wait that does not
@@ -275,12 +283,10 @@ void cpu_npu_load_main(const struct ss_grant *grant)
     require(at_top(),0x87,6);receipt.initial_top=1;
     atomic_store_explicit(&throttle_armed,1,memory_order_release);
 #ifdef CPU_NPU_WITH_NPU
-    vectors(grant);receipt.mode=1;receipt.target=CPU_NPU_JOBS;
+    vectors();receipt.mode=1;receipt.target=CPU_NPU_JOBS;
 #endif
     uint64_t now=ss_counter_ticks();
-    require(grant->finish_by_us>now/24+2000000,0x88,6);
-    work_cutoff=(grant->finish_by_us-2000000)*24;
-    if(work_cutoff-now>120000000)work_cutoff=now+120000000;
+    work_cutoff=now+(uint64_t)CPU_NPU_WORK_US*24;
     receipt.start=now;ss_activity_begin();
     atomic_store_explicit(&start_epoch,1,memory_order_release);
 #ifdef CPU_NPU_WITH_NPU
@@ -312,7 +318,7 @@ void cpu_npu_load_main(const struct ss_grant *grant)
     atomic_store_explicit(&stop_epoch,1,memory_order_release);stopped(6,1);
     for(unsigned c=0;c<8;++c){
         while(atomic_load_explicit(&ack[c],memory_order_acquire)!=1){
-            live(6);if(ss_counter_ticks()/24>=grant->finish_by_us)fault(0x95,6,c,atomic_load(&ack[c]),1);vTaskDelay(1);
+            live(6);vTaskDelay(1);
         }
         if(!receipt.cpu[c].chunks)fault(0x96,c,0,0,1);receipt.ack_mask|=UINT64_C(1)<<c;
     }
@@ -320,7 +326,7 @@ void cpu_npu_load_main(const struct ss_grant *grant)
     require(at_top(),0x87,6);receipt.final_top=1;ss_activity_end(1);
 #ifdef CPU_NPU_WITH_NPU
     for(;;){
-        require(ss_counter_ticks()/24<grant->finish_by_us,0x8c,6);live(6);
+        live(6);
         int closed=ss_npu_close();if(closed<0)fault(0x97,6,0,(uint32_t)closed,0);
         if(closed==1)break;vTaskDelay(1);
     }

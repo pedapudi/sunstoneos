@@ -34,7 +34,7 @@ Start with supervised RAM-only execution and reviewed return procedures. Stop de
 
 Watchdog-reset tests are allowed and in use through the host-armed watchdog and retained RTC breadcrumbs described in [the watchdog mechanism](watchdog.md). A watchdog return is a failed run; DRAM initialization through the documented restore or full training, and independent PMIC rail checks, are required before reuse. Do not make USB power automation a prerequisite for unrelated work. Keep the failed UFS probe disabled until its failure and recovery are resolved.
 
-Write paths may be implemented and host-checked at any time. Each image refuses writes unless its session grants them. Physical writes depend on the target:
+Write paths may be implemented and host-checked at any time. The OS image writes a card only inside the card's FAT32 partition and through the explicit boot-slot update (`include/a733_storage_fence.h`, `apps/os/sd_owner.c`). Physical writes depend on the target:
 
 - Boot area (boot0, the TOC1 package and the stage-2 slots): only through the backup-first update path with slot fallback, after a host backup of the card.
 - A data partition on a microSD card: permitted once a host backup of that card exists and the image confines its writes to that partition.

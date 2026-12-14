@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""tools/npu-app-image.py packs graphs and writes the data and NPU bounds of an NPU application: the index page, the bounds.
+"""tools/npu-app-image.py packs graphs and writes the input files and NPU declaration of an NPU application.
 
 The tool is run with --no-build on a synthetic application with compiled graphs: graph-add and graph-relu of the test graphs
 and shufflenet-v2-published, the graph the CPU/NPU diagnostic registers. The check reads the models region back through its
-index, compares every graph with its source, and requires the data to be copied whole and the NPU bounds
+index, compares every graph with its source, and requires the data to be copied whole and the NPU declaration
 (npu.json) to be those the graphs imply: the count, the largest graph in whole pages, and tensor_bytes the largest read or write region of the OS
 layout. For shufflenet that is its write region, the 1,093,632-byte memory pool and the 4,096-byte output (1,097,728 bytes),
 which is also what apps/cpu-npu-concurrency/npu.json states; graph-add and graph-relu alone give 16,384 (graph-add's
-two inputs). A changed graph or data file must change its packed file.
+two inputs). The image is configured with that declaration and the bench run names both files as inputs. A changed
+graph or data file must change its packed file.
 """
 import argparse
 import json
@@ -77,7 +78,11 @@ tool(app, graphs, data, a.output / 'small')
 small = json.loads((a.output / 'small/npu.json').read_text())
 assert (small['graphs'], small['tensor_bytes']) == (2, 16384), small
 (graphs / 'list.json').write_text(json.dumps({'npu_models': names}))
-assert (out / 'recipe.txt').read_text().count('\n') == 4
+recipe = (out / 'recipe.txt').read_text().splitlines()
+assert len(recipe) == 3, recipe
+assert '-DSUNSTONE_NPU_DECLARATION=%s' % (out.resolve() / 'npu.json') in recipe[0], recipe[0]
+assert ('--input models=%s' % (out.resolve() / 'pack/models.region') in recipe[2] and
+        '--input vectors=%s' % (out.resolve() / 'pack/vectors.region') in recipe[2]), recipe[2]
 
 # a changed graph or data file changes its packed file
 relu = (graphs / 'g1.nb').read_bytes()
@@ -96,10 +101,9 @@ unfrozen = tool(app, graphs, data, a.output / 'unfrozen', check=False)
 assert unfrozen.returncode != 0 and '--freeze-decoder' in unfrozen.stderr, unfrozen
 tool(app, graphs, data, a.output / 'frozen', '--freeze-decoder', '--mode 1')
 lines = (a.output / 'frozen/recipe.txt').read_text().splitlines()
-assert len(lines) == 5, lines
+assert len(lines) == 4, lines
 frozen = str(a.output.resolve() / 'frozen/decoder-frozen.py')
 assert '--freeze-image' in lines[2] and '--mode 1' in lines[2] and '--decoder-output ' + frozen in lines[2], lines[2]
-assert '--decoder ' + frozen in lines[3] and '--decoder ' + frozen in lines[4], lines[3:]
-assert 'session/decoder.py' not in lines[4], lines[4]
+assert '--decoder ' + frozen in lines[3], lines[3]
 (app / 'host.py').write_text('# decoder\n')
-print('PASS NPU application image tool: index, data, declaration and sensitivity to the graphs and the data')
+print('PASS NPU application image tool: index, data, declaration, recipe and sensitivity to the graphs and the data')

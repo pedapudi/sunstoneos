@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "cases.h"
-/* The bonds are stored on the card in a session that grants card writes (bond_card.c), and otherwise on a RAM disk
- * (bond_disk.c). */
-#include "bond_card.h"
-#include "bond_disk.h"
+/* The bond is kept in memory between the case's links (bond_store.c). With a 49-byte peer record (struct card_input) it
+ * goes to a file on the volume instead, or comes from it, so that a later boot restores the bond. */
+#include "bond_store.h"
 #include "sunstone_bonds.h"
+#include "sunstone_storage.h"
 #include <errno.h>
 #include <stddef.h>
 #include "sunstone_app.h"
@@ -16,7 +16,7 @@ enum { GAP = 1, NAME_DECL, NAME_VALUE, APPEARANCE_DECL, APPEARANCE_VALUE,
        FIXTURE, PROTECTED_DECL, PROTECTED_VALUE };
 enum { UUID_BYTES = 16 };
 enum { FIRST_LINK, RECONNECTED_LINK, CENTRAL_LINKS };
-enum { SCAN_MS = 10240, CONNECT_MS = 6000, CLOSE_RESERVE_US = 5000000 };
+enum { SCAN_MS = 10240, CONNECT_MS = 6000 };
 static char bond_path[2 + 2 * UUID_BYTES + sizeof(".BIN")] = "/BONDS.BIN";
 static int card_bonds;
 
@@ -68,7 +68,8 @@ struct hid_result {
     uint32_t peripheral_connected, peripheral_security, peripheral_bonds, protected_writes;
     uint64_t elapsed_us, peripheral_us;
     struct central_result central[CENTRAL_LINKS];
-    /* The card's bonds only: a session without them finishes with the result up to phase. */
+    /* The volume's bonds only: a run without them finishes with the result up to phase. data_written and
+     * metadata_written are zero: the storage service owns the volume and does not report its write counts. */
     uint64_t phase, file_bytes, data_written, metadata_written, interval_us;
 };
 _Static_assert(sizeof(struct peer_input) == 48, "BlueZ fixture input size");
@@ -81,7 +82,6 @@ static struct ss_hogp hid;
 static struct ss_hogp_service hid_services[1];
 static struct ss_hogp_report hid_reports[2];
 static unsigned link;
-static uint64_t deadline;
 static struct central_result *central;
 
 static uint64_t now(void)
@@ -98,10 +98,10 @@ static int failed(enum error error, int detail)
 
 static int wait(void)
 {
-    if (ss_live() < 0) return failed(CONTROLLER, -1);
-    if (now() >= deadline) return failed(TIMEOUT, 0);
+    /* The run has no deadline of its own: a stop of the OS ends it. */
+    if (ss_stop_requested()) return failed(TIMEOUT, 0);
     ss_progress();
-    ss_wait_until(deadline);
+    ss_wait_until(UINT64_MAX);
     return 1;
 }
 
@@ -144,7 +144,7 @@ static int security_event(void)
     if (central) {
         struct ss_ble_bond_record record;
         memcpy(&record, event.data, sizeof(record));
-        int r = ss_ble_bond_save(&bond_files, bond_path, &record);
+        int r = bond_store_save(card_bonds ? bond_path : NULL, &record);
         memset(&record, 0, sizeof(record));
         if (r) {
             failed(STORAGE, r);
@@ -368,7 +368,7 @@ static int peripheral(void)
     do {
         if (!next()) return 0;
     } while (event.type != SS_BLE_EVENT_VALUE_SET || event.handle != PROTECTED_VALUE);
-    /* LE flags followed by a complete list containing the session's service UUID. */
+    /* LE flags followed by a complete list containing the run's service UUID. */
     struct ss_ble_advertising adv = { .interval_min = 160, .interval_max = 160, .connectable = 1,
                                       .length = 21, .data = { 2, 0x01, 0x06, 17, 0x07 } };
     memcpy(adv.data + 5, input->peripheral, UUID_BYTES);
@@ -424,69 +424,60 @@ static void set_bond_path(void)
     memcpy(bond_path + 2 + 2 * UUID_BYTES, ".BIN", sizeof(".BIN"));
 }
 
+/* The bond file's size on the volume, which must be one record. */
 static int stored_bond(void)
 {
-    struct ss_stat stat;
-    const int r = ss_stat(&bond_files, bond_path, &stat);
+    uint64_t size = 0;
+    int directory = 0;
+    const int r = ss_file_stat(bond_path, &size, &directory);
     if (r)
         return r;
-    if (stat.is_directory || stat.size != SS_BOND_FILE_RECORD_BYTES)
+    if (directory || size != SS_BOND_FILE_RECORD_BYTES)
         return -EBADMSG;
-    result.file_bytes = stat.size;
+    result.file_bytes = size;
     return 0;
 }
 
-static int card_run(const struct ss_span *bounds, int restore)
+static int volume_run(int restore)
 {
     set_bond_path();
-    if (restore)
-        result.stage = BOND_RELOAD;
-    int r = bond_card_start(bounds->base, bounds->bytes, restore);
-    if (r)
-        return failed(STORAGE, r);
+    int r;
     if (restore) {
+        result.stage = BOND_RELOAD;
         r = stored_bond();
-        /* The SDK clears the live table before importing. The restore link
-         * can only accept encryption proved with a key from this boot's read. */
         if (!r)
-            r = ss_ble_bond_load(&bond_files, bond_path);
+            r = bond_store_load(bond_path);
         if (r)
             return failed(STORAGE, r);
         result.bond_reloaded = 1;
         return round_trip(RECONNECTED_LINK);
     }
 
-    struct ss_stat stat;
-    r = ss_stat(&bond_files, bond_path, &stat);
-    if (r != -ENOENT)
-        return failed(STORAGE, r ? r : -EEXIST);
+    r = bond_store_absent(bond_path);
+    if (r)
+        return failed(STORAGE, r);
     if (!round_trip(FIRST_LINK))
         return 0;
     r = stored_bond();
     return !r || failed(STORAGE, r);
 }
 
-void bt_check_hid_run(const struct ss_grant *grant)
+void bt_check_hid_run(const struct bt_check_input *in)
 {
     const uint64_t started = now();
-    if (!grant || grant->finish_by_us <= started + CLOSE_RESERVE_US ||
-        !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(1);
-    card_bonds = (grant->devices & SS_DEVICE_CARD_WRITE) != 0;
+    card_bonds = in->peer_bytes == sizeof(struct card_input);
     const struct card_input *card = NULL;
     if (card_bonds) {
-        if (grant->region_count < 2 || grant->regions[1].bytes != sizeof(struct card_input)) ss_fail(1);
-        card = grant->regions[1].base;
+        card = in->peer;
         if (card->phase != PAIR_ON_SD && card->phase != RESTORE_FROM_SD) ss_fail(1);
         input = &card->peer;
         result.phase = card->phase;
     } else {
-        if (!grant->region_count || grant->regions[0].bytes != sizeof(*input)) ss_fail(1);
-        input = grant->regions[0].base;
+        if (in->peer_bytes != sizeof(*input)) ss_fail(1);
+        input = in->peer;
     }
-    deadline = grant->finish_by_us - CLOSE_RESERVE_US;
 
     int state, r;
-    struct fwr_wear wear = {0};
     while (!(state = ready(1))) {
         if (result.error || !wait()) goto finish;
     }
@@ -502,12 +493,10 @@ void bt_check_hid_run(const struct ss_grant *grant)
     memcpy(attributes[PROTECTED_VALUE - 1].uuid, input->characteristic, UUID_BYTES);
 
     if (card) {
-        if (card_run(&grant->regions[0], card->phase == RESTORE_FROM_SD))
+        if (volume_run(card->phase == RESTORE_FROM_SD))
             result.stage = COMPLETE;
         goto finish;
     }
-    r = bond_disk_start();
-    if (r) { failed(STORAGE, r); goto finish; }
     if (!round_trip(FIRST_LINK)) goto finish;
 
     result.stage = BOND_RELOAD;
@@ -516,8 +505,7 @@ void bt_check_hid_run(const struct ss_grant *grant)
     memset(&hid, 0, sizeof(hid));
     memset(hid_services, 0, sizeof(hid_services));
     memset(hid_reports, 0, sizeof(hid_reports));
-    if (!(r = bond_disk_remount()))
-        r = ss_ble_bond_load(&bond_files, bond_path);
+    r = bond_store_load(NULL);
     if (r) { failed(STORAGE, r); goto finish; }
     result.bond_reloaded = 1;
     if (!round_trip(RECONNECTED_LINK)) goto finish;
@@ -530,16 +518,7 @@ void bt_check_hid_run(const struct ss_grant *grant)
     if (ok) result.stage = COMPLETE;
 
 finish:
-    if (card) {
-        r = bond_card_close(&wear);
-        result.data_written = wear.data_bytes;
-        result.metadata_written = wear.metadata_bytes;
-        if (!r && card->phase == RESTORE_FROM_SD && wear.bytes_written)
-            r = -EIO;
-    } else {
-        r = bond_disk_close();
-    }
-    if (r && !result.error) failed(STORAGE, r);
+    bond_store_close();
     memset(&event, 0, sizeof(event));
     result.elapsed_us = now() - started;
     ss_finish(&result, card ? sizeof(result) : offsetof(struct hid_result, phase));

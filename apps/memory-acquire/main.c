@@ -4,14 +4,14 @@
  * acquire (the OS zeroes and maps the CPU-only memory before it returns) and the release, checks one word in every 4 KiB
  * reads zero, writes a pattern there and reads it back. It starts once ss_clock_ready() reports the top clocks. The result is {tag, the two tasks' cores, then per acquire (A76
  * 256 MiB, A76 1 GiB, A55 256 MiB, A55 1 GiB) its base, bytes, acquire and release time in counter ticks (24 MHz), the
- * nonzero words seen, the fold written XOR the fold read, and EL1 zero and clean pass times}. A status other than SS_MEMORY_OK ends the session with
+ * nonzero words seen, the fold written XOR the fold read, and EL1 zero and clean pass times}. A status other than SS_MEMORY_OK ends the application with
  * ss_fail(0xa00 | index << 4 | -status). */
 #include "../os/application.h"
 #include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
-void memory_acquire_main(const struct ss_grant *grant);
+void memory_acquire_main(void);
 void memory_acquire_init(void);
 
 #define TAG UINT64_C(0x4d454d4143515232)     /* "MEMACQR2" */
@@ -24,6 +24,7 @@ struct take {
 };
 struct memory_acquire_result { uint64_t tag, main_core, worker_core, reserved; struct take take[4]; };
 _Static_assert(sizeof(struct memory_acquire_result) == 32 + 4 * 64, "result size");
+const uint32_t ss_result_bytes = sizeof(struct memory_acquire_result);
 static struct memory_acquire_result result;
 
 static void take(unsigned index, uint64_t bytes)
@@ -72,11 +73,10 @@ void memory_acquire_init(void)
     ss_main_task(2, 16384, SS_CORE(6));
     ss_progress_window(2000000);
 }
-void memory_acquire_main(const struct ss_grant *grant)
+void memory_acquire_main(void)
 {
-    (void)grant;
-    /* The rates are measured at the session's top clocks: the OS raises the clusters and the DSU after the session
-     * starts, and an acquire before that zeroes at the boot clocks. */
+    /* The rates are measured at the top clocks: the OS raises the clusters and the DSU after the boot, and an acquire
+     * before that zeroes at the boot clocks. */
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }
     result.tag = TAG;
     result.main_core = portGET_CORE_ID();

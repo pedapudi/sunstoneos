@@ -29,7 +29,7 @@ def build(e,freertos,tinyusb):
             q=source/name;q.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,q)
     external=e/'dependencies';external.mkdir()
     f=external/'freertos';f.mkdir()
-    for name in ('tasks.c','queue.c','list.c'):shutil.copy2(freertos/name,f/name)
+    for name in ('tasks.c','queue.c','list.c','event_groups.c','stream_buffer.c','timers.c'):shutil.copy2(freertos/name,f/name)
     shutil.copytree(freertos/'include',f/'include');shutil.copytree(freertos/'portable/GCC/ARM_CR82',f/'portable/GCC/ARM_CR82')
     t=external/'tinyusb';shutil.copytree(tinyusb/'src',t/'src')
     compiler=Path(shutil.which('clang-21')).resolve();linker=Path.home()/'.cache/sunstoneos/host/usr/lib/llvm-21/bin/ld.lld'

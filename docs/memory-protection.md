@@ -25,7 +25,7 @@ EL0 access described in their mappings.
 | `0x0`–`0x4000_0000` | MMIO | 1 GiB block, Device-nGnRnE, XN | none |
 | `0x4000_0000`–`0x4100_0000` | boot0 and launcher | 2 MiB blocks, WB, XN | read-write |
 | `0x4100_0000`–`T` | text; `T` = `0x4120_0000`, or in OS images the first block boundary after the linked text | 2 MiB blocks, WB, read-only | read-only, executable |
-| `T`–`T + 0x20_0000` | OS images: read-only data and the sealed session | one 2 MiB block, WB, read-only, XN | read-only |
+| `T`–`T + 0x20_0000` | OS images: read-only data and the boot record | one 2 MiB block, WB, read-only, XN | read-only |
 | after that, to `0x4200_0000` | data, BSS, stacks, heap | WB, XN | read-write |
 | `0x4200_0000`–`0x4220_0000` | secure monitor and tables | invalid | none |
 | `0x4220_0000`–`0x4800_0000` | boot assets; recognizer models, input and arena | WB, XN | read-write |
@@ -40,7 +40,7 @@ execute-never at both EL0 and EL1 (UXN and PXN set). Every writable entry is
 execute-never, so no entry is both writable and executable. Images other than
 the OS keep read-only data in the text block and their data from `0x4120_0000`
 (`platform/a733-smp-cached/link.ld`); the OS link script
-(`apps/os/sealed-link.patch`) gives read-only data its own block, described in
+(`apps/os/link.patch`) gives read-only data its own block, described in
 the next section. The two invalid
 ranges inside the first 1 GiB of DRAM cover 114 MiB, so EL1 maps 910 MiB below
 `0x8000_0000` and 12,174 MiB in all. The upper DRAM starts at level-1
@@ -64,9 +64,9 @@ replaces, so EL0 can read and write both local pools.
 
 ## Read-only data has its own execute-never block in the OS image
 
-The OS link script (`apps/os/sealed-link.patch`) gives the text as many 2 MiB
+The OS link script (`apps/os/link.patch`) gives the text as many 2 MiB
 blocks from `0x4100_0000` as the linked code needs, then places `.rodata`, the
-exception tables and the other read-only sections, and last the sealed session,
+exception tables and the other read-only sections, and last the boot record,
 in one 2 MiB block at the next block boundary (`__os_rodata_block`), and starts
 RAM at the block after it (`__os_ram_block`). An OS image with every device
 service linked has about 2.1 MB of text, so its text takes two blocks, read-only
@@ -79,8 +79,8 @@ a layout whose read-only data block does not end below the storage session at
 `0x41f0_0000`. Text, read-only data and
 data therefore each remain level-2 block entries: the first 128 MiB of DRAM is
 still 63 valid blocks and no level-3 table, so the TLB reach does not change.
-EL3 keeps its read-write entry for the block, because it writes the sealed
-session with translation off. Application spaces copy these entries below
+EL3 keeps its read-write entry for the block, because it writes the boot
+record (`os_boot`, `apps/os/admission.c`) with translation off. Application spaces copy these entries below
 `0x4800_0000` unchanged, so an application sees the same permissions.
 
 The build identity is read-only data, so in the OS image it lies in this
@@ -102,12 +102,12 @@ grows within its own loader address range.
 builder under Unicorn and walks the EL1 tables with their hierarchical bits.
 It fails on any page that EL1 or EL0 can write and either level can execute,
 on a physical page that is writable through one address and executable through
-another, on any page of a read-only section or of the sealed session that is
+another, on any page of a read-only section or of the boot record that is
 writable or executable, on executable data, on code that EL1 cannot execute,
 and on any level-3 table or block count other than 63 in the first 128 MiB.
 Six mutations of the walked tables each trip one rule: text made writable,
 text made execute-never, read-only data made executable at EL1 and at EL0, the
-sealed session placed in the text block, and the read-only data block split
+boot record placed in the text block, and the read-only data block split
 into 4 KiB pages with unchanged permissions. The gate runs it on every OS
 image and checks the application blocks where the image declares them.
 
@@ -258,7 +258,7 @@ of by section kind:
 
 | Class | Mapping | Contents, from the recognition image (bytes of text and of BSS) |
 | --- | --- | --- |
-| Shared surface | text read-only and executable at EL0 and EL1; data read-write at EL0 | the application (mimus and its recognizer: 139,000 of text, 814,000 of BSS), FreeRTOS (46,000 and 35,000), the `ss_*` calls and session records of `apps/os` (part of 114,000 and 279,000, including `ss_result_record`), newlib, libgcc and libstdc++ (66,000), the run-time support (20,000 and 7,000), the stacks of EL0 tasks, the task control blocks of every task an EL0 task can wake, the NPU and host rings |
+| Shared surface | text read-only and executable at EL0 and EL1; data read-write at EL0 | the application (mimus and its recognizer: 139,000 of text, 814,000 of BSS), FreeRTOS (46,000 and 35,000), the `ss_*` calls and records of `apps/os` (part of 114,000 and 279,000, including `ss_result_record`), newlib, libgcc and libstdc++ (66,000), the run-time support (20,000 and 7,000), the stacks of EL0 tasks, the task control blocks of every task an EL0 task can wake, the NPU and host rings |
 | EL1 owners | text executable at EL1 only (UXN); data, BSS and stacks with no EL0 access | drivers (531,000 of text, 37,000 of BSS), the platform code (43,000), the radio stacks (214,000 of text; the 262,000-byte network buffers), the USB stack (60,000 and 9,000), the memory ledger and table code in `kernel` (35,000), the owner tasks' stacks and state (`a733_cpu_el1_stacks`, the owner, thermal and terminal stacks), pool ledgers, the Wi-Fi credential and the storage-write bounds |
 
 Objects would be placed by compilation unit, with section attributes for the

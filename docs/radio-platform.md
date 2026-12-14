@@ -239,16 +239,16 @@ dormant latch history. Its effect on each neighboring pin is explicit:
 | PM4 | Bluetooth wake input | Mux and pull remain intact; input samples do not become latch evidence |
 | PM5 | No external net drawn on sheet 9 | Any live GPIO-output level and its configuration are preserved |
 
-The native supervised board and OS session validators accept a nonzero PM
-record identity and owner with `known_mask=value=0`. The OS image inherits
-the same `SUNSTONE_BOARD_SUPERVISED` definition in both of its lifetimes.
-The session layout is unchanged. Older images reject the zero-mask form;
-complete records remain compatible. The returning identity producer still
-requires the complete mask and historical provenance. The OS Bluetooth profile
-accepts the same zero-mask form; standalone Bluetooth still requires a complete
-record. [OS host preparation](os-image.md#supervised-preparation-and-launch)
-stages the authenticated profiles and pinned firmware while retaining the
-fitted-rail, PM2 and lifetime evidence requirements.
+The native supervised board session validator and the OS image accept a
+nonzero PM record identity and owner with `known_mask=value=0`; the OS image
+inherits the same `SUNSTONE_BOARD_SUPERVISED` definition. Older images reject
+the zero-mask form; complete records remain compatible. The returning identity
+producer still requires the complete mask and historical provenance. The OS
+Bluetooth profile accepts the same zero-mask form; standalone Bluetooth still
+requires a complete record. The OS reads the radio profile and the pinned
+firmware from `/sunstone/firmware/` on the volume
+([the bench volume](board-runner.md#the-bench-volume),
+[the card's files](boot-slots.md#the-cards-files)).
 
 The Bluetooth power source is GPL-2.0-or-later; its build files are GPL-2.0.
 Their original notices remain in the external cached files. They are startup

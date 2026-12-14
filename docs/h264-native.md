@@ -886,7 +886,7 @@ Results of host checks that no longer exist are kept in the evidence record [h26
 ## The returning fixture verifies both pictures before retirement
 
 The returning OS image selects the two-picture Baseline decoder and accepts
-the existing 48-by-32 Annex B fixture through a typed input extent.
+the existing 48-by-32 Annex B fixture as its input.
 The parser validates the sequence before DMA allocation. Both frame slots,
 the bitstream slots and the decoder's scratch spans keep the retained
 profile's geometry. The OS IOMMU owner gives the stream read-only access

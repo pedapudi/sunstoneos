@@ -10,8 +10,8 @@
  * handler's wake, the scheduler and the return from the wait. The interrupt entry itself (GIC to handler) is not in it.
  * Parts 2 and 3 run idle and under load: a read-modify-write task (priority 1, one per core, 128 KiB each) on every
  * core but this task's core 2 (load 1), or on every core including core 2, where each wake preempts a running task (load 2).
- * It runs on core 2 (pinned here), with the default 4 KiB stack and 1 s progress window; the
- * session sets the run bound and the 16 KiB result size.
+ * It runs on core 2 (pinned here), with the default 4 KiB stack and 1 s progress window, and
+ * declares its result size (ss_result_bytes).
  * apps/serial-rt/host.py decodes the record. */
 #include "sunstone_app.h"
 #include "sunstone_task_capacity.h"
@@ -22,7 +22,7 @@
 #include <string.h>
 
 void serial_rt_init(void);
-void serial_rt_main(const struct ss_grant *grant);
+void serial_rt_main(void);
 
 #define MAGIC UINT64_C(0x31545254524553)   /* "SERRT1" little-endian, checked by host.py */
 #define VERSION 1u
@@ -64,6 +64,8 @@ struct report {
     struct ss_serial_event dump[DUMP_EVENTS];   /* the first interrupt events of the UART2 1.5 Mbaud sweep transfer */
 };
 static struct report report;
+/* The report is larger than the fixed 48-byte result record. */
+const uint32_t ss_result_bytes = sizeof(struct report);
 
 /* CPU load: one task per core at priority 1 (below this task's 2), each read-modify-writing its own 128 KiB. A
  * task runs while the load level covers its core, and sleeps on its notification otherwise. */
@@ -329,9 +331,8 @@ static void bursts(struct burst_run *b,unsigned port,uint32_t baud,uint32_t coun
     close_port(port,&b->close_status);
 }
 
-void serial_rt_main(const struct ss_grant *grant)
+void serial_rt_main(void)
 {
-    (void)grant;
     static const struct {unsigned port;uint32_t baud;uint32_t bytes;} sweeps[]={
         {2,9600,256},{2,19200,512},{2,38400,1024},{2,57600,1536},{2,115200,3072},{2,500000,12800},{2,750000,19200},
         {2,1500000,38400},{7,115200,3072},{7,1500000,38400},{2,1500000,64},{2,1500000,256}};
@@ -341,7 +342,7 @@ void serial_rt_main(const struct ss_grant *grant)
     /* The wake latency is judged on a core other than the service core (core 0), as for every real-time guarantee. */
     vTaskCoreAffinitySet(xTaskGetCurrentTaskHandle(),1u<<APP_CORE);
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_live()<0)ss_fail(0x1c21);
+        if(ss_stop_requested())ss_fail(0x1c21);
         ss_progress();
         ss_usb_wait(1000);
     }

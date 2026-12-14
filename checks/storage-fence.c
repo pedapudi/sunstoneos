@@ -4,6 +4,7 @@
  * fence_build), binds it as apps/os/large_sd.c hw_fence does, and probes the edges with a733_storage_bounds_allows. */
 #include "a733_storage_bounds.h"
 #include "a733_storage_fence.h"
+#include "sunstone_storage.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -54,6 +55,10 @@ int main(void)
     uint8_t blob[A733_STORAGE_FENCE_BYTES], m[512];
     uint64_t first, sectors;
     _Static_assert(A733_STORAGE_FENCE_FLOOR == 139264 && A733_STORAGE_FENCE_SLOTS_FIRST == 40960, "the card layout");
+    /* The application's names for the boot targets and their header sectors are the fence's (include/sunstone_storage.h). */
+    static const uint64_t app_headers[3] = SS_CARD_HEADERS, fence_headers[3] = A733_STORAGE_FENCE_HEADERS;
+    assert(!memcmp(app_headers, fence_headers, sizeof app_headers) && SS_CARD_SLOT_A == A733_STORAGE_FENCE_SLOT_A &&
+           SS_CARD_SLOT_B == A733_STORAGE_FENCE_SLOT_B && SS_CARD_MONITOR == A733_STORAGE_FENCE_MONITOR);
 
     /* The cards' layout: one FAT32 partition from the floor to the card's end. */
     memset(m, 0, sizeof m); table(m, 0, 0x0c, (uint32_t)FLOOR, (uint32_t)(CARD - FLOOR));
@@ -93,7 +98,7 @@ int main(void)
     struct a733_storage_bounds empty = {0};
     assert(!a733_storage_bounds_allows(&empty, FLOOR, 1) && !a733_storage_bounds_allows(NULL, FLOOR, 1));
 
-    /* A slot update: slot B's header and its payload extent open beside the partition, and nothing else does. */
+    /* A boot update of slot B: its header and its payload extent open beside the partition, and nothing else does. */
     uint8_t open[A733_STORAGE_FENCE_BYTES], shut[A733_STORAGE_FENCE_BYTES];
     const struct a733_storage_fence_window w = {1, 90112, 49152};
     size_t n = a733_storage_fence_build(m, CARD, cid, &w, open);
@@ -111,14 +116,27 @@ int main(void)
     assert(n && a733_storage_bounds_renew(&b, shut, n) && b.writes == 1);
     assert(!a733_storage_bounds_allows(&b, 16384, 1) && !a733_storage_bounds_allows(&b, 90112, 1));
     edges(&b, FLOOR, CARD);
-    /* Windows that are refused: no slot 2; a payload below the slots' area, reaching the floor's far side, empty or wrapping. */
-    static const struct a733_storage_fence_window bad[] = {{2, 90112, 16}, {0, 40959, 16}, {0, 139263, 2}, {0, 139264, 1}, {0, 90112, 0},
-        {1, 8192, 1}, {0, 0, 1}, {0, 90112, UINT64_MAX}, {0, UINT64_MAX, 2}};
+    /* The monitor package: the TOC1 header at 32800 and the rest of the package after it, up to the slots' area. */
+    const struct a733_storage_fence_window toc = {A733_STORAGE_FENCE_MONITOR, 32801, 8159};
+    n = a733_storage_fence_build(m, CARD, cid, &toc, open);
+    assert(n == A733_STORAGE_FENCE_BYTES && a733_storage_bounds_renew(&b, open, n) && b.writes == 3);
+    assert(a733_storage_bounds_allows(&b, 32800, 1) && a733_storage_bounds_allows(&b, 32801, 8159) && !a733_storage_bounds_allows(&b, 32799, 1) &&
+           !a733_storage_bounds_allows(&b, 40960, 1) && !a733_storage_bounds_allows(&b, 32800, 8161));
+    assert(!a733_storage_bounds_allows(&b, 0, 1) && !a733_storage_bounds_allows(&b, 16, 1) && !a733_storage_bounds_allows(&b, 8192, 1) &&
+           !a733_storage_bounds_allows(&b, 16384, 1) && !a733_storage_bounds_allows(&b, 24576, 1));
+    n = a733_storage_fence_build(m, CARD, cid, NULL, shut);
+    assert(n && a733_storage_bounds_renew(&b, shut, n) && b.writes == 1);
+    edges(&b, FLOOR, CARD);
+    /* Windows that are refused: no target 3; a payload outside its target's area (a slot's below 40960 or reaching the floor's
+     * far side, the monitor's over its own header or into the slots' area), empty or wrapping. */
+    static const struct a733_storage_fence_window bad[] = {{3, 90112, 16}, {0, 40959, 16}, {0, 139263, 2}, {0, 139264, 1}, {0, 90112, 0},
+        {1, 8192, 1}, {0, 0, 1}, {0, 90112, UINT64_MAX}, {0, UINT64_MAX, 2}, {2, 90112, 16}, {2, 32800, 2}, {2, 32801, 8160},
+        {2, 40960, 1}, {2, 16, 480}, {2, 32801, 0}, {2, 0, 1}};
     for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
         assert(!a733_storage_fence_window_valid(&bad[i]) && !a733_storage_fence_build(m, CARD, cid, &bad[i], open));
     }
-    const struct a733_storage_fence_window whole = {0, 40960, 139264 - 40960};
-    assert(a733_storage_fence_window_valid(&whole));
+    const struct a733_storage_fence_window whole = {0, 40960, 139264 - 40960}, package = {2, 32801, 40960 - 32801};
+    assert(a733_storage_fence_window_valid(&whole) && a733_storage_fence_window_valid(&package));
     /* A renewal cannot move the object to another card or to a blob that is not a fence. */
     n = a733_storage_fence_build(m, CARD, other, NULL, open);
     assert(n && !a733_storage_bounds_renew(&b, open, n) && a733_storage_bounds_card_is(&b, cid));
@@ -129,6 +147,6 @@ int main(void)
     edges(&b, FLOOR, CARD);
     /* An unbound object cannot be renewed into a bound one. */
     assert(!a733_storage_bounds_renew(&empty, shut, n) && !a733_storage_bounds_allows(&empty, FLOOR, 1));
-    puts("PASS storage fence: the partition from the floor, read-only below it, and one slot window");
+    puts("PASS storage fence: the partition from the floor, read-only below it, and one boot target's window at a time");
     return 0;
 }

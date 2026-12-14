@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Check the qualification steps of the SDK file API (apps/storage-fs-test/qualify.c) on a host card model.
+"""Check the qualification steps of the storage service's file calls (apps/storage-fs-test/qualify.c) on a host card model.
 
-The model is a RAM copy of a mkfs.fat volume behind the FAT32 service (checks/storage-fs-qualify.c). It refuses a write outside the
-FAT copies, FSInfo and the data area. This check requires:
-  - the functional pass (create, append, fsync, close, reopen, read back by SHA-256, rename, replace, unlink, across an unmount and a mount)
-    to pass at every step, and its two SHA-256 values to equal the ones host.py computes from the stream's definition;
+The model is a RAM copy of a mkfs.fat volume behind the FAT32 service (checks/storage-fs-qualify.c), with the file calls mapped onto
+the SDK file service as the OS's volume adapter maps them (checks/storage-file-calls.h). It refuses a write outside the FAT copies,
+FSInfo and the data area. The calls have no fsync: a close makes a writer's data durable. This check requires:
+  - the functional pass (create, write, close, reopen to append, read back by SHA-256, rename, replace, remove, across an unmount and a
+    mount) to pass at every step, and its two SHA-256 values to equal the ones host.py computes from the stream's definition;
   - three throughput steps to read back without a mismatch, and `fsck.fat -n` to find the volume clean afterwards;
   - the power-loss writer, cut after every STEP-th sector write over a whole run, to leave a volume that mounts, in which every byte is
-    the stream and the data file is at least as long as the last marker record (a size an fsync had completed) - so everything fsynced is intact;
+    the stream and the data file is at least as long as the last marker record (a size a close had made durable) - so everything
+    closed is intact;
   - a clean `fsck.fat -n` after recovery at sampled cuts;
-  - the mutant that writes the marker without the data's fsync to be caught as a lost size, so that the sweep is known to see the failure it guards against."""
+  - the mutant that writes the marker without the data's durable point to be caught as a lost size, so that the sweep is known to see
+    the failure it guards against."""
 import argparse
 import importlib.util
 from pathlib import Path
@@ -33,6 +36,7 @@ MIB = 1 << 20
 def build(out, qualify_source, name, fat=ROOT / 'drivers/storage/fat32_rw.c'):
     binary = out / name
     subprocess.run([str(harness.CLANG), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE, '-I', str(ROOT / 'include'), '-I', str(APP),
+                    '-I', str(ROOT / 'checks'),
                     str(ROOT / 'checks/storage-fs-qualify.c'), str(qualify_source), str(fat),
                     str(ROOT / 'drivers/storage/sunstone_fs.c'), '-Wl,--wrap=calloc,--wrap=malloc,--wrap=realloc',
                     '-o', str(binary)], check=True)
@@ -122,9 +126,9 @@ def main():
             r = subprocess.run(['/usr/sbin/fsck.fat', '-n', str(part)], capture_output=True, text=True)
             assert r.returncode == 0, f'cut {k}: {r.stdout}{r.stderr}'
 
-    # the mutant: the marker is written without the data's fsync, so a cut can leave a marker beyond the file
+    # the mutant: the marker is written without the data's durable point, so a cut can leave a marker beyond the file
     source = (APP / 'qualify.c').read_text()
-    old = 'rc = ss_fsync(e->fs, log);'
+    old = 'rc = durable(SFQ_CUT_LOG, &log);'
     assert source.count(old) == 1
     mutant = out / 'qualify-mutant.c'
     mutant.write_text(source.replace(old, 'rc = 0;'))
@@ -144,7 +148,7 @@ def main():
     r = subprocess.run([str(obinary), 'functional', str(base), str(BASE), str(PART_SECTORS), str(AU), str(out / 'overlap.img')], capture_output=True, text=True, env=harness.environment())
     assert r.returncode == 5 and 'while a write-behind run is under way' in r.stderr, 'the overlap was not caught: %s %s' % (r.returncode, r.stderr[-300:])
     print('overlap mutant caught')
-    print('the file API passes the functional steps; every cut leaves a mountable volume with the fsynced bytes intact')
+    print('the file calls pass the functional steps; every cut leaves a mountable volume with the closed bytes intact')
 
 
 if __name__ == '__main__':

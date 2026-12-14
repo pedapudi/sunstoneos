@@ -48,7 +48,7 @@ static void submit(struct gpu_queue_context context, const struct gpu_queue_job 
         if (status == GPU_QUEUE_OK) return;
         if (status != GPU_QUEUE_BUSY && (status != GPU_QUEUE_PARKED || job->sequence != 1))
             break;
-        if (ss_live() < 0) break;
+        if (ss_stop_requested()) break;
         ss_progress();
         vTaskDelay(1);
     } while (xTaskGetTickCount() - began < WAIT_TICKS);
@@ -108,20 +108,21 @@ static void run_case(struct gpu_queue_context context, unsigned mode, void *cons
 }
 
 void gpu_slc_coherence_init(void);
-void gpu_slc_coherence_main(const struct ss_grant *grant);
+void gpu_slc_coherence_main(void);
+/* The 128-byte result is larger than the OS's fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct coherence_result);
 
 void gpu_slc_coherence_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
-void gpu_slc_coherence_main(const struct ss_grant *grant)
+void gpu_slc_coherence_main(void)
 {
     void *lease[LEASES];
     struct gpu_queue_context_config config = {
         .job_us = JOB_US, .program = &gpu_queue_program, .outstanding_jobs = 1, .lease_count = LEASES,
     };
-    if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count) ss_fail(1);
     for (unsigned i = 0; i < LEASES; ++i) {
         const unsigned access = i == IN_BYPASS || i == IN_CACHED ?
             SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ : SS_MEMORY_READ | SS_MEMORY_GPU_WRITE;

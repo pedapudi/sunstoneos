@@ -62,7 +62,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
         if (result == GPU_QUEUE_OK)
             return accepted == count ? GPU_QUEUE_OK : GPU_QUEUE_FAULT;
         if (accepted || (result != GPU_QUEUE_BUSY && result != GPU_QUEUE_PARKED) ||
-            ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS)
+            ss_stop_requested() || xTaskGetTickCount() - began >= WAIT_TICKS)
             return result;
         ss_progress();
         vTaskDelay(1);
@@ -92,18 +92,19 @@ static void collect(struct gpu_queue_fence fence, const struct gpu_queue_job *jo
 }
 
 void gpu_contexts_init(void);
-void gpu_contexts_main(const struct ss_grant *grant);
+void gpu_contexts_main(void);
+/* The 72-byte result is larger than the OS's fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct contexts_result);
 
 void gpu_contexts_init(void)
 {
     ss_main_task(2, 4096, SS_CORE(2));
 }
 
-void gpu_contexts_main(const struct ss_grant *grant)
+void gpu_contexts_main(void)
 {
     void *input, *output;
-    if (!(grant->devices & SS_DEVICE_GPU) ||
-        ss_memory_acquire(STRIDE + ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &input)
+    if (ss_memory_acquire(STRIDE + ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &input)
             != SS_MEMORY_OK ||
         ss_memory_acquire(STRIDE + ELEMENTS * 4u, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &output)
             != SS_MEMORY_OK) ss_fail(1);

@@ -19,11 +19,11 @@ Configure with `tools/configure.py`, selecting `SUNSTONE_A733_OS=ON`,
 `SUNSTONE_APPLICATION=event-waits`,
 `SUNSTONE_APPLICATION_event-waits_ROOT` set to this directory,
 `SUNSTONE_BG_LOAD=ON`, `SUNSTONE_TLBI_ISSUER=0` and
-`SUNSTONE_TLBI_PERIOD_TICKS=10` and `SUNSTONE_TLBI_CORE=5`. Build target `sunstone-a733-os` and package it
-with `tools/session.py build --clock-grant`. The OS deadline capacity must
+`SUNSTONE_TLBI_PERIOD_TICKS=10` and `SUNSTONE_TLBI_CORE=5`. Build target `sunstone-a733-os`
+and run it with `tools/board.py`; it takes no input. The OS deadline capacity must
 include all 24 load tasks and the invalidation task, including control value
 zero. The background compile definition must propagate to the application.
-Pass `apps/event-waits/host.py` as the session decoder. It checks both phases,
+Pass `apps/event-waits/host.py` as the decoder (`--decoder`). It checks both phases,
 the 24 stop acknowledgments, the control form and the declared run bound. The
 reported mean interval divides elapsed time by observed control wakes; sampling
 overhead and skipped periods prevent an exact wake-count prediction.

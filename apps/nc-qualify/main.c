@@ -14,13 +14,13 @@
  * on the Cortex-A76 main task and round 1 on a Cortex-A55 task, so both core types poison and both read back.
  *
  * The result is {tag, the two cores, then per round: the poison base and the four buffers' records}. Times are 24 MHz counter
- * ticks. A status other than SS_MEMORY_OK ends the session with ss_fail(0xb00 | step << 4 | -status). */
+ * ticks. A status other than SS_MEMORY_OK ends the application with ss_fail(0xb00 | step << 4 | -status). */
 #include "../os/application.h"
 #include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
-void nc_qualify_main(const struct ss_grant *grant);
+void nc_qualify_main(void);
 void nc_qualify_init(void);
 
 #define TAG UINT64_C(0x4e43514c49465931)     /* "NCQLIFY1" */
@@ -37,6 +37,7 @@ struct buffer {
 struct round { uint64_t core, poison_base, poisoned_words, sweep_base; struct buffer buffer[BUFFERS]; };
 struct nc_qualify_result { uint64_t tag, main_core, worker_core, reserved; struct round round[2]; };
 _Static_assert(sizeof(struct nc_qualify_result) == 32 + 2 * (32 + BUFFERS * 64), "result size");
+const uint32_t ss_result_bytes = sizeof(struct nc_qualify_result);
 static struct nc_qualify_result result;
 static void *nc_memory[2][BUFFERS];
 
@@ -125,9 +126,8 @@ void nc_qualify_init(void)
     ss_main_task(2, 16384, SS_CORE(6));
     ss_progress_window(2000000);
 }
-void nc_qualify_main(const struct ss_grant *grant)
+void nc_qualify_main(void)
 {
-    (void)grant;
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }
     result.tag = TAG;
     result.main_core = portGET_CORE_ID();

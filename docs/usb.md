@@ -235,7 +235,8 @@ retained check; they are recorded in [the evidence file](evidence/usb-service.js
 
 ## The OS host channel and console
 
-An OS image answers on USB0 when its session grants `usb-device`. It enumerates
+Every OS image answers on USB0, a core service that starts at boot
+(`apps/os/main.c`). It enumerates
 as `1f3a:efe8`, like the boot ROM, because the host's access rule grants only
 those IDs; `tools/usb-access.py discover()` tells the two apart by device
 revision: `02b3` is the ROM's FEL service and `0100` the OS.
@@ -248,7 +249,7 @@ replies from its own frame, so an application reply in flight never shares a
 buffer with an OS reply. A request the OS cannot serve, malformed, unknown, or
 arriving while an earlier application request is pending, gets a frame with
 state `SS_HOST_REFUSED` (2) and the reason as text, and the OS drops the rest
-of the OUT stream; the session keeps running. Only broken invariants of the
+of the OUT stream; the OS keeps running. Only broken invariants of the
 OS itself still stop it.
 
 Operation `0x81` (`SS_HOST_CONSOLE_OP`) runs one shell command line on the

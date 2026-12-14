@@ -1,4 +1,4 @@
-/* A host SDK for apps/g2d-convert/main.c (checks/g2d-convert-host.py). The large regions are host buffers, the clock
+/* A host SDK for apps/g2d-convert/main.c (checks/g2d-convert-host.py). The surfaces' memory is host buffers, the clock
  * is ready with the approved points, and ss_g2d_run performs each convert of a packed source on the CPU with the
  * engine's model: the bytes of each 4-byte pair read in the order of the format code (0x20 YUYV, 0x21 UYVY, 0x22 YVYU,
  * 0x23 VYUY), then the scaler model (the job's steps and banks, as drivers/g2d/a733_g2d_convert.c programs them: the
@@ -17,7 +17,7 @@
  * - -DFAIL_OP=n fails operation n (counted from 0) at step 62 (a timeout) with nothing written.
  * ss_finish writes the result to the file named by the first argument. */
 #include "sunstone_app.h"
-void g2d_convert_main(const struct ss_grant *grant);
+void g2d_convert_main(void);
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 #include "sunstone_g2d.h"
@@ -31,16 +31,19 @@ static unsigned runs, interrupts;
 static uint32_t fault_step, fault_value;
 static uint64_t ticks;
 
-void *ss_large_base(unsigned index, size_t *bytes)
+/* ss_memory_acquire hands out the surface, the source and the reference buffer, in the order main.c asks for them. */
+int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
 {
-    uint8_t *base[3] = {surface, source, reference};
+    static unsigned acquired;
+    uint8_t *const buffers[3] = {surface, source, reference};
     const size_t size[3] = {sizeof(surface), sizeof(source), sizeof(reference)};
-    if (index > 2) return NULL;
-    *bytes = size[index];
-    return base[index];
+    if (acquired > 2 || bytes > size[acquired] || access != (SS_MEMORY_READ | SS_MEMORY_WRITE)) return SS_MEMORY_INVALID;
+    memset(buffers[acquired], 0, size[acquired]);
+    *base = buffers[acquired++];
+    return SS_MEMORY_OK;
 }
-int ss_large_wait(unsigned index, uint64_t timeout_us) { (void)timeout_us; return index < 3 ? 1 : -1; }
-int ss_live(void) { return 0; }
+int ss_stop_requested(void) { return 0; }
+uint32_t ss_main_core(void) { return 6; }
 void ss_progress(void) {}
 uint64_t ss_counter_ticks(void) { return ticks += 24; }
 void ss_wait_until(uint64_t absolute_us) { (void)absolute_us; }
@@ -121,7 +124,7 @@ static const uint8_t positions[4][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {0, 3, 2, 1}
 _Static_assert(A733_G2D_CONVERT_LANCZOS_VERTICAL == 1u, "main.c passes 1 for the Lanczos vertical variant");
 int ss_g2d_run(const struct ss_g2d_job *j, struct ss_g2d_done *done)
 {
-    if (j->op != SS_G2D_CONVERT || j->source.region != 1 || j->output.region != 0 ||
+    if (j->op != SS_G2D_CONVERT || j->source.base != (uintptr_t)source || j->output.base != (uintptr_t)surface ||
         j->source.format - SS_G2D_FORMAT_YUYV > 3u || j->output.format || j->sx || j->sy || j->dx || j->dy ||
         j->reserved > 1u)
         return -1;
@@ -195,7 +198,6 @@ int main(int argc, char **argv)
 {
     if (argc != 2) return 1;
     path = argv[1];
-    const struct ss_grant grant = {.main_core = 6};
-    g2d_convert_main(&grant);
+    g2d_convert_main();
     return 5;
 }
