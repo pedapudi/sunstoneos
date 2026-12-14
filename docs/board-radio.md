@@ -1,10 +1,11 @@
 # Native board radio application
 
-The board radio application connects the native platform, firmware session,
+The board radio application connects the native platform, the
+[radio station](radio-station.md),
 CE entropy reservoir, WPA2 supplicant and the network task
 ([network-task.md](network-task.md)), which runs in the radio owner. Physical operation
 and source entropy quality remain unqualified. This document assumes familiarity
-with FreeRTOS task ownership and the existing radio session.
+with FreeRTOS task ownership and the radio driver.
 
 The constructor runs during serialized boot after the actual task handles and
 shared providers exist. The application borrows the native USB provider's clock
@@ -19,19 +20,20 @@ consumers. Numeric records identify external authority; the application does
 not establish that authority. Missing SID access or entropy qualification
 refuses construction.
 
-The board session authenticates the pointer-free startup profile at `0x43000000`
-by size and SHA-256 digest. Firmware spans lie within the separately retained
-read-only range `0x43010000..0x43100000`. Boot authority must establish those
-mappings and exclude uploads, DMA and remote writers throughout the lifetime.
-The existing firmware engine verifies the pinned artifact lengths and hashes.
+The OS reads the pointer-free startup profile from the card's volume
+(`/sunstone/firmware/radio-profile.bin`) when the radio service is first opened,
+and writes what names this board and this boot over the file's copies
+(`apps/os/radio_profile.c`). Each firmware image is a file of the volume, named
+by its size, read into memory of its own. The existing firmware engine verifies
+the pinned artifact lengths and hashes.
 
 The startup profile occupies 1,872 bytes. The scanning station uses runtime
-version 7, or supervised upload version 8, which converts to version 7 after
-authentication. Admission refuses every other version, in the shared validator
-and in both conversions, so a refused profile fails at admission rather than
+version 7; the file holds the upload form, version 8, which the OS converts to
+version 7. Admission refuses every other version, in the shared validator
+and in the conversion, so a refused profile fails at admission rather than
 after the radio has started. Versions 3 to 6 were the full station (3 and 4 a
-client with one outgoing TCP exchange, 5 and 6 a listener; 4 and 6 the supervised
-uploads). Their exchanges ran on the FreeRTOS+TCP socket service, which was
+client with one outgoing TCP exchange, 5 and 6 a listener; 4 and 6 the upload
+forms). Their exchanges ran on the FreeRTOS+TCP socket service, which was
 removed on 2026-12-09, so an admitted full station would have started the radio
 and then failed once online. The version numbers stay defined so that an old
 profile on disk is recognised as refused and not misread. The appended
@@ -55,12 +57,13 @@ to be nonzero and no greater than half the runtime maximum tick value. The
 board uses 64-bit ticks, so every nonzero 32-bit wire value meets that upper
 bound. Startup widens these values to `TickType_t` and passes the policy,
 DNS server and timers to the actual network configuration. The profile digest
-covers the appended fields. The supervised preparation tool and result
-observer enforce the same wire policy and fixed response-length offset.
+covers the appended fields. The preparation tool (`tools/radio_scan_prepare.py`)
+and the result decoder (`tools/radio_result.py`) enforce the same wire policy
+and fixed response-length offset.
 
 Native startup allocates one actual cached-pool CE page, obtains a CE token
 from the shared registry and constructs the real entropy client under the
-common pool mutex. Other CE clients must use that same session and mutex.
+common pool mutex. Other CE clients must use that same engine and mutex.
 The production profile admits only an already qualified, unchanged health-test
 epoch. It supplies external characterization and successful startup-test
 records, assessed thresholds, the observed chip ID and their evidence digest.
@@ -71,23 +74,23 @@ establish it. The authenticated launch authority must refuse unsupported claims.
 The runtime identity callback copies the four chip-ID words obtained by the
 board's admitted EL3 boot reader. It performs no EL1 SID access and issues no
 new secure monitor call. The retained identity storage remains independent of
-the radio session. The pinned Allwinner SID implementation selects secure
+the radio station. The pinned Allwinner SID implementation selects secure
 access for secure systems; its weak direct-read fallback is insufficient
 authority for this application.
 
-One radio task polls the actual entropy adapter before advancing the session.
+One radio task polls the actual entropy adapter before advancing the station.
 It waits for a completed entropy refill, submits the observed WPA2 target,
 attaches security after the real association indication and activates the actual
 IPv4 stack after the supplicant authorizes the controlled port. Startup,
 association and security retain fixed deadlines. Transient transport activity
 defers attachment before consuming supplicant or network storage.
 
-Within one iteration, `board_radio_poll` repeats complete session polls while
-the SDIO controller, transport, platform or session reports progress. It stops
+Within one iteration, `board_radio_poll` repeats complete station polls while
+the SDIO controller, transport, platform or station reports progress. It stops
 at the first poll that only waits, on any non-pending result, or after a
 500-microsecond elapsed-time budget. That budget is checked between steps, so
-one bounded session step may extend it; the owner then sleeps one tick. Each
-repeated session poll performs its own platform liveness and deadline checks.
+one bounded station step may extend it; the owner then sleeps one tick. Each
+repeated station poll performs its own deadline checks.
 The loop removes tick waits between advancing credit, status, length and
 record-parsing steps without spinning on hardware that is not ready.
 
@@ -96,13 +99,16 @@ dispatcher event and one diagnostic record. The application retains the latest
 copies and counts; this prevents station-event backpressure from blocking
 startup.
 
-A link loss fails the session; the owner does not reassociate.
+A link loss starts the owner's recovery (`recover_begin` and `recover_poll` in
+`apps/os/board-radio.c`): it parks the network, reconnects to the target and
+rearms security, waiting out a backoff between attempts, and resumes the
+network once the port is authorized again.
 
 The client task submits each request to the owner and is woken with its result.
 The network task exists only in the event-driven owner (`SUNSTONE_A733_RADIO_IRQ`,
-the OS image); the board image refuses the address stage. Entropy failure
-closes admission before another radio iteration and retains the actual session.
-Client, session and external board failures set the shared watchdog revocation
+the OS image); a build without it refuses the address stage. Entropy failure
+closes admission before another radio iteration and fails the station.
+Client, station and external board failures set the shared watchdog revocation
 bit before publishing application failure. Failed owner iterations call only
 the entropy and platform retention APIs; they cannot submit CE work or return
 to healthy hardware polling. Existing replies remain receivable.
@@ -113,12 +119,12 @@ own padded 512-byte CMD53 transfer and each 1 KiB image chunk as a padded
 bus, although the four pinned blobs contain about 391,000 bytes. At the one-bit
 400 kHz identification rate, this data alone takes 40.8 seconds.
 With the smallest command, polling and confirmation framing it takes at least
-46.7 seconds. That exceeds the supervised profile's 40-second bootstrap
-deadline before power-up, card setup or controller latency.
+46.7 seconds. That exceeded the 40-second bootstrap deadline of the earlier
+upload profile before power-up, card setup or controller latency.
 
 The normal board and Bluetooth module constructors now request the existing
 four-bit 25 MHz mode before their first platform poll. Enumeration still uses
-one bit at 400 kHz. The session refuses a requested mode that reaches READY
+one bit at 400 kHz. The station refuses a requested mode that reaches READY
 without four-bit width and a 25 MHz card clock, before borrowing the card or
 setting up the firmware transport. A low-speed fallback cannot silently enter
 an upload that misses its deadline. The platform retains its existing PERI0
@@ -142,31 +148,30 @@ time before bootstrap/HCI deadline decisions, and keeps one poll per iteration
 after bootstrap. An attached headset leaves polling to the board radio owner.
 
 The transport counts only consumed successful CMD53 transactions that moved
-nonzero bytes. The counter saturates and never wraps. The radio owner publishes
-that count and the current bounded operation/session deadline under one short
-atomic lock. The watchdog supervisor receives no feed permission on contention,
-missing progress or application fault. It must require a strictly increasing
-count and enforce the immutable board session cap before each reload.
+nonzero bytes. The counter saturates and never wraps. Once the data stage is
+sampling, the CPU0 supervisor's watch (`board_radio_watch`) reads the frames
+sent without the owner's cooperation and records a failure when they stop
+advancing.
 
-The focused check executes application coordination and the changed session
+The focused check executes application coordination and the station's
 busy admission with explicit lower-worker observations. It does not replay
 existing firmware, association, security or network suites. Native compilation
 and the complete board image link cover the real providers separately. Software
 checkpoints do not establish physical radio or entropy qualification.
 
 The selected batch passed both AddressSanitizer/UndefinedBehaviorSanitizer host
-executables and compiled the application, session, transport, entropy adapter
+executables and compiled the application, radio driver, transport, entropy adapter
 and platform for AArch64. The profile cases use actual SHA-256 and refuse a
 changed digest, mismatched chip ID, missing qualification evidence, health
 reconfiguration and overlapping firmware spans. Coordinator cases exercise
-current deadline publication and metadata-only owner polling after fault.
+metadata-only owner polling after fault.
 
 `checks/board-radio.py` builds the application twice. Without
 `SUNSTONE_A733_RADIO_IRQ` it checks that the address stage is refused. With it,
 a fake network task at `network/net.h`, over the real socket rings
 (`network/sockring.c`), serves the address stage (the resolve, then the park of
 the network), the HTTP data stage and the local exchange, including a frame
-stream that fills the transmit ring. The session case proves
+stream that fills the transmit ring. The station case proves
 that a busy transport leaves supplicant storage fresh before later attachment.
 
 Inputs, artifacts, tool identity and logs are preserved under
@@ -187,7 +192,7 @@ constructor or qualify physical CE, SID, RF, WPA2 or IPv4 operation. The complet
 native board image supplies the real constructor and provider linkage.
 
 No host check covers the authenticated fixed and DHCP profiles, reserved
-bytes, missing timers, incompatible sizes and versions, supervised conversion,
+bytes, missing timers, incompatible sizes and versions, the upload-form conversion,
 DNS digest coverage or copied-result decoding. The layout preserves the response
 at byte 1,596 and aligns the appended policy to byte 1,856. DHCP acquisition,
 DNS traffic and physical radio operation require separate network and board
