@@ -38,9 +38,11 @@ reports 64 compute differences and 24 transfer differences. Mesa
 
 Follow the [static SDK build](../../sdk/mesa/README.md) with application
 `vulkan-compute-transfer` and image target
-`sunstone-a733-os-vulkan-compute-transfer`. Grant the GPU and core 6 in the
-session and pass `transform.comp.spv` as the single input. Reserve 288 bytes
-for the result. The little-endian fields in `workload.h` record the Vulkan
+`sunstone-a733-os-vulkan-compute-transfer`. The main task runs on core 6. Pass
+`transform.comp.spv` to the runner as `--input shader.spv=PATH`; the application
+reads it as `/input/shader.spv`, and without an `/input/mode` file it runs this
+transfer workload, whose result is 288 bytes. The application declares its
+largest result, 640 bytes (`ss_result_bytes`). The little-endian fields in `workload.h` record the Vulkan
 status, its source line when there is a failure, the submission and fence
 counts, and the comparison results. The GPU receipt accounts for the two
 completed jobs.
@@ -63,10 +65,11 @@ to the receipt, including the warmup. Each measured job performs 1,048,576 MACs.
 Compile and validate `filter.comp` for Vulkan 1.1 with `glslangValidator -V
 --target-env vulkan1.1 -S comp` and `spirv-val --target-env vulkan1.1`.
 Append `--filter` to the host command and pass the compiled filter shader.
-For the board, pass the shader and a four-byte `fir1` input in that order,
-reserve 320 result bytes, and set `--decoder apps/vulkan-compute-transfer/host.py`.
+For the board, pass the shader as `shader.spv` and a four-byte file holding
+`fir1` as `--input mode=PATH`; the result is 320 bytes. Set
+`--decoder apps/vulkan-compute-transfer/host.py`.
 
-Pass `fir2` with 640 result bytes for the dispatch comparison. It runs the
+A `mode` of `fir2` selects the dispatch comparison, with a 640-byte result. It runs the
 same eight command buffers behind one final fence per round. The batched
 condition sends all eight buffers in one Vulkan call. The serial condition
 makes one call for each command buffer. Mesa merges consecutive sync-free
@@ -85,7 +88,7 @@ The two modes select full and four-row addressing respectively. They both
 use the 320-byte result and one batch per round. The corresponding host
 arguments are `--locality-full` and `--locality-short`.
 
-Pass `fir5` with 640 result bytes for the CDM framing comparison. Both
+A `mode` of `fir5` selects the CDM framing comparison, with a 640-byte result. Both
 conditions record the same eight dispatches and use one KICK and fence per
 round. The first records eight command buffers. The second records one buffer,
 and Mesa emits one compute fence, stream terminate sequence and firmware
@@ -124,6 +127,6 @@ CPU reference).
 
 Assemble `fp16.comp.spvasm` with `spirv-as --target-env vulkan1.1` and
 validate with `spirv-val --target-env vulkan1.1`. Pass `--fp16` to the host
-fixture. For the board, pass `fp16.comp.spv` and a four-byte `fp16` selector
-input in that order, reserve 320 result bytes, and use
+fixture. For the board, pass `fp16.comp.spv` as `shader.spv` and a four-byte
+`mode` file holding `fp16`; the result is 320 bytes. Use
 `apps/vulkan-compute-transfer/host.py`.

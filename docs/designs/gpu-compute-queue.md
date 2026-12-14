@@ -26,9 +26,9 @@ proved isolation. The expired job reports HANG and other in-flight jobs
 report RESET. The owner can collect those records and create a new context
 after recovery. `gpu_queue_recover` waits for this bounded recovery and does not consume a caller's owed record.
 
-Stop is bounded by 300 ms and READY by one second from first fault detection, both clipped to the admitted session and the returning-image workload cutoff. A failed idle check, reset write or read, OFF, restart, clock or session check leaves the service failed and its backing retained. No fault record returns buffer ownership after unproven isolation. Recovery does not force reset through an idle failure, so arbitrary stuck hardware requires external recovery.
+Stop is bounded by 300 ms and READY by one second from first fault detection, both clipped to the service's lifetime bound (`OS_NO_DEADLINE_US`, `apps/os/os.h`) and the returning-image workload cutoff. A failed idle check, reset write or read, OFF, restart, clock or session check leaves the service failed and its backing retained. No fault record returns buffer ownership after unproven isolation. Recovery does not force reset through an idle failure, so arbitrary stuck hardware requires external recovery.
 
-Final application completion drains work and seals the context before the CPU return or resident task suspension. All caller slots, records, service replies, IRQ wakes and recovery work must be quiescent. A successful reversible close provides the same GPU quiescence prerequisite for a future system sleep path; complete system suspend and wake are not qualified. Returning images produce an untouched receipt when GPU construction was skipped (an application without a GPU grant or one that never uses it); it requires an admitted application, its current task, entirely zero GPU state and an unexpired return deadline.
+Final application completion drains work and seals the context before the CPU return or resident task suspension. All caller slots, records, service replies, IRQ wakes and recovery work must be quiescent. A successful reversible close provides the same GPU quiescence prerequisite for a future system sleep path; complete system suspend and wake are not qualified. Returning images produce an untouched receipt when GPU construction was skipped (an application that never uses the GPU); it requires an admitted application, its current task, entirely zero GPU state and an unexpired return deadline.
 
 The image's sharing declaration appears in [the application interface](app-abi.md). The example peer application ([`apps/gpu-queue-peer`](../../apps/gpu-queue-peer/README.md)) uses independent mutable ranges. Separate application address spaces and GPU programs are outside the shared-context implementation. The vendor power, voltage, operating point and firmware-start sequence are unchanged.
 
@@ -41,7 +41,7 @@ adopts memory or opens the device.
 | Quantity | Given by | Where it is bounded |
 | --- | --- | --- |
 | Job time | `job_us` of `gpu_queue_context_create` | At least 1 µs. The hang bound, the reply window and the ring-staging bound derive from it |
-| Caller tasks | The main task and the image's declared GPU peers | Each peer uses a distinct granted worker core. The GPU service also reserves a ticket for the thermal owner, which submits no jobs. |
+| Caller tasks | The main task and the image's declared GPU peers | Each peer uses a distinct worker core (`ss_worker_cores()`). The GPU service also reserves a ticket for the thermal owner, which submits no jobs. |
 | Jobs retained | `outstanding_jobs` of the context | Direct submission reserves the declared GPU payload slots and CPU records. A zero declaration reserves the slots that fit in one page, with room for at least one slot. The PDS job span starts at `0xda001e0000` and ends at or before the context-switch terminator at `0xda001f0000`. Uncached slots start after the timeline's 64-byte cache line. The worker path retains one job per client. |
 | Leases per context | `lease_count` | Each lease occupies at least 2 MiB of the 36-bit physical address space. The worker allocates one lease record and one GPU mapping per request. |
 | Bindings per job | `max_bindings` | The declaration sizes the retained cache ranges and argument block. The count is a 16-bit field. |
@@ -137,7 +137,7 @@ A binding names a lease, the byte offset in it that the program receives as a GP
 
 - **CPU read and write, GPU read** (mimus's arena): the CPU writes through a write-back mapping, so each job's range is cleaned before the kick.
 - **CPU read, GPU write** (mimus's output): the CPU mapping is read-only at EL1 and EL0, because AArch64 has no access encoding that is writable at EL1 and read-only at EL0 (`platform/a733-smp-cached/memory.c:109-117`). Reads leave clean lines. The clean and invalidate at creation removes lines from boot-time accesses and the one after each job removes lines the CPU read before the GPU wrote. `DC IVAC` would fault on the read-only mapping (`docs/designs/gpu-recognition.md:235`), so both use `DC CIVAC`, which needs read permission only.
-- **CPU read, GPU read** (session inputs, such as mimus's model files): the EL3 publication step cleans them before the OS runs, from the session's run description (the [application interface](app-abi.md)), and nothing writes them afterwards.
+- **CPU read, GPU read** (read-only inputs, such as mimus's model files): nothing writes them after the context is created.
 
 Creation refuses a region with both CPU write and GPU write, because a CPU store between the clean and the invalidate would be written back over GPU output. It also refuses a region without CPU read, because `DC CIVAC` needs it. A range of zero bytes skips maintenance. The range limits maintenance only: the GPU MMU confines a program to the leases of its context, and a program can read any byte of any lease and write any byte of a GPU-writable one.
 
@@ -182,7 +182,7 @@ The queue never computes a job on the CPU. Results follow section 1.8 of [the pe
 
 - **REFUSED:** nothing reached the device and the context stays usable. The application may run the work on the CPU; mimus does so (`apps/os/gpu_hook.cc`).
 - **PARKED:** explicit close, thermal parking, recovery or final retirement prevents submission. Nothing was queued by this call. Explicit owner OPEN ends manual close; thermal policy ends thermal parking.
-- **FAULT:** an isolated failed job produces its own FAULT record. Successful recovery leaves the context usable and preserves the peer's queued work. Permanent isolation or restart failure retains every resource and any unpublished owed record. A scalar FAULT result alone does not prove device isolation or return buffer ownership. The application may end the session; mimus ends it on FAULT.
+- **FAULT:** an isolated failed job produces its own FAULT record. Successful recovery leaves the context usable and preserves the peer's queued work. Permanent isolation or restart failure retains every resource and any unpublished owed record. A scalar FAULT result alone does not prove device isolation or return buffer ownership. The application may end its run; mimus ends it on FAULT.
 
 ### Each context has a hang bound, and each job may have a kick deadline
 
@@ -256,7 +256,7 @@ The primary application requests reversible device transitions through `gpu_queu
 
 ### Leases adopt memory by address
 
-A lease request names an address and a byte count. The address is the one that `ss_memory_acquire` returned for memory taken with a GPU access bit, or the address of a session input that starts on a 2 MiB block with no other input or output in its blocks ([application interface](app-abi.md)). Virtual address equals physical address. The count is a multiple of 2 MiB, at most the memory's size; zero takes all of it. The queue refuses a lease that intersects another extent. The platform's CPU tables, the EL3 publication of inputs and the read-only CPU mapping of GPU-written memory come from that design. The queue adds no region table and no CPU mapping rule. The device-memory pools back no lease, so no application buffer is cleared through a write-back alias. Program copies are confined to the immutable `sunstone_gpu_program` section admitted from application objects.
+A lease request names an address and a byte count. The address is the one that `ss_memory_acquire` returned for memory taken with a GPU access bit ([application interface](app-abi.md)). Virtual address equals physical address. The count is a multiple of 2 MiB, at most the memory's size; zero takes all of it. The queue refuses a lease that intersects another extent. The platform's CPU tables and the read-only CPU mapping of GPU-written memory come from that design. The queue adds no region table and no CPU mapping rule. The device-memory pools back no lease, so no application buffer is cleared through a write-back alias. Program copies are confined to the immutable `sunstone_gpu_program` section admitted from application objects.
 
 Every lease maps with 256 KiB GPU pages. BRN 71317 makes the hardware encodings for 1 MiB and 2 MiB pages unsafe on this GPU, and the shared A733 planner refuses larger pages. One 2 MiB GPU region uses one page size (`include/pvr_gpu_vm.h:12-17`). Lease alignment remains 2 MiB.
 
@@ -284,7 +284,7 @@ The AArch64 host check uses five leases, including a 64 MiB span, a 12 KiB USC p
 
 ## The interrupt route follows the application's main core
 
-The application-interface design generates the interrupt routes: GPU 95 goes to the main core of the application that the session grants the GPU. The worker task's affinity mask must name the same core, because the interrupt table's dispatcher refuses delivery on any other core (`platform/a733-smp-cached/irq_table.c:31`). The OS GPU runtime creates the worker with the generated route's core, and the image link check compares the two.
+The application-interface design generates the interrupt routes: GPU 95 goes to the application's main core (`ss_main_core()`). The worker task's affinity mask must name the same core, because the interrupt table's dispatcher refuses delivery on any other core (`platform/a733-smp-cached/irq_table.c:31`). The OS GPU runtime creates the worker with the generated route's core, and the image link check compares the two.
 
 ## mimus is an ordinary client
 

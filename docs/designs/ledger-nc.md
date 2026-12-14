@@ -18,7 +18,7 @@ the [unified ledger](unified-memory.md).
 `os_owner_memory(..., OS_MEMORY_DEVICE)` requests zeroed Normal non-cacheable
 (NC) memory. `os_owner_memory_below()` adds an exclusive physical limit for a device
 whose DMA reach is narrower than the CPU's. USB uses the current 4 GiB working
-limit. The ledger holds ownership for the session; its child allocators retain
+limit. The ledger holds ownership until the OS stops; its child allocators retain
 their existing device-drain and loan-release contracts.
 
 The ledger removes a wholly free 2 MiB chunk from its free lists under its
@@ -60,7 +60,8 @@ level-3 page participates in the cold Non-secure flush and checksum on every
 core. All cores complete entry before the OS starts editing these tables.
 
 Lazy ledger initialization precedes USB construction and application admission.
-It reserves every pinned session input and output first. Eleven level-2 pages, one per
+It reserves the application image area and, on a bench boot, the bench volume
+first (`apps/os/large.c`). Eleven level-2 pages, one per
 upper gigabyte, then come from the end of the largest free write-back extent.
 This takes 45,056 bytes without fragmenting the low aligned free range. Each
 mapped upper slot splits before any application root exists.
@@ -69,7 +70,7 @@ Application admission reads the live kernel tables. `app_space_build_tables()`
 preserves each block's cache policy when it copies a level-2 table, and the OS
 registers every private copy for later conversion. A wholly owned, uniformly
 write-back gigabyte retains its level-1 application mapping. These regions stay
-allocated until session end; the hook refuses conversion while such a mapping
+allocated until the OS stops; the hook refuses conversion while such a mapping
 exists. Runtime splitting of an application level-1 block is not implemented.
 
 ## USB DMA backing and slot admission
@@ -103,8 +104,7 @@ owner initializes it before enabling the controller.
 Allocation failure prevents initialization; later failure retains the state.
 The linked symbol is one pointer, including in the 127-device image.
 
-OS images reserve no linked USB arena and accept no legacy
-`SS_EXTENT_USB_MEMORY` geometry record. Legacy diagnostic images retain their
+OS images reserve no linked USB arena. Legacy diagnostic images retain their
 separate fixed profile. The application's packed ABI is unchanged.
 
 ## Validation and remaining qualification

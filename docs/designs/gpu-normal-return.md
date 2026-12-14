@@ -2,7 +2,7 @@
 
 Status: implemented and qualified on the board for the returning recognition image with GPU linear-layer recognition. Physical cleanup timing is not separately measured.
 
-Under the returning lifetime, an image built with the GPU linear option (`SUNSTONE_A733_OS_GPU_LINEAR=ON`) adds GPU retirement to the return path. The CPU profile supplies worker acknowledgments, the thermal and PMIC owners, per-core terminals, the copied transcript and host RAM restoration. Performance modes and external input services are excluded. Admission also grants the NPU; the return then requires the NPU retirement as well (`os_cpu_return_devices_ready`). The two retirements together are host-tested ([GPU and NPU composition](os-gpu-npu.md)); the board-qualified run granted no NPU. The CPU-only option behaves as without the GPU.
+Under the returning lifetime, an image built with the GPU linear option (`SUNSTONE_A733_OS_GPU_LINEAR=ON`) adds GPU retirement to the return path. The CPU profile supplies worker acknowledgments, the thermal and PMIC owners, per-core terminals, the copied transcript and host RAM restoration. Performance modes and external input services are excluded. When the application has also started the NPU service, the return requires the NPU retirement as well (`os_cpu_return_devices_ready`). The two retirements together are host-tested ([GPU and NPU composition](os-gpu-npu.md)); the board-qualified run did not use the NPU. The CPU-only option behaves as without the GPU.
 
 ## Retirement sequence
 
@@ -14,7 +14,7 @@ Under the returning lifetime, an image built with the GPU linear option (`SUNSTO
 - A completed GPU supply sample holds a PMIC request slot and borrow after OFF. Final PARK calls `a733_gpu_platform_supply_end`, whose non-performance branch uses `a733_pmic_consumer_gpu_end`. It authenticates the completed request, parent and immutable sample under the PARK deadline, reaps the request, issues no bus transaction and retains the parent. Pending, failed or mismatched requests retain state. Legacy refresh keeps its acquisition-deadline identity.
 - Final PARK runs on the GPU worker after the stopped proof, only for the closed owner and epoch, from STOPPED, under one new one-second deadline. It cannot reopen or dispose backing. Thermal CLOSE keeps its sample so a later OPEN can reuse it. The returning configuration supplies the only callback, which rechecks the native stopped proof before ending the sample. The worker publishes PARKED only after the callback succeeds; failure retains the service, sample and backing.
 - After PARKED, the recognizer checks the stopped proof, empty request and completion queues and no client ticket, then suspends the GPU worker. Both tasks run on core 6, and the higher-priority GPU worker has blocked before the recognizer collects its reply. No other task resumes the worker.
-- One copied GPU return record binds the session epoch, the validated job count and completed retirement. Only then may `os_cpu_return_begin` publish recognition completion to the supervisor. The PMIC owner then verifies that all request slots and borrows are idle.
+- One copied GPU return record binds the boot epoch (`os_boot()`), the validated job count and completed retirement. Only then may `os_cpu_return_begin` publish recognition completion to the supervisor. The PMIC owner then verifies that all request slots and borrows are idle.
 
 ## Interrupts and memory
 

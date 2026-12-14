@@ -13,7 +13,7 @@ and "DMA, GPU and NPU completion timing" in [latency.md](../status/latency.md). 
 
 Before stage 1, every board record exercised the GPU and the NPU in separate images:
 
-- **The returning lifetime refused the NPU beside the GPU.** [grants.c](../../apps/os/grants.c) carried a refusal row for
+- **The returning lifetime refused the NPU beside the GPU.** The OS's grant table (`apps/os/grants.c`) carried a refusal row for
   that combination, because no host check composed the two retirements. The runner launches only the returning and the
   resident lifetimes, and a resident run returns no DRAM output, so no measured combined run was possible.
 - **Shared clock gates and the power-domain controller.** Both devices need the PCK-600 power-domain controller clock
@@ -101,7 +101,7 @@ stamps are `gpu_queue_last_irq_counter` and `gpu_queue_last_wake_counter`; the N
 image built with `SUNSTONE_NPU_WAKE_TIMING`. Each distribution is a histogram of 2-tick buckets up to 1.365 ms, with the
 count above it and the true maximum kept separately.
 
-The run ends within its 25 s `run_us`, with a 5 s return reserve inside the 60 s returning lifetime. The application
+The run ends within 25 s, inside the 60 s returning lifetime. The application
 stops at the first output mismatch, PLL_NPU difference or lock loss, or thermal throttle. The decoder checks the other
 limits from the result: each phase within 3 s, at least 1,000 NPU completions while a GPU job was in flight in the two
 overlap phases together, the PLL write counts, wake sample counts and the top CPU point at the start and end.
@@ -507,7 +507,7 @@ dispatch, as host analysis of the program and the queue shows:
   (`platform/a733/gpu_queue.c`), so every load that misses the GPU's own cache and every write-through store goes to
   DRAM. The mapping is ordinary memory, not device memory.
 - **Clock.** Power-on programs PLL_GPU0 to 1008 MHz and the GPU clock to that source with divider 1, and checks both
-  by readback. The session carried no performance grant (`--perf`), so the GPU performance service, the only path that changes the rate, does not start. The GPU supply read 960 mV, the
+  by readback. The run's image started no GPU performance service, the only path that changes the rate. The GPU supply read 960 mV, the
   1008 MHz point, at return. The run recorded no per-phase clock.
 
 If the waits bound the task, 535 ns equals four memory round trips divided by the resident tasks, so the round trip
@@ -556,7 +556,7 @@ The counter owner ([drivers/dram/a733_nsi_counters.c](../../drivers/dram/a733_ns
 write and keeps them as reset values, and refuses a bank whose enable bit is already set. A phase follows the vendor's
 sequence (`__nsi_pmu_timer_store_v2`): period, disable, clear, enable, then 10 µs. Each written word is read back. The
 end of a phase disables the bank, reads the counts twice 10 µs apart, and restores the period, clear and enable words
-to their reset values. A failed readback restores every programmed bank and refuses later writes. A failed session's
+to their reset values. A failed readback restores every programmed bank and refuses later writes. A failed run's
 GPU quiesce restores any bank left programmed. The owner writes six words in all, three per bank, and no QoS,
 priority, mode or limit word. [checks/nsi-counters.c](../../checks/nsi-counters.c) runs the sequence against a
 register model, with a failing or corrupt access injected at every read, write and readback.
@@ -739,7 +739,7 @@ core-2 stream counted 0 on both ports, every output matched its reference, and P
 | 256 | 32,768 | 32,768 | 40,968 | 35,087-37,257 | 45,373 (miss) |
 
 The arguments-once gain is measured; the GPU throughput model and the NPU row rule remain open. The run returned in
-4.50 s from arming, with 4.23 s of phases, against a 55 s session bound.
+4.50 s from arming, with 4.23 s of phases, against the run's 55 s bound.
 
 ### Two descriptions fit the GPU add's rates, and neither predicts them
 
@@ -1018,8 +1018,8 @@ DMA is a separate later stage. Its known work:
   rule, and the hops add to the 250 µs budget. The waiting task must be notified from the interrupt directly.
 - **The DMA0 RAM-copy service has no board record.** Its one run was refused before launch. The board-qualified DMA scope
   is the cyclic DMA0 I2S0 loopback ([memory-dma.md](../status/memory-dma.md)).
-- **The NPU beside the RAM-copy service in the returning lifetime** is admitted since case 10 of
-  checks/accelerator-shared-owner.py runs the NPU local stop beside the DMA0 owner's final verification on real threads.
+- **The NPU beside the RAM-copy service** is covered by case 10 of
+  checks/accelerator-shared-owner.py, which runs the NPU local stop beside the DMA0 owner's final verification on real threads.
 
 ## Stage 3b: NPU jobs on the service core add no wake time on cores 1-7
 
@@ -1067,7 +1067,7 @@ window or an output differed.
 Nested deadlines, inside the 8 s run budget: open and registration 2 s, one job 1 s, warm-up 100 ms, drain 100 ms, one
 busy sub-phase 250 ms, close 1 s. Each is several times its expected time: the open of the 96-graph encoder took 285 ms,
 64 jobs take 0.4 ms at stage 1's NPU-alone rate of 177,768 jobs/s, and a sub-phase holds 32 wakes at 1 ms. With every
-deadline reached the run takes about 5 s. A miss stops the session with a failure detail from `0xd01` to `0xd0e`.
+deadline reached the run takes about 5 s. A miss stops the run with a failure detail from `0xd01` to `0xd0e`.
 
 ### Predictions and judgement
 

@@ -95,8 +95,8 @@ records identify download URLs, revisions, hashes, licenses and execution roles.
 Tests cover malformed descriptors, packet boundaries, short transfers,
 backpressure, detach, stale completion and explicit release.
 
-The native class images link the transport, class and service branches with
-session grants enabled. Each image record names its hash, Git revision,
+The native class images link the transport, class and service branches. Each
+image record names its hash, Git revision,
 accessory, connector, expected result and remaining launch prerequisites.
 Missing electrical admission, peripherals or recovery authority blocks a board
 run and is listed in the handoff; host checks do not supply that authority.

@@ -23,7 +23,7 @@ CHECK_INPUTS = ['apps/os/application.c', 'runtime/deadline.c', 'drivers/gpu/gpu_
                 'drivers/gpu/pvr_compute_queue.c', 'include/pvr_compute_fast.h', 'include/sunstone_notify.h',
                 'apps/gpu-queue-peer/main.c', 'apps/gpu-lifecycle/main.c']
 APP = '/apps/os/application.c'
-TYPES = {'board_application', 'a733_board_session', 'ss_application', 'ss_grant',
+TYPES = {'ss_application',
          'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_compute_queue', 'pvr_compute_fast', 'fast_call',
          'pvr_mips_buffer', 'pvr_fw_buffer', 'pvr_compute_queue_client', 'gpu_peer'}
 
@@ -40,6 +40,9 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
     image = load(path)
     shared_wait = 'sunstone_deadline_task_wait_until' in image.symbols
     u = machine()
+    # The board's counter runs at 24 MHz; the OS's no-deadline wait (OS_NO_DEADLINE_US) is the largest time that
+    # frequency's counter can express, so the conversion needs the board's value.
+    u.cpr_write(3, 3, 14, 0, 0, 24000000)
     map_segments(u, image.segments, extra=((SCRATCH, 0x40000),))
     skip_crumbs(u, image)
     task, peer, service, queue = SCRATCH + 0x1000, SCRATCH + 0x1100, SCRATCH + 0x3000, SCRATCH + 0x10000
@@ -69,10 +72,6 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
     else:
         put(image.address('peer_task', APP), peer)
     put(image.address('main_task', APP), task)
-    board = image.address('board')
-    session = field(board, 'board_application', 'session')
-    put(field(session, 'a733_board_session', 'deadline_us'), 60000000)
-    put(image.address('finish_by', APP), 60000000)
     fast = field(queue, 'pvr_compute_queue', 'fast')
     def peer_field(name, width=4):
         return field(peer_submitter, 'pvr_compute_queue_client', name) if registered else field(fast, 'pvr_compute_fast', name) + width
@@ -103,15 +102,13 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         current = task
         app = image.address('ss_application')
         put(field(app, 'ss_application', 'main'), SCRATCH + 0x20000)
-        grant = image.address('grant', APP)
-        put(field(grant, 'ss_grant', 'finish_by_us'), 60000000)
 
     hooks = {}
     for name in ('xTaskGetCurrentTaskHandle', 'xTaskGetApplicationTaskTag', 'vTaskEnterCritical',
                  'vTaskExitCritical', 'sunstone_deadline_now_us', 'sunstone_deadline_kick',
-                 'ulTaskGenericNotifyTake', 'pvr_gpu_call', 'ss_live', 'ss_fail',
+                 'ulTaskGenericNotifyTake', 'pvr_gpu_call', 'ss_fail',
                  'gpu_queue_peer_main', 'board_service_deadline_register', 'application_entry_ready',
-                 'os_session_inputs', 'os_session_run', 'a733_smp_counter', 'xTaskGenericNotify', 'vTaskGenericNotifyGiveFromISR',
+                 'os_application_live', 'board_live', 'os_storage_settled', 'a733_smp_counter', 'xTaskGenericNotify', 'vTaskGenericNotifyGiveFromISR',
                  'pvTaskGetThreadLocalStoragePointer', 'vTaskSetThreadLocalStoragePointer',
                  'ss_kernel_own_deadlines', 'ss_kernel_notify_take_until'):
         if name in image.symbols:
@@ -142,13 +139,9 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
             ret(state['now'])
         elif name == 'a733_smp_counter':
             ret(state['now'] * 24)
-        elif name in ('ss_live', 'board_service_deadline_register', 'application_entry_ready'):
-            ret(1)
-        elif name == 'os_session_inputs':
-            put(args[0], 0, 4)
-            ret()
-        elif name == 'os_session_run':
-            ret(SCRATCH + 0x27000)      # a run fact of zeros: no run deadline and no result capacity
+        elif name in ('board_service_deadline_register', 'application_entry_ready', 'os_application_live', 'board_live',
+                      'os_storage_settled'):
+            ret(1)                      # the board is live and the volume's mount has settled
         elif name == 'ss_fail':
             raise AssertionError(('unexpected application failure', case, args[0]))
         elif name == 'gpu_queue_peer_main':

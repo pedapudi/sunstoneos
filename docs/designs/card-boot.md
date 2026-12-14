@@ -1038,9 +1038,7 @@ line 104 of `drivers/thermal/a733_thermal.c`, the APB1 check
 before it takes its clock lease (`a733_thermal_clock_fields`, as the I2C
 owner reads its parent clock). Startup compares them again under the lease,
 so the owner adopts any valid state the boot path left. It configures a
-closed GPADC24M itself. The session's `apb1`, `apb1_hz` and
-`configure_adc_clock` fields are no longer read by the OS. Removing them
-from the session is follow-up work. Every startup and clock check of the
+closed GPADC24M itself. Every startup and clock check of the
 driver is on its own line and records that line in the fault site, which
 `tools/a733-crumbs.py` decodes. `checks/qemu-os-boot.py` adds
 `resident-boot0-apb1`, and `thermal-clock-closed` replaces the case that

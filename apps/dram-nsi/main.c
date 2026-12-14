@@ -15,10 +15,11 @@
 #include "result.h"
 #include "portable.h"
 
-void dram_nsi_main(const struct ss_grant *grant);
+void dram_nsi_main(void);
 void dram_nsi_init(void);
 _Static_assert(configNUMBER_OF_CORES == DN_CORES, "eight physical cores required");
-_Static_assert(sizeof(struct dn_result) <= 16384, "output grant");
+/* The result is larger than the 48-byte fixed record. */
+const uint32_t ss_result_bytes = sizeof(struct dn_result);
 _Static_assert(DN_REGION_BYTES + DN_STAGGER_WRAP <= DN_SLOT_BYTES, "a region fits its slot");
 static struct dn_result result;
 static StaticTask_t state[DN_CORES];
@@ -204,8 +205,6 @@ void dram_nsi_worker(void *arg)
 void dram_nsi_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
-    const struct ss_grant *g = ss_grant();
-    if (!g || g->main_core != 6 || g->worker_cores != 0xbf) ss_fail(0xc701);
     for (unsigned core = 0; core < DN_CORES; ++core) {
         workers[core] = xTaskCreateStaticAffinitySet(dram_nsi_worker, "nsi", 1024,
             (void *)(uintptr_t)core, 2, stack[core], &state[core], 1u << core);
@@ -237,18 +236,17 @@ static void run(uint32_t mask, unsigned fill, unsigned mode, unsigned stagger, u
         if (counter() > deadline) ss_fail(0xc720 | fill);
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
     }
-    if (ss_live() < 0) ss_fail(0xc730);
+    if (ss_stop_requested()) ss_fail(0xc730);
     ss_progress();
 }
-void dram_nsi_main(const struct ss_grant *g)
+void dram_nsi_main(void)
 {
-    (void)g;
     controller = xTaskGetCurrentTaskHandle();
     void *taken;
     if (ss_memory_acquire(DN_BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(0xc703);
     buffer = taken;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0) ss_fail(0xc704);
+        if (ss_stop_requested()) ss_fail(0xc704);
         ss_progress();
         vTaskDelay(1);
     }

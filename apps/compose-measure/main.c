@@ -3,7 +3,7 @@
  * configuration says, with what each part did recorded as distributions (docs/designs/one-os-image.md, the
  * measurement that lifts the NPU|RADIO and resident CPU_CLOCK|RADIO rows of apps/os/grants.c).
  *
- * One task does both, as mimus's main task does: it runs the session's shufflenet graph as one synchronous job after
+ * One task does both, as mimus's main task does: it runs the shufflenet graph of its input as one synchronous job after
  * another (apps/npu-soak's loop, every output compared with the linked reference) and serves the HFP gateway between
  * polls of the job. The headset (tools/bluetooth_hfp_peer.py --voice --activations 0) starts voice recognition again and
  * again; each activation is one segment of at most segment_ms, which the application ends itself (+BVRA: 0) as mimus
@@ -12,26 +12,28 @@
  *
  * The result holds counts and distributions only: a 10 s row of NPU jobs, HFP frames and losses, the thermal level and
  * the five temperatures; a histogram of job latency (256 bins an octave from 256 us to 1 s, 0.27 % wide); and the
- * session's longest gaps. The image links the storage service: mode CARD_WRITE also writes the result to
- * /compose-measure.bin, for a resident session whose result the runner does not read, and mode CARD_READ returns that
- * file. Inputs: in a session that grants card writes (SS_DEVICE_CARD_WRITE) the write bounds first (the storage
- * service's), then the 32-byte
- * configuration, the graph pack and its input vectors (with the NPU; without MODE_NPU they start and close it with no job), and
- * last the peer's 20-byte record (with HFP; tools/bluetooth_hfp_peer.py publish_input). */
+ * run's longest gaps. Mode CARD_WRITE also writes the result to /compose-measure.bin on the volume, for a card boot whose
+ * result the runner does not read, and mode CARD_READ returns that file. Inputs, files under /input/: config, the 32-byte
+ * configuration (host.py config); with MODE_NPU models and vectors, the graph pack and its input vectors
+ * (tools/npu-app-image.py, apps/cpu-npu-concurrency/vectors.py), and the NPU opens with the declaration of
+ * apps/cpu-npu-concurrency/npu.json; with MODE_HFP hfp-peer, the peer's 20-byte record (tools/bluetooth_hfp_peer.py
+ * --input). */
 #include "sunstone_app.h"
 #include "sunstone_classic.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "vectors.h"
+#include "input.h"
+#include "npu-declaration.h"
 #include <string.h>
 #include "sunstone_storage.h"
 
 void compose_measure_init(void);
-void compose_measure_main(const struct ss_grant *grant);
+void compose_measure_main(void);
 
 /* 64 events of 255 bytes, as mimus declares: 480 ms of wideband audio between the task's polls. Two channels: the
  * gateway's SDP server and its RFCOMM listener for the peer's own connection (apps/os/bluetooth-classic.c requires
- * both for the HFP gateway, which serves for the whole session). */
+ * both for the HFP gateway, which serves for the whole run). */
 SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 64, 6, UINT8_MAX);
 
 enum { MODE_NPU = 1, MODE_HFP = 2, MODE_CARD_WRITE = 4, MODE_CARD_READ = 8 };
@@ -39,6 +41,8 @@ enum { TONE_HZ = 500, PERIODS = 32, ROW_SECONDS = 10, ROWS = 128, OCTAVES = 12, 
 #define CONFIG_MAGIC 0x31504d43u          /* "CMP1" */
 #define TAG UINT64_C(0x315341454d504d43)  /* "CMPMEAS1" */
 #define PATH "/compose-measure.bin"
+/* One flush buffer of 32 KiB for the result file (card_write): the first declaration (ss_storage_files) sizes it. */
+#define FILE_BUFFER_BYTES 32768u
 /* Budget one response interval each for SCO, RFCOMM/L2CAP and ACL close, as apps/bluetooth-check/classic_hfp.c. */
 #define CLOSE_US (UINT64_C(6) * 1000000u)
 /* Polls of a job in flight: the job's latency is known to this much; 0.1 % of a 251 ms job. */
@@ -80,6 +84,7 @@ _Static_assert(sizeof(struct row) == 32, "row");
 _Static_assert(sizeof(struct result) == 232 + ROWS * 32 + OCTAVES * SUB * 4, "result geometry (compose-measure host.py)");
 
 static struct result out;
+const uint32_t ss_result_bytes = sizeof(struct result);
 static uint8_t output[64];
 
 static uint64_t now(void) { return ss_counter_ticks() / 24u; }
@@ -158,6 +163,13 @@ static void npu_open(struct npu *n, const struct ss_span *models, const struct s
     const uint64_t offset = word(pack + 16, 8), graph_bytes = word(pack + 24, 8);
     if (!graph_bytes || offset < 32 || offset > bytes || graph_bytes > bytes - offset) ss_fail_value(0xf03, 0);
     const uint64_t begin = now();
+    const struct ss_npu_config declaration = NPU_DECLARATION;
+    int opened;
+    while ((opened = ss_npu_open(&declaration)) == 0) {
+        if (now() - begin > 10000000u) ss_fail_value(0xf04, 1);
+        ss_progress(); vTaskDelay(1);
+    }
+    if (opened != 1) ss_fail_value(0xf05, (uint32_t)opened);
     int registered;
     while ((registered = ss_npu_register_graph(pack + offset, (size_t)graph_bytes, &n->model)) == 0) {
         if (now() - begin > 10000000u) ss_fail_value(0xf04, 0);
@@ -177,8 +189,7 @@ static void npu_open(struct npu *n, const struct ss_span *models, const struct s
     n->input_bytes = model.input_bytes;
     n->on = 1;
 }
-/* Close the NPU mailbox: 1 closed, -1 when the session grants no NPU. A granted NPU that ran nothing (mode HFP, CARD_READ)
- * is closed too: the OS retires only a closed mailbox at ss_finish, and a returning session waits for that retirement. */
+/* Close the NPU: 1 closed. The application closes an NPU it opened before ss_finish. */
 static int npu_close(void)
 {
     int closed;
@@ -251,8 +262,8 @@ static void hfp_event(struct hfp *h, const struct ss_classic_event *event, unsig
 {
     struct row *r = row_at(at);
     switch (event->type) {
-    /* The gateway serves for the whole session (sunstone_classic.h): a connection that ends gives DISCONNECTED with
-     * restored SS_CLASSIC_RECONNECTING, then ENCRYPTED with the session's key (restored 1) and CONNECTED again. */
+    /* The gateway serves for the whole run (sunstone_classic.h): a connection that ends gives DISCONNECTED with
+     * restored SS_CLASSIC_RECONNECTING, then ENCRYPTED with the bond's key (restored 1) and CONNECTED again. */
     case SS_CLASSIC_ENCRYPTED:
         if (event->status || (event->restored && !out.outages)) stop(4, event->status);
         else if (!event->restored) ++out.encrypted;
@@ -331,23 +342,16 @@ static void hfp_event(struct hfp *h, const struct ss_classic_event *event, unsig
 static void card_write(void)
 {
     if (ss_storage_mounted() != 2) { stop(30, (uint32_t)ss_storage_mounted()); return; }
-    int rc = ss_storage_files(1, 32768);
-    if (rc) { stop(31, (uint32_t)rc); return; }
+    int rc;
     const int fd = ss_file_open(PATH, SS_FILE_WRITE | SS_FILE_CREATE | SS_FILE_TRUNCATE);
     if (fd < 0) { stop(32, (uint32_t)fd); return; }
     const long put = ss_file_write(fd, 0, &out, sizeof out);
     rc = ss_file_close(fd);
     if (put != (long)sizeof out || rc) stop(33, put != (long)sizeof out ? (uint32_t)put : (uint32_t)rc);
 }
-static void card_read(const struct ss_grant *grant, unsigned first)
+static void card_read(void)
 {
-    /* The image links the NPU, so the session grants it; a returning session retires only an NPU that started and closed. */
-    struct npu n = {0};
-    if (grant->region_count == first + 3) npu_open(&n, &grant->regions[first + 1], &grant->regions[first + 2]);
-    const int closed = npu_close();
-    if (closed != 1 && closed != -1) ss_fail_value(0xf34, (uint32_t)closed);
     if (ss_storage_mounted() < 1) ss_fail_value(0xf30, (uint32_t)ss_storage_mounted());
-    if (ss_storage_files(1, 4096)) ss_fail_value(0xf31, 0);
     const int fd = ss_file_open(PATH, SS_FILE_READ);
     if (fd < 0) ss_fail_value(0xf32, (uint32_t)fd);
     const long got = ss_file_read(fd, 0, &out, sizeof out);
@@ -362,24 +366,20 @@ void compose_measure_init(void)
     ss_progress_window(2000000);
 }
 
-void compose_measure_main(const struct ss_grant *grant)
+void compose_measure_main(void)
 {
-    /* The card's write bounds come first in a session that grants card writes. */
-    const unsigned first = grant && (grant->devices & SS_DEVICE_CARD_WRITE) ? 1 : 0;
-    if (!grant || grant->region_count <= first || grant->regions[first].bytes != sizeof(struct config)) ss_fail_value(0xf01, 0);
-    const struct config *config = grant->regions[first].base;
+    struct ss_span config_file;
+    int rc;
+    if ((rc = ss_storage_files(1, FILE_BUFFER_BYTES)) != 0 || (rc = input_load("/input/config", &config_file)) != 0)
+        ss_fail_value(0xf01, (uint32_t)-rc);
+    if (config_file.bytes != sizeof(struct config)) ss_fail_value(0xf01, 0);
+    const struct config *config = config_file.base;
     const unsigned mode = config->mode;
     if (config->magic != CONFIG_MAGIC) ss_fail_value(0xf01, 1);
-    if (mode == MODE_CARD_READ) card_read(grant, first);
+    if (mode == MODE_CARD_READ) card_read();
     const unsigned npu_on = mode & MODE_NPU, hfp_on = (mode & MODE_HFP) != 0;
-    /* The graph pack and vectors may come without MODE_NPU: the NPU then starts and closes with no job (mode HFP's
-     * baseline), since a returning session retires only an NPU that started. */
-    const unsigned npu_inputs = npu_on || grant->region_count == first + 3 + hfp_on;
-    const unsigned regions = first + 1 + (npu_inputs ? 2 : 0) + hfp_on;
     if ((mode & ~(MODE_NPU | MODE_HFP | MODE_CARD_WRITE)) || !(mode & (MODE_NPU | MODE_HFP)) || !config->seconds ||
-        grant->region_count != regions || (hfp_on && !(grant->devices & SS_DEVICE_BLUETOOTH)) ||
         (hfp_on && !config->segment_ms)) ss_fail_value(0xf01, 2);
-    if ((mode & MODE_CARD_WRITE) && !first) ss_fail_value(0xf01, 3);
     out.tag = TAG;
     out.version = 1;
     out.mode = mode;
@@ -387,9 +387,16 @@ void compose_measure_main(const struct ss_grant *grant)
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }
 
     struct npu npu = {0};
-    if (npu_inputs) npu_open(&npu, &grant->regions[first + 1], &grant->regions[first + 2]);
-    const struct fixture_input *peer = hfp_on ? grant->regions[regions - 1].base : NULL;
-    if (hfp_on && (grant->regions[regions - 1].bytes != sizeof *peer || !peer->rfcomm_channel ||
+    if (npu_on) {
+        struct ss_span models, vectors;
+        if ((rc = input_load("/input/models", &models)) != 0 || (rc = input_load("/input/vectors", &vectors)) != 0)
+            ss_fail_value(0xf01, (uint32_t)-rc);
+        npu_open(&npu, &models, &vectors);
+    }
+    struct ss_span peer_file = {0};
+    if (hfp_on && (rc = input_load("/input/hfp-peer", &peer_file)) != 0) ss_fail_value(0xf01, (uint32_t)-rc);
+    const struct fixture_input *peer = peer_file.base;
+    if (hfp_on && (peer_file.bytes != sizeof *peer || !peer->rfcomm_channel ||
                    peer->features != (SS_CLASSIC_HFP_WIDEBAND | SS_CLASSIC_HFP_VOICE_RECOGNITION) || peer->reconnects)) ss_fail_value(0xf01, 4);
     const struct ss_classic_peer policy = hfp_on ? (struct ss_classic_peer){.allow_just_works = 1, .minimum_security = 2,
         .hfp_rfcomm_channel = peer->rfcomm_channel, .hfp_features = peer->features} : (struct ss_classic_peer){0};
@@ -407,7 +414,7 @@ void compose_measure_main(const struct ss_grant *grant)
         const uint64_t at = now();
         if (window_open && at - last_loop > out.loop_gap_max_us) out.loop_gap_max_us = (uint32_t)(at - last_loop);
         last_loop = at;
-        if (grant->finish_by_us && at + CLOSE_US >= grant->finish_by_us) stop(16, 0);
+        if (ss_stop_requested()) stop(16, 0);
         if (!measuring && at > setup_by) stop(17, 0);
         if (measuring && at >= next_thermal) {
             sample_thermal(at);
@@ -469,8 +476,10 @@ void compose_measure_main(const struct ss_grant *grant)
     }
     while (npu.running) { npu_poll(&npu, 0); ss_progress(); ss_wait_until(now() + POLL_US); }
     out.end_us = now();
-    const int closed = npu_close();
-    if (closed != 1 && (npu.on || closed != -1)) stop(21, (uint32_t)closed);
+    if (npu.on) {
+        const int closed = npu_close();
+        if (closed != 1) stop(21, (uint32_t)closed);
+    }
     if (!out.status && ((npu_on && (!out.jobs || out.mismatches)) ||
         (hfp_on && (out.encrypted != 1 || out.connected < out.outages || out.connected > out.outages + 1 ||
                     out.disconnected != 1 || !out.segments || out.tone_failed))))

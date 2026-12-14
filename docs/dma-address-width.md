@@ -165,7 +165,7 @@ scan stays inside `submit`.
 ## Failure handling
 
 - **An owner refuses a buffer:** the refusal happens before any device access.
-  The owner returns the error, retains nothing, and the session stays usable.
+  The owner returns the error, retains nothing, and stays usable.
 - **The IOMMU builder refuses a span:** the builder validates every span
   before it writes the table arena, so the refusal also precedes device access.
 - **An IOMMU fault on a high mapping:** the rule in [iommu.md](iommu.md)

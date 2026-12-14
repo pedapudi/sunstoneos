@@ -1,0 +1,33 @@
+# An application's NPU declaration (struct ss_npu_config, include/sunstone_app.h) from a JSON file: slots, in_flight,
+# graphs, links, sequences, graph_bytes and tensor_bytes, each a count or a size; an absent field is 0. The file is the
+# application's own (apps/<name>/npu.json), or the one tools/npu-app-image.py derives from the graphs it packs, given
+# with -DSUNSTONE_NPU_DECLARATION=FILE. The application includes the generated npu-declaration.h and passes
+# NPU_DECLARATION to ss_npu_open; with a graph pack it sets .pack and .pack_bytes itself.
+set(SUNSTONE_NPU_DECLARATION "" CACHE FILEPATH "The NPU declaration (npu.json) that replaces the application's own")
+function(sunstone_npu_declaration target default_json)
+  set(json "${default_json}")
+  if(NOT SUNSTONE_NPU_DECLARATION STREQUAL "")
+    set(json "${SUNSTONE_NPU_DECLARATION}")
+  endif()
+  file(READ "${json}" text)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${json}")
+  set(header "/* Generated from ${json} by cmake/npu-declaration.cmake. */\n")
+  set(fields)
+  foreach(field slots in_flight graphs links sequences graph_bytes tensor_bytes)
+    string(JSON value ERROR_VARIABLE missing GET "${text}" ${field})
+    if(NOT missing STREQUAL "NOTFOUND")
+      set(value 0)
+    endif()
+    if(NOT value MATCHES "^[0-9]+$")
+      message(FATAL_ERROR "${json}: ${field} must be a count or a size in bytes, not ${value}")
+    endif()
+    string(TOUPPER "${field}" name)
+    string(APPEND header "#define NPU_DECL_${name} ${value}u\n")
+    list(APPEND fields ".${field} = NPU_DECL_${name}")
+  endforeach()
+  list(JOIN fields ", " initializer)
+  string(APPEND header "#define NPU_DECLARATION {${initializer}}\n")
+  set(directory "${CMAKE_CURRENT_BINARY_DIR}/npu-declaration/${target}")
+  file(WRITE "${directory}/npu-declaration.h" "${header}")
+  target_include_directories(${target} PRIVATE "${directory}")
+endfunction()

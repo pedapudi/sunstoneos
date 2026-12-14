@@ -18,7 +18,7 @@ the recorded reset paths; they do not prove escape from every peripheral stall.
 
 ## The host arms WDT0 before native execution
 
-The returning image declares its expected watchdog mode and session length
+The returning image declares its expected watchdog mode
 in `os_cpu_return_watchdog` in
 [apps/os/cpu-return.c](../apps/os/cpu-return.c). The current mode is `0xb1`:
 enabled, with a 16-second interval. The host validates that declaration before
@@ -44,15 +44,17 @@ CPU redirect for watchdog recovery.
 The per-port lock covers upload, launch and return classification. The shared
 USB transition guard covers intentional re-enumeration. The host permits one
 launch and waits for a distinct ROM instance with access, for at most the
-image's session length plus one watchdog interval plus ten seconds.
+run's length (`--run-seconds`, or the time in the image's watchdog marker)
+plus one watchdog interval plus ten seconds.
 A transport failure ends requests to that instance.
 
 ## The supervisor restarts WDT0; EL3 shortens it on a stop
 
 The CPU0 supervisor calls `os_cpu_return_supervise()` on its existing
-20 ms pass. That function checks the session and deadline before calling
+20 ms pass. That function checks that the board is live (`bounded`: no fatal
+failure, the service window not passed) before calling
 `sunstone_watchdog_restart()`, which writes `0x14af` to WDT0 restart.
-A failure, expired session or stalled supervisor ends these restarts.
+A failure, a passed service window or a stalled supervisor ends these restarts.
 WDT0 then resets the board within the remaining interval.
 
 Under the returning lifetime (EL3 lifetime word 3), the
@@ -90,7 +92,7 @@ closing admission. SVC `0x5c0e` stores its group, source line or detail, caller
 and value in the RTC failure words. Later failures preserve that record.
 `SUNSTONE_CRUMB_FAIL_APPLICATION` is group 4;
 [ss_fail()](../apps/os/application.c) records its detail and return address
-through that group before ending the session.
+through that group before ending the run.
 
 Under the same lifetime, the [vector patch](../apps/os/vectors.patch) also records an EL1/EL3
 fault or deliberate nonzero exit when no failure is present. A successful SMC

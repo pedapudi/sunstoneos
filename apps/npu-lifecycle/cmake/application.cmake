@@ -17,6 +17,8 @@ add_sunstone_application(npu-lifecycle
   INPUTS "${CMAKE_CURRENT_LIST_DIR}/../receipt.h" "${CMAKE_CURRENT_LIST_DIR}/../models.json" "${SUNSTONE_SOURCE_ROOT}/apps/npu-graphs/vectors.py"
          "${SUNSTONE_SOURCE_ROOT}/apps/npu-graphs/vectors.h" "${SUNSTONE_SOURCE_ROOT}/apps/cpu-npu-concurrency/gemm.h")
 target_compile_options(npu-lifecycle PRIVATE -ffp-contract=off)
+include("${SUNSTONE_SOURCE_ROOT}/cmake/npu-declaration.cmake")
+sunstone_npu_declaration(npu-lifecycle "${CMAKE_CURRENT_LIST_DIR}/../npu.json")
 # The matrix products use FP in the task's saved FP context (as apps/cpu-npu-concurrency); the C library's console hook stays
 # general-register only.
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/../main.c" PROPERTIES

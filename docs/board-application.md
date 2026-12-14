@@ -270,18 +270,15 @@ USB and FEL boundaries and a private host lock; they establish no physical resul
 An application image supplies `board_application_task_privileged`,
 `board_application_pins` and `board_application_start`; `main.c` calls them
 at fixed points. A single-application image defines them itself. The
-[integrated OS image](os-image.md) defines them over a fixed list of named
-entries, so several applications share one board composition.
-`board_session_sealed` returns the complete sealed session span for an image
-whose session extends the 592-byte board prefix.
+[integrated OS image](os-image.md) has its own `apps/os/main.c`, which calls
+the same hooks (`apps/os/start.c`).
+`board_session_sealed` returns the complete sealed session span for a board
+image whose session extends the 592-byte board prefix.
 
-The resident lifetime, which only the integrated OS image admits (it selects
-the lifetime from the contract magic at run time), keeps the supervised
-session layout and changes the contract. The board contract
-magic becomes `0x4153373342524332`. The contract must arm WDT0 in the
-four-second mode, carry zero FEL and redirect fields, set no diagnostic
-deadline (`UINT64_MAX`) and expire four seconds after arming. The derived
-lifetime then never expires. The PMIC, Type-C and power tasks record progress
+The integrated OS image has one lifetime: it runs until it is stopped. EL3
+admits only the OS contract (`A733_OS_CONTRACT_MAGIC`, version 3,
+`apps/os/admission.c`), which names the watchdog's mode and sets no
+diagnostic deadline. The PMIC, Type-C and power tasks record progress
 after each poll, and the supervising task calls the image's
 `board_resident_renew` every 20 ms. When renewal is refused, the task closes
 admission, revokes the Type-C attachment and suspends itself, and the armed

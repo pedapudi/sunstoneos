@@ -35,11 +35,14 @@ Use these capture directory names.
 Configure `SUNSTONE_A733_OS=ON`,
 `SUNSTONE_APPLICATION=gpu-linear-replay` and
 `SUNSTONE_GPU_LINEAR_REPLAY_PROGRAMS` set to the common directory of the five
-captures. Build `sunstone-a733-os-gpu-linear-replay`. Build its returning
-session with `--device gpu --clock-grant --run-us 90000000
---return-reserve-us 5000000 --result-bytes 2016` and use `host.py` as the
-decoder. Pass the base model, `replay/overlay-with-edge.bin` and
-`replay/cases.bin` as its three inputs, in order.
+captures. Build `sunstone-a733-os-gpu-linear-replay`. Use `host.py` as the
+decoder and pass the three input files to the runner as
+`--input base-model=$base --input $out/replay/overlay-with-edge.bin
+--input $out/replay/cases.bin`; the application reads them as
+`/input/base-model`, `/input/overlay-with-edge.bin` and `/input/cases.bin`. The
+result is 2,016 bytes: a 16-byte header and a 40-byte row for each of the five
+programs and ten shapes (`MAX_SHAPES`, the recorded trace's nine distinct grid
+shapes and the boundary job). The run takes up to 90 s.
 
 ## Compare the expanded operand layout
 
@@ -51,8 +54,8 @@ Keep the prior `tiled-indexed` capture as the packed control.
 [SDK patch series](../../sdk/mesa/README.md)
 
 Set `SUNSTONE_GPU_LINEAR_REPLAY_LAYOUT=ON` and point the program directory
-at these three captures. Use the same three inputs and decoder, with
-`--run-us 65000000 --result-bytes 1216`. Each cohort checks the original
+at these three captures. Use the same three inputs and decoder; the result is
+1,216 bytes and the run takes up to 65 s. Each cohort checks the original
 148 grids and one full-range boundary. The decoder excludes the boundary
 job from timing and includes it in the receipt count.
 

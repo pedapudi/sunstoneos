@@ -1,11 +1,9 @@
 # Returning OS capture on I2S0
 
 The `audio-returning` fixture uses `ss_capture_open` and `ss_capture` in a
-finite, storage-free OS session that returns through the normal ROM path.
-The session builder selects it with `--device audio-i2s --device-profile
-audio-i2s --clock-grant`. It takes the capture length and DMA owner from the
-linked image and binds the audio extent to its build identity. The Secure
-handoff uses the live session lease after the runner reseeds the template.
+finite, storage-free OS run that returns through the normal ROM path. It
+takes the DMA owner from the linked image, and `ss_capture_open` sizes the
+capture from the format's `max_frames`.
 
 ## Vendor sequence and OS handoff
 
@@ -25,8 +23,8 @@ reset asserted, that the E902 is excluded and that INTID 143 is disabled,
 inactive and unpended. It verifies the audio PLL and all its module consumers
 are off before enabling the two AUDIO1 output gates and selecting No-Auto
 mode, in the order that manual section 4.1.4.6 specifies. The existing audio
-parent observes effective output gates after enabling its PLL. Returning EL3
-admission already binds the image and typed session, and boot checks the
+parent observes effective output gates after enabling its PLL. EL3
+admission binds the image through the contract's build ID, and boot checks the
 host-armed watchdog before the first device operation.
 
 After the 20 µs DMA0 reset hold, EL3 releases reset, opens the bus and MBUS
@@ -50,10 +48,10 @@ refused or uncertain access leaves the host-armed watchdog in control.
 
 ## Application capture boundary
 
-The ledger reserves the granted frame extent before it exports the
-application's mappings. The extent holds up to two 16-bit channels with
-period padding and 64 writable headroom bytes. The application posts format
-and sequence values, waits for the open reply and receives a completion
+`ss_capture_open` takes the capture buffer from the ledger for the format's
+`max_frames`. The buffer holds up to two 16-bit channels with period padding
+and 64 writable headroom bytes (`SS_CAPTURE_HEADROOM`). The application posts
+format and sequence values, waits for the open reply and receives a completion
 notification after stop and drain. The EL1 audio owner validates the format,
 uses its private buffer bounds and DMA state, and publishes the completed PCM.
 The application reads that same PCM allocation. The owner writes each DMA

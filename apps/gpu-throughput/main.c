@@ -57,7 +57,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
     for (;;) {
         const int status = gpu_queue_submit_fence(context, job, fence);
         if (fence->serial || !(first && status == GPU_QUEUE_PARKED) ||
-            ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS)
+            ss_stop_requested() || xTaskGetTickCount() - began >= WAIT_TICKS)
             return status;
         ss_progress();
         vTaskDelay(1);
@@ -199,14 +199,16 @@ static void measure(struct gpu_queue_context context, unsigned variant, union ke
 }
 
 void gpu_throughput_init(void);
-void gpu_throughput_main(const struct ss_grant *grant);
+void gpu_throughput_main(void);
+/* The 128-byte result is larger than the OS's fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct throughput_result);
 
 void gpu_throughput_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
 }
 
-void gpu_throughput_main(const struct ss_grant *grant)
+void gpu_throughput_main(void)
 {
     const struct gpu_queue_program *const programs[VARIANTS] = {
         fp32_baseline, fp32_grouped, integer_baseline, integer_grouped,
@@ -218,10 +220,10 @@ void gpu_throughput_main(const struct ss_grant *grant)
         if (!supported)
             ss_fail_value(14, variant);
     }
-    if (grant->main_core != 6 || !(grant->devices & SS_DEVICE_GPU) || grant->region_count)
+    if (ss_main_core() != 6)
         ss_fail(1);
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || now_us() >= grant->finish_by_us)
+        if (ss_stop_requested())
             ss_fail_value(15, (uint32_t)ss_clock_ready() | ((uint32_t)ss_throttled() << 1));
         ss_progress();
         ss_wait_until(now_us() + 1000);

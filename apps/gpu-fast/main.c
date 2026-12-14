@@ -7,9 +7,8 @@
 #include "task.h"
 #include <string.h>
 
-void gpu_fast_main(const struct ss_grant *grant);
+void gpu_fast_main(void);
 void gpu_fast_init(void);
-#define GPU_FAST_REGION_CONFIG 0u
 
 #define SAMPLES 10000u
 #define WARMUP 64u
@@ -77,7 +76,7 @@ static void wait_clocks_ready(uint32_t frequency)
     const uint64_t began = counter();
     const uint64_t limit = (uint64_t)frequency * 5u;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0) fail_diag(PHASE_CLOCK, 1, 0, 0, ss_clock_ready(), (uint32_t)ss_throttled());
+        if (ss_stop_requested()) fail_diag(PHASE_CLOCK, 1, 0, 0, ss_clock_ready(), (uint32_t)ss_throttled());
         if (counter() - began >= limit) fail_diag(PHASE_CLOCK, 2, 0, 0, ss_clock_ready(), (uint32_t)ss_throttled());
         ss_progress();
         vTaskDelay(1);
@@ -104,7 +103,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
     TickType_t began = xTaskGetTickCount();
     int r;
     while ((r = gpu_queue_submit(context, job)) == GPU_QUEUE_PARKED) {
-        if (ss_live() < 0 || xTaskGetTickCount() - began >= 500) return r;
+        if (ss_stop_requested() || xTaskGetTickCount() - began >= 500) return r;
         ss_progress(); vTaskDelay(1);
     }
     return r;
@@ -278,7 +277,7 @@ static void measure_dispatch(struct gpu_queue_context primary, const struct gpu_
                 if (r != GPU_QUEUE_PARKED) break;
                 ss_progress();
                 vTaskDelay(1);
-            } while (ss_live() >= 0 && xTaskGetTickCount() - began < pdMS_TO_TICKS(500));
+            } while (!ss_stop_requested() && xTaskGetTickCount() - began < pdMS_TO_TICKS(500));
             if (r != GPU_QUEUE_OK) fail_diag(PHASE_DISPATCH, 16, mode, i, r, sequence);
             int wr = mode == ORDINARY_WARM ?
                 gpu_queue_wait(context[c], &record, GPU_QUEUE_WAIT_FOREVER) :
@@ -301,20 +300,34 @@ static void measure_dispatch(struct gpu_queue_context primary, const struct gpu_
     ss_finish(result, sizeof(*result));
 }
 
+/* The dispatch diagnostic's 32,800-byte result is the larger of the two; the OS's fixed record holds 48 bytes. */
+const uint32_t ss_result_bytes = sizeof(struct dispatch_result);
+
+/* The 16-byte input, the file /input/config (prepare.py). */
+static void read_config(struct bench_input *input)
+{
+    uint64_t size = 0;
+    int directory = 0;
+    if (ss_storage_files(1, 512) < 0 || ss_file_stat("/input/config", &size, &directory) || directory ||
+        size != sizeof(*input)) ss_fail(1);
+    const int fd = ss_file_open("/input/config", SS_FILE_READ);
+    if (fd < 0 || ss_file_read(fd, 0, input, sizeof(*input)) != (long)sizeof(*input)) ss_fail(1);
+    (void)ss_file_close(fd);
+}
+
 void gpu_fast_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
 }
-void gpu_fast_main(const struct ss_grant *grant)
+void gpu_fast_main(void)
 {
-    if (grant->region_count != 1 || grant->regions[GPU_FAST_REGION_CONFIG].bytes != sizeof(struct bench_input)) ss_fail(1);
+    struct bench_input input;
+    read_config(&input);
     /* The CPU fills the input, which the GPU reads; the GPU writes the output, which the CPU only reads; the samples are the CPU's. */
     void *in, *out, *taken;
     if (ss_memory_acquire(16384, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
         ss_memory_acquire(16384, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK ||
         ss_memory_acquire(262144, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(1);
-    struct bench_input input;
-    memcpy(&input, grant->regions[GPU_FAST_REGION_CONFIG].base, sizeof(input));
     const unsigned dispatch = input.flags & 1u;
     const unsigned high_prio = (input.flags >> 1) & 1u;
     if (input.magic != UINT32_C(0x31464750) || input.payload_cache > GPU_QUEUE_PAYLOAD_UNCACHED ||

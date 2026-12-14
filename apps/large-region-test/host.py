@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Decode the short read-only region workload and its SD owner wait snapshots."""
+"""Decode the large-region-test result (apps/large-region-test/main.c): the read of /input/read-test into acquired memory,
+the bandwidth passes over that memory and, in a card boot, the SD owner's wait snapshots."""
 import struct
 
 TAG_DONE = 0x4C52544F4E45
+STEPS = {1: 'stat', 2: 'acquire', 3: 'open', 4: 'read', 5: 'size'}
+# The XOR of the 64-bit words of the 512 MiB file (tools/region_test_file.py fold, EXPECTED_FOLD). The memory beyond the file is
+# acquired zeroed, and three full passes fold to one, so the full passes' fold equals it; the ten control passes fold to zero.
+FILE_FOLD = 0xdb08bd2169fa9ae6
 SD_MAGIC = 0x53444F57414B4531
 STATS = struct.Struct('<3Q15I4xQ16H')
 COUNTER_HZ = 24000000
@@ -38,8 +43,16 @@ def decode(payload):
     words = struct.unpack_from('<27Q', payload)
     magic, idle_us = struct.unpack_from('<2Q', payload, 216)
     if words[0] != TAG_DONE:
-        return dict(tag=words[0], state=words[1], error=words[2], file_bytes=words[3], load_us=words[4])
-    if magic != SD_MAGIC or not idle_us:
+        return dict(tag=words[0], state=words[1], error=words[2], file_bytes=words[3], load_us=words[4],
+                    step=STEPS.get(words[25], words[25]))
+    common = dict(tag=words[0], state=words[1], error=words[2], file_bytes=words[3], load_us=words[4],
+                  load_rate_mb_s=words[3] / words[4] if words[4] else 0,
+                  switch_rounds=words[5], switch_same_ticks=words[6], switch_different_ticks=words[7],
+                  control_ticks=list(words[8:18]), control_bytes=words[18],
+                  full_ticks=list(words[19:22]), full_bytes=words[22], fold_control=words[23], fold_full=words[24])
+    if magic != SD_MAGIC:
+        return common   # a bench boot's build without the SD counters
+    if not idle_us:
         raise ValueError('The result lacks the SD wait observations.')
     before, after = stats(payload, 232), stats(payload, 232 + STATS.size)
     if after['wakes'] < before['wakes'] or after['elapsed_us'] < before['elapsed_us']:
@@ -50,27 +63,24 @@ def decode(payload):
                 steps=flags >> 20 & 15, restarts=flags >> 40 & 255, sample_delay=tune & 255,
                 window_start=tune >> 8 & 255, window_width=tune >> 16 & 255, group1_support=tune >> 24 & 255,
                 sdr104_200_window={'start': tune >> 48 & 255, 'width': tune >> 56 & 127} if tune >> 63 else None)
-    return dict(tag=words[0], state=words[1], error=words[2], file_bytes=words[3], load_us=words[4], card=card,
-                load_rate_mb_s=words[3] / words[4] if words[4] else 0,
-                switch_rounds=words[5], switch_same_ticks=words[6], switch_different_ticks=words[7],
-                control_ticks=list(words[8:18]), control_bytes=words[18],
-                full_ticks=list(words[19:22]), full_bytes=words[22],
-                copy_us=words[25], digest_us=words[26], sd_before=before, sd_after=after,
-                retired_idle_us=idle_us, retired_idle_wakes=wakes,
+    return dict(common, card=card, sd_before=before, sd_after=after, retired_idle_us=idle_us, retired_idle_wakes=wakes,
                 retired_idle_wakes_per_second=wakes * 1e6 / idle_us)
 
 
 def failures(decoded):
     errors = []
-    if (decoded['tag'] != TAG_DONE or decoded['state'] != 2 or decoded['error'] or
-            not decoded['file_bytes']):
-        return ['The declared card source did not load with its expected digest.']
+    if decoded['tag'] != TAG_DONE or decoded['state'] != 2 or decoded['error'] or not decoded['file_bytes']:
+        return ['/input/read-test did not read (step %s, status %s).' % (decoded.get('step'), decoded['error'])]
+    if decoded['fold_full'] != FILE_FOLD or decoded['fold_control']:
+        errors.append('The memory read back differs from the file (fold %#x, expected %#x).' % (decoded['fold_full'], FILE_FOLD))
+    if 'sd_after' not in decoded:
+        return errors
     if decoded['retired_idle_us'] < 1000000 or decoded['retired_idle_wakes']:
-        errors.append('The retired loader wakes during its one-second idle observation.')
+        errors.append('The SD owner wakes during its one-second idle observation.')
     after = decoded['sd_after']
     if after['irq_cores'] != 1 or not sum(after['irq_entries']):
         errors.append('The SD completion interrupt count or routing differs.')
-    # The loader runs on one core of the service mask (A55 cores 0-5); INTID 193 stays routed to CPU0.
+    # The SD owner runs on one core of the service mask (A55 cores 0-5); INTID 193 stays routed to CPU0.
     owner = after['owner_cores']
     if (not owner or owner & (owner - 1) or owner & ~0x3F or after['caller_cores'] != owner or
             after['irq_stray'] or after['irq_recheck']):

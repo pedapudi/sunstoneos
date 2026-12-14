@@ -1,11 +1,11 @@
 # Vector addition through the GPU queue
 
-This application requires the GPU and adds two vectors of 65 unsigned 32-bit
+This application adds two vectors of 65 unsigned 32-bit
 words through the SunstoneOS application interface. The default build submits
 one job. Defining `QUEUE_ADD_JOBS` selects one to eight serial jobs on one
 context and program. Each job finishes and passes verification before the next
 submission. A parked submission waits up to 500 scheduler ticks, yielding one
-tick between attempts while the session remains live. Other submission results
+tick between attempts until the OS stops. Other submission results
 stop the application. The input values exercise unsigned wraparound, and the third
 workgroup uses one of its 32 lanes.
 
@@ -57,21 +57,18 @@ The one-job result records one duration and leaves seven durations zero. The
 GPU worker measures each duration from its kick to its observed timeline update.
 Submit-to-kick timing requires separate coordinator instrumentation.
 
-Build the returning eight-job image with `SUNSTONE_APPLICATION=queue-add`,
+Build the eight-job image with `SUNSTONE_APPLICATION=queue-add`,
 `CMAKE_C_FLAGS=-DQUEUE_ADD_JOBS=8`. The init hook places the main task on a
-Cortex-A55 core.
-The coordinator must supply the image's ordinary dependency paths and supervised
-session inputs. A board run also requires the generic application's launcher and
-result-capture integration, then the coordinator's `tools/dev-run.py` path.
-This application adds no launcher or physical launch authority.
+Cortex-A55 core. The application has no input files; its first queue call starts
+the GPU, and an absent GPU refuses the context.
 
 `checks/queue-add.py --build DIR` compiles the default and eight-job variants
-for the host and AArch64, then runs 54 checks. Its sanitizer fixtures check the
+for the host and AArch64, then runs 52 checks. Its sanitizer fixtures check the
 lease, argument and dispatch records, model copied output and inject refusals,
 timeout, corruption, stale output and completion faults. Later-job injections
 check the exact number of submissions, waits and closes before failure.
-Parked cases cover readiness after three ticks, a persistent park, session
-revocation, refusal after parking and a deadline across tick-counter wrap.
+Parked cases cover readiness after three ticks, a persistent park, a stop of
+the OS, refusal after parking and a deadline across tick-counter wrap.
 Compile-time refusals cover job counts zero and nine. `checks/gpu-queue-program.py --build DIR`
 checks descriptor reproduction, malformed metadata and code bounds. These host
 checks establish application behavior and descriptor format. Physical shader

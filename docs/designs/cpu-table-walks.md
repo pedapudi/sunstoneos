@@ -285,7 +285,7 @@ evidence file. The method is kept below.
 
 The OS diagnostic in `apps/table-walks/` ran one pinned EL1 worker on core 6.
 Its controller uses the application kit and waits for the CPU clock owner to
-reach the granted top points. The image-side privilege hook grants EL1 only
+reach the speed bin's top points. The image-side privilege hook grants EL1 only
 to that diagnostic worker. The linked OS, scheduler and returning lifetime
 remain the production paths.
 
@@ -306,10 +306,9 @@ five-block median and spread.
 An improvement must exceed the larger spread of the two images.
 
 Build with `SUNSTONE_A733_OS=ON`, `SUNSTONE_APPLICATION=table-walks` and an
-explicit `SUNSTONE_A733_TABLE_WALKS=uncached` or `cached`. Build the typed
-session with `tools/session.py build --clock-grant`. Freeze the standalone decoder
+explicit `SUNSTONE_A733_TABLE_WALKS=uncached` or `cached`. Freeze the standalone decoder
 with `apps/table-walks/host.py --freeze PATH` and supply that path to
-`tools/session.py build --decoder PATH`. The frozen decoder embeds both fixed
+`tools/board.py submit --decoder PATH`. The frozen decoder embeds both fixed
 values from the shared header and refuses changes to any TCR field.
 The queue runs the uncached image first and the cached image only after a pass.
 Any first miss ends the batch. Predictions and timing budgets belong in the
@@ -334,13 +333,13 @@ logging, while the application's `compute_us` timer remains unchanged.
 `runtime/pmu_result.c` prefixes the result with 48 bytes containing the core,
 cycles, retired instructions, a 32-bit modular data-walk delta and counter ticks.
 The end snapshot precedes allocation and packing. The exact allocation must fit
-the session's result capacity. `tools/pmu-result.py` freezes the original
+the application's result capacity (`os_application_result_capacity`). `tools/pmu-result.py` freezes the original
 application decoder inside a standalone prefix decoder, preserving its binding
 and reference validation. `checks/pmu-result.py` exercises readiness, rollover,
 task ownership, bounds and delegation without claiming physical PMU behavior.
 
 The checksum controls select core 2 or core 6 through
-`SUNSTONE_HELLO_CLUSTER=a55|a76`. Both wait for the granted clocks and process
+`SUNSTONE_HELLO_CLUSTER=a55|a76`. Both wait for the top clocks and process
 the same 1 MiB input. The 48-byte prefix and 16-byte checksum result fit their
 64-byte declaration exactly.
 

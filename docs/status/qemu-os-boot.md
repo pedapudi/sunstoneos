@@ -17,7 +17,7 @@ No board was used. The virtual board shares the OS, board application and driver
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
 | Supervised and resident OS start to the first application task | host-tested | about 8 s per `checks/qemu-os-boot.py` run | `qemu-os-boot-cases` in [qemu-os-boot.jsonl](../evidence/qemu-os-boot.jsonl) |
-| Thermal, PMIC and resident-supervision faults | host-tested | sensor lost ends the session after 5 s | same record |
+| Thermal, PMIC and resident-supervision faults | host-tested | sensor lost ends the run after 5 s | same record |
 | Latency CPU control | host-tested | reaches main entry, ends with failure `0xb03` | same record |
 | Applications that need the CPU clock owner, DMA, GPU, NPU, USB host or C++ runtime | open | not modeled | `qemu-os-boot-unmodeled-applications` (not run) |
 
@@ -28,6 +28,7 @@ No board was used. The virtual board shares the OS, board application and driver
 3. Model the GPU and NPU services for `queue-add`, `queue-gemm`, `gpu-fast` and `gpu-lifecycle`.
 4. Model the USB host, Type-C and class services for `usb-input`, `usb-serial` and `usb-camera`.
 5. Model the C++ runtime, speech services and CPU clock owner so the external mimus application runs.
+6. Convert the virtual board to the OS's boot record: `platform/qemu-os/board.c` still seals a session with `apps/board/session.c` and reports `ss_live()`, which the OS image does not provide ([the virtual OS board](../qemu-os-board.md)).
 
 ## Evidence
 

@@ -95,9 +95,9 @@ must not be used for keys.
   and `ss_readdir` give them to callers of the file calls; the caller holds the listing's position, so a listing takes
   no descriptor.
 - **The SD owner** (`apps/os/sd_owner.c`) is a service task, woken by INTID 193 on core 0, in every OS image; it
-  writes only in a session that grants card writes (`SS_DEVICE_CARD_WRITE`, docs/sd-card.md section 9). One task writes a volume; a second
-  writer's request is refused (`docs/sd-card.md:250`). Writes stay inside the data partition named by a bounds record
-  that the runner delivers, and each written card needs the coordinator's approval (`docs/sd-card.md:189-197`).
+  writes only inside the card's FAT32 partition at or after sector 139264, through the write fence it builds from the
+  card's MBR at mount (`include/a733_storage_fence.h`). One task writes a volume; a second writer's request is refused
+  (`docs/sd-card.md:250`). Each written card needs the coordinator's approval (`docs/sd-card.md:189-197`).
 
 ## 2. Layers and placement
 
@@ -242,15 +242,15 @@ The server needs random bytes for its ephemeral X25519 key in each key exchange,
   The owner can pin the public key in `known_hosts`.
 - **Existing cards.** If the new identity directory is absent, a card with the original `/ssh`
   directory uses its provisioned `host_ed25519` and `host_ed25519.pub` pair. The service checks the
-  derived public key against both OpenSSH files. A session supplied with login keys in RAM uses an
-  ephemeral host key.
+  derived public key against both OpenSSH files. An application that passes login keys in memory
+  (`authorized_keys` in `struct ss_ssh`) uses an ephemeral host key.
 
 ## 6. Authentication
 
 Only public-key authentication exists. In card mode, the service reads `authorized_keys` in the selected identity directory for each authentication
 request through a FAT32 read cursor that can run while clients hold all file descriptors. A missing, empty or
-unreadable file grants no login. The board test image selects card mode when the write bounds are its only session
-input. A second input supplies the test mode's login keys.
+unreadable file grants no login. The board test image selects card mode unless the run supplies login keys as an
+input file under `/input/`.
 
 When it mounts the volume, the file adapter identifies both SSH directories by their resolved FAT32 clusters.
 This protects the private key through SFTP and shell file commands, including case variants and FAT
@@ -432,7 +432,7 @@ calls each live stop hook once, closes endpoints and frees each ring after its l
 | --- | --- |
 | `info [path]` | Enumerates typed objects or shows the named object, including application-published fields. |
 | `ps`, `top`, `load` | Task inventory and per-core task/CPU/IRQ counters. `ps` lists the current inventory. `top` and the core-load view compute deltas for their own interval. |
-| `free`, `lsdev`, `lsusb` | Memory ledger and heap, linked/granted devices and accelerators, and live USB attachment descriptors, respectively. |
+| `free`, `lsdev`, `lsusb` | Memory ledger and heap, linked devices and accelerators, and live USB attachment descriptors, respectively. |
 | `sensors`, `clocks`, `rails` | Thermal policy values and freshness, last verified clock values and rail records. These commands only read. |
 | `rt`, `irqs`, `accel` | Per-core wake maxima, jitter and misses for measured paths, IRQ counts by core and ID, and busy-time deltas for GPU, NPU, video and DMA engines. |
 | `net`, `wifi`, `bt` | Interface, socket, radio and controller publications. `ping` posts an asynchronous ICMP echo request to the network owner. `nslookup` uses the owner's resolver. Both return request results to the invoking command. [Network API](../../network/net.h) |
@@ -453,7 +453,7 @@ without one refuses the subsystem. The host check serves a directory through POS
 a FAT32 disk image through the board's own file code (`checks/ssh-linux.c --card`).
 
 The volume is the storage service's ([SD card](../sd-card.md#the-storage-service), `apps/os/storage.c`): it mounts the
-card's FAT32 partition when the OS starts, under the session's write bounds, and recovers a dirty volume there. SSH
+card's FAT32 partition when the OS starts, under the write fence from the card's MBR, and recovers a dirty volume there. SSH
 uses it and does not own it. The application declares how many regular files can be open and how many bytes each
 write buffer holds (`files` and `file_buffer_bytes` in `include/sunstone_ssh.h`); before `ss_ssh_serve` answers, the
 service declares them to the storage service, which on a writable volume reserves one flush buffer per declared file
@@ -550,15 +550,15 @@ The AES-GCM known-answer tests and application commands join the check at their 
 ## 11. Stages
 
 Each stage lands separately and is confirmed by one board run on the OS image with the Wi-Fi network. The board run
-finds the host the way the network's LAN peer does: the board broadcasts a request that names the run's session epoch
+finds the host the way the network's LAN peer does: the board broadcasts a request that names the run's epoch
 and the peer on the host answers it (`tools/lan_peer.py`). The host then runs OpenSSH against the address the request
 came from. No address appears in a record. The host's key pair is made for each run, and its public key is the run's
-session input.
+input file.
 
 | Stage | Change | Board run that confirms it |
 | --- | --- | --- |
 | 1 | This design | None |
-| 2 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key authentication, the shell and its built-in commands; the SSH service, its network calls and the radio's serve stage; the host key made at start from the seeded generator; authorized keys from the session input | The `ssh-shell` image with `--radio-stage-limit 8`: `tools/ssh_board.py` matches the board’s DNS-SD run identity; its `ssh -tt` logs in over Wi-Fi, runs `help`, `echo` and `uptime`, and exits with status 3; exec requests of `echo`, an unknown command and `exit 5` return 0, 127 and 5, each within 1 s including the TCP connection; 1 MiB through `cat` returns intact; the board returns normally |
+| 2 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key authentication, the shell and its built-in commands; the SSH service, its network calls and the radio's serve stage; the host key made at start from the seeded generator; authorized keys from the run's input file | The `ssh-shell` image with `--radio-stage-limit 8`: `tools/ssh_board.py` matches the board’s DNS-SD run identity; its `ssh -tt` logs in over Wi-Fi, runs `help`, `echo` and `uptime`, and exits with status 3; exec requests of `echo`, an unknown command and `exit 5` return 0, 127 and 5, each within 1 s including the TCP connection; 1 MiB through `cat` returns intact; the board returns normally |
 | 3 | `mlkem768x25519-sha256`, the OpenSSH default, offered first | `ssh -v` reports `mlkem768x25519-sha256` and the session of stage 2 repeats |
 | 4 | Application commands over channel rings, with their exit status and interrupt (`exec` and `exit-status` came with stage 2) | The `ssh-shell` image registers `relay`, which copies its input to its output in its own task and exits with the status its argument names: `ssh board relay 7` carries 8 MiB each way intact and exits 7; `ssh -tt board relay` ends with 130 at Ctrl-C; a run whose connection drops mid-transfer is given up and the next run works; the image's result counts the runs by how they ended. The run checks correctness, not rate: 8 MiB each way takes about 4.5 s at the 15.6 Mbit/s each way measured on the link ([status](../status/ssh.md)) |
 | 5 | SFTP and the shell's file commands over the card's FAT32 data partition through the SD owner, and the directory listing in the FAT32 service; needs a card-write approval | In a directory named after the run: `sftp` makes it, puts 8 MiB and 1000 bytes, lists both with their sizes, gets the 8 MiB back with an equal SHA-256, renames the small file over the large one and gets the result, and removes it; `scp` writes a file and replaces it with a shorter one; the shell's `cat`, `ls`, `mv`, `rm` (status 1 and its message for a missing file) and `rmdir` work; the service unmounts the volume clean at its stop. The run checks correctness, not rate, inside the serve stage's 29 s after login |
@@ -572,8 +572,6 @@ rates; the run's deadline is their sum with the margin the record states.
 
 ## 12. Work owned elsewhere
 
-- **Card writes outside a runner session.** Writes are admitted today only by a runner-delivered bounds record. A
-  robot that keeps a host key and receives files over SFTP needs a write grant that the image itself carries.
 - **Application sockets** (stage 4 of [the network stack](network-stack.md#8-stages)), which `direct-tcpip` needs.
 
 ## 13. Decisions

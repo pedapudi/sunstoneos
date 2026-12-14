@@ -314,7 +314,7 @@ on two channels. A stream session's `ram_channels` add RAM-copy jobs on further
 service channels after the stream's: one descriptor page each after the stream's
 allocation, and a source and a destination page each in the backing's data
 span. The stream and the copies then share one worker and DMA0's one interrupt
-line, which the OS uses when a session grants both (apps/os/audio.c, dma.c).
+line, which the OS uses in every image: the audio service's pool carries the DMA copy service's channels (apps/os/audio.c, dma.c).
 The same catalogue serves finite and hardware-linked cyclic
 stream profiles, and the controller implements cyclic transmit and receive. The
 I2S stream driver disables its DMA requests before any DMA drain. DMA1,

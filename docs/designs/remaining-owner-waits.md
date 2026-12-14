@@ -3,21 +3,21 @@
 Status: **the USB0 device, Type-C and GPIO power owners wait on their events
 (host-checked); nothing here is measured on the board**. The scope is the PMIC, USB0, Type-C, GPIO power and supervisor tasks
 assembled from [`apps/board/main.c`](../../apps/board/main.c) and
-[`apps/os/main.patch`](../../apps/os/main.patch). Radio waits have a separate
+[`apps/os/main.c`](../../apps/os/main.c). Radio waits have a separate
 owner. The legacy USB diagnostic adapter remains in scope as a separate path.
 
 ## Idle wake rates
 
 These nominal rates follow from the source and the configured 1,000 Hz tick in
 [`FreeRTOSConfig.h`](../../include/FreeRTOSConfig.h). They are not board
-measurements. Idle means no request, transition or shutdown is pending, before
-the session deadline. Type-C and GPIO power tasks exist only for host workloads.
+measurements. Idle means no request, transition or shutdown is pending. The
+Type-C and GPIO power tasks touch no hardware before the USB host service opens.
 Active I2C yields can add runnable passes beyond the timeout wakes below.
 
 | Task and live function | Current wait | Nominal timeout wakes per second |
 | --- | --- | --- |
-| PMIC, `pmic()` | `ulTaskNotifyTake()` with the delay from `a733_power_service_step()` | Returning: 0 before the session deadline. Resident: 2 from the 500 ms idle cap. |
-| USB0, `board_usb0_task()` (OS) | Controller interrupt, notifications and the session deadline ([below](#usb0-device-owner)) | 0 with an idle host. |
+| PMIC, `pmic()` | `ulTaskNotifyTake()` with the delay from `a733_power_service_step()` | 2 from the 500 ms idle cap. |
+| USB0, `board_usb0_task()` (OS) | Controller interrupt, notifications and, during startup, a platform register hold ([below](#usb0-device-owner)) | 0 with an idle host. |
 | Type-C, `typec()` (OS) | PL9 interrupt, notifications and the provider's next deadline ([below](#type-c-and-gpio-power)); `taskYIELD()` during a transfer | 0 with an empty port; 200 while a sink is attached. |
 | GPIO power, `power()` (OS) | PL9 interrupt, notifications and the earlier lease expiry | 0 with an empty port; 200 while a sink is attached. |
 | Supervisor, `supervise()` | Precise 20 ms deadlines | 50. |
@@ -28,26 +28,14 @@ per second. Reducing this rate requires a separate supervision-policy change.
 
 ## Where these owners run
 
-None of the converted or open waits runs in a session the board queue admits
-today, so no board run can measure them yet:
-
-- The USB0 owner starts only when the session grants `usb-device`
-  ([`session.c`](../../apps/os/session.c)). Admission refuses that grant in the
-  returning lifetime ([`grants.c`](../../apps/os/grants.c), the first row of
-  `refused_compositions`), and no application session grants it. The owner
-  therefore runs only in a resident session.
-- The Type-C and GPIO power tasks start only for a host workload
-  (`a733_board_host_workload()`). The one application that declares a USB host
-  device, `apps/usb-empty-fail`, is host-checked only. A host workload needs
-  session facts that `tools/session-facts.json` (removed with the session on 2026-12-13)
-  did not pin: the bank-L latch authority, source voltage and current, the
-  comparator threshold, the FUSB302 identity, the USB2 revision and the Type-C
-  and USB2 owners (`DEVICE_FACTS` in `tools/session.py`, removed,
-  checked by [`admission.c`](../../apps/board/admission.c)). These are open
-  work item 1 in [USB status](../status/usb.md), not a small admission change.
-
-In every other session these tasks are not created, or the USB0 owner suspends
-before its first wait.
+- The USB0 owner runs in every boot: USB0 is a core service
+  ([`apps/os/main.c`](../../apps/os/main.c)), and its interrupt route is in every
+  image ([`image-tables.c`](../../apps/os/image-tables.c)).
+- The Type-C and GPIO power tasks are created at boot and wait for the USB host
+  service's open (`os_service_await(OS_SERVICE_USB_HOST)` in `apps/os/main.c`)
+  before they touch hardware. Their board constants (the bank-L latch, the USB2
+  revision and the Type-C and USB2 owners) are in
+  [`include/a733_board.h`](../../include/a733_board.h).
 
 ## USB0 device owner
 
@@ -60,16 +48,13 @@ The OS owner ([`usb0.c`](../../apps/os/usb0.c) with
   the distributor and notifies the owner. The owner's next pass reads and clears
   the controller status. The owner rearms the line only after a pass finds no
   work. An event after that pass keeps the level asserted, so the rearm
-  delivers it. The route exists only in images whose application declares
-  the USB device. In any other image no owner serves the MUSB, and a routed
-  line that a bus event holds asserted stops the CPU return
-  ([`card-boot.md`](card-boot.md), stage 1).
+  delivers it. The route is in every image, and its owner enables it.
 - **A notification from another owner.** These are the application's reply
   (`ss_host_send`) and a renewed USB2 observation while output waits on the
   export lease. During startup the PMIC owner also notifies after each service
   step, because PMIC requests publish no completion of their own.
 - **A deadline.** During startup this is a USB0 platform register hold. At other
-  times it is the end of the session.
+  times the owner has none (`OS_NO_DEADLINE_US`).
 
 The DCD enabled the start-of-frame interrupt, which fires every 125 µs
 microframe on a connected high-speed bus. No class here consumes it, so
@@ -119,7 +104,7 @@ publishes `DONE` without a client notification callback.
 
 The service exports rounded ticks, without an absolute next-wait API. An exact
 helper must cover the byte-phase hold, supply verification time, command
-deadline and session bound. Supply settling is 5,160 µs when required;
+deadline and the service's deadline. Supply settling is 5,160 µs when required;
 verification has a 100 ms budget after readiness. Preserve those bounds and
 the existing ownership and retained-failure rules.
 
@@ -173,8 +158,7 @@ and the provider's next refresh (at most 5 ms).
 The pin manager now reads an EINT pin's level. The vendor GPIO read remuxes to
 input only for a controller that sets `irq_read_needs_mux`
 (`sunxi_pinctrl_gpio_get()` in `pinctrl-sunxi.c`), and neither A733 controller
-description sets it. The board grants the bank-L EINT to the pin manager for
-host workloads. A board run would confirm the level read.
+description sets it. The board hands the bank-L EINT to the pin manager. A board run would confirm the level read.
 
 [`a733-typec-native.py`](../../checks/a733-typec-native.py) runs the native
 provider against a modeled FUSB302, TWI and pin controller, under a model of the
@@ -222,14 +206,14 @@ wait sequence and retains a bounded observation window after wake.
 hard cutoff: past it, a service that has not reported is stale at once. An
 owner whose certificate is the end of its own wait uses
 `board_service_blocked_wait()`, which adds the service's reporting window
-after that end, so the owner can wake and report; the caller's own budget and
-the session stay hard. The radio, the NPU owner and the application's waits
-use it; audio, the headset, USB2, Type-C and USB0 pass budgets or the
-session's deadline. A certificate does not prove device completion. The PMIC wrapper needs deadline registration before using
+after that end, so the owner can wake and report; the caller's own budget stays
+hard. The radio, the NPU owner and the application's waits
+use it; audio, the headset, USB2, Type-C and USB0 pass budgets or
+`OS_NO_DEADLINE_US`. A certificate does not prove device completion. The PMIC wrapper needs deadline registration before using
 these certificates.
 
 The supervisor has no exported earliest-expiry helper. Its next check must cover
-service/certificate expiry, renewal, session cutoff and return deadlines.
+service/certificate expiry, renewal and return deadlines.
 [`cpu-return.c`](../../apps/os/cpu-return.c) publishes return claims and drives
 [`quiesce.c`](../../apps/os/quiesce.c); those publications do not currently wake
 the supervisor. Fault claims also run in contexts where task APIs are illegal.

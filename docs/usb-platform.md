@@ -283,17 +283,12 @@ a successful write; partial write/reset state stays retained. Focused software
 checks pass. The corrected image remains physically unqualified and requires
 fresh admission after the failed lifetime's cold recovery.
 
-## Open work: a USB0 device session on the control profile
+## USB supplies are the values programmed at handoff
 
-No OS session yet grants the USB0 device. A session that does would stop in
-the supply check on both boards: the control profile of
-`tools/session-facts.json` gives DCDC9 1.2 V and ELDO6 0.9 V, and the boards
-are programmed at handoff to 1.24 V and 0.8 V. The `usb-host` profile already
-cites those programmed values (register `0x1a` = `0xc8` and `0x3f` = `0x0c`,
-docs/power.md), and on port 3-1 the first USB host run with the control
-values stopped in the SUPPLY phase (entry `1796754875879109206-38965e28`). The
-USB platform compares each rail exactly and writes none. A device-mode session
-needs the control profile's two values corrected to the programmed ones, or a
-device profile that takes the `usb-host` supply words. The bench card image
-does not need USB0: it returns through its SSH service
-([card boot, open work](designs/card-boot.md#open-work)).
+The OS image's USB supply values are constants of the board
+(`A733_BOARD_USB_SUPPLY_UV`, `include/a733_board.h`): the values the boards are
+programmed to at handoff, DCDC9 1.24 V and ELDO6 0.8 V (register `0x1a` =
+`0xc8` and `0x3f` = `0x0c`, docs/power.md). The USB platform compares each rail
+exactly with them and writes none. On port 3-1 a USB host run that expected
+1.2 V and 0.9 V stopped in the SUPPLY phase (entry
+`1796754875879109206-38965e28`).

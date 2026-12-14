@@ -5,7 +5,7 @@
  *   0  take 512 MiB with malloc, check that it lies inside the heap and reads as zero, write a pattern into every
  *      word, read it back, run the allocator out of memory, free and allocate again, and report the result.
  *   1  start a task, take it out of the application's space, and let it read the last byte of a 512 MiB block: the OS
- *      ends the session with a permission fault at that address.
+ *      ends the application with a permission fault at that address.
  *      (Every task the application creates starts in its space; the task leaves it only for this test.)
  *   2  read the first byte after the heap's extent from the application's own space: a permission fault there.
  *   3  let a worker task write a heap block, and the main task read it back. No call attaches the worker: a task
@@ -18,7 +18,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-void heap_test_main(const struct ss_grant *grant);
+void heap_test_main(void);
 void heap_test_init(void);
 
 #ifndef HEAP_TEST_NOTIFY_WAIT
@@ -49,7 +49,8 @@ struct heap_test_result {
     uint64_t notify_count;        /* 1 when the main task saw the worker's flag within 2 s, 0 for the timeout */
     uint64_t worker_readback;     /* the fold of the words the worker read back after it wrote them */
 };
-_Static_assert(sizeof(struct heap_test_result) == 128, "result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct heap_test_result) == 128, "result layout");
+const uint32_t ss_result_bytes = sizeof(struct heap_test_result);
 
 static StaticTask_t intruder_state, worker_state;
 SS_LINKED_TASKS(intruder, intruder_state);
@@ -91,7 +92,7 @@ void heap_test_init(void)
     ss_main_task(2, 16384, SS_CORE(2));
     ss_progress_window(2000000);
 }
-void heap_test_main(const struct ss_grant *grant)
+void heap_test_main(void)
 {
     static struct heap_test_result r;
     r.mode = HEAP_TEST_MODE;
@@ -114,7 +115,7 @@ void heap_test_main(const struct ss_grant *grant)
 #elif HEAP_TEST_MODE == 3
     main_handle = xTaskGetCurrentTaskHandle();
     (void)xTaskCreateStaticAffinitySet(worker, "worker", 512, NULL, 3, worker_stack, &worker_state,
-                                       (UBaseType_t)(grant->worker_cores & -grant->worker_cores));
+                                       (UBaseType_t)(ss_worker_cores() & -ss_worker_cores()));
 #if HEAP_TEST_NOTIFY_WAIT
     /* The wait that mode 3 first used: the worker's notification to the main task, at index 0. The OS's own wake-ups
      * of the main task must not end it (docs/notifications.md). */
@@ -136,7 +137,6 @@ void heap_test_main(const struct ss_grant *grant)
     r.tag = r.fold_read == r.fold_written ? TAG_OK : TAG_BAD;
     ss_finish(&r, sizeof r);
 #else
-    (void)grant;
     uint64_t *block = (uint64_t *)base;
     const size_t words = TAKE / 8;
     for (size_t i = 0; i < words; ++i) {

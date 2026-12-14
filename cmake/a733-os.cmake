@@ -233,26 +233,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   add_sunstone_image(sunstone-a733-os-ssh-shell LIFETIME ${os_lifetime} APPLICATION ssh-shell)
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
-  # The 1 GiB region needs the upper memory mapped, which the table builder does only after the address-test
-  # decode check (cmake/a733-smp-cached.cmake).
+  # 1 GiB of acquired memory needs the upper memory mapped, which the table builder does only after the address-test
+  # decode check (cmake/a733-smp-cached.cmake). The test reads /input/read-test into it (apps/large-region-test/main.c).
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "large-region-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
-  # The test runs on the A76 cluster with CPU clock grants. Its session lists the card file as large region 0
-  # (tools/session.py --large) and grants a 120 s run deadline (--run-us), 40 s for the short read and the failure
-  # variant; the lifetime follows the run deadline (tools/session_lifetime.py). The image links the card loader.
-  set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
-  option(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ "Fail the application after the card file listed in the session passes its digest check" OFF)
-  option(SUNSTONE_LARGE_REGION_SHORT_READ "Read the card file listed in the session and report SD waits" OFF)
-  if(SUNSTONE_LARGE_REGION_SHORT_READ AND SUNSTONE_LARGE_REGION_FAIL_AFTER_READ)
-    message(FATAL_ERROR "The short read requires the normal application result")
-  endif()
-  if(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ)
-    set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/failure.c")
-  endif()
+  option(SUNSTONE_LARGE_REGION_SHORT_READ "Report the SD owner's counters across an idle second after the read (a card boot)" OFF)
   add_sunstone_application(large-region
-    SOURCES "${large_region_source}"
-    LIBRARIES sunstone-a733-os-sd)
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
   if(SUNSTONE_LARGE_REGION_SHORT_READ)
     target_compile_definitions(large-region PRIVATE SUNSTONE_LARGE_REGION_SD_COUNTERS=1)
   endif()
@@ -310,12 +298,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   target_compile_definitions(slot1-test PRIVATE SLOT1_TEST_MODE=${SUNSTONE_SLOT1_TEST_MODE})
   add_sunstone_image(sunstone-a733-os-slot1-test LIFETIME ${os_lifetime} APPLICATION slot1-test)
 elseif(SUNSTONE_APPLICATION STREQUAL "large-6g")
-  # A 6 GiB region with no source: bandwidth and integrity (probe 0), or one isolation fault (probes 1 to 3).
+  # 6 GiB of acquired memory: bandwidth and integrity (apps/large-6g/main.c). The ledger hands out upper memory only after
+  # the address-test decode check (cmake/a733-smp-cached.cmake).
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "large-6g needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
-  set(SUNSTONE_LARGE_6G_PROBE 0 CACHE STRING "large-6g: 0 bandwidth and integrity, 1 below, 2 above, 3 other space")
-  set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c" PROPERTIES COMPILE_DEFINITIONS LARGE_6G_PROBE=${SUNSTONE_LARGE_6G_PROBE})
   add_sunstone_application(large-6g
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c")
   add_sunstone_image(sunstone-a733-os-large-6g LIFETIME ${os_lifetime} APPLICATION large-6g)
