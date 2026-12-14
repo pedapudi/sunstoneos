@@ -66,7 +66,7 @@ int a733_twi_request_block(struct a733_twi *s,uint8_t address,uint16_t reg,
     s->deadline=d;s->address=address;s->reg=reg;s->reading=(uint8_t)reading;
     s->length=(uint8_t)length;
     for(unsigned i=0;i<length;i++)s->block[i]=reading?0:data[i];
-    s->index=0;s->phase=0;s->received=0;s->last_status=0;s->state=A733_TWI_BEGIN;return 0;
+    s->index=0;s->phase=0;s->received=0;s->last_status=0;s->nacked=0;s->nacks=0;s->state=A733_TWI_BEGIN;return 0;
 }
 int a733_twi_request(struct a733_twi *s,uint8_t address,uint16_t reg,unsigned reading,uint8_t value,uint64_t d)
 {return a733_twi_request_block(s,address,reg,reading,&value,1,d);}
@@ -128,7 +128,17 @@ int a733_twi_poll(struct a733_twi *s)
             s->index<2u+s->register_bytes ? 0x28 : !s->reading ? 0x28 :
             s->index==2u+s->register_bytes ? 0x10 : s->index==3u+s->register_bytes ? 0x40 :
             s->index==3u+s->register_bytes+s->length ? 0x58 : 0x50;
-        if(v!=expected)goto fault; /* Includes arbitration loss: never STOP. */
+        if(v!=expected){
+            /* A device that does not acknowledge its address is not ready, for example busy with an internal function
+             * (UM10204 rev. 7 section 3.1.6); the master then ends with a STOP and may start the transfer again. The
+             * engine does so from the START until the transaction deadline (acknowledge polling). A written byte not
+             * acknowledged (0x30) also ends with a STOP, then fails, as drivers/i2c/a733_i2c_bus.c does: the device is
+             * left idle. Any other status is a fault, arbitration loss included, which never STOPs. */
+            if((s->index==1&&v==0x20)||(s->reading&&s->index==3u+s->register_bytes&&v==0x48))s->nacked=1;
+            else if(v==0x30&&s->index>=2&&(!s->reading||s->index<2u+s->register_bytes))s->nacked=2;
+            else goto fault;
+            s->state=A733_TWI_STOP;break;
+        }
         if(s->reading && s->index>=4u+s->register_bytes) {
             if(!rd(s,8,&v) || v>255)goto fault;
             s->received=(uint8_t)v;s->block[s->index-4u-s->register_bytes]=(uint8_t)v;
@@ -148,6 +158,8 @@ int a733_twi_poll(struct a733_twi *s)
         if(!rd(s,0x20,&v) || (v&0x35)!=0x30 || !authentic(s))goto fault;
         SS_STACK_CALL(a733_twi_ops.leave, s->ops.leave)(s->context);s->held=0;
         if(!tick(s) || !authentic(s))goto fault;
+        if(s->nacked==2)goto fault;
+        if(s->nacked){s->nacked=0;if(s->nacks<255)++s->nacks;s->index=0;s->state=A733_TWI_BEGIN;break;}
         s->state=A733_TWI_COMPLETE;result=1;break;
     default:goto fault;
     }

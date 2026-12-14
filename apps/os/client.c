@@ -11,16 +11,29 @@
 #include "sunstone_usb_service.h"
 #include <string.h>
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *);
+static int usb_stop_fault(unsigned detail,unsigned value);
+static void usb_quiesce_expired(struct os_quiesce *);
 static struct os_quiesce usb_quiesce={
-    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step,
+    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step,.expired=usb_quiesce_expired,
     .device=OS_QUIESCE_DEVICE(OS_SERVICE_USB_HOST)
 };
 /* Called before the board creates its host, Type-C and power tasks. */
 int os_usb_quiesce_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, usb_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
+    SS_STACK_TARGET(os_quiesce.expired, usb_quiesce_expired);
     return os_quiesce_register(&usb_quiesce);
+}
+/* The stop's bound passed with the USB step still pending, whatever it waited on: the Type-C provider must still end its
+ * S_TWI1 transfer with a STOP before the reset (a warm reset does not power-cycle the FUSB302). Its stop is requested
+ * (an atomic store) and the provider revoked, which wakes both Type-C owners from any context that allows it
+ * (platform/a733/typec_native.c revoked); neither waits or touches hardware here. */
+static void usb_quiesce_expired(struct os_quiesce *q)
+{
+    (void)q;
+    const uint64_t deadline=os_stop_deadline_us();
+    if(deadline)(void)a733_typec_native_stop_request(&board.typec,deadline);
+    a733_typec_revoke(&board.typec.provider);
 }
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
 {
@@ -31,6 +44,23 @@ static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
     /* A parked application releases nothing: the service ends its pending requests and returns its borrowed serial and
      * camera pages on its behalf (apps/os/usb-service.c os_usb_service_dispatch), as ss_finish asks of a finishing one. */
     if(os_application_stopped())os_usb_service_retire();
+    /* A host that failed outside the stop has contained itself (board_host_task: a733_usb2_native_lost, then the result
+     * 2) and its task is suspended, so there is nothing of it to wait on. Only the Type-C stop is left: the reset must not
+     * land on a transfer to the FUSB302, which a warm reset does not power-cycle. The step requests it, waits only for it
+     * (S_TWI1 idle after a STOP, or contained), and completes; a failed Type-C stop is recorded as at step 6. */
+    if(atomic_load_explicit(&board.result,memory_order_acquire)==2){
+        const uint64_t deadline=os_stop_deadline_us();
+        if(!deadline)return OS_QUIESCE_PENDING;
+        if(a733_typec_native_stop_request(&board.typec,deadline)!=1){(void)usb_stop_fault(0x804,1);return os_quiesce_result(q);}
+        const int typec=a733_typec_native_stop_result(&board.typec);
+        if(!typec){
+            if(board.handles[2])xTaskNotifyGive(board.handles[2]);
+            if(board.handles[3])xTaskNotifyGive(board.handles[3]);
+            return OS_QUIESCE_PENDING;
+        }
+        if(typec<0){(void)usb_stop_fault(0x804,2);return os_quiesce_result(q);}
+        os_quiesce_complete(q);return OS_QUIESCE_DONE;
+    }
     if(board.handles[4])xTaskNotifyGive(board.handles[4]);
     return os_quiesce_result(q);
 }
@@ -495,7 +525,8 @@ static void host_wait(void)
  * The Type-C tasks publish their own terminal results after local restoration. */
 /* What the return's USB shutdown last waited for, the failure value if it outlasts the return deadline: bits 3:0
  * the step (1 the interrupt mask, 2 the controller stop, 3 the interrupt retirement, 4 the class service, 5 the
- * platform stop, 6 the Type-C stop), bits 31:4 that step's state. */
+ * platform stop, 6 the Type-C stop, 7 the Type-C stop after a host step's fault, whose detail is the state), bits 31:4
+ * that step's state. */
 static uint32_t usb_return_state;
 static int usb_return_waits(unsigned step,uint32_t state){usb_return_state=step|state<<4;return 0;}
 /* The controller stop's phase, the command it waits on, and the first device's teardown and endpoint states. */
@@ -510,30 +541,51 @@ static uint32_t usb_stop_state(void)
         state|=(d->endpoints[i].pending&15u)<<(12+4*i);
     return state;
 }
+/* A host step's fault (detail, value; 0 none), held until the Type-C stop is terminal. */
+static unsigned usb_held_detail,usb_held_value;
+/* A host step failed. The reset that follows the stop must never land on a transfer to the FUSB302: a warm reset does not
+ * power-cycle it, and one left inside a byte can hold SDA low through the next boot's bus clear (entry
+ * 1797262662786320820-62e0b2ac). So the fault is held, the Type-C stop is requested at once, and the return waits (step 7)
+ * until its owners report it terminal: S_TWI1 idle after a STOP and its block off, or contained. Only then is the held
+ * fault recorded, which ends the USB part of the stop. At the stop's bound it is recorded as it stands. */
+static int usb_host_fault(unsigned detail,unsigned value,uint64_t deadline)
+{
+    if(!usb_held_detail){
+        usb_held_detail=detail;usb_held_value=value;
+        if(a733_typec_native_stop_request(&board.typec,deadline)!=1)return usb_stop_fault(detail,value);
+        if(board.handles[2])xTaskNotifyGive(board.handles[2]);
+        if(board.handles[3])xTaskNotifyGive(board.handles[3]);
+    }
+    if(a733_smp_counter()/24<deadline&&!a733_typec_native_stop_result(&board.typec))
+        return usb_return_waits(7,usb_held_detail&0xfffu);
+    return usb_stop_fault(usb_held_detail,usb_held_value);
+}
 static int usb_return_poll(uint64_t deadline)
 {
     if(!deadline)return 0; /* Closing can precede supervisor publication. */
-    if(a733_smp_counter()/24>=deadline)return usb_stop_fault(0x805,board.host.stop_phase);
+    if(usb_held_detail)return usb_host_fault(0,0,deadline);
+    /* Past the bound the fault still asks the Type-C owners to stop first (usb_host_fault). */
+    if(a733_smp_counter()/24>=deadline)return usb_host_fault(0x805,board.host.stop_phase,deadline);
     os_usb_service_retire();
     if(board.host.core_started&&a733_xhci_stop_draining(&board.host.core)){
         int irq=board_host_irq_before();
-        if(irq<0)return usb_stop_fault(0x802,1);
+        if(irq<0)return usb_host_fault(0x802,1,deadline);
         if(!irq)return usb_return_waits(1,0);
     }
     int result=a733_usb2_native_halt(&board.host,deadline);
-    if(result<0)return usb_stop_fault(0x801,board.host.core_started);
+    if(result<0)return usb_host_fault(0x801,board.host.core_started,deadline);
     if(board.host.core_started&&a733_xhci_stop_draining(&board.host.core)&&board_host_irq_after()<0)
-        return usb_stop_fault(0x802,2);
+        return usb_host_fault(0x802,2,deadline);
     if(!result)return usb_return_waits(2,usb_stop_state());
     result=board_host_irq_retire(deadline);
-    if(result<0)return usb_stop_fault(0x802,3);
+    if(result<0)return usb_host_fault(0x802,3,deadline);
     if(!result)return usb_return_waits(3,0);
     /* All slots and the controller have stopped. Aborted broker operations
      * can now release their borrowed pages without a device writer. */
     os_usb_serial_native_stopped();os_usb_service_stopped();os_usb_service_dispatch();
     if(!os_usb_service_idle())return usb_return_waits(4,os_usb_service_busy());
     result=a733_usb2_native_stop(&board.host,deadline);
-    if(result<0)return usb_stop_fault(0x803,board.host.platform.stop_phase);
+    if(result<0)return usb_host_fault(0x803,board.host.platform.stop_phase,deadline);
     if(!result)return usb_return_waits(5,board.host.platform.stop_phase);
     if(a733_typec_native_stop_request(&board.typec,deadline)!=1)return usb_stop_fault(0x804,1);
     if(board.handles[2])xTaskNotifyGive(board.handles[2]);
@@ -573,6 +625,12 @@ static void usb_return_wait(uint64_t deadline)
      * and 1797255870953064006-285b8c47 failed here with no overrun, the provider still measuring). */
     const uint64_t now=sunstone_deadline_now_us();
     if((deadline?now>=deadline:now>=until)||sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR){
+        /* This task stops serving the return: the Type-C owners are asked to stop and woken first, so their transfer
+         * still ends with a STOP before the reset. */
+        if(a733_typec_native_stop_request(&board.typec,deadline?deadline:now+1)==1){
+            if(board.handles[2])xTaskNotifyGive(board.handles[2]);
+            if(board.handles[3])xTaskNotifyGive(board.handles[3]);
+        }
         usb_fail_value(usb_return_state);for(;;)vTaskSuspend(NULL);
     }
 }

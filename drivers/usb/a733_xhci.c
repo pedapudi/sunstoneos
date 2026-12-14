@@ -61,9 +61,12 @@ static uint64_t lease_token(void)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
 enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
        P_ERST_SIZE,P_ERST_BASE,P_ERDP,P_IMAN,P_CONFIG,P_RUN,P_RUNNING,P_POWER,P_ACTIVE };
-/* Bound on the controller's reset, from the first CNR poll to HCRST and CNR clear. It is not a hardware figure: its
- * purpose is a failure with the phase and registers recorded before the session ends, and it is long so that it cannot
- * cut a slow reset that would complete (how long a good reset takes on this board is not measured). */
+/* Bound on the controller's reset, from the first CNR poll to HCRST and CNR clear. Its purpose is containment: a
+ * controller that never leaves reset is reported failed, with the phase and registers in its deadline source, and the
+ * platform gates its block and holds it in reset (a733_usb2_platform.c block_off), instead of the USB host waiting on it
+ * forever. The value is Linux's xHCI reset timeout, XHCI_RESET_LONG_USEC (10 s, drivers/usb/host/xhci.h; xhci_gen_setup
+ * and resume use it), taken as the reference value, not as a hardware figure: how long a good reset takes on this board
+ * is not measured. */
 #define HCRST_US 10000000u
 enum { S_NONE,S_DRAIN,S_RESET_WAIT,S_CHECK_HALTED,S_DISABLE_IRQ,S_HALT,S_HALT_WAIT,S_DONE };
 /* 40 us at 250 ns per unit, the Linux xhci-plat interval. */

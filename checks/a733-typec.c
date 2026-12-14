@@ -198,6 +198,19 @@ unsigned typec_native_check(void)
         }
         if(port.stage==7){
             typec_checkpoint(4);
+            if(typec_fault_case==13||typec_fault_case==14||typec_fault_case==15){
+                /* Preparation finds SDA low. Three pulses free a device stopped inside a byte (3-3); a device that holds
+                 * SDA for good fails preparation at the line control register, with the pulses given (9), SCL seen low
+                 * under them and SDA never seen high (entry 1797262662786320820-62e0b2ac on 3-1). */
+                for(unsigned k=0;k<200&&port.stage<9&&!port.setup_fault;k++)(void)service(1);
+                /* The failed preparation's containment clears once more before the gate (block_off): SDA stays low. */
+                assert(port.lcr_found==0x20&&port.bus_clears==(typec_fault_case==13?2u:1u)&&port.fault_clears==(typec_fault_case==13));
+                /* 15: a STATUS1 read stopped after bit 7: two pulses bring bit 5 (1) out, and the START and STOP under
+                 * SCL high end the read with no further shift. */
+                if(typec_fault_case==14||typec_fault_case==15){assert(port.stage==9&&!port.setup_fault);return 0;}
+                assert(port.setup_fault&&port.check_address==0x07084020&&port.check_value==(0x20u|0x20u<<8|9u<<16|1u<<20));
+                return 0;
+            }
             if(typec_fault_case==7){
                 unsigned accesses=typec_mmio_count;pmic.failed=1;
                 /* PMIC fault() publishes loss through the shared authority;

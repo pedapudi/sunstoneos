@@ -39,7 +39,7 @@ and MaxPorts because the controller was inactive.
 | Full-speed CDC-ACM with attached ESP32-S3 (port 3-3) | qualified on the board for a returning lifetime | 8 SYNC replies before and after peripheral reset | `1796806484924109101-9476a4b9` |
 | Serial completion timing with 40 µs xHCI moderation (port 3-3) | measured on the attached ESP32-S3 | receive gap 473 µs p50 and 1943 µs p95. Write completion 564 µs p50 and 2037 µs p95 | [Serial timing method](../usb-serial.md#serial-completion-timing), [USB evidence](../evidence/usb.jsonl) |
 | Registered host and Type-C retirement | empty port and attached ESP32-S3 qualified on their respective boards | one shared three-second return deadline | [owner audit](../designs/failure-return-audit.md), [usb.jsonl](../evidence/usb.jsonl) |
-| UVC webcam enumeration and isochronous streaming (port 3-1, camera attached) | measured on the board for a returning lifetime | USB Video Class camera, 640 by 480 YUYV, 614,400-byte frames in 230 isochronous slices | `1797229900677073780-4aa1580e`, `1797230093063200088-b97a5522` |
+| UVC webcam enumeration and isochronous streaming (port 3-1, camera attached) | measured on the board for a returning lifetime | USB Video Class camera, 640 by 480 YUYV, 614,400-byte frames in 230 isochronous slices | `1797229900677073780-4aa1580e`, `1797230093063200088-b97a5522`, `1797263931740738906-f156f33a` |
 | Physical HID, additional serial devices and higher modes | open | none | open work 1 to 6 |
 
 ## Open work
@@ -62,6 +62,16 @@ and MaxPorts because the controller was inactive.
    preemption, not a stall; `usb_return_wait` now fails only at the stop's bound. The 3-1 run is probably the same. Runs that started after an orderly RMR return saw no USB connection
    (`6d121ad1`, `6f069cc6`; cutoff value 0x8128d0d0: Type-C MONITOR, platform ready, no root-port activity). Runs
    that started after a reset connected; the RMR return is being replaced by a full chip reset.
+   After a run on main (`62e0b2ac`) the 3-1 FUSB302 held SDA low through the bus clear and its STOP; only a power
+   cycle cleared it (the chip's VDD is VCC-PL, which a warm reset keeps). After the owner's replug the camera returned
+   four frames (`f156f33a`). The likely cause (Neon's review): the clear stopped pulsing as soon as SDA read high, then
+   began its STOP with one more SCL falling edge, which shifted out the next bit of a read stopped mid-byte (STATUS1 idle
+   is 0x28), and a 0 there held SDA through the STOP. The clear now pulses SCL with SDA released and, once SDA is high,
+   keeps SCL high for a START and a STOP (UM10204 3.1.16); containment runs it also past the stop's deadline, bounded on
+   the raw counter. The FUSB302 reset no longer reads back the write/clear 0x0C: it waits 2 ms (a guess; the data sheet
+   gives no SW_RES time) and reads DEVICE_ID. An I2C NACK ends with a STOP; an address NACK starts the transfer again.
+   These cover the bring-up bus faults right after SW_RES on 3-3 (`b468a883`: RESET step 1; `3b10fc35`: SETUP step 0),
+   whose cause is not yet measured: the provider's fault record before LOOK now carries the I2C status.
 8. Resolve the device-class overlap files: `apps/os/client.c`, `drivers/usb/host/uvc-camera.c`, `include/sunstone_uvc_camera.h`, `checks/device-classes-usb.c` and `checks/device-classes-usb.py`.
 
 ## Host and Type-C
@@ -81,7 +91,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (deleted mode) (`do
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-40 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+41 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -125,4 +135,5 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1797229602589969381-83685ca1` | 2026-12-14 | 3-1 | `9f0e52a79d9e` | watchdog-reset | failed | run_total 54.558 s |
 | `1797229900677073780-4aa1580e` | 2026-12-14 | 3-1 | `8859f48bcd9e` | returned | passed | run_total 33.331 s, frame_width 640, frame_height 480, frame_bytes 614400 B, isochronous_slices_per_frame 230 |
 | `1797230093063200088-b97a5522` | 2026-12-14 | 3-1 | `e9ca9fdb63af` | returned | passed | run_total 48.632 s, frame_width 640, frame_height 480, frame_bytes 614400 B, isochronous_slices_per_frame 230 |
+| `1797263931740738906-f156f33a` | 2026-12-14 | 3-1 | `55f226e0677c` | returned | passed | run_total 178.708 s, frame_width 640, frame_height 480, frame_bytes 614400 B, frames 4 |
 <!-- evidence-table:end -->

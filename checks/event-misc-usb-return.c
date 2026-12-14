@@ -7,6 +7,10 @@ static TaskHandle_t task;
 static unsigned waits;
 static uint32_t usb_return_state;
 static void usb_fail_value(uint32_t v){(void)v;assert(0);}
+/* The Type-C owners a failed return asks to stop: the waits here end in time, so none is asked. */
+struct a733_typec_native;
+static struct {TaskHandle_t handles[4];struct a733_typec_native *typec;} board;
+static int a733_typec_native_stop_request(struct a733_typec_native **t,uint64_t d){(void)t;(void)d;assert(0);return 0;}
 int __real_sunstone_deadline_wait_until(uint64_t);
 int __wrap_sunstone_deadline_wait_until(uint64_t until)
 {++waits;return __real_sunstone_deadline_wait_until(until);}
