@@ -37,8 +37,6 @@ def render(manifest, image=None, *, kind=None, expected=None, first_failure=None
                'submit', str(image), '--kind', kind, '--port', launch.get('port', 'PORT'),
                '--worker', 'image-builder', '--hypothesis', launch.get('hypothesis', expected),
                '--reference', launch.get('reference', 'docs/SUBSYSTEM.md#ANCHOR')]
-    if launch.get('template'):
-        command += ['--template', manifest_path(launch['template'])]
     for path in launch.get('inputs', []):
         command += ['--input', manifest_path(path)]
     return (f'# Board image\n\nPath: `{image}`\n\nSHA-256: `{digest}`\n\n'

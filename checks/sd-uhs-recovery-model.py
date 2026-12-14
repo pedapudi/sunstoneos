@@ -3,19 +3,19 @@
 
 The model has a card (signalling level, state, timing), a host (PF bank level, clock gate) and one rule from the SD Physical
 Layer Specification 9.10 (section 3.9.4): once the card has switched to 1.8 V signalling it stays there through CMD0 until VDD
-is cycled, and then works with SDR12 timing. It runs the switch lifetime step by step, ends the session (a watchdog reset or a
-retained fault) after every prefix of the steps, starts a fresh session with the resolution algorithm of the design note, and
-requires the card to end in a state the session can use, with no command sent while the bank is at 1.8 V and the card still
+is cycled, and then works with SDR12 timing. It runs the switch lifetime step by step, ends the boot (a watchdog reset or a
+retained fault) after every prefix of the steps, starts a fresh boot with the resolution algorithm of the design note, and
+requires the card to end in a state the boot can use, with no command sent while the bank is at 1.8 V and the card still
 signals at 3.3 V (the card would drive 3.3 V into a bank rated for 1.1 x 1.8 V; datasheet Table 5-3).
 
 Two card behaviours are not in the simplified specification (its sections 4.2.4.2 and 4.2.4.3 and Table 4-2 are blank) and are
 unmeasured, so every case runs for both values:
   K1  a host at 3.3 V reads a card that signals at 1.8 V (the card's high level is within the host's input range);
   K2  a card that already signals at 1.8 V answers ACMD41 with S18R set with S18A set.
-Session count: every cut point of the lifetime (the 15 steps from CMD0 to the reads, then the close's two steps) x K1 x K2 x whether the
-reset restores the bank to 3.3 V, 18 x 8 = 144 sessions. An earlier version had a fourth dimension, whether the image put the bank back
+Boot count: every cut point of the lifetime (the 15 steps from CMD0 to the reads, then the close's two steps) x K1 x K2 x whether the
+reset restores the bank to 3.3 V, 18 x 8 = 144 boots. An earlier version had a fourth dimension, whether the image put the bank back
 at 3.3 V before it ended, and counted 16 x 16 = 256; that dimension only ever differed at the last cut point, so 120 of the 256 were
-repeats of another, and the 136 distinct cases are all among the 144 now: the two states it distinguished (a session that ends with
+repeats of another, and the 136 distinct cases are all among the 144 now: the two states it distinguished (a boot that ends with
 the bank still at 1.8 V, and one that ends with it restored) are the cuts after `reads` and after the close's last step, and the new
 cut between the close's two steps (clock off, bank not yet restored) is new.
 
@@ -156,7 +156,7 @@ def switch_steps():
 
 
 def bring_up(h, expect_level=None):
-    """Identify and select the card at the current bank level (the part of a session after the level is settled)."""
+    """Identify and select the card at the current bank level (the part of a boot after the level is settled)."""
     for op in ('CMD2', 'CMD3', 'CMD7', 'ACMD6'):
         if h.cmd(op) is None:
             return False
@@ -178,7 +178,7 @@ def probe(h, level):
 
 
 def resolve(h):
-    """The session-start algorithm. Returns 'A' (usable at 3.3 V), 'C' (usable at 1.8 V) or 'UNRESOLVED'."""
+    """The boot-start algorithm. Returns 'A' (usable at 3.3 V), 'C' (usable at 1.8 V) or 'UNRESOLVED'."""
     # 0. A bank left at 1.8 V is only ever the result of a completed switch by this software: go to the 1.8 V probe.
     if h.bank == V33:
         h.clock_on, h.gated_ms = False, 0
@@ -276,7 +276,7 @@ def run():
                 if name == 'CMD11' and h.card.state != 'ready':
                     break
                 fn(h)
-            # session ends here: a watchdog reset or a retained fault; the next session starts fresh
+            # boot ends here: a watchdog reset or a retained fault; the next boot starts fresh
             if cut == len(steps) and end_bank_restored:
                 h.gate(10); h.set_bank(V33); h.restart()       # the image puts the selector back with the card still at 1.8 V
             if bank_resets or h.bank == V33:
@@ -317,7 +317,7 @@ def run():
         assert card.sig == V33 and card.state == 'idle'
         h = Host(card, k1, k2)
         assert resolve(h) == 'C' and card.sig == V18       # a fresh 3.3 V card takes the normal switch
-    print(f'PASS sd-uhs recovery model: {cases} sessions cut at every step of the switch lifetime x K1 x K2 x reset behaviour (the close, with the bank back at 3.3 V, is the last two steps), '
+    print(f'PASS sd-uhs recovery model: {cases} boots cut at every step of the switch lifetime x K1 x K2 x reset behaviour (the close, with the bank back at 3.3 V, is the last two steps), '
           f'outcomes {outcomes}, no command with the bank at 1.8 V and the card at 3.3 V; {unresolved_stuck} stuck-card cases are '
           f'unresolved by software and cleared by the supply cycle once the hold exceeds the discharge time')
     return 0

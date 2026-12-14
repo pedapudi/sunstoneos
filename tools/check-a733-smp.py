@@ -223,8 +223,8 @@ def image_parts(path):
         require(all(i == index or not s[2] & 2 or not s[5] or s[3] + s[5] <= usb_start or usb_end <= s[3]
                     for i, s in enumerate(sections)), 'USB arena overlaps an allocated section.')
     # Text is executable from 0x41000000 to the end of its block: one block, or in an OS image every block before its
-    # read-only data block (apps/os/sealed-link.patch, which platform/a733-smp-cached/memory.c maps). That block, and
-    # RAM after it, must leave the storage session at 0x41f00000 in RAM.
+    # read-only data block (apps/os/link.patch, which platform/a733-smp-cached/memory.c maps). That block, and
+    # RAM after it, must leave 0x41f00000, the bound where the OS places nothing (docs/memory-protection.md), in RAM.
     code_end = symbols.get('__os_rodata_block', (0x41200000,))[0]
     require(0x41200000 <= code_end <= 0x41f00000 - 0x400000 and not code_end % 0x200000, 'Invalid text blocks.')
     segments, read_only = [], []
@@ -251,7 +251,7 @@ def image_parts(path):
             symbols.get('__a733_smp_contract_end', (0,))[0] == CONTRACT + 4096, 'Missing linker reservations.')
     address, size = symbols.get('a733_smp_build_id', (0, 0))
     # The identity lies in the read-only image prefix: the text blocks, or the OS image's read-only data block that follows
-    # them (apps/os/sealed-link.patch), and in a load segment that is not writable.
+    # them (apps/os/link.patch), and in a load segment that is not writable.
     require(size == 32 and 0x41000000 <= address <= code_end + 0x200000 - 32, 'Invalid image build identity.')
     for segment, flags in zip(segments, read_only):
         offset = address - segment['address']
