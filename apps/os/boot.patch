@@ -1,9 +1,10 @@
 --- boot.c
 +++ boot-os.c
-@@ -2,8 +2,18 @@
+@@ -2,10 +2,23 @@
  #include "a733_device_memory_layout.h"
  #endif
  #include "cached.h"
+-#include "session.h"
 +#include "cpu-return-runtime.h"
 +#include "cpu-return.h"
 +#include "sunstone_crumb.h"
@@ -12,25 +13,22 @@
 +#include "audio-return.h"
 +#endif
 +#include "dma-open.h"
- #include "session.h"
++#include "os-boot.h"
++int os_boot_prepare(const struct a733_smp_contract *);
 +#include "irq_table.h"
  #include "a733_cpu_continue.h"
 +#include "a733_card_fel_gate.h"
  #include <stddef.h>
  static struct a733_smp_contract admission __attribute__((section(".bss.a733_smp_monitor")));
++/* Set once the staged contract is admitted. */
++static unsigned admitted __attribute__((section(".bss.a733_smp_monitor")));
  static struct a733_cpu_start power[7] __attribute__((section(".bss.a733_smp_monitor")));
-@@ -17,16 +27,75 @@
+ static struct a733_cpu_entry owners[7] __attribute__((section(".bss.a733_smp_monitor")));
+ static unsigned targets[7] __attribute__((section(".bss.a733_smp_monitor")));
+@@ -17,14 +30,54 @@
  }
  static uint32_t read32(uintptr_t a) {barrier();uint32_t v=*(volatile uint32_t *)a;barrier();return v;}
  static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v;barrier();}
-+/* The returning lifetime: the lifetime word once admission has written it; before that, or after a refused admission,
-+ * the magic of the staged contract. It selects the breadcrumbs and the WDT0 shortening, which are the returning
-+ * lifetime's diagnostics only. A supervised or resident word, or a staged contract of those lifetimes, selects none. */
-+static int returning(void)
-+{
-+    const unsigned word=*(volatile unsigned *)&a733_smp_lifetime;
-+    return word==A733_LIFETIME_RETURN||(!word&&admission.magic==A733_OS_RETURN_CONTRACT_MAGIC);
-+}
 +/* The resident stop's reset ending (power-plan D1 and D3; os_stop_supervise in apps/os/cpu-return.c), on core 0 with
 + * cores 1-7 parked at EL1 and the EL3_STOP crumb in LAST. GP2 names where the next boot goes: boot-once runs the card
 + * again (a reboot); the boot ROM's FEL request returns to the USB loader (reboot usb, the session deadline, a CRITICAL
@@ -67,9 +65,9 @@
  _Noreturn void a733_smp_stop(unsigned status,uint64_t detail)
  {
      __asm__ volatile("msr daifset, #15":::"memory");
-+    const int ret=returning();
-+    if(ret||a733_smp_lifetime==A733_LIFETIME_RESIDENT||
-+       (!a733_smp_lifetime&&admission.magic==A733_OS_RESIDENT_CONTRACT_MAGIC)){
++    /* An OS contract was staged (admitted or refused): the stop is this boot's, and its reason goes to the RTC words
++     * that survive the reset. */
++    if(admission.magic==A733_OS_CONTRACT_MAGIC){
 +        detail=a733_smp_refusal_detail(status,detail);
 +        sunstone_crumb_el3(SUNSTONE_CRUMB_EL3_STOP,(uint32_t)((status>15?15:status)<<12|(detail&0xfff)));
 +    }
@@ -78,30 +76,17 @@
      barrier();RESULT->stage=5;barrier();
 -    /* Supervised terminal halt retains all CPUs, registers and reservations.
 -     * No reset occurs. USB may be unavailable; manual reconnection owns recovery. */
-+    /* Returning, under the host-armed WDT0 (include/sunstone_crumb.h): shorten
-+     * it to its 0.5 s interval and restart it, so the board returns to FEL
-+     * through the watchdog reset with the breadcrumbs kept. Any other WDT0
-+     * state is left. The terminal halt retains all CPUs, registers and
-+     * reservations. In the supervised lifetime no reset occurs: USB may be
-+     * unavailable and manual reconnection owns recovery. In the resident
-+     * lifetime the independently armed watchdog owns reset; this image never
-+     * feeds, disarms or resets it. */
-+    if(ret&&(read32(0x02050014)&0xffff)==SUNSTONE_CRUMB_WATCHDOG_MODE){
-+        write32(0x02050014,0x16aa0001u);write32(SUNSTONE_CRUMB_WDT_RESTART,0x14afu);
-+    }
-+    if(a733_smp_lifetime==A733_LIFETIME_RESIDENT&&status==OS_STOP_STATUS)resident_reset((unsigned)detail&7u);
++    /* The terminal halt retains all CPUs, registers and reservations. The watchdog armed before the OS owns the
++     * reset: this stop never feeds or disarms it. A stop the OS asked for ends in its own reset (resident_reset). */
++    if(admitted&&status==OS_STOP_STATUS)resident_reset((unsigned)detail&7u);
      for(;;)__asm__ volatile("wfe");
  }
-+/* A breadcrumb of the returning lifetime, after admission wrote the word. */
-+#define RETURN_CRUMB(stage,value) do{if(a733_smp_lifetime==A733_LIFETIME_RETURN)sunstone_crumb_el3((stage),(value));}while(0)
  static int boot_state(void)
- {
-     uint64_t el,mpidr,sctlr;unsigned core;
-@@ -74,17 +143,46 @@
+@@ -74,29 +127,44 @@
      uint64_t *out=(uint64_t *)&admission;
      for(unsigned i=0;i<sizeof(admission)/8;++i)out[i]=in[i];
      barrier();
-+    if(returning()||admission.magic==A733_OS_RESIDENT_CONTRACT_MAGIC){
++    if(admission.magic==A733_OS_CONTRACT_MAGIC){
 +        sunstone_crumb_el3_start(admission.epoch);
 +        sunstone_crumb_el3(SUNSTONE_CRUMB_EL3_ENTRY,0);
 +    }
@@ -111,61 +96,48 @@
 +       (RESULT->magic==a733_smp_result_magic() && RESULT->generation==admission.generation))
          a733_smp_stop(1,1);
 -    /* Supervised admission never arms a timer or installs a reset redirect.
-+    /* The admission above verified the contract magic and recorded its
-+     * lifetime (a733_smp_lifetime), which selects the watchdog readback.
-      * Configuration readback does not claim independent fault recovery. */
+-     * Configuration readback does not claim independent fault recovery. */
 -    if((read32(0x02050014)&1) || (read32(0x02050010)&0x100) ||
-+    if(a733_smp_lifetime==A733_LIFETIME_RESIDENT) {
-+        /* Resident: the values recorded by the qualified external arm
-+         * procedure, which the contract check bound (armed WDT0, no FEL flag,
-+         * no reset redirect). Readback can reject changed configuration; it
-+         * cannot prove timer progress. Card reset uses the normal ROM boot
-+         * selection, so BOOT is not required low (0x03000024 bit 8), unlike
-+         * the board image's armed boot. */
-+        if((read32(0x02050014)&0xffff)!=admission.watchdog_mode ||
-+           (read32(0x02050010)&0xffff)!=admission.watchdog_configuration ||
-+           (read32(0x02050018)&0xffff)!=admission.watchdog_output ||
-+           read32(0x07090108)!=admission.fel_flag ||
-+           read32(0x070501c0)!=admission.redirect_flag ||
-+           read32(0x070501c4)!=admission.redirect_entry ||
-+           read32(0x070501d4)!=admission.alternate_flag)a733_smp_stop(1,2);
-+    }
-+    /* Returning: the host armed WDT0 in this profile's mode, system reset and
-+     * reset output (include/sunstone_crumb.h), with no reset redirect. The
-+     * return path disarms it; any stop or hang ends in a watchdog reset to FEL. */
-+    else if(a733_smp_lifetime==A733_LIFETIME_RETURN) {
-+        if((read32(0x02050014)&0xffff)!=SUNSTONE_CRUMB_WATCHDOG_MODE || (read32(0x02050010)&0xffff)!=1 ||
-+           (read32(0x02050018)&0xffff)!=2 || read32(0x070501c0) || read32(0x070501d4))a733_smp_stop(1,2);
-+    }
-+    /* Supervised: admission never arms a timer or installs a reset redirect. */
-+    else if((read32(0x02050014)&1) || (read32(0x02050010)&0x100) ||
-        read32(0x070501c0) || read32(0x070501d4))a733_smp_stop(1,2);
-+    RETURN_CRUMB(SUNSTONE_CRUMB_EL3_ADMITTED,0);
+-       read32(0x070501c0) || read32(0x070501d4))a733_smp_stop(1,2);
++    admitted=1;
++    /* WDT0 as the contract says it was armed, which the admission bound to the boot source (armed, no FEL flag, no
++     * reset redirect). Readback can reject changed configuration; it cannot prove timer progress. Card reset uses the
++     * normal ROM boot selection, so BOOT is not required low (0x03000024 bit 8). */
++    if((read32(0x02050014)&0xffff)!=admission.watchdog_mode ||
++       (read32(0x02050010)&0xffff)!=admission.watchdog_configuration ||
++       (read32(0x02050018)&0xffff)!=admission.watchdog_output ||
++       read32(0x07090108)!=admission.fel_flag ||
++       read32(0x070501c0)!=admission.redirect_flag ||
++       read32(0x070501c4)!=admission.redirect_entry ||
++       read32(0x070501d4)!=admission.alternate_flag)a733_smp_stop(1,2);
      volatile uint64_t *r=(volatile uint64_t *)RESULT;
      for(unsigned i=0;i<sizeof(*RESULT)/8;++i)r[i]=0;
 -    RESULT->magic=A733_SMP_RESULT_MAGIC;RESULT->epoch=admission.epoch;
 +    RESULT->magic=a733_smp_result_magic();RESULT->epoch=admission.epoch;
      RESULT->generation=admission.generation;RESULT->start_counter=a733_smp_counter();
      RESULT->status=UINT64_MAX;RESULT->stage=1;
-     extern int board_session_prepare(const struct a733_smp_contract *);
-@@ -94,9 +192,15 @@
+-    extern int board_session_prepare(const struct a733_smp_contract *);
+-    if(!board_session_prepare(&admission))a733_smp_stop(3,0x30c);
++    /* The boot record, which EL1 reads in place of the contract (apps/os/admission.c). */
++    if(!os_boot_prepare(&admission))a733_smp_stop(3,0x30c);
+     #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
+     if (!a733_device_memory_boot_admit(&admission)) a733_smp_stop(3, 0x107);
      #endif
      extern int board_identity_prepare(uint64_t);
      if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
 -    if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,4096,admission.startup_deadline)!=1)
-+    if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,admission.reserved[1],admission.startup_deadline)!=1)
++    /* The runner wrote the bench volume over FEL: clean it to DRAM before any core maps it. */
++    if(admission.volume_bytes&&
++       a733_cpu_coherence_publish(admission.volume_base,admission.volume_bytes,admission.startup_deadline)!=1)
          a733_smp_stop(3,0x308);
-+    /* The returning lifetime's qualification state and the SPI routes it restores before the ROM return. */
-+    if(a733_smp_lifetime==A733_LIFETIME_RETURN){
-+        if(!a733_qualification_boot(admission.epoch,admission.diagnostic_deadline))a733_smp_stop(4,0x735);
-+        os_cpu_return_spi_save();
-+    }
-     a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.diagnostic_deadline,admission.lease);
-+    RETURN_CRUMB(SUNSTONE_CRUMB_EL3_MONITOR,0);
+-    a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.diagnostic_deadline,admission.lease);
++    /* The contract carries no lease of its own: the generation, which admission requires nonzero, names this boot to the
++     * monitor and to the secondary cores' startup. */
++    a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.diagnostic_deadline,admission.generation);
      /* GICv3 security/routing sequence follows the existing EL3 monitor. */
      uint32_t ctlr=read32(0x03400000),banks=(read32(0x03400004)&31)+1;
      if(ctlr&(1u<<6))a733_smp_stop(2,2);
-@@ -108,22 +212,43 @@
+@@ -108,6 +176,9 @@
      for(unsigned i=1;i<banks;++i)write32(0x03400180+i*4,UINT32_MAX);
      wait_clear(0x03400000,1u<<31);
      write32(0x03400000,(ctlr&~7u)|0x30);wait_clear(0x03400000,1u<<31);
@@ -174,20 +146,18 @@
 +    int routed=a733_irq_table_route(admission.startup_deadline,a733_smp_counter);if(routed!=A733_IRQ_TABLE_ROUTED)a733_smp_stop(3,routed==A733_IRQ_TABLE_RWP_TIMEOUT?0x311:0x310);
      write32(0x03400000,(ctlr&~7u)|0x33);wait_clear(0x03400000,1u<<31);
      if((read32(0x03400000)&0x73)!=0x33)a733_smp_stop(2,3);
-+    RETURN_CRUMB(SUNSTONE_CRUMB_EL3_GIC,0);
      uint64_t mpidr;__asm__ volatile("mrs %0, mpidr_el1":"=r"(mpidr));
-     for(unsigned c=1;c<8;++c) {
+@@ -115,7 +186,8 @@
          targets[c-1]=c;
          struct a733_cpu_start_config config={.ops={power_read,power_write,power_barrier,now_us},
              .context=&targets[c-1],.boot_mpidr=mpidr,.entry=(uintptr_t)a733_cpu_secondary_entry,
 -            .lease=admission.lease,.deadline=admission.startup_deadline/24,.core=c};
-+            .lease=admission.lease,.deadline=admission.startup_deadline/24,.core=c,
-+            .held=a733_smp_lifetime==A733_LIFETIME_RESIDENT?A733_CPU_START_RESIDENT:A733_CPU_START_FEL};
++            .lease=admission.generation,.deadline=admission.startup_deadline/24,.core=c,
++            .held=A733_CPU_START_RESIDENT};
          if(!a733_cpu_start_init(&power[c-1],&config) ||
             !a733_cpu_entry_native_init(&owners[c-1],&power[c-1],admission.epoch))a733_smp_stop(2,c+16);
          while(a733_cpu_entry_poll(&owners[c-1])==A733_CPU_ENTRY_PENDING) {}
-         if(owners[c-1].state!=A733_CPU_ENTRY_DISPATCHED)a733_smp_stop(2,c+32);
-+        RETURN_CRUMB(SUNSTONE_CRUMB_EL3_SECONDARY,c);
+@@ -123,7 +195,21 @@
      }
      /* The vendor's cold-boot security setup, before any core enters EL1:
       * the secondaries wait for the primary's continuation below. */
@@ -206,7 +176,6 @@
 +#endif
 +    dma_fault=os_dma_open_prepare(admission.startup_deadline);
 +    if(dma_fault)a733_smp_stop(3,0x340+dma_fault);
-+    RETURN_CRUMB(SUNSTONE_CRUMB_EL3_SECURITY,0);
      RESULT->stage=2;barrier();
      a733_cpu_primary_continue(admission.epoch);
      a733_smp_stop(2,4);

@@ -64,7 +64,7 @@ const struct os_session *os_session_admitted(void)
 uint64_t board_runtime_deadline_us(void){return UINT64_C(3600)*1000000;}
 /* The image's table (apps/os/image-tables.c): the board's services, the application, then the declared ones. The
  * model's session grants every service, so the supervisor requires every one of them. */
-const struct os_service os_services[OS_SERVICES]={
+const struct os_task_row os_task_rows[OS_TASKS]={
     {"board-pmic",1000000},{"board-usb0",1000000},{"board-typec",1000000},
     {"board-power",1000000},{"board-usb2",1000000},
     {"application",1000000},OS_SERVICE_TABLE
@@ -89,7 +89,7 @@ static struct outcome run(int park_core,uint64_t park_at,int stalled,uint64_t st
         if(parked)((volatile uint8_t *)&a733_fault_pending)[park_core]=1;
 #endif
         if(parked&&park_core==0)continue; /* no tick: no task runs */
-        for(int s=0;s<OS_SERVICES;++s){
+        for(int s=0;s<OS_TASKS;++s){
             if(ticks<HZ*3/10||(s==stalled&&(!stall_at||ticks>=stall_at)))continue;
             if(ms%10==0)board_service_progress((unsigned)s);
         }
@@ -152,7 +152,7 @@ int main(int argc,char **argv)
             fork_run("park",core,at,-1,0,at+8*HZ);
         }
     /* The stop detail names the first stale or silent service. */
-    for(int s=0;s<OS_SERVICES;++s){
+    for(int s=0;s<OS_TASKS;++s){
         fork_run("stall",-1,0,s,20*HZ,30*HZ);
         fork_run("silent",-1,0,s,0,10*HZ);
     }

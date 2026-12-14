@@ -239,8 +239,8 @@ function(add_sunstone_image target)
   if(IMAGE_APPLICATION)
     get_target_property(app_libraries ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_LIBRARIES)
     get_target_property(app_runtime ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_RUNTIME_LIBRARIES)
-    # Every image links the SD0 binding below; an application that still lists it adds nothing.
-    list(REMOVE_ITEM app_libraries sunstone-a733-os-sd)
+    # Every image links the SD0 binding and the storage service below; an application that still lists them adds nothing.
+    list(REMOVE_ITEM app_libraries sunstone-a733-os-sd sunstone-a733-os-storage)
   endif()
   if(SUNSTONE_MICROPYTHON AND "sunstone-a733-os-ssh" IN_LIST app_libraries)
     # Include references to data as well as calls, so the IRQ proof can check who can reach VM method tables.
@@ -251,6 +251,8 @@ function(add_sunstone_image target)
   if(TARGET sunstone-a733-os-sd)
     target_link_libraries(${target} PRIVATE sunstone-a733-os-sd)
   endif()
+  # The storage service is a core service: the volume is mounted before the application starts (apps/os/storage.c).
+  target_link_libraries(${target} PRIVATE sunstone-a733-os-storage)
   # Services with large dependencies (the video decoder and encoder) are linked
   # because the application's registration lists them in LIBRARIES (add_sunstone_application); each carries the definition
   # that puts its start entry in the image's tables (apps/os/os-services.h).

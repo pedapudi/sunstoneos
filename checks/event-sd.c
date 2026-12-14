@@ -127,8 +127,8 @@ int sunxi_mmc_recoverable(const struct sunxi_mmc *p){(void)p;return 0;}
 #define SUNSTONE_OS_APPLICATION_H
 #include "../apps/os/os-services.h"
 #define OS_RENEW_US 1000000u
-struct os_service { const char *name; uint64_t window_us; };
-const struct os_service os_services[OS_SERVICES]={
+struct os_task_row { const char *name; uint64_t window_us; };
+const struct os_task_row os_task_rows[OS_TASKS]={
     {"pmic",1000000},{"usb0",1000000},{"typec",1000000},{"power",1000000},
     {"usb2",1000000},{"application",1000000},OS_SERVICE_TABLE};
 struct os_session { struct { unsigned workload; uint64_t deadline_us; } board; unsigned granted; };
@@ -180,8 +180,8 @@ static unsigned healthy_samples;
 static void stray_wake(void *unused){(void)unused;os_application_wake_task(main_task);}
 static void healthy_now(void *unused)
 {
-    (void)unused;unsigned first=OS_SERVICES;
-    for(unsigned i=0;i<OS_SERVICES;++i)if(i!=OS_SERVICE_APPLICATION)board_service_progress(i);
+    (void)unused;unsigned first=OS_TASKS;
+    for(unsigned i=0;i<OS_TASKS;++i)if(i!=OS_TASK_APPLICATION)board_service_progress(i);
     const int state=services_state(now_us(),&first);
     if(state!=1)fprintf(stderr,"supervisor at %llu us: %d, first stale service %u\n",(unsigned long long)now_us(),state,first);
     assert(state==1);++healthy_samples;
@@ -191,11 +191,11 @@ static void healthy_now(void *unused)
 static unsigned stale_samples;
 static void stale_now(void *unused)
 {
-    (void)unused;unsigned first=OS_SERVICES;
-    for(unsigned i=0;i<OS_SERVICES;++i)if(i!=OS_SERVICE_APPLICATION)board_service_progress(i);
+    (void)unused;unsigned first=OS_TASKS;
+    for(unsigned i=0;i<OS_TASKS;++i)if(i!=OS_TASK_APPLICATION)board_service_progress(i);
     const int state=services_state(now_us(),&first);
-    if(state!=0||first!=OS_SERVICE_APPLICATION)fprintf(stderr,"supervisor at %llu us: %d, first stale service %u\n",(unsigned long long)now_us(),state,first);
-    assert(state==0&&first==OS_SERVICE_APPLICATION);++stale_samples;
+    if(state!=0||first!=OS_TASK_APPLICATION)fprintf(stderr,"supervisor at %llu us: %d, first stale service %u\n",(unsigned long long)now_us(),state,first);
+    assert(state==0&&first==OS_TASK_APPLICATION);++stale_samples;
 }
 /* Healthy samples every 500 ms from the first until sample_end (exclusive): the script holds few steps at once, so each
  * sample schedules the next. Returns the number of samples. */
@@ -236,8 +236,8 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
 static void main_task_setup(void)
 {
     main_task=test_task;
-    assert(board_service_deadline_register(OS_SERVICE_APPLICATION));
-    for(unsigned i=0;i<OS_SERVICES;++i)board_service_progress(i);
+    assert(board_service_deadline_register(OS_TASK_APPLICATION));
+    for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     owner=owner_task=host_task_create("sd-owner",owner_main,NULL,2);
 }
 /* A request of another task posted ahead of the main task's (mode 18): the loader's read. */
@@ -387,7 +387,7 @@ static void test(void *unused)
         struct request r={.kind=(enum kind)bound_kind,.count=bound_units};
         assert(post(&writer_slot,&r,1)==1&&served==1&&now_us()==from+hold_us[0]);
         assert(healthy_samples==samples&&stale_samples==(mode==17));
-        if(mode==16){board_service_progress(OS_SERVICE_APPLICATION);assert(os_services_healthy(now_us())==1);}
+        if(mode==16){board_service_progress(OS_TASK_APPLICATION);assert(os_services_healthy(now_us())==1);}
         printf("PASS kind %u, %u units: the main task's request held %s its bound of %llu us\n",bound_kind,bound_units,
                mode==16?"1 us inside":"past",(unsigned long long)bound);
     } else if(mode==18){
@@ -412,7 +412,7 @@ static void test(void *unused)
         assert(post(&writer_slot,&r,1)==1&&served==2&&loader_result==2);
         assert(now_us()==from+finished&&finished<bound);
         assert(healthy_samples==samples);
-        board_service_progress(OS_SERVICE_APPLICATION);assert(os_services_healthy(now_us())==1);
+        board_service_progress(OS_TASK_APPLICATION);assert(os_services_healthy(now_us())==1);
         printf("PASS kind %u behind a loader read: the main task's bound of %llu us covers both\n",bound_kind,(unsigned long long)bound);
     } else if(mode==20||mode==21){
         loader_reads=mode==21;

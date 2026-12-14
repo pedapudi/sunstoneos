@@ -32,7 +32,7 @@ set(SUNSTONE_STRICT_ALIGN
   "/drivers/(board|clock|crypto|dram|gpu|i2c|pinctrl|power|thermal|usb)/"
   "/drivers/storage/(sunxi_mmc|sunxi_sdio|a733_mmc_platform_native)\\.c$"
   "/drivers/npu/(a733_npu_controller|a733_npu_memory|a733_npu_mmu|a733_npu_platform|a733_npu_sequence|a733_npu_startup|npu_runtime_queue)\\.c$"
-  "/apps/os/(large_sd|watchdog|perf|cpu|thermal|cpu-return-spi|wifi_credential)\\.c$"
+  "/apps/os/(large_sd|watchdog|perf|cpu|thermal|cpu-return-spi)\\.c$"
   # The memory routines that pre-MMU and Device callers link; the relaxed units link runtime/memory_unaligned.c.
   "/runtime/(memory|memmove)\\.c$"
   "/tinyusb-[^/]+/"
@@ -60,7 +60,7 @@ set(SUNSTONE_RELAXED_ALIGN
   "/runtime/(counter_clock|cpu_topology_app|cxx_terminate|deadline-a733|deadline|device_memory_pool|new_delete|newlib|newlib_smp|newlib_syscalls_smp|npu_app|npu_app_queue|memory_unaligned|wallclock)\\.cc?$"
   "/network/allocator\\.c$"
   # The OS tasks and services.
-  "/apps/os/(application|client|irq|large|large_load|npu|npu-client|npu-graph-index|npu-irq|npu-observe|npu-queue|services|start|usb-service|usb0)\\.c$"
+  "/apps/os/(application|client|irq|large|npu|npu-client|npu-graph-index|npu-irq|npu-observe|npu-queue|services|start|usb-service|usb0)\\.c$"
   "/apps/board/(audio|radio)\\.c$"
   # The NPU graph decoder and assembler, the runtime that places the graphs and the service ring.
   "/drivers/npu/(nbg_assembly|nbg_checksum|nbg_model|nbg_relocation|a733_npu_runtime|a733_npu_runtime_interim|npu_idle|npu_pool|npu_queue|npu_service)\\.c$"

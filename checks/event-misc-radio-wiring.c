@@ -7,8 +7,8 @@
 #include <stdlib.h>
 #define SUNSTONE_A733_OS 1
 #define SUNSTONE_A733_RADIO_IRQ 1
-#define OS_SERVICE_RADIO 5u
-#define OS_SERVICE_NETWORK 6u
+#define OS_TASK_RADIO 5u
+#define OS_TASK_NETWORK 6u
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 #define SUNSTONE_CRUMB_FAIL_BOARD 0x1u
 #define SUNSTONE_CRUMB_FAIL_SITE(group) (SUNSTONE_CRUMB_FAIL_##group<<12|((uint32_t)__LINE__&0xfffu))
@@ -48,7 +48,7 @@ static int os_cpu_return_failing(void){return 0;}
 static int os_cpu_return_owner_failure(uint32_t site,uint32_t value,const void *caller)
 {assert((site==(1u<<12|0x909u)||site==(1u<<12|0x90au))&&value==0x5eedu);(void)caller;++claims;if(claim)requested=1;return (int)claim;}
 static void a733_typec_revoke(void *p){assert(p==&board.typec.provider);++revokes;}
-static void board_progress(unsigned service){assert(service==(mode==1||mode==3||mode==4?OS_SERVICE_NETWORK:OS_SERVICE_RADIO));++progress;}
+static void board_progress(unsigned service){assert(service==(mode==1||mode==3||mode==4?OS_TASK_NETWORK:OS_TASK_RADIO));++progress;}
 #define BOARD_PROGRESS(service) board_progress(service)
 static _Noreturn void park(void){++parks;longjmp(pass_end,1);}
 static void observe(void *unused)

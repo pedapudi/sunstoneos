@@ -34,8 +34,16 @@ struct a733_smp_contract {
     uint8_t build_id[32];
     uint64_t armed_at, startup_deadline, diagnostic_deadline, expires_at;
     uint64_t lease, watchdog_mode, watchdog_configuration, watchdog_output;
-    uint64_t fel_flag, redirect_flag, redirect_entry, alternate_flag, reserved[6];
+    uint64_t fel_flag, redirect_flag, redirect_entry, alternate_flag;
+    /* The OS image names the first three words (apps/os/admission.c): boot_source is 1 from the card (stage 2 wrote the
+     * contract) and 2 from the bench (the runner wrote it over FEL); volume_base and volume_bytes give the bench boot's
+     * FAT32 image in DRAM, both zero from the card, whose FAT32 partition is the volume. The standalone images use
+     * reserved[] for their own session binding. */
+    union { uint64_t reserved[6];
+            struct { uint64_t boot_source, volume_base, volume_bytes, reserved_os[3]; }; };
 };
+#define A733_BOOT_SOURCE_CARD UINT64_C(1)
+#define A733_BOOT_SOURCE_BENCH UINT64_C(2)
 struct a733_smp_result {
     uint64_t magic, epoch, generation, stage, status, detail, start_counter;
     uint64_t completed_mask, end_counter, reserved[7];

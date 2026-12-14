@@ -4,15 +4,17 @@
  *
  * An application is code linked into the OS image. Its registration names it
  * (add_sunstone_application in cmake/sunstone-application.cmake); its init
- * hook places its main task (ss_main_task); the session states its inputs,
- * outputs, devices and deadlines (tools/session.py). */
+ * hook <name>_init places its main task (ss_main_task); its entry is
+ * void <name>_main(void). Every service the image links is available: an
+ * application uses a device by calling it, and the first call starts the
+ * device. Its inputs are files under /input/ on the volume and its outputs
+ * files under /output/ (sunstone_storage.h). */
 #include <stddef.h>
 #include <stdint.h>
 #include "gpu_queue.h"
 #include "sunstone_npu_queue.h"
 #include "sunstone_cpu_topology.h"
 #include "sunstone_cpu_observation.h"
-#include "sunstone_large.h"
 #include "sunstone_storage.h"
 #include "sunstone_rt.h"
 #ifdef __cplusplus
@@ -26,33 +28,6 @@ extern "C" {
 #define SS_NORETURN _Noreturn
 #endif
 
-/* Devices an application uses. USB0, the host channel, and the thermal
- * service are always present and have no bit. The NPU client is an OS service
- * that the image selects, not an application device. The radio module has
- * one owner, which a radio workload in the board prefix (1 with USB storage,
- * 3 without) creates; the session grants it with either of the module's
- * clients, SS_DEVICE_RADIO (the Wi-Fi station) or SS_DEVICE_BLUETOOTH. Without
- * SS_DEVICE_RADIO the station stays off. */
-enum {
-    SS_DEVICE_USB_STORAGE = 1u << 0,   /* USB2 host, mass-storage leaf */
-    SS_DEVICE_USB_KEYBOARD = 1u << 1,  /* USB2 host, boot-protocol keyboard leaf */
-    SS_DEVICE_AUDIO_I2S = 1u << 2,     /* I2S0 microphone capture */
-    SS_DEVICE_AUDIO_HEADSET = 1u << 3, /* retired, never granted: a headset is a Hands-Free peer of SS_DEVICE_BLUETOOTH (sunstone_classic.h) */
-    SS_DEVICE_GPU = 1u << 4,
-    SS_DEVICE_USB_MOUSE = 1u << 5,
-    SS_DEVICE_USB_SERIAL = 1u << 6,
-    SS_DEVICE_USB_CAMERA = 1u << 7,
-    SS_DEVICE_RADIO = 1u << 8,         /* Wi-Fi station of the radio module */
-    SS_DEVICE_USB_DEVICE = 1u << 9,    /* USB0 vendor device service */
-    SS_DEVICE_G2D = 1u << 10,          /* G2D 2D engine, memory to memory */
-    SS_DEVICE_VIDEO_DECODE = 1u << 11, /* Video decoder */
-    SS_DEVICE_VIDEO_ENCODE = 1u << 12, /* Video encoder */
-    SS_DEVICE_BLUETOOTH = 1u << 13,    /* Bluetooth controller of the radio module */
-    /* Writes to the microSD card, within the bounds that are the session's first input (tools/storage_bounds.py): the
-     * one grant of the card's write path, which every image links. Without it the card is read-only. */
-    SS_DEVICE_CARD_WRITE = 1u << 14,
-    SS_DEVICE_ALL = (1u << 15) - 1
-};
 enum {
     SS_ACCESS_READ = 1u << 0,      /* CPU read at the application's level */
     SS_ACCESS_WRITE = 1u << 1,     /* CPU write */
@@ -63,38 +38,27 @@ enum {
 
 /* Capture format, given to ss_capture_open. Samples are little-endian signed
  * integers, channels interleaved. min_frames..max_frames bounds the frames of
- * one capture: the session's capture length with I2S, or the replay window. */
+ * one capture; the open allocates the capture buffer for max_frames. */
 struct ss_audio_format {
     uint32_t rate_hz;
     uint16_t channels, bits;
     uint32_t min_frames, max_frames;
 };
 
-/* What the admitted session granted the application. Immutable once the
- * main task starts. */
+/* A span of memory. */
 struct ss_span {
     void *base;
-    size_t bytes;   /* INPUT: content length; WORK, OUTPUT: capacity */
+    size_t bytes;
 };
-/* struct ss_grant.npu_core when the session grants no NPU queue. */
+/* ss_npu_core when the image links no NPU queue. */
 #define SS_NPU_CORE_NONE 0xffffffffu
-/* struct ss_grant.main_core when the main task may run on any of several cores (ss_main_task). */
+/* ss_main_core when the main task may run on any of several cores (ss_main_task). */
 #define SS_MAIN_CORE_ANY 0xffffffffu
-struct ss_grant {
-    uint32_t devices;               /* SS_DEVICE_* the session grants */
-    uint32_t main_core;
-    uint32_t worker_cores;          /* one bit per granted worker core */
-    uint32_t region_count;
-    const struct ss_span *regions;  /* the session's inputs, then its outputs, in run-description order */
-    uint32_t capture_frames;        /* I2S: exact frames; 0 without capture */
-    uint32_t npu_core;              /* the core whose task may use the NPU queue (SS_NPU_CORE_NONE without it): the main core on the
-                                     * A55 cluster, else a worker core, on which the application creates its producer task */
-    uint64_t finish_by_us;          /* counter microseconds; 0 in a resident session whose run has no bound */
-};
 
 /* Optional composition of trusted GPU submitters in the application
- * image. Each peer task receives a GPU-only grant on a distinct worker core
- * of the owner and uses the owner's address space, program and GPU leases.
+ * image. Each peer task runs on a distinct worker core of the owner
+ * (ss_main_core in the peer names it) and uses the owner's address space,
+ * program and GPU leases.
  * Peers must use disjoint writes or synchronize access until each accepted
  * job's record has been collected. The owner's main task controls context
  * creation, device lifetime and final completion. The OS drains each peer's
@@ -105,7 +69,7 @@ struct ss_grant {
 struct ss_gpu_share {
     const char *name;
     uint32_t priority, stack_bytes;
-    void (*main)(const struct ss_grant *);
+    void (*main)(void);
     const struct gpu_queue_program *program;
 };
 struct ss_gpu_share_set {
@@ -120,28 +84,33 @@ extern const struct ss_gpu_share ss_gpu_share;
  * and are safe at EL0 and EL1. They use mapped memory, atomics and OS
  * synchronization. Task notifications enter the RTOS through its existing
  * privilege-safe port. Device MMIO stays in the OS-owned EL1 tasks.
- * Applications are trusted code. Device calls enforce grants; they do not
- * isolate hostile application memory accesses. */
-const struct ss_grant *ss_grant(void);
-/* Large regions that the session lists (tools/session.py --large, sunstone_large.h), by their index in that list. */
-/* Base of large region index once it is ready, else NULL; *bytes receives its capacity. */
-void *ss_large_base(unsigned index, size_t *bytes);
-int ss_large_status(unsigned index, struct ss_large_status *out);
-/* Block until the region is ready or failed or timeout_us passes: 1 ready, -1 failed, 0 timeout. */
-int ss_large_wait(unsigned index, uint64_t timeout_us);
+ * Applications are trusted code. */
+/* Where the application's tasks run, from its init hook's placement (ss_main_task). ss_main_core: the main task's core,
+ * or SS_MAIN_CORE_ANY when it may run on several. ss_worker_cores: one bit for each core the application's other tasks
+ * may use: with the main task on one Cortex-A55 core the other A55 cores, on one A76 core every other core, and none
+ * when the main task may run on several cores. ss_npu_core: the core whose task may use the NPU queue, the NPU
+ * interrupt's (the main task's core, or a worker core on which the application creates its producer task). */
+uint32_t ss_main_core(void);
+uint32_t ss_worker_cores(void);
+uint32_t ss_npu_core(void);
+/* The most ss_finish may publish, when that is more than 48 bytes: an application that publishes a larger result
+ * defines this constant, and the OS takes a record of that size before the application starts. */
+extern const uint32_t ss_result_bytes;
 /* Every task that the application creates, its main task and the tasks they create in turn, starts in the
  * application's address space with no call: a new task takes the space of the task that creates it. This call
  * puts a task in the space when other code created the task, for example a task of the OS; call it before the
  * task first runs. It changes nothing for a task already in the space. */
 void ss_large_attach(void *task);
-/* Memory while the application runs (docs/designs/application-memory-layout.md). ss_memory_acquire takes bytes, rounded up
+/* Memory while the application runs (docs/designs/application-memory-layout.md). The C library's heap starts as the
+ * image's linked heap and grows from the memory ledger on demand, in 2 MiB blocks, so malloc needs no declaration; an
+ * input too large to copy is read from its file into memory taken here. ss_memory_acquire takes bytes, rounded up
  * to whole 2 MiB blocks, from the memory ledger, zeroes it and maps it in the application's tables with the CPU access
  * asked for: SS_MEMORY_READ, or SS_MEMORY_READ | SS_MEMORY_WRITE. *base receives its address, which is also its physical
  * address. SS_MEMORY_UNCACHED maps it non-cacheable instead of write-back, so CPU stores reach memory without cache
  * maintenance. The GPU bits say that a GPU address space may map the memory: SS_MEMORY_GPU_READ for a buffer the GPU
  * reads, SS_MEMORY_GPU_WRITE for one it writes. With write-back memory, GPU_WRITE excludes SS_MEMORY_WRITE, because an
  * evicted CPU line would overwrite GPU output; uncached memory has no lines, so it may take both, as Vulkan's
- * host-coherent memory does. A GPU queue lease (include/gpu_queue.h) maps the memory for the rest of the session.
+ * host-coherent memory does. A GPU queue lease (include/gpu_queue.h) maps the memory for as long as its context lives.
  * SS_MEMORY_CPU_ONLY declares that only CPUs use the extent. It cannot be combined with GPU access and can leave
  * the zeros in the coherent CPU caches. Other acquisitions keep the write-back clean during preparation.
  * ss_memory_release gives back memory that ss_memory_acquire returned, at that address, unless a GPU address space still
@@ -157,15 +126,12 @@ enum ss_memory_status {
     SS_MEMORY_INVALID = -1,      /* no bytes, more than the memory, or another access */
     SS_MEMORY_NO_SPACE = -2,     /* no free extent of the size */
     SS_MEMORY_NOT_OWNED = -3,    /* release of an address that ss_memory_acquire did not return */
-    SS_MEMORY_FAILED = -4,       /* no application space, a session that is ending, or a refused table change */
+    SS_MEMORY_FAILED = -4,       /* no application space, a stop in progress, or a refused table change */
     SS_MEMORY_BUSY = -5          /* release of memory that a GPU address space maps */
 };
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);
-/* 1 live with the granted devices ready, 0 not ready yet, -1 ended. */
-int ss_live(void);
-/* 1 once the OS stops: a `reboot`, `reboot usb` or `halt` command, or the end of a bounded session (its finish time less
- * the window ss_progress_window declared). The main task's waits return when it begins. The application then finishes
+/* 1 once the OS stops: a `reboot`, `reboot usb` or `halt` command. The main task's waits return when it begins. The application then finishes
  * (ss_finish) within that window; one still running at its end is recorded, and a reboot goes ahead without it. */
 int ss_stop_requested(void);
 /* One atomic store: this application's supervision record. */
@@ -187,19 +153,21 @@ struct ss_thermal_status {
     int32_t millicelsius[5], reserved;
 };
 void ss_thermal_status(struct ss_thermal_status *status);
-/* The radio station: the stage it has reached and whether it is finished. Copies a snapshot; a
- * session that does not grant the station reports zero. stage is the enum a733_radio_stage of include/a733_radio_result.h; done is 1 once the
+/* The radio station: the stage it has reached and whether it is finished. Copies a snapshot and starts nothing: the
+ * first network call starts the station, and before it the snapshot is zero. stage is the enum a733_radio_stage of include/a733_radio_result.h; done is 1 once the
  * scan has completed, or the station has failed, so that the application can finish and the OS
  * can shut the module down and publish the full result. */
 struct ss_radio_status {
     uint32_t stage, failed, done, reserved;
 };
 void ss_radio_status(struct ss_radio_status *status);
-/* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in every radio station image, for a
- * session that grants SS_DEVICE_BLUETOOTH, with or without SS_DEVICE_RADIO. The OS starts it once the radio firmware runs:
+/* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in every image. It starts for an
+ * application that declares Bluetooth (include/sunstone_ble.h, sunstone_classic.h) and otherwise on the first
+ * ss_bluetooth_status call, with or without the Wi-Fi station, once the radio firmware runs:
  * UART1 H4 at 1,500,000 baud, HCI Reset, the controller's identification and its event mask, then, for an application
  * that declares Bluetooth LE use (include/sunstone_ble.h), the LE buffers and event mask. The identification fields
- * are fixed once state leaves STARTING. The counters cover the whole session.
+ * are fixed once state leaves STARTING. The counters run from the start. state is SS_BLUETOOTH_FAILED when the module or
+ * its firmware files are absent.
  * Times are counter microseconds; the controller's own address is reported only as present or absent. fault is the
  * first failed step (enum in apps/os/bluetooth.c), detail its code. */
 enum { SS_BLUETOOTH_STARTING, SS_BLUETOOTH_READY, SS_BLUETOOTH_FAILED };
@@ -222,10 +190,10 @@ struct ss_bluetooth_status {
     uint32_t att_served, att_unexpected, notifications, indications;
     uint32_t events_max;                              /* most events queued at once */
 };
-/* 1 with a snapshot, 0 in an image without the service or a session without the radio. */
+/* 1 with a snapshot (the first call starts the controller), 0 in an image without the service. */
 int ss_bluetooth_status(struct ss_bluetooth_status *status);
-/* 1 once the CPU clock owner has finished the session grant's requests,
- * whatever their result, or when the image grants no CPU operating points. */
+/* 1 once the CPU clock owner has finished the boot's raise of the clusters to the speed bin's top operating points,
+ * whatever its result. */
 int ss_clock_ready(void);
 /* Read-only CPU topology and boot observations. Queries copy bounded records;
  * compute loops can retain them. SS_TOPOLOGY_UNCALIBRATED never infers a
@@ -245,33 +213,31 @@ int ss_cpu_observations(unsigned core, struct ss_cpu_observation *out);
  * Both calls publish atomic counters; success is 0 or 1. */
 void ss_activity_begin(void);
 void ss_activity_end(int success);
-/* Copy the admitted CPU operating-point description; 0 without a grant. */
+/* Copy the CPU clock record as one text line: the clusters' applied rates and voltages, the speed bin and the
+ * transition count. Returns its length, 0 when the line does not fit. */
 int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
-/* Open capture in a format, once per session. rate_hz 8000 to 192000, channels
- * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames.
- * For I2S, the OS reserves PCM for the session's exact frame count, up to two
- * 16-bit channels, with period padding and SS_CAPTURE_HEADROOM. Open waits for
- * the I2S owner. The sample width must be 16, the hardware must support the
- * rate, and the session's capture length must lie within min_frames..max_frames.
- * With no device, open waits for a ledger buffer of max_frames for replay.
- * The application's tasks can read and write the PCM and headroom. The capture
- * service retains the allocation for the session.
- * 1 opened or previously opened in the same format, -1 refused. */
+/* Capture has two sources, and the open names one; the first open of a boot fixes the source and the format.
+ * rate_hz 8000 to 192000, channels 1 or 2, 1 <= min_frames <= max_frames. Either open takes a PCM buffer for
+ * max_frames frames from the ledger, with SS_CAPTURE_HEADROOM before it; the application's tasks can read and write the
+ * PCM and the headroom, and the capture service keeps the buffer for as long as the OS runs.
+ *
+ * ss_capture_open: the I2S microphone. bits must be 16 and the hardware must support the rate. The first open starts
+ * the I2S stream (its audio PLL, pins and controller) and waits for it; each capture is then max_frames frames.
+ * 1 opened or previously opened in the same format, -1 refused: another format or source, no memory, or a stream that
+ * did not come up. */
 int ss_capture_open(const struct ss_audio_format *format);
-/* Capture grant->capture_frames frames for sequence number `sequence` in the
- * open's format from the granted capture device; a later sequence releases
+/* Capture for sequence number `sequence` in the open's format from the open's source; a later sequence releases
  * earlier buffers. 1: *pcm and *bytes describe the samples, and the
  * SS_CAPTURE_HEADROOM bytes before *pcm are the caller's to overwrite (for
  * a container header); 0: in progress; -1: refused, ended or not opened. */
 #define SS_CAPTURE_HEADROOM 64u
 int ss_capture(uint32_t sequence, void **pcm, size_t *bytes);
-/* Select recorded raw PCM from an authenticated INPUT region, starting at its
- * byte offset (for example, after a WAV header). No capture device may be
- * granted. ss_capture_open must have succeeded first: it gives the format and
- * the output buffer. frames is the window size within min_frames..max_frames. A shorter final
- * window is delivered only if it still meets min_frames. paced is 0 or 1.
+/* ss_capture_replay_open: recorded raw PCM in the application's memory (for example a file under /input/ that it
+ * read, after any container header), bytes long, in the format given (bits 16, 24 or 32). No device is touched. frames
+ * is the window size within min_frames..max_frames. A shorter final window is delivered only if it still meets
+ * min_frames. paced is 0 or 1. The memory must stay unchanged while replay is used.
  * One application task opens replay once, then calls ss_capture with consecutive
  * sequences starting at 1. Results are copied into capture storage with writable
  * headroom. Repeating a completed sequence returns the same bytes. The next
@@ -279,7 +245,8 @@ int ss_capture(uint32_t sequence, void **pcm, size_t *bytes);
  * Pacing starts at the first request and follows cumulative frame duration.
  * A late consumer catches up to that clock. No wait, device or sample conversion
  * occurs inside this call. 1 opened, 0 refused; ss_capture returns -1 at EOF. */
-int ss_capture_replay_open(uint32_t region, uint64_t offset, uint32_t frames, uint32_t paced);
+int ss_capture_replay_open(const struct ss_audio_format *format, const void *pcm, size_t bytes, uint32_t frames,
+                           uint32_t paced);
 /* Host channel. A request carries an operation number below 0x80 other than
  * the OS reports 0x05 to 0x08: the application owns the rest. The OS passes the next request only after the USB transfer of the
  * previous reply has completed, so each request also confirms delivery of
@@ -314,16 +281,52 @@ int ss_host_recv(struct ss_host_request *request, uint32_t wait_us);
 /* 1: queued as the reply to the last request; -1: no request waiting, or
  * bytes too large. */
 int ss_host_send(const struct ss_host_reply *reply);
-/* USB storage leaf: read one 512-byte sector. Repeat the same call until it
- * returns 1 (done) or -1 (failed); 0 means in progress. */
+/* The USB host's classes (storage, keyboard and mouse input, serial, camera). The host is an optional service: the first
+ * class call starts it (the Type-C port, its power and the controller), and devices attach some time after that. A class
+ * call whose device is not attached returns SS_USB_NO_DEVICE at once; it neither waits nor fails the board, and the
+ * application decides how long to keep asking (ss_usb_wait between calls). -1 is a refused call, or a device that was
+ * in use and has gone. */
+#define SS_USB_NO_DEVICE (-2)
+/* USB storage: read one 512-byte sector. Repeat the same call until it returns 1 (done), -1 (failed) or
+ * SS_USB_NO_DEVICE; 0 means in progress. */
 int ss_storage_read(uint64_t sector, uint8_t data[512]);
-/* USB keyboard leaf: the next boot-protocol report. 1 copied, 0 none, -1 ended. */
+/* USB keyboard: the next boot-protocol report. 1 copied, 0 none, -1 ended, SS_USB_NO_DEVICE without a keyboard. */
 struct ss_key_report {
     uint64_t attachment, sequence;
     uint8_t address, speed, interface, protocol, endpoint, subclass, mode, bytes;
     uint8_t data[8];
 };
 int ss_key_report(struct ss_key_report *report);
+/* The NPU. An application opens it once with what it will run; nothing of the NPU is powered or mapped before. The open
+ * takes the NPU's memory from the ledger for the declaration, so every field is a size the application chooses, bounded
+ * by free memory and by the NPU's 32-bit device address space:
+ *   slots         graphs loaded at once: 1 for ss_npu_run, which reloads its one slot; on the queue one per resident graph.
+ *   in_flight     jobs in flight: 1 selects ss_npu_run; more selects the queue (sunstone_npu_queue.h), whose deepest
+ *                 ss_npu_queue_open this is.
+ *   graphs        the most graphs registered.
+ *   links         tensor links ss_npu_queue_open_linked may ask for (queue only; 0 without).
+ *   sequences     joined sequences ss_npu_queue_open may ask for (queue only; 0 without).
+ *   graph_bytes   the longest graph ss_npu_register_graph will be given; tensor_bytes its largest input or output total.
+ *                 Both are needed unless a pack is given.
+ *   pack, pack_bytes  optional, queue only: a graph pack (tools/npu-external-pack.py: an index, then the graphs), for
+ *                 example a file read into memory. The open copies its graphs, registers graph i as model i and sizes
+ *                 slot i from graph i alone (slots == graphs); no further graph can be registered. The buffer must stay
+ *                 unchanged until the open returns nonzero. Without a pack every slot is sized by graph_bytes and
+ *                 tensor_bytes and the application registers its graphs afterwards.
+ * Call repeatedly with the same declaration until it completes: 0 while the NPU comes up (memory, layout, power and
+ * clocks, about as long as laying out the graphs), 1 open, -1 failed: a declaration that does not fit, a second
+ * declaration that differs (the NPU is one device), no NPU that answers, or a thermal policy that is not NORMAL. A
+ * failed open leaves the rest of the OS running. Every other ss_npu call returns its "unavailable" value before the
+ * open completes. An observer (ss_npu_observe) is registered before the first open. */
+struct ss_npu_config {
+    uint32_t slots, in_flight, graphs, links, sequences;
+    uint32_t graph_bytes, tensor_bytes;
+    uint32_t reserved;
+    const void *pack;
+    size_t pack_bytes;
+};
+static inline int ss_npu_config_queued(const struct ss_npu_config *config) { return config->in_flight > 1; }
+int ss_npu_open(const struct ss_npu_config *config);
 /* Model metadata. Names contain at most 63 UTF-8 bytes plus a terminating zero; the model of a graph registered at run time
  * (ss_npu_register_graph) has an empty name, and ss_npu_model_find reaches only named models. Byte sizes describe concatenated
  * logical tensors, excluding device padding. The OS image links no model: every index is the one ss_npu_register_graph
@@ -341,27 +344,26 @@ struct ss_npu_model {
 unsigned ss_npu_model_count(void);
 int ss_npu_model_info(unsigned index,struct ss_npu_model *);
 int ss_npu_model_find(const char *name,unsigned *index);
-/* One admitted application's NPU catalogue. Model is an image catalogue index.
+/* The application's NPU catalogue. Model is the index a registration returned.
  * Call repeatedly with identical arguments until completion: 0 pending,
  * 1 output tensors copied, -2 refused, -1 unavailable or retained failure.
  * Inputs/outputs concatenate logical tensors in model order. The caller must
  * keep both buffers alive and untouched while pending. Only one request may
  * be outstanding; a mismatched call does not cancel that request. The service
- * task bounds hardware SUBMIT to the caller's positive timeout_us and the time
- * remaining for the job in the session. Queue, OPEN, LOAD and CLOSE have
+ * task bounds hardware SUBMIT to the caller's positive timeout_us, and to a
+ * stop's bound once the OS stops. Queue, OPEN, LOAD and CLOSE have
  * separate waits. If no time remains for a new job, the service refuses it.
- * After hardware completes, the service must make the output coherent and
- * verify the graph's read-only bytes within the remaining session time.
- * A failed service permanently retains the request and buffers until session
- * teardown. Request publication wakes the owner through an EL0-safe RTOS
+ * After hardware completes, the service makes the output coherent and
+ * verifies the graph's read-only bytes.
+ * A failed service permanently retains the request and buffers. Request publication wakes the owner through an EL0-safe RTOS
  * notification; completion is acquired through the mailbox atomics. */
 /* Upper bound of one request: the NPU address space of 32 bits less the 0x10000000 base where a slot's regions start
- * (drivers/npu/a733_npu_runtime.c, place). The session's declared tensor_bytes bounds each graph more tightly at admission. */
+ * (drivers/npu/a733_npu_runtime.c, place). The open's tensor_bytes bounds each graph more tightly. */
 #define SS_NPU_MAX_TENSOR_BYTES 0xf0000000u
 int ss_npu_run(unsigned model,const void *input,size_t input_bytes,
                void *output,size_t output_bytes,uint64_t timeout_us);
 /* ss_npu_run returns -3 when this job failed with an NPU MMU exception and the NPU was reset: the output is not
- * valid and the session remains usable. ss_npu_last_fault then describes the fault: the MMU status (+0x384), the
+ * valid and the NPU remains usable. ss_npu_last_fault then describes the fault: the MMU status (+0x384), the
  * faulting device address (+0x380), the CRC-32 of a test image's canary buffer (zero elsewhere), the service's
  * progress marks and the wait window in milliseconds. It returns 1 once per fault and 0 when there is none. */
 struct ss_npu_fault_info { uint32_t mmu_status, mmu_address, canary_crc, marks, window_ms, reserved; };
@@ -370,15 +372,15 @@ int ss_npu_last_fault(struct ss_npu_fault_info *);
  * rebuilt. Call repeatedly with identical arguments until it completes: 0 pending, 1 registered (*index is the model index
  * for ss_npu_run), -2 refused (not admissible, beyond the declared graph bounds or the declared graph count), -1
  * unavailable or retained failure. The OS copies the graph into memory of its own before it admits it and reads only that
- * copy afterwards: once this returns 1 the application may reuse or free its buffer. The session must state graph_bytes
- * and tensor_bytes (its NPU bounds, tools/session.py --npu). */
+ * copy afterwards: once this returns 1 the application may reuse or free its buffer. The open states graph_bytes
+ * and tensor_bytes (struct ss_npu_config). */
 int ss_npu_register_graph(const void *graph,size_t bytes,unsigned *index);
 /* An application registering graphs at run time may define this constant to declare the largest assembled command stream,
  * including LINK commands. An absent or zero declaration keeps the legacy reservation of one fetch rounded to a page.
- * Admission rounds the declared size plus END padding to a page and reserves it before the application starts. */
+ * The open rounds the declared size plus END padding to a page and reserves it. */
 extern const uint32_t ss_npu_graph_command_bytes;
-/* Why the last ss_npu_register_graph was refused (-2); zero when it was not. A session that names its graph region
- * (graph_input of its NPU bounds) has its pool sized exactly from those graphs at admission and has no room for another:
+/* Why the last ss_npu_register_graph was refused (-2); zero when it was not. An open with a graph pack has its
+ * reservation sized exactly from those graphs and has no room for another:
  * its registration is refused with SS_NPU_REGISTER_SEALED, never by shrinking or sharing what the others hold. */
 enum ss_npu_register_refusal {
     SS_NPU_REGISTER_NONE, SS_NPU_REGISTER_NOT_ADMISSIBLE, SS_NPU_REGISTER_TOO_LARGE, SS_NPU_REGISTER_FULL,
@@ -386,12 +388,12 @@ enum ss_npu_register_refusal {
 };
 int ss_npu_register_refusal(void);
 /* After the final run, repeat until 1 (slot closed and the NPU stopped locally: clocks gated, resets asserted), or a
- * negative failure. In a session without a queue (sunstone_npu_queue.h) a later ss_npu_run starts the NPU again and runs;
+ * negative failure. Without a queue (sunstone_npu_queue.h) a later ss_npu_run starts the NPU again and runs;
  * the registered graphs stay registered and the slot keeps its loaded graph. The restart takes the first start's thermal
  * admission: a run it refuses returns -2 and leaves the NPU closed. A registration or a model description after CLOSE
  * needs no restart and leaves the NPU closed. The application closes before ss_finish. */
 int ss_npu_close(void);
-/* Optional diagnostic observer, registered once before scheduling. Callbacks
+/* Optional diagnostic observer, registered once, before ss_npu_open. Callbacks
  * run on the serialized EL1 worker, never block and access ordinary memory
  * only. START follows a matching RUNNING job's hardware-busy sample; the
  * callback records counters A. CANDIDATE returns 1 after counters B advance;
@@ -421,28 +423,27 @@ struct ss_input_event {
 /* Open the input queue with room for `events` events, a power of two of at most
  * 2^31: the report rate times the longest the application can be away from
  * ss_input_event. The queue's memory comes from the memory ledger and stays
- * until the session ends. 1: open, also when it already is with the same depth;
- * -1: refused (another depth, no keyboard or mouse grant, or no memory). The
+ * until the OS stops. 1: open, also when it already is with the same depth;
+ * -1: refused (another depth, or no memory). The
  * queue holds events from the open on; earlier events are dropped. */
 int ss_input_open(uint32_t events);
 /* Take the oldest event: 1 with *event, 0 when none is queued, -1 before
- * ss_input_open, without the grant, or after the device disconnected. A full
+ * ss_input_open or after the device disconnected, SS_USB_NO_DEVICE while no
+ * keyboard or mouse has attached. A full
  * queue drops incoming events while preserving queued events. */
 int ss_input_event(struct ss_input_event *event);
 /* Copy the cumulative overflow count since ss_input_open. Returns 1, or -1
- * before the queue opens or without a keyboard or mouse grant. */
+ * before the queue opens. */
 int ss_input_dropped(uint64_t *events);
 /* Main application task: sleep until a class completion or wait_us expires.
  * Call the class operation again after waking; notifications may coalesce. */
 void ss_usb_wait(uint32_t wait_us);
 /* Application tasks: wait to an absolute microsecond deadline in the
- * ss_counter_ticks()/24 epoch, clipped to the granted work finish. A deadline
- * at or before the current time returns at once. In a resident session
- * without a finish time (finish_by_us 0), UINT64_MAX waits without one. The main task and workers on
+ * ss_counter_ticks()/24 epoch. A deadline at or before the current time
+ * returns at once; UINT64_MAX waits without one. The main task and workers on
  * CPUs with local deadline timers use a precise timer. An unregistered worker
  * on a CPU without one rounds its timeout up past the deadline to a kernel tick. Wake hints
- * may return early; recheck the operation after each return. An exhausted
- * granted work limit fails the application instead of creating a retry loop. */
+ * may return early; recheck the operation after each return. */
 void ss_wait_until(uint64_t absolute_us);
 struct ss_usb_serial_buffer {
     uint64_t token, sequence;
@@ -488,8 +489,8 @@ int ss_usb_serial_control(uint64_t sequence, unsigned lines);
 /* The attached serial device's identity: its vendor and product IDs, its serial-number string (UTF-8, NUL-terminated,
  * empty when the device has none or refuses it in US English, language 0x0409, and cut at 63 bytes on a character
  * boundary) and an attachment number. The number increases on every attach, so a device that resets and enumerates
- * again reads a new one. 1 when a device is attached and identified, 0 while none is (or its identity is still being
- * read), -1 when the session does not grant usb-serial. The halt record counts the device's endpoint halts during this
+ * again reads a new one. 1 when a device is attached and identified, 0 while its identity is still being read,
+ * SS_USB_NO_DEVICE while none is attached. The halt record counts the device's endpoint halts during this
  * attachment, a transaction error, babble or STALL that the host recovered (Reset Endpoint, Set TR Dequeue,
  * CLEAR_FEATURE(ENDPOINT_HALT), the transfer submitted again): the last halt's xHCI completion code (3 babble, 4
  * transaction error, 6 STALL), endpoint address and endpoint context state when it was reported (2 Halted), and the

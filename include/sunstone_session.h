@@ -1,8 +1,8 @@
 #ifndef SUNSTONE_SESSION_H
 #define SUNSTONE_SESSION_H
-/* SunstoneOS session, host frame and result layouts for the OS, the stage-2
- * loader and host tools (docs/designs/app-abi.md). Applications do not read
- * these records; they use include/sunstone_app.h. */
+/* SunstoneOS host frame and result layouts for the OS and host tools
+ * (docs/designs/app-abi.md). Applications do not read these records; they
+ * use include/sunstone_app.h. */
 #include <stddef.h>
 #include <stdint.h>
 #ifndef SS_STATIC_ASSERT
@@ -12,85 +12,6 @@
 #define SS_STATIC_ASSERT _Static_assert
 #endif
 #endif
-
-/* The typed session starts with the 592-byte board prefix (struct a733_board_session),
- * this header, then `extents` typed extents, each padded to 8 bytes. The
- * stage-2 loader checks `bytes` and the prefix identity, stamps the prefix
- * epoch and binds the SHA-256 of the first `bytes` bytes into the contract;
- * it bounds every extent and requires zero persisted board and CPU-grant
- * epochs before watchdog arming. OS admission validates service policy. */
-#define SS_SESSION_PREFIX_BYTES 592u
-#define SS_SESSION_MAGIC UINT64_C(0x324e4f4953534553) /* "SESSION2" */
-#define SS_SESSION_VERSION 1u
-/* The loader compares the four SID words' digest with the prefix
- * sid_evidence. OS admission requires this flag when the grant has no USB
- * storage, the recorded mode that today's loader binds to the board. */
-#define SS_SESSION_BIND_SID 1u
-struct ss_session_header {
-    uint64_t magic, version;
-    uint32_t bytes;                 /* complete session, prefix included */
-    uint32_t extents;
-    uint32_t devices;               /* granted SS_DEVICE_* bitmap */
-    uint32_t flags;                 /* SS_SESSION_* */
-    uint8_t image_sha256[32];       /* the image's build identity (a733_smp_build_id) */
-};
-struct ss_extent {
-    uint32_t type;
-    uint32_t bytes;                 /* payload bytes that follow */
-};
-/* OS service extents carry today's records unchanged: thermal facts, the I2S
- * receive facts (whose capture_samples is the capture length), the NPU
- * client facts and the CPU clock grant. Admission loads a copy of the grant
- * with the prefix epoch stamped in when the grant names clusters. */
-enum {
-    SS_EXTENT_THERMAL = 1, SS_EXTENT_AUDIO = 2, SS_EXTENT_NPU = 3, SS_EXTENT_CPU_GRANT = 4, SS_EXTENT_JPEG = 5, SS_EXTENT_USB_MEMORY = 6,
-    SS_EXTENT_DMA = 7,             /* adopted DMA0 RAM-copy service facts */
-    SS_EXTENT_INPUTS = 16,          /* struct ss_input_fact per input, in run-description order */
-    SS_EXTENT_OUTPUTS = 17,         /* struct ss_output_fact per output, in run-description order */
-    SS_EXTENT_RUN = 18,             /* struct ss_run_fact: the run's deadlines and result size */
-    SS_EXTENT_LARGE = 19,           /* struct ss_large_region per large region, in index order (sunstone_large.h) */
-    SS_EXTENT_TIME = 20             /* struct ss_time_server_fact: the time client's declared server */
-};
-/* Optional USB class NC-pool geometry and read-only application alias.
- * The evidence field preserves the wire layout for host records; the image
- * checks geometry only. The runner establishes physical launch authority. */
-struct ss_usb_memory_extent {
-    uint64_t version, base, bytes, alias;
-    uint8_t evidence[32];
-};
-SS_STATIC_ASSERT(sizeof(struct ss_usb_memory_extent)==64,"USB memory extent layout");
-/* The time client's declared server (network/sntp.h, docs/designs/wall-clock.md), which it tries after the servers DHCP
- * option 42 lists: an IPv4 unicast address, most significant byte first, and its UDP port. Only a session that grants
- * the radio declares one; without it and without option 42 the wall clock stays unsynchronized. */
-struct ss_time_server_fact {
-    uint8_t address[4];
-    uint16_t port;
-    uint16_t reserved;
-};
-SS_STATIC_ASSERT(sizeof(struct ss_time_server_fact) == 8, "time server extent layout");
-/* The run description (tools/session.py builds it from the run description of the harness).
- * The host places each input and output in the application window (0x44000000 to 0x47000000) or in upper memory
- * (from 0x48000000, on a 2 MiB boundary), and admission refuses one outside those areas or overlapping another. An input
- * is the host's upload: the main task authenticates its bytes against sha256 before <name>_main, and upper memory maps
- * it read-only. Admission takes an output's memory and zeroes it; the host reads it back after the run. The grant's
- * region spans list the inputs, then the outputs. */
-struct ss_input_fact {
-    uint64_t address, bytes;
-    uint8_t sha256[32];
-};
-struct ss_output_fact {
-    uint64_t address, bytes;
-};
-/* run_us bounds the run from the start of <name>_main (0: the session lifetime bounds it); the CPU return keeps
- * return_reserve_us before the session deadline; result_bytes is the most that ss_finish may publish, and admission
- * takes a record of that size below 4 GiB, where the runner's 32-bit FEL reads reach it. */
-struct ss_run_fact {
-    uint64_t run_us, return_reserve_us, result_bytes;
-};
-SS_STATIC_ASSERT(sizeof(struct ss_session_header) == 64 && offsetof(struct ss_session_header, devices) == 24 &&
-    offsetof(struct ss_session_header, image_sha256) == 32, "ss_session_header layout");
-SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) == 48 && sizeof(struct ss_output_fact) == 16 &&
-    sizeof(struct ss_run_fact) == 24, "ss_extent layout");
 
 /* Host channel frame header: today's 64-byte USB0 response header. */
 #define SS_FRAME_MAGIC UINT32_C(0x424d494d)
@@ -133,7 +54,8 @@ SS_STATIC_ASSERT(sizeof(struct ss_host_frame) == 64 && offsetof(struct ss_host_f
 #define SS_RESULT_MAGIC UINT64_C(0x31544c5553455241) /* "ARESULT1" */
 #define SS_RESULT_VERSION 1u
 /* SS_RESULT_PUBLISHED: the record is the image's fixed one, and its 16-byte payload is the address and size of the
- * published record, which the OS took below 4 GiB at admission and ss_finish fills. */
+ * published record, which the OS took below 4 GiB for an application that declares a larger result (ss_result_bytes)
+ * and ss_finish fills. */
 enum { SS_RESULT_FINISHED = 1, SS_RESULT_FAILED = 2, SS_RESULT_PUBLISHED = 3 };
 struct ss_result {
     uint64_t magic, version, bytes;  /* bytes: header plus payload capacity */
@@ -148,7 +70,7 @@ SS_STATIC_ASSERT(sizeof(struct ss_result) == 56 && offsetof(struct ss_result, st
  * (sunstone_crumb.h), so the RTC record and this record describe one event.
  * Context is 1 for a failure after the scheduler started, 2 for a failure
  * before it and 3 for a software-detected fault. Generation is zero when the
- * failure precedes the sealed session. */
+ * failure precedes the boot record. */
 #define SS_FAILURE_MAGIC UINT64_C(0x3130454c49414653) /* "SFAILE01" */
 #define SS_FAILURE_VERSION 2u
 enum { SS_FAILURE_RUNNING = 1, SS_FAILURE_STARTUP = 2, SS_FAILURE_FAULT = 3 };

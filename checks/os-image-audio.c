@@ -67,9 +67,9 @@ static uint64_t lock_deadline;
 static TaskHandle_t mutex_owner,current_task;
 static unsigned mask_mode,mask_attempts,mask_reads,mask_publications,late_irqs;
 int sunstone_deadline_register(void){return 1;}
-int board_service_deadline_register(unsigned service){check(service==OS_SERVICE_AUDIO,220);return 1;}
+int board_service_deadline_register(unsigned service){check(service==OS_TASK_AUDIO,220);return 1;}
 int board_service_blocked_until(unsigned service,uint64_t until)
-{check(service==OS_SERVICE_AUDIO&&until<=board.session.deadline_us&&until>model_ticks/24,221);return 1;}
+{check(service==OS_TASK_AUDIO&&until<=board.session.deadline_us&&until>model_ticks/24,221);return 1;}
 uint64_t a733_audio_parent_sample_at(const struct a733_audio_parent *p){(void)p;return 0;}
 int sunstone_deadline_wait_until(uint64_t until)
 {

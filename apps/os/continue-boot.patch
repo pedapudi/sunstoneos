@@ -1,35 +1,28 @@
 --- continue.S
 +++ continue-os.S
-@@ -173,6 +173,41 @@
+@@ -178,7 +178,34 @@
+     isb
      eret
  .Lel1:
 -    // No stack or ordinary RAM access until enable and readback succeed.
-+    // Read only the uncached header before enable and readback. Keep the stack untouched.
-+    // The sealed session (apps/os/sealed.c): flush its Nonsecure alias with
++    // No ordinary RAM access until enable and readback succeed. Keep the stack untouched.
++    // The boot record (apps/os/admission.c): flush its Nonsecure alias with
 +    // translation off, so that the first cached read misses to DRAM. The
 +    // flush is stackless and keeps x20 to x25.
-+    adrp x0, os_sealed
-+    add x0, x0, :lo12:os_sealed
-+    mov x1, #8
++    adrp x0, os_boot_record
++    add x0, x0, :lo12:os_boot_record
++    mov x1, #64
 +    mov x2, x22
 +    bl a733_cpu_coherence_flush
 +    cmp w0, #1
-+    b.ne .Lsealed_flush_refused
-+    adrp x1, os_sealed
-+    ldr x1, [x1, :lo12:os_sealed]
-+    adrp x0, __os_sealed_payload
-+    add x0, x0, :lo12:__os_sealed_payload
-+    mov x2, x22
-+    bl a733_cpu_coherence_flush
-+    cmp w0, #1
-+    b.eq .Lsealed_flush_done
-+.Lsealed_flush_refused:
++    b.eq .Lboot_flush_done
++.Lboot_flush_refused:
 +#ifdef SUNSTONE_A733_FAULT_PAGE
 +    b a733_cached_el1_fault
 +#else
 +    b a733_cached_cold_fault
 +#endif
-+.Lsealed_flush_done:
++.Lboot_flush_done:
 +    // The stack backing has no identity mapping once translation is on.
 +    // Clean this continuation's Nonsecure physical slice before using it.
 +    adrp x0, a733_cpu_el1_stacks
@@ -39,11 +32,11 @@
 +    mov x2, x22
 +    bl a733_cpu_coherence_flush
 +    cmp w0, #1
-+    b.ne .Lsealed_flush_refused
++    b.ne .Lboot_flush_refused
      adrp x0, a733_cached_el1_l1
      add x0, x0, :lo12:a733_cached_el1_l1
      mov x1, x22
-@@ -183,6 +218,23 @@
+@@ -189,6 +216,23 @@
  #else
      b.ne a733_cached_cold_fault
  #endif
@@ -67,19 +60,24 @@
      adrp x2, a733_cached_el1_vectors
      add x2, x2, :lo12:a733_cached_el1_vectors
      msr vbar_el1, x2
-@@ -253,4 +305,5 @@
+@@ -250,6 +294,7 @@
+     block_walks
      ret
  .global a733_cached_smc
 +.type a733_cached_smc,%function
  a733_cached_smc:
      msr daifset, #15
-@@ -261,4 +314,5 @@
+ #ifdef SUNSTONE_A733_FAULT_PAGE
+@@ -258,6 +303,7 @@
+ #endif
      smc #0
      b .Lpark
 +.size a733_cached_smc,.-a733_cached_smc
  // In fault-page builds every EL1 vector entry sets x2 = 0x100 | slot first.
  .global a733_cached_cold_fault
-@@ -421,7 +475,10 @@
+ a733_cached_cold_fault:
+@@ -422,9 +468,12 @@
+     mov x0, x20
      mov x1, x21
      bl a733_smp_stop
 +.type a733_cached_park,%function
@@ -90,3 +88,4 @@
 +.size a733_cached_park,.-a733_cached_park
  .Ldead:
      b .Ldead
+ 

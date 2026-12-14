@@ -141,24 +141,24 @@ list(REMOVE_ITEM os_sources "$<TARGET_OBJECTS:a733-board-usb2-host>"
   "${board_build}/boot-host-irq.c" "${board_build}/boot-supervised.c" "${board_build}/boot.c" "${board_build}/build-id.c"
   "${os_root}/apps/board/admission.c" "${os_root}/apps/board/identity.c"
   "${os_root}/apps/board/client.c" "${os_root}/apps/board/usb0.c" "${os_root}/apps/board/session.c")
-# One EL3 boot for both lifetimes: the patch branches on the lifetime that admission verified from the contract magic
-# (a733_smp_lifetime in apps/os/admission.c) for the watchdog readback, the result magic and the cores' held startup.
+list(REMOVE_ITEM os_sources "${os_root}/apps/board/main.c" "${os_root}/apps/board/radio_profile.c")
+# The EL3 boot: the contract's admission, the watchdog readback against it, the boot record and the result magic
+# (apps/os/admission.c).
 apply_build_patch("${os_build}/boot.c" "${board_build}/boot-supervised.c" "${os_root}/apps/os/boot.patch")
-# Every core flushes the sealed session's Nonsecure alias at EL1 entry (apps/os/sealed.c). The vectors then add the
-# returning lifetime's success return, fault words, breadcrumb calls and EL0 fault admission, each taken only under that
-# lifetime (apps/os/vectors.patch).
-apply_build_patch("${os_build}/continue-sealed.S" "${storage_build}/continue.S" "${os_root}/apps/os/continue-sealed.patch")
-apply_build_patch("${os_build}/continue.S" "${os_build}/continue-sealed.S" "${os_root}/apps/os/vectors.patch")
+# Every core flushes the boot record's Nonsecure alias at EL1 entry (apps/os/admission.c). The vectors then add the
+# fault words, breadcrumb calls and EL0 fault admission (apps/os/vectors.patch).
+apply_build_patch("${os_build}/continue-boot.S" "${storage_build}/continue.S" "${os_root}/apps/os/continue-boot.patch")
+apply_build_patch("${os_build}/continue.S" "${os_build}/continue-boot.S" "${os_root}/apps/os/vectors.patch")
 list(REMOVE_ITEM os_sources "${storage_build}/continue.S")
 list(APPEND os_sources "${os_build}/continue.S")
 # Retained per-core fault records and their previous-boot report
 # (docs/fault-capture.md); SUNSTONE_A733_FAULT_PAGE enables them.
-set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/identity.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c apps/os/device-memory.c
+set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c apps/os/device-memory.c
   runtime/obs.c runtime/obs-account.c runtime/obs-log.c apps/os/obs-registry.c apps/os/obs-devices.c
   apps/os/obs-accel.c apps/os/obs-owner-stats.c apps/os/obs-log.c apps/os/net-observe.c
   kernel/umem/umem_policy.c arch/aarch64/umem_cpu.c
   runtime/cpu_topology_app.c
-  apps/os/usb-service.c apps/os/large.c apps/os/large_load.c apps/os/memory.c apps/os/shared-heap.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/appmem/large_admit.c kernel/umem/umem.c apps/os/application.c apps/os/session.c apps/os/grants.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
+  apps/os/usb-service.c apps/os/large.c apps/os/memory.c apps/os/shared-heap.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/umem/umem.c apps/os/application.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
   runtime/deadline.c runtime/deadline-a733.c
   runtime/newlib.c runtime/newlib_smp.c runtime/newlib_syscalls_smp.c runtime/new_delete.cc runtime/cxx_terminate.cc
   apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/ce.c drivers/crypto/a733_ce_events.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
@@ -169,17 +169,17 @@ set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/ide
   network/ssh/ssh_session.c network/ssh/ssh_shell.c network/ssh/ssh_token.c network/ssh/ssh_commands.c
   network/ssh/ssh_pipe.c
   apps/os/ssh-info.c apps/os/obs-view.c apps/os/console.c)
-# One SD0 owner task serves the loader's reads and the FAT32 write service (apps/os/sd_owner.c); the SD core is built with
-# its write path, which writes only within the bounds that the session grants (SS_DEVICE_CARD_WRITE, docs/sd-card.md).
-list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_update.c drivers/storage/storage_wait.c)
-set(os_patches "${os_root}/apps/os/boot.patch" "${os_root}/apps/os/continue-sealed.patch" "${os_root}/apps/os/vectors.patch")
+# One SD0 owner task serves the storage service (apps/os/sd_owner.c); the SD core is built with its write path, which
+# writes only inside the card's fence, built from the card's partition table (drivers/storage/a733_storage_fence.c).
+list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/a733_storage_update.c drivers/storage/storage_wait.c)
+set(os_patches "${os_root}/apps/os/boot.patch" "${os_root}/apps/os/continue-boot.patch" "${os_root}/apps/os/vectors.patch")
 set(os_link_base "${storage_build}/link.ld")
 # The USB host and its class services take their non-cacheable memory from the ledger (apps/os/usb-memory.c).
 list(APPEND os_added apps/os/usb-memory.c)
-# The sealed session's section, last in the read-only CODE block (apps/os/sealed.c).
-apply_build_patch("${os_build}/link-os.ld" "${os_link_base}" "${os_root}/apps/os/sealed-link.patch")
-list(APPEND os_patches "${os_root}/apps/os/sealed-link.patch")
-set(os_generated "${os_build}/boot.c" "${os_build}/continue-sealed.S" "${os_build}/continue.S")
+# The OS image's layout: text, read-only data with the boot record, RAM and the application image area.
+apply_build_patch("${os_build}/link-os.ld" "${os_link_base}" "${os_root}/apps/os/link.patch")
+list(APPEND os_patches "${os_root}/apps/os/link.patch")
+set(os_generated "${os_build}/boot.c" "${os_build}/continue-boot.S" "${os_build}/continue.S")
 set(os_tinyusb_sources "${TINYUSB_DIR}/src/device/usbd.c"
     "${TINYUSB_DIR}/src/osal/osal.h" "${TINYUSB_DIR}/src/osal/osal_none.h")
 set(os_tinyusb_units "${os_build}/usbd-stack.c"
@@ -197,10 +197,9 @@ list(APPEND os_sources "${os_build}/usbd-stack.c")
 list(APPEND os_generated ${os_tinyusb_units})
 list(APPEND os_external_inputs ${os_tinyusb_sources})
 list(APPEND os_patches ${os_tinyusb_patches})
-# The radio station is in every image: the board's own radio composition serves the radio workloads, and the session
-# grants it with the radio device (apps/os/session.c). Its owner and client report resident progress through the
-# patched main.c.
-list(APPEND os_added apps/os/radio.c apps/os/wifi_credential.c drivers/net/a733_radio_events.c)
+# The radio service is in every image: the board's radio composition (apps/board/radio.c), built on the radio owner task
+# at the service's first open from the files under /sunstone/firmware/ on the volume (apps/os/radio.c).
+list(APPEND os_added apps/os/radio.c drivers/net/a733_radio_events.c)
 if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   if(SUNSTONE_CONTROL_IRQ OR SUNSTONE_IRQ_COUNT OR SUNSTONE_LATENCY)
     message(FATAL_ERROR "Bluetooth measurements need an image without other IRQ measurement modes")
@@ -293,16 +292,8 @@ list(APPEND os_patches "${lwip_mdns_patch}")
 file(GLOB_RECURSE os_network_headers "${os_root}/network/*.h")
 list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
 list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800_netdev.h")
-# The resident progress reports and the returning lifetime's hooks (failure return, PMIC stop, supervisor).
-apply_build_patch("${os_build}/main.c" "${os_root}/apps/board/main.c" "${os_root}/apps/os/main.patch")
-list(REMOVE_ITEM os_sources "${os_root}/apps/board/main.c")
-list(APPEND os_sources "${os_build}/main.c")
-list(APPEND os_patches "${os_root}/apps/os/main.patch")
-list(APPEND os_generated "${os_build}/main.c")
-# The radio profile bounds follow the admitted lifetime (apps/os/radio_profile.c); the returning lifetime takes the
-# supervised ones.
-list(REMOVE_ITEM os_sources "${os_root}/apps/board/radio_profile.c")
-list(APPEND os_added apps/os/radio_profile.c apps/os/radio_profile_supervised.c)
+# The radio profile's bounds for an OS that runs until it is stopped (apps/os/radio_profile.c).
+list(APPEND os_added apps/os/radio_profile.c)
 # The I2S capture service and the RAM-copy service are in every image, and a session grants each (docs/designs/
 # one-os-image.md). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
 # (cmake/a733-i2s-application.cmake).

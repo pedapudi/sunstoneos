@@ -14,13 +14,13 @@ static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
 static struct {struct {uint64_t deadline_us;} session;} board;
 static uint64_t os_application_window_us=1000000;
-enum {OS_SERVICE_APPLICATION};
+enum {OS_TASK_APPLICATION};
 static atomic_uint_fast64_t finish_by;
 static unsigned complete,progresses,waits,race;
 static void os_wake(TaskHandle_t);
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {
-    assert(service==OS_SERVICE_APPLICATION&&until==5000000);
+    assert(service==OS_TASK_APPLICATION&&until==5000000);
     if(race){complete=1;os_wake(main_task);}
     return 1;
 }

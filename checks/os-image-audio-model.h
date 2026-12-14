@@ -28,7 +28,7 @@ static void check(int ok,unsigned code){if(!ok){os_check_result=code;__asm__ vol
 static unsigned model_lifetime=A733_LIFETIME_RESIDENT;
 unsigned board_session_lifetime(void){return model_lifetime;}
 unsigned os_lifetime(void){return model_lifetime;}
-void board_service_progress(unsigned service){check(service==OS_SERVICE_AUDIO,80);++reports;}
+void board_service_progress(unsigned service){check(service==OS_TASK_AUDIO,80);++reports;}
 /* The supervised lifetime keeps no progress record. */
 #define REPORTS(n) (model_lifetime==A733_LIFETIME_RESIDENT?(n):0u)
 _Noreturn void platform_panic(const char *file,unsigned line)

@@ -6,7 +6,6 @@
 #include "sunstone_crumb.h"
 #include "stop_note.h"
 #include "fail_record.h"
-#include "sunstone_wifi_credential.h"
 #include "sunstone_task_stack.h"
 #include "../os/cpu-return-el0.h"
 #ifdef SUNSTONE_A733_OS

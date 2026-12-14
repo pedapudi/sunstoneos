@@ -113,11 +113,11 @@ uint64_t os_application_finish_by_us(void){return application_finish_us;}
 unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 int board_service_deadline_register(unsigned service)
-{assert(service==OS_SERVICE_NPU);return sunstone_deadline_register();}
+{assert(service==OS_TASK_NPU);return sunstone_deadline_register();}
 int board_service_blocked_until(unsigned service,uint64_t until)
 {
     struct sunstone_deadline_record record;
-    assert(service==OS_SERVICE_NPU&&xTaskGetCurrentTaskHandle()==npu.client);
+    assert(service==OS_TASK_NPU&&xTaskGetCurrentTaskHandle()==npu.client);
     assert(until>host_time_us()&&until<=npu.end);
     assert(sunstone_deadline_owner_record(npu.client,&record)&&!record.armed&&!record.failed);
     return 1;
@@ -649,7 +649,7 @@ static unsigned register_later, register_model, queue_registered;
 static void queue_client(void *unused)
 {
     (void)unused;
-    assert(board_service_deadline_register(OS_SERVICE_NPU));
+    assert(board_service_deadline_register(OS_TASK_NPU));
     for (;;) {
         int opened = os_npu_open();
         if (opened == 1) break;
@@ -736,7 +736,7 @@ static void queue_client(void *unused)
 static void client(void *unused)
 {
     (void)unused;
-    assert(board_service_deadline_register(OS_SERVICE_NPU));
+    assert(board_service_deadline_register(OS_TASK_NPU));
     for (;;) {
         int opened = os_npu_open();
         if (opened == 1) break;

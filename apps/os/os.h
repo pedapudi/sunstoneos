@@ -4,7 +4,8 @@
  * continuous thermal service, optional I2S microphone receive, an optional
  * radio owner (the Wi-Fi station and the Bluetooth controller), one fixed interrupt table and
  * one fixed start list. */
-#include "a733_board_application.h"
+#include "a733_board.h"
+#include "os-boot.h"
 #include "sunstone_app.h"
 #include "sunstone_session.h"
 struct a733_native_usb_config;
@@ -17,138 +18,54 @@ unsigned os_pck_media_client(enum os_pck_media_client);
 /* EL0-safe load hint. True before thermal policy initialization and while
  * throttled or failed. It grants no clock or voltage change. */
 int os_thermal_throttled(void);
-/* The board prefix's workload word selects the board's task set (apps/board/main.c): bit 0 the radio owner's tasks, and
- * 0, 1 and 4 the USB host's (a733_board_host_workload). 0 is the USB host with storage, 4 with storage and the keyboard,
- * 2 neither, and the radio adds bit 0 to either set: 1 with the USB host, 3 without. The session decode computes the
- * workload from the device grant (apps/os/session.c). */
-static inline int os_workload_valid(unsigned workload)
-{
-    return workload==0||workload==1||workload==2||workload==3||workload==4;
-}
-/* A radio workload grants the radio station. */
-static inline int os_radio_workload(unsigned workload)
-{
-    return workload==1||workload==3;
-}
-/* Service records of the typed session (docs/designs/app-abi.md). The wire form carries a record only for a
- * service the session grants; the decoded session holds every record and a mask of the granted ones. */
-#include "npu-session.h"
 #include "npu.h"
 #include "a733_dma_platform.h"
 #include "a733_dma_startup.h"
 #include "a733_cpu_clock.h"
-#define OS_AUDIO_SESSION_MAGIC UINT64_C(0x415337334f415531)
-#define OS_AUDIO_SESSION_VERSION 1u
-#define OS_AUDIO_SESSION_BYTES 184u
-/* I2S0 receive facts after the thermal facts. The DMA fields are the I2S
- * image's DMA0 handoff (struct a733_dma_handoff, which audio.c builds from
- * them) and follow its rules (docs/i2s-application.md). The evidence hash
- * identifies the reviewed microphone wiring, bank voltage, audio clock, FIFO
- * route, DMA prior-drain and remote-exclusion records. */
-struct os_audio_session {
-    uint64_t magic,version,bytes;
-    uint8_t evidence[32];
-    struct a733_dma_platform_config dma;
-    uint64_t dma_controller,dma_evidence;
-    uint32_t dma_established;
-    uint16_t dma_owned_channels,dma_service_channels;
-    /* capture_samples, the frames of each capture: admission requires it
-     * nonzero, having no format, and ss_capture_open checks it against the
-     * open's frame bounds. */
-    uint32_t audio_cold,capture_samples;
-    uint8_t inherited[3][3]; /* PB5 BCLK, PB6 LRCK, PB8 DIN: function, pull, drive */
-    uint8_t reserved[7];
-};
-/* The handoff's established facts follow the lifetime (enum a733_lifetime):
- * in the supervised lifetime manual power removal owns recovery
- * (A733_DMA_HANDOFF_SUPERVISED); in the resident and returning lifetimes the
- * watchdog does (A733_DMA_HANDOFF_REQUIRED). */
-#define OS_AUDIO_DMA_ESTABLISHED(lifetime) ((lifetime)==A733_LIFETIME_SUPERVISED?UINT32_C(0x5f):UINT32_C(0x3f))
-/* The admitted lifetime (enum a733_lifetime) at EL3 or EL1, 0 before admission (apps/os/lifetime.c). */
-unsigned os_lifetime(void);
-_Static_assert(sizeof(struct os_audio_session)==OS_AUDIO_SESSION_BYTES&&
-    offsetof(struct os_audio_session,dma)==56&&offsetof(struct os_audio_session,audio_cold)==160,
-    "OS audio session geometry");
+/* The OS runs until it is stopped, so a driver configuration's lifetime bound, where the driver's interface has one, is
+ * this value: beyond every counter value, as drivers only subtract from it or compare with it. Each wait is bounded by
+ * its own operation, and a stop publishes the bound that ends it (os_stop_deadline_us, apps/os/cpu-return.h). */
+#define OS_NO_DEADLINE_US (UINT64_MAX/24)
+/* DMA0's established facts in the handoff the OS derives: the watchdog owns recovery (A733_DMA_HANDOFF_REQUIRED). */
+#define OS_AUDIO_DMA_ESTABLISHED UINT32_C(0x3f)
 /* DMA0 is the OS's from startup (apps/os/dma-open.c): Secure EL3 opens it before EL1, sets every channel Non-secure and
  * routes every channel to the CPU, and EL1 adopts it for the RAM-copy service and the I2S stream, which share it through
- * one owner (apps/os/dma.c). The one exception is the returning I2S fixture's lifetime, whose own EL3 step owns DMA0
- * (apps/os/audio-return.c). No session record describes DMA0: the OS derives its handoff (os_dma0_handoff). */
-static inline int os_dma_owned(void)
-{
-#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
-    return os_lifetime()!=A733_LIFETIME_RETURN;
-#else
-    return 1;
-#endif
-}
+ * one owner (apps/os/dma.c). */
 #define OS_DMA0_CPU_ROUTE UINT32_C(0xffff)
-/* DMA0's owner token in the clock registry; admission refuses a session whose other owner tokens equal it. */
+/* DMA0's owner token in the clock registry. */
 #define OS_DMA0_OWNER UINT64_C(0x304144534f533733)
 /* The RAM-copy service's channel: channel 1, beside the I2S stream's channel 0. */
 #define OS_DMA_COPY_CHANNELS UINT16_C(0x0002)
 #define OS_DMA_STREAM_CHANNELS UINT16_C(0x0001)
-/* The handoff of DMA0 as the EL3 step leaves it, for the given service channels and startup deadline: the board fabric
- * and lease, the routes above, the lifetime's established facts (OS_AUDIO_DMA_ESTABLISHED). 0 without an admitted
- * session. */
+/* The handoff of DMA0 as the EL3 step leaves it, for the given service channels and startup deadline: the board fabric,
+ * this boot's generation as the lease, the routes above and the established facts. */
 int os_dma0_handoff(uint16_t service_channels,uint64_t deadline_us,struct a733_dma_handoff *out);
-/* The CPU clock grant record is 96 bytes on the wire (include/a733_cpu_clock.h). With A76 admission, the decoded grant
- * names this boot's epoch. The loader requires a zero persisted grant epoch; OS admission stamps its private copy
- * after the loader stamps the board epoch. */
-#define OS_CPU_CLOCK_SESSION_BYTES 96u
-/* The services, their grant bits (OS_GRANT_*), whether this image links each one (OS_LINKED_*), their records and
- * their supervised ids (OS_SERVICE_*) come from one declaration (apps/os/os-services.h). The granted set is decided once
- * at admission from the device grant, the board prefix and the service extents that validated. A service that is not
- * granted touches no hardware. */
+/* The services, their ids (OS_SERVICE_*), their start entries, whether each is a core or an optional service, and the
+ * supervised tasks' ids (OS_TASK_*) come from one declaration (apps/os/os-services.h). */
 #include "os-services.h"
-/* Immutable little-endian session: the board session (workload 0 or 4)
- * followed by the thermal owner's facts. The evidence hashes identify
- * externally reviewed records; they do not establish those facts. */
-struct os_session {
-    struct a733_board_session board;
-    uint64_t magic,version,bytes;
-    uint64_t thermal_owner,thermal_authority;
-    uint8_t thermal_initial[32],thermal_electrical[32],thermal_clocks[32],thermal_supervision[32];
-    uint32_t apb1,apb1_hz;
-    uint8_t configure_adc_clock,alarm_mask,critical_mask,reserved0;
-    uint16_t limits[5][3]; /* hot, hysteresis, critical hardware codes */
-    uint8_t reserved[2];
-    /* Zero keeps the vendor trip; otherwise a lower CPU-only CRITICAL trip. */
-    uint32_t cpu_critical_millicelsius;
-    struct os_npu_session npu;
-    struct os_audio_session audio;
-    /* The CPU clock driver's grant record (include/a733_cpu_clock.h). */
-    struct a733_cpu_clock_grant_record cpu_clock;
-    uint32_t granted;  /* OS_GRANT_* */
-};
-_Static_assert(offsetof(struct os_session,cpu_critical_millicelsius)==804&&
-    offsetof(struct os_session,npu)==A733_OS_SESSION_BYTES,"OS session geometry");
-/* Each declared record has its field, of its wire size. */
-#define OS_RECORD_SIZE_(GRANT,extent,field,bytes,magic,version,need) \
-    _Static_assert(sizeof(((struct os_session *)0)->field)==(bytes),"the " #field " record differs from its declaration");
-OS_RECORD_ROWS(OS_RECORD_SIZE_)
-/* The bytes the thermal record names on the wire: the board prefix and the service records the session carries. */
-size_t os_session_wire_bytes(unsigned granted);
-/* The row (from 1) of the refused composition table that the granted set matches in the lifetime (enum a733_lifetime),
- * or 0 (apps/os/grants.c). */
-unsigned os_composition_refused(unsigned granted,unsigned lifetime);
-/* The worker cores of a main task on main_core, and the one a single extra task takes first (apps/os/grants.c). */
+/* An optional service's life (apps/os/services.c). Its start entry creates its tasks at boot; its hardware is touched
+ * only after the first open, which the application makes by calling the service (ss_npu_open, ss_capture_open, a
+ * socket call, ...). A core service is open from boot.
+ * - os_service_open: idempotent, from any task. The first call marks the service started and wakes the owner task the
+ *   service registered. 1 once the service runs, 0 while its hardware is coming up, -1 when it failed: its hardware
+ *   is absent or its bring-up failed, which fails the open and never the boot.
+ * - os_service_started: one atomic load; 1 once opened, also while it is coming up or after it failed.
+ * - os_service_owner: the task that os_service_open wakes (a task notification), set before the scheduler starts.
+ * - os_service_await: the owner task blocks until its service is opened.
+ * - os_service_ready, os_service_absent: the owner publishes the result of its bring-up, and the open's callers see it.
+ * The supervisor requires progress only from the tasks of started services. */
+struct tskTaskControlBlock;
+int os_service_open(enum os_service);
+int os_service_started(enum os_service);
+int os_service_running(enum os_service);
+void os_service_owner(enum os_service,struct tskTaskControlBlock *);
+void os_service_await(enum os_service);
+void os_service_ready(enum os_service);
+void os_service_absent(enum os_service);
+/* The worker cores of a main task on main_core, and the one a single extra task takes first (apps/os/application.c). */
 uint32_t os_worker_cores(unsigned main_core);
 unsigned os_first_worker(unsigned main_core);
 unsigned os_preferred_worker(uint32_t candidate_cores);
-int os_npu_core_granted(unsigned main_core,uint32_t worker_cores,unsigned npu_core);
-const char *os_composition_reason(unsigned row);
-#define OS_SESSION_VERSION 1u
-int os_session_valid(const struct os_session *);
-/* The admitted complete session after EL3 sealing; NULL before. */
-const struct os_session *os_session(void);
-/* The sealed session when it extends exactly the board prefix that main.c
- * admitted and names this image; NULL otherwise. Each entry starts from it. */
-const struct os_session *os_session_admitted(void);
-/* The full validation behind os_session_admitted; called until it succeeds, then never again (apps/os/start.c). */
-const struct os_session *os_session_validated(void);
-/* 1 when the admitted session grants every service in the OS_GRANT_* mask; 0 before admission. EL0-safe: after the first
- * admission it is one load of a word that holds the granted set, and it touches no hardware. */
-int os_granted(unsigned mask);
 /* USB0 provider retention records its guard before the generic failure path. */
 void board_usb0_provider_fail(void *);
 
@@ -163,35 +80,31 @@ struct tskTaskControlBlock;
 struct tskTaskControlBlock *os_thermal_task_handle(void);
 /* IRQ context, from the fixed interrupt table on CPU0. */
 void os_thermal_irq(void);
-/* Before the scheduler, after the thermal mappings: reads the CPU clock
- * configuration once (apps/os/cpu.c); 0 when CPU-B is not on its locked PLL
- * with a decodable rate. Run only when os_cpu_boot_point_needed says so. */
+/* Before the scheduler, after the thermal mappings: reads the CPU clock configuration once (apps/os/cpu.c); 0 only
+ * when a register read fails. os_cpu_boot_point_ok is 1 afterwards. */
 int os_cpu_admit(void);
-int os_cpu_boot_point_needed(void);
 int os_cpu_boot_point_ok(void);
-/* Thermal task, after each thermal step once the policy has its first
- * reading: one bounded CPU clock step. -1 ends the session; 0 when the session
- * does not grant the CPU clock. */
+/* Thermal task, after each thermal step once the policy has its first reading: one bounded CPU clock step, which
+ * raises the clusters to the speed bin's top operating points and then follows the thermal level. -1 fails the board. */
 struct a733_thermal_policy;
 int os_cpu_clock_step(const struct a733_thermal_policy *);
 /* Thermal task: 1 when the next owner pass is due within a tick (apps/os/cpu.c). */
 int os_cpu_clock_busy(void);
-/* EL0-safe: 1 once the grant's requests have finished, whatever their result, and in a session without a grant. */
+/* EL0-safe: 1 once the boot's raise has finished, whatever its result. */
 int os_cpu_clock_ready(void);
-/* The RAM-copy service (include/sunstone_dma.h, apps/os/dma.c). With the I2S stream granted too, the audio service's
- * pool is DMA0's one owner and carries the copy channels: os_audio_dma_pool gives that pool once the stream is open
- * (NULL before), and os_dma_copy_data the copy buffers that os_dma_memory allocated for it. */
+/* The RAM-copy service (include/sunstone_dma.h, apps/os/dma.c). The audio service's pool is DMA0's one owner and carries
+ * the copy channels: os_audio_dma_pool gives that pool once the stream is bound (NULL before), and os_dma_copy_data the
+ * copy buffers that os_dma_memory allocated for it. */
 int os_dma_task_privileged(void (*)(void *),void *);
 int os_dma_pins(struct a733_pin_handoff *);
 int os_dma_start(void);
-void os_dma_irq(void);
 void os_dma0_irq(void);
 int os_dma_return_ready(void);
 int os_dma_copy_data(void **,size_t *);
 struct a733_dma_pool_session;
 struct a733_dma_pool_session *os_audio_dma_pool(void);
-/* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c). The image's tables (apps/os/image-tables.c) name the controllers the
- * session grants; with none, the service touches nothing. */
+/* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c): every bus the board description routes to the header. A
+ * bus is touched only between its open and its close. */
 void os_i2c_task(void *);
 int os_i2c_task_privileged(void (*)(void *),void *);
 int os_i2c_pins(struct a733_pin_handoff *);
@@ -201,9 +114,9 @@ void os_i2c_irq_twi1(void);
 void os_i2c_irq_twi2(void);
 void os_i2c_irq_twi3(void);
 void os_i2c_irq_s_twi2(void);
-/* The serial class (include/sunstone_serial.h, apps/os/serial.c). The image's tables (apps/os/image-tables.c) name the UARTs the
- * session grants, with their receive ring, interrupt-event trace and handler scratch storage; with none, the service touches
- * nothing. flags: bit 0 normal mode (header pins), bit 1 loopback. */
+/* The serial class (include/sunstone_serial.h, apps/os/serial.c): every UART the board description lists, each with the
+ * receive ring and interrupt-event trace its open asks for. A port is touched only between its open and its close.
+ * flags: bit 0 normal mode (header pins), bit 1 loopback. */
 #include "sunstone_serial.h"
 void os_serial_task(void *);
 int os_serial_task_privileged(void (*)(void *),void *);
@@ -238,12 +151,22 @@ void os_audio_task(void *);
 int os_audio_task_privileged(void (*)(void *),void *);
 int os_audio_pins(struct a733_pin_handoff *);
 void os_audio_irq(void);
-/* The board starts the radio owner and network client for workload 1; this
- * entry refuses radio and crypto engine owners that collide with the image's. */
+/* The radio service's start entry (apps/os/radio.c): it registers the radio's stop step and touches nothing of the
+ * module, whose owner and network client tasks main.c creates. */
 int os_radio_task_privileged(void (*)(void *),void *);
 int os_radio_pins(struct a733_pin_handoff *);
 int os_radio_start(void);
-/* The radio profile that os_radio_pins authenticated; NULL before. */
+/* Open the radio service for the Wi-Fi station: the result of os_service_open(OS_SERVICE_RADIO). The first network
+ * call makes it (sunstone_net_call_post). A radio that the Bluetooth controller opened alone, with a plain
+ * os_service_open, was built without the station and holds the module at the firmware stage. */
+int os_radio_station_open(void);
+/* Radio owner task, once the radio service is opened (apps/os/main.c): reads the module's profile and firmware from
+ * /sunstone/firmware/ on the volume and starts the module with the owner and client tasks given. 1 started; 0 when
+ * the files or the module are absent, which fails the service's open and leaves the module untouched or shut down. */
+struct board_radio;
+int os_radio_bring_up(struct board_radio *,struct tskTaskControlBlock *owner,struct tskTaskControlBlock *client,
+    atomic_uint *watchdog_state);
+/* The radio profile that os_radio_bring_up read; NULL before. */
 struct board_radio_profile;
 const struct board_radio_profile *os_radio_profile(void);
 /* The radio owner publishes scan progress and the registered return step's
@@ -284,8 +207,8 @@ int os_capture(unsigned g,const uint8_t **wav,size_t *bytes);
 /* Resident services after the board's own (apps/board/application.h): the linked application reports as the first of them,
  * then the services of OS_SUPERVISED_ROWS (apps/os/os-services.h), whose ids OS_SERVICE_* are defined there. The
  * supervisor requires progress only from the services the session grants (apps/os/services.c). */
-struct os_service { const char *name; uint64_t window_us; };
-extern const struct os_service os_services[OS_SERVICES];
+struct os_task_row { const char *name; uint64_t window_us; };
+extern const struct os_task_row os_task_rows[OS_TASKS];
 /* The application's window, which replaces its row's (ss_progress_window; apps/os/services.c). */
 extern uint64_t os_application_window_us;
 void board_service_progress(unsigned);
@@ -302,19 +225,6 @@ int board_service_blocked_wait(unsigned,uint64_t,uint64_t);
 void os_usb0_notify(void);
 int os_application_finished(void);
 int os_application_succeeded(void);
-int os_session_decode(const void *,size_t,struct os_session *);
-/* As os_session_decode; a refusal stores the A733_DECODE_* sub-term (include/a733_admission_refusal.h) in *why. */
-int os_session_decode_why(const void *,size_t,struct os_session *,unsigned *why);
-const void *os_session_extent(uint32_t,size_t *);
-size_t os_session_sealed_bytes(void);
-size_t os_session_storage_bytes(void);
-/* The session's declared time server (struct ss_time_server_fact): 1 with it copied, 0 without one. */
-int os_time_server(uint8_t address[4],uint16_t *port);
-uint32_t os_session_devices(void);
-const struct ss_input_fact *os_session_inputs(unsigned *);
-const struct ss_output_fact *os_session_outputs(unsigned *);
-/* The run fact of the admitted session (SS_EXTENT_RUN); admission refuses a session without one. */
-const struct ss_run_fact *os_session_run(void);
 /* Interval between watchdog renewals while every service is in its window. */
 #define OS_RENEW_US 1000000u
 /* 1 when every service has fresh progress or a valid bounded wait certificate;
@@ -323,6 +233,7 @@ const struct ss_run_fact *os_session_run(void);
 int os_services_healthy(uint64_t now_us);
 /* Resident WDT0 renewal from the supervising task (watchdog.c); 1 renewed. */
 int os_watchdog_reload(void *supervisor);
-/* The next WDT0 reset's destination in GP2 (apps/os/watchdog.c): running 1 boots the card again, 0 enters FEL. */
+/* The next WDT0 reset's destination in GP2 (apps/os/watchdog.c): running 1 boots the card again, 0 enters FEL. A card
+ * boot (os_boot()->boot_source) that serves asks for the card again; a bench boot always returns to FEL. */
 int os_watchdog_policy(void *supervisor,int running);
 #endif

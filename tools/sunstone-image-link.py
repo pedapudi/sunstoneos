@@ -22,7 +22,7 @@ def module(name, path):
 
 
 def rodata_block(elf):
-    """The OS image's read-only, execute-never 2 MiB block, from the link script's __os_rodata_block (apps/os/sealed-link.patch)."""
+    """The OS image's read-only, execute-never 2 MiB block, from the link script's __os_rodata_block (apps/os/link.patch)."""
     found = [s for s in elf.symbols if s['name'] == '__os_rodata_block']
     assert len(found) == 1 and found[0]['value'] % (1 << 21) == 0, 'missing or misaligned __os_rodata_block'
     return found[0]['value'], found[0]['value'] + (1 << 21)
@@ -76,13 +76,13 @@ def check(image, application=None):
     elf = Elf(image.read_bytes())
     # Returning launchers save mutable image RAM. C++ metadata and linker
     # orphans must not introduce writable sections into the read-only blocks.
-    # The one exception is the sealed session (apps/os/sealed.c): a NOLOAD section last in the RODATA block, written only by
+    # The one exception is the boot record (apps/os/admission.c): a NOLOAD section last in the RODATA block, written only by
     # EL3 with translation off, which EL1 and EL0 map read-only and execute-never.
     RODATA = rodata_block(elf)
-    sealed = [s for name, s in zip(elf.names, elf.sections) if name == '.sealed']
-    assert len(sealed) == 1 and sealed[0][1] == 8 and sealed[0][2] & 3 == 3 and \
-        RODATA[0] <= sealed[0][3] < sealed[0][3] + sealed[0][5] <= RODATA[1], 'the sealed session must be NOLOAD inside RODATA'
-    writable = [s for name, s in zip(elf.names, elf.sections) if s[2] & 3 == 3 and s[5] and s[3] < 0x42000000 and name != '.sealed']
+    record = [s for name, s in zip(elf.names, elf.sections) if name == '.os_boot']
+    assert len(record) == 1 and record[0][1] == 8 and record[0][2] & 3 == 3 and \
+        RODATA[0] <= record[0][3] < record[0][3] + record[0][5] <= RODATA[1], 'the boot record must be NOLOAD inside RODATA'
+    writable = [s for name, s in zip(elf.names, elf.sections) if s[2] & 3 == 3 and s[5] and s[3] < 0x42000000 and name != '.os_boot']
     assert all(RODATA[1] <= s[3] < s[3] + s[5] <= 0x42000000 for s in writable), \
         'allocated writable section outside image RAM'
     defined = [s for s in elf.symbols if s['name'] and s['shndx'] not in (0, 0xfff1)]
@@ -135,7 +135,7 @@ def check(image, application=None):
               **{name: symbol in names_defined for name, symbol in features.items()},
               'build_id': read('a733_smp_build_id').hex(),
               'image_sha256': hashlib.sha256(image.read_bytes()).hexdigest()}
-    service_data = read('os_services')
+    service_data = read('os_task_rows')
     assert len(service_data) % 16 == 0 and len(service_data) >= 7 * 16, 'supervision table geometry'
     services = []
     for offset in range(0, len(service_data), 16):
@@ -180,30 +180,15 @@ def memory_routines(objects, nm, image):
 
 
 def breadcrumb_lifetime(elf):
-    """The public diagnostic header reads only the sealed four-byte lifetime.
-
-    The sealed-session check separately verifies the EL0 read-only mapping
-    and cache publication. This check admits no other sealed-session symbol.
-    """
-    def one(name):
-        found = [s for s in elf.symbols if s['name'] == name and s['shndx'] != 0]
-        assert len(found) == 1, 'breadcrumb lifetime: ambiguous or absent ' + name
-        return found[0]
-    alias, owner = one('os_crumb_lifetime'), one('os_sealed')
+    """The public diagnostic header reads only the four-byte lifetime word, a constant in the read-only block
+    (apps/os/admission.c)."""
+    found = [s for s in elf.symbols if s['name'] == 'os_crumb_lifetime' and s['shndx'] != 0]
+    assert len(found) == 1, 'breadcrumb lifetime: ambiguous or absent os_crumb_lifetime'
+    word = found[0]
     RODATA = rodata_block(elf)
-    offset_header = Path(__file__).resolve().parents[1] / 'apps/os/sealed-lifetime.h'
-    offset = int(re.search(r'#define OS_SEALED_LIFETIME_OFFSET (\d+)', offset_header.read_text()).group(1))
-    sections = [(i, s) for i, (name, s) in enumerate(zip(elf.names, elf.sections)) if name == '.sealed']
-    assert len(sections) == 1, 'breadcrumb lifetime: ambiguous sealed section'
-    index, section = sections[0]
-    assert alias['bind'] == owner['bind'] == 1 and alias['type'] == owner['type'] == 1 and \
-        alias['size'] == 4 and alias['shndx'] == owner['shndx'] == index and \
-        alias['value'] == owner['value'] + offset and alias['value'] % 4 == 0 and \
-        owner['value'] <= alias['value'] < alias['value'] + 4 <= owner['value'] + owner['size'] and \
-        section[1] == 8 and section[2] & 7 == 3 and \
-        RODATA[0] <= section[3] <= owner['value'] and \
-        owner['value'] + owner['size'] <= section[3] + section[5] <= RODATA[1], \
-        'breadcrumb lifetime: alias must name only the sealed lifetime word'
+    assert word['bind'] == 1 and word['type'] == 1 and word['size'] == 4 and word['value'] % 4 == 0 and \
+        RODATA[0] <= word['value'] < word['value'] + 4 <= RODATA[1], \
+        'breadcrumb lifetime: the word must be four read-only bytes'
     return 'os_crumb_lifetime'
 
 

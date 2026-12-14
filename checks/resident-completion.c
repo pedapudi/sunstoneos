@@ -44,7 +44,7 @@ const struct os_session *os_session_admitted(void)
 #undef EVERY
     return &s;
 }
-const struct os_service os_services[OS_SERVICES]={
+const struct os_task_row os_task_rows[OS_TASKS]={
     {"pmic",1000000},{"usb0",1000000},{"typec",1000000},
     {"power",1000000},{"usb2",1000000},{"application",1000000},OS_SERVICE_TABLE};
 /* Every image links the GPU queue; with no GPU fault and no waiting recognizer its state is idle (0). */
@@ -63,7 +63,7 @@ static void task(void *argument)
         assert(board_resident_renew(&ticks,4*24000000)==1);
         assert(!reloads&&!deadline_requests&&!policy_writes);return;
     }
-    for(unsigned i=0;i<OS_SERVICES;++i)board_service_progress(i);
+    for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==1);
     assert(policy_word==!STOPS&&policy_writes==(unsigned)!STOPS);
     finished=1;succeeded=mode!=2;
@@ -83,7 +83,7 @@ static void task(void *argument)
     else{
         assert(result==1&&!deadline_requests);
         host_advance_us(1000000);ticks=host_counter();
-        for(unsigned i=0;i<OS_SERVICES;++i)board_service_progress(i);
+        for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
         assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==before+1);
     }
 }

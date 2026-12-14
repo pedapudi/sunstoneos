@@ -8,9 +8,6 @@
 #include "a733_smp_placement.h"
 #include "sunstone_stack_callbacks.h"
 #include "../board/application.h"
-#ifdef SUNSTONE_A733_OS_USB_JPEG
-#include "../jpeg/a733_jpeg_application.h"
-#endif
 
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
 #include "sunstone_task_capacity.h"
@@ -41,8 +38,7 @@ int os_scheduler_tasks_prepare(void)
     return ss_kernel_admit_owner_tasks(count);
 }
 #endif
-/* One record for each PCK consumer in this image. USB2 and NPU take their
- * records only when the session grants them. */
+/* One record for each PCK consumer in this image (the client numbers are the board's, include/a733_board.h). */
 static struct a733_gpu_resource_client pck_clients[
     3 /* USB2, NPU, G2D */
     +1
@@ -50,9 +46,6 @@ static struct a733_gpu_resource_client pck_clients[
     +1
 #endif
 #ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
-    +1
-#endif
-#ifdef SUNSTONE_A733_OS_USB_JPEG
     +1
 #endif
 ];
@@ -72,21 +65,13 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
     struct a733_rail_holder *rail_holders,unsigned rail_holder_count,
     struct a733_clock_holder *clock_holders,unsigned clock_holder_count)
 {
-    const struct os_session *session=os_session_admitted();
-    if(!session)return 0;
     SS_STACK_ARRAY(os_applications.task_privileged,os_applications,task_privileged);
     SS_STACK_ARRAY(os_applications.pins,os_applications,pins);
     SS_STACK_ARRAY(os_applications.start,os_applications,start);
     size_t count=0;
-    if(a733_board_host_workload(session->board.workload))pck_clients[count++].id=session->board.pck_client;
-    if(session->granted&OS_GRANT_NPU)pck_clients[count++].id=session->npu.pck_client;
+    pck_clients[count++].id=A733_BOARD_USB2_PCK_CLIENT;
+    pck_clients[count++].id=A733_BOARD_NPU_PCK_CLIENT;
     pck_clients[count++].id=OS_GPU_CLIENT;
-#ifdef SUNSTONE_A733_OS_USB_JPEG
-    size_t bytes=0;
-    const struct a733_jpeg_session *jpeg=os_session_extent(board_session_sealed(),SS_EXTENT_JPEG,&bytes);
-    if(!jpeg || bytes!=sizeof(*jpeg) || jpeg->pck_client>UINT32_MAX)return 0;
-    pck_clients[count++].id=(unsigned)jpeg->pck_client;
-#endif
     register_media_pck(OS_PCK_G2D,&count);
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
     register_media_pck(OS_PCK_VIDEO_DECODE,&count);
@@ -102,7 +87,7 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
 #define ENTRY_(name, suffix) name##suffix
 #define ENTRY(name, suffix) ENTRY_(name, suffix)
 extern void ENTRY(SUNSTONE_APPLICATION_ENTRY, _init)(void) __attribute__((weak));
-extern void ENTRY(SUNSTONE_APPLICATION_ENTRY, _main)(const struct ss_grant *);
+extern void ENTRY(SUNSTONE_APPLICATION_ENTRY, _main)(void);
 const struct ss_application ss_application = {SUNSTONE_APPLICATION_NAME, ENTRY(SUNSTONE_APPLICATION_ENTRY, _init),
                                               ENTRY(SUNSTONE_APPLICATION_ENTRY, _main)};
 #define APPLICATION_ROW SUNSTONE_APPLICATION_NAME
@@ -132,10 +117,10 @@ const unsigned os_application_count=sizeof(os_applications)/sizeof(os_applicatio
 #ifdef SUNSTONE_SYSINFO_LOG
 #include "sunstone_log_owner.h"
 /* The sealed prefix holds both startup markers, the stage-2 handoff milestone and the name of every linked start hook. */
-#define LOG_START_WORDS(name, prefix, start, with, owners) with(+ SS_LOG_RECORD_WORDS(sizeof(name)-1))
+#define LOG_START_WORDS(NAME, name, prefix, start, with, owners, class) with(+ SS_LOG_RECORD_WORDS(sizeof(name)-1))
 uint64_t os_log_boot_words[SS_LOG_RECORD_WORDS(sizeof(OS_LOG_START)-1) + SS_LOG_RECORD_WORDS(sizeof(OS_LOG_READY)-1)
                            + SS_LOG_RECORD_WORDS(OS_LOG_MILESTONE_BYTES)
-                           OS_START_ROWS(LOG_START_WORDS)
+                           OS_SERVICE_ROWS(LOG_START_WORDS)
 #ifdef SUNSTONE_APPLICATION_ENTRY
                            + SS_LOG_RECORD_WORDS(sizeof(SUNSTONE_APPLICATION_NAME)-1)
 #endif
@@ -150,11 +135,11 @@ const size_t os_log_boot_capacity = sizeof(os_log_boot_words) / sizeof(os_log_bo
 #pragma weak ss_log_image_storage
 SS_LOG_STORAGE(SUNSTONE_LOG_BYTES_PER_CORE);
 #endif
-__attribute__((used,retain)) const struct os_service os_services[OS_SERVICES] = {
+__attribute__((used,retain)) const struct os_task_row os_task_rows[OS_TASKS] = {
     {"board-pmic",1000000},{"board-usb0",1000000},{"board-typec",1000000},
     {"board-power",1000000},{"board-usb2",1000000},
     {APPLICATION_ROW,0},      /* the window is os_application_window_us (ss_progress_window) */
-    OS_SERVICE_TABLE
+    OS_TASK_TABLE
 };
 extern void board_host_irq(void);
 #ifdef SUNSTONE_A733_HW_FACTS
@@ -188,8 +173,7 @@ const struct a733_irq_route a733_irq_routes[] = {
      * the same core. */
     {35,A733_SMP_NETWORK_CORE,0xd8,os_bluetooth_irq},
     /* Every linked service's line is routed here, and each owner enables its line at start or at open. A line whose owner
-     * never starts stays quiet: its controller is unpowered or held in reset until the owner starts it, as for a device that
-     * a session does not grant. The radio module's line goes to the radio owner's core (A733_SMP_NETWORK_CORE), where
+     * never starts stays quiet: its controller is unpowered or held in reset until the owner starts it. The radio module's line goes to the radio owner's core (A733_SMP_NETWORK_CORE), where
      * a733_radio_events_begin requires it. */
 #ifdef SUNSTONE_A733_RADIO_IRQ
     {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},
@@ -198,8 +182,7 @@ const struct a733_irq_route a733_irq_routes[] = {
      * (apps/os/ce.c) runs on core 0, where a733_ce_events_begin requires the route. Secure INTID 201 stays
      * permanently masked. */
     {200,0,0xd8,os_ce_irq},
-    /* DMA0's one line, to the pool's owner: the I2S stream's when the session grants it, which then also serves the
-     * RAM-copy channels, the RAM-copy service's otherwise (os_dma0_irq). The hardware-facts probe takes the line
+    /* DMA0's one line, to the pool's owner (os_dma0_irq). The hardware-facts probe takes the line
      * itself. */
 #ifndef SUNSTONE_A733_HW_FACTS
     {143,0,0xd8,os_dma0_irq},
@@ -237,10 +220,7 @@ const struct a733_irq_route a733_irq_routes[] = {
 #ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
     {80,0,0xd8,os_video_encode_irq},
 #endif
-    /* The USB0 device controller (udc, GIC_SPI 156) in every image: its owner (apps/os/usb0-wait.h) enables it when the
-     * session grants USB0. The returning lifetime refuses USB0 (apps/os/grants.c), so there the MUSB stays as the boot
-     * ROM's FEL service left it, enabled and possibly asserted; the CPU return keeps that line's enable and pending bits
-     * as the ROM device's state (apps/os/cpu-return-spi.c, rom_held). */
+    /* The USB0 device controller (udc, GIC_SPI 156) in every image: its owner (apps/os/usb0-wait.h) enables it. */
     {188,0,0xd8,os_usb0_irq},
 #ifdef SUNSTONE_A733_HW_FACTS
     {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},

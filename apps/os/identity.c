@@ -1,41 +1,27 @@
-/* EL3 publishes application inputs before CPU mappings take effect. For a radio workload it also reads the four chip-ID
- * words and publishes the radio profile span, as the board image does for its
- * radio workloads: the radio profile at 0x43000000 and the firmware from
- * 0x43010000, which the Bluetooth controller shares with the station. Cached
- * start.S clears BSS before this hook, so the records below keep their values. */
+/* EL3, before CPU mappings take effect: the chip's four SID words, which the radio owner derives the module's
+ * addresses from. EL1 cannot read the SID block, so EL3 reads the words once and publishes the copy. Cached start.S
+ * clears BSS before this hook, so the record below keeps its value. */
 #include "os.h"
 #include "../board/identity.h"
-#include "../board/session.h"
 #include "a733_cpu_coherence.h"
 #include "a733_mmio.h"
 #include "boot.h"
-#include "application.h"
 static struct board_radio_chip_id identity;
 static unsigned attempted;
 int board_identity_prepare(uint64_t deadline)
 {
     if(attempted)return 0;
     attempted=1;
-    const struct a733_board_session *s=board_session_snapshot();
     uint64_t el,sctlr;
     __asm__ volatile("mrs %0, CurrentEL\n mrs %1, sctlr_el3":"=r"(el),"=r"(sctlr));
-    if(el!=12||(sctlr&5)||!a733_board_session_valid(s,a733_smp_counter())||!os_workload_valid(s->workload))return 0;
-    /* The host wrote the session's inputs over FEL; their placement was checked by the session decode in EL3 admission. */
-    unsigned inputs=0;const struct ss_input_fact *in=os_session_inputs(&inputs);
-    for(unsigned i=0;i<inputs;++i)
-        if(a733_cpu_coherence_publish(in[i].address,in[i].bytes,deadline)!=1)return 0;
-    /* Only the radio owner reads the profile span and the chip ID; any other session leaves them unread. */
-    if(!os_radio_workload(s->workload))return 1;
-    if(a733_cpu_coherence_publish(s->radio_profile_address,s->radio_profile_bytes,deadline)!=1||
-       a733_cpu_coherence_publish(0x43010000,0xf0000,deadline)!=1)return 0;
-    /* The session binds secure SID ownership and exclusion evidence. These
-     * four read-only words are the entire admitted access. */
+    if(el!=12||(sctlr&5))return 0;
     for(unsigned i=0;i<4;++i){
         a733_mmio_dsb_sy();
         identity.words[i]=a733_mmio_read32(0x03006200+4*i);
     }
     a733_mmio_dsb_sy();
-    identity.secure_read_record=s->sid_authority;
+    /* Nonzero marks the words as read. */
+    identity.secure_read_record=1;
     if(a733_cpu_coherence_publish((uintptr_t)&identity,sizeof(identity),deadline)==1)return 1;
     identity.secure_read_record=0;return 0;
 }

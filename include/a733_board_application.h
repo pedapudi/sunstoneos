@@ -25,39 +25,29 @@
  * A supervising task renews the watchdog while every listed service makes
  * progress. Only the OS image admits it (A733_BOARD_ADMITS_RESIDENT). */
 #define A733_BOARD_RESIDENT_CONTRACT_MAGIC UINT64_C(0x4153373342524332)
-/* The lifetime that EL3 admission verified from the contract magic. Zero
- * before admission. The returning lifetime runs under the host-armed WDT0 and
- * returns to the ROM after its application (apps/os/cpu-return.c). */
+/* The lifetimes of the board images. The OS image has one, run until stopped, whose word is the resident one
+ * (apps/os/admission.c); the returning word remains for the stop path's code that still tests it. */
 enum a733_lifetime { A733_LIFETIME_SUPERVISED=1, A733_LIFETIME_RESIDENT=2, A733_LIFETIME_RETURN=3 };
-/* The OS image's EL3 lifetime word (EL3 monitor memory) and the EL3 result
- * record's magic for that lifetime (apps/os/admission.c). */
 extern unsigned a733_smp_lifetime;
 uint64_t a733_smp_result_magic(void);
-/* The integrated OS image (apps/os) extends the board session to
- * A733_OS_SESSION_BYTES and has its own contract and result magic numbers
- * for each lifetime. The stage-2 loader produces only the resident contract;
- * the runner's launcher only the returning one. */
-#define A733_OS_SESSION_MAGIC UINT64_C(0x415337334f534131)
+/* The integrated OS image (apps/os) has one contract magic and one result magic (platform/a733-smp-cached/boot.h gives
+ * the contract's layout; apps/os/admission.c the terms). The contract carries everything the OS is told at its start:
+ * there is no session behind it. */
 #define A733_OS_CONTRACT_MAGIC UINT64_C(0x415337334f534331)
 #define A733_OS_RESULT_MAGIC UINT64_C(0x415337334f535231)
+/* The stage-2 loader's names until it writes the OS contract above (boot/a733/stage2/loader.c). */
 #define A733_OS_RESIDENT_CONTRACT_MAGIC UINT64_C(0x415337334f524331)
 #define A733_OS_RESIDENT_RESULT_MAGIC UINT64_C(0x415337334f525231)
-#define A733_OS_RETURN_CONTRACT_MAGIC UINT64_C(0x415337334f544331)
-#define A733_OS_RETURN_RESULT_MAGIC UINT64_C(0x415337334f545231)
-#define A733_OS_SESSION_BYTES 808u
-/* The session lifetime: the time from the launcher arming the board to the diagnostic deadline. An OS
- * session carries it in lifetime_seconds, which tools/session.py writes (tools/session_lifetime.py), so one
- * OS image runs sessions of different lifetimes. The other board images compile a fixed lifetime,
- * A733_BOARD_SUPERVISED_SECONDS, and require that field to be zero.
- * lifetime_seconds is a uint32_t in the board prefix. */
+/* The session lifetime of the standalone board images: the time from the launcher arming the board to the diagnostic
+ * deadline, compiled in as A733_BOARD_SUPERVISED_SECONDS. */
 #define A733_BOARD_LIFETIME_MAX_SECONDS UINT32_MAX
 #ifndef A733_BOARD_STARTUP_SECONDS
 #define A733_BOARD_STARTUP_SECONDS 1u
 #endif
-#ifndef SUNSTONE_A733_OS
 #ifndef A733_BOARD_SUPERVISED_SECONDS
 #define A733_BOARD_SUPERVISED_SECONDS 60u
 #endif
+#ifndef SUNSTONE_A733_OS
 #if A733_BOARD_SUPERVISED_SECONDS < 2 || A733_BOARD_SUPERVISED_SECONDS > A733_BOARD_LIFETIME_MAX_SECONDS
 #error The session lifetime must fit the unsigned 32-bit seconds field and outlast startup
 #endif
@@ -109,13 +99,7 @@ _Static_assert(offsetof(struct a733_board_session,usb_topology)==404,"sealed USB
 _Static_assert(offsetof(struct a733_board_session,lifetime_seconds)==156,"session lifetime offset");
 /* The session lifetime in seconds (see A733_BOARD_LIFETIME_MAX_SECONDS above). */
 static inline uint32_t a733_board_session_seconds(const struct a733_board_session *s)
-{
-#ifdef SUNSTONE_A733_OS
-    return s->lifetime_seconds;
-#else
-    (void)s;return A733_BOARD_SUPERVISED_SECONDS;
-#endif
-}
+{(void)s;return A733_BOARD_SUPERVISED_SECONDS;}
 int a733_board_session_valid(const struct a733_board_session *,uint64_t now_ticks);
 int a733_board_contract_valid(const struct a733_smp_contract *,
     const struct a733_board_session *,const uint8_t build_id[32],uint64_t now_ticks);

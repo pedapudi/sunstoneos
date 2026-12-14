@@ -1,6 +1,6 @@
-/* Resident service supervision. Active owners report actual bounded progress.
+/* Service startup and supervision. Active owners report actual bounded progress.
  * A registered blocked owner may instead supply a certificate for its next
- * precise wait and an absolute operation budget within the admitted session.
+ * precise wait and an absolute operation budget.
  * The supervisor accepts only that real wait and a bounded observation period
  * after wake. A failed wait, expired budget or stale active record stops
  * watchdog renewal. */
@@ -12,29 +12,39 @@
 #include "a733_fault.h"
 #endif
 uint64_t a733_smp_counter(void);
-/* The absolute runtime deadline (apps/board/main.c). The sealed session's
- * board prefix has zero time fields and cannot bound a wait. */
-uint64_t board_runtime_deadline_us(void);
+/* Optional services (apps/os/os.h). The state of each: 0 closed, 1 opened and coming up, 2 running, 3 failed. A core
+ * service is running from boot: its start entry already ran, and its failure failed the boot. */
+static atomic_uint service_state[OS_SERVICE_COUNT];
+/* The tasks an open wakes: the USB host has three (Type-C, port power, USB2). Written before the scheduler starts. */
+#define SERVICE_OWNERS 3u
+static TaskHandle_t service_owner[OS_SERVICE_COUNT][SERVICE_OWNERS];
+static const uint8_t service_class[OS_SERVICE_COUNT]=OS_SERVICE_CLASSES;
+/* A service whose tasks the supervisor watches: a core service, or an optional one that is coming up or running. One
+ * that failed its open has no hardware to serve, and its tasks owe no reports. */
+static int service_watched(unsigned service)
+{
+    if(service>=OS_SERVICE_COUNT||service_class[service]==OS_CORE)return 1;
+    const unsigned state=atomic_load_explicit(&service_state[service],memory_order_acquire);
+    return state==1||state==2;
+}
 /* Windows bound active work and the interval from a wake to its checked
  * result. They are configuration, not board measurements of worst latency. */
-static atomic_uint_fast64_t seen[OS_SERVICES];
-static _Atomic(TaskHandle_t) blocked_owner[OS_SERVICES];
+static atomic_uint_fast64_t seen[OS_TASKS];
+static _Atomic(TaskHandle_t) blocked_owner[OS_TASKS];
 /* Protected by the kernel critical section, including paired publication. */
-static struct { uint64_t deadline,sequence; } blocked[OS_SERVICES];
+static struct { uint64_t deadline,sequence; } blocked[OS_TASKS];
 int board_service_deadline_register(unsigned service)
 {
-    if(service>=OS_SERVICES||!sunstone_deadline_register())return 0;
+    if(service>=OS_TASKS||!sunstone_deadline_register())return 0;
     TaskHandle_t self=xTaskGetCurrentTaskHandle(),empty=NULL;
     return atomic_compare_exchange_strong_explicit(&blocked_owner[service],&empty,self,
         memory_order_release,memory_order_relaxed)||empty==self;
 }
 int board_service_blocked_until(unsigned service,uint64_t deadline)
 {
-    if(service>=OS_SERVICES)return 0;
+    if(service>=OS_TASKS)return 0;
     TaskHandle_t owner=atomic_load_explicit(&blocked_owner[service],memory_order_acquire);
-    const struct os_session *session=os_session_admitted();
-    if(!owner||owner!=xTaskGetCurrentTaskHandle()||!session||
-       deadline>board_runtime_deadline_us()||deadline<=a733_smp_counter()/24)return 0;
+    if(!owner||owner!=xTaskGetCurrentTaskHandle()||deadline<=a733_smp_counter()/24)return 0;
     /* The caller is the owner, so its slot comes from its task-local pointer, before the lock. */
     const struct sunstone_deadline_slot *slot=sunstone_deadline_self_slot();
     taskENTER_CRITICAL();
@@ -45,20 +55,19 @@ int board_service_blocked_until(unsigned service,uint64_t deadline)
 }
 /* A wait's certificate (board_service_blocked_until) for an owner that sleeps until wait_end: it wakes there and has
  * its service's window to report, so the operation cutoff is wait_end plus the window, never past cutoff (the caller's
- * own budget or end, which stays hard) or the session's end. A cutoff at wait_end itself would make every expiring wait
+ * own budget or end, which stays hard). A cutoff at wait_end itself would make every expiring wait
  * stale until the owner's next report (resident runs 1797185989290152909-59eef3f7, 1797186464093981957-8017fdc1). */
 int board_service_blocked_wait(unsigned service,uint64_t wait_end,uint64_t cutoff)
 {
-    if(service>=OS_SERVICES)return 0;
-    const uint64_t window=service==OS_SERVICE_APPLICATION?os_application_window_us:os_services[service].window_us;
-    const uint64_t limit=wait_end>UINT64_MAX-window?UINT64_MAX:wait_end+window,end=board_runtime_deadline_us();
-    if(cutoff>end)cutoff=end;
+    if(service>=OS_TASKS)return 0;
+    const uint64_t window=service==OS_TASK_APPLICATION?os_application_window_us:os_task_rows[service].window_us;
+    const uint64_t limit=wait_end>UINT64_MAX-window?UINT64_MAX:wait_end+window;
     return board_service_blocked_until(service,limit<cutoff?limit:cutoff);
 }
 void board_service_progress(unsigned service)
 {
     /* Zero means never; the counter is nonzero once the image runs. */
-    if(service<OS_SERVICES){
+    if(service<OS_TASKS){
         TaskHandle_t owner=atomic_load_explicit(&blocked_owner[service],memory_order_acquire);
         if(owner){
             /* An unrelated task cannot disguise a stalled admitted owner. */
@@ -82,36 +91,25 @@ static uint64_t stale_age_us;
 static int services_watched(uint64_t now,unsigned *first,unsigned watched)
 {
     int pending=0;
-    /* The supervisor is the sole reader. The admitted session is sealed for
-     * this boot; derive its task set once, outside the steady renewal path.
-     * Board service IDs 2..4 are Type-C, power and USB2 (start.c asserts them). */
-    static unsigned required;
-    if(!required){
-        const struct os_session *session=os_session_admitted();
-        if(!session){*first=OS_SERVICE_APPLICATION;return 0;}
-        required=(1u<<OS_SERVICES)-1;
-        if(!a733_board_host_workload(session->board.workload))
-            required&=~((1u<<2)|(1u<<3)|(1u<<4));
-        /* A service the session does not grant has no task and reports nothing (the grant of each supervised task is
-         * declared in apps/os/os-services.h). */
-        static const unsigned needs[OS_SERVICES]=OS_SERVICE_GRANTS;
-        for(unsigned i=0;i<OS_SERVICES;++i)if(needs[i]&&(session->granted&needs[i])!=needs[i])required&=~(1u<<i);
-    }
-    for(unsigned i=0;i<OS_SERVICES;++i){
-        /* main.c creates these three tasks only for host workloads. Keep
-         * their stable service IDs without demanding reports from absent tasks. */
+    /* A task reports once its service has started: an optional service's tasks wait for its first open and report
+     * nothing before it (apps/os/os-services.h names the service of each supervised task). */
+    static const uint8_t follows[OS_TASKS]=OS_TASK_SERVICES;
+    unsigned required=0;
+    for(unsigned i=0;i<OS_TASKS;++i)
+        if(service_watched(follows[i]))required|=1u<<i;
+    for(unsigned i=0;i<OS_TASKS;++i){
         if(!(required&watched&(1u<<i)))continue;
-        if(i==OS_SERVICE_APPLICATION&&(!ss_application.main||os_application_finished()))continue;
-        const uint64_t window=i==OS_SERVICE_APPLICATION?os_application_window_us:os_services[i].window_us;
+        if(i==OS_TASK_APPLICATION&&(!ss_application.main||os_application_finished()))continue;
+        const uint64_t window=i==OS_TASK_APPLICATION?os_application_window_us:os_task_rows[i].window_us;
         /* The finite caller publishes only after actual local stop. Its
          * suspended terminal state needs no artificial heartbeat. */
-        if(i==OS_SERVICE_NPU&&os_npu_complete())continue;
+        if(i==OS_TASK_NPU&&os_npu_complete())continue;
         TaskHandle_t owner=atomic_load_explicit(&blocked_owner[i],memory_order_acquire);
         if(owner){
             /* A service's owner never changes once set, and a slot never changes owner once bound, so the owner's
              * slot is found once, by a scan outside the lock; every caller that fills the cache stores the same
              * value. Under the lock only the record and the blocked state are read, as a pair. */
-            static _Atomic(const struct sunstone_deadline_slot *) owner_slot[OS_SERVICES];
+            static _Atomic(const struct sunstone_deadline_slot *) owner_slot[OS_TASKS];
             const struct sunstone_deadline_slot *slot=atomic_load_explicit(&owner_slot[i],memory_order_relaxed);
             if(!slot){
                 slot=sunstone_deadline_owner_slot(owner);
@@ -145,9 +143,9 @@ static int services_watched(uint64_t now,unsigned *first,unsigned watched)
     }
     return pending?-1:1;
 }
-/* Every required service (the session's set). */
+/* Every task of a started service. */
 static int services_state(uint64_t now,unsigned *first){return services_watched(now,first,~0u);}
-/* The application's supervision window (ss_progress_window); its row of os_services names it. */
+/* The application's supervision window (ss_progress_window); its row of os_task_rows names it. */
 uint64_t os_application_window_us=1000000;
 int os_services_healthy(uint64_t now)
 {unsigned first;return services_state(now,&first);}
@@ -162,22 +160,17 @@ static uint64_t stop_detail;
 __attribute__((used,retain)) const uint64_t os_resident_test_profile[3]={
     UINT64_C(0x3154534554525353),2,0x6004};
 #endif
-/* Whether completion ends a resident session: always in the stop-on-finish
- * diagnostic, otherwise when the session bounds the application's run (its
- * run description's run time, so the application has a finish time). A
- * bounded session is a bench card boot: its end resets the board, and the
- * card gate returns it to FEL. An unbounded session, a production card boot,
- * continues supervising after completion. The finish time is published before
- * the application starts and never changes. */
+/* Whether the application's finish stops the OS: only in the stop-on-finish diagnostic. Otherwise the OS keeps serving
+ * after its application finishes, as it does without one, until it is told to stop (`reboot`, `reboot usb`, `halt`). */
 static int stops_on_finish(void)
 {
 #ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
     return 1;
 #else
-    return os_application_finish_by_us()!=0;
+    return 0;
 #endif
 }
-/* A bounded session ends through the stop routine (D2), so a renewal that stops is never its completion: a board_live
+/* A stop-on-finish boot ends through the stop routine, so a renewal that stops is never its completion: a board_live
  * refusal, which bypasses renewal, records 0xfff when no selected service has gone stale. */
 static uint64_t resident_stop_detail(void)
 {
@@ -192,24 +185,11 @@ static uint64_t resident_stop_detail(void)
 uint64_t board_resident_stop_detail(void)
 {
     unsigned gpu=os_gpu_queue_state();
-    if(gpu==2||(gpu==1&&stop_detail==OS_SERVICE_APPLICATION+1))
+    if(gpu==2||(gpu==1&&stop_detail==OS_TASK_APPLICATION+1))
         return OS_STOP_DETAIL_GPU_LOSS;
     return resident_stop_detail();
 }
-#include "sunstone_session.h"
-const struct ss_run_fact *os_session_run(void);
 int os_watchdog_policy(void *supervisor,int running);
-/* A session with no end: no run time in its run description (and not the stop-on-finish diagnostic). Read from the
- * sealed session, so it holds from the first supervisor pass, before the application publishes its finish time. */
-static int serves_indefinitely(void)
-{
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-    return 0;
-#else
-    const struct ss_run_fact *run=os_session_run();
-    return !run||!run->run_us;
-#endif
-}
 
 struct board_radio;
 struct board_radio *os_board_radio(void) __attribute__((weak));
@@ -220,8 +200,8 @@ uint32_t board_radio_state(const struct board_radio *) __attribute__((weak));
  * milliseconds, saturated, in bits 27:0. */
 uint64_t board_resident_stop_record(void)
 {
-    const uint64_t service=stop_detail?stop_detail-1:OS_SERVICES;
-    const uint32_t value=(service==OS_SERVICE_RADIO||service==OS_SERVICE_NETWORK)&&os_board_radio&&board_radio_state?
+    const uint64_t service=stop_detail?stop_detail-1:OS_TASKS;
+    const uint32_t value=(service==OS_TASK_RADIO||service==OS_TASK_NETWORK)&&os_board_radio&&board_radio_state?
         board_radio_state(os_board_radio()):0;
     const uint64_t ms=stale_age_us/1000;
     return value|(uint64_t)((uint32_t)(stale_reason&15u)<<28|(uint32_t)(ms<0xfffffffu?ms:0xfffffffu))<<32;
@@ -250,41 +230,80 @@ extern int os_stop_deadline_request(void) __attribute__((weak));
 int board_resident_renew(void *supervisor,uint64_t first_expiry)
 {
     const uint64_t ticks=a733_smp_counter(),now=ticks/24;
-    unsigned first=OS_SERVICES;
+    unsigned first=OS_TASKS;
     const int r=renew(supervisor,now,~0u,&first);
     /* Services start after the supervisor's first pass. Until each has
      * reported once, renewal waits and the loader's first expiry bounds
      * startup. Records never return to zero, so this precedes any renewal. */
     if(r<0&&ticks<first_expiry)return 1;
-    if(r!=1){if(first<OS_SERVICES)stop_detail=first+1;return 0;}
-    /* Every service the session granted has reported, USB0's console among them, so the host can reach this OS: from
-     * here a session with no end is serving, and a hang of it boots the card again instead of entering FEL
-     * (docs/designs/card-boot.md, rule 3). A bounded session's hang keeps the warm path to FEL and its record. */
-    if(serves_indefinitely()&&os_watchdog_policy(supervisor,1)!=1)return 0;
-    /* A bounded session (its application has a finish time) ends through the stop routine (power-plan D2), once the
-     * selected services report: when its application finishes, or one application window before the finish time, so
-     * the application, told by ss_stop_requested, finishes inside the window it declared before the finish time fails
-     * it; at the finish time itself when the run is no longer than the window, so the run is not cut short before it
-     * starts. The finish time is published as the run starts (apps/os/application.c), which this pass first sees within
-     * one supervisor period. */
-    static uint64_t run_seen;
-    const uint64_t finish=os_application_finish_by_us(),window=os_application_window_us;
-    if(finish&&!run_seen)run_seen=now;
-    const uint64_t stop_at=!finish?0:finish>window&&finish-window>run_seen?finish-window:finish;
-    if(stops_on_finish()&&(os_application_succeeded()||(stop_at&&now>=stop_at))&&os_stop_deadline_request)
-        (void)os_stop_deadline_request();
+    if(r!=1){if(first<OS_TASKS)stop_detail=first+1;return 0;}
+    /* Every started service has reported, USB0's console among them, so the host can reach this OS. From here a card
+     * boot is serving, and a hang of it boots the card again instead of entering FEL (docs/designs/card-boot.md,
+     * rule 3). A bench boot's hang keeps the path to FEL, where the runner is, and its record. */
+    if(os_watchdog_policy(supervisor,1)!=1)return 0;
+    if(stops_on_finish()&&os_application_succeeded()&&os_stop_deadline_request)(void)os_stop_deadline_request();
     return 1;
 }
 /* Supervising task only, in a halt's quiet state (apps/os/cpu-return.c): the owners a halt keeps are the PMIC, USB0 and
  * thermal monitoring; every other service has stopped and reports nothing. Renewal follows those three exactly as
  * board_resident_renew follows the session's set, so a halted board whose USB0 or thermal owner stops is reset. */
 /* BOARD_SERVICE_PMIC and BOARD_SERVICE_USB0 (apps/board/application.h, checked by apps/os/start.c), and thermal. */
-#define HALT_SERVICES ((1u<<0)|(1u<<1)|(1u<<OS_SERVICE_THERMAL))
+#define HALT_SERVICES ((1u<<0)|(1u<<1)|(1u<<OS_TASK_THERMAL))
 int board_resident_halt_renew(void *supervisor)
 {
-    unsigned first=OS_SERVICES;
+    unsigned first=OS_TASKS;
     const int r=renew(supervisor,a733_smp_counter()/24,
         HALT_SERVICES,&first);
-    if(r!=1){if(first<OS_SERVICES)stop_detail=first+1;return 0;}
+    if(r!=1){if(first<OS_TASKS)stop_detail=first+1;return 0;}
     return 1;
 }
+
+/* The supervised tasks of each service start their windows at its open: the open is their first report. */
+static void service_opened(enum os_service service)
+{
+    static const uint8_t follows[OS_TASKS]=OS_TASK_SERVICES;
+    const uint64_t now=a733_smp_counter()/24|1;
+    for(unsigned i=0;i<OS_TASKS;++i)if(follows[i]==service){
+        uint64_t never=0;
+        (void)atomic_compare_exchange_strong_explicit(&seen[i],&never,now,memory_order_release,memory_order_relaxed);
+    }
+}
+int os_service_started(enum os_service service)
+{
+    return service<OS_SERVICE_COUNT&&(service_class[service]==OS_CORE||
+        atomic_load_explicit(&service_state[service],memory_order_acquire)!=0);
+}
+int os_service_running(enum os_service service)
+{
+    return service<OS_SERVICE_COUNT&&(service_class[service]==OS_CORE||
+        atomic_load_explicit(&service_state[service],memory_order_acquire)==2);
+}
+void os_service_owner(enum os_service service,TaskHandle_t task)
+{
+    if(service>=OS_SERVICE_COUNT)return;
+    for(unsigned i=0;i<SERVICE_OWNERS;++i)if(!service_owner[service][i]){service_owner[service][i]=task;return;}
+}
+int os_service_open(enum os_service service)
+{
+    if(service>=OS_SERVICE_COUNT)return -1;
+    if(service_class[service]==OS_CORE)return 1;
+    unsigned state=0;
+    if(atomic_compare_exchange_strong_explicit(&service_state[service],&state,1,memory_order_acq_rel,memory_order_acquire)){
+        service_opened(service);
+        for(unsigned i=0;i<SERVICE_OWNERS;++i)if(service_owner[service][i])xTaskNotifyGive(service_owner[service][i]);
+        state=1;
+    }
+    return state==2?1:state==3?-1:0;
+}
+void os_service_await(enum os_service service)
+{
+    while(!os_service_started(service))(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+}
+static void service_publish(enum os_service service,unsigned state)
+{
+    if(service>=OS_SERVICE_COUNT||service_class[service]==OS_CORE)return;
+    atomic_store_explicit(&service_state[service],state,memory_order_release);
+    if(state==2)service_opened(service);
+}
+void os_service_ready(enum os_service service){service_publish(service,2);}
+void os_service_absent(enum os_service service){service_publish(service,3);}

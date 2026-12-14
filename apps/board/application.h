@@ -32,9 +32,12 @@ _Static_assert(offsetof(struct board_radio_profile,platform)==184 &&
     offsetof(struct board_radio_profile,startup_deadline_us)==1288 &&
     offsetof(struct board_radio_profile,client_deadline_us)==1320,"offline relative-profile fields");
 struct board_application {
+#ifndef SUNSTONE_A733_OS
+    /* The OS image has no session: its board facts are include/a733_board.h and its boot record apps/os/os-boot.h. */
     struct a733_board_session session;
 #ifdef SUNSTONE_BOARD_SUPERVISED
     struct a733_board_session admitted_session;
+#endif
 #endif
     struct a733_typec_native typec;
     struct a733_usb2_native host;
@@ -100,24 +103,15 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry);
 uint64_t board_resident_stop_detail(void);
 /* The failure record of a refused renewal (apps/os/services.c): value in bits 31:0, caller in bits 63:32. */
 uint64_t board_resident_stop_record(void);
-/* The OS image admits both lifetimes (apps/os/admission.c); EL1 reads the
- * admitted one from the sealed session (apps/os/sealed.c). A supervised
- * session reports no progress: nothing renews its watchdog. */
-unsigned board_session_lifetime(void);
-#define BOARD_RESIDENT() (board_session_lifetime()==A733_LIFETIME_RESIDENT)
-#define BOARD_PROGRESS(service) ((void)(BOARD_RESIDENT()&&(board_service_progress(service),1)))
+/* The OS image's tasks report progress to its supervisor (apps/os/services.c). */
+#define BOARD_PROGRESS(service) board_service_progress(service)
 #else
 #define BOARD_RESIDENT() 0
 #define BOARD_PROGRESS(service) ((void)0)
 #endif
 void board_usb0_task(void *);
 void board_host_task(void *);
-#ifdef SUNSTONE_A733_OS
-/* The OS session selects USB0. Shared startup uses this on A733 and QEMU. */
-int board_usb0_enabled(void);
-#else
 static inline int board_usb0_enabled(void){return 1;}
-#endif
 #ifdef SUNSTONE_BOARD_APPLICATION
 #ifndef SUNSTONE_BOARD_SUPERVISED
 #error Board application hooks require supervised startup

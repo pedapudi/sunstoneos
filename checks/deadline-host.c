@@ -212,8 +212,8 @@ static void runtime_cases(void *unused)
  * Other optional services are not granted. */
 #include "os-services.h"
 #define OS_RENEW_US 1000000u
-struct os_service { const char *name; uint64_t window_us; };
-const struct os_service os_services[OS_SERVICES]={
+struct os_task_row { const char *name; uint64_t window_us; };
+const struct os_task_row os_task_rows[OS_TASKS]={
     {"pmic",1000000},{"usb0",100},{"typec",1000000},{"power",1000000},
     {"usb2",1000000},{"application",1000000},OS_SERVICE_TABLE};
 struct os_session { struct { unsigned workload; uint64_t deadline_us; } board; unsigned granted; };
@@ -264,7 +264,7 @@ static void services_cases(void *unused)
     t1=xTaskGetCurrentTaskHandle();
     assert(host_time_us()==100);
     assert(board_service_deadline_register(1));
-    for(unsigned i=0;i<OS_SERVICES;++i)board_service_progress(i);
+    for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     assert(os_services_healthy(host_time_us())==1);
     assert(!board_service_blocked_until(1,100001)); /* Beyond the runtime deadline. */
     host_run_now(other_task_blocked,NULL);
