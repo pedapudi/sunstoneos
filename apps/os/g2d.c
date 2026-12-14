@@ -1,4 +1,4 @@
-/* G2D 2D engine service (SS_DEVICE_G2D, include/sunstone_g2d.h, docs/g2d-os.md). One owner task on the service mask
+/* G2D 2D engine service (include/sunstone_g2d.h, docs/g2d-os.md). One owner task on the service mask
  * (A733_SMP_SERVICE_MASK) does every register access. Open follows the vendor g2d_open order (g2d.c 569-616, 672-688 in the pinned g2d_rcq source):
  * PCK600 domain 1 through the shared power-domain owner, the G2D and DE_SYS resets deasserted, the module clock set to
  * PERI0_300M undivided with its gate off, the bus gate, the module gate, then g2d_bsp_open's local gates and resets.

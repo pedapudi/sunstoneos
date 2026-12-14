@@ -543,14 +543,14 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
  * as every task the application creates
  * without an affinity. Any task of the application whose affinity includes the service core, this one included, runs at
  * priority 1 at most, below every OS task there: the kernel lowers a higher priority at its creation and at each priority
- * or affinity change (include/os_space.h os_space_placed_priority). affinity is a mask of cores 0 to 7. One core places the main task there, and ss_grant()->worker_cores
+ * or affinity change (include/os_space.h os_space_placed_priority). affinity is a mask of cores 0 to 7. One core places the main task there, and ss_worker_cores()
  * then names every other core the application may use (the other Cortex-A55 cores, and on an A76 core every other core);
  * the application's own task creations choose their affinity. Several cores let the main task run on any of them, with
  * main_core SS_MAIN_CORE_ANY and no worker cores. A main task on a Cortex-A76 core, or any task the application creates there,
  * needs the A76 boot point, which the OS checks before the scheduler starts; after that, a creation on an A76 core is refused
  * unless the check ran. stack_bytes is a multiple of 8 and at least 4096 bytes. Admission allocates the stack from free
  * memory and maps it above a guard page. In a session with an NPU queue a main task on Cortex-A55 cores runs on the
- * queue's core (ss_grant()->npu_core).
+ * queue's core (ss_npu_core()).
  * Returns 0, or -1 outside the init hook or for a value it refuses; a refusal in the hook also refuses the application's
  * start. */
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity);
@@ -560,7 +560,7 @@ int ss_progress_window(uint64_t window_us);
 /* Copy the result into the OS result record and end this application. In a
  * returning lifetime the OS then returns to the host; in the resident
  * lifetime the record stays readable over the host channel. Refused
- * results (too large, after finish_by_us) end the session as ss_fail does. */
+ * results (too large) end the application as ss_fail does. */
 SS_NORETURN void ss_finish(const void *result, size_t bytes);
 /* End the session with an application-defined detail word. */
 SS_NORETURN void ss_fail(uint32_t detail);
@@ -570,7 +570,7 @@ SS_NORETURN void ss_fail(uint32_t detail);
 SS_NORETURN void ss_fail_value(uint32_t detail,uint32_t value);
 
 /* Provided by the application, named after its registered name with '-'
- * replaced by '_': void <name>_main(const struct ss_grant *) and the optional
+ * replaced by '_': void <name>_main(void) and the optional
  * void <name>_init(void). <name>_init runs once before the scheduler starts
  * and before the OS creates the main task; it may place the main task
  * (ss_main_task), set the supervision window (ss_progress_window) and create

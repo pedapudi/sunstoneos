@@ -1,4 +1,4 @@
-/* Video decoder service (SS_DEVICE_VIDEO_DECODE, include/sunstone_video_decode.h, docs/video-decode-os.md). One owner
+/* Video decoder service (include/sunstone_video_decode.h, docs/video-decode-os.md). One owner
  * task, priority 3 pinned to CPU 4, does every register access through the decoder platform binding
  * (drivers/video/a733_video_platform.c) and its JPEG executor (drivers/video/a733_video_jpeg_run.c). Open is the
  * binding's a733_video_decoder_open: it requests PCK600 domain 2 through the shared power-domain owner, and its cold

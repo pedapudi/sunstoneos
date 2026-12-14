@@ -1,4 +1,4 @@
-/* Video encoder service (SS_DEVICE_VIDEO_ENCODE, include/sunstone_video_encode.h, docs/designs/video-encode.md). One
+/* Video encoder service (include/sunstone_video_encode.h, docs/designs/video-encode.md). One
  * owner task, priority 3 pinned to CPU 5, does every register access through the encoder platform binding
  * (drivers/video/a733_video_encode_platform.c) and its JPEG executor (drivers/video/a733_video_jpeg_encode.c). Open is
  * the binding's a733_video_encoder_open: it requests PCK600 domain 3 through the shared power-domain owner, and its cold
