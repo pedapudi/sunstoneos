@@ -394,7 +394,7 @@ void storage_write_main(void)
     r.cpu_hz = cpu_cycles_per_second(&r.cpu_calibration_ticks);
     ss_progress();
     ss_activity_begin(); activity = 1;                          /* the thermal report covers the card work */
-    /* The card as a block device, writing from the flush buffer. A card that the controller reports write-protected opens
+    /* The card as a block device, writing from the flush buffer. A card whose partition table gives no fence opens
      * read-only (1); the read-back modes (2, 3) and the open (4) need no more. */
     const int card = ss_card_open(flush->base, flush->bytes, &device);
     if (card < 0 || (card < 2 && mode_id != 2 && mode_id != 3 && mode_id != 4)) { r.status = E_BOUNDS; r.detail = (uint64_t)card; (void)ss_storage_diagnostic(r.diag); finish_report(); }
