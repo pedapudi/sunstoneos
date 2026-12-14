@@ -13,7 +13,7 @@ import argparse,importlib.util,struct
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_PC,UC_ARM64_REG_LR,UC_ARM64_REG_SP
-from harness import Image,save
+from harness import Image,save,halt_ceiling
 GATE_RUNS = [['{elf:ret-npu-load}', '--out', '{output}']]
 spec_crumb=importlib.util.spec_from_file_location('owner_cpu_crumbs',Path(__file__).resolve().parents[1]/'tools/a733-crumbs.py')
 cpu_crumbs=importlib.util.module_from_spec(spec_crumb);spec_crumb.loader.exec_module(cpu_crumbs)
@@ -96,7 +96,7 @@ class ReturnModel(Model):
   self.hooks[layout.address('a733_cpu_clock_burst')]=self.burst
   self.hooks[layout.address('a733_cpu_clock_inspect')]=self.inspect
   self.hooks[layout.address('os_cpu_return_entry_guard')]=self.guard
-  assert self.call(0,'os_quiesce_step',(0,))==0
+  assert self.call(0,'os_quiesce_step_to',(0,halt_ceiling(),0))==0
  def field(self,name):return self.u32(self.c+self.cf[name])
  def rail(self,d,uv):self.put32(self.c+self.cf['rail_uv']+4*d,uv)
  def apply(self,d,point):
@@ -129,7 +129,7 @@ class ReturnModel(Model):
   # The close takes one owner step per transition; then it reports done.
   for _ in range(8):
    if self.u32(self.layout.address('return_done','apps/os/cpu.c')) or self.step()!=1:break
-  self.call(0,'os_quiesce_step',(0,));return self.result()==1
+  self.call(0,'os_quiesce_step_to',(0,halt_ceiling(),0));return self.result()==1
  def failed(self):return self.result()==2
  def words(self):return tuple((self.u32(0x08871000+4096*d),self.u32(0x0887101c+4096*d)) for d in range(3))
 
