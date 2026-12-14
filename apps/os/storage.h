@@ -14,8 +14,13 @@ struct a733_pin_handoff;
 int os_storage_task_privileged(void (*entry)(void *), void *context);
 int os_storage_pins(struct a733_pin_handoff *pins);
 int os_storage_start(void);
-/* 2 mounted writable, 1 mounted read-only, or the negated step and status that left the card without a volume. */
+/* 2 mounted writable, 1 mounted read-only, or the negated step and status that left the board without a volume. */
 int os_storage_mounted(void);
+/* 1 once the startup mount has settled, with or without a volume; never blocks (also declared in application.h). */
+int os_storage_settled(void);
+/* The bench boot's FAT32 image (os_boot()->volume_base, volume_bytes), which the memory ledger holds for the kernel and
+ * maps for EL1 (apps/os/large.c): its base and size, or NULL on a card boot or when the ledger refused the range. */
+void *os_volume_memory(uint64_t *bytes);
 /* Size the flush buffers: files writable descriptors of each bytes (a multiple of 512). The first declaration sizes
  * them; a later one within it returns 0, a larger one -EBUSY. */
 int os_storage_declare(unsigned files, size_t each);

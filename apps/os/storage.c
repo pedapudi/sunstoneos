@@ -1,15 +1,18 @@
-/* The storage service (docs/sd-card.md, "The storage service"): the card's FAT32 data partition, mounted when the OS
- * starts, whatever the radio, SSH or network is doing. An image links it when its application lists
- * sunstone-a733-os-storage in LIBRARIES (and with the SSH service, which serves the card's files through it).
+/* The storage service (docs/sd-card.md, "The storage service"): the volume, a FAT32 file system mounted when the OS
+ * starts, whatever the radio, SSH or network is doing. It is a core service in every image, and the application's main
+ * task starts after the mount has settled (os_storage_settled).
  *
- * The volume is writable when the session grants card writes (SS_DEVICE_CARD_WRITE): its write bounds are then the
- * session's first input, which the runner admits with the coordinator's approval (tools/storage_bounds.py admit) and the
- * SD0 owner checks against the sealed session and verifies against the card (apps/os/sd_owner.c). A session without the
- * grant, and bounds that the owner refuses, leave the volume mounted read-only.
+ * Where the volume is follows the boot (os_boot): a card boot mounts the FAT32 partition of the microSD card, and a
+ * bench boot mounts the FAT32 image that the runner placed in DRAM, through a RAM block device under the same FAT32
+ * code. A board with neither has no volume: every file call returns -ENODEV and the OS runs on.
+ *
+ * The card's volume is writable when the SD0 owner bound the card's write fence, which it derives from the card's own
+ * partition table (apps/os/sd_owner.c, include/a733_storage_fence.h); otherwise it is mounted read-only. The bench
+ * volume is always writable.
  *
  * One worker task owns the mounted volume and every file and directory descriptor. SSH, the shell, the Wi-Fi and
  * Bluetooth settings and the application reach the volume through its queue; none of them mounts, unmounts or closes
- * it. The worker's first work is the startup pass: open the card, mount the volume (a dirty volume is recovered here,
+ * it. The worker's first work is the startup pass: open the device, mount the volume (a dirty volume is recovered here,
  * once, by this owner), read the board name and the Wi-Fi networks. The application's finish retires the service
  * (apps/os/application.c ss_finish): the queue drains, every descriptor closes and the volume is unmounted clean.
  *
@@ -32,7 +35,6 @@
 #include "sunstone_notify.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_storage.h"
-#include "sunstone_session.h"
 #include "sunstone_deadline.h"
 #include "sd-file-region.h"
 #include "event_groups.h"
@@ -42,11 +44,10 @@
 #include <string.h>
 #include "wifi-card.h"
 #include "../board/application.h"
-const struct board_radio_profile *os_radio_profile(void);          /* apps/os/os.h */
+#include "os-boot.h"
 
 void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
-const struct ss_input_fact *os_session_inputs(unsigned *count);   /* apps/os/os.h */
 
 _Static_assert(SS_FILE_READ == SSH_FS_READ && SS_FILE_WRITE == SSH_FS_WRITE && SS_FILE_CREATE == SSH_FS_CREATE &&
                SS_FILE_TRUNCATE == SSH_FS_TRUNCATE && SS_FILE_EXCLUSIVE == SSH_FS_EXCLUSIVE &&
@@ -198,6 +199,9 @@ static struct {
     uint8_t *pool;
     size_t pool_bytes, each;
     bool registered, mounted;
+    /* The bench volume in DRAM (os_volume_memory); NULL when the volume is the card's. */
+    uint8_t *ram;
+    uint64_t ram_sectors;
 } card;
 
 /* The first declaration sizes the flush buffers: files writable descriptors of each bytes, one registered region. A
@@ -209,13 +213,14 @@ static long declare(const struct declare_request *d)
     if (writable) {
         uint8_t *pool = sunstone_net_memory((size_t)d->files * d->each);
         if (!pool) return -ENOMEM;
-        if (!os_sd_file_region(pool, (size_t)d->files * d->each)) {
+        /* The card's controller writes a flush straight from the registered pool; the RAM device has nothing to register. */
+        if (!card.ram && !os_sd_file_region(pool, (size_t)d->files * d->each)) {
             sunstone_net_memory_release(pool);
             return -EIO;
         }
         card.pool = pool;
         card.pool_bytes = (size_t)d->files * d->each;
-        card.registered = true;
+        card.registered = !card.ram;
     }
     if (ss_fs_init_files(&card.fs, &card.volume, card.pool, d->each, writable ? d->files : 0)) return -EINVAL;
     card.each = d->each;
@@ -450,18 +455,52 @@ static int mount_failed(unsigned step, int status)
     return -(int)(step << 8 | ((unsigned)-status & 255u));
 }
 
-/* Open the card under the session's write grant (apps/os/sd_owner.c, os_sd_session_bounds), or for reading when the
- * session grants no writes or the owner refuses the bounds, and mount the volume.
- * Steps: 1 memory, 3 device, 4 probe, 5 mount, 6 file table, 7 private directories, 10 card. */
+/* The bench volume's block device: the FAT32 image in DRAM, sector reads and writes as copies within its range. The
+ * file system's own range checks come first (fat32_rw.c dev_read and guard); these keep any other caller inside it. */
+static int ram_read(void *unused, uint64_t sector, uint32_t count, uint8_t *buffer)
+{
+    (void)unused;
+    if (!count || sector > card.ram_sectors || count > card.ram_sectors - sector) return 0;
+    memcpy(buffer, card.ram + sector * FWR_SECTOR, (size_t)count * FWR_SECTOR);
+    return 1;
+}
+static int ram_write(void *unused, uint64_t sector, uint32_t count, const uint8_t *buffer)
+{
+    (void)unused;
+    if (!count || sector > card.ram_sectors || count > card.ram_sectors - sector) return 0;
+    memcpy(card.ram + sector * FWR_SECTOR, buffer, (size_t)count * FWR_SECTOR);
+    return 1;
+}
+/* Open the volume's device: the bench image in DRAM on a bench boot, else the card, whose SD0 owner binds its write
+ * fence (apps/os/sd_owner.c). 1 open; 0 no device. */
+static int open_device(struct fwr_device *d)
+{
+    if (os_boot()->boot_source == A733_BOOT_SOURCE_BENCH) {
+        uint64_t bytes = 0;
+        card.ram = os_volume_memory(&bytes);
+        if (!card.ram || bytes < FWR_SECTOR) { card.ram = NULL; return 0; }
+        card.ram_sectors = bytes / FWR_SECTOR;
+        SS_STACK_TARGET(fwr_device.yield, 0);
+        SS_STACK_TARGET(fwr_device.transaction, 0);
+        SS_STACK_TARGET(fwr_device.write_classified, 0);
+        SS_STACK_TARGET(fwr_device.write_start, 0);
+        SS_STACK_TARGET(fwr_device.write_status, 0);
+        *d = (struct fwr_device){.read = SS_STACK_BIND(fwr_device.read, ram_read),
+            .write = SS_STACK_BIND(fwr_device.write, ram_write), .sectors = card.ram_sectors};
+        writable = true;
+        return 1;
+    }
+    if (!os_sd_card_open()) return 0;
+    writable = os_sd_file_writable();
+    return os_sd_file_device(d);
+}
+
+/* Open the device and mount the volume.
+ * Steps: 1 memory, 3 device, 4 probe, 5 mount, 6 file table, 7 private directories. */
 static int mount_card(void)
 {
-    const uint8_t *blob;
-    size_t bytes;
-    const int granted = os_sd_session_bounds(&blob, &bytes);
-    if (!(granted && os_sd_writes_enable(blob, bytes)) && !os_sd_reads_open()) return -(10 << 8);
-    writable = os_sd_file_writable();
     struct fwr_config *c = &card.config;
-    if (!os_sd_file_device(&c->device)) return mount_failed(3, 0);
+    if (!open_device(&c->device)) return mount_failed(3, 0);
     uint8_t sector[FWR_SECTOR];
     int rc = fwr_probe(&c->device, sector, &c->base, &c->sectors, &c->cluster_buffer_bytes, &c->recovery_bitmap_bytes);
     if (rc) return mount_failed(4, rc);
@@ -473,7 +512,7 @@ static int mount_card(void)
     SS_STACK_TARGET(fwr_config.now, 0);
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
     card.mounted = true;
-    os_log_milestone("card mounted");
+    os_log_milestone("volume mounted");
     if (ss_fs_init_files(&card.fs, &card.volume, NULL, FWR_SECTOR, 0)) return mount_failed(6, FWR_INVALID);
     SS_STACK_TABLE(ssh_env.alloc, environment, alloc);
     SS_STACK_TABLE(ssh_env.release, environment, release);
@@ -524,7 +563,10 @@ static void publish(unsigned outcome)
     (void)xEventGroupSetBits(ready_group, READY_BIT);
     TaskHandle_t m = atomic_load(&main_waiting);
     if (m) os_application_wake_task(m);
+    /* The application's main task starts once the mount has settled (apps/os/application.c). */
+    os_application_wake_main();
 }
+int os_storage_settled(void) { return atomic_load_explicit(&state, memory_order_acquire) != STARTING; }
 
 static void storage_worker(void *unused)
 {
@@ -579,10 +621,8 @@ int os_storage_start(void)
     SS_STACK_TARGET(os_quiesce.step, storage_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if (!os_quiesce_register(&storage_quiesce)) return 0;
-    /* A station that associates and holds no uploaded credential takes its networks from this pass. The stage is the
-     * station's (board_radio_stage): without the radio device the station stays off and reads nothing. */
-    const struct board_radio_profile *profile = os_radio_profile();
-    if (profile && board_radio_stage_associates(board_radio_stage(profile))) (void)os_wifi_card_begin();
+    /* The station takes its networks from the startup pass (wifi_networks). */
+    (void)os_wifi_card_begin();
     worker = os_guarded_task_create_affinity(storage_worker, "storage", 48u * 1024u / sizeof(StackType_t), NULL,
         tskIDLE_PRIORITY + 2, &tcb, a733_rt_effective_service_mask());
     return worker != NULL;
@@ -804,12 +844,10 @@ static uint64_t retire_bound(void)
     const uint64_t writes = jobs * (each ? each : 1) + (card.pool_bytes + chunk - 1) / chunk + 3u * file_limit + 2u;
     return writes * OS_SD_WRITE_US;
 }
-/* Weak: the host checks link no resident stop. */
+/* Weak: the host checks link no stop. */
 extern int os_stop_resident(void) __attribute__((weak));
 static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
 {
-    /* The returning lifetime keeps its order (power-plan D1): the application's finish unmounts, and a failure return
-     * leaves the volume to the SD0 owner's close as before. */
     if (!os_stop_resident || !os_stop_resident()) return OS_QUIESCE_DONE;
     const unsigned s = atomic_load_explicit(&state, memory_order_acquire);
     if (s == STARTING) return OS_QUIESCE_PENDING;

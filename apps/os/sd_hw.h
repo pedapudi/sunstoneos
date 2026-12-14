@@ -5,9 +5,15 @@
  * task that called os_sd_open_owner(), which the native adapter requires. */
 #include <stddef.h>
 #include <stdint.h>
-#include "app_large.h"
+#include "fat32_ro.h"
 
 struct a733_storage_bounds;
+/* The card as the owner reads it: synchronous reads in absolute sectors, each of at most buffer_sectors, the capacity
+ * of one DMA descriptor list. */
+struct os_sd_device {
+    struct fat32_device sync;
+    uint32_t buffer_sectors;
+};
 #include "device_memory_pool.h"
 #include "sunxi_mmc.h"
 
@@ -77,32 +83,31 @@ struct a733_storage_bounds;
  * timer. Allow one wake each for the owner and caller. */
 #define OS_SD_WRITE_PROGRESS_US (SUNXI_SD_WRITE_BUSY_US + OS_SD_WRITE_RECHECK_US + 2u * (OS_SD_WIRE_BLOCK_MAX_US + OS_SD_PAUSE_US))
 #define OS_SD_BOUND_WRITE_US (OS_SD_STEP_US + OS_SD_WRITE_PROGRESS_US)
-#define OS_SD_BOUND_LOADER_US (OS_SD_STEP_US + OS_SD_PROGRESS_READ_US)
 #define OS_SD_BOUND_UNIT_US (OS_SD_STEP_US + SUNXI_SD_READ_ACCESS_US + 2u * OS_SD_PAUSE_US + OS_SD_WIRE_BLOCK_MAX_US)
 #define OS_SD_BOUND_STEP_US OS_SD_STEP_US
-#define OS_SD_BOUND_BACKUP_SECTOR_US OS_SD_PROGRESS_READ_US
-#define OS_SD_BOUND_BACKUP_FIRST_US (OS_SD_READ_WORST_US - OS_SD_PROGRESS_READ_US)
 #define OS_SD_BOUND_CLOSE_US (OS_SD_STEP_US + OS_SD_GIC_TRIES * OS_SD_PAUSE_US + OS_SD_CLOSE_WORST_US)
 #define OS_SD_OPEN_BOUND_US ((OS_SD_PMIC_PAUSES + 1) * OS_SD_PAUSE_US + OS_SD_GIC_TRIES * OS_SD_PAUSE_US + \
                              2 * (OS_SD_IDENTIFY_US + OS_SD_PAUSE_US) + OS_SD_READ_WORST_US + OS_SD_CLOSE_WORST_US + \
                              OS_SD_GIC_TRIES * OS_SD_PAUSE_US)
 
 struct os_sd_hw {
-    const struct os_large_device *device;       /* the read path of the loader: sync metadata reads and pipelined requests */
+    const struct os_sd_device *device;
     uint64_t sectors;                           /* card capacity */
     unsigned sector_addressed;
+    const uint32_t *cid;                        /* the card's CID register, four words, as the MMC core holds it */
     /* ACMD13: the allocation unit in sectors (0 when the card defines none). */
     int (*allocation_unit)(uint32_t *sectors);
-    /* Parse the runner-delivered bounds, re-read the listed backup sectors and compare the hash, then bind the writer. */
-    int (*enable_writes)(const uint8_t *blob, size_t bytes);
+    /* Bind the write path to the card's fence (include/a733_storage_fence.h), which the owner built from the card's own
+     * partition table: once. Until it succeeds no write command leaves the controller. */
+    int (*fence)(const uint8_t *blob, size_t bytes);
+    /* Replace the bound fence with another for the same card: a slot update's window opening or closing. */
+    int (*fence_renew)(const uint8_t *blob, size_t bytes);
     /* One CMD25 through the registered chain, from src to completion. Returns 1. */
     int (*write_piece)(uint64_t sector, uint32_t count, const uint8_t *src);
     int (*live)(void);
     /* The application's flush buffer (a WORK region in cacheable DRAM, 64-byte aligned): write pieces that lie in it go to the
      * controller without a copy. Once. */
     int (*set_write_region)(uint8_t *base, size_t bytes);
-    /* Wait for the loader's submitted read to finish (interrupt or one-shot timer), then leave it for async.poll to take. */
-    int (*wait_async)(void);
     /* Time the owner has spent asleep in the interrupt and timer waits of a transfer, and how many times it woke there. */
     uint64_t (*owner_sleep_us)(void);
     uint64_t (*owner_wakes)(void);
@@ -121,6 +126,6 @@ void os_sd_close_owner(void);
 /* Owner-only update after a write advances or enters bounded recovery. */
 void os_sd_write_progress(uint64_t allowance_us);
 /* The binding's open and close, which the owner runs (large_sd.c). */
-const struct os_large_device *os_sd_open_owner_device(void);
+const struct os_sd_device *os_sd_open_owner_device(void);
 void os_sd_close_owner_device(void);
 #endif

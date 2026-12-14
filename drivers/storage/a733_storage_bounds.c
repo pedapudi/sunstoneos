@@ -34,9 +34,9 @@ int a733_storage_bounds_parse(struct a733_storage_bounds *b, const uint8_t *blob
     int scratch = !memcmp(blob, A733_BOUNDS_MAGIC_SCRATCH, 8);
     if (!scratch && memcmp(blob, A733_BOUNDS_MAGIC, 8)) return 0;
     uint32_t w = le32(blob + 8), k = le32(blob + 12);
-    if (scratch) {                                 /* one partition range, no backup, an all-zero digest */
+    if (scratch) {   /* the partition range, during a slot update that slot's header and payload ranges before it; no backup, an all-zero digest */
         static const uint8_t zero[32];
-        if (w != 1 || k != 0 || memcmp(blob + 16, zero, 32)) return 0;
+        if ((w != 1 && w != 3) || k != 0 || memcmp(blob + 16, zero, 32)) return 0;
     }
     if (bytes < HEADER + 16u || !w || (!k && !scratch) || (bytes - HEADER - 16u) % 16u || (bytes - HEADER - 16u) / 16u != (size_t)w + k) return 0;   /* the last 16 bytes are the card's CID */
     if (!walk(blob + HEADER, w) || !walk(blob + HEADER + 16u * (size_t)w, k)) return 0;
@@ -61,7 +61,7 @@ uint64_t a733_storage_bounds_backup_sectors(const uint8_t *blob, size_t bytes)
 
 int a733_storage_bounds_verify(struct a733_storage_bounds *b, int (*read)(void *, uint64_t, uint8_t *), void *context)
 {
-    if (!b || !read || b->state != A733_BOUNDS_PARSED || !a733_storage_bounds_intact(b)) return 0;
+    if (!b || b->state != A733_BOUNDS_PARSED || (!read && !b->scratch) || !a733_storage_bounds_intact(b)) return 0;
     if (b->scratch) { b->state = A733_BOUNDS_VERIFIED; return 1; }              /* nothing to re-read: the card's identity and the partition are the bounds */
     struct storage_digest d;
     storage_digest_init(&d);
@@ -79,6 +79,17 @@ int a733_storage_bounds_verify(struct a733_storage_bounds *b, int (*read)(void *
     /* One chance: a mismatch or a read failure closes the object for good. */
     if (!ok || memcmp(digest, b->blob + 16, 32)) { b->state = A733_BOUNDS_CLOSED; return 0; }
     b->state = A733_BOUNDS_VERIFIED;
+    return 1;
+}
+
+int a733_storage_bounds_renew(struct a733_storage_bounds *b, const uint8_t *blob, size_t bytes)
+{
+    if (!b || b->state != A733_BOUNDS_VERIFIED || !b->scratch || !a733_storage_bounds_intact(b)) return 0;
+    struct a733_storage_bounds next = {0};
+    if (!a733_storage_bounds_parse(&next, blob, bytes) || !next.scratch ||
+        memcmp(blob + bytes - 16u, b->blob + b->bytes - 16u, 16)) return 0;
+    next.state = A733_BOUNDS_VERIFIED;
+    *b = next;
     return 1;
 }
 

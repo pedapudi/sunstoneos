@@ -9,8 +9,9 @@
 #include <stdint.h>
 
 #define A733_BOUNDS_MAGIC "SSBW0003"
-/* A scratch card (a card the coordinator lists as holding nothing of value): version 4, one write range (the card's FAT32 partition), no backup ranges and an all-zero
- * digest, then the card's CID. There is no backup to re-read: the object is verified at parse, and writes are allowed anywhere inside the partition for that card only. */
+/* The fence form (include/a733_storage_fence.h): version 4, one write range (the card's FAT32 partition) or three (during a boot-slot update, that slot's header
+ * sector and payload extent before it), no backup ranges and an all-zero digest, then the card's CID. There is no backup to re-read: the object is verified at parse,
+ * and writes are allowed inside those ranges for that card only. */
 #define A733_BOUNDS_MAGIC_SCRATCH "SSBW0004"
 /* No copy of the ranges is made: the object keeps a pointer to the blob the runner delivered as the first input and
  * walks the ranges from there, so the only limit is the size of that input. The image keeps the input read-only for as
@@ -39,6 +40,9 @@ int a733_storage_bounds_verify(struct a733_storage_bounds *, int (*read)(void *,
 uint64_t a733_storage_bounds_backup_sectors(const uint8_t *blob, size_t bytes);
 /* 1 when verified and [first, first + blocks) lies inside one write range. */
 int a733_storage_bounds_allows(const struct a733_storage_bounds *, uint64_t first, uint64_t blocks);
+/* Replace a verified fence-form object's blob with another fence-form blob for the same card (the same CID bytes): how a slot update opens and closes its window.
+ * The object stays the one the write path holds. 1 on success; on refusal the object is unchanged. */
+int a733_storage_bounds_renew(struct a733_storage_bounds *, const uint8_t *blob, size_t bytes);
 /* 1 when the blob names this card: its CID words (card.cid of the MMC core, bit 127 in word 0 bit 31) equal the identity in the blob's last 16 bytes. */
 int a733_storage_bounds_card_is(const struct a733_storage_bounds *, const uint32_t cid[4]);
 #include "sunxi_mmc.h"
