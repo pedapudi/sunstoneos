@@ -42,7 +42,7 @@ struct a733_usb_failure {
 struct a733_usb_platform_ops {
     int (*now_us)(void *,uint64_t *);
     /* 1 authenticates the exact owner/handoff/token, persistent rail and sink
-     * session ownership, 24 MHz selected PHY reference and Device mappings. USB0 device,
+     * ownership, 24 MHz selected PHY reference and Device mappings. USB0 device,
      * EHCI and OHCI GIC INTIDs188/189/190 must be disabled with no active or
      * pending interrupt and no ISR executing or retaining controller access.
      * The same authority establishes

@@ -36,7 +36,7 @@ struct a733_rtc_calendar_result {
  * write. The runtime write callback may return2 only to prove cancellation was
  * rechecked under its mutex and NO hardware write was attempted. All other
  * failed write callbacks are treated as possibly mutated hardware.
- * Clock/session/deadline loss stops further I/O even after commit begins. */
+ * Clock or deadline loss stops further I/O even after commit begins. */
 int a733_rtc_set_calendar(const struct a733_rtc_setting *,const struct a733_rtc_ops *,
  void *,uint64_t,int (*pause)(void *,uint64_t),int (*cancelled)(void *),
  struct a733_rtc_calendar_result *);

@@ -61,7 +61,7 @@ int a733_perf_dsu(unsigned column, uint32_t l_mhz, uint32_t b_mhz, struct a733_p
 
 /* Actions the owner performs. READ fills the point read back from the
  * hardware (a programmed rate and voltage). HOLD completes once the
- * accelerator can change (for the NPU: once its session has stopped) and
+ * accelerator can change (for the NPU: once its jobs have stopped) and
  * keeps it so; RELEASE ends a hold after acknowledged resume and may be
  * asynchronous. A failed HOLD or RELEASE retains ownership. CPU changes one CPU domain through the
  * CPU clock driver, which orders voltage and frequency itself. VOLTAGE and

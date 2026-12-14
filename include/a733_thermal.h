@@ -118,7 +118,7 @@ enum a733_thermal_result a733_thermal_stop(struct a733_thermal *,uint64_t deadli
  * standard-refresh limit; the THS DDR channel is a proxy with an unknown
  * offset from the DRAM die. All trips lie in the code<=1769 branch, so the
  * conversion discontinuity cannot reorder them. Hardware alarm/critical
- * events are not inputs: their raw thresholds are per-session configuration. A channel with no valid reading for 1 s
+ * events are not inputs: their raw thresholds are per-boot configuration. A channel with no valid reading for 1 s
  * throttles and for 5 s is critical. Controller failure, an unexpected result,
  * a replayed sample or backward time is critical. CRITICAL is terminal until
  * power removal. The policy changes no clock, voltage, power or THS state. */
