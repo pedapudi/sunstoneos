@@ -110,7 +110,8 @@ int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
     const int stopping=os_returning()?os_cpu_return_owner_failure(site,value,caller):os_stop_request(OS_STOP_THERMAL);
     return !os_cpu_return_clock_done()&&(stopping||os_stop_requested());
 }
-int os_stop_deadline_request(void){return os_stop_request(OS_STOP_DEADLINE);}
+/* The stop-on-finish diagnostic's stop (apps/os/services.c): the application's success ends the boot as `reboot usb`. */
+int os_stop_finish_request(void){return os_stop_request(OS_STOP_REBOOT_USB);}
 int os_stop_resident(void){return !os_returning()&&atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
 int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquire);}
 /* Whether os_stop_request would take T now: no stop yet, or a halt that a reboot or a CRITICAL reading follows. */
@@ -131,8 +132,8 @@ int os_stop_request(enum os_stop_target t)
     if(atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
         atomic_store_explicit(&closing,1,memory_order_release);
     }else{
-        /* A halt takes a later reboot, a CRITICAL reading or its bounded session's finish time; the classes it has
-         * already stopped stay done (apps/os/quiesce.h). */
+        /* A halt takes a later reboot or a CRITICAL reading; the classes it has already stopped stay done
+         * (apps/os/quiesce.h). */
         unsigned halt=OS_STOP_HALT;
         if(t==OS_STOP_HALT||
            !atomic_compare_exchange_strong_explicit(&target,&halt,t,memory_order_acq_rel,memory_order_acquire))return 0;

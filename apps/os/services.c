@@ -158,10 +158,11 @@ static uint64_t stop_detail;
 #ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
 /* Immutable diagnostic identity, consumed by the runner before selecting an
  * expected reset: magic, version and the LAST value of the stop the profile
- * ends with, the DEADLINE stop (OS_STOP_STATUS 6 << 12 | OS_STOP_DEADLINE 4).
- * Version 1 ended with the completion stop 0x5000, deleted by power-plan D2. */
+ * ends with, `reboot usb` (OS_STOP_STATUS 6 << 12 | OS_STOP_REBOOT_USB 3).
+ * Version 1 ended with the completion stop 0x5000, deleted by power-plan D2;
+ * version 2 with the finish-time stop 0x6004, deleted with the finish time. */
 __attribute__((used,retain)) const uint64_t os_resident_test_profile[3]={
-    UINT64_C(0x3154534554525353),2,0x6004};
+    UINT64_C(0x3154534554525353),3,0x6003};
 #endif
 /* Whether the application's finish stops the OS: only in the stop-on-finish diagnostic. Otherwise the OS keeps serving
  * after its application finishes, as it does without one, until it is told to stop (`reboot`, `reboot usb`, `halt`). */
@@ -233,7 +234,7 @@ static int renew(void *supervisor,uint64_t now,unsigned watched,unsigned *first)
     renewed=now;return 1;
 }
 /* apps/os/cpu-return.c, linked in every OS image. Weak: the host models of this supervisor link no stop. */
-extern int os_stop_deadline_request(void) __attribute__((weak));
+extern int os_stop_finish_request(void) __attribute__((weak));
 /* Supervising task only. */
 int board_resident_renew(void *supervisor,uint64_t first_expiry)
 {
@@ -249,7 +250,7 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry)
      * boot is serving, and a hang of it boots the card again instead of entering FEL (docs/designs/card-boot.md,
      * rule 3). A bench boot's hang keeps the path to FEL, where the runner is, and its record. */
     if(os_watchdog_policy(supervisor,1)!=1)return refused(7);
-    if(stops_on_finish()&&os_application_succeeded()&&os_stop_deadline_request)(void)os_stop_deadline_request();
+    if(stops_on_finish()&&os_application_succeeded()&&os_stop_finish_request)(void)os_stop_finish_request();
     return 1;
 }
 /* Supervising task only, in a halt's quiet state (apps/os/cpu-return.c): the owners a halt keeps are the PMIC, USB0 and

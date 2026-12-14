@@ -38,7 +38,7 @@ option(SUNSTONE_A733_CPU_TOPOLOGY "Expose read-only topology and per-core archit
 option(SUNSTONE_A733_OS_HELLO "Build the hello-compute OS image" OFF)
 option(SUNSTONE_A733_OS_STACK_WATERMARK "Measure native EL1 stack writes and verify task guard translations" OFF)
 option(SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-  "Diagnostic resident image: stop watchdog renewal when the application finishes" OFF)
+  "Diagnostic image: the application's success stops the OS as `reboot usb` (apps/os/services.c)" OFF)
 option(SUNSTONE_A733_HW_FACTS "Record the hardware facts table on every core before the scheduler (docs/hardware/a733-facts-probe.md)" OFF)
 # SUNSTONE_A733_OS_CPU_RETURN is removed. A build directory configured before the removal keeps it in its cache,
 # and CMake cannot tell a cached value from one on this configure's command line, so the entry is dropped with a

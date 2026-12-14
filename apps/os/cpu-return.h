@@ -22,12 +22,12 @@ uint64_t os_cpu_return_cutoff(void);
  * RETURN  the returning lifetime's terminal (the application's result or a claimed failure);
  * REBOOT, REBOOT_USB  the `reboot` and `reboot usb` commands: a system reset with GP2 asking the card gate for one card
  *         boot or for FEL (power-plan D3);
- * DEADLINE  a bounded resident session's end (its finish time or its application's finish): reset to FEL as REBOOT_USB;
- * THERMAL  a CRITICAL temperature in a resident session: the CPU close, then reset to FEL as REBOOT_USB;
+ * THERMAL  a CRITICAL temperature: the CPU close, then reset to FEL as REBOOT_USB;
  * HALT    the `halt` command: owners stop except USB0, the PMIC and thermal; secondary cores park; the board waits for
- *         its power to be removed, or for `reboot` or `reboot usb`. */
+ *         its power to be removed, or for `reboot` or `reboot usb`.
+ * The values are the stop record's target field (bits 2:0 of LAST's detail); 4 was the removed finish-time stop. */
 enum os_stop_target {
-    OS_STOP_NONE, OS_STOP_RETURN, OS_STOP_REBOOT, OS_STOP_REBOOT_USB, OS_STOP_DEADLINE, OS_STOP_THERMAL, OS_STOP_HALT
+    OS_STOP_NONE, OS_STOP_RETURN, OS_STOP_REBOOT, OS_STOP_REBOOT_USB, OS_STOP_THERMAL=5, OS_STOP_HALT
 };
 /* The EL3 exit status of a resident stop's reset ending (a733_smp_exit_privileged); its detail is the stop record's
  * LAST detail: bits 2:0 the target, bit 3 an owner ran past its bound, bit 4 an owner faulted, bit 5 a secondary core
