@@ -4,8 +4,10 @@
 #include "application.h"
 #include "../board/application.h"
 #include "a733_clock_reference.h"
+#include "a733_gpu_resources.h"
 #include "a733_mmio.h"
 #include "a733_platform_locks.h"
+#include "a733_power_domains.h"
 #include "a733_pins.h"
 #include "sunstone_deadline.h"
 #include "sunstone_stack_callbacks.h"
@@ -161,4 +163,71 @@ int os_owner_gic_disable(const struct gicv3_spi *g)
         os_owner_sleep_us(10);
     }
     return 0;
+}
+
+/* Power domains (device-owner.h): the G2D service's order (apps/os/g2d.c tokens and do_open), with each wait on the
+ * owner's notification, which the power-domain owner gives through the row's wake. */
+static void domain_wake(void *context)
+{
+    const struct os_owner *o=context;
+    if(o&&o->task)xTaskNotifyGive(o->task);
+}
+static int supply_ended(void *unused)
+{
+    (void)unused;
+    return (a733_power_authority_load(&providers.shared.rails.authority)&
+        (A733_POWER_SUPPLY_DONE|A733_POWER_DCDC2_VERIFIED))!=0;
+}
+static int row_answered(void *row){return a733_power_domain_state(row)!=A733_POWER_ROW_PENDING;}
+int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t owner_id)
+{
+    SS_STACK_TARGET(os_owner.ready,supply_ended);
+    SS_STACK_TARGET(os_owner.ready,row_answered);
+    if(!d||!o||!a733_power_domain_row_init(&d->row,&providers.domains,domain,owner_id,&d->rail))return 0;
+    d->row.wake=SS_STACK_BIND(a733_power_domain_row.wake,domain_wake);
+    d->row.wake_context=(void *)o;
+    d->owner=o;
+    return 1;
+}
+/* The rail and PCK registries refuse with BUSY while another owner's change is in progress; their changes take
+ * microseconds, so the same 50 ms as os_owner_clock bounds the retries. */
+int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *detail)
+{
+    *detail=0;
+    if(a733_power_domain_state(&d->row)==A733_POWER_ROW_ON)return 1;
+    const uint64_t limit=os_owner_now_us()+50000;
+    while(!d->rail.id){
+        const enum a733_rail_result r=a733_rail_acquire(&providers.shared.rails,d->row.owner,
+            A733_RAIL_BIT(A733_RAIL_DCDC2),0,OS_NO_DEADLINE_US,&d->rail);
+        if(r==A733_RAIL_READY||r==A733_RAIL_PENDING)break;
+        if(r!=A733_RAIL_BUSY||os_owner_now_us()>=limit){*detail=1u<<24|r;return 0;}
+        os_owner_sleep_us(50);
+    }
+    for(;;){
+        const enum a733_rail_result r=a733_rail_poll(&providers.shared.rails,&d->rail);
+        if(r==A733_RAIL_READY)break;
+        if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||os_owner_now_us()>=limit){*detail=1u<<24|r;return 0;}
+        os_owner_sleep_us(50);
+    }
+    while(!d->pck_token){
+        struct a733_gpu_power_resources ready={0};
+        const enum a733_gpu_resource_result r=a733_gpu_resources_acquire(&providers.shared.gpu,pck_client,
+            A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,OS_NO_DEADLINE_US,&d->pck_token,&ready);
+        if(r==A733_GPU_RESOURCE_OK)break;
+        d->pck_token=0;
+        if(r!=A733_GPU_RESOURCE_BUSY||os_owner_now_us()>=limit){*detail=2u<<24|r;return 0;}
+        os_owner_sleep_us(50);
+    }
+    /* The owner verifies DCDC2 once per boot and wakes every row when it publishes the result, within the bound the
+     * owner's header derives (a733_power_supply_deadline). */
+    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,supply_ended),NULL,
+        a733_power_supply_deadline(&providers.domains,OS_NO_DEADLINE_US));
+    const unsigned w=a733_power_authority_load(&providers.shared.rails.authority);
+    if(!(w&A733_POWER_DCDC2_VERIFIED)){*detail=3u<<24|w;return 0;}
+    if(!a733_power_domain_request(&d->row,1)){*detail=4u<<24;return 0;}
+    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,row_answered),&d->row,
+        a733_power_row_deadline(&providers.domains,os_owner_now_us(),OS_NO_DEADLINE_US));
+    const enum a733_power_row_state s=a733_power_domain_state(&d->row);
+    if(s!=A733_POWER_ROW_ON){*detail=5u<<24|s;return 0;}
+    return 1;
 }

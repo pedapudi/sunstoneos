@@ -58,4 +58,25 @@ uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared);
 /* Enable a routed SPI at the distributor, or disable it and observe the disable; 1 done. */
 int os_owner_gic_enable(const struct gicv3_spi *);
 int os_owner_gic_disable(const struct gicv3_spi *);
+
+/* A PCK600 power domain (1 DE_SYS, 2 VE_DEC, 3 VE_ENC, 4 NPU) for a device whose block lies in it, through the one
+ * power-domain owner (include/a733_power_domains.h), in the order the G2D service uses (apps/os/g2d.c): the DCDC2 rail
+ * lease, the PCK600 bus lease for the service's PCK client (it keeps the PPU clock, R_CCU+0x1ac bit 0, that the owner
+ * reads), the boot verification of DCDC2, then the row's ON answer. Nothing here writes a rail or a PPU: the
+ * power-domain owner does. The leases and the row stay held once the domain is ON, because the owner keeps a counted
+ * row's rail pinned and turns domains 1 to 4 off never. */
+#include "a733_power_domain_row.h"
+#include "a733_rail_leases.h"
+struct os_owner_domain {
+    struct a733_power_domain_row row;
+    struct a733_rail_token rail;
+    uint64_t pck_token;
+    const struct os_owner *owner;
+};
+/* Before the scheduler (the service's start entry, before the power service first runs): register the row for
+ * owner_id; the owner answers it by notifying the device owner's task. 1 registered. */
+int os_owner_domain_register(struct os_owner_domain *, const struct os_owner *, unsigned domain, uint64_t owner_id);
+/* Owner task: the domain ON. 1 ON; 0 refused or failed, with *detail the stage (1 rail, 2 PCK lease, 3 supply, 4 row
+ * request, 5 row answer) << 24 | that stage's result. */
+int os_owner_domain_on(struct os_owner_domain *, unsigned pck_client, uint32_t *detail);
 #endif

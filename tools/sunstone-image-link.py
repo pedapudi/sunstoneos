@@ -227,7 +227,8 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
                                                          'sunstone_ssh.h', 'sunstone_gpu_vulkan.h', 'sunstone_classic.h')
                       if (kit / name).exists())
     # The device services' headers (apps/os/device-owner.h names the pattern), one per device.
-    header += ''.join((kit / name).read_text() for name in ('sunstone_adc.h', 'sunstone_spi.h', 'sunstone_ce.h'))
+    header += ''.join((kit / name).read_text() for name in ('sunstone_adc.h', 'sunstone_spi.h', 'sunstone_ce.h',
+                                                         'sunstone_deinterlace.h'))
     # Comments go first: one that names a call with a parenthesis after it would otherwise run on to the next declaration's
     # semicolon and hide that declaration (the comment before ss_usb_serial_write in sunstone_app.h).
     header = re.sub(r'/\*.*?\*/|//[^\n]*', '', header, flags=re.S)
