@@ -57,7 +57,6 @@ static const struct os_sd_hw *hw;
 static _Atomic uint64_t idle_us,wake_count,first_us;
 static _Atomic uint32_t owner_core_mask;
 static atomic_uint storage_state;
-static atomic_uint_fast64_t entry_ttbr0;
 static volatile uint8_t entry_seen, entry_tagged;      /* sd_owner.c: the owner's address space at its first instruction */
 struct os_quiesce { int unused; };
 static struct os_quiesce storage_quiesce;

@@ -33,7 +33,7 @@ availability budget is 100 ms of elapsed time. Additional THS notifications do
 not shorten that budget. CPU clock register and voltage sequencing remains in
 the [existing owner adapter](../../apps/os/cpu.c).
 
-The [registered thermal stop](failure-return.md#the-failure-return) gives the same
+The [registered thermal stop](failure-return.md#the-ending) gives the same
 notification. Sampling continues until earlier return classes drain. The task
 then masks the interrupt, waits for distributor propagation and executes the
 configured THS stop. Only its stop proof completes the registration. A fault

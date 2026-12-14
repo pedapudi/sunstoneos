@@ -205,10 +205,10 @@ class Start:
     def start_hooks(self):
         """Names of os_applications[i].start in list order."""
         table, count = self.addr('os_applications'), self.get(self.addr('os_application_count'), 4)
-        size = 8 * 4
+        size = 8 * 3                        # name, pins, start (struct os_application, apps/os/application.h)
         out = []
         for i in range(count):
-            fields = [self.get(table + i * size + 8 * k) for k in range(4)]
+            fields = [self.get(table + i * size + 8 * k) for k in range(3)]
             out.append([self.names.get(f, hex(f)) for f in fields])
         return out
 

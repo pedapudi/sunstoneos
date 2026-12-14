@@ -1,4 +1,4 @@
-/* Application execution and the EL0-safe calls. Device ownership stays in the
+/* Application execution and the application's calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
 #include "sunstone_log.h"
@@ -75,7 +75,7 @@ void os_application_gpu_peer_memory(void)
         uint32_t bytes = declarations[i].stack_bytes;
         if (bytes < 1024 || (bytes & 15u)) return;
     }
-    gpu_peers = os_owner_memory(count * sizeof(*gpu_peers), _Alignof(struct gpu_peer), OS_MEMORY_EL0_WRITE);
+    gpu_peers = os_owner_memory(count * sizeof(*gpu_peers), _Alignof(struct gpu_peer), OS_MEMORY_CACHED);
     if (!gpu_peers) return;
     for (unsigned i = 0; i < count; ++i)
         gpu_peers[i].declaration = &declarations[i];
@@ -112,15 +112,6 @@ extern void (*const __app_task_init_start[])(void) __attribute__((weak));
 extern void (*const __app_task_init_end[])(void) __attribute__((weak));
 /* The main task, for the virtual board's tests that give it a notification the OS would not (platform/qemu-os). */
 TaskHandle_t os_application_main_task(void){return main_task;}
-/* 1 when the caller runs at EL1: a privileged task (the NPU's bootstrap, client and worker among them) or an exception
- * handler. The port's task register, TPIDRRO_EL0, carries the bit; EL0 can read it, and the interrupt and supervisor
- * entries set it. Before the first task, a zero TCB field identifies EL1 startup. The port installs a nonzero TCB
- * before returning to an application task at EL0, where this function returns 0. */
-int os_task_at_el1(void)
-{
-    uint64_t tag=ullPortGetTaskRegister();
-    return !(tag&portTASK_REGISTER_TCB_MASK)||(int)((tag>>portTASK_REGISTER_EL1_BIT)&1u);
-}
 static atomic_uint_fast64_t finish_by;
 static _Atomic uint64_t main_ticks;  /* the counter as main_entry calls the application's main; 0 before */
 const struct ss_grant *ss_grant(void)
@@ -151,22 +142,17 @@ int os_result_memory(void)
     unsigned inputs=0,outputs=0;
     const struct ss_input_fact *in=os_session_inputs(&inputs);
     const struct ss_output_fact *out=os_session_outputs(&outputs);
-    /* The grant descriptors share the result's EL0 mapping. The runner reads
+    /* The grant descriptors follow the result in one allocation. The runner reads
      * only the result and its payload, within the 32-bit FEL address range. */
     size_t result_bytes=sizeof(struct ss_result)+(size_t)run->result_bytes;
     const size_t align=_Alignof(struct ss_span);
     size_t span_bytes=((size_t)inputs+outputs)*sizeof(struct ss_span);
     if(result_bytes>SIZE_MAX-(align-1))return 0;
     size_t span_offset=(result_bytes+align-1)&~(align-1);
-    struct ss_result *r=os_owner_memory_below(result_bytes,0,OS_MEMORY_EL0_WRITE,UINT64_C(1)<<32);
+    if(span_bytes>SIZE_MAX-span_offset)return 0;
+    struct ss_result *r=os_owner_memory_below(span_offset+span_bytes,0,OS_MEMORY_CACHED,UINT64_C(1)<<32);
     if(!r)return 0;
-    struct ss_span *spans=NULL;
-    if(span_bytes){
-        size_t tail=(-span_offset)&(OS_MEMORY_EL0_BLOCK-1);
-        spans=span_bytes<=tail?(void *)((uint8_t *)r+span_offset):
-            os_owner_memory(span_bytes,0,OS_MEMORY_EL0_READ);
-        if(!spans)return 0;
-    }
+    struct ss_span *spans=span_bytes?(void *)((uint8_t *)r+span_offset):NULL;
     for(unsigned i=0;i<inputs;++i)spans[i]=(struct ss_span){(void *)(uintptr_t)in[i].address,in[i].bytes};
     for(unsigned i=0;i<outputs;++i)spans[inputs+i]=(struct ss_span){(void *)(uintptr_t)out[i].address,out[i].bytes};
     grant.regions=span_bytes?spans:NULL;
@@ -231,7 +217,7 @@ void os_application_wake_main(void){os_wake(main_task);}
 static unsigned stop_told;
 static enum os_quiesce_result application_quiesce_step(struct os_quiesce *q)
 {
-    if(!main_task||os_application_finished()||os_cpu_return_failing())return OS_QUIESCE_DONE;
+    if(!main_task||os_application_finished())return OS_QUIESCE_DONE;
     q->bound_us=os_application_window_us;
     if(!stop_told){stop_told=1;os_wake(main_task);}
     return OS_QUIESCE_PENDING;
@@ -555,16 +541,6 @@ int os_application_export_live(void)
     return fresh.provider==attachment.provider&&fresh.owner==attachment.owner&&fresh.generation==attachment.generation&&
         fresh.polarity==attachment.polarity?1:-1;
 }
-/* The interconnect studies (apps/dram-nsi and apps/dram-qos) access the NSI registers and the Arm counters from
- * their worker tasks, which therefore run at EL1. The symbol is weak so that no other image links the application. */
-extern void dram_nsi_worker(void *) __attribute__((weak));
-extern void dram_qos_worker(void *) __attribute__((weak));
-/* The task of the control-interrupt measurement (runtime/control_irq.c, SUNSTONE_CONTROL_TASK_EL1) runs at EL1 to separate the
- * cost of the supervisor calls that an EL0 task makes to mask interrupts. The symbol is weak. */
-extern int ulSunstoneControlTaskPrivileged(void (*)(void *),void *) __attribute__((weak));
-int os_application_task_privileged(void (*entry)(void *),void *context)
-{return (dram_nsi_worker&&entry==dram_nsi_worker)||(dram_qos_worker&&entry==dram_qos_worker)||
-        (ulSunstoneControlTaskPrivileged&&ulSunstoneControlTaskPrivileged(entry,context));}
 int os_application_pins(struct a733_pin_handoff *pins)
 {
     if(!pins||!os_session_admitted())return 0;
@@ -577,7 +553,6 @@ int os_application_pins(struct a733_pin_handoff *pins)
         if(in[i].bytes&&!a733_mapping_check_pages(aarch64_device_translate,in[i].address,in[i].address,in[i].bytes,&read))return 0;
     for(unsigned i=0;i<outputs;++i)
         if(!a733_mapping_check_pages(aarch64_device_translate,out[i].address,out[i].address,out[i].bytes,&write))return 0;
-    /* Memory the application takes while it runs is checked when it is mapped (app_space_set_access). */
     return 1;
 }
 static int peer_within_session(void)
@@ -679,12 +654,16 @@ static void main_entry(void *unused)
     usb_empty_measure();
 #else
     atomic_store_explicit(&main_ticks,a733_smp_counter(),memory_order_release);
-    ss_application.main(&grant);ss_fail(0x755);
+    ss_application.main(&grant);
+    /* A bench run (the returning lifetime) ends with ss_finish or ss_fail: its host waits for that record. On a card
+     * boot a main that returns ends its task, and the OS goes on serving until it is stopped. */
+    if(board_session_lifetime()!=A733_LIFETIME_RESIDENT)ss_fail(0x755);
+    atomic_store_explicit(&finished,1,memory_order_release);
+    for(;;)vTaskSuspend(NULL);
 #endif
 }
 #ifdef SUNSTONE_SYSINFO_LOG
-/* The main task runs at EL0 and cannot write the log: it dates its entry, after the input hashes, and the USB0 owner
- * logs the date once it sees it. */
+/* The main task dates its entry, after the input hashes, and the USB0 owner logs the date once it sees it. */
 void os_application_log_main(void)
 {
     static bool logged;
@@ -808,12 +787,13 @@ int os_application_prepare(void)
 #endif
     if(ss_application.init){
         /* The hook runs before the scheduler starts and before the main task exists: it may place the main task
-         * (ss_main_task), set the supervision window (ss_progress_window) and create tasks through the kit's
-         * ss_task_create_static_affinity_set, which names the application's space; a direct FreeRTOS creation there is
-         * refused (include/os_space.h). */
+         * (ss_main_task), set the supervision window (ss_progress_window) and create tasks, with FreeRTOS directly or
+         * with the kit's ss_task_create_static_affinity_set. Either way the task is the application's
+         * (include/os_space.h). */
         os_space_app_init_active=1;
         ss_application.init();
         os_space_app_init_active=0;
+        if(os_space_app_init_cores&SS_CORES_A76)a76_placed=1;
         if(hook_refused)return 0;
     }
     uint32_t stack_bytes[configNUMBER_OF_CORES] = {placement.stack_bytes};
@@ -849,7 +829,7 @@ int os_application_prepare(void)
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
-        /* Created in the application's space, so the kernel places it as an application task (os_space_placed_priority). */
+        /* Created with the application's tag, so the kernel places it as an application task (os_space_placed_priority). */
         peer->task = os_task_create_static_affinity_set(os_large_task_tag(), peer_entry, declaration->name,
             stack_bytes[i + 1] / sizeof(StackType_t), peer, declaration->priority,
             stacks[i + 1], &peer->task_state, (UBaseType_t)1 << peer->grant.main_core);
@@ -858,18 +838,18 @@ int os_application_prepare(void)
     SS_STACK_TARGET(os_quiesce.step, application_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, application_quiesce_expired);
     if(!os_quiesce_register(&application_quiesce))return 0;
-    /* The main task runs in the application's address space. Its tag at creation lets the kernel place it below the service
-     * tasks when its affinity includes a service core (os_space_placed_priority). */
+    /* The main task's tag at creation lets the kernel place it below the service tasks when its affinity includes a service
+     * core (os_space_placed_priority). */
     main_task=os_task_create_static_affinity_set(os_large_task_tag(),main_entry,ss_application.name,
         stack_bytes[0]/sizeof(StackType_t),NULL,placement.priority,stacks[0],&main_task_state,(UBaseType_t)main_affinity);
     if(!main_task)return 0;
     return 1;
 }
-/* The kit's task creation (include/sunstone_app.h): the new task runs in the application's space, whichever task or hook calls.
- * The space is the tag of the caller when a task calls, and the application's own in the init hook, where nothing runs yet.
- * A caller that carries no tag is not an application's task, and the creation is refused (null). A task on a Cortex-A76 core
+/* The kit's task creation (include/sunstone_app.h): the new task is the application's, whichever task or hook calls. The
+ * tag is the caller's when a task calls, and the application's own in the init hook, where nothing runs yet. A caller
+ * that carries no tag is not an application's task, and the creation is refused (null). A task on a Cortex-A76 core
  * needs the A76 boot point: the hook's creation asks the thermal start to check it, and a later one is refused unless the
- * check ran. */
+ * check ran. FreeRTOS's own creation calls work as well (include/os_space.h). */
 void *ss_task_create_static_affinity_set(void (*entry)(void *),const char *name,uint32_t stack_words,void *arg,
     unsigned long priority,void *stack,void *tcb,unsigned long affinity)
 {
@@ -884,13 +864,8 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *),const char *name,
         (StackType_t *)stack,(StaticTask_t *)tcb,(UBaseType_t)affinity);
 }
 /* The first-failure record names the detail and the caller of ss_fail. */
-/* The application fails at EL0: board_fail must not run the credential wipe (dc civac traps at EL0). The radio owner
- * wipes at EL1 once the board is no longer live (os_wifi_credential_poll). */
-extern _Atomic unsigned board_fail_from_el0;
-#define OS_FAIL_FROM_EL0() atomic_store_explicit(&board_fail_from_el0,1,memory_order_release)
 __attribute__((noinline)) _Noreturn void ss_fail_value(uint32_t detail,uint32_t value)
 {
-    OS_FAIL_FROM_EL0();
     /* A USB application's failure that names no aux carries the host's state there. */
     uint32_t os_usb_host_snapshot(void);
     if(!(detail&UINT32_C(0x7fff0000)))detail|=(os_usb_host_snapshot()&0x7fffu)<<16;
@@ -900,7 +875,6 @@ __attribute__((noinline)) _Noreturn void ss_fail_value(uint32_t detail,uint32_t 
 }
 __attribute__((noinline)) _Noreturn void ss_fail(uint32_t detail)
 {
-    OS_FAIL_FROM_EL0();
     board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_APPLICATION<<12|(detail&0xfff),detail,
         __builtin_return_address(0));
     for(;;)vTaskSuspend(NULL);
@@ -918,7 +892,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     application_wait_for(peer_finished,0x75d);
     if(!os_gpu_queue_quiesce())ss_fail(0x75e);
     /* Every lifetime retires the GPU and the NPU here: they stop only through the application's own close, which the
-     * returning lifetime's ROM return and a resident stop's device classes (apps/os/cpu-return.c) both need, also when
+     * stop's device classes (apps/os/cpu-return.c) need, also when
      * the stop comes long after the finish. A resident session bounds the NPU's wait by the application's declared
      * window (ss_progress_window), as its own finish has no supervisor cutoff. */
     const int returning=os_returning();
@@ -951,9 +925,8 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
         if(!returning&&window_end<giveup)giveup=window_end;
         if(application_wait_until_unless(giveup,SS_STACK_BIND(app_wait_unless,npu_retired))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }
-    /* The Wi-Fi credential does not leave RAM here: the wipe's cache maintenance (dc civac) traps at EL0, where
-     * this task runs. The radio owner and the return supervisor, both EL1, wipe once os_application_finished()
-     * holds (os_wifi_credential_poll); board_fail wipes directly only from EL1. */
+    /* The radio owner and the return supervisor wipe the Wi-Fi credential once os_application_finished() holds
+     * (os_wifi_credential_poll). */
 #ifdef SUNSTONE_SYSINFO
     os_obs_app_end();
 #endif
@@ -971,7 +944,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     for(;;)vTaskSuspend(NULL);
 }
 /* Two reply pages. The OS's own replies (the result record, thermal reports, the console and refusals) use os_frame,
- * which only the USB0 owner writes. An application's reply uses mailbox.frame, which its task writes at EL0, so a pending
+ * which only the USB0 owner writes. An application's reply uses mailbox.frame, which its task writes, so a pending
  * application request never holds an OS reply back. One page each is enough because the USB0 owner queues one frame at
  * a time and builds the next only after the previous one has gone. */
 extern const uint32_t ss_host_reply_limits[SS_HOST_OPERATION_COUNT] __attribute__((weak));
@@ -1014,8 +987,9 @@ int os_host_memory(void)
     os_frame=os_owner_memory(sizeof(*os_frame)+page,0,OS_MEMORY_CACHED);
     if(!os_frame)return 0;
     os_frame_bytes=page;
-    if(!ss_application.main)return 1;
-    mailbox.frame=os_owner_memory(sizeof(*mailbox.frame)+app,0,OS_MEMORY_EL0_WRITE);
+    /* The application's own requests need its USB device (apps/os/usb0.c). */
+    if(!ss_application.main||!(os_session_devices()&SS_DEVICE_USB_DEVICE))return 1;
+    mailbox.frame=os_owner_memory(sizeof(*mailbox.frame)+app,0,OS_MEMORY_CACHED);
     return mailbox.frame!=NULL;
 }
 struct ss_host_frame *os_host_frame(void){return os_frame;}

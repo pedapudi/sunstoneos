@@ -21,14 +21,16 @@ stop cases only).
 
 The reference (checks/data/el3-stop-trace.json) holds the same cases from the tree before the change, d8a6b513: its
 supervised OS image for the words 1, 2 and 0 with the supervised or resident magic, and its CPU-return latency image
-for the word 3 and the word 0 with the returning magic. Supervised and returning paths retain those traces.
-Resident paths add RTC stop and fault records; their other effects retain the supervised trace.
+for the word 3 and the word 0 with the returning magic. Supervised and returning paths retain those traces, except
+that a returning image no longer returns to the ROM: its status-6 stop is the stop's reset ending, as for the resident
+word, and a status-0 SMC is a stop like any other. Resident paths add RTC stop and fault records; their other effects
+retain the supervised trace. With WDT0's SRST modeled as doing nothing, the status-6 stop takes its fallbacks in order.
 
 The check also requires that no stop path loads the EL1 copy of the lifetime (os_sealed, apps/os/sealed.c) and that
 every path that reaches the lifetime branch loads the EL3 word (a733_smp_lifetime). The model gives the EL1 copy a value
-different from the EL3 word, so a path that read it would also change its trace. Three mutations of the supervised
-image must fail the comparison: ungating the crumb store in a733_smp_stop, dropping the returning success-dispatch
-branch of the fatal vector, and pointing a733_smp_stop's lifetime load at the EL1 copy.
+different from the EL3 word, so a path that read it would also change its trace. Two mutations of the supervised
+image must fail the comparison: ungating the crumb store in a733_smp_stop, and pointing a733_smp_stop's lifetime load
+at the EL1 copy.
 """
 import argparse
 import hashlib
@@ -79,7 +81,6 @@ class Trace(prior.Model):
     """The cpu-runtime-qualification model, run through a733_smp_stop rather than stopped at its entry."""
 
     def __init__(self, image):
-        image.symbols.setdefault('a733_qualification_report', 0)   # images before the change have no report
         super().__init__(image)
         self.loads = []
         self.uc.hook_add(UC_HOOK_MEM_READ, self.load)
@@ -97,20 +98,28 @@ class Trace(prior.Model):
         uc.mem_map(a & ~0xfff, 0x1000)
         return True
 
+    srst_resets = True     # False: WDT_SRST_REG does nothing, so the trace follows resident_reset's fallbacks
+    srst_seen = False
+
     def srst(self, uc, access, a, size, value, unused):
         if a == 0x02050008 and value == 0x16aa0001:
-            self.stop = 'system-reset'
-            uc.emu_stop()
+            self.srst_seen = True
+            if self.srst_resets:
+                self.stop = 'system-reset'
+                uc.emu_stop()
+
+    def get(self, name):
+        if name == 'cntpct_el0' and self.srst_seen:
+            # The fallbacks wait 0.1 s and 1 s on the 24 MHz counter; the model lets 10 ms pass per read.
+            self.time += 240000
+            return self.time
+        return super().get(name)
 
     def load(self, uc, access, a, size, value, unused):
         self.loads.append((self.core, a, size))
 
     def code(self, uc, a, size, unused):
         if a == self.s['a733_smp_stop']:
-            return
-        if a == self.s.get('a733_qualification_success_dispatch'):
-            self.stop = 'success-dispatch'
-            uc.emu_stop()
             return
         if self.image.insn(uc, a).mnemonic == 'dc':
             self.advance(a)
@@ -251,6 +260,39 @@ def differences(traces, reference, labels):
                 elif name.endswith('-mapped') and not name.startswith('smc-success') and not stores.get(0x07090110):
                     found.append((label, name, 'missing resident fault', stores))
                 continue
+            if label == 'word3' and name.startswith('stop-6-'):
+                # Status 6 under the returning lifetime word is the stop's reset ending, as for the resident word: the
+                # EL3 stop crumb as the reference, then GP2 asks for FEL, the ROM redirect words are read, WDT0 is
+                # disarmed and WDT_SRST_REG written, where the board resets. The returning WDT0 shortening is not taken.
+                rtc = lambda operation: 0x07090100 <= int(operation[1], 16) < 0x07090120
+                reset = dict(expected[name], stop='system-reset',
+                             mmio=[x for x in expected[name]['mmio'] if rtc(x)] + [
+                                 ['store', '0x7090108', 4, '0x5aa5a55a'], ['store', '0x2050014', 4, '0x16aa0000'],
+                                 ['store', '0x2050008', 4, '0x16aa0001']],
+                             mmio_loads=[['load', '0x7090108', 4], ['load', '0x70501c0', 4], ['load', '0x70501c4', 4],
+                                         ['load', '0x70501d4', 4]])
+                if got != reset:
+                    found.append((label, name, got, reset))
+                continue
+            if label == 'word3' and name.startswith('smc-success-'):
+                # The success dispatch (the ROM return) is gone: a status-0 SMC is a stop like any other. With the EL3
+                # map checks passing it is the reference's status-0 stop with detail 0 (the EL3 stop crumb, the result
+                # record and the WDT0 shortening to the watchdog ending); its end counter is the model's count of
+                # counter reads on the vector path, taken as run. Only core 0 calls a733_smp_stop
+                # (platform/a733-smp-cached/continue.S); another core records and parks, and unmapped every core parks.
+                if name.endswith('-core0-mapped'):
+                    stop = expected['stop-0-wdtb1']
+                    counter = {(o, n): v for o, n, v in got['result']}
+                    stop_expected = dict(expected[name], stop='park',
+                                         mmio=[[op, a, n, '0x1110000' if a == '0x7090104' else v] for op, a, n, v in stop['mmio']],
+                                         mmio_loads=stop['mmio_loads'],
+                                         result=[[o, n, '0x0' if o == 40 else counter.get((o, n)) if o == 64 else v]
+                                                 for o, n, v in stop['result']])
+                else:
+                    stop_expected = dict(expected[name], stop='park')
+                if got != stop_expected:
+                    found.append((label, name, got, stop_expected))
+                continue
             if got != expected[name]:
                 found.append((label, name, got, expected[name]))
     return found
@@ -301,13 +343,6 @@ def ungate_crumb(m):
         m.put32(a, NOP)
 
 
-def drop_success_dispatch(m):
-    target = m.s['a733_qualification_success_dispatch']
-    hits = [a for a, _ in symbol_code(m, 'a733_cached_el3_fault', 160) if branch_target(m, a) == ('b.eq', target)]
-    assert len(hits) == 1, ('the returning success-dispatch branch', hits)
-    m.put32(hits[0], NOP)
-
-
 def stop_reads_el1_copy(m):
     """Re-encode the ADRP/LDR pair of a733_smp_stop that loads a733_smp_lifetime to load os_sealed's copy."""
     word, copy = m.s['a733_smp_lifetime'], m.s['os_crumb_lifetime']
@@ -351,11 +386,28 @@ def main():
         traces, faults = run_cases(path, select=labels)
         found = differences(traces, reference, labels)
         assert not faults, faults[:4]
-        assert not found, found[:2]
+        assert not found, ([f[:2] for f in found], found[:2])
         rows.append({'image': path.name, 'lifetimes': sorted(labels),
                      'cases': sum(len(c) for c in traces.values())})
+    # The reset fallbacks (apps/os/boot.patch resident_reset): when WDT0's SRST does not reset the board, S_WDG's SRST
+    # 0.1 s later, then the PMIC restart (skipped here: the TWI identity reads zero), then GP2 back to its policy value and
+    # WDT0 re-armed at 0xb1 and restarted, so a board that none of them reset still reaches the gate's warm path to FEL.
+    for path, label, word, sealed in ((args.supervised, 'word2', 2, 3), (args.returning, 'word3', 3, 1)):
+        m = Trace(prior.fault.Image(path))
+        m.srst_resets = False
+        m.lifetime(word, None, sealed)
+        m.put32(0x02050014, 0)
+        m.call(0, 'a733_smp_stop', (6, 0x703), budget=2000000)
+        stores = [(a, v & 0xffffffff) for _, a, size, v in m.writes if a < 0x40000000 and not 0x07090100 <= a < 0x07090108]
+        # The RTC time word (0x0709010c) holds the crumb's time, then the fallback's step marks ('RS' and the step).
+        assert stores == [(0x0709010c, 1), (0x07090108, 0x5aa5a55a), (0x02050014, 0x16aa0000), (0x02050008, 0x16aa0001),
+                          (0x0709010c, 0x52530001), (0x07021010, 0x16aa0001), (0x07021008, 0x16aa0001),
+                          (0x0709010c, 0x52530002), (0x0709010c, 0x52530003), (0x07090108, 0),
+                          (0x02050018, 0x16aa0002), (0x02050010, 0x16aa0001), (0x02050014, 0x16aa00b1),
+                          (0x0205000c, 0x14af)], (label, [(hex(a), hex(v)) for a, v in stores])
+        assert m.stop == 'park', (label, m.stop)
+        rows.append({'fallback': label, 'stores': len(stores)})
     for name, mutation, labels in (('ungated-crumb', ungate_crumb, {'word1'}),
-                                   ('no-success-dispatch', drop_success_dispatch, {'word3'}),
                                    ('stop-reads-el1-copy', stop_reads_el1_copy, {'word1', 'word3'})):
         traces, faults = run_cases(args.supervised, patch=mutation, select=labels)
         found = differences(traces, reference, labels)
@@ -364,7 +416,7 @@ def main():
     (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'rows': rows,
                                                        'reference': reference['tree']}, indent=1) + '\n')
     print('PASS EL3 stop trace:', ', '.join('%s %d cases' % (r['image'], r['cases']) for r in rows if 'image' in r),
-          '; 3 mutations detected')
+          '; reset fallbacks in order; 2 mutations detected')
 
 
 if __name__ == '__main__':

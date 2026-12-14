@@ -88,7 +88,9 @@ void ss_control_wake_on(struct ss_control *c, unsigned cpu, unsigned slot, const
 void ss_control_wake_mask(struct ss_control *c, unsigned cpu, _Atomic uint64_t *slots, const void *resource)
 {
     bool woke = false;
-    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) {
+    /* A waiter whose slot lies past the count read here parked after this wake began, as one that parks behind the scan does. */
+    const unsigned words = SS_OWNER_WORDS;
+    for (unsigned w = 0; w < words; ++w) {
         uint64_t admitted = 0, bits = atomic_exchange_explicit(&slots[w], 0, memory_order_acquire);
         while (bits) {
             unsigned b = (unsigned)__builtin_ctzll(bits), slot = w * 64 + b;

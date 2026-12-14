@@ -2,8 +2,7 @@
 #include "sunstone_stack_callbacks.h"
 
 extern int os_stop_requested(void);
-extern int os_cpu_return_failing(void);
-/* Weak: the host checks of the returning lifetime link no resident stop. */
+/* Weak: the host checks of the quiesce classes link no stop. */
 extern int os_stop_resident(void) __attribute__((weak));
 static struct os_quiesce *owners;
 static atomic_flag registration = ATOMIC_FLAG_INIT;
@@ -42,9 +41,9 @@ void os_quiesce_complete(struct os_quiesce *q)
 }
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
 {
-    /* A resident stop holds every owner's failure for its record and goes on to its ending (apps/os/cpu-return.c), except
+    /* A stop holds every owner's failure for its record and goes on to its ending (apps/os/cpu-return.c), except
      * an owner it leaves running (os_quiesce_exclude), whose failure is the board's as outside a stop. */
-    if(!os_cpu_return_failing()&&!os_quiesce_requested(q)&&(!resident_stop()||skipped(q)))return 0;
+    if(!os_quiesce_requested(q)&&(!resident_stop()||skipped(q)))return 0;
     unsigned none=0;
     if(atomic_compare_exchange_strong_explicit(&q->fault_state,&none,1,memory_order_acq_rel,memory_order_acquire)){
         q->site=site;q->value=value;q->caller=caller;

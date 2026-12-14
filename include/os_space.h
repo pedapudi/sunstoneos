@@ -1,80 +1,44 @@
 #ifndef SUNSTONE_OS_SPACE_H
 #define SUNSTONE_OS_SPACE_H
-/* Per-application address spaces at the task switch (docs/designs/large-app-regions.md).
+/* The application's tasks in the OS image's one address space (docs/memory-protection.md).
  *
- * traceTASK_SWITCHED_IN() runs inside the context switch with interrupts masked, so this is the least that can
- * be done there: compare the core's TTBR0 with the incoming task's and write it when they differ. The task
- * carries its space's TTBR0 value in its application tag; an untagged task runs in the kernel's table. Every
- * upper-memory entry carries an ASID (nG), so no TLB maintenance is needed. No barrier follows the write:
- * the kernel's own mappings are identical in every space, and the exception return that resumes the task is a
- * context synchronization event, after which the new table applies to the task's EL0 accesses.
- *
- * Until a space is installed os_space_active is zero and the hook is one load and one branch. */
+ * Every task runs at EL1 in the kernel's translation table. A task's tag (pxTaskTag) marks it as the application's: the
+ * kernel places a tagged task below the service tasks on a service core and gives an untagged task created without an
+ * affinity the service cores (below). A task takes its creator's tag, so every task the application creates, directly or
+ * through other tasks, is the application's; a task created from the application's init hook, before any task runs,
+ * takes the application's tag (os_space_application_tag). OS services create their tasks from boot code or from their
+ * own untagged tasks. */
 #include <stdint.h>
 #include "a733_rt_partition.h"
-extern uint64_t os_space_kernel_ttbr;      /* the table every core installed at boot (ASID 0) */
-extern uint8_t os_space_active;
 /* The live kernel level-1 entries for slots 0 to 15. OS platforms read through
  * their protected EL1 table alias; the monitor's identity view remains invalid.
  * Every slot from 16 up is zero. */
 #define OS_KERNEL_L1_HEAD 16
 void os_kernel_l1_head(uint64_t out[OS_KERNEL_L1_HEAD]);
-/* The 512 live level-2 entries of level-1 slot 1 (0x40000000 to 0x80000000), copied the same way, so that a space can own
- * blocks above the 128 MiB that EL0 reaches in every space (app_space_build_tables). */
+/* The 512 live level-2 entries of level-1 slot 1 (0x40000000 to 0x80000000), copied the same way, so that the ledger can
+ * find the blocks it owns there (apps/os/large.c usable_ranges). */
 #define OS_KERNEL_L2_ENTRIES 512
 void os_kernel_l2_slot1(uint64_t out[OS_KERNEL_L2_ENTRIES]);
 /* The main task's stack when the OS took it from the application memory ledger with an unmapped guard block below it
  * (apps/os/large.c), or null when the image keeps its static stack. */
 void *os_large_main_stack(void);
-static inline void os_space_switch_in(const void *tag)
-{
-    if (!os_space_active) return;
-    uint64_t want = tag ? *(const uint64_t *)tag : os_space_kernel_ttbr, have;
-    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(have));
-    if (have != want) __asm__ volatile("msr ttbr0_el1, %0" :: "r"(want) : "memory");
-}
-
-/* For an interrupt that must write to an allocation mapped read-only in an
- * application space. Mask nested IRQs while the translation base differs
- * from the interrupted task's. An ISB makes each change effective within
- * the handler. Restore both before notifying the scheduler. */
-struct os_space_irq_state { uint64_t ttbr, daif; };
-
-static inline struct os_space_irq_state os_space_enter_kernel(void)
-{
-    if (!os_space_active) return (struct os_space_irq_state){0};
-    uint64_t saved;
-    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(saved));
-    const uint64_t kernel = os_space_kernel_ttbr;
-    if (saved == kernel) return (struct os_space_irq_state){0};
-    uint64_t daif;
-    __asm__ volatile("mrs %0, daif\n msr daifset, #2\n msr ttbr0_el1, %1\n isb"
-                     : "=&r"(daif) : "r"(kernel) : "memory");
-    return (struct os_space_irq_state){saved, daif};
-}
-
-static inline void os_space_leave_kernel(struct os_space_irq_state saved)
-{
-    if (saved.ttbr)
-        __asm__ volatile("msr ttbr0_el1, %0\n isb\n msr daif, %1"
-                         :: "r"(saved.ttbr), "r"(saved.daif) : "memory");
-}
-
-/* OS creation carries the chosen address space on the creator's stack through
- * allocation and blocking. A pointer to a null tag explicitly selects the
- * kernel table. A null pointer means a direct FreeRTOS call inherits its
- * creator's tag. The scheduler assigns the tag before publishing the TCB. */
-#define OS_SPACE_REFUSED 0x7a1u
+/* OS creation carries the chosen tag on the creator's stack through allocation and blocking. A pointer to a null tag
+ * explicitly selects an OS task. A null pointer means a direct FreeRTOS call takes its creator's tag, or the application's
+ * while the application's init hook runs. The scheduler assigns the tag before publishing the TCB. */
 extern volatile uint8_t os_space_app_init_active;
-void os_space_refuse_create(void);
+extern const uint64_t os_space_application_tag;
+/* The cores of every task the init hook creates, so that the OS checks the A76 boot point when one of them may run there
+ * (apps/os/application.c). */
+extern volatile uint64_t os_space_app_init_cores;
 #define os_space_assign(creator, created, requested) \
     do { const void *const *selected_space = (requested); \
          if (selected_space) \
              (created)->pxTaskTag = (__typeof__((created)->pxTaskTag))*selected_space; \
          else if ((creator)) { \
              if (!(created)->pxTaskTag) (created)->pxTaskTag = (creator)->pxTaskTag; \
-         } else if (os_space_app_init_active) \
-             os_space_refuse_create(); } while (0)
+         } else if (os_space_app_init_active) { \
+             (created)->pxTaskTag = (__typeof__((created)->pxTaskTag))&os_space_application_tag; \
+             os_space_app_init_cores |= (uint64_t)(created)->uxCoreAffinityMask; } } while (0)
 #define os_space_inherit(creator, created) os_space_assign((creator), (created), 0)
 /* An application task may run on a service core only below every service task there: the stop chain (the USB0 owner and
  * the supervisor at 4, the PMIC owner at 3, apps/os/main.patch), the thermal owner (4) and the SD owner and the USB0

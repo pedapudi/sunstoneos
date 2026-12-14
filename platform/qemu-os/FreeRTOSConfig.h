@@ -26,16 +26,12 @@
 #define configUSE_RECURSIVE_MUTEXES 1
 #endif
 #include "../../include/a733_smp_placement.h"
-/* The task-switch hook of the per-application address spaces (include/os_space.h). The tag of a task is a
- * pointer to the TTBR0 value of its space. */
+/* The application's tasks carry a tag (include/os_space.h): a task takes its creator's, so every task the application
+ * creates, directly or through other tasks, is the application's. OS services create their tasks from boot code or
+ * from their own untagged tasks. Every task runs at EL1 in the kernel's table. */
 #define configUSE_APPLICATION_TASK_TAG 1
 #ifndef __ASSEMBLER__
 #include "../../include/os_space.h"
-#define traceTASK_SWITCHED_IN() os_space_switch_in((const void *)portCURRENT_TCB(portGET_CORE_ID())->pxTaskTag)
-/* A task starts in the address space of the task that creates it (include/os_space.h). The application's main task
- * is tagged at admission, so every task the application creates, directly or through other tasks, runs in the
- * application's space and can use its heap and regions. OS services create their tasks from boot code or from
- * their own untagged tasks, so they stay in the kernel's table. */
 #define traceTASK_CREATE(pxNewTask) os_space_inherit(portCURRENT_TCB(portGET_CORE_ID()), (pxNewTask))
 /* A task created without an affinity: an OS service runs on the service core, an application's task on the A55 cluster. */
 #define configTASK_DEFAULT_CORE_AFFINITY os_space_default_affinity(portCURRENT_TCB(portGET_CORE_ID()))

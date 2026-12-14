@@ -127,8 +127,6 @@ static void delay_us(uint64_t d){uint64_t t=now_us()+d;while(!sleep_until(t));}
 static uintptr_t bank_base(unsigned bank){return PIO+0x80u+0x80u*bank;}
 
 /* --- the board's pins ----------------------------------------------------------------------------------------------- */
-int os_hio_task_privileged(void (*entry)(void *),void *context)
-{return !context&&entry==os_hio_task;}
 /* The pins of the board description, before the pin manager exists: pins another owner took are left out (the slot stays
  * closed, as the serial class does for a route whose pins a granted device holds). */
 int os_hio_pins(struct a733_pin_handoff *pins)
@@ -138,7 +136,7 @@ int os_hio_pins(struct a733_pin_handoff *pins)
     if(!board->header_pin_count)return 1;
     if(board->header_pin_count>SIZE_MAX/sizeof(*slots))return 0;
     /* The SDK reads the event store pointer and counters directly from EL0. */
-    slots=os_owner_memory(board->header_pin_count*sizeof(*slots),0,OS_MEMORY_EL0_READ);
+    slots=os_owner_memory(board->header_pin_count*sizeof(*slots),0,OS_MEMORY_CACHED);
     if(!slots)return 0;
     for(size_t i=0;i<board->header_pin_count;++i){
         const struct sunstone_header_pin *h=&board->header_pins[i];
@@ -197,13 +195,11 @@ void os_hio_irq(void)
     for(size_t i=0;i<slot_count;++i){
         struct slot *s=&slots[i];
         if(!s->pin||!(mine&(UINT32_C(1)<<s->pin->pin))||atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN||!s->events)continue;
-        const struct os_space_irq_state interrupted=os_space_enter_kernel();
         const uint32_t n=atomic_load_explicit(&s->event_count,memory_order_relaxed);
         if(n<s->event_capacity){
             s->events[n]=(struct ss_gpio_event){ticks,(level>>s->pin->pin)&1u,n};
             atomic_store_explicit(&s->event_count,n+1,memory_order_release);
         }else atomic_fetch_add_explicit(&s->event_lost,1,memory_order_relaxed);
-        os_space_leave_kernel(interrupted);
         _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
         os_application_wake_task_from_isr(s->waiter,(long *)&woken);
     }

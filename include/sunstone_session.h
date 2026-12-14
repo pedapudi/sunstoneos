@@ -115,6 +115,13 @@ SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) =
  * command whose host has not asked for that long (status 124): the host has gone (D9, the USB0 bound is the host's). */
 #define SS_HOST_CONSOLE_WAIT_MS 1000u
 enum { SS_HOST_CONSOLE_OUTPUT = 0, SS_HOST_CONSOLE_DONE = 1 };
+/* A read of memory by physical address, in a halt's quiet state only (apps/os/cpu-return.c os_stop_halted): every owner
+ * but USB0, the PMIC and thermal has stopped and published its report, and the radio has wiped the Wi-Fi credential.
+ * argument is the address, count the bytes (at most a reply page; the reply's payload may be shorter, its total says
+ * how many), flags and offset 0. The OS reads only memory its own table maps identically as Normal memory (write-back
+ * or non-cacheable) and refuses any other range. The host reads the result's output regions and the OS's records with
+ * it before it stops the board (tools/board_images.py). */
+#define SS_HOST_MEMORY_OP 0x82u
 /* The OS answers a request it refuses with a header frame of state SS_HOST_REFUSED, the request's op, and the reason as
  * text in the payload, and keeps serving. */
 #define SS_HOST_REFUSED 2u

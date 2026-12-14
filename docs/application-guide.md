@@ -21,27 +21,25 @@ and FreeRTOS form one ELF image.
 - **Entry points.** The application defines `<name>_main(const struct ss_grant *)`
   and, optionally, `<name>_init(void)`, with `-` in the name written as `_`, and
   declares them itself. The name is the one given to `add_sunstone_application`.
-- **Its own address space.** Application tasks run at EL0 with their own
-  translation table. Each task carries the table's TTBR0 value in its FreeRTOS
-  application tag, and the context switch installs it
-  ([include/os_space.h](../include/os_space.h)). The application's own regions
-  above 0x48000000 are mapped only in its space. Below that address, every space
-  keeps the kernel's mappings, and kernel data, stacks and heap are writable at
-  EL0 ([memory protection](memory-protection.md)).
-- **Trusted.** Because EL0 can write kernel data, the address space keeps
-  applications apart from upper-memory buffers that are not theirs but does not
-  protect the OS from the application. Device calls check the session's grants;
-  they do not check memory ownership.
-- **Plain calls to the OS.** The application calls `ss_*` functions. Each call is
-  an ordinary function call that loads or stores shared memory with atomics and
-  notifies the EL1 owner task of the device, which does the register work. There
-  is no system-call trap, so a call costs no exception entry or exit.
+- **One trust domain with the OS.** The application's tasks are ordinary
+  FreeRTOS tasks at EL1 in the kernel's one translation table, as the OS's tasks
+  are ([memory protection](memory-protection.md)). Nothing protects the OS from
+  the application: a stray write can reach any OS state, and a fault in an
+  application task is a fault of the OS. Device calls check the session's
+  grants; they do not check memory ownership.
+- **Plain calls to the OS.** The application calls FreeRTOS and the `ss_*`
+  functions directly. Each `ss_*` call is an ordinary function call that loads or
+  stores shared memory with atomics and notifies the owner task of the device,
+  which does the register work. There is no system-call trap, so a call costs no
+  exception entry or exit.
 
 An image runs in one of three lifetimes:
 
 - **Returning:** a finite session under the host-armed watchdog. After
-  `ss_finish` the OS stops every core and hands the board back to the USB boot
-  ROM, and the host reads the result. The board runner launches images this way.
+  `ss_finish` or `ss_fail` the OS halts: it stops the application's devices and
+  keeps serving USB0. The host reads the result over USB0, then stops the board
+  with `reboot usb`, which resets it into the USB boot ROM. The board runner
+  launches images this way.
 - **Supervised:** a finite session that ends at the watchdog.
 - **Resident:** no session end. The watchdog owner renews the watchdog while the
   supervised services make progress.
@@ -59,24 +57,32 @@ An application consists of several tasks:
   that the init hook set with `ss_main_task`, or the defaults below. The main
   task waits until `ss_live()` returns 1, checks the SHA-256 of every input
   against the session in 4 KiB steps,
-  and then calls `<name>_main`. Returning from `<name>_main` fails the session
-  with detail `0x755`; the application ends with `ss_finish` or `ss_fail`.
+  and then calls `<name>_main`. Returning from `<name>_main` fails a bench session
+  with detail `0x755`; on a card boot only that task ends and the OS goes on
+  serving. A bench application ends with `ss_finish` or `ss_fail`.
 - **The init hook**, `<name>_init`, which runs once before the scheduler starts.
   It places the main task (`ss_main_task`) and sets the supervision window
-  (`ss_progress_window`); both calls are refused outside the hook. Tasks created there must use `ss_task_create_static_affinity_set`
-  ([include/sunstone_app.h](../include/sunstone_app.h)). A direct FreeRTOS
-  creation inside the hook has no space to take and fails the session with
-  detail `0x7a1`.
+  (`ss_progress_window`); both calls are refused outside the hook. It may also
+  create tasks.
 - **Tasks the application creates**, from the init hook or from any running
   application task. The OS creates no worker task. The application creates its
-  worker tasks itself, with
-  `ss_task_create_static_affinity_set` or, from a running application task,
-  with a direct FreeRTOS creation call. Either way the new task inherits the
-  application's address space through its task tag (`os_space_inherit` in
-  [include/os_space.h](../include/os_space.h)).
+  worker tasks itself with FreeRTOS (`xTaskCreate`, `xTaskCreateAffinitySet`,
+  `xTaskCreateStatic`, `xTaskCreateStaticAffinitySet`) or with the kit's
+  `ss_task_create_static_affinity_set`
+  ([include/sunstone_app.h](../include/sunstone_app.h)), which also checks the
+  Cortex-A76 boot point for a task placed there after the scheduler starts.
+  Either way the new task carries the application's task tag
+  (`os_space_inherit` in [include/os_space.h](../include/os_space.h)): the
+  kernel runs it below the service tasks on a service core, and a task created
+  without an affinity gets the application's cores. A task from `xTaskCreate`
+  takes its TCB from the heap and its stack from the guarded stack allocator,
+  above an unmapped guard page; `vTaskDelete` returns both. Memory, not a
+  declared count, bounds the number of tasks. The stack size the caller gives
+  and the guard page protect such a task; the stack-depth proof covers the OS's
+  own tasks.
 
 **Every task has its own `thread_local` variables.** C11 `thread_local`
-(`_Thread_local`) works in every task, at EL0 and at EL1. When the kernel
+(`_Thread_local`) works in every task. When the kernel
 creates a task, it copies the image's thread-local template (the `.tdata` and
 `.tbss` sections of the whole image) to the top of the task's stack and points
 the task's `TPIDR_EL0` at it, as the AArch64 TLS ABI lays it out. The block
@@ -298,8 +304,7 @@ The session facts the application relies on:
   admission refuses an overlap or a placement outside those areas. The main
   task checks each input's SHA-256 before `<name>_main` (detail `0x753` on a
   mismatch). A GPU-read input is any input that starts on a 2 MiB block with no
-  other input or output in its blocks. The OS maps inputs at or above
-  0x48000000 into the application's space ([apps/os/large.c](../apps/os/large.c)).
+  other input or output in its blocks.
 - **Outputs** are written by the application and read by the host after a
   returning run. Working memory is not declared: the application takes it with
   `ss_memory_acquire` while it runs ([include/sunstone_app.h](../include/sunstone_app.h)),
@@ -356,7 +361,7 @@ grouped by device class; the header comments define each one.
 | Application objects | `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire` | [sunstone_obs.h](../include/sunstone_obs.h) |
 | Boot and runtime logs | `ss_log_batch`, `ss_log_next` | [sunstone_log.h](../include/sunstone_log.h) |
 | Memory | `ss_large_base`, `ss_large_status`, `ss_large_wait`, `ss_large_attach` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_large.h](../include/sunstone_large.h) |
-| Host channel (USB0, `usb-device`) | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
+| Host channel (USB0 serves on every boot; these calls need `usb-device`) | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
 | USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h) |
 | Audio capture | `ss_capture`, `ss_capture_replay_open` | [sunstone_app.h](../include/sunstone_app.h) |
 | NPU | `ss_npu_model_*`, `ss_npu_run`, `ss_npu_close`, `ss_npu_register_graph`; the queue `ss_npu_queue_*` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_npu_queue.h](../include/sunstone_npu_queue.h) |
@@ -401,13 +406,13 @@ the image, and collects a result. These parts of the kit serve it:
 - **`ss_live()`** returns 0 until the granted devices are ready, 1 while the
   session is live, and -1 once it has ended.
 - **`ss_finish`** copies the result into the result record. In the returning
-  lifetime the host reads it after the board returns to the boot ROM.
+  lifetime the host reads it over USB0 once the OS has halted.
 - **`ss_host_recv` and `ss_host_send`** exchange one 16-byte host request and
   its reply over USB0. Declare the maximum payload for each operation in
   `ss_host_reply_limits`. Applications without this array use the original
   1,024-byte limit. The host reads the 64-byte frame header and collects the
   payload across transfers.
-  [Host channel contract](designs/app-abi.md#applications-call-the-os-through-plain-functions-that-are-safe-at-el0).
+  [Host channel contract](designs/app-abi.md#applications-call-the-os-through-plain-functions).
 
 A long-running application, in the resident lifetime, uses the same entry point
 and calls. Its `finish_by_us` is 0, it uses the device classes, `ss_progress`
@@ -523,10 +528,9 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
 | --- | --- |
 | `0x750` | The session ended or never became live before `<name>_main`. |
 | `0x751`, `0x752`, `0x753` | An input is missing from the session, the session ended during authentication, or its SHA-256 differs. |
-| `0x755` | `<name>_main` returned. |
+| `0x755` | `<name>_main` returned in a bench session. |
 | `0x756` | `ss_finish` from a task other than the main task, after the finish time, or with more bytes than the session's result capacity. |
 | `0x757` | `ss_wait_until` or `ss_usb_wait` from a task without a deadline slot, or past the finish time. |
-| `0x7a1` | A direct FreeRTOS task creation in `<name>_init`. |
 
 ## Limits today
 
@@ -543,18 +547,18 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
 - **No stable ABI version for the calls.** The session version covers the
   session records. The `ss_*` calls are not versioned: an application compiles
   with the OS image and must be rebuilt with each OS change.
-- **Applications are trusted.** EL0 can write kernel data
-  ([memory protection](memory-protection.md)).
+- **Applications are trusted.** The application and the OS are one trust
+  domain ([memory protection](memory-protection.md)).
 
 ## Possible future changes
 
 - **Several applications at once.** Today the OS core assumes one application:
   one `ss_application`, one grant, one main task, one result record, one host
-  mailbox, one address space and one supervision row. Most device owners hold
+  mailbox and one supervision row. Most device owners hold
   one request slot (G2D, video decoder, RTC, DMA, the NPU mailbox, the USB0
   mailbox) or one per bus or port (I2C, UART), wake only the main task, and
   reclaim nothing when an application ends before the session does. Running
-  several applications would need per-application grants, spaces and result
+  several applications would need per-application grants and result
   records, and owners that serve several clients and release their resources
   when one client stops.
 - **OS services beyond core 0.** Today OS service tasks created without an

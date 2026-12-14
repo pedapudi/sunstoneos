@@ -1663,41 +1663,7 @@ def linked_application_slots(image, used):
             if key in used}
 
 
-def linked_task_count(image):
-    """Read the same task declarations that admit the per-image registry."""
-    if 'os_stack_task_base' not in image.names:
-        return None
-    base = image.immutable_table('os_stack_task_base')
-    if base.size != 4:
-        raise ValueError('the linked scheduler task base must be one 32-bit count')
-    count, = struct.unpack('<I', image.read(base, 0, 4))
-    start = image.symbol('__start_sunstone_task_counts').address
-    end = image.symbol('__stop_sunstone_task_counts').address
-    if not start <= end or (start | end) % 4:
-        raise ValueError('invalid linked scheduler task counts')
-    if start != end:
-        data = image.read_only_at(start, end - start)
-        if data is None:
-            raise ValueError('scheduler task counts are not read-only')
-        count += sum(value for value, in struct.iter_unpack('<I', data))
-    peer = image.names.get('ss_gpu_share')
-    peers = image.names.get('ss_gpu_shares')
-    if peer and peers:
-        raise ValueError('both GPU peer declaration forms are linked')
-    if peer:
-        count += 1
-    elif peers:
-        table = image.immutable_table('ss_gpu_shares')
-        if table.size != 16:
-            raise ValueError('invalid GPU peer set extent')
-        _, added = struct.unpack('<QI4x', image.read(table, 0, 16))
-        count += added
-    if not 0 < count < 1 << 32:
-        raise ValueError('linked scheduler task count exceeds the task index')
-    return count
-
-
-def scheduler_linked_limits(image, graph, entry, task_count):
+def scheduler_linked_limits(image, graph, entry):
     """Translate scheduler state invariants to per-root call-site quotas."""
     commands = [(caller, site, target)
                 for caller, edges in graph.items() for target, site in edges
@@ -1731,10 +1697,6 @@ def scheduler_linked_limits(image, graph, entry, task_count):
                 # The task mask is raised before the assertion. The prior API
                 # mask makes a nested ssKernelTaskMask return before asserting.
                 maximum = 1
-            elif relation == ('failure_claim', 'a733_qualification_worker_done'):
-                # The terminal is prescheduler-only and the failure claim is
-                # published before the call, so a nested claim returns early.
-                maximum = 0 if primary else 1
             elif no_delete and relation in {
                     ('ssKernelCommand', 'ssKernelWaitCleanup'),
                     ('ssKernelCommandsFinish', 'ssKernelWaitCleanup')}:
@@ -1747,9 +1709,9 @@ def scheduler_linked_limits(image, graph, entry, task_count):
                     # not contribute. An ordinary lock exit cannot create it.
                     maximum = 0
             elif not no_delete and relation == ('ssKernelCleanup', '_reclaim_reent'):
-                # A pending claim is cleared before its destructor runs. The
-                # registry reserves its slot until that destructor returns.
-                maximum = task_count
+                # A task inside ssKernelCleanup returns from a nested call
+                # (its cleaning flag), so one destructor is active per stack.
+                maximum = 1
             if maximum is not None:
                 result.setdefault(function.label(), {})[hex(site - caller)] = {
                     'target': callee.label(), 'max_active': maximum,
@@ -1761,11 +1723,10 @@ def native_stack_proofs(image, roots):
     spec = {'roots': roots, 'exception_frames': exception_frames}
     active = [entry for entry in roots.values() if entry in image.functions]
     nodes, _, _, _ = graph(image, active, {}, {image.target(name) for name in exception_frames})
-    count = linked_task_count(image)
     groups = {}
     for name, entry in roots.items():
         closure = {address: nodes[address] for address in postorder(nodes, (entry,))} if entry in nodes else {}
-        limits = scheduler_linked_limits(image, closure, entry, count) if closure else {}
+        limits = scheduler_linked_limits(image, closure, entry) if closure else {}
         key = json.dumps(limits, sort_keys=True)
         groups.setdefault(key, {})[name] = entry
     report = {}

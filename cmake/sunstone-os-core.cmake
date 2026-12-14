@@ -455,15 +455,8 @@ list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers} "${o
   "${os_root}/drivers/gpu/pvr_compute_usc.inc")
 list(APPEND os_include_dirs "${os_build}")
 set(os_boot_final "${os_build}/boot.c")
-# The returning lifetime (apps/os/cpu-return.c, docs/designs/failure-return.md) in every image: the qualification
-# runtime and terminal of apps/cpu-runtime-qualification, adapted to the OS (apps/os/return-*.patch), the per-core
-# interrupt save, and the panic and unexpected-interrupt hooks. Each hook runs only under that lifetime.
-set(os_qualification "${os_root}/apps/cpu-runtime-qualification")
-configure_file("${os_qualification}/runtime.h" "${os_build}/cpu-return-runtime.h" COPYONLY)
-foreach(pair "return-runtime.c|return-runtime|${os_qualification}/runtime.c"
-             "return-terminal.S|return-terminal|${os_qualification}/terminal.S"
-             "continue.c|continue|${os_root}/platform/a733-smp-cached/continue.c"
-             "platform.c|platform|${storage_build}/platform.c")
+# The OS platform unit: the CPU0 one-shot tick (apps/os/platform.patch).
+foreach(pair "platform.c|platform|${storage_build}/platform.c")
   string(REPLACE "|" ";" parts "${pair}")
   list(GET parts 0 unit)
   list(GET parts 1 patch_name)
@@ -482,9 +475,8 @@ if(NOT SUNSTONE_A733_OS_USB_JPEG)
   # image carries (cmake/sunstone-image.cmake). The USB JPEG option links it into the core instead.
   list(APPEND os_added drivers/video/a733_video_unit.c)
 endif()
-list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c apps/os/cpu-return-el0.S apps/os/cpu-return-spi.c apps/os/cpu-return-entry.c)
+list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c apps/os/cpu-return-entry.c)
 list(APPEND os_include_dirs "${os_build}")
-list(APPEND os_external_inputs "${os_qualification}/runtime.h" "${os_build}/cpu-return-runtime.h")
 # The video decoder service (apps/os/video_decode.c) runs the decoder platform binding. Both are an object library
 # that an image links only when its application declares the video-decode device (cmake/sunstone-image.cmake); the
 # USB JPEG option links the binding into the core instead.
@@ -524,7 +516,6 @@ option(SUNSTONE_CONTROL_IRQ "Hard real-time control interrupts above the kernel 
 if(SUNSTONE_CONTROL_IRQ)
   list(APPEND os_sources "${os_root}/runtime/control_irq.c")
 endif()
-option(SUNSTONE_CONTROL_TASK_EL1 "Run the woken task of the control-interrupt measurement at EL1 (measurement)" OFF)
 set(SUNSTONE_TLBI_ISSUER "" CACHE STRING "A task that issues broadcast TLB invalidations from one core (measurement): 0 wake only, 1 TLBI VAE1IS, 2 TLBI ASIDE1IS, 3 TLBI VMALLE1IS")
 set(SUNSTONE_TLBI_PERIOD_TICKS "1" CACHE STRING "Kernel ticks between the invalidations of SUNSTONE_TLBI_ISSUER")
 set(SUNSTONE_TLBI_CORE "5" CACHE STRING "The core that issues them")
@@ -720,7 +711,7 @@ if(SUNSTONE_UMEM_TEST_WINDOW)
 endif()
 # Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, cmake/a733-board.cmake)
 # with the interrupt-completed host, and grants them by the session's device bits. Their memory is the ledger's.
-target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1 SUNSTONE_USB_LEDGER_MEMORY=1)
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
 if(NOT SUNSTONE_A733_OS_USB_JPEG)
   # The retained JPEG adapter still needs owner passes for setup and copied
@@ -868,10 +859,6 @@ endif()
 target_compile_definitions(sunstone-a733-os-core PRIVATE SS_PULL_MOVES_PER_PASS=${SUNSTONE_PULL_MOVES_PER_PASS}u)
 if(SUNSTONE_OWNER_COUNTERS)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_OWNER_COUNTERS=1)
-endif()
-if(SUNSTONE_CONTROL_TASK_EL1)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CONTROL_TASK_EL1=1)
-  set_source_files_properties("${os_root}/runtime/control_irq.c" PROPERTIES COMPILE_DEFINITIONS SUNSTONE_CONTROL_TASK_EL1=1)
 endif()
 if(SUNSTONE_IRQ_COUNT)
   if(SUNSTONE_LATENCY)

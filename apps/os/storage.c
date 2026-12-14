@@ -586,7 +586,6 @@ static void storage_worker(void *unused)
 
 /* --- OS start ----------------------------------------------------------------------------------------------------- */
 /* The worker drives the SD0 owner's requests and the volume's buffers from the kernel's table. */
-int os_storage_task_privileged(void (*entry)(void *), void *context) { return !context && entry == storage_worker; }
 int os_storage_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *);
 static struct os_quiesce storage_quiesce;
@@ -830,12 +829,12 @@ static uint64_t retire_bound(void)
     const uint64_t writes = jobs * (each ? each : 1) + (card.pool_bytes + chunk - 1) / chunk + 3u * file_limit + 2u;
     return writes * OS_SD_WRITE_US;
 }
-/* Weak: the host checks link no resident stop. */
+/* Weak: the host checks link no stop. */
 extern int os_stop_resident(void) __attribute__((weak));
 static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
 {
-    /* The returning lifetime keeps its order (power-plan D1): the application's finish unmounts, and a failure return
-     * leaves the volume to the SD0 owner's close as before. */
+    /* A stop unmounts a volume still mounted: after a finish the application's retire has already unmounted it, after
+     * a failure or a stop command this step does. */
     if (!os_stop_resident || !os_stop_resident()) return OS_QUIESCE_DONE;
     const unsigned s = atomic_load_explicit(&state, memory_order_acquire);
     if (s == STARTING) return OS_QUIESCE_PENDING;

@@ -790,7 +790,7 @@ static uint64_t restart_progress(struct conn *k,size_t waiting,bool ended)
     if(!ended&&(k->restart!=2||((int64_t)(atomic_load_explicit(&k->ring.sh->tx_cons,memory_order_acquire)-k->restart_ack)<0&&
        now<k->restart_until)))return k->restart==2?k->restart_until:UINT64_MAX;
     k->restart=0;
-    if(ssh.restart_target==OS_STOP_RETURN)request_finish();
+    if(ssh.restart_target==OS_STOP_NONE)request_finish();
     else (void)os_stop_request((enum os_stop_target)ssh.restart_target);
     return UINT64_MAX;
 }
@@ -1032,13 +1032,6 @@ static void task(void *unused)
     }
 }
 
-int os_ssh_task_privileged(void (*entry)(void *),void *context)
-{
-#ifdef SUNSTONE_MICROPYTHON
-    if(os_python_task_privileged(entry,context))return 1;
-#endif
-    return !context&&entry==task;
-}
 int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
@@ -1116,8 +1109,8 @@ int ss_ssh_serve(const struct ss_ssh *config)
 /* --- the application's side of its commands' runs -------------------------------------------------------------------- */
 static int serving(void){return answered()&&ssh.answer==1;}
 static int stopped(void){return atomic_load_explicit(&ssh.stop,memory_order_acquire)==2;}
-/* The returning lifetime's restart (the application finishes) where the application allows it. A resident session's
- * stop commands (apps/os/ssh-info.c) need only a serving SSH service. */
+/* The stop commands over SSH (apps/os/ssh-info.c): in a returning session where the application allows them, in a
+ * resident session whenever SSH serves. */
 int os_ssh_restart_allowed(void)
 {
     if(!serving()||atomic_load(&ssh.stop))return 0;

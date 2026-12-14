@@ -33,7 +33,7 @@ if not __debug__:
 def block():
     lines = (ROOT / 'apps/os/vectors.patch').read_text().split('\n')
     i = next(k for k, l in enumerate(lines) if l.startswith('+.Lfail_record:'))
-    j = next(k for k in range(i, len(lines)) if lines[k].startswith('+.Lqualification:'))
+    j = next(k for k in range(i, len(lines)) if lines[k].startswith(' .Lexit:'))
     return '\n'.join(l[1:] for l in lines[i:j])
 
 

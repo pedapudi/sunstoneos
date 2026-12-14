@@ -99,11 +99,11 @@ int os_session_valid(const struct os_session *s)
         else{
             /* The returning I2S fixture's EL3 owns DMA0 (apps/os/audio-return.c): the sealed record requests the only
              * live EL3 profile it implements, one service channel on the board fabric. Its private lease is assigned
-             * after sealing. */
+             * after sealing. USB0 is granted in every session (apps/os/session.c). */
             if(d->handoff||a->dma_evidence||d->deadline_us||a->dma_established!=OS_AUDIO_DMA_ESTABLISHED(os_lifetime())||
                a->dma_owned_channels!=0xffff||a->dma_service_channels!=1||a->dma_controller!=0x04601000||
                memcmp(d->fabric,s->board.fabric,sizeof(d->fabric))||memcmp(d->rate_hz,s->board.fabric_hz,sizeof(d->rate_hz))||
-               s->granted!=(OS_GRANT_AUDIO|OS_GRANT_CPU_CLOCK)||s->board.workload!=2||
+               (s->granted&~OS_GRANT_USB0)!=(OS_GRANT_AUDIO|OS_GRANT_CPU_CLOCK)||s->board.workload!=2||
                memcmp(a->evidence,s->board.image,sizeof(a->evidence))||d->owner!=OS_AUDIO_RETURN_OWNER||
                d->expected_cpu!=1||d->desired_cpu!=1||d->expected_mcu||d->desired_mcu||d->route_change_mask||
                d->cold||a->audio_cold!=1||a->capture_samples!=OS_AUDIO_RETURN_FRAMES||

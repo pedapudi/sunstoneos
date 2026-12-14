@@ -172,12 +172,14 @@ def main():
                           (0x41f00000, len(wire), 0x42100000, 0x42101000), budget=500000)
         assert admitted, (granted, m.u32(0x42101000))
         actual = m.u32(0x42100000 + layout.layouts['os_session']['granted'])
-        assert bool(actual & USB0_GRANT) == granted
+        # USB0 serves on every boot (apps/os/session.c); the USB device bit grants only the application's requests.
+        assert actual & USB0_GRANT
         rows.append({'case': 'native-session-decode', 'granted': granted, 'admitted': bool(admitted)})
     m = linked.Model(image, layout)
-    assert m.call(0, 'os_composition_refused', (USB0_GRANT, 3)) != 0
+    # The returning lifetime serves USB0 too: its stop resets the board, so no shutdown of the owner is needed.
+    assert m.call(0, 'os_composition_refused', (USB0_GRANT, 3)) == 0
     assert m.call(0, 'os_composition_refused', (USB0_GRANT, 2)) == 0
-    rows.append({'case': 'returning-usb0-requires-shutdown'})
+    rows.append({'case': 'usb0-in-every-lifetime'})
     for lifetime in (2, 3):
         for grant in (0, USB0_GRANT):
             m = Boot(image, layout, grant, lifetime, capacities)

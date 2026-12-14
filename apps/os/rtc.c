@@ -301,8 +301,8 @@ void os_rtc_task(void *unused)
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     /* Every image routes the alarm line, and the RTC keeps an alarm armed before a reset: one that fires later holds the
-     * level line, which the CPU return could not clear (apps/os/cpu-return-spi.c). The owner disarms it before anything
-     * else; the session's own alarms start from a quiet RTC, as the open requires. */
+     * level line. The owner disarms it before anything else; the session's own alarms start from a quiet RTC, as the
+     * open requires. */
     struct a733_rtc scratch;unsigned found=0;
     const struct a733_rtc_ops ops={
         SS_STACK_BIND(a733_rtc_ops.now_us, ops_now),
@@ -331,7 +331,6 @@ void os_rtc_task(void *unused)
         if(now_us()<next)(void)sunstone_deadline_wait_until(next);
     }
 }
-int os_rtc_task_privileged(void (*entry)(void *),void *context){return !context&&entry==os_rtc_task;}
 int os_rtc_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 /* A FAULT service that its close can settle first gets that close: DONE when every close step read back, FAULT (site
  * 0x921) when one failed or when the close cannot settle the driver (apps/os/device-fault.h). The report value is the

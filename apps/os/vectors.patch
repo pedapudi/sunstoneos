@@ -6,35 +6,30 @@
  #include "a733_cpu_coherence.h"
  .section .text.a733_cpu_continue,"ax"
  .balign 4
-@@ -371,6 +372,13 @@
+@@ -371,6 +372,10 @@
  1:  dsb sy
      str x2, [x1, #16]
      dsb sy
-+    // The EL3 lifetime word (apps/os/admission.c), loaded once and kept in x9. Under the returning lifetime a
-+    // status-0 SMC is the success return. Returning and resident faults use the retained words below.
++    // The EL3 lifetime word (apps/os/admission.c), loaded once and kept in x9. Returning and resident faults use the
++    // retained words below.
 +    adrp x9, a733_smp_lifetime
 +    ldr w9, [x9, :lo12:a733_smp_lifetime]
-+    cmp w9, #OS_LIFETIME_RETURN_WORD
-+    ccmp x20, #0, #0, eq
-+    b.eq a733_qualification_success_dispatch
      // All fatal paths converge here without using an EL1 stack or RAM.
      // Ordinary NS WB memory is safe only after every EL3 context adopted it.
      mrs x3, sctlr_el3
-@@ -415,6 +423,62 @@
+@@ -415,6 +423,60 @@
      add x5, x5, #128
      subs x6, x6, #1
      b.ne .Lstorage_adopted
 +    // Breadcrumb fault words (include/sunstone_crumb.h): the first fault or
 +    // exit after entry, in RTC words that survive a watchdog reset. Only after
-+    // the checks above proved this core's EL3 identity map; the success SMC
-+    // left earlier. x20 is 4 for an exception, as in the report. Uses x2-x7.
-+    // Returning and resident faults survive reset. The resident supervisor's
-+    // deliberate status-5 SMC and the resident stop's status-6 reset ending
-+    // (apps/os/cpu-return.c os_stop_supervise) are stop records, not
-+    // exception records.
++    // the checks above proved this core's EL3 identity map. x20 is 4 for an
++    // exception, as in the report. Uses x2-x7. Returning and resident faults
++    // survive reset. The supervisor's deliberate status-5 SMC and the stop's
++    // status-6 reset ending (apps/os/cpu-return.c os_stop_supervise) are stop
++    // records, not exception records.
 +    cmp w9, #OS_LIFETIME_RETURN_WORD
-+    b.eq .Lcrumb_fault_lifetime
-+    cmp w9, #OS_LIFETIME_RESIDENT_WORD
++    ccmp w9, #OS_LIFETIME_RESIDENT_WORD, #4, ne
 +    b.ne .Lcrumb_fault_done
 +    mrs x3, esr_el3
 +    lsr x4, x3, #26
@@ -83,13 +78,10 @@
      // Use this core's reserved Secure Device stack regardless of the fault's SP.
      adrp x3, a733_cpu_entry_stacks
      add x3, x3, :lo12:a733_cpu_entry_stacks
-@@ -514,14 +578,159 @@
+@@ -514,14 +578,132 @@
      stp x0, x1, [sp, #-16]!
      mrs x0, esr_el1
      and x0, x0, #0xffff
-+    mov x1, #0x735
-+    cmp x0, x1
-+    b.eq .Lqualification
 +    mov x1, #0x5c0d
 +    cmp x0, x1
 +    b.eq .Lcrumb
@@ -162,7 +154,7 @@
 +    ldp x0, x1, [sp], #16
 +    eret
 +.Lfail_second:
-+    // A device failure after an application failure (the failure return of an application whose NPU, GPU or other device then fails):
++    // A device failure after an application failure (the halt of an application whose NPU, GPU or other device then fails):
 +    // this later record, the device's, replaces the words and FAULT's level becomes 0xc (SUNSTONE_CRUMB_FAIL_LEVEL_SECOND). FAULT's
 +    // bits 15:0 then keep the application's site (group 4 << 12 | detail), so the reset preserves both failures. Anything else keeps
 +    // the first record. x3 = RTC base, w4 = FAULT, x0 = site, x1 = value, x2 = caller.
@@ -212,34 +204,10 @@
 +4:  ldp x2, x3, [sp], #16
 +    ldp x0, x1, [sp], #16
 +    eret
-+.Lqualification:
-+    // The returning lifetime's terminal. In any other lifetime the call is
-+    // not one of these and goes on to the kernel's handler.
-+    adrp x0, os_crumb_lifetime
-+    ldr w0, [x0, :lo12:os_crumb_lifetime]
-+    cmp w0, #OS_LIFETIME_RETURN_WORD
-+    ldp x0, x1, [sp], #16
-+    b.ne FreeRTOS_SWI_Handler
-+    b a733_qualification_terminal_privileged
  .Lexit:
      ldp x0, x1, [sp], #16
      b a733_smp_exit_privileged
  .Lsync_fault:
-+    // Under the returning lifetime (the sealed copy, loaded in x16, which
-+    // holds only the exception class here): TPIDR_EL1 holds the core index
-+    // again (x16 was saved there). The failure return admits an exception
-+    // from an EL0 task that was open to the scheduler and returns the task
-+    // to EL0 on a reserved stack (apps/os/cpu-return-el0.S); it returns here
-+    // for any other exception. Any other lifetime goes on to the fault record.
-+    adrp x16, os_crumb_lifetime
-+    ldr w16, [x16, :lo12:os_crumb_lifetime]
-+    cmp w16, #OS_LIFETIME_RETURN_WORD
-+    b.ne .Lsync_fault_record
-+    mrs x3, mpidr_el1
-+    ubfx x3, x3, #8, #3
-+    msr tpidr_el1, x3
-+    bl os_cpu_return_el0_try
-+.Lsync_fault_record:
  #ifdef SUNSTONE_A733_FAULT_PAGE
      // The vector slot from SPSR_EL1.M: 8 from EL0t, 0 from EL1t (images
      // whose private tasks run on SP_EL0), 4 from EL1h.

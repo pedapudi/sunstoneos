@@ -68,7 +68,7 @@ Open work:
 
 - Link the NPU units (`npu-startup-host`, `npu-latency-client`, `npu-runtime-link`, `cpu-npu-*`) once the NPU streams settle.
 - The scheduler and lock checks belong to the scheduler and lock streams.
-- Text-extracting lint checks that remain (for example `board-return-preservation`, `gpu-linked-lifecycle`, `media-minimum-holds`, `pmic-tree.py`) enforce a policy that the code does not state about itself and do not model the RTOS; they stay.
+- Text-extracting lint checks that remain (for example `gpu-linked-lifecycle`, `media-minimum-holds`, `pmic-tree.py`) enforce a policy that the code does not state about itself and do not model the RTOS; they stay.
 
 ## Qualified figures
 

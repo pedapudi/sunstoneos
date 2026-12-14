@@ -39,10 +39,6 @@ int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base);
 #include "owner-memory.h"
 int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access);
 int os_large_gpu_lease_drop(const void *context, uint64_t address);
-/* The memory service's task: created by the large start entry, at EL1. */
-int os_memory_start(void);
-int os_memory_task_privileged(void (*entry)(void *));
-int os_task_at_el1(void);
 void *os_memory_shared_acquire(size_t bytes);
 void os_memory_shared_release(void *base);
 int os_large_shared_acquire(uint64_t bytes, uint64_t *base);
@@ -50,13 +46,11 @@ int os_large_shared_release(uint64_t base);
 struct a733_pin_handoff;
 struct os_application {
     const char *name;
-    int (*task_privileged)(void (*)(void *),void *);
     int (*pins)(struct a733_pin_handoff *);
     int (*start)(void);
 };
 extern const struct os_application os_applications[];
 extern const unsigned os_application_count;
-int os_application_task_privileged(void (*)(void *),void *);
 int os_application_pins(struct a733_pin_handoff *);
 int os_application_start(void);
 int os_application_prepare(void);
@@ -96,7 +90,7 @@ int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
  * waiting loop is. The cutoff failure of the return supervisor records it. */
 uint32_t os_application_progress_site(void);
 /* Publish the failure record as the session result (status SS_RESULT_FAILED)
- * and mark the application finished. The caller holds the failure return. */
+ * and mark the application finished (apps/os/cpu-return.c os_cpu_return_failure). */
 void os_application_failed(const struct ss_failure *,uint64_t epoch,uint64_t generation);
 void os_application_usb_ready(void);
 /* Logs the application main milestone once main has been entered (include/sunstone_log.h). */

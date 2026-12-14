@@ -232,8 +232,9 @@ for name,fail_step,mutation in cases:
   # the registered owner. Execute the actual claim and registry; no stub
   # supplies the completion result or substitutes a hardware proof.
   assert call('os_cpu_return_failure',SCRATCH + 0x4001,1,0x1234)==1
-  assert call('os_cpu_return_failing')==1 and call('os_stop_requested')==1
-  outcome=call('os_quiesce_step')
+  assert call('os_stop_requested')==1
+  # The failure's halt: the stop steps the owners up to the CPU clock class (apps/os/cpu-return.c os_stop_supervise).
+  outcome=call('os_quiesce_step_to',0,enums['OS_QUIESCE_CLOCK'],0)
   assert outcome==enums['OS_QUIESCE_DONE' if mutation is None else 'OS_QUIESCE_FAULT'],(name,outcome,state)
   assert get(field(entry,'os_quiesce','result'))==outcome
   if mutation is not None:assert get(field(entry,'os_quiesce','fault_state'))==2
@@ -276,7 +277,7 @@ for name,fail_step,mutation in cases:
    assert get(field(result_address,'ss_result','status'),8)==2
   assert call('os_stop_requested')==1
   # Registry completion is idempotent and must preserve the original receipt.
-  assert call('os_quiesce_step')==enums['OS_QUIESCE_DONE']
+  assert call('os_quiesce_step_to',0,enums['OS_QUIESCE_CLOCK'],0)==enums['OS_QUIESCE_DONE']
   assert bytes(u.mem_read(im.address('os_gpu_return_report'),64))==raw
   (a.output/(name+'-result.bin')).write_bytes(u.mem_read(result_address,56))
   if thermal_layout is not None:

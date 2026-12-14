@@ -30,9 +30,8 @@ def main():
     (a.output/'radio-shims.inc').write_text(shims.replace('#endif\n',''))
     sources=['checks/event-misc-radio-wiring.c','runtime/deadline.c']
     exe=host_rtos.build(a.output/'build',sources,'wiring',includes=[a.output])
-    # A failed owner or client wait claims the failure return and keeps running when it can (claim), and otherwise fails
-    # the board with the radio trail.
-    for args in [[str(m)] for m in range(6)]+[['2','claim'],['3','claim']]:
+    # A failed owner or client wait fails the board with the radio trail.
+    for args in [[str(m)] for m in range(6)]:
         r=subprocess.run([str(exe),*args],capture_output=True,text=True,env=environment(),timeout=30)
         (a.output/('-'.join(args)+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
     mutant=production.replace('int waited=until?board_radio_owner_wait(&radio,until):-1;','vTaskDelay(1);int waited=until?board_radio_owner_wait(&radio,until):-1;')

@@ -36,13 +36,9 @@ static void xTaskNotifyGive(TaskHandle_t t){(void)t;}
 static void vTaskSuspend(TaskHandle_t t){(void)t;abort();}
 static int os_session_admitted(void){return 1;}
 static void os_application_wake_task(TaskHandle_t t){(void)t;}
-static int application_space, wake_space;
 static void os_application_wake_task_from_isr(TaskHandle_t t,long *w)
-{(void)t;assert(application_space==wake_space);*w=0;}
+{(void)t;*w=0;}
 static int os_application_wait_unless(uint64_t t,int (*p)(void)){(void)t;(void)p;return 1;}
-struct os_space_irq_state { uint64_t ttbr, daif; };
-static struct os_space_irq_state os_space_enter_kernel(void);
-static void os_space_leave_kernel(struct os_space_irq_state);
 #include "../apps/os/hio.c"
 
 static _Alignas(4096) StackType_t owner_stack[2048];
@@ -78,26 +74,11 @@ const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void)
 }
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {
-    assert(!align&&attributes==OS_MEMORY_EL0_READ);
+    assert(!align&&attributes==OS_MEMORY_CACHED);
     header_bytes=bytes;
     void *table=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     assert(table!=MAP_FAILED);
     return table;
-}
-static void map_header(int app)
-{
-    assert(mprotect(slots,header_bytes,app?PROT_READ:PROT_READ|PROT_WRITE)==0);
-    application_space=app;
-}
-static struct os_space_irq_state os_space_enter_kernel(void)
-{
-    if(!application_space)return (struct os_space_irq_state){0};
-    map_header(0);
-    return (struct os_space_irq_state){.ttbr=1};
-}
-static void os_space_leave_kernel(struct os_space_irq_state saved)
-{
-    if(saved.ttbr)map_header(1);
 }
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 {
@@ -185,20 +166,14 @@ int main(void)
     complete();
     assert(ss_gpio_open(10,&cfg)==1&&edge_bytes==available_bytes);
     atomic_store(&slots[9].event_count,cfg.events-1);
-    wake_space=1;
-    map_header(1);
     pending=BIT(9);
     os_hio_irq();
-    assert(application_space);
     struct ss_gpio_event event;
     assert(ss_gpio_event(10,cfg.events-1,&event)==1&&event.sequence==cfg.events-1);
     pending=BIT(9);
     os_hio_irq();
-    assert(application_space);
     uint32_t lost;
     assert(ss_gpio_lost(10,&lost)==1&&lost==1);
-    wake_space=0;
-    map_header(0);
     pending=BIT(9);
     os_hio_irq();
     assert(ss_gpio_lost(10,&lost)==1&&lost==2);

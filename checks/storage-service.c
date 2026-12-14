@@ -206,7 +206,7 @@ void *os_guarded_task_stack(uint32_t words)
 TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_t entry, const char *name,
         uint32_t words, void *arg, UBaseType_t priority, StackType_t *stack, StaticTask_t *tcb, UBaseType_t affinity)
 {
-    assert(!space && stack && words && affinity == 1 && !strcmp(name, "storage") && os_storage_task_privileged(entry, arg));
+    assert(!space && stack && words && affinity == 1 && !strcmp(name, "storage"));
     return host_task_create(name, entry, arg, priority);
 }
 
