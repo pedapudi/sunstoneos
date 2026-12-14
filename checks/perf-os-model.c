@@ -160,6 +160,12 @@ uint32_t a733_mmio_read32(uintptr_t a)
     default:assert(0);return 0;
     }
 }
+/* The GPU service is in every image; the modeled session does not start it, so it neither owns nor readies its
+ * block, and the engine, which refuses a block not owned, never hands it a GPU action. */
+int os_gpu_perf_owner(void){return 0;}
+int os_gpu_perf_ready(void){return 0;}
+enum a733_perf_status os_gpu_perf_action(enum a733_perf_action a,uint32_t v,uint64_t d,int s,struct a733_perf_point *p)
+{(void)a;(void)v;(void)d;(void)s;(void)p;assert(0);return A733_PERF_FAILED;}
 int os_npu_perf_ready(void){return (int)m.npu_ready;}
 int os_npu_perf_stopped(void){return m.npu_ready && m.npu_stopped;}
 int os_npu_perf_retune(unsigned mhz,unsigned sequence,uint64_t deadline)

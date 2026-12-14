@@ -304,7 +304,8 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
         perf.thermal_level=a733_thermal_policy_level(policy);
         unsigned owned=cpu_owned();
         if(os_granted(OS_GRANT_NPU))owned|=A733_PERF_BIT(A733_PERF_NPU);
-        owned|=A733_PERF_BIT(A733_PERF_GPU);
+        /* The GPU queue is linked into every image; its block is this owner's only when the session grants it. */
+        if(os_session_devices()&SS_DEVICE_GPU)owned|=A733_PERF_BIT(A733_PERF_GPU);
         /* A bin without an entry still reads back; every switch is refused. */
         SS_STACK_TABLE(a733_perf_ops.now, ops, now);
         SS_STACK_TABLE(a733_perf_ops.admit, ops, admit);

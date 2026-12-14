@@ -13,5 +13,8 @@ void *os_thermal_task_handle(void);
 int xTaskNotifyGive(void *task);
 extern struct os_session perf_model_session;
 static inline const struct os_session *os_session_admitted(void){return &perf_model_session;}
+/* The session's device bits: the modeled session grants no GPU. */
+#include "sunstone_app.h"
+static inline uint32_t os_session_devices(void){return 0;}
 static inline int os_granted(unsigned mask){return mask&&(perf_model_session.granted&mask)==mask;}
 #endif
