@@ -4,7 +4,7 @@ static unsigned pf_writes,fail_pf;
 static int observed_pin_write(void *v,uintptr_t a,uint32_t value)
 {
  if(a>=0x02000300&&a<=0x02000324){
-  assert(!*pmic_model_word(&m.power,m.platform.module));
+  assert(!(*pmic_model_word(&m.power,m.platform.module)&(1u<<31)));   /* the module clock gated (its factors may be set) */
   assert(!*pmic_model_word(&m.power,m.platform.bus));
   if(a!=0x02000300)assert((*pmic_model_word(&m.power,0x02000300)&0xfffffff)==0xfffffff);
   ++pf_writes;
