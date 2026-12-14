@@ -12,8 +12,9 @@ enum { W_NPU, W_HFP, W_GPU, W_DMA, W_CAPTURE, W_STORAGE, W_WIFI, W_USB, WORKERS 
 /* A worker's state: its service did not open on this board, or (USB) no device attached in the whole run (W_NOT_AVAILABLE); the configuration gives no input for it (the NPU graph, the HFP peer, the LAN peer or the capture frame
  * count); running; finished with its checks passed; failed. */
 enum { W_NOT_AVAILABLE, W_NO_INPUT, W_RUNNING, W_DONE, W_FAILED };
-/* Why the run ended: the configured window or the OS's stop (a `reboot` or `halt` command). END_FINISH and END_LIVE
- * are no longer produced; their numbers stay so that the decoder reads older results. */
+/* Why the run ended: the configured window. The OS's stop (a `reboot` or `halt` command) parks the application where
+ * it stands, so a stopped run records no end. END_STOP, END_FINISH and END_LIVE are no longer produced; their numbers
+ * stay so that the decoder reads older results. */
 enum { END_NONE, END_WINDOW, END_STOP, END_FINISH, END_LIVE };
 /* Ten-second rows, as compose-measure's. ROWS is a ring of the latest 128 rows (21 min 20 s), twice the 10 minutes the
  * resident proof asks for; a longer run keeps its totals and its latest rows. */

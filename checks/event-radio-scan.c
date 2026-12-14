@@ -15,7 +15,7 @@
 
 /* A time the cases wait past: one second. */
 #define LIMIT UINT64_C(1000000)
-static unsigned scenario,finished,detail,wait_calls,wait_returns,live=1;
+static unsigned scenario,finished,detail,wait_calls,wait_returns;
 static uint64_t finished_at;
 static jmp_buf app_return;
 static TaskHandle_t main_task;
@@ -71,7 +71,6 @@ static void board_fail_note(uint32_t site,uint32_t value,const void *here)
 #include "event-radio-producer.h"
 
 static struct ss_radio_status output;
-int ss_stop_requested(void){return !live;}
 void ss_progress(void){}
 uint64_t ss_counter_ticks(void){return a733_smp_counter();}
 static void inject(void)
@@ -185,7 +184,6 @@ static void test(void *unused)
         for(unsigned i=0;i<10;++i){report.head.stage=i;os_radio_scan_step(&radio,BOARD_RADIO_PENDING);}
         host_advance_us(250000);assert(!finished&&wait_calls==1&&!wait_returns);
     }else if(scenario==1)host_advance_us(123);
-    if(scenario==15){live=0;os_application_wake_main();assert(finished&&detail==1);return;}
     if(scenario==3){
         /* Wakes without a change: the application checks again and waits again, with no deadline of its own. */
         host_advance_us(250000);os_application_wake_main();armed_at(OS_NO_DEADLINE_US);

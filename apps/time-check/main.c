@@ -5,8 +5,8 @@
  * The application reads CLOCK_REALTIME and CLOCK_MONOTONIC before the first synchronization, waits in ss_time_wait for
  * the clock's changes, reads both clocks again, with time() and gettimeofday(), at the first step it sees, and records
  * the status of every sample the client takes until SAMPLES have come (the burst's eight), the radio station has ended,
- * its sampling window (SAMPLE_WINDOW_US) has ended, or the OS stops. It finishes with those records and the radio
- * status. No address leaves the application. */
+ * or its sampling window (SAMPLE_WINDOW_US) has ended. It finishes with those records and the radio status. No address
+ * leaves the application. */
 #define _POSIX_C_SOURCE 200809L /* clock_gettime and gettimeofday, as portable POSIX code asks for them */
 #include "sunstone_app.h"
 #include "sunstone_time.h"
@@ -84,10 +84,10 @@ void time_check_main(void)
                 status.steps, status.synchronized, status.source, status.stratum, 0};
         }
         ss_radio_status(&result.radio);
-        if (result.taken == SAMPLES || result.radio.done || now >= until || ss_stop_requested())
+        if (result.taken == SAMPLES || result.radio.done || now >= until)
             break;
         result.waits++;
-        /* Within the 1 s supervision window; a stop ends the wait (sunstone_app.h ss_stop_requested). */
+        /* Within the 1 s supervision window. */
         (void)ss_time_wait(status.generation, now + 1000000u < until ? now + 1000000u : until);
     }
     ss_finish(&result, sizeof result);

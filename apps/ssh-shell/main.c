@@ -166,14 +166,14 @@ void ssh_shell_init(void)
 {
     ss_main_task(2, 4096, SS_CORE(2));
 }
-/* Serving: until the OS stops or the service asks the application to finish, whatever the radio is doing. Finishing:
- * until the radio has fenced the network after the service drained. The main task's waits return once a stop begins. */
+/* Serving: until the service asks the application to finish, whatever the radio is doing; the OS's stop parks the
+ * application here. Finishing: until the radio has fenced the network after the service drained. */
 static void wait_station(struct ss_radio_status *status, bool finishing)
 {
     for (;;) {
         ss_progress();
         ss_radio_status(status);
-        if (finishing ? status->done : ss_stop_requested() || ss_ssh_finish_requested()) return;
+        if (finishing ? status->done : ss_ssh_finish_requested()) return;
         /* The main task keeps a service wake received before it registers this wait. */
         ss_wait_until(UINT64_MAX);
     }

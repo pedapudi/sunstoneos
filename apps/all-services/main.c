@@ -580,9 +580,6 @@ static int capture_poll(struct capture *c, int start)
         void *pcm;
         size_t bytes;
         const int got = ss_capture(c->sequence, &pcm, &bytes);
-        /* The OS's stop ends the stream with the audio device (its quiesce), so a capture in flight at a stop ends with
-         * the stop: it is complete by the stop, neither counted nor failed, and the run does not wait for it. */
-        if (out.end_reason == END_STOP && got <= 0) { c->running = 0; return 0; }
         if (!got) return 1;
         const uint64_t at = now();
         c->running = 0;
@@ -665,7 +662,6 @@ static int usb_poll(struct usb *u, int start, uint64_t at)
         }
         u->reading = 0;
         if (got == SS_USB_NO_DEVICE) u->failed_row = out.rows;  /* no stick: asked again in the next row */
-        else if (got < 0 && out.end_reason == END_STOP) return 0;  /* the stop ended the read with the host */
         else if (got < 0) {
             /* Counted, then tried again in the next row, not every pass. */
             ++t->storage_failures;
@@ -1000,16 +996,14 @@ void all_services_main(void)
         }
         last_loop = at;
         rows_advance(at);
-        if (running) {
-            if (window && at >= out.begin_us + window) out.end_reason = END_WINDOW;
-            else if (ss_stop_requested()) out.end_reason = END_STOP;
-            if (out.end_reason) {
-                running = 0;
-                atomic_store_explicit(&station.stop, 1, memory_order_release);
-                wifi_stop_by = at + WIFI_CLOSE_US;
-                /* The end's bound: the HFP close is the longest step (CLOSE_US); a worker still closing then fails. */
-                end_by = at + CLOSE_US;
-            }
+        /* Only the window ends the run; with seconds 0 it runs until the OS's stop parks it. */
+        if (running && window && at >= out.begin_us + window) {
+            out.end_reason = END_WINDOW;
+            running = 0;
+            atomic_store_explicit(&station.stop, 1, memory_order_release);
+            wifi_stop_by = at + WIFI_CLOSE_US;
+            /* The end's bound: the HFP close is the longest step (CLOSE_US); a worker still closing then fails. */
+            end_by = at + CLOSE_US;
         }
         if (at >= next_thermal) {
             sample_thermal(at);
