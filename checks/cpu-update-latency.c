@@ -9,7 +9,7 @@ int main(void)
 {
     static const unsigned delays[]={103,257,1003};
     for(unsigned i=0;i<sizeof(delays)/sizeof(*delays);++i) {
-        setup(0x00000100,1,30,30,30,&both);
+        setup(0x00000100,1,30,30,30);
         cm.update_us=delays[i];cm.lock_us=delays[i]+30;cm.stage_us=20;
         assert(heat(50000)==A733_THERMAL_NORMAL);
         for(unsigned pass=0;pass<2;++pass) {
