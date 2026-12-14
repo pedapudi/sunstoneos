@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build one native DMA pool composition and compile the cached application entry."""
+"""Build one native DMA pool composition and run it under QEMU."""
 import argparse
 import hashlib
 import json
@@ -65,7 +65,7 @@ list(FILTER sources EXCLUDE REGEX "^checks/|^platform/qemu-smp/start.S$|/dma-sta
 list(APPEND sources arch/aarch64/device_memory.c runtime/device_memory_pool.c
   platform/a733/memory_reservations.c platform/a733/dma_native.c drivers/dma/dma_memory.c
   drivers/audio/a733_i2s_stream.c drivers/dma/dma_service_i2s_stream.c
-  platform/a733/dma_pool_session.c checks/dma-pool-session.c
+  platform/a733/a733_dma_pool.c checks/dma-pool.c
   "{build}/pool-port.c" "{build}/start.S")
 list(REMOVE_DUPLICATES sources)
 set(absolute_sources)
@@ -91,17 +91,6 @@ target_link_options(dma-pool-check PRIVATE -nostdlib -static -Wl,--gc-sections
   -Wl,--wrap=a733_dma_native_operations "-Wl,-T,{linker}"
   "-Wl,-Map,{build}/dma-pool-check.map")
 set_target_properties(dma-pool-check PROPERTIES SUFFIX ".elf" LINK_DEPENDS "{linker}")
-# Compile actual production entry and constructor with the eight-core ABI.
-# This object target deliberately retains the real handoff/boot input symbols.
-add_library(dma-copy-cached OBJECT "{ROOT}/apps/dma-copy/main.c"
-  "{ROOT}/platform/a733/dma_pool_session.c")
-target_include_directories(dma-copy-cached PRIVATE "{ROOT}/platform/a733-smp-cached"
-  "{ROOT}/include" "{ROOT}/runtime/include" "{args.freertos.resolve()}/include"
-  "{build}/sunstone/freertos-a733-smp-cached")
-target_compile_definitions(dma-copy-cached PRIVATE SUNSTONE_SECURE_MONITOR=1
-  INCLUDE_xTaskGetSchedulerState=1 INCLUDE_xTaskGetCurrentTaskHandle=1 INCLUDE_xSemaphoreGetMutexHolder=1)
-get_target_property(options dma-pool-check COMPILE_OPTIONS)
-target_compile_options(dma-copy-cached PRIVATE ${{options}} -mgeneral-regs-only)
 # The model links the SMP port, which runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
 get_directory_property(smp_kernel DIRECTORY "{ROOT}" DEFINITION smp_build)
 sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
@@ -130,8 +119,8 @@ sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
             '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DFREERTOS_DIR=' + str(args.freertos.resolve()),
             '-DTINYUSB_DIR=' + str(args.tinyusb.resolve()), '-DSUNSTONE_LLD=' + str(args.lld.absolute()),
             '-DCMAKE_EXE_LINKER_FLAGS=--ld-path=' + str(args.lld.absolute())])
-        run('build', ['cmake', '--build', str(build), '--target', 'dma-pool-check', 'dma-copy-cached', '-j4'])
-        binary = out / 'dma-pool-session.elf'
+        run('build', ['cmake', '--build', str(build), '--target', 'dma-pool-check', '-j4'])
+        binary = out / 'dma-pool.elf'
         shutil.copy2(build / 'dma-pool-check.elf', binary)
         with binary.open('rb') as stream:
             elf = ELFFile(stream)
@@ -146,7 +135,7 @@ sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
         for path in build.rglob('*.obj.d'):
             data = path.read_text().replace('\\\n', ' ')
             dependencies.update(Path(p) for p in shlex.split(data.split(':', 1)[1]))
-        dependencies.update([ROOT / 'checks/dma-pool-session.py', ROOT / 'platform/qemu-smp/link.ld',
+        dependencies.update([ROOT / 'checks/dma-pool.py', ROOT / 'platform/qemu-smp/link.ld',
             ROOT / 'cmake/dma-startup.cmake', ROOT / 'cmake/smp.cmake', ROOT / 'cmake/a733-smp-cached.cmake',
             ROOT / 'patches/freertos-smp-privileged.patch', ROOT / 'checks/npu-service-start.patch',
             ROOT / 'CMakeLists.txt', project / 'CMakeLists.txt', linker, build / 'compile_commands.json'])
@@ -158,20 +147,6 @@ sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
             inputs[str(source)] = {'snapshot': str(target.relative_to(out)), 'sha256': sha(target)}
         (out / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
         artifacts = {str(binary.relative_to(out)): sha(binary)}
-        for path in (build / 'CMakeFiles/dma-copy-cached.dir').rglob('*.obj'):
-            target = out / 'cached-objects' / path.relative_to(build / 'CMakeFiles/dma-copy-cached.dir')
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-            artifacts[str(target.relative_to(out))] = sha(target)
-            if path.name == 'main.c.obj':
-                with path.open('rb') as stream:
-                    elf = ELFFile(stream)
-                    undefined = {s.name for s in elf.get_section_by_name('.symtab').iter_symbols()
-                                 if s['st_shndx'] == 'SHN_UNDEF'}
-                required = {'a733_dma_copy_handoff', 'a733_smp_device_preparation_admitted',
-                            'a733_dma_pool_session_init'}
-                assert required <= undefined
-                (out / 'cached-entry-inputs.json').write_text(json.dumps(sorted(required), indent=2) + '\n')
         (out / 'artifacts.json').write_text(json.dumps(artifacts, indent=2) + '\n')
         (out / 'execution-input.json').write_text(json.dumps({'elf_sha256': sha(binary),
             'qemu_sha256': sha(args.qemu.resolve()), 'lld_sha256': sha(args.lld.resolve()),
@@ -180,7 +155,7 @@ sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
             output = run('execute', [str(args.qemu.resolve()), '-machine', 'virt,gic-version=3',
                 '-icount', 'shift=0,sleep=off', '-cpu', 'cortex-a55', '-smp', '2', '-m', '132M' if args.separate_memory else '128M', '-nographic', '-monitor', 'none',
                 '-semihosting-config', 'enable=on,target=native', '-kernel', str(binary)], timeout=30)
-            if 'PASS DMA pool session:' not in output:
+            if 'PASS DMA pool:' not in output:
                 raise RuntimeError('missing selected composition result')
             (out / 'result.json').write_text(json.dumps({'passed': True, 'cores': 2,
                 'parent_pages': 2 if args.separate_memory else 6, 'neighbor_pages': 1,

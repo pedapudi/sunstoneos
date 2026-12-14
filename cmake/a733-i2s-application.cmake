@@ -36,7 +36,7 @@ apply_build_patch("${i2s_build}/boot.c" "${i2s_build}/boot-supervised.c" "${i2s_
 list(APPEND i2s_sources "${i2s_build}/boot.c" "${i2s_build}/recorded.c")
 foreach(source IN ITEMS apps/i2s/main.c apps/i2s/admission.c apps/i2s/snapshot.c apps/i2s/client.c apps/i2s/repeated.c apps/i2s/runtime.c apps/i2s/usb0.c
  apps/i2s/irq.c platform/a733-smp-cached/irq_table.c drivers/gpu/gicv3_spi.c drivers/audio/dma_service_i2s_irq.c
- platform/a733/memory_reservations.c runtime/device_memory_pool.c platform/a733/dma_pool_session.c
+ platform/a733/memory_reservations.c runtime/device_memory_pool.c platform/a733/a733_dma_pool.c
  platform/a733/dma_startup.c platform/a733/dma_native.c drivers/dma/dma_memory.c
  drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c drivers/dma/a733_dma_platform.c
  drivers/dma/a733_dma_platform_native.c drivers/dma/dma_service.c drivers/dma/dma_service_i2s.c

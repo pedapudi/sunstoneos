@@ -82,7 +82,7 @@ static unsigned capture_bound;
 int os_capture_start(void)
 {
     if(capture_bound)return 0;
-    /* The DMA pool session and the stream's DMA binding exist only before the scheduler (platform/a733/dma_pool_session.c,
+    /* The DMA pool and the stream's DMA binding exist only before the scheduler (platform/a733/a733_dma_pool.c,
      * dma_startup.c), and the binding fixes the DMA access width, the sample container, in the descriptors. The stream is
      * bound for 16-bit samples in whole-page periods; the rate and channels here are placeholders that a733_i2s_plan
      * accepts, and ss_capture_open gives the stream the application's rate, channels and buffer before the first run. */
