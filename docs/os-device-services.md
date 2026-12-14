@@ -195,12 +195,18 @@ them under an exclusive lease, as the USB2 host does.
 
 The service writes no rail. It reads back the one supply it depends on, and drives the carrier's power enable:
 
-- **VCC-PD.** PERST# and PCIE_PWREN_H are driven from the PD bank, whose supply VCC-PD is BLDO2 at 1.8 V (schematic
-  v1.2 sheet 2). The A733 datasheet (Table 5-2) gives VCC-PD only a typical 1.8 V, with its minimum and maximum
-  TBD. The open therefore requires BLDO2 enabled at exactly that setpoint, and holds it under a shared lease while
-  the port is open.
-- **Not BLDO1.** The vendor device tree names BLDO1 as `pcie1v8`, but on this board BLDO1 supplies
-  VCC-PE/VCC-PK/VCC-MCSI and nothing of the port.
+- **VCC-PD.** PERST# and PCIE_PWREN_H are driven from the PD bank. The sources disagree on which PMIC output
+  supplies VCC-PD:
+  - Schematic v1.2 sheet 6 (as `docs/pcie.md` records it) connects BLDO1 to VCC-PD.
+  - The vendor device tree names BLDO1 `pcie1v8` (`sun60i-a733-orangepi-zero3w.dts` line 1798).
+  - The power-sequence summary on sheet 2 lists VCC-PD under BLDO2, at 3.3 V in its text. The drawing's voltage
+    labels sit between rows, so even that level is unclear.
+
+  The documents cannot settle the wiring; only a measurement on the board can. The open follows the two sources that
+  give BLDO1 to the port. It requires BLDO1 enabled at 1.8 V, its level on sheet 2, and holds it under a shared lease
+  while the port is open. The A733 datasheet (Table 5-2) lists VCC-PD at 3.3 V and at 1.8 V, each with minimum and
+  maximum TBD, so the check is the exact setpoint. BLDO2 is not checked: its voltage is not established, and the
+  datasheet allows both levels.
 - **PHY supplies.** The COMB1 PHY's pins are on VDD-SYS (DCDC2), which the whole system runs on.
 - **Slot power.** The connector's 5 V pins are unswitched. Its pin 13, PCIE_PWREN_H, comes from PD23 (sheets 9 and
   16), and the port drives it high as the slot power enable. It goes low after PERST# at close. The carrier's ramp
