@@ -255,7 +255,7 @@ IMAGES = {
         '-DSUNSTONE_BLUETOOTH_APPLICATION=ON',
     ], 'target': [
         'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
-        'sunstone-a733-storage-maintenance', 'sunstone-a733-board', 'sunstone-a733-camera', 'sunstone-a733-gpu-render',
+        'sunstone-a733-storage-maintenance', 'sunstone-a733-camera', 'sunstone-a733-gpu-render',
         'sunstone-a733-hdmi', 'sunstone-a733-adc', 'sunstone-a733-bluetooth',
         'sunstone-a733-monitor', 'sunstone-a733-pcie', 'sunstone-a733-pcie-nvme',
         'sunstone-a733-pcie-test', 'sunstone-a733-pwm', 'sunstone-a733-rtc', 'sunstone-a733-spi', 'sunstone-a733-thermal',

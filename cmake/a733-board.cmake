@@ -1,5 +1,6 @@
-# Fixed native board composition. Reuse the maintained cached boot and actual
-# shared providers without linking storage authority or maintenance workers.
+# The board composition the OS image builds on (cmake/sunstone-os-core.cmake takes its sources): the cached boot and
+# the shared providers (USB, Type-C, radio, crypto engine), without storage authority or maintenance workers. It has
+# no main of its own; the target is never linked by itself.
 if(NOT TARGET sunstone-a733-storage-maintenance)
   include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-storage-maintenance.cmake")
 endif()
@@ -10,11 +11,7 @@ if(NOT SUNSTONE_RSN_DIR OR NOT SUNSTONE_NETWORK_C_HEADERS)
 endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 include("${SUNSTONE_SOURCE_ROOT}/cmake/radio-security.cmake")
-option(SUNSTONE_BOARD_SUPERVISED "Retained RAM-only board session with manual power-removal recovery" OFF)
-option(SUNSTONE_BOARD_USB_AUDIO "One copied16kHz mono UAC1 block in supervised workload14" OFF)
-if(SUNSTONE_BOARD_USB_AUDIO AND NOT SUNSTONE_BOARD_SUPERVISED)
-  message(FATAL_ERROR "USB audio capture requires the supervised board")
-endif()
+option(SUNSTONE_BOARD_SUPERVISED "The supervised boot (platform/a733-smp-supervised), which the OS image requires" OFF)
 option(SUNSTONE_BOARD_USB2_IRQ "CPU0 interrupt completion for the supervised board USB2 owner" OFF)
 # The OS image builds on this board composition and always links the USB host's input, serial and camera class
 # services, which wait on the host's interrupt (apps/os/client.c); the board application keeps both as options. The
@@ -44,21 +41,11 @@ if(SUNSTONE_BOARD_SUPERVISED)
   apply_build_patch("${board_build}/boot-supervised.c" "${board_build}/boot.c"
     "${board_root}/platform/a733-smp-supervised/boot.patch")
   list(APPEND board_sources "${board_build}/boot-supervised.c")
-  # The OS composition patches its own boot and platform for the host interrupt (cmake/sunstone-os-core.cmake).
-  if(board_usb2_irq AND NOT SUNSTONE_A733_OS)
-    apply_build_patch("${board_build}/boot-host-irq.c" "${board_build}/boot-supervised.c"
-      "${board_root}/apps/board/host_irq_boot.patch")
-    list(REMOVE_ITEM board_sources "${board_build}/boot-supervised.c" "${storage_build}/platform.c")
-    apply_build_patch("${board_build}/platform-host-irq.c" "${storage_build}/platform.c"
-      "${board_root}/apps/board/host_irq_platform.patch")
-    list(APPEND board_sources "${board_build}/boot-host-irq.c" "${board_build}/platform-host-irq.c")
-  endif()
 else()
   list(APPEND board_sources "${board_build}/boot.c")
 endif()
 foreach(source IN ITEMS
   drivers/board/orangepi_zero3w.c
-  apps/board/main.c apps/board/session.c apps/board/radio_profile.c apps/board/admission.c apps/board/client.c apps/board/audio.c apps/board/usb0.c apps/board/identity.c
   drivers/usb/a733_typec.c drivers/usb/a733_typec_pd.c platform/a733/typec_native.c drivers/i2c/a733_twi.c drivers/i2c/a733_twi_native.c
   drivers/usb/a733_usb2_platform.c drivers/usb/a733_usb2_native.c drivers/usb/a733_xhci.c drivers/usb/a733_usb3_phy.c
   platform/a733/memory_uncached.c platform/a733/memory_reservations.c runtime/device_memory_pool.c
@@ -116,9 +103,6 @@ set(board_host_sources "${board_root}/drivers/usb/a733_xhci_tinyusb.c"
   "${board_host_tiny}/class/msc/msc_host.c"
   "${board_host_tiny}/class/hid/hid_host.c"
   "${board_host_tiny}/common/tusb_fifo.c")
-if(SUNSTONE_BOARD_USB_AUDIO)
-  list(APPEND board_host_sources "${board_host_tiny}/class/audio/audio_host.c")
-endif()
 add_library(a733-board-usb2-host OBJECT ${board_host_sources})
 set(board_host_targets a733-board-usb2-host)
 set(board_os_host_inputs)
@@ -144,9 +128,6 @@ if(SUNSTONE_A733_OS)
 endif()
 get_target_property(board_options sunstone-a733-storage-maintenance COMPILE_OPTIONS)
 foreach(host IN LISTS board_host_targets)
-  if(SUNSTONE_BOARD_USB_AUDIO)
-   target_compile_definitions(${host} PRIVATE SUNSTONE_USB_HOST_AUDIO=1)
-  endif()
   target_include_directories(${host} BEFORE PRIVATE "${board_host_tiny}")
   set_property(TARGET ${host} PROPERTY COMPILE_OPTIONS "${board_options}")
   target_compile_definitions(${host} PRIVATE SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
@@ -195,9 +176,6 @@ if(SUNSTONE_BOARD_SUPERVISED)
 else()
   set(board_contract_magic 0x41533733424f4331ULL)
   set(board_result_magic 0x41533733424f5231ULL)
-endif()
-if(SUNSTONE_BOARD_USB_AUDIO)
- target_compile_definitions(sunstone-a733-board PRIVATE "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-board>:SUNSTONE_BOARD_USB_AUDIO=1>")
 endif()
 target_compile_definitions(sunstone-a733-board PRIVATE "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-board>:SUNSTONE_BOARD_USB2_DUAL=1;SUNSTONE_BOARD_USB3=1>" SUNSTONE_SECURE_MONITOR=1
   SUNSTONE_BOARD_RADIO_HEAP=1

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check that build patches apply exactly and supervised profiles require an explicit board mode.
 
-The patch cases run cmake/patch.cmake in CMake script mode on small files and on
-the pinned fuzzy patches. The board-mode cases configure the central project
+The patch cases run cmake/patch.cmake in CMake script mode on small files. The
+board-mode cases configure the central project
 only far enough to reach its profile guard. Clang 21 and ld.lld must be on PATH,
 or pass toolchain cache options such as -DSUNSTONE_LLD=... after "--".
 """
@@ -63,14 +63,6 @@ def main():
     harness.refused(lambda: apply('fuzz', out / 'fuzz.c', patch), 'Could not apply', RuntimeError)
     results['fuzz'] = 'refused'
     assert not (out / 'fuzz.out').exists() and not (out / 'fuzz.out.tmp').exists()
-
-    # A pinned fuzzy patch applies only while its output keeps the pinned digest.
-    pinned = ROOT / 'apps/pwm-single-core/main.patch'
-    apply('pinned', ROOT / 'apps/board/main.c', pinned)
-    results['pinned'] = 'applied'
-    (out / 'main.c').write_text((ROOT / 'apps/board/main.c').read_text() + '/* changed base */\n')
-    harness.refused(lambda: apply('pinned-changed', out / 'main.c', pinned), 'Could not apply', RuntimeError)
-    results['pinned-changed-base'] = 'refused'
 
     # Board mode: a supervised-only profile never switches the mode on itself.
     def configure(name, *options):

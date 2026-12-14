@@ -101,9 +101,9 @@ IMAGES = {
                     None, 'if(!i)vTaskCoreAffinitySet(app.handles[i],1);'),
     'HDMI': ('apps/hdmi/main.c', 'xTaskCreateStatic(functions[i],names[i],2048,NULL,i?4:3,',
              None, 'if(!i)vTaskCoreAffinitySet(app.handles[i],1);'),
-    'DisplayPort and G2D': ('apps/board/main.c',
-                            'xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==2||i==3?5:4,',
-                            None, 'if(!i)vTaskCoreAffinitySet(board.handles[i],1);'),
+    'OS': ('apps/os/main.c',
+           'xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==2||i==3?5:4,',
+           None, 'vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);'),
 }
 # A domain-4 row registration: a733_power_domain_row_init(row, owner, 4, ...).
 DOMAIN4_ROW = re.compile(r'a733_power_domain_row_init\s*\([^;]*?,[^;,]*?,\s*4\s*,', re.S)

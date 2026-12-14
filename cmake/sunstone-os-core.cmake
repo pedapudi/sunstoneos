@@ -130,10 +130,7 @@ get_target_property(os_sources sunstone-a733-board SOURCES)
 list(REMOVE_ITEM os_sources "$<TARGET_OBJECTS:a733-board-usb2-host>"
   "${os_root}/network/allocator.c" "${FREERTOS_DIR}/portable/MemMang/heap_5.c"
   "${os_root}/platform/a733/memory_reservations.c" "${os_root}/platform/a733/memory_uncached.c"
-  "${board_build}/boot-host-irq.c" "${board_build}/boot-supervised.c" "${board_build}/boot.c" "${board_build}/build-id.c"
-  "${os_root}/apps/board/admission.c" "${os_root}/apps/board/identity.c"
-  "${os_root}/apps/board/client.c" "${os_root}/apps/board/usb0.c" "${os_root}/apps/board/session.c")
-list(REMOVE_ITEM os_sources "${os_root}/apps/board/main.c" "${os_root}/apps/board/radio_profile.c")
+  "${board_build}/boot-supervised.c" "${board_build}/boot.c" "${board_build}/build-id.c")
 # The EL3 boot: the contract's admission, the watchdog readback against it, the boot record and the result magic
 # (apps/os/admission.c).
 apply_build_patch("${os_build}/boot.c" "${board_build}/boot-supervised.c" "${os_root}/apps/os/boot.patch")

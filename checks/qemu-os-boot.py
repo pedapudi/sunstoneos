@@ -142,7 +142,7 @@ EXCLUDED = [
     (r'^drivers/dram/', 'the DRAM decode probe, which needs the A733 DRAM controller'),
     (r'^apps/os/cpu-return(-entry|-spi)?\.c$', 'the CPU return: absent.c answers that no CPU return is '
      'requested'),
-    (r'^apps/os/(irq|npu-observe)\.c$|^apps/board/audio\.c$',
+    (r'^apps/os/(irq|npu-observe)\.c$',
      'A733-only paths that platform/qemu-os/platform.c, board.c or absent.c supply'),
     (r'^platform/a733-smp-cached/(memory\.c|start\.S)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
      r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/memory_unaligned\.c$',

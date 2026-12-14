@@ -83,10 +83,9 @@ endmacro()
 
 # Build sunstone-a733-<name> from the supervised board image.
 #
-# The image keeps every board source except the board's USB0 owner, admission,
-# supervised boot and build ID, and compiles them with the board's options,
-# include directories and definitions, so that each application runs the same
-# providers as the board. The board's radio sources stay; garbage collection
+# The image keeps every board source except the supervised boot and build ID,
+# and compiles them with the board's options, include directories and
+# definitions, so that each application runs the same providers as the board. The board's radio sources stay; garbage collection
 # removes inactive services. The application adds its own sources from
 # apps/<name>, which also comes first on the include path, and its own
 # contract and result magics.
@@ -122,8 +121,7 @@ function(sunstone_board_application name)
   endforeach()
   get_target_property(sources sunstone-a733-board SOURCES)
   list(REMOVE_ITEM sources "$<TARGET_OBJECTS:a733-board-usb2-host>"
-    "${board_build}/boot-supervised.c" "${root}/apps/board/usb0.c"
-    "${root}/apps/board/admission.c" "${board_build}/build-id.c")
+    "${board_build}/boot-supervised.c" "${board_build}/build-id.c")
   set(inputs "${app_dir}/boot.patch")
   if(app_BOOT)
     list(APPEND sources "${app_BOOT}")

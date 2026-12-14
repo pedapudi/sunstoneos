@@ -1,10 +1,9 @@
 --- boot.c
 +++ boot-os.c
-@@ -2,10 +2,20 @@
+@@ -2,9 +2,20 @@
  #include "a733_device_memory_layout.h"
  #endif
  #include "cached.h"
--#include "session.h"
 +#include "cpu-return-runtime.h"
 +#include "cpu-return.h"
 +#include "sunstone_crumb.h"
@@ -22,7 +21,7 @@
  static struct a733_cpu_start power[7] __attribute__((section(".bss.a733_smp_monitor")));
  static struct a733_cpu_entry owners[7] __attribute__((section(".bss.a733_smp_monitor")));
  static unsigned targets[7] __attribute__((section(".bss.a733_smp_monitor")));
-@@ -17,14 +27,114 @@
+@@ -16,14 +27,114 @@
  }
  static uint32_t read32(uintptr_t a) {barrier();uint32_t v=*(volatile uint32_t *)a;barrier();return v;}
  static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v;barrier();}
@@ -139,7 +138,7 @@
      for(;;)__asm__ volatile("wfe");
  }
  static int boot_state(void)
-@@ -74,29 +184,44 @@
+@@ -73,25 +184,44 @@
      uint64_t *out=(uint64_t *)&admission;
      for(unsigned i=0;i<sizeof(admission)/8;++i)out[i]=in[i];
      barrier();
@@ -173,8 +172,6 @@
 +    RESULT->magic=a733_smp_result_magic();RESULT->epoch=admission.epoch;
      RESULT->generation=admission.generation;RESULT->start_counter=a733_smp_counter();
      RESULT->status=UINT64_MAX;RESULT->stage=1;
--    extern int board_session_prepare(const struct a733_smp_contract *);
--    if(!board_session_prepare(&admission))a733_smp_stop(3,0x30c);
 +    /* The boot record, which EL1 reads in place of the contract (apps/os/admission.c). */
 +    if(!os_boot_prepare(&admission))a733_smp_stop(3,0x30c);
      #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
@@ -182,19 +179,18 @@
      #endif
      extern int board_identity_prepare(uint64_t);
      if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
--    if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,4096,admission.startup_deadline)!=1)
+-    a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.diagnostic_deadline,admission.lease);
 +    /* The runner wrote the bench volume over FEL: clean it to DRAM before any core maps it. */
 +    if(admission.volume_bytes&&
 +       a733_cpu_coherence_publish(admission.volume_base,admission.volume_bytes,admission.startup_deadline)!=1)
-         a733_smp_stop(3,0x308);
--    a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.diagnostic_deadline,admission.lease);
++        a733_smp_stop(3,0x308);
 +    /* The contract carries no lease of its own: the generation, which admission requires nonzero, names this boot to the
 +     * monitor and to the secondary cores' startup. */
 +    a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.diagnostic_deadline,admission.generation);
      /* GICv3 security/routing sequence follows the existing EL3 monitor. */
      uint32_t ctlr=read32(0x03400000),banks=(read32(0x03400004)&31)+1;
      if(ctlr&(1u<<6))a733_smp_stop(2,2);
-@@ -108,6 +233,9 @@
+@@ -103,6 +233,9 @@
      for(unsigned i=1;i<banks;++i)write32(0x03400180+i*4,UINT32_MAX);
      wait_clear(0x03400000,1u<<31);
      write32(0x03400000,(ctlr&~7u)|0x30);wait_clear(0x03400000,1u<<31);
@@ -204,7 +200,7 @@
      write32(0x03400000,(ctlr&~7u)|0x33);wait_clear(0x03400000,1u<<31);
      if((read32(0x03400000)&0x73)!=0x33)a733_smp_stop(2,3);
      uint64_t mpidr;__asm__ volatile("mrs %0, mpidr_el1":"=r"(mpidr));
-@@ -115,7 +243,8 @@
+@@ -110,7 +243,8 @@
          targets[c-1]=c;
          struct a733_cpu_start_config config={.ops={power_read,power_write,power_barrier,now_us},
              .context=&targets[c-1],.boot_mpidr=mpidr,.entry=(uintptr_t)a733_cpu_secondary_entry,
@@ -214,7 +210,7 @@
          if(!a733_cpu_start_init(&power[c-1],&config) ||
             !a733_cpu_entry_native_init(&owners[c-1],&power[c-1],admission.epoch))a733_smp_stop(2,c+16);
          while(a733_cpu_entry_poll(&owners[c-1])==A733_CPU_ENTRY_PENDING) {}
-@@ -123,7 +252,13 @@
+@@ -118,7 +252,13 @@
      }
      /* The vendor's cold-boot security setup, before any core enters EL1:
       * the secondaries wait for the primary's continuation below. */
