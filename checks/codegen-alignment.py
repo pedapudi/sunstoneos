@@ -96,55 +96,62 @@ def problems(commands, classes):
 
 
 def call_graph(elf_path, map_path):
-    """(calls, function -> object) of the linked image, by the direct branches of each function."""
+    """(calls, names, objects, globals) of the linked image, by the direct branches of each function. A function is
+    its address: static functions of different units share names (rd, fail_at, post), and a walk by name would join
+    them. names and objects map an address to its symbol and its unit; globals maps a global function's name to its
+    address, for the roots and the EL1 entries."""
     from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
     from elftools.elf.elffile import ELFFile
     objects = {}
     for line in map_path.read_text().splitlines():
-        match = re.match(r'\s*[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+\d+\s+(\S+\.obj):\(\.text\.([A-Za-z0-9_.$]+)\)', line)
+        match = re.match(r'\s*([0-9a-f]+)\s+[0-9a-f]+\s+[0-9a-f]+\s+\d+\s+(\S+\.obj):\(\.text\.([A-Za-z0-9_.$]+)\)', line)
         if match:
-            objects[match.group(2)] = match.group(1)
+            objects[int(match.group(1), 16)] = match.group(2)
     elf = ELFFile(open(elf_path, 'rb'))
     text = next(s for s in elf.iter_sections() if s.name == '.text')
-    symbols = {}
+    symbols, globals_ = {}, {}
     for section in elf.iter_sections():
         if section.header.sh_type == 'SHT_SYMTAB':
             for symbol in section.iter_symbols():
                 if symbol['st_info']['type'] == 'STT_FUNC' and symbol['st_size']:
                     symbols[symbol['st_value']] = (symbol.name, symbol['st_size'])
+                    if symbol['st_info']['bind'] != 'STB_LOCAL':
+                        globals_[symbol.name] = symbol['st_value']
     disassembler = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     calls = collections.defaultdict(set)
     for address, (name, size) in symbols.items():
         for instruction in disassembler.disasm(text.data()[address - text['sh_addr']:address - text['sh_addr'] + size], address):
             if instruction.mnemonic in ('bl', 'b') and instruction.op_str.startswith('#'):
-                target = symbols.get(int(instruction.op_str[1:], 16))
-                if target and target[0] != name:
-                    calls[name].add(target[0])
-    return calls, objects
+                target = int(instruction.op_str[1:], 16)
+                if target in symbols and target != address:
+                    calls[address].add(target)
+    return calls, {a: n for a, (n, _) in symbols.items()}, objects, globals_
 
 
-def el3_problems(calls, objects, classes):
+def el3_problems(graph, classes):
     """Functions of relaxed units reachable from the EL3 roots without passing into the EL1 world."""
+    calls, names, objects, globals_ = graph
     relaxed = [re.compile(p) for p in classes['relaxed']]
-    assert all(root in calls for root in EL3_ROOTS), 'the EL3 roots are not in the image'
-    seen, stack = {}, [(root, None) for root in EL3_ROOTS]
+    assert all(root in globals_ for root in EL3_ROOTS), 'the EL3 roots are not in the image'
+    stops = {globals_[n] for n in EL1_ENTRIES if n in globals_}
+    seen, stack = {}, [(globals_[root], None) for root in EL3_ROOTS]
     while stack:
-        name, parent = stack.pop()
-        if name in seen or name in EL1_ENTRIES:
+        at, parent = stack.pop()
+        if at in seen or at in stops:
             continue
-        seen[name] = parent
-        stack.extend((callee, name) for callee in calls.get(name, ()))
-    assert {'a733_smp_contract_valid', 'board_session_prepare', 'a733_cached_prepare'} <= set(seen), \
+        seen[at] = parent
+        stack.extend((callee, at) for callee in calls.get(at, ()))
+    assert {'a733_smp_contract_valid', 'board_session_prepare', 'a733_cached_prepare'} <= {names[a] for a in seen}, \
         'the walk from the EL3 roots no longer reaches the session admission'
     found = []
-    for name in sorted(seen):
-        obj = objects.get(name)
+    for at in sorted(seen, key=lambda a: (names[a], a)):
+        obj = objects.get(at)
         if obj and any(r.search('/' + obj.split('.dir/', 1)[-1][:-4]) for r in relaxed):
-            chain, at = [name], name
-            while seen.get(at):
-                at = seen[at]
-                chain.append(at)
-            found.append('%s (%s) is reachable from EL3: %s' % (name, obj.split('.dir/', 1)[-1], ' <- '.join(chain[:6])))
+            chain, step = [names[at]], at
+            while seen.get(step):
+                step = seen[step]
+                chain.append(names[step])
+            found.append('%s (%s) is reachable from EL3: %s' % (names[at], obj.split('.dir/', 1)[-1], ' <- '.join(chain[:6])))
     return found
 
 
@@ -190,12 +197,12 @@ def main():
     assert any(relaxed_victim in line for line in bad), 'a relaxed unit built strict passed the check'
     mutants.append({'mutation': 'removed -mno-strict-align from a relaxed unit', 'unit': relaxed_victim.replace(str(ROOT) + '/', ''),
                     'refused': True})
-    calls, objects = call_graph(args.elf, args.build / 'os-image/image.map')
-    reached = el3_problems(calls, objects, classes)
+    graph = call_graph(args.elf, args.build / 'os-image/image.map')
+    reached = el3_problems(graph, classes)
     assert not reached, '\n'.join(reached[:20])
     # Mutation: the session decoder, which runs at EL3, listed as relaxed.
     changed = dict(classes, relaxed=classes['relaxed'] + [r'/apps/os/session\.c$'])
-    assert any('os_session_decode_why' in line for line in el3_problems(calls, objects, changed)), \
+    assert any('os_session_decode_why' in line for line in el3_problems(graph, changed)), \
         'a relaxed unit reachable from EL3 passed the check'
     mutants.append({'mutation': 'listed apps/os/session.c, which the EL3 boot calls, as relaxed', 'refused': True})
     (args.output / 'result.json').write_text(json.dumps({'counts': count, 'mutations': mutants}, indent=1))
