@@ -4,7 +4,7 @@
 #include "sunstone_app.h"
 #include "sunstone_rtc.h"
 
-void rtc_crystal_main(const struct ss_grant *grant);
+void rtc_crystal_main(void);
 void rtc_crystal_init(void);
 #define MAGIC UINT64_C(0x315f5359525f4354)
 #define SET_DAY 20770u
@@ -23,16 +23,16 @@ struct report {
     uint64_t final_ticks;
 };
 static struct report report;
+const uint32_t ss_result_bytes = sizeof(struct report);
 #define STEP(call) do{int r_; report.step++; while((r_=(call))==0){ss_progress();ss_rtc_wait(500000);} if(r_<0){report.failed=report.step;ss_finish(&report,sizeof report);}}while(0)
 void rtc_crystal_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
     ss_progress_window(2000000);
 }
-void rtc_crystal_main(const struct ss_grant *grant)
+void rtc_crystal_main(void)
 {
-    (void)grant;
-    while(!ss_clock_ready()||ss_throttled()){if(ss_live()<0)ss_fail(0x1c22);ss_progress();ss_usb_wait(1000);}
+    while(!ss_clock_ready()||ss_throttled()){if(ss_stop_requested())ss_fail(0x1c22);ss_progress();ss_usb_wait(1000);}
     report.magic=MAGIC;report.version=1;
     STEP(ss_rtc_open_with(&report.info,SS_RTC_KEEP_RC));
     ss_progress();

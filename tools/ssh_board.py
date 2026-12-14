@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Log in to a board's SSH server over Wi-Fi for one queued ssh-shell run (docs/designs/ssh.md, stage 2).
 
-Submit the run with `board.py submit ... --no-wait` and the public half of KEY as the authorized_keys input.
+Submit the run with `board.py submit ... --no-wait --input authorized_keys=FILE`, FILE holding the public half of KEY.
 Pass the printed entry ID or result path to this tool. It matches the run identity in the SSH DNS-SD record,
 checks the public key against the advertised SHA-256 fingerprint and pins that key for each connection. Then:
 
@@ -317,7 +317,7 @@ def parse_stats(text):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--entry', required=True, help="the run's board queue entry ID or a path inside it")
-    p.add_argument('--key', required=True, help='the Ed25519 private key whose public half the session carries')
+    p.add_argument('--key', required=True, help='the Ed25519 private key whose public half the run\'s authorized_keys input carries')
     p.add_argument('--out', required=True, help='JSON file for the results')
     p.add_argument('--wait', type=float, default=WAIT_SECONDS, help='seconds to wait for the run and its DNS-SD record')
     p.add_argument('--profile', action='store_true', help='profile 1 and 8 MiB transfers (a SUNSTONE_SSH_PROFILE image)')

@@ -4,13 +4,14 @@ Build `sunstone-a733-os-bluetooth-check` with `SUNSTONE_APPLICATION=bluetooth-ch
 and `SUNSTONE_A733_BLUETOOTH_MEASURE=ON`. The radio owner runs on core 0
 so the throughput cases can collect their interrupt timings.
 
-Start the peer tool and use its fixture inputs with `tools/session.py build`.
-Supply a four-byte input before the fixture inputs. Its bytes are ASCII
-`B`, ASCII `T`, version 1 and the case number below. For example,
-`printf 'BT\001\001' > selector.bin` selects the ordinary LE case.
-Grant `radio` and `bluetooth` and use `--device-profile radio-scan --clock-grant`.
-Pass the selected decoder with `--decoder` and reserve its output with
-`--result-bytes`.
+Start the peer tool first: it writes the run's fixture record, which the board reads as `/input/peer`.
+The board reads the case from `/input/case`: ASCII `B`, ASCII `T`, version 1 and the case number below.
+`python3 apps/bluetooth-check/host.py case NAME FILE` writes it (`host.py` lists the names and the
+tool that writes each case's record). Submit the run with
+`tools/board.py run IMAGE --input case=CASE --input peer=RECORD`, and add
+`--input expected=FILE` (case 4 serial stream, `host.py expected`) or `--input media=FILE`
+(case 5 A2DP, the SBC file the audio peer plays) where the case takes one. Pass the selected
+decoder with `--decoder`. The application declares the largest case result, 960 bytes.
 
 | Case | Workload and peer | Decoder in `apps/bluetooth-check/` | Result bytes |
 | --- | --- | --- | --- |
@@ -22,16 +23,16 @@ Pass the selected decoder with `--decoder` and reserve its output with
 | 6 | HFP gateway and SCO tone capture with `tools/bluetooth_hfp_peer.py` | `classic_hfp_host.py` | 128 |
 | 7 | LE timing and stream measurement with the LE peer tools | `host.py` for central, `peripheral_exact_host.py` for the exact-interval peripheral | 712 measured central, 776 streamed central, 872 exact-interval central, 400 exact-interval peripheral |
 
-The application reads the selector after the OS authenticates the session
-inputs. One declaration sets the controller host and queue capacities for
-that lifetime. Each case keeps its own fixture data and result layout.
-The LE HID case covers both pairing roles and the RAM-backed bond reload
+A case runs until it completes or the OS stops; its waits have no deadline of their own beyond each
+operation's. One declaration sets the controller host and queue capacities for
+that boot. Each case keeps its own fixture data and result layout.
+The LE HID case covers both pairing roles and the bond reload from memory
 in one run. Classic peer roles and the native LE peripheral require
-their own sessions.
+their own runs.
 
-The scratch-card bond check uses the same image in a session that grants
-card writes (`--device card-write`). Supply approved storage bounds first,
-the case 2 selector second and the card fixture third. Reserve 168 bytes
-for its result. The runner admits the card-enabled executable through
-its storage-write checks.
+The card bond check uses the same image on a card boot: run case 2 twice with the two 49-byte records of
+`tools/bluetooth_hid_peer.py --restore-input` as `/input/peer`, first the pairing record and then, after a
+reboot, the restore record. The first run writes the bond as `/B<UUID>.BIN` on the volume through the storage
+service's file calls and the second restores it from there. The result is 168 bytes; its two write counts are zero,
+because the storage service owns the volume and reports none.
 [Card bond procedure](designs/bluetooth-le-api.md#the-application-stores-bonds-and-ccc-updates)

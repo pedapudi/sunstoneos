@@ -149,22 +149,21 @@ def application(out, compiler):
 static jmp_buf terminal;
 static struct ss_radio_status status;
 static unsigned failure,finished,progress,waits,polls;
-void radio_scan_main(const struct ss_grant *);
+void radio_scan_main(void);
 int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
-int ss_live(void){return 1;}
+int ss_stop_requested(void){return 0;}
 void ss_progress(void){++progress;}
 void ss_radio_status(struct ss_radio_status *s){*s=status;if(!polls++)s->done=0;}
-/* The application waits for a status publication or its granted finish. */
-static const struct ss_grant grant={.finish_by_us=55000000};
+/* The application waits for a status publication, with no deadline of its own. */
 uint64_t ss_counter_ticks(void){return 24u*1000000u;}
-void ss_wait_until(uint64_t us){assert(us==grant.finish_by_us);++waits;}
+void ss_wait_until(uint64_t us){assert(us==UINT64_MAX);++waits;}
 _Noreturn void ss_fail(uint32_t value){failure=value;longjmp(terminal,1);}
 _Noreturn void ss_finish(const void *p,size_t n)
 {const uint32_t *r=p;assert(n==16&&r[0]==status.stage&&r[1]==status.failed&&r[2]==1&&!r[3]);++finished;longjmp(terminal,1);}
 int main(int argc,char **argv)
 {
     assert(argc==4);status.stage=(unsigned)strtoul(argv[1],0,0);status.failed=(unsigned)strtoul(argv[2],0,0);status.done=1;
-    if(!setjmp(terminal))radio_scan_main(&grant);
+    if(!setjmp(terminal))radio_scan_main();
     if(strtoul(argv[3],0,0)){assert(failure==0x524107&&!finished);}else assert(!failure&&finished==1);
     assert(progress==2&&waits==1&&polls==2);return 0;
 }

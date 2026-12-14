@@ -32,6 +32,7 @@ static uint64_t a733_smp_counter(void){return host_time_us()*24;}
 unsigned sunstone_deadline_notify_index(void){return SS_NOTIFY_DEADLINE;}
 _Noreturn void ss_fail(uint32_t code)
 {detail=code;finished_at=host_time_us();finished=1;longjmp(app_return,1);}
+#define OS_NO_DEADLINE_US (UINT64_MAX/24) /* apps/os/os.h */
 #define ss_wait_until actual_ss_wait_until
 #define ss_usb_wait actual_ss_usb_wait
 #include "event-radio-runtime.h"
@@ -67,7 +68,7 @@ static void board_fail_note(uint32_t site,uint32_t value,const void *here)
 #include "event-radio-producer.h"
 
 static struct ss_radio_status output;
-int ss_live(void){return live?1:-1;}
+int ss_stop_requested(void){return !live;}
 void ss_progress(void){}
 uint64_t ss_counter_ticks(void){return a733_smp_counter();}
 static void inject(void)
@@ -82,7 +83,7 @@ void ss_usb_wait(uint32_t relative)
 {inject();++wait_calls;actual_ss_usb_wait(relative);++wait_returns;}
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {assert(bytes==16);memcpy(&output,data,bytes);finished_at=host_time_us();finished=1;longjmp(app_return,1);}
-void radio_scan_main(const struct ss_grant *);
+void radio_scan_main(void);
 int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
 /* Deadline edge cases for ss_wait_until: one microsecond in the past, now,
  * one counter microsecond ahead and one scheduler tick (1 ms) ahead. */
@@ -102,7 +103,7 @@ static void app_entry(void *unused)
         else if(scenario==12)actual_ss_wait_until(LIMIT+1000);
         else if(scenario==14)actual_ss_wait_until(LIMIT+250000);
         else if(scenario>=16&&scenario<=19)actual_ss_wait_until(EDGE_NOW+edge_offset());
-        else radio_scan_main(&(struct ss_grant){.finish_by_us=LIMIT});
+        else radio_scan_main();
         finished_at=host_time_us();finished=1;
     }
     for(;;)vTaskSuspend(NULL);

@@ -54,8 +54,8 @@ def expected(phase=None):
             'first_link': inactive if restore else {**hid, 'restored': 0, 'bonds': 1},
             'second_link': {**hid, 'restored': 1, 'bonds': 0} if restore else inactive,
             'peripheral': {'connected': 0, 'security': 0, 'bonds': 0, 'protected_writes': 0, 'elapsed_us': 0},
-            'sd': {'phase': 2 if restore else 1, 'file_bytes': 52, 'data_written': 0 if restore else 512,
-                   **({'metadata_written': 0} if restore else {})},
+            # The storage service owns the volume and reports no write counts: hid.c leaves both zero.
+            'sd': {'phase': 2 if restore else 1, 'file_bytes': 52, 'data_written': 0, 'metadata_written': 0},
         }
     return {
         'stage': 'complete', 'error': 'none', 'detail': 0, 'bond_reloaded': 1,

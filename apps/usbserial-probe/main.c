@@ -10,17 +10,15 @@
  *
  * The result (64 bytes): the VID and PID, the attachment numbers before and after the watchdog reset, flags, the SYNC
  * replies before the watchdog reset, the bytes received, the first reply's first 16 decoded bytes and the serial
- * number's first 27 bytes. Its session grants the USB serial device (--device usb-serial) and a 10 s run deadline (--run-us).
- * With one timing-sized output region, the result instead records a sequence
- * of timed SYNC exchanges without resetting the chip through the watchdog.
+ * number's first 27 bytes. When the volume holds the file /input/timing (its content is not read), the result instead
+ * records a sequence of timed SYNC exchanges without resetting the chip through the watchdog (timing.py decodes it).
  */
 #include "sunstone_app.h"
 #include <string.h>
 
 enum { WAIT_US = 20000, RESET_STEP_US = 100000, SYNC_TRIES = 10, SYNC_WAIT_US = 100000,
        SYNC_REPLIES = 8, TIMING_SAMPLES = 32, TIMING_PACKETS = 16 };
-/* Counter ticks at app submit, write result and each received buffer. The
- * optional output extent supplies TIMING_SAMPLES entries. */
+/* Counter ticks at app submit, write result and each received buffer, for each of TIMING_SAMPLES exchanges. */
 struct sync_timing {
     uint64_t submit, written, received[TIMING_PACKETS];
     uint32_t packets, replies;
@@ -37,7 +35,10 @@ static struct {
     uint8_t reply[16];
     char serial[28];
 } result;
-_Static_assert(sizeof(result) == 64, "result fills the output limit");
+_Static_assert(sizeof(result) == 64, "the probe's result");
+static struct sync_timing timings[TIMING_SAMPLES];
+/* The timed exchanges are the larger result. */
+const uint32_t ss_result_bytes = sizeof(timings);
 
 static uint64_t now_us(void) { return ss_counter_ticks() / 24; }
 /* Each step has its own limit, so a device that stops answering fails with the step's code instead of the run's deadline.
@@ -61,8 +62,8 @@ static int identity(uint64_t after, struct ss_usb_serial_identity *id, int optio
 {
     for (;;) {
         const int r = ss_usb_serial_identity(id);
-        if (r < 0) ss_fail(step_code);
-        if (r == 0) result.flags |= 1;
+        if (r == -1) ss_fail(step_code);
+        if (r == SS_USB_NO_DEVICE) result.flags |= 1;
         if (r == 1 && id->attachment > after) return 1;
         if (optional && now_us() >= step_until) return 0;
         pace();
@@ -230,7 +231,7 @@ static void write_reg(uint32_t address, uint32_t value, unsigned code)
     frame[n++] = 0xc0;
     write_all(frame, n, code, NULL);
 }
-void usbserial_probe_main(const struct ss_grant *grant);
+void usbserial_probe_main(void);
 void usbserial_probe_init(void);
 
 /* The main task on core 2 with an 8 KiB stack. */
@@ -239,14 +240,11 @@ void usbserial_probe_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
-void usbserial_probe_main(const struct ss_grant *grant)
+void usbserial_probe_main(void)
 {
-    if (grant->devices != SS_DEVICE_USB_SERIAL || grant->region_count > 1) ss_fail(1);
-    struct sync_timing *timing = NULL;
-    if (grant->region_count) {
-        if (grant->regions[0].bytes != TIMING_SAMPLES * sizeof(*timing)) ss_fail(1);
-        timing = grant->regions[0].base;
-    }
+    uint64_t size = 0;
+    int directory = 0;
+    struct sync_timing *timing = !ss_file_stat("/input/timing", &size, &directory) && !directory ? timings : NULL;
     struct ss_usb_serial_identity first;
     step(2, 3000000);
     (void)identity(0, &first, 0);

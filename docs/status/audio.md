@@ -4,9 +4,8 @@
 
 I2S0 capture, playback, cyclic cancellation and drain use the FreeRTOS DMA
 service, the cyclic stream driver and the native cache adapter. The OS links the
-I2S0 receive service. The session builder creates its audio extent for the
-[returning audio fixture](../designs/os-i2s-return.md). Secure EL3 checks and
-establishes the DMA0 handoff in the running image. The headset service library
+I2S0 receive service. Secure EL3 checks and establishes the DMA0 handoff in the
+running image (apps/os/dma-open.c). The headset service library
 was retired on 2026-12-13; a Bluetooth headset's microphone reaches the
 application through the Bluetooth controller service's HFP gateway
 ([HFP](../bluetooth-hfp.md)). See [OS composition](../designs/one-os-image.md).

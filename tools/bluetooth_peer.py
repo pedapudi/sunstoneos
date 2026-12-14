@@ -22,11 +22,12 @@ counts of reads, of writes and of writes that matched, of subscriptions and noti
 and disconnections that BlueZ reported. The record holds no address, name or value, and the adapter's address and
 name are never read.
 
-Run it with the system Python, which has dbus-python and PyGObject; no root is needed. Start it before the session is
-built, since the session carries the input's SHA-256:
+Run it with the system Python, which has dbus-python and PyGObject; no root is needed. Start it before the run is
+submitted; the board reads the input as /input/peer and the case selector as /input/case (apps/bluetooth-check/host.py):
 
     python3 tools/bluetooth_peer.py --input BUILD/peer-input.bin --record BUILD/peer.json --seconds 1800 &
-    tools/session.py build IMAGE --input BUILD/peer-input.bin --device radio --device bluetooth ...
+    python3 apps/bluetooth-check/host.py case le BUILD/case.bin
+    tools/board.py run IMAGE --input case=BUILD/case.bin --input peer=BUILD/peer-input.bin ...
 """
 import argparse
 from contextlib import contextmanager

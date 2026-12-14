@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* esp-flash: write the package in the session input `package` (apps/esp-flash/package.py) to the Espressif chip on USB
+/* esp-flash: write the package in the file /input/package (apps/esp-flash/package.py) to the Espressif chip on USB
  * serial, check every region's MD5 on the chip, reset it into the new firmware and run the package's console check.
  *
  * The result (struct result, decoded by host.py) holds the espflash report, which of the console expectations were met
  * and the console text captured after the reset. The application finishes with that record whatever the outcome; it
- * fails the session only when the input is unusable. Its session grants the USB serial device (--device usb-serial),
- * places the package as its one input, up to 16 MiB, and takes a 65,536-byte result (--result-bytes). */
+ * fails only when the input is unusable. It reads the whole package into memory it takes from the ledger. */
 #include "sunstone_app.h"
 #include "espflash.h"
 #include "espflash_package.h"
@@ -14,7 +13,7 @@
 
 #define MAGIC UINT64_C(0x31485346505345)   /* "ESPFSH1", checked by host.py */
 #define VERSION 2u
-#define CONSOLE_KEEP 64512u  /* 63 KiB: with the 720-byte head the result stays within the session's 65,536-byte result.
+#define CONSOLE_KEEP 64512u  /* 63 KiB: with the 720-byte head the result is 65,232 bytes.
                                  * A boot log and a second of mimus STREAM audio (about 43 KB of base64) fit. */
 #define EXPECT_WINDOW 256u   /* longest expectation; each is matched against the stream, kept text or not */
 #define MAX_EXPECT 16u
@@ -24,7 +23,7 @@
  * unchanged attachment; one that resets by a watchdog, or moves its console off the USB-Serial-JTAG, leaves the bus and
  * enumerates again (a new attachment, perhaps another VID:PID or serial number). */
 struct link {
-    int32_t identity;             /* ss_usb_serial_identity at the end: 1 attached, 0 none, -1 not granted */
+    int32_t identity;             /* ss_usb_serial_identity at the end: 1 attached, 0 identity pending, SS_USB_NO_DEVICE none */
     uint16_t vid, pid;            /* of the device attached at the end */
     uint32_t serial_same;         /* 1: its USB serial number is the one flashed (the number itself stays out) */
     uint32_t attaches;            /* attachments during the console phase: end number minus the number at its start */
@@ -48,7 +47,8 @@ struct result {
     struct link link;
     char console[CONSOLE_KEEP];
 };
-_Static_assert(sizeof(struct result) <= 65536u, "the result must fit the session's 65,536-byte result");
+/* The result is larger than the fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct result);
 
 enum { STAGE_PACKAGE = 1, STAGE_CONNECT, STAGE_WRITE, STAGE_RUN, STAGE_CONSOLE, STAGE_DONE };
 
@@ -197,9 +197,8 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
     result.expected = expects;
 }
 
-void esp_flash_main(const struct ss_grant *grant);
+void esp_flash_main(void);
 void esp_flash_init(void);
-#define ESP_FLASH_REGION_PACKAGE 0u    /* the session's one input */
 
 /* The main task on core 2 with a 16 KiB stack, and a 2 s progress window. */
 void esp_flash_init(void)
@@ -208,16 +207,38 @@ void esp_flash_init(void)
     ss_progress_window(PROGRESS_WINDOW_US);
 }
 
-void esp_flash_main(const struct ss_grant *grant)
+/* The package, read whole into memory from /input/package: the console script is read from it in place. It is read a
+ * mebibyte at a time so that the progress record moves between the storage service's reads. */
+static void load_package(void)
+{
+    static const char path[] = "/input/package";
+    uint64_t size = 0;
+    int directory = 0;
+    if (ss_storage_files(1, 512) || ss_file_stat(path, &size, &directory) || directory || !size || size > UINT32_MAX)
+        ss_fail(1);
+    void *base = NULL;
+    if (ss_memory_acquire(size, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY, &base) != SS_MEMORY_OK) ss_fail(2);
+    const int fd = ss_file_open(path, SS_FILE_READ);
+    if (fd < 0) ss_fail(1);
+    for (uint64_t at = 0; at < size;) {
+        const uint64_t left = size - at;
+        const long got = ss_file_read(fd, at, (uint8_t *)base + at, (size_t)(left < (1u << 20) ? left : 1u << 20));
+        if (got <= 0) ss_fail(1);
+        at += (uint64_t)got;
+        ss_progress();
+    }
+    (void)ss_file_close(fd);
+    input = (struct espflash_memory){base, (size_t)size};
+}
+
+void esp_flash_main(void)
 {
     memset(&result, 0, sizeof(result));
     read_so_far = 0;
     result.magic = MAGIC;
     result.version = VERSION;
-    if(!(grant->devices & SS_DEVICE_USB_SERIAL) || grant->region_count <= ESP_FLASH_REGION_PACKAGE) ss_fail(1);
-    const struct ss_span *span = &grant->regions[ESP_FLASH_REGION_PACKAGE];
-    input = (struct espflash_memory){span->base, span->bytes};
-    int status = espflash_package_parse(&package, espflash_memory_source(&input), (uint32_t)span->bytes);
+    load_package();
+    int status = espflash_package_parse(&package, espflash_memory_source(&input), (uint32_t)input.bytes);
     if(status != ESPFLASH_OK) finish(STAGE_PACKAGE, status);
 
     espflash_port_init(&port);
