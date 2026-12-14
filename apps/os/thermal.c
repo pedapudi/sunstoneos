@@ -380,7 +380,7 @@ static uint32_t critical_reading(void)
 }
 /* The thermal owner lost its liveness (owner() false) without a reading or a driver fault behind it. The value word then holds
  * 0x20000000 | which terms of live() failed: bit 0 board_live, 2 the clock provider failed, 3 the thermal service failed,
- * 5 the platform register lock is retained; bits 10:8 board_live_refusal() >> 28 (board fatal, service window). */
+ * 5 the platform register lock is retained; bits 10:8 board_live_refusal() >> 28 (bit 8 board fatal). */
 static uint32_t lost_liveness(void)
 {
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST

@@ -69,7 +69,7 @@ __attribute__((noinline)) static void bounded(void)
     const int late=a733_smp_counter()/24>=OS_NO_DEADLINE_US-10000;
     const unsigned npu_line=atomic_load_explicit(&os_npu_first_failure.ready,memory_order_acquire)==2?os_npu_first_failure.site&0xfffu:0;
     const unsigned detail=os_cpu_return_bounded_detail(atomic_load_explicit(&board.fatal,memory_order_acquire),a733_smp_counter()/24,
-        atomic_load_explicit(&board.live_until,memory_order_acquire),OS_NO_DEADLINE_US,late,npu_line);
+        OS_NO_DEADLINE_US,OS_NO_DEADLINE_US,late,npu_line);
     if(!detail)return;
     board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x736|(uint32_t)((OS_NO_DEADLINE_US/1000000)&0x7fff)<<16,
         board_live_refusal()|(late?1u<<31:0),__builtin_return_address(0));

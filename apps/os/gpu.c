@@ -152,7 +152,7 @@ static uint64_t recovery_limit(void *unused)
 {
     (void)unused;
     if (!board_live(NULL)) return 0;
-    uint64_t end=atomic_load_explicit(&board.live_until,memory_order_acquire);
+    uint64_t end=OS_NO_DEADLINE_US;
     if (os_returning()) {
         const uint64_t cutoff=os_cpu_return_cutoff()/24;
         if (cutoff<end) end=cutoff;
@@ -254,13 +254,8 @@ static int runtime_fault(int result)
 static int runtime_window(struct gpu_wait *wait, uint64_t budget)
 {
     if (!board_live(NULL)) return runtime_fault(OS_GPU_CALL_LOST);
-    uint64_t limit = atomic_load_explicit(&board.live_until, memory_order_acquire);
     const uint64_t now = a733_smp_counter() / 24;
-    if (limit <= 10000 || now >= limit - 10000) return runtime_fault(OS_GPU_CALL_TIMEOUT);
-    limit -= 10000;
-    /* Subtract before adding so an invalid lifetime cannot wrap the deadline. */
-    uint64_t span = limit - now < budget ? limit - now : budget;
-    *wait = (struct gpu_wait){.end = now + span, .last = now};
+    *wait = (struct gpu_wait){.end = now + budget, .last = now};
     return 1;
 }
 static int runtime_live(struct gpu_wait *wait)
@@ -347,7 +342,7 @@ static int runtime_reopen(void)
     return gpu.parked && runtime_open(PVR_GPU_SERVICE_OPEN, UINT64_MAX);
 }
 #ifdef SUNSTONE_GPU_RENDER
-/* The same session and return bounds used by recovery apply to live requests. */
+/* The bound recovery uses (recovery_limit) applies to live requests. */
 uint64_t os_gpu_vulkan_deadline(void)
 {
     if (!gpu.started || gpu.failed || gpu.retired || os_quiesce_requested(&gpu_quiesce) ||
@@ -766,14 +761,10 @@ enum a733_perf_status os_gpu_perf_action(enum a733_perf_action action,uint32_t v
     gpu.performance.last=now;
     if(start) {
         if(gpu.performance.ticket)return A733_PERF_FAILED;
-        uint64_t end=atomic_load_explicit(&board.live_until,memory_order_acquire);
-        if(end<=10000 || now>=end-10000)return A733_PERF_EXPIRED;
-        end-=10000;
-        gpu.performance.end=deadline<end ? deadline : end;gpu.performance.action=action;
+        gpu.performance.end=deadline;gpu.performance.action=action;
         if(action==A733_PERF_HOLD) {
             if(gpu.performance.end>UINT64_MAX-3*A733_PERF_ACCEL_US)return A733_PERF_REFUSED;
             gpu.performance.outer=gpu.performance.end+3*A733_PERF_ACCEL_US;
-            if(end<gpu.performance.outer)gpu.performance.outer=end;
         } else if(action!=A733_PERF_READ && gpu.performance.outer && gpu.performance.outer<gpu.performance.end)
             gpu.performance.end=gpu.performance.outer;
     }
