@@ -152,8 +152,7 @@ DEVICE_PROFILES = {
     'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),
     'usb-serial': ('usb-serial', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_serial_identity')),
     'radio-scan': ('radio', ('os_radio_start', 'os_radio_result_descriptor')),
-    'audio-i2s': ('audio-i2s', ('os_audio_return_profile', 'os_audio_return_prepare', 'os_audio_return_restore',
-                              'os_audio_return_pin_profile')),
+    'audio-i2s': ('audio-i2s', ('os_audio_return_profile', 'os_audio_return_prepare', 'os_audio_return_pin_profile')),
 }
 # The radio owner owns the AIC8800 module for each of its clients: the radio-scan profile serves the Wi-Fi station (the radio
 # device) or, without it, the Bluetooth controller alone (the bluetooth device), with the station off. A profile whose

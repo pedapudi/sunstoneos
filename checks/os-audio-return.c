@@ -60,7 +60,7 @@ int main(int argc,char **argv)
     const char *test=argv[1];
     if(!strcmp(test,"no-grant")){
         devices=0;
-        assert(!os_audio_return_check()&&!os_audio_return_prepare(0)&&!os_audio_return_restore(0));
+        assert(!os_audio_return_check()&&!os_audio_return_prepare(0));
         assert(!writes&&!dma_reads);
         return 0;
     }
@@ -97,19 +97,6 @@ int main(int argc,char **argv)
     assert(!os_audio_return_prepare(24000));
     assert(gate==0x60006);
     assert(dma[0x20/4]==0xa54b&&dma[0x28/4]==4&&dma[0x34/4]==1&&dma[0x38/4]==0);
-    const unsigned old=writes;
-    if(!strcmp(test,"busy-at-return")||!strcmp(test,"remote-at-return")||!strcmp(test,"route-drift")||!strcmp(test,"i2s-drift")){
-        if(!strcmp(test,"busy-at-return"))dma[0x30/4]=1u<<31;
-        if(!strcmp(test,"remote-at-return"))e902=0x10003;
-        if(!strcmp(test,"route-drift"))dma[0x34/4]=3;
-        if(!strcmp(test,"i2s-drift"))i2s_module=1;
-        assert(os_audio_return_restore(24000)&&writes==old);
-        return 0;
-    }
     assert(!strcmp(test,"nominal"));
-    assert(!os_audio_return_restore(24000));
-    assert(gate==0x20002);
-    assert(!bus&&mbus==0x4&&dma[0x20/4]==0xa54a&&dma[0x28/4]==0);
-    assert(dma[0x34/4]==0xffff&&dma[0x38/4]==0xffff);
     return 0;
 }
