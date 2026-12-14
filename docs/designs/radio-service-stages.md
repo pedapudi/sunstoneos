@@ -627,11 +627,10 @@ no dropped frames) the access point sent HE MCS 11 at 20 MHz, 143 Mbit/s:
 ### The exchange is bounded by the traffic's end
 
 The data stage's bound is the traffic's end (`traffic_bound` in `apps/board/radio.c`) rather than the address
-stage's 17 s. In the board application, which stops the module itself before its session ends, that is the 50 s
-startup deadline. In the OS image the OS stops the radio when the session stops, so the traffic runs while the session
-serves: a returning session's ends at its return cutoff, 5 s before its deadline, and other lifetimes' at the radio's
-lifetime bound. The startup deadline bounds bring-up only; as the traffic bound it ended the exchange of station run
-`1797209369332460136-9bd97cba` 48 s into a 600 s returning session. The runtime lease (20 s, renewed 7 s before its
+stage's 17 s: it is the radio's startup deadline. In the board application, which stops the module itself before its
+session ends, that is the 50 s startup deadline. In the OS image the startup deadline has no end (`OS_NO_DEADLINE_US`,
+`apps/os/radio_profile.c`), so the traffic runs until the OS stops the radio. A finite startup deadline as the traffic
+bound ended the exchange of station run `1797209369332460136-9bd97cba` 48 s into a 600 s run. The runtime lease (20 s, renewed 7 s before its
 end) renews inside the bound. The client gives every request the time left until 2 s before it, and the close 1 s.
 The owner's offline fence then has the last 1 s. A request still waiting when its time ends returns a timeout and the
 client closes the socket.
@@ -701,7 +700,7 @@ network file on the card idles without scanning until `wifi join` adds one ([Ret
 
 ## Registered return and admission limits
 
-The returning supervisor requests the radio owner before thermal and PMIC stop.
+The supervisor requests the radio owner before thermal and PMIC stop.
 The owner closes admission, drains the accepted SDIO transfer and advances
 partial startup or scan shutdown through the native stop sequence. It uses the
 same absolute deadline as every other owner; existing shorter operation bounds
@@ -711,8 +710,7 @@ deadline. No further firmware or protocol setup begins during return.
 When Bluetooth shares the module, its protocol owner retains access until it
 publishes release. The module owner then asserts and verifies PM2 using explicit
 version 4 authority and reports peer stop, after which Bluetooth closes UART.
-Without that authority, Bluetooth retains FAULT. Returning headset admission
-remains excluded pending physical reset-route and accessory qualification
+Without that authority, Bluetooth retains FAULT
 ([Bluetooth return](bluetooth-return.md)).
 
 A scan-only or association return reports DONE after DOWN readbacks, transport

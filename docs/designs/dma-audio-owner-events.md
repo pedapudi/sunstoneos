@@ -92,7 +92,7 @@ interleavings and rejects missing or periodic hints.
 In the OS image those facts come from the image itself (2026-12-13): its EL3
 opens DMA0 before EL1, sets every channel Non-secure by a Secure write and
 read-back, and routes every channel to the CPU (`apps/os/dma-open.c`), so the
-RAM-copy service runs in every session without a DMA record or runner
+RAM-copy service runs in every image without a DMA record or runner
 authority. The standalone images keep the
 [DMA access contract](../dma-pool-session.md). Software wait evidence does not
 replace a physical copy; a card boot of `dma-events` is the first.
@@ -108,7 +108,8 @@ An unchanged or busy reply cannot cause another request until the sequence
 advances. This preserves a device change that races the reply and prevents
 stale reply notifications from creating an empty-request loop.
 
-Idle audio waits until a request, a quiesce notification or the session deadline.
+Idle audio waits until a request or a quiesce notification; before a stop its
+wait has no deadline (`OS_NO_DEADLINE_US`, `apps/os/audio.c`).
 Active work retains the declared one-second audio progress window as a precise
 deadline. Return work uses the supervisor's shared return deadline.
 PLL sampling observes the parent's required sample spacing; clock contention
@@ -116,10 +117,10 @@ and register propagation retain precise 1 ms availability waits. The DMA worker
 still owns DMA and I2S hardware until its retirement publication, after which
 the audio task retires the pool and audio parent.
 
-The source-counted idle timer rate falls from 1,000 wakes per second to zero
-before session expiry. `os_audio_wake_record` has the same six-counter layout
+The source-counted idle timer rate falls from 1,000 wakes per second to zero.
+`os_audio_wake_record` has the same six-counter layout
 as the DMA record. Idle notifications count incoming requests; idle timeouts
-count expiry of the admitted session wait. Board wake rates remain unmeasured.
+count expiries of an idle wait. Board wake rates remain unmeasured.
 
 The [native capture and return check](../../checks/os-quiesce-audio.py)
 runs `os_audio_task` with modeled RTOS boundaries. Its event cases cover an

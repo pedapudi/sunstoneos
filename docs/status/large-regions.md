@@ -2,7 +2,7 @@
 
 **Status: implemented.**
 
-An application declares regions of upper memory, up to the 11 GiB the board maps, in the session. The OS takes them from a ledger before the scheduler starts, gives the application its own address space (ASID-tagged translation tables, switched at the task switch), and a loader task fills each region from a FAT32 file or a raw card extent and checks its SHA-256. The same ledger now serves the NPU, the kernel's metadata and the device range list, as one allocator over all DRAM above the OS image: [unified memory](../designs/unified-memory.md). Designs: [large application regions](../designs/large-app-regions.md), [application memory layout](../designs/application-memory-layout.md); creating the test file: [region test file](../designs/region-test-file-write.md).
+An application takes upper memory, up to the 11 GiB the board maps, from a ledger while it runs (`ss_memory_acquire`), in its own address space (ASID-tagged translation tables, switched at the task switch). An input too large for static memory is read from its file into that memory with `ss_file_read` ([application guide](../application-guide.md#inputs-and-outputs-are-files-on-the-volume)). The same ledger now serves the NPU, the kernel's metadata and the device range list, as one allocator over all DRAM above the OS image: [unified memory](../designs/unified-memory.md). Designs: [large application regions](../designs/large-app-regions.md), [application memory layout](../designs/application-memory-layout.md); creating the test file: [region test file](../designs/region-test-file-write.md).
 
 **Software evidence:** host, emulator.
 
@@ -16,11 +16,10 @@ An application declares regions of upper memory, up to the 11 GiB the board maps
 | TTBR0 write at the task switch | qualified on the board | 4.36 us against 4.40 us per round trip | `1793632829779717086-f7d0d1cf` |
 | Read, write and copy of a 6 GiB region | qualified on the board | read 12.66, write 12.16, copy 5.84 GB/s | `1793637177478128324-7b885910` |
 | NPU reservation from the ledger, with metadata from kernel chunks | qualified on the board | 80-graph encoder, 768 exact jobs, queue open 285 ms, 32 MiB kept after the trim | `1793752782443510918-71e48d74` |
-| NPU placement request (physical base chosen by the session) | qualified on the board | 6, 10 and 12 GiB each published as asked; the guard at the alias of 6 and 10 GiB unchanged; 12 GiB has no alias in DRAM | `1793752782443510918-71e48d74`, `1793752905870906415-8ee3b298`, `1793758036160485351-c9fae9df` |
 | Device range list read back after the return | qualified on the board | pages below 4 GiB, because FEL addresses are 32 bits; the runner refuses a head at or above 4 GiB | `1793753010853111400-91014eb3`, `1793758036160485351-c9fae9df` |
 | Cache clean at the CPU return | qualified on the board | by set/way: 0.13 ms on core 0, 0.02 ms on each A55 secondary, 2.49 ms on each A76, against 227 ms per 32 MiB range by line | `1793758036160485351-c9fae9df` |
 | Heap from the ledger | qualified on the board | see [application memory layout](../designs/application-memory-layout.md) | `application-memory-layout-heap-modes` |
-| NPU runtime and tasks from the ledger at the grant, EL1 only | qualified on the board | 102,752 bytes in one extent; recognition at 512 frames 422.9 ms against 422.8 ms, same transcript and CRCs | `1794464613159170511-919b9552`, [unified memory](../designs/unified-memory.md) (Device owners) |
+| NPU runtime and tasks from the ledger at the open, EL1 only | qualified on the board | 102,752 bytes in one extent; recognition at 512 frames 422.9 ms against 422.8 ms, same transcript and CRCs | `1794464613159170511-919b9552`, [unified memory](../designs/unified-memory.md) (Device owners) |
 | Partitioned scheduler's task-switch hook | host-tested | builds and boots in QEMU | `checks/qemu-os-boot.py` |
 | Device grant | open | interface only | [design](../designs/large-app-regions.md) |
 | Broadcast TLB invalidation cost (1,000 per second from an A55 core) | qualified on the board | page and ASID forms: control-path maximum 3.54 us against 3.33 us without; all-entries form not cleared (5.38 us jitter in one soak of six) | `application-memory-layout-tlbi-soaks` |
@@ -33,7 +32,7 @@ An application declares regions of upper memory, up to the 11 GiB the board maps
 3. Run the partitioned scheduler's `kernel/scheduler/freertos.c` with the hook on a board.
 4. Regions requested at run time: a ledger whose storage grows while the system runs, an upper-memory allocator that serves the request, page-table pages taken at run time, and a break-before-make update of the application's root with `TLBI ASIDE1IS` on every core.
 5. Tearing down a space and reusing its ASID: the pool never takes an ASID back; reuse needs the table clear and the `TLBI ASIDE1IS` described in the design.
-6. Set `TCR_EL1.AS` (bit 36 of both `A733_CPU_COHERENCE_TCR_*` constants) together with the checks and `platform/a733/cpu_continue.c` that pin them, and run the CPU-return images on both clusters, when application teardown or more than 255 applications per session is needed. The pool already widens to 65535 when AS is set and the hardware reports 16 bits.
+6. Set `TCR_EL1.AS` (bit 36 of both `A733_CPU_COHERENCE_TCR_*` constants) together with the checks and `platform/a733/cpu_continue.c` that pin them, and run the CPU-return images on both clusters, when application teardown or more than 255 applications per boot is needed. The pool already widens to 65535 when AS is set and the hardware reports 16 bits.
 7. A faster card bus mode (SDR104) is the storage task that would shorten the load.
 
 ## Unified memory: what the board runs showed
