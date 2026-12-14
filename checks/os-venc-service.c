@@ -69,6 +69,11 @@ uint64_t os_stop_deadline_us(void){return model_return_deadline;}
 uint64_t ss_counter_ticks(void){return host_counter();}
 int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller){(void)q;(void)caller;printf("quiesce fault site %#x value %#x\n",site,value);return 0;}
+/* The model's faults are the stop's to report (the quiesce step): no record or containment outside one
+ * (apps/os/device-fault.h os_device_fail, os_device_contain). */
+int os_quiesce_stopping(const struct os_quiesce *q){(void)q;return 1;}
+int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
+{(void)order;return os_quiesce_fault(q,site,value,caller);}
 void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
