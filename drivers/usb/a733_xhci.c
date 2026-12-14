@@ -1677,20 +1677,31 @@ int a733_xhci_isoch_start(struct a733_xhci *x,unsigned address,unsigned ep)
     if(depth>A733_XHCI_ISOCH_MAX_TDS)depth=A733_XHCI_ISOCH_MAX_TDS;
     return a733_xhci_isoch_start_depth(x,address,ep,depth);
 }
+/* Taking and returning a completed TD touch only the DMA memory, never a controller register, so they need that memory
+ * still the controller's and the deadline not passed (memory_held), not the platform observation a register access
+ * needs (guard). With that observation on each, they cost 16,000 guards a second at 1920x1080 MJPEG, 7% of core 0
+ * (entry 1797292334152152022-7f530c8d, 4.6 us a guard). A platform lost meanwhile is found by the next register
+ * access, which every pass makes.
+ * Neither needs a barrier of its own. A TD is complete only once event_step has read its event, and event_step's
+ * barrier between the event's cycle bit and its fields (a DSB) orders every later load, the payload's included, after
+ * that read, and the controller writes the payload before it posts the event. A returned buffer goes
+ * back to the controller only through ring(), whose barrier before the cycle bit orders the class's earlier reads of
+ * it before the controller can see the TD. */
 int a733_xhci_isoch_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
     const uint8_t **data,unsigned *bytes,uint64_t *token)
 {
     if(!SUNSTONE_USB_HOST_GENERIC)return -1;
     struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
     if(!e||!outside(x,data,sizeof(*data))||!outside(x,bytes,sizeof(*bytes))||
-       !outside(x,token,sizeof(*token))||!checked(x))return -1;
+       !outside(x,token,sizeof(*token)))return -1;
+    if(memory_held(x,x->deadline)!=1){fault(x);return -1;}
     struct a733_xhci_isoch *s=&x->isoch;
     while(s->done){
         unsigned i=s->head,state=s->td[i].state,n=s->td[i].bytes,buffer=s->td[i].buffer;
         if(buffer>=A733_XHCI_ISOCH_BUFFERS||s->held[buffer]!=DMA_ISO_QUEUED){fault(x);return -1;}
         s->td[i].state=0;s->head=(i+1)%s->depth;--s->count;--s->done;
         if(state==3){s->held[buffer]=0;s->owner[buffer]=0;continue;}
-        if(state!=2||n>e->packet*(e->burst+1)||!barrier(x)){fault(x);return -1;}
+        if(state!=2||n>e->packet*(e->burst+1)){fault(x);return -1;}
         uint64_t id=lease_token();if(!id){fault(x);return -1;}
         s->held[buffer]=DMA_ISO_BORROWED;s->token[buffer]=id;
         *data=(const uint8_t *)x->extent.cpu+ISOCH_BASE+buffer*A733_XHCI_ISOCH_PACKET;
@@ -1701,14 +1712,14 @@ int a733_xhci_isoch_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
 int a733_xhci_isoch_release(struct a733_xhci *x,unsigned address,unsigned ep,uint64_t token)
 {
     if(!SUNSTONE_USB_HOST_GENERIC)return 0;
-    if(!owner(x)||x->failed||!token||(x->stop_phase!=S_DONE&&!checked(x)))return 0;
+    if(!owner(x)||x->failed||!token)return 0;
+    if(x->stop_phase!=S_DONE&&memory_held(x,x->deadline)!=1)return fault(x);
     struct a733_xhci_isoch *s=&x->isoch;
     for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)if(s->held[i]==DMA_ISO_BORROWED&&s->token[i]==token){
         unsigned id=s->owner[i];if(!id||id>a733_xhci_device_count(x)*A733_XHCI_ENDPOINTS)return fault(x);
         struct a733_xhci_device *d=&x->devices[(id-1)/A733_XHCI_ENDPOINTS];
         struct a733_xhci_endpoint *e=&d->endpoints[(id-1)%A733_XHCI_ENDPOINTS];
         if(d->address!=address||e->address!=ep||e->transfer_type!=1)return 0;
-        if(x->stop_phase!=S_DONE&&!barrier(x))return fault(x);
         s->held[i]=0;s->owner[i]=0;s->token[i]=0;return 1;
     }
     return 0;
