@@ -89,7 +89,7 @@ display clients at provider initialization. Each token encodes the record
 index and a generation so status, release and stale-token rejection address
 one record directly.
 [Integrated OS declarations](../apps/os/image-tables.c),
-[GPU display clients](../apps/gpu-display/main.c),
+GPU display clients,
 [NPU client](../apps/npu-convolution/native.c)
 
 ## Startup and shutdown follow the vendor order

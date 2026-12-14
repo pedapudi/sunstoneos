@@ -26,7 +26,7 @@ The Linux BSP references use revision
 `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`. Their source-lock keys or component
 manifests preserve URLs and hashes:
 
-- RTC: [apps/rtc/sources.json](../apps/rtc/sources.json), `rtc-sunxi.c`,
+- RTC: [drivers/rtc/sources.json](../drivers/rtc/sources.json), `rtc-sunxi.c`,
   `wait_bits_cleared` and `sunxi_rtc_settime`.
 - I2S: source-lock keys `board-audio-snd-sunxi-i2s-c` and
   `board-audio-snd-sun60iw2-i2s-c`.

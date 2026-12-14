@@ -25,11 +25,11 @@ or packaged container alone does not establish those prerequisites.
 DMA controllers move data between memory and peripherals. The system IOMMU maps
 addresses for particular device masters. They are separate prerequisites. GPU and
 NPU have private memory translation; neither requires the system IOMMU. A
-[GPU-to-display composition](gpu-display.md) can copy GPU results into a separate
+[GPU-to-display composition](history/gpu-display-20261213.md) can copy GPU results into a separate
 display bank;
 only that display bank then requires the system IOMMU. HDMI also accepts non-GPU
 framebuffers, so GPU is not a prerequisite of every HDMI mode. Current USB0,
-UART, SPI and storage paths can use programmed I/O. The [combined admission](gpu-display-preparation.md)
+UART, SPI and storage paths can use programmed I/O. The [combined admission](history/gpu-display-preparation-20261213.md)
 must cover both engines and retained shared memory; an offline bundle does not
 establish those physical facts.
 

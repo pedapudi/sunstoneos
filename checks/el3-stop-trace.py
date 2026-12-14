@@ -43,7 +43,7 @@ from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_MEM_UNMAPPED
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / 'checks/data/el3-stop-trace.json'
 GATE_RUNS = [['{elf:sup}', '{elf:ret-latency}', '--out', '{output}']]
-CHECK_INPUTS = ['apps/os/boot.patch', 'apps/os/vectors.patch', 'apps/os/sealed-lifetime.h', 'apps/os/admission.c']
+CHECK_INPUTS = ['apps/os/boot.c', 'apps/os/continue.S', 'apps/os/sealed-lifetime.h', 'apps/os/admission.c']
 spec = importlib.util.spec_from_file_location('stop_trace_prior', ROOT / 'checks/cpu-runtime-qualification.py')
 prior = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prior)
@@ -84,7 +84,7 @@ class Trace(prior.Model):
         self.loads = []
         self.uc.hook_add(UC_HOOK_MEM_READ, self.load)
         self.uc.hook_add(UC_HOOK_MEM_UNMAPPED, self.unmapped)
-        # A resident stop's reset ending (status 6) writes WDT_SRST_REG with its key and bit 0 (apps/os/boot.patch
+        # A resident stop's reset ending (status 6) writes WDT_SRST_REG with its key and bit 0 (apps/os/boot.c
         # resident_reset): the board resets there, so the trace ends there.
         self.uc.hook_add(UC_HOOK_MEM_WRITE, self.srst, begin=0x02050008, end=0x0205000b)
         if not hasattr(image, 'admission'):
@@ -229,7 +229,7 @@ def differences(traces, reference, labels):
                     [offset, size, hex(int(value, 16) + 24) if offset == 64 else value]
                     for offset, size, value in expected[name]['result']])
                 if label == 'word2' and name.startswith('stop-6-'):
-                    # Status 6 under the resident lifetime word is the stop routine's reset ending (apps/os/boot.patch
+                    # Status 6 under the resident lifetime word is the stop routine's reset ending (apps/os/boot.c
                     # resident_reset; before admission writes the word, word0-res, it parks as before): it reads
                     # the ROM redirect words (zero here, so none is cleared), disarms WDT0 and writes WDT_SRST_REG, where
                     # the board resets. The rest of the trace is the reference's.

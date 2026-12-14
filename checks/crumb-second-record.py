@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The retained failure record keeps the first failure, except that a device failure after an application failure replaces it (level 0xc).
 
-The EL1 vector's first-failure call (SVC #0x5c0e, `.Lfail_record` of apps/os/vectors.patch) stores a failure's site, value and caller in the
+The EL1 vector's first-failure call (SVC #0x5c0e, `.Lfail_record` of apps/os/continue.S) stores a failure's site, value and caller in the
 RTC words that a watchdog reset preserves. An application's failure is the first record of every failure return, and a device that then
 fails (the NPU, the GPU) would be invisible. The handler now lets one device failure replace an application's record, FAULT's level
 becoming 0xc (SUNSTONE_CRUMB_FAIL_LEVEL_SECOND), and the decoder (tools/a733-crumbs.py) says so. FAULT's bits 15:0 then keep the application's
@@ -24,17 +24,17 @@ from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_SP, UC_ARM64_REG_CPACR_EL1
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/vectors.patch', 'apps/os/sealed-lifetime.h']
+CHECK_INPUTS = ['apps/os/continue.S', 'apps/os/sealed-lifetime.h']
 RTC, CODE, STACK = 0x07090000, 0x100000, 0x300000
 if not __debug__:
     raise RuntimeError('checks require assertions')
 
 
 def block():
-    lines = (ROOT / 'apps/os/vectors.patch').read_text().split('\n')
-    i = next(k for k, l in enumerate(lines) if l.startswith('+.Lfail_record:'))
-    j = next(k for k in range(i, len(lines)) if lines[k].startswith('+.Lqualification:'))
-    return '\n'.join(l[1:] for l in lines[i:j])
+    lines = (ROOT / 'apps/os/continue.S').read_text().split('\n')
+    i = next(k for k, l in enumerate(lines) if l.startswith('.Lfail_record:'))
+    j = next(k for k in range(i, len(lines)) if lines[k].startswith('.Lqualification:'))
+    return '\n'.join(lines[i:j])
 
 
 def assemble(text, directory, clang='clang-21', lld=None, entry='.Lfail_record'):

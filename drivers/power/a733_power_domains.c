@@ -4,7 +4,7 @@
  * pck600_domains.c, Linux revision 2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f.
  * Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved.
  * Copyright (c) 2021 ALLWINNER, Co. Ltd.
- * Source hashes: sources.lock.json; adaptation scope: apps/g2d/sources.json.
+ * Source hashes: sources.lock.json; adaptation scope: drivers/g2d/sources.json.
  */
 #include "a733_power_domains.h"
 #include "sunstone_stack_callbacks.h"

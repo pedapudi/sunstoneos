@@ -36,7 +36,6 @@
  * zero as in the inherited copied-upload envelope. No oracle, recorded-source
  * permission or reclamation is implied. */
 struct a733_deinterlace_session {
-    struct a733_board_session board;
     uint64_t magic,version,bytes,owner,authority,pck_client;
     uint8_t initial[32],memory[32],electrical[32],supervision[32];
     uint8_t fixture[32],reference[32];
@@ -44,7 +43,7 @@ struct a733_deinterlace_session {
     uint32_t width,height,y_stride,uv_stride,format,mode,top_field_first;
     uint16_t strength,repeats;
 };
-_Static_assert(sizeof(struct a733_deinterlace_session)==888,"DI immutable wire layout");
+_Static_assert(sizeof(struct a733_deinterlace_session)==296,"DI immutable wire layout");
 static inline int a733_deinterlace_geometry_valid(const volatile struct a733_deinterlace_session *s)
 {
     return s && s->width==640 && s->height==480 && s->y_stride==640 &&

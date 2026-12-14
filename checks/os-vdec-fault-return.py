@@ -58,7 +58,7 @@ words and the published nonsecure boot ROM mapped:
 - record-layout: every member offset of the board record (struct vdec_check_record, with the binding's cold record,
   the owner's transition record and the decode record embedded) and of the decode's answer in apps/vdec-check/host.py
   equals the image's DWARF, so the host decodes the bytes the image returns; and apps/vdec-check/fixture.h holds the
-  bytes of apps/jpeg/fixture.py.
+  bytes of apps/vdec-check/fixture.py.
 Three cases run the owner task without a break at its deadline waits, with each task notification index's pending
 count modeled: a give adds one to the owner's count at its index, a deadline wait returns at once (notified) when its
 index has a count and otherwise at its deadline (expired), and takes its index's count on its way out, and the
@@ -545,7 +545,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     host = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(host)
     fspec = importlib.util.spec_from_file_location('jpeg_fixture', Path(__file__).resolve().parents[1] /
-                                                   'apps/jpeg/fixture.py')
+                                                   'apps/vdec-check/fixture.py')
     fixture = importlib.util.module_from_spec(fspec)
     fspec.loader.exec_module(fixture)
     jpeg, reference = fixture.nonconstant(), fixture.nonconstant_reference()
@@ -763,7 +763,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     pmic = shared + L['a733_native_usb']['pmic']
     domains = providers + L['board_provider']['domains']
     put(domains + L['a733_power_domains']['pmic'], pmic, 8)
-    # The owner's configured tick, as apps/board/main.c sets it (1000000 / configTICK_RATE_HZ): the row deadlines read it.
+    # The owner's configured tick, as apps/os/main.c sets it (1000000 / configTICK_RATE_HZ): the row deadlines read it.
     put(domains + L['a733_power_domains']['config'] + L['a733_power_service_config']['tick_us'], TICK_US)
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)  # its first member, now
     put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], 0, 8)  # the provider started
@@ -848,7 +848,7 @@ def record_layout(image):
     except (TypeError, ValueError) as error:
         problems.append(f'host.py decode() output does not serialize as JSON: {error}')
     if not host.fixture_header_matches(Path(__file__).resolve().parents[1]):
-        problems.append('apps/vdec-check/fixture.h differs from apps/jpeg/fixture.py')
+        problems.append('apps/vdec-check/fixture.h differs from apps/vdec-check/fixture.py')
     return problems
 
 

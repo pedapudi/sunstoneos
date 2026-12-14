@@ -87,7 +87,7 @@ static struct outcome run(int park_core,uint64_t park_at,int stalled,uint64_t st
             if(ms%10==0)board_service_progress((unsigned)s);
         }
         if(!stopped&&ms%20==0&&board_resident_renew(&ticks,4*HZ)!=1){
-            /* apps/board/main.c: board_fail, then a733_smp_exit_privileged(5, detail). */
+            /* apps/os/main.c: board_fail, then a733_smp_exit_privileged(5, detail). */
             stopped=1;o.refused=ticks;
 #ifdef SUNSTONE_A733_FAULT_PAGE
             o.detail=board_resident_stop_detail();

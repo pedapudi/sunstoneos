@@ -157,7 +157,7 @@ static inline int a733_power_domain_row_init(struct a733_power_domain_row *r, st
  * step at the latest, ends within A733_POWER_SUPPLY_BUDGET_US once the provider is READY, and READY comes by the
  * provider's startup deadline. The bound is anchored at that deadline or now, whichever is later, plus one tick for
  * the service's wake when it publishes the result. 0 when the clock read fails. The OS image sets the startup deadline
- * to the session deadline (apps/board/main.c), so there the anchor lies past any caller's limit and the caller's limit
+ * to the session deadline (apps/os/main.c), so there the anchor lies past any caller's limit and the caller's limit
  * is the supply bound: 500 ms for G2D. */
 static inline uint64_t a733_power_supply_deadline(const struct a733_power_domains *d, uint64_t limit)
 {

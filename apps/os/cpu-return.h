@@ -51,7 +51,7 @@ int os_stop_supervise(void *supervisor);
 /* 1 once a stop of the resident lifetime (any target but RETURN) has begun. */
 int os_stop_resident(void);
 int os_stop_acceptable(enum os_stop_target t);
-/* Written by core 0 at EL1 just before the reset ending's call; read by the EL3 stop (apps/os/boot.patch). */
+/* Written by core 0 at EL1 just before the reset ending's call; read by the EL3 stop (apps/os/boot.c). */
 struct os_stop_record { uint32_t magic, faulted, radio, reserved; };
 extern struct os_stop_record os_stop_record;
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller);

@@ -62,7 +62,7 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
     if(!card&&!bench)return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
     /* WDT0 as armed before the OS, which never re-arms it (docs/designs/card-boot.md, rule 2): the card's gate arms 16 s
      * (mode 0xb1), the runner 4 s (0x41). The supervisor's first renewal must come before expires_at, so the times have
-     * to be the ones that arming gives; EL3 reads the registers back against these words (apps/os/boot.patch). */
+     * to be the ones that arming gives; EL3 reads the registers back against these words (apps/os/boot.c). */
     const uint64_t window=os_boot_watchdog_ticks(c->watchdog_mode);
     if(c->armed_at>now||c->armed_at>UINT64_MAX-window)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
     if(c->startup_deadline!=c->armed_at+A733_SMP_COUNTER_HZ||now>=c->startup_deadline)
@@ -104,7 +104,7 @@ uint64_t a733_smp_refusal_detail(unsigned status,uint64_t detail)
 }
 /* The boot record, in the image's read-only data block (apps/os/link.patch): EL3 writes it with translation off and
  * flushes the Secure alias before and after, and each core flushes the Nonsecure alias before it enables EL1
- * translation (apps/os/continue-boot.patch), so that the first cached read misses to DRAM. */
+ * translation (apps/os/continue.S), so that the first cached read misses to DRAM. */
 static struct os_boot record __attribute__((section(".bss.os_boot"),aligned(64)));
 __asm__(".globl os_boot_record\n.set os_boot_record, record");
 const struct os_boot *os_boot(void){return &record;}

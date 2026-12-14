@@ -7,10 +7,6 @@ disassembles the image, takes every global ss_* function as a root, follows dire
 into the FreeRTOS kernel API, which the port enters at raised privilege) and reports any such instruction with the path from
 its root. Indirect calls are not followed.
 
-The board_fail and board_fail_at paths skip the Wi-Fi credential wipe at EL0. The check executes both linked entry bodies
-with the actual privilege predicate before excluding their guarded calls from the static graph. It also verifies that the
-existing board_fail_from_el0 flag defers the wipe, including when a later caller runs at EL1. No credential bytes are read.
-
 usage: el0-privilege.py IMAGE.elf|BUILD_DIR [--allow FUNCTION ...]  (the self-test always runs first)
 """
 GATE_RUNS = [['{build:sup}'], ['{build:ret-radio-scan}']]
@@ -27,8 +23,6 @@ EL0_REGISTERS = {'cntpct_el0', 'cntvct_el0', 'cntfrq_el0', 'nzcv', 'fpcr', 'fpsr
 FORBIDDEN = [('cache maintenance', re.compile(r'^\s*(dc\s+(?!zva\b)\w+|ic\s+\w+)')),
              ('TLB maintenance', re.compile(r'^\s*tlbi\b')),
              ('address translation', re.compile(r'^\s*at\s'))]
-GUARDS = {name: ('board_fail_from_el0', ('ss_fail', 'ss_fail_value'))
-          for name in ('board_fail', 'board_fail_at')}
 
 
 def disassemble(image):
@@ -83,78 +77,20 @@ def violations(instruction):
     return found
 
 
-def symbols(image):
-    text = subprocess.run([OBJDUMP, '-t', image], capture_output=True, text=True, check=True).stdout
-    table = {}
-    for line in text.splitlines():
-        fields = line.split()
-        if len(fields) >= 5 and re.fullmatch(r'[0-9a-f]{16}', fields[0]):
-            table[fields[-1]] = int(fields[0], 16)
-    return table
-
-
-def references(instructions, address):
-    """True if the instructions form an address of `address` (adrp plus add, the way the compiler addresses a global)
-    or name the symbol directly."""
-    pages = {}
-    for instruction in instructions:
-        page = re.match(r'^adrp\s+(\w+),\s*0x([0-9a-f]+)', instruction)
-        if page:
-            pages[page.group(1)] = int(page.group(2), 16)
-            continue
-        add = re.match(r'^add\s+(\w+),\s*(\w+),\s*#0x([0-9a-f]+)', instruction)
-        if add and add.group(2) in pages and pages[add.group(2)] + int(add.group(3), 16) == address:
-            return True
-        add = re.match(r'^add\s+(\w+),\s*(\w+),\s*#(\d+)', instruction)
-        if add and add.group(2) in pages and pages[add.group(2)] + int(add.group(3)) == address:
-            return True
-    return False
-
-
-def references_variable(instructions, variable, table):
-    return any('<%s>' % variable in i for i in instructions) or bool(
-        table and variable in table and references(instructions, table[variable]))
-
-
-def guard_problems(functions, table=None):
-    problems = []
-    for pruned, (variable, setters) in GUARDS.items():
-        if pruned not in functions:
-            continue
-        for setter in setters:
-            if setter not in functions:
-                continue
-            if not references_variable(functions[setter], variable, table):
-                problems.append('%s does not set %s, so the guarded path through %s is not allowed' % (setter, variable, pruned))
-        if not references_variable(functions[pruned], variable, table):
-            problems.append('%s does not reference its guard %s' % (pruned, variable))
-    return problems
-
-
-def check(functions, roots, allow=(), table=None, verified_guards=()):
+def check(functions, roots, allow=()):
     allow = set(allow)
-    guarded = {} if guard_problems(functions, table) else GUARDS
     bad = []
     seen = {}
-    contexts = set()
     pending = [(root, [root]) for root in sorted(roots) if root in functions]
     while pending:
         name, path = pending.pop()
-        protected = tuple(target for target, (_, setters) in guarded.items()
-                          if any(setter in path[:-1] for setter in setters))
-        context = name, protected
-        if context in contexts or name in allow:
+        if name in seen or name in allow:
             continue
-        if name in protected and name not in verified_guards:
-            continue
-        contexts.add(context)
         seen[name] = path
         for instruction in functions.get(name, []):
             for reason in violations(instruction):
                 bad.append((reason, instruction, path))
             target = callee(instruction)
-            if name in verified_guards and target == 'os_wifi_credential_wipe':
-                continue
             if target and target in functions and not KERNEL_API.match(target):
                 pending.append((target, path + [target]))
     return bad, seen
@@ -178,108 +114,14 @@ def self_test():
         'ss_bad': ['bl 0x20 <wipe>', 'ret'],
         'wipe': ['dc civac, x0', 'dsb sy', 'ret'],
         'ss_zva': ['dc zva, x0'], 'ss_tlb': ['tlbi vmalle1is'],
-        'ss_fail': ['adrp x8, 0x10 <board_fail_from_el0>', 'bl 0x30 <board_fail>'],
-        'ss_fail_value': ['adrp x8, 0x10 <board_fail_from_el0>', 'bl 0x40 <board_fail_at>'],
-        'board_fail': ['adrp x8, 0x10 <board_fail_from_el0>', 'bl 0x20 <wipe>'],
-        'board_fail_at': ['adrp x8, 0x10 <board_fail_from_el0>', 'bl 0x20 <wipe>'],
+        'ss_kernel': ['bl 0x30 <vTaskSuspend>'], 'vTaskSuspend': ['dc civac, x0'],
     }
-    assert check(functions, ['ss_fail'])[0] == []                        # guarded by the flag
-    assert check(functions, ['ss_fail_value'])[0] == []
-    unguarded = dict(functions, ss_fail=['bl 0x30 <board_fail>'])
-    assert [r for r, _, _ in check(unguarded, ['ss_fail'])[0]] == ['cache maintenance']
-    for target in GUARDS:
-        missing = dict(functions, **{target: ['bl 0x20 <wipe>']})
-        assert check(missing, ['ss_fail', 'ss_fail_value'])[0]
-        bypass = dict(functions, ss_direct_fail=['bl 0x30 <%s>' % target])
-        assert check(bypass, ['ss_direct_fail'])[0]
-        shared = dict(functions, ss_fail=['adrp x8, 0x10 <board_fail_from_el0>', 'bl 0x50 <shared>'],
-                      ss_direct_fail=['bl 0x50 <shared>'], shared=['bl 0x30 <%s>' % target])
-        assert check(shared, ['ss_fail', 'ss_direct_fail'])[0]
     bad, _ = check(functions, [n for n in functions if n.startswith('ss_')])
     reasons = sorted((path[-1], reason) for reason, _, path in bad)
     assert reasons == [('ss_tlb', 'TLB maintenance'), ('wipe', 'cache maintenance')], reasons
     assert check(functions, ['ss_ok', 'ss_zva'])[0] == []
-    native = {'ss_direct_fail': ['bl 0x30 <board_fail>'],
-              'board_fail': ['dc civac, x1', 'bl 0x40 <board_fail_note>', 'bl 0x50 <os_wifi_credential_wipe>'],
-              'board_fail_note': ['tlbi vmalle1is'], 'os_wifi_credential_wipe': ['dc civac, x0']}
-    assert sorted(reason for reason, _, _ in check(native, ['ss_direct_fail'], verified_guards=GUARDS)[0]) == [
-        'TLB maintenance', 'cache maintenance']
-    nested = dict(native, board_fail=['bl 0x40 <board_fail_note>'],
-                  board_fail_note=['bl 0x50 <os_wifi_credential_wipe>'])
-    assert check(nested, ['ss_direct_fail'], verified_guards=GUARDS)[0][0][2] == [
-        'ss_direct_fail', 'board_fail', 'board_fail_note', 'os_wifi_credential_wipe']
-    print('PASS el0-privilege self-test: maintenance is found; both board failure entries require the flag and a setter path')
-
-
-def native_guard_cases(path, table):
-    """Execute the actual guard; only its external effects are intercepted."""
-    required = {'os_task_at_el1', 'board_fail', 'board_fail_at', 'board_fail_note',
-                'board_fail_from_el0', 'os_wifi_credential_wipe'}
-    if not required <= table.keys():
-        return set()
-    from harness import Image, machine, map_segments
-    from unicorn import UC_HOOK_CODE
-    from unicorn.arm64_const import (UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_PC,
-                                     UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
-                                     UC_ARM64_REG_TPIDRRO_EL0)
-    image = Image(path, layout_names={'board_application', 'a733_board_session'})
-    cpu = machine()
-    map_segments(cpu, image.segments, extra=((0x50000000, 0x10000),))
-    board = image.address('board', 'os-image/main.c')
-    workload = board + image.layouts['board_application']['session'] + image.layouts['a733_board_session']['workload']
-    fatal = board + image.layouts['board_application']['fatal']
-    flag = image.address('board_fail_from_el0')
-    stop = 0x5000fff0
-    wipes = []
-
-    def hook(uc, address, size, unused):
-        if address == stop:
-            uc.emu_stop()
-        elif address == table['os_wifi_credential_wipe']:
-            wipes.append(address)
-            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
-        elif address == table['board_fail_note']:
-            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
-        elif address == table.get('board_session_lifetime'):
-            # A CPU-return failure is not an application failure, so the
-            # actual return claimant declines it and reaches fail_session.
-            uc.reg_write(UC_ARM64_REG_X0, 3)
-            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
-
-    cpu.hook_add(UC_HOOK_CODE, hook)
-
-    def call(name, tag, args=()):
-        wipes.clear()
-        cpu.reg_write(UC_ARM64_REG_TPIDRRO_EL0, tag)
-        cpu.reg_write(UC_ARM64_REG_SP, 0x5000f000)
-        cpu.reg_write(UC_ARM64_REG_LR, stop)
-        for register, value in zip((UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2), args):
-            cpu.reg_write(register, value)
-        cpu.emu_start(table[name], stop, count=10000)
-        assert cpu.reg_read(UC_ARM64_REG_PC) == stop, (name, hex(tag), 'did not return')
-        return cpu.reg_read(UC_ARM64_REG_X0)
-
-    tags = [(core << 48, True) for core in range(8)]
-    tags += [(tcb | core << 48 | privileged << 56, bool(privileged))
-             for tcb in (1, 0x41001000, (1 << 48) - 1)
-             for core in range(8) for privileged in (0, 1)]
-    count = 0
-    for entry in GUARDS:
-        for tag, privileged in tags:
-            for radio in (0, 1):
-                for deferred in (0, 1):
-                    cpu.mem_write(workload, radio.to_bytes(4, 'little'))
-                    cpu.mem_write(flag, deferred.to_bytes(4, 'little'))
-                    cpu.mem_write(fatal, bytes(4))
-                    call(entry, tag, (0x80003738, 0, 0x41001234))
-                    expected = bool(radio and privileged and not deferred)
-                    assert bool(wipes) == expected, (entry, hex(tag), radio, deferred, 'credential wipe', wipes)
-                    assert int.from_bytes(cpu.mem_read(fatal, 4), 'little') == 1, (entry, 'admission not closed')
-                    count += 1
-    for tag, privileged in tags:
-        assert call('os_task_at_el1', tag) == int(privileged), ('task privilege', hex(tag), privileged)
-    print('PASS el0-privilege native guards: %d task tags and %d board failure cases; credential bytes untouched' % (len(tags), count))
-    return set(GUARDS)
+    assert check(functions, ['ss_bad'], allow=['wipe'])[0] == []
+    print('PASS el0-privilege self-test: maintenance is found through direct calls, not through the kernel API')
 
 
 def main():
@@ -300,12 +142,9 @@ def main():
 
 
 def scan(image, allow):
-    functions, table = disassemble(image), symbols(image)
+    functions = disassemble(image)
     roots = [n for n in functions if n.startswith('ss_')]
-    verified = native_guard_cases(image, table)
-    for problem in guard_problems(functions, table):
-        print('EL0 guard: ' + problem)
-    bad, seen = check(functions, roots, set(allow), table, verified)
+    bad, seen = check(functions, roots, set(allow))
     for reason, instruction, path in bad:
         print('EL0-reachable %s: "%s" via %s' % (reason, instruction, ' -> '.join(path)))
     if bad:

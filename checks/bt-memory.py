@@ -21,7 +21,7 @@ commands=[[cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefin
           [cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fsyntax-only','-Iinclude','-include','bt_memory.h','-x','c','/dev/null']]
 # Every saturating deadline sum in the Bluetooth stack uses the shared helper.
 local=re.compile(r'UINT64_MAX\s*-[^;?]*\?\s*UINT64_MAX\s*:')
-for f in sorted([*root.glob('drivers/bluetooth/*.c'),*root.glob('apps/bluetooth/*.[ch]')]):
+for f in sorted(root.glob('drivers/bluetooth/*.c')):
     assert not local.search(f.read_text()),f'local saturating deadline sum in {f.relative_to(root)}'
 log=''.join(subprocess.check_output(c,cwd=root,stderr=subprocess.STDOUT,text=True) for c in commands)
 (a.output/'model.log').write_text(log)

@@ -110,7 +110,7 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
  * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once,
  *   though both the audio and the dma rows count them: platform/a733/dma_pool_session.c creates them for one pool
  *   session per boot (its instance, which a second initialization refuses), the audio service's or the dma service's;
- * - the board's seven registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
+ * - the board's seven registering tasks (apps/os/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;
  * - the supervised application's main task (apps/os/application.c);

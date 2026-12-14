@@ -120,7 +120,7 @@ full session as it does for a bootstrap-only one, in the management and
 online stages. Those Wi-Fi stages leave the firmware, runtime and dispatcher
 unchanged, so a Bluetooth client keeps its H4 binding through them. The call
 requires the session's owner task, so the client runs on that task after the
-session poll ([native Bluetooth](bluetooth-native.md#attachment-to-a-wi-fi-module-owner)).
+session poll ([native Bluetooth](history/bluetooth-native-20261213.md#attachment-to-a-wi-fi-module-owner)).
 The client never polls or retains the session; a session fault ends the
 client.
 

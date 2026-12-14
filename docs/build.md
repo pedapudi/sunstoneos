@@ -96,32 +96,6 @@ maps are kept out of target `COMPILE_OPTIONS` because several image identities
 hash those options. Standalone projects under `apps/` and `platform/` do not
 use the central `CMakeLists.txt` and therefore do not receive the maps.
 
-The board and storage build identities hash their input files and their
-effective flags: `CMAKE_C_FLAGS`, `CMAKE_ASM_FLAGS`, the flags of the selected
-build type, and the compile options and definitions of the image targets. The
-board inputs include the private headers in `network/include`, `drivers/usb`
-and `drivers/usb/host`. Text recorded from flags uses the fixed names above, so
-moving the checkout or the build directory leaves an identity unchanged.
-
-Applications derived from the supervised board image, such as
-`sunstone-a733-thermal`, `sunstone-a733-crypto` and `sunstone-a733-h264`, are
-defined through `sunstone_board_application` in
-[cmake/a733-board-application.cmake](../cmake/a733-board-application.cmake).
-The function keeps the board's sources, compile options, include directories
-and definitions, and replaces the board's USB0 owner, admission, boot and
-contract magics with the application's. Each recipe lists only what differs:
-its sources, its boot and platform patches, extra definitions, the linker
-script and its identity inputs. The function's `sunstone_build_identity`, also
-used by `sunstone-a733-pcie-test`, hashes the input files, the compiler and
-`ld.lld` binaries, the configuration flags, and the compile definitions,
-options, include directories and link options of the image and its USB2 host
-objects. A change to `CMAKE_C_FLAGS` therefore changes the build ID. Beside
-the image, the application's build directory holds `build-id.txt`,
-`identity-inputs.txt`, `identity-options.txt` with the hashed option text, and,
-after each link, `manifest.json` with the build ID and the SHA-256 of the final
-ELF. `build-id.c` is rewritten only when the ID changes, so reconfiguring does
-not relink an unchanged image.
-
 An OS image's build directory also holds `build-id-inputs.txt`, which lists the
 identity behind its `build-id.txt`: first the text components, one per line,
 then one line `<sha256>  <path>` for each input file and library, in the order
@@ -166,9 +140,7 @@ in `checks/pmic-provider-probe`. `ReturningPlatform` in
 | --- | --- |
 | `apps/rtc-returning/build.py` | read-only RTC client and its check-only policy ELF |
 | `apps/rtc-source-returning/build.py` | RTC source initialization, or alarm with `--operation alarm` |
-| `apps/thermal-returning/build.py` | thermal client, or ADC client with `--device adc` |
 | `apps/npu-returning/build.py` | NPU supply client |
-| `apps/usb-returning/build.py` | finite USB client |
 
 By default the platform is the accepted objects of the
 `pmic-provider-probe-20261018` evidence, with the header check described
@@ -244,18 +216,10 @@ The separate [SMP target](smp.md) tests two-core scheduling with shared memory,
 queues, and mutexes. Select `smp-kernel-model` explicitly to build it; the original
 single-core check and physical board images retain their own ports.
 
-The [storage maintenance image](storage-maintenance-launch.md) connects the native
-PMIC, storage and USB tasks with watchdog supervision. Configure with both
-`FREERTOS_DIR` and `TINYUSB_DIR` pointing to the pinned sources, then select its
-target explicitly:
-
-```sh
-cmake --build "$HOME/.cache/sunstoneos/build/qemu-virt" \
-  --target sunstone-a733-storage-maintenance -j 8
-```
-
-The resulting ELF requires a separate immutable launch session and physical
-recovery evidence before board execution. Building it does not authorize storage writes.
+The storage maintenance image, which connected the PMIC, storage and USB tasks
+with watchdog supervision, was deleted on 2026-12-13; its
+[record](history/storage-maintenance-launch-20261213.md) remains. The OS image's
+storage service writes the card in its place.
 
 
 The [native mimus image](mimus-smp.md#native-eight-core-recognition-and-supervised-capture) uses the
@@ -271,14 +235,9 @@ The root option `A733_NPU_SUPERVISED=ON` instead selects
 retained resources until full board power removal. It still requires the pinned
 model, input and reference files and real platform admission.
 
-The [native board application](board-application.md) is available as
-`sunstone-a733-board` when `SUNSTONE_RSN_DIR` and `SUNSTONE_NETWORK_C_HEADERS`
-identify the authenticated supplicant source and freestanding C headers. It links USB0 output, USB2 host reads and native radio
-startup. The default mode requires qualified hardware-watchdog admission.
-`SUNSTONE_BOARD_SUPERVISED=ON` selects the separate mode that leaves the watchdog
-disabled and retains resources until manual power removal. Both modes require
-real memory and power admission before physical execution; see the
-[supervised board procedure](board-application.md).
+The OS image composes its sources, options and USB host objects in
+`cmake/sunstone-os-core.cmake` on the cached eight-core platform. Its radio needs
+`SUNSTONE_RSN_DIR` to identify the authenticated supplicant source.
 
 The application profiles built from the supervised board, such as
 `SUNSTONE_A733_PWM`, `SUNSTONE_A733_STORAGE_READ` and `SUNSTONE_A733_THERMAL`,
@@ -293,9 +252,9 @@ The `sunstone-a733-camera` target connects native OV5640 capture to USB0 output.
 The separate `a733-smp-supervised` target runs the all-core observer with the
 watchdog disabled and manual recovery. Both are available through the central
 build. Their component documents describe distinct physical admission requirements:
-[camera](camera-application.md) and [supervised observer](a733-smp-supervised.md).
+[camera](history/camera-application-20261213.md) and [supervised observer](a733-smp-supervised.md).
 
 The `sunstone-a733-gpu-render` target is enabled when `SUNSTONE_GPU_FIRMWARE`
-points to the pinned firmware described by the [GPU application](gpu-application.md).
+points to the pinned firmware described by the [GPU application](history/gpu-application-20261213.md).
 It connects fixed rendering and copied USB output; physical admission remains
 separate from compilation.

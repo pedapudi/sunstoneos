@@ -25,7 +25,7 @@ def load(name, path):
 
 
 base = load('vdec_owner', Path(__file__).with_name('os-vdec-fault-return.py'))
-host = load('codec_host', Path(__file__).resolve().parents[1]/'apps/h264/return-host.py')
+host = load('codec_host', Path(__file__).resolve().parents[1]/'apps/vdec-check/return-host.py')
 
 
 class Codec(base.Registers):

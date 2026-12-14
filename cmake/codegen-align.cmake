@@ -21,7 +21,7 @@ set(SUNSTONE_STRICT_ALIGN
   "/arch/"
   "/os-image/(boot|continue|continue-sealed|platform|return-runtime|return-terminal)\\.[cS]$"
   "/freertos-a733-smp-cached/continue-core\\.c$"
-  "/apps/os/(admission|lifetime|boot|cpu-return[^/]*|sealed|identity)\\.[cS]$"
+  "/apps/os/(admission|lifetime|boot|continue|platform|cpu-return[^/]*|sealed|identity)\\.[cS]$"
   # The session decoder and the digest of it run at EL3 from the boot (a733_smp_boot -> a733_smp_contract_valid and
   # board_session_prepare), before the MMU is on; checks/codegen-alignment.py finds such units by the calls from the EL3 roots.
   "/apps/os/(session|grants|capture|npu-declaration)\\.c$"
@@ -36,7 +36,8 @@ set(SUNSTONE_STRICT_ALIGN
   # The memory routines that pre-MMU and Device callers link; the relaxed units link runtime/memory_unaligned.c.
   "/runtime/(memory|memmove)\\.c$"
   "/tinyusb-[^/]+/"
-  "/storage-maintenance/")
+  # The kernel port with the privileged-task hook and the patched USB0 device controller (cmake/sunstone-os-core.cmake).
+  "/os-image/(port\\.c|tinyusb/)")
 # Strict by default: these trees hold registers and device queues, and a unit in them is relaxed only when the relaxed list below
 # names it. They are not checked against that list.
 set(SUNSTONE_STRICT_ALIGN_DEFAULT

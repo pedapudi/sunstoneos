@@ -206,32 +206,22 @@ Prevent recurring fixture failures at setup:
   Derive composition link inputs from the current target or accepted compiled
   closure. An inherited manual source list can omit a dependency added to a
   sibling service, even when the selected case does not execute that service.
-- Construct valid sessions and provider configurations with their actual producers.
+- Construct provider configurations with their actual producers.
   Read the actual frozen input's record count and lengths before writing its
   parser; a newer fixture can expect records absent from an older accepted vector.
   Resolve structure sizes, hashes, callback layouts, clock parents, rail ownership
-  and deadlines together before running cases. A session-sealing fixture can
-  leave provider fields unused; validate its pin and PMIC handoff before reusing
-  it for application construction.
-  Select the USB reference mode from the compiled admission profile. Ordinary
-  cached-SMP board consumers require cold mode 1; ROM-takeover mode 2 is admitted
-  only by the explicit `SUNSTONE_SD_SINGLE_CORE` workload 2 branch. A generic
-  single-core provider fixture default does not authorize mode 2 for cached SMP.
-  Exercise the actual `a733_board_session_valid` before provider construction.
-  On a profile mismatch, audit the remaining provider predicates together before
-  retrying, preserving the failed setup and completed work.
+  and deadlines together before running cases. On a provider mismatch, audit the
+  remaining provider predicates together before retrying, preserving the failed
+  setup and completed work.
   Derive modeled pin readbacks from the actual field helper. On A733 banked
   PIO, mux and drive fields use four-bit spacing, while pull fields use two-bit
   spacing. Two adjacent drive-code-1 pins therefore require `0x11`, not `0x5`.
   Inspect all remaining provider readbacks together after a setup mismatch.
-  Preserve cross-field bindings when changing fixture identities: the board
-  qualification and recovery hashes must identify the same record. Check the
-  resulting session with the actual validator before a longer application batch.
-  Supervised producers emit an unarmed contract: the SRAM launcher supplies its
-  magic and timing fields. A fixture entering after that launcher must consume
-  the accepted post-launch contract, or explicitly model arming once and share
-  that exact artifact with downstream checks. Preserve the original template.
-  Stubbed contract validation does not initialize deadlines used later by boot.
+  The launcher arms the contract (stage 2 on a card, `apps/os/bench-launch.c` on
+  the bench): it writes the timing and watchdog words. A fixture entering after
+  that launcher must consume the armed contract, or model arming once and share
+  that exact artifact with downstream checks. Stubbed contract validation does
+  not initialize deadlines used later by boot.
 - Retain the accepted timing budget for unchanged lifecycle phases. Account for
   bounded work spread over scheduler ticks before adding a completion phase.
   GPU shutdown, for example, performs one register operation per tick; a shorter

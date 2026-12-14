@@ -53,7 +53,7 @@ def main():
             raise RuntimeError(f'{label} failed: {result.stdout}{result.stderr}')
         return result.stdout
 
-    source_record = ROOT / 'apps/power-supply-observe/sources.json'
+    source_record = ROOT / 'drivers/power/pmic-supply-sources.json'
     record = json.loads(preserve(source_record))
     texts = {}
     for name, item in record['sources'].items():

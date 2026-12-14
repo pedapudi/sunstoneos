@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Make the pixel reference for the 48-by-32 nonconstant JPEG fixture, and compare a copied board frame with it.
 
-The fixture (apps/jpeg/fixture.py nonconstant) codes only coefficients whose inverse transform is exact, so every
+The fixture (apps/vdec-check/fixture.py nonconstant) codes only coefficients whose inverse transform is exact, so every
 correct baseline decoder gives the same samples whatever its IDCT. The reference is accepted only when the analytic
 oracle, libjpeg's raw-data path (no upsampling, no colour conversion) with each of its three IDCTs, and FFmpeg's
 MJPEG decoder with each listed IDCT all give identical bytes. Output is packed active YU12, as the OS decoder copies
-it (apps/jpeg/native-shared.h jpeg_copy_rows): 48x32 Y, then 24x16 Cb, then 24x16 Cr, 2304 bytes.
+it: 48x32 Y, then 24x16 Cb, then 24x16 Cr, 2304 bytes.
 
 libjpeg headers are not installed on the host; pass the include directory of the libjpeg-turbo development package
 that matches the installed library (apt-get download libjpeg-turbo8-dev; dpkg-deb -x). No device is read.
@@ -41,14 +41,14 @@ def run(command):
 def reference(args):
     out = args.output
     out.mkdir(parents=True, exist_ok=False)
-    spec = importlib.util.spec_from_file_location('jpeg_fixture', ROOT / 'apps/jpeg/fixture.py')
+    spec = importlib.util.spec_from_file_location('jpeg_fixture', ROOT / 'apps/vdec-check/fixture.py')
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
     jpeg, oracle = fixture.nonconstant(), fixture.nonconstant_reference()
     profile = [p for p in fixture.profiles() if p['name'] == 'nonconstant'][0]
     if (hashlib.sha256(jpeg).hexdigest(), hashlib.sha256(oracle).hexdigest()) != \
             (profile['fixture_sha256'], profile['reference_sha256']) or len(oracle) != FRAME_BYTES:
-        raise ValueError('fixture or analytic oracle differs from apps/jpeg/fixtures.json')
+        raise ValueError('fixture or analytic oracle differs from apps/vdec-check/fixtures.json')
     (out / 'fixture.jpg').write_bytes(jpeg)
     (out / 'analytic.yu12').write_bytes(oracle)
     decoder = out / 'jpeg-raw-decode'

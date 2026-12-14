@@ -52,7 +52,7 @@ with loader close, but excludes interrupted writes and transport recovery
 ## Open work
 
 1. Autonomous card boot is qualified on port 3-3 for a stop-on-finish image ([card boot](../designs/card-boot.md)). Port 3-1's power cycle, BOOT-input renewal for images that do not stop, reset retirement and installation interruption recovery remain unqualified ([card boot](../designs/card-boot.md)).
-2. Extend the linked SD models to cover more combinations of bus mode and operation. The gate uses one supervised read image with a 25 MHz PIO session for `checks/storage-read-service.py` and `checks/storage-read-sd-modes.py`, and a 50 MHz DMA session for `checks/storage-read-dma.py`. `checks/sd-return-native.py` uses the returning image. The SD path is described in [the SD card reference](../sd-card.md).
+2. Extend the linked SD models to cover more combinations of bus mode and operation. The linked-image SD models ran on the standalone SD read image (`checks/storage-read-service.py`, `-sd-modes.py`, `-dma.py`), which was deleted on 2026-12-13 with the board session; the same models on an OS image with the storage service are open. `checks/sd-return-native.py` uses the returning image. The SD path is described in [the SD card reference](../sd-card.md).
 3. Measure sustained throughput on broader extents and cards, and qualify card replacement, removal and recovery, and voltage timing.
 4. Implement SDR50 and DDR50; add GPT, multiple volumes and clients.
 5. Qualify registered failure return during filesystem writes, including each retained unsafe phase. Existing write qualification also needs more interruption points, other cards, directories other than `/sunstone-test/` and concurrent writers.

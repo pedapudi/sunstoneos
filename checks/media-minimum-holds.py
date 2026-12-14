@@ -218,30 +218,6 @@ int main(void){
 '''
 
 
-def dp_wait():
-    return CLOCK+r'''
-#include <stdio.h>
-static struct {uint64_t deadline;} app;
-static uint64_t yields;
-static int dp_now(void *v,uint64_t *out){(void)v;*out=us();return *out<app.deadline;}
-static void yield_one(void){++yields;++ticks;}
-static void delay_tick(void){++yields;ticks=(ticks/24000+1)*24000;}
-#define taskYIELD() yield_one()
-#define vTaskDelay(n) ((void)(n),delay_tick())
-'''+extract('apps/displayport/native.c','wait_io')+r'''
-int main(void){
- static const unsigned periods[]={5,10,1000,10000};
- for(unsigned p=0;p<4;p++)for(unsigned phase=0;phase<3;phase++)for(unsigned costly=0;costly<2;costly++){
-  ticks=2400+(phase==2?23:phase);ticks+=costly?37:0;uint64_t effect=ticks;app.deadline=100000;yields=0;
-  assert(wait_io(NULL,periods[p],app.deadline)==1&&ticks-effect>=periods[p]*24&&yields);
- }
- ticks=2423;app.deadline=us()+5;assert(wait_io(NULL,5,app.deadline)==0);
- ticks=2423;app.deadline=us()+6;assert(wait_io(NULL,5,app.deadline)==0);
- puts("PASS actual DP wait helper fractional minima, costly prior write and unchanged deadline");
-}
-'''
-
-
 def video_reset():
     return CLOCK+r'''
 #include "a733_video_platform.h"
@@ -318,7 +294,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--evidence',type=Path,required=True)
     p.add_argument('--dsi-reference',type=Path,required=True)
-    p.add_argument('--case',choices=['pll','dsi','hdmi','sensor','capture','dp','video','framebuffer','all'],default='all')
+    p.add_argument('--case',choices=['pll','dsi','hdmi','sensor','capture','video','framebuffer','all'],default='all')
     p.add_argument('--cc',default=str(harness.CLANG))
     a=p.parse_args();a.evidence.mkdir(parents=True,exist_ok=True)
     cases={
@@ -327,7 +303,6 @@ def main():
         'hdmi':(HDMI,['drivers/display/a733_hdmi.c','drivers/display/sunstone_edid.c','drivers/display/a733_hdmi_phy.c','drivers/display/a733_tcon_tv.c']),
         'sensor':(SENSOR,['drivers/camera/ov5640.c']),
         'capture':(CAPTURE,['drivers/camera/camera_sensor.c','drivers/camera/sensor_registry.c','drivers/camera/ov5640_sensor.c','drivers/camera/ov5647_sensor.c','drivers/camera/ov5640.c','drivers/camera/a733_camera_platform.c','drivers/camera/a733_csi_receiver.c','drivers/camera/a733_camera_route.c','drivers/camera/a733_camera_dma.c','drivers/iommu/a733_iommu.c','drivers/camera/a733_camera_capture.c']),
-        'dp':(dp_wait(),[]),
         'video':(video_reset(),[]),
         'framebuffer':(framebuffer_reset(),[]),
     }
@@ -356,7 +331,7 @@ def main():
     inputs=[Path(__file__),Path(harness.__file__),a.dsi_reference,*dependencies]
     inputs += [ROOT/u for _,units in cases.values() for u in units if not Path(u).is_absolute()]
     inputs += [ROOT/'checks'/name for name in ['a733-display-pll.c','a733-dsi-phy.c','a733-hdmi.c','ov5640.c','a733-camera-capture.c']]
-    inputs += [ROOT/u for u in ('apps/displayport/native.c','drivers/video/a733_video_platform.c','drivers/display/a733_display_framebuffer.c')]
+    inputs += [ROOT/u for u in ('drivers/video/a733_video_platform.c','drivers/display/a733_display_framebuffer.c')]
     (a.evidence/'results.json').write_text(json.dumps(dict(passed=True,physical=False,scope=__doc__,results=results,inputs={str(f):hashlib.sha256(f.read_bytes()).hexdigest() for f in inputs}),indent=2)+'\n')
 
 if __name__=='__main__':main()

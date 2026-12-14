@@ -10,7 +10,7 @@ from Mesa `86c7176d` and the SDK's PCO overlay. Run the same command for each
 combination of sources and compiler build directories.
 
 ```sh
-python3 -B apps/gpu-program/compile.py compile --profile 3 --session --queue-program \
+python3 -B tools/gpu-program-compile.py compile --profile 3 --session --queue-program \
   --source "$source" --mesa "$mesa" --build "$native_build" \
   --ninja "$ninja" --output "$programs/$variant"
 ```

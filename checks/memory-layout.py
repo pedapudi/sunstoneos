@@ -111,7 +111,6 @@ def check_device_ranges():
 def check_sources(record):
     cached = linker_script(ROOT / 'platform/a733-smp-cached/link.ld', record)
     require('ASSERT(__bss_end <= 0x%x' % record['image']['bss_limit'] in cached, 'linker script bss limit differs')
-    linker_script(ROOT / 'apps/board-single-core/link.ld', record)
     # The OS link script: read-only data in its own block, RAM after it.
     patch = (ROOT / 'apps/os/sealed-link.patch').read_text()
     rodata, ram = record['image']['os_rodata_bytes'], record['image']['ram']
@@ -374,9 +373,8 @@ def check_app_area_image(record, directory):
                         '-o', directory / f'{name}.o'], check=True)
     archive = directory / 'libsunstone-app.a'
     subprocess.run(['llvm-ar-21', 'rcs', archive, directory / 'app.o'], check=True)
-    script = ROOT / 'platform/a733-smp-cached/link.ld'
-    for patch, name in (('platform/a733-storage-maintenance/link.patch', 'storage.ld'),
-                        ('apps/os/sealed-link.patch', 'app-area.ld')):
+    script = ROOT / 'apps/os/link.ld'
+    for patch, name in (('apps/os/sealed-link.patch', 'app-area.ld'),):
         output = directory / name
         subprocess.run(['patch', '--silent', '--fuzz=0', '--reject-file=-', '--output', output, script, ROOT / patch],
                        check=True)

@@ -251,7 +251,7 @@ def run(image, session_path, case='accept'):
     stored = s.get(0x03400000 + 0x400 + 97, 1)
     s.put(0x03400000 + 0x400 + 97, GIC.ns_read(stored), 1)
     # The shared providers as the board's main leaves them before the hooks run
-    # (apps/board/main.c): counter, locks and the power-domain provider ready.
+    # (apps/os/main.c): counter, locks and the power-domain provider ready.
     L = e.layouts
     providers = e.address('providers')
     shared = providers + L['board_provider']['shared']

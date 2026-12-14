@@ -337,7 +337,7 @@ limits; 28 mutants, each changing one rule, must make a picture of the grid diff
 | ENC+0x88, 0x80, 0x84, 0x8c | the bit position after the CPU-written slice header (80 bits for an IDR, 72 for a P picture, from the ring offset of the picture), the ring's start and end addresses, and its size in bits |
 | ENC+0xba0, 0xba4 | the reference picture's luma and chroma, in 256-byte units; 0xbb0, 0xbb4 the picture being built; 0xbb8, 0xbbc the two auxiliary buffers (reference, current); 0xbc0, 0xbc4 the line buffers; 0xb9c the miscellaneous buffer. Picture k builds into pair k mod 2 and references the other; an IDR names pair 0 as both |
 
-Buffer sizes, from the allocation code (`H264InitVer2`, anchors in [h264-encode-native.md](../h264-encode-native.md)), with w16 and h16 the sides rounded up to 16,
+Buffer sizes, from the allocation code (`H264InitVer2`, anchors in [h264-encode-native.md](../history/h264-encode-native-20261213.md)), with w16 and h16 the sides rounded up to 16,
 mw and mh in macroblocks, and pitch = w16 rounded up to 32:
 
 | Buffer | Bytes |

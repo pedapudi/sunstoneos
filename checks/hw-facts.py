@@ -392,7 +392,6 @@ def test_instructions(image):
 # the number of comparisons: the stream that owns the file changes it, or the image reads the GIC in its own monitor's view.
 LITERAL_COMPARISONS = {
     'apps/npu-finite/deadline.c': (1, 'NPU stream: expects the Non-secure view 0xb0 of the stored 0xd8'),
-    'apps/spi/irq.c': (2, 'single-core SPI image: compares with 0xb0 in its own monitor view'),
     'drivers/pwm/a733_pwm.c': (1, 'single-core PWM image: compares with 0xd8 in its own monitor view'),
     'checks/a733-irq-table.c': (1, 'model of the route installer: stored priority'),
     'tools/sunstone-image-link.py': (1, 'route floor: the stored API floor 0xd8 compared with the stored priority'),
