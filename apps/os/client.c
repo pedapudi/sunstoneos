@@ -583,7 +583,11 @@ static int usb_return_poll(uint64_t deadline)
         if(!irq)return usb_return_waits(1,0);
     }
     int result=a733_usb2_native_halt(&board.host,deadline);
-    if(result<0)return usb_host_fault(0x801,board.host.core_started,deadline);
+    /* A refused halt: the controller's first failed check (a733_xhci.c fault_line) in bits 10:0, its guard's refusal
+     * (a733_xhci.c guard_fault: 1 memory not held, 2 no time, 3 late, 4 provider refused, 5 late after it) in bits 13:11, the
+     * controller started in bit 31. */
+    if(result<0)return usb_host_fault(0x801,(board.host.core.fault_line&0x7ffu)|(board.host.core.guard_fault&7u)<<11|
+        (uint32_t)!!board.host.core_started<<31,deadline);
     if(board.host.core_started&&a733_xhci_stop_draining(&board.host.core)&&board_host_irq_after()<0)
         return usb_host_fault(0x802,2,deadline);
     if(!result)return usb_return_waits(2,usb_stop_state());
