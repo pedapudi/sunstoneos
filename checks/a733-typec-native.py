@@ -21,7 +21,7 @@ parser.add_argument('--steady-max-reads',type=int,default=21,help='STATUS0 reads
 # Attached monitoring refreshes status every A733_TYPEC_REFRESH_US (5 ms): 20 timed wakes of each owner in 100 ms,
 # one more for the phase of the first. An empty port waits for the toggle interrupt alone: no timed wake.
 parser.add_argument('--steady-max-wakes',type=int,default=21,help='timed wakes of each owner allowed in 100 ms of attached monitoring')
-parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,15),default=list(range(1,15)),
+parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,16),default=list(range(1,16)),
                     help='Fault continuations after nominal checkpoint setup; select failed or unexecuted cases')
 args=parser.parse_args();repo=args.repository.resolve();out=args.output.resolve()
 if args.resume:args.mode='execute'
@@ -211,20 +211,35 @@ def failure(uc,a,n,context):
  text=bytes(uc.mem_read(uc.reg_read(UC_ARM64_REG_X0),512)).split(b'\0')[0].decode(errors='replace')
  panic.append({'file':text,'line':uc.reg_read(UC_ARM64_REG_X1)});uc.emu_stop()
 # A fault's containment (a733_fault_block.h) gates and resets S_TWI1 after the deadline that caused the fault: reading
-# R_CCU+0x19c and writes that only clear its bits are not device access, so they may follow the deadline.
-def containment(a,value=None):return a==0x0701019c and (value is None or not value&~get(a))
+# R_CCU+0x19c and writes that only clear its bits are not device access, so they may follow the deadline. Before the
+# gate it ends a transfer left on the bus, also past the deadline (bounded on the raw counter): it may read STAT and the
+# line control register, clear the controller's control word and drive the lines (block_off, bus_clear); no transfer.
+def containment(a,value=None):
+ if a in (0x07084010,0x07084020) or (a==0x0708400c and not value):return True
+ return a==0x0701019c and (value is None or not value&~get(a))
 # S_TWI1's line control register (LCR): bits 3:0 the forced levels and their enables as written, bit 4 the SDA line and
 # bit 5 the SCL line. The FUSB302 may hold SDA low (fusb_sda_hold): for that many SCL pulses (a device stopped inside a
 # byte, released when the master clocks it out), or for good (-1, as entry 1797262662786320820-62e0b2ac found on 3-1).
+# fusb_shift models the device stopped inside a read byte as an I2C slave transmitter does it: SDA carries the current
+# bit (a 0 holds it low), each SCL falling edge shifts the next bit out, and after the last bit the device lets SDA go.
+# A START or STOP on the lines (SDA changing while SCL is high) resets the device's interface and releases SDA.
+def lcr_lines(ctl):
+ scl=0 if ctl&4 and not ctl&8 else 1
+ shift=state.get('fusb_shift') or []
+ sda=0 if (ctl&1 and not ctl&2) or state.get('fusb_sda_hold',0) or (shift and not shift[0]) else 1
+ return scl,sda
 def lcr_state():
  ctl=state.get('lcr',0)&15
- scl=0 if ctl&4 and not ctl&8 else 1
- sda=0 if (ctl&1 and not ctl&2) or state.get('fusb_sda_hold',0) else 1
+ scl,sda=lcr_lines(ctl)
  return ctl|sda<<4|scl<<5
 def lcr_write(value):
  old=state.get('lcr',0);state['lcr']=value&15
+ scl0,sda0=lcr_lines(old);scl1,sda1=lcr_lines(value&15)
  # An SCL pulse ends on the rising edge: a device inside a byte moves one bit.
  if old&4 and not old&8 and not(value&4 and not value&8) and state.get('fusb_sda_hold',0)>0:state['fusb_sda_hold']-=1
+ if state.get('fusb_shift'):
+  if scl0 and not scl1:state['fusb_shift']=state['fusb_shift'][1:]
+  elif scl0 and scl1 and sda0!=sda1:state['fusb_shift']=[]
 def read(uc,access,a,n,value,context):
  if a>=0x40000000:return
  if variable('typec_deadline_crossed') and not containment(a):
@@ -374,7 +389,8 @@ legacy_cases=[] if args.stop_only else [(1,1,'attach-cc2-detach'),(2,2,'external
  (8,3,'steady-monitor-100ms'),(8,3,'steady-monitor-100ms-poll-mutant'),
  (9,1,'empty-port-idle-100ms'),(9,1,'empty-port-idle-100ms-poll-mutant'),(10,1,'attach-debug-accessory-rd-rd-detach'),
  (11,2,'sink-leaves-before-vbus-then-returns'),(12,1,'contact-opens-at-debounce-entry'),
- (3,3,'retained-i2c-device-holds-sda'),(13,4,'prepare-sda-held-for-good'),(14,4,'prepare-sda-held-three-pulses')]
+ (3,3,'retained-i2c-device-holds-sda'),(13,4,'prepare-sda-held-for-good'),(14,4,'prepare-sda-held-three-pulses'),
+ (15,4,'prepare-status1-stopped-mid-read')]
 # The SDA holds each case starts with (lcr_state above).
 sda_holds={'retained-i2c-device-holds-sda':3,'prepare-sda-held-for-good':-1,'prepare-sda-held-three-pulses':3}
 for fault,point,name in legacy_cases:
@@ -384,19 +400,25 @@ for fault,point,name in legacy_cases:
  for a,data in memory:u.mem_write(a,data)
  u.context_restore(context);state=copy.deepcopy(hardware);put(symbols['typec_fault_case'],fault)
  state['fusb_sda_hold']=sda_holds.get(name,0);event_start=len(state['events'])
+ # Neon's case (entries d222dd37, 62e0b2ac on 3-1): a warm reset stopped a STATUS1 read (idle 0x28, 0010 1000) after
+ # bit 7 went out, so SDA carries bit 7 (0); the bits left are 6 to 0. A clear that ends with one more SCL falling edge
+ # after SDA rises shifts out bit 4 (0), and its STOP cannot happen.
+ state['fusb_shift']=[0,0,1,0,1,0,0,0] if name=='prepare-status1-stopped-mid-read' else []
  mutant=name.endswith('-poll-mutant')
  if mutant:put(symbols['typec_wait_mutant'],1)
  execute(name,u.reg_read(UC_ARM64_REG_PC))
  if fault==3:
-  # Containment of a transfer the I2C fault left in flight: the controller is disabled and the bus is clocked free and
-  # ended with a STOP (LCR 7, 5, d, f, then released) before S_TWI1's gate and reset.
+  # Containment of a transfer the I2C fault left in flight: the controller is disabled and the bus is clocked free with
+  # SDA left to the device, then ended with a START and a STOP under SCL high (LCR c, d, f, then released) before
+  # S_TWI1's gate and reset.
   after=[(a,v) for kind,a,v,t in state['events'][event_start:] if kind=='mmio']
   gate=next(i for i,(a,v) in enumerate(after) if a==0x0701019c)
   lcr=[v for a,v in after[:gate] if a==0x07084020]
-  assert lcr[-5:]==[7,5,0xd,0xf,0] and (0x0708400c,0) in after[:gate],lcr
+  assert lcr[-4:]==[0xc,0xd,0xf,0] and (0x0708400c,0) in after[:gate],lcr
   assert state['fusb_sda_hold']==0 and lcr_state()==0x30
-  assert lcr.count(7)==1+(3 if name=='retained-i2c-device-holds-sda' else 0),lcr
+  assert lcr.count(4)==(3 if name=='retained-i2c-device-holds-sda' else 0),lcr
  if fault==14:assert state['fusb_sda_hold']==0
+ if fault==15:assert not state['fusb_shift'] and lcr_state()==0x30
  if fault in (8,9):
   waits={'polls':variable('typec_steady_polls'),'status_reads':variable('typec_steady_reads'),'mmio':variable('typec_steady_mmio'),
          'provider_wakes':variable('typec_provider_wakes'),'power_wakes':variable('typec_power_wakes')}

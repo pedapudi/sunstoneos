@@ -18,6 +18,10 @@
 /* Setup waits on clock, rail and PMIC requests that publish no completion to this task; it polls again at the former
  * one-tick cadence. Supply settling (5,160 us) and verification bound this phase. */
 #define PREPARE_RETRY_US UINT64_C(1000)
+/* After SW_RES. The FUSB302 data sheet (rev. 2) gives no software-reset time; 2 ms is a guess (Neon's), well past the
+ * microseconds within which the old read-back failed on 3-3 (b468a883). The I2C engine also restarts a transfer whose
+ * address is NACKed, until its deadline. */
+#define SW_RES_US UINT64_C(2000)
 static int intact(struct a733_typec *s)
 {return s&&s->self==s;}
 __attribute__((noinline)) void a733_typec_revoke(struct a733_typec *s)
@@ -194,8 +198,17 @@ static int step(struct a733_typec *s)
         r=io(s,1,1,0);if(r==1){if(s->config.device_id?s->value!=s->config.device_id:s->value<0x80||s->value>0x82)return -1;
             s->device_id=s->value;s->state=A733_TYPEC_RESET;}return r<0?-1:0;
     case A733_TYPEC_RESET:
-        r=io(s,0xc,s->step!=0,1);
-        if(r==1){if(!s->step)++s->step;else if(!(s->value&1)){s->state=A733_TYPEC_SETUP;s->step=0;}}
+        /* SW_RES (0x0C bit 0) resets the chip with its I2C registers. 0x0C is write/clear and the data sheet defines no
+         * poll of it and no recovery time, so it is not read back. The next transfer waits SW_RES_US, then reads
+         * DEVICE_ID again before SETUP, as Linux fusb302.c tcpm_init ends with it. */
+        if(!s->step){
+            r=io(s,0xc,0,1);
+            if(r==1){if(!a733_deadline_after(s->now,SW_RES_US,&s->until))return -1;s->step=1;s->wait_until=s->until;}
+            return r<0?-1:0;
+        }
+        if(s->now<s->until){s->wait_until=s->until;return 0;}
+        r=io(s,1,1,0);
+        if(r==1){if(s->value!=s->device_id)return -1;s->state=A733_TYPEC_SETUP;s->step=0;}
         return r<0?-1:0;
     case A733_TYPEC_SETUP:
         if(s->step<sizeof(setup)/sizeof(*setup)){
@@ -376,9 +389,10 @@ int a733_typec_poll(struct a733_typec *s)
         }
         else{r=0;s->wait_until=s->now+RETRY_US;}
     }
-    /* An I2C transfer in flight is polled again at once. */
-    if(s->config.bus->state>=A733_TWI_BEGIN&&s->config.bus->state<=A733_TWI_COMPLETE){s->wait_until=0;s->wait_irq=0;}
 done:
+    /* An I2C transfer in flight is polled again at once, also when the platform was busy: the task yields and never
+     * sleeps inside a transfer, so a stop does not find it between bytes. */
+    if(s->config.bus->state>=A733_TWI_BEGIN&&s->config.bus->state<=A733_TWI_COMPLETE){s->wait_until=0;s->wait_irq=0;}
     atomic_store_explicit(&s->entered,0,memory_order_release);
     return atomic_load_explicit(&s->revoked,memory_order_acquire)?-1:r==1?1:0;
 }

@@ -36,6 +36,9 @@ static int skipped(const struct os_quiesce *q) {(void)q; return 0;}
 static uint64_t os_stop_deadline_us(void) {return published_deadline;}
 /* The Type-C stop's request and result (USB_SUPPORT), which the step reaches before the support code. */
 static int a733_typec_native_stop_request(void *typec,uint64_t deadline);
+/* A revoke wakes both Type-C owners (platform/a733/typec_native.c revoked). */
+static unsigned revokes;
+static void a733_typec_revoke(void *provider) {(void)provider;++revokes;}
 static int a733_typec_native_stop_result(void *typec);
 static struct {
  void *handles[8]; atomic_uint result; struct { uint64_t deadline_us; } session;
@@ -73,6 +76,7 @@ static int os_usb_service_idle(void) {return broker_idle;}
 static unsigned os_usb_service_busy(void) {return 0;}
 static uint32_t usb_stop_state(void) {return 0;}
 static int usb_return_waits(unsigned step,uint32_t state) {(void)step;(void)state;return 0;}
+static int expiring;
 static void os_usb_service_stopped(void) {assert(halt_result==1&&irq_result==1);++broker_stops;}
 static void os_usb_serial_native_stopped(void) {assert(halt_result==1&&irq_result==1);}
 static int a733_xhci_stop_draining(const void *core) {(void)core;return halt_result==0;}
@@ -85,7 +89,7 @@ static int a733_usb2_native_stop(void *host,uint64_t deadline)
 {(void)host;assert(deadline==3000000&&halt_result==1&&irq_result==1&&broker_idle);++platform_calls;return platform_result;}
 static int a733_typec_native_stop_request(void *typec,uint64_t deadline)
 {(void)typec;assert(deadline==3000000&&(platform_result==1||halt_result<0||irq_result<0||platform_result<0||
-  atomic_load(&board.result)==2));
+  atomic_load(&board.result)==2||usb_now>=deadline||expiring));
  ++typec_requests;return request_result;}
 static int a733_typec_native_stop_result(void *typec) {(void)typec;return typec_result;}
 '''
@@ -177,7 +181,14 @@ int main(void)
     assert(os_quiesce_result(&usb_quiesce)==OS_QUIESCE_PENDING);
     typec_result=1;assert(usb_return_poll(3000000)==1&&os_quiesce_result(&usb_quiesce)==OS_QUIESCE_DONE);
     reset_usb();halt_result=1;assert(!usb_return_poll(3000000)&&irq_calls==1);
-    usb_now=3000000;assert(usb_return_poll(3000000)==-1&&irq_calls==1&&halt_calls==1);
+    /* Past the bound (0x805) the Type-C stop is still requested before the fault is recorded. */
+    usb_now=3000000;assert(usb_return_poll(3000000)==-1&&irq_calls==1&&halt_calls==1&&typec_requests==1);
+    assert((usb_quiesce.site&0xfffu)==0x805);
+    /* At the class's overrun the expired hook requests the Type-C stop and revokes the provider, which wakes its owners. */
+    {const uint64_t saved=published_deadline;reset_usb();published_deadline=3000000;expiring=1;revokes=0;
+     usb_quiesce.expired(&usb_quiesce);assert(typec_requests==1&&revokes==1);
+     published_deadline=0;usb_quiesce.expired(&usb_quiesce);assert(typec_requests==1&&revokes==2);
+     expiring=0;published_deadline=saved;}
     /* Untouched constructors use the same published terminal proofs. */
     reset_usb();board.host.core_started=0;
     halt_result=irq_result=platform_result=typec_result=1;
@@ -306,7 +317,14 @@ static uint64_t sunstone_deadline_now_us(void) {clock_us+=step_us;return clock_u
 /* As runtime/deadline.c: a wait whose end is already past expires at once; only a refused wait is an error. */
 static int sunstone_deadline_wait_until(uint64_t until)
 {++waits;if(clock_us<until)clock_us=until;return SUNSTONE_DEADLINE_EXPIRED;}
-static void usb_fail_value(uint32_t value) {(void)value;exit(10+(int)waits);}
+/* The return's failure asks the Type-C owners to stop at the bound and wakes both first. */
+static struct {void *handles[8];int typec;} board={{0,0,(void *)2,(void *)3}};
+static unsigned stop_requests,notifies;
+static uint64_t requested;
+static int a733_typec_native_stop_request(void *typec,uint64_t deadline) {(void)typec;++stop_requests;requested=deadline;return 1;}
+static void xTaskNotifyGive(void *task) {(void)task;++notifies;}
+static void usb_fail_value(uint32_t value)
+{(void)value;if(stop_requests!=1||requested!=3000000||notifies!=2)exit(99);exit(10+(int)waits);}
 static void vTaskSuspend(void *task) {(void)task;abort();}
 '''
 
@@ -336,12 +354,17 @@ def return_wait(out):
         return subprocess.run([str(folder / 'check')], capture_output=True, text=True).returncode
     # The return fails (exit 10 plus the waits taken) only in the last case, after both earlier cases waited.
     assert run('usb-return-wait', body) == 12
+    # The return's failure without the Type-C stop request: exit 99.
+    ask = '        if(a733_typec_native_stop_request(&board.typec,deadline?deadline:now+1)==1){'
+    assert body.count(ask) == 1
+    assert run('usb-return-wait-no-typec-stop', body.replace(ask, '        if(0){')) == 99
     # The form before: an over retry interval failed the return.
     old = '    if(sunstone_deadline_now_us()>=until||sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR){'
     new = '    if((deadline?now>=deadline:now>=until)||sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR){'
     assert body.count(new) == 1
     assert run('usb-return-wait-mutant', body.replace(new, old)) == 10
-    print('PASS USB return wait: a retry interval over by preemption polls again; the stop bound fails it')
+    print('PASS USB return wait: a retry interval over by preemption polls again; the stop bound fails it after asking '
+          'the Type-C owners to stop')
 
 
 def radio(out):

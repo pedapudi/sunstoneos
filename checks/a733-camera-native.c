@@ -442,7 +442,7 @@ static void setup(void)
 }
 /* The second concrete consumer uses S_TWI1 and an eight-bit register address.
  * This small bus model exercises only that changed width and cancellation. */
-struct short_bus { uint32_t words[0x308/4]; uint64_t now; unsigned held,current,retained,step,stops,busy,nak,nacked; };
+struct short_bus { uint32_t words[0x308/4]; uint64_t now; unsigned held,current,retained,step,stops,busy,nak,nacked,write; };
 static int short_now(void *v,uint64_t *t){*t=++((struct short_bus *)v)->now;return 1;}
 static int short_current(void *v){return ((struct short_bus *)v)->current;}
 static int short_auth(void *v){return !((struct short_bus *)v)->retained;}
@@ -459,6 +459,13 @@ static int short_write(void *v,uintptr_t a,uint32_t x)
     static const unsigned data[]={0,0x44,0x40,0,0x45,0};
     static const unsigned command[]={0x68,0x48,0x48,0x68,0x48,0x48};
     static const unsigned status[]={8,0x18,0x28,0x10,0x40,0x58};
+    /* A written byte not acknowledged (0x30 after the data byte) is ended with a STOP, then the transfer fails. */
+    if(b->write){
+        static const unsigned wstatus[]={8,0x18,0x28,0x30};
+        if(x==0x58){assert(b->step==4);b->words[3]=0x40;b->words[4]=0xf8;++b->stops;return 1;}
+        assert(b->step<4 && x==(b->step?0x48u:0x68u));
+        b->words[3]=0x48;b->words[4]=wstatus[b->step++];return 1;
+    }
     /* An address NACK (status 0x20 after the write address) is ended with a STOP and the transfer starts again. */
     if(x==0x58&&b->nak&&b->step==2){b->nak=0;b->step=0;b->words[3]=0x40;b->words[4]=0xf8;++b->stops;++b->nacked;return 1;}
     if(x==0x58){assert(b->step==6);b->words[3]=0x40;b->words[4]=0xf8;++b->stops;return 1;}
@@ -482,6 +489,13 @@ static void short_case(void)
     result=0;for(unsigned i=0;i<60 && !result;i++)result=a733_twi_poll(&s);
     assert(result==1 && b.nacked==1 && s.nacks==1 && b.stops==3 && !b.held && !b.retained);
     assert(a733_twi_take(&s,&x)==1 && x==0xa5);
+    {   /* A data NACK: a separate engine on the same model, so the cases below keep theirs. */
+        struct short_bus w={.current=1,.write=1};w.words[3]=0x40;w.words[4]=0xf8;w.words[5]=0x28;w.words[8]=0x30;
+        struct a733_twi e={0};assert(a733_twi_init_controller(&e,&o,&w,0x28,A733_TWI_R1,1));
+        assert(a733_twi_request(&e,0x22,0x0c,0,1,1000)==0);
+        int r=0;for(unsigned i=0;i<30 && !r;i++)r=a733_twi_poll(&e);
+        assert(r==-1 && w.stops==1 && w.retained==1 && !w.held && e.state==A733_TWI_FAULT);
+    }
     b.step=0;assert(a733_twi_request(&s,0x22,0x40,1,0,2000)==0);
     assert(a733_twi_poll(&s)==0 && b.held);assert(a733_twi_poll(&s)==0);
     b.current=0;enum a733_twi_state before=s.state;
@@ -489,7 +503,7 @@ static void short_case(void)
     assert(a733_twi_poll(&s)==-1 && s.state==before);
     b.current=1;assert(a733_twi_retain(&s)==-1 && s.state==A733_TWI_FAULT && b.retained==1 && b.held);
     assert(a733_twi_retain(&s)==-1 && a733_twi_poll(&s)==-1 && b.retained==1 && b.stops==3);
-    puts("PASS S_TWI1 byte address, copied result, an address NACK STOPped and started again, wrong-task refusal and retained cancellation");
+    puts("PASS S_TWI1 byte address, copied result, an address NACK STOPped and started again, a data NACK STOPped then failed, wrong-task refusal and retained cancellation");
 }
 static void routing_checks(void)
 {

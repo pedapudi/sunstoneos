@@ -131,10 +131,13 @@ int a733_twi_poll(struct a733_twi *s)
         if(v!=expected){
             /* A device that does not acknowledge its address is not ready, for example busy with an internal function
              * (UM10204 rev. 7 section 3.1.6); the master then ends with a STOP and may start the transfer again. The
-             * engine does so from the START until the transaction deadline (acknowledge polling). Any other status is a
-             * fault, arbitration loss included, which never STOPs. */
-            if(!(s->index==1&&v==0x20)&&!(s->reading&&s->index==3u+s->register_bytes&&v==0x48))goto fault;
-            s->nacked=1;s->state=A733_TWI_STOP;break;
+             * engine does so from the START until the transaction deadline (acknowledge polling). A written byte not
+             * acknowledged (0x30) also ends with a STOP, then fails, as drivers/i2c/a733_i2c_bus.c does: the device is
+             * left idle. Any other status is a fault, arbitration loss included, which never STOPs. */
+            if((s->index==1&&v==0x20)||(s->reading&&s->index==3u+s->register_bytes&&v==0x48))s->nacked=1;
+            else if(v==0x30&&s->index>=2&&(!s->reading||s->index<2u+s->register_bytes))s->nacked=2;
+            else goto fault;
+            s->state=A733_TWI_STOP;break;
         }
         if(s->reading && s->index>=4u+s->register_bytes) {
             if(!rd(s,8,&v) || v>255)goto fault;
@@ -155,6 +158,7 @@ int a733_twi_poll(struct a733_twi *s)
         if(!rd(s,0x20,&v) || (v&0x35)!=0x30 || !authentic(s))goto fault;
         SS_STACK_CALL(a733_twi_ops.leave, s->ops.leave)(s->context);s->held=0;
         if(!tick(s) || !authentic(s))goto fault;
+        if(s->nacked==2)goto fault;
         if(s->nacked){s->nacked=0;if(s->nacks<255)++s->nacks;s->index=0;s->state=A733_TWI_BEGIN;break;}
         s->state=A733_TWI_COMPLETE;result=1;break;
     default:goto fault;

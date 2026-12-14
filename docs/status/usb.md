@@ -62,12 +62,16 @@ and MaxPorts because the controller was inactive.
    preemption, not a stall; `usb_return_wait` now fails only at the stop's bound. The 3-1 run is probably the same. Runs that started after an orderly RMR return saw no USB connection
    (`6d121ad1`, `6f069cc6`; cutoff value 0x8128d0d0: Type-C MONITOR, platform ready, no root-port activity). Runs
    that started after a reset connected; the RMR return is being replaced by a full chip reset.
-   After a run on main (`62e0b2ac`) the 3-1 FUSB302 held SDA low through nine SCL pulses and a STOP; only a power
+   After a run on main (`62e0b2ac`) the 3-1 FUSB302 held SDA low through the bus clear and its STOP; only a power
    cycle cleared it (the chip's VDD is VCC-PL, which a warm reset keeps). After the owner's replug the camera returned
-   four frames (`f156f33a`). Type-C containment now ends a transfer with a STOP, and an I2C address NACK is STOPped and
-   the transfer started again (UM10204 3.1.6), which covers the bring-up bus faults right after SW_RES on 3-3
-   (`b468a883`: RESET step 1; `3b10fc35`: SETUP step 0). Whether those were NACKs is not yet measured: the provider's
-   fault record before LOOK now carries the I2C status, byte index and NACK restarts.
+   four frames (`f156f33a`). The likely cause (Neon's review): the clear stopped pulsing as soon as SDA read high, then
+   began its STOP with one more SCL falling edge, which shifted out the next bit of a read stopped mid-byte (STATUS1 idle
+   is 0x28), and a 0 there held SDA through the STOP. The clear now pulses SCL with SDA released and, once SDA is high,
+   keeps SCL high for a START and a STOP (UM10204 3.1.16); containment runs it also past the stop's deadline, bounded on
+   the raw counter. The FUSB302 reset no longer reads back the write/clear 0x0C: it waits 2 ms (a guess; the data sheet
+   gives no SW_RES time) and reads DEVICE_ID. An I2C NACK ends with a STOP; an address NACK starts the transfer again.
+   These cover the bring-up bus faults right after SW_RES on 3-3 (`b468a883`: RESET step 1; `3b10fc35`: SETUP step 0),
+   whose cause is not yet measured: the provider's fault record before LOOK now carries the I2C status.
 8. Resolve the device-class overlap files: `apps/os/client.c`, `drivers/usb/host/uvc-camera.c`, `include/sunstone_uvc_camera.h`, `checks/device-classes-usb.c` and `checks/device-classes-usb.py`.
 
 ## Host and Type-C
