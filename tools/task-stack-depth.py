@@ -29,6 +29,17 @@ A proven recursion limit goes in "bounded" at the caller and instruction
 offset, with a "target" and the integer "max_active" count. A zero count
 excludes that edge in the selected workload. All cycles must cross a
 bounded edge. The proof of the bound belongs to the registration or caller.
+A pinned external library cannot carry markers in its source. Its caller
+declares it with SS_STACK_EXTERNAL_UNITS: the library's source files (the
+DWARF units), its entries and its targets. Each unmarked indirect transfer in
+those units may reach any target. The declaration stands only while it is
+closed: the targets are exactly the functions whose addresses the units' code
+and data produce, the units' code addresses no writable data but their own
+variables, no entry has a parameter whose type can carry a function pointer
+(void pointers are taken as the library's own data), and every call into the
+units from outside them enters through an entry. A function pointer the units
+call then can only come from the units themselves. Otherwise the image is
+rejected, so the declaration cannot drift when the library's pin moves.
 Use --diagnostics to identify which task entries need another proof.
 """
 
@@ -60,6 +71,31 @@ def type_of(die):
     while die.tag in ('DW_TAG_const_type', 'DW_TAG_volatile_type', 'DW_TAG_typedef'):
         die = die.get_DIE_from_attribute('DW_AT_type')
     return die
+
+
+def carries_function_pointer(die, seen=None):
+    """Whether a value of this DWARF type can hold or reach a function pointer; void pointers are taken as data."""
+    seen = set() if seen is None else seen
+    while die.tag in ('DW_TAG_const_type', 'DW_TAG_volatile_type', 'DW_TAG_typedef', 'DW_TAG_restrict_type',
+                      'DW_TAG_atomic_type'):
+        if 'DW_AT_type' not in die.attributes:
+            return False
+        die = die.get_DIE_from_attribute('DW_AT_type')
+    if die.offset in seen:
+        return False
+    seen.add(die.offset)
+    if die.tag in ('DW_TAG_base_type', 'DW_TAG_enumeration_type'):
+        return False
+    if die.tag == 'DW_TAG_subroutine_type':
+        return True
+    if die.tag in ('DW_TAG_pointer_type', 'DW_TAG_array_type'):
+        return 'DW_AT_type' in die.attributes and carries_function_pointer(die.get_DIE_from_attribute('DW_AT_type'), seen)
+    if die.tag in ('DW_TAG_structure_type', 'DW_TAG_union_type'):
+        if 'DW_AT_declaration' in die.attributes:
+            return True   # an incomplete record cannot be shown to hold none
+        return any(member.tag == 'DW_TAG_member' and carries_function_pointer(type_of(member), seen)
+                   for member in die.iter_children())
+    return True
 
 
 def pointer_members(record, offset=0, prefix=''):
@@ -136,6 +172,10 @@ class Image:
         self.callback_loads = defaultdict(dict)
         self.callback_targets = defaultdict(set)
         self.call_bounds = {}
+        self.external_declarations = set()
+        self.external_units = {}
+        self.object_sizes = {}
+        self.writable = []
         with path.open('rb') as source:
             elf = ELFFile(source)
             if elf['e_machine'] != 'EM_AARCH64' or not elf.little_endian or elf['e_type'] != 'ET_EXEC':
@@ -146,6 +186,8 @@ class Image:
             self.frames = stack_sizes(sizes.data())
             executable = set()
             for index, section in enumerate(elf.iter_sections()):
+                if section['sh_flags'] & 3 == 3:
+                    self.writable.append((section['sh_addr'], section['sh_addr'] + section['sh_size']))
                 if section['sh_type'] == 'SHT_PROGBITS' and section['sh_flags'] & 2:
                     self.sections[index] = (section['sh_addr'], section.data())
                     if not section['sh_flags'] & 1:
@@ -166,6 +208,8 @@ class Image:
                     if section in executable:
                         self.mapping[section][address] = symbol.name[1] == 'x'
                     continue
+                if kind == 'STT_OBJECT':
+                    self.object_sizes[address] = max(self.object_sizes.get(address, 0), symbol['st_size'])
                 entry = Symbol(symbol.name, file if symbol['st_info']['bind'] == 'STB_LOCAL' else '',
                                address, symbol['st_size'], section, kind)
                 self.names[entry.name].add(entry)
@@ -199,6 +243,8 @@ class Image:
         used = {key for records in (self.callback_markers, self.callback_loads) for markers in records.values()
                 for keys in markers.values() for key in keys}
         self.callback_targets.update(linked_application_slots(self, used))
+        for declaration in self.external_declarations:
+            self.declare_external_units(*declaration)
 
     def read_callback_records(self, data):
         addresses = sorted(self.functions)
@@ -209,7 +255,7 @@ class Image:
             if len(data) - offset < header.size:
                 raise StackError('truncated callback declaration')
             pc, target, kind, size = header.unpack_from(data, offset)
-            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 11):
+            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 12):
                 raise StackError(f'invalid callback declaration at section offset {offset:#x}')
             payload = data[offset + header.size:offset + size]
             if kind in (4, 5):
@@ -222,14 +268,19 @@ class Image:
                     raise StackError(f'truncated call bound at section offset {offset:#x}')
                 caller, maximum = struct.unpack_from('<Qi', payload)
                 payload = payload[12:]
-            has_detail = kind in (1, 7, 8)
-            fields = payload.split(b'\0', 2 if has_detail else 1)
-            if len(fields) != (3 if has_detail else 2) or not all(fields[:-1]) or any(fields[-1]):
+            strings = 3 if kind == 11 else 2 if kind in (1, 7, 8) else 1
+            fields = payload.split(b'\0', strings)
+            if len(fields) != strings + 1 or not all(fields[:-1]) or any(fields[-1]):
                 raise StackError(f'invalid callback declaration strings at section offset {offset:#x}')
             offset += size
             if not pc:
                 continue  # The linker discarded the owner of the record.
             slot = fields[0].decode('ascii')
+            if kind == 11:
+                if target:
+                    raise StackError(f'external units {slot}: declaration has a target')
+                self.external_declarations.add(tuple(tuple(field.decode('ascii').split()) for field in fields[:3]))
+                continue
             if kind == 10:
                 if pc not in self.static_objects or target not in self.functions:
                     raise StackError(f'{slot}: invalid static callback declaration')
@@ -282,6 +333,115 @@ class Image:
             for slot in ready:
                 self.callback_targets[slot].update(target for needed in requirements.pop(slot)
                                                    for target in self.callback_targets[needed])
+
+    def declare_external_units(self, units, entries, targets):
+        """Check that a pinned library's declaration is closed, then resolve its unmarked transfers to its targets."""
+        label = 'external units ' + ' '.join(units)
+        if len(set(units)) != len(units) or not entries or not targets:
+            raise StackError(f'{label}: expected distinct units, entries and targets')
+        functions, variables, parameters = self.unit_definitions(units, label)
+        if functions & self.external_units.keys():
+            raise StackError(f'{label}: a unit is already declared')
+        entry_addresses = set()
+        for name in entries:
+            address = self.symbol(name).address
+            if address not in functions or name not in parameters:
+                raise StackError(f'{label}: entry {name} is not an external function of the units')
+            if parameters[name]:
+                raise StackError(f'{label}: entry {name} has a parameter that can carry a function pointer')
+            entry_addresses.add(address)
+        declared = {self.target(name): name for name in targets}
+        extents = [(address, address + max(self.object_sizes.get(address, 0), size)) for address, size in variables]
+        produced = defaultdict(set)
+        foreign = set()
+        for address in functions:
+            for value, site in formed_addresses(self, self.functions[address]):
+                if value in self.functions:
+                    produced[value].add(site)
+                elif (any(start <= value < end for start, end in self.writable) and
+                      not any(start <= value < end for start, end in extents)):
+                    foreign.add(f'{value:#x} at {site}')
+        if foreign:
+            raise StackError(f'{label}: the units address writable data outside their variables: '
+                             + ', '.join(sorted(foreign)))
+        for start, end in extents:
+            for word in range(start + (-start % 8), end - 7, 8):
+                value = self.word_at(word)
+                if value in self.functions:
+                    produced[value].add(f'{word:#x}')
+        missing = sorted(f'{self.label(value)} (taken at {", ".join(sorted(sites))})'
+                         for value, sites in produced.items() if value not in declared)
+        stale = sorted(name for address, name in declared.items() if address not in produced)
+        if missing or stale:
+            raise StackError(f'{label}: targets are not the functions the units take'
+                             + (f'; undeclared {", ".join(missing)}' if missing else '')
+                             + (f'; never taken {", ".join(stale)}' if stale else ''))
+        unit = {'label': label, 'functions': functions, 'entries': entry_addresses, 'targets': sorted(declared)}
+        for address in functions:
+            self.external_units[address] = unit
+
+    def unit_definitions(self, units, label):
+        """The linked functions, variables and external functions' parameter checks of the named DWARF units."""
+        functions, variables, parameters = set(), set(), {}
+        found = defaultdict(int)
+        with self.path.open('rb') as stream:
+            elf = ELFFile(stream)
+            if not elf.has_dwarf_info():
+                raise StackError(f'{label}: external units need DWARF')
+            dwarf = elf.get_dwarf_info()
+            for unit in dwarf.iter_CUs():
+                name = unit.get_top_DIE().attributes.get('DW_AT_name')
+                name = name and Path(name.value.decode()).name
+                if name not in units:
+                    continue
+                found[name] += 1
+                parser = DWARFExprParser(unit.structs)
+                for die in unit.iter_DIEs():
+                    if die.tag == 'DW_TAG_subprogram':
+                        low = die.attributes.get('DW_AT_low_pc')
+                        if not low or not low.value:
+                            continue   # declared, inlined only, or discarded by the linker
+                        if low.value not in self.functions:
+                            raise StackError(f'{label}: {name} code at {low.value:#x} is not a sized function')
+                        functions.add(low.value)
+                        named = die
+                        # An out-of-line copy of an inlined function, or a definition apart from its declaration,
+                        # takes its name, linkage and parameter types from the DIE it refers to.
+                        while 'DW_AT_name' not in named.attributes:
+                            reference = {'DW_AT_specification', 'DW_AT_abstract_origin'} & named.attributes.keys()
+                            if not reference:
+                                break
+                            named = named.get_DIE_from_attribute(min(reference))
+                        spelling = named.attributes.get('DW_AT_name')
+                        if spelling and 'DW_AT_external' in named.attributes:
+                            parameters[spelling.value.decode()] = any(
+                                child.tag == 'DW_TAG_unspecified_parameters' or
+                                (child.tag == 'DW_TAG_formal_parameter' and
+                                 ('DW_AT_type' not in child.attributes or carries_function_pointer(type_of(child))))
+                                for child in named.iter_children())
+                    elif die.tag == 'DW_TAG_variable':
+                        location = die.attributes.get('DW_AT_location')
+                        if location is None or not isinstance(location.value, (bytes, list)):
+                            continue
+                        ops = parser.parse_expr(location.value)
+                        if len(ops) != 1 or ops[0].op_name not in ('DW_OP_addr', 'DW_OP_addrx'):
+                            continue
+                        address, = ops[0].args
+                        if ops[0].op_name == 'DW_OP_addrx':
+                            address = dwarf.get_addr(unit, address)
+                        size = type_of(die).attributes.get('DW_AT_byte_size')
+                        if address:
+                            variables.add((address, size.value if size and isinstance(size.value, int) else 0))
+        if any(found[name] != 1 for name in units):
+            raise StackError(f'{label}: expected one DWARF unit for each of '
+                             + ', '.join(f'{name} (found {found[name]})' for name in units))
+        return functions, variables, parameters
+
+    def word_at(self, address):
+        for start, data in self.sections.values():
+            if start <= address <= start + len(data) - 8:
+                return struct.unpack_from('<Q', data, address - start)[0]
+        return None
 
     def callback_table(self, address, field, stride, array):
         symbols = self.read_only_objects.get(address, ())
@@ -943,6 +1103,42 @@ def local_switches(image, instructions):
     return local_jumps
 
 
+def formed_addresses(image, function):
+    """Yield each address the code forms or accesses from a constant base (adr, adrp with add or an offset, or a
+    literal load), with its site."""
+    constants = {}
+    for insn in image.instructions(function):
+        operands = insn.operands
+        page = value = None
+        if insn.mnemonic == 'adrp':
+            page = operands[1].imm
+        elif insn.mnemonic == 'adr':
+            value = operands[1].imm
+        elif (insn.mnemonic == 'add' and len(operands) == 3 and operands[1].type == ARM64_OP_REG
+              and operands[2].type == ARM64_OP_IMM and insn.reg_name(operands[1].reg) in constants):
+            offset = immediate(operands[2])
+            if offset is not None:
+                value = constants[insn.reg_name(operands[1].reg)] + offset
+        elif insn.mnemonic == 'ldr' and len(operands) == 2 and operands[1].type == ARM64_OP_IMM:
+            value = image.pointer_at(operands[1].imm)
+        for operand in operands:
+            if operand.type == ARM64_OP_MEM and operand.mem.base and insn.reg_name(operand.mem.base) in constants:
+                accessed = constants[insn.reg_name(operand.mem.base)] + operand.mem.disp
+                yield accessed, image.site(function.address, insn.address)
+                if insn.mnemonic == 'ldr' and len(operands) == 2 and not operand.mem.index:
+                    value = image.pointer_at(accessed)
+        if value is not None:
+            yield value, image.site(function.address, insn.address)
+        for reg in insn.regs_access()[1]:
+            name = insn.reg_name(reg)
+            constants.pop(name, None)
+            if name.startswith('w'):
+                constants.pop('x' + name[1:], None)
+        known = page if page is not None else value
+        if known is not None and operands[0].type == ARM64_OP_REG and insn.reg_name(operands[0].reg).startswith('x'):
+            constants[insn.reg_name(operands[0].reg)] = known
+
+
 def static_targets(image, instructions, local_jumps):
     """Resolve constant addresses loaded in the same basic block as an indirect transfer."""
     starts = {destination for insn in instructions if CS_GRP_JUMP in insn.groups and CS_GRP_CALL not in insn.groups
@@ -1244,10 +1440,18 @@ def analyze_function(image, address, specification, exception):
                                   f'{image.label(proved)}')
             elif proved is not None:
                 targets = [proved]
+            elif address in image.external_units:
+                targets = image.external_units[address]['targets']
             else:
                 errors.append(f'{image.site(address, insn.address)}: unresolved {insn.mnemonic} {insn.op_str}')
                 continue
+        unit = image.external_units.get(address)
         for target in targets:
+            entered = image.external_units.get(target)
+            if entered and entered is not unit and target not in entered['entries']:
+                errors.append(f'{image.site(address, insn.address)}: enters {entered["label"]} at '
+                              f'{image.label(target)}, which is not a declared entry')
+                continue
             if target in image.functions:
                 edges.append((target, insn.address))
             else:

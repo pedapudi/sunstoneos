@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "bt_msbc.h"
+#include "sunstone_stack_callbacks.h"
 #include <sbc/sbc.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,19 @@ static const uint8_t sequence[4] = {0x08, 0x38, 0xc8, 0xf8};
 
 struct bt_msbc *bt_msbc_create(void)
 {
+    /* The pinned libsbc calls through the function pointers sbc_init_msbc and
+     * sbc_init_primitives install: the mSBC frame packer and unpacker and the
+     * generic C primitives (no SIMD variant is built). The task stack analysis
+     * resolves those calls to these targets and rejects the declaration if the
+     * linked library takes any other function's address. */
+    SS_STACK_EXTERNAL_UNITS("sbc.c sbc_primitives.c",
+        "sbc_init_msbc sbc_encode sbc_decode sbc_finish",
+        "msbc_pack_frame@sbc.c msbc_unpack_frame@sbc.c "
+        "sbc_analyze_4b_4s_simd@sbc_primitives.c sbc_analyze_4b_8s_simd@sbc_primitives.c "
+        "sbc_analyze_1b_8s_simd_odd@sbc_primitives.c sbc_analyze_1b_8s_simd_even@sbc_primitives.c "
+        "sbc_enc_process_input_4s_le@sbc_primitives.c sbc_enc_process_input_4s_be@sbc_primitives.c "
+        "sbc_enc_process_input_8s_le@sbc_primitives.c sbc_enc_process_input_8s_be@sbc_primitives.c "
+        "sbc_calc_scalefactors@sbc_primitives.c sbc_calc_scalefactors_j@sbc_primitives.c");
     struct bt_msbc *c = calloc(1, sizeof(*c));
     sbc_t encoder;
     if (!c) return NULL;
