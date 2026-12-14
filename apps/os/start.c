@@ -38,9 +38,6 @@ int board_application_task_privileged(void (*entry)(void *),void *context)
 #endif
     for(unsigned i=0;i<os_application_count;++i)
         if(SS_STACK_CALL(os_applications.task_privileged, os_applications[i].task_privileged)(entry,context)==1)return 1;
-    /* A resident stop's terminal parks its core with EL1 instructions (apps/os/cpu-return.c park_core). The returning
-     * lifetime's terminals keep EL0: their ROM return enters EL1 through its own call. */
-    if(!os_returning()&&os_cpu_return_task_privileged(entry,context)==1)return 1;
     return 0;
 }
 int board_application_pins(struct a733_pin_handoff *pins)
