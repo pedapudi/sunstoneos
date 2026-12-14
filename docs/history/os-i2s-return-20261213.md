@@ -75,7 +75,7 @@ zero input without driving a wire or adding an I2S transmit stream. The
 fixture exercises the I2S receive clocking, FIFO, DMA descriptors and buffers,
 completion notifications, PCM delivery and retirement. It measures neither
 microphone fidelity nor external wire timing. The separate [I2S loopback
-probe](../i2s-application.md) covers changing sample values and duplex DMA.
+probe](i2s-application-20261213.md) covers changing sample values and duplex DMA.
 
 `checks/os-audio-return.py` runs nominal and refused Secure setup and restore
 against modeled registers. It packs the real image's session, admits it with
