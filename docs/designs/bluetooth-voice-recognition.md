@@ -114,10 +114,8 @@ test `loss_packets`.
   the window; the owner computes that limit once, on entering idle.
 - The first link open, from activation start, is bounded by two line timeouts
   (one AG response still in flight and one codec reselection) plus two
-  response timeouts (the link open and its mSBC-to-CVSD retry). In the
-  supervised lifetime the bound is also capped at the close bound, 40 s after
-  the origin. Exceeding it fails with retention, and in the resident lifetime
-  the watchdog then resets the board.
+  response timeouts (the link open and its mSBC-to-CVSD retry). Exceeding it
+  fails with retention, and the watchdog then resets the board.
 - From the first entry into idle, every stage through CAPTURE handles a stop
   as idle does, including the AG and FALLBACK stages that open the link after
   a headset cancel ended the activation. A stop during an open waits for the

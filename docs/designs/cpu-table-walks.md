@@ -286,7 +286,7 @@ evidence file. The method is kept below.
 The OS diagnostic in `apps/table-walks/` ran one pinned EL1 worker on core 6.
 Its controller uses the application kit and waits for the CPU clock owner to
 reach the speed bin's top points. The image-side privilege hook grants EL1 only
-to that diagnostic worker. The linked OS, scheduler and returning lifetime
+to that diagnostic worker. The linked OS and scheduler
 remain the production paths.
 
 Each image runs one warm-up block and five measured blocks of 1,024 iterations.

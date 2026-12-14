@@ -180,7 +180,7 @@ No Type-C source admission record is established by these host checks.
 The protected runner supports `--kind usb-class` for finite native probes,
 using the shared watchdog contract and verified quiescence/normal-return
 receipt. Coordinator approval is mandatory. The four OS images retain
-resources and lack that returning lifetime, so the new route refuses them.
+resources and have no normal-return receipt, so the new route refuses them.
 It supplies no substitute for host halt, completed DMA writes or decoder
 retirement. An executable class launch command is therefore not supplied.
 
