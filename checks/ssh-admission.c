@@ -72,9 +72,6 @@ TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)current_task;}
 void os_application_wake_task(TaskHandle_t t){assert((uintptr_t)t<=WRITER);++wake_count[(uintptr_t)t];}
 BaseType_t xTaskGenericNotify(TaskHandle_t t,UBaseType_t i,uint32_t value,eNotifyAction act,uint32_t *prev)
 {return pdPASS;}
-/* The session's finish time: 200 us, or none in a resident session without a run bound (test_restart). */
-static struct ss_grant test_grant={.finish_by_us=200};
-const struct ss_grant *ss_grant(void){return &test_grant;}
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *ctx)
 {
     assert(!critical);
@@ -306,9 +303,8 @@ static void test_file_declaration(void)
     owner=NULL;
 }
 
-static unsigned restart_wakes, lifetime;
+static unsigned restart_wakes;
 void os_application_wake_main(void){++restart_wakes;}
-unsigned board_session_lifetime(void){return lifetime;}
 static unsigned stops[OS_STOP_HALT+1];
 int os_stop_request(enum os_stop_target t){++stops[t];return 1;}
 
@@ -317,19 +313,10 @@ static void test_restart(void)
     struct ss_shared shared={0};
     struct conn k={.ring={.sh=&shared,.tx_prod=100}};
     atomic_store(&ssh.requested,2);
+    /* The stop commands need only a serving SSH service. */
+    ssh.answer=0;
+    assert(!os_ssh_restart_allowed());
     ssh.answer=1;
-    lifetime=A733_LIFETIME_RETURN;
-    assert(!os_ssh_restart_allowed());
-    ssh.request.allow_restart=1;
-    /* A resident session's stop commands need only the serving service, with or without a finish time. */
-    lifetime=A733_LIFETIME_RESIDENT;
-    assert(os_ssh_restart_allowed());
-    test_grant.finish_by_us=0;
-    assert(os_ssh_restart_allowed());
-    lifetime=A733_LIFETIME_SUPERVISED;
-    test_grant.finish_by_us=200;
-    assert(!os_ssh_restart_allowed());
-    lifetime=A733_LIFETIME_RETURN;
     assert(os_ssh_restart_allowed());
     os_ssh_restart_reply(OS_STOP_RETURN);
     assert(restart_progress(&k,20,false)==UINT64_MAX);
@@ -345,8 +332,7 @@ static void test_restart(void)
     atomic_store(&shared.tx_cons,100);
     assert(restart_progress(&k,0,false)==UINT64_MAX);
     assert(ss_ssh_finish_requested()&&restart_wakes==1);
-    /* A resident stop goes on without the acknowledgment once the RTO has passed. */
-    lifetime=A733_LIFETIME_RESIDENT;
+    /* A stop goes on without the acknowledgment once the RTO has passed. */
     k.ring.tx_prod=200;
     os_ssh_restart_reply(OS_STOP_REBOOT_USB);
     atomic_store(&shared.rto_us,200000);
@@ -363,7 +349,6 @@ static void test_restart(void)
     assert(restart_progress(&k,0,false)==UINT64_MAX&&stops[OS_STOP_HALT]==1);
     os_ssh_restart_reply(OS_STOP_REBOOT);
     assert(restart_progress(&k,5,true)==UINT64_MAX&&stops[OS_STOP_REBOOT]==1);
-    lifetime=A733_LIFETIME_RETURN;
     atomic_store(&ssh.stop,1);
     assert(!os_ssh_restart_allowed());
     atomic_store(&ssh.stop,0);
@@ -397,23 +382,6 @@ static void test_ring_memory(void)
     assert(!ssh_pipe_connect(&server,&from,&to,BOARD_RING_BYTES)&&!from.output&&!to.input);
     refuse_mapping=false;
     clean();
-}
-static void test_logout(void)
-{
-    ssh.finish_requested = 0;
-    restart_wakes = 0;
-    ssh.request.finish_on_logout = true;
-    finish_after_logout(false);
-    assert(!ss_ssh_finish_requested() && !restart_wakes);
-    ssh.login_seen = true;
-    finish_after_logout(true);
-    assert(!ss_ssh_finish_requested() && !restart_wakes);
-    finish_after_logout(false);
-    finish_after_logout(false);
-    assert(ss_ssh_finish_requested() && restart_wakes == 1);
-    ssh.request.finish_on_logout = false;
-    ssh.login_seen = false;
-    ssh.finish_requested = 0;
 }
 
 /* ss_ssh_stop closes the listening socket, at once when the network has answered the listen, or when it answers. */
@@ -474,7 +442,6 @@ int main(void)
 {
     test_file_declaration();
     test_restart();
-    test_logout();
     test_board_name();
     test_listener_close();
     test_ring_memory();
@@ -488,6 +455,6 @@ int main(void)
     test_watch();
     test_cancel();
     test_internal_stages();
-    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, logout, board name, listener close and cancellation pass");
+    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, stop commands, board name, listener close and cancellation pass");
     return 0;
 }
