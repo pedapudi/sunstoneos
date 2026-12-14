@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Check the linked OS image's EL3 admission of the version-3 OS contract (apps/os/admission.c).
+
+The contract is the whole handoff to the OS: the card's stage 2 or the bench runner's launcher (apps/os/bench-launch.c)
+writes it, and EL3 admits it before anything else runs. The check executes the image's own a733_smp_contract_valid
+(with a733_smp_contract_refusal), a733_smp_refusal_detail, os_boot_prepare, a733_smp_result_magic and
+a733_smp_power_address under the shared Unicorn machine of checks/os-boot-record.py, at EL3 with modeled system
+registers, and requires for each image:
+
+  profile      os_contract_profile names the OS contract magic and version 3;
+  card         a card contract (boot source 1, WDT0 as the card's gate arms it: mode 0xb1, configuration 1,
+               output 2, expiry 16 s after arming, no volume) is admitted, sets a733_smp_lifetime to the resident word,
+               and os_boot_prepare then records its source, identity, arming time and mode with ready 1;
+  bench        a bench contract (boot source 2, mode 0x41, expiry 4 s after arming, a volume on a 2 MiB boundary at or
+               above 0x48000000, below 4 GiB, outside the application image area) is admitted likewise, its volume in
+               the record; every term the admission names refuses with its named detail
+               (a733_smp_refusal_detail(1, 1), the board's stop detail) and leaves the lifetime word 0: magic,
+               version and size; build ID; epoch, generation and inverse generation; boot source; armed after now;
+               startup deadline other than one second after arming, or passed; any diagnostic deadline; expiry other
+               than the mode's interval; the other source's watchdog mode, the FEL flag and the redirect; a bench
+               volume below the floor, unaligned, empty, of partial sectors, beyond 4 GiB or over the application image;
+               a card contract with a volume; the reserved words;
+  record       os_boot_prepare refuses after a refused admission and on a second call;
+  stop detail  a stop other than the admission's keeps its detail; after an admission, a staged contract that changed
+               names the stale source, and one that did not names the stale result;
+  result       the result magic is the OS result magic, and the power policy word 0x07052000 + core * 0x1000 of cores 1
+               to 7 is writable (the start releases each core from static OFF) and that of core 0 is not.
+Usage: os-contract-admission.py --image ELF [--image ELF ...] --output DIR
+"""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import re
+import struct
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'checks'))
+import harness  # noqa: E402,F401  Refuses to run with assertions disabled.
+
+GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:os-usb-ledger}', '--output', '{output}']]
+CHECK_INPUTS = ['checks/os-boot-record.py', 'apps/os/admission.c', 'include/a733_admission_refusal.h',
+                'include/a733_board_application.h', 'platform/a733-smp-cached/boot.h']
+spec = importlib.util.spec_from_file_location('os_contract_boot_record', ROOT / 'checks/os-boot-record.py')
+record = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(record)
+HZ = record.HZ
+NO_DEADLINE = record.NO_DEADLINE
+STAGED = 0x42004000           # A733_SMP_CONTRACT_ADDRESS: where the writer stages the contract
+CONTRACT = record.CONTRACT    # the EL3 copy that the admission checks
+HEADER = (ROOT / 'include/a733_board_application.h').read_text()
+REFUSAL = (ROOT / 'include/a733_admission_refusal.h').read_text()
+ARMED, NOW = 24, HZ // 10
+VOLUME = (0x60000000, 32 << 20)
+
+
+def constant(text, name):
+    found = re.search(r'#define\s+%s\s+(?:UINT64_C\()?(0x[0-9a-fA-F]+|\d+)' % name, text)
+    assert found, name
+    return int(found[1], 0)
+
+
+CONTRACT_MAGIC = constant(HEADER, 'A733_OS_CONTRACT_MAGIC')
+RESULT_MAGIC = constant(HEADER, 'A733_OS_RESULT_MAGIC')
+RESIDENT = int(re.search(r'A733_LIFETIME_RESIDENT=(\d+)', HEADER)[1])
+
+
+def refusal(term, sub=None):
+    """A733_REFUSAL(term, sub) of include/a733_admission_refusal.h: 0x100 | term << 4 | sub."""
+    assert re.search(r'#define A733_REFUSAL\(term, sub\) \(0x100u \| \(unsigned\)\(term\) << 4 \| \(unsigned\)\(sub\)\)', REFUSAL)
+    value = {name: int(v) for name, v in re.findall(r'\b(A733_[A-Z_]+) = (\d+)', REFUSAL)}
+    return 0x100 | value[term] << 4 | (value[sub] if sub else 0)
+
+
+class Admission:
+    """One fresh machine on the image at EL3."""
+
+    def __init__(self, image):
+        self.image = image
+        self.m = record.Machine(image)
+        self.identity = bytes(self.m.uc.mem_read(image.address('a733_smp_build_id'), 32))
+        self.reserved = record.reserved(image)
+
+    def contract(self, source, **change):
+        """The contract a writer publishes for source ('card' or 'bench'), with fields changed by name."""
+        c = self.image.layouts['a733_smp_contract']
+        card = source == 'card'
+        raw = bytearray(self.image.sizes['a733_smp_contract'])
+        values = {'magic': CONTRACT_MAGIC, 'version': 3, 'bytes': len(raw), 'epoch': 11, 'generation': 22,
+                  'inverse_generation': ~22 & NO_DEADLINE, 'lease': 33, 'armed_at': ARMED,
+                  'startup_deadline': ARMED + HZ, 'diagnostic_deadline': NO_DEADLINE,
+                  'expires_at': ARMED + (16 if card else 4) * HZ, 'watchdog_mode': 0xb1 if card else 0x41,
+                  'watchdog_configuration': 1, 'watchdog_output': 2,
+                  'boot_source': 1 if card else 2, 'volume_base': 0 if card else VOLUME[0],
+                  'volume_bytes': 0 if card else VOLUME[1], 'reserved_os': 0}
+        values.update(change)
+        tail = ('boot_source', 'volume_base', 'volume_bytes', 'reserved_os')
+        for name, value in values.items():
+            if name not in tail and name != 'build_id':
+                struct.pack_into('<Q', raw, c[name], value)
+        struct.pack_into('<4Q', raw, self.reserved, *(values[n] for n in tail))
+        raw[c['build_id']:c['build_id'] + 32] = change.get('build_id', self.identity)
+        return bytes(raw)
+
+    def admit(self, contract, now=NOW):
+        """0 when a733_smp_contract_valid admits the contract; otherwise the detail the EL3 stop records for the refused
+        admission (a733_smp_refusal_detail(1, 1))."""
+        self.m.uc.mem_write(STAGED, contract)
+        self.m.uc.mem_write(CONTRACT, contract)
+        if self.m.call('a733_smp_contract_valid', CONTRACT, now) == 1:
+            return 0
+        return self.m.call('a733_smp_refusal_detail', 1, 1)
+
+    def detail(self, status, detail):
+        self.m.call('a733_smp_refusal_detail', status, detail)
+        return self.m.uc.reg_read(record.GPR[0])
+
+    def word(self, name):
+        return struct.unpack('<I', self.m.uc.mem_read(self.image.address(name), 4))[0]
+
+    def boot(self):
+        low, _ = self.image.record
+        layout = self.image.layouts['os_boot']
+        raw = bytes(self.m.uc.mem_read(low, self.image.sizes['os_boot']))
+        return {k: struct.unpack_from('<Q', raw, v)[0] for k, v in layout.items()}
+
+
+def one_image(path):
+    image = record.Image(path)
+    cases = {}
+    a = Admission(image)
+    profile = struct.unpack('<2Q', bytes(a.m.uc.mem_read(image.address('os_contract_profile'), 16)))
+    assert profile == (CONTRACT_MAGIC, 3), [hex(p) for p in profile]
+    cases['profile-names-the-version-3-contract'] = True
+
+    for source in ('card', 'bench'):
+        a = Admission(image)
+        contract = a.contract(source)
+        assert a.admit(contract) == 0, source
+        assert a.word('a733_smp_lifetime') == RESIDENT, (source, a.word('a733_smp_lifetime'))
+        assert a.m.call('os_boot_prepare', CONTRACT) == 1, source
+        boot = a.boot()
+        expected = {'boot_source': 1 if source == 'card' else 2, 'epoch': 11, 'generation': 22, 'armed_at': ARMED,
+                    'watchdog_mode': 0xb1 if source == 'card' else 0x41,
+                    'volume_base': 0 if source == 'card' else VOLUME[0],
+                    'volume_bytes': 0 if source == 'card' else VOLUME[1], 'ready': 1}
+        assert boot == expected, (source, boot)
+        assert a.m.call('os_boot_prepare', CONTRACT) == 0, (source, 'a second prepare')
+        cases[f'{source}-admitted-and-recorded'] = True
+        a.m.call('a733_smp_result_magic')
+        assert a.m.uc.reg_read(record.GPR[0]) == RESULT_MAGIC, source
+        writable = [a.m.call('a733_smp_power_address', core, 0x07052000 + core * 0x1000, 1) for core in range(8)]
+        assert writable == [0] + [1] * 7, (source, writable)
+        cases[f'{source}-result-magic-and-power-policy'] = True
+        # After an admission the stop names a staged contract that changed (the source) or one that did not (a result).
+        assert a.detail(1, 1) == refusal('A733_REFUSAL_STALE_RESULT', 'A733_STALE_RESULT'), source
+        a.m.uc.mem_write(STAGED, a.contract(source, generation=23, inverse_generation=~23 & NO_DEADLINE))
+        assert a.detail(1, 1) == refusal('A733_REFUSAL_STALE_RESULT', 'A733_STALE_SOURCE'), source
+        assert a.detail(3, 0x30c) == 0x30c, source
+        cases[f'{source}-stop-details-after-admission'] = True
+
+    magic = lambda sub: refusal('A733_REFUSAL_MAGIC_VERSION', sub)
+    timing = lambda sub: refusal('A733_REFUSAL_TIMING', sub)
+    field = refusal('A733_REFUSAL_CONTRACT_FIELD')
+    identity = refusal('A733_REFUSAL_CONTRACT_FIELD', 'A733_FIELD_IDENTITY')
+    app_start = image.address('__app_image_start')
+    refused = [
+        ('magic', 'bench', {'magic': CONTRACT_MAGIC ^ 1}, NOW, magic('A733_MAGIC_MAGIC')),
+        ('version-2', 'bench', {'version': 2}, NOW, magic('A733_MAGIC_VERSION')),
+        ('size', 'bench', {'bytes': 216}, NOW, magic('A733_MAGIC_SIZE')),
+        ('build-id', 'bench', {'build_id': bytes(32)}, NOW, refusal('A733_REFUSAL_BUILD_ID')),
+        ('epoch-zero', 'bench', {'epoch': 0}, NOW, identity),
+        ('generation-zero', 'bench', {'generation': 0, 'inverse_generation': NO_DEADLINE}, NOW, identity),
+        ('inverse-generation', 'bench', {'inverse_generation': 22}, NOW, identity),
+        ('boot-source', 'bench', {'boot_source': 3}, NOW, field),
+        ('armed-after-now', 'bench', {}, ARMED - 1, timing('A733_TIMING_ARMED')),
+        ('startup-other-than-one-second', 'bench', {'startup_deadline': ARMED + 2 * HZ}, NOW, timing('A733_TIMING_STARTUP')),
+        ('startup-passed', 'bench', {}, ARMED + HZ, timing('A733_TIMING_STARTUP')),
+        ('diagnostic-deadline', 'bench', {'diagnostic_deadline': ARMED + 60 * HZ}, NOW, timing('A733_TIMING_DIAGNOSTIC')),
+        ('bench-expiry-16s', 'bench', {'expires_at': ARMED + 16 * HZ}, NOW, timing('A733_TIMING_EXPIRY')),
+        ('card-expiry-4s', 'card', {'expires_at': ARMED + 4 * HZ}, NOW, timing('A733_TIMING_EXPIRY')),
+        ('bench-card-mode', 'bench', {'watchdog_mode': 0xb1, 'expires_at': ARMED + 16 * HZ}, NOW,
+         timing('A733_TIMING_WATCHDOG_FIELDS')),
+        ('card-bench-mode', 'card', {'watchdog_mode': 0x41, 'expires_at': ARMED + 4 * HZ}, NOW,
+         timing('A733_TIMING_WATCHDOG_FIELDS')),
+        ('configuration', 'bench', {'watchdog_configuration': 0}, NOW, timing('A733_TIMING_WATCHDOG_FIELDS')),
+        ('output', 'bench', {'watchdog_output': 1}, NOW, timing('A733_TIMING_WATCHDOG_FIELDS')),
+        ('fel-flag', 'card', {'fel_flag': 0x5aa5a55a}, NOW, timing('A733_TIMING_WATCHDOG_FIELDS')),
+        ('redirect', 'bench', {'redirect_flag': 1}, NOW, timing('A733_TIMING_WATCHDOG_FIELDS')),
+        ('volume-below-floor', 'bench', {'volume_base': 0x46000000}, NOW, field),
+        ('volume-unaligned', 'bench', {'volume_base': VOLUME[0] + 0x1000}, NOW, field),
+        ('volume-empty', 'bench', {'volume_bytes': 0}, NOW, field),
+        ('volume-partial-sector', 'bench', {'volume_bytes': VOLUME[1] + 256}, NOW, field),
+        ('volume-beyond-4-gib', 'bench', {'volume_base': 0xffe00000, 'volume_bytes': 4 << 20}, NOW, field),
+        ('volume-over-application-image', 'bench', {'volume_base': app_start - (2 << 20), 'volume_bytes': 4 << 20},
+         NOW, field),
+        ('card-with-volume', 'card', {'volume_base': VOLUME[0], 'volume_bytes': VOLUME[1]}, NOW, field),
+        ('reserved-words', 'bench', {'reserved_os': 1}, NOW, field),
+    ]
+    for name, source, change, now, expected in refused:
+        a = Admission(image)
+        assert a.admit(a.contract(source, **change), now) == expected, (name, hex(a.admit(a.contract(source, **change), now)))
+        assert a.word('a733_smp_lifetime') == 0, name
+        assert a.m.call('os_boot_prepare', CONTRACT) == 0 and a.boot()['ready'] == 0, name
+        cases[f'refuses-{name}'] = True
+    return cases
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', type=Path, action='append', required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    a = parser.parse_args()
+    a.output.mkdir(parents=True, exist_ok=True)
+    report, total = {}, 0
+    for path in a.image:
+        cases = one_image(path.resolve())
+        report[str(path)] = {'cases': cases}
+        total += len(cases)
+        print(f'{path}: {len(cases)} cases')
+    (a.output / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
+    print(f'PASS os contract admission: {total} cases over {len(a.image)} images; card and bench contracts admitted and '
+          'recorded, every named term refused with its detail and no lifetime, the stale-contract details after an '
+          'admission, the result magic and the power policy')
+
+
+if __name__ == '__main__':
+    main()

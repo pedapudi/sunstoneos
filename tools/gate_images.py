@@ -48,6 +48,11 @@ IMAGES = {
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
         '-DSUNSTONE_USB_HOST_DEVICES=127',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
+    # The OS image with the all-services application (apps/all-services), whose application reads the CPU clock line.
+    'os-all-services': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=all-services',
+    ], 'target': 'sunstone-a733-os-all-services', 'elf': 'sunstone-a733-os-all-services.elf'},
     'card-fel-recovery': {'configure': [
         '-DSUNSTONE_A733_CARD_FEL_RECOVERY=ON',
     ], 'target': 'a733-card-fel-recovery', 'elf': 'a733-card-fel-recovery.elf'},
