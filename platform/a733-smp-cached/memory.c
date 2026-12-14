@@ -7,6 +7,7 @@
 #if defined(SUNSTONE_A733_OS) && defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
 #include "umem.h"
 #include "umem_cpu.h"
+#include "sunstone_stack_callbacks.h"
 #include "app_region.h"
 #include "aarch64_device_memory.h"
 extern struct umem *os_large_umem(void);
@@ -428,13 +429,13 @@ int os_usb_memory_alias(uint64_t parent_base, uint64_t parent_bytes)
     uint64_t (*tables)[512] = (uint64_t (*)[512])(uintptr_t)(OS_KERNEL_TABLE_ALIAS_BASE + 2 * 4096);
     const struct umem_cpu_ops *cpu = &umem_cpu_el1;
     for (unsigned t = 0; t < A733_USB_MEMORY_ALIAS_TABLES; ++t)
-        for (unsigned p = 0; p < 512; ++p) cpu->store(cpu->ctx, &tables[t][p], 0);
-    cpu->dsb_ish(cpu->ctx);
+        for (unsigned p = 0; p < 512; ++p) SS_STACK_CALL(umem_cpu_ops.store, cpu->store)(cpu->ctx, &tables[t][p], 0);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
     for (uint64_t offset = A733_USB_MEMORY_DATA_OFFSET;
          offset < A733_USB_MEMORY_DATA_OFFSET + A733_USB_MEMORY_DATA_BYTES; offset += UMEM_PAGE)
-        cpu->tlbi_va_all_asids(cpu->ctx, A733_USB_MEMORY_ALIAS_BASE + offset);
-    cpu->dsb_ish(cpu->ctx);
-    cpu->isb(cpu->ctx);
+        SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, cpu->tlbi_va_all_asids)(cpu->ctx, A733_USB_MEMORY_ALIAS_BASE + offset);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
+    SS_STACK_CALL(umem_cpu_ops.isb, cpu->isb)(cpu->ctx);
     for (unsigned t = 0; t < A733_USB_MEMORY_ALIAS_TABLES; ++t)
         for (unsigned p = 0; p < 512; ++p) {
             uint64_t offset = (uint64_t)t * UMEM_CHUNK + (uint64_t)p * UMEM_PAGE;
@@ -442,10 +443,10 @@ int os_usb_memory_alias(uint64_t parent_base, uint64_t parent_bytes)
             if (offset >= A733_USB_MEMORY_DATA_OFFSET && offset < A733_USB_MEMORY_DATA_OFFSET + A733_USB_MEMORY_DATA_BYTES)
                 d = (parent_base + offset) | BIT(54) | BIT(53) | BIT(10) | (UINT64_C(3) << 8) |
                     (UINT64_C(3) << 6) | 8 | 3;
-            cpu->store(cpu->ctx, &tables[t][p], d);
+            SS_STACK_CALL(umem_cpu_ops.store, cpu->store)(cpu->ctx, &tables[t][p], d);
         }
-    cpu->dsb_ish(cpu->ctx);
-    cpu->isb(cpu->ctx);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
+    SS_STACK_CALL(umem_cpu_ops.isb, cpu->isb)(cpu->ctx);
     bound_base = parent_base; bound_bytes = parent_bytes;
     return 1;
 }
