@@ -264,10 +264,10 @@ IMAGES = {
         'sunstone-a733-monitor', 'sunstone-a733-pcie', 'sunstone-a733-pcie-nvme',
         'sunstone-a733-pcie-test', 'sunstone-a733-pwm', 'sunstone-a733-rtc', 'sunstone-a733-spi', 'sunstone-a733-thermal',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
-    # the image that links the services a core option selects: the invalidation task and the write-capable SD0 owner,
-    # whose deadline owners checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.
+    # the image that links the services a core option selects: the invalidation task, whose deadline owners
+    # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.
     'os-deadline-owners': {'configure': [
-        '-DSUNSTONE_TLBI_ISSUER=1', '-DSUNSTONE_A733_OS_SD_WRITE=ON',
+        '-DSUNSTONE_TLBI_ISSUER=1',
         '-DSUNSTONE_APPLICATION=storage-write-test',
     ], 'target': 'sunstone-a733-os-storage-write-test', 'elf': 'sunstone-a733-os-storage-write-test.elf'},
     # the returning scanning radio image
@@ -285,7 +285,6 @@ IMAGES = {
     'ret-ssh-shell': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=ssh-shell',
-        '-DSUNSTONE_A733_OS_SD_WRITE=ON',
     ], 'target': 'sunstone-a733-os-ssh-shell', 'elf': 'sunstone-a733-os-ssh-shell.elf'},
 }
 for profile in ('ret-gpu', 'ret-ssh-shell', 'ret-latency', 'ret-vdec', 'ret-h264-decode', 'ret-hevc-decode',

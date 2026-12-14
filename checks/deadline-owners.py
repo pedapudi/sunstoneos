@@ -86,8 +86,8 @@ REGISTER = ('sunstone_deadline_register', 'sunstone_deadline_register_index')
 # The roots of the terms outside the start list.
 APPLICATION_ROOT = 'os_application_prepare'
 BOARD_ROOT = 'a733_smp_diagnostic_start'
-# Creations that belong to a term of their own wherever they are reached: the large-region loader, which registers only
-# through the read-only SD0 binding (apps/os/large_sd.c, OS_LARGE_SD_DEADLINES).
+# Creations that belong to a term of their own wherever they are reached: the large-region loader, which reads through
+# the SD0 owner (apps/os/sd_owner.c, the sd row) and so registers no deadline owner of its own.
 SHARED_ENTRIES = {'large_load.c:loader': 'large-sd'}
 # The latency diagnostic's precise mode (apps/latency/workload.c, OS_LATENCY_DEADLINES): its own term, whose limit is
 # OS_LATENCY_PRECISE_OWNERS. latency_workload_init is reached from the application's init hook through a pointer.

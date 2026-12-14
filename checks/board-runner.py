@@ -582,7 +582,7 @@ def card_recovery_cases(out,image=None):
     else:raise AssertionError('--marker-clear-test admitted without approval')
     args.marker_clear_test=False;args.approved_by='coordinator'
     passed('marker-clear-test-requires-coordinator-approval')
-    with patch.object(images,'load',return_value=types.SimpleNamespace(classify=lambda _: 'write-capable')):
+    with patch.object(images,'load',return_value=types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _: 'write-capable')):
         try:images.policy(info,args)
         except ValueError:pass
         else:raise AssertionError('Card recovery SD core accepted')
@@ -760,7 +760,7 @@ def resident_cases(out):
     info={'generic':True,'symbols':{'os_resident_test_profile':(0,24)},'descriptor':{}}
     args.kind='cpu-return'
     marker=struct.pack('<3Q',0x3154534554525353,2,0x6004)
-    bounds=types.SimpleNamespace(classify=lambda _: 'read-only')
+    bounds=types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _: 'read-only')
     with patch.object(images, 'symbol_bytes', return_value=marker), patch.object(images, 'load', return_value=bounds):
         images.policy(info,args)
         assert args.approved_by is None
@@ -1185,13 +1185,13 @@ def boot_once_cases(out):
             else:raise AssertionError(('--boot-once-slot admitted',lifetime,approved))
         args.lifetime,args.approved_by='resident','coordinator'
         real_load=images.load
-        with patch.object(images,'load',lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+        with patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             images.policy(info,args)
     # Without the stop-on-finish profile a resident boot-once run needs a slot session that bounds the application's run.
     plain={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
     for run_us,admitted in ((None,False),(0,False),(600_000_000,True)):
         with patch.object(images,'boot_once_slot',return_value=dict(slot,run_us=run_us)),\
-             patch.object(images,'load',lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+             patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             try:images.policy(plain,args)
             except ValueError as error:assert not admitted and 'bounds the application' in str(error),(run_us,error)
             else:assert admitted,('an unbounded resident session admitted',run_us)
@@ -1199,7 +1199,7 @@ def boot_once_cases(out):
     for slot_path,measured in ((None,None),(out/'slot.json','os')):
         args.boot_once_slot,args.boot_once_measure,args.usb0_run=slot_path,measured,['info']
         with patch.object(images,'boot_once_slot',return_value=slot),patch.object(images,'symbol_bytes',return_value=profile),\
-             patch.object(images,'load',lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+             patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             try:images.policy(info,args)
             except ValueError as error:assert '--usb0-run' in str(error),error
             else:raise AssertionError(('--usb0-run admitted',slot_path,measured))

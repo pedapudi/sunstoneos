@@ -52,6 +52,8 @@ REMOVED = {
     'SUNSTONE_A733_OS_GPU': 'every OS image links the GPU queue; the session\'s gpu device grants it',
     'SUNSTONE_A733_OS_DMA': 'every OS image links the RAM-copy service; the session\'s DMA record grants it '
                             '(os_granted(OS_GRANT_DMA))',
+    'SUNSTONE_A733_OS_SD_WRITE': 'every OS image links the SD0 owner and its bounded writer; the session\'s card-write grant '
+                                 '(SS_DEVICE_CARD_WRITE) enables writes within the bounds that are its first input',
 }
 # Uses that stay on purpose: (tree-relative path, option) -> reason.
 ALLOWED = {
@@ -62,6 +64,8 @@ ALLOWED = {
     ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_CLASSIC_PROFILES'):
         'drops the entry from a build directory configured before the removal',
     ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_GPU'):
+        'drops the entry from a build directory configured before the removal',
+    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_SD_WRITE'):
         'drops the entry from a build directory configured before the removal',
     ('tools/host_admission.py', 'SUNSTONE_A733_OS_CPU_RETURN'):
         'builds the admission harness of an image built before the removal from that image\'s own flags',

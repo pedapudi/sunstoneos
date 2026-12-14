@@ -94,8 +94,8 @@ must not be used for keys.
   (`include/fat32_dir.h`) walk a directory's entries and give each one's long name, size and type, and `ss_opendir`
   and `ss_readdir` give them to callers of the file calls; the caller holds the listing's position, so a listing takes
   no descriptor.
-- **The SD owner** (`apps/os/sd_owner.c`) is a service task, woken by INTID 193 on core 0, and exists only in images
-  built with `SUNSTONE_A733_OS_SD_WRITE` (`cmake/sunstone-os-core.cmake:5`). One task writes a volume; a second
+- **The SD owner** (`apps/os/sd_owner.c`) is a service task, woken by INTID 193 on core 0, in every OS image; it
+  writes only in a session that grants card writes (`SS_DEVICE_CARD_WRITE`, docs/sd-card.md section 9). One task writes a volume; a second
   writer's request is refused (`docs/sd-card.md:250`). Writes stay inside the data partition named by a bounds record
   that the runner delivers, and each written card needs the coordinator's approval (`docs/sd-card.md:189-197`).
 

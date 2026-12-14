@@ -72,7 +72,7 @@ def run(command, stage, *, output=None, env=None):
 
 
 @contextmanager
-def bench_image(image, writable):
+def bench_image(image):
     if image is not None:
         yield image.resolve(strict=True)
         return
@@ -81,10 +81,10 @@ def bench_image(image, writable):
     # Two ports can submit together without rebuilding an image in use.
     with (BUILD / 'bench-build.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        build = BUILD / ('bench-settings' if writable else 'bench-image')
+        # One image for both: a session that grants card writes makes its card files writable.
+        build = BUILD / 'bench-image'
         run(tool('configure.py', ROOT, build, '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-                 '-DSUNSTONE_APPLICATION=ssh-shell',
-                 f'-DSUNSTONE_A733_OS_SD_WRITE={"ON" if writable else "OFF"}'),
+                 '-DSUNSTONE_APPLICATION=ssh-shell'),
             'Configuring the shell image', output=sys.stderr)
         llvm = CACHE / 'host/usr/lib/llvm-21/bin'
         env = dict(os.environ, PATH=str(llvm) + os.pathsep + os.environ.get('PATH', ''))
@@ -150,7 +150,7 @@ def submit(image, args, authorized, seconds):
         desc.write_text(json.dumps({'image_sha256': digest,
                                    'storage_scratch': {'card_cid': cid, 'partition': partition}}) + '\n')
         inputs = ['--input', bounds, *inputs]
-        devices = ['--device', 'radio', '--device', 'bluetooth', '--device-profile', 'radio-scan']
+        devices = ['--device', 'radio', '--device', 'bluetooth', '--device', 'card-write', '--device-profile', 'radio-scan']
         plan.extend(('--storage-write', '--approved-by', 'coordinator', '--descriptor', str(desc),
                      *map(str, inputs)))
     run(tool('session.py', 'build', image, '--out', work / 'session', *inputs, *devices,
@@ -185,7 +185,7 @@ def ssh(args):
     # Validate the session's supported bound before starting a build.
     seconds = args.minutes * 60
     derive((STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS) * US, RETURN_SECONDS * US)
-    with bench_image(args.image, args.scratch_card) as image:
+    with bench_image(args.image) as image:
         entry = submit(image, args, authorized, seconds)
     print(f'Queued run {entry.id} on port {args.port}. Waiting for its SSH service.', file=sys.stderr)
     board = entry.discover(args.wait)

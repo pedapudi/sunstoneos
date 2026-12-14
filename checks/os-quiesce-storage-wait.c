@@ -11,7 +11,6 @@
 #include "storage_wait.h"
 #include "sd_note.h"
 #include "sd_hw.h"
-#define OS_SD_WRITE 1
 #define SUNSTONE_DEADLINE_NOTIFIED 1
 #define DIAGP(stage,detail) ((void)(stage),(void)(detail),(const void *)0)
 #define PLAT(r) (r)
@@ -161,9 +160,11 @@ int main(int argc,char **argv)
     else if(scenario==12){assert(!reentry_close());assert(close_calls==1&&retained==1&&clock_us==1000);}
     else if(scenario==13){assert(!pmic_wait());assert(!polls&&sleeps==1);}
     else if(scenario==6||scenario==7){
-        descriptor_lease.pool=(uintptr_t)&descriptor_pool;close_owner();
-        if(scenario==6){assert(retained==1&&!released&&opened&&!close_proven&&clock_us==1000);}
-        else {assert(!retained&&released==1&&!opened&&close_proven);}
+        /* A close that the controller did not prove keeps the buffers and descriptors that DMA may still use. */
+        static uint8_t buffer;
+        buffers=&buffer;descriptor_lease.pool=(uintptr_t)&descriptor_pool;close_owner();
+        if(scenario==6){assert(retained==1&&!released&&opened&&!close_proven&&clock_us==1000&&buffers==&buffer&&descriptor_lease.pool);}
+        else {assert(!retained&&released==1&&!opened&&close_proven&&!buffers&&!descriptor_lease.pool);}
     } else if(scenario==10){assert(!recover_blocking());assert(recoveries==1&&polls==0);}
     else {
         uint32_t unit=0;

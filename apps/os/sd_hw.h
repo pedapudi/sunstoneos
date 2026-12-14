@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_OS_SD_HW_H
 #define SUNSTONE_OS_SD_HW_H
-/* The SD0 hardware operations of a write-capable OS image (OS_SD_WRITE). apps/os/large_sd.c builds the platform once
+/* The SD0 hardware operations of the OS image. apps/os/large_sd.c builds the platform once
  * and owns its state; apps/os/sd_owner.c runs the single owner task that calls these. Every function must run in the
  * task that called os_sd_open_owner(), which the native adapter requires. */
 #include <stddef.h>
@@ -120,7 +120,7 @@ const struct os_sd_hw *os_sd_open_owner(void);
 void os_sd_close_owner(void);
 /* Owner-only update after a write advances or enters bounded recovery. */
 void os_sd_write_progress(uint64_t allowance_us);
-/* The read-only open and close under their write-image names (large_sd.c). */
+/* The binding's open and close, which the owner runs (large_sd.c). */
 const struct os_large_device *os_sd_open_owner_device(void);
 void os_sd_close_owner_device(void);
 #endif

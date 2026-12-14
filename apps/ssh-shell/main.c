@@ -9,11 +9,11 @@
  * rings (include/sunstone_ssh.h ss_ssh_accept), and exits with STATUS (0 without one) once its input has ended and its
  * output has left; at an interrupt it exits with 130, as a shell's command does at SIGINT.
  *
- * Built with SUNSTONE_A733_OS_SD_WRITE (SSH_SHELL_FILES), it links the storage service, which mounts the card's FAT32
- * data partition when the OS starts under the session's first input, the card's write bounds; the SSH service uses
- * that volume for SFTP and the shell's file commands. If there is a second input it provides authorized_keys for the
- * test; with only the write bounds the service reads its host key and authorized_keys from the card. The volume is
- * unmounted when the application finishes (ss_finish). */
+ * It links the storage service, which mounts the card's FAT32 data partition when the OS starts: writable under the
+ * session's card-write grant (SS_DEVICE_CARD_WRITE), whose bounds are then the session's first input, and read-only
+ * without it. The SSH service uses that volume for SFTP and the shell's file commands. If there is an input after the
+ * bounds it provides authorized_keys for the test; without one the service reads its host key and authorized_keys from
+ * the card. The volume is unmounted when the application finishes (ss_finish). */
 #include "a733_counter_time.h"
 #include "sunstone_app.h"
 #include "sunstone_task_capacity.h"
@@ -21,9 +21,7 @@
 #ifdef SUNSTONE_SYSINFO
 #include "sunstone_obs.h"
 #endif
-#ifdef SSH_SHELL_FILES
 #include "sunstone_storage.h"
-#endif
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdbool.h>
@@ -63,19 +61,15 @@ struct ssh_shell_result {
 _Static_assert(sizeof(struct ssh_shell_result) == 44, "ssh-shell result, within the session's default 48 result bytes");
 
 enum shell_command { RELAY,
-#ifdef SSH_SHELL_FILES
     WIFI, HOSTNAME,
     BLUETOOTH,
-#endif
 };
 static const struct ss_ssh_command commands[] = {
     [RELAY] = {.name="relay", .help="copy input to output in the application; exit with STATUS"},
-#ifdef SSH_SHELL_FILES
     [WIFI] = {.name="wifi", .help="scan, join, forget or list Wi-Fi networks",
               .private_input_subcommand="join"},
     [HOSTNAME] = {.name="hostname", .help="show or change the board name"},
     [BLUETOOTH] = {.name="bt", .help="scan, pair, forget or list Bluetooth devices"},
-#endif
 };
 static struct ssh_shell_result result;
 static uint64_t relay_until;
@@ -167,11 +161,9 @@ static void relay_task(void *unused)
             ++result.runs;
             status = relay(run, argc > 1 ? atoi(argv[1]) & 255 : 0);
             break;
-#ifdef SSH_SHELL_FILES
         case WIFI: case HOSTNAME: case BLUETOOTH:
             status = ss_ssh_board_setting(run, argc, argv, relay_until);
             break;
-#endif
         }
         ss_ssh_exit(run, status);
     }
@@ -199,12 +191,9 @@ static void wait_station(uint64_t until, struct ss_radio_status *status, bool fi
 
 void ssh_shell_main(const struct ss_grant *grant)
 {
-    if (!grant || !grant->region_count) ss_fail(2);
-#ifdef SSH_SHELL_FILES
-    const unsigned keys = 1;
-#else
-    const unsigned keys = 0;
-#endif
+    if (!grant) ss_fail(2);
+    /* A session that grants card writes gives the card's write bounds as its first input. */
+    const unsigned keys = (grant->devices & SS_DEVICE_CARD_WRITE) ? 1 : 0;
     struct ss_ssh ssh = {.pending_opens = PENDING_OPENS,
                          .tcp_buffer_bytes = TCP_BUFFER_BYTES,
                          .commands = commands,
@@ -232,12 +221,10 @@ void ssh_shell_main(const struct ss_grant *grant)
     ssh.refresh_us = 250000;  /* the shell's requested four samples per second */
     publish_fixture();
 #endif
-#ifdef SSH_SHELL_FILES
     /* The storage service mounted the card under the session's first input, the write bounds, when the OS started. */
     result.storage = ss_storage_mounted();
     ssh.files = FILES;
     ssh.file_buffer_bytes = FILE_BUFFER_BYTES;
-#endif
     /* A resident session without a finish time serves until power-off: no deadline (sunstone_app.h). */
     const uint64_t until = grant->finish_by_us ? grant->finish_by_us : UINT64_MAX;
     relay_until = until;

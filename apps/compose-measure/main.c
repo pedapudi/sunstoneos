@@ -12,9 +12,10 @@
  *
  * The result holds counts and distributions only: a 10 s row of NPU jobs, HFP frames and losses, the thermal level and
  * the five temperatures; a histogram of job latency (256 bins an octave from 256 us to 1 s, 0.27 % wide); and the
- * session's longest gaps. An image built with COMPOSE_CARD links the storage service: mode CARD_WRITE also writes the
- * result to /compose-measure.bin, for a resident session whose result the runner does not read, and mode CARD_READ
- * returns that file. Inputs: in a card image the write bounds first (the storage service's), then the 32-byte
+ * session's longest gaps. The image links the storage service: mode CARD_WRITE also writes the result to
+ * /compose-measure.bin, for a resident session whose result the runner does not read, and mode CARD_READ returns that
+ * file. Inputs: in a session that grants card writes (SS_DEVICE_CARD_WRITE) the write bounds first (the storage
+ * service's), then the 32-byte
  * configuration, the graph pack and its input vectors (with the NPU; without MODE_NPU they start and close it with no job), and
  * last the peer's 20-byte record (with HFP; tools/bluetooth_hfp_peer.py publish_input). */
 #include "sunstone_app.h"
@@ -23,9 +24,7 @@
 #include "task.h"
 #include "vectors.h"
 #include <string.h>
-#ifdef COMPOSE_CARD
 #include "sunstone_storage.h"
-#endif
 
 void compose_measure_init(void);
 void compose_measure_main(const struct ss_grant *grant);
@@ -329,7 +328,6 @@ static void hfp_event(struct hfp *h, const struct ss_classic_event *event, unsig
     }
 }
 
-#ifdef COMPOSE_CARD
 static void card_write(void)
 {
     if (ss_storage_mounted() != 2) { stop(30, (uint32_t)ss_storage_mounted()); return; }
@@ -356,7 +354,6 @@ static void card_read(const struct ss_grant *grant, unsigned first)
     if (ss_file_close(fd) || got != (long)sizeof out) ss_fail_value(0xf33, (uint32_t)got);
     ss_finish(&out, sizeof out);
 }
-#endif
 
 void compose_measure_init(void)
 {
@@ -367,18 +364,13 @@ void compose_measure_init(void)
 
 void compose_measure_main(const struct ss_grant *grant)
 {
-#ifdef COMPOSE_CARD
-    const unsigned first = 1;
-#else
-    const unsigned first = 0;
-#endif
+    /* The card's write bounds come first in a session that grants card writes. */
+    const unsigned first = grant && (grant->devices & SS_DEVICE_CARD_WRITE) ? 1 : 0;
     if (!grant || grant->region_count <= first || grant->regions[first].bytes != sizeof(struct config)) ss_fail_value(0xf01, 0);
     const struct config *config = grant->regions[first].base;
     const unsigned mode = config->mode;
     if (config->magic != CONFIG_MAGIC) ss_fail_value(0xf01, 1);
-#ifdef COMPOSE_CARD
     if (mode == MODE_CARD_READ) card_read(grant, first);
-#endif
     const unsigned npu_on = mode & MODE_NPU, hfp_on = (mode & MODE_HFP) != 0;
     /* The graph pack and vectors may come without MODE_NPU: the NPU then starts and closes with no job (mode HFP's
      * baseline), since a returning session retires only an NPU that started. */
@@ -387,9 +379,7 @@ void compose_measure_main(const struct ss_grant *grant)
     if ((mode & ~(MODE_NPU | MODE_HFP | MODE_CARD_WRITE)) || !(mode & (MODE_NPU | MODE_HFP)) || !config->seconds ||
         grant->region_count != regions || (hfp_on && !(grant->devices & SS_DEVICE_BLUETOOTH)) ||
         (hfp_on && !config->segment_ms)) ss_fail_value(0xf01, 2);
-#ifndef COMPOSE_CARD
-    if (mode & MODE_CARD_WRITE) ss_fail_value(0xf01, 3);
-#endif
+    if ((mode & MODE_CARD_WRITE) && !first) ss_fail_value(0xf01, 3);
     out.tag = TAG;
     out.version = 1;
     out.mode = mode;
@@ -486,8 +476,6 @@ void compose_measure_main(const struct ss_grant *grant)
                     out.disconnected != 1 || !out.segments || out.tone_failed))))
         stop(12, 0);
     out.elapsed_us = now() - started;
-#ifdef COMPOSE_CARD
     if (mode & MODE_CARD_WRITE) card_write();
-#endif
     ss_finish(&out, sizeof out);
 }

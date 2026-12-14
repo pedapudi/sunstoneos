@@ -482,7 +482,7 @@ def main():
     board_side_cases(wifi, work)
     card_check = work/'card-wifi'
     subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'include'),
-                    '-I', str(ROOT/'checks/deadline-host'), '-DSUNSTONE_A733_OS_SD_WRITE',
+                    '-I', str(ROOT/'checks/deadline-host'),
                     '-ffunction-sections', '-Wl,--gc-sections',
                     str(ROOT/'checks/card-wifi.c'), str(ROOT/'apps/os/wifi_card.c'),
                     str(ROOT/'apps/os/wifi-card-format.c'),

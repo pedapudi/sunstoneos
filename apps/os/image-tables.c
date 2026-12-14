@@ -160,9 +160,7 @@ extern void board_host_irq(void);
 #ifdef SUNSTONE_A733_HW_FACTS
 extern void os_hw_facts_irq(void);
 #endif
-#if defined(SUNSTONE_A733_OS_SD_WRITE) || defined(SUNSTONE_A733_OS_LARGE_SD)
 extern void os_sd_irq(void);
-#endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
 extern void os_radio_irq(void);
 #endif
@@ -183,9 +181,8 @@ const struct a733_irq_route a733_irq_routes[] = {
 #ifndef SUNSTONE_A733_HW_FACTS
     {97,OS_NPU_CORE,0xd8,os_npu_irq},
 #endif
-#if defined(SUNSTONE_A733_OS_SD_WRITE) || defined(SUNSTONE_A733_OS_LARGE_SD)
+    /* SMHC0, the microSD card's controller: its SD0 owner (apps/os/sd_owner.c) is in every image. */
     {193,0,0xd8,os_sd_irq},
-#endif
     /* UART1: the Bluetooth controller service's H4 port (apps/os/bluetooth.c). The service runs on the radio owner, so
      * the line goes to the radio owner's core (A733_SMP_NETWORK_CORE), and the handler's notification wakes its owner on
      * the same core. */

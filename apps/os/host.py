@@ -259,6 +259,9 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
         require(port and not reserved and any(address) and address != b'\xff' * 4 and address[0] != 127 and
                 not 224 <= address[0] <= 239, 'The time server extent names no unicast address and port.')
         require(devices & abi.DEVICES['radio'], 'A time server extent needs the radio device.')
+    # apps/os/session.c: the card-write grant names its bounds, the session's first input.
+    require(not devices & abi.DEVICES['card-write'] or INPUTS in extents,
+            'The card-write device needs the card\'s write bounds as the first input.')
     if identity is not None:
         require(digest.hex() == identity, 'Session image identity differs from the image build ID.')
     run = None

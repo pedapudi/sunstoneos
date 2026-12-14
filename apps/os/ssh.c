@@ -33,11 +33,9 @@
 #endif
 #include <errno.h>
 #include "monocypher.h"
-#ifdef SSH_FILES
 #include "storage.h"
 #include "ssh_files.h"
 #include "sunstone_fs.h"
-#endif
 #include <stdatomic.h>
 #include <string.h>
 
@@ -185,7 +183,6 @@ static int entropy(void *ctx,uint8_t out[32])
     ssh_drbg_generate(&ssh.drbg,out,32,NULL,0);
     return 1;
 }
-#ifdef SSH_FILES
 /* The card's login keys and host identity are read and written on the storage worker, between its other requests. */
 struct login_request { const uint8_t **data; size_t *bytes; };
 static int login_run(struct ssh_files *f,void *context)
@@ -204,13 +201,10 @@ static int identity_run(struct ssh_files *f,void *context)
     struct identity_request *r=context;
     return ssh_files_identity(f,r->seed,r->writable);
 }
-#endif
 static int authorized_keys(void *ctx,const uint8_t **data,size_t *bytes)
 {
     (void)ctx;
-#ifdef SSH_FILES
     if(ssh.request.card_identity)return login_keys(data,bytes);
-#endif
     *data=ssh.keys;*bytes=ssh.keys_bytes;
     return 1;
 }
@@ -755,12 +749,10 @@ static int configure_commands(struct ssh_config *config)
         .app_pipe_alloc=SS_STACK_BIND(ssh_pipe.alloc, app_pipe_alloc),
         .app_pipe_release=SS_STACK_BIND(ssh_pipe.release, app_pipe_release),
         .wake_shell=SS_STACK_BIND(ssh_config.wake_shell, wake_service)};
-#ifdef SSH_FILES
     if (ssh.request.files) {
         config->fs = os_storage_file_system();
         config->files = os_storage_file_queue();
     }
-#endif
     return 1;
 }
 
@@ -803,18 +795,6 @@ static uint64_t restart_progress(struct conn *k,size_t waiting,bool ended)
     return UINT64_MAX;
 }
 
-/* The read-only loader closes the card before publishing the label. The
- * notification may also be a socket or entropy wake, so wait on the predicate. */
-#ifndef SSH_FILES
-static atomic_bool card_name_ready;
-void os_ssh_card_name_ready(const uint8_t *line, size_t bytes)
-{
-    (void)os_board_name_parse(ssh.name, line, bytes);
-    atomic_store_explicit(&card_name_ready, true, memory_order_release);
-    xTaskNotifyGive(owner);
-}
-#endif
-
 static void discover_ssh(void)
 {
     if (!ssh.name[0]) {
@@ -838,7 +818,6 @@ int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
     if (!name) return -EINVAL;
     char label[SS_BOARD_NAME_MAX + 1];
     if (requested) {
-#ifdef SSH_FILES
         size_t bytes = strlen(requested);
         if (!bytes || bytes > SS_BOARD_NAME_MAX || requested[bytes - 1] == '\n' ||
             !os_board_name_parse(label, (const uint8_t *)requested, bytes)) return -EINVAL;
@@ -854,9 +833,6 @@ int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
         rc = os_storage_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", label, bytes + 1);
         if (rc < 0) return rc;
         label[bytes] = 0;
-#else
-        return -EROFS;
-#endif
     }
     struct sunstone_net_call call = { .op = SUNSTONE_NET_CALL_SSH_HOSTNAME,
         .task = xTaskGetCurrentTaskHandle(), .name = requested ? label : NULL, .hostname = name };
@@ -940,7 +916,6 @@ static void task(void *unused)
     ssh.keys=ssh.keys_bytes?zalloc(NULL,ssh.keys_bytes):NULL;
     ssh.answer=ssh.keys||!ssh.keys_bytes;
     if(ssh.keys)memcpy(ssh.keys,ssh.request.authorized_keys,ssh.keys_bytes);
-#ifdef SSH_FILES
     /* The storage service mounted the card when the OS started; SSH uses the volume and does not own it. Without a
      * volume the service serves no files, unless its identity lives on the card. */
     const int storage=ssh.answer&&ssh.request.files?os_storage_mounted():0;
@@ -962,7 +937,6 @@ static void task(void *unused)
             if(rc<0)ssh.answer=-(int)(7u<<8|((unsigned)-rc&255u));
         }
     }
-#endif
     struct ssh_config config;
     if(ssh.answer==1)ssh.answer=configure_commands(&config);
 #ifdef SUNSTONE_MICROPYTHON
@@ -976,25 +950,6 @@ static void task(void *unused)
     if(ssh.answer!=1)park();
 
     if(!ssh.request.card_identity&&!start_generator())park();
-#ifndef SSH_FILES
-    SS_STACK_TARGET(ssh_fs.open, 0);
-    SS_STACK_TARGET(ssh_fs.read, 0);
-    SS_STACK_TARGET(ssh_fs.write, 0);
-    SS_STACK_TARGET(ssh_fs.close, 0);
-    SS_STACK_TARGET(ssh_fs.stat, 0);
-    SS_STACK_TARGET(ssh_fs.fstat, 0);
-    SS_STACK_TARGET(ssh_fs.opendir, 0);
-    SS_STACK_TARGET(ssh_fs.readdir, 0);
-    SS_STACK_TARGET(ssh_fs.closedir, 0);
-    SS_STACK_TARGET(ssh_fs.remove, 0);
-    SS_STACK_TARGET(ssh_fs.mkdir, 0);
-    SS_STACK_TARGET(ssh_fs.rmdir, 0);
-    SS_STACK_TARGET(ssh_fs.rename, 0);
-    SS_STACK_TARGET(ssh_file_ops.submit, 0);
-    SS_STACK_TARGET(ssh_file_ops.poll, 0);
-    SS_STACK_TARGET(ssh_file_ops.cancel, 0);
-    SS_STACK_TARGET(ssh_file_ops.abandon, 0);
-#endif
     SS_STACK_TABLE(ssh_env.alloc, os_ssh_environment, alloc);
     SS_STACK_TABLE(ssh_env.release, os_ssh_environment, release);
     SS_STACK_TABLE(ssh_env.entropy, os_ssh_environment, entropy);
@@ -1012,9 +967,6 @@ static void task(void *unused)
     if(ssh.listen.result!=1)park();
     os_log_milestone("SSH listening");
     ss_sock_attach(&ssh.listener,ssh.listen.shared,ssh.listen.tx,ssh.listen.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),ssh.listen.sock);
-#ifndef SSH_FILES
-    while (!atomic_load_explicit(&card_name_ready, memory_order_acquire)) sleep_or_stop();
-#endif
     discover_ssh();
 
     for(;;){
@@ -1111,9 +1063,6 @@ int ss_ssh_serve(const struct ss_ssh *config)
        (config->authorized_keys_bytes&&!config->authorized_keys)||
        (config->finish_on_logout&&!ss_grant()->finish_by_us)||
        (config->command_count&&!config->commands)||config->command_count>SIZE_MAX/sizeof(struct app_command)||
-#ifndef SSH_FILES
-       config->files||
-#endif
 #ifndef SUNSTONE_MICROPYTHON
        config->python_heap_bytes||
 #endif

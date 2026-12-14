@@ -27,7 +27,7 @@ def main():
     helpers+='static volatile enum sunxi_mmc_wait last_hint;\nstatic _Atomic uint64_t recheck_count,sleep_us,sleep_count;\n'
     helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_operations','drive_platform','sd_poll','async_poll','hw_wait_async','hw_write_piece','hw_allocation_unit'])
     start=source.index('/* Restore the clock, the pins and the rail when the last region has loaded. */')
-    start=source.index('#endif\n{',start)+len('#endif\n');depth,end=1,start+1
+    start=source.index('void os_sd_close_owner_device(void)\n{',start)+len('void os_sd_close_owner_device(void)\n');depth,end=1,start+1
     while depth:depth+=(source[end]=='{')-(source[end]=='}');end+=1
     helpers+='\nstatic void close_owner(void)\n'+source[start:end]
     a=source.index('/* Identification polls for up to a millisecond')
@@ -38,7 +38,7 @@ def main():
     helpers+='\nstatic const void *reentry_close(void) {\n'+source[a:b]+'return (const void *)1;}\n'
     pauses=source.index('#define PMIC_PAUSES ');helpers+='\n'+source[pauses:source.index('\n',pauses)]+'\n'
     a=source.index('    for (unsigned waited = 0;');b=source.index('    struct device_memory_extent extent;',a)
-    helpers+='\nstatic const void *pmic_wait(void) {\n#ifdef OS_SD_WRITE\n'+source[a:b]+'return (const void *)1;}\n'
+    helpers+='\nstatic const void *pmic_wait(void) {\n'+source[a:b]+'return (const void *)1;}\n'
     opening=owner_check.function(source,'os_sd_open_owner')
     assert opening.index('sunstone_deadline_register()')<opening.index('os_sd_open_owner_device()')
     def run(name,text):
@@ -62,9 +62,12 @@ def main():
         'retry-after-return':helpers.replace('if(sd_closing())return 0;',''),
         'poll-after-expiry':helpers.replace('if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}',''),
         'unknown-deadline':helpers.replace('if(sd_closing()&&!os_stop_deadline_us())return 0;',''),
+        # The close polls past its deadline, or frees the buffers before the controller proved them closed.
+        'close-poll-after-deadline':helpers.replace('if(!sd_time_left(deadline)){r=A733_MMC_ERROR;break;}',''),
+        'close-clears-unproven-buffer':helpers.replace('if (r != A733_MMC_CLOSED) {','if (r != A733_MMC_CLOSED) {buffers=NULL;'),
     }
     for name,text in mutations.items():assert not run(name,text)[0],name
-    print('PASS 17 native storage wait cases and 4 deadline/admission mutants; hardware is modeled')
+    print('PASS 17 native storage wait cases and %d deadline/admission/close mutants; hardware is modeled' % len(mutations))
     spec=importlib.util.spec_from_file_location('lock_check',ROOT/'checks/platform-lock-step.py')
     lock_check=importlib.util.module_from_spec(spec);spec.loader.exec_module(lock_check)
     locks=(ROOT/'platform/a733/shared_locks.c').read_text()

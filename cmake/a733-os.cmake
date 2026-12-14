@@ -208,36 +208,28 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
     message(FATAL_ERROR "bluetooth-check needs the Bluetooth measurement")
   endif()
   set(bluetooth_check_dir "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check")
-  set(ble_hid_bond_disk "${bluetooth_check_dir}/bond_disk.c")
-  if(SUNSTONE_A733_OS_SD_WRITE)
-    set(ble_hid_bond_disk "${bluetooth_check_dir}/bond_card.c")
-  endif()
   add_sunstone_application(bluetooth-check
     SOURCES "${bluetooth_check_dir}/main.c" "${bluetooth_check_dir}/le.c" "${bluetooth_check_dir}/peripheral.c"
             "${bluetooth_check_dir}/hid.c" "${bluetooth_check_dir}/le_links.c"
             "${bluetooth_check_dir}/classic.c" "${bluetooth_check_dir}/classic_audio.c"
-            "${bluetooth_check_dir}/classic_hfp.c" "${ble_hid_bond_disk}"
+            "${bluetooth_check_dir}/classic_hfp.c" "${bluetooth_check_dir}/bond_disk.c"
+            "${bluetooth_check_dir}/bond_card.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
-  target_compile_definitions(bluetooth-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1
-    "$<$<BOOL:${SUNSTONE_A733_OS_SD_WRITE}>:BLUETOOTH_HID_CARD_BONDS=1>")
+  target_compile_definitions(bluetooth-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
-  # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,
-  # it links the storage service and serves the card's files too (stage 5): the session's first input is then the card's
-  # write bounds, which the runner admits with the coordinator's approval record (tools/storage_bounds.py).
+  # while the SSH service serves; built like radio-scan, with the SSH service and the storage service linked, so it serves
+  # the card's files too (stage 5). A session that grants card writes gives the card's write bounds as its first input,
+  # which the runner admits with the coordinator's approval record (tools/storage_bounds.py); without the grant the
+  # card's files are read-only.
   if(NOT TARGET sunstone-a733-os-ssh)
     message(FATAL_ERROR "ssh-shell needs Monocypher (tools/fetch-sources.py monocypher)")
   endif()
-  set(ssh_shell_libraries sunstone-a733-os-ssh sunstone-a733-os-sd)
-  if(SUNSTONE_A733_OS_SD_WRITE)
-    set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c" PROPERTIES COMPILE_DEFINITIONS SSH_SHELL_FILES=1)
-    list(APPEND ssh_shell_libraries sunstone-a733-os-storage)
-  endif()
   add_sunstone_application(ssh-shell
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c"
-    LIBRARIES ${ssh_shell_libraries})
+    LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-storage)
   add_sunstone_image(sunstone-a733-os-ssh-shell LIFETIME ${os_lifetime} APPLICATION ssh-shell)
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
@@ -252,8 +244,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
   option(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ "Fail the application after the card file listed in the session passes its digest check" OFF)
   option(SUNSTONE_LARGE_REGION_SHORT_READ "Read the card file listed in the session and report SD waits" OFF)
-  if(SUNSTONE_LARGE_REGION_SHORT_READ AND (SUNSTONE_LARGE_REGION_FAIL_AFTER_READ OR SUNSTONE_A733_OS_SD_WRITE))
-    message(FATAL_ERROR "The short read requires read-only storage and the normal application result")
+  if(SUNSTONE_LARGE_REGION_SHORT_READ AND SUNSTONE_LARGE_REGION_FAIL_AFTER_READ)
+    message(FATAL_ERROR "The short read requires the normal application result")
   endif()
   if(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ)
     set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/failure.c")
@@ -322,11 +314,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-6g")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c")
   add_sunstone_image(sunstone-a733-os-large-6g LIFETIME ${os_lifetime} APPLICATION large-6g)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
-  # Creates the region test file through the FAT32 write service; the image is write-capable, so the runner needs the
+  # Creates the region test file through the FAT32 write service; its session grants card writes, so the runner needs the
   # coordinator's approval record for its bounds (tools/storage_bounds.py).
-  if(NOT SUNSTONE_A733_OS_SD_WRITE)
-    message(FATAL_ERROR "storage-write-test needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
-  endif()
   add_sunstone_application(storage-write
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S"
@@ -334,20 +323,15 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
   add_sunstone_image(sunstone-a733-os-storage-write-test LIFETIME ${os_lifetime} APPLICATION storage-write)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
   # The storage service as an application without a network sees it (apps/storage-check/main.c): a boot count on the
-  # card, read and rewritten each session. Write-capable, so the runner needs the coordinator's approval record.
-  if(NOT SUNSTONE_A733_OS_SD_WRITE)
-    message(FATAL_ERROR "storage-check needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
-  endif()
+  # card, read and rewritten each session. Its session grants card writes, so the runner needs the coordinator's approval
+  # record.
   add_sunstone_application(storage-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-check/main.c"
     LIBRARIES sunstone-a733-os-storage)
   add_sunstone_image(sunstone-a733-os-storage-check LIFETIME ${os_lifetime} APPLICATION storage-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
-  # Qualifies the SDK file API (include/sunstone_fs.h) on the card; write-capable like storage-write-test, so the runner needs
-  # the coordinator's approval record for its bounds.
-  if(NOT SUNSTONE_A733_OS_SD_WRITE)
-    message(FATAL_ERROR "storage-fs-test needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
-  endif()
+  # Qualifies the SDK file API (include/sunstone_fs.h) on the card; its session grants card writes like storage-write-test's,
+  # so the runner needs the coordinator's approval record for its bounds.
   add_sunstone_application(storage-fs
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/qualify.c"
