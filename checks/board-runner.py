@@ -2,8 +2,7 @@
 """Exercise tools/board.py with a fake FEL and board; no USB access.
 
 The model covers ownership, transfers, WDT recovery and the durable queue.
-Optional --hello prepares a real generic CPU-return ELF without a board; the generic-npu group also takes
---npu-image, a generic ELF whose application declares the NPU.
+Optional --hello prepares a real OS ELF for the bench without a board (the offline group).
 """
 import argparse
 import contextlib
@@ -447,7 +446,7 @@ class Model:
         self.clock+=hashed/(0.2e6 if self.variant=='digest-slow' else self.digest_rate)
 
 
-def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=False,recovery=False,entry=1,configure=None,
+def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=False,entry=1,configure=None,
               verify=None,uploads=None,setup=None,helper=False):
     root.mkdir()
     args=arguments(root, development=resident or recovery)
@@ -499,7 +498,6 @@ def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=Fals
                     profile={'version':5,'gate_address':0x52000,'gate_bytes':len(CARD_GATE),'gate_watchdog':0xb1,'rtc_stage':0x0c02,
                              'request_record':0x4800,'entry':entry,'gate_sha256':images.hashlib.sha256(CARD_GATE).hexdigest()},
                     watchdog={'mode':0x41,'gate_mode':0xb1,'session_seconds':60})
-            if grant!='absent':plan['cpu_grant_raises']=grant
             return plan
         def capture(self,plan):
             if recovery:return super().capture(plan)
@@ -774,116 +772,60 @@ def resident_cases(out):
             except ValueError:pass
             else:raise AssertionError(('resident policy accepted',name))
             setattr(args,name,saved)
-        with patch.object(images, 'symbol_bytes', return_value=marker[:-1]+b'\x01'):
-            try:images.policy(info,args)
-            except ValueError:pass
-            else:raise AssertionError('resident marker mismatch accepted')
     assert 'lifetime' in board.FROZEN_OPTIONS
     job={'image':str(args.image),'directory':str(root),'options':{'lifetime':'resident'}}
     command=board.Queue.runner_command(job,'3-1')
     assert command[command.index('--lifetime')+1]=='resident'
-    passed('resident-policy-without-power-approval-marker-development-and-frozen-selection')
+    passed('resident-policy-without-power-approval-development-and-frozen-selection')
 
 
-def resident_launcher_cases(out):
-    """Run the real SRAM launcher instructions against the native resident contract."""
+def bench_launcher_cases(out):
+    """Run the real OS bench launcher (apps/os/bench-launch.c with platform/a733-smp-observe/launch.S) on the contract
+    the runner uploads (tools/board_images.py contract_bytes), under the WDT0 the runner armed."""
     import sram_launcher
-    admission=images.load('runner_test_admission',ROOT/'tools/host_admission.py')
-    producer=images.load('runner_test_request',ROOT/'apps/board/prepare.py')
-    session=bytearray(904)
-    struct.pack_into('<6Q',session,0,0x4153373342535332,2,592,1,2,3)
-    identity=bytes(range(32));address=0x41001000
-    request, contract=producer.request_bytes(address,identity,1,2,3,session)
-    request=struct.pack('<Q',0x415337334f534c31)+request[8:]
-    contract=bytearray(contract);struct.pack_into('<Q',contract,184,len(session))
-    for lifetime, magic, mode in (('returning',0x415337334f544331,0xb1),('resident',0x415337334f524331,0x41)):
-        root=out/('launcher-'+lifetime);root.mkdir()
-        images.launcher(root,len(session),mode,60,magic=magic)
-        launch=sram_launcher.execute([(address,identity)],(root/'launch.bin').read_bytes(),request,contract,session,
-                                     magic,224,lifetime,watchdog=(mode,1,2),resident=lifetime=='resident')
-        assert launch.stop==['handoff'] and launch.report[0]==12 and launch.session_intact and launch.canary_intact
-        expected,_=admission.completed_contract(contract,60,magic,launch.ticks[0])
-        assert launch.published==expected[:224],(lifetime,launch.published.hex(),expected[:224].hex())
-        assert launch.writes==([(0x0205000c,0x14af)] if lifetime=='resident' else [])+[
-            (sram_launcher.RVBAR,0x41000000),(sram_launcher.RVBAR+4,0)]
-        if lifetime=='resident':
-            assert launch.restart_ticks==[launch.ticks[0]]
-            restarted=launch.events.index(('write',0x0205000c))
-            assert launch.events[restarted+1:restarted+4]==[
-                ('read',sram_launcher.MODE),('read',sram_launcher.CONFIG),('read',0x02050018)]
-            assert struct.unpack_from('<2Q',launch.published,96)==((1<<64)-1,launch.ticks[0]+4*24000000)
-            assert struct.unpack_from('<3Q',launch.published,120)==(0x41,1,2)
-            assert not any(launch.published[144:176])
-            for bad in ((0xb1,1,2),(0x41,0x101,2),(0x41,1,0)):
-                try:sram_launcher.execute([(address,identity)],(root/'launch.bin').read_bytes(),request,contract,session,
-                                          magic,224,str(bad),watchdog=bad,resident=True)
-                except AssertionError as error:assert 'unexpectedly parked' in str(error),str(error)
-                else:raise AssertionError(('resident launcher admitted incorrect WDT',bad))
-            for flag in (sram_launcher.FLAG,0x070501c4,sram_launcher.ALT,0x07090108):
-                try:sram_launcher.execute([(address,identity)],(root/'launch.bin').read_bytes(),request,contract,session,
-                                          magic,224,hex(flag),watchdog=(mode,1,2),resident=True,registers={flag:1})
-                except AssertionError as error:assert 'unexpectedly parked' in str(error),str(error)
-                else:raise AssertionError(('resident launcher admitted active redirect or FEL flag',flag))
-        passed('real-'+lifetime+'-launcher-contract-and-watchdog')
-    for profile in (struct.pack('<3Q',1,0,3),struct.pack('<Q',1)):
-        try:admission.contract_magic(profile,'resident')
-        except ValueError:pass
-        else:raise AssertionError('a linked profile without resident authority was admitted')
-    passed('resident-contract-selection-refuses-unlinked-lifetime')
-    nonzero=bytearray(contract);struct.pack_into('<Q',nonzero,120,0x41)
-    try:admission.completed_contract(nonzero,60,0x415337334f524331)
-    except ValueError:pass
-    else:raise AssertionError('host completion concealed a nonzero initial watchdog field')
-    passed('resident-preflight-refuses-prepopulated-watchdog-fields')
-
-
-def resident_image_case(out, image, template):
-    """Prepare the real bounded resident ELF and execute its own native admission."""
-    root=out/'resident-image';root.mkdir()
-    args=arguments(root,'--lifetime','resident','--template',str(template),development=True)
-    args.image=image
-    info=images.inspect(image,'cpu-return')
-    words=images.offline_words()
-    assert words,'The native admission needs captured board words.'
-    results={}
-    for lifetime in ('resident','returning'):
-        args.lifetime=lifetime
-        plan=images.prepare(args,info,{'words':words},root/lifetime)
-        assert plan['host_admission'].get('admitted') is True,plan['host_admission']
-        assert plan['lifetime']==lifetime and plan['watchdog']['mode']==(0x41 if lifetime=='resident' else 0xb1)
-        results[lifetime]={'admission':plan['host_admission'],'watchdog':plan['watchdog'],
-                           'launcher_sha256':images.sha(root/lifetime/'launch.bin')}
-    board.save(root/'admission.json',{'physical_access':False,'coordinator_approval':False,
-        'scope':'Host fixture of approved arguments; no launch authorization.',
-        'image_sha256':images.sha(image),'lifetimes':results})
-    passed('real-resident-image-and-returning-native-admission')
+    header=(ROOT/'include/a733_board_application.h').read_text()
+    magic=int(re.search(r'#define A733_OS_CONTRACT_MAGIC UINT64_C\((0x[0-9a-f]+)\)',header).group(1),16)
+    startup=int(re.search(r'#define A733_BOARD_STARTUP_SECONDS (\d+)u',header).group(1))
+    root=out/'bench-launcher';root.mkdir()
+    code=images.launcher(root).read_bytes()
+    identity=bytes(range(32))
+    contract=images.contract_bytes(identity,5,7,9,0x44000000,34<<20)
+    assert struct.unpack_from('<4Q',contract,176)==(2,0x44000000,34<<20,0),'boot_source and the volume in reserved[0..2]'
+    def run(name,page=contract,watchdog=(0x41,1,2),registers=None):
+        return sram_launcher.execute([],code,b'',page,b'',magic,224,name,watchdog=watchdog,resident=True,registers=registers)
+    launch=run('bench')
+    assert launch.stop==['handoff'] and launch.report[0]==9 and launch.canary_intact,(launch.stop,launch.report[:2])
+    start=launch.ticks[0]
+    assert launch.restart_ticks==[start] and len(launch.ticks)==2
+    assert launch.writes==[(0x0205000c,0x14af),(sram_launcher.RVBAR,0x41000000),(sram_launcher.RVBAR+4,0)],launch.writes
+    restarted=launch.events.index(('write',0x0205000c))
+    assert launch.events[restarted+1:restarted+4]==[('read',sram_launcher.MODE),('read',sram_launcher.CONFIG),('read',0x02050018)]
+    hz=sram_launcher.COUNTER_HZ
+    expected=bytearray(contract[:224])
+    struct.pack_into('<Q',expected,0,magic)
+    struct.pack_into('<4Q',expected,80,start,start+startup*hz,(1<<64)-1,start+4*hz)
+    struct.pack_into('<3Q',expected,120,0x41,1,2)
+    assert launch.published==bytes(expected),(launch.published.hex(),bytes(expected).hex())
+    passed('bench-launcher-publishes-the-contract-and-restarts-wdt0')
+    refusals=[('wdt-'+hex(w[0])+'-'+hex(w[1])+'-'+hex(w[2]),contract,w,None) for w in ((0xb1,1,2),(0x41,0x101,2),(0x41,1,0),(0,0,0))]
+    refusals+=[('flag-'+hex(f),contract,(0x41,1,2),{f:1}) for f in (sram_launcher.FLAG,0x070501c4,sram_launcher.ALT,0x07090108)]
+    for name,offset,value in (('published',0,magic),('version',8,2),('bytes',16,232),('epoch',24,0),('generation',32,0),
+                              ('inverse',40,0),('armed',80,1),('mode',120,0x41),('fel',144,1),('card',176,1)):
+        page=bytearray(contract);struct.pack_into('<Q',page,offset,value)
+        refusals.append(('contract-'+name,bytes(page),(0x41,1,2),None))
+    for name,page,watchdog,registers in refusals:
+        try:run(name,page,watchdog,registers)
+        except AssertionError as error:assert 'unexpectedly parked' in str(error),(name,str(error))
+        else:raise AssertionError(('the bench launcher started the image',name))
+    passed('bench-launcher-parks-on-a-wrong-contract-watchdog-or-fel-word')
 
 
 def automatic_restore_cases(out):
-    """The runner restores the CPU rails after a session whose CPU clock grant admits a transition, unless the run opts
-    out with --no-restore-rails; the option, frozen in a queue entry, reaches the runner as given."""
-    # The grant fields the rule reads sit where the header puts them: the layout in tools/session.py, from which
-    # cpu_grant_raises takes its offsets, against offsetof in include/a733_cpu_clock.h.
-    layout=images.load('runner_grant_layout',ROOT/'tools/session.py')
-    probe=out/'grant-offsets.c'
-    probe.write_text('#include <stddef.h>\n#include "a733_cpu_clock.h"\n'+''.join(
-        '_Static_assert(offsetof(struct a733_cpu_clock_grant_record,%s)==%d,"%s");\n'%(name,layout.offset('cpu_grant',name),name)
-        for name in ('clusters','unused','perf'))+
-        '_Static_assert(sizeof(struct a733_cpu_clock_grant_record)==%d,"size");\n'%layout.LAYOUTS['cpu_grant'][1])
-    compiled=subprocess.run(['clang','-fsyntax-only','-Wall','-Werror','-I',str(ROOT/'include'),str(probe)],capture_output=True,text=True)
-    assert compiled.returncode==0,'the CPU grant layout in tools/session.py differs from include/a733_cpu_clock.h:\n'+compiled.stderr
-    record=bytearray(96)
-    struct.pack_into('<3Q',record,0,0x4153373343505531,1,96)
-    assert images.cpu_grant_raises(None) is False and images.cpu_grant_raises(bytes(record)) is False
-    assert images.cpu_grant_raises(bytes(95)) is None,'a record of another size is not read as granting nothing'
-    for clusters,raises in ((0,False),(1,True),(2,True),(3,True)):
-        struct.pack_into('<I',record,layout.offset('cpu_grant','clusters'),clusters)
-        assert images.cpu_grant_raises(bytes(record))==raises,clusters
-    for restore,grant,restored,choice in (
-            (None,True,True,'grant admits a transition'),(None,False,False,'grant admits no transition'),
-            (None,'absent',True,'grant not read'),(False,True,False,'opted out'),(True,False,True,'requested')):
-        name='auto-%s-%s'%(restore,grant)
-        result,model,owner=lifecycle(out/name,'normal',restore=restore,grant=grant)
+    """The runner restores the CPU rails after every validated normal return unless the run opts out with
+    --no-restore-rails; the option, frozen in a queue entry, reaches the runner as given."""
+    for restore,restored,choice in ((None,True,'default'),(False,False,'opted out'),(True,True,'requested')):
+        name='auto-%s'%restore
+        result,model,owner=lifecycle(out/name,'normal',restore=restore)
         assert result['outcome']=='returned' and result['rail_restore_choice']==choice,(name,result.get('rail_restore_choice'))
         assert owner.rail_phases==(['rails','restore-rails'] if restored else ['rails']),(name,owner.rail_phases)
         assert bool(result.get('rails_restored'))==restored,name
@@ -896,7 +838,7 @@ def automatic_restore_cases(out):
         options=argparse.ArgumentParser();board.run_options(options,submit)
         given=lambda *extra:options.parse_args(['/image.elf','--port','3-1','--kind','cpu-return',*extra]).restore_rails
         assert (given(),given('--restore-rails'),given('--no-restore-rails'))==(None,True,False),submit
-    passed('rails-restored-after-a-grant-that-admits-a-transition-unless-opted-out')
+    passed('rails-restored-after-every-normal-return-unless-opted-out')
 
 
 def marker_clear_cases(out):
@@ -1091,10 +1033,6 @@ def boot_once_cases(out):
     assert model.registers[flag]==0 and not model.quarantined,'The gate record is cleared at the return.'
     assert [c for c in model.calls if c[:1]==['version']].__len__()==1,'No second FEL contact before the card boot ends.'
     passed('boot-once-pass')
-    # A slot session that bounds the application's run (a bench card boot) extends the resident term by that bound.
-    result,model,owner=run('card-once-pass',dict(slot,run_us=2_000_001),'card-once-bounded')
-    assert result['boot_once']['passed'] and result['boot_once']['deadline']==board.boot_once_deadline(4),result['boot_once']
-    passed('boot-once-deadline-covers-the-slot-session-run-bound')
     # --usb0-run: the commands run over USB0 while the image's OS device is on the port (bcdDevice 0100, during the modeled
     # 1 s lifetime that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
     # its deadline and the pass rule are those of the same boot without the option.
@@ -1180,20 +1118,15 @@ def boot_once_cases(out):
     assert calls==['reboot usb'] and hooked['ended']=='reboot usb' and 'rebooted_s' not in hooked,hooked
     assert result['boot_once']['passed'] and result['boot_once']['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,result['boot_once']
     passed('boot-once-usb0-run-ends-after-reboot-usb')
-    # A session with no end (docs/designs/card-boot.md, rule 3) still serves at the deadline: the wait reclaims it once
-    # with `reboot usb`, and the boot passes with the REBOOT_USB stop. @stall hangs the image; the steps go on with the OS
-    # of the boot after the reset.
-    unbounded=dict(slot,run_us=None)
-    result,model,owner,calls=usb0(commands=('info','@stall','info'),record=unbounded,serving='boot')
+    # The slot's OS has no end of its own (docs/designs/card-boot.md, rule 3) and still serves at the deadline: the wait
+    # reclaims it once with `reboot usb`, and the boot passes with the REBOOT_USB stop. @stall hangs the image; the steps go
+    # on with the OS of the boot after the reset.
+    result,model,owner,calls=usb0(commands=('info','@stall','info'),serving='boot')
     boot=result['boot_once'];hooked=boot['usb0_run']
     assert calls[:4]==['info','stall','info','refused'] and calls[-1]=='reboot usb' and len(hooked['recovered_s'])==1,(calls,hooked)
     assert [e['phase'] for e in result['reclaimed']]==['deadline'] and result['reclaimed'][0]['fel_s'] is not None,result['reclaimed']
     assert boot['passed'] and boot['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,boot
     passed('boot-once-unbounded-session-stalls-recovers-and-is-reclaimed-at-the-deadline')
-    # A bounded session that still serves at the deadline did not end by itself: reclaimed, but not passed.
-    result,model,owner,calls=usb0(commands=('info',),record=dict(slot,run_us=1),serving='boot')
-    assert [e['phase'] for e in result['reclaimed']]==['deadline'] and not result['boot_once']['passed'],result['boot_once']
-    passed('boot-once-bounded-session-needing-a-reclaim-fails')
     # A card that booted its slot without the host (a host power loss) serves when the run starts: the runner reclaims
     # it before taking the FEL device, then runs as usual.
     result,model,owner,calls=usb0(commands=('reboot usb',),serving='before')
@@ -1237,16 +1170,6 @@ def boot_once_cases(out):
         real_load=images.load
         with patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             images.policy(info,args)
-    # Without the stop-on-finish profile a resident boot-once run needs a slot session that bounds the application's run.
-    plain={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
-    usb=images.card_devices()['usb-device']
-    for run_us,devices,admitted in ((None,None,False),(0,0,False),(0,1 if usb!=1 else 2,False),(600_000_000,0,True),(None,usb,True)):
-        with patch.object(images,'boot_once_slot',return_value=dict(slot,run_us=run_us,devices=devices)),\
-             patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
-            try:images.policy(plain,args)
-            except ValueError as error:assert not admitted and 'bounds the application' in str(error),(run_us,error)
-            else:assert admitted,('an unreclaimable resident session admitted',run_us,devices)
-    passed('boot-once-resident-without-profile-needs-a-bounded-or-reclaimable-slot-session')
     for slot_path,measured in ((None,None),(out/'slot.json','os')):
         args.boot_once_slot,args.boot_once_measure,args.usb0_run=slot_path,measured,['info']
         with patch.object(images,'boot_once_slot',return_value=slot),patch.object(images,'symbol_bytes',return_value=profile),\
@@ -1368,22 +1291,7 @@ def boot_once_slot_cases(out):
     args.boot_once_measure='os'
     with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None)
                       if name=='boot_once_runtime' else real_load(name,path)):
-        assert images.boot_once_slot(args)['slot']=='A' and images.boot_once_slot(args)['run_us'] is None
-    # The plan directory's bound session copy gives the run bound when it is the session extent's bytes.
-    copy=out/'os-session.bin'
-    host=types.SimpleNamespace(session_decode=lambda raw:{'extents':raw,'devices':0},decode_run=lambda raw:{'run_us':int(raw)})
-    stub=lambda name,path:(types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,host=host)
-                           if name=='boot_once_runtime' else real_load(name,path))
-    for content,expected in ((b'90000000',90000000),(b'7',None)):
-        copy.write_bytes(content)
-        manifest.write_text(manifest.read_text().replace('1'*64,images.hashlib.sha256(b'90000000').hexdigest()))
-        with patch.object(images,'load',stub):
-            try:found=images.boot_once_slot(args)['run_us']
-            except ValueError as error:assert expected is None and 'os-session.bin differs' in str(error),error
-            else:assert found==expected,(content,found)
-    copy.rename(out/'os-session.bin.used')
-    write(images.hashlib.sha256(runtime).hexdigest())
-    passed('boot-once-slot-run-bound-from-the-bound-session-copy')
+        assert images.boot_once_slot(args)['slot']=='A'
     args.boot_once_measure=args.approved_by=None
     for measure in ('stage2','stage2-expiry'):
         args.boot_once_measure,args.approved_by=measure,'coordinator'
@@ -2310,26 +2218,28 @@ def artifacts(out):
 
 
 def offline(out,hello):
-    source=json.loads((board.state.EVIDENCE/'sol-resume-20261031/port-3-3/cpu-thermal-state/session.json').read_text())
-    words={}
-    for t in source['transactions']:
-        c=t['command'];addresses=[int(c[i+1],16) for i,x in enumerate(c) if x=='readl']
-        words.update({hex(a):int(v,16) for a,v in zip(addresses,t['stdout'].split())})
+    """Prepare the real hello ELF for the bench as `check` does: its segments, the FAT32 volume with the named input,
+    the version-3 contract with boot_source 2 and the volume, and the launcher."""
+    words=images.offline_words()
+    assert words,'The state check needs captured board words.'
     root=out/'offline';root.mkdir()
     args=arguments(root);args.image=hello
+    data=root/'data.bin';data.write_bytes(b'SunstoneOS board control\n')
+    args.input=[board.input_argument('greeting.txt=%s'%data)]
     plan=images.prepare(args,images.inspect(hello,'cpu-return'),{'words':words},root/'hello')
-    records=images.load('check_generic_session',ROOT/'apps/os/host.py')
-    raw=(root/'hello/session.bin').read_bytes();decoded=records.session_decode(raw)
-    assert decoded['devices']==0 and decoded['flags']==records.BIND_SID
-    assert records.INPUTS in decoded['extents'] and plan['format']=='generic'
-    assert plan['host_admission'].get('admitted') is True, plan['host_admission']      # the image's own EL3 admission ran on these bytes
-    assert not (root/'hello/assets').exists()
-    assert (root/'hello/launch.bin').stat().st_size<=0xc00
-    passed('real-hello-typed-session-inputs-and-armed-launcher')
-    # The legacy GPU ladder case is retired: it prepared an image built outside this tree and needed that build's host
-    # tree (the removed gpu-bisect-1031-crumbs worktree), so it failed wherever the tree was absent. The generic GPU
-    # return path is covered by the gpu-capture group, which takes real generic GPU ELFs with --gpu-image.
-
+    assert plan['format']=='generic' and plan['launch']==['exe','0x52000'] and plan['watchdog']['mode']==0x41
+    volume=plan['volume'];base,size=volume['base'],volume['bytes']
+    assert base%(2<<20)==0 and size%(2<<20)==0 and base+size<=1<<32 and '/input/greeting.txt' in volume['files']
+    taken=[(a,a+Path(p).stat().st_size) for a,p in plan['uploads'] if Path(p).name.startswith('segment-')]
+    for low,high in taken+[(0x42000000,0x42200000),(0x47000000,0x47400000)]:
+        assert high<=base or low>=base+size,('the volume overlaps',hex(low),hex(high))
+    uploads={Path(p).name:a for a,p in plan['uploads']}
+    assert uploads['volume.bin']==base and uploads['contract.bin']==0x42004000 and uploads['launch.bin']==0x52000
+    contract=(root/'hello/contract.bin').read_bytes()
+    assert struct.unpack_from('<3Q',contract,8)==(3,224,plan['epoch']) and struct.unpack_from('<3Q',contract,176)==(2,base,size)
+    assert not any(contract[80:112]) and not any(contract[120:176]),'the launcher writes the timing and watchdog words'
+    assert (root/'hello/launch.bin').stat().st_size<=0xc00 and 'credential' not in plan
+    passed('real-hello-bench-volume-contract-and-launcher')
 
 
 def copied_return_report(epoch):
@@ -2521,7 +2431,7 @@ def report_cases(out,hello):
                     # The control template's CPU grant (both clusters) admits a transition.
                     plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1,'session_seconds':1},
                             'uploads':[],'launch':['exe','0x52000'],'format':'generic','geometry':geo,'return_host':return_host,
-                            'image_ram':return_host.IMAGE_RAM,'input_regions':[],'cpu_grant_raises':True,'devices':0}
+                            'image_ram':return_host.IMAGE_RAM,'input_regions':[]}
                     plan['preserve_regions']=images.preservation_regions(plan)
                     return plan
             owners=[]
@@ -2532,7 +2442,7 @@ def report_cases(out,hello):
                 result=board.run_image(args,Recorded)
             assert result['outcome']==('failure-return' if foreign else 'returned'),result
             # The rails are restored after the return whether or not the application's result is a success.
-            assert result['rail_restore_choice']=='grant admits a transition',result
+            assert result['rail_restore_choice']=='default',result
             assert owners[0].rail_phases==('rails','restore-rails') and result['rails_restored'] is True,owners[0].rail_phases
             report=result['return_report']
             assert report['secondaries_off']==7 and report['thermal_capture_status']=='absent'
@@ -2649,60 +2559,6 @@ def rail_cases(out):
         if expired:assert not (root/'rails/rail-result.bin').exists(),'Never read DRAM after possible WDT expiry.'
         else:assert owner.record['rails']['dcdc5_uv']==800000
         passed('pinned-rail-helper-'+variant)
-
-
-def generic_npu_case(out, hello, image):
-    """A generic image whose application uses the NPU (it links ss_npu_run), such as the gate image ret-npu-load."""
-    import gate_session
-    root=out/'generic-npu';root.mkdir()
-    source=json.loads((board.state.EVIDENCE/'sol-resume-20261031/port-3-3/cpu-thermal-state/session.json').read_text())
-    words={}
-    for transaction in source['transactions']:
-        command=transaction['command']
-        addresses=[int(command[i+1],16) for i,value in enumerate(command) if value=='readl']
-        words.update({hex(address):int(value,16) for address,value in zip(addresses,transaction['stdout'].split())})
-    for address,mask in images.NPU_ENTRY_GATES.items():words[hex(address)]=words.get(hex(address),0)|mask
-    for address in images.NPU_PCK4:words[hex(address)]=8
-    template=gate_session.npu_template(image,root,ROOT/'apps/cpu-npu-concurrency/npu.json')
-    # The session grants the NPU exactly when the application declares it. A typed NPU record for an application that
-    # declares no NPU is refused, and so is the control template, which has no NPU record, for one that declares it.
-    args=arguments(root,'--kind','cpu-return','--template',str(template));args.image=hello
-    try:images.prepare(args,images.inspect(hello,'cpu-return'),{'words':words},root/'undeclared-bundle')
-    except ValueError as error:assert 'the record is present and the application does not' in str(error),str(error)
-    else:raise AssertionError('an NPU record was prepared for an application that declares no NPU')
-    args=arguments(root,'--kind','npu');args.image=image
-    info=images.inspect(image,'npu')
-    assert info['generic'] and not info.get('finite_npu') and 'npu_stop' in info['report_geometry']
-    try:images.prepare(args,info,{'words':words},root/'control-bundle')
-    except ValueError as error:assert 'the record is absent and the application declares it' in str(error),str(error)
-    else:raise AssertionError('a session without an NPU record was prepared for an application that declares the NPU')
-    args=arguments(root,'--kind','npu','--template',str(template));args.image=image
-    plan=images.prepare(args,info,{'words':words},root/'bundle')
-    assert plan['format']=='generic'
-    queued=arguments(root,'--kind','npu','--template',str(root/'bundle'),submit=True);queued.image=image
-    job=board.Queue(root/'queue').submit(queued)
-    assert (Path(job['directory'])/'template/session.bin').read_bytes()==(root/'bundle/session.bin').read_bytes()
-    reached=[]
-    def backend(*args):
-        reached.append(True)
-        raise RuntimeError('modeled stop after preflight')
-    result=board.run_image(args,backend)
-    assert reached and 'modeled stop after preflight' in result['first_failure']['detail']
-    model=Model('normal');owner=board.Live(args,root,{},access=model,process=model.process,now=model.now,sleep=model.sleep)
-    read_words=[]
-    def tx(*commands):
-        read_words.extend(int(commands[i+1],16) for i,value in enumerate(commands) if value=='readl')
-        return ' '.join('0' for _ in read_words)
-    owner.tx=tx
-    owner.live_state(False)
-    assert tuple(read_words)==board.state.WORDS
-    origin={'group':'npu','site':123,'caller':'0x41200100','value':'0x8'}
-    decoded={'board_failure':origin,'last':{'name':'NPU_RETAINED'},'summary':'native failure'}
-    with patch.object(board.crumbs,'decode',return_value=decoded):
-        result,_,_=lifecycle(out/'native-first-failure','watchdog')
-    assert result['first_failure']['site']=='npu:123:0x41200100'
-    assert result['first_failure']['native_site']==123 and result['first_failure']['value']=='0x8'
-    passed('generic-npu-keeps-typed-session-preflight-and-live-register-set')
 
 
 def finite_npu_cases(out, image_root, state, fixture, host_tree=None, cases=()):
@@ -2824,84 +2680,6 @@ def finite_npu_cases(out, image_root, state, fixture, host_tree=None, cases=()):
             assert (frozen/'session.bin').read_bytes()==(template/'session.bin').read_bytes()
             assert not (Path(job['directory'])/'references.json').exists()
         passed('finite-npu-frozen-preparation-'+name)
-
-
-def preflight_cases(out):
-    """An unavailable host pre-flight refuses; only a recorded --no-preflight reason lets it through."""
-    root=out/'preflight';root.mkdir()
-    typed={'generic':True,'symbols':{'ss_npu_run':(0,32)}}
-    cache=root/'cache';cache.mkdir()           # no capture and no recorded words here, as on a machine without the evidence cache
-    on={'status':'ON','words':{hex(a):m for a,m in images.NPU_ENTRY_GATES.items()}|{hex(a):8 for a in images.NPU_PCK4}}
-    def prepare(args,info,live,out_dir,**kw):
-        images.validate_npu_on(live['words'])
-        return {'host_admission':{'admitted':True}}
-    def count(queue):
-        with queue.locked() as state:return len(state['jobs'])+len(state['history'])
-    def submit(name,*extra):
-        (root/name).mkdir(exist_ok=True);queue=board.Queue(root/name/'state');args=arguments(root/name,*extra,submit=True);args.hypothesis=name
-        return queue,args
-    def refuses(queue,args):
-        before=count(queue)
-        try:queue.submit(args)
-        except board.PreflightUnavailable as error:
-            assert 'Pre-flight cannot run' in str(error) and '--no-preflight' in str(error),str(error)
-        else:raise AssertionError('an unavailable pre-flight queued the image')
-        assert count(queue)==before,'a refused submission was queued'
-        assert not [d for d in (queue.root/'entries').glob('*') if not (d/'entry.json').exists()],'a refusal left a half-built entry'
-    with patch.object(images,'CACHE',cache),patch.object(board,'CACHE',cache),patch.object(images,'inspect',return_value=typed),\
-         patch.object(images,'prepare',side_effect=prepare),patch.object(board,'port_idle',return_value=True):
-        # An image with a typed session and no recorded board words: the pre-flight cannot run, and nothing is queued.
-        queue,args=submit('unavailable');assert images.offline_words() is None
-        refuses(queue,args)
-        passed('preflight-unavailable-refuses-submit')
-        # The old path (warn and continue) must fail this check.
-        with patch.object(board,'apply_override',lambda a,record:record):
-            try:refuses(queue,args)
-            except AssertionError:pass
-            else:raise AssertionError('restoring warn-and-continue did not fail the check')
-        passed('preflight-warn-and-continue-mutation-fails-the-check')
-        # An explicit override queues, records its reason in the entry, and carries it into the result.
-        queue,args=submit('override','--no-preflight','the recorded words are being rebuilt');job=queue.submit(args)
-        assert job['preflight']['override']=='the recorded words are being rebuilt' and job['preflight']['unavailable'],job['preflight']
-        assert json.loads((Path(job['directory'])/'entry.json').read_text())['preflight']['override']
-        assert queue.claim('3-1');queue.complete(job['id'],{'outcome':'returned','first_failure':None})
-        result=json.loads(Path(job['result_path']).read_text())
-        assert result['preflight']['override']=='the recorded words are being rebuilt',result
-        queue,args=submit('override-empty','--no-preflight','  ')
-        try:queue.submit(args)
-        except board.PreflightUnavailable as error:assert 'needs a reason' in str(error)
-        else:raise AssertionError('an empty override reason was accepted')
-        passed('preflight-override-needs-and-records-a-reason')
-        # check: a typed session with no host admission refuses; an override records.
-        plan={'host_admission':{'admitted':None,'unavailable':'no cached harness'}}
-        (root/'check').mkdir(exist_ok=True);probe_args=arguments(root/'check')
-        try:board.check_preflight(probe_args,typed,plan)
-        except board.PreflightUnavailable:pass
-        else:raise AssertionError('check accepted an unavailable pre-flight')
-        probe_args.no_preflight='harness is built by the gate';assert board.check_preflight(probe_args,typed,plan)['override']
-        passed('preflight-unavailable-refuses-check')
-        # A run that read the NPU entry state refreshes the recorded words; the next submission pre-flights.
-        before=images.offline_words();assert before is None
-        queue,args=submit('refresh');refuses(queue,args)
-        donor,donor_args=submit('donor','--no-preflight','seed');donor_job=donor.submit(donor_args);assert donor.claim('3-1')
-        donor.complete(donor_job['id'],{'outcome':'returned','npu_on_admission':dict(on,status='refused'),'sid':'a'})
-        assert images.offline_words() is None,'a refused NPU entry state refreshed the words'
-        queue,args=submit('refresh');refuses(queue,args)
-        donor2,donor2_args=submit('donor2','--no-preflight','seed');donor2_job=donor2.submit(donor2_args);assert donor2.claim('3-1')
-        donor2.complete(donor2_job['id'],{'outcome':'watchdog-reset','npu_on_admission':on,'sid':'b'})
-        assert images.offline_words()==on['words']
-        queue,args=submit('refreshed');job=queue.submit(args)
-        assert job['preflight']=={'admitted':True},job['preflight']
-        passed('preflight-passes-with-words-refreshed-from-a-run')
-    # A probe image is not a typed-session image: its entry says so, and it queues.
-    root2=root/'probe';root2.mkdir()
-    queue=board.Queue(root2/'state');args=arguments(root2,submit=True)
-    job=queue.submit(args)
-    assert job['preflight'].get('preflight')=='not applicable' and not job['preflight'].get('unavailable'),job['preflight']
-    with patch.object(images,'inspect',return_value={'generic':False}):
-        args.hypothesis='probe not typed';job=queue.submit(args)
-    assert job['preflight']['preflight']=='not applicable'
-    passed('preflight-probe-records-not-applicable')
 
 
 def removed_cases(out):
@@ -3099,11 +2877,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out',type=Path,required=True)
     parser.add_argument('--hello',type=Path)
-    parser.add_argument('--resident-image',type=Path,help='Bounded stop-on-finish OS ELF for resident native admission.')
-    parser.add_argument('--resident-template',type=Path,help='Typed session template directory for --resident-image.')
     parser.add_argument('--card-recovery-image',type=Path,help='Actual RAM-only first-stage RTC recovery ELF.')
     parser.add_argument('--gpu-image',type=Path,action='append',help='Real generic GPU ELF for gpu-capture group; repeat for diagnostic and ordinary images.')
-    parser.add_argument('--npu-image',type=Path,help='Generic ELF whose application declares the NPU, for the generic-npu group (gate image ret-npu-load)')
     parser.add_argument('--npu-images',type=Path)
     parser.add_argument('--npu-state',type=Path)
     parser.add_argument('--npu-fixture',type=Path)
@@ -3111,18 +2886,15 @@ def main():
     parser.add_argument('--npu-case',action='append',default=[],
                         choices=('local-restart','model-switch','sdk-access','power-cycle'),
                         help='Run only selected finite NPU cases; repeat to resume unfinished cases.')
-    parser.add_argument('--only',default='transport,resident,card-recovery,queue,queue-integrity,policy,preflight,daemon,stop,artifacts,reports,ddr,rails,offline',help='Comma-separated groups to resume.')
+    parser.add_argument('--only',default='transport,resident,card-recovery,queue,queue-integrity,policy,daemon-code,daemon,stop,artifacts,reports,ddr,rails,offline',help='Comma-separated groups to resume.')
     args=parser.parse_args()
     args.out.mkdir(parents=True,exist_ok=False)
     # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
     board.CACHE=args.out.resolve()/'board-cache';board.CACHE.mkdir()
     groups=args.only.split(',')
     if 'transport' in groups:transport_cases(args.out);removed_cases(args.out);automatic_restore_cases(args.out)
-    if 'resident' in groups:resident_cases(args.out);resident_launcher_cases(args.out)
+    if 'resident' in groups:resident_cases(args.out);bench_launcher_cases(args.out)
     if 'card-recovery' in groups:card_recovery_cases(args.out,args.card_recovery_image)
-    if 'resident' in groups and args.resident_image:
-        assert args.resident_template,'--resident-image needs --resident-template'
-        resident_image_case(args.out,args.resident_image,args.resident_template)
     if 'queue' in groups:
         with patch.object(board,'port_idle',return_value=True):queue_cases(args.out)
         with patch.object(board,'port_idle',return_value=True):withdraw_cases(args.out)
@@ -3131,8 +2903,7 @@ def main():
     if 'queue-integrity' in groups:
         with patch.object(board,'port_idle',return_value=True):queue_integrity_cases(args.out)
     if 'policy' in groups:policy_cases(args.out)
-    if 'preflight' in groups:preflight_cases(args.out)
-    if 'preflight' in groups:daemon_code_cases(args.out)
+    if 'daemon-code' in groups:daemon_code_cases(args.out)
     if 'daemon' in groups:
         with patch.object(board,'port_idle',return_value=True):daemon_cases(args.out)
     if 'stop' in groups:stop_cases(args.out)
@@ -3142,7 +2913,6 @@ def main():
     if 'ddr' in groups:owned_ddr_cases(args.out)
     if 'rails' in groups:rail_cases(args.out)
     if args.hello and 'offline' in groups:offline(args.out,args.hello)
-    if 'generic-npu' in groups:generic_npu_case(args.out,args.hello,args.npu_image)
     if 'npu' in groups:finite_npu_cases(args.out,args.npu_images,args.npu_state,args.npu_fixture,args.npu_host_tree,args.npu_case)
     board.save(args.out/'results.json',rows)
     print(f'{len(rows)} checks passed; no device access')

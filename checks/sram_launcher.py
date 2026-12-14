@@ -22,6 +22,9 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ
 from unicorn.arm_const import (UC_CPU_ARM_CORTEX_A15, UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_CPSR,
                                UC_ARM_REG_SP, UC_ARM_REG_LR)
 
+# Unicorn's register of each AArch32 register number of an instruction encoding: r0-r12 are consecutive, sp and lr not.
+REGISTERS = [UC_ARM_REG_R0 + i for i in range(13)] + [UC_ARM_REG_SP, UC_ARM_REG_LR]
+
 SESSION, CONTRACT, REQUEST, REPORT = 0x41f00000, 0x42004000, 0x52c00, 0x52d00
 MODE, CONFIG, FLAG, ALT, RVBAR = 0x02050014, 0x02050010, 0x070501c0, 0x070501d4, 0x08001004
 ADMITTED = 12
@@ -122,14 +125,14 @@ def execute(segments, code, request, contract, session, contract_magic, contract
             return
         word = struct.unpack('<I', uc.mem_read(address, 4))[0]
         if word & 0xffff0fff in SYSTEM:
-            uc.reg_write(UC_ARM_REG_R0 + ((word >> 12) & 15), SYSTEM[word & 0xffff0fff])
+            uc.reg_write(REGISTERS[(word >> 12) & 15], SYSTEM[word & 0xffff0fff])
             uc.reg_write(UC_ARM_REG_PC, address + 4)
         elif word & 0xfff00fff == 0xec500f0e:
             # MRRC of the physical counter: successive reads advance by 100.
             value = 100000000 + 100 * len(launch.ticks)
             launch.ticks.append(value)
-            uc.reg_write(UC_ARM_REG_R0 + ((word >> 12) & 15), value & 0xffffffff)
-            uc.reg_write(UC_ARM_REG_R0 + ((word >> 16) & 15), value >> 32)
+            uc.reg_write(REGISTERS[(word >> 12) & 15], value & 0xffffffff)
+            uc.reg_write(REGISTERS[(word >> 16) & 15], value >> 32)
             uc.reg_write(UC_ARM_REG_PC, address + 4)
         elif word == 0xee0c0f50:
             # MCR to RMR: the warm-reset request into AArch64.

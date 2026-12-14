@@ -1,4 +1,4 @@
-"""Offline image/session preparation for tools/board.py; no device access."""
+"""Offline image preparation for tools/board.py; no device access."""
 import hashlib
 import io
 import sys
@@ -7,7 +7,6 @@ import os
 import re
 from pathlib import Path
 import secrets
-import shutil
 import struct
 import subprocess
 from elftools.common.exceptions import ELFError
@@ -15,19 +14,10 @@ from elftools.elf.elffile import ELFFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import memory_layout
-from radio_scan_prepare import ASSOCIATING_STAGES
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER_DRAM = memory_layout.record()['runner_dram']
-# The stop-on-finish diagnostic's identity (apps/os/services.c, os_resident_test_profile): version 2 ends with the
-# DEADLINE stop, LAST value 0x6004 (power-plan D2).
-STOP_ON_FINISH_PROFILE = struct.pack('<3Q', 0x3154534554525353, 2, 0x6004)
 CACHE = Path.home() / '.cache/sunstoneos'
-CONTROL = CACHE/'evidence/wdt-breadcrumbs-1031/control/offline-proof/prepared'
-# The ladder-wdt4 build manifest binds the firmware image (SHA-256 54f859f7...ccd0ea8af) to this commit.
-# Its host code reads the original fixed recognition session, GPU receipt and CPU return record.
-LEGACY_RETURN_REVISION = 'fed5813f75958065ced6b252bc47729cb4874038'
-GPU_TEMPLATE = CACHE/'evidence/sol-gpu-completion-1031/prepared'
 CLANG, LLD = Path('/usr/bin/clang-21'), CACHE/'host/usr/bin/ld.lld-21'
 NPU_ENTRY_GATES = {0x070101ac: 1, 0x020025c0: 1 << 6, 0x020025e0: 1 << 18}
 NPU_PCK4 = (0x07064000, 0x07064008)
@@ -46,8 +36,8 @@ def require(ok, message):
         raise ValueError(message)
 
 
-# Every OS image links the NPU service; a session grants it only to an application that uses the NPU, which its image shows by
-# linking an NPU entry point (tools/sunstone_abi.py NPU_ENTRY_POINTS).
+# Every OS image links the NPU service; an application uses the NPU when its image links an NPU entry point
+# (tools/sunstone_abi.py NPU_ENTRY_POINTS), and the NPU must then be on before launch (validate_npu_on).
 ABI = load('board_images_abi', ROOT/'tools/sunstone_abi.py')
 
 
@@ -74,15 +64,6 @@ def validate_npu_on(words):
             'NPU PCK4 policy/status must both be ON (8); OFF or uncertain state is refused.')
 
 
-SESSION = load('runner_session_lifetime', ROOT/'tools/session_lifetime.py')
-# lifetime_seconds of the board prefix (struct a733_board_session, include/a733_board_application.h).
-LIFETIME_OFFSET = 156
-
-
-class AdmissionRefusal(ValueError):
-    """The image's own EL3 admission code refuses the session; raised before any device access."""
-
-
 BOARD_WORDS = 'board-words.json'
 
 
@@ -95,8 +76,8 @@ def record_board_words(result, path=None):
 
     Two kinds of word are read from the board under the port lock and kept in the result: the NPU entry state
     (`npu_on_admission`, kept when its status is ON and validate_npu_on accepts it) and the CPU, thermal and clock state
-    words of the session (`live_words`, kept when the run returned). Each is a fact the board showed, with the run that
-    showed it. The offline session build (offline_words) reads them in place of a live read."""
+    words (`live_words`, kept when the run returned). Each is a fact the board showed, with the run that
+    showed it. An offline preparation (offline_words) reads them in place of a live read."""
     path = path or board_words_path()
     found = {}
     proof = result.get('npu_on_admission') or {}
@@ -138,8 +119,8 @@ def seed_board_words(entries=None, path=None):
 def offline_words(path=None):
     """Board words that stand in for a live read when a submission is checked without the board.
 
-    The session's thermal fields derive from them (apb1 and its rate) and the NPU entry check reads the gates and PCK4
-    state; admission validates their consistency, not their liveness. The base is the CPU thermal capture of the evidence
+    The state check (tools/board_state.py state_check) and the NPU entry check read them; an offline check validates
+    their consistency, not their liveness. The base is the CPU thermal capture of the evidence
     cache; the recorded words (record_board_words, refreshed by the runner from every completed run that read them) are
     laid over it. Returns None when neither is on this machine."""
     path = path or board_words_path()
@@ -160,66 +141,6 @@ def offline_words(path=None):
     if recorded:
         words = {**(words or {}), **recorded}
     return words
-
-
-def preflight_admission(image, session, contract, seconds, lifetime='returning', *, source_tree=None, binary=None, image_origin=None):
-    """Run the image's own EL3 admission (tools/host_admission.py) on the session and contract about to be sent.
-
-    A refusal raises AdmissionRefusal naming the failing term. When the host admission cannot be built for this image,
-    the result says so and nothing is decided."""
-    admission = load('runner_host_admission', (source_tree or ROOT)/'tools/host_admission.py')
-    try:
-        if source_tree is not None:
-            return admission.preflight(image, session, contract, seconds, lifetime=lifetime,
-                                       source_tree=source_tree, binary=binary, image_origin=image_origin)
-        return admission.preflight(image, session, contract, seconds, lifetime=lifetime)
-    except admission.AdmissionRefused as error:
-        raise AdmissionRefusal('Host admission refuses this session before any board access: %s' % error)
-    except admission.Unavailable as error:
-        return {'admitted': None, 'unavailable': str(error)}
-
-
-def card_wifi_requested(args):
-    return (getattr(args, 'radio_stage_limit', 0) in ASSOCIATING_STAGES
-            and not getattr(args, 'wifi', None))
-
-
-def credential_session(session, host_admission, radio_device):
-    """Refuse a Wi-Fi credential for a session that might not wipe it.
-
-    The wipe runs where the session is a radio session: board_fail wipes for a radio workload (apps/board/main.c,
-    a733_board_radio_workload: bit 0 of the workload at offset 400 of the board prefix), the radio owner task, which only
-    a radio workload starts, wipes once the application has finished or failed at EL0, and the returning path wipes when
-    the session grants the radio (apps/os/cpu-return.c). The session decode admits the radio device only with the radio
-    workload and refuses the radio workload without it (apps/os/session.c), and the host admission runs that decode, so
-    a credential goes only to a session that carries both and that the image's own admission accepts."""
-    # The board prefix's workload (offset 400) and the typed session header's devices (struct ss_session_header after
-    # the 592-byte prefix, devices at 24): the bytes the board reads.
-    workload = struct.unpack_from('<I', session, 400)[0]
-    devices = struct.unpack_from('<I', session, 592 + 24)[0]
-    require(devices & radio_device,
-            'A Wi-Fi credential goes only to a session that grants the radio device; this session does not.')
-    require(workload & 1,
-            'A Wi-Fi credential goes only to a radio workload (1 or 3), which wipes it on a failure; this session has '
-            'workload %d.' % workload)
-    require(host_admission.get('admitted') is True,
-            'A Wi-Fi credential goes only to a session that the image\'s own admission accepts on the host; the host '
-            'admission is unavailable (%s).' % host_admission.get('unavailable', 'no result'))
-
-
-def cpu_grant_raises(grant):
-    """True when a CPU clock grant record (struct a733_cpu_clock_grant_record, include/a733_cpu_clock.h) admits a
-    transition: a cluster in its cluster mask. Either cluster's transition can raise its
-    rail (DCDC5 for CPU-L and the DSU, DCDC3 for CPU-B), and the return lowers only CPU-B, so such a session can end with
-    a rail above the boot point. None for a record of another size. The field offsets come from the record's layout in tools/session.py, which
-    checks/board-runner.py compares with the header's offsetof."""
-    layout = load('board_grant_layout', ROOT/'tools/session.py')
-    size = layout.LAYOUTS['cpu_grant'][1]
-    if not grant:
-        return False
-    if len(grant) != size:
-        return None             # a record this layout does not describe: the runner restores (board.py rail_restore_choice)
-    return bool(struct.unpack_from('<I', grant, layout.offset('cpu_grant', 'clusters'))[0])
 
 
 def sha(path):
@@ -324,17 +245,9 @@ def enters_image(args):
     return not getattr(args, 'boot_once_measure', None)
 
 
-def legacy_host(host_tree, pinned):
-    """Resolve the historical host parser through the same immutable Git store as a queued session."""
-    if host_tree is not None and not pinned:
-        tree = host_tree
-    else:
-        from board_revisions import snapshot
-        store = host_tree.parent if pinned else CACHE/'board-queue/sources'
-        tree = snapshot(store, ROOT, LEGACY_RETURN_REVISION)
-    host = load('legacy_return_records', tree/'apps/os/cpu-return-host.py')
-    require(hasattr(host, 'os_image'), 'This legacy image requires its reviewed CPU-return host parser.')
-    return host
+# The application entry points of the USB host classes (include/sunstone_app.h): storage, keyboard, keyboard and mouse
+# events, serial and camera. The linker drops every one the application does not call.
+USB_HOST_ENTRY_POINTS = ('ss_storage_read', 'ss_key_report', 'ss_input_open', 'ss_usb_serial_open', 'ss_usb_camera_open')
 
 
 def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=True, *, pinned=False):
@@ -382,11 +295,11 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
     require(marker is not None, 'Image does not admit the host-armed watchdog; rebuild with RTC breadcrumbs.')
     require(set(marker) == {'mode', 'session_seconds'} and all(type(v) is int for v in marker.values()) and
             marker['mode'] & 0xff0f == 1 and 1 <= marker['mode'] >> 4 <= 11 and
-            1 <= marker['session_seconds'] <= SESSION.MAX_SECONDS, 'Invalid watchdog marker.')
+            1 <= marker['session_seconds'], 'Invalid watchdog marker.')
     generic = 'ss_result_record' in names
-    geometry = legacy = None
+    geometry = None
     if kind != 'probe':
-        require(generic or 'os_cpu_return_output' in names, 'No returning application result in image.')
+        require(generic, 'No application result record (ss_result_record) in the image.')
         base = load('inspect_image_parts', ROOT/'tools/check-a733-smp.py')
         base.image_parts(Path(image))
         if generic and enters:
@@ -397,9 +310,6 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
                 # Every OS image links the GPU queue and its receipt; the GPU kind is an application that submits work.
                 require('gpu_receipt' in geometry and 'gpu_queue_submit' in names,
                         'GPU kind requires an application that submits GPU work.')
-        elif not generic and enters:
-            legacy = legacy_host(host_tree, pinned)
-            geometry = legacy.geometry(Path(image))
         if kind=='npu':
             require(uses_npu(names), 'NPU kind requires an application that uses the NPU.')
         if generic and enters and uses_npu(names):
@@ -412,51 +322,21 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
     return {'symbols': names, 'watchdog': marker, 'generic': generic,
             'entry_guard': 'os_cpu_return_entry_profile' in names, 'descriptor': descriptor,
             'failure_return': 'os_cpu_return_failure' in names,
-            'report_geometry': geometry, 'legacy_host': legacy,
-            'usb_class': 'os_usb_service_dispatch' in names}
+            'report_geometry': geometry,
+            'usb_class': any(name in names for name in USB_HOST_ENTRY_POINTS)}
 
 
-def session_template(args):
-    template = Path(args.template or (GPU_TEMPLATE if args.kind == 'gpu-return' else CONTROL))
-    path = template/'session.bin' if (template/'session.bin').is_file() else template/'board/session-template.bin'
-    return template, Path(getattr(args, 'records', None) or path)
-
-
-def card_write_devices(args, session=None):
-    """The device grants of the session the run uses: the encoded session when there is one, the boot-once slot's bound
-    copy, or the template's (prepare takes its devices from the template). None when none of them can be read."""
-    try:
-        if session is None and getattr(args, 'boot_once_slot', None):
-            return boot_once_slot(args).get('devices')
-        if session is None:
-            session = session_template(args)[1].read_bytes()
-        records = load('card_write_records', ROOT/'apps/os/host.py')
-        if len(session) == 904 and struct.unpack_from('<Q', session, 592)[0] != records.SESSION_MAGIC:
-            # The reviewed legacy control template: prepare gives the typed session it makes from it no device.
-            return 0
-        return records.session_decode(session)['devices']
-    except (OSError, ValueError, struct.error):
-        return None
-
-
-def policy(info, args, session=None):
-    """Check board policy. For a typed session return its daemon-decoded grants and run description."""
+def policy(info, args):
+    """Check board policy before any device access."""
     d = info['descriptor']
     approved = args.approved_by == 'coordinator'
     if getattr(args, 'lifetime', 'returning') == 'resident':
         require(info.get('generic') and args.kind == 'cpu-return',
                 'Resident FEL qualification requires a generic CPU OS image.')
         require(not preserving(args), 'Resident watchdog reset loses DRAM; --preserve-dram is incompatible.')
-        # The board must come back to FEL: the linked stop-on-finish test profile ends any resident session at its
-        # application's completion, and any OS image ends a session whose run description bounds the application's run
-        # (apps/os/services.c, stops_on_finish). A boot-once slot carries its own session; one with no end that grants
-        # usb-device is reclaimed at the run's deadline with `reboot usb` (tools/board.py reclaim_os).
-        profile = ('os_resident_test_profile' in info.get('symbols', {}) and
-                   symbol_bytes(args.image, 'os_resident_test_profile') == STOP_ON_FINISH_PROFILE)
-        slot = boot_once_slot(args) if getattr(args, 'boot_once_slot', None) else {}
-        require(profile or slot.get('run_us') or (slot.get('devices') and slot['devices'] & card_devices()['usb-device']),
-                'Resident FEL qualification requires the linked stop-on-finish test profile, or a boot-once slot whose '
-                'session bounds the application\'s run or grants usb-device, so the runner can reclaim it.')
+        # The board comes back to FEL without a stop-on-finish profile: USB0 is a core service of every OS image, so
+        # the runner reclaims a run still serving at its deadline with `reboot usb` (tools/board.py reclaim_os), and the
+        # four-second WDT0 that the supervisor renews resets a hung one.
     require(not getattr(args, 'marker_clear_test', False) or approved, '--marker-clear-test requires --approved-by coordinator.')
     if getattr(args, 'rearm_expiry', None):
         recovery = info.get('card_fel_recovery')
@@ -487,14 +367,11 @@ def policy(info, args, session=None):
     if 'usb_vbus_probe_profile' in info.get('symbols', {}):
         require(approved and args.port == '3-1', 'PL8 VBUS probe requires coordinator approval on port 3-1.')
     if info.get('usb_class'):
-        # Every OS image links the USB class services (apps/os/usb-service.c), so the session decides whether a run
-        # serves them: a session granting a USB host class is a USB class launch. An unreadable session counts as one.
-        # A native probe (--kind usb-class) has no session: it always drives its USB host classes.
-        devices, names = (None if info.get('native_probe') else card_write_devices(args, session)), card_devices()
-        host_classes = sum(names[n] for n in ('usb-storage', 'usb-keyboard', 'usb-mouse', 'usb-serial', 'usb-camera'))
-        if devices is None or devices & host_classes:
-            require(approved, 'USB class launch requires --approved-by coordinator after review of source and '
-                    'current-cutoff evidence.')
+        # Every OS image links the USB host's class services, which start when the application opens one: an image whose
+        # application links a class entry point (USB_HOST_ENTRY_POINTS) drives a USB host class, as a native probe
+        # (--kind usb-class) always does.
+        require(approved, 'USB class launch requires --approved-by coordinator after review of source and '
+                'current-cutoff evidence.')
     storage = d.get('storage_write') or args.storage_write
     # Bounded card writes (tools/storage_bounds.py): classification is default-deny. A read-only image
     # and an image without an SD core pass unchanged; any other image, and any write request, needs
@@ -510,121 +387,159 @@ def policy(info, args, session=None):
                 'Card FEL recovery carries no clock, rail or power transition authority.')
         require(not preserving(args), 'Card FEL recovery uses only SRAM and has no DRAM preservation.')
         load('card_fel_recovery_tool', ROOT/'tools/card_recovery.py').fel_bytes(args.fel)
-    if bounds.SESSION_GATE in (info.get('symbols') or {}):
-        # The image writes the card only under its session's card-write grant (apps/os/sd_owner.c write_granted), so the
-        # session, not the image, decides whether the run can write: the grant needs the admission, and an image whose
-        # session grants no writes runs without one. A session the runner cannot read counts as granting writes.
-        devices = card_write_devices(args, session)
-        granted = devices is None or bool(devices & bounds.CARD_WRITE)
-        require(not args.storage_write or granted,
-                '--storage-write needs a session that grants card writes (SS_DEVICE_CARD_WRITE, tools/session.py).')
-        writes = storage or granted
+    if info.get('generic') or bounds.SESSION_GATE in (info.get('symbols') or {}):
+        # An OS image launched on the bench mounts its uploaded volume (contract boot_source 2), not the card, and
+        # writes the card only through the SD owner's write fence (apps/os/sd_owner.c): the run asks for card writes
+        # with --storage-write, and only then needs the admission.
+        writes = storage
     else:
         writes = storage or bounds.classify(args.image) == 'write-capable'
     if writes:
         bounds.admit(d, args, sha(args.image))
-    # The reviewed operating points are data (tools/cpu-reviewed-points.json, protected), shared with tools/session.py.
+    # The reviewed operating points are data (tools/cpu-reviewed-points.json, protected).
     reviewed = {k: tuple(v) for k, v in json.loads((ROOT / 'tools/cpu-reviewed-points.json').read_text())['points'].items()}
     for point in d.get('operating_points', []):
         require(isinstance(point, dict) and set(point) == {'block', 'mhz', 'mv'}, 'Invalid operating point.')
         require(approved or reviewed.get(point['block']) == (point['mhz'], point['mv']),
                 'Operating point requires --approved-by coordinator.')
-    decoded = grant = None
-    if session is not None and info['generic']:
-        host = load('board_policy_records', ROOT/'apps/os/host.py')
-        decoded = host.session_decode(session)
-        grant = decoded['extents'].get(host.CPU_GRANT)
-        if grant:
-            perf = struct.unpack_from('<I', grant, 64)[0]
-            require(perf <= 2 and (not perf or struct.unpack_from('<I', grant, 48)[0] == 3), 'Invalid CPU grant limits.')
-            require(not any(grant[68:96]), 'A CPU grant has no approval bytes: the approval is recorded by --approved-by, not in the session.')
-    elif info.get('legacy_host'):
-        # A fixed-format session carries the grant only at particular lengths. Its historical approval digest
-        # belongs to the image ABI. Apply today's operating-point check independently of those bytes.
-        layout = info['legacy_host'].os_image
-        if session is None:
-            template = args.template or (GPU_TEMPLATE if args.kind == 'gpu-return' else CONTROL)
-            session = (template/'board/session-template.bin').read_bytes()
-        if layout.session_layout(session)[1]:
-            grant = session[-layout.GRANT_BYTES:]
-    if grant:
-        clusters, little, big = struct.unpack_from('<3I', grant, 48)
-        require(clusters <= 3, 'Invalid CPU grant limits.')
-        require(approved or ((little == reviewed['cpu-l'][0] if clusters & 1 else little == 0) and
-                             (big == reviewed['cpu-b'][0] if clusters & 2 else big == 0)),
-                'CPU grant outside reviewed operating points requires --approved-by coordinator.')
-    return decoded
 
 
-def launcher(out, size, mode, seconds=60, tree=ROOT, magic=0x415337334f534331):
-    """Reuse the board launcher with the OS contract of the given magic, full session and armed WDT."""
-    board = load('runner_board_prepare', tree / 'apps/board/prepare.py')
-    source = (tree / 'platform/a733-smp-supervised/launch.c').read_text()
-    source = board.adapt_launcher(source, {
-        '0x4153373353554c33': '0x415337334f534c31', 'REQUEST[1]==3': 'REQUEST[1]==2',
-        'CONTRACT->version==3': 'CONTRACT->version==2',
-        'CONTRACT->reserved[0] && !CONTRACT->reserved[1]':
-            f'CONTRACT->reserved[0]==A733_BOARD_SESSION_ADDRESS && CONTRACT->reserved[1]=={size}u',
-        '20*A733_SMP_COUNTER_HZ': 'A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ',
-        '!(rd(0x02050014)&1) && !(rd(0x02050010)&0x100) &&':
-            f'(rd(0x02050014)&0xffff)=={mode:#x} && (rd(0x02050010)&0xffff)==1 && (rd(0x02050018)&0xffff)==2 &&'})
-    if magic == 0x415337334f524331:
-        require(mode == 0x41, 'Resident entry requires the four-second WDT0 mode.')
-        source = board.adapt_launcher(source, {
-            'start<=UINT64_MAX-A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ':
-                'start<=UINT64_MAX-4*A733_SMP_COUNTER_HZ',
-            'CONTRACT->diagnostic_deadline=start+A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ;':
-                'CONTRACT->diagnostic_deadline=UINT64_MAX;',
-            'CONTRACT->expires_at=start+A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ;':
-                'CONTRACT->expires_at=start+4*A733_SMP_COUNTER_HZ;\n'
-                '    CONTRACT->watchdog_mode=0x41;CONTRACT->watchdog_configuration=1;CONTRACT->watchdog_output=2;'})
-        source = board.adapt_launcher(source, {
-            '!rd(0x070501c0) && !rd(0x070501d4),6);':
-                '!rd(0x070501c0) && !rd(0x070501c4) && !rd(0x070501d4) && !rd(0x07090108),6);',
-            'uint64_t start=ticks();require(start<=UINT64_MAX-4*A733_SMP_COUNTER_HZ,8);':
-                'uint64_t start=ticks();require(start<=UINT64_MAX-4*A733_SMP_COUNTER_HZ,8);\n'
-                '    *(volatile uint32_t *)(uintptr_t)0x0205000c=0x14af;\n'
-                '    __asm__ volatile("dsb sy":::"memory");\n'
-                '    require((rd(0x02050014)&0xffff)==0x41 && (rd(0x02050010)&0xffff)==1 &&\n'
-                '        (rd(0x02050018)&0xffff)==2,6);\n'
-                '    within(start);'}, counts={'!rd(0x070501c0) && !rd(0x070501d4),6);':2})
-    (out / 'board-launch-base.c').write_text(source)
-    for name, path in [('launch.c', 'apps/board/launch.c'), ('launch.S', 'platform/a733-smp-observe/launch.S'),
-                       ('launch.ld', 'platform/a733-smp-observe/launch.ld'), ('boot.h', 'platform/a733-smp-cached/boot.h'),
-                       ('a733_board_application.h', 'include/a733_board_application.h')]:
-        shutil.copy2(tree / path, out / name)
+# The OS bench launcher (apps/os/bench-launch.c) runs in the FEL SRAM reservation 0x52000..0x52c00 with
+# platform/a733-smp-observe/launch.S and launch.ld. It writes a refusal reason to the report word at 0x52d00.
+LAUNCH_SOURCES = ('apps/os/bench-launch.c', 'platform/a733-smp-observe/launch.S', 'platform/a733-smp-observe/launch.ld')
+LAUNCH_REPORT = 0x52d00
+# The OS contract (platform/a733-smp-cached/boot.h struct a733_smp_contract): 224 bytes in the 4 KiB contract page.
+CONTRACT = struct.Struct('<6Q32s4Q4Q4Q6Q')
+CONTRACT_PAGE = memory_layout.record()['monitor']['contract']
+BOOT_SOURCE_BENCH = 2
+
+
+def launcher(out, tree=ROOT):
+    """Build the OS bench launcher from TREE into OUT/launch.bin."""
     flags = ['--target=arm-none-eabi', '-march=armv8-a', '-marm', '-mfloat-abi=soft', '-ffreestanding',
              '-fno-builtin', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
-             '-Os', '-g', '-Wall', '-Wextra', '-Werror', '-DSUNSTONE_BOARD_SUPERVISED=1',
-             f'-DA733_BOARD_SUPERVISED_SECONDS={seconds}',
-             f'-DA733_SMP_CONTRACT_MAGIC={magic:#x}ULL', '-I' + str(out)]
-    commands = [[str(Path('/usr/bin/clang-21')), *flags, '-c', str(out / n), '-o', str(out / o)]
-                for n, o in [('launch.S', 'entry.o'), ('launch.c', 'launch.o')]]
-    commands += [[str(CACHE / 'host/usr/bin/ld.lld-21'), '-T', str(out / 'launch.ld'),
-                  str(out / 'entry.o'), str(out / 'launch.o'), '-o', str(out / 'launch.elf')],
-                 ['/usr/lib/llvm-21/bin/llvm-objcopy', '-O', 'binary', str(out / 'launch.elf'), str(out / 'launch.bin')]]
-    with (out / 'build.log').open('w') as log:
-        for cmd in commands:
-            subprocess.run(cmd, check=True, stdout=log, stderr=subprocess.STDOUT)
-    require(0 < (out / 'launch.bin').stat().st_size <= 0xc00, 'Launcher exceeds SRAM reservation.')
+             '-Os', '-g', '-Wall', '-Wextra', '-Werror', '-DSUNSTONE_A733_OS=1',
+             '-I' + str(tree/'platform/a733-smp-cached'), '-I' + str(tree/'include')]
+    source, entry, script = (tree/name for name in LAUNCH_SOURCES)
+    commands = [[str(CLANG), *flags, '-c', str(entry), '-o', str(out/'entry.o')],
+                [str(CLANG), *flags, '-c', str(source), '-o', str(out/'launch.o')],
+                [str(LLD), '-T', str(script), str(out/'entry.o'), str(out/'launch.o'), '-o', str(out/'launch.elf')],
+                ['/usr/lib/llvm-21/bin/llvm-objcopy', '-O', 'binary', str(out/'launch.elf'), str(out/'launch.bin')]]
+    with (out/'build.log').open('w') as log:
+        for command in commands:
+            subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)
+    require(0 < (out/'launch.bin').stat().st_size <= 0xc00, 'Launcher exceeds SRAM reservation.')
+    return out/'launch.bin'
 
 
-def submitted_run_regions(records, decoded, inputs, out, image):
-    """Derive FEL uploads and preservation spans from the outgoing session and the original inputs."""
-    run = records.decode_run(decoded['extents'])
-    records.run_placed(run)
-    require(len(inputs) == len(run['inputs']), 'The encoded session changed the number of frozen inputs.')
-    uploads = []
-    for i, ((address, size, digest), data) in enumerate(zip(run['inputs'], inputs)):
-        path = out/f'input-{i}.bin'
-        require(len(data) == size and hashlib.sha256(data).hexdigest() == digest and sha(path) == digest,
-                f'The encoded session or its upload differs from frozen input {i}.')
-        uploads.append({'address': address, 'bytes': size, 'name': path.name})
-    outputs = [{'address': a, 'bytes': n} for a, n in run['outputs']]
-    app = memory_layout.app_extents(image)
-    require(all(r['address'] + r['bytes'] <= a or a + n <= r['address']
-                for r in uploads + outputs for a, n in app), 'A run input or output overlaps the linked application.')
-    return uploads, outputs
+def contract_bytes(identity, epoch, generation, lease, volume_base, volume_bytes):
+    """The bench contract page as the runner uploads it: version 3, boot source 2 (bench), the volume, the run's
+    identities and the image's build ID. The launcher fills the timing and watchdog words and publishes the magic."""
+    require(len(identity) == 32 and all(0 < x < 1 << 64 for x in (epoch, generation, lease)), 'Invalid contract identity.')
+    words = CONTRACT.pack(0, 3, CONTRACT.size, epoch, generation, generation ^ (1 << 64) - 1, identity,
+                          0, 0, 0, 0, lease, 0, 0, 0, 0, 0, 0, 0,
+                          BOOT_SOURCE_BENCH, volume_base, volume_bytes, 0, 0, 0)
+    return words.ljust(CONTRACT_PAGE[1] - CONTRACT_PAGE[0], b'\0')
+
+
+# The bench volume's free space beyond its files, for the application's outputs. The runner cannot know how much an
+# application writes; 32 MiB is about the smallest FAT32 volume (65,541 clusters of 512 bytes, tools/fat32_image.py), so
+# a run without inputs gets the smallest volume and every run at least this much free space. Free clusters cost DRAM
+# only: they are not uploaded (a preserving run backs up the whole volume). A run that writes more passes --volume-mib.
+VOLUME_MARGIN = 32 << 20
+BLOCK = 2 << 20
+# Where a bench volume may lie, in order of preference: level-1 slot 1, then the upper memory below 4 GiB, the reach of
+# FEL's 32-bit addresses (tools/memory_layout.py). Not the run-data window below 0x48000000: the OS holds the volume in
+# its memory ledger, which starts there (apps/os/admission.c OS_VOLUME_FLOOR), and refuses a volume below it. The
+# volume avoids the image's load segments (the application image area among them) and the reservations below.
+VOLUME_AREAS = (memory_layout.record()['slot1_area'], (memory_layout.record()['upper_area'][0], RUNNER_DRAM[1]))
+RESERVED = (memory_layout.record()['image']['image_ram'],     # the OS image's RAM and the EL3 monitor block
+            (0x47000000, 0x47400000))                          # stage 2's monitor (boot/a733/stage2/link.ld)
+
+
+def input_name(path):
+    """The name of a run input under /input on the volume: NAME of --input NAME=PATH, else the file's own name."""
+    return getattr(path, 'volume_name', None) or Path(path).name
+
+
+def volume_files(args, info):
+    """[(path, content)] of the bench volume: /input/NAME for each input, /sunstone/wifi/NAME reserved for the Wi-Fi
+    credential (the runner writes its bytes from memory at launch, never into the bundle), and the radio profile and
+    firmware under /sunstone/firmware for an image whose catalogue pins one of the known firmware sets."""
+    files = [('/input/' + input_name(path), Path(path).read_bytes()) for path in args.input]
+    if getattr(args, 'wifi', None):
+        files.append(('/sunstone/wifi/' + args.wifi, load('bench_wifi', ROOT/'tools/wifi-credential.py').CARD_FILE_BYTES))
+    scan = load('bench_radio', ROOT/'tools/radio_scan_prepare.py')
+    image = Path(args.image).read_bytes()
+    if any(catalogue[3][2].encode() in image for _, catalogue in scan.FIRMWARE_SETS):
+        files += scan.volume_files(getattr(args, 'radio_stage_limit', 0), image)
+    return files
+
+
+def volume_place(size, taken):
+    """The lowest 2 MiB-aligned base in VOLUME_AREAS for a volume of SIZE bytes that overlaps no (address, bytes) of
+    TAKEN and no RESERVED range."""
+    blocked = sorted([(a - a % BLOCK, -(-(a + n) // BLOCK) * BLOCK) for a, n in taken if n] + list(RESERVED))
+    for low, high in VOLUME_AREAS:
+        base = low
+        for start, end in blocked:
+            if end <= base or start >= base + size:
+                continue
+            base = max(base, end)
+        # One pass suffices: the ranges are sorted by start, and base only moves past a range it overlapped.
+        if base + size <= high and all(end <= base or start >= base + size for start, end in blocked):
+            return base
+    raise ValueError('No room below 4 GiB for a bench volume of %d MiB beside the image.' % (size >> 20))
+
+
+def bench_plan(args, info, out, tree=ROOT):
+    """The upload plan of an OS image on the bench (docs/board-runner.md, "Launch an OS image on the bench").
+
+    Uploads: the image's load segments; the bench volume from its base up to its last used cluster (tools/fat32_image.py);
+    a zeroed result page at 0x42000000; the version-3 contract page at 0x42004000 (contract_bytes); a zeroed launcher
+    report word; and the launcher at 0x52000, which the runner executes after arming WDT0 in mode 0x41. A Wi-Fi
+    credential is not in the plan's files: plan['credential'] names where its volume file lies, and the runner writes it
+    from memory (tools/board.py Live.deliver_credential)."""
+    fat32 = load('bench_fat32', ROOT/'tools/fat32_image.py')
+    base = load('runner_base', ROOT/'tools/check-a733-smp.py')
+    parts, _, identity = base.image_parts(Path(args.image))
+    out.mkdir(parents=True, exist_ok=True)
+    files = volume_files(args, info)
+    content = sum(-(-(n if type(n) is int else len(n)) // 512) * 512 + 512 for _, n in files)
+    if getattr(args, 'volume_mib', None):
+        size = args.volume_mib << 20
+    else:
+        size = max(-(-(content + VOLUME_MARGIN) // BLOCK) * BLOCK, -(-fat32.minimum_size() // BLOCK) * BLOCK)
+    require(size % BLOCK == 0, 'The bench volume is a whole number of 2 MiB blocks.')
+    volume = fat32.build(size, files, ['/input', '/output'])
+    taken = [(p['address'], p['memory_bytes']) for p in parts] + list(memory_layout.app_extents(args.image))
+    volume_base = volume_place(size, taken)
+    epoch, generation, lease = [secrets.randbits(62) | 1 for _ in range(3)]
+    uploads = [(p['address'], write(out/f'segment-{i}.bin', p['data'])) for i, p in enumerate(parts) if p['data']]
+    uploads += [(volume_base, write(out/'volume.bin', volume.image)),
+                (memory_layout.record()['monitor']['result'][0], write(out/'result-zero.bin', bytes(16384))),
+                (CONTRACT_PAGE[0], write(out/'contract.bin', contract_bytes(identity, epoch, generation, lease,
+                                                                           volume_base, size))),
+                (LAUNCH_REPORT, write(out/'report-zero.bin', bytes(8))),
+                (LAUNCHER_SRAM[0], launcher(out, tree))]
+    returning = load('prepare_return_geometry', tree/'apps/os/cpu-return-host.py')
+    plan = dict(epoch=epoch, generation=generation, lease=lease, uploads=uploads, launch=['exe', hex(LAUNCHER_SRAM[0])],
+                # How long the runner waits for the run before it reclaims the board: --run-seconds, else the image's
+                # marker (60 s, apps/os/host.py RUN_SECONDS, for a marker that carries none).
+                watchdog={'mode': 0x41, 'session_seconds': getattr(args, 'run_seconds', None) or info['watchdog']['session_seconds']},
+                lifetime=getattr(args, 'lifetime', 'returning'), format='generic', geometry=info['report_geometry'],
+                return_host=returning, image_ram=returning.IMAGE_RAM, app_extents=memory_layout.app_extents(args.image),
+                volume={'base': volume_base, 'bytes': size, 'uploaded_bytes': len(volume.image),
+                        'files': {path: n for path, (_, n) in volume.files.items()},
+                        'cluster_bytes': volume.geometry['cluster_bytes']},
+                # The OS may write anywhere in its volume, so a preserving run backs up all of it.
+                input_regions=[{'address': volume_base, 'bytes': size}])
+    if getattr(args, 'wifi', None):
+        offset, count = volume.files['/sunstone/wifi/' + args.wifi]
+        plan['credential'] = {'address': volume_base + offset, 'bytes': count}
+    plan['preserve_regions'] = preservation_regions(plan)
+    validate_uploads(plan)
+    return plan
 
 
 def prepare(args, info, live, out):
@@ -650,10 +565,6 @@ def prepare(args, info, live, out):
         return load('prepare_native_probe', ROOT/'tools/board_probe.py').prepare(args.image,info['native_probe'],args.input,out)
     if info.get('card_fel_recovery'):
         return load('prepare_card_fel_recovery', ROOT/'tools/card_recovery.py').prepare(info['card_fel_recovery'],args.input,out)
-    dev = load('runner_dev', ROOT / 'tools/board_state.py')
-    base = load('runner_base', ROOT / 'tools/check-a733-smp.py')
-    # The daemon reads and rebinds the hardware grants; the submitted producer encodes them.
-    records = load('runner_records', physical_tree/'apps/os/host.py')
     if args.kind == 'probe':
         out.mkdir()
         raw = Path(args.image).read_bytes()
@@ -662,180 +573,12 @@ def prepare(args, info, live, out):
         return {'epoch': 1, 'generation': 1, 'launch': ['reset64', '0x41000000'],
                 'uploads': [(0x41000000, Path(args.image)), (0x42000000, write(out/'blank.bin', bytes(16384)))],
                 'watchdog': info['watchdog'], 'format': 'probe'}
-    template = args.template or (GPU_TEMPLATE if args.kind == 'gpu-return' else CONTROL)
-    if not info['generic']:
-        host = info['legacy_host']
-        meta = prepare_legacy(host, args.image, template, out, live)
-        require(not meta['state_findings'], '; '.join(meta['state_findings']))
-        raw = (out / 'board/session.bin').read_bytes()
-        policy(info, args, raw)
-        uploads = [(s['address'], out/'board'/s['name']) for s in meta['segments']]
-        uploads += [(a['address'], out/'assets'/a['name']) for a in host.os_image.host.validate_assets(out/'assets')['assets']]
-        uploads += [(0x42000000, out/'board/result-zero.bin'), (0x42004000, out/'board/contract.bin'),
-                    (0x52c00, out/'board/request.bin'), (0x52d00, out/'board/report-zero.bin'), (0x52000, out/'board/launch.bin')]
-        return dict(meta, uploads=uploads, launch=['exe', '0x52000'], format='legacy', host=host,
-                    geometry=host.geometry(Path(args.image)))
-    # A typed-session bundle can carry NPU service facts and arbitrary inputs.
-    # The reviewed legacy control template also supplies board/thermal/CPU facts
-    # for the OS-only hello-compute control; no application asset is copied.
-    template, session_path = session_template(args)
-    raw = session_path.read_bytes()
-    application = load('session_image_info', tree/'apps/os/host.py').image_info(args.image)['application']
-    if struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC:
-        old = records.session_decode(raw)
-        # The template's run description passes through: its input addresses, outputs, deadlines and result size.
-        run_kinds = (records.INPUTS, records.OUTPUTS, records.RUN_FACT)
-        services = {k: v for k, v in old['extents'].items() if k not in run_kinds}
-        template_run = records.decode_run(old['extents']) if records.RUN_FACT in old['extents'] else None
-        devices, flags = old['devices'], old['flags']
-    else:
-        require(len(raw) == 904, 'Supply a typed session bundle for NPU/audio images.')
-        services = {records.THERMAL: raw[592:808], records.CPU_GRANT: raw[808:904]}
-        devices, flags, template_run = 0, records.BIND_SID, None
-    # The session grants the NPU exactly when the application uses it; only then does the host read the NPU records.
-    npu_session = records.NPU in services
-    require(npu_session == uses_npu(info.get('symbols')),
-            'The session carries an NPU record exactly when the application uses the NPU: the record is %s and the '
-            'application %s.' % ('present' if npu_session else 'absent',
-                                 'uses it' if uses_npu(info.get('symbols')) else 'does not'))
-    geometry = info['report_geometry']
-    prefix = bytearray(raw[:592])
-    epoch, generation, lease = [secrets.randbits(62) | 1 for _ in range(3)]
-    struct.pack_into('<3Q', prefix, 24, epoch, generation, lease)
-    parts, address, identity = base.image_parts(Path(args.image))
-    prefix[48:80] = identity
-    # An image whose watchdog marker is version 3 takes its lifetime from the session (lifetime_seconds of the board prefix,
-    # include/a733_board_application.h); a template written before sessions carried one gets the image's default lifetime.
-    marker = symbol_bytes(args.image, 'os_cpu_return_watchdog')
-    session_lifetime = None
-    if marker is not None and struct.unpack_from('<Q', marker, 8)[0] >= 3:
-        session_lifetime = struct.unpack_from('<I', prefix, LIFETIME_OFFSET)[0] or info['watchdog']['session_seconds']
-        require(2 <= session_lifetime <= SESSION.MAX_SECONDS, 'The session lifetime of %d s is outside 2..%d s.' % (
-            session_lifetime, SESSION.MAX_SECONDS))
-        SESSION.check_thermal(session_lifetime)
-        struct.pack_into('<I', prefix, LIFETIME_OFFSET, session_lifetime)
-    radio_profile = None
-    if devices & (records.abi.DEVICES['radio'] | records.abi.DEVICES['bluetooth']):
-        # Every OS image links the radio owner; a session that grants the radio or bluetooth device starts it, with a
-        # scan-only radio profile and the firmware it names, and the radio's bit joins the template's USB host workload.
-        # The owner serves the Wi-Fi station (the radio device) or, with the bluetooth device alone, the Bluetooth
-        # controller: the station then stays off whatever stage the profile names (board_radio_station, apps/os/radio.c).
-        scan = load('radio_scan_prepare', ROOT/'tools/radio_scan_prepare.py')
-        reference = (ROOT/'docs/designs/radio-vendor-power-sequence.md').read_bytes()
-        radio_profile = scan.apply(prefix, hashlib.sha256(reference).digest(),
-                                   stage_limit=getattr(args, 'radio_stage_limit', 0),
-                                   image=Path(args.image).read_bytes())
-    if records.JPEG in services:
-        # The JPEG service embeds the same board prefix. Rebind its session
-        # identity together with the outer prefix, preserving its evidence.
-        jpeg = bytearray(services[records.JPEG])
-        jpeg[:records.PREFIX_BYTES] = prefix
-        services[records.JPEG] = jpeg
-    if records.CPU_GRANT in services:
-        grant = bytearray(services[records.CPU_GRANT])
-        if struct.unpack_from('<I', grant, 48)[0]:
-            struct.pack_into('<2Q', grant, 32, epoch, generation)
-        # A session prepared from a template written before the approval bytes left the record (a 32-byte digest after the
-        # change count) carries no perf and no reserved bytes: the digest is cleared, and the runner records the approval.
-        if struct.unpack_from('<I', grant, 64)[0] > 2 or any(grant[68:96]):
-            grant[64:96] = bytes(32)
-        services[records.CPU_GRANT] = grant
-    findings, derived = dev.state_check(live['words'])
+    # An OS image: its load segments, the bench volume, the contract and the launcher (bench_plan). The state check
+    # refuses before launch what the image's own entry guards refuse (tools/board_state.py).
+    require(info.get('generic'), 'The runner launches OS images that publish ss_result_record.')
+    findings, _ = load('runner_dev', ROOT/'tools/board_state.py').state_check(live['words'])
     require(not findings, '; '.join(findings))
-    thermal = bytearray(services[records.THERMAL])
-    struct.pack_into('<2I', thermal, 168, derived['apb1'], derived['apb1_hz'])
-    thermal[176] = derived['configure_adc_clock']
-    services[records.THERMAL] = thermal
-    inputs = [p.read_bytes() for p in args.input]
-    if not inputs and application == 'hello-compute':
-        inputs = [b'SunstoneOS board control\n']
-    elif not inputs:
-        count = len(template_run['inputs']) if template_run else 0
-        inputs = [(template/f'input-{i}.bin').read_bytes() for i in range(count)]
-    producer = load('runner_session_prepare', tree/'apps/os/prepare.py')
-    pool = records.parse_npu_pool(getattr(args, 'npu_pool', None))
-    prefix = bytes(prefix)
-    services = {k: bytes(v) for k, v in services.items()}
-    expected_services = records.set_npu_pool_request(services, *pool) if pinned else None
-    meta = producer.prepare(args.image, prefix, dict(services), list(inputs), out, devices=devices, flags=flags,
-                            npu_pool=pool, run=template_run)
-    session = (out/'session.bin').read_bytes()
-    admitted = policy(info, args, session)
-    if pinned:
-        # A public SDK header can evolve independently, but an active device bit must
-        # still authorize the same hardware in the image and in the policy reader.
-        def active_devices(header):
-            names = ABI.abi_enum(header, 'SS_DEVICE_')
-            return {name: bit for name, bit in names.items() if name != 'ALL' and bit & devices}
-        require(active_devices(tree/'include/sunstone_app.h') == active_devices(ROOT/'include/sunstone_app.h'),
-                'The submitted device grant bits in include/sunstone_app.h differ from board policy.')
-        require(session[:len(prefix)] == prefix and (admitted['devices'], admitted['flags']) == (devices, flags),
-                'The encoded session changed the board prefix or device grants.')
-        run_kinds = (records.INPUTS, records.OUTPUTS, records.RUN_FACT)
-        require({k: v for k, v in admitted['extents'].items() if k not in run_kinds} == expected_services,
-                'The encoded session changed the admitted service grants.')
-        input_uploads, outputs = submitted_run_regions(records, admitted, inputs, out, args.image)
-    else:
-        input_uploads, outputs = meta['uploads'], meta['outputs']
-    lifetime = getattr(args, 'lifetime', 'returning')
-    # The linked profile supplies authority; a command-line selection cannot add a lifetime.
-    magic = load('runner_host_admission', ROOT/'tools/host_admission.py').contract_magic(
-        symbol_bytes(args.image, 'os_contract_profile'), lifetime)
-    watchdog = dict(info['watchdog'])
-    if session_lifetime is not None:
-        watchdog['session_seconds'] = session_lifetime
-    if lifetime == 'resident':
-        watchdog['mode'] = 0x41
-    launcher(out, len(session), watchdog['mode'], watchdog['session_seconds'], physical_tree, magic)
-    board = load('runner_request', ROOT/'apps/board/prepare.py')
-    request, contract = board.request_bytes(address, identity, epoch, generation, lease, session)
-    request = struct.pack('<Q', 0x415337334f534c31) + request[8:]
-    contract = bytearray(contract)
-    struct.pack_into('<Q', contract, 184, len(session))
-    unavailable = getattr(args, 'admission_unavailable', None)
-    if unavailable:
-        host_admission = {'admitted': None, 'unavailable': unavailable}
-    else:
-        host_admission = preflight_admission(args.image, session, bytes(contract), watchdog['session_seconds'], lifetime,
-                                             source_tree=tree if pinned else None, binary=getattr(args, 'admission_harness', None),
-                                             image_origin=getattr(args, 'image_origin', None))
-    uploads = []
-    for i, part in enumerate(parts):
-        if part['data']:
-            uploads.append((part['address'], write(out/f'segment-{i}.bin', part['data'])))
-    uploads += [(u['address'], out/u['name']) for u in input_uploads]
-    radio_regions = []
-    if radio_profile is not None:
-        for radio_address, radio_name, radio_data in radio_profile[1]:
-            uploads.append((radio_address, write(out/radio_name, radio_data)))
-            radio_regions.append({'address': radio_address, 'bytes': len(radio_data)})
-    # The launcher checks both sentinel words in this page before entry.
-    blank = bytearray(16384)
-    struct.pack_into('<I', blank, 0, 0x73307330)
-    uploads += [(0x41f00000, out/'session.bin'), (0x42000000, write(out/'result-zero.bin', blank)),
-                (0x42004000, write(out/'contract.bin', contract)), (0x52c00, write(out/'request.bin', request)),
-                (0x52d00, write(out/'report-zero.bin', bytes(128))), (0x52000, out/'launch.bin')]
-    returning = load('prepare_return_geometry', physical_tree/'apps/os/cpu-return-host.py')
-    plan = dict(epoch=epoch, generation=generation, uploads=uploads, launch=['exe', '0x52000'],
-                host_admission=host_admission, watchdog=watchdog, lifetime=lifetime, format='generic', geometry=geometry,
-                return_host=returning, input_regions=input_uploads + outputs + radio_regions,
-                image_ram=returning.IMAGE_RAM, app_extents=memory_layout.app_extents(args.image))
-    if card_wifi_requested(args):
-        require('os_wifi_card_load' in info['symbols'], 'This radio image needs an uploaded Wi-Fi credential.')
-    if getattr(args, 'wifi', None) or card_wifi_requested(args):
-        credential_session(session, host_admission, ABI.DEVICES['radio'])
-        # The credential is a separate input, uploaded by the runner from memory (Live.deliver_credential); it is not
-        # a file of the bundle. Only its extent is known here, so the preservation list can cover it.
-        wifi = load('runner_wifi_credential', ROOT/'tools/wifi-credential.py')
-        plan['credential'] = {'address': wifi.RECORD_ADDRESS, 'bytes': wifi.RECORD_BYTES}
-    # A fixed-format (non-generic) session has no daemon-decoded grant: None makes the runner restore the rails
-    # (board.py rail_restore_choice), the same as a grant record it cannot read.
-    plan['cpu_grant_raises'] = cpu_grant_raises(admitted['extents'].get(records.CPU_GRANT)) if admitted else None
-    # The session's device grants, which say which linked services published a record (capture).
-    plan['devices'] = admitted['devices'] if admitted else None
-    plan['preserve_regions'] = preservation_regions(plan)
-    validate_uploads(plan)
-    return plan
+    return bench_plan(args, info, out, physical_tree)
 
 
 def boot_once_slot(args):
@@ -845,9 +588,6 @@ def boot_once_slot(args):
     image, whose SHA-256 must equal the hash of the flat runtime built from the submitted ELF (apps/os/card.py). An image
     with an application image area needs the one kind 3 extent with the area's load address and SHA-256 (flat_area), and
     an image without one needs none. The run then names exactly what the card boots; no byte of the card is read or written.
-    The record's run_us is the application run bound of the slot's session: the plan directory's os-session.bin, the bound
-    copy that tools/boot-slots.py wrote, whose SHA-256 must equal the session extent's (load 0x41f00000). It is None when
-    the manifest has no session extent or the directory no copy.
 
     It first requires a measured watchdog recovery for every stage of the chain (tools/boot_chain.py): a stage that hangs
     with no WDT0 reset leaves the board off USB until the card is removed."""
@@ -887,25 +627,10 @@ def boot_once_slot(args):
     require(named == ([] if area is None else [(area[0], hashlib.sha256(area[1]).hexdigest())]),
             'The slot manifest\'s application area extents %s differ from the submitted image\'s; the card would boot '
             'another application.' % named)
-    session = [e for e in extents if isinstance(e, dict) and e.get('kind') == 2 and e.get('load') == 0x41f00000]
-    copy = path.parent / 'os-session.bin'
-    run_us = devices = None
-    if len(session) == 1 and copy.is_file():
-        bound = copy.read_bytes()
-        require(hashlib.sha256(bound).hexdigest() == session[0].get('sha256'),
-                'The plan directory\'s os-session.bin differs from the slot manifest\'s session extent.')
-        decoded = card.host.session_decode(bound)
-        run_us, devices = card.host.decode_run(decoded['extents'])['run_us'], decoded.get('devices')
-    return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'), 'run_us': run_us,
-            'devices': devices,
+    return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'),
             'generation': manifest.get('generation'), 'entry': manifest.get('entry'),
             'runtime_sha256': digest, 'runtime_bytes': len(flat),
             'extents': [{k: e.get(k) for k in ('name', 'kind', 'load', 'bytes', 'sha256')} for e in extents]}
-
-
-def card_devices():
-    """The session device bits by name (include/sunstone_session.h, through apps/os/host.py)."""
-    return load('board_session_abi', ROOT/'tools/sunstone_abi.py').DEVICES
 
 
 def preserving(args):
@@ -924,8 +649,6 @@ def preservation_regions(plan):
     extents += [(r['address'], r['bytes']) for r in plan['input_regions']]
     # The image's application area (tools/memory_layout.py app_extents): uploaded, so backed up and restored too.
     extents += list(plan.get('app_extents', ()))
-    if plan.get('credential'):
-        extents.append((plan['credential']['address'], plan['credential']['bytes']))
     merged = []
     for address, size in sorted(extents):
         require(type(address) is int and type(size) is int and size > 0 and
@@ -1164,17 +887,6 @@ def capture(owner, plan, args):
         (out/'output.bin').write_bytes(payload)
         return {'valid': values[:3] == (0x534b4552, 5, 0), 'payload': payload,
                 'report': {'magic': values[0], 'stage': values[1], 'status': values[2]}}
-    if plan['format'] == 'legacy':
-        host, geo = plan['host'], plan['geometry']
-        report = owner.read(geo['report_address'], geo['report_bytes'], out/'return-report.bin')
-        decoded = host.decode_report(report, plan['epoch'])
-        raw = owner.read(geo['output_address'], geo['output_bytes'], out/'output-record.bin')
-        payload = host.decode_output(raw, plan['epoch'], plan['generation']).encode()
-        if 'gpu' in geo:
-            raw = owner.read(geo['gpu']['report_address'], 64, out/'gpu-report.bin')
-            decoded['gpu'] = host.os_image.gpu_return_rules.decode(raw, plan['epoch'], plan['generation'], require,
-                allow_untouched=geo['gpu'].get('untouched_report_version') == 2)
-        return {'valid': True, 'payload': payload, 'report': decoded}
     records = plan['return_host']
     geo = plan['geometry']
     reads = [('return-report', geo['report_address'], geo['report_bytes']),
@@ -1204,10 +916,10 @@ def capture(owner, plan, args):
             'DRAM restoration requires a verified normal return.')
     thermal_rows_error = None
     if 'thermal' in geo:
-        # The rows are in ledger DRAM that the OS took at run time, so their address comes from the copied table head.
+        # The rows are in ledger DRAM that the OS took at run time, so their address comes from the copied table head;
+        # the OS sizes the table, and the runner checks only that it lies in DRAM below 4 GiB.
         try:
-            name, address, size = records.thermal_capture.rows_capture(
-                geo['thermal'], copied, lifetime_seconds=plan['watchdog']['session_seconds'])
+            name, address, size = records.thermal_capture.rows_capture(geo['thermal'], copied)
             copied[name] = owner.read(address, size, out/(name + '.bin'))
         except (ValueError, struct.error) as error:
             thermal_rows_error = str(error)
@@ -1251,15 +963,10 @@ def capture(owner, plan, args):
             except (ValueError, KeyError, struct.error) as error:
                 valid = False
                 decoded.update(npu_capture_status='malformed', npu_error=str(error))
-        radio_granted = plan.get('devices') is None or plan['devices'] & (ABI.DEVICES['radio'] | ABI.DEVICES['bluetooth'])
-        if 'radio_result' in geo and not radio_granted:
-            # Every OS image links the radio owner; a session granting neither radio nor bluetooth starts no radio
-            # service, so its descriptor stays unpublished (all zero).
-            if any(copied['radio-descriptor']):
-                valid = False
-                decoded.update(radio_capture_status='malformed', radio_error='radio result published without a grant')
-            else:
-                decoded['radio_capture_status'] = 'not-granted'
+        if 'radio_result' in geo and not any(copied['radio-descriptor']):
+            # Every OS image links the radio owner, an optional service: a run whose application never opened it
+            # publishes no radio result, and its descriptor stays all zero.
+            decoded['radio_capture_status'] = 'not-started'
         elif 'radio_result' in geo:
             # The record is as long as its scan list: read it whole from where the descriptor says.
             decoded['radio_descriptor_sha256'] = hashlib.sha256(copied['radio-descriptor']).hexdigest()
@@ -1353,70 +1060,6 @@ def capture(owner, plan, args):
 
 
 
-
-
-def symbol(elf, name):
-    """A defined symbol by exact name, including C++ internal-linkage names."""
-    found = [s for s in elf.symbols if s['shndx'] != 0 and (s['name'] == name or s['name'].endswith(
-        str(len(name)) + name))]
-    return found[0] if len(found) == 1 else None
-
-
-def prepare_legacy(host, image, template, output, live):
-    """Board bundle from the ELF, a template bundle's session template and assets."""
-    o = host.os_image
-    data = Path(image).read_bytes()
-    elf = o.os_link.Elf(data)
-    require(symbol(elf, 'os_cpu_return_output') is not None, 'Image is not a CPU-return image.')
-    watchdog = o.watchdog_marker(elf)
-    require(watchdog is not None, 'Image carries no host-armed watchdog marker; a hang would strand the board.')
-    raw = bytearray((Path(template) / 'board/session-template.bin').read_bytes())
-    # Fresh identities: no record of an earlier run (DRAM result, report)
-    # can match this session. The grant record names the same session.
-    epoch, generation, lease = (secrets.randbits(62) | 1 for _ in range(3))
-    struct.pack_into('<3Q', raw, 24, epoch, generation, lease)
-    grant = o.grant_fields(raw)
-    if grant and grant['clusters']:
-        struct.pack_into('<2Q', raw, len(raw) - o.GRANT_BYTES + 32, epoch, generation)
-    findings, derived = load('legacy_state', ROOT/'tools/board_state.py').state_check(live['words'])
-    if derived['apb1_hz']:
-        struct.pack_into('<2I', raw, 760, derived['apb1'], derived['apb1_hz'])
-    if derived['configure_adc_clock'] is not None:
-        raw[768] = derived['configure_adc_clock']
-    o.session_check(raw, False)
-    output.mkdir(parents=True)
-    board = output / 'board'
-    board.mkdir()
-    (board / 'image.elf').write_bytes(data)
-    segments, address, identity = o.base.image_parts(board / 'image.elf')
-    raw[48:80] = identity
-    o.build_launcher(board, len(raw), str(CLANG), str(LLD), watchdog['mode'])
-    uploads = []
-    for index, segment in enumerate(segments):
-        if segment['data']:
-            (board / f'segment-{index}.bin').write_bytes(segment['data'])
-            uploads.append({'name': f'segment-{index}.bin', 'address': segment['address']})
-    (board / 'session.bin').write_bytes(raw)
-    uploads.append({'name': 'session.bin', 'address': o.SESSION_ADDRESS})
-    for name, value in zip(('request.bin', 'contract.bin'), o.request_bytes(address, identity, raw)):
-        (board / name).write_bytes(value)
-    (board / 'result-zero.bin').write_bytes(bytes(16384))
-    (board / 'report-zero.bin').write_bytes(bytes(128))
-    shutil.copytree(Path(template) / 'assets', output / 'assets')
-    assets = o.host.validate_assets(output / 'assets')['assets']
-    linked = symbol(elf, 'mimus_asset_sha256')
-    if linked is not None:
-        require(elf.read(linked['value'], 96) == b''.join(bytes.fromhex(a['sha256']) for a in assets),
-                'Recognition inputs differ from the hashes linked into the image.')
-    names = ['launch.bin', 'session.bin', 'request.bin', 'contract.bin', 'result-zero.bin', 'report-zero.bin',
-             'image.elf'] + [u['name'] for u in uploads if u['name'].startswith('segment-')]
-    meta = {'schema': 'sunstoneos-dev-bundle-v1', 'image_sha256': hashlib.sha256(data).hexdigest(),
-            'build_id': identity.hex(), 'epoch': epoch, 'generation': generation, 'lease': lease,
-            'workload': struct.unpack_from('<I', raw, 400)[0], 'segments': uploads,
-            'files': {n: sha(board / n) for n in names}, 'template': str(Path(template).resolve()),
-            'derived_session': derived, 'state_findings': findings, 'watchdog': watchdog}
-    (output/'dev-bundle.json').write_text(json.dumps(meta,indent=2)+'\n')
-    return meta
 
 
 def rail_result(values, log):

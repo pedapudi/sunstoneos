@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Produce explicitly modeled authority with the actual SD0 image identity; tools/gate_session.py loads it to build the session of a storage-read image."""
+"""Produce explicitly modeled authority with the actual SD0 image identity; checks/storage-read-service.py loads it to build the session of a storage-read image."""
 import hashlib,importlib.util,json,re,struct
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]

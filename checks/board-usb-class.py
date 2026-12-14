@@ -186,50 +186,12 @@ def admission(out):
     passed('queue-native-contract-without-CPU-template')
 
 
-def typed_inputs(out):
+def linked_pool(out):
     folder = out/'typed'
     folder.mkdir()
     image = fixture(folder, generic=True)
     records = images.load('typed_records', ROOT/'apps/os/host.py')
     assert records.image_info(image)['application'] == 'hello-compute'
-    prefix = bytearray(592)
-    struct.pack_into('<I', prefix, 400, 2)
-    thermal = struct.pack('<3Q', records.SERVICE_MAGIC[records.THERMAL], 1, 808) + bytes(192)
-    jpeg = bytes(prefix) + struct.pack('<3Q', 0x415337334a504132, 4, 856) + bytes(240)
-    memory = struct.pack('<4Q', 1, 0x42200000, 0x800000, 0x7a000000) + b'MODEL ONLY'.ljust(32, b'.')
-    assert len(memory) == 64 and len(jpeg) == 856
-    services = {records.THERMAL: thermal, records.JPEG: jpeg, records.USB_MEMORY: memory}
-    geometry_only = dict(services)
-    geometry_only[records.USB_MEMORY] = memory[:32] + bytes(32)
-    run = records.run_description([b'old input'])
-    records.session_bytes(prefix, geometry_only, run, 0, records.BIND_SID)
-    passed('USB-memory-geometry-does-not-create-authority')
-    original = records.session_bytes(prefix, services, run, 0, records.BIND_SID)
-    (folder/'session.bin').write_bytes(original)
-    args = args_for(image, out/'unused', True)
-    args.kind, args.template = 'cpu-return', folder
-    real_load = images.load
-    def modeled_state(name, path):
-        if name == 'runner_dev':
-            return types.SimpleNamespace(state_check=lambda words: ([], {'apb1': 0, 'apb1_hz': 24000000,
-                                                                          'configure_adc_clock': 1}))
-        return real_load(name, path)
-    info = {'generic': True, 'descriptor': {}, 'watchdog': {'mode': 0xb1, 'session_seconds': 20},
-            # Inert ELF fixture's linked report, result, monitor and heap spans.
-            'report_geometry': {'report_address':0x42005000,'report_bytes':8880,
-                'output_address':0x41200000,'output_bytes':72,
-                'monitor':(0x42005000,0x42005000+8880+32768),
-                'cached_writable':(0x41200000,0x41300000),'application_regions':[]}}
-    with patch.object(images, 'load', side_effect=modeled_state):
-        plan = images.prepare(args, info, {'words': {}}, folder/'prepared')
-    raw = (folder/'prepared/session.bin').read_bytes()
-    updated = records.session_decode(raw, raw[48:80].hex())
-    assert updated['extents'][records.USB_MEMORY] == memory
-    assert updated['extents'][records.JPEG][:592] == raw[:592] != original[:592]
-    assert updated['extents'][records.JPEG][592:] == jpeg[592:]
-    assert updated['extents'][records.INPUTS] != records.session_decode(original)['extents'][records.INPUTS]
-    assert plan['format'] == 'generic'
-    passed('typed-USB-JPEG-preserved-with-fresh-inputs-and-prefix')
     for name, pool, accepted in [('exact', (0x42200000, 0x800000), True),
                                  ('oversized', (0x42200000, 0xa00000), False)]:
         place = out/('pool-'+name)
@@ -303,9 +265,6 @@ def wrappers(out):
         raise AssertionError('A run that enters the image admitted a stale result record.')
     info = images.inspect(stale, 'cpu-return', enters=images.enters_image(stops))
     assert info['generic'] and info['report_geometry'] is None and info['watchdog'], info
-    # Nor does such a run take the host pre-flight of a session the image never receives.
-    record = board.preflight_record(argparse.Namespace(descriptor=None, kind='cpu-return', host_tree=None, boot_once_measure='stage2'), stale, None)
-    assert record == {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}, record
     passed('stale-result-record-admitted-only-for-a-run-that-does-not-enter-the-image')
 
 
@@ -390,7 +349,7 @@ def main():
     if args.only in ('all', 'admission'):
         admission(args.out)
     if args.only in ('all', 'typed'):
-        typed_inputs(args.out)
+        linked_pool(args.out)
     if args.only in ('all', 'wrappers'):
         wrappers(args.out)
     if args.only in ('all', 'arena'):
