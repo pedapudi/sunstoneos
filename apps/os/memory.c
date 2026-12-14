@@ -83,9 +83,9 @@ int os_memory_start(void)
     return service != NULL;
 }
 
-/* The main task waits in its OS wait, which the supervisor counts as blocked until the session's end: the service's work
- * is bounded by the memory it zeroes and waits on no device, so a wait that does not end is a defect that the session's
- * deadline ends. Other tasks sleep on their request index. */
+/* The main task waits in its OS wait, which the supervisor counts as blocked: the service's work is bounded by the
+ * memory it zeroes and waits on no device, so the wait has no timeout of its own, and a service that stopped answering
+ * shows as the memory service's own failure. Other tasks sleep on their request index. */
 static _Atomic(struct request *) main_request;
 static int main_request_done(void)
 {
@@ -102,10 +102,9 @@ static int post(struct request *r)
     xTaskNotifyGive(service);
     if (r->waiter == os_application_main_task()) {
         atomic_store(&main_request, r);
-        const uint64_t limit = board.session.deadline_us;
-        while (!main_request_done() && sunstone_deadline_now_us() < limit) {
-            board_service_progress(OS_SERVICE_APPLICATION);
-            if (os_application_wait_unless(limit, main_request_done) == SUNSTONE_DEADLINE_ERROR) break;
+        while (!main_request_done()) {
+            board_service_progress(OS_TASK_APPLICATION);
+            if (os_application_wait_unless(OS_NO_DEADLINE_US, main_request_done) == SUNSTONE_DEADLINE_ERROR) break;
         }
         atomic_store(&main_request, NULL);
     }

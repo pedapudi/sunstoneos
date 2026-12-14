@@ -1,8 +1,8 @@
 #ifndef SUNSTONE_OS_OWNER_MEMORY_H
 #define SUNSTONE_OS_OWNER_MEMORY_H
 /* The memory of a device owner (the NPU runtime, the capture buffer, the USB service), taken from the unified
- * ledger when the session's grant is made (docs/designs/unified-memory.md, "Device owners"). Every size comes from the
- * application's declaration; no owner keeps a static pool. The memory is kernel-owned for the session's lifetime: no owner
+ * ledger when the owner starts or its service is opened (docs/designs/unified-memory.md, "Device owners"). Every size
+ * comes from the open's arguments or the built image; no owner keeps a static pool. The memory is kernel-owned: no owner
  * gives it back until its device mapping and all DMA references have retired.
  *
  * Attributes:
@@ -13,8 +13,9 @@
  *   OS_MEMORY_EL0_WRITE readable and writable by the application's tasks.
  * Without an EL0 attribute only EL1 reaches the memory: the kernel's tables map the ledger's DRAM at EL1 alone and no
  * application's tables map a kernel extent without EL0 access. An application's tables map whole 2 MiB blocks, so an
- * EL0-visible request is rounded to 2 MiB blocks on a block boundary; it must be made at admission, before the tables are
- * built (os_owner_memory refuses it later). A device class that the application opens later takes its EL0-visible memory
+ * EL0-visible request is rounded to 2 MiB blocks on a block boundary; it must be made before the scheduler starts, before
+ * the application's tables are built (os_large_prepare; os_owner_memory refuses it later). A request without an EL0
+ * attribute is served at any time, from any task. A device class that the application opens later takes its EL0-visible memory
  * with os_memory_held_acquire instead. */
 #include "umem.h"
 #include <stdint.h>
@@ -55,13 +56,13 @@ static inline void *os_owner_memory_from_below(struct umem *ledger, uint64_t byt
 }
 static inline void *os_owner_memory_from(struct umem *ledger, uint64_t bytes, uint64_t align, unsigned attributes)
 { return os_owner_memory_from_below(ledger, bytes, align, attributes, 0); }
-/* The same from the OS's ledger (apps/os/large.c), once admission has prepared it. */
+/* The same from the OS's ledger (apps/os/large.c), which the first request prepares. */
 void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes);
 /* The same request with an exclusive physical limit from the device's DMA reach. */
 void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes, uint64_t physical_limit);
 /* Return a private owner extent after retiring every DMA reference and unmapping it. */
 int os_owner_private_memory_release(void *memory);
-/* Reserve scheduler storage before application admission and publish the
+/* Reserve scheduler storage before the application's tables are built and publish the
  * kernel view before any task runs. Both EL0 views reach the same lease. */
 void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align);
 int os_scheduler_publish_memory(void);
