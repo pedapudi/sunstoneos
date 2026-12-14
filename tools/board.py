@@ -346,7 +346,7 @@ class Live:
 
     def reclaim_os(self, node, phase):
         """Return a serving OS on this port to FEL with `reboot usb` over USB0 (docs/designs/card-boot.md, rule 3): every
-        card slot is autonomous, so a host power loss boots the card's OS, and a session with no end serves until stopped.
+        card slot is autonomous, so a host power loss boots the card's OS, and no OS session has an end of its own.
         The caller holds the port's board lock. The wait for FEL is the OS stop's own bound plus the reset fallback the
         boot-once deadline uses (STOP_BOUND_S, the gate's 0xb1 interval, BOOT_ONCE_MARGIN_S): a stop that hangs ends in
         WDT0's reset, and the stop cleared GP2's running value, so the gate takes its warm path to FEL. Recorded under
@@ -903,8 +903,8 @@ class Live:
             # A new instance has enumerated, so the board did return: only udev's permission grant is late, which a loaded
             # host delays. Give it a further 30 s instead of reporting no return.
             if self.now() >= deadline and not (enumerated_at is not None and self.now() < enumerated_at+30):
-                # A serving OS at the deadline (a session with no end, or one booted again after a hang) is reclaimed
-                # once; this process already holds the port's board lock.
+                # A serving OS at the deadline (every OS session serves until stopped, and a card boots again after a
+                # hang) is reclaimed once; this process already holds the port's board lock.
                 node = None if self.record.get('reclaimed') else self.os_node()
                 if node is None:
                     break
@@ -927,24 +927,25 @@ class Live:
         self.sanity()
         self.record['fresh_fel'] = True
 
-    def boot_once(self, session_seconds, measure=None, usb0_run=(), bounded=True):
+    def boot_once(self, run_seconds, measure=None, usb0_run=(), stops_by_itself=False):
         """Boot the card once under test control: write the boot-once value to GP2, reset through WDT0 and launch nothing.
 
         The first-stage gate on the card replaces the value with its cold record and boots boot0, DRAM training, the stage-2
-        monitor and the slot's resident test image, which ends when the gate's 0xb1 arming expires and the reset takes the
-        gate's warm path. The epoch starts with the software reset (WDT_SRST_REG) from a disarmed WDT0. No FEL session
-        exists while the board is away; the wait is the worked deadline of boot_once_deadline(). The words at the next
-        contact are read in one transaction before the gate record is cleared, and are recorded as boot_once.
+        monitor and the slot's resident image. The OS serves until the runner's limit (run_seconds), then the wait
+        reclaims it with `reboot usb` (reclaim_os), and the reset takes the gate's warm path to FEL; the stop-on-finish
+        diagnostic (`stops_by_itself`) ends with its own DEADLINE stop instead, and does not pass if it needed reclaiming.
+        The epoch starts with the software reset (WDT_SRST_REG) from a disarmed WDT0. No FEL session exists while the board
+        is away; the wait is the worked deadline of boot_once_deadline(). The words at the next contact are read in one
+        transaction before the gate record is cleared, and are recorded as boot_once.
 
         With `measure`, the card's stopping stage 2 never enters the image and the pass is its stop (BOOT_ONCE_MEASURES);
         the wait has no session term. For 'os' the epoch starts with the runner's 0x41 expiry instead.
 
         With `usb0_run` (--usb0-run), the runner runs those commands over USB0 while the image runs (usb0_commands()); the
-        wait ends at the same deadline and the pass rule is unchanged. A session with no end (`bounded` false) still serves
-        at the deadline: the wait reclaims it with `reboot usb` (reclaim_os), which passes with the REBOOT_USB stop."""
+        wait ends at the same deadline and the pass rule is unchanged."""
         flag, marker = crumbs.RESET_WORDS['flag'], crumbs.MARKER
         stop = BOOT_ONCE_MEASURES[measure] if measure else None
-        terms = boot_once_deadline(0 if measure else session_seconds, measure)
+        terms = boot_once_deadline(0 if measure else run_seconds, measure)
         record = self.record['boot_once'] = {'gp2_written': crumbs.BOOT_ONCE, 'deadline': terms, 'passed': False,
                                              'measure': measure}
         values = [int(x, 16) for x in self.tx('writel', hex(flag), hex(crumbs.BOOT_ONCE), 'readl', hex(flag), 'readl', hex(marker)).split()]
@@ -984,11 +985,11 @@ class Live:
         decoded = crumbs.decode(words, words['tag'])
         record.update(wdt_mode_before=back['before'], wdt_mode_after=back['after'], reset_words=reset, gate=back['gate'],
                       breadcrumbs=words, decoded=decoded, last=words['last'], stop_value=words['last'] & 0xffff)
-        # A `reboot usb` over USB0 ends the boot with its own stop; every other boot ends at its finish time.
+        # A `reboot usb` over USB0 ends the boot with its own stop; the stop-on-finish diagnostic ends at its finish.
         usb = any(step.get('status') == 0 and step.get('command') == 'reboot usb'
                   for step in record.get('usb0_run', {}).get('steps', ()))
-        # A reclaim at the deadline (wait(), reclaim_os) ends the boot with the same stop. A bounded session that needed
-        # one did not end by itself, so it does not pass.
+        # A reclaim at the deadline (wait(), reclaim_os) ends the boot with the same stop. The diagnostic, which should
+        # have ended by itself, does not pass when it needed one.
         reclaimed = any(entry['phase'] == 'deadline' for entry in self.record.get('reclaimed', ()))
         usb = usb or reclaimed
         last = crumbs.EL3_STOP << 16 | resident_stop_value(OS_STOP_REBOOT_USB) if usb else BOOT_ONCE_STOP
@@ -1000,7 +1001,7 @@ class Live:
             observed['tag'] = words['tag']
         record['expected'], record['observed'] = expected, observed
         record['passed'] = bool(observed == expected and (measure or decoded['session']) and not decoded.get('board_failure')
-                               and not (reclaimed and bounded))
+                               and not (reclaimed and stops_by_itself))
         self.journal()
 
     def usb0_commands(self, record, deadline, commands):
@@ -1525,7 +1526,7 @@ class Live:
         self.arm(plan['watchdog']['mode'])
         if plan.get('format') == 'card-fel-recovery':
             images.load('arm_card_fel_recovery', ROOT/'tools/card_recovery.py').arm(self, plan)
-        self.recovery_deadline = self.now()+plan['watchdog']['session_seconds']+crumbs.interval(plan['watchdog']['mode'])+10
+        self.recovery_deadline = self.now()+run_limit(plan)+crumbs.interval(plan['watchdog']['mode'])+10
         recovery = images.load('card_fel_recovery_launch', ROOT/'tools/card_recovery.py') \
             if plan.get('format') == 'card-fel-recovery' else None
         launched = self.now()
@@ -1540,7 +1541,7 @@ class Live:
             self.fel.release()          # the board runs the application: no host-timed work until it returns
         if plan.get('format') == 'generic' and plan.get('lifetime') != 'resident':
             return self.bench(plan, launched)
-        self.wait(plan['watchdog']['session_seconds'] + crumbs.interval(plan['watchdog']['mode']) + 10)
+        self.wait(run_limit(plan) + crumbs.interval(plan['watchdog']['mode']) + 10)
         if self.fel:
             self.fel.acquire()
         if recovery:
@@ -1562,7 +1563,7 @@ class Live:
         stopped = resident and resident_stop_reset(self.record['watchdog_return']['reset_words'])
         if (self.watchdog_reset_seen(before) or stopped) and not gate_armed:
             self.record['dram_lost'] = True
-            # A bounded resident session ends with the OS's DEADLINE stop and EL3's reset, WDT0 disarmed (D2).
+            # The stop-on-finish diagnostic ends with the OS's DEADLINE stop and EL3's reset, WDT0 disarmed (D2).
             # RTC SRAM is authoritative after reset; no DRAM result survives.
             self.record['expected_reset'] = bool(
                 stopped and decoded.get('session') and
@@ -1596,12 +1597,14 @@ class Live:
         or failed and keeps serving USB0. The runner waits for the OS device (bcdDevice 0x0100), polls the result
         (SS_HOST_RESULT_OP) until the OS reports it ready, waits for the halt (the OS reads memory only once halted,
         SS_HOST_MEMORY_OP), reads the result and the OS's records over USB0 (images.capture), then sends `reboot usb`
-        (reclaim_os): the EL3 stop resets the system with GP2 asking for FEL. A run whose result is not ready by the
-        session's end is reclaimed the same way; a board that never serves USB0 ends at the OS's own DEADLINE stop or at
-        the host-armed WDT0 expiry. Either way the crumbs are read at FEL (returned()). 'returned' when the result was read
-        and the board stopped with `reboot usb`; 'watchdog-reset' otherwise."""
+        (reclaim_os): the EL3 stop resets the system with GP2 asking for FEL. The session has no length of its own: a run
+        whose result is not ready when the runner's limit (--run-seconds, from launch) passes is reclaimed the same way. A
+        board that never serves USB0, or an OS that hangs, stops renewing the host-armed WDT0, whose reset finds GP2 without
+        the running value, so the board comes back in FEL; the wait for it is the limit plus the WDT0 interval and the
+        re-enumeration margin. Either way the crumbs are read at FEL (returned()). 'returned' when the result was read and
+        the board stopped with `reboot usb`; 'watchdog-reset' otherwise."""
         console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
-        session_end = launched + plan['watchdog']['session_seconds']
+        session_end = launched + run_limit(plan)
         deadline = session_end + crumbs.interval(plan['watchdog']['mode']) + 10
         bench = self.record['bench'] = {}
         captured, node = None, None
@@ -1645,7 +1648,7 @@ class Live:
             self.journal()
             node = self.os_node()
         if node is not None:
-            fel = self.reclaim_os(node, 'stop' if captured is not None else 'deadline')
+            fel = self.reclaim_os(node, 'stop' if captured is not None else 'limit')
             self.adopt(fel)
             self.failed = False
             self.deadline = None
@@ -1669,8 +1672,10 @@ class Live:
             self.record['normal_return'] = True
             usb_power.enforce(self)
             return 'returned'
-        # The OS's own DEADLINE stop ends a run whose application did not finish; it is an expected reset, not a hang.
-        self.record['expected_reset'] = bool(stopped and last['value'] == resident_stop_value(OS_STOP_DEADLINE) and
+        # A run reclaimed at the runner's limit ends with the same `reboot usb` stop: the board came back as asked, so the
+        # reset is expected, though the run has no result.
+        limited = any(entry['phase'] == 'limit' for entry in self.record.get('reclaimed', ()))
+        self.record['expected_reset'] = bool(stopped and limited and last['value'] == resident_stop_value(OS_STOP_REBOOT_USB) and
                                              not decoded.get('fault') and not words['fault'] and
                                              not self.record.get('cleanup_failure'))
         return 'watchdog-reset'
@@ -1695,9 +1700,9 @@ class Live:
             raise
 
 
-# A bounded resident session ends with the OS's stop (power-plan D2): at its finish time the OS requests the DEADLINE stop,
-# runs its quiesce classes, parks cores 1-7 and calls EL3, which writes LAST as stage 0x0111 with status 6 (OS_STOP_STATUS)
-# in bits 15:12 and the detail below them, the FEL request to GP2, disarms WDT0 and resets the system through WDT_SRST_REG
+# A resident session ends with the OS's stop (power-plan D2): on `reboot usb`, or at the stop-on-finish diagnostic's
+# application finish (the DEADLINE stop), the OS runs its quiesce classes, parks cores 1-7 and calls EL3, which writes LAST
+# as stage 0x0111 with status 6 (OS_STOP_STATUS) in bits 15:12 and the detail below them, the FEL request to GP2, disarms WDT0 and resets the system through WDT_SRST_REG
 # (apps/os/boot.patch, resident_reset). The detail is the target (apps/os/cpu-return.h: 3 REBOOT_USB, 4 DEADLINE) with no
 # overrun (0x8), faulted-owner (0x10) or unparked-core (0x20) flag on a clean stop. The card gate (D3) keeps LAST and stores
 # its request record with the WDT0 mode it read, 0 after EL3's disarm.
@@ -1718,11 +1723,11 @@ def resident_stop_reset(reset_words):
 
 # The card boot under test control (--boot-once-slot). The epoch starts with the software reset, as in the stage-2 runs.
 # The boot ends with the resident stop above: GP2 holds the gate's request record (WARM, REQUESTED, mode 0) and LAST the
-# DEADLINE stop, or the REBOOT_USB stop after a `reboot usb` over USB0.
+# REBOOT_USB stop after a `reboot usb` over USB0, or the diagnostic's DEADLINE stop.
 BOOT_ONCE_GATE_COLD_MODE = 0xb1  # the gate arms WDT0 with this mode on its cold path; it covers boot0, DRAM training (about 5.1 s) and the package load
 BOOT_ONCE_RETURN_RECORD = crumbs.GATE_STAGE << 16 | crumbs.GATE_FLAGS['warm'] | crumbs.GATE_FLAGS['requested']
 BOOT_ONCE_STOP = crumbs.EL3_STOP << 16 | resident_stop_value(OS_STOP_DEADLINE)
-# The stop's own bound after the finish time, for the wait: six quiesce classes (WORK to PMIC) at the shared bound
+# The stop's own bound, for the wait: six quiesce classes (WORK to PMIC) at the shared bound
 # OS_FAILURE_RETURN_US, 3 s, a chosen value (apps/os/cpu-return.h); the console reply's drain, 2 x SS_HOST_CONSOLE_WAIT_MS
 # (include/sunstone_session.h); and the park of cores 1-7 at the shared bound. An image whose owners declare longer bounds
 # (an application window, storage writes) can take longer; its run then ends unresolved at the deadline, not misjudged.
@@ -1746,6 +1751,13 @@ BOOT_ONCE_MEASURES = {
 }
 BOOT_ONCE_SLOT_LOAD_S = 30      # the stage-2 loader's bound for the whole slot load (docs/boot-slots.md)
 BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wait uses
+# --run-seconds' default: how long the runner lets an OS run take before it sends `reboot usb`. An OS session has no length
+# of its own, so this is the runner's judgement, not a measured bound. It covers the longest run any application in the tree
+# bounds for itself, storage-write's 124 s worst case (tools/storage_session.py), with OS setup and margin; the longest
+# arm-to-return time measured over 301 returned runs on 2026-11-02 is 41.59 s (tools/session_setup_time.py). A longer default
+# only delays the reclaim of a run that stalls while its OS stays healthy; an OS that hangs is reset by WDT0 regardless. A
+# run of a length its caller chooses (an interactive login, tools/sunstone.py) passes its own.
+RUN_SECONDS = 180
 # --usb0-run's hang step and the request it sends (apps/usb0-hold/main.c USB0_HOLD_STALL).
 STALL_STEP, USB0_HOLD_STALL = '@stall', 0x10
 
@@ -1815,16 +1827,15 @@ def rearm_stage2_outcome(owner, reset):
     return outcome
 
 
-def boot_once_deadline(session_seconds, measure=None):
+def boot_once_deadline(run_seconds, measure=None):
     """The worked deadline of a boot-once run, in seconds from the arming of WDT0, as named terms.
 
     start_s: the software reset request's bound; the reset enters the gate's cold path.
     gate_watchdog_s: the gate's 16 s WDT0 bounds boot0, DRAM training and the package load up to the stage-2 monitor.
     slot_load_s: the monitor restarts WDT0 while it loads the slot; the loader's whole-load bound.
-    resident_session_s: the image's declared session duration (its watchdog marker), the bound the resident lifetime uses,
-    plus the application run bound of the slot's session when it has one (the run starts after the image's start-up and
-    ends the session, apps/os/services.c stops_on_finish).
-    stop_s: the OS's stop after the finish time (STOP_BOUND_S), ending in EL3's software reset.
+    run_s: the runner's limit for the run (--run-seconds); the OS has no session length of its own. When it passes, the
+    wait sends `reboot usb` (reclaim_os); the stop-on-finish diagnostic stops by itself before it.
+    stop_s: the OS's stop (STOP_BOUND_S), ending in EL3's software reset.
     reset_fallback_s: if that reset does not come, EL3 arms WDT0 at 0xb1 100 ms later; 16 s nominal, the board measured
     16.97 to 18.17 s, which the margin covers.
     margin_s: FEL re-enumeration after the final reset.
@@ -1840,13 +1851,13 @@ def boot_once_deadline(session_seconds, measure=None):
         return terms
     if measure == 'os':
         terms = {'arm_expiry_s': crumbs.interval(0x41), 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
-                 'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'resident_session_s': session_seconds,
+                 'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'run_s': run_seconds,
                  'final_watchdog_s': BOOT_ONCE_MEASURES['os']['stop_s'],
                  'margin_s': BOOT_ONCE_MARGIN_S}
         terms['total_s'] = sum(terms.values())
         return terms
     terms = {'start_s': SRST_REQUEST_S, 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
-             'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'resident_session_s': session_seconds, 'stop_s': STOP_BOUND_S,
+             'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'run_s': run_seconds, 'stop_s': STOP_BOUND_S,
              'reset_fallback_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE), 'margin_s': BOOT_ONCE_MARGIN_S}
     terms['total_s'] = sum(terms.values())
     return terms
@@ -2090,11 +2101,9 @@ def run_image(args, backend=Live):
                 if boot_slot is not None:
                     # The card boots instead of an upload: nothing is launched, no DRAM is brought up, the board is away.
                     result['dram_mode'] = 'sram-only'
-                    # A slot session that bounds the application's run extends the image's declared session by that bound.
-                    session_seconds = info['watchdog']['session_seconds'] + -(-(boot_slot.get('run_us') or 0) // 1000000)
-                    timed('boot-once', lambda: owner.boot_once(session_seconds, getattr(args, 'boot_once_measure', None),
-                                                               getattr(args, 'usb0_run', None) or (),
-                                                               bounded=bool(boot_slot.get('run_us'))))
+                    timed('boot-once', lambda: owner.boot_once(
+                        args.run_seconds, getattr(args, 'boot_once_measure', None), getattr(args, 'usb0_run', None) or (),
+                        stops_by_itself='os_resident_test_profile' in info.get('symbols', {})))
                     boot = result['boot_once'] = owner.record['boot_once']
                     result.update(outcome='watchdog-reset', dram_lost=True, rom_returned=True, expected_reset=boot['passed'])
                     if not boot['passed']:
@@ -2847,7 +2856,7 @@ class Queue:
                 target = directory/(name+path.suffix)
                 if path.resolve() != target.resolve():
                     shutil.copy2(path, target)
-                    # The slot's bound session copy travels with its manifest: boot_once_slot reads the run bound from it.
+                    # The slot's bound session copy travels with its manifest: boot_once_slot reads the device grants from it.
                     if name == 'boot_once_slot' and (path.parent/'os-session.bin').is_file():
                         shutil.copy2(path.parent/'os-session.bin', directory/'os-session.bin')
                 options[name] = str(target)
@@ -3313,7 +3322,21 @@ class Queue:
 # The caller-controlled launch options a submission freezes in its queue entry.
 # Frozen options whose False differs from leaving them out: --no-restore-rails opts out of the automatic restoration.
 NEGATABLE_OPTIONS = ('restore_rails',)
-FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','no_preflight','npu_pool','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
+FROZEN_OPTIONS = ('kind','lifetime','run_seconds','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','no_preflight','npu_pool','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
+
+
+def run_seconds(text):
+    """Argument type of --run-seconds: a positive whole number of seconds."""
+    value = int(text, 10)
+    if value <= 0:
+        raise argparse.ArgumentTypeError('give a positive number of seconds')
+    return value
+
+
+def run_limit(plan):
+    """How long the runner lets a launched run take before it reclaims or waits out the board: the OS plan's own limit
+    (--run-seconds), or the compiled session length that a finite NPU or probe image's watchdog marker names."""
+    return plan['run_seconds'] if 'run_seconds' in plan else plan['watchdog']['session_seconds']
 
 
 def radio_stage_limit(text):
@@ -3329,6 +3352,10 @@ def run_options(parser, submit=False):
     parser.add_argument('image', type=Path)
     parser.add_argument('--lifetime', choices=('returning', 'resident'), default='returning',
                         help='Resident selects the bounded stop-on-finish qualification image and expected watchdog reset; requires coordinator approval.')
+    parser.add_argument('--run-seconds', type=run_seconds, default=RUN_SECONDS, metavar='N',
+                        help='How long an OS run may take from launch (default %d s). When it passes the runner sends '
+                        '`reboot usb`; an OS session has no length of its own. Pass a longer one for a run known to need it, '
+                        'such as an interactive login.' % RUN_SECONDS)
     parser.add_argument('--port', choices=('any',*PORTS) if submit else PORTS, required=True)
     if not submit:
         parser.add_argument('--credential-residue', type=Path, default=None, help=argparse.SUPPRESS)  # the queue's marker directory

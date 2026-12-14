@@ -74,8 +74,8 @@ def validate_npu_on(words):
             'NPU PCK4 policy/status must both be ON (8); OFF or uncertain state is refused.')
 
 
-SESSION = load('runner_session_lifetime', ROOT/'tools/session_lifetime.py')
-# lifetime_seconds of the board prefix (struct a733_board_session, include/a733_board_application.h).
+# lifetime_seconds of the board prefix (struct a733_board_session, include/a733_board_application.h): zero in every
+# session, as no OS session has a length.
 LIFETIME_OFFSET = 156
 
 
@@ -162,7 +162,7 @@ def offline_words(path=None):
     return words
 
 
-def preflight_admission(image, session, contract, seconds, lifetime='returning', *, source_tree=None, binary=None, image_origin=None):
+def preflight_admission(image, session, contract, lifetime='returning', *, source_tree=None, binary=None, image_origin=None):
     """Run the image's own EL3 admission (tools/host_admission.py) on the session and contract about to be sent.
 
     A refusal raises AdmissionRefusal naming the failing term. When the host admission cannot be built for this image,
@@ -170,9 +170,9 @@ def preflight_admission(image, session, contract, seconds, lifetime='returning',
     admission = load('runner_host_admission', (source_tree or ROOT)/'tools/host_admission.py')
     try:
         if source_tree is not None:
-            return admission.preflight(image, session, contract, seconds, lifetime=lifetime,
+            return admission.preflight(image, session, contract, lifetime=lifetime,
                                        source_tree=source_tree, binary=binary, image_origin=image_origin)
-        return admission.preflight(image, session, contract, seconds, lifetime=lifetime)
+        return admission.preflight(image, session, contract, lifetime=lifetime)
     except admission.AdmissionRefused as error:
         raise AdmissionRefusal('Host admission refuses this session before any board access: %s' % error)
     except admission.Unavailable as error:
@@ -380,9 +380,10 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
                     failure_return='npu_failure_return_profile' in names)
     marker = host.watchdog_marker(image) if names else descriptor.get('watchdog')
     require(marker is not None, 'Image does not admit the host-armed watchdog; rebuild with RTC breadcrumbs.')
-    require(set(marker) == {'mode', 'session_seconds'} and all(type(v) is int for v in marker.values()) and
+    # An OS image's marker names only the WDT0 mode (version 4); a raw probe's also its compiled session length.
+    require(set(marker) in ({'mode'}, {'mode', 'session_seconds'}) and all(type(v) is int for v in marker.values()) and
             marker['mode'] & 0xff0f == 1 and 1 <= marker['mode'] >> 4 <= 11 and
-            1 <= marker['session_seconds'] <= SESSION.MAX_SECONDS, 'Invalid watchdog marker.')
+            1 <= marker.get('session_seconds', 1) < 1 << 32, 'Invalid watchdog marker.')
     generic = 'ss_result_record' in names
     geometry = legacy = None
     if kind != 'probe':
@@ -451,9 +452,8 @@ def policy(info, args, session=None):
                 'Resident FEL qualification requires a generic CPU OS image.')
         require(not preserving(args), 'Resident watchdog reset loses DRAM; --preserve-dram is incompatible.')
         # The board must come back to FEL: the linked stop-on-finish test profile ends any resident session at its
-        # application's completion, and any OS image ends a session whose run description bounds the application's run
-        # (apps/os/services.c, stops_on_finish). A boot-once slot carries its own session; one with no end is reclaimed at
-        # the run's deadline with `reboot usb` over USB0, which every OS boot serves (tools/board.py reclaim_os).
+        # application's completion. A boot-once slot carries its own session, which has no end: it is reclaimed at the
+        # runner's limit with `reboot usb` over USB0, which every OS boot serves (tools/board.py reclaim_os).
         profile = ('os_resident_test_profile' in info.get('symbols', {}) and
                    symbol_bytes(args.image, 'os_resident_test_profile') == STOP_ON_FINISH_PROFILE)
         slot = boot_once_slot(args) if getattr(args, 'boot_once_slot', None) else {}
@@ -559,8 +559,11 @@ def policy(info, args, session=None):
     return decoded
 
 
-def launcher(out, size, mode, seconds=60, tree=ROOT, magic=0x415337334f534331):
-    """Reuse the board launcher with the OS contract of the given magic, full session and armed WDT."""
+def launcher(out, size, mode, tree=ROOT, magic=0x415337334f534331):
+    """Reuse the board launcher with the OS contract of the given magic, full session and armed WDT.
+
+    No OS session has a diagnostic deadline: the returning OS serves until the runner's `reboot usb` or, if it hangs, the
+    WDT0 arming it renews; the resident contract's expiry is its four-second WDT0 arming."""
     board = load('runner_board_prepare', tree / 'apps/board/prepare.py')
     source = (tree / 'platform/a733-smp-supervised/launch.c').read_text()
     source = board.adapt_launcher(source, {
@@ -568,19 +571,18 @@ def launcher(out, size, mode, seconds=60, tree=ROOT, magic=0x415337334f534331):
         'CONTRACT->version==3': 'CONTRACT->version==2',
         'CONTRACT->reserved[0] && !CONTRACT->reserved[1]':
             f'CONTRACT->reserved[0]==A733_BOARD_SESSION_ADDRESS && CONTRACT->reserved[1]=={size}u',
-        '20*A733_SMP_COUNTER_HZ': 'A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ',
         '!(rd(0x02050014)&1) && !(rd(0x02050010)&0x100) &&':
             f'(rd(0x02050014)&0xffff)=={mode:#x} && (rd(0x02050010)&0xffff)==1 && (rd(0x02050018)&0xffff)==2 &&'})
-    if magic == 0x415337334f524331:
+    resident = magic == 0x415337334f524331
+    source = board.adapt_launcher(source, {
+        'start<=UINT64_MAX-20*A733_SMP_COUNTER_HZ': 'start<=UINT64_MAX-4*A733_SMP_COUNTER_HZ',
+        'CONTRACT->diagnostic_deadline=start+20*A733_SMP_COUNTER_HZ;': 'CONTRACT->diagnostic_deadline=UINT64_MAX;',
+        'CONTRACT->expires_at=start+20*A733_SMP_COUNTER_HZ;':
+            'CONTRACT->expires_at=start+4*A733_SMP_COUNTER_HZ;\n'
+            '    CONTRACT->watchdog_mode=0x41;CONTRACT->watchdog_configuration=1;CONTRACT->watchdog_output=2;'
+            if resident else 'CONTRACT->expires_at=UINT64_MAX;'})
+    if resident:
         require(mode == 0x41, 'Resident entry requires the four-second WDT0 mode.')
-        source = board.adapt_launcher(source, {
-            'start<=UINT64_MAX-A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ':
-                'start<=UINT64_MAX-4*A733_SMP_COUNTER_HZ',
-            'CONTRACT->diagnostic_deadline=start+A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ;':
-                'CONTRACT->diagnostic_deadline=UINT64_MAX;',
-            'CONTRACT->expires_at=start+A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ;':
-                'CONTRACT->expires_at=start+4*A733_SMP_COUNTER_HZ;\n'
-                '    CONTRACT->watchdog_mode=0x41;CONTRACT->watchdog_configuration=1;CONTRACT->watchdog_output=2;'})
         source = board.adapt_launcher(source, {
             'uint64_t start=ticks();require(start<=UINT64_MAX-4*A733_SMP_COUNTER_HZ,8);':
                 'uint64_t start=ticks();require(start<=UINT64_MAX-4*A733_SMP_COUNTER_HZ,8);\n'
@@ -603,7 +605,6 @@ def launcher(out, size, mode, seconds=60, tree=ROOT, magic=0x415337334f534331):
     flags = ['--target=arm-none-eabi', '-march=armv8-a', '-marm', '-mfloat-abi=soft', '-ffreestanding',
              '-fno-builtin', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
              '-Os', '-g', '-Wall', '-Wextra', '-Werror', '-DSUNSTONE_BOARD_SUPERVISED=1',
-             f'-DA733_BOARD_SUPERVISED_SECONDS={seconds}',
              f'-DA733_SMP_CONTRACT_MAGIC={magic:#x}ULL', '-I' + str(out)]
     commands = [[str(Path('/usr/bin/clang-21')), *flags, '-c', str(out / n), '-o', str(out / o)]
                 for n, o in [('launch.S', 'entry.o'), ('launch.c', 'launch.o')]]
@@ -711,16 +712,10 @@ def prepare(args, info, live, out):
     struct.pack_into('<3Q', prefix, 24, epoch, generation, lease)
     parts, address, identity = base.image_parts(Path(args.image))
     prefix[48:80] = identity
-    # An image whose watchdog marker is version 3 takes its lifetime from the session (lifetime_seconds of the board prefix,
-    # include/a733_board_application.h); a template written before sessions carried one gets the image's default lifetime.
-    marker = symbol_bytes(args.image, 'os_cpu_return_watchdog')
-    session_lifetime = None
-    if marker is not None and struct.unpack_from('<Q', marker, 8)[0] >= 3:
-        session_lifetime = struct.unpack_from('<I', prefix, LIFETIME_OFFSET)[0] or info['watchdog']['session_seconds']
-        require(2 <= session_lifetime <= SESSION.MAX_SECONDS, 'The session lifetime of %d s is outside 2..%d s.' % (
-            session_lifetime, SESSION.MAX_SECONDS))
-        SESSION.check_thermal(session_lifetime)
-        struct.pack_into('<I', prefix, LIFETIME_OFFSET, session_lifetime)
+    # An OS session has no length (the runner's --run-seconds bounds the run); admission refuses a nonzero lifetime field,
+    # which a template written when sessions carried one still holds.
+    require(not struct.unpack_from('<I', prefix, LIFETIME_OFFSET)[0],
+            'The template carries a session lifetime; rebuild it with tools/session.py.')
     radio_profile = None
     if devices & (records.abi.DEVICES['radio'] | records.abi.DEVICES['bluetooth']):
         # Every OS image links the radio owner; a session that grants the radio or bluetooth device starts it, with a
@@ -789,11 +784,9 @@ def prepare(args, info, live, out):
     magic = load('runner_host_admission', ROOT/'tools/host_admission.py').contract_magic(
         symbol_bytes(args.image, 'os_contract_profile'), lifetime)
     watchdog = dict(info['watchdog'])
-    if session_lifetime is not None:
-        watchdog['session_seconds'] = session_lifetime
     if lifetime == 'resident':
         watchdog['mode'] = 0x41
-    launcher(out, len(session), watchdog['mode'], watchdog['session_seconds'], physical_tree, magic)
+    launcher(out, len(session), watchdog['mode'], physical_tree, magic)
     board = load('runner_request', ROOT/'apps/board/prepare.py')
     request, contract = board.request_bytes(address, identity, epoch, generation, lease, session)
     request = struct.pack('<Q', 0x415337334f534c31) + request[8:]
@@ -803,7 +796,7 @@ def prepare(args, info, live, out):
     if unavailable:
         host_admission = {'admitted': None, 'unavailable': unavailable}
     else:
-        host_admission = preflight_admission(args.image, session, bytes(contract), watchdog['session_seconds'], lifetime,
+        host_admission = preflight_admission(args.image, session, bytes(contract), lifetime,
                                              source_tree=tree if pinned else None, binary=getattr(args, 'admission_harness', None),
                                              image_origin=getattr(args, 'image_origin', None))
     uploads = []
@@ -824,7 +817,8 @@ def prepare(args, info, live, out):
                 (0x52d00, write(out/'report-zero.bin', bytes(128))), (0x52000, out/'launch.bin')]
     returning = load('prepare_return_geometry', physical_tree/'apps/os/cpu-return-host.py')
     plan = dict(epoch=epoch, generation=generation, uploads=uploads, launch=['exe', '0x52000'],
-                host_admission=host_admission, watchdog=watchdog, lifetime=lifetime, format='generic', geometry=geometry,
+                host_admission=host_admission, watchdog=watchdog, run_seconds=args.run_seconds, lifetime=lifetime,
+                format='generic', geometry=geometry,
                 return_host=returning, input_regions=input_uploads + outputs + radio_regions,
                 image_ram=returning.IMAGE_RAM, app_extents=memory_layout.app_extents(args.image))
     if card_wifi_requested(args):
@@ -852,8 +846,8 @@ def boot_once_slot(args):
     image, whose SHA-256 must equal the hash of the flat runtime built from the submitted ELF (apps/os/card.py). An image
     with an application image area needs the one kind 3 extent with the area's load address and SHA-256 (flat_area), and
     an image without one needs none. The run then names exactly what the card boots; no byte of the card is read or written.
-    The record's run_us is the application run bound of the slot's session: the plan directory's os-session.bin, the bound
-    copy that tools/boot-slots.py wrote, whose SHA-256 must equal the session extent's (load 0x41f00000). It is None when
+    The record's devices are the device grants of the slot's session: the plan directory's os-session.bin, the bound copy
+    that tools/boot-slots.py wrote, whose SHA-256 must equal the session extent's (load 0x41f00000). They are None when
     the manifest has no session extent or the directory no copy.
 
     It first requires a measured watchdog recovery for every stage of the chain (tools/boot_chain.py): a stage that hangs
@@ -896,14 +890,14 @@ def boot_once_slot(args):
             'another application.' % named)
     session = [e for e in extents if isinstance(e, dict) and e.get('kind') == 2 and e.get('load') == 0x41f00000]
     copy = path.parent / 'os-session.bin'
-    run_us = devices = None
+    devices = None
     if len(session) == 1 and copy.is_file():
         bound = copy.read_bytes()
         require(hashlib.sha256(bound).hexdigest() == session[0].get('sha256'),
                 'The plan directory\'s os-session.bin differs from the slot manifest\'s session extent.')
         decoded = card.host.session_decode(bound)
-        run_us, devices = card.host.decode_run(decoded['extents'])['run_us'], decoded.get('devices')
-    return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'), 'run_us': run_us,
+        devices = decoded.get('devices')
+    return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'),
             'devices': devices,
             'generation': manifest.get('generation'), 'entry': manifest.get('entry'),
             'runtime_sha256': digest, 'runtime_bytes': len(flat),
@@ -1212,8 +1206,7 @@ def capture(owner, plan, args):
     if 'thermal' in geo:
         # The rows are in ledger DRAM that the OS took at run time, so their address comes from the copied table head.
         try:
-            name, address, size = records.thermal_capture.rows_capture(
-                geo['thermal'], copied, lifetime_seconds=plan['watchdog']['session_seconds'])
+            name, address, size = records.thermal_capture.rows_capture(geo['thermal'], copied)
             copied[name] = owner.read(address, size, out/(name + '.bin'))
         except (ValueError, struct.error) as error:
             thermal_rows_error = str(error)
