@@ -492,6 +492,7 @@ void ss_usb_wait(uint32_t wait_us)
     if(application_wait_until(now+(wait_us?wait_us:1))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
 }
 int ss_throttled(void){return os_thermal_throttled();}
+uint64_t ss_session_epoch(void){return board.session.epoch;}
 void os_wifi_credential_poll(void)
 {
     if(os_application_finished()||!board_live(NULL)||os_stop_requested()){

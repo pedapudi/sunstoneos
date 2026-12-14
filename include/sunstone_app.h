@@ -170,6 +170,9 @@ void ss_progress(void);
 /* Read-only 24 MHz system counter; cached startup grants EL0 access. The
  * serialized read orders diagnostic timestamps around ordinary data loads. */
 uint64_t ss_counter_ticks(void);
+/* The session's epoch: the runner's on a FEL run, the one stage 2 stamps on a card boot. A peer that pairs with the run
+ * by its epoch (the radio's local exchange, tools/lan_peer.py) records it too, so the two can be compared. */
+uint64_t ss_session_epoch(void);
 /* Load hint: 1 while the thermal policy is throttling or has failed. */
 int ss_throttled(void);
 /* Why ss_throttled reports a load hint, for failure records. cause bit 0:
