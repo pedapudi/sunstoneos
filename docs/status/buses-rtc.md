@@ -25,7 +25,7 @@ These results do not qualify every exposed bus or reset scenario.
 | Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for eight waveforms from 10 µs to 40 ms; the channel captured a 30.001875 ms low interval | [design](../designs/header-gpio-pwm.md) |
 | Fan PWM (PD5), status LED (PL7) and GPADC0-3 | drivers only; no image runs them | LRADC electrically blocked | [PWM](../pwm.md), GPADC driver (`drivers/adc/`) |
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
-| RTC crystal selection at open, calendar set, alarm and retention | qualified on the board (read after the alarm unrun) | the OS selects the 32.768 kHz crystal when healthy; RTC second 0.99993 s of counter time (-72 ppm; RC was 1.19 s); alarm at target + 1 RTC s | [design](../designs/rtc-rc-alarm.md) |
+| RTC crystal selection at OS start, calendar set, alarm and retention | qualified on the board (read after the alarm unrun) | the OS selects the 32.768 kHz crystal when healthy (at OS start since the card gate's boot-loop bound, not yet run on the board at start); RTC second 0.99993 s of counter time (-72 ppm; RC was 1.19 s); alarm at target + 1 RTC s | [design](../designs/rtc-rc-alarm.md) |
 | POSIX wall clock synchronized over Wi-Fi | qualified with a declared peer | one UTC step and bounded slew | [Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl) |
 | Watchdog expiry, retained breadcrumbs, FEL recovery | qualified on the board | | `buses-rtc-watchdog-fel-return`; [watchdog](../watchdog.md) |
 | LEDs, buttons, infrared, Ethernet, debug | open | | [board wiring](../board-wiring.md) |
@@ -33,7 +33,7 @@ These results do not qualify every exposed bus or reset scenario.
 ## Open work
 
 1. Qualify the exposed I2C controllers electrically with an attached peripheral: rise time, bank voltage, clock stretching and the 400 kHz margin. The empty-bus scan (see the evidence table) establishes the binding only.
-2. Attribute the 72 ppm error of the RTC second on the crystal (crystal, load capacitors or the counter reference) with an independent timebase, and qualify calibration, wake and calendar retention across power removal. The OS selects the crystal at open when it is healthy and stays on the RC otherwise.
+2. Attribute the 72 ppm error of the RTC second on the crystal (crystal, load capacitors or the counter reference) with an independent timebase, and qualify calibration, wake and calendar retention across power removal. The OS selects the crystal at OS start when it is healthy and stays on the RC otherwise.
 3. Qualify UART, SPI and PWM electrically: wiring, timing, IRQs, DMA visibility and waveform.
 4. Qualify ADC values, accuracy, IRQs and recovery; resolve the LRADC electrical block.
 5. Audit the remaining board functions (LEDs, buttons, infrared, Ethernet and debug) against the wiring record.

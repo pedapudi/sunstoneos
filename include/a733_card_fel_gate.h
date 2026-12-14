@@ -43,4 +43,24 @@
 /* The cold path arms WDT0 for 16 s before boot0, so a hang in boot0 resets
  * into the warm path and FEL. */
 #define A733_CARD_FEL_COLD_WATCHDOG 0xb1
+/* Boot-loop rate. A serving OS that hangs keeps the running value in GP2, so each WDT0 reset boots the card again and
+ * the OS joins the host's USB again: on 2026-12-13 a looping image re-enumerated port 3-1 every 103 s, and loops like
+ * it wedged that port twice. The gate bounds the rate: when a reset finds the running value and two earlier such resets
+ * happened within A733_CARD_LOOP_WINDOW, it takes the warm path to FEL instead, where the board stays (the production
+ * policy word disarms WDT0) until the host acts. Three boots in ten minutes follows the owner's mimus guard
+ * (tools/usb_guard.py): 12 re-enumerations per board per 10 minutes, and a card boot costs 2 to 3 (the OS's USB0, then
+ * FEL or the next boot). A board that hangs once an hour recovers by itself; a loop stops after its third boot. Only
+ * these resets count: `reboot` (the boot-once value), `reboot usb` (the FEL request), power-ups and the runner's
+ * boot-once do not.
+ *
+ * The times live in the crumb TAG word, RTC general-purpose register 0 (0x07090100, include/sunstone_crumb.h), the one
+ * word of the eight nothing writes during an OS's life after its EL3 start. Stage 2 puts it back before it enters the
+ * OS (boot/a733/stage2/loader.c) and the OS's EL3 start keeps it in a resident boot (apps/os/boot.patch). Layout:
+ * A733_CARD_LOOP_MAGIC in bits 31:24 (bit 24 set once the gate held the board: A733_CARD_LOOP_HELD), the older time in
+ * 23:12 and the newer in 11:0, each the RTC calendar in 4 s units modulo 4096 (the window wraps after 4.55 h), never 0.
+ * A TAG without the magic holds no times. The VDD_RTC domain keeps it across resets and loses it with the RTC supply. */
+#define A733_CARD_LOOP_MAGIC 0xb0
+#define A733_CARD_LOOP_HELD 0x01000000
+#define A733_CARD_LOOP_UNIT_SHIFT 2
+#define A733_CARD_LOOP_WINDOW 150       /* 600 s in 4 s units */
 #endif
