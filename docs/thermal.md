@@ -163,6 +163,15 @@ Those readings span 30.566 to 43.276 °C at roughly 125 ms intervals. Behavior
 near 90 °C at the owner's 25 ms sampling interval remains unmeasured.
 [Run with the largest reversal](evidence/storage.jsonl)
 
+Every session profile in `tools/session-facts.json` sets
+`cpu_critical_millicelsius` to zero, which selects the table above. A session
+may lower the CPU critical trip for a test fixture
+(`a733_thermal_policy_cpu_limit`) and can never raise it. Until 2026-12-13
+the profiles set 70 °C, a margin for the first top-point qualification runs
+(6d77a16d5) when nothing had run at raised clocks on this board; it made
+CRITICAL end a session 20 °C before the 90 °C passive trip could cool it, and
+it never traced to the vendor's zones, where 70 °C only starts fans.
+
 The zones that refer to sensors 5–7 describe no hardware and are
 omitted. The 1 s staleness bound equals the zones' 1000 ms polling delay. The
 5 s bound limits how long throttled work continues without temperature data.

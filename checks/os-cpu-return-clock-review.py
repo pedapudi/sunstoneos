@@ -38,7 +38,7 @@ def main():
     raw[48:80] = bytes.fromhex('cd' * 32)  # Native build ID differs from the ELF digest.
     struct.pack_into('<I', raw, 400, 2)
     struct.pack_into('<3Q', raw, 592, 0x415337334f534131, 1, 904)
-    struct.pack_into('<I', raw, 804, 70000)
+    struct.pack_into('<I', raw, 804, 0)  # zero: the vendor trips (drivers/thermal/a733_thermal.c trips[])
     struct.pack_into('<6Q5I28s', raw, 808, 0x4153373343505531, 1, 96, 99, 11, 12,
                      3, 1794, 2002, 0, 0, bytes(28))
     grant = dict(owner=99, clusters=3, max_mhz=(1794, 2002))
@@ -69,7 +69,7 @@ def main():
         ('little-clock-limit', 860, '<I', 2016, 'limits or owner'),
         ('big-clock-limit', 864, '<I', 2106, 'limits or owner'),
         ('grant-version-2', 816, '<Q', 2, 'geometry'),
-        ('critical-temperature', 804, '<I', 90000, 'thermal configuration'),
+        ('critical-above-vendor-trip', 804, '<I', 110001, 'thermal configuration'),
     ):
         bad = bytearray(raw)
         struct.pack_into(fmt, bad, offset, value)

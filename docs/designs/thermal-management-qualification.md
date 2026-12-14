@@ -14,7 +14,9 @@ The driver implements all five sensors, factory calibration, alarm and
 critical status, deferred interrupt handling and stale-sample protection.
 [The thermal reference](../thermal.md) pins the five-channel layout and IRQ71.
 The OS CPU limit can lower the critical trip, and cannot raise the normal
-110 °C critical threshold. The existing qualification limit is 70 °C.
+110 °C critical threshold. The session profiles use the vendor trips (90 °C
+passive, 110 °C critical); the 70 °C qualification limit was removed on
+2026-12-13 ([thermal reference](../thermal.md)).
 The real-heat fixture confirms available intermediate points, PMIC selectors,
 the return to top during the workload, and restoration of the persistent
 selectors after native retirement.

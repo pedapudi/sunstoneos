@@ -50,5 +50,5 @@ def validate(a, data, record, image_hash, raw, profile, grant, evidence, require
     expected = {'version': 1, 'workers': 8, 'owner_core': 6, 'core_mask': 255,
                 'owner_priority': 3, 'a55_priority': 2, 'a76_priority': 3}
     require(record.get('inference') == expected, 'CPU return inference profile differs.')
-    require(len(thermal) == 216 and struct.unpack_from('<I', thermal, 212)[0] == 70000,
+    require(len(thermal) == 216 and struct.unpack_from('<I', thermal, 212)[0] <= 110000,
             'CPU return thermal configuration differs.')

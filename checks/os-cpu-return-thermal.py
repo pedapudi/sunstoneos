@@ -87,7 +87,7 @@ for key, value in (('epoch', 11), ('generation', 12)):
 policy = image.address('thermal', 'apps/os/thermal.c') + image.layouts['os_thermal_service']['policy']
 fields = image.layouts['a733_thermal_policy']
 put(policy + fields['seen'], '<B', 31)
-put(policy + fields['cpu_critical_millicelsius'], '<I', 70000)
+put(policy + fields['cpu_critical_millicelsius'], '<I', 110000)
 for i in range(5):
     put(policy + fields['millicelsius'] + i * 4, '<i', 40000 + i * 1000)
     put(policy + fields['seen_us'] + i * 8, '<Q', time_us)

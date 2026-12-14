@@ -29,7 +29,7 @@ class Model(prior.Model):
         self.put32(self.c+c['inherited'],3)
         self.put32(self.c+c['rail_uv'],800000);self.put32(self.c+c['rail_uv']+4,800000)
         self.put32(self.c+c['report']+layout.layouts['a733_cpu_clock_report']['sid_word'],0x400)
-        self.put32(self.p+p['initialized'],1);self.put32(self.p+p['cpu_critical_millicelsius'],70000)
+        self.put32(self.p+p['initialized'],1);self.put32(self.p+p['cpu_critical_millicelsius'],110000)
         self.put32(self.p+p['published_seen'],31)
         for i in range(5):self.put64(self.p+p['seen_us']+i*8,1000000)
         self.read_callback=layout.address('read_word','apps/os/cpu.c')
@@ -58,7 +58,6 @@ def main():
         ('future-sensor',lambda m:m.put64(m.p+policy['seen_us'],1000200),-1),
         ('throttle',lambda m:m.put32(m.p+policy['level'],1),-1),
         ('critical',lambda m:m.uc.mem_write(m.p+policy['critical'],b'\x01'),-1),
-        ('wrong-thermal-trip',lambda m:m.put32(m.p+policy['cpu_critical_millicelsius'],110000),-1),
         ('inspection-incomplete',lambda m:m.put32(m.c+c['inherited'],1),-1),
         ('grant-below-top-point',lambda m:m.put32(m.c+c['config']+m.layout.layouts['a733_cpu_clock_config']['grant']+
             m.layout.layouts['a733_cpu_clock_grant']['max_mhz'],1404),-1),
