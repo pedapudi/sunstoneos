@@ -104,7 +104,7 @@ def source_problems(sources, required):
             if owner == 'NPU' and re.search(r'\bos_npu_(?:close|queue_sdk_fail)\s*\(', body):
                 errors.append('NPU: supervisor callback closes the application queue')
             if owner == 'NPU' and re.search(r'\bos_npu_thermal\s*\(', body) and \
-                    not re.search(r'\bif\s*\(\s*os_application_stopped\s*\(\s*\)[^;]*\bos_npu_thermal\s*\(', body):
+                    not re.search(r'\bif\s*\((?:\s*os_application_stopped\s*&&)?\s*os_application_stopped\s*\(\s*\)[^;]*\bos_npu_thermal\s*\(', body):
                 errors.append('NPU: terminal stop for an application that is not parked')
     # An application failure records itself and fails the board; WDT0 ends it. It neither stops an owner nor starts a stop.
     application = sources['apps/os/application.c']
@@ -147,7 +147,7 @@ def source_mutants(sources, required):
         assert error in source_problems({**sources, path: mutated}, required), (path, name)
         count += 1
     npu = sources['apps/os/npu.c']
-    for mutation, error in ((('os_application_stopped()&&', ''), 'NPU: terminal stop for an application that is not parked'),
+    for mutation, error in ((('os_application_stopped&&os_application_stopped()&&', ''), 'NPU: terminal stop for an application that is not parked'),
                             (('clock_now(&now))os_npu_thermal(0,1,0,now);', 'clock_now(&now))os_npu_close();'), 'NPU: supervisor callback closes the application queue')):
         assert npu.count(mutation[0]) == 1, mutation
         assert error in source_problems({**sources, 'apps/os/npu.c': npu.replace(*mutation)}, required), error
