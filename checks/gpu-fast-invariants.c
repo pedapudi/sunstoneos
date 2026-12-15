@@ -22,6 +22,9 @@ static unsigned cache_cleans;
 static unsigned doorbells;
 static int fail_doorbell;
 static uint64_t mock_now = 1000;
+/* The calling task's count of OS locks (include/os_space.h): a stop leaves a task with a count to run. */
+static int locks_held;
+void os_space_lock_count(int change) { locks_held += change; assert(locks_held >= 0); }
 
 BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
 void vTaskEnterCritical(void) {}
@@ -261,9 +264,10 @@ int main(void)
     attached.fast.capacity = 1;
     attached.fast.entry = &attached_entry;
     atomic_store(&q.next, &attached);
-    assert(pvr_compute_fast_lock(&q));
-    assert(!pvr_compute_fast_lock(&attached));
+    assert(!locks_held && pvr_compute_fast_lock(&q) && locks_held == 1);
+    assert(!pvr_compute_fast_lock(&attached) && locks_held == 1);
     pvr_compute_fast_unlock(&q);
+    assert(!locks_held);
     assert(pvr_compute_fast_lock(&attached));
     assert(!pvr_compute_fast_lock(&q));
     pvr_compute_fast_unlock(&attached);
@@ -772,5 +776,6 @@ int main(void)
            "quiesce_multi, submit_lock_wait, o1_poll, fw_apm, cccb_cache (reads=%u/38 jobs), "
            "dekker_model (%lu states, %lu terminal interleavings)\n",
         cccb_control_reads, dekker_states, dekker_terminals);
+    assert(!locks_held); /* Every submit and collect above released what it counted. */
     return 0;
 }

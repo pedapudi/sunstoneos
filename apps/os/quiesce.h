@@ -118,9 +118,10 @@ enum os_quiesce_result os_quiesce_step_to(void (*note)(uint32_t,uint32_t,const v
 void os_quiesce_exclude(unsigned owners);
 /* The bound of a class: its owners' largest bound_us, SHARED_US for an owner that declares none. */
 uint64_t os_quiesce_class_bound(enum os_quiesce_order,uint64_t shared_us);
-/* Supervisor only, when a class has run past its bound in a stop that goes on (a resident stop): each owner still
- * PENDING records where it stood (its expired callback) and is then FAULT with SITE, so the later classes run. */
-void os_quiesce_overrun(enum os_quiesce_order,uint32_t site);
+/* Supervisor only, ELAPSED_US after a stop asked for the class: each owner still PENDING past its own bound (SHARED_US
+ * for one that declares none) records where it stood (its expired callback) and is then FAULT with SITE, so the later
+ * classes run. An owner's long bound (the storage service's writes) does not extend another's. Returns how many. */
+unsigned os_quiesce_overrun(enum os_quiesce_order,uint64_t elapsed_us,uint64_t shared_us,uint32_t site);
 /* The owners whose result is FAULT or that recorded a fault before the stop, 1 << owner. */
 uint32_t os_quiesce_faulted(void);
 #endif

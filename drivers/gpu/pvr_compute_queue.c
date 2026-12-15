@@ -284,11 +284,19 @@ static int post(struct pvr_compute_queue *q, uint32_t sequence, unsigned result,
 }
 
 /* ---- Direct caller-owned lock, ISR snapshot, submission, and collection ---- */
+/* An application task takes this lock in its submit and collect calls, and the GPU worker waits for its release without a
+ * deadline (pvr_gpu_service.c wait_deadline), so a stop must not suspend its holder (include/os_space.h). Weak: the host
+ * checks and the images without the OS link no stop. */
+extern void os_space_lock_count(int change) __attribute__((weak));
+static void lock_count(int change) { if (os_space_lock_count) os_space_lock_count(change); }
 int pvr_compute_fast_lock(struct pvr_compute_queue *q)
 {
     unsigned unlocked = 0;
-    return atomic_compare_exchange_strong_explicit(&pvr_compute_queue_transport(q)->fast.locked, &unlocked, 1,
-        memory_order_acquire, memory_order_relaxed);
+    lock_count(1);
+    if (atomic_compare_exchange_strong_explicit(&pvr_compute_queue_transport(q)->fast.locked, &unlocked, 1,
+        memory_order_acquire, memory_order_relaxed)) return 1;
+    lock_count(-1);
+    return 0;
 }
 static void notify_waiters(struct pvr_compute_queue *q)
 {
@@ -342,6 +350,7 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
         notify_waiters(context);
 #endif
     if (has_children) pvr_compute_queue_read_leave(q, NULL);
+    lock_count(-1);
 }
 uint32_t pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
 #ifdef SUNSTONE_GPU_FAST_TIMING

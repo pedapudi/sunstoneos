@@ -258,9 +258,9 @@ int os_stop_supervise(void *supervisor)
         atomic_store_explicit(&stop_deadline,class_since+class_bound,memory_order_release);
     }
     if(r==OS_QUIESCE_PENDING){
-        /* Past the class's bound the owners still stopping record where they stood and the stop goes on (D9). */
-        if(now-class_since>=class_bound){
-            os_quiesce_overrun((enum os_quiesce_order)at,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x745);
+        /* An owner still stopping past its own bound records where it stood and the stop goes on (D9). */
+        if(os_quiesce_overrun((enum os_quiesce_order)at,now-class_since,OS_FAILURE_RETURN_US,
+               SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x745)){
             os_quiesce_note_faults(board_fail_note);overran=1;
         }
         return stop_renew(supervisor,now);

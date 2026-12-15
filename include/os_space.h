@@ -30,6 +30,10 @@ extern const uint64_t os_space_application_tag;
 /* A stop suspends every application task without its cooperation (kernel/scheduler/freertos.c): the number its owner
  * CPU has not yet stopped, 0 once none runs or waits. */
 unsigned os_space_stop_application(void);
+/* An OS lock that is not a kernel mutex and that application tasks take inside an OS call: the calling task counts +1
+ * before it tries the lock and -1 after it has released it and woken its waiters, or failed to take it. The stop above
+ * leaves a task with a count to run, so it never suspends the holder of a lock an OS task waits for. */
+void os_space_lock_count(int change);
 #define os_space_assign(creator, created, requested) \
     do { const void *const *selected_space = (requested); \
          if (selected_space) \

@@ -201,7 +201,7 @@ struct ssKernelTask {
     _Atomic unsigned transfer_execution;
     /* Compatibility object exclusion serializes donation writers. Owners read
      * committed donation without acquiring an object lock before their FIFO. */
-    _Atomic unsigned donation, mutexes;
+    _Atomic unsigned donation, mutexes, os_locks;
     _Atomic uint64_t published_wait_generation;
     struct ss_kernel_pin event_reference;
     _Atomic unsigned cleanup_shield;
@@ -1095,6 +1095,7 @@ static void ssKernelSlotInitialize(void *opaque, unsigned slot, uint64_t incarna
     atomic_init(&s->base, (unsigned)t->uxPriority);
     atomic_init(&s->donation, 0);
     atomic_init(&s->mutexes, 0);
+    atomic_init(&s->os_locks, 0);
     s->off_cpu = true;
     t->uxOwnerSlot = slot;
     ss_control_register(&ssKernelControl, slot, &ssKernelRegistry.descriptor[slot],
@@ -4438,11 +4439,17 @@ static eTaskState ssKernelState(TaskHandle_t handle)
 #ifdef SUNSTONE_OS_SPACE_H
 /* A stop's application step (apps/os/application.c application_quiesce_step): every application task, a tagged one
  * (include/os_space.h), is suspended wherever it stands, by the request vTaskSuspend makes, whether it runs, waits in an
- * OS call or is ready. A task that holds a kernel mutex is inside OS code that other OS tasks wait for (a shared
+ * OS call or is ready. A task that holds a kernel mutex, or an OS lock it counted with os_space_lock_count (the GPU queue's
+ * transport lock), is inside OS code that other OS tasks wait for (a shared
  * register lock, the IOMMU, the C library's heap): it is left to run, or resumed if the suspension caught it there, and
  * suspended on a later call once it has released them, so the stop never parks an OS lock. Returns how many tasks are
  * not yet stopped (off their cores and out of their waits), so the caller asks again until none is left; a task created
  * meanwhile is found on the next call. The caller is an OS task. */
+void os_space_lock_count(int change)
+{
+    /* Only the task itself writes its count. */
+    (void)atomic_fetch_add_explicit(&ssKernelCurrent()->os_locks, (unsigned)change, memory_order_acq_rel);
+}
 unsigned os_space_stop_application(void)
 {
     unsigned pending = 0;
@@ -4460,7 +4467,8 @@ unsigned os_space_stop_application(void)
             dead = state == SS_K_DEAD;
             stopped = (flags & (SS_CONTROL_SUSPENDED | SS_CONTROL_OFFCPU)) == SS_CONTROL_SUSPENDED &&
                 state == SS_K_SUSPENDED;
-            mutexes = atomic_load_explicit(&ssKernelTasks[pin.slot].mutexes, memory_order_acquire);
+            mutexes = atomic_load_explicit(&ssKernelTasks[pin.slot].mutexes, memory_order_acquire) +
+                atomic_load_explicit(&ssKernelTasks[pin.slot].os_locks, memory_order_acquire);
             ss_kernel_handle_put(&pin);
         }
         portCLEAR_INTERRUPT_MASK(irq);

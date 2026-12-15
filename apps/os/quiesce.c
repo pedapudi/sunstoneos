@@ -159,14 +159,18 @@ uint64_t os_quiesce_class_bound(enum os_quiesce_order order,uint64_t shared_us)
     }
     return bound?bound:shared_us;
 }
-void os_quiesce_overrun(enum os_quiesce_order order,uint32_t site)
+unsigned os_quiesce_overrun(enum os_quiesce_order order,uint64_t elapsed_us,uint64_t shared_us,uint32_t site)
 {
-    if(!sealed)return;
+    unsigned count=0;
+    if(!sealed)return 0;
     for(struct os_quiesce *p=owners;p;p=p->next){
         if(p->order!=order||skipped(p)||os_quiesce_result(p)!=OS_QUIESCE_PENDING)continue;
+        if(elapsed_us<(p->bound_us?p->bound_us:shared_us))continue;
+        ++count;
         if(p->expired)SS_STACK_CALL(os_quiesce.expired, p->expired)(p);
         if(os_quiesce_result(p)==OS_QUIESCE_PENDING)(void)os_quiesce_fault(p,site,p->owner,SUNSTONE_CRUMB_HERE());
     }
+    return count;
 }
 uint32_t os_quiesce_faulted(void)
 {

@@ -186,7 +186,10 @@ static enum os_quiesce_result npu_quiesce_step(struct os_quiesce *q)
     if(os_application_stopped&&os_application_stopped()&&!os_application_finished()&&clock_now(&now))os_npu_thermal(0,1,0,now,OS_NPU_STOP_QUEUES);
     return os_quiesce_result(q);
 }
-static struct os_quiesce npu_quiesce={.owner=OS_QUIESCE_NPU,
+/* The longest a transition of the NPU (its start, close or STOP) may take before the NPU refuses it itself (capped). */
+#define NPU_TRANSITION_US 5000000u
+/* The stop's bound leaves that refusal, which names what was missed, 100 ms (chosen) to be recorded first. */
+static struct os_quiesce npu_quiesce={.owner=OS_QUIESCE_NPU,.bound_us=NPU_TRANSITION_US+100000u,
     .order=OS_QUIESCE_QUEUES,.step=npu_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_NPU)};
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
 {
@@ -298,7 +301,7 @@ static void fatal(void *v)
 static int live(void)
 {return npu.started&&board_live(NULL)&&!atomic_load_explicit(&npu.failed,memory_order_acquire);}
 static uint64_t capped(uint64_t now)
-{const uint64_t last=end();return now>last||last-now<5000000?last:now+5000000;}
+{const uint64_t last=end();return now>last||last-now<NPU_TRANSITION_US?last:now+NPU_TRANSITION_US;}
 void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now,enum os_npu_stop_issuer issuer)
 {
     if(!npu.started)return;

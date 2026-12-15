@@ -83,8 +83,11 @@ static enum os_quiesce_result poll_owner(struct os_quiesce *q)
     if(mode==5){os_quiesce_complete(q);return OS_QUIESCE_PENDING;}
     return OS_QUIESCE_DONE;
 }
+#define OVERRUN_SITE 0x80007fffu
+static unsigned overruns;
 static void note(uint32_t site,uint32_t value,const void *caller)
 {
+    if((site&0xfffu)==(OVERRUN_SITE&0xfffu)){assert(value==(uint32_t)actors[target].step.owner&&!overruns++);return;}
     unsigned i=site&0xfffu;
     assert(i<COUNT && site==(0x8700c000u|(unsigned)actors[i].step.owner<<16|i));
     assert(value==(0xabc000u|i) && caller==(void *)(uintptr_t)(0x1000+i));
@@ -137,6 +140,21 @@ int main(int argc,char **argv)
         assert(now_us==RETURN_LIMIT_US && result!=OS_QUIESCE_DONE);
         for(unsigned i=0;i<COUNT;++i)
             if(actors[i].step.order>actors[target].step.order)assert(!actors[i].calls);
+        /* An owner's own bound decides when it has overrun: a longer one of its own keeps it pending, a longer one of a
+         * peer in its class does not. The later classes then run. */
+        struct os_quiesce *stalled=&actors[target].step;
+        stalled->bound_us=2*RETURN_LIMIT_US;
+        assert(!os_quiesce_overrun(stalled->order,RETURN_LIMIT_US,RETURN_LIMIT_US,OVERRUN_SITE));
+        assert(os_quiesce_result(stalled)==OS_QUIESCE_PENDING);
+        for(unsigned i=0;i<COUNT;++i)if(actors[i].step.order==stalled->order)actors[i].step.bound_us=1000u*(uint64_t)RETURN_LIMIT_US;
+        stalled->bound_us=0;
+        assert(os_quiesce_overrun(stalled->order,RETURN_LIMIT_US,RETURN_LIMIT_US,OVERRUN_SITE)==1);
+        assert(os_quiesce_result(stalled)==OS_QUIESCE_FAULT);
+        if(mode==2){
+            while(stop_pass()==OS_QUIESCE_PENDING)assert((now_us+=10000)<3*RETURN_LIMIT_US);
+            for(unsigned i=0;i<COUNT;++i)assert(actors[i].calls);
+            assert(overruns==1);
+        }
     }else if(mode==9||mode==10){
         assert(now_us==RETURN_LIMIT_US && result!=OS_QUIESCE_DONE);
         assert(actors[target].finished&&actors[target].observations==1);
