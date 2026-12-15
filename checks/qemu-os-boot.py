@@ -30,7 +30,8 @@ renewal; application faults, thread-local storage and the pre-start yield (a
 negative control that must fail with the reverted port); the application heap,
 memory acquire and release, main stacks and init hooks; tasks created with
 xTaskCreate beyond the boot slot count, deleted and created again, and a task
-stack that overflows into its guard page; TLB invalidation, wake races,
+stack that overflows into its guard page; core 0's turn while the application's
+cores spin; TLB invalidation, wake races,
 notifications and real-time core placement. Test applications read their mode
 from the volume's /input/mode (checks/qemu-os/mode.h).
 
@@ -467,6 +468,17 @@ def mode_file(mode):
 MEMORY = '4G'
 
 
+# QEMU runs the eight cores one after the other on one thread, and guest time advances by the instructions of the core whose
+# turn it is. A turn lasts an eighth of the time to the machine's next timer (accel/tcg/tcg-accel-ops-icount.c
+# icount_percpu_budget). When core 0's alarm has fired but core 0 has not had its turn, no OS timer may be armed, and
+# the next one is QEMU's own 100 ms switch timer: each busy core then runs up to 12.5 ms, 33 ms of guest time, before core 0
+# runs at all. On the board the cores run at once. A packet filter on the unused network device is a periodic timer that
+# the guest cannot see. Its period is one OS tick, the shortest time an OS task sleeps between polls, so that a whole round of
+# turns ends within a tick: 24000 counts of QEMU's 62.5 MHz counter (platform/qemu-os/platform.c a733_smp_counter).
+ROUND_US = 384
+BOUNDED_TURNS = ['-nic', 'user,id=turns', '-object', 'filter-buffer,id=round,netdev=turns,interval=%d' % ROUND_US]
+
+
 def boot(elf, contract, volume, scenario_bytes, log, timeout=60, memory=MEMORY, extra=(), volume_base=VOLUME_ADDRESS):
     """One QEMU run: the image, the contract and the scenario at their pages, and the used part of the bench volume at
     VOLUME_ADDRESS (the rest of the volume is free clusters, which the emulator's RAM holds as zero, as the runner relies
@@ -481,11 +493,12 @@ def boot(elf, contract, volume, scenario_bytes, log, timeout=60, memory=MEMORY, 
         path.write_bytes(data)
         loaders += ['-device', 'loader,file=%s,addr=%#x,force-raw=on' % (path, address)]
     # Guest time counts instructions, not the wall time of a loaded host: a service window or a
-    # sensor deadline of the board then cannot expire because a vCPU thread was descheduled.
+    # sensor deadline of the board then cannot expire because a vCPU thread was descheduled, nor, with BOUNDED_TURNS,
+    # because other cores had long turns.
     command = [QEMU, '-machine', 'virt,gic-version=3,secure=off,virtualization=off',
                '-accel', 'tcg,thread=single', '-icount', 'shift=0,sleep=off',
                '-cpu', 'cortex-a76', '-smp', '8', '-m', memory, '-nographic', '-monitor', 'none',
-               '-semihosting-config', 'enable=on,target=native', '-kernel', elf, *loaders]
+               '-semihosting-config', 'enable=on,target=native', *BOUNDED_TURNS, '-kernel', elf, *loaders]
     start = time.monotonic()
     done = harness.run_qemu([str(c) for c in command], timeout)      # a kill twice is inconclusive (harness.KillInconclusive)
     output, status = done.stdout + done.stderr, done.returncode
@@ -976,6 +989,14 @@ def main():
     tag, calls, first, held_ran, states, free, still, _ = struct.unpack('<8Q', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x5441534b53204f4b, 'stop result: %d calls, first count %d, holder ran holding %d, suspended %#x, '
               'mutex free %d, spin stopped %d' % (calls, first, held_ran, states, free, still))
+    # The virtual board gives core 0 its turn while cores 2 to 5 spin (BOUNDED_TURNS; checks/qemu-os/tasks-main.c mode 3):
+    # a one-tick sleep on core 0 ends within the tick, the round of turns in which its alarm fires and the round that
+    # runs it.
+    c = run_case('service-core-turn', tasks_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G')
+    c.clean()
+    tag, sleeps, longest = struct.unpack('<3Q', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x5441534b53204f4b and sleeps == 200 and longest < 3000,
+              'of %d one-tick sleeps on core 0 the longest took %d us' % (sleeps, longest))
     # A task whose recursion runs off the bottom of its stack writes the unmapped guard page below it. On the virtual
     # board the exception entry finds SP_EL0 there, outside every task stack (platform/qemu-os/start.S, check_task_sp),
     # and stops the board: the overflow ends the run instead of writing memory below the stack.

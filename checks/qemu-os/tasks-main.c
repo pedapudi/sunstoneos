@@ -16,7 +16,10 @@
  *           waiting tasks, leave the mutex holder running while it holds the mutex, suspend it once it released the
  *           mutex and stopped spinning, and leave the mutex free. The OS task then resumes the main task alone, which
  *           finishes with {tag, calls until none was left, the first call's count, holder ran while holding, main,
- *           waiter and holder suspended (one bit each), mutex free, holder's spin stopped}. */
+ *           waiter and holder suspended (one bit each), mutex free, holder's spin stopped}.
+ *   mode 3: the service core's turn while the application's cores are busy: the main task (core 2) and tasks on cores 3
+ *           to 5 spin while an OS task on core 0 sleeps one tick TURNS times. The main task finishes with {tag, sleeps,
+ *           the longest from call to return in microseconds}. */
 #include "sunstone_app.h"
 #include "mode.h"
 #include "FreeRTOS.h"
@@ -172,9 +175,46 @@ static void stop_without_cooperation(void)
     finish(verdict, 8);
 }
 
+#define TURNS 200u
+static atomic_uint spinners, turns;
+static atomic_uint_fast64_t longest_us;
+
+static void spinner(void *unused)
+{
+    (void)unused;
+    atomic_fetch_add(&spinners, 1);
+    for (;;) atomic_fetch_add(&spun, 1);
+}
+
+static void sleeper(void *unused)
+{
+    (void)unused;
+    while (atomic_load(&spinners) < 4) vTaskDelay(1);
+    for (unsigned i = 0; i < TURNS; ++i) {
+        const uint64_t begin = ss_counter_ticks();
+        vTaskDelay(1);
+        const uint64_t us = (ss_counter_ticks() - begin) / 24;
+        if (us > atomic_load(&longest_us)) atomic_store(&longest_us, us);
+        atomic_fetch_add(&turns, 1);
+    }
+    for (;;) vTaskSuspend(NULL);
+}
+
+static void service_core_turns(void)
+{
+    for (unsigned core = 3; core < 6; ++core)
+        if (xTaskCreateAffinitySet(spinner, "spinner", STACK_WORDS, NULL, 1, 1u << core, NULL) != pdPASS) ss_fail(0xe35);
+    if (!os_task_create_static(NULL, sleeper, "sleeper", 1024, NULL, 3, checker_stack, &checker_state)) ss_fail(0xe36);
+    atomic_fetch_add(&spinners, 1);
+    while (atomic_load(&turns) < TURNS) atomic_fetch_add(&spun, 1);
+    const uint64_t result[3] = {TAG_OK, atomic_load(&turns), atomic_load(&longest_us)};
+    finish(result, 3);
+}
+
 void tasks_test_main(void)
 {
     const uint64_t mode = qemu_test_mode();
+    if (mode == 3) service_core_turns();
     if (mode == 2) stop_without_cooperation();
     if (mode == 1) {
         if (xTaskCreate(overflowing, "overflow", 2048, NULL, 1, NULL) != pdPASS) ss_fail(0xe32);
