@@ -265,7 +265,11 @@ int a733_usb2_host_work_pending(struct a733_usb2_native *n)
     if(!n||n!=host||!owner()||!n->stack_started)return 0;
     if(a733_xhci_work_pending(&n->core)||tuh_task_event_ready())return 1;
 #if SUNSTONE_USB_HOST_GENERIC
-    if(n->generic_host&&camera.active&&camera.negotiation.alt.type==1&&n->core.isoch.done)return 1;
+    /* Completed TDs not yet taken wait for the next batch's pass while the ring keeps half its cover outstanding
+     * (ISOCH_BATCH_FRACTION in a733_xhci.c): the interrupt service consumes what has arrived before it ends, and a
+     * pass for each such remainder doubled the passes of a stream (entry 1797291533429575068-57dbfa91). */
+    if(n->generic_host&&camera.active&&camera.negotiation.alt.type==1&&n->core.isoch.done&&
+       2*(n->core.isoch.count-n->core.isoch.done)<n->core.isoch.depth)return 1;
     if(n->generic_host&&(transport_pending()||halt_pending(0)))return 1;
 #endif
     return 0;
@@ -436,7 +440,8 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
     }
     if(!host->failed&&r!=A733_XHCI_BUSY){tuh_task_ext(0,false);if(!host->failed)bot_recovery_poll();}
 #if SUNSTONE_USB_HOST_GENERIC
-    if(!host->failed&&host->generic_host){transport_cancels_run();halt_run();transport_completions();transport_retire();camera_poll();}
+    if(!host->failed&&host->generic_host){transport_cancels_run();halt_run();transport_completions();transport_retire();camera_poll();
+        if(!host->failed&&a733_xhci_isoch_top_up(&host->core)<0){lost();return -1;}}
 #endif
 #if CFG_TUH_AUDIO
     /* Hand completed isochronous packets to the pending class request. Each

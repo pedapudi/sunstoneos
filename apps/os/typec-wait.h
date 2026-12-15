@@ -135,6 +135,15 @@ static void typec_provider_wait(int started)
     const struct a733_typec *s=&board.typec.provider;
     TYPEC_WHERE(1);typec_host_notify();
     uint64_t until=started?s->wait_until:UINT64_MAX;
+    /* A transfer in flight is polled again without a lease-length sleep (a733_typec_poll), so the stop never finds it
+     * parked between bytes. While the controller shifts a byte, or the bus is not yet admitted, polling sooner than
+     * one byte's nine SCL periods only spins, and at priority 5 the yield gives core 0 to no one below: at 100 kHz and
+     * 400 status reads a second it held a quarter of core 0 (entry 1797289299816978834-a28e27f4). The provider sleeps
+     * one byte time instead; a stop's notification still ends the sleep at once. A poll that leaves the next byte to
+     * write (SEND) or the result to take (COMPLETE) has work, and runs again at once. */
+    if(!until&&started&&typec_wait.precise[0]&&board.typec.rate_hz&&
+       (board.typec.bus.state==A733_TWI_WAIT||board.typec.bus.state==A733_TWI_BEGIN))
+        until=typec_now_us()+(UINT64_C(9000000)+board.typec.rate_hz-1)/board.typec.rate_hz;
     if(!until){TYPEC_COUNT_WAKE(BOARD_SERVICE_TYPEC);TYPEC_WHERE(2);taskYIELD();TYPEC_WHERE(4);return;}
     if(started&&s->wait_irq){
         const int r=typec_irq_arm();

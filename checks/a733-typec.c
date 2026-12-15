@@ -128,7 +128,9 @@ static int service(unsigned run_provider)
     return result;
 }
 /* The OS loop of apps/os/typec-wait.h over `span` microseconds: each owner runs when the wait it chose after its
- * last pass ends. An I2C transfer in flight is polled every 25 us and is not a wake. INT_N stays high in these cases,
+ * last pass ends. An I2C transfer in flight is not a wake: it is polled again one byte time (nine SCL periods) after a
+ * poll that leaves the controller shifting a byte, as the provider sleeps then, and 25 us after any other poll (and
+ * after every poll in the mutant, the older loop). INT_N stays high in these cases,
  * so no interrupt wakes an owner; a notification wakes the task it names at once. The mutant restores the one-tick
  * sleep of the polling loop. */
 static uint64_t power_wait(uint64_t now)
@@ -143,9 +145,10 @@ static void paced(uint64_t span)
         const uint64_t now=typec_test_time;
         if(typec_notified[1]){typec_notified[1]=0;if(p)p=now;}
         if(typec_notified[3]){typec_notified[3]=0;q=now;}
-        const uint64_t at=!p?now+25:p<q?p:q;
+        const uint64_t step=!typec_wait_mutant&&port.bus.state==A733_TWI_WAIT&&port.rate_hz?(9000000u+port.rate_hz-1)/port.rate_hz:25;
+        const uint64_t at=!p?now+step:p<q?p:q;
         if(at>=end)break;
-        typec_test_time=at>now?at:now+25;
+        typec_test_time=at>now?at:now+step;
         if(q<=typec_test_time){
             ++typec_power_wakes;current_task=3;
             if(!atomic_load(&port.provider.revoked))assert(a733_typec_native_power_poll(&port)>=0);
@@ -280,7 +283,9 @@ unsigned typec_native_check(void)
     }
     if(typec_fault_case==3){
         typec_wire_fault=1;
-        for(unsigned k=0;k<1000&&!port.bus_fault;k++)service(1);
+        /* Monitoring reaches the bus at its next status read, at most A733_TYPEC_STATUS_US away, then fails the
+         * transfer within its 5 ms deadline. */
+        for(unsigned k=0;k<(A733_TYPEC_STATUS_US+10000)/25&&!port.bus_fault;k++)service(1);
         /* The faulted holder gives the I2C lock back (a733_platform_lock_retain), then contains S_TWI1 under the register
          * lock, given back too: its gate off and reset asserted, S_TWI0's (the PMIC bus) bits as they were. */
         assert(port.bus_fault&&!atomic_load(&locks.retained)&&!queue_owner[A733_PLATFORM_I2C1_LOCK]&&
@@ -335,7 +340,8 @@ static unsigned stop_check(void)
 {
     const unsigned which=typec_stop_case,stage=port.stage;
     if(which==2||which==3||which==7||which==15||which==18||which==19){
-        for(unsigned i=0;i<1000&&port.bus.state!=A733_TWI_WAIT;i++)assert(service(1)>=0);
+        /* Monitoring's next status read comes within A733_TYPEC_STATUS_US. */
+        for(unsigned i=0;i<(A733_TYPEC_STATUS_US+10000)/25&&port.bus.state!=A733_TWI_WAIT;i++)assert(service(1)>=0);
         assert(port.bus.held&&port.provider.transaction);
         if(which==3)typec_wire_fault=1;
         if(which==7)typec_test_time=port.bus.deadline;

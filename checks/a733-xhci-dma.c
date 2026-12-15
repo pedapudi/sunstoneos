@@ -78,7 +78,13 @@ static void bulk_dma(const char *which)
         puts("PASS disabled slot defers page reuse until completed/reserved leases release");return;
     }
     for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)assert(a733_xhci_dma_release(&x,1,0x81,tokens[i]));
+    /* Every buffer is free again, each exactly once: on the free list or never taken (a733_xhci.c buffer_take). */
+    assert(x.isoch.fresh==A733_XHCI_ISOCH_BUFFERS&&x.isoch.free_count==A733_XHCI_ISOCH_BUFFERS);
+    for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)for(unsigned k=i+1;k<A733_XHCI_ISOCH_BUFFERS;++k)
+        assert(x.isoch.free_list[i]!=x.isoch.free_list[k]);
     assert(!a733_xhci_dma_release(&x,1,0x81,tokens[0]));
+    /* The token's index field alone does not return a buffer: the sequence must match too. */
+    assert(!a733_xhci_dma_release(&x,1,0x81,tokens[0]+(UINT64_C(1)<<12)));
     assert(a733_xhci_dma_acquire(&x,1,0x81,&none,&cap,&token)==1&&token!=tokens[0]);
     assert(!a733_xhci_dma_release(&x,1,0x81,tokens[0]));
     assert(a733_xhci_dma_release(&x,1,0x81,token));
@@ -113,6 +119,26 @@ static void iso_dma(const char *which)
         assert(!a733_xhci_isoch_release(&x,1,0x82,tokens[k]));
     }
     for(unsigned k=0;k<700;++k)for(unsigned n=0;n<1024;++n)assert(pages[k][n]==(uint8_t)k);
+    if(!strcmp(which,"iso-lost")||!strcmp(which,"iso-memory")){
+        /* Taking and returning a TD touch only the DMA memory: they need it still held (memory_held), not the platform
+         * observation (guard). A platform lost between them is found by the next register access. */
+        UNTIL(x.isoch.count>x.isoch.done);
+        unsigned i=(x.isoch.head+x.isoch.done)%x.isoch.depth;
+        event(32,x.isoch.td[i].trb,13,2048,e->number,x.devices[0].slot);UNTIL(x.isoch.done);
+        const uint8_t *view;uint64_t token;
+        if(!strcmp(which,"iso-memory")){
+            assert(device_memory_retain(&pool,lease));
+            assert(a733_xhci_isoch_acquire(&x,1,0x81,&view,&bytes,&token)==-1&&x.failed);
+            assert(!a733_xhci_isoch_release(&x,1,0x81,tokens[0]));
+            puts("PASS isochronous take refused once the DMA memory is no longer the controller's");return;
+        }
+        lost=1;
+        assert(a733_xhci_isoch_acquire(&x,1,0x81,&view,&bytes,&token)==1&&bytes==1024);
+        assert(a733_xhci_isoch_release(&x,1,0x81,tokens[0])&&a733_xhci_isoch_release(&x,1,0x81,token)&&!x.failed);
+        for(unsigned k=0;k<1000&&!x.failed;++k)(void)step();
+        assert(x.failed&&!a733_xhci_isoch_release(&x,1,0x81,tokens[1]));
+        puts("PASS isochronous take and return without the platform observation; the next register access finds it lost");return;
+    }
     if(!strcmp(which,"iso-detach")){
         unplug(1);UNTIL(x.devices[0].detach==3);
         assert(memory()==DEVICE_MEMORY_DEVICE);

@@ -7,10 +7,15 @@
 #include "a733_typec_pd.h"
 
 #define A733_TYPEC_FRESH_US UINT64_C(10000)
-/* While INT_N stays high, attached monitoring publishes from the pin alone
- * and repeats both I2C status reads at this interval. The last status read
- * is therefore younger than FRESH_US whenever a token is published. */
+/* Attached monitoring publishes at this interval, inside the FRESH_US lease, from INT_N (PL9) alone while it stays
+ * high: RISE unmasked VBUSOK, comparator and OCP/temperature changes, and their interrupt bits hold INT_N low until
+ * read, so a high pin means the last status read still holds. */
 #define A733_TYPEC_REFRESH_US (A733_TYPEC_FRESH_US/2)
+/* STATUS0 and STATUS1 are read again at this interval even while INT_N stays high, against an interrupt path that
+ * failed. Half the shortest CC debounce (tCCDebounce, 100 ms; Type-C 2.0 section 4.11.2), so a change it missed is
+ * still found within the time the specification lets a port take to notice an attach or a detach. Reading them
+ * every REFRESH_US cost 200 transfers a second (entry 1797289299816978834-a28e27f4). */
+#define A733_TYPEC_STATUS_US UINT64_C(50000)
 /* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
  * counter ticks without overflow. The bring-up's lease acquisitions take it; each FUSB302 transfer has its own bound. */
 #define A733_TYPEC_NO_DEADLINE (UINT64_MAX/24)
