@@ -470,6 +470,9 @@ def bench_plan(args, info, out, tree=ROOT):
     taken = [(p['address'], p['memory_bytes']) for p in parts] + list(memory_layout.app_extents(args.image))
     volume_base = volume_place(size, taken)
     epoch, generation, lease = [secrets.randbits(62) | 1 for _ in range(3)]
+    # The run's identity, which the image names on the network, for the host tools that look for this run's board
+    # (tools/sunstone_ssh.py Entry.epoch, tools/lan_peer.py entry_epoch).
+    write(out/'prepared.json', (json.dumps({'epoch': epoch}) + '\n').encode())
     uploads = [(p['address'], write(out/f'segment-{i}.bin', p['data'])) for i, p in enumerate(parts) if p['data']]
     uploads += [(volume_base, write(out/'volume.bin', volume.image)),
                 (memory_layout.record()['monitor']['result'][0], write(out/'result-zero.bin', bytes(16384))),

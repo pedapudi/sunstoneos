@@ -2325,6 +2325,8 @@ def offline(out,hello):
     contract=(root/'hello/contract.bin').read_bytes()
     assert struct.unpack_from('<3Q',contract,8)==(3,224,plan['epoch']) and struct.unpack_from('<3Q',contract,176)==(2,base,size)
     assert not any(contract[80:112]) and not any(contract[120:176]),'the launcher writes the timing and watchdog words'
+    # tools/sunstone_ssh.py and tools/lan_peer.py find this run's board by the identity in this file.
+    assert json.loads((root/'hello/prepared.json').read_text())=={'epoch':plan['epoch']}
     assert (root/'hello/launch.bin').stat().st_size<=0xc00 and 'credential' not in plan
     passed('real-hello-bench-volume-contract-and-launcher')
 
