@@ -43,15 +43,17 @@ SUNSTONE_PROBE_IMAGE_FLAGS((uintptr_t)&sunstone_probe_payload, sizeof(struct sdp
     sizeof(sunstone_probe_input), SUNSTONE_PROBE_RETURNABLE | SUNSTONE_PROBE_STORAGE_READ_ONLY);
 #define REPORT ((volatile struct sdp_report *)&sunstone_probe_payload)
 
-/* Deadlines in microseconds after the start of kernel_main(). These are the probe's own schedule (the marker has no
- * run length); the whole-run LIFETIME and END bounds are not yet per-operation hardware bounds. */
+/* The probe has no run length: it runs until its plan, captures and file reads are done or a failure stops it, and the runner's
+ * limit and WDT0 (renewed by progress) end a probe that stops progressing. Each operation keeps its own bound:
+ *   IDENTIFY_US  card power-up and identification: ACMD41 may report busy for up to 1 s (SD Physical Layer Simplified
+ *                Specification, 4.2.3), and the open also raises the rail through the PMIC; 3 s is that with margin.
+ *   READ_US      one request of up to 128 KiB, from command to the platform's take of the result: an SDHC/SDXC read
+ *                access completes within 100 ms (4.6.2.1), and 200 ms leaves room for the transfer and the lock.
+ *   CLOSE_US     the close stops the card clock and releases the rail through the PMIC, the open's power work in reverse; it
+ *                gets the same bound as identification. How long it takes has not been measured on its own. */
 #define IDENTIFY_US 3000000u
 #define READ_US 200000u
-/* The plan window and the lifetime grow when the probe loads a file (setup sets them). */
-static uint32_t plan_end_us = 12000000u, lifetime_us = 14000000u, end_us = 15000000u;
-#define PLAN_END_US plan_end_us
-#define LIFETIME_US lifetime_us
-#define END_US end_us
+#define CLOSE_US IDENTIFY_US
 #define PMIC_OWNER 2u
 
 /* Three 128 KiB DMA buffers: the plan and the loader's two (double buffering), and one for the
@@ -94,7 +96,7 @@ static struct {
     struct sunxi_mmc_result result;
     struct sdp_input input;
     atomic_uint failed, pmic_stop, pmic_parked;
-    uint64_t start, end, started, first_start, last_done, identified_us;
+    uint64_t start, started, first_start, last_done, identified_us;
     unsigned stage, done, captured, run, run_done, reason, card_valid, clock_off, closed;
     uint32_t baseline[16];
 } s;
@@ -146,7 +148,7 @@ static uint64_t now_us(void)
     uint64_t v;
     return a733_counter_clock_now(&s.counter, &v) == 1 ? v : UINT64_MAX;
 }
-static int live(void *unused) { (void)unused; return !atomic_load_explicit(&s.failed, memory_order_acquire) && now_us() < s.end; }
+static int live(void *unused) { (void)unused; return !atomic_load_explicit(&s.failed, memory_order_acquire); }
 static void fail(void *unused) { (void)unused; atomic_store_explicit(&s.failed, 1, memory_order_release); }
 static int enter(void *unused, uint64_t deadline)
 { (void)unused; return live(NULL) && a733_platform_lock_enter(&s.locks, A733_PLATFORM_REGISTER_LOCK, deadline); }
@@ -234,10 +236,8 @@ static int setup(void)
         phase_first[p] = plan_total; plan_total += ph->reads;
     }
     for (unsigned p = s.input.phase_count; p <= SDP_PHASES; ++p) phase_first[p] = plan_total;
-    if (s.input.phase_count > 1) { plan_end_us = 40000000u; lifetime_us = 50000000u; end_us = 55000000u; }     /* a multi-phase plan of up to 4096 requests */
     for (unsigned p = 0; p < SDP_PHASES; ++p) pstat[p].min_us = UINT64_MAX;
     volatile const struct sunstone_probe_session *session = (const void *)(uintptr_t)SUNSTONE_PROBE_SESSION_ADDRESS;
-    if (c->region_bytes && (c->region_flags & SDP_REGION_LOAD)) { plan_end_us = 70000000u; lifetime_us = 80000000u; end_us = 85000000u; }
     uint64_t generation = session->generation | 1, owner = session->epoch | 1, handoff = session->lease | 1;
     if (owner == PMIC_OWNER || !generation) return 0;
     atomic_init(&s.failed, 0); atomic_init(&s.pmic_stop, 0); atomic_init(&s.pmic_parked, 0);
@@ -247,7 +247,7 @@ static int setup(void)
         !a733_platform_locks_init(&s.locks, a733_counter_clock_now, &s.counter) ||
         !a733_clock_leases_init(&s.clocks, a733_counter_clock_now, &s.counter,A733_CLOCK_HOLDERS(clock_holders))) return 0;
     s.start = now_us();
-    if (s.start == UINT64_MAX || !a733_deadline_after(s.start, END_US, &s.end)) return 0;
+    if (s.start == UINT64_MAX) return 0;
     s.handoff.authorized[A733_PIN_L] = 3;      /* PL0/PL1: the PMIC's S_TWI0. */
     s.handoff.authorized[A733_PIN_F] = 0x7f;   /* PF0..PF6: SD0 and its card detect. */
     const struct a733_pins_locks pl = {enter, leave, clock_now, NULL};
@@ -312,7 +312,7 @@ static int fat_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
     if (r != A733_MMC_PENDING) return 0;
     do { r = a733_mmc_platform_poll(&s.platform); } while ((r == A733_MMC_PENDING || r == A733_MMC_BUSY) && live(NULL));
     if (r != A733_MMC_COMPLETE) return 0;
-    do { r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US)); } while (r == A733_MMC_BUSY);
+    do { r = a733_mmc_platform_take(&s.platform, &s.result, now_us() + READ_US); } while (r == A733_MMC_BUSY);
     if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != count * 512u) return 0;
     memcpy(out, dma, count * 512u);
     return 1;
@@ -367,7 +367,7 @@ static int async_poll(void *unused)
     enum a733_mmc_platform_result r = a733_mmc_platform_poll(&s.platform);
     if (r == A733_MMC_PENDING || r == A733_MMC_BUSY) return live(NULL) ? 0 : -1;
     if (r != A733_MMC_COMPLETE) return -1;
-    do { r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US)); } while (r == A733_MMC_BUSY);
+    do { r = a733_mmc_platform_take(&s.platform, &s.result, now_us() + READ_US); } while (r == A733_MMC_BUSY);
     return r == A733_MMC_READY && s.result.error == SUNXI_MMC_OK && s.result.received == async_blocks * 512u ? 1 : -1;
 }
 static struct storage_digest load_digest;
@@ -462,7 +462,7 @@ static int step(void)
             if (r == A733_MMC_COMPLETE) break;
             if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) return stop(16);
         }
-        do { r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US)); } while (r == A733_MMC_BUSY);
+        do { r = a733_mmc_platform_take(&s.platform, &s.result, now_us() + READ_US); } while (r == A733_MMC_BUSY);
         if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != SUNXI_MMC_SD_STATUS_BYTES) return stop(16);
         memcpy(status_copy, st, sizeof status_copy);
         status_us = (counter() - t0) / 24; status_result = 1;
@@ -471,7 +471,6 @@ static int step(void)
     case READ: {
         if (s.done == plan_total) { s.stage = CAPTURE; return 2; }
         uint64_t now = now_us();
-        if (now >= s.start + PLAN_END_US) { s.stage = CAPTURE; return 2; }
         locate(s.done, &cur_phase, &cur_index);
         const struct sdp_phase *ph = &s.input.phase[cur_phase];
         if (!(ph->flags & SDP_PH_QUICK) || !(cur_index & 31u)) sunstone_probe_progress();
@@ -517,7 +516,7 @@ static int step(void)
             if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) return stop(6);
         }
     case TAKE:
-        r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US));
+        r = a733_mmc_platform_take(&s.platform, &s.result, now_us() + READ_US);
         if (r == A733_MMC_BUSY) return 0;
         if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != cur_blocks * 512u) return stop(7);
         if (s.done < SDP_MAX_READS) crcs[s.done] = (s.input.phase[cur_phase].flags & SDP_PH_QUICK) ? 0 : crc32(buffer, cur_blocks * 512u);
@@ -542,7 +541,7 @@ static int step(void)
             if (r == A733_MMC_COMPLETE) break;
             if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) return stop(8);
         }
-        do { r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US)); } while (r == A733_MMC_BUSY);
+        do { r = a733_mmc_platform_take(&s.platform, &s.result, now_us() + READ_US); } while (r == A733_MMC_BUSY);
         if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != n * 512u) return stop(8);
         memcpy((void *)REPORT->sector[s.captured], buffer, n * 512u);
         s.captured += n; s.run_done += n;
@@ -572,9 +571,9 @@ static int close_card(void)
 {
     if (!s.done || s.done != plan_total || !quiet() || atomic_load_explicit(&s.failed, memory_order_acquire)) return 0;
     enum a733_mmc_platform_result r;
+    const uint64_t until = now_us() + CLOSE_US;              /* one deadline for every step of the close */
     do {
-        if (now_us() >= (s.start + LIFETIME_US)) return 0;
-        r = a733_mmc_platform_close(&s.platform, (s.start + LIFETIME_US));
+        r = a733_mmc_platform_close(&s.platform, until);
         if (r == A733_MMC_BUSY || r == A733_MMC_PENDING) vTaskDelay(1);
     } while (r == A733_MMC_BUSY || r == A733_MMC_PENDING);
     if (r != A733_MMC_CLOSED) return 0;
@@ -663,7 +662,8 @@ static void sd_task(void *unused)
     }
     if (r < 0 && s.platform.initialized) (void)a733_mmc_platform_retain(&s.platform);
     atomic_store_explicit(&s.pmic_stop, 1, memory_order_release);
-    while (!atomic_load_explicit(&s.pmic_parked, memory_order_acquire) && now_us() < s.end) vTaskDelay(1);
+    /* The PMIC task parks at its next pass; one that never does stops renewing WDT0, which ends the probe. */
+    while (!atomic_load_explicit(&s.pmic_parked, memory_order_acquire)) vTaskDelay(1);
     if (r > 0 && !quiet()) { s.reason = 10; r = -1; }
     if (r > 0 && !close_card()) { s.reason = 11; r = -1; }
     s.closed = r > 0;
