@@ -11,7 +11,8 @@ entry, and an entry whose copy differs from the stored file of its name. The che
   mismatch   a stored file whose bytes differ from its name refuses the copies it would replace, and those copies keep their bytes;
   repeat     a second fold changes nothing and frees nothing; verify reports the stored files and the mismatching one;
   read-only  a write through any link fails, so no entry can change another entry's image;
-  place      a submission and a run hold an image as links to one stored file, written once; a mismatching stored file is refused.
+  place      a submission and a run hold an image as links to one stored file, written once; a mismatching stored file is refused;
+  inputs     an entry's input copies, at the paths of every entry layout, are held the same way, and nothing else is.
 Usage: board-image-store.py --output DIR
 """
 import argparse
@@ -140,6 +141,20 @@ def main():
     except store.StoreMismatch:
         assert not (placed / 'three/image.elf').exists()
     passed.append('place writes an image once into the store and links every path to it; a mismatching stored file is refused')
+
+    # inputs: the paths an input has had in an entry, beside files that are no input.
+    entry, data = out / 'inputs/entries/one', b'\x05' * 9000
+    inputs = ('input-0/models', 'run/input-0/models', 'input-1/a/b.bin', 'input-1.bin', 'run/bundle/input-1.bin', 'template/input-12.bin')
+    others = ('run/output.bin', 'run/bundle/segment-0.bin', 'input-record.bin', 'run/readback-1.bin')
+    for name in inputs + others:
+        (entry / name).parent.mkdir(parents=True, exist_ok=True)
+        (entry / name).write_bytes(data)
+    assert store.fold_entry(entry, out / 'inputs/images')[0] == len(inputs)
+    value = hashlib.sha256(data).hexdigest()
+    assert all((entry / name).read_bytes() == data for name in inputs + others)
+    assert all(os.path.samefile(entry / name, out / 'inputs/images' / (value + Path(name).suffix)) for name in inputs)
+    assert all((entry / name).stat().st_nlink == 1 for name in others)
+    passed.append('fold holds the inputs of every entry layout as links to the store and leaves the other files')
     for line in passed:
         print('PASS ' + line)
 

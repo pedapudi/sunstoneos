@@ -266,7 +266,8 @@ def main():
         args.input = [other]
         no(lambda: bounds.verify_delivered(args), 'differs from the admitted storage bounds')
         # ... and a swap inside the queue entry stops the claim.
-        frozen_input.write_bytes(other.read_bytes())
+        swapped = frozen_input.with_name('swapped'); swapped.write_bytes(other.read_bytes())
+        os.replace(swapped, frozen_input)      # the queued file is a read-only link to the queue's store
         assert queue.claim('3-1') is None, 'a queue entry with a swapped input was claimed'
         assert 'Queued input bytes changed' in json.dumps(queue.job(job['id'])), 'the swap was not recorded as a refusal'
         # A resubmission with other bytes is a new entry whose own blob needs its own record.

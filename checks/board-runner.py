@@ -2023,12 +2023,18 @@ def daemon_cases(out):
     args.port='3-1'
     passed('daemon-excludes-both-active-children-in-reversed-order')
     q=board.Queue(root/'serve')
+    (root/'greeting').write_bytes(b'MODEL input');args.input=[board.input_argument(str(root/'greeting'))]
     for n in range(3):
         args.image.write_bytes(f'MODEL daemon {n}'.encode());args.hypothesis=f'daemon preparation {n}'
         job=q.submit(args)
         if n==0:replace_image(job['image'],b'mutated queued image')
     # Real runner child processes refuse these non-image fixtures in preflight.
     # Even an attempted discovery is a defect; these have no watchdog marker.
+    stored=q.root/'images'/hashlib.sha256(b'MODEL input').hexdigest()
+    for p in (q.root/'entries').glob('*/input-0/greeting'):assert p.read_bytes()==b'MODEL input' and os.path.samefile(p,stored)
+    assert stored.stat().st_nlink==4                       # the stored file and three submissions
+    passed('submissions-hold-one-input-as-links-to-one-stored-file')
+    args.input=[]
     held={j:Path(j).read_bytes() for j in (json.loads(p.read_text())['image'] for p in (q.root/'entries').glob('*/entry.json'))}
     q.serve(once=True)
     state=json.loads((q.root/'state.json').read_text())

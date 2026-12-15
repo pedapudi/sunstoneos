@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""Keep each board-queue image once, named by its SHA-256, and let the queue entries hold it as hard links.
+"""Keep each board-queue image and input once, named by its SHA-256, and let the queue entries hold it as hard links.
 
 A queue entry holds the same image in up to four places: the submitted copy (entries/ID/image.elf), the runner's frozen copy
 (run/image.elf), the prepared bundle's copy (run/bundle/image.elf) and a template copy (template/board/image.elf). On
 2026-11-13 the queue held 2,711 such copies (17.7 GB) of 678 distinct images (4.2 GB).
 
-The store is QUEUE/images/SHA256.elf (or .bin), on the same file system as the entries. After an entry's run has finished,
-fold_entry() replaces each copy with a hard link to the stored file. Hard links, not a hash that readers resolve, because every
-reader (the runner, the decoders, the evidence and timing tools, anyone holding an evidence path) keeps reading the same path
-and the same bytes: nothing the runner uploads or admits changes, and no reader needs a resolver. A copy is replaced only after
-its SHA-256 and size match the stored file, whose own SHA-256 is checked against its name first; the replacement is an atomic
-rename, so a reader sees either the old copy or the link. A stored file is read-only (mode 0444), so a write through any of
-its links fails instead of changing another entry. A stored file whose link count is 1 is referenced by no entry.
+An input (input-I/NAME, or input-I.bin in older entries) is held the same way: the submission and the run each wrote it, and
+older entries hold it in the bundle and the template too.
+
+The store is QUEUE/images/SHA256 with the file's own suffix, on the same file system as the entries. After an entry's
+run has finished, fold_entry() replaces each copy with a hard link to the stored file. Hard links, not a hash that
+readers resolve, because every reader (the runner, the decoders, the evidence and timing tools, anyone holding an
+evidence path) keeps reading the same path and the same bytes: nothing the runner uploads or admits changes, and no
+reader needs a resolver. A copy is replaced only after its SHA-256 and size match the stored file, whose own SHA-256 is
+checked against its name first; the replacement is an atomic rename, so a reader sees either the old copy or the link. A
+stored file is read-only (mode 0444), so a write through any of its links fails instead of changing another entry. A
+stored file whose link count is 1 is referenced by no entry.
 
 Since place() an image is written once, into the store, and every entry path that holds it is a hard link from the start:
 the submission (entries/ID/image.elf) and the runner's frozen copy (run/image.elf). The submission writes the store file only
-when no entry holds that image yet; a run writes nothing. A queued image stays an input that nobody can change: the stored file
+when no entry holds those bytes yet; a run writes nothing. A queued image stays an input that nobody can change: the stored file
 is read-only, the claim checks every queued file's SHA-256 again (entry.json frozen), and the run hashes the bytes it uploads.
 fold_entry() remains for the entries made before and for copies made where linking failed.
 
@@ -28,10 +32,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
-NAMES = ('image.elf', 'image.bin')
+HELD = re.compile(r'(.*/)?(image\.(elf|bin)|input-\d+(\.bin|/.+))')     # an entry's image and input copies, by path
 STORE = 'images'
 
 
@@ -48,8 +53,10 @@ def digest(path):
 
 
 def copies(directory):
-    """The image copies under an entry directory: regular files named image.elf or image.bin, not symbolic links."""
-    return sorted(p for name in NAMES for p in Path(directory).rglob(name) if p.is_file() and not p.is_symlink())
+    """The image and input copies under an entry directory: regular files, not symbolic links."""
+    directory = Path(directory)
+    return sorted(p for p in directory.rglob('*') if HELD.fullmatch(p.relative_to(directory).as_posix())
+                  and p.is_file() and not p.is_symlink())
 
 
 def place(path, data, store):
@@ -121,7 +128,7 @@ def fold_file(path, store, verified, apply=True):
 
 
 def fold_entry(directory, store, verified=None, apply=True):
-    """Fold every image copy of one entry. Returns (copies folded, bytes freed)."""
+    """Fold every image and input copy of one entry. Returns (copies folded, bytes freed)."""
     verified = {} if verified is None else verified
     folded = freed = 0
     for path in copies(directory):
@@ -191,7 +198,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.mode == 'verify':
         files, size, unreferenced, bad = verify_store(args.queue)
-        print('%d stored images, %.2f GB, %d referenced by no entry, %d that do not match their name or are writable%s'
+        print('%d stored files, %.2f GB, %d referenced by no entry, %d that do not match their name or are writable%s'
               % (files, size / 1e9, unreferenced, len(bad), ''.join('\n  ' + name for name in bad)))
         return 1 if bad else 0
     summary = fold_queue(args.queue, args.apply)
