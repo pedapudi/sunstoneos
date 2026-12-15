@@ -142,6 +142,10 @@ struct a733_xhci_isoch {
 #endif
     uint64_t token[A733_XHCI_ISOCH_BUFFERS];
     unsigned held[A733_XHCI_ISOCH_BUFFERS],owner[A733_XHCI_ISOCH_BUFFERS],references[A733_XHCI_ISOCH_BUFFERS];
+    /* Generic profile: the free buffers are those on free_list and every index from fresh up (a733_xhci.c
+     * buffer_take, buffer_give), so all-zero state is an empty pool with every buffer free. */
+    uint16_t free_list[A733_XHCI_ISOCH_BUFFERS];
+    unsigned free_count,fresh;
     uint32_t dropped,overruns; /* Intervals without data; empty-ring reports. */
 };
 /* Each device has EP0 and three bulk or interrupt endpoints. Only the owning

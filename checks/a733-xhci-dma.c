@@ -78,7 +78,13 @@ static void bulk_dma(const char *which)
         puts("PASS disabled slot defers page reuse until completed/reserved leases release");return;
     }
     for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)assert(a733_xhci_dma_release(&x,1,0x81,tokens[i]));
+    /* Every buffer is free again, each exactly once: on the free list or never taken (a733_xhci.c buffer_take). */
+    assert(x.isoch.fresh==A733_XHCI_ISOCH_BUFFERS&&x.isoch.free_count==A733_XHCI_ISOCH_BUFFERS);
+    for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)for(unsigned k=i+1;k<A733_XHCI_ISOCH_BUFFERS;++k)
+        assert(x.isoch.free_list[i]!=x.isoch.free_list[k]);
     assert(!a733_xhci_dma_release(&x,1,0x81,tokens[0]));
+    /* The token's index field alone does not return a buffer: the sequence must match too. */
+    assert(!a733_xhci_dma_release(&x,1,0x81,tokens[0]+(UINT64_C(1)<<12)));
     assert(a733_xhci_dma_acquire(&x,1,0x81,&none,&cap,&token)==1&&token!=tokens[0]);
     assert(!a733_xhci_dma_release(&x,1,0x81,tokens[0]));
     assert(a733_xhci_dma_release(&x,1,0x81,token));

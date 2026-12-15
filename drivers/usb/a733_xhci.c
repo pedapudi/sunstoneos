@@ -50,12 +50,36 @@ static uint32_t bounce_offset(unsigned j,unsigned i){return BOUNCE_BASE+4096*A73
 /* Shared NC pages: bulk reserved/completed/queued, ISO queued/borrowed. */
 enum { DMA_FREE,DMA_RESERVED,DMA_COMPLETE,DMA_QUEUED,DMA_ISO_QUEUED,DMA_ISO_BORROWED };
 static uint64_t dma_token_sequence;
-static uint64_t lease_token(void)
+/* A lease token carries its buffer's index in the low TOKEN_INDEX_BITS, so a return finds the buffer at once instead of
+ * searching the pool (3,072 buffers with the USB ledger memory); the sequence above it keeps every token unique, so a
+ * stale or forged token still fails the comparison with the one stored for that buffer. */
+#define TOKEN_INDEX_BITS 12u
+_Static_assert(A733_XHCI_ISOCH_BUFFERS<=(1u<<TOKEN_INDEX_BITS),"lease token index field");
+static uint64_t lease_token(unsigned buffer)
 {
     uint64_t old=__atomic_load_n(&dma_token_sequence,__ATOMIC_RELAXED);
-    do{if(old==UINT64_MAX)return 0;}
+    do{if(old>=(UINT64_MAX>>TOKEN_INDEX_BITS))return 0;}
     while(!__atomic_compare_exchange_n(&dma_token_sequence,&old,old+1,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED));
-    return old+1;
+    return (old+1)<<TOKEN_INDEX_BITS|buffer;
+}
+static unsigned token_buffer(uint64_t token){return (unsigned)(token&((1u<<TOKEN_INDEX_BITS)-1));}
+/* The generic profile's shared buffer pool, taken and given in constant time. A refill took the lowest free buffer by
+ * scanning from the first, past every queued and borrowed one: about 255 per TD with the 254-TD ring at 1920x1080,
+ * work set by the ring's depth rather than the data. A free buffer is on free_list or at or above fresh, never both,
+ * and every buffer whose held state goes to zero is given back here, so the list never holds more than the pool. The
+ * legacy profile keeps one buffer per TD slot and does not use the list. */
+static unsigned buffer_take(struct a733_xhci_isoch *s)
+{
+    if(s->free_count)return s->free_list[--s->free_count];
+    return s->fresh<A733_XHCI_ISOCH_BUFFERS?s->fresh++:A733_XHCI_ISOCH_BUFFERS;
+}
+static int buffer_available(const struct a733_xhci_isoch *s)
+{return s->free_count||s->fresh<A733_XHCI_ISOCH_BUFFERS;}
+static void buffer_give(struct a733_xhci_isoch *s,unsigned i)
+{
+    const unsigned was=s->held[i];
+    s->held[i]=0;s->owner[i]=0;s->token[i]=0;
+    if(SUNSTONE_USB_HOST_GENERIC&&was)s->free_list[s->free_count++]=(uint16_t)i;
 }
 #define MAX_OFFSET UINT32_C(0x8000)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
@@ -368,7 +392,7 @@ static int reclaim(struct a733_xhci *x,unsigned j)
         unsigned owner=x->isoch.owner[k];
         if(owner&&(owner-1)/A733_XHCI_ENDPOINTS==j){
             if(SUNSTONE_USB_HOST_GENERIC)memset((uint8_t *)x->extent.cpu+ISOCH_BASE+k*A733_XHCI_ISOCH_PACKET,0,A733_XHCI_ISOCH_PACKET);
-            x->isoch.held[k]=0;x->isoch.owner[k]=0;x->isoch.token[k]=0;
+            buffer_give(&x->isoch,k);
         }
     }
     if(x->isoch.device==j+1){
@@ -653,18 +677,16 @@ static int isoch_refill(struct a733_xhci *x,struct a733_xhci_device *d,struct a7
     const unsigned batch=s->depth/ISOCH_BATCH_FRACTION?s->depth/ISOCH_BATCH_FRACTION:1;
     while(s->count<s->depth){
         unsigned i=(s->head+s->count)%s->depth;
-        unsigned buffer=SUNSTONE_USB_HOST_GENERIC?0:i;
-        while(buffer<A733_XHCI_ISOCH_BUFFERS&&s->held[buffer])++buffer;
+        unsigned buffer=i;
+        if(SUNSTONE_USB_HOST_GENERIC)buffer=buffer_take(s);
+        else while(buffer<A733_XHCI_ISOCH_BUFFERS&&s->held[buffer])++buffer;
         if(buffer==A733_XHCI_ISOCH_BUFFERS)break;
         s->td[i].buffer=buffer;s->held[buffer]=DMA_ISO_QUEUED;
         /* BEI except on the last TD of each batch of ring slots. A refill that leaves the ring short (no free buffer)
          * lets its last TD interrupt as well, as the slot that ends its batch may stay empty; one that fills the ring
-         * queues every batch end. Buffers are taken lowest first, so the next free one is above this. */
+         * queues every batch end. */
         unsigned bei=0;
-        if(SUNSTONE_USB_HOST_GENERIC&&(i+1)%batch){
-            unsigned next=buffer+1;while(next<A733_XHCI_ISOCH_BUFFERS&&s->held[next])++next;
-            if(s->count+1==s->depth||next<A733_XHCI_ISOCH_BUFFERS)bei=BEI;
-        }
+        if(SUNSTONE_USB_HOST_GENERIC&&(i+1)%batch&&(s->count+1==s->depth||buffer_available(s)))bei=BEI;
         s->owner[buffer]=(unsigned)(d-x->devices)*A733_XHCI_ENDPOINTS+(unsigned)(e-d->endpoints)+1;
         if(!ring_queue(x,e->ring,e->ring_pa,e->ring_trbs,&e->index,&e->cycle,(SUNSTONE_USB_HOST_GENERIC?x->extent.physical+ISOCH_BASE:e->bounce_pa)+buffer*A733_XHCI_ISOCH_PACKET,e->packet*(e->burst+1),
            TYPE(5)|IOC|BIT(2)|BIT(31)|(e->burst<<16)|bei,&s->td[i].trb))return 0;
@@ -874,9 +896,7 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
         for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i){
             unsigned id=x->isoch.owner[i];
             if(id&&(id-1)/A733_XHCI_ENDPOINTS==j&&
-               (x->isoch.held[i]==DMA_QUEUED||x->isoch.held[i]==DMA_ISO_QUEUED)){
-                x->isoch.held[i]=0;x->isoch.owner[i]=0;x->isoch.token[i]=0;
-            }
+               (x->isoch.held[i]==DMA_QUEUED||x->isoch.held[i]==DMA_ISO_QUEUED))buffer_give(&x->isoch,i);
         }
         d->detach=3;
         return x->stop_phase||borrowed(x,j)?1:reclaim(x,j);
@@ -1172,7 +1192,7 @@ int a733_xhci_work_pending(const struct a733_xhci *x)
             const struct a733_xhci_device *d=&x->devices[x->isoch.device-1];
             const struct a733_xhci_endpoint *e=&d->endpoints[x->isoch.endpoint];
             if(!d->detach&&d->port_ready==3&&e->configured&&!e->aborted)
-                for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)if(!x->isoch.held[i])return 1;
+                if(!SUNSTONE_USB_HOST_GENERIC||buffer_available(&x->isoch))return 1;
         }
         /* Once every device record is reclaimed the teardown's last step, and then the announcement of a connection
          * the port already shows, need no hardware event: without these the owner slept until its old lifetime
@@ -1706,9 +1726,9 @@ int a733_xhci_isoch_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
         unsigned i=s->head,state=s->td[i].state,n=s->td[i].bytes,buffer=s->td[i].buffer;
         if(buffer>=A733_XHCI_ISOCH_BUFFERS||s->held[buffer]!=DMA_ISO_QUEUED){fault(x);return -1;}
         s->td[i].state=0;s->head=(i+1)%s->depth;--s->count;--s->done;
-        if(state==3){s->held[buffer]=0;s->owner[buffer]=0;continue;}
+        if(state==3){buffer_give(s,buffer);continue;}
         if(state!=2||n>e->packet*(e->burst+1)){fault(x);return -1;}
-        uint64_t id=lease_token();if(!id){fault(x);return -1;}
+        uint64_t id=lease_token(buffer);if(!id){fault(x);return -1;}
         s->held[buffer]=DMA_ISO_BORROWED;s->token[buffer]=id;
         *data=(const uint8_t *)x->extent.cpu+ISOCH_BASE+buffer*A733_XHCI_ISOCH_PACKET;
         *bytes=n;*token=s->token[buffer];return 1;
@@ -1720,15 +1740,13 @@ int a733_xhci_isoch_release(struct a733_xhci *x,unsigned address,unsigned ep,uin
     if(!SUNSTONE_USB_HOST_GENERIC)return 0;
     if(!owner(x)||x->failed||!token)return 0;
     if(x->stop_phase!=S_DONE&&memory_held(x,x->deadline)!=1)return fault(x);
-    struct a733_xhci_isoch *s=&x->isoch;
-    for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)if(s->held[i]==DMA_ISO_BORROWED&&s->token[i]==token){
-        unsigned id=s->owner[i];if(!id||id>a733_xhci_device_count(x)*A733_XHCI_ENDPOINTS)return fault(x);
-        struct a733_xhci_device *d=&x->devices[(id-1)/A733_XHCI_ENDPOINTS];
-        struct a733_xhci_endpoint *e=&d->endpoints[(id-1)%A733_XHCI_ENDPOINTS];
-        if(d->address!=address||e->address!=ep||e->transfer_type!=1)return 0;
-        s->held[i]=0;s->owner[i]=0;s->token[i]=0;return 1;
-    }
-    return 0;
+    struct a733_xhci_isoch *s=&x->isoch;const unsigned i=token_buffer(token);
+    if(i>=A733_XHCI_ISOCH_BUFFERS||s->held[i]!=DMA_ISO_BORROWED||s->token[i]!=token)return 0;
+    unsigned id=s->owner[i];if(!id||id>a733_xhci_device_count(x)*A733_XHCI_ENDPOINTS)return fault(x);
+    struct a733_xhci_device *d=&x->devices[(id-1)/A733_XHCI_ENDPOINTS];
+    struct a733_xhci_endpoint *e=&d->endpoints[(id-1)%A733_XHCI_ENDPOINTS];
+    if(d->address!=address||e->address!=ep||e->transfer_type!=1)return 0;
+    buffer_give(s,i);return 1;
 }
 int a733_xhci_isoch_top_up(struct a733_xhci *x)
 {
@@ -1768,30 +1786,26 @@ int a733_xhci_dma_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
        e->transfer_type==1||!outside(x,data,sizeof(*data))||!outside(x,capacity,sizeof(*capacity))||
        !outside(x,token,sizeof(*token))||!checked(x))return -1;
     struct a733_xhci_isoch *s=&x->isoch;
-    for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)if(!s->held[i]){
-        uint64_t id=lease_token();if(!id){fault(x);return -1;}
-        s->held[i]=DMA_RESERVED;s->token[i]=id;
-        s->owner[i]=(unsigned)(d-x->devices)*A733_XHCI_ENDPOINTS+(unsigned)(e-d->endpoints)+1;
-        *data=(uint8_t *)x->extent.cpu+ISOCH_BASE+i*A733_XHCI_ISOCH_PACKET;
-        *capacity=A733_XHCI_TRANSFER_BYTES;*token=id;return 1;
-    }
-    return 0;
+    const unsigned i=buffer_take(s);if(i==A733_XHCI_ISOCH_BUFFERS)return 0;
+    uint64_t id=lease_token(i);if(!id){s->free_list[s->free_count++]=(uint16_t)i;fault(x);return -1;}
+    s->held[i]=DMA_RESERVED;s->token[i]=id;
+    s->owner[i]=(unsigned)(d-x->devices)*A733_XHCI_ENDPOINTS+(unsigned)(e-d->endpoints)+1;
+    *data=(uint8_t *)x->extent.cpu+ISOCH_BASE+i*A733_XHCI_ISOCH_PACKET;
+    *capacity=A733_XHCI_TRANSFER_BYTES;*token=id;return 1;
 }
 int a733_xhci_dma_release(struct a733_xhci *x,unsigned address,unsigned ep,uint64_t token)
 {
     if(!SUNSTONE_USB_HOST_GENERIC)return 0;
     if(!owner(x)||x->failed||!(ep&15)||!token||(x->stop_phase!=S_DONE&&!checked(x)))return 0;
-    struct a733_xhci_isoch *s=&x->isoch;
-    for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)if(s->token[i]==token&&
-       (s->held[i]==DMA_RESERVED||s->held[i]==DMA_COMPLETE)&&!s->references[i]){
-        unsigned id=s->owner[i];if(!id||id>a733_xhci_device_count(x)*A733_XHCI_ENDPOINTS)return fault(x);
-        struct a733_xhci_device *d=&x->devices[(id-1)/A733_XHCI_ENDPOINTS];
-        struct a733_xhci_endpoint *e=&d->endpoints[(id-1)%A733_XHCI_ENDPOINTS];
-        if(d->address!=address||e->address!=ep)return 0;
-        if(x->stop_phase!=S_DONE&&!barrier(x))return fault(x);
-        s->held[i]=0;s->owner[i]=0;s->token[i]=0;return 1;
-    }
-    return 0;
+    struct a733_xhci_isoch *s=&x->isoch;const unsigned i=token_buffer(token);
+    if(i>=A733_XHCI_ISOCH_BUFFERS||s->token[i]!=token||
+       (s->held[i]!=DMA_RESERVED&&s->held[i]!=DMA_COMPLETE)||s->references[i])return 0;
+    unsigned id=s->owner[i];if(!id||id>a733_xhci_device_count(x)*A733_XHCI_ENDPOINTS)return fault(x);
+    struct a733_xhci_device *d=&x->devices[(id-1)/A733_XHCI_ENDPOINTS];
+    struct a733_xhci_endpoint *e=&d->endpoints[(id-1)%A733_XHCI_ENDPOINTS];
+    if(d->address!=address||e->address!=ep)return 0;
+    if(x->stop_phase!=S_DONE&&!barrier(x))return fault(x);
+    buffer_give(s,i);return 1;
 }
 int a733_xhci_setup(struct a733_xhci *x,unsigned address,const uint8_t setup[8],uint64_t deadline)
 {
