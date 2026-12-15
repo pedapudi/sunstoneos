@@ -366,11 +366,12 @@ static int hfp_poll(struct hfp *h, const struct fixture_input *peer, const struc
 {
     struct hfp_totals *t = &out.hfp;
     struct ss_bluetooth_status controller = {0};
-    if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED)
-        /* The failed step (enum fault in apps/os/bluetooth.c) in the top byte, its detail below: every detail the service
-         * records fits 24 bits (F_HCI's is fault reason << 16 | state << 8 | stage). */
+    if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
+        /* The failed step (enum fault in apps/os/bluetooth.c) in the top byte and the low half of its detail below; the
+         * result keeps the whole detail, whose encoding uses all 32 bits (apps/os/bluetooth-classic.c). */
+        out.bluetooth_fault_detail = controller.fault_detail;
         fail(W_HFP, 2 | controller.fault << 24 | (controller.fault_detail & 0xffffu) << 8);
-    else t->events_max = controller.events_max;
+    } else t->events_max = controller.events_max;
     if (!h->requested && running && active(W_HFP)) {
         h->requested = ss_classic_connect_discovered(peer->uuid, peer->inquiry_periods, policy, SS_CLASSIC_HFP_AG,
                                                     NULL, 0, 0, 60000000u);
@@ -399,6 +400,8 @@ static int hfp_poll(struct hfp *h, const struct fixture_input *peer, const struc
     }
     if (t->disconnected) return 1;
     if (!active(W_HFP)) {
+        /* The gateway no longer ends the segment, whose end time would otherwise keep waking the main loop. */
+        segment_end(h, now());
         if (!h->requested || !t->connected || h->closing) return 1;
         h->closing = ss_classic_disconnect(CLOSE_US);
         return h->closing != 1;

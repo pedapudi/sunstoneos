@@ -131,7 +131,8 @@ struct result {
     uint32_t histogram[LOG2_HISTOGRAMS][LOG2_BINS];
     uint32_t snapshots, snapshot_seconds;            /* snapshot[0 .. snapshots - 1] in time order (version 2) */
     struct pool_snapshot snapshot[SNAPSHOTS];
-    uint32_t wifi_outages, reserved2;                /* version 3: links the station lost and recovered; reserved2: 0 */
+    /* version 3: links the station lost and recovered; ss_bluetooth_status.fault_detail of a failed controller, or 0 */
+    uint32_t wifi_outages, bluetooth_fault_detail;
 };
 
 /* Whether a snapshot is due at at_s seconds from the run's start, and if so make room for it: a full ring keeps the

@@ -54,7 +54,7 @@ ROW = struct.Struct('<4I3H2B3I3I3I2H2I2H3I2HI2B5h2H')
 PARTS = (HEAD, *(WORKER,) * len(WORKERS), NPU, HFP, GPU, DMA, CAPTURE, STORAGE, WIFI, USB)
 ROW_OFFSET = sum(p.size for p in PARTS)
 # Version 1 ends after the histograms; version 2 adds the pool snapshots (result.h SNAPSHOTS); version 3 the station's
-# outages.
+# outages and the failed Bluetooth controller's whole fault detail.
 SIZE_V1 = ROW_OFFSET + ROWS * ROW.size + OCTAVES * SUB * 4 + len(LOG2) * LOG2_BINS * 4
 SNAPSHOTS = 64
 SNAPSHOT = struct.Struct('<2I4Q2I')
@@ -229,7 +229,8 @@ def decode(payload):
                               'c_heap_bytes': c_heap, 'tasks': tasks, 'deadline_owners': owners, 'files': files})
         result['pools'] = {'snapshot_seconds': period, 'snapshots': snapshots, 'trend': pool_trend(snapshots)}
     if version >= 3:
-        result['wifi']['outages'] = struct.unpack_from('<I', payload, SIZE_V2)[0]
+        result['wifi']['outages'], detail = struct.unpack_from('<2I', payload, SIZE_V2)
+        result['hfp']['controller_fault_detail'] = '%#010x' % detail
     result['passed'] = status == 0
     return result
 
