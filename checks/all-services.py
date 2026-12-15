@@ -96,6 +96,7 @@ int main(void)
     out.histogram[H_WIFI][9] = 4;
     out.wifi_outages = 7;
     out.bluetooth_fault_detail = 0x7d001408;
+    out.encryption_changes = 11; out.encryption_refreshes = 12; out.voice_refreshes = 13;
     fwrite(&out, sizeof out, 1, stdout);
     return 0;
 }
@@ -188,7 +189,8 @@ def layout(work):
                 s['deadline_owners'], s['files']) == (100 + i, (1 << 40) + i, 300 + i, 400 + i, 700 + i, 500 + i,
                                                       600 + i), s
     assert result['wifi']['outages'] == 7, result['wifi']
-    assert result['hfp']['controller_fault_detail'] == '0x7d001408', result['hfp']
+    assert [result['hfp'][k] for k in ('controller_fault_detail', 'encryption_changes', 'encryption_refreshes',
+            'encryption_refreshes_in_voice')] == ['0x7d001408', 11, 12, 13], result['hfp']
     # A version-2 result (before the outages) still decodes, without them; a version-1 result without the snapshots too.
     old = bytearray(payload[:HOST.SIZE_V2])
     old[8:12] = (2).to_bytes(4, 'little')

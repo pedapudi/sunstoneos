@@ -372,6 +372,9 @@ static int hfp_poll(struct hfp *h, const struct fixture_input *peer, const struc
         out.bluetooth_fault_detail = controller.fault_detail;
         fail(W_HFP, 2 | controller.fault << 24 | (controller.fault_detail & 0xffffu) << 8);
     } else t->events_max = controller.events_max;
+    if (h->segment) out.voice_refreshes += controller.encryption_refreshes - out.encryption_refreshes;
+    out.encryption_refreshes = controller.encryption_refreshes;
+    out.encryption_changes = controller.encryption_changes;
     if (!h->requested && running && active(W_HFP)) {
         h->requested = ss_classic_connect_discovered(peer->uuid, peer->inquiry_periods, policy, SS_CLASSIC_HFP_AG,
                                                     NULL, 0, 0, 60000000u);

@@ -133,6 +133,8 @@ struct result {
     struct pool_snapshot snapshot[SNAPSHOTS];
     /* version 3: links the station lost and recovered; ss_bluetooth_status.fault_detail of a failed controller, or 0 */
     uint32_t wifi_outages, bluetooth_fault_detail;
+    /* ss_bluetooth_status.encryption_changes and encryption_refreshes, and the refreshes during a voice segment */
+    uint32_t encryption_changes, encryption_refreshes, voice_refreshes, reserved2;
 };
 
 /* Whether a snapshot is due at at_s seconds from the run's start, and if so make room for it: a full ring keeps the
@@ -164,5 +166,5 @@ ALL_SERVICES_ASSERT(sizeof(struct hfp_totals) == 96 && sizeof(struct wifi_totals
 ALL_SERVICES_ASSERT(offsetof(struct result, worker) == 184 && offsetof(struct result, row) == 720, "header (host.py)");
 ALL_SERVICES_ASSERT(sizeof(struct pool_snapshot) == 48, "pool snapshot (host.py SNAPSHOT)");
 ALL_SERVICES_ASSERT(sizeof(struct result) == 720 + ROWS * 112 + OCTAVES * SUB * 4 + LOG2_HISTOGRAMS * LOG2_BINS * 4 + 8 +
-                    SNAPSHOTS * 48 + 8, "result geometry (host.py SIZE)");
+                    SNAPSHOTS * 48 + 24, "result geometry (host.py SIZE)");
 #endif

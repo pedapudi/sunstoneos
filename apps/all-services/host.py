@@ -54,13 +54,13 @@ ROW = struct.Struct('<4I3H2B3I3I3I2H2I2H3I2HI2B5h2H')
 PARTS = (HEAD, *(WORKER,) * len(WORKERS), NPU, HFP, GPU, DMA, CAPTURE, STORAGE, WIFI, USB)
 ROW_OFFSET = sum(p.size for p in PARTS)
 # Version 1 ends after the histograms; version 2 adds the pool snapshots (result.h SNAPSHOTS); version 3 the station's
-# outages and the failed Bluetooth controller's whole fault detail.
+# outages, the failed Bluetooth controller's whole fault detail and the encryption events.
 SIZE_V1 = ROW_OFFSET + ROWS * ROW.size + OCTAVES * SUB * 4 + len(LOG2) * LOG2_BINS * 4
 SNAPSHOTS = 64
 SNAPSHOT = struct.Struct('<2I4Q2I')
 POOLS = ('ledger_bytes', 'ledger_meta_bytes', 'heap_bytes', 'c_heap_bytes', 'tasks', 'deadline_owners', 'files')
 SIZE_V2 = SIZE_V1 + 8 + SNAPSHOTS * SNAPSHOT.size
-SIZE = SIZE_V2 + 8
+SIZE = SIZE_V2 + 24
 # The low byte of a worker's failure detail (main.c fail calls); higher bits carry the call's own status.
 DETAILS = {1: 'setup', 2: 'controller or registration', 3: 'connect or lease', 4: 'submit, encryption or rate',
            5: 'collect, bond or registration refused', 6: 'connected or fault record', 7: 'audio event or close',
@@ -229,8 +229,9 @@ def decode(payload):
                               'c_heap_bytes': c_heap, 'tasks': tasks, 'deadline_owners': owners, 'files': files})
         result['pools'] = {'snapshot_seconds': period, 'snapshots': snapshots, 'trend': pool_trend(snapshots)}
     if version >= 3:
-        result['wifi']['outages'], detail = struct.unpack_from('<2I', payload, SIZE_V2)
-        result['hfp']['controller_fault_detail'] = '%#010x' % detail
+        result['wifi']['outages'], detail, changes, refreshes, in_voice, _ = struct.unpack_from('<6I', payload, SIZE_V2)
+        result['hfp'].update(controller_fault_detail='%#010x' % detail, encryption_changes=changes,
+                             encryption_refreshes=refreshes, encryption_refreshes_in_voice=in_voice)
     result['passed'] = status == 0
     return result
 
