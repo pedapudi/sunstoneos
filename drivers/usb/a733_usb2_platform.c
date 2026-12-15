@@ -400,12 +400,29 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
         if(!ok||!timely(p))return finish(p,fault(p));++p->phase;p->phase_at=p->last_now;break;}}
     return finish(p,p->phase==READY?A733_USB2_READY:A733_USB2_PENDING);
 }
+/* The controller's pass check, made without a lock so another task's metadata lock never makes it BUSY. Once READY the
+ * host holds every lease it uses, and only this task changes them, so what can end them is a provider's failure:
+ * - the clock registry, the rail ledger and the PMIC provider publish theirs in the ledger's power-authority word,
+ *   with an atomic OR that is never cleared (a733_clock_leases.c fail, a733_rail_leases.c fault, a733_pmic.c fault);
+ *   one acquire load reads all three, and PROVIDER_READY, which SUPPLY waited for, must still be set;
+ * - the PCK manager sets its failed flag with a release store (a733_gpu_resources_live);
+ * - Type-C revokes, or its attachment's observation lapses (a733_typec_live, against this check's clock reading).
+ * None of these failures changes the host's hardware: the containment that follows is bookkeeping, except Type-C
+ * dropping connector VBUS, which cannot fault a register access. So a check at each pass of the controller contains
+ * as much as one at every access. Returns 1, or -1 having failed the platform. */
+static int providers_live(struct a733_usb2_platform *p)
+{
+    const unsigned word=a733_power_authority_load(&p->rails->authority);
+    if((word&A733_POWER_PMIC_TRANSFER)||!(word&A733_POWER_PROVIDER_READY))return -1;
+    if(!a733_gpu_resources_live(p->pck))return -1;
+    return a733_typec_live(p->typec,p->attachment.generation,p->last_now);
+}
 int a733_usb2_platform_live(struct a733_usb2_platform *p,uint64_t generation,uint64_t deadline)
 {
     if(!enter(p))return 0;
     if(p->failed||p->phase!=READY||!generation||generation!=p->attachment.generation||
         !deadline){finish(p,fault(p));return -1;}
-    p->deadline=deadline;int r=timely(p)?health(p):-1;if(r==1)r=attachment(p);
+    p->deadline=deadline;int r=timely(p)?providers_live(p):-1;
     if(r<0)fault(p);finish(p,r<0?A733_USB2_RETAINED:A733_USB2_PENDING);return r;
 }
 void a733_usb2_platform_lost(struct a733_usb2_platform *p)

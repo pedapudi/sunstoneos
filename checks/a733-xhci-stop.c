@@ -11,20 +11,17 @@
 #undef main
 static uint64_t halt_at,reset_clear_at,ready_at;
 static unsigned accesses,halt_writes,reset_writes,busy,live_calls,halt_requested;
-static unsigned delay_reset,never_halt,stop_bells,busy_access,busy_left;
+static unsigned delay_reset,never_halt,stop_bells;
 static uint32_t halt_error;
 static uint8_t destination[512];
 static int stop_live(void *c,uint64_t generation,uint64_t deadline)
 {
     ++live_calls;
-    /* busy-access: platform-lock contention inside one of the stop's register accesses, after the step's own guard. */
-    if(busy_left){--busy_left;now+=100;return 0;}
     return busy?0:live(c,generation,deadline);
 }
 static int stop_rd(void *c,uint32_t offset,uint32_t *value)
 {
     ++accesses;
-    if(busy_access&&x.stop_phase){busy_access=0;busy_left=3;}
     if(reset_clear_at&&now>=reset_clear_at){reg[0x40/4]&=~2u;reset_clear_at=0;}
     if(ready_at&&now>=ready_at){reg[0x44/4]&=~BIT(11);ready_at=0;}
     if(halt_requested&&!never_halt&&now>=halt_at)reg[0x44/4]|=1|halt_error;
@@ -214,9 +211,6 @@ int main(int argc,char **argv)
     uint64_t deadline=now+1000000;
     if(is("lost"))lost=1;
     if(is("error"))reg[0x44/4]|=BIT(12);
-    /* A BUSY of 300 us between the stop step's guard and the check after its first read is contention for the platform
-     * lock, which settles within BUSY_US; the halt waits it out and completes as usual. */
-    busy_access=is("busy-access");
     if(is("busy")){
         busy=1;unsigned calls=live_calls,io=accesses;
         assert(a733_xhci_stop(&x,deadline)==0&&!x.failed&&accesses==io&&live_calls-calls==1);

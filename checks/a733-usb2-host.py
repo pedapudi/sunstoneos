@@ -159,7 +159,7 @@ void usb2_source_reference(u32 *out){out[0]=out[1]=0;struct dwc3 d={.ref_clk=out
             if word.startswith('/') and Path(word).is_file():
                 libraries[word] = hashlib.sha256(Path(word).read_bytes()).hexdigest()
     (out/'loaded-libraries.json').write_text(json.dumps({'ldd': loaded, 'sha256': libraries}, indent=2)+'\n')
-    cases=['admission','read','busy-read','busy-stuck','busy-stuck-lock','mutex-loss','bad-config','phy-dead','short-descriptor','bad-status','short-data','cancel','detach','unplug','hid-hs-unplug','hub-unplug','unplug-stuck','hub-detach','hub-detach-enabled','ss-hub-detach']
+    cases=['admission','read','busy-stuck-lock','fault-clock','fault-rail','fault-pmic','fault-pck','fault-revoke','fault-lapse','mutex-loss','bad-config','phy-dead','short-descriptor','bad-status','short-data','cancel','detach','unplug','hid-hs-unplug','hub-unplug','unplug-stuck','hub-detach','hub-detach-enabled','ss-hub-detach']
     cases+=['ss-hid-usb31','ss-hid-usb32']
     cases+=['latency-reset','latency-cnr','latency-run','latency-port']
     cases+=['hub-hold','hub-hold-zero']

@@ -83,6 +83,10 @@ static void buffer_give(struct a733_xhci_isoch *s,unsigned i)
 }
 #define MAX_OFFSET UINT32_C(0x8000)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
+/* How long one platform observation admits register accesses (admitted()): about a pass of the owner, which takes
+ * tens to a few hundred microseconds at 1920x1080 MJPEG. It bounds how long register access can follow a provider's
+ * failure; the bound is policy, not hardware safety (no such failure faults a register access). */
+#define PASS_US 1000u
 enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
        P_ERST_SIZE,P_ERST_BASE,P_ERDP,P_IMAN,P_CONFIG,P_RUN,P_RUNNING,P_POWER,P_ACTIVE };
 /* Bound on the controller's reset, from the first CNR poll to HCRST and CNR clear. Its purpose is containment: a
@@ -173,6 +177,7 @@ static int guard(struct a733_xhci *x,uint64_t deadline)
     if(memory_held(x,deadline)!=1)return -1;
     int live=SS_STACK_CALL(a733_xhci.live, x->ops.live)(x->context,x->generation,deadline);
     if(live!=0&&live!=1)GUARD_REFUSE(4);
+    if(live==1)x->admitted_until=x->last_now+PASS_US;
     if(SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,deadline))GUARD_REFUSE(5);
 #undef GUARD_REFUSE
     return live;
@@ -193,15 +198,30 @@ static int settled(struct a733_xhci *x,uint64_t deadline)
     while(!live&&x->last_now-start<BUSY_US)live=guard(x,deadline);
     return live;
 }
-/* Every access still needs a fresh observation. */
+/* A fresh observation, before a caller's buffer is copied or a lease is handed out. */
 static int checked(struct a733_xhci *x)
 {if(settled(x,x->deadline)!=1)return fault(x);return 1;}
+/* A register access needs the platform observed in this pass, not around itself. The observation (the platform's
+ * live check) finds a provider's failure. None of those failures changes the controller's clocks, resets, route or
+ * supplies; the one hardware action, Type-C dropping connector VBUS, cannot fault a register access
+ * (a733_usb2_platform.c providers_live). So observing it before and after every access contained nothing more, and
+ * cost 6,000 guards a second at 1920x1080 MJPEG, 2.8% of core 0 (entry 1797292334152152022-7f530c8d). An access made
+ * within PASS_US of the last successful observation needs only the deadline. A later one observes again, so every
+ * entry point that reaches the registers is covered without each naming it, and a revocation stops register access
+ * within PASS_US. */
+static int admitted(struct a733_xhci *x)
+{
+    uint64_t now;
+    if(x->failed||SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1||
+       !a733_deadline_admit(now,&x->last_now,x->deadline))return fault(x);
+    return now<x->admitted_until||checked(x);
+}
 static int rd(struct a733_xhci *x,uint32_t offset,uint32_t *out)
-{return offset<MAX_OFFSET&&!(offset&3)&&checked(x)&&SS_STACK_CALL(a733_xhci.read32, x->ops.read32)(x->context,offset,out)==1&&checked(x);}
+{return offset<MAX_OFFSET&&!(offset&3)&&admitted(x)&&SS_STACK_CALL(a733_xhci.read32, x->ops.read32)(x->context,offset,out)==1;}
 static int wr(struct a733_xhci *x,uint32_t offset,uint32_t v)
-{return offset<MAX_OFFSET&&!(offset&3)&&checked(x)&&SS_STACK_CALL(a733_xhci.write32, x->ops.write32)(x->context,offset,v)==1&&checked(x);}
+{return offset<MAX_OFFSET&&!(offset&3)&&admitted(x)&&SS_STACK_CALL(a733_xhci.write32, x->ops.write32)(x->context,offset,v)==1;}
 static int wr64(struct a733_xhci *x,uint32_t offset,uint64_t v)
-{return offset<MAX_OFFSET-7&&!(offset&7)&&checked(x)&&SS_STACK_CALL(a733_xhci.write64, x->ops.write64)(x->context,offset,v)==1&&checked(x);}
+{return offset<MAX_OFFSET-7&&!(offset&7)&&admitted(x)&&SS_STACK_CALL(a733_xhci.write64, x->ops.write64)(x->context,offset,v)==1;}
 /* A barrier orders the CPU's view of the DMA memory and touches no controller register, so it needs that memory
  * still held and the deadline not passed, not the platform observation a register access needs (guard's live: clock,
  * rail, PMIC and Type-C state). Every isochronous TD crosses several barriers (its event, its acquire and release), and
@@ -1974,7 +1994,8 @@ int a733_xhci_interrupt_begin(struct a733_xhci *x)
 {
     uint32_t status,iman;
     if(!a733_xhci_stop_draining(x)||x->irq_service)return -1;
-    if(!rd(x,x->operational+4,&status)||(status&(1|BIT(2)|BIT(11)|BIT(12)))||
+    /* An interrupt's service opens the owner's pass: observe the platform before its first register access. */
+    if(!checked(x)||!rd(x,x->operational+4,&status)||(status&(1|BIT(2)|BIT(11)|BIT(12)))||
        !rd(x,x->runtime+0x20,&iman)||!(iman&2)||
        !wr(x,x->operational+4,BIT(3))||!wr(x,x->runtime+0x20,iman|1)||
        !rd(x,x->runtime+0x20,&iman)||!(iman&2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}

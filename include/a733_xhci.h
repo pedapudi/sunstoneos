@@ -165,6 +165,7 @@ struct a733_xhci {
     uint8_t *dcbaa,*erst,*scratch;
     uint64_t command_pa,event_pa,dcbaa_pa,erst_pa;
     uint64_t generation,deadline,last_now,command_deadline,command_pointer;
+    uint64_t admitted_until; /* Register accesses need no further platform observation before this (PASS_US). */
     unsigned phase,failed,announced,removed,detaching,operational,runtime,doorbell;
     unsigned fault_line; /* The a733_xhci.c line of the first failure, for the owner's failure report. */
     /* Why guard() first refused, for the same report: 1 failed or device memory moved, 2 the counter before the liveness

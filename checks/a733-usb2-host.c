@@ -113,35 +113,24 @@ static int write_half(void *v,uintptr_t a,uint16_t value)
 static int unused_prepare(void *v,uint64_t d){(void)v;(void)d;assert(0);return -1;}
 static int unused_vbus(void *v,unsigned on,uint64_t d){(void)v;(void)on;(void)d;assert(0);return -1;}
 static int unused_irq(void *v,unsigned *out,uint64_t d){(void)v;(void)out;(void)d;assert(0);return -1;}
+static unsigned role_frozen,core_io; /* fault-lapse: the provider stops publishing. Controller register accesses. */
 static void observe_role(void)
 {
+    if(role_frozen)return;
     /* Prepared-observation checkpoint: Type-C engine/physical power are not
      * requalified here. Exercise its actual public observation and revocation. */
     if(!atomic_load(&role.revoked)){role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,ss_reverse?2:1};
         atomic_store(&role.power_until,m.now+A733_TYPEC_FRESH_US);}
 }
-/* busy-read: momentary provider BUSY in the middle of register sequences.
- * Platform accesses see the clock registry's flag held for one observation;
- * a733_pmic_live takes no lock, so the registry is the shared provider whose
- * try-lock the platform still meets.
- * Every third xHCI access sees one busy live() observation right after it;
- * the first observation after an access is always the core's own check. */
-static unsigned busy_inject,busy_pending,platform_calls,platform_busy,live_calls,live_busy,accessed;
-/* busy-stuck: provider BUSY that never clears, as from a stalled holder of
- * the rail registry (the platform) or of the controller's live check. Each
- * observation advances time 10 us; the access must fail after the BUSY budget,
- * long before the deadline. 2 starts it at the platform's first observation
- * under REGISTER_LOCK. */
+/* busy-stuck-lock: provider BUSY that never clears, as from a stalled holder of the rail registry, at the platform's
+ * first observation under REGISTER_LOCK (2). Each observation advances time 10 us; the phase must give the lock back
+ * after the BUSY budget, long before the deadline. The controller's pass check takes no provider lock, so it meets no
+ * BUSY (a733_usb2_platform.c providers_live). */
 static uint64_t stuck_at;
 static int platform_now(void *v,uint64_t *out)
 {
     if(busy_stuck==2&&n.platform.held){unsigned zero=0;assert(atomic_compare_exchange_strong(&m.rails.busy,&zero,1));busy_stuck=4;stuck_at=m.now;}
     if(busy_stuck==4)m.now+=10;
-    else if(busy_pending){atomic_store(&m.rails.busy,0);busy_pending=0;}
-    else if(busy_inject&&n.platform.held&&++platform_calls%4==2){
-        unsigned zero=0;
-        if(atomic_compare_exchange_strong(&m.rails.busy,&zero,1)){busy_pending=1;++platform_busy;}
-    }
     return pmic_model_now(v,out);
 }
 static void setup(void)
@@ -533,12 +522,9 @@ static void wire(void)
 static int cn(void *v,uint64_t *out){(void)v;*out=m.now;return 1;}
 static int live(void *v,uint64_t g,uint64_t d)
 {
-    (void)v;if(busy_stuck==1&&accessed){busy_stuck=3;stuck_at=m.now;}
-    if(busy_stuck==3){m.now+=10;++live_busy;return 0;}
-    if(accessed){accessed=0;if(++live_calls%3==0){++live_busy;return 0;}}
-    return a733_usb2_platform_live(&n.platform,g,d);
+    (void)v;return a733_usb2_platform_live(&n.platform,g,d);
 }
-static int rr(void *v,uint32_t off,uint32_t *out){(void)v;assert(off<0x8000&&!(off&3));core_completion();
+static int rr(void *v,uint32_t off,uint32_t *out){(void)v;assert(off<0x8000&&!(off&3));++core_io;core_completion();
     /* While HCRST is set only its command register may be polled. */
     assert(!reset_effect.pending||off==0x40);
     /* The admitted start sequence observes HCHalted clear before port setup. */
@@ -546,10 +532,11 @@ static int rr(void *v,uint32_t off,uint32_t *out){(void)v;assert(off<0x8000&&!(o
     if(off==0x40&&reset_effect.pending)++reset_busy_reads;
     if(off==0x44){if(cnr_effect.pending)++cnr_busy_reads;if(run_effect.pending)++run_busy_reads;}
     if(off==0x440&&port_effect.pending)++port_busy_reads;
-    accessed=busy_inject||busy_stuck;*out=registers[off/4];return 1;}
+    *out=registers[off/4];return 1;}
 static int ww(void *v,uint32_t off,uint32_t value)
 {
-    (void)v;assert(off<0x8000&&!(off&3));accessed=busy_inject||busy_stuck;
+    ++core_io;
+    (void)v;assert(off<0x8000&&!(off&3));
     core_completion();
     if(off>=0x2000)assert(!reset_effect.pending&&!cnr_effect.pending&&!run_effect.pending&&!port_effect.pending);
     /* xHCI 1.2 section 4.6.9: a doorbell write for a Stopped endpoint restarts it. */
@@ -903,7 +890,6 @@ int main(int argc,char **argv)
     if(!strcmp(mode,"moderation")){irq_race=12;irq_moderation=1;mode="read";}
     const int irq_interval=!strcmp(mode,"interval");
     if(irq_interval)mode="read";
-    if(!strcmp(mode,"busy-read")){busy_inject=1;mode="read";}
     /* A warm watchdog reset inside a stop leaves the block clocked, out of reset and routed: BASELINE records it, puts
      * the block back in reset and the nominal read follows. */
     const int found_configured=!strcmp(mode,"found-configured");
@@ -1274,12 +1260,20 @@ int main(int argc,char **argv)
                (get32(c+8)&~15u)==(uint32_t)(e->ring_pa+16*trb));
         puts("PASS an aborted bulk TD is stopped and skipped; the host stays live");return 0;
     }else if(!strcmp(mode,"detach")){a733_typec_revoke(&role);assert(a733_usb2_host_poll(&n)<0);}
-    else if(!strcmp(mode,"busy-stuck")){
-        /* The stuck BUSY starts at the first observation after an access. */
-        busy_stuck=1;accessed=0;for(unsigned i=0;i<100&&!n.failed;++i)(void)poll();
-        assert(busy_stuck==3&&n.failed&&n.core.failed);
-        printf("controller access fails after %llu us of provider BUSY; ",(unsigned long long)(m.now-stuck_at));
-        assert(m.now-stuck_at>=2000&&m.now-stuck_at<3000&&m.now<n.read_deadline);
+    else if(!strncmp(mode,"fault-",6)){
+        /* A provider fails between two passes, writing what its own failure path writes. The next pass refuses at its
+         * entry, before any controller register access (a733_usb2_platform.c providers_live). */
+        for(unsigned i=0;i<5;++i)assert(poll()>=0);
+        const char *which=mode+6;const unsigned io=core_io;
+        if(!strcmp(which,"clock"))a733_power_authority_set(&m.rails.authority,A733_POWER_CLOCK_FAULT);  /* a733_clock_leases.c fail */
+        else if(!strcmp(which,"rail"))a733_power_authority_set(&m.rails.authority,A733_POWER_LEDGER_FAULT); /* a733_rail_leases.c fault */
+        else if(!strcmp(which,"pmic"))a733_power_authority_set(&m.rails.authority,A733_POWER_PROVIDER_FAULT); /* a733_pmic.c fault */
+        else if(!strcmp(which,"pck"))atomic_store_explicit(&m.gpu.failed,1,memory_order_release); /* a733_gpu_resources.c fail */
+        else if(!strcmp(which,"revoke"))a733_typec_revoke(&role);
+        else if(!strcmp(which,"lapse")){role_frozen=1;m.now+=A733_TYPEC_FRESH_US;} /* No publication for a lease. */
+        else assert(0);
+        assert(a733_usb2_host_poll(&n)<0&&n.failed&&n.core.failed&&n.platform.failed&&core_io==io);
+        printf("PASS a %s fault between two passes is refused at the next pass's entry, before a register access\n",which);return 0;
     }
     else for(unsigned i=0;i<10000&&!n.read_complete&&!n.failed;++i)poll();
     if(bot_case){
@@ -1312,10 +1306,6 @@ int main(int argc,char **argv)
         /* Enumeration publishes the control ring's final Link TRB. */
         assert(control->ring_trbs==A733_XHCI_SERIAL_RING_TRBS&&
                ((control->ring[control->ring_trbs-1].control>>10)&63)==6);
-    }
-    if(busy_inject){
-        assert(platform_busy>10&&live_busy>100);
-        printf("PASS %u platform and %u xHCI BUSY observations mid-sequence; ",platform_busy,live_busy);
     }
     printf("PASS actual PMIC/clock/role observation, xHCI%u commands/%u transfers, TinyUSB MSC enumeration and sector read\n",commands,transfers);
     return 0;
