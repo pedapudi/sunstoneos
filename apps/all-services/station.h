@@ -14,9 +14,11 @@
 #define STATION_PAYLOAD_BYTES 1472u
 /* The datagram's head: the run's token, the sequence number, and the board's send time in counter microseconds. */
 #define STATION_HEADER_BYTES 24u
-/* The socket's rings hold 100 ms of the configured traffic each way, at least two datagrams: a client task held off
- * for longer than that loses echoes, which the result records as missing (sent less echoed). */
-#define STATION_RING_US 100000u
+/* The socket's rings hold one second of the configured traffic each way, at least two datagrams: the longest the radio
+ * holds a frame it cannot send yet (docs/radio-wifi.md, frame lifetime). A delay of the link or the LAN within that
+ * refuses no datagram and drops no echo here; a longer one does, which the result records as errors and as missing
+ * (sent less echoed). */
+#define STATION_RING_US 1000000u
 #define STATION_RECORD_BYTES (8u + STATION_PAYLOAD_BYTES)  /* network/sockring.h SS_RECORD_HEADER and the payload */
 
 enum { ST_IDLE, ST_OPENING, ST_OPEN, ST_CLOSING, ST_CLOSED, ST_FAILED };
