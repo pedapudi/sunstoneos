@@ -638,10 +638,15 @@ def main(argv=None):
                 stream.write(name + ': ' + shlex.join(command) + '\n')
         gate_slots.wait_for_board(cache, note)       # a board run in its FEL work is host-timed: do not start a step beside it
         command, ram = scratch_evidence(name, command)
+        # The step's temporary files (a compiler's assembly, a check's tempfile fixtures) are its own scratch too: a temporary
+        # directory in RAM beside its evidence, removed when the step ends. On the disk they were a quarter of a gate's writes.
+        temporary = scratch / ('tmp-' + name)
+        temporary.mkdir()
+        step_env = dict(env, TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary))
         started, detail, returncode = time.monotonic(), '', None
         with (output / (name + '.log')).open('w') as log:
             try:
-                result = subprocess.run(command, cwd=source, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                result = subprocess.run(command, cwd=source, env=step_env, stdin=subprocess.DEVNULL, stdout=log,
                                         stderr=subprocess.STDOUT, timeout=timeout)
                 ok, returncode = result.returncode == 0, result.returncode
             except subprocess.TimeoutExpired:
@@ -650,6 +655,7 @@ def main(argv=None):
             except OSError as error:
                 log.write(str(error) + '\n')
                 ok = False
+        shutil.rmtree(temporary, ignore_errors=True)
         elapsed = time.monotonic() - started
         verdict = 'PASS' if ok else 'FAIL'
         if returncode == INCONCLUSIVE_EXIT:

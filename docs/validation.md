@@ -159,6 +159,17 @@ gate reuses. Written to disk and removed at the gate's end, it was half of a gat
 unchanged tree wrote 18.6 GB, and 9.3 GB of it was removed again by the end-of-gate slimming that this replaced. New checks wait
 while MemAvailable is below `--min-available-gb`, so RAM use stays bounded by the same floor as before.
 
+Each step also gets its own temporary directory in RAM, `/dev/shm/sunstoneos-gate-LABEL-*/tmp-STEP/`, as `TMPDIR`, `TMP` and
+`TEMP`, removed when the step ends; the gate's own process keeps its temporary directory on the disk (`tools/host_space.py`).
+What a step puts there is transient: the assembly files a GCC compile writes before assembling them, and the tempfile
+fixtures of checks. In a gate of the 283 selection (514 steps) the checks' temporary files were 0.70 GB of 2.83 GB written,
+and the gate wrote 2.13 GB with them in RAM; RAM in use under `/dev/shm` peaked at 3.3 GB. Of the rest, 1.18 GB is the 52
+image configures and 0.78 GB the 53 image builds. A reconfigure of an unchanged build writes about 19 MB, of which about 14 MB
+are CMake's compare-then-replace temporaries that are deleted before they reach the disk (`cancelled_write_bytes`); the
+builds' objects and images stay in the slot's build directories for the next gate in the slot to build on. `host_space` refuses a memory-backed temporary directory for the gate, the landing and the runner because
+agents' leftovers filled `/tmp` twice; a step's directory cannot accumulate, because the gate removes it with the step and the
+next gate reclaims it after a killed gate.
+
 When the step ends, the gate reduces each of its directories to its records (`slim_directory` in `tools/clean-generated.py`) and
 copies the result into the gate's `evidence/`. A record is a text file of a record suffix (`.json`, `.jsonl`, `.log`, `.txt`, `.md`,
 `.csv` and a few others, or no suffix) up to 8 MiB that is no ELF file or archive. The records at the top of the directory stay plain
