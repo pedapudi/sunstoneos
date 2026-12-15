@@ -129,6 +129,19 @@ static struct row *row_at(uint64_t at)
     return &out.row[index % ROWS];
 }
 
+/* --- pool snapshots: the leak check's record (result.h SNAPSHOTS) ------------------------------------------------- */
+static void pools_sample(uint64_t at)
+{
+    if (!out.begin_us || at < out.begin_us || !pool_snapshot_due(&out, (at - out.begin_us) / 1000000u)) return;
+    struct ss_pool_usage usage;
+    ss_pool_usage(&usage);
+    out.snapshot[out.snapshots] = (struct pool_snapshot){
+        .at_s = (uint32_t)((at - out.begin_us) / 1000000u), .tasks = usage.tasks, .ledger_bytes = usage.ledger_bytes,
+        .ledger_meta_bytes = usage.ledger_meta_bytes, .heap_bytes = usage.heap_bytes, .c_heap_bytes = usage.c_heap_bytes,
+        .deadline_owners = usage.deadline_owners, .files = usage.files};
+    ++out.snapshots;
+}
+
 static void sample_thermal(uint64_t at)
 {
     struct ss_thermal_status t;
@@ -927,7 +940,8 @@ void all_services_main(void)
     }
 
     out.tag = RESULT_TAG;
-    out.version = 1;
+    out.version = 2;
+    out.snapshot_seconds = ROW_SECONDS;
     out.main_core = ss_main_core();
     out.capture_frames = config->capture_frames;
     /* Every worker with what it needs runs; a service that does not open marks its worker not available at its open
@@ -997,6 +1011,8 @@ void all_services_main(void)
         }
         last_loop = at;
         rows_advance(at);
+        /* Snapshot times are whole rows, so a row's start wakes the task for them. */
+        if (running) pools_sample(at);
         /* Only the window ends the run; with seconds 0 it runs until the OS's stop parks it. */
         if (running && window && at >= out.begin_us + window) {
             out.end_reason = END_WINDOW;

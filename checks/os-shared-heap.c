@@ -55,11 +55,29 @@ void os_memory_shared_release(void *base)
     free(lease);
 }
 
+size_t os_heap_in_use(void);
+/* The heap's in-use count (apps/os/pools.c reads it for the leak check) is the allocated blocks' bytes: at least what was
+ * asked for, rounded to the alignment, and none once every block is free. */
+static size_t asked;
+static void counted(void)
+{
+    assert(os_heap_in_use() >= asked && (asked || !os_heap_in_use()));
+}
+
 static unsigned char *allocate(size_t bytes, unsigned char value)
 {
     unsigned char *p = pvPortMalloc(bytes);
     assert(p && (uintptr_t)p % _Alignof(max_align_t) == 0);
+    asked += (bytes + _Alignof(max_align_t) - 1) & ~(_Alignof(max_align_t) - 1);
+    counted();
     return memset(p, value, bytes);
+}
+
+static void release(void *p, size_t bytes)
+{
+    vPortFree(p);
+    asked -= (bytes + _Alignof(max_align_t) - 1) & ~(_Alignof(max_align_t) - 1);
+    counted();
 }
 
 static void verify(const unsigned char *p, size_t bytes, unsigned char value)
@@ -77,18 +95,18 @@ static void reuse(void)
     unsigned char *right = allocate(3 * UMEM_PAGE / 16 - 1, 0x33);
     unsigned char *tail = allocate(tail_bytes, 0x44);
     assert(pages_held == 1 && acquires == 1);
-    vPortFree(left);
-    vPortFree(right);
+    release(left, UMEM_PAGE / 8 - 1);
+    release(right, 3 * UMEM_PAGE / 16 - 1);
     const size_t joined_bytes = UMEM_PAGE / 4 + 17;
     unsigned char *joined = allocate(joined_bytes, 0x55);
     assert(acquires == 1);
     verify(head, head_bytes, 0x11);
     verify(tail, tail_bytes, 0x44);
-    vPortFree(tail);
+    release(tail, tail_bytes);
     verify(joined, joined_bytes, 0x55);
-    vPortFree(joined);
+    release(joined, joined_bytes);
     assert(pages_held == 1 && releases == 0);
-    vPortFree(head);
+    release(head, head_bytes);
     assert(!leases && !pages_held && releases == 1);
 }
 
@@ -104,12 +122,12 @@ static void grow_and_return(void)
     assert(acquires == attempted + 1 && pages_held == page_budget);
     verify(small, 17, 0x66);
     verify(big, big_bytes, 0x77);
-    vPortFree(big);
+    release(big, big_bytes);
     assert(pages_held == 1 && leases && !leases->next);
     big = allocate(big_bytes, 0x88);
-    vPortFree(small);
+    release(small, 17);
     verify(big, big_bytes, 0x88);
-    vPortFree(big);
+    release(big, big_bytes);
     assert(!leases && !pages_held && !critical && acquires == releases + 1);
 }
 
@@ -121,6 +139,7 @@ int main(void)
     assert(!acquires && !releases);
     reuse();
     grow_and_return();
-    puts("PASS shared heap alignment, coalescing, growth, exhaustion and page return");
+    assert(!os_heap_in_use());
+    puts("PASS shared heap alignment, coalescing, growth, exhaustion, page return and in-use count");
     return 0;
 }

@@ -2,8 +2,8 @@
 
 An application that uses every service of the OS image at the same time, for as long as its configuration says or
 until the OS stops. It records what each service did in 10-second rows and in totals, and publishes them as one
-27,984-byte result. Its purpose is the resident proof: one card-booted OS that uses every service together for at
-least 10 minutes.
+31,064-byte result. Its purpose is the resident proof: one card-booted OS that uses every service together for long
+enough to catch what only a long run catches, which is 2,000 s of window ([How long a run is](#how-long-a-run-is)).
 
 Status: the image builds and links, and the host check passes (`checks/all-services.py`). It has not run on a board.
 
@@ -27,8 +27,9 @@ task runs on core 6, an A76.
 | Wi-Fi | Sends one 1,472-byte UDP datagram to the LAN peer every `wifi_period_us` and checks each echo's token and pattern. It runs on the radio's client task at EL1 (`station.c`), because the OS has no socket call for applications yet. | Bytes sent and received, errors, bad echoes, and round-trip time. |
 | USB host | Uses each USB host class through its own call. Storage reads sectors 0 to 63 in turn, and a later read of a sector must match its first read. Input counts keyboard and mouse events. Serial reads the device identity once a second. Camera acquires and releases frames. A class with no device attached answers "no device" and is asked again. A host that failed answers "host failed" (`SS_USB_HOST_FAILED`), and the worker fails with detail 6, `USB host failed`. | Sectors read, failures, re-read mismatches, input events and drops, serial attachments, and camera frames and bytes. |
 
-The result also records the CPU clocks (`ss_clock_info`), the thermal policy sampled every second, and the longest gap
-between two passes of the main task. The application needs nothing from the USB0 host channel.
+The result also records the CPU clocks (`ss_clock_info`), the thermal policy sampled every second, the longest gap
+between two passes of the main task, and snapshots of the OS's pools for the leak check
+([How long a run is](#how-long-a-run-is)). The application needs nothing from the USB0 host channel.
 
 The run ends at the configured window (`seconds`): the application closes HFP (6 s) and writes its result (2 s), and
 declares those 8 s as its progress window. The OS's stop (`reboot`, `reboot usb` or `halt`) parks the application where
@@ -94,6 +95,80 @@ apps/os/card.py files TARGET --firmware-for ELF --radio-profile radio-profile.bi
 
 `tools/sunstone.py card init` writes the card's Wi-Fi network files.
 
+## How long a run is
+
+A run of `seconds` 2000. A run is long to catch four kinds of fault that a short one misses. The length follows from
+the two of them that need board time: the board must reach thermal steady state, and the run must then see enough
+events of each kind. The other two kinds, leaks and counter wraps, set no length of their own.
+
+**Thermal steady state.** The six-core GEMM soak at the top operating points (board queue entry
+1797210438139215892-8153d0fa, 608 s, 125 ms thermal rows) rose from about 38.5 C. It reached its highest reading of
+65.2 C by 390 s, but it was still warming: its 30 s mean rose from 61.1 C at 180 s to 64.0 C at 600 s. Three 60 s means
+of each sensor, centred at 90, 330 and 570 s, fit one exponential with a time constant of 181 to 205 s (CPU-L 187 s,
+CPU-B 196 s, DDR 196 s, NPU 205 s, GPU 181 s). With the slowest, 205 s, and the soak's 25.7 C rise, a sensor is within
+0.5 C of its final value after 810 s and within 0.1 C after 1,140 s. The time constant belongs to the board's heat path,
+not to the load, so it carries over to this application, whose own rise is not measured. The soak cannot show a slower
+second time constant, such as that of the room or the fixture.
+
+**Events.** The run is judged over its second half, the steady window. At 1,000 s into the run a sensor is within
+0.2 C of its final value (25.7 C × e^(-1000/205)). The window must also hold enough events of the slowest class that
+the board paces. That class is the storage write, one each 10 s row, so 1,000 s gives 100 writes. A class that
+completes n events with no failure bounds its failure rate per event below 3/n at 95 % confidence (the rule of
+three); 100 writes give 3 %. A fault rarer than that is better found by driving the class faster in a check than by a
+longer run: 1 in 10,000 would need 30,000 writes, which is 83 hours. The window's other classes, at the rates of the
+20 s run 1797234388447005838-2f22289e or of the configuration:
+
+| Class | Rate | In the 1,000 s window |
+|---|---|---|
+| GPU jobs | 3,443/s | 3.4 million |
+| DMA copies | 1,147/s | 1.1 million |
+| NPU jobs | 265/s | 265,000 |
+| HFP mSBC frames | 133/s | 133,000 |
+| Wi-Fi datagrams (`wifi_period_us` 10,000) | 100/s | 100,000 |
+| Captures, thermal samples, USB serial identity reads | 1/s | 1,000 each |
+| HFP voice activations (6 s segments) | 1 per 6 to 7 s | about 150 |
+| Storage writes and result writes | 1 per 10 s | 100 each |
+
+So `seconds` is twice 1,000 s: 2,000 s. The runner's `--run-seconds` adds the boot and the application's 8 s close
+to it. The HFP connection's setup (up to 120 s) falls in the first half.
+
+Events that the access point or the DHCP server paces, the group-key rekey and the lease renewal, cannot set the
+length: their periods are set by the network (rekeys are typically hourly, [latent issues](../../docs/audit/latent-issues.md)),
+and the record does not count them. They are tested by host checks, or by a run on a network configured with short
+periods.
+
+**Leaks.** Every 10 s row at first, the application records each OS-wide pool's in-use count (`ss_pool_usage`,
+[sunstone_app.h](../../include/sunstone_app.h)): the memory ledger's held bytes and its entry storage
+(`apps/os/large.c`), the kernel heap's allocated bytes (`apps/os/shared-heap.c`), the C heap's allocated bytes
+(newlib `mallinfo`), the task count, the deadline owner slots held (`runtime/deadline.c`, never given back while the
+task lives) and the open files (`apps/os/storage.c`). The record holds 64 snapshots; when it is full it keeps every
+other one and doubles the period, so a run of any length keeps 32 to 64 evenly spaced snapshots. A 2,000 s run ends
+with 51, 40 s apart. `host.py` calls a pool climbing when every snapshot in the last third of the steady window is above
+every snapshot in its first third. A pool that only fluctuates does that with odds of 1 in C(2k, k) for k snapshots a
+third: 8 in a 2,000 s run, 1 in 12,870. A leak is called for certain once it grows by more than its pool's fluctuation
+across the window's middle third, about 330 s of a 2,000 s run; a slower leak needs a longer run, in proportion. A pool
+that steps up once inside the window and then holds is also called climbing; that is a finding to look at, not
+necessarily a leak. Pools with a fixed number of entries inside drivers (USB rings, Bluetooth event slots, NPU and
+GPU job slots) are not snapshotted: they cannot grow, so a leak there exhausts them, and the worker records BUSY
+submits or fails.
+
+**Counter wraps.** No 32-bit count wraps within a run of a few days, so the length does not depend on them, and the
+check is the arithmetic below rather than a board run. Time is 64-bit: the FreeRTOS tick (`TickType_t`) and the OS's
+microsecond counts. The 32-bit counts and their wrap times at the rates above:
+
+| Count | Where | Wraps after |
+|---|---|---|
+| GPU queue timeline serial | `drivers/gpu/pvr_compute_queue.c` `timeline_serial`, the firmware's 32-bit fence value | 14.4 days |
+| This application's GPU job number | `main.c` `struct gpu` `sequence` | 14.4 days |
+| A GPU latency histogram bin | `result.h` `histogram` | about 24 days |
+| A DMA latency histogram bin | `result.h` `histogram` | about 43 days |
+| lwIP and TinyUSB milliseconds | `network/net_lwip.c` `sys_now`, `drivers/usb/a733_usb.c` `tusb_time_millis_api` | 49.7 days |
+| NPU jobs | `result.h` `npu_totals.jobs` | 187 days |
+
+The GPU queue does not wrap its serial: it refuses jobs once it is exhausted (`GPU_QUEUE_REFUSED`), so a GPU queue
+used at this rate stops after 14.4 days. That is beyond any run here and is listed in
+[What is missing](#what-is-missing). lwIP and TinyUSB compare their milliseconds by difference, which survives the wrap.
+
 ## What the host runs during the run
 
 - The HFP peer: `tools/bluetooth_hfp_peer.py --input hfp.bin --msbc TONE --voice --activations 0 --segment-seconds 6`.
@@ -107,7 +182,8 @@ apps/os/card.py files TARGET --firmware-for ELF --radio-profile radio-profile.bi
 
 ## Reading the result
 
-`host.py decode FILE` prints the result as JSON. The OS keeps the result readable over the USB0 host channel after the
+`host.py decode FILE` prints the result as JSON. Its `pools` part holds the snapshots and the leak judgement over
+the steady window, and a climbing pool is one of the run's failures. The OS keeps the result readable over the USB0 host channel after the
 application finishes. On a writable volume the application also leaves it in `/all-services.bin`. A later run whose
 configuration has `--read-back` and no other input returns that file and runs nothing.
 
@@ -115,5 +191,7 @@ configuration has `--read-back` and no other input returns that file and runs no
 
 - The OS has no socket call for applications (network-stack.md, stage 4). For that reason the Wi-Fi worker runs at EL1
   inside the radio's client task.
+- The GPU queue's 32-bit timeline serial ends the GPU worker after 14.4 days at 3,443 jobs a second
+  ([How long a run is](#how-long-a-run-is)).
 - The NPU beside the Wi-Fi station and beside I2S capture has not been measured
   ([one OS image](../../docs/designs/one-os-image.md#shared-hardware)).

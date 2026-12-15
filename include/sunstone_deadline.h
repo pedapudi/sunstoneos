@@ -31,6 +31,8 @@ enum sunstone_deadline_result {
     SUNSTONE_DEADLINE_EXPIRED=1
 };
 int sunstone_deadline_register(void);
+/* How many slots hold an owner (apps/os/pools.c). */
+unsigned sunstone_deadline_owners(void);
 /* As sunstone_deadline_register, with every wait of this task on notification index `index`. 0 for an index outside the
  * notification array, or for a task that already registered with another index. */
 int sunstone_deadline_register_index(unsigned index);

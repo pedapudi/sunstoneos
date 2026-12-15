@@ -44,7 +44,7 @@ static unsigned id;
 #define F(field) ((field) = (__typeof__(field))(++id))
 int main(void)
 {
-    F(out.version); out.version = 1; out.tag = RESULT_TAG;
+    F(out.version); out.version = 2; out.tag = RESULT_TAG;
     F(out.status); F(out.end_reason); F(out.reserved0); F(out.main_core); F(out.capture_frames);
     out.rows = 130; F(out.loop_gap_max_us); F(out.reserved1);
     out.begin_us = 1000000; out.end_us = 61000000; F(out.elapsed_us);
@@ -85,6 +85,12 @@ int main(void)
         F(r->wifi_errors); F(r->wifi_bad); F(r->loop_gap_max_us); F(r->level_max); F(r->throttled);
         for (int i = 0; i < 5; ++i) F(r->temp_max[i]);
         F(r->usb_reads); F(r->usb_frames);
+    }
+    out.snapshots = 2; out.snapshot_seconds = 20;
+    for (int i = 0; i < 2; ++i) {
+        struct pool_snapshot *p = &out.snapshot[i];
+        p->at_s = 20 * i; p->tasks = 100 + i; p->ledger_bytes = (UINT64_C(1) << 40) + i; p->ledger_meta_bytes = 300 + i;
+        p->heap_bytes = 400 + i; p->c_heap_bytes = 700 + i; p->deadline_owners = 500 + i; p->files = 600 + i;
     }
     out.npu_histogram[3 * SUB + 10] = out.npu.jobs;  /* every job in one bin of octave 3 */
     out.histogram[H_WIFI][9] = 4;
@@ -173,7 +179,71 @@ def layout(work):
         check(row['usb_reads'], 'row usb_reads')
         check(row['usb_frames'], 'row usb_frames')
     assert result['failed'] == [n for i, n in enumerate(HOST.WORKERS) if 2 >> i & 1] and not result['passed']
+    pools = result['pools']
+    assert pools['snapshot_seconds'] == 20 and [s['t_s'] for s in pools['snapshots']] == [0, 20]
+    for i, s in enumerate(pools['snapshots']):
+        assert (s['tasks'], s['ledger_bytes'], s['ledger_meta_bytes'], s['heap_bytes'], s['c_heap_bytes'],
+                s['deadline_owners'], s['files']) == (100 + i, (1 << 40) + i, 300 + i, 400 + i, 700 + i, 500 + i,
+                                                      600 + i), s
+    # A version-1 result (before the snapshots) still decodes, without them.
+    old = bytearray(payload[:HOST.SIZE_V1])
+    old[8:12] = (1).to_bytes(4, 'little')
+    assert 'pools' not in HOST.decode(bytes(old))
     return len(payload)
+
+
+# The snapshot ring over a run of many days, one call a row (10 s) as main.c's loop makes, through result.h's own
+# pool_snapshot_due: the snapshots stay evenly spaced from the start and reach the latest row within one period.
+SPAN = r'''
+#include "result.h"
+#include <stdio.h>
+static struct result out;
+int main(void)
+{
+    out.snapshot_seconds = ROW_SECONDS;
+    for (uint64_t at = 0; at <= UINT64_C(400000); at += ROW_SECONDS) {
+        if (!pool_snapshot_due(&out, at)) continue;
+        out.snapshot[out.snapshots++].at_s = (uint32_t)at;
+        if (out.snapshots < SNAPSHOTS / 2 && out.snapshot_seconds != ROW_SECONDS) return 1;
+        for (unsigned i = 0; i < out.snapshots; ++i)
+            if (out.snapshot[i].at_s != i * out.snapshot_seconds) return 2;
+        if (at - out.snapshot[out.snapshots - 1].at_s >= out.snapshot_seconds) return 3;
+    }
+    printf("%u %u\n", out.snapshots, out.snapshot_seconds);
+    return 0;
+}
+'''
+
+
+def span(work):
+    program = work / 'span'
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Werror', '-I', str(APP), '-x', 'c', '-', '-o', str(program)],
+                   input=SPAN.encode(), check=True)
+    count, period = map(int, subprocess.run([str(program)], check=True, capture_output=True, text=True).stdout.split())
+    # 400,000 s: the period doubled from 10 s while the count stayed between 32 and 64.
+    assert HOST.SNAPSHOTS // 2 <= count <= HOST.SNAPSHOTS and period == 10 * 2 ** 10, (count, period)
+
+
+def trend():
+    """The leak judgement on made-up snapshots: a fluctuating steady pool, a slow leak inside the fluctuation, a pool that
+    never changes, and a window too short to judge."""
+    def run(values, name='heap_bytes'):
+        snapshots = [{'t_s': 40 * i, **{p: 7 for p in HOST.POOLS}} for i in range(len(values))]
+        for s, v in zip(snapshots, values):
+            s[name] = v
+        return HOST.pool_trend(snapshots)
+    band = [1000 + (i * 37) % 200 for i in range(50)]              # steady: inside one 200-byte band
+    assert run(band)['verdict'] == 'steady'
+    leak = [b + 30 * i for i, b in enumerate(band)]                # 30 bytes a snapshot under 200 of jitter
+    judged = run(leak)
+    assert judged['verdict'] == 'climbing' and judged['pools']['heap_bytes']['verdict'] == 'climbing', judged
+    assert judged['pools']['tasks']['verdict'] == 'steady'
+    assert run([5] * 50, 'files')['verdict'] == 'steady'
+    assert run(leak[:20])['verdict'] == 'window too short'
+    # The window is the second half: a pool that grows while the run starts and then holds is steady.
+    assert run([10 * i for i in range(25)] + [250] * 25)['verdict'] == 'steady'
+    assert HOST.failures({'passed': True, 'pools': {'trend': judged}}) == ['pools climbing over the steady window: '
+                                                                           'heap_bytes']
 
 
 def inputs(work):
@@ -232,9 +302,12 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         size = layout(work)
+        span(work)
         token = inputs(work)
+    trend()
     peer(token)
-    print('PASS all-services: result layout (%d bytes), inputs, loopback echo peer' % size)
+    print('PASS all-services: result layout (%d bytes), pool snapshot ring and leak judgement, inputs, loopback echo peer'
+          % size)
     if args.image:
         needed, declared = stack(args.image)
         print('PASS all-services: storage task stack %d of %d bytes' % (needed, declared))
