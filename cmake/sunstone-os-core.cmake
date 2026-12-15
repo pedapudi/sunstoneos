@@ -550,8 +550,10 @@ if(SUNSTONE_ACCEL_NSI_COUNTERS)
     platform/a733/nsi_counters_os.c)
   list(APPEND os_external_inputs "${os_root}/include/a733_nsi_counters.h")
 endif()
-file(WRITE "${os_build}/gpu-firmware.S"
+# Written through a copy that leaves an unchanged file alone, so an unchanged tree recompiles nothing.
+file(WRITE "${os_build}/gpu-firmware.S.tmp"
   ".section .rodata.gpu_firmware,\"a\"\n.balign 16\n.global gpu_firmware\ngpu_firmware:\n.incbin \"${SUNSTONE_GPU_FIRMWARE}\"\n.global gpu_firmware_end\ngpu_firmware_end:\n")
+configure_file("${os_build}/gpu-firmware.S.tmp" "${os_build}/gpu-firmware.S" COPYONLY)
 list(APPEND os_sources "${os_build}/gpu-firmware.S")
 file(GLOB os_gpu_headers "${os_root}/include/pvr_*.h" "${os_root}/include/a733_gpu_*.h")
 list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers} "${os_root}/drivers/gpu/pvr_compute_probe.inc"

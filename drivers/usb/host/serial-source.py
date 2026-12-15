@@ -94,7 +94,8 @@ static void sunstone_cdch_rx_done(uint8_t idx,uint32_t count,bool ok) {
                   '? SS_STACK_BIND(tinyusb_host.control_complete, cdch_internal_control_complete) :')
     s += '\n' + Path(__file__).with_name('serial-control.inc').read_text()
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(s)
+    if not output.is_file() or output.read_text() != s:      # unchanged output keeps its time: nothing recompiles
+        output.write_text(s)
 if __name__ == '__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source',type=Path,required=True)

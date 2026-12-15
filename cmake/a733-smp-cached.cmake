@@ -12,13 +12,13 @@ apply_build_patch("${a733_build}/port-base.c" "${a733_port}/port.c"
   "${a733_root}/patches/freertos-smp-c.patch")
 apply_build_patch("${a733_build}/port.c" "${a733_build}/port-base.c"
   "${a733_root}/patches/freertos-a733-smp.patch")
-apply_build_patch("${a733_build}/portASM.S" "${a733_port}/portASM.S"
+apply_build_patch("${a733_build}/portASM-smp.S" "${a733_port}/portASM.S"
   "${a733_root}/patches/freertos-smp-asm.patch")
 apply_build_patch("${a733_build}/portmacro.h" "${a733_port}/portmacro.h"
   "${a733_root}/patches/freertos-smp-macro.patch")
-apply_build_patch("${a733_build}/tasks.c" "${FREERTOS_DIR}/tasks.c"
+apply_build_patch("${a733_build}/tasks-smp.c" "${FREERTOS_DIR}/tasks.c"
   "${a733_root}/patches/freertos-smp-tasks.patch")
-sunstone_scheduler_partitioned_prepare("${a733_build}" "${a733_build}/tasks.c")
+sunstone_scheduler_partitioned_prepare("${a733_build}" "${a733_build}/tasks-smp.c" "${a733_build}/portASM-smp.S")
 set(a733_sources
   platform/a733-smp-cached/start.S platform/a733-smp-cached/boot.c platform/a733-smp-cached/admission.c
   platform/a733-smp-cached/platform.c platform/a733-smp-cached/diagnostic.c

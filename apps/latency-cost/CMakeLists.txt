@@ -9,16 +9,19 @@ include("${SUNSTONE_SOURCE_ROOT}/cmake/scheduler-partitioned.cmake")
 set(smp_port "${FREERTOS_DIR}/portable/GCC/ARM_CR82")
 set(smp_build "${CMAKE_CURRENT_BINARY_DIR}/port")
 file(MAKE_DIRECTORY "${smp_build}")
-foreach(pair "port.c|c" "portASM.S|asm" "portmacro.h|macro")
+foreach(pair "port.c|c" "portmacro.h|macro")
   string(REPLACE "|" ";" parts "${pair}")
   list(GET parts 0 unit)
   list(GET parts 1 kind)
   apply_build_patch("${smp_build}/${unit}" "${smp_port}/${unit}"
     "${SUNSTONE_SOURCE_ROOT}/patches/freertos-smp-${kind}.patch")
 endforeach()
-apply_build_patch("${smp_build}/tasks.c" "${FREERTOS_DIR}/tasks.c"
+# The SMP-patched portASM.S and tasks.c keep their own names: the partitioned prepare writes the final ones from them.
+apply_build_patch("${smp_build}/portASM-smp.S" "${smp_port}/portASM.S"
+  "${SUNSTONE_SOURCE_ROOT}/patches/freertos-smp-asm.patch")
+apply_build_patch("${smp_build}/tasks-smp.c" "${FREERTOS_DIR}/tasks.c"
   "${SUNSTONE_SOURCE_ROOT}/patches/freertos-smp-tasks.patch")
-sunstone_scheduler_partitioned_prepare("${smp_build}" "${smp_build}/tasks.c")
+sunstone_scheduler_partitioned_prepare("${smp_build}" "${smp_build}/tasks-smp.c" "${smp_build}/portASM-smp.S")
 add_executable(latency-cost-model
   native.c model.c switch.c irq.c
   "${SUNSTONE_SOURCE_ROOT}/platform/qemu-smp/start.S"
