@@ -30,17 +30,23 @@
 #include "gicv3_spi.h"
 #include "sunstone_deadline.h"
 
-/* GICD_CTLR.RWP after the handler's disable: the distributor finishes in bus cycles. A rearm still deferred after
- * TYPEC_REARM_LIMIT_US means a stalled distributor; the provider then revokes, and the power task drops VBUS. */
+/* GICD_CTLR.RWP after the handler's disable: the distributor finishes in bus cycles. TYPEC_REARM_READINGS readings in
+ * a row that find it pending, each at least TYPEC_REARM_RETRY_US after the last, mean a stalled distributor; the
+ * provider then revokes, and the power task drops VBUS. It is a count of readings because the time between two of them
+ * includes whatever else core 0 ran. */
 #define TYPEC_REARM_RETRY_US 10u
-#define TYPEC_REARM_LIMIT_US 1000u
+#define TYPEC_REARM_READINGS 100u
+/* The pin manager, the clock and rail ledgers and their shared register lock answer busy while another task is inside
+ * them, for as long as that task's operation lasts. That says nothing of the distributor: the provider asks again after
+ * the interval that its own busy polls take (RETRY_US in drivers/usb/a733_typec.c). */
+#define TYPEC_BUSY_RETRY_US 50u
 /* The pin-manager operation bound, as for the provider's own PL9 read. */
 #define TYPEC_PIN_US 1000u
 
 static const struct gicv3_spi typec_line={0x03400000,230};
 static struct {
     unsigned masked,fault; /* kernel critical section; the route installer leaves the line masked */
-    uint64_t deferred_since;
+    unsigned deferred; /* distributor readings in a row that found the disable pending */
     unsigned precise[2]; /* BOARD_SERVICE_TYPEC, BOARD_SERVICE_POWER: registered, and every wait so far certified */
 } typec_wait={.masked=1};
 
@@ -117,16 +123,19 @@ static void typec_owner_wait(unsigned service,uint64_t until)
         *precise=0;a733_typec_revoke(&board.typec.provider);
     }
 }
-/* Before a wait with wait_irq: clear PL9's pending bit, then rearm the line. 1 armed, 0 deferred, -1 fault. */
-static int typec_irq_arm(void)
+/* Before a wait with wait_irq: clear PL9's pending bit, then rearm the line. 1 armed, -1 fault, 0 not armed yet: ask again
+ * after *retry_us. */
+static int typec_irq_arm(unsigned *retry_us)
 {
     const int pin=a733_typec_native_irq_arm(&board.typec,typec_now_us()+TYPEC_PIN_US);
-    if(pin!=1)return pin;
+    if(pin!=1){*retry_us=TYPEC_BUSY_RETRY_US;return pin;}
     int r=1;
     taskENTER_CRITICAL();
     if(typec_wait.fault)r=-1;
     else if(typec_wait.masked){r=gicv3_spi_rearm(&typec_line);if(r==1)typec_wait.masked=0;else if(r<0)typec_wait.fault=1;}
     taskEXIT_CRITICAL();
+    if(r)typec_wait.deferred=0;
+    else{*retry_us=TYPEC_REARM_RETRY_US;if(++typec_wait.deferred>=TYPEC_REARM_READINGS)r=-1;}
     return r;
 }
 /* The provider's wait after a poll. Before it starts, it waits for the PMIC owner's readiness notification. */
@@ -146,16 +155,10 @@ static void typec_provider_wait(int started)
         until=typec_now_us()+(UINT64_C(9000000)+board.typec.rate_hz-1)/board.typec.rate_hz;
     if(!until){TYPEC_COUNT_WAKE(BOARD_SERVICE_TYPEC);TYPEC_WHERE(2);taskYIELD();TYPEC_WHERE(4);return;}
     if(started&&s->wait_irq){
-        const int r=typec_irq_arm();
-        const uint64_t now=typec_now_us();
-        if(r<0||(!r&&typec_wait.deferred_since&&now-typec_wait.deferred_since>=TYPEC_REARM_LIMIT_US)){
-            a733_typec_revoke(&board.typec.provider);return;
-        }
-        if(r)typec_wait.deferred_since=0;
-        else{
-            if(!typec_wait.deferred_since)typec_wait.deferred_since=now;
-            if(until>now+TYPEC_REARM_RETRY_US)until=now+TYPEC_REARM_RETRY_US;
-        }
+        unsigned retry_us=0;
+        const int r=typec_irq_arm(&retry_us);
+        if(r<0){a733_typec_revoke(&board.typec.provider);return;}
+        if(!r){const uint64_t again=typec_now_us()+retry_us;if(until>again)until=again;}
     }
     typec_owner_wait(BOARD_SERVICE_TYPEC,until);
     TYPEC_WHERE(4);

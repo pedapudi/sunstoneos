@@ -120,6 +120,10 @@ waits for (`wait_irq`). The OS tasks
   wait with `wait_irq`, the provider clears PL9's pending bit
   (`a733_typec_native_irq_arm()`) and rearms the line. A level still low latches
   again at once, so the rearm delivers it.
+  A busy pin manager or ledger postpones the wait by 50 µs at a time, without a
+  limit. Only 100 readings in a row of an unfinished disable in the
+  distributor revoke the provider
+  ([`checks/typec-wait.py`](../../checks/typec-wait.py)).
 - **Notifications.** The provider notifies the GPIO task of a VBUS command and
   of GPIO readiness. The GPIO task notifies the provider when it answers a
   command. The PMIC owner notifies the provider once, at readiness. A stop
