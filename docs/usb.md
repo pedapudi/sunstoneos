@@ -285,5 +285,7 @@ board lock (`tools/usb0_console.py`); a board run's `--usb0-run` does the same
 inside its lock once the OS device appears. `log` lists the boot milestones as
 lines `EVENT ticks=N`, where N is CNTPCT_EL0 (24 MHz, zero at reset) at the
 event: `stage-2 handoff`, `application main`, `card mounted`, `Wi-Fi link up`,
-`address leased` and `SSH listening`. EL1 readiness is the boot prefix's
+`address leased` and `SSH listening`. A serving link that ends logs `Wi-Fi link
+lost` with the access point's IEEE 802.11 reason code, or `stalled` or `packet
+loss` when this side gave it up. EL1 readiness is the boot prefix's
 `OS services ready` record, dated by the record's own `ticks=`.

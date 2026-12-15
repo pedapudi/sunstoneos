@@ -1892,6 +1892,24 @@ static void recover_retry_if_idle(struct board_radio *r)
     (void)r;
 #endif
 }
+#ifdef SUNSTONE_A733_OS
+extern void os_log_milestone(const char *) __attribute__((weak));
+/* Why a serving link ended, in the OS log beside "Wi-Fi link up": the reason code of the access point's deauthentication
+ * or disassociation (IEEE 802.11-2020 9.4.1.7; 0 for the firmware's own loss of the beacon), or that this side gave the
+ * link up. The next association overwrites the indication. Nothing identifying. */
+static void log_link_loss(const struct board_radio *r)
+{
+    if(!os_log_milestone)return;
+    const struct aic8800_wifi *w=&r->station.wifi;
+    if(w->station_event.kind!=AIC8800_WIFI_DISCONNECTION){
+        os_log_milestone(w->pktloss_detected?"Wi-Fi link lost packet loss":"Wi-Fi link lost stalled");return;
+    }
+    char text[]="Wi-Fi link lost reason 00000";
+    unsigned reason=w->station_event.status;
+    for(char *p=text+sizeof(text)-2;reason;reason/=10u)*p--=(char)('0'+reason%10u);
+    os_log_milestone(text);
+}
+#endif
 /* Takes the link down for the next attempt, from any state that holds one. */
 static enum board_radio_result recover_disconnect(struct board_radio *r,uint64_t now)
 {
@@ -2251,6 +2269,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
 #if defined(SUNSTONE_A733_OS) && defined(SUNSTONE_A733_RADIO_IRQ)
             /* The survey must consume its completion before recovery uses the scanner. */
             if(live_survey)return publish(r,BOARD_RADIO_PENDING);
+#endif
+#ifdef SUNSTONE_A733_OS
+            log_link_loss(r);
 #endif
             recover_begin(r,now);
             return recover_poll(r,now,result);
