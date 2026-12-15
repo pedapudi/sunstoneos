@@ -640,6 +640,31 @@ static unsigned released_queries;
 static void query_release(struct sunstone_net_query *q)
 {assert(q);++released_queries;}
 
+/* The first call of a boot comes before the radio is built: it opens the station and waits in the queue. */
+static unsigned station_opens;
+int os_radio_station_open(void){++station_opens;return 0;}
+static struct sunstone_net_call first_call={.op=SUNSTONE_NET_CALL_CLOSE,.task=client_task};
+static void call_before_radio(void)
+{
+    assert(sunstone_net_call_post(&first_call)&&station_opens==1&&!owner_wakes&&!client_wakes);
+    assert(atomic_load(&first_call.state)==SUNSTONE_NET_CALL_POSTED);
+}
+/* A radio that cannot be built ends the waiting calls, and the queue takes no more. */
+static void refused_calls(void)
+{
+    const unsigned releases=released_queries,wakes=client_wakes;
+    struct sunstone_net_query ping={.name="gateway",.deadline=time_us+1,.release_owner=query_release};
+    struct sunstone_net_call listen={.op=SUNSTONE_NET_CALL_LISTEN,.task=client_task,.port=22};
+    struct sunstone_net_call echo={.op=SUNSTONE_NET_CALL_PING,.task=client_task,.query=&ping};
+    assert(sunstone_net_call_post(&listen)&&sunstone_net_call_post(&echo));
+    board_radio_refuse_calls();
+    assert(atomic_load(&listen.state)==SUNSTONE_NET_CALL_DONE&&!listen.result);
+    assert(atomic_load(&echo.state)==SUNSTONE_NET_CALL_DONE&&!echo.result&&ping.status==SUNSTONE_NET_LINK_LOST);
+    assert(client_wakes==wakes+2&&released_queries==releases+1);
+    board_radio_refuse_calls();
+    assert(!sunstone_net_call_post(&listen)&&client_wakes==wakes+2&&station_opens==1);
+}
+
 /* Exercise the service queue beside the address-stage client. A network pass
  * delivers the modeled peer's echo; canceling DNS must leave that echo live. */
 static void service_queries(void)
@@ -723,6 +748,9 @@ int main(void)
         storage_digest_bytes(&full,sizeof(full),digest);
         assert(!startup_profile_valid(&full,digest,&id));
     }
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    call_before_radio();
+#endif
     shared.used=1;source.engine=&engine;engine.binding.registry=&shared.clocks;
     atomic_init(&recovery_state,1);
     struct board_radio_config c={.shared=&shared,.chip_id=&id,.recovery_state=&recovery_state,
@@ -749,6 +777,9 @@ int main(void)
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&network_calls==1&&app.stage==ONLINE&&start_words[3]==0x5a5a5a5au);
     station_result=A733_STATION_NETWORK;
     assert(board_radio_poll(&app)==BOARD_RADIO_NETWORK);
+    /* Posted before the radio was built, kept through its start and performed once the network runs. */
+    assert(atomic_load(&first_call.state)==SUNSTONE_NET_CALL_DONE&&first_call.result==1);
+    refused_calls();
 #else
     /* Without the radio's interrupt the station refuses the network: the station stays authorized, bounded by the
      * handshake's deadline. */
@@ -1247,13 +1278,13 @@ int main(void)
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks&&!app.address_offline);
                 struct sunstone_net_call discovery={.op=SUNSTONE_NET_CALL_DISCOVER_SSH,.task=task,
                     .name="bench",.port=22,.fingerprint={1},.serve_until=10000000};
-                atomic_store(&app.call_head,&discovery);
+                atomic_store(&call_head,&discovery);
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&discovery_active&&
                     discovery.result==1&&atomic_load(&discovery.state)==SUNSTONE_NET_CALL_DONE);
                 char name[NET_SSH_NAME_MAX+1];
                 struct sunstone_net_call rename={.op=SUNSTONE_NET_CALL_SSH_HOSTNAME,.task=task,
                     .name="renamed",.hostname=name};
-                atomic_store(&app.call_head,&rename);
+                atomic_store(&call_head,&rename);
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&rename.result==1&&
                     atomic_load(&rename.state)==SUNSTONE_NET_CALL_DONE&&!strcmp(name,"renamed"));
                 const uint64_t end=discovery.serve_until-FAILURE_SHUTDOWN_BOUND_US-ADDRESS_FENCE_BOUND_US;

@@ -55,8 +55,12 @@ static struct os_wifi_scan *live_survey;
 static int wifi_update(struct board_radio *, const struct os_wifi_update *);
 #endif
 static void owner_calls(struct board_radio *,int);
+/* The OS services' calls: posted onto call_head from any task and taken by the radio owner (owner_calls). The queue
+ * outlives the radio object, which the first call itself causes to be built: a call posted before that waits in it.
+ * closed_calls marks a queue that takes no more. */
 static struct sunstone_net_call closed_calls;
-static struct board_radio *call_radio; /* the one radio whose owner performs the services' calls (owner_calls) */
+static struct sunstone_net_call *_Atomic call_head;
+static struct board_radio *_Atomic call_radio; /* the one radio whose owner performs the calls; NULL until it is built */
 #endif
 #endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
@@ -211,7 +215,10 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
         !a733_radio_init(&r->station,&r->platform,&p->station))return 0;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(!a733_radio_events_init(&r->events,&r->platform,p->station.owner_task))return 0;
-    atomic_init(&r->call_head,NULL);call_radio=r;
+    /* Calls posted before now stay queued; a queue that an earlier radio closed opens again. */
+    struct sunstone_net_call *closed=&closed_calls;
+    (void)atomic_compare_exchange_strong_explicit(&call_head,&closed,NULL,memory_order_acq_rel,memory_order_relaxed);
+    atomic_store_explicit(&call_radio,r,memory_order_release);
 #endif
     r->constructed=1;atomic_store_explicit(&r->failed,0,memory_order_release);return 1;
 }
@@ -1535,8 +1542,8 @@ static void owner_calls(struct board_radio *r,int live)
 #ifdef SUNSTONE_A733_OS
     if(live<0)live_survey=NULL;
 #endif
-    if(atomic_load_explicit(&r->call_head,memory_order_relaxed)==&closed_calls)return;
-    struct sunstone_net_call *taken=atomic_exchange_explicit(&r->call_head,live<0?&closed_calls:NULL,memory_order_acq_rel),*order=NULL;
+    if(atomic_load_explicit(&call_head,memory_order_relaxed)==&closed_calls)return;
+    struct sunstone_net_call *taken=atomic_exchange_explicit(&call_head,live<0?&closed_calls:NULL,memory_order_acq_rel),*order=NULL;
     while(taken){struct sunstone_net_call *next=taken->next;taken->next=order;order=taken;taken=next;}
     struct sunstone_net_call **tail=&r->call_pending;
     while(*tail)tail=&(*tail)->next;
@@ -1630,33 +1637,45 @@ static void owner_calls(struct board_radio *r,int live)
 }
 int sunstone_net_call_post(struct sunstone_net_call *c)
 {
-    struct board_radio *r=call_radio;
-    /* The first network call starts the Wi-Fi station in the OS image; until its radio is built there is no owner to
-     * take a call, and the caller sees the network as down. */
-    if(!r&&os_radio_station_open)(void)os_radio_station_open();
-    if(!r||!c||!c->task)return 0;
+    if(!c||!c->task||(!atomic_load_explicit(&call_radio,memory_order_acquire)&&!os_radio_station_open))return 0;
     atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_POSTED,memory_order_relaxed);
-    struct sunstone_net_call *head=atomic_load_explicit(&r->call_head,memory_order_relaxed);
+    struct sunstone_net_call *head=atomic_load_explicit(&call_head,memory_order_relaxed);
     do {
         if(head==&closed_calls){atomic_store_explicit(&c->state,0,memory_order_relaxed);return 0;}
         c->next=head;
-    }while(!atomic_compare_exchange_weak_explicit(&r->call_head,&head,c,memory_order_release,memory_order_relaxed));
-    xTaskNotifyGive(r->events.owner);
+    }while(!atomic_compare_exchange_weak_explicit(&call_head,&head,c,memory_order_acq_rel,memory_order_relaxed));
+    /* The first network call starts the Wi-Fi station in the OS image. The owner publishes the radio before it first
+     * takes the queue, so a call that still sees none is in the queue when the owner takes it, or refuses it
+     * (board_radio_refuse_calls). */
+    struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
+    if(r)xTaskNotifyGive(r->events.owner);
+    else (void)os_radio_station_open();
     return 1;
+}
+void board_radio_refuse_calls(void)
+{
+    struct sunstone_net_call *c=atomic_exchange_explicit(&call_head,&closed_calls,memory_order_acq_rel);
+    while(c&&c!=&closed_calls){
+        struct sunstone_net_call *next=c->next; /* the caller may reuse c once it is done */
+        if(c->query)c->query->status=SUNSTONE_NET_LINK_LOST;
+        call_done(c,0);
+        c=next;
+    }
 }
 uint64_t sunstone_net_query_timeout_us(void)
 {
-    struct board_radio *r=call_radio;
+    struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
     return r?(uint64_t)r->config.resolve_timeout*1000000/configTICK_RATE_HZ:0;
 }
 void sunstone_net_query_cancel(struct sunstone_net_query *q)
 {
     atomic_store_explicit(&q->canceled,true,memory_order_release);
-    if(call_radio)xTaskNotifyGive(call_radio->events.owner);
+    struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
+    if(r)xTaskNotifyGive(r->events.owner);
 }
 void sunstone_net_call_notify(struct net_sock *s)
 {
-    struct board_radio *r=call_radio;
+    struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
     if(r&&s)net_notify(r->station.netdev.net,s);
 }
 /* Client: an operation for the owner, which a task notification wakes. */

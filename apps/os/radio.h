@@ -242,9 +242,8 @@ struct board_radio {
     struct tcp_samples {uint64_t n,flight,unsent,flight_max,unsent_max;} tcp_samples[2]; /* radio.c tcp_sample */
 #endif
     atomic_uint net_op,net_done;
-    /* The OS services' calls (radio.c owner_calls): posted onto call_head from any task, taken by the owner into
-     * call_pending in posting order, and kept there until it can perform them. */
-    struct sunstone_net_call *_Atomic call_head;
+    /* The OS services' calls (board-radio.c owner_calls): taken by the owner from the queue in posting order, and kept
+     * here until it can perform them. */
     struct sunstone_net_call *call_pending;
     uint32_t net_number,net_addr,net_answer,net_resolving;
     uint16_t net_port;
@@ -427,6 +426,11 @@ int board_radio_init(struct board_radio *,const struct board_radio_config *);
  * and credentials, bounded by the association, security and DHCP address
  * timeouts; PENDING is reported until the address returns. */
 enum board_radio_result board_radio_poll(struct board_radio *);
+#ifdef SUNSTONE_A733_RADIO_IRQ
+/* Radio owner, when the radio could not be built: end every call waiting in the OS services' queue as a lost link and
+ * take no more. */
+void board_radio_refuse_calls(void);
+#endif
 /* Begin shutting the module down, for a normal return. Owner task only, from the
  * terminal scanned stage of a scan-only station, with the transport idle: no
  * pending host request, no held record. From then on the owner polls only the

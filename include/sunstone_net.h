@@ -82,7 +82,8 @@ struct sunstone_net_call {
     const struct os_wifi_update *wifi_update;
     int result;     /* 1 done, 0 refused or none queued */
 };
-/* 1 when posted; 0 when this image runs no network owner. */
+/* 1 when posted: the first call starts the Wi-Fi station, and a call posted while it starts waits for it. 0 when this
+ * image runs no network owner, or the owner has ended. */
 int sunstone_net_call_post(struct sunstone_net_call *c);
 /* The radio configuration's resolver wait (resolve_timeout), or zero when the caller must supply one. */
 uint64_t sunstone_net_query_timeout_us(void);
