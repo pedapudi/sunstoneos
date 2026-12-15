@@ -229,13 +229,16 @@ static int pmic_health(struct a733_gpu_platform *p)
     int r=a733_pmic_consumer_health(&p->pmic);return r<0 ? fail(p) : r;
 }
 /* The supply's health before a step of the power sequence. 0 is another task inside the PMIC provider or the rail ledger
- * (a try-lock). The wake that brought this poll may have been the power domain's one answer, so a wait for that answer is
- * then looked at again after an observation interval; the other waits keep their own times. */
+ * (a try-lock), and the step is not looked at. It is then looked at after an observation interval in two cases. A wait
+ * for the power domain's answer may just have had its one wake. A wait whose time is over would return at once, and
+ * this task would keep the core from the PMIC's task, which has a lower priority and must run to leave the ledger. A
+ * hold that still runs keeps its time; one that has not begun (0) must stay 0, or the step would pass without it. */
 static int power_health(struct a733_gpu_platform *p)
 {
     const int r=pmic_health(p);
 #ifdef SUNSTONE_A733_OS
-    if(!r && p->power.wait.kind==A733_GPU_WAIT_EVENT)
+    const struct a733_gpu_wait *w=&p->power.wait;
+    if(!r && w->next_wait_us && (w->kind==A733_GPU_WAIT_EVENT || w->next_wait_us<=p->last_now))
         a733_gpu_wait_set(&p->power.wait,p->last_now,A733_GPU_OBSERVE_US,p->power.deadline,A733_GPU_WAIT_RETRY);
 #endif
     return r;

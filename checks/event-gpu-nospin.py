@@ -337,6 +337,33 @@ def main():
             assert m.at(s, 'a733_gpu_power', 'index', 4) > index, 'the domain answer was not taken'
         rows.append({'case': 'domain-answer-at-a-busy-ledger-' + ('on' if on else 'off'), 'again_us': until - 1030})
 
+    # The same busy reading when a hold is over. A wait that stays in the past returns at once, and the GPU's task then
+    # holds core 0 against the PMIC's task, which has to run to leave the ledger. A hold that still runs, or has not
+    # begun, keeps its time.
+    for hold, again in (('over', 1080), ('running', 1040), ('not-begun', 0)):
+        m, s, index = power('DELAY', 3000000)
+        native, view, provider = SCRATCH + 0x8000, m.field(s, 'a733_gpu_platform', 'pmic'), SCRATCH + 0x9000
+        m.set(s, 'a733_gpu_platform', 'initialized', 1, 4)
+        m.set(s, 'a733_gpu_platform', 'deadline', 3000000)
+        m.set(m.field(s, 'a733_gpu_platform', 'ops'), 'a733_gpu_platform_ops', 'now', SCRATCH + 0x100)
+        m.set(s, 'a733_gpu_platform', 'pmic_native', native)
+        m.set(m.field(view, 'a733_pmic_consumer', 'config'), 'a733_pmic_consumer_config', 'provider', provider)
+        m.set(native, 'a733_gpu_resource_native', 'pmic_view', view)
+        m.set(native, 'a733_gpu_resource_native', 'pmic', provider)
+        m.set(s, 'a733_gpu_platform', 'phase', all_enums['A733_GPU_PLATFORM_STARTING'], 4)
+        wait = m.field(s, 'a733_gpu_power', 'wait')
+        m.set(wait, 'a733_gpu_wait', 'next_wait_us', {'over': 1010, 'running': 1040, 'not-begun': 0}[hold])
+        m.now, m.health = 1030, 0
+        assert m.call('a733_gpu_platform_poll', s) & 0xffffffff == 0
+        until = m.wait(s, 'a733_gpu_power')
+        assert until == again, ('a busy ledger with a hold', hold, 'waits until', until)
+        if hold == 'over':
+            # Only the hold is judged: the steps after it read registers that this case does not set.
+            m.now, m.health = until, 1
+            m.call('a733_gpu_platform_poll', s)
+            assert m.at(s, 'a733_gpu_power', 'index', 4) > index, 'the hold began again'
+        rows.append({'case': 'busy-ledger-with-a-hold-' + hold, 'until': until})
+
     m, s, index = power('DELAY', 1010)
     assert m.call('a733_gpu_power_poll', s) == all_enums['A733_GPU_POWER_AGAIN']
     assert m.wait(s, 'a733_gpu_power') == 1010
