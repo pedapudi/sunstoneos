@@ -105,7 +105,7 @@ def main():
                             *objects, *(['-pthread'] if name == 'event' else []), '-o', output / name])
     cases = [('host', []), ('host', ['failure']), ('host', ['refused']), ('host', ['jobfault']), ('host', ['graph']), ('host', ['info']),
              *[('interleave', [str(i)]) for i in range(6)],
-             ('event', []), *[('metadata', [str(i)]) for i in range(11)], ('sdk', []), ('health', [])]
+             ('event', []), *[('metadata', [str(i)]) for i in range(11)], ('sdk', []), ('sdk', ['stop']), ('health', [])]
     for index, (name, arguments) in enumerate(cases):
         if name not in sources:
             continue

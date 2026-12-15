@@ -152,7 +152,9 @@ void os_npu_client_task(void *unused)
             if(queued&&os_npu_queue_sdk_closed()){sdk_closed=1;goto wait_stop;}
             if(sdk_closed&&(queued||ss_npu_service_retired()))goto wait_stop;
             if(os_npu_stopped()&&!sdk_closed)goto done;
-            if(os_npu_wait()!=1)RETAIN(0x606);
+            /* A STOP during the step above notified this task, and the step's own wait for its job took the notification: the
+             * gate is read again before the sleep. A STOP after this reading leaves its notification for the wait. */
+            if(!os_npu_stopping()&&os_npu_wait()!=1)RETAIN(0x606);
         }
         if(queued)os_npu_queue_sdk_fail();
         ss_npu_service_fail();

@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 struct board_application board;
 static void model_main(void){}
@@ -23,7 +24,10 @@ const struct os_boot *os_boot(void){return &boot_record;}
 int board_service_deadline_register(unsigned service){assert(service==OS_TASK_NPU);return 1;}
 int os_npu_wait(void){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);return 1;}
 void os_npu_publish_wakes(void){}
-int os_npu_stopping(void){return 0;}
+/* The stop case: the STOP comes while a job runs, and the job's own wait for its reply (apps/os/npu.c call) takes the
+ * STOP's notification. The application is suspended, so no request follows and nothing else wakes the owner. */
+static unsigned stop_in_job,stopping;
+int os_npu_stopping(void){return (int)stopping;}
 unsigned os_npu_stopped(void){return closed;}
 int os_npu_load(unsigned model){assert(!model);++loads;ready=1;return 1;}
 int os_npu_tensor(enum nbg_section_id kind,unsigned index,struct npu_runtime_tensor *t)
@@ -36,7 +40,7 @@ int os_npu_tensor(enum nbg_section_id kind,unsigned index,struct npu_runtime_ten
 struct os_npu_fault_info os_npu_last_fault;
 int os_npu_register(const void *model,size_t bytes,unsigned *entry){(void)model;(void)bytes;(void)entry;return 0;}
 int os_npu_submit(uint64_t timeout)
-{assert(timeout==(submits==4?UINT64_C(3000000):100));++submits;memcpy(tensor_output,tensor_input,4);return 1;}
+{assert(timeout==(submits==4?UINT64_C(3000000):100));++submits;memcpy(tensor_output,tensor_input,4);stopping=stop_in_job;return 1;}
 int os_npu_close(void){closed=1;return 1;}
 /* After CLOSE and the stop, a run starts the NPU again; the slot keeps its loaded graph (ready stays). */
 static unsigned reopens;
@@ -60,8 +64,14 @@ static struct ss_npu_model described;
 uint32_t ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t wait)
 {
     assert(!index&&clear==pdTRUE&&wait==portMAX_DELAY);
+    if(stopping){puts("the owner slept through the STOP");exit(1);}
     ++waits;
     if(waits==1)return 1; /* Thermal health update while idle. */
+    if(stop_in_job) {
+        assert(waits==2);application(1);
+        assert(ss_npu_run(0,input,4,output,4,100)==0);
+        application(0);return 1;
+    }
     application(1);
     if(waits==2)assert(ss_npu_model_info(0,&described)==0);   /* described by the owner, from its plan */
     else if(waits==3) {
@@ -89,8 +99,9 @@ int storage_digest_add(struct storage_digest *s,const void *data,size_t bytes)
 {(void)s;(void)data;(void)bytes;assert(0);return 0;}
 void storage_digest_end(const struct storage_digest *s,uint8_t out[32])
 {(void)s;(void)out;assert(0);}
-int main(void)
+int main(int argc,char **argv)
 {
+    (void)argv;stop_in_job=argc>1;
     el1_private_bytes=4096;
     el1_private=mmap(NULL,el1_private_bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     assert(el1_private!=MAP_FAILED);
@@ -104,6 +115,11 @@ int main(void)
     plan->buffers[NBG_ALLOC_INPUT].payload_bytes=4;
     plan->buffers[NBG_ALLOC_INPUT+1].payload_bytes=4;
     assert(ss_npu_service_bind_event(notify,NULL)&&os_npu_sdk_bind(&runtime));
+    if(stop_in_job) {
+        if(!setjmp(ended))os_npu_client_task(NULL);
+        assert(waits==2&&submits==1&&closed&&os_npu_complete());
+        puts("PASS a STOP during a job: the owner closes the NPU after it without another wake");return 0;
+    }
     /* First use loads; another use of the same READY model reuses it. */
     assert(sdk_run(0,input,4,output,4,100)==1&&loads==1&&submits==1);
     assert(sdk_run(0,input,4,output,4,100)==1&&loads==1&&submits==2);
