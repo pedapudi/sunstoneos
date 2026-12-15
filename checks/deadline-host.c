@@ -184,9 +184,12 @@ static void runtime_cases(void *unused)
      assert(sunstone_deadline_owner_record(t2,&record)&&!record.failed&&!record.armed);
      vTaskSetThreadLocalStoragePointer(NULL,SUNSTONE_DEADLINE_TLS,mine);
      assert(sunstone_deadline_register());}
-    /* An owner with its own deadline index takes the third slot. */
+    /* An owner with its own deadline index takes the third slot. The owner count (the leak check's, apps/os/pools.c)
+     * follows each slot taken and none refused. */
+    assert(sunstone_deadline_owners()==2);
     assert(host_task_create("indexed",indexed_owner,NULL,3));
     while(!indexed_done)vTaskDelay(1);
+    assert(sunstone_deadline_owners()==3);
     /* Fill the selected declaration after the three existing owners, then
      * refuse the next owner. Every attempted task must actually exist. */
     const unsigned available=SUNSTONE_DEADLINE_SLOTS-3u;
@@ -194,6 +197,7 @@ static void runtime_cases(void *unused)
     assert(host_task_create("overflow",admit,(void *)(uintptr_t)available,3));
     for(unsigned i=0;i<available;++i)assert(admitted[i]==1);
     assert(admitted[available]==0);
+    assert(sunstone_deadline_owners()==SUNSTONE_DEADLINE_SLOTS);
     /* Every recorded slot is held. The CPU0 worker still takes its event
      * and a finite timeout, with no slot or compare publication. */
     assert(host_task_create("worker",unregistered_worker,NULL,3));

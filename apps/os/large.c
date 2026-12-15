@@ -666,6 +666,16 @@ static void ledger_lock(void *ctx) { (void)ctx; taskENTER_CRITICAL(); }
 static void ledger_unlock(void *ctx) { (void)ctx; taskEXIT_CRITICAL(); }
 uint16_t os_large_application_owner(void) { return admitted ? application_owner : 0; }
 struct umem *os_large_umem(void) { return ledger_ready > 0 ? &ledger : 0; }
+/* What the ledger's owners hold, and its own entry storage, under the ledger's lock (apps/os/pools.c). */
+void os_ledger_usage(uint64_t *held, uint64_t *meta)
+{
+    *held = *meta = 0;
+    if (ledger_ready <= 0) return;
+    ledger_lock(NULL);
+    *held = ledger.usable_bytes - ledger.free_bytes;
+    *meta = ledger.meta_bytes;
+    ledger_unlock(NULL);
+}
 /* A device owner's memory (apps/os/owner-memory.h). */
 void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes)
 { return os_owner_memory_below(bytes, align, attributes, 0); }

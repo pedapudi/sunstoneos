@@ -41,6 +41,10 @@ int os_large_acquire_held(uint64_t bytes, unsigned access, uint32_t devices, uin
 int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access);
 int os_large_gpu_lease_drop(const void *context, uint64_t address);
 void *os_memory_shared_acquire(size_t bytes);
+/* The counts of a long run's leak check (apps/os/pools.c): the bytes the ledger's owners hold and the ledger's own entry
+ * storage (large.c), and the bytes in the kernel heap's allocated blocks (shared-heap.c). */
+void os_ledger_usage(uint64_t *held, uint64_t *meta);
+size_t os_heap_in_use(void);
 void os_memory_shared_release(void *base);
 int os_large_shared_acquire(uint64_t bytes, uint64_t *base);
 int os_large_shared_release(uint64_t base);

@@ -107,6 +107,16 @@ static void enqueue(struct job *j)
     tail = j;
 }
 
+/* Open file and directory handles: each holds its reserved close job on the handle list (apps/os/pools.c). */
+unsigned os_storage_open_files(void)
+{
+    unsigned open = 0;
+    taskENTER_CRITICAL();
+    for (const struct job *j = handles; j; j = j->next) ++open;
+    taskEXIT_CRITICAL();
+    return open;
+}
+
 static struct job *take_handle(int fd, bool directory)
 {
     enum ssh_file_op op = directory ? SSH_FILE_CLOSEDIR : SSH_FILE_CLOSE;
