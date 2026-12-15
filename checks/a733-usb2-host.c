@@ -82,7 +82,7 @@ static void retain(void *v){assert(((struct pmic_model *)v)->register_held);reg_
 static int read_reg(void *v,uintptr_t a,uint32_t *out)
 {
     assert(m.register_held&&!reg_fault&&(a733_usb2_platform_address(a,0)||(ss_mode&&(a733_usb3_mask32(a)||a==0x06c01900))));
-    ++platform_reads;if(busy_stuck==5)busy_stuck=2;
+    ++platform_reads;
     uint32_t *p=pmic_model_word(v,a);
     if(a==0x06c01900){*p=reg_latency_apply(&ss_ready_effect,m.now,*p);if(ss_ready_effect.pending)++ss_ready_pending_reads;}
     *out=*p;return 1;
@@ -130,7 +130,7 @@ static unsigned busy_inject,busy_pending,platform_calls,platform_busy,live_calls
  * the rail registry (the platform) or of the controller's live check. Each
  * observation advances time 10 us; the access must fail after the BUSY budget,
  * long before the deadline. 2 starts it at the platform's first observation
- * under REGISTER_LOCK, 5 after its first register read. */
+ * under REGISTER_LOCK. */
 static uint64_t stuck_at;
 static int platform_now(void *v,uint64_t *out)
 {
@@ -913,13 +913,6 @@ int main(int argc,char **argv)
     if(found_configured)for(unsigned i=0;i<6;++i)*pmic_model_word(&m,found_words[i])=found_values[i];
     if(found_configured){prepare();for(unsigned i=0;i<6;++i)assert(n.platform.baseline_found[i]==found_values[i]);
         puts("PASS a block found clocked, out of reset and routed is reset at BASELINE and reaches READY");}
-    if(!strcmp(mode,"busy-stuck-platform")){
-        while(n.platform.phase<8){observe_role();assert(a733_usb2_platform_poll(&n.platform)!=A733_USB2_RETAINED);assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;}
-        /* The stuck BUSY starts after the platform's first register read. */
-        busy_stuck=5;for(unsigned i=0;i<100&&!n.platform.failed;++i){observe_role();(void)a733_usb2_platform_poll(&n.platform);m.now+=20;}
-        assert(busy_stuck==4&&n.platform.failed&&!n.platform.held&&reg_fault);busy_stuck=0;atomic_store(&m.rails.busy,0);
-        printf("PASS register access under REGISTER_LOCK fails after %llu us of registry BUSY, before the deadline\n",(unsigned long long)(m.now-stuck_at));
-        assert(m.now-stuck_at>=2000&&m.now-stuck_at<3000);return 0;}
     if(!strcmp(mode,"busy-stuck-lock")){
         while(n.platform.phase<8){observe_role();assert(a733_usb2_platform_poll(&n.platform)!=A733_USB2_RETAINED);assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;}
         /* BUSY at the first observation under REGISTER_LOCK, before any

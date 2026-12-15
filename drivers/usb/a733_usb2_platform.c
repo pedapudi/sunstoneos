@@ -99,9 +99,15 @@ static int observe(struct a733_usb2_platform *p)
         if(p->last_now-start>=BUSY_US)return 0;
     }
 }
-static int permitted(struct a733_usb2_platform *p){return observe(p)==1;}
+/* A register access needs REGISTER_LOCK held and the providers observed after it was taken (observe(), at the start of
+ * each locked phase), not a fresh observation of its own. While the host holds its leases nothing but this task
+ * changes a clock, reset, parent, route word, rail or power domain its registers depend on: clock, rail, PCK and PMIC
+ * revocations are bookkeeping, and the one hardware action of another task, Type-C dropping connector VBUS (PL8),
+ * cannot fault a register access. Observing around every access added no containment, cost a provider try-lock pair
+ * per access, and failed accesses on another task's momentary BUSY. */
+static int permitted(const struct a733_usb2_platform *p){return p->held&&!p->failed;}
 static int rd(struct a733_usb2_platform *p,uintptr_t a,uint32_t *v)
-{return permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read, p->ops.read)(p->cookie,a,v)==1&&permitted(p);}
+{return permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read, p->ops.read)(p->cookie,a,v)==1;}
 static int bad(struct a733_usb2_platform *p,uintptr_t a,uint32_t r)
 {if(!p->check_address){p->check_address=(uint32_t)a;p->check_value=r;}return 0;}
 static int ck(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v)
@@ -109,23 +115,23 @@ static int ck(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v)
 static int update(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v)
 {
     uint32_t r,got;if(!rd(p,a,&r))return 0;uint32_t next=(r&~m)|v;
-    return (next==r||(permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,a,next)==1&&permitted(p)))&&rd(p,a,&got)&&got==next;
+    return (next==r||(permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,a,next)==1))&&rd(p,a,&got)&&got==next;
 }
 /* DCTL.CSFTRST clears itself when the core soft reset completes, so the write is not read back as update's are; GLOBAL
  * waits for the bit to clear. Run/Stop is cleared with it, as dwc3_core_soft_reset does. */
 static int soft_reset(struct a733_usb2_platform *p)
 {
     uint32_t r;return rd(p,DWC+0xc704,&r)&&permitted(p)&&
-        SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,DWC+0xc704,(r&~B(31))|B(30))==1&&permitted(p);
+        SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,DWC+0xc704,(r&~B(31))|B(30))==1;
 }
 int a733_usb3_read32(struct a733_usb2_platform *p,uintptr_t a,uint32_t *v)
-{return p->config.superspeed&&p->held&&!p->ss_failed&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read, p->ops.read)(p->cookie,a,v)==1&&permitted(p);}
+{return p->config.superspeed&&p->held&&!p->ss_failed&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read, p->ops.read)(p->cookie,a,v)==1;}
 int a733_usb3_write32(struct a733_usb2_platform *p,uintptr_t a,uint32_t v)
-{return p->config.superspeed&&p->held&&!p->ss_failed&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,a,v)==1&&permitted(p);}
+{return p->config.superspeed&&p->held&&!p->ss_failed&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,a,v)==1;}
 int a733_usb3_read16(struct a733_usb2_platform *p,uintptr_t a,uint16_t *v)
-{return p->config.superspeed&&p->held&&!p->ss_failed&&a733_usb3_address16(a)&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read16, p->ops.read16)(p->cookie,a,v)==1&&permitted(p);}
+{return p->config.superspeed&&p->held&&!p->ss_failed&&a733_usb3_address16(a)&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read16, p->ops.read16)(p->cookie,a,v)==1;}
 int a733_usb3_write16(struct a733_usb2_platform *p,uintptr_t a,uint16_t v)
-{return p->config.superspeed&&p->held&&!p->ss_failed&&a733_usb3_address16(a)&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write16, p->ops.write16)(p->cookie,a,v)==1&&permitted(p);}
+{return p->config.superspeed&&p->held&&!p->ss_failed&&a733_usb3_address16(a)&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write16, p->ops.write16)(p->cookie,a,v)==1;}
 static int health(struct a733_usb2_platform *p)
 {
     if(p->clock.id){enum a733_clock_result r=a733_clock_token_status(p->clocks,&p->clock);
