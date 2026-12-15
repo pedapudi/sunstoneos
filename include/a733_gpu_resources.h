@@ -68,9 +68,16 @@ struct a733_gpu_resource_manager {
     struct a733_gpu_resource_client *clients;
     size_t client_count;
     enum a733_gpu_resource_error error;
-    uint32_t initialized, failed, stage, last_value;
+    uint32_t initialized, stage, last_value;
+    /* Set once, with a release store, by the first failure; never cleared. Readers outside the manager's lock (the
+     * USB2 host's pass check) make one acquire load (a733_gpu_resources_live). */
+    atomic_uint failed;
     struct a733_gpu_resource_rail rail;
 };
+/* Lock-free: 0 once the manager has failed. A client's own lease changes only through its own calls, so a client
+ * that holds a stable lease needs only this to know the lease still stands. */
+static inline int a733_gpu_resources_live(const struct a733_gpu_resource_manager *m)
+{ return !atomic_load_explicit(&m->failed, memory_order_acquire); }
 /* The initialized manager owns its embedded storage and its declared client array. */
 static inline int a733_gpu_resources_storage_disjoint(const struct a733_gpu_resource_manager *m,
     const void *p,size_t bytes)

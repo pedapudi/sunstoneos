@@ -76,7 +76,7 @@ enum a733_gpu_resource_result a733_gpu_resources_status(struct a733_gpu_resource
     return leave(m,exact ? A733_GPU_RESOURCE_OK : A733_GPU_RESOURCE_INVALID);
 }
 static int fail(struct a733_gpu_resource_manager *m, enum a733_gpu_resource_error error)
-{ m->failed = 1; m->error = error; return 0; }
+{ m->error = error; atomic_store_explicit(&m->failed, 1, memory_order_release); return 0; }
 static int time_ok(struct a733_gpu_resource_manager *m)
 {
     uint64_t now;
