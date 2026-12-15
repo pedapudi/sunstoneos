@@ -98,6 +98,10 @@ int os_cpu_clock_line(char *line,size_t bytes)
 /* Request deadline: the driver's 90 ms before the PLL, two PMIC requests
  * and the ramp. */
 #define REQUEST_US 120000u
+/* An inspection changes nothing, so a late one is only late; its deadline exists to report a PMIC owner that runs but never
+ * answers. That is the window in which the supervisor expects the owner to report: within it a slow owner is healthy, and
+ * past it a silent one has already stopped the OS. An expiry ends the owner's clock changes until a restart (refused). */
+#define INSPECT_US (os_task_rows[BOARD_SERVICE_PMIC].window_us)
 static struct {
     struct a733_cpu_clock driver;
     unsigned phase,cluster,count,perf;
@@ -283,7 +287,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         owner.phase=INSPECT;owner.cluster=A733_CPU_LITTLE;
         /* A stop before the first pass inspects nothing: the close reads what it needs. */
         if(!stopping){
-            if(a733_cpu_clock_inspect(c,A733_CPU_LITTLE,later(REQUEST_US))!=A733_CPU_CLOCK_PENDING)return REFUSED(0);
+            if(a733_cpu_clock_inspect(c,A733_CPU_LITTLE,later(INSPECT_US))!=A733_CPU_CLOCK_PENDING)return REFUSED(0);
             return 1;
         }
     }
@@ -308,7 +312,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         if(r!=A733_CPU_CLOCK_COMPLETE)return REFUSED(r);
         if(owner.cluster==A733_CPU_LITTLE){
             owner.cluster=A733_CPU_BIG;
-            return a733_cpu_clock_inspect(c,A733_CPU_BIG,later(REQUEST_US))==A733_CPU_CLOCK_PENDING?1:REFUSED(0);
+            return a733_cpu_clock_inspect(c,A733_CPU_BIG,later(INSPECT_US))==A733_CPU_CLOCK_PENDING?1:REFUSED(0);
         }
         if(owner.perf){owner.phase=FOLLOW;return 1;}
         owner.phase=REQUEST;owner.cluster=0;

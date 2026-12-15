@@ -398,8 +398,10 @@ Every OS image has the owner, in its thermal task, which builds the
 configuration above from the speed bin. The thermal
 task, which runs every tick, calls the driver after each thermal step, so a
 CRITICAL reading stops the OS before any clock step. It inspects CPU-L
-and CPU-B, requests each permitted cluster's highest point once with a 120 ms
-deadline when that cluster's sensor has a reading, and then lets the driver
+and CPU-B, each with the PMIC owner's 1 s supervision window as its deadline
+(an inspection changes nothing, so only a PMIC that never answers is a fault).
+It then requests each permitted cluster's highest point once with a 120 ms
+deadline when that cluster's sensor has a reading, and lets the driver
 follow the thermal level. Each pass is one burst with a 200 µs budget.
 Automatic thermal transitions have a 500 ms deadline. The register adapter in
 `apps/os/cpu.c` issues `DSB SY` after each mux write. The recognizer prints a `CLOCK` line before and after each recognition with the

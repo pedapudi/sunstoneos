@@ -72,11 +72,20 @@ int model_init(struct a733_cpu_clock *c,const struct a733_cpu_clock_config *conf
     c->config=*config;c->report=report;
     c->applied_mhz[0]=494;c->applied_mhz[1]=1014;return 1;
 }
+/* The supervision window of the PMIC owner as the image sets it (apps/os/image-tables.c). */
+const struct os_task_row os_task_rows[OS_TASKS]={[BOARD_SERVICE_PMIC]={"board-pmic",1000000}};
+static uint64_t inspect_end;
 enum a733_cpu_clock_status model_inspect(struct a733_cpu_clock *c,enum a733_cpu_domain d,uint64_t end)
-{(void)c;check(end>time_us&&d==inspections++,2);pending=1;return A733_CPU_CLOCK_PENDING;}
+{(void)c;check(end>time_us&&d==inspections++,2);inspect_end=end;pending=1;return A733_CPU_CLOCK_PENDING;}
 enum a733_cpu_clock_status model_burst(struct a733_cpu_clock *c,uint64_t budget)
 {
     (void)c;check(budget==200,3);
+    /* The PMIC answers the first inspection late (mode 8) or never (mode 9); the driver expires it at its deadline. */
+    if(pending&&selected>=8&&inspections==1){
+        time_us+=selected==8?900000:1000;
+        if(time_us>=inspect_end){pending=0;return A733_CPU_CLOCK_EXPIRED;}
+        if(selected==9)return A733_CPU_CLOCK_PENDING;
+    }
     if(pending){pending=0;return pending_status;}
     return A733_CPU_CLOCK_READY;
 }
@@ -122,10 +131,19 @@ void os_cpu_owner_check(unsigned mode)
         goto done;
     }
     check(os_cpu_clock_step(&thermal_policy)==1,5);
+    if(mode==9){
+        /* A PMIC owner that never answers is recorded, at the end of the window in which the supervisor expects it. */
+        const uint64_t begin=time_us;unsigned steps=0;
+        while(os_cpu_clock_step(&thermal_policy)==1)check(++steps<2000,50);
+        check(fail_notes==1&&fail_value==A733_CPU_CLOCK_EXPIRED&&inspections==1&&!requests,51);
+        check(time_us-begin>=999000&&time_us-begin<=1001000,52);
+        goto done;
+    }
     check(os_cpu_clock_step(&thermal_policy)==1,6);
     check(os_cpu_clock_step(&thermal_policy)==1&&inspections==2&&!requests,7);
     if(mode==1){check(os_cpu_clock_ready(),8);goto done;}
-    if(mode>=4){
+    if(mode==8)check(!fail_notes,53); /* A late answer within the window is no fault: both inspections completed. */
+    if(mode>=4&&mode<8){
         /* Entry 1796799500515299089-6fc4aca4 on 3-3: both raises expired after their voltage writes, so the return found
          * CPU-L at 494 MHz with DCDC5 at 1000 mV and CPU-B at 1014 MHz with DCDC3 at 1050 mV, and no clock changed. Mode
          * 6 also has CPU-B raised to 2002 MHz, which the return lowers first. */
