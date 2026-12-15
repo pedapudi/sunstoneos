@@ -71,6 +71,10 @@ if os.environ.get('GATE_TEST_EVIDENCE'):
             (out / 'result.json').write_text('{"passed": true}\\n')
             (out / 'build/CMakeCache.txt').write_text('# a build tree\\n')
             (out / 'image.elf').write_bytes(b'\\x7fELF\\x02\\x01' + bytes(10) + b'\\x02' + bytes(47))   # little-endian, e_type 2: linked
+    temporary = pathlib.Path(os.environ['TMPDIR'])  # and a temporary file, where the gate says
+    (temporary / 'scratch.s').write_text('assembly\\n')
+    with open(os.environ['GATE_TEST_CALLS'], 'a') as f:
+        f.write(json.dumps(['TMPDIR', str(temporary)]) + '\\n')
 if os.environ.get('GATE_TEST_FAIL') in args or any(x in args for x in os.environ.get('GATE_TEST_FAIL_ALL', '').split(',') if x):
     print(os.environ.get('GATE_TEST_OUTPUT', 'host deadline exceeded'))
     sys.exit(1)
@@ -184,6 +188,9 @@ def plan(value=None, changed=None, index=None):
         self.assertIn('image.elf', retention['linked_elf'])
         commands = (self.sandbox / 'build/gate-case/commands.txt').read_text()
         self.assertIn(str(progress), commands)                            # commands.txt names the disk path
+        temporary = json.loads(self.calls.read_text().splitlines()[1])[1]
+        self.assertTrue(temporary.startswith('/dev/shm/sunstoneos-gate-case-'), temporary)   # the step's TMPDIR is in RAM
+        self.assertFalse(Path(temporary).exists())                        # and is removed with the step
         self.env['GATE_TEST_FAIL'] = 'checks/progress.py'
         result = self.run_gate('--check', 'progress', label='failing')
         self.assertNotEqual(result.returncode, 0)

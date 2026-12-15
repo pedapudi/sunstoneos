@@ -4,6 +4,8 @@
 scratch filled 46 GB of it, so the landing gate of lost-wake-audit-1102 failed at central-build with "Disk quota exceeded".
   use_disk_tmp(base)  points TMPDIR (and TMP, TEMP) at base/tmp on the main disk for this process and for everything it starts: the
                       compilers, CMake, the checks and the board runner's helpers. A base under /tmp or /dev/shm is refused.
+                      (tools/integration-gate.py gives each of its steps a temporary directory in RAM that it removes with the
+                      step: such a directory cannot accumulate the leftovers this refusal is for.)
   preflight(...)      refuses to start when a volume lacks free space or free inodes, and names which one.
 Called at the start of main() in tools/integration-gate.py, tools/land.py and tools/board.py.
 """
