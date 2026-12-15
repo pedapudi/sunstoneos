@@ -22,6 +22,9 @@ from harness import CLANG, LLD
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
 import board
+# These checks run the offline preparation in this process. A queue's admission replaces the process with the policy
+# checkout's board.py and registers its checkouts in this repository; checks/board-runner.py covers it in its own.
+board.Queue.admission = lambda queue, args, argv: contextlib.nullcontext()
 import board_images as images
 import board_probe as probe
 
@@ -43,7 +46,7 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
     if host:
         functions.append('a733_usb2_native_poll')
     if class_service:
-        functions.append('os_usb_service_dispatch')
+        functions.append('ss_storage_read')   # a class entry point (board_images.USB_HOST_ENTRY_POINTS)
     text = '.section .text,"ax"\n'
     for name in functions:
         text += ('.weak ' if weak and name == 'sunstone_probe_quiesce' else '.global ') + name + '\n'
@@ -60,15 +63,12 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
     if generic:
         text += '.global a733_smp_build_id\n.type a733_smp_build_id,%object\na733_smp_build_id: .zero 32\n.size a733_smp_build_id,32\n'
         # The application record (apps/os/application.h): the registered name, no init hook and no main.
-        text += '.section .rodata,"a"\napplication_name: .asciz "hello-compute"\n.balign 8\n'
+        text += '.section .rodata,"a"\napplication_name: .asciz "hello-compute"\n.zero 66   /* image_info reads 80 bytes at the name */\n.balign 8\n'
         text += '.global ss_application\n.type ss_application,%object\nss_application: .quad application_name,0,0\n.size ss_application,24\n'
         text += '.global __a733_smp_result, __a733_smp_contract, __a733_smp_contract_end\n'
         text += '.set __a733_smp_result,0x42000000\n.set __a733_smp_contract,0x42004000\n.set __a733_smp_contract_end,0x42005000\n'
         text += '.section .rodata,"a"\n.global os_cpu_return_watchdog\n.type os_cpu_return_watchdog,%object\n'
-        text += 'os_cpu_return_watchdog: .quad 0x31544457534f5243,2,0xb1,0x07090000,20\n.size os_cpu_return_watchdog,40\n'
-        # The contract magics an OS image admits (apps/os/admission.c): supervised, resident, returning.
-        text += '.global os_contract_profile\n.type os_contract_profile,%object\n'
-        text += 'os_contract_profile: .quad 0x415337334f534331,0x415337334f524331,0x415337334f544331\n.size os_contract_profile,24\n'
+        text += 'os_cpu_return_watchdog: .quad 0x31544457534f5243,4,0xb1,0x07090000\n.size os_cpu_return_watchdog,32\n'
         text += '.section .bss,"aw",%nobits\n.global ss_result_record,__bss_start,__bss_end,__heap_end\n'
         text += '__bss_start:\n.type ss_result_record,%%object\nss_result_record: .zero %d\n.size ss_result_record,%d\n' % (result_bytes, result_bytes)
         text += '__bss_end:\n.set __heap_end,0x41300000\n'
@@ -305,7 +305,7 @@ def arena_admission(out):
         elif name == 'external-payload':
             _, marker = symbols['sunstone_probe_marker']
             section = elf.get_section(marker['st_shndx'])
-            struct.pack_into('<Q', raw, section['sh_offset']+marker['st_value']-section['sh_addr']+9*8, pool[0])
+            struct.pack_into('<Q', raw, section['sh_offset']+marker['st_value']-section['sh_addr']+8*8, pool[0])
         image.write_bytes(raw)
         for kind in ('usb-class', 'probe'):
             try:

@@ -16,6 +16,9 @@ if not __debug__:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
 import board
+# These checks run the offline preparation in this process. A queue's admission replaces the process with the policy
+# checkout's board.py and registers its checkouts in this repository; checks/board-runner.py covers it in its own.
+board.Queue.admission = lambda queue, args, argv: contextlib.nullcontext()
 import board_state as dev
 rows = []
 
@@ -105,8 +108,9 @@ def offline(out):
                                   '--evidence',str(out/'offline'),'--queue',str(out/'private-queue')]) == 0
     report=json.loads((out/'offline/admission.json').read_text())
     assert report['admitted'] and report['physical_access'] is False
-    # The application default is the original 1 MiB diagnostic input, in manifest order.
-    assert (out/'offline/input-0.bin').stat().st_size == 1048576
+    # The application's own inputs() supplies its 1 MiB input, staged under the name the image opens.
+    staged, = (out/'offline/input-0').iterdir()
+    assert staged.stat().st_size == 1048576
     bad=dict(words);bad[hex(0x8871000)]=0
     captured.write_text(json.dumps({'words':bad}))
     try:
