@@ -277,6 +277,7 @@ int os_radio_bring_up(struct board_radio *r,TaskHandle_t owner,TaskHandle_t clie
     if(!ok){
         firmware_release();
         atomic_store_explicit(&built,RADIO_CLOSED,memory_order_release);
+        board_radio_refuse_calls();
         return 0;
     }
     /* The LAN measurement's exchange carries this boot's identity, so a board pairs only with its own peer. */

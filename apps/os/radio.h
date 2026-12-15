@@ -426,11 +426,9 @@ int board_radio_init(struct board_radio *,const struct board_radio_config *);
  * and credentials, bounded by the association, security and DHCP address
  * timeouts; PENDING is reported until the address returns. */
 enum board_radio_result board_radio_poll(struct board_radio *);
-#ifdef SUNSTONE_A733_RADIO_IRQ
 /* Radio owner, when the radio could not be built: end every call waiting in the OS services' queue as a lost link and
  * take no more. */
 void board_radio_refuse_calls(void);
-#endif
 /* Begin shutting the module down, for a normal return. Owner task only, from the
  * terminal scanned stage of a scan-only station, with the transport idle: no
  * pending host request, no held record. From then on the owner polls only the

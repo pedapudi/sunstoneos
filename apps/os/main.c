@@ -260,7 +260,6 @@ static void radio_owner(void *unused)
     if(os_radio_bring_up(&radio,board.handles[5],board.handles[6],&board.watchdog_state)!=1){
         atomic_store_explicit(&board.radio_result,3,memory_order_release);
         os_service_absent(OS_SERVICE_RADIO);
-        board_radio_refuse_calls();
         if(board.handles[6])xTaskNotifyGive(board.handles[6]);
         park();
     }

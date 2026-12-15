@@ -68,6 +68,8 @@ enum a733_radio_state a733_radio_poll(struct a733_radio *s) { (void)s; ABSENT("r
 int a733_radio_stop(struct a733_radio *s, uint64_t deadline) { (void)s; (void)deadline; ABSENT("radio station stop"); }
 /* The radio quiesce's expiry records the radio's trail (apps/os/radio.c); there is no radio here and no trail. */
 uint32_t board_radio_trail(const struct board_radio *r) { (void)r; return 0; }
+/* The radio that could not be built has no queue of network calls here (apps/os/board-radio.c is not linked). */
+void board_radio_refuse_calls(void) {}
 
 /* No Bluetooth controller: the radio owner, which would start it, is absent; the route table names its UART line. */
 int os_bluetooth_start(void) { return 1; }
