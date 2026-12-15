@@ -20,7 +20,8 @@ START = '/drivers/gpu/pvr_gpu_start.c'
 STOP = '/drivers/gpu/pvr_gpu_stop.c'
 TYPES = {'a733_gpu_power', 'a733_gpu_power_ops', 'a733_gpu_wait', 'pvr_gpu_start',
          'pvr_gpu_start_ops', 'pvr_gpu_start_step', 'pvr_gpu_stop', 'pvr_gpu_stop_ops',
-         'pvr_gpu_stop_step', 'pvr_gpu_control', 'pvr_ccb', 'a733_power_domain_row'}
+         'pvr_gpu_stop_step', 'pvr_gpu_control', 'pvr_ccb', 'a733_power_domain_row',
+         'a733_gpu_platform', 'a733_gpu_platform_ops', 'a733_gpu_resource_native', 'a733_pmic_consumer', 'a733_pmic_consumer_config'}
 
 
 def main():
@@ -59,11 +60,12 @@ def main():
             self.now, self.reads, self.writes, self.clocks = 1000, [], [], 0
             self.value, self.started = 0, 0
             self.nominal, self.released, self.actions, self.domain = False, 0, [], 1
-            self.complete_row = True
+            self.complete_row, self.health = True, 1
             self.regs = {}
             self.hooks = {SCRATCH + 0x100: 'now', SCRATCH + 0x110: 'read', SCRATCH + 0x120: 'started',
                           SCRATCH + 0x130: 'sync', SCRATCH + 0x140: 'update', SCRATCH + 0x150: 'release', SCRATCH + 0x170: 'row_request'}
-            for name in ('pvr_gpu_control_poll', 'pvr_gpu_crumb_fail'):
+            for name in ('pvr_gpu_control_poll', 'pvr_gpu_crumb_fail', 'a733_pmic_consumer_health',
+                         'a733_gpu_resources_native_use_pmic'):
                 if name in image.symbols:
                     self.hooks[image.address(name)] = name
             self.u.hook_add(UC_HOOK_CODE, self.hook)
@@ -144,6 +146,10 @@ def main():
                 self.ret(1)
             elif name in ('pvr_gpu_control_poll', 'pvr_gpu_crumb_fail'):
                 self.ret(0)
+            elif name == 'a733_pmic_consumer_health':
+                self.ret(self.health)
+            elif name == 'a733_gpu_resources_native_use_pmic':
+                self.ret(1)
             else:
                 raise AssertionError(name)
 
@@ -291,6 +297,45 @@ def main():
             assert m.at(s, 'a733_gpu_power', 'lease_held', 4) == 1 and not m.released
         assert len([a for a in m.actions if a[1] == 'domain']) == 1
         rows.append({'case': 'domain-' + timing, 'result': result})
+
+    # The platform reads its supply's health before the power sequence. Another task inside the rail ledger makes that
+    # reading busy (0) at the wake that the domain's answer gave: the answer must be read again within one observation
+    # interval, not at the operation's deadline.
+    for on in (True, False):
+        m, s, index = power('DOMAIN', 3000000)
+        m.nominal, m.complete_row = True, False
+        ccu, core = pe['A733_GPU_CCU'], pe['A733_GPU_CORE']
+        m.regs = {(ccu, 0x5c0): 1 << 7, (ccu, 0x5e0): 1 << 16, (ccu, 0xb20): 1 << 31, (ccu, 0xb24): 0x10001,
+                  (core, 0): 8, (core, 8): 8, (core, 0x20): 0}
+        row, native = m.field(s, 'a733_gpu_power', 'row'), SCRATCH + 0x8000
+        for name, value in (('domains', SCRATCH + 0x20000), ('notify', SCRATCH + 0x170), ('notify_context', row)):
+            m.set(row, 'a733_power_domain_row', name, value)
+        m.set(row, 'a733_power_domain_row', 'domain', 5, 4)
+        assert image.layouts['a733_gpu_platform']['power'] == 0      # s is also the platform
+        view, provider = m.field(s, 'a733_gpu_platform', 'pmic'), SCRATCH + 0x9000
+        m.set(s, 'a733_gpu_platform', 'initialized', 1, 4)
+        m.set(s, 'a733_gpu_platform', 'deadline', 3000000)
+        m.set(m.field(s, 'a733_gpu_platform', 'ops'), 'a733_gpu_platform_ops', 'now', SCRATCH + 0x100)
+        m.set(s, 'a733_gpu_platform', 'pmic_native', native)
+        m.set(m.field(view, 'a733_pmic_consumer', 'config'), 'a733_pmic_consumer_config', 'provider', provider)
+        m.set(native, 'a733_gpu_resource_native', 'pmic_view', view)
+        m.set(native, 'a733_gpu_resource_native', 'pmic', provider)
+        m.set(s, 'a733_gpu_platform', 'phase', all_enums['A733_GPU_PLATFORM_STARTING'], 4)
+        assert m.call('a733_gpu_platform_poll', s) & 0xffffffff == 0 and m.wait(s, 'a733_gpu_power') == 3000000
+        request = m.at(row, 'a733_power_domain_row', 'request', 4)
+        m.set(row, 'a733_power_domain_row', 'state', (request >> 1) << 3 | all_enums['A733_POWER_ROW_ON'], 4)
+        poll = 'a733_gpu_platform_poll' if on else 'a733_gpu_platform_off_poll'
+        if not on:
+            m.set(s, 'a733_gpu_platform', 'phase', all_enums['A733_GPU_PLATFORM_STOPPING'], 4)
+        m.now, m.health = 1030, 0
+        assert m.call(poll, s) & 0xffffffff == 0
+        until = m.wait(s, 'a733_gpu_power')
+        assert until == 1080, (poll, 'the domain answer waits until', until)
+        m.now, m.health = until, 1
+        if on:
+            assert m.call(poll, s) & 0xffffffff in (0, 1)
+            assert m.at(s, 'a733_gpu_power', 'index', 4) > index, 'the domain answer was not taken'
+        rows.append({'case': 'domain-answer-at-a-busy-ledger-' + ('on' if on else 'off'), 'again_us': until - 1030})
 
     m, s, index = power('DELAY', 1010)
     assert m.call('a733_gpu_power_poll', s) == all_enums['A733_GPU_POWER_AGAIN']

@@ -228,6 +228,18 @@ static int pmic_health(struct a733_gpu_platform *p)
         !a733_gpu_resources_native_use_pmic(p->pmic_native,p->manager,p->pmic.config.provider))return fail(p);
     int r=a733_pmic_consumer_health(&p->pmic);return r<0 ? fail(p) : r;
 }
+/* The supply's health before a step of the power sequence. 0 is another task inside the PMIC provider or the rail ledger
+ * (a try-lock). The wake that brought this poll may have been the power domain's one answer, so a wait for that answer is
+ * then looked at again after an observation interval; the other waits keep their own times. */
+static int power_health(struct a733_gpu_platform *p)
+{
+    const int r=pmic_health(p);
+#ifdef SUNSTONE_A733_OS
+    if(!r && p->power.wait.kind==A733_GPU_WAIT_EVENT)
+        a733_gpu_wait_set(&p->power.wait,p->last_now,A733_GPU_OBSERVE_US,p->power.deadline,A733_GPU_WAIT_RETRY);
+#endif
+    return r;
+}
 int a733_gpu_platform_poll(void *context)
 {
     struct a733_gpu_platform *p = context;
@@ -281,7 +293,7 @@ int a733_gpu_platform_poll(void *context)
         if (a733_gpu_power_on(&p->power, p->deadline) != A733_GPU_POWER_AGAIN) return fail(p);
         return 0;
     }
-    int health=pmic_health(p);if(health!=1)return health;
+    int health=power_health(p);if(health!=1)return health;
     enum a733_gpu_power_result result = a733_gpu_power_poll(&p->power);
     if (!clock_ok(p)) return -1;
     if (result == A733_GPU_POWER_AGAIN) return 0;
@@ -309,7 +321,7 @@ int a733_gpu_platform_off_poll(struct a733_gpu_platform *p)
     if (p->phase == A733_GPU_PLATFORM_OFF) return 1;
     if (p->phase != A733_GPU_PLATFORM_STOPPING && p->phase != A733_GPU_PLATFORM_RELEASE) return -1;
     if (!clock_ok(p)) return -1;
-    int health=pmic_health(p);if(health!=1)return health;
+    int health=power_health(p);if(health!=1)return health;
     if (p->phase == A733_GPU_PLATFORM_STOPPING) {
         enum a733_gpu_power_result result = a733_gpu_power_poll(&p->power);
         if (!clock_ok(p)) return -1;
