@@ -867,7 +867,9 @@ def capture(owner, plan, args):
     owner.journal()
     try:
         valid, payload = True, b''
-        if 'npu_stop' in decoded:
+        if decoded.get('npu_stop', {}).get('state') == 'no-stop-needed':
+            decoded['npu_capture_status'] = 'no-stop-needed'
+        elif 'npu_stop' in decoded:
             decoded['npu_capture_sha256'] = hashlib.sha256(copied['npu-stop']).hexdigest()
             try:
                 decoded['npu_report'] = records.npu_capture.decode(
