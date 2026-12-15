@@ -109,6 +109,28 @@ static void ssh_minute(void)
     }
     end(&c);
 }
+/* The default ring of an image without SSH: after a second link loss, its reason is still there behind the two lines of
+ * the reconnection. */
+static void link_cycle(void)
+{
+    static uint64_t rows[SS_LOG_CORES][SS_LOG_STRIDE_WORDS(OS_LOG_LINK_CYCLE_BYTES)];
+    struct ss_log_storage live = {rows[0], OS_LOG_LINK_CYCLE_BYTES / sizeof(uint64_t), sizeof(rows[0]) / sizeof(uint64_t)};
+    const char *line[] = {"Wi-Fi link lost reason 65535 ticks=18446744073709551615",
+                          "Wi-Fi link up ticks=18446744073709551615", "address leased ticks=18446744073709551615"};
+    os_log_storage_init(&live, NULL, 0);
+    os_log_boot_seal();
+    for (unsigned i = 0; i < 6; ++i)
+        assert(os_log_append(5, SS_LOG_INFO, SS_LOG_BOOT, line[i % 3], strlen(line[i % 3])) == 1);
+    struct ss_log_cursor c = begin();
+    struct ss_log_record r;
+    char text[TEXT_BYTES];
+    assert(ss_log_next(&c, &r, NULL, 0) == 1 && r.kind == SS_LOG_OVERWRITTEN && r.lost <= 3);
+    for (uint64_t i = r.lost; i < 6; ++i) {
+        assert(ss_log_next(&c, &r, text, sizeof(text)) == 1 && r.sequence == i);
+        assert(r.length == strlen(line[i % 3]) && !memcmp(text, line[i % 3], r.length));
+    }
+    end(&c);
+}
 
 static void retention(void)
 {
@@ -232,8 +254,9 @@ int main(void)
 {
     interleaving();
     ssh_minute();
+    link_cycle();
     retention();
     host_rtos_run(followers, NULL, 1, 10000);
     concurrent();
-    puts("system log: boot and SSH minute retention, per-reader gaps, timestamp merge, concurrent wrap and follow wake passed");
+    puts("system log: boot, SSH minute and link-loss retention, per-reader gaps, timestamp merge, concurrent wrap and follow wake passed");
 }

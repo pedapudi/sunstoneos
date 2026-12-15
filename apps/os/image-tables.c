@@ -131,12 +131,7 @@ uint64_t os_log_boot_words[SS_LOG_RECORD_WORDS(sizeof(OS_LOG_START)-1) + SS_LOG_
 #endif
                            ];
 const size_t os_log_boot_capacity = sizeof(os_log_boot_words) / sizeof(os_log_boot_words[0]);
-/* Default live retention holds the three radio state records together. The image builder can
- * set SUNSTONE_LOG_BYTES_PER_CORE; an application may supply its own SS_LOG_STORAGE declaration. */
-#ifndef SUNSTONE_LOG_BYTES_PER_CORE
-#define SUNSTONE_LOG_BYTES_PER_CORE (sizeof(uint64_t) * (SS_LOG_RECORD_WORDS(sizeof(OS_LOG_SCANNED)-1) + \
-    SS_LOG_RECORD_WORDS(sizeof(OS_LOG_DOWN)-1) + SS_LOG_RECORD_WORDS(sizeof(OS_LOG_FAILED)-1)))
-#endif
+/* Live retention: SUNSTONE_LOG_BYTES_PER_CORE (sunstone_log_owner.h), or an application's own SS_LOG_STORAGE. */
 #pragma weak ss_log_image_storage
 SS_LOG_STORAGE(SUNSTONE_LOG_BYTES_PER_CORE);
 #endif
