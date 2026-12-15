@@ -134,6 +134,11 @@ def run_linked_invariants(image_path):
     put(u, field(fast, 'pvr_compute_fast', 'enabled'), 1, 4)
     put(u, field(fast, 'pvr_compute_fast', 'locked'), 1, 4)
     woke_once = [False]
+    counted = []
+    def count_cb(uc):
+        change = uc.reg_read(UC_ARM64_REG_X0) & 0xffffffff
+        counted.append(change - (1 << 32) if change >> 31 else change)
+        ret(uc)
     def take_cb(uc):
         if not woke_once[0]:
             woke_once[0] = True
@@ -147,6 +152,7 @@ def run_linked_invariants(image_path):
         image.address('xQueueReceive'): lambda uc: ret(uc, 0),
         image.address('uxQueueMessagesWaiting'): lambda uc: ret(uc, 0),
         image.address('ulTaskGenericNotifyTake'): take_cb,
+        image.address('os_space_lock_count'): count_cb,
         image.address('vTaskEnterCritical'): lambda uc: ret(uc),
         image.address('vTaskExitCritical'): lambda uc: ret(uc),
         image.address('xTaskGenericNotify'): lambda uc: ret(uc, 1),
@@ -157,6 +163,8 @@ def run_linked_invariants(image_path):
     idle_wait_us = get(u, field(svc, 'pvr_gpu_service', 'idle_wait_us'))
     event_wakes = get(u, field(svc, 'pvr_gpu_service', 'event_wakes'))
     assert idle_wakes == 0 and idle_wait_us == 0 and event_wakes == 1, (idle_wakes, idle_wait_us, event_wakes)
+    # A refused try counts nothing: the worker that waits for the lock holds none (include/os_space.h).
+    assert counted and counted == [1, -1] * (len(counted) // 2), counted
     results.append({'case': 'contention-wait-telemetry-clean', 'idle_wakes': idle_wakes, 'event_wakes': event_wakes})
 
     # Case 4: pvr_gpu_service_send_epoch rejects PVR_GPU_SERVICE_TEXTURE directly.

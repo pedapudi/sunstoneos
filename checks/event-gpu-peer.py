@@ -110,7 +110,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
                  'gpu_queue_peer_main', 'board_service_deadline_register', 'application_entry_ready',
                  'os_application_live', 'board_live', 'os_storage_settled', 'a733_smp_counter', 'xTaskGenericNotify', 'vTaskGenericNotifyGiveFromISR',
                  'pvTaskGetThreadLocalStoragePointer', 'vTaskSetThreadLocalStoragePointer',
-                 'ss_kernel_own_deadlines', 'ss_kernel_notify_take_until'):
+                 'ss_kernel_own_deadlines', 'ss_kernel_notify_take_until', 'os_space_lock_count'):
         if name in image.symbols:
             hooks[image.address(name)] = name
     hooks[SCRATCH + 0x200] = 'job-clock'
@@ -166,6 +166,11 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
                 uc.emu_stop()
             else:
                 ret()
+        elif name == 'os_space_lock_count':
+            # A stop may suspend the task once its count is back: by then the lock is free and its waiters are woken.
+            assert case == 'fast-task-publisher' and args[0] & 0xffffffff == 0xffffffff
+            assert get(field(fast, 'pvr_compute_fast', 'locked'), 4) == 0 and 'publisher_index' in state
+            ret()
         elif name == 'ss_kernel_own_deadlines':
             ret(int(own))
         elif name in ('ulTaskGenericNotifyTake', 'ss_kernel_notify_take_until'):
