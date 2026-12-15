@@ -3444,6 +3444,7 @@ def run_options(parser, submit=False):
     parser.add_argument('--ddr-restore', type=Path, default=CACHE/'build/a733-ddr-restore')
     parser.add_argument('--training-dir', type=Path, default=CACHE/'ddr-records')
     parser.add_argument('--process-record',type=Path,help=argparse.SUPPRESS)
+    parser.add_argument('--image-store',type=Path,help=argparse.SUPPRESS)   # the daemon's queue image store (runner_command)
 
 
 def main(argv=None):
@@ -3456,7 +3457,6 @@ def main(argv=None):
     run_options(run)
     run.add_argument('--session-revision', help=argparse.SUPPRESS)
     run.add_argument('--evidence',type=Path)
-    run.add_argument('--image-store',type=Path,help=argparse.SUPPRESS)
     check = commands.add_parser('check')
     run_options(check)
     check.set_defaults(kind='probe')
