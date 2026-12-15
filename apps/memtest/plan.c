@@ -95,7 +95,8 @@ enum memtest_refusal memtest_admit(const struct memtest_geometry *g, const struc
         return MEMTEST_REFUSE_GROUPING;
     if (!MEMTEST_CLEAR_OF_K(c->seed)) return MEMTEST_REFUSE_SEED;
     if (!c->budget_ticks) return MEMTEST_REFUSE_BUDGET;
-    plan->budget_ticks = c->budget_ticks < MEMTEST_BUDGET_LIMIT ? c->budget_ticks : MEMTEST_BUDGET_LIMIT;
+    /* The budget is the host's choice of how long to test; the image has no run length to clamp it to. */
+    plan->budget_ticks = c->budget_ticks;
     /* DC ZVA must be permitted (DZP clear) and zero exactly one 64-byte line. */
     if ((f->dczid & 0x1fu) != 4u) return MEMTEST_REFUSE_DCZID;
     /* The march's eviction rule streams 256 MiB through at most 8 MiB. */

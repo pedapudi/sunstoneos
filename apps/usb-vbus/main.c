@@ -20,7 +20,7 @@ struct report {
     uint64_t inherited_apbs1,inherited_bgr,inherited_xo,inherited_ctrl,inherited_status,inherited_lines;
 };
 #define OUT ((volatile struct report *)(uintptr_t)0x42000100)
-SUNSTONE_PROBE_IMAGE(0x42000100,sizeof(struct report),0,0,20);
+SUNSTONE_PROBE_IMAGE(0x42000100,sizeof(struct report),0,0);
 #define PIO UINT32_C(0x07025000)
 #define TWI UINT32_C(0x07084000)
 #define BGR UINT32_C(0x0701019c)

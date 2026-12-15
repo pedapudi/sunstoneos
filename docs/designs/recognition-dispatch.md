@@ -99,6 +99,6 @@ The regression bound is the modeled result rounded up to 10 ms. The A55 breakdow
 
 1. Recognize the bench recording on a board with the GPU build, with text and CRCs equal to the host and the dispatch record showing every placed call on the GPU.
 2. Show that an EL0 store into `0x46C00000`–`0x47000000` faults and that the check in `mimus_board_pins` passes, and that INTID 95 arrives on the recognition core for every job.
-3. Inject a hang (RESET, `board_fail` and a watchdog reset) and a LOST, check the loader's model hashes after each, and run one hour resident without a stop in watchdog renewal.
+3. Inject a hang (RESET, `board_fail` and a watchdog reset) and a LOST, check the loader's model hashes after each, and run resident for the serving run's length ([all-services](../../apps/all-services/README.md#how-long-a-run-is)) without a stop in watchdog renewal.
 4. Replace the table's seeds with the measured CPU and GPU rates per shape at each admitted clock.
 5. Obtain the performance design panel's acceptance of the restated regression bound.

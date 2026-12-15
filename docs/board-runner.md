@@ -226,12 +226,15 @@ as returning entry. Cold card boot retains stage 2's static-OFF contract.
 ([Wi-Fi credentials](wifi-credentials.md)). The password never enters the queue:
 
 - `submit` loads the file to compute its fingerprint and refuses a missing file or a file with unsafe modes before it
-  creates an entry. The entry, `state.json`, the ledger line and the command line of the runner carry only
-  `wifi: {name, fingerprint}`.
+  creates an entry. The entry and `state.json` carry the name as the runner's input (`options.wifi`) and the record
+  `wifi: {fingerprint}`; the runner's command line carries the name and the fingerprint. These are the queue's private
+  files. The fingerprint is the first 8 bytes of HMAC-SHA256 of the PMK under a fixed label, so it identifies the
+  stored network and password, not the name, and does not reveal either.
 - When the daemon claims the entry, and again in the runner process before any device work, it reads the file from
   `~/.config/sunstoneos/wifi`. A missing file, a directory that is not mode 0700, a file that is not a plain mode 0600
   file owned by the user, or a fingerprint that differs from the submitted one refuses the run as
-  `refused-before-launch` with the reason. The result carries `wifi: {name, fingerprint}`.
+  `refused-before-launch` with the reason. The run's evidence (its result, its records and the ledger line) carries
+  `wifi: {fingerprint}` only; a refusal's text names the file as "for the --wifi name", never by its path.
 - The image must link `os_wifi_card_load`, the loader of the card's network files; any other image is refused before
   device access.
 - The bench volume reserves `/sunstone/wifi/network` as 260 zero bytes (`CARD_FILE_BYTES`: the 256-byte record and the
@@ -331,6 +334,14 @@ back an output.
 Each entry names two Git commits. The daemon commit owns the physical board.
 The submitted commit owns the application formats. A queued entry
 uses detached copies of those commits even if either working branch moves.
+
+The copies are a few fixed checkouts in the queue's `sources` directory, one per concurrent user, each moved in place
+to the commit it needs (`tools/board_revisions.py`): `daemon` (the daemon and its runners, moved only when the daemon is
+idle and follows main), `submit` (a submission's admission, held by one submission at a time) and `run-PORT` (the
+entry a port runs, moved at the claim, when the port runs nothing). A move writes only the files that differ between
+the two commits. Each checkout must be exactly its commit with no change, ignored files included, before and after a
+move, or the run is refused; nothing deletes files there. A finished entry keeps no source copy: its result names the
+submitted commit, from which a checkout can be made again.
 
 | Source used by the runner | Files and reason |
 | --- | --- |

@@ -53,7 +53,12 @@ USB = struct.Struct('<2Q12I')
 ROW = struct.Struct('<4I3H2B3I3I3I2H2I2H3I2HI2B5h2H')
 PARTS = (HEAD, *(WORKER,) * len(WORKERS), NPU, HFP, GPU, DMA, CAPTURE, STORAGE, WIFI, USB)
 ROW_OFFSET = sum(p.size for p in PARTS)
-SIZE = ROW_OFFSET + ROWS * ROW.size + OCTAVES * SUB * 4 + len(LOG2) * LOG2_BINS * 4
+# Version 1 ends after the histograms; version 2 adds the pool snapshots (result.h SNAPSHOTS).
+SIZE_V1 = ROW_OFFSET + ROWS * ROW.size + OCTAVES * SUB * 4 + len(LOG2) * LOG2_BINS * 4
+SNAPSHOTS = 64
+SNAPSHOT = struct.Struct('<2I4Q2I')
+POOLS = ('ledger_bytes', 'ledger_meta_bytes', 'heap_bytes', 'c_heap_bytes', 'tasks', 'deadline_owners', 'files')
+SIZE = SIZE_V1 + 8 + SNAPSHOTS * SNAPSHOT.size
 # The low byte of a worker's failure detail (main.c fail calls); higher bits carry the call's own status.
 DETAILS = {1: 'setup', 2: 'controller or registration', 3: 'connect or lease', 4: 'submit, encryption or rate',
            5: 'collect, bond or registration refused', 6: 'connected or fault record', 7: 'audio event or close',
@@ -98,8 +103,31 @@ def log2_summary(bins):
             'p999_ms_at_most': edge(0.999), 'bins': {('%dus' % (1 << i)): c for i, c in enumerate(bins) if c}}
 
 
+def pool_trend(snapshots):
+    """The leak check over the steady window, the second half of the run: each pool's count in the window's last third
+    against its first third. With a steady load a pool's count moves inside one band, so it is called climbing only when
+    every count of the last third is above every count of the first: a leak raises the band's floor. For a count that
+    only fluctuates, that ordering of k samples after k others has odds 1 in C(2k, k) (1 in 12,870 at k = 8); a count
+    that does not change at all never climbs. A window under 15 snapshots (k under 5, odds 1 in 252) is too short."""
+    if not snapshots:
+        return {'verdict': 'no snapshots'}
+    end = snapshots[-1]['t_s']
+    window = [s for s in snapshots if s['t_s'] >= end / 2]
+    k = len(window) // 3
+    if k < 5:
+        return {'verdict': 'window too short', 'window_snapshots': len(window)}
+    early, late = window[:k], window[-k:]
+    pools = {}
+    for name in POOLS:
+        first_max, last_min = max(s[name] for s in early), min(s[name] for s in late)
+        pools[name] = {'first_max': first_max, 'last_min': last_min,
+                       'verdict': 'climbing' if last_min > first_max else 'steady'}
+    return {'window_s': [window[0]['t_s'], end], 'per_third': k, 'pools': pools,
+            'verdict': 'climbing' if any(p['verdict'] == 'climbing' for p in pools.values()) else 'steady'}
+
+
 def decode(payload):
-    if len(payload) != SIZE:
+    if len(payload) not in (SIZE, SIZE_V1):
         raise ValueError('all-services result is %d bytes, not %d' % (len(payload), SIZE))
     at, parts = 0, []
     for part in PARTS:
@@ -109,8 +137,8 @@ def decode(payload):
     (tag, version, status, end_reason, _, main_core, capture_frames, rows, loop_gap, _, begin, end,
      elapsed, thermal_samples, level_max, throttled_samples) = head[:16]
     level_seconds, temp_max, clock = head[16:19], head[19:24], head[25]
-    if tag != TAG or version != 1:
-        raise ValueError('all-services tag %#x version %d' % (tag, version))
+    if tag != TAG or (version, len(payload)) not in ((1, SIZE_V1), (2, SIZE)):
+        raise ValueError('all-services tag %#x version %d, %d bytes' % (tag, version, len(payload)))
     workers = {}
     for name, (state, detail, failed_at) in zip(WORKERS, parts[1:1 + len(WORKERS)]):
         entry = {'state': STATES[state] if state < len(STATES) else state}
@@ -187,13 +215,29 @@ def decode(payload):
             'throttled': throttled, 'max_celsius': [t / 10 for t in r[32:37]], 'usb_reads': r[37],
             'usb_frames': r[38]})
     result['rows'] = table
+    if version >= 2:
+        count, period = struct.unpack_from('<2I', payload, SIZE_V1)
+        if count > SNAPSHOTS:
+            raise ValueError('all-services holds %d pool snapshots, more than %d' % (count, SNAPSHOTS))
+        snapshots = []
+        for i in range(count):
+            at, tasks, ledger, meta, heap, c_heap, owners, files = SNAPSHOT.unpack_from(
+                payload, SIZE_V1 + 8 + i * SNAPSHOT.size)
+            snapshots.append({'t_s': at, 'ledger_bytes': ledger, 'ledger_meta_bytes': meta, 'heap_bytes': heap,
+                              'c_heap_bytes': c_heap, 'tasks': tasks, 'deadline_owners': owners, 'files': files})
+        result['pools'] = {'snapshot_seconds': period, 'snapshots': snapshots, 'trend': pool_trend(snapshots)}
     result['passed'] = status == 0
     return result
 
 
 def failures(result):
-    return [] if result.get('passed') else ['workers failed: %s' % ', '.join(
+    found = [] if result.get('passed') else ['workers failed: %s' % ', '.join(
         '%s (%s)' % (name, result['workers'][name].get('detail_name')) for name in result.get('failed', ()))]
+    trend = result.get('pools', {}).get('trend', {})
+    if trend.get('verdict') == 'climbing':
+        found.append('pools climbing over the steady window: %s' % ', '.join(
+            name for name, pool in trend['pools'].items() if pool['verdict'] == 'climbing'))
+    return found
 
 
 def config(args):

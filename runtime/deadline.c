@@ -106,6 +106,14 @@ static int bind(unsigned own_index)
     return 1;
 }
 int sunstone_deadline_register(void){return bind(0);}
+/* The slots that hold an owner. A slot is never given back while its task lives (include/sunstone_deadline.h), so the
+ * count grows with each task that registers: a long run's leak check reads it (apps/os/pools.c). */
+unsigned sunstone_deadline_owners(void)
+{
+    unsigned owners=0;
+    for(unsigned i=0;i<DEADLINE_SLOTS;++i)owners+=atomic_load_explicit(&slots[i].owner,memory_order_relaxed)!=NULL;
+    return owners;
+}
 int sunstone_deadline_registered(void){TaskHandle_t self;return own(&self)!=NULL;}
 int sunstone_deadline_register_index(unsigned index)
 {

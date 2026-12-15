@@ -323,7 +323,9 @@ static void application_files(void)
     assert(!ss_file_stat("/count", &size, &directory) && size == 1 && !directory);
     char c = 0;
     fd = ss_file_open("/count", SS_FILE_READ);
-    assert(fd >= 0 && ss_file_read(fd, 0, &c, 1) == 1 && c == '7' && !ss_file_close(fd));
+    /* The open handle count (the leak check's, apps/os/pools.c) holds it until its close. */
+    assert(fd >= 0 && os_storage_open_files() == 1);
+    assert(ss_file_read(fd, 0, &c, 1) == 1 && c == '7' && !ss_file_close(fd) && !os_storage_open_files());
     assert(!ss_file_remove("/count"));
 }
 

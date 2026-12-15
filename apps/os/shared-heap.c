@@ -17,6 +17,16 @@ struct span {
     struct block first;
 };
 static struct span *spans;
+/* Bytes in allocated blocks, under the critical section that guards the block lists: a long run's leak check reads it
+ * (apps/os/pools.c), because a leaked block inside a span the heap keeps shows in no ledger count. */
+static size_t in_use;
+size_t os_heap_in_use(void)
+{
+    taskENTER_CRITICAL();
+    const size_t bytes = in_use;
+    taskEXIT_CRITICAL();
+    return bytes;
+}
 
 static void *take(struct block *block, size_t bytes)
 {
@@ -42,6 +52,7 @@ void *pvPortMalloc(size_t bytes)
         for (struct block *b = &s->first; b; b = b->next)
             if (b->free && b->bytes >= bytes) {
                 void *result = take(b, bytes);
+                in_use += b->bytes;
                 taskEXIT_CRITICAL();
                 return result;
             }
@@ -56,6 +67,7 @@ void *pvPortMalloc(size_t bytes)
     taskENTER_CRITICAL();
     s->next = spans;
     spans = s;
+    in_use += s->first.bytes;
     taskEXIT_CRITICAL();
     return result;
 }
@@ -74,6 +86,7 @@ void vPortFree(void *pointer)
     struct block *block = (struct block *)pointer - 1;
     struct span *span = block->span;
     taskENTER_CRITICAL();
+    in_use -= block->bytes;
     block->free = 1;
     if (block->next && block->next->free) join_next(block);
     if (block->previous && block->previous->free) join_next(block->previous);

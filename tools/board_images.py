@@ -503,7 +503,9 @@ def prepare(args, info, live, out):
     if npu_on_required(info):
         validate_npu_on(live.get('words', {}))
     if info.get('native_probe'):
-        return load('prepare_native_probe', ROOT/'tools/board_probe.py').prepare(args.image,info['native_probe'],args.input,out)
+        # The probe has no run length of its own: the runner waits its own limit (--run-seconds, tools/board.py run_limit).
+        return dict(load('prepare_native_probe', ROOT/'tools/board_probe.py').prepare(args.image,info['native_probe'],args.input,out),
+                    run_seconds=args.run_seconds)
     if info.get('card_fel_recovery'):
         return load('prepare_card_fel_recovery', ROOT/'tools/card_recovery.py').prepare(info['card_fel_recovery'],args.input,out)
     if args.kind == 'probe':

@@ -76,7 +76,6 @@ class Model:
         hook_addresses(self.u, {self.image.address(name)}, lambda *_: hook())
 
     def bind(self):
-        self.put('sunstone_probe_deadline', self.time + 20 * 24_000_000)
         self.put('owner', 1)
         self.u.mem_write(self.image.address('sunstone_probe_input'), self.frame)
         self.u.mem_write(0x42004000 + 5 * 8, struct.pack('<Q', 1))  # Probe session lease.

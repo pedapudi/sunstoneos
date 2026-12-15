@@ -63,15 +63,19 @@ def wifi_module():
 def load_wifi(name, fingerprint=None):
     """The stored credential NAME, after its directory and file modes pass and, when given, its fingerprint matches.
 
-    The refusal text names the credential and the fingerprints, never a value."""
+    A refusal becomes a run's first failure, which is evidence, so its text carries the fingerprints and the reason but
+    neither a value nor the name: the file's path, which holds the name, reads as 'for the --wifi name'."""
     wifi = wifi_module()
     try:
         entry = wifi.load(name)
     except wifi.CredentialError as error:
-        raise ValueError('Wi-Fi credential %r refused: %s' % (name, error)) from None
+        reason = str(error)
+        if isinstance(name, str) and wifi.NAME.fullmatch(name):
+            reason = reason.replace(str(wifi.file_path(name)), 'for the --wifi name')
+        raise ValueError('Wi-Fi credential refused: %s' % reason) from None
     now = wifi.fingerprint(entry['pmk'])
     require(fingerprint is None or now == fingerprint,
-            'Wi-Fi credential %r changed since submit (fingerprint %s then, %s now); resubmit the run.' % (name, fingerprint, now))
+            'Wi-Fi credential changed since submit (fingerprint %s then, %s now); resubmit the run.' % (fingerprint, now))
     return entry
 
 
@@ -1871,6 +1875,9 @@ BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wai
 # only delays the reclaim of a run that stalls while its OS stays healthy; an OS that hangs is reset by WDT0 regardless. A
 # run of a length its caller chooses (an interactive login, tools/sunstone.py) passes its own.
 RUN_SECONDS = 180
+# The fixed source checkouts of the queue's store (tools/board_revisions.py): the daemon's, and the one a submission's
+# admission uses; each port's runner has 'run-PORT'.
+DAEMON_SOURCE, SUBMIT_SOURCE = 'daemon', 'submit'
 # --usb0-run's hang step and the request it sends (apps/usb0-hold/main.c USB0_HOLD_STALL).
 STALL_STEP, USB0_HOLD_STALL = '@stall', 0x10
 
@@ -2153,8 +2160,9 @@ def run_image(args, backend=Live, guard=None):
     try:
         if getattr(args, 'wifi', None):
             # Read the user's file here, in this process, before any other work: a missing file, a bad mode or a changed
-            # fingerprint refuses the run before the device is touched. The result carries the name and fingerprint only.
-            result['wifi'] = {'name': args.wifi, 'fingerprint': getattr(args, 'wifi_fingerprint', None)}
+            # fingerprint refuses the run before the device is touched. The result is evidence and carries the fingerprint
+            # only (tools/wifi-credential.py fingerprint: a hash of the PMK, not of the name).
+            result['wifi'] = {'fingerprint': getattr(args, 'wifi_fingerprint', None)}
             entry = load_wifi(args.wifi, result['wifi']['fingerprint'])
             result['wifi']['fingerprint'] = wifi_module().fingerprint(entry['pmk'])
             credential = bytearray(wifi_module().card_file(entry))
@@ -2713,7 +2721,7 @@ class Queue:
         """Record the content of every policy path at REVISION that differs from the daemon's policy."""
         record = self.root/'daemon.json'
         policy = (revisions.snapshot(self.revision_store, Path(json.loads(record.read_text())['root']),
-                                     json.loads(record.read_text())['started_revision'])
+                                     json.loads(record.read_text())['started_revision'], DAEMON_SOURCE)
                   if record.is_file() else ROOT)
         revision = revisions.head(ROOT, revision)
         # Only files the branch itself changed. A difference inherited from an older main is not a reviewed change;
@@ -2749,11 +2757,11 @@ class Queue:
                 require(running.get('session_protocol') == 1,
                         'The daemon at %s predates frozen branch sessions. The coordinator must install the runner '
                         'and start it once while idle.' % running.get('started_revision', 'unknown'))
-                policy = revisions.snapshot(self.revision_store, Path(running['root']), running['started_revision'])
+                policy = revisions.snapshot(self.revision_store, Path(running['root']), running['started_revision'], DAEMON_SOURCE)
             else:
                 # An offline queue has no daemon yet. Its first daemon rechecks the policy at claim.
                 ref = 'refs/heads/main' if self.root == CACHE/'board-queue' else 'HEAD'
-                policy = revisions.snapshot(self.revision_store, ROOT, revisions.head(ROOT, ref))
+                policy = revisions.snapshot(self.revision_store, ROOT, revisions.head(ROOT, ref), DAEMON_SOURCE)
             if policy != ROOT:
                 if source != ROOT:
                     revisions.require_policy(policy, ROOT, working_files=True)
@@ -2763,7 +2771,12 @@ class Queue:
                 os.execve(sys.executable, command, dict(os.environ, SUNSTONE_BOARD_ADMISSION_FD=str(lock.fileno())))
             revisions.require_policy(policy, source, working_files=True, approved=self.policy_approvals())
             revision = revisions.head(source)
-            tree = revisions.snapshot(self.revision_store, source, revision)
+            # One submission checkout, held for the whole admission: submissions take their turn on it. The entry's
+            # options name it only until the claim moves them to the port's checkout.
+            self.revision_store.mkdir(parents=True, exist_ok=True)
+            held = (self.revision_store/(SUBMIT_SOURCE+'-use.lock')).open('a')
+            fcntl.flock(held, fcntl.LOCK_EX)
+            tree = revisions.snapshot(self.revision_store, source, revision, SUBMIT_SOURCE)
             revisions.require_policy(policy, tree, approved=self.policy_approvals())
             if args.decoder:
                 path = args.decoder.resolve()
@@ -2778,7 +2791,10 @@ class Queue:
                     args.reference = str(Path(path).relative_to(source)) + mark + anchor
             args.host_tree = tree
             args.session_revision = revision
-            yield
+            try:
+                yield
+            finally:
+                held.close()
 
     def submit(self, args):
         require(re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', args.worker), 'Invalid worker name.')
@@ -2787,8 +2803,10 @@ class Queue:
         check_wifi_stage(args)
         wifi = None
         if getattr(args, 'wifi', None):
-            # Only the name and the fingerprint are recorded; the value stays in the user's config directory.
-            wifi = {'name': args.wifi, 'fingerprint': wifi_module().fingerprint(load_wifi(args.wifi)['pmk'])}
+            # The job's record carries the fingerprint only. The name is the runner's input and stays in options['wifi'],
+            # the private queue entry and the runner's command line; it never enters the run's evidence. The value stays
+            # in the user's config directory.
+            wifi = {'fingerprint': wifi_module().fingerprint(load_wifi(args.wifi)['pmk'])}
         identifier = f'{time.time_ns()}-{uuid.uuid4().hex[:8]}'
         directory = self.root/'entries'/identifier
         directory.mkdir(parents=True, exist_ok=False)
@@ -2826,7 +2844,7 @@ class Queue:
         if getattr(args, 'decoder_origin', None):
             options['decoder_origin'] = str(args.decoder_origin)
         if wifi:
-            options['wifi'], options['wifi_fingerprint'] = wifi['name'], wifi['fingerprint']
+            options['wifi'], options['wifi_fingerprint'] = args.wifi, wifi['fingerprint']
         options['input'] = []
         for i,path in enumerate(args.input):
             # Each input keeps its name under /input on the bench volume (application_inputs).
@@ -2882,8 +2900,13 @@ class Queue:
                 return None
             if job.get('session_revision'):
                 try:
-                    tree = revisions.snapshot(self.revision_store, ROOT, job['session_revision'])
+                    # The port runs nothing now, so its checkout moves to this entry's commit in place.
+                    tree = revisions.snapshot(self.revision_store, ROOT, job['session_revision'], 'run-'+port)
                     revisions.require_policy(ROOT, tree, approved=self.policy_approvals())
+                    submitted = job['options'].get('host_tree')
+                    origin = job['options'].get('decoder_origin')
+                    if submitted and origin and Path(origin).is_relative_to(submitted):
+                        job['options']['decoder_origin'] = str(tree/Path(origin).relative_to(submitted))
                     job['options']['host_tree'] = str(tree)
                     job['options']['session_revision'] = job['session_revision']
                 except (ValueError, OSError) as error:
@@ -2894,7 +2917,7 @@ class Queue:
                 return None
             if job.get('wifi'):
                 try:
-                    load_wifi(job['wifi']['name'], job['wifi']['fingerprint'])
+                    load_wifi(job['options']['wifi'], job['wifi']['fingerprint'])
                 except ValueError as error:
                     self.refused(state, job, str(error))
                     return None
@@ -3145,7 +3168,7 @@ class Queue:
 
     @staticmethod
     def runner_command(job, port):
-        """The runner process for a claimed job. A Wi-Fi credential appears as its name and fingerprint only."""
+        """The runner process for a claimed job. A Wi-Fi credential appears as its name (the input) and fingerprint only."""
         command = [str(PYTHON),'-B',str(ROOT/'tools/board.py'),'run',job['image'],'--port',port,
                    '--evidence',str(Path(job['directory'])/'run'),
                    '--process-record',str(Path(job['directory'])/'runner-process.json'),
@@ -3163,7 +3186,8 @@ class Queue:
         return command
 
     def exec_revision(self, source, revision, once, daemon_lock, admission_lock, follow_main, previous=None):
-        tree = revisions.snapshot(self.revision_store, source, revision)
+        # The daemon is idle and holds the admission lock exclusively here, so nothing runs from its checkout while it moves.
+        tree = revisions.snapshot(self.revision_store, source, revision, DAEMON_SOURCE)
         for lock in (daemon_lock, admission_lock):
             os.set_inheritable(lock.fileno(), True)
         env = dict(os.environ, SUNSTONE_BOARD_SERVE=json.dumps({
@@ -3329,8 +3353,9 @@ def input_argument(text):
 
 
 def run_limit(plan):
-    """How long the runner lets a launched run take before it reclaims or waits out the board: the OS plan's own limit
-    (--run-seconds), or the compiled length that a probe image's watchdog marker names."""
+    """How long the runner lets a launched run take before it reclaims or waits out the board: the runner's limit
+    (--run-seconds) for an OS image or a native probe, neither of which has a length of its own; a raw probe's or the
+    card recovery gate's watchdog marker still names one."""
     return plan['run_seconds'] if 'run_seconds' in plan else plan['watchdog']['seconds']
 
 
@@ -3405,7 +3430,7 @@ def run_options(parser, submit=False):
     parser.add_argument('--input', action='append', type=input_argument, default=[], metavar='[NAME=]PATH',
                         help='A file the application reads as /input/NAME on the bench volume (NAME defaults to the file\'s name). Repeatable.')
     parser.add_argument('--wifi', metavar='NAME', help='Give the run the Wi-Fi network NAME (created by tools/wifi-credential.py) as /sunstone/wifi/network '
-                        'on the bench volume (a fixed path: the name never enters the volume). The job records the name and the credential fingerprint; the daemon reads the file at '
+                        'on the bench volume (a fixed path: the name never enters the volume). The run records carry the credential fingerprint only; the name stays in the private queue entry, and the daemon reads the file at '
                         'launch and writes it into the volume from memory.')
     parser.add_argument('--wifi-fingerprint', help=argparse.SUPPRESS)
     parser.add_argument('--fel', type=Path, default=state.FEL)

@@ -49,9 +49,9 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
         text += f'.type {name},%function\n{name}: ret\n.size {name},.-{name}\n'
     text += '.section .rodata,"a"\n.global sunstone_probe_marker\n.type sunstone_probe_marker,%object\n'
     text += 'sunstone_probe_marker:\n.quad ' + ','.join(str(v) for v in
-        (probe.MAGIC, 1, 112, 0xb1, 20, probe.LAUNCH, 128, probe.RECEIPT, 128,
+        (probe.MAGIC, 2, 104, 0xb1, probe.LAUNCH, 128, probe.RECEIPT, 128,
          'sunstone_probe_payload' if bss_payload else 0x42000100, 4096 if bss_payload else 256,
-         pool[0] if pool_input else 0, 16 if pool_input else 0, flags)) + '\n.size sunstone_probe_marker,112\n'
+         pool[0] if pool_input else 0, 16 if pool_input else 0, flags)) + '\n.size sunstone_probe_marker,104\n'
     if bss_payload:
         # A payload in the startup-cleared .bss, as apps/sd-backup-probe links it.
         text += '.section .bss,"aw",%nobits\n.global sunstone_probe_payload,__bss_start,__bss_end\n__bss_start:\n'

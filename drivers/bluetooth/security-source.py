@@ -18,6 +18,11 @@ def function(text,name):
     return text[start:cursor]+'\n'
 
 
+def write(path,text):
+    """Write only a changed file, so a configure of an unchanged tree recompiles nothing."""
+    if not path.is_file() or path.read_text()!=text:path.write_text(text)
+
+
 def prepare(source,output):
     record=json.loads(Path(__file__).with_suffix('.json').read_text());source=Path(source);output=Path(output);output.mkdir(parents=True,exist_ok=True)
     raw={}
@@ -39,11 +44,11 @@ def prepare(source,output):
             text = text.replace(declaration, '#define key_pool (bt_security_key_pool())')
             text = text.replace('ARRAY_SIZE(key_pool)', 'bt_security_key_count()')
             text = text.replace('int i;', 'unsigned i;')
-        (output/('zephyr-'+name+'.c')).write_text('#include "bt_security_port.h"\n'+text)
+        write((output/('zephyr-'+name+'.c')),'#include "bt_security_port.h"\n'+text)
     text=raw['subsys/bluetooth/host/classic/br.c']
     # Its blocking key-size query is supplied by the actual earlier tagged
     # completion; keep the upstream security-level decision itself unchanged.
-    (output/'zephyr-security-level.c').write_text('#include "bt_security_port.h"\n'+text[:text.index('#include')]+function(text,'bt_br_update_sec_level'))
+    write((output/'zephyr-security-level.c'),'#include "bt_security_port.h"\n'+text[:text.index('#include')]+function(text,'bt_br_update_sec_level'))
     text=raw['include/zephyr/bluetooth/hci_types.h'];ssp=raw['subsys/bluetooth/host/classic/ssp.c']
     names=sorted(set(re.findall(r'struct (bt_hci_(?:cp|evt)_[a-z_]+)',ssp)))
     chunks=[text[:text.index('#ifndef')],'#pragma once\n']
@@ -63,9 +68,9 @@ def prepare(source,output):
     identifiers.add("BT_HCI_ENCRYPTION_ON_BR_AES_CCM")
     for name in sorted(identifiers):define(name)
     chunks += [value+'\n' for value in definitions.values()]
-    (output/'zephyr-security-wire.h').write_text('\n'.join(chunks))
-    (output/'LICENSE').write_text(raw['LICENSE'])
-    (output/'security-inputs.json').write_text(json.dumps(record,indent=2)+'\n')
+    write((output/'zephyr-security-wire.h'),'\n'.join(chunks))
+    write((output/'LICENSE'),raw['LICENSE'])
+    write((output/'security-inputs.json'),json.dumps(record,indent=2)+'\n')
 
 
 if __name__=='__main__':

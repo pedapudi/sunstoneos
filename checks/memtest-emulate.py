@@ -691,14 +691,13 @@ def renewal(elf):
     m = machine.Machine(elf, step=0)
     start = m.address('monitor_sync')
     # Find the linked return instruction rather than assuming the legacy
-    # handler's byte count; probe renewal adds deadline and WDT checks.
+    # handler's byte count; probe renewal adds the WDT mode check.
     returns=[start+i for i in range(0,512,4) if m.read(start+i,4)==0xd69f03e0]
     assert returns
     eret=returns[0]
-    if 'sunstone_probe_deadline' in m.e.symbols:
+    if 'sunstone_probe_watchdog_lost' in m.e.symbols:
         m.map(0x02050000,4096)
         m.write(0x02050014,0xb1,4)
-        m.write(m.address('sunstone_probe_deadline'),30*TICK)
     m.sys[(3, 6, 5, 2, 0)] = 0x17 << 26
     m.now = 5 * TICK
     m.uc.reg_write(UC_ARM64_REG_SP, 0x43ff0000)

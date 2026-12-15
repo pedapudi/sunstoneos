@@ -36,8 +36,8 @@ tools/wifi-credential.py selftest       # PBKDF2 against the IEEE 802.11i test v
 
 ## Use a network in a run
 
-An agent submits with `--wifi NAME` ([board runner](board-runner.md#deliver-a-wi-fi-credential)). The job records the
-name and the fingerprint. The daemon reads the file when the run starts, so changing the password with `add` after a
+An agent submits with `--wifi NAME` ([board runner](board-runner.md#deliver-a-wi-fi-credential)). The run's
+evidence records the fingerprint only, so the name stays out of results, ledgers and anything committed from them. The daemon reads the file when the run starts, so changing the password with `add` after a
 submission refuses that run; the submitter then resubmits.
 
 ## What the OS does with it

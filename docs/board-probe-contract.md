@@ -36,13 +36,14 @@ A small image can publish a fixed result record in the conventional result area:
 
 ```c
 #include "sunstone_probe.h"
-SUNSTONE_PROBE_IMAGE(0x42000100, 256, 0, 0, 20);
+SUNSTONE_PROBE_IMAGE(0x42000100, 256, 0, 0);
 ```
 
-The arguments are payload address, payload capacity, input address, input bytes
-and maximum session seconds. The maximum is 600 seconds. This example declares
-no input and a 256-byte payload. Use a shorter application work budget so that
-startup and cleanup finish before the absolute session deadline.
+The arguments are payload address, payload capacity, input address and input
+bytes. This example declares no input and a 256-byte payload. A probe has no run
+length: it runs until it completes, or until it stops reporting progress and
+WDT0 resets the board. How long the runner waits for it is the runner's limit
+(`--run-seconds`), not the image's.
 
 The host requires a strong `sunstone_probe_input` object for nonempty input,
 matching the marker's address and size in writable, non-executable image RAM.
@@ -70,7 +71,7 @@ At EL3, call `sunstone_probe_begin()` before invalidating or cleaning the cache
 hierarchy. The supplied monitor entry does this before its first cache operation.
 Entry requires CPU0 at EL3 with EL3 translation and caches disabled, a valid
 session, matching input checksum and the exact host-armed WDT0 mode/configuration.
-It retains the full nonce and absolute deadline outside EL1's BSS.
+It retains the full nonce outside EL1's BSS.
 
 The default EL3 owner normalizes all seven secondary CPUs to acknowledged
 static OFF before whole-hierarchy cache maintenance. Preflight checks identify
@@ -79,8 +80,11 @@ zero operating-mode policy and clear software-start requests. It rejects active
 cores before any policy write. Each dynamic policy becomes zero with DSB SY;
 the owner waits for PWSR dynamic-disable acknowledgment and actual OFF before
 verifying PWPR. It then sets only that core's GIC wake-disable bit. One 100 ms
-deadline, capped by the session deadline, and a 65,536-sample limit bound the
-entire acquisition. The inherited policy and core appear in the `PROBE_POLICY`
+deadline and a 65,536-sample limit bound the entire acquisition. The bound has
+a hardware reason: a PPU completes OFF microseconds after an in-flight
+transition drains, so a wait of 100 ms is a PPU that will not acknowledge, and
+the fault names its register where a WDT0 reset would not; the sample limit
+covers a counter that does not advance. The inherited policy and core appear in the `PROBE_POLICY`
 RTC breadcrumb before mutation. With FAULT clear, ELR marker `0x50505531`
 identifies a retained summary: ESR bits 1–7 identify inherited dynamic-OFF
 policies, and FAR bits 1–7 identify completed static-OFF acquisitions. The other
@@ -112,8 +116,10 @@ reset camera, audio or other blocks without their ownership and drain proof.
 Call `sunstone_probe_progress()` at bounded points of completed work. EL1 uses
 SMC `0x734`; EL3 uses the library's direct helper. The common monitor preserves
 x1–x30 across renewal, including registers held by assembly memory-test loops.
-It restarts WDT0 only before the absolute deadline. A stalled producer or expired
-session stops renewal and leaves WDT0 armed. Feeding from an unrelated periodic
+It restarts WDT0 only while WDT0 still holds the host-armed mode (fault site 2
+otherwise). A stalled producer stops renewal and leaves WDT0 armed, which is
+the probe's only bound: the 16-second reset is how a stalled EL3 probe, with no
+other path back, reaches FEL. Feeding from an unrelated periodic
 interrupt would hide a stalled probe and violates the contract.
 
 WDT0 uses the existing 16-second RTC-clock mode. A probe must preserve that clock,
@@ -153,7 +159,7 @@ EL1 M/C/I must be clear on entry to the final EL3 epilogue.
 
 Only successful device cleanup, successful interrupt restoration and a final
 secondary-OFF check permit whole-hierarchy cache cleanup. The library then writes
-the receipt, verifies the deadline, disarms and reads back WDT0, records
+the receipt, disarms and reads back WDT0, records
 `RETURN_ROM` and executes the existing RVBAR `0x20` / RMR_EL3 `2` return sequence.
 A failed check parks with WDT0 armed. Inaccessible hardware still needs watchdog
 recovery; software timeouts alone cannot recover a stalled bus transaction.
@@ -162,8 +168,8 @@ recovery; software timeouts alone cannot recover a stalled bus transaction.
 
 | Record | Location and fields |
 | --- | --- |
-| Immutable marker | `sunstone_probe_marker`, 112 bytes: ABI version, watchdog, maximum seconds, session/receipt geometry, payload/input geometry and return capability. |
-| Host session | `0x42004000`, 128 bytes: full epoch, generation, lease, duration and input FNV-1a-64. The image SHA-256 words identify the host upload; native code does not recompute the ELF hash. |
+| Immutable marker | `sunstone_probe_marker`, 104 bytes: ABI version 2, watchdog, session/receipt geometry, payload/input geometry and return capability. |
+| Host session | `0x42004000`, 128 bytes, version 2: full epoch, generation, lease and input FNV-1a-64; no duration. The image SHA-256 words identify the host upload; native code does not recompute the ELF hash. |
 | Completion mailbox | `0x42004080`, 24 bytes: requested payload length, status and the completion sentinel. It cannot replace device or interrupt cleanup. |
 | EL3 receipt | `0x42000080`, 128 bytes: nonce, status, payload length/FNV-1a-64, cleanup flags, secondary mask, counters, WDT readback and final sentinel. |
 | RTC breadcrumbs | Existing `sunstone_crumb.h` layout: `PROBE_BEGIN`, `PROBE_PROGRESS`, `PROBE_CLEAN`, first fault and `RETURN_ROM`. |
@@ -202,8 +208,8 @@ cmake --build "$out/build" --target a733-memtest -j12
 
 Expected: JSON with `admitted: true`, `physical_access: false`, the watchdog and
 fresh session identities. Every command above is host-only. Input generation
-spends at most 18 seconds of the 20-second session on data/address/signature
-work, reserving startup and cleanup time. It establishes no physical authority
+gives the data/address/signature work an 18-second budget by default, the
+input's choice of how long to test; the image clamps it to nothing. It establishes no physical authority
 or residual acceptance. For later March runs, use `apps/memtest/check.py prepare`
 with the actual preceding run log and exclusions; its default work budget is
 also 18 seconds. Never reuse the initial input to erase a failed-run exclusion.

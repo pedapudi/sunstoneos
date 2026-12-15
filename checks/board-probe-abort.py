@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute the shared EL3 first-fault and deadline cutoff path without USB.
+"""Execute the shared EL3 first-fault path and the WDT0-mode cutoff without USB.
 
 The AArch64 fixture models MMIO and exception entry. It establishes ordering
 and recursive-fault suppression, not physical GPIO or reset behavior.
@@ -23,7 +23,7 @@ spec.loader.exec_module(machine)
 
 FIXTURE = r'''
 #include "sunstone_probe.h"
-SUNSTONE_PROBE_IMAGE(0x42000100,256,0,0,20);
+SUNSTONE_PROBE_IMAGE(0x42000100,256,0,0);
 volatile unsigned calls,recurse;
 void clean_data_cache(void) {}
 uint64_t sunstone_probe_quiesce(void) {return SUNSTONE_PROBE_READY;}
@@ -73,7 +73,7 @@ def main():
         (out/(image.stem+'-build.log')).write_bytes(result.stdout+result.stderr)
         if result.returncode:
             raise SystemExit(result.stderr.decode(errors='replace'))
-        for name in (('weak-default',) if not strong else ('fault', 'deadline', 'recursive', 'already-latched')):
+        for name in (('weak-default',) if not strong else ('fault', 'watchdog-lost', 'recursive', 'already-latched')):
             model = machine.Machine(image, step=1)
             model.sys.update(currentel=12, sctlr_el3=0, sctlr_el1=0)
             model.write(0x07025010, 0xa5a5a5a5, 4)
@@ -95,8 +95,8 @@ def main():
                 model.write(0x07090110, 0xfa030077, 4)
                 model.write(0x07090114, 0x1234, 4)
                 events.clear()
-            if name == 'deadline':
-                model.call('sunstone_probe_timeout', count=10000)
+            if name == 'watchdog-lost':
+                model.call('sunstone_probe_watchdog_lost', count=10000)
                 expected = (0xfa030002, 0, None, 0)
             else:
                 model.call('sunstone_probe_fault', 0x33, 0x44, 0x55, 0x66, count=10000)

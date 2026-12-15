@@ -56,7 +56,7 @@ ACCEPTED = {'by': 'model user', 'date': '2026-10-22', 'residuals': list(host.RES
 
 
 def good(**changes):
-    values = dict(sequence=1, mask=0x1f, seed=0x0123456789abcdef, budget_ticks=host.BUDGET_LIMIT,
+    values = dict(sequence=1, mask=0x1f, seed=0x0123456789abcdef, budget_ticks=20 * host.COUNTER_HZ,
                   slice_blocks=(32, 6144), excluded=())
     values.update(changes)
     return host.make_contract(**values)
@@ -287,9 +287,10 @@ def eviction_order(lib):
             'with_down_members_reversed': reversed_fewest}
 
 
-def budget_clamp(lib):
+def budget_as_given(lib):
+    # The contract's budget is taken as given: the image has no run length of its own to clamp it to.
     _, plan = host.admit(lib, good(budget_ticks=40 * host.COUNTER_HZ))
-    assert plan.budget_ticks == host.BUDGET_LIMIT
+    assert plan.budget_ticks == 40 * host.COUNTER_HZ
     _, plan = host.admit(lib, good(budget_ticks=5 * host.COUNTER_HZ))
     assert plan.budget_ticks == 5 * host.COUNTER_HZ
 
@@ -351,7 +352,7 @@ def main():
               'excluded_ranges': excluded_ranges(lib), 'dcache_bytes_a55_model': dcache_model(lib),
               'runs_for_march': runs_model(lib), 'eviction_order': eviction_order(lib),
               'upload_gate': upload_gate(lib), 'acceptance_refusals': acceptance_gate(lib)}
-    budget_clamp(lib)
+    budget_as_given(lib)
     harness.save(args.out / 'memtest-plan.json', result)
     print(json.dumps(result, indent=2))
 

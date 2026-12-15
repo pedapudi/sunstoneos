@@ -40,10 +40,11 @@
 struct sdp_input sunstone_probe_input __attribute__((section(".data.sdp_probe_input")));
 struct sdp_report sunstone_probe_payload;       /* the report is large (the captured sectors): it lives in image RAM, not at 0x42000100 */
 SUNSTONE_PROBE_IMAGE_FLAGS((uintptr_t)&sunstone_probe_payload, sizeof(struct sdp_report), (uintptr_t)&sunstone_probe_input,
-    sizeof(sunstone_probe_input), 90, SUNSTONE_PROBE_RETURNABLE | SUNSTONE_PROBE_STORAGE_READ_ONLY);
+    sizeof(sunstone_probe_input), SUNSTONE_PROBE_RETURNABLE | SUNSTONE_PROBE_STORAGE_READ_ONLY);
 #define REPORT ((volatile struct sdp_report *)&sunstone_probe_payload)
 
-/* Deadlines in microseconds after the start of kernel_main(); the session allows 20 s. */
+/* Deadlines in microseconds after the start of kernel_main(). These are the probe's own schedule (the marker has no
+ * run length); the whole-run LIFETIME and END bounds are not yet per-operation hardware bounds. */
 #define IDENTIFY_US 3000000u
 #define READ_US 200000u
 /* The plan window and the lifetime grow when the probe loads a file (setup sets them). */

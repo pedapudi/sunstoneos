@@ -8,15 +8,15 @@ set(smp_build "${CMAKE_CURRENT_BINARY_DIR}/freertos-smp")
 file(MAKE_DIRECTORY "${smp_build}")
 apply_build_patch("${smp_build}/port.c" "${smp_port}/port.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-c.patch")
-apply_build_patch("${smp_build}/portASM.S" "${smp_port}/portASM.S"
+apply_build_patch("${smp_build}/portASM-smp.S" "${smp_port}/portASM.S"
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-asm.patch")
 apply_build_patch("${smp_build}/portmacro.h" "${smp_port}/portmacro.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-macro.patch")
 # Exercise the scheduler used by the cached native SMP image, including
 # affinity-aware time slicing and publication of the selected task register.
-apply_build_patch("${smp_build}/tasks.c" "${FREERTOS_DIR}/tasks.c"
+apply_build_patch("${smp_build}/tasks-smp.c" "${FREERTOS_DIR}/tasks.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-tasks.patch")
-sunstone_scheduler_partitioned_prepare("${smp_build}" "${smp_build}/tasks.c")
+sunstone_scheduler_partitioned_prepare("${smp_build}" "${smp_build}/tasks-smp.c" "${smp_build}/portASM-smp.S")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${smp_port}/port.c" "${smp_port}/portASM.S" "${smp_port}/portmacro.h"
   "${FREERTOS_DIR}/tasks.c" patches/freertos-smp-tasks.patch

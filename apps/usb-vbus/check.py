@@ -91,7 +91,7 @@ if not a.init_only:
     spec=importlib.util.spec_from_file_location('vbus_machine',ROOT/'checks/memtest-machine.py')
     mm=importlib.util.module_from_spec(spec);spec.loader.exec_module(mm)
     fault_results=[]
-    for case in ('fault','timeout','invalid-EL1-complete','recursive','already-latched'):
+    for case in ('fault','watchdog-lost','invalid-EL1-complete','recursive','already-latched'):
         model=mm.Machine(a.image,step=1);model.sys.update(currentel=12,sctlr_el1=0)
         model.write(0x07025010,0xa5a5a5a5,4);model.write(0x07025004,0x330001,4)
         state={'writes':0,'recurse':False,'redirected':False}
@@ -109,7 +109,7 @@ if not a.init_only:
         sites=h.instruction_sites(model.e.parts,lambda word:word in (0xd503205f,0xd503207f))
         h.hook_addresses(model.uc,sites,lambda cpu,address,size,cookie:cpu.emu_stop())
         if case=='already-latched':model.write(0x07090110,0xfa030077,4)
-        if case=='timeout':model.call('sunstone_probe_timeout',count=10000);site=2
+        if case=='watchdog-lost':model.call('sunstone_probe_watchdog_lost',count=10000);site=2
         elif case=='invalid-EL1-complete':
             model.sys['currentel']=4
             model.call('sunstone_probe_complete',0,100000,count=10000)
@@ -123,7 +123,7 @@ if not a.init_only:
         if case=='recursive':assert state['redirected'] and model.read(0x07090114,4)==0x44
         fault_results.append(case)
     (a.evidence/'faults.json').write_text(json.dumps(fault_results,indent=2)+'\n')
-    print('PASS linked strong EL3 abort: fault, timeout, invalid EL1 completion, recursive fault, prior fault preservation')
+    print('PASS linked strong EL3 abort: fault, watchdog lost, invalid EL1 completion, recursive fault, prior fault preservation')
     # Serialize the exact native report layout and run the frozen payload decoder.
     spec=importlib.util.spec_from_file_location('vbus_decoder',ROOT/'apps/usb-vbus/decoder.py')
     decoder=importlib.util.module_from_spec(spec);spec.loader.exec_module(decoder)

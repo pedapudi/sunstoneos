@@ -131,6 +131,19 @@ enum ss_memory_status {
 };
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);
+/* How much of each OS-wide pool is in use now (apps/os/pools.c). Every service draws from these, so a leak anywhere
+ * shows here as a count that climbs while the load stays the same; apps/all-services records them over its run.
+ *   ledger_bytes: bytes the memory ledger's owners hold: applications, device buffers, the network, both heaps.
+ *   ledger_meta_bytes: the ledger's own entry storage, which grows with the most extents ever held at once.
+ *   heap_bytes: bytes in the kernel heap's allocated blocks (pvPortMalloc), which the ledger sees only as whole spans.
+ *   c_heap_bytes: bytes in the C library heap's allocated blocks (malloc), which the ledger sees only as 2 MiB growth.
+ *   tasks: tasks that exist. deadline_owners: deadline wait slots that hold an owner (never given back while the task
+ *   lives). files: open file and directory handles of the storage service. */
+struct ss_pool_usage {
+    uint64_t ledger_bytes, ledger_meta_bytes, heap_bytes, c_heap_bytes;
+    uint32_t tasks, deadline_owners, files, reserved;
+};
+void ss_pool_usage(struct ss_pool_usage *usage);
 /* One atomic store: this application's supervision record. */
 void ss_progress(void);
 /* Read-only 24 MHz system counter; cached startup grants EL0 access. The

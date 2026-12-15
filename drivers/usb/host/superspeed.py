@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Prepare a private pinned TinyUSB host tree with bounded SuperSpeed BOT and keyboard enumeration."""
-import argparse,hashlib,shutil,subprocess
+import argparse,hashlib,subprocess
 from pathlib import Path
 PINS={'class/hid/hid_host.c': '5c0add1606bfd97ef9cf739c713a1875dc8dbeb434d8a3d7c27b074ccaf34c3e', 'common/tusb_types.h': '60debb8a21b42e32f8664ac53913e9711470293ab79f1c312000df9112aacf8c', 'tusb.c': '02c521aa1a3b97ffdb7a6b29d77e18353c368f16187ade6b311b1706f519db15', 'host/usbh.c': '8b87d1b3a90962ec02d8b643c43a3385452e5976094f453ad4a19e0216fd711d', 'class/msc/msc_host.c': 'd4a31430507766f022047572b6162a57d9a4286782a262010b8f014361463e1a'}
 def replace(s,a,b):
     assert a in s,a[:80]
     return s.replace(a,b)
 def prepare(source,out):
+    """The tree is built in memory and each file written only when its bytes differ from the output's, so a configure of
+    an unchanged tree rewrites nothing and the build recompiles nothing (a copy of the whole tree followed by edits in
+    place rewrote every file on every configure)."""
     for name,digest in PINS.items():assert hashlib.sha256((source/name).read_bytes()).hexdigest()==digest,name+" differs from pinned TinyUSB"
-    shutil.copytree(source,out,dirs_exist_ok=True)
+    files={p.relative_to(source).as_posix():p.read_bytes() for p in sorted(source.rglob('*')) if p.is_file()}
     def change(name,fn):
-        p=out/name;original=(source/name).read_text();data=fn(original)
-        if p.read_text()!=data:p.write_text(data)
+        files[name]=fn((source/name).read_text()).encode()
     change('common/tusb_types.h',lambda s:replace(s,'TUSB_SPEED_HIGH = 2,','TUSB_SPEED_HIGH = 2,\n  TUSB_SPEED_SUPER = 3,'))
     change('tusb.c',lambda s:replace(replace(s,'{"Full", "Low", "High"}','{"Full", "Low", "High", "Super"}'),'if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed', 'if (speed == TUSB_SPEED_SUPER) {\n        TU_ASSERT(max_packet_size == 1024);\n      } else if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed'))
     def msc(s):
@@ -207,9 +209,15 @@ bool tuh_task_event_ready(void) {''')
                         ('host/usbh.c', 'stack-enumeration.patch'),
                         ('osal/osal_none.h', 'stack-osal-none.patch'), ('class/msc/msc_host.c', 'stack-msc.patch'),
                         ('class/hid/hid_host.c', 'stack-hid.patch')):
-        path=out/name
+        # patch reads its input from a file: the stage holds the one being patched, outside the output tree.
+        stage=out.with_name(out.name+'-stage')/name
+        stage.parent.mkdir(parents=True,exist_ok=True);stage.write_bytes(files[name])
         overlay=Path(__file__).with_name(patch)
-        command=['patch','--silent','--batch','--fuzz=0','--reject-file=-','--output','-',str(path),str(overlay)]
-        path.write_bytes(subprocess.check_output(command))
+        command=['patch','--silent','--batch','--fuzz=0','--reject-file=-','--output','-',str(stage),str(overlay)]
+        files[name]=subprocess.check_output(command)
+    for name,data in files.items():
+        path=out/name
+        if not path.is_file() or path.read_bytes()!=data:
+            path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--source',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args();prepare(a.source,a.output)

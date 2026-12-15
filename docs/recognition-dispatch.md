@@ -317,6 +317,7 @@ PYTHONDONTWRITEBYTECODE=1 ~/.cache/sunstoneos/venv/bin/python checks/os-image-di
 - In a resident image, an injected hang ends in LOST, `board_fail`, a watchdog reset and a
   CPU-only next boot; after it, the loader's model hashes match. This is an
   intentional watchdog expiry, which waits for a qualified reset destination
-  and recovery. A one-hour resident run never stops watchdog renewal.
+  and recovery. A resident run of the serving run's length
+  ([all-services](../apps/all-services/README.md#how-long-a-run-is)) never stops watchdog renewal.
 - CPU and GPU rates per shape at each admitted clock replace the table's
   seeds.

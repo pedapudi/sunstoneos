@@ -19,6 +19,10 @@ enum { END_NONE, END_WINDOW, END_STOP, END_FINISH, END_LIVE };
 /* Ten-second rows, as compose-measure's. ROWS is a ring of the latest 128 rows (21 min 20 s), twice the 10 minutes the
  * resident proof asks for; a longer run keeps its totals and its latest rows. */
 enum { ROW_SECONDS = 10, ROWS = 128 };
+/* Pool snapshots (include/sunstone_app.h ss_pool_usage) over the whole run, for its leak check (README.md): one every
+ * snapshot_seconds from the run's start. When SNAPSHOTS are taken, every other one is dropped and the period doubles, so
+ * 32 to 64 snapshots always span the run evenly, from one row (10 s) apart upwards. */
+enum { SNAPSHOTS = 64 };
 /* The NPU job latency histogram of compose-measure: 256 bins an octave from 256 us to 1 s (12 octaves), 0.27 % wide. */
 enum { OCTAVES = 12, SUB = 256, LOW_US = 256 };
 /* One bin an octave for the other workers' latencies: bin b holds [2^b, 2^(b+1)) us, bin 0 also 0 us. */
@@ -97,6 +101,13 @@ struct usb_totals {
     uint32_t input_events, input_dropped, serial_attachments, serial_halts, camera_frames, camera_failures, reserved;
 };
 
+/* at_s: seconds from the run's start. The rest are ss_pool_usage's counts at that moment. */
+struct pool_snapshot {
+    uint32_t at_s, tasks;
+    uint64_t ledger_bytes, ledger_meta_bytes, heap_bytes, c_heap_bytes;
+    uint32_t deadline_owners, files;
+};
+
 struct result {
     uint64_t tag;
     uint32_t version, status, end_reason, reserved0;  /* status: bit w set when worker w failed; reserved0: 0 */
@@ -118,7 +129,24 @@ struct result {
     struct row row[ROWS];
     uint32_t npu_histogram[OCTAVES * SUB];
     uint32_t histogram[LOG2_HISTOGRAMS][LOG2_BINS];
+    uint32_t snapshots, snapshot_seconds;            /* snapshot[0 .. snapshots - 1] in time order (version 2) */
+    struct pool_snapshot snapshot[SNAPSHOTS];
 };
+
+/* Whether a snapshot is due at at_s seconds from the run's start, and if so make room for it: a full ring keeps the
+ * snapshots at 0, 2, 4 ... periods and doubles the period, so the one due now (at SNAPSHOTS old periods, SNAPSHOTS / 2
+ * new ones) follows them in step. The caller then fills snapshot[snapshots] and counts it. main.c pools_sample uses
+ * it; checks/all-services.py runs it over a long run. */
+static inline int pool_snapshot_due(struct result *r, uint64_t at_s)
+{
+    if (at_s < (uint64_t)r->snapshots * r->snapshot_seconds) return 0;
+    if (r->snapshots == SNAPSHOTS) {
+        for (unsigned i = 1; i < SNAPSHOTS / 2; ++i) r->snapshot[i] = r->snapshot[2 * i];
+        r->snapshots = SNAPSHOTS / 2;
+        r->snapshot_seconds *= 2;
+    }
+    return 1;
+}
 
 #ifdef __cplusplus
 #define ALL_SERVICES_ASSERT static_assert
@@ -132,6 +160,7 @@ ALL_SERVICES_ASSERT(sizeof(struct row) == 112, "row (host.py ROW)");
 ALL_SERVICES_ASSERT(sizeof(struct hfp_totals) == 96 && sizeof(struct wifi_totals) == 56 && sizeof(struct usb_totals) == 64,
                     "totals (host.py)");
 ALL_SERVICES_ASSERT(offsetof(struct result, worker) == 184 && offsetof(struct result, row) == 720, "header (host.py)");
-ALL_SERVICES_ASSERT(sizeof(struct result) == 720 + ROWS * 112 + OCTAVES * SUB * 4 + LOG2_HISTOGRAMS * LOG2_BINS * 4,
-                    "result geometry (host.py SIZE)");
+ALL_SERVICES_ASSERT(sizeof(struct pool_snapshot) == 48, "pool snapshot (host.py SNAPSHOT)");
+ALL_SERVICES_ASSERT(sizeof(struct result) == 720 + ROWS * 112 + OCTAVES * SUB * 4 + LOG2_HISTOGRAMS * LOG2_BINS * 4 + 8 +
+                    SNAPSHOTS * 48, "result geometry (host.py SIZE)");
 #endif

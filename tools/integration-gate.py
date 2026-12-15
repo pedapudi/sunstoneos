@@ -2,19 +2,19 @@
 """Run explicitly selected integration builds and checks, once each.
 
 Host configuration stays in CACHE/bin/cfg.sh. This tool never launches a board.
-Build directories belong to the resolved source checkout, so gates on different
-checkouts never share a CMake cache; a lock refuses a second concurrent gate on
-the same checkout. Every gate also holds one of the host's gate slots (CACHE/gate.lock.0 to N-1, tools/gate_slots.py; a landing
-may take slot 0, which workers never use, and goes ahead of waiting workers; CACHE/gate-full.lock for --full), so only N gates run
-side by side, each with its share of the cores. The steps that depend on wall time hold CACHE/gate-timing.lock. The recorded source identity includes uncommitted changes:
-the revision, the tracked diff and every untracked file that Git does not
-ignore. The gate fails if that state cannot be read completely, or if it
-changes before the gate holds the lock or by the end of the last step.
+A gate builds a commit, not a working tree: it reads the source checkout's HEAD
+once and refuses a checkout with uncommitted or untracked changes. Every gate holds one of the host's gate slots
+(CACHE/gate.lock.0 to N-1, tools/gate_slots.py; a landing may take slot 0, which workers never use, and goes ahead of waiting
+workers; CACHE/gate-full.lock for --full), so only N gates run side by side, each with its share of the cores. Each slot owns
+one checkout, CACHE/gate-trees/slotN (--full: CACHE/gate-trees/full), a detached worktree of the source's repository, and one
+set of build directories, CACHE/build/gate-*-slotN. The gate checks the commit out there and builds into those directories, so
+it rebuilds only what changed since the last gate in its slot, whatever worktree started either gate, and the source checkout
+may change once the gate has read its HEAD. The gate refuses a slot checkout that is not clean and fails if a step changes it.
+The steps that depend on wall time hold CACHE/gate-timing.lock.
 Use checks/check-index.py --changed PATH... to help choose focused checks; its
 textual coverage is advisory. Component checks outside this gate run directly.
 The full gate conditions hook fixtures on --affected or --changed scope. Its
-default combines HEAD^..HEAD (all tracked files at a root commit) with staged,
-unstaged and nonignored untracked changes in the checkout.
+default is HEAD^..HEAD (all tracked files at a root commit).
 
 A gate keeps going: it runs every selected step, records every failure
 in summary.txt and exits nonzero if any step failed. A step whose build failed
@@ -202,6 +202,34 @@ def tree_state(source):
             hashlib.sha256(diff.stdout).hexdigest() if diff.returncode == 0 else None, untracked)
 
 
+def slot_checkout(tree, source, revision):
+    """Check revision out, detached, in the slot's checkout TREE, a worktree of the source's repository added the first time.
+
+    The slot's build directories hold builds of whatever TREE last held, so a gate rebuilds only what changed since then. A tree
+    with local changes (a step of an earlier gate wrote into it) is refused, never cleaned: what is there may be the only record
+    of what that step did. Returns None, or why the gate cannot use TREE."""
+    def git(cwd, *command):
+        return subprocess.run(['git', *command], cwd=cwd, capture_output=True, text=True)
+    if not tree.exists():
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        # -f: a tree moved to the trash is still registered with Git; the slot owns its path, so it is added again.
+        added = git(source, 'worktree', 'add', '-q', '-f', '--detach', str(tree), revision)
+        return 'cannot add the slot checkout %s: %s' % (tree, added.stderr.strip()) if added.returncode else None
+    top = git(tree, 'rev-parse', '--show-toplevel', '--path-format=absolute', '--git-common-dir')
+    repository = git(source, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    if top.returncode or Path(top.stdout.split('\n')[0]).resolve() != tree:
+        return 'the slot checkout %s is not a Git worktree; move it to the trash so that the gate adds it again' % tree
+    if top.stdout.split('\n')[1] != repository.stdout.strip():
+        return 'the slot checkout %s is a worktree of %s, not of the repository of %s' % (tree, top.stdout.split('\n')[1], source)
+    status = git(tree, 'status', '--porcelain')
+    if status.returncode or status.stdout:
+        return ('the slot checkout %s has local changes, written by a step of an earlier gate; see what wrote them, then restore '
+                'the tracked files (git -C %s checkout -- .) and move the untracked ones to the trash:\n%s'
+                % (tree, tree, (status.stdout or status.stderr).rstrip()))
+    moved = git(tree, 'checkout', '-q', '--detach', revision)
+    return 'cannot check %s out in %s: %s' % (revision, tree, moved.stderr.strip()) if moved.returncode else None
+
+
 def gate_environment(source, cache, build_root):
     """The environment of every build, configure step and check: a temporary directory on the main disk (never /tmp), the host
     compilers on PATH and no bytecode files in the source."""
@@ -299,7 +327,6 @@ def main(argv=None):
     parser.add_argument('--check-timeout', type=int, default=3600, help='seconds allowed to each check (default: 3600)')
     parser.add_argument('--strict-docs', action='store_true',
                         help='fail, instead of warn, when a documentation-link or status-record check fails')
-    parser.add_argument('--allow-dirty', action='store_true', help='compatibility option; local changes are always recorded')
     args = parser.parse_args(argv)
     if not args.full and not (args.target or args.variant or args.check or args.affected or args.changed):
         parser.error('select --target, --variant or --check; --full is only for justified broad validation')
@@ -326,6 +353,19 @@ def main(argv=None):
         args.record_base = resolved.stdout.strip()
     if args.only is not None and not args.changed:
         parser.error('--only applies only to --changed')
+    # The gate builds the commit that the source has checked out. Local changes are refused rather than carried into the slot's
+    # checkout: tools/land.py takes only a pass on a clean tree, and carrying them would leave untracked files in the slot's
+    # checkout that the next gate would have to delete.
+    status = subprocess.run(['git', 'status', '--porcelain'], cwd=source, capture_output=True, text=True)
+    if status.returncode != 0:
+        parser.error('source must be a Git checkout: ' + status.stderr.strip())
+    if status.stdout:
+        parser.error('the source has uncommitted or untracked changes; commit them, because a gate builds a commit:\n'
+                     + status.stdout.rstrip())
+    revision = subprocess.run(['git', 'rev-parse', '--verify', 'HEAD^{commit}'], cwd=source, capture_output=True, text=True)
+    if revision.returncode != 0:
+        parser.error('the source has no commit checked out: ' + revision.stderr.strip())
+    requested, revision = source, revision.stdout.strip()
     # A gate runs in one of the host's slots, whoever starts it: a direct call waits its turn behind the gates that wait before it
     # (a landing goes ahead of workers). The full suite takes its own lock so that it blocks no landing. The slot is held until
     # the process exits.
@@ -352,6 +392,14 @@ def main(argv=None):
         slots = queue.slots
         build_jobs = gate_slots.jobs_per_slot(slot_config, slots)
         args.jobs = args.jobs or build_jobs
+    # The slot's own checkout and build directories (CACHE/gate-trees/TREE, CACHE/build/gate-*-TREE): the slot lock, or the full
+    # suite's lock, is the only lock they need.
+    tree = 'full' if args.full else 'slot%d' % gate_lock.index
+    source = cache / 'gate-trees' / tree
+    refused = slot_checkout(source, requested, revision)
+    if refused:
+        print('REFUSED: ' + refused, file=sys.stderr)
+        return 2
     targets = list(dict.fromkeys(args.target))
     variants = list(VARIANTS) if args.full else list(dict.fromkeys(args.variant))
     indexed, pending, affected_plan, hook_scope = [], [], None, None
@@ -373,7 +421,6 @@ def main(argv=None):
                            for name, entry in sorted(index.items()) if not entry['pure_host'] and not entry['library']]
                 scope_range, scope_paths = args.affected, args.changed
                 basis = 'explicit range or paths'
-                dirty_paths = []
                 if not (scope_range or scope_paths):
                     commit = subprocess.check_output(['git', 'cat-file', '-p', 'HEAD'], cwd=source)
                     if any(line.startswith(b'parent ') for line in commit.split(b'\n\n', 1)[0].splitlines()):
@@ -382,22 +429,13 @@ def main(argv=None):
                         tracked = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', '-z', 'HEAD'], cwd=source)
                         scope_paths = [os.fsdecode(path) for path in tracked.split(b'\0') if path]
                         basis = 'all tracked files at the root commit'
-                    tracked_changes = subprocess.check_output(['git', 'diff', '--name-only', '--no-renames', '-z', 'HEAD'], cwd=source)
-                    untracked = subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '-z'], cwd=source)
-                    dirty_paths = sorted({os.fsdecode(path) for path in (tracked_changes + untracked).split(b'\0') if path})
                 scope = selector.plan(scope_range, scope_paths, index=index)
                 selected = any(check['check'] == 'pre-push-hook.py' for check in scope['checks'])
-                if dirty_paths:
-                    local = selector.plan(changed=dirty_paths, index=index)
-                    selected |= any(check['check'] == 'pre-push-hook.py' for check in local['checks'])
                 indexed = [check for check in indexed if check['check'] != 'pre-push-hook.py' or selected]
-                hook_scope = {'basis': basis, 'selected': selected, 'plan': scope, 'dirty_paths': dirty_paths}
+                hook_scope = {'basis': basis, 'selected': selected, 'plan': scope}
                 # Only affected checks select declared modes in a full gate.
                 # Unaffected pure-host checks retain their default invocation.
-                affected_pending = {c['check']: c for c in gate_entries(scope['checks'], index)}
-                if dirty_paths:
-                    affected_pending.update({c['check']: c for c in gate_entries(local['checks'], index)})
-                affected_entries = list(affected_pending.values())
+                affected_entries = gate_entries(scope['checks'], index)
             else:
                 index = selector.indexer.generate()
                 affected_plan = selector.plan(args.affected, args.changed, index=index)
@@ -483,11 +521,11 @@ def main(argv=None):
             applications.setdefault(name, [])
             if target not in applications[name]:
                 applications[name].append(target)
-    status = subprocess.run(['git', 'status', '--porcelain'], cwd=source, capture_output=True, text=True)
-    if status.returncode != 0:
-        parser.error('source must be a Git checkout: ' + status.stderr.strip())
     state = tree_state(source)
-    build_root = args.build_root.resolve() if args.build_root else cache / 'build'
+    # --build-root places the gate's own output. The build directories belong to the slot and stay in CACHE/build, so a gate under
+    # a new --build-root still rebuilds only what changed.
+    builds = cache / 'build'
+    build_root = args.build_root.resolve() if args.build_root else builds
     try:
         host_space.preflight(build_root)
     except host_space.SpaceShortage as error:
@@ -496,21 +534,18 @@ def main(argv=None):
     output = build_root / ('gate-' + args.label)
     output = unique_directory(output)
     env = gate_environment(source, cache, build_root)
-    # One build tree per resolved checkout: the name keeps it recognizable and
-    # the path hash separates checkouts that share a name.
-    tree = re.sub(r'[^A-Za-z0-9_.-]', '_', source.name) + '-' + hashlib.sha256(str(source).encode()).hexdigest()[:10]
-    cfg, build_dir = cache / 'bin/cfg.sh', build_root / ('gate-central-' + tree)
-    application_builds = {name: build_root / ('gate-' + name + '-' + tree) for name in configured}
+    cfg, build_dir = cache / 'bin/cfg.sh', builds / ('gate-central-' + tree)
+    application_builds = {name: builds / ('gate-' + name + '-' + tree) for name in configured}
     python = cache / 'venv/bin/python'
     qemu = cache / 'host/usr/bin/qemu-system-aarch64'
     evidence = output / 'evidence'
 
     def record_peak():
-        """Record what this gate's directories occupy: its output and the build directories of this checkout.
+        """Record what this gate's directories occupy: its output and the build directories of its slot.
         preflight sizes the next gate's free space from the last ten (tools/host_space.py)."""
         try:
             if not (output / host_space.PEAK_FILE).exists():
-                host_space.write_peak(output, [output, *build_root.glob('gate-*-' + tree)])
+                host_space.write_peak(output, [output, *builds.glob('gate-*-' + tree)])
         except OSError:
             pass
     atexit.register(record_peak)         # a gate that stops early still records its peak
@@ -590,7 +625,8 @@ def main(argv=None):
         note('SKIP ' + name + ': ' + reason)
 
     note('reason: ' + args.reason)
-    note('source: ' + str(source))
+    note('source: ' + str(requested))
+    note('checkout: ' + str(source))
     note('selection: ' + shlex.join(sys.argv[1:] if argv is None else argv))
     if affected_plan is not None:
         (output / 'affected.json').write_text(json.dumps(affected_plan, indent=2) + '\n')
@@ -615,14 +651,12 @@ def main(argv=None):
                      % (name, ', '.join(needs) or 'its inputs'))
             note('INCOMPLETE affected coverage: %d affected checks have inputs the gate does not supply' % len(classified['unsupplied']))
             return 2
-    revision, changes, diff, untracked = state
-    note('revision: ' + (revision or 'unavailable'))
-    note('diff-sha256: ' + (diff or 'unavailable'))
-    note('untracked-sha256: ' + ('%s (%d files)' % untracked if untracked else 'unavailable'))
-    note('status: ' + ('unavailable' if changes is None else 'clean' if not changes else
-                       str(len(changes.splitlines())) + ' changed paths'))
-    if changes:
-        (output / 'status.txt').write_text(changes)
+    note('revision: ' + revision)
+    # The slot checkout was clean before the checkout (slot_checkout); this reading is the one the end of the gate compares with.
+    if None in state or state[0] != revision or state[1]:
+        note('FAIL the slot checkout %s is not clean at %s after the checkout' % (source, revision))
+        return 1
+    note('status: clean')
     application_states = {}
     for name, app in configured.items():
         app_state = tree_state(app['root'])
@@ -638,27 +672,17 @@ def main(argv=None):
             (output / (name + '-status.txt')).write_text(app_state[1])
 
     def unchanged(when):
-        """The recorded state must be complete and still describe the tree."""
-        if None in state or tree_state(source) != state:
-            note('FAIL the source revision, status, diff or untracked files changed or could not be read '
-                 + when + '; rerun with a new label')
+        """The slot checkout and the external applications must still be as recorded: a step that writes into the checkout it
+        builds, or moves its HEAD, fails the gate."""
+        if tree_state(source) != state:
+            note('FAIL the slot checkout %s changed or could not be read %s; see what wrote into it before the next gate in this '
+                 'slot, which refuses it until it is clean' % (source, when))
             return False
         for name, app in configured.items():
             if tree_state(app['root']) != application_states[name]:
                 note('FAIL external ' + name + ' changed or could not be read ' + when)
                 return False
         return True
-    lock_path = build_root / ('gate-' + tree + '.lock')
-    lock = lock_path.open('a')
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        note('FAIL another gate holds ' + str(lock_path) + ' for this checkout')
-        return 1
-    # The state recorded above must describe the tree that this gate builds
-    # while it holds the lock, both before the first step and after the last.
-    if not unchanged('between the status check and the lock'):
-        return 1
     # An image is built once per tree state: the key names the revision, the tracked diff and the untracked files.
     tree_key = hashlib.sha256(repr(state).encode()).hexdigest()[:16]
     recipes, bundles, fixtures = {}, {}, {}
@@ -681,14 +705,14 @@ def main(argv=None):
         return marker.is_file() and marker.read_text() == tree_key and Path(artifact).is_file()
 
     def image_directory(image):
-        return build_root / (('gate-os-' if image in VARIANTS else 'gate-img-') + image + '-' + tree)
+        return builds / (('gate-os-' if image in VARIANTS else 'gate-img-') + image + '-' + tree)
 
     def image_file(image):
         directory = image_directory(image)
         return directory / ('sunstone-a733-os.elf' if image in VARIANTS else inputs['images'][image]['elf'])
 
     def bundle_file(name):
-        return build_root / ('gate-bundle-' + name + '-' + tree) / ('out-' + tree_key) / 'build/probe.elf'
+        return builds / ('gate-bundle-' + name + '-' + tree) / ('out-' + tree_key) / 'build/probe.elf'
 
     def fixture_directory(name):
         return cache / inputs['fixtures'][name]['directory']
@@ -741,7 +765,7 @@ def main(argv=None):
             else:
                 skip('central-build', 'central-configure did not pass')
         def build_variant(variant):
-            directory = build_root / ('gate-os-' + variant + '-' + tree)
+            directory = image_directory(variant)
             options = [value.replace('{cache}', str(cache)) for value in VARIANTS[variant]]
             if built_for_tree(directory, directory / 'sunstone-a733-os.elf'):
                 results['os-' + variant + '-configure'] = results['os-' + variant + '-build'] = 'PASS'
@@ -947,19 +971,19 @@ def main(argv=None):
                          gate_lock.index, slots, args.priority, build_jobs)) + (', strict documentation checks' if args.strict_docs else ''))
     def keep_failing_builds():
         """Copy the build directories that a failing step names into this gate's evidence/kept-builds/ while the gate still holds its
-        checkout. The build directories are named after the checkout, not the gate, so the next gate of the same checkout (every
-        landing gate runs in CACHE/land-integration) rebuilds into them and would overwrite what the step ran on. A bundle keeps only
-        the out- directory of its tree state. kept.json records each failing step's command, as run and pointed at the copies."""
+        slot. The build directories belong to the slot, not the gate, so the next gate in the slot rebuilds into them and would
+        overwrite what the step ran on. A bundle keeps only the out- directory of its tree state. kept.json records each failing
+        step's command, as run and pointed at the copies."""
         kept_root, record = output / 'evidence' / 'kept-builds', {}
         for step in sorted(name for name, verdict in results.items() if verdict in ('FAIL', 'INCONCLUSIVE') and name in commands):
             sources = []
             for token in commands[step]:
                 for part in token.split('='):
                     path = Path(part)
-                    if not path.is_absolute() or build_root not in path.parents:
+                    if not path.is_absolute() or builds not in path.parents:
                         continue
-                    parts = path.relative_to(build_root).parts
-                    top = build_root / parts[0]
+                    parts = path.relative_to(builds).parts
+                    top = builds / parts[0]
                     # The gate's own output, or a label directory that holds it (a later gate of a label runs inside
                     # the first one's directory), is never copied: the copy would land inside what it copies.
                     if not parts[0].startswith('gate-') or top == output or top in output.parents or not top.is_dir():
@@ -969,7 +993,7 @@ def main(argv=None):
                         sources.append(keep)
             copies = {}
             for source_dir in sources:
-                target = kept_root / source_dir.relative_to(build_root)
+                target = kept_root / source_dir.relative_to(builds)
                 if not target.exists():
                     shutil.copytree(source_dir, target, symlinks=True)
                 copies[str(source_dir)] = str(target)
@@ -1038,15 +1062,14 @@ def main(argv=None):
         note('INCONCLUSIVE selected integration checks: ' + ', '.join(inconclusive) + '; run them again')
         return conclude(1)
     revisions = (affected_plan or {}).get('revisions')
-    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
     # An --affected range speaks for this tree only when its end is the checked-out commit.
-    record_base = args.record_base or (revisions[0] if revisions and revisions[1] == head else None)
-    if affected_plan and record_base and not changes:
+    record_base = args.record_base or (revisions[0] if revisions and revisions[1] == revision else None)
+    if affected_plan and record_base:
         # tools/land.py reuses this pass for a landing: the tree it ran on, the commit on main that the pass's evidence starts
         # from, and the checks it selected with their inputs. A landing gate (--changed with --record-base) writes one too, so the
         # next landing compares its tree with the tree that landed last (docs/landing.md, "The gate runs once"). A copy goes to
         # CACHE/gate-records with the output directory, so that the landing finds the record whatever --build-root was.
-        tree_hash = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=source, text=True).strip()
+        tree_hash = subprocess.check_output(['git', 'rev-parse', revision + '^{tree}'], cwd=source, text=True).strip()
         selected = [c['check'] for c in affected_plan['checks']]
         record = {'tree': tree_hash, 'base': record_base, 'checks': {
             name: index[name].get('inputs', []) for name in selected if name in index}}

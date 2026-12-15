@@ -75,16 +75,13 @@ monitor_sync:
     b.ne 2f
     mrs x2, cntpct_el0
 #ifdef SUNSTONE_BOARD_PROBE
-    ldr x3, =sunstone_probe_deadline
-    ldr x3, [x3]
-    cmp x2, x3
-    b.hs sunstone_probe_timeout
+    // A probe has no run length: renewal needs only WDT0 still in the host-armed mode.
     // x1-x30 stay unchanged across renewal, including x16 in memtest kernels.
     ldr x0, =0x02050014
     ldr w3, [x0]
     and w3, w3, #0xffff
     cmp w3, #0xb1
-    b.ne sunstone_probe_timeout
+    b.ne sunstone_probe_watchdog_lost
     ldr x0, =0x0205000c
     mov w3, #0x14af
     str w3, [x0]

@@ -2886,6 +2886,11 @@ def decode(payload):
             assert result['outcome'] == 'returned', result
             assert result['decoded'] == {'stage':10,'failed':20,'no_device':30,'done':40}, result
             assert result['host_tree_git_revision'] == submitted and result['daemon_git_revision'] == started
+        # The sources are the fixed checkouts, moved in place (the daemon's from started to advanced), not one per commit.
+        checkouts = {p.name for p in (queue/'sources').iterdir() if p.is_dir()}
+        assert checkouts == {'daemon', 'submit', 'run-3-1'}, checkouts
+        assert git(queue/'sources/daemon', 'rev-parse', 'HEAD') == advanced
+        passed('sources-are-fixed-checkouts-moved-in-place')
         passed('submitted-ABI-admitted-and-decoded-after-the-worker-branch-advances')
         passed('check-and-submit-take-run-seconds-through-the-daemon-runner')
         passed('policy-path-named-by-check-and-submit')

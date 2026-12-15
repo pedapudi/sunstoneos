@@ -39,9 +39,6 @@
 #define MEMTEST_DRAM_BLOCKS 6144u
 #define MEMTEST_RECORD_ADDRESS UINT64_C(0x42003000)
 #define MEMTEST_COUNTER_HZ UINT64_C(24000000)
-/* Admission clamps the contract budget to 20 s, inside the host's 30 s
- * return window. */
-#define MEMTEST_BUDGET_LIMIT (20u * MEMTEST_COUNTER_HZ)
 /* The secure timer fires 2 s after the last renewal; the kernels renew it
  * once MEMTEST_RENEW_TICKS have passed. */
 _Static_assert(MEMTEST_RENEW_TICKS == MEMTEST_COUNTER_HZ / 5u, "renewal after 200 ms");
@@ -157,7 +154,7 @@ struct memtest_piece { uint32_t first, blocks; };
 struct memtest_group { uint32_t first_piece, pieces; };
 struct memtest_plan {
     uint32_t pieces, groups;
-    uint64_t budget_ticks; /* clamped */
+    uint64_t budget_ticks; /* the contract's, as given */
     struct memtest_piece piece[MEMTEST_PIECES_MAX];
     struct memtest_group group[MEMTEST_PIECES_MAX / 2u];
 };
