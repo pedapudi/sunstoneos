@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Check the integration gate with fake tools and a scratch Git checkout.
 
-The cases cover selection, failure handling, evidence preservation,
-per-checkout build directories and the dirty-tree identity."""
+The cases cover selection, failure handling, evidence preservation, the
+checkout and build directories that each gate slot owns, and the refusal of a
+source with local changes."""
 import argparse
 import ast
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,6 +26,8 @@ sys.path.insert(0, str(GATE.parent))
 import gate_slots
 # The -j of a gate's builds is its share of the usable cores (tools/gate-slots.json), not a constant.
 JOBS = str(gate_slots.jobs_per_slot(gate_slots.load_config(), gate_slots.slot_count(gate_slots.load_config())))
+# The slot a worker gate takes on an idle host: the first one that landings do not reserve.
+WORKER_SLOT = 'slot%d' % gate_slots.reserved_slots(gate_slots.load_config(), gate_slots.slot_count(gate_slots.load_config()))
 _spec.loader.exec_module(_gate)
 OS_VARIANTS = len(_gate.VARIANTS)
 
@@ -71,6 +73,7 @@ if any(x in args for x in os.environ.get('GATE_TEST_INCONCLUSIVE', '').split(','
             path.write_text(stub)
             path.chmod(0o755)
         self.source = self.checkout('source')
+        self.tree = self.sandbox / 'gate-trees' / WORKER_SLOT     # where a worker gate builds the source's commit
 
     def checkout(self, name):
         """A committed scratch checkout; the gate only reads its Git state."""
@@ -130,8 +133,9 @@ def plan(value=None, changed=None, index=None):
         return subprocess.run([sys.executable, str(GATE), str(source or self.source), label, '--cache', str(self.sandbox),
                                '--min-available-gb', '0', '--max-load', '1e9', *args], env=self.env, capture_output=True, text=True)
 
-    def tree(self, source):
-        return source.name + '-' + hashlib.sha256(str(source.resolve()).encode()).hexdigest()[:10]
+    def build(self, kind, slot=WORKER_SLOT):
+        """A build directory of a slot: CACHE/build/gate-KIND-SLOT."""
+        return self.sandbox / 'build' / ('gate-%s-%s' % (kind, slot))
 
     def enable_example(self):
         self.example = self.checkout('example')
@@ -185,13 +189,12 @@ def plan(value=None, changed=None, index=None):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.records()
         self.assertEqual([c[0] for c in calls], ['cfg.sh', 'cmake', 'cfg.sh', 'cmake', 'python', 'python'])
-        core = self.sandbox / 'build' / ('gate-central-' + self.tree(self.source))
-        example = self.sandbox / 'build' / ('gate-example-' + self.tree(self.source))
+        core, example = self.build('central'), self.build('example')
         python_option = '-DPython3_EXECUTABLE=' + str(self.sandbox / 'venv/bin/python')
-        self.assertEqual(calls[0][1:], [str(self.source), str(core), '-DSUNSTONE_APPLICATION=', python_option,
+        self.assertEqual(calls[0][1:], [str(self.tree), str(core), '-DSUNSTONE_APPLICATION=', python_option,
                                       '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DEXAMPLE_DIR='])
         self.assertEqual(calls[1][calls[1].index('--target') + 1:], ['kernel-check', '-j', JOBS])
-        self.assertEqual(calls[2][1:], [str(self.source), str(example), python_option, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DEXAMPLE_DIR=',
+        self.assertEqual(calls[2][1:], [str(self.tree), str(example), python_option, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DEXAMPLE_DIR=',
                                       '-DSUNSTONE_EXTERNAL_APPLICATIONS=' + str(self.example),
                                       '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=example'])
         self.assertEqual(calls[3][calls[3].index('--target') + 1:],
@@ -273,7 +276,7 @@ def plan(value=None, changed=None, index=None):
         self.assertIn('-DSUNSTONE_IRQ_FP_UNSAVED=ON', calls[0])
         self.assertIn('-DEXAMPLE_DIR=', calls[0])
         self.assertIn('-DSUNSTONE_APPLICATION=', calls[0])
-        self.assertEqual(calls[0][2], str(self.sandbox / 'build' / ('gate-os-sup-' + self.tree(self.source))))
+        self.assertEqual(calls[0][2], str(self.build('os-sup')))
 
     def test_affected_runs_one_baseline_and_deduplicates_core_checks(self):
         result = self.run_gate('--affected', 'HEAD~1..HEAD', '--check', 'progress', '--fail-fast')   # the fixed order of the steps
@@ -485,48 +488,6 @@ def plan(value=None, changed=None, index=None):
                 else:
                     self.assertEqual(scope['plan']['range'], 'HEAD^..HEAD')
 
-    def test_full_default_scope_includes_local_hook_inputs(self):
-        catalogue = self.sandbox / 'build/npu-board/session-artifacts.json'
-        catalogue.parent.mkdir(parents=True, exist_ok=True)
-        catalogue.write_text('{}\n')
-        self.commit_source('drivers/ordinary.c')
-        for number, (changed, expected) in enumerate((('unrelated-note.txt', False),
-                                                     ('tools/git-hooks/pre-push', True),
-                                                     ('checks/pre-push-hook.py', True),
-                                                     ('untracked-hook-input.txt', True))):
-            with self.subTest(changed=changed):
-                path = self.source / changed
-                original = path.read_text() if path.exists() else None
-                path.write_text('local fixture change\n')
-                before = len(self.records())
-                result = self.run_gate('--full', label='local-' + str(number))
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                runs = [call for call in self.records()[before:] if call[0] == 'python']
-                self.assertEqual(sum('checks/pre-push-hook.py' in call for call in runs), int(expected))
-                self.assertEqual(len(runs), 8 + int(expected))
-                output = self.sandbox / 'build' / ('gate-local-' + str(number))
-                scope = json.loads((output / 'hook-scope.json').read_text())
-                self.assertIn(changed, scope['dirty_paths'])
-                self.assertEqual(scope['selected'], expected)
-                if original is not None:
-                    path.write_text(original)
-
-    def test_full_default_scope_keeps_the_original_renamed_hook_path(self):
-        catalogue = self.sandbox / 'build/npu-board/session-artifacts.json'
-        catalogue.parent.mkdir(parents=True, exist_ok=True)
-        catalogue.write_text('{}\n')
-        self.commit_source('drivers/ordinary.c')
-        old, new = 'tools/git-hooks/pre-push', 'tools/git-hooks/renamed-hook'
-        subprocess.run(['git', 'mv', old, new], cwd=self.source, check=True, capture_output=True)
-        result = self.run_gate('--full')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        runs = [call for call in self.records() if call[0] == 'python']
-        self.assertEqual(sum('checks/pre-push-hook.py' in call for call in runs), 1)
-        self.assertEqual(len(runs), 9)
-        scope = json.loads((self.sandbox / 'build/gate-case/hook-scope.json').read_text())
-        self.assertTrue({old, new} <= set(scope['dirty_paths']))
-        self.assertTrue(scope['selected'])
-
     def test_external_name_collision_keeps_the_indexed_os_check(self):
         checker = self.enable_example()
         record = self.example / 'sunstoneos/gate.json'
@@ -554,124 +515,100 @@ def plan(value=None, changed=None, index=None):
                 self.assertEqual(indexed[-1], str(output / 'evidence/indexed/focused'))
                 self.assertEqual(external[-1], str(output / 'evidence/focused'))
 
-    def test_build_directory_follows_the_source(self):
-        other = self.checkout('other')
+    def worktree(self, name):
+        """A second worktree of the source's repository, as a worker's worktrees are."""
+        path = self.sandbox / name
+        subprocess.run(['git', 'worktree', 'add', '-q', '--detach', str(path)], cwd=self.source, check=True, capture_output=True)
+        return path
+
+    def head(self, checkout):
+        return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=checkout, text=True).strip()
+
+    def test_build_directories_follow_the_slot_not_the_checkout(self):
+        # Two worktrees gate adjacent commits one after the other: both builds run in the slot's checkout and build directory, so
+        # the second rebuilds only what changed. A landing gate takes slot 0, the full suite its own checkout.
+        other = self.worktree('other')
+        (other / 'drivers').mkdir()
+        (other / 'drivers/next.c').write_text('int next;\n')
+        subprocess.run(['git', 'add', '.'], cwd=other, check=True, capture_output=True)
+        subprocess.run(['git', '-c', 'user.name=gate', '-c', 'user.email=gate@example.invalid', 'commit', '-qm', 'Next'],
+                       cwd=other, check=True, capture_output=True)
         for source, label in ((self.source, 'first'), (other, 'second')):
             result = self.run_gate('--reason', 'Kernel build', '--target', 'kernel-check', label=label, source=source)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        configured = [c[2] for c in self.records() if c[0] == 'cfg.sh']
-        self.assertEqual(configured, [str(self.sandbox / 'build' / ('gate-central-' + self.tree(s))) for s in (self.source, other)])
-        self.assertNotIn('first', configured[0])
-
-    def test_dirty_source_is_recorded_without_permission_flag(self):
-        (self.source / 'CMakeLists.txt').write_text('project(changed)\n')
-        (self.source / 'new.c').write_text('')
-        allowed = self.run_gate('--reason', 'Dashboard edit', '--check', 'progress', label='dirty')
-        self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
-        diff = subprocess.run(['git', 'diff', '--binary', 'HEAD'], cwd=self.source, capture_output=True, check=True).stdout
-        summary = (self.sandbox / 'build/gate-dirty/summary.txt').read_text()
-        self.assertIn('diff-sha256: ' + hashlib.sha256(diff).hexdigest(), summary)
-        self.assertIn('status: 2 changed paths', summary)
-        self.assertIn('?? new.c', (self.sandbox / 'build/gate-dirty/status.txt').read_text())
-
-    def untracked_identity(self, *names):
-        """The gate's untracked-file digest, computed independently."""
-        digest = hashlib.sha256()
-        for name in sorted(names):
-            digest.update(name.encode() + b'\0' + hashlib.sha256((self.source / name).read_bytes()).digest())
-        return '%s (%d files)' % (digest.hexdigest(), len(names))
-
-    def test_dirty_identity_names_untracked_files(self):
-        (self.source / '.gitignore').write_text('ignored.o\n')
-        (self.source / 'ignored.o').write_text('first')
-        (self.source / 'sub').mkdir()
-        (self.source / 'sub/new.c').write_text('int first;\n')
-        summaries = []
-        for label, content in (('first', 'int first;\n'), ('second', 'int second;\n')):
-            (self.source / 'sub/new.c').write_text(content)
-            (self.source / 'ignored.o').write_text(label)
-            result = self.run_gate('--reason', 'Dashboard edit', '--check', 'progress', '--allow-dirty', label=label)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.head(self.tree), self.head(source))
             summary = (self.sandbox / 'build' / ('gate-' + label) / 'summary.txt').read_text()
-            # The tracked diff is empty; only the untracked files distinguish the two trees.
-            self.assertIn('diff-sha256: ' + hashlib.sha256(b'').hexdigest(), summary)
-            self.assertIn('untracked-sha256: ' + self.untracked_identity('.gitignore', 'sub/new.c'), summary)
-            summaries.append(summary)
-        self.assertNotEqual(summaries[0], summaries[1])
+            self.assertIn('source: %s\ncheckout: %s\n' % (source, self.tree), summary)
+            self.assertIn('revision: ' + self.head(source), summary)
+        configured = [c[1:3] for c in self.records() if c[0] == 'cfg.sh']
+        self.assertEqual(configured, [[str(self.tree), str(self.build('central'))]] * 2)
+        self.assertEqual(subprocess.check_output(['git', 'status', '--porcelain'], cwd=self.tree), b'')
+        self.full_catalogue()
+        for priority, slot in (('landing', 'slot0'), ('full', 'full')):
+            self.calls.unlink()
+            selection = ['--full'] if priority == 'full' else ['--target', 'kernel-check', '--priority', priority]
+            result = self.run_gate('--reason', 'Own slot', *selection, label=priority, source=other)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual([c[1:3] for c in self.records() if c[0] == 'cfg.sh'][0],
+                             [str(self.sandbox / 'gate-trees' / slot), str(self.build('central', slot))])
 
-    def wrap_git(self, command, index, action):
-        """Put a git wrapper first on the gate's PATH that runs the shell
-        action, in the source checkout, just before the index-th (from 0)
-        invocation of the git subcommand command. $REAL names the real git."""
-        real = subprocess.run(['sh', '-c', 'command -v git'], capture_output=True, text=True, check=True).stdout.strip()
-        wrapper = self.sandbox / 'wrapper/git'
-        wrapper.parent.mkdir()
-        counter = self.sandbox / ('count-' + command)
-        wrapper.write_text(f'''#!/bin/sh
-REAL={real}
-if [ "$1" = {command} ]; then
-  count=$(cat "{counter}" 2>/dev/null || echo 0)
-  echo $((count + 1)) > "{counter}"
-  if [ "$count" = {index} ]; then {action}; fi
-fi
-exec "$REAL" "$@"
-''')
-        wrapper.chmod(0o755)
-        self.env['PATH'] = str(wrapper.parent) + os.pathsep + self.env['PATH']
-
-    def assert_changed(self, result, when):
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
-        self.assertIn('FAIL the source revision, status, diff or untracked files changed or could not be read '
-                      + when, summary)
-        self.assertNotIn('PASS selected integration checks', summary)
-
-    def test_change_before_the_lock_stops_the_gate(self):
-        # Status runs before the refusal, in the recorded state and again after the lock.
-        self.wrap_git('status', 2, 'echo late > late.c')
-        result = self.run_gate('--reason', 'Kernel build', '--target', 'kernel-check')
-        self.assertTrue((self.source / 'late.c').exists())
-        self.assert_changed(result, 'between the status check and the lock')
+    def test_local_changes_are_refused_before_a_slot_is_taken(self):
+        # A gate builds a commit: a modified tracked file or an untracked file is refused, and the gate queues for no slot.
+        for name, content in (('CMakeLists.txt', 'project(changed)\n'), ('new.c', '')):
+            path = self.source / name
+            original = path.read_text() if path.exists() else None
+            path.write_text(content)
+            result = self.run_gate('--reason', 'Dashboard edit', '--check', 'progress', label='dirty')
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn('uncommitted or untracked changes', result.stderr)
+            self.assertIn(name, result.stderr)
+            if original is None:
+                path.rename(self.sandbox / name)        # out of the checkout, as the trash would hold it
+            else:
+                path.write_text(original)
         self.assertEqual(self.records(), [])
+        self.assertFalse((self.sandbox / 'gate-queue').exists())
+        self.assertFalse((self.sandbox / 'gate-trees').exists())
 
-    def test_head_move_before_the_lock_stops_the_gate(self):
-        # A new commit leaves the tree clean; only the revision changes.
-        before = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.source, capture_output=True, text=True).stdout
-        self.wrap_git('rev-parse', 1,
-                      '"$REAL" -c user.name=gate -c user.email=gate@example.invalid commit -q --allow-empty -m moved')
-        result = self.run_gate('--reason', 'Kernel build', '--target', 'kernel-check')
-        after = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.source, capture_output=True, text=True).stdout
-        self.assertNotEqual(before, after)
-        self.assertIn('revision: ' + before.strip(), (self.sandbox / 'build/gate-case/summary.txt').read_text())
-        self.assert_changed(result, 'between the status check and the lock')
-        self.assertEqual(self.records(), [])
+    def test_a_slot_checkout_with_local_changes_is_refused_and_kept(self):
+        self.assertEqual(self.run_gate('--reason', 'First', '--check', 'progress', label='first').returncode, 0)
+        (self.tree / 'left-by-a-step.c').write_text('int left;\n')
+        result = self.run_gate('--reason', 'Second', '--check', 'progress', label='second')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('REFUSED: the slot checkout %s has local changes' % self.tree, result.stderr)
+        self.assertIn('?? left-by-a-step.c', result.stderr)
+        self.assertTrue((self.tree / 'left-by-a-step.c').is_file())
+        self.assertEqual(len(self.records()), 1)
 
-    def test_change_during_the_steps_fails_the_gate(self):
+    def test_a_slot_checkout_moved_to_the_trash_is_added_again(self):
+        self.assertEqual(self.run_gate('--reason', 'First', '--check', 'progress', label='first').returncode, 0)
+        self.tree.rename(self.sandbox / 'trashed-tree')      # still registered with Git
+        result = self.run_gate('--reason', 'Second', '--check', 'progress', label='second')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.head(self.tree), self.head(self.source))
+
+    def test_a_step_that_writes_into_the_slot_checkout_fails_the_gate(self):
         # The fake build writes an untracked file into the checkout it builds.
-        self.env['GATE_TEST_TOUCH'] = str(self.source / 'generated.c')
+        self.env['GATE_TEST_TOUCH'] = str(self.tree / 'generated.c')
         result = self.run_gate('--reason', 'Kernel build', '--target', 'kernel-check')
         self.assertEqual([c[0] for c in self.records()], ['cfg.sh', 'cmake'])
-        self.assert_changed(result, 'during the selected steps')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
+        self.assertIn('FAIL the slot checkout %s changed or could not be read during the selected steps' % self.tree, summary)
+        self.assertNotIn('PASS selected integration checks', summary)
 
-    def test_unreadable_untracked_file_fails_the_gate(self):
-        if os.geteuid() == 0:
-            self.skipTest('root reads every file')
-        hidden = self.source / 'hidden.c'
-        hidden.write_text('int hidden;\n')
-        hidden.chmod(0)
-        self.addCleanup(hidden.chmod, 0o644)
-        result = self.run_gate('--reason', 'Dashboard edit', '--check', 'progress', '--allow-dirty')
-        self.assertIn('untracked-sha256: unavailable', (self.sandbox / 'build/gate-case/summary.txt').read_text())
-        self.assert_changed(result, 'between the status check and the lock')
-        self.assertEqual(self.records(), [])
+    def test_the_source_may_change_once_the_gate_has_read_its_head(self):
+        # The gate builds the commit it read; the worker's checkout is not the one it builds.
+        self.env['GATE_TEST_TOUCH'] = str(self.source / 'next-edit.c')
+        result = self.run_gate('--reason', 'Kernel build', '--target', 'kernel-check')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.source / 'next-edit.c').is_file())
 
     def test_clean_source_records_its_state(self):
         self.assertEqual(self.run_gate('--reason', 'Dashboard edit', '--check', 'progress').returncode, 0)
         summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
+        self.assertIn('revision: ' + self.head(self.source), summary)
         self.assertIn('status: clean', summary)
-        self.assertIn('diff-sha256: ' + hashlib.sha256(b'').hexdigest(), summary)
-        self.assertIn('untracked-sha256: ' + self.untracked_identity(), summary)
-        self.assertFalse((self.sandbox / 'build/gate-case/status.txt').exists())
 
     def test_failure_is_not_retried_and_later_checks_do_not_run(self):
         checker = str(self.enable_example())
@@ -684,7 +621,7 @@ exec "$REAL" "$@"
         self.assertIn('host deadline exceeded', (self.sandbox / 'build/gate-case/check-example-smp.log').read_text())
 
     def test_configure_failure_prevents_checks(self):
-        self.env['GATE_TEST_FAIL'] = str(self.source)
+        self.env['GATE_TEST_FAIL'] = str(self.tree)
         self.assertEqual(self.run_gate('--reason', 'Kernel build', '--check', 'kernel').returncode, 1)
         self.assertEqual([c[0] for c in self.records()], ['cfg.sh'])
 
@@ -741,13 +678,14 @@ exec "$REAL" "$@"
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL external example changed', result.stdout)
 
-    def test_build_root_keeps_new_directories_together(self):
+    def test_build_root_places_the_output_and_the_slot_keeps_its_builds(self):
+        # A task's --build-root holds its gate's output; the builds stay the slot's, so a new root starts no build from empty.
         directory = self.sandbox / 'task-builds'
         result = self.run_gate('--reason', 'Isolated build', '--target', 'kernel-check',
                                '--build-root', str(directory))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((directory / 'gate-case/summary.txt').is_file())
-        self.assertEqual(self.records()[0][2], str(directory / ('gate-central-' + self.tree(self.source))))
+        self.assertEqual(self.records()[0][2], str(self.build('central')))
 
 
     def full_catalogue(self):
@@ -843,7 +781,7 @@ exec "$REAL" "$@"
         self.assertIn('PASS check-power-domains-tree', summary)
 
     def test_failing_step_keeps_its_build_directory_from_the_next_gate(self):
-        central = self.sandbox / 'build' / ('gate-central-' + self.tree(self.source))
+        central = self.build('central')
         central.mkdir(parents=True)
         (central / 'product.elf').write_text('first gate\n')
         self.env['GATE_TEST_FAIL'] = 'kernel-check'
@@ -856,7 +794,7 @@ exec "$REAL" "$@"
         self.assertEqual(record['central-build']['kept'], {str(central): str(kept)})
         self.assertIn(str(kept), record['central-build']['rerun'])
         self.assertNotIn(str(central), record['central-build']['rerun'])
-        # The next gate of the same checkout builds into the same directory; the first gate's copy does not change.
+        # The next gate in the slot builds into the same directory; the first gate's copy does not change.
         (central / 'product.elf').write_text('second gate\n')
         self.env.pop('GATE_TEST_FAIL')
         result = self.run_gate('--reason', 'Central build passes', '--target', 'kernel-check', '--check', 'kernel', label='second')

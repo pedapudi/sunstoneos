@@ -648,7 +648,8 @@ def gate_lock(root):
     import gate_slots
     source = root / 'src'
     source.mkdir(parents=True)
-    (source / 'CMakeLists.txt').write_text('')
+    git(source, 'init', '-q')
+    commit(source, 'CMakeLists.txt', '', 'Source')        # the gate refuses a source with no commit or with local changes
     cache = root / 'cache'
     (cache / 'build').mkdir(parents=True)
     gate = [sys.executable, str(ROOT / 'tools/integration-gate.py'), str(source), 'lock-check', '--cache', str(cache)]

@@ -50,10 +50,11 @@ The tool compares the diff against `main` with the glob `docs/**`.
   `~/.cache/sunstoneos/build/gate-LABEL/summary.txt` has a `PASS selected` line and no `FAIL` line; a refusal quotes the failing
   lines and the last 30 lines of the log, which is all there is when the gate exits at argument validation and writes no summary.
 
-The gate runs in the integration worktree `~/.cache/sunstoneos/land-integration`,
-which the tool detaches at the commit to land. Every code landing gates there,
-so the build directories persist from one landing to the next and a gate rebuilds
-only what changed, and a worker cannot move the tree under the gate.
+The landing runs its checks in the integration worktree `~/.cache/sunstoneos/land-integration`,
+which the tool detaches at the commit to land, so a worker cannot move the tree under the landing.
+The gate builds that commit in the checkout of its gate slot, usually slot 0
+([validation](validation.md#select-the-integration-gate-explicitly)), so its build directories persist from one gate to
+the next and it rebuilds only what changed.
 
 ## The gate runs once
 
