@@ -10,7 +10,8 @@ entry, and an entry whose copy differs from the stored file of its name. The che
   active     a queued or running entry, or one whose entry.json does not say done, is left as it is;
   mismatch   a stored file whose bytes differ from its name refuses the copies it would replace, and those copies keep their bytes;
   repeat     a second fold changes nothing and frees nothing; verify reports the stored files and the mismatching one;
-  read-only  a write through any link fails, so no entry can change another entry's image.
+  read-only  a write through any link fails, so no entry can change another entry's image;
+  place      a submission and a run hold an image as links to one stored file, written once; a mismatching stored file is refused.
 Usage: board-image-store.py --output DIR
 """
 import argparse
@@ -115,6 +116,30 @@ def main():
     files, size, unreferenced, bad = store.verify_store(queue)
     assert files == 3 and unreferenced == 1 and bad == [corrupt.name], (files, unreferenced, bad)
     passed.append('a stored file that does not match its name refuses the copies, which keep their bytes; verify names it')
+
+    # place: a submission and a run hold the image as links to one stored file, written once.
+    placed = out / 'place'
+    fourth = b'\x7fELF' + b'\x04' * 30000
+    for name in ('one/image.elf', 'one/run/image.elf', 'two/image.elf'):
+        (placed / name).parent.mkdir(parents=True, exist_ok=True)
+        value = store.place(placed / name, fourth, placed / 'images')
+    stored = placed / 'images' / (value + '.elf')
+    assert value == hashlib.sha256(fourth).hexdigest() and stored.stat().st_nlink == 4, stored.stat().st_nlink
+    assert all(os.path.samefile(placed / name, stored) for name in ('one/image.elf', 'one/run/image.elf', 'two/image.elf'))
+    assert stored.stat().st_mode & 0o777 == 0o444 and sorted(p.name for p in (placed / 'images').iterdir()) == [stored.name]
+    try:
+        (placed / 'two/image.elf').write_bytes(b'changed')
+        raise AssertionError('a placed image could be written')
+    except PermissionError:
+        pass
+    wrong = placed / 'images' / (hashlib.sha256(b'other').hexdigest() + '.elf')
+    wrong.write_bytes(b'not other')
+    try:
+        store.place(placed / 'three/image.elf', b'other', placed / 'images')
+        raise AssertionError('a stored file that does not match its name was linked')
+    except store.StoreMismatch:
+        assert not (placed / 'three/image.elf').exists()
+    passed.append('place writes an image once into the store and links every path to it; a mismatching stored file is refused')
     for line in passed:
         print('PASS ' + line)
 

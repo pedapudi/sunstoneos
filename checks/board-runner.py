@@ -1873,7 +1873,13 @@ def queue_cases(out):
         assert q.status()['boards']['3-1']['pause'],rule
         passed('queue-pause-'+rule)
     q=board.Queue(root/'freeze');args.hypothesis='freeze input';job=q.submit(args)
-    Path(job['image']).write_bytes(b'mutated')
+    stored=q.root/'images'/(job['image_sha256']+Path(job['image']).suffix)
+    assert os.path.samefile(job['image'],stored) and stored.stat().st_mode&0o777==0o444
+    again=q.submit(args)
+    assert os.path.samefile(again['image'],stored) and len(list((q.root/'images').iterdir()))==1
+    passed('submitted-images-are-links-to-one-stored-file')
+    q.withdraw(again['id'],'a second submission, only to show the shared stored image')
+    replace_image(job['image'],b'mutated')
     assert q.claim('3-1') is None
     assert json.loads(Path(job['result_path']).read_text())['first_failure']['detail'].startswith('Queued input bytes changed')
     passed('queued-image-changes-refused')
@@ -1893,7 +1899,7 @@ def queue_integrity_cases(out):
             job=queue.submit(args)
             path=Path(job['image']) if target=='image' else args.fel
             if mutation=='changed':
-                path.write_bytes(b'changed after submission')
+                replace_image(path,b'changed after submission') if target=='image' else path.write_bytes(b'changed after submission')
             elif mutation=='missing':
                 path.rename(root/'saved-input')
             claimed=queue.claim('3-1')
@@ -2020,7 +2026,7 @@ def daemon_cases(out):
     for n in range(3):
         args.image.write_bytes(f'MODEL daemon {n}'.encode());args.hypothesis=f'daemon preparation {n}'
         job=q.submit(args)
-        if n==0:Path(job['image']).write_bytes(b'mutated queued image')
+        if n==0:replace_image(job['image'],b'mutated queued image')
     # Real runner child processes refuse these non-image fixtures in preflight.
     # Even an attempted discovery is a defect; these have no watchdog marker.
     held={j:Path(j).read_bytes() for j in (json.loads(p.read_text())['image'] for p in (q.root/'entries').glob('*/entry.json'))}
@@ -2900,6 +2906,12 @@ def decode(payload):
         (root/'release').touch()
         daemon.terminate()
         daemon.wait(timeout=10)
+
+
+def replace_image(path,data):
+    """Change a queued image as anything outside the runner could: the queued image is a read-only link to the queue's stored
+    image (tools/board_image_store.py place), so a change replaces the file rather than writing through it."""
+    path=Path(path);temporary=path.with_name(path.name+'.changed');temporary.write_bytes(data);os.replace(temporary,path)
 
 
 def main():

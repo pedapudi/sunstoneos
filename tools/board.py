@@ -2170,7 +2170,11 @@ def run_image(args, backend=Live, guard=None):
         data = args.image.read_bytes()
         result['image_sha256'] = hashlib.sha256(data).hexdigest()
         frozen = evidence/('image.elf' if data[:4] == b'\x7fELF' else 'image.bin')
-        frozen.write_bytes(data)
+        if getattr(args, 'image_store', None):
+            # A queued run holds the bytes it read as a link to the queue's stored image: no second copy is written.
+            image_store.place(frozen, data, args.image_store)
+        else:
+            frozen.write_bytes(data)
         descriptor_path = args.descriptor or Path(str(args.image)+'.board.json')
         descriptor = json.loads(descriptor_path.read_text()) if descriptor_path.exists() else None
         if descriptor:
@@ -2816,7 +2820,7 @@ class Queue:
             args.decoder_origin = args.decoder.resolve()
         data = source.read_bytes()
         image = directory/('image.elf' if data[:4] == b'\x7fELF' else 'image.bin')
-        image.write_bytes(data)
+        image_store.place(image, data, self.root/image_store.STORE)       # written once per distinct image (board_image_store.py)
         if pinned:
             args.descriptor = args.descriptor or Path(str(source)+'.board.json')
             args.image = image
@@ -3172,6 +3176,7 @@ class Queue:
         command = [str(PYTHON),'-B',str(ROOT/'tools/board.py'),'run',job['image'],'--port',port,
                    '--evidence',str(Path(job['directory'])/'run'),
                    '--process-record',str(Path(job['directory'])/'runner-process.json'),
+                   '--image-store',str(Path(job['directory']).parent.parent/image_store.STORE),
                    # The marker directory belongs to the queue that claimed the job (<queue>/entries/<id>), so a queue under
                    # test, or any other root, never writes into the live queue's directory.
                    '--credential-residue',str(Path(job['directory']).parent.parent/'credential-residue')]
@@ -3451,6 +3456,7 @@ def main(argv=None):
     run_options(run)
     run.add_argument('--session-revision', help=argparse.SUPPRESS)
     run.add_argument('--evidence',type=Path)
+    run.add_argument('--image-store',type=Path,help=argparse.SUPPRESS)
     check = commands.add_parser('check')
     run_options(check)
     check.set_defaults(kind='probe')

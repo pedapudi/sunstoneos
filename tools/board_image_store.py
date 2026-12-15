@@ -13,13 +13,17 @@ its SHA-256 and size match the stored file, whose own SHA-256 is checked against
 rename, so a reader sees either the old copy or the link. A stored file is read-only (mode 0444), so a write through any of
 its links fails instead of changing another entry. A stored file whose link count is 1 is referenced by no entry.
 
-Folding happens only after the run, never at submission, because a queued entry's image is an input that the runner still
-reads and a check may still change.
+Since place() an image is written once, into the store, and every entry path that holds it is a hard link from the start:
+the submission (entries/ID/image.elf) and the runner's frozen copy (run/image.elf). The submission writes the store file only
+when no entry holds that image yet; a run writes nothing. A queued image stays an input that nobody can change: the stored file
+is read-only, the claim checks every queued file's SHA-256 again (entry.json frozen), and the run hashes the bytes it uploads.
+fold_entry() remains for the entries made before and for copies made where linking failed.
 
   board_image_store.py fold [--queue DIR] [--apply]     fold every entry that is done (dry run without --apply)
   board_image_store.py verify [--queue DIR]             check every stored file against its name and count its links
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -46,6 +50,32 @@ def digest(path):
 def copies(directory):
     """The image copies under an entry directory: regular files named image.elf or image.bin, not symbolic links."""
     return sorted(p for name in NAMES for p in Path(directory).rglob(name) if p.is_file() and not p.is_symlink())
+
+
+def place(path, data, store):
+    """Hold data at path as a hard link to its stored file, store/SHA256.SUFFIX, writing the stored file only when the store
+    lacks it. A stored file that is present is checked against its name and size first; one that does not match raises
+    StoreMismatch and nothing is written. Where path cannot be linked to the store (another file system), path gets a copy.
+    Returns the SHA-256."""
+    path, store = Path(path), Path(store)
+    value = hashlib.sha256(data).hexdigest()
+    target = store / (value + path.suffix)
+    try:
+        if target.exists():
+            if target.stat().st_size != len(data) or digest(target) != value:
+                raise StoreMismatch('the stored %s does not match its name; %s is not written' % (target, path))
+        else:
+            store.mkdir(parents=True, exist_ok=True)
+            temporary = store / ('.%s.%d.new' % (target.name, os.getpid()))
+            temporary.write_bytes(data)
+            os.chmod(temporary, 0o444)
+            os.replace(temporary, target)          # two writers of one image store the same bytes under the same name
+        os.link(target, path)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        path.write_bytes(data)
+    return value
 
 
 def fold_file(path, store, verified, apply=True):
