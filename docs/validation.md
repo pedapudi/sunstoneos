@@ -165,8 +165,9 @@ copies the result into the gate's `evidence/`. A record is a text file of a reco
 files, any over 1 MiB compressed (`NAME.gz`); the records of its subdirectories are packed into one `records.tar.gz`. `retention.json`
 records the count and bytes dropped and the size and SHA-256 of every linked ELF dropped, so a verdict still names the executables it
 covered. The gate also writes `images.json`: the path, size and SHA-256 of each image it built, because the slot's build directories
-that hold the images are rebuilt by the next gate in that slot. A gate stopped by a signal leaves its RAM directory behind; it holds
-nothing that a record names, and a reboot clears it.
+that hold the images are rebuilt by the next gate in that slot. A gate holds a lock on its RAM directory for its life. A gate stopped
+by a signal leaves its directory behind (418 MB from one gate stopped mid-run, and an empty one from each landing check, which
+terminates a gate), and the next gate to start removes every such directory whose lock no living gate holds.
 
 A step that failed keeps everything: its RAM directories are copied whole, so a failure stays diagnosable. That includes the build products it ran on: the build directories belong to the gate's slot, not the gate, so the next
 gate in the slot rebuilds into the same `gate-img-*` directories (on 2026-11-14 a failing landing step's image was overwritten by the

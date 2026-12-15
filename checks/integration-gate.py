@@ -7,7 +7,9 @@ source with local changes."""
 import argparse
 import ast
 import json
+import fcntl
 import re
+import shutil
 import os
 from pathlib import Path
 import subprocess
@@ -187,6 +189,22 @@ def plan(value=None, changed=None, index=None):
         self.assertNotEqual(result.returncode, 0)
         failed = self.sandbox / 'build/gate-failing/evidence/progress'
         self.assertTrue((failed / 'image.elf').is_file() and (failed / 'build/CMakeCache.txt').is_file())
+
+    def test_a_gate_reclaims_the_ram_directory_of_a_killed_gate(self):
+        dead = Path(tempfile.mkdtemp(prefix='sunstoneos-gate-killed-', dir='/dev/shm'))
+        living = Path(tempfile.mkdtemp(prefix='sunstoneos-gate-living-', dir='/dev/shm'))
+        (dead / 'step').mkdir()
+        handle = os.open(living, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX)                            # as a running gate holds its own
+            result = self.run_gate('--check', 'progress')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(dead.exists())
+            self.assertTrue(living.is_dir())
+        finally:
+            os.close(handle)
+            shutil.rmtree(living, ignore_errors=True)
+            shutil.rmtree(dead, ignore_errors=True)
 
     def test_no_default_suite(self):
         result = self.run_gate('--reason', 'No selection')

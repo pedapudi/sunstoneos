@@ -546,7 +546,26 @@ def main(argv=None):
     # build trees, disk images and copies are scratch that no later gate reuses, and writing them to disk and deleting them
     # at the gate's end was most of a gate's disk writes (9.3 GB of 18.6 GB in a gate of the 283 selection). The existing
     # MemAvailable floor (--min-available-gb, wait_for_host) holds back new checks while RAM is short.
-    scratch = Path(tempfile.mkdtemp(prefix='sunstoneos-gate-%s-' % args.label, dir='/dev/shm'))
+    # A gate holds a lock on its RAM directory for its life; a gate that was killed (atexit does not run on a signal) leaves
+    # its directory unlocked, holding RAM until a reboot, and the next gate reclaims it. The directory is locked before it
+    # takes its listed name, so no gate sees a living gate's directory unlocked.
+    for old in Path('/dev/shm').glob('sunstoneos-gate-*'):
+        try:
+            handle = os.open(old, os.O_RDONLY | os.O_DIRECTORY)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass                                                    # a living gate's
+        finally:
+            os.close(handle)
+    unnamed = Path(tempfile.mkdtemp(prefix='.sunstoneos-gate-', dir='/dev/shm'))
+    scratch_lock = os.open(unnamed, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(scratch_lock, fcntl.LOCK_EX)
+    scratch = unnamed.with_name('sunstoneos-gate-%s-%s' % (args.label, unnamed.name[-8:]))
+    os.rename(unnamed, scratch)
     atexit.register(shutil.rmtree, scratch, True)
     spec = importlib.util.spec_from_file_location('clean_generated', Path(__file__).with_name('clean-generated.py'))
     cleaner = importlib.util.module_from_spec(spec)
