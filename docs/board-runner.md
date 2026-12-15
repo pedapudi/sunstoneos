@@ -177,22 +177,23 @@ its own binary pin, and DRAM initialization uses the runner's training records. 
 start, result, withdrawal, pause and resume. Entry files and earlier evidence are retained.
 `--queue DIR`, before the subcommand, selects an isolated queue.
 
-The queue keeps each image once and writes it once. The image is stored as `images/SHA256.elf` (or `.bin`) in the queue
-directory, read-only, and an entry holds it only as hard links to that file: the submitted image (`image.elf`) and the
-runner's frozen copy (`run/image.elf`). A submission writes the stored file only when no entry holds that image yet, and a
-run writes nothing (`place` in `tools/board_image_store.py`); before this, every run wrote the image twice, 38 MB for an
-all-services image. A present stored file is checked against its name and size before it is linked. Each path keeps its
-bytes, so nothing that the runner uploads or admits changes and no reader needs to resolve a hash. A queued image stays an
-input that cannot change: the stored file is read-only, the claim checks every queued file's SHA-256 again, and the run hashes
-the bytes it uploads. Where a path cannot be linked to the store (another file system), it gets a copy. Entries made before
-this hold copies in up to four places (`image.elf`, `run/image.elf`, `run/bundle/image.elf` and, from before the session was
-removed, `template/board/image.elf`); after a run has finished, the daemon replaces each copy with a hard link to the stored
-file and records an `images-folded` ledger event. A copy is replaced only after its SHA-256 and size match the stored file,
-whose own SHA-256 is checked against its name first, and the replacement is an atomic rename. `tools/board_image_store.py
-fold --apply` folds every entry whose `entry.json` says it is done (an entry refused at claim never reaches the daemon's fold),
-and `verify` checks every stored file against its name; a stored file with a link count of 1 belongs to no entry. On
-2026-11-13 the fold held 2,711 copies (17.7 GB) as 678 stored images (4.2 GB). `checks/board-image-store.py` and the
-daemon cases of `checks/board-runner.py` check this.
+The queue keeps each image and input once and writes it once. It is stored as `images/SHA256` with the file's own suffix
+in the queue directory, read-only, and an entry holds it only as hard links to that file: the submitted file
+(`image.elf`, `input-I/NAME`) and the runner's frozen copy (`run/image.elf`, `run/input-I/NAME`). A submission writes
+the stored file only when no entry holds those bytes yet, and a run writes nothing (`place` in
+`tools/board_image_store.py`); before this, every run wrote the image twice, 38 MB for an all-services image. A present
+stored file is checked against its name and size before it is linked. Each path keeps its bytes, so nothing that the
+runner uploads or admits changes and no reader needs to resolve a hash. A queued image stays an input that cannot
+change: the stored file is read-only, the claim checks every queued file's SHA-256 again, and the run hashes the bytes
+it uploads. Where a path cannot be linked to the store (another file system), it gets a copy. Entries made before this
+hold copies in up to four places (`image.elf`, `run/image.elf`, `run/bundle/image.elf` and, from before the session was
+removed, `template/board/image.elf`); after a run has finished, the daemon replaces each copy with a hard link to the
+stored file and records an `images-folded` ledger event. A copy is replaced only after its SHA-256 and size match the
+stored file, whose own SHA-256 is checked against its name first, and the replacement is an atomic rename.
+`tools/board_image_store.py fold --apply` folds every entry whose `entry.json` says it is done (an entry refused at
+claim never reaches the daemon's fold), and `verify` checks every stored file against its name; a stored file with a
+link count of 1 belongs to no entry. On 2026-11-13 the fold held 2,711 copies (17.7 GB) as 678 stored images (4.2 GB).
+`checks/board-image-store.py` and the daemon cases of `checks/board-runner.py` check this.
 
 ## Resident completion test
 

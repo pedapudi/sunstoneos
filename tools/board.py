@@ -2200,7 +2200,7 @@ def run_image(args, backend=Live, guard=None):
             if credential is not None:
                 require(info.get('generic') and 'os_wifi_card_load' in images.symbols(frozen),
                         'The image reads no Wi-Fi card file (it does not link os_wifi_card_load); refused before device access.')
-            application_inputs(args, info, evidence)
+            application_inputs(args, info, evidence, getattr(args, 'image_store', None))
             images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
             if info.get('card_fel_recovery'):
                 fel = evidence/'sunxi-fel'
@@ -2463,7 +2463,7 @@ def check_image(args):
                           pinned=bool(getattr(args, 'session_revision', None)))
     images.policy(info, args)
     evidence = evidence_directory(args.evidence)
-    application_inputs(args, info, evidence)
+    application_inputs(args, info, evidence, getattr(args, 'image_store', None))
     images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
     if not images.enters_image(args):
         # The card's stage 2 stops before the image: no upload and no result to check.
@@ -2503,10 +2503,11 @@ def offline_plan(args, info, live, out):
     return images.prepare(args, info, live, out)
 
 
-def application_inputs(args, info, evidence):
+def application_inputs(args, info, evidence, store):
     """Freeze the run's inputs before device access, each as EVIDENCE/input-I/NAME: NAME is the file's name under /input
     on the bench volume (--input NAME=PATH, else the file's own name; input-I for an input the decoder or the default
-    supplies), and the order is the command line's (tools/storage_bounds.py reads the first)."""
+    supplies), and the order is the command line's (tools/storage_bounds.py reads the first). With a STORE, the queue's, the
+    file is a link to the input stored there (board_image_store.py)."""
     if not info.get('generic'):
         return
     tree = args.host_tree or ROOT
@@ -2545,8 +2546,13 @@ def application_inputs(args, info, evidence):
     require(len({name.casefold() for name, _ in named}) == len(named), 'Two inputs have the same name under /input.')
     frozen = []
     for i, (name, value) in enumerate(named):
-        (evidence/f'input-{i}').mkdir(parents=True, exist_ok=True)
-        frozen.append(images.write(evidence/f'input-{i}'/name, value))
+        target = evidence/f'input-{i}'/name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if store:
+            image_store.place(target, value, store)
+        else:
+            target.write_bytes(value)
+        frozen.append(target)
     args.input = frozen
 
 
@@ -2830,7 +2836,7 @@ class Queue:
                                   json.loads(descriptor.read_text()) if descriptor.exists() else None,
                                   args.host_tree, enters=images.enters_image(args),
                                   pinned=bool(getattr(args, 'session_revision', None)))
-            application_inputs(args, info, directory)
+            application_inputs(args, info, directory, self.root/image_store.STORE)
         # Freeze all caller-controlled launch inputs before queue visibility.
         options = {'reference': 'none' if reference.get('none') else f"{reference['path']}#{reference['anchor']}"}
         if reference.get('none'):
@@ -2855,7 +2861,7 @@ class Queue:
             target = directory/f'input-{i}'/images.input_name(path)
             if Path(path).resolve() != target.resolve():
                 target.parent.mkdir(exist_ok=True)
-                target.write_bytes(Path(path).read_bytes())
+                image_store.place(target, Path(path).read_bytes(), self.root/image_store.STORE)
             options['input'].append(str(target))
         descriptor = args.descriptor or Path(str(source)+'.board.json')
         if descriptor.exists():
@@ -3312,7 +3318,7 @@ class Queue:
                         pass  # stop retained the claim, pause and refusal event.
 
     def fold_images(self, job):
-        """After a run has finished, hold the entry's image copies as hard links to the queue's image store
+        """After a run has finished, hold the entry's copies of its image and inputs as hard links to the queue's store
         (tools/board_image_store.py). The bytes at every path stay the same; a failure leaves the copies and is recorded."""
         try:
             folded, freed = image_store.fold_entry(Path(job['directory']), self.root/image_store.STORE)

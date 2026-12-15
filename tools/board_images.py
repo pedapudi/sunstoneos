@@ -803,7 +803,7 @@ def capture(owner, plan, args):
     if plan['format']=='native-probe':
         probe=load('capture_native_probe',ROOT/'tools/board_probe.py')
         decoded=probe.receipt(owner.read(probe.RECEIPT,128,out/'probe-receipt.bin'),plan)
-        payload=owner.read(plan['marker']['payload_address'],decoded['payload_bytes'],out/'probe-payload.bin') if decoded['payload_bytes'] else b''
+        payload=owner.read(plan['marker']['payload_address'],decoded['payload_bytes'],out/'output.bin') if decoded['payload_bytes'] else b''
         require(probe.fnv(payload)==decoded['payload_hash'],'Probe payload checksum differs.')
         return {'valid':decoded['status']==0,'payload':payload,'report':decoded}
     if plan['format'] == 'probe':
