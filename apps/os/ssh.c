@@ -24,7 +24,7 @@
 #include "ssh-control.h"
 #include "ssh-info.h"
 #include "console.h"
-#include "sunstone_log.h"
+#include "sunstone_log_owner.h"
 #include "sunstone_board_name.h"
 #include "identity.h"
 #include "cpu-return.h"
@@ -37,6 +37,7 @@
 #include "ssh_files.h"
 #include "sunstone_fs.h"
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 uint64_t a733_smp_counter(void);
@@ -937,7 +938,12 @@ static void task(void *unused)
     if(ssh.answer!=1)crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     atomic_store_explicit(&ssh.requested,2,memory_order_release);
     os_application_wake_task(ssh.waiter);
-    if(ssh.answer!=1)park();
+    if(ssh.answer!=1){
+        /* The answer's meaning: include/sunstone_ssh.h ss_ssh_serve. */
+        char text[OS_LOG_MILESTONE_BYTES];
+        (void)snprintf(text,sizeof text,"SSH refused %d",ssh.answer);
+        os_log_milestone(text);park();
+    }
 
     if(!ssh.request.card_identity&&!start_generator())park();
     SS_STACK_TABLE(ssh_env.alloc, os_ssh_environment, alloc);

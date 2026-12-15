@@ -7,6 +7,9 @@ set(SUNSTONE_COMPOSE_ARTIFACTS "" CACHE FILEPATH "Artifacts map of the reviewed 
 if(NOT EXISTS "${SUNSTONE_COMPOSE_ARTIFACTS}")
   message(FATAL_ERROR "all-services needs SUNSTONE_COMPOSE_ARTIFACTS (the NPU graph's reference, as compose-measure)")
 endif()
+if(NOT TARGET sunstone-a733-os-ssh)
+  message(FATAL_ERROR "all-services needs Monocypher (tools/fetch-sources.py monocypher)")
+endif()
 set(all_services_dir "${CMAKE_CURRENT_LIST_DIR}/..")
 set(all_services_vectors "${CMAKE_CURRENT_BINARY_DIR}/all-services-vectors.c")
 set(cpu_npu_dir "${all_services_dir}/../cpu-npu-concurrency")
@@ -20,4 +23,4 @@ target_link_libraries(sunstone-a733-os-all-services-station PRIVATE sunstone-os-
 add_sunstone_application(all-services
   SOURCES "${all_services_dir}/main.c" "${all_services_vectors}"
   INCLUDE_DIRECTORIES "${cpu_npu_dir}" "${all_services_dir}/../queue-add"
-  LIBRARIES sunstone-a733-os-storage sunstone-a733-os-all-services-station)
+  LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-storage sunstone-a733-os-all-services-station)

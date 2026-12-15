@@ -12,6 +12,7 @@
  *   Wi-Fi     a steady UDP echo exchange with a LAN peer (station.c, on the radio's client task);
  *   USB host  each class used through its own call: storage sectors read and read again, input events, the
  *             serial device's identity, camera frames (usb_poll);
+ * and the SSH server (ssh_serve), whose shell and SFTP show the board and the card's files while the workers run;
  * with the CPU clocks raised (ss_clock_ready) and the thermal policy sampled every second. The USB0 host channel needs
  * nothing from the application.
  *
@@ -26,10 +27,12 @@
  *
  * Inputs, files under /input/ on the volume: config, the 32-byte configuration; and those its inputs field names:
  * models and vectors, the graph pack and its input vectors (INPUT_NPU); hfp-peer, the HFP peer's 20-byte record
- * (INPUT_HFP); lan-peer, the LAN peer's 16-byte record (INPUT_LAN). */
+ * (INPUT_HFP); lan-peer, the LAN peer's 16-byte record (INPUT_LAN). authorized_keys, when present, holds the public keys
+ * that may log in over SSH for a test; without it they are the card's own, /sunstone/ssh/authorized_keys. */
 #include "sunstone_app.h"
 #include "sunstone_classic.h"
 #include "sunstone_dma.h"
+#include "sunstone_ssh.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "vectors.h"
@@ -912,6 +915,21 @@ static int input_load(const char *path, struct ss_span *span)
     return 0;
 }
 
+/* A login for the whole run, as apps/ssh-shell serves it: one TCP connection opening at a time, and TCP rings for the
+ * network stack's 300 Mbit/s target at the 5 ms round trip of the SSH test link. The service listens once the network is
+ * up, so a board without a network runs on without it, and a refusal, which the
+ * service logs, leaves the other workers running. */
+#define SSH_TCP_BUFFER_BYTES (300000000u / 8u / 1000u * 5u)
+static void ssh_serve(void)
+{
+    struct ss_span keys = {0};
+    const int given = !input_load("/input/authorized_keys", &keys);
+    const struct ss_ssh ssh = {.pending_opens = 1, .tcp_buffer_bytes = SSH_TCP_BUFFER_BYTES, .files = 1,
+        .authorized_keys = keys.base, .authorized_keys_bytes = given ? keys.bytes : 0, .card_identity = !given,
+        .history_bytes = 512, .refresh_us = 250000};
+    (void)ss_ssh_serve(&ssh);
+}
+
 void all_services_main(void)
 {
     const uint64_t started = now();
@@ -969,6 +987,8 @@ void all_services_main(void)
                                                           storage_stack, &storage_tcb, cores & (~cores + 1u));
         if (!storage_task) ss_fail_value(0xf02, 0);
     }
+
+    ssh_serve();
 
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }
     ss_clock_info(out.clock, sizeof out.clock);

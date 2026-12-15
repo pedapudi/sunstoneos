@@ -25,6 +25,7 @@ task runs on core 6, an A76.
 | Capture | Takes I2S captures of the configured frame count at `capture_hz` one after another; `ss_capture_open` sizes the buffer for that count. | Captures, frames, non-zero samples, failures, and each capture's time against the duration of its frames. Each capture starts and stops the stream (`apps/os/audio.c` `capture_step`), so the buffer cannot overrun and no overrun count exists. |
 | Storage | Writes a 28,160-byte rolling file every row, reads it back and compares it. It also writes the result file `/all-services.bin` every row and at the end. It runs as a task on an A55 core, because each file call waits for the card. | Writes, mismatches, failures, write and read times, and the mount state. |
 | Wi-Fi | Sends one 1,472-byte UDP datagram to the LAN peer every `wifi_period_us` and checks each echo's token and pattern. It runs on the radio's client task at EL1 (`station.c`), because the OS has no socket call for applications yet. After a lost link it opens a new socket, which the radio completes once the station has an address again. | Bytes sent and received, errors, bad echoes, round-trip time, and outages (links lost and recovered). |
+| SSH | The OS's SSH server (`include/sunstone_ssh.h`): the shell, and SFTP on the card's files, for the whole run. It is an OS service, so it has no state or counts in the result. It listens once the network is up; a board without one runs on without it. |
 | USB host | Uses each USB host class through its own call. Storage reads sectors 0 to 63 in turn, and a later read of a sector must match its first read. Input counts keyboard and mouse events. Serial reads the device identity once a second. Camera acquires and releases frames. A class with no device attached answers "no device" and is asked again. A host that failed answers "host failed" (`SS_USB_HOST_FAILED`), and the worker fails with detail 6, `USB host failed`. | Sectors read, failures, re-read mismatches, input events and drops, serial attachments, and camera frames and bytes. |
 
 The result also records the CPU clocks (`ss_clock_info`), the thermal policy sampled every second, the longest gap
@@ -67,6 +68,7 @@ The inputs are files under `/input/` on the volume:
 | `models`, `vectors` | The NPU graph pack and its input vectors, when `--inputs` names `npu` | As for compose-measure, with `tools/npu-app-image.py` and `apps/cpu-npu-concurrency/vectors.py --region` |
 | `hfp-peer` | The HFP peer's 20-byte record, when `--inputs` names `hfp` | `tools/bluetooth_hfp_peer.py --input FILE` |
 | `lan-peer` | The LAN peer's 16-byte record, when `--inputs` names `lan` | `host.py prepare-peer OUT`, from the address in the environment variable `SUNSTONE_LAN_PEER`, with mode 0600. The address stays out of the repository and of any record. |
+| `authorized_keys` | The public keys that may log in over SSH, for a test. Without it the card's own `/sunstone/ssh/authorized_keys` decide | an OpenSSH `.pub` file; `tools/sunstone.py card init` writes the card's own |
 
 ## Running
 
