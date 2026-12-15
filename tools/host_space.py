@@ -19,7 +19,8 @@ PEAK_FILE = 'disk-peak.json'
 PEAK_WINDOW = 10
 TMP_MINIMUM = (2 * GIB, 20_000)
 VOLATILE = (Path('/tmp'), Path('/dev/shm'), Path('/var/tmp'))
-# Checks that run the gate or the landing against a fake cache in a scratch directory set SUNSTONE_HOST_SPACE=off; nothing else does.
+# Checks that run the gate, the landing or the board runner against a fake cache in a scratch directory set
+# SUNSTONE_HOST_SPACE=off; nothing else does.
 OFF = 'SUNSTONE_HOST_SPACE'
 
 

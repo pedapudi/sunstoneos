@@ -2913,6 +2913,8 @@ def main():
     args.out.mkdir(parents=True,exist_ok=False)
     # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
     board.CACHE=args.out.resolve()/'board-cache';board.CACHE.mkdir()
+    # The fake cache is in a scratch directory, which the gate keeps in RAM: no disk-space guard (tools/host_space.py).
+    os.environ['SUNSTONE_HOST_SPACE'] = 'off'
     groups=args.only.split(',')
     if 'transport' in groups:transport_cases(args.out);removed_cases(args.out)
     if 'resident' in groups:resident_cases(args.out);bench_launcher_cases(args.out)

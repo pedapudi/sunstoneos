@@ -8,6 +8,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -346,6 +347,8 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
     board.CACHE = args.out.resolve() / 'board-cache'; board.CACHE.mkdir()
+    # The fake cache is in a scratch directory, which the gate keeps in RAM: no disk-space guard (tools/host_space.py).
+    os.environ['SUNSTONE_HOST_SPACE'] = 'off'
     if args.only in ('all', 'admission'):
         admission(args.out)
     if args.only in ('all', 'typed'):

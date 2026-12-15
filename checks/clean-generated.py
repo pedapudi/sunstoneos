@@ -14,7 +14,7 @@ It runs here with HOME set to a scratch directory that holds a miniature cache, 
               committed file names and one that only a kept directory's record names (a restore set names its captures);
   slim        a gate keeps the records of each passing step (subdirectories packed in records.tar.gz, records over 1 MiB gzip-compressed,
               the hashes of linked executables in retention.json) and removes its build products; a failing or skipped step keeps
-              everything; a passing gate slims the earlier gates of its landing label whole; a second slim removes nothing.
+              everything; a second slim removes nothing.
 Usage: clean-generated.py --output DIR
 """
 import argparse
@@ -244,25 +244,6 @@ def slim(home, build, passed):
     assert code == 0 and 'Freed 0.0 GiB' in text and (current / 'evidence/images/a/records.tar.gz').is_file(), text
     passed.append('a second slim removes nothing and keeps the archives it wrote')
 
-    def after_gate(output, label, verdicts, passed_gate):
-        done = subprocess.run([sys.executable, '-B', '-c', 'import importlib.util as u, json, pathlib, sys\n'
-            's = u.spec_from_file_location("cg", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)\n'
-            'print(m.slim_after_gate(pathlib.Path(sys.argv[2]), sys.argv[3], json.loads(sys.argv[4]), sys.argv[5] == "1"))',
-            str(TOOL), str(output), label, json.dumps(verdicts), '1' if passed_gate else '0'],
-            env=dict(os.environ, HOME=str(home)), capture_output=True, text=True)
-        assert done.returncode == 0, done.stderr
-    # The gate passes its own verdicts; a failed gate leaves the earlier gates of its label alone, a passing one slims them whole.
-    other = gate('gate-land-demo-two-1103-1103-080000', steps)
-    newer = gate('gate-land-demo-1103-1103-110000', '')
-    after_gate(newer, 'land-demo-1103-1103-110000', {'image-a': 'PASS', 'image-b': 'FAIL', 'indexed-c': 'SKIP'}, False)
-    assert not (newer / 'evidence/images/a/exe').exists() and (newer / 'evidence/images/b/exe/model').exists()
-    assert (newer / 'evidence/indexed/c/exe/model').exists(), 'a skipped step was slimmed'
-    assert (failed / 'exe/model').exists(), 'a failed gate slimmed an earlier gate of its label'
-    after_gate(newer, 'land-demo-1103-1103-110000', {'image-a': 'PASS', 'image-b': 'PASS', 'indexed-c': 'PASS'}, True)
-    assert not (failed / 'exe').exists() and (failed / 'result.json').exists() and (failed / 'retention.json').exists()
-    assert not (current / 'evidence/sessions/a.bin').exists() and (current / 'summary.txt').exists()
-    assert (other / 'evidence/images/b/exe/model').exists() and (other / 'evidence/images/a/exe/model').exists()
-    passed.append('a passing gate slims the earlier gates of its landing label whole and no other; a failing gate slims only its own passing steps')
     for item in build.glob('gate-*'):
         for root, dirs, files in os.walk(item):
             for name in dirs:

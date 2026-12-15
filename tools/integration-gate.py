@@ -23,7 +23,9 @@ failure and runs the steps one at a time in their fixed order. Builds run one at
 before the checks that need them. Checks run in parallel (--jobs workers, no
 new check while MemAvailable is below --min-available-gb); checks that run
 QEMU or time a result run one at a time after the parallel group, and take the timing lock. Every check
-runs with the environment recorded in environment.txt. Documentation-link and
+runs with the environment recorded in environment.txt. A step writes its evidence directories in RAM (/dev/shm): what
+a passing step built or copied there is dropped, and only its records reach the gate's evidence directory on disk
+(scratch_evidence); a failing step's directories reach it whole, for diagnosis. Documentation-link and
 status-record checks report WARN lines and do not fail the gate unless
 --strict-docs is given.
 """
@@ -46,6 +48,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -539,6 +542,35 @@ def main(argv=None):
     python = cache / 'venv/bin/python'
     qemu = cache / 'host/usr/bin/qemu-system-aarch64'
     evidence = output / 'evidence'
+    # The checks' evidence directories are written in RAM and only their records reach the disk (keep_evidence): a check's
+    # build trees, disk images and copies are scratch that no later gate reuses, and writing them to disk and deleting them
+    # at the gate's end was most of a gate's disk writes (9.3 GB of 18.6 GB in a gate of the 283 selection). The existing
+    # MemAvailable floor (--min-available-gb, wait_for_host) holds back new checks while RAM is short.
+    scratch = Path(tempfile.mkdtemp(prefix='sunstoneos-gate-%s-' % args.label, dir='/dev/shm'))
+    atexit.register(shutil.rmtree, scratch, True)
+    spec = importlib.util.spec_from_file_location('clean_generated', Path(__file__).with_name('clean-generated.py'))
+    cleaner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cleaner)
+
+    def scratch_evidence(name, command):
+        """The command with its evidence paths moved into the step's own RAM directory, and that directory (None when the step
+        writes no evidence)."""
+        root, prefix = scratch / name, str(evidence) + os.sep
+        if not any(prefix in value for value in command):
+            return command, None
+        return [value.replace(prefix, str(root) + os.sep) for value in command], root
+
+    def keep_evidence(root, passed):
+        """Bring a step's RAM evidence to the gate's evidence directory: for a passing step its records only, as
+        tools/clean-generated.py slim_directory reduces a directory (the records, packed and compressed, and retention.json
+        naming what was dropped, with the size and SHA-256 of every linked ELF); for a failing step everything."""
+        if passed:
+            for top in sorted(root.iterdir()):
+                for directory in ([d for d in sorted(top.iterdir()) if d.is_dir() and not d.is_symlink()]
+                                  if top.name in ('images', 'indexed') and top.is_dir() else [top]):
+                    if directory.is_dir() and not directory.is_symlink():
+                        cleaner.slim_directory(directory)
+        shutil.copytree(root, evidence, symlinks=True, dirs_exist_ok=True)
 
     def record_peak():
         """Record what this gate's directories occupy: its output and the build directories of its slot.
@@ -586,6 +618,7 @@ def main(argv=None):
             with (output / 'commands.txt').open('a') as stream:
                 stream.write(name + ': ' + shlex.join(command) + '\n')
         gate_slots.wait_for_board(cache, note)       # a board run in its FEL work is host-timed: do not start a step beside it
+        command, ram = scratch_evidence(name, command)
         started, detail, returncode = time.monotonic(), '', None
         with (output / (name + '.log')).open('w') as log:
             try:
@@ -607,6 +640,14 @@ def main(argv=None):
         if not ok and prose_only(script, (output / (name + '.log')).read_text(errors='replace')):
             verdict = 'WARN'
             detail = ' (documentation or status-record prose; see ' + name + '.log)'
+        if ram is not None and ram.is_dir():
+            try:
+                keep_evidence(ram, verdict in ('PASS', 'WARN'))
+            except OSError as error:
+                detail += ' (its evidence could not be kept: %s)' % error
+                verdict = 'FAIL' if verdict in ('PASS', 'WARN') else verdict
+            finally:
+                shutil.rmtree(ram, ignore_errors=True)
         results[name] = verdict
         with guard:
             timings.append((name, elapsed))
@@ -1008,9 +1049,8 @@ def main(argv=None):
             note('kept the build directories of %d failing steps: %.1f MiB in %s' % (len(record), size / 2**20, kept_root))
 
     def conclude(code):
-        """Record the gate's peak disk use and the hashes of the images it built, keep the build directories of the failing steps, then
-        slim the evidence of every passing step (and, when the gate passed, the earlier gates of its landing label, kept copies
-        included; tools/clean-generated.py). A failing step keeps everything."""
+        """Record the gate's peak disk use and the hashes of the images it built, and keep the build directories of the failing
+        steps."""
         record_peak()
         try:
             keep_failing_builds()
@@ -1028,14 +1068,6 @@ def main(argv=None):
                 built[image] = {'elf': str(path), 'bytes': path.stat().st_size, 'sha256': digest.hexdigest()}
         if built:
             (output / 'images.json').write_text(json.dumps(built, indent=1, sort_keys=True) + '\n')
-        try:
-            spec = importlib.util.spec_from_file_location('clean_generated', Path(__file__).with_name('clean-generated.py'))
-            cleaner = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(cleaner)
-            freed = cleaner.slim_after_gate(output, args.label, dict(results), code == 0)
-            note('retention: freed %.1f MiB of build products of passing steps' % (freed / 2**20))
-        except Exception as error:
-            note('retention skipped: %s' % error)
         return code
 
     try:

@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import types
@@ -161,6 +162,8 @@ def main():
     IMAGE=args.image
     # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
     board.CACHE=args.out.resolve()/'board-cache';board.CACHE.mkdir()
+    # The fake cache is in a scratch directory, which the gate keeps in RAM: no disk-space guard (tools/host_space.py).
+    os.environ['SUNSTONE_HOST_SPACE'] = 'off'
     routing(args.out)
     helper_cases()
     offline(args.out)

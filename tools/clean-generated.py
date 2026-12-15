@@ -512,20 +512,12 @@ def step_verdicts(gate):
     return verdicts
 
 
-def slim_gate(gate, references, apply=True, verdicts=None, superseded=False):
-    """Slim the evidence directory of every step of a gate that passed (PASS or WARN); a failed or skipped step keeps everything,
-    and so does any evidence directory that no step names. A superseded gate (a later gate of its landing label passed) slims
-    its whole evidence directory. verdicts defaults to the gate's summary.txt. Each directory obeys the rules of check().
+def slim_gate(gate, references, apply=True):
+    """Slim the evidence directory of every step of a gate that passed (PASS or WARN) by its summary.txt; a failed or skipped step
+    keeps everything, and so does any evidence directory that no step names. Each directory obeys the rules of check().
     Returns the bytes freed (or that would be)."""
-    if superseded:
-        evidence = gate / "evidence"
-        tops = [d for d in sorted(evidence.iterdir()) if d.is_dir() and not d.is_symlink()] if evidence.is_dir() else []
-        targets = [d for top in tops for d in ([s for s in sorted(top.iterdir()) if s.is_dir() and not s.is_symlink()]
-                                              if top.name in ("images", "indexed") else [top])]
-    else:
-        verdicts = step_verdicts(gate) if verdicts is None else verdicts
-        targets = [d for step, verdict in sorted(verdicts.items()) if verdict in ("PASS", "WARN")
-                   for d in [step_directory(gate, step)] if d is not None and d.is_dir() and not d.is_symlink()]
+    targets = [d for step, verdict in sorted(step_verdicts(gate).items()) if verdict in ("PASS", "WARN")
+               for d in [step_directory(gate, step)] if d is not None and d.is_dir() and not d.is_symlink()]
     total = 0
     for path in targets:
         try:
@@ -533,20 +525,6 @@ def slim_gate(gate, references, apply=True, verdicts=None, superseded=False):
         except SystemExit:
             continue
         total += slim_directory(path, apply)
-    return total
-
-
-def slim_after_gate(output, label, verdicts, passed):
-    """What a gate does at its end: slim its own passing steps and, when the whole gate passed, the earlier gates of the same
-    landing label, which may have failed and been kept for diagnosis."""
-    global RECENT_OK
-    RECENT_OK = True
-    references = referenced_builds()
-    total = slim_gate(output, references, verdicts=verdicts)
-    if passed:
-        base = re.sub(r"-\d{4}-\d{6}(-\d+)?$", "", label)
-        total += sum(slim_gate(d, references, superseded=True) for d in output.parent.glob("gate-*") if d != output and d.is_dir() and
-                     re.fullmatch("gate-" + re.escape(base) + r"-\d{4}-\d{6}(-\d+)?", d.name))
     return total
 
 

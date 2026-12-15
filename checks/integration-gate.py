@@ -7,6 +7,7 @@ source with local changes."""
 import argparse
 import ast
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -60,6 +61,14 @@ if '--target' in args and 'help' in args:
     print('... all\\n... clean\\n... kernel-check\\n... other-image\\n... ignored.o')
 if os.environ.get('GATE_TEST_TOUCH'):
     pathlib.Path(os.environ['GATE_TEST_TOUCH']).write_text('written during a step\\n')
+if os.environ.get('GATE_TEST_EVIDENCE'):
+    for value in args:                      # a check writes a record and build products into its evidence directory
+        if value.startswith('/dev/shm/sunstoneos-gate-'):
+            out = pathlib.Path(value)
+            (out / 'build').mkdir(parents=True, exist_ok=True)
+            (out / 'result.json').write_text('{"passed": true}\\n')
+            (out / 'build/CMakeCache.txt').write_text('# a build tree\\n')
+            (out / 'image.elf').write_bytes(b'\\x7fELF\\x02\\x01' + bytes(10) + b'\\x02' + bytes(47))   # little-endian, e_type 2: linked
 if os.environ.get('GATE_TEST_FAIL') in args or any(x in args for x in os.environ.get('GATE_TEST_FAIL_ALL', '').split(',') if x):
     print(os.environ.get('GATE_TEST_OUTPUT', 'host deadline exceeded'))
     sys.exit(1)
@@ -152,7 +161,32 @@ def plan(value=None, changed=None, index=None):
         return self.example / 'sunstoneos/tools/check-example-smp.py'
 
     def records(self):
-        return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        """The recorded calls, with a step's RAM evidence directory (/dev/shm/sunstoneos-gate-LABEL-XXXXXXXX/STEP/) written as
+        the gate's evidence directory on disk that it stands for."""
+        def disk(value):
+            return re.sub(r'^/dev/shm/sunstoneos-gate-(.+)-[A-Za-z0-9_]{8}/[^/]+/',
+                          lambda m: str(self.sandbox / 'build' / ('gate-' + m.group(1)) / 'evidence') + '/', value)
+        return ([[disk(value) for value in json.loads(line)] for line in self.calls.read_text().splitlines()]
+                if self.calls.exists() else [])
+
+    def test_a_check_writes_its_evidence_in_ram_and_the_disk_keeps_its_records(self):
+        self.env['GATE_TEST_EVIDENCE'] = '1'
+        result = self.run_gate('--check', 'progress')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        ran = json.loads(self.calls.read_text().splitlines()[0])
+        self.assertTrue(ran[-1].startswith('/dev/shm/sunstoneos-gate-case-'), ran)
+        self.assertFalse(Path(ran[-1]).exists())                          # the RAM directory is released with the step
+        progress = self.sandbox / 'build/gate-case/evidence/progress'
+        self.assertEqual(sorted(p.name for p in progress.iterdir()), ['result.json', 'retention.json'])
+        retention = json.loads((progress / 'retention.json').read_text())
+        self.assertIn('image.elf', retention['linked_elf'])
+        commands = (self.sandbox / 'build/gate-case/commands.txt').read_text()
+        self.assertIn(str(progress), commands)                            # commands.txt names the disk path
+        self.env['GATE_TEST_FAIL'] = 'checks/progress.py'
+        result = self.run_gate('--check', 'progress', label='failing')
+        self.assertNotEqual(result.returncode, 0)
+        failed = self.sandbox / 'build/gate-failing/evidence/progress'
+        self.assertTrue((failed / 'image.elf').is_file() and (failed / 'build/CMakeCache.txt').is_file())
 
     def test_no_default_suite(self):
         result = self.run_gate('--reason', 'No selection')

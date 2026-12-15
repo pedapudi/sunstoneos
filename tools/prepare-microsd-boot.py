@@ -41,7 +41,10 @@ def align(value, alignment):
 def directory(path):
     """Open every directory component without following symbolic links."""
     path = Path(os.path.abspath(path))
-    if path == Path('/dev') or Path('/dev') in path.parents:
+    # No path under /dev, so that no device node is read or written. /dev/shm is the exception: a memory filesystem of
+    # ordinary files where an unprivileged user cannot make a device node, and where the gate runs its checks.
+    shm = Path('/dev/shm')
+    if (path == Path('/dev') or Path('/dev') in path.parents) and not (path == shm or shm in path.parents):
         raise ValueError('Device paths are forbidden')
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
     try:

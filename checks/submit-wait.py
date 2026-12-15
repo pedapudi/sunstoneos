@@ -15,6 +15,7 @@ import importlib.util
 import io
 import itertools
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -44,6 +45,8 @@ def main():
     board = load('submit_wait_board', ROOT / 'tools/board.py')
     # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
     board.CACHE = out.resolve() / 'board-cache'; board.CACHE.mkdir(exist_ok=True)
+    # The fake cache is in a scratch directory, which the gate keeps in RAM: no disk-space guard (tools/host_space.py).
+    os.environ['SUNSTONE_HOST_SPACE'] = 'off'
     board.Queue.admission = lambda self, args, argv: contextlib.nullcontext()
     results = {
         'returned': {'outcome': 'returned', 'stage': 'capture', 'first_failure': None,
