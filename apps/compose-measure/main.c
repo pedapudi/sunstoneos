@@ -309,7 +309,7 @@ static void hfp_event(struct hfp *h, const struct ss_classic_event *event, unsig
         h->last_frame_at = at;
         if (event->status) {
             h->lossy = 1;
-            if (!event->length) {
+            if (event->restored) {   /* the OS dropped that many for want of room; otherwise one lost or damaged */
                 ++out.markers;
                 out.dropped += event->restored;
                 if (r) r->markers = saturate16(r->markers + 1u);
