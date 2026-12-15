@@ -940,7 +940,7 @@ void all_services_main(void)
     }
 
     out.tag = RESULT_TAG;
-    out.version = 2;
+    out.version = 3;
     out.snapshot_seconds = ROW_SECONDS;
     out.main_core = ss_main_core();
     out.capture_frames = config->capture_frames;
@@ -1074,6 +1074,7 @@ void all_services_main(void)
     out.wifi.errors = clip32(atomic_load_explicit(&station.errors, memory_order_relaxed));
     out.wifi.bad = clip32(atomic_load_explicit(&station.bad, memory_order_relaxed));
     out.wifi.rtt_max_us = atomic_load_explicit(&station.rtt_max_total, memory_order_relaxed);
+    out.wifi_outages = atomic_load_explicit(&station.outages, memory_order_relaxed);
     for (unsigned i = 0; i < LOG2_BINS; ++i)
         out.histogram[H_WIFI][i] = atomic_load_explicit(&station.histogram[i], memory_order_relaxed);
     if (active(W_WIFI) && !wifi_closed()) fail(W_WIFI, 0x200 | atomic_load_explicit(&station.state, memory_order_relaxed));

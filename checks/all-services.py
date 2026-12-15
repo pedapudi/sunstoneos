@@ -44,7 +44,7 @@ static unsigned id;
 #define F(field) ((field) = (__typeof__(field))(++id))
 int main(void)
 {
-    F(out.version); out.version = 2; out.tag = RESULT_TAG;
+    F(out.version); out.version = 3; out.tag = RESULT_TAG;
     F(out.status); F(out.end_reason); F(out.reserved0); F(out.main_core); F(out.capture_frames);
     out.rows = 130; F(out.loop_gap_max_us); F(out.reserved1);
     out.begin_us = 1000000; out.end_us = 61000000; F(out.elapsed_us);
@@ -94,6 +94,7 @@ int main(void)
     }
     out.npu_histogram[3 * SUB + 10] = out.npu.jobs;  /* every job in one bin of octave 3 */
     out.histogram[H_WIFI][9] = 4;
+    out.wifi_outages = 7;
     fwrite(&out, sizeof out, 1, stdout);
     return 0;
 }
@@ -185,7 +186,11 @@ def layout(work):
         assert (s['tasks'], s['ledger_bytes'], s['ledger_meta_bytes'], s['heap_bytes'], s['c_heap_bytes'],
                 s['deadline_owners'], s['files']) == (100 + i, (1 << 40) + i, 300 + i, 400 + i, 700 + i, 500 + i,
                                                       600 + i), s
-    # A version-1 result (before the snapshots) still decodes, without them.
+    assert result['wifi']['outages'] == 7, result['wifi']
+    # A version-2 result (before the outages) still decodes, without them; a version-1 result without the snapshots too.
+    old = bytearray(payload[:HOST.SIZE_V2])
+    old[8:12] = (2).to_bytes(4, 'little')
+    assert 'outages' not in HOST.decode(bytes(old))['wifi']
     old = bytearray(payload[:HOST.SIZE_V1])
     old[8:12] = (1).to_bytes(4, 'little')
     assert 'pools' not in HOST.decode(bytes(old))

@@ -131,6 +131,7 @@ struct result {
     uint32_t histogram[LOG2_HISTOGRAMS][LOG2_BINS];
     uint32_t snapshots, snapshot_seconds;            /* snapshot[0 .. snapshots - 1] in time order (version 2) */
     struct pool_snapshot snapshot[SNAPSHOTS];
+    uint32_t wifi_outages, reserved2;                /* version 3: links the station lost and recovered; reserved2: 0 */
 };
 
 /* Whether a snapshot is due at at_s seconds from the run's start, and if so make room for it: a full ring keeps the
@@ -162,5 +163,5 @@ ALL_SERVICES_ASSERT(sizeof(struct hfp_totals) == 96 && sizeof(struct wifi_totals
 ALL_SERVICES_ASSERT(offsetof(struct result, worker) == 184 && offsetof(struct result, row) == 720, "header (host.py)");
 ALL_SERVICES_ASSERT(sizeof(struct pool_snapshot) == 48, "pool snapshot (host.py SNAPSHOT)");
 ALL_SERVICES_ASSERT(sizeof(struct result) == 720 + ROWS * 112 + OCTAVES * SUB * 4 + LOG2_HISTOGRAMS * LOG2_BINS * 4 + 8 +
-                    SNAPSHOTS * 48, "result geometry (host.py SIZE)");
+                    SNAPSHOTS * 48 + 8, "result geometry (host.py SIZE)");
 #endif

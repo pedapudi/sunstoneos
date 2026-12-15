@@ -53,12 +53,14 @@ USB = struct.Struct('<2Q12I')
 ROW = struct.Struct('<4I3H2B3I3I3I2H2I2H3I2HI2B5h2H')
 PARTS = (HEAD, *(WORKER,) * len(WORKERS), NPU, HFP, GPU, DMA, CAPTURE, STORAGE, WIFI, USB)
 ROW_OFFSET = sum(p.size for p in PARTS)
-# Version 1 ends after the histograms; version 2 adds the pool snapshots (result.h SNAPSHOTS).
+# Version 1 ends after the histograms; version 2 adds the pool snapshots (result.h SNAPSHOTS); version 3 the station's
+# outages.
 SIZE_V1 = ROW_OFFSET + ROWS * ROW.size + OCTAVES * SUB * 4 + len(LOG2) * LOG2_BINS * 4
 SNAPSHOTS = 64
 SNAPSHOT = struct.Struct('<2I4Q2I')
 POOLS = ('ledger_bytes', 'ledger_meta_bytes', 'heap_bytes', 'c_heap_bytes', 'tasks', 'deadline_owners', 'files')
-SIZE = SIZE_V1 + 8 + SNAPSHOTS * SNAPSHOT.size
+SIZE_V2 = SIZE_V1 + 8 + SNAPSHOTS * SNAPSHOT.size
+SIZE = SIZE_V2 + 8
 # The low byte of a worker's failure detail (main.c fail calls); higher bits carry the call's own status.
 DETAILS = {1: 'setup', 2: 'controller or registration', 3: 'connect or lease', 4: 'submit, encryption or rate',
            5: 'collect, bond or registration refused', 6: 'connected or fault record', 7: 'audio event or close',
@@ -127,7 +129,7 @@ def pool_trend(snapshots):
 
 
 def decode(payload):
-    if len(payload) not in (SIZE, SIZE_V1):
+    if len(payload) not in (SIZE, SIZE_V2, SIZE_V1):
         raise ValueError('all-services result is %d bytes, not %d' % (len(payload), SIZE))
     at, parts = 0, []
     for part in PARTS:
@@ -137,7 +139,7 @@ def decode(payload):
     (tag, version, status, end_reason, _, main_core, capture_frames, rows, loop_gap, _, begin, end,
      elapsed, thermal_samples, level_max, throttled_samples) = head[:16]
     level_seconds, temp_max, clock = head[16:19], head[19:24], head[25]
-    if tag != TAG or (version, len(payload)) not in ((1, SIZE_V1), (2, SIZE)):
+    if tag != TAG or (version, len(payload)) not in ((1, SIZE_V1), (2, SIZE_V2), (3, SIZE)):
         raise ValueError('all-services tag %#x version %d, %d bytes' % (tag, version, len(payload)))
     workers = {}
     for name, (state, detail, failed_at) in zip(WORKERS, parts[1:1 + len(WORKERS)]):
@@ -226,6 +228,8 @@ def decode(payload):
             snapshots.append({'t_s': at, 'ledger_bytes': ledger, 'ledger_meta_bytes': meta, 'heap_bytes': heap,
                               'c_heap_bytes': c_heap, 'tasks': tasks, 'deadline_owners': owners, 'files': files})
         result['pools'] = {'snapshot_seconds': period, 'snapshots': snapshots, 'trend': pool_trend(snapshots)}
+    if version >= 3:
+        result['wifi']['outages'] = struct.unpack_from('<I', payload, SIZE_V2)[0]
     result['passed'] = status == 0
     return result
 

@@ -304,7 +304,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "all-services")
   # client task, as wifi-udp-check does.
   include("${SUNSTONE_SOURCE_ROOT}/apps/all-services/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-all-services APPLICATION all-services)
-  target_link_options(sunstone-a733-os-all-services PRIVATE -Wl,--wrap=board_radio_client_poll)
+  target_link_options(sunstone-a733-os-all-services PRIVATE -Wl,--wrap=board_radio_client_poll
+    -Wl,--wrap=board_radio_client_wait)
 elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "slot1-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")

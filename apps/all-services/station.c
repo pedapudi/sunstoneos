@@ -3,22 +3,31 @@
  * application runs. The network owner allocates socket rings in the kernel's space and no application socket call
  * exists yet (docs/designs/network-stack.md section 8, stage 4), so the exchange runs on the radio's client task at
  * EL1, beside its address stage, as apps/wifi-udp-check/client.c runs its one exchange: the image wraps
- * board_radio_client_poll. Every step here returns at once, because the client task must keep polling; it polls once a
- * kernel tick (apps/os/main.c radio_client).
+ * board_radio_client_poll. Every step here returns at once, because the client task must keep polling. The image also
+ * wraps board_radio_client_wait: once the address is resolved the radio gives its client no more work and waits without
+ * an end, so while the socket is open the client waits instead for the next datagram's time or the peer's echo.
  *
  * Each datagram is STATION_PAYLOAD_BYTES: the run's token, its sequence number, the send time, and a pattern of the
  * sequence. The peer (host.py serve-peer) returns each datagram unchanged; the board checks every byte of the echo and
- * takes the round trip from the send time it carried. */
+ * takes the round trip from the send time it carried.
+ *
+ * A lost link is the network's to recover (docs/network-task.md): it ends the socket with STCP_ERR_LINK_LOST, and the
+ * worker closes it and opens another, which the radio completes once the station has an address again. The run's
+ * traffic resumes, and the result counts the outage (result.h wifi_outages). */
 #include <sunstone_stack_callbacks.h>
 #include "station.h"
 #include "../os/radio.h"
 #include "../os/application.h"
 #include "sunstone_deadline.h"
 #include "../../network/sockring.h"
+#include "../../network/tcp/tcp.h"
 #include <string.h>
 
 int __real_board_radio_client_poll(struct board_radio *radio);
 int __wrap_board_radio_client_poll(struct board_radio *radio);
+int __real_board_radio_client_wait(struct board_radio *radio);
+int __wrap_board_radio_client_wait(struct board_radio *radio);
+int os_radio_client_blocked_until(uint64_t until);
 
 /* The posted call lives until the owner completes it. */
 static struct sunstone_net_call call;
@@ -26,6 +35,7 @@ static struct ss_sock sock;
 static uint8_t packet[STATION_PAYLOAD_BYTES];
 static uint64_t next_send;
 static uint32_t sequence;
+static int reopen;  /* the socket closing now lost its link: open another once it has closed */
 
 static void notify_network(void *context)
 {
@@ -102,7 +112,16 @@ static void exchange(uint64_t at)
     while ((length = ss_sock_recvfrom(&sock, packet, sizeof packet, &address, &port)) >= 0)
         echo((size_t)length, address, port, at);
     if (ss_sock_status(&sock) & SS_ST_ERROR) {
-        failed(ST_SOCKET | ss_sock_status(&sock) >> SS_ST_ERROR_SHIFT << 8);
+        const uint32_t error = ss_sock_status(&sock) >> SS_ST_ERROR_SHIFT;
+        if (error != STCP_ERR_LINK_LOST) {
+            failed(ST_SOCKET | error << 8);
+            return;
+        }
+        atomic_fetch_add_explicit(&station.outages, 1, memory_order_relaxed);
+        if (post(SUNSTONE_NET_CALL_CLOSE)) {
+            reopen = 1;
+            atomic_store_explicit(&station.state, ST_CLOSING, memory_order_release);
+        }
         return;
     }
     if (at < next_send) return;
@@ -154,7 +173,8 @@ static void step(void)
     case ST_CLOSING:
         if (!posted_done()) break;
         if (call.result != 1) failed(ST_CLOSE_REFUSED);
-        else atomic_store_explicit(&station.state, ST_CLOSED, memory_order_release);
+        else atomic_store_explicit(&station.state, reopen ? ST_IDLE : ST_CLOSED, memory_order_release);
+        reopen = 0;
         break;
     default:
         break;
@@ -170,4 +190,24 @@ int __wrap_board_radio_client_poll(struct board_radio *radio)
         atomic_load_explicit(&station.requested, memory_order_acquire))
         step();
     return status;
+}
+
+/* The client task's wait while the socket is open: until the next datagram is due, or the peer's echo arrives (the
+ * socket's RX wait), so the round trip is taken when the echo comes. Otherwise, or when the OS does not admit the block,
+ * the radio's own wait. */
+int __wrap_board_radio_client_wait(struct board_radio *radio)
+{
+    if (atomic_load_explicit(&station.state, memory_order_acquire) != ST_OPEN ||
+        atomic_load_explicit(&station.stop, memory_order_acquire) ||
+        atomic_load_explicit(&radio->failed, memory_order_acquire))
+        return __real_board_radio_client_wait(radio);
+    const uint64_t until = next_send;
+    if (sunstone_deadline_now_us() >= until || !ss_sock_wait_prepare(&sock, SS_WAIT_RX)) return 1;
+    if (!os_radio_client_blocked_until(until)) {
+        ss_sock_wait_done(&sock);
+        return __real_board_radio_client_wait(radio);
+    }
+    (void)sunstone_deadline_wait_until(until);
+    ss_sock_wait_done(&sock);
+    return 1;
 }

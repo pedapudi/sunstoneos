@@ -35,6 +35,7 @@ struct station {
     _Atomic uint64_t tx_bytes, rx_bytes, sent, echoed, errors, bad;
     atomic_uint rtt_max_us;      /* since the main task last took it */
     atomic_uint rtt_max_total;
+    atomic_uint outages;         /* links lost under an open socket (station.c) */
     atomic_uint histogram[LOG2_BINS];
 };
 extern struct station station;
