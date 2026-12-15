@@ -292,6 +292,10 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
 {
     /* UINT64_MAX asks for no deadline of the caller's own (sunstone_app.h). The deadline wait refuses UINT64_MAX. */
     if(until==UINT64_MAX)until=OS_NO_DEADLINE_US;
+    /* A deadline already passed returns at once, however old it is (sunstone_app.h). The supervisor's certificate covers
+     * a wait from now on, and refuses one that ended more than the window ago (board_service_blocked_wait). */
+    const uint64_t now=sunstone_deadline_now_us();
+    if(until<now)until=now;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.wake_on_time=wake_on_time};
     const int is_main=self.task==main_task;
     if(is_main){

@@ -36,7 +36,7 @@ def main():
     (args.output/'application-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-application.c','runtime/deadline.c'],
                         'application-events',includes=[args.output],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
-    for case in ([],['race'],['time']):
+    for case in ([],['race'],['time'],['past']):
         result=subprocess.run([str(exe),*case],text=True,capture_output=True,env=environment(),timeout=30)
         (args.output/((case[0] if case else 'idle')+'.log')).write_text(result.stdout+result.stderr)
         assert result.returncode==0,result.stderr
@@ -52,7 +52,7 @@ def main():
     (args.output/'mutant.log').write_text(result.stdout+result.stderr)
     assert result.returncode!=0,'tick-wake mutation passes'
     (args.output/'application-events.inc').write_text(production)
-    (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'cases':3,
+    (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'cases':4,
         'idle_poll_wakes_per_second_before':1000,'idle_poll_wakes_per_second_after':0,
         'scope':'Real application wait functions and deadline runtime; modeled producer and board liveness.',
         'mutation_rejected':True},indent=2)+'\n')

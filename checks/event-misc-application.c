@@ -15,10 +15,12 @@ static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
 static uint64_t os_application_window_us=1000000;
 enum {OS_TASK_APPLICATION};
-static unsigned complete,progresses,waits,race;
+static unsigned complete,progresses,waits,race,past;
 static void os_wake(TaskHandle_t);
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {
+    /* As apps/os/services.c: no certificate for a wait whose end and window have passed. */
+    if(past)return until>host_time_us();
     /* An application wait without a deadline of its own: the far deadline plus the application's window. */
     assert(service==OS_TASK_APPLICATION&&until==OS_NO_DEADLINE_US+os_application_window_us);
     if(race){complete=1;os_wake(main_task);}
@@ -89,9 +91,28 @@ static void time_owner(void *unused)
     assert(ss_time_wait(2,3000)==0);
     assert(host_time_us()>=3000&&!waiters&&!waits);
 }
+/* sunstone_app.h: a deadline at or before the current time returns at once, however long ago it passed. A deadline
+ * older than the supervision window took the board down from the main task (card run 1797314090040347818-1092737a). */
+static void past_owner(void *unused)
+{
+    (void)unused;main_task=xTaskGetCurrentTaskHandle();
+    assert(sunstone_deadline_register());
+    assert(sunstone_deadline_wait_until(5000000)==SUNSTONE_DEADLINE_EXPIRED);
+    const uint64_t now=host_time_us();
+    const uint64_t ends[]={now,now-1,now-os_application_window_us-1,1,0};
+    for(unsigned i=0;i<sizeof(ends)/sizeof(*ends);++i)
+        assert(application_wait_event(ends[i],NULL,NULL,0)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(host_time_us()==now&&!waiters);
+}
 int main(int argc,char **argv)
 {
     host_timer_handler(sunstone_deadline_irq);
+    if(argc>1&&!strcmp(argv[1],"past")){
+        past=1;
+        host_rtos_run(past_owner,NULL,4,6000000);
+        puts("PASS a wait whose deadline passed long ago returns at once");
+        return 0;
+    }
     if(argc>1&&!strcmp(argv[1],"time")){
         host_rtos_run(time_owner,NULL,4,6000000);
         puts("PASS UTC wait wakes an application task without a deadline slot and closes the publication race");
