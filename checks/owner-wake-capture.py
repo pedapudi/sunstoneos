@@ -49,10 +49,24 @@ def main():
     if args.image:
         native = module.geometry(args.image)
         assert 'thermal' in native['owner_wakes']
+    spec = importlib.util.spec_from_file_location('owner_return_host', ROOT / 'apps/os/cpu-return-host.py')
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    # An image that links the NPU and never opens it, or finds it absent, leaves its stop report zero; a report in any other state must still
+    # be this run's finished local stop.
+    npu = host.npu_capture
+    assert host.decode_npu_stop(bytes(npu.REPORT_BYTES), 7, 9) == {'state': 'no-stop-needed'}
+    fields = dict.fromkeys(npu.FIELDS, 0)
+    fields.update(magic=npu.MAGIC, version=1, bytes=npu.REPORT_BYTES, epoch=7, generation=9, finished=1, stopped=1)
+    report = lambda **change: struct.pack(npu.LAYOUT, *{**fields, **change}.values()).ljust(npu.REPORT_BYTES, b'\0')
+    assert host.decode_npu_stop(report(), 7, 9)['stopped'] == 1
+    for change in ({'stopped': 0}, {'retained': 1}, {'epoch': 8}, {'magic': 0}):
+        try:
+            host.decode_npu_stop(report(**change), 7, 9)
+        except ValueError:
+            continue
+        raise AssertionError('An unfinished NPU stop was admitted: %s' % change)
     if args.no_window_image:
-        spec = importlib.util.spec_from_file_location('owner_return_host', ROOT / 'apps/os/cpu-return-host.py')
-        host = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(host)
         original = host.linked_symbols
         def symbols_with_counter(image):
             values = original(image)
@@ -64,7 +78,7 @@ def main():
     (args.output / 'result.json').write_text(json.dumps({
         'passed': True, 'physical_access': False, 'geometry_refusals': refused,
         'decoded_owners': list(owners), 'native_geometry': native}, indent=2) + '\n')
-    print('PASS optional owner wake capture: geometry, rates, absent producers and short-data refusal')
+    print('PASS optional owner wake capture: geometry, rates, absent producers and short-data refusal; NPU stop report')
 
 if __name__ == '__main__':
     main()

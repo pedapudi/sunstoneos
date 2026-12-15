@@ -209,8 +209,8 @@ carry reset-surviving progress and fault state. [Board start](../../apps/os/main
 An image with SSH reserves 4,096 live log bytes per core by default. The one-minute system-information workload
 opens 22 SSH connections. Each first-attempt login uses 88 bytes. A peer disconnect uses 56 bytes and a TCP EOF uses
 64 bytes. With the longer close on every connection and three 48-byte radio records, the minute needs 3,488 bytes
-on the service core. Without SSH, the default holds the radio owner's scan completion, failure and shutdown in
-144 bytes. These are state transitions during one radio run. Images can set `SUNSTONE_LOG_BYTES_PER_CORE` or supply
+on the service core. Without SSH, the default is 288 bytes: the three milestones of a serving radio that loses its
+link and gets it back (lost with the reason, up, address leased), so the reason outlives the reconnection. Images can set `SUNSTONE_LOG_BYTES_PER_CORE` or supply
 their own `SS_LOG_STORAGE` declaration. [SSH workload](../../tools/ssh_sysinfo.py) · [Live records](../../include/sunstone_log_owner.h)
 
 Readers have independent cursors. Serialize task writers on a ring with a nonblocking try-claim for one append.

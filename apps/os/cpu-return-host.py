@@ -154,8 +154,13 @@ def geometry(image):
 
 
 def decode_npu_stop(raw, epoch, generation):
-    """Mandatory native local-stop publication; application output is separate."""
+    """Mandatory native local-stop publication; application output is separate. The NPU is an optional service, and the
+    OS's own finish refuses a run that has an NPU to stop and has not published the stop (os_npu_retirement_check).
+    An all-zero report is therefore an NPU that the application never opened, or whose open failed because the NPU
+    was absent (it failed before the NPU answered); the report does not say which."""
     require(len(raw) == npu_capture.REPORT_BYTES, 'Incomplete native NPU stop report.')
+    if not any(raw):
+        return {'state': 'no-stop-needed'}
     report = dict(zip(npu_capture.FIELDS, struct.unpack_from(npu_capture.LAYOUT, raw)))
     require((report['magic'], report['version'], report['bytes'], report['epoch'], report['generation']) ==
             (npu_capture.MAGIC, 1, npu_capture.REPORT_BYTES, epoch, generation),
