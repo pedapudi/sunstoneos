@@ -33,14 +33,6 @@ BLOCK = 1 << 20
 # wait for it. Running them earlier needs a queue-defined monitor-timer
 # prerequisite and the user's written acceptance of an uncovered bus stall.
 MONITOR_PREREQUISITE = 'independent-watchdog-rom-return'
-# One Monitor attempt: 615 s for the churn guard to admit two re-enumerations,
-# 435 s of transaction and return bounds, and 150 s of margin.
-MONITOR_TIMEOUT = 1200
-TERMINAL_MARGIN = 60
-QUEUE_TIMEOUT_LIMIT = 3600
-# The churn guard admits one re-enumeration within its 600 s window plus 15 s
-# spacing (tools/usb_guard.py reenumeration).
-GUARD_WAIT = 615
 # The supervised runners move every byte through this module's FEL requests.
 SUPERVISED_TRANSPORT = 'tools/check-a733-smp.py'
 # Per-job fields a Terminal runner must declare in COMPLETION_COUNTS and report
@@ -54,9 +46,6 @@ OBJCOPY = '/usr/lib/llvm-21/bin/llvm-objcopy'
 # user removes power after a stall (docs/designs/board-bundles-next.md).
 SUPERVISED_PREREQUISITE = 'supervised-ram-recovery'
 READER = 'tools/board-bundles-next-read.py'
-# A Read bundle makes no re-enumeration, so its attempt needs no guard wait:
-# its 30 s FEL bound per command and the scratch save and restore fit 120 s.
-READ_TIMEOUT = 120
 HOST_TOOLS = ('tools/check-a733-smp.py', 'tools/usb-access.py', 'tools/usb_guard.py')
 # The returning SRAM survey that precedes each returning run. Its runner is the
 # repository's tools/run-launch-survey.py, which refuses a build whose manifest
@@ -1155,41 +1144,14 @@ def literals(path):
     return {name: values[0] for name, values in found.items() if len(values) == 1}
 
 
-def runner_terms(path):
-    """Read optional legacy metadata; the runner owns completion and deadlines."""
-    values = literals(path)
-    seconds = [int(x) for x in re.findall(r'capture_seconds\s*=\s*(\d+)', Path(path).read_text())]
-    return sorted(values.get('PREREQUISITES', {SUPERVISED_PREREQUISITE})), None, max(seconds, default=600)
-
-
-def transport_bounds(path):
-    """The FEL request bound, transfer rate and SRAM backup regions of the supervised transport."""
-    values = literals(path)
-    request, rate, regions = (values.get(k) for k in ('FEL_REQUEST_SECONDS', 'FEL_BYTES_PER_SECOND', 'REGIONS'))
-    require(type(request) is int and request > 0 and type(rate) is int and rate > 0 and isinstance(regions, list)
-            and regions and all(len(r) == 3 and type(r[2]) is int and r[2] > 0 for r in regions),
-            f'Transport {path} has no FEL bounds or SRAM regions.')
-    return {'request': request, 'rate': rate, 'regions': [r[2] for r in regions]}
-
-
-def terms(row, root):
-    """Keep proposal metadata without using it as launch authority."""
+def prerequisites_of(row, root):
+    """The proposal's prerequisites, metadata without launch authority. A proposal names no run length: tools/board.py owns
+    each operation's own bound and its run limit."""
     if row['class'] == 'read':
-        return [SUPERVISED_PREREQUISITE], None, None
+        return [SUPERVISED_PREREQUISITE]
     if row['class'] == 'monitor':
-        return [row.get('prerequisite', MONITOR_PREREQUISITE)], None, None
-    prerequisites, _, seconds = runner_terms(root/row['runner'])
-    return prerequisites, seconds, None
-
-
-def terminal_timeout(seconds, sizes, bounds):
-    """The old proposal format records its cap; board.py owns hardware deadlines."""
-    return QUEUE_TIMEOUT_LIMIT, {'queue_cap': QUEUE_TIMEOUT_LIMIT}
-
-
-def returning_timeout(path):
-    """Legacy queue metadata uses its cap; board.py owns each hardware deadline."""
-    return QUEUE_TIMEOUT_LIMIT, {'queue_cap': QUEUE_TIMEOUT_LIMIT}
+        return [row.get('prerequisite', MONITOR_PREREQUISITE)]
+    return sorted(literals(root/row['runner']).get('PREREQUISITES', {SUPERVISED_PREREQUISITE}))
 
 
 def admit(row, admitted):
@@ -1332,7 +1294,7 @@ def validate_returning(row, output):
 
 
 
-def runbook(row, bundle, value, artifacts, prerequisites, timeout, lifetime=None, survey=None):
+def runbook(row, bundle, value, artifacts, prerequisites, lifetime=None, survey=None):
     """Describe the frozen image through the shared manifest renderer."""
     image = bundle/'image.elf'
     if not image.is_file():
@@ -1350,62 +1312,6 @@ def set_runbook(run_dir, lifetime, rows, table):
     """Link each image's runner instructions without introducing launch gates."""
     return '# Board images\n\n' + '\n'.join(
         f'- [{row["name"]}]({row["name"]}/runbook.md)' for row in table if rows.get(row['name'], {}).get('status') == 'prepared')
-
-
-def outcome_paths(row, bundle):
-    """The outcome of every path of a returning run: a warm return or a recorded quarantine."""
-    lines = ['## Outcome of each path', '', '| Path | Record | Ends in |', '| --- | --- | --- |']
-    if row.get('passes', True):
-        lines.append(f'| Pass | Status 0 and `{row["expect"]}` | Warm return: `PASS: kernel check, FEL recovery, '
-                     'automatic USB access.`; the run is a `--warm-return` link |')
-    if row['controlled']:
-        for o in json.loads((bundle / 'controlled.json').read_text())['outcomes']:
-            lines.append(f'| Controlled `{o["name"]}` | Status {o["status"]}, matched as the section "Controlled outcomes" '
-                         'above lists it | Warm return: '
-                         f'`CONTROLLED: {o["name"]}, ...`; a `--warm-return` link, not a pass of any gate |')
-    for text in row.get('failures', []):
-        lines.append(f'| Image failure | Status 1 with {text} | Quarantine |')
-    lines += ['| Any other image failure | Status 1 with a `FAIL` line, or one `FAIL exception` line (a fault) | '
-              'Quarantine |',
-              '| Hang | The monitor\'s secure timer returns 2 s after entry: status 2, interrupt 29 | Quarantine |',
-              '| Monitor cleanup failure | Status 6 (`replaced_status` holds the image\'s status) | Quarantine |',
-              '| No return | No new FEL instance within the runner\'s return window: a stalled bus access or a '
-              'monitor that never ran | Quarantine of the old instance; only whole-board power removal recovers it |',
-              '| Transport failure | A FEL transfer, readback or identity check fails, before or after launch | '
-              'Quarantine |',
-              '| Runner refusal before launch | The runner refuses its inputs (the DDR record, the survey, a '
-              'warm-return link, a file hash) before any device access | No device access and no recovery file; '
-              '`bundle-run.py` prints `"result": "failed", "claim": "held"`. Repair the input and resume this '
-              'step; the instance is not quarantined |',
-              '| Host timeout | `bundle-run.py` reaches the queue timeout and kills the runner | No recovery file, '
-              'and the port lock is released with the killed runner; the claim stays held. The board state is '
-              'unknown: treat it as a quarantine and run nothing more on this board until power removal |', '',
-              'Quarantine: the runner records the failure in `run.json` and writes '
-              '`~/.cache/sunstoneos/recovery-required-<port>-<identity>.json` for the instance, which refuses '
-              'further FEL requests to it. When the image returned to the ROM and its result was read, the '
-              'runner then exits at once with that result; otherwise it keeps the port lock until recovery and '
-              '`bundle-run.py` ends it at the queue timeout. The queue claim stays held, and `bundle-run.py` '
-              'prints `"result": "failed", "claim": "held"`. No later step of this lifetime runs, and the board '
-              'waits for power removal.', '']
-    return lines
-
-
-def outcome_text(o):
-    """One controlled outcome as the runbook lists it."""
-    parts = [f'`{o["name"]}`: status {o["status"]}']
-    if o['interrupt'] is not None:
-        parts.append(f'interrupt {o["interrupt"]}')
-    parts.append(f'{o["fail_lines"]} FAIL exception line' + ('' if o['fail_lines'] == 1 else 's'))
-    f = o['fault']
-    if f:
-        parts.append(f'ESR & `0x{f["esr_mask"]:08x}` = `0x{f["esr_value"]:08x}`, FAR `0x{f["far"]:x}`, ELR in '
-                     f'`[0x{f["elr_low"]:x}, 0x{f["elr_high"]:x})`, task `{f["task"]}`')
-    p = o.get('progress')
-    if p:
-        parts.append(f'progress record at result offset {p["offset"]} with magic `0x{p["magic"]:x}`, stage '
-                     f'{p["stage"]}, count below {p["count_below"]} and a last stamp more than {p["age_above"]} '
-                     'counter ticks before the monitor\'s end_counter')
-    return ', '.join(parts) + ', log containing ' + ', '.join(f'`{t}`' for t in o['log_contains']) + '.'
 
 
 def entries(bundle):
@@ -1488,7 +1394,7 @@ def prepare_row(row, arguments, row_dir, request, queue, prepared=()):
         root = Path(request['repository'])
         module_path = root / row['module']
         require(module_path.is_file(), f'Preparation module {row["module"]} does not exist.')
-        prerequisites, seconds, bounds = terms(row, root)
+        prerequisites = prerequisites_of(row, root)
         row_dir.mkdir()
         bundle = row_dir / 'bundle'
         stage = 'prepare'
@@ -1507,18 +1413,8 @@ def prepare_row(row, arguments, row_dir, request, queue, prepared=()):
         stage = 'freeze'
         freeze(bundle)
         stage = 'artifacts'
-        artifacts, sizes, metrics = artifact_pass(bundle)
+        artifacts, _, metrics = artifact_pass(bundle)
         record['metrics'] = metrics
-        stage = 'timeout'
-        if row['class'] == 'read':
-            timeout = READ_TIMEOUT
-        elif row.get('returning'):
-            # The bundle's own copy of the runner is what the queue runs.
-            timeout, record['timeout_terms'] = returning_timeout(bundle / 'host/tools/check-a733-kernel.py')
-        elif row['class'] == 'monitor':
-            timeout = MONITOR_TIMEOUT
-        else:
-            timeout, record['timeout_terms'] = terminal_timeout(seconds, sizes, bounds)
         artifacts_file = row_dir / 'artifacts.json'
         save(artifacts_file, artifacts)
         stage = 'snapshot'
@@ -1530,17 +1426,17 @@ def prepare_row(row, arguments, row_dir, request, queue, prepared=()):
                  'artifacts': artifacts, 'prerequisites': prerequisites,
                  'expected_result': row['expected_result'],
                  'procedure': [step.format(**names) for step in row.get('procedure', TERMINAL_PROCEDURE)],
-                 'timeout_seconds': timeout, 'stop_condition': row.get('stop_condition', TERMINAL_STOP),
+                 'stop_condition': row.get('stop_condition', TERMINAL_STOP),
                  'evidence_directory': str(row_dir / 'evidence')}
         queue.submission(value)
         save(row_dir / 'submission.json', value)
         if (bundle/'image.elf').is_file() or (bundle/'board/image.elf').is_file() or row['class'] == 'read':
             stage = 'runbook'
             with (row_dir / 'runbook.md').open('x') as stream:
-                stream.write(runbook(row, bundle, admitted, artifacts, prerequisites, timeout,
+                stream.write(runbook(row, bundle, admitted, artifacts, prerequisites,
                                      request.get('lifetime'), request.get('survey')) + '\n')
         record.update(status='prepared', submission=str(row_dir / 'submission.json'), revision=manifest['revision'],
-                      timeout_seconds=timeout, prerequisites=prerequisites)
+                      prerequisites=prerequisites)
     except Exception as error:
         record.update(status='refused', stage=stage, message=f'{type(error).__name__}: {error}')
     return record

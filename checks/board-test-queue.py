@@ -56,7 +56,7 @@ def main():
                 'prerequisites': ['independent-watchdog-rom-return', 'host-check'],
                 'expected_result': 'Known firmware result and ROM return.',
                 'procedure': ['Review identity.', 'Execute one bounded operation.'],
-                'timeout_seconds': 15, 'stop_condition': 'First transport failure.',
+                'stop_condition': 'First transport failure.',
                 'evidence_directory': str(root / 'evidence')}
         spec_path = root / 'spec.json'
         spec_path.write_text(json.dumps(spec))

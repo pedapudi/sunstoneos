@@ -101,8 +101,7 @@ A proposal is a JSON object with these fields:
 | `artifacts` | Nonempty list of absolute `path` and lowercase `sha256` records for the test inputs. Include the executable image and any required firmware or fixture. |
 | `prerequisites` | Distinct names for conditions the coordinator must verify. Peripheral tests must include `independent-watchdog-rom-return` or `supervised-ram-recovery`. |
 | `expected_result` | Observable acceptance conditions, including required recovery behavior. |
-| `procedure` | Ordered, nonempty list of instructions for one bounded attempt. These strings are never executed by the queue. |
-| `timeout_seconds` | Integer from 1 through 3600; the coordinator must enforce this bound through the approved test procedure. |
+| `procedure` | Ordered, nonempty list of instructions for one attempt. These strings are never executed by the queue. A proposal names no run length: `tools/board.py` bounds each operation of a run and owns the run limit. |
 | `stop_condition` | Conditions requiring immediate cessation, including the first transport failure. |
 | `evidence_directory` | Absolute destination for the result, logs, and input identities. |
 | `retry_of`, `retry_reason` | Optional pair identifying a failed or blocked proposal and explaining changed conditions that justify another attempt. |

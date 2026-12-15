@@ -42,17 +42,8 @@ STALE_SURVEY = tool.EVIDENCE / 'launch-survey-20261017/build'
 reader = module('board_bundles_reader_check', ROOT / tool.READER)
 evidence_paths = module('board_read_evidence_paths', ROOT / 'tools/host_evidence.py')
 queue = module('board_bundles_queue', ROOT / 'tools/board-test-queue.py')
-transport = module('board_bundles_transport', ROOT / tool.SUPERVISED_TRANSPORT)
 SCHEMAS = {'monitor.py': 'fixture-monitor-v1', 'nested.py': 'fixture-nested-v1', 'many.py': 'fixture-many-v1'}
 
-
-def attempt_bound(sizes, capture_seconds):
-    """run_session's worst case with the transport's own bounds: guard wait, version, backups, per-upload
-    readl and write+readback, final readl, exe, capture window, refusal report and SRAM restore."""
-    request, timeout = transport.FEL_REQUEST_SECONDS, transport.transfer_timeout
-    lengths = [length for _, _, length in transport.REGIONS]
-    return (615 + request + sum(timeout(n) for n in lengths) + sum(request + timeout(2 * n) for n in sizes)
-            + 2 * request + capture_seconds + timeout(128) + request + sum(timeout(2 * n) for n in lengths))
 
 VIEW = r'''
 import json, os
@@ -350,12 +341,13 @@ def fixture_repository(work):
     repo = work / 'repo'
     (repo / 'fixture').mkdir(parents=True)
     (repo / 'tools').mkdir()
-    # The single-core rows load the tool itself, its reader and host modules,
-    # and the kernel runner whose FEL requests bound the returning timeout.
+    # The single-core rows load the tool itself, its reader and host modules and the kernel runner.
     # The survey runner and source let the returning runbooks name the survey build.
+    # Every row's snapshot also records the walk-profile sources (tools/prepare-board-bundles.py snapshot).
     (repo / 'boot/a733').mkdir(parents=True)
+    (repo / 'include').mkdir()
     for rel in ('tools/prepare-board-bundles.py', 'tools/board_readme.py', tool.READER, *tool.HOST_TOOLS, 'tools/check-a733-kernel.py',
-                tool.SURVEY_RUNNER, tool.SURVEY_SOURCE):
+                tool.SURVEY_RUNNER, tool.SURVEY_SOURCE, 'tools/a733_tcr.py', 'include/a733_cpu_coherence.h'):
         shutil.copyfile(ROOT / rel, repo / rel)
     uncounted = RUNNER.replace('COMPLETION_COUNTS', 'OTHER_COUNTS')
     for name, text in [('nested.py', NESTED), ('monitor.py', MONITOR), ('failing.py', FAILING), ('many.py', MANY),
@@ -589,7 +581,7 @@ def main():
         assert metrics == {'bundle_bytes': size, 'read_bytes': size, 'writable_entries': 0}, metrics
         assert unwritable(bundle)
         manifest = json.loads((run_dir / name / 'snapshot/manifest.json').read_text())
-        row_sources = next(x for x in rows if x['name'] == name)['sources']
+        row_sources = [*next(x for x in rows if x['name'] == name)['sources'], 'tools/a733_tcr.py', 'include/a733_cpu_coherence.h']
         assert sorted(manifest['sources']) == sorted(row_sources)
         assert [Path(a['original']) for a in manifest['artifacts']] == [run_dir / name / 'artifacts.json']
         copies = [p for p in (run_dir / name / 'snapshot').rglob('*') if p.is_file() and p.name != 'manifest.json']
@@ -600,32 +592,30 @@ def main():
         assert submission['sources'] == [{'repository': str(repo), 'revision': git(repo, 'rev-parse', 'HEAD').strip()}]
         if name == 'nested':
             assert submission['prerequisites'] == ['fixture-supervised-software', 'supervised-ram-recovery']
-            assert submission['timeout_seconds'] == tool.QUEUE_TIMEOUT_LIMIT
             assert str(bundle) in submission['procedure'][1]
-            prepared['nested_timeout'] = r['timeout_terms']
         else:
             assert submission['prerequisites'] == [tool.MONITOR_PREREQUISITE]
-            assert submission['timeout_seconds'] == tool.MONITOR_TIMEOUT
+        assert 'timeout_seconds' not in submission and 'timeout_seconds' not in r     # no run length in a proposal
         prepared[name] = {'files': len(files), **metrics}
     assert {p.parent.name for p in (run_dir / 'nested/bundle').rglob('*') if p.is_file()} == {'bundle', 'board',
                                                                                              'assets'}
-    for name, timeout, files in (('read-good', tool.READ_TIMEOUT, {'board-read.py', 'WORDS.json', 'check-a733-smp.py',
+    for name, files in (('read-good', {'board-read.py', 'WORDS.json', 'check-a733-smp.py',
                                                                    'usb-access.py'}),
-                                 ('returning-good', 3600, {'image.elf', 'probe.bin', 'equivalence.json',
+                                 ('returning-good', {'image.elf', 'probe.bin', 'equivalence.json',
                                                           'controlled.json', 'check-a733-kernel.py',
                                                           'check-a733-smp.py', 'usb-access.py'}),
-                                 ('returning-plain', 3600, {'image.elf', 'probe.bin', 'equivalence.json',
+                                 ('returning-plain', {'image.elf', 'probe.bin', 'equivalence.json',
                                                            'check-a733-kernel.py', 'check-a733-smp.py',
                                                            'usb-access.py'}),
-                                 ('returning-progress', 3600, {'image.elf', 'probe.bin', 'equivalence.json',
+                                 ('returning-progress', {'image.elf', 'probe.bin', 'equivalence.json',
                                                               'controlled.json', 'check-a733-kernel.py',
                                                               'check-a733-smp.py', 'usb-access.py'}),
-                                 ('returning-extra-request', 3600, {'image.elf', 'probe.bin', 'equivalence.json',
+                                 ('returning-extra-request', {'image.elf', 'probe.bin', 'equivalence.json',
                                                                    'controlled.json', 'check-a733-kernel.py',
                                                                    'check-a733-smp.py', 'usb-access.py'})):
         submission = json.loads((run_dir / name / 'submission.json').read_text())
         queue.submission(submission)
-        assert submission['prerequisites'] == [tool.SUPERVISED_PREREQUISITE] and submission['timeout_seconds'] == timeout
+        assert submission['prerequisites'] == [tool.SUPERVISED_PREREQUISITE] and 'timeout_seconds' not in submission
         bundle = run_dir / name / 'bundle'
         assert {p.name for p in bundle.rglob('*') if p.is_file()} == files | {'usb_guard.py'}, name
         assert unwritable(bundle)
@@ -646,7 +636,7 @@ def main():
             paths_manifest.write_text(json.dumps(record))
             rendered = renderer.render(paths_manifest)
             assert str((bundle.parent/'input.bin').resolve()) in rendered
-        prepared[name] = {'files': len(files), 'timeout_seconds': timeout}
+        prepared[name] = {'files': len(files)}
     assert (run_dir / 'read-good/bundle/board-read.py').read_bytes() == (ROOT / tool.READER).read_bytes()
     # A named artifact destination preserves existing contents; launch admission is independent of history.
     named=evidence/'named-set'
