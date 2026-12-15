@@ -331,6 +331,12 @@ static void ap_edca(struct aic8800_wifi *w,const uint8_t *p,unsigned bytes)
         w->ap_edca_found=1;return;
     }
 }
+static void ap_idle(struct aic8800_wifi *w,const uint8_t *p,unsigned bytes)
+{
+    w->ap_max_idle=0;
+    for(unsigned at=0;at+2u<=bytes;at+=2u+p[at+1])
+        if(p[at]==90&&p[at+1]>=3){w->ap_max_idle=(uint16_t)le16(p+at+2);return;}
+}
 static void station_link(struct aic8800_wifi *w,enum aic8800_wifi_link link)
 {
     /* Ordinary confirmations/indications do not resolve unsupported roaming.
@@ -366,6 +372,7 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
         for(unsigned i=0;i<6;++i)e.bssid[i]=p[2+i];
         for(unsigned i=0;i<4;++i)e.ac_parameters[i]=w->reported_edca[i]=le32(p+836+i*4);
         ap_edca(w,p+20+e.request_ie_bytes,e.response_ie_bytes);
+        ap_idle(w,p+20+e.request_ie_bytes,e.response_ie_bytes);
         if(!e.status) {
             const struct aic8800_wifi_channel *c=&w->config.channels[w->target.channel_index];
             for(unsigned i=0;i<6;++i)if(e.bssid[i]!=w->target.bssid[i])goto malformed;

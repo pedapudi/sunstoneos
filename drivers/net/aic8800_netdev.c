@@ -142,6 +142,14 @@ static int ceiling_holds(const struct aic8800_netdev *n){return aic8800_ceiling_
 #else
 static int ceiling_holds(const struct aic8800_netdev *n){(void)n;return 0;}
 #endif
+/* An access point disassociates a station it has heard nothing from for its stated idle period, so a station with
+ * nothing to say sends it a frame within that period. Half the period leaves a second frame in time if one is lost. Any
+ * frame put out restarts the time. */
+static void keepalive_restart(struct aic8800_netdev *n)
+{
+    const uint64_t limit=(uint64_t)n->transport->wifi->ap_max_idle*1024000u;
+    n->keepalive=limit?n->now+limit/2u:UINT64_MAX;
+}
 static void tx_commit(void *ctx,size_t bytes,unsigned priority)
 {
     A733_PROFILE_BEGIN(packed);
@@ -157,13 +165,26 @@ static void tx_commit(void *ctx,size_t bytes,unsigned priority)
 #ifdef SUNSTONE_RADIO_CEILING
     ceiling_template(n->ceiling,n->frame,(unsigned)bytes); /* before the commit moves the frame's header */
 #endif
-    if(aic8800_transport_data_commit(t,bytes,ac[priority&7u],deadline))++n->tx_frames;
+    if(aic8800_transport_data_commit(t,bytes,ac[priority&7u],deadline)){++n->tx_frames;keepalive_restart(n);}
     else{++n->tx_refused;n->refused=1;}
     if(n->room)--n->room;
     A733_PROFILE_END(A733_PROFILE_NET_TX,packed);
 }
 static void tx_flush(void *ctx){aic8800_transport_data_flush(((struct aic8800_netdev *)ctx)->transport);}
 static const struct net_dev_ops ops={tx_room,tx_reserve,tx_commit,tx_flush};
+/* The frame is wpa_supplicant's (events.c wnm_bss_keep_alive): an IPv4 frame with nothing in it to the access point
+ * itself, a data frame under the link's keys, so it also counts where the access point accepts only protected ones. The
+ * data worker pads it. The firmware's own null data frame every 60 s did not keep a link (run
+ * 1797318731678835126-728bf40b). */
+static void keepalive_send(struct aic8800_netdev *n)
+{
+    uint8_t *f=tx_reserve(n,14);
+    if(!f)return;
+    memcpy(f,n->transport->wifi->target.bssid,6);memcpy(f+6,n->dev.mac,6);f[12]=0x08;f[13]=0x00;
+    tx_commit(n,14,0);tx_flush(n);
+}
+/* A pass that ran out of room waits for room, not for the time. */
+static int keepalive_due(const struct aic8800_netdev *n,uint64_t now){return !n->starved&&n->keepalive<=now;}
 static void deliver(void *ctx,const uint8_t *frame,size_t len)
 {
     struct aic8800_netdev *n=ctx;
@@ -234,7 +255,7 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
      * the access point re-send (docs/radio-data.md). The chip's count of free buffers, read before every transfer,
      * tells the transport when frames have left (aic8800_sdio_transport.c). */
     aic8800_transport_set_rx(t,SS_STACK_BIND(aic8800_sdio_transport.rx_cb, rx_frame),n);
-    n->initialized=1;return 1;
+    keepalive_restart(n);n->initialized=1;return 1;
 }
 /* Hands each data MPDU from the transport's single receive loop to reordering,
  * or drops it while parked. Reordering follows the vendor (rwnx_rx.c
@@ -328,10 +349,11 @@ int aic8800_netdev_poll_at(struct aic8800_netdev *n,uint64_t now)
     if(ceiling_step(n))return 1;
 #endif
     const int woken=atomic_exchange_explicit(&n->wake,0,memory_order_acq_rel);
-    if(woken||n->next<=n->now||(n->starved&&aic8800_transport_data_room(t))){
+    if(woken||n->next<=n->now||keepalive_due(n,n->now)||(n->starved&&aic8800_transport_data_room(t))){
         n->refused=0;
         A733_PROFILE_BEGIN(passed);
         n->next=net_pass(n->net,n->now);
+        if(n->keepalive<=n->now)keepalive_send(n);
         A733_PROFILE_END(A733_PROFILE_NET_PASS,passed);
         n->starved=n->refused||!n->room;
     }
@@ -347,13 +369,14 @@ int aic8800_netdev_work(const struct aic8800_netdev *n,uint64_t now)
     /* A result to take, unless the supplicant's action holds it (aic8800_transport_take_data_result). */
     if(d->state==AIC8800_DATA_DONE&&!d->result.eapol&&!(t->supplicant&&t->supplicant->action_active))return 1;
     return !n->parked&&!ceiling_holds(n)&&(atomic_load_explicit(&n->wake,memory_order_acquire)||n->next<=now||
-        reorder_deadline(&n->reorder)<=now||(n->starved&&aic8800_transport_data_room(t)));
+        keepalive_due(n,now)||reorder_deadline(&n->reorder)<=now||(n->starved&&aic8800_transport_data_room(t)));
 }
 uint64_t aic8800_netdev_deadline(const struct aic8800_netdev *n)
 {
     if(!n||!n->initialized||n->failed||n->parked||ceiling_holds(n))return UINT64_MAX;
-    const uint64_t held=reorder_deadline(&n->reorder);
-    return held<n->next?held:n->next;
+    const uint64_t held=reorder_deadline(&n->reorder),keep=n->starved?UINT64_MAX:n->keepalive;
+    const uint64_t first=held<n->next?held:n->next;
+    return first<keep?first:keep;
 }
 int aic8800_netdev_park(struct aic8800_netdev *n)
 {
@@ -394,7 +417,7 @@ int aic8800_netdev_resume(struct aic8800_netdev *n,uint64_t now)
             (uint32_t)g[0]<<24|(uint32_t)g[1]<<16|(uint32_t)g[2]<<8|g[3]);
     }
     aic8800_transport_set_rx(t,rx_frame,n);
-    return 1;
+    keepalive_restart(n);return 1;
 }
 unsigned aic8800_netdev_tx_depth(const struct aic8800_netdev *n)
 {

@@ -52,6 +52,7 @@ struct aic8800_netdev {
     /* The last pass ran out of room for frames: its room was used up or a reserve was refused. A pass follows as soon
      * as the data worker has room again, since nothing else would send what the stack still holds. */
     uint8_t starved,refused;
+    uint64_t keepalive; /* when an idle station next owes its access point a frame, UINT64_MAX without a stated limit */
     unsigned room;     /* the room the current pass was given, less the frames it committed */
     unsigned received; /* frames handed to net_rx since the last net_rx_end */
     const uint8_t *frame; /* the frame being built (tx_reserve) */

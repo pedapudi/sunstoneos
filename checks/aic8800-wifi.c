@@ -167,6 +167,17 @@ static void confirmation_lengths(void)
         assert(w.ap_edca[0]==0xa47&&w.ap_edca[1]==0xa43&&w.ap_edca[2]==0x5e432&&w.ap_edca[3]==0x2f322);
         assert(w.reported_edca[1]==0x138542&&!w.reported_edca[0]);
     }
+    /* The access point's idle limit comes from the BSS Max Idle Period element of the association response, not from
+     * the request before it; a response without the element states none. */
+    {
+        static const uint8_t ies[14]={90,3,1,0,0, 45,2,9,9, 90,3,0x24,0x01,0};
+        memset(p,0,sizeof(p));p[0]=1;p[9]=1;p[14]=5;p[16]=9;memcpy(p+20,ies,sizeof(ies));
+        assert(length_case(&w,13,0x1802,p,852)==AIC8800_CODEC_OK&&w.ap_max_idle==292);
+        /* The next association of the same worker. */
+        p[16]=4;w.state=AIC8800_WIFI_WAITING;w.link=AIC8800_WIFI_CONNECTING;w.station_accepted=w.station_indicated=0;
+        const struct aic8800_sdio_response next={.has_message=1,.message_id=0x1802,.parameter_bytes=852,.parameters=p};
+        assert(aic8800_wifi_response(&w,&transport,&next,3,&last_event)==AIC8800_CODEC_OK&&!w.ap_max_idle);
+    }
     /* SM_DISCONNECT_IND: reason, vif_idx, ft_over_ds and reassoc; the sixth byte is padding. */
     memset(p,0,sizeof(p));p[2]=1;
     assert(length_case(&w,13,0x1805,p,5)==AIC8800_CODEC_OK&&last_event==AIC8800_WIFI_EVENT_STATION&&w.link==AIC8800_WIFI_LINK_DOWN);

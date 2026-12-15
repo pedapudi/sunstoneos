@@ -130,6 +130,9 @@ struct aic8800_wifi {
      * connection indication reports them (lmac_msg.h struct sm_connect_ind ac_param). */
     uint32_t ap_edca[4], reported_edca[4];
     uint8_t ap_edca_found;
+    /* How long the access point keeps a station it hears nothing from, in units of 1000 TU (1.024 s): the BSS Max Idle
+     * Period element of its association response (IEEE 802.11-2020 9.4.2.78), 0 without one. */
+    uint16_t ap_max_idle;
     uint8_t initialized, phase, mac[6], max_vifs, vif, scan_done;
     uint8_t request[512], last_cfm[1024], frame[AIC8800_WIFI_FRAME_BYTES];
 };

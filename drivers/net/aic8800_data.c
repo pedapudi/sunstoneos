@@ -95,6 +95,10 @@ int aic8800_data_expire(struct aic8800_data *d,const void *owner,uint64_t now)
  * 1 for BK (0), 0 for BE (1), 4 for VI (2), 6 for VO (3). */
 static void classify(const struct aic8800_data *d,uint8_t *q,unsigned ac)
 { q[26]=(uint8_t)ac;q[27]=d->wifi->peer_qos?(ac==3u?6u:ac==2u?4u:ac==0u?1u:0u):0xffu; }
+/* The payload a frame of n bytes goes out with. The firmware gets no packet of length zero: a frame with nothing after its
+ * Ethernet header carries Ethernet's least payload, 46 bytes (IEEE 802.3-2022 3.2.8), of zeros. With a zero length in the
+ * descriptor the station received nothing more while its link stayed up (run 1797320526447249107-9f03aecb). */
+static size_t payload_bytes(size_t n){return n>14?n-14:46;}
 /* A frame's 4-byte SDIO header and 28-byte host descriptor at q, around the Ethernet header already at q+12 and the
  * payload at q+32: every descriptor byte but the header's is written, the host id zero. */
 static void header(const struct aic8800_data *d,uint8_t *q,size_t payload,unsigned ac)
@@ -104,7 +108,7 @@ static void header(const struct aic8800_data *d,uint8_t *q,size_t payload,unsign
 }
 static void pack(struct aic8800_data *d,const uint8_t *p,size_t n,uint64_t deadline,int ahead,unsigned ac)
 {
-    const size_t payload=n-14,length=28+payload,record=(4+length+3)&~(size_t)3;
+    const size_t payload=payload_bytes(n),length=28+payload,record=(4+length+3)&~(size_t)3;
     unsigned i=d->frames;
     if(ahead){i=0;while(i<d->frames&&d->ahead[i])++i;}
     const uint32_t at=start_of(d,i),end=d->frames?d->ends[d->frames-1u]:0u;
@@ -114,7 +118,7 @@ static void pack(struct aic8800_data *d,const uint8_t *p,size_t n,uint64_t deadl
             d->ends[k]=d->ends[k-1u]+(uint32_t)record;d->deadlines[k]=d->deadlines[k-1u];d->ahead[k]=d->ahead[k-1u];}
     }
     uint8_t *q=d->request+at;
-    memcpy(q+12,p,14);memcpy(q+32,p+14,payload);header(d,q,payload,ac);memset(q+4+length,0,record-4-length);
+    memcpy(q+12,p,14);memcpy(q+32,p+14,n-14);header(d,q,payload,ac);memset(q+32+(n-14),0,record-32-(n-14));
     d->ends[i]=at+(uint32_t)record;d->deadlines[i]=deadline;d->ahead[i]=(uint8_t)!!ahead;++d->frames;
     if(d->frames==1u||deadline<d->deadline)d->deadline=deadline;
 }
@@ -165,10 +169,10 @@ unsigned aic8800_data_room(const struct aic8800_data *d)
 uint8_t *aic8800_data_reserve(struct aic8800_data *d,const void *owner,size_t bytes)
 {
     if(!joinable(d)||d->owner!=owner||bytes<14||bytes>AIC8800_DATA_ETHERNET_BYTES)return 0;
-    /* The record, its 4-byte SDIO header and 28-byte descriptor before a payload of bytes - 14, padded to 4 bytes, and
+    /* The record, its 4-byte SDIO header and 28-byte descriptor before the payload, padded to 4 bytes, and
      * the transfer's 4-byte end mark (aic8800_data_lend) must fit the request. */
     const uint32_t at=d->state==AIC8800_DATA_IDLE||!d->frames?0u:d->ends[d->frames-1u];
-    if(at+((bytes+18u+3u)&~(size_t)3)+4u>AIC8800_DATA_REQUEST_BYTES)return 0;
+    if(at+((payload_bytes(bytes)+32u+3u)&~(size_t)3)+4u>AIC8800_DATA_REQUEST_BYTES)return 0;
     return d->request+at+18;
 }
 int aic8800_data_commit(struct aic8800_data *d,const void *owner,size_t bytes,uint64_t now,uint64_t deadline,unsigned ac)
@@ -176,8 +180,8 @@ int aic8800_data_commit(struct aic8800_data *d,const void *owner,size_t bytes,ui
     uint8_t *f=aic8800_data_reserve(d,owner,bytes);
     if(!f||now<d->last_now||deadline<=now||!linked(d)||!equal(f+6,d->wifi->mac,6)||be16(f+12)<1536||
         be16(f+12)==0x888e)return 0;
-    uint8_t *q=f-18;const size_t payload=bytes-14,record=(bytes+18u+3u)&~(size_t)3;
-    memmove(q+12,f,14);header(d,q,payload,ac);memset(q+32+payload,0,record-32-payload);
+    uint8_t *q=f-18;const size_t payload=payload_bytes(bytes),record=(payload+32u+3u)&~(size_t)3;
+    memmove(q+12,f,14);header(d,q,payload,ac);memset(q+18+bytes,0,record-18-bytes);
     if(d->state==AIC8800_DATA_IDLE){
         d->result=(struct aic8800_data_result){.generation=d->wifi->association_generation};
         d->frames=0;d->lent=0;d->request_bytes=0;d->completion_deadline=0;d->state=AIC8800_DATA_REQUEST;

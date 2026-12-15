@@ -235,6 +235,26 @@ reported `power_mode` 0, and an out-of-range mode and a nonzero reserved byte
 were refused. That run has no retained check of its own. Physical doze behavior
 and its effect on latency remain unqualified.
 
+## An idle station sends its access point a frame within the stated limit
+
+An access point ends the association of a station it has heard nothing from for
+its inactivity limit, with reason 4 of IEEE 802.11-2020 9.4.1.7. Its association
+response may state that limit in the BSS Max Idle Period element (9.4.2.78), in
+units of 1000 TU (1.024 s). The Wi-Fi worker reads it, and the network device
+([drivers/net/aic8800_netdev.c](../drivers/net/aic8800_netdev.c)) sends an IPv4
+data frame with nothing in it, which the data worker pads to 46 zero bytes, to
+the access point when it has put out no frame for half that time, as
+`wpa_supplicant` does near the end of it. Half leaves time for a second frame if
+the first is lost. It is a data frame under the link's keys, so it also counts
+where the element asks for protected frames. Without the element the station
+sends nothing: the standard then gives no time to keep.
+
+The firmware's own keepalive did not keep the link. The pinned image sends a null
+data frame when 60 s have passed since the last one, by its code; on the bench an
+idle station still lost its link with reason 4, 316 s and 311 s after each address
+lease. That access point states 292 units, 299 s. Whether it did not receive the
+null frames or did not count them is not known.
+
 ## The station associates with VHT, not HE, by default
 
 The configuration's `he` byte chooses whether the management configuration
