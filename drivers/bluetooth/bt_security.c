@@ -222,7 +222,10 @@ static int event(void *ctx,const struct bt_h4_record *r)
     if(e==0x08||e==0x30){
         if(n!=(e==0x08?4u:3u)||p[2])return fault(s);
         struct bt_conn *c=bt_conn_lookup_handle((uint16_t)le16(p+3),BT_CONN_TYPE_BR);if(!c)return fault(s);
-        if(e==0x08)c->encrypt=p[5];c->key_verified=0;
+        /* A controller may pause and resume encryption on a live link at any time (Core 5.4 Vol 4 Part E 7.7.39). The
+         * link stays authorized while its key size is read again, so an open voice link carries on; a short size
+         * faults at the reply. Only the first reply authorizes a link, and a link whose encryption ended faults below. */
+        if(e==0x08)c->encrypt=p[5];
         if(s->stopping){bt_conn_unref(c);return release(s,r);}
         if(!c->authenticated||!c->encrypt||c->encrypt>2||!c->br.link_key||
             (!!(c->br.link_key->flags&BT_LINK_KEY_SC)!=(c->encrypt==2))){bt_conn_unref(c);return fault(s);}

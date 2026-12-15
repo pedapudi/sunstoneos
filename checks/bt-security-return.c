@@ -171,7 +171,26 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
         assert((s->trace.steps&SS_CLASSIC_PAIR_NEW_KEY) && s->trace.key_type==
             (sc ? BT_LK_UNAUTH_COMBINATION_P256 : BT_LK_UNAUTH_COMBINATION_P192));
     assert(bt_security_bond(s,gen+1,&result,&restored)==0);
-    if(use_saved)return;
+    /* Core 5.4 Vol 4 Part E 7.7.39: the controller paused and resumed encryption on the live link. The link stays
+     * authorized, so an open voice link carries on, from the event through the new key size. */
+    uint64_t owner=0;
+    unsigned secure=9;
+    const uint8_t refreshed[]={0,0x23,0};
+    event(f,0x30,refreshed,sizeof(refreshed));astep(a);
+    assert(bt_security_authorized(s,gen,&owner,&secure)==1 && owner==gen && secure==(unsigned)sc);
+    security_command(f,a,s,0x1408,handle,sizeof(handle));
+    assert(bt_security_authorized(s,gen,&owner,&secure)==1);
+    event(f,HCI_EV_CMD_COMPLETE,size,sizeof(size));astep(a);
+    assert(bt_security_authorized(s,gen,&owner,&secure)==1 && !s->fatal && !s->pending);
+    if(use_saved){
+        /* A refresh that leaves a short key still ends it. */
+        const uint8_t brief[]={1,0x08,0x14,0,0x23,0,SS_CLASSIC_LINK_KEY_BYTES-1};
+        event(f,0x30,refreshed,sizeof(refreshed));astep(a);
+        security_command(f,a,s,0x1408,handle,sizeof(handle));
+        event(f,HCI_EV_CMD_COMPLETE,brief,sizeof(brief));
+        assert(bt_acl_step(a,64,10000)==-1 && s->fatal && bt_security_authorized(s,gen,&owner,&secure)==-1);
+        return;
+    }
     /* The link is lost (Connection Timeout). The ended generation detaches,
      * its slot retires, and the peer's next connection restores this
      * session's new key from the key table with no new pairing. */
