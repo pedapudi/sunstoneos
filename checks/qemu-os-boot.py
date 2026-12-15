@@ -990,12 +990,14 @@ def main():
     c.require(tag == 0x5441534b53204f4b, 'stop result: %d calls, first count %d, holder ran holding %d, suspended %#x, '
               'mutex free %d, spin stopped %d' % (calls, first, held_ran, states, free, still))
     # The virtual board gives core 0 its turn while cores 2 to 5 spin (BOUNDED_TURNS; checks/qemu-os/tasks-main.c mode 3):
-    # a one-tick sleep on core 0 ends within the tick, the round of turns in which its alarm fires and the round that
-    # runs it.
+    # a one-tick sleep on core 0 takes the rest of the tick and the rounds of turns in which its alarm fires and it runs.
+    # The longest is the same on every run of one image (60 of 60) and moves with the image's layout, which sets the
+    # alarm's phase in the rounds: 2.5 to 3.5 ms over seven builds. One busy core's turn without the bound is 33 ms
+    # of guest time, so 10 ms separates the two.
     c = run_case('service-core-turn', tasks_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G')
     c.clean()
     tag, sleeps, longest = struct.unpack('<3Q', bytes.fromhex(c.finished['result']))
-    c.require(tag == 0x5441534b53204f4b and sleeps == 200 and longest < 3000,
+    c.require(tag == 0x5441534b53204f4b and sleeps == 200 and longest < 10000,
               'of %d one-tick sleeps on core 0 the longest took %d us' % (sleeps, longest))
     # A task whose recursion runs off the bottom of its stack writes the unmapped guard page below it. On the virtual
     # board the exception entry finds SP_EL0 there, outside every task stack (platform/qemu-os/start.S, check_task_sp),
