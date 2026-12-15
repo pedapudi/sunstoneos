@@ -435,6 +435,12 @@ static int failed_event(enum fault_site site, uint64_t serial)
     return failed(site);
 }
 
+void os_classic_encryption_counts(uint16_t *changes, uint16_t *refreshes)
+{
+    *changes = classic.security.encryption_changes;
+    *refreshes = classic.security.encryption_refreshes;
+}
+
 uint32_t os_classic_fault_detail(void)
 {
     return classic.failure;

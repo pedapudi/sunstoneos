@@ -16,6 +16,8 @@ int os_classic_step(unsigned budget, uint64_t deadline);
 int os_classic_stop(uint64_t deadline);
 int os_classic_stopped(void);
 uint32_t os_classic_fault_detail(void);
+/* The encryption events the security owner has seen (struct ss_bluetooth_status). */
+void os_classic_encryption_counts(uint16_t *changes, uint16_t *refreshes);
 uint32_t os_classic_fault_site(void);
 uint64_t os_classic_progress(void);
 uint64_t os_classic_deadline(uint64_t until);

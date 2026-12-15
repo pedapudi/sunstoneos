@@ -1504,7 +1504,9 @@ static void serve(void)
             const uint64_t old_classic=os_classic_progress();
             /* The stack's state is lost, not the port's: close the port as any failure does (fail), and the radio's
              * power-off ends the controller's links. */
-            if(os_classic_step(BT_H4_BUDGET,bound)!=1)ABANDON(F_LINK,os_classic_fault_detail());
+            const int stepped=os_classic_step(BT_H4_BUDGET,bound);
+            os_classic_encryption_counts(&bt.status.encryption_changes,&bt.status.encryption_refreshes);
+            if(stepped!=1)ABANDON(F_LINK,os_classic_fault_detail());
             if(old_classic!=os_classic_progress()||before!=progress())continue;
             break;
         }

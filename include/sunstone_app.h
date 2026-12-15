@@ -201,6 +201,8 @@ struct ss_bluetooth_status {
     uint32_t connections, frames_in, frames_out, frames_dropped, frames_overflow, signal_replies, smp_replies;
     uint32_t att_served, att_unexpected, notifications, indications;
     uint32_t events_max;                              /* most events queued at once */
+    /* Classic links: encryptions started, and encryptions the controller paused and resumed with a new key. */
+    uint16_t encryption_changes, encryption_refreshes;
 };
 /* 1 with a snapshot (the first call starts the controller), 0 in an image without the service. */
 int ss_bluetooth_status(struct ss_bluetooth_status *status);

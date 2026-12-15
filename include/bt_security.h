@@ -37,6 +37,8 @@ struct bt_security {
     unsigned first,count,allocated,pending,configuration_stage,configured,fatal,entered;
     unsigned pairing_complete,secure_supported,extended_pages;
     unsigned stopping;
+    /* Encryption Change and Encryption Key Refresh Complete events since the init, saturating. */
+    uint16_t encryption_changes,encryption_refreshes;
 };
 /* One native controller, one owner task and application-sized RAM keys.
  * The owner neither retries automatically nor falls back to unencrypted service.

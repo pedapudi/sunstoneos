@@ -182,6 +182,13 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
     assert(bt_security_authorized(s,gen,&owner,&secure)==1);
     event(f,HCI_EV_CMD_COMPLETE,size,sizeof(size));astep(a);
     assert(bt_security_authorized(s,gen,&owner,&secure)==1 && !s->fatal && !s->pending);
+    /* 7.7.8: Encryption Change is an encryption that started, so the link waits for its key size. */
+    event(f,0x08,encrypted,sizeof(encrypted));astep(a);
+    assert(bt_security_authorized(s,gen,&owner,&secure)==0);
+    security_command(f,a,s,0x1408,handle,sizeof(handle));
+    assert(bt_security_authorized(s,gen,&owner,&secure)==0);
+    event(f,HCI_EV_CMD_COMPLETE,size,sizeof(size));astep(a);
+    assert(bt_security_authorized(s,gen,&owner,&secure)==1);
     if(use_saved){
         /* A refresh that leaves a short key still ends it. */
         const uint8_t brief[]={1,0x08,0x14,0,0x23,0,SS_CLASSIC_LINK_KEY_BYTES-1};
@@ -189,6 +196,7 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
         security_command(f,a,s,0x1408,handle,sizeof(handle));
         event(f,HCI_EV_CMD_COMPLETE,brief,sizeof(brief));
         assert(bt_acl_step(a,64,10000)==-1 && s->fatal && bt_security_authorized(s,gen,&owner,&secure)==-1);
+        assert(s->encryption_changes==2 && s->encryption_refreshes==2);
         return;
     }
     /* The link is lost (Connection Timeout). The ended generation detaches,
@@ -203,6 +211,7 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
     uint64_t again=begin_connect_types(f,a,1,0x331e);
     assert(again>gen && bt_security_attach(s,again)==1);
     connected(f,a,again,0x24);
+    assert(!s->connections[0].key_verified && bt_security_authorized(s,again,&owner,&secure)==0);
     assert(bt_security_start(s,again)==1);
     const uint8_t next[]={0x24,0};
     security_command(f,a,s,BT_HCI_OP_AUTH_REQUESTED,next,sizeof(next));
@@ -221,6 +230,7 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
     cs(f,BT_HCI_OP_SET_CONN_ENCRYPT,1,0);astep(a);
     const uint8_t again_encrypted[]={0,0x24,0,sc ? 2 : 1};
     event(f,0x08,again_encrypted,sizeof(again_encrypted));astep(a);
+    assert(bt_security_authorized(s,again,&owner,&secure)==0);
     security_command(f,a,s,0x1408,next,sizeof(next));
     const uint8_t again_size[]={1,0x08,0x14,0,0x24,0,SS_CLASSIC_LINK_KEY_BYTES};
     event(f,HCI_EV_CMD_COMPLETE,again_size,sizeof(again_size));astep(a);
