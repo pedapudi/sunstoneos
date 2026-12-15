@@ -338,6 +338,24 @@ static void in_place_cases(void)
     transport.flow_reference=0;chip.enabled=0;chip.queued=0;aggregate_case=0;
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
 }
+/* A frame with nothing after its Ethernet header goes out with 46 zero bytes, by either way in, over whatever the request
+ * held before; the frame after it follows at its end. */
+static void empty_payload_case(void)
+{
+    for(unsigned in_place=0;in_place<2;++in_place){
+        checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+        memset(data.request,0xa5,sizeof(data.request));
+        if(in_place){
+            uint8_t *p=aic8800_transport_data_reserve(&transport,14);assert(p);memcpy(p,ethernet,14);
+            assert(aic8800_transport_data_commit(&transport,14,1,transport.deadline));
+        }else assert(aic8800_transport_send_data(&transport,ethernet,14,transport.deadline));
+        assert(data.ends[0]==80u&&data.request[0]==28+46&&!data.request[1]&&data.request[4]==46&&!data.request[5]);
+        assert(!memcmp(data.request+12,ethernet,14));
+        for(unsigned i=32;i<80;++i)assert(!data.request[i]);
+        assert(aic8800_transport_send_data(&transport,ethernet,15,transport.deadline)&&data.request[84]==1&&!data.request[85]);
+    }
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+}
 /* A scan on the association (`wifi scan` from a shell on the link it scans). The association stands while the Wi-Fi
  * worker is busy with it: a frame packed before the request is neither dropped nor a fault, the open port keeps its
  * authority, and frames arrive. Frames go once the firmware has acknowledged the request, wait while it is off the
@@ -734,7 +752,7 @@ int main(int argc,char **argv)
     assert(wifi.answers==1u&&wifi.answer[0].rate==0x2c0bu&&wifi.answer[0].failed==77u&&!wifi.answer[0].rssi);
     bus_done();assert(sent_data==probe_sent+1&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     idle();chip.enabled=0;chip.queued=0;m.now+=2000;
-    aggregate_cases();in_place_cases();
+    aggregate_cases();in_place_cases();empty_payload_case();
     /* A frame held at the reserve for its whole deadline while the chip delivers nothing: the chip has wedged, and
      * the transport fails so that the radio's failure shutdown runs and its record returns. */
     const unsigned wedge_sent=sent_data;
