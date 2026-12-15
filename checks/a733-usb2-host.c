@@ -117,7 +117,8 @@ static void observe_role(void)
 {
     /* Prepared-observation checkpoint: Type-C engine/physical power are not
      * requalified here. Exercise its actual public observation and revocation. */
-    if(!atomic_load(&role.revoked))role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,ss_reverse?2:1};
+    if(!atomic_load(&role.revoked)){role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,ss_reverse?2:1};
+        atomic_store(&role.power_until,m.now+A733_TYPEC_FRESH_US);}
 }
 /* busy-read: momentary provider BUSY in the middle of register sequences.
  * Platform accesses see the clock registry's flag held for one observation;

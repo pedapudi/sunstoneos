@@ -131,4 +131,10 @@ void a733_typec_revoke(struct a733_typec *);
  */
 int a733_typec_snapshot(struct a733_typec *,struct a733_typec_token *,uint64_t deadline);
 int a733_typec_validate(struct a733_typec *,const struct a733_typec_token *,uint64_t deadline);
+/* Whether the attachment a consumer validated (its token's generation) still holds at now, the consumer's reading of
+ * the shared microsecond clock: 1, or -1. Lock-free: two acquire loads. An attachment never comes back once it ends,
+ * because every way out of attached monitoring revokes the provider and revocation is never cleared in its lifetime.
+ * So no revocation and an unexpired power_until (the last publication's observation plus FRESH_US, which the power
+ * task also enforces on PL8) mean the attachment validated at ATTACH, and its token, still stand. */
+int a733_typec_live(const struct a733_typec *,uint64_t generation,uint64_t now);
 #endif

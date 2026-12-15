@@ -52,7 +52,7 @@ static int unused_prepare(void *v,uint64_t d){(void)v;(void)d;assert(0);return -
 static int unused_vbus(void *v,unsigned on,uint64_t d){(void)v;(void)on;(void)d;assert(0);return -1;}
 static int unused_irq(void *v,unsigned *out,uint64_t d){(void)v;(void)out;(void)d;assert(0);return -1;}
 static void observe_role(void)
-{if(!atomic_load(&role.revoked))role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,1};}
+{if(!atomic_load(&role.revoked)){role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,1};atomic_store(&role.power_until,m.now+A733_TYPEC_FRESH_US);}}
 static void setup(void)
 {
     pmic_model_setup(&m);

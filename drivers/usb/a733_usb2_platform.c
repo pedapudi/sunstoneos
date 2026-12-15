@@ -144,8 +144,11 @@ static int health(struct a733_usb2_platform *p)
         if(r==A733_PMIC_BUSY)return 0;if(r!=A733_PMIC_READY)return -1;}
     return 1;
 }
+/* Before ATTACH the attachment is snapshotted and validated, under the publication lock. After it the token is the
+ * one validated: a733_typec_live checks that it still holds against the last counter reading (timely()), lock-free. */
 static int attachment(struct a733_usb2_platform *p)
 {
+    if(p->attachment.generation)return a733_typec_live(p->typec,p->attachment.generation,p->last_now);
     struct a733_typec_token t;int r=a733_typec_snapshot(p->typec,&t,p->deadline);
     if(r!=1)return r;
     if(p->attachment.generation&&(t.provider!=p->attachment.provider||t.owner!=p->attachment.owner||

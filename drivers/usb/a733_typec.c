@@ -488,6 +488,12 @@ int a733_typec_validate(struct a733_typec *s,const struct a733_typec_token *toke
     return atomic_load_explicit(&s->revoked,memory_order_acquire)?-1:1;
 }
 
+int a733_typec_live(const struct a733_typec *s,uint64_t generation,uint64_t now)
+{
+    if(!s||s->self!=s||!generation||generation!=s->config.generation)return -1;
+    const uint64_t power=atomic_load_explicit(&s->power_until,memory_order_acquire);
+    return !atomic_load_explicit(&s->revoked,memory_order_acquire)&&now<power?1:-1;
+}
 int a733_typec_dp_snapshot(struct a733_typec *s,struct a733_typec_dp_token *out,uint64_t deadline)
 {
     if(!intact(s)||!out||!a733_ranges_disjoint(s,sizeof(*s),out,sizeof(*out))||
