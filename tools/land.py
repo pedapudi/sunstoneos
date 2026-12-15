@@ -205,10 +205,9 @@ def gate_argv(args, tree):
 
 
 def integration_tree(args, ref):
-    """The shared worktree where every code landing is gated, detached at ref.
-
-    One path for every landing keeps its build directories, so a gate rebuilds only what changed,
-    and a worker cannot move the tree under the gate."""
+    """The shared worktree where every code landing runs its checks, detached at ref, so a worker cannot move the tree under the
+    landing. The gate builds ref in the checkout of its own gate slot (tools/integration-gate.py), which keeps the build directories
+    from one gate to the next."""
     tree = args.cache / 'land-integration'
     if tree.exists():
         require_clean(tree, 'the integration worktree')

@@ -56,7 +56,7 @@ Use the affected-check selector for a worker's Git range:
 The selector compares both range endpoints and the checkout's generated check
 index. It includes removed dependencies and both sides of renames. Every plan
 includes one OS baseline (gate variant `sup`) with external applications cleared.
-`--changed PATH...` selects paths directly for uncommitted iteration.
+`--changed PATH...` selects paths directly; the gate still builds the checked-out commit.
 The gate runs selected pure-host checks once. It records checks requiring images,
 cached evidence, USB or other arguments as PENDING and exits 2 when these remain.
 Supply those inputs to the component checks before claiming complete coverage.
@@ -74,8 +74,7 @@ pure-host check once.
 The hook fixture remains conditional. Use `--full --affected BASE..HEAD` or
 `--full --changed PATH...` to name its input scope; ordinary full checks still
 run. Without an explicit scope, the gate uses the latest first-parent commit
-change plus staged, unstaged and nonignored untracked paths. A root commit uses
-all its tracked paths. `hook-scope.json` records the inputs and decision.
+change. A root commit uses all its tracked paths. `hook-scope.json` records the inputs and decision.
 The gate lists checks needing external inputs without claiming they ran.
 The optional GPU linear, mSBC, Cortex-A76 and CPU clock options are not
 variants of the gate; build them directly with `cfg.sh` when a change
@@ -95,22 +94,24 @@ landing, and the landing reuses that pass. Full-suite runs use an explicit
 Reuse passing results while their relevant inputs remain unchanged.
 
 Each invocation uses a new label under `~/.cache/sunstoneos/build/gate-LABEL`.
-It records the selection, reason, revision, commands and logs. The builds use one directory per source checkout,
-`gate-central-NAME-HASH`, `gate-APPLICATION-NAME-HASH` and
-`gate-os-VARIANT-NAME-HASH`, where NAME is the
-checkout's directory name and HASH is the first ten hexadecimal digits of the
-SHA-256 of its resolved path. A gate on another worktree therefore never meets
-a CMake cache configured for a different source. A lock file,
-`gate-NAME-HASH.lock`, refuses a second gate on the same checkout while one
-runs. The gate refuses a source with uncommitted or untracked changes unless
-`--allow-dirty` is given. It records `git status --porcelain` in `status.txt`,
-and in the summary the SHA-256 of `git diff --binary HEAD` and a SHA-256 over
-the name and content digest of every untracked file that Git does not ignore,
-so evidence from a dirty tree names the changes it built. The revision in the
-summary comes from the same reading. The gate reads the revision, status,
-diff and untracked files again after taking the lock and after its last step,
-and writes a FAIL line and fails if any of them changed or could not be read,
-for example an unreadable untracked file. There are no automatic retries, including for emulator timeouts.
+It records the selection, reason, revision, commands and logs. A gate builds a commit, not a working tree: it reads the source
+checkout's `HEAD` once and refuses a checkout with uncommitted or untracked changes (exit 2, before it queues for a slot). Each gate
+slot owns one checkout, `~/.cache/sunstoneos/gate-trees/slotN`, a detached worktree of the source's repository that the gate adds
+the first time, and one set of build directories, `gate-central-slotN`, `gate-APPLICATION-slotN`, `gate-os-VARIANT-slotN`,
+`gate-img-IMAGE-slotN` and `gate-bundle-NAME-slotN` under `~/.cache/sunstoneos/build`, whatever `--build-root` is. The full suite
+uses `gate-trees/full` and the `-full` directories. The gate checks the commit out in its slot's checkout and builds there, so it
+rebuilds only what changed since the last gate in that slot, whichever worktree started either gate, and there are as many sets
+of build directories as slots, however many worktrees gate. Before the slots, the build directories were keyed by the source
+checkout's path, so every new worktree that gated rebuilt its images from empty. The source checkout may change once the gate has
+read its `HEAD`.
+
+Local changes are refused rather than carried into the slot: `tools/land.py` takes only a pass on a clean tree, and carrying them
+would leave files in the slot's checkout that the next gate would have to delete. Commit them on the work branch first. A slot
+checkout with local changes (a step wrote into it) is refused and left as it is, naming the files, so that what the step wrote can
+be read; the gate fails when a step changes the checkout it builds. The summary records the source, the slot checkout and the
+revision.
+
+There are no automatic retries, including for emulator timeouts.
 Diagnose the failures and run only the affected work with a new label; reuse the
 successful evidence from the earlier invocation. The soak defaults to one
 trial; `--trials N` declares a repeatability sample in advance and needs a
@@ -157,13 +158,12 @@ compresses any of them over 1 MiB in place (`NAME.gz`); it packs the records of 
 else goes: object files, linked executables and images, generated sources, firmware and tensor copies, CMake build trees, fixture Git
 repositories and the fixture `build`, `build-*` and `inputs` directories. `retention.json` in the step directory records the count and
 bytes removed and the size and SHA-256 of every linked ELF removed. The gate also writes `images.json`: the path, size and SHA-256 of each
-image it built, because the per-checkout build directories that hold the images are rebuilt by the next gate on that checkout.
+image it built, because the slot's build directories that hold the images are rebuilt by the next gate in that slot.
 
 A step that failed or was skipped keeps everything, and so does an evidence directory that no step names, so a failure stays
-diagnosable. That includes the build products it ran on: the build directories are named after the checkout, not the gate, and every
-landing gate runs in `~/.cache/sunstoneos/land-integration`, so the next landing rebuilds into the same `gate-img-*` directories (on
-2026-11-14 a failing landing step's image was overwritten by the next landing before anyone re-ran it). At its end, while it still holds
-its checkout, a gate copies every build directory that a failing step's command names into `evidence/kept-builds/` (for a bundle, only the
+diagnosable. That includes the build products it ran on: the build directories belong to the gate's slot, not the gate, so the next
+gate in the slot rebuilds into the same `gate-img-*` directories (on 2026-11-14 a failing landing step's image was overwritten by the
+next landing before anyone re-ran it). At its end, while it still holds its slot, a gate copies every build directory that a failing step's command names into `evidence/kept-builds/` (for a bundle, only the
 `out-` directory of its tree state), and `kept-builds/kept.json` records each failing step's command as run and pointed at the copies.
 Over the 130 gates of the week to 2026-11-14, 27 had a failing step, and the directories those steps named came to 39 MiB per failed
 gate at the median, 286 MiB at most and 1.7 GB in all. When a later gate of the same landing label passes, its slimming of the earlier
@@ -173,7 +173,7 @@ reads `summary.txt` and `gate-record.json`, `tools/host_space.py` reads `disk-pe
 `summary.txt` and `commands.txt`, and the board runner copies each image into its own queue entry. A passing gate also slims every step
 of the earlier gates of its landing label, which were kept for diagnosis. The deletion is `slim_gate` in `tools/clean-generated.py` and
 obeys its refusals: no evidence records, sources or build directory that an evidence record or queue entry names. On a landing gate of
-88 steps this keeps 7 MB of 340 MB and takes under one second. The per-checkout build directories (`gate-os-*`, `gate-img-*`,
+88 steps this keeps 7 MB of 340 MB and takes under one second. The slots' build directories (`gate-os-*`, `gate-img-*`,
 `gate-central-*`) are the incremental build caches and stay; `clean-generated.py stale-builds DAYS` prunes them.
 `clean-generated.py` never deletes a build directory that a check or tool names as `build/NAME` in its source (for example
 `npu-graph-variants`); the set is derived from the sources. `clean-generated.py slim-gates [--apply]` applies the same rule to the gate
@@ -404,6 +404,8 @@ The host runs N gates at once, not one. `tools/gate_slots.py` holds the slots as
 ticket in `~/.cache/sunstoneos/gate-queue/`; a waiter that is killed leaves no ticket that holds the queue. Landing gates
 (`tools/land.py` sets `SUNSTONE_GATE_PRIORITY=landing`; `--priority landing` does the same) go ahead of waiting worker gates and may
 take slot 0, which workers never use, so a landing does not wait behind workers. The full suite takes `gate-full.lock` and no slot.
+Each slot, and the full suite, owns one checkout under `~/.cache/sunstoneos/gate-trees/` and one set of build directories, which only
+the holder of its lock uses ([Select the integration gate explicitly](#select-the-integration-gate-explicitly)).
 
 N and the share of cores a slot gives its builds and checks come from [tools/gate-slots.json](../tools/gate-slots.json), not from
 constants in the code: the host's cores and memory, the cores that other work on the host keeps busy, the memory kept free, and the
@@ -474,7 +476,8 @@ a name in `HOST_ONLY` that is not pure-host fails `check-index.py --verify`.
 
 Run the gate as `python3 tools/integration-gate.py SOURCE LABEL`; it takes a gate slot itself. `tools/configure.py` holds the host dependency
 configuration.
-`--build-root` selects a separate directory for new builds and gate evidence.
+`--build-root` selects a separate directory for the gate's output; the builds stay in the slot's directories under
+`~/.cache/sunstoneos/build`.
 The gate builds and checks software only; board runs remain separately queued.
 
 ## Match coverage to the change
