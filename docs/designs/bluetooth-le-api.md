@@ -334,7 +334,9 @@ capability and the pairing exchange select Just Works, Numeric Comparison or
 Passkey Entry. The application gets the six-digit value in `PASSKEY_DISPLAY`
 or `NUMERIC_COMPARE`. It responds to `PASSKEY_REQUEST` and `NUMERIC_COMPARE`
 with the event token in `ss_ble_security_reply`. The `ENCRYPTED` event gives
-the security level and indicates whether the link reused an LTK. Pairing
+the security level and indicates whether the link reused an LTK; if it did, the
+event carries the saved identity address, which tells the application which
+peer returned when that peer connects with a rotating private address. Pairing
 requires LE Secure Connections with a 16-byte key.
 
 The radio owner tags each received ATT PDU with the security level at its
