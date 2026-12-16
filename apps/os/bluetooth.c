@@ -682,7 +682,10 @@ static void push(void)
 static void wake_reader(void)
 {
     TaskHandle_t r=atomic_load_explicit(&ble.reader,memory_order_acquire);
-    if(r)os_application_wake_task(r);else os_application_wake_main();
+    if(!r){os_application_wake_main();return;}
+    os_application_wake_task(r);
+    /* Deadline waits belong to the main task. Any other reader sleeps on its own notification. */
+    if(r!=os_application_main_task())xTaskNotifyGive(r);
 }
 /* A link event, once its kind is not already queued. */
 static int link_event(unsigned i,unsigned kind,unsigned type,struct ss_ble_event **e)

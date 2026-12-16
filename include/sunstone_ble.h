@@ -3,9 +3,9 @@
 /* Bluetooth LE for applications (docs/designs/bluetooth-le-api.md). The Bluetooth controller service runs on the radio
  * owner task and does every HCI, L2CAP and ATT step; no application code runs there. The application posts requests,
  * each of which returns at once (1 posted, 0 busy: retry after the next event, -1 invalid or failed), and takes events
- * from one queue with ss_ble_event. One application task posts requests and takes events. Queuing an event wakes it,
- * so its ss_wait_until returns
- * early.
+ * from one queue with ss_ble_event. One application task posts requests and takes events. Queuing an event wakes it: the
+ * main task's ss_wait_until returns early, and any other task is given its notification (index 0), so that it sleeps in
+ * ulTaskNotifyTake.
  *
  * The controller starts for an application that declares Bluetooth; it needs the radio module's firmware files on the
  * volume (/sunstone/firmware/) and nothing else. The application declares what it

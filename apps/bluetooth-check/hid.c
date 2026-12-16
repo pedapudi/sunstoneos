@@ -83,6 +83,7 @@ static struct ss_hogp_service hid_services[1];
 static struct ss_hogp_report hid_reports[2];
 static unsigned link;
 static struct central_result *central;
+static uint8_t bonded_peer[7];   /* address type and identity of the central's bond, which the stored key must name again */
 
 static uint64_t now(void)
 {
@@ -122,6 +123,12 @@ static int security_event(void)
             failed(PROTOCOL, event.status ? event.status : (event.security << 8) | event.restored);
             return -1;
         }
+        const uint8_t peer[7] = { event.address_type, event.address[0], event.address[1], event.address[2],
+                                  event.address[3], event.address[4], event.address[5] };
+        if (event.restored && memcmp(peer, bonded_peer, sizeof(peer))) {
+            failed(PROTOCOL, SS_BLE_EVENT_ENCRYPTED);
+            return -1;
+        }
         if (central) {
             central->security = event.security;
             central->restored = event.restored;
@@ -142,6 +149,12 @@ static int security_event(void)
     if (central) {
         struct ss_ble_bond_record record;
         memcpy(&record, event.data, sizeof(record));
+        bonded_peer[0] = record.bond.address_type;
+        memcpy(bonded_peer + 1, record.bond.address, 6);
+        if (event.address_type != bonded_peer[0] || memcmp(event.address, bonded_peer + 1, 6)) {
+            failed(PROTOCOL, SS_BLE_EVENT_BONDED);
+            return -1;
+        }
         int r = bond_store_save(card_bonds ? bond_path : NULL, &record);
         memset(&record, 0, sizeof(record));
         if (r) {
