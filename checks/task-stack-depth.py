@@ -498,6 +498,13 @@ weak_fallthrough:
     ldp x19, x30, [sp], #32
     ret
 .size weak_fallthrough, .-weak_fallthrough
+
+.global scalable_entry
+.type scalable_entry,%function
+scalable_entry:
+    .inst 0x04305a10 /* addsvl x16, x16, #0x10: Capstone does not decode it */
+    ret
+.size scalable_entry, .-scalable_entry
 '''
 
 
@@ -616,6 +623,8 @@ def check(args):
     assert exception['bytes'] == 64 and exception['path'][-1] == ['assembly_frame', 48]
     run('undeclared-exception', 'exception_entry', error='unproved stack-bank selection')
     assert run('weak-fallthrough', 'weak_fallthrough')['bytes'] == 32
+    scalable = run('undecodable', 'scalable_entry', error='undecodable instruction', another='fixed_entry')
+    assert scalable['another']['status'] == 'proven'
     run('dynamic', 'dynamic', error='no stack size')
     registered = run('registered', 'registered')
     assert registered['bytes'] == frames['registered'] + frames['large']

@@ -1195,7 +1195,11 @@ def verify_callback_types(shipping, analysis, objects=()):
 def analyze_function(image, address, specification, exception):
     """Read transfers and frame information for one function in the current graph."""
     function = image.functions[address]
-    instructions = list(image.instructions(function))
+    try:
+        instructions = list(image.instructions(function))
+    except StackError as error:
+        # libgcc's unwinder carries SME code for cores that have it. Only an entry that reaches the function is unproven.
+        return [], [str(error)], None, False
     indirect = specification.copy()
     edges = []
     errors = []
