@@ -135,7 +135,8 @@ static int read32(void *ctx, uint32_t off, uint32_t *out)
                 else if (m.ticks_acd) { if (!--m.ticks_acd) m.reg[off / 4] |= SUNXI_SMHC_INT_AUTO_STOP_DONE; }
             }
             if (m.crc_error && m.next_desc > 0) m.reg[off / 4] |= 1u << 7;
-            if (m.busy_to && m.next_desc > 0) { m.reg[off / 4] |= 1u << 18; m.busy_to = 0; }        /* the controller's write-busy timeout, raised once */
+            /* The controller's write-busy timeout, raised once: 1 during the data, 2 in the status command after it. */
+            if (m.busy_to && m.next_desc > 0 && (m.busy_to == 1 || m.command_count == 3)) { m.reg[off / 4] |= 1u << 18; m.busy_to = 0; }
         }
         *out = m.reg[off / 4]; return 1;
     case SUNXI_SMHC_STATUS:
@@ -429,10 +430,12 @@ int main(void)
     memset(h.card.csd, 0, sizeof h.card.csd); assert(!start(2));                                      /* not writable */
     assert(!m.reads_seen && !m.authority_calls && !h.borrowed && h.state == SUNXI_MMC_READY);
     /* The controller's write-busy timeout (RINTSTS bit 18, a limit of 112 ms at 150 MHz) is not an error of the write: it is cleared and counted, and the write completes. */
-    setup(1, 64, 20); csd_writable(); m.busy_to = 1;
-    assert(start(64)); finish();
-    assert(h.state == SUNXI_MMC_DONE && h.result.busy_timeouts >= 1 && h.result.confirmed_blocks == 64);
-    media_is(64);
+    for (unsigned when = 1; when <= 2; ++when) {
+        setup(1, 64, 20); csd_writable(); m.busy_to = when;
+        assert(start(64)); finish();
+        assert(h.state == SUNXI_MMC_DONE && h.result.busy_timeouts >= 1 && h.result.confirmed_blocks == 64);
+        media_is(64);
+    }
     /* Faults retain the operation and never write outside the range. */
     struct { const char *name; unsigned *knob; unsigned value; enum sunxi_mmc_error error; } faults[] = {
         {"data crc", &m.crc_error, 1, SUNXI_MMC_CONTROLLER},

@@ -545,8 +545,9 @@ static int interrupts(struct sunxi_mmc *h)
     uint32_t errors = v & ERRORS & ~(UHS_ON && h->signal_window ? VSD : 0u);
     /* The controller's own limit on the card's busy time after written data (SMHC_WR_BUSY_TMOUT, default 0xffffff card clocks: 112 ms at 150 MHz, 336 ms at 50 MHz) raises bit 18.
      * The board kernel's error mask does not contain it and its write path waits for the card on DAT0 itself; a card that programs a piece for longer than the limit is slow, not
-     * broken, and the busy wait after the data (busy_wait, with its own deadline) bounds it. The bit is cleared and counted; it is an error in no other command. */
-    if ((errors & (1u << 18)) && (WRITE_ON && h->protocol == P_WRITE_DMA)) {
+     * broken, and the busy wait after the data (busy_wait, with its own deadline) bounds it. The bit is cleared and counted, also when it
+     * rises while the status command after the data waits for the card. */
+    if ((errors & (1u << 18)) && (WRITE_ON && (h->protocol == P_WRITE_DMA || h->protocol == P_WRITE_DMA_STATUS))) {
         if (!wr(h, 0x38, 1u << 18)) return 0;
         errors &= ~(1u << 18); if (h->result.busy_timeouts < 255) ++h->result.busy_timeouts;
     }
