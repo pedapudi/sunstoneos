@@ -329,8 +329,13 @@ static void unknown_options_and_bounds(void)
     unsigned requests=0;
     for(unsigned i=0;i<s.a.link_count;++i)
         for(unsigned j=0;j<BT_L2CAP_IDENTIFIERS;++j)requests+=!!s.q.links[i].requests[j].length;
-    assert(bt_l2cap_step(&s.q,64,10000)==-1 && s.q.error==BT_L2CAP_PROTOCOL);
-    assert(s.q.fault_stage==BT_L2CAP_FAULT_SIGNAL && s.q.fault_header==L2CAP_CONN_REQ);
+    /* It ends that link: its channels are quarantined, what it sends is dropped, and L2CAP serves on. */
+    poll(&s);assert(s.q.state==BT_L2CAP_ACTIVE && bt_l2cap_link_broken(&s.q,s.link) && !bt_l2cap_link_broken(&s.q,s.link+1));
+    assert(s.q.channels[0].state==BT_L2CAP_QUARANTINED);
+    const uint8_t echo[]={8,44,0,0};unsigned before=s.outputs;incoming_pdu(&s,1,echo,sizeof(echo),0);
+    for(unsigned i=0;i<4;++i)poll(&s);
+    assert(s.outputs==before && s.q.links[0].assembling==BT_L2CAP_PDUS && !bt_l2cap_receive(&s.q));
+    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)assert(s.q.rx[i].state==BT_L2CAP_FREE);
     unsigned after=0;
     for(unsigned i=0;i<s.a.link_count;++i)
         for(unsigned j=0;j<BT_L2CAP_IDENTIFIERS;++j)after+=!!s.q.links[i].requests[j].length;
@@ -347,6 +352,18 @@ static void link_lost_during_signalling(void)
     const uint8_t done[]={0,0x23,0,0x13};event(&s.f,HCI_EV_DISCONN_COMPLETE,done,sizeof(done));
     for(unsigned i=0;i<6;++i){s.f.room=1024;++s.f.now;assert(bt_l2cap_step(&s.q,64,UINT64_MAX)==1);}
     assert(s.q.state==BT_L2CAP_ACTIVE && s.a.links[0].state==BT_ACL_CLOSED && s.q.channels[0].state==BT_L2CAP_CLOSED);
+}
+/* A message the peer never finishes ends its link when its time is over, and the next connection starts afresh. */
+static void unfinished_message(void)
+{
+    struct simulation s;setup(&s);uint64_t identity=open_channel(&s);uint16_t cid=s.q.channels[0].local_cid;
+    const uint8_t begun[]={20,0,(uint8_t)cid,(uint8_t)(cid>>8),1,2};incoming_fragment(&s,2,begun,sizeof(begun));poll(&s);
+    const unsigned at=s.q.links[0].assembling;assert(at!=BT_L2CAP_PDUS && !bt_l2cap_link_broken(&s.q,s.link));
+    s.f.now=s.q.rx[at].deadline;poll(&s);
+    assert(s.q.state==BT_L2CAP_ACTIVE && bt_l2cap_link_broken(&s.q,s.link) && s.q.channels[0].state==BT_L2CAP_QUARANTINED);
+    const uint8_t done[]={0,0x23,0,0x13};event(&s.f,HCI_EV_DISCONN_COMPLETE,done,sizeof(done));poll(&s);
+    assert(s.q.channels[0].state==BT_L2CAP_CLOSED && bt_l2cap_release_channel(&s.q,identity)==1);
+    assert(bt_l2cap_retire_link(&s.q,s.link)==1 && !s.q.links[0].broken);
 }
 static void timeout_context(void)
 {
@@ -406,7 +423,7 @@ static void declared_channel_capacity(void)
 }
 int main(void)
 {
-    data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();link_lost_during_signalling();declared_channel_capacity();
+    data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();link_lost_during_signalling();unfinished_message();declared_channel_capacity();
     timeout_context();
     puts("Native UART/HCI/ACL/L2CAP: channel negotiation both directions, source-defined bytes, fragments/credits, duplicate/late signaling, peer data during local disconnect, ended-link retirement and reuse, and retained faults passed.");
     return 0;

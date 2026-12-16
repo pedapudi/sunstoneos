@@ -55,7 +55,7 @@ struct bt_l2cap_request {
 struct bt_l2cap_link {
     struct bt_l2cap_request requests[BT_L2CAP_IDENTIFIERS];
     uint64_t peer_sequence;
-    unsigned next_id, assembling, rotation_broken;
+    unsigned next_id, assembling, rotation_broken, broken;
     uint8_t local_used[32];
 };
 struct bt_l2cap {
@@ -136,6 +136,8 @@ int bt_l2cap_retire_link(struct bt_l2cap *,uint64_t link);
  * Completion means all controller credits retired; it does not prove delivery. */
 int bt_l2cap_send(struct bt_l2cap *,uint64_t channel,const uint8_t *,size_t,uint64_t deadline,uint64_t *serial);
 int bt_l2cap_step(struct bt_l2cap *,unsigned uart_budget,uint64_t deadline);
+/* 1 when the peer broke the protocol on this link, until the link is retired: the owner disconnects it. */
+int bt_l2cap_link_broken(const struct bt_l2cap *,uint64_t link);
 const struct bt_l2cap_pdu *bt_l2cap_receive(const struct bt_l2cap *);
 const struct bt_l2cap_pdu *bt_l2cap_result(const struct bt_l2cap *);
 int bt_l2cap_release_receive(struct bt_l2cap *,uint64_t serial);

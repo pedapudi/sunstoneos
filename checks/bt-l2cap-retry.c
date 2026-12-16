@@ -90,7 +90,7 @@ static void local_rotation(void)
     struct l2cap_conn_rsp stale={0x60,0x40,0,0};signal_in(&s,L2CAP_CONN_RSP,1,&stale,8);poll(&s);
     assert(s.q.channels[0].state==BT_L2CAP_CONNECTING);
     struct l2cap_conn_rsp ambiguous={0,0,1,0};signal_in(&s,L2CAP_CONN_RSP,1,&ambiguous,8);
-    assert(bt_l2cap_step(&s.q,64,UINT64_MAX)==-1 && s.q.error==BT_L2CAP_OWNERSHIP &&
+    poll(&s);assert(bt_l2cap_link_broken(&s.q,s.link) && s.q.channels[0].state==BT_L2CAP_QUARANTINED &&
         bt_l2cap_release_channel(&s.q,identity)==-1);
 }
 static void peer_rotation(void)
@@ -107,7 +107,7 @@ static void peer_rotation(void)
     signal_in(&s,L2CAP_ECHO_REQ,1,&replacement,1);out=output(&s);
     assert(((const uint8_t *)command_out(&s,out,9))[4]==replacement && s.q.links[0].peer_sequence==256);
     replacement=78;signal_in(&s,L2CAP_ECHO_REQ,1,&replacement,1);
-    assert(bt_l2cap_step(&s.q,64,UINT64_MAX)==-1 && s.q.error==BT_L2CAP_PROTOCOL);
+    poll(&s);assert(s.q.state==BT_L2CAP_ACTIVE && bt_l2cap_link_broken(&s.q,s.link));
 }
 static void final_response_under_backpressure(void)
 {

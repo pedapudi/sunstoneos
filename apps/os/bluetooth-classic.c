@@ -1194,6 +1194,11 @@ static int advance(void)
         atomic_store_explicit(&classic.tx_mtu, 0, memory_order_release);
         classic.state = CLOSING;
     }
+    if (resident() && classic.state >= CONNECTING && classic.state <= ACTIVE && !close_by() &&
+        bt_l2cap_link_broken(&classic.l2cap, classic.link)) {
+        close_connecting(now, SS_CLASSIC_PROTOCOL_ERROR);
+        return 1;
+    }
     if (resident() && classic.state >= DISCOVERING && classic.state <= ACTIVE && !close_by()) {
         /* This connection ends when its link does, or when the Hands-Free
          * unit releases the service level connection. */
@@ -1301,9 +1306,14 @@ static int advance(void)
             classic.tx_diag_done = 1;
         }
 #endif
+        struct bt_acl_link *l = link();
+        if (l && l->state != BT_ACL_CLOSED && resident() && bt_l2cap_link_broken(&classic.l2cap, classic.link)) {
+            /* No channel on this link can close by its own protocol: the link ends first, and its channels with it. */
+            const int ending = l->state == BT_ACL_CONNECTED ? bt_acl_disconnect(&classic.acl, classic.link, by) : 0;
+            return ending < 0 ? -1 : 0;
+        }
         int r = close_profile(by);
         if (r != 1) return r;
-        struct bt_acl_link *l = link();
         if (l && l->state != BT_ACL_CLOSED) {
             if (l->state != BT_ACL_CONNECTED) {
                 /* An attempt still resolving ends on its own before the next. */

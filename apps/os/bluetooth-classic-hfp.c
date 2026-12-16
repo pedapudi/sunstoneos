@@ -326,7 +326,6 @@ static int pump(struct bt_rfcomm *serial)
     if (!hfp || serial->phase == BT_RFCOMM_OFF) return 0;
     struct bt_hfp_ag *ag = &hfp->ag;
     const unsigned voice = (hfp->features & SS_CLASSIC_HFP_VOICE_RECOGNITION) != 0;
-    hfp->pacing = 0;
     if (ag->phase == BT_HFP_AG_OFF) {
         if (bt_rfcomm_pump(serial) < 0) return -1;
         if (serial->phase != BT_RFCOMM_OPEN || hfp->closing) return 0;
@@ -415,6 +414,7 @@ static int pump(struct bt_rfcomm *serial)
  * connection's opening deadline must not end a ready service. */
 int os_classic_hfp_pump(struct bt_rfcomm *serial)
 {
+    if (hfp) hfp->pacing = 0;
     if (os_classic_hfp_broken(serial)) return receive() < 0 ? -1 : 0; /* its audio still closes */
     const int r = pump(serial);
     if (r < 0 && os_classic_hfp_broken(serial)) return 0;

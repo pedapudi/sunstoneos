@@ -23,6 +23,8 @@ static int outside(const struct bt_l2cap *q,const void *p,size_t n)
 }
 static int fault(struct bt_l2cap *q,enum bt_l2cap_error e)
 {q->state=BT_L2CAP_FAULT;q->error=e;return e==BT_L2CAP_CAPACITY ? BT_L2CAP_EXHAUSTED : -1;}
+/* The peer broke the protocol. That says nothing about the controller or the other links, so it ends this link only. */
+enum { PEER=-3 };
 static int step_failure(struct bt_l2cap *q,int result,enum bt_l2cap_fault_stage stage)
 {
     q->fault_stage=stage;
@@ -56,6 +58,22 @@ static void confirmed(struct bt_l2cap_channel *c)
 {c->state=BT_L2CAP_CLOSED;c->completion=BT_L2CAP_CONFIRMED;c->timer=BT_L2CAP_TIMER_NONE;c->request_id=0;}
 static void quarantine(struct bt_l2cap_channel *c,enum bt_l2cap_channel_result reason)
 {c->state=BT_L2CAP_QUARANTINED;c->completion=reason;c->timer=BT_L2CAP_TIMER_NONE;}
+/* Nothing more is taken from this link. Its channels are quarantined until the owner has disconnected it. */
+static void break_link(struct bt_l2cap *q,unsigned li)
+{
+    const uint64_t generation=q->acl->links[li].generation;
+    q->links[li].broken=1;q->links[li].assembling=BT_L2CAP_PDUS;
+    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].link==generation &&
+        (q->rx[i].state==BT_L2CAP_PARTIAL || q->rx[i].state==BT_L2CAP_SIGNAL))q->rx[i].state=BT_L2CAP_FREE;
+    for(unsigned i=0;i<q->channel_count;++i)if(q->channels[i].link==generation &&
+        q->channels[i].state!=BT_L2CAP_UNUSED && q->channels[i].state!=BT_L2CAP_CLOSED)
+        quarantine(&q->channels[i],BT_L2CAP_LINK_UNCERTAIN);
+}
+int bt_l2cap_link_broken(const struct bt_l2cap *q,uint64_t generation)
+{
+    const unsigned li=link_index(q,generation);
+    return li<q->acl->link_count && q->links[li].broken;
+}
 static struct bt_l2cap_pdu *pdu(struct bt_l2cap_pdu *pool,unsigned count,uint64_t serial)
 {
     for(unsigned i=0;i<count;++i)if(pool[i].state!=BT_L2CAP_FREE && pool[i].serial==serial)return &pool[i];
@@ -316,34 +334,34 @@ static int response(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t *cm
        q->channels[i].request_id==id && q->channels[i].request_sent &&
        rx->first_record>q->channels[i].request_after){c=&q->channels[i];break;}
     if(!c)return 1; /* Invalid, duplicate or late identifier: silently discard. */
-    if(code==1) {if(c->request_reused)return fault(q,BT_L2CAP_OWNERSHIP);
-        if(n<2)return fault(q,BT_L2CAP_PROTOCOL);c->result=get16(p);
-        if(c->request_code==6)return fault(q,BT_L2CAP_PROTOCOL);
+    if(code==1) {if(c->request_reused)return PEER;
+        if(n<2)return PEER;c->result=get16(p);
+        if(c->request_code==6)return PEER;
         c->timer=BT_L2CAP_TIMER_NONE;
         if(c->remote_cid) {int r=disconnect(q,c);return r<0 ? fault(q,BT_L2CAP_CAPACITY) : r;}
         confirmed(c);return 1;}
     if(code!=c->request_code+1)return 1;
     if(code==3) {
-        if(n!=8)return fault(q,BT_L2CAP_PROTOCOL);
+        if(n!=8)return PEER;
         if(c->state!=BT_L2CAP_CONNECTING)return 1;
         unsigned result=get16(p+4);
         /* Non-success endpoints may be invalid (Core Vol3A4.3). A reused
          * identifier then has no endpoint with which to exclude an old reply. */
-        if(result && c->request_reused)return fault(q,BT_L2CAP_OWNERSHIP);
+        if(result && c->request_reused)return PEER;
         if(result==1)return pending_response(q,c);
         if(result){c->result=(uint16_t)result;confirmed(c);return 1;}
         if(get16(p+2)!=c->local_cid)return 1;
-        unsigned remote=get16(p);if(remote<0x40 || get16(p+6))return fault(q,BT_L2CAP_PROTOCOL);
+        unsigned remote=get16(p);if(remote<0x40 || get16(p+6))return PEER;
         for(unsigned i=0;i<q->channel_count;++i)if(q->channels[i].state!=BT_L2CAP_UNUSED &&
-           q->channels[i].link==c->link && q->channels[i].remote_cid==remote)return fault(q,BT_L2CAP_PROTOCOL);
+           q->channels[i].link==c->link && q->channels[i].remote_cid==remote)return PEER;
         c->remote_cid=(uint16_t)remote;c->state=BT_L2CAP_CONFIGURING;c->request_id=0;c->timer=BT_L2CAP_TIMER_NONE;c->need_config=1;return 1;
     }
     if(code==5) {
-        if(n<6 || (get16(p+2)&~1u))return fault(q,BT_L2CAP_PROTOCOL);
+        if(n<6 || (get16(p+2)&~1u))return PEER;
         if(get16(p)!=c->local_cid || c->state!=BT_L2CAP_CONFIGURING)return 1;
         unsigned result=get16(p+4),mtu=c->local_mtu,outn;uint8_t out[BT_L2CAP_SIGNAL_MTU];
         int parsed=options(p+6,n-6,&mtu,out,&outn);
-        if(parsed<0 || (result==0 && parsed))return fault(q,BT_L2CAP_PROTOCOL);
+        if(parsed<0 || (result==0 && parsed))return PEER;
         if(result==4)return pending_response(q,c);
         c->timer=BT_L2CAP_TIMER_NONE;
         if(result==0 && mtu<=c->local_mtu && mtu>=48) {
@@ -358,7 +376,7 @@ static int response(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t *cm
         int r=disconnect(q,c);return r<0 ? fault(q,BT_L2CAP_CAPACITY) : r;
     }
     if(code==7) {
-        if(n!=4)return fault(q,BT_L2CAP_PROTOCOL);
+        if(n!=4)return PEER;
         if(get16(p)!=c->remote_cid || get16(p+2)!=c->local_cid ||
            c->state!=BT_L2CAP_DISCONNECTING)return 1;
         confirmed(c);return 1;
@@ -382,7 +400,7 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
         for(unsigned i=0;i<BT_L2CAP_IDENTIFIERS;++i)if(i!=cmd[1]-1 &&
             requests[i].sequence<=cache->sequence)rotated=0;
         if(!rotated) {
-            if(cache->length!=n+4 || !equal(cache->request,cmd,n+4))return fault(q,BT_L2CAP_PROTOCOL);
+            if(cache->length!=n+4 || !equal(cache->request,cmd,n+4))return PEER;
             if(pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),cache->reply_serial))return 1;
             uint64_t bound;if(transport_deadline(q,&bound)!=1)return -1;
             int result=emit(q,rx->link,1,cache->reply,cache->reply_length,bound,0,&cache->reply_serial);
@@ -397,7 +415,7 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
     struct bt_l2cap_channel *c=0,updated={0};unsigned slot=q->channel_count;
     uint64_t bound;if(transport_deadline(q,&bound)!=1)return -1;
     if(code==2) {
-        if(n!=4)return fault(q,BT_L2CAP_PROTOCOL);
+        if(n!=4)return PEER;
         unsigned psm=get16(p),remote=get16(p+2),result=0;
         for(unsigned i=0;i<q->channel_count;++i) {
             if(q->channels[i].state==BT_L2CAP_UNUSED && slot==q->channel_count)slot=i;
@@ -418,7 +436,7 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
         }
         put16(reply+4,local);put16(reply+6,remote);put16(reply+8,result);rn=12;
     } else if(code==4) {
-        if(n<4 || (get16(p+2)&~1u))return fault(q,BT_L2CAP_PROTOCOL);
+        if(n<4 || (get16(p+2)&~1u))return PEER;
         c=channel(q,get16(p),rx->link);
         if(!c || (c->state!=BT_L2CAP_CONFIGURING && c->state!=BT_L2CAP_OPEN)) {
             rn=reject(reply,id,2,get16(p),c ? c->remote_cid : 0);c=0;
@@ -431,11 +449,11 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
                 copy(updated.config+updated.config_length,p+4,options_n);updated.config_length+=options_n;
                 /* Each fragment must contain complete options. */
                 unsigned ignored=c->remote_mtu;uint8_t temporary[BT_L2CAP_SIGNAL_MTU];unsigned tempn;
-                if(options(p+4,options_n,&ignored,temporary,&tempn)<0)return fault(q,BT_L2CAP_PROTOCOL);
+                if(options(p+4,options_n,&ignored,temporary,&tempn)<0)return PEER;
                 if(!(flags&1)) {
                     unsigned mtu=c->remote_mtu;
                     int parsed=options(updated.config,updated.config_length,&mtu,reply+10,&outn);
-                    if(parsed<0)return fault(q,BT_L2CAP_PROTOCOL);result=(unsigned)parsed;
+                    if(parsed<0)return PEER;result=(unsigned)parsed;
                     updated.config_length=0;
                     if(!result){updated.remote_mtu=(uint16_t)mtu;updated.output_done=0;}
                 }
@@ -443,14 +461,14 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
             put16(reply+8,result);rn+=outn;ready(&updated);
         }
     } else if(code==6) {
-        if(n!=4)return fault(q,BT_L2CAP_PROTOCOL);
+        if(n!=4)return PEER;
         c=channel(q,get16(p),rx->link);
         if(!c || c->remote_cid!=get16(p+2) || c->state==BT_L2CAP_CLOSED) {
             rn=reject(reply,id,2,get16(p),get16(p+2));c=0;
         } else {copy(reply+4,p,4);rn=8;updated=*c;confirmed(&updated);}
     } else if(code==8) {unsigned echoed=n<=44 ? n : 0;copy(reply+4,p,echoed);rn=echoed+4;}
     else if(code==10) {
-        if(n!=2)return fault(q,BT_L2CAP_PROTOCOL);
+        if(n!=2)return PEER;
         unsigned type=get16(p);put16(reply+4,type);
         if(type==2){rn=12;reply[8]=0x80;}
         else if(type==3){rn=16;reply[8]=2;}
@@ -482,10 +500,10 @@ static int signal(struct bt_l2cap *q,struct bt_l2cap_pdu *r)
         /* Validate the entire bounded command list before processing its first
          * command. No partially parsed options/lengths reach channel state. */
         for(size_t at=4;at<r->length;) {
-            if(r->length-at<4)return fault(q,BT_L2CAP_PROTOCOL);
+            if(r->length-at<4)return PEER;
             if(get16(r->bytes+at+2)>r->length-at-4) {
                 signal_fault_header(q,r->bytes[at]);
-                return fault(q,BT_L2CAP_PROTOCOL);
+                return PEER;
             }
             at+=4+get16(r->bytes+at+2);
         }
@@ -526,10 +544,10 @@ static int receive_acl(struct bt_l2cap *q,const struct bt_h4_record *record)
         }
         return fault(q,BT_L2CAP_OWNERSHIP);
     }
-    if(!n)return bt_acl_receive_release(q->acl,record->serial);
+    if(!n || q->links[li].broken)return bt_acl_receive_release(q->acl,record->serial);
     struct bt_l2cap_pdu *r;
     if(pb==2) {
-        if(q->links[li].assembling!=BT_L2CAP_PDUS)return fault(q,BT_L2CAP_PROTOCOL);
+        if(q->links[li].assembling!=BT_L2CAP_PDUS)return PEER;
         r=free_pdu(q->rx,BT_L2CAP_PDUS);if(!r)return 0;
         uint64_t bound;if(deadline(q,&bound)!=1)return -1;
         if(q->next_serial==UINT64_MAX)return fault(q,BT_L2CAP_CAPACITY);
@@ -537,21 +555,21 @@ static int receive_acl(struct bt_l2cap *q,const struct bt_h4_record *record)
             .deadline=bound,.first_record=record->serial,.state=BT_L2CAP_PARTIAL};
         q->links[li].assembling=(unsigned)(r-q->rx);
     } else {
-        if(q->links[li].assembling==BT_L2CAP_PDUS)return fault(q,BT_L2CAP_PROTOCOL);
+        if(q->links[li].assembling==BT_L2CAP_PDUS)return PEER;
         r=&q->rx[q->links[li].assembling];
     }
-    if(n>sizeof(r->bytes)-r->length)return fault(q,BT_L2CAP_PROTOCOL);
+    if(n>sizeof(r->bytes)-r->length)return PEER;
     copy(r->bytes+r->length,p+4,n);r->length+=n;
     if(r->length>=2) {
         size_t expected=(size_t)get16(r->bytes)+4;
-        if(expected>sizeof(r->bytes) || r->length>expected)return fault(q,BT_L2CAP_PROTOCOL);
+        if(expected>sizeof(r->bytes) || r->length>expected)return PEER;
         if(r->length==expected) {
             r->cid=get16(r->bytes+2);q->links[li].assembling=BT_L2CAP_PDUS;
             if(r->cid==1){r->state=BT_L2CAP_SIGNAL;r->cursor=4;}
             else {
                 struct bt_l2cap_channel *c=channel(q,r->cid,r->link);
                 if(!c || c->state!=BT_L2CAP_OPEN)r->state=BT_L2CAP_FREE;
-                else if(r->length-4>c->local_mtu)return fault(q,BT_L2CAP_PROTOCOL);
+                else if(r->length-4>c->local_mtu)return PEER;
                 else {r->state=BT_L2CAP_RECEIVED;r->channel=c->generation;}
             }
         }
@@ -663,13 +681,12 @@ int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
     for(unsigned i=0;i<tx_count;++i) {
         if(tx[i].state==BT_L2CAP_TRANSMITTING && bound>tx[i].deadline)bound=tx[i].deadline;
     }
-    for(unsigned i=0;i<BT_L2CAP_PDUS;++i) {
-        if((q->rx[i].state==BT_L2CAP_PARTIAL || q->rx[i].state==BT_L2CAP_SIGNAL) && bound>q->rx[i].deadline)bound=q->rx[i].deadline;
-    }
     if(q->acl->hci->transport.now>=bound)
         return step_failure(q,fault(q,BT_L2CAP_TIMEOUT),BT_L2CAP_FAULT_DEADLINE);
     if(bt_acl_step(q->acl,budget,bound)!=1)
         return step_failure(q,fault(q,BT_L2CAP_LOWER),BT_L2CAP_FAULT_ACL);
+    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].state==BT_L2CAP_PARTIAL && q->acl->hci->transport.now>=q->rx[i].deadline)
+        break_link(q,link_index(q,q->rx[i].link));
     if(lower_results(q)!=1)return step_failure(q,-1,BT_L2CAP_FAULT_RESULTS);
     for(unsigned i=0;i<q->channel_count;++i) {
         struct bt_l2cap_channel *c=&q->channels[i];if(c->state==BT_L2CAP_UNUSED)continue;
@@ -692,7 +709,12 @@ int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
            (!record || v->serial<record->serial))record=v;
     }
     if(record) {
-        const int result=receive_acl(q,record);
+        int result=receive_acl(q,record);
+        if(result==PEER) {
+            for(unsigned i=0;i<q->acl->link_count;++i)
+                if(live(q,q->acl->links[i].generation) && q->acl->links[i].handle==(get16(record->storage.bytes)&0xfff))break_link(q,i);
+            result=bt_acl_receive_release(q->acl,record->serial)==1 ? 1 : fault(q,BT_L2CAP_LOWER);
+        }
         if(result<0) {
             /* HCI ACL header PB bits describe framing only. */
             q->fault_header=record->length>=4 ? (record->storage.bytes[1]>>4)&3 : UINT8_MAX;
@@ -702,7 +724,9 @@ int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
     struct bt_l2cap_pdu *r=0;
     for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].state==BT_L2CAP_SIGNAL &&
        (!r || q->rx[i].serial<r->serial))r=&q->rx[i];
-    if(r) {int result=signal(q,r);if(result<0)return step_failure(q,result,BT_L2CAP_FAULT_SIGNAL);}
+    if(r) {int result=signal(q,r);
+        if(result==PEER)break_link(q,link_index(q,r->link));
+        else if(result<0)return step_failure(q,result,BT_L2CAP_FAULT_SIGNAL);}
     for(unsigned i=0;i<q->channel_count;++i)if(q->channels[i].state==BT_L2CAP_CONFIGURING && q->channels[i].need_config) {
         int result=configure(q,&q->channels[i],q->channels[i].need_config==2);
         if(result<0)return step_failure(q,fault(q,BT_L2CAP_CAPACITY),BT_L2CAP_FAULT_CONFIGURE);

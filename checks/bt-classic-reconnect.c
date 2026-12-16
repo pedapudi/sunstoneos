@@ -59,10 +59,15 @@ int bt_security_detach(struct bt_security *s, uint64_t generation)
     return 1;
 }
 
+static int broken;   /* the peer broke the protocol on the current link */
+int bt_l2cap_link_broken(const struct bt_l2cap *q, uint64_t generation)
+{ assert(q == &classic.l2cap); return broken && generation == slot.generation; }
+
 int bt_l2cap_retire_link(struct bt_l2cap *q, uint64_t generation)
 {
     assert(q == &classic.l2cap && !attached && generation == slot.generation);
     slot = (struct bt_acl_link){0};
+    broken = 0;
     return 1;
 }
 
@@ -365,6 +370,24 @@ int main(void)
     settle();
     opened();
     connected(0); /* The gateway paged. */
+
+    /* The peer breaks the protocol: its link ends before any channel on it is closed, and the gateway pages again. */
+    const unsigned closed = ends;
+    broken = 1;
+    settle();
+    assert(disconnects == 1 && ends == closed && classic.state == CLOSING && slot.state == BT_ACL_DISCONNECT_QUEUED);
+    slot.state = BT_ACL_CLOSED;
+    slot.reason = 0x16;
+    settle();
+    assert(ends > closed && classic.state == WAITING && classic.paging && !broken);
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(event->status == SS_CLASSIC_PROTOCOL_ERROR && event->restored == SS_CLASSIC_RECONNECTING);
+    release(event);
+    disconnects = 0;
+    controller.transport.now = classic.retry_at;
+    settle();
+    opened();
+    connected(0);
     slot.state = BT_ACL_CLOSED;
     slot.reason = 0x08;
     const unsigned ended = ends;
