@@ -116,6 +116,7 @@ static uint8_t *context(unsigned slot){assert(slot&&slot<=A733_XHCI_DEVICES&&(sl
 static struct a733_xhci_endpoint *endpoint_number(struct a733_xhci_device *d,unsigned number)
 {for(unsigned i=0;i<a733_xhci_endpoint_count(d);++i)if(d->endpoints[i].number==number)return &d->endpoints[i];assert(0);return NULL;}
 static void set_state(uint8_t *ep,unsigned state){put32(ep,(get32(ep)&~7u)|state);}
+static unsigned links; /* Endpoints stopped on their ring's Link TRB. */
 static void command_step(void)
 {
     if(!x.command_kind||x.command_pointer==last_command)return;
@@ -150,7 +151,11 @@ static void command_step(void)
             /* Force Stopped Event: the interrupted TD, or the empty ring's dequeue TRB. */
             /* A TD on the ring: an ordinary one (2) or one whose cancel issued this stop (11). */
             unsigned busy=(e->pending==2||e->pending==11)&&e->pending_trb;
-            uint64_t dequeue=busy?e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1):(e->ring_pa+16*e->index)|e->cycle;
+            /* The controller follows a Link TRB when it next needs a TRB, so an endpoint whose last TD was the one before
+             * the link may stop on the link itself (xHCI 1.2 section 4.11.5.1), with the cycle state not yet toggled. */
+            const unsigned linked=is("iso-link")&&e->transfer_type==1;links+=linked;
+            if(linked)assert(x.isoch.td[(x.isoch.head+x.isoch.done)%x.isoch.depth].trb==e->ring_pa);
+            uint64_t dequeue=linked?(e->ring_pa+16*(e->ring_trbs-1))|(e->ring[e->ring_trbs-1].control&1):busy?e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1):(e->ring_pa+16*e->index)|e->cycle;
             event(32,dequeue&~UINT64_C(15),busy?26:27,busy?e->length:0,dci,slot);
             set_state(ep,3);put64(ep+8,dequeue);
         }
@@ -363,6 +368,22 @@ int main(int argc,char **argv)
     uint8_t held[512];memset(held,0x5a,sizeof(held));hold=BIT(1);
     assert(a733_xhci_transfer(&x,1,0x81,held,512,now+3000000));
     for(unsigned i=0;i<4;++i)assert(step()!=A733_XHCI_RETAINED);assert(d->endpoints[1].pending==2);
+    if(is("halt-abort")||is("halt-cancel")){
+        /* The caller gives up while the core resets the endpoint its transfer halted: the reset goes on to its end, an
+         * abort has no notice, a cancel reports the transfer's own error, and the host stays live. */
+        for(unsigned at=3;at<=4;++at){
+            struct a733_xhci_endpoint *e=&d->endpoints[1];uint8_t *ep=context(slot)+64*e->number;
+            if(at==4){assert(a733_xhci_transfer(&x,1,0x81,held,512,now+3000000));UNTIL(e->pending==2);}
+            set_state(ep,2);put64(ep+8,e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1));
+            unsigned base=notice_count;event(32,e->pending_trb,4,512,e->number,slot);
+            UNTIL(e->pending==at);
+            assert((is("halt-abort")?a733_xhci_abort(&x,1,0x81):a733_xhci_cancel(&x,1,0x81))==1&&!x.failed);
+            UNTIL(!e->pending);assert(!d->recovering&&!e->quiet&&!e->cancel);
+            if(is("halt-abort"))assert(notice_count==base);
+            else assert(notice_count==base+1&&notices[base].result==2&&!notices[base].bytes);
+        }
+        puts("PASS a transfer given up during its endpoint's reset ends alone; the host stays live");return 0;
+    }
     if(is("transaction-error")||is("error-recover")){
         /* The TD ends with a transaction error and its endpoint halts. The core resets the endpoint, moves its dequeue
          * pointer past the TD and reports the error to that caller only, without a cancel, a deadline or a host

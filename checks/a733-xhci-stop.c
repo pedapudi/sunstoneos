@@ -147,6 +147,22 @@ int main(int argc,char **argv)
             assert(a733_xhci_setup(&x,0,setup,now+1000000));UNTIL(x.command_kind==11);
         }else{
             enumerate(1);
+            if(is("iso-link")){
+                assert(a733_xhci_open_isoch(&x,1,0x81,1024,1,now+1000000));
+                struct a733_xhci_endpoint *e=&x.devices[0].endpoints[x.isoch.endpoint];UNTIL(e->configured);
+                assert(a733_xhci_isoch_start(&x,1,0x81));UNTIL(x.isoch.count>1);
+                /* Receive until the oldest queued TD is the first of the ring: the last one done was before the link. */
+                do{
+                    unsigned done_before=x.isoch.done;const uint8_t *data;unsigned bytes;uint64_t token;
+                    event(32,x.isoch.td[(x.isoch.head+x.isoch.done)%x.isoch.depth].trb,1,0,e->number,x.devices[0].slot);
+                    UNTIL(x.isoch.done>done_before);
+                    assert(a733_xhci_isoch_acquire(&x,1,0x81,&data,&bytes,&token)==1&&a733_xhci_isoch_release(&x,1,0x81,token));
+                    UNTIL(x.isoch.count>x.isoch.done+1);
+                }while(x.isoch.td[(x.isoch.head+x.isoch.done)%x.isoch.depth].trb!=e->ring_pa);
+                stop_bells=doorbells;done(now+1000000);
+                assert(links==1);
+                puts("PASS a stream stopped on its ring's link ends like any other");return 0;
+            }
             if(is("iso")){
                 assert(a733_xhci_open_isoch(&x,1,0x81,1024,1,now+1000000));
                 struct a733_xhci_endpoint *e=&x.devices[0].endpoints[x.isoch.endpoint];UNTIL(e->configured);

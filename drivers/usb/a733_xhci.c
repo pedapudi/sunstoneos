@@ -591,12 +591,19 @@ static int submit_endpoint(struct a733_xhci *x,struct a733_xhci_device *d,struct
     if(!ring(x,e->ring,e->ring_pa,e->ring_trbs,&e->index,&e->cycle,parameter,status,control,&e->pending_trb))return 0;
     return wr(x,x->doorbell+d->slot*4,e->number);
 }
+/* Where a Halted or Stopped endpoint's ring continues, with its cycle state in bit 0. The controller may stop on the
+ * Link TRB after the last entry (xHCI 1.2 section 4.11.5.1): the next TD is then the ring's first, in the other cycle. */
+static uint64_t ring_position(const struct a733_xhci_endpoint *e,const uint8_t *context)
+{
+    const uint64_t dequeue=((uint64_t)get32(context+8)|((uint64_t)get32(context+12)<<32))&~UINT64_C(14);
+    return (dequeue&~UINT64_C(1))==e->ring_pa+16*(e->ring_trbs-1)?e->ring_pa|((dequeue&1)^1):dequeue;
+}
 /* A TD on a Halted or Stopped endpoint whose dequeue pointer still addresses
  * it has ended without a completion; the controller no longer executes it. */
 static int finished(struct a733_xhci *x,struct a733_xhci_device *d,struct a733_xhci_endpoint *e)
 {
     const uint8_t *c=d->device+e->number*x->context_bytes;unsigned state=get32(c)&7;
-    uint64_t dequeue=((uint64_t)get32(c+8)|((uint64_t)get32(c+12)<<32))&~UINT64_C(15);
+    const uint64_t dequeue=ring_position(e,c)&~UINT64_C(1);
     if((state!=2&&state!=3)||dequeue!=e->pending_trb)return 0;
     e->pending=0;e->pending_trb=0;return 1;
 }
@@ -619,7 +626,7 @@ static int isoch_finished(struct a733_xhci *x,struct a733_xhci_device *d,struct 
 {
     struct a733_xhci_isoch *s=&x->isoch;
     const uint8_t *c=d->device+e->number*x->context_bytes;
-    uint64_t dequeue=((uint64_t)get32(c+8)|((uint64_t)get32(c+12)<<32))&~UINT64_C(15);
+    const uint64_t dequeue=ring_position(e,c)&~UINT64_C(1);
     if((get32(c)&7)!=3||(isoch_position(s,dequeue)==s->depth&&dequeue!=e->ring_pa+16*e->index))return 0;
     while(s->done<s->count){s->td[(s->head+s->done)%s->depth].state=3;++s->done;}
     e->pending=0;return 1;
@@ -937,7 +944,7 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
     if(d->recovering&&(kind==C_STOP||kind==C_CONFIGURE)){
         struct a733_xhci_endpoint *e=&d->endpoints[d->recovering-1];
         const uint8_t *context=d->device+e->number*x->context_bytes;
-        uint64_t dequeue=(uint64_t)get32(context+8)|((uint64_t)get32(context+12)<<32);
+        const uint64_t dequeue=ring_position(e,context);
         if(slot_state!=3||e->caller||e->pending_trb||e->aborted||code!=1||
            dequeue!=((e->ring_pa+16*e->index)|e->cycle))return 0;
         if(kind==C_STOP){
@@ -959,7 +966,7 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
             else {e->pending=7;d->recovering=0;notify(x,A733_XHCI_TRANSFER,d->address,e->address,0,1);}
             return 1;
         }
-        uint64_t dequeue=(uint64_t)get32(context+8)|((uint64_t)get32(context+12)<<32);
+        const uint64_t dequeue=ring_position(e,context);
         if(e->pending!=4||dequeue!=((e->ring_pa+16*e->index)|e->cycle))return 0;
         unsigned ep=e->address;
         const unsigned result=e->error?e->error:e->cancel?3:e->number==1?1:0,bytes=e->cancel||e->error?e->cancel_bytes:0;
@@ -1968,7 +1975,8 @@ int a733_xhci_cancel(struct a733_xhci *x,unsigned address,unsigned ep)
     if(e->cancel)return 1;
     unsigned index=(unsigned)(e-d->endpoints)+1;
     if(e->pending==2&&e->pending_trb){e->cancel=1;e->pending=10;return 1;}
-    if(e->pending==5){e->cancel=1;return 1;}
+    /* Its TD ended and its endpoint waits for the reset, or is in it (3, 4). */
+    if(e->pending>=3&&e->pending<=5){e->cancel=1;return 1;}
     if(e->pending!=1||d->recovering==index||(e->number==1&&d->pending_address&&!d->address_status))return -1;
     /* Not on the ring: no controller access, so no DMA to wait for. */
     if(e->dma_active){
