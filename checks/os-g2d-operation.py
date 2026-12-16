@@ -48,6 +48,8 @@ Cases:
   update bit set after a job in the first case and clears it in the second, as the board did. The stage-2 image fails
   both cases (it refuses a blit) and every surface case (it reads 0x28 before writing it). The first stage-3 image
   (04f243dbf) fails both cases at the second copy's launch, step 61 with value 4, as on the board.
+- fill-larger-extent: the application releases the output's extent and acquires a larger one at the same address between
+  two fills. The second fill maps the new size.
 - fills-update-sticks: two stage-2 fills in one session with an engine that leaves 0x28 bit 0 set after a job. Both
   must complete. The stage-2 image fails the second at step 60 (RUN_BUSY), because it reads 0x28 before writing it.
 - The rotate module (docs/g2d-os.md#rotate-module), at G2D + 0x28000. The model's ROT_INT keeps its finish status in
@@ -331,7 +333,7 @@ class Registers:
 
 def run_case(image, fields, name, width, height, stride, offset, refuse_cache=False, completes=True,
              stuck=False, launch_fault=False, attach_fault=False, close=False, blits=(), update_sticks=False,
-             fills=1, rotates=(), stray=None, converts=(), irq_delay=0, early_return=False, idle_stray=False):
+             fills=1, rotates=(), stray=None, converts=(), irq_delay=0, early_return=False, idle_stray=False, grow=False):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(SURFACE, 2 * REGION_BYTES)
@@ -494,7 +496,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         address = m.reg_read(UC_ARM64_REG_X0)
         if address not in REGIONS:
             return ret(m, 0)
-        for register, value, n in ((UC_ARM64_REG_X1, address, 8), (UC_ARM64_REG_X2, REGION_BYTES, 8),
+        for register, value, n in ((UC_ARM64_REG_X1, address, 8), (UC_ARM64_REG_X2, REGION_BYTES * (2 if state.get('grown') else 1), 8),
                                    (arm64_const.UC_ARM64_REG_X3, 3, 4)):
             if m.reg_read(register):
                 put(m.reg_read(register), value, n)
@@ -705,6 +707,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         ops.append(op_record())
         for _ in range(fills - 1):
             engine.writes.clear()
+            state['grown'] = grow
             if idle_stray:
                 state['gic_pending'] = True
                 uc.reg_write(UC_ARM64_REG_SP, STACK - 0x100)
@@ -1075,6 +1078,7 @@ def main():
     cases += [(n, STAGE3 + (0,), {'blits': STAGE3_OPS, 'update_sticks': v}) for n, v in blits.items()]
     cases += [('fills-update-sticks', stage2(), {'fills': 2, 'update_sticks': True})]
     cases += [('idle-stray-then-fill', stage2(), {'fills': 2, 'idle_stray': True})]
+    cases += [('fill-larger-extent', stage2(), {'fills': 2, 'grow': True})]
     # The rotate module (docs/g2d-os.md#rotate-module): the board stage's four degrees, the flips, rotates between
     # mixer jobs in one session, a stray of each block during the other's operation, a timeout and its close, and
     # the refusals.
@@ -1161,6 +1165,11 @@ def main():
                 assert state['time'] < 3_000_000, state['time']
             elif name == 'fills-update-sticks':
                 check_fills(record)
+            elif name == 'fill-larger-extent':
+                assert [o['result'] for o in record['ops']] == [1, 1], record
+                assert [(m['physical'], m['bytes']) for batch in state['map'] for m in batch] == [(SURFACE, 2 * REGION_BYTES)], \
+                    (name, 'the extent acquired again at the address is mapped with its own size', state['map'])
+                assert len(state['unmap']) == 1, (name, state['unmap'])
             elif name == 'idle-stray-then-fill':
                 first, second = record['ops']
                 assert (first['result'], second['result'], second['stray_interrupts']) == (1, 1, 1), second

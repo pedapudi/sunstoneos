@@ -28,8 +28,9 @@ static struct a733_rail_token rail;
 static uint32_t *command;
 static struct os_iommu_iova command_range;
 static uint32_t command_iova;
-static struct {uint64_t base;struct os_iommu_iova range;uint32_t iova;} maps[MAPS];
+static struct {uint64_t base,bytes;struct os_iommu_iova range;uint32_t iova,used;} maps[MAPS];
 static unsigned attached,requested;
+static uint32_t uses;
 
 static void wake_owner(void *unused){(void)unused;if(*owner_task)xTaskNotifyGive((TaskHandle_t)*owner_task);}
 int os_display_power_start(void *const *task)
@@ -117,12 +118,18 @@ uint32_t *os_display_command(void)
 }
 int os_display_map(uint64_t base,uint64_t bytes,uint32_t *iova,uint32_t *iova_command)
 {
-    unsigned free=MAPS;
+    /* The application may release an extent and acquire another at the same address, so the size is part of the key. */
+    unsigned free=0;
     for(unsigned i=0;i<MAPS;++i){
-        if(maps[i].base==base){*iova=maps[i].iova;*iova_command=command_iova;return 1;}
-        if(!maps[i].base&&free==MAPS)free=i;
+        if(maps[i].base==base&&maps[i].bytes==bytes){maps[i].used=++uses;*iova=maps[i].iova;*iova_command=command_iova;return 1;}
+        if(maps[i].used<maps[free].used)free=i;
     }
-    if(free==MAPS||!os_display_command())return 0;
+    /* With no entry unused, the one shown longest ago goes: each show waits for its flip, so only the last is on screen. */
+    if(maps[free].base){
+        if(os_iommu_release(&maps[free].range)!=1)return 0;
+        memset(&maps[free],0,sizeof maps[free]);
+    }
+    if(!os_display_command())return 0;
     /* 2 MiB alignment keeps an extent's blocks on the IOMMU's second-level boundaries, as G2D maps them. */
     struct a733_iommu_span span[2]={{0,base,bytes,A733_IOMMU_READ}};
     if(os_iommu_iova(bytes,UINT64_C(0x200000),&span[0].iova,&maps[free].range,1u<<MASTER,0)!=1)return 0;
@@ -142,7 +149,7 @@ int os_display_map(uint64_t base,uint64_t bytes,uint32_t *iova,uint32_t *iova_co
     }else if(os_iommu_map(span,1,1u<<MASTER)!=1){
         (void)os_iommu_release(&maps[free].range);return 0;
     }
-    maps[free].base=base;maps[free].iova=(uint32_t)span[0].iova;
+    maps[free].base=base;maps[free].bytes=bytes;maps[free].used=++uses;maps[free].iova=(uint32_t)span[0].iova;
     *iova=maps[free].iova;*iova_command=command_iova;
     return 1;
 }

@@ -491,7 +491,8 @@ static int map_regions(const struct need *need,unsigned count)
             if(!g2d.maps[i].region)continue;
             unsigned keep=0;
             for(unsigned k=0;k<count;++k)
-                if(g2d.maps[i].region==need[k].region&&g2d.maps[i].span.access==need[k].access){keep=1;present|=1u<<k;}
+                if(g2d.maps[i].region==need[k].region&&g2d.maps[i].span.access==need[k].access&&
+                   g2d.maps[i].span.bytes==need[k].slot->bytes){keep=1;present|=1u<<k;}
             if(keep)continue;
             if(os_iommu_release(&g2d.maps[i].range)!=1){
                 record_owner(d);
