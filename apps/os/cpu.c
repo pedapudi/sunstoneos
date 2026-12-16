@@ -114,7 +114,8 @@ static unsigned return_clock_last;
 static enum os_quiesce_result clock_quiesce_step(struct os_quiesce *q)
 {
     if(os_cpu_return_clock_done())return OS_QUIESCE_DONE;
-    return os_quiesce_result(q);
+    /* After a fault the owner steps the clocks no more (os_cpu_clock_step), so no close will come. */
+    return os_quiesce_recorded(q)?OS_QUIESCE_FAULT:os_quiesce_result(q);
 }
 /* A device owner with no service of its own: a CPU clock fault leaves the CPU clocks at their last setting, is recorded,
  * and the OS runs on (apps/os/quiesce.h). */
@@ -155,7 +156,7 @@ void a733_cpu_clock_retained_note(const struct a733_cpu_clock *c,
     unsigned authority=a733_power_authority_load(&providers.shared.rails.authority);
     uint32_t value=(status&0xffu)|(c->target_mhz&0x7ffu)<<8|
         (uint32_t)!!c->inspect_only<<19|(uint32_t)!!os_stop_requested()<<20|
-        (uint32_t)!!atomic_load_explicit(&providers.shared.counter.failed,memory_order_acquire)<<21|
+        (uint32_t)!providers.shared.counter.initialized<<21|
         (uint32_t)!!atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)<<22|
         (uint32_t)!!(authority&A733_POWER_LEDGER_FAULT)<<23|
         (uint32_t)!!(authority&A733_POWER_PROVIDER_FAULT)<<24|
@@ -216,9 +217,10 @@ static void publish(void)
 }
 /* The thermal task retries clock and performance-mode work in one millisecond. Once both
  * owners are idle it sleeps until a notification or its next sensor reading. A stop keeps
- * the retry until the close is done; after that nothing is left to retry. */
+ * the retry until the close is done; after that, or after a fault, nothing is left to retry. */
 int os_cpu_clock_busy(void)
 {
+    if(os_quiesce_recorded(&clock_quiesce))return 0;
     if(os_stop_requested())return !os_cpu_return_clock_done();
     return (owner.phase!=FOLLOW||owner.driver.state!=0||owner.driver.cooling_work||(owner.perf&&os_perf_busy()));
 }

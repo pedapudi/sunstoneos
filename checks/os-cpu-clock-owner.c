@@ -158,7 +158,7 @@ void os_cpu_owner_check(unsigned mode)
             /* Every step of the close must complete: an expired settle may have left its rail anywhere between the two
              * voltages, so the close fails, and the stop with it, rather than return with an unknown rail. */
             check(os_cpu_clock_step(&thermal_policy)==-1&&settles==1&&fail_notes==1&&!os_cpu_return_clock_done(),33);
-            check(fail_value==A733_CPU_CLOCK_EXPIRED&&os_cpu_clock_busy(),38);
+            check(fail_value==A733_CPU_CLOCK_EXPIRED&&!os_cpu_clock_busy(),38);
             goto done;
         }
         check(os_cpu_clock_step(&thermal_policy)==1&&settles==2&&settled[1]==A733_CPU_BIG,34);
@@ -178,6 +178,9 @@ void os_cpu_owner_check(unsigned mode)
         perf_busy=0;check(!os_cpu_clock_busy(),96);
         check(os_cpu_clock_step(&thermal_policy)==-1&&perf_steps==2&&fail_notes==1,21);
         check(fail_value==(PERF_WORD|A733_CPU_CLOCK_READY)&&(fail_site>>24&3u)==FOLLOW,22);
+        /* The owner steps no more: the thermal task need not retry, and a later stop is not kept waiting for a close. */
+        perf_busy=1;check(!os_cpu_clock_busy(),98);
+        check(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_PENDING&&clock_quiesce_step(&clock_quiesce)==OS_QUIESCE_FAULT,99);
         goto done;
     }
     check(!os_cpu_clock_ready(),9);
