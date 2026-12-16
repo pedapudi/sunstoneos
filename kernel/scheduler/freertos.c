@@ -3132,6 +3132,11 @@ static SS_WAKE_COLD void ssKernelControlDrainSlow(void)
     if (!ssKernelControlGateCheck(cpu, c) && __builtin_expect(cpu->timer_deferred, 0) &&
         !cpu->service_depth && !cpu->selecting && !cpu->preempt && !ssKernelHolds(cpu))
         ssKernelTimerRequest(c, cpu);
+    /* Publications during the drain sent this CPU no SGI (ssKernelSendSGI) or had theirs returned without service
+     * (ssKernelOwnerIRQExit). A service pass and a selection look again; a task's own drain asks for one SGI. */
+    if (!cpu->service_depth && !cpu->selecting &&
+        (ss_owner_has_pending(&cpu->run) || ssKernelControlPending(c) || cpu->reschedule))
+        ssKernelServiceContinue(c, cpu);
 #if defined(__aarch64__)
     if (disabled) __asm__ volatile("msr daifset, #2" ::: "memory");
 #else
@@ -3156,6 +3161,20 @@ static SS_WAKE_HOT void SS_CONTROL_DRAIN_DEFINITION(void)
 #endif
     ssKernelControlDrainSlow();
 }
+#ifdef SS_KERNEL_TEST_ADMIN_ENTER
+/* A request on this CPU whose SGI has not arrived, as between another CPU's publication and its SGI, met by a task's
+ * own drain (ssKernelWait). */
+void ss_kernel_test_direct_drain(void)
+{
+    UBaseType_t irq = portSET_INTERRUPT_MASK();
+    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    cpu->control_draining = true;       /* drops the SGI */
+    ss_control_repair(&ssKernelControl, ssKernelCurrent()->ready.slot);
+    cpu->control_draining = false;
+    portCLEAR_INTERRUPT_MASK(irq);
+    ssKernelControlDrain();
+}
+#endif
 static void ssKernelWait(unsigned slot, uint64_t sequence, uint64_t incarnation)
 {
     while (!ss_control_applied(&ssKernelControl, slot, sequence) &&

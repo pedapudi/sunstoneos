@@ -146,6 +146,7 @@ extern void ss_kernel_test_freeze_mark(unsigned);
 extern void ss_kernel_test_freeze_release(TaskHandle_t);
 extern void ss_kernel_test_request(TaskHandle_t, unsigned, unsigned);
 extern unsigned ss_kernel_test_task_state(TaskHandle_t);
+extern void ss_kernel_test_direct_drain(void);
 extern void ss_kernel_test_cleanup_shield(TaskHandle_t, bool);
 extern void ss_kernel_test_gate_hold(TaskHandle_t);
 extern bool ss_kernel_test_gate_complete(void);
@@ -273,8 +274,10 @@ void ss_kernel_test_direct_suspend_mark(unsigned cpu)
         __atomic_store_n(&freeze_test, 2, __ATOMIC_RELEASE);
     }
 }
+static unsigned local_wake_in_drain;
 void ss_kernel_test_after_control_batch(unsigned cpu)
 {
+    if (cpu == 0 && local_wake_in_drain) { local_wake_in_drain = 0; xTaskNotifyGive(local_wake_target); }
     if (cpu == 0 && __atomic_load_n(&abort_phase, __ATOMIC_ACQUIRE) == 1 &&
         ss_kernel_test_gate_complete()) {
         __atomic_store_n(&abort_parked, 1, __ATOMIC_RELEASE);
@@ -678,7 +681,7 @@ static void local_wakes_verify(void)
 {
     local_wake_queue = xQueueCreateStatic(1, sizeof(uint32_t), local_wake_queue_storage, &local_wake_queue_state);
     configASSERT(local_wake_queue);
-    for (unsigned mode = 0; mode < 2; ++mode) {
+    for (unsigned mode = 0; mode < 3; ++mode) {
         local_wake_mode = mode;
         local_wake_started = local_wake_ran = 0;
         local_wake_target = xTaskCreateStaticAffinitySet(local_wake_actor, "local-control-wake", 2048,
@@ -701,6 +704,12 @@ static void local_wakes_verify(void)
             configASSERT(local_wake_ran == 0 && (ss_kernel_test_task_state(local_wake_target) & 256));
             vTaskPreemptionEnable(NULL);
             configASSERT(local_wake_ran == 1);
+        } else if (mode == 2) {
+            /* A wake that arrives while this task, not an interrupt, drains control requests: the drain drops its SGI
+             * and must make up for it, or the woken task waits for the CPU's next interrupt. */
+            local_wake_in_drain = 1;
+            ss_kernel_test_direct_drain();
+            configASSERT(!local_wake_in_drain && local_wake_ran == 1);
         } else {
             vTaskSuspendAll();
             xTaskNotifyGive(local_wake_target);
