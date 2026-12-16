@@ -3,8 +3,8 @@
 /* Header PWM class (docs/designs/header-gpio-pwm.md). An application opens a PWM output on a pin of the 40-pin header by its
  * physical position; the board description lists the positions that reach a PWM0 channel. The OS owner task takes the PWM0
  * controller (the clock lease), the pin lease and the channel, programs the 24 MHz source and the period, and closes them all,
- * with the pad back in the state it inherited, at close. Calls return like the GPIO class's: 1 done, 0 repeat after
- * ss_pin_wait (include/sunstone_gpio.h), -1 refused or failed. */
+ * with the pad back in the state it inherited, at close. Calls return like the GPIO class's: 1 done, -1 refused or
+ * failed (include/sunstone_gpio.h). */
 #include "sunstone_gpio.h"
 #ifdef __cplusplus
 extern "C" {

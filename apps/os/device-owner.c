@@ -169,7 +169,13 @@ int os_owner_pins(uint64_t owner_id,const struct a733_pin_request_banked *reques
 int os_owner_pins_release(struct a733_pin_lease_banked *lease)
 {
     if(!lease->id)return 1;
-    if(a733_pins_release_banked(&providers.shared.pins,lease,1,lease_now()+50000)!=A733_PINS_OK)return 0;
+    const uint64_t limit=lease_now()+50000;
+    for(;;){
+        const enum a733_pins_result r=a733_pins_release_banked(&providers.shared.pins,lease,1,limit);
+        if(r==A733_PINS_OK)break;
+        if(r!=A733_PINS_BUSY||lease_now()>=limit)return 0;
+        os_owner_sleep_us(50);
+    }
     *lease=(struct a733_pin_lease_banked){0};
     return 1;
 }

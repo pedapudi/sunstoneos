@@ -17,8 +17,6 @@ struct report {
 static struct report report;
 const uint32_t ss_result_bytes = sizeof(struct report);
 
-/* The class's calls return 0 while the owner works; repeat after the next pin event (include/sunstone_gpio.h). */
-#define CALL(expr) ({int r_;while((r_=(expr))==0)ss_pin_wait(ss_pin_events(),2000);r_;})
 static const struct ss_pwm_config half={.period_ns=25000,.duty_ns=12500,.flags=SS_PWM_ACTIVE_HIGH};
 static void hold(void){ss_wait_until(ss_counter_ticks()/24u+3000000u);}
 
@@ -30,14 +28,14 @@ void fan_pwm_init(void)
 void fan_pwm_main(void)
 {
     report.magic=UINT64_C(0x354d57505f4e4146);
-    report.open=CALL(ss_pwm_open(SS_PWM_FAN,&half));
+    report.open=ss_pwm_open(SS_PWM_FAN,&half);
     if(report.open==1){
-        (void)CALL(ss_pwm_info(SS_PWM_FAN,&report.half));
+        (void)ss_pwm_info(SS_PWM_FAN,&report.half);
         hold();ss_progress();
-        report.set=CALL(ss_pwm_set(SS_PWM_FAN,25000,25000));
-        (void)CALL(ss_pwm_info(SS_PWM_FAN,&report.full));
+        report.set=ss_pwm_set(SS_PWM_FAN,25000,25000);
+        (void)ss_pwm_info(SS_PWM_FAN,&report.full);
         hold();ss_progress();
-        report.close=CALL(ss_pwm_close(SS_PWM_FAN));
+        report.close=ss_pwm_close(SS_PWM_FAN);
     }
     ss_finish(&report,sizeof(report));
 }

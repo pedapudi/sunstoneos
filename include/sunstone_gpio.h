@@ -5,8 +5,8 @@
  * edge-interrupt input. The OS takes the pin lease and the pin's configuration at open and gives the pin back, in the state it
  * inherited, at close. A pin another function owns (a PWM output, a UART) is not offered to GPIO at the same time.
  *
- * Calls return at once: 1 done, 0 not yet (repeat the identical call after ss_pin_wait), -1 refused or failed. The register work
- * runs in the OS owner task; an edge interrupt is stamped with the system counter in its handler and the handler wakes the
+ * A call returns when it is done: 1, or -1 refused or failed. The calling task sleeps meanwhile; the register work runs in the OS
+ * owner task, which serves the calls of several tasks in order. An edge interrupt is stamped with the system counter in its handler and the handler wakes the
  * application. Nothing polls except ss_gpio_watch, a bounded diagnostic that samples a pad in a loop. */
 #include <stddef.h>
 #include <stdint.h>
