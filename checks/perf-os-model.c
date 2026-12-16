@@ -380,16 +380,16 @@ int main(void)
         for(;ticks<800;++ticks){status=tick();r=usb(OS_PERF_REPORT,0,0);if(status<0)break;
             if(r.completed==perf.number && !r.state)break;}
         assert(ticks<800);
-        if(failure==0)assert(status>=0 && !m.leases && !m.outstanding);
-        else assert(status==-1 && perf.failed && m.leases &&
-            (failure==1 || failure==4 ? !m.outstanding : m.outstanding) && r.reason==A733_PERF_STEP_FAILED);
-        /* The refusal's state word names the statement: a submit refused until the deadline fails at the rail
-         * release after it, an unanswered snapshot at its deadline, a busy reap at the reap, a busy release at the
-         * release; each on DCDC5, the first snapshot. */
+        /* A lease or a submit refused until the deadline ends that read with its lease returned, and the service goes on. */
+        if(failure<2)assert(status>=0 && !perf.failed && !m.leases && !m.outstanding);
+        else assert(status==-1 && m.leases && (failure==4 ? !m.outstanding : m.outstanding) &&
+            r.reason==A733_PERF_STEP_FAILED && r.state);
+        /* The refusal's state word names the statement: an unanswered snapshot at its deadline, a busy reap at the reap;
+         * a release that stays busy is the engine's own end of the read. Each on DCDC5, the first snapshot. */
         words[failure]=os_perf_fault_word(A733_CPU_CLOCK_READY);
-        static const unsigned point[5]={0,5,2,4,5},pmic[5]={A733_PMIC_COMPLETE,A733_PMIC_BUSY,A733_PMIC_BUSY,A733_PMIC_BUSY,A733_PMIC_COMPLETE};
+        static const unsigned point[5]={0,0,2,4,0},pmic[5]={A733_PMIC_COMPLETE,A733_PMIC_BUSY,A733_PMIC_BUSY,A733_PMIC_BUSY,A733_PMIC_COMPLETE};
         assert(words[failure]>>31 && (words[failure]>>24&15u)==point[failure] && (words[failure]>>18&7u)==pmic[failure] &&
-            (words[failure]>>3&1u)==(failure!=0) && (failure==0 || ((words[failure]>>4&31u)==1u && !(words[failure]>>28&3u))));
+            (words[failure]>>3&1u)==(failure==2 || failure==3) && (failure<2 || ((words[failure]>>4&31u)==1u && !(words[failure]>>28&3u))));
         perf=saved_perf;m=saved_m;atomic_store(&mailbox,0);publish();++cases;
     }
 #ifdef PERF_MODEL_NPU

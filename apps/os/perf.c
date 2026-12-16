@@ -12,6 +12,7 @@
 #include "a733_cpu_clock.h"
 #include "a733_mmio.h"
 #include "a733_perf_mode.h"
+#include "sunstone_deadline.h"
 #include <stdatomic.h>
 #include <string.h>
 #include "npu.h"
@@ -139,16 +140,15 @@ static enum a733_perf_status snapshot(unsigned i,uint64_t deadline)
     perf.requested=0;perf.request=(struct a733_pmic_request){0};
     return perf.snapshot_ok ? A733_PERF_DONE : A733_PERF_REFUSED;
 }
-static enum a733_perf_status release_rail(uint64_t deadline)
+/* Returning the lease writes no register and is due also when the read was late, so it has no deadline. */
+static enum a733_perf_status release_rail(void)
 {
     if(!perf.rail.id)return A733_PERF_DONE;
     if(perf.requested)return A733_PERF_FAILED;
-    enum a733_rail_result r=a733_rail_release(&providers.shared.rails,&perf.rail,deadline);
+    enum a733_rail_result r=a733_rail_release(&providers.shared.rails,&perf.rail,OS_NO_DEADLINE_US);
     perf.last_rail=r;
     if(r==A733_RAIL_READY){perf.rail=(struct a733_rail_token){0};return A733_PERF_DONE;}
-    uint64_t t;
-    if((r==A733_RAIL_BUSY || r==A733_RAIL_PENDING) && now(&perf,&t) && t<deadline)return A733_PERF_PENDING;
-    return failed_at(FAIL_RELEASE);
+    return r==A733_RAIL_BUSY ? A733_PERF_PENDING : failed_at(FAIL_RELEASE);
 }
 static enum a733_perf_status read_block(enum a733_perf_block b,uint64_t deadline,int start,struct a733_perf_point *out)
 {
@@ -163,7 +163,7 @@ static enum a733_perf_status read_block(enum a733_perf_block b,uint64_t deadline
     /* A thermal transition invalidates the entire pass. Finish only an
      * outstanding provider request; its token cannot be abandoned. */
     if((perf.cancelled || perf.cpu_busy || a733_thermal_policy_level(perf.policy)!=A733_THERMAL_NORMAL) && !perf.requested) {
-        enum a733_perf_status r=release_rail(deadline);
+        enum a733_perf_status r=release_rail();
         return r==A733_PERF_DONE ? A733_PERF_REFUSED : r;
     }
     /* CPU-L opens the pass: the words, then DCDC5, which the DSU shares. */
@@ -177,7 +177,7 @@ static enum a733_perf_status read_block(enum a733_perf_block b,uint64_t deadline
     }
     enum a733_perf_status st=perf.read_status;
     if(perf.requested)return A733_PERF_FAILED;
-    enum a733_perf_status released=release_rail(deadline);
+    enum a733_perf_status released=release_rail();
     if(released!=A733_PERF_DONE)return released;
     if(perf.failed)return A733_PERF_FAILED;
     if(perf.cancelled || perf.cpu_busy)return A733_PERF_REFUSED;
@@ -273,7 +273,7 @@ static void publish(void)
     atomic_store_explicit(&report_sequence,s,memory_order_relaxed);
     atomic_thread_fence(memory_order_release);
     const struct os_perf_report head={OS_PERF_REPORT_MAGIC,1,OS_PERF_REPORT_BYTES,0,0,0,0,0,
-        perf.accepted,perf.completed,perf.engine.phase!=0 || perf.phase!=SERVE,r->command,r->result,r->reason,
+        perf.accepted,perf.completed,perf.engine.phase!=0 || perf.phase!=SERVE || perf.failed || perf.engine.retained,r->command,r->result,r->reason,
         r->failed_block,os_perf_boot_mode(),r->mode,perf.engine.entry ? perf.engine.entry->name : 0u,
         0,r->owned,r->read_ok,perf.stopped,{{0}},r->blocks,r->mode_requested,
         (uint32_t)(r->finished_us>r->started_us ? r->finished_us-r->started_us : 0),0};

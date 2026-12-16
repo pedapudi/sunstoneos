@@ -624,6 +624,11 @@ static enum a733_cpu_clock_status voltage(struct a733_cpu_clock *c)
     enum a733_pmic_status s=a733_pmic_submit_write(c->pmic,c->config.owner,&c->rail,
         rail_of(c->cluster),(uint8_t)(c->selector&127u),code,c->deadline,&c->request);
     if(s==A733_PMIC_BUSY)return A733_CPU_CLOCK_PENDING;
+    /* Not submitted, so the voltage is unchanged: as for a write that expires in the queue (written). */
+    if(s==A733_PMIC_EXPIRED) {
+        if(c->after!=S_PARK)c->applied_mhz[c->cluster]=c->target_mhz;
+        return finish(c,A733_CPU_CLOCK_EXPIRED);
+    }
     if(s!=A733_PMIC_PENDING || !c->request.id)return fault_status(c,s);
     c->state=S_WRITTEN;return A733_CPU_CLOCK_PENDING;
 }

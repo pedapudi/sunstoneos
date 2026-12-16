@@ -48,6 +48,7 @@ static struct {
     unsigned events, cpu_changes, pmic_writes;
     unsigned release_mode, release_polls, hold_failed;
     uint64_t release_deadline;
+    unsigned cpu_late; /* The CPU transition expires at its deadline and returns its leases for 20 ms more. */
     char log[64][24];
 } m;
 static uint32_t row_mv(enum a733_cpu_domain d,uint32_t mhz)
@@ -136,6 +137,7 @@ static enum a733_perf_status act(void *v,enum a733_perf_action a,enum a733_perf_
         return A733_PERF_DONE;
     }
     assert(a==A733_PERF_CHANGE_CPU);
+    if(m.cpu_late)return m.now<deadline+20000u ? A733_PERF_PENDING : A733_PERF_EXPIRED;
     if(start) {
         assert(!m.cpu_active);
         ++m.cpu_changes;
@@ -413,6 +415,14 @@ int main(void)
         assert(!a733_perf_npu_mhz(osc,ref,0xf8104600,0x81000000,&mhz,&stopped));
         ++cases;
     }
+    /* A CPU transition that expires is pending while its driver returns the leases, past the engine's deadline. That is
+     * a clean end: the next switch succeeds. */
+    boot_state();assert(a733_perf_init(&p,SID,BIT(L),&ops,&m));read_back();
+    m.cpu_late=1;
+    assert(request(A733_PERF_HIGH,BIT(L),0)!=A733_PERF_RESULT_DONE && !p.retained && p.record.reason==A733_PERF_STEP_EXPIRED);
+    m.cpu_late=0;
+    assert(request(A733_PERF_HIGH,BIT(L),0)==A733_PERF_RESULT_DONE && !p.retained);
+    ++cases;
     /* The firmware RELEASE is asynchronous. Its fixed deadline and hold
      * survive pending, failed and missing replies; failed HOLD may already
      * have published a device-writing request before DONE. */

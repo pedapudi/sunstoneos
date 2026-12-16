@@ -1126,6 +1126,14 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<400 && cpu.state!=7;++i)assert(run(1)==A733_CPU_CLOCK_PENDING); /* Ramp wait. */
     assert(cpu.state==7 && pm.pmic[REG_DCDC3]==40);pm.now+=200000;
     assert(run(10)==A733_CPU_CLOCK_EXPIRED && released() && !cm.writes && *word(PLL(1))==(LOCKED|(39u<<8)));
+    /* The deadline falls between this poll's time read and the PMIC's own: the write is not submitted, and the request
+     * expires with the voltage and the PLL as they were. */
+    setup(0x00000100,1,30,30,30);assert(heat(50000)==A733_THERMAL_NORMAL);
+    assert(a733_cpu_clock_request(&cpu,A733_CPU_BIG,1508,pm.now+100000)==A733_CPU_CLOCK_PENDING);
+    for(unsigned i=0;i<400 && cpu.state!=5;++i)assert(run(1)==A733_CPU_CLOCK_PENDING); /* S_VOLTAGE: its write. */
+    assert(cpu.state==5 && pm.now+1<cpu.deadline);pm.now=cpu.deadline-1;
+    {const unsigned read_ns=cm.read_ns;cm.read_ns=1000;assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_PENDING);cm.read_ns=read_ns;}
+    assert(run(10)==A733_CPU_CLOCK_EXPIRED && released() && !cpu.failed && !cm.writes && pm.pmic[REG_DCDC3]==30);
     /* A deadline that cannot cover both PLL waits ends before the PLL is
      * touched, even with a slow but valid lock and after a raise's voltage
      * write. A deadline that covers the waits lets the same lock complete. */

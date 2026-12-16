@@ -272,8 +272,11 @@ enum a733_perf_result a733_perf_step(struct a733_perf *p)
             p->start=0;
             if(st==A733_PERF_PENDING) {
                 /* The owner must resolve the captured bound. A still-pending
-                 * firmware command cannot be classified as a clean refusal. */
-                if(t>=p->deadline){retained(p,s->block,t);break;}
+                 * firmware command cannot be classified as a clean refusal.
+                 * The CPU clock driver ends every transition itself: one that
+                 * expires at the deadline is pending while it returns its
+                 * leases, which has the driver's own bound. */
+                if(s->action!=A733_PERF_CHANGE_CPU && t>=p->deadline){retained(p,s->block,t);break;}
                 return r->result;
             }
             if(st==A733_PERF_DONE) {
