@@ -80,7 +80,7 @@ def main():
     parser.add_argument('--module', type=Path, default=ROOT / 'tools/toc_package.py',
                         help='Packer module under test')
     args = parser.parse_args()
-    args.output.mkdir(mode=0o700, exist_ok=False)
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     toc = load(args.module)
     vendor = None
     if args.packer.is_file():

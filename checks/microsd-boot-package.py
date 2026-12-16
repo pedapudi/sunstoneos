@@ -38,7 +38,7 @@ def main():
     parser.add_argument('--packer', type=Path, help='Pinned vendor executable; also requires an identical package')
     parser.add_argument('--output', type=Path, required=True, help='New ordinary evidence directory')
     args = parser.parse_args()
-    args.output.mkdir(mode=0o700, exist_ok=False)
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     fixture = args.output / 'synthetic-monitor.bin'
     original = bytes(synthetic())
     fixture.write_bytes(original)
