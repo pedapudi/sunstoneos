@@ -75,6 +75,19 @@ static void server_data_and_close(void)
     assert(f.client.phase==BT_RFCOMM_CLOSED && bt_rfcomm_release(&f.client)==1);
     assert(f.d.lower.q.channels[0].state==BT_L2CAP_OPEN && bt_rfcomm_admit(&f.registry,1,1,1)==1);
 }
+/* Credits and data that follow the peer's DISC and its answer are dropped, and the session closes as without them. */
+static void frames_after_close(void)
+{
+    struct serial_fixture f;server_open(&f,64);
+    f.d.lower.automatic_credits=0;rin(&f,14,RFCOMM_DISC|0x10,1,0,0,-1);
+    expected_frame(&f,rout(&f),14,RFCOMM_UA|0x10,1,0,0,-1);
+    assert(f.client.phase==BT_RFCOMM_CLOSING && f.client.wire_closed && !f.client.closing_lower);
+    rin(&f,14,RFCOMM_UIH|0x10,1,0,0,33);rin(&f,14,RFCOMM_UIH,1,(const uint8_t *)"AT",2,-1);
+    assert(f.client.phase==BT_RFCOMM_CLOSING && !f.client.error && !bt_rfcomm_receive(&f.client));
+    const uint8_t credit[]={1,0x23,0,1,0};event(&f.d.lower.f,HCI_EV_NUM_COMP_PKTS,credit,5);
+    f.d.lower.automatic_credits=1;rpoll(&f);l2close(&f);
+    assert(f.client.phase==BT_RFCOMM_CLOSED && bt_rfcomm_release(&f.client)==1);
+}
 static void before_and_after_admission(void)
 {
     struct serial_fixture f;listener(&f);assert(bt_rfcomm_close(&f.client,100000000)==1);
@@ -164,7 +177,7 @@ static void link_lost(void)
 }
 int main(void)
 {
-    server_data_and_close();before_and_after_admission();early_negotiation_and_security();
+    server_data_and_close();frames_after_close();before_and_after_admission();early_negotiation_and_security();
     allocation_refusal_and_live_identity();listen_before_security();link_lost();
     puts("Incoming RFCOMM responder direction, PN/MSC/credits, exact L2CAP admission, collision/security, listening before security, link loss and retained close checks passed over native lower stack.");return 0;
 }
