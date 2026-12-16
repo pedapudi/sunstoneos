@@ -69,7 +69,7 @@ for name, extra in (('bt-le-model', []), ('bt-le-measured', ['-DSUNSTONE_A733_BL
                 f'-DBT_TEST_UART_BAUD={default_baud}u', '-Iinclude',
                 '-Ichecks', '-I' + str(hci), *extra, 'drivers/uart/a733_uart.c', 'drivers/bluetooth/bt_h4.c',
                 'drivers/bluetooth/bt_hci.c', 'drivers/bluetooth/bt_le.c', 'drivers/bluetooth/bt_gatt.c',
-                'drivers/bluetooth/bt_gatts.c', 'drivers/bluetooth/bt_unique.c', 'checks/bt-le.c', '-o', str(model)])
+                'drivers/bluetooth/bt_gatts.c', 'drivers/bluetooth/bt_unique.c', 'drivers/bluetooth/bt_acl.c', 'checks/bt-le.c', '-o', str(model)])
     log += run([str(model)])
 # Planted mutation: reverting the default rate to 1.5 Mbaud must fail the rate check.
 mutant = args.output / 'bt-le-rate-mutant'
@@ -78,7 +78,7 @@ run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefine
      '-Iinclude', '-Ichecks', '-I' + str(hci), 'apps/os/bluetooth-measure.c',
      'drivers/uart/a733_uart.c', 'drivers/bluetooth/bt_h4.c', 'drivers/bluetooth/bt_hci.c',
      'drivers/bluetooth/bt_le.c', 'drivers/bluetooth/bt_gatt.c', 'drivers/bluetooth/bt_gatts.c',
-     'drivers/bluetooth/bt_unique.c', 'checks/bt-le.c', '-o', str(mutant)])
+     'drivers/bluetooth/bt_unique.c', 'drivers/bluetooth/bt_acl.c', 'checks/bt-le.c', '-o', str(mutant)])
 mutant_run = subprocess.run([str(mutant)], cwd=root, capture_output=True, text=True)
 (args.output / 'rate-mutation-failure.log').write_text(mutant_run.stdout + mutant_run.stderr)
 assert mutant_run.returncode != 0, '1.5 Mbaud default mutation unexpectedly passed in bt-le'

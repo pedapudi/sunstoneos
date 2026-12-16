@@ -152,7 +152,7 @@ static void link_reset(struct bt_le_link *l)
 int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,void *links,size_t stride,unsigned count,
                unsigned att_mtu)
 {
-    if(!le||!h||h->self!=h||h->state!=BT_HCI_IDENTIFIED||h->acl_owner||!command_timeout_us||!links||!count||
+    if(!le||!h||h->self!=h||h->state!=BT_HCI_IDENTIFIED||h->le_owner||!command_timeout_us||!links||!count||
        ((uintptr_t)links&15u)||(stride&15u)||att_mtu<BT_LE_ATT_MTU_DEFAULT||att_mtu>BT_LE_ATT_MTU_MAX||
        stride<sizeof(struct bt_le_link)+BT_LE_LINK_BUFFERS(count,att_mtu))return -1;
     *le=(struct bt_le){0};
@@ -167,7 +167,7 @@ int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,voi
         l->large=l->rx+BT_LE_RX_STORAGE_BYTES(count,att_mtu);l->small=l->large+BT_LE_TX_LARGE*(4u+att_mtu);
         l->smp=l->small+BT_LE_TX_SMALL*BT_LE_SMALL_FRAME;
     }
-    h->acl_owner=le;
+    h->le_owner=le;
     le->setup=SETUP_BUFFERS;le->state=BT_LE_SETUP;
     return 1;
 }
@@ -476,7 +476,7 @@ static int completed(struct bt_le *le,const uint8_t *p,unsigned n)
 #endif
     for(unsigned k=0;k<count;++k){
         const unsigned i=find(le,le16(p+3+4*k)&0xfffu),done=le16(p+5+4*k);
-        if(i==NO_LINK){++le->unknown;continue;}
+        if(i==NO_LINK){if(!le->hci->acl_owner)++le->unknown;continue;}
         if(done>at(le,i)->unacked)return fault(le);
         at(le,i)->unacked-=done;le->acl_credits+=done;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -486,7 +486,7 @@ static int completed(struct bt_le *le,const uint8_t *p,unsigned n)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     if(credited){++le->nocp_events;le->nocp_packets+=credited;le->credit_stalled=0;}
 #endif
-    return 1;
+    return le->hci->acl_owner?-1:1; /* a Classic host reads its own entries next */
 }
 /* The controller discards the link's unacknowledged packets and frees their buffers (Vol 4 Part E 4.3): the credits
  * come back. */
@@ -519,6 +519,8 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         if(event!=EV_COMMAND_COMPLETE||n!=7||status)return refused(le,event,status);
         unsigned length=le16(p+6),count=p[8];
         if(!count){ /* shared with BR/EDR: Read Buffer Size's ACL length and count */
+            /* A Classic host counts those buffers as its own, so the two cannot both use them. */
+            if(le->hci->acl_owner)return refused(le,event,0xffu);
             const uint8_t *b=le->hci->identity.buffer_size;
             length=le16(b);count=le16(b+3);
         }
@@ -695,7 +697,10 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
     if(rec->type==2){
         if(rec->length<4)return fault(le);
         const unsigned i=find(le,le16(p)&0xfffu);
-        if(i==NO_LINK){++le->unknown;return 1;}
+        if(i==NO_LINK){
+            if(le->hci->acl_owner)return -1; /* a Classic link's */
+            ++le->unknown;return 1;
+        }
         if(at(le,i)->state==BT_LE_DISCONNECTING)return 1; /* the link is going */
         return acl(le,i,rec);
     }
@@ -864,12 +869,17 @@ static void frame_sent(struct bt_le *le,unsigned i)
     else l->large_used&=~(1u<<(unsigned)((f->bytes-l->large)/(4u+le->att_mtu)));
     ++l->tx_tail;++l->frames_out;
 }
+int bt_le_owns(const struct bt_le *le,unsigned handle){return find(le,handle)!=NO_LINK;}
+void bt_le_sent(struct bt_le *le)
+{
+    const struct bt_h4 *t=&le->hci->transport;
+    if(le->sending&&t->tx_offset==t->tx_length){if(le->sending==1)frame_sent(le,le->sending_link);le->sending=0;}
+}
 int bt_le_advance(struct bt_le *le,uint64_t now)
 {
     if(!le||le->state==BT_LE_OFF||le->state==BT_LE_FAULT)return -1;
     const struct bt_h4 *t=&le->hci->transport;
-    /* The packet H4 borrowed has gone once its last byte is accepted. */
-    if(le->sending&&t->tx_offset==t->tx_length){if(le->sending==1)frame_sent(le,le->sending_link);le->sending=0;}
+    bt_le_sent(le);
     for(unsigned i=0;i<le->count;++i){
         struct bt_le_link *l=at(le,i);
         if(l->state==BT_LE_CONNECTING&&now>=l->procedure_by)bt_le_disconnect(le,i);

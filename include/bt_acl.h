@@ -91,6 +91,18 @@ struct bt_acl_security_ops {
     int (*prepare)(void *);
     int (*event)(void *,const struct bt_h4_record *);
 };
+/* An LE host on the same controller. Commands, the transmit slot and the
+ * event stream are shared; packet credits are not, because the controller
+ * gives LE buffers of its own. prepare observes final UART acceptance, as for
+ * the other owners. take sees every record before the Classic owners:1 LE's
+ * and finished with,0 not LE's, or a credit report that may also have Classic
+ * entries,-1 fault. owns names LE's live handles: the controller may give one
+ * the number of a Classic or audio link that has ended and is not retired. */
+struct bt_acl_le_ops {
+    void (*prepare)(void *);
+    int (*take)(void *,const struct bt_h4_record *);
+    int (*owns)(void *,uint16_t);
+};
 enum bt_acl_fault_stage { BT_ACL_FAULT_NONE,
     BT_ACL_FAULT_SECURITY_BEFORE_HCI, BT_ACL_FAULT_SYNC_BEFORE_HCI, BT_ACL_FAULT_HCI_STEP,
     BT_ACL_FAULT_SECURITY_AFTER_HCI, BT_ACL_FAULT_SYNC_AFTER_HCI, BT_ACL_FAULT_DISPATCH,
@@ -100,10 +112,12 @@ struct bt_acl {
     const void *l2cap_owner;
     const struct bt_acl_synchronous_ops *synchronous;
     const struct bt_acl_security_ops *security;
+    const struct bt_acl_le_ops *le;
+    void *le_context;
     void *security_context;
     void *synchronous_context;
     struct bt_acl_link *links;
-    unsigned link_count, synchronous_links;
+    unsigned link_count, synchronous_links, le_links;
     struct bt_acl_packet packets[BT_ACL_TX_SLOTS];
     uint64_t next_link, next_packet, seen_record, incoming_timeout_us;
     uint64_t fault_record; /* Record whose dispatch failed, if any. */
@@ -130,6 +144,12 @@ int bt_acl_init(struct bt_acl *, struct bt_hci *, struct bt_acl_link *, unsigned
  * Existing ACL links may remain. Exact owner identity is retained on fault. */
 int bt_acl_security_register(struct bt_acl *,const struct bt_acl_security_ops *,void *context);
 int bt_acl_synchronous_register(struct bt_acl *,const struct bt_acl_synchronous_ops *,void *context,unsigned links);
+/* Install once, before the LE host sends its first command. */
+int bt_acl_le_register(struct bt_acl *,const struct bt_acl_le_ops *,void *context,unsigned links);
+/* For an owner that steps HCI itself (inquiry): one record to the LE host,
+ * as the ACL step does. 1 taken,0 left,-1 fault; the caller releases it. */
+void bt_acl_le_prepare(struct bt_acl *);
+int bt_acl_le_take(struct bt_acl *,const struct bt_h4_record *);
 /* Nonzero Bluetooth peer address; known page-scan mode0..2 and clock offset
  * supplied by a trusted discovery/configuration owner. Requests DM1 only.
  * A peer whose earlier attempt closed without a handle retakes that slot.

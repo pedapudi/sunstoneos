@@ -262,6 +262,19 @@ disconnects that handle. The application can advertise again after
 and supports automatic resumption. SunstoneOS exposes one explicit procedure
 at a time and serializes advertising, scanning and initiation.
 
+**With Bluetooth Classic.** An application may declare LE and Classic services
+together, such as a keyboard (LE) and a headset (Classic). The controller has
+one command slot, one transmit slot and one event stream for both, and the
+Classic host steps them. Each received record goes to the LE host first, which
+takes its own events, acknowledgements and data; the rest are the Classic
+host's. Packet credits stay apart because the controller gives LE buffers of
+its own: LE Read Buffer Size returns a nonzero count (Core 5.4 Vol 4 Part E
+7.8.2). With a count of zero the pool would be shared, and the LE host then
+faults, because each host would count the same buffers as its own. One Number Of
+Completed Packets event can list links of both hosts, so each reads its own
+entries. At a stop the LE links end first, then the Classic host closes its
+links and resets the controller.
+
 **Server table.** `SS_BLE_DECLARE_SERVER` adds the attribute table and
 per-link Client Characteristic Configuration (CCC) storage to `ss_ble`.
 Table order assigns 16-bit handles starting at one. Services declare group

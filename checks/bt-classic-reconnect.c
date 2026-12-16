@@ -150,6 +150,9 @@ int bt_classic_inquiry_pump(struct bt_classic_inquiry *q)
 }
 void bt_classic_inquiry_stop(struct bt_classic_inquiry *q) { assert(released()); q->stopping = 1; }
 int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline) { (void)budget; (void)deadline; return h == &controller ? 1 : -1; }
+void bt_acl_le_prepare(struct bt_acl *a) { (void)a; }
+int bt_acl_le_take(struct bt_acl *a, const struct bt_h4_record *r) { (void)a; (void)r; return 0; }
+int bt_acl_le_register(struct bt_acl *a, const struct bt_acl_le_ops *o, void *c, unsigned n) { (void)a; (void)o; (void)c; (void)n; return -1; }
 const struct bt_h4_record *bt_hci_next(const struct bt_hci *h) { (void)h; return NULL; }
 int bt_hci_release(struct bt_hci *h, uint64_t serial) { (void)h; (void)serial; UNUSED_CALL(); }
 int bt_hid_host_begin(struct bt_hid_host *h, const struct bt_sdp *s, unsigned record, uint64_t deadline,

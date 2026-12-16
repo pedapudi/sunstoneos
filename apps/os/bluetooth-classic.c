@@ -443,6 +443,11 @@ static int failed_event(enum fault_site site, uint64_t serial)
     return failed(site);
 }
 
+int os_classic_share(const struct bt_acl_le_ops *host, unsigned links)
+{
+    return bt_acl_le_register(&classic.acl, host, NULL, links);
+}
+
 void os_classic_encryption_counts(uint16_t *changes, uint16_t *refreshes)
 {
     *changes = classic.security.encryption_changes;
@@ -1179,7 +1184,9 @@ static int advance(void)
     case INITIAL:
         if (atomic_exchange_explicit(&classic.ready, 1, memory_order_release) == 0)
             os_application_wake_main();
-        if (atomic_load_explicit(&classic.request, memory_order_acquire) == CONNECT_REQUEST) {
+        /* begin_security needs the command slot free of the LE host's commands. */
+        if (atomic_load_explicit(&classic.request, memory_order_acquire) == CONNECT_REQUEST &&
+            hci->command == BT_HCI_IDLE) {
             classic.peer = request.peer;
             classic.profile = request.profile;
             classic.restore_only = request.restore_only;
@@ -1349,8 +1356,10 @@ static int inquiry_step(unsigned budget)
     }
     if (bt_hci_step(hci, budget, q->deadline) != 1)
         return failed_event(INQUIRY_HCI, hci->fault_record);
+    bt_acl_le_prepare(&classic.acl);
     for (const struct bt_h4_record *r; (r = bt_hci_next(hci));) {
-        if (bt_classic_inquiry_record(q, r) < 0 || bt_hci_release(hci, r->serial) != 1)
+        const int le = bt_acl_le_take(&classic.acl, r);
+        if (le < 0 || (!le && bt_classic_inquiry_record(q, r) < 0) || bt_hci_release(hci, r->serial) != 1)
             return failed_event(INQUIRY_RECORD, r->serial);
     }
     if (bt_classic_inquiry_pump(q) < 0) return failed(INQUIRY_SEND);
@@ -1367,6 +1376,7 @@ static int inquiry_step(unsigned budget)
         restart();
         return 1;
     }
+    if (hci->command != BT_HCI_IDLE) return 1; /* the LE host's; begin_security needs the slot free */
     memcpy(classic.peer.address, q->peer.address, sizeof(classic.peer.address));
     classic.peer.page_scan_mode = q->peer.page_scan_mode;
     classic.peer.clock_offset = q->peer.clock_offset;

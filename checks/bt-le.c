@@ -9,6 +9,7 @@
 #include "bt_gatts.h"
 #include "bt_unique.h"
 #include "bt-le-ref.h"
+#include "bt_acl.h"
 
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 static uint64_t clock_ticks, last_acl_received_ticks;
@@ -92,7 +93,7 @@ static void setup_storage(struct fixture *f, struct bt_le *le, unsigned security
 {
     init(f);initialize_all(f);
     f->hci.identity.supported_commands[25]&=~4u; /* Pre-feature-read fixture. */
-    assert(bt_le_init(le,&f->hci,500,records,STRIDE,count,MTU)==1 && f->hci.acl_owner==le && le->state==BT_LE_SETUP);
+    assert(bt_le_init(le,&f->hci,500,records,STRIDE,count,MTU)==1 && f->hci.le_owner==le && le->state==BT_LE_SETUP);
     le->security=security;
     size_t at=sent(f,le);command_at(f,at,0x2002,0,0);
     const uint8_t buffers[4]={0,27,0,3};complete(f,0x2002,buffers,4);route(f,le);
@@ -995,6 +996,77 @@ static void tx_pipeline(void)
     assert(l->frames_out==4 && !l->large_used && l->unacked==4 && le.acl_credits==10);
     puts("LE TX pipeline: four large ATT slots queue in order without starving server responses.");
 }
+/* One controller, both hosts (include/bt_acl.h bt_acl_le_ops), as apps/os/bluetooth.c joins them. */
+static void host_prepare(void *le){bt_le_sent(le);}
+static int host_take(void *le,const struct bt_h4_record *r){const int t=bt_le_record(le,r);return t==-2?-1:t==1;}
+static int host_owns(void *le,uint16_t handle){return bt_le_owns(le,handle);}
+static void both_step(struct fixture *f,struct bt_acl *a,struct bt_le *le)
+{for(unsigned i=0;i<4;++i){assert(bt_acl_step(a,64,f->now+10000)==1);assert(bt_le_advance(le,f->now)==1);}}
+static void shared_controller(void)
+{
+    static const struct bt_acl_le_ops ops={host_prepare,host_take,host_owns};
+    enum { CLASSIC=0x23, LOW=0x40 };
+    for(unsigned own=0;own<2;++own){
+        static struct fixture f;static struct bt_le le;static struct bt_acl a;static struct bt_acl_link links[1];
+        init(&f);initialize_all(&f);memset(&a,0,sizeof(a));
+        f.hci.identity.supported_commands[25]&=~4u;
+        /* BR/EDR supported, Create Connection and Disconnect, and four 64-byte Classic buffers. */
+        f.hci.identity.features[4]&=(uint8_t)~0x20u;f.hci.identity.supported_commands[0]|=0x30u;
+        memcpy(f.hci.identity.buffer_size,(const uint8_t[7]){64,0,0,4,0,0,0},7);
+        assert(bt_acl_init(&a,&f.hci,links,1)==1);
+        assert(bt_acl_le_register(&a,&ops,&le,1)==1 && bt_acl_le_register(&a,&ops,&le,1)==-1);
+        assert(bt_le_init(&le,&f.hci,500,storage,STRIDE,LINKS,MTU)==1);
+        both_step(&f,&a,&le);
+        /* Zero LE buffers mean the pool is Classic's, whose credits Classic counts alone. */
+        const uint8_t shared[4]={0,0,0,0},buffers[4]={0,27,0,3},ok=0;
+        complete(&f,0x2002,own?buffers:shared,4);
+        if(!own){
+            int r=1;for(unsigned i=0;i<4&&r==1;++i)r=bt_acl_step(&a,64,f.now+10000);
+            assert(r==-1 && le.state==BT_LE_FAULT && le.fault_detail==(0x2002u<<16|0x0eu<<8|0xffu));
+            continue;
+        }
+        both_step(&f,&a,&le);complete(&f,0x2001,&ok,1);both_step(&f,&a,&le);assert(le.state==BT_LE_IDLE);
+        /* Both ask for the one command slot; each gets its own acknowledgement. */
+        const struct bt_le_params q={0x18,0x28,0,0x2a};
+        struct bt_acl_peer far={{9,2,3,4,5,6},1,0,0x8123};uint64_t generation=0;
+        assert(bt_acl_connect(&a,&far,f.now+5000,&generation)==1 && bt_le_connect(&le,0,1,peer,&q,f.now+100000)==1);
+        both_step(&f,&a,&le);assert(links[0].state==BT_ACL_CONNECT_STATUS && !le.awaiting);
+        cs(&f,0x0405,1,0);both_step(&f,&a,&le);assert(links[0].state==BT_ACL_CONNECTING && le.awaiting);
+        const uint8_t up[11]={0,CLASSIC,0,9,2,3,4,5,6,1,0}; /* Connection Complete, ACL, not encrypted */
+        event(&f,0x03,up,sizeof(up));both_step(&f,&a,&le);assert(links[0].state==BT_ACL_CONNECTED);
+        cs(&f,0x200d,1,0);both_step(&f,&a,&le);
+        uint8_t done[19]={1,0,LOW,0,0,1};memcpy(done+6,peer,6);done[12]=0x28;done[16]=0x2a;
+        event(&f,0x3e,done,19);both_step(&f,&a,&le);assert(bt_le_link(&le,0)->state==BT_LE_CONNECTED);
+        /* Data goes to the handle's host. */
+        const uint8_t att[]={3,0,4,0,0x0a,1,0},other[]={1,2,3};size_t n;
+        acl_in(&f,0x2000|LOW,att,sizeof(att));both_step(&f,&a,&le);
+        const uint8_t *got=bt_le_receive(&le,0,&n);assert(got && n==3 && !bt_acl_receive(&a));bt_le_receive_release(&le,0);
+        acl_in(&f,0x2000|CLASSIC,other,sizeof(other));both_step(&f,&a,&le);
+        const struct bt_h4_record *r=bt_acl_receive(&a);
+        assert(r && r->storage.bytes[0]==CLASSIC && !bt_le_receive(&le,0,&n) && bt_acl_receive_release(&a,r->serial)==1);
+        /* One packet each, and one report for both. Credits return to their own pools. */
+        const uint8_t mine[3]={0x0b,1,2};uint64_t serial=0;
+        const unsigned classic=a.credits,low=le.acl_credits;
+        assert(bt_le_send(&le,0,BT_LE_CID_ATT,0,mine,3)==1 && bt_acl_submit(&a,generation,2,other,3,f.now+5000,&serial)==1);
+        for(unsigned i=0;i<4;++i)both_step(&f,&a,&le);
+        assert(a.credits==classic-1 && le.acl_credits==low-1 && !le.sending);
+        const uint8_t report[9]={2,LOW,0,1,0,CLASSIC,0,1,0};
+        event(&f,EV_COMPLETED_PACKETS,report,9);both_step(&f,&a,&le);
+        assert(a.credits==classic && le.acl_credits==low && bt_acl_result(&a)->serial==serial && bt_acl_release(&a,serial)==1);
+        /* Each disconnection ends one host's link, and LE may then get the number of the ended Classic link. */
+        const uint8_t low_gone[4]={0,LOW,0,0x13},classic_gone[4]={0,CLASSIC,0,0x13};
+        event(&f,HCI_EV_DISCONN_COMPLETE,low_gone,4);both_step(&f,&a,&le);
+        assert(bt_le_link(&le,0)->state==BT_LE_CLOSED && links[0].state==BT_ACL_CONNECTED);
+        event(&f,HCI_EV_DISCONN_COMPLETE,classic_gone,4);both_step(&f,&a,&le);assert(links[0].state==BT_ACL_CLOSED);
+        bt_le_link_free(&le,0);assert(bt_le_connect(&le,0,1,peer,&q,f.now+100000)==1);both_step(&f,&a,&le);
+        cs(&f,0x200d,1,0);both_step(&f,&a,&le);done[2]=CLASSIC;event(&f,0x3e,done,19);both_step(&f,&a,&le);
+        assert(bt_le_link(&le,0)->state==BT_LE_CONNECTED);
+        assert(bt_le_send(&le,0,BT_LE_CID_ATT,0,mine,3)==1);for(unsigned i=0;i<4;++i)both_step(&f,&a,&le);
+        const uint8_t reused[9]={2,CLASSIC,0,1,0,LOW,0,0,0}; /* and a late entry of the link that ended */
+        event(&f,EV_COMPLETED_PACKETS,reused,9);both_step(&f,&a,&le);assert(le.acl_credits==low && a.credits==classic);
+    }
+    puts("One controller, both hosts: commands, data, mixed credits, ends and a reused handle reach their own host.");
+}
 int main(void)
 {
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -1015,6 +1087,7 @@ int main(void)
     gatt();
     gatt_server();
     gatt_descriptors();
+    shared_controller();
     unique();
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     measures();

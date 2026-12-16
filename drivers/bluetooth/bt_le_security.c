@@ -411,9 +411,9 @@ int bt_le_security_record(struct bt_le_security *host, const struct bt_h4_record
             encryption_event(host, link, p, now);
         else
             ltk_event(host, link, p);
-        break;
+        return 1;
     }
-    return 1;
+    return ltk; /* an encryption change of no LE link is a Classic one's */
 }
 
 static int start_encryption(struct bt_le_security *host, unsigned link, unsigned kind,

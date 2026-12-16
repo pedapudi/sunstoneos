@@ -165,6 +165,11 @@ void bt_le_link_free(struct bt_le *, unsigned i);
 int bt_le_send(struct bt_le *, unsigned i, unsigned cid, unsigned large, const uint8_t *payload, size_t n);
 /* One retained record: 1 consumed (release it), -1 not this object's, -2 fault. */
 int bt_le_record(struct bt_le *, const struct bt_h4_record *);
+/* The packet H4 borrowed has gone once its last byte is accepted. bt_le_advance looks itself; a Classic host that may
+ * take the transmit slot first calls this after each HCI step. */
+void bt_le_sent(struct bt_le *);
+/* 1 when a live link has this handle. */
+int bt_le_owns(const struct bt_le *, unsigned handle);
 /* Issue the next command or packet when the worker can take it. -1 on fault. */
 int bt_le_advance(struct bt_le *, uint64_t now);
 /* Link i's oldest received ATT PDU, or 0; release it once handled. */

@@ -125,6 +125,9 @@ int bt_acl_init(struct bt_acl *a,struct bt_hci *h,struct bt_acl_link *links,unsi
     SS_STACK_TARGET(bt_acl_synchronous_ops.event, 0);
     SS_STACK_TARGET(bt_acl_security_ops.prepare, 0);
     SS_STACK_TARGET(bt_acl_security_ops.event, 0);
+    SS_STACK_TARGET(bt_acl_le_ops.prepare, 0);
+    SS_STACK_TARGET(bt_acl_le_ops.take, 0);
+    SS_STACK_TARGET(bt_acl_le_ops.owns, 0);
     *a=(struct bt_acl){.hci=h,.next_link=1,.next_packet=1,
         .capacity=le16(h->identity.buffer_size+3),.credits=le16(h->identity.buffer_size+3),
         .mtu=le16(h->identity.buffer_size),.active_tx=BT_ACL_TX_SLOTS,
@@ -155,6 +158,16 @@ int bt_acl_synchronous_register(struct bt_acl *a,const struct bt_acl_synchronous
        !private(a,op,sizeof(*op)))return -1;
     a->synchronous=op;a->synchronous_context=ctx;a->synchronous_links=links;a->hci->synchronous_owner=ctx;return 1;
 }
+int bt_acl_le_register(struct bt_acl *a,const struct bt_acl_le_ops *op,void *ctx,unsigned links)
+{
+    if(!a||a->state!=BT_ACL_ACTIVE||!op||!op->prepare||!op->take||!op->owns||!links||a->le||a->hci->le_owner||
+       !private(a,op,sizeof(*op)))return -1;
+    a->le=op;a->le_context=ctx;a->le_links=links;return 1;
+}
+void bt_acl_le_prepare(struct bt_acl *a)
+{if(a->le)SS_STACK_LOAD(bt_acl_le_ops.prepare, a->le->prepare)(a->le_context);}
+int bt_acl_le_take(struct bt_acl *a,const struct bt_h4_record *r)
+{return a->le ? SS_STACK_LOAD(bt_acl_le_ops.take, a->le->take)(a->le_context,r) : 0;}
 int bt_acl_connect(struct bt_acl *a,const struct bt_acl_peer *p,uint64_t deadline,uint64_t *generation)
 {
     if(a && a->admission_closed)return -1;
@@ -421,14 +434,29 @@ static int diag_command_reply(struct bt_acl *a,const struct bt_h4_record *r,unsi
 static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
 {
     const uint8_t *p=r->storage.bytes;unsigned n=p[1],count=p[2],total=0;
-    if(n!=1+4*count || count>a->link_count+a->synchronous_links) return fault(a);
+    if(n!=1+4*count || count>a->link_count+a->synchronous_links+a->le_links) return fault(a);
+    /* LE took its entries already (take); the Classic owners see the rest. An
+     * entry nobody owns is an LE link's that has just ended, for which LE's
+     * rules allow a late report. */
+    uint8_t classic[4*63];const uint8_t *entries=p+3; /* 63 entries fill an event's 255 parameter bytes */
+    if(a->le){
+        unsigned kept=0;
+        for(unsigned i=0;i<count;++i){
+            const uint8_t *e=p+3+4*i;const uint16_t h=le16(e);
+            if(SS_STACK_LOAD(bt_acl_le_ops.owns, a->le->owns)(a->le_context,h)==1 ||
+               (!handle(a,h) && (!a->synchronous || SS_STACK_LOAD(bt_acl_synchronous_ops.owns, a->synchronous->owns)(a->synchronous_context,h)!=1)))continue;
+            for(unsigned j=0;j<4;++j)classic[4*kept+j]=e[j];
+            ++kept;
+        }
+        entries=classic;count=kept;
+    }
     /* Validate every handle/count, including duplicates, before changing any
      * packet or credit. Retired handles cannot identify a new generation. */
     for(unsigned i=0;i<count;++i) {
-        unsigned h=le16(p+3+4*i),c=le16(p+5+4*i),owned=0;
+        unsigned h=le16(entries+4*i),c=le16(entries+2+4*i),owned=0;
         struct bt_acl_link *l=handle(a,h);
         if(h>0xeff) return fault(a);
-        for(unsigned j=0;j<i;++j) if(le16(p+3+4*j)==h) return fault(a);
+        for(unsigned j=0;j<i;++j) if(le16(entries+4*j)==h) return fault(a);
         if(!l){if(!a->synchronous || SS_STACK_LOAD(bt_acl_synchronous_ops.owns, a->synchronous->owns)(a->synchronous_context,(uint16_t)h)!=1)return fault(a);continue;}
         if(!live(l->state))return fault(a);
         for(unsigned j=0;j<BT_ACL_TX_SLOTS;++j)
@@ -437,15 +465,15 @@ static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
         total+=c;
     }
     if(total>a->capacity-a->credits || (a->synchronous &&
-       SS_STACK_LOAD(bt_acl_synchronous_ops.validate_credits, a->synchronous->validate_credits)(a->synchronous_context,p+3,count)!=1)) return fault(a);
+       SS_STACK_LOAD(bt_acl_synchronous_ops.validate_credits, a->synchronous->validate_credits)(a->synchronous_context,entries,count)!=1)) return fault(a);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     unsigned stream_retired=0;
     const uint64_t now=a->hci->transport.now;
 #endif
     for(unsigned i=0;i<count;++i) {
-        struct bt_acl_link *l=handle(a,le16(p+3+4*i));
+        struct bt_acl_link *l=handle(a,le16(entries+4*i));
         if(!l)continue;
-        for(unsigned c=le16(p+5+4*i);c;--c) {
+        for(unsigned c=le16(entries+2+4*i);c;--c) {
             struct bt_acl_packet *oldest=0;
             for(unsigned j=0;j<BT_ACL_TX_SLOTS;++j) {
                 struct bt_acl_packet *t=&a->packets[j];
@@ -465,7 +493,7 @@ static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
     if(stream_retired)diag_record_nocp(&a->diag,stream_retired,now);
 #endif
     a->credits+=total;
-    if(a->synchronous)SS_STACK_LOAD(bt_acl_synchronous_ops.commit_credits, a->synchronous->commit_credits)(a->synchronous_context,p+3,count);
+    if(a->synchronous)SS_STACK_LOAD(bt_acl_synchronous_ops.commit_credits, a->synchronous->commit_credits)(a->synchronous_context,entries,count);
     return release_record(a,r);
 }
 static int incoming_request(struct bt_acl *a,const struct bt_h4_record *r)
@@ -536,6 +564,8 @@ static unsigned informational(unsigned event)
 }
 static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
 {
+    const int le=bt_acl_le_take(a,r);
+    if(le)return le==1 ? release_record(a,r) : fault(a);
     if(a->security){
         int owned=SS_STACK_LOAD(bt_acl_security_ops.event, a->security->event)(a->security_context,r);
         if(owned)return owned==1?1:fault(a);
@@ -704,6 +734,7 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
 #endif
         a->packets[a->active_tx].state=BT_ACL_SENT;a->active_tx=BT_ACL_TX_SLOTS;
     }
+    bt_acl_le_prepare(a);
     const struct bt_h4_record *r=0;
     for(unsigned i=0;i<a->hci->transport.count;++i) {
         const struct bt_h4_record *candidate=&a->hci->transport.records[i];

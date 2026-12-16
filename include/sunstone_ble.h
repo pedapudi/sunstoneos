@@ -326,8 +326,9 @@ struct ss_ble {
 /* Weak in the OS: an image whose application declares nothing has no LE service. */
 extern const struct ss_ble ss_ble;
 /* Define ss_bluetooth_runtime_declaration to 1 to defer Bluetooth startup
- * until the main task selects exactly one declaration. Its storage must
- * stay live until the OS stops. Returns 1 on selection or -1 on refusal. */
+ * until the main task selects an LE declaration, a Classic one or both.
+ * Their storage must stay live until the OS stops. Returns 1 on selection
+ * or -1 on refusal. */
 extern const unsigned ss_bluetooth_runtime_declaration;
 struct ss_bluetooth_classic;
 int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_classic *classic);

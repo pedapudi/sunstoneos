@@ -19,6 +19,8 @@ struct bt_hci_incoming_config {
      * credits and erroneous data reporting before page scan or any ACL. Zero
      * preserves the eight-command Classic-only configuration. */
     unsigned synchronous_audio;
+    /* An LE host shares the controller: LE Meta events stay enabled. */
+    unsigned low_energy;
     /* Exact1 authenticates an actual scheduling/flow-control bound for this
      * firmware/UART lifetime. Includes wire/FIFO/staging backlog and maximum
      * owner-task service delay, including the last scan command/readback and
@@ -35,7 +37,7 @@ struct bt_hci_incoming_config {
 struct bt_hci {
     struct bt_h4 transport;
     const struct bt_hci *self;
-    const void *acl_owner, *synchronous_owner, *security_owner;
+    const void *acl_owner, *le_owner, *synchronous_owner, *security_owner;
     struct bt_hci_incoming_config incoming_config;
     uint64_t configuration_deadline;
     unsigned configuration_stage, configured, synchronous_ready, outgoing_audio, security_ack_pending;

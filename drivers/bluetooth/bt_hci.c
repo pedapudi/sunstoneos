@@ -67,7 +67,7 @@ int bt_hci_init(struct bt_hci *h, const struct bt_h4_binding *b,
      * after admission. Such failure retains the outer lifetime too. */
     int result=bt_h4_init(&h->transport,b,records,count,deadline);
     if(result!=1) return h->transport.state==BT_H4_FAULT ? fail(h) : -1;
-    h->self=h;h->acl_owner=0;h->synchronous_owner=0;h->incoming_config=(struct bt_hci_incoming_config){0};
+    h->self=h;h->acl_owner=0;h->le_owner=0;h->synchronous_owner=0;h->incoming_config=(struct bt_hci_incoming_config){0};
     SS_STACK_TARGET(bt_hci_incoming_config.current, 0);
     h->configuration_deadline=0;h->configuration_stage=0;h->configured=0;h->synchronous_ready=0;h->outgoing_audio=0;
     h->identity=(struct bt_hci_identity){0};h->initialization_deadline=deadline;
@@ -425,6 +425,7 @@ int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline)
         if(op==0x0c01) {
             copy(params,config_mask,8);n=8;
             if(h->outgoing_audio){params[0]|=1u;params[5]|=0x40u;}
+            if(c->low_energy)params[7]|=0x20u;
         }
         else if(op==0x0c05) n=1;
         else if(op==0x0c16) {params[0]=(uint8_t)c->accept_timeout_slots;params[1]=(uint8_t)(c->accept_timeout_slots>>8);n=2;}

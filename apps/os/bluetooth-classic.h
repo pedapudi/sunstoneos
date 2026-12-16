@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 struct bt_hci;
+struct bt_acl_le_ops;
 struct ss_bluetooth_classic;
 extern const struct ss_bluetooth_classic *os_classic_declaration;
 
@@ -12,6 +13,8 @@ int os_classic_hfp_selected(void);
 unsigned os_classic_receive_bytes(void);
 void os_classic_event_mask(uint8_t mask[8]);
 int os_classic_init(struct bt_hci *, uint64_t deadline);
+/* An LE host on the same controller (include/bt_acl.h), between init and its first command. */
+int os_classic_share(const struct bt_acl_le_ops *, unsigned links);
 int os_classic_step(unsigned budget, uint64_t deadline);
 int os_classic_stop(uint64_t deadline);
 int os_classic_stopped(void);

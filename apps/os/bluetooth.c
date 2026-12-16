@@ -45,6 +45,7 @@
 #include "gicv3_spi.h"
 #include "bt_hci.h"
 #include "bluetooth-classic.h"
+#include "bt_acl.h"
 #include "bt_le.h"
 #include "bt_le_security.h"
 #include "bt_unique.h"
@@ -112,7 +113,7 @@ static struct {
     uint64_t wake_at, identify_by, close_by;
     /* Set Event Mask during CONFIGURING: 0 to send, 1 sent, 2 done. */
     unsigned mask_step;
-    unsigned classic;
+    unsigned classic, classic_closing; /* the Classic host is set up; it is closing the controller */
     _Atomic uint64_t hfp_irq_at;   /* Interrupt time plus one. */
     unsigned hfp_irq_late;         /* The binding failed on an interrupt waiting past its bound. */
     _Atomic uint64_t hfp_irq_bound; /* Interrupt to service (configure_synchronous); nonzero once HFP is configured. */
@@ -418,7 +419,7 @@ static int configure_synchronous(void)
     const struct bt_hci_incoming_config configuration = {
         .service_generation = bt.hci.transport.binding.uart_generation,
         .receive_latency_us = bt.hfp_latency_us,
-        .synchronous_audio = 1,
+        .synchronous_audio = 1, .low_energy = ble_config != NULL,
         .current = SS_STACK_BIND(bt_hci_incoming_config.current, synchronous_current), .context = &bt,
     };
     return bt_hci_configure_outgoing_audio(&bt.hci, &configuration, bt.identify_by);
@@ -916,8 +917,8 @@ static int adv_record(const struct bt_h4_record *rec)
     else return -1;
     adv.awaiting=0;
     if(adv.step==ADV_DISABLE){
-        if(status)fail(F_LINK,(uint32_t)adv.op<<16|(uint32_t)p[0]<<8|status);
-        else adv_finish(0);
+        if(status){note(F_LINK,(uint32_t)adv.op<<16|(uint32_t)p[0]<<8|status);return -2;}
+        adv_finish(0);
     }else if(status)adv_finish(status);
     else if(adv.step==ADV_ENABLE){
         adv.step=ADV_ACTIVE;
@@ -953,6 +954,38 @@ static int declaration_valid(void)
                         (!d->attribute_count||d->bond_ccc)))))&&
         (!d->attribute_count||d->ccc_storage)&&bt_gatts_validate(d->attributes,d->attribute_count);
 }
+/* LE's part of a received record, before the Classic host's: 1 taken, 0 not LE's, -1 fault. The fault is noted here, and
+ * the port closes once the record's dispatcher has returned. */
+static int le_take(void *context,const struct bt_h4_record *r)
+{
+    (void)context;
+    if(!ble.declared)return 0;
+    int taken=scan_record(r);
+    if(taken==-1)taken=adv_record(r);
+    if(taken==-2)return -1;
+    if(taken==-1){
+        if(ble_config->security&&bt_le_security_record(&ble.security,r,now_us()))taken=1;
+        else taken=bt_le_record(&ble.le,r);
+        /* The refused command and its status when there is one, else the record's type and event code. */
+        if(taken==-2){
+            note(F_LINK,ble.le.fault_detail?ble.le.fault_detail
+                       :(uint32_t)r->type<<8|(r->type==4?r->storage.bytes[0]:0u));
+            return -1;
+        }
+        if(ble_config->security&&taken==1&&r->type==4&&r->length==21&&
+           r->storage.bytes[0]==0x3e&&r->storage.bytes[2]==1)
+            for(unsigned i=0;i<ble.le.count;++i)
+                if(link_at(i)->le.state==BT_LE_CONNECTED)bt_le_security_connect(&ble.security,i);
+        if(adv.step!=ADV_IDLE&&adv.link!=ADV_NO_LINK&&link_at(adv.link)->le.state==BT_LE_CONNECTED){
+            if(bt.phase==CLOSING)(void)bt_le_disconnect(&ble.le,adv.link);
+            adv_connected();
+        }
+    }
+    return taken==1;
+}
+static void le_prepare(void *context){(void)context;if(ble.declared)bt_le_sent(&ble.le);}
+static int le_owns(void *context,uint16_t handle){(void)context;return ble.declared&&bt_le_owns(&ble.le,handle);}
+static const struct bt_acl_le_ops le_host={le_prepare,le_take,le_owns};
 /* After identification: the event mask, then, for an application that declares Bluetooth LE use, the LE setup
  * (bt_le_init). The mask is the specification's default (bits 0 to 44) with LE Meta (bit 61) added, which LE events
  * need; Linux sets the same bit. */
@@ -962,7 +995,6 @@ static void configure(void)
     if(bt.mask_step==0){
         uint8_t mask[8]={0xff,0xff,0xff,0xff,0xff,0x1f,0x00,0x20};
         if(os_classic_selected()){
-            if(ble_config)ABANDON(F_DECLARATION,1);
             if(bt.hci.state==BT_HCI_CONFIGURING)return;
             if(!bt.classic){
                 if(!bt.hci.synchronous_ready){
@@ -975,6 +1007,10 @@ static void configure(void)
                     }
                 }
                 if(os_classic_init(&bt.hci,OS_NO_DEADLINE_US)!=1)ABANDON(F_DECLARATION,2);
+                SS_STACK_TABLE(bt_acl_le_ops.prepare, le_host, prepare);
+                SS_STACK_TABLE(bt_acl_le_ops.take, le_host, take);
+                SS_STACK_TABLE(bt_acl_le_ops.owns, le_host, owns);
+                if(ble_config&&os_classic_share(&le_host,ble_config->links)!=1)ABANDON(F_DECLARATION,1);
                 bt.classic=1;
             }
             if(bt.hci.synchronous_ready){bt.mask_step=2;return;}
@@ -1024,8 +1060,8 @@ static int install_receive_records(void)
         /* Controller buffer lengths describe host TX. Include the entire
          * largest supported incoming L2CAP PDU even if the controller could
          * accept only smaller fragments in the other direction. */
-        unsigned incoming=ble.declared?ble.le.pdu_max+4u:0;
-        if(os_classic_selected())incoming=os_classic_receive_bytes();
+        unsigned incoming=ble_config?BT_LE_PDU_MAX(ble_config->att_mtu)+4u:0;
+        if(os_classic_selected()&&incoming<os_classic_receive_bytes())incoming=os_classic_receive_bytes();
         const size_t capacity=bt_hci_receive_capacity(&bt.hci,ble.le.acl_length,incoming);
         if(!capacity)return -1;
         bt.receive_records=os_owner_memory(count*(sizeof(*bt.receive_records)+capacity),0,OS_MEMORY_CACHED);
@@ -1457,7 +1493,7 @@ static uint64_t progress(void)
     const struct bt_le *le=&ble.le;
     uint64_t h=t->next_serial;
     const uint64_t words[]={t->tx_offset,t->tx_length,t->staged,t->stage_offset,t->assembling,bt.hci.state,bt.hci.command,
-        bt.hci.stage,bt.hci.command_tag,bt.phase,bt.mask_step,scan.step,scan.awaiting,adv.step,adv.awaiting,
+        bt.hci.stage,bt.hci.command_tag,bt.classic?os_classic_progress():0,bt.phase,bt.mask_step,scan.step,scan.awaiting,adv.step,adv.awaiting,
         le->state,le->setup,le->awaiting,le->reject,ble.security.progress,
         le->sending,le->acl_credits,atomic_load_explicit(&ble.head,memory_order_relaxed)};
     for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i)h=h*0x100000001b3u^words[i];
@@ -1501,49 +1537,31 @@ static void serve(void)
         const uint64_t before=progress();
         ble.deferred=0;
         if(bt.classic&&(bt.phase==OPEN||bt.phase==CLOSING)){
-            const uint64_t old_classic=os_classic_progress();
-            /* The stack's state is lost, not the port's: close the port as any failure does (fail), and the radio's
-             * power-off ends the controller's links. */
+            /* The Classic host steps the controller and offers each record to LE first (le_take). The stack's state is
+             * lost, not the port's: close the port as any failure does (fail), and the radio's power-off ends the
+             * controller's links. */
             const int stepped=os_classic_step(BT_H4_BUDGET,bound);
             os_classic_encryption_counts(&bt.status.encryption_changes,&bt.status.encryption_refreshes);
             if(stepped!=1)ABANDON(F_LINK,os_classic_fault_detail());
-            if(old_classic!=os_classic_progress()||before!=progress())continue;
-            break;
-        }
-        if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)
-            ABANDON(F_HCI,(uint32_t)bt.hci.transport.fault_reason<<16|(uint32_t)bt.hci.state<<8|bt.hci.stage);
-        for(const struct bt_h4_record *r;(r=bt_hci_next(&bt.hci));){
-            BT_MEASURE_BEGIN(measure);
-            int taken=bt.phase==CONFIGURING?configure_record(r):-1;
-            if(!active())return;
-            if(taken<0&&ble.declared&&(bt.phase==OPEN||bt.phase==CLOSING)){
-                taken=scan_record(r);
-                if(taken<0)taken=adv_record(r);
+        }else{
+            if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)
+                ABANDON(F_HCI,(uint32_t)bt.hci.transport.fault_reason<<16|(uint32_t)bt.hci.state<<8|bt.hci.stage);
+            for(const struct bt_h4_record *r;(r=bt_hci_next(&bt.hci));){
+                BT_MEASURE_BEGIN(measure);
+                int taken=bt.phase==CONFIGURING?configure_record(r):0;
                 if(!active())return;
+                if(taken<=0&&(taken=le_take(NULL,r))<0)ABANDON(F_LINK,0);
+                if(!taken)++bt.status.unsolicited;
+                if(bt_hci_release(&bt.hci,r->serial)!=1)ABANDON(F_RELEASE,0);
+                bt_measure_record(measure,r->type,r->length,1);
             }
-            if(taken<0&&ble.declared){
-                if(ble_config->security&&bt_le_security_record(&ble.security,r,now_us()))taken=1;
-                else taken=bt_le_record(&ble.le,r);
-                /* The refused command and its status when there is one, else the record's type and event code. */
-                if(taken==-2)ABANDON(F_LINK,ble.le.fault_detail?ble.le.fault_detail
-                                           :(uint32_t)r->type<<8|(r->type==4?r->storage.bytes[0]:0u));
-                if(ble_config->security&&taken==1&&r->type==4&&r->length==21&&
-                   r->storage.bytes[0]==0x3e&&r->storage.bytes[2]==1)
-                    for(unsigned i=0;i<ble.le.count;++i)
-                        if(link_at(i)->le.state==BT_LE_CONNECTED)bt_le_security_connect(&ble.security,i);
-                if(adv.step!=ADV_IDLE&&adv.link!=ADV_NO_LINK&&link_at(adv.link)->le.state==BT_LE_CONNECTED){
-                    if(bt.phase==CLOSING)(void)bt_le_disconnect(&ble.le,adv.link);
-                    adv_connected();
-                }
-            }
-            if(taken<0)++bt.status.unsolicited;
-            if(bt_hci_release(&bt.hci,r->serial)!=1)ABANDON(F_RELEASE,0);
-            bt_measure_record(measure,r->type,r->length,1);
         }
         if(bt.phase==IDENTIFYING&&bt.hci.state==BT_HCI_IDENTIFIED){capture_identity();bt.phase=CONFIGURING;}
         if(bt.phase==CONFIGURING){configure();if(!active())return;}
-        links_advance();
-        if(!active())return;
+        if(!bt.classic_closing){
+            links_advance();
+            if(!active())return;
+        }
         if(bt.phase==CONFIGURING&&configured_done()){
             int installed=1;
             if(!bt.classic)
@@ -1551,7 +1569,7 @@ static void serve(void)
             if(installed<0)ABANDON(F_SETUP,3);
             if(installed==1){bt.status.ready_us=now_us();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);}
         }
-        if(ble.declared&&(bt.phase==OPEN||bt.phase==CLOSING)){
+        if(ble.declared&&!bt.classic_closing&&(bt.phase==OPEN||bt.phase==CLOSING)){
             scan_advance();
             adv_advance();
         }
@@ -1605,6 +1623,16 @@ static int bluetooth_due(void)
     const uint64_t deadline=os_bluetooth_next_deadline(UINT64_MAX);
     return deadline!=UINT64_MAX&&deadline<=now_us();
 }
+/* The Classic host's close, after LE's links have ended: it resets the controller, so LE sends nothing more. A close is a
+ * stop's: its bound is the stop's. */
+static void classic_close(void)
+{
+    const uint64_t stop=os_stop_deadline_us();
+    bt.close_by=stop?stop:OS_NO_DEADLINE_US;
+    bt.phase=CLOSING;bt.classic_closing=1;
+    (void)os_classic_stop(bt.close_by);
+    serve();
+}
 void os_bluetooth_poll(void)
 {
     if(!wanted())return;
@@ -1635,30 +1663,24 @@ void os_bluetooth_poll(void)
         break;
     case OPEN:
         if(closing){
-            if(bt.classic){
-                /* A close is a stop's: its bound is the stop's. */
-                const uint64_t stop=os_stop_deadline_us();
-                bt.close_by=stop?stop:OS_NO_DEADLINE_US;
-                bt.phase=CLOSING;
-                (void)os_classic_stop(bt.close_by);
-                serve();
-                break;
-            }
             /* The links are disconnected first, for at most DISCONNECT_US. */
             if(!bluetooth_idle()){
                 for(unsigned i=0;i<ble.le.count;++i)(void)bt_le_disconnect(&ble.le,i);
                 bt.close_by=now_us()+DISCONNECT_US;bt.phase=CLOSING;serve();
-            }else teardown();
+            }else if(bt.classic)classic_close();
+            else teardown();
         }else if(bluetooth_due())serve();
         break;
     case CLOSING:
         serve();
-        if(bt.classic){
-            if(bt.phase==CLOSING&&os_classic_stopped())teardown();
-            else if(bt.phase==CLOSING&&now_us()>=bt.close_by)fail(F_DEADLINE,0x10000u);
-            break;
+        if(bt.phase!=CLOSING)break;
+        if(bt.classic_closing){
+            if(os_classic_stopped())teardown();
+            else if(now_us()>=bt.close_by)fail(F_DEADLINE,0x10000u);
+        }else if(bluetooth_idle()||now_us()>=bt.close_by){
+            if(bt.classic)classic_close();
+            else teardown();
         }
-        if(bt.phase==CLOSING&&(bluetooth_idle()||now_us()>=bt.close_by))teardown();
         break;
     default:break;
     }
@@ -1686,7 +1708,7 @@ uint64_t os_bluetooth_next_deadline(uint64_t until)
         if(bt.hci.command!=BT_HCI_IDLE&&bt.hci.command_deadline<next)next=bt.hci.command_deadline;
         if(scan.step==SC_SCANNING&&scan.end<next)next=scan.end;
         if(bt.classic)next=os_classic_deadline(next);
-        if(ble.declared){
+        if(ble.declared&&!bt.classic_closing){
             next=bt_le_next_deadline(&ble.le,next);
             if(ble_config->security&&ble.security.ecc.kind&&ble.security.ecc.deadline<next)next=ble.security.ecc.deadline;
             for(unsigned i=0;i<ble.le.count;++i){
@@ -1774,7 +1796,7 @@ static void wake_owner(void)
 int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_classic *classic)
 {
     if(xTaskGetCurrentTaskHandle()!=os_application_main_task()||
-       !declaration_pending()||((le==NULL)==(classic==NULL)))return -1;
+       !declaration_pending()||(!le&&!classic))return -1;
     bluetooth_open();
     os_classic_declaration=classic;
     ble_config=le;
