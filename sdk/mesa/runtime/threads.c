@@ -157,16 +157,6 @@ static void start(void *arg)
     pthread_exit(worker->start(worker->arg));
 }
 
-/* Another core may traverse this task's TCB or a waiter on its stack
- * under another address space. The linked heap is mapped in every space.
- * The ledger extensions that newlib uses after it fills are private. */
-extern char __heap_start[], __heap_end[];
-static int shared_heap(const void *p, size_t n)
-{
-    uintptr_t addr = (uintptr_t)p, end = (uintptr_t)__heap_end;
-    return addr >= (uintptr_t)__heap_start && addr <= end && n <= end - addr;
-}
-
 int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*routine)(void *), void *arg)
 {
     if (!out || !routine) return EINVAL;
@@ -181,8 +171,8 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*routine)(
     pthread_t t = malloc(sizeof(*t));
     if (!t) return ENOMEM;
     StackType_t *stack = malloc(n);
-    if (!stack || !shared_heap(t, sizeof(*t)) || !shared_heap(stack, n)) {
-        free(stack); free(t); return ENOMEM;
+    if (!stack) {
+        free(t); return ENOMEM;
     }
     t->stack = stack; t->start = routine; t->arg = arg;
     xSemaphoreCreateBinaryStatic(&t->completion);
