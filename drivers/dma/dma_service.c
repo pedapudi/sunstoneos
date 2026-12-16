@@ -190,6 +190,14 @@ static int event_driven(struct dma_service *s,unsigned i)
     /* Receive period raw_next becomes copyable once raw_next+1 completes. */
     return a733_dma_cyclic_progress(&s->controller,i,&packages) && packages < st->raw_next+2;
 }
+#ifdef SUNSTONE_A733_OS
+/* Whether the channel's next event comes as an interrupt. While the source stays masked (irq_observe, irq_wait) none
+ * comes, and the worker reads the channel at each 1 ms pass. */
+static int awaits_irq(struct dma_service *s,unsigned i)
+{
+    return s->irq_bound&&!s->irq_spurious&&!s->irq_retained&&event_driven(s,i);
+}
+#endif
 /* Account for ISR notifications, after this pass has acknowledged events. */
 static void irq_observe(struct dma_service *s,unsigned pending)
 {
@@ -546,7 +554,7 @@ static void worker(void *argument)
             /* An armed native transfer completes only after its source IRQ
              * or exact timeout. Do not clear a fast job's event before the
              * first rearm has delivered the level-sensitive interrupt. */
-            unsigned state=s->irq_bound&&!(pending&IRQ_EVENT)&&event_driven(s,i)?1u:poll_channel(s,i);
+            unsigned state=!(pending&IRQ_EVENT)&&awaits_irq(s,i)?1u:poll_channel(s,i);
 #else
             unsigned state=poll_channel(s,i);
 #endif
@@ -590,7 +598,7 @@ static void worker(void *argument)
         if (message.request.job < s->job_count &&
             (op == DMA_SERVICE_STATUS || op == DMA_SERVICE_PERIOD_GET || op == DMA_SERVICE_REAP)
 #ifdef SUNSTONE_A733_OS
-            &&(!s->irq_bound||!event_driven(s,s->jobs[message.request.job].channel))
+            &&!awaits_irq(s,s->jobs[message.request.job].channel)
 #endif
             )
             (void)poll_channel(s,s->jobs[message.request.job].channel);

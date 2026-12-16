@@ -25,7 +25,7 @@ def main():
     worker = worker.replace('__asm__ volatile("mrs %0,CurrentEL\\n mrs %1,spsel" : "=r"(level),"=r"(stack));',
                             'level=4;stack=0;')
     assert '__asm__' not in worker
-    functions = '\n'.join(extract.function(text, name) for name in ('progressing', 'irq_wait', 'native_wait', 'dma_service_send'))
+    functions = '\n'.join(extract.function(text, name) for name in ('progressing', 'awaits_irq', 'irq_wait', 'native_wait', 'dma_service_send'))
     prelude = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -122,7 +122,7 @@ static uint64_t sunstone_deadline_now_us(void){return now_us;}
 static int sunstone_deadline_wait_until(uint64_t until){
     ++waits;
     if(selected==1||selected==3){assert(until==1000041&&passes==(selected==3?1u:0u));longjmp(parked,1);}
-    if(selected==2||selected==5){assert(until==1041&&passes==1);longjmp(parked,1);}
+    if(selected==2||selected==5||selected>=10){assert(until==1041&&passes==1);longjmp(parked,1);}
     if(selected==9){assert(until==1000041&&!passes&&replies==1&&received==1);longjmp(parked,1);}
     assert(selected==4);
     if(waits==1){assert(until==1000041&&!passes);now_us=until;service.irq_armed=0;return 1;}
@@ -156,6 +156,15 @@ int main(void){
     service.controller.channels[0]=(struct a733_dma_channel){A733_DMA_ACTIVE,41*24,1000000*24,0};
     if(!setjmp(parked))worker(&service);
     assert(!passes&&replies==1&&waits==1);
+    /* The source stays masked after an interrupt without an event, or a failed rearm: the channel is read each 1 ms. */
+    for(selected=10;selected<12;++selected){
+        service=(struct dma_service){0};now_us=41;registered=passes=waits=0;
+        service.irq_bound=1;service.irq.fallback=1;service.irq_spurious=selected==10;service.irq_retained=selected==11;
+        service.channels[0].phase=DMA_SERVICE_RUNNING;
+        service.controller.channels[0]=(struct a733_dma_channel){A733_DMA_ACTIVE,41*24,1000000*24,0};
+        if(!setjmp(parked))worker(&service);
+        assert(passes==1&&waits==1);
+    }
     puts("PASS native DMA worker: indefinite idle notification wait, exact transfer deadline, timed drain and ready batching");
 }
 '''
@@ -165,9 +174,9 @@ int main(void){
             'if(guarded&&atomic_load_explicit(&s->quiesce_requested,memory_order_acquire))',
             'if(guarded&&s->irq_bound&&atomic_load_explicit(&s->quiesce_requested,memory_order_acquire))'), worker),
         'completion-before-irq': (functions, worker.replace(
-            's->irq_bound&&!(pending&IRQ_EVENT)&&event_driven(s,i)?1u:poll_channel(s,i)', 'poll_channel(s,i)')),
+            '!(pending&IRQ_EVENT)&&awaits_irq(s,i)?1u:poll_channel(s,i)', 'poll_channel(s,i)')),
         'status-polls-before-irq': (functions, worker.replace(
-            '&&(!s->irq_bound||!event_driven(s,s->jobs[message.request.job].channel))', '&&1'))}
+            '&&!awaits_irq(s,s->jobs[message.request.job].channel)', '&&1'))}
     records = {}
     for name, (helpers, body) in variants.items():
         unit, binary = args.output / (name + '.c'), args.output / name
