@@ -4,6 +4,14 @@
  * system-register reads and barriers replaced, and includes it here, so the cases call its static functions. The NPU
  * registers are plain memory holding the values the gate and resume read back on the board; the counter advances one
  * tick per read. The register effects are modelled, not measured: this proves ordering and state, not timing. */
+#include "FreeRTOS.h"
+#include "task.h"
+#include <setjmp.h>
+/* The owner's sleep without an alarm returns to the case that ran it (hung_job). */
+static jmp_buf asleep;
+static uint32_t sleep_for_good(void) { longjmp(asleep, 2); }
+#undef ulTaskNotifyTake
+#define ulTaskNotifyTake(clear, wait) sleep_for_good()
 #include "npu_runtime_queue_host.c"
 #include <assert.h>
 #include <stdio.h>
@@ -21,7 +29,13 @@ int sunstone_deadline_register(void) { return 1; }
 /* Claim and return are not exercised: the cases set up the claimed state directly. */
 int npu_runtime_tables_intact(struct npu_runtime *r) { (void)r; return 0; }
 uint64_t npu_service_irq_completions(const struct npu_service *s) { (void)s; return 0; }
-int sunstone_deadline_wait_until(uint64_t at) { (void)at; return SUNSTONE_DEADLINE_ERROR; }
+static unsigned sleeps;          /* passes of the owner left before its sleep returns to the case */
+int sunstone_deadline_wait_until(uint64_t at)
+{
+    if (!sleeps--) longjmp(asleep, 1);
+    while (clock_ticks * 1000000u / FREQUENCY < at) clock_ticks += FREQUENCY / 1000000u;
+    return SUNSTONE_DEADLINE_EXPIRED;
+}
 
 static uint32_t regs[0x1000 / 4];
 static struct a733_npu_startup startup;
@@ -143,11 +157,29 @@ static int resume_busy(void)
         q.queue.head == &job && job.held && command.users == 1 && !npu_queue_release(&q.queue, &job) &&
         npu_queue_fence_status(&q.queue, out) == -1 && atomic_load(&q.queue.completed) == 0;
 }
+/* A job that never ends raises no interrupt. The owner itself, woken by its alarms alone, lets it run for its 100 ms and
+ * then fails the queue, so that whoever waits for the fence returns. An interrupt after that completes nothing. */
+static int hung_job(void)
+{
+    struct npu_queue_fence out;
+    if (npu_queue_submit(&q.queue, &job, &command, (struct npu_queue_fence){0}, 100000, &out) != 1) return 0;
+    const uint64_t began = clock_ticks;
+    sleeps = 5;
+    if (!setjmp(asleep)) power_owner(&q);
+    if (atomic_load(&q.queue.failed) || clock_ticks - began >= q.timeout_ticks) return 0;
+    sleeps = 20;
+    if (setjmp(asleep) == 0) power_owner(&q);
+    if (!atomic_load(&q.queue.failed)) { printf("the job still runs after its time\n"); return 0; }
+    interrupt();
+    return npu_queue_fence_status(&q.queue, out) == -1 && atomic_load(&rt.service.signals->runtime_failed) == 1 &&
+        atomic_load(&q.queue.completed) == 0 && job.held;
+}
 int main(int argc, char **argv)
 {
     static const struct { const char *name; int (*run)(void); } cases[] = {
         {"doorbell-ungate", doorbell_ungate}, {"in-flight", in_flight}, {"fence-while-gated", fence_while_gated},
-        {"stop-ungates", stop_ungates}, {"resume-irq", resume_irq}, {"resume-busy", resume_busy}};
+        {"stop-ungates", stop_ungates}, {"resume-irq", resume_irq}, {"resume-busy", resume_busy},
+        {"hung-job", hung_job}};
     if (argc != 2) return 2;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         if (strcmp(argv[1], cases[i].name)) continue;

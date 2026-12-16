@@ -427,6 +427,18 @@ static void power_failed(struct npu_runtime_queue *q)
     sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU),
         q->power.failure.site | q->power.failure.phase << 16, SUNSTONE_CRUMB_HERE());
 }
+/* The interrupt checks a job's time when the job ends (complete). A job that never ends raises none, so the owner, which
+ * wakes while the device is busy, fails the queue once that time is over; the caller holds the queue lock. */
+static int job_overdue(struct npu_runtime_queue *q, uint64_t now)
+{
+    if (!q->queue.head || atomic_load_explicit(&q->queue.failed, memory_order_acquire) ||
+        now - q->started < q->timeout_ticks) return 0;
+    atomic_store_explicit(&q->queue.failed, 1, memory_order_release);
+    atomic_store_explicit(&q->runtime->service.signals->runtime_failed, 1, memory_order_release);
+    atomic_fetch_or_explicit(&q->runtime->service.signals->irq_pending, 2u, memory_order_release);
+    sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU), (uint32_t)(now - q->started), SUNSTONE_CRUMB_HERE());
+    return 1;
+}
 int npu_runtime_queue_admit(struct npu_runtime_queue *q)
 {
     if (!q || !q->claimed || atomic_load_explicit(&q->queue.failed, memory_order_acquire) ||
@@ -516,7 +528,9 @@ static void power_owner(void *argument)
             if (q->power_stop) stopped = 1;
         } else if (!stopped && q->power.phase == NPU_IDLE_ON) {
             const uint64_t now = ticks();
-            if (!power_idle(q)) {
+            if (job_overdue(q, now)) {
+                notify_ready = 1;
+            } else if (!power_idle(q)) {
                 deadline = ticks_to_us(q, now) + delay_us;
             } else if (!npu_idle_eligible(&q->power, now)) {
                 deadline = ticks_to_us(q, npu_idle_deadline_ticks(&q->power));

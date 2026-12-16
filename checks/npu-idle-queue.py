@@ -13,6 +13,7 @@ are plain memory: the check proves ordering and state, not timing or power (docs
   stop-ungates       the stop path's ungate runs the clocks; mutant: the ungate returns 1 without ungating
   resume-irq         an interrupt pending after the ungate retains before the doorbell; mutant: the quiet result is ignored
   resume-busy        a unit still busy after ungate retains the job without a doorbell; mutant: the idle result is ignored
+  hung-job           a job without an interrupt fails once its time is over; mutant: the owner does not look at the time
 """
 import argparse
 import hashlib
@@ -46,6 +47,7 @@ MUTANTS = {
                      'q->power.phase == NPU_IDLE_RETAINED ? 0 : 1;'),
     'resume-irq': ('if (quiet != 1) {', 'if (0) {'),
     'resume-busy': None,
+    'hung-job': ('if (job_overdue(q, now)) {', 'if (0 && job_overdue(q, now)) {'),
 }
 
 
