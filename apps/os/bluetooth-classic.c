@@ -369,8 +369,12 @@ static int failed(enum fault_site site)
 {
     if (!classic.failure) {
         const struct bt_hci *hci = classic.acl.hci;
-        classic.failure = (uint32_t)site << 28 | (uint32_t)classic.state << 24 |
-            (hci->last_status & 0xffu) << 16 | hci->opcode;
+        /* The search has no L2CAP step to say what stopped the controller link: whether a command was outstanding,
+         * whether the authority check refused, and the transport's reason. Elsewhere the last command's status. */
+        const unsigned detail = site == INQUIRY_HCI ? (unsigned)hci->command << 5 | (hci->authority_fault & 1u) << 4 |
+                                                          hci->transport.fault_reason
+                                                    : hci->last_status & 0xffu;
+        classic.failure = (uint32_t)site << 28 | (uint32_t)classic.state << 24 | detail << 16 | hci->opcode;
     }
     return -1;
 }
