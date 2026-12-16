@@ -239,6 +239,8 @@ def gate_environment(source, cache, build_root):
     host_space.use_disk_tmp(build_root)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
     env['SUNSTONEOS_DIR'] = str(source)
+    # Undefined behaviour ends a host test: without this, clang's sanitizer prints a report and the test still passes.
+    env['UBSAN_OPTIONS'] = 'halt_on_error=1:print_stacktrace=1'
     env['PATH'] = str(cache / 'host/usr/lib/llvm-21/bin') + os.pathsep + env.get('PATH', '')
     return env
 

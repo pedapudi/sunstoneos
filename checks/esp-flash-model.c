@@ -123,7 +123,7 @@ static void respond(uint8_t cmd, uint32_t value, const uint8_t *data, size_t n, 
     p[0] = 1; p[1] = cmd;
     uint16_t size = (uint16_t)(n + status);
     memcpy(p + 2, &size, 2); memcpy(p + 4, &value, 4);
-    memcpy(p + 8, data, n);
+    if(n)memcpy(p + 8, data, n);
     memset(p + 8 + n, 0, status);
     p[8 + n] = (uint8_t)failed; p[9 + n] = error;
     emit_slip(p, 8 + n + status, at);
