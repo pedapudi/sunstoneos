@@ -298,9 +298,17 @@ int ss_usb_##name##_acquire(struct type *v) \
 { \
     if(!v||!allowed()||!name##_consumer_ready())return -1; \
     if(!(atomic_load_explicit(&connected,memory_order_acquire)&device))return absent(device); \
-    for(unsigned i=0;i<name##_SLOTS;++i){unsigned ready=1;if(atomic_compare_exchange_strong_explicit(&name##_state(i),&ready,2,memory_order_acq_rel,memory_order_acquire)){ \
-        struct type view=name[i].value;if(view.token){*v=view;return 1;}}} \
-    return 0; \
+    for(;;){ \
+        /* The oldest one waiting: the tokens count up, and a slot that was released early fills before the next. */ \
+        unsigned oldest=name##_SLOTS;uint64_t lowest=UINT64_MAX; \
+        for(unsigned i=0;i<name##_SLOTS;++i)if(atomic_load_explicit(&name##_state(i),memory_order_acquire)==1){ \
+            const uint64_t token=__atomic_load_n(&name[i].value.token,__ATOMIC_RELAXED); \
+            if(token<lowest){lowest=token;oldest=i;}} \
+        if(oldest==name##_SLOTS)return 0; \
+        unsigned ready=1; \
+        if(atomic_compare_exchange_strong_explicit(&name##_state(oldest),&ready,2,memory_order_acq_rel,memory_order_acquire)){ \
+            *v=name[oldest].value;return 1;} \
+    } \
 } \
 int ss_usb_##name##_release(uint64_t token) \
 { \

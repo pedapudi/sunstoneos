@@ -289,6 +289,19 @@ int main(void)
     for(unsigned i=0;i<6;++i)assert(ss_usb_camera_release(i+2)==1);
     os_usb_service_dispatch();assert(camera_releases==7);
 
+    /* A slot released early takes a newer frame than one still waiting: the older frame comes first. */
+    os_usb_service_connected(OS_USB_CAMERA);
+    queued.token=8;assert(os_usb_service_frame(&queued)==1);
+    queued.token=9;assert(os_usb_service_frame(&queued)==1);
+    assert(ss_usb_camera_acquire(&camera)==1&&camera.token==8&&ss_usb_camera_release(8)==1);
+    os_usb_service_dispatch();
+    queued.token=10;assert(os_usb_service_frame(&queued)==1);
+    for(unsigned token=9;token<=10;++token)
+        assert(ss_usb_camera_acquire(&camera)==1&&camera.token==token&&ss_usb_camera_release(token)==1);
+    assert(ss_usb_camera_acquire(&camera)==0);
+    os_usb_service_dispatch();assert(camera_releases==10);camera_releases=7;
+    queued.token=11;
+
     /* Retirement drains an owner lease even if the app changed its shared state. */
     os_usb_service_connected(OS_USB_CAMERA);
     assert(os_usb_service_frame(&queued)==1);
