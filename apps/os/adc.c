@@ -177,13 +177,14 @@ static void adc_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    OS_OWNER_SERVE(&owner,dispatch);
+    OS_OWNER_SERVE(&owner,dispatch,close_op(NULL));
 }
 int os_adc_task_privileged(void (*entry)(void *),void *context){return !context&&entry==adc_task;}
 /* The analog inputs are dedicated pads: there is no pin to declare. */
 int os_adc_pins(struct a733_pin_handoff *pins){(void)pins;return 1;}
 int os_adc_start(void)
 {
+    if(!os_owner_register(&owner,OS_QUIESCE_ADC,OS_SERVICE_ADC))return 0;
     owner.task=os_guarded_task_create_affinity(adc_task,"os-adc",1024,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }

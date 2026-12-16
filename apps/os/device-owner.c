@@ -12,6 +12,7 @@
 #include "a733_pins.h"
 #include "sunstone_deadline.h"
 #include "sunstone_stack_callbacks.h"
+#include <stddef.h>
 
 #define CCU UINT32_C(0x02002000)
 
@@ -61,10 +62,35 @@ void os_owner_finish(struct os_owner_call *c,int result)
 struct os_owner_call *os_owner_next(struct os_owner *o)
 {
     for(;;){
+        const int stopping=os_quiesce_requested(&o->quiesce);
+        if(stopping&&os_quiesce_result(&o->quiesce)==OS_QUIESCE_PENDING)return NULL;
         struct os_owner_call *c=os_owner_take(o);
-        if(c)return c;
+        if(c&&!stopping)return c;
+        if(c){os_owner_finish(c,-1);continue;}
         (void)sunstone_deadline_wait_until(OS_NO_DEADLINE_US);
     }
+}
+void os_owner_closed(struct os_owner *o,int result)
+{
+    if(result==1)os_quiesce_complete(&o->quiesce);
+    else (void)os_quiesce_fault(&o->quiesce,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x906u,
+        (uint32_t)result,SUNSTONE_CRUMB_HERE());
+}
+/* A service that no application has opened has nothing to close, and its device is not touched. */
+static enum os_quiesce_result owner_quiesce_step(struct os_quiesce *q)
+{
+    struct os_owner *const o=(struct os_owner *)((char *)q-offsetof(struct os_owner,quiesce));
+    if(!os_service_started((enum os_service)(q->device-1u)))os_quiesce_complete(q);
+    else if(os_quiesce_result(q)==OS_QUIESCE_PENDING)xTaskNotifyGive(o->task);
+    return os_quiesce_result(q);
+}
+int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
+{
+    SS_STACK_TARGET(os_quiesce.step, owner_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    o->quiesce.owner=who;o->quiesce.order=OS_QUIESCE_DEVICES;o->quiesce.device=OS_QUIESCE_DEVICE(service);
+    o->quiesce.step=owner_quiesce_step;
+    return os_quiesce_register(&o->quiesce);
 }
 
 uint32_t os_owner_rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}

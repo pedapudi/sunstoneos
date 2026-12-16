@@ -122,6 +122,12 @@
 #define SUNSTONE_CRUMB_QUIESCE_CE 0x15u
 #define SUNSTONE_CRUMB_QUIESCE_APPLICATION 0x16u
 #define SUNSTONE_CRUMB_QUIESCE_STORAGE_SERVICE 0x17u
+#define SUNSTONE_CRUMB_QUIESCE_ADC 0x18u
+#define SUNSTONE_CRUMB_QUIESCE_SPI 0x19u
+#define SUNSTONE_CRUMB_QUIESCE_DEINTERLACE 0x1au
+#define SUNSTONE_CRUMB_QUIESCE_PCIE 0x1bu
+#define SUNSTONE_CRUMB_QUIESCE_CAMERA 0x1cu
+#define SUNSTONE_CRUMB_QUIESCE_DISPLAY 0x1du
 #define SUNSTONE_CRUMB_FAIL_USB0 0xbu       /* USB0 guard; layout in sunstone_usb0_stop.h */
 /* CE clock bring-up failure (apps/os/ce.c, drivers/crypto/a733_ce_clock.c) and CE engine retention
  * (drivers/crypto/a733_ce.c, aux bit 14 set via SUNSTONE_CRUMB_CE_ENGINE).

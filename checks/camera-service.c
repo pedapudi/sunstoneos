@@ -22,7 +22,7 @@
 #define vTaskSuspend(t) abort()
 #define portYIELD_FROM_ISR(w) ((void)(w))
 #define pdFALSE 0
-enum os_service { OS_SERVICE_CAMERA };
+#include "../apps/os/os-services.h"
 static int started, readied;
 static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
@@ -248,6 +248,9 @@ struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
 void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
 void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
+void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
+int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
+{assert(o==&owner&&who==OS_QUIESCE_CAMERA&&service==OS_SERVICE_CAMERA);return 1;}
 
 /* --- cache, memory and IOMMU ------------------------------------------------------------------------------------ */
 static unsigned invalidates;
@@ -493,6 +496,10 @@ int main(void)
     assert(!(get(PORT(0))&1u)&&!(get(DMA+0x200)&1u)&&!(get(VIPP)&3u)&&!(get(PHY(0))&1u)&&sensor[0x300e]==0x40);
     assert(cnext(&f)==-1);
     assert(cstart(1280,720)==1&&cnext(&f)==1&&f.bytes[0]==1280u*720u&&camera.ops->stop(camera.context,0)==1);
+    /* A stop of the OS ends a stream and closes the camera. The application's memory is not given back. */
+    assert(cstart(640,480)==1&&cnext(&f)==1&&end()==1&&cam.phase==CLOSED&&!sensor_streaming&&!attached&&!clock_held&&!pins_held);
+    held_memory=0;
+    assert(end()==1&&ss_csi_camera_open(0,&camera)==1&&cstart(640,480)==1&&camera.ops->stop(camera.context,0)==1);
     /* Close: everything back to reset with its clock gated, leases returned. */
     assert(ss_csi_camera_close()==1&&!clock_held&&!pins_held&&!gic_i2c&&!engine_on);
     /* The CSIC CCU enables closed before the reset, the clock-mode word left at its reset value. */

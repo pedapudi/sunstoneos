@@ -22,6 +22,7 @@
  * The memory goes back to the allocator only after the drive is in reset (PERST#), when it can no longer write it. */
 #include "device-owner.h"
 #include "owner-memory.h"
+#include "cpu-return.h"
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_nvme.h"
 #include "sunstone_pcie.h"
@@ -181,6 +182,9 @@ static int start(uint32_t nsid)
     memcpy(drive.info.firmware,id+64,8);memcpy(&rtd3e,id+88,4);memcpy(&nn,id+516,4);
     const unsigned mdts=id[77];
     drive.shutdown_us=rtd3e?rtd3e:SHUTDOWN_UNREPORTED_US;
+    /* What a stop of the OS may wait for: the command that is running, the two queue deletions and the shutdown, then
+     * the port's own steps. */
+    os_pcie_owner.quiesce.bound_us=(uint64_t)IO_US+2u*ADMIN_US+drive.shutdown_us+OS_FAILURE_RETURN_US;
     if(!nsid||nsid>nn)return fail(N_NAMESPACE,nn);
 
     /* Identify Namespace (CNS 0): size and the format in use (NVM Command Set 4.1.5.1). */

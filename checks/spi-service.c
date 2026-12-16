@@ -13,7 +13,7 @@
 #define SUNSTONE_OS_H
 #define SUNSTONE_A733_MMIO_H
 #define vTaskSuspend(t) abort()
-enum os_service { OS_SERVICE_SPI };
+#include "../apps/os/os-services.h"
 static int started;
 static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
@@ -168,6 +168,9 @@ struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
 void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
 void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
+void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
+int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
+{assert(o==&owner&&who==OS_QUIESCE_SPI&&service==OS_SERVICE_SPI);return 1;}
 
 static uint8_t tx[5000], rx[5000];
 static void pattern(void){for(unsigned i=0;i<sizeof tx;++i)tx[i]=(uint8_t)(i*13u+(i>>8)+1u);memset(rx,0,sizeof rx);}
@@ -218,6 +221,8 @@ int main(void)
     /* Close: disabled, reset held with the gate closed, pins and clock returned. */
     assert(ss_spi_close(3)==1&&!clock_held&&!pins_held&&!gic_enabled&&bgr==0);
     assert(ss_spi_close(3)==1);
+    /* A stop of the OS closes every open port. */
+    assert(ss_spi_open(3,&config)==1&&close_all()==1&&!clock_held&&!pins_held&&!gic_enabled&&bgr==0);
     puts("PASS spi-service");
     return 0;
 }

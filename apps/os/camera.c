@@ -901,6 +901,13 @@ static int close_op(void *unused)
     if(cam.phase!=OPEN)return -1;
     return teardown()?1:-1;
 }
+/* A stop of the OS: the stream, then the camera. */
+static int end(void)
+{
+    struct stop_args a;
+    const int stopped=cam.phase==STREAMING?stop_op(&a):1;
+    return close_op(NULL)==1?stopped:-1;
+}
 
 /* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
  * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
@@ -921,7 +928,7 @@ static void camera_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    OS_OWNER_SERVE(&owner,dispatch);
+    OS_OWNER_SERVE(&owner,dispatch,end());
 }
 int os_camera_task_privileged(void (*entry)(void *),void *context){return !context&&entry==camera_task;}
 /* Both connectors' pins, which only this service drives: PE5-PE10 and PE14-PE15 (sensor clocks, PWDN, TWI11) and
@@ -944,6 +951,7 @@ int os_camera_start(void)
 {
     /* The row is registered before the power service first runs; the first open requests it. */
     if(!os_owner_domain_register(&cam.domain,&owner,0,OWNER_ID))return 0;
+    if(!os_owner_register(&owner,OS_QUIESCE_CAMERA,OS_SERVICE_CAMERA))return 0;
     owner.task=os_guarded_task_create_affinity(camera_task,"os-camera",1024,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }

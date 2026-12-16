@@ -628,6 +628,12 @@ static int off_op(void *p)
     if(is_hdmi(a->output))off_all();
     return 1;
 }
+static int end(void)
+{
+    hd.info.fault=hd.info.fault_detail=0;
+    off_all();
+    return hd.info.fault?-1:1;
+}
 static int info_op(void *p)
 {
     const struct port_args *a=p;
@@ -657,7 +663,7 @@ static void display_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    OS_OWNER_SERVE(&owner,dispatch);
+    OS_OWNER_SERVE(&owner,dispatch,end());
 }
 int os_display_task_privileged(void (*entry)(void *),void *context){return !context&&entry==display_task;}
 /* HDMI's hot-plug, DDC and TMDS lines are dedicated pads: there is no pin to declare. */
@@ -669,6 +675,7 @@ int os_display_start(void)
         if(port(i)->connector==SUNSTONE_DISPLAY_HDMI&&port(i)->controller==0){hd.hdmi_port=i;break;}
     if(!os_display_power_start((void *const *)&owner.task)||
        !os_owner_domain_register(&vo1_domain,&owner,10,DOMAIN_OWNER))return 0;
+    if(!os_owner_register(&owner,OS_QUIESCE_DISPLAY,OS_SERVICE_DISPLAY))return 0;
     owner.task=os_guarded_task_create_affinity(display_task,"os-display",2048,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }

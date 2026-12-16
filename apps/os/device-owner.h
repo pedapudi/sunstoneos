@@ -6,6 +6,9 @@
  * then returns the operation's result. Several application tasks may call the same device: their calls queue. There is
  * no polling and no trap; the call is a list insertion and a notification each way.
  *
+ * A stop of the OS ends the service: after the call it is running, the owner closes the device, and every later call
+ * returns -1.
+ *
  * The helpers below are what every such owner needs and nothing device-specific: register access, the common
  * register lock for read-modify-write of the shared clock and reset registers, sleeps on the precise timer, waits for
  * an interrupt's notification, the clock lease and the GIC line. They run on the owner task only. */
@@ -15,29 +18,38 @@
 #include "task.h"
 #include "a733_clock_leases.h"
 #include "gicv3_spi.h"
+#include "os-services.h"
+#include "quiesce.h"
 
 struct os_owner_call;
 struct os_owner {
     TaskHandle_t task;
     struct os_owner_call *head, *tail;
+    struct os_quiesce quiesce;
 };
 /* Application task: have the owner run call `op` of its service on arg, and return its result; -1 when the owner has
- * not started. The owner dispatches each call by a direct call on op, never through a function pointer: its task is
+ * not started or the OS is stopping. The owner dispatches each call by a direct call on op, never through a function pointer: its task is
  * linked into every image (OS_SERVICE_ROWS), and an indirect call there would have no linked target in an image whose
  * application makes no call (tools/task-stack-depth.py). */
 int os_owner_call(struct os_owner *, unsigned op, void *arg);
-/* Owner task: the oldest queued call, waiting for one (os_owner_next) or NULL when there is none (os_owner_take, for
- * an owner with other work of its own, the Crypto Engine's refills); its op and argument; and its end, with the result
+/* The service's start entry, before it creates the task: the OS stop includes this owner. 1 registered. */
+int os_owner_register(struct os_owner *, enum os_quiesce_owner, enum os_service);
+/* Owner task: the oldest queued call, waiting for one (os_owner_next: NULL asks the owner to close the device for a
+ * stop and report it with os_owner_closed) or NULL when there is none (os_owner_take, for an owner with other work of
+ * its own, the Crypto Engine's refills); its op and argument; and its end, with the result
  * that the caller's os_owner_call returns. */
 struct os_owner_call *os_owner_next(struct os_owner *);
 struct os_owner_call *os_owner_take(struct os_owner *);
 unsigned os_owner_call_op(const struct os_owner_call *);
 void *os_owner_call_arg(const struct os_owner_call *);
 void os_owner_finish(struct os_owner_call *, int result);
-/* The owner task's body after its deadline registration: serve calls forever through the service's dispatch. */
-#define OS_OWNER_SERVE(o, dispatch) \
+void os_owner_closed(struct os_owner *, int result);
+/* The owner task's body after its deadline registration: serve calls through the service's dispatch until a stop, which
+ * evaluates close: the device closed from whatever state it is in, 1 when every step held. */
+#define OS_OWNER_SERVE(o, dispatch, close) \
     for(;;){struct os_owner_call *const call_=os_owner_next(o); \
-        os_owner_finish(call_,(dispatch)(os_owner_call_op(call_),os_owner_call_arg(call_)));}
+        if(call_)os_owner_finish(call_,(dispatch)(os_owner_call_op(call_),os_owner_call_arg(call_))); \
+        else os_owner_closed(o,close);}
 
 /* Owner task only. */
 uint32_t os_owner_rd(uintptr_t);

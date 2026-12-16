@@ -134,7 +134,7 @@ def main():
     defines, _ = crumbs.header()
     owners = {v: k[len('QUIESCE_'):].lower().removesuffix('_owner')
               for k, v in defines.items() if k.startswith('QUIESCE_')}
-    assert len(owners) == 24 and defines['QUIESCE_I2C'] == 13 and defines['QUIESCE_BLUETOOTH'] == 20 and defines['QUIESCE_CE'] == 21
+    assert len(owners) == 30 and defines['QUIESCE_I2C'] == 13 and defines['QUIESCE_BLUETOOTH'] == 20 and defines['QUIESCE_CE'] == 21
     assert defines['QUIESCE_APPLICATION'] == 22 and defines['QUIESCE_STORAGE_SERVICE'] == 23
     assert defines['QUIESCE_USB0'] == 12 and defines['FAIL_USB0'] != defines['FAIL_QUIESCE']
     usb0_site = (0x80000000 | defines['FAIL_USB0'] << 24 | defines['QUIESCE_USB0'] << 16 |

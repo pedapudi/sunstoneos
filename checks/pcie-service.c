@@ -21,7 +21,7 @@
 
 #define SUNSTONE_OS_H
 #define vTaskSuspend(t) abort()
-enum os_service { OS_SERVICE_PCIE };
+#include "../apps/os/os-services.h"
 static int started, readied;
 static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
@@ -492,6 +492,9 @@ struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
 void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
 void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
+void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
+int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
+{assert(o==&os_pcie_owner&&who==OS_QUIESCE_PCIE&&service==OS_SERVICE_PCIE);return 1;}
 
 /* Everything back in reset with the leases returned. */
 static void assert_closed(void)
@@ -672,6 +675,11 @@ int main(void)
     rail_uv=1800000;
 
     nvme_checks();
+    /* A stop of the OS shuts a running drive down before the port goes into reset, and may wait for it. */
+    const unsigned s=shutdowns;
+    assert(ss_nvme_open(1)==1&&os_pcie_owner.quiesce.bound_us>=(uint64_t)IO_US+2u*ADMIN_US+drive.shutdown_us);
+    assert(close_op(NULL)==1&&shutdowns==s+1);nvme_closed();
+    assert(close_op(NULL)==1);
     puts("PASS pcie-service");
     return 0;
 }

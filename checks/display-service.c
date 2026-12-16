@@ -13,7 +13,7 @@
 #define SUNSTONE_OS_H
 #define vTaskSuspend(t) abort()
 #include "sunstone_app.h"
-enum os_service { OS_SERVICE_DISPLAY };
+#include "../apps/os/os-services.h"
 static int started;
 static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
@@ -256,6 +256,9 @@ struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
 void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
 void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
+void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
+int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
+{assert(o==&owner&&who==OS_QUIESCE_DISPLAY&&service==OS_SERVICE_DISPLAY);return 1;}
 
 /* The providers. */
 int os_display_power_start(void *const *task){assert(task==(void *const *)&owner.task);return 1;}
@@ -453,8 +456,10 @@ int main(void)
 
     /* RGB565 sets the layer format 0x0a and a two-byte pitch check. */
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1&&ovl_w[0]==0xff000a02u);
-    assert(ss_display_off(0)==1);
+    /* A stop of the OS does the same as off. */
+    assert(end()==1&&!hd.on);
     check_down();
+    assert(end()==1);
 
     /* A registry client that is not a DE_SYS user holds DE_SYS: the set is refused after VO1 came up, and everything
      * is returned. */

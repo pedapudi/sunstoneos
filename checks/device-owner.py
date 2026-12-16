@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Check how a device owner (apps/os/device-owner.c) ends at a stop of the OS.
+
+A call that is running ends with its own result, the device then closes once, and later calls return -1. A service that
+no application has opened ends without touching its device. A close that fails is the owner's fault in the stop."""
+import argparse
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE_RUNS = [['--output', '{output}']]
+CHECK_INPUTS = ['apps/os/device-owner.c', 'apps/os/device-owner.h', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
+                'apps/os/os-services.h', 'checks/device-owner.c']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=False)
+    source = (ROOT / 'apps/os/device-owner.c').read_text()
+    begin, end = source.index('struct os_owner_call {'), source.index('uint32_t os_owner_rd(uintptr_t a)')
+    (args.output / 'calls.inc').write_text(source[begin:end])
+    exe = args.output.resolve() / 'device-owner'
+    subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-O1',
+                    f'-I{args.output.resolve()}', '-Iinclude', '-Iapps/os', '-Ichecks/usb-diagnostic-protocol/include',
+                    'checks/device-owner.c', 'apps/os/quiesce.c', '-o', str(exe)], cwd=ROOT, check=True)
+    for case in ('open', 'unused', 'fault'):
+        subprocess.run([str(exe), case], check=True)
+    print('PASS device-owner: a stop closes an open device once, after the call that is running')
+
+
+if __name__ == '__main__':
+    main()

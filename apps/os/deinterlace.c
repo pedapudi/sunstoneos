@@ -463,7 +463,7 @@ static void deinterlace_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    OS_OWNER_SERVE(&owner,dispatch);
+    OS_OWNER_SERVE(&owner,dispatch,close_op(NULL));
 }
 int os_deinterlace_task_privileged(void (*entry)(void *),void *context){return !context&&entry==deinterlace_task;}
 /* A memory-to-memory engine: no pins. */
@@ -472,6 +472,7 @@ int os_deinterlace_start(void)
 {
     /* The row is registered before the power service first runs; the owner's first open requests it. */
     if(!os_owner_domain_register(&di.domain,&owner,1,OWNER_ID))return 0;
+    if(!os_owner_register(&owner,OS_QUIESCE_DEINTERLACE,OS_SERVICE_DEINTERLACE))return 0;
     owner.task=os_guarded_task_create_affinity(deinterlace_task,"os-deinterlace",2048,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }

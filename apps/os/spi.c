@@ -223,6 +223,12 @@ static int close_op(void *a)
     if(p->open&&a733_spi_close(&p->spi,os_owner_now_us()+1000)!=A733_SPI_CLOSED)note(p,F_CLOSE,p->spi.state);
     return stop(p)?1:-1;
 }
+static int close_all(void)
+{
+    int ok=1;
+    for(unsigned i=0;i<PORTS;++i)if(ports[i].clock.id&&close_op(&i)!=1)ok=-1;
+    return ok;
+}
 
 /* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
  * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
@@ -240,7 +246,7 @@ static void spi_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    OS_OWNER_SERVE(&owner,dispatch);
+    OS_OWNER_SERVE(&owner,dispatch,close_all());
 }
 int os_spi_task_privileged(void (*entry)(void *),void *context){return !context&&entry==spi_task;}
 /* Every routed pin, before the pin manager exists; the service touches them only between an open and a close. */
@@ -260,6 +266,7 @@ int os_spi_pins(struct a733_pin_handoff *pins)
 }
 int os_spi_start(void)
 {
+    if(!os_owner_register(&owner,OS_QUIESCE_SPI,OS_SERVICE_SPI))return 0;
     owner.task=os_guarded_task_create_affinity(spi_task,"os-spi",2048,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }

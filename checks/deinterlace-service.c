@@ -22,7 +22,7 @@
 #include "sunstone_app.h"
 #define SUNSTONE_OS_H
 #define vTaskSuspend(t) abort()
-enum os_service { OS_SERVICE_DEINTERLACE };
+#include "../apps/os/os-services.h"
 enum os_pck_media_client { OS_PCK_DEINTERLACE = 4 };
 static int started, readied;
 static int os_service_started(enum os_service s){(void)s;return started;}
@@ -300,6 +300,9 @@ struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
 void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
 void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
+void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
+int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
+{assert(o==&owner&&who==OS_QUIESCE_DEINTERLACE&&service==OS_SERVICE_DEINTERLACE);return 1;}
 static int registered;
 int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t id)
 {assert(d==&di.domain&&o==&owner&&domain==1&&id==OWNER_ID);registered=1;return 1;}

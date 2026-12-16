@@ -468,7 +468,7 @@ static void pcie_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    OS_OWNER_SERVE(&os_pcie_owner,dispatch);
+    OS_OWNER_SERVE(&os_pcie_owner,dispatch,close_op(NULL));
 }
 int os_pcie_task_privileged(void (*entry)(void *),void *context){return !context&&entry==pcie_task;}
 /* PD22 PERST# and PD23 PCIE_PWREN_H of the FPC connector (schematic v1.2 sheets 9 and 16): the pins the port drives. */
@@ -480,6 +480,7 @@ int os_pcie_pins(struct a733_pin_handoff *pins)
 }
 int os_pcie_start(void)
 {
+    if(!os_owner_register(&os_pcie_owner,OS_QUIESCE_PCIE,OS_SERVICE_PCIE))return 0;
     os_pcie_owner.task=os_guarded_task_create_affinity(pcie_task,"os-pcie",1024,NULL,4,&owner_tcb,1);
     return os_pcie_owner.task!=NULL;
 }

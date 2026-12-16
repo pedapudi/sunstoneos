@@ -11,7 +11,7 @@
 
 #define SUNSTONE_OS_H
 #define vTaskSuspend(t) abort()
-enum os_service { OS_SERVICE_ADC };
+#include "../apps/os/os-services.h"
 static int started, readied;
 static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
@@ -117,6 +117,9 @@ struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
 void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
 void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
+void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
+int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
+{assert(o==&owner&&who==OS_QUIESCE_ADC&&service==OS_SERVICE_ADC);return 1;}
 
 int main(void)
 {
