@@ -189,6 +189,16 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
     assert(bt_security_authorized(s,gen,&owner,&secure)==0);
     event(f,HCI_EV_CMD_COMPLETE,size,sizeof(size));astep(a);
     assert(bt_security_authorized(s,gen,&owner,&secure)==1);
+    /* 7.7.23: the peer authenticates too. It gets the key in use, and the link stays authorized. */
+    event(f,0x17,bond.address,sizeof(bond.address));astep(a);
+    struct bt_hci_cp_link_key_reply held={0};
+    memcpy(held.bdaddr.val,bond.address,sizeof(bond.address));
+    memcpy(held.link_key,bond.key,sizeof(bond.key));
+    security_command(f,a,s,BT_HCI_OP_LINK_KEY_REPLY,&held,sizeof(held));
+    const uint8_t replied[]={1,0x0b,0x04,0,1,2,3,4,5,6};
+    event(f,HCI_EV_CMD_COMPLETE,replied,sizeof(replied));astep(a);
+    assert(bt_security_authorized(s,gen,&owner,&secure)==1 && !s->fatal && !s->pending);
+    assert(bt_security_bond(s,gen,&result,&restored)==1 && restored==(unsigned)use_saved);
     if(use_saved){
         /* A refresh that leaves a short key still ends it. */
         const uint8_t brief[]={1,0x08,0x14,0,0x23,0,SS_CLASSIC_LINK_KEY_BYTES-1};

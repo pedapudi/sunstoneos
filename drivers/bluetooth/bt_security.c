@@ -257,8 +257,10 @@ static int event(void *ctx,const struct bt_h4_record *r)
         bt_conn_lookup_addr_br((const bt_addr_t *)(const void *)(p+2+(e==0x36)));
     if(!c)return fault(s);
     /* No repair/rekey lifecycle is admitted in this controller lifetime.
-     * Existing key or derived proof cannot survive a replacement handshake. */
-    if(c->refusal||(e!=0x06&&c->authenticated)||(e==0x18&&c->br.link_key)){
+     * Existing key or derived proof cannot survive a replacement handshake.
+     * A Link Key Request on an authenticated link is no such handshake: the peer authenticates this side too, as one
+     * that opened the connection itself does, and the controller asks for the key in use (Core 5.4 Vol 4 Part E 7.7.23). */
+    if(c->refusal||(e!=0x06&&e!=0x17&&c->authenticated)||(e==0x18&&c->br.link_key)){
         bt_conn_unref(c);return fault(s);
     }
     if(e==0x06){if(p[2]||c->authenticated){bt_conn_unref(c);return fault(s);}c->authenticated=1;}
