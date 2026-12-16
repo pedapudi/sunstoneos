@@ -5,9 +5,9 @@
  * convert_chunk hook for a chunk that is free, so no device and no task uses it.
  *
  * Every table that maps the chunk changes together. Between the invalid entry and the new one no entry maps the
- * chunk, so write-back and non-cacheable mappings of one page never coexist, in a table or in a TLB. Cache lines are
- * cleaned and invalidated through the old mapping before any descriptor changes. The instructions sit behind umem_cpu_ops so a host
- * model can check the order. */
+ * chunk, so write-back and non-cacheable mappings of one page never coexist, in a table or in a TLB. A chunk that
+ * becomes non-cacheable has its cache lines cleaned and invalidated through the new mapping, after which no core can fill
+ * one again. The instructions sit behind umem_cpu_ops so a host model can check the order. */
 #include <stdint.h>
 
 struct umem_cpu_ops {

@@ -77,6 +77,27 @@ static uint64_t *entry_of(struct umem_policy_table *t, uint64_t chunk)
     return &t->l2[(chunk - t->base) / BLOCK];
 }
 
+/* Give the chunk's entry in every table the attribute index, break before make. */
+static void set_attribute(struct umem_el1_map *p, uint64_t chunk, uint64_t attribute)
+{
+    /* Break: clear the valid bit of every entry; the other bits stay for the make step. */
+    for (struct umem_policy_table *t = p->tables; t; t = t->next) {
+        uint64_t *e = entry_of(t, chunk);
+        if (e) SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, e, *e & ~UINT64_C(1));
+    }
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
+    SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, p->cpu.tlbi_va_all_asids)(p->cpu.ctx, chunk);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
+    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
+    /* Make: the same descriptors with the new attribute index. */
+    for (struct umem_policy_table *t = p->tables; t; t = t->next) {
+        uint64_t *e = entry_of(t, chunk);
+        if (e) SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, e, (*e & ~ATTR_MASK) | attribute | 1);
+    }
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
+    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
+}
+
 int umem_policy_convert(void *ctx, uint64_t chunk, unsigned policy)
 {
     struct umem_el1_map *p = ctx;
@@ -96,24 +117,14 @@ int umem_policy_convert(void *ctx, uint64_t chunk, unsigned policy)
         ++tables;
     }
     if (!tables) return -1;
-    /* A refusal leaves both the descriptors and the ledger's policy unchanged. */
-    if (SS_STACK_CALL(umem_cpu_ops.dc_civac, p->cpu.dc_civac)(p->cpu.ctx, chunk, BLOCK)) return -1;
-    /* Break: clear the valid bit of every entry; the other bits stay for the make step. */
-    for (struct umem_policy_table *t = p->tables; t; t = t->next) {
-        uint64_t *e = entry_of(t, chunk);
-        if (e) SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, e, *e & ~UINT64_C(1));
+    set_attribute(p, chunk, want);
+    /* Any core may fill its cache from the chunk for as long as a write-back entry maps it, so the lines are removed
+     * once none does. A chunk that becomes write-back has no line: it was cleaned here when it became non-cacheable.
+     * A refusal leaves both the descriptors and the ledger's policy unchanged. */
+    if (policy == UMEM_NC && SS_STACK_CALL(umem_cpu_ops.dc_civac, p->cpu.dc_civac)(p->cpu.ctx, chunk, BLOCK)) {
+        set_attribute(p, chunk, old);
+        return -1;
     }
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, p->cpu.tlbi_va_all_asids)(p->cpu.ctx, chunk);
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
-    /* Make: the same descriptors with the new attribute index. */
-    for (struct umem_policy_table *t = p->tables; t; t = t->next) {
-        uint64_t *e = entry_of(t, chunk);
-        if (e) SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, e, (*e & ~ATTR_MASK) | want | 1);
-    }
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
     return 0;
 }
 

@@ -220,12 +220,7 @@ class Model:
             return
         state = self.active
         assert size == 8, 'descriptor is not stored atomically as one 64-bit word'
-        if not value & 1:
-            assert len(state['cleaned']) == BLOCK // 64 and state['cache_complete'], \
-                'cache maintenance incomplete before break'
-            state['events'].append('break')
-        else:
-            state['events'].append('make')
+        state['events'].append('make' if value & 1 else 'break')
         # CPU writes are observed before memory changes. Publish the modeled
         # table word for the speculation check after this instruction.
         u.mem_write(address, value.to_bytes(size, 'little'))
@@ -251,6 +246,9 @@ class Model:
             assert not self.table_dirty, 'conversion returns before descriptor cache cleaning completes'
             self.active['status'] = signed(u.reg_read(UC_ARM64_REG_X0))
             self.active['after'] = self.entries(self.active['chunk'])
+            assert self.active['status'] or not self.active['policy'] or \
+                len(self.active['cleaned']) == BLOCK // 64 and self.active['cache_complete'], \
+                'a non-cacheable chunk keeps cache lines'
             for hook, extent in self.active.pop('hooks'):
                 u.hook_del(hook)
                 self.watched.remove(extent)
@@ -321,7 +319,8 @@ class Model:
             if self.active is not None:
                 assert args[0] == 'civac', 'conversion must clean and invalidate, not discard dirty lines'
                 state = self.active
-                assert not state['events'], 'cache maintenance follows a descriptor edit or TLB operation'
+                assert state['events'] == changed(len(state['before'])), \
+                    'cache maintenance runs while a core can still fill a line through the old mapping'
                 assert state['chunk'] <= va < state['chunk'] + BLOCK and not va & 63, 'cache operation misses its chunk'
                 assert self.translate(self.root, va), 'cache maintenance uses an invalid translation'
                 if self.variant != 'omit-cache':
@@ -346,7 +345,7 @@ class Model:
                 self.table_clean_pending.clear()
             if self.active is not None:
                 state = self.active
-                if op.mnemonic == 'dsb' and args[0] == 'sy' and not state['events']:
+                if op.mnemonic == 'dsb' and args[0] == 'sy':
                     if len(state['cleaned']) == BLOCK // 64:
                         state['cache_complete'] = True
                 else:
@@ -402,13 +401,19 @@ def signed(value):
     return value - (1 << 32) if value & (1 << 31) else value
 
 
+def changed(entries):
+    """The steps that give a chunk's entries another attribute."""
+    return ['break'] * entries + ['dsb:ish', 'tlbi', 'dsb:ish', 'isb'] + ['make'] * entries + ['dsb:ish', 'isb']
+
+
 def check_conversion(model, expected_policy, count=1):
     assert len(model.conversions) == count
     state = model.conversions[-1]
     assert state['status'] == 0 and state['policy'] == expected_policy
-    assert len(state['cleaned']) == BLOCK // 64 and state['cache_complete']
+    # Only a chunk that becomes non-cacheable can have cache lines.
+    assert len(state['cleaned']) == (BLOCK // 64 if expected_policy else 0) and state['cache_complete'] == bool(expected_policy)
     entries = len(state['before'])
-    expected = ['break'] * entries + ['dsb:ish', 'tlbi', 'dsb:ish', 'isb'] + ['make'] * entries + ['dsb:ish', 'isb']
+    expected = changed(entries)
     assert state['events'] == expected, (state['events'], expected)
     expected_cleans = 2 * entries if model.uncached_walk else 0
     assert len(state['table_cleans']) == expected_cleans and not model.table_dirty
@@ -450,11 +455,11 @@ def run_case(name, image):
         model.bootstrap()
         model.cache_stride = False
         free_before = model.read(model.ledger + model.field('umem', 'free_bytes'))
-        operations = model.operations.copy()
         pointer = model.call('os_owner_memory_below', 4096, BLOCK, 1, 1 << 32)
-        assert pointer == 0 and len(model.conversions) == 1 and model.operations == operations
+        assert pointer == 0 and len(model.conversions) == 1
         state = model.conversions[0]
-        assert state['status'] == -1 and state['before'] == state['after'] and not state['cleaned'] and not state['events']
+        assert state['status'] == -1 and state['before'] == state['after'] and not state['cleaned']
+        assert state['events'] == 2 * changed(len(state['before']))
         assert model.policy_byte(state['chunk']) == 0
         assert model.read(model.ledger + model.field('umem', 'free_bytes')) == free_before
         return dict(status=state['status'], unchanged_policy=0, unchanged_descriptors=True)
@@ -471,7 +476,7 @@ def run_case(name, image):
         if name == 'omit-table-clean':
             assert model.uncached_walk, 'table-clean omission requires an uncached-walk image'
         model.bootstrap()
-        reason = {'omit-cache': 'cache maintenance incomplete before break',
+        reason = {'omit-cache': 'a non-cacheable chunk keeps cache lines',
                   'omit-tlbi': 'cached translation survives make',
                   'omit-table-clean': 'descriptor stores reach a barrier without cache cleaning'}[name]
         return harness.refused(lambda: model.call('os_owner_memory_below', 4096, BLOCK, 1, 1 << 32), reason, AssertionError)

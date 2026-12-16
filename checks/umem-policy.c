@@ -53,7 +53,7 @@ static uint64_t watched;                                  /* the chunk under con
 static unsigned mismatches, ops_seen;
 static char sequence[256];
 static unsigned sequence_length;
-static int civac_fails, skip_tlbi;
+static int civac_fails, skip_tlbi, line_held;             /* line_held: some cache holds a line of the chunk */
 
 static void note(char c) { if (sequence_length < sizeof sequence - 1) sequence[sequence_length++] = c; }
 
@@ -72,11 +72,12 @@ static void audit(void)
     for (unsigned a = 0; a < 8; ++a) kinds += seen[a];
     if (kinds > 1) ++mismatches;
 }
-/* The cores touch the chunk between instructions and fill the TLBs. */
+/* The cores touch the chunk between instructions: they fill the TLBs, and the caches through a write-back mapping. */
 static void speculate(void)
 {
     if (!watched) return;
-    for (unsigned r = 0; r < 3; ++r) translate(r, watched + (uint64_t)(ops_seen % 16) * 4096);
+    for (unsigned r = 0; r < 3; ++r)
+        if (ATTR(translate(r, watched + (uint64_t)(ops_seen % 16) * 4096)) == 1) line_held = 1;
     ++ops_seen;
     audit();
 }
@@ -100,10 +101,10 @@ static int op_civac(void *c, uint64_t va, uint64_t bytes)
 {
     (void)c;
     note('v');
-    CHECK(sequence_length == 1, "cache maintenance precedes every table edit", sequence_length, 0);
     /* Cache maintenance by VA needs a valid translation in the executing core's root (the kernel's), page by page
      * through the 2 MiB block. */
     for (uint64_t a = va; a < va + bytes; a += BLOCK) CHECK(translate(0, a) != 0, "DC CIVAC through an unmapped address", a, 0);
+    if (!civac_fails) line_held = 0;
     speculate();
     return civac_fails ? -1 : 0;
 }
@@ -161,7 +162,8 @@ static void case_slot1(void)
     CHECK(convert(chunk, UMEM_NC) == 0, "convert to NC", 0, 0);
     CHECK(mismatches == 0, "no mismatched alias at any instruction", mismatches, 0);
     printf("  sequence %s\n", sequence);
-    CHECK(strcmp(sequence, "vBBBdtdiMMMdi") == 0, "clean-before-break and break-before-make order", 0, 0);
+    CHECK(strcmp(sequence, "BBBdtdiMMMdiv") == 0, "break-before-make, then the clean", 0, 0);
+    CHECK(!line_held, "no cache holds a line of a non-cacheable chunk", 0, 0);
     for (unsigned r = 0; r < 3; ++r) CHECK(ATTR(walk(r, chunk)) == 2, "NC in every root", r, 0);
     for (unsigned r = 0; r < 3; ++r) CHECK(ATTR(translate(r, chunk)) == 2, "NC in every TLB", r, 0);
     CHECK((private_l2[0][128] & ~(UINT64_C(7) << 2)) == (before_a & ~(UINT64_C(7) << 2)), "only the attribute changes", private_l2[0][128], before_a);
@@ -173,6 +175,7 @@ static void case_slot1(void)
     CHECK(mismatches == 0, "no mismatched alias", mismatches, 0);
     /* And back. */
     CHECK(convert(chunk, UMEM_WB) == 0 && mismatches == 0, "convert back", mismatches, 0);
+    CHECK(strcmp(sequence, "BBBdtdiMMMdi") == 0, "no clean: no cache can hold a line", 0, 0);
     for (unsigned r = 0; r < 3; ++r) CHECK(ATTR(translate(r, chunk)) == 1, "write-back again", r, 0);
     CHECK(convert(chunk, UMEM_WB) == -1, "no change is refused", 0, 0);
 }

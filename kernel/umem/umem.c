@@ -328,7 +328,7 @@ static int chunk_index(const struct umem *u, uint64_t addr, uint64_t *index)
 
 /* Make every chunk of [lo, hi) carry `policy`. Each chunk that differs must lie in a free extent.
  *
- * The conversion of a chunk is 32,768 cache operations and a broadcast translation invalidate (umem_policy_convert), far
+ * The conversion of a chunk is up to 32,768 cache operations and a broadcast translation invalidate (umem_policy_convert), far
  * longer than the kernel's masking budget, and it needs nothing of the ledger: the chunk is free, so no device and no task
  * uses it, and once it is carved out of the free lists no other request can reach it. So the chunks are claimed under the
  * lock, converted with the lock released, and filed again under the lock. The caller must hold the ledger's lock once and no
