@@ -167,6 +167,16 @@ if not args.artifacts:
     assert 'PASS a joined sequence' in done.stdout, done.stdout[-800:]
     print('sequence:', done.stdout.strip().splitlines()[-1])
 
+# Case 33 with a stop while the application's queue is open and has a job in the NPU: the queue gives the device back to the
+# parked service worker, which then closes it.
+if not args.artifacts:
+    done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=3000,
+                          env={**environment(), 'REGISTER_LATER': '6', 'REGISTER_MODEL': str(relu), 'NPU_BOUNDS': '6,262144,262144',
+                               'QUEUE_STOP': '1'})
+    (out / 'case33-stop.log').write_text(done.stdout + done.stderr)
+    assert done.returncode == 0 and 'PASS a stop ends the job' in done.stdout, ('case 33 with a stop', done.stdout[-800:], done.stderr[-2500:])
+    print(done.stdout.strip().splitlines()[-1])
+
 # Case 33 with copies: the first ten graphs, then a second registration of each (npu_runtime_model.shares, a copy entry of
 # the graph index). Each copy must read its original's coefficients in the original's slot, map none of its own, and copy
 # none when it loads; a copy of itself, of a missing, later or copied entry, or of another graph is refused.

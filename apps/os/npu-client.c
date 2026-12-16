@@ -156,8 +156,9 @@ void os_npu_client_task(void *unused)
              * gate is read again before the sleep. A STOP after this reading leaves its notification for the wait. */
             if(!os_npu_stopping()&&os_npu_wait()!=1)RETAIN(0x606);
         }
-        if(queued)os_npu_queue_sdk_fail();
+        if(queued&&os_npu_queue_sdk_end()!=1)RETAIN(0x60e);
         ss_npu_service_fail();
+        if(queued&&os_npu_queue_sdk_closed())goto wait_stop;
         if(!os_npu_stopped())goto close;
         goto done;
     }

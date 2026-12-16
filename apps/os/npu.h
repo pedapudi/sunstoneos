@@ -103,6 +103,7 @@ int os_npu_queue_prepare(struct npu_runtime *);
 int os_npu_queue_sdk_step(void);
 int os_npu_queue_sdk_closed(void);
 void os_npu_queue_sdk_fail(void);
+int os_npu_queue_sdk_end(void);
 int ss_npu_queue_svc(void);
 void os_npu_irq(void);
 int os_npu_irq_bind(struct npu_runtime *);

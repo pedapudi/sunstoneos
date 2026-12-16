@@ -354,7 +354,8 @@ static void progress(void *unused,BaseType_t *woken)
             t->cycles+=direct.traffic[2];t->idle_cycles+=direct.traffic[3];
             direct.traffic_ready=0;
         }
-        (void)ss_npu_queue_service_progress(&ring,1,1);
+        /* A ring that takes no completion has failed or is ending: its owner may wait for this job (os_npu_queue_sdk_end). */
+        if(ss_npu_queue_service_progress(&ring,1,1)!=1)vTaskNotifyGiveFromISR(direct.task,woken);
     }
     irq_woken=NULL;
 }
@@ -384,4 +385,18 @@ void os_npu_queue_sdk_fail(void)
     ss_npu_queue_service_fail(&ring,0);
     /* The stop that follows reaches NPU registers outside a job: the clocks run first. */
     if(opened&&!closed)(void)npu_runtime_queue_ungate(&direct);
+}
+/* The owner task, at a stop. While the queue has the NPU the service's worker is parked and answers no request, so the queue
+ * gives the device back first: the ring takes no more work, the job the NPU holds ends (the stop's cutoff bounds the wait)
+ * and the queue closes as its application would have closed it. 1 closed, or never opened; -1 failure. */
+int os_npu_queue_sdk_end(void)
+{
+    os_npu_queue_sdk_fail();
+    if(!opened||closed)return 1;
+    int done=1;
+    while(ring.consuming&&!(done=npu_queue_fence_status(&direct.queue,hardware_fence)))
+        if(os_npu_progress()!=1||os_npu_wait()!=1)return -1;
+    if(done!=1||(ring.consuming&&finish(NULL,ring.consuming)!=1))return -1;
+    ring.consuming=0;
+    return close_queue(NULL);
 }

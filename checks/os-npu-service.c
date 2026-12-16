@@ -499,8 +499,10 @@ static int fake_validate(void *context, const struct a733_npu_command *c)
 {
     return npu_runtime_command_admitted(((struct npu_runtime_queue *)context)->runtime, c);
 }
-static int fake_start(void *context, const struct a733_npu_command *c, uint64_t t) { (void)context; (void)c; (void)t; return 0; }
-static int fake_complete(void *context) { (void)context; return 0; }
+static unsigned queue_stop, queue_jobs;       /* QUEUE_STOP: the stop of an open queue that has a job in the NPU */
+static int fake_start(void *context, const struct a733_npu_command *c, uint64_t t)
+{ (void)context; (void)c; (void)t; queue_jobs += queue_stop; return (int)queue_stop; }
+static int fake_complete(void *context) { (void)context; return (int)queue_stop; }
 static void fake_notify(void *context) { (void)context; }
 int npu_runtime_queue_claim(struct npu_runtime_queue *q, struct npu_runtime *rt)
 {
@@ -511,10 +513,25 @@ int npu_runtime_queue_claim(struct npu_runtime_queue *q, struct npu_runtime *rt)
     const struct npu_queue_ops ops = {fake_validate, fake_start, fake_complete, fake_notify};
     q->runtime = rt;
     if (!npu_queue_init(&q->queue, &ops, q)) return 0;
+    /* The worker hands the device over and parks until the queue returns it. */
+    q->task = xTaskGetCurrentTaskHandle();
+    rt->service.direct_owner = q->task;
+    rt->service.direct_request = &q->direct;
+    xTaskNotifyGive(rt->service.worker);
+    while (!atomic_load(&rt->service.direct_ready)) (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
+    if (atomic_load(&rt->service.direct_ready) != 1) return 0;
     q->claimed = 1;
     return 1;
 }
-int npu_runtime_queue_return(struct npu_runtime_queue *q) { q->claimed = 0; return 1; }
+int npu_runtime_queue_return(struct npu_runtime_queue *q)
+{
+    struct npu_service *s = &q->runtime->service;
+    if (!npu_queue_idle(&q->queue) || !npu_queue_retire(&q->queue)) return -1;
+    s->direct = NULL; s->direct_owner = NULL; atomic_store(&s->direct_ready, 0);
+    q->claimed = 0;
+    xTaskNotifyGive(s->worker);
+    return 1;
+}
 /* The open path starts the idle clock gate's owner after the claim, gating enabled (checks/npu-idle-queue.py covers the
  * owner and the gate). */
 int npu_runtime_queue_power_start(struct npu_runtime_queue *q, const struct npu_runtime_queue_power_config *c)
@@ -628,6 +645,18 @@ static void check_shared(void)
  * n slots and n graphs of graph_bytes and tensor_bytes (NPU_BOUNDS), and the owner registers catalogue model REGISTER_MODEL n
  * times before the open, as an application that carries its graphs does (apps/npu-graphs). One more is refused as full. */
 static unsigned register_later, register_model, queue_registered;
+/* The NPU's completion interrupt of the job in flight when the stop began. */
+static void queue_completion(void *argument)
+{
+    struct npu_runtime_queue *q = argument;
+    vTaskDelay(pdMS_TO_TICKS(20));
+    BaseType_t woken = pdFALSE;
+    taskENTER_CRITICAL();
+    npu_queue_irq(&q->queue);
+    SS_STACK_CALL(npu_queue_events.progress_from_isr, q->progress_from_isr)(q->progress_cookie, &woken);
+    taskEXIT_CRITICAL();
+    vTaskSuspend(NULL);
+}
 static void queue_client(void *unused)
 {
     (void)unused;
@@ -704,6 +733,24 @@ static void queue_client(void *unused)
     queue_handles = q->handles;
     if (share_copies) check_shared();
     if (getenv("NPU_SEQUENCES")) check_sequence(q);
+    if (queue_stop) {
+        /* The application was stopped with one job in the NPU and another published. */
+        struct ss_npu_fence fence;
+        assert(ss_npu_queue_submit(q, 1, (struct ss_npu_fence){0}, 1000000, &fence) == 1);
+        assert(ss_npu_queue_submit(q, 1, (struct ss_npu_fence){0}, 1000000, &fence) == 1 && queue_jobs == 1);
+        struct npu_runtime_queue *const d = (struct npu_runtime_queue *)((uint8_t *)npu.device->runtime.service.direct - offsetof(struct npu_runtime_queue, direct));
+        assert(xTaskCreate(queue_completion, "npu-irq", 4096, d, 5, NULL) == pdPASS);
+        os_npu_thermal(0, 1, 0, host_time_us() + 2000000, OS_NPU_STOP_QUEUES);
+        const int ended = os_npu_queue_sdk_end();
+        printf("queue stop: ended %d, jobs started %u, failures %u, site %#x value %#x\n", ended, queue_jobs, board_failures, first_site, first_value);
+        fflush(stdout);
+        assert(ended == 1 && os_npu_queue_sdk_closed() && queue_jobs == 1);
+        while (!os_npu_stopped()) { assert(os_npu_progress() == 1); (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25)); }
+        assert(!board_failures && !first_site);
+        puts("PASS a stop ends the job of an open queue, starts no other, and closes the NPU");
+        fflush(stdout);
+        _exit(0);
+    }
     for (unsigned h = 0; h < q->handles; ++h) if (q->handle[h].inputs >= 12) queue_wide_inputs = q->handle[h].inputs;
     for (unsigned spin = 0; spin < 100000; ++spin) {
         const int r = ss_npu_queue_close(q);
@@ -1150,6 +1197,7 @@ int main(int argc, char **argv)
     /* Case 28: the 31 slots of the command mask. Case 30: one slot for each catalogue model, each sized by its own graph
      * (the queue image's layout); environment UNIFORM sizes every slot for the largest graph, to compare the totals. */
     /* NPU_SLOTS sets the slot count of case 30, as an application's declaration does. */
+    queue_stop = getenv("QUEUE_STOP") != NULL;
     if (mode == 33 && getenv("REGISTER_LATER")) {
         register_later = (unsigned)atoi(getenv("REGISTER_LATER"));
         register_model = getenv("REGISTER_MODEL") ? (unsigned)atoi(getenv("REGISTER_MODEL")) : 0;

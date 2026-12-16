@@ -10,3 +10,4 @@ int os_npu_queue_tables(struct npu_runtime *rt){(void)rt;NPU_QUEUE_UNLINKED();}
 int os_npu_queue_sdk_step(void){NPU_QUEUE_UNLINKED();}
 int os_npu_queue_sdk_closed(void){NPU_QUEUE_UNLINKED();}
 void os_npu_queue_sdk_fail(void){NPU_QUEUE_UNLINKED();}
+int os_npu_queue_sdk_end(void){NPU_QUEUE_UNLINKED();}
