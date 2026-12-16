@@ -15,7 +15,7 @@ def main():
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--clang',default='/usr/bin/clang-21')
     p.add_argument('--lld',default='/home/sunil/.cache/sunstoneos/host/usr/bin/ld.lld-21')
-    a=p.parse_args();a.output.mkdir(exist_ok=False)
+    a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
     image=a.output/'native-access.elf'
     command=[a.clang,'--target=aarch64-none-elf','-O2','-g','-ffunction-sections','-fdata-sections',
         '-I'+str(ROOT/'include'),'-nostdlib','-fuse-ld='+a.lld,'-Wl,--gc-sections',
