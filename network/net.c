@@ -325,7 +325,7 @@ void net_link_down(struct net *n, uint64_t now)
                 s->k.status |= SS_ST_ERROR | ((uint32_t)STCP_ERR_LINK_LOST << SS_ST_ERROR_SHIFT);
             flow_remove(s);
             if (s->c)
-                stcp_abort(s->c);
+                stcp_drop(s->c, STCP_ERR_LINK_LOST);
             mark_dirty(s);
         } else if (s->kind == SK_UDP) {
             s->udp_tx.offset = 0;

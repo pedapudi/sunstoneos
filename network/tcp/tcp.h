@@ -105,6 +105,7 @@ void stcp_listener_close(struct stcp_listener *l);
 void stcp_set_cc(struct stcp_conn *c, enum stcp_cc cc);   /* Before any data is sent. */
 void stcp_shutdown(struct stcp_conn *c);                   /* Send a FIN after the data in the TX ring. */
 void stcp_abort(struct stcp_conn *c);                      /* Send a RST and close at once. */
+void stcp_drop(struct stcp_conn *c, enum stcp_error e);    /* Close at once and send nothing: the link is gone. */
 void stcp_release(struct stcp_conn *c);                    /* The owner's last use: freed once closed. */
 void stcp_set_context(struct stcp_conn *c, void *context);  /* The caller's pointer for this connection. */
 void *stcp_context(const struct stcp_conn *c);

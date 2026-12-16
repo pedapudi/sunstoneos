@@ -577,6 +577,15 @@ void stcp_abort(struct stcp_conn *c)
     }
 }
 
+void stcp_drop(struct stcp_conn *c, enum stcp_error error)
+{
+    stcp_close_with(c, error);
+    c->rst_needed = false;
+    unpend(c);
+    if (c->released)
+        conn_free(c);
+}
+
 void stcp_set_context(struct stcp_conn *c, void *context) { c->context = context; }
 void *stcp_context(const struct stcp_conn *c) { return c->context; }
 
