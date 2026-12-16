@@ -440,8 +440,14 @@ void os_usb_service_write_complete(uint64_t sequence,int status,size_t actual)
     if(atomic_load_explicit(&tx.state,memory_order_acquire)!=2||atomic_load_explicit(&tx.sequence,memory_order_relaxed)!=sequence||actual>tx.bytes)return;
     tx.status=status==1||status==2?status:-1;tx.actual=actual;atomic_store_explicit(&tx.state,3,memory_order_release);changed();
 }
+/* The application's requests end with it: a device may NAK a pending one for ever, and nobody is left to cancel it. */
 void os_usb_service_retire(void)
-{atomic_store_explicit(&retiring,1,memory_order_release);wake();}
+{
+    atomic_store_explicit(&retiring,1,memory_order_release);
+    (void)request_cancel(atomic_load_explicit(&tx.sequence,memory_order_relaxed),&tx.state,&tx.sequence,&tx.cancel);
+    (void)request_cancel(atomic_load_explicit(&config.sequence,memory_order_relaxed),&config.state,&config.sequence,&config.cancel);
+    wake();
+}
 /* The host calls this only after Disable Slot completions and HCHalted prove
  * that an aborted transfer has no DMA writer. The following dispatch releases
  * borrowed pages through the ordinary class callbacks. */

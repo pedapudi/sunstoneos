@@ -311,7 +311,10 @@ int main(void)
     value.token=9;assert(os_usb_service_serial(&value)==1);assert(ss_usb_serial_acquire(&out)==1);
     assert(ss_usb_serial_write(13,out.data,out.bytes)==1);os_usb_service_dispatch();
     assert(ss_usb_serial_configure(9,&line)==1);
+    /* The device may take this write never, and its caller asks for nothing more: the finish itself cancels it. */
+    const unsigned cancels_before=write_cancels;
     os_usb_service_retire();os_usb_service_dispatch();assert(!os_usb_service_idle()&&serial_releases==2);
+    assert(write_cancels==cancels_before+1);
     /* A failed host never publishes its drain; it is contained, so the finish counts it idle even with this transmit. */
     host_failed=1;assert(os_usb_service_idle());host_failed=0;assert(!os_usb_service_idle());
     assert(configurations==1&&ss_usb_serial_config_result(9)==-1);
