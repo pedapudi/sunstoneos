@@ -700,6 +700,21 @@ static long file_call(struct ssh_file_request *r, bool settings)
 long os_storage_file_call(struct ssh_file_request *r) { return file_call(r, false); }
 long os_storage_settings_file_call(struct ssh_file_request *r) { return file_call(r, true); }
 
+_Static_assert(SS_CARD_NETWORK_BYTES == OS_WIFI_CARD_BYTES, "the installer copies a whole network file");
+int ss_card_network(uint8_t record[SS_CARD_NETWORK_BYTES])
+{
+    if (os_boot()->boot_source != A733_BOOT_SOURCE_BENCH) return -EBUSY;
+    const long fd = os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_OPEN, .path = SS_CARD_NETWORK_PATH,
+        .flags = SSH_FS_READ});
+    if (fd < 0) return fd == -ENOENT ? 0 : (int)fd;
+    const long got = os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_READ, .fd = (int)fd,
+        .data = record, .bytes = SS_CARD_NETWORK_BYTES});
+    (void)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
+    if (got == SS_CARD_NETWORK_BYTES && os_wifi_record_valid(record)) return 1;
+    wipe(record, SS_CARD_NETWORK_BYTES);
+    return got < 0 ? (int)got : -EINVAL;
+}
+
 static const struct ssh_file_ops async = { NULL, submit, poll, cancel, abandon };
 const struct ssh_file_ops *os_storage_file_queue(void)
 {

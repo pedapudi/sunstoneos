@@ -5,7 +5,8 @@
  * does not allow fails as the controller refuses it (the model also stops with status 4, so a refused write cannot pass
  * unnoticed). The input is read from a host file as /input/install. ss_finish writes the result to RESULT and exits 0.
  * With CUT=N the N-th write command writes the first half of its sectors and the process exits with 77: a reset in the
- * middle of a write. Usage:
+ * middle of a write. With NETWORK=FILE the bench volume holds that file as the run's Wi-Fi network; once the installer has
+ * finished, no buffer it had may hold the first or last half of the file's key, or the start of its password. Usage:
  *   card-install IMAGE INPUT RESULT */
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
@@ -23,6 +24,8 @@ static int image_fd, input_fd = -1;
 static uint64_t card_sectors, writes;
 static long cut;
 static const char *input_path, *result_path;
+static struct { uint8_t *base; uint64_t bytes; } regions[8];
+static unsigned region_count;
 static const uint32_t cid[4] = {0x27504853u, 0x44333247u, 0x12000002u, 0x9d014c47u};
 static struct a733_storage_bounds bounds;
 /* Two blobs, as apps/os/large_sd.c hw_fence_renew keeps them: the bounds object refuses a bound blob that changes. */
@@ -32,8 +35,26 @@ static int opened, window_open;
 
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 void ss_progress(void) {}
+static uint8_t given[SS_CARD_NETWORK_BYTES];
+int ss_card_network(uint8_t record[SS_CARD_NETWORK_BYTES])
+{
+    const char *path = getenv("NETWORK");
+    if (!path) return 0;
+    if (pread(open(path, O_RDONLY), given, sizeof given, 0) != (ssize_t)sizeof given) exit(7);
+    memcpy(record, given, sizeof given);
+    return 1;
+}
+static void no_key_left(void)
+{
+    if (!getenv("NETWORK")) return;
+    for (unsigned i = 0; i < region_count; ++i)
+        for (unsigned k = 64; k <= 96; k += 16)
+            if (memmem(regions[i].base, regions[i].bytes, given + k, 16)) { fprintf(stderr, "region %u holds the key\n", i); exit(8); }
+    if (memmem(&r, sizeof r, given + 64, 16) || memmem(network, sizeof network, given + 64, 16)) exit(8);
+}
 void ss_finish(const void *res, size_t bytes)
 {
+    no_key_left();
     FILE *f = fopen(result_path, "wb");
     if (!f || fwrite(res, 1, bytes, f) != bytes) exit(5);
     fclose(f);
@@ -47,6 +68,9 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
     *base = aligned_alloc(2u << 20, rounded);
     if (!*base) return SS_MEMORY_NO_SPACE;
     memset(*base, 0, rounded);
+    if (region_count == 8) exit(9);
+    regions[region_count].base = *base;
+    regions[region_count++].bytes = rounded;
     return SS_MEMORY_OK;
 }
 int ss_file_stat(const char *path, uint64_t *size, int *directory)

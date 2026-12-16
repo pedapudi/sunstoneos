@@ -16,6 +16,7 @@ The cases:
 - a reset at every write command of the install (the command writes half its sectors): the card then holds, at each boot
   target, the previous header, a zero header or the complete new target, a new monitor package only after a complete new
   slot, and an unchanged first stage and partition table; running the installer again completes the install;
+- a run with a Wi-Fi network (--wifi) also installs that file, reports no digest of it and leaves its key in no buffer;
 - a card that changed since the plan is refused before any write;
 - an input that names the first stage or a payload past the floor is refused by the fence's window and writes nothing;
 - the host command refuses the board's private settings and a card image other than the plan's.
@@ -163,12 +164,13 @@ class Model:
         assert r.returncode == 0, r.stderr
         self.work = work
 
-    def run(self, card, data, cut=None):
+    def run(self, card, data, cut=None, network=None):
         """(exit code, decoded result or None, write commands)."""
         result = self.work / 'result.bin'
         if result.exists():
             os.replace(result, self.work / 'result.previous')
-        env = dict(harness.environment(), **({'CUT': str(cut)} if cut else {}))
+        env = dict(harness.environment(), **({'CUT': str(cut)} if cut else {}),
+                   **({'NETWORK': str(network)} if network else {}))
         r = subprocess.run([str(self.binary), str(card), str(data), str(result)], capture_output=True, text=True, env=env)
         writes = [int(line.split()[1]) for line in r.stderr.splitlines() if line.startswith('writes ')]
         assert r.returncode in (0, 77), r.stdout + r.stderr
@@ -263,6 +265,21 @@ def main():
     assert all(r['done'] == 'already on the card' for r in result['records']), result['records']
     assert sectors(again, 0, CARD) == sectors(installed, 0, CARD)
     passed('a-second-run-finds-everything-in-place-and-writes-nothing')
+
+    # The run's Wi-Fi network, beside the input's records: an invented one, installed on a card that holds the rest.
+    credential = module('install_wifi', 'tools/wifi-credential.py')
+    record = credential.card_file({'ssid': 'check network', 'pmk': hashlib.sha256(b'an invented key').digest(), 'password': 'an invented passphrase'})
+    network = work / 'network'
+    network.write_bytes(record)
+    card = copy(installed, work / 'network.img')
+    code, result, _ = model.run(card, install, network=network)
+    assert code == 0 and result['status'] == 'ok', result
+    assert result['records'][-1] == {'kind': 'wifi network', 'target': None, 'done': 'written', 'recoveries': 0, 'bytes': 260,
+                                     'first_sector': None, 'sha256': None}, result['records'][-1]
+    assert all(r['done'] == 'already on the card' for r in result['records'][:-1]), result['records']
+    assert sectors(card, FLOOR, PARTITION).count(record) == 1      # read back by its path in the installer
+    fsck(card, work)
+    passed('a-run-with-a-wifi-network-installs-it-reports-no-digest-and-leaves-its-key-in-no-buffer')
 
     # A reset at each write command. The header sectors and what each may hold.
     old = {at: sectors(before, at, 1) for at in (8192, MONITOR)}

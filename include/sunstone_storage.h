@@ -70,6 +70,12 @@ int ss_card_open(void *region, size_t bytes, struct fwr_device *device);
 int ss_card_boot_begin(unsigned target, uint64_t first, uint64_t sectors);
 int ss_card_boot_write(uint64_t sector, uint32_t count, const void *data);
 int ss_card_boot_end(void);
+/* The Wi-Fi network of a bench run with --wifi (docs/wifi-credentials.md), for the installer to write to the card as it
+ * stands: 1 with the network file in record, 0 when the run has none, or a negative errno; -EBUSY on a card boot. The
+ * record holds a secret. The caller wipes it and every buffer it passes through, and reports nothing derived from it. */
+#define SS_CARD_NETWORK_PATH "/sunstone/wifi/network"
+#define SS_CARD_NETWORK_BYTES 260u
+int ss_card_network(uint8_t record[SS_CARD_NETWORK_BYTES]);
 
 /* CPU time of the SD owner task: wall time since the first call, time spent asleep (waiting for the interrupt, a timer or
  * a request), and the number of wakes. Busy time is the difference; preemption by other tasks counts as busy. */

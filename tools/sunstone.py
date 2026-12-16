@@ -4,7 +4,6 @@ import argparse
 import contextlib
 from contextlib import contextmanager
 import fcntl
-import hashlib
 from importlib.util import find_spec
 import json
 import math
@@ -15,7 +14,6 @@ import sys
 import tempfile
 
 import dnssd
-from storage_bounds import encode_scratch, scratch_cards
 from sunstone_ssh import CACHE, QUEUE, Entry, KEY_TYPE, SSHError, WAIT_SECONDS, decode_key, ssh_command
 
 
@@ -134,24 +132,7 @@ def submit(image, args, authorized, seconds):
     # The image reads them as /input/authorized_keys and /input/mode on the bench volume.
     inputs = ['--input', f'authorized_keys={keys}', '--input', f'mode={mode}']
     plan = [str(image), '--kind', 'cpu-return', '--port', args.port, '--reference', REFERENCE,
-            '--run-seconds', str(run_s), '--decode-application', '--radio-stage-limit', '8']
-    if args.wifi:
-        plan.extend(('--wifi', args.wifi))
-    if args.scratch_card:
-        cards = [(cid, record['partition']) for cid, record in scratch_cards().items()
-                 if record.get('port') == args.port]
-        if len(cards) != 1:
-            raise SSHError('The selected port needs exactly one registered scratch card.')
-        cid, partition = cards[0]
-        bounds = work / 'bounds'
-        bounds.write_bytes(encode_scratch(tuple(partition), cid))
-        desc = work / 'image.board.json'
-        with image.open('rb') as elf:
-            digest = hashlib.file_digest(elf, 'sha256').hexdigest()
-        desc.write_text(json.dumps({'image_sha256': digest,
-                                   'storage_scratch': {'card_cid': cid, 'partition': partition}}) + '\n')
-        inputs = ['--input', f'bounds={bounds}', *inputs]
-        plan.extend(('--storage-write', '--approved-by', 'coordinator', '--descriptor', str(desc)))
+            '--run-seconds', str(run_s), '--decode-application', '--radio-stage-limit', '8', '--wifi', args.wifi]
     plan.extend(map(str, inputs))
     run(tool('board.py', 'check', *plan, '--state', args.state or last_capture(args.port),
              '--evidence', work / 'check'), 'Checking board admission', output=subprocess.DEVNULL)
@@ -173,8 +154,8 @@ def submit(image, args, authorized, seconds):
 
 
 def ssh(args):
-    if not args.wifi and not args.scratch_card:
-        raise SSHError('Pass --wifi with the runner profile or use an approved scratch card.')
+    if not args.wifi:
+        raise SSHError('Pass --wifi with the runner profile.')
     private = args.key.expanduser().absolute()
     if private.suffix == '.pub':
         private = private.with_suffix('')
@@ -244,8 +225,6 @@ def main(argv=None):
                        help='how long to wait for the queued run to advertise SSH (default %(default)s)')
     login.add_argument('--wifi', default=os.environ.get('SUNSTONE_WIFI_PROFILE'),
                        help='runner Wi-Fi profile (default from SUNSTONE_WIFI_PROFILE)')
-    login.add_argument('--scratch-card', action='store_true',
-                       help='enable settings on the approved scratch card for this port')
     login.add_argument('--tty', action='store_true', help='force a terminal even when stdin is a pipe')
     login.add_argument('--hypothesis', type=Path, help='append an experiment prediction to the queue record')
     login.add_argument('--image', type=Path, help='use a built returning ssh-shell ELF')

@@ -362,9 +362,10 @@ For `apps/all-services` the inputs are `input/config`, `input/models`,
 `input/vectors`, `input/hfp-peer` and `input/lan-peer`
 ([all-services](../apps/all-services/README.md)).
 
-On the bench nobody can remove a card. The board's own `wifi` command writes
-a credential file on a running board, and a bench run of `apps/card-install`
-writes the other files ([On the bench](#on-the-bench)).
+On the bench nobody can remove a card. A bench run of `apps/card-install`
+writes the card's files, and the Wi-Fi network of a run with `--wifi`
+([On the bench](#on-the-bench)). The shell's own `wifi` command writes a
+credential file on a board that booted from its card.
 
 ## The OS writes only the FAT32 partition and an opened slot
 
@@ -431,7 +432,11 @@ a slot plan and the card's files into one input, which a bench run of
 --storage-write --approved-by coordinator`). The plan's boot0 write is left
 out: the OS never writes the first stage, whose gate returns a failed boot to
 FEL. The command refuses the board's private settings (`sunstone/wifi`,
-`sunstone/bt`, `sunstone/ssh`) and a card image other than the plan's.
+`sunstone/bt`, `sunstone/ssh`) and a card image other than the plan's, because
+the input is kept with the run's evidence. Submit the run with `--wifi NAME`
+to install that network: the runner writes its credential from memory, and the
+application copies it to the card as `/sunstone/wifi/network`, reports that it
+was written without a digest, and wipes its buffers.
 
 The application checks every target against the plan before it writes: a
 header must hold the plan's previous header, zeros or the new header, and a

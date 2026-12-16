@@ -144,9 +144,10 @@ The storage worker closes each temporary file before renaming it. The shell's
 file commands and SFTP deny access to the Wi-Fi and Bluetooth credential
 directories, including through FAT aliases. The card itself holds plain files.
 
-For a queued run on an approved scratch card, add `--scratch-card` to
-`tools/sunstone.py ssh`. Supply a runner Wi-Fi profile for an initial login on
-an unconfigured card. Omit the profile to test startup from the card's files.
+A queued run's volume is in memory, so settings saved in its shell end with the
+run. They persist on a board that booted from its card. [On the
+bench](../boot-slots.md#on-the-bench) gives the way to write a card that stays
+in the board.
 
 ## Card layout
 

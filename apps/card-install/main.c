@@ -31,8 +31,12 @@
  *    zeros again. An interrupted slot leaves the other slot selected (the loader falls back on a missing or invalid header);
  *    an interrupted monitor package leaves no TOC1 header, and boot0 then hangs or returns, which the gate's watchdog arming
  *    ends in FEL (failure mode F4). The first stage at sector 16, whose gate gives that recovery, is never written here.
+ * A run with `--wifi NAME` also installs that network: the runner writes its credential from memory into the bench volume's
+ * /sunstone/wifi/network (docs/wifi-credentials.md), and step 3 copies that one file to the same path on the card. It is no
+ * record of the input, because the input is kept with the run's evidence.
  * The result reports, per record, what was done and the SHA-256 of what reads back from the card: sizes and digests, never
- * contents. apps/card-install/host.py decodes it. */
+ * contents. The network's entry has no digest, against which its password could be guessed. apps/card-install/host.py
+ * decodes it. */
 #include "sunstone_app.h"
 #include "a733_storage_digest.h"
 #include "fat32_rw.h"
@@ -49,7 +53,7 @@ void card_install_init(void);
 #define MAX_RECORDS 16u
 #define TAG UINT64_C(0x4c4c54534e494453)   /* "SDINSTLL" */
 
-enum { KIND_BOOT = 1, KIND_FILE = 2 };
+enum { KIND_BOOT = 1, KIND_FILE = 2, KIND_NETWORK = 3 };
 enum { DONE_EQUAL = 1, DONE_WRITTEN = 2 };
 enum { OK = 0, E_INPUT = 1, E_MEMORY = 2, E_OPEN = 3, E_READ = 4, E_CHANGED = 5, E_MOUNT = 6, E_FILE = 7, E_WINDOW = 8,
        E_WRITE = 9, E_MISMATCH = 10, E_UNMOUNT = 11, E_READ_ONLY = 12 };
@@ -63,7 +67,7 @@ struct result {
     uint64_t tag, status, detail, record;      /* record: the index the status concerns */
     uint64_t records, card;                    /* card: ss_card_open's answer */
     uint64_t written_sectors, read_sectors;
-    struct record_result each[MAX_RECORDS];
+    struct record_result each[MAX_RECORDS + 1];   /* the input's records, then the network */
 };
 const uint32_t ss_result_bytes = sizeof(struct result);
 static struct result r;
@@ -248,6 +252,23 @@ static int file_digest(const char *path, uint64_t size, uint8_t out[32])
     storage_digest_end(&d, out);
     return FWR_OK;
 }
+/* Replace the file at path with data: 0, or the step that failed (0x100 open, 0x200 write, 0x300 close) and its status. */
+static uint64_t file_write(const char *path, const uint8_t *data, uint64_t size)
+{
+    static struct fwr_file file;
+    int rc = parents(path);
+    if (rc) return (uint64_t)-rc;
+    if ((rc = fwr_open(&volume, &file, path, FWR_O_REPLACE, size, region, REGION_BYTES))) return 0x100 | (uint64_t)-rc;
+    for (uint64_t put = 0; put < size;) {
+        const size_t k = fwr_write(&file, data + put, size - put);
+        put += k;
+        int64_t flushed = fwr_service(&file, 0);
+        if (flushed >= 0 && !k && !flushed) flushed = fwr_wait(&file);   /* the buffer is full while the card writes it */
+        if (flushed < 0) { (void)fwr_close(&file); return 0x200 | (uint64_t)-flushed; }
+        ss_progress();
+    }
+    return (rc = fwr_close(&file)) ? 0x300 | (uint64_t)-rc : 0;
+}
 /* Step 3 for one file. */
 static void file_install(unsigned i)
 {
@@ -260,22 +281,34 @@ static void file_install(unsigned i)
     int directory = 0;
     if (fwr_exists(&volume, path, &have, &directory) == FWR_OK && !directory && have == size &&
         file_digest(path, size, e->sha256) == FWR_OK && !memcmp(e->sha256, h + 32, 32)) { e->done = DONE_EQUAL; return; }
-    int rc = parents(path);
-    if (rc) finish(E_FILE, (uint64_t)-rc);
-    static struct fwr_file file;
-    if ((rc = fwr_open(&volume, &file, path, FWR_O_REPLACE, size, region, REGION_BYTES))) finish(E_FILE, 0x100 | (uint64_t)-rc);
-    for (uint64_t put = 0; put < size;) {
-        const size_t k = fwr_write(&file, data + put, size - put);
-        put += k;
-        int64_t flushed = fwr_service(&file, 0);
-        if (flushed >= 0 && !k && !flushed) flushed = fwr_wait(&file);   /* the buffer is full while the card writes it */
-        if (flushed < 0) { (void)fwr_close(&file); finish(E_FILE, 0x200 | (uint64_t)-flushed); }
-        ss_progress();
-    }
-    if ((rc = fwr_close(&file))) finish(E_FILE, 0x300 | (uint64_t)-rc);
+    const uint64_t failed = file_write(path, data, size);
+    if (failed) finish(E_FILE, failed);
+    int rc;
     if ((rc = file_digest(path, size, e->sha256))) finish(E_FILE, 0x400 | (uint64_t)-rc);
     if (memcmp(e->sha256, h + 32, 32)) finish(E_MISMATCH, 0);
     e->done = DONE_WRITTEN;
+}
+
+static void wipe(void *p, size_t n) { for (volatile uint8_t *b = p; n; --n) *b++ = 0; }
+static uint8_t network[SS_CARD_NETWORK_BYTES];
+/* Step 3 for the network, as entry i of the result. Every buffer the credential passed through is wiped before the result. */
+static void network_install(unsigned i)
+{
+    uint8_t back[sizeof network] = {0};
+    size_t got = 0;
+    r.record = i;
+    uint64_t failed = file_write(SS_CARD_NETWORK_PATH, network, sizeof network);
+    const int rc = failed ? 0 : fwr_read(&volume, SS_CARD_NETWORK_PATH, 0, back, sizeof back, &got);
+    if (rc) failed = 0x400 | (uint64_t)-rc;
+    const int same = got == sizeof back && !memcmp(back, network, sizeof back);
+    wipe(back, sizeof back);
+    wipe(network, sizeof network);
+    wipe(region, REGION_BYTES);
+    wipe(volume.cfg.cluster_buffer, volume.cfg.cluster_buffer_bytes);
+    (void)card_read(0, 1, region);   /* through the SD owner's bounce buffer, as apps/os/storage.c wifi_networks does */
+    if (failed) finish(E_FILE, failed);
+    if (!same) finish(E_MISMATCH, 2);
+    r.each[i].done = DONE_WRITTEN;
 }
 
 /* Mount the card's FAT32 partition with buffers from the ledger. */
@@ -319,6 +352,10 @@ void card_install_main(void)
     }
     (void)ss_file_close(fd);
     const unsigned n = parse(in, bytes);
+    const int has_network = ss_card_network(network);
+    if (has_network < 0) finish(E_INPUT, 0x100 | (uint64_t)-has_network);
+    if (has_network) r.each[n] = (struct record_result){.kind = KIND_NETWORK, .bytes = sizeof network};
+    r.records = n + (unsigned)has_network;
 
     void *flush;
     if (ss_memory_acquire(REGION_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &flush) != SS_MEMORY_OK) finish(E_MEMORY, 1);
@@ -334,11 +371,12 @@ void card_install_main(void)
             if (boot_check(i)) r.each[i].done = DONE_EQUAL;
             else boot_left = 1;
         }
-    int files = 0;
+    int files = has_network;
     for (unsigned i = 0; i < n; ++i) files |= r.each[i].kind == KIND_FILE;
     if (files) {
         mount();
         for (unsigned i = 0; i < n; ++i) if (r.each[i].kind == KIND_FILE) file_install(i);
+        if (has_network) network_install(n);
         const int rc = fwr_unmount(&volume);
         fat_mounted = 0;
         if (rc) finish(E_UNMOUNT, (uint64_t)-rc);
