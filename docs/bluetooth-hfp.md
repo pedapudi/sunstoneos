@@ -63,6 +63,9 @@ when the gateway paged it. The next step depends on how the connection ended:
   in `sources.lock.json`. BlueZ stops after seven attempts. The gateway keeps
   paging, because only the application's disconnect or the OS's stop ends its
   service.
+- A headset that breaks the L2CAP protocol loses its connection. The gateway
+  disconnects it, reports `SS_CLASSIC_PROTOCOL_ERROR` and pages again. Other
+  links and the LE host are not affected.
 - After the headset ends the connection, the gateway does not page. This covers
   HCI reasons 0x13 and 0x15 and `SS_CLASSIC_PROFILE_CLOSED`, a release of the
   service level connection. HFP 1.9 section 4.2.2 leaves the next connection

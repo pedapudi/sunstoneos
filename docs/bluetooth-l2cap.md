@@ -78,7 +78,20 @@ or waits for completion, the worker discards such frames, frees their receive
 slots and drops any partial reassembly on that link. The link's channels are
 already quarantined, and confirmed closure marks them `BT_L2CAP_CLOSED`. If the
 controller refuses the Disconnect, the link remains connected and a later
-continuation fragment of the dropped reassembly faults the worker.
+continuation fragment of the dropped reassembly marks the link broken.
+
+## A peer that breaks the protocol loses its own link
+
+Malformed signaling, an impossible fragment order or length, and a message that
+is not finished within the RTX duration are faults of one peer. They say nothing
+about the controller or the other links. The worker marks that link broken,
+quarantines its channels and discards what the link still sends.
+`bt_l2cap_link_broken` reports this to the owner, which disconnects the link.
+The mark goes when the link is retired.
+
+The link can also end while a signaling packet is with the controller. The
+packet is then retired with its link. Invalid packet flags, an unknown handle and
+faults in the worker's own accounting still fault the worker.
 
 ## Confirmed closure permits host storage reuse with fresh wire identities
 
@@ -121,7 +134,7 @@ field absent from the wire protocol.
 Core section 4.3 permits invalid CIDs in non-success Connection Responses.
 First-use identifiers therefore accept Pending or refusal without checking those
 fields. On reused identifiers, such responses and CID-less Command Rejects are
-ambiguous and fault with retained ownership. Successful responses still check
+ambiguous and mark the link broken. Successful responses still check
 the fresh local CID, so an old endpoint cannot complete a new channel request.
 
 The peer request cache has one entry for every nonzero identifier on each ACL
@@ -132,8 +145,8 @@ identifier has appeared more recently and the previous response has retired.
 
 This rule derives from Core section 4's full-rotation requirement. It assumes
 compliant identifier rotation and the ordered ACL transport, without inventing
-a packet-age limit. A changed request before full rotation faults and retains
-its bytes. Cache entries retain response bytes and host generations independently
+a packet-age limit. A changed request before full rotation marks the link
+broken. Cache entries retain response bytes and host generations independently
 of reusable channel slots. Response copies still associated with a channel block
 its release until lower ownership ends.
 
@@ -185,8 +198,9 @@ to establish remote application delivery.
 Incoming ACL records must have the exact retained handle/link generation,
 point-to-point broadcast flags, and either a start or continuation packet flag.
 The worker supports a basic header split across ACL fragments, including a
-one-byte first fragment. Unexpected starts, orphan continuations, length overflow
-and invalid handle ownership fault without overwriting retained data.
+one-byte first fragment. Unexpected starts, orphan continuations and length
+overflow mark the link broken. Invalid handle ownership faults the worker.
+Neither overwrites retained data.
 
 Complete application packets remain in receive storage. Their bytes include the
 four-byte L2CAP header; payload begins at `bytes + 4`. Unrelated HCI security,

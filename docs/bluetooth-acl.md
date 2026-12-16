@@ -83,9 +83,10 @@ Incoming requests may coexist with those operations and each other; HCI commands
 remain serialized. Existing connections may continue transmitting while another
 connection is being established. A local
 disconnect waits for an admitted ACL frame to finish entering the UART before
-its command can be transmitted. A remote disconnect during partial frame output
-faults and retains that frame. A remote disconnect before a local Disconnect
-acknowledgement also retains the uncertain command lifetime.
+its command can be transmitted. After a remote disconnect during partial frame output,
+the frame is finished, so that the controller's framing holds, and then retired
+as flushed. After a remote disconnect before a local Disconnect acknowledgement,
+the link keeps its command and closes when that acknowledgement arrives.
 
 H4 observes an empty receive FIFO before transmitting, after draining staged and
 partial records. Eligibility tags record when bytes were acquired from UART.
@@ -111,8 +112,8 @@ delivery still requires a higher-layer acknowledgement.
 Successful Disconnection Complete frees the controller capacity of fully
 submitted packets for that handle, according to the HCI flow-control rule.
 Their descriptors become FLUSHED and retain their payloads for caller inspection.
-Queued fragments become NOT_SENT. A partially emitted H4 frame remains owned and
-faults the lifetime; disconnect cannot cancel bytes already entering the UART.
+Queued fragments become NOT_SENT. A partially emitted H4 frame remains owned
+until its last byte has entered the UART, and then becomes FLUSHED.
 Late completion counts for closed or unknown handles fault without returning
 credits. No handle can be rebound to another generation in this worker.
 
