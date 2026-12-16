@@ -553,12 +553,21 @@ bool ss_control_has_pending(const struct ss_control *c, unsigned cpu)
 }
 bool ss_control_checkpoint(struct ss_control *c, unsigned cpu)
 {
+    /* The turn is read before the phase: a phase that asks for an answer then belongs to this turn or to an earlier
+     * one, whose end changes the word and so drops the answer. */
+    uint64_t ack = atomic_load_explicit(&c->gate_ack, memory_order_acquire);
+    const uint64_t turn = ack >> SS_CONTROL_CPUS;
     unsigned phase = atomic_load_explicit(&c->gate_phase, memory_order_acquire);
-    if (phase == SS_GATE_ACQUIRING || phase == SS_GATE_HELD) {
-        atomic_fetch_or_explicit(&c->gate_ack, UINT64_C(1) << cpu, memory_order_release);
-        ss_owner_event(c->backend); return true;
-    }
-    return false;
+    if (phase != SS_GATE_ACQUIRING && phase != SS_GATE_HELD) return false;
+#ifdef SS_KERNEL_TEST_ADMIN_ENTER
+    extern void ss_kernel_test_gate_answering(unsigned) __attribute__((weak));
+    if (ss_kernel_test_gate_answering) ss_kernel_test_gate_answering(cpu);
+#endif
+    while (ack >> SS_CONTROL_CPUS == turn &&
+           !atomic_compare_exchange_weak_explicit(&c->gate_ack, &ack, ack | UINT64_C(1) << cpu,
+                                                  memory_order_release, memory_order_relaxed)) {}
+    ss_owner_event(c->backend);
+    return true;
 }
 void ss_control_suspend_all(struct ss_control *c, unsigned cpu, uintptr_t holder,
                             uint64_t incarnation, bool running)
@@ -576,8 +585,8 @@ void ss_control_suspend_all(struct ss_control *c, unsigned cpu, uintptr_t holder
         ss_owner_wait(c->backend);
     }
     c->gate_holder = holder; c->gate_incarnation = incarnation; c->gate_depth = 1;
-    atomic_store_explicit(&c->gate_ack, 0, memory_order_relaxed);
-    atomic_fetch_add_explicit(&c->gate_epoch, 1, memory_order_relaxed);
+    const uint64_t turn = (atomic_load_explicit(&c->gate_ack, memory_order_relaxed) >> SS_CONTROL_CPUS) + 1;
+    atomic_store_explicit(&c->gate_ack, turn << SS_CONTROL_CPUS, memory_order_release);
     ss_control_set_gate(c, SS_GATE_ACQUIRING);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
     extern void ss_kernel_test_gate_acquiring(void) __attribute__((weak));
@@ -587,7 +596,8 @@ void ss_control_suspend_all(struct ss_control *c, unsigned cpu, uintptr_t holder
         if ((c->active_mask & (UINT64_C(1) << target)) && c->backend && c->backend->sgi)
             SS_STACK_CALL(owner.backend.sgi, c->backend->sgi)(c->backend->context, target);
     (void)ss_control_checkpoint(c, cpu);
-    while (atomic_load_explicit(&c->gate_ack, memory_order_acquire) != c->active_mask) ss_owner_wait(c->backend);
+    while (atomic_load_explicit(&c->gate_ack, memory_order_acquire) != (turn << SS_CONTROL_CPUS | c->active_mask))
+        ss_owner_wait(c->backend);
     ss_control_set_gate(c, SS_GATE_HELD);
 }
 bool ss_control_resume_all(struct ss_control *c, unsigned cpu, uintptr_t holder,

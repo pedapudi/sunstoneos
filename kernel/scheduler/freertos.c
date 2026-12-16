@@ -952,11 +952,12 @@ int ss_kernel_admit_owner_tasks(unsigned count)
  * closed, then store the count, under administration, so a reader that sees the count finds the slots ready. The
  * pages are zeroed before their translation is published with DSB ISH (apps/os/large.c), so a CPU that reaches them
  * through a count it read without ordering still reads zero. A task
- * caller with no API mask or lock held; one growth at a time, and a caller that finds one running waits for it. */
+ * caller with no API mask or lock held; one growth at a time, and a caller that finds one running sleeps until it ends,
+ * as the task that grows may be waiting for this core. */
 static _Atomic bool ssKernelGrowing;
 static bool ssKernelGrow(unsigned seen)
 {
-    while (atomic_exchange_explicit(&ssKernelGrowing, true, memory_order_acquire)) ss_owner_wait(NULL);
+    while (atomic_exchange_explicit(&ssKernelGrowing, true, memory_order_acquire)) vTaskDelay(1);
     const unsigned slots = SS_OWNER_SLOTS;
     bool grown = slots != seen;
     if (!grown && slots < ssKernelSlotLimit && os_scheduler_owner_commit) {
@@ -974,7 +975,6 @@ static bool ssKernelGrow(unsigned seen)
         }
     }
     atomic_store_explicit(&ssKernelGrowing, false, memory_order_release);
-    ss_owner_event(NULL);
     return grown;
 }
 #endif
@@ -3767,7 +3767,8 @@ void ss_kernel_test_freeze_release(TaskHandle_t outgoing)
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     configASSERT(ssKernelSelf() != outgoing &&
         atomic_load_explicit(&ssKernelControl.gate_phase, memory_order_acquire) == SS_GATE_ACQUIRING &&
-        atomic_load_explicit(&ssKernelControl.gate_ack, memory_order_acquire) == ssKernelControl.active_mask);
+        (atomic_load_explicit(&ssKernelControl.gate_ack, memory_order_acquire) &
+         ((UINT64_C(1) << SS_CONTROL_CPUS) - 1)) == ssKernelControl.active_mask);
     ss_control_set_gate(&ssKernelControl, SS_GATE_OPEN);
     ss_owner_event(&ssKernelBackend);
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) ssKernelForce(c);

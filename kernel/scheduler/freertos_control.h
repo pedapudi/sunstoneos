@@ -112,7 +112,9 @@ struct ss_control {
     _Alignas(64) const struct ss_owner_backend *backend;
     _Atomic unsigned gate_phase;
     _Atomic uint32_t gate_tickets, gate_serving;
-    _Atomic uint64_t gate_ack, gate_epoch;
+    /* Who holds still for the turn being taken: one bit per CPU below SS_CONTROL_CPUS, the turn's number above, so an
+     * answer to an earlier turn that arrives late is not taken for this one's. */
+    _Atomic uint64_t gate_ack;
     _Atomic uintptr_t gate_holder;
     _Atomic uint64_t gate_incarnation;
     unsigned gate_depth, boot_depth;

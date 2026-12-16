@@ -19,7 +19,7 @@ def main():
     temporary = build / 'tmp'
     temporary.mkdir(exist_ok=True)
     env = dict(os.environ, TMPDIR=str(temporary))
-    common = ['/usr/bin/clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror']
+    common = ['/usr/bin/clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DSS_KERNEL_TEST_ADMIN_ENTER=1']
     sources = [ROOT / 'kernel/scheduler/freertos_control.c', ROOT / 'kernel/scheduler/owner.c', ROOT / 'checks/scheduler-control.c']
     def run(command):
         result = subprocess.run(list(map(str, command)), check=True, text=True, capture_output=True, env=env)

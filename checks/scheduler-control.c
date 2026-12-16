@@ -6,6 +6,7 @@
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 static struct ss_control control;
 static struct ss_owner_descriptor descriptor[SS_OWNER_SLOTS];
 static _Atomic unsigned publications, applied, adopted, retired;
@@ -75,6 +76,37 @@ static void *gate_caller(void *context)
     atomic_fetch_sub(&gate_callers, 1);
     while (atomic_load(&gate_callers)) { (void)ss_control_checkpoint(&control, cpu); sched_yield(); }
     return NULL;
+}
+/* CPU 1 reads that turn one is held and is delayed there. Turn one ends and CPU 0 begins turn two, which must wait for
+ * CPU 1's next answer, not take the late one. */
+static _Atomic unsigned late;
+static void *two_turns(void *unused)
+{
+    (void)unused;
+    ss_control_suspend_all(&control, 0, 1, 1, true);
+    while (atomic_load(&late) != 2) sched_yield();
+    assert(ss_control_resume_all(&control, 0, 1, 1, true));
+    ss_control_suspend_all(&control, 0, 1, 1, true);
+    assert(ss_control_resume_all(&control, 0, 1, 1, true));
+    return NULL;
+}
+void ss_kernel_test_gate_answering(unsigned cpu)
+{
+    unsigned expected = 1;
+    if (cpu != 1 || !atomic_compare_exchange_strong(&late, &expected, 2)) return;
+    while (atomic_load(&control.gate_phase) != SS_GATE_ACQUIRING) sched_yield();
+}
+static void late_answer(void)
+{
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, two_turns, NULL));
+    while (atomic_load(&control.gate_phase) != SS_GATE_HELD) { (void)ss_control_checkpoint(&control, 1); sched_yield(); }
+    atomic_store(&late, 1);
+    assert(ss_control_checkpoint(&control, 1));
+    nanosleep(&(struct timespec){.tv_nsec=50000000}, NULL);
+    assert(atomic_load(&control.gate_phase) == SS_GATE_ACQUIRING && "a late answer is not the next turn's");
+    assert(ss_control_checkpoint(&control, 1));
+    assert(!pthread_join(thread, NULL));
 }
 /* The owners' empty check, as the kernel makes it (ssKernelControlDue): only
  * the inbox line while its request count equals the one last checked. Every
@@ -223,6 +255,7 @@ int main(void)
     assert(atomic_load(&retired));
     atomic_store(&own_answers, 1); atomic_store(&gate_callers, 2);
     alarm(60); /* Two callers that wait for each other never return. */
+    late_answer();
     for (unsigned n = 0; n < 2; ++n) assert(!pthread_create(&threads[n], NULL, gate_caller, (void *)(uintptr_t)n));
     for (unsigned n = 0; n < 2; ++n) assert(!pthread_join(threads[n], NULL));
     assert(atomic_load(&control.gate_phase) == SS_GATE_OPEN);
