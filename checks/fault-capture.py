@@ -130,6 +130,9 @@ def run(image, uc, pc, regs, model, stops, limit=20000):
         elif i.mnemonic == 'wfe':
             state['stop'] = 'park'
             cpu.emu_stop()
+        elif i.mnemonic == 'svc':       # an EL1 service call, which no path under test makes
+            state['stop'] = 'svc'
+            cpu.emu_stop()
         elif i.mnemonic == 'smc':
             events.append((len(trace) - 1, 'smc'))
             model['esr_el3'] = 0x5e000000
@@ -360,6 +363,31 @@ def name_bounds(image):
     return rows
 
 
+def privileged_exit(image):
+    """A panic (platform_panic, an unexpected interrupt) keeps its own line or interrupt: nothing records on the way to
+    EL3, and EL3's record carries the status, the detail and the EL1 return address."""
+    s, rtc = image.symbols, 0x07090000
+    table = s['a733_cached_el3_l1']
+    rows = []
+    for core in range(8):
+        uc = image.machine()
+        prepare(image, uc, core)
+        uc.mem_map(rtc, 0x1000)
+        for c in range(8):
+            uc.mem_write(s['a733_cached_records'] + c * 128 + 64, struct.pack('<2Q', 0x1005, table))
+        model = el3_model(core)
+        model.update(currentel=4, sctlr_el3=0x1005, tcr_el3=0x80823019, mair_el3=0x44ff00, ttbr0_el3=table, scr_el3=0x135)
+        r = run(image, uc, s['a733_smp_exit_privileged'],
+                {UC_ARM64_REG_SP: EL1_STACK, UC_ARM64_REG_X0: 4, UC_ARM64_REG_X0 + 1: 1234}, model, ['a733_smp_stop'])
+        calls = [image.decoded[pc].op_str for pc in r['trace'] if image.decoded[pc].mnemonic == 'svc']
+        assert not calls, (core, 'a record before EL3 takes the place of the panic', calls)
+        fault, esr, elr, far = struct.unpack('<4I', uc.mem_read(rtc + 0x110, 16))
+        assert fault == 0xfa010004 | core << 20 | 8 << 8, (core, r['stop'], hex(fault))
+        assert (esr, elr, far) == (1234, model['elr_el1'] & 0xffffffff, model['far_el1'] & 0xffffffff), (core, esr, elr, far)
+        rows.append(dict(core=core, detail=esr, elr=elr))
+    return rows
+
+
 def rotation(image, captured):
     """a733_fault_boot over valid, incomplete, corrupt and empty slots."""
     s = image.symbols
@@ -518,7 +546,7 @@ def main():
         max_capture_instructions=max(r['capture_instructions'] for r in rows),
         max_entry_to_publication=max(r['entry_to_publication'] for r in rows if r['entry_to_publication']),
         cases=rows, synchronous_entry=synchronous_entry(image), irq_entry=irq_entry(image), name_bounds=name_bounds(image),
-        rotation=rotation(image, captured),
+        rotation=rotation(image, captured), privileged_exit=privileged_exit(image),
         supervisor=supervisor(image, baseline), line=None, sources=sources(),
         sizes={n: image.sizes.get(n) for n in ('a733_fault_capture', 'a733_fault_boot', 'a733_fault_previous',
                                               'a733_fault_pending', 'board_resident_renew')},

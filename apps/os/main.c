@@ -20,7 +20,6 @@ extern void os_usb_failure_checkpoint(unsigned);
 #include "host_irq.h"
 #include "sunstone_crumb.h"
 #include "sunstone_log.h"
-#include "stop_note.h"
 #include "fail_record.h"
 #include "sunstone_task_stack.h"
 #include "cached.h"
@@ -137,22 +136,12 @@ __attribute__((noinline)) void board_fail_at(uint32_t site,uint32_t value,const 
     board_fail_note(site,value,caller);
     fail_close();
 }
-/* This hook is used by the existing cached EL1/EL3 fatal paths. It only closes
- * atomic admission; those paths record their own fault, and EL3 cannot use
- * the breadcrumb SVC. The independent watchdog owns recovery from stopped CPUs. */
-/* (a733_storage_maintenance_note, apps/os/stop_note.h) The hook that every EL3 stop and every privileged exit calls (apps/os/continue.S and platform.c), from EL1 or from EL3 on any core, with the exit's status.
- * It closes admission for the whole board, so a stop with a non-zero status records the first failure itself when nothing has: a fatal stop with no record is a defect. A status of
- * zero is a clean exit and leaves no note. From EL1 the note goes through the SVC like board_fail's; EL3 cannot use the SVC and writes the words directly
- * (sunstone_crumb_el3_fail). The value is 0xfc00 | level. */
+/* Every fatal path calls this with its status: a privileged exit at EL1 (apps/os/platform.c) and EL3 on any core
+ * (apps/os/continue.S). It only closes the board, so no other core starts more work; the watchdog then resets it. It
+ * leaves no record: EL3 records a fatal exit's status, detail, ELR and FAR itself, and keeps the first record only. */
 void a733_storage_maintenance_stop(unsigned status)
 {
-    uint64_t el;
-    __asm__ volatile("mrs %0, CurrentEL":"=r"(el));
-    const unsigned level=(unsigned)((el>>2)&3);
-    /* A stop's reset ending (os_stop_supervise) is an intentional stop. Its EL3 stop record survives reset; a synthetic
-     * failure would obscure it. At EL3 the stop itself writes the record (apps/os/boot.c). */
-    const int completion=level==1&&status==OS_STOP_STATUS&&os_stop_requested();
-    if(!completion&&level!=3)a733_storage_maintenance_note(status,level,__builtin_return_address(0));
+    (void)status;
     fail_close();a733_typec_revoke(&board.typec.provider);
 }
 static _Noreturn void park(void){for(;;)vTaskSuspend(NULL);}
