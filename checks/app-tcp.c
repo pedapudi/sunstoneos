@@ -111,7 +111,7 @@ static void sent(struct net_sock *s, const char *text)
 int main(void)
 {
     char data[32];
-    struct ss_tcp *one = NULL, *two = NULL;
+    struct ss_tcp *one = NULL, *two = NULL, *three = NULL;
     assert(!ss_tcp_listen(0, 2, RING) && !ss_tcp_listen(80, 0, RING) && !ss_tcp_listen(80, 2, 0));
     refuse = 1;
     assert(!ss_tcp_listen(80, 2, RING) && !live);
@@ -132,6 +132,13 @@ int main(void)
     serve();
     assert(woken() && ss_tcp_accept(l, &two) == 1 && two && two != one);
     assert(ss_tcp_accept(l, &two) == 0 && !posted && !woken());
+
+    /* The network is lost after a connection arrived and takes it away: the next one is still accepted, and a listener
+     * with nothing queued waits. */
+    arrive(); --queued;
+    assert(woken() && ss_tcp_accept(l, &three) == 0 && posted);
+    serve();
+    assert(woken() && ss_tcp_accept(l, &three) == 0 && !posted && !woken());
 
     /* Nothing yet, then bytes, then bytes with the end behind them. */
     assert(ss_tcp_receive(one, data, sizeof(data)) == 0 && !woken());
@@ -165,6 +172,18 @@ int main(void)
     ss_tcp_close(two);
     refuse = 0;
 
+    /* A listener closed while a connection is on its way to it: both end. */
+    (void)woken();
+    struct ss_tcp *brief = ss_tcp_listen(80, 2, RING);
+    assert(ss_tcp_accept(brief, &three) == 0);
+    serve();
+    arrive();
+    assert(ss_tcp_accept(brief, &three) == 0 && posted);
+    accepted = 0; queued = 1; peer[0].closed = 0; listener.closed = 0;
+    ss_tcp_close(brief);
+    assert(peer[0].closed && listener.closed && !posted);
+    (void)woken();
+
     /* A port that is taken. */
     struct ss_tcp *busy = ss_tcp_listen(80, 2, RING);
     posted->result = 0;
@@ -175,7 +194,7 @@ int main(void)
     listener.kernel.status |= SS_ST_ERROR;
     publish(&listener);
     assert(ss_tcp_accept(l, &one) == -1);
-    vPortFree(l);
+    ss_tcp_close(l);
 
     /* An outgoing connection takes bytes before the peer accepts it. */
     assert(!ss_tcp_connect(0, 8080, RING) && !ss_tcp_connect(0xc0000201, 0, RING) && !ss_tcp_connect(0xc0000201, 8080, 0));

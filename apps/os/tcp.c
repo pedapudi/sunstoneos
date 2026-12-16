@@ -60,12 +60,15 @@ int ss_tcp_accept(struct ss_tcp *listener, struct ss_tcp **connection)
         t->posted = 0;
         if (t->call.op == SUNSTONE_NET_CALL_LISTEN) {
             if (t->call.result == 1) attach(t, &t->call);
-        } else if (t->call.result == 1) {
-            *connection = t->next;
-            t->next = NULL;
-            attach(*connection, &t->call);
+        } else {
+            /* One connection of the count below, also when the loss of the network took it away before this call. */
             ss_sock_rx_consume(&t->ring, 1);
-            return 1;
+            if (t->call.result == 1) {
+                *connection = t->next;
+                t->next = NULL;
+                attach(*connection, &t->call);
+                return 1;
+            }
         }
     }
     /* The listener's RX index counts the connections queued. */
@@ -143,15 +146,30 @@ long ss_tcp_send(struct ss_tcp *t, const void *data, size_t bytes)
     return 0;
 }
 
+static void served(const struct ss_tcp *t)
+{
+    while (pending(t)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+}
+static void end(struct ss_tcp *t)
+{
+    ss_sock_shutdown(&t->ring);
+    (void)post(t, SUNSTONE_NET_CALL_CLOSE); /* refused: the radio has ended, and its sockets with it */
+    served(t);
+}
+
 void ss_tcp_close(struct ss_tcp *t)
 {
-    int open;
-    while (!(open = opened(t))) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    if (open == 1) {
-        ss_sock_shutdown(&t->ring);
-        (void)post(t, SUNSTONE_NET_CALL_CLOSE); /* refused: the radio has ended, and its sockets with it */
-        while (pending(t)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    served(t);
+    if (t->posted && t->call.op == SUNSTONE_NET_CALL_ACCEPT) {
+        /* A listener whose accept was on its way: the connection it took ends too. */
+        t->posted = 0;
+        if (t->call.result == 1) {
+            attach(t->next, &t->call);
+            end(t->next);
+        }
     }
+    if (opened(t) == 1) end(t);
+    vPortFree(t->next);
     vPortFree(t);
     /* The wait may have taken another socket's notification. */
     (void)xTaskNotifyGive(xTaskGetCurrentTaskHandle());

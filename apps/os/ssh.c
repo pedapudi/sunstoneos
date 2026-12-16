@@ -971,7 +971,9 @@ static void task(void *unused)
         if(ssh.reseed_wanted&&take_seed()){ssh.reseed_wanted=false;reseed();}
         if(ssh.accept_busy&&done(&ssh.accept)){
             ssh.accept_busy=false;
-            if(ssh.accept.result==1){ss_sock_rx_consume(&ssh.listener,1);accept_one();}
+            /* One connection of the listener's count, also when the loss of the network took it away before this call. */
+            ss_sock_rx_consume(&ssh.listener,1);
+            if(ssh.accept.result==1)accept_one();
         }
         const uint8_t *p1,*p2;size_t n1,n2;
         if(listener_accept_ready()&&ss_sock_rx_peek(&ssh.listener,&p1,&n1,&p2,&n2)){
