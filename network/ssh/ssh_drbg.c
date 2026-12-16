@@ -1,6 +1,7 @@
 /* Hash_DRBG with SHA-256 (NIST SP 800-90A Rev. 1 section 10.1.1), the generator that the SSH service seeds from the
  * board's entropy sources (docs/designs/ssh.md 5). seedlen is 440 bits for SHA-256 (table 2). */
 #include "ssh_drbg.h"
+#include "monocypher.h"
 
 #include <string.h>
 
@@ -27,7 +28,7 @@ static void hash_df(const void *const *parts, const size_t *lens, unsigned count
     head[0] = 2;
     sha256_parts(all, all_lens, count + 1, block + 32);
     memcpy(out, block, SSH_DRBG_SEED);
-    memset(block, 0, sizeof block);
+    crypto_wipe(block, sizeof block);
 }
 
 /* a = (a + b) mod 2^440, both big-endian; b may be shorter, aligned to the right. */
@@ -69,7 +70,7 @@ void ssh_drbg_reseed(struct ssh_drbg *d, const uint8_t *entropy, size_t entropy_
     const void *parts[] = { &one, v, entropy, additional };
     const size_t lens[] = { 1, SSH_DRBG_SEED, entropy_len, additional_len };
     hash_df(parts, lens, 4, d->v);
-    memset(v, 0, sizeof v);
+    crypto_wipe(v, sizeof v);
     derive_c(d);
 }
 
@@ -104,6 +105,6 @@ void ssh_drbg_generate(struct ssh_drbg *d, uint8_t *out, size_t n, const uint8_t
     for (unsigned i = 0; i < 8; i++) counter[i] = (uint8_t)(d->reseed_counter >> (56 - 8 * i));
     add_into(d->v, counter, 8);
     d->reseed_counter++;
-    memset(w, 0, sizeof w);
-    memset(data, 0, sizeof data);
+    crypto_wipe(w, sizeof w);
+    crypto_wipe(data, sizeof data);
 }

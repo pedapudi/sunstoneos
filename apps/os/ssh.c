@@ -619,14 +619,14 @@ static bool seed_first(void)
     static const char personal[]="SunstoneOS SSH service";
     memcpy(input,ssh.seed,SSH_SEED_BYTES);jitter(input+SSH_SEED_BYTES);statistics(nonce);
     ssh_drbg_instantiate(&ssh.drbg,input,sizeof input,nonce,sizeof nonce,(const uint8_t *)personal,sizeof personal-1u);
-    memset(input,0,sizeof input);memset(ssh.seed,0,sizeof ssh.seed);
+    crypto_wipe(input,sizeof input);crypto_wipe(ssh.seed,sizeof ssh.seed);
     return true;
 }
 static void reseed(void)
 {
     uint8_t add[24];statistics(add);
     ssh_drbg_reseed(&ssh.drbg,ssh.seed,sizeof ssh.seed,add,sizeof add);
-    memset(ssh.seed,0,sizeof ssh.seed);
+    crypto_wipe(ssh.seed,sizeof ssh.seed);
 }
 
 /* Moves one connection's bytes and runs its engine until nothing changes. Returns its next deadline. */
