@@ -367,6 +367,14 @@ static unsigned stop_check(void)
         if(which==7)typec_test_time=port.bus.deadline;
         if(which==15)a733_typec_revoke(&port.provider);
     }
+    if(which==27){
+        /* Unplugged in the middle of an I2C read, long before the stop: the read ends, then VBUS and the chip go off. */
+        for(unsigned i=0;i<(A733_TYPEC_STATUS_US+10000)/25&&port.bus.state!=A733_TWI_WAIT;i++)assert(service(1)>=0);
+        assert(port.bus.state==A733_TWI_WAIT&&port.provider.transaction);
+        a733_typec_revoke(&port.provider);
+        for(unsigned i=0;i<40000&&port.provider.state<A733_TYPEC_OFF_RETAINED;i++)(void)service(1);
+        assert(port.provider.state==A733_TYPEC_OFF_RETAINED&&!port.bus_fault&&port.bus.state==A733_TWI_READY);
+    }
     if(which==9){
         assert(stage==4||stage==5);
         unsigned index=stage-4;
@@ -457,7 +465,7 @@ static unsigned stop_check(void)
         if(a733_typec_native_stop_result(&port)==1)assert(provider_terminal&&power_terminal);
     }
     assert(provider_terminal&&power_terminal);
-    int expected=(which==1||which==2||which==9||which==10||which==17||which==20||which==21||(which>=23&&which<=26))?1:-1;
+    int expected=(which==1||which==2||which==9||which==10||which==15||which==17||which==20||which==21||(which>=23&&which<=27))?1:-1;
     assert(a733_typec_native_stop_result(&port)==expected);
     if(expected==1){
         assert(!port.pin.id&&!port.requests[0].id&&!port.requests[1].id);
@@ -472,7 +480,7 @@ static unsigned stop_check(void)
         /* A failed stop still gives the shared PMIC its two snapshot slots back (provider_stop_fault). */
         if(!pmic.failed)assert(!port.requests[0].id&&!port.requests[1].id);
     }
-    if(which==3||which==7||which==15)assert(port.bus_fault&&port.bus.state==A733_TWI_FAULT);
+    if(which==3||which==7)assert(port.bus_fault&&port.bus.state==A733_TWI_FAULT);
     if(which==4)assert(atomic_load(&port.output_state)==1&&typec_test_time<deadline);
     if(which==18||which==19){
         assert(typec_deadline_crossed==1&&!typec_late_mmio&&port.bus_fault);

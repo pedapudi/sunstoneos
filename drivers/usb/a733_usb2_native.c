@@ -258,7 +258,7 @@ int a733_usb2_native_halt(struct a733_usb2_native *n,uint64_t deadline)
     if(!current(n)||n->failed||!deadline)return -1;
     if(n->stop_phase>=2)return 1;
     if(!n->stop_phase){
-        n->stop_phase=1;n->stop_deadline=deadline;
+        n->stop_phase=1;n->stop_deadline=deadline;n->platform.returning=1;
 #ifdef SUNSTONE_SYSINFO
         if(a733_usb2_host_forget_observations)a733_usb2_host_forget_observations(n);
 #endif

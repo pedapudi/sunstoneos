@@ -749,6 +749,11 @@ static int stop_platform(const char *mode)
     unsigned held=!strcmp(mode,"return-lock"),bad=!strcmp(mode,"return-readback");
     if(held){m.register_held=1;deadline=m.now+1000;}
     stop_bad_read=bad;
+    if(!strcmp(mode,"return-unplugged")){
+        /* The cable leaves while the host returns: first the controller's passes, then the platform's steps. */
+        n.platform.returning=1;a733_typec_revoke(&role);
+        assert(a733_usb2_platform_live(&n.platform,n.platform.attachment.generation,deadline)==1);
+    }
     int result=0;
     for(unsigned polls=0;!result;++polls){
         assert(polls<160000);observe_role();

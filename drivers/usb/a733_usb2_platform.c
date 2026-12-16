@@ -148,6 +148,7 @@ static int health(struct a733_usb2_platform *p)
  * one validated: a733_typec_live checks that it still holds against the last counter reading (timely()), lock-free. */
 static int attachment(struct a733_usb2_platform *p)
 {
+    if(p->returning)return 1;
     if(p->attachment.generation)return a733_typec_live(p->typec,p->attachment.generation,p->last_now);
     struct a733_typec_token t;int r=a733_typec_snapshot(p->typec,&t,p->deadline);
     if(r!=1)return r;
@@ -415,7 +416,7 @@ static int providers_live(struct a733_usb2_platform *p)
     const unsigned word=a733_power_authority_load(&p->rails->authority);
     if((word&A733_POWER_PMIC_TRANSFER)||!(word&A733_POWER_PROVIDER_READY))return -1;
     if(!a733_gpu_resources_live(p->pck))return -1;
-    return a733_typec_live(p->typec,p->attachment.generation,p->last_now);
+    return p->returning?1:a733_typec_live(p->typec,p->attachment.generation,p->last_now);
 }
 int a733_usb2_platform_live(struct a733_usb2_platform *p,uint64_t generation,uint64_t deadline)
 {
@@ -432,7 +433,7 @@ int a733_usb2_platform_stop(struct a733_usb2_platform *p,uint64_t deadline)
     if(!enter(p))return 0;
     if(p->stop_phase==STOPPED){finish(p,A733_USB2_READY);return 1;}
     if(p->failed||!deadline)goto failed;
-    if(!p->stop_phase){p->stop_phase=REAP;p->stop_deadline=deadline;}
+    if(!p->stop_phase){p->returning=1;p->stop_phase=REAP;p->stop_deadline=deadline;}
     if(deadline<p->stop_deadline)p->stop_deadline=deadline;
     p->deadline=p->stop_deadline;
     if(!timely(p)||p->phase>READY)goto failed;

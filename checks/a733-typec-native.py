@@ -442,7 +442,7 @@ stop_cases=[(1,9,'stop-constructor'),*((1,10+i,'stop-stage-'+str(i)) for i in ra
  (5,3,'stop-gpio-fault'),(6,3,'stop-deadline'),(7,3,'stop-transaction-deadline'),
  (8,3,'stop-gpio-busy'),(9,14,'stop-pmic-first-pending'),(9,15,'stop-pmic-second-pending'),
  (10,3,'stop-power-ack'),(12,3,'stop-control-readback'),(13,3,'stop-pin-readback'),
- (14,3,'stop-unknown-stage'),(15,3,'stop-revoked-inflight'),
+ (14,3,'stop-unknown-stage'),(15,3,'stop-revoked-inflight'),(27,3,'stop-after-unplug-inflight'),
  (16,18,'stop-lock-held-before-request'),(1,20,'stop-enable-pending'),(17,21,'stop-already-discharged'),
  (18,3,'stop-local-deadline-between-accesses'),(19,3,'stop-shared-deadline-between-accesses'),
  (20,3,'stop-pin-readback-after-one-tick'),(21,18,'stop-lock-contention-pending'),
@@ -458,7 +458,7 @@ for fault,point,name in stop_cases:
  u.context_restore(context);state=copy.deepcopy(hardware);put(symbols['typec_stop_case'],fault)
  event_start=len(state['events'])
  execute(name,u.reg_read(UC_ARM64_REG_PC))
- if fault in (1,2,9,10,17,20,21,23,24,25,26):
+ if fault in (1,2,9,10,15,17,20,21,23,24,25,26,27):
   assert get(0x0701019c)&0x20002==0
   assert get(0x07025004)==0
   # Register restoration follows GPIO-low readback, discharge and the power

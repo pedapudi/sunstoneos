@@ -59,6 +59,9 @@ struct a733_usb2_platform {
     enum a733_fault_block block; /* what the first fault did to the host's own gates and reset */
     unsigned serdes_step; /* The SERDES phase's step; see serdes() in a733_usb2_platform.c. */
     unsigned ss_phase,ss_failed;uint64_t ss_wait;
+    /* The host is returning (a733_usb2_native_halt): its attachment no longer matters. A cable pulled now, and VBUS with
+     * it, leaves the controller's clocks and registers as they are, so the return goes on. */
+    unsigned returning;
     unsigned stop_phase,ss_stop_phase,ss_published;
     uint32_t ss_rtc_before,ss_dwc_before;
     uint32_t revision; /* The DWC_usb31 VER_NUMBER as read in the CLOCKS phase; 0 before. */

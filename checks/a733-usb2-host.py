@@ -168,7 +168,7 @@ void usb2_source_reference(u32 *out){out[0]=out[1]=0;struct dwc3 d={.ref_clk=out
     cases += ['serdes-cold', 'serdes-24m', 'serdes-shared']
     cases += ['found-configured']
     cases += [f'return-ss-{phase}' for phase in range(8)]
-    cases += ['return-ss-ready', 'return-pmic', 'return-lock', 'return-readback']
+    cases += ['return-ss-ready', 'return-pmic', 'return-lock', 'return-readback', 'return-unplugged']
     cases += ['ss-phy-timeout']  # a fault after the host opened its clocks: contained (a733_fault_block.h)
     cases=[] if a.compile_only else a.cases or cases
     for case in cases:

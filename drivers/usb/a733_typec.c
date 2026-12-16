@@ -382,6 +382,20 @@ static int step(struct a733_typec *s)
     default:return -1;
     }
 }
+/* Ends the I2C transfer under way, so that turning the port off finds the bus idle: cut off between bytes, the bus could
+ * not be used again, neither to switch the chip off nor by a later attachment. Includes the PD block transfer. Keeps the
+ * transfer's original, earlier deadline and consumes its result without advancing negotiation. 1 with the bus idle, 0
+ * while the transfer lasts, -1 when it failed. VBUS does not wait for it: the power task switches it alone. */
+static int drain(struct a733_typec *s)
+{
+    struct a733_twi *b=s->config.bus;
+    if(b->state<A733_TWI_BEGIN||b->state>A733_TWI_COMPLETE)return 1;
+    const int r=b->state==A733_TWI_COMPLETE?1:a733_twi_poll(b);
+    if(r!=1)return r;
+    uint8_t discarded[sizeof(b->block)];
+    if(a733_twi_take_block(b,b->reading?discarded:NULL,b->length)!=1)return -1;
+    s->transaction=0;s->pd.transaction=0;return 0;
+}
 int a733_typec_poll(struct a733_typec *s)
 {
     if(!intact(s)){a733_typec_revoke(s);return -1;}
@@ -393,8 +407,12 @@ int a733_typec_poll(struct a733_typec *s)
     /* No service-gap limit: a late poll only lengthens a hold that is a minimum (settle, debounce) or checks a limit
      * at the poll (rise, discharge). While VBUS is on, the power task drops it when progress_until or
      * power_until lapses, whatever this task does. */
-    if(!s->shutdown_attempted&&
-       atomic_load_explicit(&s->revoked,memory_order_acquire))fault(s);
+    if(!s->shutdown_attempted&&atomic_load_explicit(&s->revoked,memory_order_acquire)){
+        const int drained=drain(s);
+        if(!drained)goto done;
+        fault(s);
+        if(drained<0){s->state=A733_TYPEC_UNCERTAIN;goto done;}
+    }
     if(s->prepared&&!s->shutdown_attempted){
         r=SS_STACK_CALL(a733_typec_ops.live, s->config.ops.live)(s->config.context);
         if(r<0)fault(s);else if(!r){s->wait_until=s->now+RETRY_US;goto done;}
@@ -435,23 +453,9 @@ int a733_typec_stop_poll(struct a733_typec *s,uint64_t deadline)
     if(!clock_read(s)||s->now>=deadline){fault(s);s->state=A733_TYPEC_UNCERTAIN;return -1;}
     if(!s->shutdown_attempted){
         struct a733_twi *b=s->config.bus;
-        if(atomic_load_explicit(&s->revoked,memory_order_acquire)){
-            fault(s);return 0;
-        }
-        if(b->state>=A733_TWI_BEGIN&&b->state<=A733_TWI_COMPLETE){
-            /* Includes the PD block transfer. Keep its original, earlier
-             * deadline and consume its result without advancing negotiation. */
-            int r=b->state==A733_TWI_COMPLETE?1:a733_twi_poll(b);
-            if(r<0){fault(s);s->state=A733_TYPEC_UNCERTAIN;return -1;}
-            if(r==1){
-                uint8_t discarded[sizeof(b->block)];
-                if(a733_twi_take_block(b,b->reading?discarded:NULL,b->length)!=1){
-                    fault(s);s->state=A733_TYPEC_UNCERTAIN;return -1;
-                }
-                s->transaction=0;s->pd.transaction=0;
-            }
-            return 0;
-        }
+        const int drained=drain(s);
+        if(drained<0){fault(s);s->state=A733_TYPEC_UNCERTAIN;return -1;}
+        if(!drained)return 0;
         if(!s->prepared||b->state!=A733_TWI_READY||b->held||s->bus_failed){
             fault(s);s->state=A733_TYPEC_UNCERTAIN;return -1;
         }
