@@ -626,9 +626,9 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
         else if(l->state==BT_ACL_REJECT_STATUS)
             l->state=l->status ? BT_ACL_CLOSED : BT_ACL_REJECTING;
         else if(l->state==BT_ACL_DISCONNECT_STATUS)
-            l->state=l->status ? BT_ACL_CONNECTED : BT_ACL_DISCONNECTING;
+            l->state=l->lost ? BT_ACL_CLOSED : l->status ? BT_ACL_CONNECTED : BT_ACL_DISCONNECTING;
         else return fault(a);
-        if(l->status && a->admission_closed && (expected==0x0409 || expected==0x040a || expected==0x0406))return fault(a);
+        if(l->status && !l->lost && a->admission_closed && (expected==0x0409 || expected==0x040a || expected==0x0406))return fault(a);
         a->command_link=a->link_count;return release_record(a,r);
     }
     if(event==0x03) {
@@ -685,12 +685,6 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
             l->status=p[2];l->state=BT_ACL_CONNECTED;
             return a->stopping ? fault(a) : release_record(a,r);
         }
-        /* A remote disconnect can precede our local command acknowledgement.
-         * Keep that operation uncertain instead of reusing its command slot. */
-        if(l->state==BT_ACL_DISCONNECT_STATUS) return fault(a);
-        for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)
-            if(a->packets[i].link_generation==l->generation && a->packets[i].state==BT_ACL_PARTIAL)
-                return fault(a);
         for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i) {
             struct bt_acl_packet *t=&a->packets[i];
             if(t->link_generation!=l->generation) continue;
@@ -700,7 +694,13 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
                 if(event==0x05) {t->state=BT_ACL_FLUSHED;++a->credits;}
             }
         }
-        if(event==0x05) {l->state=BT_ACL_CLOSED;l->reason=p[5];}
+        /* The peer's disconnection can precede the status of our own Disconnect. The link keeps its command until then.
+         * A packet still on its way through the UART is finished, so the framing holds, and retired after that. */
+        if(event==0x05) {
+            l->reason=p[5];
+            if(l->state==BT_ACL_DISCONNECT_STATUS)l->lost=1;
+            else l->state=BT_ACL_CLOSED;
+        }
         else l->flush_seen=1;
         return release_record(a,r);
     }
@@ -732,7 +732,12 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         a->packets[a->active_tx].sent_us=a->hci->transport.now;
 #endif
-        a->packets[a->active_tx].state=BT_ACL_SENT;a->active_tx=BT_ACL_TX_SLOTS;
+        struct bt_acl_packet *t=&a->packets[a->active_tx];
+        t->state=BT_ACL_SENT;a->active_tx=BT_ACL_TX_SLOTS;
+        for(unsigned i=0;i<a->link_count;++i)
+            if(a->links[i].generation==t->link_generation && (a->links[i].state==BT_ACL_CLOSED || a->links[i].lost)) {
+                t->uncertain=1;t->state=BT_ACL_FLUSHED;++a->credits;
+            }
     }
     bt_acl_le_prepare(a);
     const struct bt_h4_record *r=0;

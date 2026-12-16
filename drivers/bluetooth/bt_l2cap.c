@@ -609,7 +609,8 @@ static int lower_results(struct bt_l2cap *q)
         }
         if(p->cursor==p->length && !p->leases) {
             if(p->application)p->state=p->failed ? BT_L2CAP_FAILED : BT_L2CAP_COMPLETED;
-            else if(p->failed)return fault(q,BT_L2CAP_LOWER);
+            /* Signalling that its link's end cut off has nobody left to answer; the step closes that link's channels. */
+            else if(p->failed && live(q,p->link))return fault(q,BT_L2CAP_LOWER);
             else p->state=BT_L2CAP_FREE;
         }
     }

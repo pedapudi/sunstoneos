@@ -336,6 +336,18 @@ static void unknown_options_and_bounds(void)
         for(unsigned j=0;j<BT_L2CAP_IDENTIFIERS;++j)after+=!!s.q.links[i].requests[j].length;
     assert(after==requests);
 }
+/* The headset leaves while a signalling command is still with the controller: that link ends, L2CAP serves on. */
+static void link_lost_during_signalling(void)
+{
+    struct simulation s;setup(&s);uint64_t identity=0;
+    assert(bt_l2cap_open(&s.q,s.link,1,UINT64_MAX,&identity)==1);
+    for(unsigned i=0;i<3;++i){s.f.room=1024;++s.f.now;assert(bt_l2cap_step(&s.q,64,UINT64_MAX)==1);}
+    unsigned sent=0;for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)sent+=!!s.q.fragments[i].acl_serial;
+    assert(sent==1);                           /* no credit has come back */
+    const uint8_t done[]={0,0x23,0,0x13};event(&s.f,HCI_EV_DISCONN_COMPLETE,done,sizeof(done));
+    for(unsigned i=0;i<6;++i){s.f.room=1024;++s.f.now;assert(bt_l2cap_step(&s.q,64,UINT64_MAX)==1);}
+    assert(s.q.state==BT_L2CAP_ACTIVE && s.a.links[0].state==BT_ACL_CLOSED && s.q.channels[0].state==BT_L2CAP_CLOSED);
+}
 static void timeout_context(void)
 {
     struct simulation s;setup(&s);
@@ -394,7 +406,7 @@ static void declared_channel_capacity(void)
 }
 int main(void)
 {
-    data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();declared_channel_capacity();
+    data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();link_lost_during_signalling();declared_channel_capacity();
     timeout_context();
     puts("Native UART/HCI/ACL/L2CAP: channel negotiation both directions, source-defined bytes, fragments/credits, duplicate/late signaling, peer data during local disconnect, ended-link retirement and reuse, and retained faults passed.");
     return 0;

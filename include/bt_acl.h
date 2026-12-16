@@ -27,6 +27,7 @@ struct bt_acl_link {
     uint8_t status, reason, encryption, class_of_device[3];
     unsigned flush_seen, incoming, handle_valid;
     unsigned cancel_event;
+    unsigned lost;   /* Disconnection Complete came before the status of our own Disconnect */
     enum bt_acl_link_state state;
 };
 struct bt_acl_packet {

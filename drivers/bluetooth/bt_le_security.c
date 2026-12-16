@@ -172,7 +172,9 @@ int bt_le_security_import(const struct ss_ble *app, const struct ss_ble_bond_rec
 void bt_le_security_init(struct bt_le_security *host, struct bt_le *le, const struct ss_ble *app,
                          int (*publish)(unsigned, const struct bt_le_security_event *))
 {
-    *host = (struct bt_le_security){.le = le, .app = app, .publish = publish, .key_owner = NO_PEER};
+    /* The application's choice (ss_ble_pairable) outlives the controller. */
+    *host = (struct bt_le_security){.le = le, .app = app, .publish = publish, .key_owner = NO_PEER,
+                                    .refuse = atomic_load_explicit(&host->refuse, memory_order_acquire)};
 }
 
 static void init_smp(const struct bt_le_security *host, unsigned link)

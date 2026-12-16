@@ -117,6 +117,7 @@ static struct {
     /* Set Event Mask during CONFIGURING: 0 to send, 1 sent, 2 done. */
     unsigned mask_step;
     unsigned noted;                /* this start has recorded its first failed step */
+    unsigned ended;                /* every link has ended towards the application: the start waits for restart_at alone */
     uint64_t restart_at;
     unsigned classic, classic_closing; /* the Classic host is set up; it is closing the controller */
     _Atomic uint64_t hfp_irq_at;   /* Interrupt time plus one. */
@@ -1655,7 +1656,7 @@ static void forget_controller(void)
         bt.receive_records[i]=(struct bt_h4_record){.storage=bt.receive_records[i].storage};
     bt.clock=(struct a733_clock_token){0};
     bt.pins=(struct a733_pin_lease_banked){0};
-    bt.mask_step=bt.classic=bt.classic_closing=bt.hfp_irq_late=bt.noted=0;
+    bt.mask_step=bt.classic=bt.classic_closing=bt.hfp_irq_late=bt.noted=bt.ended=0;
     atomic_store_explicit(&bt.hfp_irq_at,0,memory_order_relaxed);
     atomic_store_explicit(&bt.hfp_irq_bound,0,memory_order_relaxed);
 }
@@ -1737,7 +1738,9 @@ void os_bluetooth_poll(void)
     case ENDING:
         if(closing){bt.phase=CLOSED;break;}
         if(bt.classic&&os_classic_ended())bt.classic=0;
-        if(!links_ended()||bt.classic||now_us()<bt.restart_at)break;
+        if(!links_ended()||bt.classic)break;
+        bt.ended=1;
+        if(now_us()<bt.restart_at)break;
         forget_controller();bt.phase=WAITING;
         os_bluetooth_poll();
         return;
@@ -1771,7 +1774,7 @@ uint64_t os_bluetooth_next_deadline(uint64_t until)
     uint64_t next=until;
     if(bt.phase==WAKE_LOW&&bt.wake_at<next)next=bt.wake_at;
     if(bt.phase==CLOSING&&bt.close_by<next)next=bt.close_by;
-    if(bt.phase==ENDING&&bt.restart_at>now_us()&&bt.restart_at<next)next=bt.restart_at;
+    if(bt.phase==ENDING&&bt.ended&&bt.restart_at<next)next=bt.restart_at;
     if(active()){
         const uint64_t bound=bt.phase==IDENTIFYING||bt.phase==CONFIGURING?bt.identify_by:until;
         const uint64_t h4=bt_h4_deadline(&bt.hci.transport,bound<next?bound:next);

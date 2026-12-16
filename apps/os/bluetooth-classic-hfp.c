@@ -21,6 +21,7 @@ static struct hfp_worker {
     /* closing: the owner stops (final); ending: this connection ends and the
      * worker stays for the peer's next connection. */
     uint64_t deadline, stream, progress, closing, ending, next_silence;
+    unsigned pacing;   /* the last pass reached silence(): only then is next_silence a time that a pass serves */
     /* voice: the state last reported; local_voice: the application's state
      * for a Hands-Free unit without voice recognition, whose audio the
      * application opens and closes itself (HFP section 4.11). */
@@ -325,6 +326,7 @@ static int pump(struct bt_rfcomm *serial)
     if (!hfp || serial->phase == BT_RFCOMM_OFF) return 0;
     struct bt_hfp_ag *ag = &hfp->ag;
     const unsigned voice = (hfp->features & SS_CLASSIC_HFP_VOICE_RECOGNITION) != 0;
+    hfp->pacing = 0;
     if (ag->phase == BT_HFP_AG_OFF) {
         if (bt_rfcomm_pump(serial) < 0) return -1;
         if (serial->phase != BT_RFCOMM_OPEN || hfp->closing) return 0;
@@ -403,6 +405,7 @@ static int pump(struct bt_rfcomm *serial)
                             2 * hfp->sco.binding.response_timeout_us) != 1 ? -1 : 0;
     }
     if (link->phase != BT_SCO_OPEN) return receive() < 0 ? -1 : 0;
+    hfp->pacing = 1;
     if (silence(link) < 0 || receive() < 0) return -1;
     return 1;
 }
@@ -480,6 +483,7 @@ static int end_serial(struct bt_rfcomm *serial, uint64_t deadline)
 int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
 {
     if (!hfp) return 1;
+    hfp->pacing = 0;
     if (!hfp->ending) {
         hfp->ending = 1;
         ++hfp->progress;
@@ -548,7 +552,7 @@ uint64_t os_classic_hfp_deadline(uint64_t until)
             ag->response_deadline : 0,
         sco->phase != BT_SCO_OPEN && sco->phase != BT_SCO_CLOSED && !bt_sco_overdue(&hfp->sco, sco) ? sco->deadline : 0,
         hfp->sco.refuse ? hfp->sco.refuse_deadline : 0,
-        sco->phase == BT_SCO_OPEN && !hfp->closing && silence_room() ? hfp->next_silence + 1 : 0,
+        hfp->pacing && sco->phase == BT_SCO_OPEN && !hfp->closing && silence_room() ? hfp->next_silence + 1 : 0,
     };
     for (unsigned i = 0; i < sizeof(deadlines) / sizeof(*deadlines); ++i)
         if (deadlines[i] && deadlines[i] < until) until = deadlines[i];

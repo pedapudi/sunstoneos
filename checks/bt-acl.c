@@ -242,9 +242,20 @@ static void retained_failures(void)
     struct fixture f;struct bt_acl a;const uint8_t data[]={1,2,3};ready(&f,&a);
     uint64_t l=begin_connect(&f,&a,1);connected(&f,&a,l,0x23);queue(&a,l,data,3);
     astep(&a);astep(&a);assert(a.packets[0].state==BT_ACL_PARTIAL && f.hci.transport.tx_offset==5);
-    disconnect_event(&f,0x23);assert(bt_acl_step(&a,64,10000)==-1);
-    assert(a.packets[0].state==BT_ACL_PARTIAL && a.credits==1 && a.links[0].state==BT_ACL_CONNECTED);
-    assert(f.hci.transport.tx_offset==5 && f.hci.transport.tx_payload==data);
+    /* The link ends while a packet is on its way through the UART: the packet is finished, then retired. */
+    disconnect_event(&f,0x23);astep(&a);
+    assert(a.packets[0].state==BT_ACL_PARTIAL && a.credits==1 && a.links[0].state==BT_ACL_CLOSED);
+    astep(&a);astep(&a);
+    assert(f.hci.transport.tx_offset==f.hci.transport.tx_length && a.active_tx==BT_ACL_TX_SLOTS && a.credits==2);
+    assert(bt_acl_result(&a)->state==BT_ACL_FLUSHED && bt_acl_result(&a)->uncertain && bt_acl_release(&a,1)==1);
+    /* Both sides disconnect at once: the peer's event comes before the status of our command. */
+    for(unsigned refused=0;refused<2;++refused) {
+        ready(&f,&a);l=begin_connect(&f,&a,1);connected(&f,&a,l,0x23);
+        assert(bt_acl_disconnect(&a,l,6000)==1);astep(&a);astep(&a);assert(a.links[0].state==BT_ACL_DISCONNECT_STATUS);
+        disconnect_event(&f,0x23);astep(&a);assert(a.links[0].state==BT_ACL_DISCONNECT_STATUS);
+        cs(&f,HCI_OP_DISCONNECT,1,refused ? 2 : 0);astep(&a);
+        assert(a.links[0].state==BT_ACL_CLOSED && a.links[0].reason==0x13 && a.state==BT_ACL_ACTIVE);
+    }
     ready(&f,&a);l=begin_connect(&f,&a,1);connected(&f,&a,l,0x23);queue(&a,l,data,3);sent(&f,&a,data,3,0x23);
     const uint8_t h[]={0x23,0};event(&f,0x11,h,sizeof(h));astep(&a);
     assert(a.links[0].flush_seen && a.packets[0].uncertain && a.credits==1);
