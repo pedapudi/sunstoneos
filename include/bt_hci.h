@@ -47,6 +47,9 @@ struct bt_hci {
     unsigned authority_fault;
     uint16_t opcode;
     unsigned stage, credits, command_accepted, external_command;
+    /* An answer to the controller's own request, sent while command waits: 0 none, 1 sent, 2 completed. */
+    unsigned answering;
+    uint16_t answer_opcode;
     uint64_t return_deadline;
     unsigned scan_requested, scan_complete, stop_requested, return_command;
     uint8_t last_status;
@@ -146,6 +149,11 @@ int bt_hci_synchronous_request(struct bt_hci *,const void *owner,uint16_t opcode
  * Complete commands retain their matching completion; authentication and
  * encryption commands retain Status and require separate terminal events.
  * Registration is permanent for this controller lifetime. */
+/* Whether the opcode answers a request of the controller: link key, PIN, IO capability, user confirmation, passkey and OOB
+ * data. The controller may hold the status of a command for a link until such a request has its answer, so an answer is
+ * sent beside a waiting command when the controller's command credits allow a second one (Core 5.4 Vol 4 Part E 4.4). */
+static inline unsigned bt_hci_answers(uint16_t opcode)
+{ return (opcode>=0x040b && opcode<=0x040e) || (opcode>=0x042b && opcode<=0x042f) || opcode==0x0434; }
 int bt_hci_security_register(struct bt_hci *,const void *owner);
 int bt_hci_security_acknowledge(struct bt_hci *,const void *owner,uint64_t tag);
 int bt_hci_security_request(struct bt_hci *,const void *owner,uint16_t opcode,

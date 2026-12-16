@@ -72,7 +72,7 @@ int bt_hci_init(struct bt_hci *h, const struct bt_h4_binding *b,
     h->configuration_deadline=0;h->configuration_stage=0;h->configured=0;h->synchronous_ready=0;h->outgoing_audio=0;
     h->identity=(struct bt_hci_identity){0};h->initialization_deadline=deadline;
     h->command_timeout_us=timeout;h->command_deadline=0;h->command_tag=0;
-    h->stage=0;h->external_command=0;h->credits=1;h->opcode=0;h->last_status=0;h->command_accepted=0;
+    h->stage=0;h->external_command=0;h->answering=0;h->credits=1;h->opcode=0;h->last_status=0;h->command_accepted=0;
     h->return_deadline=0;h->scan_requested=0;h->scan_complete=0;h->stop_requested=0;h->return_command=0;
     h->command=BT_HCI_IDLE;h->state=BT_HCI_INITIALIZING;return 1;
 }
@@ -268,9 +268,9 @@ int bt_hci_security_register(struct bt_hci *h,const void *owner)
 }
 int bt_hci_security_acknowledge(struct bt_hci *h,const void *owner,uint64_t tag)
 {
-    if(!h||h->self!=h||h->security_owner!=owner||!owner||!h->security_ack_pending||
-        h->command!=BT_HCI_IDLE||tag!=h->command_tag)return -1;
-    h->security_ack_pending=0;return 1;
+    if(!h||h->self!=h||h->security_owner!=owner||!owner||!h->security_ack_pending||h->answering==1||
+        (!h->answering&&(h->command!=BT_HCI_IDLE||tag!=h->command_tag)))return -1;
+    h->security_ack_pending=0;h->answering=0;return 1;
 }
 int bt_hci_security_request(struct bt_hci *h,const void *owner,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
@@ -282,6 +282,13 @@ int bt_hci_security_request(struct bt_hci *h,const void *owner,uint16_t op,const
         op==0x0c1a&&p&&n==1&&(p[0]==0||p[0]==2)?1:SIZE_MAX;
     if(!h||h->security_owner!=owner||!owner||bytes!=n)return -1;
     if(h->security_ack_pending)return 0;
+    if(h->command==BT_HCI_WAITING&&bt_hci_answers(op)){
+        if(h->state!=BT_HCI_IDENTIFIED||h->stop_requested)return -1;
+        if(!h->credits)return 0;
+        int sent=bt_h4_command(&h->transport,op,p,n,deadline);
+        if(sent!=1)return sent==0?0:fail(h);
+        --h->credits;h->answer_opcode=op;h->answering=1;h->security_ack_pending=1;return 1;
+    }
     int result=request(h,op,p,n,deadline);
     if(result==1){h->external_command=status?1:2;h->security_ack_pending=1;}
     return result;
@@ -316,6 +323,9 @@ static int dispatch(struct bt_hci *h, const struct bt_h4_record *r)
         if((cs && p[2]) || (!cs && n!=3)) return bad_record(h,r);
         h->credits=credits;
         return bt_h4_release(&h->transport,r->serial)==1 ? 1 : fail(h);
+    }
+    if(h->answering==1 && opcode==h->answer_opcode) {
+        h->credits=credits;h->answering=2;return retain(h,r);
     }
     if(h->command!=BT_HCI_WAITING || opcode!=h->opcode || r->tag!=h->command_tag)
         return retain(h,r);

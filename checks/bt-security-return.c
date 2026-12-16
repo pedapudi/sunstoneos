@@ -111,6 +111,7 @@ static void confirmation(struct fixture *f,struct bt_acl *a,struct bt_security *
     };
     assert(!memcmp(&s->trace,&trace,sizeof(trace)));
 }
+static unsigned key_while_ending;
 static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s,int use_saved,int sc)
 {
     const struct ss_classic_bond bond={.address={1,2,3,4,5,6},
@@ -198,6 +199,27 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
     const uint8_t replied[]={1,0x0b,0x04,0,1,2,3,4,5,6};
     event(f,HCI_EV_CMD_COMPLETE,replied,sizeof(replied));astep(a);
     assert(bt_security_authorized(s,gen,&owner,&secure)==1 && !s->fatal && !s->pending);
+    /* It may ask while a command waits, and hold that command's status until it has the key: the answer goes beside the
+     * command once a credit allows it, also for a link whose Disconnect is the waiting command. */
+    for(unsigned ending=0;ending<1u+key_while_ending;++ending){
+        const uint8_t inquiry[]={0x33,0x8b,0x9e,1,0},none[]={0,0,0},room[]={4,0,0};
+        if(ending)assert(bt_acl_disconnect(a,gen,10000)==1);
+        else assert(bt_hci_request(&f->hci,0x0401,inquiry,5,10000)==1);
+        astep(a);astep(a);assert(f->hci.command==BT_HCI_WAITING);const uint64_t waiting=f->hci.command_tag;
+        event(f,HCI_EV_CMD_COMPLETE,none,3);astep(a);
+        event(f,0x17,bond.address,sizeof(bond.address));astep(a);
+        const size_t sent=f->tn;assert(bt_security_service(s,10000)==1 && !s->pending);astep(a);assert(f->tn==sent);
+        event(f,HCI_EV_CMD_COMPLETE,room,3);astep(a);
+        security_command(f,a,s,BT_HCI_OP_LINK_KEY_REPLY,&held,sizeof(held));
+        assert(f->hci.command==BT_HCI_WAITING && f->hci.command_tag==waiting && f->hci.credits==3);
+        event(f,HCI_EV_CMD_COMPLETE,replied,sizeof(replied));astep(a);
+        assert(!s->pending && !s->count && !s->fatal && f->hci.command==BT_HCI_WAITING);
+        if(ending)return;
+        const uint8_t accepted[]={0,1,1,4};event(f,HCI_EV_CMD_STATUS,accepted,4);astep(a);
+        assert(f->hci.command==BT_HCI_IDLE && !s->fatal);
+        for(unsigned i=0;i<f->hci.transport.count;++i)if(f->hci.transport.records[i].owner==BT_H4_OWNED)
+            assert(bt_hci_release(&f->hci,f->hci.transport.records[i].serial)==1);
+    }
     assert(bt_security_bond(s,gen,&result,&restored)==1 && restored==(unsigned)use_saved);
     if(use_saved){
         /* A refresh that leaves a short key still ends it. */
@@ -379,6 +401,8 @@ int main(int argc,char **argv)
         assert(bt_security_import_bond(&s,&record)==-1);
     }else if(which==8 || which==9 || which==10 || which==11){
         secure_bond(&f,&a,&s,which==9 || which==11,which>=10);
+    }else if(which==19){
+        key_while_ending=1;secure_bond(&f,&a,&s,0,1);
     }else if(which>=12 && which<=15){
         refused_bond(&f,&a,&s,which-12);
     }else if(which==16){

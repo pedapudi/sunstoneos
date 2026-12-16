@@ -174,6 +174,20 @@ static int ending_pairing(struct bt_security *s,const struct bt_h4_record *r)
     }
     return fault(s);
 }
+/* The controller asks for the key of a link whose Disconnect is under way, and may hold that Disconnect until it is
+ * answered: 1 answered, 0 no such link, -1 fault. */
+static int ending_key(struct bt_security *s,const struct bt_h4_record *r)
+{
+    const uint8_t *address=r->storage.bytes+2;
+    for(unsigned i=0;i<s->acl->link_count;++i){
+        const struct bt_conn *c=&s->connections[i];const struct bt_acl_link *l=&s->acl->links[i];
+        if(!c->attached||!c->br.link_key||memcmp(c->br.dst.val,address,6)||l->generation!=c->acl_generation||
+            (l->state!=BT_ACL_DISCONNECT_QUEUED&&l->state!=BT_ACL_DISCONNECT_STATUS&&l->state!=BT_ACL_DISCONNECTING))continue;
+        uint8_t key[22];memcpy(key,address,6);memcpy(key+6,c->br.link_key->val,16);
+        return queue(s,BT_HCI_OP_LINK_KEY_REPLY,key,sizeof(key))==1?release(s,r):-1;
+    }
+    return 0;
+}
 static int event(void *ctx,const struct bt_h4_record *r)
 {
     struct bt_security *s=ctx;if(r->type!=4)return 0;
@@ -181,8 +195,12 @@ static int event(void *ctx,const struct bt_h4_record *r)
     if(e==0x0e||e==0x0f){
         if(!s->pending)return 0;
         struct bt_security_command *q=&s->commands[s->first];unsigned op=le16(p+(e==0x0f?4:3));
-        if(op!=q->opcode||r->tag!=s->tag)return 0;
-        if(!live(s)||s->acl->hci->command!=BT_HCI_IDLE||p[e==0x0f?2:5])return fault(s);
+        const unsigned answer=s->acl->hci->answering;
+        if(op!=q->opcode||(!answer&&r->tag!=s->tag))return 0;
+        if(!live(s)||(!answer&&s->acl->hci->command!=BT_HCI_IDLE))return fault(s);
+        /* An answer the controller no longer takes came after its link ended, which it reports itself. */
+        const unsigned refused=p[e==0x0f?2:5];
+        if(refused&&!bt_hci_answers(q->opcode))return fault(s);
         if((q->opcode==0x0411||q->opcode==0x0413)?(e!=0x0f||n!=4):(e!=0x0e||n<4))return fault(s);
         if(q->opcode==0x0c55){if(n!=5||p[6]!=1)return fault(s);}
         else if(q->opcode==0x0c79){if(n!=5||p[6]!=1)return fault(s);}
@@ -196,7 +214,7 @@ static int event(void *ctx,const struct bt_h4_record *r)
         } else if(e==0x0e){
             unsigned expected=(q->opcode>=0x040b&&q->opcode<=0x040e)||(q->opcode>=0x042b&&q->opcode<=0x042f)||q->opcode==0x0434?10:4;
             if(n!=expected)return fault(s);
-            if(expected==10&&memcmp(p+6,q->bytes,6))return fault(s);
+            if(expected==10&&!refused&&memcmp(p+6,q->bytes,6))return fault(s);
         }
         if(release(s,r)!=1||bt_hci_security_acknowledge(s->acl->hci,s,s->tag)!=1)return fault(s);
         trace_reply(&s->trace,q);
@@ -255,7 +273,7 @@ static int event(void *ctx,const struct bt_h4_record *r)
     if(s->stopping && e!=0x06 && e!=0x18 && e!=0x36 && e!=0x3b)return fault(s);
     struct bt_conn *c=e==0x06?bt_conn_lookup_handle((uint16_t)le16(p+3),BT_CONN_TYPE_BR):
         bt_conn_lookup_addr_br((const bt_addr_t *)(const void *)(p+2+(e==0x36)));
-    if(!c)return fault(s);
+    if(!c){const int ended=e==0x17?ending_key(s,r):0;return ended?ended:fault(s);}
     /* No repair/rekey lifecycle is admitted in this controller lifetime.
      * Existing key or derived proof cannot survive a replacement handshake.
      * A Link Key Request on an authenticated link is no such handshake: the peer authenticates this side too, as one
@@ -432,8 +450,10 @@ int bt_security_service(struct bt_security *s,uint64_t deadline)
     }
     if(!s->count)return 1;
     struct bt_hci *h=s->acl->hci;
-    if(h->command!=BT_HCI_IDLE||s->acl->command_link<s->acl->link_count||
-        (s->acl->synchronous&&SS_STACK_LOAD(bt_acl_synchronous_ops.acknowledgement_pending, s->acl->synchronous->acknowledgement_pending)(s->acl->synchronous_context)))return 1;
+    /* The controller may hold the status of a command for a link until its own request for that link has been answered. */
+    const unsigned answer=h->command==BT_HCI_WAITING&&bt_hci_answers(s->commands[s->first].opcode);
+    if(!answer&&(h->command!=BT_HCI_IDLE||s->acl->command_link<s->acl->link_count||
+        (s->acl->synchronous&&SS_STACK_LOAD(bt_acl_synchronous_ops.acknowledgement_pending, s->acl->synchronous->acknowledgement_pending)(s->acl->synchronous_context))))return 1;
     uint64_t bound=a733_deadline_after_saturating(s->now,s->timeout_us);if(bound>deadline)bound=deadline;
     struct bt_security_command *q=&s->commands[s->first];
     int result=bt_hci_security_request(h,s,q->opcode,q->bytes,q->length,bound);
