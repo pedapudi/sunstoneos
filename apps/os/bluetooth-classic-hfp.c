@@ -25,6 +25,8 @@ static struct hfp_worker {
      * for a Hands-Free unit without voice recognition, whose audio the
      * application opens and closes itself (HFP section 4.11). */
     unsigned connected, retired, features, voice, local_voice, announced, fallback;
+    /* The audio the headset refused or ended was followed by the end of its recognition: the next one opens it again. */
+    unsigned rearmed;
     /* Audio the application's full event queue could not take, as packets
      * (CVSD) or frames (mSBC); the next PCM event is then a loss marker. */
     unsigned dropped;
@@ -293,7 +295,9 @@ static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
     const struct bt_sco_link *link = stream();
     if (link && link->phase == BT_SCO_CLOSED && link->codec == 2 && link->fallback_allowed)
         return bt_sco_retry_cvsd(&hfp->sco, hfp->stream, deadline, &hfp->stream) == 1 ? 1 : -1;
-    return bt_sco_reopen(&hfp->sco, hfp->stream, deadline, &hfp->stream);
+    const int reopened = bt_sco_reopen(&hfp->sco, hfp->stream, deadline, &hfp->stream);
+    if (reopened == 1) hfp->rearmed = 0;   /* 0: the last link's records are still draining */
+    return reopened;
 }
 
 /* The audio connection's ACL has ended (lost or disconnected) or left the pool. */
@@ -358,19 +362,26 @@ static int pump(struct bt_rfcomm *serial)
         }
     }
     const unsigned wanted = !voice || hfp->voice;
-    if (!link || (link->phase == BT_SCO_CLOSED && (link->local_closed || link->fallback_allowed))) {
-        /* A closed slot reopens only after this owner closed it, or for the
-         * CVSD retry, once its packets are released. */
+    if (!link || (link->phase == BT_SCO_CLOSED && (link->local_closed || link->fallback_allowed || hfp->rearmed))) {
+        /* A closed slot reopens only after this owner closed it, for the
+         * CVSD retry or for a new recognition, once its packets are released. */
         if (receive() < 0 || release_sent() < 0) return -1;
         if (!wanted) return 0;
         if (link && link->fallback_allowed) hfp->fallback = 1;
         return open_audio(ag, voice) < 0 ? -1 : 0;
     }
-    /* The headset or a lost link ended the audio connection; with link loss
-     * its Disconnection Complete may come before the ACL's. The gateway keeps
-     * the service level connection, and the owner ends the connection when
-     * the ACL goes. */
-    if (link->phase == BT_SCO_CLOSED) return receive() < 0 || release_sent() < 0 ? -1 : 0;
+    /* The headset refused or ended the audio connection, or a lost link did;
+     * with link loss its Disconnection Complete may come before the ACL's. The
+     * gateway keeps the service level connection, and the owner ends the
+     * connection when the ACL goes. Recognition without audio hears nothing,
+     * so it ends too, which the application is told. */
+    if (link->phase == BT_SCO_CLOSED) {
+        if (receive() < 0 || release_sent() < 0) return -1;
+        if (!wanted) hfp->rearmed = 1;
+        else if (voice && !(ag->hf_features & BT_HFP_AG_HF_VOICE)) hfp->local_voice = 0;
+        else if (voice && ag->recognition && bt_hfp_ag_voice(ag, 0) < 0) return -1;
+        return 0;
+    }
     if (link->phase == BT_SCO_RETAINED) return -1;
     if (link->phase == BT_SCO_OPEN && !wanted) {
         /* Recognition ended: close the audio connection once queued silence has gone. */
@@ -484,7 +495,7 @@ int os_classic_hfp_recover(void)
         if (retired != 1) return retired;
     }
     hfp->stream = hfp->ending = hfp->next_silence = 0;
-    hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->dropped = 0;
+    hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->rearmed = hfp->dropped = 0;
     hfp->offset = hfp->decoded = hfp->silence_offset = 0;
     atomic_store_explicit(&hfp->voice_request, 0, memory_order_release);
     ++hfp->progress;

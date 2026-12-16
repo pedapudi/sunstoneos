@@ -4,6 +4,10 @@
 #include "bt_hfp_ag.h"
 #define BT_SCO_PACKETS 8u
 #define BT_SCO_BYTES 255u
+/* The peer's host may hold a setup request until its own accept timeout, and the controller gives up after the LMP
+ * response timeout, 30 s (Core 5.4 Vol 2 Part C 2.4.1; Vol 4 Part E 6.7 limits the accept timeout to 29 s). It always
+ * reports the outcome, and a host cannot withdraw a setup, so this owner waits that long for it. */
+#define BT_SCO_ANSWER_US UINT64_C(30000000)
 struct bt_sco_security {uint64_t generation;unsigned secure_connections;};
 struct bt_sco_binding {
     uint64_t scheduling_generation,service_latency_us,response_timeout_us;

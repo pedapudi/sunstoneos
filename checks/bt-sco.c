@@ -94,7 +94,7 @@ static void audio_start(struct audio_fixture *f,unsigned listen,unsigned secure)
     assert(!f->g.ag.indicators[0] && !f->g.ag.indicators[1]);
 }
 static int audio_poll(struct audio_fixture *f)
-{struct fixture *h=&f->g.rf.d.lower.f;h->room=1024;++h->now;return bt_sco_step(&f->q,64,1000000);}
+{struct fixture *h=&f->g.rf.d.lower.f;h->room=1024;++h->now;return bt_sco_step(&f->q,64,h->now+1000000);}
 static size_t command(struct audio_fixture *f,unsigned opcode)
 {
     struct fixture *h=&f->g.rf.d.lower.f;size_t before=h->tn;
@@ -366,16 +366,29 @@ static void reopen_cases(void)
         assert(bt_sco_close(&f.q,prior,100000)==-1);
         f.link=new_id;remote(&f,1);enhanced(&f,0,1);complete(&f,0,0,2);close_local(&f,0);
     }
-    /* Ordinary open still quarantines the peer. Remote close and a failed
-     * local close do not create a reopen receipt. */
+    /* Ordinary open still quarantines the peer. A failed local close leaves the link open. */
     uint64_t id=0xfeed;assert(bt_sco_open(&f.q,&f.g.ag,0,100000,&id)==-1&&id==0xfeed);
     opened(&f);const uint8_t done[]={0,0,0,0x13};event(&f.g.rf.d.lower.f,5,done,4);assert(audio_poll(&f)==1);
-    assert(!f.q.links[0].local_closed);reopen_refusal(&f,-1);
+    /* The peer's close deletes the handle as the local one does. */
+    assert(!f.q.links[0].local_closed&&bt_sco_reopen(&f.q,f.link,100000,&id)==1&&id==f.link+1);
     opened(&f);close_local(&f,0x0c);assert(!f.q.links[0].local_closed);reopen_refusal(&f,-1);
     /* A newly acquired late packet is rejected under the closed generation. */
     opened(&f);close_local(&f,0);uint8_t late=9;sco_input(&f,0,0,&late,1);
     assert(audio_poll(&f)==-1&&f.q.error==BT_SCO_PROTOCOL);reopen_refusal(&f,-1);
     puts("PASS local-close receipt, copied/H4 drain, unchanged security, generation refusal and five same-slot/handle reopenings");
 }
+/* A peer that holds the setup request past the owner's own limit is waited for; it then refuses, and the slot opens
+ * again. Only a controller that reports no outcome at all is a fault. */
+static void slow_answer(void)
+{
+    struct audio_fixture f;audio_start(&f,0,1);const uint64_t given=f.q.links[0].deadline;remote(&f,1);enhanced(&f,0,2);
+    struct fixture *h=&f.g.rf.d.lower.f;assert(f.q.links[0].phase==BT_SCO_SETUP_WAIT);
+    h->now=given+20000000;assert(audio_poll(&f)==1&&f.q.links[0].phase==BT_SCO_SETUP_WAIT);
+    complete(&f,0x10,0,0);assert(f.q.links[0].phase==BT_SCO_CLOSED&&!f.q.links[0].handle_valid);
+    uint64_t id=0;assert(bt_sco_reopen(&f.q,f.link,h->now+100000,&id)==1&&id==f.link+1);
+    audio_start(&f,0,1);remote(&f,1);enhanced(&f,0,2);f.g.rf.d.lower.f.now=f.q.links[0].deadline;
+    assert(audio_poll(&f)==-1&&f.q.links[0].phase==BT_SCO_RETAINED);
+    puts("A setup waits for the controller's outcome, and a refused one opens again");
+}
 int main(int argc,char **argv)
-{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();link_loss_retire();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}
+{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();link_loss_retire();slow_answer();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}

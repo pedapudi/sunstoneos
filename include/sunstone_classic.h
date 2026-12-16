@@ -110,8 +110,9 @@ struct ss_classic_inquiry_trace {
  * SS_CLASSIC_HFP_VOICE reports voice recognition: status 1 when it turns on
  * (the Hands-Free unit's AT+BVRA=1 or the application's request), 0 when it
  * turns off. With voice recognition the audio connection is open exactly while
- * it is on; without it the audio connection opens with the service level
- * connection. */
+ * it is on. It turns off when the Hands-Free unit refuses or ends the audio
+ * connection, and opens another when it turns on again. Without it the audio
+ * connection opens with the service level connection. */
 struct ss_classic_event {
     enum ss_classic_event_type type;
     uint32_t status, restored;

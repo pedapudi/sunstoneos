@@ -252,7 +252,11 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
             if(q->stop_deadline&&(l->phase==BT_SCO_DISCONNECT_STATUS||l->phase==BT_SCO_REJECT_STATUS))return fault(q,BT_SCO_REFUSED);
             l->phase=l->phase==BT_SCO_DISCONNECT_STATUS ? BT_SCO_OPEN : BT_SCO_CLOSED;
             q->command_link=q->link_count;
-        }else ++l->phase; /* Each STATUS enum is followed by its WAIT. */
+        }else{
+            ++l->phase; /* Each STATUS enum is followed by its WAIT. */
+            if(l->phase==BT_SCO_SETUP_WAIT&&!l->requested)
+                l->deadline=a733_deadline_after_saturating(q->now,BT_SCO_ANSWER_US+q->binding.response_timeout_us);
+        }
         return release(q,r);
     }
     if(event==0x0b){
@@ -387,7 +391,7 @@ int bt_sco_reopen(struct bt_sco *q,uint64_t old,uint64_t deadline,uint64_t *id)
     if(!valid(q)||q->stop_deadline||!external(q,id,sizeof(*id))||deadline<=q->acl->hci->transport.now||
        !q->next_link||q->next_link==UINT64_MAX)return -1;
     struct bt_sco_link *l=link(q,old);struct bt_sco_security security={0};
-    if(!l||l->phase!=BT_SCO_CLOSED||!l->local_closed||!l->closed_after||!l->handle_valid||
+    if(!l||l->phase!=BT_SCO_CLOSED||(l->handle_valid&&!l->closed_after)||
        (l->ag->local_codecs&&(l->ag->hf_features&128)&&!l->ag->selected_codec)||
        !ag_current(q,l->ag,l->acl_generation,l->channel,&security)||
        security.generation!=l->security.generation||security.secure_connections!=l->security.secure_connections||
@@ -402,8 +406,8 @@ int bt_sco_reopen(struct bt_sco *q,uint64_t old,uint64_t deadline,uint64_t *id)
            (q->rx[i].link==old&&q->rx[i].state!=BT_SCO_FREE))return 0;
     for(unsigned i=0;i<q->acl->hci->transport.count;++i)if(q->held_rx[i])return 0;
     for(unsigned i=0;i<h->count;++i)if(h->records[i].owner!=BT_H4_FREE)return 0;
-    /* The old handle has been deleted by confirmed local disconnect (Core
-     * 5.4 Vol4E 4.3, 5.3, 7.7.5); no old host record can name it on rearm. */
+    /* The old handle has been deleted by its Disconnection Complete, whichever side disconnected (Core
+     * 5.4 Vol4E 4.3, 5.3, 7.7.5), or a refused setup never had one; no old host record can name it on rearm. */
     struct bt_sco_link next={.ag=l->ag,.security=security,.generation=q->next_link,
         .acl_generation=l->acl_generation,.channel=l->channel,.deadline=deadline,
         .acl_handle=l->acl_handle,.handle=0xffff,.listening=l->listening,
