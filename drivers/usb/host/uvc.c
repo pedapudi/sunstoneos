@@ -66,25 +66,20 @@ int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *c, const void *data,
         *m = (struct sunstone_uvc_mode){fmt,          idx,         p[3],
                                         iface,        le16(p + 5), le16(p + 7),
                                         le32(p + 21), le32(p + 17)};
-        if (!m->width || !m->height || !m->interval || !m->max_frame)
+        /* The default interval (m->interval) need not be in the list: the selection takes one that is. */
+        if (!m->width || !m->height || !m->max_frame)
           return -1;
         if (count) {
-          int found = 0;
           for (unsigned i = 0; i < count; i++) {
             uint32_t interval = le32(p + 26 + 4 * i);
             if (!interval)
               return -1;
             c->intervals[at].discrete[i] = interval;
-            if (interval == m->interval)
-              found = 1;
           }
           c->intervals[at].count = count;
-          if (!found)
-            return -1;
         } else {
           uint32_t lo = le32(p + 26), hi = le32(p + 30), step = le32(p + 34);
-          if (!lo || !step || m->interval < lo || m->interval > hi ||
-              (m->interval - lo) % step)
+          if (!lo || !step || hi < lo)
             return -1;
           c->intervals[at].minimum = lo;
           c->intervals[at].maximum = hi;
@@ -113,62 +108,10 @@ int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *c, const void *data,
   }
   return c->version && c->modes && c->alts ? 0 : -1;
 }
-static int query(const struct sunstone_uvc_ops *o, uint8_t iface,
-                 uint8_t request, uint8_t selector, void *p, size_t n) {
-  uint8_t setup[8] = {(request & 128) ? 0xa1 : 0x21,
-                      request,
-                      0,
-                      selector,
-                      iface,
-                      0,
-                      (uint8_t)n,
-                      (uint8_t)(n >> 8)};
-  return SS_STACK_LOAD(sunstone_uvc_ops.control, o->control)(o->context, setup, p, n) == (int)n ? 0 : -1;
-}
 /* SET_CONFIGURATION selects alternate zero. USB 2.0 section 9.4.10
  * permits a default-only interface to STALL SET_INTERFACE. */
 static int select_alternate(const struct sunstone_uvc_alt *alt) {
   return alt->type != 2 || alt->alt != 0;
-}
-int sunstone_uvc_negotiate(const struct sunstone_uvc_ops *o,
-                           const struct sunstone_uvc_catalog *c,
-                           const struct sunstone_uvc_mode *m,
-                           struct sunstone_uvc_alt *a, uint32_t *maximum) {
-  uint8_t p[48] = {0};
-  size_t n = sunstone_uvc_probe_size(c->version);
-  p[0] = 1;
-  p[2] = m->index;
-  p[3] = m->frame;
-  put32(p + 4, m->interval);
-  put32(p + 18, m->max_frame);
-  if (query(o, m->interface, 1, 1, p, n) ||
-      query(o, m->interface, 0x81, 1, p, n))
-    return -1;
-  uint32_t bytes = le32(p + 18), payload = le32(p + 22);
-  if (p[2] != m->index || p[3] != m->frame || le32(p + 4) != m->interval ||
-      !bytes || bytes > m->max_frame || !payload)
-    return -2;
-  int found = 0;
-  for (unsigned i = 0; i < c->alts; i++) {
-    const struct sunstone_uvc_alt *x = &c->alt[i];
-    if (x->interface != m->interface || !x->capacity)
-      continue;
-    if (x->type == 1 && x->capacity < payload)
-      continue;
-    if (!found || x->capacity < a->capacity) {
-      *a = *x;
-      found = 1;
-    }
-  }
-  if (!found)
-    return -3;
-  if (query(o, m->interface, 1, 2, p, n))
-    return -1;
-  uint8_t setup[8] = {1, 11, a->alt, 0, m->interface, 0, 0, 0};
-  if (select_alternate(a) && SS_STACK_LOAD(sunstone_uvc_ops.control, o->control)(o->context, setup, 0, 0) != 0)
-    return -1;
-  *maximum = bytes;
-  return 0;
 }
 static void clear(struct sunstone_uvc *s, struct sunstone_uvc_frame *f) {
   for (unsigned i = 0; i < f->slices; i++)
@@ -249,7 +192,8 @@ static int payload_body(struct sunstone_uvc *s, uint64_t generation,
       f->sequence = ++s->sequence;
       f->generation = generation;
       f->state = 1;
-    }
+    } else
+      clear(s, f);
     s->dropping = 1;
   }
   return 0;
@@ -472,11 +416,12 @@ int sunstone_uvc_negotiate_complete(struct sunstone_uvc_negotiation *n,
     n->payload = payload;
     n->maximum = le32(n->data + 18);
     if (n->data[2] != n->mode.index || n->data[3] != n->mode.frame ||
-        le32(n->data + 4) != n->mode.interval || !payload || !n->maximum ||
-        n->maximum > n->mode.max_frame) {
+        !le32(n->data + 4) || !payload || !n->maximum) {
       n->phase = 0;
       return -2;
     }
+    /* The camera answers with the interval it will use, which it may have rounded. */
+    n->mode.interval = le32(n->data + 4);
     int found = 0;
     for (unsigned i = 0; i < n->catalog->alts; i++) {
       const struct sunstone_uvc_alt *a = &n->catalog->alt[i];

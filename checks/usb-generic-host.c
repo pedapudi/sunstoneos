@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <sys/mman.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include "a733_usb_memory.h"
 static unsigned generic_control_data(uint8_t *,unsigned);
@@ -14,6 +15,8 @@ static void generic_wire(void);
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
+#include "sunstone_uvc_camera.h"
+#include "../apps/os/owner-memory.h"
 #include "usb-client-write.inc"
 #if SUNSTONE_USB_OS_HOST
 #define MODEL_PHYSICAL A733_USB_MEMORY_BASE
@@ -43,9 +46,11 @@ void ss_obs_retire(struct ss_obs_writer *w)
 void usb2_native_mapping_check(void){assert(0);}
 void usb2_source_reference(uint32_t *p){(void)p;assert(0);}
 /* No input queue is opened: the classes reach this fixture's own input callback. */
-int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base){(void)bytes;(void)access;(void)base;assert(0);return -1;}
+static unsigned camera_opened;
+int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+{(void)access;assert(camera_opened);*base=calloc(1,bytes);assert(*base);return 0;}
 int os_memory_held_release(void *base){(void)base;assert(0);return -1;}
-void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){(void)bytes;(void)align;(void)attributes;return 0;}
+void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){(void)align;(void)attributes;return camera_opened?calloc(1,bytes):0;}
 int ss_live(void){return 1;}
 #include "../apps/os/os-services.h"
 /* The application is live, no stop has begun, and the USB host service opens on the first class call. */
@@ -64,6 +69,15 @@ static unsigned frame_sent,bulk_sent,hold_data,hold_control;
 /* Transaction errors the device causes: bulk IN TDs, and CLEAR_FEATURE(ENDPOINT_HALT) setups, it leaves unanswered
  * through all three of the controller's retries (xHCI 1.2 section 4.10.2.3: code 4, the endpoint Halted). */
 static unsigned in_errors,clear_errors,clear_halts,clear_endpoint;
+static unsigned camera_refuses; /* The camera answers a stream's PROBE with a STALL. */
+static unsigned refuse_clears; /* Endpoint zero is in use, for another device's request, for so many CLEAR_FEATUREs. */
+bool __real_tuh_control_xfer(tuh_xfer_t *);
+bool __wrap_tuh_control_xfer(tuh_xfer_t *);
+bool __wrap_tuh_control_xfer(tuh_xfer_t *xfer)
+{
+    if(refuse_clears&&xfer->setup->bRequest==1){--refuse_clears;return false;}
+    return __real_tuh_control_xfer(xfer);
+}
 static uint64_t seen_iso[A733_XHCI_ISOCH_MAX_TDS];
 static uint8_t configuration[4096],probe[48];
 static unsigned configuration_bytes;
@@ -93,10 +107,11 @@ static void make_extended_hid(void)
     for(unsigned i=0;i<9;++i)ITEM(0xc0);
 #undef ITEM
 }
+/* The last field has its maximum before its minimum and an Input item of no data bytes (HID 1.11, 6.2.2.2: value 0). */
 static const uint8_t keyboard_descriptor[]={
   5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,
   0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,0x95,6,0x75,8,
-  0x15,0,0x25,0x65,5,7,0x19,0,0x29,0x65,0x81,0,0xc0};
+  0x25,0x65,0x15,0,5,7,0x19,0,0x29,0x65,0x80,0xc0};
 static void append(const uint8_t *p,unsigned bytes)
 {assert(configuration_bytes+bytes<=sizeof(configuration));memcpy(configuration+configuration_bytes,p,bytes);configuration_bytes+=bytes;}
 static void make_configuration(void)
@@ -104,7 +119,9 @@ static void make_configuration(void)
     const uint8_t config[]={9,2,0,0,1,1,0,0x80,50};append(config,sizeof(config));
     if(fixture_class==1){
         unsigned bytes=hid_large?extended_hid_bytes:sizeof(keyboard_descriptor);
-        const uint8_t hid[]={9,4,0,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,(uint8_t)bytes,(uint8_t)(bytes>>8),7,5,0x81,3,8,0,4};
+        uint8_t hid[]={9,4,0,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,(uint8_t)bytes,(uint8_t)(bytes>>8),7,5,0x81,3,8,0,4};
+        /* A high-speed interrupt endpoint takes packets of up to 1024 bytes (USB 2.0, 5.7.3). */
+        if(hid_large){hid[sizeof(hid)-3]=0;hid[sizeof(hid)-2]=4;}
         append(hid,sizeof(hid));
         if(hid_alternates){
             configuration[4]=2;
@@ -125,7 +142,7 @@ static void make_configuration(void)
         const uint8_t format[]={27,0x24,4,1,1,'Y','U','Y','2',0,0,0x10,0,0x80,0,0,0xaa,0,0x38,0x9b,0x71,16,1,0,0,0,0};
         uint8_t frame[30]={30,0x24,5,1,0,0x80,2,0xe0,1};
         put32(frame+9,147456000);put32(frame+13,147456000);
-        put32(frame+17,614400);put32(frame+21,333333);frame[25]=1;put32(frame+26,333333);
+        put32(frame+17,614400);put32(frame+21,400000); /* A default interval that the list does not have. */frame[25]=1;put32(frame+26,333333);
         uint8_t endpoint[]={9,4,1,1,1,14,2,0,0,7,5,0x81,1,0,0x14,1};
         if(fixture_class==4){endpoint[3]=0;endpoint[12]=2;endpoint[13]=0;endpoint[14]=2;}
         append(vc,sizeof(vc));append(vs,sizeof(vs));
@@ -165,7 +182,8 @@ static unsigned generic_control_data(uint8_t *p,unsigned count)
         unsigned size=request[3]==1?sizeof(dev):request[3]==2?configuration_bytes:request[3]==0x22?(hid_large?extended_hid_bytes:sizeof(keyboard_descriptor)):sizeof(language);
         assert(count<=size);memcpy(p,src,count);
     }else if(fixture_class>=3&&request[0]==0xa1&&request[1]==0x81){
-        assert(count==34);memcpy(p,probe,count);put32(p+18,614400);put32(p+22,fixture_class==4?4096:3072);
+        assert(count==34);memcpy(p,probe,count);put32(p+18,614400);
+        put32(p+4,333330); /* The interval it will use, rounded from the one asked for. */put32(p+22,fixture_class==4?4096:3072);
     }else if(fixture_class==2){
         /* CP210x's initialization reads flow control and part identity. */
         if(request[1]==0xff&&count)p[0]=2;
@@ -249,6 +267,10 @@ static void generic_wire(void)
             uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
             last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,4,i?e->length:8,e->number,d->slot);return;
         }
+        if(!i&&camera_refuses&&e->kind==3&&request[0]==0x21&&request[1]==1){
+            uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
+            last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,6,e->length,e->number,d->slot);return;
+        }
         if(!i&&strange==3&&e->kind==3&&request[1]==6&&request[3]==2){
             uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
             last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,6,e->length,e->number,d->slot);return;
@@ -294,6 +316,12 @@ static void generic_wire(void)
 }
 static void input(void *context,const struct sunstone_hid_event *e)
 {(void)context;if(e->type==SUNSTONE_HID_KEY){assert(e->usage==4&&e->value==1);++inputs;}}
+static unsigned usb_failures;
+static void usb_fail(void){++usb_failures;}
+#define board (*(struct{struct a733_usb2_native host;} *)&n)
+static void os_usb_camera_native_release(uint64_t);
+#include "usb-client-camera.inc"
+#undef board
 static void released(void *context,unsigned device,uint64_t token)
 {(void)context;assert(device==OS_USB_SERIAL);os_usb_serial_native_release(token);}
 static int write_serial(void *context,uint64_t sequence,const void *data,size_t bytes)
@@ -405,7 +433,7 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
         assert(ss_usb_serial_release(b->token)==1);os_usb_service_dispatch();
         for(unsigned k=0;k<10000&&!serial_in_trb()&&!n.failed;++k)serial_step();
         assert(serial_in_trb()&&!n.failed);
-        in_errors=1;clear_errors=!strcmp(name,"serial-in-error")?4:0;bulk_sent=0;const uint64_t halted_at=m.now;
+        in_errors=1;clear_errors=!strcmp(name,"serial-in-error")?4:0;refuse_clears=2;bulk_sent=0;const uint64_t halted_at=m.now;
         if(!strcmp(name,"serial-in-error-return")){
             /* The return after such an error (entry 1796810436316088341-ab725f6e failed in usb_return_wait). */
             for(unsigned k=0;k<100&&in_errors&&!n.failed;++k)serial_step();
@@ -416,7 +444,7 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
         struct ss_usb_serial_buffer again;int got=0;
         for(unsigned k=0;k<20000&&got!=1&&!n.failed;++k){m.now+=100;serial_step();got=ss_usb_serial_acquire(&again);}
         assert(got==1&&again.bytes==64&&!n.failed&&!in_errors&&!clear_errors&&clear_halts==1&&clear_endpoint==0x81);
-        assert(m.now>=halted_at+1000);
+        assert(m.now>=halted_at+3000&&!refuse_clears);
         /* The halt record reaches the application: five halts (the IN, then the CLEAR_FEATURE four times), each a
          * transaction error on a Halted endpoint, the last on EP0, and one clear accepted. */
         struct ss_usb_serial_identity id={0};
@@ -607,6 +635,16 @@ int main(int argc,char **argv)
         puts("PASS generic TinyUSB CP2102 zero-copy app echo, held detach lease and reattachment");
     }else{
         if(fixture_class==5||fixture_class==6)assert(a733_usb2_camera_select(&n,SUNSTONE_UVC_MJPEG,0,0,0));
+        camera_refuses=!strcmp(argv[1],"iso-camera-refuses");
+        if(camera_refuses){
+            /* The OS's camera owner: the stream ends for the application, and the host goes on. */
+            struct ss_usb_camera_frame frame;
+            camera_opened=1;assert(ss_usb_camera_open(4)==1);
+            for(unsigned k=0;k<20000&&!camera_ended;++k){poll();camera_poll();}
+            assert(camera_ended==1&&!usb_failures&&!n.failed&&ss_usb_camera_acquire(&frame)==-1);
+            camera_poll();assert(!usb_failures&&a733_usb2_camera_stage(&n)==6);
+            puts("PASS a camera that refuses its stream ends for its application only");return 0;
+        }
         if(fixture_class==6){assert(a733_usb2_camera_start(&n)==-1&&!n.failed);puts("PASS explicit MJPEG selection refuses an unsupported encoding");return 0;}
         assert(a733_usb2_camera_start_depth(&n,A733_XHCI_ISOCH_BUFFERS)==-1);
         const int refused=!strcmp(argv[1],"iso-depth-refused");
@@ -616,7 +654,9 @@ int main(int argc,char **argv)
             for(unsigned k=0;k<20000&&r==1&&!n.failed;++k){
                 poll();r=a733_usb2_camera_start_depth(&n,6);
             }
-            assert(r==-1&&!n.failed&&!packets&&!a733_usb2_camera_mode(&n));
+            assert(r==-1&&!n.failed&&!packets&&!a733_usb2_camera_mode(&n)&&a733_usb2_camera_stage(&n)==8);
+            /* Another selection starts again without the camera being plugged in again. */
+            assert(a733_usb2_camera_select(&n,SUNSTONE_UVC_YUYV,0,0,0)&&a733_usb2_camera_start_depth(&n,6)==1);
             puts("PASS negotiated isochronous frame depth exceeding DMA page backing is refused");
             return 0;
         }

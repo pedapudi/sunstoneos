@@ -1633,7 +1633,8 @@ static void halt_run(void)
             h->ticket=++halt_tickets;
             tuh_xfer_t xfer={.daddr=(uint8_t)h->address,.ep_addr=0,.setup=&h->setup,.buffer=NULL,.complete_cb=USBH_STACK_BIND(control_complete, halt_cleared),.user_data=h->ticket};
             h->state=HALT_CLEARING;
-            if(!tuh_control_xfer(&xfer))halt_finish(h,h->event.result);
+            /* Endpoint zero carries one request at a time, for example of another device's enumeration: ask again. */
+            if(!tuh_control_xfer(&xfer)){h->state=HALT_CLEAR_DUE;h->retry_at=now+1000;}
         }else if(h->state==HALT_REARM_DUE){
             /* The rest of the transfer: all of an IN, an OUT from its first byte not taken. */
             const unsigned skip=(h->endpoint&128)?0:h->moved;uint64_t d=deadline();
@@ -1856,6 +1857,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
 int a733_usb2_camera_select(struct a733_usb2_native *n,unsigned format,unsigned width,unsigned height,unsigned fps)
 {
     if(n!=host||!owner()||!n->generic_host||(format&&format!=SUNSTONE_UVC_MJPEG&&format!=SUNSTONE_UVC_YUYV))return 0;
+    if(camera.refused)camera.refused=camera.failed=0; /* The refusal was of the mode selected before. */
     camera.want_format=format;camera.want_width=width;camera.want_height=height;camera.want_fps=fps;return 1;
 }
 const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *n)

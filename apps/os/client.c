@@ -309,9 +309,11 @@ static int usb_control(void *unused,unsigned lines)
 static void usb_cancel(void *unused,unsigned config)
 {(void)unused;os_usb_serial_native_cancel(config);}
 static void os_usb_camera_native_release(uint64_t);
-/* camera_published: the catalog the application can read is the driver's; camera_refused: the selected mode was
- * refused (stage 8), which ends this attachment's stream without failing the host. */
-static int camera_started,camera_connected,camera_published,camera_refused;
+/* camera_published: the catalog the application can read is the driver's. camera_ended: the stream cannot start, and the
+ * application's acquire answers -1 without failing the host; 1 until the camera is attached again, 2 also until another
+ * mode is selected than the one that was refused (camera_refused). */
+static int camera_started,camera_connected,camera_published,camera_ended;
+static struct ss_usb_camera_mode camera_refused;
 static uint64_t camera_token;
 static struct camera_lease {
     const struct sunstone_uvc_frame *frame;
@@ -320,33 +322,33 @@ static struct camera_lease {
 } *camera_lease;
 static void camera_poll(void)
 {
-    /* The controller starts at a device's attachment: before one there is no camera, which is not a failure (the
-     * application's acquire answers that no frame is ready). The driver's start refuses then, as it is not yet owned. */
-    if(!board.host.core_started){
-        if(camera_connected)os_usb_service_disconnected(OS_USB_CAMERA);
-        if(camera_published)os_usb_service_camera_catalog(NULL);
-        camera_connected=0;camera_started=0;camera_published=0;camera_refused=0;return;
-    }
-    /* The catalog is the application's to read from the moment the camera's descriptors are parsed, opened or not. */
-    const struct sunstone_uvc_catalog *catalog=a733_usb2_camera_catalog(&board.host);
+    /* The catalog is the application's to read from the moment the camera's descriptors are parsed, opened or not. Without
+     * a camera there is none, also before the controller starts, which it does at a device's attachment. */
+    const struct sunstone_uvc_catalog *catalog=board.host.core_started?a733_usb2_camera_catalog(&board.host):NULL;
     if(!catalog!=!camera_published){os_usb_service_camera_catalog(catalog);camera_published=!!catalog;}
+    if(!catalog){
+        if(camera_connected)os_usb_service_disconnected(OS_USB_CAMERA);
+        camera_connected=camera_started=camera_ended=0;return;
+    }
+    struct ss_usb_camera_mode want;os_usb_service_camera_want(&want);
+    if(camera_ended==2&&memcmp(&want,&camera_refused,sizeof want))camera_ended=0;
     const unsigned depth=os_usb_service_camera_depth();
-    if(!depth||camera_refused)return;
+    if(!depth||camera_ended)return;
     if(!camera_lease){
         camera_lease=os_owner_memory((uint64_t)depth*sizeof(*camera_lease),0,OS_MEMORY_CACHED);
         if(!camera_lease){usb_fail();return;}
     }
     if(!camera_started){
-        struct ss_usb_camera_mode want;os_usb_service_camera_want(&want);
         if(!a733_usb2_camera_select(&board.host,want.format==SS_USB_FRAME_MJPEG?SUNSTONE_UVC_MJPEG:
            want.format==SS_USB_FRAME_YUYV?SUNSTONE_UVC_YUYV:0,want.width,want.height,want.fps_max)){usb_fail();return;}
         int r=a733_usb2_camera_start_depth(&board.host,depth);
-        /* A selection the camera lists no mode for, or whose negotiated frames the retained pages cannot hold, ends
-         * this attachment's stream: the application's acquire answers -1, and the host's state names stage 8. */
-        if(r<0&&a733_usb2_camera_stage(&board.host)==8){
-            camera_refused=1;os_usb_service_disconnected(OS_USB_CAMERA);return;
+        if(r<0){
+            /* Stage 8: the camera lists no mode for the selection, or the retained pages cannot hold its frames. Any other
+             * failure is the camera's as well: it refused or ended the stream. The host's other devices go on. */
+            camera_refused=want;camera_ended=a733_usb2_camera_stage(&board.host)==8?2:1;
+            os_usb_service_disconnected(OS_USB_CAMERA);return;
         }
-        if(r<0){usb_fail();return;}camera_started=r;
+        camera_started=r;
     }
     const struct sunstone_uvc_mode *mode=a733_usb2_camera_mode(&board.host);
     if(!mode){if(camera_connected)os_usb_service_disconnected(OS_USB_CAMERA);camera_connected=0;camera_started=0;return;}

@@ -1663,7 +1663,7 @@ int a733_xhci_open_interrupt(struct a733_xhci *x,unsigned address,unsigned ep,
 {
     struct a733_xhci_device *d=device_address(x,address);
     if(!owner(x)||!d||x->failed||!x->connected||!address||address!=d->address||
-       ep&~0x8fu||!(ep&15)||!packet||packet>(d->speed==2?8u:64u)||
+       ep&~0x8fu||!(ep&15)||!packet||packet>(d->speed==2?8u:d->speed>=3?1024u:64u)||
        (d->speed<1||d->speed>4)||!interval||interval>(d->speed>=3?16u:255u)||settled(x,deadline)!=1)return 0;
     unsigned encoded;
     if(d->speed>=3)encoded=interval-1;

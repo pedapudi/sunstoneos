@@ -39,7 +39,7 @@ def main():
     parser.add_argument('--os-host', dest='alias', action='store_true', help='Model the OS host: its arena at the OS address and its actual TX adapter')
     defaults = ['hid', 'hid-large', 'hid-error', 'hid-alternates', 'serial', 'serial-nak-in',
                 'serial-nak-out', 'serial-cancel', 'serial-lost-control', 'serial-in-error',
-                'serial-in-error-return', 'serial-return-held', 'iso', 'iso-depth-refused',
+                'serial-in-error-return', 'serial-return-held', 'iso', 'iso-camera-refuses', 'iso-depth-refused',
                 'bulk', 'mjpeg', 'format-refusal', 'address-space',
                 'serial-strange-value', 'serial-strange-class', 'serial-strange-stall', 'serial-strange-address']
     parser.add_argument('--cases', nargs='+', default=defaults,
@@ -118,6 +118,8 @@ bool model_usb_address_space(unsigned slots) {
     client = (services / 'apps/os/client.c').read_text()
     begin, _, end = function(client, 'usb_write')
     (out / 'usb-client-write.inc').write_text(client[begin:end] + '\n')
+    begin = client.index('static int camera_started,')
+    (out / 'usb-client-camera.inc').write_text(client[begin:client.index('static void usb_changed(', begin)])
     public = out / 'service-include'
     public.mkdir(exist_ok=True)
     for name in ('sunstone_app.h', 'sunstone_usb_service.h'):
@@ -129,7 +131,7 @@ bool model_usb_address_space(unsigned slots) {
         'drivers/usb/a733_xhci.c', 'drivers/usb/a733_xhci_tinyusb.c',
         'drivers/usb/a733_usb3_phy.c', 'drivers/usb/host/hid.c',
         'drivers/usb/host/serial.c', 'drivers/usb/host/serial-native.c',
-        'drivers/usb/host/uvc.c', 'drivers/power/a733_pmic.c',
+        'drivers/usb/host/uvc.c', 'drivers/usb/host/uvc-camera.c', 'drivers/power/a733_pmic.c',
         'drivers/power/a733_rail_leases.c', 'drivers/clock/a733_clock_leases.c',
         'drivers/pinctrl/a733_pins.c', 'drivers/pinctrl/a733_pin_tables.c',
         'drivers/gpu/a733_gpu_resources.c', 'drivers/usb/a733_typec.c',
@@ -159,7 +161,7 @@ bool model_usb_address_space(unsigned slots) {
         text = dep.read_text().replace('\\\n', ' ')
         dependencies.update(Path(p) for p in text.split(':', 1)[1].split())
     exe = out / 'classes'
-    run('link', [CLANG, *SANITIZE, *objects, '-o', exe])
+    run('link', [CLANG, *SANITIZE, '-Wl,--wrap=tuh_control_xfer', *objects, '-o', exe])
     for case in args.cases:
         run(case, [exe, case])
     dependencies.update([Path(__file__), ROOT / 'checks/a733-usb2-host.c', services / 'apps/os/client.c',

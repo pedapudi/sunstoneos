@@ -41,7 +41,6 @@ struct sunstone_uvc_frame {
 /* All calls run on the USB owner task. Control returns actual length or <0.
  * release returns a transfer buffer to its transport pool, once per lease. */
 struct sunstone_uvc_ops {
-  int (*control)(void *, const uint8_t setup[8], void *, size_t);
   void (*release)(void *, void *);
   void *context;
 };
@@ -58,10 +57,6 @@ struct sunstone_uvc {
 int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *, const void *,
                              size_t);
 size_t sunstone_uvc_probe_size(uint16_t version);
-int sunstone_uvc_negotiate(const struct sunstone_uvc_ops *,
-                           const struct sunstone_uvc_catalog *,
-                           const struct sunstone_uvc_mode *,
-                           struct sunstone_uvc_alt *, uint32_t *);
 /* Supply storage for all retained frames plus the one being assembled.
  * The owner keeps storage reserved until all acquired frames release. */
 int sunstone_uvc_init(struct sunstone_uvc *, const struct sunstone_uvc_ops *,

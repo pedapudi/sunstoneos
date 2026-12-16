@@ -5,28 +5,14 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static unsigned releases, controls, stall_set_interface;
-static uint8_t saved[48];
+static unsigned releases;
 static void release(void *c, void *p) {
   (void)c;
   (void)p;
   releases++;
 }
-static int control(void *c, const uint8_t *s, void *p, size_t n) {
-  (void)c;
-  controls++;
-  if (s[1] == 11)
-    return stall_set_interface ? -1 : 0;
-  if (s[1] == 0x81) {
-    memcpy(p, saved, n);
-    ((uint8_t *)p)[22] = 0;
-    ((uint8_t *)p)[23] = 4;
-  } else
-    memcpy(saved, p, n);
-  return (int)n;
-}
 int main(void) {
-  struct sunstone_uvc_ops ops = {control, release, 0};
+  struct sunstone_uvc_ops ops = {release, 0};
   struct sunstone_uvc s;
   struct sunstone_uvc_frame storage[8];
   assert(sunstone_uvc_probe_size(0x100) == 26 &&
@@ -38,10 +24,6 @@ int main(void) {
       .alt = {{1, 1, 0x81, 1, 1, 512}, {1, 2, 0x81, 1, 1, 1024}}};
   struct sunstone_uvc_mode m = {
       SUNSTONE_UVC_MJPEG, 1, 1, 1, 640, 480, 333333, 4096};
-  struct sunstone_uvc_alt alt;
-  uint32_t maximum;
-  assert(!sunstone_uvc_negotiate(&ops, &c, &m, &alt, &maximum) &&
-         alt.alt == 2 && maximum == 4096 && controls == 4);
   uint8_t first[] = {2, 0, 0xff, 0xd8}, last[] = {2, 2, 0xff, 0xd9};
   assert(sunstone_uvc_init(&s, &ops, 7, 4096, storage, 8) == 0);
   assert(!sunstone_uvc_payload(&s, 7, first, sizeof(first), first, 0));
@@ -103,17 +85,12 @@ int main(void) {
   assert(!sunstone_uvc_negotiate_complete(&negotiation, 0, 0));
   /* The default bulk alternate is already active after SET_CONFIGURATION. */
   c.alt[0] = (struct sunstone_uvc_alt){1, 0, 0x81, 2, 0, 512};
-  stall_set_interface = 1;
-  controls = 0;
-  assert(!sunstone_uvc_negotiate(&ops, &c, &m, &alt, &maximum) &&
-         alt.alt == 0 && alt.type == 2 && maximum == 4096 && controls == 3);
   assert(sunstone_uvc_negotiate_begin(&negotiation, &c, &m) == 1);
   assert(sunstone_uvc_negotiate_complete(&negotiation, 0, 34) == 1);
   negotiation.data[23] = 4;
   assert(sunstone_uvc_negotiate_complete(&negotiation, 0, 34) == 1 &&
          negotiation.setup[3] == 2);
   assert(!sunstone_uvc_negotiate_complete(&negotiation, 0, 34));
-  stall_set_interface = 0;
   /* Truncated descriptors and zero lengths must terminate with failure. */
   uint8_t bad[] = {0, 4};
   assert(sunstone_uvc_descriptors(&c, bad, sizeof(bad)) < 0);
@@ -125,8 +102,6 @@ int main(void) {
   assert(c.mode[19].format == SUNSTONE_UVC_MJPEG && c.mode[19].width == 640 &&
          c.mode[19].height == 480);
   assert(c.alt[10].capacity == 3060 && c.alt[10].alt == 11);
-  assert(!sunstone_uvc_negotiate(&ops, &c, &c.mode[19], &alt, &maximum));
-  assert(alt.alt == 7 && alt.capacity == 1280);
   for (unsigned i = 0; i < sizeof(captured_probes) / sizeof(captured_probes[0]);
        i++) {
     const unsigned format = captured_probes[i].format,
@@ -213,6 +188,15 @@ int main(void) {
   assert(sunstone_uvc_select(&k, SUNSTONE_UVC_YUYV, 1280, 720, 0, &iv) == -1 && iv == 7);
   assert(sunstone_uvc_select(&k, SUNSTONE_UVC_MJPEG, 1920, 1080, 60, &iv) == -1);
   assert(sunstone_uvc_select(&k, SUNSTONE_UVC_MJPEG, 1280, 720, 7, &iv) == -1);
+  /* An uncompressed frame that ends short is dropped at its end: its buffers return at once. */
+  {
+    uint8_t part[] = {2, 2, 1, 2, 3};
+    const unsigned before = releases;
+    assert(sunstone_uvc_init(&s, &ops, 12, 4096, storage, 8) == 0);
+    s.expected_frame = 8;
+    assert(!sunstone_uvc_payload(&s, 12, part, sizeof(part), part, 0));
+    assert(!sunstone_uvc_acquire(&s) && releases == before + 1);
+  }
   puts("UVC: probe layouts, negotiated bandwidth, zero-copy bytes, detach "
        "leases, overflow, malformed payload, backpressure and mode selection passed");
   return 0;

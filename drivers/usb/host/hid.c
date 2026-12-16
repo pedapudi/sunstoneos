@@ -5,8 +5,8 @@
 #include "usb-host-memory.h"
 
 struct globals {
-    uint32_t page, size, count, id;
-    int64_t min, max;
+    uint32_t page, size, count, id, maximum, maximum_bytes;
+    int64_t min;
 };
 struct locals {
     uint32_t *usage, min, max;
@@ -92,7 +92,7 @@ static int parse(struct sunstone_usb_hid *h,const uint8_t *p,size_t bytes,size_t
             switch(tag){
             case 0:if(v>65535)goto done;g.page=v;break;
             case 1:g.min=signed_item(v,n);break;
-            case 2:g.max=g.min<0?signed_item(v,n):v;break;
+            case 2:g.maximum=v;g.maximum_bytes=n;break;
             case 7:g.size=v;break;
             case 8:if(!v||v>UINT8_MAX)goto done;g.id=v;h->numbered=1;break;
             case 9:g.count=v;break;
@@ -125,7 +125,6 @@ static int parse(struct sunstone_usb_hid *h,const uint8_t *p,size_t bytes,size_t
         }else if(type==0){
             if(l.range==1)goto done;
             if(tag==10){
-                if(!n)goto done;
                 uint8_t *next=grow(kinds,&kinds_capacity,collections+1,sizeof(*kinds));
                 if(!next)goto done;
                 kinds=next;kinds[collections++]=kind;
@@ -134,7 +133,9 @@ static int parse(struct sunstone_usb_hid *h,const uint8_t *p,size_t bytes,size_t
                 if(n||!collections)goto done;
                 kind=kinds[--collections];
             }else if(tag==8){
-                if(!n||!collections||!g.size||g.size>32||!g.count||g.min>g.max)goto done;
+                /* The maximum is signed when the minimum is negative, whichever item came first. */
+                const int64_t max=g.min<0?signed_item(g.maximum,g.maximum_bytes):(int64_t)g.maximum;
+                if(!collections||!g.size||g.size>32||!g.count||g.min>max)goto done;
                 unsigned r=0;
                 while(r<layout->reports&&layout->report[r].id!=g.id)++r;
                 if(r==layout->reports){
@@ -157,7 +158,7 @@ static int parse(struct sunstone_usb_hid *h,const uint8_t *p,size_t bytes,size_t
                     struct sunstone_hid_field *f=&next[layout->fields++];
                     *f=(struct sunstone_hid_field){.bit=report->bits,.size=(uint8_t)g.size,
                         .count=g.count,.report=(uint8_t)r,.flags=(uint8_t)v,.kind=kind,
-                        .logical_min=g.min,.logical_max=g.max,
+                        .logical_min=g.min,.logical_max=max,
                         .usage_start=layout->usages,.usages=l.count,
                         .usage_min=l.range?l.min:0,.usage_max=l.range?l.max:0};
                     if(l.count){
