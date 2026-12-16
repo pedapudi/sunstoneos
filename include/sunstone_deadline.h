@@ -25,6 +25,10 @@
 #endif
 /* The task-local pointer index that holds a registered task's slot (configNUM_THREAD_LOCAL_STORAGE_POINTERS). */
 #define SUNSTONE_DEADLINE_TLS 0
+/* The OS runs until it is stopped, so a driver configuration's lifetime bound, where the driver's interface has one, is
+ * this value: beyond every counter value, as drivers only subtract from it or compare with it. Each wait is bounded by
+ * its own operation, and a stop publishes the bound that ends it (os_stop_deadline_us, apps/os/cpu-return.h). */
+#define OS_NO_DEADLINE_US (UINT64_MAX/24)
 enum sunstone_deadline_result {
     SUNSTONE_DEADLINE_ERROR=-1,
     SUNSTONE_DEADLINE_NOTIFIED=0,

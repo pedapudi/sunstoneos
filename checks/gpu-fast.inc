@@ -124,8 +124,8 @@ static void fast_model(void *unused)
             set((uint32_t *)(resource(0)+128),j->kccb);
             fixture_executed();
         }
-        if (gpu_queue_case == 80 && consumed < 2) {
-            /* Hold both context timelines even though firmware consumed both
+        if (gpu_queue_case == 80 && (consumed == 1 || consumed == 2)) {
+            /* The first job completes. Hold both context timelines even though firmware consumed both
              * KCCB records. The secondary's shorter deadline is the cause. */
             atomic_store_explicit(&fast_consumed,consumed+1,memory_order_release);
             continue;
@@ -211,23 +211,28 @@ static void independent_recovery(const struct gpu_queue_context_config *creation
     struct gpu_queue_context_config shorter = *creation;
     shorter.job_us = 2000;
     configASSERT(gpu_queue_context_create(&shorter, 3000, &secondary, NULL) == GPU_QUEUE_OK);
-    const struct gpu_queue_job guilty = fast_job(7, 1), other = fast_job(1, 0);
-    struct gpu_queue_fence guilty_fence, other_fence;
+    const struct gpu_queue_job guilty = fast_job(7, 1), other = fast_job(2, 0);
+    struct gpu_queue_fence guilty_fence, other_fence, done_fence;
+    /* A job that completed before the reset and is collected after it keeps its result. */
+    const struct gpu_queue_job done = fast_job(1, 2);
+    configASSERT(gpu_queue_submit_fence(context, &done, &done_fence) == GPU_QUEUE_OK);
+    for (unsigned i = 0; !atomic_load(&compute->fast.completed); ++i) { configASSERT(i < 3000); vTaskDelay(1); }
     configASSERT(gpu_queue_submit_fence(secondary, &guilty, &guilty_fence) == GPU_QUEUE_OK);
     configASSERT(gpu_queue_submit_fence(context, &other, &other_fence) == GPU_QUEUE_OK);
     struct gpu_queue_record r;
     configASSERT(gpu_queue_wait_fence(guilty_fence, &r, 3000) == GPU_QUEUE_FAULT &&
         r.sequence == 7 && r.detail == GPU_QUEUE_HANG && reset_readbacks);
     configASSERT(gpu_queue_wait_fence(other_fence, &r, 3000) == GPU_QUEUE_FAULT &&
-        r.sequence == 1 && r.detail == GPU_QUEUE_RESET);
-    configASSERT(!compute->completed_jobs && gpu_queue_recover(context, 3000) == GPU_QUEUE_OK);
+        r.sequence == 2 && r.detail == GPU_QUEUE_RESET);
+    configASSERT(gpu_queue_wait_fence(done_fence, &r, 3000) == GPU_QUEUE_OK && r.sequence == 1);
+    configASSERT(compute->completed_jobs == 1 && gpu_queue_recover(context, 3000) == GPU_QUEUE_OK);
     configASSERT(service.epoch == epoch + 1 && isolated == 1);
     configASSERT(gpu_queue_context_destroy(secondary, 3000) == GPU_QUEUE_OK);
     configASSERT(gpu_queue_context_create(creation, 3000, &recreated, NULL) == GPU_QUEUE_OK);
     configASSERT(recreated.generation > secondary.generation && gpu_queue_submit(secondary, &guilty) == GPU_QUEUE_REFUSED);
     configASSERT(gpu_queue_submit(recreated, &guilty) == GPU_QUEUE_OK);
     configASSERT(gpu_queue_wait(recreated, &r, 3000) == GPU_QUEUE_OK && r.sequence == 7);
-    configASSERT(compute->completed_jobs == 1 && atomic_load(&fast_produced) == 3);
+    configASSERT(compute->completed_jobs == 2 && atomic_load(&fast_produced) == 4);
     configASSERT(gpu_queue_context_destroy(recreated, 3000) == GPU_QUEUE_OK);
     configASSERT(live_cleanups == 1 && !umem_check(&live_ledger));
     platform_puts("PASS GPU queue case ");platform_hex(80);

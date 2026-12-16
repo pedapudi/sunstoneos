@@ -80,14 +80,13 @@ static int collect_now(struct pvr_compute_queue *q, uint64_t *ticket, TickType_t
 struct qwait { uint64_t until; };
 static struct qwait qwait_ticks(uint32_t ticks)
 {
-    if (ticks == GPU_QUEUE_WAIT_FOREVER) return (struct qwait){0};
+    if (ticks == GPU_QUEUE_WAIT_FOREVER) return (struct qwait){OS_NO_DEADLINE_US};
     uint64_t now = sunstone_deadline_now_us(), span = (uint64_t)ticks * 1000000 / configTICK_RATE_HZ;
-    return (struct qwait){UINT64_MAX - now < span ? UINT64_MAX : now + span};
+    return (struct qwait){now < OS_NO_DEADLINE_US - span ? now + span : OS_NO_DEADLINE_US};
 }
-static int qwait_expired(struct qwait w) { return w.until && sunstone_deadline_now_us() >= w.until; }
+static int qwait_expired(struct qwait w) { return sunstone_deadline_now_us() >= w.until; }
 static int qwait_notify(struct qwait w)
 {
-    if (!w.until) { (void)ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY, pdTRUE, portMAX_DELAY); return 1; }
     if (sunstone_deadline_now_us() >= w.until) return 0;
     return sunstone_deadline_task_wait_until(w.until, PVR_COMPUTE_FAST_NOTIFY) == SUNSTONE_DEADLINE_ERROR ? -1 : 1;
 }

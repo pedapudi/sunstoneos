@@ -1362,7 +1362,7 @@ int pvr_compute_queue_recovered(struct pvr_compute_queue *q)
         const uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
         for (unsigned i = 0; i < q->fast.capacity; ++i) {
             struct pvr_compute_fast_entry *e = &q->fast.entry[i];
-            if (!e->serial || (q->transport_owner && e->serial <= completed)) continue;
+            if (!e->serial || e->serial <= completed) continue;   /* a completed job keeps its result */
             e->fault = guilty && e->serial != guilty ? GPU_QUEUE_RESET : q->error ? q->error : GPU_QUEUE_RESET;
         }
         q->fast.guilty = 0;

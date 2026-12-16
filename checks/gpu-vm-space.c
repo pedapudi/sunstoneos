@@ -224,6 +224,7 @@ static void case_refusals(void)
     for (unsigned i = 0; i < sizeof refused / sizeof *refused; ++i)
         CHECK(!pvr_gpu_vm_map(&s, &refused[i]), "refused map", i, 0);
     CHECK(!pvr_gpu_vm_unmap(&s, VA0 + 0x40000, 0x1000), "partial unmap of a 256 KiB page", 0, 0);
+    CHECK(!pvr_gpu_vm_unmap(&s, VA0 + (UINT64_C(1) << 32), 0x1000), "unmap where no page table exists", 0, 0);
     CHECK(!pvr_gpu_vm_unmap(&s, VA0, 0xc0000), "unmap past the mapped pages", 0, 0);
     CHECK(!pvr_gpu_vm_unmap(&s, VA0 + 0x200000, 0x1000), "unmap of an unmapped page", 0, 0);
     CHECK(used == pages_before, "no refusal took a table page", used, pages_before);

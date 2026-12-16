@@ -795,6 +795,7 @@ static void client(void *unused)
     if (c==77) creation.outstanding_jobs=CASE77_JOBS;
     if (c==81) creation.outstanding_jobs=FAST_MODEL_JOBS;
     if (c==82) creation.outstanding_jobs=8;
+    if (c==80) creation.outstanding_jobs=2;
     if (c == 78) {
         /* The PDS terminator occupies the next page at 0xda001f0000. */
         creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / 512u + 1;

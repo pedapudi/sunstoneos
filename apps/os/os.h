@@ -19,14 +19,11 @@ unsigned os_pck_media_client(enum os_pck_media_client);
 /* EL0-safe load hint. True before thermal policy initialization and while
  * throttled or failed. It grants no clock or voltage change. */
 int os_thermal_throttled(void);
+#include "sunstone_deadline.h"   /* OS_NO_DEADLINE_US */
 #include "npu.h"
 #include "a733_dma_platform.h"
 #include "a733_dma_startup.h"
 #include "a733_cpu_clock.h"
-/* The OS runs until it is stopped, so a driver configuration's lifetime bound, where the driver's interface has one, is
- * this value: beyond every counter value, as drivers only subtract from it or compare with it. Each wait is bounded by
- * its own operation, and a stop publishes the bound that ends it (os_stop_deadline_us, apps/os/cpu-return.h). */
-#define OS_NO_DEADLINE_US (UINT64_MAX/24)
 /* DMA0's established facts in the handoff the OS derives: the watchdog owns recovery (A733_DMA_HANDOFF_REQUIRED). */
 #define OS_AUDIO_DMA_ESTABLISHED UINT32_C(0x3f)
 /* DMA0 is the OS's from startup (apps/os/dma-open.c): Secure EL3 opens it before EL1, sets every channel Non-secure and

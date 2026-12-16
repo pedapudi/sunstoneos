@@ -212,7 +212,8 @@ static int supply_raise(struct a733_gpu_platform *p)
             if (status != A733_PMIC_COMPLETE) return -1;
             p->supply_request = (struct a733_pmic_request){0};
         }
-        lease = a733_rail_release(rails, &p->supply_token, p->deadline);
+        /* In performance mode the lease is the PMIC consumer's, which keeps it, as at RAISE_RELEASE. */
+        lease = p->perf.enabled ? A733_RAIL_READY : a733_rail_release(rails, &p->supply_token, p->deadline);
         if (lease == A733_RAIL_BUSY) return 0;
         if (lease == A733_RAIL_READY) p->supply_token = (struct a733_rail_token){0};
         return -1;

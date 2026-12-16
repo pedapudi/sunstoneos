@@ -134,8 +134,9 @@ int pvr_gpu_vm_unmap(struct pvr_gpu_vm_space *s, uint64_t address, uint64_t byte
         for (uint64_t at = address; at < address + bytes;) {
             uint32_t shift;
             unsigned char *e = leaf_entry(s, at, &shift);
+            if (!e) return 0;
             const uint64_t step = UINT64_C(1) << shift;
-            if (!write && (!e || !(pvr_get64(e) & 1) || (at & (step - 1)) || address + bytes - at < step)) return 0;
+            if (!write && (!(pvr_get64(e) & 1) || (at & (step - 1)) || address + bytes - at < step)) return 0;
             if (write && !put_published(s, e, 0, 8)) return 0;
             at += step;
         }
