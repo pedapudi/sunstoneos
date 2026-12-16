@@ -129,9 +129,29 @@ unsigned os_classic_hfp_brsf(unsigned features) { (void)features; assert(!"unexp
 unsigned os_classic_hfp_sco_fault(void) { return 0; }
 int bt_acl_incoming(struct bt_acl *a, uint64_t timeout) { (void)a; (void)timeout; UNUSED_CALL(); }
 int bt_acl_stop(struct bt_acl *a, uint64_t deadline) { (void)a; (void)deadline; UNUSED_CALL(); }
+static unsigned inquiries;
 int bt_classic_inquiry_init(struct bt_classic_inquiry *q, struct bt_hci *h, const uint8_t uuid[16],
                             unsigned periods, uint64_t deadline)
-{ (void)q; (void)h; (void)uuid; (void)periods; (void)deadline; UNUSED_CALL(); }
+{
+    assert(q == &classic.inquiry && q->state == BT_CLASSIC_INQUIRY_OFF && h == &controller && uuid[0] == 7 && periods == 8);
+    assert(deadline > controller.transport.now);
+    q->state = BT_CLASSIC_INQUIRY_ACTIVE;
+    q->deadline = deadline;
+    ++inquiries;
+    return 1;
+}
+int bt_classic_inquiry_record(struct bt_classic_inquiry *q, const struct bt_h4_record *r) { (void)q; (void)r; UNUSED_CALL(); }
+/* The inquiry ends with five reports, two of them with services, none the requested one. */
+int bt_classic_inquiry_pump(struct bt_classic_inquiry *q)
+{
+    q->reports = 5; q->uuid_reports = 2;
+    q->state = BT_CLASSIC_INQUIRY_DONE;
+    return 1;
+}
+void bt_classic_inquiry_stop(struct bt_classic_inquiry *q) { (void)q; assert(!"unexpected call"); }
+int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline) { (void)budget; (void)deadline; return h == &controller ? 1 : -1; }
+const struct bt_h4_record *bt_hci_next(const struct bt_hci *h) { (void)h; return NULL; }
+int bt_hci_release(struct bt_hci *h, uint64_t serial) { (void)h; (void)serial; UNUSED_CALL(); }
 int bt_hid_host_begin(struct bt_hid_host *h, const struct bt_sdp *s, unsigned record, uint64_t deadline,
                       int (*publish)(void *, enum bt_hid_host_event, const uint8_t *, size_t), void *context)
 { (void)h; (void)s; (void)record; (void)deadline; (void)publish; (void)context; UNUSED_CALL(); }
@@ -172,6 +192,7 @@ int bt_spp_begin(struct bt_rfcomm *q, struct bt_rfcomm_registry *r, const struct
 { (void)q; (void)r; (void)s; (void)mtu; (void)receive; (void)receive_count; (void)transmit; (void)transmit_count; (void)deadline; UNUSED_CALL(); }
 int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoint[4], uint64_t deadline)
 { (void)profile; (void)link; (void)endpoint; (void)deadline; UNUSED_CALL(); }
+int os_classic_audio_endpoint_valid(unsigned profile, const uint8_t endpoint[4]) { return profile == SS_CLASSIC_HFP_AG && !endpoint[0]; }
 int os_classic_audio_close(uint64_t by) { (void)by; UNUSED_CALL(); }
 int os_classic_audio_disconnected(void) { UNUSED_CALL(); }
 int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by) { (void)data; (void)bytes; (void)by; UNUSED_CALL(); }
@@ -275,6 +296,24 @@ int main(void)
     classic.deadline = UINT64_C(1) << 40;
     controller.transport.now = 1000;
     atomic_store(&classic.ready, 1);
+
+    /* A headset that is not in pairing mode yet: each inquiry ends unmatched and the application asks again. */
+    const uint8_t uuid[16] = {7};
+    const struct ss_classic_peer policy = {.minimum_security = 2, .hfp_features = SS_CLASSIC_HFP_VOICE_RECOGNITION};
+    for (unsigned i = 1; i <= 3; ++i) {
+        assert(ss_classic_connect_discovered(uuid, 8, &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+        assert(ss_classic_connect_discovered(uuid, 8, &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 0);
+        assert(advance() == 1 && classic.state == INQUIRING && inquiries == i);
+        assert(ss_classic_connect_discovered(uuid, 8, &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 0);
+        assert(inquiry_step(1) == 1 && classic.state == INITIAL);
+        const struct ss_classic_event *unmatched = take(SS_CLASSIC_DISCONNECTED);
+        const struct ss_classic_inquiry_trace *trace = (const void *)unmatched->data;
+        assert(unmatched->status == SS_CLASSIC_INQUIRY_UNMATCHED && !unmatched->restored);
+        assert(unmatched->length == sizeof(*trace) && trace->extended_reports == 5 && trace->reports_with_services == 2);
+        release(unmatched);
+        controller.transport.now += 20000000;
+    }
+
     classic.profile = SS_CLASSIC_HFP_AG;
     classic.peer = (struct ss_classic_peer){.address = {2, 0, 0, 0, 0, 1}, .minimum_security = 2,
                                             .hfp_features = SS_CLASSIC_HFP_VOICE_RECOGNITION};

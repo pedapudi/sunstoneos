@@ -1306,8 +1306,11 @@ static int inquiry_step(unsigned budget)
     }
     if (q->matches != 1) {
         const struct ss_classic_inquiry_trace trace = {q->reports, q->uuid_reports};
-        if (enqueue(SS_CLASSIC_DISCONNECTED, SS_CLASSIC_INQUIRY_UNMATCHED, 0, &trace, sizeof(trace)) == 1)
-            classic.state = TERMINAL;
+        if (enqueue(SS_CLASSIC_DISCONNECTED, SS_CLASSIC_INQUIRY_UNMATCHED, 0, &trace, sizeof(trace)) != 1) return 1;
+        /* No peer is bound yet, so the application may ask again: the owner is as it was before the request. */
+        memset(&classic.inquiry, 0, sizeof(classic.inquiry));
+        classic.state = INITIAL;
+        atomic_store_explicit(&classic.request, NO_REQUEST, memory_order_release);
         return 1;
     }
     memcpy(classic.peer.address, q->peer.address, sizeof(classic.peer.address));

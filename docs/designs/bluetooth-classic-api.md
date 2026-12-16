@@ -38,7 +38,7 @@ the local and remote I/O and authentication requirements, and the controller's
 pairing and authentication statuses. The payload uses
 `ss_classic_pairing_trace` and contains no address, passkey or key material.
 An unmatched inquiry carries the number of extended reports and the number
-listing any service UUID.
+listing any service UUID. The application may then start another inquiry.
 If the time budget expires after the controller accepts Authentication
 Requested, the owner disconnects the live ACL handle and reports
 `SS_CLASSIC_OPERATION_TIMEOUT`. A pairing event that arrives during this
