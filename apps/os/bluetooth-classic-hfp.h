@@ -16,6 +16,7 @@ struct bt_rfcomm_registry;
 struct bt_sdp;
 struct bt_security;
 
+void os_classic_hfp_ended(void);
 int os_classic_hfp_init(struct bt_acl *, struct bt_security *,
                         int (*publish)(enum ss_classic_event_type, unsigned, unsigned,
                                        const void *, size_t));

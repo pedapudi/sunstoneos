@@ -58,6 +58,7 @@ int bt_security_import_bond(struct bt_security *,const struct ss_classic_bond *)
  * 1 begun, 0 something remains, -1 invalid state. It is done when configured is 1 again. Bind then names the next peer as
  * init named the first, and runs only the configuration that depends on the peer: page scan. */
 int bt_security_unbind(struct bt_security *);
+void bt_security_abandon(struct bt_security *);
 int bt_security_bind(struct bt_security *,const struct bt_security_policy *);
 /* Copy a bond for this verified live ACL generation to the owner caller.
  * 'restored' is set after a previously cached key was supplied. Returns 1,

@@ -67,6 +67,8 @@ struct ss_classic_pairing_trace {
 #define SS_CLASSIC_INQUIRY_UNMATCHED 0x102u
 /* The HFP Hands-Free unit released the service level connection. */
 #define SS_CLASSIC_PROFILE_CLOSED 0x103u
+/* The controller failed and the OS restarts it. The request has ended; ss_classic_connect returns 0 until it is ready. */
+#define SS_CLASSIC_CONTROLLER_RESTARTED 0x104u
 /* SS_CLASSIC_DISCONNECTED's restored field: the HFP gateway is reconnecting. */
 #define SS_CLASSIC_RECONNECTING 1u
 /* SS_CLASSIC_CONNECTED's restored field from the HFP gateway: it accepted

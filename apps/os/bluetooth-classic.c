@@ -54,6 +54,13 @@ static const uint8_t reconnect_seconds[] = {1, 2, 4, 8, 16, 32, 64};
 #define ALL_PROFILES (SS_CLASSIC_HID | SS_CLASSIC_SPP | AUDIO_PROFILES | SS_CLASSIC_HFP_AG)
 
 static struct {
+    /* Shared with the application, whose calls may run while the controller restarts, and the memory taken once. */
+    _Atomic uint64_t head, tail, closing_by;
+    _Atomic size_t tx_mtu;
+    _Atomic unsigned request, ready, accepting_io, output_pending;
+    void *memory[OS_CLASSIC_MEMORY_COUNT];
+    /* From here on: the state on one controller start (os_classic_ended clears it). */
+    _Atomic unsigned fault;
     struct bt_acl acl;
     struct bt_l2cap l2cap;
     struct bt_security security;
@@ -85,11 +92,7 @@ static struct {
      * ended the connection; HFP 1.9 section 4.2.2). */
     uint64_t attempt_us, teardown_by, retry_at;
     unsigned attempt, incoming, outage, paging, detached;
-    _Atomic size_t tx_mtu;
     uint32_t failure, failure_site, disconnect_status;
-    _Atomic uint64_t closing_by;
-    _Atomic uint64_t head, tail;
-    _Atomic unsigned request, ready, accepting_io, output_pending, fault;
     enum state state;
     unsigned auth_started, encrypted, bonded, connected, announced, closing, stopped;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -292,6 +295,31 @@ static int hid_event(void *context, enum bt_hid_host_event event, const uint8_t 
     return enqueue(type, 0, 0, data, bytes);
 }
 
+void *os_classic_memory(enum os_classic_memory slot, size_t bytes)
+{
+    if (classic.memory[slot]) return memset(classic.memory[slot], 0, bytes);
+    return classic.memory[slot] = os_owner_memory(bytes, 0, 0);
+}
+
+/* The controller has gone. The application's request ends with DISCONNECTED; then the host is as before its first start:
+ * 1 ready for os_classic_init, 0 while the event queue is full. */
+int os_classic_ended(void)
+{
+    atomic_store_explicit(&classic.ready, 0, memory_order_release);
+    classic.closing = 0;
+    if (atomic_load_explicit(&classic.request, memory_order_acquire) != NO_REQUEST &&
+        enqueue(SS_CLASSIC_DISCONNECTED, SS_CLASSIC_CONTROLLER_RESTARTED, 0, NULL, 0) != 1) return 0;
+    bt_security_abandon(&classic.security);
+    os_classic_hfp_ended();
+    os_classic_audio_ended();
+    memset((char *)&classic + offsetof(__typeof__(classic), fault), 0, sizeof(classic) - offsetof(__typeof__(classic), fault));
+    memset(&request, 0, sizeof(request));
+    atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
+    atomic_store_explicit(&classic.closing_by, 0, memory_order_release);
+    atomic_store_explicit(&classic.request, NO_REQUEST, memory_order_release);
+    return 1;
+}
+
 int os_classic_init(struct bt_hci *hci, uint64_t deadline)
 {
     const struct ss_bluetooth_classic *d = os_classic_declaration;
@@ -314,29 +342,29 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
         d->payload_bytes < hci->identity.buffer_size[2] || !hci->synchronous_ready))
         return -1;
 
-    struct bt_acl_link *links = os_owner_memory((size_t)d->links * sizeof(*links), 0, 0);
-    struct bt_l2cap_link *l2links = os_owner_memory((size_t)d->links * sizeof(*l2links), 0, 0);
-    struct bt_l2cap_channel *channels = os_owner_memory((size_t)d->channels * sizeof(*channels), 0, 0);
-    struct bt_rfcomm **sessions = os_owner_memory((size_t)d->links * sizeof(*sessions), 0, 0);
-    classic.connections = os_owner_memory((size_t)d->links * sizeof(*classic.connections), 0, 0);
-    classic.keys = d->pairings ? os_owner_memory((size_t)d->pairings * sizeof(*classic.keys), 0, 0) : NULL;
+    struct bt_acl_link *links = os_classic_memory(OS_CLASSIC_LINKS, (size_t)d->links * sizeof(*links));
+    struct bt_l2cap_link *l2links = os_classic_memory(OS_CLASSIC_L2CAP_LINKS, (size_t)d->links * sizeof(*l2links));
+    struct bt_l2cap_channel *channels = os_classic_memory(OS_CLASSIC_CHANNELS, (size_t)d->channels * sizeof(*channels));
+    struct bt_rfcomm **sessions = os_classic_memory(OS_CLASSIC_SESSIONS, (size_t)d->links * sizeof(*sessions));
+    classic.connections = os_classic_memory(OS_CLASSIC_CONNECTIONS, (size_t)d->links * sizeof(*classic.connections));
+    classic.keys = d->pairings ? os_classic_memory(OS_CLASSIC_KEYS, (size_t)d->pairings * sizeof(*classic.keys)) : NULL;
     if (!links || !l2links || !channels || !sessions || !classic.connections ||
         (d->pairings && !classic.keys))
         return -1;
     if (bt_acl_init(&classic.acl, hci, links, d->links) != 1)
         return -1;
     if (d->profiles & SS_CLASSIC_SPP) {
-        classic.spp_receive = os_owner_memory((uint64_t)d->events * sizeof(*classic.spp_receive), 0, 0);
+        classic.spp_receive = os_classic_memory(OS_CLASSIC_SPP_RECEIVE, (uint64_t)d->events * sizeof(*classic.spp_receive));
         if (!classic.spp_receive) return -1;
         unsigned tx_slots = d->transmit_slots ? d->transmit_slots : d->events;
         if (tx_slots > classic.acl.capacity) tx_slots = classic.acl.capacity;
         if (tx_slots > BT_ACL_TX_SLOTS) tx_slots = BT_ACL_TX_SLOTS;
         classic.spp_transmit_count = tx_slots;
-        classic.spp_transmit = os_owner_memory((uint64_t)tx_slots * sizeof(*classic.spp_transmit), 0, 0);
+        classic.spp_transmit = os_classic_memory(OS_CLASSIC_SPP_TRANSMIT, (uint64_t)tx_slots * sizeof(*classic.spp_transmit));
         if (!classic.spp_transmit) return -1;
         const unsigned l2cap_tx_slots = tx_slots + BT_RFCOMM_CONTROL;
         if (l2cap_tx_slots > BT_L2CAP_PDUS) {
-            classic.l2cap_tx = os_owner_memory((uint64_t)l2cap_tx_slots * sizeof(*classic.l2cap_tx), 0, 0);
+            classic.l2cap_tx = os_classic_memory(OS_CLASSIC_L2CAP_TRANSMIT, (uint64_t)l2cap_tx_slots * sizeof(*classic.l2cap_tx));
             if (!classic.l2cap_tx) return -1;
             classic.l2cap_tx_count = l2cap_tx_slots;
         }
@@ -357,7 +385,7 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
     if (os_classic_hfp_selected() && os_classic_hfp_init(&classic.acl, &classic.security, SS_STACK_BIND(classic_hfp.publish, enqueue)) != 1)
         return -1;
     if (os_classic_hfp_selected() &&
-        !(classic.server_sessions = os_owner_memory((size_t)d->links * sizeof(*classic.server_sessions), 0, 0)))
+        !(classic.server_sessions = os_classic_memory(OS_CLASSIC_SERVER, (size_t)d->links * sizeof(*classic.server_sessions))))
         return -1;
     classic.deadline = deadline;
     return 1;
@@ -462,6 +490,8 @@ uint32_t os_classic_fault_detail(void)
 {
     return classic.failure;
 }
+
+unsigned os_classic_stage(void) { return (unsigned)classic.state; }
 
 uint32_t os_classic_fault_site(void)
 {

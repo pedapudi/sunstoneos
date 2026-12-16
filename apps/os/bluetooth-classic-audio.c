@@ -101,6 +101,8 @@ static void avrcp_completed(void *context, enum bt_avrcp_operation operation,
     ++audio.progress;
 }
 
+void os_classic_audio_ended(void) { memset(&audio, 0, sizeof(audio)); }
+
 int os_classic_audio_init(struct bt_l2cap *lower,
                           int (*publish)(enum ss_classic_event_type, unsigned, unsigned, const void *, size_t),
                           int (*authorize)(void *, uint64_t, uint16_t, unsigned), void *context)
@@ -112,23 +114,23 @@ int os_classic_audio_init(struct bt_l2cap *lower,
     audio.publish = publish;
     audio.authorize = authorize;
     audio.context = context;
-    audio.sessions = os_owner_memory((uint64_t)d->links * sizeof(*audio.sessions), 0, 0);
+    audio.sessions = os_classic_memory(OS_CLASSIC_AUDIO_SESSIONS, (uint64_t)d->links * sizeof(*audio.sessions));
     if (!audio.sessions) return -1;
     if (d->profiles & SS_CLASSIC_A2DP_SOURCE) {
-        audio.source = os_owner_memory(sizeof(*audio.source), 0, 0);
+        audio.source = os_classic_memory(OS_CLASSIC_AUDIO_SOURCE, sizeof(*audio.source));
         if (!audio.source || bt_avdtp_init_source(audio.source, lower, sbc_capabilities,
                                                   AVDTP_RESPONSE_US, SS_STACK_BIND(bt_avdtp.policy, policy), NULL) != 1)
             return -1;
     }
     if (d->profiles & SS_CLASSIC_A2DP_SINK) {
-        audio.sink = os_owner_memory(sizeof(*audio.sink), 0, 0);
+        audio.sink = os_classic_memory(OS_CLASSIC_AUDIO_SINK, sizeof(*audio.sink));
         if (!audio.sink || bt_avdtp_init_receiver(audio.sink, lower, sbc_capabilities,
                                                   AVDTP_RESPONSE_US, SS_STACK_BIND(bt_avdtp.policy, policy),
                                                   SS_STACK_BIND(bt_avdtp.receive, audio_received), NULL) != 1)
             return -1;
     }
     if (d->profiles & SS_CLASSIC_AVRCP) {
-        audio.control = os_owner_memory(sizeof(*audio.control), 0, 0);
+        audio.control = os_classic_memory(OS_CLASSIC_AUDIO_CONTROL, sizeof(*audio.control));
         if (!audio.control || bt_avrcp_init(audio.control, lower, AVRCP_RESPONSE_US,
                                            SS_STACK_BIND(bt_avrcp.authorize, policy),
                                            SS_STACK_BIND(bt_avrcp.operate, avrcp_command),

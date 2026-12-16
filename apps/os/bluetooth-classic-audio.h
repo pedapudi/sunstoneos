@@ -8,6 +8,7 @@ struct bt_l2cap;
 
 /* Single radio owner. Initialize before starting L2CAP. The authorization
  * callback must check the live ACL's security and avoid protocol dispatch. */
+void os_classic_audio_ended(void);
 int os_classic_audio_init(struct bt_l2cap *,
                           int (*publish)(enum ss_classic_event_type, unsigned status,
                                          unsigned restored, const void *, size_t),

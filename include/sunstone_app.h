@@ -179,7 +179,9 @@ void ss_radio_status(struct ss_radio_status *status);
  * UART1 H4 at 1,500,000 baud, HCI Reset, the controller's identification and its event mask, then, for an application
  * that declares Bluetooth LE use (include/sunstone_ble.h), the LE buffers and event mask. The identification fields
  * are fixed once state leaves STARTING. The counters run from the start. state is SS_BLUETOOTH_FAILED when the module or
- * its firmware files are absent.
+ * its firmware files are absent or its first start failed. A controller that fails later is started again: every link ends
+ * with its ordinary last event, state returns to STARTING and then to READY, restarts counts it, and fault and detail
+ * keep the latest reason.
  * Times are counter microseconds; the controller's own address is reported only as present or absent. fault is the
  * first failed step (enum in apps/os/bluetooth.c), detail its code. */
 enum { SS_BLUETOOTH_STARTING, SS_BLUETOOTH_READY, SS_BLUETOOTH_FAILED };
@@ -188,7 +190,7 @@ struct ss_bluetooth_status {
     uint8_t hci_version, lmp_version, address_present, sco_mtu;
     uint16_t hci_revision, lmp_subversion, manufacturer, acl_mtu, acl_packets, sco_packets;
     uint8_t features[8], commands[64];                 /* Read Local Supported Features and Commands, as returned */
-    uint8_t pm2_function, pm2_pull, pm2_level, reserved; /* PM2 (bt_rst_n in the device tree) as boot left it */
+    uint8_t pm2_function, pm2_pull, pm2_level, restarts; /* PM2 (bt_rst_n in the device tree) as boot left it */
     uint64_t firmware_us, open_us, ready_us;           /* firmware seen started, UART1 opened, ready */
     /* The controller's LE ACL buffers, shared by every link. */
     uint16_t le_acl_length, le_acl_packets;

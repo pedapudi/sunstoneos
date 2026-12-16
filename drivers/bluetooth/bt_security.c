@@ -333,6 +333,8 @@ int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
     return 1;
 }
 /* No link, request or reference may remain of the peer. */
+/* The controller has gone, and with it what s guarded: the next start may bind a new owner. */
+void bt_security_abandon(struct bt_security *s){if(active==s)active=NULL;}
 static int vacant(struct bt_security *s)
 {
     if(!live(s)||s->stopping||!s->configured||s->pending||s->count||s->allocated||s->entered)return 0;

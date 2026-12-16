@@ -42,6 +42,8 @@ static struct hfp_worker {
     _Atomic unsigned voice_request;
 } *hfp;
 
+static __typeof__(hfp->msbc) msbc; /* Kept for the next controller start. */
+
 static int current(void *context, const struct bt_h4_binding *binding, uint64_t generation,
                    uint64_t latency)
 {
@@ -58,15 +60,17 @@ static int authorized(void *context, const struct bt_hfp_ag *ag, struct bt_sco_s
                                    &proof->secure_connections);
 }
 
+void os_classic_hfp_ended(void) { hfp = NULL; }
+
 int os_classic_hfp_init(struct bt_acl *acl, struct bt_security *security,
                         int (*publish)(enum ss_classic_event_type, unsigned, unsigned,
                                        const void *, size_t))
 {
     const unsigned links = os_classic_declaration->synchronous_links;
     struct bt_hci *hci = acl->hci;
-    struct hfp_worker *worker = os_owner_memory(sizeof(*worker), 0, 0);
-    struct bt_sco_link *storage = os_owner_memory(links * sizeof(*storage), 0, 0);
-    uint64_t *held = os_owner_memory(hci->transport.count * sizeof(*held), 0, 0);
+    struct hfp_worker *worker = os_classic_memory(OS_CLASSIC_HFP, sizeof(*worker));
+    struct bt_sco_link *storage = os_classic_memory(OS_CLASSIC_HFP_LINKS, links * sizeof(*storage));
+    uint64_t *held = os_classic_memory(OS_CLASSIC_HFP_HELD, hci->transport.count * sizeof(*held));
     if (!worker || !storage || !held) return -1;
     worker->security = security;
     worker->publish = publish;
@@ -82,7 +86,7 @@ int os_classic_hfp_init(struct bt_acl *acl, struct bt_security *security,
      * eSCO (LMP features: eSCO link, page 0 byte 3 bit 7; transparent
      * synchronous data, byte 2 bit 3), the bits bt_sco requires for mSBC. */
     if ((hci->identity.features[2] & 8) && (hci->identity.features[3] & 0x80) &&
-        !(worker->msbc = bt_msbc_create()))
+        !(worker->msbc = msbc ? msbc : (msbc = bt_msbc_create())))
         return -1;
     hfp = worker;
     return 1;

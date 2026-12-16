@@ -80,6 +80,8 @@
 /* Linux's HCI_DISCONN_TIMEOUT (2 s, include/net/bluetooth/hci.h): how long a close waits for the links' Disconnection
  * Complete before it closes the port anyway. */
 #define DISCONNECT_US 2000000u
+/* Between a failure and the next start, so that a controller that keeps failing leaves the radio owner to Wi-Fi. */
+#define RESTART_US 1000000u
 /* The ATT transaction timeout (Core 5.4 Vol 3 Part F 3.3.3): a request without its response by then ends ATT on the
  * link, which is then disconnected. */
 #define ATT_TIMEOUT_US 30000000u
@@ -92,8 +94,9 @@ enum fault { F_NONE, F_RADIO, F_PARENT, F_CLOCK, F_GATE, F_PINS, F_RESET, F_BEGI
     F_GIC, F_HCI, F_DEADLINE, F_RELEASE, F_CLOSE_GIC, F_CLOSE_LINE, F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_SETUP,
     F_LINK, F_DECLARATION, F_QUEUE };
 /* CONFIGURING: identified; the event mask and the LE setup follow. CLOSING: the links are disconnecting before the port
- * closes. */
-enum phase { WAITING, WAKE_LOW, IDENTIFYING, CONFIGURING, OPEN, CLOSING, CLOSED, RETAINED };
+ * closes. ENDING: the controller failed and its port is closed; the application learns that its links ended, then the
+ * port opens again. */
+enum phase { WAITING, WAKE_LOW, IDENTIFYING, CONFIGURING, OPEN, CLOSING, CLOSED, RETAINED, ENDING };
 /* How far an open got, and so how far a close must go back. */
 enum stage { S_NONE, S_CLOCK, S_PINS, S_GATE, S_RESET, S_UART, S_IRQ };
 
@@ -113,6 +116,8 @@ static struct {
     uint64_t wake_at, identify_by, close_by;
     /* Set Event Mask during CONFIGURING: 0 to send, 1 sent, 2 done. */
     unsigned mask_step;
+    unsigned noted;                /* this start has recorded its first failed step */
+    uint64_t restart_at;
     unsigned classic, classic_closing; /* the Classic host is set up; it is closing the controller */
     _Atomic uint64_t hfp_irq_at;   /* Interrupt time plus one. */
     unsigned hfp_irq_late;         /* The binding failed on an interrupt waiting past its bound. */
@@ -356,7 +361,7 @@ static void publish(uint32_t state)
 }
 static void note(enum fault f,uint32_t detail)
 {
-    if(!bt.status.fault){bt.status.fault=f;bt.status.fault_detail=detail;}
+    if(!bt.noted){bt.noted=1;bt.status.fault=f;bt.status.fault_detail=detail;}
 }
 
 /* --- the module ---------------------------------------------------------------------------------------------------- */
@@ -475,11 +480,18 @@ static void teardown(void)
     bt.stage=S_NONE;bt.phase=CLOSED;
 }
 static void wake_reader(void);
-/* A failed controller ends the LE service: the application sees SS_BLUETOOTH_FAILED and takes what is queued. */
+/* A controller that has served is started again: its Reset ends whatever state the fault left. One that never started, or
+ * whose port cannot be closed, ends the service: the application sees SS_BLUETOOTH_FAILED and takes what is queued. */
 static void fail(enum fault f,uint32_t detail)
 {
     note(f,detail);
     teardown();
+    if(bt.phase==CLOSED&&bt.status.ready_us&&!atomic_load_explicit(&bt.close_wanted,memory_order_acquire)){
+        bt.phase=ENDING;bt.restart_at=now_us()+RESTART_US;
+        if(bt.status.restarts<UINT8_MAX)++bt.status.restarts;
+        publish(SS_BLUETOOTH_STARTING);
+        return;
+    }
     publish(SS_BLUETOOTH_FAILED);
     if(ble.declared)wake_reader();
 }
@@ -1029,7 +1041,7 @@ static void configure(void)
     }
     if(bt.mask_step==2&&!ble.declared&&ble_config){
         if(!declaration_valid())ABANDON(F_DECLARATION,0);
-        for(unsigned i=0;i<ble_config->links;++i)memset(link_at(i),0,offsetof(struct link,le));
+        if(!ble.ring)for(unsigned i=0;i<ble_config->links;++i)memset(link_at(i),0,offsetof(struct link,le));
         ble.ring=ble_config->event_storage;ble.data_limit=ble_config->events;
         ble.capacity=ble_config->events+(SS_BLE_LINK_EVENTS+ble_config->security*SS_BLE_SECURITY_EVENTS)*ble_config->links+1u+
                      ((ble_config->roles&SS_BLE_PERIPHERAL)?2u:0u);
@@ -1059,9 +1071,10 @@ static int configured_done(void){return bt.mask_step==2&&(!ble_config||(ble.decl
  * 410 us per 128-byte FIFO trigger). The owner drains this batch before taking
  * more bytes. RTS protects the hardware FIFO during a service delay
  * independently of HCI packet credits. */
+#define RECEIVE_RECORDS (1u+(BT_H4_BUDGET-1u)/3u)
 static int install_receive_records(void)
 {
-    const unsigned count=1u+(BT_H4_BUDGET-1u)/3u;
+    const unsigned count=RECEIVE_RECORDS;
     if(!bt.receive_records){
         /* Controller buffer lengths describe host TX. Include the entire
          * largest supported incoming L2CAP PDU even if the controller could
@@ -1608,6 +1621,44 @@ static void serve(void)
         if(r<=0)ABANDON(F_GIC,(uint32_t)r|0x100u);
     }
 }
+/* ENDING: end the scan, the advertising and every link towards the application. 1 once it has taken each link's last event. */
+static int links_ended(void)
+{
+    if(!ble.declared)return 1;
+    atomic_store_explicit(&ble.blocked,1,memory_order_seq_cst); /* the reader's next take wakes the owner */
+    if(atomic_exchange_explicit(&scan.wanted,0,memory_order_acq_rel)||scan.step!=SC_NONE)scan_done(0x1f);
+    if(atomic_exchange_explicit(&adv.wanted,0,memory_order_acq_rel)){adv.step=ADV_PARAMS;adv_finish(0x1f);}
+    else if(adv.step!=ADV_IDLE)adv_finish(0x1f);
+    int all=1;
+    for(unsigned i=0;i<ble.le.count;++i){
+        struct link *k=link_at(i);
+        const uint32_t phase=atomic_load_explicit(&k->phase,memory_order_acquire);
+        if(phase==L_FREE)continue;
+        all=0;
+        if(phase==L_ENDED)continue;
+        if((atomic_load_explicit(&k->wanted,memory_order_acquire)&W_CONNECT)&&!link_prepare(i))continue;
+        atomic_store_explicit(&k->wanted,0,memory_order_release);
+        if(k->le.state!=BT_LE_CLOSED){k->le.state=BT_LE_CLOSED;k->le.reason=0x1f;}
+        link_end(i);
+    }
+    if(ble.pushed){ble.pushed=0;wake_reader();}
+    return all;
+}
+/* What the failed start left, back to what the first one found. The queue's positions and the counts stay. */
+static void forget_controller(void)
+{
+    if(ble.declared)for(unsigned i=0;i<ble.le.count;++i)link_totals(&link_at(i)->le,&ble.totals);
+    ble.declared=0;
+    bt.hci=(struct bt_hci){0};
+    memset(bt.boot_records,0,sizeof(bt.boot_records));
+    for(unsigned i=0;bt.receive_records&&i<RECEIVE_RECORDS;++i)
+        bt.receive_records[i]=(struct bt_h4_record){.storage=bt.receive_records[i].storage};
+    bt.clock=(struct a733_clock_token){0};
+    bt.pins=(struct a733_pin_lease_banked){0};
+    bt.mask_step=bt.classic=bt.classic_closing=bt.hfp_irq_late=bt.noted=0;
+    atomic_store_explicit(&bt.hfp_irq_at,0,memory_order_relaxed);
+    atomic_store_explicit(&bt.hfp_irq_bound,0,memory_order_relaxed);
+}
 /* Whether every link has closed. */
 static int links_closed(void)
 {
@@ -1675,8 +1726,21 @@ void os_bluetooth_poll(void)
                 bt.close_by=now_us()+DISCONNECT_US;bt.phase=CLOSING;serve();
             }else if(bt.classic)classic_close();
             else teardown();
-        }else if(bluetooth_due())serve();
+        }else if(bluetooth_due()){
+            const uint64_t due=os_bluetooth_next_deadline(UINT64_MAX),began=now_us();
+            serve();
+            /* A time that had passed and that no step took would pass for ever. */
+            if(bt.phase==OPEN&&due<=began&&os_bluetooth_next_deadline(UINT64_MAX)==due)
+                fail(F_DEADLINE,0x20000u|(bt.classic?os_classic_stage():0));
+        }
         break;
+    case ENDING:
+        if(closing){bt.phase=CLOSED;break;}
+        if(bt.classic&&os_classic_ended())bt.classic=0;
+        if(!links_ended()||bt.classic||now_us()<bt.restart_at)break;
+        forget_controller();bt.phase=WAITING;
+        os_bluetooth_poll();
+        return;
     case CLOSING:
         serve();
         if(bt.phase!=CLOSING)break;
@@ -1707,6 +1771,7 @@ uint64_t os_bluetooth_next_deadline(uint64_t until)
     uint64_t next=until;
     if(bt.phase==WAKE_LOW&&bt.wake_at<next)next=bt.wake_at;
     if(bt.phase==CLOSING&&bt.close_by<next)next=bt.close_by;
+    if(bt.phase==ENDING&&bt.restart_at>now_us()&&bt.restart_at<next)next=bt.restart_at;
     if(active()){
         const uint64_t bound=bt.phase==IDENTIFYING||bt.phase==CONFIGURING?bt.identify_by:until;
         const uint64_t h4=bt_h4_deadline(&bt.hci.transport,bound<next?bound:next);
@@ -2072,8 +2137,8 @@ int ss_ble_bond_import(const struct ss_ble_bond_record *record)
 }
 int ss_ble_event(struct ss_ble_event *e)
 {
-    if(!e||!wanted()||!atomic_load_explicit(&bt.state,memory_order_acquire))return 0;
-    if(!ble.ring)return 0;
+    /* While a failed controller restarts too: the events that end its links are queued then. */
+    if(!e||!wanted()||!ble.ring)return 0;
     if(!atomic_load_explicit(&ble.reader,memory_order_relaxed))
         atomic_store_explicit(&ble.reader,xTaskGetCurrentTaskHandle(),memory_order_release);
     const unsigned tail=atomic_load_explicit(&ble.tail,memory_order_relaxed);
