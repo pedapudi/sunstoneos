@@ -75,7 +75,7 @@ static void os_npu_report_copy(uint8_t *p){(void)p;abort();}
 int os_perf_enabled(void){return 0;}
 void os_perf_usb(unsigned c,uint32_t s,uint64_t e,uint8_t *p){(void)c;(void)s;(void)e;(void)p;abort();}
 static int board_live(void *p){(void)p;return board_alive;}
-static int usb0_export_live(void){return export_live;}
+static int os_application_export_live(void){return export_live;}
 static void os_wake(TaskHandle_t t){(void)t;}
 static TaskHandle_t xTaskGetCurrentTaskHandle(void){return NULL;}
 static uint64_t a733_smp_counter(void){return 0;}

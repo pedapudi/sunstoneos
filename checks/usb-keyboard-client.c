@@ -92,6 +92,9 @@ int a733_usb2_generic_enable(struct a733_usb2_native *n){(void)n;assert(0);retur
 void a733_usb2_set_input(struct a733_usb2_native *n,a733_usb2_input_emit f,void *c){(void)n;(void)f;(void)c;assert(0);}
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n){(void)n;assert(0);return NULL;}
 int board_live(void *p){(void)p;return 1;}
+/* The owner renews its watchdog deadline in the same body. */
+#define BOARD_SERVICE_USB2 0
+#define BOARD_PROGRESS(service) ((void)(service))
 void a733_usb2_native_lost(struct a733_usb2_native *n){(void)n;}
 int os_usb_service_input(const struct ss_input_event *e){(void)e;return 1;}
 /* The broker's attached classes (apps/os/usb-service.c), which the class calls answer from. */
