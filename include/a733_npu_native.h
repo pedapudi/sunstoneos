@@ -1,11 +1,9 @@
 #ifndef SUNSTONE_A733_NPU_NATIVE_H
 #define SUNSTONE_A733_NPU_NATIVE_H
 #include "a733_npu_memory.h"
-#include "counter_clock.h"
 
 struct a733_npu_native {
     struct a733_npu_memory memory;
-    struct counter_clock clock;
     uintptr_t registers;
     uint64_t register_physical;
     void (*fatal)(void *);

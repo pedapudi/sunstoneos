@@ -211,6 +211,8 @@ int main(int argc,char **argv)
         if(mode==8) {
             (void)FAIL_REQUEST(NPU_SERVICE_LOAD,2,sent_ticket,NULL,1,99);
             assert(first_site==0xa234&&first_value==0xfedcba98&&first_caller==(const void *)(uintptr_t)0x40012340);
+            /* A fatal error of the native adapter outside a stop parks its task: returning would trap the OS. */
+            if(!setjmp(suspended)){fatal(NULL);assert(!"the fatal callback returned");}
         }
         emit_record();return 0;
     }

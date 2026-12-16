@@ -294,9 +294,9 @@ static int fail(void)
 static void fatal(void *v)
 {
     (void)v;(void)fail();
-    /* The native adapter traps if this callback returns. Its caller is the
-     * NPU owner task; keep that task parked with its resources retained. */
-    if(os_quiesce_result(&npu_quiesce)==OS_QUIESCE_FAULT)for(;;)vTaskSuspend(NULL);
+    /* The native adapter traps if this callback returns. Its caller is a task of the NPU service; it stays parked with
+     * its resources retained, and the OS runs on without the NPU, in a stop and outside one. */
+    for(;;)vTaskSuspend(NULL);
 }
 static int live(void)
 {return npu.started&&board_live(NULL)&&!atomic_load_explicit(&npu.failed,memory_order_acquire);}

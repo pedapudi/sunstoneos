@@ -420,7 +420,7 @@ list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/a733_dma_pool.c
 list(APPEND os_added apps/os/dma-open.c)
 # The NPU service is in every image and starts on the application's ss_npu_open.
 list(APPEND os_added apps/os/npu.c apps/os/npu-declaration.c apps/os/npu-graph-index.c apps/os/npu-client.c apps/os/npu-irq.c
-  platform/a733/npu_native.c runtime/counter_clock.c drivers/npu/a733_npu_runtime.c drivers/npu/a733_npu_runtime_interim.c drivers/npu/npu_pool.c drivers/npu/npu_declaration.c
+  platform/a733/npu_native.c drivers/npu/a733_npu_runtime.c drivers/npu/a733_npu_runtime_interim.c drivers/npu/npu_pool.c drivers/npu/npu_declaration.c
   drivers/npu/npu_service.c drivers/npu/npu_queue.c drivers/npu/npu_runtime_queue.c drivers/npu/npu_idle.c drivers/npu/a733_npu_sequence.c drivers/npu/npu_runtime_sequence.c
   drivers/npu/a733_npu_controller.c drivers/npu/a733_npu_memory.c
   drivers/npu/a733_npu_mmu.c drivers/npu/nbg_model.c drivers/npu/nbg_assembly.c drivers/npu/nbg_checksum.c

@@ -47,7 +47,7 @@ add_subdirectory("{ROOT}" sunstone)
 get_target_property(gpu gpu-service-model SOURCES)
 list(FILTER gpu INCLUDE REGEX "^(drivers/|platform/a733/|arch/aarch64/)|gpu-service-firmware.S$")
 get_target_property(npu npu-convolution-model SOURCES)
-list(FILTER npu INCLUDE REGEX "^(drivers/|platform/a733/|arch/aarch64/|runtime/counter_clock.c$)")
+list(FILTER npu INCLUDE REGEX "^(drivers/|platform/a733/|arch/aarch64/)")
 set(sources ${{gpu}} ${{npu}}
   platform/a733-smp-cached/memory.c platform/a733-smp-cached/devices.c
   platform/a733-smp-cached/platform.c platform/a733/cpu_coherence.c platform/a733/cpu_coherence.S

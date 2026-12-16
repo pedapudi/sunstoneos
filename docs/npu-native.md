@@ -64,20 +64,12 @@ the required fatal handler. Returning from that handler traps.
 
 ## Counter conversion provides bounded software deadlines
 
-The adapter reads `CNTPCT_EL0` and verifies that `CNTFRQ_EL0` remains equal to
-the initialization frequency. It converts counter increments into microseconds
-using the [counter converter](../runtime/counter_clock.c). Quotient/remainder
-arithmetic preserves fractional microseconds and avoids overflow when scaling
-counter increments by one million.
+The adapter reads `CNTPCT_EL0` and converts it with the
+[conversion the OS's deadlines use](../include/a733_counter_time.h), so a wait
+to a deadline and the time read after it agree. The conversion keeps no state
+between reads: the NPU's worker and its client tasks may read the time at once.
 
-Arm specifies a system counter between 56 and 64 bits wide. The converter uses
-the low 56 bits so its wrap behavior does not depend on a wider implementation.
-See the [Arm Generic Timer guide, section 2](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Generic%20Timer.pdf?revision=c710e7a7-9f52-4901-8c9d-91b19f44f9c7).
-
-Samples must be fewer than 2^55 ticks apart. A backward or ambiguous sample
-fails without changing conversion state; an entire unobserved wrap cannot be
-detected. Accumulated microseconds wrap modulo 2^64, matching controller deadline
-arithmetic. Calling CPUs must share one fixed-frequency counter domain.
+Calling CPUs must share one fixed-frequency counter domain.
 
 Delay requests are limited to 1,000 microseconds. Each delay returns when its
 elapsed time is sufficient or invokes the fatal handler after 1,048,576 samples.
@@ -137,10 +129,6 @@ stack usage and latency remain unmeasured.
 Reproduce after relevant inputs change:
 
 ```sh
-clang-21 -std=c11 -O1 -g -Wall -Wextra -Werror \
-  -fsanitize=address,undefined -fno-omit-frame-pointer -Iinclude \
-  checks/counter-clock.c runtime/counter_clock.c -o /tmp/counter-clock-check
-/tmp/counter-clock-check
 cmake -S . -B ~/.cache/sunstoneos/build/qemu-virt
 cmake --build ~/.cache/sunstoneos/build/qemu-virt --target npu-native-model
 timeout 10s ~/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64 \

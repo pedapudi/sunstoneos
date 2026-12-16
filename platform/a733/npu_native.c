@@ -4,6 +4,7 @@
 #include "a733_range.h"
 #include "a733_mmio.h"
 #include "a733_mapping_check.h"
+#include "a733_counter_time.h"
 #ifdef SUNSTONE_A733_OS
 #include "sunstone_deadline.h"
 #endif
@@ -39,12 +40,6 @@ static void barrier(void *cookie)
     struct a733_npu_native *n = cookie;
     if (!ready(n)) fatal(n);
     a733_mmio_dsb_sy();
-}
-static uint64_t frequency(void)
-{
-    uint64_t value;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(value));
-    return value;
 }
 static uint64_t counter(void)
 {
@@ -86,16 +81,13 @@ int a733_npu_native_init(struct a733_npu_native *n, uintptr_t register_cpu,
     }
     if (!device_mapping(register_cpu, register_physical, 0) ||
         !device_mapping(register_cpu, register_physical, 1)) return 0;
-    uint64_t hz = frequency();
-    struct counter_clock clock = {0};
-    if (!hz || hz > UINT32_MAX || !counter_clock_start(&clock, (uint32_t)hz, counter())) return 0;
     const struct a733_npu_memory_ops ops = {
         SS_STACK_BIND(npu_memory_ops.translate, translate),
         SS_STACK_BIND(npu_memory_ops.cache, cache),
         SS_STACK_BIND(npu_memory_ops.barrier, barrier)
     };
     if (!a733_npu_memory_init(&n->memory, arena, capacity, arena_physical, buffers, count, &ops, n, tables, table_bytes)) return 0;
-    n->clock = clock; n->registers = register_cpu; n->register_physical = register_physical;
+    n->registers = register_cpu; n->register_physical = register_physical;
     n->fatal = on_fatal; n->fatal_cookie = cookie; n->initialized = 1;
     return 1;
 }
@@ -127,12 +119,12 @@ static int write32(void *cookie, unsigned offset, uint32_t value)
     a733_mmio_dsb_sy();
     return 1;
 }
+/* The OS's own time, with no state: the NPU's worker and its client both read it. */
 static uint64_t microseconds(void *cookie)
 {
     struct a733_npu_native *n = cookie;
-    if (!ready(n) || frequency() != n->clock.frequency ||
-        !counter_clock_sample(&n->clock, counter())) fatal(n);
-    return n->clock.microseconds;
+    if (!ready(n)) fatal(n);
+    return a733_counter_time_us(counter());
 }
 static void delay(void *cookie, unsigned us)
 {
@@ -140,11 +132,10 @@ static void delay(void *cookie, unsigned us)
     if (us > 1000) fatal(n);
     uint64_t start = microseconds(n);
 #ifdef SUNSTONE_A733_OS
-    const uint64_t until=sunstone_deadline_now_us()+us+1u;
-    while(microseconds(n)-start<=us){
+    const uint64_t until=start+us+1u;
+    while(microseconds(n)<until){
         const int result=sunstone_deadline_wait_until(until);
-        if(result==SUNSTONE_DEADLINE_ERROR ||
-           (result==SUNSTONE_DEADLINE_EXPIRED&&microseconds(n)-start<=us))fatal(n);
+        if(result==SUNSTONE_DEADLINE_ERROR||(result==SUNSTONE_DEADLINE_EXPIRED&&microseconds(n)<until))fatal(n);
     }
 #else
     for (unsigned samples = 0; samples < 1048576; ++samples) {

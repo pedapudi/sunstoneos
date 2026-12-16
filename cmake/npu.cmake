@@ -38,7 +38,7 @@ target_compile_options(a733-npu-memory PRIVATE
 # Native CPU operations under FreeRTOS. QEMU supplies no A733 NPU device.
 add_executable(npu-native-model EXCLUDE_FROM_ALL
   arch/aarch64/start.S arch/aarch64/vectors.S arch/aarch64/device_memory.c
-  platform/qemu-virt/platform.c runtime/memory.c runtime/counter_clock.c
+  platform/qemu-virt/platform.c runtime/memory.c
   checks/npu-native.c platform/a733/npu_native.c
   drivers/npu/a733_npu_memory.c drivers/npu/a733_npu_mmu.c drivers/npu/a733_npu_controller.c
   "${FREERTOS_DIR}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
@@ -65,7 +65,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   patches/freertos-smp-privileged.patch checks/npu-service-start.patch platform/qemu-smp/start.S)
 add_executable(npu-service-model EXCLUDE_FROM_ALL
   "${CMAKE_CURRENT_BINARY_DIR}/npu-service-start.S" platform/qemu-smp/platform.c
-  arch/aarch64/device_memory.c runtime/memory.c runtime/counter_clock.c
+  arch/aarch64/device_memory.c runtime/memory.c
   checks/npu-service.c checks/smp-context.S platform/a733/npu_native.c
   drivers/npu/npu_service.c drivers/npu/a733_npu_controller.c
   drivers/npu/a733_npu_memory.c drivers/npu/a733_npu_mmu.c

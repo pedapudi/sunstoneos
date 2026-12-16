@@ -18,7 +18,7 @@ CHECK_INPUTS = ['checks/event-npu-service.c', 'drivers/npu/npu_service.c',
 
 def holds(output):
     native = (ROOT / 'platform/a733/npu_native.c').read_text()
-    delay = native[native.index('static void delay(void *cookie, unsigned us)'):native.index('\nstatic int publish')]
+    delay = native[native.index('static uint64_t microseconds(void *cookie)'):native.index('\nstatic int publish')]
     startup = (ROOT / 'drivers/npu/a733_npu_startup.c').read_text()
     pll = startup[startup.index('static int pll_pause('):startup.index('\n#else\n#define pll_wait')]
     lock_now = startup[startup.index('static int lock_now('):startup.index('\nstatic int lock_wait(')]
@@ -36,10 +36,14 @@ def holds(output):
 #include <stdint.h>
 #include <stdio.h>
 #include <setjmp.h>
+#define SUNSTONE_COUNTER_MODEL
+uint64_t a733_counter_model_frequency(void){return 24000000;}
+#include "a733_counter_time.h"
 struct a733_npu_native { unsigned unused; };
 static unsigned stopped;
 static jmp_buf fault;
-static uint64_t microseconds(void *n){(void)n;return stopped?0:host_time_us();}
+static int ready(const struct a733_npu_native *n){(void)n;return 1;}
+static uint64_t counter(void){return stopped?0:host_counter();}
 static _Noreturn void fatal(struct a733_npu_native *n){(void)n;longjmp(fault,1);}
 ''' + delay + '\n' + pll + r'''
 static unsigned reset_writes;
