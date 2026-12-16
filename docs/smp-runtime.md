@@ -52,10 +52,9 @@ checks before replacing the existing mimus runtime.
 
 The [locking adapter](../runtime/newlib_smp.c) supplies all newlib retargetable
 lock functions and eight static library locks. It uses recursive FreeRTOS
-mutexes, including the allocator lock. A pool supplies up to 32 dynamic locks
-without allocating memory while creating a lock. Pool exhaustion fails an
-assertion. Closing a dynamic lock returns its slot after verifying that the
-mutex is not held.
+mutexes, including the allocator lock. The lock of a stream takes its memory from
+the heap: each task that uses the standard streams has three, and each open file
+has one. Closing a stream verifies that nobody holds its lock and frees it.
 
 Call `runtime_smp_init()` before `runtime_init()` and before creating tasks.
 The first call initializes the library locks; the second runs C++ constructors.

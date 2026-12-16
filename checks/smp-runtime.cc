@@ -28,6 +28,9 @@ static void exercise(void *argument) {
     const unsigned id = reinterpret_cast<uintptr_t>(argument);
     task_state[id] = __getreent();
     configASSERT(constructed == std::string(80, 's'));
+    // A lock for every open stream of every task: the number of streams has no limit of its own.
+    FILE *open[40];
+    for (FILE *&f : open) { f = fmemopen(nullptr, 16, "w+"); configASSERT(f); }
     for (unsigned round = 0; round < 128; ++round) {
         configASSERT(portGET_CORE_ID() == (id ^ (round & 1U)));
         __atomic_store_n(&arrivals[id], round + 1, __ATOMIC_RELEASE);
@@ -72,6 +75,7 @@ static void exercise(void *argument) {
         configASSERT(std::fprintf(shared_stream, "%u:%03u\n", id, round) == 6);
         __atomic_add_fetch(&progress[id], 1, __ATOMIC_RELEASE);
     }
+    for (FILE *f : open) configASSERT(std::fclose(f) == 0);
     void *large = std::malloc(8 * 1024 * 1024);
     configASSERT(!large && errno == ENOMEM);
     void *small = std::malloc(64);

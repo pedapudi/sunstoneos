@@ -4,6 +4,7 @@
 #include <reent.h>
 #include <sys/lock.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 struct __lock {
     StaticSemaphore_t storage;
@@ -17,7 +18,6 @@ struct __lock __lock___env_recursive_mutex;
 struct __lock __lock___tz_mutex;
 struct __lock __lock___dd_hash_mutex;
 struct __lock __lock___arc4random_mutex;
-static struct __lock pool[32];
 static unsigned initialized;
 
 /* Once this core has resumed a task, bits [47:0] of TPIDRRO_EL0 hold that
@@ -50,30 +50,20 @@ void runtime_smp_init(void) {
     for (unsigned i = 0; i < sizeof(locks) / sizeof(locks[0]); ++i) initialize(locks[i]);
     initialized = 1;
 }
+/* A stream's lock: each task that uses stdio has three, and each open file one. */
 void __retarget_lock_init(_LOCK_T *result) {
     configASSERT(initialized);
-    taskENTER_CRITICAL();
-    *result = 0;
-    for (unsigned i = 0; i < sizeof(pool) / sizeof(pool[0]); ++i) {
-        if (!pool[i].handle) {
-            initialize(&pool[i]);
-            *result = &pool[i];
-            break;
-        }
-    }
-    taskEXIT_CRITICAL();
-    configASSERT(*result);
+    struct __lock *lock = malloc(sizeof(*lock));
+    configASSERT(lock);
+    initialize(lock);
+    *result = lock;
 }
 void __retarget_lock_init_recursive(_LOCK_T *result) { __retarget_lock_init(result); }
 
 void __retarget_lock_close(_LOCK_T lock) {
-    configASSERT((uintptr_t)lock >= (uintptr_t)pool &&
-                 (uintptr_t)lock < (uintptr_t)(pool + 32));
-    taskENTER_CRITICAL();
-    configASSERT(lock->handle && !xSemaphoreGetMutexHolder(lock->handle));
+    configASSERT(lock && lock->handle && !xSemaphoreGetMutexHolder(lock->handle));
     vSemaphoreDelete(lock->handle);
-    lock->handle = 0;
-    taskEXIT_CRITICAL();
+    free(lock);
 }
 void __retarget_lock_close_recursive(_LOCK_T lock) { __retarget_lock_close(lock); }
 
