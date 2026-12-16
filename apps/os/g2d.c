@@ -228,12 +228,14 @@ static void copy_transition(void){memcpy(&g2d.info.transition,&g2d.row.transitio
 static unsigned bit8(const uint32_t *w){return (w[SS_G2D_PCK1_POLICY]>>8&1u)|(w[SS_G2D_PCK1_STATUS]>>8&1u)<<1;}
 static int lock(void){return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,g2d.limit)==1;}
 static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
-/* One CCU change under the shared register lock. An uncertain write keeps the lock, so no other writer proceeds. */
+/* One CCU change under the register lock every driver and the watchdog share. */
 static int ccu(unsigned step,uintptr_t a,uint32_t mask,uint32_t value)
 {
     if(!timely()||!lock())return fail(G2D_STEP_LOCK,step);
-    if(!update(a,mask,value)){uint32_t v=0;(void)rd(a,&v);return fail(step,v);}
-    unlock();return 1;
+    const int ok=update(a,mask,value);
+    uint32_t v=0;if(!ok)(void)rd(a,&v);
+    unlock();
+    return ok?1:fail(step,v);
 }
 static int rearm_irq(void)
 {

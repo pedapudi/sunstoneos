@@ -233,8 +233,9 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         'a733_counter_clock_now': counter_now,
         'ss_counter_ticks': lambda m: ret(m, state['time'] * 24),
         'aarch64_device_translate': translate,
-        'a733_platform_lock_enter': lambda m: ret(m, 1),
-        'a733_platform_lock_leave': lambda m: ret(m),
+        # The register lock every driver shares (platform/a733/shared_locks.c): its holder cannot take it again.
+        'a733_platform_lock_enter': lambda m: ret(m, 0 if state.get('lock') else state.__setitem__('lock', 1) or 1),
+        'a733_platform_lock_leave': lambda m: (state.__setitem__('lock', 0), ret(m)),
         'a733_clock_release': de_sys_release,
         # The DE_SYS users' mutex (apps/os/de-sys.c): created on first use, taken and given by the one owner task.
         'xQueueCreateMutexStatic': lambda m: ret(m, m.reg_read(UC_ARM64_REG_X1)),
@@ -344,6 +345,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         'schedule': schedule, 'events': events, 'any_fault': QUIESCE['FAULT'] in results,
         'phase': get(field('dev.phase')), 'recorded_fault_step': get(field('dev.fault_step')),
         'notes': [(hex(s), hex(v)) for s, v in state['notes']],
+        'lock_held': state.get('lock', 0),
         'ccu': {hex(k): hex(v) for k, v in sorted(ccu.words.items())},
         'g2d_accesses': len(g2d_regs.reads) + len(g2d_regs.writes), 'g2d_20': hex(g2d_regs.words.get(0x20, 0)),
         'de_sys_users': get(users), 'de_sys_held': get(field('de_sys')), 'de_sys_released': state['de_sys_released'],
@@ -435,6 +437,8 @@ def main():
                 problems.append('no G2D register may be touched before its bus clock and reset open')
             if name == 'fault-after-engine-open' and int(row['g2d_20'], 16) & 0x50:
                 problems.append('0x20 update and interrupt bits must be cleared')
+        if row['lock_held']:
+            problems.append('the service kept the register lock every driver and the watchdog share')
         row['passed'] = not problems
         row['problems'] = problems
         if problems:
