@@ -49,6 +49,8 @@ struct service { atomic_uint quiesce_fault; };
 struct pool { atomic_uint state, retired; struct service service; };
 static struct { struct pool *p; atomic_uint ready; } dma;
 static struct pool audio_pool;
+static int audio_failed;
+static int os_audio_failed(void) { return audio_failed; }
 static _Noreturn void platform_exit(unsigned detail) { (void)detail; exit(90); }
 /* The registry asks whether a stop is under way: none at the registration, then a failure's stop, which records every
  * owner's fault (apps/os/quiesce.c os_quiesce_fault). */
@@ -61,7 +63,7 @@ static void reset(void)
 {
     dma.p=&audio_pool;atomic_store(&dma.ready,0);
     atomic_store(&audio_pool.state,A733_DMA_POOL_READY);atomic_store(&audio_pool.retired,0);
-    atomic_store(&audio_pool.service.quiesce_fault,0);
+    atomic_store(&audio_pool.service.quiesce_fault,0);audio_failed=0;
     atomic_store(&dma_quiesce.result,OS_QUIESCE_PENDING);
     atomic_store(&dma_quiesce.fault_state,0);atomic_store(&dma_quiesce.requested,1);
 }
@@ -86,7 +88,10 @@ int main(void)
     reset();atomic_store(&audio_pool.state,A733_DMA_POOL_FAILED);atomic_store(&audio_pool.service.quiesce_fault,5);
     assert(dma_quiesce_step(&dma_quiesce)==OS_QUIESCE_FAULT&&!atomic_load(&dma.ready));
     assert((dma_quiesce.site&0xfff)==0x811&&dma_quiesce.value==(A733_DMA_POOL_FAILED|5u<<8));
-    puts("PASS DMA return step: idle completion, waiting for the audio service's retirement, and a failed pool's fault");
+    /* A stream that failed never retires a healthy pool: a fault at once, not a wait to the stop's deadline. */
+    reset();audio_failed=1;assert(dma_quiesce_step(&dma_quiesce)==OS_QUIESCE_FAULT&&!atomic_load(&dma.ready));
+    assert((dma_quiesce.site&0xfff)==0x811&&dma_quiesce.value==A733_DMA_POOL_READY);
+    puts("PASS DMA return step: idle completion, waiting for the audio service's retirement, a failed pool's fault, and a pool whose stream failed");
 }
 '''
 

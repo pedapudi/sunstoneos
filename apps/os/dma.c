@@ -49,9 +49,11 @@ static enum os_quiesce_result dma_quiesce_step(struct os_quiesce *q)
     unsigned state=atomic_load_explicit(&dma.p->state,memory_order_acquire);
     if(state==A733_DMA_POOL_WAITING)return OS_QUIESCE_PENDING;
     if(state==A733_DMA_POOL_READY){
-        /* The audio service's stop retires the pool; this owner is done when the pool is. */
-        if(!atomic_load_explicit(&dma.p->retired,memory_order_acquire))return OS_QUIESCE_PENDING;
-        atomic_store_explicit(&dma.ready,1,memory_order_release);return OS_QUIESCE_DONE;
+        /* The audio service's stop retires the pool; this owner is done when the pool is. A failed stream never
+         * retires it, so the pool then stays as it is and this owner reports it. */
+        if(atomic_load_explicit(&dma.p->retired,memory_order_acquire)){
+            atomic_store_explicit(&dma.ready,1,memory_order_release);return OS_QUIESCE_DONE;}
+        if(!os_audio_failed())return OS_QUIESCE_PENDING;
     }
     (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x811,
         state|(atomic_load_explicit(&dma.p->service.quiesce_fault,memory_order_acquire)<<8),SUNSTONE_CRUMB_HERE());

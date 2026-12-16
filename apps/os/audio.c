@@ -60,9 +60,7 @@ static struct os_audio_state {
     struct dma_service_i2s_irq irq;
     StaticTask_t task;TaskHandle_t handle;
     atomic_uint failed,ready;
-    /* Set once the stream first reached IDLE: the service is up. A failure before that fails the open only. */
-    unsigned up;
-    uint32_t absent_site,absent_detail;
+    uint32_t failed_site,failed_detail;   /* the stream's failure (fail_with) */
     struct os_audio_stream_config client;
     unsigned period_frames;
     uint64_t period_budget_us;
@@ -127,10 +125,10 @@ static enum os_quiesce_result audio_quiesce_step(struct os_quiesce *q)
     if(os_quiesce_result(q)==OS_QUIESCE_DONE)return OS_QUIESCE_DONE;
     /* A stream that was never bound has no task, pool or lease to retire. */
     if(!audio||!audio->handle)return OS_QUIESCE_DONE;
-    /* A stream that failed to come up is parked with what it held: it cannot retire, and the stop records it. */
-    if(audio&&!audio->up&&atomic_load_explicit(&audio->failed,memory_order_acquire)&&os_quiesce_result(q)==OS_QUIESCE_PENDING)
-        (void)os_quiesce_fault(q,audio->absent_site,audio->absent_detail,SUNSTONE_CRUMB_HERE());
-    if(audio&&audio->handle)xTaskNotifyGive(audio->handle);
+    /* A stream that failed before the stop is parked with what it holds: it cannot retire, and the stop records it. */
+    if(atomic_load_explicit(&audio->failed,memory_order_acquire)&&os_quiesce_result(q)==OS_QUIESCE_PENDING)
+        (void)os_quiesce_fault(q,audio->failed_site,audio->failed_detail,SUNSTONE_CRUMB_HERE());
+    xTaskNotifyGive(audio->handle);
     return os_quiesce_result(q);
 }
 static int live(void){return board_live(NULL)&&!atomic_load_explicit(&audio->failed,memory_order_acquire);}
@@ -147,10 +145,10 @@ static void fail_with(unsigned stage,unsigned cause,uint32_t detail,const void *
 {
     const unsigned milestone=atomic_load_explicit(&audio->capture_milestone,memory_order_acquire);
     const uint32_t site=SUNSTONE_CRUMB_FAIL_BOARD<<12|(0xa20u|stage)|cause<<16|milestone<<19;
+    /* Kept for a later stop (audio_quiesce_step), and so written before the failure is published. */
+    audio->failed_site=site|SUNSTONE_CRUMB_FAIL_RETURN;audio->failed_detail=detail;
     atomic_store_explicit(&audio->failed,1,memory_order_release);
     atomic_store_explicit(&capture_app.failed,1,memory_order_release);
-    /* Kept for a stop that finds the stream never came up (audio_quiesce_step). */
-    if(!audio->up){audio->absent_site=site|SUNSTONE_CRUMB_FAIL_RETURN;audio->absent_detail=detail;}
     /* In a stop the fault is held for its record. Outside one it is a "no device": the record is kept, the service
      * reports unavailable (open and capture calls fail) and the board runs on. */
     if(os_quiesce_fault(&audio_quiesce,site,detail,where)==2)capture_notify();
@@ -271,7 +269,7 @@ static int step(void)
         unsigned state=atomic_load_explicit(&audio->pool.state,memory_order_acquire);
         if(state==A733_DMA_POOL_FAILED)return -1;
         if(state==A733_DMA_POOL_READY){audio->stage=IDLE;
-            audio->up=1;os_service_ready(OS_SERVICE_AUDIO);
+            os_service_ready(OS_SERVICE_AUDIO);
             atomic_store_explicit(&audio->capture_milestone,MILE_POOL_READY,memory_order_release);}
         return 0;}
     case IDLE:{
@@ -486,6 +484,7 @@ int os_audio_stream_stop(void)
 }
 void os_audio_irq(void){if(audio)dma_service_i2s_irq_handler(&audio->irq);}
 struct a733_dma_pool *os_audio_dma_pool(void){return audio&&audio->handle?&audio->pool:NULL;}
+int os_audio_failed(void){return audio&&atomic_load_explicit(&audio->failed,memory_order_acquire);}
 static int mask(void *cookie)
 {
     struct dma_service_i2s_irq *irq=cookie;

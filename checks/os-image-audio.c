@@ -276,7 +276,7 @@ void os_check_run(unsigned selected,unsigned samples)
         struct os_audio_stream_config c=config(16000,1,16,4096,4);
         /* The service has been opened (the task waits for that before it touches the I2S side) and its stream has come
          * up, so a failure fails the board rather than the open. */
-        check(configure(&c),230);audio->stage=IDLE;service_state=2;audio->up=1;
+        check(configure(&c),230);audio->stage=IDLE;service_state=2;
         os_audio_task(NULL);check(0,231);
     }
     if(mode==13){
@@ -317,6 +317,11 @@ void os_check_run(unsigned selected,unsigned samples)
         /* A device failure can precede this owner's ordered step. */
         model_failing=1;fail();
         check(atomic_load(&audio->failed)&&os_quiesce_result(&audio_quiesce)==OS_QUIESCE_FAULT&&!board_failed,180);
+        /* A running stream fails before any stop: "no device" then, and a fault at the stop's first step. */
+        reset();fail();
+        check(atomic_load(&audio->failed)&&os_quiesce_result(&audio_quiesce)==OS_QUIESCE_PENDING&&quiesce_notes==1,181);
+        model_failing=1;
+        check(audio_quiesce_step(&audio_quiesce)==OS_QUIESCE_FAULT&&quiesce_notes==1&&!board_failed,182);
         os_check_result=1;return;
     }
     if(mode==16){

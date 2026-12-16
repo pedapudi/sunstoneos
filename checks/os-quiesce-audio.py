@@ -94,10 +94,10 @@ def main():
             '-nostdlib', '--ld-path=' + str(lld), '-Wl,-Ttext=0x41000000',
             '-Wl,-e,os_check_run', '-Wl,--gc-sections']
         parts, names = model.image(register_command, args.output, 'audio-register')
-        for mode in (0, 1):
+        for mode, case in enumerate(('two-tick-contention', 'global-expiry', 'late-access-leaves-the-lock')):
             result, _ = model.run(parts, names, mode, 0)
-            assert result == 1, ('actual stream register contention', mode, result)
-            cases['actual-stream-register-' + ('global-expiry' if mode else 'two-tick-contention')] = result
+            assert result == 1, ('actual stream register', case, result)
+            cases['actual-stream-register-' + case] = result
         replacements = {
             'skip-stream-drain': ('audio->stage=CANCEL;return 0;', 'audio->stage=RETURN_POOL;return 0;', 13),
             'skip-parent-proof': ('audio->stage=RETURN_PARENT;return 0;',

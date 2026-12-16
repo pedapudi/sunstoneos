@@ -87,7 +87,7 @@ struct a733_i2s_platform {
     struct a733_audio_leases *stream_leases;
     uint64_t stream_deadline;
     uint32_t route_mask;
-    unsigned stream_mode, register_retained;
+    unsigned stream_mode;
 };
 /* No MMIO. Supply expected inherited pin fields and approved electrical fields;
  * selected pins are PB5/6/8, optional PB4, desired function 3. Bank voltage is
@@ -110,9 +110,9 @@ struct a733_i2s_operations a733_i2s_platform_operations(void);
  * and pin manager MUST use the same platform register mutex and monotonic
  * provider/history; this initializer cannot discover those physical facts.
  * Calls remain serialized with parent/leases/pins for platform lifetime.
- * Stream register wrappers enter that mutex for each access. Failed/late I/O
- * preserves its held mutex and latches register_retained; no further callbacks.
- * Expiry first seen after a clean unlock retains tokens, not mutex ownership.
+ * Stream register wrappers enter that mutex for each access and always leave
+ * it: every other device uses the same mutex. Failed/late I/O marks this binding
+ * failed and retains its tokens; no further callbacks.
  * New public fields enlarge private storage: rebuild every embedding consumer.
  */
 int a733_i2s_platform_stream_init(struct a733_i2s_platform *,struct a733_audio_parent *,

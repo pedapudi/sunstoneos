@@ -104,6 +104,8 @@ void os_dma_abandon_parked(void);
 int os_dma_copy_data(void **,size_t *);
 struct a733_dma_pool;
 struct a733_dma_pool *os_audio_dma_pool(void);
+/* 1 once the stream has failed: its stop then never retires the pool. */
+int os_audio_failed(void);
 /* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c): every bus the board description routes to the header. A
  * bus is touched only between its open and its close. */
 void os_i2c_task(void *);

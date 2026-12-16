@@ -340,9 +340,6 @@ static enum a733_i2s_resource_result local_poll(void *cookie, uint64_t deadline)
            update(p,deadline,MODULE,BIT(31),BIT(31));
         if (ok) s->stage=L_READY;
     } else ok=0;
-    if(s->stream_mode && (!ok || !time_ok(p,deadline))) {
-        s->register_retained=1;return local_fail(s);
-    }
     SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);
     if (!ok || !time_ok(p,deadline)) return local_fail(s);
     return s->stage == L_READY ? READY : PENDING;
@@ -378,9 +375,6 @@ static enum a733_i2s_resource_result local_release(void *cookie, uint64_t deadli
             update(p,deadline,BUS,BIT(16),0) && update(p,deadline,BUS,BIT(0),0) &&
             update(p,deadline,MODULE,MODULE_MASK,s->initial_module) &&
             update(p,deadline,BUS,BUS_MASK,s->initial_bus);
-        if(s->stream_mode && (!ok || !time_ok(p,deadline))) {
-            s->register_retained=1;return local_fail(s);
-        }
         SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);
         if (!ok || !time_ok(p,deadline)) return local_fail(s);
         s->stage=L_UNPIN;
@@ -468,7 +462,7 @@ int a733_i2s_platform_duplex_init(struct a733_i2s_platform *s,struct a733_audio_
 static enum a733_i2s_resource_result stream_authority(void *cookie,uint64_t deadline,int ready)
 {
     struct a733_i2s_platform *s=cookie;
-    if(!s || !s->initialized || !s->stream_mode || s->failed || s->register_retained ||
+    if(!s || !s->initialized || !s->stream_mode || s->failed ||
         (ready && s->stage!=L_READY) || !a733_audio_parent_ready(s->parent))return RETAINED;
     struct a733_audio_leases *b=s->stream_leases;
     if(!b || !b->initialized || b->failed || b->owner!=s->owner ||
@@ -521,7 +515,7 @@ static enum a733_i2s_resource_result stream_release(void *cookie,uint64_t deadli
 }
 static int stream_register(struct a733_i2s_platform *s,uintptr_t a,uint32_t *value,int writing)
 {
-    if(!s || s->failed || !s->stream_mode || s->register_retained || s->stage!=L_READY ||
+    if(!s || s->failed || !s->stream_mode || s->stage!=L_READY ||
         !a733_audio_parent_ready(s->parent) || !s->stream_deadline ||
         a<A733_I2S0_BASE || a>A733_I2S0_BASE+0x74 || (a&3))return 0;
     struct a733_audio_parent *p=s->parent;
@@ -540,11 +534,8 @@ static int stream_register(struct a733_i2s_platform *s,uintptr_t a,uint32_t *val
         uint32_t ignore=a==A733_I2S0_BASE+20 ? (3u<<24):0;
         if(ok)ok=(got&~ignore)==(*value&~ignore);
     }
-    if(!ok || !time_ok(p,s->stream_deadline)) {
-        s->register_retained=1;s->failed=1;return 0;
-    }
     SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);
-    if(!time_ok(p,s->stream_deadline)){s->failed=1;return 0;}
+    if(!ok || !time_ok(p,s->stream_deadline)){s->failed=1;return 0;}
     if(!writing)*value=observed;
     return 1;
 }
