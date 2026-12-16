@@ -876,11 +876,17 @@ or hub port connection must then mount within the startup budget, measured
 from that attachment. The budget is the startup deadline minus the time at
 which the TinyUSB stack started.
 
-Other closes still end the host. The core refuses to detach the root device
-while its port reports a connection, so a TinyUSB close of that device retains
-the host, for example after a failed enumeration. Endpoint close and generic bulk
-clear-halt requests also retain it. The bounded READ10 owner has the recovery
-sequence described above.
+The OS's host, which takes any device (`a733_usb2_generic_enable`), gives up a
+device it cannot use and goes on with the others. This covers a device that
+does not accept its address or refuses a request, one whose descriptors are
+inconsistent, and one with no interface the host has a class for. The request
+counts as failed, TinyUSB closes the device, resets its port and tries once
+more (a refused request is not tried again), and then leaves it. The port works
+again for the next device. This also holds for a device in the root port, which
+is closed while it is still plugged in. A hub that fails still ends the host.
+
+Endpoint close and generic bulk clear-halt requests also end the host. The
+bounded READ10 owner has the recovery sequence described above.
 
 On the supervised board, a single-device workload that loses its device before
 publishing a result issues its request again after a later attachment mounts.
@@ -1272,6 +1278,8 @@ not match the modeled device.
 
 Successful cases cover:
 
+- a device the OS's host cannot use next to a keyboard on the same hub, and the
+  device that replaces it;
 - storage and a low-speed keyboard, with single-TT and multi-TT hubs, below two
   hub tiers;
 - removal and replacement of the second-tier hub, and of its leaf alone;

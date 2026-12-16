@@ -58,6 +58,7 @@ struct a733_usb2_descriptor {
     struct a733_usb2_ss ss;
     struct a733_usb2_generic generic;
     unsigned kind,device_probe,configuration_probe,string_bytes,string_id,string_language;
+    unsigned declined; /* The host cannot use what the request in progress returned (a733_xhci_tinyusb.c, enumerating). */
     uint8_t device_prefix[8],configuration_prefix[9];
 };
 /* record is the hub's xHCI device record index plus one. A bus-powered hub

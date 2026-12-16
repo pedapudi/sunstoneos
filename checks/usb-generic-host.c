@@ -67,6 +67,8 @@ static unsigned in_errors,clear_errors,clear_halts,clear_endpoint;
 static uint64_t seen_iso[A733_XHCI_ISOCH_MAX_TDS];
 static uint8_t configuration[4096],probe[48];
 static unsigned configuration_bytes;
+static unsigned strange;   /* a device the host cannot use: 1 a second configuration value, 2 an unknown class,
+                           * 3 it refuses its configuration descriptor, 4 it refuses its address */
 static uint8_t extended_hid[2048];
 static unsigned extended_hid_bytes;
 static void hid_append(const uint8_t *bytes,size_t n)
@@ -138,6 +140,8 @@ static void make_configuration(void)
             configuration_bytes=9+sizeof(vc);append(endpoint,9);append(format,sizeof(format));append(frame,sizeof(frame));append(endpoint+9,7);
         }else append(endpoint,sizeof(endpoint));
     }
+    if(strange==1)configuration[5]=2;
+    if(strange==2)configuration[14]=0x11;
     configuration[2]=(uint8_t)configuration_bytes;configuration[3]=(uint8_t)(configuration_bytes>>8);
 }
 /* The bytes the device returns: all requested, except a string descriptor, which ends short as a device's does. */
@@ -192,6 +196,7 @@ static void generic_wire(void)
             assert((get32(c)&7)==3);put32(c+8,cmd->parameter_lo);put32(c+12,cmd->parameter_hi);
             event(33,x->command_pointer,1,0,0,j+1);return;
         }
+        if(x->command_kind==11&&strange==4&&d->pending_address){event(33,x->command_pointer,4,0,0,j+1);return;}
         if(x->command_kind==11){
             memcpy(d->device,d->input+x->context_bytes,2*x->context_bytes);running(d->device+x->context_bytes);
             put32(d->device+12,((d->pending_address?2u:1u)<<27)|(d->pending_address?7u:0));
@@ -243,6 +248,10 @@ static void generic_wire(void)
             if(i)--in_errors;else --clear_errors;
             uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
             last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,4,i?e->length:8,e->number,d->slot);return;
+        }
+        if(!i&&strange==3&&e->kind==3&&request[1]==6&&request[3]==2){
+            uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
+            last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,6,e->length,e->number,d->slot);return;
         }
         if(!i&&e->kind==4&&fixture_class==4&&request[0]==1&&request[1]==11){
             /* USB 2.0 section 9.4.10 permits this STALL on a default-only interface. */
@@ -468,6 +477,8 @@ int main(int argc,char **argv)
     const struct os_usb_service_ops ops={.release=released,.write=write_serial,
         .enter=direct_write?client_enter:NULL,.leave=direct_write?client_leave:NULL,
         .control=serial_control,.configured=serial_configured,.cancel=serial_cancel};os_usb_service_init(&ops,NULL);
+    strange=!strcmp(argv[1],"serial-strange-value")?1:!strcmp(argv[1],"serial-strange-class")?2:
+        !strcmp(argv[1],"serial-strange-stall")?3:!strcmp(argv[1],"serial-strange-address")?4:0;
     make_configuration();device_speed=fixture_class==2?1:3;irq_model=1;setup();prepare();assert(a733_usb2_generic_enable(&n));
     a733_usb2_set_input(&n,input,NULL);start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
     if(!strcmp(argv[1],"address-space")){
@@ -477,6 +488,21 @@ int main(int argc,char **argv)
         assert(!n.failed&&registers[0x78/4]==127&&a733_xhci_device_count(&n.core)==127);
         assert(n.hubs&&n.descriptors&&model_usb_address_space(127));
         puts("PASS MaxSlots enables 127 real records and functions and hubs share the highest wire address");
+        return 0;
+    }
+    if(strange){
+        /* The host gives such a device up and goes on: after it is unplugged, the next device on the port works. */
+        for(unsigned k=0;k<60000&&!n.failed;++k)poll();
+        if(n.failed)fprintf(stderr,"host failed: refused 0x%x controls %u line %u core %u guard %u\n",n.control_refused,control_count,n.lost_line,n.core.fault_line,n.core.guard_fault);
+        assert(!n.failed&&!tuh_mounted(1)&&control_count&&disables==(strange==3?1u:2u)); /* A refusal is final; anything else is tried once more. */
+        registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+        for(unsigned k=0;k<10000&&(n.core.devices[0].slot||n.core.announced||n.core.detaching)&&!n.failed;++k)poll();
+        assert(!n.failed&&!n.core.devices[0].slot);
+        strange=0;configuration_bytes=0;make_configuration();
+        registers[0x440/4]=1|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+        for(unsigned k=0;k<18000&&!tuh_mounted(1)&&!n.failed;++k)poll();
+        assert(!n.failed&&tuh_mounted(1));
+        puts("PASS a device the host cannot use is given up; the next one on the port works");
         return 0;
     }
     unsigned deferred_timers=0,ready_batches=0;

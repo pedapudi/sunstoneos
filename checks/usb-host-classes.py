@@ -19,6 +19,8 @@ CASES = ['wide-hub', 'nested-msc', 'nested-many-luns', 'nested-invalid-lun', 'ne
          'audio-missed-null', 'audio-missed-silent', 'audio-overrun', 'audio-overrun-refill', 'audio-overrun-no-trb',
          'audio-overrun-ring-full', 'audio-late-poll',
          'audio-stall', 'audio-unplug', 'audio-disabled', 'audio-large', 'audio-hid-interface']
+# The OS's general host, which takes any device: these run in a second build.
+GENERAL = ['odd-value', 'odd-class', 'odd-stall']
 
 
 def main():
@@ -26,7 +28,7 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--sources', type=Path, default=Path.home()/'.cache/sunstoneos/sources')
     p.add_argument('--port', type=Path, required=True, help='FreeRTOS AArch64 port directory for native compiles')
-    p.add_argument('--cases', nargs='+', choices=CASES, default=CASES)
+    p.add_argument('--cases', nargs='+', choices=CASES+GENERAL, default=CASES+GENERAL)
     p.add_argument('--audio-block',type=Path,help='Save the first actual16kmono driver block')
     a = p.parse_args()
     if a.audio_block and 'audio-16k' not in a.cases:p.error('--audio-block requires audio-16k')
@@ -70,9 +72,13 @@ def main():
              '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer',
              '-DSUNSTONE_USB_HOST_AUDIO=1']+['-I'+str(i) for i in includes]
     run('host-build', flags+units+[out/'hub-native.c']+[out/'tinyusb-ss'/c for c in classes]+['-o', out/'classes'])
+    run('cdc', [sys.executable, root/'drivers/usb/host/serial-source.py', '--source', tiny/'class/cdc/cdc_host.c', '--output', out/'cdc.c'])
+    run('general-build', [f for f in flags if f != '-DSUNSTONE_USB_HOST_AUDIO=1']+['-DSUNSTONE_USB_HOST_GENERIC=1', '-iquote'+str(tiny/'class/cdc')]
+        +units+[root/'drivers/usb/host'/c for c in ('hid.c', 'uvc.c', 'serial.c')]+[out/'cdc.c', out/'hub-native.c']
+        +[out/'tinyusb-ss'/c for c in classes if 'audio' not in c]+['-o', out/'general'])
     env = {'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
     for case in a.cases:
-        r = subprocess.run([str(out/'classes'), case]+([str(a.audio_block.resolve())] if a.audio_block and case=='audio-16k' else []), capture_output=True, text=True, env=env)
+        r = subprocess.run([str(out/('general' if case in GENERAL else 'classes')), case]+([str(a.audio_block.resolve())] if a.audio_block and case=='audio-16k' else []), capture_output=True, text=True, env=env)
         (out/(case+'.log')).write_text(r.stdout+r.stderr)
         steps[case] = {'exit': r.returncode, 'output': r.stdout.strip()}
         (out/'steps.json').write_text(json.dumps(steps, indent=2)+'\n')

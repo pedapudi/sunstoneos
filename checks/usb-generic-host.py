@@ -40,7 +40,8 @@ def main():
     defaults = ['hid', 'hid-large', 'hid-error', 'hid-alternates', 'serial', 'serial-nak-in',
                 'serial-nak-out', 'serial-cancel', 'serial-lost-control', 'serial-in-error',
                 'serial-in-error-return', 'serial-return-held', 'iso', 'iso-depth-refused',
-                'bulk', 'mjpeg', 'format-refusal', 'address-space']
+                'bulk', 'mjpeg', 'format-refusal', 'address-space',
+                'serial-strange-value', 'serial-strange-class', 'serial-strange-stall', 'serial-strange-address']
     parser.add_argument('--cases', nargs='+', default=defaults,
                         choices=defaults + ['serial-direct', 'serial-stale'])
     args = parser.parse_args()

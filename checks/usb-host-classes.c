@@ -5,6 +5,9 @@
  * core's command and transfer rings and contexts from the DMA parent, resolves
  * each slot through its route string to a modeled USB device tree, and posts
  * events to the event ring the core programmed. No board or USB device is used. */
+#if SUNSTONE_USB_HOST_GENERIC
+#include "sunstone_usb_hid.h"
+#endif
 #include "a733_usb2_native.h"
 #include "tusb.h"
 #include <assert.h>
@@ -608,6 +611,13 @@ static void audio_contexts(const struct dev *d,unsigned packet,unsigned interval
         FAIL("isochronous context type %u cerr %u packet %u interval %u",type,cerr,get32(c+4)>>16,(get32(c)>>16)&255);
 }
 
+#if SUNSTONE_USB_HOST_GENERIC
+/* No serial device in these cases. */
+void os_usb_serial_native_quiesce(uint8_t address){(void)address;}
+bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out){(void)n;(void)address;(void)in;(void)out;assert(0);return false;}
+static unsigned generic_inputs;
+static void generic_input(void *context,const struct sunstone_hid_event *e){(void)context;if(e->type==SUNSTONE_HID_KEY)++generic_inputs;}
+#endif
 int main(int argc,char **argv)
 {
     mode=argc>1?argv[1]:"nested-msc";
@@ -616,6 +626,32 @@ int main(int argc,char **argv)
     n.hub_tiers=(has("nested")&&!has("refused"))||has("third-tier")?2:1;
     n.bus_powered_hubs=has("bus-")&&!has("bus-refused");
     n.audio_capture=has("audio")&&!has("audio-disabled");
+#if SUNSTONE_USB_HOST_GENERIC
+    {
+        /* The OS's host: a hub with a device the host cannot use on port 1 and a keyboard on port 3. Whatever is wrong
+         * with the first, the host gives it up and the keyboard works, also when another device replaces the first. */
+        root=make(HUB,3,NULL,0);root->self_reported=1;
+        struct dev *odd=make(HID,2,root,1),*keyboard=make(HID,2,root,3);
+        finish_devices();
+        if(has("odd-value"))odd->config[5]=2;
+        else if(has("odd-class"))odd->config[14]=0x11;
+        else if(has("odd-stall"))odd->config_len=0;
+        else FAIL("unknown case");
+        assert(a733_usb2_generic_enable(&n));a733_usb2_set_input(&n,generic_input,NULL);
+        start_core();attach_root();
+        keyboard->hid_reports=3; /* The first holds usage 3, an error code, and no key. */
+        for(unsigned i=0;i<200000&&!generic_inputs&&!n.failed;++i)poll();
+        if(n.failed||!generic_inputs||!keyboard->configured||odd->configured)
+            FAIL("failed %u line %u core %u inputs %u keyboard %u odd %u",n.failed,n.lost_line,n.core.fault_line,generic_inputs,keyboard->configured,odd->configured);
+        unplug_child(root,1);
+        for(unsigned i=0;i<20000&&!n.failed;++i)poll();
+        describe(odd);replug_child(root,1);
+        for(unsigned i=0;i<60000&&!odd->configured&&!n.failed;++i)poll();
+        if(n.failed||!odd->configured)FAIL("the replacement did not enumerate");
+        puts("PASS a device the host cannot use leaves the keyboard beside it working, and its port too");
+        return 0;
+    }
+#endif
     if(has("wide-hub")){
         root=make(HUB,3,NULL,0);root->self_reported=1;root->ports=16;
         struct dev *leaf=make(HID,2,root,16);

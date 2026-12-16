@@ -881,9 +881,9 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
     if(!x->command_device||x->command_device>a733_xhci_device_count(x))return 0;
     struct a733_xhci_device *d=&x->devices[x->command_device-1];
     /* Context State Error is accepted only for a stop that raced a halt, and
-     * Transaction Error only for Address Device to a detaching device. */
+     * Transaction Error only for Address Device: a device that left, or one that does not accept its address. */
     if(!kind||pointer!=x->command_pointer||
-       (code!=1&&(kind!=C_STOP||code!=19)&&(kind!=C_ADDRESS||code!=4||!d->detach))||!slot||slot>x->cap_slots||slot>a733_xhci_device_count(x)||
+       (code!=1&&(kind!=C_STOP||code!=19)&&(kind!=C_ADDRESS||code!=4||(!d->detach&&!d->pending_address)))||!slot||slot>x->cap_slots||slot>a733_xhci_device_count(x)||
        (kind!=C_ENABLE&&slot!=d->slot))return 0;
     x->command_kind=0;x->command_pointer=0;
     if(kind==C_ENABLE) {
@@ -979,6 +979,11 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
     }
     if(kind==C_ADDRESS) {
         if(!d->pending_address){if(slot_state!=1)return 0;d->port_ready=3;d->endpoints[0].configured=1;return 1;}
+        if(code==4){
+            /* The slot stays in the Default state (xHCI 1.2 section 4.6.5): the request failed, for its caller to decide. */
+            d->pending_address=0;d->endpoints[0].pending=0;d->control_stage=CONTROL_IDLE;
+            notify(x,A733_XHCI_TRANSFER,0,0,0,2);return 1;
+        }
         unsigned assigned=get32(d->device+12)&255;
         if(slot_state!=2||!assigned||assigned>127)return 0;
         d->hardware_address=assigned;d->address_status=1;d->control_stage=CONTROL_STATUS;
@@ -1083,6 +1088,7 @@ static int port_state(struct a733_xhci *x,uint32_t v,int change_event,int csc_du
     }
     if(!x->announced){x->announced=1;notify(x,A733_XHCI_ATTACH,0,0,0,0);return 1;}
     if(x->port_reset==1) {
+        if(d->detach)return 1; /* The device's old slot is disabled first. */
         if(!(v&BIT(9))||!wr(x,offset,(v&PRESERVE)|BIT(4)))return 0;x->port_reset=2;return 1;
     }
     if(x->port_reset==2) {
@@ -1596,7 +1602,7 @@ int a733_xhci_reset_port(struct a733_xhci *x,uint64_t deadline)
 {
     struct a733_xhci_device *d=x?&x->devices[0]:NULL;
     if(x&&x->require_ss)return owner(x)&&!x->failed&&!x->stop_phase&&x->connected&&x->speed==4&&settled(x,deadline)==1;
-    if(!owner(x)||x->failed||x->stop_phase||x->phase!=P_ACTIVE||!x->connected||x->port_reset||d->slot||
+    if(!owner(x)||x->failed||x->stop_phase||x->phase!=P_ACTIVE||!x->connected||x->port_reset||(d->slot&&!d->detach)||
        settled(x,deadline)!=1)return 0;
     uint64_t now=0;(void)SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now);
     x->port_reset=1;x->reset_deadline=deadline;x->reset_started=now;return 1;
@@ -1983,7 +1989,8 @@ int a733_xhci_detach(struct a733_xhci *x,unsigned address)
     if(settled(x,A733_XHCI_NO_DEADLINE)!=1)return 0;
     struct a733_xhci_device *d=device_address(x,address);
     if(!d||!d->port_ready)return 1; /* Already detaching, or no slot or context exists. */
-    if(d==&x->devices[0])return 0; /* The root device follows its port. */
+    /* The root device closed while still plugged in: the port is reset before it is enumerated again. */
+    if(d==&x->devices[0]&&!x->require_ss)x->port_reset=x->speed=0;
     detach_tree(x,d);return 1;
 }
 void a733_xhci_lost(struct a733_xhci *x)

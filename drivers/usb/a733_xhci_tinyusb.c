@@ -141,6 +141,15 @@ static void mounted_update(void)
         host->mounted|=host->descriptors[i].generic.mounted;
 #endif
 }
+/* A device that is still being enumerated and is not a hub. What it answers, or what the host cannot use in it, ends its
+ * own enumeration: TinyUSB gives it up and closes it, and the other devices go on. */
+static struct a733_usb2_descriptor *enumerating(unsigned record)
+{
+    struct a733_usb2_native *n=host;
+    if(!n->generic_host||record>=a733_xhci_device_count(&n->core))return NULL;
+    struct a733_usb2_descriptor *desc=&n->descriptors[record];
+    return desc->generic.ready||desc->kind==A733_USB2_DEVICE_HUB?NULL:desc;
+}
 /* Hub state bound to a device record, to a logical address, or to the record
  * that owns a parent slot. */
 static unsigned hub_count(const struct a733_usb2_native *n)
@@ -704,7 +713,7 @@ static int control_response(const struct a733_xhci_notice *e)
      * The device returns at most wLength bytes and ends short at the descriptor's own length, so the completion may be
      * short; the class reads the length from the descriptor. */
     const int string=s[0]==0x80&&s[1]==6&&s[3]==3;
-    if(desc->generic.ready&&((s[0]&0x60)||s[0]==0x81||string)){
+    if((desc->generic.ready&&((s[0]&0x60)||s[0]==0x81))||((desc->generic.ready||n->generic_host)&&string)){
         if(e->endpoint!=128||e->bytes>bytes||bytes!=le16(s+6))return 0;
         /* The pinned HID host mounts with wLength rather than actual_len.
          * A short report descriptor would include stale enumeration bytes. */
@@ -925,14 +934,27 @@ static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_n
                event->address!=n->hid_address||event->result||event->bytes>n->hid.requested){delivery_lost();return;}
             n->hid.event_seen=1;n->hid.event_bytes=event->bytes;
         }else if(!generic_at(event->address)&&(!n->msc_seen||event->address!=n->address||!bot_complete(event))){delivery_lost();return;}
-    }else if(!control_response(event)){
-        if(!n->control_refused&&n->control_device<a733_xhci_device_count(&n->core)){
-            const struct a733_xhci_device *d=&n->core.devices[n->control_device];
-            n->control_refused=UINT32_C(0x80000000)|(event->result&3u)|(event->endpoint&15u)<<2|
-                !!n->descriptors[n->control_device].generic.ready<<6|(d->control_stage&3u)<<7|(d->endpoints[0].pending&7u)<<9|
-                (uint32_t)n->control_setup[1]<<12|(uint32_t)n->control_setup[2]<<20;
-        }else if(!n->control_refused)n->control_refused=UINT32_C(0xc0000000)|(event->result&3u)|(event->endpoint&15u)<<2;
-        delivery_lost();return;
+    }else{
+        struct a733_usb2_descriptor *one=event->address==n->control_address?enumerating(n->control_device):NULL;
+        const int accepted=control_response(event);
+        if(!accepted&&!one){
+            if(!n->control_refused&&n->control_device<a733_xhci_device_count(&n->core)){
+                const struct a733_xhci_device *d=&n->core.devices[n->control_device];
+                n->control_refused=UINT32_C(0x80000000)|(event->result&3u)|(event->endpoint&15u)<<2|
+                    !!n->descriptors[n->control_device].generic.ready<<6|(d->control_stage&3u)<<7|(d->endpoints[0].pending&7u)<<9|
+                    (uint32_t)n->control_setup[1]<<12|(uint32_t)n->control_setup[2]<<20;
+            }else if(!n->control_refused)n->control_refused=UINT32_C(0xc0000000)|(event->result&3u)|(event->endpoint&15u)<<2;
+            delivery_lost();return;
+        }
+        if(!accepted){
+            n->control_buffer=NULL;n->control_bytes=0;
+            if(!event->result)one->declined=1;
+        }
+        /* A request whose data the host declined runs to its end on the bus and then counts as failed. */
+        if(one&&one->declined&&!event->result&&!n->core.devices[n->control_device].control_stage){
+            one->declined=0;
+            hcd_event_xfer_complete((uint8_t)event->address,(uint8_t)event->endpoint,0,XFER_RESULT_FAILED,false);return;
+        }
     }
     hcd_event_xfer_complete((uint8_t)event->address,(uint8_t)event->endpoint,event->bytes,
         event->result==0?XFER_RESULT_SUCCESS:event->result==1?XFER_RESULT_STALLED:
@@ -1000,9 +1022,8 @@ void hcd_port_reset(uint8_t port)
 void hcd_port_reset_end(uint8_t port){if(port||!owner())lost();}
 tusb_speed_t hcd_port_speed_get(uint8_t port)
 {return owner()&&!port?(host->core.speed==4?TUSB_SPEED_SUPER:host->core.speed==3?TUSB_SPEED_HIGH:host->core.speed==2?TUSB_SPEED_LOW:host->core.speed==1?TUSB_SPEED_FULL:TUSB_SPEED_INVALID):TUSB_SPEED_INVALID;}
-/* Closing a hub child, or any device after an orderly root disconnect, uses
- * the core's slot teardown. Closing an attached root device has no port
- * change behind it, so the core refuses that detach and the session ends. */
+/* TinyUSB closes a device that left, and one whose enumeration it gives up or starts again while it is still plugged
+ * in. Both use the core's slot teardown. */
 void hcd_device_close(uint8_t port,uint8_t address)
 {
     if(!owner()||port){lost();return;}
@@ -1138,7 +1159,7 @@ bool hcd_setup_send(uint8_t port,uint8_t address,const uint8_t setup[8])
             (setup[0]==1&&setup[1]==11&&!len&&index<32&&value<32&&(desc->generic.alternates[index]&(1u<<value)))||
             (setup[0]==0x81&&setup[1]==6&&value==0x2200&&index<32&&desc->generic.classes[index]==3&&len==desc->generic.reports[index]);
     }
-    if(!valid){lost();return false;}
+    if(!valid){if(!enumerating(di))lost();return false;}
     if(!a733_xhci_setup(&host->core,address,setup,d))return false;
     host->control_address=address;host->control_device=di;memcpy(host->control_setup,setup,8);return true;
 }
