@@ -393,5 +393,23 @@ static void slow_answer(void)
     assert(s->a.links[0].state==BT_ACL_CLOSED&&f.q.links[0].phase==BT_SCO_CLOSED&&bt_sco_retire(&f.q,f.link)==1);
     puts("A setup waits for the controller's outcome, and a refused one opens again");
 }
+/* The headset's service level connection ends, or its security changes, at each stage of its audio: the audio ends and
+ * the service does not. */
+static void headset_leaves(void)
+{
+    const uint8_t done[]={0,0,0,0x13};struct audio_fixture f;
+    audio_start(&f,0,0);f.secure=1;assert(audio_poll(&f)==1&&f.q.links[0].phase==BT_SCO_CLOSED);
+    for(unsigned setup=0;setup<2;++setup){
+        if(setup){
+            audio_start(&f,0,0);remote(&f,1);enhanced(&f,0,1);f.secure=1;
+            assert(audio_poll(&f)==1&&f.q.links[0].phase==BT_SCO_SETUP_WAIT);
+            complete(&f,0,0,2);
+        }else {opened(&f);f.secure=1;}
+        command(&f,0x0406);status(&f,0x0406,0);
+        event(&f.g.rf.d.lower.f,5,done,4);assert(audio_poll(&f)==1);
+        assert(f.q.links[0].phase==BT_SCO_CLOSED&&!f.q.error);
+    }
+    puts("A headset that leaves ends its audio only");
+}
 int main(int argc,char **argv)
-{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();link_loss_retire();slow_answer();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}
+{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();link_loss_retire();slow_answer();headset_leaves();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}

@@ -85,7 +85,18 @@ static int prepare(void *ctx)
         }
         struct bt_sco_security s={0};
         if(!ag_current(q,l->ag,l->acl_generation,l->channel,&s) || s.generation!=l->security.generation ||
-           s.secure_connections!=l->security.secure_connections)return fault(q,BT_SCO_SECURITY);
+           s.secure_connections!=l->security.secure_connections){
+            /* The headset closed its service level connection, or its security changed: its audio ends. A step not yet
+             * sent ends here, open audio is disconnected, and a command under way first takes its events. */
+            if(l->phase==BT_SCO_FEATURE_QUEUED || l->phase==BT_SCO_LISTENING || l->phase==BT_SCO_SETUP_QUEUED){
+                if(l->requested){l->reason=0x0d;l->phase=BT_SCO_REJECT_QUEUED;}
+                else l->phase=BT_SCO_CLOSED;
+            }else if(l->phase==BT_SCO_OPEN && q->active_tx==BT_SCO_PACKETS){
+                l->deadline=a733_deadline_after_saturating(q->now,2*q->binding.response_timeout_us);
+                l->phase=BT_SCO_DISCONNECT_QUEUED;
+            }
+            if(l->phase==BT_SCO_OPEN || l->phase==BT_SCO_CLOSED)continue;
+        }
         /* An open link keeps the codec bound at open. A cleared selection only
          * requires reselection before the next open (HFP 1.9 section 4.11.4:
          * a new AT+BAC list does not require closing open audio); a different
