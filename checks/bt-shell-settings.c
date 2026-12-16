@@ -17,6 +17,9 @@ static const uint8_t scan_uuid[] = {0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x
 static uint8_t disk[SS_BOND_FILE_RECORD_BYTES];
 static size_t disk_bytes, allocated;
 static bool granted, fail_write, fail_read;
+/* A radio that finds nothing: the user interrupts the first wait. */
+static bool quiet, interrupted;
+static const struct ss_ssh_run *watched;
 static struct ss_ble_event events[3];
 static unsigned taken, queued;
 struct ss_ssh_run { char out[160]; size_t bytes; };
@@ -38,18 +41,24 @@ int ss_ble_scan(const struct ss_ble_scan *scan)
 {
     if (scan->uuid_length)
         assert(scan->uuid_length == sizeof scan_uuid && !memcmp(scan->uuid, scan_uuid, sizeof scan_uuid));
+    if (quiet) return 1;
     struct ss_ble_event event = {.type = SS_BLE_EVENT_SCAN_REPORT, .rssi = -42};
     memcpy(event.address, bond.bond.address, sizeof event.address);
     post(event);
     post((struct ss_ble_event){.type = SS_BLE_EVENT_SCAN_DONE});
     return 1;
 }
-int ss_ble_scan_stop(void) { return 1; }
+int ss_ble_scan_stop(void)
+{
+    if (quiet) post((struct ss_ble_event){.type = SS_BLE_EVENT_SCAN_DONE});
+    return 1;
+}
 int ss_ble_connect(uint8_t type, const uint8_t address[6], const struct ss_ble_params *params,
                    uint32_t timeout, unsigned *link)
 {
     assert(!type && !params && timeout && !memcmp(address, bond.bond.address, 6));
     *link = 0;
+    if (quiet) return 1;
     post((struct ss_ble_event){.type = SS_BLE_EVENT_CONNECTED});
     return 1;
 }
@@ -142,7 +151,10 @@ uint64_t ss_counter_ticks(void) { return 240; }
 void ss_wait_until(uint64_t until) { (void)until; abort(); }
 int os_application_wait_ready(uint64_t until, int (*ready)(void *), void *context)
 {
-    assert(until && ready(context));
+    assert(until);
+    if (ready(context)) return 0;
+    assert(quiet && watched && !interrupted);
+    interrupted = true;
     return 0;
 }
 size_t ss_ssh_write(struct ss_ssh_run *r, const void *data, size_t n)
@@ -152,7 +164,8 @@ size_t ss_ssh_write(struct ss_ssh_run *r, const void *data, size_t n)
     r->bytes += n;
     return n;
 }
-unsigned ss_ssh_state(const struct ss_ssh_run *r) { (void)r; return 0; }
+unsigned ss_ssh_state(const struct ss_ssh_run *r) { (void)r; return interrupted ? SS_SSH_INTERRUPTED : 0; }
+void os_ssh_watch(struct ss_ssh_run *r, int on) { watched = on ? r : NULL; }
 int ss_ssh_wait(struct ss_ssh_run *r, unsigned what, uint64_t until)
 {
     (void)r; (void)what; (void)until; abort();
@@ -197,4 +210,14 @@ int main(void)
     command("pair", uuid, 0, "Bond saved.\n");
     command("list", NULL, 0, "1\n");
     assert(disk_bytes == sizeof disk);
+    /* An interrupt ends a scan and a connection at once, and leaves the radio free for the next command. */
+    quiet = true;
+    command("scan", NULL, 130, "");
+    interrupted = false;
+    quiet = false;
+    command("scan", NULL, 0, "1\t-42 dBm\n");
+    quiet = true;
+    command("pair", "1", 130, "");
+    interrupted = quiet = false;
+    command("pair", "1", 0, "Bond restored.\n");
 }

@@ -22,6 +22,7 @@
 #include <sunstone_stack_callbacks.h>
 #include "ssh_drbg.h"
 #include "ssh-control.h"
+#include "ssh-settings.h"
 #include "ssh-info.h"
 #include "console.h"
 #include "sunstone_log_owner.h"
@@ -1234,6 +1235,8 @@ static void set_waiter(struct ss_ssh_run *r,TaskHandle_t task,bool pipes)
     }
     taskEXIT_CRITICAL();
 }
+
+void os_ssh_watch(struct ss_ssh_run *r,int on){set_waiter(r,on?xTaskGetCurrentTaskHandle():NULL,false);}
 
 int ss_ssh_wait(struct ss_ssh_run *r,unsigned what,uint64_t until_us)
 {

@@ -1,4 +1,5 @@
 #include "ssh-bluetooth-settings.h"
+#include "ssh-settings.h"
 
 #include "application.h"
 #include "storage.h"
@@ -194,23 +195,39 @@ static int change_bonds(const struct ss_ble_bond *identity, const struct ss_ble_
     return rc;
 }
 
-static int event_ready(void *context)
+static bool stopped(const struct ss_ssh_run *run)
 {
-    return ss_ble_event(context);
+    return run && ss_ssh_state(run) & (SS_SSH_INTERRUPTED | SS_SSH_GONE);
 }
 
-/* Recheck after registering the wait so an event between checking the ring and sleeping is delivered. */
-static bool next_event(struct ss_ble_event *event, uint64_t until)
+struct event_wait { struct ss_ble_event *event; struct ss_ssh_run *run; };
+static int event_ready(void *context)
+{
+    const struct event_wait *wait = context;
+    return stopped(wait->run) || ss_ble_event(wait->event);
+}
+
+/* Recheck after registering the wait so an event between checking the ring and sleeping is delivered. A run ends the
+ * wait when its user interrupts it or its channel ends; without one, the radio's own end is awaited. */
+static bool next_event(struct ss_ssh_run *run, struct ss_ble_event *event, uint64_t until)
 {
     struct ss_bluetooth_status status;
+    struct event_wait wait = {event, run};
     for (;;) {
         if (event->type)
             erase(event, sizeof *event);
+        if (stopped(run))
+            return false;
         if (ss_ble_event(event))
             return true;
         if (now_us() >= until || !ss_bluetooth_status(&status) || status.state != SS_BLUETOOTH_READY)
             return false;
-        if (os_application_wait_ready(until, event_ready, event) == SUNSTONE_DEADLINE_ERROR)
+        if (run)
+            os_ssh_watch(run, 1);
+        const int waited = os_application_wait_ready(until, event_ready, &wait);
+        if (run)
+            os_ssh_watch(run, 0);
+        if (waited == SUNSTONE_DEADLINE_ERROR)
             return false;
         if (event->type)
             return true;
@@ -250,7 +267,7 @@ static bool usable(const struct ss_ble_event *event)
     return event->type == SS_BLE_EVENT_SCAN_REPORT && event->event_type <= 1 && event->address_type <= 1;
 }
 
-static bool scan(struct peer *match, const uint8_t *uuid, uint64_t until)
+static bool scan(struct ss_ssh_run *run, struct peer *match, const uint8_t *uuid, uint64_t until)
 {
     const uint64_t now = now_us();
     if (now >= until || until - now < (uint64_t)SCAN_MS * 1000u + 3u * HCI_US)
@@ -268,9 +285,16 @@ static bool scan(struct peer *match, const uint8_t *uuid, uint64_t until)
     bool found = false;
     if (!uuid)
         peers_seen = 0;
-    while (next_event(&event, done_by)) {
+    for (;;) {
+        if (!next_event(run, &event, done_by)) {
+            if (!stopped(run))
+                break;
+            (void)ss_ble_scan_stop();
+            run = NULL;
+            continue;
+        }
         if (event.type == SS_BLE_EVENT_SCAN_DONE)
-            return !event.status && (!uuid || found);
+            return run && !event.status && (!uuid || found);
         if (!usable(&event))
             continue;
         struct peer item = {.type = event.address_type, .rssi = event.rssi};
@@ -330,7 +354,7 @@ static bool close_link(unsigned link, uint64_t until)
 {
     (void)ss_ble_disconnect(link);
     struct ss_ble_event event = {0};
-    while (next_event(&event, until)) {
+    while (next_event(NULL, &event, until)) {
         const bool closed = event.link == link && (event.type == SS_BLE_EVENT_DISCONNECTED ||
             (event.type == SS_BLE_EVENT_CONNECTED && event.status));
         erase(&event, sizeof event);
@@ -340,7 +364,7 @@ static bool close_link(unsigned link, uint64_t until)
     return false;
 }
 
-static const char *pair(const struct peer *peer, uint64_t until)
+static const char *pair(struct ss_ssh_run *run, const struct peer *peer, uint64_t until)
 {
     const uint64_t now = now_us();
     if (now >= until || until - now < (uint64_t)SCAN_MS * 1000u + SMP_US + CLOSE_US)
@@ -355,7 +379,7 @@ static const char *pair(const struct peer *peer, uint64_t until)
     const uint64_t connect_by = now + (uint64_t)SCAN_MS * 1000u;
     const uint64_t secure_by = connect_by + SMP_US;
     uint64_t deadline = connect_by;
-    while (next_event(&event, deadline)) {
+    while (next_event(run, &event, deadline)) {
         if (event.link != link)
             continue;
         if (event.type == SS_BLE_EVENT_DISCONNECTED ||
@@ -404,7 +428,7 @@ int shell_bluetooth(struct ss_ssh_run *run, int argc, const char *const *argv, u
         return 1;
     }
     if (argc == 2 && !strcmp(argv[1], "scan")) {
-        if (scan(NULL, NULL, until)) {
+        if (scan(run, NULL, NULL, until)) {
             for (size_t i = 0; i < peers_seen; ++i) {
                 char row[32];
                 char *p = decimal(row, (unsigned)i + 1);
@@ -439,8 +463,8 @@ int shell_bluetooth(struct ss_ssh_run *run, int argc, const char *const *argv, u
         uint8_t uuid[16];
         struct peer peer;
         const size_t index = ordinal(argv[2], peers_seen);
-        if (index || (parse_uuid(argv[2], uuid) && scan(&peer, uuid, until))) {
-            const char *result = pair(index ? &peers[index - 1] : &peer, until);
+        if (index || (parse_uuid(argv[2], uuid) && scan(run, &peer, uuid, until))) {
+            const char *result = pair(run, index ? &peers[index - 1] : &peer, until);
             if (result)
                 return output(run, result, until) ? 0 : 1;
         }
@@ -448,6 +472,8 @@ int shell_bluetooth(struct ss_ssh_run *run, int argc, const char *const *argv, u
         (void)output(run, usage, until);
         return 2;
     }
+    if (stopped(run))
+        return 130;                 /* as a shell's command does at SIGINT */
     (void)output(run, "Bluetooth operation failed.\n", until);
     return 1;
 }
