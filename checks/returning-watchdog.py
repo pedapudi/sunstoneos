@@ -225,7 +225,7 @@ def board_failure_cases(image_path, prior, model, rtc):
     assert m.stop == 'return' and [rtc(m, o) for o in (0x110, 0x114, 0x118, 0x11c)] == first, 'first writer wins'
     # Even with the RAM claim lost, the vector keeps an earlier record.
     claim = symbols['fail_recorded']
-    assert m.u32(claim) == 1
+    assert m.u32(claim) == site
     m.put32(claim, 0)
     m.call(5, 'board_fail_at', (0x5123, 7, 0x41001234))
     assert [rtc(m, o) for o in (0x110, 0x114, 0x118, 0x11c)] == first, 'the vector keeps a set FAULT'

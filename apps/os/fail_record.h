@@ -6,11 +6,12 @@
  * without it the later note never reaches the vector. */
 #include <stdatomic.h>
 #include <stdint.h>
-static inline int board_fail_record_wanted(atomic_uint *recorded, atomic_uint *first_site, atomic_uint *second, uint32_t site)
+static inline int board_fail_record_wanted(atomic_uint *recorded, atomic_uint *second, uint32_t site)
 {
-    if(!atomic_exchange_explicit(recorded,1,memory_order_acq_rel)){atomic_store_explicit(first_site,site,memory_order_release);return 1;}
+    unsigned first=0;                                                              /* recorded: the first note's site, nonzero */
+    if(atomic_compare_exchange_strong_explicit(recorded,&first,site,memory_order_acq_rel,memory_order_acquire))return 1;
     if(((site>>12)&15u)==4u)return 0;                                              /* SUNSTONE_CRUMB_FAIL_APPLICATION */
-    if(((atomic_load_explicit(first_site,memory_order_acquire)>>12)&15u)!=4u)return 0;
+    if(((first>>12)&15u)!=4u)return 0;
     return !atomic_exchange_explicit(second,1,memory_order_acq_rel);
 }
 #endif

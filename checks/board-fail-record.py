@@ -19,7 +19,7 @@ def build(text, name):
     (d / 'apps/os/fail_record.h').write_text(text)
     (d / 'checks/board-fail-record.c').write_text((ROOT / 'checks/board-fail-record.c').read_text())
     binary = d / 'check'
-    subprocess.run(['clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-fsanitize=address,undefined', str(d / 'checks/board-fail-record.c'), '-o', str(binary)],
+    subprocess.run(['clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-fsanitize=address,undefined', '-pthread', str(d / 'checks/board-fail-record.c'), '-o', str(binary)],
                    check=True, capture_output=True)
     return subprocess.run([str(binary)], capture_output=True, text=True)
 
