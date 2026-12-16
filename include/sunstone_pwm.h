@@ -16,7 +16,7 @@ extern "C" {
 #define SS_PWM_ACTIVE_HIGH 1u
 #define SS_PWM_CAPTURE 2u      /* also run the channel's capture input on the same pad (the pad's own input path) */
 struct ss_pwm_config {
-    uint32_t period_ns;        /* the controller counts 24 MHz ticks, prescaled by 1 to 256, in 1 to 65536 steps: 83 ns to 700 ms */
+    uint32_t period_ns;        /* the controller counts 24 MHz ticks, prescaled by 1 to 256, in 1 to 65535 steps: 83 ns to 699 ms */
     uint32_t duty_ns;          /* the active time within the period */
     uint32_t flags;            /* SS_PWM_ACTIVE_HIGH, SS_PWM_CAPTURE */
 };

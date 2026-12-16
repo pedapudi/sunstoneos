@@ -160,6 +160,16 @@ int main(void)
     assert(slots[3].pin==&header_pins[3]&&slots[9].pin==&header_pins[9]&&(pins.authorized[A733_PIN_D]&0x3ffu)==0x3ffu);
     assert(os_hio_start()&&owner.task==&owner_tcb);
 
+    /* A full-duty period whose tick count is a multiple of 65536: the active time must fit its 16-bit field, where 65536
+     * would read as 0, always off. */
+    static const uint32_t full[]={2730667,5461333,699000000};
+    for(unsigned i=0;i<3;++i){
+        uint32_t k,period,active;
+        assert(plan(full[i],full[i],&k,&period,&active)&&k<=256&&active==period&&active<=0xffffu);
+        /* Within half a prescaled tick, and half a tick of the 24 MHz clock, of the request. */
+        const int64_t error=(int64_t)((uint64_t)period*k*1000u/24u)-(int64_t)full[i];
+        assert(error<=(int64_t)(k+1u)*21&&error>=-(int64_t)(k+1u)*21);
+    }
     struct ss_gpio_config cfg={.mode=SS_GPIO_EDGE,.edge=SS_GPIO_BOTH,.events=65537};
     available_bytes=(uint64_t)cfg.events*sizeof(struct ss_gpio_event);
     assert(ss_gpio_open(10,&cfg)==1&&edge_bytes==available_bytes);
@@ -213,6 +223,6 @@ int main(void)
     ticks=0;
     assert(ss_pwm_capture(1,&result,20000)==1&&result.status==1&&!result.cier&&ticks<fall_at);
     assert(munmap(slots,header_bytes)==0);
-    puts("Header I/O: ten declared pins, 65,537 GPIO events, read-only application view, long watch and PWM capture, duration and timer limits passed");
+    puts("Header I/O: ten declared pins, 65,537 GPIO events, read-only application view, long watch and PWM capture, duration and timer limits, full-duty PWM periods passed");
     return 0;
 }

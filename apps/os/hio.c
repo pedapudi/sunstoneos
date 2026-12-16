@@ -273,17 +273,19 @@ static void close_gpio(struct slot *s)
 }
 
 /* --- owner: PWM ----------------------------------------------------------------------------------------------------- */
-/* Round to the 24 MHz tick: a prescale K+1 of 1 to 256 and a period of 1 to 65536 ticks of it; the active time rounds to the
+/* Round to the 24 MHz tick: a prescale K+1 of 1 to 256 and a period of 1 to 65535 ticks of it, so
+ * that an active time of the full period fits the 16-bit active field; the active time rounds to the
  * same tick. 0 if the request cannot be made. */
+#define PERIOD_TICKS 65535u
 static int plan(uint32_t period_ns,uint32_t duty_ns,uint32_t *prescale,uint32_t *period,uint32_t *active)
 {
     if(!period_ns||duty_ns>period_ns)return 0;
     const uint64_t total=((uint64_t)period_ns*TICKS_PER_US+500u)/1000u;
-    if(!total||total>65536u*256u)return 0;
-    const uint32_t k=(uint32_t)((total+65535u)/65536u);
+    if(!total||total>PERIOD_TICKS*256u)return 0;
+    const uint32_t k=(uint32_t)((total+PERIOD_TICKS-1u)/PERIOD_TICKS);
     const uint32_t ticks=(uint32_t)((total+k/2u)/k);
     const uint32_t act=(uint32_t)((((uint64_t)duty_ns*TICKS_PER_US+500u)/1000u+k/2u)/k);
-    if(!ticks||ticks>65536u||act>ticks)return 0;
+    if(!ticks||act>ticks)return 0;
     *prescale=k;*period=ticks;*active=act;
     return 1;
 }
