@@ -398,8 +398,9 @@ void a733_npu_startup_retain(struct a733_npu_startup *s) { assert(s == &npu_star
 int a733_npu_startup_bind_task(struct a733_npu_startup *s, TaskHandle_t task) { s->task = task; return 1; }
 
 uint32_t a733_npu_startup_wait_ticks(struct a733_npu_startup *s) { (void)s; abort(); }
-/* The performance-mode service is off here: the NPU starts at its default rate and is never retuned. */
-int os_perf_enabled(void) { return 0; }
+/* The performance-mode service is on for the late retune of case 34 only. No retune reaches the NPU: the one posted
+ * arrives while the NPU runs. */
+int os_perf_enabled(void) { return getenv("RESTART_RETUNE") != NULL; }
 unsigned os_perf_boot_mode(void) { return 0; }
 int a733_npu_startup_retune_until(struct a733_npu_startup *s, unsigned mhz, uint64_t deadline_us)
 { (void)s; (void)mhz; (void)deadline_us; abort(); }
@@ -860,6 +861,15 @@ static void restart_client(void)
             assert(npu.opened && !os_npu_stopped() && rt->service.controller.state != A733_NPU_CLOSED);
             /* The slot took back the graph it closed with. */
             assert(rt->slot[0].state == NPU_RUNTIME_READY && rt->slot[0].model == 0);
+            if (getenv("RESTART_RETUNE")) {
+                /* The modes saw the stopped NPU, and their request arrives after the restart: it is refused, with an answer. */
+                const uint64_t limit = host_time_us() + 500000;
+                perf_deadline = limit;
+                atomic_store(&perf_request, cycle << 16 | 492);
+                xTaskNotifyGive(npu.bootstrap);
+                while (!os_npu_perf_answer(cycle)) { assert(host_time_us() < limit); vTaskDelay(1); }
+                assert(os_npu_perf_answer(cycle) == 2 && !atomic_load(&perf_request));
+            }
         }
         if (!cycle || (cycle & 1)) assert(os_npu_load(0) == 1);
         write_inputs();

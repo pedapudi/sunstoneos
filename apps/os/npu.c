@@ -458,22 +458,26 @@ unsigned os_npu_perf_answer(unsigned sequence)
     const unsigned a=atomic_load_explicit(&perf_answer,memory_order_acquire);
     return a>>2==sequence ? (a&3) : 0;
 }
+/* Bootstrap task: answer a posted retune. The modes check that the NPU is stopped before they post, and a restart can begin
+ * after that check; the NPU then runs, and the request is refused. */
+static int answer_retune(void)
+{
+    const unsigned request=os_perf_enabled()?atomic_load_explicit(&perf_request,memory_order_acquire):0;
+    if(!request)return 0;
+    uint64_t now;
+    const int r=!live()||!os_npu_perf_ready()||!clock_now(&now) ? -1 : !os_npu_stopped()||now>=perf_deadline ? 0 :
+        a733_npu_startup_retune_until(&npu_startup,request&0xffff,perf_deadline);
+    atomic_store_explicit(&perf_answer,(request>>16)<<2|(r==1 ? 1u : r==0 ? 2u : 3u),memory_order_release);
+    atomic_store_explicit(&perf_request,0,memory_order_release);
+    if(r<0){(void)FAIL_REQUEST(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,1,r);vTaskSuspend(NULL);}
+    return 1;
+}
 /* Bootstrap task after the local stop: serve the retune requests of the performance modes, and return when the client asks
- * for a restart (a retune posted before it is served first, so the two never overlap). */
+ * for a restart. */
 static void stopped_wait(void)
 {
     for(;;) {
-        const unsigned request=os_perf_enabled()?atomic_load_explicit(&perf_request,memory_order_acquire):0;
-        if(request) {
-            uint64_t now;
-            const int r=!live() || !os_npu_perf_stopped() ? -1 :
-                !clock_now(&now) ? -1 : now>=perf_deadline ? 0 :
-                a733_npu_startup_retune_until(&npu_startup,request&0xffff,perf_deadline);
-            atomic_store_explicit(&perf_answer,(request>>16)<<2|(r==1 ? 1u : r==0 ? 2u : 3u),memory_order_release);
-            atomic_store_explicit(&perf_request,0,memory_order_release);
-            if(r<0){(void)FAIL_REQUEST(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,1,r);vTaskSuspend(NULL);}
-            continue;
-        }
+        if(answer_retune())continue;
         if(atomic_load_explicit(&npu.restart,memory_order_acquire)==RESTART_ASKED)return;
         (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     }
@@ -825,6 +829,7 @@ static void bootstrap(void *unused)
                 for(;;) {
                     /* Open: wait for the CLOSE, stop locally, then wait for a restart (stopped_wait) and open again. */
                     if(!watch(&now,&why)){(void)fail_watch(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,&why);goto failed;}
+                    (void)answer_retune();
                     if(atomic_load_explicit(&npu.closed,memory_order_acquire)) {
                         /* The final reply precedes the worker's last callback.
                          * Its release acknowledgment and notification precede

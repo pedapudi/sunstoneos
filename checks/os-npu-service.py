@@ -110,6 +110,7 @@ for name, env in (('restart', {}), ('submit longer than two seconds', {'CYCLES':
                   ('thermal STOP without ACK retains buffers', {'CYCLES': '1', 'STOP_DURING_JOB': '1',
                                                               'SUBMIT_US': '9000000', 'JOB_US': '8000000', 'NPU_NO_CANCEL': '1'}),
                   ('restart, thermal refusal', {'RESTART_COLD': '1', 'CYCLES': '4'}),
+                  ('restart, a speed change posted too late', {'RESTART_RETUNE': '1', 'CYCLES': '4'}),
                   ('restart, interrupt refuses', {'RESTART_IRQ_REFUSE': '1', 'CYCLES': '3'}),
                   ('restart, startup retained', {'RESTART_STARTUP_RETAIN': '1', 'CYCLES': '3'})):
     done = subprocess.run([str(exe), '34'], capture_output=True, text=True, env={**environment(), **env}, timeout=600)
