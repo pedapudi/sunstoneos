@@ -217,8 +217,19 @@ static void refusals_and_partial(void)
     f.g.rf.d.lower.f.room=2;++f.g.rf.d.lower.f.now;assert(bt_sco_step(&f.q,64,100000)==1);
     assert(f.q.tx[0].state==BT_SCO_PARTIAL && f.g.rf.d.lower.f.hci.transport.tx_offset==2);
     const uint8_t disconnect[]={0,0,0,0x13};event(&f.g.rf.d.lower.f,5,disconnect,4);
-    f.g.rf.d.lower.f.room=0;assert(bt_sco_step(&f.q,64,100000)==-1);
-    assert(f.q.credits==2 && f.q.tx[0].state==BT_SCO_PARTIAL && f.q.acl->state==BT_ACL_FAULT);
+    /* The packet under way is finished, so the framing holds, and then returns its credit. */
+    f.g.rf.d.lower.f.room=0;assert(bt_sco_step(&f.q,64,100000)==1);
+    assert(f.q.credits==2 && f.q.tx[0].state==BT_SCO_PARTIAL && f.q.links[0].phase==BT_SCO_CLOSED && !f.q.links[0].local_closed);
+    for(unsigned i=0;i<8 && f.q.active_tx<BT_SCO_PACKETS;++i)assert(audio_poll(&f)==1);
+    assert(f.q.credits==3 && f.q.tx[0].state==BT_SCO_FLUSHED && f.q.active_tx==BT_SCO_PACKETS && f.q.acl->state==BT_ACL_ACTIVE);
+    /* The headset ends the audio before the controller answers this side's own Disconnect, whatever the answer is. */
+    for(unsigned refused=0;refused<=2;refused+=2){
+        opened(&f);transmit(&f);assert(bt_sco_close(&f.q,1,100000)==1);command(&f,0x0406);
+        event(&f.g.rf.d.lower.f,5,disconnect,4);assert(audio_poll(&f)==1);
+        assert(f.q.links[0].phase==BT_SCO_DISCONNECT_STATUS && f.q.credits==3 && f.q.tx[0].state==BT_SCO_FLUSHED);
+        status(&f,0x0406,refused);
+        assert(f.q.links[0].phase==BT_SCO_CLOSED && f.q.links[0].local_closed && f.q.command_link==f.q.link_count);
+    }
     opened(&f);unsigned accesses=f.g.rf.d.lower.f.accesses;f.authority=0;
     assert(audio_poll(&f)==-1 && f.g.rf.d.lower.f.accesses==accesses && f.q.error==BT_SCO_IDENTITY &&
            f.q.fault_site==BT_SCO_SITE_BINDING);

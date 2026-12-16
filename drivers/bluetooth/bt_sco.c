@@ -111,6 +111,9 @@ static int prepare(void *ctx)
         struct bt_sco_packet *t=&q->tx[q->active_tx];
         if(h->tx_payload!=t->bytes || t->state!=BT_SCO_PARTIAL)return identity(q,BT_SCO_SITE_TX_PAYLOAD);
         t->state=BT_SCO_SENT;q->active_tx=BT_SCO_PACKETS;
+        for(unsigned i=0;i<q->link_count;++i)if(q->links[i].generation==t->link && (q->links[i].lost || q->links[i].phase==BT_SCO_CLOSED)){
+            t->state=BT_SCO_FLUSHED;++q->credits;
+        }
     }
     for(unsigned i=0;i<BT_SCO_PACKETS;++i){struct bt_sco_packet *t=&q->tx[i];
         if(t->state==BT_SCO_QUEUED && q->now>=t->deadline)t->state=BT_SCO_NOT_SENT;
@@ -156,11 +159,10 @@ static void credits_commit(void *ctx,const uint8_t *entries,unsigned n)
 static int disconnect_valid(void *ctx,const struct bt_h4_record *r)
 {
     struct bt_sco *q=ctx;const uint8_t *p=r->storage.bytes;struct bt_sco_link *l=handle(q,le16(p+3));
-    if(!valid(q) || !l || (l->phase!=BT_SCO_OPEN && l->phase!=BT_SCO_DISCONNECT_QUEUED && l->phase!=BT_SCO_DISCONNECT_WAIT))return -1;
+    if(!valid(q) || !l || (l->phase!=BT_SCO_OPEN && l->phase!=BT_SCO_DISCONNECT_QUEUED && l->phase!=BT_SCO_DISCONNECT_STATUS && l->phase!=BT_SCO_DISCONNECT_WAIT))return -1;
     if(l->phase==BT_SCO_DISCONNECT_WAIT && r->serial<=l->acknowledgement)return -1;
     if(p[2])return l->phase==BT_SCO_DISCONNECT_WAIT ? 1 : -1;
-    unsigned sent=0;for(unsigned i=0;i<BT_SCO_PACKETS;++i)if(q->tx[i].link==l->generation){
-        if(q->tx[i].state==BT_SCO_PARTIAL)return -1;sent+=q->tx[i].state==BT_SCO_SENT;}
+    unsigned sent=0;for(unsigned i=0;i<BT_SCO_PACKETS;++i)if(q->tx[i].link==l->generation)sent+=q->tx[i].state==BT_SCO_SENT;
     return q->credits<=q->capacity && sent<=q->capacity-q->credits ? 1 : -1;
 }
 static void disconnect_commit(void *ctx,const struct bt_h4_record *r)
@@ -169,13 +171,16 @@ static void disconnect_commit(void *ctx,const struct bt_h4_record *r)
     l->status=p[2];l->reason=p[5];
     if(p[2]){l->phase=BT_SCO_OPEN;if(q->stop_deadline)(void)fault(q,BT_SCO_REFUSED);}
     else {l->local_closed=l->phase==BT_SCO_DISCONNECT_WAIT && r->serial>l->acknowledgement;
-        l->phase=BT_SCO_CLOSED;l->closed_after=r->serial;
+        l->closed_after=r->serial;
+        /* The peer's disconnection can precede the status of our own Disconnect: the link keeps its command until then.
+         * A packet still on its way through the UART is finished, so the framing holds, and retired after that. */
+        if(l->phase==BT_SCO_DISCONNECT_STATUS)l->lost=1;else l->phase=BT_SCO_CLOSED;
         for(unsigned i=0;i<BT_SCO_PACKETS;++i){struct bt_sco_packet *t=&q->tx[i];if(t->link!=l->generation)continue;
             if(t->state==BT_SCO_SENT){t->state=BT_SCO_FLUSHED;++q->credits;}
             else if(t->state==BT_SCO_QUEUED)t->state=BT_SCO_NOT_SENT;
         }
     }
-    if(q->command_link<q->link_count && &q->links[q->command_link]==l)q->command_link=q->link_count;
+    if(!l->lost && q->command_link<q->link_count && &q->links[q->command_link]==l)q->command_link=q->link_count;
 }
 static int release(struct bt_sco *q,const struct bt_h4_record *r)
 {return bt_hci_release(q->acl->hci,r->serial)==1 ? 1 : fault(q,BT_SCO_LOWER);}
@@ -260,7 +265,9 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
         if(!expected || op!=expected || r->tag!=l->command_tag)return 0;
         if(q->acl->hci->command!=BT_HCI_IDLE)return fault(q,BT_SCO_PROTOCOL);
         l->status=p[event==0x0f ? 2 : 5];l->acknowledgement=r->serial;
-        if(l->status){
+        if(l->lost){
+            l->phase=BT_SCO_CLOSED;l->local_closed=1;l->lost=0;q->command_link=q->link_count;
+        }else if(l->status){
             if(q->stop_deadline&&(l->phase==BT_SCO_DISCONNECT_STATUS||l->phase==BT_SCO_REJECT_STATUS))return fault(q,BT_SCO_REFUSED);
             l->phase=l->phase==BT_SCO_DISCONNECT_STATUS ? BT_SCO_OPEN : BT_SCO_CLOSED;
             q->command_link=q->link_count;

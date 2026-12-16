@@ -36,7 +36,7 @@ struct bt_sco_link {
     uint64_t request_serial,request_deadline,closed_after;
     uint16_t handle,acl_handle,rx_packet_length,tx_packet_length;
     uint8_t address[6],features[8],status,reason,type,interval,retransmission;
-    unsigned listening,requested,request_type,profile,handle_valid,codec,fallback_allowed,local_closed;
+    unsigned listening,requested,request_type,profile,handle_valid,codec,fallback_allowed,local_closed,lost;
     enum bt_sco_phase phase;
 };
 struct bt_sco_packet {
