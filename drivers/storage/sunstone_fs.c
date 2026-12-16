@@ -94,11 +94,11 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
     if (!writable) {
         if (!exists) return -ENOENT;
     } else {
+        if (exists && (flags & SS_O_CREAT) && (flags & SS_O_EXCL)) return -EEXIST;
         if (flags & SS_O_TRUNC) {
             if (!(flags & SS_O_CREAT) && !exists) return -ENOENT;
             mode = FWR_O_REPLACE;
         } else if (exists) {
-            if ((flags & SS_O_CREAT) && (flags & SS_O_EXCL)) return -EEXIST;
             /* Writing at the start of existing data would overwrite it in place. */
             if (!(flags & SS_O_APPEND) && size) return -ENOTSUP;
             mode = FWR_O_APPEND;

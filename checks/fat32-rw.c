@@ -424,6 +424,7 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     /* O_TRUNC replaces atomically; O_CREAT on a non-empty file refuses an in-place overwrite. */
     T(host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT, 0) == -1 && errno == ENOTSUP, "overwrite refused");
     T(host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL, 0) == -1 && errno == EEXIST, "excl");
+    T(host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL | SS_O_TRUNC, 0) == -1 && errno == EEXIST, "excl trunc");
     fd = host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_TRUNC, 0);
     T(fd >= 3, "open trunc");
     stream_fill(buf, 6, 0, 1500); T(host__write(fd, (char *)buf, 1500) == 1500, "write new body");
