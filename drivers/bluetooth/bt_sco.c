@@ -79,6 +79,7 @@ static int prepare(void *ctx)
              * takes its events under its deadline. */
             if(l->phase==BT_SCO_FEATURE_QUEUED || l->phase==BT_SCO_LISTENING || l->phase==BT_SCO_SETUP_QUEUED ||
                l->phase==BT_SCO_REJECT_QUEUED)l->phase=BT_SCO_CLOSED;
+            else if(bt_sco_overdue(q,l)){l->phase=BT_SCO_CLOSED;q->command_link=q->link_count;}
             else if(l->phase!=BT_SCO_OPEN && q->now>=l->deadline)return fault(q,BT_SCO_EXPIRED);
             continue;
         }
@@ -91,7 +92,7 @@ static int prepare(void *ctx)
          * selection faults. */
         if(l->phase==BT_SCO_OPEN&&l->ag->local_codecs&&(l->ag->hf_features&128)&&
            l->ag->selected_codec&&l->ag->selected_codec!=l->codec)return identity(q,BT_SCO_SITE_CODEC);
-        if(l->phase!=BT_SCO_OPEN && q->now>=l->deadline)return fault(q,BT_SCO_EXPIRED);
+        if(l->phase!=BT_SCO_OPEN && q->now>=l->deadline && !bt_sco_overdue(q,l))return fault(q,BT_SCO_EXPIRED);
     }
     /* No other submitter can replace the H4 payload before this post-step
      * observation. ACL invokes prepare before and after its HCI step. */
@@ -513,7 +514,7 @@ int bt_sco_step(struct bt_sco *q,unsigned budget,uint64_t deadline)
     if(prepare(q)!=1||stopping(q)!=1)return -1;
     if(q->stop_deadline&&deadline>q->stop_deadline)deadline=q->stop_deadline;
     for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED&&q->links[i].phase!=BT_SCO_CLOSED&&
-        q->links[i].phase!=BT_SCO_OPEN&&deadline>q->links[i].deadline)deadline=q->links[i].deadline;
+        q->links[i].phase!=BT_SCO_OPEN&&q->links[i].phase!=BT_SCO_SETUP_WAIT&&deadline>q->links[i].deadline)deadline=q->links[i].deadline;
     if(bt_acl_step(q->acl,budget,deadline)!=1)return fault(q,BT_SCO_LOWER);
     return bt_sco_service(q);
 }

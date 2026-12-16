@@ -5,8 +5,8 @@
 #define BT_SCO_PACKETS 8u
 #define BT_SCO_BYTES 255u
 /* The peer's host may hold a setup request until its own accept timeout, and the controller gives up after the LMP
- * response timeout, 30 s (Core 5.4 Vol 2 Part C 2.4.1; Vol 4 Part E 6.7 limits the accept timeout to 29 s). It always
- * reports the outcome, and a host cannot withdraw a setup, so this owner waits that long for it. */
+ * response timeout, 30 s (Core 5.4 Vol 2 Part C 2.4.1; Vol 4 Part E 6.7 limits the accept timeout to 29 s). A host cannot
+ * withdraw a setup, so this owner waits that long for the outcome. */
 #define BT_SCO_ANSWER_US UINT64_C(30000000)
 struct bt_sco_security {uint64_t generation;unsigned secure_connections;};
 struct bt_sco_binding {
@@ -68,6 +68,10 @@ struct bt_sco {
     /* Which check recorded BT_SCO_IDENTITY (enum bt_sco_identity_site); 0 for other errors. */
     unsigned fault_site;
 };
+/* The controller took a setup and has not reported its outcome in time (seen on the AIC8800 when the headset's link
+ * hangs). Only the end of the ACL link ends such a setup: the caller disconnects it, and the slot then closes. */
+static inline unsigned bt_sco_overdue(const struct bt_sco *q,const struct bt_sco_link *l)
+{ return l->phase==BT_SCO_SETUP_WAIT && !q->stop_deadline && q->now>=l->deadline; }
 /* The checks behind BT_SCO_IDENTITY, so a fault word can tell them apart. */
 enum bt_sco_identity_site {BT_SCO_SITE_NONE,
     BT_SCO_SITE_BINDING,    /* the owner's scheduling binding (bt_sco_binding.current) no longer holds */

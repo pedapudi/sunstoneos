@@ -378,7 +378,7 @@ static void reopen_cases(void)
     puts("PASS local-close receipt, copied/H4 drain, unchanged security, generation refusal and five same-slot/handle reopenings");
 }
 /* A peer that holds the setup request past the owner's own limit is waited for; it then refuses, and the slot opens
- * again. Only a controller that reports no outcome at all is a fault. */
+ * again. A setup whose outcome never comes ends with its ACL link, which its owner disconnects. */
 static void slow_answer(void)
 {
     struct audio_fixture f;audio_start(&f,0,1);const uint64_t given=f.q.links[0].deadline;remote(&f,1);enhanced(&f,0,2);
@@ -387,7 +387,10 @@ static void slow_answer(void)
     complete(&f,0x10,0,0);assert(f.q.links[0].phase==BT_SCO_CLOSED&&!f.q.links[0].handle_valid);
     uint64_t id=0;assert(bt_sco_reopen(&f.q,f.link,h->now+100000,&id)==1&&id==f.link+1);
     audio_start(&f,0,1);remote(&f,1);enhanced(&f,0,2);f.g.rf.d.lower.f.now=f.q.links[0].deadline;
-    assert(audio_poll(&f)==-1&&f.q.links[0].phase==BT_SCO_RETAINED);
+    assert(audio_poll(&f)==1&&bt_sco_overdue(&f.q,&f.q.links[0])&&audio_poll(&f)==1);
+    struct simulation *s=&f.g.rf.d.lower;const uint8_t ended[]={0,0x23,0,0x16};
+    event(&s->f,5,ended,4);for(unsigned i=0;i<3&&f.q.links[0].phase!=BT_SCO_CLOSED;++i)assert(audio_poll(&f)==1);
+    assert(s->a.links[0].state==BT_ACL_CLOSED&&f.q.links[0].phase==BT_SCO_CLOSED&&bt_sco_retire(&f.q,f.link)==1);
     puts("A setup waits for the controller's outcome, and a refused one opens again");
 }
 int main(int argc,char **argv)

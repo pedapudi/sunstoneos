@@ -312,7 +312,8 @@ static int link_ended(uint64_t generation)
 /* The headset did not answer in time, or broke the protocol: its channel or the gateway on it serves no more. */
 int os_classic_hfp_broken(const struct bt_rfcomm *serial)
 {
-    return hfp && (serial->phase == BT_RFCOMM_FAULT || hfp->ag.phase == BT_HFP_AG_FAULT);
+    return hfp && (serial->phase == BT_RFCOMM_FAULT || hfp->ag.phase == BT_HFP_AG_FAULT ||
+                   (hfp->stream && stream() && bt_sco_overdue(&hfp->sco, stream())));
 }
 
 static int pump(struct bt_rfcomm *serial)
@@ -494,7 +495,8 @@ int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
         return bt_sco_close(&hfp->sco, hfp->stream, deadline) == 1 ? 0 : -1;
     }
     /* A setup or disconnect in flight takes its events first. */
-    if (link && link->phase != BT_SCO_CLOSED) return link->phase == BT_SCO_RETAINED ? -1 : 0;
+    if (link && link->phase != BT_SCO_CLOSED && !bt_sco_overdue(&hfp->sco, link))
+        return link->phase == BT_SCO_RETAINED ? -1 : 0;
     if (!serial || serial->phase == BT_RFCOMM_OFF) return 1;
     if (link_ended(serial->link)) return end_serial(serial, deadline);
     /* A broken channel cannot be closed by its own protocol. The owner ends its link next, which closes every channel on
@@ -540,7 +542,7 @@ uint64_t os_classic_hfp_deadline(uint64_t until)
         ag->phase == BT_HFP_AG_READY || ag->phase == BT_HFP_AG_INITIALIZING ? ag->line_deadline : 0,
         ag->response_length && !ag->response_accepted && ag->phase != BT_HFP_AG_CLOSING ?
             ag->response_deadline : 0,
-        sco->phase != BT_SCO_OPEN && sco->phase != BT_SCO_CLOSED ? sco->deadline : 0,
+        sco->phase != BT_SCO_OPEN && sco->phase != BT_SCO_CLOSED && !bt_sco_overdue(&hfp->sco, sco) ? sco->deadline : 0,
         hfp->sco.refuse ? hfp->sco.refuse_deadline : 0,
         sco->phase == BT_SCO_OPEN && !hfp->closing && silence_room() ? hfp->next_silence + 1 : 0,
     };
