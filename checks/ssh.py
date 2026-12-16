@@ -581,6 +581,9 @@ def main():
                               env={**os.environ, **SANITIZER_ENV})
     check('a request sent during a key exchange ends the connection and takes no memory',
           exchange.returncode == 0, exchange.stderr)
+    end = subprocess.run([str(out / 'ssh-linux'), '--end'], capture_output=True, text=True,
+                         env={**os.environ, **SANITIZER_ENV})
+    check('a command that ends with the output nearly full still closes its channel', end.returncode == 0, end.stderr)
     local = subprocess.run([str(out / 'ssh-linux'), '--local'], capture_output=True, text=True,
                            env={**os.environ, **SANITIZER_ENV})
     check('a local channel runs one line at a time with no input, its output bounded and taken in pieces, and its end '

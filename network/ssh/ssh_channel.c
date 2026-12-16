@@ -108,11 +108,11 @@ static void return_window(struct ssh_chan *ch)
     ch->unacked = 0;
 }
 
-/* Ends a channel: exit status, EOF and CLOSE (RFC 4254 6.10, 5.3), sent once there is room. */
+/* Ends a channel: exit status, EOF and CLOSE (RFC 4254 6.10, 5.3), sent once there is room for all three. */
 static void finish(struct ssh_chan *ch)
 {
     struct ssh_conn *c = ch->conn;
-    if (ch->close_sent || !ssh_can_send_data(c) || ssh_out_room(c) < 64) return;
+    if (ch->close_sent || !ssh_can_send_data(c)) return;
     uint8_t b[64];
     struct ssh_wr w = { b, 0, sizeof b, false };
     ssh_put_u8(&w, SSH_MSG_CHANNEL_REQUEST);
@@ -120,6 +120,7 @@ static void finish(struct ssh_chan *ch)
     ssh_put_cstring(&w, "exit-status");
     ssh_put_u8(&w, 0);
     ssh_put_u32(&w, (uint32_t)ch->exit_status);
+    if (ssh_out_room(c) < SSH_WIRE(w.n) + 2 * SSH_WIRE(5)) return;
     ssh_send(c, b, w.n);
     if (!ch->eof_sent) send_simple(c, SSH_MSG_CHANNEL_EOF, ch->peer_id);
     send_simple(c, SSH_MSG_CHANNEL_CLOSE, ch->peer_id);

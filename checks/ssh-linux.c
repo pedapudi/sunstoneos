@@ -418,6 +418,35 @@ static int requests_during_exchange(void)
     return ok ? 0 : 1;
 }
 
+/* A command that ends with the output nearly full: its status, EOF and CLOSE leave together, or none does and the
+ * channel ends once there is room. */
+static int end_without_room(void)
+{
+    const struct ssh_env env = {.alloc = zalloc, .release = release, .entropy = entropy};
+    const struct ssh_config config = {0};
+    struct ssh_server *server = ssh_server_create(&env, &config);
+    unsigned late = 0, lost = 0;
+    for (size_t room = 0; server && room < 400; ++room) {
+        struct ssh_conn *conn = ssh_conn_open(server, 0);
+        if (!conn) return 1;
+        struct ssh_chan ch = {.conn = conn, .mode = CHAN_EXEC, .finished = true};
+        conn->phase = PH_PACKETS;
+        conn->first_kex_done = conn->authenticated = true;
+        conn->chans = &ch;
+        conn->tx.cipher.on = true;   /* A sealed packet is longer than a plaintext one by its tag. */
+        conn->out_len = conn->out_cap - room;
+        uint64_t deadline = UINT64_MAX;
+        ssh_channels_poll(conn, &deadline);
+        late += !conn->tx.seq && !ch.close_sent;
+        lost += conn->tx.seq != (ch.close_sent ? 3u : 0u);
+        conn->chans = NULL;
+        ssh_conn_free(conn);
+    }
+    if (server) ssh_server_destroy(server);
+    if (lost || !late) fprintf(stderr, "%u of 400 ends lost a message, %u waited for room\n", lost, late);
+    return !server || lost || !late;
+}
+
 /* print-local: 300 bytes of a counted pattern, then whether the line runs on a local channel (status 0 when it does). */
 static int print_local(struct ssh_cmd *cmd)
 {
@@ -501,6 +530,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--local")) return local_channel();
     if (argc == 2 && !strcmp(argv[1], "--packet-budget")) return packet_budget();
     if (argc == 2 && !strcmp(argv[1], "--exchange")) return requests_during_exchange();
+    if (argc == 2 && !strcmp(argv[1], "--end")) return end_without_room();
     const char *port_file = NULL, *card_image = NULL;
     struct ssh_config config = { .commands = commands, .command_count = sizeof commands / sizeof commands[0], .history_bytes = 4096, .pipe_bytes = 17 };
     for (int i = 1; i + 1 < argc; i += 2) {
