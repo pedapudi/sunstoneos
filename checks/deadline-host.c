@@ -52,6 +52,10 @@ static void indexed_owner(void *unused)
     host_irq_at(at-100,hint_index2,self);
     assert(sunstone_deadline_wait_until(at)==SUNSTONE_DEADLINE_NOTIFIED&&host_time_us()==at-100);
     assert(!ulTaskNotifyTake(pdTRUE,0)&&!ulTaskNotifyTakeIndexed(2,pdTRUE,0));
+    /* A wait that names its index waits on that index, not on the owner's. */
+    at=host_time_us()+200;
+    host_irq_at(at-100,hint,self);
+    assert(sunstone_deadline_task_wait_until(at,0)==SUNSTONE_DEADLINE_NOTIFIED&&host_time_us()==at-100);
     indexed_done=1;
     vTaskSuspend(NULL);
 }

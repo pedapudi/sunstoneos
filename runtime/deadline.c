@@ -154,7 +154,7 @@ static int precise_take(unsigned index,uint64_t key)
 {
     return ss_kernel_notify_take_until&&key!=UINT64_MAX?ss_kernel_notify_take_until(index,key):0;
 }
-static int wait_recorded(struct sunstone_deadline_slot *s,uint64_t until)
+static int wait_recorded(struct sunstone_deadline_slot *s,uint64_t until,unsigned index)
 {
     if(!until||until==UINT64_MAX){
         taskENTER_CRITICAL();s->failed=1;taskEXIT_CRITICAL();
@@ -173,7 +173,6 @@ static int wait_recorded(struct sunstone_deadline_slot *s,uint64_t until)
         s->failed=1;taskEXIT_CRITICAL();return SUNSTONE_DEADLINE_ERROR;
     }
     ++s->sequence;s->last_deadline=until;s->woken_us=0;
-    const unsigned index=s->own_index?s->own_index-1:sunstone_deadline_notify_index();
     s->index=index;
     if(now>=until){
         /* A matured hold still creates an observation certificate. There is
@@ -222,15 +221,15 @@ int sunstone_deadline_wait_until(uint64_t until)
 {
     TaskHandle_t self;
     struct sunstone_deadline_slot *s=own(&self);
-    return s?wait_recorded(s,until):SUNSTONE_DEADLINE_ERROR;
+    return s?wait_recorded(s,until,s->own_index?s->own_index-1:sunstone_deadline_notify_index()):SUNSTONE_DEADLINE_ERROR;
 }
 int sunstone_deadline_task_wait_until(uint64_t until,unsigned index)
 {
     TaskHandle_t self;
     struct sunstone_deadline_slot *s=own(&self);
-    if(s)return wait_recorded(s,until);
     if(!self||!until||until==UINT64_MAX||index>=configTASK_NOTIFICATION_ARRAY_ENTRIES)
         return SUNSTONE_DEADLINE_ERROR;
+    if(s)return wait_recorded(s,until,index);
     if(sunstone_deadline_now_us()>=until)return SUNSTONE_DEADLINE_EXPIRED;
     const uint64_t key=sunstone_deadline_counter(until);
     if(!key)return SUNSTONE_DEADLINE_ERROR;
