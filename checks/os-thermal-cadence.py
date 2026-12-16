@@ -186,6 +186,16 @@ while t<1600000:
 r=finish(m,t+10)
 assert r['rows']>=5 and report.classify(r)=='complete',[x['time_us'] for x in r['readings']]
 cases.append('idle-sleep-wakes-for-each-record-slot')
+# No record slot follows a complete first window or a full ring, and the owner then sleeps from one reading to the next. A
+# slot left in the past ends every wait at once: the owner held core 0 and the PMIC owner's silence reset the board
+# (board run 1797387720130441843-57362fa1).
+for label,until in (('complete',2000000),('full',80000000)):
+    m.call(0,1000000);step(m,1000000);m.call(2,1000001);t=1000000;ended=False
+    while t<until:
+        if label=='complete' and not ended and t>=1500000:m.call(3,t,1);ended=True
+        after=m.call(12,t);assert after>t,('the owner would not sleep',label,t,after)
+        t=after;step(m,t)
+    cases.append('idle-sleep-continues-after-a-'+label+'-window')
 # A read that faults the driver retains the clock token. The owner stops on that pass and the failure value is the driver's
 # fault site, not the owner's lost-liveness word (board run 1796812119762570071-958c0ace recorded only 0x20000004, the
 # clock registry's flag, and the driver's site was lost). It is the thermal service's own record: a "no device" with no

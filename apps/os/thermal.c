@@ -159,9 +159,11 @@ static void record_reading(uint64_t now,enum a733_thermal_level level)
     /* The first usable row starts the immutable record phase. Partial startup
      * sensor sets cannot establish a slot that no usable row can cover. */
     if(!readings.next){thermal_record_origin_us=now;readings.next=now;}
-    if(atomic_load_explicit(&window.ready,memory_order_acquire))return;
+    /* The first window's rows stay as they are once it is complete or the ring is full, so no slot follows: a slot left
+     * in the past would end every wait of the owner at once (idle_deadline), and it would hold core 0. */
+    if(atomic_load_explicit(&window.ready,memory_order_acquire)){readings.next=UINT64_MAX;return;}
     if(atomic_load_explicit(&window.collecting,memory_order_acquire)&&n-window.first==readings.capacity){
-        atomic_store_explicit(&readings.overflow,1,memory_order_release);return;}
+        atomic_store_explicit(&readings.overflow,1,memory_order_release);readings.next=UINT64_MAX;return;}
     struct os_thermal_reading *r=&readings.rows[n%readings.capacity];
     r->time_us=now;r->sequence=thermal.policy.sequence;r->seen=thermal.policy.seen;
     r->stale=thermal.policy.stale;r->level=(uint8_t)level;r->sensor=thermal.policy.sensor;
