@@ -773,6 +773,19 @@ static void client(void *unused)
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
     }
     result_open = 1; state_after_open = npu.device->runtime.service.controller.state; time_open = host_time_us();
+    if (getenv("CLOSE_AT_ONCE")) {
+        /* An application that opens the NPU and closes it at once: the open answers while the controller still starts. */
+        assert(state_after_open == A733_NPU_BOOTING);
+        result_close = (unsigned)os_npu_close();
+        printf("close at once: %d, failures %u, site %#x value %#x\n", (int)result_close, board_failures, first_site, first_value);
+        fflush(stdout);
+        assert(result_close == 1);
+        while (!os_npu_stopped()) { assert(os_npu_progress() == 1); (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25)); }
+        assert(!board_failures && !first_site);
+        puts("PASS a close right after the open waits for the NPU's start and closes it");
+        fflush(stdout);
+        _exit(0);
+    }
     if (restart_cycles) {
         restart_client();
         result_load = result_submit = result_close = 1;

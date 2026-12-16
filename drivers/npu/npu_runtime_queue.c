@@ -628,12 +628,11 @@ int npu_runtime_queue_return(struct npu_runtime_queue *q)
     const uint64_t count = atomic_load_explicit(&q->queue.completed, memory_order_acquire);
     if (!npu_queue_idle(&q->queue) || atomic_load_explicit(&q->runtime->service.signals->runtime_failed, memory_order_acquire) ||
         atomic_load_explicit(&s->signals->irq_pending, memory_order_acquire) ||
-        count > UINT32_MAX - npu_service_irq_completions(s) ||
         q->queue.submitted > UINT64_MAX - q->runtime->counters.jobs) result = -1;
     if (result == 1 && !npu_queue_retire(&q->queue)) result = -1;
     if (result == 1) {
         s->irq_masked = 1;
-        atomic_fetch_add_explicit(&s->irq_completions, (unsigned)count, memory_order_release);
+        atomic_fetch_add_explicit(&s->irq_completions, count, memory_order_release);
         q->runtime->counters.jobs += q->queue.submitted;
         s->direct = NULL; s->direct_owner = NULL;
         atomic_store_explicit(&s->direct_ready, 0, memory_order_release);

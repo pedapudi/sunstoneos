@@ -267,7 +267,7 @@ int ss_npu_queue_service_progress(struct ss_npu_queue *q,int completed,int isr)
     if(!q||atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
     if(completed){
         if(!q->consuming||SS_STACK_CALL(npu_queue_backend.finish, q->backend.finish)(q->context,q->consuming)!=1)goto fail;
-        atomic_store_explicit(&q->completed,q->consuming,memory_order_release);q->consuming=0;
+        atomic_store_explicit(&q->completed,q->consuming,memory_order_seq_cst);q->consuming=0;
     }
     if(!q->consuming){
         uint64_t done=atomic_load_explicit(&q->completed,memory_order_relaxed);
@@ -285,7 +285,9 @@ int ss_npu_queue_service_progress(struct ss_npu_queue *q,int completed,int isr)
             if(SS_STACK_CALL(npu_queue_backend.start, q->backend.start)(q->context,e.handle,q->consuming,e.after,e.timeout)!=1)goto fail;
         }
     }
-    uint64_t waiter=atomic_load_explicit(&q->waiter,memory_order_acquire);
+    /* The waiter stores its fence and then reads completed; this side stores completed and then reads the waiter. Sequential
+     * consistency keeps both from reading the old value, which would leave the waiter asleep. */
+    uint64_t waiter=atomic_load_explicit(&q->waiter,memory_order_seq_cst);
     if(waiter&&atomic_load_explicit(&q->completed,memory_order_acquire)>=waiter){
         atomic_store_explicit(&q->waiter,0,memory_order_release);
         SS_STACK_CALL(npu_queue_backend.notify, q->backend.notify)(q->context,q->producer,isr);
@@ -296,7 +298,7 @@ fail:ss_npu_queue_service_fail(q,isr);return -1;
 int ss_npu_queue_status(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
     if(!ready(q)||f.queue!=q||!f.value||f.value>atomic_load_explicit(&q->published,memory_order_acquire))return -1;
-    return atomic_load_explicit(&q->completed,memory_order_acquire)>=f.value;
+    return atomic_load_explicit(&q->completed,memory_order_seq_cst)>=f.value;
 }
 int ss_npu_queue_acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
 {
@@ -331,7 +333,7 @@ int ss_npu_queue_wait(struct ss_npu_queue *q,struct ss_npu_fence f)
     q->wake.resumed=0;
 #endif
     int r=ss_npu_queue_status(q,f);if(r)return r;
-    atomic_store_explicit(&q->waiter,f.value,memory_order_release);
+    atomic_store_explicit(&q->waiter,f.value,memory_order_seq_cst);
     while(!(r=ss_npu_queue_status(q,f))){
         SS_STACK_CALL(npu_queue_backend.wait, q->backend.wait)(q->context);
 #ifdef SUNSTONE_NPU_WAKE_TIMING

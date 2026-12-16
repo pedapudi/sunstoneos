@@ -20,7 +20,7 @@ int npu_runtime_command_admitted(struct npu_runtime *rt, const struct a733_npu_c
 int sunstone_deadline_register(void) { return 1; }
 /* Claim and return are not exercised: the cases set up the claimed state directly. */
 int npu_runtime_tables_intact(struct npu_runtime *r) { (void)r; return 0; }
-unsigned npu_service_irq_completions(const struct npu_service *s) { (void)s; return 0; }
+uint64_t npu_service_irq_completions(const struct npu_service *s) { (void)s; return 0; }
 int sunstone_deadline_wait_until(uint64_t at) { (void)at; return SUNSTONE_DEADLINE_ERROR; }
 
 static uint32_t regs[0x1000 / 4];

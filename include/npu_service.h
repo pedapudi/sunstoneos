@@ -201,7 +201,7 @@ struct npu_service {
     void *cookie;
     struct npu_service_irq_ops irq_ops;
     void *irq_cookie;
-    atomic_uint irq_completions;
+    _Atomic uint64_t irq_completions;   /* since the service was bound; 32 bits would wrap in 6.5 h of small direct jobs */
     /* The words a retirement check reads (struct npu_service_signals): the owner's copy when it gave one, else own_signals. */
     struct npu_service_signals *signals;
     struct npu_service_signals own_signals;
@@ -394,7 +394,7 @@ int npu_service_bind_irq(struct npu_service *,const struct npu_service_irq_ops *
     UBaseType_t route);
 void npu_service_irq_notify_from_isr(struct npu_service *,int mask_ok,BaseType_t *woken);
 int npu_service_irq_stopped(const struct npu_service *);
-unsigned npu_service_irq_completions(const struct npu_service *);
+uint64_t npu_service_irq_completions(const struct npu_service *);
 
 /* Task-only calls. Caller identity comes from FreeRTOS, never from the request.
  * send copies its request; success means queued, not accepted by the controller.

@@ -362,9 +362,7 @@ SERVICE_INLINE int irq_progress(struct npu_service *s)
         }
         if(s->controller.state==A733_NPU_FAULT)return 1;
 #endif
-        unsigned count=atomic_load_explicit(&s->irq_completions,memory_order_relaxed);
-        if(count==UINT32_MAX)irq_fault(s);
-        else atomic_store_explicit(&s->irq_completions,count+1,memory_order_release);
+        atomic_fetch_add_explicit(&s->irq_completions,1,memory_order_release);
     }
     if(s->controller.state==A733_NPU_FAULT) {
         (void)irq_mask(s);return 1;
@@ -655,6 +653,8 @@ SERVICE_INLINE enum npu_service_result execute_shared(struct npu_service *s,
             member->state = MEMBER_NONE; --s->members; *closed = 1;
             return NPU_SERVICE_OK;
         }
+        /* A start or a recovery in progress ends in READY or in a fault, inside its own timeout: the close then runs. */
+        if (s->runtime && c->state == A733_NPU_BOOTING) return SERVICE_DEFERRED;
         if (c->state != A733_NPU_READY && !(s->runtime && c->state == A733_NPU_DRAINED) &&
             !(s->irq_bound && c->state == A733_NPU_CLOSED)) return NPU_SERVICE_BUSY;
         if (s->irq_bound && irq_mask(s) != 1)
@@ -1434,7 +1434,7 @@ void npu_service_irq_notify_from_isr(struct npu_service *s,int mask_ok,BaseType_
 int npu_service_irq_stopped(const struct npu_service *s)
 {return s && s==instance && s->irq_bound && atomic_load_explicit(&s->signals->irq_stopped,memory_order_acquire) &&
     !atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire);}
-unsigned npu_service_irq_completions(const struct npu_service *s)
+uint64_t npu_service_irq_completions(const struct npu_service *s)
 {return s && s==instance && s->irq_bound ? atomic_load_explicit(&s->irq_completions,memory_order_acquire) : 0;}
 static struct npu_service_client *caller(struct npu_service *s, unsigned *slot)
 {

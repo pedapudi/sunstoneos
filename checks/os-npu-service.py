@@ -97,6 +97,10 @@ done = subprocess.run([str(exe), '30', str(out)], capture_output=True, text=True
 (out / 'case30.log').write_text(done.stdout + done.stderr)
 assert done.returncode == 0, ('case 30', done.stdout[-600:], done.stderr[-1500:])
 print(done.stdout.strip().splitlines()[-1])
+done = subprocess.run([str(exe), '34', str(out)], capture_output=True, text=True, env={**environment(), 'CLOSE_AT_ONCE': '1'}, timeout=1800)
+(out / 'close-at-once.log').write_text(done.stdout + done.stderr)
+assert done.returncode == 0 and 'PASS a close right after' in done.stdout, ('close at once', done.stdout[-600:], done.stderr[-1500:])
+print(done.stdout.strip().splitlines()[-1])
 # Case 34: twenty cycles of start, SUBMIT, CLOSE and local stop through one lifetime; then the mutations. A restart the thermal
 # readings do not admit is refused and leaves the NPU stopped; an interrupt or a startup that does not restart fails the lifetime
 # with its record.
