@@ -1114,6 +1114,38 @@ static void test_link_loss_frees_connections(void)
     nframes = 0;
 }
 
+/* Bytes written just before the close, with no pass between, are sent before the end of the stream. */
+static void test_close_sends_last_bytes(void)
+{
+    struct net_env env = {.alloc = xalloc, .release = xfree, .secret = {13}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 16384};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    net_pass(net, 0);
+    arp_reply(1000);
+    net_pass(net, 1000);
+    struct net_sock_opts so = {.tx_size = 4096, .rx_size = 4096};
+    struct ss_sock a;
+    nframes = 0;
+    struct net_sock *s = net_tcp_connect(net, GW, 80, &so, 2000);
+    attach(&a, s);
+    net_pass(net, 2000);
+    syn_ack(0, 3000);
+    net_pass(net, 3000);
+    nframes = 0;
+    CHECK(ss_sock_send(&a, "last words", 10) == 10);
+    net_sock_close(s);
+    net_pass(net, 4000);
+    bool sent = false;
+    for (unsigned i = 0; i < nframes; i++)
+        sent |= frame_len[i] >= 64 && !memcmp(frames[i] + frame_len[i] - 10, "last words", 10);
+    CHECK(sent);
+    nframes = 0;
+    net_destroy(net);
+}
+
 static void test_link_loss_and_recovery(void)
 {
     struct memory_budget memory = {.limit = SIZE_MAX};
@@ -1521,6 +1553,7 @@ int main(void)
     test_first_dns_after_lease();
     test_link_loss_and_recovery();
     test_link_loss_frees_connections();
+    test_close_sends_last_bytes();
     test_mdns();
     if (failures) {
         printf("FAIL: %d\n", failures);

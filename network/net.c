@@ -1020,6 +1020,8 @@ void net_udp_connect(struct net_sock *s, uint32_t addr, uint16_t port)
 static void close_tcp_socket(struct net_sock *s)
 {
     s->app_closed = true;
+    if (s->mapped)
+        sock_take(s); /* What the application wrote since the last pass goes before the FIN. */
     if (s->c) {
         if (!s->shutdown_sent)
             stcp_shutdown(s->c);
