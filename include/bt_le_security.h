@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #ifndef SUNSTONE_BT_LE_SECURITY_H
 #define SUNSTONE_BT_LE_SECURITY_H
+#include <stdatomic.h>
 #include "bt_le.h"
 #include "sunstone_ble.h"
 
@@ -13,6 +14,7 @@ struct bt_le_security {
     const struct ss_ble *app;
     int (*publish)(unsigned link, const struct bt_le_security_event *);
     unsigned generation, next_token, key_owner, ecc_failed, progress;
+    atomic_uint refuse;   /* written by the application's task (ss_ble_pairable) */
     struct { uint64_t tag; unsigned kind, opcode, link, generation; } command;
     struct { uint64_t deadline; unsigned kind, link, generation; } ecc;
 };

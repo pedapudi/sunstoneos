@@ -671,6 +671,7 @@ void bt_le_security_step(struct bt_le_security *host, unsigned link, uint64_t no
                                                         memory_order_acquire))
                 secure_start(host, link, (p[1] & 0x04u) ? SS_BLE_AUTHENTICATED : SS_BLE_ENCRYPTED, now);
         } else if (!incoming && sec->restore == RESTORE_NONE) {
+            sec->smp.config.refuse = atomic_load_explicit(&host->refuse, memory_order_acquire) != 0;
             bt_smp_input(&sec->smp, p, length, now);
             unsigned idle = 0;
             if (bt_smp_active(&sec->smp))

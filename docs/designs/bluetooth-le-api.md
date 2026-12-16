@@ -266,7 +266,10 @@ at a time and serializes advertising, scanning and initiation.
 per-link Client Characteristic Configuration (CCC) storage to `ss_ble`.
 Table order assigns 16-bit handles starting at one. Services declare group
 ranges, characteristic declarations point to the next value handle, and
-notify or indicate characteristics have a CCC descriptor. A peripheral
+notify or indicate characteristics have a CCC descriptor. Other descriptors
+follow the value they describe and hold a stored value that peers only read,
+as the Report Reference of a HID report does (HID over GATT Profile 1.1
+§3.1). A peripheral
 declares a Generic Access service with its device name and appearance
 (Vol 3 Part C §12, Part F §3.2, Part G §§3.1–3.3). The radio owner responds
 to discovery, reads and writes on the fixed ATT bearer, using the negotiated
@@ -309,7 +312,11 @@ a fresh local public key.
 `ss_ble_secure(link, level)` requests encryption or authenticated encryption.
 The central starts pairing or uses a sufficient stored long-term key (LTK).
 The peripheral sends a Security Request so the central can make that choice.
-Secure declarations also accept peer-initiated pairing. The declared IO
+Secure declarations also accept peer-initiated pairing. A peripheral stops
+accepting it with `ss_ble_pairable(0)`: a Pairing Request is then answered
+with Pairing Not Supported before any key is made, while a peer with a stored
+key still encrypts. A device without a display uses it to pair only while its
+user has opened a pairing window. The declared IO
 capability and the pairing exchange select Just Works, Numeric Comparison or
 Passkey Entry. The application gets the six-digit value in `PASSKEY_DISPLAY`
 or `NUMERIC_COMPARE`. It responds to `PASSKEY_REQUEST` and `NUMERIC_COMPARE`

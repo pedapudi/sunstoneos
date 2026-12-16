@@ -912,6 +912,56 @@ static void gatt_server(void)
     puts("GATT server: mixed UUID discovery, MTU-limited reads and offsets, write actions, CCC, and deferred access.");
 }
 
+/* Two HID reports of one UUID, told apart by their Report Reference descriptors. */
+static void gatt_descriptors(void)
+{
+    uint8_t report[2][8] = {{0}}, reference[2][2] = {{0, 1}, {0, 2}}, ccc[8] = {0};
+    uint16_t length[2] = {8, 1}, two = 2;
+    struct ss_ble_attribute table[] = {
+        {.kind = SS_BLE_PRIMARY, .uuid_length = 2, .uuid = {0x12, 0x18}},
+        {.kind = SS_BLE_CHARACTERISTIC},
+        {.kind = SS_BLE_VALUE, .uuid_length = 2, .uuid = {0x4d, 0x2a}, .properties = SS_BLE_PROP_READ | SS_BLE_PROP_NOTIFY,
+         .capacity = 8, .length = &length[0], .data = report[0]},
+        {.kind = SS_BLE_CCC},
+        {.kind = SS_BLE_DESCRIPTOR, .uuid_length = 2, .uuid = {0x08, 0x29}, .read_security = SS_BLE_ENCRYPTED,
+         .capacity = 2, .length = &two, .data = reference[0]},
+        {.kind = SS_BLE_CHARACTERISTIC},
+        {.kind = SS_BLE_VALUE, .uuid_length = 2, .uuid = {0x4d, 0x2a}, .properties = SS_BLE_PROP_READ | SS_BLE_PROP_WRITE,
+         .capacity = 1, .length = &length[1], .data = report[1]},
+        {.kind = SS_BLE_DESCRIPTOR, .uuid_length = 2, .uuid = {0x08, 0x29}, .capacity = 2, .length = &two, .data = reference[1]},
+    };
+    const unsigned count = sizeof(table) / sizeof(table[0]);
+    assert(bt_gatts_validate(table, count));
+    struct bt_gatts_result r;
+#define SERVER(security, ...) do { \
+        const uint8_t pdu[] = {__VA_ARGS__}; \
+        bt_gatts_request(table, count, ccc, 23, security, pdu, sizeof(pdu), &r); \
+    } while (0)
+#define EXPECT(...) do { \
+        const uint8_t expected[] = {__VA_ARGS__}; \
+        server_response(&r, expected, sizeof(expected)); \
+    } while (0)
+    SERVER(SS_BLE_OPEN, 0x04, 4, 0, 5, 0);
+    EXPECT(0x05, 1, 4, 0, 0x02, 0x29, 5, 0, 0x08, 0x29);
+    SERVER(SS_BLE_OPEN, 0x0a, 8, 0);
+    EXPECT(0x0b, 0, 2);
+    SERVER(SS_BLE_OPEN, 0x0a, 5, 0);
+    EXPECT(0x01, 0x0a, 5, 0, 0x0f);
+    SERVER(SS_BLE_ENCRYPTED, 0x08, 1, 0, 8, 0, 0x08, 0x29);
+    EXPECT(0x09, 4, 5, 0, 0, 1, 8, 0, 0, 2);
+    SERVER(SS_BLE_ENCRYPTED, 0x12, 8, 0, 1, 1);
+    EXPECT(0x01, 0x12, 8, 0, 0x03);
+#undef EXPECT
+#undef SERVER
+    struct ss_ble_attribute moved = table[7];
+    table[7].length = NULL;
+    assert(!bt_gatts_validate(table, count));
+    table[7] = moved;
+    table[1] = moved;                                    /* a descriptor of a service */
+    assert(!bt_gatts_validate(table, count));
+    puts("GATT descriptors: discovery beside the CCC, reads with their security, no writes, and placement after a value.");
+}
+
 /* The host's duplicate filter: each address and address type once, a full table reports -1 and records nothing. */
 static void unique(void)
 {
@@ -964,6 +1014,7 @@ int main(void)
     security_store();
     gatt();
     gatt_server();
+    gatt_descriptors();
     unique();
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     measures();

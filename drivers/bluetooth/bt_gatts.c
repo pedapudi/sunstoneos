@@ -111,6 +111,12 @@ int bt_gatts_validate(const struct ss_ble_attribute *attrs, unsigned count)
             if (!i || attrs[i - 1].kind != SS_BLE_VALUE || !ccc_mask(&attrs[i - 1]))
                 return 0;
             break;
+        case SS_BLE_DESCRIPTOR:
+            if (!i || (attrs[i - 1].kind != SS_BLE_VALUE && attrs[i - 1].kind != SS_BLE_CCC &&
+                       attrs[i - 1].kind != SS_BLE_DESCRIPTOR) || !supported_uuid(a) || a->properties || a->deferred ||
+                a->capacity > SS_BLE_VALUE_MAX || !a->length || *a->length > a->capacity || (a->capacity && !a->data))
+                return 0;
+            break;
         default:
             return 0;
         }
@@ -129,7 +135,7 @@ static unsigned read_error(const struct ss_ble_attribute *a, unsigned security)
 {
     if (a->kind == SS_BLE_VALUE && !(a->properties & SS_BLE_PROP_READ))
         return READ_NOT_PERMITTED;
-    if (a->kind != SS_BLE_CCC && a->kind != SS_BLE_VALUE)
+    if (a->kind != SS_BLE_CCC && a->kind != SS_BLE_VALUE && a->kind != SS_BLE_DESCRIPTOR)
         return 0;
     return security_error(a->read_security, security);
 }

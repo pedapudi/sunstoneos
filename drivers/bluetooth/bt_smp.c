@@ -200,6 +200,10 @@ static void features_received(struct bt_smp *s, const uint8_t *p)
     uint8_t *local = s->config.peripheral ? s->response : s->request;
     uint8_t *remote = s->config.peripheral ? s->request : s->response;
     memcpy(remote, p, sizeof(s->request));
+    if (s->config.peripheral && s->config.refuse) {
+        failed(s, PAIRING_UNSUPPORTED, 1);
+        return;
+    }
     if (s->config.peripheral)
         feature_message(s, local, PAIR_RESPONSE);
     if (!(remote[AUTH_REQUIREMENT] & AUTH_SC)) {

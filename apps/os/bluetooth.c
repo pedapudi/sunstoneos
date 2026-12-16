@@ -2017,6 +2017,12 @@ int ss_ble_security_reply(unsigned i,uint32_t token,int accept,uint32_t passkey)
     if(r==1)wake_owner();
     return r;
 }
+int ss_ble_pairable(int accept)
+{
+    if(ble_ready()!=1||!ble_config->security)return -1;
+    atomic_store_explicit(&ble.security.refuse,!accept,memory_order_release);
+    return 1;
+}
 /* The single SDK caller owns the table between links. A new request publishes
  * the caller's writes to the radio owner through the link or advertising mailbox. */
 static int bonds_idle(void)

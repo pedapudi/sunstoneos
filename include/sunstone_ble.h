@@ -130,7 +130,8 @@ struct ss_ble_advertising {
 int ss_ble_advertise(const struct ss_ble_advertising *advertising);
 int ss_ble_advertise_stop(void);
 
-enum ss_ble_attribute_kind { SS_BLE_PRIMARY = 1, SS_BLE_CHARACTERISTIC, SS_BLE_VALUE, SS_BLE_CCC };
+enum ss_ble_attribute_kind { SS_BLE_PRIMARY = 1, SS_BLE_CHARACTERISTIC, SS_BLE_VALUE, SS_BLE_CCC,
+                             SS_BLE_DESCRIPTOR };
 enum ss_ble_security_level { SS_BLE_OPEN, SS_BLE_ENCRYPTED, SS_BLE_AUTHENTICATED };
 enum ss_ble_io {
     SS_BLE_DISPLAY_ONLY, SS_BLE_DISPLAY_YES_NO, SS_BLE_KEYBOARD_ONLY,
@@ -152,6 +153,10 @@ struct ss_ble_bond_record {
  * Completion is ENCRYPTED, or DISCONNECTED if the link closes in flight. */
 int ss_ble_secure(unsigned link, enum ss_ble_security_level level);
 int ss_ble_security_reply(unsigned link, uint32_t token, int accept, uint32_t passkey);
+/* Whether a peripheral accepts a peer's Pairing Request, as it does until told otherwise. A peer that is refused receives
+ * Pairing Not Supported before any key is made, and the link's ENCRYPTED event has status 0x05. A stored key still
+ * encrypts. It applies to the next request on every link. Returns 1, or -1 before the controller is ready. */
+int ss_ble_pairable(int accept);
 /* Manage cached keys before connecting or advertising. Import returns 1 for an applied record,
  * 0 when the declared table is full, or -1 for invalid input or state. */
 int ss_ble_bonds_clear(void);
@@ -172,6 +177,8 @@ enum ss_ble_properties {
 /* Handles are table indices plus one. A characteristic declaration immediately precedes its value.
  * A value with notify or indicate immediately precedes its CCC. Supply a GAP primary service for
  * a peripheral. UUIDs on primary and value entries are 2 or 16 octets in ATT byte order.
+ * Descriptors follow the value they describe, after its CCC: a UUID, a read_security and a stored value that peers read and
+ * none writes, such as the Report Reference (0x2908) of a HID report.
  * A stored value has capacity bytes at data and a mutable length initialized by the application.
  * The service owns data and length after startup. A deferred value has no data or length. */
 struct ss_ble_attribute {

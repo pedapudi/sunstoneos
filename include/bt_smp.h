@@ -8,9 +8,10 @@
 /* SMP uses the connection addresses from the air, each encoded as its address type
  * (0 public, 1 random) and six little-endian bytes. IO uses the Core 5.4 Vol 3 Part H
  * 3.5.1 capability values. An optional local IRK belongs to the application for the
- * lifetime of this connection. Supply it only with a public or static identity. */
+ * lifetime of this connection. Supply it only with a public or static identity. With refuse
+ * set when a peripheral receives a Pairing Request, it answers Pairing Not Supported. */
 struct bt_smp_config {
-    uint8_t local[7], peer[7], peripheral, io, bonding;
+    uint8_t local[7], peer[7], peripheral, io, bonding, refuse;
     const uint8_t *local_irk;
 };
 

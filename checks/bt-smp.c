@@ -296,6 +296,17 @@ static void flows(void)
     link_init(&p, NO_IO, NO_IO, 1, 0, 0);
     run(&p, CENTRAL, 2);
     reject(&p, 0x03);
+
+    /* A peripheral that refuses pairing answers a request, its own Security Request's too, before any key is made. */
+    for (unsigned starter = CENTRAL; starter <= PERIPHERAL; ++starter) {
+        p = (struct pair){0};
+        link_init(&p, NO_IO, NO_IO, 1, 0, 0);
+        p.peers[PERIPHERAL].smp.config.refuse = 1;
+        run(&p, starter, 1);
+        reject(&p, 0x05);
+        assert(p.peers[PERIPHERAL].pdus[P_FAILED] == 1 && !p.peers[PERIPHERAL].pdus[P_PUBLIC] && !p.peers[CENTRAL].pdus[P_PUBLIC]);
+        assert(bt_smp_can_restore(&p.peers[PERIPHERAL].smp));
+    }
 }
 
 static void invalid_input(void)
