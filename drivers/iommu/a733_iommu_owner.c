@@ -361,10 +361,11 @@ int a733_iommu_owner_detach(struct a733_iommu_owner *o, uint16_t masters)
     o->attached &= (uint16_t)~masters; o->translated &= (uint16_t)~masters;
     /* The vendor's detach changes no register; returning a drained master to bypass is the owner's. */
     if(o->attached) return 1;
-    /* The last master: flush every master this lifetime touched, disable both banks, then release the tables and the
-     * clock lease. The vendor has no disable path (its suspend gates the clocks). A bank that does not read back
+    /* The last masters: flush them and USB, disable both banks, then release the tables and the clock lease. A master
+     * detached earlier may have lost its power since; its micro-TLB was flushed by its unmaps, and is again before it
+     * next translates. The vendor has no disable path (its suspend gates the clocks). A bank that does not read back
      * disabled keeps its tables and the lease, since it may still walk them. */
-    if(flush(o, o->touched) != 1 || both(o, ENABLE, 0) != 1) return -1;
+    if(flush(o, (uint16_t)(masters | A733_IOMMU_OWNER_BYPASSED)) != 1 || both(o, ENABLE, 0) != 1) return -1;
     o->touched = 0;
     release_tables(o);
     if(SS_STACK_CALL(a733_iommu_owner_ops.clock, o->ops.clock)(o->context, 0) != 1) return fail(o, STEP_CLOCK, 0);

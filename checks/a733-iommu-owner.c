@@ -17,7 +17,8 @@
  *    clock lease;
  *  9 a register that reads back a different value faults the owner with the readback step, the offset and the value
  *    read; the detach then disables both banks and releases every table and the clock lease;
- * 10 the last detach flushes every master the lifetime touched, including one detached earlier (case 8);
+ * 10 the last detach flushes the masters it detaches and USB, and touches no register of one detached earlier, whose
+ *    power domain may be off (case 8);
  * 11 a detach scans the master's fault words before it bypasses the master (case 8);
  * 12 a later attach that fails among its masters' micro writes leaves them attached, so one detach of every master
  *    bypasses them all, flushes them, disables both banks and releases every table and the clock lease;
@@ -472,8 +473,8 @@ int main(void)
     CHECK(a733_iommu_owner_detach(&o, 1u << 10) == -1);
     mark = traced;
     CHECK(a733_iommu_owner_detach(&o, (1u << 6) | (1u << 7)) == 1);
-    /* 10: the last detach's flush names master 10, detached earlier, beside 6, 7 and USB. */
-    CHECK(wrote(0x10c00 + 0x18, mark) && wrote(0x10400 + 0x18, mark) && wrote(0x10600 + 0x18, mark) &&
+    /* 10: the last detach's flush names 6, 7 and USB, not master 10, detached earlier. */
+    CHECK(!wrote(0x10c00 + 0x18, mark) && wrote(0x10400 + 0x18, mark) && wrote(0x10600 + 0x18, mark) &&
           wrote(0x418, mark));
     CHECK(regs[0x14 / 4] == 0 && regs[0x10014 / 4] == 0 && !clock_held && o.state == A733_IOMMU_OWNER_IDLE);
     CHECK(regs[0x404 / 4] == 1 && regs[(0x10400 + 4) / 4] == 1 && regs[(0x10600 + 4) / 4] == 1);

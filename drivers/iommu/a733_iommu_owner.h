@@ -54,8 +54,7 @@ struct a733_iommu_owner {
     uint32_t *directory;
     uint64_t directory_physical;
     uint16_t attached, translated;             /* master bits */
-    uint16_t touched;                          /* masters whose micro registers this lifetime wrote; the last detach
-                                                * flushes them all */
+    uint16_t touched;                          /* masters whose micro registers this lifetime wrote */
     enum a733_iommu_owner_state state;
     unsigned tables, entries;                  /* second-level tables allocated, leaf entries present */
     uint32_t fault_step, fault_word;           /* the first failure: step and the register offset or word */
@@ -82,7 +81,7 @@ int a733_iommu_owner_map(struct a733_iommu_owner *, uint16_t masters, const stru
  * The caller can have detached those masters, whose micro registers are still accessible. */
 int a733_iommu_owner_unmap(struct a733_iommu_owner *, uint16_t masters, const struct a733_iommu_span *, unsigned count);
 /* Detach drained masters: each master's fault words are scanned into faults[master], then it is bypassed again. After
- * the last one, both banks are flushed with every master this lifetime touched, and disabled, the tables are released
+ * the last one, both banks and the masters it detaches are flushed, the banks are disabled, the tables are released
  * and the clock lease is given back. Detach also runs after a fault, so the quiesce path can still disable the
  * banks. A bank that does not read back disabled keeps its tables and the lease. 1 done, -1 failed. */
 int a733_iommu_owner_detach(struct a733_iommu_owner *, uint16_t masters);
