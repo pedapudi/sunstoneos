@@ -34,7 +34,7 @@ CHECK_INPUTS = ['apps/os/video_encode.c', 'checks/os-venc-service.c', 'drivers/v
                 'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c',
                 'checks/result_cache.py']
 CASES = ['open-close', 'close-mask-busy', 'close-mask-enabled', 'open-deadline', 'quiesce-open', 'h264-stream',
-         'h264-capacity', 'jpeg-stream', 'jpeg-alias', 'queue', 'queue-memory', 'deadline', 'hang', 'quiesce',
+         'h264-capacity', 'h264-memory', 'jpeg-stream', 'jpeg-alias', 'queue', 'queue-memory', 'deadline', 'hang', 'quiesce',
          'quiesce-active', 'quiesce-fault', 'jpeg-padding', 'h264-padding', 'late-owner', 'submit-fault']
 UNITS = ['checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
          'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_jpeg_encode_tables.c',

@@ -814,7 +814,9 @@ static int h264_scratch(const struct a733_h264_encode_sizes *z,uint32_t picture_
         const uint32_t mapped=(need[i]+4095u)&~4095u;
         const uint64_t bytes=(uint64_t)mapped+2u*VE_GUARD;
         uint8_t *a=os_owner_memory_below(bytes,4096,i?OS_MEMORY_DEVICE:OS_MEMORY_CACHED,A733_IOMMU_PHYSICAL_LIMIT);
-        if(!a||!map_extent(&ve.h264.scratch[i],a+VE_GUARD,mapped,need[i]))return (int)(0x10u+i);
+        if(!a)return (int)(0x10u+i);
+        ve.h264.scratch[i].cpu=a+VE_GUARD; /* refuse_scratch returns it */
+        if(!map_extent(&ve.h264.scratch[i],a+VE_GUARD,mapped,need[i]))return (int)(0x10u+i);
     }
     /* The ledger zeroed the ring through the cache: no dirty line of it may be written back over the device's data. */
     if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)ve.h264.scratch[0].cpu,ve.h264.scratch[0].mapped))return 0x30;
@@ -823,8 +825,11 @@ static int h264_scratch(const struct a733_h264_encode_sizes *z,uint32_t picture_
 static int refuse_scratch(unsigned step)
 {
     int released=1;
-    for(unsigned i=0;i<8;++i)
-        if(os_iommu_release(&ve.h264.scratch[i].range)!=1)released=0;
+    for(unsigned i=0;i<8;++i){
+        struct ve_buffer *b=&ve.h264.scratch[i];
+        if(os_iommu_release(&b->range)!=1||(b->cpu&&!os_owner_private_memory_release(b->cpu-VE_GUARD)))released=0;
+        else b->cpu=NULL;
+    }
     return released?refuse(VE_STEP_ENCODE_MEMORY,step):fail(VE_STEP_ENCODE_MEMORY,step);
 }
 /* The slice header's first bytes, written by the CPU ahead of the device's entropy data. */
@@ -1006,7 +1011,8 @@ static void h264_publish(struct ve_slot *f,unsigned seq,uint64_t finish_from)
     RECORD(encode_record();)
 }
 /* One picture, from its preparation to its answer: 1 to go on, 0 when the service faulted. The device encodes it alone: the
- * ring is copied out before the next picture starts. */
+ * ring is copied out before the next picture starts. A picture the caller does not get ends its sequence: the next one is an
+ * IDR, because a predicted picture would refer to the missing one. */
 static int h264_one(uint64_t n)
 {
     struct ve_slot *f=load_work(n);
@@ -1014,13 +1020,14 @@ static int h264_one(uint64_t n)
     if(!f->prepared)(void)h264_prepare(f,n);
     if(f->prepared!=1){f->done.sequence=n;frame_done(n,-1);return 1;}
     if(h264_start(f)!=1){
-        if(atomic_load(&ve.dev.phase)==OS_DEVICE_OPEN){frame_done(n,-1);return 1;}
+        if(atomic_load(&ve.dev.phase)==OS_DEVICE_OPEN){ve.h264.started=0;frame_done(n,-1);return 1;}
         fail_rest();return 0;
     }
     if(frame_wait(f)!=1){fail_rest();return 0;}
     const uint64_t finish_from=ss_counter_ticks();
     if(h264_finish(f)!=1){fail_rest();return 0;}
     h264_publish(f,n,finish_from);
+    if(f->result!=1)ve.h264.started=0;
     frame_done(n,f->result);
     return 1;
 }

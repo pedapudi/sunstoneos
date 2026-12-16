@@ -77,7 +77,8 @@ struct ss_video_encode_job {
  * application that does not need the digest should not pay. */
 #define SS_VIDEO_ENCODE_HASH 1u
 /* H.264: the picture starts a new coded sequence (an IDR picture, with the sequence and picture parameter sets ahead of it). The
- * first picture of a stream always does, and the owner starts one itself after every 29 predicted pictures, which the answer
+ * first picture of a stream always does, and the owner starts one itself after every 29 predicted pictures and after a picture
+ * that was coded but answered -1 (too large for its output, or late), which the answer
  * reports. Every other picture is predicted from the one before. */
 #define SS_VIDEO_ENCODE_KEY 2u
 /* The answer to an encode: the compressed size, the SHA-256 of the written file (zero unless the job asked for it), the encoder's status word at

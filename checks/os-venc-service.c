@@ -13,6 +13,7 @@
  *  h264-stream    an H.264 stream of 9 pictures on one open, the queue kept full: answers in submission order with each picture's
  *                 own marked payload, the first and the requested pictures IDR with the parameter sets, the 29-picture sequence
  *                 limit; then the refusals (an odd side, a size below the minimum, another size, a quality, an output too small, the other codec).
+ *  h264-memory    a stream whose buffers cannot all be mapped gives them back and starts with the next picture; a far deadline.
  *  jpeg-stream    the same for JPEG pictures of two sizes, then an H.264 picture is refused at submit.
  *  hang           the completion interrupt of the second H.264 picture never comes: that picture and every one queued after it fail, the
  *                 service is FAULT, a submit is refused, and the application's close runs the binding's close once, faulted, and answers -1.
@@ -77,7 +78,8 @@ int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32
 void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
-uint64_t sunstone_deadline_counter(uint64_t until){return until*24u;}
+/* As runtime/deadline.c: 0 for a time that the counter cannot express. */
+uint64_t sunstone_deadline_counter(uint64_t until){return until>UINT64_MAX/24u?0:until*24u;}
 int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=host_time_us()+1;return 1;}
 static int pmic_now(void *c,uint64_t *t){(void)c;*t=host_time_us()+1;return 1;}
 int a733_platform_lock_enter(struct a733_platform_locks *l,enum a733_platform_lock w,uint64_t d){(void)l;(void)w;(void)d;return 1;}
@@ -138,11 +140,13 @@ int gicv3_spi_masked(const struct gicv3_spi *g)
 }
 int gicv3_spi_rearm(const struct gicv3_spi *g){(void)g;return 1;}
 /* The IOMMU owner: device addresses are handed out in order; spans are kept so the device model can read the pictures. */
+static unsigned iova_failure; /* the n-th reservation from now fails */
 static struct a733_iommu_span spans[16];static unsigned span_count;static uint64_t next_iova=0x10000000;
 int os_iommu_iova(uint64_t bytes,uint64_t align,uint64_t *iova,struct os_iommu_iova *range,uint16_t masters,uint64_t guard)
 {
     assert(masters==A733_VIDEO_ENC_MASTERS);
     (void)range;
+    if(iova_failure&&!--iova_failure)return 0;
     *iova=(next_iova+guard+align-1)&~(align-1);
     next_iova=*iova+bytes+guard;
     return 1;
@@ -152,9 +156,14 @@ int os_iommu_attach(uint16_t m,const struct a733_iommu_span *s,unsigned n){asser
 int os_iommu_detach(uint16_t m){assert(m==A733_VIDEO_ENC_MASTERS);detached=1;span_count=0;return 1;}
 int os_iommu_scan(unsigned m,struct a733_iommu_owner_fault *f){assert(m==3);memset(f,0,sizeof *f);return iommu_scan_result;}
 static uint8_t *translate(uint64_t iova){for(unsigned i=0;i<span_count;++i)if(iova>=spans[i].iova&&iova<spans[i].iova+spans[i].bytes)return (uint8_t *)spans[i].physical+(iova-spans[i].iova);return NULL;}
+static struct {void *base;size_t bytes;} owned[16];static unsigned owned_count;
 /* Memory below the device's physical reach: anonymous pages in the low 2 GiB. */
 void *os_owner_memory_below(uint64_t bytes,uint64_t align,unsigned attributes,uint64_t limit){(void)align;(void)attributes;(void)limit;
-    void *p=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);return p==MAP_FAILED?NULL:p;}
+    void *p=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);if(p==MAP_FAILED)return NULL;
+    for(unsigned i=0;i<16;++i)if(!owned[i].base){owned[i].base=p;owned[i].bytes=bytes;++owned_count;return p;}
+    abort();}
+int os_owner_private_memory_release(void *p)
+{for(unsigned i=0;i<16;++i)if(p&&owned[i].base==p){owned[i].base=NULL;--owned_count;return munmap(p,owned[i].bytes)==0;}return 0;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){return os_owner_memory_below(bytes,align,attributes,0);}
 static size_t queue_bytes;
 static int fail_queue_alloc;
@@ -454,10 +463,26 @@ static void test(void *arg){
          CHECK(q==-1);uint32_t step,value;CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_SMALL);}
         {struct ss_video_encode_job j=job(15,640,480,SS_VIDEO_CODEC_JPEG,0);CHECK(ss_video_encode_submit(&j)==-1);
          uint32_t step,value;CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_PARAMS&&(value>>12)==0xc0dec000u>>12);}
-        /* A valid picture after the refusals is still encoded, as a predicted picture of the sequence. */
+        /* The last refusal lost a coded picture that a predicted one would refer to: the next picture is an IDR. */
         fill(16,640,480,77);{struct ss_video_encode_job j=job(16,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==1);
-         struct ss_video_encode_done d;int q;do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);CHECK(q==1&&!(d.flags&1));}
+         struct ss_video_encode_done d;int q;do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);CHECK(q==1&&(d.flags&SS_VIDEO_ENCODE_DONE_KEY));}
         CHECK(app_call(ss_video_encode_close)==1&&model_closes==1&&detached);
+    }else if(!strcmp(name,"h264-memory")){
+        /* The fourth of the stream's buffers gets no device address (the input's reservation is the first): the picture is
+         * refused, every buffer goes back, and the next picture starts the stream. A deadline beyond what the counter can
+         * express is no deadline. */
+        fill(0,640,480,10);
+        const struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_H264,0);
+        struct ss_video_encode_done d;int q;
+        const unsigned before=owned_count;
+        for(unsigned k=0;k<2;++k){
+            iova_failure=k?0:5;
+            CHECK(ss_video_encode_submit_until(&j,UINT64_MAX)==1);
+            do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+            CHECK(q==(k?1:-1)&&owned_count==before+(k?8u:0u));
+        }
+        CHECK(d.flags&SS_VIDEO_ENCODE_DONE_KEY);
+        CHECK(app_call(ss_video_encode_close)==1);
     }else if(!strcmp(name,"h264-capacity")){
         h264_payload=2*SLOT_OUT+4096u;
         struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_H264,0);
