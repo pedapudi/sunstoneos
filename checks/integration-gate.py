@@ -525,10 +525,10 @@ def plan(value=None, changed=None, index=None):
         catalogue = self.sandbox / 'build/npu-board/session-artifacts.json'
         catalogue.parent.mkdir(parents=True, exist_ok=True)
         catalogue.write_text('{}\n')
-        # A root commit selects its tracked hook fixture; later defaults use the
-        # latest first-parent change instead of treating every full check as changed.
+        # Without a scope of its own a full run takes every tracked file, whatever the latest commit changed.
         for label, changed, expected, explicit in (('root', None, True, False),
-                                                  ('driver', 'drivers/ordinary.c', False, False),
+                                                  ('driver', 'drivers/ordinary.c', True, False),
+                                                  ('driver-range', 'drivers/other.c', False, True),
                                                   ('harness', 'checks/harness.py', True, True)):
             with self.subTest(case=label):
                 if changed:
@@ -542,8 +542,8 @@ def plan(value=None, changed=None, index=None):
                 self.assertEqual(len(runs), 8 + int(expected))
                 scope = json.loads((self.sandbox / 'build' / ('gate-' + label) / 'hook-scope.json').read_text())
                 self.assertEqual(scope['selected'], expected)
-                if label == 'root':
-                    self.assertEqual(scope['basis'], 'all tracked files at the root commit')
+                if not explicit:
+                    self.assertEqual(scope['basis'], 'all tracked files')
                 else:
                     self.assertEqual(scope['plan']['range'], 'HEAD^..HEAD')
 

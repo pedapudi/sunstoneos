@@ -427,13 +427,9 @@ def main(argv=None):
                 scope_range, scope_paths = args.affected, args.changed
                 basis = 'explicit range or paths'
                 if not (scope_range or scope_paths):
-                    commit = subprocess.check_output(['git', 'cat-file', '-p', 'HEAD'], cwd=source)
-                    if any(line.startswith(b'parent ') for line in commit.split(b'\n\n', 1)[0].splitlines()):
-                        scope_range, basis = 'HEAD^..HEAD', 'latest first-parent change'
-                    else:
-                        tracked = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', '-z', 'HEAD'], cwd=source)
-                        scope_paths = [os.fsdecode(path) for path in tracked.split(b'\0') if path]
-                        basis = 'all tracked files at the root commit'
+                    tracked = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', '-z', 'HEAD'], cwd=source)
+                    scope_paths = [os.fsdecode(path) for path in tracked.split(b'\0') if path]
+                    basis = 'all tracked files'
                 scope = selector.plan(scope_range, scope_paths, index=index)
                 selected = any(check['check'] == 'pre-push-hook.py' for check in scope['checks'])
                 indexed = [check for check in indexed if check['check'] != 'pre-push-hook.py' or selected]

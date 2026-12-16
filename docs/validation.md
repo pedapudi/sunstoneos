@@ -73,8 +73,8 @@ links every service), all gate checks with the image recipes they name, and ever
 pure-host check once.
 The hook fixture remains conditional. Use `--full --affected BASE..HEAD` or
 `--full --changed PATH...` to name its input scope; ordinary full checks still
-run. Without an explicit scope, the gate uses the latest first-parent commit
-change. A root commit uses all its tracked paths. `hook-scope.json` records the inputs and decision.
+run. Without an explicit scope, the gate uses every tracked path, so each declared
+image check runs. `hook-scope.json` records the inputs and decision.
 The gate lists checks needing external inputs without claiming they ran.
 The optional GPU linear, mSBC, Cortex-A76 and CPU clock options are not
 variants of the gate; build them directly with `cfg.sh` when a change
