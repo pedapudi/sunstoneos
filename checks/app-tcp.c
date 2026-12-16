@@ -1,0 +1,174 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The application's TCP calls (apps/os/tcp.c) over the real socket rings (network/sockring.c), with this file as the
+ * network task: what each call returns, that a call returning 0 is followed by a notification when it can succeed, and
+ * that a connection's end is reported after its last byte. */
+#include <stddef.h>
+#include "FreeRTOS.h"
+#include "task.h"
+void *pvPortMalloc(size_t);
+void vPortFree(void *);
+uint32_t ulTaskNotifyTake(BaseType_t, TickType_t);
+#ifndef portMAX_DELAY
+#define portMAX_DELAY UINT32_MAX
+#endif
+#undef xTaskNotifyGive
+#define xTaskNotifyGive(task) notify_task(task)
+static int notify_task(TaskHandle_t);
+#include "../apps/os/tcp.c"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { RING = 16 };
+struct net_sock {
+    struct ss_shared shared;
+    struct ss_kernel kernel;
+    uint8_t tx[RING], rx[RING];
+    int closed;
+};
+static struct sunstone_net_call *posted;
+static struct net_sock listener, peer[2];
+static unsigned notified, queued, accepted, refuse, live;
+
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (TaskHandle_t)&notified; }
+static int notify_task(TaskHandle_t t) { assert(t == xTaskGetCurrentTaskHandle()); return (int)++notified; }
+static void notify(void) { ++notified; }
+static unsigned woken(void) { const unsigned n = notified; notified = 0; return n; }
+void *pvPortMalloc(size_t n) { ++live; return malloc(n); }
+void vPortFree(void *p) { if (p) --live; free(p); }
+
+int sunstone_net_call_post(struct sunstone_net_call *c)
+{
+    assert(c->task == xTaskGetCurrentTaskHandle() && !posted);
+    if (refuse) return 0;
+    atomic_store(&c->state, SUNSTONE_NET_CALL_POSTED);
+    posted = c;
+    return 1;
+}
+void sunstone_net_call_notify(struct net_sock *s) { (void)s; }
+
+static void give(struct sunstone_net_call *c, struct net_sock *s)
+{
+    ss_kernel_init(&s->kernel, &s->shared, s->tx, RING, s->rx, RING);
+    c->sock = s; c->shared = &s->shared; c->tx = s->tx; c->rx = s->rx; c->result = 1;
+}
+static void publish(struct net_sock *s) { if (ss_kernel_publish(&s->kernel)) notify(); }
+
+/* The network task performs the posted call. */
+static void serve(void)
+{
+    struct sunstone_net_call *c = posted;
+    assert(c);
+    posted = NULL;
+    if (c->op == SUNSTONE_NET_CALL_LISTEN) {
+        assert(c->port == 80 && c->backlog == 2 && c->ring_bytes == RING);
+        give(c, &listener);
+    } else if (c->op == SUNSTONE_NET_CALL_ACCEPT) {
+        assert(c->sock == &listener);
+        if (accepted < queued) give(c, &peer[accepted++]);
+    } else {
+        assert(c->op == SUNSTONE_NET_CALL_CLOSE && atomic_load(&c->sock->shared.app_request) == SS_REQ_SHUTDOWN);
+        c->sock->closed = 1;
+        c->result = 1;
+    }
+    atomic_store(&c->state, SUNSTONE_NET_CALL_DONE);
+    notify();
+}
+uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait)
+{
+    assert(clear == pdTRUE && wait == portMAX_DELAY);
+    if (!notified) serve();
+    assert(notified);
+    return woken();
+}
+
+static void arrive(void) { ++queued; ++listener.kernel.rx_prod; publish(&listener); }
+static void receive(struct net_sock *s, const char *text)
+{
+    ss_ring_write(s->rx, RING, s->kernel.rx_prod, text, strlen(text));
+    s->kernel.rx_prod += strlen(text);
+    publish(s);
+}
+static void sent(struct net_sock *s, const char *text)
+{
+    char out[RING + 1] = {0};
+    assert(ss_kernel_read(&s->kernel) && s->kernel.tx_seen - s->kernel.tx_cons == strlen(text));
+    ss_ring_read(s->tx, RING, s->kernel.tx_cons, out, strlen(text));
+    assert(!strcmp(out, text));
+    s->kernel.tx_cons += strlen(text);
+    publish(s);
+}
+
+int main(void)
+{
+    char data[32];
+    struct ss_tcp *one = NULL, *two = NULL;
+    assert(!ss_tcp_listen(0, 2, RING) && !ss_tcp_listen(80, 0, RING) && !ss_tcp_listen(80, 2, 0));
+    refuse = 1;
+    assert(!ss_tcp_listen(80, 2, RING) && !live);
+    refuse = 0;
+    struct ss_tcp *l = ss_tcp_listen(80, 2, RING);
+    /* Until the board has joined a network the listener has nothing. */
+    assert(l && ss_tcp_accept(l, &one) == 0 && !woken());
+    serve();
+    assert(woken() && ss_tcp_accept(l, &one) == 0 && !posted);
+
+    /* Two connections arrive at once: each takes one round trip to the network task. */
+    arrive(); arrive();
+    assert(woken() && ss_tcp_accept(l, &one) == 0 && posted);
+    assert(ss_tcp_accept(l, &one) == 0);
+    serve();
+    assert(woken() && ss_tcp_accept(l, &one) == 1 && one);
+    assert(ss_tcp_accept(l, &two) == 0 && posted);
+    serve();
+    assert(woken() && ss_tcp_accept(l, &two) == 1 && two && two != one);
+    assert(ss_tcp_accept(l, &two) == 0 && !posted && !woken());
+
+    /* Nothing yet, then bytes, then bytes with the end behind them. */
+    assert(ss_tcp_receive(one, data, sizeof(data)) == 0 && !woken());
+    receive(&peer[0], "GET /");
+    assert(woken() && ss_tcp_receive(one, data, 3) == 3 && !memcmp(data, "GET", 3));
+    assert(ss_tcp_receive(one, data, sizeof(data)) == 2 && !memcmp(data, " /", 2));
+    assert(ss_tcp_receive(one, data, sizeof(data)) == 0);
+    peer[0].kernel.status |= SS_ST_EOF;
+    receive(&peer[0], "last");
+    assert(woken() && ss_tcp_receive(one, data, sizeof(data)) == 4 && ss_tcp_receive(one, data, sizeof(data)) == -1);
+
+    /* A full buffer takes part of the bytes, then none until the peer has taken some. */
+    assert(ss_tcp_send(one, "0123456789abcdefXYZ", 19) == 16 && ss_tcp_send(one, "XYZ", 3) == 0 && !woken());
+    sent(&peer[0], "0123456789abcdef");
+    assert(woken() && ss_tcp_send(one, "XYZ", 3) == 3);
+
+    /* A connection that waits in both directions is notified for either. */
+    assert(ss_tcp_receive(two, data, sizeof(data)) == 0);
+    assert(ss_tcp_send(two, "0123456789abcdef", 16) == 16 && ss_tcp_send(two, "X", 1) == 0);
+    receive(&peer[1], "in");
+    assert(woken() && ss_tcp_receive(two, data, sizeof(data)) == 2 && ss_tcp_send(two, "X", 1) == 0);
+
+    /* Close sends what is queued, waits for the network task and leaves the notification it may have taken. */
+    ss_tcp_close(one);
+    assert(peer[0].closed && woken());
+    sent(&peer[0], "XYZ");
+    peer[1].kernel.status |= SS_ST_ERROR;
+    publish(&peer[1]);
+    assert(ss_tcp_receive(two, data, sizeof(data)) == -1 && ss_tcp_send(two, "X", 1) == -1);
+    refuse = 1; /* The radio has ended. */
+    ss_tcp_close(two);
+    refuse = 0;
+
+    /* A port that is taken. */
+    struct ss_tcp *busy = ss_tcp_listen(80, 2, RING);
+    posted->result = 0;
+    atomic_store(&posted->state, SUNSTONE_NET_CALL_DONE);
+    posted = NULL;
+    assert(ss_tcp_accept(busy, &one) == -1 && ss_tcp_accept(busy, &one) == -1);
+    vPortFree(busy);
+    listener.kernel.status |= SS_ST_ERROR;
+    publish(&listener);
+    assert(ss_tcp_accept(l, &one) == -1);
+    vPortFree(l);
+    assert(!live);
+    puts("Application TCP: accept, both directions, end after the last byte, close and refusals passed.");
+    return 0;
+}

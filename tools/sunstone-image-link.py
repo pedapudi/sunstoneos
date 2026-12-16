@@ -207,7 +207,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     kit = Path(__file__).resolve().parents[1] / 'include'
     header = ''.join((kit / name).read_text() for name in
                      ('sunstone_app.h', 'gpu_queue.h', 'gpu_render.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
-                      'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_rtc.h', 'sunstone_serial.h', 'sunstone_gpio.h', 'sunstone_pwm.h',
+                      'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_tcp.h', 'sunstone_rtc.h', 'sunstone_serial.h', 'sunstone_gpio.h', 'sunstone_pwm.h',
                       'sunstone_ble.h', 'sunstone_bonds.h', 'sunstone_hogp.h', 'sunstone_obs.h',
                       'sunstone_log.h', 'sunstone_time.h', 'sunstone_rt.h'))
     # As services arrive, read their public headers when present in the checkout.

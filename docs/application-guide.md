@@ -78,6 +78,43 @@ A few choices are stated by defining a constant that the image links:
   [sunstone_ble.h](../include/sunstone_ble.h) and
   [sunstone_classic.h](../include/sunstone_classic.h).
 
+### A TCP server
+
+[sunstone_tcp.h](../include/sunstone_tcp.h) serves TCP connections over Wi-Fi:
+listen, accept, receive, send and close. The first call starts the Wi-Fi
+station, which joins the network configured on the volume. One task, not the
+main task, owns the listener and its connections. A call that has nothing to
+give returns 0 and arranges a task notification, so the task sleeps between
+events and needs no polling interval. This task returns what it receives, one
+connection at a time:
+
+```c
+static void echo(void *unused)
+{
+    (void)unused;
+    struct ss_tcp *server = ss_tcp_listen(7, 4, 65536), *peer = NULL;
+    char data[512];
+    long have = 0, sent = 0;
+    if (!server) ss_fail(1);
+    for (;;) {
+        if (!peer) {
+            const int r = ss_tcp_accept(server, &peer);
+            if (r < 0) ss_fail(2);
+            if (!r) { (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
+            have = sent = 0;
+        }
+        long r = sent < have ? ss_tcp_send(peer, data + sent, (size_t)(have - sent))
+                             : ss_tcp_receive(peer, data, sizeof(data));
+        if (!r) { (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
+        if (r < 0) { ss_tcp_close(peer); peer = NULL; }
+        else if (sent < have) sent += r;
+        else { have = r; sent = 0; }
+    }
+}
+```
+
+There is no call yet for an outgoing connection.
+
 ## Inputs and outputs are files on the volume
 
 The storage service mounts one FAT32 volume before the application's main task

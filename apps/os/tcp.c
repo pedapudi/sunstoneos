@@ -1,0 +1,126 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The application's TCP server calls (include/sunstone_tcp.h). The network task opens, accepts and closes sockets on
+ * request (include/sunstone_net.h struct sunstone_net_call); the bytes move through the rings here, in the caller. */
+#include "sunstone_tcp.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "sunstone_net.h"
+#include "sockring.h"
+#include <sunstone_stack_callbacks.h>
+
+struct ss_tcp {
+    struct sunstone_net_call call;  /* a listener's LISTEN, then one ACCEPT after another; a connection's CLOSE */
+    struct ss_sock ring;
+    struct net_sock *sock;          /* NULL until LISTEN is done */
+    struct ss_tcp *next;            /* a listener's next connection, allocated before the network is asked for it */
+    int posted;
+    unsigned waits;                 /* SS_WAIT_*: what the last calls found none of */
+};
+
+static void kernel_call(void *ctx) { sunstone_net_call_notify(ctx); }
+
+static int post(struct ss_tcp *t, enum sunstone_net_call_op op)
+{
+    t->call.op = op;
+    t->call.task = xTaskGetCurrentTaskHandle();
+    t->call.sock = t->sock;
+    t->call.result = 0;
+    return t->posted = sunstone_net_call_post(&t->call);
+}
+
+static int pending(const struct ss_tcp *t)
+{
+    return t->posted && atomic_load_explicit(&t->call.state, memory_order_acquire) != SUNSTONE_NET_CALL_DONE;
+}
+
+static void attach(struct ss_tcp *t, const struct sunstone_net_call *c)
+{
+    t->sock = c->sock;
+    ss_sock_attach(&t->ring, c->shared, c->tx, c->rx, SS_STACK_BIND(ss_sock.kernel_call, kernel_call), c->sock);
+}
+
+struct ss_tcp *ss_tcp_listen(uint16_t port, unsigned backlog, uint32_t buffer_bytes)
+{
+    if (!port || !backlog || !buffer_bytes) return NULL;
+    struct ss_tcp *t = pvPortMalloc(sizeof(*t));
+    if (!t) return NULL;
+    *t = (struct ss_tcp){.call = {.port = port, .backlog = backlog, .ring_bytes = buffer_bytes}};
+    if (post(t, SUNSTONE_NET_CALL_LISTEN)) return t;
+    vPortFree(t);
+    return NULL;
+}
+
+int ss_tcp_accept(struct ss_tcp *listener, struct ss_tcp **connection)
+{
+    struct ss_tcp *t = listener;
+    if (pending(t)) return 0;
+    if (t->posted) {
+        t->posted = 0;
+        if (t->call.op == SUNSTONE_NET_CALL_LISTEN) {
+            if (t->call.result == 1) attach(t, &t->call);
+        } else if (t->call.result == 1) {
+            *connection = t->next;
+            t->next = NULL;
+            attach(*connection, &t->call);
+            ss_sock_rx_consume(&t->ring, 1);
+            return 1;
+        }
+    }
+    /* The listener's RX index counts the connections queued. */
+    if (!t->sock) return -1;
+    if (ss_sock_wait_prepare(&t->ring, SS_WAIT_RX)) return 0;
+    if (ss_sock_status(&t->ring) & SS_ST_ERROR) return -1;
+    if (!t->next) {
+        t->next = pvPortMalloc(sizeof(*t->next));
+        if (!t->next) return -1;
+        *t->next = (struct ss_tcp){0};
+    }
+    return post(t, SUNSTONE_NET_CALL_ACCEPT) ? 0 : -1;
+}
+
+/* what is arranged to notify this task: 1. Otherwise something is ready already, perhaps not what this call needs. */
+static int sleeps(struct ss_tcp *t, unsigned what)
+{
+    t->waits |= what;
+    if (ss_sock_wait_prepare(&t->ring, t->waits)) return 1;
+    (void)xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+    return 0;
+}
+
+long ss_tcp_receive(struct ss_tcp *t, void *data, size_t bytes)
+{
+    if (!bytes) return -1;
+    t->waits &= ~SS_WAIT_RX;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        /* Read before the bytes: the end is the end only once none follow it. */
+        const uint32_t status = ss_sock_status(&t->ring);
+        const size_t n = ss_sock_recv(&t->ring, data, bytes);
+        if (n) return (long)n;
+        if (status & (SS_ST_EOF | SS_ST_ERROR)) return -1;
+        if (!pass && sleeps(t, SS_WAIT_RX)) return 0;
+    }
+    return 0;
+}
+
+long ss_tcp_send(struct ss_tcp *t, const void *data, size_t bytes)
+{
+    if (!bytes) return -1;
+    t->waits &= ~SS_WAIT_TX;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        if (ss_sock_status(&t->ring) & SS_ST_ERROR) return -1;
+        const size_t n = ss_sock_send(&t->ring, data, bytes);
+        if (n) return (long)n;
+        if (!pass && sleeps(t, SS_WAIT_TX)) return 0;
+    }
+    return 0;
+}
+
+void ss_tcp_close(struct ss_tcp *t)
+{
+    ss_sock_shutdown(&t->ring);
+    (void)post(t, SUNSTONE_NET_CALL_CLOSE); /* refused: the radio has ended, and its sockets with it */
+    while (pending(t)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    vPortFree(t);
+    /* The wait may have taken another socket's notification. */
+    (void)xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+}
