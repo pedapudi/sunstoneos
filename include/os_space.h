@@ -59,6 +59,8 @@ static inline unsigned os_space_placed_priority(const void *space, unsigned prio
 }
 static inline unsigned os_space_affinity(const void *space)
 { return space ? a733_rt_effective_app_mask() : a733_rt_effective_service_mask(); }
+/* The tag as os_space_assign gives it: the creator's, or the application's while its init hook runs. */
 #define os_space_default_affinity(creator) \
-    os_space_affinity((creator) ? (const void *)(creator)->pxTaskTag : 0)
+    os_space_affinity((creator) ? (const void *)(creator)->pxTaskTag : \
+        os_space_app_init_active ? (const void *)&os_space_application_tag : 0)
 #endif

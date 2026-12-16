@@ -22,6 +22,7 @@ int main(void)
     os_space_assign(boot,&a,&space_a);
     os_space_assign(boot,&b,&kernel);
     assert(a.pxTaskTag==space_a && !b.pxTaskTag);
+    assert(os_space_default_affinity(boot)==EXPECTED_APPLICATION_MASK);
     os_space_app_init_active=0;
     /* Two in-flight creations can resume in reverse order on the same core.
      * An application also starts a kernel worker, and a kernel worker starts
