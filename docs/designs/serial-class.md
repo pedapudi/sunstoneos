@@ -19,7 +19,7 @@ An application opens a port with `ss_serial_open`, whose format names the mode, 
 
 ## Host validation
 
-`checks/serial-ring-wrap.py` checks receive order, full and empty states across 32-bit counter wrap, and the capacities an open accepts. `checks/serial-service.py` executes the real OS service and UART driver with modeled RTOS, lease providers and MMIO. It checks loopback and header-mode open/close, partial-open rollback, failed-close resource retention, quiesce fault reporting, the ring memory taken at open and given back at close, and the refusal of an invalid ring size before any memory or register access. These checks establish software behavior; they do not establish physical UART or pin operation.
+`checks/serial-ring-wrap.py` checks receive order, full and empty states across 32-bit counter wrap, and the capacities an open accepts. `checks/serial-service.py` executes the real OS service and UART driver with modeled RTOS, lease providers and MMIO. It checks loopback and header-mode open/close, partial-open rollback, failed-close resource retention, a stop that closes the other ports before it reports a faulted one, a request that arrives during an open, the ring memory taken at open and given back at close, and the refusal of an invalid ring size before any memory or register access. These checks establish software behavior; they do not establish physical UART or pin operation.
 
 ## Interrupt handler and floating-point state
 

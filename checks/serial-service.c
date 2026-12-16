@@ -1,5 +1,6 @@
 /* Real serial.c lifecycle, with RTOS, lease providers and MMIO modeled. No byte-transfer or scheduler model. */
 #include <assert.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,7 +56,7 @@ static int os_service_open(enum os_service s){(void)s;serial_started=1;return 0;
 static void os_service_ready(enum os_service s){(void)s;}
 static void os_application_wake_task(TaskHandle_t t){(void)t;}
 static void os_application_wake_task_from_isr(TaskHandle_t t,long *w){(void)t;*w=0;}
-static int os_application_wait_unless(uint64_t t,int (*p)(void)){(void)t;(void)p;return 1;}
+static int os_application_wait_ready(uint64_t t,int (*p)(void *),void *c){(void)t;(void)p;(void)c;return 1;}
 #include "../apps/os/serial.c"
 
 static _Alignas(4096) StackType_t owner_stack[2048];
@@ -98,7 +99,17 @@ static void a733_mmio_write32_dsb_sy_both(uintptr_t a,uint32_t v)
 {if(mode_failure&&a==0x02502010&&(v&0x10)){*reg(a)=0;return;}*reg(a)=v;}
 uint64_t ss_counter_ticks(void){return clock_us*24;}
 uint64_t sunstone_deadline_now_us(void){return clock_us;}
-int sunstone_deadline_wait_until(uint64_t t){clock_us=t;return 1;}
+/* The owner's idle wait, seconds long, ends run_owner; a settle inside an operation is microseconds long and takes the
+ * notification of a stop that arrives during it. */
+static jmp_buf idle_wait;
+static int stop_during_settle;
+int sunstone_deadline_wait_until(uint64_t t)
+{
+    if(t>clock_us+1000000)longjmp(idle_wait,1);
+    if(stop_during_settle){stop_during_settle=0;atomic_store(&quiesce_wanted,1);}
+    clock_us=t;return 1;
+}
+static void run_owner(void){if(!setjmp(idle_wait))owner_task_body();}
 int sunstone_deadline_register(void){return 1;}
 int a733_counter_clock_now(void *c,uint64_t *t){assert(c==&providers.shared.counter);*t=clock_us;return 1;}
 void ss_fail(uint32_t s){(void)s;abort();}
@@ -127,7 +138,7 @@ int os_quiesce_fault(struct os_quiesce *q,uint32_t s,uint32_t v,const void *c)
 static void reset_case(unsigned taken)
 {
  memset(ports,0,sizeof(ports));memset(registers,0,sizeof(registers));register_count=0;
- retained_clock=retained_pins=mask_failure=mode_failure=0;
+ retained_clock=retained_pins=mask_failure=mode_failure=0;free(memory_held);memory_held=NULL;
  clock_acquires=clock_releases=pin_acquires=pin_releases=memory_acquires=memory_releases=0;
  offered_mask=pinned_mask=0;atomic_store(&quiesce_wanted,0);atomic_store(&quiesced,0);
  /* The board's routes: UART2 on PB0 and PB1, the other six ports with no header pins. A header pin that another class
@@ -174,7 +185,18 @@ int main(void)
  assert(wire_format(p,&p->format,&p->wire));open_port(p,2);mask_failure=1;close_port(p);
  assert(atomic_load(&p->phase)==FAULT&&retained_clock&&retained_pins&&memory_held&&!memory_releases);
  assert((*reg(p->data->bgr)&0x10001)==0x10001&&clock_releases==0&&pin_releases==0);
+ assert(quiesce_step(&serial_quiesce)==OS_QUIESCE_PENDING);run_owner();
  assert(quiesce_step(&serial_quiesce)==OS_QUIESCE_FAULT);
+ /* A stop with one port faulted closes the other port, then reports the fault. */
+ reset_case(0);p=&ports[2];p->format=(struct ss_serial_format){1500000,SS_SERIAL_NORMAL,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
+ assert(wire_format(p,&p->format,&p->wire));open_port(p,2);atomic_store(&ports[3].phase,FAULT);
+ assert(quiesce_step(&serial_quiesce)==OS_QUIESCE_PENDING);run_owner();
+ assert(atomic_load(&p->phase)==CLOSED&&!retained_clock&&!retained_pins&&!memory_held);
+ assert(quiesce_step(&serial_quiesce)==OS_QUIESCE_FAULT);
+ /* A request whose notification a settle of an open took is served before the owner sleeps. */
+ reset_case(0);p=&ports[2];p->format=(struct ss_serial_format){1500000,SS_SERIAL_LOOPBACK,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
+ assert(wire_format(p,&p->format,&p->wire));atomic_store(&p->command,OPEN_COMMAND);stop_during_settle=1;run_owner();
+ assert(!stop_during_settle&&atomic_load(&p->phase)==CLOSED&&!memory_held&&atomic_load(&quiesced));
  /* The parent of S_UART0 and S_UART1 is APBS1 (R_CCU+0x10): the raw oscillator (source 0) or SYS_CLK24M (source 4, which the boot
   * code leaves selected), each undivided; the RC oscillator, a divided clock or another source is refused. UART2's APB_UART takes
   * source 0 only. */
@@ -188,5 +210,5 @@ int main(void)
   assert(parent_valid(&ports[parents[i].port])==parents[i].valid);
  }
  puts("PASS real serial service: loopback/header open-close with ring memory, header pins held elsewhere, partial-open rollback, "
-      "failed-close retention and quiesce fault");
+      "failed-close retention, a stop beside a faulted port and a stop during an open");
 }

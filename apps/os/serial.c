@@ -547,7 +547,7 @@ static void owner_task_body(void)
 {
     for(;;){
         uint64_t next=now_us()+10000000;
-        int all_closed=1;
+        int all_closed=1,again=0;
         const int quit=atomic_load_explicit(&quiesce_wanted,memory_order_acquire);
         for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
             struct port *p=&ports[n];
@@ -555,9 +555,9 @@ static void owner_task_body(void)
             unsigned phase=atomic_load_explicit(&p->phase,memory_order_acquire);
             unsigned command=atomic_exchange_explicit(&p->command,NO_COMMAND,memory_order_acq_rel);
             if(phase==CLOSED&&command==OPEN_COMMAND&&!quit){
-                open_port(p,n);phase=atomic_load_explicit(&p->phase,memory_order_acquire);notify(p);
+                open_port(p,n);phase=atomic_load_explicit(&p->phase,memory_order_acquire);notify(p);again=1;
             }else if(phase==OPEN&&(command==CLOSE_COMMAND||quit)){
-                close_port(p);phase=atomic_load_explicit(&p->phase,memory_order_acquire);notify(p);
+                close_port(p);phase=atomic_load_explicit(&p->phase,memory_order_acquire);notify(p);again=1;
             }
             if(phase==OPEN){
                 if(atomic_load_explicit(&p->control_state,memory_order_acquire)==CTL_SUBMITTED)run_control(p);
@@ -572,9 +572,11 @@ static void owner_task_body(void)
             unsigned state=atomic_load_explicit(&p->phase,memory_order_acquire);
             os_obs_port_state(&p->obs,state);
 #endif
-            if(phase!=CLOSED)all_closed=0;
+            if(phase!=CLOSED&&phase!=FAULT)all_closed=0;
         }
         if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
+        /* The settles of an open or a close can take the notification of a request to another port, or of the stop. */
+        if(again)continue;
         if(now_us()<next)(void)sunstone_deadline_wait_until(next);
     }
 }
@@ -586,18 +588,21 @@ void os_serial_task(void *unused)
 }
 
 /* --- quiesce and start ---------------------------------------------------------------------------------------------- */
+/* A faulted port stays as it is; the owner closes every other port before the fault is reported. */
 static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
 {
+    atomic_store_explicit(&quiesce_wanted,1,memory_order_release);
+    if(!atomic_load_explicit(&quiesced,memory_order_acquire)){
+        if(owner)xTaskNotifyGive(owner);
+        return OS_QUIESCE_PENDING;
+    }
     for(unsigned n=0;n<A733_UART_PORT_COUNT;++n)
         if((offered_mask&(1u<<n))&&atomic_load_explicit(&ports[n].phase,memory_order_acquire)==FAULT){
             (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x951,
                 n|ports[n].fault<<8|ports[n].fault_detail<<16,SUNSTONE_CRUMB_HERE());
             return OS_QUIESCE_FAULT;
         }
-    if(atomic_load_explicit(&quiesced,memory_order_acquire))return OS_QUIESCE_DONE;
-    atomic_store_explicit(&quiesce_wanted,1,memory_order_release);
-    if(owner)xTaskNotifyGive(owner);
-    return OS_QUIESCE_PENDING;
+    return OS_QUIESCE_DONE;
 }
 static struct os_quiesce serial_quiesce={.owner=OS_QUIESCE_SERIAL,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
@@ -685,13 +690,11 @@ int ss_serial_event(unsigned n,uint32_t index,struct ss_serial_event *event)
     return 1;
 }
 uint32_t ss_serial_events(void){return atomic_load_explicit(&event_seq,memory_order_acquire);}
-static atomic_uint wait_seen;
-static int changed(void){return atomic_load_explicit(&event_seq,memory_order_acquire)!=atomic_load_explicit(&wait_seen,memory_order_relaxed);}
+static int changed(void *seen){return atomic_load_explicit(&event_seq,memory_order_acquire)!=*(const uint32_t *)seen;}
 void ss_serial_wait(uint32_t seen,uint32_t wait_us)
 {
     const uint64_t until=now_us()+(wait_us?wait_us:1);
-    atomic_store_explicit(&wait_seen,seen,memory_order_relaxed);
-    if(os_application_wait_unless(until,changed)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
+    if(os_application_wait_ready(until,changed,&seen)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
 }
 int ss_serial_info(unsigned n,struct ss_serial_info *info)
 {

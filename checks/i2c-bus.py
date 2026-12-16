@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the interrupt-driven header I2C engine against a modeled controller and bus."""
+"""Check the interrupt-driven header I2C engine against a modeled controller and bus, and the stop of its service."""
 import argparse
 import hashlib
 import json
@@ -34,9 +34,13 @@ def main():
     sources = ['checks/a733-i2c-bus.c', 'drivers/i2c/a733_i2c_bus.c']
     run([*common, *harness.SANITIZE, '-MMD', '-MF', output / 'bus.d', *sources, '-o', output / 'bus'])
     run([output / 'bus'])
+    run([*common, *harness.SANITIZE, '-ffunction-sections', '-Wl,--gc-sections',
+         '-Ichecks/usb-diagnostic-protocol/include', '-MMD', '-MF', output / 'service.d', 'checks/i2c-service.c',
+         'drivers/i2c/a733_i2c_bus.c', 'drivers/board/orangepi_zero3w.c', '-o', output / 'service'])
+    run([output / 'service'])
     run([*common, '--target=aarch64-none-elf', '-ffreestanding', '-fno-builtin', '-c',
          'drivers/i2c/a733_i2c_bus.c', '-o', output / 'a733_i2c_bus.o'])
-    inputs = ['checks/i2c-bus.py', 'checks/a733-i2c-bus.c', 'checks/harness.py',
+    inputs = ['checks/i2c-bus.py', 'checks/a733-i2c-bus.c', 'checks/i2c-service.c', 'checks/harness.py', 'apps/os/i2c.c',
               'drivers/i2c/a733_i2c_bus.c', 'include/a733_i2c_bus.h']
     hashes = {}
     for name in inputs:

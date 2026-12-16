@@ -414,7 +414,7 @@ static void owner_task_body(void)
     for(;;){
         uint64_t next=now_us()+10000000;
         int all_closed=1;
-        const int quit=atomic_load_explicit(&quiesce_wanted,memory_order_acquire);
+        const unsigned quit=atomic_load_explicit(&quiesce_wanted,memory_order_acquire);
         for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
             struct bus *b=&buses[n];
             if(!(routed_mask&(1u<<n)))continue;
@@ -436,7 +436,7 @@ static void owner_task_body(void)
             unsigned state=atomic_load_explicit(&b->phase,memory_order_acquire);
             os_obs_port_state(&b->obs,state);
 #endif
-            if(phase!=CLOSED)all_closed=0;
+            if(phase!=CLOSED&&phase!=FAULT)all_closed=0;
         }
         if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
         if(quit!=atomic_load_explicit(&quiesce_wanted,memory_order_acquire)||request_pending())continue;
@@ -451,18 +451,21 @@ void os_i2c_task(void *unused)
 }
 
 /* --- quiesce and start ---------------------------------------------------------------------------------------------- */
+/* A faulted bus stays as it is; the owner closes every other bus before the fault is reported. */
 static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
 {
+    atomic_store_explicit(&quiesce_wanted,1,memory_order_release);
+    if(!atomic_load_explicit(&quiesced,memory_order_acquire)){
+        if(owner)xTaskNotifyGive(owner);
+        return OS_QUIESCE_PENDING;
+    }
     for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n)
         if((routed_mask&(1u<<n))&&atomic_load_explicit(&buses[n].phase,memory_order_acquire)==FAULT){
             (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x911,
                 n|buses[n].fault<<8|buses[n].fault_detail<<16,SUNSTONE_CRUMB_HERE());
             return OS_QUIESCE_FAULT;
         }
-    if(atomic_load_explicit(&quiesced,memory_order_acquire))return OS_QUIESCE_DONE;
-    atomic_store_explicit(&quiesce_wanted,1,memory_order_release);
-    if(owner)xTaskNotifyGive(owner);
-    return OS_QUIESCE_PENDING;
+    return OS_QUIESCE_DONE;
 }
 static struct os_quiesce i2c_quiesce={.owner=OS_QUIESCE_I2C,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
