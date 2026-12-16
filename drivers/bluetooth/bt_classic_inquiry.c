@@ -26,6 +26,15 @@ int bt_classic_inquiry_init(struct bt_classic_inquiry *q, struct bt_hci *hci,
     return 1;
 }
 
+/* A 16- or 32-bit UUID is bytes 12 to 15 of the Bluetooth Base UUID (Core 5.4 Vol 3 Part B 2.5.1), little-endian here as
+ * in the EIR. Headsets list their standard profiles in the 16-bit form. */
+static void expand(uint8_t out[UUID_BYTES], const uint8_t *p, size_t width)
+{
+    static const uint8_t base[UUID_BYTES] = {0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0, 0, 0, 0};
+    memcpy(out, base, UUID_BYTES);
+    memcpy(width == UUID_BYTES ? out : out + 12, p, width);
+}
+
 static void match(struct bt_classic_inquiry *q, const uint8_t *p)
 {
     const uint8_t *eir = p + EIR_START;
@@ -33,14 +42,18 @@ static void match(struct bt_classic_inquiry *q, const uint8_t *p)
     for (size_t i = 0; i < EIR_BYTES && eir[i];) {
         size_t size = eir[i];
         if (size > EIR_BYTES - i - 1) return;
-        unsigned type = eir[i + 1];
-        if ((type == 6 || type == 7) && (size - 1) % UUID_BYTES == 0) {
-            for (size_t start = i + 2; start + UUID_BYTES <= i + 1 + size; start += UUID_BYTES) {
+        /* Incomplete and complete service lists (Core Specification Supplement Part A 1.1). */
+        const unsigned type = eir[i + 1];
+        const size_t width = type == 2 || type == 3 ? 2 : type == 4 || type == 5 ? 4 : type == 6 || type == 7 ? UUID_BYTES : 0;
+        if (width && (size - 1) % width == 0) {
+            for (size_t start = i + 2; start + width <= i + 1 + size; start += width) {
                 if (!has_uuids) {
                     if (q->uuid_reports < UINT16_MAX) ++q->uuid_reports;
                     has_uuids = 1;
                 }
-                if (memcmp(q->uuid, eir + start, sizeof(q->uuid))) continue;
+                uint8_t uuid[UUID_BYTES];
+                expand(uuid, eir + start, width);
+                if (memcmp(q->uuid, uuid, sizeof(q->uuid))) continue;
                 if (q->matches && memcmp(q->peer.address, p + 3, sizeof(q->peer.address))) q->matches = 2;
                 if (!q->matches && p[9] <= 2) {
                     memcpy(q->peer.address, p + 3, sizeof(q->peer.address));

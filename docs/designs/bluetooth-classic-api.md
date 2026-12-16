@@ -20,8 +20,9 @@ controller lifetime. The separate audio-headset service was retired on
 
 Call `ss_classic_connect` from the application task with the selected peer,
 security level, profile and time budget. Call `ss_classic_connect_discovered`
-to select a unique responder whose Extended Inquiry Response lists a 128-bit
-UUID. The owner discards the other inquiry responses and keeps the selected
+to select a unique responder whose Extended Inquiry Response lists a service
+UUID. The call takes the 128-bit form and also matches the 16- and 32-bit
+entries that stand for it, such as a headset's Hands-Free 0x111E. The owner discards the other inquiry responses and keeps the selected
 identity in memory. Pass existing link keys to restore
 encryption. With `restore_only`, the SDK publishes profile events only after
 the controller authenticated and encrypted the link using a restored key.
@@ -37,7 +38,7 @@ the local and remote I/O and authentication requirements, and the controller's
 pairing and authentication statuses. The payload uses
 `ss_classic_pairing_trace` and contains no address, passkey or key material.
 An unmatched inquiry carries the number of extended reports and the number
-containing 128-bit service UUIDs.
+listing any service UUID.
 If the time budget expires after the controller accepts Authentication
 Requested, the owner disconnects the live ACL handle and reports
 `SS_CLASSIC_OPERATION_TIMEOUT`. A pairing event that arrives during this

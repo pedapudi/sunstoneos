@@ -20,7 +20,7 @@ struct bt_classic_inquiry {
 };
 
 /* Starts a single General Inquiry. The supplied UUID must occur in a
- * 128-bit EIR service list. Reports are consumed without retaining names.
+ * list of services in the EIR; 16- and 32-bit entries count as their 128-bit form. Reports are consumed without retaining names.
  * periods is the caller's inquiry duration in 1.28 s controller units. */
 int bt_classic_inquiry_init(struct bt_classic_inquiry *, struct bt_hci *,
                             const uint8_t uuid[16], unsigned periods, uint64_t deadline);

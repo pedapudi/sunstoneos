@@ -74,7 +74,7 @@ struct ss_classic_pairing_trace {
 #define SS_CLASSIC_ACCEPTED 1u
 
 struct ss_classic_inquiry_trace {
-    uint16_t extended_reports, reports_with_128bit_services;
+    uint16_t extended_reports, reports_with_services;
 };
 
 /* For SS_CLASSIC_DISCONNECTED, status holds the HCI error when a controller
@@ -192,8 +192,9 @@ int ss_classic_connect(const struct ss_classic_peer *, enum ss_classic_profile,
                        const struct ss_classic_bond *, size_t bonds,
                        int restore_only, uint64_t timeout_us);
 
-/* Discover one peer by a 128-bit service UUID in Bluetooth advertising
- * byte order. periods gives the inquiry length in 1.28 s units. */
+/* Discover one peer by a service UUID in its 128-bit form and Bluetooth
+ * advertising byte order. A peer that lists the service in its 16- or 32-bit
+ * form, as headsets do, matches too. periods gives the inquiry length in 1.28 s units. */
 int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
                                   const struct ss_classic_peer *policy,
                                   enum ss_classic_profile,
