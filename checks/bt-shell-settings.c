@@ -16,7 +16,7 @@ static const uint8_t scan_uuid[] = {0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x
                                     0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0};
 static uint8_t disk[SS_BOND_FILE_RECORD_BYTES];
 static size_t disk_bytes, allocated;
-static bool granted, fail_write;
+static bool granted, fail_write, fail_read;
 static struct ss_ble_event events[3];
 static unsigned taken, queued;
 struct ss_ssh_run { char out[160]; size_t bytes; };
@@ -95,6 +95,7 @@ long os_storage_settings_file_call(struct ssh_file_request *r)
     case SSH_FILE_MKDIR: return -EEXIST;
     case SSH_FILE_OPEN:
         assert(!strcmp(r->path, SS_BOND_FILE_PATH) && r->flags == SSH_FS_READ);
+        if (fail_read) return -EIO;
         return disk_bytes ? 0 : -ENOENT;
     case SSH_FILE_FSTAT: r->st.size = disk_bytes; return 0;
     case SSH_FILE_READ:
@@ -173,6 +174,10 @@ int main(void)
     ss_ble_bond_encode(&bond, disk);
     disk_bytes = sizeof disk;
     granted = true;
+    /* A card that fails once does not end the settings: the next command installs the bonds. */
+    fail_read = true;
+    command("list", NULL, 1, "Bluetooth settings are unavailable.\n");
+    fail_read = false;
     command("list", NULL, 0, "1\n");   /* the first command once Bluetooth is ready installs the card's bond */
     command("pair", uuid, 0, "Bond restored.\n");
     fail_write = true;

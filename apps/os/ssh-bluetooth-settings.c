@@ -30,7 +30,7 @@ struct peer {
 };
 static struct peer peers[SCAN_PEERS];
 static size_t peers_seen;
-static bool initialized, restored_once;
+static bool initialized;
 
 struct bond_file {
     uint8_t *data;
@@ -129,14 +129,13 @@ static int restore(void)
     return rc;
 }
 
-/* The bonds on the card are installed once, by the first settings command after Bluetooth is ready, so that neither
- * the application's start nor the shell waits for Bluetooth. */
-static void restore_once(void)
+/* The bonds on the card are installed by the first settings command after Bluetooth is ready, so that neither
+ * the application's start nor the shell waits for Bluetooth, and again by the next command after a failure. */
+static void restore_needed(void)
 {
     struct ss_bluetooth_status status;
-    if (restored_once || !ss_bluetooth_status(&status) || status.state != SS_BLUETOOTH_READY)
+    if (initialized || !ss_bluetooth_status(&status) || status.state != SS_BLUETOOTH_READY)
         return;
-    restored_once = true;
     initialized = !restore();
 }
 
@@ -399,7 +398,7 @@ static const char *pair(const struct peer *peer, uint64_t until)
 int shell_bluetooth(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until)
 {
     static const char usage[] = "Usage: bt scan|list; bt pair NUMBER|UUID; bt forget NUMBER\n";
-    restore_once();
+    restore_needed();
     if (!initialized) {
         (void)output(run, "Bluetooth settings are unavailable.\n", until);
         return 1;

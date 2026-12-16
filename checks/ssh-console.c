@@ -28,7 +28,9 @@ static TickType_t slept;
 static void xTaskNotifyGive(TaskHandle_t task) { assert(task); ++gives; }
 static uint32_t ulTaskNotifyTake(int clear, TickType_t ticks) { (void)clear; slept = ticks; return 0; }
 static void os_usb0_notify(void) { ++usb0_wakes; }
-static uint64_t sunstone_deadline_now_us(void) { return clock_us; }
+/* Each reading costs read_us, so a pass can start before a bound and end after it. */
+static unsigned read_us;
+static uint64_t sunstone_deadline_now_us(void) { uint64_t now = clock_us; clock_us += read_us; return now; }
 static uint32_t a733_rt_effective_service_mask(void) { return 1; }
 #define os_guarded_task_create_affinity(entry, name, words, arg, priority, tcb, affinity) \
     ((void)(entry), (void)(name), (void)(words), (void)(arg), (void)(priority), (void)(tcb), (void)(affinity), \
@@ -126,6 +128,18 @@ int main(void)
     }
     assert(status == CONSOLE_TIMED_OUT && clock_us - asked >= CONSOLE_HOST_GONE_US &&
            clock_us - asked <= CONSOLE_HOST_GONE_US + CONSOLE_IDLE_POLL_US + 250000u);
+    /* The host's bound passes within one pass that has output to move: the line ends there, and no sleep is longer than
+     * the idle poll. */
+    assert(os_console_begin("stream", 6) == 1);
+    step();
+    clock_us = atomic_load(&console.asked_us) + CONSOLE_HOST_GONE_US - 1;
+    read_us = 2;
+    slept = 0;
+    step();
+    read_us = 0;
+    assert(slept <= CONSOLE_IDLE_POLL_US / 1000u && atomic_load(&console.state) == FINISHED);
+    while ((status = os_console_output(got, sizeof got, &n)) < 0) step();
+    assert(status == CONSOLE_TIMED_OUT);
     /* A begin while a line runs cancels it (0, call again); the next begin starts the new line. */
     assert(os_console_begin("stream", 6) == 1);
     step();

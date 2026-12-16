@@ -64,7 +64,8 @@ static void wait_until(uint64_t time)
 {
     /* Never jump out of wait. Its caller may have an armed log subscription. */
     if (cancelled()) return;
-    if (time==UINT64_MAX) (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    /* The counter cannot represent a later time, so the wait for it would return at once. */
+    if (time>=OS_NO_DEADLINE_US) (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     else (void)sunstone_deadline_wait_until(time);
 }
 /* Terminal INT clears typeahead entered before the signal. Only the reader

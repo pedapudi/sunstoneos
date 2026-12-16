@@ -173,22 +173,20 @@ static void step(void)
         atomic_store_explicit(&console.state, RUNNING, memory_order_release);
     } else if (state != RUNNING) return;
     if (atomic_load_explicit(&console.cancel, memory_order_acquire)) { finish(130); return; }
-    /* The bound is on running the line; output of a line that has ended waits only for the host. An ask after now (from
-     * the other core) is no silence. */
-    uint64_t asked = atomic_load_explicit(&console.asked_us, memory_order_relaxed);
-    if (console.ended == SSH_CMD_MORE && now > asked && now - asked >= CONSOLE_HOST_GONE_US) {
-        finish(CONSOLE_TIMED_OUT);
-        return;
-    }
     for (;;) {
         uint64_t deadline = UINT64_MAX;
-        if (console.ended == SSH_CMD_MORE) console.ended = ssh_local_poll(console.conn, now, &deadline);
+        if (console.ended == SSH_CMD_MORE) {
+            /* The bound is on running the line; output of a line that has ended waits only for the host. An ask after
+             * now (from the other core) is no silence. */
+            const uint64_t gone = atomic_load_explicit(&console.asked_us, memory_order_relaxed) + CONSOLE_HOST_GONE_US;
+            if (now >= gone) { finish(CONSOLE_TIMED_OUT); return; }
+            console.ended = ssh_local_poll(console.conn, now, &deadline);
+            if (deadline > gone) deadline = gone;
+        }
         bool moved = drain();
         const uint8_t *rest;
         if (console.ended != SSH_CMD_MORE && !ssh_conn_output(console.conn, &rest)) { finish(console.ended); return; }
         if (!moved && deadline > now) {
-            uint64_t until = atomic_load_explicit(&console.asked_us, memory_order_relaxed) + CONSOLE_HOST_GONE_US;
-            if (deadline > until) deadline = until;
             if (deadline > now + CONSOLE_IDLE_POLL_US) deadline = now + CONSOLE_IDLE_POLL_US;
             TickType_t ticks = (TickType_t)((deadline - now + 999u) / 1000u * configTICK_RATE_HZ / 1000u);
             (void)ulTaskNotifyTake(pdTRUE, ticks ? ticks : 1);

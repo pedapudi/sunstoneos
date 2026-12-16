@@ -40,12 +40,14 @@ static int complete(unsigned cipher,uint8_t *out,size_t bytes,uint64_t deadline)
         const enum a733_ce_result r=cipher?a733_ce_cipher_task_poll(e,out,bytes):a733_ce_digest_poll(e,out,bytes);
         if(r==(cipher?A733_CE_CIPHER:A733_CE_DIGEST))return a733_ce_events_disarm(ev);
         if(r!=A733_CE_PENDING&&r!=A733_CE_BUSY){(void)a733_ce_events_disarm(ev);return 0;}
-        if(a733_ce_waiting(e)){
+        /* The register lock was held elsewhere: poll again after it, also when the completion interrupt has come. */
+        if(r==A733_CE_BUSY)os_owner_sleep_us(RETRY_US);
+        else if(a733_ce_waiting(e)){
             uint64_t until=deadline;
             const int ready=a733_ce_events_prepare(ev,&until);
             if(ready<0){(void)a733_ce_events_disarm(ev);return 0;}
             if(!ready)(void)sunstone_deadline_wait_until(until);
-        }else if(r==A733_CE_BUSY)os_owner_sleep_us(RETRY_US);
+        }
     }
 }
 
@@ -63,6 +65,7 @@ static int compress(size_t take)
 {
     const unsigned state=a733_ce_digest_state(h.method);
     for(;;){
+        if(os_ce_closing())return 0;
         const uint64_t deadline=os_owner_now_us()+TASK_US;
         const enum a733_ce_result r=a733_ce_digest_request(os_ce_engine(),(enum a733_ce_hash_method)h.method,h.buffer,
             take,h.state,h.done!=0,(h.done+take)*8u,deadline);
@@ -157,6 +160,7 @@ static int cipher_op(const struct cipher_args *x)
             .mode=x->mode,.decrypt=x->mode==SS_CE_CTR?0u:x->decrypt,.counter_bits=x->mode==SS_CE_CTR?128u:0u};
         const uint64_t deadline=os_owner_now_us()+TASK_US;
         enum a733_ce_result r;
+        if(os_ce_closing()){ok=0;break;}
         while((r=a733_ce_symmetric_request(os_ce_engine(),&task,x->input+at,take,deadline))==A733_CE_BUSY)
             os_owner_sleep_us(RETRY_US);
         ok=r==A733_CE_PENDING&&complete(1,x->output+at,take,deadline)&&clear_key();

@@ -81,20 +81,22 @@ def build(out, monocypher):
                                 ('ssh-pipe', 'checks/ssh-pipe.c', ['network/ssh/ssh_pipe.c']),
                                 ('ssh-editor', 'checks/ssh-editor.c', ['network/ssh/ssh_editor.c', 'network/ssh/ssh_token.c']),
                                 ('ssh-linux', 'checks/ssh-linux.c', ENGINE + CARD),
+                                ('ssh-rekey', 'checks/ssh-linux.c', ENGINE + CARD),
                                 ('ssh-console', 'checks/ssh-console.c', SHELL)]:
         subprocess.run([str(harness.CLANG), *flags, *(['-pthread'] if name == 'ssh-pipe' else []),
+                        *(['-DREKEY_PACKETS=50'] if name == 'ssh-rekey' else []),
                         *([f'-I{ROOT / "apps/os"}'] if name == 'ssh-console' else []), str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
                         '-o', str(out / name)], check=True)
 
 
 class Server:
-    def __init__(self, out, name, keys, *extra):
+    def __init__(self, out, name, keys, *extra, program='ssh-linux'):
         self.log = out / f'{name}.log'
         port_file = out / f'{name}.port'
         if port_file.exists():
             port_file.replace(out / f'{name}.port.old')
         auth = ['--authorized-keys', str(keys)] if keys else ['--card-identity', 'on']
-        self.proc = subprocess.Popen([str(out / 'ssh-linux'), '--port-file', str(port_file), *auth, *extra],
+        self.proc = subprocess.Popen([str(out / program), '--port-file', str(port_file), *auth, *extra],
                                      stderr=self.log.open('w'),
                                      env={**os.environ, **SANITIZER_ENV})
         for _ in range(200):
@@ -637,6 +639,12 @@ def main():
         r = run([*owner[:-1], '-o', 'RekeyLimit=1M', owner[-1], 'cat'], data)
         check('16 MiB with a key re-exchange every MiB arrive intact', r.returncode == 0 and
               hashlib.sha256(r.stdout).digest() == hashlib.sha256(data).digest(), f'status {r.returncode}')
+        # The server's own exchanges, with the client sending nearly every packet: the received count falls only with the
+        # client's NEWKEYS, so the server must not start a second exchange before that.
+        rekey = Server(out, 'server-rekey', authorized, program='ssh-rekey')
+        r = run([*ssh_args(out, keys['owner'], rekey.port), 'hold'], data)
+        rekey.stop()
+        check('an upload with an exchange started by the server every 50 packets completes', r.returncode == 0, repr(r))
         proc = subprocess.Popen([*owner, 'hold'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
         proc.stdin.write(b'x' * 4096)

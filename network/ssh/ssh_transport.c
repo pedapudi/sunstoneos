@@ -23,7 +23,9 @@ static const char MAC_NAME[] = "hmac-sha2-256";
 
 /* Packets in either direction after which the server starts a new key exchange, so the 32-bit sequence number that is
  * the cipher's nonce never repeats under one key (RFC 4344 3.1): half the sequence space leaves the exchange room. */
+#ifndef REKEY_PACKETS   /* checks/ssh.py builds a server that starts an exchange every few packets. */
 #define REKEY_PACKETS (1ull << 31)
+#endif
 
 void ssh_log(struct ssh_conn *c, const char *line)
 {
@@ -660,7 +662,9 @@ uint64_t ssh_conn_poll(struct ssh_conn *c, uint64_t now_us)
         if (now_us >= end) { ssh_disconnect(c, SSH_DISCONNECT_BY_APPLICATION, "login grace time ended"); return next; }
         next = end;
     }
-    if (c->phase == PH_PACKETS && c->first_kex_done && !c->kexinit_sent &&
+    /* From the reply to the peer's NEWKEYS an exchange is under way, though kexinit_sent is clear again: the received
+     * count falls only then. */
+    if (c->phase == PH_PACKETS && c->first_kex_done && !c->kexinit_sent && !c->newkeys_sent &&
         (c->tx.packets_since_kex >= REKEY_PACKETS || c->rx.packets_since_kex >= REKEY_PACKETS))
         if (!send_kexinit(c)) ssh_disconnect(c, SSH_DISCONNECT_BY_APPLICATION, "cannot send KEXINIT");
     if (c->phase == PH_PACKETS && c->authenticated) ssh_channels_poll(c, &next);

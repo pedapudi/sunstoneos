@@ -16,8 +16,11 @@
 static uint64_t now_us;
 struct os_owner os_ce_app_calls={.task=(void *)1};
 static int usable=1, opened, fail_at_task=-1;
+static unsigned close_at_task, wait_busy, polls;
 int os_ce_app_open(void){opened=1;return 1;}
 int os_ce_engine_usable(void){return usable;}
+static unsigned tasks;
+int os_ce_closing(void){return close_at_task&&tasks>=close_at_task;}
 uint64_t os_owner_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;}
 /* The owner's queue holds the one call, which the service's own dispatch runs in line. */
@@ -42,7 +45,7 @@ enum stage { IDLE, SUBMIT, WAIT, DONE, FAILED };
 static struct a733_ce engine;
 static struct a733_ce_events events;
 static enum stage stage;
-static unsigned operation, method, armed, key_dirty, tasks, busy_once, rwp_once, max_hash, max_cipher;
+static unsigned operation, method, armed, key_dirty, busy_once, rwp_once, max_hash, max_cipher;
 static uint8_t state[64], out[1024];
 static size_t out_bytes;
 struct a733_ce *os_ce_engine(void){return &engine;}
@@ -58,7 +61,7 @@ int a733_ce_events_arm_before_submit(struct a733_ce_events *e)
 int a733_ce_events_disarm(struct a733_ce_events *e){assert(e==&events);armed=0;return 1;}
 /* The interrupt arrives within the wait's bound. */
 int a733_ce_events_prepare(struct a733_ce_events *e,uint64_t *until)
-{assert(e==&events&&stage==WAIT&&armed&&*until>now_us);stage=DONE;return 1;}
+{assert(e==&events&&stage==WAIT&&armed&&*until>now_us);if(now_us>=wait_busy)stage=DONE;return 1;}
 int sunstone_deadline_wait_until(uint64_t until){now_us=until;return 1;}
 
 static const uint32_t k256[64]={
@@ -127,6 +130,8 @@ enum a733_ce_result a733_ce_digest_poll(struct a733_ce *p,uint8_t *s,size_t byte
     assert(p==&engine&&operation==1&&bytes==a733_ce_digest_state(method));
     if(stage==FAILED)return A733_CE_RETAINED;
     if(stage==SUBMIT){assert(armed);stage=WAIT;return A733_CE_PENDING;}
+    /* The completion interrupt has come while another task holds the register lock until wait_busy. */
+    if(stage==WAIT&&now_us<wait_busy){assert(++polls<=10);return A733_CE_BUSY;}
     if(stage==WAIT)return A733_CE_PENDING;
     assert(stage==DONE);
     memcpy(s,state,bytes);stage=IDLE;return A733_CE_DIGEST;
@@ -216,6 +221,15 @@ int main(void)
     /* SHA-512's 128-byte block: the length ends the block; 112 message bytes need a second block. */
     assert(ss_ce_hash(SS_CE_SHA512,NULL,0,data,112,d,64)==1&&last_block[127]==(uint8_t)(112*8)&&last_block[126]==(112*8)>>8);
     assert(ss_ce_hash(SS_CE_SHA384,NULL,0,data,3000,d,48)==1&&max_hash==2048);
+    /* A busy register lock is polled again after the retry time, not at once, though the interrupt has come. */
+    wait_busy=(unsigned)now_us+500u;polls=0;
+    assert(ss_ce_hash(SS_CE_SHA256,NULL,0,"abc",3,d,32)==1&&polls);wait_busy=0;
+    /* A stop during a long call ends it at the next engine task, with the engine idle and the key cleared. */
+    tasks=0;close_at_task=2;
+    assert(ss_ce_hash(SS_CE_SHA256,NULL,0,data,5000,d,32)==-1&&tasks==2&&!armed);
+    {uint8_t k[16]={1},o[4096];tasks=0;
+     assert(ss_ce_cipher(SS_CE_ECB,0,k,16,NULL,data,o,4096)==-1&&tasks==2&&!armed&&!key_dirty);}
+    tasks=0;close_at_task=0;
     /* Refusals: digest size, method, key size, an engine the bring-up left unusable. */
     assert(ss_ce_hash(SS_CE_SHA256,NULL,0,"abc",3,d,20)==-1&&ss_ce_hash(7,NULL,0,"abc",3,d,32)==-1);
     assert(ss_ce_hash(SS_CE_SHA256,long_key,SS_CE_HMAC_KEY_MAX+1,"abc",3,d,32)==-1);

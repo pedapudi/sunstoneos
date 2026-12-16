@@ -355,6 +355,7 @@ void os_ce_irq(void){a733_ce_events_irq(&ce.events);}
 struct os_owner os_ce_app_calls;
 struct a733_ce *os_ce_engine(void){return &ce.engine;}
 struct a733_ce_events *os_ce_events(void){return &ce.events;}
+int os_ce_closing(void){return os_quiesce_requested(&ce_quiesce);}
 int os_ce_engine_usable(void){return ce.finished&&!ce.probe.record.failed&&!ce.retired&&a733_ce_idle(&ce.engine);}
 int os_ce_app_open(void)
 {

@@ -15,4 +15,6 @@ int os_ce_app_serve_one(void);
 struct a733_ce *os_ce_engine(void);
 struct a733_ce_events *os_ce_events(void);
 int os_ce_engine_usable(void);
+/* Owner task only: 1 once a stop asks for the engine. A call ends then, at its next engine task. */
+int os_ce_closing(void);
 #endif
