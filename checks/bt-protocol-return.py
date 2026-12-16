@@ -62,8 +62,8 @@ log+=run([str(exe)])
 mutations=[
     ('bootstrap-admission','bt_hci','!h->scan_requested && h->state==BT_HCI_INITIALIZING && h->command==BT_HCI_IDLE',
      'h->state==BT_HCI_INITIALIZING && h->command==BT_HCI_IDLE','f->hci.opcode==HCI_OP_WRITE_SCAN_ENABLE'),
-    ('cancel-terminal','bt_acl','l->state=l->cancel_event ? BT_ACL_CONNECTED : BT_ACL_CANCELLING;',
-     'l->state=BT_ACL_CLOSED;','a.links[0].state==BT_ACL_CANCELLING'),
+    ('cancel-terminal','bt_acl','l->cancel_event==1 || l->status==0x02 ? BT_ACL_CLOSED : BT_ACL_CANCELLING;',
+     'BT_ACL_CLOSED;','a.links[0].state==BT_ACL_CANCELLING'),
     ('reset-refusal','bt_hci','h->return_command>2 || cs || n!=4 || p[5]',
      'h->return_command>2 || cs || n!=4','bt_hci_step(&f.hci,64,3000)==-1'),
     ('owned-reset','bt_hci','(!h->scan_complete || (h->stop_requested && transport_empty(h)))',

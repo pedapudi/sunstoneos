@@ -543,8 +543,9 @@ static int receive_frame(struct bt_rfcomm *q,const struct bt_l2cap_pdu *rx)
     if(dlci!=q->dlci)return refuse_dlc(q,dlci,pf);
     /* The channel is closed on the wire and only its L2CAP channel is left. Linux sends credits even after its own DISC. */
     if(q->phase==BT_RFCOMM_CLOSING && q->wire_closed)return 1;
+    /* The frame size leaves out the credit octet (RFCOMM 1.2 6.5.2), which a full frame may carry too. */
     if((q->phase!=BT_RFCOMM_OPEN && !(q->phase==BT_RFCOMM_CLOSING && !q->wire_closed && q->dlc_open)) ||
-       length>q->mtu-credit)return fault(q,BT_RFCOMM_PROTOCOL);
+       length>q->mtu)return fault(q,BT_RFCOMM_PROTOCOL);
     unsigned grant=credit ? p[at++] : 0;
     if(grant>UINT32_MAX-q->tx_credits)return fault(q,BT_RFCOMM_PROTOCOL);
     struct bt_rfcomm_buffer *b=0;

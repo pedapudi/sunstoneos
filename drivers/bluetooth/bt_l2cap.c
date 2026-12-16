@@ -534,11 +534,12 @@ static int receive_acl(struct bt_l2cap *q,const struct bt_h4_record *record)
     for(unsigned i=0;i<q->acl->link_count;++i)if(q->acl->links[i].handle==h &&
        q->acl->links[i].state==BT_ACL_CONNECTED && !q->acl->links[i].flush_seen){li=i;break;}
     if(li==q->acl->link_count) {
-        /* Peer data may precede Disconnection Complete after a local Disconnect.
-         * The link's channels are already quarantined, so discard the frame and
+        /* Peer data may precede Disconnection Complete after a local Disconnect, and the
+         * link layer may have read past the peer's own disconnection or a flush already.
+         * The link's channels are quarantined or closed, so discard the frame and
          * any partial PDU; a later continuation on a restored link then faults. */
-        for(unsigned i=0;i<q->acl->link_count;++i)if(q->acl->links[i].handle==h &&
-           q->acl->links[i].state>=BT_ACL_DISCONNECT_QUEUED && q->acl->links[i].state<=BT_ACL_DISCONNECTING) {
+        for(unsigned i=0;i<q->acl->link_count;++i)if(q->acl->links[i].handle_valid && q->acl->links[i].handle==h &&
+           q->acl->links[i].state>=BT_ACL_CONNECTED && q->acl->links[i].state<=BT_ACL_CLOSED) {
             if(q->links[i].assembling!=BT_L2CAP_PDUS){q->rx[q->links[i].assembling].state=BT_L2CAP_FREE;q->links[i].assembling=BT_L2CAP_PDUS;}
             return bt_acl_receive_release(q->acl,record->serial)==1 ? 1 : fault(q,BT_L2CAP_LOWER);
         }
@@ -685,8 +686,11 @@ int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
         return step_failure(q,fault(q,BT_L2CAP_TIMEOUT),BT_L2CAP_FAULT_DEADLINE);
     if(bt_acl_step(q->acl,budget,bound)!=1)
         return step_failure(q,fault(q,BT_L2CAP_LOWER),BT_L2CAP_FAULT_ACL);
-    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].state==BT_L2CAP_PARTIAL && q->acl->hci->transport.now>=q->rx[i].deadline)
-        break_link(q,link_index(q,q->rx[i].link));
+    /* A partial PDU that its peer never completes, or whose link has ended. */
+    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].state==BT_L2CAP_PARTIAL) {
+        const unsigned li=link_index(q,q->rx[i].link);
+        if(q->acl->hci->transport.now>=q->rx[i].deadline || q->acl->links[li].state==BT_ACL_CLOSED)break_link(q,li);
+    }
     if(lower_results(q)!=1)return step_failure(q,-1,BT_L2CAP_FAULT_RESULTS);
     for(unsigned i=0;i<q->channel_count;++i) {
         struct bt_l2cap_channel *c=&q->channels[i];if(c->state==BT_L2CAP_UNUSED)continue;

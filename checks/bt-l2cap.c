@@ -365,6 +365,23 @@ static void unfinished_message(void)
     assert(s.q.channels[0].state==BT_L2CAP_CLOSED && bt_l2cap_release_channel(&s.q,identity)==1);
     assert(bt_l2cap_retire_link(&s.q,s.link)==1 && !s.q.links[0].broken);
 }
+/* The link layer reads the disconnection before the message that arrived ahead of it is taken here. */
+static void message_and_disconnection(void)
+{
+    for(unsigned whole=0;whole<2;++whole) {
+        struct simulation s;setup(&s);uint64_t identity=open_channel(&s);uint16_t cid=s.q.channels[0].local_cid;
+        const uint8_t message[]={2,0,(uint8_t)cid,(uint8_t)(cid>>8),1,2};
+        const uint8_t done[]={0,0x23,0,0x13};
+        if(!whole){incoming_fragment(&s,2,message,5);poll(&s);assert(s.q.links[0].assembling!=BT_L2CAP_PDUS);}
+        else incoming_fragment(&s,2,message,6);
+        event(&s.f,HCI_EV_DISCONN_COMPLETE,done,sizeof(done));
+        /* Both records are in before the one pass. */
+        step(&s.f,64);poll(&s);poll(&s);
+        assert(s.q.state==BT_L2CAP_ACTIVE && s.q.channels[0].state==BT_L2CAP_CLOSED && s.q.links[0].assembling==BT_L2CAP_PDUS);
+        const struct bt_l2cap_pdu *r=bt_l2cap_receive(&s.q);if(r)assert(bt_l2cap_release_receive(&s.q,r->serial)==1);
+        assert(bt_l2cap_release_channel(&s.q,identity)==1 && bt_l2cap_retire_link(&s.q,s.link)==1);
+    }
+}
 static void timeout_context(void)
 {
     struct simulation s;setup(&s);
@@ -423,7 +440,7 @@ static void declared_channel_capacity(void)
 }
 int main(void)
 {
-    data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();link_lost_during_signalling();unfinished_message();declared_channel_capacity();
+    data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();link_lost_during_signalling();unfinished_message();message_and_disconnection();declared_channel_capacity();
     timeout_context();
     puts("Native UART/HCI/ACL/L2CAP: channel negotiation both directions, source-defined bytes, fragments/credits, duplicate/late signaling, peer data during local disconnect, ended-link retirement and reuse, and retained faults passed.");
     return 0;

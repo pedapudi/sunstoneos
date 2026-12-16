@@ -590,6 +590,7 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         return 1;
     case OP_LE_PARAM_REPLY:{
         /* Core Vol 4 Part E 7.8.31 and 4.5.1: Command Complete with the matching connection handle. */
+        if(l&&l->state!=BT_LE_CONNECTED)return 1;   /* the link ended first */
         const int unknown=status==0x01&&(event==EV_COMMAND_STATUS||n==4);
         if(!l||(!unknown&&(event!=EV_COMMAND_COMPLETE||n!=6||le16(p+6)!=l->handle)))return refused(le,event,status);
         if(expire_update(le,le->op_link,le->hci->transport.now))return 1;
@@ -754,8 +755,10 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
             const unsigned i=find(le,le16(p+3)&0xfffu);
             if(i==NO_LINK)return -1;
             struct bt_le_link *l=at(le,i);
-            /* The link layer runs one procedure at a time, so a second request cannot arrive before the answer. */
-            if(l->request!=BT_LE_REQUEST_NONE)return fault(le);
+            /* The link layer runs one procedure at a time, so a second request of its own cannot arrive before the
+             * answer. The peripheral's L2CAP request that the application has not answered is refused for this one. */
+            if(l->request==BT_LE_REQUEST_LL)return fault(le);
+            if(l->request==BT_LE_REQUEST_L2CAP)(void)bt_le_param_reply(le,i,0,0);
             l->request=BT_LE_REQUEST_LL;
             l->request_params=(struct bt_le_params){le16(p+5),le16(p+7),le16(p+9),le16(p+11)};
             return 1;

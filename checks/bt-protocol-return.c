@@ -127,6 +127,13 @@ static void cancellation(void)
     assert(f.hci.opcode==HCI_OP_DISCONNECT && bt_acl_quiescent(&a)==0);
     cs(&f,HCI_OP_DISCONNECT,1,0);astep(&a);disconnect_event(&f,0x23);astep(&a);
     assert(bt_acl_quiescent(&a)==1);
+    /* The attempt fails by itself, such as by a page timeout, before the controller reads the cancel. */
+    cancel_waiting(&f,&a);terminal(&f,&a.links[0],4,0);astep(&a);
+    assert(a.links[0].state==BT_ACL_CANCEL_STATUS);
+    cancel_complete(&f,&a.links[0],2,0);astep(&a);
+    assert(a.links[0].state==BT_ACL_CLOSED && bt_acl_quiescent(&a)==1);
+    cancel_waiting(&f,&a);cancel_complete(&f,&a.links[0],0,0);astep(&a);terminal(&f,&a.links[0],4,0);astep(&a);
+    assert(a.links[0].state==BT_ACL_CLOSED && bt_acl_quiescent(&a)==1);
     for(unsigned which=0;which<4;++which){
         cancel_waiting(&f,&a);
         if(which==0)cancel_complete(&f,&a.links[0],0,1);

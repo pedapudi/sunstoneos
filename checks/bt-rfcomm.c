@@ -162,6 +162,14 @@ static void maximum_frames(void)
         rin(&f,14,RFCOMM_UIH|0x10,0,data,n1-1,1);
         r=bt_rfcomm_receive(&f.client);
         assert(r && r->length==n1-1 && !memcmp(r->bytes,data,n1-1));
+        /* The credit octet is not part of the frame size: a full frame may carry one. */
+        if(n1+6<=1017) {
+            assert(bt_rfcomm_release_receive(&f.client,r->serial)==1);
+            expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+            rin(&f,14,RFCOMM_UIH|0x10,0,data,n1,1);
+            r=bt_rfcomm_receive(&f.client);
+            assert(r && r->length==n1 && !memcmp(r->bytes,data,n1));
+        }
     }
 }
 static void l2close(struct serial_fixture *f)

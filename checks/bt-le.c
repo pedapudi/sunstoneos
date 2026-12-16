@@ -489,6 +489,19 @@ static void link_cases(void)
     /* A signalling update request: the response, then the central's LE Connection Update. */
     const uint8_t update[16]={12,0,5,0,0x12,7,8,0,0x18,0,0x28,0,0,0,0x2a,0};acl_in(&f,0x2040,update,16);route(&f,&le);
     assert(l->request==BT_LE_REQUEST_L2CAP && l->request_id==7);
+    /* Before the application answers, the peripheral's link layer asks too: the first request is refused for it. */
+    at=f.tn;event(&f,0x3e,request,11);route(&f,&le);
+    assert(le.state!=BT_LE_FAULT && l->request==BT_LE_REQUEST_LL && l->request_params.interval_min==0x10);
+    sent(&f,&le);
+    const uint8_t superseded[15]={HCI_ACLDATA_PKT,0x40,0,10,0,6,0,5,0,0x13,7,2,0,1,0};
+    assert(contains(&f,at,superseded,15) && l->signal_replies==1);
+    assert(bt_le_param_reply(&le,0,0,0)==1);
+    at=sent(&f,&le);const uint8_t refusal[3]={0x40,0,0x3b};command_at(&f,at,0x2021,refusal,3);
+    complete(&f,0x2021,replied,3);route(&f,&le);
+    const uint8_t settled[5]={1,0x40,0,1,0};event(&f,EV_COMPLETED_PACKETS,settled,5);route(&f,&le);
+    l->signal_replies=0;
+    acl_in(&f,0x2040,update,16);route(&f,&le);
+    assert(l->request==BT_LE_REQUEST_L2CAP && l->request_id==7);
     assert(bt_le_param_reply(&le,0,1,0)==1);
     at=sent(&f,&le);
     const uint8_t conn_update[14]={0x40,0,0x18,0,0x28,0,0,0,0x2a,0,0,0,0,0};

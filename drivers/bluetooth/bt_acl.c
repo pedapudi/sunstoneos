@@ -434,7 +434,7 @@ static int diag_command_reply(struct bt_acl *a,const struct bt_h4_record *r,unsi
 static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
 {
     const uint8_t *p=r->storage.bytes;unsigned n=p[1],count=p[2],total=0;
-    if(n!=1+4*count || count>a->link_count+a->synchronous_links+a->le_links) return fault(a);
+    if(n!=1+4*count) return fault(a);
     /* LE took its entries already (take); the Classic owners see the rest. An
      * entry nobody owns is an LE link's that has just ended, for which LE's
      * rules allow a late report. */
@@ -517,16 +517,13 @@ static int incoming_request(struct bt_acl *a,const struct bt_h4_record *r)
     }
     if(l) {
         if(unconnected(l) && a->admission_closed){l->state=BT_ACL_WAIT_REQUEST;l->deadline=deadline;}
-        /* A page from a peer this slot does not await gets no host reply when
-         * the peer is not reserved again since its attempt closed, the link it
-         * held has ended and is not retired yet, or this host is paging it at
-         * the same time. The controller's accept timeout refuses it (Core 5.4 Vol 4
-         * Part E 7.3.14), and that failed completion is released below. */
-        const unsigned outgoing=!l->incoming && l->state>=BT_ACL_CONNECT_QUEUED && l->state<=BT_ACL_CONNECTING;
-        const unsigned cancelling=l->state>=BT_ACL_CANCEL_QUEUED && l->state<=BT_ACL_CANCELLING;
-        if(unconnected(l) || (l->state==BT_ACL_CLOSED && l->handle_valid) || outgoing || cancelling)
-            return release_record(a,r);
-        if(l->state!=BT_ACL_WAIT_REQUEST || l->deadline<=a->hci->transport.now) return fault(a);
+        /* A page from a peer this slot does not await gets no host reply: the
+         * peer is not reserved again since its attempt closed, this host is
+         * paging it at the same time, or a link it held has not ended here yet,
+         * as after the peer restarted. The controller's accept timeout refuses
+         * it (Core 5.4 Vol 4 Part E 7.3.14), and that failed completion is
+         * released below. */
+        if(l->state!=BT_ACL_WAIT_REQUEST || l->deadline<=a->hci->transport.now) return release_record(a,r);
         if(l->deadline>deadline) l->deadline=deadline;
         l->state=a->admission_closed ? BT_ACL_REJECT_QUEUED : BT_ACL_ACCEPT_QUEUED;
         if(a->admission_closed)l->reason=0x0e;
@@ -614,11 +611,13 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
             /* Core6.0 Vol4 E7.1.7: Complete carries the peer address; success
              * still requires the subsequent failed Connection Complete. A
              * connection that raced cancellation needs the 0x0b refusal and
-             * its successful connection event before Disconnect. */
+             * its successful connection event before Disconnect. An attempt
+             * that had already failed is unknown to the controller (0x02). */
             if(event!=0x0e || n!=10 || !equal(p+6,l->peer.address) ||
-               (l->status!=0 && l->status!=0x0b) ||
-               (l->cancel_event && (!l->status || l->cancel_event!=2)))return fault(a);
-            l->state=l->cancel_event ? BT_ACL_CONNECTED : BT_ACL_CANCELLING;
+               (l->status!=0 && l->status!=0x02 && l->status!=0x0b) ||
+               (l->cancel_event==2 && l->status!=0x0b))return fault(a);
+            l->state=l->cancel_event==2 ? BT_ACL_CONNECTED :
+                l->cancel_event==1 || l->status==0x02 ? BT_ACL_CLOSED : BT_ACL_CANCELLING;
         } else if(l->state==BT_ACL_CONNECT_STATUS)
             l->state=l->status ? BT_ACL_CLOSED : BT_ACL_CONNECTING;
         else if(l->state==BT_ACL_ACCEPT_STATUS)
@@ -649,8 +648,7 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
         unsigned cancel_wait=l->state==BT_ACL_CANCEL_STATUS;
         if(cancelling){
             if(l->cancel_event || r->serial<=l->acknowledgement ||
-               (cancel_wait && p[2]) ||
-               (!cancel_wait && ((!l->status && p[2]!=2) || (l->status==0x0b && p[2]))))return fault(a);
+               (!cancel_wait && !l->status && !p[2]))return fault(a);
             l->cancel_event=p[2] ? 1 : 2;
         }
         if((l->state!=BT_ACL_CONNECTING && l->state!=BT_ACL_ACCEPTING &&
@@ -663,7 +661,7 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
             else *l=(struct bt_acl_link){0};
             return release_record(a,r);
         }
-        if(p[2]) {l->status=p[2];l->state=BT_ACL_CLOSED;return release_record(a,r);}
+        if(p[2]) {l->status=p[2];if(!cancel_wait)l->state=BT_ACL_CLOSED;return release_record(a,r);}
         unsigned h=le16(p+3);
         if(h>0xeff || handle(a,h) || (a->synchronous && SS_STACK_LOAD(bt_acl_synchronous_ops.owns, a->synchronous->owns)(a->synchronous_context,(uint16_t)h)) || p[11]!=1 || p[12]>1) return fault(a);
         l->handle=(uint16_t)h;l->handle_valid=1;l->encryption=p[12];

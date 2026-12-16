@@ -234,6 +234,9 @@ static void incoming_data(void)
     assert(a.credits==2 && bt_acl_result(&a)->serial==tx && bt_acl_release(&a,tx)==1);
     assert(bt_acl_receive(&a)->serial==rs && !a.links[0].encryption);
     assert(bt_acl_receive_release(&a,rs)==1);
+    /* A peer that restarted pages again while its old link still stands here: no answer, and the link goes on. */
+    size_t before=f.tn;request(&f,a.links[0].peer.address,1);astep(&a);
+    assert(a.links[0].state==BT_ACL_CONNECTED && a.links[0].generation==g && f.tn==before && !bt_acl_receive(&a));
     disconnect_event(&f,0x23);astep(&a);assert(a.links[0].state==BT_ACL_CLOSED);
     uint64_t untouched=99;uint8_t peer[]={1,2,3,4,5,6};
     assert(bt_acl_listen(&a,peer,5000,&untouched)==-1 && untouched==99);
@@ -257,8 +260,9 @@ static void rejected(void)
     request(&f,f.hci.identity.address,1);astep(&a);assert(a.links[0].reason==0x0f);
     command(&f,&a,0,HCI_OP_REJECT_CONN_REQ);cs(&f,HCI_OP_REJECT_CONN_REQ,1,0x0c);astep(&a);
     assert(a.links[0].state==BT_ACL_CLOSED && a.links[0].status==0x0c && a.credits==2);
-    /* A refused Reject leaves the controller request open; that address stays retained. */
-    request(&f,f.hci.identity.address,1);assert(bt_acl_step(&a,64,10000)==-1 && a.links[0].state==BT_ACL_CLOSED);
+    /* A refused Reject leaves the controller request open; that address gets no further answer. */
+    size_t before=f.tn;request(&f,f.hci.identity.address,1);astep(&a);
+    assert(a.links[0].state==BT_ACL_CLOSED && f.tn==before && !bt_acl_receive(&a));
 }
 static void repeated_rejections(void)
 {
