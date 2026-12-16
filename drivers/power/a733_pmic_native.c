@@ -14,21 +14,7 @@ static int current(void *v)
     struct a733_pmic_native *n=v;
     return n && n->initialized && a733_task_context_owner_el1((TaskHandle_t)n->task);
 }
-/* The provider checks its deadline once per bus phase.
- * Read the architectural counter directly to avoid updating the shared clock
- * history on each phase. Both paths count microseconds from counter zero
- * (counter ticks over ticks per microsecond,
- * divided by a reciprocal that a733_pmic_native_init sets before the
- * scheduler starts, so a reader on any core sees it whole), with no lock.
- * The provider faults on a value that runs backwards, and a fault latched in
- * the shared counter clock refuses the read. */
-static int now(void *v,uint64_t *out)
-{
-    struct a733_pmic_native *n=v;const struct a733_counter_clock *c=n->locks->context;
-    if(atomic_load_explicit(&c->failed,memory_order_acquire))return 0;
-    uint64_t t;__asm__ volatile("isb\n mrs %0, cntpct_el0" : "=r"(t) :: "memory");
-    *out=a733_pmic_divide(t,&n->ticks_per_us);return 1;
-}
+static int now(void *v,uint64_t *out){return a733_counter_clock_now(((struct a733_pmic_native *)v)->locks->context,out);}
 /* The task and the kernel's mutex holder are checked once, when the bus is
  * entered. A FreeRTOS mutex changes holder only when its holder gives it, and
  * only leave() gives the I2C mutex on this task, so the holding flag stays
@@ -117,8 +103,7 @@ int a733_pmic_native_init(struct a733_pmic_native *n,struct a733_platform_locks 
        !a733_ranges_disjoint(n,sizeof(*n),locks,sizeof(*locks)) ||
        !a733_ranges_disjoint(n,sizeof(*n),locks->context,sizeof(struct a733_counter_clock)))return 0;
     const struct a733_counter_clock *c=locks->context;
-    if(!c->initialized || !c->frequency || c->frequency%1000000u ||
-       !a733_pmic_divisor_init(c->frequency/1000000u,&n->ticks_per_us))return 0;
+    if(!c->initialized || !c->frequency || c->frequency%1000000u)return 0;
     n->locks=locks;n->task=task;n->holding=0;n->registers=0;
     n->pmic_bus_ops=(struct a733_pmic_ops){
         .now=SS_STACK_BIND(a733_pmic_ops.now, now),

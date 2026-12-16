@@ -281,12 +281,12 @@ def retained_diagnostics(image,layout,members):
   nf=layout.layouts['a733_native_usb']
   clock_failed=shared+nf['clocks']+layout.layouts['a733_clock_leases']['failed']
   authority=shared+nf['rails']+layout.layouts['a733_rail_leases']['authority']
-  counter_failed=shared+nf['counter']+layout.layouts['a733_counter_clock']['failed']
+  counter_ready=shared+nf['counter']+layout.layouts['a733_counter_clock']['initialized']
   def retain_clock():m.put32(clock_failed,1);return 4
   def retain_rail():m.put32(authority,1<<10);return 5
   m.hooks[layout.address('a733_clock_retain')]=retain_clock
   m.hooks[layout.address('a733_rail_retain')]=retain_rail
-  if state==0:m.put32(counter_failed,1)
+  m.put32(counter_ready,state!=0)
   m.put64(m.c+c['timer'],1000000) # already expired for RELEASE and LOCK
   if state==0:m.hooks[layout.address('a733_counter_clock_now')]=lambda:0
   if state==3:m.put32(m.c+c['inspect_only'],1)

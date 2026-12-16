@@ -74,7 +74,7 @@ int os_application_wait_unless(uint64_t until,int (*done)(void))
 }
 static unsigned model_failing,quiesce_notes;
 static unsigned service_retired,pool_retired,parent_retired,retire_block;
-static unsigned lock_attempts,lock_late,lock_counter_fail,return_deadline_pending,lock_delay_ticks;
+static unsigned lock_attempts,lock_late,lock_counter_fail,counter_failed,return_deadline_pending,lock_delay_ticks;
 static uint64_t lock_deadline;
 static TaskHandle_t mutex_owner,current_task;
 static unsigned mask_mode,mask_attempts,mask_reads,mask_publications,late_irqs;
@@ -132,12 +132,12 @@ TaskHandle_t xTaskGetCurrentTaskHandle(void){return current_task?current_task:au
 BaseType_t xTaskGetSchedulerState(void){return taskSCHEDULER_RUNNING;}
 TaskHandle_t xQueueGetMutexHolder(QueueHandle_t q){(void)q;return mutex_owner;}
 int a733_counter_clock_now(void *cookie,uint64_t *out)
-{check(cookie==&providers.shared.counter,192);if(atomic_load(&providers.shared.counter.failed))return 0;*out=model_ticks/24;return 1;}
+{check(cookie==&providers.shared.counter,192);if(counter_failed)return 0;*out=model_ticks/24;return 1;}
 int a733_platform_lock_enter(struct a733_platform_locks *locks,enum a733_platform_lock which,uint64_t d)
 {
     check(locks==&providers.shared.locks&&which==A733_PLATFORM_REGISTER_LOCK,193);
     ++lock_attempts;lock_deadline=d;
-    if(lock_counter_fail)atomic_store(&providers.shared.counter.failed,1);
+    if(lock_counter_fail)counter_failed=1;
     if(lock_late)model_ticks=(d+1)*24;
     if(lock_delay_ticks){model_ticks+=(uint64_t)lock_delay_ticks*24000000/configTICK_RATE_HZ;return model_ticks/24<d;}
     return 0; /* Ordinary contention or an already released late acquisition. */
@@ -205,7 +205,7 @@ static void reset(void)
     atomic_store(&audio_quiesce.fault_state,0);model_failing=quiesce_notes=0;
     model_ticks=0;service_retired=pool_retired=parent_retired=retire_block=0;
     event_waits=event_hints=event_available=event_idle=0;service_opens=service_state=0;
-    lock_attempts=lock_late=lock_counter_fail=return_deadline_pending=lock_delay_ticks=0;lock_deadline=0;mutex_owner=current_task=NULL;
+    lock_attempts=lock_late=lock_counter_fail=counter_failed=return_deadline_pending=lock_delay_ticks=0;lock_deadline=0;mutex_owner=current_task=NULL;
     mask_mode=mask_attempts=mask_reads=mask_publications=late_irqs=model_critical=model_delays=0;
     memset(&providers,0,sizeof(providers));audio->handle=(TaskHandle_t)(uintptr_t)1;
     phase=DMA_SERVICE_CLOSED;produced=puts_done=reaps=closes=opens=silent=logged=0;

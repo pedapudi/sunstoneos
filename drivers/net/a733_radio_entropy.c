@@ -24,7 +24,6 @@ static int healthy(struct a733_radio_entropy *s)
 {
     return !atomic_load_explicit(&s->fault,memory_order_acquire) &&
         !atomic_load_explicit(&s->engine->fault,memory_order_acquire) &&
-        !atomic_load_explicit(&s->config.clock->failed,memory_order_acquire) &&
         /* The CE's own clock claims: a CE fault releases them (a733_clock_retain), the registry stays healthy. */
         a733_clock_token_status(s->engine->binding.registry,&s->engine->binding.token)==A733_CLOCK_OK;
 }

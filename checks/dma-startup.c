@@ -105,13 +105,13 @@ static void bootstrap(void *unused)
         configASSERT(bad_auth.operations.acquire(&bad_auth,&modified,bad_auth.platform.shared,
             &bad_auth.platform.token)==A733_DMA_PLATFORM_RETAINED);
         configASSERT(!bad_auth.token.id && !atomic_load(&platform_reads));
-        /* Inject a counter regression before registry's internal sample. The
-         * same failed provider must also reject later platform observations. */
-        for(unsigned i=0;i<A733_COUNTER_CLOCK_CORES;++i)bad_clock.history[i].ticks=UINT64_MAX;
+        /* The time fails before the registry's internal sample. The same provider must also reject later platform
+         * observations. */
+        bad_clock.initialized=0;
         configASSERT(bad_time.operations.acquire(&bad_time,&bad_time.handoff.allowed,bad_time.platform.shared,
             &bad_time.platform.token)==A733_DMA_PLATFORM_RETAINED);
         uint64_t untouched=0x123;
-        configASSERT(bad_registry.failed && atomic_load(&bad_clock.failed));
+        configASSERT(bad_registry.failed);
         configASSERT(!a733_counter_clock_now(&bad_clock,&untouched) && untouched==0x123);
         configASSERT(a733_dma_startup_poll(&bad_time)==A733_DMA_PLATFORM_RETAINED && !bad_time.token.id);
     }

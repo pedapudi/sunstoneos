@@ -25,9 +25,7 @@ supply consumer accept. This check fails when:
   every other register read;
 - the native adapter's file defines a macro that names an a733_mmio_
   accessor, which could hide its barrier placement from the rule above;
-- the native adapter's time read, which the provider makes once per bus
-  phase, calls the counter clock (a global ticket lock with interrupts
-  masked), or its register accessors query the kernel's mutex holder (a
+- the native adapter's register accessors query the kernel's mutex holder (a
   kernel critical section) or check the task: owned(), read32() and write32()
   must not call current() or an a733_task_context_ predicate, because
   a733_pmic_poll() checks the provider task at entry and the adapter's
@@ -177,8 +175,6 @@ def main():
         found = re.search(r'static int ' + name + r'\([^)]*\)\s*\{(.*?)\n\}', adapter, re.S)
         assert found, f'{name}() not found in the native adapter'
         return found[1]
-    if re.search(r'counter_clock_now|locks->now', body('now')):
-        problems.append('drivers/power/a733_pmic_native.c: now() takes the counter clock lock')
     # Complete DATA before the dependent CNTR write; keep plain S_TWI0
     # reads, DSB SY after both writes, and DSB SY on both
     # sides of every other register read.

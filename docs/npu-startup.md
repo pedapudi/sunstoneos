@@ -386,7 +386,7 @@ route masked and does not clear pending. A single authorized OPEN consumes the
 stopped marker inside the routed-core critical section, then performs device
 work outside that section. Fresh bootstrap
 publication cleans the existing immutable tables and command buffers. The native
-memory backend is already IDLE, so its table arena and counter history survive.
+memory backend is already IDLE, so its table arena survives.
 The singleton, queues, worker, client ticket counters, row address, wake context,
 tokens, deadline and buffer reservations also survive. Only the closed/opened
 wrapper state and per-run restart eligibility are cleared.

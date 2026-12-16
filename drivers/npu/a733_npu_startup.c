@@ -885,7 +885,6 @@ int a733_npu_startup_prepared(struct a733_npu_startup *s)
     if(!owner_task(s))return -1;
     if(s->stage<A733_NPU_STARTUP_READY)return 0;
     if(s->stage!=A733_NPU_STARTUP_READY ||
-       atomic_load_explicit(&s->providers.counter->failed,memory_order_acquire) ||
        atomic_load_explicit(&s->providers.clocks->failed,memory_order_acquire) ||
        atomic_load_explicit(&s->providers.locks->retained,memory_order_acquire)) {
         (void)fault(s);return -1;

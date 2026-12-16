@@ -9,12 +9,9 @@ nondecreasing and the inverse to return the first counter value that reaches a m
 The nanosecond conversion stays within -2 ns and +1 ns of exact time through 12 years at 24 MHz, remains
 nondecreasing at the 64-bit limits, and saturates when nanoseconds no longer fit.
 
-platform/a733/counter_clock.c runs with a modeled exception level, core number and counter
-(SUNSTONE_COUNTER_MODEL). The cases: readings rise with the counter; a reading below its core's history faults the
-object and keeps the caller's output; a core's history does not refuse another core's lower reading; a caller stopped
-between its sample and its swap, while another caller on its core raises the history, samples again instead of
-faulting; eight threads, one per modeled core, read a shared rising counter without a fault, each seeing
-nondecreasing time. Two mutations, the conversion's rounding and the backward fault, must each fail the check.
+platform/a733/counter_clock.c runs with a modeled exception level and counter (SUNSTONE_COUNTER_MODEL): it is refused
+at a rate other than the expected one and before its initialization, and converts the counter it reads. A mutation of
+the conversion's rounding must fail the check.
 """
 import argparse
 from pathlib import Path
@@ -27,25 +24,14 @@ GATE_RUNS = [['--output', '{output}']]
 
 TEST = r'''
 #include <assert.h>
-#include <pthread.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 static uint64_t model_hz=24000000;
 static _Atomic uint64_t model_counter;
-static _Thread_local uint64_t model_thread_core;
-static _Thread_local int stall_after_sample;
-static atomic_int stalled,resume;
 uint64_t a733_counter_model_frequency(void){return model_hz;}
 uint64_t a733_counter_model_level(void){return 4;}
-uint64_t a733_counter_model_core(void){return model_thread_core;}
-uint64_t a733_counter_model_ticks(void)
-{
-    const uint64_t t=atomic_load(&model_counter);
-    if(stall_after_sample){stall_after_sample=0;atomic_store(&stalled,1);while(!atomic_load(&resume))sched_yield();}
-    return t;
-}
+uint64_t a733_counter_model_ticks(void){return atomic_load(&model_counter);}
 #include "a733_counter_clock.h"
 #include "a733_counter_time.h"
 #include "counter_clock.inc"
@@ -103,23 +89,6 @@ static void conversion(uint64_t hz)
     assert(a733_counter_time_ticks(UINT64_MAX)==UINT64_MAX||a733_counter_time_convert(UINT64_MAX,mult)==UINT64_MAX);
 }
 
-static struct a733_counter_clock shared;
-struct worker{unsigned core,calls;};
-static void *reader(void *argument)
-{
-    const struct worker *w=argument;model_thread_core=w->core;uint64_t last=0,now=0;
-    for(unsigned i=0;i<w->calls;++i){
-        atomic_fetch_add(&model_counter,1+(next()&3));
-        assert(a733_counter_clock_now(&shared,&now)==1&&now>=last);last=now;
-    }
-    return NULL;
-}
-static void *stalled_reader(void *result)
-{
-    model_thread_core=3;stall_after_sample=1;
-    assert(a733_counter_clock_now(&shared,result)==1);
-    return NULL;
-}
 int main(void)
 {
     static const uint64_t rates[]={24000000,1000000,19200000,25000000,50000000,54000000,100000000,4294967295u,
@@ -139,32 +108,9 @@ int main(void)
     atomic_store(&model_counter,24000000);
     assert(!a733_counter_clock_init(&c,25000000));
     assert(a733_counter_clock_init(&c,24000000)&&!a733_counter_clock_init(&c,24000000));
-    model_thread_core=0;
     atomic_store(&model_counter,48000000);assert(a733_counter_clock_now(&c,&out)==1&&out==2000000);
-    /* Another core's history does not refuse a lower reading: readings across cores are ordered by the hardware. */
-    model_thread_core=1;atomic_store(&model_counter,47999990);
-    assert(a733_counter_clock_now(&c,&out)==1&&out==1999999);
-    /* Below its own core's history: the object faults and the output is kept. */
-    model_thread_core=0;atomic_store(&model_counter,47999999);out=7;
-    assert(a733_counter_clock_now(&c,&out)==0&&out==7&&atomic_load(&c.failed));
-    atomic_store(&model_counter,48000024);assert(a733_counter_clock_now(&c,&out)==0&&out==7);
-
-    /* A caller stopped after its sample while another caller on its core raises the history samples again. */
-    atomic_store(&model_counter,24000000);assert(a733_counter_clock_init(&shared,24000000));
-    atomic_store(&model_counter,24000240);
-    uint64_t stalled_out=0;pthread_t id;assert(!pthread_create(&id,NULL,stalled_reader,&stalled_out));
-    while(!atomic_load(&stalled))sched_yield();
-    model_thread_core=3;atomic_store(&model_counter,24000480);
-    assert(a733_counter_clock_now(&shared,&out)==1&&out==1000020);
-    atomic_store(&resume,1);assert(!pthread_join(id,NULL));
-    assert(stalled_out==1000020&&!atomic_load(&shared.failed));
-
-    /* Eight cores read a rising counter concurrently. */
-    pthread_t ids[8];struct worker w[8];
-    for(unsigned i=0;i<8;++i){w[i]=(struct worker){i,200000};assert(!pthread_create(&ids[i],NULL,reader,&w[i]));}
-    for(unsigned i=0;i<8;++i)assert(!pthread_join(ids[i],NULL));
-    assert(!atomic_load(&shared.failed));
-    puts("PASS counter conversion at ten rates, inverse, nanosecond bounds, counter history");
+    struct a733_counter_clock none={0};out=7;assert(!a733_counter_clock_now(&none,&out)&&out==7);
+    puts("PASS counter conversion at ten rates, inverse, nanosecond bounds, clock refusals");
     return 0;
 }
 '''
@@ -196,13 +142,11 @@ def main():
     assert real.returncode == 0, real.stdout + real.stderr
     mutants = {
         'conversion rounds down': (clock, header.replace(' + spill / hz + (spill % hz != 0);', ' + spill / hz;')),
-        'no backward fault': (clock.replace('if(ticks<last){atomic_store_explicit(&c->failed,1,memory_order_release);return 0;}',
-                       'if(ticks<last)ticks=last;'), header),
     }
     for name, (source, text) in mutants.items():
         assert source != clock or text != header, name
         assert run('mutant-' + name.replace(' ', '-'), source, text).returncode != 0, name + ' passed'
-    print(real.stdout.strip() + '; two mutants fail')
+    print(real.stdout.strip() + '; one mutant fails')
 
 
 if __name__ == '__main__':

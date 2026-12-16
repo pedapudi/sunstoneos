@@ -40,7 +40,7 @@ static void init(void)
 {
     memset(&b,0,sizeof(b));memset(&a,0,sizeof(a));setup(&b.model,0);
     q.engine=b.model.service.engine;scheduler=taskSCHEDULER_NOT_STARTED;current=OWNER;mutex_owner=NULL;
-    live_model=&b.model;b.clock.initialized=1;atomic_init(&b.clock.failed,0);
+    live_model=&b.model;b.clock.initialized=1;
     b.model.registry.now=a733_counter_clock_now;b.model.registry.context=&b.clock;
     struct a733_radio_entropy_config c={.source=&b.model.service,.owner=OWNER,.consumer=IP,
         .pool_mutex=(SemaphoreHandle_t)&b.mutex,.qualification_record=19,.request_timeout_us=1000,

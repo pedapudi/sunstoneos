@@ -26,7 +26,6 @@ static int task_owner(struct a733_dma_startup *b)
 static int register_context(struct a733_dma_startup *b)
 {
     if(!task_owner(b)||!a733_task_context_any_no_el_check()||
-       atomic_load_explicit(&b->clock->failed,memory_order_acquire)||
        atomic_load_explicit(&b->registry->failed,memory_order_acquire)||
        (atomic_load_explicit(&b->locks->retained,memory_order_acquire)&(1u<<A733_PLATFORM_REGISTER_LOCK)))return 0;
     for(unsigned i=0;i<A733_PLATFORM_LOCK_COUNT;++i)
@@ -178,7 +177,7 @@ int a733_dma_startup_prepared(void *cookie,uintptr_t controller,uint16_t channel
     if(!task_owner(b)) return -1;
     if(controller!=b->handoff.controller || channels!=b->handoff.service_channels ||
         !exact(&b->platform.config,&b->handoff.allowed) ||
-        b->platform.failed || atomic_load_explicit(&b->clock->failed,memory_order_acquire) ||
+        b->platform.failed ||
         atomic_load_explicit(&b->locks->retained,memory_order_acquire) ||
         (b->token.id && !same_token(&b->token,&b->platform.token))) {
         b->failed=1;return -1;

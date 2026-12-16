@@ -43,14 +43,7 @@ different cores need no shared history:
   device-tree property, CPU or ACPI table, and the vendor A733 timer node names
   none.
 
-Every core keeps its own history of its largest reading, on a cache line that
-only that core writes. A caller raises its core's history to its sample with a
-compare-and-swap. A failed compare-and-swap reloads the history and samples the
-counter again, so a caller interrupted between its sample and its update by
-another task on its core neither lowers the history nor faults. A sample below
-its core's history is a backward step of the counter and permanently faults
-the provider. Failure preserves the caller's output. All consumers must retain
-their outstanding resources when time becomes uncertain.
+The provider keeps no state between reads.
 
 The conversion to microseconds is the OS's one conversion
 ([include/a733_counter_time.h](../include/a733_counter_time.h)), which the

@@ -144,7 +144,7 @@ int npu_convolution_prepare(struct npu_convolution *,const struct npu_convolutio
 int npu_convolution_restart_enable(struct npu_convolution *,int (*irq)(void *));
 /* Original bootstrap only, after collected CLOSE and successful local stop.
  * Poll under the original lifetime deadline. READY permits a fresh OPEN;
- * immutable tables, allocations and native counter history stay intact. */
+ * immutable tables, allocations and the native counter stay intact. */
 enum a733_npu_platform_result npu_convolution_restart_poll(struct npu_convolution *);
 /* Bound bootstrap failure exit: withdraw a pending resume before suspension. */
 void npu_convolution_restart_retain(struct npu_convolution *);

@@ -171,14 +171,9 @@ immutable provider lifetime and makes one acquire load of the state word, so
 it never returns BUSY. A fault it sees is latched by the provider task's next
 poll.
 
-The provider reads the time once per completed bus phase. The native adapter
-answers those time reads from the architectural counter
-(`ISB; MRS CNTPCT_EL0`) divided by the ticks per microsecond, which gives the
-same microseconds as `a733_counter_clock_now` without its global ticket lock
-and masked interrupts. The division uses a multiply-high by a reciprocal that
-the first time read computes from the counter frequency, with no `UDIV`
-instruction; `checks/a733-pmic-time.c` compares it with integer division. The provider faults on a time that runs backwards, and a
-fault latched in the shared counter clock refuses the read.
+The provider reads the time once per completed bus phase, with the OS's one
+counter read (`a733_counter_clock_now`). It faults on a time that runs
+backwards.
 
 The native adapter checks the provider task and queries the kernel's I2C
 mutex holder once, when it enters the bus. A FreeRTOS mutex changes holder

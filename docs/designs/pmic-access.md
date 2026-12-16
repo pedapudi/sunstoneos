@@ -30,9 +30,9 @@ before this design took 917 µs (146%). Run records are in
    provider releases the I2C mutex; the state word and the deadline were
    checked after the final STOP or at the entry of the poll. Request
    admission and startup check the deadline once after their read sequences.
-   The native adapter divides the counter by its ticks per microsecond with a
-   multiply-high by a reciprocal that its first time read computes. This is
-   item 5 of section 2 of
+   The time read is the OS's one counter read (`a733_counter_clock_now`), which
+   takes no lock and converts with a multiply-high. This is item 5 of section 2
+   of
    [performance-architecture.md](../performance-architecture.md).
 2. **Task check once per poll.** The native adapter's `owned()`, `read32()`
    and `write32()` check the `holding` flag, one acquire load of the I2C
@@ -177,8 +177,6 @@ route to 110% needs fewer serial register accesses per snapshot.
   absent `0xf8` after STOP; a control value other than `0x40`; a line-control
   value per STOP; a count of accesses that start at or after a deadline. Each
   matching provider mutant fails it.
-- `checks/a733-pmic-time.c`: the reciprocal division against integer division
-  for every divisor up to 4,096 and the powers of two to 2^32.
 - `checks/pmic-tree.py`: the adapter boundary. Only the provider, native
   adapter and bundle power layer use the adapter's operations; consumers use
   `a733_pmic_native_bind()`, `a733_pmic_now()` and `a733_pmic_outside()`.

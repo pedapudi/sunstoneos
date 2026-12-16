@@ -45,7 +45,7 @@ static void init(struct backing *b,struct qualification *q,struct a733_radio_ent
     q->engine=b->model.service.engine;q->calls=0;q->accepted=0;
     scheduler=taskSCHEDULER_NOT_STARTED;current=OWNER;mutex_owner=NULL;pool_calls=0;
     live_adapter=a;live_model=&b->model;give_fault=0;
-    b->clock.initialized=1;atomic_init(&b->clock.failed,0);
+    b->clock.initialized=1;
     b->model.registry.now=a733_counter_clock_now;b->model.registry.context=&b->clock;
     struct a733_radio_entropy_config c={.source=&b->model.service,.owner=OWNER,.consumer=IP,
         .pool_mutex=(SemaphoreHandle_t)&b->mutex,.qualification_record=19,.request_timeout_us=1000,
