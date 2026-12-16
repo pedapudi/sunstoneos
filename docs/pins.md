@@ -123,11 +123,11 @@ pin is sampled before its mux is disabled and restored from that sample.
 The complete-record contract remains available for returning diagnostics that
 must preserve dormant latch values too.
 
-Before an always-on DATA write, the manager compares all currently selected
-GPIO outputs with its established bank shadow. It changes only leased bits in that shadow
-and writes the complete bank value. Missing provenance or an unexpected output
-value prevents a write. A failed write retains the intended shadow and all
-leases for platform recovery.
+The always-on block has no SET and CLR registers, so a level is written with
+its whole bank. Before each such write the manager reads the level of every
+current GPIO output in the bank, takes the other pins' levels from its record,
+and changes only the leased bits. Missing provenance prevents a write. After a
+failed write the record holds the intended value.
 
 GPIO input reads return only a requested subset of leased inputs after checking
 their mux, pull, drive and interrupt state. Output writes likewise require
@@ -174,10 +174,12 @@ L/M: 198/200. GIC interrupt IDs add 32. Physical delivery remains unqualified.
 ## Uncertain operations retain ownership
 
 Reservation precedes any possible write. A failed access, unexpected owned
-field, failed readback or deadline expiry after a write puts the manager in
-`RECOVERY`. It retains all leases and refuses further MMIO. Ownership queries
-remain available under the lock. There is no automatic rollback, forced release
-or timeout-based token expiry.
+field, failed readback or deadline expiry after a write returns `RECOVERY` and
+fails the lease it happened on. The lease keeps its pins, and its later
+operations are refused, because the state of those pins is uncertain. Other
+leases go on: a write keeps the fields and levels of pins outside its lease.
+Ownership queries remain available under the lock. There is no automatic
+rollback, forced release or timeout-based token expiry.
 
 A deadline reached before mutation may return `BUSY` and remove a provisional
 reservation. A late input or pending-status observation leaves its output

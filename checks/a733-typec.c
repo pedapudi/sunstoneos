@@ -464,7 +464,7 @@ static unsigned stop_check(void)
         current_task=3;
         int power=a733_typec_native_power_stop_poll(&port);
         if(which==21&&port.power_stop_deadline&&!saw_contention){
-            assert(!power&&!port.power_fault&&!pins.failed&&typec_test_time<port.power_stop_deadline);
+            assert(!power&&!port.power_fault&&typec_test_time<port.power_stop_deadline);
             assert(!atomic_load(&locks.retained));saw_contention=1;
             queue_owner[A733_PLATFORM_REGISTER_LOCK]=0;
         }

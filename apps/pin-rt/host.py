@@ -29,8 +29,8 @@ EDGES_AT = (PWM_HEAD.size + PWM_INFO.size + PWM_CAP.size + PWM_TAIL.size + 7) //
 PWM_SIZE = EDGES_AT + KEPT * EDGE.size
 GPIO_SIZE = (GPIO.size + 7) // 8 * 8 + 8 * EDGE.size
 EDGE_SIZE = EDGE_RUN_HEAD.size + 2 * STATS.size
-GINFO = struct.Struct('<18I')
-GINFO_FIELDS = ('phase', 'fault', 'fault_detail', 'manager_failed', 'acquire', 'write', 'irq', 'release', 'interrupts', 'strays', 'events',
+GINFO = struct.Struct('<17I')
+GINFO_FIELDS = ('phase', 'fault', 'fault_detail', 'acquire', 'write', 'irq', 'release', 'interrupts', 'strays', 'events',
                'lost', 'mux', 'pull', 'dat', 'eint_cfg', 'eint_ctl', 'eint_sta')
 DIAG_SIZE = 7 * GINFO.size + 8 * 3 * 4
 CURVE_POINTS = 9

@@ -83,7 +83,7 @@ static int lock(struct a733_spi_platform *s)
     if(!time_ok(s))return -1;
     int r=s->ops.enter(s->context,s->deadline);if(r==0)return time_ok(s)?0:-1;
     if(r!=1)return -1;s->held=1;
-    return time_ok(s)&&!s->pins->failed?1:-1;
+    return time_ok(s)?1:-1;
 }
 static int rd(struct a733_spi_platform *s,uintptr_t a,uint32_t *v)
 { return time_ok(s)&&s->ops.read(s->context,a,v)==1&&time_ok(s); }

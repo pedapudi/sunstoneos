@@ -266,7 +266,6 @@ int aarch64_device_cache(enum aarch64_cache_op op,uintptr_t a,size_t bytes)
         if(mode==4)return 0;
         memcpy((void *)a,device_image,bytes);
         if(mode==5)atomic_store(&pm.clocks.failed,1);
-        if(mode==9)pm.pins.failed=1; /* Model another PIO writer, before post-cache lock. */
     }else{
         /* After an image only the rearm may clean the planes again. */
         assert(!frames || (op==AARCH64_CACHE_CLEAN_INVALIDATE && camera.capture.state==A733_CAPTURE_REARM_DMA &&
@@ -638,7 +637,7 @@ int main(int argc,char **argv)
             pm.worker=1;assert(a733_twi_native_prepare(&camera.twi_native,boot.deadline_us)==-1 && !camera.twi_native.deadline);pm.worker=0;
         }
         unsigned prior=camera.state;r=a733_camera_native_poll(&camera);
-        if(r<0)fprintf(stderr,"failed prior%u snapshot%u rail%u pinsfailed%u twifault%u held%u\n",prior,camera.snapshot,camera.index,pm.pins.failed,camera.twi_native.fault,camera.twi_native.held);
+        if(r<0)fprintf(stderr,"failed prior%u snapshot%u rail%u twifault%u held%u\n",prior,camera.snapshot,camera.index,camera.twi_native.fault,camera.twi_native.held);
         if((!pm.i2c_held || pm.provider.held) && r>=0)assert(pmic_model_step(&pm)!=A733_PMIC_RETAINED);
         pm.now+=10;
         /* Advance the model clock over the source-defined sensor delay. No
@@ -671,7 +670,7 @@ int main(int argc,char **argv)
         if(mode==1 || mode==8)assert(pm.i2c_held && !stops && !frames);
         if(mode==2)assert(frames==1 && !cache_syncs && camera.capture.dma.state==A733_CAM_DMA_FAULT);
         if(mode==3)assert(frames==1 && !cache_syncs && !camera.capture.fenced && parser[3]==1);
-        if(mode==4 || mode==5 || mode==9)assert(frames==1 && cache_syncs==1);
+        if(mode==4 || mode==5)assert(frames==1 && cache_syncs==1);
         if(mode==6)assert(frames==1 && !cache_syncs && camera.capture.iommu.state==A733_IOMMU_FAULT);
         if(mode==13)assert(!frames && pm.now>=boot.deadline_us && atomic_load(&pm.rails.busy));
         /* A rearm fault keeps every lease and mapping and never rewrites SCAP. */

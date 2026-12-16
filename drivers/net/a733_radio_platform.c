@@ -397,11 +397,11 @@ static int host_module(void *cookie,unsigned divisor)
     const unsigned source=p->stage==RSTAGE_WIDENING?1u:points[p->point].source;
     if(p->fault||SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1||!p->core_call||!p->held||!p->four_bit||
         !((p->stage==RSTAGE_WIDENING&&divisor==WIDE_DIVISOR)||(p->stage==RSTAGE_RETIMING&&divisor==points[p->point].divisor))||
-        p->pins->failed||!timely(p)||!profile(p)||(source==2&&peri300(p)!=1)){fail(p);return 0;}
+        !timely(p)||!profile(p)||(source==2&&peri300(p)!=1)){fail(p);return 0;}
     uint32_t old=p->running_module,next=BIT(31)|source<<24|(divisor-1);
     if(!update(p,CCU+0xd10,0x87001f1f,old,old&~BIT(31))||
         !update(p,CCU+0xd10,0x87001f1f,old&~BIT(31),next&~BIT(31))||
-        !update(p,CCU+0xd10,0x87001f1f,next&~BIT(31),next)||!profile(p)||p->pins->failed||!timely(p)){fail(p);return 0;}
+        !update(p,CCU+0xd10,0x87001f1f,next&~BIT(31),next)||!profile(p)||!timely(p)){fail(p);return 0;}
     p->running_module=next;return 1;
 }
 static int host_barrier(void *cookie)
@@ -644,7 +644,7 @@ static enum a733_radio_platform_result metadata(struct a733_radio_platform *p)
 static enum a733_radio_platform_result registers(struct a733_radio_platform *p)
 {
     int r=lock(p);if(r<0)return fail(p);if(!r)return A733_RADIO_BUSY;
-    if((p->pin_lease.id&&p->pins->failed)||!profile(p))return fail(p);
+    if(!profile(p))return fail(p);
     int ok=1;
     if(p->stage==RSTAGE_BASELINE) {
         ok=rd(p,CCU+0xd10,&p->initial_module)&&!(p->initial_module&BIT(31))&&
@@ -772,13 +772,11 @@ static int lower(struct a733_radio_platform *p)
 }
 static enum a733_radio_platform_result controller(struct a733_radio_platform *p)
 {
-    /* Check shared pin health before each bounded controller/card step. */
-    int locked=lock(p);
-    if(locked<0)return fail(p);
-    if(!locked)return A733_RADIO_BUSY;
-    if(p->pins->failed||!timely(p))return fail(p);
+    if(!timely(p))return fail(p);
     /* Only the module-clock changes inside widening and retiming write shared CCU state. */
-    if(p->stage!=RSTAGE_WIDENING&&p->stage!=RSTAGE_RETIMING){SS_STACK_LOAD(a733_radio_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
+    if(p->stage==RSTAGE_WIDENING||p->stage==RSTAGE_RETIMING){
+        int locked=lock(p);if(locked<0)return fail(p);if(!locked)return A733_RADIO_BUSY;
+    }
     if(p->stage==RSTAGE_PREPARE) {
         if(!sunxi_sdio_prepare(&p->host,p->deadline))return fail(p);
         p->stage=RSTAGE_PREPARING;
@@ -924,9 +922,9 @@ static enum a733_radio_platform_result stop_poll(struct a733_radio_platform *p)
         if(p->host.state==SUNXI_SDIO_FAULT)return fail(p);
         if(p->host.state!=SUNXI_SDIO_READY&&p->host.state!=SUNXI_SDIO_UNPREPARED){
             int live=clock_live(p);if(live<0)return fail(p);if(!live)return A733_RADIO_BUSY;
-            int locked=lock(p);if(locked<0)return fail(p);if(!locked)return A733_RADIO_BUSY;
-            if(p->pins->failed)return fail(p);
-            if(p->host.state!=SUNXI_SDIO_WIDENING&&p->host.state!=SUNXI_SDIO_RETIMING){SS_STACK_LOAD(a733_radio_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
+            if(p->host.state==SUNXI_SDIO_WIDENING||p->host.state==SUNXI_SDIO_RETIMING){
+                int locked=lock(p);if(locked<0)return fail(p);if(!locked)return A733_RADIO_BUSY;
+            }
             p->core_call=1;sunxi_sdio_poll(&p->host);p->core_call=0;
             if(p->host.state==SUNXI_SDIO_FAULT||!timely(p))return fail(p);
             if(p->host.state==SUNXI_SDIO_DONE){
@@ -1103,12 +1101,11 @@ static enum a733_radio_platform_result shutdown_poll(struct a733_radio_platform 
     int live=clock_live(p);
     if(live<0)return fail(p);
     if(!live)return A733_RADIO_BUSY;
-    int locked=lock(p);
-    if(locked<0)return fail(p);
-    if(!locked)return A733_RADIO_BUSY;
-    if(p->pins->failed||!timely(p))return fail(p);
+    if(!timely(p))return fail(p);
     /* Only the clock step writes shared CCU state under the register lock. */
-    if(p->stage!=RSTAGE_SHUTDOWN_CLOCKS){SS_STACK_LOAD(a733_radio_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
+    if(p->stage==RSTAGE_SHUTDOWN_CLOCKS){
+        int locked=lock(p);if(locked<0)return fail(p);if(!locked)return A733_RADIO_BUSY;
+    }
     if(p->stage==RSTAGE_SHUTDOWN_CONTROLLER) {
         if(p->stop_requested&&p->stop_unprepared){p->stage=RSTAGE_SHUTDOWN_CLOCKS;return A733_RADIO_PENDING;}
         if(!sunxi_sdio_quiesce(&p->host,p->deadline))return fail(p);
@@ -1212,8 +1209,6 @@ static enum a733_radio_platform_result live_proof(struct a733_radio_platform *p,
     enum a733_pins_result r=a733_pins_held_banked(p->pins,&p->pin_lease,&held,deadline);
     if(r==A733_PINS_BUSY)return finish(p,A733_RADIO_BUSY);
     if(r!=A733_PINS_OK||!held||!timely(p))return finish(p,fail(p));
-    int locked=lock(p);if(locked<0)return finish(p,fail(p));if(!locked)return finish(p,A733_RADIO_BUSY);
-    if(p->pins->failed||!timely(p))return finish(p,fail(p));
     return finish(p,A733_RADIO_READY);
 }
 enum a733_radio_platform_result a733_radio_platform_stop_held(struct a733_radio_platform *p,

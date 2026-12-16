@@ -75,7 +75,7 @@ int main(int argc,char **argv)
  ready_storage();assert(pf_writes&&(*pmic_model_word(&m.power,m.platform.module)&0x87001f1f)==0x8000001d);
  setup_rom();fail_pf=1;r=A733_MMC_PENDING;
  for(unsigned i=0;i<1000&&r!=A733_MMC_RETAINED;++i)r=step();
- assert(r==A733_MMC_RETAINED&&m.power.pins.failed&&m.platform.pin.id&&!m.card.command_count);retained();
+ assert(r==A733_MMC_RETAINED&&m.power.pins.pins[A733_PIN_F][2].failed&&m.platform.pin.id&&!m.card.command_count);retained();
  /* A route that is neither the ROM's nor boot0's (PF2 in JTAG too): admitted, and the pin manager replaces it. */
  setup_rom();struct a733_mmc_platform_config c=m.platform.config;
  struct a733_mmc_platform_ops ops=m.platform.ops;c.expected[2].function=3;

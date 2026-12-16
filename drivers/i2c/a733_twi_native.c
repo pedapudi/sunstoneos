@@ -29,25 +29,13 @@ static int now(void *v,uint64_t *out)
     struct a733_twi_native *n=v;
     return SS_STACK_CALL(a733_platform_locks.now, n->config.locks->now)(n->config.locks->context,out);
 }
-static int pin_health(struct a733_twi_native *n)
-{
-    /* A transaction holds immutable exclusive pin leases. No register mutex
-     * may be nested under I2C. Inspect shared pin failure before acquisition
-     * and again after releasing I2C, before any result can be taken. */
-    if(n->held==A733_PLATFORM_I2C11_LOCK+1)return 1;
-    if(n->held==1)return !n->config.pins->failed;
-    if(!n->deadline ||
-       !a733_platform_lock_enter(n->config.locks,A733_PLATFORM_REGISTER_LOCK,n->deadline))return 0;
-    int ok=!n->config.pins->failed;
-    a733_platform_lock_leave(n->config.locks,A733_PLATFORM_REGISTER_LOCK);return ok?1:-1;
-}
 static int healthy(struct a733_twi_native *n)
 {
     if(!current(n) || n->fault)return -1;
     enum a733_clock_result c=a733_clock_token_status(n->config.clocks,&n->config.clock);
     enum a733_rail_result r=a733_rail_borrow_status(n->config.rails,n->config.rail);
     if(c==A733_CLOCK_BUSY || r==A733_RAIL_BUSY)return 0;
-    return c==A733_CLOCK_OK && r==A733_RAIL_READY?pin_health(n):-1;
+    return c==A733_CLOCK_OK && r==A733_RAIL_READY?1:-1;
 }
 /* Registry or ledger BUSY is momentary metadata contention, not lost
  * authority. Once an access sequence has begun, repeat the observation in

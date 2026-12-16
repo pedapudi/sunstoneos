@@ -265,7 +265,7 @@ static enum a733_uart_platform_result registers(struct a733_uart_platform *s)
     if (held<0) return fault(s);
     if (!held) return BUSY;
     uint32_t g=gate(s),reset=g<<16,v;
-    int ok=(!s->pin_lease.id || !s->pins->failed) && clock_profile(s);
+    int ok=clock_profile(s);
     if (!ok) return fault(s);
     if (s->stage==S_BASELINE) {
         ok=rd(s,bus(s),&s->initial_bus) && !(s->initial_bus&(g|reset)) &&
@@ -357,12 +357,6 @@ enum a733_uart_platform_result a733_uart_platform_live(struct a733_uart_platform
     enum a733_pins_result r=a733_pins_held_banked(s->pins,&s->pin_lease,&held,deadline);
     if (r==A733_PINS_BUSY) return finish(s,BUSY);
     if (r!=A733_PINS_OK || !held || !time_ok(s)) return finish(s,fault(s));
-    /* held_banked preserves ownership reporting after pin recovery. Read its
-     * separate health state only under the same register mutex as all writers. */
-    int locked=lock(s);
-    if (locked<0) return finish(s,fault(s));
-    if (!locked) return finish(s,BUSY);
-    if (s->pins->failed || !time_ok(s)) return finish(s,fault(s));
     /* A completed synchronous UART call retains its old deadline. A borrowed
      * worker may first query its clock after firmware startup, before exchange
      * installs the next bound. Successful live admission authorizes that READY

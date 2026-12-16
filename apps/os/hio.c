@@ -497,7 +497,7 @@ static int run(unsigned op,const struct call *c)
         struct ss_gpio_info *o=c->out;
         const uintptr_t base=bank_base(s->pin->bank);
         const unsigned pin=s->pin->pin;
-        *o=(struct ss_gpio_info){.phase=phase,.fault=s->fault,.fault_detail=s->fault_detail,.manager_failed=providers.shared.pins.failed,
+        *o=(struct ss_gpio_info){.phase=phase,.fault=s->fault,.fault_detail=s->fault_detail,
             .acquire=s->result_acquire,.write=s->result_write,.irq=s->result_irq,.release=s->result_release,
             .interrupts=atomic_load_explicit(&irq_entries,memory_order_relaxed),.strays=atomic_load_explicit(&strays,memory_order_relaxed),
             .events=atomic_load_explicit(&s->event_count,memory_order_relaxed),.lost=atomic_load_explicit(&s->event_lost,memory_order_relaxed),

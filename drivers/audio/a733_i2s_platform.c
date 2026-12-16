@@ -466,7 +466,7 @@ static enum a733_i2s_resource_result stream_authority(void *cookie,uint64_t dead
         (ready && s->stage!=L_READY) || !a733_audio_parent_ready(s->parent))return RETAINED;
     struct a733_audio_leases *b=s->stream_leases;
     if(!b || !b->initialized || b->failed || b->owner!=s->owner ||
-        !lease_operations_match(s->parent,b) || s->pins->failed ||
+        !lease_operations_match(s->parent,b) ||
         !time_ok(s->parent,deadline))return local_fail(s);
     const struct a733_audio_token actual[]={s->parent->reference,s->parent->audio,s->local};
     static const enum a733_audio_scope scopes[]={A733_AUDIO_REFERENCE,A733_AUDIO_STABLE,A733_AUDIO_LOCAL};
@@ -493,7 +493,7 @@ static enum a733_i2s_resource_result stream_authority(void *cookie,uint64_t dead
     enum a733_pins_result r=a733_pins_held(s->pins,&s->pin_lease,&held,deadline);
     if(!time_ok(s->parent,deadline))return local_fail(s);
     if(r==A733_PINS_BUSY)return BUSY;
-    if(r!=A733_PINS_OK || !held || s->pins->failed)return local_fail(s);
+    if(r!=A733_PINS_OK || !held)return local_fail(s);
     s->stream_deadline=deadline;return READY;
 }
 static enum a733_i2s_resource_result stream_health(void *cookie,uint64_t deadline)

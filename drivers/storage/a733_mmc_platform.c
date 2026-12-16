@@ -408,7 +408,7 @@ static int core_sd_module(void *v,uintptr_t token,unsigned divisor)
        !a733_mmc_module_setting(p->config.sd_profile,divisor,&next)||(((next>>24)&7)==2&&peri300(p)!=1)||
        (divisor==SUNXI_MMC_DIVISOR_SDR104_200&&(p->signal!=2||!p->core.card.signal_1v8||p->core.card.timing!=3))||
        !core_guard(p)||!profile(p)||!voltage(p,0)||masked(p)!=1||
-       atomic_load_explicit(&p->clocks->failed,memory_order_acquire)||p->pins->failed||
+       atomic_load_explicit(&p->clocks->failed,memory_order_acquire)||
        !rd(p,p->base+4,&ctrl)||ctrl||!rd(p,p->base+0x18,&command)||(command&BIT(31))||
        !rd(p,p->base+0x3c,&status)||(status&((1u<<10)|(1u<<9)|(15u<<4)))){fail(p);return 0;}
     /* No parent or shared gate write. The selected module is gated while its
@@ -601,7 +601,7 @@ static enum a733_mmc_platform_result metadata(struct a733_mmc_platform *p)
 static int running(struct a733_mmc_platform *p)
 {
     uint32_t module,bus,ndma;
-    if(p->pins->failed||!profile(p)||!voltage(p,0)||gic_ok(p)!=1||
+    if(!profile(p)||!voltage(p,0)||gic_ok(p)!=1||
        !rd(p,p->module,&module)||(module&0x87001f1fu)!=p->running_module||
        !rd(p,p->bus,&bus)||(bus&0x10001u)!=0x10001u)return 0;
     return p->config.kind!=SUNXI_MMC_EMMC||p->config.emmc_host!=A733_MMC_EMMC_SDC3||
@@ -610,7 +610,7 @@ static int running(struct a733_mmc_platform *p)
 static enum a733_mmc_platform_result registers(struct a733_mmc_platform *p)
 {
     int r=lock(p);if(r<0)return fail(p);if(!r)return A733_MMC_BUSY;
-    if((p->pin.id&&p->pins->failed)||!profile(p)||!voltage(p,p->stage==BASELINE))return fail(p);
+    if(!profile(p)||!voltage(p,p->stage==BASELINE))return fail(p);
     int ok=1;
     if(p->stage==BASELINE) {
         /* Whatever an earlier stage left: ENABLE gates the module clock, then puts the controller through its reset

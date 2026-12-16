@@ -105,7 +105,8 @@ static void bluetooth_cases(void)
     enum a733_radio_platform_result status=A733_RADIO_PENDING;
     for(unsigned i=0;status!=A733_RADIO_RETAINED&&i<20;++i)status=stop_step();
     assert(status==A733_RADIO_RETAINED&&!r.radio.peer_stopped&&r.radio.bluetooth_stop_lease.id);
-    assert((*pmic_model_word(&r.power,0x07025040)&6)==6);
+    /* The failure is the Bluetooth pin's: containment still drives the Wi-Fi module's enable (PM1) low. */
+    assert((*pmic_model_word(&r.power,0x07025040)&6)==4);
     puts("PASS explicit Bluetooth reset authority, concurrent drain, one-way release and refused readback");
 }
 static int sdc_read_fail(void *v,uintptr_t a,uint32_t *out)

@@ -36,7 +36,7 @@ static int storage_outside(void *v,const void *p,size_t n)
 }
 static void accessible(struct storage_model *s)
 {
-    assert(s->admitted&&s->power.register_held&&s->platform.pin.id&&!s->power.pins.failed);
+    assert(s->admitted&&s->power.register_held&&s->platform.pin.id);
     assert(a733_rail_status(&s->power.rails,&s->platform.rail)==A733_RAIL_READY);
     assert(s->module_at&&s->power.now-s->module_at>=10);
     assert((*pmic_model_word(&s->power,s->platform.module)&0x87001f1f)==0x8000001d);
@@ -253,9 +253,6 @@ int main(int argc,char **argv)
     unsigned a=m.accesses;
     assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_RETAINED&&m.platform.core.borrowed==buffer);
     contained(a);retained();
-    storage_setup(SUNXI_MMC_EMMC);ready_storage();m.power.pins.failed=1;
-    assert(a733_mmc_platform_read(&m.platform,0,1,buffer,sizeof(buffer),1000000)==A733_MMC_RETAINED);
-    assert(m.platform.pin.id&&m.platform.clock.id);retained();
     storage_setup(SUNXI_MMC_SD);m.power.pmic[0x11]=0;
     enum a733_mmc_platform_result r=A733_MMC_PENDING;
     for(unsigned i=0;i<1000&&r!=A733_MMC_RETAINED;++i)r=step();

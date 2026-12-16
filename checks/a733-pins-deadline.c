@@ -52,7 +52,7 @@ int main(void)
     assert(a733_pins_acquire(&manager,1,&r,1,&lease,100)==A733_PINS_OK);
     uint32_t levels=0xabcdef01;inject(0,17,0,1);
     assert(a733_pins_read_inputs(&manager,&lease,1u<<5,&levels,100)==A733_PINS_BUSY);
-    assert(levels==0xabcdef01 && !manager.failed);check_held(&lease,1);
+    assert(levels==0xabcdef01);check_held(&lease,1);
 
     setup();now=50;expected_writes(1u<<5);r=request(5,3);lease=(struct a733_pin_lease){0};
     inject(0,3,1,0);

@@ -72,16 +72,6 @@ static int memory_owned(struct a733_camera_native *n)
     return device_memory_describe(n->pool,n->memory,&e,&s) && s==DEVICE_MEMORY_DEVICE &&
         e.cpu==n->extent.cpu && e.physical==n->extent.physical && e.bytes==n->extent.bytes;
 }
-/* Pin failure is protected by the same register mutex as PIO writes. The
- * retained pin lease forbids another client from changing these camera pins. */
-static int pins_healthy(struct a733_camera_native *n)
-{
-    if(!n->pin.id)return 1;
-    if(n->held)return !n->config.pins->failed;
-    if(!a733_platform_lock_enter(n->config.locks,A733_PLATFORM_REGISTER_LOCK,n->boot.deadline_us))return 0;
-    int ok=!n->config.pins->failed;
-    a733_platform_lock_leave(n->config.locks,A733_PLATFORM_REGISTER_LOCK);return ok;
-}
 /* Registry BUSY means another task holds a registry's nonblocking metadata
  * lock; it is not a verdict on these leases. Repeat only the status reads,
  * never a hardware access, until the boot deadline. Any other result refuses. */
@@ -102,7 +92,7 @@ static int authority(struct a733_camera_native *n)
 {
     return n && n->self==n && instance==n && n->state!=A733_CAMERA_NATIVE_FAULT &&
         n->config.media->config.camera_mclk_mask==(2u<<n->port) &&
-        !memcmp(n->config.boot,&n->boot,sizeof(n->boot)) && current(n) && memory_owned(n) && pins_healthy(n) &&
+        !memcmp(n->config.boot,&n->boot,sizeof(n->boot)) && current(n) && memory_owned(n) &&
         n->config.media->successor==n && !n->config.media->transferred &&
         a733_media_clock_prepared(n->config.media) &&
         !memcmp(&n->config.media->token,&n->media_clock,sizeof(n->media_clock)) &&

@@ -106,7 +106,7 @@ int a733_radio_stop(struct a733_radio *s,uint64_t deadline)
 int a733_radio_peer_stopped(struct a733_radio *s)
 {
     return owner(s)&&s->stop_requested&&s->platform->peer_stopped&&
-        s->platform->bluetooth_stop_lease.id&&!s->platform->pins->failed;
+        s->platform->bluetooth_stop_lease.id;
 }
 int a733_radio_stop_release(struct a733_radio *s)
 {

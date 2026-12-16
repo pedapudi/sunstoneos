@@ -7,7 +7,7 @@ static struct a733_pins m;
 static uint32_t main_words[0x600/4],r_words[0x410/4];
 static uint32_t latches[A733_PIN_BANKS],inputs[A733_PIN_BANKS],primed[A733_PIN_BANKS];
 static unsigned locked,reads,writes,fail_write,fail_read,expire_write,reenter_write;
-static unsigned ignore_alias,late_read,reassert_irq;
+static unsigned ignore_alias,late_read,reassert_irq,known_levels;
 static uint64_t time_now;
 static uintptr_t last_write,expire_address,fail_address;
 static uint32_t last_value;
@@ -76,11 +76,11 @@ static int write_model(void *cookie,uintptr_t a,uint32_t v)
             assert(mask);
             if (b>=A733_PIN_L) {
                 uint32_t preserve=a733_pin_bank_mask(b);
-                if (!(m.established_latches&(1u<<b))) {
+                if (!(known_levels&(1u<<b))) {
                     preserve=0;
                     for (unsigned p=0;p<32;++p) if (mux(b,p)==1) preserve|=1u<<p;
                 }
-                assert(!((latches[b]^v)&~mask&preserve));
+                assert(!((latches[b]^v)&~mask&preserve)); known_levels|=1u<<b;
                 if (!ignore_alias) latches[b]=v;
             } else {
                 assert(!(v&~mask));
@@ -137,7 +137,7 @@ static void setup(unsigned latch_authority)
     assert(!locked); memset(&m,0,sizeof(m)); memset(main_words,0,sizeof(main_words)); memset(r_words,0,sizeof(r_words));
     memset(latches,0,sizeof(latches)); memset(inputs,0,sizeof(inputs)); memset(primed,0,sizeof(primed));
     reads=writes=fail_write=fail_read=expire_write=reenter_write=ignore_alias=late_read=reassert_irq=0;
-    expire_address=last_write=fail_address=0; time_now=0;
+    expire_address=last_write=fail_address=0; time_now=0; known_levels=0;
     struct a733_pin_handoff h={0};
     for (unsigned b=1;b<A733_PIN_BANKS;++b) {
         h.authorized[b]=a733_pin_bank_mask(b); h.irq_banks|=1u<<b;
@@ -146,7 +146,7 @@ static void setup(unsigned latch_authority)
     }
     if (latch_authority==1) for (unsigned b=A733_PIN_L;b<=A733_PIN_M;++b) {
         h.latch[b-A733_PIN_L]=(struct a733_pin_latch_handoff){10+b,88,a733_pin_bank_mask(b),1u<<1};
-        latches[b]=1u<<1;
+        latches[b]=1u<<1; known_levels|=1u<<b;
         config(b,1,1,0,1); /* Unleased neighbor with an authenticated high latch. */
     }
     if (latch_authority==2) {
@@ -160,7 +160,7 @@ static struct a733_pin_request_banked req(unsigned b,unsigned p,unsigned fn)
 { return (struct a733_pin_request_banked){b,p,{15,1,2},{fn,0,1},0,0,0}; }
 static void retained(struct a733_pin_lease_banked *h)
 {
-    int held=0; assert(h->id && m.failed);
+    int held=0; assert(h->id);
     assert(a733_pins_held_banked(&m,h,&held,1000)==A733_PINS_OK && held);
     unsigned n=reads,w=writes;
     assert(a733_pins_release_banked(&m,h,1,1000)==A733_PINS_RECOVERY);
@@ -180,7 +180,6 @@ static void pm_startup(void)
     struct a733_pin_request_banked out=req(bank,1,1); out.output_value=1;
     assert(a733_pins_acquire_banked(&m,1,&out,1,&a,100)==A733_PINS_OK);
     assert(latches[bank]==0x0e && m.banks[bank].latch==0x0e);
-    assert(m.established_latches&(1u<<bank));
     assert(((*word(base(bank))^cfg)&~0xf0u)==0);
     assert(((*word(base(bank)+0x14)^drive)&~0xf0u)==0);
     assert(((*word(base(bank)+0x24)^pull)&~0xcu)==0);
@@ -247,7 +246,7 @@ static void pull_change(void)
     assert(((*word(f.pull_address)>>f.pull_shift)&3)==2 && m.pins[A733_PIN_D][1].current.pull==2);
     assert(a733_pins_set_pull_banked(&m,&a,A733_PIN_D,2,1,100)==A733_PINS_INVALID);   /* not leased */
     assert(a733_pins_set_pull_banked(&m,&a,A733_PIN_D,1,3,100)==A733_PINS_INVALID);
-    assert(a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK && !m.failed);
+    assert(a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK);
     assert(((*word(f.pull_address)>>f.pull_shift)&3)==1);   /* the inherited pull of the setup: up */
     struct a733_pin_request_banked out=req(A733_PIN_D,1,1);
     out.output_value=1;
@@ -257,7 +256,7 @@ static void pull_change(void)
     struct a733_pin_request_banked edge=req(A733_PIN_D,1,14);
     assert(a733_pins_acquire_banked(&m,1,&edge,1,&a,100)==A733_PINS_OK);
     assert(a733_pins_set_pull_banked(&m,&a,A733_PIN_D,1,1,100)==A733_PINS_OK);
-    assert(a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK && !m.failed);
+    assert(a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK);
 }
 static void full_inventory_batch(void)
 {
@@ -356,13 +355,27 @@ int main(int argc,char **argv)
     assert(a733_pins_write_outputs(&m,&a,A733_PIN_L,1u<<2,0,100)==A733_PINS_OK);
     assert(latches[A733_PIN_L]==(1u<<1)); /* Input sample did not enter shadow. */
     late_read=1; value=99;
-    assert(a733_pins_read_inputs_banked(&m,&b,A733_PIN_L,1u<<3,&value,100)==A733_PINS_BUSY && value==99 && !m.failed);
+    assert(a733_pins_read_inputs_banked(&m,&b,A733_PIN_L,1u<<3,&value,100)==A733_PINS_BUSY && value==99);
     late_read=0; time_now=0; /* Fresh fixture clock for the following case. */
     setup(1); a=(struct a733_pin_lease_banked){0}; b=(struct a733_pin_lease_banked){0};
     assert(a733_pins_acquire_banked(&m,1,&out,1,&a,100)==A733_PINS_OK);
-    latches[A733_PIN_L]&=~(1u<<1); before=writes;
-    assert(a733_pins_write_outputs(&m,&a,A733_PIN_L,1u<<2,0,100)==A733_PINS_RECOVERY && writes==before);
-    retained(&a);
+    /* Another writer changed an output that no lease holds: the bank write keeps the level found there. */
+    latches[A733_PIN_L]&=~(1u<<1);
+    assert(a733_pins_write_outputs(&m,&a,A733_PIN_L,1u<<2,0,100)==A733_PINS_OK && latches[A733_PIN_L]==0);
+    /* A failure stays with its lease: a lease in the same bank, an earlier one elsewhere and a new one go on. */
+    struct a733_pin_lease_banked same={0},later={0};
+    struct a733_pin_request_banked in_bank=req(A733_PIN_L,4,1),elsewhere=req(A733_PIN_E,6,1);
+    assert(a733_pins_acquire_banked(&m,2,&in_bank,1,&same,100)==A733_PINS_OK);
+    assert(a733_pins_acquire_banked(&m,3,&elsewhere,1,&b,100)==A733_PINS_OK);
+    fail_write=writes+1;
+    assert(a733_pins_write_outputs(&m,&a,A733_PIN_L,1u<<2,1u<<2,100)==A733_PINS_RECOVERY); retained(&a);
+    assert(a733_pins_write_outputs(&m,&a,A733_PIN_L,1u<<2,0,100)==A733_PINS_RECOVERY);
+    assert(a733_pins_write_outputs(&m,&same,A733_PIN_L,1u<<4,1u<<4,100)==A733_PINS_OK);
+    assert(latches[A733_PIN_L]==((1u<<2)|(1u<<4)));
+    assert(a733_pins_release_banked(&m,&b,1,100)==A733_PINS_OK);
+    assert(a733_pins_acquire_banked(&m,4,&elsewhere,1,&later,100)==A733_PINS_OK);
+    elsewhere=req(A733_PIN_L,2,0); b=(struct a733_pin_lease_banked){0};
+    assert(a733_pins_acquire_banked(&m,5,&elsewhere,1,&b,100)==A733_PINS_CONFLICT);
 
     setup(0); a=(struct a733_pin_lease_banked){0};
     struct a733_pin_request_banked e=req(A733_PIN_K,23,14); e.irq_mode=4; e.debounce=0x31;

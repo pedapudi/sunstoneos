@@ -55,6 +55,7 @@ struct a733_pin_state {
     struct a733_pin_config initial, current;
     uint8_t initial_output, current_output, initial_irq, current_irq;
     uint8_t irq_enabled, banked;
+    uint8_t failed; /* An operation on its lease left the pin's state uncertain. */
 };
 /* Implementation state; zero-initialize once and never modify initialized
  * fields. All managers sharing these pins must be the SAME instance. */
@@ -83,7 +84,7 @@ struct a733_pins {
     struct a733_pins_operations operations;
     void *cookie;
     uint64_t next_id, last_time;
-    unsigned initialized, failed, established_latches, authorized_count;
+    unsigned initialized, authorized_count;
     struct a733_pin_handoff handoff;
     struct a733_pin_bank_state banks[A733_PIN_BANKS];
     struct a733_pin_state pins[A733_PIN_BANKS][32];
@@ -101,6 +102,8 @@ int a733_pins_init(struct a733_pins *, const struct a733_pins_operations *, void
  * route the pin's present or requested function uses, is a conflict. BUSY/CONFLICT/INVALID leaves output
  * zero. RECOVERY after any possible write retains a populated token and all
  * requested pins, even if their final settings are uncertain. No auto-rollback.
+ * From any operation, RECOVERY fails that lease alone, for good: its pins stay
+ * reserved and its later operations return RECOVERY, and other leases go on.
  * Switch through disabled mux, set drive/pull, then select requested functions.
  * All involved peripheral producers must already be quiescent. */
 enum a733_pins_result a733_pins_acquire(struct a733_pins *, uint64_t owner,
@@ -152,8 +155,8 @@ enum a733_pins_result a733_pins_acquire_banked(struct a733_pins *, uint64_t owne
  * independently proving its PWM producer quiescent, transition mux7 to GPIO
  * output-low through disable/preload/mux ordering. No arbitrary rerouting.
  * Main PIO atomic clear preserves neighboring DATA latches. Already-low calls
- * still verify actual state. Any uncertain write retains the token and faults
- * the manager. Physical gate voltage/discharge and fan-off remain qualified
+ * still verify actual state. Any uncertain write retains the token and fails
+ * the lease. Physical gate voltage/discharge and fan-off remain qualified
  * separately; digital readback alone is not an analog off-current guarantee. */
 enum a733_pins_result a733_pins_pwm0_fan_low(struct a733_pins *,
     const struct a733_pin_lease_banked *,unsigned users_quiescent,uint64_t deadline);

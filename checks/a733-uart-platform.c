@@ -277,14 +277,6 @@ int main(void)
     assert(a733_uart_exchange(u,0,0,&tx,1,1,first.binding.deadline,&result)==A733_UART_FAULT);
     retained(&first,1);assert(!lock_retained); /* Data I/O owns no global mutex. */
 
-    /* Ownership remains queryable after recovery, but live service refuses. */
-    setup();initialize_fixture(&first,A733_UART1_BLUETOOTH,1,1);ready(&first);
-    assert(lock_enter(0,now_us+100));pins.failed=1;lock_leave(0);
-    int owned=0;
-    assert(a733_pins_held_banked(&pins,&first.binding.pin_lease,&owned,now_us+100)==A733_PINS_OK && owned);
-    assert(a733_uart_platform_live(&first.binding,now_us+100)==A733_UART_PLATFORM_RETAINED);
-    retained(&first,1);assert(lock_retained);
-
     /* Model case of a contained fault (a733_fault_block.h). A fault after READY asserts the UART's own reset and gates
      * its bus clock, writes neither the APB_UART parent nor any other bit, and takes the next fault number once. */
     setup();initialize_fixture(&first,A733_UART1_BLUETOOTH,1,1);ccu[0x538/4]=BIT(31);ready(&first);

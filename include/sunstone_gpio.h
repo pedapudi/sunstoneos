@@ -52,10 +52,10 @@ int ss_gpio_lost(unsigned header, uint32_t *lost);
 struct ss_gpio_edge { uint64_t ticks; uint32_t level, reserved; };
 int ss_gpio_watch(unsigned header, struct ss_gpio_edge *edges, uint32_t count, uint32_t window_us, uint32_t *taken);
 /* The state of the slot and the registers that decide an edge: the first failure, each pin-manager result (0 ok, 1 busy, 2 conflict,
- * 3 invalid, 4 recovery, 255 not called), the manager's failed flag, the interrupts and strays the handler counted, and the bank's
+ * 3 invalid, 4 recovery, 255 not called), the interrupts and strays the handler counted, and the bank's
  * mux, pull, data and EINT configuration, enable and status registers as read. For a pin that is open or has failed. */
 struct ss_gpio_info {
-    uint32_t phase, fault, fault_detail, manager_failed;
+    uint32_t phase, fault, fault_detail;
     uint32_t acquire, write, irq, release;
     uint32_t interrupts, strays, events, lost;
     uint32_t mux, pull, dat, eint_cfg, eint_ctl, eint_sta;

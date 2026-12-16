@@ -22,7 +22,7 @@ static unsigned cfg_pf_fixed, pf_mode_writes;
 static uint32_t last_module;
 static void live(struct storage_model *s)
 {
-    assert(s->admitted && s->power.register_held && s->platform.pin.id && !s->power.pins.failed);
+    assert(s->admitted && s->power.register_held && s->platform.pin.id);
     assert(a733_rail_status(&s->power.rails, &s->platform.rail) == A733_RAIL_READY);
     assert((*pmic_model_word(&s->power, s->platform.module) & (1u << 31)) &&
            (*pmic_model_word(&s->power, s->platform.bus) & 0x10001) == 0x10001);

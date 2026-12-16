@@ -82,9 +82,11 @@ static void check_failed(struct a733_pin_lease *token)
     check_held(token,1);
     unsigned old_reads=reads,old_writes=writes;
     assert(a733_pins_release(&manager,token,1,1000)==A733_PINS_RECOVERY);
-    struct a733_pin_request r=request(4,0); struct a733_pin_lease other={0};
-    assert(a733_pins_acquire(&manager,8,&r,1,&other,1000)==A733_PINS_RECOVERY);
-    assert(!other.id && reads==old_reads && writes==old_writes);
+    assert(reads==old_reads && writes==old_writes);
+    /* Its pins stay reserved. */
+    struct a733_pin_request r=request((unsigned)__builtin_ctz(token->pb_mask),0); struct a733_pin_lease other={0};
+    assert(a733_pins_acquire(&manager,8,&r,1,&other,1000)==A733_PINS_CONFLICT);
+    assert(!other.id && writes==old_writes);
 }
 static pthread_barrier_t start_barrier;
 struct contender {uint64_t owner; struct a733_pin_lease token; enum a733_pins_result result;};

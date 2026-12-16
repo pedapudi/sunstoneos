@@ -177,9 +177,12 @@ static void ownership(void)
     assert(*cell(&f,f.platform.spi.plan.clock)==0x07000302&&!f.platform.pin_lease.id);
     f.authorized=1;assert(advance(&f,A733_SPI_PLATFORM_READY)==A733_SPI_PLATFORM_READY);
     uint64_t pin_id=f.platform.pin_lease.id,clock_id=f.platform.clock.id;
-    f.pins.failed=1; /* Independent pin operation has retained uncertain state. */
-    assert(a733_spi_platform_close(&f.platform,100000)==A733_SPI_PLATFORM_RETAINED);
-    assert(f.platform.pin_lease.id==pin_id&&f.platform.clock.id==clock_id&&f.poisoned);
+    const struct a733_pin_request_banked *q=&f.platform.requests[0];
+    f.pins.pins[q->bank][q->pin].failed=1; /* A failed operation on the port's lease. */
+    enum a733_spi_platform_result r=a733_spi_platform_close(&f.platform,100000);
+    if(r!=A733_SPI_PLATFORM_RETAINED)r=advance(&f,A733_SPI_PLATFORM_RETAINED);
+    assert(r==A733_SPI_PLATFORM_RETAINED);
+    assert(f.platform.pin_lease.id==pin_id&&f.platform.clock.id==clock_id&&!f.poisoned); /* Nothing held the register lock. */
 }
 static void pin_conflict(void)
 {
