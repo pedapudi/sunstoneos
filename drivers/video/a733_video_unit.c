@@ -97,7 +97,14 @@ int a733_video_unit_init(struct a733_video_unit *u,const struct a733_video_unit_
     for(unsigned i=0;i<3;++i)u->selected_mhz[i]=mhz[i][(c->fabric[i]>>24)&7];
     return 1;
 }
-int a733_video_unit_fail(struct a733_video_unit *u) {u->failed=1;return -1;}
+int a733_video_unit_fail(struct a733_video_unit *u)
+{
+    if(u->locked){
+        u->locked=0;
+        if(SS_STACK_CALL(a733_video_unit_ops.leave, u->ops.leave)(u->cookie)!=1)u->uncertain=1;
+    }
+    u->failed=1;return -1;
+}
 int a733_video_unit_now(struct a733_video_unit *u,uint64_t *out)
 {
     uint64_t n;
@@ -147,17 +154,12 @@ int a733_video_unit_lock(struct a733_video_unit *u)
 int a733_video_unit_unlock(struct a733_video_unit *u)
 {
     if(u->failed||!u->locked||!a733_video_unit_timely(u))return a733_video_unit_fail(u);
-    if(SS_STACK_CALL(a733_video_unit_ops.leave, u->ops.leave)(u->cookie)!=1){u->uncertain=1;return a733_video_unit_fail(u);}
     u->locked=0;
+    if(SS_STACK_CALL(a733_video_unit_ops.leave, u->ops.leave)(u->cookie)!=1){u->uncertain=1;return a733_video_unit_fail(u);}
     return a733_video_unit_timely(u)?1:a733_video_unit_fail(u);
 }
-int a733_video_unit_refuse_held(struct a733_video_unit *u)
-{
-    if(!u->failed)(void)a733_video_unit_unlock(u);
-    return a733_video_unit_fail(u);
-}
 /* The deadline is checked when a hold starts and when it ends (lock and unlock), not on each access: a hold is a
- * bounded run of accesses, and an overrun inside it fails the unlock with the mutex held. */
+ * bounded run of accesses, and an overrun inside it fails the unit at the unlock. */
 int a733_video_unit_read(struct a733_video_unit *u,uintptr_t a,uint32_t *v)
 {
     if(u->failed||!u->locked)return a733_video_unit_fail(u);

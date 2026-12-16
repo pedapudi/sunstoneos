@@ -149,7 +149,7 @@ static int held_phase(struct a733_video_decoder *p,int (*phase)(struct a733_vide
     struct a733_video_unit *u=&p->unit;
     int r=lock(u);if(r!=1)return r;
     if(p->cold_step==COLD_ENTRY)p->cold.entry_at=u->last_now;
-    if(!phase(p))return a733_video_unit_refuse_held(u);
+    if(!phase(p))return fail(u);
     if(unlock(u)!=1)return -1;
     *at=u->last_now;++p->cold_step;return 1;
 }
@@ -192,7 +192,7 @@ static int start(struct a733_video_decoder *p)
     struct a733_video_unit *u=&p->unit;
     if(p->config.start==A733_VIDEO_COLD_NS_ROM)return cold(p);
     int r=lock(u);if(r!=1)return r;
-    if(!a733_video_unit_baseline(u))return a733_video_unit_refuse_held(u);
+    if(!a733_video_unit_baseline(u))return fail(u);
     return unlock(u);
 }
 static int acquire(struct a733_video_decoder *p,const void *j,uint64_t d,uint64_t *token)
@@ -215,11 +215,9 @@ static int acquire(struct a733_video_decoder *p,const void *j,uint64_t d,uint64_
     int r=start(p);if(r!=1)return r;
     p->checked=1;return 1;
 }
-/* A failed start wrote a register, or keeps the register lock: a late access or lock operation fails the unit inside
- * its hold without releasing the lock (a733_video_unit_refuse_held), even in the entry hold, which writes nothing.
- * Only a close ends either; the fault close continues in the held lock. */
+/* A failed start wrote a register, and only a close ends it. The entry hold writes nothing. */
 static int written(const struct a733_video_decoder *p)
-{return p->unit.locked||(p->config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A);}
+{return p->config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A;}
 /* An open that ends refused has written nothing and holds no lock: it drops its deadline, so the next open runs with
  * its own. A refusal that only the deadline caused (late, with every access certain) also clears the failure; any
  * other refusal leaves the unit failed. */
@@ -248,7 +246,7 @@ int a733_video_decoder_open(struct a733_video_decoder *p,uint64_t d)
     if(r==1&&!p->checked&&(r=start(p))==1)p->checked=1;
     if(r==1&&!p->version) {
         /* The identity block, readable once the decoder is started. */
-        if((r=lock(u))==1)r=a733_video_unit_identity(u,&p->version)?unlock(u):a733_video_unit_refuse_held(u);
+        if((r=lock(u))==1)r=a733_video_unit_identity(u,&p->version)?unlock(u):fail(u);
     }
     /* An open that ends drops its deadline: the codec run that follows passes its own. */
     if(r==1)u->deadline=0;
@@ -267,18 +265,13 @@ int a733_video_decoder_close(struct a733_video_decoder *p,uint64_t d,unsigned fa
 {
     if(!p||faulted>1)return -1;
     struct a733_video_unit *u=&p->unit;
-    if(!u->initialized||!d||p->quiesced||(faulted?u->uncertain:u->failed||u->locked))return -1;
-    /* After a fault: a refusal released the mutex; a late access or check kept it, and the close continues in that
-     * hold. */
-    const unsigned held_on=faulted&&u->locked;
+    if(!u->initialized||!d||p->quiesced||(faulted?u->uncertain:u->failed))return -1;
     if(faulted){u->failed=0;u->late=0;}
     u->deadline=d;
-    if(!held_on) {
-        int r=lock(u);
-        if(r!=1){if(!r&&faulted)u->failed=1;return r;}
-    } else if(a733_video_unit_now(u,&(uint64_t){0})!=1)return -1;
+    const int r=lock(u);
+    if(r!=1){if(!r&&faulted)u->failed=1;return r;}
     p->cold.close_at=u->last_now;
-    if(!close_steps(u))return a733_video_unit_refuse_held(u);
+    if(!close_steps(u))return fail(u);
     if(unlock(u)!=1)return -1;
     p->cold.closed_at=u->last_now;
     p->checked=p->prepared=0;p->quiesced=1;u->failed=faulted;
@@ -327,7 +320,7 @@ static int prepare(struct a733_video_decoder *p,uint64_t token,const void *j,uin
     if(p->prepared)return 1;
     if(!p->version) {
         int r=lock(u);if(r!=1)return r;
-        if(!a733_video_unit_identity(u,&p->version))return a733_video_unit_refuse_held(u);
+        if(!a733_video_unit_identity(u,&p->version))return fail(u);
         if(unlock(u)!=1)return -1;
         return 0;
     }
@@ -340,7 +333,7 @@ static int prepare(struct a733_video_decoder *p,uint64_t token,const void *j,uin
     }
     if(p->step==2&&u->last_now<p->reset_until)return 0;
     int r=lock(u);if(r!=1)return r;
-    if(!prep_step(p,codec))return a733_video_unit_refuse_held(u);
+    if(!prep_step(p,codec))return fail(u);
     ++p->step;
     if(unlock(u)!=1)return -1;
     if(p->step==18)p->prepared=1;

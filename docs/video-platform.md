@@ -395,10 +395,8 @@ owned bits `0x40302`; and the decoder registers. It refuses every other CCU
 word, the AHB and MBUS master gates, and every PCK600 word. The read allowlist
 keeps PCK2 policy and status for the baseline and no delay-row word.
 
-**Failures.** A refusal on a value that was read completely releases the
-register lock before the unit fails; an uncertain access retains the lock and
-every token. Every failure inside a hold goes through one helper,
-`a733_video_unit_refuse_held`, which the encoder binding also uses. The unit
+**Failures.** Every failure releases the register lock, which the clock, USB
+and other drivers also use; an uncertain access retains every token. The unit
 records why it failed: `uncertain` for an access or lock operation that did not
 return exactly 1, `late` for a deadline found passed. It also keeps the address
 and word of its latest access.
@@ -418,9 +416,7 @@ is an admitted entry state for the next power lifetime.
 - The close writes only CCU words, so the state a fault left (PLL enabled with
   its output open or closed, the module gate open or closed) needs no decoder
   access.
-- After a fault, a unit that failed on a value or a deadline is closed. A late
-  failure inside a hold closes in that hold; otherwise the close takes the lock
-  first. A unit whose failure was uncertain is never touched.
+- After a fault, a unit that failed on a value or a deadline is closed. A unit whose failure was uncertain is never touched.
 - A close step whose readback differs fails the unit with the lock released.
 - Within one power lifetime the closed decoder stays closed: every later open
   or acquire returns -1 with no register access.

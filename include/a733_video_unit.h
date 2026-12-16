@@ -11,7 +11,8 @@
  * the inherited powered baseline and compound identity. Codec job contracts,
  * register allowlists and start/prepare sequencing stay in the bindings.
  * The core acquires nothing; it borrows the binding's leases and retains them
- * and any held mutex after every uncertain access. */
+ * after every uncertain access. It never keeps the register mutex past a
+ * failure: the clock, USB and other drivers need it. */
 struct a733_video_unit_desc {
     uintptr_t ve, pck;      /* Codec window and PCK power-domain base. */
     uint32_t module;        /* CCU module clock register offset. */
@@ -103,7 +104,7 @@ enum a733_video_start { A733_VIDEO_INHERITED = 0, A733_VIDEO_COLD_NS_ROM = 1 };
 struct a733_video_cold_record {
     uint32_t entry_gates[3], gates[3], mclk_written, mclk_readback;
     uint64_t entry_at, entered_at, on_at, hold_a_at, locked_at, hold_b_at;
-    uint64_t close_at, closed_at; /* after the close's lock, or its start in a kept hold; after its unlock */
+    uint64_t close_at, closed_at; /* after the close's lock; after its unlock */
     unsigned lock_reads;
     uint32_t vcu[2]; /* VE+0x804 read before the pulse's set and before its clear write */
 };
@@ -139,11 +140,6 @@ int a733_video_unit_timely(struct a733_video_unit *);
 int a733_video_unit_held(struct a733_video_unit *);
 int a733_video_unit_lock(struct a733_video_unit *);
 int a733_video_unit_unlock(struct a733_video_unit *);
-/* Fail the unit from inside a register-lock hold. A refusal on a value read
- * completely (the unit is not yet failed) releases the mutex first; an
- * uncertain access, which the core has already marked failed, retains it.
- * Every failure inside a hold goes through here. */
-int a733_video_unit_refuse_held(struct a733_video_unit *);
 /* Accesses require the held mutex and fail the unit on any uncertainty. They do not read the clock: lock and
  * unlock check the deadline once per hold. */
 int a733_video_unit_read(struct a733_video_unit *,uintptr_t,uint32_t *);

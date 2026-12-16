@@ -106,18 +106,18 @@ struct a733_video_platform {
  * passes its own, and its acquire then finds the decoder admitted and started. 1 open; 0 pending: the row has not
  * answered or the register lock was busy, so call again after the row's wake or a short block;
  * A733_VIDEO_OPEN_REFUSED: refused with no register written and the register lock free, so the decoder is as it was
- * and needs no close; A733_VIDEO_OPEN_FAULT: failed after the first write, or keeping the register lock after a
- * late access (in any hold, the entry hold included), so a733_video_decoder_close(..., 1) must close it. */
+ * and needs no close; A733_VIDEO_OPEN_FAULT: failed after the first write, so
+ * a733_video_decoder_close(..., 1) must close it. */
 int a733_video_decoder_open(struct a733_video_decoder *,uint64_t d);
 /* A refused open drops its deadline, so a later open may pass a new one; one refused only at its deadline is not left
  * failed and resumes where it stopped (an outstanding row request stays). cancel ends a pending open that the caller
  * gives up, such as an unanswered row past the caller's bound, the same way: A733_VIDEO_OPEN_REFUSED, or -1 when the
- * open has written or holds the lock and only a close ends it. */
+ * open has written and only a close ends it. */
 int a733_video_decoder_cancel(struct a733_video_decoder *);
 /* The close of a started decoder (faulted 0) or of one that failed (faulted 1), in the vendor's order under one
  * register-lock hold; docs/video-platform.md, "Close", describes the steps and which failed units it touches. The
- * caller ensures no job is outstanding; d is a new deadline for this call. faulted 0 refuses a failed unit or a held
- * lock with no access. 1 closed for the rest of the power lifetime (after a fault the unit stays failed); 0 effect-free
+ * caller ensures no job is outstanding; d is a new deadline for this call. faulted 0 refuses a failed unit
+ * with no access. 1 closed for the rest of the power lifetime (after a fault the unit stays failed); 0 effect-free
  * busy lock, call again; -1 refused: an uncertain unit, untouched, or a close step whose readback differs. */
 int a733_video_decoder_close(struct a733_video_decoder *,uint64_t d,unsigned faulted);
 /* Pure scope derivation; requires the exclusive scopes below and the exact

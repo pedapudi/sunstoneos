@@ -76,7 +76,7 @@ static int acquire(struct a733_video_encoder *p,const void *j,int same,uint64_t 
     if(p->checked)return held(u);
     r=lock(u);if(r!=1)return r;
     uint64_t version;
-    if(!a733_video_unit_baseline(u)||!a733_video_unit_identity(u,&version))return a733_video_unit_refuse_held(u);
+    if(!a733_video_unit_baseline(u)||!a733_video_unit_identity(u,&version))return fail(u);
     if(unlock(u)!=1)return -1;
     p->checked=1;return 1;
 }
@@ -135,7 +135,7 @@ static int held_phase(struct a733_video_encoder *p,int (*phase)(struct a733_vide
     struct a733_video_unit *u=&p->unit;
     int r=lock(u);if(r!=1)return r;
     if(p->cold_step==COLD_ENTRY)p->cold.entry_at=u->last_now;
-    if(!phase(p))return a733_video_unit_refuse_held(u);
+    if(!phase(p))return fail(u);
     if(unlock(u)!=1)return -1;
     *at=u->last_now;++p->cold_step;return 1;
 }
@@ -176,11 +176,11 @@ static int start(struct a733_video_encoder *p)
     struct a733_video_unit *u=&p->unit;
     if(p->config.start==A733_VIDEO_COLD_NS_ROM)return cold(p);
     int r=lock(u);if(r!=1)return r;
-    if(!a733_video_unit_baseline(u))return a733_video_unit_refuse_held(u);
+    if(!a733_video_unit_baseline(u))return fail(u);
     return unlock(u);
 }
 static int written(const struct a733_video_encoder *p)
-{return p->unit.locked||(p->config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A);}
+{return p->config.start==A733_VIDEO_COLD_NS_ROM&&p->cold_step>=COLD_HOLD_A;}
 static int refused(struct a733_video_encoder *p)
 {
     struct a733_video_unit *u=&p->unit;
@@ -207,7 +207,7 @@ int a733_video_encoder_open(struct a733_video_encoder *p,uint64_t d)
     }
     if(r==1&&!p->checked&&(r=start(p))==1)p->checked=1;
     if(r==1&&!p->version) {
-        if((r=lock(u))==1)r=a733_video_unit_identity(u,&p->version)?unlock(u):a733_video_unit_refuse_held(u);
+        if((r=lock(u))==1)r=a733_video_unit_identity(u,&p->version)?unlock(u):fail(u);
     }
     if(r==1)u->deadline=0;
     if(r>=0)return r;
@@ -224,16 +224,13 @@ int a733_video_encoder_close(struct a733_video_encoder *p,uint64_t d,unsigned fa
 {
     if(!p||faulted>1)return -1;
     struct a733_video_unit *u=&p->unit;
-    if(!u->initialized||!d||p->quiesced||(faulted?u->uncertain:u->failed||u->locked))return -1;
-    const unsigned held_on=faulted&&u->locked;
+    if(!u->initialized||!d||p->quiesced||(faulted?u->uncertain:u->failed))return -1;
     if(faulted){u->failed=0;u->late=0;}
     u->deadline=d;
-    if(!held_on) {
-        int r=lock(u);
-        if(r!=1){if(!r&&faulted)u->failed=1;return r;}
-    } else if(a733_video_unit_now(u,&(uint64_t){0})!=1)return -1;
+    const int r=lock(u);
+    if(r!=1){if(!r&&faulted)u->failed=1;return r;}
     p->cold.close_at=u->last_now;
-    if(!close_steps(u))return a733_video_unit_refuse_held(u);
+    if(!close_steps(u))return fail(u);
     if(unlock(u)!=1)return -1;
     p->cold.closed_at=u->last_now;
     p->checked=p->prepared=0;p->quiesced=1;u->failed=faulted;
@@ -339,7 +336,7 @@ static int jpeg_finish(void *v,uint64_t t,uint32_t *status,uint32_t *bits,uint64
     *status=s;
     if((s&15)!=1)return unlock(u)==1?0:-1;
     if(wr(u,VE+0xb1c,4,s&15)!=1||rd(u,VE+0xb1c,&after)!=1||(after&15)||rd(u,VE+0xb90,&count)!=1)
-        return a733_video_unit_refuse_held(u);
+        return fail(u);
     *bits=count;
     return unlock(u)==1?1:-1;
 }

@@ -175,12 +175,11 @@ int main(int argc,char**argv)
             if(fail==1||fail==2||fail==4||fail==9||(fail>=10&&fail<17))assert(!m.vereads);
             if(fail==17)assert(m.busy_seen==1&&m.writes==100&&!m.lock&&!p.decoder.unit.locked&&p.decoder.unit.failed);
             if(fail==5)assert(m.memory&&!m.writes);
-            if(fail==6||fail==7)assert(m.lock&&p.decoder.unit.locked&&!m.trigger);
+            if(fail==6||fail==7)assert(!m.trigger);
             if(fail==8)assert(m.trigger&&m.drain==1);
             if(fail==9)assert(m.reads==before);
-            /* A refusal on a value read completely releases the register lock: the baseline, identity and
-             * preparation refusals. An uncertain access (6, 7) or persistent contention (17) retains it. */
-            if(fail<=4||(fail>=9&&fail<17)||fail==18)assert(!m.lock&&!p.decoder.unit.locked);
+            /* Every failure releases the register lock, an uncertain access (6, 7) included. */
+            assert(!m.lock&&!p.decoder.unit.locked);
             if(fail==18)assert(m.memory&&m.writes);
             unsigned accesses=m.reads+m.writes;
             assert(a733_video_jpeg_poll(&run)==-1&&m.reads+m.writes==accesses);

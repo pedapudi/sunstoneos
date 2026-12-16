@@ -430,9 +430,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
                          ('pll_done', 1)):
         put(unit_field(field), value)
     if uncertain:
-        # An uncertain access keeps the register mutex (a733_video_unit_refuse_held); an image before the
-        # failure-cause flags has no uncertain member.
-        put(unit_field('locked'), 1)
+        # An image before the failure-cause flags has no uncertain member.
         if 'uncertain' in L['a733_video_unit']:
             put(unit_field('uncertain'), 1)
     for field, value in (('admitted', 1), ('requested', 1), ('cold_step', 4)) if not decode else \

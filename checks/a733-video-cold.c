@@ -25,7 +25,7 @@ struct cold_model {
     unsigned fault,rom_reads,cold_pulse;
     /* Binding clock reads inside the current register-lock hold, whether a fault close continues the hold the
      * fault kept, and whether the hold asserted the decoder reset. */
-    unsigned hold_clock,kept_hold,reset_hold;
+    unsigned hold_clock,reset_hold;
     /* PLL_VE0 programming: the scenario, whether the entry word needs only
      * the lock-enable toggle, the position in the expected write sequence,
      * reads since lock enable was last set, consecutive LOCK reads, and the
@@ -143,8 +143,8 @@ static int cold_leave(void *v)
     /* The core reads the clock once after taking the lock and once before releasing it, not per access. A fault
      * close inside the hold the fault kept adds the failed check and its own start stamp; the hold that asserts the
      * reset adds the pulse's anchor, read after the write. */
-    assert(c->hold_clock<=(c->kept_hold?4u:2u+c->reset_hold));
-    c->kept_hold=c->reset_hold=0;
+    assert(c->hold_clock<=2u+c->reset_hold);
+    c->reset_hold=0;
     if(c->holds<8) {
         c->hold_accesses[c->holds]=c->m.reads+c->m.writes+c->rom_reads-c->hold_start;
         c->hold_writes[c->holds]=c->m.writes-c->writes_at_hold[c->holds];
@@ -480,7 +480,7 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
         o.last_address=(uint32_t)dec->unit.last_address;o.last_word=dec->unit.last_word;
         o.uncertain=dec->unit.uncertain;o.locked=m->lock;o.writes_before_close=m->writes;
         const unsigned accesses=m->reads+m->writes,enters=c->enters;c->quiesced=1;c->stopping=1;c->pll_seq=0;
-        const uint64_t close_start=m->now;c->kept_hold=m->lock;
+        const uint64_t close_start=m->now;
         o.closed=a733_video_decoder_close(dec,run.deadline+200000,1);
         if(o.closed==1)assert(dec->cold.close_at>=close_start&&dec->cold.close_at<=dec->cold.closed_at);
         o.close_accesses=m->reads+m->writes-accesses;o.close_enters=c->enters-enters;
@@ -587,7 +587,7 @@ int main(int argc,char **argv)
             /* The domain never acknowledges: the owner fails the row at its
              * bound and the decoder has written nothing. */
             if(test==3)assert(!vm->writes&&o.owner_commands==1&&o.row==A733_POWER_ROW_FAILED&&!vm->lock);
-            if(test==4)assert(vm->writes==1&&vm->lock);
+            if(test==4)assert(vm->writes==1&&!vm->lock);
             if(test==5)assert(vm->writes==6&&vm->vereads&&!vm->lock);
         }
         printf("case%u result%d writes%u owner_ppu_writes%u\n",test,o.result,o.writes,o.owner_ppu_writes);
@@ -710,7 +710,7 @@ int main(int argc,char **argv)
                 assert(!vm->lock&&!o.uncertain&&!(vm->ccu[0xa88/4]&0x80000000)&&!(vm->ccu[0xa8c/4]&0x40004)&&domain_on());
                 assert(vm->ccu[0x220/4]==0x01204d00u&&vm->ccu[0x5e4/4]==0x40306);
             }else if(faults[k].fault) {
-                assert(o.uncertain&&!o.close_accesses&&vm->lock);
+                assert(o.uncertain&&!o.close_accesses&&!vm->lock);
             }else {
                 assert(!vm->lock&&!o.uncertain&&(vm->ccu[0xa8c/4]&4)&&!(vm->ccu[0xa88/4]&0x80000000));
             }
@@ -731,15 +731,14 @@ int main(int argc,char **argv)
         assert(d.owner.verify_at>=A733_POWER_SUPPLY_SETTLE_US&&d.owner.verified_at>=d.owner.verify_at&&
             c.row.transition.command_at>=d.owner.verified_at);
     }
-    /* A late access inside a hold fails the unit with the register lock held: the open reports a fault even in the
-     * entry hold, which wrote nothing, and the fault close continues in that hold (it takes no lock) and releases
-     * it. */
+    /* A late access inside a hold fails the unit and releases the register lock. The entry hold wrote nothing, so the
+     * open is refused there; after a write it reports a fault, and the fault close takes the lock for its own hold. */
     for(unsigned k=0;k<2;++k) {
         const struct lifetime l={.ack_us=10,.pll=PLL_LOCKS,.pll_entry=FEL_PLL,.service=1,.fault_close=1,
             .late=k?LATE_HOLD_B:LATE_ENTRY};
         const struct outcome o=lifetime(&c,&l,0,0,0);
-        assert(c.late_done&&o.result==A733_VIDEO_OPEN_FAULT&&o.locked&&!o.uncertain&&o.closed==1);
-        assert(!o.close_enters&&!vm->lock&&!(vm->ccu[0xa88/4]&0x80000000)&&!(vm->ccu[0xa8c/4]&0x40004));
+        assert(c.late_done&&o.result==(k?A733_VIDEO_OPEN_FAULT:A733_VIDEO_OPEN_REFUSED)&&!o.locked&&!o.uncertain&&o.closed==1);
+        assert(o.close_enters==1&&!vm->lock&&!(vm->ccu[0xa88/4]&0x80000000)&&!(vm->ccu[0xa8c/4]&0x40004));
         if(!k)assert(!o.writes_before_close&&o.row==A733_POWER_ROW_IDLE&&vm->ccu[0x220/4]==FEL_PLL);
         else assert(o.writes_before_close&&vm->ccu[0x220/4]==0x01204d00u&&domain_on());
         printf("late %s: result%d writes_before_close%u closed%d close_accesses%u\n",k?"hold B":"entry",o.result,
