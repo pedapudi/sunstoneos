@@ -981,7 +981,8 @@ def main():
               'tasks result tag %#x created %d ran %d, again %d ran %d, lowest stacks %#x %#x, init task ran %d' %
               (tag, created, ran, again, ran_again, lowest, lowest_again, init))
     # A stop needs nothing from the application (apps/os/application.c application_quiesce_step): an OS task's calls
-    # suspend an application blocked in OS calls, leave a task that holds a kernel mutex running until it releases it,
+    # suspend an application blocked in OS calls and a task that waits for ever holding a mutex of its own, leave a task
+    # that holds an OS mutex running until it releases it,
     # then suspend that task too while it spins (checks/qemu-os/tasks-main.c mode 2).
     c = run_case('stop-suspends-application-without-cooperation', tasks_elf, scenario(usb_ready_ms=usb_delay_ms),
                  heap_input(2), '4G')

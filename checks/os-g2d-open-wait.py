@@ -257,6 +257,7 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
         'board_live': lambda m: ret(m, 1),
         'a733_clock_acquire': de_sys_lease,
         # The DE_SYS users' mutex (apps/os/de-sys.c): created on first use, taken and given by the one owner task.
+        'os_space_lock_count': ret,
         'xQueueCreateMutexStatic': lambda m: ret(m, m.reg_read(UC_ARM64_REG_X1)),
         'xQueueSemaphoreTake': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) + 1), ret(m, 1)),
         'xQueueGenericSend': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) - 1), ret(m, 1)),

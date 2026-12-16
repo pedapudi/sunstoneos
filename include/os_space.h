@@ -34,6 +34,16 @@ unsigned os_space_stop_application(void);
  * before it tries the lock and -1 after it has released it and woken its waiters, or failed to take it. The stop above
  * leaves a task with a count to run, so it never suspends the holder of a lock an OS task waits for. */
 void os_space_lock_count(int change);
+/* A mutex that an application task created is the application's own: no OS task waits for it, and its holder may wait for
+ * a task the stop has already suspended. These kernel hooks mark it when it is created (kernel/scheduler queue.c
+ * ucApplication) and take it out of its holder's count. OS code that creates a mutex from an application task counts an
+ * OS lock meanwhile (apps/os/os-mutex.h), and the mutex is then the OS's. */
+unsigned char os_space_application_creates(void);
+#define traceQUEUE_CREATE(queue) ((queue)->ucApplication = 0)
+#define traceCREATE_MUTEX(queue) ((queue)->ucApplication = os_space_application_creates())
+#define traceQUEUE_RECEIVE(queue) do { if ((queue)->ucApplication) os_space_lock_count(-1); } while (0)
+#define traceQUEUE_SEND(queue) \
+    do { if ((queue)->ucApplication && (queue)->u.xSemaphore.xMutexHolder) os_space_lock_count(1); } while (0)
 #define os_space_assign(creator, created, requested) \
     do { const void *const *selected_space = (requested); \
          if (selected_space) \

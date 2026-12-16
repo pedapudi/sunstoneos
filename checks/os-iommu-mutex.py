@@ -26,8 +26,8 @@ def check(image):
     map_segments(uc, image.segments, [(scratch, 0x3000)])
     critical, paused, blocked = None, False, False
     core = 0
-    symbols = ('a733_iommu_owner_init', 'vTaskEnterCritical', 'vTaskExitCritical', 'xQueueCreateMutexStatic',
-               'xQueueSemaphoreTake', 'xQueueGenericSend', 'a733_iommu_owner_attach', 'a733_iommu_owner_detach')
+    symbols = ('a733_iommu_owner_init', 'vTaskEnterCritical', 'vTaskExitCritical', 'os_space_lock_count',
+               'xQueueCreateMutexStatic', 'xQueueSemaphoreTake', 'xQueueGenericSend', 'a733_iommu_owner_attach', 'a733_iommu_owner_detach')
     hooks = {image.address(name): name for name in symbols}
 
     def intercept(uc, address, size, _):
@@ -49,6 +49,8 @@ def check(image):
         elif name == 'vTaskExitCritical':
             assert critical == core
             critical = None
+        elif name == 'os_space_lock_count':
+            assert core == critical == 0         # the mutex it surrounds is the OS's, whoever calls first
         elif name == 'xQueueCreateMutexStatic':
             assert core == critical == 0
             uc.reg_write(UC_ARM64_REG_X0, mutex)

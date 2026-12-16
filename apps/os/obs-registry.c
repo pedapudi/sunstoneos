@@ -1,7 +1,7 @@
 #include "application.h"
 #include "board.h"
 #include <stdbool.h>
-#include "semphr.h"
+#include "os-mutex.h"
 #include <stdatomic.h>
 
 static StaticSemaphore_t directory_storage;
@@ -23,18 +23,7 @@ bool os_obs_app_lifetime_ended(void)
 void os_obs_directory_lock(void)
 {
     if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) return;
-    SemaphoreHandle_t lock = atomic_load_explicit(&directory_mutex, memory_order_acquire);
-    if (!lock) {
-        taskENTER_CRITICAL();
-        lock = atomic_load_explicit(&directory_mutex, memory_order_relaxed);
-        if (!lock) {
-            lock = xSemaphoreCreateMutexStatic(&directory_storage);
-            configASSERT(lock);
-            atomic_store_explicit(&directory_mutex, lock, memory_order_release);
-        }
-        taskEXIT_CRITICAL();
-    }
-    BaseType_t taken = xSemaphoreTake(lock, portMAX_DELAY);
+    BaseType_t taken = xSemaphoreTake(os_mutex(&directory_mutex, &directory_storage), portMAX_DELAY);
     configASSERT(taken == pdTRUE);
 }
 

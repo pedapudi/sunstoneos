@@ -11,7 +11,17 @@
  #include "queue.h"
  
  #if ( configUSE_CO_ROUTINES == 1 )
-@@ -703,7 +707,7 @@
+@@ -124,6 +128,9 @@
+     #if ( ( configSUPPORT_STATIC_ALLOCATION == 1 ) && ( configSUPPORT_DYNAMIC_ALLOCATION == 1 ) )
+         uint8_t ucStaticallyAllocated; /**< Set to pdTRUE if the memory used by the queue was statically allocated to ensure no attempt is made to free the memory. */
+     #endif
++    /* A mutex that an application task created: include/os_space.h. It uses padding, so StaticQueue_t keeps its size,
++     * which xQueueGenericCreateStatic checks. */
++    uint8_t ucApplication;
+ 
+     #if ( configUSE_QUEUE_SETS == 1 )
+         struct QueueDefinition * pxQueueSetContainer;
+@@ -703,7 +710,7 @@
           * calling task is the mutex holder, but not a good way of determining the
           * identity of the mutex holder, as the holder may change between the
           * following critical section exiting and the function returning. */
@@ -20,7 +30,7 @@
          {
              if( pxSemaphore->uxQueueType == queueQUEUE_IS_MUTEX )
              {
-@@ -2205,7 +2209,7 @@
+@@ -2205,7 +2212,7 @@
  
      configASSERT( xQueue );
  
@@ -29,7 +39,7 @@
      {
          uxReturn = ( ( Queue_t * ) xQueue )->uxMessagesWaiting;
      }
-@@ -3156,6 +3160,7 @@
+@@ -3156,6 +3163,7 @@
           *  time a yield will be performed.  If an item is added to the queue while
           *  the queue is locked, and the calling task blocks on the queue, then the
           *  calling task will be immediately unblocked when the queue is unlocked. */
@@ -37,7 +47,7 @@
          prvLockQueue( pxQueue );
  
          if( pxQueue->uxMessagesWaiting == ( UBaseType_t ) 0U )
-@@ -3169,6 +3174,7 @@
+@@ -3169,6 +3177,7 @@
          }
  
          prvUnlockQueue( pxQueue );

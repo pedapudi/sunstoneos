@@ -27,7 +27,7 @@
 #include <stdatomic.h>
 #include "device-owner.h"
 #include "task.h"
-#include "semphr.h"
+#include "os-mutex.h"
 
 #define DE_SYS_WORD UINT32_C(0x02002a74)
 #define DE_SYS_RESET (UINT32_C(1)<<16)   /* 1 releases the reset */
@@ -44,21 +44,9 @@ static struct a733_clock_token lease;
 static StaticSemaphore_t lock_storage;
 static _Atomic(SemaphoreHandle_t) lock_handle;
 
-/* The first caller creates the mutex (apps/os/obs-registry.c does the same). */
 static void enter(void)
 {
-    SemaphoreHandle_t m=atomic_load_explicit(&lock_handle,memory_order_acquire);
-    if(!m){
-        taskENTER_CRITICAL();
-        m=atomic_load_explicit(&lock_handle,memory_order_relaxed);
-        if(!m){
-            m=xSemaphoreCreateMutexStatic(&lock_storage);
-            configASSERT(m);
-            atomic_store_explicit(&lock_handle,m,memory_order_release);
-        }
-        taskEXIT_CRITICAL();
-    }
-    const BaseType_t taken=xSemaphoreTake(m,portMAX_DELAY);
+    const BaseType_t taken=xSemaphoreTake(os_mutex(&lock_handle,&lock_storage),portMAX_DELAY);
     configASSERT(taken==pdTRUE);
 }
 static void leave(void)

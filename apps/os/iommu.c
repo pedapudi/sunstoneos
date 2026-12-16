@@ -112,7 +112,9 @@ static int enter(void)
         SS_STACK_TABLE(a733_iommu_owner_ops.publish, ops, publish);
         SS_STACK_TABLE(a733_iommu_owner_ops.clock, ops, clock);
         if(!mutex && (iommu.space.owner.initialized || a733_iommu_owner_init(&iommu.space.owner, &ops, NULL) == 1)) {
+            os_space_lock_count(1);      /* the OS's mutex, whoever calls first: apps/os/os-mutex.h */
             mutex = xSemaphoreCreateMutexStatic(&iommu.mutex_storage);
+            os_space_lock_count(-1);
             atomic_store_explicit(&iommu.mutex, mutex, memory_order_release);
         }
         taskEXIT_CRITICAL();

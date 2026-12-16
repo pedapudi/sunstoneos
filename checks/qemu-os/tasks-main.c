@@ -112,9 +112,9 @@ TaskHandle_t os_task_create_static(const void *space, TaskFunction_t entry, cons
     void *arg, UBaseType_t priority, StackType_t *stack, StaticTask_t *tcb);
 static StaticSemaphore_t lock_storage;
 static SemaphoreHandle_t lock;
-static atomic_uint holding, counting, release_lock, verdict_ready;
+static atomic_uint holding, counting, owning, release_lock, verdict_ready;
 static atomic_uint_fast64_t spun, counted_spun;
-static TaskHandle_t main_handle, waiter_handle, holder_handle, counted_handle;
+static TaskHandle_t main_handle, waiter_handle, holder_handle, counted_handle, own_handle;
 static StaticTask_t checker_state;
 SS_LINKED_TASKS(stop_checker, checker_state);
 static StackType_t checker_stack[1024];
@@ -147,10 +147,22 @@ static void counted(void *unused)
     for (;;) atomic_fetch_add(&counted_spun, 1);
 }
 
+/* Holds a mutex of its own, which is no OS lock, and waits for a task that the stop has suspended. */
+static void own(void *unused)
+{
+    (void)unused;
+    static StaticSemaphore_t storage;
+    const SemaphoreHandle_t mine = xSemaphoreCreateMutexStatic(&storage);
+    if (!mine || xSemaphoreTake(mine, 0) != pdTRUE || xSemaphoreGive(mine) != pdTRUE || xSemaphoreTake(mine, 0) != pdTRUE)
+        ss_fail(0xe37);
+    atomic_store(&owning, 1);
+    for (;;) ss_wait_until(UINT64_MAX);
+}
+
 static void checker(void *unused)
 {
     (void)unused;
-    while (!atomic_load(&holding) || !atomic_load(&counting)) vTaskDelay(1);
+    while (!atomic_load(&holding) || !atomic_load(&counting) || !atomic_load(&owning)) vTaskDelay(1);
     const unsigned first = os_space_stop_application();
     vTaskDelay(2);
     const uint64_t before = atomic_load(&spun), counted_before = atomic_load(&counted_spun);
@@ -164,10 +176,11 @@ static void checker(void *unused)
     const uint64_t stopped_at = atomic_load(&spun);
     vTaskDelay(5);
     const unsigned states = (eTaskGetState(main_handle) == eSuspended) | (eTaskGetState(waiter_handle) == eSuspended) << 1 |
-        (eTaskGetState(holder_handle) == eSuspended) << 2 | (eTaskGetState(counted_handle) == eSuspended) << 3;
+        (eTaskGetState(holder_handle) == eSuspended) << 2 | (eTaskGetState(counted_handle) == eSuspended) << 3 |
+        (eTaskGetState(own_handle) == eSuspended) << 4;
     const unsigned free = xSemaphoreTake(lock, 0) == pdTRUE;
     const unsigned still = atomic_load(&spun) == stopped_at;
-    const int ok = calls < 1000 && first && held_ran && states == 15 && free && still;
+    const int ok = calls < 1000 && first && held_ran && states == 31 && free && still;
     const uint64_t result[8] = {ok ? TAG_OK : TAG_BAD, calls, first, held_ran, states, free, still, 0};
     for (unsigned i = 0; i < 8; ++i) verdict[i] = result[i];
     atomic_store(&verdict_ready, 1);
@@ -178,10 +191,13 @@ static void checker(void *unused)
 static void stop_without_cooperation(void)
 {
     main_handle = xTaskGetCurrentTaskHandle();
+    os_space_lock_count(1);      /* as apps/os/os-mutex.h: an OS mutex whose first caller is the application */
     lock = xSemaphoreCreateMutexStatic(&lock_storage);
+    os_space_lock_count(-1);
     if (!lock || xTaskCreateAffinitySet(waiter, "waiter", STACK_WORDS, NULL, 1, 1u << 3, &waiter_handle) != pdPASS ||
         xTaskCreateAffinitySet(holder, "holder", STACK_WORDS, NULL, 1, 1u << 4, &holder_handle) != pdPASS ||
         xTaskCreateAffinitySet(counted, "counted", STACK_WORDS, NULL, 1, 1u << 5, &counted_handle) != pdPASS ||
+        xTaskCreateAffinitySet(own, "own", STACK_WORDS, NULL, 1, 1u << 3, &own_handle) != pdPASS ||
         !os_task_create_static(NULL, checker, "stop-checker", 1024, NULL, 3, checker_stack, &checker_state))
         ss_fail(0xe33);
     while (!atomic_load(&verdict_ready)) ss_wait_until(ss_counter_ticks() / 24 + 1000);

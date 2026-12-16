@@ -4459,7 +4459,7 @@ static eTaskState ssKernelState(TaskHandle_t handle)
 #ifdef SUNSTONE_OS_SPACE_H
 /* A stop's application step (apps/os/application.c application_quiesce_step): every application task, a tagged one
  * (include/os_space.h), is suspended wherever it stands, by the request vTaskSuspend makes, whether it runs, waits in an
- * OS call or is ready. A task that holds a kernel mutex, or an OS lock it counted with os_space_lock_count (the GPU queue's
+ * OS call or is ready. A task that holds an OS mutex, or an OS lock it counted with os_space_lock_count (the GPU queue's
  * transport lock), is inside OS code that other OS tasks wait for (a shared
  * register lock, the IOMMU, the C library's heap): it is left to run, or resumed if the suspension caught it there, and
  * suspended on a later call once it has released them, so the stop never parks an OS lock. Returns how many tasks are
@@ -4469,6 +4469,12 @@ void os_space_lock_count(int change)
 {
     /* Only the task itself writes its count. */
     (void)atomic_fetch_add_explicit(&ssKernelCurrent()->os_locks, (unsigned)change, memory_order_acq_rel);
+}
+unsigned char os_space_application_creates(void)
+{
+    if (!xSchedulerRunning) return os_space_app_init_active;
+    const struct ssKernelTask *s = ssKernelCurrent();
+    return ((const TCB_t *)s->ready.context)->pxTaskTag && !atomic_load_explicit(&s->os_locks, memory_order_relaxed);
 }
 unsigned os_space_stop_application(void)
 {

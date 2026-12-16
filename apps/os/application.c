@@ -663,8 +663,10 @@ int os_application_prepare(void)
     /* The static constructors run only here, after os_large_prepare attached the ledger's region as the C library's
      * heap: a constructor that allocates takes its memory from that heap (checks/qemu-os-boot.py,
      * heap-constructor-allocates). Calling runtime_init earlier would take the block from the linked heap and refuse the
-     * region. */
+     * region. They and the init hook are the application's: a task or a mutex they create is too (include/os_space.h). */
+    os_space_app_init_active=1;
     runtime_init();
+    os_space_app_init_active=0;
 #endif
     if(ss_application.init){
         /* The hook runs before the scheduler starts and before the main task exists: it may place the main task
