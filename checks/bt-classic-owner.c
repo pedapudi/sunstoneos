@@ -4,10 +4,14 @@
 
 SS_BLUETOOTH_CLASSIC_PROFILES_TX(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 2, 12, 64);
 
-/* This owner declares no HFP gateway; the send path still names its voice
+/* This owner declares no HFP gateway, except in voice_request_makes_progress; the send path still names its voice
  * request, its listener and its SDP record's admission. */
-int os_classic_hfp_voice(unsigned on) { (void)on; return -1; }
+static int voice_result = -1;
+static unsigned voice_asked;
+int os_classic_hfp_voice(unsigned on) { voice_asked = on + 1; return voice_result; }
 unsigned os_classic_hfp_sco_fault(void) { return 0; }
+uint64_t os_classic_hfp_progress(void) { return 0; }
+uint64_t os_classic_audio_progress(void) { return 0; }
 int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, uint64_t link,
                           unsigned features, uint64_t deadline)
 {
@@ -323,6 +327,27 @@ static void spp_tx_pipeline(void)
     assert(ss_classic_event_release(disconnected) == 1);
 }
 
+/* A listening request reaches the gateway after the pass has pumped it. On an idle link nothing else starts another pass,
+ * so taking the request counts as progress, which does. */
+static void voice_request_makes_progress(void)
+{
+    const struct ss_bluetooth_classic *declared = os_classic_declaration;
+    struct ss_bluetooth_classic gateway = *declared;
+    gateway.profiles |= SS_CLASSIC_HFP_AG;
+    os_classic_declaration = &gateway;
+    classic.profile = SS_CLASSIC_HFP_AG;
+    classic.state = ACTIVE;
+    gateway.output_storage[1] = 1;
+    classic.output_by = classic.acl.hci->transport.now + 1000;
+    atomic_store(&classic.output_pending, 1);
+    voice_result = 1;
+    const uint64_t before = os_classic_progress();
+    assert(send_output() == 1 && voice_asked == 2 && !atomic_load(&classic.output_pending));
+    assert(os_classic_progress() != before);
+    voice_result = -1;
+    os_classic_declaration = declared;
+}
+
 int main(void)
 {
     const struct ss_classic_peer peer = {.address = {1}, .minimum_security = 2};
@@ -460,5 +485,6 @@ int main(void)
     assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == -1);
     sink_cancellation();
     spp_tx_pipeline();
+    voice_request_makes_progress();
     return 0;
 }

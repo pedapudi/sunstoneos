@@ -828,7 +828,10 @@ static int send_output(void)
     if (os_classic_hfp_selected() && classic.profile == SS_CLASSIC_HFP_AG) {
         /* A voice recognition request; SS_CLASSIC_HFP_VOICE reports its effect. */
         const int r = os_classic_hfp_voice(p[1]);
-        if (r == 1) atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
+        if (r == 1) {
+            atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
+            ++classic.progress;   /* this pass has pumped the gateway already: the next one acts on the request */
+        }
         return r;
     }
     if (classic.profile == SS_CLASSIC_SPP) {
