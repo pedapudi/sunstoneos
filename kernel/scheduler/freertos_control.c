@@ -567,7 +567,14 @@ void ss_control_suspend_all(struct ss_control *c, unsigned cpu, uintptr_t holder
     if (atomic_load_explicit(&c->gate_phase, memory_order_acquire) == SS_GATE_HELD &&
         c->gate_holder == holder && c->gate_incarnation == incarnation) { ++c->gate_depth; return; }
     uint32_t ticket = atomic_fetch_add_explicit(&c->gate_tickets, 1, memory_order_relaxed);
-    while (atomic_load_explicit(&c->gate_serving, memory_order_acquire) != ticket) ss_owner_wait(c->backend);
+    /* Another CPU holds the gate or is taking it, and waits for this one's answer. The interrupt does not give it here,
+     * because the caller has raised its preemption count, so it is given while waiting: once per turn, as an answer
+     * also wakes this wait. */
+    while (atomic_load_explicit(&c->gate_serving, memory_order_acquire) != ticket) {
+        if (!(atomic_load_explicit(&c->gate_ack, memory_order_acquire) & UINT64_C(1) << cpu))
+            (void)ss_control_checkpoint(c, cpu);
+        ss_owner_wait(c->backend);
+    }
     c->gate_holder = holder; c->gate_incarnation = incarnation; c->gate_depth = 1;
     atomic_store_explicit(&c->gate_ack, 0, memory_order_relaxed);
     atomic_fetch_add_explicit(&c->gate_epoch, 1, memory_order_relaxed);

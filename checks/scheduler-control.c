@@ -2,6 +2,7 @@
 #include "../kernel/scheduler/freertos_control.h"
 #include <assert.h>
 #include <pthread.h>
+#include <unistd.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,10 +32,12 @@ static bool drained(void *context, unsigned cpu, unsigned slot)
 { (void)context; (void)cpu; (void)slot; return true; }
 static void retirement(void *context, unsigned slot, uint64_t incarnation)
 { (void)context; (void)slot; assert(incarnation == 1); atomic_fetch_add(&retired, 1); }
+/* In the gate stage a CPU answers only for itself, as on the hardware: the other is busy in its own call. */
+static _Atomic unsigned own_answers, gate_callers;
 static void wait_event(void *context)
 {
     (void)context;
-    for (unsigned cpu = 0; cpu < 2; ++cpu) ss_control_checkpoint(&control, cpu);
+    if (!atomic_load(&own_answers)) for (unsigned cpu = 0; cpu < 2; ++cpu) ss_control_checkpoint(&control, cpu);
     sched_yield();
 }
 static bool dispatch(void *context, unsigned cpu) { (void)context; (void)cpu; return true; }
@@ -68,6 +71,9 @@ static void *gate_caller(void *context)
         assert(ss_control_checkpoint(&control, cpu));
         assert(ss_control_resume_all(&control, cpu, cpu + 1, 1, true));
     }
+    /* Out of the calls, a CPU answers from its interrupt. */
+    atomic_fetch_sub(&gate_callers, 1);
+    while (atomic_load(&gate_callers)) { (void)ss_control_checkpoint(&control, cpu); sched_yield(); }
     return NULL;
 }
 /* The owners' empty check, as the kernel makes it (ssKernelControlDue): only
@@ -215,6 +221,8 @@ int main(void)
     assert(!atomic_load(&retired));
     ss_owner_put(&descriptor[0]); ss_control_retirement(&control, 0); drain();
     assert(atomic_load(&retired));
+    atomic_store(&own_answers, 1); atomic_store(&gate_callers, 2);
+    alarm(60); /* Two callers that wait for each other never return. */
     for (unsigned n = 0; n < 2; ++n) assert(!pthread_create(&threads[n], NULL, gate_caller, (void *)(uintptr_t)n));
     for (unsigned n = 0; n < 2; ++n) assert(!pthread_join(threads[n], NULL));
     assert(atomic_load(&control.gate_phase) == SS_GATE_OPEN);
