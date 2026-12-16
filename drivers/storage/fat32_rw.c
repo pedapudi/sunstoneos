@@ -86,6 +86,7 @@ static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, cons
         }
         int ok = d->write_classified ? SS_STACK_CALL(fwr_device.write_classified, d->write_classified)(d->context, sector, n, data, phase, v->transaction_token)
                                     : SS_STACK_CALL(fwr_device.write, d->write)(d->context, sector, n, data);
+        if (!is_data && !v->flag_write) v->metadata_touched = 1;
         if (ok != 1) return FWR_IO;
         account(v, sector, n, is_data);
         sector += n; count -= n; data += (size_t)n * S;
@@ -107,7 +108,12 @@ static int fat_flush_order(struct fwr_volume *v, int reverse)
             uint32_t j = i;
             while (j < v->window_valid_sectors && (v->window_dirty[j / 8] >> (j % 8) & 1)) ++j;
             int r = dev_write(v, base + v->window_first + i, j - i, v->cfg.fat_window + (size_t)i * S, 0);
-            if (r) return r;
+            if (r) {
+                /* The operation has failed: its edits must not go out with a later one, and a read must not retry them. */
+                v->window_first = UINT32_MAX;
+                memset(v->window_dirty, 0, sizeof v->window_dirty);
+                return r;
+            }
             i = j;
         }
     }
@@ -281,7 +287,7 @@ static int checkpoint_transaction(struct fwr_volume *v)
     int r = fat_flush(v);
     if (r) return r;
     if (v->free_clusters != UINT32_MAX) { r = fsinfo_write(v); if (r) return r; }
-    if (!v->dirty_set) return FWR_OK;
+    if (!v->dirty_set || v->incomplete) return FWR_OK;
     for (struct fwr_file *f = v->files; f; f = f->next) if (!file_quiescent(f)) return FWR_OK;
     return set_flag(v, 1);
 }
@@ -927,26 +933,25 @@ static int entry_update(struct fwr_volume *v, const struct fwr_slot *slot, uint3
     return dir_store(v, slot->sector);
 }
 
-/* Delete an entry set: long entries first, the short entry last, the short entry's sector in one write. */
+/* Delete an entry set: the short entry's sector first, in one write that ends the file, then the long entries in other
+ * sectors. A cut between them leaves long entries without a short one, which every reader skips. In the other order the
+ * cut left the file alive under its short name alone. */
 static int entry_delete(struct fwr_volume *v, const struct fwr_loc *loc)
 {
     int r = begin_meta(v);
     if (r) return r;
-    for (unsigned i = 0; i < loc->lfn_count; ++i) {
-        if (loc->lfn[i].sector == loc->sfn.sector) continue;
-        int seen = 0;
-        for (unsigned j = 0; j < i; ++j) if (loc->lfn[j].sector == loc->lfn[i].sector) seen = 1;
-        if (seen) continue;
-        if ((r = dir_load(v, loc->lfn[i].sector))) return r;
+    uint64_t sector = loc->sfn.sector;
+    for (unsigned i = 0;; ++i) {
+        if ((r = dir_load(v, sector))) return r;
         for (unsigned j = 0; j < loc->lfn_count; ++j)
-            if (loc->lfn[j].sector == loc->lfn[i].sector) v->dir_sector[32 * loc->lfn[j].index] = 0xe5;
-        if ((r = dir_store(v, loc->lfn[i].sector))) return r;
+            if (loc->lfn[j].sector == sector) v->dir_sector[32 * loc->lfn[j].index] = 0xe5;
+        if (sector == loc->sfn.sector) v->dir_sector[32 * loc->sfn.index] = 0xe5;
+        if ((r = dir_store(v, sector))) return r;
+        /* The next sector of the set: its slots are in sector order, at most three sectors. */
+        while (i < loc->lfn_count && (loc->lfn[i].sector == loc->sfn.sector || (i && loc->lfn[i].sector == loc->lfn[i - 1].sector))) ++i;
+        if (i >= loc->lfn_count) return FWR_OK;
+        sector = loc->lfn[i].sector;
     }
-    if ((r = dir_load(v, loc->sfn.sector))) return r;
-    for (unsigned j = 0; j < loc->lfn_count; ++j)
-        if (loc->lfn[j].sector == loc->sfn.sector) v->dir_sector[32 * loc->lfn[j].index] = 0xe5;
-    v->dir_sector[32 * loc->sfn.index] = 0xe5;
-    return dir_store(v, loc->sfn.sector);
 }
 
 int fwr_exists(struct fwr_volume *v, const char *path, uint64_t *size, int *is_dir)
@@ -1062,6 +1067,7 @@ int fwr_open(struct fwr_volume *v, struct fwr_file *f, const char *path, unsigne
     if ((r = scan_dir(v, f->directory, &sc))) return r;
     for (struct fwr_file *o = v->files; o; o = o->next)
         if (o->directory == f->directory && name_equal(o->name, leaf)) return FWR_BUSY;
+    if (sc.found && open_file_at(v, &sc.loc.sfn)) return FWR_BUSY;      /* open under its other name */
     if (sc.found && (sc.loc.entry[11] & 0x18)) return FWR_INVALID;      /* directory or volume label */
     if (mode & FWR_O_REPLACE) {
         f->replace_pending = 1;
@@ -1708,7 +1714,10 @@ static int entry_fix(struct fwr_volume *v, const struct fwr_slot *slot, int clea
     return dir_store(v, slot->sector);
 }
 
-#define REC_STACK 256u
+/* Recovery walks the tree depth first and keeps its place in each directory above the current one, so what it needs
+ * follows the depth of the tree and not the number of directories. */
+#define REC_DEPTH 256u
+struct rec_place { uint32_t first, cluster, sec, idx, walked; };
 
 static int recover(struct fwr_volume *v)
 {
@@ -1716,15 +1725,13 @@ static int recover(struct fwr_volume *v)
     if (!v->cfg.recovery_bitmap || v->cfg.recovery_bitmap_bytes < bytes) return FWR_NEEDS_RECOVERY;
     memset(v->cfg.recovery_bitmap, 0, bytes);
     v->in_recovery = 1;
-    uint32_t stack[REC_STACK]; unsigned sp = 0;
+    struct rec_place above[REC_DEPTH]; unsigned depth = 0;
     uint32_t len;
     int r = mark_chain(v, v->root, 0, &len);
     if (r) return r;
     if (!len) return FWR_CORRUPT;
-    stack[sp++] = v->root;
-    while (sp) {
-        struct fwr_dir it = {.first = stack[sp - 1], .cluster = stack[sp - 1]};
-        --sp;
+    struct fwr_dir it = {.first = v->root, .cluster = v->root};
+    for (;;) {
         struct fwr_loc loc;
         while ((r = diter_next(v, &it, &loc, 1)) == 1) {
             const uint8_t *e = loc.entry;
@@ -1754,8 +1761,9 @@ static int recover(struct fwr_volume *v)
                     if ((r = entry_delete(v, &loc))) return r;
                     continue;
                 }
-                if (sp == REC_STACK) return FWR_UNSUPPORTED;
-                stack[sp++] = first;
+                if (depth == REC_DEPTH) return FWR_UNSUPPORTED;
+                above[depth++] = (struct rec_place){it.first, it.cluster, it.sec, it.idx, it.walked};
+                it = (struct fwr_dir){.first = first, .cluster = first};
             } else {
                 uint64_t needed = ((uint64_t)size + v->csize - 1) / v->csize;
                 uint32_t nf = first, ns = size;
@@ -1770,6 +1778,9 @@ static int recover(struct fwr_volume *v)
             }
         }
         if (r < 0) return r;
+        if (!depth) break;
+        const struct rec_place *p = &above[--depth];
+        it = (struct fwr_dir){.first = p->first, .cluster = p->cluster, .sec = p->sec, .idx = p->idx, .walked = p->walked};
     }
     if ((r = fat_flush(v))) return r;
     /* Free every cluster no entry claims; make both FAT copies equal; count the free clusters. */
@@ -1822,7 +1833,7 @@ static int transaction_enter(struct fwr_volume *v, unsigned operation)
     if (v->transaction_depth) { ++v->transaction_depth; return FWR_OK; }
     int settled = settle(v);                  /* the owner's transaction begins only when no write-behind run is in its way */
     if (settled) return settled;
-    v->transaction_operation = operation; v->transaction_failed = 0;
+    v->transaction_operation = operation; v->transaction_failed = 0; v->metadata_touched = 0;
     v->transaction_token = 0;
     if (v->cfg.device.transaction &&
         SS_STACK_CALL(fwr_device.transaction, v->cfg.device.transaction)(v->cfg.device.context, FWR_TX_BEGIN, operation, &v->transaction_token) != 1)
@@ -1834,6 +1845,7 @@ static int transaction_leave(struct fwr_volume *v, int result)
 {
     if (result) v->transaction_failed = 1;
     if (--v->transaction_depth) return result;
+    if (v->transaction_failed && v->metadata_touched) v->incomplete = 1;
     unsigned event = v->transaction_failed ? FWR_TX_ABORT : FWR_TX_COMMIT;
     if (v->cfg.device.transaction &&
         SS_STACK_CALL(fwr_device.transaction, v->cfg.device.transaction)(v->cfg.device.context, event, v->transaction_operation, &v->transaction_token) != 1 && !result)

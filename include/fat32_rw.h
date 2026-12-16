@@ -127,6 +127,8 @@ struct fwr_volume {
     uint32_t window_first;                 /* FAT sector index of the window start; ~0u: none */
     uint32_t window_valid_sectors;
     uint8_t in_recovery;
+    uint8_t metadata_touched;              /* this transaction has tried to write the FAT or a directory */
+    uint8_t incomplete;                    /* such a transaction failed: the volume stays marked dirty, so the next mount recovers it */
     unsigned transaction_depth, transaction_operation, transaction_failed;
     uint32_t transaction_token;
     unsigned flag_write;            /* 0 ordinary FAT, 1 dirty flag, 2 clean flag */
