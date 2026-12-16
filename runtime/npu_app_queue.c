@@ -127,7 +127,7 @@ void ss_npu_queue_service_fail(struct ss_npu_queue *q,int isr)
     if(q&&atomic_exchange_explicit(&q->state,FAILED,memory_order_acq_rel)!=FAILED)
         SS_STACK_CALL(npu_queue_backend.notify, q->backend.notify)(q->context,q->producer,isr);
 }
-/* A registered sequence is the next handle. It has no tensors; its group is the union of its parts' groups, so that a submit
+/* Application task, once the owner has joined the parts. A registered sequence is the next handle. It has no tensors; its group is the union of its parts' groups, so that a submit
  * of the sequence cleans every part's dirty tensors and acquiring any of them waits for the sequence's last use. No job has
  * been published, so no group is owned by the device and none has a last use yet. */
 static void add_sequence(struct ss_npu_queue *q)
@@ -145,18 +145,15 @@ static void add_sequence(struct ss_npu_queue *q)
     q->group[to].members[h/32u]|=UINT32_C(1)<<(h%32u);
     q->handles=h+1;
 }
-/* The owner's half of ss_npu_queue_register_sequence: the backend joins the parts, then the ring adds the handle. A list the
- * application changed after asking (the tables are its memory) is checked again here before any use. */
+/* The owner's half of ss_npu_queue_register_sequence: the backend joins the parts' command streams. It reads the list once
+ * and checks what it read. The handles and groups are the application's own records in the application's memory, so the
+ * application adds the sequence to them and the owner follows no index or pointer of theirs. */
 static int register_step(struct ss_npu_queue *q)
 {
     int r=0;
-    if(q->backend.sequence&&q->handles<q->handle_capacity&&q->sequence_count&&q->sequence_count<=q->handle_capacity){
-        r=1;
-        for(size_t i=0;i<q->sequence_count;++i)if(!q->sequence_parts[i]||q->sequence_parts[i]>q->handles)r=0;
-        if(r)r=SS_STACK_CALL(npu_queue_backend.sequence, q->backend.sequence)(q->context,q->sequence_parts,q->sequence_count);
-    }
+    if(q->backend.sequence)
+        r=SS_STACK_CALL(npu_queue_backend.sequence, q->backend.sequence)(q->context,q->sequence_parts,q->sequence_count);
     if(r<0){ss_npu_queue_service_fail(q,0);return -1;}
-    if(r==1)add_sequence(q);
     atomic_store_explicit(&q->registration,r==1?2u:3u,memory_order_release);
     SS_STACK_CALL(npu_queue_backend.notify, q->backend.notify)(q->context,q->producer,0);return 1;
 }
@@ -192,7 +189,7 @@ int ss_npu_queue_register_sequence(struct ss_npu_queue *q,const ss_npu_handle *p
     if(r==1)return 0;
     atomic_store_explicit(&q->registration,0,memory_order_relaxed);
     if(r!=2)return -1;
-    *out=q->handles;return 1;
+    add_sequence(q);*out=q->handles;return 1;
 }
 int ss_npu_queue_tensor(struct ss_npu_queue *q,ss_npu_handle handle,enum ss_npu_tensor_kind kind,
     unsigned index,struct ss_npu_tensor *out)

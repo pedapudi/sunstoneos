@@ -151,7 +151,11 @@ static ss_npu_handle register_pair(void)
     const unsigned asked=requests;
     assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==0&&requests==asked+1&&!s);
     assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==0);
+    /* The handles and groups are in the application's memory: the owner's step follows none of their pointers. */
+    struct ss_npu_queue_handle *const handle=q.handle;struct ss_npu_queue_group *const group=q.group;
+    q.handle=NULL;q.group=NULL;
     assert(ss_npu_queue_service_step(&q)==1&&sequence_calls==1);
+    q.handle=handle;q.group=group;
     assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==1&&s==3&&q.handles==3);
     return s;
 }
