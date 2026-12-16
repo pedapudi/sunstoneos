@@ -406,6 +406,14 @@ static void wipe(void *p, size_t bytes)
     while (bytes--) *v++ = 0;
 }
 
+/* Only the mount's recovery uses the bitmap, of one bit for each cluster of the card. */
+static void release_recovery_bitmap(void)
+{
+    struct fwr_config *c = &card.config;
+    if (c->recovery_bitmap) release(NULL, c->recovery_bitmap, c->recovery_bitmap_bytes);
+    c->recovery_bitmap = card.volume.cfg.recovery_bitmap = NULL;
+}
+
 /* Unmount and release the buffers. A volume with a descriptor still open (a failed close) stays dirty, and the next
  * mount recovers it. */
 static int release_card(void)
@@ -419,7 +427,7 @@ static int release_card(void)
     struct fwr_config *c = &card.config;
     if (c->cluster_buffer) release(NULL, c->cluster_buffer, c->cluster_buffer_bytes);
     if (c->fat_window) release(NULL, c->fat_window, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
-    if (c->recovery_bitmap) release(NULL, c->recovery_bitmap, c->recovery_bitmap_bytes);
+    release_recovery_bitmap();
     *c = (struct fwr_config){0};
     return ok;
 }
@@ -486,6 +494,7 @@ static int mount_card(void)
         return mount_failed(1, 0);
     SS_STACK_TARGET(fwr_config.now, 0);
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
+    release_recovery_bitmap();
     card.mounted = true;
     os_log_milestone("volume mounted");
     if (ss_fs_init_files(&card.fs, &card.volume, NULL, SS_FILE_WRITE_BUFFER_BYTES, 0))
