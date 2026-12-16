@@ -17,7 +17,10 @@ from harness import Image, machine, save, map_segments
 SCRATCH = 0x50000000
 
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
+# The worker takes the queue's transport lock, whose code is there.
+CHECK_INPUTS = ['drivers/gpu/pvr_compute_queue.c']
 UNIT = '/drivers/gpu/pvr_gpu_service.c'
+WAITS = ('ulTaskGenericNotifyTake', 'xQueueReceive', 'sunstone_deadline_wait_until', 'sunstone_deadline_task_wait_until')
 TYPES = {'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_gpu_service_client',
          'pvr_compute_queue', 'pvr_compute_queue_client', 'pvr_compute_fast', 'pvr_compute_fast_entry', 'pvr_gpu_start_ops',
          'fast_call', 'pvr_gpu_service_reply', 'pvr_gpu_service_request',
@@ -50,7 +53,7 @@ def run(image_path, case):
     u = machine()
     map_segments(u, image.segments, extra=((SCRATCH, 0x40000),))
     service, queue, task = SCRATCH + 0x1000, SCRATCH + 0x10000, SCRATCH + 0x24000
-    state = {'now': 100, 'wakes': 0, 'waits': [], 'blocked': False, 'index': None, 'samples': 0}
+    state = {'now': 100, 'wakes': 0, 'waits': [], 'blocked': False, 'index': None, 'samples': 0, 'locks': 0}
     measured_idle = case in ('idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow')
 
     def put(address, value, width=8):
@@ -165,7 +168,7 @@ def run(image_path, case):
                  'sunstone_deadline_notify_index', 'ulTaskGenericNotifyTake', 'xQueueReceive',
                  'uxQueueMessagesWaiting', 'xTaskGetSchedulerState', 'xTaskGetCurrentTaskHandle',
                  'vTaskEnterCritical', 'vTaskExitCritical', 'xTaskGenericNotify', 'platform_panic',
-                 'pvr_gpu_call', 'pvr_gpu_service_send_epoch', 'pvr_gpu_service_collect'):
+                 'pvr_gpu_call', 'pvr_gpu_service_send_epoch', 'pvr_gpu_service_collect', 'os_space_lock_count'):
         if name in image.symbols:
             hooks[image.address(name)] = name
     if case != 'worker-start-wait':
@@ -183,7 +186,13 @@ def run(image_path, case):
         if name is None:
             return
         args = [uc.reg_read(UC_ARM64_REG_X0 + i) for i in range(5)]
-        if name in ('vTaskEnterCritical', 'vTaskExitCritical', 'step'):
+        if name in WAITS and (args[2] or name.startswith('sunstone')):
+            # A stop never suspends a task that counts a lock (include/os_space.h), so none may sleep with one.
+            assert state['locks'] == 0, (case, 'sleeps with a lock counted', name)
+        if name == 'os_space_lock_count':
+            state['locks'] += 1 if args[0] & 0xffffffff == 1 else -1
+            ret()
+        elif name in ('vTaskEnterCritical', 'vTaskExitCritical', 'step'):
             ret()
         elif name == 'mask':
             ret(1)

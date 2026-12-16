@@ -14,6 +14,8 @@ from harness import Image, machine, save, skip_crumbs, map_segments
 
 SCRATCH = 0x50000000
 
+# The platform's health and wait code, which the type names above do not name as a path.
+CHECK_INPUTS = ['drivers/gpu/a733_gpu_platform.c']
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 POWER = '/drivers/gpu/a733_gpu_power.c'
 START = '/drivers/gpu/pvr_gpu_start.c'
