@@ -52,6 +52,13 @@ static mp_obj_t module_iter(mp_obj_t cls)
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(iter_fn,module_iter);
 
+/* A writer was replacing the data. It finishes within microseconds unless this task preempted it, so sleep, not spin. */
+static void writer_busy(void)
+{
+    ss_python_poll();
+    mp_handle_pending(true);
+    ss_python_io->wait(ss_python_io->now_us()+50);
+}
 static void *snapshot(ss_obs_id id, bool schema)
 {
     struct ss_obs_buf buf={0};
@@ -60,6 +67,7 @@ static void *snapshot(ss_obs_id id, bool schema)
         checked(ss_obs_open(id,&reader));
         int rc=schema ? ss_obs_schema(&reader,&buf) : ss_obs_read(&reader,&buf);
         ss_obs_close(&reader);
+        if (rc==-EAGAIN) { writer_busy(); continue; }
         if (rc!=-ENOSPC) { checked(rc); return buf.data; }
         buf.data=m_new(byte,buf.needed);
         buf.capacity=buf.needed;
@@ -141,6 +149,7 @@ static mp_obj_t log_next(mp_obj_t obj)
             buf=m_new(byte,size);
             continue;
         }
+        if (rc==-EAGAIN) { writer_busy(); continue; }
         checked(rc);
         if (rc) break;
         if (!it->follow) return MP_OBJ_STOP_ITERATION;

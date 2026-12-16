@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -64,6 +65,20 @@ static void wait_until(uint64_t until)
     uint64_t now=now_us();
     if(until>now) poll(NULL,0,until==UINT64_MAX ? -1 : (int)((until-now+999)/1000));
 }
+/* Another core publishes the same row and appends log records while the script reads them. */
+static atomic_bool stop_writing;
+static void *writing(void *writer)
+{
+    struct ss_obs_value v={.present=true,.as.i64=-3250};
+    while(!atomic_load(&stop_writing)){
+        for(int i=0;i<16;++i){
+            (void)ss_obs_publish(writer,&(struct ss_obs_sample){10,1000,&v,1});
+            (void)os_log_append(1,SS_LOG_INFO,SS_LOG_RADIO,"another core",12);
+        }
+        nanosleep(&(struct timespec){.tv_nsec=50000},NULL);
+    }
+    return NULL;
+}
 int main(int argc,char **argv)
 {
     signal(SIGTERM,signal_received);
@@ -88,7 +103,11 @@ int main(int argc,char **argv)
     const struct ss_python_io io={&fs,"/",input,output,poll_io,interrupt,cancelled,now_us,wait_until};
     size_t bytes=256*1024;
     void *heap=malloc(bytes);
+    pthread_t other;
+    if(pthread_create(&other,NULL,writing,&writer))return 2;
     int rc=ss_python_run(&io,heap,bytes,&stack_top,stack,argc>1?argv[1]:NULL,argc==1);
+    atomic_store(&stop_writing,true);
+    pthread_join(other,NULL);
     free(heap);
     ss_obs_retire(&writer);
     return rc;

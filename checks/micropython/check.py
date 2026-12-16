@@ -17,6 +17,9 @@ assert path == 'thermal/test'
 assert sunstone.get(path) == sunstone.read(ident) == (10, {'temperature': -3250})
 assert sunstone.schema(ident)['temperature']['unit'] == 'mC'
 assert next(sunstone.logs())['message'] == b'startup'
+for _ in range(5000): assert sunstone.read(ident)[1] == {'temperature': -3250}
+for _ in range(300):
+    for record in sunstone.logs(): pass
 t = time.ticks_ms()
 time.sleep_ms(1)
 assert time.ticks_diff(time.ticks_ms(), t) >= 1
