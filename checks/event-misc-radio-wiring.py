@@ -18,7 +18,7 @@ CHECK_INPUTS=['apps/os/main.c','apps/os/radio.c','apps/os/os.h','apps/os/os-serv
     'apps/os/image-tables.c','checks/event-misc-radio-wiring.py',
     'checks/event-misc-radio-wiring.c','checks/event-misc-application.py','checks/host_rtos.py','checks/harness.py',
     'runtime/deadline.c','include/sunstone_deadline.h','checks/host/host_deadline.c','checks/host/host_rtos.c',
-    'checks/host/FreeRTOSConfig.h']
+    'checks/host/FreeRTOSConfig.h','network/ssh/ssh_file_request.h']
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',required=True,type=Path)
     a=parser.parse_args();a.output.mkdir(parents=True,exist_ok=False)
@@ -48,6 +48,32 @@ def main():
     r=subprocess.run([str(exe),'0'],capture_output=True,text=True,env=environment(),timeout=30)
     (a.output/'mutant.log').write_text(r.stdout+r.stderr);assert r.returncode
     (a.output/'radio-loops.inc').write_text(production)
+    # The bring-up's card requests may each wait for the card: after each one, both supervised radio tasks have reported.
+    text=(ROOT/'apps/os/radio.c').read_text();first=text.index('/* One request of the bring-up to the card.')
+    (a.output/'radio-card.c').write_text('''#include <assert.h>
+#include <string.h>
+#include "ssh_file_request.h"
+enum { OS_TASK_RADIO, OS_TASK_NETWORK };
+static unsigned late[2],calls;
+#define BOARD_PROGRESS(task) (late[task]=0)
+long os_storage_settings_file_call(struct ssh_file_request *r)
+{
+    ++calls;assert(!late[0]&&!late[1]);late[0]=late[1]=1;
+    if(r->op==SSH_FILE_STAT)r->st.size=10;
+    if(r->op==SSH_FILE_READ){const size_t n=r->bytes<4?r->bytes:4;memset(r->data,7,n);return (long)n;}
+    return 0;
+}
+'''+text[first:text.index('/* The firmware images lie where this unit read them')]+'''
+int main(void)
+{
+    char data[10];
+    assert(file_size("/a")==10&&file_read("/a",data,10)&&data[9]==7);
+    assert(calls==6&&!late[0]&&!late[1]);return 0;
+}
+''')
+    subprocess.run(['clang-21','-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'network/ssh'),'-I'+str(ROOT/'include'),
+        str(a.output/'radio-card.c'),'-o',str(a.output/'radio-card')],check=True)
+    subprocess.run([str(a.output/'radio-card')],check=True)
     # The radio line is routed in every OS image that links the radio events (SUNSTONE_A733_RADIO_IRQ). The radio is an
     # optional service: its first open wakes the owner task (index 5) that waits for it.
     assert 'os_service_owner(OS_SERVICE_RADIO,board.handles[5]);' in source

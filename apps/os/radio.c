@@ -190,25 +190,33 @@ static struct board_radio_profile raw_profile,profile;
 static uint8_t profile_digest[32];
 static void *firmware[4];
 static uint64_t firmware_bytes[4];
+/* One request of the bring-up to the card. It waits for the card's other work, and the supervisor counts the radio's two
+ * tasks from the open on: the owner reports for itself and for the network client, which waits for this bring-up. */
+static long card(struct ssh_file_request *r)
+{
+    const long result=os_storage_settings_file_call(r);
+    BOARD_PROGRESS(OS_TASK_RADIO);BOARD_PROGRESS(OS_TASK_NETWORK);
+    return result;
+}
 /* The size of a file of the OS's own on the volume; 0 when it is absent or empty. The call waits for the startup mount. */
 static uint64_t file_size(const char *path)
 {
     struct ssh_file_request r={.op=SSH_FILE_STAT,.path=path};
-    return os_storage_settings_file_call(&r)==0&&!r.st.directory?r.st.size:0;
+    return card(&r)==0&&!r.st.directory?r.st.size:0;
 }
 /* Read exactly bytes of the file into out. 1 when every byte was read. */
 static int file_read(const char *path,void *out,uint64_t bytes)
 {
-    const int fd=(int)os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path=path,.flags=SSH_FS_READ});
+    const int fd=(int)card(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path=path,.flags=SSH_FS_READ});
     if(fd<0)return 0;
     uint64_t done=0;
     while(done<bytes){
-        const long n=os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=done,
+        const long n=card(&(struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=done,
             .data=(uint8_t *)out+done,.bytes=(size_t)(bytes-done)});
         if(n<=0)break;
         done+=(uint64_t)n;
     }
-    (void)os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSE,.fd=fd});
+    (void)card(&(struct ssh_file_request){.op=SSH_FILE_CLOSE,.fd=fd});
     return done==bytes;
 }
 /* The firmware images lie where this unit read them (board_radio_startup asks through this). */
