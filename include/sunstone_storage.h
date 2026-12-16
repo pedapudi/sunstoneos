@@ -10,6 +10,11 @@
  * Paths are absolute, rooted at the volume, without "." or ".." components. The board's private settings
  * (/sunstone/wifi, /sunstone/bt and the SSH identity, network/ssh/ssh_files.c) are refused. A negative return is
  * a negated errno value; -ENODEV means there is no mounted volume. Each call waits for the startup mount first. */
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 #define SS_FILE_READ 1u
 #define SS_FILE_WRITE 2u
 #define SS_FILE_CREATE 4u
@@ -94,4 +99,7 @@ int ss_storage_owner_space(uint64_t *out);
  * set while the open had moved a fixed field to adaptive, 11:10 the field it found), 16:13 the close's record (bit 16 set once a close completed,
  * bit 15 set if the field was still adaptive by this open's write, 14:13 the field then). */
 int ss_storage_pf_bank(uint64_t *out);
+#ifdef __cplusplus
+}
+#endif
 #endif
