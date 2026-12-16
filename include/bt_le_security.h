@@ -8,6 +8,7 @@
 struct bt_le_security_event {
     unsigned type, status, level, restored, token, passkey;
     const struct ss_ble_bond_record *record;
+    const struct ss_ble_bond *saved;   /* the saved key the event is about, or NULL */
 };
 struct bt_le_security {
     struct bt_le *le;

@@ -703,6 +703,9 @@ static int security_event(unsigned link,const struct bt_le_security_event *event
     if(!link_event(link,kind,event->type,&e))return 0;
     e->status=(uint16_t)event->status;e->security=(uint8_t)event->level;e->restored=(uint8_t)event->restored;
     e->token=event->token;e->passkey=event->passkey;
+    e->address_type=event->saved?event->saved->address_type:0;
+    if(event->saved)memcpy(e->address,event->saved->address,6);
+    else memset(e->address,0,6);
     if(event->record){e->length=sizeof(*event->record);memcpy(e->data,event->record,e->length);}
     push();
     return 1;

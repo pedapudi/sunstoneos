@@ -452,10 +452,10 @@ static void send_ltk(struct bt_le_security *host, unsigned link, uint64_t now)
 }
 
 static int publish_bond(struct bt_le_security *host, unsigned link, unsigned status,
-                        const struct ss_ble_bond_record *record)
+                        const struct ss_ble_bond_record *record, const struct ss_ble_bond *saved)
 {
     return SS_STACK_LOAD(bt_le_security.publish, host->publish)(link, &(struct bt_le_security_event){
-        .type = SS_BLE_EVENT_BONDED, .status = status, .record = record,
+        .type = SS_BLE_EVENT_BONDED, .status = status, .record = record, .saved = saved,
     });
 }
 
@@ -465,7 +465,7 @@ static int publish_ccc(struct bt_le_security *host, unsigned link, unsigned hand
     struct ss_ble_bond_record record = {
         .bond = host->app->bond_storage[bond], .ccc_handle = (uint16_t)handle, .ccc_bits = (uint8_t)bits,
     };
-    const int published = publish_bond(host, link, 0, &record);
+    const int published = publish_bond(host, link, 0, &record, &record.bond);
     erase(&record, sizeof(record));
     if (published)
         bond_ccc(host->app, bond)[handle - 1u] = (uint8_t)bits;
@@ -500,7 +500,8 @@ static int paired(struct bt_le_security *host, unsigned link)
         status = SS_BLE_SECURITY_HCI | HCI_KEY_MISSING;
     else if (index == NO_PEER && (index = free_slot(host->app)) == NO_PEER)
         status = SS_BLE_BOND_FULL;
-    const int sent = publish_bond(host, link, status, status ? NULL : &record);
+    const int sent = publish_bond(host, link, status, status ? NULL : &record, !status ? &record.bond :
+                                  status == SS_BLE_BOND_EXISTS ? &host->app->bond_storage[index] : NULL);
     if (sent && !status) {
         store_key(host->app, index, &record.bond);
         sec->bond = index;
@@ -696,6 +697,7 @@ void bt_le_security_step(struct bt_le_security *host, unsigned link, uint64_t no
     if (sec->result_pending && SS_STACK_LOAD(bt_le_security.publish, host->publish)(link, &(struct bt_le_security_event){
             .type = SS_BLE_EVENT_ENCRYPTED, .status = sec->result, .level = le->security,
             .restored = sec->result_restored,
+            .saved = sec->result_restored ? &host->app->bond_storage[sec->bond] : NULL,
         })) {
         sec->result_pending = 0;
         if (sec->result && le->security)

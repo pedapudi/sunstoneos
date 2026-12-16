@@ -71,8 +71,9 @@ enum ss_ble_event_type {
     SS_BLE_EVENT_PASSKEY_DISPLAY,  /* token and passkey, displayed as six digits with leading zeros */
     SS_BLE_EVENT_PASSKEY_REQUEST,  /* token, answered with the passkey entered by the user */
     SS_BLE_EVENT_NUMERIC_COMPARE,  /* token and passkey, answered after the user compares both displays */
-    SS_BLE_EVENT_ENCRYPTED,        /* status; security reached, restored when a stored key was used */
-    SS_BLE_EVENT_BONDED,           /* status, bond record in data on success */
+    SS_BLE_EVENT_ENCRYPTED,        /* status; security reached, restored when a stored key was used, address: its peer's */
+    SS_BLE_EVENT_BONDED,           /* status, bond record in data on success; address: the peer's identity, on success and
+                                    * for SS_BLE_BOND_EXISTS, which names the key to forget before the peer can pair */
     SS_BLE_EVENT_TRANSPORT,        /* link, current struct ss_ble_transport in data */
     SS_BLE_EVENT_PARAM_UPDATE_DONE, /* link, status, applied params, method in offset and method result in event_type */
 };
