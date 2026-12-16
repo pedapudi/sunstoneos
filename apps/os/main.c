@@ -465,11 +465,12 @@ void a733_smp_diagnostic_start(void)
     };
     const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
     for(unsigned i=0;i<8;++i){
-        /* The power service runs below USB0, on A55 core 0. */
+        /* The power service runs below USB0, on A55 core 0. The supervisor runs above every service it watches, so that it
+         * can record the one that keeps the core. */
         const uint32_t stack_words = os_task_stack_bound_words(&functions[i]);
         board.stacks[i]=os_guarded_task_stack(stack_words);
         if(!board.stacks[i])platform_panic("board stacks",5);
-        board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
+        board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==7?6:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
         if(!board.handles[i])platform_panic("board tasks",5);
 #if configNUMBER_OF_CORES > 1
         /* Core 0 keeps the supervisor, which publishes the EL3 stop record (apps/os/cpu-return.c), the PMIC owner, the
