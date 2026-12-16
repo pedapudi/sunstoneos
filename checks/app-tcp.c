@@ -28,7 +28,8 @@ struct net_sock {
     int closed;
 };
 static struct sunstone_net_call *posted;
-static struct net_sock listener, peer[2];
+static struct net_sock listener, peer[2], remote;
+static int offline;
 static unsigned notified, queued, accepted, refuse, live;
 
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (TaskHandle_t)&notified; }
@@ -67,6 +68,9 @@ static void serve(void)
     } else if (c->op == SUNSTONE_NET_CALL_ACCEPT) {
         assert(c->sock == &listener);
         if (accepted < queued) give(c, &peer[accepted++]);
+    } else if (c->op == SUNSTONE_NET_CALL_CONNECT) {
+        assert(c->address == 0xc0000201 && c->port == 8080 && c->ring_bytes == RING);
+        if (!offline) { remote = (struct net_sock){0}; give(c, &remote); }
     } else {
         assert(c->op == SUNSTONE_NET_CALL_CLOSE && atomic_load(&c->sock->shared.app_request) == SS_REQ_SHUTDOWN);
         c->sock->closed = 1;
@@ -168,7 +172,40 @@ int main(void)
     publish(&listener);
     assert(ss_tcp_accept(l, &one) == -1);
     vPortFree(l);
-    assert(!live);
-    puts("Application TCP: accept, both directions, end after the last byte, close and refusals passed.");
+
+    /* An outgoing connection takes bytes before the peer accepts it. */
+    assert(!ss_tcp_connect(0, 8080, RING) && !ss_tcp_connect(0xc0000201, 0, RING) && !ss_tcp_connect(0xc0000201, 8080, 0));
+    refuse = 1;
+    assert(!ss_tcp_connect(0xc0000201, 8080, RING));
+    refuse = 0;
+    (void)woken();
+    struct ss_tcp *out = ss_tcp_connect(0xc0000201, 8080, RING);
+    assert(out && ss_tcp_send(out, "hello", 5) == 0 && ss_tcp_receive(out, data, sizeof(data)) == 0 && !woken());
+    serve();
+    assert(woken() && ss_tcp_send(out, "hello", 5) == 5 && ss_tcp_receive(out, data, sizeof(data)) == 0);
+    sent(&remote, "hello");
+    remote.kernel.status |= SS_ST_CONNECTED;
+    receive(&remote, "world");
+    assert(woken() && ss_tcp_receive(out, data, sizeof(data)) == 5 && !memcmp(data, "world", 5));
+    ss_tcp_close(out);
+    assert(remote.closed && woken());
+    /* Closed before the network task opened it, refused by the peer, and without a network. */
+    out = ss_tcp_connect(0xc0000201, 8080, RING);
+    ss_tcp_close(out);
+    assert(remote.closed && woken());
+    out = ss_tcp_connect(0xc0000201, 8080, RING);
+    serve();
+    assert(ss_tcp_receive(out, data, sizeof(data)) == 0);
+    remote.kernel.status |= SS_ST_ERROR;
+    publish(&remote);
+    assert(woken() && ss_tcp_receive(out, data, sizeof(data)) == -1 && ss_tcp_send(out, "x", 1) == -1);
+    ss_tcp_close(out);
+    offline = 1;
+    out = ss_tcp_connect(0xc0000201, 8080, RING);
+    serve();
+    assert(woken() && ss_tcp_send(out, "x", 1) == -1 && ss_tcp_receive(out, data, sizeof(data)) == -1);
+    ss_tcp_close(out);
+    assert(!posted && !live);
+    puts("Application TCP: accept, connect, both directions, end after the last byte, close and refusals passed.");
     return 0;
 }

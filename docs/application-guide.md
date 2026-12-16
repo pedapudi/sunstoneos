@@ -78,7 +78,7 @@ A few choices are stated by defining a constant that the image links:
   [sunstone_ble.h](../include/sunstone_ble.h) and
   [sunstone_classic.h](../include/sunstone_classic.h).
 
-### A TCP server
+### TCP connections
 
 [sunstone_tcp.h](../include/sunstone_tcp.h) serves TCP connections over Wi-Fi:
 listen, accept, receive, send and close. The first call starts the Wi-Fi
@@ -113,7 +113,12 @@ static void echo(void *unused)
 }
 ```
 
-There is no call yet for an outgoing connection.
+`ss_tcp_connect(address, port, bytes)` opens a connection to an IPv4 address, for
+the same receive, send and close. It returns at once and takes bytes before the
+peer has accepted. An attempt that fails is a failed connection (-1), and without
+a network it fails at once, so a task can do its work another way and try again
+later. The caller limits how long it waits for a peer that does not answer.
+There is no call yet that finds an address by name.
 
 ## Inputs and outputs are files on the volume
 

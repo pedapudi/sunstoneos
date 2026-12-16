@@ -1596,7 +1596,8 @@ static void owner_calls(struct board_radio *r,int live)
                 result=net_ssh_hostname(d->net,c->name,c->hostname);
                 if(!d->parked)d->next=0;
             }
-        }else if(network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(d->net))){
+        }else if(c->op==SUNSTONE_NET_CALL_CONNECT&&(!network||!net_address(d->net)))done=1;
+        else if(network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(d->net))){
             done=1;
             const struct net_sock_opts o={.tx_size=c->ring_bytes,.rx_size=c->ring_bytes,.nodelay=1};
             struct net_sock *s=NULL;
@@ -1621,6 +1622,10 @@ static void owner_calls(struct board_radio *r,int live)
                 if(s)net_sock_set_app(s,c->task);
                 break;
             case SUNSTONE_NET_CALL_ACCEPT:s=c->sock?net_tcp_accept(c->sock):NULL;break;
+            case SUNSTONE_NET_CALL_CONNECT:
+                s=net_tcp_connect(d->net,c->address,c->port,&o,sunstone_deadline_now_us());
+                if(s)net_sock_set_app(s,c->task);
+                break;
             case SUNSTONE_NET_CALL_CLOSE:if(c->sock)net_sock_close(c->sock);result=1;break;
             case SUNSTONE_NET_CALL_UDP:
                 s=net_udp_open(d->net,0,&o);

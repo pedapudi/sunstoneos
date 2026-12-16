@@ -33,6 +33,10 @@ struct sunstone_net_reply {
  *    RX index counts the connections queued. sock, shared, tx and rx return it.
  *  - ACCEPT: a queued connection of the listener sock, or result 0 when none is queued; sock, shared, tx and rx
  *    return it.
+ *  - CONNECT: a connection to address (host order) and port with rings of ring_bytes each way; sock, shared, tx and rx
+ *    return it before the peer has answered. The ring takes bytes at once, and its status says whether the peer accepted
+ *    (SS_ST_CONNECTED) or the attempt failed (SS_ST_ERROR). Result 0 when the network has no address: the caller may
+ *    have another way to do its work, so it is not kept waiting.
  *  - CLOSE: the service's last use of sock.
  *  - UDP: a UDP socket on an ephemeral port with rings of ring_bytes each way (network/sockring.h ss_sock_sendto),
  *    once the network has its address, so that no datagram leaves from 0.0.0.0; sock, shared, tx and rx return it.
@@ -47,7 +51,8 @@ enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,
     /* 4 was ENTROPY, which the CE owner now serves directly (apps/os/ce.c); the later values keep their numbers. */
     SUNSTONE_NET_CALL_UDP=5,SUNSTONE_NET_CALL_LOOKUP,SUNSTONE_NET_CALL_PING,
     SUNSTONE_NET_CALL_END_SERVE,SUNSTONE_NET_CALL_DISCOVER_SSH,SUNSTONE_NET_CALL_UNDISCOVER_SSH,
-    SUNSTONE_NET_CALL_SSH_HOSTNAME,SUNSTONE_NET_CALL_WIFI_SCAN,SUNSTONE_NET_CALL_WIFI_UPDATE };
+    SUNSTONE_NET_CALL_SSH_HOSTNAME,SUNSTONE_NET_CALL_WIFI_SCAN,SUNSTONE_NET_CALL_WIFI_UPDATE,
+    SUNSTONE_NET_CALL_CONNECT };
 #define SUNSTONE_NET_CALL_POSTED 1u
 #define SUNSTONE_NET_CALL_DONE 2u
 struct net_sock;
@@ -70,7 +75,7 @@ struct sunstone_net_call {
     _Atomic unsigned state;
     enum sunstone_net_call_op op;
     TaskHandle_t task;
-    uint16_t port;unsigned backlog;uint32_t ring_bytes;
+    uint32_t address;uint16_t port;unsigned backlog;uint32_t ring_bytes;
     struct net_sock *sock;
     struct ss_shared *shared;uint8_t *tx,*rx;
     struct sunstone_net_query *query;
