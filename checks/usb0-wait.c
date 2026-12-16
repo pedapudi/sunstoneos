@@ -194,7 +194,7 @@ static void reset(void)
     line_enabled = rearm_defer = rearms = masks = 0;
     wakes = idle_wakes = timer_wakes = irqs = packets = 0; max_awake_ns = busy_ns = 0;
     notified = notifications = 0; stop_reason = 0; certificates = 0;
-    memset(&usb0_irq, 0, sizeof(usb0_irq)); atomic_store(&usb0_lease_wait, 0);
+    memset(&usb0_irq, 0, sizeof(usb0_irq));
     providers.shared.usb.wait_until = 0;
 }
 static void report(const char *name)

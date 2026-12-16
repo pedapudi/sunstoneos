@@ -48,9 +48,8 @@ The OS owner ([`usb0.c`](../../apps/os/usb0.c) with
   the controller status. The owner rearms the line only after a pass finds no
   work. An event after that pass keeps the level asserted, so the rearm
   delivers it. The route is in every image, and its owner enables it.
-- **A notification from another owner.** These are the application's reply
-  (`ss_host_send`) and a renewed USB2 observation while output waits on the
-  export lease. During startup the PMIC owner also notifies after each service
+- **A notification from another owner.** This is the application's reply
+  (`ss_host_send`). During startup the PMIC owner also notifies after each service
   step, because PMIC requests publish no completion of their own.
 - **A deadline.** During startup this is a USB0 platform register hold. At other
   times the owner has none (`OS_NO_DEADLINE_US`).

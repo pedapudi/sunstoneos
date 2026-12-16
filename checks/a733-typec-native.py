@@ -346,8 +346,8 @@ for base,size in regions[1:]:
 def execute(name,start):
  global panic,instruction_allowance
  panic=[];error=None;u.reg_write(UC_ARM64_REG_PC,start)
- for chunk in range(35):
-  # Each case is bounded by its own 35 chunks of 10 million instructions and 10 s; a shared budget would fail the
+ for chunk in range(60):
+  # Each case is bounded by its own 60 chunks of 10 million instructions and 10 s; a shared budget would fail the
   # last cases whenever a case is added.
   try:u.emu_start(u.reg_read(UC_ARM64_REG_PC),0x407fe000,timeout=10000000,count=10000000)
   except Exception as exc:error=str(exc)
@@ -365,8 +365,10 @@ else:
  if args.block_only:put(symbols['typec_block_only'],1)
  execute('attach-cc1-block-read' if args.block_only else 'attach-cc1-delayed-stop-detach',symbols['typec_native_check'])
 assert state['delayed_stop']
-# The two addresses NACKed after SW_RES were STOPped and started again: bring-up completed through them.
-assert state.get('nacked_addresses',0)==2,state.get('nacked_addresses')
+# The chip is reset and set up at bring-up, and again after each of the two times the sink leaves. The two addresses NACKed
+# after each SW_RES were STOPped and started again: the set-up completed through them.
+setups=1 if args.block_only else 3
+assert state.get('nacked_addresses',0)==2*setups,state.get('nacked_addresses')
 if not args.resume:(out/'nominal-trace.json').write_text(json.dumps(state,indent=2)+'\n')
 # Source-derived expectations applied to the actual native trace, independently
 # of controller state fields. No additional device execution is required.
@@ -378,7 +380,7 @@ assert [v for kind,a,v,t in events if kind=='mmio' and a==0x0701019c]==([0x30001
 divider=[v for kind,a,v,t in events if kind=='mmio' and a==0x07084014]
 assert len(divider)==1 and 24000000==100000*(1<<(divider[0]&7))*(((divider[0]>>3)&15)+1)*10
 assert all(not(v&0x30) for kind,a,v,t in events if kind=='fusb' and a==2)
-assert [v for kind,a,v,t in events if kind=='fusb' and a==3]==[0xb0]
+assert [v for kind,a,v,t in events if kind=='fusb' and a==3]==[0xb0]*setups
 
 if args.block_only:
  assert sum(1 for kind,a,v,t in events if kind=='mmio' and a==0x0708400c and v==0x4c)==2

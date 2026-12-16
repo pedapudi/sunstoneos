@@ -110,8 +110,8 @@ only this owned source.
 ## Type-C power remains independently supervised
 
 The actual Type-C provider owns FUSB302, source-role classification and PL8 VBUS
-control. The host pins one provider identity, attachment generation and polarity.
-Every controller operation requires a fresh observation from that provider.
+control. The host starts its controller on the provider's first attachment.
+From then on every pass requires that the provider has not failed.
 A busy publication permits no new MMIO, DMA publication or caller-output copy.
 A busy observation is momentary metadata contention, such as another core
 holding the PMIC object, a lease registry or the Type-C publication lock. The
@@ -132,8 +132,8 @@ register access faults the host. Like any platform fault after the lock is
 taken, that fault retains REGISTER_LOCK. The host check covers both platform
 cases and a BUSY that never clears inside an xHCI access; each ends after about
 2 ms.
-Type-C attachment loss permanently revokes the host; a new Type-C
-attachment generation is not adopted.
+A Type-C provider that fails ends the host. An attachment that ends does not:
+the controller keeps running, and the root port reports the disconnect.
 
 Type-C service and its independent power task must continue when the USB worker
 fails. xHCI transfer accesses hold no shared register mutex, so a stalled USB
@@ -893,14 +893,12 @@ publishing a result issues its request again after a later attachment mounts.
 A published result is kept. The two-leaf workload still ends on a removal,
 because the other leaf's request can remain outstanding.
 
-Unplugging a device from the board's Type-C connector also ends the Type-C
-attachment, and Type-C attachment loss still retains the host. The root
-disconnect path therefore serves a device unplugged behind an adapter or hub
-that keeps the Type-C attachment. Adopting a new Type-C attachment generation
-after VBUS removal remains required work. The bounded BOT reset applies only
-within the existing attachment generation. VBUS removal alone does not establish
-that a self-powered hub lost
-power, so hub topologies need separate evidence before reuse.
+A device unplugged from the board's Type-C connector takes the same path. The
+Type-C provider also turns VBUS off and looks for the next device
+([Type-C](typec.md#a-sink-that-leaves-frees-the-port-for-the-next)), and the
+next one enumerates on the same controller. A self-powered hub keeps its power
+while it is unplugged; the port reset of the new connection returns it to its
+default state.
 
 `checks/a733-xhci-detach.py` runs the actual core against a modeled controller
 with address and undefined-behavior sanitizers. Successful cases detach and

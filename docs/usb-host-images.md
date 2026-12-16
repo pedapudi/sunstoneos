@@ -208,9 +208,8 @@ bridge overrun reporting and RTS/CTS with its pins connected.
 For cameras, qualify real MJPEG/YUYV contents, payload continuity and delivery
 latency. The available public camera traffic does not supply this evidence.
 
-Device hot-plug is implemented while the Type-C adapter or hub remains connected.
-Removing TYPEC24 revokes the admitted source; a fresh Type-C attachment
-needs a new admission. After a retained run, supervised recovery requires removing
+Device hot-plug works behind an adapter or hub and at the Type-C connector itself.
+After a retained run, supervised recovery requires removing
 all board and externally supplied hub/accessory power, then restoring the same
 board's ROM access. Preserve both microSD cards. No board command was run for
 this change, and no reconnect is requested from a cached board-state conclusion.

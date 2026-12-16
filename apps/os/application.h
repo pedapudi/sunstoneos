@@ -102,7 +102,6 @@ void os_application_failed(const struct ss_failure *,uint64_t epoch);
 void os_application_usb_ready(void);
 /* Logs the application main milestone once main has been entered (include/sunstone_log.h). */
 void os_application_log_main(void);
-void os_application_host_observed(int);
 int os_application_export_live(void);
 /* Reserve the reply pages before building the application's mappings. */
 int os_host_memory(void);
@@ -114,10 +113,8 @@ size_t os_host_frame_bytes(void);
 int os_host_offer(const struct ss_host_request *);
 struct ss_host_frame *os_host_reply(void);
 int os_host_abandon(void);
-/* Wake the USB0 owner (apps/os/usb0-wait.h): after the application's reply, and after a renewed USB2 observation while
- * the owner's output waits on the export lease. No effect before the owner starts. */
+/* Wake the USB0 owner (apps/os/usb0-wait.h): after the application's reply. No effect before the owner starts. */
 void os_usb0_notify(void);
-void os_usb0_lease_renewed(void);
 void os_host_delivered(void);
 void os_storage_service(void);
 int os_capture_start(void);

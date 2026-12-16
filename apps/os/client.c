@@ -775,7 +775,7 @@ void board_host_task(void *unused)
             storage_attached=!!board.host.msc_mounted;
             if(storage_attached)os_usb_service_connected(OS_USB_STORAGE);else os_usb_service_disconnected(OS_USB_STORAGE);
         }
-        os_application_host_observed(r==A733_USB2_READY);
+        BOARD_PROGRESS(BOARD_SERVICE_USB2);
         if(r==A733_USB2_READY&&!serve()){why=6;break;}
         host_wait();
     }

@@ -457,7 +457,8 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
     unsigned output=atomic_load_explicit(&n->output_state,memory_order_acquire);
     if(stop_deadline&&command==2&&output!=2)return 0;
     unsigned stop=atomic_load_explicit(&n->provider.revoked,memory_order_acquire)||n->power_fault,why=stop?4u:0u;
-    if(output==2||command==2){
+    /* With the port told to turn off, the write below does what an expired lease asks for. */
+    if((output==2&&command!=1)||command==2){
         uint64_t progress=atomic_load_explicit(&n->provider.progress_until,memory_order_acquire);
         uint64_t power=atomic_load_explicit(&n->provider.power_until,memory_order_acquire);
         if(!progress||!power||t>=progress||t>=power){if(!stop)why=3;stop=1;}
@@ -474,14 +475,6 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
         why=1;(void)power_stop(n,t);
         if(owned<0)n->power_fault=1;
         return -1;
-    }
-    if(output==2&&!stop){
-        uint32_t level=0;
-        enum a733_pins_result x=a733_pins_read_inputs_banked(n->config.pins,&n->pin,
-            n->wiring->irq_bank,1u<<n->wiring->irq_pin,&level,d);
-        if(x==A733_PINS_BUSY)n->power_retry=1;
-        else if(x!=A733_PINS_OK){why=5;(void)power_stop(n,t);n->power_fault=1;return -1;}
-        else if(!(level&(1u<<n->wiring->irq_pin))){why=2;stop=1;}
     }
     if(stop&&!power_stop(n,t))return -1;
     if(stop&&d>n->power_shutdown_deadline)d=n->power_shutdown_deadline;

@@ -153,4 +153,3 @@ void os_sd_irq(void) { ABSENT("sd interrupt"); }
  * no requests, so the wake-ups of the real owner have nothing to wake. */
 void os_usb0_irq(void) { ABSENT("usb0 interrupt"); }
 void os_usb0_notify(void) {}
-void os_usb0_lease_renewed(void) {}

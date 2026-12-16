@@ -144,16 +144,15 @@ static int health(struct a733_usb2_platform *p)
         if(r==A733_PMIC_BUSY)return 0;if(r!=A733_PMIC_READY)return -1;}
     return 1;
 }
-/* Before ATTACH the attachment is snapshotted and validated, under the publication lock. After it the token is the
- * one validated: a733_typec_live checks that it still holds against the last counter reading (timely()), lock-free. */
+/* The first attachment starts the controller. From then on the controller runs whether or not a device is attached: a
+ * device that leaves is a disconnect on the root port, as on any host, and dropping VBUS faults no register access.
+ * Only a Type-C provider that failed ends the host. */
 static int attachment(struct a733_usb2_platform *p)
 {
     if(p->returning)return 1;
-    if(p->attachment.generation)return a733_typec_live(p->typec,p->attachment.generation,p->last_now);
+    if(p->attachment.generation)return a733_typec_live(p->typec);
     struct a733_typec_token t;int r=a733_typec_snapshot(p->typec,&t,p->deadline);
     if(r!=1)return r;
-    if(p->attachment.generation&&(t.provider!=p->attachment.provider||t.owner!=p->attachment.owner||
-        t.generation!=p->attachment.generation||t.polarity!=p->attachment.polarity))return -1;
     r=a733_typec_validate(p->typec,&t,p->deadline);if(r==1)p->attachment=t;return r;
 }
 /* A fault's containment, in the order of the stop (CLOCK_OFF, RESET_OFF): the host's own gates off (CCU+0x1348,
@@ -407,7 +406,7 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
  *   with an atomic OR that is never cleared (a733_clock_leases.c fail, a733_rail_leases.c fault, a733_pmic.c fault);
  *   one acquire load reads all three, and PROVIDER_READY, which SUPPLY waited for, must still be set;
  * - the PCK manager sets its failed flag with a release store (a733_gpu_resources_live);
- * - Type-C revokes, or its attachment's observation lapses (a733_typec_live, against this check's clock reading).
+ * - the Type-C provider fails (a733_typec_live).
  * None of these failures changes the host's hardware: the containment that follows is bookkeeping, except Type-C
  * dropping connector VBUS, which cannot fault a register access. So a check at each pass of the controller contains
  * as much as one at every access. Returns 1, or -1 having failed the platform. */
@@ -416,7 +415,7 @@ static int providers_live(struct a733_usb2_platform *p)
     const unsigned word=a733_power_authority_load(&p->rails->authority);
     if((word&A733_POWER_PMIC_TRANSFER)||!(word&A733_POWER_PROVIDER_READY))return -1;
     if(!a733_gpu_resources_live(p->pck))return -1;
-    return p->returning?1:a733_typec_live(p->typec,p->attachment.generation,p->last_now);
+    return p->returning?1:a733_typec_live(p->typec);
 }
 int a733_usb2_platform_live(struct a733_usb2_platform *p,uint64_t generation,uint64_t deadline)
 {

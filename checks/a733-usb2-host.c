@@ -113,10 +113,10 @@ static int write_half(void *v,uintptr_t a,uint16_t value)
 static int unused_prepare(void *v,uint64_t d){(void)v;(void)d;assert(0);return -1;}
 static int unused_vbus(void *v,unsigned on,uint64_t d){(void)v;(void)on;(void)d;assert(0);return -1;}
 static int unused_irq(void *v,unsigned *out,uint64_t d){(void)v;(void)out;(void)d;assert(0);return -1;}
-static unsigned role_frozen,core_io; /* fault-lapse: the provider stops publishing. Controller register accesses. */
+static unsigned role_empty,core_io; /* No sink on the port: the provider has withdrawn its publication. Controller register accesses. */
 static void observe_role(void)
 {
-    if(role_frozen)return;
+    if(role_empty){role.published=(struct a733_typec_token){0};return;}
     /* Prepared-observation checkpoint: Type-C engine/physical power are not
      * requalified here. Exercise its actual public observation and revocation. */
     if(!atomic_load(&role.revoked)){role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,ss_reverse?2:1};
@@ -665,7 +665,7 @@ static void unplug_root(void)
     struct a733_xhci_device *leaf=&n.core.devices[hub_mode?1:0];unsigned outstanding=0;
     for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i)outstanding+=leaf->endpoints[i].pending==2&&leaf->endpoints[i].pending_trb;
     assert(outstanding==1&&!removals&&!disables);
-    root_unplugged=1;registers[0x440/4]=(registers[0x440/4]&~(1u|2u|(15u<<10)))|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+    root_unplugged=1;role_empty=1;registers[0x440/4]=(registers[0x440/4]&~(1u|2u|(15u<<10)))|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
     const uint64_t at=m.now;unsigned polls=0;
     for(;polls<60000&&!n.failed&&(n.core.announced||n.core.detaching);++polls)poll();
     assert(removals==1&&!remove_result&&!after_remove);
@@ -682,7 +682,7 @@ static void unplug_root(void)
 static void replug_root(void)
 {
     const uint64_t ring=n.core.devices[0].endpoints[0].ring_pa;
-    hold_bulk=0;root_unplugged=0;if(hub_mode){hub_bitmap=1u<<hub_port;hub_reset=0;hub_changes=1;}
+    hold_bulk=0;root_unplugged=0;role_empty=0;if(hub_mode){hub_bitmap=1u<<hub_port;hub_reset=0;hub_changes=1;}
     registers[0x440/4]=1|(1u<<9)|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
     for(unsigned i=0;i<24000&&!n.mounted&&!n.failed;++i)poll();
     assert(n.mounted&&!n.failed&&removals==1&&n.core.devices[hub_mode?1:0].port_ready==3);
@@ -1275,7 +1275,6 @@ int main(int argc,char **argv)
         else if(!strcmp(which,"pmic"))a733_power_authority_set(&m.rails.authority,A733_POWER_PROVIDER_FAULT); /* a733_pmic.c fault */
         else if(!strcmp(which,"pck"))atomic_store_explicit(&m.gpu.failed,1,memory_order_release); /* a733_gpu_resources.c fail */
         else if(!strcmp(which,"revoke"))a733_typec_revoke(&role);
-        else if(!strcmp(which,"lapse")){role_frozen=1;m.now+=A733_TYPEC_FRESH_US;} /* No publication for a lease. */
         else assert(0);
         assert(a733_usb2_host_poll(&n)<0&&n.failed&&n.core.failed&&n.platform.failed&&core_io==io);
         printf("PASS a %s fault between two passes is refused at the next pass's entry, before a register access\n",which);return 0;

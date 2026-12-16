@@ -110,7 +110,7 @@ void tud_suspend_cb(bool wake){(void)wake;}
 void tud_vendor_tx_cb(uint8_t interface,uint32_t bytes)
 {
     if(stale_in){stale_in=0;return;}
-    if(interface||!board_live(NULL)||bytes>sent-transferred||(app_success&&usb0_export_live()<0))stop(USB0_STOP_TX_TRANSFER,0);
+    if(interface||!board_live(NULL)||bytes>sent-transferred||(app_success&&os_application_export_live()<0))stop(USB0_STOP_TX_TRANSFER,0);
     transferred+=bytes;
     if(transferred==frame_bytes&&sent==frame_bytes){
         if(app_frame)os_host_delivered();
@@ -260,7 +260,7 @@ static void exchange(void)
     os_application_log_main();
 #endif
     if(frame_bytes){if(!board_live(NULL))stop(USB0_STOP_OUTPUT_LIVE,0);
-        if(app_success){int live=usb0_export_live();if(live<0)stop(USB0_STOP_OUTPUT_EXPORT,live);if(!live)return;}
+        if(app_success){int live=os_application_export_live();if(live<0)stop(USB0_STOP_OUTPUT_EXPORT,live);if(!live)return;}
         /* The TinyUSB FIFO accepts a uint16_t count per write and starts
          * packet transmission as it fills. Flush the final partial packet. */
         uint32_t n=tud_vendor_write_available();
@@ -277,7 +277,7 @@ static void exchange(void)
     if(app_waiting){
         struct ss_host_frame *h=os_host_reply();
         int live=1;
-        if(h&&h->state==1){live=usb0_export_live();if(live<0)stop(USB0_STOP_REPLY_EXPORT,live);}
+        if(h&&h->state==1){live=os_application_export_live();if(live<0)stop(USB0_STOP_REPLY_EXPORT,live);}
         if(h&&live){
             h->storage=atomic_load_explicit(&board.result,memory_order_acquire);
             app_frame=1;app_success=h->state==1;app_waiting=0;queue(h,sizeof(*h)+(size_t)h->bytes);return;

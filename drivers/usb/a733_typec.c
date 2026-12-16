@@ -121,10 +121,9 @@ static int setting(struct a733_typec *s,unsigned reg,unsigned value,unsigned mas
  * explicitly disables both CC measurement selectors as the data sheet requires. */
 static void drop(struct a733_typec *s,unsigned why)
 {if(s->dropped[why]<255)++s->dropped[why];s->state=A733_TYPEC_LOOK;s->step=0;}
-/* VBUS did not come up, or the sink left before it did. No token names this attachment yet, so the port turns off and
- * starts again instead of failing. */
-static void reoff(struct a733_typec *s)
-{drop(s,5);s->state=A733_TYPEC_REOFF;s->substep=0;s->candidate_since=s->now;}
+/* VBUS did not come up (5), or the sink left (6): the port turns off, waits until VBUS is down and looks again. */
+static void reoff(struct a733_typec *s,unsigned why)
+{drop(s,why);s->state=A733_TYPEC_REOFF;s->substep=0;s->candidate_since=s->now;}
 static void measure(struct a733_typec *s,unsigned sw,unsigned word,enum a733_typec_state next)
 {s->measure_switch=(uint8_t)sw;s->measure_word=(uint8_t)word;s->measuring=0;s->substep=0;s->after_measure=next;s->state=A733_TYPEC_MEASURE;}
 static int measured(struct a733_typec *s)
@@ -153,6 +152,14 @@ static int publish(struct a733_typec *s)
     if(ok)atomic_store_explicit(&s->power_until,d,memory_order_release);
     return ok?1:-1;
 }
+/* The attachment ended: no consumer starts on it any more. */
+static int withdraw(struct a733_typec *s)
+{
+    unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->publishing,&zero,1,memory_order_acquire,memory_order_relaxed))return 0;
+    s->published=(struct a733_typec_token){0};s->dp_published=(struct a733_typec_dp_token){0};
+    atomic_store_explicit(&s->publishing,0,memory_order_release);
+    s->pd=(struct a733_typec_pd){0};s->pd_turn=0;s->status_at=0;return 1;
+}
 static int output(struct a733_typec *s,unsigned on)
 {
     uint64_t d;if(!a733_deadline_after(s->now,TRANSACTION_US,&d))return -1;
@@ -172,13 +179,12 @@ static int active(struct a733_typec *s)
         r=SS_STACK_CALL(a733_typec_ops.irq, s->config.ops.irq)(s->config.context,&s->irq_level,d);
         if(!r)s->wait_until=s->now+RETRY_US;
         if(r!=1)return r<0?-1:0;
-        if(!s->irq_level)return -1;
         /* RISE cleared the interrupt registers and unmasked only VBUSOK,
          * comparator and OCP/temperature changes. Status reads do not clear
          * them, so INT_N stays low after any such change. While it is high,
          * the last status read still holds: publish from this sample, and
          * read both status registers again once per STATUS_US. */
-        if(s->status_at && s->now-s->status_at<A733_TYPEC_STATUS_US){
+        if(s->irq_level && s->status_at && s->now-s->status_at<A733_TYPEC_STATUS_US){
             s->cycle_start=s->now;s->step=3;return 2;
         }
         ++s->step;}
@@ -188,7 +194,10 @@ static int active(struct a733_typec *s)
         if(!s->transaction)s->cycle_start=s->now;
         r=status_pair(s,v);
         if(r!=1)return r<0?-1:0;
-        if((v[0]&(VBUSOK|COMP))!=VBUSOK||(v[1]&3))return -1;
+        if(v[1]&3)return -1; /* Overtemperature or overcurrent in the chip. */
+        /* The sink left, or VBUS fell. A change that INT_N latched and that is over by now counts too: the sink may
+         * have lost power meanwhile. */
+        if(!s->irq_level||(v[0]&(VBUSOK|COMP))!=VBUSOK){reoff(s,6);return 0;}
         s->status=v[0];s->status_at=s->cycle_start;s->step=3;}
         /* fall through */
     case 3:
@@ -332,13 +341,13 @@ static int step(struct a733_typec *s)
         if(r==1){s->state=A733_TYPEC_RISE;s->step=0;}
         return r<0?-1:0;
     case A733_TYPEC_RISE:
-        if(s->now>=s->until&&!s->transaction){reoff(s);return 0;}
+        if(s->now>=s->until&&!s->transaction){reoff(s,5);return 0;}
         if(s->step==0){
             /* Each read renews progress_until, so the reads come at REFRESH_US, inside the power task's FRESH_US
              * lease, until VBUSOK or the rise limit. */
             r=io(s,0x40,1,0);
             if(r==1){
-                if(s->value&COMP){reoff(s);return 0;}
+                if(s->value&COMP){reoff(s,5);return 0;}
                 if(s->value&VBUSOK)++s->step;
                 else s->wait_until=s->now+A733_TYPEC_REFRESH_US<s->until?s->now+A733_TYPEC_REFRESH_US:s->until;
             }
@@ -371,6 +380,7 @@ static int step(struct a733_typec *s)
         measure(s,0,0x40,A733_TYPEC_DISCHARGE);return 0;
     case A733_TYPEC_REOFF:
         if(!s->step){
+            if(!withdraw(s)){s->wait_until=s->now+RETRY_US;return 0;}
             r=output(s,0);if(r==1){s->step=1;measure(s,0,0x40,A733_TYPEC_REOFF);}
             return r<0?-1:0;
         }
@@ -508,12 +518,8 @@ int a733_typec_validate(struct a733_typec *s,const struct a733_typec_token *toke
     return atomic_load_explicit(&s->revoked,memory_order_acquire)?-1:1;
 }
 
-int a733_typec_live(const struct a733_typec *s,uint64_t generation,uint64_t now)
-{
-    if(!s||s->self!=s||!generation||generation!=s->config.generation)return -1;
-    const uint64_t power=atomic_load_explicit(&s->power_until,memory_order_acquire);
-    return !atomic_load_explicit(&s->revoked,memory_order_acquire)&&now<power?1:-1;
-}
+int a733_typec_live(const struct a733_typec *s)
+{return s&&s->self==s&&!atomic_load_explicit(&s->revoked,memory_order_acquire)?1:-1;}
 int a733_typec_dp_snapshot(struct a733_typec *s,struct a733_typec_dp_token *out,uint64_t deadline)
 {
     if(!intact(s)||!out||!a733_ranges_disjoint(s,sizeof(*s),out,sizeof(*out))||

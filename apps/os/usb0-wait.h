@@ -7,8 +7,7 @@
  *   status (dcd_int_handler), and the owner rearms the line only after a pass that found nothing to do. An event that
  *   arrives after that pass keeps the level asserted, so the rearm delivers it. The start-of-frame interrupt stays off
  *   (patches/tinyusb-a733-dcd.patch), so a connected idle host raises nothing.
- * - a notification from another owner: the application's reply (ss_host_send), or a USB2 observation that renews the
- *   export lease (os_application_host_observed), both through os_usb0_notify; during startup, the PMIC owner after
+ * - a notification from another owner: the application's reply (ss_host_send), through os_usb0_notify; during startup, the PMIC owner after
  *   each of its service steps.
  * - a deadline: a register hold of the USB0 platform provider during startup.
  *
@@ -58,17 +57,6 @@ void os_usb0_notify(void)
 {
     TaskHandle_t owner=atomic_load_explicit(&usb0_irq.owner,memory_order_acquire);
     if(owner)xTaskNotifyGive(owner);
-}
-/* Set while the owner's output waits on the export lease. The owner sets it before it reads the lease and the
- * publisher reads it after renewing the lease, both sequentially consistent, so one of them sees the other. */
-static atomic_uint usb0_lease_wait;
-void os_usb0_lease_renewed(void){if(atomic_load(&usb0_lease_wait))os_usb0_notify();}
-static int usb0_export_live(void)
-{
-    atomic_store(&usb0_lease_wait,1);
-    const int live=os_application_export_live();
-    if(live)atomic_store(&usb0_lease_wait,0);
-    return live;
 }
 /* The owner registers its deadline slot and service certificate before its first wait. The line stays masked, as the
  * route installer left it, until the first idle wait after the device stack starts. */

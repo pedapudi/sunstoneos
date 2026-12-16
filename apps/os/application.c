@@ -105,8 +105,6 @@ int os_application_gpu_share_bind(struct pvr_compute_queue *q)
  * cores its other tasks may use, and the core whose task may use the NPU queue. */
 static uint32_t main_core=SS_MAIN_CORE_ANY,worker_cores,npu_core=SS_NPU_CORE_NONE;
 static atomic_uint prepared,finished,usb_ready,activity_generation;
-static atomic_uint_fast64_t observed_until;
-static struct a733_typec_token attachment;
 static TaskHandle_t main_task;
 extern void (*const __app_task_init_start[])(void) __attribute__((weak));
 extern void (*const __app_task_init_end[])(void) __attribute__((weak));
@@ -488,34 +486,10 @@ size_t ss_heap_peak(void)
 }
 unsigned os_application_activity_generation(void)
 {return atomic_load_explicit(&activity_generation,memory_order_relaxed);}
-/* Only the USB2 owner accesses mutable attachment state. */
-void os_application_host_observed(int ready)
-{
-    BOARD_PROGRESS(BOARD_SERVICE_USB2);
-
-    if(!ready)return;
-    int live=board.host.core.ops.live?SS_STACK_CALL(a733_xhci.live, board.host.core.ops.live)(board.host.core.context,
-        board.host.core.generation,A733_USB2_NO_DEADLINE):-1;
-    if(live<0){atomic_store_explicit(&observed_until,0,memory_order_release);os_wake(main_task);return;}
-    if(!live)return;
-    attachment=board.host.platform.attachment;
-    atomic_store_explicit(&observed_until,attachment.observed_us+A733_TYPEC_FRESH_US,memory_order_release);
-    os_wake(main_task);
-    os_usb0_lease_renewed();
-
-}
 int os_application_export_live(void)
 {
     if(!board_live(NULL)||atomic_load_explicit(&board.result,memory_order_acquire)==2)return -1;
-    /* With no attachment observed on the USB host there is no lease to follow: the export is live once USB0 is up. */
-    const uint64_t observed=atomic_load_explicit(&observed_until,memory_order_acquire);
-    if(!observed)return atomic_load_explicit(&usb_ready,memory_order_acquire)?1:0;
-    if(a733_smp_counter()/24>=observed)return 0;
-    struct a733_typec_token fresh;
-    int r=a733_typec_snapshot(&board.typec.provider,&fresh,OS_NO_DEADLINE_US);
-    if(r!=1)return r;
-    return fresh.provider==attachment.provider&&fresh.owner==attachment.owner&&fresh.generation==attachment.generation&&
-        fresh.polarity==attachment.polarity?1:-1;
+    return atomic_load_explicit(&usb_ready,memory_order_acquire)?1:0;
 }
 int os_application_pins(struct a733_pin_handoff *pins)
 {

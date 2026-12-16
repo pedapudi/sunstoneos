@@ -172,6 +172,13 @@ static void paced(uint64_t span)
     }
     typec_test_time=end;
 }
+/* Both owners sleep to the earlier of their waits. */
+static void sleep_to_next(void)
+{
+    const uint64_t power=a733_typec_native_power_next(&port,typec_test_time);
+    const uint64_t until=port.provider.wait_until<power?port.provider.wait_until:power;
+    if(until!=UINT64_MAX&&until>typec_test_time+25)typec_test_time=until-25;
+}
 static void retained(void)
 {
     assert(port.clock.id&&port.rail.id&&port.pin.id);
@@ -259,12 +266,7 @@ unsigned typec_native_check(void)
         if(port.provider.state==A733_TYPEC_MONITOR&&port.provider.step==0&&!port.provider.transaction){
             typec_monitor_request=typec_test_time+25;typec_delay_stop=1;
         }
-        if(typec_fault_case>=16){
-            /* Both owners sleep to the earlier of their waits, so the rise limit costs its reads alone. */
-            const uint64_t power=a733_typec_native_power_next(&port,typec_test_time);
-            const uint64_t until=port.provider.wait_until<power?port.provider.wait_until:power;
-            if(until!=UINT64_MAX&&until>typec_test_time+25)typec_test_time=until-25;
-        }
+        if(typec_fault_case>=16)sleep_to_next();
         int r=service(1);
         if(typec_fault_case==2&&atomic_load(&port.provider.revoked)){
             assert(atomic_load(&port.output_state)!=2);
@@ -331,14 +333,11 @@ unsigned typec_native_check(void)
         assert(port.provider.state==A733_TYPEC_MONITOR&&typec_steady_reads);return 0;
     }
     if(typec_fault_case==6){
-        /* The pin lock held by another task while the power task reads INT_N admits no conclusion: the source stays on
-         * and the power task polls again soon (on the board the provider task arms the INT_N interrupt under it: entry
-         * 1796802871446315087-dfcf2c0a). */
+        /* The pin lock held by another task does not concern a source that stays on. */
         current_task=3;queue_owner[A733_PLATFORM_REGISTER_LOCK]=(void *)4;
-        assert(a733_typec_native_power_poll(&port)==1&&!port.power_fault&&port.power_retry);
+        assert(a733_typec_native_power_poll(&port)==1&&!port.power_fault);
         assert(!atomic_load(&port.provider.revoked)&&atomic_load(&port.output_state)==2);
-        assert(a733_typec_native_power_next(&port,typec_test_time)<=typec_test_time+50);
-        /* Contention that outlasts the provider's progress deadline stops the source. */
+        /* The provider's progress deadline stops the source, with the write repeated until the lock is free. */
         typec_test_time=atomic_load(&port.provider.progress_until);
         assert(a733_typec_native_power_poll(&port)==-1&&!port.power_fault);
         assert(atomic_load(&port.provider.revoked)&&atomic_load(&port.output_state)==2);
@@ -346,11 +345,26 @@ unsigned typec_native_check(void)
         assert(a733_typec_native_power_poll(&port)==-1&&!port.power_fault);
         retained();return 0;
     }
-    /* Nominal detach: the separate GPIO task revokes before the I2C task runs. */
-    typec_partner_cc=0;
-    current_task=3;assert(a733_typec_native_power_poll(&port)==-1);
-    assert(atomic_load(&port.output_state)==1&&atomic_load(&port.provider.revoked));
-    current_task=1;
+    /* The sink leaves and another comes, twice, with the plug turned each time: VBUS goes off within the provider's
+     * lease, no observation is left, and the port attaches again. Nothing is revoked. */
+    for(unsigned turn=1;turn<=2;++turn){
+        typec_partner_cc=0;
+        const uint64_t left=typec_test_time;
+        while(atomic_load(&port.output_state)!=1){assert(service(1)>=0&&typec_test_time-left<A733_TYPEC_FRESH_US);}
+        for(unsigned k=0;k<40000&&port.provider.state!=A733_TYPEC_LOOK;k++){sleep_to_next();assert(service(1)>=0);}
+        struct a733_typec_token none={.owner=123};
+        assert(port.provider.state==A733_TYPEC_LOOK&&port.provider.dropped[6]==turn&&atomic_load(&port.output_state)==1);
+        assert(a733_typec_snapshot(&port.provider,&none,typec_test_time+1000)==0&&none.owner==123&&a733_typec_live(&port.provider)==1);
+        paced(100000);
+        assert(port.provider.state==A733_TYPEC_LOOK&&port.provider.wait_until==UINT64_MAX&&port.provider.wait_irq);
+        typec_partner_cc=turn&1?2:1;
+        int r=0;for(unsigned k=0;k<40000&&r!=1;k++){sleep_to_next();assert((r=service(1))>=0);}
+        assert(r==1&&atomic_load(&port.output_state)==2&&!port.provider.fault_record);
+        assert(a733_typec_snapshot(&port.provider,&token,typec_test_time+1000)==1&&token.polarity==typec_partner_cc);
+        assert(a733_typec_validate(&port.provider,&token,typec_test_time+1000)==1);
+    }
+    /* Then the stop's order: revoked, the port turns off and stays off. */
+    a733_typec_revoke(&port.provider);
     for(unsigned k=0;k<2000&&port.provider.state!=A733_TYPEC_OFF_RETAINED;k++)service(1);
     assert(port.provider.state==A733_TYPEC_OFF_RETAINED&&!queue_owner[0]&&!queue_owner[1]&&!queue_owner[2]);
     typec_checkpoint(21);if(typec_stop_case)return stop_check();

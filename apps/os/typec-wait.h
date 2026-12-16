@@ -3,7 +3,7 @@
  * Both owners sleep until one of their events:
  * - the FUSB302 interrupt. INT_N is PL9, an EINT at level low (vendor sun60i-a733-orangepi-zero3w.dts, fusb302 node);
  *   bank L raises one level line, r_pio GIC SPI 198 (INTID 230, vendor sun60iw2p1.dtsi). The handler only masks the
- *   line in the distributor and notifies both owners. The provider asks for the interrupt (wait_irq) while it waits
+ *   line in the distributor and notifies the provider, which turns VBUS off when the sink left. The provider asks for the interrupt (wait_irq) while it waits
  *   for a toggle result in LOOK and while it monitors an attachment; before such a wait it clears the pin's pending
  *   bit and rearms the line. A level still low latches the pin again at once, so the rearm delivers it.
  * - a notification from the other owner: a VBUS command and GPIO readiness from the provider, a VBUS answer from the
@@ -13,7 +13,7 @@
  *   (a733_typec_native_power_next).
  *
  * The USB2 host task waits in its ATTACH phase for the provider's first publication (a733_usb2_host_deadline): the
- * provider notifies it once when that publication appears and once when the provider is revoked
+ * provider notifies it when a publication appears and when the provider is revoked
  * (typec_host_notify).
  *
  * Neither owner pauses while a CPU return is requested and its deadline D is not yet published, as the host task does:
@@ -82,7 +82,8 @@ static void typec_host_notify(void)
     static unsigned told;
     const struct a733_typec *s=&board.typec.provider;
     const unsigned now=(s->published.provider?1u:0u)|(atomic_load_explicit(&s->revoked,memory_order_acquire)?2u:0u);
-    if(now&~told){told|=now;if(board.handles[4])xTaskNotifyGive(board.handles[4]);}
+    if(now&~told&&board.handles[4])xTaskNotifyGive(board.handles[4]);
+    told=now;
 }
 void os_typec_irq(void)
 {
@@ -91,7 +92,6 @@ void os_typec_irq(void)
     if(!gicv3_spi_mask(&typec_line))typec_wait.fault=1;
     BaseType_t woken=pdFALSE;
     if(board.handles[2])vTaskNotifyGiveFromISR(board.handles[2],&woken);
-    if(board.handles[3])vTaskNotifyGiveFromISR(board.handles[3],&woken);
     taskEXIT_CRITICAL_FROM_ISR(saved);
     portYIELD_FROM_ISR(woken);
 }

@@ -20,8 +20,7 @@
  * counter ticks without overflow. The bring-up's lease acquisitions take it; each FUSB302 transfer has its own bound. */
 #define A733_TYPEC_NO_DEADLINE (UINT64_MAX/24)
 struct a733_typec;
-/* Copied observation, valid only for this permanent provider and attachment.
- * No USB operation may advance from an expired or revoked observation. */
+/* Copied observation of the present attachment. */
 struct a733_typec_token {
     uintptr_t provider;
     uint64_t owner,generation,observed_us;
@@ -60,7 +59,7 @@ enum a733_typec_state {
     A733_TYPEC_CLASSIFY,A733_TYPEC_DEBOUNCE,A733_TYPEC_SAFE0,A733_TYPEC_ENABLE,
     A733_TYPEC_RISE,A733_TYPEC_MONITOR,A733_TYPEC_SHUTDOWN,
     A733_TYPEC_DISCHARGE,A733_TYPEC_OFF_RETAINED,A733_TYPEC_UNCERTAIN,
-    A733_TYPEC_REOFF /* VBUS did not come up: off and discharged before the port starts again. */
+    A733_TYPEC_REOFF /* VBUS did not come up, or the sink left: off and discharged before the port starts again. */
 };
 /* Private platform-lifetime storage. Only the provider task touches service
  * fields. snapshot/validate use immutable fields, an atomic revocation flag and
@@ -84,8 +83,8 @@ struct a733_typec {
         debug_accessory, /* The candidate shows Rd on both CC lines (see CLASSIFY in a733_typec.c). */
         /* Toggle results abandoned at each check, saturating at 255: CLASSIFY found no candidate; at either measurement in
          * DEBOUNCE the candidate line read open; I_COMP_CHNG latched during DEBOUNCE; the other line changed; in SAFE0
-         * the attached line read open before VBUS was applied; in RISE VBUS did not come up or the sink left. */
-        dropped[6],
+         * the attached line read open before VBUS was applied; in RISE VBUS did not come up or the sink left; attached, the sink left or VBUS fell. */
+        dropped[7],
         enabled,prepared,bus_failed,shutdown_attempted;
     uint8_t value,status,measure_switch,measure_word;
     uint8_t device_id; /* The Device ID register as read in the ID state; 0 before. */
@@ -108,11 +107,11 @@ struct a733_typec {
 };
 /* Zero private storage once, before concurrency. No hardware access. */
 int a733_typec_init(struct a733_typec *,const struct a733_typec_config *);
-/* Returns 0 when the attempt starts, -1 on refusal. One attempt; no automatic
- * reattach, role swap, reset retry or release. */
+/* Returns 0 when the provider starts, -1 on refusal. From then on the port follows its sinks: when one leaves, VBUS goes
+ * off and the port looks for the next. No role swap or release. */
 int a733_typec_begin(struct a733_typec *);
 /* Independent provider task continues this call after host failure; wait_until and wait_irq say when. 0 pending,
- * 1 active observation, -1 permanently revoked (shutdown may still be pending).
+ * 1 active observation, -1 permanently revoked: a fault or the stop, never a sink that left (shutdown may still be pending).
  * Keep polling until OFF_RETAINED or UNCERTAIN; neither permits resource reuse.
  * If I2C faults, GPIO shutdown remains independent of the retained controller I2C mutex;
  * discharge cannot then be observed and remains uncertain.
@@ -127,15 +126,10 @@ int a733_typec_stop_poll(struct a733_typec *,uint64_t absolute_deadline);
 void a733_typec_revoke(struct a733_typec *);
 /* Concurrent host-side metadata: 1 live,0 publication busy/not attached,-1 lost.
  * Output stays unchanged on refusal. Caller storage must be private/disjoint.
- * The first accepted generation is pinned by the host; a new one is never
- * silently adopted. Clock failure, expiry or identity mismatch revokes access.
+ * Clock failure, expiry or identity mismatch revokes access.
  */
 int a733_typec_snapshot(struct a733_typec *,struct a733_typec_token *,uint64_t deadline);
 int a733_typec_validate(struct a733_typec *,const struct a733_typec_token *,uint64_t deadline);
-/* Whether the attachment a consumer validated (its token's generation) still holds at now, the consumer's reading of
- * the shared microsecond clock: 1, or -1. Lock-free: two acquire loads. An attachment never comes back once it ends,
- * because every way out of attached monitoring revokes the provider and revocation is never cleared in its lifetime.
- * So no revocation and an unexpired power_until (the last publication's observation plus FRESH_US, which the power
- * task also enforces on PL8) mean the attachment validated at ATTACH, and its token, still stand. */
-int a733_typec_live(const struct a733_typec *,uint64_t generation,uint64_t now);
+/* 1 while the provider serves the port, attached or not; -1 once it failed or stopped. Lock-free. */
+int a733_typec_live(const struct a733_typec *);
 #endif

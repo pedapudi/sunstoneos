@@ -107,7 +107,7 @@ OS logs the first one. The GPIO task's own limit is 10 ms later, and ends the
 port for good if the provider has not acted. After VBUSOK the provider clears the interrupt registers
 and unmasks only the VBUSOK, comparator-change and overcurrent/temperature
 interrupts. Status reads do not clear them, so INT_N on PL9 stays low after any
-such change, and a low INT_N ends the attachment. Each attached poll samples
+such change, and a low INT_N ends the attachment: the port turns off and starts again. Each attached poll samples
 INT_N. While it is high and the last STATUS0/STATUS1 read is younger than 5 ms,
 the provider publishes from the pin sample alone. Otherwise it reads both status
 registers again, chaining the second read into the poll that completes the
@@ -133,13 +133,13 @@ refreshes. With an empty port neither task wakes. A restored one-tick loop
 wakes the GPIO task 99 times in either case. Physical scheduler latency remains
 unqualified.
 
-The GPIO task observes PL9 and checks deadlines renewed only by real provider
+The GPIO task checks deadlines renewed only by real provider
 progress and attachment observations. Host activity never extends them. While
-VBUS is on or commanded, it sleeps until the earlier of the two leases expires
-or PL9 falls; otherwise it waits for a command, GPIO readiness or a stop
+VBUS is on or commanded, it sleeps until the earlier of the two leases expires;
+otherwise it waits for a command, GPIO readiness or a stop
 request. A revocation while VBUS is on therefore takes effect within one lease,
-at most 10 ms, or at the provider's next refresh, at most 5 ms. Detach,
-expiry or failure closes host admission permanently. The GPIO task lowers PL8
+at most 10 ms, or at the provider's next refresh, at most 5 ms. Expiry or
+failure closes host admission permanently. The GPIO task lowers PL8
 independently of the I2C task and continues even when that task retains the
 S_TWI1 mutex.
 
@@ -154,8 +154,22 @@ After successful GPIO shutdown, the I2C task attempts a bounded low-VBUS
 observation if its bus remains usable. A retained bus prevents that observation,
 so discharge remains uncertain even if the GPIO task confirmed PL8 low. Every
 clock, rail, pin, PMIC request and bus reservation remains held. There is no
-resource release, automatic reattachment or reset retry in this profile once
-the port has been attached.
+resource release after a failure or the stop.
+
+## A sink that leaves frees the port for the next
+
+When the sink leaves, its CC line opens and INT_N falls. The provider reads the
+status registers, withdraws its token, has the GPIO task turn VBUS off, waits up
+to 650 ms for VBUS to fall, resets the FUSB302 and looks for a sink again. The
+same happens when VBUS falls under load. The next attachment starts from the
+beginning: its own classification, debounce, orientation and low-VBUS check.
+VBUS that stays high with the switch off is driven by something else, and ends
+the port for good. An overtemperature or overcurrent report from the FUSB302
+does too.
+
+The USB host does not end with the attachment. Its controller needs the first
+attachment to start and runs from then on, so a device that leaves is a
+disconnect on the root port.
 
 ## Bounded PD and DisplayPort profile
 
