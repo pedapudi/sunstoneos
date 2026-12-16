@@ -394,6 +394,7 @@ int bt_hfp_ag_close(struct bt_hfp_ag *q,uint64_t deadline)
 }
 int bt_hfp_ag_release(struct bt_hfp_ag *q)
 {
-    if(!q || q->phase!=BT_HFP_AG_CLOSED || q->transmit || q->receive || !identity(q) || q->rfcomm->phase!=BT_RFCOMM_CLOSED)return -1;
+    if(!q || !identity(q) || q->rfcomm->phase!=BT_RFCOMM_CLOSED ||
+       (q->phase!=BT_HFP_AG_FAULT && (q->phase!=BT_HFP_AG_CLOSED || q->transmit || q->receive)))return -1;
     *q=(struct bt_hfp_ag){0};return 1;
 }

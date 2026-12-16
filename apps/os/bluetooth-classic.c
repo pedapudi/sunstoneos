@@ -773,6 +773,11 @@ static int profiles(void)
         return -1;
     if (classic.profile == SS_CLASSIC_HFP_AG) {
         const int r = os_classic_hfp_pump(&classic.serial);
+        if (os_classic_hfp_broken(&classic.serial) && !link_ended() &&
+            (classic.state == OPENING || classic.state == ACTIVE)) {
+            close_connecting(classic.acl.hci->transport.now, SS_CLASSIC_OPERATION_TIMEOUT);
+            return 1;
+        }
         if (serial_open_failed()) return 1;
         if (r == 1) classic.connected = 1;
         return r;

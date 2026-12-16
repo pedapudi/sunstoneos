@@ -127,6 +127,7 @@ int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *reg
 int os_classic_hfp_voice(unsigned on) { (void)on; UNUSED_CALL(); }
 unsigned os_classic_hfp_brsf(unsigned features) { (void)features; assert(!"unexpected call"); return 0; }
 unsigned os_classic_hfp_sco_fault(void) { return 0; }
+int os_classic_hfp_broken(const struct bt_rfcomm *serial) { return serial->phase == BT_RFCOMM_FAULT; }
 int bt_acl_incoming(struct bt_acl *a, uint64_t timeout) { (void)a; (void)timeout; UNUSED_CALL(); }
 int bt_acl_stop(struct bt_acl *a, uint64_t deadline) { (void)a; (void)deadline; UNUSED_CALL(); }
 static unsigned inquiries;

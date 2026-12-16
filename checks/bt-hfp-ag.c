@@ -144,6 +144,23 @@ static void backpressure_timeout_and_close(void)
     g.rf.d.lower.f.now=g.ag.response_deadline;
     assert(bt_hfp_ag_step(&g.ag,64,32,UINT64_MAX)==-1 && g.ag.error==BT_HFP_AG_EXPIRED && g.ag.transmit);
 }
+/* Whatever ended the service, the end of the headset's link releases it, for that headset's next connection. */
+static void fault_ends_with_link(void)
+{
+    const uint8_t lost[]={0,0x23,0,0x13};
+    for(unsigned serial=0;serial<2;++serial){
+        struct gateway g;incoming_start(&g);ag_init(&g);
+        if(serial){assert(bt_hfp_ag_close(&g.ag,g.rf.d.lower.f.now+100)==1);g.rf.d.lower.f.now=g.rf.client.close_deadline;}
+        else g.rf.d.lower.f.now=g.ag.setup_deadline;      /* a headset that says nothing */
+        assert(bt_hfp_ag_step(&g.ag,64,32,UINT64_MAX)==-1 && g.ag.phase==BT_HFP_AG_FAULT);
+        assert(g.rf.client.phase==(serial?BT_RFCOMM_FAULT:BT_RFCOMM_OPEN) && bt_hfp_ag_release(&g.ag)==-1);
+        event(&g.rf.d.lower.f,HCI_EV_DISCONN_COMPLETE,lost,sizeof(lost));lower_poll(&g);
+        assert(g.rf.d.lower.a.links[0].state==BT_ACL_CLOSED);g.rf.allowed=0;
+        for(unsigned i=0;i<6 && g.rf.client.phase!=BT_RFCOMM_CLOSED;++i){assert(bt_rfcomm_pump(&g.rf.client)>=0);lower_poll(&g);}
+        assert(g.rf.client.phase==BT_RFCOMM_CLOSED && bt_hfp_ag_release(&g.ag)==1 && g.ag.phase==BT_HFP_AG_OFF);
+        assert(bt_rfcomm_release(&g.rf.client)==1);
+    }
+}
 static void malformed_and_security(void)
 {
     struct gateway g;incoming_start(&g);ag_init(&g);
@@ -314,7 +331,7 @@ static void call_control(void)
 int main(int argc,char **argv)
 {
     if(argc!=2 || strcmp(argv[1],"--remaining"))commands_and_indicators();
-    close_success();backpressure_timeout_and_close();malformed_and_security();queries();voice_recognition();
+    close_success();backpressure_timeout_and_close();fault_ends_with_link();malformed_and_security();queries();voice_recognition();
 #ifdef SUNSTONE_BT_HFP_CALL_CONTROL
     call_control();
 #endif

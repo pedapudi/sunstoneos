@@ -10,6 +10,7 @@ static int voice_result = -1;
 static unsigned voice_asked;
 int os_classic_hfp_voice(unsigned on) { voice_asked = on + 1; return voice_result; }
 unsigned os_classic_hfp_sco_fault(void) { return 0; }
+int os_classic_hfp_broken(const struct bt_rfcomm *serial) { return serial->phase == BT_RFCOMM_FAULT; }
 uint64_t os_classic_hfp_progress(void) { return 0; }
 uint64_t os_classic_audio_progress(void) { return 0; }
 int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, uint64_t link,

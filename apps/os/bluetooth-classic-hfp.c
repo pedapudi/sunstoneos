@@ -300,13 +300,19 @@ static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
     return reopened;
 }
 
-/* The audio connection's ACL has ended (lost or disconnected) or left the pool. */
-static int audio_link_ended(const struct bt_sco_link *link)
+/* This ACL link has ended (lost or disconnected) or left the pool. */
+static int link_ended(uint64_t generation)
 {
     const struct bt_acl *acl = hfp->sco.acl;
     for (unsigned i = 0; i < acl->link_count; ++i)
-        if (acl->links[i].generation == link->acl_generation) return acl->links[i].state == BT_ACL_CLOSED;
+        if (acl->links[i].generation == generation) return acl->links[i].state == BT_ACL_CLOSED;
     return 1;
+}
+
+/* The headset did not answer in time, or broke the protocol: its channel or the gateway on it serves no more. */
+int os_classic_hfp_broken(const struct bt_rfcomm *serial)
+{
+    return hfp && (serial->phase == BT_RFCOMM_FAULT || hfp->ag.phase == BT_HFP_AG_FAULT);
 }
 
 static int pump(struct bt_rfcomm *serial)
@@ -401,7 +407,9 @@ static int pump(struct bt_rfcomm *serial)
  * connection's opening deadline must not end a ready service. */
 int os_classic_hfp_pump(struct bt_rfcomm *serial)
 {
+    if (os_classic_hfp_broken(serial)) return receive() < 0 ? -1 : 0; /* its audio still closes */
     const int r = pump(serial);
+    if (r < 0 && os_classic_hfp_broken(serial)) return 0;
     return r < 0 ? -1 : hfp && hfp->connected ? 1 : r;
 }
 
@@ -423,7 +431,7 @@ int os_classic_hfp_close(struct bt_rfcomm *serial, uint64_t deadline)
         if (drained != 1) return drained;
         hfp->retired = 1;
     }
-    if (!serial || serial->phase == BT_RFCOMM_OFF) return 1;
+    if (!serial || serial->phase == BT_RFCOMM_OFF || os_classic_hfp_broken(serial)) return 1;
     struct bt_hfp_ag *ag = &hfp->ag;
     if (ag->phase == BT_HFP_AG_CLOSED && bt_hfp_ag_release(ag) != 1) return -1;
     if (ag->phase != BT_HFP_AG_OFF && ag->phase != BT_HFP_AG_CLOSING) {
@@ -434,6 +442,33 @@ int os_classic_hfp_close(struct bt_rfcomm *serial, uint64_t deadline)
         return ag->phase == BT_HFP_AG_OFF ? bt_rfcomm_release(serial) : 0;
     if (serial->phase != BT_RFCOMM_CLOSING && bt_rfcomm_close(serial, deadline) != 1)
         return -1;
+    return 0;
+}
+
+static int end_serial(struct bt_rfcomm *serial, uint64_t deadline)
+{
+    struct bt_hfp_ag *ag = &hfp->ag;
+    if (ag->phase != BT_HFP_AG_OFF && ag->phase != BT_HFP_AG_FAULT) {
+        /* The AG closes its channel while it is open; one the peer or the
+         * link already closes takes the AG to CLOSED as it is pumped. */
+        if (ag->phase != BT_HFP_AG_CLOSING && ag->phase != BT_HFP_AG_CLOSED && serial->phase == BT_RFCOMM_OPEN)
+            return bt_hfp_ag_close(ag, deadline) == 1 ? 0 : -1;
+        if (ag->phase != BT_HFP_AG_CLOSED && bt_hfp_ag_pump(ag, BT_HFP_AG_LINE) < 0) return -1;
+        if (ag->phase != BT_HFP_AG_CLOSED) return 0;
+        if (bt_hfp_ag_release(ag) != 1) return -1;
+    }
+    if (serial->phase == BT_RFCOMM_CLOSED) {
+        for (const struct bt_rfcomm_buffer *b; (b = bt_rfcomm_receive(serial));)
+            if (bt_rfcomm_release_receive(serial, b->serial) != 1) return -1;
+        for (const struct bt_rfcomm_buffer *b; (b = bt_rfcomm_result(serial));)
+            if (bt_rfcomm_release_result(serial, b->serial) != 1) return -1;
+        if (ag->phase == BT_HFP_AG_FAULT && bt_hfp_ag_release(ag) != 1) return -1;
+        return bt_rfcomm_release(serial);
+    }
+    if (serial->phase != BT_RFCOMM_CLOSING && serial->phase != BT_RFCOMM_FAULT && bt_rfcomm_close(serial, deadline) != 1)
+        return -1;
+    if (bt_rfcomm_pump(serial) < 0) return -1;
+    if (serial->phase == BT_RFCOMM_CLOSED) ++hfp->progress; /* the next pass releases it */
     return 0;
 }
 
@@ -453,7 +488,7 @@ int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
         /* The controller ends a lost ACL's synchronous connection with its own
          * Disconnection Complete (Core 5.4 Vol 4 Part E 7.7.5); a Disconnect
          * for that handle would be refused. */
-        if (audio_link_ended(link)) return 0;
+        if (link_ended(link->acl_generation)) return 0;
         const struct bt_h4 *h4 = &hfp->sco.acl->hci->transport;
         if (hfp->sco.active_tx < BT_SCO_PACKETS || h4->tx_offset < h4->tx_length) return 0;
         return bt_sco_close(&hfp->sco, hfp->stream, deadline) == 1 ? 0 : -1;
@@ -461,27 +496,11 @@ int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
     /* A setup or disconnect in flight takes its events first. */
     if (link && link->phase != BT_SCO_CLOSED) return link->phase == BT_SCO_RETAINED ? -1 : 0;
     if (!serial || serial->phase == BT_RFCOMM_OFF) return 1;
-    if (serial->phase == BT_RFCOMM_FAULT) return -1;
-    struct bt_hfp_ag *ag = &hfp->ag;
-    if (ag->phase == BT_HFP_AG_FAULT) return -1;
-    if (ag->phase != BT_HFP_AG_OFF) {
-        /* The AG closes its channel while it is open; one the peer or the
-         * link already closes takes the AG to CLOSED as it is pumped. */
-        if (ag->phase != BT_HFP_AG_CLOSING && ag->phase != BT_HFP_AG_CLOSED && serial->phase == BT_RFCOMM_OPEN)
-            return bt_hfp_ag_close(ag, deadline) == 1 ? 0 : -1;
-        if (ag->phase != BT_HFP_AG_CLOSED && bt_hfp_ag_pump(ag, BT_HFP_AG_LINE) < 0) return -1;
-        if (ag->phase != BT_HFP_AG_CLOSED) return 0;
-        if (bt_hfp_ag_release(ag) != 1) return -1;
-    }
-    if (serial->phase == BT_RFCOMM_CLOSED) {
-        for (const struct bt_rfcomm_buffer *b; (b = bt_rfcomm_receive(serial));)
-            if (bt_rfcomm_release_receive(serial, b->serial) != 1) return -1;
-        for (const struct bt_rfcomm_buffer *b; (b = bt_rfcomm_result(serial));)
-            if (bt_rfcomm_release_result(serial, b->serial) != 1) return -1;
-        return bt_rfcomm_release(serial);
-    }
-    if (serial->phase != BT_RFCOMM_CLOSING && bt_rfcomm_close(serial, deadline) != 1) return -1;
-    return bt_rfcomm_pump(serial) < 0 ? -1 : 0;
+    if (link_ended(serial->link)) return end_serial(serial, deadline);
+    /* A broken channel cannot be closed by its own protocol. The owner ends its link next, which closes every channel on
+     * it, and calls here again to release it. */
+    const int r = os_classic_hfp_broken(serial) ? 1 : end_serial(serial, deadline);
+    return r < 0 && os_classic_hfp_broken(serial) ? 1 : r;
 }
 
 int os_classic_hfp_recover(void)

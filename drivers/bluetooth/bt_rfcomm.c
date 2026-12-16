@@ -629,9 +629,10 @@ int bt_rfcomm_step(struct bt_rfcomm *q,unsigned budget,uint64_t bound)
 }
 int bt_rfcomm_pump(struct bt_rfcomm *q)
 {
-    if(!q || q->phase==BT_RFCOMM_OFF || q->phase==BT_RFCOMM_FAULT)return -1;
+    if(!q || q->phase==BT_RFCOMM_OFF)return -1;
     if(q->phase==BT_RFCOMM_CLOSED)return 0;
-    if(link_ended(q))return wind_down(q);
+    if(link_ended(q))return wind_down(q); /* A session at fault closes here too: nothing of it outlives its link. */
+    if(q->phase==BT_RFCOMM_FAULT)return -1;
     if(!authorized(q)) {
         if(!q->incoming || q->channel || q->admission)return fault(q,BT_RFCOMM_SECURITY);
         if(clock_now(q)>=q->deadline){q->error=BT_RFCOMM_EXPIRED;q->phase=BT_RFCOMM_CLOSED;return 0;}

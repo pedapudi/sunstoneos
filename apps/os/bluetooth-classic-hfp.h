@@ -47,6 +47,8 @@ int os_classic_hfp_service(void);
  * IDENTITY check (enum bt_sco_identity_site, bits 16-18). */
 unsigned os_classic_hfp_sco_fault(void);
 int os_classic_hfp_pump(struct bt_rfcomm *);
+/* This connection can only end; the gateway serves the headset's next one. */
+int os_classic_hfp_broken(const struct bt_rfcomm *);
 int os_classic_hfp_close(struct bt_rfcomm *, uint64_t deadline);
 uint64_t os_classic_hfp_progress(void);
 uint64_t os_classic_hfp_deadline(uint64_t until);
