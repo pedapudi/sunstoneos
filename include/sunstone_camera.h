@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 /* Shared application contract for CSI and USB cameras. Formats use fourcc.
- * Buffer pointers remain valid until release; a failed provider retains its
- * resources. Each operation uses one serialized owner and an absolute deadline
+ * Buffer pointers remain valid until release or stop; a failed provider retains
+ * its resources. Each operation uses one serialized owner and an absolute deadline
  * in microseconds. Return 1 ready, 0 pending/no frame, -1 retained fault.
  * enumerate is read-only and returns 0 at the end of the mode inventory. */
 #define SUNSTONE_CAMERA_NV16 UINT32_C(0x3631564e)

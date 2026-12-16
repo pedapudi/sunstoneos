@@ -491,6 +491,13 @@ int main(void)
     holding=0;
     assert(cnext(&f)==1&&fnv(&f)==expected(frames_made,640u*480u));
     assert(camera.ops->release(camera.context,f.token,0)==1);
+    /* Frames that start and never report their end: each is dropped and gives its slot back, so the stream goes on. */
+    assert(ss_csi_camera_info(&info)==1);
+    const uint32_t dropped=info.dropped;
+    for(unsigned i=0;i<2*SLOTS;++i){put(DMA_STATUS,get(DMA_STATUS)|DMA_VSYNC);os_camera_irq();}
+    assert(cnext(&f)==1&&fnv(&f)==expected(frames_made,640u*480u)&&camera.ops->release(camera.context,f.token,0)==1);
+    assert(ss_csi_camera_info(&info)==1&&info.dropped-dropped==2*SLOTS);
+    for(unsigned k=0,n=0;k<SLOTS;++k){n+=cam.state[k]==FREE;if(k==SLOTS-1)assert(n==SLOTS-1);}
     /* Stop: path disabled, sensor down, IOMMU detached, memory returned; then a second start works. */
     assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==1&&!attached&&!held_memory&&!gic_dma);
     assert(!(get(PORT(0))&1u)&&!(get(DMA+0x200)&1u)&&!(get(VIPP)&3u)&&!(get(PHY(0))&1u)&&sensor[0x300e]==0x40);
@@ -552,6 +559,10 @@ int main(void)
     boot_state(PLL_ON,0);domain_refused=1;
     assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_POWER&&
         info.fault_detail==5u<<24&&!ccu_writes&&!clock_held&&!vi_on);
+    /* A start that fails while the DMA still writes: the memory and its mappings are kept. */
+    boot_state(PLL_ON,1);sensor_present=0;
+    assert(ss_csi_camera_open(0,&camera)==1);put(DMA_ACTIVE,1);
+    assert(cstart(640,480)==-1&&held_memory&&attached&&cam.phase==RETAINED);
     puts("PASS camera-service");
     return 0;
 }

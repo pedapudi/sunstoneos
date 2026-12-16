@@ -723,6 +723,12 @@ void os_camera_irq(void)
             cam.active=NONE;
         }
         if(s&DMA_VSYNC){
+            /* A frame that never reported its end (a truncated one) is dropped, and its slot is free again. With no
+             * free slot it was also the slot programmed for this start, and stays with the DMA. */
+            if(cam.active!=NONE){
+                ++cam.info.dropped;
+                if(cam.active!=cam.next)cam.state[cam.active]=FREE;
+            }
             /* The addresses latched at this start are the slot programmed before it. */
             cam.active=cam.next;
             cam.sequence[cam.active]=++cam.info.starts;
@@ -751,7 +757,8 @@ static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
         if(!pwdn(1))note(F_SENSOR,0xfe);
         cam.sensor_on=0;
     }
-    /* Retained mappings keep the memory the application must not get back. */
+    /* Retained mappings, or a DMA that still writes, keep the memory the application must not get back. */
+    if(rd(DMA_ACTIVE)&1u){note(F_DRAIN,rd(DMA_ACTIVE));a->keep_memory=1;cam.phase=RETAINED;return -1;}
     if(cam.attached&&os_iommu_detach(CAMERA_MASTERS)!=1){a->keep_memory=1;cam.phase=RETAINED;return -1;}
     cam.attached=0;
     if(cam.frame_range.masters&&os_iommu_release(&cam.frame_range)!=1)a->keep_memory=1;
