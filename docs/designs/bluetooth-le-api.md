@@ -246,6 +246,16 @@ requested intervals.
 
 ## Peripheral
 
+**Sharing the radio with headset audio.** One radio carries LE links and the
+synchronous audio of a Classic headset. A peripheral that answers every
+connection event takes air time from the audio even when it has no data. It
+should request peripheral latency with `ss_ble_update_params`, which lets it
+skip events while it is idle and still send at the next event when it has data.
+Measured on an Orange Pi Zero 3W with an LE keyboard link at a 15 ms interval
+and wideband headset audio, with one Linux adapter as both peers: about 37% of
+the audio packets were not received at latency 0, and about 9% at latency 30.
+With the headset alone none were lost.
+
 **Advertising.** `ss_ble_advertise` copies the interval range and up to 31
 bytes each of advertising and scan response data. The radio owner sends
 parameters, advertising data, scan response data and enable, in that order
