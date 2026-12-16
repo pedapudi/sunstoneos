@@ -227,11 +227,12 @@ int os_owner_rail(uint64_t owner_id,unsigned rail,struct a733_rail_token *lease,
         if((s!=A733_PMIC_PENDING&&s!=A733_PMIC_BUSY)||lease_now()>=deadline)break;
         os_owner_sleep_us(step);
     }
-    /* A request that is not reaped stays the provider's, and with it the lease (a733_pmic.h). */
+    /* A request that is not reaped stays the provider's, and with it the lease (a733_pmic.h). One past its deadline is
+     * pending until the provider's next pass expires it. */
     for(;;){
         const enum a733_pmic_status r=a733_pmic_reap(&providers.shared.pmic,&request);
         if(r==A733_PMIC_COMPLETE)break;
-        if(r!=A733_PMIC_BUSY||lease_now()>=deadline+50000)return 0;
+        if((r!=A733_PMIC_BUSY&&r!=A733_PMIC_PENDING)||lease_now()>=deadline+50000)return 0;
         os_owner_sleep_us(50);
     }
     if(s!=A733_PMIC_COMPLETE||shot.rail!=(enum a733_rail)rail||!shot.decoded)return 0;
