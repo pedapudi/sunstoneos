@@ -76,7 +76,6 @@ static void note(unsigned step,uint32_t detail){if(!adc.fault){adc.fault=step;ad
 /* Hold the controller in reset with its gate closed: from boot, after a close, and before every open. */
 static int hold_reset(void)
 {
-    os_owner_wr(DATA_INTC,0);
     if(!os_owner_gic_disable(&line)){note(F_GIC,0);return 0;}
     if(!os_owner_update(BGR,BGR_GATE|BGR_RESET,0)){note(F_RESET,os_owner_rd(BGR));return 0;}
     adc.reset_held=1;

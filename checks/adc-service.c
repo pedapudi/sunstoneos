@@ -60,7 +60,7 @@ uint32_t os_owner_rd(uintptr_t a)
 static int in_reset(void){return !(bgr&BGR_RESET);}
 void os_owner_wr(uintptr_t a,uint32_t v)
 {
-    if(a!=BGR&&a!=DATA_INTC&&a!=DATA_INTS)assert(!in_reset()&&(bgr&BGR_GATE));
+    if(a!=BGR)assert(!in_reset()&&(bgr&BGR_GATE));
     switch(a){
     case SR_CON:sr_con=v;record(1);break;
     case CTRL:
