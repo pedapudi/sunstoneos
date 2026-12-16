@@ -42,7 +42,7 @@ static const struct ss_npu_config npu = { .slots = 2, .in_flight = 4, .graphs = 
 ```
 
 - **slots** is the number of graphs that run concurrently (one command buffer and one set of regions each).
-- **graphs** is the number of graphs kept resident, and `graph_bytes` and `tensor_bytes` bound the size of each graph and of each tensor. A graph handed over at run time is declared by its bound.
+- **graphs** is the number of graphs kept resident, and `graph_bytes` bounds the size of each graph. `tensor_bytes` bounds the total of its inputs, and the total of its outputs and working memory, with each counted in whole 4 KiB pages. A graph handed over at run time is declared by its bound.
 - **links** is the number of tensors that one graph passes to another without a copy.
 - **in_flight** is the most jobs kept submitted and not yet completed.
 - **sequences** (0 for none) is the number of joined command sequences the application may register on its ring (see "Joined command sequences" below). It needs `in_flight` above 1, because only the ring runs them.

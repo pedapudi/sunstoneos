@@ -322,7 +322,8 @@ int ss_key_report(struct ss_key_report *report);
  *   graphs        the most graphs registered.
  *   links         tensor links ss_npu_queue_open_linked may ask for (queue only; 0 without).
  *   sequences     joined sequences ss_npu_queue_open may ask for (queue only; 0 without).
- *   graph_bytes   the longest graph ss_npu_register_graph will be given; tensor_bytes its largest input or output total.
+ *   graph_bytes   the longest graph ss_npu_register_graph will be given; tensor_bytes its largest input or output total,
+ *                 with each tensor counted in whole 4 KiB pages. The graph's working memory counts with the outputs.
  *                 Both are needed unless a pack is given.
  *   pack, pack_bytes  optional, queue only: a graph pack (tools/npu-external-pack.py: an index, then the graphs), for
  *                 example a file read into memory. The open copies its graphs, registers graph i as model i and sizes

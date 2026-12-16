@@ -134,6 +134,8 @@ void os_npu_client_task(void *unused)
     header(r);r->model=os_npu_client_model;r->pattern=OS_NPU_OUTPUT_PATTERN;
     if(!registered)RETAIN(0x600);
     for(;;) {
+        /* A start that failed after the construction leaves nothing to serve either. */
+        if(!os_npu_client_await())for(;;)vTaskSuspend(NULL);
         if(os_npu_progress()!=1)RETAIN(0x601);
         int opened=os_npu_open();
         if(opened==1)break;
