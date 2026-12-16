@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""A restart of the Bluetooth controller against the application's calls (apps/os/bluetooth.c, LE service)."""
+import argparse
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECK_INPUTS = [
+    'checks/bt-restart.c',
+    'apps/os/bluetooth.c',
+    'drivers/bluetooth/bt_le.c',
+    'drivers/bluetooth/bt_gatt.c',
+    'drivers/bluetooth/bt_unique.c',
+]
+GATE_RUNS = [['--output', '{output}']]
+# The kernel declarations the service's headers use. The model runs one thread and calls none of the kernel's waits.
+KERNEL = '''#pragma once
+#include <stddef.h>
+#include <stdint.h>
+typedef void *TaskHandle_t, *SemaphoreHandle_t, *QueueHandle_t;
+typedef long BaseType_t;
+typedef unsigned long UBaseType_t, StackType_t;
+typedef uint64_t TickType_t;
+typedef void (*TaskFunction_t)(void *);
+typedef struct { void *unused; } StaticSemaphore_t, StaticTask_t, StaticQueue_t;
+#define configTICK_RATE_HZ 1000u
+#define portMAX_DELAY UINT64_MAX
+#define pdTRUE 1
+#define pdFALSE 0
+#define portYIELD_FROM_ISR(woken) ((void)(woken))
+#define vTaskNotifyGiveFromISR(task, woken) ((void)(task), (void)(woken))
+#define taskENTER_CRITICAL() ((void)0)
+#define taskEXIT_CRITICAL() ((void)0)
+#define xTaskNotifyGive(task) ((void)(task))
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+BaseType_t xTaskGetSchedulerState(void);
+'''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    output = parser.parse_args().output.resolve()
+    kernel = output / 'kernel'
+    kernel.mkdir(parents=True)
+    for name in ('FreeRTOS.h', 'task.h', 'semphr.h', 'queue.h'):
+        (kernel / name).write_text(KERNEL)
+    model = output / 'bt-restart-model'
+    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-type-limits', '-O1', '-g',
+                    '-fsanitize=address,undefined', '-fno-pie', '-no-pie', '-ffunction-sections', '-fdata-sections',
+                    # The port is closed: a call of a hardware driver is a fault, as its address is zero.
+                    '-Wl,--gc-sections,--unresolved-symbols=ignore-all', '-I', kernel, '-I', ROOT / 'include', '-I', ROOT / 'apps/os',
+                    '-I', ROOT / 'platform/a733', ROOT / 'checks/bt-restart.c',
+                    *(ROOT / name for name in CHECK_INPUTS if name.startswith('drivers/')), '-o', model], check=True)
+    subprocess.run([model], check=True, timeout=60)
+
+
+if __name__ == '__main__':
+    main()

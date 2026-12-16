@@ -22,6 +22,7 @@ static bool quiet, interrupted;
 static const struct ss_ssh_run *watched;
 static struct ss_ble_event events[3];
 static unsigned taken, queued;
+static bool restarting;
 struct ss_ssh_run { char out[160]; size_t bytes; };
 
 static void post(struct ss_ble_event event)
@@ -44,6 +45,7 @@ int ss_ble_scan(const struct ss_ble_scan *scan)
     if (quiet) return 1;
     struct ss_ble_event event = {.type = SS_BLE_EVENT_SCAN_REPORT, .rssi = -42};
     memcpy(event.address, bond.bond.address, sizeof event.address);
+    if (restarting) return 1;          /* the controller fails: the scan's end is not in time */
     post(event);
     post((struct ss_ble_event){.type = SS_BLE_EVENT_SCAN_DONE});
     return 1;
@@ -143,7 +145,7 @@ int ss_memory_release(void *ptr)
 
 int ss_bluetooth_status(struct ss_bluetooth_status *status)
 {
-    status->state = SS_BLUETOOTH_READY;
+    status->state = restarting ? SS_BLUETOOTH_STARTING : SS_BLUETOOTH_READY;
     return granted;
 }
 uint64_t a733_counter_model_frequency(void) { return 24000000; }
@@ -220,4 +222,11 @@ int main(void)
     command("pair", "1", 130, "");
     interrupted = quiet = false;
     command("pair", "1", 0, "Bond restored.\n");
+    /* A restart ends a scan. The next command after it finds the settings again. */
+    restarting = true;
+    command("scan", NULL, 1, "Bluetooth operation failed.\n");
+    command("list", NULL, 1, "Bluetooth settings are unavailable.\n");
+    restarting = false;
+    memset(ss_ble.bond_storage, 0, ss_ble.bonds * sizeof *ss_ble.bond_storage);
+    command("list", NULL, 0, "1\n");
 }

@@ -58,6 +58,7 @@ static struct {
     _Atomic uint64_t head, tail, closing_by;
     _Atomic size_t tx_mtu;
     _Atomic unsigned request, ready, accepting_io, output_pending;
+    _Atomic unsigned callers;  /* calls that leave a request; a restart waits for them (os_classic_ended) */
     void *memory[OS_CLASSIC_MEMORY_COUNT];
     /* From here on: the state on one controller start (os_classic_ended clears it). */
     _Atomic unsigned fault;
@@ -305,7 +306,10 @@ void *os_classic_memory(enum os_classic_memory slot, size_t bytes)
  * 1 ready for os_classic_init, 0 while the event queue is full. */
 int os_classic_ended(void)
 {
-    atomic_store_explicit(&classic.ready, 0, memory_order_release);
+    atomic_store_explicit(&classic.ready, 0, memory_order_seq_cst);
+    atomic_store_explicit(&classic.accepting_io, 0, memory_order_seq_cst);
+    /* A call that found the host ready still writes its request; its end wakes the owner (leave). */
+    if (atomic_load_explicit(&classic.callers, memory_order_seq_cst)) return 0;
     classic.closing = 0;
     if (atomic_load_explicit(&classic.request, memory_order_acquire) != NO_REQUEST &&
         enqueue(SS_CLASSIC_DISCONNECTED, SS_CLASSIC_CONTROLLER_RESTARTED, 0, NULL, 0) != 1) return 0;
@@ -1562,12 +1566,29 @@ uint64_t os_classic_deadline(uint64_t until)
     return until;
 }
 
+/* A call that leaves a request for the owner holds this from its look at the host's state to its return. The owner clears
+ * that state first and then looks at callers, so either the call is refused or the restart waits for it. */
+static int enter(_Atomic unsigned *state)
+{
+    atomic_fetch_add_explicit(&classic.callers, 1, memory_order_seq_cst);
+    return atomic_load_explicit(state, memory_order_seq_cst) != 0;
+}
+
+static void leave(const int *entered)
+{
+    (void)entered;
+    atomic_fetch_sub_explicit(&classic.callers, 1, memory_order_seq_cst);
+    if (!atomic_load_explicit(&classic.ready, memory_order_seq_cst)) os_classic_notify();
+}
+#define CLASSIC_CALL(state) const int entered __attribute__((cleanup(leave))) = enter(&classic.state)
+
 static int connect_request(const struct ss_classic_peer *peer, enum ss_classic_profile profile,
                            const struct ss_classic_bond *bonds, size_t count,
                            int restore_only, uint64_t timeout, const uint8_t *uuid,
                            unsigned periods)
 {
-    if (!atomic_load_explicit(&classic.ready, memory_order_acquire)) return 0;
+    CLASSIC_CALL(ready);
+    if (!entered) return 0;
     const struct ss_bluetooth_classic *d = os_classic_declaration;
     if (!peer || !timeout || !profile || (profile & (profile - 1u)) ||
         !(profile & ALL_PROFILES) || !(d->profiles & profile) || count > d->pairings || (count && !bonds) ||
@@ -1645,7 +1666,8 @@ size_t ss_classic_tx_mtu(void)
 
 int ss_classic_send(const void *data, size_t length, uint64_t timeout)
 {
-    if (!atomic_load_explicit(&classic.accepting_io, memory_order_acquire)) return -1;
+    CLASSIC_CALL(accepting_io);
+    if (!entered) return -1;
     if (atomic_load_explicit(&classic.output_pending, memory_order_acquire)) return 0;
     const size_t tx_mtu = atomic_load_explicit(&classic.tx_mtu, memory_order_acquire);
     if (!data || !length || !timeout || length > os_classic_declaration->payload_bytes ||
@@ -1663,7 +1685,8 @@ int ss_classic_send(const void *data, size_t length, uint64_t timeout)
 
 int ss_classic_disconnect(uint64_t timeout)
 {
-    if (!timeout || !atomic_load_explicit(&classic.ready, memory_order_acquire)) return -1;
+    CLASSIC_CALL(ready);
+    if (!timeout || !entered) return -1;
     if (atomic_load_explicit(&classic.request, memory_order_acquire) == NO_REQUEST) return 0;
     const uint64_t by = limit(sunstone_deadline_now_us(), timeout);
     uint64_t unset = 0;

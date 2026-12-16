@@ -127,6 +127,7 @@ static struct {
     uint64_t mask_tag;
     uint32_t inherited_parent, selected_parent;
     atomic_uint pending, masked, live, closed, close_wanted;
+    atomic_uint callers;           /* the application's LE calls under way: a restart ends the links once there are none */
     _Atomic uint32_t state;
     struct ss_bluetooth_status status;
 } bt={.gic={GICD,35}};
@@ -355,7 +356,7 @@ static int gic_masked(void)
 }
 static void publish(uint32_t state)
 {
-    atomic_store_explicit(&bt.state,state,memory_order_release);
+    atomic_store_explicit(&bt.state,state,memory_order_seq_cst);
     if(state==SS_BLUETOOTH_READY)os_service_ready(OS_SERVICE_BLUETOOTH);
     else if(state==SS_BLUETOOTH_FAILED)os_service_absent(OS_SERVICE_BLUETOOTH);
     os_application_wake_main();
@@ -487,6 +488,7 @@ static void fail(enum fault f,uint32_t detail)
 {
     note(f,detail);
     teardown();
+    if(bt.phase==CLOSED)ble.le.sending=0; /* the closed port reads no packet: each link can be freed */
     if(bt.phase==CLOSED&&bt.status.ready_us&&!atomic_load_explicit(&bt.close_wanted,memory_order_acquire)){
         bt.phase=ENDING;bt.restart_at=now_us()+RESTART_US;
         if(bt.status.restarts<UINT8_MAX)++bt.status.restarts;
@@ -1626,6 +1628,8 @@ static void serve(void)
 static int links_ended(void)
 {
     if(!ble.declared)return 1;
+    /* A call that found the controller ready still writes its request; its end wakes the owner (ble_leave). */
+    if(atomic_load_explicit(&bt.callers,memory_order_seq_cst))return 0;
     atomic_store_explicit(&ble.blocked,1,memory_order_seq_cst); /* the reader's next take wakes the owner */
     if(atomic_exchange_explicit(&scan.wanted,0,memory_order_acq_rel)||scan.step!=SC_NONE)scan_done(0x1f);
     if(atomic_exchange_explicit(&adv.wanted,0,memory_order_acq_rel)){adv.step=ADV_PARAMS;adv_finish(0x1f);}
@@ -1883,11 +1887,24 @@ void os_classic_notify(void){wake_owner();}
 static int ble_ready(void)
 {
     if(!wanted()||declaration_pending()||!ble_config)return -1;
-    const uint32_t state=atomic_load_explicit(&bt.state,memory_order_acquire);
+    const uint32_t state=atomic_load_explicit(&bt.state,memory_order_seq_cst);
     if(state==SS_BLUETOOTH_FAILED)return -1;
     return state==SS_BLUETOOTH_READY;
 }
-static int link_valid(unsigned i){return ble_ready()==1&&i<ble_config->links;}
+/* Every call that leaves a request for the owner holds this from its look at the state to its return. The owner leaves
+ * READY first and then looks at callers, so either the call sees the restart or the restart waits for the call. */
+static int ble_enter(void)
+{
+    atomic_fetch_add_explicit(&bt.callers,1,memory_order_seq_cst);
+    return ble_ready();
+}
+static void ble_leave(const int *ready)
+{
+    (void)ready;
+    atomic_fetch_sub_explicit(&bt.callers,1,memory_order_seq_cst);
+    if(ble_ready()!=1)wake_owner();
+}
+#define BLE_CALL(ready) const int ready __attribute__((cleanup(ble_leave)))=ble_enter()
 static void post(struct link *k,unsigned bit)
 {
     atomic_fetch_or_explicit(&k->wanted,bit,memory_order_release);
@@ -1899,9 +1916,20 @@ static int connecting(void)
         if(atomic_load_explicit(&link_at(i)->phase,memory_order_acquire)==L_CONNECTING)return 1;
     return 0;
 }
+/* Take a free link for a new connection. A request that met the end of the last one is not its. */
+static int link_claim(struct link *k)
+{
+    uint32_t free_=L_FREE;
+    if(!atomic_compare_exchange_strong_explicit(&k->phase,&free_,L_CONNECTING,memory_order_acq_rel,memory_order_acquire))
+        return 0;
+    atomic_store_explicit(&k->wanted,0,memory_order_relaxed);
+    atomic_store_explicit(&k->gatt_busy,0,memory_order_relaxed);
+    atomic_store_explicit(&k->update_busy,0,memory_order_relaxed);
+    return 1;
+}
 int ss_ble_scan(const struct ss_ble_scan *s)
 {
-    const int ready=ble_ready();
+    BLE_CALL(ready);
     if(ready<0||!(ble_config->roles&SS_BLE_CENTRAL)||!s||s->interval<4||s->interval>0x4000||s->window<4||
        s->window>s->interval||!s->duration_ms||
        (s->uuid_length&&s->uuid_length!=2&&s->uuid_length!=16)||(s->match_address&&s->address_type>3)||
@@ -1916,14 +1944,15 @@ int ss_ble_scan(const struct ss_ble_scan *s)
 }
 int ss_ble_scan_stop(void)
 {
-    if(ble_ready()!=1||!atomic_load_explicit(&scan.running,memory_order_acquire))return -1;
+    BLE_CALL(ready);
+    if(ready!=1||!atomic_load_explicit(&scan.running,memory_order_acquire))return -1;
     atomic_store_explicit(&scan.stop,1,memory_order_release);
     wake_owner();
     return 1;
 }
 int ss_ble_advertise(const struct ss_ble_advertising *a)
 {
-    const int ready=ble_ready();
+    BLE_CALL(ready);
     if(ready<0||!(ble_config->roles&SS_BLE_PERIPHERAL)||!a||a->connectable>1||a->interval_min<0x20||
        a->interval_min>a->interval_max||a->interval_max>0x4000||a->length>SS_BLE_ADV_DATA_MAX||
        a->scan_length>SS_BLE_ADV_DATA_MAX)return -1;
@@ -1933,9 +1962,7 @@ int ss_ble_advertise(const struct ss_ble_advertising *a)
     unsigned reserved=ADV_NO_LINK;
     if(a->connectable){
         for(unsigned i=0;i<ble_config->links;++i){
-            uint32_t phase=L_FREE;
-            if(atomic_compare_exchange_strong_explicit(&link_at(i)->phase,&phase,L_CONNECTING,
-                                                       memory_order_acq_rel,memory_order_acquire)){
+            if(link_claim(link_at(i))){
                 reserved=i;
                 break;
             }
@@ -1953,7 +1980,8 @@ int ss_ble_advertise(const struct ss_ble_advertising *a)
 }
 int ss_ble_advertise_stop(void)
 {
-    if(ble_ready()!=1||!atomic_load_explicit(&adv.running,memory_order_acquire))return -1;
+    BLE_CALL(ready);
+    if(ready!=1||!atomic_load_explicit(&adv.running,memory_order_acquire))return -1;
     atomic_store_explicit(&adv.stop,1,memory_order_release);
     wake_owner();
     return 1;
@@ -1961,7 +1989,7 @@ int ss_ble_advertise_stop(void)
 int ss_ble_connect(uint8_t address_type,const uint8_t address[6],const struct ss_ble_params *params,uint32_t timeout_ms,
                    unsigned *link)
 {
-    const int ready=ble_ready();
+    BLE_CALL(ready);
     if(ready<0||!(ble_config->roles&SS_BLE_CENTRAL)||!address||address_type>1||!timeout_ms||!link)return -1;
     const struct bt_le_params p=params?(struct bt_le_params){params->interval_min,params->interval_max,params->latency,
                                                              params->supervision}:DEFAULT_PARAMS;
@@ -1972,11 +2000,8 @@ int ss_ble_connect(uint8_t address_type,const uint8_t address[6],const struct ss
        atomic_load_explicit(&adv.running,memory_order_acquire)||connecting())return 0;
     for(unsigned i=0;i<ble_config->links;++i){
         struct link *k=link_at(i);
-        uint32_t free_=L_FREE;
-        if(!atomic_compare_exchange_strong_explicit(&k->phase,&free_,L_CONNECTING,memory_order_acq_rel,memory_order_acquire))
-            continue;
+        if(!link_claim(k))continue;
         k->connect_type=address_type;memcpy(k->connect_address,address,6);k->connect_params=p;k->connect_ms=timeout_ms;
-        atomic_store_explicit(&k->gatt_busy,0,memory_order_relaxed);
         *link=i;
         post(k,W_CONNECT);
         return 1;
@@ -1985,7 +2010,8 @@ int ss_ble_connect(uint8_t address_type,const uint8_t address[6],const struct ss
 }
 int ss_ble_disconnect(unsigned i)
 {
-    if(!link_valid(i))return -1;
+    BLE_CALL(ready);
+    if(ready!=1||i>=ble_config->links)return -1;
     struct link *k=link_at(i);
     const uint32_t phase=atomic_load_explicit(&k->phase,memory_order_acquire);
     if(phase!=L_CONNECTING&&phase!=L_OPEN)return -1;
@@ -1994,7 +2020,8 @@ int ss_ble_disconnect(unsigned i)
 }
 int ss_ble_param_reply(unsigned i,int accept,const struct ss_ble_params *params)
 {
-    if(!link_valid(i))return -1;
+    BLE_CALL(ready);
+    if(ready!=1||i>=ble_config->links)return -1;
     struct link *k=link_at(i);
     if(atomic_load_explicit(&k->phase,memory_order_acquire)!=L_OPEN)return -1;
     if(atomic_load_explicit(&k->wanted,memory_order_acquire)&W_REPLY)return 0;
@@ -2006,7 +2033,8 @@ int ss_ble_param_reply(unsigned i,int accept,const struct ss_ble_params *params)
 }
 int ss_ble_update_params(unsigned i,const struct ss_ble_params *params,uint32_t timeout_ms)
 {
-    if(!link_valid(i)||!params||!timeout_ms)return -1;
+    BLE_CALL(ready);
+    if(ready!=1||i>=ble_config->links||!params||!timeout_ms)return -1;
     struct link *k=link_at(i);
     if(atomic_load_explicit(&k->phase,memory_order_acquire)!=L_OPEN)return -1;
     if(atomic_exchange_explicit(&k->update_busy,1,memory_order_acq_rel))return 0;
@@ -2018,7 +2046,8 @@ int ss_ble_update_params(unsigned i,const struct ss_ble_params *params,uint32_t 
 }
 int ss_ble_gatt(unsigned i,const struct ss_ble_gatt_op *op)
 {
-    if(!link_valid(i))return -1;
+    BLE_CALL(ready);
+    if(ready!=1||i>=ble_config->links)return -1;
     struct link *k=link_at(i);
     if(atomic_load_explicit(&k->phase,memory_order_acquire)!=L_OPEN||
        !bt_gatt_check(op,atomic_load_explicit(&k->mtu,memory_order_acquire)))return -1;
@@ -2050,7 +2079,7 @@ static const struct ss_ble_attribute *value_attribute(unsigned handle)
 }
 int ss_ble_gatt_set(uint16_t handle,const void *data,uint16_t length)
 {
-    const int ready=ble_ready();
+    BLE_CALL(ready);
     if(ready<0)return -1;
     const struct ss_ble_attribute *a=value_attribute(handle);
     if(!a||a->deferred||!a->length||length>a->capacity||(length&&!data))return -1;
@@ -2061,7 +2090,8 @@ int ss_ble_gatt_set(uint16_t handle,const void *data,uint16_t length)
 }
 int ss_ble_gatt_reply(unsigned i,uint32_t token,uint8_t status,const void *data,uint16_t length)
 {
-    if(!link_valid(i)||!token||length>SS_BLE_VALUE_MAX||(length&&(!data||status)))return -1;
+    BLE_CALL(ready);
+    if(ready!=1||i>=ble_config->links||!token||length>SS_BLE_VALUE_MAX||(length&&(!data||status)))return -1;
     struct link *k=link_at(i);
     if(atomic_load_explicit(&k->phase,memory_order_acquire)!=L_OPEN||
        atomic_load_explicit(&k->server_token,memory_order_acquire)!=token)return -1;
@@ -2073,7 +2103,8 @@ int ss_ble_gatt_reply(unsigned i,uint32_t token,uint8_t status,const void *data,
 }
 static int server_notify(unsigned i,uint16_t handle,const void *data,uint16_t length,unsigned action)
 {
-    if(!link_valid(i)||(length&&!data)||length>SS_BLE_VALUE_MAX)return -1;
+    BLE_CALL(ready);
+    if(ready!=1||i>=ble_config->links||(length&&!data)||length>SS_BLE_VALUE_MAX)return -1;
     const struct ss_ble_attribute *a=value_attribute(handle);
     const uint8_t property=action==SERVER_INDICATE?SS_BLE_PROP_INDICATE:SS_BLE_PROP_NOTIFY;
     struct link *k=link_at(i);
@@ -2099,7 +2130,8 @@ int ss_ble_indicate(unsigned i,uint16_t handle,const void *data,uint16_t length)
 }
 int ss_ble_secure(unsigned i,enum ss_ble_security_level level)
 {
-    if(!link_valid(i)||!ble_config->security||level<SS_BLE_ENCRYPTED||level>SS_BLE_AUTHENTICATED||
+    BLE_CALL(ready);
+    if(ready!=1||i>=ble_config->links||!ble_config->security||level<SS_BLE_ENCRYPTED||level>SS_BLE_AUTHENTICATED||
        atomic_load_explicit(&link_at(i)->phase,memory_order_acquire)!=L_OPEN)return -1;
     const int r=bt_le_security_request(&ble.security,i,(unsigned)level);
     if(r==1)wake_owner();
@@ -2107,7 +2139,8 @@ int ss_ble_secure(unsigned i,enum ss_ble_security_level level)
 }
 int ss_ble_security_reply(unsigned i,uint32_t token,int accept,uint32_t passkey)
 {
-    if(!link_valid(i)||!ble_config->security||(accept!=0&&accept!=1)||passkey>999999u||
+    BLE_CALL(ready);
+    if(ready!=1||i>=ble_config->links||!ble_config->security||(accept!=0&&accept!=1)||passkey>999999u||
        atomic_load_explicit(&link_at(i)->phase,memory_order_acquire)!=L_OPEN)return -1;
     const int r=bt_le_security_reply(&ble.security,i,token,(unsigned)accept,passkey);
     if(r==1)wake_owner();
@@ -2115,7 +2148,8 @@ int ss_ble_security_reply(unsigned i,uint32_t token,int accept,uint32_t passkey)
 }
 int ss_ble_pairable(int accept)
 {
-    if(ble_ready()!=1||!ble_config->security)return -1;
+    BLE_CALL(ready);
+    if(ready!=1||!ble_config->security)return -1;
     atomic_store_explicit(&ble.security.refuse,!accept,memory_order_release);
     return 1;
 }

@@ -41,10 +41,19 @@ void os_application_wake_main(void)
 
 void os_classic_notify(void) {}
 
+static void (*meanwhile)(void);      /* what the owner does on its core while a call takes the time */
 uint64_t sunstone_deadline_now_us(void)
 {
+    if (meanwhile) {
+        void (*other)(void) = meanwhile;
+        meanwhile = NULL;
+        other();
+    }
     return 100;
 }
+void bt_security_abandon(struct bt_security *s) { (void)s; }
+void os_classic_hfp_ended(void) {}
+void os_classic_audio_ended(void) {}
 
 int bt_security_start(struct bt_security *s, uint64_t id)
 {
@@ -376,6 +385,24 @@ static void voice_request_makes_progress(void)
     os_classic_declaration = declared;
 }
 
+static int ended;
+static void controller_gone(void) { ended = os_classic_ended(); }
+/* A restart that meets a connect request half written waits for the call, and then no half of it is left. */
+static void request_meets_restart(void)
+{
+    const struct ss_classic_peer peer = {.address = {1}, .minimum_security = 2};
+    atomic_store(&classic.request, NO_REQUEST);
+    atomic_store(&classic.ready, 1);
+    meanwhile = controller_gone;
+    assert(ss_classic_connect(&peer, SS_CLASSIC_SPP, NULL, 0, 0, 1000) == 1);
+    assert(!ended && !atomic_load(&classic.callers));
+    assert(ss_classic_connect(&peer, SS_CLASSIC_SPP, NULL, 0, 0, 1000) == 0);
+    assert(os_classic_ended() == 1 && atomic_load(&classic.request) == NO_REQUEST && !request.peer.address[0]);
+    const struct ss_classic_event *e = ss_classic_event();
+    assert(e && e->type == SS_CLASSIC_DISCONNECTED && e->status == SS_CLASSIC_CONTROLLER_RESTARTED);
+    assert(ss_classic_event_release(e) == 1 && !ss_classic_event());
+}
+
 int main(void)
 {
     const struct ss_classic_peer peer = {.address = {1}, .minimum_security = 2};
@@ -514,5 +541,6 @@ int main(void)
     profile_cancellation();
     spp_tx_pipeline();
     voice_request_makes_progress();
+    request_meets_restart();
     return 0;
 }

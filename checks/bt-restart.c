@@ -1,0 +1,118 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* A restart of the Bluetooth controller against the application's calls: the LE service of apps/os/bluetooth.c with its
+ * port already closed. The application runs on another core; a call is interrupted at the copy of its address. */
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <assert.h>
+#include <stdio.h>
+#include "a733_mmio.h"
+static inline void a733_mmio_dsb_sy(void){}
+static inline uint32_t a733_mmio_read32_dsb_sy_both(uintptr_t a){(void)a;assert(!"no register of a closed port");return 0;}
+static inline void a733_mmio_write32_dsb_sy_both(uintptr_t a,uint32_t v){(void)a;(void)v;assert(!"no register of a closed port");}
+static void (*meanwhile)(void);
+static void *copied(void *to,const void *from,size_t n)
+{
+    memcpy(to,from,n);
+    if(meanwhile){void (*other)(void)=meanwhile;meanwhile=0;other();}
+    return to;
+}
+#define memcpy(to,from,n) copied(to,from,n)
+#include "../apps/os/bluetooth.c"
+#undef memcpy
+
+enum { LINKS=2 };
+SS_BLE_DECLARE(SS_BLE_CENTRAL|SS_BLE_PERIPHERAL,LINKS,16,0,65);
+static uint64_t now=1000;
+uint64_t sunstone_deadline_now_us(void){return now;}
+uint64_t a733_counter_time_us(uint64_t t){return t;}
+void os_application_wake_main(void){}
+void os_application_wake_task(TaskHandle_t t){(void)t;}
+TaskHandle_t os_application_main_task(void){return &now;}
+const struct a733_uart_port_data *a733_uart_port_data(unsigned port){(void)port;return 0;}
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return &now;}
+void os_service_ready(enum os_service s){(void)s;}
+void os_service_absent(enum os_service s){(void)s;assert(!"the controller has served: it starts again");}
+int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=now;return 1;}
+
+static const uint8_t address[6]={1,2,3,4,5,6};
+/* The service as configure() and the first commands leave it. */
+static void serving(void)
+{
+    ble.ring=ble_config->event_storage;ble.data_limit=ble_config->events;
+    ble.capacity=ble_config->events+SS_BLE_LINK_EVENTS*ble_config->links+3u;
+    bt.hci.self=&bt.hci;bt.hci.state=BT_HCI_IDENTIFIED;
+    assert(bt_le_init(&ble.le,&bt.hci,COMMAND_US,&link_at(0)->le,ble_config->link_bytes,ble_config->links,ble_config->att_mtu)==1);
+    ble.declared=1;bt.phase=OPEN;bt.status.ready_us=now;
+    publish(SS_BLUETOOTH_READY);
+}
+static int ended;
+static void controller_fails(void)
+{
+    fail(F_LINK,0);
+    assert(bt.phase==ENDING);
+    ended=links_ended();
+}
+/* The other core reads every event that the restart queued. */
+static unsigned read_all(unsigned type)
+{
+    struct ss_ble_event e;unsigned found=0;
+    while(ss_ble_event(&e)==1)found+=e.type==type;
+    return found;
+}
+static void restart(void)
+{
+    for(unsigned i=0;i<4&&!links_ended();++i)(void)read_all(0);
+    assert(links_ended()==1);
+    forget_controller();
+    serving();
+    for(unsigned i=0;i<LINKS;++i)
+        assert(atomic_load(&link_at(i)->phase)==L_FREE&&!atomic_load(&link_at(i)->wanted)&&link_at(i)->le.state==BT_LE_FREE);
+    assert(!atomic_load(&adv.running)&&!atomic_load(&adv.wanted)&&!atomic_load(&scan.running));
+}
+
+/* A connect request that the failure meets half written: the application reads one failed connection, and the controller
+ * that starts next is asked for nothing. */
+static void connect_meets_restart(void)
+{
+    unsigned link=9;
+    meanwhile=controller_fails;
+    assert(ss_ble_connect(0,address,NULL,1000,&link)==1&&link==0);
+    assert(!ended);
+    assert(links_ended()==0);
+    assert(read_all(SS_BLE_EVENT_CONNECTED)==1);
+    restart();
+}
+/* A link closed with a packet under way, and its slot was taken again: the closed port sends the rest of it no more. */
+static void packet_under_way(void)
+{
+    unsigned link;
+    link_at(0)->le.state=BT_LE_CLOSED;
+    ble.le.sending=2;ble.le.sending_link=0;
+    assert(ss_ble_connect(0,address,NULL,1000,&link)==1&&link==0);
+    controller_fails();
+    assert(read_all(SS_BLE_EVENT_CONNECTED)==1);
+    restart();
+}
+/* Requests that met the end of a link are not those of the next link in its slot. */
+static void late_requests(void)
+{
+    unsigned link;
+    atomic_store(&link_at(0)->wanted,W_DISCONNECT|W_UPDATE);
+    atomic_store(&link_at(0)->update_busy,1);
+    assert(ss_ble_connect(0,address,NULL,1000,&link)==1&&link==0);
+    assert(atomic_load(&link_at(0)->wanted)==W_CONNECT&&!atomic_load(&link_at(0)->update_busy));
+    controller_fails();
+    restart();
+}
+int main(void)
+{
+    atomic_store(&wanted_flag,1);
+    serving();
+    connect_meets_restart();
+    packet_under_way();
+    late_requests();
+    assert(ss_ble_disconnect(0)==-1&&!atomic_load(&bt.callers));
+    puts("A Bluetooth restart waits for the application's calls, ends each link once and leaves no request behind.");
+    return 0;
+}
