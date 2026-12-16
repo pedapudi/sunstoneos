@@ -343,15 +343,13 @@ int os_classic_audio_close(uint64_t deadline)
         audio.close_by = deadline;
     }
     unsigned acl_closed = 0;
-    if (audio.profile == SS_CLASSIC_A2DP_SINK) {
-        const struct bt_acl *acl = audio.lower->acl;
-        for (unsigned i = 0; i < acl->link_count; ++i)
-            if (acl->links[i].generation == audio.link && acl->links[i].state == BT_ACL_CLOSED)
-                acl_closed = 1;
-    }
+    const struct bt_acl *acl = audio.lower->acl;
+    for (unsigned i = 0; i < acl->link_count; ++i)
+        if (acl->links[i].generation == audio.link && acl->links[i].state == BT_ACL_CLOSED)
+            acl_closed = 1;
     /* There can be no wire traffic after Disconnection Complete. The closing
      * workers may release only their confirmed lower channels and results. */
-    if (acl_closed && (bt_avdtp_pump(avdtp) < 0 || (audio.control && bt_avrcp_pump(audio.control) < 0)))
+    if (acl_closed && ((avdtp && bt_avdtp_pump(avdtp) < 0) || (audio.control && bt_avrcp_pump(audio.control) < 0)))
         return -1;
     const int sdp = sdp_sessions(acl_closed);
     if (sdp < 0) return -1;

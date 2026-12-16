@@ -13,6 +13,9 @@ unsigned os_classic_hfp_sco_fault(void) { return 0; }
 int os_classic_hfp_broken(const struct bt_rfcomm *serial) { return serial->phase == BT_RFCOMM_FAULT; }
 uint64_t os_classic_hfp_progress(void) { return 0; }
 uint64_t os_classic_audio_progress(void) { return 0; }
+uint64_t os_classic_audio_deadline(uint64_t until) { return until; }
+uint64_t os_classic_hfp_deadline(uint64_t until) { return until; }
+uint64_t bt_sdp_server_deadline(const struct bt_sdp_server *s, uint64_t until) { (void)s; return until; }
 int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, uint64_t link,
                           unsigned features, uint64_t deadline)
 {
@@ -118,7 +121,7 @@ int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoi
     return -1;
 }
 
-static void sink_cancellation(void)
+static void profile_cancellation(void)
 {
     classic.profile = SS_CLASSIC_A2DP_SINK;
     classic.state = OPENING;
@@ -128,7 +131,7 @@ static void sink_cancellation(void)
     controller.transport.now = 2000;
     page.state = BT_ACL_CONNECTED;
     atomic_store(&classic.closing_by, 0);
-    assert(cancel_sink() == 0 && classic.state == OPENING);
+    assert(cancel_profile() == 0 && classic.state == OPENING);
 
     /* The lower step delivered Disconnection Complete and closed its
      * channels on this pass. The HCI reason wins if the operation also expires. */
@@ -136,33 +139,57 @@ static void sink_cancellation(void)
     page.reason = 0x13;
     controller.transport.now = classic.operation_by;
     secure = 0;
-    assert(cancel_sink() == 1 && classic.state == CLOSING);
+    assert(cancel_profile() == 1 && classic.state == CLOSING);
     assert(classic.disconnect_status == page.reason);
     assert(atomic_load(&classic.closing_by) == classic.operation_by + CLASSIC_RTX_US);
-    assert(cancel_sink() == 0);
+    assert(cancel_profile() == 0);
 
     classic.state = OPENING;
     atomic_store(&classic.closing_by, 0);
     page.state = BT_ACL_CONNECTED;
-    assert(cancel_sink() == 1 && classic.state == CLOSING);
+    assert(cancel_profile() == 1 && classic.state == CLOSING);
     assert(classic.disconnect_status == SS_CLASSIC_OPERATION_TIMEOUT);
     assert(atomic_load(&classic.closing_by) == classic.operation_by + CLASSIC_RTX_US);
 
     classic.state = OPENING;
     atomic_store(&classic.closing_by, classic.operation_by + 17);
-    assert(cancel_sink() == 0 && classic.state == OPENING);
+    assert(cancel_profile() == 0 && classic.state == OPENING);
     assert(atomic_load(&classic.closing_by) == classic.operation_by + 17);
 
     classic.state = ACTIVE;
     atomic_store(&classic.closing_by, 0);
-    assert(cancel_sink() == 0 && classic.state == ACTIVE);
+    assert(cancel_profile() == 0 && classic.state == ACTIVE);
     page.state = BT_ACL_CLOSED;
-    assert(cancel_sink() == 1 && classic.state == CLOSING);
+    assert(cancel_profile() == 1 && classic.state == CLOSING);
     assert(classic.disconnect_status == page.reason);
 
-    classic.state = OPENING;
-    classic.profile = SS_CLASSIC_A2DP_SOURCE;
-    assert(cancel_sink() == 0 && classic.state == OPENING);
+    /* Every profile closes when its link ends, its peer fails the link's security or its time is over, in each state. */
+    const unsigned each[] = {SS_CLASSIC_SPP, SS_CLASSIC_HID, SS_CLASSIC_A2DP_SOURCE, SS_CLASSIC_A2DP_SINK};
+    for (unsigned i = 0; i < sizeof(each) / sizeof(*each); ++i)
+        for (unsigned state = DISCOVERING; state <= ACTIVE; ++state)
+            for (unsigned why = 0; why < 3; ++why) {
+                classic.profile = each[i];
+                classic.state = state;
+                atomic_store(&classic.closing_by, 0);
+                page.state = why ? BT_ACL_CONNECTED : BT_ACL_CLOSED;
+                refusal = why == 1 ? 6 : 0;
+                if (why == 2 && state == ACTIVE) {
+                    assert(!cancel_profile() && classic.state == ACTIVE);
+                    continue;
+                }
+                assert(cancel_profile() == 1 && classic.state == CLOSING);
+                assert(classic.disconnect_status == (why == 0 ? page.reason : why == 1 ? 6u : SS_CLASSIC_OPERATION_TIMEOUT));
+                page.state = BT_ACL_CLOSED;
+                assert(profile_security() == 1);      /* the lost channels can still be released */
+            }
+    refusal = 0;
+    /* A request to send that was left when its connection ended has no time of its own. */
+    classic.state = DISCONNECTING;
+    classic.hid = (struct bt_hid_host){0};
+    classic.output_by = 1;
+    atomic_store(&classic.output_pending, 1);
+    assert(os_classic_deadline(UINT64_MAX) > 1);
+    atomic_store(&classic.output_pending, 0);
 }
 
 int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by)
@@ -484,7 +511,7 @@ int main(void)
     classic.hid.state = BT_HID_HOST_CLOSING;
     assert(profile_security() == 1);
     assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == -1);
-    sink_cancellation();
+    profile_cancellation();
     spp_tx_pipeline();
     voice_request_makes_progress();
     return 0;

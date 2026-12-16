@@ -258,7 +258,9 @@ int bt_hid_host_pump(struct bt_hid_host *h)
             if (p->serial != h->output ||
                 (p->state != BT_L2CAP_COMPLETED && p->state != BT_L2CAP_FAILED))
                 continue;
-            const int complete = p->state == BT_L2CAP_COMPLETED;
+            /* A report that the end of its channel cut short is lost with the channel. */
+            const struct bt_l2cap_channel *c = channel(h, h->interrupt);
+            const int complete = p->state == BT_L2CAP_COMPLETED || (c && c->state == BT_L2CAP_CLOSED);
             if (bt_l2cap_release_result(h->l2cap, h->output) != 1) return fault(h);
             h->output = 0;
             return complete ? 1 : fault(h);

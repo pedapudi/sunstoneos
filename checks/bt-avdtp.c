@@ -354,7 +354,7 @@ static void complete_source_channel(struct local *d,unsigned cid,unsigned remote
     signal_in(&d->lower,L2CAP_DISCONN_RSP,close->ident,answer,sizeof(answer));
 }
 
-static void source_stream(unsigned exact)
+static void source_stream(unsigned exact,unsigned lost)
 {
     static struct local d;
     start_role(&d,1);
@@ -428,6 +428,24 @@ static void source_stream(unsigned exact)
     assert(!sbc_init_a2dp(&decoder,0,d.sink.configuration,4));
     assert(sbc_decode(&decoder,wire_frame,n,decoded,sizeof(decoded),&written)==(ssize_t)n && written==512);
     sbc_finish(&decoder);
+    if(lost){        /* the link ends while a packet is under way: no command can close the stream any more */
+        assert(bt_avdtp_send(&d.sink,packet,13+n,90000)==1);
+        const uint8_t ended[]={0,0x23,0,0x08};
+        event(&d.lower.f,HCI_EV_DISCONN_COMPLETE,ended,sizeof(ended));
+        for(unsigned i=0;i<8;++i)assert(bt_l2cap_step(&d.lower.q,64,90000)==1);
+        d.allow=0;       /* as bt_security_authorized() answers for a link that has ended */
+        assert(bt_avdtp_close(&d.sink,90000)==1);
+        /* The controller still reads a packet of the signalling channel, which cannot be released before it is done. */
+        struct bt_l2cap_pdu *tx=0;
+        for(unsigned i=0;i<BT_L2CAP_PDUS && !tx;++i)if(d.lower.q.tx[i].state==BT_L2CAP_FREE)tx=&d.lower.q.tx[i];
+        assert(tx);tx->state=BT_L2CAP_TRANSMITTING;tx->channel=d.sink.signal;tx->serial=UINT64_MAX;
+        for(unsigned i=0;i<4;++i)assert(bt_avdtp_pump(&d.sink)==1 && d.sink.signal);
+        *tx=(struct bt_l2cap_pdu){0};
+        int r=1;for(unsigned i=0;i<20 && r;++i)r=apoll_result(&d);
+        assert(!r && !d.sink.signal && !d.sink.media && !d.sink.error);
+        puts("AVDTP source released its channels after the link ended");
+        return;
+    }
     assert(bt_avdtp_close(&d.sink,90000)==1);
     const uint8_t close[]={0x60,8,16};
     source_output(&d,signal_remote,close,sizeof(close));
@@ -506,8 +524,9 @@ int main(int argc,char **argv)
         return 0;
     }
     assert(argc==1);
-    source_stream(0);
-    source_stream(1);
+    source_stream(0,0);
+    source_stream(1,0);
+    source_stream(0,1);
     audio_records();
     direct_audio_delivery();
     signaling_and_media();local_close();refusals();

@@ -17,6 +17,7 @@ static unsigned expected_tx_slots;
 static struct bt_rfcomm_rx_slot spp_receive[8];
 static struct bt_rfcomm_buffer spp_transmit[12];
 static uint8_t sent[4];
+static unsigned send_state = BT_L2CAP_COMPLETED;
 
 static const uint64_t link = 9;
 static const uint8_t descriptor[] = {0x05, 0x01, 0x09, 0x06};
@@ -75,13 +76,13 @@ int bt_l2cap_send(struct bt_l2cap *q, uint64_t id, const uint8_t *p, size_t n,
     assert(q == &l2cap && id == 2 && deadline > hci.transport.now && n <= sizeof(sent));
     memcpy(sent, p, n);
     *serial = 9;
-    q->tx[0] = (struct bt_l2cap_pdu){.serial = *serial, .state = BT_L2CAP_COMPLETED};
+    q->tx[0] = (struct bt_l2cap_pdu){.serial = *serial, .state = send_state};
     return 1;
 }
 
 int bt_l2cap_release_result(struct bt_l2cap *q, uint64_t serial)
 {
-    assert(q == &l2cap && serial == q->tx[0].serial && q->tx[0].state == BT_L2CAP_COMPLETED);
+    assert(q == &l2cap && serial == q->tx[0].serial && q->tx[0].state == send_state);
     q->tx[0].state = BT_L2CAP_FREE;
     return 1;
 }
@@ -295,6 +296,21 @@ int main(void)
     while (bt_hid_host_pump(&host) == 1) {}
     assert(host.state == BT_HID_HOST_CLOSED && closed == 2 && released == 2 && ended == 3);
     assert(announced == 2 && received == 2);
+
+    /* The link ends with a report under way: its result is a failure, and the host still closes. */
+    host = (struct bt_hid_host){0};
+    opened = closed = released = 0;
+    discovery.service_uuid = BT_HID_SERVICE;
+    assert(bt_hid_host_begin(&host, &discovery, 0, 1000000, publish, &hci) == 1);
+    channels[0].state = BT_L2CAP_OPEN;
+    assert(bt_hid_host_pump(&host) == 1);
+    channels[1].state = BT_L2CAP_OPEN;
+    assert(bt_hid_host_pump(&host) == 1 && host.state == BT_HID_HOST_OPEN);
+    send_state = BT_L2CAP_FAILED;
+    assert(bt_hid_host_output(&host, (const uint8_t[]){1, 2}, 2, staging, sizeof(staging), 100) == 1);
+    channels[0].state = channels[1].state = BT_L2CAP_CLOSED;
+    while (bt_hid_host_pump(&host) == 1) {}
+    assert(host.state == BT_HID_HOST_CLOSED && !host.output && !closed && released == 2);
 
     discovery.service_uuid = BT_SPP_SERVICE;
     discovery.record[0].endpoints = 3;

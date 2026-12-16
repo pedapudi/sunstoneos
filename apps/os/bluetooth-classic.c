@@ -741,7 +741,7 @@ static int profile_security(void)
 {
     if (classic.state < DISCOVERING || classic.state >= DISCONNECTING) return 1;
     /* Its channels ended with the link: the profiles close without security. */
-    if (resident() && link_ended()) return 1;
+    if (link_ended()) return 1;
     /* A listener bound before authentication must be able to retire even
      * when authentication fails. In CLOSING it can only drain and close. */
     if (classic.state == CLOSING && classic.hid.incoming &&
@@ -765,10 +765,11 @@ static int serial_open_failed(void)
     return 1;
 }
 
-static int cancel_sink(void)
+/* A connection that the peer, its link or the time allowed for it has ended closes before its profile is served again:
+ * 1 closing now. advance() does this for the resident gateway. */
+static int cancel_profile(void)
 {
-    if (classic.profile != SS_CLASSIC_A2DP_SINK ||
-        (classic.state != OPENING && classic.state != ACTIVE))
+    if (resident() || classic.state < DISCOVERING || classic.state > ACTIVE)
         return 0;
     const struct bt_acl_link *acl = link();
     if (!acl || !classic.encrypted) return -1;
@@ -779,7 +780,12 @@ static int cancel_sink(void)
         close_connecting(now, acl->reason);
         return 1;
     }
-    if (classic.state == OPENING && now >= classic.operation_by &&
+    const int refusal = bt_security_refusal(&classic.security, classic.link);
+    if (refusal) {
+        if (refusal > 0) close_connecting(now, (uint32_t)refusal);
+        return refusal > 0 ? 1 : -1;
+    }
+    if (classic.state != ACTIVE && now >= classic.operation_by &&
         !atomic_load_explicit(&classic.closing_by, memory_order_acquire)) {
         close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
         return 1;
@@ -789,7 +795,7 @@ static int cancel_sink(void)
 
 static int profiles(void)
 {
-    const int cancelled = cancel_sink();
+    const int cancelled = cancel_profile();
     if (cancelled) return cancelled;
     const int security = profile_security();
     if (security != 1) return security;
@@ -1225,10 +1231,6 @@ static int advance(void)
     if (classic.state != INITIAL && classic.state < ACTIVE && now >= classic.operation_by) {
         if (classic.state == CONNECTING) return connection_expired(now);
         if (resident() && classic.state != SECURE_SETUP && classic.state != INQUIRING) {
-            close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
-            return 1;
-        }
-        if (classic.state == OPENING && classic.peer.accept_hid_channels) {
             close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
             return 1;
         }

@@ -643,7 +643,9 @@ int bt_avdtp_close(struct bt_avdtp *q,uint64_t bound)
     q->close_deadline=bound;
     q->response_length=0;
     q->source_setup_by=q->request_by=0;
-    q->source_phase=q->source && q->signal && (q->stream==BT_AVDTP_OPEN || q->stream==BT_AVDTP_STREAMING)
+    /* A stream closes by its own command only while the signalling channel can carry it. */
+    const struct bt_l2cap_channel *s=channel(q,q->signal);
+    q->source_phase=q->source && s && s->state==BT_L2CAP_OPEN && (q->stream==BT_AVDTP_OPEN || q->stream==BT_AVDTP_STREAMING)
         ?SOURCE_CLOSE:SOURCE_RELEASE;
     return 1;
 }
