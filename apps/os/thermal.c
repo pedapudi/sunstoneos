@@ -52,6 +52,8 @@ static atomic_uint thermal_stop_authorized;
 static enum os_quiesce_result thermal_quiesce_step(struct os_quiesce *q)
 {
     if(os_quiesce_result(q)==OS_QUIESCE_DONE)return OS_QUIESCE_DONE;
+    /* After a fault the driver has left its block in reset (a733_thermal.c contain) and the task has ended. */
+    if(os_quiesce_recorded(q))return OS_QUIESCE_FAULT;
     if(!os_quiesce_drained_before(OS_QUIESCE_THERMAL)){
         (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_SITE(THERMAL),0x701,SUNSTONE_CRUMB_HERE());
         return OS_QUIESCE_FAULT;
@@ -439,11 +441,7 @@ static int step(void)
     /* A driver fault retained the clock token, which is what owner() then sees; the driver's own fault site names the
      * cause, and lost_liveness() would hide it behind the registry's flag. */
     if(!owner()&&!thermal.retaining){thermal.critical_word=thermal.driver.fault?0:lost_liveness();cancel();thermal.retaining=1;}
-    if(thermal.retaining){
-        (void)mask();
-        if(thermal.retaining==1&&a733_clock_retain(&providers.shared.clocks,&thermal.token)!=A733_CLOCK_BUSY)thermal.retaining=2;
-        return -1;
-    }
+    if(thermal.retaining){(void)mask();return -1;}
     if(!thermal.active){
         enum a733_thermal_result r=a733_thermal_poll(&thermal.driver);
         uint64_t t;
@@ -538,24 +536,32 @@ static void thermal_stop_step(void)
     if(result!=A733_THERMAL_STOPPED||!live()){cancel();return;}
     sunstone_crumb(SUNSTONE_CRUMB_THERMAL_DONE,0);os_quiesce_complete(&thermal_quiesce);
 }
+/* The task's end after a fault. Retaining the token tells the clock registry that there is no temperature reading
+ * (a733_clock_rise), on which the CPU clocks return to their boot points (apps/os/cpu.c returning_to_boot). This task
+ * is the CPU clock owner's only caller, so it steps that owner until the return is done; then nothing is left to do. */
+static void end(void)
+{
+    while(a733_clock_retain(&providers.shared.clocks,&thermal.token)==A733_CLOCK_BUSY)vTaskDelay(1);
+    while(os_cpu_clock_busy()&&os_cpu_clock_step(&thermal.policy)>0)vTaskDelay(1);
+    for(;;)vTaskSuspend(NULL);
+}
 void os_thermal_task(void *unused)
 {
     (void)unused;
-    if(!sunstone_deadline_register()){(void)fault();vTaskSuspend(NULL);return;}
+    if(!sunstone_deadline_register()){(void)fault();end();}
     os_thermal_wake_record.begin_us=a733_smp_counter()/24;
     for(;;){
         if(atomic_load_explicit(&thermal_stop_authorized,memory_order_acquire)&&os_quiesce_result(&thermal_quiesce)!=OS_QUIESCE_FAULT){
             thermal_stop_step();
             if(os_quiesce_result(&thermal_quiesce)==OS_QUIESCE_DONE)for(;;)vTaskSuspend(NULL);
         }else if(step()==1)BOARD_PROGRESS(OS_TASK_THERMAL);
-        /* A retained token needs no further device or scheduler activity. */
-        if(thermal.retaining==2){vTaskSuspend(NULL);return;}
+        if(thermal.retaining)end();
         int result=sunstone_deadline_wait_until(idle_deadline());
         os_thermal_wake_record.last_us=a733_smp_counter()/24;
         ++os_thermal_wake_record.waits;
         if(result==SUNSTONE_DEADLINE_NOTIFIED)++os_thermal_wake_record.notifications;
         else if(result==SUNSTONE_DEADLINE_EXPIRED)++os_thermal_wake_record.deadlines;
-        else {++os_thermal_wake_record.errors;(void)fault();vTaskSuspend(NULL);return;}
+        else {++os_thermal_wake_record.errors;(void)fault();end();}
     }
 }
 /* A lower CPU-only CRITICAL trip for a test image that exercises the stop without real heat: a build definition in

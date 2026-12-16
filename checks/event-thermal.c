@@ -54,6 +54,16 @@ static void test(void *unused)
     assert(host_task_create("thermal",runner,NULL,3));
     if(!strcmp(scenario,"irq"))host_irq_at(phase+12345,interrupt,NULL);
     wait_until(phase+1000000);
+    if(!strcmp(scenario,"fault")){
+        /* A read that faults the driver ends the sensor's service, not the CPU clocks' return to their boot points: this
+         * task is their owner's only caller. A later stop then waits for neither. */
+        const unsigned seen=reads;closing=3;read_fault=0x30077;
+        wait_until(phase+1100000);
+        assert(reads==seen&&!closing&&os_quiesce_recorded(&thermal_quiesce));
+        returning=1;assert(os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_FAULT);
+        printf("fault_reads=%u\n",reads);fflush(stdout);
+        return;
+    }
     const unsigned wakes=clocks-1;
     printf("idle_wakes=%u reads=%u phase_us=%llu\n",wakes,reads,(unsigned long long)phase);
     assert(progress>0);
@@ -93,7 +103,7 @@ static void test(void *unused)
 int main(int argc,char **argv)
 {
     assert(argc==3);scenario=argv[1];phase=strtoull(argv[2],NULL,10);
-    assert(!strcmp(scenario,"idle")||!strcmp(scenario,"irq"));
+    assert(!strcmp(scenario,"idle")||!strcmp(scenario,"irq")||!strcmp(scenario,"fault"));
     assert(os_quiesce_register(&thermal_quiesce));
     host_rtos_run(test,NULL,2,2000000);return 0;
 }

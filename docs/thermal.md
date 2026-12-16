@@ -223,23 +223,26 @@ sensor has a valid reading and the level is NORMAL, lowers raised clusters to
 connects the two yet. Any physical CPU PLL or voltage increase still requires
 this policy to run on a qualified controller first.
 
-## Faults retain the controller
+## A fault ends the sensor's service
 
-All operations have bounded work and absolute deadlines. A failed or uncertain
-access retains ownership and, when held, the common register mutex. If registry
-retention is busy, later calls retry only metadata. No failed operation publishes
-a partial sample or successful initialization. Terminal calls perform no MMIO.
+All operations have bounded work and absolute deadlines. After a failed or
+uncertain access the driver puts the THS in reset and gates its bus clock
+(`contain` in `drivers/thermal/a733_thermal.c`), returns its clock lease and
+performs no further register access. No failed operation publishes a partial
+sample or a successful initialization.
+
+The OS then runs on without temperature readings. The clock registry refuses
+every clock rise (`a733_clock_rise`), the NPU is cancelled, and the CPU clocks
+return to their boot points (`returning_to_boot` in `apps/os/cpu.c`), because
+nothing could lower them when the die gets hot. The thermal task carries out that
+return before it ends. The service starts again only with the OS.
 
 Clock-token validation runs again after acquiring the common register mutex,
-because ownership can fail while a task waits. A failed token prevents controller
-access and retains the mutex. Transient registry contention releases the mutex
-without accessing the controller and permits another attempt within the deadline.
+because ownership can fail while a task waits. Transient registry contention
+releases the mutex without accessing the controller and permits another attempt
+within the deadline.
 
-Successful initialization keeps all leases and clocks live. The driver provides
-no release or power-down API. The finite application supplies deferred interrupt
-servicing; physical interrupt delivery remains unqualified. Sleep and physical
-accuracy qualification remain outstanding. The policy acts on readings that
-are not yet physically qualified.
+The policy acts on readings whose physical accuracy is not yet qualified.
 
 ## References and focused validation
 

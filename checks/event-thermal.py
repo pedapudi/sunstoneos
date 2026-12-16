@@ -31,7 +31,7 @@ def run(exe,scenario,phase):
     return values
 
 exe=build('candidate');cases=[]
-for scenario,phase in [('idle',0),('idle',123),('irq',123)]:
+for scenario,phase in [('idle',0),('idle',123),('irq',123),('fault',0)]:
     cases.append(dict(scenario=scenario,**run(exe,scenario,phase)))
 baseline=[]
 if a.baseline_source:

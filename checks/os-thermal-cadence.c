@@ -39,9 +39,12 @@ int os_stop_requested(void){return 0;}
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller){(void)site;(void)value;(void)caller;return 0;}
 unsigned os_application_activity_generation(void){return 7;}
 void os_application_wake_main(void){}
-static unsigned clock_busy;
-int os_cpu_clock_step(const struct a733_thermal_policy *p){(void)p;++clocks;return 1;}
-int os_cpu_clock_busy(void){return (int)clock_busy;}
+/* The CPU clocks' return to their boot points takes `closing` steps once the thermal token is retained (event-thermal.c). */
+static unsigned clock_busy,closing;
+int os_cpu_clock_step(const struct a733_thermal_policy *p)
+{(void)p;++clocks;if(closing&&atomic_load_explicit(&providers.shared.clocks.no_temperature,memory_order_acquire))--closing;return 1;}
+int os_cpu_clock_busy(void)
+{return clock_busy||(closing&&atomic_load_explicit(&providers.shared.clocks.no_temperature,memory_order_acquire));}
 /* The NPU admission window that the step publishes; this model checks the CPU path only. */
 void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now,enum os_npu_stop_issuer issuer)
 {(void)allow;(void)stop;(void)until;(void)now;(void)issuer;}
@@ -52,7 +55,8 @@ int gicv3_spi_mask(const struct gicv3_spi *irq){(void)irq;return 1;}
 int gicv3_spi_rearm(const struct gicv3_spi *irq){(void)irq;return rearm_ok;}
 /* The registry latches its fault flag when a driver retains its token, as drivers/clock/a733_clock_leases.c does. */
 enum a733_clock_result a733_clock_retain(struct a733_clock_leases *c,const struct a733_clock_token *t)
-{(void)c;(void)t;atomic_store_explicit(&providers.shared.clocks.failed,1,memory_order_release);return A733_CLOCK_OK;}
+{(void)c;(void)t;atomic_store_explicit(&providers.shared.clocks.failed,1,memory_order_release);
+ atomic_store_explicit(&providers.shared.clocks.no_temperature,1,memory_order_release);return A733_CLOCK_OK;}
 enum a733_thermal_result cadence_poll(struct a733_thermal *d)
 {(void)d;return poll_ready?A733_THERMAL_READY:A733_THERMAL_PENDING;}
 enum a733_thermal_result cadence_read(struct a733_thermal *d,uint64_t deadline,struct a733_thermal_sample *s)

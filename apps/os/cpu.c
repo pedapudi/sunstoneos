@@ -215,13 +215,19 @@ static void publish(void)
     os_cpu_obs_publish();
 #endif
 }
+/* The clocks return to their boot points at a stop, and when the thermal service has faulted: without a temperature
+ * reading nothing could lower them when the die gets hot (the other half of a733_clock_rise's rule). */
+static int returning_to_boot(void)
+{
+    return os_stop_requested()||atomic_load_explicit(&providers.shared.clocks.no_temperature,memory_order_acquire);
+}
 /* The thermal task retries clock and performance-mode work in one millisecond. Once both
- * owners are idle it sleeps until a notification or its next sensor reading. A stop keeps
+ * owners are idle it sleeps until a notification or its next sensor reading. A return to the boot points keeps
  * the retry until the close is done; after that, or after a fault, nothing is left to retry. */
 int os_cpu_clock_busy(void)
 {
     if(os_quiesce_recorded(&clock_quiesce))return 0;
-    if(os_stop_requested())return !os_cpu_return_clock_done();
+    if(returning_to_boot())return !os_cpu_return_clock_done();
     return (owner.phase!=FOLLOW||owner.driver.state!=0||owner.driver.cooling_work||(owner.perf&&os_perf_busy()));
 }
 /* EL0-safe: the recognizer waits for this before each timed run. */
@@ -241,15 +247,15 @@ static int refused(uint32_t site,const void *here,uint32_t status)
     return -1;
 }
 #define REFUSED(status) refused(SUNSTONE_CRUMB_FAIL_SITE(CPU_CLOCK),SUNSTONE_CRUMB_HERE(),(uint32_t)(status))
-/* The stop's close, after each driver burst that is not PENDING. A transition in flight when the stop came ends as it
- * ends (closing lets it lower but not raise); each step of the close must complete. Steps start once the supervisor
- * requests this owner's quiesce class, after the device owners. */
+/* The close, after each driver burst that is not PENDING. A transition in flight when it was asked for ends as it
+ * ends (closing lets it lower but not raise); each step of the close must complete. In a stop the steps start once the
+ * supervisor requests this owner's quiesce class, after the device owners; after a thermal fault they start at once. */
 static int close_clocks(struct a733_cpu_clock *c,enum a733_cpu_clock_status r)
 {
     if(close_started&&r!=A733_CPU_CLOCK_COMPLETE)return REFUSED(r);
     if(r==A733_CPU_CLOCK_COMPLETE&&!c->inspect_only&&!c->settling)++owner.count;
     close_started=0;
-    if(!os_quiesce_requested(&clock_quiesce))return 1;
+    if(!os_quiesce_requested(&clock_quiesce)&&os_stop_requested())return 1;
     enum a733_cpu_clock_status s=a733_cpu_clock_close(c,later(REQUEST_US));
     if(s==A733_CPU_CLOCK_PENDING){
         close_started=1;++close_steps;return_clock_progress(c->settling?6u:2u);return 1;
@@ -269,12 +275,12 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
     struct a733_cpu_clock *c=&owner.driver;
     if(atomic_load_explicit(&return_done,memory_order_acquire))return 1;
     if(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_FAULT||os_quiesce_recorded(&clock_quiesce))return -1;
-    /* A stop may come in any phase, including before the raises finish: an application need not wait for
+    /* A stop or a thermal fault may come in any phase, including before the raises finish: an application need not wait for
      * ss_clock_ready(). From then on the driver is closing, so the owner starts no inspection or request, the driver
      * no thermal transition, and a transition in flight finishes without raising. The close then lowers every
      * domain that is above its boot point and settles each rail to the voltage its cluster's rate needs
      * (a733_cpu_clock_close): both rails end at 800 mV, the CPU-B rate at boot0's 1014 MHz. */
-    const int stopping=os_stop_requested();
+    const int stopping=returning_to_boot();
     if(owner.phase==START){
         SS_STACK_TABLE(a733_cpu_clock_ops.now, clock_ops, now);
         SS_STACK_TABLE(a733_cpu_clock_ops.read, clock_ops, read);

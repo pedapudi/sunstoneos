@@ -221,7 +221,8 @@ for mode, name in enumerate(('both-clusters-big-little-dsu-then-follow-without-p
                                'retained-request-not-ready', 'perf-service-failure-recorded',
                                'close-settles-rails-left-by-expired-raises', 'close-fails-on-an-expired-settle',
                                'close-lowers-cpu-b-then-settles', 'stop-in-start-closes-without-inspecting',
-                               'late-inspection-completes', 'unanswered-inspection-recorded')):
+                               'late-inspection-completes', 'unanswered-inspection-recorded',
+                               'thermal-fault-returns-to-boot-points')):
     cpu = harness_machine()
     cpu.mem_map(0x41000000, 0x400000)
     cpu.mem_map(0x200000, 0x10000)

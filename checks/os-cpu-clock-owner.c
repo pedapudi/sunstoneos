@@ -102,7 +102,7 @@ enum a733_cpu_clock_status model_request(struct a733_cpu_clock *c,enum a733_cpu_
  * first settle expires instead. */
 enum a733_cpu_clock_status model_close(struct a733_cpu_clock *c,uint64_t end)
 {
-    check(returning&&c->closing&&!pending&&end>time_us,30);
+    check((returning||selected==10)&&c->closing&&!pending&&end>time_us,30);
     if(c->applied_mhz[A733_CPU_BIG]>A733_CPU_CLOCK_THROTTLE_MHZ){
         c->settling=0;c->cluster=A733_CPU_BIG;c->applied_mhz[A733_CPU_BIG]=A733_CPU_CLOCK_THROTTLE_MHZ;++lowered;
         pending=1;return A733_CPU_CLOCK_PENDING;
@@ -143,6 +143,17 @@ void os_cpu_owner_check(unsigned mode)
     check(os_cpu_clock_step(&thermal_policy)==1&&inspections==2&&!requests,7);
     if(mode==1){check(os_cpu_clock_ready(),8);goto done;}
     if(mode==8)check(!fail_notes,53); /* A late answer within the window is no fault: both inspections completed. */
+    if(mode==10){
+        /* The thermal service faults with CPU-B at 2002 MHz and no stop: nothing can lower the clocks for heat any more, so
+         * they return to the boot points at once. A later stop finds that done. */
+        owner.driver.rail_uv[0]=800000;owner.driver.rail_uv[1]=1050000;owner.driver.applied_mhz[A733_CPU_BIG]=2002;
+        atomic_store_explicit(&providers.shared.clocks.no_temperature,1,memory_order_release);
+        for(unsigned steps=0;os_cpu_clock_busy();)check(os_cpu_clock_step(&thermal_policy)==1&&++steps<8,60);
+        check(lowered==1&&settles==1&&settled[0]==A733_CPU_BIG&&!requests&&!fail_notes,61);
+        check(owner.driver.applied_mhz[A733_CPU_BIG]==A733_CPU_CLOCK_THROTTLE_MHZ&&owner.driver.rail_uv[1]==800000,62);
+        returning=1;check(clock_quiesce_step(&clock_quiesce)==OS_QUIESCE_DONE,63);
+        goto done;
+    }
     if(mode>=4&&mode<8){
         /* Entry 1796799500515299089-6fc4aca4 on 3-3: both raises expired after their voltage writes, so the return found
          * CPU-L at 494 MHz with DCDC5 at 1000 mV and CPU-B at 1014 MHz with DCDC3 at 1050 mV, and no clock changed. Mode
