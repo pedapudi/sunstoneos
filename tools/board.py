@@ -2357,7 +2357,7 @@ def run_image(args, backend=Live, guard=None):
             credential[:] = bytes(len(credential))
     if owner is not None and 'boot_once' in owner.record:
         result.setdefault('boot_once', owner.record['boot_once'])  # the words written and read before a refusal or a no-return
-    return finish_result(result, evidence, started, stage)
+    return finish_result(result, evidence, started, stage, owner)
 
 
 def rails_step(owner, helper_only):

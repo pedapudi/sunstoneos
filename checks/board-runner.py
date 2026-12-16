@@ -1584,6 +1584,7 @@ def upload_verify_cases(out):
     with patch.object(board,'DIGEST_CALL_SECONDS',0.01):
         result,model,owner=lifecycle(out/'digest-normal','normal',verify='digest',uploads=plan_files(out/'digest-normal-files'))
     assert result['outcome']=='returned',result
+    assert owner.unsynced_readbacks==[],'a finished run leaves its evidence unsynced'
     record=result['upload_verify']
     assert record['mode']=='digest' and record['digest_bytes']==80241 and record['helper_sha256']==images.hashlib.sha256(Model.helper).hexdigest()
     batches=record['batches']
