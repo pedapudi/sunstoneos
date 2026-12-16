@@ -99,7 +99,12 @@ It rechecks the other CC pin and
 measures low VBUS before requesting the GPIO task to enable the switch.
 
 VBUS must rise within 275 ms. The provider reads STATUS0 every 5 ms until VBUSOK
-rises; each read renews the progress lease. The provider then clears the interrupt registers
+rises; each read renews the progress lease. If VBUS does not rise in that time, or the
+sink leaves before it does, the provider turns the switch off, waits up to 650 ms
+for VBUS to fall, resets the FUSB302 and looks for a sink again. No token names the
+attachment before VBUS is up, so the USB host does not see the failed attempt. The
+OS logs the first one. The GPIO task's own limit is 10 ms later, and ends the
+port for good if the provider has not acted. After VBUSOK the provider clears the interrupt registers
 and unmasks only the VBUSOK, comparator-change and overcurrent/temperature
 interrupts. Status reads do not clear them, so INT_N on PL9 stays low after any
 such change, and a low INT_N ends the attachment. Each attached poll samples
@@ -149,7 +154,8 @@ After successful GPIO shutdown, the I2C task attempts a bounded low-VBUS
 observation if its bus remains usable. A retained bus prevents that observation,
 so discharge remains uncertain even if the GPIO task confirmed PL8 low. Every
 clock, rail, pin, PMIC request and bus reservation remains held. There is no
-resource release, automatic reattachment or reset retry in this profile.
+resource release, automatic reattachment or reset retry in this profile once
+the port has been attached.
 
 ## Bounded PD and DisplayPort profile
 

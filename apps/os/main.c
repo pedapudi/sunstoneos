@@ -19,6 +19,7 @@ extern void os_usb_failure_checkpoint(unsigned);
 #endif
 #include "host_irq.h"
 #include "sunstone_crumb.h"
+#include "sunstone_log.h"
 #include "stop_note.h"
 #include "fail_record.h"
 #include "sunstone_task_stack.h"
@@ -222,6 +223,9 @@ static void typec(void *unused)
             started=1;
         }
         if(started)(void)a733_typec_poll(&board.typec.provider);
+        /* The first time only: a device that never takes VBUS is tried about twice a second. */
+        static unsigned told;
+        if(!told&&board.typec.provider.dropped[5]){told=1;os_log_milestone("USB-C power did not rise, retrying");}
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
         if(board.typec.provider.state==A733_TYPEC_LOOK&&(board.typec.provider.wait_irq||board.typec.provider.dropped[0]||
            board.typec.provider.dropped[1]||board.typec.provider.dropped[2]||board.typec.provider.dropped[3]||board.typec.provider.dropped[4]))os_usb_failure_checkpoint(2);

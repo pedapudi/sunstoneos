@@ -121,6 +121,10 @@ static int setting(struct a733_typec *s,unsigned reg,unsigned value,unsigned mas
  * explicitly disables both CC measurement selectors as the data sheet requires. */
 static void drop(struct a733_typec *s,unsigned why)
 {if(s->dropped[why]<255)++s->dropped[why];s->state=A733_TYPEC_LOOK;s->step=0;}
+/* VBUS did not come up, or the sink left before it did. No token names this attachment yet, so the port turns off and
+ * starts again instead of failing. */
+static void reoff(struct a733_typec *s)
+{drop(s,5);s->state=A733_TYPEC_REOFF;s->substep=0;s->candidate_since=s->now;}
 static void measure(struct a733_typec *s,unsigned sw,unsigned word,enum a733_typec_state next)
 {s->measure_switch=(uint8_t)sw;s->measure_word=(uint8_t)word;s->measuring=0;s->substep=0;s->after_measure=next;s->state=A733_TYPEC_MEASURE;}
 static int measured(struct a733_typec *s)
@@ -316,22 +320,25 @@ static int step(struct a733_typec *s)
     case A733_TYPEC_ENABLE:
         /* Publish the watchdog limit before the separate task can raise PL8. */
         if(!s->step){
-            uint64_t progress;
-            if(!a733_deadline_after(s->now,RISE_US,&s->until)||!a733_deadline_after(s->now,A733_TYPEC_FRESH_US,&progress))return -1;
-            atomic_store_explicit(&s->power_until,s->until,memory_order_release);
+            uint64_t progress,power;
+            if(!a733_deadline_after(s->now,RISE_US,&s->until)||!a733_deadline_after(s->now,A733_TYPEC_FRESH_US,&progress)||
+               !a733_deadline_after(s->until,A733_TYPEC_FRESH_US,&power))return -1;
+            /* The power task's lease outlasts the rise limit by one lease: this task turns a port that did not come up
+             * off at the limit, and the power task does so, for good, when this task does not. */
+            atomic_store_explicit(&s->power_until,power,memory_order_release);
             atomic_store_explicit(&s->progress_until,progress,memory_order_release);s->step=1;
         }
         r=output(s,1);
         if(r==1){s->state=A733_TYPEC_RISE;s->step=0;}
         return r<0?-1:0;
     case A733_TYPEC_RISE:
-        if(s->now>=s->until)return -1;
+        if(s->now>=s->until&&!s->transaction){reoff(s);return 0;}
         if(s->step==0){
             /* Each read renews progress_until, so the reads come at REFRESH_US, inside the power task's FRESH_US
              * lease, until VBUSOK or the rise limit. */
             r=io(s,0x40,1,0);
             if(r==1){
-                if(s->value&COMP)return -1;
+                if(s->value&COMP){reoff(s);return 0;}
                 if(s->value&VBUSOK)++s->step;
                 else s->wait_until=s->now+A733_TYPEC_REFRESH_US<s->until?s->now+A733_TYPEC_REFRESH_US:s->until;
             }
@@ -362,6 +369,15 @@ static int step(struct a733_typec *s)
         if(!s->measure_result&&!(s->status&VBUSOK)){s->state=A733_TYPEC_OFF_RETAINED;return 0;}
         if(s->now>=s->shutdown_deadline){s->state=A733_TYPEC_UNCERTAIN;return -1;}
         measure(s,0,0x40,A733_TYPEC_DISCHARGE);return 0;
+    case A733_TYPEC_REOFF:
+        if(!s->step){
+            r=output(s,0);if(r==1){s->step=1;measure(s,0,0x40,A733_TYPEC_REOFF);}
+            return r<0?-1:0;
+        }
+        /* The chip's software reset and SETUP undo whatever RISE had programmed. */
+        if(!s->measure_result&&!(s->status&VBUSOK)){s->step=0;s->state=A733_TYPEC_RESET;return 0;}
+        if(s->now-s->candidate_since>=FALL_US)return -1;
+        measure(s,0,0x40,A733_TYPEC_REOFF);s->wait_until=s->now+A733_TYPEC_REFRESH_US;return 0;
     case A733_TYPEC_OFF_RETAINED:case A733_TYPEC_UNCERTAIN:s->wait_until=UINT64_MAX;return 0;
     default:return -1;
     }

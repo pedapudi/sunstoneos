@@ -59,7 +59,8 @@ enum a733_typec_state {
     A733_TYPEC_RESET,A733_TYPEC_SETUP,A733_TYPEC_LOOK,A733_TYPEC_MEASURE,
     A733_TYPEC_CLASSIFY,A733_TYPEC_DEBOUNCE,A733_TYPEC_SAFE0,A733_TYPEC_ENABLE,
     A733_TYPEC_RISE,A733_TYPEC_MONITOR,A733_TYPEC_SHUTDOWN,
-    A733_TYPEC_DISCHARGE,A733_TYPEC_OFF_RETAINED,A733_TYPEC_UNCERTAIN
+    A733_TYPEC_DISCHARGE,A733_TYPEC_OFF_RETAINED,A733_TYPEC_UNCERTAIN,
+    A733_TYPEC_REOFF /* VBUS did not come up: off and discharged before the port starts again. */
 };
 /* Private platform-lifetime storage. Only the provider task touches service
  * fields. snapshot/validate use immutable fields, an atomic revocation flag and
@@ -83,8 +84,8 @@ struct a733_typec {
         debug_accessory, /* The candidate shows Rd on both CC lines (see CLASSIFY in a733_typec.c). */
         /* Toggle results abandoned at each check, saturating at 255: CLASSIFY found no candidate; at either measurement in
          * DEBOUNCE the candidate line read open; I_COMP_CHNG latched during DEBOUNCE; the other line changed; in SAFE0
-         * the attached line read open before VBUS was applied. */
-        dropped[5],
+         * the attached line read open before VBUS was applied; in RISE VBUS did not come up or the sink left. */
+        dropped[6],
         enabled,prepared,bus_failed,shutdown_attempted;
     uint8_t value,status,measure_switch,measure_word;
     uint8_t device_id; /* The Device ID register as read in the ID state; 0 before. */

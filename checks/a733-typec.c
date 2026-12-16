@@ -27,7 +27,7 @@ volatile uint64_t ullCriticalNesting;
 uint64_t typec_test_time=100;
 volatile unsigned typec_block_only;
 volatile unsigned typec_fault_case,typec_mmio_count,typec_translation_count,typec_checkpoint_id;
-volatile unsigned typec_wire_fault,typec_partner_cc=1,typec_external_vbus,typec_delay_stop;
+volatile unsigned typec_wire_fault,typec_partner_cc=1,typec_external_vbus,typec_vbus_stuck,typec_delay_stop;
 volatile uint64_t typec_monitor_request;
 volatile unsigned typec_steady_polls,typec_steady_reads,typec_steady_mmio,typec_wait_mutant;
 volatile unsigned typec_provider_wakes,typec_power_wakes,typec_notified[4];
@@ -202,6 +202,14 @@ unsigned typec_native_check(void)
             assert(port.provider.state==A733_TYPEC_LOOK&&!port.provider.revoked&&atomic_load(&port.output_state)==1);
             typec_partner_cc=1;
         }
+        if(typec_vbus_stuck&&port.provider.dropped[5]){
+            /* VBUS did not come up: the port is off, not failed, and looks for the sink again once VBUS is low. */
+            assert(port.provider.state==A733_TYPEC_REOFF&&!atomic_load(&port.provider.revoked));
+            typec_vbus_stuck=0;if(typec_fault_case==17)typec_external_vbus=1;
+        }
+        /* VBUS stays high: go to the discharge limit instead of repeating the measurement until then. */
+        if(typec_fault_case==17&&port.provider.state==A733_TYPEC_REOFF&&port.provider.measure_result&&
+           typec_test_time<port.provider.candidate_since+649900)typec_test_time=port.provider.candidate_since+649900;
         if(port.provider.state==A733_TYPEC_ENABLE&&atomic_load(&port.command)==2&&atomic_load(&port.output_state)!=2){
             typec_checkpoint(20);if(typec_stop_case)return stop_check();
         }
@@ -246,9 +254,16 @@ unsigned typec_native_check(void)
             if(typec_fault_case==2)typec_external_vbus=1;
             /* The sink leaves after debounce, before VBUS: the port is unattached again, not failed. It returns below. */
             if(typec_fault_case==11)typec_partner_cc=0;
+            if(typec_fault_case==16||typec_fault_case==17)typec_vbus_stuck=1;
         }
         if(port.provider.state==A733_TYPEC_MONITOR&&port.provider.step==0&&!port.provider.transaction){
             typec_monitor_request=typec_test_time+25;typec_delay_stop=1;
+        }
+        if(typec_fault_case>=16){
+            /* Both owners sleep to the earlier of their waits, so the rise limit costs its reads alone. */
+            const uint64_t power=a733_typec_native_power_next(&port,typec_test_time);
+            const uint64_t until=port.provider.wait_until<power?port.provider.wait_until:power;
+            if(until!=UINT64_MAX&&until>typec_test_time+25)typec_test_time=until-25;
         }
         int r=service(1);
         if(typec_fault_case==2&&atomic_load(&port.provider.revoked)){
@@ -256,12 +271,17 @@ unsigned typec_native_check(void)
             for(unsigned k=0;k<1000&&port.provider.state!=A733_TYPEC_OFF_RETAINED&&port.provider.state!=A733_TYPEC_UNCERTAIN;k++)service(1);
             assert(atomic_load(&port.output_state)==1);return 0;
         }
+        if(typec_fault_case==17&&atomic_load(&port.provider.revoked)){
+            /* Something else drives VBUS: the port fails, with its own switch off. */
+            assert(port.provider.dropped[5]==1&&atomic_load(&port.output_state)==1);return 0;
+        }
         assert(r>=0);
         if(r==1){assert(a733_typec_snapshot(&port.provider,&token,typec_test_time+1000)==1);}
     }
     assert(token.provider==(uintptr_t)&port.provider&&token.polarity==(typec_fault_case==1?2u:1u));
     assert(port.provider.dropped[4]==(typec_fault_case==11)&&!port.provider.fault_record);
     assert(port.provider.dropped[1]==(typec_fault_case==12));
+    assert(port.provider.dropped[5]==(typec_fault_case==16));
     assert(token.observed_us==typec_monitor_request&&typec_test_time-token.observed_us>=250);
     assert(a733_typec_validate(&port.provider,&token,typec_test_time+1000)==1);
     assert(typec_translation_count>=8&&port.supplies[0].programmed_uv==3300000&&port.supplies[1].programmed_uv==3300000);

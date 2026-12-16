@@ -21,7 +21,7 @@ parser.add_argument('--steady-max-reads',type=int,default=21,help='STATUS0 reads
 # Attached monitoring refreshes status every A733_TYPEC_REFRESH_US (5 ms): 20 timed wakes of each owner in 100 ms,
 # one more for the phase of the first. An empty port waits for the toggle interrupt alone: no timed wake.
 parser.add_argument('--steady-max-wakes',type=int,default=21,help='timed wakes of each owner allowed in 100 ms of attached monitoring')
-parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,16),default=list(range(1,16)),
+parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,18),default=list(range(1,18)),
                     help='Fault continuations after nominal checkpoint setup; select failed or unexecuted cases')
 args=parser.parse_args();repo=args.repository.resolve();out=args.output.resolve()
 if args.resume:args.mode='execute'
@@ -133,7 +133,8 @@ if args.resume:
 
 def status():
  f=state['fusb'];sw=f.get(2,0);mdac=f.get(4,0);partner=variable('typec_partner_cc')
- on=bool(state['gpio']&256) or bool(variable('typec_external_vbus'))
+ # typec_vbus_stuck: the switch is enabled and VBUS stays low.
+ on=(bool(state['gpio']&256) and not variable('typec_vbus_stuck')) or bool(variable('typec_external_vbus'))
  if mdac&0x40:voltage=5000 if on else 0;threshold=((mdac&63)+1)*420
  else:
   selected=1 if sw&4 else 2 if sw&8 else 0
@@ -391,7 +392,8 @@ legacy_cases=[] if args.stop_only else [(1,1,'attach-cc2-detach'),(2,2,'external
  (9,1,'empty-port-idle-100ms'),(9,1,'empty-port-idle-100ms-poll-mutant'),(10,1,'attach-debug-accessory-rd-rd-detach'),
  (11,2,'sink-leaves-before-vbus-then-returns'),(12,1,'contact-opens-at-debounce-entry'),
  (3,3,'retained-i2c-device-holds-sda'),(13,4,'prepare-sda-held-for-good'),(14,4,'prepare-sda-held-three-pulses'),
- (15,4,'prepare-status1-stopped-mid-read')]
+ (15,4,'prepare-status1-stopped-mid-read'),
+ (16,2,'vbus-stays-low-then-attaches'),(17,2,'vbus-stays-low-then-never-discharges')]
 # The SDA holds each case starts with (lcr_state above).
 sda_holds={'retained-i2c-device-holds-sda':3,'prepare-sda-held-for-good':-1,'prepare-sda-held-three-pulses':3}
 for fault,point,name in legacy_cases:
@@ -419,6 +421,11 @@ for fault,point,name in legacy_cases:
   assert state['fusb_sda_hold']==0 and lcr_state()==0x30
   assert lcr.count(4)==(3 if name=='retained-i2c-device-holds-sda' else 0),lcr
  if fault==14:assert state['fusb_sda_hold']==0
+ if fault in (16,17):
+  # PL8 goes low at the 275 ms rise limit, within one 5 ms read and one command of it, and high again only once off.
+  switched=[(bool(v&256),t) for kind,a,v,t in state['events'][event_start:] if kind=='mmio' and a==0x07025010]
+  assert switched[0][0] and not switched[1][0] and 275000<=switched[1][1]-switched[0][1]<=285000,switched
+  assert any(on for on,t in switched[2:])==(fault==16),switched
  if fault==15:assert not state['fusb_shift'] and lcr_state()==0x30
  if fault in (8,9):
   waits={'polls':variable('typec_steady_polls'),'status_reads':variable('typec_steady_reads'),'mmio':variable('typec_steady_mmio'),

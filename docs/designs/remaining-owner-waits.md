@@ -139,6 +139,7 @@ The provider waits as follows:
 | MEASURE | The 100 µs comparator settle. |
 | DEBOUNCE | The end of the 120 ms window; I_COMP_CHNG latches while masked, so one read then finds a change at any time in it. |
 | RISE | STATUS0 every 5 ms until VBUSOK, inside the 10 ms progress lease that each read renews. |
+| REOFF | VBUS low after a failed rise, measured every 5 ms for at most 650 ms. |
 | MONITOR | The next 5 ms status refresh, or INT_N. Consumers hold a 10 ms freshness lease. |
 | VBUS command pending | The GPIO task's answer, or the 5 ms command bound. |
 | PREPARE | 1 ms rechecks: clock, rail and PMIC requests publish no completion to this task. |
