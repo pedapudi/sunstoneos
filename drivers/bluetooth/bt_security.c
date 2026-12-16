@@ -301,7 +301,7 @@ int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
        !bt_acl_lower_disjoint(a,connections,conn_bytes)||!bt_acl_lower_disjoint(a,keys,key_bytes))return -1;
     memset(connections,0,conn_bytes);
     if(key_bytes)memset(keys,0,key_bytes);
-    *s=(struct bt_security){.self=s,.acl=a,.owner=task,.recovery=recovery,.policy=*policy,.deadline=policy->deadline,
+    *s=(struct bt_security){.self=s,.acl=a,.owner=task,.recovery=recovery,.policy=*policy,.bound=1,.deadline=policy->deadline,
         .connections=connections,.keys=keys,.key_count=count,
         .timeout_us=timeout,.firmware_generation=a->hci->transport.binding.firmware_generation,
         .uart_generation=a->hci->transport.binding.uart_generation,.now=a->hci->transport.now};
@@ -310,6 +310,33 @@ int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
     SS_STACK_TABLE(bt_acl_security_ops.prepare, operations, prepare);
     SS_STACK_TABLE(bt_acl_security_ops.event, operations, event);
     if(bt_acl_security_register(a,&operations,s)!=1)return fault(s);
+    return 1;
+}
+/* No link, request or reference may remain of the peer. */
+static int vacant(struct bt_security *s)
+{
+    if(!live(s)||s->stopping||!s->configured||s->pending||s->count||s->allocated||s->entered)return 0;
+    for(unsigned i=0;i<s->acl->link_count;++i)
+        if(s->acl->links[i].state!=BT_ACL_UNUSED||s->connections[i].attached||s->connections[i].references)return 0;
+    return 1;
+}
+int bt_security_unbind(struct bt_security *s)
+{
+    if(!live(s)||s->stopping||!s->bound)return -1;
+    if(!vacant(s))return 0;
+    memset(s->keys,0,s->key_count*sizeof(*s->keys));
+    memset(&s->policy,0,sizeof(s->policy));
+    s->bound=0;s->configured=0;s->configuration_stage=7;
+    return 1;
+}
+int bt_security_bind(struct bt_security *s,const struct bt_security_policy *policy)
+{
+    if(!vacant(s)||s->bound||!policy||!storage_disjoint(s,policy,sizeof(*policy))||
+       policy->minimum_level<2||policy->minimum_level>3||policy->allow_just_works>1||
+       policy->report_refusal>1||policy->page_scan>1||policy->pin[16]||policy->deadline<=s->now)return -1;
+    unsigned any=0;for(unsigned i=0;i<6;++i)any|=policy->peer[i];if(!any)return -1;
+    s->policy=*policy;s->deadline=policy->deadline;
+    s->bound=1;s->configured=0;s->configuration_stage=6;
     return 1;
 }
 int bt_security_import_bond(struct bt_security *s,const struct ss_classic_bond *record)
@@ -331,7 +358,7 @@ int bt_security_import_bond(struct bt_security *s,const struct ss_classic_bond *
 }
 int bt_security_attach(struct bt_security *s,uint64_t generation)
 {
-    if(!live(s)||s->stopping||!s->configured||connection(s,generation))return -1;
+    if(!live(s)||s->stopping||!s->configured||!s->bound||connection(s,generation))return -1;
     unsigned i=0;
     while(i<s->acl->link_count&&s->acl->links[i].generation!=generation)++i;
     if(i==s->acl->link_count)return -1;
@@ -396,6 +423,7 @@ int bt_security_service(struct bt_security *s,uint64_t deadline)
         /* Page scan last: Core 5.4 Vol 4 Part E 7.3.92 refuses the Secure
          * Connections write while the controller scans or pages. */
         case 6:if(!s->policy.page_scan){s->configured=1;return 1;}op=0x0c1a;byte=2;break;
+        case 7:if(s->bound){s->configured=1;return 1;}op=0x0c1a;byte=0;break;
         default:s->configured=1;return 1;
         }
         if(queue(s,op,&byte,n)!=1)return -1;

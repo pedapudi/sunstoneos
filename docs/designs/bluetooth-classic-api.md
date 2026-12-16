@@ -11,8 +11,11 @@ declares and supplies the shared event and payload storage it can consume.
 The Bluetooth service starts at the application's first Bluetooth call
 (`apps/os/bluetooth.c`). The application chooses Classic or LE. The radio
 owner's one H4 connection serves
-the selected host. The Classic security worker binds one peer for the
-controller lifetime. The separate audio-headset service was retired on
+the selected host. The Classic security worker binds one peer at a time.
+`ss_classic_disconnect` of an HFP gateway releases its peer: the connection
+ends, the key is erased and page scan stops, and after the final
+`DISCONNECTED` the application may connect or discover another peer. The other
+profiles serve one peer until the radio restarts. The separate audio-headset service was retired on
 2026-12-13: a headset is a Hands-Free peer of this interface's HFP gateway
 (`ss_classic_peer.hfp_features`, [HFP](../bluetooth-hfp.md)).
 

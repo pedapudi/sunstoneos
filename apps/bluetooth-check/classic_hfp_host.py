@@ -11,6 +11,7 @@ FIELDS = ('status', 'failure_detail', 'encrypted', 'bonded', 'connected', 'disco
           *(f'outage_status_{i}' for i in range(OUTAGES)), *(f'outage_ms_{i}' for i in range(OUTAGES)),
           'extra_outages', 'elapsed_us')
 WIDEBAND, VOICE = 1, 2    # SS_CLASSIC_HFP_WIDEBAND, SS_CLASSIC_HFP_VOICE_RECOGNITION
+ANOTHER = 0x80            # classic_hfp.c: a second headset after the first is released
 OUTAGE_ACCEPTED = 0x80000000   # classic_hfp.c: the gateway accepted the next connection
 # The ends after which the gateway waits for the peer instead of paging
 # (pages_after in apps/os/bluetooth-classic.c): the peer ended or refused the
@@ -31,11 +32,12 @@ def failures(result, rate=None):
     """rate: the sample rate the peer's codec gives (16000 for mSBC, 8000 for CVSD); None accepts either."""
     if result['status']:
         return [f"HFP fixture status {result['status']} with detail {result['failure_detail']}."]
-    reconnects = result['reconnects']
-    captures = 2 if result['features'] & VOICE else 1 + reconnects
+    rounds = 2 if result['reconnects'] == ANOTHER else 1
+    reconnects = 0 if rounds == 2 else result['reconnects']
+    captures = 2 if result['features'] & VOICE else rounds + reconnects
     # An unscripted outage the gateway recovered from is a pass; it adds a
     # connection when it ended one (extra_outages reports it).
-    expected = dict(encrypted=1, bonded=1, disconnected=1, captures=captures,
+    expected = dict(encrypted=rounds, bonded=rounds, disconnected=rounds, captures=captures,
                     outages=reconnects, samples=result['rate'] // 500 * 32)
     if result['features'] & VOICE:
         expected.update(voice_on=2)
@@ -43,8 +45,8 @@ def failures(result, rate=None):
                 for field, value in expected.items() if result[field] != value]
     if rate is not None and result['rate'] != rate:
         failures.append(f"Audio ran at {result['rate']} Hz, expected {rate} Hz.")
-    if result['connected'] < 1 + reconnects:
-        failures.append(f"connected was {result['connected']}, expected at least {1 + reconnects}.")
+    if result['connected'] < rounds + reconnects:
+        failures.append(f"connected was {result['connected']}, expected at least {rounds + reconnects}.")
     if result['restored'] < reconnects:
         failures.append(f"{result['restored']} reconnections reused the link key, expected {reconnects}.")
     for i in range(min(reconnects, result['outages'])):
@@ -58,7 +60,7 @@ def failures(result, rate=None):
     if result['features'] & VOICE and result['voice_off'] < 1:
         failures.append('The first activation did not end.')
     tones = [(result['mean_absolute'], result['tone_per_mille'])]
-    if result['features'] & VOICE:
+    if captures == 2:
         tones.append((result['first_mean_absolute'], result['first_tone_per_mille']))
     if not result['packets'] or any(mean < 16 or tone < 700 for mean, tone in tones):
         failures.append('Captured PCM does not match the peer tone.')

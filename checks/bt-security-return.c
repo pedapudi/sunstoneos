@@ -311,6 +311,25 @@ static void expire_pairing(struct fixture *f,struct bt_acl *a,struct bt_security
     assert(bt_acl_quiescent(a)==1 && bt_security_quiescent(s)==1);
 }
 
+/* Unbind turns page scan off and empties the key table; bind names another peer and turns it on again. Nothing else is sent. */
+static void another_peer(struct fixture *f,struct bt_acl *a,struct bt_security *s)
+{
+    page_scan_last(f,a,s);
+    struct ss_classic_bond record={.address={1,2,3,4,5,6},.key={0x41}};
+    assert(bt_security_import_bond(s,&record)==1 && s->keys[0].val[0]==0x41);
+    struct bt_security_policy next={.peer={6,5,4,3,2,1},.minimum_level=2,.deadline=s->deadline,.report_refusal=1,.page_scan=1};
+    assert(bt_security_bind(s,&next)==-1 && bt_security_unbind(s)==1 && !s->configured);
+    for(unsigned i=0;i<s->key_count;++i)for(unsigned j=0;j<16;++j)assert(!s->keys[i].val[j]);
+    assert(bt_security_bind(s,&next)==-1 && bt_security_unbind(s)==-1);
+    for(unsigned scan=0;scan<=2;scan+=2){
+        assert(bt_security_service(s,10000)==1 && s->pending);astep(a);
+        assert(f->hci.opcode==0x0c1a && f->tx[f->tn-1]==scan);cc(f,0x0c1a,1,1,0);astep(a);
+        assert(bt_security_service(s,10000)==1 && s->configured && !s->pending && !s->count);
+        if(!scan)assert(bt_security_bind(s,&next)==1 && !s->configured && !memcmp(s->policy.peer,next.peer,6));
+    }
+    assert(bt_security_bind(s,&next)==-1 && bt_security_import_bond(s,&record)==1);
+}
+
 int main(int argc,char **argv)
 {
     (void)incoming_regression_main;assert(argc==2);unsigned which=(unsigned)atoi(argv[1]);
@@ -356,6 +375,8 @@ int main(int argc,char **argv)
         expire_pairing(&f,&a,&s);
     }else if(which==17){
         page_scan_last(&f,&a,&s);
+    }else if(which==18){
+        another_peer(&f,&a,&s);
     }else if(which==5 || which==6){
         configured(&f,&a,&s);uint64_t gen=begin_connect_types(&f,&a,1,0x331e);
         assert(bt_security_attach(&s,gen)==1);

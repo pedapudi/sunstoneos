@@ -17,7 +17,11 @@ off for a few seconds; (b) it stays off past the gateway's first failed pages;
 and connects to the gateway itself. After (a) and (b) the gateway pages a
 silent loss (0x08) back; when the controller ended the link as it shut down
 (0x15), the unit connects itself, as a headset that comes back does. The
-board disconnects after the fourth capture."""
+board disconnects after the fourth capture.
+
+--another plays two headsets: when the board has released the first after its
+capture, the peer forgets the board, so that the board finds and pairs it as a
+headset it has never seen."""
 
 import argparse
 import fcntl
@@ -83,6 +87,7 @@ RECONNECT_SECONDS = SUPERVISION_SECONDS + BACKOFF_SECONDS + PAGE_SECONDS + 6 * M
 # this long before it connects, to see that the gateway does not page.
 AUDIO_HOLD_SECONDS, OFF_SECONDS, UNREACHABLE_SECONDS, RELEASED_SECONDS = 1, 3, 45, 10
 RECONNECTS = ('link-loss', 'unreachable', 'incoming')
+ANOTHER = 0x80  # apps/bluetooth-check/classic_hfp.c
 # The unit's own connection starts with a page, which can miss; like a
 # headset, it pages again. Each attempt ends by the controller's page timeout.
 # Board run 1797207260420015337-ada2d2a5 gave one attempt a method timeout,
@@ -760,8 +765,9 @@ class HandsFreePeer(ClassicPeer):
         # The gateway's hfp_features (apps/bluetooth-check/classic_hfp.c): wideband with --msbc, voice with --voice.
         gateway = (1 if self.msbc is not None else 0) | (2 if self.voice else 0)
         reconnects = len(RECONNECTS) if self.reconnect else 0
+        another = getattr(self.args, 'another', False)
         publish_input(self.args.input, self.fixture_uuid.bytes[::-1] +
-                      bytes([self.args.inquiry_periods, server, gateway, reconnects]))
+                      bytes([self.args.inquiry_periods, server, gateway, ANOTHER if another else reconnects]))
         self.wait(lambda: profile.channel is not None, 'hfp-rfcomm')
         if not self.bond_present(self.properties()):
             raise FixtureError('hfp-bond')
@@ -770,6 +776,16 @@ class HandsFreePeer(ClassicPeer):
         if not self.reconnect:
             self.connection(profile.channel)
             self.wait(lambda: profile.channel is None, 'hfp-rfcomm-close')
+            if another:
+                self.wait(lambda: not self.devices.get(self.device, {}).get('Connected'), 'hfp-released')
+                self.forget_bond()
+                self.device = self.created_bond = None
+                self.record['stage'] = 'forgotten'
+                self.wait(lambda: profile.channel is not None, 'hfp-another')
+                if not self.bond_present(self.properties()):
+                    raise FixtureError('hfp-another-bond')
+                self.connection(profile.channel)
+                self.wait(lambda: profile.channel is None, 'hfp-another-close')
         else:
             self.record['reconnections'] = []
             channel = self.connection(profile.channel, lambda: self.lose_link(profile, RECONNECTS[0], OFF_SECONDS))
@@ -796,9 +812,11 @@ def main():
                         help='the longest the board holds one activation\'s audio')
     parser.add_argument('--reconnect', action='store_true',
                         help='end the connection three ways after each capture and check that the gateway reconnects')
+    parser.add_argument('--another', action='store_true',
+                        help='after the board releases the connection, forget the board and pair again as another headset')
     args = parser.parse_args()
-    if args.reconnect and args.voice:
-        parser.error('--reconnect runs without --voice')
+    if (args.reconnect or args.another) and args.voice or args.reconnect and args.another:
+        parser.error('--reconnect, --another and --voice are separate runs')
     if args.replace_identified_fixture_bond and not args.identify_central_input:
         parser.error('--replace-identified-fixture-bond requires --identify-central-input')
     if args.seconds <= 0 or not 1 <= args.inquiry_periods <= 0x30:

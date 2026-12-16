@@ -148,7 +148,7 @@ int bt_classic_inquiry_pump(struct bt_classic_inquiry *q)
     q->state = BT_CLASSIC_INQUIRY_DONE;
     return 1;
 }
-void bt_classic_inquiry_stop(struct bt_classic_inquiry *q) { (void)q; assert(!"unexpected call"); }
+void bt_classic_inquiry_stop(struct bt_classic_inquiry *q) { assert(released()); q->stopping = 1; }
 int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline) { (void)budget; (void)deadline; return h == &controller ? 1 : -1; }
 const struct bt_h4_record *bt_hci_next(const struct bt_hci *h) { (void)h; return NULL; }
 int bt_hci_release(struct bt_hci *h, uint64_t serial) { (void)h; (void)serial; UNUSED_CALL(); }
@@ -185,6 +185,22 @@ int bt_security_init(struct bt_security *s, struct bt_acl *a, TaskHandle_t task,
                      const struct bt_security_policy *policy, uint64_t timeout, struct bt_conn *connections,
                      struct bt_keys_link_key *keys, unsigned count)
 { (void)s; (void)a; (void)task; (void)recovery; (void)policy; (void)timeout; (void)connections; (void)keys; (void)count; UNUSED_CALL(); }
+static unsigned unbinds, binds;
+int bt_security_unbind(struct bt_security *s)
+{
+    assert(s == &classic.security && s->bound && s->configured && !attached && slot.state == BT_ACL_UNUSED);
+    s->bound = s->configured = 0;
+    ++unbinds;
+    return 1;
+}
+int bt_security_bind(struct bt_security *s, const struct bt_security_policy *policy)
+{
+    assert(s == &classic.security && !s->bound && s->configured && policy->page_scan && policy->peer[5] == 2);
+    s->bound = 1;
+    s->configured = 0;
+    ++binds;
+    return 1;
+}
 int bt_security_stop(struct bt_security *s, uint64_t deadline) { (void)s; (void)deadline; UNUSED_CALL(); }
 int bt_spp_begin(struct bt_rfcomm *q, struct bt_rfcomm_registry *r, const struct bt_sdp *s, uint16_t mtu,
                  struct bt_rfcomm_rx_slot *receive, unsigned receive_count, struct bt_rfcomm_buffer *transmit,
@@ -200,6 +216,8 @@ int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by) { (void)data
 uint64_t bt_sdp_server_deadline(const struct bt_sdp_server *s, uint64_t until) { (void)s; assert(!"unexpected call"); return until; }
 uint64_t os_classic_audio_deadline(uint64_t until) { assert(!"unexpected call"); return until; }
 uint64_t os_classic_hfp_deadline(uint64_t until) { return until; }
+uint64_t os_classic_hfp_progress(void) { return recoveries; }
+uint64_t os_classic_audio_progress(void) { assert(!"unexpected call"); return 0; }
 
 /* Step the owner until it waits (the radio task steps again while its
  * progress stamp changes); return the number of steps that progressed. */
@@ -207,10 +225,13 @@ static unsigned settle(void)
 {
     unsigned steps = 0;
     for (;;) {
-        const enum state before = classic.state;
+        const uint64_t before = os_classic_progress();
         const int r = advance();
         assert(r >= 0);
-        if (r != 1 && classic.state == before) break;
+        if (before == os_classic_progress()) {
+            assert(r != 1); /* A step that did something without a change of the stamp would be the last. */
+            break;
+        }
         assert(++steps < 16);
     }
     return steps;
@@ -319,8 +340,10 @@ int main(void)
                                             .hfp_features = SS_CLASSIC_HFP_VOICE_RECOGNITION};
     classic.attempt_us = 60000000;
     classic.operation_by = controller.transport.now + classic.attempt_us;
-    classic.security.configured = 1;
+    classic.security.self = &classic.security;
+    classic.security.configured = classic.security.bound = 1;
     classic.state = SECURE_SETUP;
+    atomic_store(&classic.request, CONNECT_TAKEN);
 
     /* The first page fails: DISCONNECTED once, reconnecting, then the backoff. */
     settle();
@@ -383,15 +406,101 @@ int main(void)
     controller.transport.now += UINT64_C(3600000000);
     assert(settle() == 0 && pages == paged && os_classic_deadline(UINT64_MAX) == UINT64_MAX);
 
-    /* The application's close ends the service between connections. */
+    /* The application's close between connections releases the headset: its key and page scan go first, then one
+     * DISCONNECTED, and the service takes requests again. */
+    assert(ss_classic_connect(&(struct ss_classic_peer){.address = {2, 0, 0, 0, 0, 2}, .minimum_security = 2},
+                              SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 0);
     assert(ss_classic_disconnect(1000000) == 1);
     settle();
-    assert(classic.state == TERMINAL && slot.state == BT_ACL_UNUSED && !attached);
+    assert(classic.state == RELEASING && slot.state == BT_ACL_UNUSED && !attached && unbinds == 1 && !ss_classic_event());
+    classic.security.configured = 1; /* The controller took Write Scan Enable. */
+    settle();
+    assert(classic.state == INITIAL && !classic.closing_by && os_classic_deadline(UINT64_MAX) == UINT64_MAX);
     event = take(SS_CLASSIC_DISCONNECTED);
     assert(event->status == 0 && event->restored == 0);
     release(event);
-    assert(ss_classic_event() == NULL);
+
+    /* A close during a search ends the search alone. */
+    assert(ss_classic_connect_discovered(uuid, 8, &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    assert(advance() == 1 && classic.state == INQUIRING);
+    assert(ss_classic_disconnect(1000000) == 1);
+    assert(inquiry_step(1) == 1 && classic.state == INITIAL && !classic.closing_by && unbinds == 1);
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(event->status == SS_CLASSIC_INQUIRY_UNMATCHED);
+    release(event);
+
+    /* Another headset: a new policy on the same security module, and the incoming service is not set up twice. */
+    assert(ss_classic_connect(&(struct ss_classic_peer){.address = {2, 0, 0, 0, 0, 2}, .minimum_security = 2},
+                              SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    settle();
+    assert(binds == 1 && classic.state == SECURE_SETUP);
+    const unsigned first_page = pages;
+    classic.security.configured = 1;
+    settle();
+    assert(pages == first_page + 1 && slot.peer.address[5] == 2);
+    opened();
+    connected(0);
+
+    /* A close while connected disconnects, without a report that the gateway is reconnecting. */
+    assert(ss_classic_disconnect(1000000) == 1);
+    settle();
+    assert(disconnects == 2 && classic.state == DISCONNECTING);
+    slot.state = BT_ACL_CLOSED;
+    slot.reason = 0x16;
+    settle();
+    assert(classic.state == RELEASING && unbinds == 2 && !ss_classic_event());
+    classic.security.configured = 1;
+    settle();
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(classic.state == INITIAL && event->status == 0 && event->restored == 0);
+    release(event);
+
+    /* Nothing to close; then a close before the owner takes the request. */
+    const struct ss_classic_peer other = {.address = {2, 0, 0, 0, 0, 2}, .minimum_security = 2};
+    assert(ss_classic_disconnect(1000000) == 0 && !classic.closing_by);
+    assert(ss_classic_connect(&other, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    assert(ss_classic_disconnect(1000000) == 1);
+    settle();
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(classic.state == INITIAL && !classic.closing_by && event->status == 0 && event->restored == 0 && binds == 1);
+    release(event);
+
+    /* A close during a page waits for the page's end. A connection the old
+     * headset asked for meanwhile is refused before the service is free. */
+    assert(ss_classic_connect(&other, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    settle();
+    classic.security.configured = 1;
+    settle();
+    assert(classic.state == CONNECTING && binds == 2);
+    assert(ss_classic_disconnect(6000000) == 1);
+    settle();
+    assert(classic.state == CLOSING);
+    slot.state = BT_ACL_CLOSED;
+    slot.status = 0x04;
+    settle();
+    assert(classic.state == RELEASING && unbinds == 3);
+    slot = (struct bt_acl_link){.generation = next_generation++, .state = BT_ACL_REJECTING, .incoming = 1};
+    classic.security.configured = 1;
+    settle();
+    assert(classic.state == RELEASING && !ss_classic_event());
+    slot = (struct bt_acl_link){0};
+    settle();
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(classic.state == INITIAL && event->status == 0 && event->restored == 0);
+    release(event);
+
+    /* The OS's stop ends the service between connections. */
+    assert(ss_classic_connect(&other, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    settle();
+    classic.security.configured = 1;
+    settle();
+    page_fails();
+    release(take(SS_CLASSIC_DISCONNECTED));
+    assert(os_classic_stop(controller.transport.now + 1000000) == 1);
+    settle();
+    assert(classic.state == TERMINAL && slot.state == BT_ACL_UNUSED && !attached);
+    assert(ss_classic_event() == NULL); /* The application is not told of the OS's own stop. */
     puts("Resident HFP gateway: one DISCONNECTED an outage, BlueZ backoff 1..64 s repeating 64 s, "
-         "incoming acceptance between connections (CONNECTED names the opener), wait-only after explicit release, final close passed.");
+         "incoming acceptance between connections (CONNECTED names the opener), wait-only after explicit release, release for another headset, final close passed.");
     return 0;
 }

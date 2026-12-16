@@ -19,7 +19,10 @@ enum { TONE_HZ = 500, PERIODS = 32, VOICE = SS_CLASSIC_HFP_VOICE_RECOGNITION, OU
 
 /* The peer's inquiry UUID and duration, its Hands-Free RFCOMM channel, the
  * gateway's hfp_features for this run, and how many times the peer ends the
- * connection after a capture (tools/bluetooth_hfp_peer.py --reconnect). */
+ * connection after a capture (tools/bluetooth_hfp_peer.py --reconnect), or
+ * ANOTHER: after the capture the application releases the headset, then finds,
+ * pairs and captures from one that has no key (--another). */
+#define ANOTHER 0x80u
 struct fixture_input {
     uint8_t uuid[16], inquiry_periods, rfcomm_channel, features, reconnects;
 };
@@ -103,7 +106,9 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
     if (in->peer_bytes != sizeof(struct fixture_input)) ss_fail(1);
 
     const struct fixture_input *input = in->peer;
-    if (!input->rfcomm_channel || input->reconnects > OUTAGES ||
+    const unsigned another = input->reconnects == ANOTHER, rounds = 1u + another;
+    const unsigned reconnects = another ? 0 : input->reconnects;
+    if (!input->rfcomm_channel || reconnects > OUTAGES ||
         (input->reconnects && (input->features & VOICE)) ||
         (input->features & ~(SS_CLASSIC_HFP_WIDEBAND | SS_CLASSIC_HFP_VOICE_RECOGNITION))) ss_fail(1);
     const struct ss_classic_peer policy = {.allow_just_works = 1, .minimum_security = 2,
@@ -112,7 +117,7 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
     /* Without voice recognition one capture per connection ends the run; with
      * it, two activations: the application ends the first (+BVRA: 0) and the
      * peer starts the second, which reopens the audio connection. */
-    const unsigned wanted = input->features & VOICE ? 2 : 1u + input->reconnects;
+    const unsigned wanted = input->features & VOICE ? 2 : rounds + reconnects;
     /* The run has no deadline of its own beyond each operation's: it ends when it completes, or the OS's stop parks
      * it. Once complete, the link has CLOSE_US to close. */
     uint64_t close_by = UINT64_MAX;
@@ -120,7 +125,7 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
     struct tone tone = {0};
     int requested = 0, closing = 0, capturing = 0, ending = 0, linked = 0, captured = 0, timing = 0;
     uint64_t outage_at = 0;
-    while (!out.status && !out.disconnected) {
+    while (!out.status && out.disconnected < rounds) {
         const uint64_t at = now();
         const uint64_t deadline = closing ? close_by : UINT64_MAX;
         if (at >= deadline) break;
@@ -142,10 +147,9 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
         while (requested && (event = ss_classic_event()) != NULL) {
             switch (event->type) {
             case SS_CLASSIC_ENCRYPTED:
-                /* The first connection bonds; each reconnection attempt reuses that key. */
-                /* The first encryption bonds; later ones reuse that key. */
+                /* A headset's first encryption bonds; its later ones reuse that key. */
                 if (event->status || linked || event->restored > 1 ||
-                    (!event->restored && out.encrypted)) out.status = 4;
+                    (!event->restored && out.encrypted != out.disconnected)) out.status = 4;
                 else if (event->restored) ++out.restored;
                 else ++out.encrypted;
                 break;
@@ -154,7 +158,7 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
                 else ++out.bonded;
                 break;
             case SS_CLASSIC_CONNECTED:
-                if (event->status || linked || event->restored > SS_CLASSIC_ACCEPTED || out.encrypted != 1 ||
+                if (event->status || linked || event->restored > SS_CLASSIC_ACCEPTED || out.encrypted != out.disconnected + 1 ||
                     out.restored < out.outages) out.status = 6;
                 else {
                     if (timing) {
@@ -209,7 +213,7 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
                  * recognition, any other end it reconnects from is counted
                  * and the next connection captures again. */
                 if (event->restored == SS_CLASSIC_RECONNECTING && event->status && linked && captured &&
-                    out.outages < input->reconnects) {
+                    out.outages < reconnects) {
                     out.outage_status[out.outages++] = event->status;
                     outage_at = now();
                     timing = 1;
@@ -218,10 +222,15 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
                     ++out.extra_outages;
                     if (captured) --out.captures;
                     linked = capturing = captured = timing = 0;
+                } else if (event->status == SS_CLASSIC_INQUIRY_UNMATCHED && out.disconnected) {
+                    requested = 0; /* The peer is still removing its key. */
                 } else if (event->status || event->restored) {
                     out.status = 8;
                     out.failure_detail = event->status;
-                } else ++out.disconnected;
+                } else {
+                    ++out.disconnected;
+                    requested = closing = linked = captured = 0;
+                }
                 break;
             default:
                 out.status = 9;
@@ -230,7 +239,7 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
             if (ss_classic_event_release(event) != 1) out.status = 10;
             if (out.status) break;
         }
-        if (out.status || out.disconnected) break;
+        if (out.status || out.disconnected == rounds) break;
         if (ending == 1) {
             /* End the first activation from the gateway: one byte 0. */
             static const uint8_t off = 0;
@@ -241,7 +250,7 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
             }
             if (sent) ending = 2;
         }
-        if (!closing && out.captures == wanted) {
+        if (!closing && out.captures == wanted - (rounds - 1u - out.disconnected)) {
             closing = ss_classic_disconnect(CLOSE_US);
             close_by = now() + CLOSE_US;
             if (closing != 1) {
@@ -250,15 +259,15 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
             }
         }
         ss_progress();
-        ss_wait_until(deadline);
+        ss_wait_until(requested ? deadline : now() + 100000u);
     }
     /* A quiet or unrelated stream has little energy at the transmitted
      * frequency. Phase is unknown after codec delay and packet boundaries. */
-    if (!out.status && (out.encrypted != 1 || out.bonded != 1 || out.connected < 1u + input->reconnects ||
-        out.outages != input->reconnects || out.restored < input->reconnects ||
-        out.disconnected != 1 || out.captures != wanted || out.mean_absolute < 16 ||
+    if (!out.status && (out.encrypted != rounds || out.bonded != rounds || out.connected < rounds + reconnects ||
+        out.outages != reconnects || out.restored < reconnects ||
+        out.disconnected != rounds || out.captures != wanted || out.mean_absolute < 16 ||
         out.tone_per_mille < 700 || (wanted == 2 && (out.first_mean_absolute < 16 ||
-        out.first_tone_per_mille < 700 || out.voice_on != 2 || out.voice_off < 1)))) out.status = 12;
+        out.first_tone_per_mille < 700)) || ((input->features & VOICE) && (out.voice_on != 2 || out.voice_off < 1)))) out.status = 12;
     out.elapsed_us = now() - started;
     ss_finish(&out, sizeof(out));
 }

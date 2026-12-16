@@ -96,7 +96,9 @@ struct ss_classic_inquiry_trace {
  * (0x05, 0x06, 0x18, SS_CLASSIC_PROFILE_REFUSED) it waits for the peer to
  * connect, which it accepts at any time between connections (HFP 1.9 section
  * 4.2.2). Only ss_classic_disconnect ends the service: DISCONNECTED with
- * restored 0 is the last event. Data sent during an outage is refused (-1).
+ * restored 0 is the last event for that peer. The gateway then holds neither
+ * the peer nor its key, refuses its connections, and the application may
+ * connect or discover another. Data sent during an outage is refused (-1).
  *
  * For HFP, SS_CLASSIC_AUDIO_CONFIG starts each audio connection; its status
  * is the sample rate of the HFP PCM that follows: 8000 for CVSD, 16000 for
@@ -180,7 +182,9 @@ struct ss_classic_peer {
 };
 
 /* Start an outgoing Classic ACL and select a profile on the existing radio task.
- * The current Classic security owner binds one peer per module lifetime.
+ * One peer is bound at a time. After ss_classic_disconnect of a gateway, its
+ * final DISCONNECTED frees the service for another; other profiles serve one
+ * peer until the radio restarts.
  * minimum_security is 2 (encrypted) or 3 (authenticated). Restore before ACL
  * creation from an app-owned bond list. When restore_only is set, the app
  * receives no profile data unless encryption used the stored key.
@@ -222,6 +226,10 @@ size_t ss_classic_tx_mtu(void);
  * means transport retirement or an AVRCP response. Return 1 accepted, 0 busy,
  * -1 invalid or inactive. */
 int ss_classic_send(const void *, size_t bytes, uint64_t timeout_us);
+/* End the service of the current request: 1 begun, 0 no request or a close
+ * already begun, -1 refusal. The final DISCONNECTED reports its end. The
+ * service fails if it has not ended within timeout_us; the controller takes
+ * up to 5.12 s to end a page in progress (Core 5.4 Vol 4 Part E 6.6). */
 int ss_classic_disconnect(uint64_t timeout_us);
 
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE

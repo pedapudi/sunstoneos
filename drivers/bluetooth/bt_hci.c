@@ -279,7 +279,7 @@ int bt_hci_security_request(struct bt_hci *h,const void *owner,uint16_t op,const
         op==0x0411?2:op==0x0413?3:op==0x042b?9:op==0x042c?6:op==0x042d?6:
         op==0x042e?10:op==0x042f?6:op==0x0434?7:op==0x1408?2:
         op==0x0c56?1:op==0x0c55?0:op==0x1004?1:op==0x0c7a?1:op==0x0c79?0:
-        op==0x0c1a&&p&&n==1&&p[0]==2?1:SIZE_MAX;
+        op==0x0c1a&&p&&n==1&&(p[0]==0||p[0]==2)?1:SIZE_MAX;
     if(!h||h->security_owner!=owner||!owner||bytes!=n)return -1;
     if(h->security_ack_pending)return 0;
     int result=request(h,op,p,n,deadline);

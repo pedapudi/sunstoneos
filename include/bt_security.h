@@ -37,6 +37,7 @@ struct bt_security {
     unsigned first,count,allocated,pending,configuration_stage,configured,fatal,entered;
     unsigned pairing_complete,secure_supported,extended_pages;
     unsigned stopping;
+    unsigned bound; /* The policy names a peer: bt_security_init or bt_security_bind, until bt_security_unbind. */
     /* Encryption Change and Encryption Key Refresh Complete events since the init, saturating. */
     uint16_t encryption_changes,encryption_refreshes;
 };
@@ -53,6 +54,11 @@ int bt_security_init(struct bt_security *,struct bt_acl *,TaskHandle_t,
  * the owner task before reserving any ACL link. Returns 1, 0 if the declared
  * table is full, or -1 for invalid state or input. */
 int bt_security_import_bond(struct bt_security *,const struct ss_classic_bond *);
+/* Forget the policy's peer and every link key, and stop page scan, once no ACL link, connection or command of it remains:
+ * 1 begun, 0 something remains, -1 invalid state. It is done when configured is 1 again. Bind then names the next peer as
+ * init named the first, and runs only the configuration that depends on the peer: page scan. */
+int bt_security_unbind(struct bt_security *);
+int bt_security_bind(struct bt_security *,const struct bt_security_policy *);
 /* Copy a bond for this verified live ACL generation to the owner caller.
  * 'restored' is set after a previously cached key was supplied. Returns 1,
  * 0 when there is no verified bond, or -1 for invalid state or outputs. */
