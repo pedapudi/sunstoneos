@@ -65,17 +65,19 @@ int os_display_cldo2(struct a733_pmic_snapshot *s,uint32_t *detail)
 int os_display_supply(uint32_t *detail)
 {
     *detail=0;
-    /* HDMI's 0.8 V (DCDC2) and 1.8 V (CLDO2, VCC18_HDMI) supplies, as the HDMI images leased them. */
+    /* HDMI's 0.8 V (DCDC2) and 1.8 V (CLDO2, VCC18_HDMI) supplies, as the HDMI images leased them. The retries are
+     * bounded as os_owner_rail's (apps/os/device-owner.c). */
+    const uint64_t limit=now_us()+50000;
     while(!rail.id){
         const enum a733_rail_result r=a733_rail_acquire(&providers.shared.rails,OWNER,
             A733_RAIL_BIT(A733_RAIL_DCDC2)|A733_RAIL_BIT(A733_RAIL_CLDO2),0,OS_NO_DEADLINE_US,&rail);
-        if(r==A733_RAIL_BUSY){pause();continue;}
+        if(r==A733_RAIL_BUSY&&now_us()<limit){pause();continue;}
         if(r!=A733_RAIL_READY&&r!=A733_RAIL_PENDING){*detail=0x100u|r;return 0;}
     }
     for(;;){
         const enum a733_rail_result r=a733_rail_poll(&providers.shared.rails,&rail);
         if(r==A733_RAIL_READY)break;
-        if(r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING){*detail=0x200u|r;return 0;}
+        if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||now_us()>=limit){*detail=0x200u|r;return 0;}
         pause();
     }
     /* The power owner verifies DCDC2 at 800 mV once per boot and wakes every row when it publishes the result. */

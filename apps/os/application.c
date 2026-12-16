@@ -227,7 +227,8 @@ int os_application_stopped(void)
 static enum os_quiesce_result application_quiesce_step(struct os_quiesce *q)
 {
     (void)q;
-    if(!main_task||os_application_stopped())return OS_QUIESCE_DONE;
+    /* A finished application too: its main task has ended, the tasks it created run on. */
+    if(!main_task||atomic_load_explicit(&stopped,memory_order_acquire))return OS_QUIESCE_DONE;
     if(os_space_stop_application())return OS_QUIESCE_PENDING;
     atomic_store_explicit(&stopped,1,memory_order_release);
     return OS_QUIESCE_DONE;

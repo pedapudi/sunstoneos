@@ -155,7 +155,7 @@ struct board_radio;
 extern struct board_radio *os_board_radio(void) __attribute__((weak));
 extern uint32_t board_radio_state(const struct board_radio *) __attribute__((weak));
 static uint64_t class_since,class_bound,renewed,park_since;
-static unsigned class_at=~0u,class_ceiling,overran,parking;
+static unsigned class_at,overran,parking;   /* class_since 0: class_at not entered yet */
 static uint64_t drain_since;
 /* USB0 (apps/os/usb0.c) and its console (apps/os/console.c). */
 extern int os_usb0_sending(void);
@@ -247,23 +247,26 @@ int os_stop_supervise(void *supervisor)
     /* USB0 carries the command's reply and, in a halt, the next command; the reset ends it with the board. */
     os_quiesce_exclude(1u<<OS_QUIESCE_USB0);
     SS_STACK_TARGET(os_quiesce.note,board_fail_note);
-    unsigned at;
     const unsigned ceiling=halt?OS_QUIESCE_CLOCK:OS_QUIESCE_PMIC;
-    const enum os_quiesce_result r=os_quiesce_step_to(board_fail_note,(enum os_quiesce_order)ceiling,&at);
-    /* A reboot after a halt resumes at the halt's end, with the bound of the class it then enters. */
-    if(at!=class_at||ceiling!=class_ceiling){
-        class_at=at;class_ceiling=ceiling;class_since=now;
-        class_bound=at<=OS_QUIESCE_PMIC?os_quiesce_class_bound((enum os_quiesce_order)at,OS_FAILURE_RETURN_US):
-            OS_FAILURE_RETURN_US;
-        atomic_store_explicit(&stop_deadline,class_since+class_bound,memory_order_release);
-    }
-    if(r==OS_QUIESCE_PENDING){
-        /* An owner still stopping past its own bound records where it stood and the stop goes on (D9). */
-        if(os_quiesce_overrun((enum os_quiesce_order)at,now-class_since,OS_FAILURE_RETURN_US,
-               SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x745)){
-            os_quiesce_note_faults(board_fail_note);overran=1;
+    for(;;){
+        /* A class's deadline is published before its owners are asked to stop: they read it at once. Past the last
+         * class it bounds the reply and the cores' parking. */
+        if(!class_since){
+            class_since=now;
+            class_bound=class_at<=ceiling?os_quiesce_class_bound((enum os_quiesce_order)class_at,OS_FAILURE_RETURN_US):
+                OS_FAILURE_RETURN_US;
+            atomic_store_explicit(&stop_deadline,class_since+class_bound,memory_order_release);
         }
-        return stop_renew(supervisor,now);
+        if(class_at>ceiling)break;
+        if(os_quiesce_step_to(board_fail_note,(enum os_quiesce_order)class_at,NULL)==OS_QUIESCE_PENDING){
+            /* An owner still stopping past its own bound records where it stood and the stop goes on (D9). */
+            if(os_quiesce_overrun((enum os_quiesce_order)class_at,now-class_since,OS_FAILURE_RETURN_US,
+                   SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x745)){
+                os_quiesce_note_faults(board_fail_note);overran=1;
+            }
+            return stop_renew(supervisor,now);
+        }
+        ++class_at;class_since=0;
     }
     if(halt){
         /* Cores 1-7 stay in the kernel's idle WFI with interrupts on, not parked: the service mask can place the
@@ -271,6 +274,7 @@ int os_stop_supervise(void *supervisor)
          * (the C library's allocator lock, the platform register lock) or a kernel call that waits for every core.
          * With their work stopped they wake only for the tick. */
         atomic_store_explicit(&stop_deadline,0,memory_order_release);
+        class_since=0;   /* a reboot goes on with the next class, under its own deadline */
         sunstone_crumb(SUNSTONE_CRUMB_CLOSE,OS_STOP_HALT);
         atomic_store_explicit(&halted,1,memory_order_release);
         return stop_renew(supervisor,now);

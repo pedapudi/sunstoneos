@@ -27,7 +27,17 @@ const struct os_task_row os_task_rows[OS_TASKS]={
     {"power",1000000},{"usb2",1000000},{"application",0},OS_TASK_TABLE};
 /* Every image links the GPU queue; with no GPU fault and no waiting recognizer its state is idle (0). */
 unsigned os_gpu_queue_state(void){return 0;}
+/* The supervisor's pass at the instant an open reads the clock for its services' first report. */
+int board_resident_renew(void *,uint64_t);
+static int supervise_in_open;
+static uint64_t open_counter(void)
+{
+    if(supervise_in_open){supervise_in_open=0;assert(board_resident_renew(&ticks,0)==1);}
+    return host_counter();
+}
+#define a733_smp_counter open_counter
 #include SERVICES_SOURCE
+#undef a733_smp_counter
 static void task(void *argument)
 {
     unsigned mode=*(unsigned *)argument;
@@ -40,6 +50,17 @@ static void task(void *argument)
         finished=succeeded=1;
         assert(board_resident_renew(&ticks,4*24000000)==1);
         assert(!reloads&&!policy_writes);return;
+    }
+    if(mode==6){ /* An optional service opened after the first expiry is watched only once its windows run. */
+        static const uint8_t follows[OS_TASKS]=OS_TASK_SERVICES;
+        for(unsigned i=0;i<OS_TASKS;++i)if(follows[i]>=OS_SERVICE_COUNT||service_class[follows[i]]==OS_CORE)board_service_progress(i);
+        assert(board_resident_renew(&ticks,0)==1);
+        supervise_in_open=1;
+        assert(os_service_open(OS_SERVICE_RADIO)==0&&!supervise_in_open);
+        /* A fault reported while the owner brings the service up is final. */
+        os_service_absent(OS_SERVICE_RADIO);os_service_ready(OS_SERVICE_RADIO);
+        assert(os_service_failed(OS_SERVICE_RADIO)&&os_service_open(OS_SERVICE_RADIO)==-1);
+        return;
     }
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==1);

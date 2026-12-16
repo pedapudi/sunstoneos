@@ -277,8 +277,10 @@ int os_service_open(enum os_service service)
     if(service>=OS_SERVICE_COUNT)return -1;
     if(service_class[service]==OS_CORE)return atomic_load_explicit(&service_state[service],memory_order_acquire)==3?-1:1;
     unsigned state=0;
+    /* The windows start first: the supervisor watches the service from the state's change, and a watched task that
+     * never reported stops the renewal. */
+    service_opened(service);
     if(atomic_compare_exchange_strong_explicit(&service_state[service],&state,1,memory_order_acq_rel,memory_order_acquire)){
-        service_opened(service);
         for(unsigned i=0;i<SERVICE_OWNERS;++i)if(service_owner[service][i])xTaskNotifyGive(service_owner[service][i]);
         state=1;
     }
@@ -292,8 +294,10 @@ static void service_publish(enum os_service service,unsigned state)
 {
     /* A core service is running from boot; it can only fail. */
     if(service>=OS_SERVICE_COUNT||(service_class[service]==OS_CORE&&state!=3))return;
-    atomic_store_explicit(&service_state[service],state,memory_order_release);
     if(state==2)service_opened(service);
+    /* Failed is final: a device fault may be reported while its owner still reports the service ready. */
+    unsigned old=atomic_load_explicit(&service_state[service],memory_order_acquire);
+    while(old!=3&&!atomic_compare_exchange_weak_explicit(&service_state[service],&old,state,memory_order_acq_rel,memory_order_acquire));
 }
 void os_service_ready(enum os_service service){service_publish(service,2);}
 void os_service_absent(enum os_service service){service_publish(service,3);}
