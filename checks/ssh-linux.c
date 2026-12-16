@@ -15,6 +15,7 @@
  * authentication. The engine's log lines go to standard error. */
 #include "../network/ssh/ssh.h"
 #include "../network/ssh/ssh_files.h"
+#include "../network/ssh/ssh_internal.h"
 #include "fat32_rw.h"
 #include "monocypher.h"
 
@@ -360,6 +361,63 @@ static int packet_budget(void)
     return ok ? 0 : 1;
 }
 
+static size_t counted;
+static void *counting_alloc(void *ctx, size_t n) { (void)ctx; ++counted; return calloc(1, n); }
+
+/* One plaintext packet (RFC 4253 section 6), as before a cipher is in use. */
+static bool plain(struct ssh_conn *conn, const uint8_t *payload, size_t n)
+{
+    uint8_t b[512] = {0};
+    size_t pad = 8 - (5 + n) % 8;
+    if (pad < 4) pad += 8;
+    ssh_put_be32(b, (uint32_t)(1 + n + pad));
+    b[4] = (uint8_t)pad;
+    memcpy(b + 5, payload, n);
+    return ssh_conn_input(conn, b, 5 + n + pad, 0) == 5 + n + pad;
+}
+
+/* A client that has not authenticated sends service requests in place of its key exchange message in a later key
+ * exchange. RFC 4253 section 7.1 forbids them, and their replies could not leave before the exchange ends: the
+ * first one ends the connection, and no reply takes memory. */
+static int requests_during_exchange(void)
+{
+    const struct ssh_env env = {.alloc = counting_alloc, .release = release, .entropy = entropy};
+    const struct ssh_config config = {0};
+    struct ssh_server *server = ssh_server_create(&env, &config);
+    struct ssh_conn *conn = server ? ssh_conn_open(server, 0) : NULL;
+    if (!conn) return 1;
+    const uint8_t version[] = "SSH-2.0-exchange\r\n";
+    bool ok = ssh_conn_input(conn, version, sizeof version - 1u, 0) == sizeof version - 1u;
+    conn->first_kex_done = true;   /* The server's KEXINIT now starts a later exchange, without the first one's ciphers. */
+    uint8_t b[400];
+    struct ssh_wr w = {b, 0, sizeof b, false};
+    ssh_put_u8(&w, SSH_MSG_KEXINIT);
+    ssh_put_bytes(&w, (const uint8_t[16]){0}, 16);
+    static const char *const lists[10] = {"curve25519-sha256", "ssh-ed25519", "chacha20-poly1305@openssh.com",
+        "chacha20-poly1305@openssh.com", "hmac-sha2-256", "hmac-sha2-256", "none", "none", "", ""};
+    for (unsigned i = 0; i < 10; ++i) ssh_put_cstring(&w, lists[i]);
+    ssh_put_u8(&w, 0);
+    ssh_put_u32(&w, 0);
+    ok = ok && !w.bad && plain(conn, b, w.n) && !ssh_conn_done(conn) && conn->kexinit_received;
+    const size_t before = counted;
+    w = (struct ssh_wr){b, 0, sizeof b, false};
+    ssh_put_u8(&w, SSH_MSG_SERVICE_REQUEST);
+    ssh_put_cstring(&w, "ssh-userauth");
+    for (unsigned i = 0; ok && i < 1000; ++i) {
+        (void)plain(conn, b, w.n);
+        const uint8_t *out;
+        ssh_conn_sent(conn, ssh_conn_output(conn, &out));
+    }
+    if (counted != before || !ssh_conn_done(conn) || conn->reason != SSH_DISCONNECT_PROTOCOL_ERROR) {
+        fprintf(stderr, "1000 requests during a key exchange took %zu allocations; connection ended: %d\n",
+                counted - before, ssh_conn_done(conn));
+        ok = false;
+    }
+    ssh_conn_free(conn);
+    ssh_server_destroy(server);
+    return ok ? 0 : 1;
+}
+
 /* print-local: 300 bytes of a counted pattern, then whether the line runs on a local channel (status 0 when it does). */
 static int print_local(struct ssh_cmd *cmd)
 {
@@ -442,6 +500,7 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--local")) return local_channel();
     if (argc == 2 && !strcmp(argv[1], "--packet-budget")) return packet_budget();
+    if (argc == 2 && !strcmp(argv[1], "--exchange")) return requests_during_exchange();
     const char *port_file = NULL, *card_image = NULL;
     struct ssh_config config = { .commands = commands, .command_count = sizeof commands / sizeof commands[0], .history_bytes = 4096, .pipe_bytes = 17 };
     for (int i = 1; i + 1 < argc; i += 2) {

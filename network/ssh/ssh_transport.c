@@ -492,6 +492,12 @@ static bool dispatch(struct ssh_conn *c, const uint8_t *payload, size_t len, uin
         ssh_disconnect(c, SSH_DISCONNECT_PROTOCOL_ERROR, "message before the first key exchange ended");
         return true;
     }
+    /* RFC 4253 7.1: between its KEXINIT and its NEWKEYS a client sends key-exchange messages alone. A reply to anything
+     * else would be held until the exchange ends, which a client that never ends it could use to take all the memory. */
+    if (c->kexinit_received && !is_kex_message(type)) {
+        ssh_disconnect(c, SSH_DISCONNECT_PROTOCOL_ERROR, "message during a key exchange");
+        return true;
+    }
     switch (type) {
     case SSH_MSG_DISCONNECT: {
         struct ssh_rd r = { payload + 1, len - 1, false };

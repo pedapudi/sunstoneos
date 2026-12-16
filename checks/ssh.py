@@ -577,6 +577,10 @@ def main():
                             env={**os.environ, **SANITIZER_ENV})
     check('a declared 64 KiB packet fits, and the connection refuses insufficient backing memory',
           budget.returncode == 0, budget.stderr)
+    exchange = subprocess.run([str(out / 'ssh-linux'), '--exchange'], capture_output=True, text=True,
+                              env={**os.environ, **SANITIZER_ENV})
+    check('a request sent during a key exchange ends the connection and takes no memory',
+          exchange.returncode == 0, exchange.stderr)
     local = subprocess.run([str(out / 'ssh-linux'), '--local'], capture_output=True, text=True,
                            env={**os.environ, **SANITIZER_ENV})
     check('a local channel runs one line at a time with no input, its output bounded and taken in pieces, and its end '
