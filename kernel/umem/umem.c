@@ -587,7 +587,9 @@ int umem_free(struct umem *u, const struct umem_buf *b)
         c->e.maps = 0;
         uint64_t dirty = c->e.policy == UMEM_WB && (c->e.flags & (E_DIRTY | E_TOUCHED));
         uint16_t owner = c->e.owner;
-        __atomic_store_n(&c->e.generation, 0, __ATOMIC_RELEASE);
+        /* umem_describe reads the fields without the lock: it must see the buffer stale before any of them changes. */
+        __atomic_store_n(&c->e.generation, 0, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
         release_extent(u, c, dirty, owner);
         totals_changed(u);
     }
@@ -645,7 +647,7 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
     if (r || !live(b)) {
         cell_put(u, m);
         unlock(u);
-        if (!r) SS_STACK_CALL(umem_space_map.unmap, ops->unmap)(space, a, bytes);
+        if (!r && ops->unmap) SS_STACK_CALL(umem_space_map.unmap, ops->unmap)(space, a, bytes);
         return r ? r : UMEM_NOT_OWNED;
     }
     m->m.kind = KIND_MAP; m->m.prot = (uint16_t)prot; m->m.address = a; m->m.bytes = bytes;
@@ -662,7 +664,7 @@ int umem_unmap(struct umem *u, const struct umem_buf *b, const struct umem_space
 {
     if (!u || !live(b) || !ops) return UMEM_INVALID;
     lock(u);
-    C **link = &b->cell->e.maps, *m = *link;
+    C **link = &b->cell->e.maps, *m = live(b) ? *link : 0;
     while (m && !(m->m.space == space && m->m.ops == ops && m->m.address == address)) { link = &m->m.next; m = *link; }
     int r = UMEM_OK;
     if (!m) r = UMEM_NOT_OWNED;

@@ -857,10 +857,9 @@ int os_large_acquire(uint64_t bytes, unsigned access, uint64_t heap_end, uint64_
 { return acquire(bytes, access, 0, 0, heap_end, base, times); }
 int os_large_acquire_held(uint64_t bytes, unsigned access, uint32_t devices, uint64_t *base)
 { return acquire(bytes, access, 1, devices, 0, base, NULL); }
-/* Only an extent that os_large_acquire mapped has the CPU space's mapping record, so the stacks and the owners' memory
- * are refused. Memory that a device space maps, such as a GPU queue's lease, stays: the ledger
- * would refuse to free it, so the CPU mapping is left as it is. Memory a device class holds is given back only by that
- * class (held 1), and the class's memory only so. */
+/* Only acquire's extents have the application's owner, so the stacks and the owners' memory are refused. umem_free removes
+ * the CPU mapping and frees the memory in one step, or changes nothing when a device space maps it, such as a GPU queue's
+ * lease. Memory a device class holds is given back only by that class (held 1), and the class's memory only so. */
 int os_large_release(uint64_t base, unsigned held)
 {
     struct umem_buf b;
@@ -868,13 +867,7 @@ int os_large_release(uint64_t base, unsigned held)
     if (ledger_ready <= 0 || umem_lookup(&ledger, base, &b) || umem_describe(&ledger, &b, &e, 0) || e.owner != application_owner)
         return UMEM_NOT_OWNED;
     if (!(e.access & HELD) != !held) return held ? UMEM_NOT_OWNED : UMEM_BUSY;
-    const int maps = umem_device_maps(&ledger, &b);
-    if (maps) return maps < 0 ? maps : UMEM_BUSY;
-    SS_STACK_TABLE(umem_space_unmap.unmap, space_ops, unmap);
-    SS_STACK_TABLE(umem_space_unmap.flush, space_ops, flush);
-    SS_STACK_TABLE(umem_space_unmap.quiesced, space_ops, quiesced);
-    const int s = umem_unmap(&ledger, &b, &space_ops, &kernel_space, base);
-    return s ? s : umem_free(&ledger, &b);
+    return umem_free(&ledger, &b);
 }
 
 /* A GPU queue lease (platform/a733/gpu_queue.c): memory that os_large_acquire took with GPU access. The access is the

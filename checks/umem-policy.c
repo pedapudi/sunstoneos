@@ -234,6 +234,18 @@ static void case_adopt(void)
     CHECK((area[0] & (UINT64_C(3) << 6)) == ro && !(area[0] & xn), "the text block keeps its permissions", area[0], 0);
 }
 
+static void case_protect(void)
+{
+    setup();
+    uint64_t chunk = UINT64_C(0x50000000);
+    sequence_length = 0;
+    CHECK(umem_policy_protect(&map, chunk, 1) == 0 && sequence_length == 0, "writable memory needs no change", sequence_length, 0);
+    CHECK(umem_policy_protect(&map, chunk, 0) == 0 && sequence_length == 7, "three entries, then the invalidation", sequence_length, 0);
+    for (unsigned r = 0; r < 3; ++r) CHECK(translate(r, chunk) >> 7 & 1, "read-only in every root", r, 0);
+    CHECK(umem_policy_protect(&map, chunk, 1) == 0 && sequence_length == 14, "writable again", sequence_length, 0);
+    for (unsigned r = 0; r < 3; ++r) CHECK(!(translate(r, chunk) >> 7 & 1), "writable in every root", r, 0);
+}
+
 static void case_refusals(void)
 {
     setup();
@@ -303,7 +315,7 @@ int main(void)
     case_slot1();
     case_split();
     case_adopt();
-    case_refusals();
+    case_protect(); case_refusals();
     case_negative();
     printf("UMEM-POLICY PASS\n");
     return 0;

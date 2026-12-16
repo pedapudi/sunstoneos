@@ -51,7 +51,8 @@ static struct op_log log_ops[64];
 static unsigned log_count;
 static uint64_t zeroed_bytes, cleaned_bytes;
 
-static void h_lock(void *c) { (void)c; ++locks; if (locks > max_lock_depth) max_lock_depth = locks; CHECK(locks == 1, "lock nesting", locks, 0); }
+static void (*other_core)(void);   /* runs once, just before the next lock is taken */
+static void h_lock(void *c) { (void)c; if (other_core) { void (*f)(void) = other_core; other_core = 0; f(); } ++locks; if (locks > max_lock_depth) max_lock_depth = locks; CHECK(locks == 1, "lock nesting", locks, 0); }
 static void h_unlock(void *c)
 {
     (void)c;
@@ -433,6 +434,35 @@ static void case_maps(void)
     CHECK(umem_check(&ledger) == 0, "check", 0, 0);
 }
 
+/* Another core frees the buffer, and may get its memory again, while a mapping is added or removed. */
+static struct umem_buf raced, reused;
+static struct fake_space raced_cpu = {0, 0, 0, 0, 0x4000};
+static void free_raced(void) { CHECK(umem_free(&ledger, &raced) == 0, "the other core frees", 0, 0); }
+static void reuse_raced(void)
+{
+    uint64_t va;
+    free_raced();
+    raced_cpu = (struct fake_space){0, 0, 0, 0, 0x4000};   /* an identity map gives the same memory the same address */
+    CHECK(alloc_ready(req(4 * MIB, 1), &reused) == 0 && reused.cell == raced.cell && reused.base == raced.base, "same memory", 0, 0);
+    CHECK(umem_map(&ledger, &reused, &cpu_ops, &raced_cpu, 0, reused.bytes, UMEM_PROT_READ, &va) == 0, "its new mapping", 0, 0);
+}
+static int map_while_freed(void *s, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
+{ (void)s; (void)bytes; (void)prot; *address = b->base + offset; free_raced(); return UMEM_OK; }
+static const struct umem_space_ops record_ops = {UMEM_SPACE_DEVICE, map_while_freed, 0, 0, 0};
+static void case_map_races(void)
+{
+    uint64_t va;
+    model_reset(UMEM_MIN_CELLS);
+    CHECK(alloc_ready(req(4 * MIB, 1), &raced) == 0, "alloc", 0, 0);
+    CHECK(umem_map(&ledger, &raced, &record_ops, 0, 0, MIB, UMEM_PROT_READ, &va) == UMEM_NOT_OWNED, "map of a freed buffer", 0, 0);
+    CHECK(alloc_ready(req(4 * MIB, 1), &raced) == 0 &&
+          umem_map(&ledger, &raced, &cpu_ops, &raced_cpu, 0, raced.bytes, UMEM_PROT_READ, &va) == 0, "map", 0, 0);
+    other_core = reuse_raced;
+    CHECK(umem_unmap(&ledger, &raced, &cpu_ops, &raced_cpu, va) == UMEM_NOT_OWNED, "an old handle removes no new mapping", 0, 0);
+    CHECK(umem_unmap(&ledger, &reused, &cpu_ops, &raced_cpu, va) == 0, "the new mapping is there", 0, 0);
+    CHECK(umem_free(&ledger, &reused) == 0 && umem_check(&ledger) == 0, "check", 0, 0);
+}
+
 static void case_cpu_only(void)
 {
     model_reset(UMEM_MIN_CELLS);
@@ -763,7 +793,7 @@ int main(void)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
         {"basic", case_basic}, {"lower-bound", case_lower_bound}, {"handles", case_handles}, {"prepare", case_prepare}, {"handoff", case_handoff},
-        {"maps", case_maps}, {"cpu-only", case_cpu_only}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
+        {"maps", case_maps}, {"map-races", case_map_races}, {"cpu-only", case_cpu_only}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
         {"growth-refused", case_growth_refused}, {"random", case_random}, {"scale", case_scale},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {

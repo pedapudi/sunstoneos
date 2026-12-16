@@ -136,14 +136,16 @@ int umem_policy_protect(struct umem_el1_map *p, uint64_t chunk, int writable)
         return -1;
     unsigned slot = (unsigned)(chunk >> 30);
     if (slot >= 2 && !(p->split_mask & (1u << (slot - 2)))) return -1;   /* an unsplit slot is one block */
-    unsigned tables = 0;
+    unsigned tables = 0, changes = 0;
     for (struct umem_policy_table *t = p->tables; t; t = t->next) {
         uint64_t *e = entry_of(t, chunk);
         if (!e) continue;
         if ((*e & 3) != 1 || (*e & UINT64_C(0x0000ffffffe00000)) != chunk) return -1;
         ++tables;
+        changes += !(*e & AP_READ_ONLY) != !!writable;
     }
     if (!tables) return -1;
+    if (!changes) return 0;
     /* A permission change keeps the output address, attributes and block size, so it needs no break-before-make
      * (Arm ARM D8.16.1); the invalidation makes it take effect on every core. */
     for (struct umem_policy_table *t = p->tables; t; t = t->next) {
