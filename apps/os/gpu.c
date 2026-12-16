@@ -624,18 +624,13 @@ static int gpu_return_untouched_body(int supervisor)
     if(s->worker) {
         if(!s->initialized)return 0;
         const eTaskState worker=eTaskGetState(s->worker);
-        if((cold ? (gpu.constructor_worker_suspended ||
-            (supervisor ? (worker!=eSuspended || atomic_load(&s->quiesce.state)!=2) :
-             (worker!=eBlocked&&worker!=eReady))) : (!gpu.constructor_worker_suspended ||
-            worker!=eSuspended)) ||
+        if(worker!=eSuspended || (cold ? gpu.constructor_worker_suspended || atomic_load(&s->quiesce.state)!=2 :
+            !gpu.constructor_worker_suspended) ||
            !s->requests || uxQueueMessagesWaiting(s->requests))return 0;
         for(unsigned i=0;i<s->client_count;++i)
             if(s->clients[i].pending || (!cold&&s->clients[i].next_ticket) || !s->clients[i].replies ||
                uxQueueMessagesWaiting(s->clients[i].replies))return 0;
     } else if(s->initialized || gpu.constructor_worker_suspended || !zero_bytes(s,sizeof(*s)))return 0;
-    /* The worker shares the application's core. With no accepted request it
-     * is blocked or ready, and cannot advance while this caller seals it. */
-    if(cold&&!supervisor)vTaskSuspend(s->worker);
     uint64_t version=2,value=gpu.constructor_refusal;
 #if defined(SUNSTONE_A733_OS_GPU_BISECT) && OS_GPU_BISECT_STAGE == 1
     if(cold){version=OS_GPU_RETURN_VERSION;value=OS_GPU_RETURN_VALUE;}
@@ -843,8 +838,10 @@ int pvr_compute_queue_runtime_admit(void)
 int os_gpu_retire(void)
 {
     if(os_gpu_return_ready())return 1;
-    if(gpu.constructor_refusal || (!gpu.epoch && gpu.service.phase==PVR_GPU_SERVICE_COLD))
-        return os_gpu_queue_return_untouched();
+    if(gpu.constructor_refusal || !gpu.started)return os_gpu_queue_return_untouched();
+    /* A GPU that was never opened is left to the stop (gpu_quiesce_step), which asks its worker to end: the worker runs
+     * on another core, and at an early finish may not have reached its first wait. */
+    if(!gpu.epoch && gpu.service.phase==PVR_GPU_SERVICE_COLD)return 1;
     return gpu.component&&os_gpu_queue_return(gpu.component->completed_jobs);
 }
 

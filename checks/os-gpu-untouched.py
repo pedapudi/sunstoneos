@@ -20,7 +20,7 @@ GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--image',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--case',action='append')
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
 types={'os_boot','a733_gpu_platform','a733_gpu_power','a733_pmic_consumer',
- 'os_thermal_service','a733_thermal_policy','a733_gpu_backend','a733_gpu_reserved','a733_gpu_queue','pvr_compute_queue','pvr_compute_queue_client','pvr_gpu_service','pvr_gpu_service_client',
+ 'os_thermal_service','a733_thermal_policy','a733_gpu_backend','a733_gpu_reserved','a733_gpu_queue','pvr_compute_queue','pvr_compute_queue_client','pvr_gpu_service','pvr_gpu_service_client','pvr_gpu_service_config',
  'a733_fault_report','a733_fault_record','a733_power_domain_row','a733_pmic_request','a733_rail_token','os_quiesce'}
 im=Image(a.image,types);enums={};sizes={}
 with a.image.open('rb') as f:
@@ -53,14 +53,14 @@ steps={3:'pvr_compute_queue_client_bind',4:'a733_gpu_platform_native_init',5:'a7
 cases=[('constructor-'+str(n),n,None) for n in (1,3,4,5,6,7,9,10,11,12,13)]
 cases += [(name,13,name) for name in ('started','opened','ticket','epoch','owed','runtime-fault','not-suspended',
  'power-token','pmic-request','rail','row-request','row-state','row-count','backend-deadline','service-epoch','reply-pending','context-generation','create-ticket','create-pending','unconsumed-record')]
-cases += [(name,0,None) for name in ('cold-no-create','cold-refused-create','cold-refused-create-pending2','cold-refused-create-failed','cold-ready-no-create','cold-ready-refused-create')]
+cases += [(name,0,None) for name in ('cold-no-create','cold-refused-create','cold-refused-create-pending2','cold-refused-create-failed','cold-running-no-create','cold-running-refused-create')]
 cases += [('cold-'+name,0,name) for name in ('not-started','opened','ticket','epoch','owed','runtime-fault',
  'worker-running','power-token','pmic-request','rail','row-request','row-state','row-count','backend-deadline',
  'service-epoch','published-epoch','service-owner','component-owner','backend-clock','reply-pending',
  'queued-request','queued-reply','queued-record','context-generation','create-ticket','create-pending',
  'unconsumed-record','refused-create-live-ticket','lost','service-error','backend-error','client-task','close-ticket','crumb-pending')]
 cases += [('cold-'+member,0,member) for member in ('application_sequence','timeline_serial',
- 'timeline_previous','completed_jobs','reset_pending','recovering','close_pending','final_close')]
+ 'timeline_previous','completed_jobs','reset_pending','recovering','close_pending')]
 cases += [('cold-peer-'+member,0,'peer-'+member) for member in ('client_owed','sequence','not_after','reserved','submitted','record')]
 cases += [('cold-backend-'+member,0,'backend-'+member) for member in ('recovering','recovery_write','recovery_reset')]
 cases += [('cold-service-'+member,0,'service-'+member) for member in ('recovery_detected','recovery_stop_deadline',
@@ -89,7 +89,7 @@ for name,fail_step,mutation in cases:
   previous=im.address('a733_fault_previous');sf(previous,'a733_fault_report','header',0x31544c46|(1<<32),8)
   slot=field(previous,'a733_fault_report','slot');sf(slot,'a733_fault_record','info',int(re.search(r'#define A733_FAULT_KIND_EXIT (\d+)',(ROOT/'include/a733_fault.h').read_text())[1]),8)
   sf(slot,'a733_fault_record','status',5,8);sf(slot,'a733_fault_record','detail',0x4750554c,8)
- state={'time_us':1000000,'scheduler':1,'suspended':False,'worker_ready':False,'worker_state':None,'setup':[],'getter':0,'queue_reads':0}
+ state={'time_us':1000000,'scheduler':1,'suspended':False,'worker_state':None,'setup':[],'getter':0,'queue_reads':0}
  clients=SCRATCH + 0x14000
  with_peer=bool(mutation and mutation.startswith('peer-'))
  client_count=2+with_peer
@@ -112,7 +112,7 @@ for name,fail_step,mutation in cases:
   elif n=='a733_smp_counter':ret(state['time_us']*24)
   elif n=='vTaskSuspend':
    assert state['scheduler']==(2 if fail_step==0 else 1) and u.reg_read(UC_ARM64_REG_X0)==0x4567;state['suspended']=True;ret()
-  elif n=='eTaskGetState':state['getter']+=1;ret(enums['eSuspended'] if state['suspended'] else enums[state['worker_state']] if state['worker_state'] else enums['eBlocked'] if fail_step==0 and not state['worker_ready'] else enums['eReady'])
+  elif n=='eTaskGetState':state['getter']+=1;ret(enums['eSuspended'] if state['suspended'] else enums[state['worker_state']] if state['worker_state'] else enums['eBlocked'] if fail_step==0 else enums['eReady'])
   elif n=='uxQueueMessagesWaiting':
    state['queue_reads']+=1;handle=u.reg_read(UC_ARM64_REG_X0)
    bad={'queued-request':0x8200,'queued-reply':0x8300,'queued-record':0x8100,'peer-record':0x8400}.get(mutation)
@@ -162,10 +162,10 @@ for name,fail_step,mutation in cases:
  state['scheduler']=2
  if fail_step==0:
   # The COLD worker samples the counter before it blocks; no enable runs.
-  sampled=0 if name=='cold-ready-no-create' else state['time_us']
+  sampled=0 if name=='cold-running-no-create' else state['time_us']
   sf(backend,'a733_gpu_backend','last_now',sampled,8)
   sf(service,'pvr_gpu_service','last_now',sampled,8)
-  state['worker_ready']=name.startswith('cold-ready-')
+  if name.startswith('cold-running-'):state['worker_state']='eRunning'
   if 'refused-create' in name:
    sf(component,'pvr_compute_queue','create_done',2)
    sf(component,'pvr_compute_queue','create_pending',2 if name.endswith('pending2') else 1)
@@ -175,7 +175,7 @@ for name,fail_step,mutation in cases:
   direct={'started':'started','opened':'opened','ticket':'accepted_ticket','epoch':'epoch','runtime-fault':'failed'}
   if mutation=='not-started':sf(gpu,'gpu_private','started',0)
   elif mutation in direct:put(field(gpu,'gpu_private',direct[mutation]),1,8 if mutation in ('ticket','epoch') else 4)
-  elif mutation=='worker-running':state['worker_state']='eRunning'
+  elif mutation=='worker-running':pass   # the stop below finds it so
   elif mutation=='lost':sf(component,'pvr_compute_queue','lost',1)
   elif mutation=='service-error':sf(service,'pvr_gpu_service','error',1)
   elif mutation=='backend-error':sf(backend,'a733_gpu_backend','error',1)
@@ -226,6 +226,19 @@ for name,fail_step,mutation in cases:
  # A refused constructor leaves the boot on the CPU and the application running: its finish retires the GPU
  # (ss_finish, apps/os/application.c), as after a cold service.
  result=call('os_gpu_retire')
+ if fail_step==0 and result:
+  # A cold service: the finish leaves the GPU as it is, whatever its worker does on its own core, and a stop's step
+  # returns it once the worker has answered the stop and suspended itself.
+  assert not state['suspended'] and get(im.address('return_state','apps/os/gpu.c'))==0
+  put(im.address('finished','/apps/os/application.c'),1)
+  sf(service,'pvr_gpu_service','quiesce',2)
+  config=field(service,'pvr_gpu_service','config')
+  sf(config,'pvr_gpu_service_config','compute_queue',component,8);sf(config,'pvr_gpu_service_config','park',0x1000,8)
+  sf(component,'pvr_compute_queue','final_close',1)
+  state['suspended']=mutation!='worker-running'
+  state['worker_state']='eRunning' if mutation=='worker-running' else None
+  assert call('os_stop_request',enums['OS_STOP_HALT'])==1
+  result=call('os_quiesce_step_to',0,enums['OS_QUIESCE_CLOCK'],0)==enums['OS_QUIESCE_DONE']
  assert bool(result) is (mutation is None),(name,result,state)
  if not result:
   assert get(im.address('return_state','apps/os/gpu.c')) not in (2,3),name   # os_gpu_return_ready: 2 or 3 once a receipt is copied
@@ -249,7 +262,8 @@ for name,fail_step,mutation in cases:
   (a.output/(name+'-report.bin')).write_bytes(raw)
   # A later stop (here a halt, which steps the owners up to the CPU clock class: apps/os/cpu-return.c
   # os_stop_supervise) completes the registered GPU step at once and keeps the receipt unchanged.
-  assert call('os_stop_request',enums['OS_STOP_HALT'])==1 and call('os_stop_requested')==1
+  if fail_step:assert call('os_stop_request',enums['OS_STOP_HALT'])==1
+  assert call('os_stop_requested')==1
   assert call('os_quiesce_step_to',0,enums['OS_QUIESCE_CLOCK'],0)==enums['OS_QUIESCE_DONE']
   assert get(field(entry,'os_quiesce','result'))==enums['OS_QUIESCE_DONE']
   assert bytes(u.mem_read(im.address('os_gpu_return_report'),64))==raw
