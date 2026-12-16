@@ -295,14 +295,15 @@ def failures(d, write_log=None):
     want(e['auto'] & 0x30001 == 0x20000, f"0x1b10 at entry {e['auto']:#x}, predicted 0x20000")
     want(e['ahb_gates'] & 1 and e['mbus_gates'] & 1 << 14, f"master gates at entry {e['ahb_gates']:#x} "
          f"{e['mbus_gates']:#x}")
-    want(e['mclk_gates'] == 0x4, f"0x5e4 at entry {e['mclk_gates']:#x}, predicted 0x4 (FEL)")
+    # Bit 0 is the DMA service's gate, which every image opens before the decoder (drivers/dma/a733_dma_platform.c).
+    want(e['mclk_gates'] & ~1 == 0x4, f"0x5e4 at entry {e['mclk_gates']:#x}, predicted 0x4 beside bit 0 (FEL)")
     want(e['rccu_pck'] & 1, f"R_CCU 0x1ac at entry {e['rccu_pck']:#x}")
     for name in ('entry', 'started', 'closed'):
         w = d[name]
         want(not (w['gicd_enable'] | w['gicd_pending'] | w['gicd_active']) & INTID_81, f'INTID 81 not quiet ({name})')
     want(d['gates_entry'] == [e['ahb_gates'], e['mbus_gates'], e['mclk_gates']], 'entry gates differ from entry words')
-    want(d['mclk_written'] == 0x40306 and d['mclk_readback'] == 0x40306,
-         f"0x5e4 written {d['mclk_written']:#x}, read back {d['mclk_readback']:#x}, predicted 0x40306 both")
+    want(d['mclk_written'] & ~1 == 0x40306 and d['mclk_readback'] == d['mclk_written'],
+         f"0x5e4 written {d['mclk_written']:#x}, read back {d['mclk_readback']:#x}, predicted 0x40306 beside bit 0, both")
     want(d['gates_a1'][2] & 1 << 18 and d['gates_a1'][:2] == d['gates_entry'][:2], f"A1 gates {d['gates_a1']}")
     want(3 <= d['lock_reads'] <= 100, f"lock reads {d['lock_reads']}")
     want(d['cold_phase'] == 5 and d['failed'] == 0,
