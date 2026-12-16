@@ -1,7 +1,7 @@
 /* RTC qualification: read the calendar the RTC holds when the application starts (the retention datum: whether the calendar
  * an earlier run set survived), set a known calendar, read it back, arm an alarm three RTC seconds
  * ahead, receive it in the OS owner task, and read the calendar again. apps/rtc-alarm/host.py decodes the result and
- * states the measured RC rate; no 32.768 kHz accuracy is asserted. */
+ * states the measured RTC second, not its accuracy. */
 #include "sunstone_app.h"
 #include "sunstone_rtc.h"
 

@@ -27,6 +27,8 @@ Cases (docs/designs/failure-return-audit.md, "A faulted device service closes be
   FAULT and reports site 0x921 with step 6. An open that keeps the earlier lifetime's fault closes it and returns DONE.
 - set-refused: a calendar set with day 0 is refused by the driver before any access. The service stays OPEN, with no
   fault recorded, and the quiesce's close returns DONE.
+- read-a-minute-later: a calendar read 60 s after the open. Each operation has its own deadline, so the read succeeds,
+  no fault is recorded and the quiesce's close returns DONE.
 - quiesce-among-close-stores: as open-line-pending, but the quiesce step that runs during the close is placed at
   every point among the close's stores to the words the step reads (phase, close_started, reported and quiesced), with
   a pause after each of its first three loads of them so that its loads can straddle one or more stores
@@ -80,7 +82,7 @@ class Registers:
 
 
 def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_after_open=False, pending=False,
-             close_mask_fails=False, close_mask_busy=0, schedule=None, sequence=(), inside_stop=True):
+             close_mask_fails=False, close_mask_busy=0, schedule=None, sequence=(), inside_stop=True, idle_us=0):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
@@ -210,6 +212,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
     assert call(image.address('os_quiesce_register'), image.address('rtc_quiesce', UNIT)) == 1, (name, 'registration')
     results = {'open': serve('OPEN_OP', KEEP_RC)}
     rtc_regs.ticking = tick_after_open
+    state['time'] += idle_us
     if request:
         op, a, b = request
         results[op] = serve(op, a, b)
@@ -296,6 +299,7 @@ def main():
         ('arm-write-fails', ('ARM_OP', 3, 0), {'stuck': (0x20,)}),
         ('close-step-fails', None, {'pending': True, 'close_mask_fails': True}),
         ('set-refused', ('SET_OP', 0, 4 << 16), {}),
+        ('read-a-minute-later', ('READ_OP', 0, 0), {'idle_us': 60_000_000}),
         ('reopen-write-retained', None, {'sequence': (('READ_OP', 0, 0, True, ()), ('CLOSE_OP', 0, 0, False, ()),
                                                       ('OPEN_OP', KEEP_RC, 0, False, ()), ('ARM_OP', 3, 0, False, (0x20,)))}),
     ]
@@ -320,6 +324,9 @@ def main():
         if name == 'set-refused':
             if row['results'].get('SET_OP') != -1 or row['phase_after_request'] != enums['OS_DEVICE_OPEN'] or row['fault_after_request']:
                 problems.append('an invalid calendar must be refused with the service open and no fault recorded')
+        elif name == 'read-a-minute-later':
+            if row['results'].get('READ_OP') != 1 or row['phase_after_request'] != enums['OS_DEVICE_OPEN'] or row['fault_after_request']:
+                problems.append('a read long after the open must succeed with no fault recorded')
         elif row['phase_after_request'] != enums['OS_DEVICE_FAULT']:
             problems.append(f"the request must leave the service FAULT, not phase {row['phase_after_request']}")
         if closes:

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Host side of rtc-alarm: decode the 288-byte result and compare it with the prediction.
+"""Host side of rtc-alarm: decode the 392-byte result and compare it with the prediction.
 
-The RTC runs from the internal RC oscillator. The decoder states the measured RTC second (system-counter time per RTC
-second over the alarm interval) and does not assert 32.768 kHz accuracy. The retention datum is `initial`, the calendar
+The OS selects the external 32.768 kHz crystal when it is healthy and the internal RC oscillator otherwise; `source` says
+which. The decoder states the measured RTC second (system-counter time per RTC second over the alarm interval) and does
+not assert its accuracy. The retention datum is `initial`, the calendar
 the RTC held when the run started: after an earlier run set day 20770 04:00:00, it must be that calendar plus the
 elapsed real time divided by the measured RTC second; retention() compares two decoded runs."""
 import struct
@@ -12,6 +13,7 @@ TIME = struct.Struct('<7I')
 INFO = struct.Struct('<7I5IIxxxxQ')
 MAGIC = 0x315f4d4c4152435f
 TICKS = 24e6
+CRYSTAL = 104  # struct ss_rtc_switch at the end of struct ss_rtc_info, not decoded here
 SET_DAY, SET_HMS = 20770, 4 << 16
 
 
@@ -21,12 +23,13 @@ def t(v):
 
 
 def decode(p):
-    if len(p) != 288:
-        raise ValueError(f'rtc-alarm result is {len(p)} bytes, not 288.')
+    if len(p) != 288 + CRYSTAL:
+        raise ValueError(f'rtc-alarm result is {len(p)} bytes, not {288 + CRYSTAL}.')
     magic, version, failed, step, sd, sh, service_fault = HEAD.unpack_from(p, 0)
     if magic != MAGIC or version != 1:
         raise ValueError('rtc-alarm result has an unknown header.')
     i = INFO.unpack_from(p, 32)
+    p = p[:96] + p[96 + CRYSTAL:]
     after = t(TIME.unpack_from(p, 96))
     after_ticks, = struct.unpack_from('<Q', p, 128)
     a = struct.unpack_from('<iI7I7IIIQQQII', p, 136)
@@ -47,7 +50,6 @@ def decode(p):
         out['rtc_second_min_s'] = wait / (interval + 1)
         out['rtc_second_max_s'] = wait / interval
         out['alarm_wait_s'] = (alarm['irq_ticks'] - alarm['arm_ticks']) / TICKS
-    out['note'] = 'RC oscillator: the RTC second is measured (rtc_second_s), not asserted; no 32.768 kHz accuracy is claimed.'
     return out
 
 
@@ -55,8 +57,8 @@ def failures(d):
     out = []
     if d['failed']:
         out.append(f"step {d['failed']} failed" + (f", RTC service fault step {d['service_fault']}" if d['service_fault'] else ''))
-    if d['source'] != 2:
-        out.append(f"source {d['source']}, expected the normal RC (2)")
+    if d['source'] not in (1, 2):
+        out.append(f"source {d['source']}, expected the crystal (1) or the RC (2)")
     if d['after_set']['seconds'] - (SET_DAY * 86400 + SET_HMS // 65536 * 3600) not in (0, 1, 2):
         out.append('calendar after the set differs from the request by more than 2 s')
     a = d['alarm']

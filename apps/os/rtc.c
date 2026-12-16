@@ -80,6 +80,10 @@ static int pause(void *c,uint64_t until)
     if(n<until){uint64_t t=now_us()+(until-n);while(now_us()<t)(void)sunstone_deadline_wait_until(t);}
     return 1;
 }
+/* The driver refuses every access after its deadline, so each operation gets one when it begins. The longest are the
+ * calendar set and the crystal selection, whose waits on the RTC's busy bits are at most 1 s each: four at most. */
+#define OPERATION_US 5000000u
+static void begin_operation(void){rtc.rtc.deadline=lease_now()+OPERATION_US;}
 static int settles(unsigned step);
 /* Only the owner task enters FAULT; the driver state settles() reads is settled at every call site. The fault the
  * close must settle is the first one since the open. */
@@ -128,6 +132,7 @@ static uint32_t gic_state(void){/* enabled, pending, active bits of INTID 228 */
 static void end_alarm(int timed_out)
 {
     atomic_store_explicit(&rtc.live,0,memory_order_release);
+    begin_operation();
     if(!gic_masked()){fail(20);return;}
     int ok;
     if(!timed_out){
@@ -201,9 +206,9 @@ static int measure(unsigned n)
 static int do_open(int start)
 {
     os_device_open_begin(&rtc.dev);
-    const uint64_t limit=lease_now()+40000000;
+    const uint64_t limit=lease_now()+OPERATION_US;
     enum a733_clock_result c=A733_CLOCK_BUSY;
-    while(c==A733_CLOCK_BUSY&&lease_now()<limit-39900000){
+    while(c==A733_CLOCK_BUSY&&lease_now()<limit-(OPERATION_US-100000u)){
         c=a733_clock_acquire(&providers.shared.clocks,UINT64_C(0x5254430000000001),0,A733_CLOCK_RTC32K,limit,&rtc.clock);
         if(c==A733_CLOCK_BUSY)(void)sunstone_deadline_wait_until(now_us()+50);
     }
@@ -258,6 +263,7 @@ static void serve(void)
     if(atomic_load_explicit(&rtc.request,memory_order_acquire)!=POSTED)return;
     const unsigned phase=atomic_load(&rtc.dev.phase);
     int r=-1;
+    begin_operation();
     switch(rtc.op){
     case OPEN_OP:if(phase==OS_DEVICE_CLOSED)r=do_open(0);else if(phase==OS_DEVICE_OPEN)r=1;break;
     case SELECT_OP:
