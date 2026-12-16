@@ -1200,6 +1200,13 @@ static int advance(void)
         return 1;
     }
     if (resident() && classic.state >= DISCOVERING && classic.state <= ACTIVE && !close_by()) {
+        /* The peer turned encryption off, or began another pairing. */
+        const int refusal = bt_security_refusal(&classic.security, classic.link);
+        if (refusal < 0) return -1;
+        if (refusal) {
+            close_connecting(now, (uint32_t)refusal);
+            return 1;
+        }
         /* This connection ends when its link does, or when the Hands-Free
          * unit releases the service level connection. */
         const struct bt_acl_link *l = link();
@@ -1547,7 +1554,8 @@ uint64_t os_classic_deadline(uint64_t until)
             if (c->timer_deadline) until = earlier(until, c->timer_deadline);
         }
     }
-    if (atomic_load_explicit(&classic.output_pending, memory_order_acquire) == 1)
+    /* Only an active connection sends; one that has just ended drops the request when it is released. */
+    if (classic.state == ACTIVE && atomic_load_explicit(&classic.output_pending, memory_order_acquire) == 1)
         until = earlier(until, classic.output_by);
     return until;
 }

@@ -287,7 +287,11 @@ static void refused_bond(struct fixture *f,struct bt_acl *a,struct bt_security *
     if(mode==2)++pairing[1];
     if(mode==1)event(f,0x06,auth,sizeof(auth));
     else event(f,0x36,pairing,sizeof(pairing));
-    if(mode>=2){
+    if(mode==2){    /* Another peer's, whose link has gone: no link ends. */
+        astep(a);assert(!bt_security_refusal(s,gen) && !s->fatal && !bt_acl_receive(a));
+        return;
+    }
+    if(mode==3){
         assert(bt_acl_step(a,64,10000)==-1 && s->fatal && a->fault_record);
         return;
     }
@@ -343,6 +347,51 @@ static void expire_pairing(struct fixture *f,struct bt_acl *a,struct bt_security
     assert(bt_acl_quiescent(a)==1 && bt_security_quiescent(s)==1);
 }
 
+/* What a peer does, or its link's end at that moment, refuses that link only: the owner then disconnects it. */
+static void link_refusals(struct fixture *f,struct bt_acl *a,struct bt_security *s,unsigned which)
+{
+    configured(f,a,s);
+    uint64_t gen=begin_connect_types(f,a,1,0x331e);assert(bt_security_attach(s,gen)==1);connected(f,a,gen,0x23);
+    uint8_t key[23]={1,2,3,4,5,6};for(unsigned i=6;i<22;++i)key[i]=(uint8_t)i;key[22]=4;
+    const uint8_t handle[]={0x23,0},authenticated[]={0,0x23,0},enable[]={0x23,0,1},encrypted[]={0,0x23,0,1};
+    unsigned expected=0;
+    if(which==0){key[22]=6;event(f,0x18,key,sizeof(key));astep(a);expected=0x18;}     /* a kind of key nobody asked for */
+    else {
+        event(f,0x18,key,sizeof(key));astep(a);assert(bt_security_start(s,gen)==1);
+        security_command(f,a,s,BT_HCI_OP_AUTH_REQUESTED,handle,2);
+        if(which==1){cs(f,BT_HCI_OP_AUTH_REQUESTED,1,2);astep(a);expected=2;}         /* the link has just ended */
+        else {
+            cs(f,BT_HCI_OP_AUTH_REQUESTED,1,0);astep(a);event(f,0x06,authenticated,3);astep(a);
+            security_command(f,a,s,BT_HCI_OP_SET_CONN_ENCRYPT,enable,3);
+            if(which==2){cs(f,BT_HCI_OP_SET_CONN_ENCRYPT,1,2);astep(a);expected=2;}
+            else {
+                cs(f,BT_HCI_OP_SET_CONN_ENCRYPT,1,0);astep(a);
+                const uint8_t failed[]={0x06,0x23,0,0};
+                if(which==3){event(f,0x08,failed,4);astep(a);expected=6;}
+                else {
+                    event(f,0x08,encrypted,4);astep(a);security_command(f,a,s,0x1408,handle,2);
+                    const uint8_t gone[]={1,0x08,0x14,2,0x23,0,0},brief[]={1,0x08,0x14,0,0x23,0,7},size[]={1,0x08,0x14,0,0x23,0,16};
+                    event(f,HCI_EV_CMD_COMPLETE,which==4?gone:which==5?brief:size,7);astep(a);
+                    expected=which==4?2:5;
+                    if(which>=6){
+                        uint64_t owner;unsigned secure;assert(bt_security_authorized(s,gen,&owner,&secure)==1);
+                        const uint8_t off[]={0,0x23,0,0};
+                        if(which==6){event(f,0x08,off,4);astep(a);}                /* the peer turns encryption off */
+                        else {event(f,0x31,s->policy.peer,6);astep(a);expected=0x18;}    /* or pairs again */
+                        assert(!bt_security_authorized(s,gen,&owner,&secure));
+                    }
+                }
+            }
+        }
+    }
+    assert(!s->fatal && !s->count && !s->pending && bt_security_refusal(s,gen)==(int)expected);
+    assert(bt_acl_disconnect(a,gen,3000)==1);astep(a);astep(a);
+    const uint8_t off[]={0,0x23,0,0};event(f,0x08,off,4);astep(a);                 /* a late event of the ending link */
+    cs(f,HCI_OP_DISCONNECT,1,0);astep(a);disconnect_event(f,0x23);astep(a);
+    event(f,0x31,s->policy.peer,6);astep(a);                                       /* and one after its end */
+    assert(!s->fatal && bt_security_detach(s,gen)==1 && bt_acl_retire(a,gen)==1);
+}
+
 /* Unbind turns page scan off and empties the key table; bind names another peer and turns it on again. Nothing else is sent. */
 static void another_peer(struct fixture *f,struct bt_acl *a,struct bt_security *s)
 {
@@ -368,7 +417,7 @@ int main(int argc,char **argv)
     struct fixture f;struct bt_acl a;struct bt_security s;atomic_uint recovery;
     enum { KEYS = 5 };
     struct bt_keys_link_key keys[KEYS];
-    setup(&f,&a,&s,&recovery,keys,KEYS,(which>=12 && which<=14)||which==16);
+    setup(&f,&a,&s,&recovery,keys,KEYS,(which>=12 && which<=14)||which==16||which>=20);
     if(which==0){
         f.current=0;assert(bt_security_stop(&s,3000)==1);f.current=1;
         assert(bt_security_service(&s,3000)==1 && !s.count && !s.pending && !s.configured);
@@ -411,6 +460,8 @@ int main(int argc,char **argv)
         page_scan_last(&f,&a,&s);
     }else if(which==18){
         another_peer(&f,&a,&s);
+    }else if(which>=20){
+        link_refusals(&f,&a,&s,which-20);
     }else if(which==5 || which==6){
         configured(&f,&a,&s);uint64_t gen=begin_connect_types(&f,&a,1,0x331e);
         assert(bt_security_attach(&s,gen)==1);

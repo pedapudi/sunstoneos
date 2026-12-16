@@ -8,6 +8,7 @@ _Static_assert(sizeof(((struct bt_keys_link_key *)0)->val) == SS_CLASSIC_LINK_KE
                "SDK uses the HCI BR/EDR Link Key width");
 _Static_assert(sizeof(((struct bt_hci_evt_link_key_notify *)0)->link_key) == SS_CLASSIC_LINK_KEY_BYTES,
                "HCI Link Key Notification width");
+enum { AUTHENTICATION_FAILURE=0x05, PAIRING_NOT_ALLOWED=0x18 };   /* Core 5.4 Vol 1 Part F 1.3 */
 static struct bt_security *active;
 const bt_addr_t bt_security_any_address={{0}};
 static int fault(struct bt_security *s)
@@ -65,10 +66,17 @@ struct bt_conn *bt_conn_lookup_handle(uint16_t handle,unsigned type)
 void bt_conn_unref(struct bt_conn *c)
 {if(!owner(active)||!c||!c->references){(void)fault(active);return;}--c->references;}
 bool bt_conn_is_type(struct bt_conn *c,unsigned type){return c&&c->attached&&type==BT_CONN_TYPE_BR;}
+/* The peer's security failed: its link ends, which the owner does on bt_security_refusal(). */
+static int refuse(struct bt_security *s,struct bt_conn *c,unsigned status)
+{
+    if(!s->policy.report_refusal)return fault(s);
+    if(c&&!c->refusal)c->refusal=(uint8_t)status;
+    return 1;
+}
 int bt_conn_disconnect(struct bt_conn *c,uint8_t reason)
-{(void)c;(void)reason;return fault(active);}
+{return refuse(active,c,reason)==1?0:-1;}
 void bt_conn_security_changed(struct bt_conn *c,uint8_t status,enum bt_security_err error)
-{(void)c;(void)error;if(status)(void)fault(active);}
+{(void)error;if(status)(void)refuse(active,c,status);}
 enum bt_security_err bt_security_err_get(uint8_t status)
 {return status?BT_SECURITY_ERR_AUTHENTICATION:BT_SECURITY_ERR_SUCCESS;}
 unsigned bt_l2cap_br_get_max_sec_level(void){return active->policy.minimum_level;}
@@ -172,7 +180,7 @@ static int ending_pairing(struct bt_security *s,const struct bt_h4_record *r)
         if(!s->stopping && !c->refusal)c->refusal=p[2];
         return release(s,r);
     }
-    return fault(s);
+    return release(s,r);        /* the link has gone already */
 }
 /* The controller asks for the key of a link whose Disconnect is under way, and may hold that Disconnect until it is
  * answered: 1 answered, 0 no such link, -1 fault. */
@@ -200,17 +208,27 @@ static int event(void *ctx,const struct bt_h4_record *r)
         if(!live(s)||(!answer&&s->acl->hci->command!=BT_HCI_IDLE))return fault(s);
         /* An answer the controller no longer takes came after its link ended, which it reports itself. */
         const unsigned refused=p[e==0x0f?2:5];
-        if(refused&&!bt_hci_answers(q->opcode))return fault(s);
-        if((q->opcode==0x0411||q->opcode==0x0413)?(e!=0x0f||n!=4):(e!=0x0e||n<4))return fault(s);
-        if(q->opcode==0x0c55){if(n!=5||p[6]!=1)return fault(s);}
+        /* Commands that name a link are refused once it has ended, or when the peer's security does not allow them. */
+        const unsigned linked=q->opcode==0x0411||q->opcode==0x0413||q->opcode==0x1408;
+        if(refused&&!linked&&!bt_hci_answers(q->opcode))return fault(s);
+        if(!(linked&&refused)&&((q->opcode==0x0411||q->opcode==0x0413)?(e!=0x0f||n!=4):(e!=0x0e||n<4)))return fault(s);
+        if(linked&&refused){
+            struct bt_conn *c=bt_conn_lookup_handle((uint16_t)le16(q->bytes),BT_CONN_TYPE_BR);
+            if(refuse(s,c,refused)!=1)return -1;
+            if(c)bt_conn_unref(c);
+        }else if(q->opcode==0x0c55){if(n!=5||p[6]!=1)return fault(s);}
         else if(q->opcode==0x0c79){if(n!=5||p[6]!=1)return fault(s);}
         else if(q->opcode==0x1004){
             if(n!=14||p[6]!=q->bytes[0])return fault(s);s->extended_pages=p[7];
             if(q->bytes[0]==2)s->secure_supported=!!(p[9]&1);
         } else if(q->opcode==0x1408){
-            if(n!=7)return fault(s);struct bt_conn *c=bt_conn_lookup_handle((uint16_t)le16(p+6),BT_CONN_TYPE_BR);
-            if(!c||le16(q->bytes)!=c->handle)return fault(s);c->key_size=p[8];c->key_verified=1;
-            bool secure=bt_br_update_sec_level(c);bt_conn_unref(c);if(!secure)return fault(s);
+            if(n!=7||le16(q->bytes)!=le16(p+6))return fault(s);
+            struct bt_conn *c=bt_conn_lookup_handle((uint16_t)le16(p+6),BT_CONN_TYPE_BR);
+            if(c){
+                c->key_size=p[8];c->key_verified=1;
+                (void)bt_br_update_sec_level(c);        /* ends the link of a key that is too short or too weak */
+                bt_conn_unref(c);if(s->fatal)return -1;
+            }
         } else if(e==0x0e){
             unsigned expected=(q->opcode>=0x040b&&q->opcode<=0x040e)||(q->opcode>=0x042b&&q->opcode<=0x042f)||q->opcode==0x0434?10:4;
             if(n!=expected)return fault(s);
@@ -239,8 +257,10 @@ static int event(void *ctx,const struct bt_h4_record *r)
     }
     if(e==0x08||e==0x30){
         uint16_t *seen=e==0x08?&s->encryption_changes:&s->encryption_refreshes;if(*seen<UINT16_MAX)++*seen;
-        if(n!=(e==0x08?4u:3u)||p[2])return fault(s);
-        struct bt_conn *c=bt_conn_lookup_handle((uint16_t)le16(p+3),BT_CONN_TYPE_BR);if(!c)return fault(s);
+        if(n!=(e==0x08?4u:3u))return fault(s);
+        struct bt_conn *c=bt_conn_lookup_handle((uint16_t)le16(p+3),BT_CONN_TYPE_BR);
+        if(!c)return release(s,r);      /* the link is ending */
+        if(p[2]){const int result=refuse(s,c,p[2]);bt_conn_unref(c);return result==1?release(s,r):-1;}
         /* Encryption Change reports an encryption that started: the link is authorized once its key size is read. A
          * controller may also pause and resume encryption on a live link, which it reports only with Encryption Key
          * Refresh Complete (Core 5.4 Vol 4 Part E 7.7.8, 7.7.39). That link stays authorized while its key size is read
@@ -248,7 +268,8 @@ static int event(void *ctx,const struct bt_h4_record *r)
         if(e==0x08){c->encrypt=p[5];c->key_verified=0;}
         if(s->stopping){bt_conn_unref(c);return release(s,r);}
         if(!c->authenticated||!c->encrypt||c->encrypt>2||!c->br.link_key||
-            (!!(c->br.link_key->flags&BT_LINK_KEY_SC)!=(c->encrypt==2))){bt_conn_unref(c);return fault(s);}
+            (!!(c->br.link_key->flags&BT_LINK_KEY_SC)!=(c->encrypt==2))){
+            const int result=refuse(s,c,AUTHENTICATION_FAILURE);bt_conn_unref(c);return result==1?release(s,r):-1;}
         trace_event(&s->trace,p);
         uint8_t handle[2]={(uint8_t)c->handle,(uint8_t)(c->handle>>8)};
         int result=queue(s,0x1408,handle,2);bt_conn_unref(c);if(result!=1)return -1;return release(s,r);
@@ -273,16 +294,17 @@ static int event(void *ctx,const struct bt_h4_record *r)
     if(s->stopping && e!=0x06 && e!=0x18 && e!=0x36 && e!=0x3b)return fault(s);
     struct bt_conn *c=e==0x06?bt_conn_lookup_handle((uint16_t)le16(p+3),BT_CONN_TYPE_BR):
         bt_conn_lookup_addr_br((const bt_addr_t *)(const void *)(p+2+(e==0x36)));
-    if(!c){const int ended=e==0x17?ending_key(s,r):0;return ended?ended:fault(s);}
-    /* No repair/rekey lifecycle is admitted in this controller lifetime.
-     * Existing key or derived proof cannot survive a replacement handshake.
+    if(!c){const int ended=e==0x17?ending_key(s,r):0;return ended?ended:release(s,r);}
+    /* A live link's key is not replaced: an existing key or derived proof cannot survive
+     * another handshake. The link ends, and the peer may pair on its next one.
      * A Link Key Request on an authenticated link is no such handshake: the peer authenticates this side too, as one
      * that opened the connection itself does, and the controller asks for the key in use (Core 5.4 Vol 4 Part E 7.7.23). */
-    if(c->refusal||(e!=0x06&&e!=0x17&&c->authenticated)||(e==0x18&&c->br.link_key)){
-        bt_conn_unref(c);return fault(s);
+    if(c->refusal||(e!=0x06&&e!=0x17&&c->authenticated)||(e==0x18&&c->br.link_key)||
+        (e==0x06&&(p[2]||c->authenticated))||
+        (e==0x18&&p[24]!=0&&p[24]!=4&&p[24]!=5&&p[24]!=7&&p[24]!=8)){
+        const int result=refuse(s,c,PAIRING_NOT_ALLOWED);bt_conn_unref(c);return result==1?release(s,r):-1;
     }
-    if(e==0x06){if(p[2]||c->authenticated){bt_conn_unref(c);return fault(s);}c->authenticated=1;}
-    if(e==0x18&&p[24]!=0&&p[24]!=4&&p[24]!=5&&p[24]!=7&&p[24]!=8){bt_conn_unref(c);return fault(s);}
+    if(e==0x06)c->authenticated=1;
     if(s->stopping && e==0x06){bt_conn_unref(c);return release(s,r);}
     trace_event(&s->trace,p);
     const unsigned before=s->count;
