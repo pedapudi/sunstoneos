@@ -66,6 +66,13 @@ when the gateway paged it. The next step depends on how the connection ended:
 - A headset that breaks the L2CAP protocol loses its connection. The gateway
   disconnects it, reports `SS_CLASSIC_PROTOCOL_ERROR` and pages again. Other
   links and the LE host are not affected.
+- The AIC8800 can stop answering when the gateway closes the audio. In five
+  closes on the board the Disconnect command (0x0406) for the audio handle had no
+  Command Status within 4 s. One of them was recorded in full: the UART was empty
+  and the controller held CTS ready, so the command had left the board. The
+  controller sent no further event, and still sent audio packets. Its firmware
+  accepts nothing else in that state. The service resets the controller and
+  opens it again within about 1 s, and the saved devices connect again.
 - After the headset ends the connection, the gateway does not page. This covers
   HCI reasons 0x13 and 0x15 and `SS_CLASSIC_PROFILE_CLOSED`, a release of the
   service level connection. HFP 1.9 section 4.2.2 leaves the next connection
