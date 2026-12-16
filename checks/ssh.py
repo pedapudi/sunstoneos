@@ -293,6 +293,24 @@ class Sftp:
         self.proc.wait(10)
 
 
+def sftp_small_window(out, key, port, root):
+    """A program that declares a small window still receives every size of SFTP request."""
+    c = Sftp(ssh_args(out, key, port))
+    stuck = threading.Timer(20, c.proc.kill)
+    stuck.start()
+    try:
+        h = c.open(b'/window.bin', 0x1a)
+        done = [c.write(h, 0, b'a' * 15900), c.write(h, 15900, b'b' * 20000), c.close(h)]
+    except struct.error:
+        done = None
+    finally:
+        stuck.cancel()
+    c.end()
+    check('a large SFTP write after a smaller one fits a small declared window', done == [0, 0, 0] and
+          (root / 'window.bin').stat().st_size == 35900, repr(done))
+    (root / 'window.bin').unlink(missing_ok=True)
+
+
 def sftp_tests(out, key, port, root):
     args = ssh_args(out, key, port)
     batch = out / 'sftp-batch'
@@ -657,6 +675,10 @@ def main():
         private_input(owner)
         shell_session(out, keys['owner'], server.port)
         sftp_tests(out, keys['owner'], server.port, root)
+
+        small = Server(out, 'server-window', authorized, '--sftp-root', str(root), '--window', '1')
+        sftp_small_window(out, keys['owner'], small.port, root)
+        small.stop()
 
         r = run(ssh_args(out, keys['stranger'], server.port) + ['echo', 'x'])
         check('a key granted only by a line with options is refused', r.returncode == 255, repr(r.returncode))

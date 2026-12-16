@@ -283,7 +283,7 @@ from the configuration the application declares, or from protocol limits:
 | Output queue of a connection | Declared `out_bytes`, at least two packets of the supported outgoing size | An output packet can wait while the server generates a reply |
 | Shell line | Declared `line_bytes`, default 4 KiB | The longest command line a shell takes |
 | Key-exchange state | About 300 bytes, freed after `NEWKEYS` | X25519 keys, the exchange hash input |
-| Channel receive window | Declared `channel_window`, with room for one complete request when SFTP is enabled | The window is space the server has allocated for data (RFC 4254 section 5.2) |
+| Channel receive window | Declared `channel_window`, at least two complete requests when SFTP is enabled, because the window is returned by halves | The window is space the server has allocated for data (RFC 4254 section 5.2) |
 | Replies held during a key exchange | One allocation per reply | RFC 4253 section 7.1 forbids other messages between the server's `KEXINIT` and its `NEWKEYS`; a reply to a request that arrives then waits |
 | Channel object | One object per channel | Holds the channel's state and its command |
 
