@@ -12,7 +12,6 @@ static void notify(void *);
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context);
 void os_application_wake_task(TaskHandle_t task);
 int os_service_started(enum os_service);
-#define OS_NO_DEADLINE_US UINT64_MAX
 #include "calls.inc"   /* the call queue and its stop, from apps/os/device-owner.c (checks/device-owner.py) */
 
 static int stopping,started;

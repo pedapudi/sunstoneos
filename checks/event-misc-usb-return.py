@@ -19,7 +19,7 @@ def main():
     source=(ROOT/'apps/os/client.c').read_text()
     # Every image binds the USB2 host interrupt (apps/os/client.c host_wait); the unbound 1 ms poll profile is gone.
     # The far deadline of a wait without one of its own (apps/os/os.h).
-    far=next(l for l in (ROOT/'apps/os/os.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
+    far=next(l for l in (ROOT/'include/sunstone_deadline.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
     production=far+'\n'+module.function(source,'usb_return_wait')
     (args.output/'usb-return-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-usb-return.c','runtime/deadline.c'],

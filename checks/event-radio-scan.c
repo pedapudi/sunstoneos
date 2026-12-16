@@ -32,7 +32,7 @@ static uint64_t a733_smp_counter(void){return host_time_us()*24;}
 unsigned sunstone_deadline_notify_index(void){return SS_NOTIFY_DEADLINE;}
 _Noreturn void ss_fail(uint32_t code)
 {detail=code;finished_at=host_time_us();finished=1;longjmp(app_return,1);}
-#define OS_NO_DEADLINE_US (UINT64_MAX/24) /* apps/os/os.h */
+#define OS_NO_DEADLINE_US (UINT64_MAX/24) /* include/sunstone_deadline.h */
 #define ss_wait_until actual_ss_wait_until
 #define ss_usb_wait actual_ss_usb_wait
 #include "event-radio-runtime.h"

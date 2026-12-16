@@ -18,7 +18,7 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     defines = []
     # The fixture skips os.h; it takes the no-deadline value from it.
-    far = next(l for l in (ROOT / 'apps/os/os.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
+    far = next(l for l in (ROOT / 'include/sunstone_deadline.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
     (out / 'os-limits.h').write_text('#include <stdint.h>\n' + far + '\n')
     includes = [out, ROOT / 'apps/os', ROOT / 'apps/os/config']
     def build(name, client=None, quiet=False):

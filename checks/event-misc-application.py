@@ -30,7 +30,7 @@ def main():
            'time_generation_changed','os_time_changed','ss_time_wait')
     waiters = source[source.index('struct os_waiter {'):source.index('static atomic_uint main_wake_pending;')]
     # The far deadline of a wait without one of its own (apps/os/os.h).
-    far=next(l for l in (ROOT/'apps/os/os.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
+    far=next(l for l in (ROOT/'include/sunstone_deadline.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
     (args.output/'application-limits.h').write_text('#include <stdint.h>\n'+far+'\n')
     production=waiters+'\n'.join(function(source,name) for name in names)
     (args.output/'application-events.inc').write_text(production)

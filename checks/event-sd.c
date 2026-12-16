@@ -121,7 +121,7 @@ int sunxi_mmc_recoverable(const struct sunxi_mmc *p){(void)p;return 0;}
 #define SUNSTONE_OS_APPLICATION_H
 #include "../apps/os/os-services.h"
 #define OS_RENEW_US 1000000u
-#define OS_NO_DEADLINE_US (UINT64_MAX/24)     /* apps/os/os.h */
+#define OS_NO_DEADLINE_US (UINT64_MAX/24)     /* include/sunstone_deadline.h */
 struct os_task_row { const char *name; uint64_t window_us; };
 const struct os_task_row os_task_rows[OS_TASKS]={
     {"pmic",1000000},{"usb0",1000000},{"typec",1000000},{"power",1000000},

@@ -26,7 +26,7 @@ def main():
     extract=importlib.util.module_from_spec(spec);spec.loader.exec_module(extract)
     source=(ROOT/'apps/os/main.c').read_text();park=extract.function(source,'board_park_at')+next(l for l in source.splitlines() if l.startswith('#define PARK('))+'\n'
     # The far deadline of a wait without one of its own (apps/os/os.h).
-    far=next(l for l in (ROOT/'apps/os/os.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
+    far=next(l for l in (ROOT/'include/sunstone_deadline.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
     (a.output/'radio-limits.h').write_text('#include <stdint.h>\n'+far+'\n')
     production=park+''.join(extract.function(source,n) for n in ('radio_owner','radio_client'))
     (a.output/'radio-loops.inc').write_text(production)
