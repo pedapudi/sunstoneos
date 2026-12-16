@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#ifndef SUNSTONE_APP_UDP_H
+#define SUNSTONE_APP_UDP_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* A UDP socket for an application, over Wi-Fi, with the rules of sunstone_tcp.h: one task, not the main task, makes every
+ * call on it, and no call but close waits.
+ * Addresses are IPv4, a.b.c.d as a << 24 | b << 16 | c << 8 | d. The socket sends to unicast and multicast addresses. It
+ * receives what is sent to its own port, not what is sent to a multicast group. */
+struct ss_udp;
+
+/* A socket on a port that the OS chooses, with a buffer of buffer_bytes each way; a datagram takes 8 bytes more than its
+ * data. The first use of the network starts Wi-Fi, and the socket opens once the board has joined a network, however long
+ * that takes. NULL: buffer_bytes is 0, no memory, or the radio has failed. */
+struct ss_udp *ss_udp_open(uint32_t buffer_bytes);
+/* Queue one datagram: 1, or 0 when it was not sent because the buffer has no room or the socket is not open yet, or -1 when
+ * the network has ended, the datagram is empty or it can never fit. The task is notified when the socket opens, but not
+ * when the buffer has room again. */
+int ss_udp_send(struct ss_udp *socket, uint32_t address, uint16_t port, const void *data, size_t bytes);
+/* The next datagram, of which data takes at most bytes: its whole length, 0 none yet, -1 the network has ended. A
+ * return of 0 has arranged for this task's notification (index 0) when one arrives. An empty datagram is skipped. address and port say who sent it, and may be NULL. */
+long ss_udp_receive(struct ss_udp *socket, void *data, size_t bytes, uint32_t *address, uint16_t *port);
+/* The last use of the socket, after which the pointer is invalid. It waits until the socket has opened and the network task
+ * has taken it back, and leaves this task notified. */
+void ss_udp_close(struct ss_udp *socket);
+#ifdef __cplusplus
+}
+#endif
+#endif

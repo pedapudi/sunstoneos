@@ -827,6 +827,11 @@ int net_lwip_next_hop(struct net *n, uint32_t dst, uint8_t mac[6])
         memset(mac, 0xff, 6);
         return 1;
     }
+    if (dst >> 28 == 14) { /* Multicast: the group's own address, its low 23 bits (RFC 1112 section 6.4). */
+        const uint8_t group[6] = {0x01, 0x00, 0x5e, (uint8_t)(dst >> 16 & 0x7f), (uint8_t)(dst >> 8), (uint8_t)dst};
+        memcpy(mac, group, 6);
+        return n->addr ? 1 : -1;
+    }
     uint32_t hop = n->mask && ((dst ^ n->addr) & n->mask) == 0 ? dst : n->gw;
     if (!hop || !n->addr)
         return -1;

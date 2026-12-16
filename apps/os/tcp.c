@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* The application's TCP calls (include/sunstone_tcp.h). The network task opens, accepts, connects and closes sockets on
- * request (include/sunstone_net.h struct sunstone_net_call); the bytes move through the rings here, in the caller. */
+/* The application's TCP and UDP calls (include/sunstone_tcp.h, include/sunstone_udp.h). The network task opens, accepts,
+ * connects and closes sockets on request (include/sunstone_net.h struct sunstone_net_call); the bytes move through the
+ * rings here, in the caller. */
 #include "sunstone_tcp.h"
+#include "sunstone_udp.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_net.h"
@@ -154,3 +156,45 @@ void ss_tcp_close(struct ss_tcp *t)
     /* The wait may have taken another socket's notification. */
     (void)xTaskNotifyGive(xTaskGetCurrentTaskHandle());
 }
+
+/* A UDP socket is opened, waited for and closed as a connection is; its rings hold datagrams. */
+struct ss_udp { struct ss_tcp t; };
+
+struct ss_udp *ss_udp_open(uint32_t buffer_bytes)
+{
+    if (!buffer_bytes) return NULL;
+    struct ss_udp *u = pvPortMalloc(sizeof(*u));
+    if (!u) return NULL;
+    *u = (struct ss_udp){.t = {.call = {.ring_bytes = buffer_bytes}}};
+    if (post(&u->t, SUNSTONE_NET_CALL_UDP)) return u;
+    vPortFree(u);
+    return NULL;
+}
+
+int ss_udp_send(struct ss_udp *u, uint32_t address, uint16_t port, const void *data, size_t bytes)
+{
+    struct ss_tcp *t = &u->t;
+    const int open = opened(t);
+    if (open != 1) return open;
+    if (!bytes || bytes + SS_RECORD_HEADER > t->ring.tx_size) return -1;
+    if (ss_sock_status(&t->ring) & SS_ST_ERROR) return -1;
+    return ss_sock_sendto(&t->ring, address, port, data, bytes) ? 1 : 0;
+}
+
+long ss_udp_receive(struct ss_udp *u, void *data, size_t bytes, uint32_t *address, uint16_t *port)
+{
+    struct ss_tcp *t = &u->t;
+    const int open = opened(t);
+    if (open != 1) return open;
+    t->waits &= ~SS_WAIT_RX;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        long n;
+        while (!(n = ss_sock_recvfrom(&t->ring, data, bytes, address, port))) {}
+        if (n > 0) return n;
+        if (ss_sock_status(&t->ring) & SS_ST_ERROR) return -1;
+        if (!pass && sleeps(t, SS_WAIT_RX)) return 0;
+    }
+    return 0;
+}
+
+void ss_udp_close(struct ss_udp *u) { ss_tcp_close(&u->t); }

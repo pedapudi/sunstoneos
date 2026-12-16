@@ -447,6 +447,13 @@ static void test_task(void)
     CHECK(atomic_load(&a.sh->tx_cons) == 13);
     nframes = 0;
 
+    /* A multicast group has its own link address: no address request, and not through the gateway. */
+    static const uint8_t group[6] = {0x01, 0x00, 0x5e, 0x7f, 0x01, 0x02};
+    CHECK(ss_sock_sendto(&a, 0xefff0102u, 5353, "query", 5) == 5);
+    net_pass(net, 2000);
+    CHECK(nframes == 1 && !memcmp(frames[0], group, 6) && rd32(frames[0] + 30) == 0xefff0102u);
+    nframes = 0;
+
     test_owner_echo();
 
     /* UDP in: a good datagram becomes a record; a bad checksum is dropped; no checksum is accepted. */

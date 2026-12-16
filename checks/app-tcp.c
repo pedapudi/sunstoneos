@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* The application's TCP calls (apps/os/tcp.c) over the real socket rings (network/sockring.c), with this file as the
+/* The application's TCP and UDP calls (apps/os/tcp.c) over the real socket rings (network/sockring.c), with this file as the
  * network task: what each call returns, that a call returning 0 is followed by a notification when it can succeed, and
  * that a connection's end is reported after its last byte. */
 #include <stddef.h>
@@ -20,11 +20,11 @@ static int notify_task(TaskHandle_t);
 #include <stdlib.h>
 #include <string.h>
 
-enum { RING = 16 };
+enum { RING = 16, DATAGRAMS = 32 };
 struct net_sock {
     struct ss_shared shared;
     struct ss_kernel kernel;
-    uint8_t tx[RING], rx[RING];
+    uint8_t tx[DATAGRAMS], rx[DATAGRAMS];
     int closed;
 };
 static struct sunstone_net_call *posted;
@@ -51,7 +51,8 @@ void sunstone_net_call_notify(struct net_sock *s) { (void)s; }
 
 static void give(struct sunstone_net_call *c, struct net_sock *s)
 {
-    ss_kernel_init(&s->kernel, &s->shared, s->tx, RING, s->rx, RING);
+    const uint32_t size = c->op == SUNSTONE_NET_CALL_UDP ? DATAGRAMS : RING;
+    ss_kernel_init(&s->kernel, &s->shared, s->tx, size, s->rx, size);
     c->sock = s; c->shared = &s->shared; c->tx = s->tx; c->rx = s->rx; c->result = 1;
 }
 static void publish(struct net_sock *s) { if (ss_kernel_publish(&s->kernel)) notify(); }
@@ -71,6 +72,9 @@ static void serve(void)
     } else if (c->op == SUNSTONE_NET_CALL_CONNECT) {
         assert(c->address == 0xc0000201 && c->port == 8080 && c->ring_bytes == RING);
         if (!offline) { remote = (struct net_sock){0}; give(c, &remote); }
+    } else if (c->op == SUNSTONE_NET_CALL_UDP) {
+        assert(c->ring_bytes == DATAGRAMS);
+        remote = (struct net_sock){0}; give(c, &remote);
     } else {
         assert(c->op == SUNSTONE_NET_CALL_CLOSE && atomic_load(&c->sock->shared.app_request) == SS_REQ_SHUTDOWN);
         c->sock->closed = 1;
@@ -206,6 +210,34 @@ int main(void)
     assert(woken() && ss_tcp_send(out, "x", 1) == -1 && ss_tcp_receive(out, data, sizeof(data)) == -1);
     ss_tcp_close(out);
     assert(!posted && !live);
+
+    /* Datagrams: nothing before the socket opens, whole ones after it, and only as many as fit. */
+    uint32_t from = 0; uint16_t port = 0;
+    offline = 0;
+    assert(!ss_udp_open(0));
+    (void)woken();      /* the last close left a notification */
+    struct ss_udp *u = ss_udp_open(DATAGRAMS);
+    assert(u && !ss_udp_send(u, 0xe00000fb, 5353, "query", 5) && !ss_udp_receive(u, data, sizeof(data), NULL, NULL) && !woken());
+    serve();
+    assert(woken() && ss_udp_send(u, 0xe00000fb, 5353, "query", 0) == -1 && ss_udp_send(u, 0xe00000fb, 5353, data, DATAGRAMS - 7) == -1);
+    assert(ss_udp_send(u, 0xe00000fb, 5353, "query", 5) == 1 && ss_udp_send(u, 0xe00000fb, 5353, "again", 5) == 1 &&
+           !ss_udp_send(u, 0xe00000fb, 5353, "third", 5));
+    static const uint8_t record[] = {5, 0, 0xe9, 0x14, 0xfb, 0, 0, 0xe0, 'q', 'u', 'e', 'r', 'y'};
+    assert(ss_kernel_read(&remote.kernel) && remote.kernel.tx_seen == 2 * sizeof(record) && !memcmp(remote.tx, record, sizeof(record)));
+    assert(!ss_udp_receive(u, data, sizeof(data), &from, &port) && !woken());
+    /* An empty datagram and then one of five bytes, from 192.0.2.1 port 5353. */
+    static const uint8_t arrived[] = {0, 0, 0xe9, 0x14, 1, 2, 0, 0xc0, 5, 0, 0xe9, 0x14, 1, 2, 0, 0xc0, 'r', 'e', 'p', 'l', 'y'};
+    memcpy(remote.rx, arrived, sizeof(arrived));
+    remote.kernel.rx_prod += sizeof(arrived);
+    publish(&remote);
+    assert(woken() && ss_udp_receive(u, data, 3, &from, &port) == 5 && from == 0xc0000201 && port == 5353 && !memcmp(data, "rep", 3));
+    assert(!ss_udp_receive(u, data, sizeof(data), NULL, NULL));
+    remote.kernel.status |= SS_ST_ERROR;
+    publish(&remote);
+    assert(woken() && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == -1 && ss_udp_send(u, 1, 1, "x", 1) == -1);
+    ss_udp_close(u);
+    assert(remote.closed && !posted && !live);
+    puts("Application UDP: opening, datagrams both ways, a full buffer and the end passed.");
     puts("Application TCP: accept, connect, both directions, end after the last byte, close and refusals passed.");
     return 0;
 }
