@@ -17,10 +17,10 @@ Cases, each starting from a service that failed during its open (open and faulte
 - fault-before-bus-gate: the fault came before the bus clock opened (step G2D_STEP_BUS_GATE, G2D reset deasserted).
   The close touches no G2D register, and the registry reaches DONE.
 - close-step-fails: the CCU bus-gate word does not hold its write. The close fails, the quiesce step reports FAULT
-  with site 0x931 once, with value step << 24, and the registry never reaches DONE: the return fails at the bound.
+  with site 0x931 once, with value the failing close step << 24 | the word read, and the registry never reaches DONE: the return fails at the bound.
 - run-after-failed-close: as close-step-fails, then the application's run reaches the owner. The owner refuses it
   (result -1) with nothing recorded: the fault step and value, which ss_g2d_fault returns and the reported 0x931 note
-  carries as step << 24 | value, stay those of the first fault.
+  carries as step << 24 | value, stay those of the close that failed.
 - close-retried: as close-step-fails, then the word holds again and the application's close runs: it closes the
   device (result 1, the service closed) with the first fault kept. A failed close keeps what the engine may still use,
   and a later close finishes the work.
@@ -276,8 +276,9 @@ def main():
                 problems.append('a failed close step must leave the service FAULT')
             if len(row['notes']) != 1 or int(row['notes'][0][0], 16) & 0xfff != SITE_G2D:
                 problems.append('one fault note with site 0x931 expected')
-            elif int(row['notes'][0][1], 16) != step << 24:
-                problems.append(f"the note's value must be the first fault, {step << 24:#x}: {row['notes'][0][1]}")
+            elif int(row['notes'][0][1], 16) != steps['G2D_STEP_CLOSE'] + 2 << 24 | 0x10001:
+                problems.append(f"the note's value must be the step of the close that failed and the word read, "
+                                f"{steps['G2D_STEP_CLOSE'] + 2 << 24 | 0x10001:#x}: {row['notes'][0][1]}")
             if name == 'close-retried':
                 r, ccu = row['retried'], {int(k, 16): int(v, 16) for k, v in row['ccu'].items()}
                 if r['result'] != 1 or r['open'] or row['recorded_fault_step'] != step:

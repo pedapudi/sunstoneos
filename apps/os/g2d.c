@@ -121,15 +121,25 @@ static uint32_t g2d_rd(unsigned off){return os_owner_rd(G2D+off);}
 static void g2d_wr(unsigned off,uint32_t v){os_owner_wr(G2D+off,v);}
 static void note(unsigned step,uint32_t value){atomic_store_explicit(&g2d.fault,(uint64_t)step<<32|value,memory_order_relaxed);}
 static int refuse(unsigned step,uint32_t value){note(step,value);return -1;}
-/* A failure after the engine was first written: the first one since the open is the record, with the OS (the service
- * becomes unavailable, and a stop reports the failure), and the caller closes the engine. */
+/* The record of a fault: the first failure's step and value (ss_g2d_fault keeps those), and the last failure's, which is
+ * the step of a close that failed. */
+static void report(unsigned step,uint32_t value)
+{
+    (void)os_quiesce_fault(&owner.quiesce,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|G2D_SITE,
+        step<<24|(value&0xffffff),SUNSTONE_CRUMB_HERE());
+}
+static unsigned last_step;
+static uint32_t last_value;
+/* A failure after the engine was first written: the first one since the open is the record for ss_g2d_fault. Outside a
+ * stop the OS is told at once (the service becomes unavailable), and the caller closes the engine. In a stop the close
+ * follows, and the fault is reported only if the close cannot settle it (stop_close): a fault that the close puts right
+ * must not fail the stop (docs/designs/failure-return-audit.md, "A faulted device service closes before it reports"). */
 static int fail(unsigned step,uint32_t value)
 {
     if(!(atomic_load_explicit(&g2d.fault,memory_order_relaxed)>>32))note(step,value);
-    const uint64_t first=atomic_load_explicit(&g2d.fault,memory_order_relaxed);
     g2d.faulted=1;
-    (void)os_quiesce_fault(&owner.quiesce,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|G2D_SITE,
-        (uint32_t)(first>>32)<<24|((uint32_t)first&0xffffff),SUNSTONE_CRUMB_HERE());
+    last_step=step;last_value=value;
+    if(!os_quiesce_stopping(&owner.quiesce))report(step,value);
     return -1;
 }
 static unsigned settled_supply;
@@ -808,7 +818,7 @@ static int close_op(struct ss_g2d_closed *closed)
 /* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
  * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
 enum { CALL_OPEN, CALL_RUN, CALL_CLOSE };
-/* Not inlined: checks/os-g2d-operation.py and checks/os-g2d-fault-return.py enter the image's own dispatch. */
+/* Not inlined: checks/os-g2d-operation.py and checks/os-g2d-fault-return.py enter the image's own dispatch and stop_close. */
 __attribute__((noinline)) static int dispatch(unsigned call,void *arg)
 {
     int r=-1;
@@ -820,11 +830,13 @@ __attribute__((noinline)) static int dispatch(unsigned call,void *arg)
     observe();
     return r;
 }
-/* A stop closes the device from whatever state it is in. */
-static int stop_close(void)
+/* A stop closes the device from whatever state it is in, and reports a failure only if the close leaves one: the step
+ * that failed in the close. */
+__attribute__((noinline)) static int stop_close(void)
 {
     const int r=close_op(NULL);
     observe();
+    if(r!=1)report(last_step,last_value);
     return r;
 }
 static void g2d_task(void *unused)

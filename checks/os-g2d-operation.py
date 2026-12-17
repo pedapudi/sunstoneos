@@ -130,6 +130,7 @@ MRS = {0xd5384240: 4, 0xd5381000: 0x30d01805, 0xd53b0020: (4 << 24) | (4 << 16)}
 CLOSED, OPEN, FAULT = 0, 2, 4
 CALL_OPEN, CALL_RUN, CALL_CLOSE = 0, 1, 2
 STEP_RUN_ATTACH, STEP_RUN_CACHE, STEP_RUN_LAUNCH, STEP_RUN_TIMEOUT = 57, 59, 61, 62
+STEP_CLOSE_BUS_GATE = 34       # G2D_STEP_CLOSE + 2: the close's write that opens no more of the bus gate
 CACHE_CLEAN, CACHE_CLEAN_INVALIDATE = 0, 1     # enum aarch64_cache_op
 CMO = {0xd50b7a20: CACHE_CLEAN, 0xd50b7e20: CACHE_CLEAN_INVALIDATE}
 IOMMU_READ, IOMMU_WRITE = 1, 2
@@ -326,30 +327,30 @@ class G2d:
 
 class Registers:
     """Plain 32-bit registers of one page."""
-    def __init__(self, base, words):
-        self.base, self.words, self.writes = base, dict(words), []
+    def __init__(self, base, words, stuck=None):
+        self.base, self.words, self.writes, self.stuck = base, dict(words), [], stuck or {}
 
     def read(self, uc, offset, size, data):
         return self.words.get(offset, 0)
 
     def write(self, uc, offset, size, value, data):
         self.writes.append((offset, value))
-        self.words[offset] = value
+        self.words[offset] = self.stuck.get(offset, value)
 
 
 def run_case(image, fields, name, width, height, stride, offset, refuse_cache=False, completes=True,
              stuck=False, launch_fault=False, attach_fault=False, close=False, blits=(), update_sticks=False,
-             fills=1, rotates=(), stray=None, converts=(), irq_delay=0, early_return=False, idle_stray=False, grow=False):
+             fills=1, rotates=(), stray=None, converts=(), irq_delay=0, early_return=False, idle_stray=False, grow=False, close_fails=False):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(SURFACE, 2 * REGION_BYTES)
     uc.mem_map(RCQ, 0x300000)
     skip_crumbs(uc, image)
     engine = G2d(completes, stuck, 1 if launch_fault else 0, update_sticks, stray)
-    ccu, pck = Registers(CCU, OPENED_CCU), Registers(PCK1, {0x8: 8})
+    ccu, pck = Registers(CCU, OPENED_CCU, {0xa44: 0x10001} if close_fails else None), Registers(PCK1, {0x8: 8})
     state = {'time': 1000, 'ticks': 24000, 'iova': IOVA_BASE, 'cache': [], 'stopped': False, 'irq_entered': 0,
              'unmapped': None, 'detach': [], 'events': [], 'attach': [], 'map': [], 'unmap': [], 'prefetch': 0,
-             'ranges': {}, 'gic_enabled': True, 'gic_pending': False, 'lines': [], 'stop': False}
+             'ranges': {}, 'gic_enabled': True, 'gic_pending': False, 'lines': [], 'stop': False, 'faults': []}
     ol = image.layouts['a733_iommu_owner']
     g2d = image.address('g2d', UNIT)
 
@@ -606,6 +607,9 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'xQueueSemaphoreTake': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) + 1), ret(m, 1)),
         'xQueueGenericSend': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) - 1), ret(m, 1)),
         'os_quiesce_requested': lambda m: ret(m, int(state['stop'])),
+        'os_quiesce_stopping': lambda m: ret(m, int(state['stop'])),
+        # What the OS is told: the owner's failure record (site, value).
+        'os_quiesce_fault': lambda m: (state['faults'].append((m.reg_read(UC_ARM64_REG_X1), m.reg_read(UC_ARM64_REG_X2))), ret(m, 1)),
         'gicv3_spi_masked': lambda m: ret(m, 1),
         'os_iommu_map': lambda m: (state['map'].append(span_list(m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1))), ret(m, 1)),
         'os_iommu_release': release,
@@ -748,6 +752,12 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
             ops.append(op_record())
     # The operation's events include the owner's own close of a fault outside a stop (apps/os/g2d.c contain).
     run = {'result': state['result'], 'phase': phase(), 'fault_step': fault()[0], 'events': list(state['events'])}
+    if early_return:
+        # The stop's own close, after the job the stop ended: the owner closes whatever state is left.
+        uc.reg_write(UC_ARM64_REG_SP, STACK - 0x100)
+        uc.reg_write(UC_ARM64_REG_LR, SENTINEL)
+        uc.emu_start(image.address('stop_close', UNIT), 0, count=60_000_000)
+        state['stop_close'] = struct.unpack('<i', int(uc.reg_read(UC_ARM64_REG_X0) & 0xffffffff).to_bytes(4, 'little'))[0]
     if close:
         # The application takes the operation's result, then posts its close.
         state['events'].clear()
@@ -1063,7 +1073,8 @@ def main():
     cases = [('surface-%dx%d-stride%d-offset%d' % s, s, {}) for s in shapes()]
     cases += [('cache-refusal', stage2(), {'refuse_cache': True}), ('timeout', stage2(), {'completes': False}),
               ('surface-late-irq', stage2(), {'irq_delay': 130_000}),
-              ('early-return-active', stage2(), {'completes': False, 'early_return': True})]
+              ('early-return-active', stage2(), {'completes': False, 'early_return': True}),
+              ('early-return-close-fails', stage2(), {'completes': False, 'early_return': True, 'close_fails': True})]
     closes = {'timeout-close': ({'completes': False}, STEP_RUN_TIMEOUT, True),
               'timeout-stuck-close': ({'completes': False, 'stuck': True}, STEP_RUN_TIMEOUT, False),
               'launch-fault-close': ({'launch_fault': True}, STEP_RUN_LAUNCH, True),
@@ -1157,9 +1168,21 @@ def main():
                 assert not o['writes'] and not state['attach'] and not state['cache'], \
                     (name, 'a refused job must touch nothing', o['writes'], state['attach'], state['cache'])
             elif name == 'early-return-active':
+                # A stop ends a job: the job fails, the owner's close settles it, and the OS is told of nothing (the
+                # stop is DONE: stop_close returns 1 and the OS got no failure record).
                 assert (record['result'], record['phase'], record['fault_step']) == (-1, CLOSED, STEP_RUN_TIMEOUT), record
                 assert record['detach'] == [(1 << G2D_MASTER, False)] and 'reset-0' in record['events'], record
                 assert state['time'] < 3_000_000, state['time']
+                assert state['stop_close'] == 1 and not state['faults'], (name, state['stop_close'], state['faults'])
+                assert not engine.running and not engine.regs[0x100] & 0x80000000, (name, 'the engine must be stopped')
+                ccu = {int(k, 16): int(v, 16) for k, v in record['ccu'].items()}
+                assert not ccu[0xa40] & 0x80000000 and not ccu[0xa44] & 0x10001, (name, record['ccu'])
+            elif name == 'early-return-close-fails':
+                # The close cannot settle it: the stop reports it once, at site 0x931, with the step of the close.
+                assert (record['result'], record['phase']) == (-1, FAULT), record
+                assert state['stop_close'] != 1 and len(state['faults']) == 1, (name, state['stop_close'], state['faults'])
+                site, value = state['faults'][0]
+                assert site & 0xfff == 0x931 and value >> 24 == STEP_CLOSE_BUS_GATE, (name, hex(site), hex(value))
             elif name == 'fills-update-sticks':
                 check_fills(record)
             elif name == 'fill-larger-extent':
