@@ -199,6 +199,18 @@ static void profile_cancellation(void)
     atomic_store(&classic.output_pending, 1);
     assert(os_classic_deadline(UINT64_MAX) > 1);
     atomic_store(&classic.output_pending, 0);
+    /* Nor has the timer of a closing channel once it has stopped: bt_l2cap_step serves a running timer only, and a listed
+     * time that no step serves restarts the controller. */
+    struct bt_l2cap_channel *const channels = classic.l2cap.channels;
+    const unsigned channel_count = classic.l2cap.channel_count;
+    struct bt_l2cap_channel closing = {.state = BT_L2CAP_DISCONNECTING, .deadline = 5000, .timer_deadline = 1};
+    classic.l2cap.channels = &closing;
+    classic.l2cap.channel_count = 1;
+    assert(os_classic_deadline(UINT64_MAX) > 1);
+    closing.timer = BT_L2CAP_RTX;
+    assert(os_classic_deadline(UINT64_MAX) == 1);
+    classic.l2cap.channels = channels;
+    classic.l2cap.channel_count = channel_count;
 }
 
 int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by)

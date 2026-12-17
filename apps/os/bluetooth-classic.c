@@ -459,6 +459,9 @@ static int failed_event(enum fault_site site, uint64_t serial)
             length = sco & 0x7fffu;
             type = sco >> 16 & 7u;
         }
+        /* An unanswered command faults the transport's step with no record: the length field carries its opcode. */
+        if (!type && classic.acl.fault_stage == BT_ACL_FAULT_HCI_STEP && hci->command != BT_HCI_IDLE)
+            length = hci->opcode & 0x7fffu;
         const unsigned uart_errors = uart ? uart->errors : 0;
         const unsigned line_errors = ((uart_errors & 0x1e) >> 1) | ((uart_errors & 0x80) >> 3);
         /* There are no packet bytes in this word. The record type was accepted
@@ -1559,7 +1562,8 @@ uint64_t os_classic_deadline(uint64_t until)
         if (c->state == BT_L2CAP_CONNECTING || c->state == BT_L2CAP_CONFIGURING ||
             c->state == BT_L2CAP_DISCONNECTING) {
             until = earlier(until, c->deadline);
-            if (c->timer_deadline) until = earlier(until, c->timer_deadline);
+            /* bt_l2cap_step serves the time of a running timer only; a stopped one keeps its last time. */
+            if (c->timer != BT_L2CAP_TIMER_NONE) until = earlier(until, c->timer_deadline);
         }
     }
     /* Only an active connection sends; one that has just ended drops the request when it is released. */
