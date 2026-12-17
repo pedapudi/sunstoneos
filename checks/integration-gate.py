@@ -1007,7 +1007,7 @@ def plan(value=None, changed=None, index=None):
         self.assertIn('usb-session.py', real)
         self.assertFalse(set(indexer.HOST_ONLY) & set(real))
         self.assertEqual(index['docs-links.py']['prose'], True)
-        self.assertTrue(index['pcie-qemu.py']['serial'])
+        self.assertTrue(index['cpu-pmu-smp.py']['serial'])
 
 
 if __name__ == '__main__':

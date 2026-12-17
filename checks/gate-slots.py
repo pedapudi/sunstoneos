@@ -209,9 +209,9 @@ def case_timing_lock(home):
         for process in (one, two, worker):
             if process:
                 process.end()
-    serial = set(('cpu-pmu-smp.py', 'pcie-qemu.py'))
+    serial = set(('cpu-pmu-smp.py',))
     for name, script in (('check-soak8', None),
-                         ('indexed-smp-ticket-lock', 'smp-ticket-lock.py'), ('indexed-pcie-qemu', 'pcie-qemu.py')):
+                         ('indexed-smp-ticket-lock', 'smp-ticket-lock.py'), ('indexed-cpu-pmu-smp', 'cpu-pmu-smp.py')):
         assert gate_slots.is_timing_step(CONFIG, name, script, serial), name + ' is a wall-time step'
     assert not gate_slots.is_timing_step(CONFIG, 'indexed-memory-layout', 'memory-layout.py', serial)
     # The yield models' wake bound is a critical path in instructions (tools/qemu-critical-path.c), the same in every run whatever the
