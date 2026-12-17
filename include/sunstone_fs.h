@@ -67,7 +67,8 @@ ssize_t ss_write(struct ss_fs *, int fd, const void *data, size_t n);
 ssize_t ss_write_nowait(struct ss_fs *, int fd, const void *data, size_t n);
 /* Writer task: flush every file whose buffer holds at least one allocation unit. Returns bytes flushed. */
 int64_t ss_fs_service(struct ss_fs *);
-/* Reads durable bytes at the descriptor position. On a writable descriptor, unsynced data is synced first. */
+/* Reads at the descriptor's position. A writable descriptor's position is the end of its file, so it reads nothing: open the
+ * file again to read it. */
 ssize_t ss_read(struct ss_fs *, int fd, void *out, size_t n);
 int ss_fsync(struct ss_fs *, int fd);
 int ss_close(struct ss_fs *, int fd);

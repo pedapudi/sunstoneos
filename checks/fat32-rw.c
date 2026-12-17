@@ -431,6 +431,11 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     { uint64_t cur; T(!fwr_exists(&v, "/logs/Run-0001.log", &cur, NULL) && cur == off + pushed, "old body visible before fsync"); }
     T(host_fsync(fd) == 0 && host__close(fd) == 0, "fsync close");
     T(file_equals(&v, "/logs/Run-0001.log", 6, 1500), "new body after fsync");
+    /* The position of a file open for writing is its end, also while its former data is still on the card. */
+    fd = host__open("/logs/Run-0001.log", SS_O_RDWR | SS_O_TRUNC, 0);
+    T(fd >= 3 && host__read(fd, (char *)buf, 16) == 0 && host__lseek(fd, 0, SS_SEEK_CUR) == 0, "nothing to read after O_TRUNC");
+    T(host_posix_fallocate(fd, 0, 700) == 0 && host__lseek(fd, 0, SS_SEEK_CUR) == 700 && host__read(fd, (char *)buf, 16) == 0, "position after posix_fallocate");
+    T(host__close(fd) == 0, "close read-write");
     /* tmp, fsync, rename over the target. */
     fd = host__open("/logs/cfg.tmp", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL, 0);
     stream_fill(buf, 7, 0, 900); T(host__write(fd, (char *)buf, 900) == 900, "tmp write");

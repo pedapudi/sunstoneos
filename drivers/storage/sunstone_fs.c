@@ -205,10 +205,7 @@ ssize_t ss_read(struct ss_fs *fs, int fd, void *out, size_t n)
 {
     struct ss_fs_file *f = get(fs, fd);
     if (!f || !f->readable) return -EBADF;
-    if (f->writable && f->file.size != f->file.synced_size) {
-        int r = fwr_sync(&f->file);
-        if (r) return FAIL(r);
-    }
+    if (f->writable) return 0; /* its position is always its end (ss_lseek) */
     size_t got = 0;
     int r = fwr_read_cursor(fs->volume, &f->cursor, f->path, f->position, out, n, &got);
     if (r) return FAIL(r);
@@ -303,8 +300,7 @@ int ss_posix_fallocate(struct ss_fs *fs, int fd, uint64_t offset, uint64_t lengt
     uint64_t end = offset + length;
     int r = fwr_preallocate(&f->file, end);
     if (r) return FAIL(r);
-    if (end > f->file.size) { r = fwr_truncate(&f->file, end); if (r) return FAIL(r); }
-    return 0;
+    return end > f->file.size ? ss_ftruncate(fs, fd, end) : 0;
 }
 
 int ss_rename(struct ss_fs *fs, const char *from, const char *to)
