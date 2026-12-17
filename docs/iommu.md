@@ -1,21 +1,11 @@
 # A733 system IOMMU: fixed device mappings and cold installation
 
-The native [table builder and controller](../drivers/iommu/a733_iommu.c) implement
-page mappings, a polled initial configuration, and fault capture for the A733
-system input/output memory management unit (IOMMU). The IOMMU translates device
-addresses into physical RAM addresses and checks device read/write permissions.
-This component has host and source-comparison evidence. It has no physical
-qualification or native platform handoff.
-
-The controller provides camera, decoder, encoder, display and G2D profiles. Each
-installs fixed translations under a retained global lease. The component cannot
-replace an enabled inherited directory, release that lease, remap live tables,
-or reclaim buffers. Supervised profiles can retain all resources until planned
-whole-board power removal; they do not require watchdog expiry or ROM return.
-Returning operation requires separately qualified recovery.
-
-The OS image uses a second component, the [IOMMU owner](../drivers/iommu/a733_iommu_owner.c), for every master that
-it drives. The owner is described in
+The [IOMMU owner](../drivers/iommu/a733_iommu_owner.c) programs the A733 system
+input/output memory management unit (IOMMU) for every master that the OS image
+drives. The IOMMU translates device addresses into physical RAM addresses and
+checks device read/write permissions. The sections below give the hardware, the
+page-table format and the invalidation and fault facts; the owner's behavior,
+which is the only IOMMU programming in an image, is in
 [The OS-image owner shares one directory among its masters](#the-os-image-owner-shares-one-directory-among-its-masters).
 
 ## Two banks serve ten physical masters
@@ -47,8 +37,7 @@ prefetch value `0x3007f`, and range-invalidation mode 1 for both caches.
 The effective vendor parser zero-initializes its platform data and never reads
 the prefetch property. Its setup therefore writes zero to both prefetch controls.
 The recorded ISP profile, which translates CSI master 1 and ISP master 2,
-uses that effective zero value. Other profiles of drivers/iommu/a733_iommu.c
-retain `0x3007f`; the OS-image owner's words are described below.
+uses that effective zero value. The OS-image owner's words are described below.
 
 Each bank has its own prefetch control at offset `0x2c` (bank 1's at
 `0x1002c`). Bits 0-6 enable prefetch for one master each, numbered by the
@@ -74,22 +63,10 @@ master's micro registers requires its clocks and any applicable power domain to
 be accessible. Camera-domain ownership alone cannot authorize accesses to the
 USB, video, or display paths.
 
-The controller's `accessible_masters` mask and the admission record's
-`powered_masters` mask identify the authorized micro-register sets, not every
-engine receiving power. The camera profile authorizes all ten sets; the decoder
-uses `0x00c0`, encoder `0x0008`, display `0x0100`, and G2D `0x0400`.
-The pinned device tree assigns DE0, the deinterlacer, G2D and e-paper to the same
+Micro-register accesses need the master's own power domain and clocks. The pinned device tree assigns DE0, the deinterlacer, G2D and e-paper to the same
 display power domain.
 Powering that domain does not authorize accesses to all four micro-register
 sets. The USB master has no power-domain property in that device tree.
-
-The GPU/display application can therefore use USB0 programmed I/O while retaining
-the display mask `0x0100`. It does not enable USB DMA, install USB translations,
-or inspect USB micro-register faults. Initial exclusion and drain still cover
-every DMA master, and unexpected global bank faults retain the IOMMU.
-The [G2D fill/copy application](history/g2d-20261213.md) uses the same exclusion rule with its
-master-10 profile. Its fixed source, output and command mappings remain owned
-until whole-board power removal.
 
 ## Page construction has explicit size and address limits
 
@@ -100,13 +77,7 @@ the last table owner releases them.
 
 The directory has 4096 32-bit entries and occupies 16 KiB. Each distinct
 4 MiB device-address window touched by the mappings needs one 4 KiB leaf
-table with 1024 entries. Standalone media applications count the windows
-from the device addresses and lengths in their mapping declarations before
-allocating the arena. They fill in physical addresses from the acquired extents
-and submit the complete declarations to the builder. Camera capture and display
-derive the count from their contiguous allocations. The caller aligns the arena
-to 16 KiB in CPU and physical address space. The builder clears all unused
-directory and leaf entries, including any extra slots in a reserved arena.
+table with 1024 entries.
 [Allwinner v2 table format](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/iommu/sunxi-iommu-pgtable.c)
 
 A device address uses bits 33:22 for the directory index, bits 21:12 for the
@@ -116,122 +87,37 @@ valid bit 1, read bit 2, and write bit 3. Both formats put physical address bits
 33:32 into entry bits 9:8. Directory permissions are not populated: the pinned
 allocator computes permission flags but does not install them in the entry.
 
-The builder accepts device addresses from `0x1000` through `2^34 - 1` and CPU
-physical addresses from `0x40000000` through `2^34 - 1`. Complete spans must fit
-inside those bounds. Linux also describes a high-DRAM alias above 16 GiB; its
-boundary conversion requires separate verification and is refused here.
-The physical bound is `A733_IOMMU_PHYSICAL_LIMIT` in
-[dma_address_width.h](../include/dma_address_width.h), because leaf and
-directory bits 9:8 hold physical bits 33:32. The common initializer, which
-every profile calls, further restricts device spans to end at or below
-`A733_IOMMU_IOVA_LIMIT` (4 GiB). The limit matches the camera allocation mask
-and applies to the decoder, encoder, ISP, G2D, deinterlace and display profiles
-as well. [DMA address widths](dma-address-width.md) give the rule for every
-DMA master.
-
-The builder rejects incomplete pages, short or unaligned arenas, address
-overflow, physical aliases and mappings over its own table storage.
-It validates all inputs before modifying the arena or output binding.
-Canonical validation compares every directory and leaf word with the admitted
-spans, including unused entries. The platform must additionally reserve the
-CPU aliases and prove that every physical span is authorized RAM.
-
-For the native camera path, the video image postprocessor (VIPP) parameter
-image has a read-only allocation including a guard. Each default 640 by 480
-NV16 plane has 307200 payload bytes plus a mapped guard. Larger modes use the
-[explicit native layout](designs/camera-native-modes.md). Parameter, Y, and UV mappings remain
-separate. A device-specific tail or prefetch requirement must be established
-before choosing additional mapped guard space. An unmapped adjacent page detects
-an out-of-bounds access but does not prove that a device will avoid that access.
-
-## Installation requires resolved global ownership
-
-The platform admission callback acquires a stable nonzero token before its
-first side effect. Pending admission and failures retain that token. Completed
-admission must establish all of the following:
-
-- Exclusive control of both IOMMU banks and all ten real masters.
-- Exclusion of every master, with outstanding bus transactions and page-table
-  walks independently drained.
-- Resolved inherited firmware ownership, including table and buffer lifetimes.
-- Accessible master power domains, retained clocks/resets, and IRQ ownership.
-- Exclusive CPU/table/buffer reservations and an established CPU-to-physical
-  alias for the table arena.
-- Qualified recovery for returning operation, or an explicit plan to retain all
-  resources until whole-board power removal for a supported supervised profile.
-
-Native platform adapters carry these admission facts, but software checks do
-not establish them on a physical board. Clearing an enable register or observing
-an idle camera cannot establish them. The callback performs resource admission
-and memory validation; native code constructs and installs the tables.
-
-After admission, the controller refuses either enabled bank or existing bank,
-directory-walk, leaf-walk, or master fault status. Thus even a completed admission cannot replace active
-inherited mappings. It publishes the complete table arena to the point of
-coherency before writing either directory base. The publication callback must
-complete cache cleaning and its barrier before reporting success.
-
-The controller writes both directory bases, prefetch controls and invalidation
-modes. It disables IOMMU interrupts for polled operation, selects translation
-for the selected profile, and selects bypass for other accessible masters.
-It then follows the source's initial global flush, programs automatic clock gating, and enables
-both banks. Ordinary configuration writes receive readback checks. Each poll
-performs at most one platform or register operation and checks monotonic time
-before and after it.
-
-ACTIVE means this initial sequence completed. The higher-level global owner
-may then admit the selected device's traffic while retaining every other
-master's DMA exclusion.
-The tables, clocks, domains and global token remain owned. Bypass does not
-isolate another master from RAM; allowing a bypassed master to run requires
-its own memory and resource policy.
+A span's device address starts at `0x1000` or above and ends at or below
+`A733_IOMMU_IOVA_LIMIT` (4 GiB), inside the 34-bit hardware space. Its CPU
+physical address starts at `0x40000000` or above and ends below
+`A733_IOMMU_PHYSICAL_LIMIT` in [dma_address_width.h](../include/dma_address_width.h),
+because leaf and directory bits 9:8 hold physical bits 33:32. Linux also
+describes a high-DRAM alias above 16 GiB; its boundary conversion requires
+separate verification and is refused. [DMA address widths](dma-address-width.md)
+give the rule for every DMA master.
 
 ## Cache invalidation does not establish safe reclamation
 
 The source flush writes 3 to each bank's global flush request and 1 to each
 accessible master's micro-TLB flush request. It waits 10 microseconds and clears
-the global requests. It does not check a completion bit. The native controller
-preserves this initial sequence and the minimum delay, with bounded polling.
-It does not infer that the delay proves drain or permits memory reuse.
+the global requests. It does not check a completion bit. The owner preserves
+this sequence and the minimum delay, with bounded polling. It does not infer
+that the delay proves drain or permits memory reuse.
 
 The source also has separate range invalidations for the TLB and page-table
 walk cache. TLB range endpoints encode addresses shifted by 12; walk-cache
 endpoints encode addresses shifted by 22. Each request uses the same fixed
 delay followed by an explicit clear. These operations do not provide an
-independent completion or reclamation contract, so the native controller does not
-remap or unmap live tables. The OS-image owner does both, and requires its caller
+independent completion or reclamation contract, so the owner requires its caller
 to drain every master that used a span before unmapping it.
 
-Page-table publication is distinct from payload cache maintenance. Camera
-memory admission must prepare frame pages for device writes and the parameter
-page for device reads. CPU access to captured data requires producer stop,
-controller disable, independent bus drain, final error checks and cache
-synchronization. The camera owns those operations. A capture-done bit cannot
-release the IOMMU lease or table memory.
+Page-table publication is distinct from payload cache maintenance: the device
+service prepares its payload pages for device access and synchronizes them for
+CPU access after it has stopped the producer and drained the master.
 
 A system reset affects the bank and its shared translations. The source also
 resets master bits at bank offset `0x10` during fault handling. Neither form of
-reset proves that external bus transactions have retired. The native component
-performs no reset, automatic recovery, or fault acknowledgment.
-
-## Fault snapshots retain diagnostic and ownership state
-
-Fault capture reads both bank status registers, both directory/leaf walk-status
-registers, both walk error addresses and data words, and each accessible master's
-status, address and data. Inaccessible micro-register sets are skipped; their
-zero-filled slots are not observations. Array order follows the master table
-above. High and low address words remain separate to preserve the raw evidence.
-
-The source identifies bank status bits 16 and 17 as directory and leaf walk
-faults; low bits identify local masters with permission faults. The native core
-retains any nonzero bank, walk, or micro status as a fault, including statuses
-whose interpretation needs more evidence. Captures are sequential samples,
-not atomic snapshots. A failed read retains partial data with `complete` clear.
-
-A fault retains the global token and all resources. Further diagnostic reads
-are allowed while the admission proof remains valid; an empty later snapshot
-cannot restore ACTIVE. The integration layer must continue holding power and
-clock leases and must serialize every caller.
+reset proves that external bus transactions have retired.
 
 ## The OS-image owner shares one directory among its masters
 
@@ -304,8 +190,8 @@ drain.
   the owner keeps the tables and the lease, because the bank may still walk them.
 - **Faults.** Device interrupts stay disabled. A scan reads both banks for
   permission and page-walk faults and reads the requested master's micro
-  status. The low bits in the bank words identify the sources within that
-  bank. The owner records every identified master's status, error address and
+  status. In the bank words, bits 16 and 17 are the directory and leaf walk
+  faults and the low bits identify the sources within that bank. The owner records every identified master's status, error address and
   data before it clears shared status. Linux `sunxi-iommu-v2.c:1400–1407`
   names the clear sequence. The owner acknowledges each recorded walk level
   through `0x84`, clears asserted micro alarms through their `0x34`
@@ -338,8 +224,7 @@ flushes a master detached earlier, that a detach records the master's fault word
 first, that a later attach failing among its micro writes leaves every master
 detachable, that G2D and the camera masters attach in either order with the same
 two prefetch words written once, that a model whose two prefetch offsets name one
-register fails the first attach at bank 0's second readback, and that a link of the owner with drivers/iommu/a733_iommu.c
-fails. A mutant that installs a second directory for the decoder's attach
+register fails the first attach at bank 0's second readback. A mutant that installs a second directory for the decoder's attach
 fails because G2D's pages no longer walk from bank 1. The register and walk
 model checks 1,000 G2D operations alternating between 64 MiB regions with
 both decoder masters attached. Restoring bump allocation exhausts the space
@@ -373,23 +258,5 @@ The source cache is `~/.cache/sunstoneos/sources/iommu/`.
 
 The manual pin is `a733-user-manual-1.00`, SHA-256
 `cdd77e5779d3c69d41b5f237f3db3db51c67fdf0f3aca9a2eedc77d9420f248d`.
-The reference check verifies its three Linux input hashes before compiling
-isolated source functions. Pin proposals for central integration accompany the
-external evidence; this component does not modify the central source lock.
-
-No host check walks the native controller's published page tables or compares that controller with the Linux initialization, bypass, flush and leaf-encoding functions. The risks are incorrect permissions or addresses, publishing incomplete tables, overwriting inherited global state, and releasing resources after an unproven flush. Earlier host runs walked the published page tables, including a physical-address transition across 4 GiB, with adjacent unmapped pages, permissions, atomic refusal, all-master admission, cache publication, dropped writes, deadlines, time regression, partial admission and retained faults under AddressSanitizer and UndefinedBehaviorSanitizer. The core also compiled freestanding for AArch64. A compilation of unchanged Linux functions matched all 128 KiB of modeled registers except the explicit polled interrupt masks, and all 180 leaf entries across physical-address extensions and permissions.
-
-Raw sources, executables, generated reference harnesses, logs and snapshots are
-under `~/.cache/sunstoneos/evidence/iommu-20261016/`. The source comparison is in
-`reference1`. Final host and AArch64 evidence is recorded in `snapshot2`.
-The `walk-refusal/snapshot` evidence covers initial refusal for isolated
-directory or leaf walk faults in either bank, before publication or register
-writes. No physical accesses ran.
-
-Integration must provide native memory/cache/MMIO operations and global
-resource admission before connecting the camera. Qualification must then cover
-translation faults, recovery, every other master, shared-bank concurrent traffic,
-power transitions, buffer lifetime, and an independently established invalidation
-completion contract. These remain hardware-support requirements.
 
 Results of host checks that no longer exist are kept in the evidence record [iommu.jsonl](evidence/iommu.jsonl).

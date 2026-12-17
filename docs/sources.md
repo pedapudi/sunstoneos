@@ -91,10 +91,10 @@ sequences from the pinned RTC clock driver. Its
 board-description inputs. Repository source executes these operations under
 FreeRTOS; no RTC firmware blob or Linux runtime is loaded. The component document
 records conflicting manual descriptions and the unresolved external-RTC board variant.
-The [PCIe implementation](pcie.md) uses the pinned board kernel and U-Boot as
-register and sequence references. The driver
-executes repository controller and PHY source under FreeRTOS; it loads neither
-a PCIe firmware blob nor either reference operating environment.
+The PCIe service (`apps/os/pcie.c`) uses the pinned board kernel and U-Boot as
+register and sequence references. It executes repository controller and PHY source
+under FreeRTOS; it loads neither a PCIe firmware blob nor either reference
+operating environment.
 The SPI driver (`drivers/spi/`) uses repository controller and platform
 source under FreeRTOS. Board-kernel and U-Boot sources provide register and routing
 references; the AXP8191 table in the pinned U-Boot supplies the BLDO1 voltage

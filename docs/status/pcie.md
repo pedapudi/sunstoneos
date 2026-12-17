@@ -2,7 +2,7 @@
 
 **Status: implemented.**
 
-Shared-resource root-port preparation, COMB1 PHY, direct-endpoint configuration, BAR and iATU setup, endpoint DMA COPY and bounded NVMe reads have host and model evidence. All three applications request the vendor Gen3 default and accept negotiated x1 Gen1 or Gen2 fallback. Normalized REF admission accepts the boards' 26 MHz DCXO with the unchanged vendor internal-100-MHz PHY sequence.
+The OS PCIe service (`apps/os/pcie.c`) prepares the root port and the COMB1 PHY, trains the link toward the vendor Gen3 target and reads the identity of the one directly attached endpoint. The OS NVMe service (`apps/os/nvme.c`) runs one namespace behind it. Both have host and model evidence (`checks/pcie-service.py`); the PHY table is compared with the vendor's executed helper (`checks/a733-pcie-reference.py`).
 
 **Software evidence:** host, emulator, source.
 
@@ -14,8 +14,8 @@ No endpoint or NVMe device is available.
 
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
-| Root-port preparation, COMB1 PHY, BAR and iATU setup | host-tested | none | [pcie.md](../pcie.md) |
-| Endpoint DMA COPY and bounded NVMe reads | host-tested | none | [pcie.md](../pcie.md) |
+| Root-port open, COMB1 PHY, link training and endpoint identity | host-tested | none | [OS device services](../os-device-services.md#pcie) |
+| NVMe namespace behind the port | host-tested | none | [OS device services](../os-device-services.md#pcie) |
 | Physical link, endpoint power, interrupts, recovery | open | none; no endpoint is available | open work 1 |
 
 ## Open work
@@ -26,7 +26,7 @@ No endpoint or NVMe device is available.
 
 ## Evidence
 
-Component document: [PCIe](../pcie.md). The three standalone PCIe images were deleted on 2026-12-13; an OS PCIe owner with NVMe as a client is the path once an endpoint exists.
+Component document: [OS device services, PCIe](../os-device-services.md#pcie).
 
 Board results are records in `docs/evidence/pcie.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-pcie-20261101.md).
 

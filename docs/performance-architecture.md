@@ -51,7 +51,7 @@ and the conditions under which the heavier form is still required.
 
 ### 1.1 Ownership, liveness and deadline checks repeated on every register access
 
-**Where.** [platform/a733/hdmi_native.c](../platform/a733/hdmi_native.c)
+**Where.** `platform/a733/hdmi_native.c` (removed after this analysis)
 `read32` and `write32` call `allowed`, `live`, `lock` and `unlock` around each
 access. `live` and `lock` each call `tokens`, which queries the clock lease
 registry, the rail registry and the PCK resource manager; `live` also calls
@@ -320,7 +320,7 @@ keep the manager lock.
   includes BUSY and DENIED, which `execute` in
   [drivers/gpu/pvr_gpu_service.c](../drivers/gpu/pvr_gpu_service.c) returns
   from phase and owner checks before any GPU access.
-- [platform/a733/hdmi_native.c](../platform/a733/hdmi_native.c) `read32` calls
+- `platform/a733/hdmi_native.c` (removed after this analysis) `read32` calls
   `fail` when `lock` does not return 1, which includes a register-lock wait
   that timed out under contention; `fail` retains the clock, the rail and any
   held register lock.

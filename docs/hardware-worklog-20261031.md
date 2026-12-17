@@ -176,7 +176,7 @@ provider startup and current-image inference remain the next boundaries.
 Unless stated below, implementation is **planned**. Partial results apply only
 to the stated scope:
 
-- PCIe: **implemented** [native root-port preparation](pcie.md) with shared
+- PCIe: **implemented** native root-port preparation with shared
   clock, rail, pin and PMIC ownership, COMB1 PHY initialization, x1 Gen1 link
   observation and read-only configuration access to one direct endpoint.
   Source comparison, composed host checks and native compilation pass. The
@@ -210,7 +210,7 @@ to the stated scope:
   or 8 GT/s target, and above 2.5 GT/s the port follows the board kernel's
   directed speed change after training. Host-model checks pass; both
   applications still select 2.5 GT/s, and no board test ran. A general
-  [endpoint function client](pcie.md) is **implemented**. It scans the direct
+  endpoint function client is **implemented**. It scans the direct
   endpoint's functions 0–7 and refuses bridges, assigns memory BARs below
   4 GiB inside the aperture, delivers polling, INTx or MSI-X interrupts, moves
   the function between D0 and D3hot and stops it in order. A read-only NVMe
@@ -229,9 +229,9 @@ to the stated scope:
   Faults retain pages and port leases. No endpoint, NVMe device, interrupt or power transition has
   run on hardware; the endpoint test driver keeps its own BAR and MSI setup. Bridges and switches, ASPM, embedded root DMA, Gen2
   selection by the applications and physical Gen2/Gen3 links remain required.
-- HDMI: **implemented** [controller, PHY and TV0 diagnostic output](hdmi.md)
+- HDMI: **implemented** controller, PHY and TV0 diagnostic output
   for 720p60 and 1080p60. Composed host checks, primary-source comparisons and
-  native compilation pass. The [native startup binding](hdmi-native.md) now
+  native compilation pass. The native startup binding now
   acquires actual shared clock, CLDO2, PMIC, power-domain and register ownership;
   composed startup/EDID and retained-fault checks pass. The supervised
   [native colorbar application](history/hdmi-application-20261213.md) connects these providers
@@ -244,7 +244,7 @@ to the stated scope:
   inputs match integration; existing display evidence was reused. Analog
   admission, physical DMA reachability, monitor output and broader modes remain
   required.
-  The [clock-source correction](provider-clock-reference.md#hdmi-native-evidence)
+  The clock-source correction
   admits authenticated raw 24/26 MHz for the TOP PLL, selects normalized 24 MHz
   for SFR, and retains REF ownership. Raw 19.2 MHz and reference mismatches are
   refused. Actual compiled objects pass modeled raw-26 720p prepare/start/retained
@@ -1949,14 +1949,14 @@ to the stated scope:
   and transaction-drain protocol, multicore addressing, repeated-job resource
   disposal and actual GPU execution remain outstanding.
 
-- Display engine: **implemented** [immutable framebuffer scanout control](display-engine.md)
+- Display engine: **implemented** immutable framebuffer scanout control
   for XRGB8888 through one UI channel into DE1 and LCD1/DSI1. Host checks,
   source comparisons and native compilation pass. Preparation defers producer enable;
   stop and faults retain the framebuffer and resource leases. Memory reuse
-  requires independent drain evidence. The [scanout coordinator](display-scanout.md)
+  requires independent drain evidence. The scanout coordinator
   composes the actual PHY, panel-command, DSI, LCD1 and display-engine controllers.
   Host checks cover start/stop ordering, authenticated frame/resource receipts and
-  retained failures; native compilation passes. Native [media clock preparation](media-clock.md)
+  retained failures; native compilation passes. Native media clock preparation
   supplies real shared-register ownership and inherited-parent checks. Host checks
   and native compilation pass, including finalization fault retention. The native
   DSI binding connects these providers to retained framebuffer/table allocations,
@@ -1964,7 +1964,7 @@ to the stated scope:
   and AArch64 compilation pass under `display-native-20261018/`. Panel selection,
   analog-profile qualification and initial isolation authority remain required;
   STOP retains resources because display-engine drain is unsupported.
-  The [standalone DSI application](display-scanout.md#caller-uploaded-immutable-frame-replay)
+  The standalone DSI application
   now copies and authenticates two complete XRGB8888 frames before scanout, then
   selects those immutable slots repeatedly through the register command queue
   (RCQ). Actual provider composition passes 0→1→0 selection at 720p and 1080p.
@@ -1994,7 +1994,7 @@ to the stated scope:
   neither DSI nor deinterlace calls it yet; DSI also needs domains 0, 2, 3 and
   8 for its IOMMU group. Deinterlace still fails setup on an unpowered DE_SYS
   domain. Physical domain power-up remains untested.
-  [Replay over a ring](display-engine.md#de352-replay-over-an-immutable-frame-ring)
+  Replay over a ring
   of two to four frames is **implemented** in the display engine. The
   configuration fixes the frame size. Every published frame remains immutable;
   the native retirement query refuses rewriting every slot. RCQ finish, address
@@ -2014,10 +2014,10 @@ to the stated scope:
   engine stop. Source-register comparisons and host lifecycle checks pass.
   The [LCD1 timing controller](tcon-lcd.md) supplies DSI1 timing, authenticated
   start and bounded stop after producer drain. Source-profile and fault checks
-  pass; native compilation passes. [Display PLL activation and retuning](display-pll.md)
+  pass; native compilation passes. Display PLL activation and retuning
   now follows the source sequence with intermediate-rate bounds, filtered lock
   checks and retained ownership. Host checks and native compilation pass.
-  [Atomic scanout handoff](display-clock-handoff.md) now transfers the completed
+  Atomic scanout handoff now transfers the completed
   PLL reservation into persistent ownership and refreshes the actual media
   controller token before further access. Focused host composition and native
   compilation pass. Qualified initial analog provisioning, pin ownership,
@@ -2375,24 +2375,24 @@ to the stated scope:
   images and derived rates of 36 modes match the pinned driver's own mode
   functions; lifecycle checks and native compilation pass. Native still and
   finite-stream applications support all ten UYVY sizes, with 640 × 480 at
-  nominal 30 frames/s as the default. The [CSI controller](csi-receiver.md)
+  nominal 30 frames/s as the default. The CSI controller
   configures local PHY, packet-port and parser state for both exposed port groups;
-  complete register images match source functions. The [camera DMA controller](camera-dma.md)
+  complete register images match source functions. The camera DMA controller
   configures one NV16 image and retains buffers until capture, drain and cache
   synchronization complete. Register comparisons and ownership checks pass.
-  The [route controller](camera-route.md) configures pass-through ISP1 and
+  The route controller configures pass-through ISP1 and
   unity-scale VIPP0, with exclusive shared-selector ownership. The receiver
   now supports single-image mode. Host checks, source comparisons and native compilation
-  pass. The [shared analog controller](camera-platform.md) implements cold PHY
+  pass. The shared analog controller implements cold PHY
   startup with exclusive common-register ownership and calibration readback.
-  Source/model checks and native compilation pass. The [capture coordinator](camera-capture.md)
+  Source/model checks and native compilation pass. The capture coordinator
   composes the sensor, analog controls, receiver, route, frame DMA and IOMMU.
   Both port models pass one-frame NV16 delivery and guarded CPU ownership
   transfer after path shutdown, drain and fault scan. Global mappings and all
   other IOMMU masters remain reserved; concurrent device use and disposal are
-  not established. Native [media clocks](media-clock.md) prepare CSI/ISP gates
+  not established. Native media clocks prepare CSI/ISP gates
   and rates under actual registry and domain leases. Host checks and native
-  compilation pass. The [native camera binding](camera-native.md) connects
+  compilation pass. The native camera binding connects
   actual shared resources, TWI, frame allocations and device controllers. Ten
   focused cases pass; five native units and two existing embedding fixtures
   compile. Completed payload is copied into a CPU-owned destination while source
@@ -2431,7 +2431,7 @@ to the stated scope:
   allocation or extra copy is added; physical memory visibility, timing and
   capture remain unqualified.
   No MIPI camera is connected; physical capture qualification awaits a module.
-  Continuous capture is **implemented** in the [capture coordinator](camera-capture.md#continuous-capture-delivers-complete-ring-slots)
+  Continuous capture is **implemented** in the capture coordinator
   for any UYVY or YUYV mode, whose size now reaches the receiver, VIPP and DMA.
   Frames stream into two to four slots; each frame start delivers the previous
   complete slot and programs the next free one, and frames overwritten for lack
@@ -2444,7 +2444,7 @@ to the stated scope:
   gap the stream delivers nothing more until the owner stops it. The first
   interval now opens immediately before the OV5640 frame-enable write.
   Focused host checks cover delayed setup, uncertain enable and callback
-  reentry ([camera capture](camera-capture.md)). Address latching at frame start and frame-done timing need a
+  reentry (camera capture). Address latching at frame start and frame-done timing need a
   module. The native finite-stream application copies one completed NV16 frame
   through USB, then retains hardware because packet and transaction drain remain
   unproved. Live sensor frames do not reach ISP0: raw receiver input,

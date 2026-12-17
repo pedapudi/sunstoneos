@@ -14,5 +14,3 @@ Qualified figures (host model and instruction emulation; record `dma-address-wid
 | AArch64 instructions per refused bad-chain submit (quiet, busy channel) | 710; 667 |
 | Width checks added to GPU, NPU, IOMMU or crypto job paths | none |
 | IOMMU leaf words per 307,200-byte plane | 75 |
-
-Open work: the NVMe refusal and the camera's fixed IOVAs are consumer changes recorded in [dma-high-memory.md](dma-high-memory.md); hardware evidence for the rules is listed there.

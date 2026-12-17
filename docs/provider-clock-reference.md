@@ -41,61 +41,22 @@ do not widen to accept raw DCXO with unchanged 24 MHz constants.
 ## Validation
 
 Configured-rate admission of the TWI, USB2, radio and CE parent checks, and of
-the I2S and PWM guards, passed on the host under address and
+the I2S guard, passed on the host under address and
 undefined-behavior sanitizers; the cases are recorded in
 [the evidence file](evidence/provider-clock-reference.jsonl). No retained check
 repeats them. They establish configured-rate admission, not measured board
 frequencies, electrical readiness, radio operation, USB transfers, camera
 operation or CE execution. Component and physical-admission requirements still
-apply; see [camera platform](camera-platform.md), [USB2 host](usb2-host.md),
+apply; see [USB2 host](usb2-host.md),
 [radio platform](radio-platform.md) and [crypto engine](crypto-engine.md).
 
-## I2S, PWM and HDMI follow-up
+## I2S follow-up
 
-The I2S AUDIO1 reference and PWM profile guards use the same decoder. AUDIO1
+The I2S AUDIO1 reference guard uses the same decoder. AUDIO1
 has a fixed PLL_REF parent in the pinned Linux `pll_audio1_clk` definition;
 manual §4.1.6.51 and table 4-3 define the existing integer plan. Its 24 MHz
 reference arithmetic is unchanged. No audio sample format, divider, DMA or
 buffer-lifetime behavior changes.
-
-PWM0 channel 5 continues to select SYS_CLK24M. Its APB0 profile accepts SYS24M
-or PERI0_600M; the finite-pulse and fan timing still use their existing 24 MHz
-basis. Manual §§18.7.3 and 18.7.5.1 distinguish these clocks from raw DCXO.
-The optional LED's APBS0 route needs a separate check: manual §4.2.5.2 and
-Linux `r_apbs_parents` identify source 0 as raw DCXO and source 4 as normalized
-PLL_REF. Source 0 therefore retains the raw-24 MHz restriction required by the
-existing LED plan. On a 26 MHz board, that LED configuration is refused; source
-4 can use the existing normalized 24 MHz plan. The guard does not
-reinterpret a caller's fixed 24 MHz APBS0 rate as 26 MHz.
-
-HDMI uses two independent references. Manual §4.1.6.232 and Linux
-`hdmi_sfr_parents` define SFR source 0 as SYS24M and source 1 as raw DCXO.
-The native binding selects source 0 while its gate is off, obtains shared REF,
-OSC and FABRIC ownership, and validates normalized 24 MHz before VO1 writes.
-The S_PPU register at 0x070101ac remains a gate, not a frequency observation.
-
-The TOP PLL still consumes raw DCXO. The pinned `phy_top.c` selects its table
-from `clk_dcxo`, and `_top_phy_cal_clk()` computes that independent rate.
-The authenticated request binds the expected raw rate. Native baseline checks
-that equality, and the reservation records observed raw 24 or 26 MHz and
-normalized 24 MHz SFR.
-The PHY uses the corresponding published factor row. At raw 26 MHz, the rows
-produce 73.9375 and 147.875 MHz, approximately 0.421% below the nominal mode
-rates. Raw 19.2 MHz is refused. DDC timing retains its normalized 24 MHz basis;
-mode totals, internal PHY words and bounded lock handling retain their source
-sequences. See [HDMI timing](hdmi.md) and [native ownership](hdmi-native.md).
-
-## HDMI native evidence
-
-On modeled raw 26 MHz hardware the native TV0 720p pattern path prepares,
-starts and stops while retaining REF and the other resources. It refuses raw 19.2 MHz, a missing REF lock and an observed raw rate that differs from the
-admitted request, all before VO1 or local HDMI writes. The trace matches the
-pinned 26 MHz TOP row, internal PHY words and color conversion. This is a host
-model: firmware boot, GIC/startup and physical HDMI operation were not
-executed, and no electrical or standard-compliance qualification is claimed
-for either nominal mode or the approximate raw-26 MHz clocks. The case, the
-1080p plan and the pattern image hash are in
-[the evidence file](evidence/provider-clock-reference.jsonl).
 
 ## Video engine and PCIe
 
@@ -108,16 +69,12 @@ requires it to equal the private module rate. The encoder also limits the
 reference multiplier to 80–116. Neither binding retunes PLL_REF or a VE PLL.
 See [video platform](video-platform.md) for the focused decoder cases.
 
-PCIe (`drivers/pci/a733_pcie.c`) has two clock inputs with different
+PCIe (`apps/os/pcie.c`) has two clock inputs with different
 requirements:
 
 - **Controller parents.** The local AUX clock selects SYS24M, and the fabric
   and AXI parents use SYS24M or admitted PERI0 branches. Admission checks
   SYS24M with `a733_clock_ref24_valid()`.
 - **COMB1 PHY.** The PHY takes the raw DCXO through the DCXO_SERDES1 gate
-  (bit 5 of `0x0709016c`). Its fixed 91-entry register table is verified only
-  for a 24 MHz oscillator, so admission also requires
-  `a733_clock_dcxo_hz()` to report 24 MHz.
-
-A 19.2 MHz or 26 MHz board is therefore refused before PHY programming, even
-when its PLL_REF factors produce a valid SYS24M. See [PCIe](pcie.md).
+  (bit 5 of `0x0709016c`). Its fixed register table is verified only for a
+  24 MHz oscillator.

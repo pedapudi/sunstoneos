@@ -246,10 +246,8 @@ phase; see [pmic-access.md](pmic-access.md).
 
 ## Left out
 
-- Domain 10 in the standalone HDMI driver (`platform/a733/hdmi_native.c`),
-  which still writes its own delay row and is linked into no image; the OS
-  display service requests domain 10 through a row. CLDO2 and CLDO5, which
-  only domain 10's outputs need, are not verified by the owner.
+- CLDO2 and CLDO5, which only domain 10's outputs need, are not verified by
+  the owner. The OS display service requests domain 10 through a row.
 - Power-off of domains 1 and 4, which have several masters; no caller needs it.
 - The S_TWI0 packet engine and both interrupts: delivery is unqualified, and
   the spin is capped at 1 ms per step at a few requests per second.

@@ -41,15 +41,9 @@ Bluetooth wired PCM uses I2S1, while voice transported through HCI can proceed i
 
 Clock admission follows each consumer's selected source. The
 [provider clock reference](provider-clock-reference.md) distinguishes normalized
-REF24 from raw DCXO for TWI11/USB2/radio/CE/I2S/PWM. SPI0–4 use normalized
-source 0; S_SPI and LED APBS0 source 0 retain raw-24-only plans. Type-C S_TWI1
-keeps source-derived raw-DCXO timing. HDMI selects normalized 24 MHz SFR,
-retains REF ownership and binds authenticated raw 24/26 MHz separately for its
-TOP PLL. The raw-26 pixel plans calculate 73.9375/147.875 MHz; these establish no
-standard-compliance or physical-frequency claim. The 720p compiled-object model
-and separate 1080p source/host scope are recorded in the
-[clock evidence](provider-clock-reference.md#hdmi-native-evidence).
-A shared nominal rate authorizes neither another selector nor another image.
+REF24 from raw DCXO for TWI11/USB2/radio/CE/I2S. SPI0–4 use normalized
+source 0; S_SPI source 0 retains a raw-24-only plan. Type-C S_TWI1
+keeps source-derived raw-DCXO timing. A shared nominal rate authorizes neither another selector nor another image.
 
 Qualification conditions describe physical equipment, electrical evidence or recovery
 that a mode needs. They are not claims that accessories are currently available.

@@ -59,8 +59,8 @@ allocation padding. No physical clock or frame rate has been measured.
 The sensor handles automatic exposure, gain and white balance. The initial
 anti-flicker setting is 50 Hz. Initialization selects ordinary images or the
 sensor's color-bar test pattern, which register `0x503d` = `0x84` enables as in
-the Linux driver. The [native binding](camera-native.md) takes this selection
-from its boot record and uses a build-selected UYVY mode, defaulting to VGA. Runtime exposure controls,
+the Linux driver. The OS camera service (`apps/os/camera.c`) opens the sensor in the mode that
+the application requests, UYVY, with VGA as the default. Runtime exposure controls,
 autofocus, orientation controls and the JPEG and RGB formats remain to be
 implemented. The A733 receiver driver has no RGB565 input format.
 
@@ -238,32 +238,20 @@ measured. The VGA evidence is under `~/.cache/sunstoneos/evidence/ov5640-2026101
 the multi-mode results are under
 `~/.cache/sunstoneos/build/audit-camera-streaming/dev/ov5640-modes/`.
 
-The [native capture path](camera-native.md) captures retained still images from
-CAM1 or CAM2 in any of the ten existing UYVY sizes. Its boot record can request up to fifteen discarded
-images before the readable one. Each discarded still image uses a complete
-sensor stop and start through the [retained rearm sequence](camera-capture.md).
-The [capture coordinator](camera-capture.md) accepts any UYVY or YUYV mode;
-the native application selects its UYVY size at build time. Both still and finite
-streaming support the full range with [bounded reservations](designs/camera-native-modes.md).
+The OS camera service ([OS device services](os-device-services.md#csi-camera))
+drives this sensor driver on either CSI connector, in any of the ten UYVY sizes,
+and delivers NV16 frames into slots through capture DMA0. Its stop leaves the
+camera hardware and memory retained, because packet quiescence and transaction
+drain remain unproved. Output availability does not establish successful
+shutdown, resource release or safe restart. Host checks (`checks/camera-service.py`)
+cover the service with modeled hardware. Sensor wiring, slot timing, coherence,
+guards and drain remain physically unqualified without an attached module.
 
-The [supervised stream application](history/camera-application-20261213.md#finite-streaming-exports-one-frame-and-retains-the-hardware)
-uses continuous capture into three slots per plane. It consumes any requested
-discard frames, selects one completed NV16 frame, then requests sensor stop
-before the slot can be reused. USB reads the image from that slot. Hardware
-and source memory remain retained because packet quiescence and transaction
-drain remain unproved. Output availability does not establish
-successful shutdown, resource release or safe restart; the
-[stop audit](camera-stop.md) records the missing completion contracts.
-Native, application and host checks cover this finite stream path with modeled
-hardware. Sensor wiring, slot timing, coherence, guards and drain remain
-physically unqualified without an attached module.
-
-The [native connector selection](camera-native.md#boot-admission-and-wiring)
-uses the authenticated MCLK mask: 2 selects CAM1 and 4 selects CAM2. CAM2 uses
-TWI9 at `0x02519000`, PE14/PE15, MCLK2 at `0x02003808`, and receiver/parser one.
-Its data pins are PK10–PK19, MCLK2 is PE9 and module power-down is PE10.
-The explicit reset, pin, supply and receiver timing fields must be qualified
-for the selected connector; no CAM2 deskew value is inferred from CAM1.
+CAM1 uses the sensor bus TWI11 and CAM2 TWI9 at `0x02519000`, PE14/PE15. CAM2's
+data pins are PK10–PK19, MCLK2 is PE9 and module power-down is PE10 (the board
+description in `drivers/board/orangepi_zero3w.c`). The explicit reset, pin, supply
+and receiver timing fields must be qualified for the selected connector; no CAM2
+deskew value is inferred from CAM1.
 
 Physical validation requires an electrically matched OV5640 module,
 independent recovery and a coordinator-owned board test. The first

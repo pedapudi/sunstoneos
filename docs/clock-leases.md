@@ -260,10 +260,7 @@ reservation and output unchanged; publication itself proves no hardware state.
 
 The USB extension passes a focused host check for reference
 publication and concurrent independent port reservations. Its physical source
-proof and consumer adoption belong to the USB platform controller. The [display handoff](display-clock-handoff.md) adopts the completed PLL and
-media producers into actual scanout ownership. It refreshes every borrowed live
-token before the next callback and retains the reachable token after late faults.
-Its focused host composition and native compilation pass.
+proof and consumer adoption belong to the USB platform controller.
 
 The thermal controller reserves GPADC24M and its conservative reference and
 oscillator ancestry. Changing that shared source requires exclusion of every

@@ -233,7 +233,8 @@ The service writes no rail. It reads back the one supply it depends on, and driv
 
 - **VCC-PD.** PERST# and PCIE_PWREN_H are driven from the PD bank. The sources disagree on which PMIC output
   supplies VCC-PD:
-  - Schematic v1.2 sheet 6 (as `docs/pcie.md` records it) connects BLDO1 to VCC-PD.
+  - Schematic v1.2 sheet 6 identifies U1B pin P6 as BLDO1 and connects its lower-left branch to VCC-PD, VCC-PL,
+    VCC-IO and VCC-PE.
   - The vendor device tree names BLDO1 `pcie1v8` (`sun60i-a733-orangepi-zero3w.dts` line 1798).
   - The power-sequence summary on sheet 2 lists VCC-PD under BLDO2, at 3.3 V in its text. The drawing's voltage
     labels sit between rows, so even that level is unclear.
@@ -330,7 +331,7 @@ An open does the following:
 6. It releases the resets and runs the CSI and ISP clocks from PLL_VIDEO0 4X, undivided (324 MHz, the board device
    tree's rate).
 7. It opens the path's clocks in the camera's own clock controller, CSIC CCU.
-8. It sets up and calibrates the shared analog PHY ([camera-platform.md](camera-platform.md)).
+8. It sets up and calibrates the shared analog PHY.
 9. It brings up the I2C controller with its interrupt, then starts the 24 MHz sensor clock.
 
 The CSIC CCU at `0x05800000` sits behind the module clocks and gates each camera block separately: the combo PHY with
