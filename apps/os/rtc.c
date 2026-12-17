@@ -149,6 +149,16 @@ static uint32_t gic_state(void){/* enabled, pending, active bits of INTID 228 */
     uint32_t b=1u<<(INTID%32),w=INTID/32*4;
     return (!!(os_owner_rd(GICD+0x100+w)&b))|(!!(os_owner_rd(GICD+0x200+w)&b))<<1|(!!(os_owner_rd(GICD+0x300+w)&b))<<2;
 }
+/* The acknowledged source takes its level line down a moment after the write, and until then the distributor sets the
+ * pending bit again as soon as it is cleared: clear and look until it stays clear. The RTC runs on 32.768 kHz, so a few
+ * of its periods are ample; a line that stays up for 1 ms is a fault. */
+#define LINE_US 1000u
+static int line_quiet(void *unused)
+{
+    (void)unused;
+    os_owner_wr(GICD+0x280+INTID/32*4,1u<<(INTID%32));
+    return !(gic_state()&6);
+}
 /* The alarm fired or timed out: acknowledge, restore, publish. 1, or -1 after a fault. */
 static int end_alarm(int timed_out)
 {
@@ -156,10 +166,8 @@ static int end_alarm(int timed_out)
     begin_operation();
     if(!os_owner_gic_disable(&rtc.gic))return fail(20);
     if(!timed_out){
-        const int ok=a733_rtc_irq(&rtc.rtc);
-        /* The level interrupt may still be pending in the distributor; clear it now that the source is acknowledged. */
-        os_owner_wr(GICD+0x280+INTID/32*4,1u<<(INTID%32));
-        if(!ok||(gic_state()&6))return fail(21);
+        if(!a733_rtc_irq(&rtc.rtc)||!os_owner_settle(SS_STACK_BIND(os_owner.ready,line_quiet),NULL,os_owner_now_us()+LINE_US,20))
+            return fail(21);
     }
     if(!a733_rtc_finish(&rtc.rtc,timed_out))return fail(22);
     rtc.alarm.status=timed_out?SS_RTC_ALARM_TIMEOUT:SS_RTC_ALARM_FIRED;
