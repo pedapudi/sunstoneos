@@ -693,10 +693,11 @@ int os_display_start(void)
 }
 
 /* The probes (the outputs, the modes) read the sink through the controller before any mode is set: the service starts
- * with the first of them, and is ready once a mode is set. */
+ * with the first of them, and is ready once a mode is set. After a fault no probe and no mode is offered; the application's
+ * off and its info still run, so that it can try to put the display back. */
 static int call(unsigned op,void *arg)
 {
-    if(!os_owner_start(&owner))return -1;
+    if(op!=CALL_OFF&&op!=CALL_INFO&&!os_owner_start(&owner))return -1;
     return op==CALL_SET_MODE?os_owner_open(&owner,op,arg):os_owner_call(&owner,op,arg);
 }
 int ss_display_outputs(struct ss_display_output out[SS_DISPLAY_OUTPUTS])

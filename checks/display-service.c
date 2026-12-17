@@ -563,7 +563,9 @@ int main(void)
     ccu_stuck=1;
     assert(ss_display_off(0)==1&&faults==1&&fault_step==F_VO1_RESET);
     ccu_stuck=0;
-    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1);
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1&&ss_display_outputs(out)==-1);
+    /* The application's off still runs, and puts the blocks back. */
+    assert(ss_display_off(0)==1&&ss_display_info(0,&info)==1);
     printf("PASS display-service (%u DDC byte reads)\n",ddc_reads);
     return 0;
 }
