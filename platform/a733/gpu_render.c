@@ -4,8 +4,7 @@
  * The objects follow drm/imagination's: the render context (pvr_context.c),
  * the HWRT dataset (pvr_hwrt.c), two free lists (pvr_free_list.c), and the
  * geometry and fragment queues with their timelines (pvr_queue.c). The ring
- * commands are the native renderer's (drivers/gpu/pvr_render_service.c),
- * which match pvr_queue.c's. */
+ * commands match pvr_queue.c's. */
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_accel_obs.h"
 #include "a733_gpu_render.h"
@@ -423,7 +422,7 @@ static int barrier(void *c, enum pvr_ccb_barrier kind)
 /* The second GPU address space: each buffer at its recorded address in the
  * memory copy, 4 KiB pages. Every buffer bypasses the GPU's system-level
  * cache, as every native mapping the CPU writes or reads does
- * (platform/a733/gpu_queue.c, gpu_graphics_memory.c), because whether the
+ * (platform/a733/gpu_queue.c), because whether the
  * firmware cleans the SLC after a fragment job is not established;
  * drm/imagination bypasses it only for buffers Mesa marks so. Buffers Mesa
  * marks PM_FW_PROTECT keep that protection (pvr_mmu.c, pvr_vm_map). */
@@ -534,8 +533,8 @@ static int records(struct a733_gpu_render *r)
 }
 
 /* The frame's HWRT data: Mesa moves to the dataset's other data after each
- * frame's fragment job (pvr_arch_job_render.c, rt_data_idx), as the native
- * renderer does (pvr_render_service.c); frame 1 uses the first. */
+ * frame's fragment job (pvr_arch_job_render.c, rt_data_idx); frame 1 uses
+ * the first. */
 static uint32_t frame_data(const struct a733_gpu_render *r) {
     return r->current->hwrt.address + offsetof(struct hwrt_storage, data) +
            sizeof(((struct hwrt_storage *)0)->data[0]) * ((r->current->frame - 1) & 1);

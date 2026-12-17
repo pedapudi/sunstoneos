@@ -41,7 +41,6 @@ Each converted check links the real compilation unit of the code it tests and ru
 | `deadline.py` / `deadline-host.c` | `runtime/deadline.c`, `apps/os/services.c` | No wake time on a notified return; waking every due owner instead of the earliest |
 | `reset-latency.py` | `apps/os/services.c`, `runtime/deadline.c` | `services.c` without the pending-park word |
 | `gpu-clients.py` | `drivers/gpu/gpu_queue.c`, `apps/os/gpu-share.c` | A `gpu_queue.c` with reversible close; a foreign task joining as the peer |
-| `gpu-texture-frame.py` | `drivers/gpu/pvr_gpu_service.c` compiled whole, render and texture units | Three scheduling mutants with `--verify-mutations` (burst overrun, task starvation, submission delay) |
 | `usb-host-deadline.py` | `runtime/deadline.c`, `apps/os/host_irq.c` | Burst bound raised by one; retry rounded up to 5 ms |
 | `usb-host-ready-work.py` (and `usb-host-irq.c`) | USB host ready-work source, host IRQ source | The original wait condition; claiming a pending IRQ without masking the source |
 | `usb-keyboard-client.py` | `apps/os/client.c` compiled whole | Dropping the reader-claim test |
@@ -55,14 +54,13 @@ Each converted check links the real compilation unit of the code it tests and ru
 Coverage notes:
 
 - `deadline-host` does not reproduce the race of a stale timer notification against cancellation, because the second `ulTaskNotifyTake` after cancellation guards a timer interrupt on another core. It checks the observable (no pending notification after the wait). The simultaneous-owner case also checks the wake order of equal-priority owners.
-- `gpu-texture-frame` runs the image's worker, burst, wait computation and CPU-run block. The wait computation blocks for one tick when a step makes no progress.
 - `os-gpu-thermal` asserts more than one close when the model reports the queue busy, because `apps/os/gpu.c` retries the close every tick. The GPU owner reviews that expectation.
 - `apps/os/gpu-timing.c` has a host seam: on a target other than AArch64 the counter read and barriers use the shim's clock and compiler barriers. The AArch64 instructions are unchanged.
 - The GPU emulator no host check selects its isolation and application entry points by `--isolation-only` (`checks/a733-gpu-isolation.c`) and `--application-only` (`checks/gpu-application.c`), for a run with a hand-built ELF.
 
 ## Limits and open work
 
-The shim does not cover checks whose fixture is an AArch64 image under Unicorn or QEMU, which cannot link the x86 host port: `camera-application`, `camera-application-output`, the `os-npu-*` image fixtures, `bluetooth-module-owner`, `bluetooth-headset`, `usb-host-execution`, `isp0-irq` and `dsi-scanout-native`. They stub the RTOS at the boundary. Converting them follows the approach of `gpu-texture-frame` (include the real source in the fixture and replace the RTOS calls with a small freestanding hook), not the x86 shim. `pvr-gpu-service` already runs the real SMP kernel under QEMU.
+The shim does not cover checks whose fixture is an AArch64 image under Unicorn or QEMU, which cannot link the x86 host port: `camera-application`, `camera-application-output`, the `os-npu-*` image fixtures, `bluetooth-module-owner`, `bluetooth-headset`, `usb-host-execution`, `isp0-irq` and `dsi-scanout-native`. They stub the RTOS at the boundary. Converting them follows the approach of `gpu-clients` (include the real source in the fixture and replace the RTOS calls with a small freestanding hook), not the x86 shim. `pvr-gpu-service` already runs the real SMP kernel under QEMU.
 
 Open work:
 

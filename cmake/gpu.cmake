@@ -45,10 +45,8 @@ if(SUNSTONE_GPU_FIRMWARE)
     drivers/gpu/pvr_compute_programs.c drivers/gpu/pvr_compute_context.c
     drivers/gpu/pvr_cccb.c drivers/gpu/pvr_gpu_vm.c
     drivers/gpu/pvr_render_target.c
-    drivers/gpu/pvr_render_programs.c drivers/gpu/pvr_render_draw.c drivers/gpu/pvr_render_texture.c
     drivers/gpu/pvr_render_context.c
-    drivers/gpu/pvr_render_job.c drivers/gpu/pvr_render_service.c
-    platform/a733/gpu_graphics_memory.c platform/a733/gpu_compute_reserved.c
+    platform/a733/gpu_compute_reserved.c
     platform/a733/memory_reservations.c platform/a733/memory_uncached.c
     runtime/device_memory_pool.c
     platform/a733/gpu_vm_memory.c arch/aarch64/device_memory.c)
@@ -58,7 +56,7 @@ if(SUNSTONE_GPU_FIRMWARE)
     drivers/gpu/pvr_gpu_service.c drivers/gpu/pvr_gpu_flush.c drivers/gpu/pvr_firmware.c drivers/gpu/pvr_mips.c
     drivers/gpu/pvr_fw_state.c drivers/gpu/pvr_ccb.c drivers/gpu/pvr_gpu_start.c
     drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c
-    drivers/gpu/pvr_free_list.c drivers/gpu/pvr_gpu_events.c
+    drivers/gpu/pvr_gpu_events.c
     "${FREERTOS_DIR}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
     "${CMAKE_CURRENT_BINARY_DIR}/gpu-service-port.c" "${smp_build}/portASM.S")
   target_include_directories(gpu-service-model PRIVATE platform/qemu-smp include runtime/include

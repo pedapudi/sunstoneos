@@ -1,5 +1,5 @@
 #include "reference.h"
-#include "pvr_render_target.h"
+#include "pvr-render-target-reference.h"
 #include <stdio.h>
 
 static void compare(uint32_t width, uint32_t height, uint32_t maximum)

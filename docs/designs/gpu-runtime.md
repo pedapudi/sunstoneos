@@ -280,14 +280,6 @@ Host cases still to add: resubmission after RESET with correct output; refusal a
 - Memory architecture design: `device_memory_set_state()` reruns the mapping
   check for the lease it changes.
 - `drivers/gpu/pvr_mips.c` takes the decoded plan.
-- Graphics and display packages: range classes in `pvr_render_service.c`, no
-  per-frame depth fill, scanout without the RGB565 copy, the return of a
-  DISPLAY target after vblank. Texture preparation in `pvr_render_service.c`
-  writes guard and poison words over the full output with 4-byte stores and
-  cleans each step by address. Writing only the guard bands once the board
-  shows full tile coverage, or filling with `DC ZVA` or NEON stores, would
-  shorten it. It moves to an A76 core once the multicore work admits those
-  cores, and is then budgeted and measured on the board.
 - `apps/accelerators/gpu.c` and the render applications use completion
   messages.
 

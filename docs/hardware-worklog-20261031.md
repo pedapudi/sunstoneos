@@ -1603,7 +1603,7 @@ to the stated scope:
   classified under `gpu-resource-disposal-20261020/root-integration.json`.
   That depth batch compiled compute/triangle leaves only. Version-8 texture runtime
   and pending texture OPEN via STATUS remain unexercised.
-  Separate [compute-only lifecycle evidence](gpu-compute-service.md#compute-only-disposal-and-reopening)
+  Separate compute-only lifecycle evidence
   now covers actual three-parent disposal/reconstruction and seventeen application/
   TinyUSB exchanges on image `06315568…`. The immutable 8,288-byte package and
   global parents stay retained. Fifteen modeled 1 ms owner steps rebuild fresh
@@ -1765,11 +1765,11 @@ to the stated scope:
   for publication ordering, bounded command completion, and retained failures.
   Actual mapping changes and physical invalidation remain unqualified.
   [Firmware event dispatch](gpu-events.md) has host ABI/control integration
-  evidence. Native [free-list management](gpu-freelist.md) now has host/reference
+  evidence. Native free-list management now has host/reference
   evidence for backing ownership, growth, reconstruction, and deferred firmware
-  responses. [Service integration](gpu-freelist-service.md) now passes bounded
+  responses. Service integration now passes bounded
   construction, deferred responses, shutdown draining, and retained faults in
-  QEMU. The [native graphics owner](gpu-graphics-memory.md) now allocates real
+  QEMU. The native graphics owner now allocates real
   backing, builds two hardware render-target records and publishes graphics
   before compute and power activation. Source comparisons and native preparation,
   capacity-refusal and deadline cases pass; six affected central targets link.

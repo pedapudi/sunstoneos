@@ -155,7 +155,7 @@ def main():
         reference += extract(mesa.read_text(), name)
     (out / 'reference.h').write_text(reference)
     inputs += [ROOT / p for p in ['drivers/gpu/pvr_render_target.c','include/pvr_render_target.h',
-                                  'checks/pvr-render-target.c','checks/pvr-render-target.py']]
+                                  'checks/pvr-render-target.c','checks/pvr-render-target-reference.h','checks/pvr-render-target.py']]
     with tarfile.open(args.mesa_archive, 'r:gz') as archive:
         for source in inputs:
             if source.is_relative_to(args.mesa):

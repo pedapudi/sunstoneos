@@ -712,15 +712,8 @@ int a733_vk_event(const struct pvr_gpu_event *event)
         return id == 1 ? A733_GPU_RENDER_FOREIGN : A733_GPU_RENDER_HANDLED;
     }
 
-    /* The application window bounds firmware work even between requests.
-     * When the device supplies a narrower GROW bound, start it at this event. */
-    uint64_t end = vk.deadline;
-    struct pvr_gpu_service *service = vk.r->service;
-    uint64_t budget = service->config.free_lists.operation_timeout_us;
-    if (budget) {
-        uint64_t operation_end = a733_deadline_after_saturating(service->last_now, budget);
-        if (operation_end < end) end = operation_end;
-    }
+    /* The application window bounds firmware work even between requests. */
+    const uint64_t end = vk.deadline;
     for (struct space *s = vk.spaces; s; s = s->next) {
         int found = a733_vk_objects_event(&s->objects, event, end);
         if (!found) continue;

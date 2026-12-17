@@ -128,7 +128,7 @@ struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *s, struc
         !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)g, sizeof(*g)) ||
         !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)service, sizeof(*service)) ||
         !g->prepared || g->memory.phase != A733_GPU_MEMORY_OFFLINE || g->config.compute ||
-        g->config.compute_queue || g->config.graphics || g->config.free_lists.count || service->initialized) return NULL;
+        g->config.compute_queue || service->initialized) return NULL;
     s->firmware = g; s->owner = owner;
     s->lease_of = lease_of;
     s->lease_drop = lease_drop;

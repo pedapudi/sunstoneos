@@ -235,7 +235,7 @@ static struct pvr_compute_service *prepare(
         !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)service, sizeof(*service)) ||
         !a733_extents_disjoint_prechecked((uintptr_t)g, sizeof(*g), (uintptr_t)service, sizeof(*service)) ||
         s->stage || s->binding.self || service->initialized || g->config.compute ||
-        g->config.free_lists.count || g->memory.phase != A733_GPU_MEMORY_OFFLINE ||
+        g->memory.phase != A733_GPU_MEMORY_OFFLINE ||
         !private_image((uintptr_t)g->config.firmware, g->config.firmware_bytes, 0) ||
         !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)g->config.firmware, g->config.firmware_bytes) ||
         !a733_extents_disjoint_prechecked((uintptr_t)service, sizeof(*service), (uintptr_t)g->config.firmware, g->config.firmware_bytes) ||

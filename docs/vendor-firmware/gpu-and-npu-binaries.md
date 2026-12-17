@@ -178,10 +178,10 @@ SunstoneOS emits, and the source that defines each, are:
 | 102 | `KCCB_CMD_MMUCACHE` | [pvr_gpu_flush.c](../../drivers/gpu/pvr_gpu_flush.c) |
 | 106 | `KCCB_CMD_CLEANUP` | [pvr_gpu_service.c](../../drivers/gpu/pvr_gpu_service.c) |
 | 107 | `KCCB_CMD_POW` | [pvr_gpu_stop.c](../../drivers/gpu/pvr_gpu_stop.c) |
-| 110, 112 | `KCCB_CMD_FREELIST_GROW_UPDATE`, `..._FREELISTS_RECONSTRUCTION_UPDATE` | [pvr_free_list.c](../../drivers/gpu/pvr_free_list.c) |
+| 110, 112 | `KCCB_CMD_FREELIST_GROW_UPDATE`, `..._FREELISTS_RECONSTRUCTION_UPDATE` | pvr_free_list.c |
 | 115 | `KCCB_CMD_HEALTH_CHECK` | [pvr_gpu_control.c](../../drivers/gpu/pvr_gpu_control.c) |
 | 117 | `KCCB_CMD_COMBINED_GEOM_FRAG_KICK` | [pvr_cccb.c](../../drivers/gpu/pvr_cccb.c) |
-| 201, 203, 204, 205 (task bit `0x8000`) | client `GEOM`, `FRAG`, `FRAG_PR`, `CDM` | [pvr_render_service.c](../../drivers/gpu/pvr_render_service.c), [pvr_compute_job.c](../../drivers/gpu/pvr_compute_job.c) |
+| 201, 203, 204, 205 (task bit `0x8000`) | client `GEOM`, `FRAG`, `FRAG_PR`, `CDM` | pvr_render_service.c, [pvr_compute_job.c](../../drivers/gpu/pvr_compute_job.c) |
 | 213 | client `UPDATE` | [pvr_compute_queue.c](../../drivers/gpu/pvr_compute_queue.c) |
 
 The firmware-to-host events that SunstoneOS decodes, 101 to 108 plus the

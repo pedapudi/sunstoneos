@@ -123,9 +123,9 @@ void os_gpu_client_memory(void)
 }
 static int service_init(unsigned core)
 {
-    /* The OS publishes jobs through compute_queue. The legacy compute and
-     * graphics owners are the only installers of a reserved job's admission. */
-    if (gpu.firmware.config.compute || gpu.firmware.config.graphics) return 0;
+    /* The OS publishes jobs through compute_queue. The fixed compute owner is
+     * the only other installer of a reserved job's admission. */
+    if (gpu.firmware.config.compute) return 0;
     SS_STACK_TARGET(pvr_compute_job_config.admit, 0);
     /* The application's finish retires the GPU before any stop's QUEUES class completes. */
     gpu.firmware.config.park=SS_STACK_BIND(pvr_gpu_service_config.park, return_park);
@@ -214,14 +214,6 @@ static int gpu_start_body(unsigned core)
         return start_refused(10);
     gpu.firmware.config.compute_heap = &gpu.compute_heap;
 #endif
-    /* OS contexts manage free lists through their own ledger objects. The
-     * standalone graphics allocator supplies the backend's legacy callbacks. */
-    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.allocate, 0);
-    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.publish_page, 0);
-    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.read, 0);
-    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.write, 0);
-    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.publish, 0);
-    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.recover_targets, 0);
     if(!a733_gpu_backend_bind(&gpu.backend,&gpu.service,&gpu.firmware.config,&gpu.firmware.memory,&gpu.power,
                              &external))return start_refused(11);
     if(!service_init(core))return start_refused(12);

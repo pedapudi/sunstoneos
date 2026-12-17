@@ -43,7 +43,7 @@ def main():
     build = out / 'build'
     extra = ['drivers/gpu/pvr_compute_service.c', 'drivers/gpu/pvr_compute_package.c', 'drivers/gpu/pvr_compute_job.c',
              'drivers/gpu/pvr_compute_programs.c', 'drivers/gpu/pvr_compute_context.c',
-             'drivers/gpu/pvr_cccb.c', 'drivers/gpu/pvr_gpu_vm.c', 'drivers/gpu/pvr_render_texture.c',
+             'drivers/gpu/pvr_cccb.c', 'drivers/gpu/pvr_gpu_vm.c',
              'platform/a733/gpu_vm_memory.c']
     cmake = '''cmake_minimum_required(VERSION 3.24)
 project(compute_composition LANGUAGES C ASM)

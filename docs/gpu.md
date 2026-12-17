@@ -23,35 +23,18 @@ stay valid within their recorded scope.
 | [Power/resources](gpu-platform.md), [native backend](gpu-backend.md), and [interrupt delivery](gpu-interrupts.md) | Native register, shared-lock and interrupt adapters have instruction/scheduler evidence; board resources and electrical operation remain unqualified |
 | [Firmware reservations](gpu-reserved.md) and [native memory](gpu-memory.md) | Real linker-owned parent leases, firmware buffers and cache/translation operations exist; external exclusion and physical visibility remain required |
 | [Workload VM](gpu-vm.md), [native table publication](gpu-vm-memory.md), and [translation invalidation](gpu-flush.md) | Offline tables and publication exist; live mapping changes and invalidation integration remain required |
-| [Free-list manager](gpu-freelist.md), [event decoding](gpu-events.md), and [native graphics memory](gpu-graphics-memory.md) | Parent-backed allocation, protected mappings, linked render-target records, reconstruction and lifecycle publication exist; firmware execution and physical drain remain unqualified |
+| [Event decoding](gpu-events.md) | Typed decoding and resource-resolved dispatch of the firmware events the control worker delegates; the render path of the Vulkan replay handles free-list growth and reconstruction (`platform/a733/gpu_render.c`) |
 | [Fixed compute programs](gpu-compute-programs.md), [numerical job](gpu-compute-job.md), [service](gpu-compute-service.md), and [reservations](gpu-compute-reserved.md) | Actual shader/command generation, reserved memory, publication and guarded output checking exist; simulated completion does not establish GPU execution |
-| [Fixed offscreen rendering](history/gpu-render-20261213.md) | Native programs, context, paired geometry/fragment commands and acquired pixel/guard checks exist for one 64 × 64 RGBA8 clear; physical rendering remains unqualified |
+| [Offscreen rendering, historical record](history/gpu-render-20261213.md) | The fixed 64 × 64 RGBA8 clear that the service once rendered by itself was removed; the Vulkan replay path renders recorded frames |
 | [Core-mode admission](gpu-compute-mode.md) | Post-power native observation must establish the supported single-core profile before startup/submission; physical observation remains required |
 
-The [native graphics owner](../platform/a733/gpu_graphics_memory.c) supplies the
-free-list manager's parent-backed allocation, publication, shared-memory and
-linked render-target recovery operations. The [native backend](../platform/a733/gpu_backend.c)
-forwards those operations with their retained context. The owner reserves four
-parents, grants bounded child pages and builds two hardware render-target records.
-It protects the free-list tables and render backing through the actual graphics
-VM. Its current bound is 16,384 backing pages per list, or 64 MiB. That is an
-implementation limit, not a final GPU capability limit.
-
-Construction follows the existing order: firmware reservations, fixed compute
-owner, graphics owner, native backend, then lifecycle service. The
-[fixed-compute constructor](../platform/a733/gpu_compute_reserved.c) refuses an
-already free-list-enabled configuration. This prevents rebinding an owner after
-graphics admission. The graphics constructor subsequently attaches its lists and
-records to that same compute/firmware ownership. The
-[lifecycle service](../drivers/gpu/pvr_gpu_service.c) includes graphics objects
-alongside its 19 base resources and six compute objects when rebuilding MIPS
-mappings. Initial free-list, graphics and compute publication precede power.
-
-The render application calls the fixed-clear constructor and submits through the
-same service. It copies output only after timeline, pixel and guard validation.
-The compute-only application does not enable free lists or supply substitute
-graphics resources. Existing source and native composition evidence is recorded
-in [graphics memory](gpu-graphics-memory.md) and [offscreen rendering](history/gpu-render-20261213.md).
+The native backend ([backend](../platform/a733/gpu_backend.c)) forwards the lifecycle service's
+power, interrupt, register and stop operations with their retained context. Construction
+follows the order: firmware reservations, native backend, compute queue and its render
+path, then the lifecycle service. The [lifecycle service](../drivers/gpu/pvr_gpu_service.c)
+maps its 19 base resources and the compute objects before power. Free lists and render targets
+belong to the render path of the Vulkan replay (`platform/a733/gpu_render.c`), which builds them
+from the recorded frame in a second GPU address space.
 
 This document assumes familiarity with device drivers, memory mappings, and
 ELF executable files. PowerVR identifies GPU revisions with four numbers,

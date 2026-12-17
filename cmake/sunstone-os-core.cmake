@@ -518,21 +518,20 @@ if(SUNSTONE_GPU_TIMING)
 endif()
 # The GPU runtime: the service, compute queue and the A733 platform,
 # backend and firmware memory, as the accelerator image composes them. The
-# service's compute, render and free-list objects come with it.
+# service's compute objects come with it.
 list(APPEND os_added apps/os/gpu.c apps/os/gpu-share.c
   platform/a733/gpu_reserved.c platform/a733/gpu_queue.c platform/a733/gpu_compute_reserved.c
   drivers/gpu/pvr_fw_heap.c
-  platform/a733/gpu_graphics_memory.c platform/a733/gpu_memory.c platform/a733/gpu_vm_memory.c
+  platform/a733/gpu_memory.c platform/a733/gpu_vm_memory.c
   platform/a733/gpu_backend.c drivers/gpu/a733_gpu_power.c drivers/gpu/a733_gpu_platform.c
   drivers/gpu/a733_gpu_platform_native.c drivers/gpu/pvr_compute_mode.c drivers/gpu/pvr_compute_service.c
   drivers/gpu/pvr_compute_package.c drivers/gpu/pvr_compute_job.c drivers/gpu/pvr_compute_programs.c
   drivers/gpu/pvr_compute_context.c drivers/gpu/gpu_queue.c
   drivers/gpu/pvr_compute_queue.c runtime/gpu_call.S drivers/gpu/pvr_cccb.c drivers/gpu/pvr_gpu_vm.c
-  drivers/gpu/pvr_render_target.c drivers/gpu/pvr_render_programs.c drivers/gpu/pvr_render_draw.c
-  drivers/gpu/pvr_render_texture.c drivers/gpu/pvr_render_context.c drivers/gpu/pvr_render_job.c
-  drivers/gpu/pvr_render_service.c drivers/gpu/pvr_gpu_service.c drivers/gpu/pvr_gpu_flush.c drivers/gpu/pvr_firmware.c
+  drivers/gpu/pvr_render_target.c drivers/gpu/pvr_render_context.c
+  drivers/gpu/pvr_gpu_service.c drivers/gpu/pvr_gpu_flush.c drivers/gpu/pvr_firmware.c
   drivers/gpu/pvr_mips.c drivers/gpu/pvr_fw_state.c drivers/gpu/pvr_ccb.c drivers/gpu/pvr_gpu_start.c
-  drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c drivers/gpu/pvr_free_list.c
+  drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c
   drivers/gpu/pvr_gpu_events.c)
 if(SUNSTONE_GPU_RENDER)
   list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c

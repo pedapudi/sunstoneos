@@ -219,7 +219,6 @@ include(cmake/dma-service.cmake)
 include(cmake/dma-startup.cmake)
 include(cmake/i2s-stream.cmake)
 include(cmake/gpu.cmake)
-include(cmake/gpu-freelist-service.cmake)
 include(cmake/gpu-irq.cmake)
 include(cmake/gpu-vm-memory.cmake)
 

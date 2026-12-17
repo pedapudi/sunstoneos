@@ -10,7 +10,7 @@
 #include "pvr_fw_state.h"
 #include "pvr_gpu_stop.h"
 #include "pvr_gpu_flush.h"
-#include "pvr_free_list.h"
+#include "pvr_gpu_events.h"
 #ifdef PVR_GPU_PERFORMANCE
 #include "pvr_gpu_clock.h"
 #include "a733_perf_mode.h"
@@ -25,11 +25,7 @@ struct gpu_queue_dispatch_probe;
 struct pvr_compute_queue;
 struct a733_gpu_queue;
 struct pvr_gpu_service;
-struct pvr_render_service;
-struct a733_gpu_graphics_memory;
 struct a733_gpu_render;
-struct pvr_render_texture_request;
-struct pvr_render_texture_frame;
 
 #define PVR_GPU_SERVICE_NO_CLIENT ((unsigned)-1)
 /* Wake messages carry PVR_GPU_SERVICE_NO_CLIENT. Ticket 0 is the
@@ -58,15 +54,14 @@ struct pvr_render_texture_frame;
 enum pvr_gpu_service_phase { PVR_GPU_SERVICE_COLD, PVR_GPU_SERVICE_STARTING,
     PVR_GPU_SERVICE_CHECKING, PVR_GPU_SERVICE_READY, PVR_GPU_SERVICE_STOPPING,
     PVR_GPU_SERVICE_STOPPED, PVR_GPU_SERVICE_FAILED, PVR_GPU_SERVICE_ENABLING,
-    PVR_GPU_SERVICE_BUILDING, PVR_GPU_SERVICE_DRAINING, PVR_GPU_SERVICE_PUBLISHING, PVR_GPU_SERVICE_PUBLISHING_GRAPHICS,
-    PVR_GPU_SERVICE_COMPUTE_CLEANUP, PVR_GPU_SERVICE_GRAPHICS_CLEANUP, PVR_GPU_SERVICE_PARKING, PVR_GPU_SERVICE_PARKED,
+    PVR_GPU_SERVICE_PUBLISHING,
+    PVR_GPU_SERVICE_COMPUTE_CLEANUP, PVR_GPU_SERVICE_PARKING, PVR_GPU_SERVICE_PARKED,
     PVR_GPU_SERVICE_RECOVERING };
 #define PVR_GPU_SERVICE_RECOVERY_STOP_US UINT64_C(300000)
 #define PVR_GPU_SERVICE_RECOVERY_READY_US UINT64_C(1000000)
 enum pvr_gpu_service_operation { PVR_GPU_SERVICE_STATUS, PVR_GPU_SERVICE_OPEN,
-    PVR_GPU_SERVICE_CLOSE, PVR_GPU_SERVICE_COMPUTE, PVR_GPU_SERVICE_RENDER, PVR_GPU_SERVICE_RENDER_OUTPUT,
+    PVR_GPU_SERVICE_CLOSE, PVR_GPU_SERVICE_COMPUTE,
     PVR_GPU_SERVICE_COMPUTE_OUTPUT, PVR_GPU_SERVICE_COMPUTE_CANCEL, PVR_GPU_SERVICE_COMPUTE_INPUT,
-    PVR_GPU_SERVICE_DRAW, PVR_GPU_SERVICE_TEXTURE,
     PVR_GPU_SERVICE_PERFORMANCE, PVR_GPU_SERVICE_PARK, PVR_GPU_SERVICE_QUEUE_CREATE,
     PVR_GPU_SERVICE_RENDER_REPLAY, PVR_GPU_SERVICE_RENDER_OPEN,
     PVR_GPU_SERVICE_QUEUE_ATTACH, PVR_GPU_SERVICE_QUEUE_DESTROY
@@ -76,7 +71,7 @@ enum pvr_gpu_service_result { PVR_GPU_SERVICE_OK, PVR_GPU_SERVICE_INVALID,
 enum pvr_gpu_service_error { PVR_GPU_SERVICE_NO_ERROR, PVR_GPU_SERVICE_CLOCK,
     PVR_GPU_SERVICE_PREPARATION, PVR_GPU_SERVICE_ENABLE, PVR_GPU_SERVICE_START,
     PVR_GPU_SERVICE_CONTROL, PVR_GPU_SERVICE_STOP, PVR_GPU_SERVICE_INTERRUPT,
-    PVR_GPU_SERVICE_FREE_LISTS, PVR_GPU_SERVICE_COMPUTATION, PVR_GPU_SERVICE_GRAPHICS };
+    PVR_GPU_SERVICE_COMPUTATION, PVR_GPU_SERVICE_GRAPHICS };
 
 /* Optional shared peripheral interrupt delivery. Both callbacks or neither.
  * mask issues a disable command and completes CPU writes; it returns 1 on
@@ -107,22 +102,6 @@ struct pvr_gpu_service_irq_ops {
 struct pvr_gpu_service_enable_ops {
     int (*begin)(void *, uint64_t deadline);
     int (*poll)(void *);
-};
-
-/* Optional native free-list service. count=0 disables it. Configuration and
- * metadata are immutable to other callers after init. The manager owns metadata
- * writes and all admitted leases. Ops use the service's common context. Initial
- * construction precedes power/start; the OPEN deadline bounds every step.
- * operation_timeout_us separately bounds construction and admitted firmware work.
- * Protected GPU table/record mappings and linked-target recovery belong to the
- * platform. Reopen after STOPPED is refused until lease disposal is implemented.
- */
-struct pvr_gpu_service_free_list_config {
-    const struct pvr_free_list_config *lists;
-    unsigned count, minimum_pages;
-    uint64_t operation_timeout_us;
-    struct pvr_free_list_ops ops;
-    struct pvr_free_list_storage storage;
 };
 
 /* Private platform configuration, copied at init; pointed-to storage stays
@@ -186,17 +165,13 @@ struct pvr_gpu_service_config {
     /* Optional final owner action after STOPPED; 0 pending, 1 parked, -1 fault.
      * Called only by the worker under one fixed PARK deadline. Null: the service refuses PARK as an unknown operation. */
     int (*park)(void *,uint64_t);
-    struct pvr_gpu_service_free_list_config free_lists;
     struct pvr_compute_service *compute; /* Optional fixed native numerical job. */
     /* Mandatory with compute. Bounded worker callback, returning exactly 1
      * only for freshly checked powered MC1 identity, capabilities and retained
      * lifecycle/token. No GPU access: observation occurs during power enable.
      * Called after enable before firmware start, and before each COMPUTE. */
     int (*compute_mode)(void *);
-    /* Concrete native free-list/HWRT owner; published before compute and power. */
-    struct a733_gpu_graphics_memory *graphics;
-    struct pvr_render_service *render;
-    /* Optional generic compute queue; excludes fixed compute and graphics. */
+    /* Optional generic compute queue; excludes fixed compute. */
     struct pvr_compute_queue *compute_queue;
     struct pvr_fw_heap *compute_heap;
     struct a733_gpu_queue *queue_owner;
@@ -226,16 +201,9 @@ struct pvr_gpu_service_reply {
     enum pvr_gpu_service_phase phase;
     enum pvr_gpu_service_error error;
     uint32_t owns_session, start_error, control_error, stop_error;
-    uint32_t free_list_error, free_list_pending;
     uint32_t compute_phase, compute_error, compute_job_error;
     uint32_t compute_sequence, compute_word_count, compute_words[32];
     uint32_t compute_first_word, compute_total_words;
-    uint32_t graphics_phase;
-    uint32_t render_phase, render_error, render_checked;
-    uint32_t render_first_pixel, render_pixel_count, render_pixels[64];
-    uint32_t render_sequence;
-    uint64_t texture_generation;
-    uint32_t texture_received;
 #ifdef PVR_GPU_PERFORMANCE
     uint32_t performance_status;
     struct a733_perf_point performance_point;
@@ -245,36 +213,12 @@ struct pvr_gpu_service_message {
     struct pvr_gpu_service_request request;
     uint64_t ticket, epoch;
     unsigned client;
-    uint32_t render_first_pixel, compute_first_word, compute_sequence, render_sequence;
+    uint32_t compute_first_word, compute_sequence;
 #ifdef PVR_GPU_PERFORMANCE
     uint64_t performance_limit;
     uint32_t performance_action, performance_value;
 #endif
 };
-/* Scoped copied triangle upload. epoch must match the caller's OPEN reply.
- * The complete input is copied before enqueue; no caller pointer reaches the
- * worker. This compatibility entry submits only frame one. */
-int pvr_gpu_service_draw(struct pvr_gpu_service *,uint64_t epoch,const void *vertices,
-    size_t bytes,uint32_t count,uint64_t timeout_us,TickType_t wait,uint64_t *ticket);
-/* Scoped copied texture operation. WRITE copies at most 64 KiB before enqueue.
- * READ publishes a copied slot; only its client may borrow it after collect,
- * and RELEASE is required after the consumer has stopped accessing it. */
-int pvr_gpu_service_texture(struct pvr_gpu_service *,uint64_t epoch,
-    const struct pvr_render_texture_request *,const void *data,uint64_t timeout_us,
-    TickType_t wait,uint64_t *ticket);
-int pvr_gpu_service_texture_output(struct pvr_gpu_service *,uint64_t ticket,
-    const void **data,uint32_t *bytes);
-/* After a collected PRESENT, describe the lent snapshot to its client. The
- * consumer stops reading it before sending RELEASE with that ticket. */
-int pvr_gpu_service_texture_present(struct pvr_gpu_service *,uint64_t ticket,
-    struct pvr_render_texture_frame *);
-/* Accept another frame only after acquired previous completion and copied output.
- * Acceptance acknowledges replacement of previous_frame; refusal preserves it. */
-int pvr_gpu_service_draw_next(struct pvr_gpu_service *,uint64_t epoch,uint32_t previous_frame,
-    const void *vertices,size_t bytes,uint32_t count,uint64_t timeout_us,TickType_t wait,uint64_t *ticket);
-/* Nonzero exact frame; unlike the legacy read, zero never selects a wildcard. */
-int pvr_gpu_service_render_read_sequence(struct pvr_gpu_service *,uint32_t frame,uint32_t first_pixel,
-    TickType_t wait,uint64_t *ticket);
 struct pvr_gpu_service_client {
     TaskHandle_t task;
     uint64_t next_ticket, pending;
@@ -313,8 +257,6 @@ struct pvr_gpu_service {
         atomic_uint published;
     } performance;
 #endif
-    struct pvr_free_lists free_lists;
-    struct pvr_gpu_events free_list_events;
     struct pvr_gpu_events statistics_events;
     int64_t statistics[PVR_GPU_SERVICE_STATISTICS];
     struct pvr_mips_boot boot;
@@ -343,10 +285,6 @@ struct pvr_gpu_service {
         uint32_t abandoned;
     } quiesce;
     unsigned irq_masked, irq_fault, irq_wake_pending, irq_deferred;
-    /* Fixed native render owner: context pair, HWRT pair, local/global lists. */
-    struct pvr_ccb_token graphics_cleanup_tokens[6];
-    uint32_t graphics_cleanup_address[6], graphics_cleanup_type[6], graphics_cleanup_status[6];
-    unsigned graphics_cleanup_count, graphics_cleanup_index, graphics_events_retired;
     /* Worker pacing counters. Timed waits the worker began and those that
      * expired without a request or interrupt wake, in READY and in every other
      * phase. The longest run of bursts outside a job or render that ended with
@@ -411,25 +349,19 @@ unsigned pvr_gpu_service_performance_state(const struct pvr_gpu_service *);
  * admission immediately; STOPPED releases ownership only after isolation.
  * Failure retains ownership, diagnostics and all resources; no further backend
  * callback or automatic restart occurs. Reopening after successful stop uses a
- * fresh epoch and prepares all backing again when free lists are disabled.
- * With native graphics, CLOSE drains retained firmware actions, cleans contexts,
- * target data and free lists, then stops; all leases remain held. Reopen returns BUSY
- * until explicit resource disposal exists. Optional COMPUTE repeatedly admits the fixed
+ * fresh epoch and prepares all backing again. Optional COMPUTE repeatedly admits the fixed
  * numerical workload after acquired completion for the READY owner; its reply reports acceptance. STATUS
  * includes compute progress. COMPUTE_OUTPUT copies acquired results with sequence
  * identity after completion. COMPUTE_CANCEL closes admission and faults/retains
  * the session; its acknowledgment does not establish hardware cancellation. CLOSE refuses pending compute and retains backing
  * after firmware cleanup and isolation; reopen remains BUSY until mapping/lease disposal.
- * Configured graphics and compute publication are part of OPEN and precede
- * power enable. Graphics preparation is not a rendering/completion claim.
+ * Configured compute publication is part of OPEN and precedes power enable.
  */
 int pvr_gpu_service_compute_input_epoch(struct pvr_gpu_service *,uint64_t,uint32_t,
     const void *,size_t,uint64_t,TickType_t,uint64_t *);
 int pvr_gpu_service_compute_read_epoch(struct pvr_gpu_service *,uint64_t,uint32_t,uint32_t,TickType_t,uint64_t *);
-int pvr_gpu_service_render_read_epoch(struct pvr_gpu_service *,uint64_t,uint32_t,uint32_t,TickType_t,uint64_t *);
-/* Explicit epoch variants are mandatory for consumers that reopen a disposed
- * instance. Legacy wrappers snapshot the currently published epoch. Every
- * queued mutation/output operation is checked again at worker consumption. */
+/* Legacy wrappers snapshot the currently published epoch. Every queued
+ * mutation/output operation is checked again at worker consumption. */
 int pvr_gpu_service_send_epoch(struct pvr_gpu_service *,uint64_t epoch,
     const struct pvr_gpu_service_request *,TickType_t,uint64_t *);
 int pvr_gpu_service_send(struct pvr_gpu_service *, const struct pvr_gpu_service_request *,
@@ -453,12 +385,6 @@ BaseType_t pvr_gpu_service_task_privileged(TaskFunction_t, void *);
  * Returns 1 with a sample no older than any earlier component sample. A failed
  * service, a callback failure or a backward clock returns 0 without recording. */
 int pvr_gpu_service_now(struct pvr_gpu_service *, uint64_t *now);
-/* Queue one copied 64-pixel output slice for the current session owner, using
- * the same send/collect ticket lifetime. Requires completed verified render.
- * first_pixel is a multiple of 64 below 4096. Reply owns its copied pixels;
- * device backing remains retained. No application pointer reaches the worker. */
-int pvr_gpu_service_render_read(struct pvr_gpu_service *, uint32_t first_pixel,
-    TickType_t wait, uint64_t *ticket);
 /* Copied owner-only output slice; at most 32 words, after acquired completion. */
 int pvr_gpu_service_compute_read(struct pvr_gpu_service *,uint32_t first_word,
     TickType_t wait,uint64_t *ticket);
@@ -475,8 +401,7 @@ int pvr_gpu_service_compute_read_sequence(struct pvr_gpu_service *, uint32_t seq
  * address space was built or changed; begin starts it. Returns -1 on fault,
  * 0 while pending and 1 when complete. */
 int pvr_gpu_service_mmu_flush(struct pvr_gpu_service *, int begin, uint64_t deadline);
-/* Internal core-service hooks shared by workload adapters (pvr_compute_service.c,
- * pvr_render_service.c). */
+/* Internal core-service hooks shared by workload adapters (pvr_compute_service.c). */
 struct pvr_gpu_service_client *pvr_gpu_service_caller(struct pvr_gpu_service *, unsigned *slot);
 uint64_t pvr_gpu_service_epoch(const struct pvr_gpu_service *);
 int pvr_gpu_service_enqueue(struct pvr_gpu_service *, struct pvr_gpu_service_client *,
@@ -486,9 +411,5 @@ void pvr_gpu_service_fault(struct pvr_gpu_service *, enum pvr_gpu_service_error)
 enum pvr_gpu_service_result pvr_compute_service_exec_op(struct pvr_gpu_service *,
     const struct pvr_gpu_service_message *);
 void pvr_compute_service_fill_reply(struct pvr_gpu_service *,
-    const struct pvr_gpu_service_message *, struct pvr_gpu_service_reply *);
-enum pvr_gpu_service_result pvr_render_service_exec_op(struct pvr_gpu_service *,
-    const struct pvr_gpu_service_message *);
-void pvr_render_service_fill_reply(struct pvr_gpu_service *,
     const struct pvr_gpu_service_message *, struct pvr_gpu_service_reply *);
 #endif

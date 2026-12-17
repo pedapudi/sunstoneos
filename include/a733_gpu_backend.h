@@ -49,8 +49,6 @@ struct a733_gpu_backend {
     struct a733_gpu_memory *memory;
     struct a733_gpu_platform *power;
     struct a733_gpu_backend_external external;
-    struct pvr_free_list_ops free_list_ops;
-    void *free_list_context;
     struct gicv3_spi irq;
     struct pvr_compute_mode mode;
     atomic_uint error;

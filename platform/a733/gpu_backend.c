@@ -883,35 +883,6 @@ static int irq_rearm(void *context)
     if (result < 0) fail(b, A733_GPU_BACKEND_INTERRUPT);
     return result;
 }
-static int free_allocate(void *context, uint64_t epoch, uint64_t owner, uint64_t token,
-                         unsigned slot, struct pvr_free_list_page *out)
-{
-    struct a733_gpu_backend *b = context;
-    if (!healthy(b)) return -1;
-    return SS_STACK_CALL(a733_gpu_backend.free_list_ops.allocate, b->free_list_ops.allocate)(b->free_list_context, epoch, owner, token, slot, out);
-}
-static int free_page(void *context, const struct pvr_free_list_page *page)
-{ struct a733_gpu_backend *b = context; return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.publish_page, b->free_list_ops.publish_page)(b->free_list_context, page) : 0; }
-static int free_read(void *context, uint64_t token, enum pvr_free_list_memory memory,
-                     uint32_t off, void *out, size_t bytes)
-{
-    struct a733_gpu_backend *b = context;
-    return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.read, b->free_list_ops.read)(b->free_list_context, token, memory, off, out, bytes) : 0;
-}
-static int free_write(void *context, uint64_t token, enum pvr_free_list_memory memory,
-                      uint32_t off, const void *in, size_t bytes)
-{
-    struct a733_gpu_backend *b = context;
-    return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.write, b->free_list_ops.write)(b->free_list_context, token, memory, off, in, bytes) : 0;
-}
-static int free_publish(void *context, uint64_t token, enum pvr_free_list_memory memory,
-                        uint32_t off, size_t bytes)
-{
-    struct a733_gpu_backend *b = context;
-    return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.publish, b->free_list_ops.publish)(b->free_list_context, token, memory, off, bytes) : 0;
-}
-static int free_recover(void *context, uint64_t token)
-{ struct a733_gpu_backend *b = context; return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.recover_targets, b->free_list_ops.recover_targets)(b->free_list_context, token) : 0; }
 int a733_gpu_backend_bind(struct a733_gpu_backend *b, struct pvr_gpu_service *s,
     struct pvr_gpu_service_config *c, struct a733_gpu_memory *m, struct a733_gpu_platform *p,
     const struct a733_gpu_backend_external *external)
@@ -920,9 +891,6 @@ int a733_gpu_backend_bind(struct a733_gpu_backend *b, struct pvr_gpu_service *s,
         s->initialized || m->phase != A733_GPU_MEMORY_OFFLINE || !p->initialized || !p->manager ||
         p->phase != A733_GPU_PLATFORM_NEW || c->state.gpu_clock_hz != A733_GPU_INITIAL_HZ ||
         c->state.bvnc != PVR_FW_A733_BVNC || !a733_span_excl_nonempty(c->firmware, c->firmware_bytes)) return 0;
-    if (c->free_lists.count && (!c->free_lists.ops.allocate || !c->free_lists.ops.publish_page ||
-        !c->free_lists.ops.read || !c->free_lists.ops.write || !c->free_lists.ops.publish ||
-        !c->free_lists.ops.recover_targets)) return 0;
     const void *objects[] = {b, s, c, m, p, p->manager, external};
     const size_t sizes[] = {sizeof(*b), sizeof(*s), sizeof(*c), sizeof(*m), sizeof(*p), sizeof(*p->manager), sizeof(*external)};
     if (external->revoked) {
@@ -952,7 +920,6 @@ int a733_gpu_backend_bind(struct a733_gpu_backend *b, struct pvr_gpu_service *s,
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     if (frequency != 24000000) return 0;
     *b = (struct a733_gpu_backend){.service = s, .memory = m, .power = p, .external = *external,
-        .free_list_ops = c->free_lists.ops, .free_list_context = c->context,
         .irq = {A733_GPU_GICD, A733_GPU_INTID}, .phase = A733_GPU_BACKEND_BOUND, .initialized = 1};
     atomic_init(&b->error, 0);
     /* The legacy staging value describes PERI0, not the PLL_GPU0 rate that
@@ -1019,13 +986,6 @@ int a733_gpu_backend_bind(struct a733_gpu_backend *b, struct pvr_gpu_service *s,
 #ifdef SUNSTONE_A733_OS
     c->next_wait=SS_STACK_BIND(pvr_gpu_service_config.next_wait, next_wait);
 #endif
-    if (c->free_lists.count) c->free_lists.ops = (struct pvr_free_list_ops){
-        SS_STACK_BIND(pvr_free_list_ops.allocate, free_allocate),
-        SS_STACK_BIND(pvr_free_list_ops.publish_page, free_page),
-        SS_STACK_BIND(pvr_free_list_ops.read, free_read),
-        SS_STACK_BIND(pvr_free_list_ops.write, free_write),
-        SS_STACK_BIND(pvr_free_list_ops.publish, free_publish),
-        SS_STACK_BIND(pvr_free_list_ops.recover_targets, free_recover)};
     SS_STACK_TARGET(pvr_gpu_service_config.enable, 0);
     c->enable = NULL; c->context = b; c->compute_mode = SS_STACK_BIND(pvr_gpu_service_config.compute_mode, compute_mode);
     c->recovery_begin=external->recovery_limit && !external->isolate ? SS_STACK_BIND(pvr_gpu_service_config.recovery_begin, recovery_begin) : NULL;

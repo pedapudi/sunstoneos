@@ -556,7 +556,7 @@ Focused lifecycle evidence is retained in
 `~/.cache/sunstoneos/evidence/gpu-resource-disposal-20261020/`. Native child
 allocation/disposal/reconstruction and application protocol checks have separate
 model boundaries. Separate linked consumers cover texture/depth and compute. The compute-only
-[three-parent lifecycle check](../gpu-compute-service.md#compute-only-disposal-and-reopening)
+three-parent lifecycle check
 also exercises copied output across reopening. With the owner supplied through
 the service configuration and bursts of worker steps, both native owner checks
 pass on the texture and compute lifecycle images; their models stop
@@ -699,7 +699,7 @@ GPU writes, firmware replies and transport effects remain modeled.
 
 The native graphics service submits a 64 × 64 RGBA8 clear using actual GPU
 programs, geometry and fragment command rings, firmware render context, and
-[parent-backed graphics resources](../gpu-graphics-memory.md). The expected pixel
+parent-backed graphics resources. The expected pixel
 is `0xffc08020`, stored as RGBA bytes `20 80 c0 ff`. GPU execution and physical
 color output remain unqualified.
 

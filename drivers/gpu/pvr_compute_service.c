@@ -1,6 +1,5 @@
 #include "sunstone_stack_callbacks.h"
 #include "pvr_compute_service.h"
-#include "pvr_render_service.h"
 #include "pvr_internal.h"
 #include "a733_range.h"
 #include "a733_mmio.h"
@@ -90,17 +89,8 @@ static int metadata(struct pvr_compute_service *s,struct pvr_gpu_service *g,
     for(unsigned i=0;i<OWNED;++i){const struct pvr_mips_buffer *b=owned(c,i);ADD(b->pages,b->page_count*8);}
     for(unsigned i=0;i<3+PVR_FW_RESOURCE_COUNT;++i){const struct pvr_mips_buffer *b=system_buffer(gc,i);ADD(b->pages,b->page_count*8);}
 #undef ADD
-    const struct pvr_gpu_service_free_list_config *f=&gc->free_lists;
-    if (f->count && (uintptr_t)f->lists % _Alignof(struct pvr_free_list_config)) return 0;
-    size_t spans=f->count ? (size_t)f->count+3 : 0;
-    for(size_t i=0;i<count+spans;++i) {
-        struct view extra;
-        const struct view *v;
-        if(i<count) v=&views[i];
-        else {
-            struct pvr_free_list_span item=pvr_free_list_metadata(f->lists,f->count,f->storage,i-count);
-            extra=(struct view){item.cpu,item.bytes}; v=&extra;
-        }
+    for(size_t i=0;i<count;++i) {
+        const struct view *v=&views[i];
         if(!a733_ranges_disjoint_nonempty(v->p,v->n,s,sizeof(*s))||!a733_ranges_disjoint_nonempty(v->p,v->n,g,sizeof(*g))||
            !a733_ranges_disjoint_nonempty(v->p,v->n,c->vm,sizeof(*c->vm))||
            !a733_ranges_disjoint_nonempty(v->p,v->n,c->vm->tables.cpu,c->vm->tables.bytes))return 0;
@@ -367,8 +357,7 @@ int pvr_compute_service_cleanup_begin(struct pvr_compute_service *s,uint64_t dea
 {
     if(!s||!s->service||!s->config||s->service->phase!=PVR_GPU_SERVICE_READY||
        s->service->config.compute!=s||
-       ((s->service->config.graphics||s->service->config.render||s->service->config.free_lists.count)&&
-        !s->service->graphics_cleanup_count)||s->service->owner>=s->service->client_count||
+       s->service->owner>=s->service->client_count||
        (s->phase!=PVR_COMPUTE_SERVICE_READY&&s->phase!=PVR_COMPUTE_SERVICE_COMPLETE)||
        atomic_load_explicit(&s->input_state,memory_order_acquire))return 0;
     s->deadline=deadline;
@@ -404,8 +393,7 @@ int pvr_compute_service_cleanup_begin(struct pvr_compute_service *s,uint64_t dea
 int pvr_compute_service_cleanup_poll(struct pvr_compute_service *s)
 {
     if(!s||s->phase!=PVR_COMPUTE_SERVICE_CLEANUP)return -1;
-    if((s->service->phase!=PVR_GPU_SERVICE_COMPUTE_CLEANUP&&
-        s->service->phase!=PVR_GPU_SERVICE_GRAPHICS_CLEANUP)||s->epoch!=s->service->epoch||
+    if(s->service->phase!=PVR_GPU_SERVICE_COMPUTE_CLEANUP||s->epoch!=s->service->epoch||
        s->epoch!=s->service->queue.epoch||s->cleanup_context!=s->config->firmware_address[0]||
        !timely(s))return fail(s,PVR_COMPUTE_SERVICE_CLEANUP_ERROR);
     if(s->client.phase==PVR_CCCB_FORMAT) {
@@ -497,8 +485,6 @@ enum pvr_gpu_service_result pvr_compute_service_exec_op(struct pvr_gpu_service *
 {
     struct pvr_compute_service *c = s->config.compute;
     const struct pvr_gpu_service_request *r = &m->request;
-    int render_busy = s->config.render && s->config.render->phase != PVR_RENDER_SERVICE_READY &&
-        s->config.render->phase != PVR_RENDER_SERVICE_COMPLETE;
     if (r->operation == PVR_GPU_SERVICE_COMPUTE_OUTPUT) {
         if (!c || m->compute_first_word >= pvr_compute_job_result_words(c->config->job)) return PVR_GPU_SERVICE_INVALID;
         if (m->compute_sequence && m->compute_sequence != c->job.sequence) return PVR_GPU_SERVICE_INVALID;
@@ -510,7 +496,6 @@ enum pvr_gpu_service_result pvr_compute_service_exec_op(struct pvr_gpu_service *
         pvr_gpu_service_fault(s, PVR_GPU_SERVICE_COMPUTATION);
         return PVR_GPU_SERVICE_OK;
     }
-    if (render_busy) return PVR_GPU_SERVICE_BUSY;
     if (!c) return PVR_GPU_SERVICE_INVALID;
     if (r->operation == PVR_GPU_SERVICE_COMPUTE_INPUT) {
         if (atomic_load_explicit(&c->input_state, memory_order_acquire) != 2 ||

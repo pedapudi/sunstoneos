@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verify fast-path local memory, wake coalescing, CCCB caching, zero-waiter
-event notification, lock-contention telemetry, and TEXTURE API filtering."""
+event notification, lock-contention telemetry, and the refusal of operations that have their own entry."""
 import argparse
 import hashlib
 import json
@@ -167,7 +167,7 @@ def run_linked_invariants(image_path):
     assert counted and counted == [1, -1] * (len(counted) // 2), counted
     results.append({'case': 'contention-wait-telemetry-clean', 'idle_wakes': idle_wakes, 'event_wakes': event_wakes})
 
-    # Case 4: pvr_gpu_service_send_epoch rejects PVR_GPU_SERVICE_TEXTURE directly.
+    # Case 4: pvr_gpu_service_send_epoch rejects PVR_GPU_SERVICE_PERFORMANCE directly (pvr_gpu_service_performance sends it).
     u = setup()
     svc, req, ticket = SCRATCH + 0x1000, SCRATCH + 0x25000, SCRATCH + 0x25100
     put(u, image.address('instance', UNIT), svc)
@@ -175,14 +175,14 @@ def run_linked_invariants(image_path):
     put(u, field(svc, 'pvr_gpu_service', 'clients'), client)
     put(u, field(svc, 'pvr_gpu_service', 'client_count'), 1, 4)
     put(u, field(client, 'pvr_gpu_service_client', 'task'), 0x1234)
-    put(u, field(req, 'pvr_gpu_service_request', 'operation'), enums['PVR_GPU_SERVICE_TEXTURE'], 4)
+    put(u, field(req, 'pvr_gpu_service_request', 'operation'), enums['PVR_GPU_SERVICE_PERFORMANCE'], 4)
     put(u, field(req, 'pvr_gpu_service_request', 'timeout_us'), 1000)
     r = call(u, image.address('pvr_gpu_service_send_epoch'), svc, 1, req, 0, ticket, hooks={
         image.address('xTaskGetSchedulerState'): lambda uc: ret(uc, 2),
         image.address('xTaskGetCurrentTaskHandle'): lambda uc: ret(uc, 0x1234),
     })
     assert r == 0
-    results.append({'case': 'send-epoch-rejects-texture', 'returned': int(r)})
+    results.append({'case': 'send-epoch-rejects-performance', 'returned': int(r)})
 
     return results
 

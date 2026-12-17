@@ -1,9 +1,9 @@
 /* Host check of the replay package reader and record builders
  * (drivers/gpu/pvr_replay.c) against the native render target
- * (drivers/gpu/pvr_render_target.c) and drm/imagination's free-list rules.
+ * (checks/pvr-render-target-reference.h) and drm/imagination's free-list rules.
  * Usage: gpu-render-replay PACKAGE. Prints one JSON line. */
 #include "pvr_replay.h"
-#include "pvr_render_target.h"
+#include "pvr-render-target-reference.h"
 #include "pvr_internal.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -61,12 +61,10 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | --- | --- | --- | --- | --- | --- |
 | G1 | Firmware reservations | 34 write-back pages (100 KiB code, 20 KiB data, 16 KiB MIPS tables) and 45 uncached pages (19 shared records) | `A733_GPU_RESERVED_WB_BYTES`, `A733_GPU_RESERVED_NC_BYTES` in `include/a733_gpu_reserved.h` | The pinned firmware image's allocation profile | The sizes are firmware facts; the constants duplicate what `pvr_fw_requirements` computes. Software |
 | G2 | Compute payload and tables | 88 payload pages; 256 table pages; a client buffer of at most 64 pages | `A733_GPU_COMPUTE_PAYLOAD_PAGES`; `PVR_COMPUTE_SERVICE_TABLE_PAGES` in `include/pvr_compute_service.h`; `pvr_compute_service.c` | Fixed evidence workload | Software |
-| G3 | Graphics tables and maps | 35 table pages; `PVR_RENDER_REGIONS + 10` maps | `A733_GPU_GRAPHICS_TABLE_PAGES`, `A733_GPU_GRAPHICS_MAX_MAPS` in `include/a733_gpu_graphics_memory.h` | Fixed render profile | Software |
-| G4 | Texture size | 1920 × 1080 | `PVR_RENDER_TEXTURE_MAX_*` in `include/pvr_render_texture.h` | Service profile | Software |
-| G5 | GPU state in image RAM | CPU address in `0x4100_0000`..`__device_pool_start` | `private_image()` in `platform/a733/gpu_reserved.c`, `gpu_compute_reserved.c`, `gpu_graphics_memory.c` | Identity-mapped image storage excludes aliases into the pools | Software |
+| G5 | GPU state in image RAM | CPU address in `0x4100_0000`..`__device_pool_start` | `private_image()` in `platform/a733/gpu_reserved.c`, `gpu_compute_reserved.c` | Identity-mapped image storage excludes aliases into the pools | Software |
 | G6 | Firmware image and allocation | 4 MiB image, 16 MiB allocation | `PVR_FW_MAX_IMAGE`, `PVR_FW_MAX_ALLOCATION` in `include/pvr_firmware.h` | Parser limits | Software |
 | G7 | GPU MMU geometry | 40-bit virtual, 36-bit physical, catalogue of 1,024 entries, page sizes 4, 16, 64 and 256 KiB, one page size per 2 MiB region; table pages at most 1 + 1,024 + 524,288 | `PA_LIMIT`, `MAX_TABLE_PAGES` in `platform/a733/gpu_vm_memory.c`; `size_code()` in `drivers/gpu/pvr_gpu_vm.c`; `include/pvr_gpu_vm.h` | The firmware feature record states the widths; erratum BRN 71317 excludes 1 MiB and 2 MiB data pages | Hardware, from the pinned firmware feature record and the vendor erratum list. Physical identity is unverified on the board |
-| G8 | Firmware virtual layout | PDS and USC heaps 4 GiB each at `0xda_0000_0000` and `0xe0_0000_0000`; general heap 128 GiB at `0x80_0000_0000`; firmware base `0xc090_0000`, `0xc0a0_0000` | `heap_base[]` in `platform/a733/gpu_compute_reserved.c`; `FW_BASE`, `GPU_BASE`, `TABLE_BASE` in `gpu_graphics_memory.c` | "the pinned native heap profile" | Hardware (firmware profile); virtual only, so it does not bound physical memory |
+| G8 | Firmware virtual layout | PDS and USC heaps 4 GiB each at `0xda_0000_0000` and `0xe0_0000_0000`; general heap 128 GiB at `0x80_0000_0000`; firmware base `0xc090_0000`, `0xc0a0_0000` | `heap_base[]` in `platform/a733/gpu_compute_reserved.c` | "the pinned native heap profile" | Hardware (firmware profile); virtual only, so it does not bound physical memory |
 | G9 | Excluded physical range | `0x1fc0_0000`..`0x1fc0_4000` | `pvr_mips.c`, `gpu_memory.c`, `gpu_vm_memory.c`, `gpu_backend.c` | "the full sensitive 16 KiB range described by the reference" | Hardware, below DRAM; no DRAM buffer meets it |
 
 ### DMA and IOMMU masters
@@ -424,7 +422,7 @@ A run that returns a different result changes the device-width table of "Each de
 
 **Host checks.**
 
-- The GPU table walker (`checks/a733-gpu-vm-memory.c`, `checks/gpu-graphics-memory.c`) over contexts built from ledger buffers at addresses above 4 GiB, with the 256 KiB page selection and a refusal of 1 MiB and 2 MiB pages.
+- The GPU table walker (`checks/a733-gpu-vm-memory.c`) over contexts built from ledger buffers at addresses above 4 GiB, with the 256 KiB page selection and a refusal of 1 MiB and 2 MiB pages.
 - A replay of the admission order of every GPU image through the ledger in `checks/umem-ledger.c`, comparing table bytes and free extents against the fixed reservations they replace (the `checks/device-memory-capacity.c` replay shape).
 - A GPU context isolation check, which [gpu-runtime.md](gpu-runtime.md) plans: every catalogue entry, free-list entry and command address of a context lies in a buffer mapped to that context.
 - The cache hand-off model of `checks/memory-reservations.c` over the generalized `umem_handoff`.

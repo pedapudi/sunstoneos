@@ -845,6 +845,5 @@ These checks link real code but rely on an uncited model of a device, card, regi
 | `reset-latency` | WDT0 model |
 | `board-probe-abort` | GPIO and crumb register behavior |
 | `dma-adopted-return` | DMA and CCU register offsets and busy behavior |
-| `gpu-texture-frame` | device progress and ring model |
 | `jpeg-advance` | completion delay values |
 | `npu-queue`, `npu-board-capture`, `npu-idle` (class e, stays) | NPU device model, USB device stub, idle gating registers |

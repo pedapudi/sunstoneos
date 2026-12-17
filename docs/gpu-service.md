@@ -12,10 +12,7 @@ The optional [interrupt integration](gpu-interrupts.md) masks delivery, queues a
 worker wakeup, and rearms only after event service drains its backlog. The
 polling fallback remains available when interrupt callbacks are omitted.
 The [event dispatcher](gpu-events.md) supplies typed decoding and resource
-resolution for the platform event callback. Optional [free-list integration](gpu-freelist-service.md)
-now constructs backing before startup and drains deferred growth/reconstruction
-responses before retirement. Enabled free lists retain leases after shutdown;
-reopen remains refused until verified resource disposal is implemented.
+resolution for the platform event callback.
 
 The [interface](../include/pvr_gpu_service.h) and
 [implementation](../drivers/gpu/pvr_gpu_service.c) use static storage and copied
@@ -63,16 +60,15 @@ power/reset ownership and the configured GPU clock, including after a reopen.
 Successful startup proceeds to compatibility and health checking. The service
 reports ready only after that controller completes its protocol. It continues
 polling with bounded event batches and retains the platform's event handler.
-The optional [compute service](gpu-compute-service.md) and
-[render service](history/gpu-render-20261213.md) provide their own job admission and completion
-protocols.
+The optional [compute service](gpu-compute-service.md) provides its own job admission and completion
+protocol; the render replay of the compute queue has its own (`platform/a733/gpu_render.c`).
 
 CLOSE starts bounded shutdown. A compute-only service first acknowledges
 firmware common-context cleanup, as specified by the
 [compute lifecycle](gpu-compute-service.md). The worker then performs both firmware power
 handshakes, retires normal queue/control access, checks idle/reset conditions,
 and calls platform isolation. Only successful completion releases the session
-owner. A service without retained compute or free-list resources can later OPEN
+owner. A service without retained compute resources can later OPEN
 the same reserved buffers with a new epoch. Compute-backed sessions retain their
 allocations and refuse reopen.
 The isolation callback must block new GPU memory transactions and drain those
@@ -90,9 +86,9 @@ takes another step at once. A burst ends after 200 µs
 (`PVR_GPU_SERVICE_BURST_US`), when a step only waits for the device, or when a
 request or interrupt wake is queued. Progress means a change in the phase or step
 position of the startup, compatibility and health check, shutdown, queue,
-free-list, compute or render state. The step position of a client ring
+compute or render-replay state. The step position of a client ring
 includes its write cursor, so every command header and payload chunk written
-counts. OPEN preparation and disposal always count as progress because they
+counts. OPEN preparation always counts as progress because it
 never wait for the GPU. When a burst ends with CPU work left, the worker takes
 a queued request without waiting or calls `taskYIELD()`, so tasks of its
 priority run and the work continues without a tick wait.
@@ -103,34 +99,22 @@ run only on core 0 are:
 
 - Accelerator image (`apps/accelerators`): the GPU compute client and the NPU
   runtime client, both at priority 2.
-- Render image (`apps/gpu-render`): the PMIC, USB and client tasks, all at
-  priority 2. The finite-return build omits the USB task; the single-core build
-  creates the tasks without affinity on its only core.
 - Display image (`apps/gpu-display`): none. Its render client (priority 2) has
   no core affinity and can run on another core.
 
 Once consecutive bursts with CPU work left have run for 1 ms
 (`PVR_GPU_SERVICE_CPU_RUN_US`), the worker blocks for one tick, so those tasks
 run for the rest of that tick. When none of them is ready, core 0 is idle for
-that tick. OPEN preparation, startup, the health check, texture preparation,
-the cache invalidation and output check after a render, cleanup, shutdown and
-disposal take these blocks.
+that tick. OPEN preparation, startup, the health check, cleanup and shutdown
+take these blocks.
 
 Only the ring writes before a kick are exempt from the 1 ms bound: a compute
-job from its admission until its kick, and a render from geometry formatting
-until its kick. The fixed submission sizes bound that CPU work: a compute job
-copies at most 4,096 input bytes and writes 368 bytes of ring commands; a
-render writes 200 bytes of geometry and 616 bytes of fragment commands. No
-timed wait or tick block lies between the admission of a COMPUTE,
-COMPUTE_INPUT or RENDER request and its kick. While the exempt work runs, the
+job from its admission until its kick. The fixed submission sizes bound that
+CPU work: a compute job copies at most 4,096 input bytes and writes 368 bytes
+of ring commands. No timed wait or tick block lies between the admission of a
+COMPUTE or COMPUTE_INPUT request and its kick. While the exempt work runs, the
 tasks listed above do not run on core 0. Its board time is not measured; it is
 a board item in the [runtime design](designs/gpu-runtime.md).
-
-A TEXTURE submission prepares its output before geometry formatting. The
-render service writes the guard and poison words over the output allocation in
-1 MiB steps and cleans each step from the cache; at 1920x1080 the allocation
-is about 8 MB. Its size grows with the frame, so this preparation takes tick
-blocks, and a TEXTURE submission can see tick blocks before its kick.
 
 Hardware waits shorter than 50 µs (`A733_GPU_SPIN_US`) end inside a step.
 Startup waits on the clock for its two 3 µs delays and re-reads the firmware
@@ -149,14 +133,12 @@ also stops the tick.
 
 When no step is ready, the worker has one wait:
 
-- Enabling power, preparing, starting, checking, cleaning, draining, stopping
-  or disposing: one tick.
+- Enabling power, preparing, starting, checking, cleaning or stopping: one tick.
 - Ready with a masked event batch: one tick.
-- Ready with a compute job, render or free-list operation in flight: until the
-  earliest deadline of that work or 4 ms (`PVR_GPU_SERVICE_JOB_POLL_US`),
-  whichever is earlier. A compute job and a render each contribute their own
-  deadline, which a later refused request cannot change; a pending free-list
-  operation contributes its own operation deadline. An interrupt or request wakes the
+- Ready with a compute job in flight: until the earliest deadline of that
+  work or 4 ms (`PVR_GPU_SERVICE_JOB_POLL_US`), whichever is earlier. A
+  compute job contributes its own deadline, which a later refused request
+  cannot change. An interrupt or request wakes the
   worker sooner. The 4 ms bound completes a job after a lost interrupt and in
   an image without interrupt callbacks.
 - Ready and idle with armed interrupt delivery: until a request or interrupt.
@@ -165,9 +147,9 @@ When no step is ready, the worker has one wait:
   job, such as statistics updates, are drained. When idle power-off is
   implemented, this wait becomes its 50 ms delay before parking and the
   constant is replaced.
-- Cold, stopped, failed or disposed: until a request.
+- Cold, stopped or failed: until a request.
 
-A missed job, render or free-list deadline therefore fails the service within
+A missed job deadline therefore fails the service within
 one tick of the deadline. Completion and deadlines advance without client
 status polling. Scheduling delays and callback duration can extend the actual
 interval.
@@ -225,11 +207,6 @@ forward these operations through the service's common context. Cold clock/regula
 initialization and physical qualification remain required.
 
 ## Emulator evidence covers integration and retained failure
-
-Free-list integration has separate focused evidence for construction, event
-responses, shutdown draining, and retained deadline/publication failures.
-See [free-list service evidence](gpu-freelist-service.md). The disabled path
-retains its reopen behavior.
 
 The [fixture](../checks/pvr-gpu-service.c) connects the actual firmware builders,
 queue transport, startup, control, shutdown, and service to a software device
@@ -318,12 +295,8 @@ The fixtures assert these worker counters:
 - Ready and idle with armed interrupt delivery, in the interrupt model: 0 timed
   waits in 20 ticks.
 - Compute OPEN to READY: 0 timed waits.
-- From the admission of a COMPUTE or COMPUTE_INPUT request to its job kick,
-  and from the admission of a RENDER request to its kick: 0 timed waits and 0
-  tick blocks. The compute and render fixtures check this at every kick.
-- From a 1920x1080 TEXTURE submission to its geometry kick: at least one tick
-  block, because texture preparation takes them. No host check covers this
-  per frame.
+- From the admission of a COMPUTE or COMPUTE_INPUT request to its job kick:
+  0 timed waits and 0 tick blocks. The compute fixture checks this at every kick.
 - A COMPUTE_INPUT request refused while a job runs, with a longer timeout than
   the job, leaves the job deadline that bounds the worker's wait unchanged.
 
@@ -332,17 +305,13 @@ window can split one wait period. Without interrupt delivery, a job completes
 up to 4 ms after its fence instead of within one tick; with interrupt delivery
 the interrupt wakes the worker at once.
 
-Admission to kick took 2.9 to 3.1 ms of emulator time for a compute job and
-19.6 to 20.7 ms for a render. A 1920x1080 TEXTURE submission took 21 to 26 ms
-to its geometry kick and blocked for a tick four times on the way; a 640x360
-or smaller one took about 19 ms and did not block. The longest run of CPU-only
-bursts outside the ring writes before a kick lasted 1.5 to 2.3 ms in the
-service fixtures, 1.2 to 1.7 ms in the compute fixture and 2.2 ms in the
-1920x1080 batch fixture. A run is checked against the 1 ms bound after each
+Admission to kick took 2.9 to 3.1 ms of emulator time for a compute job. The
+longest run of CPU-only bursts outside the ring writes before a kick lasted
+1.5 to 2.3 ms in the service fixtures and 1.2 to 1.7 ms in the compute fixture
+(measured while the service also carried a fixed render, since removed). A run is checked against the 1 ms bound after each
 burst. A burst ends only between steps, and a run includes time that tasks of
 the worker's priority used after each yield, so a run can exceed the bound by
-one burst, its last step and that time. A texture preparation step covers
-1 MiB. Service case 1, which opens the service three times, blocked for a tick
+one burst, its last step and that time. Service case 1, which opens the service three times, blocked for a tick
 four times. Each compute case blocked five or six times, all during OPEN,
 which took 10 to 12 ticks.
 
@@ -351,7 +320,7 @@ Logs and the hashes of the measured executables are under
 one-tick column comes from
 `~/.cache/sunstoneos/evidence/gpu-runtime-pacing-20261022/`.
 No board measurement exists; unpark wall-clock time, the length of CPU-only
-runs, the CPU time from admission to kick, texture preparation time and
+runs, the CPU time from admission to kick and
 interrupt-driven completion remain board items in the [runtime design](designs/gpu-runtime.md).
 
 Reproduce only after relevant inputs change, using the configured toolchain:

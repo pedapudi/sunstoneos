@@ -1491,7 +1491,7 @@ GPU or NPU workload enters a pipeline.
 
 **Findings:** `gpu-1` (medium), `gpu-10` (low), `x-coherence-8` (low).
 **Files:** [drivers/gpu/pvr_gpu_service.c](../../drivers/gpu/pvr_gpu_service.c),
-[drivers/gpu/pvr_render_service.c](../../drivers/gpu/pvr_render_service.c),
+drivers/gpu/pvr_render_service.c,
 apps/accelerators/gpu.c,
 [platform/a733/gpu_memory.c](../../platform/a733/gpu_memory.c),
 [arch/aarch64/device_memory.c](../../arch/aarch64/device_memory.c).

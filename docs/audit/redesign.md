@@ -248,7 +248,7 @@ share.
 5. Pass the GPU disposal owner through `pvr_gpu_service_config` (a NULL owner
    refuses disposal) instead of the global application hook, and delete the
    uncompiled NULL stub in
-   [platform/a733/gpu_disposal.c](../../platform/a733/gpu_disposal.c).
+   platform/a733/gpu_disposal.c.
 
 ### Migration steps
 
