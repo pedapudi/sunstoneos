@@ -103,7 +103,7 @@ on both tested TCP flows. A higher PHY rate alone did not improve both direction
 
 Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (`docs/evidence/bluetooth-voice-recognition.jsonl`).
 
-Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
+Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 136 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.

@@ -114,8 +114,7 @@ container data, boot0 and the TOC1 package, with offset, length and hash.
 A card install writes only those extents; the
 [boot-slot layout](boot-slots.md) keeps slot headers in the container's zero gaps.
 The retired `storage-update.py plan` turned those extents, after a boot-slot plan, into
-bounded writes that never touched the backup package unit at sector 24576
-([record](history/storage-update-20261213.md#a-boot-slot-plan-becomes-one-session-per-changed-range)).
+bounded writes that never touched the backup package unit at sector 24576.
 
 | Container extent | Contents |
 | --- | --- |

@@ -211,7 +211,7 @@ present value, less where memory bounds the work. Prediction for CPU-B: N=46
 **Finding.** Several later actions depend on words that the vendor stack
 writes and that no SunstoneOS record holds.
 
-**SunstoneOS today.** The NPU read row (`tools/prepare-board-bundles.py:455`)
+**SunstoneOS today.** The NPU read row (`prepare-board-bundles.py` (retired))
 already reads the speed bin, domain 4 and `0x03000008`. Port 3-1's speed bin
 is not recorded; port 3-3's reads `0x496`, code 4, column vf0400.
 
@@ -523,7 +523,7 @@ Each tranche names its files and the work it waits for.
 | Tranche | Actions | Files | Waits for |
 | ---: | --- | --- | --- |
 | 1 | Host analysis and records: 9 (decode), 12 (search), 13, 17, 18 | `drivers/clock/a733_cpu_clock.c`, documents, cache analysis | Nothing |
-| 2 | Read-only state row: 4 | `tools/prepare-board-bundles.py` | The GPU vendor-state work, which edits the same file |
+| 2 | Read-only state row: 4 | `prepare-board-bundles.py` (retired) | The GPU vendor-state work, which edits the same file |
 | 3 | Production EL3 security setup: 1; the monitor's SRAM-routing restore from action 2 | `platform/a733/monitor.c` | The GPU vendor-state work, so that one write table serves both monitors |
 | 4 | CPU startup robustness: 7, 8, 15, 16 | `apps/os/continue.S`, `platform/a733/cpu_continue.S`, `irq_table.c`, the GIC probes, `patches/freertos-smp-c.patch` | Multicore correctness (`continue.S`, `irq_table.c`, the probes) and multicore performance (the FreeRTOS patch); action 15 also waits for tranche 2 |
 | 5 | NPU production: 2, 6, 11 | `drivers/npu/`, `platform/a733/npu_native.c` | Tranche 3 for the EL3 restore; action 6 on port 3-1 also needs its bin from tranche 2 |

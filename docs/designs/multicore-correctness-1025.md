@@ -80,4 +80,4 @@ Budgets follow [performance-architecture.md](../performance-architecture.md): no
 
 - Frozen returning bundles bind sources that differ at the head and need a refreeze before their next board use ([native-refreeze-1025.md](native-refreeze-1025.md)). Each bundle runs from its own source copy, so none changes.
 - The frozen native image `762237cd…` lacks items 2 and 3 at runtime; the returning profiles get item 3 from the probe mirror.
-- Open: a board run of the returning profiles with these changes, through [the qualification runbook](../history/refreeze-qualification-20261213.md).
+- Open: a board run of the returning profiles with these changes.

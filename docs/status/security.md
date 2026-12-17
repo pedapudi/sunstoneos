@@ -69,7 +69,7 @@ See [engine inventory](../security-engines.md), [entropy](../entropy.md), [ident
 
 ## Evidence
 
-Board results are records in `docs/evidence/security.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-security-20261101.md).
+Board results are records in `docs/evidence/security.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 1 records in `docs/evidence/security.jsonl`; run `tools/evidence.py sync` to regenerate this table.

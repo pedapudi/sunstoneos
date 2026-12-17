@@ -209,4 +209,4 @@ The image SHA-256 is
 `542cf2dca10fb9b14765a195d39174476a230982e2b86c660b3fa1e681c74cde`.
 The link establishes native composition. It supplies no physical radio evidence;
 bounded DNS timing also remains unqualified as recorded in
-[the network evidence](history/radio-network-freertos-tcp.md).
+the network evidence.

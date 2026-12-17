@@ -1,9 +1,10 @@
 # Board-test bundles for the memory, GPU and NPU paths
 
-**Status: implemented** (the tool `tools/prepare-board-bundles.py` and its host
-check `checks/board-bundles.py`), **host-tested** (sandbox, admission and
-timeout bounds), **open** (the memory, NPU service, GPU service and arbiter
-rows). Bundles run only on the board, so every path they carry stays
+**Status: retired.** The tool `tools/prepare-board-bundles.py` and its host
+check were deleted; the Read reader `tools/board-bundles-next-read.py` (checked
+by `checks/board-bundles.py`) and the bundle applications under `apps/` remain.
+This page is the design of the retired tool; the text below describes it as it
+was (memory, NPU service, GPU service and arbiter rows were open). Bundles run only on the board, so every path they carry stays
 implemented and host-modeled, with physical behavior pending, until a board
 run records the evidence named in its row.
 
@@ -22,8 +23,8 @@ The tool refuses these rows:
 
 One host tool turns the build output of each memory, GPU and NPU path into a
 read-only bundle and a board-test queue submission. It never contacts the
-board and never submits. [The ranked table in the board test
-plan](../audit/board-test-plan.md) orders the tests by their risk of losing the
+board and never submits. The ranked table in the board test
+plan orders the tests by their risk of losing the
 USB connection. [The single-core bundle design](board-bundles-next.md) adds
 rows for the paths one core can run.
 
@@ -292,7 +293,7 @@ bundle's file sizes.
 | Rows refused for the wrong build, no admission values, no `COMPLETION_COUNTS`, or a bound over 3,600 s | all | all 6 injected cases | same |
 | Memory runs per chain, chain wall time, fixed cost per run, re-enumerations | estimates | not measured | `board-bundles-memory-chain-estimates` |
 
-`checks/board-bundles.py` runs the tool on fixture rows, including a nested
+The retired host check ran the tool on fixture rows, including a nested
 OS-image layout, a stripped memory ELF and one linked with `--discard-locals`.
 It names the tool, whose name matches the device-access pattern in
 `checks/check-index.py`, so the index lists it as device-capable and runs it

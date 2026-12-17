@@ -2,9 +2,11 @@
 
 **Status** by part:
 
-- **Implemented:** the Read and Returning recovery classes, controlled outcomes,
-  runbook generation and rows 1 to 34 in `tools/prepare-board-bundles.py`.
-- **Host-tested:** `checks/board-bundles.py`, `checks/board-bundles-apps.py` and
+- **Retired:** `tools/prepare-board-bundles.py` (the Read and Returning recovery
+  classes, controlled outcomes, runbook generation and rows 1 to 34) was deleted.
+  The Read reader `tools/board-bundles-next-read.py` and the bundle applications
+  remain; this page describes the tool as it was.
+- **Host-tested:** `checks/board-bundles.py` (the reader), `checks/board-bundles-apps.py` and
   the QEMU and host models of the returning images.
 - **Qualified on the board:** rows 1 to 4 and 6 to 8 on port 3-3, rows 20 to 24
   on port 3-3 and row 28 on port 3-1 (records below).
@@ -14,12 +16,12 @@
 The design extends [the bundle tool design](board-bundles.md) and follows
 [performance-architecture.md](../performance-architecture.md). The tool
 prepares frozen, read-only bundles, runbooks and queue submissions for paths
-that one core can run. It never contacts the board. The [board test
-plan](../audit/board-test-plan.md) orders ranks 1 to 9 that these rows follow.
+that one core can run. It never contacts the board. The board test
+plan orders ranks 1 to 9 that these rows follow.
 Rank 7 (eight-core execution) did not return on port 3-1 in two lifetimes, so
 eight-core execution is unqualified and rank 8 is blocked. Each row's frozen
 runner, expected result and procedure are in the row table of
-`tools/prepare-board-bundles.py`; the predictions and results of each run are
+the retired `prepare-board-bundles.py`; the predictions and results of each run are
 in [the evidence records](../evidence/board-bundles-next.jsonl).
 
 ## Recovery classes
@@ -27,7 +29,7 @@ in [the evidence records](../evidence/board-bundles-next.jsonl).
 Read and Returning are the classes added for single-core paths; row 10 uses
 the Terminal class.
 
-- **Read.** One fixed reader, `tools/board-bundles-next-read.py`, is copied
+- **Read.** One fixed reader, `tools/board-bundles-next-read.py`, was copied
   unchanged into every Read bundle as `board-read.py` and hashed there. Each
   bundle supplies only a data file `WORDS.json`. The reader saves the 128 FEL
   scratch bytes at `0x71000` with `read`, then issues `readl`. Each
@@ -63,8 +65,7 @@ on that R_CCU word.
 
 **Order.** Known results come first, and each first access to a register block
 follows every bundle that can run without it, so a stall loses only the bundles
-after it. Every Returning run repeats the cache-off helper and survey that [the
-runbook README](../history/board-runbooks-ranks-6-to-9-20261213.md) requires. No bundle writes DRAM
+after it. Every Returning run repeats the cache-off helper and survey. No bundle writes DRAM
 outside the 128 MiB that every Returning image uses. The user can remove power
 every several hours, so a stall costs one reconnect and the bundles after it;
 the memory rows still wait for an independent watchdog record or the user's
@@ -98,7 +99,7 @@ written acceptance of an uncovered bus stall.
 | 26 | Returning | Bundle 25 again in the same lifetime with no power removal |
 | 27 | Read | Clock-audit dump of CCU, PRCM, CPU PLL and RTC clock words for [the clock audit](../clock-audit.md) |
 | 28 | Returning | First GPU job: the fixed 32-lane compute job between health check and stop |
-| 29 | Returning | Eight timed GPU compute jobs on one context ([job-session design](../history/gpu-job-session-20261214.md)) |
+| 29 | Returning | Eight timed GPU compute jobs on one context |
 | 30-33 | Returning | CPU step 6: top points held across the ROM return, then rail and boot-word reads, then rails restored to 800 mV |
 | 34 | Returning | Two GPU integer matrix products with exact sums, cleanup and OFF |
 
@@ -321,7 +322,7 @@ objects record the compile directory. Each object of an image is one of:
 With `--usb`, the check also records the origin of every object of the native USB
 image that `apps/usb-returning/build.py --platform-build` built from the same
 tree, and refuses a platform or provider object that belongs to no passed image.
-In `tools/prepare-board-bundles.py`:
+In the retired `prepare-board-bundles.py`:
 
 - **Read rows** carry their words in the row table, and the tool writes them to
   `WORDS.json`: each entry is an address and either the ungated block that holds
@@ -347,7 +348,7 @@ In `tools/prepare-board-bundles.py`:
   build whose manifest names another runner (`host_sha256`) or survey source
   (`source_sha256`). The tool refuses inputs with a returning row before it
   creates a run directory unless the survey build passes the runner's hash
-  checks, and `checks/board-bundles.py` repeats that check offline.
+  checks.
 
 The memory row's procedure requires ranks 1 to 6 and bundle 3, because memory
 runs use one core and rank 7 qualifies nothing they use.

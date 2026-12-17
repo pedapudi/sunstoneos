@@ -13,7 +13,6 @@ options cannot bypass admission. Offline application checks use `board.py check
 IMAGE --kind cpu-return --state CAPTURE --evidence OUTPUT`; native probes keep
 the default `probe` kind. `tools/board_readme.py --manifest BUILD_MANIFEST --image IMAGE_ELF` writes an image's
 README (path, SHA-256, queue command, first-failure decode) from its build manifest; it admits nothing. The
-[admission inventory of 2026-10-31](history/launch-admission-20261031.md) records the launch checks retired then.
 
 Use `~/.cache/sunstoneos/venv/bin/python3 -B tools/board.py` in this checkout.
 The examples abbreviate that command as `$board`:

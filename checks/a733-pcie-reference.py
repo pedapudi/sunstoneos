@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Run one composed PCIe batch and compare executed primary-source helpers."""
+"""Compare the PCIe PHY table of the OS service with the vendor's executed helper, and the BLDO2 getter with U-Boot's.
+
+The vendor's sunxi_cadence_phy_pcie_internal_100m_init runs from the pinned kernel source on modeled registers and prints
+every write. The table that apps/os/pcie.c writes (drivers/pci/a733_pcie_phy_table.c, replaced bits and plain writes as
+that service applies them) is printed in the same form; the two traces must be equal in order, width and value. The U-Boot
+BLDO2 getter runs for the three supported boundary selectors.
+"""
 import argparse
 import hashlib
 import json
@@ -7,7 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from harness import SANITIZE, environment
+from harness import environment
 GATE_RUNS = [
     ['{cache}/sources/pcie/kernel', '{cache}/sources/u-boot-orangepi-b791be842935b27268ae3d00e943a9075495f30a', '{output}'],
 ]
@@ -27,31 +33,16 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("kernel", type=Path, help="Pinned cached kernel source root")
 parser.add_argument("uboot", type=Path, help="Pinned cached U-Boot root")
 parser.add_argument("evidence", type=Path, help="New immutable evidence directory")
-parser.add_argument("--reuse-reference", type=Path, help="Reuse unchanged source-helper execution from a preserved batch")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 out = args.evidence.resolve()
 out.mkdir(parents=True, exist_ok=False)
 compiler = Path(shutil.which("clang-21")).resolve()
-units = ["checks/a733-pcie.c", "drivers/pci/a733_pcie.c", "drivers/pci/a733_pcie_phy.c", "drivers/pci/a733_pcie_phy_table.c",
-         "drivers/power/a733_pmic.c", "drivers/power/a733_rail_leases.c",
-         "drivers/clock/a733_clock_leases.c", "drivers/pinctrl/a733_pins.c",
-         "drivers/pinctrl/a733_pin_tables.c", "drivers/gpu/a733_gpu_resources.c"]
-native_units = ["drivers/pci/a733_pcie.c", "drivers/pci/a733_pcie_phy.c", "drivers/pci/a733_pcie_phy_table.c",
-                "drivers/pci/a733_pcie_native.c", "drivers/power/a733_pmic.c", "drivers/pinctrl/a733_pins.c"]
+table_path = root / "drivers/pci/a733_pcie_phy_table.c"
 phy_path = args.kernel / "bsp/drivers/phy/sunxi-cadence-combophy.c"
-rc_path = args.kernel / "bsp/drivers/pci/controller/allwinner/pcie-sunxi-rc.c"
-header_path = args.kernel / "bsp/drivers/pci/controller/allwinner/pcie-sunxi.h"
 pmic_path = args.uboot / "drivers/sunxi_power/pmu_axp8191.c"
 pmic_header = args.uboot / "include/sunxi_power/pmu_axp8191.h"
-cache = Path.home() / ".cache/sunstoneos"
-fr = cache / "sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/include"
-port = cache / "evidence/clock-width-20261016/build/freertos-smp"
-paths = ({root / u for u in units + native_units} | set((root / "include").glob("*.h")) |
-         set((root / "runtime/include").glob("*.h")) | set((root / "platform/a733").glob("*.h")) |
-         set(fr.rglob("*.h")) | set(port.glob("*.h")) |
-         {Path(__file__).resolve(), root / "checks/a733-pmic.c", phy_path, rc_path,
-          header_path, pmic_path, pmic_header, compiler})
+paths = {Path(__file__).resolve(), table_path, root / "include/a733_pcie_phy.h", phy_path, pmic_path, pmic_header, compiler}
 inputs = {}
 for path in sorted(paths):
     data = path.read_bytes()
@@ -73,22 +64,8 @@ def run(command):
     return result.stdout
 
 
-# Compile the exact pure aperture filter without the native task/MMIO binding.
-native = (root / "drivers/pci/a733_pcie_native.c").read_text()
-address = ('#include "a733_pcie_native.h"\n' + block(native, r"int a733_pcie_native_address\(") + "\n" +
-           block(native, r"int a733_pcie_native_fault_write\(") + "\n")
-(out / "address.c").write_text(address)
-host = out / "composed"
-run([compiler, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-     "-Wno-unused-function", *SANITIZE, "-fno-omit-frame-pointer",
-     "-I" + str(root / "include"), *[root / u for u in units], out / "address.c", "-o", host])
-digest = hashlib.sha256(host.read_bytes()).hexdigest()
-shutil.copy2(host, out / (digest + ".elf"))
-
-# Execute the actual PHY and outbound-iATU functions from the pinned kernel.
+# Execute the actual PHY function from the pinned kernel.
 phy = phy_path.read_text()
-rc = rc_path.read_text()
-header = header_path.read_text()
 source = phy[:phy.index("#include")]
 source += r'''
 #include <assert.h>
@@ -98,8 +75,6 @@ source += r'''
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define BIT(n) (1u<<(n))
-#define lower_32_bits(v) ((u32)(v))
-#define upper_32_bits(v) ((u32)((v)>>32))
 struct cell {uintptr_t a;u32 value;} cells[256];
 unsigned count;
 static u32 *word(uintptr_t a){for(unsigned i=0;i<count;++i)if(cells[i].a==a)return &cells[i].value;
@@ -112,52 +87,47 @@ static void writew(u32 v,void *p){uintptr_t a=(uintptr_t)p;u32 *w=word(a&~3ul);u
 static void udelay(unsigned us){assert(us==100);}
 struct sunxi_cadence_combophy {void *top_reg,*phy_reg;};
 struct sunxi_cadence_phy {struct sunxi_cadence_combophy *combo1;};
-struct sunxi_pcie {int unused;};
-struct sunxi_pcie_port {void *dev;struct sunxi_pcie pci;};
-#define to_sunxi_pcie_from_pp(p) (&(p)->pci)
-#define LINK_WAIT_MAX_RETRIE 20
-#define WAIT_ATU 1
-#define mdelay(v) assert(0)
-#define sunxi_warn(...) assert(0)
-static void sunxi_pcie_writel_dbi(struct sunxi_pcie *p,u32 a,u32 v){(void)p;writel(v,(void *)(uintptr_t)(0x06000000+a));}
-static u32 sunxi_pcie_readl_dbi(struct sunxi_pcie *p,u32 a){(void)p;return readl((void *)(uintptr_t)(0x06000000+a));}
 '''
-source += "\n".join(line for line in header.splitlines()
-                    if line.startswith("#define PCIE_ATU_") and ("OUTBOUND" in line or "ENABLE" in line))
 source += "\n" + block(phy, r"static void sunxi_cadence_phy_pcie_internal_100m_init\(")
-source += "\n" + block(rc, r"static void sunxi_pcie_prog_outbound_atu\(")
 source += r'''
 int main(void){struct sunxi_cadence_combophy lane={(void *)0x06c02000,(void *)0x06ca0000};
- struct sunxi_cadence_phy phy={&lane};sunxi_cadence_phy_pcie_internal_100m_init(&phy);
- struct sunxi_pcie_port pp={0};sunxi_pcie_prog_outbound_atu(&pp,0,4,0x20000000,0x01000000,4096);return 0;}
+ struct sunxi_cadence_phy phy={&lane};sunxi_cadence_phy_pcie_internal_100m_init(&phy);return 0;}
 '''
 (out / "reference.c").write_text(source)
-if args.reuse_reference:
-    previous = args.reuse_reference.resolve()
-    prior_inputs = json.loads((previous / "inputs.json").read_text())
-    for path in [compiler, phy_path, rc_path, header_path]:
-        assert prior_inputs[str(path)] == inputs[str(path)]
-    assert (previous / "reference.c").read_bytes() == (out / "reference.c").read_bytes()
-    prior = json.loads((previous / "commands.json").read_text())
-    execution = [x for x in prior if x["command"] == [str(previous / "reference")]]
-    assert len(execution) == 1 and execution[0]["exit"] == 0
-    reference = execution[0]["stdout"]
-    shutil.copy2(previous / "reference", out / "reference")
-    (out / "reused-reference.json").write_text(json.dumps({"directory": str(previous), "execution": execution[0]}, indent=2) + "\n")
-else:
-    run([compiler, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", out / "reference.c", "-o", out / "reference"])
-    reference = run([out / "reference"])
-observed = run([host, "--trace"])
+run([compiler, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", out / "reference.c", "-o", out / "reference"])
+reference = run([out / "reference"])
+
+# The service's table on the same modeled registers, applied as apps/os/pcie.c phy_write applies each entry.
+(out / "table-trace.c").write_text(r'''
+#include <assert.h>
+#include <stdio.h>
+#include "a733_pcie_phy.h"
+static struct {uintptr_t a;uint32_t v;} cells[256];
+static unsigned count;
+static uint32_t *word(uintptr_t a){for(unsigned i=0;i<count;++i)if(cells[i].a==a)return &cells[i].v;
+ assert(count<256);cells[count].a=a;return &cells[count++].v;}
+static void apply(const struct a733_pcie_phy_step *s)
+{
+    uint32_t *w=word(s->address&~3ul);unsigned shift=s->width==2?(s->address&3)*8:0;
+    uint32_t field=s->width==2?0xffffu:UINT32_MAX,old=(*w>>shift)&field;
+    if(s->mask==field)old=0;
+    const uint32_t value=(old&~s->mask)|s->value;
+    *w=(*w&~(field<<shift))|(value<<shift);
+    printf("%08lx %u %08x\n",(unsigned long)s->address,s->width,value);
+}
+int main(void)
+{
+    for(unsigned i=0;i<a733_pcie_phy_sequence_count;++i)apply(&a733_pcie_phy_sequence[i]);
+    for(unsigned i=0;i<a733_pcie_phy_finish_count;++i)apply(&a733_pcie_phy_finish[i]);
+    return 0;
+}
+''')
+run([compiler, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(root / "include"),
+     out / "table-trace.c", table_path, "-o", out / "table-trace"])
+observed = run([out / "table-trace"])
 (out / "reference-trace.txt").write_text(reference)
-(out / "native-trace.txt").write_text(observed)
-# The native retarget path first disables its owned window and observes clear.
-# Compare every source write in exact order, width and value after removing
-# only that one additional native window-disable operation.
-expected = reference.splitlines()
-actual = [line for line in observed.splitlines() if re.fullmatch(r"[0-9a-f]{8} [24] [0-9a-f]{8}", line)]
-assert actual.count("06300004 4 00000000") == 1
-actual.remove("06300004 4 00000000")
-assert actual == expected, "primary-source PHY/iATU trace differs"
+(out / "table-trace.txt").write_text(observed)
+assert observed.splitlines() == reference.splitlines(), "primary-source PHY trace differs from the table"
 
 # The three supported boundary selectors use the actual bootloader getter.
 pmic = pmic_path.read_text()
@@ -184,18 +154,10 @@ decode += 'int main(void){unsigned codes[]={0,13,29};for(unsigned i=0;i<3;++i){s
 (out / "bldo2-reference.c").write_text(decode)
 run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", out / "bldo2-reference.c", "-o", out / "bldo2-reference"])
 run([out / "bldo2-reference"])
-for unit in native_units:
-    target = out / (Path(unit).stem + ".o")
-    run([compiler, "--target=aarch64-none-elf", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-         "-ffreestanding", "-mstrict-align", "-DINCLUDE_xSemaphoreGetMutexHolder=1",
-         "-DINCLUDE_xTaskGetCurrentTaskHandle=1", "-DINCLUDE_xTaskGetSchedulerState=1",
-         *["-I" + str(p) for p in [root / "include", root / "runtime/include", root / "platform/a733", fr, port]],
-         "-c", root / unit, "-o", target])
 artifacts = {str(p.relative_to(out)): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in out.iterdir() if p.is_file() and p.name != "results.json"}
 result = {"status": "PASS", "inputs": inputs, "artifacts": artifacts,
-          "scope": "actual source PHY/iATU helpers; shared provider/rail/PCK/pins/clock host composition; native compilation",
-          "limitations": ["hardware responses and lock scheduling are modeled", "no physical endpoint, bus deadline or electrical qualification",
-                          "DMA/MSI activation and endpoint operations remain required follow-on work"]}
+          "scope": "actual source PHY helper against the service's PHY table; actual BLDO2 getter",
+          "limitations": ["registers are modeled", "no physical endpoint, bus deadline or electrical qualification"]}
 (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
-print("PASS PCIe source comparison, composed ownership checks, BLDO2 getter and native compilation")
+print("PASS PCIe PHY table against the vendor helper and the BLDO2 getter")

@@ -224,7 +224,6 @@
       "used_by": [
         "checks/a733-cpu-start.py",
         "docs/cpu-start.md",
-        "docs/history/a733-smp-supervised-20261214.md",
         "docs/designs/cpu-pmu.md"
       ],
       "analysis": "tf-a-monitor.md",

@@ -8,7 +8,7 @@ controller's sixteen channels. Hardware operation remains unqualified.
 The reusable constructor is in
 [platform/a733/a733_dma_pool.c](../platform/a733/a733_dma_pool.c), with its
 contract in [a733_dma_pool.h](../include/a733_dma_pool.h).
-The deleted copy application (`apps/dma-copy/main.c`, [record](history/dma-copy-application-20261213.md)) selected every admitted channel, ran one copy per channel, checked the copied
+The deleted copy application (`apps/dma-copy/main.c`) selected every admitted channel, ran one copy per channel, checked the copied
 bytes and untouched padding, reaped each result, closed each channel and suspended.
 The service and its resources remain allocated afterward.
 
@@ -78,8 +78,7 @@ the permanent token or interrupt this bounded check.
 
 A standalone copy image (`apps/dma-copy`) once composed this constructor with a
 fixed handoff, an EL0 copy client and USB observation. It never ran on a board
-and was deleted on 2026-12-13; its platform inputs, USB
-observation and host command are in [its record](history/dma-copy-application-20261213.md).
+and was deleted on 2026-12-13.
 
 ## Capacity and remaining hardware work
 

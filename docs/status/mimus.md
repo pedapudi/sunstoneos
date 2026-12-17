@@ -33,7 +33,7 @@ Mimus runs through the SunstoneOS application kit from its own repository ([apps
 
 ## Evidence
 
-Board results with a queue entry are records in [mimus.jsonl](../evidence/mimus.jsonl), added with `tools/evidence.py add`; the revisions and queue entries of the acceptance runs are in the record `mimus-acceptance-summary`. Results cited by path, and earlier prose evidence, are in [the historical log](../history/status-mimus-20261101.md).
+Board results with a queue entry are records in [mimus.jsonl](../evidence/mimus.jsonl), added with `tools/evidence.py add`; the revisions and queue entries of the acceptance runs are in the record `mimus-acceptance-summary`.
 
 <!-- evidence-table:begin -->
 11 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.

@@ -124,7 +124,7 @@ Queues, event groups and stream buffers lock their own hashed slot instead of th
 
 ## Evidence
 
-Board results are records in `docs/evidence/scheduler.jsonl` (runs and their summaries); host results and unrun predictions of the design are in `docs/evidence/scheduler-partitioned.jsonl` and `docs/evidence/scheduler-realtime.jsonl`. Earlier prose evidence is in [the historical log](../history/status-scheduler-20261101.md).
+Board results are records in `docs/evidence/scheduler.jsonl` (runs and their summaries); host results and unrun predictions of the design are in `docs/evidence/scheduler-partitioned.jsonl` and `docs/evidence/scheduler-realtime.jsonl`.
 
 <!-- evidence-table:begin -->
 258 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.

@@ -16,22 +16,17 @@ an optional external application. Optional builds add I2S microphone capture, th
 station and Bluetooth headset recognition; Wi-Fi and the headset share one
 owner of the radio module. Nine variants build, and the resident ones are
 entered by a stage-2 microSD loader. Every variant passes host models; no
-board has run any of them. A [source audit](docs/audit/README.md) and eight
-rounds of fixes, features and consolidation onto shared helpers based on it
-are merged. They were checked on the host only, and nothing in them ran on
-the board. A CPU clock and voltage driver coupled to the thermal policy
+board has run any of them. A CPU clock and voltage driver coupled to the thermal policy
 exists, but no image grants a clock or voltage change. Persistent boot,
 application qualification and complete hardware qualification remain
 outstanding. Application recognition results are recorded separately in the
 application evidence linked below.
 
-- [Interactive progress dashboard](docs/progress-ui.md)
 - [Accepted goal](docs/goal.md)
 - [Hardware inventory and qualification](docs/hardware.md)
 - [Validation policy](docs/validation.md)
 - [Current work and next actions](docs/handoff.md)
 - [Integrated OS image](docs/os-image.md)
-- [Implementation audit and fix rounds](docs/audit/README.md)
 - [Reference sources](docs/sources.md)
 - [Build and kernel check](docs/build.md)
 - [Boot investigation and physical evidence](docs/boot.md)
@@ -41,11 +36,4 @@ application evidence linked below.
 - [Local mimus transcription](docs/mimus.md) <!-- External application example. -->
 - [Project issues](https://github.com/pedapudi/sunstoneos/issues)
 
-Run the local progress dashboard with Python 3:
-
-```sh
-python3 tools/progress.py
-```
-
-Open `http://127.0.0.1:8765`. It reads the existing project records and board-test
-queue automatically. Performance optimization follows complete hardware functionality.
+Performance optimization follows complete hardware functionality.

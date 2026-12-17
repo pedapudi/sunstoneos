@@ -28,7 +28,7 @@ CACHE=Path.home()/'.cache/sunstoneos'
 SOURCES=['checks/hevc-decode-model.c','drivers/video/hevc/parse.c','checks/hevc-decode-model/storage.c',
     'drivers/video/a733_video_hevc.c','drivers/video/a733_video_platform.c','drivers/video/a733_video_unit.c',
     'drivers/clock/a733_clock_leases.c','drivers/gpu/a733_gpu_resources.c','drivers/storage/storage_digest.c',
-    'runtime/device_memory_pool.c','drivers/iommu/a733_iommu.c']
+    'runtime/device_memory_pool.c']
 
 
 def run(command,log,**kwargs):

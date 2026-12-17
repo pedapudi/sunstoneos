@@ -47,7 +47,7 @@ on both clusters and one 512-frame recognition matches its reference in
 
 ## Evidence
 
-Board results are records in `docs/evidence/cpu.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-cpu-20261101.md). Design records: [A76 and operating points](../evidence/cpu-a76-dvfs.jsonl), [top points](../evidence/cpu-top-opp.jsonl), [static OFF](../evidence/cold-cpu-static-off.jsonl), [thermal capture](../evidence/cpu-return-thermal.jsonl), [performance modes](../evidence/performance-modes.jsonl), [resident performance](../evidence/resident-performance.jsonl).
+Board results are records in `docs/evidence/cpu.jsonl`; add one with `tools/evidence.py add`. Design records: [A76 and operating points](../evidence/cpu-a76-dvfs.jsonl), [top points](../evidence/cpu-top-opp.jsonl), [static OFF](../evidence/cold-cpu-static-off.jsonl), [thermal capture](../evidence/cpu-return-thermal.jsonl), [performance modes](../evidence/performance-modes.jsonl), [resident performance](../evidence/resident-performance.jsonl).
 
 <!-- evidence-table:begin -->
 4 records in `docs/evidence/cpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.

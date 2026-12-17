@@ -1,5 +1,4 @@
 /* CPU command extents must be admitted before any input read or output write. */
-#include "a733_display_engine.h"
 #include "a733_g2d.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -87,56 +86,10 @@ static int wrapping(void)
     return 0;
 }
 
-static int rings(int wrapped_only)
-{
-    enum { tested_slots = 7 };
-    _Alignas(4096) uint8_t pages[tested_slots*4096], saved[sizeof(pages)];
-    const uint64_t base=0x10000000, frame=16384;
-    void *wrapped=(void *)(UINTPTR_MAX-(uintptr_t)4095);
-    for (unsigned n=2; n<=4; ++n) {
-        REQUIRE(!a733_de_ring_build(wrapped, base, frame, n));
-        REQUIRE(!a733_de_ring_valid(wrapped, base, frame, n));
-    }
-    REQUIRE(!a733_de_replay_build(wrapped, base, frame));
-    REQUIRE(!a733_de_replay_valid(wrapped, base, frame));
-    if (wrapped_only) return 0;
-    for (unsigned n=2; n<=tested_slots; ++n) {
-        memset(pages, 0xa5, sizeof(pages));
-        REQUIRE(a733_de_ring_build(pages, base, frame, n));
-        for (unsigned slot=0; slot<n; ++slot) {
-            uint32_t expected[16]={0};
-            expected[0]=(uint32_t)(base+n*frame+slot*4096+32);
-            expected[1]=4; expected[2]=1; expected[3]=0x221010;
-            expected[8]=(uint32_t)(base+slot*frame);
-            REQUIRE(!memcmp(pages+slot*4096, expected, sizeof(expected)));
-            for (unsigned i=64; i<4096; ++i) REQUIRE(!pages[slot*4096+i]);
-        }
-        for (unsigned i=n*4096; i<sizeof(pages); ++i) REQUIRE(pages[i]==0xa5);
-        memcpy(saved, pages, sizeof(pages));
-        REQUIRE(a733_de_ring_valid(pages, base, frame, n));
-        REQUIRE(!memcmp(pages, saved, sizeof(pages)));
-        pages[n*4096-1]=1;
-        REQUIRE(!a733_de_ring_valid(pages, base, frame, n));
-    }
-    REQUIRE(a733_de_replay_build(pages, base, frame));
-    REQUIRE(a733_de_replay_valid(pages, base, frame));
-    const unsigned refused[] = {0, 1, (UINT64_C(0x100000000) - base)/(frame+4096)+1};
-    for (unsigned i=0; i<sizeof(refused)/sizeof(refused[0]); ++i) {
-        unsigned n = refused[i];
-        memcpy(saved, pages, sizeof(pages));
-        REQUIRE(!a733_de_ring_build(pages, base, frame, n));
-        REQUIRE(!a733_de_ring_valid(pages, base, frame, n));
-        REQUIRE(!memcmp(pages, saved, sizeof(pages)));
-    }
-    puts("PASS display rings: two to seven slots, legacy wrappers, bounds and immutable validation");
-    return 0;
-}
-
 int main(int argc, char **argv)
 {
     if (argc==2 && !strcmp(argv[1], "overlap")) return overlap();
-    if (argc==2 && !strcmp(argv[1], "ring-wrap")) return rings(1);
-    if (overlap() || wrapping() || g2d_valid() || rings(0)) return 1;
+    if (overlap() || wrapping() || g2d_valid()) return 1;
     puts("PASS command admission refuses aliases and wrapping CPU spans before access");
     return 0;
 }

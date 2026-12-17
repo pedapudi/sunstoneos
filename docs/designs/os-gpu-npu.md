@@ -2,7 +2,7 @@
 
 Status: **host-tested**. The combined profile is implemented in the OS identity checks (`apps/os/gpu.c`, `apps/os/os.h`, `include/a733_board.h`) and the mimus checkout's preparation, and the complete native image passes its software checks. Combined physical execution is **open**.
 
-The profile is supervised recorded recognition with eight CPU workers, A76 admission, GPU linear dispatch and the selected ShuffleNetV2 NPU application. Performance commands are off. The GPU uses its 1,008 MHz and 960 mV point and the NPU 852 MHz and 800 mV on the supported bins. The finite NPU application is independent of Mimus. [Eight-worker GPU recognition](gpu-eight-workers.md) supplies worker admission and joined CPU readout, and [accelerator composition](../history/accelerator-composition-20261213.md) establishes the provider-sharing pattern (a different application and memory layout).
+The profile is supervised recorded recognition with eight CPU workers, A76 admission, GPU linear dispatch and the selected ShuffleNetV2 NPU application. Performance commands are off. The GPU uses its 1,008 MHz and 960 mV point and the NPU 852 MHz and 800 mV on the supported bins. The finite NPU application is independent of Mimus. [Eight-worker GPU recognition](gpu-eight-workers.md) supplies worker admission and joined CPU readout, and the retired accelerator-composition image established the provider-sharing pattern (a different application and memory layout).
 
 ## Integration requirements
 

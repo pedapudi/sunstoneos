@@ -214,9 +214,9 @@ in a design or status document.
 
 ## Evidence and completion
 
-The [progress dashboard](docs/progress-ui.md) reads the hardware matrix, the
-handoff, the evidence records, the validation policy, Git activity and the test
-queue. Update those records; keep no second status summary in dashboard code.
+The hardware matrix, the handoff, the evidence records, the validation policy
+and the test queue are the status record. Update those records; keep no second
+status summary.
 Keep raw logs in the local cache; the evidence record points to them.
 No driver is qualified because it compiles. Completion requires the entire
 accepted objective; label intermediate milestones as such.

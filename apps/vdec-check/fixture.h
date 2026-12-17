@@ -2,8 +2,7 @@
 #define VDEC_CHECK_FIXTURE_H
 /* The 48-by-32 nonconstant baseline JPEG of apps/vdec-check/fixture.py (nonconstant()): 520 bytes, SHA-256
  * d31a703609ea58038f8b5a352ee6ac3a1e02ccb0b39d74d4f124a57cff16c8e4. Its one correct decode is 2,304 bytes of packed
- * active YU12, SHA-256 eada68215e5eb2522ba9751de74987eb1f51c948aa455740036460e9a4238296 (docs/history/jpeg-application-20261213.md,
- * "The 48-by-32 nonconstant fixture has one correct output"). apps/vdec-check/host.py checks these bytes against the
+ * active YU12, SHA-256 eada68215e5eb2522ba9751de74987eb1f51c948aa455740036460e9a4238296. apps/vdec-check/host.py checks these bytes against the
  * generator. */
 #include <stdint.h>
 #define VDEC_CHECK_FIXTURE_BYTES 520u

@@ -38,7 +38,7 @@ E902 management-core control, mailbox services and sleep and wake are blocked by
 
 ## Evidence
 
-Board results are records in `docs/evidence/power-thermal.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-power-thermal-20261101.md).
+Board results are records in `docs/evidence/power-thermal.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 2 records in `docs/evidence/power-thermal.jsonl`; run `tools/evidence.py sync` to regenerate this table.

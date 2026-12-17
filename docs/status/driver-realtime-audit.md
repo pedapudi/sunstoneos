@@ -42,7 +42,7 @@ Physical driver timing and idle power are unmeasured. Host models cover the sele
 
 ## Evidence
 
-Board results with a queue entry are records in `docs/evidence/driver-realtime-audit.jsonl`, added with `tools/evidence.py add`. Results cited by path, and earlier prose evidence, are in [the historical log](../history/status-driver-realtime-audit-20261101.md).
+Board results with a queue entry are records in `docs/evidence/driver-realtime-audit.jsonl`, added with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 4 records in `docs/evidence/driver-realtime-audit.jsonl`; run `tools/evidence.py sync` to regenerate this table.

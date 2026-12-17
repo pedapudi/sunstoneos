@@ -456,7 +456,7 @@ loader uses none of them.
 | `fixs-brom` | `sources/brom/fixs-brom.bin` | [watchdog.md](../../docs/watchdog.md) |
 | `ns-brom-hex` | `sources/brom/ns-brom-blob.hex` | [video-platform.md](../../docs/video-platform.md) |
 | `ns-brom` | `sources/brom/ns-brom.bin` | [usb-platform.md](../../docs/usb-platform.md), [usb-session-takeover.md](../designs/usb-session-takeover.md) |
-| `board-secure-rom` | `evidence/rom-copy-20261016-084055/physical-rom.bin` | [check-a733-smp.py](../../tools/check-a733-smp.py), [check-fel-input.py](../../tools/check-fel-input.py), [check-watchdog-configuration.py](../../tools/check-watchdog-configuration.py), [check-watchdog-expiry.py](../../tools/check-watchdog-expiry.py), [watchdog.md](../../docs/watchdog.md), [usb-platform.md](../../docs/usb-platform.md), [video-platform.md](../../docs/video-platform.md), [README.md](../history/usb-returning-20261213.md) |
+| `board-secure-rom` | `evidence/rom-copy-20261016-084055/physical-rom.bin` | [check-a733-smp.py](../../tools/check-a733-smp.py), [check-fel-input.py](../../tools/check-fel-input.py), [check-watchdog-configuration.py](../../tools/check-watchdog-configuration.py), [check-watchdog-expiry.py](../../tools/check-watchdog-expiry.py), [watchdog.md](../../docs/watchdog.md), [usb-platform.md](../../docs/usb-platform.md), [video-platform.md](../../docs/video-platform.md), README.md |
 | `boot0-sdcard-orangepizero3w` | `sources/board-boot/boot0_sdcard_orangepizero3w.fex` | [prepare-microsd-boot.py](../../tools/prepare-microsd-boot.py), [prepare-ddr.py](../../tools/prepare-ddr.py), no host check (evidence: cold-entry-cache-wrapper (docs/evidence/cold-entry.jsonl)), [boot.md](../../docs/boot.md), [microsd-boot-package.md](../../docs/microsd-boot-package.md), [cold-entry.md](../../docs/cold-entry.md) |
 | `boot0-sdcard-orangepizero3w-1800m` | `sources/board-boot/boot0_sdcard_orangepizero3w_1800M.fex` | No repository consumer; reference analysis only |
 | `boot0-sdcard` | `sources/board-boot/boot0_sdcard.fex` | No repository consumer; reference analysis only |
@@ -464,14 +464,14 @@ loader uses none of them.
 | `boot0-spinor-a733` | `sources/board-boot/boot0_spinor_a733.fex` | No repository consumer; reference analysis only |
 | `boot0-ufs-a733` | `sources/board-boot/boot0_ufs_a733.fex` | No repository consumer; reference analysis only |
 | `boot0-ufs-orangepizero3w` | `sources/board-boot/boot0_ufs_orangepizero3w.fex` | No repository consumer; reference analysis only |
-| `monitor` | `sources/cpu-startup/monitor.fex` | [a733-cpu-start.py](../../checks/a733-cpu-start.py), [cpu-start.md](../../docs/cpu-start.md), [a733-smp-supervised.md](../history/a733-smp-supervised-20261214.md), [cpu-pmu.md](../../docs/designs/cpu-pmu.md) |
+| `monitor` | `sources/cpu-startup/monitor.fex` | [a733-cpu-start.py](../../checks/a733-cpu-start.py), [cpu-start.md](../../docs/cpu-start.md), a733-smp-supervised.md, [cpu-pmu.md](../../docs/designs/cpu-pmu.md) |
 | `scp` | `sources/board-boot/scp.fex` | [gpu-power.md](../../docs/gpu-power.md) |
 | `boot-package-cfg` | `sources/board-boot/boot_package.cfg` | [microsd-boot-package.md](../../docs/microsd-boot-package.md) |
 | `sys-config` | `sources/board-boot/sys_config-sys_config.fex` | [admission.c](../../boot/a733/stage2/admission.c), [boot-slots.md](../../docs/boot-slots.md) |
 | `u-boot-dts` | `sources/gpu-backsolve-20261025/orangepi-build-a95129bf/dts/u-boot-current.dts` | No repository consumer; reference analysis only |
 | `dragonsecboot` | `sources/board-boot/dragonsecboot` | [prepare-microsd-boot.py](../../tools/prepare-microsd-boot.py), [microsd-boot-package.md](../../docs/microsd-boot-package.md), [sources.md](../../docs/sources.md) |
-| `gpu-firmware` | `sources/gpu/rogue_36.56.104.183_v1.fw` | [gpu.cmake](../../cmake/gpu.cmake), [a733-os.cmake](../../cmake/a733-os.cmake), [gpu.md](../../docs/gpu.md), [gpu-service.md](../../docs/gpu-service.md), [gpu-application.md](../history/gpu-application-20261213.md) |
-| `gpu-firmware-license` | `sources/gpu/LICENSE.powervr` | [gpu.md](../../docs/gpu.md), [gpu-display-preparation.md](../history/gpu-display-preparation-20261213.md) |
+| `gpu-firmware` | `sources/gpu/rogue_36.56.104.183_v1.fw` | [gpu.cmake](../../cmake/gpu.cmake), [a733-os.cmake](../../cmake/a733-os.cmake), [gpu.md](../../docs/gpu.md), [gpu-service.md](../../docs/gpu-service.md), gpu-application.md |
+| `gpu-firmware-license` | `sources/gpu/LICENSE.powervr` | [gpu.md](../../docs/gpu.md), gpu-display-preparation.md |
 | `gpu-firmware-whence` | `sources/gpu/imagination-firmware/WHENCE` | [gpu-service.md](../../docs/gpu-service.md) |
 | `npu-libviphal` | `sources/npu/ai-sdk-fc90006d0f6569da2f6726c2d8395877686f5aca/viplite-tina/lib/aarch64-none-linux-gnu/v2.0/libVIPhal.so` | [nbg-rings.md](../../docs/nbg-rings.md) |
 | `npu-libnbglinker` | `sources/npu/ai-sdk-fc90006d0f6569da2f6726c2d8395877686f5aca/viplite-tina/lib/aarch64-none-linux-gnu/v2.0/libNBGlinker.so` | no host check (evidence: docs/nbg-loader-trace.md), [nbg-relocation.md](../../docs/nbg-relocation.md), [nbg-conv-loader.md](../../docs/nbg-conv-loader.md) |

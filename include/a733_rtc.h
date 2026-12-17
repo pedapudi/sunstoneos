@@ -40,7 +40,7 @@ int a733_rtc_open(struct a733_rtc *,const struct a733_rtc_ops *,void *,uint64_t)
  * own time base (the board's RTC second took about 1.1 s). */
 int a733_rtc_open_rc(struct a733_rtc *,const struct a733_rtc_ops *,void *,uint64_t);
 /* Select the external 32.768 kHz crystal for an RC-mode instance in READY state, with the sequence of
- * a733_rtc_initialize's source step (manual 9.1.7): keep the crystal gate and the auto-switch field, require four
+ * manual 9.1.7: keep the crystal gate and the auto-switch field, require four
  * consecutive healthy samples (source status bit 2 clear, 3 us apart, within 1 s), select the external source (control
  * bits 1:0 = 01), clear the switch-pending bit, and wait for control & 0x193 == 0x11 with status & 7 == 1. Only the
  * control word (+0x00, with the key) and the status word (+0x04, bit 1) are written. If the crystal is not healthy or the

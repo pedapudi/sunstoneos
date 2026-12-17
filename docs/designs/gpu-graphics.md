@@ -29,7 +29,7 @@ Mesa's PowerVR maintainers decline LLM-generated contributions (`README.md`). Th
 | SunstoneOS winsys for Mesa | missing | implement the 27 operations of `struct pvr_winsys_ops` (`vulkan/winsys/pvr_winsys.h`) over the GPU service | about 2,500 lines; Mesa's Linux winsys is 2,476 lines (`vulkan/winsys/powervr/*.c`) |
 | Mesa's runtime on FreeRTOS and newlib | missing | C11 synchronization on FreeRTOS tasks, per-task TLS, clocks and logging for the static Meson cross-build | 1,000 to 2,000 lines of shim. The build is the largest uncertainty, because Mesa assumes Linux and a POSIX C library |
 | Shader compiler | the pinned Mesa PCO compiler builds and runs on the host | link NIR, the SPIR-V front end and PCO into the application and time pipeline compilation on an A76. The host pipeline cache is an optional later stage | no new code. Unoptimized x86 object text in the host build: NIR 9.0 MB, Mesa util 3.9 MB, PCO 0.4 MB, SPIR-V 0.4 MB |
-| Presentation and display handoff | display-engine register queue, TV0 and HDMI are host-tested (`drivers/display/a733_display_engine.c`, `platform/a733/hdmi_native.c`). Scanout slots and PRESENT and RELEASE tickets are designed below. Neither board has produced display output, and no attached monitor is recorded | a presentation call that binds a `VkImage` to a scanout slot and hands the slot to the display owner. Mesa's own window-system code targets X11, Wayland and Linux KMS, so none of it applies | about 800 lines, plus the display bring-up in [display-g2d.md](../status/display-g2d.md) open work 1 |
+| Presentation and display handoff | the OS display service (`apps/os/display.c`) programs the display engine, TV0 and HDMI. Scanout slots and PRESENT and RELEASE tickets are designed below. Neither board has produced display output, and no attached monitor is recorded | a presentation call that binds a `VkImage` to a scanout slot and hands the slot to the display owner. Mesa's own window-system code targets X11, Wayland and Linux KMS, so none of it applies | about 800 lines, plus the display bring-up in [display-g2d.md](../status/display-g2d.md) open work 1 |
 | Memory model | The ledger supports uncached buffers and tracks their GPU mappings through translation invalidation. | Mesa exposes one memory type: device-local, host-visible and host-coherent (`vulkan/pvr_physical_device.c:1252-1256`). No measurement shows CPU-GPU coherence, so the CPU maps that type Normal non-cacheable, a cache policy the ledger supports per buffer. CPU readback, as in camera processing, needs a second memory type that is cached and non-coherent, with flush and invalidate calls | about 50 lines in Mesa, plus ledger calls in the winsys |
 
 On this path Mesa writes command streams and shaders at EL0. The GPU page tables of each context contain them, as the NPU's page tables contain its compiled graphs, and firmware objects stay outside the application's GPU address space, as in drm/imagination. Those page tables replace the program-trust checks in the appendix of this file. Mesa reports the colour-attachment feature for render-target formats with either tiling (`vulkan/pvr_formats.c:304-311`) and refuses only 3D linear attachments (`:672`), so it admits a linear 2D `B8G8R8A8_UNORM` colour attachment. A scanout slot can therefore be a Vulkan colour attachment that the display engine reads unchanged.
@@ -99,14 +99,13 @@ deleted (`pvr_render_service.c`, `pvr_render_texture.c`, `pvr_render_draw.c`,
 What stays is what the replay path (`platform/a733/gpu_render.c`, `gpu_vulkan*.c`) builds on:
 `pvr_render_context.c` (the render context records), `pvr_render_target.c` (the sizing of a render
 target's buffers), `pvr_replay.c`, `pvr_job_*.c` and `pvr_cccb.c`. The design of the removed
-renderer, its figures and its board plan are in [the render record](../history/gpu-render-20261213.md)
-and [the display record](../history/gpu-display-20261213.md).
+renderer, its figures and its board plan are in the render and display records (Git history, `docs/history/`).
 
 ## Open work
 
 Owners other than this design:
 
-1. **Display** (`a733_display_engine.c`): a replay that ends at RCQ finish and
+1. **Display** (`apps/os/display.c`): a replay that ends at RCQ finish and
    readback, with a separate frame-end step; ring and tables built after GPU
    OPEN; binding of the TCON TV vertical-blank interrupt, which removes the
    remaining tick poll.

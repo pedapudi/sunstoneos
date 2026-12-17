@@ -109,8 +109,7 @@ follow the vector index, which is 5.
 Each model built by the pinned compiler then gets one input-line vector for
 every 64-byte line of every input. Each equals the previous job's vector
 except in its line, which receives seeded bytes; the first one starts from the
-seeded base vector. The session runtime aligns every allocation to 4 KiB
-([the deleted session runtime](history/npu-session-runtime-20261214.md)), so lines counted from a tensor's first
+seeded base vector. The session runtime aligns every allocation to 4 KiB, so lines counted from a tensor's first
 byte are physical cache lines. The inputs span 3 lines for `conv8`, 3 and 1
 for each two-convolution graph, and 44 for mimus: 55 input-line vectors in
 all.
@@ -325,7 +324,7 @@ the output buffer, a job pair detects only the loss of both operations or a
 wrong memory attribute on the output buffer. Per-operation coverage comes
 from [npu-memory.c](../checks/npu-memory.c). The capture reader will be written
 when a board application produces files; the producer is listed under
-[remaining work](history/npu-session-runtime-20261214.md#remaining-work).
+remaining work.
 
 ## Remaining work
 

@@ -360,8 +360,8 @@ SunstoneOS citations are in this repository at `bringup` `e55f64e0`.
 | 13 | Internal clock suspend at idle and resume before submit | `vip_drv_pm.c:157-209` | Not performed | `a733_npu_controller.c:158-168` | Missing step | Hang: low; power only |
 | 14 | `+0x1920` never written; bit 0 may become automatic gating | `ccu-sun60iw2.c:2037-2039` | Bits 16 and 0 required set, written only if clear | `a733_npu_startup.c:38-39`, `328-329` | Value | Hang: low; the reset default matches SunstoneOS |
 | 15 | Settle of 2 ms after power and clocks | `vip_drv_device_platform.c:1386-1387` | 2,000 µs settle | `a733_npu_startup.c:13`, `347-352` | None; the comment at `:348` wrongly says no source gives it | None |
-| 16 | No NPU state observation before load | none | `npu-clock-words` reads the SID word and 26 CCU words, no NPU window | `tools/prepare-board-bundles.py:190-191`, `448-452` | Missing step (observation of SYSCTRL `0x03000008`, PCK domain-4 policy and status, R_CCU `+0x1ac`) | None; reads only |
-| 17 | The vendor sequence | rows 1–14 | `npu-single-core`, `npu-service-os-image` and `accelerator-arbiter` run the startup and controller above | `tools/prepare-board-bundles.py:453-461`, `583-589`, `596-605` | Inherits rows 1–14 | As rows 1–3; the expected matching outputs are unlikely without row 1 |
+| 16 | No NPU state observation before load | none | `npu-clock-words` reads the SID word and 26 CCU words, no NPU window | `prepare-board-bundles.py` (retired), `448-452` | Missing step (observation of SYSCTRL `0x03000008`, PCK domain-4 policy and status, R_CCU `+0x1ac`) | None; reads only |
+| 17 | The vendor sequence | rows 1–14 | `npu-single-core`, `npu-service-os-image` and `accelerator-arbiter` run the startup and controller above | `prepare-board-bundles.py` (retired), `583-589`, `596-605` | Inherits rows 1–14 | As rows 1–3; the expected matching outputs are unlikely without row 1 |
 
 The MMU format matches the vendor's: page-descriptor mode, `+0x3b4` encoding,
 `+0x388 = 0x21`, flush states, the SRAM virtual window at `0x400000` kept out

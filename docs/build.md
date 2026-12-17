@@ -214,8 +214,7 @@ queues, and mutexes. Select `smp-kernel-model` explicitly to build it; the origi
 single-core check and physical board images retain their own ports.
 
 The storage maintenance image, which connected the PMIC, storage and USB tasks
-with watchdog supervision, was deleted on 2026-12-13; its
-[record](history/storage-maintenance-launch-20261213.md) remains. The OS image's
+with watchdog supervision, was deleted on 2026-12-13. The OS image's
 storage service writes the card in its place.
 
 The OS image composes its sources, options and USB host objects in
@@ -227,7 +226,4 @@ runs until it is stopped; `add_sunstone_image` takes only the application.
 with the watchdog disabled, so it requires `SUNSTONE_BOARD_SUPERVISED=ON` on the
 command line; configuration stops before the board target is created when the
 profile is enabled without it. The camera, supervised-observer and GPU-render
-images were deleted on 2026-12-13 and 2026-12-14; their records are
-[camera](history/camera-application-20261213.md),
-[supervised observer](history/a733-smp-supervised-20261214.md) and
-[GPU application](history/gpu-application-20261213.md).
+images were deleted on 2026-12-13 and 2026-12-14.

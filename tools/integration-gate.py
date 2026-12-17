@@ -62,7 +62,7 @@ VARIANTS = {
 # OS-core checks and the central target each needs. The core central build is
 # configured without external applications.
 DEPENDENCIES = {'kernel': 'kernel-check', 'soak8': 'smp8-soak-model'}
-CORE_SCRIPTS = ('shared-helpers', 'progress', 'check-index', 'pmic-tree', 'power-domains-tree')
+CORE_SCRIPTS = ('shared-helpers', 'evidence-records', 'check-index', 'pmic-tree', 'power-domains-tree')
 CORE_CHECKS = (*DEPENDENCIES, *CORE_SCRIPTS)
 INCONCLUSIVE_EXIT = 75        # checks/harness.py: the host stopped the run twice; the check says nothing about the code
 def external_applications(source, paths):
@@ -916,7 +916,7 @@ def main(argv=None):
             'kernel': ['tools/check-kernel.py', build_dir / 'kernel-check.elf', '--qemu', qemu, '--evidence', evidence / 'kernel'],
             'soak8': ['tools/check-smp.py', build_dir / 'smp8-soak-model.elf', '--case', 'soak8', '--trials', str(args.trials), '--qemu', qemu, '--evidence', evidence / 'soak8'],
             'shared-helpers': ['checks/shared-helpers.py', '--output', evidence / 'shared-helpers'],
-            'progress': ['checks/progress.py', '--output', evidence / 'progress'],
+            'evidence-records': ['checks/evidence-records.py', '--output', evidence / 'evidence-records'],
             'check-index': ['checks/check-index.py', '--verify'],
             'pmic-tree': ['checks/pmic-tree.py'],
             'power-domains-tree': ['checks/power-domains-tree.py'],

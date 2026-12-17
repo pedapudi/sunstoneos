@@ -94,11 +94,10 @@ def output_arguments(option, directory):
 # other case still fails the gate.
 PROSE_CHECKS = {
     'docs-links.py': True,
-    'progress.py': ('test_inventory_and_evidence', 'test_cache_and_changed_format'),
 }
 # Pure-host checks that run QEMU or time a result. The gate runs them one at a time,
 # after the parallel group, so that other checks do not distort their deadlines.
-SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py', 'pcie-qemu.py'})
+SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py'})
 # Top-level ~/.cache/sunstoneos area named by a path literal or by a CACHE/cache variable.
 CACHE_AREA = re.compile(r"""(?:\.cache/sunstoneos['"]?\s*/\s*['"]?|\b(?i:cache)\s*/\s*['"])([a-z][a-z0-9-]*)""")
 SIBLING = re.compile(r"""with_name\(\s*['"]([\w.-]+\.py)['"]|['"]checks/([\w.-]+\.py)['"]""")
@@ -131,8 +130,6 @@ NOT_PURE = {
 # hand, but the gate lists them as pending until the uncited behaviors are replaced by measured ones.
 PENDING = 'pending re-qualification against board measurements: '
 REQUALIFICATION = {
-    'a733-pcie-trace.py': PENDING + 'PCIe controller, PHY, link-training and NVMe latencies and responses are uncited',
-    'pcie-qemu.py': PENDING + 'the PCIe, PHY, endpoint and NVMe models it runs are uncited',
     'io-native-ordering.py': PENDING + 'TWI status sequence, reset values and delays and posted-store completion are uncited',
     'memtest-machine.py': PENDING + 'SCTLR_EL1 reset, translation walk, DC ZVA and counter step are uncited',
     'power-write-order.py': PENDING + 'the PMIC bus event latency and status after START, USB reset minimums and initial register values are uncited',
@@ -165,7 +162,7 @@ def mentions():
     names = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', 'docs', '*.md'],
                                     cwd=ROOT, text=True).split()
     texts = {name: (ROOT / name).read_text(errors='replace') for name in names
-             if name.endswith('.md') and not name.startswith('docs/audit/') and (ROOT / name).is_file()}
+             if name.endswith('.md') and (ROOT / name).is_file()}
     return lambda check: sorted(name for name, text in texts.items() if check in text)
 
 

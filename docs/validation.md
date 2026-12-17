@@ -476,9 +476,7 @@ same variables, so a check that passes in one place passes in the other.
 
 A check whose failure can come from documentation prose alone reports a `WARN`
 line and does not fail the gate. The index entry `prose` marks them:
-`docs-links.py` in full, and `progress.py` for the two test cases that read the
-repository's status records and hardware inventory (`PROSE_CHECKS`). A failure
-in any other case of `progress.py`, a crash, or a timeout is a `FAIL`. Code,
+`docs-links.py` in full (`PROSE_CHECKS`). A crash or a timeout is a `FAIL`. Code,
 build, test and runner checks always fail the gate. `--strict-docs` turns every
 `WARN` into a `FAIL`; the integration milestone runs with it.
 

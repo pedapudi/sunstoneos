@@ -50,7 +50,7 @@ The OS owns DMA0 from startup (2026-12-13): its EL3 opens the controller, sets e
 
 ## Evidence
 
-Board results are records in [memory-dma.jsonl](../evidence/memory-dma.jsonl); add one with `tools/evidence.py add`. Related records: [dram-bandwidth.jsonl](../evidence/dram-bandwidth.jsonl), [dram-training-restore.jsonl](../evidence/dram-training-restore.jsonl), [mbus-restore.jsonl](../evidence/mbus-restore.jsonl), [dram-fast-boot.jsonl](../evidence/dram-fast-boot.jsonl), [dram-controller.jsonl](../evidence/dram-controller.jsonl) and [dram-bus-priority.jsonl](../evidence/dram-bus-priority.jsonl). Earlier prose evidence is in [the historical log](../history/status-memory-dma-20261101.md).
+Board results are records in [memory-dma.jsonl](../evidence/memory-dma.jsonl); add one with `tools/evidence.py add`. Related records: [dram-bandwidth.jsonl](../evidence/dram-bandwidth.jsonl), [dram-training-restore.jsonl](../evidence/dram-training-restore.jsonl), [mbus-restore.jsonl](../evidence/mbus-restore.jsonl), [dram-fast-boot.jsonl](../evidence/dram-fast-boot.jsonl), [dram-controller.jsonl](../evidence/dram-controller.jsonl) and [dram-bus-priority.jsonl](../evidence/dram-bus-priority.jsonl).
 
 <!-- evidence-table:begin -->
 28 records in `docs/evidence/memory-dma.jsonl`; run `tools/evidence.py sync` to regenerate this table.

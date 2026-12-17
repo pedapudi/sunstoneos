@@ -225,7 +225,7 @@ mimus workload, board operation or performance benchmark was repeated.
 
 ## Bounded native observation and return
 
-The [finite USB diagnostic](history/usb-returning-20261213.md) (deleted on 2026-12-13) composed the existing
+The finite USB diagnostic (deleted on 2026-12-13) composed the existing
 PMIC and USB providers with the accepted returning FreeRTOS platform. It observes
 one complete PIO response within a fixed window, parks PMIC work, masks controller
 interrupt generation, detaches, and verifies quiescence before the monitor enters

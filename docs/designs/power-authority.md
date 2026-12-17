@@ -149,12 +149,8 @@ merge base with the implementation (record `power-authority-host-measurements`).
 4. Domain 10 (VO1) has no owner entry: HDMI and DisplayPort power it
    themselves, and CLDO2 and CLDO5 are not verified. The design for these
    rows is [power-domains.md](power-domains.md), section "Left out".
-5. HDMI's `validate()` has no state-word check yet: it should load the state
-   word and the GPU resource manager's failed latch, and the register
-   accessors should drop their per-access try-locks. Likewise `live()` in
-   `a733_mmc_platform.c`, `healthy()` in `a733_twi_native.c` and
-   `leases_live()` in `a733_camera_native.c` should become one admission
-   check plus the state-word load (section 2.4).
+5. `live()` in `a733_mmc_platform.c` and `healthy()` in `a733_twi_native.c`
+   should become one admission check plus the state-word load (section 2.4).
 6. The TWI packet engine (`TWI_DRV` registers, DMA request 47, one completion
    per transaction on INTID 235) replaces the byte spin when the measured CPU
    voltage-change rate exceeds 10 per second or the engine is qualified on the

@@ -11,7 +11,7 @@ The standalone scanout application (`apps/dsi-scanout`), which bound the PHY,
 video timing, display engine and selected panel commands, was deleted; the OS
 display service that replaces it comes in a separate stream. A display needs a
 fitted panel and independently qualified electrical and clock authority.
-[Controller API](../include/a733_dsi.h), [scanout](display-scanout.md).
+[Controller API](../include/a733_dsi.h).
 
 ## Register ownership follows the shared host and PHY reset
 

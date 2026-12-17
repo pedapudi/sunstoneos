@@ -9,7 +9,7 @@ most 1 MiB. Its linked native path and focused host models pass. Physical encodi
 JPEG numerical correctness, device burst confinement and memory visibility
 remain unqualified. Other dimensions, formats, qualities, repeated capture and
 broader H.264/H.265 encoding remain required hardware scope. A retained VGA
-IDR/P mode is implemented in the [native H.264 encoder](history/h264-encode-native-20261213.md).
+IDR/P mode is implemented in the native H.264 encoder.
 
 ## Encoder authority comes from the encoder resource
 

@@ -129,7 +129,7 @@ So `seconds` is twice 1,000 s: 2,000 s. The runner's `--run-seconds` adds the bo
 to it. The HFP connection's setup (up to 120 s) falls in the first half.
 
 Events that the access point or the DHCP server paces, the group-key rekey and the lease renewal, cannot set the
-length: their periods are set by the network (rekeys are typically hourly, [latent issues](../../docs/audit/latent-issues.md)),
+length: their periods are set by the network (rekeys are typically hourly, latent issues),
 and the record does not count them. They are tested by host checks, or by a run on a network configured with short
 periods.
 

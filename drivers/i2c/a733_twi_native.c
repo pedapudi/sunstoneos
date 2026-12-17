@@ -5,23 +5,12 @@
 #include "task.h"
 #include "a733_range.h"
 #include "a733_mmio.h"
-#ifndef SUNSTONE_CAMERA_MODEL
 #include "a733_task_context.h"
-#endif
 #define CCU UINT32_C(0x02002000)
 static struct a733_twi_native *instance;
-#ifdef SUNSTONE_CAMERA_MODEL
-extern int a733_camera_model_current(void *);
-extern uint32_t a733_camera_model_load(uintptr_t);
-extern void a733_camera_model_store(uintptr_t,uint32_t);
-#endif
 static int current(struct a733_twi_native *n)
 {
-#ifdef SUNSTONE_CAMERA_MODEL
-    return n && n->self==n && instance==n && a733_camera_model_current(n->config.task);
-#else
     return n && n->self==n && instance==n && a733_task_context_owner_el1((TaskHandle_t)n->config.task);
-#endif
 }
 static int now(void *v,uint64_t *out)
 {
@@ -94,19 +83,11 @@ static int address(const struct a733_twi_native *n,uintptr_t a,unsigned writing)
 }
 static uint32_t load(uintptr_t a)
 {
-#ifdef SUNSTONE_CAMERA_MODEL
-    return a733_camera_model_load(a);
-#else
     return a733_mmio_read32_dsb_sy_both(a);
-#endif
 }
 static void store(uintptr_t a,uint32_t v)
 {
-#ifdef SUNSTONE_CAMERA_MODEL
-    a733_camera_model_store(a,v);
-#else
     a733_mmio_write32_dsb_sy_both(a,v);
-#endif
 }
 static int read32(void *v,uintptr_t a,uint32_t *out)
 {

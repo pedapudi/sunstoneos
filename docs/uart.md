@@ -206,7 +206,7 @@ exclude the first 32 interrupt IDs.
 [Radio wiring](radio.md) assigns UART1 TX/RX to PG6/PG7 and RTS/CTS to PG8/PG9.
 The module firmware defaults to 1,500,000 baud with automatic flow control.
 The OS Bluetooth controller service (`apps/os/bluetooth.c`; earlier the
-[standalone Bluetooth image](history/bluetooth-native-20261213.md)) integrates SDIO
+standalone Bluetooth image) integrates SDIO
 firmware bootstrap, reset/wake signaling, this UART binding, H4 packet framing,
 HCI commands, pairing and headset audio. Its software evidence is separate from
 the UART controller checks. Physical Bluetooth operation remains unqualified.

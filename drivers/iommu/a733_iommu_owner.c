@@ -8,10 +8,6 @@
 #include "dma_address_width.h"
 #include <string.h>
 
-/* One IOMMU programmer per image: drivers/iommu/a733_iommu.c defines the same symbol, so an image that links both
- * fails to link. */
-const char a733_iommu_programmer[] = "a733_iommu_owner";
-
 #define PAGE 4096u
 #define WINDOW (UINT64_C(1) << 22)
 #define DIRECTORY_WORDS 4096u
@@ -114,7 +110,7 @@ static uint32_t leaf(uint64_t pa, unsigned access)
 }
 static int real(uint16_t masters) { return masters && !(masters & ~A733_IOMMU_REAL_MASTERS); }
 /* The master's micro set: IDs 0..3 at bank 0 local 0..3, IDs 6..11 at bank 1 local 0..5, 0x200 bytes each from
- * 0x400 in their bank (sunxi-iommu-v2.c IOMMU_MIC_*; drivers/iommu/a733_iommu.c lists the same offsets). */
+ * 0x400 in their bank (sunxi-iommu-v2.c IOMMU_MIC_*; checks/a733-iommu-owner.c lists the same offsets). */
 static uint32_t micro(unsigned id) { return id < 4 ? 0x400u + id * 0x200u : BANK + 0x400u + (id - 6) * 0x200u; }
 
 /* The CPU alias of each second-level table, beside the directory (sunxi-iommu-pgtable.c keeps the same pairing). */

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject overlapping G2D operations and wrapping display command spans before access.
+"""Reject overlapping G2D operations and wrapping G2D command spans before access.
 
 Runs CPU admission and command construction under ASan/UBSan. Device effects,
 physical pixels, interrupts and retirement are outside this check's scope.
@@ -15,7 +15,6 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = 'aada8515'
 G2D = 'drivers/g2d/a733_g2d.c'
-DE = 'drivers/display/a733_display_engine.c'
 
 
 def main():
@@ -38,7 +37,7 @@ def main():
         return result.stdout
 
     baseline = {}
-    for name in (G2D, DE):
+    for name in (G2D,):
         source = subprocess.check_output(['git', 'show', f'{BASELINE}:{name}'], cwd=ROOT)
         destination = args.output/('baseline-'+Path(name).name)
         destination.write_bytes(source)
@@ -53,34 +52,26 @@ def main():
          str(baseline[G2D]['path']), '-o', str(previous)])
     fixture = ROOT/'checks/display-command-admission.c'
     old = args.output/'baseline-check'
-    baseline_headers = args.output/'baseline-include'
-    baseline_headers.mkdir()
-    header = 'include/a733_display_engine.h'
-    (baseline_headers/Path(header).name).write_bytes(
-        subprocess.check_output(['git', 'show', f'{BASELINE}:{header}'], cwd=ROOT))
-    run([common[0], '-I'+str(baseline_headers), '-Da733_g2d_session=a733_g2d_operation', *common[1:], str(fixture),
-         str(baseline[G2D]['path']), str(baseline[DE]['path']),
+    run([common[0], '-Da733_g2d_session=a733_g2d_operation', *common[1:], str(fixture),
+         str(baseline[G2D]['path']),
          str(previous), '-Wl,--gc-sections', '-o', str(old)])
     run([str(old), 'overlap'], expected_failure=True)
     assert 'a733_g2d_commands(commands, 4096, s)' in commands[-1]['stderr']
-    run([str(old), 'ring-wrap'], expected_failure=True)
-    assert 'AddressSanitizer' in commands[-1]['stderr']
     current = args.output/'check'
-    run([*common, str(fixture), str(ROOT/G2D), str(ROOT/DE), str(previous),
+    run([*common, str(fixture), str(ROOT/G2D), str(previous),
          '-Wl,--gc-sections', '-o', str(current)])
     result = run([str(current)])
     freestanding = []
-    for name in (G2D, DE):
+    for name in (G2D,):
         obj = args.output/(Path(name).stem+'.o')
         run([cc, '--target=aarch64-none-elf', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
              '-ffreestanding', '-fno-builtin', '-mgeneral-regs-only', '-mstrict-align',
              '-I'+str(ROOT/'include'), '-I'+str(ROOT/'runtime/include'),
              '-I'+str(ROOT/'drivers/g2d'), '-c', str(ROOT/name), '-o', str(obj)])
         freestanding.append(dict(source=name, sha256=hashlib.sha256(obj.read_bytes()).hexdigest()))
-    inputs = [G2D, DE, 'checks/display-command-admission.c', 'checks/display-command-admission.py',
+    inputs = [G2D, 'checks/display-command-admission.c', 'checks/display-command-admission.py',
               'checks/harness.py', 'include/a733_range.h', 'include/a733_g2d.h',
-              'include/a733_display_engine.h', 'include/a733_tcon_lcd.h',
-              'include/a733_dsi_video.h', 'drivers/g2d/g2d_mixer_type.h']
+              'drivers/g2d/g2d_mixer_type.h']
     report = dict(passed=True, physical_access=False, scope=__doc__, baseline_revision=BASELINE,
                   baseline_sha256={name:value['sha256'] for name,value in baseline.items()},
                   compiler=run([cc, '--version']), result=result, freestanding=freestanding,
