@@ -10,11 +10,12 @@ import hashlib
 from functools import lru_cache
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
-from unicorn import UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE, UC_HOOK_INTR
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_PSTATE
 from harness import Image, machine, save, map_segments
 
 SCRATCH = 0x50000000
+STEP_US = 50    # what one step of the worker costs in the case with CPU work
 
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 # The worker takes the queue's transport lock, whose code is there.
@@ -53,7 +54,8 @@ def run(image_path, case):
     u = machine()
     map_segments(u, image.segments, extra=((SCRATCH, 0x40000),))
     service, queue, task = SCRATCH + 0x1000, SCRATCH + 0x10000, SCRATCH + 0x24000
-    state = {'now': 100, 'wakes': 0, 'waits': [], 'blocked': False, 'index': None, 'samples': 0, 'locks': 0}
+    state = {'now': 100, 'wakes': 0, 'waits': [], 'blocked': False, 'index': None, 'samples': 0, 'locks': 0,
+             'bursts': [], 'runs': [], 'last': 100, 'began': 100, 'yields': 0}
     measured_idle = case in ('idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow')
 
     def put(address, value, width=8):
@@ -192,6 +194,9 @@ def run(image_path, case):
         if name == 'os_space_lock_count':
             state['locks'] += 1 if args[0] & 0xffffffff == 1 else -1
             ret()
+        elif name == 'step' and case == 'cpu-work':
+            state['now'] += STEP_US
+            ret(1)
         elif name in ('vTaskEnterCritical', 'vTaskExitCritical', 'step'):
             ret()
         elif name == 'mask':
@@ -221,6 +226,11 @@ def run(image_path, case):
         elif name == 'xTaskGenericNotify':
             state['notified'] += 1
             ret(1)
+        elif name == 'xQueueReceive' and case == 'cpu-work':
+            # The worker looks for a request after each burst, before it yields or blocks, and again after it blocked.
+            state['bursts'].append(state['now'] - state['last'])
+            state['last'] = state['now']
+            ret()
         elif name == 'xQueueReceive':
             wait = args[2]
             if wait:
@@ -272,7 +282,14 @@ def run(image_path, case):
             if name == 'sunstone_deadline_task_wait_until':
                 assert args[1] == 2, ('GPU wait used a different index from its producer', args)
             assert not get(field(fast, 'pvr_compute_fast', 'locked'), 4), 'owner slept while the transport lock remained held'
-            if lifecycle_case:
+            if case == 'cpu-work':
+                state['runs'].append((state['began'], state['now'], args[0]))
+                state['now'] = state['last'] = state['began'] = args[0]
+                if len(state['runs']) == 3:
+                    uc.emu_stop()
+                else:
+                    ret(1)
+            elif lifecycle_case:
                 assert args[0] == 150, ('mature retry did not release the CPU', state)
                 uc.emu_stop()
             elif direct_case:
@@ -299,7 +316,12 @@ def run(image_path, case):
         else:
             raise AssertionError(name)
 
+    def supervisor_call(uc, number, unused):
+        assert case == 'cpu-work', (case, 'exception', number)
+        state['yields'] += 1
+
     u.hook_add(UC_HOOK_CODE, hook)
+    u.hook_add(UC_HOOK_INTR, supervisor_call)
     u.reg_write(UC_ARM64_REG_PSTATE, 4)
     u.reg_write(UC_ARM64_REG_SP, SCRATCH + 0x3f000)
     u.reg_write(UC_ARM64_REG_LR, SCRATCH)
@@ -371,6 +393,13 @@ def run(image_path, case):
         assert state['samples'] == (1 if case == 'worker-start-wait' else 0), state
     elif case == 'job-deadline':
         assert state['waits'] == [12345], state
+    elif case == 'cpu-work':
+        # While the device always has CPU work left, a burst ends within PVR_GPU_SERVICE_BURST_US and a step, and after
+        # PVR_GPU_SERVICE_CPU_RUN_US of bursts the worker blocks, so that a task of lower priority runs on its core.
+        assert len(state['runs']) == 3 and state['yields'] >= 3 * 4, (case, 'the worker never blocked', state)
+        for began, ended, until in state['runs']:
+            assert 1000 <= ended - began <= 1000 + 200 + STEP_US and until == ended + 1000, (case, state['runs'])
+        assert max(state['bursts']) <= 200 + STEP_US, (case, 'burst', state['bursts'])
     else:
         assert state['blocked'] and not state['waits'], (case, 'unsolicited idle wake', state)
     return {'case': case, **state}
@@ -385,7 +414,7 @@ def main():
     rows = [run(args.image, case) for case in ('idle', 'idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow', 'completed-job', 'job-deadline', 'owner-lock',
                                               'before-arm', 'during-arm', 'expiry', 'direct-during-arm', 'direct-expiry', 'subtick-close', 'close-performance-busy',
                                               'client-notify-phase', 'direct-wait-refused', 'close-wait-refused',
-                                              'worker-start-wait', 'lifecycle-retry-overhead', 'platform-retry-overhead')]
+                                              'worker-start-wait', 'lifecycle-retry-overhead', 'platform-retry-overhead', 'cpu-work')]
     baseline = None
     if args.baseline_image:
         try:
