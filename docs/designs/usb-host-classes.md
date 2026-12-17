@@ -37,8 +37,8 @@ FTDI status headers from every USB packet. TinyUSB has no video host
 class in the pinned source. UVC negotiation and payload handling therefore use
 the USB Video Class layouts and the Linux UVC driver as references.
 
-Storage and audio profiles keep their narrower descriptor admission. Images
-that select the broader class service admit complete configuration descriptors,
+The storage profile keeps its narrower descriptor admission. A device the generic
+classes can serve is admitted with its complete configuration descriptor,
 class controls and endpoints together; a parser alone does not make a device
 reachable through the native controller.
 

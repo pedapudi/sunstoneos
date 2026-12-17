@@ -8,9 +8,7 @@ static void init_dma(const char *which)
     mode="dma";struct device_memory_extent extent;
     unsigned segments=!strncmp(which,"event-segments",14);
     uint64_t physical=PHYS;
-#if SUNSTONE_USB_HOST_GENERIC
     if(segments)physical+=0xf000u-A733_USB_EVENT_OFFSET;
-#endif
     assert(device_memory_pool_init(&pool,(uintptr_t)dma,physical,sizeof(dma),&pool_record,1)&&device_memory_acquire(&pool,99,sizeof(dma),&lease,&extent));
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
     if(segments){
@@ -32,13 +30,11 @@ static void bulk_dma(const char *which)
         assert(a733_xhci_open(&x,1,0x81,2,64,now+1000000)&&a733_xhci_open(&x,1,2,2,64,now+1000000));
         UNTIL(x.devices[0].endpoints[1].configured&&x.devices[0].endpoints[2].configured);
     }else open_bulk(1);
-#if SUNSTONE_USB_HOST_GENERIC
     assert(a733_xhci_open_interrupt(&x,1,0x83,16,4,now+1000000));
     UNTIL(x.devices[0].endpoints[3].configured);
     assert(a733_xhci_open_interrupt(&x,1,0x84,16,4,now+1000000));
     UNTIL(x.devices[0].endpoints[4].configured);
     assert(x.devices[0].endpoints[4].bounce!=x.devices[0].endpoints[3].bounce);
-#endif
     uint8_t *pages[A733_XHCI_ISOCH_BUFFERS];uint64_t tokens[A733_XHCI_ISOCH_BUFFERS];unsigned cap;
     for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i){
         assert(a733_xhci_dma_acquire(&x,1,0x81,&pages[i],&cap,&tokens[i])==1&&cap==4096);
@@ -204,32 +200,106 @@ static void six_records(void)
             assert((uint8_t *)p->ring+4096<=(uint8_t *)x.extent.cpu+A733_XHCI_MEMORY_BYTES);
         }
         for(unsigned k=0;k<j;++k)assert(x.devices[k].input!=d->input&&x.devices[k].endpoints[0].ring!=d->endpoints[0].ring);
-        if(SUNSTONE_USB_HOST_GENERIC)assert(d->input+8192<=(uint8_t *)x.extent.cpu+A733_XHCI_DATA_OFFSET||
+        assert(d->input+8192<=(uint8_t *)x.extent.cpu+A733_XHCI_DATA_OFFSET||
             d->input>=(uint8_t *)x.extent.cpu+A733_XHCI_DATA_OFFSET+A733_XHCI_DATA_BYTES);
     }
     puts("PASS every enabled slot record has distinct pages; one hub binds seven children with distinct concurrent bulk endpoint pages");
 }
-static void legacy_iso(void)
+/* What the controller posts for an isochronous stream that misses service or runs dry (xHCI 1.2 section 4.10.3), and what the
+ * core accepts of it. These cases hold the behaviour that the USB audio capture cases once showed through the class: the core's
+ * handling is the same for every isochronous consumer (the camera, here). */
+static uint64_t iso_td(unsigned k){return x.isoch.td[(x.isoch.head+k)%x.isoch.depth].trb;}
+static void iso_event(unsigned k,unsigned code,unsigned residual){event(32,k==~0u?0:iso_td(k),code,residual,x.devices[0].endpoints[x.isoch.endpoint].number,x.devices[0].slot);}
+static void iso_open(unsigned depth)
 {
-    assert(!SUNSTONE_USB_HOST_GENERIC&&A733_XHCI_MEMORY_BYTES==131072);
-    assert(a733_xhci_open_isoch(&x,1,0x81,128,1,now+1000000));
-    struct a733_xhci_endpoint *e=&x.devices[0].endpoints[1];UNTIL(e->configured);
-    assert(a733_xhci_isoch_start(&x,1,0x81));
-    for(unsigned k=0;k<40;++k){
-        UNTIL(x.isoch.count>x.isoch.done);
-        unsigned i=(x.isoch.head+x.isoch.done)%x.isoch.depth;
-        const struct a733_xhci_trb *t=&e->ring[(x.isoch.td[i].trb-e->ring_pa)/16];
-        uint8_t *destination=cpu((uint64_t)t->parameter_lo|((uint64_t)t->parameter_hi<<32));
-        assert(destination>=e->bounce&&destination+128<=e->bounce+4096);
-        memset(destination,(uint8_t)k,128);event(32,x.isoch.td[i].trb,13,28,e->number,x.devices[0].slot);
-        UNTIL(x.isoch.done);
-        uint8_t output[128],*direct;const uint8_t *view;unsigned bytes;uint64_t token;
-        assert(a733_xhci_isoch_acquire(&x,1,0x81,&view,&bytes,&token)==-1);
-        assert(a733_xhci_dma_acquire(&x,1,0x81,&direct,&bytes,&token)==-1);
-        assert(a733_xhci_isoch_take(&x,1,0x81,output,sizeof(output),&bytes)==1&&bytes==100);
-        for(unsigned n=0;n<bytes;++n)assert(output[n]==(uint8_t)k);
+    assert(a733_xhci_open_isoch(&x,1,0x81,512,1,now+1000000));
+    struct a733_xhci_endpoint *e=&x.devices[0].endpoints[x.isoch.endpoint];UNTIL(e->configured);
+    assert(a733_xhci_isoch_start_depth(&x,1,0x81,depth));UNTIL(x.isoch.count==depth);
+}
+/* The next TD that carries data: its size, with every TD before it dropped. */
+static unsigned iso_take(void)
+{
+    const uint8_t *view;unsigned bytes;uint64_t token;
+    assert(a733_xhci_isoch_acquire(&x,1,0x81,&view,&bytes,&token)==1&&a733_xhci_isoch_release(&x,1,0x81,token));
+    return bytes;
+}
+static void iso_faults(const char *which)
+{
+    struct a733_xhci_endpoint *e;
+    if(!strcmp(which,"iso-missed")){
+        iso_open(16);
+        /* A Missed Service Error names the last missed TD: every TD up to it ends without data, and the next one has data. */
+        iso_event(2,23,0);UNTIL(x.isoch.done==3);
+        assert(x.isoch.dropped==3&&x.isoch.skip);
+        iso_event(3,1,0);UNTIL(x.isoch.done==4);
+        assert(!x.isoch.skip&&iso_take()==512&&x.isoch.dropped==3&&x.isoch.count==12);
+        /* One naming no TD says only that service was missed; the next event may then name a later TD, and the TDs before it end
+         * without data (the controller may skip TDs without any event). */
+        iso_event(~0u,23,0);UNTIL(x.isoch.skip);
+        assert(x.isoch.dropped==3&&x.isoch.done==0);
+        iso_event(2,1,0);UNTIL(x.isoch.done==3);
+        assert(!x.isoch.skip&&x.isoch.dropped==5&&iso_take()==512&&!x.failed);
+        puts("PASS isochronous Missed Service Errors, with and without a TD pointer, end the missed TDs without data and the stream continues");return;
     }
-    puts("PASS legacy128KiB geometry, copied ISO ring wrapping and borrowed API refusal");
+    if(!strcmp(which,"iso-skip-unexplained")){
+        iso_open(16);
+        /* An event naming a later TD with no missed service before it is not an explanation the core accepts. */
+        iso_event(3,1,0);for(unsigned k=0;k<1000&&!x.failed;++k)(void)step();
+        assert(x.failed&&memory()==DEVICE_MEMORY_RETAINED);
+        puts("PASS an isochronous completion that skips TDs without a missed service retains the session");return;
+    }
+    if(!strcmp(which,"iso-overrun")){
+        iso_open(16);
+        /* Every queued TD has completed and the controller found the ring empty: Ring Overrun names the enqueue position (or
+         * no TD), one overrun is counted, and the stream resumes with the next refill. */
+        for(unsigned k=0;k<16;++k){iso_event(k,1,0);}
+        UNTIL(x.isoch.done==16);
+        e=&x.devices[0].endpoints[x.isoch.endpoint];
+        event(32,e->ring_pa+16*e->index,15,0,e->number,x.devices[0].slot);UNTIL(x.isoch.overruns==1);
+        event(32,0,15,0,e->number,x.devices[0].slot);UNTIL(x.isoch.overruns==2);
+        for(unsigned k=0;k<16;++k)assert(iso_take()==512);
+        assert(!x.failed&&x.isoch.dropped==0);
+        for(unsigned k=0;k<200&&!x.isoch.count;++k){(void)step();(void)a733_xhci_isoch_top_up(&x);}
+        assert(x.isoch.count&&!x.failed);
+        puts("PASS an empty isochronous ring reports Ring Overrun at the enqueue position or with no pointer; the stream restarts at the next refill");return;
+    }
+    if(!strcmp(which,"iso-overrun-late")){
+        iso_open(16);
+        /* A refill that came late: the controller names the oldest queued TD, and the core rings the doorbell again. */
+        for(unsigned k=0;k<8;++k)iso_event(k,1,0);
+        UNTIL(x.isoch.done==8);
+        const unsigned bells=doorbells;
+        iso_event(8,15,0);UNTIL(x.isoch.overruns==1);
+        assert(doorbells==bells+1&&x.isoch.done==8&&!x.failed);
+        for(unsigned k=0;k<8;++k)assert(iso_take()==512);
+        puts("PASS a Ring Overrun naming the oldest queued TD counts one overrun and rings the endpoint again");return;
+    }
+    if(!strcmp(which,"iso-ring-full")){
+        iso_open(16);
+        /* Event Ring Full Error (completion code 21) on the endpoint is not a Ring Overrun. */
+        iso_event(0,21,0);for(unsigned k=0;k<1000&&!x.failed;++k)(void)step();
+        assert(x.failed&&!x.isoch.overruns&&memory()==DEVICE_MEMORY_RETAINED);
+        puts("PASS an Event Ring Full code on the isochronous endpoint is not taken for a Ring Overrun; the session is retained");return;
+    }
+    if(!strcmp(which,"iso-silent")){
+        iso_open(16);
+        /* No event for the stream: the bound runs from the last ring activity, and expiry retains the session. */
+        const uint64_t from=now;
+        for(unsigned k=0;k<5000&&!x.failed;++k)(void)step();
+        assert(x.failed&&now-from>=100000&&now-from<110000&&memory()==DEVICE_MEMORY_RETAINED);
+        puts("PASS an isochronous ring without events is retained 100 ms after its last activity");return;
+    }
+    if(!strcmp(which,"iso-late-poll")){
+        iso_open(16);
+        /* The owner is away for longer than the bound while the controller keeps posting: the poll takes the waiting events
+         * first, and the stream is not mistaken for a silent one. */
+        for(unsigned k=0;k<8;++k)iso_event(k,1,0);
+        now+=150000;
+        UNTIL(x.isoch.done==8);
+        assert(!x.failed);
+        for(unsigned k=0;k<8;++k)assert(iso_take()==512);
+        puts("PASS events waiting through an owner gap longer than the isochronous bound are taken before the bound is judged");return;
+    }
 }
 static void irq_dma(void)
 {
@@ -335,10 +405,11 @@ int main(int argc,char **argv)
     else if(!strcmp(argv[1],"port-event-race"))port_event_race();
     else if(!strcmp(argv[1],"address-reuse"))address_reuse();
     else if(!strcmp(argv[1],"irq-dma"))irq_dma();
-    else if(!strcmp(argv[1],"legacy-iso"))legacy_iso();
     else if(!strcmp(argv[1],"six-records"))six_records();
     else if(!strcmp(argv[1],"control-stall"))control_stall();
     else if(!strcmp(argv[1],"interrupt-out"))interrupt_out();
-    else if(!strncmp(argv[1],"iso",3))iso_dma(argv[1]);else bulk_dma(argv[1]);
+    else if(!strcmp(argv[1],"iso")||!strcmp(argv[1],"iso-detach")||!strcmp(argv[1],"iso-lost")||!strcmp(argv[1],"iso-memory"))iso_dma(argv[1]);
+    else if(!strncmp(argv[1],"iso-",4))iso_faults(argv[1]);
+    else bulk_dma(argv[1]);
     return 0;
 }

@@ -37,10 +37,6 @@ int a733_usb2_read_sector(struct a733_usb2_native *n,uint32_t lba,uint64_t deadl
 {assert(n==&board.host&&lba==7&&deadline==A733_USB2_NO_DEADLINE);++storage_submissions;return 1;}
 int a733_usb2_read_result(struct a733_usb2_native *n,uint8_t data[512])
 {assert(n==&board.host);if(!storage_complete)return 0;memset(data,0x5a,512);return 1;}
-int a733_usb2_hid_result(struct a733_usb2_native *n,struct a733_usb2_hid_report *report)
-{(void)n;(void)report;assert(0);return -1;}
-int a733_usb2_hid_receive(struct a733_usb2_native *n,uint64_t deadline)
-{(void)n;(void)deadline;assert(0);return 0;}
 /* Present only so the whole client links; the camera, serial and storage-driver paths
  * are not part of this check and must not run. */
 int os_usb_serial_native_start(struct sunstone_usb_transport *t){(void)t;assert(0);return 0;}
@@ -88,7 +84,7 @@ void os_service_await(enum os_service s){(void)s;assert(0);}
 void os_service_ready(enum os_service s){(void)s;assert(0);}
 void os_service_absent(enum os_service s){(void)s;assert(0);}
 void os_usb_service_init(const struct os_usb_service_ops *o,void *c){(void)o;(void)c;assert(0);}
-int a733_usb2_generic_enable(struct a733_usb2_native *n){(void)n;assert(0);return 0;}
+int a733_usb2_transport_init(struct a733_usb2_native *n){(void)n;assert(0);return 0;}
 void a733_usb2_set_input(struct a733_usb2_native *n,a733_usb2_input_emit f,void *c){(void)n;(void)f;(void)c;assert(0);}
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n){(void)n;assert(0);return NULL;}
 int board_live(void *p){(void)p;return 1;}

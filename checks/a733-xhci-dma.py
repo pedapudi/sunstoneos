@@ -8,18 +8,16 @@ import subprocess
 from harness import CLANG, SANITIZE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ['echo', 'detach', 'generation', 'iso', 'iso-detach', 'iso-lost', 'iso-memory', 'full-speed', 'control-stall', 'interrupt-out', 'six-records', 'irq-dma', 'address-reuse', 'event-segments', 'event-segments-align', 'port-event-lag', 'port-event-race']
+CASES = ['echo', 'detach', 'generation', 'iso', 'iso-detach', 'iso-lost', 'iso-memory', 'iso-missed', 'iso-skip-unexplained', 'iso-overrun', 'iso-overrun-late', 'iso-ring-full', 'iso-silent', 'iso-late-poll', 'full-speed', 'control-stall', 'interrupt-out', 'six-records', 'irq-dma', 'address-reuse', 'event-segments', 'event-segments-align', 'port-event-lag', 'port-event-race']
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--cases', nargs='+', choices=CASES+['legacy-iso'])
+    parser.add_argument('--cases', nargs='+', choices=CASES)
     parser.add_argument('--devices', type=int, help='device records; the arena grows to the largest the layout limit allows')
-    parser.add_argument('--profile', choices=['generic', 'legacy'], default='generic')
     args = parser.parse_args()
-    args.cases = args.cases or (CASES if args.profile == 'generic' else ['legacy-iso'])
-    assert all((case == 'legacy-iso') == (args.profile == 'legacy') for case in args.cases)
+    args.cases = args.cases or CASES
     out = args.output.resolve()
     out.mkdir(parents=True)
     units = [ROOT/'checks/a733-xhci-dma.c', ROOT/'drivers/usb/a733_xhci.c', ROOT/'runtime/device_memory_pool.c']
@@ -36,11 +34,11 @@ def main():
             raise SystemExit(f'{name} failed; see {out/(name+".log")}')
 
     run('build', [str(CLANG), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                  *SANITIZE, '-DSUNSTONE_USB_HOST_GENERIC='+str(int(args.profile == 'generic')),
+                  *SANITIZE,
                   *(['-DSUNSTONE_USB_HOST_DEVICES=%d' % args.devices, '-DA733_USB_MEMORY_END=0x43000000'] if args.devices else []), '-I'+str(ROOT/'include'), *map(str, units), '-o', str(binary)])
     for case in args.cases:
         run(case, [str(binary), case])
-    record = {'result': 'PASS', 'hardware_access': False, 'profile': args.profile, 'devices': args.devices, 'cases': args.cases, 'steps': steps,
+    record = {'result': 'PASS', 'hardware_access': False, 'devices': args.devices, 'cases': args.cases, 'steps': steps,
               'inputs': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
               'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
               'compiler': {'path': str(CLANG), 'sha256': hashlib.sha256(CLANG.resolve().read_bytes()).hexdigest(),

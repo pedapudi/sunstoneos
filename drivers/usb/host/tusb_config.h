@@ -24,31 +24,16 @@
 #define CFG_TUH_HID_EPIN_BUFSIZE 64
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 #define CFG_TUH_HID_SET_PROTOCOL_ON_ENUM 0
-/* The USB Audio Class host is linked only into images that also build the
- * pinned class/audio/audio_host.c and define SUNSTONE_USB_HOST_AUDIO=1. */
-#ifndef SUNSTONE_USB_HOST_AUDIO
-#define SUNSTONE_USB_HOST_AUDIO 0
-#endif
-/* The fixed host and the OS's generic host own every control producer.
- * Their requests carry completions so the owner never pumps another event
- * while dispatching one. Standalone generic and audio hosts keep sync calls. */
-#if !SUNSTONE_USB_HOST_AUDIO && defined(SUNSTONE_USB_OS_HOST)
+/* The OS's host owns every control producer. Its requests carry completions so the owner never pumps another event
+ * while dispatching one; only the standalone host fixture (usb-generic-host without --os-host) keeps sync calls. */
+#ifdef SUNSTONE_USB_OS_HOST
 #define SUNSTONE_USB_HOST_ASYNC_ONLY 1
 #else
 #define SUNSTONE_USB_HOST_ASYNC_ONLY 0
 #endif
-#if !SUNSTONE_USB_HOST_AUDIO
 #include "sunstone_stack_callbacks.h"
 #define USBH_STACK_BIND(slot, callback) SS_STACK_BIND(tinyusb_host.slot, callback)
 #define USBH_STACK_CALL(slot, callback) SS_STACK_CALL(tinyusb_host.slot, callback)
-#else
-#define USBH_STACK_BIND(slot, callback) (callback)
-#define USBH_STACK_CALL(slot, callback) (callback)
-#endif
-#define CFG_TUH_AUDIO SUNSTONE_USB_HOST_AUDIO
-#define CFG_TUH_AUDIO_PROTOCOLS TUH_AUDIO_PROTOCOL_UAC1
-#define CFG_TUH_AUDIO_EPIN_BUFSIZE 512
-#define CFG_TUH_AUDIO_STREAM_BUFSIZE 4096
 #define CFG_TUH_ENUMERATION_BUFSIZE 4096
 /* USB 2.0 section 11.23.2.1: seven fixed bytes and two bitmaps for
  * bNbrPorts (eight bits) plus the hub bit. */

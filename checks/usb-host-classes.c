@@ -1,13 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* USB2 host topology, hub power and audio capture against a ring-level model.
+/* USB2 host topology and hub power against a ring-level model.
  * The actual USB2 platform, xHCI core, TinyUSB adapter and pinned TinyUSB hub,
- * MSC, HID and audio classes run unchanged. The controller model reads the
+ * MSC and HID classes run unchanged. The controller model reads the
  * core's command and transfer rings and contexts from the DMA parent, resolves
  * each slot through its route string to a modeled USB device tree, and posts
  * events to the event ring the core programmed. No board or USB device is used. */
-#if SUNSTONE_USB_HOST_GENERIC
 #include "sunstone_usb_hid.h"
-#endif
 #include "a733_usb2_native.h"
 #include "tusb.h"
 #include <assert.h>
@@ -28,6 +26,10 @@ static struct a733_usb2_native n;
 static struct a733_typec role;
 static struct a733_twi bus;
 static _Alignas(4096) uint8_t dma[A733_XHCI_MEMORY_BYTES];
+/* The host's HID class is the generic one: a mounted keyboard's reports are decoded and emitted. */
+static unsigned generic_inputs,hid_attached,hid_detached,hid_address_seen;
+static void generic_input(void *context,const struct sunstone_hid_event *e)
+{(void)context;if(e->type==SUNSTONE_HID_KEY)++generic_inputs;else if(e->type==SUNSTONE_HID_ATTACH){++hid_attached;hid_address_seen=e->address;}else if(e->type==SUNSTONE_HID_DETACH)++hid_detached;}
 static uint32_t reg[0x8000/4];
 static const char *mode;
 static int has(const char *word){return strstr(mode,word)!=NULL;}
@@ -102,10 +104,9 @@ static uint8_t *cpu(uint64_t pa,size_t bytes)
 }
 
 /* ---- Modeled USB devices ---- */
-enum { HUB=1,MSC,HID,AUDIO };
+enum { HUB=1,MSC,HID };
 struct dev {
     unsigned kind,speed,present,port,bus_powered,self_reported,max_power,protocol,ports;
-    unsigned audio_hs,audio_big,audio_hid,audio_rate,audio_alt,audio_set_cur;
     struct dev *parent,*child[UINT8_MAX+1];
     unsigned status[UINT8_MAX+1],change[UINT8_MAX+1],configured,alternate[4],slot;
     uint8_t setup[8],data[512];unsigned data_len;
@@ -134,20 +135,6 @@ static void describe(struct dev *d)
     }else if(d->kind==HID){
         B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,sizeof(hid_report),0,
           7,5,0x81,3,8,0,10);
-    }else{
-        /* UAC1 microphone: Audio Control with input terminal, feature unit
-         * (master mute and volume) and USB-streaming output terminal; one
-         * streaming interface with a mono and a stereo alternate. */
-        const uint8_t interval=d->audio_hs?4:1,mono=d->audio_big?0x60:96,mono_hi=d->audio_big?2:0;
-        B(9,2,0,0,(uint8_t)(d->audio_hid?3:2),1,0,attributes,power);
-        B(9,4,0,0,0,1,1,0,0, 9,0x24,1,0,1,40,0,1,1, 12,0x24,2,1,1,2,0,2,0,0,0,0,
-          10,0x24,6,2,1,1,3,0,0,0, 9,0x24,3,3,1,1,0,2,0);
-        B(9,4,1,0,0,1,2,0,0);
-        B(9,4,1,1,1,1,2,0,0, 7,0x24,1,3,1,1,0, 14,0x24,2,1,1,2,16,2,0x80,0x3e,0,0x80,0xbb,0,
-          9,5,0x81,5,mono,mono_hi,interval,0,0, 7,0x25,1,1,0,0,0);
-        B(9,4,1,2,1,1,2,0,0, 7,0x24,1,3,1,1,0, 11,0x24,2,1,2,2,16,1,0x80,0xbb,0,
-          9,5,0x81,5,(uint8_t)(d->audio_big?0x60:192),mono_hi,interval,0,0, 7,0x25,1,1,0,0,0);
-        if(d->audio_hid)B(9,4,2,0,1,3,0,0,0,9,0x21,0x11,1,0,1,0x22,sizeof(hid_report),0,7,5,0x82,3,8,0,10);
     }
 #undef B
     put32(c+2,(get32(c+2)&~0xffffu)|at);d->config_len=at;
@@ -155,29 +142,18 @@ static void describe(struct dev *d)
 static struct dev *make(unsigned kind,unsigned speed,struct dev *parent,unsigned port)
 {
     assert(device_count<8);struct dev *d=&devices[device_count++];
-    *d=(struct dev){.kind=kind,.speed=speed,.parent=parent,.port=port,.present=1,.max_power=100,.protocol=1,.ports=4,.audio_alt=0};
+    *d=(struct dev){.kind=kind,.speed=speed,.parent=parent,.port=port,.present=1,.max_power=100,.protocol=1,.ports=4};
     if(parent){assert(!parent->child[port]);parent->child[port]=d;}
     return d;
 }
 static void finish_devices(void){for(unsigned i=0;i<device_count;++i)describe(&devices[i]);}
 
 /* ---- Controller model state ---- */
-struct ep { uint64_t deq,next;unsigned cycle,state,type,packet,esit,scheduled,kick,late; };
+struct ep { uint64_t deq;unsigned cycle,state,type,packet,kick; };
 static struct dev *slots[4];static struct ep eps[4][32];static unsigned slot_used;
 static uint64_t command_deq;static unsigned command_cycle,command_kick;
 static unsigned event_index,event_cycle=1,events_made;
 static unsigned disables[8],disable_count,root_enabled;
-static unsigned iso_missed_every,iso_services,iso_stalled,iso_frames_lost;
-/* Missed-service forms (xHCI 1.2 section 4.10.3.2): 0 one event per missed TD
- * at its own TRB; 1 three TDs missed and one event for the last of them, as
- * after an Event Ring full condition; 2 an event without a TRB pointer; 3 one
- * event, then two further TDs missed without events, as without CFC. */
-static unsigned iso_miss_kind,iso_silent,iso_tds_missed;
-/* The controller finds the ring empty just before the refill and posts Ring
- * Overrun only after the refill's doorbell, which it then ignores. */
-/* Overrun at the next interval: after the refill, without a TRB pointer, or
- * with the Event Ring Full code 21 in place of Ring Overrun 15. */
-static unsigned iso_late_overrun,iso_overrun_no_trb,iso_overrun_code=15;
 static uint8_t *event_ring(void){return cpu(get64(cpu(get64(&reg[0x1030/4]),16)),16*n.core.event_trbs);}
 static void event(unsigned type,uint64_t pointer,unsigned code,unsigned remaining,unsigned dci,unsigned slot)
 {
@@ -269,8 +245,7 @@ static void command(const uint8_t *t,uint64_t pointer)
                     FAIL("Configure Endpoint dci %u type %u packet %u interval %u cerr %u esit %u",i,type,packet,interval,cerr,esit);
                 memcpy(out+64*i,e,64);put32(out+64*i,(get32(out+64*i)&~7u)|1);
                 uint64_t ring=get64(e+8);
-                eps[slot][i]=(struct ep){.deq=ring&~UINT64_C(15),.cycle=ring&1,.state=1,.type=type,.packet=packet,
-                    .esit=type==5?125u<<interval:0};
+                eps[slot][i]=(struct ep){.deq=ring&~UINT64_C(15),.cycle=ring&1,.state=1,.type=type,.packet=packet};
             }
         }
     }else if(kind==14||kind==15){
@@ -281,7 +256,7 @@ static void command(const uint8_t *t,uint64_t pointer)
             /* Stop on a TD posts Stopped; with no TD, Stopped - Length Invalid. */
             const uint8_t *trb=cpu(e->deq,16);unsigned ready=(get32(trb+12)&1)==e->cycle;
             event(32,e->deq,ready?26:27,ready?get32(trb+8)&0x1ffff:0,dci,slot);
-            e->state=3;e->scheduled=0;
+            e->state=3;
         }
         put32(c,(get32(c)&~7u)|e->state);put64(c+8,e->deq|e->cycle);
     }else if(kind==10){
@@ -333,39 +308,19 @@ static int request(struct dev *d)
     else if(d->kind==HUB&&s[0]==0xa3&&s[1]==0){
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
     }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=has("invalid-lun")?16:has("many-luns")?15:0;}
-    else if(d->kind==AUDIO&&s[0]==0xa1&&s[1]>=0x82&&s[1]<=0x84){
-        /* Volume minimum -32 dB, maximum 0 dB, resolution 1 dB. */
-        const unsigned v=s[1]==0x82?0xe000:s[1]==0x83?0:0x100;
-        if(value!=0x0200||index!=0x0200||length!=2)return 0;
-        d->data_len=2;d->data[0]=(uint8_t)v;d->data[1]=(uint8_t)(v>>8);
-    }else if(s[0]&0x80)return 0;
+    else if(s[0]&0x80)return 0;
     return 1;
 }
 static void status_stage(struct dev *d)
 {
     const uint8_t *s=d->setup;unsigned value=le16(s+2),index=le16(s+4);
     if(s[0]==0&&s[1]==9)d->configured=value;
-    else if(s[0]==1&&s[1]==11){assert(index<4);d->alternate[index]=value;if(d->kind==AUDIO&&index==1)d->audio_alt=value;}
+    else if(s[0]==1&&s[1]==11){assert(index<4);d->alternate[index]=value;}
     else if(d->kind==HUB&&s[0]==0x23&&s[1]==3&&value==8)hub_port_power(d,index);
     else if(d->kind==HUB&&s[0]==0x23&&s[1]==3&&value==4){
         struct dev *c=d->child[index];
         if(c&&c->present&&(d->status[index]&1)){d->status[index]|=2|speed_bits(c);d->change[index]|=16;}
     }else if(d->kind==HUB&&s[0]==0x23&&s[1]==1&&value>=16&&value<=20)d->change[index]&=~(1u<<(value-16));
-    else if(d->kind==AUDIO&&s[0]==0x22&&s[1]==1){
-        assert(value==0x0100&&index==0x81&&d->data_len==3);
-        d->audio_rate=d->data[0]|(unsigned)d->data[1]<<8|(unsigned)d->data[2]<<16;++d->audio_set_cur;
-    }
-}
-/* One frame index per sample frame; the device keeps sampling whether or
- * not the host collects a packet. */
-static unsigned audio_packet(struct dev *d,uint8_t *p,uint64_t service_us)
-{
-    unsigned channels=d->audio_alt==2?2:1,rate=d->audio_alt==2?48000:d->audio_rate,frames=rate/1000;
-    uint64_t first=service_us/1000*frames;
-    for(unsigned f=0;f<frames;++f)for(unsigned c=0;c<channels;++c){
-        uint16_t v=(uint16_t)((first+f)^(c?0x5555u:0));p[(f*channels+c)*2]=(uint8_t)v;p[(f*channels+c)*2+1]=(uint8_t)(v>>8);
-    }
-    return frames*channels*2;
 }
 /* Move past the TD at the dequeue pointer and return its TRB address. */
 static uint64_t advance(struct ep *e)
@@ -386,6 +341,7 @@ static void complete(unsigned slot,unsigned dci,struct ep *e,const uint8_t *t,un
  * that waits for data. */
 static void service(unsigned slot,unsigned dci,uint64_t now)
 {
+    (void)now;
     struct ep *e=&eps[slot][dci];struct dev *d=slots[slot];
     if(!d||(e->state!=1&&e->state!=3))return;
     if(e->kick&&e->state==3)e->state=1;
@@ -393,20 +349,14 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
     for(unsigned guard=0;guard<32;++guard){
         const uint8_t *t=cpu(e->deq,16);uint32_t control=get32(t+12);
         if((control&1)!=e->cycle){
-            if(e->type==5&&e->scheduled&&now>=e->next){
-                /* Ring Overrun: the ring was empty at a service interval. */
-                if(iso_late_overrun)e->late=1;else event(32,iso_overrun_no_trb?0:e->deq,iso_overrun_code,0,dci,slot);
-                e->scheduled=0;
-            }
             break;
         }
         unsigned type=(control>>10)&63,length=get32(t+8)&0x1ffff;uint8_t *buffer=NULL;
         if(type==6){if(control&2)e->cycle^=1;e->deq=get64(t);continue;}
         if(type!=2&&type!=4&&length)buffer=cpu(get64(t),length);
         if(!reachable(d)){
-            /* Transaction error: isochronous rings continue, others halt. */
+            /* Transaction error: the ring halts. */
             complete(slot,dci,e,t,4,length);
-            if(e->type==5)continue;
             e->state=2;uint8_t *c=output(slot)+64*dci;put32(c,(get32(c)&~7u)|2);put64(c+8,e->deq|e->cycle);break;
         }
         if(dci==1){
@@ -442,26 +392,6 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
                 for(unsigned k=0;k<8;++k)buffer[k]=(uint8_t)(d->hid_sent*17+k+1);
                 ++d->hid_sent;complete(slot,dci,e,t,length>8?13:1,length-8);
             }
-        }else if(e->type==5){
-            if(iso_stalled)break;
-            if(!e->scheduled){e->scheduled=1;e->next=(now/1000+1)*1000;}
-            if(now<e->next)break;
-            uint64_t at=e->next;e->next+=e->esit;++iso_services;
-            if(iso_silent){
-                --iso_silent;++iso_tds_missed;uint64_t pointer=advance(e);
-                if(!iso_silent&&iso_miss_kind==1)event(32,pointer,23,length,dci,slot);
-                continue;
-            }
-            if(iso_missed_every&&iso_services%iso_missed_every==0){
-                iso_frames_lost+=(d->audio_alt==2?48000:d->audio_rate)/1000;++iso_tds_missed;
-                if(iso_miss_kind==0||iso_miss_kind==3)complete(slot,dci,e,t,23,length);
-                else advance(e);
-                if(iso_miss_kind==1||iso_miss_kind==3)iso_silent=2;
-                if(iso_miss_kind==2)event(32,0,23,length,dci,slot);
-                continue;
-            }
-            unsigned bytes=audio_packet(d,buffer,at);assert(bytes<=length);
-            complete(slot,dci,e,t,bytes<length?13:1,length-bytes);
         }else FAIL("endpoint type %u",e->type);
     }
     e->kick=0;
@@ -470,7 +400,7 @@ static void tick(void)
 {
     commands();
     for(unsigned s=1;s<4;++s)if(slot_used&BIT(s))for(unsigned i=1;i<32;++i)
-        if(eps[s][i].type&&(eps[s][i].kick||eps[s][i].type==7||(eps[s][i].type==5&&eps[s][i].scheduled)))service(s,i,m.now);
+        if(eps[s][i].type&&(eps[s][i].kick||eps[s][i].type==7))service(s,i,m.now);
 }
 
 /* ---- Registers ---- */
@@ -499,7 +429,7 @@ static int ww(void *v,uint32_t off,uint32_t value)
     if(off==0x2000){command_kick=1;return 1;}
     if(off>0x2000&&off<0x2010){
         unsigned slot=(off-0x2000)/4;assert(slot_used&BIT(slot)&&value&&value<32);struct ep *e=&eps[slot][value];
-        if(e->late){e->late=0;event(32,e->deq,15,0,value,slot);}else e->kick=1;
+        e->kick=1;
         return 1;
     }
     reg[off/4]=value;
@@ -525,7 +455,7 @@ static void start_core(void)
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
     n.core_started=1;assert(a733_xhci_init(&n.core,&ops,&n,&n.private_pool,n.memory,71,4000000));
-    assert(a733_usb2_host_bind(&n));n.stack_started=1;
+    assert(a733_usb2_host_bind(&n));n.stack_started=1;a733_usb2_set_input(&n,generic_input,NULL);
 }
 static int poll(void){m.now+=100;observe_role();tick();return a733_usb2_host_poll(&n);}
 static enum device_memory_state parent_state(void)
@@ -540,6 +470,12 @@ static void retained(void)
     for(unsigned i=0;i<60000&&!n.failed;++i)poll();
     if(!n.failed||!n.core.failed||parent_state()!=DEVICE_MEMORY_RETAINED)FAIL("session not retained");
 }
+/* A device the host cannot use ends only its own enumeration: the host stays up and the other devices go on (enumerating in
+ * a733_xhci_tinyusb.c). Poll long enough for any refusal the case holds to have happened. */
+static void given_up(void)
+{
+    for(unsigned i=0;i<60000;++i){if(n.failed)FAIL("the host failed");poll();}
+}
 static void attach_root(void){root->present=1;reg[0x440/4]|=BIT(17);port_event();}
 static void unplug_root(void){root->present=0;root_enabled=0;reg[0x440/4]|=BIT(17);port_event();}
 static void read_lun(unsigned lun)
@@ -551,13 +487,16 @@ static void read_lun(unsigned lun)
     for(unsigned k=0;k<512;++k)assert(sector[k]==(uint8_t)(k*17+3+lun));
 }
 static void read_sector(void){read_lun(0);}
+/* The class re-arms the interrupt endpoint itself, so the model grants a report, the endpoint carries it, and the host takes it
+ * and arms the next request without a failure. (What the decoder makes of a report is checked in usb-hid-ledger.) */
 static void hid_reports(struct dev *d,unsigned speed)
 {
+    assert(hid_attached==1&&a733_xhci_device_speed(&n.core,hid_address_seen)==speed);
     for(unsigned k=0;k<4;++k){
-        struct a733_usb2_hid_report r;++d->hid_reports;assert(a733_usb2_hid_receive(&n,m.now+2000000));
-        for(unsigned i=0;i<20000&&!n.hid.complete&&!n.failed;++i)poll();
-        if(n.failed||a733_usb2_hid_result(&n,&r)!=1)FAIL("report %u failed",k);
-        assert(r.bytes==8&&r.speed==speed&&r.data[0]==(uint8_t)(k*17+1));
+        ++d->hid_reports;
+        for(unsigned i=0;i<20000&&d->hid_sent<=k&&!n.failed;++i)poll();
+        for(unsigned i=0;i<100&&!n.failed;++i)poll();
+        if(n.failed||d->hid_sent!=k+1)FAIL("report %u not carried",k);
     }
 }
 /* The route string and TT fields the core published for each slot. */
@@ -578,56 +517,16 @@ static void replug_child(struct dev *h,unsigned port)
     if(h->status[port]&256){h->status[port]|=1;h->change[port]|=1;}
 }
 
-/* ---- Audio capture ---- */
-static const char *audio_block_output;
-static uint64_t frames_read,next_frame;static unsigned gaps,gap_frames,blocks;
-static int audio_collect(unsigned channels,unsigned ms)
-{
-    struct a733_usb2_audio_block b;uint64_t end=m.now+ms*1000ull;
-    while(m.now<end){
-        if(poll()<0)return 0;
-        int r=a733_usb2_audio_read(&n,&b);
-        if(r<0)return 0;
-        if(!r)continue;
-        assert(b.channels==channels&&b.sample_bytes==2&&b.frames&&b.frames*channels*2<=sizeof(b.data)&&b.sequence==++blocks);
-        if(blocks==1&&audio_block_output){
-            FILE *file=fopen(audio_block_output,"wb");assert(file);
-            assert(fwrite(&b,1,sizeof(b),file)==sizeof(b)&&!fclose(file));
-        }
-        for(unsigned f=0;f<b.frames;++f){
-            uint16_t v=(uint16_t)(b.data[f*channels*2]|b.data[f*channels*2+1]<<8);
-            if(channels==2){uint16_t w=(uint16_t)(b.data[f*4+2]|b.data[f*4+3]<<8);assert(w==(uint16_t)(v^0x5555));}
-            if(frames_read&&v!=(uint16_t)next_frame){++gaps;gap_frames+=(uint16_t)(v-(uint16_t)next_frame);}
-            next_frame=(uint16_t)(v+1);++frames_read;
-        }
-    }
-    return 1;
-}
-static void audio_contexts(const struct dev *d,unsigned packet,unsigned interval)
-{
-    const uint8_t *c=output(d->slot)+64*3; /* EP 0x81 is DCI 3. */
-    unsigned type=(get32(c+4)>>3)&7,cerr=(get32(c+4)>>1)&3;
-    if(type!=5||cerr||(get32(c+4)>>16)!=packet||((get32(c)>>16)&255)!=interval||(get32(c+16)>>16)!=packet)
-        FAIL("isochronous context type %u cerr %u packet %u interval %u",type,cerr,get32(c+4)>>16,(get32(c)>>16)&255);
-}
-
-#if SUNSTONE_USB_HOST_GENERIC
 /* No serial device in these cases. */
 void os_usb_serial_native_quiesce(uint8_t address){(void)address;}
 bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out){(void)n;(void)address;(void)in;(void)out;assert(0);return false;}
-static unsigned generic_inputs;
-static void generic_input(void *context,const struct sunstone_hid_event *e){(void)context;if(e->type==SUNSTONE_HID_KEY)++generic_inputs;}
-#endif
 int main(int argc,char **argv)
 {
     mode=argc>1?argv[1]:"nested-msc";
-    if(argc==3){assert(!strcmp(mode,"audio-16k"));audio_block_output=argv[2];}
     setup();
     n.hub_tiers=(has("nested")&&!has("refused"))||has("third-tier")?2:1;
     n.bus_powered_hubs=has("bus-")&&!has("bus-refused");
-    n.audio_capture=has("audio")&&!has("audio-disabled");
-#if SUNSTONE_USB_HOST_GENERIC
-    {
+    if(has("odd-")){
         /* The OS's host: a hub with a device the host cannot use on port 1 and a keyboard on port 3. Whatever is wrong
          * with the first, the host gives it up and the keyboard works, also when another device replaces the first. */
         root=make(HUB,3,NULL,0);root->self_reported=1;
@@ -637,7 +536,6 @@ int main(int argc,char **argv)
         else if(has("odd-class"))odd->config[14]=0x11;
         else if(has("odd-stall"))odd->config_len=0;
         else FAIL("unknown case");
-        assert(a733_usb2_generic_enable(&n));a733_usb2_set_input(&n,generic_input,NULL);
         start_core();attach_root();
         keyboard->hid_reports=3; /* The first holds usage 3, an error code, and no key. */
         for(unsigned i=0;i<200000&&!generic_inputs&&!n.failed;++i)poll();
@@ -651,7 +549,6 @@ int main(int argc,char **argv)
         puts("PASS a device the host cannot use leaves the keyboard beside it working, and its port too");
         return 0;
     }
-#endif
     if(has("wide-hub")){
         root=make(HUB,3,NULL,0);root->self_reported=1;root->ports=16;
         struct dev *leaf=make(HID,2,root,16);
@@ -671,18 +568,22 @@ int main(int argc,char **argv)
         else make(MSC,3,tier,3);
         finish_devices();start_core();attach_root();
         if(has("third-tier")||has("nested-refused")){
-            retained();
-            /* The refused hub never receives SET_CONFIGURATION. */
+            given_up();
+            /* The refused hub never receives SET_CONFIGURATION, and nothing below it receives a slot. */
             if(has("refused")?tier->configured:!tier->configured||tier->child[3]->configured)FAIL("refused at the wrong stage");
-            if(!n.core.devices[1].slot||!!n.core.devices[1].hub_configured==!!has("refused")||!!n.core.devices[2].slot!=has("third-tier"))
-                FAIL("refusal after the wrong slot");
-            puts("PASS a hub below the admitted tiers is refused before its child receives a slot; the session is retained");return 0;
+            if(has("third-tier")&&(!n.core.devices[1].slot||!n.core.devices[1].hub_configured))FAIL("the admitted tier is not in service");
+            if(tier->child[3]->slot&&!has("third-tier"))FAIL("a device below the refused hub has a slot");
+            puts("PASS a hub below the admitted tiers is given up before its child receives a slot; the host keeps running");return 0;
         }
         struct dev *leaf=tier->child[3];
         if(has("invalid-lun")){
-            retained();
-            assert(!leaf->cbw[0]&&!n.msc_mounted);
-            puts("PASS GET MAX LUN above the BOT limit is rejected before SCSI commands");
+            /* The host no longer stops for it (a device it cannot use ends only its own enumeration), and the protection stays:
+             * no SCSI command reaches the device and nothing mounts. The MSC class returns without completing its
+             * configuration when GET MAX LUN is declined (superspeed.py, the BOT 1.0 section 3.2 check), so TinyUSB does not
+             * close the device: it stays half-enumerated until it is unplugged. */
+            for(unsigned i=0;i<60000&&!n.failed;++i)poll();
+            if(n.failed||leaf->cbw[0]||n.msc_mounted||n.mounted||leaf->configured!=1)FAIL("failed %u cbw %u msc %u mounted %u configured %u",n.failed,leaf->cbw[0],n.msc_mounted,n.mounted,leaf->configured);
+            puts("PASS GET MAX LUN above the BOT limit is rejected before SCSI commands; nothing mounts and the host keeps running");
             return 0;
         }
         until_mounted();
@@ -734,7 +635,14 @@ int main(int argc,char **argv)
             n.hub_tiers=2;struct dev *h=make(HUB,3,root,1);h->bus_powered=1;h->max_power=50;leaf=make(HID,1,h,2);
         }else{leaf=make(HID,1,root,1);leaf->max_power=has("leaf-power")?200:100;}
         finish_devices();start_core();attach_root();
-        if(has("refused")||has("budget")||has("leaf-power")||has("status-mismatch")||has("bus-bus-tier")||has("heavy")){
+        if(has("leaf-power")){
+            /* The leaf alone draws more than the hub's port supplies: it is a device the host cannot use. */
+            given_up();
+            struct dev *h=root;unsigned powered=0;for(unsigned p=1;p<8;++p)powered|=h->status[p]&256;
+            if(!powered||leaf->configured)FAIL("refused at the wrong stage");
+            puts("PASS a leaf drawing more than its port supplies is given up before its configuration; the host keeps running");return 0;
+        }
+        if(has("refused")||has("budget")||has("status-mismatch")||has("bus-bus-tier")||has("heavy")){
             retained();
             /* Where each rule applies: hub configuration descriptor, device
              * status, hub descriptor (no port powered) or leaf configuration. */
@@ -742,101 +650,12 @@ int main(int argc,char **argv)
             unsigned at_config=has("refused")||has("heavy"),at_status=has("status-mismatch"),at_ports=has("budget")||has("bus-bus-tier");
             unsigned powered=0;for(unsigned p=1;p<8;++p)powered|=h->status[p]&256;
             if((at_config&&h->configured)||((at_status||at_ports)&&(!h->configured||powered))||
-               (has("leaf-power")&&(!powered||!leaf->slot||leaf->configured))||(h!=root&&!root->configured))FAIL("refused at the wrong stage");
+               (h!=root&&!root->configured))FAIL("refused at the wrong stage");
             printf("PASS %s is refused before the leaf receives a configuration; the session is retained\n",mode);return 0;
         }
         until_mounted();
         if(has("bus-self-tier")){read_sector();puts("PASS a self-powered hub below a bus-powered hub supplies a 500 mA storage leaf");return 0;}
         hid_reports(leaf,1);puts("PASS bus-powered hub within its 500 mA budget serves a 100 mA full-speed keyboard");return 0;
-    }
-    if(has("audio")){
-        struct dev *mic;
-        if(has("hub")){root=make(HUB,3,NULL,0);root->self_reported=1;mic=make(AUDIO,1,root,4);}
-        else root=mic=make(AUDIO,has("audio-hs")?3:1,NULL,0);
-        mic->audio_hs=has("audio-hs");mic->audio_big=has("large");mic->audio_hid=has("hid-interface");
-        iso_missed_every=has("missed")?10:0;
-        iso_miss_kind=has("batch")?1:has("null")?2:has("silent")?3:0;iso_late_overrun=has("refill");
-        iso_overrun_no_trb=has("no-trb");if(has("ring-full"))iso_overrun_code=21;
-        finish_devices();start_core();attach_root();
-        if(has("disabled")||has("large")||has("hid-interface")){
-            retained();if(mic->configured||!mic->slot)FAIL("refused at the wrong stage");
-            printf("PASS %s refuses the audio configuration before SET_CONFIGURATION\n",mode);return 0;
-        }
-        until_mounted();
-        assert(a733_usb2_device_kind(&n)==A733_USB2_DEVICE_AUDIO&&mic->configured==1);
-        assert(!a733_usb2_audio_start(&n,44100,1,m.now+1000000)&&!n.failed);
-        unsigned stereo=has("stereo"),rate=has("16k")?16000:48000,channels=stereo?2:1;
-        if(!a733_usb2_audio_start(&n,rate,channels,m.now+1000000))FAIL("start refused");
-        for(unsigned i=0;i<20000&&!n.audio.started&&!n.failed;++i)poll();
-        if(!n.audio.started||n.failed)FAIL("start incomplete");
-        assert(mic->audio_alt==(stereo?2u:1u)&&mic->audio_set_cur==1&&(stereo||mic->audio_rate==rate));
-        audio_contexts(mic,stereo?192:96,has("audio-hs")?3:3);
-        if(has("stall")){
-            iso_stalled=1;struct a733_usb2_audio_block b;uint64_t at=m.now;
-            for(unsigned i=0;i<20000&&!n.failed;++i){poll();(void)a733_usb2_audio_read(&n,&b);}
-            if(!n.failed||m.now-at<98000||m.now-at>110000||parent_state()!=DEVICE_MEMORY_RETAINED)
-                FAIL("stall retained after %llu us",(unsigned long long)(m.now-at));
-            memset(&b,0x5a,sizeof(b));assert(a733_usb2_audio_read(&n,&b)<0&&b.data[0]==0x5a);
-            puts("PASS an isochronous ring without events is retained 100 ms after its last activity, before any further copy");return 0;
-        }
-        if(!audio_collect(channels,300))FAIL("capture failed");
-        struct a733_usb2_audio_block last;
-        if(has("overrun")||has("late-poll")){
-            /* The owner stops for 30 ms, or for 150 ms, longer than the
-             * isochronous bound: eight TDs complete, then the ring is empty.
-             * Their events wait in the event ring until the owner polls. */
-            for(unsigned i=0;i<(has("late-poll")?1500u:300u);++i){m.now+=100;tick();}
-            if(has("ring-full")){
-                struct a733_usb2_audio_block b;
-                for(unsigned i=0;i<20000&&!n.failed;++i){poll();(void)a733_usb2_audio_read(&n,&b);}
-                if(!n.failed||n.core.isoch.overruns||parent_state()!=DEVICE_MEMORY_RETAINED)FAIL("code 21 not retained");
-                puts("PASS an Event Ring Full code on the isochronous endpoint is not taken for a Ring Overrun; the session is retained");return 0;
-            }
-            if(!audio_collect(channels,200))FAIL("capture after overrun failed");
-            if(n.failed||n.core.isoch.overruns!=1||!gaps||n.core.isoch.dropped)
-                FAIL("failed %u overruns %u gaps %u dropped %u",n.failed,n.core.isoch.overruns,gaps,n.core.isoch.dropped);
-            if(has("late-poll"))
-                printf("PASS a 150 ms owner gap consumes the waiting ring events first; one overrun and a %u-frame gap, the stream continues\n",gap_frames);
-            else if(has("no-trb"))
-                printf("PASS an overrun without a TRB pointer after every queued TD completed; the stream restarts with a %u-frame gap\n",gap_frames);
-            else if(has("refill"))
-                printf("PASS an overrun posted after the refill names the first new TD; the core rings again and the stream continues after a %u-frame gap\n",gap_frames);
-            else printf("PASS an empty isochronous ring reports one overrun; the stream restarts at the next TD with a %u-frame gap\n",gap_frames);
-            return 0;
-        }
-        if(has("missed")&&iso_miss_kind){
-            /* Missed TDs at the end may not be retired yet: up to three TDs
-             * wait for a later event. Every gap the reader sees was counted. */
-            unsigned per=rate/1000,dropped=n.core.isoch.dropped;
-            if(n.failed||!gaps||n.core.isoch.overruns||gap_frames%per||gap_frames/per>dropped||dropped>iso_tds_missed||iso_tds_missed-dropped>3)
-                FAIL("dropped %u missed %u gaps %u gap frames %u",dropped,iso_tds_missed,gaps,gap_frames);
-            printf("PASS %u of %u missed service intervals (%s) retired without data in %u gaps; the stream continues\n",dropped,iso_tds_missed,
-                iso_miss_kind==1?"one event for three TDs":iso_miss_kind==2?"events without a TRB pointer":"two TDs skipped without events",gaps);
-            return 0;
-        }
-        if(has("missed")){
-            /* The last missed interval may follow the last read. */
-            unsigned per=rate/1000;
-            if(!n.core.isoch.dropped||n.core.isoch.overruns||gaps+1<n.core.isoch.dropped||gaps>n.core.isoch.dropped||gap_frames!=gaps*per)
-                FAIL("dropped %u gaps %u gap frames %u lost %u",n.core.isoch.dropped,gaps,gap_frames,iso_frames_lost);
-            printf("PASS %u missed service intervals are counted and appear as %u-frame gaps; the stream continues\n",n.core.isoch.dropped,gap_frames);return 0;
-        }
-        if(gaps||n.core.isoch.dropped||n.core.isoch.overruns||frames_read<(rate/1000)*250)FAIL("gaps %u dropped %u overruns %u frames %llu",gaps,n.core.isoch.dropped,n.core.isoch.overruns,(unsigned long long)frames_read);
-        if(has("unplug")){
-            unplug_root();
-            for(unsigned i=0;i<30000&&(n.core.announced||n.core.detaching);++i)assert(poll()>=0);
-            assert(removals==1&&!remove_result&&!n.failed&&disable_count==1&&parent_state()==DEVICE_MEMORY_DEVICE);
-            assert(a733_usb2_audio_read(&n,&last)<0&&a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE);
-            mic->audio_alt=0;mic->configured=0;mic->audio_set_cur=0;frames_read=0;gaps=0;blocks=0;
-            attach_root();until_mounted();
-            assert(a733_usb2_audio_start(&n,rate,channels,m.now+1000000));
-            for(unsigned i=0;i<20000&&!n.audio.started&&!n.failed;++i)poll();
-            if(!audio_collect(channels,100)||gaps)FAIL("capture after replug failed");
-            puts("PASS a root disconnect stops the isochronous ring and disables the slot; the replugged microphone streams again");return 0;
-        }
-        printf("PASS UAC1 %s capture at %u Hz, %u channel(s): %llu contiguous frames, no dropped or overrun intervals\n",
-            has("audio-hs")?"high-speed":has("hub")?"full-speed (behind a hub TT)":"full-speed",rate,channels,(unsigned long long)frames_read);
-        return 0;
     }
     FAIL("unknown case %s",mode);
 }

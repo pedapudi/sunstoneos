@@ -12,9 +12,8 @@
 /* Hub tiers below the root port: USB 2.0 section 4.1.1 allows five hubs in
  * series, and the xHCI route string (section 6.2.2) holds five port nibbles. */
 #define A733_XHCI_HUB_TIERS 5u
-#define A733_XHCI_DMA_BUFFERS 1u /* Legacy bounce page per endpoint. */
 #include "a733_usb_memory.h"
-/* Build parameters of the generic host. The arena header
+/* Build parameters of the host. The arena header
  * (a733_usb_memory.h) sizes the parent lease from SUNSTONE_USB_HOST_DEVICES (at
  * most 127, the addresses of a USB bus; init also honours the controller's
  * MaxSlots) and SUNSTONE_USB_HOST_ENDPOINTS (EP0 included, at most 31). Each
@@ -115,7 +114,7 @@ struct a733_xhci_isoch {
     struct a733_xhci_isoch_td *td;
     uint64_t token[A733_XHCI_ISOCH_BUFFERS];
     unsigned held[A733_XHCI_ISOCH_BUFFERS],owner[A733_XHCI_ISOCH_BUFFERS],references[A733_XHCI_ISOCH_BUFFERS];
-    /* Generic profile: the free buffers are those on free_list and every index from fresh up (a733_xhci.c
+    /* The free buffers are those on free_list and every index from fresh up (a733_xhci.c
      * buffer_take, buffer_give), so all-zero state is an empty pool with every buffer free. */
     uint16_t free_list[A733_XHCI_ISOCH_BUFFERS];
     unsigned free_count,fresh;
@@ -156,7 +155,7 @@ struct a733_xhci {
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
     unsigned event_trbs,event_segments,erst_max;
     unsigned command_index,command_cycle,event_index,event_cycle,command_kind,command_device,default_device;
-    unsigned port_reset,connected,extra_endpoint_owner,require_ss,usb3_port,usb3_slot_type,usb3_seen;
+    unsigned port_reset,connected,require_ss,usb3_port,usb3_slot_type,usb3_seen;
     unsigned root_u1,root_u2,usb2_companion_port,companion_root;
     unsigned slot_type,publication,notifying,port_power_control;
     unsigned irq_mode,irq_service,irq_events,irq_asserted;
@@ -247,12 +246,6 @@ int a733_xhci_open_isoch(struct a733_xhci *,unsigned address,unsigned endpoint,
  * endpoint. An explicit depth must fit the endpoint ring and data backing. */
 int a733_xhci_isoch_start_depth(struct a733_xhci *,unsigned address,unsigned endpoint,unsigned depth);
 int a733_xhci_isoch_start(struct a733_xhci *,unsigned address,unsigned endpoint);
-/* Copy the oldest completed packet into caller storage and free its entry;
- * the next poll queues a replacement TD. Entries that carried no data are
- * skipped and counted. Returns1 with *bytes set, 0 when none completed,
- * -1 on refusal. No DMA address reaches the caller. */
-int a733_xhci_isoch_take(struct a733_xhci *,unsigned address,unsigned endpoint,
-    uint8_t *out,unsigned capacity,unsigned *bytes);
 /* Owner-task leases of retained coherent NC pages. Acquire returns 1, 0 when
  * full and -1 on refusal. Submit with transfer using exactly the acquired
  * pointer. A completion notice returns its page to the caller; another page

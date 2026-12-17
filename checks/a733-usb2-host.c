@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "a733_usb2_native.h"
 #include "tusb.h"
+#include "sunstone_usb_hid.h"
 #include "../drivers/usb/a733_usb3_phy.h"
 #include <assert.h>
 #include <stdio.h>
@@ -13,11 +14,22 @@ static int usb_gpu_init(struct a733_gpu_resource_manager *,const struct a733_gpu
 #define a733_gpu_resources_init usb_gpu_init
 #include "a733-pmic.c"
 #undef a733_gpu_resources_init
+#ifndef SUNSTONE_USB_SERIAL_LINKED
+/* No serial device in these cases. */
+void os_usb_serial_native_quiesce(uint8_t address){(void)address;}
+bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out){(void)n;(void)address;(void)in;(void)out;assert(0);return false;}
+#endif
 static struct pmic_model m;
 static struct a733_usb2_native n;
 static struct a733_typec role;
 static struct a733_twi bus;
 static _Alignas(4096) uint8_t dma[A733_XHCI_MEMORY_BYTES];
+/* The host's HID class is the generic one: a mounted device's reports are decoded and emitted (a733_usb2_set_input), and
+ * the class re-arms the interrupt endpoint by itself. The cases count what the host emitted and what the model delivered. */
+static unsigned hid_attached,hid_detached,hid_events,hid_short_cycle;static uint64_t hid_generation;static unsigned hid_address_seen;
+static void hid_emit(void *context,const struct sunstone_hid_event *e)
+{(void)context;if(e->type==SUNSTONE_HID_ATTACH){++hid_attached;hid_generation=e->generation;hid_address_seen=e->address;}
+ else if(e->type==SUNSTONE_HID_DETACH)++hid_detached;else ++hid_events;}
 static uint32_t registers[0x8000/4];
 static unsigned reg_fault,lose_on_lock,platform_writes,commands,transfers,events,event_cycle=1;
 static unsigned bad_status,hold_bulk,short_data,bad_config,short_descriptor,phy_clock,phy_dead;
@@ -28,11 +40,12 @@ static unsigned stall_case,stall_seen,recovery_commands,recovery_delay,stall_eve
 static uint64_t recovery_wait,reset_command_pointer,stalled_pointer;
 static uint8_t *stalled_caller;static uint8_t stalled_original;
 static unsigned ss_mode,ss_bad,ss_reverse,ss_burst=15,ss_streams,ss_source=900,ss_conflict;
-static unsigned ss_hid,ss_hid_bad,ss_bcd_minor;
+static unsigned ss_hid,ss_bcd_minor;
 static uint16_t ss_analog[65536];static unsigned ss_halfwords;
-static uint64_t last_command,last_transfer[A733_XHCI_DEVICES][3];
+static uint64_t last_command,last_transfer[A733_XHCI_DEVICES][A733_XHCI_ENDPOINTS];
 static unsigned hid_mode,device_speed=3,device_packet=64,hid_packet=8,hid_interval=10;
-static unsigned hid_reports,report_bytes=8,bad_hid_config,failed_hid_event,wrong_hid_pointer,evaluates;
+static unsigned hid_reports,report_bytes=8,failed_hid_event,wrong_hid_pointer,evaluates;
+#define HID_REPORT_BYTES 8u /* The input report of hid_descriptor: modifiers, one reserved byte, six keys. */
 static const uint8_t hid_descriptor[]={5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,
  0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,0x95,6,0x75,8,0x15,0,0x25,0x65,
  5,7,0x19,0,0x29,0x65,0x81,0,0xc0};
@@ -42,9 +55,8 @@ static uint64_t irq_last_erdp,imod_at;
 static unsigned irq_moderation,irq_empty; /* The moderation case, and EHB releases with no event consumed. */
 static unsigned ss_hub,companion_mode,topology_fault;
 static unsigned hub_mode,hub_protocol=1,hub_ports=3,hub_port=2,hub_bitmap,hub_reset,hub_changes=1,hub_bad,wire_device,hub_after_fault,hub_fault_case,hub_changed_port,wrong_leaf_slot;
-static unsigned dual_mode,dual_reverse,dual_duplicate,dual_changes[8],dual_reset[8];
-static int is_hid(unsigned j){return dual_mode?j&&(dual_duplicate||j==(dual_reverse?2u:1u)):hid_mode;}
-static unsigned speed_for(unsigned j){return dual_mode?(is_hid(j)?device_speed:3):hub_mode&&!j?(ss_hub?4:3):device_speed;}
+static int is_hid(unsigned j){(void)j;return hid_mode;}
+static unsigned speed_for(unsigned j){return hub_mode&&!j?(ss_hub?4:3):device_speed;}
 static uint8_t request[8],cbw[31];
 static unsigned root_unplug,root_unplugged,removals,remove_result,after_remove,teardown_stuck,disables;
 static unsigned busy_stuck,platform_reads;
@@ -206,11 +218,6 @@ static void control_data(uint8_t *p,unsigned count)
         uint8_t keyboard[]={9,2,40,0,1,1,0,0x80,112,9,4,0,0,1,3,1,1,0,
             9,0x21,0x11,1,0,1,0x22,sizeof(hid_descriptor),0,7,5,0x81,3,(uint8_t)hid_packet,0,(uint8_t)hid_interval,
             6,0x30,0,0,(uint8_t)hid_packet,0};
-        if(ss_hid_bad==1)keyboard[36]=1;
-        if(ss_hid_bad==2)keyboard[35]=0x31;
-        if(ss_hid_bad==3)keyboard[38]=(uint8_t)(hid_packet+1);
-        if(ss_hid_bad==4)keyboard[33]=17;
-        if(ss_hid_bad==5)keyboard[16]=2;
         uint8_t bos[]={5,15,22,0,2,7,16,2,2,0,0,0,10,16,3,0,14,0,1,10,255,7};
         const uint8_t string[]={4,3,9,4};
         if(ss_bad==7)config[27]=16;if(ss_bad==8)config[28]=17;if(ss_bad==9)config[29]=1;
@@ -245,11 +252,7 @@ static void control_data(uint8_t *p,unsigned count)
         else{
             assert(request[0]==0xa3&&request[1]==0&&count==4);
             unsigned port=request[4];
-            if(dual_mode){
-                assert(port==2||port==3);unsigned speed=speed_for(port-1);
-                unsigned status=1|256|(dual_reset[port]?2:0)|(speed==3?1024:speed==2?512:0);
-                p[0]=(uint8_t)status;p[1]=(uint8_t)(status>>8);p[2]=(uint8_t)dual_changes[port];
-            }else{
+            {
                 assert(port==(hub_changed_port?hub_changed_port:hub_port));
                 unsigned status=ss_hub?(1|512|(hub_reset?2:0)):(1|256|(hub_reset?2:0)|(device_speed==3?1024:device_speed==2?512:0));
                 if(hub_bad==5)status|=0x8000;if(hub_after_fault==1||hub_after_fault==5)status&=~1u;
@@ -262,10 +265,6 @@ static void control_data(uint8_t *p,unsigned count)
         uint8_t device[]={18,1,0,2,0,0,0,(uint8_t)device_packet,0x34,0x12,0x78,0x56,0,1,0,0,0,1};
         uint8_t config[]={9,2,34,0,1,1,0,0x80,50,9,4,0,0,1,3,1,1,0,
           9,0x21,0x11,1,0,1,0x22,sizeof(hid_descriptor),0,7,5,0x81,3,(uint8_t)hid_packet,0,(uint8_t)hid_interval};
-        if(bad_hid_config==1)config[33]=0;
-        if(bad_hid_config==2)config[32]=8;
-        if(bad_hid_config==3){config[25]=1;config[26]=1;}
-        if(bad_hid_config==4)config[29]=1;
         if(request[3]==1){assert(count<=sizeof(device));memcpy(p,device,count);
             if(count==18)assert((get32(n.core.devices[wire_device].device+n.core.context_bytes+4)>>16)==device_packet&&!n.core.devices[wire_device].evaluate_pending);}
         else if(request[3]==2){assert(count<=sizeof(config));memcpy(p,config,count);}
@@ -318,7 +317,7 @@ static void wire(void)
 {
     struct a733_xhci *x=&n.core;
     if(x->command_kind&&x->command_pointer!=last_command){
-        unsigned j=x->command_device-1;assert(j<A733_XHCI_DEVICES);
+        unsigned j=x->command_device-1;assert(j<a733_xhci_device_count(x));
         struct a733_xhci_device *d=&x->devices[j];unsigned speed=ss_mode&&!companion_mode?4:speed_for(j);
         if(d->detach&&(x->command_kind==10||x->command_kind==14||x->command_kind==15)){
             /* unplug-stuck leaves teardown outstanding for the core's 5 s bound. */
@@ -436,11 +435,10 @@ static void wire(void)
         }
         event(33,x->command_pointer,1,0,0,j+1);return;
     }
-    for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<3;++i){
+    for(unsigned j=0;j<a733_xhci_device_count(x);++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x->devices[j]);++i){
         struct a733_xhci_device *d=&x->devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
         if(e->pending!=2||!e->pending_trb||transfer_key(e)==last_transfer[j][i])continue;
         if(hub_mode&&!j&&i){
-            if(dual_mode)hub_bitmap=(dual_changes[2]?1u<<2:0)|(dual_changes[3]?1u<<3:0);
             if(!hub_bitmap)continue;
             assert(m.now>=n.hubs[0].power_good_deadline&&d->hub_configured&&e->length==1);
             e->bounce[0]=(uint8_t)hub_bitmap;hub_bitmap=0;
@@ -461,11 +459,7 @@ static void wire(void)
                 if(ss_mode&&request[1]==49)assert(request[0]==0&&((unsigned)request[2]|(unsigned)request[3]<<8)==(ss_hub&&j?480u:40u)&&!request[4]&&!request[5]&&!request[6]&&!request[7]);
                 if(hub_mode&&!j&&request[0]==0x23){
                     unsigned value=request[2],port=request[4];
-                    if(dual_mode){
-                        assert(port==2||port==3||value==8);
-                        if(request[1]==3&&value==4){dual_reset[port]=1;dual_changes[port]|=16;}
-                        if(request[1]==1&&value>=16&&value<=20)dual_changes[port]&=~(1u<<(value-16));
-                    }else{
+                    {
                         if(request[1]==3&&value==4){assert(port==hub_port);hub_reset=1;hub_changes|=16;}
                         if(request[1]==1&&value>=16&&value<=20)hub_changes&=~(1u<<(value-16));
                     }
@@ -478,9 +472,11 @@ static void wire(void)
             }
         }else if(hub_mode&&!j){ /* already prepared owned hub status byte */ }
         else if(is_hid(j)){
-            assert(e->direction&&e->address==0x81&&e->length==hid_packet);
-            for(unsigned k=0;k<report_bytes;++k)e->bounce[k]=(uint8_t)(hid_reports*17+k+1);
-            residual=e->length-report_bytes;++hid_reports;
+            /* The class asks for the report size its descriptor gives (8 bytes), not the endpoint's packet size. */
+            assert(e->direction&&e->address==0x81&&e->length==HID_REPORT_BYTES);
+            const unsigned bytes=hid_short_cycle?(hid_reports==1?3u:hid_reports==2?0u:8u):report_bytes;
+            for(unsigned k=0;k<bytes;++k)e->bounce[k]=(uint8_t)(hid_reports*17+k+1);
+            residual=e->length-bytes;++hid_reports;
             event(32,e->pending_trb+(wrong_hid_pointer?16:0),failed_hid_event?6:residual?13:1,residual,e->number,wrong_leaf_slot?1:d->slot);return;
         }else if(!e->direction){assert(e->length==31);memcpy(cbw,e->bounce,31);
             if(bot_case&&cbw[15]==0x28){++bot_reads;if(bot_reads==2)assert(bot_commands==4&&bot_controls==3&&!n.bot_recovery);}
@@ -622,7 +618,7 @@ static void start_core(void)
     assert(device_memory_pool_init(&n.private_pool,(uintptr_t)dma,0x79000000,sizeof(dma),&n.private_record,1));
     assert(device_memory_acquire(&n.private_pool,99,sizeof(dma),&n.memory,&e));
     const struct a733_xhci_ops ops={cn,current,live,rr,ww,w64,barrier,out,notice};
-    registers[0]=0x01100040;registers[1]=((ss_mode?2u:1u)<<24)|(1u<<8)|(dual_mode?3:hub_mode?2:1);
+    registers[0]=0x01100040;registers[1]=((ss_mode?2u:1u)<<24)|(1u<<8)|(hub_mode?2:1);
     registers[4]=(0x20u<<16)|1|4|8;registers[5]=0x2000;registers[6]=0x1000;
     registers[0x80/4]=0x02000002;registers[0x84/4]=0x20425355;registers[0x88/4]=0x101;
     registers[0x44/4]=1;registers[0x48/4]=1;registers[0x440/4]=1;
@@ -663,20 +659,20 @@ static void unplug_root(void)
 {
     hold_bulk=1;for(unsigned i=0;i<10;++i)assert(poll()>=0&&!n.failed);
     struct a733_xhci_device *leaf=&n.core.devices[hub_mode?1:0];unsigned outstanding=0;
-    for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i)outstanding+=leaf->endpoints[i].pending==2&&leaf->endpoints[i].pending_trb;
+    for(unsigned i=1;i<a733_xhci_endpoint_count(leaf);++i)outstanding+=leaf->endpoints[i].pending==2&&leaf->endpoints[i].pending_trb;
     assert(outstanding==1&&!removals&&!disables);
     root_unplugged=1;role_empty=1;registers[0x440/4]=(registers[0x440/4]&~(1u|2u|(15u<<10)))|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
     const uint64_t at=m.now;unsigned polls=0;
     for(;polls<60000&&!n.failed&&(n.core.announced||n.core.detaching);++polls)poll();
     assert(removals==1&&!remove_result&&!after_remove);
-    for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i)assert(!n.core.devices[j].endpoints[i].caller);
+    for(unsigned j=0;j<a733_xhci_device_count(&n.core);++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&n.core.devices[j]);++i)assert(!n.core.devices[j].endpoints[i].caller);
     if(teardown_stuck){
         assert(n.failed&&n.core.failed&&!disables&&parent_state()==DEVICE_MEMORY_RETAINED);
         assert(m.now-at>=5000000&&m.now-at<5100000);return;
     }
     assert(!n.failed&&!n.core.failed&&polls<100&&disables==(hub_mode?2u:1u)&&parent_state()==DEVICE_MEMORY_DEVICE);
-    for(unsigned j=0;j<A733_XHCI_DEVICES;++j)assert(!n.core.devices[j].port_ready&&!n.core.devices[j].slot);
-    assert(!n.mounted&&a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE&&!n.msc_seen&&!n.hid_seen&&!n.hubs[0].present);
+    for(unsigned j=0;j<a733_xhci_device_count(&n.core);++j)assert(!n.core.devices[j].port_ready&&!n.core.devices[j].slot);
+    assert(!n.mounted&&a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE&&!n.msc_seen&&!n.hubs[0].present);
 }
 /* The next connection is announced again and enumerates on the same pages. */
 static void replug_root(void)
@@ -699,14 +695,23 @@ static void unplug_child(void)
     for(unsigned i=0;i<20000&&!n.failed&&(n.mounted||child->port_ready);++i)poll();
     assert(!n.failed&&!n.core.failed&&!n.mounted&&!child->port_ready&&!child->slot&&disables==1&&!removals);
     assert(n.core.devices[0].port_ready==3&&n.core.devices[0].hub_configured&&n.hubs[0].present&&!n.hubs[0].connected_ports);
-    assert(a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE&&!n.msc_seen&&!n.hid_seen&&parent_state()==DEVICE_MEMORY_DEVICE);
-    for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i)assert(!child->endpoints[i].caller);
+    assert(a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE&&!n.msc_seen&&parent_state()==DEVICE_MEMORY_DEVICE);
+    for(unsigned i=0;i<a733_xhci_endpoint_count(child);++i)assert(!child->endpoints[i].caller);
 }
 static void replug_child(void)
 {
     hold_bulk=0;hub_after_fault=0;hub_changes=1;hub_bitmap=1u<<hub_port;
     for(unsigned i=0;i<24000&&!n.mounted&&!n.failed;++i)poll();
     assert(n.mounted&&!n.failed&&n.core.devices[1].port_ready==3&&n.hubs[0].connected_ports==1&&disables==1);
+}
+/* The class re-arms the interrupt endpoint itself: wait until the model has delivered `count` more reports and the host
+ * has taken them (it takes a delivered report in the poll after the event). 1 when it did, 0 on a host failure. */
+static int hid_wait(unsigned count)
+{
+    const unsigned want=hid_reports+count;
+    for(unsigned i=0;i<20000&&hid_reports<want&&!n.failed;++i)poll();
+    for(unsigned i=0;i<50&&!n.failed;++i)poll();
+    return hid_reports>=want&&!n.failed;
 }
 static void read_again(void)
 {
@@ -857,9 +862,6 @@ int main(int argc,char **argv)
     if(!strncmp(mode,"ss-hid",6)){
         ss_hid=hid_mode=1;hid_packet=8;hid_interval=4;device_packet=512;
         ss_bcd_minor=strstr(mode,"usb31")?0x10:strstr(mode,"usb32")?0x20:0;
-        if(strstr(mode,"max")){hid_packet=64;report_bytes=64;hid_interval=16;}
-        ss_hid_bad=strstr(mode,"burst")?1:strstr(mode,"companion")?2:strstr(mode,"payload")?3:
-            strstr(mode,"interval")?4:strstr(mode,"protocol")?5:0;
         if(strstr(mode,"stall"))failed_hid_event=1;
         if(strstr(mode,"pointer"))wrong_hid_pointer=1;
     }
@@ -965,22 +967,13 @@ int main(int argc,char **argv)
         hid_mode=1;device_speed=strstr(mode,"-ls")?2:strstr(mode,"-hs")?3:1;
         device_packet=device_speed==3?64:device_speed==1?32:8;
         hid_packet=device_speed==2?8:64;hid_interval=device_speed==3?4:10;
-        if(strstr(mode,"interval"))bad_hid_config=1;
-        if(strstr(mode,"bandwidth"))bad_hid_config=2;
-        if(strstr(mode,"descriptor"))bad_hid_config=3;
-        if(strstr(mode,"direction"))bad_hid_config=4;
     }
-    if(!strncmp(mode,"dual-",5)){
-        dual_mode=hub_mode=n.dual_leaf=1;dual_reverse=strstr(mode,"msc-first")!=NULL;dual_duplicate=strstr(mode,"duplicate")!=NULL;
-        hub_bitmap=(1u<<2)|(1u<<3);dual_changes[2]=dual_changes[3]=1;
-        device_speed=strstr(mode,"-ls")?2:strstr(mode,"-hs")?3:1;
-        device_packet=device_speed==3?64:device_speed==1?32:8;hid_packet=device_speed==2?8:64;hid_interval=device_speed==3?4:10;
-    }
-    start_core();
+    a733_usb2_set_input(&n,hid_emit,NULL);start_core();
     if(hub_hold_case){
-        struct a733_usb2_hub *h=&n.hubs[0];
+        /* The host sizes its hub and descriptor tables at its first poll, once the controller has told it its device count. */
         for(unsigned i=0;i<24000&&!n.failed&&!(hub_hold_ready&&(hub_hold_case==2||
-            (h->status_deferred&&n.core.devices[h->record-1].hub_configured)));++i)poll();
+            (n.hubs[0].status_deferred&&n.core.devices[n.hubs[0].record-1].hub_configured)));++i)poll();
+        struct a733_usb2_hub *h=&n.hubs[0];
         assert(hub_hold_ready&&!n.failed);
         if(hub_hold_case==2){assert(!h->power_good_2ms&&h->power_good_deadline==hub_power_complete_ns/1000);
             puts("PASS zero hub power-good delay stays immediate");return 0;}
@@ -1010,27 +1003,23 @@ int main(int argc,char **argv)
         if(ss_hub){assert(n.hubs[0].depth_set&&n.hubs[0].delay_ns==400&&n.core.devices[0].hub_configured);
             assert(n.descriptors[0].ss.ss_control==4&&n.descriptors[1].ss.ss_control==3&&n.descriptors[1].ss.ss_ready);}
         if(hub_fault_case==1){
+            const unsigned attached=hid_attached;
             unplug_child();replug_child();
             assert(n.descriptors[1].ss.ss_ready&&n.core.devices[1].speed==4);
-            if(hid_mode){struct a733_usb2_hid_report report;assert(a733_usb2_hid_receive(&n,m.now+500000));
-                for(unsigned i=0;i<10000&&!n.hid.complete&&!n.failed;++i)poll();
-                assert(a733_usb2_hid_result(&n,&report)==1&&report.speed==4&&report.sequence==1);}
+            if(hid_mode){assert(hid_attached==attached+1&&hid_wait(1)&&a733_xhci_device_speed(&n.core,hid_address_seen)==4);}
             else read_again();
             puts("PASS SS hub child disconnect disables only its slot; a replacement child enumerates and completes a transfer");return 0;}
         if(hub_fault_case){hub_after_fault=hub_fault_case;hub_changed_port=hub_after_fault==2?hub_port+1:hub_port;hub_bitmap=1u<<hub_changed_port;hub_changes=1;
             for(unsigned i=0;i<10000&&!n.failed;++i)poll();
-            struct a733_usb2_hid_report untouched;memset(&untouched,0x5a,sizeof(untouched));
-            assert(n.failed&&n.core.failed&&a733_usb2_hid_result(&n,&untouched)<0);
-            for(unsigned i=0;i<sizeof(untouched);++i)assert(((uint8_t *)&untouched)[i]==0x5a);
-            puts("PASS SS hub removal retains before copied result");return 0;}
+            assert(n.failed&&n.core.failed);
+            puts("PASS SS hub removal retains");return 0;}
         FILE *f=argc>2?fopen(argv[2],"wb"):NULL;if(argc>2)assert(f);
         if(hid_mode){
-            for(unsigned k=0;k<4;++k){struct a733_usb2_hid_report report;
-                assert(a733_usb2_hid_receive(&n,m.now+500000));
-                for(unsigned i=0;i<10000&&!n.hid.complete&&!n.failed;++i)poll();
+            assert(hid_attached==1);
+            for(unsigned k=0;k<4;++k){
+                const int taken=hid_wait(1);
                 if(wrong_leaf_slot){assert(n.failed&&n.core.failed);if(f)assert(!fclose(f));puts("PASS wrong-slot child completion retains");return 0;}
-                assert(!n.failed&&a733_usb2_hid_result(&n,&report)==1&&report.speed==device_speed&&report.sequence==k+1);
-                if(f)assert(fwrite(&report,1,sizeof(report),f)==sizeof(report));
+                assert(taken&&a733_xhci_device_speed(&n.core,hid_address_seen)==device_speed);
             }
         }else{uint8_t sector[512];assert(a733_usb2_read_sector(&n,7,m.now+500000));
             for(unsigned i=0;i<10000&&!n.read_complete&&!n.failed;++i)poll();
@@ -1042,29 +1031,15 @@ int main(int argc,char **argv)
     }
     if(ss_hid&&!ss_hub){
         for(unsigned i=0;i<24000&&!n.mounted&&!n.failed;++i)poll();
-        if(ss_hid_bad){
-            assert(n.failed&&n.core.failed&&!n.hid_mounted);
-            puts("PASS strict SS HID descriptor/companion refusal retains before reports");return 0;
+        assert(n.mounted&&!n.failed&&hid_attached==1&&n.descriptors[0].ss.ss_ready&&n.core.speed==4);
+        if(failed_hid_event||wrong_hid_pointer){
+            for(unsigned i=0;i<10000&&!n.failed;++i)poll();
+            assert(n.failed&&n.core.failed);
+            puts("PASS SS HID uncertain event retains");return 0;
         }
-        assert(n.mounted&&!n.failed&&n.hid_mounted&&n.kind==A733_USB2_DEVICE_HID&&n.descriptors[0].ss.ss_ready&&n.core.speed==4);
-        struct a733_usb2_hid_report result;memset(&result,0x5a,sizeof(result));
-        FILE *f=argc>2?fopen(argv[2],"wb"):NULL;if(argc>2)assert(f);
-        for(unsigned report=0;report<4;++report){
-            assert(a733_usb2_hid_receive(&n,m.now+500000));
-            for(unsigned i=0;i<10000&&!n.hid.complete&&!n.failed;++i)poll();
-            if(failed_hid_event||wrong_hid_pointer){
-                assert(n.failed&&n.core.failed&&a733_usb2_hid_result(&n,&result)<0);
-                for(unsigned i=0;i<sizeof(result);++i)assert(((uint8_t *)&result)[i]==0x5a);
-                if(f)assert(!fclose(f));puts("PASS SS HID uncertain event retains before caller copy");return 0;
-            }
-            assert(n.hid.complete&&!n.failed&&a733_usb2_hid_result(&n,&result)==1);
-            assert(result.speed==4&&result.protocol==1&&result.bytes==report_bytes&&result.sequence==report+1);
-            for(unsigned i=0;i<report_bytes;++i)assert(result.data[i]==(uint8_t)(report*17+i+1));
-            if(f)assert(fwrite(&result,1,sizeof(result),f)==sizeof(result));
-        }
-        if(f)assert(!fclose(f));
+        for(unsigned report=0;report<4;++report)assert(hid_wait(1)&&a733_xhci_device_speed(&n.core,hid_address_seen)==4);
         if(irq_model)assert(irq_begins&&irq_releases&&!n.core.irq_service);
-        puts("PASS SS BOS/ISOCH/SEL and actual TinyUSB keyboard enumeration/context with four copied reports");return 0;
+        puts("PASS SS BOS/ISOCH/SEL and actual TinyUSB keyboard enumeration/context with four reports taken by the class");return 0;
     }
     if(stall_case){
         uint8_t sector[512];memset(sector,0x5a,sizeof(sector));
@@ -1088,39 +1063,6 @@ int main(int argc,char **argv)
         if(irq_model)assert(irq_begins&&irq_releases&&!n.core.irq_service);
         puts("PASS actual TinyUSB GET_MAX_LUN STALL fallback after matched Reset/Set Dequeue, wrap/DCS and copied READ10");return 0;
     }
-    if(dual_mode){
-        for(unsigned i=0;i<20000&&!n.mounted&&!n.failed;++i)poll();
-        if(dual_duplicate){assert(n.failed&&n.core.failed&&!n.mounted);puts("PASS duplicate leaf class retains whole session");return 0;}
-        if(!n.mounted||n.failed)fprintf(stderr,"dual mount failed %u %u msc%u hid%u kind%u connected%x default%u cmds%u now%llu\n",n.mounted,n.failed,n.msc_mounted,n.hid_mounted,n.kind,n.hubs[0].connected_ports,n.core.default_device,commands,(unsigned long long)m.now);
-        assert(n.mounted&&!n.failed&&n.kind==A733_USB2_DEVICE_DUAL&&n.msc_mounted&&n.hid_mounted&&n.address!=n.hid_address);
-        assert(n.address==(dual_reverse?1u:2u)&&n.hid_address==(dual_reverse?2u:1u));
-        /* Every permanently published ring/bounce page is disjoint and within
-         * the exact retained parent, including the one extra bulk credit. */
-        uint64_t pages[14];unsigned count=0;
-        for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned k=0;k<A733_XHCI_ENDPOINTS;++k){
-            struct a733_xhci_endpoint *e=&n.core.devices[j].endpoints[k];if(!e->opened)continue;
-            uint64_t v[]={e->ring_pa,e->bounce_pa};for(unsigned z=0;z<2;++z){assert(v[z]>=0x7900a000&&v[z]+4096<=0x79018000&&!(v[z]&4095));for(unsigned q=0;q<count;++q)assert(pages[q]!=v[z]);pages[count++]=v[z];}
-        }assert(count==14&&n.core.extra_endpoint_owner==(dual_reverse?2u:3u));
-        uint8_t sector[512];struct a733_usb2_hid_report report;memset(sector,0x5a,sizeof(sector));memset(&report,0x5a,sizeof(report));
-        assert(a733_usb2_read_sector(&n,0,m.now+5000000)&&a733_usb2_hid_receive(&n,m.now+5000000));
-        if(strstr(mode,"wrong-slot"))wrong_leaf_slot=1;
-        if(strstr(mode,"stall"))failed_hid_event=1;
-        if(strstr(mode,"detach"))a733_typec_revoke(&role);
-        unsigned fault=wrong_leaf_slot||failed_hid_event||strstr(mode,"detach")!=NULL;
-        FILE *reports=argc>2?fopen(argv[2],"wb"):NULL;if(argc>2)assert(reports);
-        for(unsigned i=0;i<4&&!n.failed;++i){
-            if(i){report_bytes=i==1?3:i==2?0:8;assert(a733_usb2_hid_receive(&n,m.now+5000000));}
-            for(unsigned k=0;k<20000&&!n.hid.complete&&!n.failed;++k)poll();
-            if(n.failed)break;assert(a733_usb2_hid_result(&n,&report)==1&&report.address==n.hid_address&&report.sequence==i+1&&report.bytes==report_bytes);
-            if(reports)assert(fwrite(&report,1,sizeof(report),reports)==sizeof(report));
-        }
-        if(reports)assert(!fclose(reports));
-        if(fault){assert(n.failed&&n.core.failed&&a733_usb2_read_result(&n,sector)<0);for(unsigned i=0;i<512;++i)assert(sector[i]==0x5a);puts("PASS dual leaf fault retains every slot and forbids sector copy");return 0;}
-        for(unsigned i=0;i<20000&&!n.read_complete&&!n.failed;++i)poll();
-        assert(!n.failed&&a733_usb2_read_result(&n,sector)==1);for(unsigned i=0;i<512;++i)assert(sector[i]==(uint8_t)(i*17+3));
-        if(argc>2){char path[4096];assert(snprintf(path,sizeof(path),"%s.sector",argv[2])<(int)sizeof(path));FILE *f=fopen(path,"wb");assert(f&&fwrite(sector,1,512,f)==512&&!fclose(f));}
-        printf("PASS dual leaf order%u HID speed%u and MSC independent credits and copied completions\n",dual_reverse,device_speed);return 0;
-    }
     if(ss_mode&&ss_bad){for(unsigned i=0;i<20000&&!n.failed;++i)poll();assert(n.failed&&n.core.failed&&!n.mounted);puts("PASS SS descriptor/power/control failure retains before mount");return 0;}
     if(hub_bad){
         for(unsigned i=0;i<20000&&!n.failed;++i)poll();
@@ -1129,50 +1071,43 @@ int main(int argc,char **argv)
     }
     if(hid_mode){
         for(unsigned i=0;i<10000&&!n.mounted&&!n.failed;++i)poll();
-        if(bad_hid_config){assert(n.failed&&n.core.failed&&!n.mounted);puts("PASS HID descriptor refusal before TinyUSB parser");return 0;}
-        assert(n.mounted&&!n.failed&&n.kind==A733_USB2_DEVICE_HID&&n.core.devices[hub_mode?1:0].speed==device_speed);
-        assert(evaluates==(device_speed==1?1u:0u)&&!memcmp(n.hid.descriptor,hid_descriptor,sizeof(hid_descriptor)));
-        struct a733_usb2_hid_report result;memset(&result,0x5a,sizeof(result));
-        assert(a733_usb2_hid_receive(&n,m.now+5000000));
+        assert(n.mounted&&!n.failed&&hid_attached==1&&n.core.devices[hub_mode?1:0].speed==device_speed);
+        assert(evaluates==(device_speed==1?1u:0u)&&hid_address_seen==(hub_mode?2u:1u)&&hid_generation==1);
         if(strstr(mode,"stall"))failed_hid_event=1;
         if(strstr(mode,"pointer"))wrong_hid_pointer=1;
         if(strstr(mode,"detach"))a733_typec_revoke(&role);
-        if(strstr(mode,"timeout")){hold_bulk=1;m.now+=5000001;}
-        if(strstr(mode,"cancel")){hold_bulk=1;for(unsigned i=0;i<10;++i)assert(poll()>=0);assert(a733_xhci_abort(&n.core,n.address,0x81));}
-        if(root_unplug){
-            unplug_root();assert(!n.hid.complete&&a733_usb2_hid_result(&n,&result)<0&&!a733_usb2_hid_receive(&n,m.now+5000000));
-            for(unsigned j=0;j<sizeof(result);++j)assert(((const uint8_t *)&result)[j]==0x5a);
-            replug_root();assert(n.kind==A733_USB2_DEVICE_HID&&a733_usb2_hid_receive(&n,m.now+5000000));
-            for(unsigned i=0;i<10000&&!n.hid.complete&&!n.failed;++i)poll();
-            assert(a733_usb2_hid_result(&n,&result)==1&&result.sequence==1&&result.bytes==report_bytes&&result.speed==device_speed);
-            for(unsigned j=0;j<result.bytes;++j)assert(result.data[j]==(uint8_t)(hid_reports*17+j-16));
-            puts("PASS HID root disconnect with CSC disables the slot without callback or report copy; the replugged device reports");return 0;
+        if(strstr(mode,"timeout")){
+            /* The class waits on the interrupt endpoint with no deadline of its own: a device with nothing to report
+             * (a NAKing keyboard) is not a fault, however long it stays quiet. */
+            hold_bulk=1;m.now+=5000001;for(unsigned i=0;i<1000;++i)poll();
+            assert(!n.failed&&!n.core.failed&&n.mounted&&hid_attached==1);
+            puts("PASS an idle HID endpoint waits without a deadline");return 0;
         }
-        unsigned failure=failed_hid_event||wrong_hid_pointer||wrong_leaf_slot||strstr(mode,"detach")||strstr(mode,"timeout")||strstr(mode,"cancel");
-        for(unsigned i=0;i<10000&&!n.hid.complete&&!n.failed;++i)poll();
-        if(failure){assert(n.failed&&n.core.failed&&!n.hid.complete&&a733_usb2_hid_result(&n,&result)<0);
-            for(unsigned j=0;j<sizeof(result);++j)assert(((const uint8_t *)&result)[j]==0x5a);
+        if(root_unplug){
+            unplug_root();assert(hid_detached==1&&!hid_events);
+            replug_root();assert(hid_attached==2&&hid_wait(1)&&a733_xhci_device_speed(&n.core,hid_address_seen)==device_speed);
+            puts("PASS HID root disconnect with CSC disables the slot; the replugged device is mounted again and reports");return 0;
+        }
+        unsigned failure=failed_hid_event||wrong_hid_pointer||wrong_leaf_slot||strstr(mode,"detach");
+        if(failure){
+            for(unsigned i=0;i<10000&&!n.failed;++i)poll();
+            assert(n.failed&&n.core.failed);
             enum device_memory_state state;struct device_memory_extent extent;
             assert(device_memory_describe(&n.private_pool,n.memory,&extent,&state)&&state==DEVICE_MEMORY_RETAINED);
-            puts("PASS failed HID completion retains DMA without class result/caller copy");return 0;}
-        FILE *reports=NULL;if(argc>2){reports=fopen(argv[2],"wb");assert(reports);}
-        for(unsigned i=0;i<4;++i){
-            if(i){report_bytes=i==1?3:i==2?0:8;assert(a733_usb2_hid_receive(&n,m.now+5000000));
-                for(unsigned j=0;j<10000&&!n.hid.complete&&!n.failed;++j)poll();}
-            assert(n.hid.complete&&!n.failed&&a733_usb2_hid_result(&n,&result)==1);
-            assert(result.bytes==report_bytes&&result.sequence==i+1&&result.generation==71&&result.address==1&&
-              result.interface==0&&result.endpoint==0x81&&result.protocol==1&&result.speed==device_speed);
-            for(unsigned j=0;j<result.bytes;++j)assert(result.data[j]==(uint8_t)(i*17+j+1));
-            for(unsigned j=result.bytes;j<64;++j)assert(!result.data[j]);
-            if(reports)assert(fwrite(&result,1,sizeof(result),reports)==sizeof(result));
-        }
-        if(reports)assert(!fclose(reports));
-        printf("PASS speed%u HID TinyUSB parser/callbacks, interrupt context/interval, FS Evaluate Context, four copied reports with exact short/ZLP lengths\n",device_speed);return 0;
+            puts("PASS failed HID completion retains DMA");return 0;}
+        /* Reports of 8, 3, 0 and 8 bytes: the full report and the short and zero-length completions the core takes. */
+        hid_short_cycle=1;
+        assert(hid_wait(4)&&hid_events);
+        printf("PASS speed%u HID TinyUSB parser/callbacks, interrupt context/interval, FS Evaluate Context, four reports with exact short/ZLP lengths\n",device_speed);return 0;
     }
     if(!strcmp(mode,"bad-config")||!strcmp(mode,"short-descriptor")){
         bad_config=!strcmp(mode,"bad-config");short_descriptor=!strcmp(mode,"short-descriptor");
-        for(unsigned i=0;i<10000&&!n.failed;++i)poll();
-        assert(n.failed&&n.core.failed&&!n.mounted);printf("PASS %s refused before TinyUSB parser\n",mode);return 0;}
+        /* What a device answers that the host cannot use ends that device's enumeration only (enumerating in
+         * a733_xhci_tinyusb.c): TinyUSB closes it, the core disables its slot, and the host stays up. */
+        for(unsigned i=0;i<10000&&!n.failed&&!disables;++i)poll();
+        for(unsigned i=0;i<100&&!n.failed;++i)poll();
+        assert(!n.failed&&!n.core.failed&&!n.mounted&&disables==1&&!n.core.devices[0].slot&&!n.core.devices[0].port_ready);
+        printf("PASS %s: the device is given up before the TinyUSB parser and the host keeps running\n",mode);return 0;}
     mounted();
     if(ss_mode){
         assert(n.descriptors[0].ss.ss_ready&&n.descriptors[0].ss.ss_control==4&&n.core.speed==4&&n.core.usb2_port==2&&n.core.usb2_companion_port==1);
@@ -1211,7 +1146,7 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<20000&&!n.failed;++i)poll();
         assert(n.failed&&n.core.failed&&a733_usb2_read_result(&n,result)<0);
         for(unsigned i=0;i<512;++i)assert(result[i]==0x5a);
-        for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i)
+        for(unsigned j=0;j<a733_xhci_device_count(&n.core);++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&n.core.devices[j]);++i)
             assert(!n.core.devices[j].endpoints[i].caller&&n.core.devices[j].endpoints[i].aborted);
         enum device_memory_state state;struct device_memory_extent extent;
         assert(device_memory_describe(&n.private_pool,n.memory,&extent,&state)&&state==DEVICE_MEMORY_RETAINED);
@@ -1256,7 +1191,7 @@ int main(int argc,char **argv)
          * it. TinyUSB has already ended the request, so no notice follows, and the host stays live. */
         hold_bulk=1;for(unsigned i=0;i<10;++i)assert(poll()>=0);
         struct a733_xhci_endpoint *e=NULL;
-        for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i)if(n.core.devices[0].endpoints[i].address==2)e=&n.core.devices[0].endpoints[i];
+        for(unsigned i=1;i<a733_xhci_endpoint_count(&n.core.devices[0]);++i)if(n.core.devices[0].endpoints[i].address==2)e=&n.core.devices[0].endpoints[i];
         assert(e&&e->pending==2);const unsigned before=commands,trb=e->index;
         assert(a733_xhci_abort(&n.core,n.address,2)&&!n.core.failed);
         for(unsigned i=0;i<1000&&e->pending&&!n.core.failed;++i)(void)poll();

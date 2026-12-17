@@ -13,26 +13,7 @@ struct sunstone_uvc_frame;
 struct sunstone_uvc_mode;
 typedef void (*a733_usb2_input_emit)(void *,const struct sunstone_hid_event *);
 struct a733_platform_locks;
-#define A733_USB2_HID_REPORT_BYTES 64u
-#define A733_USB2_AUDIO_ALTERNATES 4u
-#define A733_USB2_AUDIO_BLOCK_BYTES 1024u
-enum a733_usb2_device_kind { A733_USB2_DEVICE_NONE,A733_USB2_DEVICE_MSC,A733_USB2_DEVICE_HID,A733_USB2_DEVICE_HUB,
-    A733_USB2_DEVICE_DUAL,A733_USB2_DEVICE_AUDIO };
-/* Raw completed interrupt input, not a desktop keyboard/mouse event. Zero or
- * short reports retain their actual lengths; no boot-report semantics inferred. */
-struct a733_usb2_hid_report {
-    uint64_t generation,sequence;
-    uint32_t bytes;
-    uint8_t address,interface,protocol,endpoint,speed,reserved[7];
-    uint8_t data[A733_USB2_HID_REPORT_BYTES];
-};
-struct a733_usb2_hid {
-    unsigned endpoint,packet,interval,subclass,protocol,descriptor_bytes;
-    unsigned pending,complete,event_seen,event_bytes,requested;
-    uint64_t deadline,sequence;
-    uint8_t *pending_buffer;
-    uint8_t descriptor[256],copied[A733_USB2_HID_REPORT_BYTES];
-};
+enum a733_usb2_device_kind { A733_USB2_DEVICE_NONE,A733_USB2_DEVICE_MSC,A733_USB2_DEVICE_HUB };
 struct a733_usb2_ss {
     uint8_t ss_bos_prefix[5],ss_sel[6];unsigned ss_bos_bytes,ss_bos_seen,ss_ready,ss_control,ss_request;
     unsigned ss_u1,ss_u2,ss_burst[2];
@@ -72,29 +53,6 @@ struct a733_usb2_hub {
     uint64_t power_good_deadline;
     uint8_t *status_buffer;
 };
-/* Copied PCM capture, not a decoded or resampled stream. Frames are whole
- * interleaved S16_LE samples in the order received. dropped counts service
- * intervals that delivered no data, overruns counts empty-ring reports and
- * overwritten counts frames replaced in the class FIFO before a read; all
- * three are totals since the stream started. */
-struct a733_usb2_audio_block {
-    uint64_t generation,sequence;
-    uint32_t rate,frames,dropped,overruns,overwritten;
-    uint8_t address,interface,endpoint,speed,channels,sample_bytes,reserved[2];
-    uint8_t data[A733_USB2_AUDIO_BLOCK_BYTES];
-};
-/* One admitted USB Audio Class 1 capture alternate setting. */
-struct a733_usb2_audio_alternate { unsigned interface,alternate,packet,interval; };
-struct a733_usb2_audio {
-    unsigned address,control_interface,streaming,endpoint,alternates;
-    uint32_t features[8]; /* Feature Unit IDs of the Audio Control interface, one bit each. */
-    struct a733_usb2_audio_alternate alternate[A733_USB2_AUDIO_ALTERNATES];
-    unsigned stream,interface,packet,channels,starting,started;
-    uint32_t rate;
-    uint64_t start_deadline,sequence,written,read;
-    uint8_t *pending_buffer;
-    unsigned pending_bytes;
-};
 struct a733_usb2_native {
     struct a733_usb2_native *self;
     unsigned lost_line; /* The a733_xhci_tinyusb.c line of the first host-stack loss, for the owner's failure report. */
@@ -120,19 +78,15 @@ struct a733_usb2_native {
     struct device_memory_extent backing;
     uint64_t last_now,read_deadline;
     enum a733_usb2_device_kind kind;
-    struct a733_usb2_hid hid;
-    struct a733_usb2_audio audio;
     struct a733_usb2_hub *hubs;
     struct a733_usb2_descriptor *descriptors;
     /* Admission options set before the first poll. hub_tiers N (at most
      * A733_XHCI_HUB_TIERS) admits USB2 high-speed hubs nested down to tier N-1
      * below the root-port hub; bus_powered_hubs admits USB2 hubs
-     * without local power within the upstream current budget; audio_capture
-     * admits one USB Audio Class 1 capture device in images built with the
-     * TinyUSB audio class. */
-    unsigned hub_tiers,bus_powered_hubs,audio_capture,generic_host;
+     * without local power within the upstream current budget. */
+    unsigned hub_tiers,bus_powered_hubs;
     struct sunstone_usb_transport transport;
-    unsigned dual_leaf,msc_seen,hid_seen,audio_seen,msc_mounted,hid_mounted,audio_mounted,hid_address,msc_in,msc_out;
+    unsigned msc_seen,msc_mounted,msc_in,msc_out;
     unsigned initialized,core_started,stack_started,failed,address,mounted,
         read_pending,read_complete,read_failed;
     unsigned stop_phase;
@@ -188,21 +142,8 @@ int a733_usb2_read_lun_sector(struct a733_usb2_native *,unsigned lun,uint32_t lb
 /* Compatibility entry for LUN 0. */
 int a733_usb2_read_sector(struct a733_usb2_native *,uint32_t lba,uint64_t deadline);
 int a733_usb2_read_result(struct a733_usb2_native *,uint8_t out[512]);
-/* Same actual owner task. One interrupt IN request at a time; caller storage
- * never reaches DMA. Result copies the exact completed raw bytes only after
- * a fresh live attachment/deadline check. No automatic rearm or report parser.
- * Removing a device ends its outstanding request without output: results
- * return-1 and the kind is NONE until a later attachment mounts. */
+/* The kind of the mounted leaf, NONE when there is none or it was removed. Same actual owner task. */
 enum a733_usb2_device_kind a733_usb2_device_kind(struct a733_usb2_native *);
-int a733_usb2_hid_receive(struct a733_usb2_native *,uint64_t deadline);
-int a733_usb2_hid_result(struct a733_usb2_native *,struct a733_usb2_hid_report *);
-/* Select the capture configuration with S16_LE samples at rate and channels,
- * open its isochronous endpoint and start the stream; completion must follow
- * by deadline. Returns1 when started, 0 when no such configuration exists. */
-int a733_usb2_audio_start(struct a733_usb2_native *,uint32_t rate,unsigned channels,uint64_t deadline);
-/* Copy the captured frames available now, at most one block, after a fresh
- * live attachment observation. Returns1 with frames, 0 with none, -1 failed. */
-int a733_usb2_audio_read(struct a733_usb2_native *,struct a733_usb2_audio_block *);
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *);
 /* How far the camera got, for failure reports: 0 no video configuration accepted, 1 its UVC descriptors parsed, 2 the
  * device configured, 3 probe and commit under way, 4 streaming with no frame completed, 5 a frame completed, 6 failed
@@ -223,7 +164,8 @@ const struct sunstone_uvc_negotiation *a733_usb2_camera_negotiation(struct a733_
 const struct sunstone_uvc_frame *a733_usb2_camera_acquire(struct a733_usb2_native *);
 int a733_usb2_camera_release(struct a733_usb2_native *,const struct sunstone_uvc_frame *,uint64_t generation,uint64_t sequence);
 void a733_usb2_set_input(struct a733_usb2_native *,a733_usb2_input_emit,void *);
-int a733_usb2_generic_enable(struct a733_usb2_native *);
+/* Publish the host's transport (a733_usb2_transport) before the stack starts. 1 done, 0 refused. */
+int a733_usb2_transport_init(struct a733_usb2_native *);
 /* What enumeration found on one mounted device: its address and speed (1 full, 2 low, 3 high, 4 SuperSpeed), the device
  * descriptor TinyUSB kept, the class of interfaces 0-7 and the first six endpoints. */
 struct a733_usb2_device_report {
@@ -232,7 +174,7 @@ struct a733_usb2_device_report {
     uint8_t device[18],classes[8];
     struct { uint8_t address,type,interface,alternate; uint16_t packet; } endpoint[6];
 };
-/* 1 with the report of the device in slot `index` when the generic host mounted it, else 0. Call from the host owner. */
+/* 1 with the report of the device in slot `index` when the host mounted it, else 0. Call from the host owner. */
 int a733_usb2_device_report(const struct a733_usb2_native *,unsigned index,struct a733_usb2_device_report *);
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *);
 void a733_usb2_native_lost(struct a733_usb2_native *);

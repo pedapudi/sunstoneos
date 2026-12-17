@@ -36,7 +36,7 @@ def main():
     tiny=CACHE/'sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973/src'
     run('tinyusb',[sys.executable,ROOT/'drivers/usb/host/superspeed.py','--source',tiny,'--output',out/'tinyusb'])
     flags=['-std=gnu11','-O2','-g','-Wall','-Wextra','-Werror','-Wno-unused-function','-ffunction-sections',
-           '-fdata-sections','-fno-builtin','-DSUNSTONE_USB_HOST_GENERIC=1','-I'+str(out/'tinyusb'),
+           '-fdata-sections','-fno-builtin','-I'+str(out/'tinyusb'),
            '-I'+str(ROOT/'drivers/usb/host'),'-I'+str(ROOT/'include'),'-I'+str(ROOT/'apps/os')]
     records=[]
     for count in (24,127):
@@ -56,7 +56,7 @@ def main():
         exe=out/(prefix+'-hid-ledger')
         run(prefix+'-link',[CLANG,*objects[1:],'-Wl,--gc-sections,--wrap=malloc','-o',exe])
         cases=[]
-        for case in ('normal','allocation-failure','stack-failure','nongeneric','wrong-owner','clock-failure'):
+        for case in ('normal','allocation-failure','stack-failure','wrong-owner','clock-failure'):
             record=json.loads(run(prefix+'-'+case,[exe,case]));cases.append(record)
         records.append(dict(backed_devices=count,ledger_pointer_bytes=8,cases=cases,
                             executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest()))

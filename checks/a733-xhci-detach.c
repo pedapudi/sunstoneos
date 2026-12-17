@@ -259,8 +259,8 @@ static void retained(void)
 static void cleared(unsigned j,unsigned slot)
 {
     const uint8_t *p=(void *)x.extent.cpu;
-    assert(!get64(x.dcbaa+8*slot)&&zero(p+16384+8192*j,8192)&&!x.devices[j].slot&&!x.devices[j].port_ready);
-    for(unsigned i=0;i<(SUNSTONE_USB_HOST_GENERIC?1u:2u);++i){
+    assert(!get64(x.dcbaa+8*slot)&&zero(p+A733_XHCI_DEVICE_BASE+(size_t)A733_XHCI_DEVICE_BYTES*j,8192)&&!x.devices[j].slot&&!x.devices[j].port_ready);
+    for(unsigned i=0;i<1u;++i){
         const struct a733_xhci_endpoint *e=&x.devices[j].endpoints[i];
         assert(zero(e->ring,4096)&&zero(e->bounce,4096));
     }
@@ -346,7 +346,7 @@ int main(int argc,char **argv)
             UNTIL(!x.devices[1].detach);hold&=~BIT(5);
             assert(count(15,0,from)==3&&count(15,1,from)==1&&count(15,3,from)==1&&count(15,4,from)==1&&count(10,0,from)==1);
             assert(commands[command_count-1].kind==10&&commands[command_count-1].slot==slot);
-            cleared(1,slot);assert(!x.extra_endpoint_owner&&notice_count==base&&doorbells==bells);
+            cleared(1,slot);assert(notice_count==base&&doorbells==bells);
             assert(x.devices[0].slot==hub_slot&&x.devices[0].hub_configured&&x.devices[0].endpoints[1].pending==2&&status==0x5a);
             for(unsigned k=0;k<512;++k)assert(held[k]==0x5a);
             assert(a733_xhci_detach(&x,1)==1&&memory()==DEVICE_MEMORY_DEVICE);
@@ -437,7 +437,7 @@ int main(int argc,char **argv)
     if(is("stop-race"))assert(count(14,3,from)==1&&count(15,3,from)==1);
     else if(is("transaction-error"))assert(!count(14,3,from)&&!count(15,3,from)); /* Already Stopped by its recovery. */
     else assert(count(15,0,from)==3&&count(15,1,from)==1&&count(15,3,from)==1&&count(15,4,from)==1);
-    cleared(0,slot);assert(!x.extra_endpoint_owner&&!x.announced&&notice_count==base+1&&doorbells==bells&&memory()==DEVICE_MEMORY_DEVICE);
+    cleared(0,slot);assert(!x.announced&&notice_count==base+1&&doorbells==bells&&memory()==DEVICE_MEMORY_DEVICE);
     for(unsigned k=0;k<512;++k)assert(held[k]==0x5a);
     if(is("stale-event")){
         event(32,rings[1],1,0,3,slot);retained();

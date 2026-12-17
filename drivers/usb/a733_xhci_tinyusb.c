@@ -118,7 +118,7 @@ static int generic_configuration(struct a733_usb2_generic *out,const uint8_t *p,
 }
 static struct a733_usb2_generic *generic_at(unsigned address)
 {
-    if(!host||!host->generic_host||!host->descriptors)return NULL;
+    if(!host||!host->descriptors)return NULL;
     const unsigned i=descriptor_index(address);
     if(i<a733_xhci_device_count(&host->core)&&host->descriptors[i].generic.ready)
         return &host->descriptors[i].generic;
@@ -126,9 +126,8 @@ static struct a733_usb2_generic *generic_at(unsigned address)
 }
 static void mounted_update(void)
 {
-    host->mounted=host->dual_leaf?(host->msc_mounted&&host->hid_mounted):
-        (host->msc_mounted||host->hid_mounted||host->audio_mounted);
-    if(host->generic_host&&host->descriptors)for(unsigned i=0;i<a733_xhci_device_count(&host->core);++i)
+    host->mounted=host->msc_mounted;
+    if(host->descriptors)for(unsigned i=0;i<a733_xhci_device_count(&host->core);++i)
         host->mounted|=host->descriptors[i].generic.mounted;
 }
 /* A device that is still being enumerated and is not a hub. What it answers, or what the host cannot use in it, ends its
@@ -136,7 +135,7 @@ static void mounted_update(void)
 static struct a733_usb2_descriptor *enumerating(unsigned record)
 {
     struct a733_usb2_native *n=host;
-    if(!n->generic_host||record>=a733_xhci_device_count(&n->core))return NULL;
+    if(record>=a733_xhci_device_count(&n->core))return NULL;
     struct a733_usb2_descriptor *desc=&n->descriptors[record];
     return desc->generic.ready||desc->kind==A733_USB2_DEVICE_HUB?NULL:desc;
 }
@@ -214,7 +213,7 @@ static int clock_now(uint64_t *v)
 static uint64_t deadline(void)
 {
     uint64_t now,later;if(!clock_now(&now)||!a733_deadline_after(now,1000000,&later))return 0;
-    uint64_t d=host->hid.pending?host->hid.deadline:later;
+    uint64_t d=later;
     if(host->read_pending&&d>host->read_deadline)d=host->read_deadline;
     return d;
 }
@@ -257,9 +256,9 @@ int a733_usb2_host_work_pending(struct a733_usb2_native *n)
     /* Completed TDs not yet taken wait for the next batch's pass while the ring keeps half its cover outstanding
      * (ISOCH_BATCH_FRACTION in a733_xhci.c): the interrupt service consumes what has arrived before it ends, and a
      * pass for each such remainder doubled the passes of a stream (entry 1797291533429575068-57dbfa91). */
-    if(n->generic_host&&camera.active&&camera.negotiation.alt.type==1&&n->core.isoch.done&&
+    if(camera.active&&camera.negotiation.alt.type==1&&n->core.isoch.done&&
        2*(n->core.isoch.count-n->core.isoch.done)<n->core.isoch.depth)return 1;
-    if(n->generic_host&&(transport_pending()||halt_pending(0)))return 1;
+    if((transport_pending()||halt_pending(0)))return 1;
     return 0;
 }
 uint64_t a733_usb2_host_deadline(struct a733_usb2_native *n)
@@ -279,9 +278,7 @@ uint64_t a733_usb2_host_deadline(struct a733_usb2_native *n)
 #define EARLIER(d) do{uint64_t value=(d);if(value<next)next=value;}while(0)
     if(!n->core.irq_mode){uint64_t retry=now>UINT64_MAX-50?UINT64_MAX:now+50;EARLIER(retry);}
     if(n->read_pending)EARLIER(n->read_deadline);
-    if(n->hid.pending)EARLIER(n->hid.deadline);
-    if(n->audio.starting)EARLIER(n->audio.start_deadline);
-    if(n->generic_host)EARLIER(halt_next());
+    EARLIER(halt_next());
     for(unsigned i=0;i<hub_count(n);++i){const struct a733_usb2_hub *h=&n->hubs[i];
         if(h->present&&h->status_deferred&&n->core.devices[h->record-1].hub_configured)EARLIER(h->power_good_deadline);}
     uint32_t ms=a733_tinyusb_next_timeout_ms((uint32_t)(now/1000));
@@ -296,20 +293,9 @@ uint64_t a733_usb2_host_deadline(struct a733_usb2_native *n)
  * core has revoked, or is about to revoke, the request's DMA destination. */
 static void withdraw_msc(void)
 {host->msc_mounted=0;host->read_pending=host->read_complete=0;host->read_failed=1;}
-static void withdraw_hid(void)
-{
-    struct a733_usb2_hid *h=&host->hid;host->hid_mounted=0;
-    h->pending=h->complete=h->event_seen=h->event_bytes=h->requested=0;h->pending_buffer=NULL;
-}
-static void withdraw_audio(void)
-{
-    struct a733_usb2_audio *a=&host->audio;host->audio_mounted=0;
-    a->starting=a->started=0;a->pending_buffer=NULL;a->pending_bytes=0;
-}
 static void leaf_kind(void)
 {
-    host->kind=host->msc_seen&&host->hid_seen?A733_USB2_DEVICE_DUAL:host->msc_seen?A733_USB2_DEVICE_MSC:
-        host->hid_seen?A733_USB2_DEVICE_HID:host->audio_seen?A733_USB2_DEVICE_AUDIO:A733_USB2_DEVICE_NONE;
+    host->kind=host->msc_seen?A733_USB2_DEVICE_MSC:A733_USB2_DEVICE_NONE;
     mounted_update();
 }
 /* Clear the adapter state that names a device whose slot teardown started.
@@ -340,15 +326,6 @@ static void forget(unsigned address)
         n->bot_recovery=n->bot_retried=0;
         n->bot_phase=n->bot_opcode=n->bot_stage=n->bot_endpoint=n->bot_requested=n->bot_status=0;
     }
-    if(n->hid_seen&&address==n->hid_address){
-        /* Report sequence numbers stay monotonic across devices. */
-        uint64_t sequence=n->hid.sequence;memset(&n->hid,0,sizeof(n->hid));n->hid.sequence=sequence;
-        n->hid_seen=n->hid_mounted=n->hid_address=0;
-    }
-    if(n->audio_seen&&address==n->audio.address){
-        uint64_t sequence=n->audio.sequence;memset(&n->audio,0,sizeof(n->audio));n->audio.sequence=sequence;
-        n->audio_seen=n->audio_mounted=0;
-    }
     if(address==n->address)n->address=0;
     leaf_kind();
 }
@@ -362,7 +339,7 @@ int a733_usb2_host_bind(struct a733_usb2_native *n)
 {
     if(host||!n||n->self!=n||!n->core_started||!n->core.self||SS_STACK_CALL(a733_xhci.current, n->core.ops.current)(n->core.context)!=1)return 0;
     host=n;uint64_t now;if(!clock_now(&now)){lost();return 0;}
-    if(n->generic_host)n->transport.generation=n->core.generation;
+    n->transport.generation=n->core.generation;
     const tusb_rhport_init_t init={.role=TUSB_ROLE_HOST,.speed=n->core.require_ss?TUSB_SPEED_SUPER:TUSB_SPEED_HIGH};
     if(!tusb_init(0,&init)){lost();return 0;}return 1;
 }
@@ -373,8 +350,8 @@ static int prepare_device_tables(struct a733_usb2_native *n)
     const unsigned count=a733_xhci_device_count(&n->core);
     struct a733_usb2_hub *hubs=usb_host_zalloc(count*sizeof(*hubs));
     struct a733_usb2_descriptor *descriptors=usb_host_zalloc(count*sizeof(*descriptors));
-    if(n->generic_host)generic_hid=usb_host_zalloc(count*sizeof(*generic_hid));
-    if(!hubs||!descriptors||(n->generic_host&&!generic_hid)){
+    generic_hid=usb_host_zalloc(count*sizeof(*generic_hid));
+    if(!hubs||!descriptors||!generic_hid){
         usb_host_free(hubs);usb_host_free(descriptors);usb_host_free(generic_hid);generic_hid=NULL;
         return 0;
     }
@@ -384,9 +361,7 @@ static int prepare_device_tables(struct a733_usb2_native *n)
 int a733_usb2_host_poll(struct a733_usb2_native *n)
 {
     uint64_t now;if(n!=host||!clock_now(&now)){lost();return -1;}
-    if((host->read_pending&&now>=host->read_deadline)||
-        (host->hid.pending&&now>=host->hid.deadline)){lost();return -1;}
-    if(host->audio.starting&&now>=host->audio.start_deadline){lost();return -1;}
+    if(host->read_pending&&now>=host->read_deadline){lost();return -1;}
     for(unsigned i=0;i<hub_count(host);++i){
         struct a733_usb2_hub *h=&host->hubs[i];
         if(h->present&&h->status_deferred&&now>=h->power_good_deadline&&host->core.devices[h->record-1].hub_configured){
@@ -395,7 +370,7 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
                 lost();return -1;
             }
             h->status_deferred=0;
-            if(host->generic_host)halt_submitted(h->address,h->endpoint,h->status_buffer,h->status_bytes,0);
+            halt_submitted(h->address,h->endpoint,h->status_buffer,h->status_bytes,0);
         }
     }
     enum a733_xhci_result r=a733_xhci_poll(&host->core);
@@ -415,21 +390,8 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
         }
     }
     if(!host->failed&&r!=A733_XHCI_BUSY){tuh_task_ext(0,false);if(!host->failed)bot_recovery_poll();}
-    if(!host->failed&&host->generic_host){transport_cancels_run();halt_run();transport_completions();transport_retire();camera_poll();
+    if(!host->failed){transport_cancels_run();halt_run();transport_completions();transport_retire();camera_poll();
         if(!host->failed&&a733_xhci_isoch_top_up(&host->core)<0){lost();return -1;}}
-#if CFG_TUH_AUDIO
-    /* Hand completed isochronous packets to the pending class request. Each
-     * completion lets the class queue its next request in the same poll. */
-    struct a733_usb2_audio *a=&host->audio;
-    for(unsigned k=0;k<host->core.isoch.depth&&!host->failed&&a->pending_buffer;++k){
-        unsigned bytes=0;int got=a733_xhci_isoch_take(&host->core,a->address,a->endpoint,a->pending_buffer,a->pending_bytes,&bytes);
-        if(got<0){lost();break;}
-        if(!got)break;
-        a->pending_buffer=NULL;a->pending_bytes=0;
-        hcd_event_xfer_complete((uint8_t)a->address,(uint8_t)a->endpoint,bytes,XFER_RESULT_SUCCESS,false);
-        tuh_task_ext(0,false);
-    }
-#endif
     if(host->failed)a733_xhci_lost(&host->core);
     return host->failed?-1:host->mounted?1:0;
 }
@@ -518,7 +480,6 @@ static void bot_recovery_poll(void)
     if(!a733_tinyusb_msc_retry((uint8_t)host->address))lost();
 }
 static unsigned le16(const uint8_t *p){return p[0]|(unsigned)p[1]<<8;}
-static uint32_t le24(const uint8_t *p){return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16;}
 static int ss_bos(struct a733_usb2_ss *ssdata,const uint8_t *p,unsigned bytes)
 {
     if(bytes<5||p[0]!=5||p[1]!=15||le16(p+2)<15||le16(p+2)>sizeof(ssdata->ss_bos)||!p[4])return 0;
@@ -564,56 +525,6 @@ bool a733_tinyusb_ss_enumerate(uint8_t address,unsigned stage,uint8_t *buffer,tu
     ssdata->ss_request=stage;
     tuh_xfer_t xfer={.daddr=address,.ep_addr=0,.setup=&request,.buffer=request.wLength?buffer:NULL,.complete_cb=callback,.user_data=next};
     return tuh_control_xfer(&xfer);
-}
-/* One USB Audio Class 1 function: an Audio Control interface (optionally with
- * its interrupt endpoint) followed by Audio Streaming interfaces whose alternate
- * 0 has no endpoint. Every capture alternate setting uses the same isochronous
- * IN data endpoint; playback interfaces may exist and are never opened. Only
- * capture alternates with at most A733_XHCI_ISOCH_PACKET bytes per packet and
- * a 1 ms or shorter service interval are recorded. TinyUSB's audio class
- * parses the class-specific descriptors themselves; only the Feature Unit IDs
- * of the Audio Control interface are recorded here, for its control requests. */
-static int audio_configuration(unsigned address,const uint8_t *p,unsigned total,unsigned speed)
-{
-    struct a733_usb2_audio a={0};
-    unsigned interfaces=0,control=0,current=0,alternate=0,subclass=0,expected=0,seen=0,open=0;
-    for(unsigned at=9;at<total;){
-        unsigned length=p[at],type=at+1<total?p[at+1]:0;
-        if(length<2||length>total-at)return 0;
-        if(type==4){
-            if(length!=9||(open&&seen!=expected))return 0;
-            current=p[at+2];alternate=p[at+3];expected=p[at+4];subclass=p[at+6];seen=0;open=1;
-            if(p[at+5]!=1||p[at+7]||current>=32)return 0;
-            if(subclass==1){
-                if(control||alternate||expected>1)return 0;
-                control=1;a.control_interface=current;++interfaces;
-            }else if(subclass==2){
-                if(!control||current==a.control_interface)return 0;
-                if(!alternate){if(expected||(a.streaming&(1u<<current)))return 0;a.streaming|=1u<<current;++interfaces;}
-                else if(!(a.streaming&(1u<<current))||!expected||expected>2)return 0;
-            }else return 0;
-        }else if(type==5){
-            if((length!=7&&length!=9)||!open||++seen>expected)return 0;
-            unsigned ep=p[at+2],attributes=p[at+3],size=le16(p+at+4),interval=p[at+6];
-            if(subclass==1){if((attributes&3)!=3||!(ep&128))return 0;}
-            else if((attributes&3)!=1||(ep&0x70)||!(ep&15))return 0;
-            /* UAC1 marks a data endpoint by a synchronization type; an IN
-             * endpoint without one is a playback feedback endpoint. */
-            else if((ep&128)&&(attributes&12)){
-                if(a.endpoint&&(a.endpoint!=ep||a.interface!=current))return 0;
-                a.endpoint=ep;a.interface=current;
-                if(!(size&~0x7ffu)&&size&&size<=A733_XHCI_ISOCH_PACKET&&interval&&interval<=(speed==3?4u:1u)){
-                    if(a.alternates==A733_USB2_AUDIO_ALTERNATES)return 0;
-                    a.alternate[a.alternates++]=(struct a733_usb2_audio_alternate){current,alternate,size,interval};
-                }
-            }
-        }else if(type==0x24&&open&&subclass==1&&length>=7&&p[at+2]==6&&p[at+3])
-            a.features[p[at+3]>>5]|=UINT32_C(1)<<(p[at+3]&31);
-        else if(type!=0x24&&type!=0x25)return 0;
-        at+=length;
-    }
-    if(!control||(open&&seen!=expected)||interfaces!=p[4]||!a.alternates)return 0;
-    a.address=address;host->audio=a;return 1;
 }
 static int control_response(const struct a733_xhci_notice *e)
 {
@@ -678,7 +589,7 @@ static int control_response(const struct a733_xhci_notice *e)
      * The device returns at most wLength bytes and ends short at the descriptor's own length, so the completion may be
      * short; the class reads the length from the descriptor. */
     const int string=s[0]==0x80&&s[1]==6&&s[3]==3;
-    if((desc->generic.ready&&((s[0]&0x60)||s[0]==0x81))||((desc->generic.ready||n->generic_host)&&string)){
+    if((desc->generic.ready&&((s[0]&0x60)||s[0]==0x81))||string){
         if(e->endpoint!=128||e->bytes>bytes||bytes!=le16(s+6))return 0;
         /* The pinned HID host mounts with wLength rather than actual_len.
          * A short report descriptor would include stale enumeration bytes. */
@@ -739,7 +650,6 @@ static int control_response(const struct a733_xhci_notice *e)
             uint8_t *connected=hub->port_bits+2*hub_bitmap_bytes(hub->ports);
             if(status&1){
                 if(!hub_bit(connected,port)){
-                    if(!n->generic_host&&hub->connected_ports>=(n->dual_leaf?2u:1u))return 0;
                     hub_set(connected,port);++hub->connected_ports;hub->selected_port=port;
                 }
             }else if(hub_bit(connected,port)){
@@ -758,10 +668,6 @@ static int control_response(const struct a733_xhci_notice *e)
         if(desc->kind!=A733_USB2_DEVICE_MSC||bytes!=1||p[0]>15)return 0; /* BOT 1.0 section 3.2. */
         n->msc_luns=(unsigned)p[0]+1;return 1;
     }
-    /* UAC1 Feature Unit GET_CUR/MIN/MAX/RES values; hcd_setup_send bounded
-     * the request and the length matched it exactly. */
-    if(s[0]==0xa1&&s[1]>=0x81&&s[1]<=0x84)return desc->kind==A733_USB2_DEVICE_AUDIO;
-    if(s[0]==0x81&&s[1]==6&&s[3]==0x22)return desc->kind==A733_USB2_DEVICE_HID&&bytes==n->hid.descriptor_bytes;
     if(s[0]!=0x80||s[1]!=6||bytes<2||p[1]!=s[3])return 0;
     if(s[3]==1){
         unsigned speed=device->speed,is_hub=p[4]==9;
@@ -773,8 +679,7 @@ static int control_response(const struct a733_xhci_notice *e)
         /* The negotiated speed fixes the link and EP0 format. USB 3.x
          * device revisions can all describe a 5 Gb/s SuperSpeed device. */
         if(speed==4&&(p[3]!=3||(p[2]>>4)>9||(p[2]&15)>9||p[7]!=9))return 0;
-        if(p[0]!=18||(!n->generic_host&&(p[5]||(!is_hub&&(p[4]||p[6]))))||
-           (is_hub&&!nested&&(n->control_device||(speed==4?p[6]!=3:(speed!=3||(p[6]!=1&&p[6]!=2)))))||
+        if(p[0]!=18||(is_hub&&!nested&&(n->control_device||(speed==4?p[6]!=3:(speed!=3||(p[6]!=1&&p[6]!=2)))))||
            (speed==2&&p[7]!=8)||(speed==3&&p[7]!=64)||
            (speed==1&&p[7]!=8&&p[7]!=16&&p[7]!=32&&p[7]!=64))return 0;
         if(bytes==8){
@@ -799,12 +704,10 @@ static int control_response(const struct a733_xhci_notice *e)
         unsigned total=bytes>=4?le16(p+2):0,is_hub=desc->kind==A733_USB2_DEVICE_HUB,ss=device->speed==4;
         /* Self power (bmAttributes 0xc0), or bus power (0x80) when admitted. */
         unsigned powered=(p[7]&0xc0)==0xc0||(n->bus_powered_hubs&&!ss&&(p[7]&0xc0)==0x80);
-        unsigned audio=CFG_TUH_AUDIO&&n->audio_capture&&!is_hub&&(device->speed==1||device->speed==3)&&
-            bytes>=9&&p[4]>=2&&p[4]<=4&&total>9&&total<=CFG_TUH_ENUMERATION_BUFSIZE;
         if(ss&&(!ssdata->ss_ready||(p[8]*8u>900u||p[8]*8u>n->platform.typec->config.source_ma)))return 0;
         if(!ss&&p[8]*2u>upstream_ma(n->control_device))return 0;
         if(is_hub&&!hub)return 0;
-        if(n->generic_host&&!is_hub){
+        if(!is_hub){
             if(bytes<9||p[0]!=9||!p[4]||p[4]>32||p[5]!=1||!(p[7]&128)||
                total<9||total>CFG_TUH_ENUMERATION_BUFSIZE||(p[7]&31))return 0;
             if(bytes==9){if(desc->configuration_probe)return 0;memcpy(desc->configuration_prefix,p,9);desc->configuration_probe=1;return 1;}
@@ -825,15 +728,11 @@ static int control_response(const struct a733_xhci_notice *e)
             }
             /* Existing storage/audio profiles retain their class-specific checks. */
         }
-        if(bytes<9||p[0]!=9||(!audio&&p[4]!=1)||p[5]!=1||!(p[7]&128)||p[8]>250||
+        if(bytes<9||p[0]!=9||p[4]!=1||p[5]!=1||!(p[7]&128)||p[8]>250||
            (is_hub?(total!=(ss?31u:hub->protocol==2?41u:25u)||!powered||(p[7]&31)):
-            audio?0:(ss?(total!=40&&total!=44):(total!=32&&total!=34))))return 0;
+            (ss?(total!=40&&total!=44):(total!=32&&total!=34))))return 0;
         if(bytes==9){if(desc->configuration_probe)return 0;memcpy(desc->configuration_prefix,p,9);desc->configuration_probe=1;return 1;}
         if(bytes!=total||!desc->configuration_probe||memcmp(desc->configuration_prefix,p,9)||p[9]!=9||p[10]!=4||p[11]||p[12])return 0;
-        if(audio){
-            if(n->audio_seen||n->msc_seen||n->hid_seen||!audio_configuration(e->address,p,total,device->speed))return 0;
-            n->audio_seen=1;desc->kind=A733_USB2_DEVICE_AUDIO;n->kind=A733_USB2_DEVICE_AUDIO;return 1;
-        }
         if(is_hub){
             hub->bus_powered=!(p[7]&0x40);hub->max_power_ma=p[8]*2u;
             for(unsigned alt=0;alt<(hub->protocol==2?2u:1u);++alt){
@@ -847,19 +746,6 @@ static int control_response(const struct a733_xhci_notice *e)
             if(ss&&(p[25]!=6||p[26]!=0x30||p[27]||p[28]||le16(p+29)!=hub->packet))return 0;
             return 1;
         }
-        if(bytes==(ss?40u:34u)){
-            unsigned ep=p[29],packet=le16(p+31),interval=p[33];
-            if(p[13]!=1||p[14]!=3||p[15]>1||p[16]>2||(!p[15]&&p[16])||
-               (p[15]&&!p[16])||p[18]!=9||p[19]!=0x21||p[23]!=1||p[24]!=0x22||
-               !le16(p+25)||le16(p+25)>256||p[27]!=7||p[28]!=5||
-               ep&~0x8fu||!(ep&128)||!(ep&15)||p[30]!=3||!packet||
-               packet>(device->speed==2?8u:64u)||!interval||interval>(device->speed>=3?16u:255u))return 0;
-            if(ss&&(p[15]!=1||p[16]!=1||p[34]!=6||p[35]!=0x30||p[36]||p[37]||le16(p+38)!=packet))return 0;
-            if(n->hid_seen||n->audio_seen||(n->msc_seen&&!n->dual_leaf))return 0;
-            n->hid_seen=1;n->hid_address=e->address;
-            desc->kind=A733_USB2_DEVICE_HID;n->kind=n->msc_seen?A733_USB2_DEVICE_DUAL:A733_USB2_DEVICE_HID;n->hid.endpoint=ep;n->hid.packet=packet;n->hid.interval=interval;
-            n->hid.subclass=p[15];n->hid.protocol=p[16];n->hid.descriptor_bytes=le16(p+25);return 1;
-        }
         if((device->speed!=3&&device->speed!=4)||p[13]!=2||p[14]!=8||p[15]!=6||p[16]!=0x50)return 0;
         unsigned dirs=0,seen=0;
         for(unsigned at=18;at<total;at+=ss?13:7){unsigned ep=p[at+2];
@@ -867,9 +753,9 @@ static int control_response(const struct a733_xhci_notice *e)
             if(ss){const uint8_t *c=p+at+7;if(c[0]!=6||c[1]!=0x30||c[2]>15||c[3]>16||le16(c+4))return 0;ssdata->ss_burst[!!(ep&128)]=c[2];}
             if(ep&128)n->msc_in=ep;else n->msc_out=ep;
             unsigned bit=1u<<((ep&15)+((ep&128)?16:0));if(seen&bit)return 0;seen|=bit;dirs|=(ep&128)?2:1;}
-        if(dirs!=3||n->msc_seen||n->audio_seen||(n->hid_seen&&!n->dual_leaf))return 0;
+        if(dirs!=3||n->msc_seen)return 0;
         n->msc_seen=1;n->address=e->address;desc->kind=A733_USB2_DEVICE_MSC;
-        n->kind=n->hid_seen?A733_USB2_DEVICE_DUAL:A733_USB2_DEVICE_MSC;return 1;
+        n->kind=A733_USB2_DEVICE_MSC;return 1;
     }
     if(s[3]==3){
         if(p[0]<2||(p[0]&1)||(!s[2]&&p[0]<4))return 0;
@@ -882,7 +768,7 @@ static int control_response(const struct a733_xhci_notice *e)
 /* Hand a transfer's completion to its owner: a direct transport request, a hub, the HID or BOT owner, or TinyUSB. */
 static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_notice *event)
 {
-    if(host->generic_host&&transport_notice(event))return;
+    if(transport_notice(event))return;
     if(event->endpoint&15){
         struct a733_usb2_hub *h=hub_at(event->address);
         if(h){
@@ -890,10 +776,6 @@ static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_n
                !h->status_buffer||event->result||event->bytes!=h->status_bytes||
                (h->status_buffer[h->status_bytes-1]&~((2u<<(h->ports%8))-1))){delivery_lost();return;}
             h->status_requested=0;h->status_buffer=NULL;
-        }else if(n->hid_seen&&event->address==n->hid_address){
-            if(!n->hid.pending||n->hid.event_seen||event->endpoint!=n->hid.endpoint||
-               event->address!=n->hid_address||event->result||event->bytes>n->hid.requested){delivery_lost();return;}
-            n->hid.event_seen=1;n->hid.event_bytes=event->bytes;
         }else if(!generic_at(event->address)&&(!n->msc_seen||event->address!=n->address||!bot_complete(event))){delivery_lost();return;}
     }else{
         struct a733_usb2_descriptor *one=event->address==n->control_address?enumerating(n->control_device):NULL;
@@ -930,8 +812,7 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
          * device state from an earlier attachment can remain in use. */
         ++n->attach_notices;forget(0);
         halt_forget(~0u); /* Every device of the earlier attachment is gone. */
-        if(n->msc_seen)forget(n->address);if(n->hid_seen)forget(n->hid_address);
-        if(n->audio_seen)forget(n->audio.address);
+        if(n->msc_seen)forget(n->address);
         for(unsigned i=0;i<hub_count(n);++i)hub_release(&n->hubs[i]);
         n->control_buffer=NULL;n->control_bytes=0;
         hcd_event_device_attach(0,false);
@@ -942,7 +823,7 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
 #ifdef SUNSTONE_SYSINFO
         a733_usb2_host_forget_observations(n);
 #endif
-        withdraw_msc();withdraw_hid();withdraw_audio();n->control_buffer=NULL;n->control_bytes=0;
+        withdraw_msc();n->control_buffer=NULL;n->control_bytes=0;
         halt_forget(~0u);
         mounted_update();hcd_event_device_remove(0,false);
     }
@@ -953,7 +834,7 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
          * delivery paths can mark a loss; owner() bars a second notice. */
         SS_STACK_BOUND_CALLS(a733_usb2_host_notice, halt_notice, 1);
         SS_STACK_BOUND_CALLS(a733_usb2_host_notice, transfer_deliver, 1);
-        if(host->generic_host&&halt_notice(event))return;
+        if(halt_notice(event))return;
         transfer_deliver(n,event);
     }else notice_lost();
 }
@@ -987,7 +868,7 @@ void hcd_device_close(uint8_t port,uint8_t address)
     forget(address);
     /* Detach revokes bounced caller destinations before freeing report storage.
      * TinyUSB's class-unmount callback runs before hcd_device_close. */
-    if(host->generic_host&&address&&address<=a733_tinyusb_slot_count()){
+    if(address&&address<=a733_tinyusb_slot_count()){
         for(unsigned i=0;i<CFG_TUH_HID;++i){
             struct sunstone_usb_hid *state=&generic_hid[address-1][i];
             (void)sunstone_usb_hid_unmount(state,state->generation);
@@ -1017,24 +898,13 @@ bool hcd_edpt_open(uint8_t port,uint8_t address,const tusb_desc_endpoint_t *e)
         if(e->bmAttributes.xfer==TUSB_XFER_ISOCHRONOUS)return a733_xhci_open_isoch(&host->core,address,e->bEndpointAddress,tu_unaligned_read16(&e->wMaxPacketSize),e->bInterval,d);
         return a733_xhci_open(&host->core,address,e->bEndpointAddress,e->bmAttributes.xfer,tu_edpt_packet_size(e),d);
     }
-    if(e->bmAttributes.xfer==TUSB_XFER_ISOCHRONOUS){
-        /* Only an admitted audio capture alternate setting, as TinyUSB's audio
-         * class opens it for the selected configuration. */
-        const struct a733_usb2_audio *a=&host->audio;unsigned packet=tu_edpt_packet_size(e);
-        if(!host->audio_mounted||address!=a->address||e->bEndpointAddress!=a->endpoint||!a->starting)return false;
-        for(unsigned i=0;i<a->alternates;++i)
-            if(a->alternate[i].interface==a->interface&&a->alternate[i].packet==packet&&a->alternate[i].interval==e->bInterval)
-                return a733_xhci_open_isoch(&host->core,address,e->bEndpointAddress,packet,e->bInterval,d);
-        return false;
-    }
+    if(e->bmAttributes.xfer==TUSB_XFER_ISOCHRONOUS)return false;
     if(e->bmAttributes.xfer==TUSB_XFER_INTERRUPT){
         const struct a733_usb2_hub *hub=hub_at(address);
         if(hub)
             return e->bEndpointAddress==hub->endpoint&&tu_unaligned_read16(&e->wMaxPacketSize)==hub->packet&&
               e->bInterval==hub->interval&&a733_xhci_open_interrupt(&host->core,address,e->bEndpointAddress,hub->packet,e->bInterval,d);
-        return (speed!=4||ssdata->ss_ready)&&host->hid_seen&&address==host->hid_address&&e->bEndpointAddress==host->hid.endpoint&&
-          tu_unaligned_read16(&e->wMaxPacketSize)==host->hid.packet&&e->bInterval==host->hid.interval&&
-          a733_xhci_open_interrupt(&host->core,address,e->bEndpointAddress,host->hid.packet,e->bInterval,d);
+        return false;
     }
     int ok=a733_xhci_open(&host->core,address,e->bEndpointAddress,e->bmAttributes.xfer,tu_edpt_packet_size(e),d);
     if(ok&&speed==4&&(e->bEndpointAddress&15))
@@ -1080,20 +950,6 @@ bool hcd_setup_send(uint8_t port,uint8_t address,const uint8_t setup[8])
             ((setup[1]==3&&(value==4||value==8||(speed==4&&hub->depth_set&&(value==23||value==24))))||(setup[1]==1&&value>=16&&value<=20)))||
           (setup[0]==0x20&&setup[1]==1&&!index&&!len&&value==0&&hub->local_power)||
           (setup[0]==2&&setup[1]==1&&!value&&!len&&index==hub->endpoint); /* The halt recovery's clear. */
-    }else if(desc->kind==A733_USB2_DEVICE_HID&&!index){
-        valid=(setup[0]==0x81&&setup[1]==6&&value==0x2200&&len==host->hid.descriptor_bytes)||
-          (setup[0]==0x21&&!len&&!value&&(setup[1]==0x0a||(setup[1]==0x0b&&host->hid.subclass==1)));
-    }else if(desc->kind==A733_USB2_DEVICE_AUDIO&&address==host->audio.address){
-        /* SET_INTERFACE to a streaming alternate, Feature Unit volume or mute
-         * GET requests (UAC1 section 5.2.2.4) and the endpoint sampling
-         * frequency SET_CUR (section 5.2.3.2.3.1). */
-        const struct a733_usb2_audio *a=&host->audio;unsigned alternate=0;
-        for(unsigned i=0;i<a->alternates;++i)alternate|=a->alternate[i].interface==index&&a->alternate[i].alternate==value;
-        valid=(setup[0]==1&&setup[1]==11&&!len&&index<32&&(a->streaming&(1u<<index))&&(!value||alternate))||
-          (setup[0]==0xa1&&setup[1]>=0x81&&setup[1]<=0x84&&(index&255)==a->control_interface&&
-            ((a->features[index>>13]>>((index>>8)&31))&1)&&
-            ((value>>8)==1||(value>>8)==2)&&(len==1||len==2))||
-          (setup[0]==0x22&&setup[1]==1&&value==0x0100&&index==a->endpoint&&len==3&&a->starting);
     }else if(desc->kind==A733_USB2_DEVICE_MSC){
         valid=setup[0]==0xa1&&setup[1]==0xfe&&!value&&!index&&len==1;
         if(address==host->address&&host->read_pending&&!value&&!len){
@@ -1128,26 +984,13 @@ bool hcd_edpt_xfer(uint8_t port,uint8_t address,uint8_t ep,uint8_t *buffer,uint1
             hub->status_requested=hub->status_deferred=1;hub->status_buffer=buffer;hub->status_bytes=bytes;
             return true;
         }
-        if(host->hid_seen&&address==host->hid_address){
-            if(!host->hid.pending||host->hid.pending_buffer||ep!=host->hid.endpoint||bytes!=host->hid.packet||!buffer){lost();return false;}
-            host->hid.pending_buffer=buffer;host->hid.requested=bytes;
-        }else if(host->audio_seen&&address==host->audio.address){
-            /* One class request per packet; the poll copies the oldest
-             * completed packet into it. */
-            struct a733_usb2_audio *a=&host->audio;
-            if(!host->audio_mounted||(!a->starting&&!a->started)||a->pending_buffer||ep!=a->endpoint||bytes!=a->packet||
-               !buffer||SS_STACK_CALL(a733_xhci.outside, host->core.ops.outside)(host->core.context,buffer,bytes)!=1||
-               !a733_xhci_isoch_start(&host->core,address,ep)){lost();return false;}
-            a->pending_buffer=buffer;a->pending_bytes=bytes;return true;
-        }else if(!generic_at(address)&&(!host->msc_seen||address!=host->address||!bot_submit(ep,buffer,bytes))){lost();return false;}
+        if(!generic_at(address)&&(!host->msc_seen||address!=host->address||!bot_submit(ep,buffer,bytes))){lost();return false;}
     }
-    if(host->audio_seen&&address==host->audio.address&&ep==0&&bytes&&
-       (host->control_setup[0]!=0x22||bytes!=3||!buffer||le24(buffer)!=host->audio.rate)){lost();return false;}
     if(!generic_at(address)&&a733_xhci_device_speed(&host->core,address)==4&&ep==0&&bytes&&
        (host->control_setup[1]!=48||bytes!=6||!buffer||memcmp(buffer,host->descriptors[host->control_device].ss.ss_sel,6))){lost();return false;}
     int ok=a733_xhci_transfer(&host->core,address,ep,buffer,bytes,d);
     if(!ok&&(ep&15))lost();
-    if(ok&&(ep&15)&&host->generic_host&&generic_at(address))halt_submitted(address,ep,buffer,bytes,0);
+    if(ok&&(ep&15)&&generic_at(address))halt_submitted(address,ep,buffer,bytes,0);
     if(ok&&ep==128&&bytes){host->control_buffer=buffer;host->control_bytes=bytes;}
     return ok;
 }
@@ -1156,7 +999,7 @@ bool hcd_edpt_abort_xfer(uint8_t port,uint8_t address,uint8_t ep)
     if(!owner()||port)return false;
     /* TinyUSB completes the aborted control request itself; a data stage's destination is revoked by the core. */
     if(!(ep&15)&&address==host->control_address){host->control_buffer=NULL;host->control_bytes=0;}
-    if((ep&15)&&host->generic_host&&halt_abort(address,ep,0))return true; /* Its transfer is off the ring. */
+    if((ep&15)&&halt_abort(address,ep,0))return true; /* Its transfer is off the ring. */
     return a733_xhci_abort(&host->core,address,ep);
 }
 /* Generic class clear-halt has no asynchronous completion contract here. The
@@ -1231,18 +1074,11 @@ void tuh_hid_mount_cb(uint8_t address,uint8_t instance,const uint8_t *descriptor
             (void)a733_tinyusb_hid_receive(address,instance,state->input,(uint16_t)state->input_bytes);
         return;
     }
-    uint64_t now;
-    if(!owner()||!host->hid_seen||address!=host->hid_address||host->hid_mounted||instance||
-       !a733_xhci_device_speed(&host->core,address)||!descriptor||bytes!=host->hid.descriptor_bytes||
-       !bytes||bytes>sizeof(host->hid.descriptor)||!clock_now(&now)||
-       SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,A733_USB2_NO_DEADLINE)!=1){lost();return;}
-    memcpy(host->hid.descriptor,descriptor,bytes);if(!host->dual_leaf)host->address=address;host->hid_mounted=1;mounted_update();
+    lost();
 }
 void tuh_hid_umount_cb(uint8_t address,uint8_t instance)
 {
-    if(owner()&&host->generic_host&&address&&address<=a733_tinyusb_slot_count()&&instance<CFG_TUH_HID)return;
-    if(!owner()||!host->hid_seen||address!=host->hid_address||instance){lost();return;}
-    withdraw_hid();mounted_update();
+    if(!owner()||!address||address>a733_tinyusb_slot_count()||instance>=CFG_TUH_HID)lost();
 }
 void tuh_hid_report_received_cb(uint8_t address,uint8_t instance,const uint8_t *report,uint16_t bytes)
 {
@@ -1252,130 +1088,10 @@ void tuh_hid_report_received_cb(uint8_t address,uint8_t instance,const uint8_t *
         (void)sunstone_usb_hid_report(state,state->generation,report,bytes);
         (void)a733_tinyusb_hid_receive(address,instance,state->input,(uint16_t)state->input_bytes);return;
     }
-    uint64_t now;struct a733_usb2_hid *h=&host->hid;
-    /* Pinned TinyUSB ignores result in hidh_xfer_cb. Only the HCD's validated
-     * successful event may reach this callback, including actual short/ZLP. */
-    if(!owner()||!host->hid_mounted||address!=host->hid_address||instance||
-       !h->pending||h->complete||!h->event_seen||report!=h->pending_buffer||
-       bytes!=h->event_bytes||bytes>sizeof(h->copied)||h->sequence==UINT64_MAX||
-       !clock_now(&now)||now>=h->deadline||
-       SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,h->deadline)!=1){lost();return;}
-    memset(h->copied,0,sizeof(h->copied));memcpy(h->copied,report,bytes);
-    h->pending_buffer=NULL;++h->sequence;h->complete=1;
+    lost();
 }
 enum a733_usb2_device_kind a733_usb2_device_kind(struct a733_usb2_native *n)
 {return n==host&&owner()&&n->mounted?n->kind:A733_USB2_DEVICE_NONE;}
-int a733_usb2_hid_receive(struct a733_usb2_native *n,uint64_t d)
-{
-    uint64_t now;
-    if(n!=host||!clock_now(&now)||!n->hid_mounted||
-       n->hid.pending||n->hid.complete||d<=now)return 0;
-    if(SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
-    n->hid.deadline=d;n->hid.pending=1;n->hid.event_seen=0;n->hid.event_bytes=0;
-    if(!tuh_hid_receive_report((uint8_t)n->hid_address,0)){lost();return 0;}return 1;
-}
-int a733_usb2_hid_result(struct a733_usb2_native *n,struct a733_usb2_hid_report *out)
-{
-    uint64_t now;
-    if(n!=host||!clock_now(&now)||!n->hid_mounted)return -1;
-    if(!n->hid.pending||!n->hid.complete)return 0;
-    if(now>=n->hid.deadline){lost();return -1;}
-    if(!out||!a733_usb2_platform_outside(&n->platform,out,sizeof(*out)))return -1;
-    int live=SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,n->hid.deadline);
-    if(live<0){lost();return -1;}if(!live)return 0;
-    struct a733_usb2_hid_report value={.generation=n->core.generation,.sequence=n->hid.sequence,
-      .bytes=n->hid.event_bytes,.address=(uint8_t)n->hid_address,.interface=0,.protocol=(uint8_t)n->hid.protocol,
-      .endpoint=(uint8_t)n->hid.endpoint,.speed=(uint8_t)a733_xhci_device_speed(&n->core,n->hid_address)};
-    memcpy(value.data,n->hid.copied,value.bytes);
-    if(!clock_now(&now)||now>=n->hid.deadline||
-       SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,n->hid.deadline)!=1){lost();return -1;}
-    memcpy(out,&value,sizeof(value));n->hid.pending=n->hid.complete=n->hid.event_seen=0;return 1;
-}
-#if CFG_TUH_AUDIO
-/* The single audio function is TinyUSB audio index 0. */
-static unsigned capture_stream(void)
-{
-    for(unsigned i=0;i<tuh_audio_stream_count(0);++i)
-        if(tuh_audio_stream_direction(0,(uint8_t)i)==TUH_AUDIO_STREAM_CAPTURE)return i;
-    return 0xff;
-}
-void tuh_audio_mount_cb(uint8_t index)
-{
-    struct a733_usb2_audio *a=&host->audio;
-    if(!owner()||index||!host->audio_seen||host->audio_mounted||tuh_audio_get_dev_addr(0)!=a->address||
-       capture_stream()==0xff||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,A733_USB2_NO_DEADLINE)!=1){lost();return;}
-    a->stream=capture_stream();host->audio_mounted=1;mounted_update();
-}
-void tuh_audio_umount_cb(uint8_t index)
-{
-    if(!owner()||index||!host->audio_seen){lost();return;}
-    withdraw_audio();mounted_update();
-}
-void tuh_audio_capture_cb(uint8_t index,uint8_t stream,uint16_t bytes)
-{
-    struct a733_usb2_audio *a=&host->audio;
-    if(!owner()||index||stream!=a->stream||!a->started||!a->channels){lost();return;}
-    a->written+=bytes/(2u*a->channels);
-}
-/* Start completes after SET_INTERFACE, the optional sampling-frequency
- * SET_CUR and the first packet request. Any failure ends the session. */
-void tuh_audio_event_cb(uint8_t index,uint8_t stream,tuh_audio_event_t event,tusb_xfer_result_t result)
-{
-    struct a733_usb2_audio *a=&host->audio;
-    if(!owner()||index||stream!=a->stream||event!=TUH_AUDIO_EVENT_START_COMPLETE||
-       result!=XFER_RESULT_SUCCESS||!a->starting){lost();return;}
-    a->starting=0;a->started=1;
-}
-int a733_usb2_audio_start(struct a733_usb2_native *n,uint32_t rate,unsigned channels,uint64_t d)
-{
-    uint64_t now;struct a733_usb2_audio *a=&n->audio;
-    if(n!=host||!clock_now(&now)||!n->audio_mounted||a->starting||a->started||!rate||!channels||
-       d<=now||SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
-    unsigned config=0xff;
-    for(unsigned i=0;i<tuh_audio_config_count(0,(uint8_t)a->stream);++i){
-        tuh_audio_stream_config_t c;
-        if(tuh_audio_config_get(0,(uint8_t)a->stream,(uint8_t)i,&c)&&c.dir==TUH_AUDIO_STREAM_CAPTURE&&
-           c.format==TUH_AUDIO_FORMAT_S16_LE&&c.sample_rate==rate&&c.channels==channels){config=i;break;}
-    }
-    if(config==0xff)return 0;
-    a->rate=rate;a->channels=channels;a->start_deadline=d;a->starting=1;a->written=a->read=0;
-    if(!tuh_audio_configure(0,(uint8_t)a->stream,(uint8_t)config)){lost();return 0;}
-    a->packet=0;
-    const struct a733_xhci_isoch *iso=&n->core.isoch;
-    if(iso->device){
-        const struct a733_xhci_device *dev=&n->core.devices[iso->device-1];
-        if(dev->address==a->address)a->packet=dev->endpoints[iso->endpoint].packet;
-    }
-    if(!a->packet||!tuh_audio_start(0,(uint8_t)a->stream)){lost();return 0;}
-    return 1;
-}
-int a733_usb2_audio_read(struct a733_usb2_native *n,struct a733_usb2_audio_block *out)
-{
-    uint64_t now;struct a733_usb2_audio *a=&n->audio;
-    if(n!=host||!clock_now(&now)||!n->audio_mounted||!a->started)return -1;
-    if(!out||!a733_usb2_platform_outside(&n->platform,out,sizeof(*out)))return -1;
-    uint32_t available=tuh_audio_read_available(0,(uint8_t)a->stream),limit=A733_USB2_AUDIO_BLOCK_BYTES/(2u*a->channels);
-    if(!available)return 0;
-    int live=SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,A733_USB2_NO_DEADLINE);
-    if(live<0){lost();return -1;}if(!live)return 0;
-    memset(out,0,sizeof(*out));
-    uint32_t frames=tuh_audio_read(0,(uint8_t)a->stream,out->data,available<limit?available:limit);
-    if(!frames||frames>available){lost();return -1;}
-    a->read+=frames;
-    uint64_t held=a->read+tuh_audio_read_available(0,(uint8_t)a->stream),overwritten=a->written>held?a->written-held:0;
-    out->generation=n->core.generation;out->sequence=++a->sequence;out->rate=a->rate;out->frames=frames;
-    out->dropped=n->core.isoch.dropped;out->overruns=n->core.isoch.overruns;
-    out->overwritten=overwritten>UINT32_MAX?UINT32_MAX:(uint32_t)overwritten;
-    out->address=(uint8_t)a->address;out->interface=(uint8_t)a->interface;out->endpoint=(uint8_t)a->endpoint;
-    out->speed=(uint8_t)a733_xhci_device_speed(&n->core,a->address);out->channels=(uint8_t)a->channels;out->sample_bytes=2;
-    return 1;
-}
-#else
-int a733_usb2_audio_start(struct a733_usb2_native *n,uint32_t rate,unsigned channels,uint64_t d)
-{(void)n;(void)rate;(void)channels;(void)d;return 0;}
-int a733_usb2_audio_read(struct a733_usb2_native *n,struct a733_usb2_audio_block *out){(void)n;(void)out;return -1;}
-#endif
-
 struct transport_request {
     unsigned used,address,endpoint,direct,done,result,actual;
     uintptr_t ticket;
@@ -1429,7 +1145,7 @@ static void transport_retire(void)
 static struct { unsigned used,address,endpoint; } transport_cancels[TRANSPORT_CANCELS];
 static int transport_cancel(struct sunstone_usb_transport *t,uint8_t address,uint8_t ep)
 {
-    if(!owner()||t!=&host->transport||!host->generic_host)return 0;
+    if(!owner()||t!=&host->transport)return 0;
     for(unsigned i=0;i<TRANSPORT_CANCELS;++i)if(transport_cancels[i].used&&transport_cancels[i].address==address&&transport_cancels[i].endpoint==ep)return 1;
     for(unsigned i=0;i<TRANSPORT_CANCELS;++i)if(!transport_cancels[i].used){
         transport_cancels[i].used=1;transport_cancels[i].address=address;transport_cancels[i].endpoint=ep;return 1;}
@@ -1606,7 +1322,7 @@ static void transport_done(tuh_xfer_t *xfer)
 }
 static struct transport_request *transport_request(struct sunstone_usb_transport *t,sunstone_usb_complete complete,void *context)
 {
-    if(!owner()||t!=&host->transport||!host->generic_host||transport_ticket==UINTPTR_MAX)return NULL;
+    if(!owner()||t!=&host->transport||transport_ticket==UINTPTR_MAX)return NULL;
     for(unsigned i=0;i<32;++i)if(!transport_requests[i].used){
         transport_requests[i]=(struct transport_request){.used=1,.ticket=++transport_ticket,.complete=complete,.context=context};return &transport_requests[i];}
     return NULL;
@@ -1663,7 +1379,7 @@ static int transport_halts(struct sunstone_usb_transport *t,uint8_t address,uint
 static const struct sunstone_usb_transport_ops transport_ops={transport_control,transport_open,transport_submit,transport_acquire,transport_release,transport_submit_direct,transport_cancel,transport_halts};
 void a733_usb2_set_input(struct a733_usb2_native *n,sunstone_hid_emit emit,void *context)
 {if(n&&n->self==n){input_emit=emit;input_context=context;}}
-int a733_usb2_generic_enable(struct a733_usb2_native *n)
+int a733_usb2_transport_init(struct a733_usb2_native *n)
 {
     if(!n||n->self!=n||n->stack_started)return 0;
     SS_STACK_TABLE(sunstone_usb_transport_ops.control, transport_ops, control);
@@ -1674,13 +1390,13 @@ int a733_usb2_generic_enable(struct a733_usb2_native *n)
     SS_STACK_TABLE(sunstone_usb_transport_ops.submit_direct, transport_ops, submit_direct);
     SS_STACK_TABLE(sunstone_usb_transport_ops.cancel, transport_ops, cancel);
     SS_STACK_TABLE(sunstone_usb_transport_ops.halts, transport_ops, halts);
-    n->generic_host=1;n->transport=(struct sunstone_usb_transport){&transport_ops,n,n->platform.config.identity};return 1;
+    n->transport=(struct sunstone_usb_transport){&transport_ops,n,n->platform.config.identity};return 1;
 }
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n)
-{return n&&n->self==n&&n->generic_host?&n->transport:NULL;}
+{return n&&n->self==n&&n->transport.ops?&n->transport:NULL;}
 int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,struct a733_usb2_device_report *out)
 {
-    if(!n||n->self!=n||!n->generic_host||!n->descriptors||index>=a733_xhci_device_count(&n->core)||!out)return 0;
+    if(!n||n->self!=n||!n->descriptors||index>=a733_xhci_device_count(&n->core)||!out)return 0;
     const struct a733_usb2_generic *g=&n->descriptors[index].generic;const struct a733_xhci_device *d=&n->core.devices[index];
     tusb_desc_device_t device;
     const int configured=d->hub?d->hub_configured&&tuh_mounted(d->address):g->ready&&g->mounted;
@@ -1704,7 +1420,7 @@ void tuh_umount_cb(uint8_t address)
 {
     camera_disconnect(address);
     (void)address;
-    if(owner()&&host->generic_host){
+    if(owner()){
         struct a733_usb2_generic *g=generic_at(address);if(g)g->mounted=0;
         mounted_update();
     }
@@ -1789,7 +1505,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
 }
 int a733_usb2_camera_select(struct a733_usb2_native *n,unsigned format,unsigned width,unsigned height,unsigned fps)
 {
-    if(n!=host||!owner()||!n->generic_host||(format&&format!=SUNSTONE_UVC_MJPEG&&format!=SUNSTONE_UVC_YUYV))return 0;
+    if(n!=host||!owner()||(format&&format!=SUNSTONE_UVC_MJPEG&&format!=SUNSTONE_UVC_YUYV))return 0;
     if(camera.refused)camera.refused=camera.failed=0; /* The refusal was of the mode selected before. */
     camera.want_format=format;camera.want_width=width;camera.want_height=height;camera.want_fps=fps;return 1;
 }
@@ -1799,7 +1515,7 @@ const struct sunstone_uvc_negotiation *a733_usb2_camera_negotiation(struct a733_
 {return n==host&&owner()&&(camera.active||(camera.refused&&camera.negotiation.maximum))?&camera.negotiation:NULL;}
 int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
 {
-    if(n!=host||!owner()||!n->generic_host||camera.failed||!retained||
+    if(n!=host||!owner()||camera.failed||!retained||
        retained>=A733_XHCI_ISOCH_BUFFERS)return -1;
     const unsigned count=retained+1; /* One slot assembles a frame. */
     if(camera.frame_count&&camera.frame_count!=count)return -1;
@@ -1883,7 +1599,7 @@ static bool camera_class_init(void){return true;}
 static bool camera_class_deinit(void){return true;}
 static uint16_t camera_class_open(uint8_t rhport,uint8_t address,const tusb_desc_interface_t *itf,uint16_t bytes)
 {
-    if(rhport||!host->generic_host||itf->bInterfaceClass!=14||camera.address!=address)return 0;
+    if(rhport||itf->bInterfaceClass!=14||camera.address!=address)return 0;
     unsigned at=0;
     while(at<bytes){const uint8_t *q=(const void *)((const uint8_t *)itf+at);unsigned length=q[0];
         if(length<2||length>bytes-at)break;
@@ -1911,5 +1627,5 @@ usbh_class_driver_t const *usbh_app_driver_get_cb(uint8_t *count)
     SS_STACK_TABLE(tinyusb_host.class.set_config, driver, set_config);
     SS_STACK_TABLE(tinyusb_host.class.xfer_cb, driver, xfer_cb);
     SS_STACK_TABLE(tinyusb_host.class.close, driver, close);
-    *count=host&&host->generic_host?1:0;return &driver;
+    *count=host?1:0;return &driver;
 }

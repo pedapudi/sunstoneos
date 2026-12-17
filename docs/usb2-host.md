@@ -16,7 +16,7 @@ The numbered board workloads below, their `SUNSTONE_BOARD_USB*` selectors and th
 remain in `drivers/usb` and serve the OS host profile above.
 
 The narrower profiles below remain separate admission choices. Their copied
-storage, raw HID and audio APIs preserve their existing contracts.
+storage API preserves its existing contract.
 
 The USB2 host implementation connects the A733 DWC3/xHCI controller to TinyUSB
 and copied read-only storage and HID input APIs. It supports one directly attached
@@ -26,13 +26,11 @@ profile adds one SuperSpeed Gen1 Bulk-Only Transport (BOT) mass-storage device
 or boot keyboard on TYPEC24, directly or through one self-powered Gen1 hub.
 It also supports the USB2 companion root through the same COMB0 preparation. The USB2 profiles keep their existing admission and wire
 contracts.
-Three further USB2 modes are implemented as admission options, which the host configuration
-(`struct a733_usb2_native`) selects before the first poll. They admit a second tier of high-speed hubs,
-bus-powered hubs within the USB 2.0 current budget, and capture from one USB
-Audio Class 1 microphone over an isochronous IN stream. No board workload selects them yet;
-see [Two hub tiers](#two-usb2-hub-tiers-share-the-three-device-records),
-[Bus-powered hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
-and [Audio capture](#an-isochronous-in-stream-carries-usb-audio-class-1-capture).
+Two further USB2 modes are implemented as admission options, which the host configuration
+(`struct a733_usb2_native`) selects before the first poll. They admit a second tier of high-speed hubs
+and bus-powered hubs within the USB 2.0 current budget. No image selects them yet;
+see [Two hub tiers](#two-usb2-hub-tiers-share-the-three-device-records)
+and [Bus-powered hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget).
 The storage profile uses one configuration, interface 0, alternate 0, two bulk
 endpoints. The host allocates capacity records using GET MAX LUN and probes
 each reported unit. A stalled GET MAX LUN means one unit. The four-bit LUN
@@ -234,25 +232,17 @@ uses the optional CPU interrupt completion profile below or the existing
 polling profile. The returning CDC-ACM runs on port 3-3 exercise INTID 187.
 Physical HID transfer timing remains open. See [USB status](status/usb.md).
 
-`a733_usb2_hid_receive` queues one report under the owner's absolute deadline.
-An idle HID endpoint may NAK until that deadline without inheriting the shorter
-enumeration timeout. Caller storage never reaches the controller. The existing
-private non-cacheable bounce buffer receives DMA, then the core copies only
-completed bytes into TinyUSB-owned storage. Slot, endpoint, TRB pointer,
-residual, completion status, attachment and deadline checks precede class
-notification. The pinned HID transfer callback ignores its result argument, so
-the HCD must suppress failed events before calling it.
-
-`a733_usb2_hid_result` copies an owned report only after a fresh live attachment
-check. It returns the actual byte count, monotonic sequence, Type-C attachment
-generation, logical device address, speed, interface protocol and endpoint.
-Short transfers and zero-length packets retain their actual lengths. They are
-raw transfer records and do not imply valid boot keyboard or mouse semantics.
-One consumed result permits another receive. Failure, expiry or active
-cancellation permanently closes admission and retains all DMA backing. A
-reported disconnect ends the outstanding receive without a report; a later
-attachment can mount and receive again, and report sequence numbers keep
-increasing across attachments.
+The HID class takes reports by itself. When a device mounts, the class parses its report descriptor
+and queues the first interrupt IN transfer of the descriptor's input-report size; after each completed
+report it queues the next. A report is decoded into key, button and motion events that the service
+publishes (`a733_usb2_set_input`); no caller storage reaches the controller. An idle HID endpoint may NAK
+for as long as it likes: the transfer has no deadline of its own, and a quiet device is not a fault. The
+existing private non-cacheable bounce buffer receives DMA, then the core copies only completed bytes into
+the class's own storage. Slot, endpoint, TRB pointer, residual, completion status and attachment checks
+precede class notification. The pinned HID transfer callback ignores its result argument, so the HCD must
+suppress failed events before calling it. A report of the wrong length is dropped by the decoder and the
+endpoint is armed again. A reported disconnect ends the outstanding transfer without a report, and the
+class's mount, unmount and report callbacks run only for a device the adapter has admitted.
 A report transfer with a USB Transaction Error starts xHCI endpoint recovery
 as soon as the owner consumes its event. Reset Endpoint and Set TR Dequeue
 retire the failed transfer. The generic class path also clears a matched
@@ -876,14 +866,18 @@ or hub port connection must then mount within the startup budget, measured
 from that attachment. The budget is the startup deadline minus the time at
 which the TinyUSB stack started.
 
-The OS's host, which takes any device (`a733_usb2_generic_enable`), gives up a
-device it cannot use and goes on with the others. This covers a device that
+The host takes any device. It gives up a device it cannot use and goes on with the others. This covers a device that
 does not accept its address or refuses a request, one whose descriptors are
 inconsistent, and one with no interface the host has a class for. The request
 counts as failed, TinyUSB closes the device, resets its port and tries once
 more (a refused request is not tried again), and then leaves it. The port works
 again for the next device. This also holds for a device in the root port, which
-is closed while it is still plugged in. A hub that fails still ends the host.
+is closed while it is still plugged in. This reaches a device up to the point where the host has admitted its
+configuration; so a hub that is refused for its tier or power budget is given up when it is refused at its device
+descriptor and ends the host when it is refused after the host has marked it a hub, and a mass-storage device
+that reports more than 16 logical units is not mounted and receives no SCSI command, but TinyUSB does not close
+it (the storage class returns without completing its configuration), so it stays half-enumerated until it is
+unplugged. A hub that fails after it is marked still ends the host.
 
 Endpoint close and generic bulk clear-halt requests also end the host. The
 bounded READ10 owner has the recovery sequence described above.
@@ -985,25 +979,28 @@ These rules use descriptor and status values only. They do not measure current
 or establish that a hub's power switching works, and the Type-C source must
 still be qualified for the total load.
 
-## An isochronous IN stream carries USB Audio Class 1 capture
+## An isochronous IN stream
 
 The xHCI core supports one isochronous IN stream per controller for a full- or
 high-speed USB2 device. Its service interval must be at most 1 ms: full-speed
-`bInterval` 1 or high-speed `bInterval` 1 to 4. A packet holds at most 512
-bytes. The stream uses the device's own data ring and bounce page, so the
-128 KiB DMA layout is unchanged. Its endpoint context uses type Isoch IN, error
-count 0 and a maximum ESIT payload of one packet.
+`bInterval` 1 or high-speed `bInterval` 1 to 4. A packet holds at most 1,023 bytes
+at full speed, or 1,024 bytes with up to two further transactions per microframe at
+high speed. The stream's TDs use pages of the retained DMA pool, one page per TD,
+and the endpoint's own ring page. Its endpoint context uses type Isoch IN, error
+count 0 and a maximum ESIT payload of the packet size times the transactions.
+The UVC camera consumes it.
 
-Once started, the core keeps eight one-packet Isoch TDs on the ring. Each TD
-sets Interrupt-on-Short-Packet, Interrupt-on-Completion and Start Isoch ASAP,
-and uses a fixed 512-byte part of the bounce page. The core handles ring events
+Once started, the core keeps the requested number of one-packet Isoch TDs on the ring
+(`a733_xhci_isoch_start_depth`). Each TD
+sets Interrupt-on-Short-Packet, Interrupt-on-Completion and Start Isoch ASAP.
+The core handles ring events
 as the pinned Linux `handle_tx_event` does (xHCI 1.2 sections 4.10.2.8,
 4.10.3.1 and 4.10.3.2):
 
-- **Success or short packet.** The TD carries data. `a733_xhci_isoch_take`
-  copies the oldest such packet into caller storage after its completion event
-  and frees the entry; the next poll queues a replacement TD and rings the
-  doorbell.
+- **Success or short packet.** The TD carries data. `a733_xhci_isoch_acquire`
+  lends the page of the oldest such packet after its completion event, and
+  `a733_xhci_isoch_release` frees the entry; the next poll queues a replacement
+  TD and rings the doorbell.
 - **Transaction, babble or split-transaction error.** The TD ends without data
   and the stream continues. The core counts it in `isoch.dropped`.
 - **Missed Service Error.** The event names the last TD the controller missed,
@@ -1035,128 +1032,13 @@ bound expires on time even when events are waiting. A device teardown
 stops the endpoint. The TDs still queued end without completions when the
 dequeue pointer names one of them or the enqueue position.
 
-The TinyUSB adapter admits one USB Audio Class 1 capture device when the host configuration
-sets `audio_capture` and the image builds the pinned TinyUSB audio host class.
-Its configuration must consist of one Audio Control interface and Audio
-Streaming interfaces; any other interface class, such as a headset's HID
-buttons, closes the host. Every capture alternate setting must use the same
-isochronous IN endpoint. The adapter records up to four capture alternates
-whose packet size and interval fit the stream above; a configuration without
-one closes the host. Playback interfaces may be present and are never
-opened. TinyUSB's audio class parses the class-specific descriptors itself.
-
-The adapter allows these control requests for the audio device:
-
-- the standard enumeration requests;
-- SET_INTERFACE to alternate 0 or to a recorded capture alternate;
-- volume or mute GET_CUR, GET_MIN, GET_MAX and GET_RES (UAC1 section 5.2.2.4)
-  addressed to a Feature Unit that the Audio Control interface's
-  class-specific descriptors declare;
-- the endpoint sampling-frequency SET_CUR (UAC1 section 5.2.3.2.3.1), whose
-  three data bytes must equal the requested rate.
-
-A stall on any of them closes the host.
-
-`a733_usb2_audio_start` selects the capture configuration with signed 16-bit
-little-endian samples at the requested rate and channel count, opens its
-endpoint and starts the stream. It returns 0 without other effect when the
-device offers no such configuration. TinyUSB then issues SET_INTERFACE, the
-sampling-frequency request when the endpoint supports it, and the first packet
-request; that sequence must complete by the caller's deadline.
-`a733_usb2_audio_read` copies the whole frames available, at most 1024 bytes,
-after a fresh attachment observation. Each block carries the attachment
-generation, a block sequence, rate, channel count, device identity and three
-continuity totals: intervals without data, empty-ring reports and frames that
-TinyUSB's 4096-byte overwrite FIFO replaced before a read. The copied samples
-are not resampled or decoded.
-
-The owner task must poll often enough to collect each packet and queue its
-replacement: one controller event and one ring refill take one poll each, so
-two polls per service interval keep the ring full. A removal ends the stream
-without output. A replugged microphone must be started again.
-
-Images build the audio class only when they compile
-`class/audio/audio_host.c` from the pinned TinyUSB tree and define
-`SUNSTONE_USB_HOST_AUDIO=1`. The optional board profile below selects that class;
-the default board build continues to refuse audio admission.
-
-## Workload 14 copies one 16 kHz mono audio block
-
-Build `sunstone-a733-board` with `SUNSTONE_BOARD_SUPERVISED=ON` and
-`SUNSTONE_BOARD_USB_AUDIO=ON`. The option links the pinned UAC1 class and its
-FIFO implementation into the existing host namespace. Only the actual board
-target admits workload 14; derivative application targets retain their existing
-workload limits. The producer and frozen-bundle validator require an immutable,
-file-backed capability marker in the selected ELF. Images without the option
-refuse this workload. The board image's 592-byte session (deleted 2026-12-13) kept its geometry.
-Workload 14 selects direct USB2, no hub or radio, with the existing source,
-electrical, Type-C, clock, controller, endpoint and DMA ownership requirements.
-Its source admission remains at least 500 mA; a modeled record grants no physical
-authority.
-
-The existing owner starts UAC1 capture at 16,000 Hz, mono, signed 16-bit
-little-endian. It copies the first nonempty whole-frame block, between 1 and
-512 frames, into the existing combined-result backing. Device address,
-interface, endpoint and attachment generation must still match the native owner.
-A final live attachment check precedes publication. An unsupported format,
-failed start or read, controller failure, deadline expiry or attachment loss
-ends the attempt with retained resources. A started capture never restarts on a
-replugged device. The owner continues bounded polling after publication and ends
-on later attachment loss. The eight-TD ring, 128 KiB DMA parent and 4 KiB class
-FIFO are unchanged. No stop, drain or resource-release claim is added.
-
-USB0 response version 5 carries the existing 72-byte board header followed by
-1,088 bytes. The payload contains:
-
-| Offset | Field |
-| --- | --- |
-| 0–12 | Four little-endian 32-bit values: `AUD1` magic, version 1, extent 1,088, PCM byte count |
-| 16–24 | Little-endian 64-bit attachment generation and block sequence |
-| 32–48 | Little-endian 32-bit rate, frame count, dropped intervals, ring overruns and overwritten frames |
-| 52–57 | One-byte device address, interface, endpoint, speed, channels and sample bytes |
-| 58–63 | Zero reserved bytes |
-| 64–1087 | PCM followed by zero padding |
-
-Only full-speed and high-speed devices are admitted. The host validates the
-fixed format, whole-frame extent, endpoint identity and padding, then durably
-saves `audio.s16le` and `audio.json` through the existing board capture path.
-The continuity totals describe the stream before this block; zero totals do not
-qualify lossless physical capture. The result is a historical observation.
-A later failure revokes new snapshots. A copied response already queued to USB0
-may finish transmitting after that failure, as with the existing board results.
-
-The option adds no task, queue, heap allocation or result buffer. It reuses the
-1,088-byte combined backing and 1,160-byte USB response. On the linked image,
-the owner stack frame grows from 256 to 1,264 bytes, including a 1,072-byte block
-local; its task stack remains 16 KiB. Linked text grows by 17,532 bytes and BSS
-by 8,192 bytes for the class/FIFO composition and alignment. The modeled owner
-reaches publication with one start and two read calls in eight polls, including
-one empty read. Active audio uses the existing bounded poll burst without
-extending a deadline or sleep interval. No board timing was measured.
-
-Software evidence is under `~/.cache/sunstoneos/evidence/usb-audio-app-20261028/`.
-The sanitizer composition runs the actual pinned UAC1 class, adapter and xHCI
-core at 16 kHz mono and emits its first driver block plus the actual application
-wire image. The linked board check consumes that block through the actual
-owner, serializer and USB0 writer; scheduling, lower API
-results and provider observations are modeled. It covers normal capture,
-a hub, wrong class, start refusal, read failure, endpoint mismatch, removal before and
-after copying, deadline expiry and lost authority before publication. The
-actual producer builds a sealed software-only bundle. Host checks cover wire
-refusals, durable PCM and metadata, separate failures of those two writes and
-historical queued replies. The existing full-speed HID consumer still passes on
-the audio-enabled image. Physical microphone operation, electrical authority,
-DMA visibility, isochronous timing and interrupt delivery remain unqualified.
-
 ## Required wider modes and physical qualification
 
-The implementation supports the bounded storage, HID, hub and audio capture
-profiles above. The generic OS host also supports CDC-ACM, selected serial
+The implementation supports the bounded storage, HID and hub profiles above. The generic OS host also supports CDC-ACM, selected serial
 bridges and UVC. The bounded profile refuses:
 
 - low/full-speed mass storage and richer mass-storage configurations;
 - more than two USB2 hub tiers and a hub below a SuperSpeed hub;
-- more than two leaves, or two leaves of the same class;
 - interrupt OUT, high-bandwidth periodic transfers, isochronous OUT and more
   than one isochronous stream;
 - USB Audio Class 2 and additional SuperSpeed HID profiles;
@@ -1170,9 +1052,9 @@ admitted bulk and interrupt transfers.
 
 The generic host sizes its device records from `SUNSTONE_USB_HOST_DEVICES` (up
 to the 127 addresses of a USB bus), and its USB memory lease from that count
-([USB host DMA](usb-host-dma.md)); the legacy profile keeps three records.
+([USB host DMA](usb-host-dma.md)).
 Further work includes simultaneous enumeration on the USB2 and SuperSpeed
-roots, longer application audio capture, wider xHCI endpoint modes, physical
+roots, wider xHCI endpoint modes, physical
 interrupt measurements for other peripherals, USB2 device/OTG roles, wider SuperSpeed classes and topology, Type-C role/PD
 negotiation where electrically supported, safe shutdown/drain, adoption of a
 new Type-C attachment generation and wider BOT error recovery for storage. DisplayPort lane ownership must be coordinated with display users.
@@ -1264,10 +1146,10 @@ VBUS shutdown, device enumeration, report timing and observed report contents
 remain physically unqualified for HID. The attached CDC-ACM case exercises
 CPU interrupt delivery on port 3-3.
 
-## Offline topology, power and audio evidence
+## Offline topology and power evidence
 
 `checks/usb-host-classes.py` runs the actual USB2 platform, xHCI core and
-TinyUSB adapter with the pinned TinyUSB hub, MSC, HID and audio classes under
+TinyUSB adapter with the pinned TinyUSB hub, MSC and HID classes under
 address and undefined-behavior sanitizers. Its controller model reads the
 command and transfer rings and contexts from the DMA parent, follows each slot's
 route string through a modeled device tree and posts events to the programmed
@@ -1283,32 +1165,27 @@ Successful cases cover:
 - removal and replacement of the second-tier hub, and of its leaf alone;
 - a bus-powered hub serving a 100 mA keyboard, and a self-powered hub below a
   bus-powered hub serving a 500 mA storage device;
-- audio capture at 16 kHz and 48 kHz, mono and stereo, at full speed directly
-  or through a hub TT, and at high speed, with contiguous sample counters;
-- injected missed-service intervals in four forms: one event per missed TD,
-  one event for three missed TDs, events without a TRB pointer, and one event
-  followed by two missed TDs without events;
-- a ring overrun after a 30 ms owner stall, the same overrun without a TRB
-  pointer, an overrun posted after the refill that names the first new TD, and
-  a 150 ms owner gap whose waiting events are processed without retaining the
-  host;
-- retention 100 ms after the ring stops producing events, and a root disconnect
-  followed by a replugged stream.
+- a device that answers what the host cannot use (a value, a class or a stall in its configuration), which the
+  host gives up while the keyboard beside it keeps working;
+- a mass-storage device that reports more than 16 logical units, which receives no SCSI command and mounts nothing.
 
-A further case posts the Event Ring Full code 21 where the ring overrun belongs
-and checks that the host is retained.
+The isochronous event handling that the audio capture cases once showed through the USB audio class is held where it
+belongs, at the core (`checks/a733-xhci-dma.py`, cases `iso-missed`, `iso-skip-unexplained`, `iso-overrun`,
+`iso-overrun-late`, `iso-ring-full`, `iso-silent`, `iso-late-poll`): missed-service errors with and without a TRB
+pointer and the TDs skipped without events, a ring overrun at the enqueue position, without a pointer or naming the
+oldest queued TD, the Event Ring Full code on the endpoint, retention 100 ms after the ring stops producing events,
+and an owner gap longer than that bound whose waiting events are processed first.
 
 Refusal cases cover a second tier without admission, a third tier, unadmitted
 bus power, a seven-port bus-powered hub, an over-budget leaf and a mismatched
-power status. They also cover nested bus-powered hubs, an over-budget
-self-powered hub, audio without admission, oversized audio packets and a
-headset HID interface. Each case checks the stage at which the refusal occurs. The adapter, core
-and audio class also compile for AArch64 with the audio class enabled.
+power status. They also cover nested bus-powered hubs and an over-budget
+self-powered hub. Each case checks the stage at which the refusal occurs, and whether
+the host gives up the device or ends. The adapter and core also compile for AArch64.
 `checks/a733-xhci-detach.py` adds a core case in which a second-tier hub owns a
 higher record than its child and teardown still disables the child first.
 
 These results are software results. Physical hubs, hub power, isochronous
-timing, DMA visibility and USB microphones remain unqualified.
+timing and DMA visibility remain unqualified.
 
 ## Offline Gen1 evidence
 

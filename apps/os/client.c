@@ -707,7 +707,6 @@ void board_host_task(void *unused)
     if(os_quiesce_requested(&usb_quiesce))goto stopped;
     /* The generic host enumerates hubs and any number of devices behind them (drivers/usb/a733_xhci_tinyusb.c), so no
      * device kind is expected here: the classes answer for what is attached. */
-    board.host.dual_leaf=0;
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
     found_clocks();
 #endif
@@ -727,7 +726,7 @@ void board_host_task(void *unused)
     SS_STACK_TABLE(os_usb_service_ops.serial_depth, service_ops, serial_depth);
     SS_STACK_TABLE(os_usb_service_ops.cancel, service_ops, cancel);
     os_usb_service_init(&service_ops,NULL);
-    a733_usb2_generic_enable(&board.host);
+    a733_usb2_transport_init(&board.host);
     a733_usb2_set_input(&board.host,SS_STACK_BIND(sunstone_usb_hid.emit, usb_input),NULL);
     struct sunstone_usb_transport *transport=a733_usb2_transport(&board.host);
     if(os_usb_serial_native_start(transport)!=1)usb_fail();

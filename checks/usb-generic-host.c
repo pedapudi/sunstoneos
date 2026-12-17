@@ -507,7 +507,7 @@ int main(int argc,char **argv)
         .control=serial_control,.configured=serial_configured,.cancel=serial_cancel};os_usb_service_init(&ops,NULL);
     strange=!strcmp(argv[1],"serial-strange-value")?1:!strcmp(argv[1],"serial-strange-class")?2:
         !strcmp(argv[1],"serial-strange-stall")?3:!strcmp(argv[1],"serial-strange-address")?4:0;
-    make_configuration();device_speed=fixture_class==2?1:3;irq_model=1;setup();prepare();assert(a733_usb2_generic_enable(&n));
+    make_configuration();device_speed=fixture_class==2?1:3;irq_model=1;setup();prepare();assert(a733_usb2_transport_init(&n));
     a733_usb2_set_input(&n,input,NULL);start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
     if(!strcmp(argv[1],"address-space")){
         registers[0x440/4]=0; /* Keep the root port empty while testing admission. */

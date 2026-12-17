@@ -6,8 +6,7 @@ The application releases a lease when it finishes reading the data. This path is
 implemented and checked against a modeled controller; physical DMA visibility,
 service timing and sustained camera capture remain unqualified.
 
-The OS generic class profile selects `SUNSTONE_USB_HOST_GENERIC=1` consistently
-for the core and its header consumers. Its native constructor takes NC backing
+The host's native constructor takes NC backing
 from the unified ledger before concurrent device operation. It completes the
 read-only EL0 payload alias before publishing the typed parent pool
 ([allocation and conversion](designs/ledger-nc.md)).
@@ -158,11 +157,6 @@ The implementation follows xHCI 1.2 sections 4.8.2.3, 4.8.2.4, 4.11.2.3 and
 and endpoint-recovery logic. Their URLs, revisions, hashes and licenses remain
 in `sources.lock.json`. Linux is a development reference; FreeRTOS remains the
 runtime OS. The core does not link Linux driver code.
-
-The default legacy profile keeps its 128 KiB parent, three device records,
-seven endpoint ring/bounce pairs and one copied 512-byte isochronous stream.
-Borrowed-page APIs refuse this profile. Run the DMA check with `--profile legacy`
-to exercise its copied isochronous path and confirm borrowed-page refusal.
 
 Descriptor lookup selects the active core record when a USB address is reused.
 An old record may remain reserved by a completed application lease after

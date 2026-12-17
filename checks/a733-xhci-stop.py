@@ -41,7 +41,7 @@ def main():
     def build(label, source):
         binary = out/label
         run('build-'+label, [str(CLANG), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                            *SANITIZE, '-DSUNSTONE_USB_HOST_GENERIC=1', '-I'+str(ROOT/'include'),
+                            *SANITIZE, '-I'+str(ROOT/'include'),
                             str(fixture), str(source), str(units[2]), '-o', str(binary)])
         return binary
 

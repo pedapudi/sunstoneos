@@ -40,7 +40,7 @@ def main():
     def build(binary, extra=()):
         # Build through the shared host shim; the log keeps the same name as before.
         host_rtos.build(out, ['checks/usb-host-ready-work.c', 'drivers/usb/a733_xhci.c', 'runtime/device_memory_pool.c'],
-                        binary.name, defines=['SUNSTONE_USB_HOST_GENERIC=1', *extra],
+                        binary.name, defines=[*extra],
                         includes=[ROOT/'checks', ROOT/'apps/os/config',ROOT/'apps/os'], link=link)
         steps[binary.name+'-build'] = dict(command=['host_rtos.build', binary.name], exit=0, output='')
 
@@ -59,7 +59,7 @@ def main():
     run('baseline', [baseline, 'baseline'])
     run('reject-original-wait', [baseline], 'ready software step slept for a tick')
     # The owner's interrupt mask, claim and rearm code on the same kernel and shim.
-    irq_binary = host_rtos.build(out, ['checks/usb-host-irq.c'], 'host-irq', defines=['SUNSTONE_USB_HOST_GENERIC=1'],
+    irq_binary = host_rtos.build(out, ['checks/usb-host-irq.c'], 'host-irq', defines=[],
                                  includes=[ROOT/'checks', ROOT/'apps/os/config',ROOT/'apps/os'], link=link + ['-Wl,--wrap=xTaskGetSchedulerState'])
     run('host-irq', [irq_binary])
     # Negative control: claiming a pending interrupt without masking the source must fail it.
@@ -67,7 +67,7 @@ def main():
                                'else if(irq.draining||atomic_load_explicit(&irq.pending,memory_order_acquire))r=quiescent_mask();',
                                'else if(irq.draining)r=quiescent_mask();', 'claim-unmasked.c')
     control = host_rtos.build(out, ['checks/usb-host-irq.c'], 'host-irq-control', flags=['-w'],
-                              defines=['SUNSTONE_USB_HOST_GENERIC=1', 'SUNSTONE_HOST_IRQ_SOURCE="%s"' % mutant],
+                              defines=['SUNSTONE_HOST_IRQ_SOURCE="%s"' % mutant],
                               includes=[ROOT/'checks', ROOT/'apps/os/config',ROOT/'apps/os'], link=link + ['-Wl,--wrap=xTaskGetSchedulerState'])
     run('reject-unmasked-claim', [control], 'Assertion')
     result = dict(result='PASS', hardware_access=False, steps=steps,

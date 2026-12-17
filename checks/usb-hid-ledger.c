@@ -38,7 +38,7 @@ void *__wrap_malloc(size_t bytes)
     if(allocations==1)assert(bytes==slots*sizeof(struct a733_usb2_hub));
     if(allocations==2)assert(bytes==slots*sizeof(struct a733_usb2_descriptor));
     if(allocations==3){
-        assert(native.generic_host&&bytes==slots*sizeof(*allocated));
+        assert(bytes==slots*sizeof(*allocated));
         taken=bytes;
         if(mode==1)return NULL;
     }
@@ -69,13 +69,12 @@ int main(int argc,char **argv)
     assert(argc==2);
     if(!strcmp(argv[1],"allocation-failure"))mode=1;
     else if(!strcmp(argv[1],"stack-failure"))mode=2;
-    else if(!strcmp(argv[1],"nongeneric"))mode=3;
     else if(!strcmp(argv[1],"wrong-owner"))mode=4;
     else if(!strcmp(argv[1],"clock-failure"))mode=5;
     else assert(!strcmp(argv[1],"normal"));
     native.self=&native;native.core_started=1;native.core.self=&native.core;
     native.core.context=&native;native.core.ops.current=current;native.core.ops.now=now;
-    native.core.generation=7;native.generic_host=mode!=3;
+    native.core.generation=7;
 
     slots=CFG_TUH_DEVICE_MAX==127?127:1;
     native.core.device_count=slots;
@@ -83,7 +82,7 @@ int main(int argc,char **argv)
     native.core.devices[slots-1].address=slots;
     a733_usb2_set_input(&native,emit,&marker);
     int bound=a733_usb2_host_bind(&native);
-    assert(bound==(mode==0||mode==1||mode==3));
+    assert(bound==(mode==0||mode==1));
     if(mode!=4)assert(!a733_usb2_host_bind(&native));
     if(!bound){
         assert(!allocations&&!allocated&&!mounted);
@@ -94,9 +93,8 @@ int main(int argc,char **argv)
         check_tables=1;
         assert(prepare_device_tables(&native)==(mode!=1));
         check_tables=0;
-        assert(allocations==(mode==3?2:3));
+        assert(allocations==3);
         if(mode==1)assert(!native.hubs&&!native.descriptors&&!generic_hid&&!allocated);
-        if(mode==3)assert(!generic_hid&&!allocated);
         if(mode==0){
             assert(allocated==generic_hid);
             for(size_t i=0;i<taken;++i)assert(!((unsigned char *)allocated)[i]);

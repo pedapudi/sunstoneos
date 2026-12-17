@@ -28,7 +28,7 @@ static uint32_t input_offset(unsigned j){return block_offset(j);}
 static uint32_t device_offset(unsigned j){return block_offset(j)+4096;}
 static uint32_t ring_offset(unsigned j,unsigned i){return block_offset(j)+8192+4096*i;}
 static uint32_t bounce_offset(unsigned j,unsigned i)
-{return block_offset(j)+8192+4096*SUNSTONE_USB_HOST_ENDPOINTS+4096*A733_XHCI_DMA_BUFFERS*i;}
+{return block_offset(j)+8192+4096*SUNSTONE_USB_HOST_ENDPOINTS+4096*i;}
 #define DEVICE_ENDPOINTS 1u
 /* Shared NC pages: bulk reserved/completed/queued, ISO queued/borrowed. */
 enum { DMA_FREE,DMA_RESERVED,DMA_COMPLETE,DMA_QUEUED,DMA_ISO_QUEUED,DMA_ISO_BORROWED };
@@ -46,11 +46,10 @@ static uint64_t lease_token(unsigned buffer)
     return (old+1)<<TOKEN_INDEX_BITS|buffer;
 }
 static unsigned token_buffer(uint64_t token){return (unsigned)(token&((1u<<TOKEN_INDEX_BITS)-1));}
-/* The generic profile's shared buffer pool, taken and given in constant time. A refill took the lowest free buffer by
+/* The shared isochronous buffer pool, taken and given in constant time. A refill took the lowest free buffer by
  * scanning from the first, past every queued and borrowed one: about 255 per TD with the 254-TD ring at 1920x1080,
  * work set by the ring's depth rather than the data. A free buffer is on free_list or at or above fresh, never both,
- * and every buffer whose held state goes to zero is given back here, so the list never holds more than the pool. The
- * legacy profile keeps one buffer per TD slot and does not use the list. */
+ * and every buffer whose held state goes to zero is given back here, so the list never holds more than the pool. */
 static unsigned buffer_take(struct a733_xhci_isoch *s)
 {
     if(s->free_count)return s->free_list[--s->free_count];
@@ -400,7 +399,7 @@ static int reclaim(struct a733_xhci *x,unsigned j)
     memset(p+input_offset(j),0,8192);
     for(unsigned i=0;i<DEVICE_ENDPOINTS;++i){
         memset(p+ring_offset(j,i),0,4096);
-        memset(p+bounce_offset(j,i),0,4096*A733_XHCI_DMA_BUFFERS);
+        memset(p+bounce_offset(j,i),0,4096);
     }
     endpoint_dma_release(x,d);
     memset(d,0,sizeof(*d));pages(x,j);
@@ -1714,17 +1713,6 @@ int a733_xhci_isoch_top_up(struct a733_xhci *x)
 {
     if(!owner(x)||x->failed||x->stop_phase||x->phase!=P_ACTIVE||x->command_kind)return 0;
     return isoch_top_up(x);
-}
-int a733_xhci_isoch_take(struct a733_xhci *x,unsigned address,unsigned ep,uint8_t *out,unsigned capacity,unsigned *bytes)
-{
-    struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
-    if(!e||!outside(x,bytes,sizeof(*bytes))||capacity<e->packet*(e->burst+1)||
-       !outside(x,out,e->packet*(e->burst+1)))return -1;
-    const uint8_t *data;unsigned n;uint64_t token;
-    int result=a733_xhci_isoch_acquire(x,address,ep,&data,&n,&token);
-    if(result!=1)return result;
-    memcpy(out,data,n);*bytes=n;
-    return a733_xhci_isoch_release(x,address,ep,token)?1:-1;
 }
 int a733_xhci_dma_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
     uint8_t **data,unsigned *capacity,uint64_t *token)
