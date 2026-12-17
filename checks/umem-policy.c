@@ -239,11 +239,20 @@ static void case_protect(void)
     setup();
     uint64_t chunk = UINT64_C(0x50000000);
     sequence_length = 0;
-    CHECK(umem_policy_protect(&map, chunk, 1) == 0 && sequence_length == 0, "writable memory needs no change", sequence_length, 0);
-    CHECK(umem_policy_protect(&map, chunk, 0) == 0 && sequence_length == 7, "three entries, then the invalidation", sequence_length, 0);
+    CHECK(umem_policy_protect(&map, chunk, BLOCK, 1) == 0 && sequence_length == 0, "writable memory needs no change", sequence_length, 0);
+    CHECK(umem_policy_protect(&map, chunk, BLOCK, 0) == 0 && sequence_length == 7, "three entries, then the invalidation", sequence_length, 0);
     for (unsigned r = 0; r < 3; ++r) CHECK(translate(r, chunk) >> 7 & 1, "read-only in every root", r, 0);
-    CHECK(umem_policy_protect(&map, chunk, 1) == 0 && sequence_length == 14, "writable again", sequence_length, 0);
+    CHECK(umem_policy_protect(&map, chunk, BLOCK, 1) == 0 && sequence_length == 14, "writable again", sequence_length, 0);
     for (unsigned r = 0; r < 3; ++r) CHECK(!(translate(r, chunk) >> 7 & 1), "writable in every root", r, 0);
+    sequence_length = 0;
+    CHECK(umem_policy_protect(&map, chunk, 3 * BLOCK, 0) == 0 && sequence_length == 9 + 3 + 3,
+          "a range: every entry, then one invalidation of three blocks between two barriers", sequence_length, 0);
+    for (unsigned b = 0; b < 3; ++b) CHECK(translate(0, chunk + b * BLOCK) >> 7 & 1, "every block is read-only", b, 0);
+    sequence_length = 0;
+    uint64_t *last = &kernel_l2[130], kept = *last;
+    *last ^= BLOCK;
+    CHECK(umem_policy_protect(&map, chunk, 3 * BLOCK, 1) == -1 && sequence_length == 0, "a wrong block refuses the whole range", sequence_length, 0);
+    *last = kept;
 }
 
 static void case_refusals(void)

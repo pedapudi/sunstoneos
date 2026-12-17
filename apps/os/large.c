@@ -320,15 +320,19 @@ static int alias_table_empty(const uint64_t *table)
     return 1;
 }
 
-static void alias_put_table(uint64_t *entry)
+/* Take the empty table out of its entry; its page is free once the invalidation that follows has finished. */
+static uint64_t alias_take_table(uint64_t *entry)
 {
     const uint64_t pa = *entry & APP_PTE_ADDR_MASK;
     *entry = 0;
     publish_tables(entry, sizeof(*entry));
-    /* Invalidate cached walk descriptors as well as leaf translations. */
-    __asm__ volatile("tlbi vmalle1is\n dsb ish\n isb" ::: "memory");
+    return pa;
+}
+
+static void alias_put_table(uint64_t pa)
+{
     struct umem_buf pages;
-    if (!umem_lookup(&ledger, pa, &pages)) (void)umem_free(&ledger, &pages);
+    if (pa && !umem_lookup(&ledger, pa, &pages)) (void)umem_free(&ledger, &pages);
 }
 
 static void alias_unmap(uint64_t base, uint64_t end)
@@ -339,22 +343,22 @@ static void alias_unmap(uint64_t base, uint64_t end)
         const uint64_t boundary = (va & ~(APP_REGION_BLOCK - 1)) + APP_REGION_BLOCK;
         const uint64_t stop = end < boundary ? end : boundary;
         uint64_t *directory = stack_table(root[l1]);
+        uint64_t leaf_table = 0, directory_table = 0;
         if (directory && directory[l2]) {
             uint64_t *leaves = stack_table(directory[l2]);
             const unsigned start = va / UMEM_PAGE % 512;
             const size_t count = (stop - va) / UMEM_PAGE;
             memset(leaves + start, 0, count * sizeof(*leaves));
             publish_tables(leaves + start, count * sizeof(*leaves));
-            if (alias_table_empty(leaves)) {
-                alias_put_table(directory + l2);
-            } else {
-                for (uint64_t address = va; address < stop; address += UMEM_PAGE)
-                    __asm__ volatile("tlbi vaae1is, %0" :: "r"(address / UMEM_PAGE) : "memory");
-                __asm__ volatile("dsb ish\n isb" ::: "memory");
-            }
+            if (alias_table_empty(leaves)) leaf_table = alias_take_table(directory + l2);
         }
-        if (directory && alias_table_empty(directory))
-            alias_put_table(root + l1);
+        if (directory && alias_table_empty(directory)) directory_table = alias_take_table(root + l1);
+        /* The invalidation by address also drops the table entries that its walk used, so the tables go too. */
+        for (uint64_t address = va; address < stop; address += UMEM_PAGE)
+            __asm__ volatile("tlbi vaae1is, %0" :: "r"(address / UMEM_PAGE) : "memory");
+        __asm__ volatile("dsb ish\n isb" ::: "memory");
+        alias_put_table(leaf_table);
+        alias_put_table(directory_table);
         va = stop;
     }
 }
@@ -429,7 +433,8 @@ struct stack_interval { struct stack_interval *next; uint64_t base, bytes; };
 static struct stack_interval *stack_intervals;
 
 /* Under the kernel's critical section. An interval this stack used up comes back in *spent for the caller to free
- * after the section, since the heap may take pages. */
+ * after the section, since the heap may take pages. The caller also clears the stack after the section: no one else
+ * has its address yet, and clearing a large one takes longer than an interrupt may wait. */
 static void *system_stack_allocate(uint32_t words, struct umem_buf *storage, struct stack_interval **spent)
 {
     const uint64_t bytes = ((uint64_t)words * sizeof(StackType_t) + UMEM_PAGE - 1) & ~(UMEM_PAGE - 1);
@@ -441,7 +446,6 @@ static void *system_stack_allocate(uint32_t words, struct umem_buf *storage, str
         return NULL;
 
     const uint64_t base = top - bytes;
-    memset((void *)(uintptr_t)storage->base, 0, bytes);
     if (alias_map(base, storage, 1)) {
         (void)umem_free(&ledger, storage);
         return NULL;
@@ -485,6 +489,7 @@ void *os_guarded_task_stack(uint32_t words)
     taskENTER_CRITICAL();
     void *stack = ledger_prepare() ? system_stack_allocate(words, &storage, &spent) : NULL;
     taskEXIT_CRITICAL();
+    if (stack) memset(stack, 0, storage.bytes);
     vPortFree(spent);
     return stack;
 }
@@ -526,6 +531,7 @@ TaskHandle_t os_guarded_task_create_runtime(TaskFunction_t entry, const char *na
         vPortFree(spent);
         return NULL;
     }
+    memset(base, 0, storage.bytes);
     *stack = base;
     TaskHandle_t task = os_task_create_static_affinity_set(NULL, entry, name, words, arg, priority, base, tcb, affinity);
     if (!task) {
@@ -727,28 +733,30 @@ static int alias_mapped(uint64_t va)
     return leaves && leaves[va / UMEM_PAGE % 512];
 }
 
-/* Map zeroed pages under [memory, memory + bytes) of the reserved interval; pages already mapped stay. */
+/* Map zeroed pages under [memory, memory + bytes) of the reserved interval; pages already mapped stay. One caller at a
+ * time (the boot, then ssKernelGrow), so the interval does not change while the pages are cleared outside the lock. */
 int os_scheduler_owner_commit(void *memory, uint64_t bytes)
 {
     uint64_t va = (uintptr_t)memory & ~(UMEM_PAGE - 1);
     const uint64_t end = ((uintptr_t)memory + bytes + UMEM_PAGE - 1) & ~(UMEM_PAGE - 1);
     if (va < scheduler_memory_base || end > scheduler_memory_base + scheduler_memory_bytes) return UMEM_INVALID;
     int status = UMEM_OK;
-    taskENTER_CRITICAL();
     while (!status && va < end) {
         if (alias_mapped(va)) { va += UMEM_PAGE; continue; }
         uint64_t run = va + UMEM_PAGE;
         while (run < end && !alias_mapped(run)) run += UMEM_PAGE;
         struct umem_buf pages;
+        taskENTER_CRITICAL();
         status = stack_pages(run - va, &pages);
-        if (!status) {
-            memset((void *)(uintptr_t)pages.base, 0, (size_t)pages.bytes);
-            status = alias_map(va, &pages, 1);
-            if (status) (void)umem_free(&ledger, &pages);
-        }
+        taskEXIT_CRITICAL();
+        if (status) break;
+        memset((void *)(uintptr_t)pages.base, 0, (size_t)pages.bytes);
+        taskENTER_CRITICAL();
+        status = alias_map(va, &pages, 1);
+        if (status) (void)umem_free(&ledger, &pages);
+        taskEXIT_CRITICAL();
         va = run;
     }
-    taskEXIT_CRITICAL();
     return status;
 }
 #endif
@@ -772,9 +780,7 @@ _Static_assert(UMEM_PROT_READ == APP_REGION_READ && UMEM_PROT_WRITE == APP_REGIO
                SS_ACCESS_GPU_WRITE == SS_MEMORY_GPU_WRITE && SS_ACCESS_UNCACHED == SS_MEMORY_UNCACHED, "access bits");
 static int kernel_protect(uint64_t address, uint64_t bytes, int writable)
 {
-    for (uint64_t chunk = address; chunk < address + bytes; chunk += APP_REGION_BLOCK)
-        if (umem_policy_protect(&policy_map, chunk, writable)) return UMEM_HW;
-    return UMEM_OK;
+    return umem_policy_protect(&policy_map, address, bytes, writable) ? UMEM_HW : UMEM_OK;
 }
 static int space_flush(void *s, uint64_t address, uint64_t bytes) { (void)s; (void)address; (void)bytes; return UMEM_OK; }
 static int space_map(void *s, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)

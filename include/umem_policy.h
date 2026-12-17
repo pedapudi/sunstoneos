@@ -48,8 +48,8 @@ int umem_policy_adopt(struct umem_el1_map *, unsigned slot, uint64_t *page);
 /* The ledger's convert_chunk hook (ctx is the struct umem_el1_map). Returns 0, or -1 when a table does not map the
  * chunk as a block, or a slot cannot split. */
 int umem_policy_convert(void *policy, uint64_t chunk, unsigned policy_id);
-/* Make a 2 MiB chunk read-only (writable 0) or read-write (writable 1) for the CPU in every table that maps it, for memory
+/* Make a range of 2 MiB chunks read-only (writable 0) or read-write (writable 1) for the CPU in every table that maps it, for memory
  * that a device writes through a write-back mapping: a CPU store could leave a dirty line that a later eviction writes
- * over the device's data. Returns 0, or -1 when a table does not map the chunk as a block. */
-int umem_policy_protect(struct umem_el1_map *, uint64_t chunk, int writable);
+ * over the device's data. Returns 0, or -1 with nothing changed when a table does not map a chunk as a block. */
+int umem_policy_protect(struct umem_el1_map *, uint64_t base, uint64_t bytes, int writable);
 #endif

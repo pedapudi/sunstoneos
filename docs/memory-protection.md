@@ -39,7 +39,8 @@ from the hardware:
   makes this a rule. The ledger zeroes the extent and then clears the write
   permission of each 2 MiB block in every kernel table that maps it
   (`umem_policy_protect`). A permission-only change needs no break-before-make
-  (Arm ARM D8.16.1); one `TLBI VAAE1IS` per block removes the old permission.
+  (Arm ARM D8.16.1); one `TLBI VAAE1IS` per block, between two barriers for
+  the whole extent, removes the old permission.
   The GPU's completion uses `DC CIVAC`, which needs read permission only.
   Non-cacheable memory has no lines, so the CPU and the GPU may both write it.
 
