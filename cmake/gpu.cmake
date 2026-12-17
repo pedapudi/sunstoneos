@@ -41,12 +41,11 @@ if(SUNSTONE_GPU_FIRMWARE)
   file(REMOVE "${gpu_service_linker}.tmp")
   set(gpu_compute_sources
     drivers/gpu/pvr_compute_mode.c
-    drivers/gpu/pvr_compute_service.c drivers/gpu/pvr_compute_package.c drivers/gpu/pvr_compute_job.c
+    drivers/gpu/pvr_compute_job.c
     drivers/gpu/pvr_compute_programs.c drivers/gpu/pvr_compute_context.c
     drivers/gpu/pvr_cccb.c drivers/gpu/pvr_gpu_vm.c
     drivers/gpu/pvr_render_target.c
     drivers/gpu/pvr_render_context.c
-    platform/a733/gpu_compute_reserved.c
     platform/a733/memory_reservations.c platform/a733/memory_uncached.c
     runtime/device_memory_pool.c
     platform/a733/gpu_vm_memory.c arch/aarch64/device_memory.c)
@@ -94,21 +93,6 @@ if(SUNSTONE_GPU_FIRMWARE)
     INCLUDE_xTaskGetSchedulerState=1 INCLUDE_xTaskGetCurrentTaskHandle=1)
   set_target_properties(gpu-memory-model PROPERTIES SUFFIX ".elf")
 
-  get_target_property(gpu_compute_model_sources gpu-memory-model SOURCES)
-  list(REMOVE_ITEM gpu_compute_model_sources checks/pvr-gpu-service.c)
-  add_executable(gpu-compute-service-model EXCLUDE_FROM_ALL
-    ${gpu_compute_model_sources} checks/pvr-compute-service.c)
-  foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_OPTIONS COMPILE_DEFINITIONS LINK_OPTIONS LINK_DEPENDS)
-    get_target_property(value gpu-memory-model ${property})
-    set_property(TARGET gpu-compute-service-model PROPERTY ${property} "${value}")
-  endforeach()
-  get_target_property(gpu_compute_link_options gpu-compute-service-model LINK_OPTIONS)
-  list(REMOVE_ITEM gpu_compute_link_options "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/gpu-memory-model.map")
-  set_property(TARGET gpu-compute-service-model PROPERTY LINK_OPTIONS "${gpu_compute_link_options}")
-  target_link_options(gpu-compute-service-model PRIVATE
-    "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/gpu-compute-service-model.map")
-  set_target_properties(gpu-compute-service-model PROPERTIES SUFFIX ".elf")
-
   get_target_property(gpu_power_sources gpu-service-model SOURCES)
   add_executable(gpu-power-service-model EXCLUDE_FROM_ALL ${gpu_power_sources}
     drivers/gpu/a733_gpu_power.c)
@@ -125,7 +109,7 @@ if(SUNSTONE_GPU_FIRMWARE)
   set_target_properties(gpu-power-service-model PROPERTIES SUFFIX ".elf")
 endif()
 # The SMP port runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
-foreach(target IN ITEMS gpu-service-model gpu-memory-model gpu-compute-service-model gpu-power-service-model)
+foreach(target IN ITEMS gpu-service-model gpu-memory-model gpu-power-service-model)
   if(TARGET ${target})
     sunstone_scheduler_partitioned_bind(${target} "${smp_build}")
   endif()

@@ -4,7 +4,6 @@
 #include "pvr_internal.h"
 #include "pvr_gpu_crumb.h"
 #include "a733_range.h"
-#include "pvr_compute_service.h"
 #include "pvr_compute_queue.h"
 #include "pvr_fw_heap.h"
 #include "a733_gpu_queue.h"
@@ -59,8 +58,6 @@
 #pragma weak pvr_compute_fast_unlock
 #pragma weak pvr_compute_fast_seal
 #pragma weak pvr_compute_fast_poll
-#pragma weak pvr_compute_service_exec_op
-#pragma weak pvr_compute_service_fill_reply
 static struct pvr_gpu_service *instance;
 static unsigned creating_worker;
 /* A bound compute queue supplies client registration and transport locks.
@@ -203,9 +200,7 @@ static int allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_c
             }
         }
     }
-    if (c->compute && (c->compute->service != s || c->compute->phase != PVR_COMPUTE_SERVICE_BOUND)) return 0;
-    if (c->compute_queue && (c->compute ||
-        c->compute_queue->service != s || c->compute_queue->phase != PVR_COMPUTE_QUEUE_BOUND)) return 0;
+    if (c->compute_queue && (c->compute_queue->service != s || c->compute_queue->phase != PVR_COMPUTE_QUEUE_BOUND)) return 0;
     if (c->render_queue && (!c->compute_queue || c->render_queue->service != s)) return 0;
     return 1;
 }
@@ -378,7 +373,6 @@ static void fail_at(struct pvr_gpu_service *s, enum pvr_gpu_service_error error,
 #endif
     if (!interrupt_mask(s)) error = PVR_GPU_SERVICE_INTERRUPT;
     s->phase = PVR_GPU_SERVICE_FAILED; s->error = error;
-    if (s->config.compute) pvr_compute_service_abort(s->config.compute, PVR_COMPUTE_SERVICE_LIFECYCLE);
     if (s->config.compute_queue) {
         if (pvr_compute_queue_attach_abort) pvr_compute_queue_attach_abort(s->config.compute_queue);
         for (struct pvr_compute_queue *q = s->config.compute_queue; q; q = pvr_compute_queue_next(q))
@@ -396,7 +390,7 @@ static void fail_at(struct pvr_gpu_service *s, enum pvr_gpu_service_error error,
 #endif
 }
 /* The worker owns one monotonic clock. Startup, control, shutdown, the queue
- * users, free lists, compute and render all sample time through it, so
+ * users, compute queue and render replay all sample time through it, so
  * last_now is the latest sample of any component. A backward sample faults
  * here before the caller performs I/O. */
 static int sample(struct pvr_gpu_service *s, uint64_t *now)
@@ -445,7 +439,6 @@ static int service_event(void *ctx, const unsigned char command[PVR_CCB_COMMAND_
         if (event == A733_GPU_RENDER_RESET) s->restart_pending = 1;
         handled = event != A733_GPU_RENDER_FOREIGN;
     }
-    if (s->config.compute && !pvr_compute_service_event(s->config.compute, command)) return 0;
     for (struct pvr_compute_queue *q = compute_context(s); q; q = pvr_compute_queue_next(q)) {
         if (q->retired) continue;
         const int result = pvr_compute_queue_event(q, command);
@@ -468,8 +461,6 @@ static int deadline(struct pvr_gpu_service *s, uint64_t duration)
         s->deadline = s->quiesce.deadline;
     return 1;
 }
-int pvr_gpu_service_deadline(struct pvr_gpu_service *s, uint64_t duration) { return deadline(s, duration); }
-void pvr_gpu_service_fault(struct pvr_gpu_service *s, enum pvr_gpu_service_error e) { fail(s, e); }
 static int opening_clock(struct pvr_gpu_service *s)
 {
     uint64_t now;
@@ -513,8 +504,7 @@ int pvr_gpu_service_mmu_flush(struct pvr_gpu_service *s, int begin, uint64_t dea
 }
 static int start_firmware(struct pvr_gpu_service *s)
 {
-    if ((s->config.compute && pvr_compute_service_admit_mode(s->config.compute) != 1) ||
-        (s->config.compute_queue && SS_STACK_CALL(pvr_gpu_service_config.compute_mode, s->config.compute_mode)(s->config.context) != 1)) {
+    if (s->config.compute_queue && SS_STACK_CALL(pvr_gpu_service_config.compute_mode, s->config.compute_mode)(s->config.context) != 1) {
         fail(s, PVR_GPU_SERVICE_COMPUTATION); return 0;
     }
     if (pvr_gpu_start_begin(&s->start, s->deadline) != PVR_GPU_START_AGAIN) {
@@ -544,11 +534,7 @@ static int publish_compute(struct pvr_gpu_service *s)
         }
         s->phase = PVR_GPU_SERVICE_PUBLISHING; return 1;
     }
-    if (!s->config.compute) return enable_firmware(s);
-    if (pvr_compute_service_prepare(s->config.compute, s->deadline) != 1) {
-        fail(s, PVR_GPU_SERVICE_COMPUTATION); return 0;
-    }
-    s->phase = PVR_GPU_SERVICE_PUBLISHING; return 1;
+    return enable_firmware(s);
 }
 static int prepare(struct pvr_gpu_service *s)
 {
@@ -561,12 +547,6 @@ static int prepare(struct pvr_gpu_service *s)
         fail(s, PVR_GPU_SERVICE_PREPARATION); return 0;
     }
     unsigned objects = PVR_FW_RESOURCE_COUNT;
-    if (c->compute) {
-        _Static_assert(PVR_FW_RESOURCE_COUNT + PVR_COMPUTE_SERVICE_OBJECTS <= PVR_MIPS_MAX_OBJECTS,
-                       "firmware object capacity");
-        memcpy(s->mappings + objects, c->compute->objects, sizeof(c->compute->objects));
-        objects += PVR_COMPUTE_SERVICE_OBJECTS;
-    }
     if (compute_context(s)) {
         unsigned n=pvr_compute_queue_objects(c->compute_queue,s->mappings+objects,PVR_MIPS_MAX_OBJECTS-objects);
         if (n!=PVR_COMPUTE_QUEUE_OBJECTS) { fail(s,PVR_GPU_SERVICE_PREPARATION); return 0; }
@@ -680,23 +660,13 @@ static int begin_recovery(struct pvr_gpu_service *s)
         (q->fast.guilty ? q->fast.guilty : q->timeline_serial) : 0);
     return 1;
 }
-/* A compute job the worker polls, from its admission until it completes or
- * fails. These phases set the wait bound. */
-static int compute_polled(const struct pvr_gpu_service *s)
-{
-    const struct pvr_compute_service *c = s->config.compute;
-    return c && (c->phase == PVR_COMPUTE_SERVICE_FORMAT || c->phase == PVR_COMPUTE_SERVICE_RUNNING);
-}
-/* A compute job between the end of its preparation and its kick: the ring
+/* A compute queue job between the end of its preparation and its kick: the ring
  * writes, whose sizes are fixed. Only this window is exempt from the CPU-run
  * block. Every phase after the kick takes the block. */
 static int submitting(const struct pvr_gpu_service *s)
 {
     if (s->config.job_irq_ack) return 0;
-    const struct pvr_compute_service *c = s->config.compute;
-    return (c && (c->phase == PVR_COMPUTE_SERVICE_FORMAT ||
-                  (c->phase == PVR_COMPUTE_SERVICE_RUNNING && c->job.phase <= PVR_JOB_KICK))) ||
-        (s->config.compute_queue && pvr_compute_queue_submitting(s->config.compute_queue));
+    return s->config.compute_queue && pvr_compute_queue_submitting(s->config.compute_queue);
 }
 #ifdef PVR_GPU_PERFORMANCE
 static int performance_controlling(const struct pvr_gpu_service *s)
@@ -841,8 +811,7 @@ static void advance_locked(struct pvr_gpu_service *s)
         if (!opening_clock(s)) return;
         int r = 0; enum pvr_gpu_service_error err = PVR_GPU_SERVICE_COMPUTATION;
         if (s->phase == PVR_GPU_SERVICE_PUBLISHING) {
-            r = s->config.compute_queue ? pvr_compute_queue_publish(s->config.compute_queue) :
-                pvr_compute_service_poll(s->config.compute);
+            r = pvr_compute_queue_publish(s->config.compute_queue);
         } else {
             err = PVR_GPU_SERVICE_ENABLE; r = SS_STACK_CALL(pvr_gpu_service_enable_ops.poll, s->config.power.poll)(s->config.context);
             if (r != 0 && r != 1) r = -1;
@@ -900,9 +869,6 @@ static void advance_locked(struct pvr_gpu_service *s)
             if (flushed) { s->phase = PVR_GPU_SERVICE_READY; rearm = 1; }
         }
         else if (r == PVR_GPU_CONTROL_OK) { s->phase = PVR_GPU_SERVICE_READY; rearm = 1; }
-        if (compute_polled(s) && pvr_compute_service_poll(s->config.compute) < 0) {
-            fail(s, PVR_GPU_SERVICE_COMPUTATION); return;
-        }
         if (s->phase != PVR_GPU_SERVICE_READY) break;
         struct pvr_compute_queue *q=compute_context(s);
         if (s->restart_pending || (!s->recovery_stage && reset_context(s))) {
@@ -986,16 +952,6 @@ static void advance_locked(struct pvr_gpu_service *s)
         (void)prepare(s);
         return;
     }
-    case PVR_GPU_SERVICE_COMPUTE_CLEANUP: {
-        enum pvr_gpu_control_result control=pvr_gpu_control_poll(&s->control,4);
-        if(control!=PVR_GPU_CONTROL_OK&&control!=PVR_GPU_CONTROL_AGAIN) {
-            fail(s,PVR_GPU_SERVICE_CONTROL);return;
-        }
-        int result=pvr_compute_service_cleanup_poll(s->config.compute);
-        if(result<0){fail(s,PVR_GPU_SERVICE_COMPUTATION);return;}
-        if(result==1)(void)begin_stop(s);
-        return;
-    }
     case PVR_GPU_SERVICE_PARKING: {
         uint64_t now;
         if(!sample(s,&now) || now>=s->deadline) { fail(s,PVR_GPU_SERVICE_STOP);return; }
@@ -1030,9 +986,6 @@ static int close_ready(const struct pvr_gpu_service *s, int worker)
 #ifdef PVR_GPU_PERFORMANCE
     if(s->performance.ticket || performance_controlling(s))return 0;
 #endif
-    const struct pvr_compute_service *c=s->config.compute;
-    if(c && ((c->phase!=PVR_COMPUTE_SERVICE_READY && c->phase!=PVR_COMPUTE_SERVICE_COMPLETE) ||
-        atomic_load_explicit(&c->input_state,memory_order_acquire)))return 0;
     const struct a733_gpu_render *render = s->config.render_queue;
     if (render && (atomic_load_explicit(&render->state, memory_order_acquire) != A733_GPU_RENDER_IDLE ||
         a733_gpu_render_objects_live(render))) return 0;
@@ -1085,8 +1038,6 @@ static enum pvr_gpu_service_result op_open(struct pvr_gpu_service *s, const stru
         atomic_load(&s->config.compute_queue->create_pending))) return PVR_GPU_SERVICE_INVALID;
     if ((s->phase != PVR_GPU_SERVICE_COLD && s->phase != PVR_GPU_SERVICE_STOPPED) ||
         s->epoch == UINT64_MAX) return PVR_GPU_SERVICE_BUSY;
-    if (s->config.compute && s->phase == PVR_GPU_SERVICE_STOPPED)
-        return PVR_GPU_SERVICE_BUSY;
     int reopening_queue = s->config.compute_queue && s->phase == PVR_GPU_SERVICE_STOPPED;
     if (r->operation == PVR_GPU_SERVICE_RENDER_OPEN) s->render_only = 1;
     else if (compute_context(s) && s->config.compute_queue->phase == PVR_COMPUTE_QUEUE_BOUND)
@@ -1123,21 +1074,14 @@ static enum pvr_gpu_service_result op_close(struct pvr_gpu_service *s, const str
 #endif
     if (!interrupt_mask(s)) { fail(s, PVR_GPU_SERVICE_INTERRUPT); return PVR_GPU_SERVICE_FAULT; }
     if (!deadline(s, m->request.timeout_us)) return PVR_GPU_SERVICE_FAULT;
-    if (s->config.compute) {
-        if (pvr_compute_service_cleanup_begin(s->config.compute, s->deadline) != 1) {
-            fail(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT;
-        }
-        s->phase = PVR_GPU_SERVICE_COMPUTE_CLEANUP; return PVR_GPU_SERVICE_OK;
-    }
     return begin_stop(s) ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_FAULT;
 }
 static enum pvr_gpu_service_result execute_locked(struct pvr_gpu_service *s,
                                                   const struct pvr_gpu_service_message *m)
 {
     const struct pvr_gpu_service_request *r = &m->request;
-    int zero_timeout = r->operation == PVR_GPU_SERVICE_STATUS ||
-        r->operation == PVR_GPU_SERVICE_COMPUTE_OUTPUT || r->operation == PVR_GPU_SERVICE_COMPUTE_CANCEL;
-    if (((unsigned)r->operation > PVR_GPU_SERVICE_COMPUTE_INPUT && r->operation != PVR_GPU_SERVICE_QUEUE_CREATE &&
+    int zero_timeout = r->operation == PVR_GPU_SERVICE_STATUS;
+    if (((unsigned)r->operation > PVR_GPU_SERVICE_CLOSE && r->operation != PVR_GPU_SERVICE_QUEUE_CREATE &&
          r->operation != PVR_GPU_SERVICE_QUEUE_ATTACH && r->operation != PVR_GPU_SERVICE_QUEUE_DESTROY &&
          !(r->operation == PVR_GPU_SERVICE_PARK && s->config.park) &&
          !((r->operation == PVR_GPU_SERVICE_RENDER_REPLAY || r->operation == PVR_GPU_SERVICE_RENDER_OPEN) &&
@@ -1174,11 +1118,6 @@ static enum pvr_gpu_service_result execute_locked(struct pvr_gpu_service *s,
         return pvr_compute_queue_attach_begin(q, s->deadline) ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_INVALID;
     }
     case PVR_GPU_SERVICE_CLOSE: return op_close(s, m);
-    case PVR_GPU_SERVICE_COMPUTE:
-    case PVR_GPU_SERVICE_COMPUTE_OUTPUT:
-    case PVR_GPU_SERVICE_COMPUTE_INPUT:
-    case PVR_GPU_SERVICE_COMPUTE_CANCEL:
-        return pvr_compute_service_exec_op ? pvr_compute_service_exec_op(s, m) : PVR_GPU_SERVICE_INVALID;
     case PVR_GPU_SERVICE_RENDER_REPLAY:
 #ifdef PVR_GPU_PERFORMANCE
         if (s->performance.ticket || performance_controlling(s)) return PVR_GPU_SERVICE_BUSY;
@@ -1201,12 +1140,9 @@ static enum pvr_gpu_service_result execute(struct pvr_gpu_service *s,const struc
 }
 static uint64_t progress(const struct pvr_gpu_service *s)
 {
-    const struct pvr_compute_service *c = s->config.compute;
     const uint64_t values[] = {s->phase, s->start.phase, s->start.index, s->control.phase,
         s->control.health_done, s->stop.phase, s->stop.index, s->queue.serial, s->queue.host_read,
         s->queue.firmware_read,
-        c ? c->phase : 0, c ? c->job.phase : 0, c ? c->client.phase : 0, c ? c->client.index : 0,
-        c ? c->client.cursor : 0,
         s->config.compute_queue ? pvr_compute_queue_progress(s->config.compute_queue) : 0,
         s->config.render_queue ? s->config.render_queue->phase : 0,
         s->config.render_queue ? s->config.render_queue->copied + s->config.render_queue->cleaned : 0};
@@ -1319,12 +1255,11 @@ static int is_idle_phase(enum pvr_gpu_service_phase phase)
     return phase == PVR_GPU_SERVICE_COLD || phase == PVR_GPU_SERVICE_STOPPED ||
         phase == PVR_GPU_SERVICE_FAILED || phase == PVR_GPU_SERVICE_PARKED;
 }
-/* Earliest deadline across in-flight compute, render replay and non-direct queue work. */
+/* Earliest deadline across in-flight render replay and non-direct queue work. */
 static uint64_t ready_work_deadline(struct pvr_gpu_service *s, int *busy)
 {
     uint64_t earliest = UINT64_MAX;
     if (attaching_compute_context(s)) { *busy = 1; earliest = s->config.compute_queue->attach.deadline; }
-    if (compute_polled(s)) { *busy = 1; if (s->config.compute->deadline < earliest) earliest = s->config.compute->deadline; }
     if (s->config.render_queue && a733_gpu_render_active(s->config.render_queue)) {
         uint64_t now = s->last_now, wake = a733_gpu_render_wake(s->config.render_queue, now);
         *busy = 1; if (wake < earliest) earliest = wake;
@@ -1562,7 +1497,6 @@ static void worker(void *argument)
         reply.owns_session = s->owner == message.client;
         reply.start_error = s->start.error; reply.control_error = s->control.error;
         reply.stop_error = s->stop.error;
-        if (pvr_compute_service_fill_reply) pvr_compute_service_fill_reply(s, &message, &reply);
         configASSERT(xQueueSend(s->clients[message.client].replies, &reply, 0) == pdTRUE);
         worker_publish_phase(s);
     }
@@ -1582,7 +1516,7 @@ int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service
         (!!c->job_irq_ack != !!c->job_now) || (c->job_irq_ack &&
             (!c->compute_queue || !c->irq.mask || !pvr_compute_fast_snapshot || !pvr_compute_fast_poll)) ||
         (c->job_kick && !c->job_irq_ack) ||
-        ((c->compute || c->compute_queue) && !c->compute_mode) ||
+        (c->compute_queue && !c->compute_mode) ||
         (!!c->power.begin != !!c->power.poll) || (!!c->enable == !!c->power.begin) ||
         !c->queue.read || !c->queue.write || !c->queue.barrier || !c->queue.kick ||
         !c->start.now || !c->start.read || !c->start.write || !c->start.started || !c->start.publish ||
@@ -1591,7 +1525,7 @@ int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service
         !c->stop.sync_write || !c->stop.sync_read || !c->stop.isolate ||
         (!!c->irq.mask != !!c->irq.rearm) || !allocations(s, c, table, bytes)) return 0;
 #ifdef PVR_GPU_PERFORMANCE
-    if(c->performance_begin && (!c->compute_queue || c->compute ||
+    if(c->performance_begin && (!c->compute_queue ||
         !c->performance_poll || !c->performance_rate || !c->performance_client ||
         c->performance_client>=count || !c->performance_clock.now ||
         !c->performance_clock.sync_write || !c->performance_clock.sync_read ||
@@ -1638,7 +1572,7 @@ int pvr_gpu_service_bind(struct pvr_gpu_service *s, unsigned slot, TaskHandle_t 
         if (s->clients[i].task == task) return 0;
     s->clients[slot].task = task; return 1;
 }
-struct pvr_gpu_service_client *pvr_gpu_service_caller(struct pvr_gpu_service *s, unsigned *slot)
+static struct pvr_gpu_service_client *pvr_gpu_service_caller(struct pvr_gpu_service *s, unsigned *slot)
 {
     if (!s || s != instance || !s->initialized ||
         xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) return NULL;
@@ -1649,7 +1583,7 @@ struct pvr_gpu_service_client *pvr_gpu_service_caller(struct pvr_gpu_service *s,
 }
 uint64_t pvr_gpu_service_epoch(const struct pvr_gpu_service *s)
 { return s && s == instance ? atomic_load_explicit(&s->published_epoch, memory_order_acquire) : 0; }
-int pvr_gpu_service_enqueue(struct pvr_gpu_service *s, struct pvr_gpu_service_client *c,
+static int pvr_gpu_service_enqueue(struct pvr_gpu_service *s, struct pvr_gpu_service_client *c,
     struct pvr_gpu_service_message *m, TickType_t wait, uint64_t *ticket)
 {
     if (!c || c->pending || c->next_ticket == UINT64_MAX) return 0;
@@ -1706,8 +1640,7 @@ int pvr_gpu_service_performance(struct pvr_gpu_service *s, enum a733_perf_action
 int pvr_gpu_service_send_epoch(struct pvr_gpu_service *s, uint64_t epoch, const struct pvr_gpu_service_request *r,
                                TickType_t wait, uint64_t *ticket)
 {
-    if (!r || !ticket || wait == portMAX_DELAY || r->operation == PVR_GPU_SERVICE_PERFORMANCE ||
-        r->operation == PVR_GPU_SERVICE_COMPUTE_INPUT) return 0;
+    if (!r || !ticket || wait == portMAX_DELAY || r->operation == PVR_GPU_SERVICE_PERFORMANCE) return 0;
     unsigned slot; struct pvr_gpu_service_client *c = pvr_gpu_service_caller(s, &slot);
     if (!c || atomic_load_explicit(&s->quiesce.state, memory_order_acquire)) return 0;
     struct pvr_gpu_service_message message = {.request = *r, .epoch = epoch, .client = slot};

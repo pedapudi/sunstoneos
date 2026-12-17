@@ -520,12 +520,12 @@ endif()
 # backend and firmware memory, as the accelerator image composes them. The
 # service's compute objects come with it.
 list(APPEND os_added apps/os/gpu.c apps/os/gpu-share.c
-  platform/a733/gpu_reserved.c platform/a733/gpu_queue.c platform/a733/gpu_compute_reserved.c
+  platform/a733/gpu_reserved.c platform/a733/gpu_queue.c
   drivers/gpu/pvr_fw_heap.c
   platform/a733/gpu_memory.c platform/a733/gpu_vm_memory.c
   platform/a733/gpu_backend.c drivers/gpu/a733_gpu_power.c drivers/gpu/a733_gpu_platform.c
-  drivers/gpu/a733_gpu_platform_native.c drivers/gpu/pvr_compute_mode.c drivers/gpu/pvr_compute_service.c
-  drivers/gpu/pvr_compute_package.c drivers/gpu/pvr_compute_job.c drivers/gpu/pvr_compute_programs.c
+  drivers/gpu/a733_gpu_platform_native.c drivers/gpu/pvr_compute_mode.c
+  drivers/gpu/pvr_compute_job.c drivers/gpu/pvr_compute_programs.c
   drivers/gpu/pvr_compute_context.c drivers/gpu/gpu_queue.c
   drivers/gpu/pvr_compute_queue.c runtime/gpu_call.S drivers/gpu/pvr_cccb.c drivers/gpu/pvr_gpu_vm.c
   drivers/gpu/pvr_render_target.c drivers/gpu/pvr_render_context.c
@@ -555,7 +555,7 @@ file(WRITE "${os_build}/gpu-firmware.S.tmp"
 configure_file("${os_build}/gpu-firmware.S.tmp" "${os_build}/gpu-firmware.S" COPYONLY)
 list(APPEND os_sources "${os_build}/gpu-firmware.S")
 file(GLOB os_gpu_headers "${os_root}/include/pvr_*.h" "${os_root}/include/a733_gpu_*.h")
-list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers} "${os_root}/drivers/gpu/pvr_compute_probe.inc"
+list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers}
   "${os_root}/drivers/gpu/pvr_compute_usc.inc")
 list(APPEND os_include_dirs "${os_build}")
 # The video unit core is shared by the decoder and encoder services: its own library, linked once whichever of them an
@@ -639,7 +639,7 @@ foreach(service audio gpu npu radio video-core video-decode video-encode)
     set(selected FALSE)
     if(service STREQUAL "audio" AND source MATCHES "/(apps/os/audio\\.c|drivers/audio/|drivers/dma/|platform/a733/dma[^/]*)")
       set(selected TRUE)
-    elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|compute_reserved|graphics_memory|memory|vm_memory|backend)|gpu-firmware\\.S)")
+    elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|memory|vm_memory|backend)|gpu-firmware\\.S)")
       set(selected TRUE)
     elseif(service STREQUAL "npu" AND source MATCHES "/(apps/os/npu[^/]*|drivers/npu/|platform/a733/npu_native\\.c|npu-models\\.c|npu_admitted_models\\.c)")
       set(selected TRUE)

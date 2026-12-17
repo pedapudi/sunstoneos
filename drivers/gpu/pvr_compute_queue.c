@@ -908,7 +908,7 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
 int pvr_compute_queue_bind(struct pvr_compute_queue *q, struct pvr_gpu_service *g,
     struct pvr_gpu_service_config *c)
 {
-    if (!q || !g || !c || !q->owner || q->phase || g->initialized || c->compute_queue || c->compute ||
+    if (!q || !g || !c || !q->owner || q->phase || g->initialized || c->compute_queue ||
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
     q->service = g;
     q->phase = PVR_COMPUTE_QUEUE_BOUND; c->compute_queue = q;

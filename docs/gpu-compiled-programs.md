@@ -1,9 +1,13 @@
 # Caller-selected GPU compute programs
 
+**Retired on 2026-12-16.** The fixed compute service, its package format (`include/pvr_compute_package.h`), its
+reservation owner and the fixed numerical job were deleted; the compute queue (`docs/designs/gpu-compute-queue.md`)
+runs the programs of `tools/gpu-program-compile.py`. This page is a record of the removed service.
+
 **Partly retired on 2026-12-13.** The supervised compute application this page describes
 (`SUNSTONE_GPU_PROGRAM_APPLICATION`), its sealed session, the session envelope and template, and the session
 deadline were deleted with the OS session; the sections on them are a record. The package format
-([pvr_compute_package.h](../include/pvr_compute_package.h)), the compiler tool and its session programs
+(`include/pvr_compute_package.h`), the compiler tool and its session programs
 (`--session`: programs linked into the image and copied to their program pages when the GPU client opens) remain.
 
 The optional native compute application accepts a trusted compiled program and
@@ -22,7 +26,7 @@ session. Selecting another program still requires another session.
 
 ## Trusted compiler profile
 
-The [package definition](../include/pvr_compute_package.h) accepts one common-profile
+The package definition (`include/pvr_compute_package.h`, removed) accepted one common-profile
 Mesa USC program, at most 4,032 instruction bytes (4,000 in profile three), 4,096 input bytes and 3,968
 output bytes. The native producer copies code and input into separate private
 4 KiB allocations. USC storage includes 32 instruction-prefetch bytes and zero

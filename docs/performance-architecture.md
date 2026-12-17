@@ -253,14 +253,6 @@ checked once per granule.
   `dma_service_copy_period` ([drivers/dma/dma_service.c](../drivers/dma/dma_service.c))
   checks the destination against every job's descriptors and mappings on each
   call.
-- GPU compute: apps/accelerators/usb.c reads the
-  input into `accelerator_gpu.input`, `pvr_gpu_service_compute_input_epoch`
-  copies it to `input_copy`, and the compute service copies it into the device
-  buffer. The output leaves the device buffer through a volatile byte loop
-  (`read_output` in [drivers/gpu/pvr_compute_service.c](../drivers/gpu/pvr_compute_service.c)),
-  then travels 32 words per reply through two FreeRTOS queue copies
-  ([include/pvr_gpu_service.h](../include/pvr_gpu_service.h) `compute_words[32]`).
-  Render readback moves 64 pixels per reply.
 - NPU: `npu_convolution_send` copies the input into the input buffer,
   `npu_convolution_output` copies the output out, and the large-graph build
   clears the whole intermediate pool on every job

@@ -1731,7 +1731,7 @@ to the stated scope:
   now reserves actual write-back and uncached linker pools and prepares firmware
   state and MIPS tables. Emulator checks pass for translation, NPU coexistence
   and retained allocation failure; linker layout checks pass. The
-  [fixed-compute constructor](gpu-compute-reserved.md) now allocates payload,
+  fixed-compute constructor now allocates payload,
   context and planner-sized VM tables, runs actual builders and binds the service.
   Native instruction checks pass for construction and retained capacity failure.
   Native reservation admission now accepts acquired completion for another
@@ -1835,10 +1835,10 @@ to the stated scope:
   complete reference bytes and composes with native VM/client-queue formatting.
   Both compile for AArch64. The [context program producer](gpu-compute-programs.md)
   now constructs executable USC/PDS programs from pinned compiler output and
-  matches complete reference allocations. The [fixed numerical job](gpu-compute-job.md)
+  matches complete reference allocations. The fixed numerical job
   constructs a real compiled shader and command stream, then requires timeline
   advancement and correct guarded output. Source-byte and host lifecycle checks
-  pass with GPU execution modeled. The [compute service](gpu-compute-service.md)
+  pass with GPU execution modeled. The compute service
   publishes native workload memory and firmware records before startup, then
   runs owner-only jobs with timeline and guarded-output checks. Focused FreeRTOS
   emulator cases pass; central compute, lifecycle and IRQ targets link.

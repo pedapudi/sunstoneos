@@ -82,7 +82,7 @@ Each of the seven kernels in `shaders/` (the fixed probe, vector add, affine,
 transpose and three-point neighbour sum, with dispatch variants) has a
 closed-form Python expression over the package geometry. The returned result
 words are compared with it exactly. The readback holds only the valid element
-range, because `pvr_compute_package_valid()` requires output bytes to equal
+range, because the removed package check required output bytes to equal
 count times element size. The READ_OUTPUT step of
 `drivers/gpu/pvr_compute_job.c` checks every guard word and fails the job with
 `PVR_JOB_RESULT` before any readback; `checks/pvr-compute-job.c` covers that

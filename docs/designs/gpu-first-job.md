@@ -6,7 +6,7 @@ The job is the smallest one with a verifiable output that SunstoneOS can produce
 
 ## The job
 
-The [fixed numerical compute job](../gpu-compute-job.md) runs one workgroup of 32 lanes with a Mesa-compiled USC program that reads `seed` and `factor` and writes
+The fixed numerical compute job (removed on 2026-12-16 with its service; the compute queue runs caller programs now) ran one workgroup of 32 lanes with a Mesa-compiled USC program that reads `seed` and `factor` and writes
 
 ```text
 output[i] = (seed + (i + 1) * factor) XOR (0x9e3779b9 + (i << 16)),  i = 0..31

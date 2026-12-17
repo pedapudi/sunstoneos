@@ -215,7 +215,7 @@ unqualified.
 
 Configure the existing native GPU target with
 `-DSUNSTONE_GPU_COMPUTE_APPLICATION=ON` to run two sequential instances of the
-[pinned arithmetic workload](../gpu-compute-job.md). The service API supports
+pinned arithmetic workload. The service API supports
 further submissions until sequence exhaustion. The bounded application copies
 both 32-word results and their advancing timeline identities before publishing
 success. It uses the actual reserved-memory, native VM, shared PMIC, power,
@@ -273,7 +273,7 @@ The affected compute image builds under
 Its manifest identifies the final ELF and build inputs. The focused host check
 `python3 checks/gpu-compute-application.py` accepts both numerical frames and
 refuses malformed state, identity, sequence, arithmetic and render frames.
-[Service composition checks](../gpu-compute-service.md) cover repeated native memory
+Service composition checks cover repeated native memory
 publication and acquired result copying with modeled GPU writes. Physical
 numerical execution, arbitrary programs, general graphics and mimus acceleration
 remain unqualified.

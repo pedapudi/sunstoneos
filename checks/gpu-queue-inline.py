@@ -83,8 +83,6 @@ def queue_calls():
                  'pvr_compute_job_pds_data_units(q->abi)'):
         if text.count(call) != 1:
             raise SystemExit(f'FAIL {path} does not call {call} once')
-    if 'pvr_compute_job_grid_pds(' in text or 'pvr_compute_job_grid_cdm(' in text:
-        raise SystemExit(f'FAIL {path} calls an encoder that ignores the ABI')
 
 
 def build(output, sources):

@@ -117,33 +117,4 @@ enum pvr_cccb_result pvr_cccb_try_kick_pair(struct pvr_cccb *geometry,struct pvr
  */
 enum pvr_cccb_result pvr_cccb_poll(struct pvr_cccb *);
 enum pvr_cccb_result pvr_cccb_abort(struct pvr_cccb *);
-/* Two independently owned client rings publish before one combined geometry /
- * fragment KICK. This owner alone advances both rings until completion/fault.
- * Both share one kernel queue, epoch, clock callback/context and deadline.
- * Input payloads remain borrowed until pair completion; any uncertain write or
- * KICK failure faults both clients and retains their complete backing. */
-struct pvr_cccb_pair {
-    struct pvr_cccb *geometry, *fragment;
-    struct pvr_ccb_token token;
-    uint64_t epoch, deadline, last_now;
-    uint32_t phase, status, fragment_tail;
-    uint64_t geometry_serial,fragment_serial;
-    unsigned char kick[PVR_CCB_COMMAND_BYTES];
-};
-/* Fresh zero pair, or a previously accepted pair with its original IDLE rings.
- * Reuse preserves cursors/serials; caller separately acquires GPU completion.
- * Admission is atomic without I/O. Each cleanup list is selected by the producer;
- * partial-render fragment kicks must omit cleanup records per firmware ABI. */
-int pvr_cccb_pair_begin(struct pvr_cccb_pair *, struct pvr_cccb *, struct pvr_cccb *,
-    const struct pvr_cccb_command *, unsigned, const struct pvr_cccb_command *, unsigned,
-    const uint32_t *, unsigned, const uint32_t *, unsigned, uint64_t deadline);
-int pvr_cccb_pair_reusable(const struct pvr_cccb_pair *);
-/* One bounded client step or one combined submit/collect. Return 1 accepted,
- * 0 pending, -1 fault. Acceptance does not establish either GPU timeline. */
-int pvr_cccb_pair_poll(struct pvr_cccb_pair *);
-/* Append the single final-fragment job after accepted paired geometry/PR.
- * Both clients remain pair-owned; uncertainty faults both. Reuse is permitted
- * only after this tail is accepted and the producer acquires final GPU output. */
-int pvr_cccb_pair_fragment_tail_begin(struct pvr_cccb_pair *,
-    const struct pvr_cccb_command *,unsigned,const uint32_t *,unsigned,uint64_t);
 #endif

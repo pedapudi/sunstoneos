@@ -46,13 +46,10 @@ static unsigned mmu_entries(uint64_t address,uint64_t bytes,const uint64_t *page
  * caller's alignment, so only the `dma32` orders can change placement. */
 struct order{const char *name;unsigned count;size_t bytes[8];unsigned session;};
 static const struct order orders[]={
-    /* NPU convolution parent (arena offset 0x104000 + 20 KiB tables), GPU
-     * firmware parent (34 pages), compute payload (88 pages). */
-    {"NPU session, GPU firmware and compute",3,{0x109000,34*4096,88*4096},3},
-    {"largest NPU session, GPU firmware and compute",3,{0x316000,34*4096,88*4096},3},
-    /* GPU firmware and compute parents, then the 1080p graphics session:
-     * free-list backing of (1024 + 28) pages and the render payload. */
-    {"GPU firmware, compute and 1080p graphics",4,{34*4096,88*4096,1052*4096,77824},2},
+    /* NPU convolution parent (arena offset 0x104000 + 20 KiB tables) and GPU
+     * firmware parent (34 pages). */
+    {"NPU session and GPU firmware",2,{0x109000,34*4096},2},
+    {"largest NPU session and GPU firmware",2,{0x316000,34*4096},2},
     /* Full-HD H.264 input and two output copies; the high profile keeps five
      * copies and 1 MiB of metadata. */
     {"h264 full HD",3,{4194304,3110400,3110400},3},

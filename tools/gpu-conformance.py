@@ -91,10 +91,11 @@ texture = module('gpu_conformance_texture', ROOT / 'apps/gpu-render/texture.py')
 
 
 def job_error_result():
-    """PVR_JOB_RESULT from the driver's enum, so the number cannot drift."""
-    text = (ROOT / 'include/pvr_compute_job.h').read_text()
-    names = re.search(r'enum pvr_compute_job_error\s*\{([^}]*)\}', text).group(1)
-    return [n.strip() for n in names.split(',')].index('PVR_JOB_RESULT')
+    """PVR_JOB_RESULT, the job error of a fixed numerical job whose result words or guards differ from the model.
+
+    The records the board runs of the removed fixed compute service wrote carry this code; the driver's enum
+    (NO_ERROR, CLOCK, TIMEOUT, IO, TRANSPORT, FENCE_VALUE, RESULT) was deleted with the service."""
+    return 6
 
 
 class Refused(ValueError):

@@ -60,11 +60,10 @@ Queue formatting remains the service's responsibility during startup.
 
 ## A separate constructor reserves fixed-compute memory
 
-This constructor supplies firmware resources and MIPS tables. The
-[fixed-compute constructor](gpu-compute-reserved.md) adds six uncached
-context/control/timeline pages, 88 write-back program/payload pages and
-12 write-back pages requested by the actual VM planner. Both constructors
-retain their complete parent allocations through the service lifetime.
+This constructor supplies firmware resources and MIPS tables. The compute queue's
+constructor (`platform/a733/gpu_queue.c`) adds the context, program and payload
+extents it needs. Both constructors retain their complete parent allocations
+through the service lifetime.
 The compute path also requires freshly observed single-core hardware capability
 before firmware startup and submission. Free lists, wider workloads and
 graphics require further concrete providers.

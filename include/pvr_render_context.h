@@ -17,8 +17,8 @@ struct pvr_render_context_config {
     uint32_t priority, context_id, owner_id;
 };
 /* Offline construction only. Exact fresh native backing, program addresses,
- * MMU permissions and private ownership must already be admitted by the native
- * graphics owner. Byte-layout validation cannot confer those authorities.
+ * MMU permissions and private ownership must already be admitted by the
+ * render path (platform/a733/gpu_render.c, gpu_vulkan_target.c). Byte-layout validation cannot confer those authorities.
  * Inputs/output buffers must remain disjoint and stable through construction.
  * Refusal preserves output. Keep every context/program/ring allocation pinned
  * until independently verified device isolation and firmware cleanup. */

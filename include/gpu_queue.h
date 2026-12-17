@@ -79,7 +79,7 @@ struct gpu_queue_fence {
  * descriptor that the compiler step generates. The queue copies the code into
  * the context's program pages at creation. Programs are trusted: the queue
  * checks the descriptor's shape, never the code's memory behaviour. Source
- * admission stays an offline review step (include/pvr_compute_package.h). */
+ * admission stays an offline review step. */
 #define GPU_QUEUE_ABI_GRID 1u
 #define GPU_QUEUE_ABI_LOCAL 2u
 /* GRID with the argument block in registers: compile --profile 3

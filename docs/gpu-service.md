@@ -60,17 +60,13 @@ power/reset ownership and the configured GPU clock, including after a reopen.
 Successful startup proceeds to compatibility and health checking. The service
 reports ready only after that controller completes its protocol. It continues
 polling with bounded event batches and retains the platform's event handler.
-The optional [compute service](gpu-compute-service.md) provides its own job admission and completion
+The compute queue (`drivers/gpu/pvr_compute_queue.c`) provides its own job admission and completion
 protocol; the render replay of the compute queue has its own (`platform/a733/gpu_render.c`).
 
-CLOSE starts bounded shutdown. A compute-only service first acknowledges
-firmware common-context cleanup, as specified by the
-[compute lifecycle](gpu-compute-service.md). The worker then performs both firmware power
+CLOSE starts bounded shutdown. The worker performs both firmware power
 handshakes, retires normal queue/control access, checks idle/reset conditions,
 and calls platform isolation. Only successful completion releases the session
-owner. A service without retained compute resources can later OPEN
-the same reserved buffers with a new epoch. Compute-backed sessions retain their
-allocations and refuse reopen.
+owner. A stopped service can later OPEN the same reserved buffers with a new epoch.
 The isolation callback must block new GPU memory transactions and drain those
 already outstanding; requesting reset alone does not satisfy its contract.
 
@@ -109,10 +105,9 @@ that tick. OPEN preparation, startup, the health check, cleanup and shutdown
 take these blocks.
 
 Only the ring writes before a kick are exempt from the 1 ms bound: a compute
-job from its admission until its kick. The fixed submission sizes bound that
-CPU work: a compute job copies at most 4,096 input bytes and writes 368 bytes
-of ring commands. No timed wait or tick block lies between the admission of a
-COMPUTE or COMPUTE_INPUT request and its kick. While the exempt work runs, the
+queue job between the end of its preparation and its kick
+(`pvr_compute_queue_submitting`). The queue's fixed command sizes bound that
+CPU work. While the exempt work runs, the
 tasks listed above do not run on core 0. Its board time is not measured; it is
 a board item in the [runtime design](designs/gpu-runtime.md).
 
@@ -274,15 +269,13 @@ delivers GPU interrupts.
 | Ticks from OPEN reply to READY, power controller | 34 | 2 |
 | Ticks from CLOSE reply to STOPPED, power controller | 10 | 1 |
 | Ticks with worker activity in 200, ready and idle | 200 | 4 |
-| Ticks with worker activity in 50, compute job waiting for its fence | 50 | 12 |
-| Ticks from fence write to COMPLETE, no client requests | 1 | 2 |
-| Ticks from compute OPEN to READY, with status polling | 14 | 9 to 12 |
 
 The first column is the service that polled every tick. The second column
-held in each of three runs of the service and power-controller fixtures; its
-compute rows come from two runs of the compute fixture.
+held in each of three runs of the service and power-controller fixtures
+(measured on 2026-10-22; a compute fixture of the removed fixed compute
+service added three more rows).
 
-The fixtures assert these worker counters:
+The service fixtures assert these worker counters:
 
 - OPEN to READY: 0 timed waits, with synchronous power and with the power
   controller. A step of the compatibility and health check counts as progress,
@@ -290,30 +283,20 @@ The fixtures assert these worker counters:
 - CLOSE to STOPPED: 0 timed waits.
 - Ready and idle without interrupt callbacks: 4 expired waits in 200 ticks,
   about 20 per second.
-- Compute job waiting for its fence without interrupt delivery: 12 expired
-  waits in 50 ticks, about 250 per second.
 - Ready and idle with armed interrupt delivery, in the interrupt model: 0 timed
   waits in 20 ticks.
-- Compute OPEN to READY: 0 timed waits.
-- From the admission of a COMPUTE or COMPUTE_INPUT request to its job kick:
-  0 timed waits and 0 tick blocks. The compute fixture checks this at every kick.
-- A COMPUTE_INPUT request refused while a job runs, with a longer timeout than
-  the job, leaves the job deadline that bounds the worker's wait unchanged.
 
-The idle and job assertions allow one wait either way, because the measuring
+The idle assertions allow one wait either way, because the measuring
 window can split one wait period. Without interrupt delivery, a job completes
 up to 4 ms after its fence instead of within one tick; with interrupt delivery
 the interrupt wakes the worker at once.
 
-Admission to kick took 2.9 to 3.1 ms of emulator time for a compute job. The
-longest run of CPU-only bursts outside the ring writes before a kick lasted
-1.5 to 2.3 ms in the service fixtures and 1.2 to 1.7 ms in the compute fixture
-(measured while the service also carried a fixed render, since removed). A run is checked against the 1 ms bound after each
+The longest run of CPU-only bursts outside the ring writes before a kick
+lasted 1.5 to 2.3 ms in the service fixtures. A run is checked against the 1 ms bound after each
 burst. A burst ends only between steps, and a run includes time that tasks of
 the worker's priority used after each yield, so a run can exceed the bound by
 one burst, its last step and that time. Service case 1, which opens the service three times, blocked for a tick
-four times. Each compute case blocked five or six times, all during OPEN,
-which took 10 to 12 ticks.
+four times.
 
 Logs and the hashes of the measured executables are under
 `~/.cache/sunstoneos/evidence/gpu-runtime-pacing-texture-20261022/`; the

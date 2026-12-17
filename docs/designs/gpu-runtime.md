@@ -25,11 +25,9 @@ holder: it alone calls `device_memory_set_state()` and maintains cache lines.
   cleans, writes the ring, submits one KICK and replies ACCEPTED or a refusal.
 - **Completion** is one message per job: sequence, result, error. OK or RESET
   returns the slot to CPU; LOST leaves it DEVICE for the boot. The reply
-  loses `compute_words[32]` and `render_pixels[64]`; EL1 clients read output
-  in place.
+  carries no output words; EL1 clients read output in place.
 - **EL0 clients** register buffers at open, because device pools have no EL0
-  mapping, and the worker copies each buffer with one `memcpy`. A compute
-  buffer holds at most 64 pages (the `pvr_compute_service.c` limit); at an
+  mapping, and the worker copies each buffer with one `memcpy`. At an
   assumed 1 GB/s, 256 KiB delays the render session by about 0.26 ms, 1.6% of
   a 60 Hz frame.
 - **Display hand-off.** After completion, a device-only render target (class
@@ -227,7 +225,7 @@ exclusion check refuses the GPU ([remote-writers.md](../remote-writers.md)).
 
 ## Performance budgets (open rows)
 
-Counts come from `checks/pvr-gpu-service.{c,py}`, `checks/pvr-compute-service.{c,py}`, no host check, `checks/device-memory-capacity.c` and disassembly. The worker-pacing rows are met in the host models ([record](../evidence/gpu-runtime.jsonl) `gpu-runtime-pacing-host`). The rows below keep their baseline:
+Counts come from `checks/pvr-gpu-service.{c,py}`, no host check, `checks/device-memory-capacity.c` and disassembly. The worker-pacing rows are met in the host models ([record](../evidence/gpu-runtime.jsonl) `gpu-runtime-pacing-host`). The rows below keep their baseline:
 
 | Metric | Baseline | Target |
 | --- | --- | --- |

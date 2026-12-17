@@ -3,9 +3,8 @@
 The [native context-program producer](gpu-compute-programs.md) implements the
 published A733 profile, 36.56.104.183. It emits the PDS programs and register
 images and embeds reproduced USC binaries. Native admission checks their
-allocations and execution profile. The [reserved compute owner](gpu-compute-reserved.md)
-builds the complete context and fixed numerical job for the GPU lifecycle
-service. Physical execution remains unqualified.
+allocations and execution profile. The compute queue (`drivers/gpu/pvr_compute_queue.c`) builds
+the complete context for the GPU lifecycle service. Physical execution remains unqualified.
 
 Mesa source is pinned to revision `86c7176d2dd0065555521bf8c61f208bf53c75d6`.
 The existing board driver reference remains pinned to
@@ -129,10 +128,9 @@ against the pinned Mesa generators. Its [evidence and reproduction procedure](gp
 record source, compiler, artifact and refusal-case identities. Those checks
 establish offline generation, not physical execution.
 
-The [native compute reservation](gpu-compute-reserved.md) supplies actual retained
-parents and runs the program, VM, context and job builders. The
-[compute service](gpu-compute-service.md) publishes those resources, serializes
-submission and validates acquired output for the fixed numerical workload.
+The compute queue (`platform/a733/gpu_queue.c`) supplies the actual retained
+parents and runs the program, VM and context builders, and publishes those resources
+and serializes submission. The fixed numerical workload and its service were removed.
 General shaders, wider workloads and any additional observed core modes remain
 required. Physical recovery, startup, numerical execution and complete external
 transaction drain still require qualification.

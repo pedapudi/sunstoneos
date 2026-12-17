@@ -377,7 +377,7 @@ linear layers need exact integer sums followed by a fixed-order float scale,
 which keeps results identical to the host reference. The
 [NPU path](npu-two-stage.md) runs only UINT8 graphs with requantized outputs and
 does not support this model's mixed precision. The
-[GPU compute service](gpu-compute-service.md) runs only fixed trusted programs and
+GPU compute service runs only fixed trusted programs and
 excludes mimus. Either would need a new exact-integer program to keep parity.
 The NPU becomes worth revisiting if it exposes raw 32-bit or 48-bit accumulators
 for exact subgraphs.

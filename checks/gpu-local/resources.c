@@ -38,16 +38,16 @@ int main(void)
     p.local_size[2]=2;assert(!pvr_compute_job_common_words(&p));p.local_size[2]=1;
     p.local_size[0]=0;assert(!pvr_compute_job_common_words(&p));p.local_size[0]=4;
     p.local_size[1]=9;assert(!pvr_compute_job_common_words(&p));p.local_size[1]=8;
-    unsigned char stream[64],saved[64],legacy[64];const uint32_t groups[3]={3,2,1};
+    unsigned char stream[64],saved[64],seven_words[64];const uint32_t groups[3]={3,2,1};
     memset(stream,0xa5,sizeof(stream));memcpy(saved,stream,sizeof(stream));
     assert(!pvr_compute_job_grid_cdm_resources(stream,0x8000,0x8400,groups,0));
     assert(!memcmp(stream,saved,sizeof(stream)));
     assert(!pvr_compute_job_grid_cdm_resources(stream,0x8000,0x8400,groups,GPU_QUEUE_COMMON_WORDS+1));
     assert(!memcmp(stream,saved,sizeof(stream)));
-    memset(stream,0,sizeof(stream));memset(legacy,0,sizeof(legacy));
-    pvr_compute_job_grid_cdm(legacy,0x8000,0x8400,groups);
+    memset(stream,0,sizeof(stream));memset(seven_words,0,sizeof(seven_words));
+    (void)pvr_compute_job_grid_cdm_resources(seven_words,0x8000,0x8400,groups,7);
     assert(pvr_compute_job_grid_cdm_resources(stream,0x8000,0x8400,groups,3));
-    assert(!memcmp(stream,legacy,sizeof(stream)));
+    assert(!memcmp(stream,seven_words,sizeof(stream)));
     for(unsigned common=1;common<=GPU_QUEUE_COMMON_WORDS;++common) {
         memset(stream,0,sizeof(stream));assert(pvr_compute_job_grid_cdm_resources(stream,0x8000,0x8400,groups,common));
         assert(((get(stream,0)>>18)&0x1ffu)==(common+15)/16);

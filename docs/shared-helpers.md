@@ -102,7 +102,7 @@ zero length as disjoint), `drivers/net/a733_radio_entropy.c` `contains`, and the
 | --- | --- | --- | --- | --- |
 | Admit a sample | Refuse a sample earlier than the last one or at or after the deadline; store it only on admission | `a733_deadline_admit(now, &last, deadline)` | 51 | `timely()` in `drivers/thermal/a733_thermal.c`, `drivers/adc/a733_adc.c`, `drivers/crypto/a733_ce.c` |
 | Store, then compare | Refuse only a backward sample, store it, then compare with one or more deadlines | `a733_monotonic_advance(now, &last)` followed by the caller's comparisons | 16 | `timely()` in `drivers/pci/a733_pcie.c`, `drivers/pwm/a733_pwm.c`, `drivers/storage/a733_mmc_platform.c`, `drivers/usb/a733_usb2_platform.c` |
-| Plain comparison | `now < deadline` with no stored sample, or with extra state | none | 7 local | `drivers/gpu/pvr_compute_service.c`, `platform/a733/gpu_disposal.c` |
+| Plain comparison | `now < deadline` with no stored sample, or with extra state | none | 7 local | none |
 | Overflow-checked sum | `*out = now + delta` unless the sum overflows | `a733_deadline_after(now, delta, &out)` | 53 | `drivers/usb/a733_typec.c`, `drivers/usb/a733_typec_pd.c`, `drivers/net/aic8800_*.c` |
 | Saturating sum | `now + delta`, or UINT64_MAX when the sum overflows; a saturated bound never expires | `a733_deadline_after_saturating(now, delta)` | 7 | `drivers/bluetooth/bt_avdtp.c`, `bt_hfp_ag.c`, `bt_rfcomm.c` and `bt_sco.c` |
 
