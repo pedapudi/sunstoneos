@@ -37,8 +37,8 @@ CURVE_POINTS = 9
 TOGGLES = 1000
 CURVE = struct.Struct('<I')
 SAMPLE = struct.Struct('<4I')
-SIZE = ((HEADER.size + 7) // 8 * 8 + PWM_CASES * PWM_SIZE + GPIO_SIZE + 2 * EDGE_SIZE + DIAG_SIZE + 64
-        + CURVE_POINTS * (CURVE.size + STATS.size) + TOGGLES * SAMPLE.size + 7) // 8 * 8
+LOAD_AT = ((HEADER.size + 7) // 8 * 8 + PWM_CASES * PWM_SIZE + GPIO_SIZE + 2 * EDGE_SIZE + DIAG_SIZE + 7) // 8 * 8   # 64-bit counts
+SIZE = (LOAD_AT + 64 + CURVE_POINTS * (CURVE.size + STATS.size) + TOGGLES * SAMPLE.size + 7) // 8 * 8
 
 
 def _stats(payload, offset):
