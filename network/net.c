@@ -925,12 +925,14 @@ struct net_sock *net_tcp_connect(struct net *n, uint32_t addr, uint16_t port, co
     struct stcp_open so = {.local_addr = n->addr, .remote_addr = addr, .remote_port = port,
                            .tx_size = ring_size(o->tx_size), .rx_size = ring_size(o->rx_size), .mtu = n->dev->mtu,
                            .nodelay = o->nodelay, .keepalive = o->keepalive};
-    struct stcp_conn *c = NULL;
-    for (unsigned tries = 0; !c && tries < 16384; tries++) {
+    unsigned tries = 0;
+    do {
+        if (tries++ == 16384)
+            return NULL; /* Every dynamic port already has a connection to this peer. */
         so.local_port = n->next_port;
         n->next_port = n->next_port == 65535 ? 49152 : n->next_port + 1;
-        c = stcp_connect(n->tcp, &so, now);
-    }
+    } while (stcp_in_use(n->tcp, &so));
+    struct stcp_conn *c = stcp_connect(n->tcp, &so, now);
     if (!c)
         return NULL;
     struct net_sock *s = stcp_context(c);

@@ -453,9 +453,14 @@ void stcp_queue_reset(struct stcp_stack *s, uint32_t src, uint32_t dst, uint16_t
         (struct reset){src, dst, sport, dport, seq, ack, with_ack};
 }
 
+bool stcp_in_use(struct stcp_stack *s, const struct stcp_open *o)
+{
+    return table_find(s, o->local_addr, o->local_port, o->remote_addr, o->remote_port);
+}
+
 struct stcp_conn *stcp_connect(struct stcp_stack *s, const struct stcp_open *o, uint64_t now)
 {
-    if (table_find(s, o->local_addr, o->local_port, o->remote_addr, o->remote_port))
+    if (stcp_in_use(s, o))
         return NULL;
     struct stcp_conn *c = stcp_conn_new(s, o, now);
     if (!c)

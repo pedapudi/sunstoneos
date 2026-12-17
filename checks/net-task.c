@@ -666,13 +666,15 @@ static void test_udp_fragments(void)
     net_destroy(net);
 }
 
-struct memory_budget { size_t bytes, limit; };
+struct memory_budget { size_t bytes, limit; unsigned refused; };
 
 static void *budget_alloc(void *ctx, size_t n)
 {
     struct memory_budget *m = ctx;
-    if (n > m->limit - m->bytes)
+    if (n > m->limit - m->bytes) {
+        m->refused++;
         return NULL;
+    }
     void *p = calloc(1, n);
     if (p)
         m->bytes += n;
@@ -1076,6 +1078,10 @@ static void test_link_loss_frees_connections(void)
     arp_reply(1000);
     net_pass(net, 1000);
     const size_t timers = 16u * 8u; /* TCP's deadline heap, allocated with the first connection and kept */
+    /* Short of memory, a connect fails once: another port would need the same memory. */
+    memory.limit = memory.bytes;
+    CHECK(!net_tcp_connect(net, GW, 80, NULL, 1000) && memory.refused == 1);
+    memory.limit = SIZE_MAX;
     const size_t before = memory.bytes + timers;
     for (unsigned busy = 0; busy < 2; busy++) {
         uint64_t at = 10000000u * (busy + 1u);

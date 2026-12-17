@@ -94,6 +94,8 @@ void stcp_stack_destroy(struct stcp_stack *s);
 void stcp_stack_params(struct stcp_stack *s, struct stcp_params *out);
 
 /* Opening and closing. */
+/* Whether a connection has o's addresses and ports. stcp_connect() returns NULL then, and when memory is short. */
+bool stcp_in_use(struct stcp_stack *s, const struct stcp_open *o);
 struct stcp_conn *stcp_connect(struct stcp_stack *s, const struct stcp_open *o, uint64_t now_us);
 struct stcp_listener *stcp_listen(struct stcp_stack *s, const struct stcp_open *o, unsigned backlog);
 struct stcp_conn *stcp_accept(struct stcp_listener *l);
