@@ -34,7 +34,7 @@ The USB host's UVC camera path uses a separate controller and buffers.
 
 ## Evidence
 
-Board results are records in `docs/evidence/camera-isp.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-camera-isp-20261101.md).
+Board results are records in `docs/evidence/camera-isp.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 2 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.

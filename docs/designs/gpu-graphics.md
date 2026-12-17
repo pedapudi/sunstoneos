@@ -99,8 +99,7 @@ deleted (`pvr_render_service.c`, `pvr_render_texture.c`, `pvr_render_draw.c`,
 What stays is what the replay path (`platform/a733/gpu_render.c`, `gpu_vulkan*.c`) builds on:
 `pvr_render_context.c` (the render context records), `pvr_render_target.c` (the sizing of a render
 target's buffers), `pvr_replay.c`, `pvr_job_*.c` and `pvr_cccb.c`. The design of the removed
-renderer, its figures and its board plan are in [the render record](../history/gpu-render-20261213.md)
-and [the display record](../history/gpu-display-20261213.md).
+renderer, its figures and its board plan are in the render and display records (Git history, `docs/history/`).
 
 ## Open work
 

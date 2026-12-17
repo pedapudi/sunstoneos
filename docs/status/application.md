@@ -85,7 +85,7 @@ unqualified.
 
 ## Evidence
 
-Board results are records in `docs/evidence/application.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-application-20261101.md).
+Board results are records in `docs/evidence/application.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 29 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.

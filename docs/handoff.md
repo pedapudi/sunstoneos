@@ -19,7 +19,7 @@ applications. No subsystem has complete physical qualification.
 of application use. Update current state in the subsystem files below. Each
 subsystem file is a short summary whose board results are machine-readable
 records in `docs/evidence/`; [the evidence rules](evidence.md) give the one-command
-workflow, and `docs/history/` holds the superseded prose.
+workflow.
 
 <a id="board-state-and-recovery"></a>
 <a id="coordinator-launch-and-capture"></a>
@@ -91,7 +91,5 @@ Three focused workstreams remain active:
 - [Joined NPU application submissions](https://github.com/pedapudi/sunstoneos/issues/15): every completion item has landed and is qualified on the board, including a joined job that starts from the gated idle state ([joined command sequences](designs/npu-resources.md#joined-command-sequences)); the issue can close.
 
 [Full tickless idle](https://github.com/pedapudi/sunstoneos/issues/16) and [larger read-only SD DMA transfers](https://github.com/pedapudi/sunstoneos/issues/17) are deferred behind correctness and required device functionality.
-
-The [source-preservation inventory](history/worktree-preservation-20261204.md) records original branches, named detached tips, ten source checkpoints and the verified backup bundle. Intermediate scheduler and shutdown work remains available even when its checkout is retired. The [previous branch assignments](history/branch-handoff-20261204.md) are historical.
 
 Use the [landing workflow](landing.md) and its affected checks and evidence reuse. A full suite requires an explicit milestone or shared-dependency reason. Establish live admission and recovery state before each board run.

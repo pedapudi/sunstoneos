@@ -82,7 +82,7 @@ The SDK's GPU layout helpers convert operands once at model load into tile layou
 
 ## Evidence
 
-Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence and the built images with their README paths are in [the historical log](../history/status-gpu-20261101.md#built-images-approvals-and-shared-files). Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
+Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
 
 <!-- evidence-table:begin -->
 57 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.

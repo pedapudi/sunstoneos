@@ -374,8 +374,7 @@ board run to confirm them.
 The 324 MHz comes from the board device tree, which gives the CSI top and ISP clocks 324000000 Hz and parents both on
 PLL_VIDEO0's 4X output. With the 24 MHz reference, the 4X output is 24 MHz × N ÷ P0, and the vendor clock driver keeps
 the PLL's VCO (24 MHz × N) between 1272 and 2520 MHz. N = 54 with P0 = 4 (VCO 1296 MHz) and N = 81 with P0 = 6
-(VCO 1944 MHz) meet both. The service uses the first, on which the retired standalone camera image ran the board
-([history](history/camera-isp0-20261213.md)). The PLL
+(VCO 1944 MHz) meet both. The service uses the first, on which the retired standalone camera image ran the board. The PLL
 comes up in the manual's order: outputs gated, factors, enable, lock enable, then three LOCK reads in a row 3 µs apart
 and 20 µs before the output opens. The manual gives no lock time. The wait allows the vendor kernel's 100 reads, a
 few hundred microseconds; if the lock never comes, the open fails and the PLL is turned off again. A close turns the

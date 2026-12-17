@@ -34,7 +34,7 @@ worst-case timing, sustained operation or power behavior.
 
 ## Evidence
 
-Board results with a queue entry are records in `docs/evidence/scheduler-locks.jsonl`, added with `tools/evidence.py add`. Results cited by path, and earlier prose evidence, are in [the historical log](../history/status-scheduler-locks-20261101.md).
+Board results with a queue entry are records in `docs/evidence/scheduler-locks.jsonl`, added with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 3 records in `docs/evidence/scheduler-locks.jsonl`; run `tools/evidence.py sync` to regenerate this table.

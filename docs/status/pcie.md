@@ -28,7 +28,7 @@ No endpoint or NVMe device is available.
 
 Component document: [OS device services, PCIe](../os-device-services.md#pcie).
 
-Board results are records in `docs/evidence/pcie.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-pcie-20261101.md).
+Board results are records in `docs/evidence/pcie.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 No board result is recorded in `docs/evidence/pcie.jsonl`.

@@ -32,7 +32,7 @@ No CSI sensor is attached, no MIPI panel is selected, and no USB peripheral is a
 
 ## Evidence
 
-Board results with a queue entry are records in `docs/evidence/device-classes.jsonl`, added with `tools/evidence.py add`. Results cited by path, and earlier prose evidence, are in [the historical log](../history/status-device-classes-20261101.md).
+Board results with a queue entry are records in `docs/evidence/device-classes.jsonl`, added with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 2 records in `docs/evidence/device-classes.jsonl`; run `tools/evidence.py sync` to regenerate this table.

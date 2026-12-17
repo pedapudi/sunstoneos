@@ -24,8 +24,7 @@ The physical boot-CPU record at
 `~/.cache/sunstoneos/evidence/a733-sram/result.json` reports MIDR `0x412fd050`,
 a Cortex-A55 r2p0. MIDR identifies the CPU implementation and revision.
 Physical secondary records identify cores 1–5 as A55 r2p0 and cores 6–7 as
-A76 r4p1. The [startup record](history/a733-smp-supervised-20261214.md) holds their observations,
-preparation and restoration results.
+A76 r4p1.
 
 ## Reset controls follow a bounded revision policy
 

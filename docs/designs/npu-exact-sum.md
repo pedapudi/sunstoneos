@@ -54,8 +54,7 @@ data-type code into a copy of the INT16 graph with repaired checksums, and
 runs the copy in the simulator. A code is accepted only if every sum of the
 three studied layers comes back exact. Patched graphs are simulator-only
 artifacts. They never enter the session catalogue or run on the board, because
-catalogue admission rests on reviewed compiler output
-([the deleted session runtime](../history/npu-session-runtime-20261214.md)).
+catalogue admission rests on reviewed compiler output.
 
 **2. Exact partial sums at unit scale.** At unit output scale with no bias,
 an INT16 output is exact when every sum lies within ±32,767.
@@ -99,7 +98,7 @@ for milestones its owner calls.
 ## Cost on the session runtime
 
 One job runs one layer for R = 8 activation rows, the live stream's chunk of
-eight encoder frames. The runtime path is [the deleted session runtime](../history/npu-session-runtime-20261214.md):
+eight encoder frames. The runtime path is the deleted session runtime:
 the client sends SUBMIT with six spans totalling 704·R bytes. The service worker verifies the model (SHA-256 over the NN descriptor and coefficient
 buffers, a command-stream digest and a scan of the 512 KiB fetch allocation) and
 translates every page of the MMU arena and the session buffers. It cleans or

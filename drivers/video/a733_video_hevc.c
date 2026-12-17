@@ -60,7 +60,7 @@ static int initial(struct a733_hevc_run *r)
 }
 /* Parameter, control and linear NV12 output registers in the order and with
  * the fixed values of the effective A733 libawh265 trace for the IDR picture
- * (docs/history/hevc-native-20261213.md). Frame records occupy SRAM 0x400 + 0x20 * slot with
+ * Frame records occupy SRAM 0x400 + 0x20 * slot with
  * POC twice, MV address twice, luma and chroma, all addresses shifted by 8;
  * slot n is picture n and is also the output index. The P picture's list0
  * holds slot 0. Scaling, rotation and secondary output stay disabled. */

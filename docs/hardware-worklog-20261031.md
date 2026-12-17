@@ -234,9 +234,9 @@ to the stated scope:
   native compilation pass. The native startup binding now
   acquires actual shared clock, CLDO2, PMIC, power-domain and register ownership;
   composed startup/EDID and retained-fault checks pass. The supervised
-  [native colorbar application](history/hdmi-application-20261213.md) connects these providers
+  native colorbar application connects these providers
   to 720p60 output. Its central build and 17 focused software cases pass.
-  Optional [RGB565 framebuffer output](history/hdmi-framebuffer-20261213.md) now connects actual
+  Optional RGB565 framebuffer output now connects actual
   DE1, IOMMU and TV0 providers. Its native build, normal start/stop and four fault
   cases pass. Startup now retains the complete authenticated session before
   counter and provider initialization; the framebuffer image and five focused
@@ -255,7 +255,7 @@ to the stated scope:
   `hdmi-ref26-20261020/root-integration.json`; the initial checker and corrected
   continuation remain separately preserved. GPU consumer source was updated;
   its earlier frozen image and evidence retain their original scope.
-  [Finite HDMI audio](history/hdmi-audio-20261213.md) now sends one caller PCM file through DMA0,
+  Finite HDMI audio now sends one caller PCM file through DMA0,
   internal I2S3 and the HDMI sampler alongside the TV0 pattern. It accepts
   1–48,000 stereo S16LE frames at 48 kHz, with EDID LPCM admission and retained
   normalized AUDIO1/HDMI clock ownership. GPL DesignWare/BSP/CCU adaptations run
@@ -263,7 +263,7 @@ to the stated scope:
   Finite-audio image `432b7c10…` executes actual admission, construction and PMIC/output/DMA
   tasks over models, consuming 8,196 bytes (2,049 frames), observing DMA completion
   and FIFO empty, then publishing a retained 160-byte RAM result. Two fault
-  continuations retain uncertainty. The [host tools](history/hdmi-audio-preparation-20261213.md)
+  continuations retain uncertainty. The host tools
   prepare sealed PCM and decode supplied result files; twenty-three refusals,
   two durability failures and bounded boot/launcher checks pass. Session version 1
   retains offline-only observation; running native RAM is never read through FEL.
@@ -271,7 +271,7 @@ to the stated scope:
   618 saved inputs. Its recorded `7fa75cc` comparison found an ISP0 constructor
   declaration as the sole repository delta, with the declared native/host sources
   matching that integration. This frozen comparison does not describe later HEADs.
-  Optional version-2 [copied USB observation](history/hdmi-audio-preparation-20261213.md#optional-copied-usb-observation)
+  Optional version-2 copied USB observation
   now binds separate USB authority and cold-reference ownership. Current observation
   image `0c661c29…` copies the published 160-byte audio result into one 512-byte,
   identity/session-bound reply retained through terminal packet completion. It admits
@@ -289,7 +289,7 @@ to the stated scope:
   serializer drain, transmitted packets or sound. Physical audio, SMP/preemption,
   interrupt delivery, MMIO timing, visibility and recovery remain unqualified;
   wider formats/rates and broader HDMI audio remain required.
-  Bounded [HDMI audio streaming](history/hdmi-audio-20261213.md) is now implemented for caller
+  Bounded HDMI audio streaming is now implemented for caller
   stereo S16LE at 48 kHz, up to twelve seconds within the twenty-second native
   lifetime. Four DMA periods and four USB staging slots support authenticated
   refill and explicit END. The DMA worker exclusively owns I2S3 after handoff;
@@ -305,7 +305,7 @@ to the stated scope:
   image; the final provider correction has focused evidence and a separately
   prepared final image. Physical sound, continuity, DMA/cache behavior, wire
   drain and recovery remain unqualified.
-  The [GPU-to-HDMI application](history/gpu-display-20261213.md#copied-usb-observations) copies
+  The GPU-to-HDMI application copies
   two trusted 720p RGBA8 renders into separate immutable RGB565 display frames.
   GPU CLOSE precedes HDMI start. RCQ replay 0→1→0 requires fresh queue completion,
   source-address readback and later frame-end. Healthy terminal state requires
@@ -327,7 +327,7 @@ to the stated scope:
   and 24 host sources; the remaining host snapshot difference is instruction-only.
   Native and host freezes retain 720 and 937 files respectively. Worker snapshot
   verification was reused without another build or case replay.
-  The [host coordinator](history/gpu-display-preparation-20261213.md) durably saves copied replies
+  The host coordinator durably saves copied replies
   before decoding and checks frozen identity/input/terminal records. One 19-second
   host deadline stays within native 20-second admission; no retry or frame reuse
   follows. Production validation refuses modeled positive authority. Hardware,
@@ -335,7 +335,7 @@ to the stated scope:
   boundaries. Physical GPU/HDMI/USB operation, startup, visibility, drain and
   recovery remain unqualified. Concurrent live GPU/HDMI, broader formats/modes,
   streaming and frame retirement remain required.
-- DisplayPort: **implemented** a bounded [native TYPEC24 path](history/displayport-native-20261213.md)
+- DisplayPort: **implemented** a bounded native TYPEC24 path
   for four lanes at 5.4 Gb/s, 720p60 RGB8 and Type-C assignments C/E through the
   documented V1.2 [lane/AUX route](board-wiring.md#typec24-has-a-documented-displayport-route).
   TYPEC16 remains USB0/power input; PD messages supply HPD because the dedicated
@@ -485,10 +485,10 @@ to the stated scope:
   follow it.
   The [USB observer](a733-smp-observe.md) publishes validated bounded result
   frames from the cached diagnostic. Host and instruction checks pass. Its
-  [separate launcher](history/a733-smp-observe-host-20261214.md) preserves received frames before
+  separate launcher preserves received frames before
   observing ROM return. The exact offline bundle is prepared; physical USB
   timing, independent recovery and complete-image execution remain unqualified.
-  The separate [supervised observer](history/a733-smp-supervised-20261214.md) uses manual
+  The separate supervised observer uses manual
   reconnection and leaves the watchdog disabled. Physical attempts, including the corrected secure-priority image, produced
   no native result; scheduler execution remains unobserved. The full instruction
   model now covers Secure priority access and passes actual FreeRTOS scheduling
@@ -524,7 +524,7 @@ to the stated scope:
   and responsive ROM return. Evidence:
   `primary-interrupt-probe-20261018/physical-002/runtime/session.json`.
   Its stackless handler does not establish general context saving or scheduling.
-  The subsequent [production-handler diagnostic](history/a733-smp-supervised-20261214.md) passes
+  The subsequent production-handler diagnostic passes
   timer/self-interrupt delivery through the actual FreeRTOS vector and IRQ handler.
   It checks nine general registers, all 32 vector registers, FP controls and SP.
   Cached stack/nesting writes and cleaning of all 192 lines in the three owned
@@ -686,7 +686,7 @@ to the stated scope:
   boot0 trace names the controller registers. DRAM training, frequency
   scaling, voltage and the firewall remain boot0 dependencies, and the memory
   configuration is not decoded.
-  [Board-test bundle preparation](audit/board-test-plan.md#bundles-for-the-memory-gpu-and-npu-paths)
+  Board-test bundle preparation
   for the full-capacity memory runs is **implemented** and host-checked; it
   refuses the memory row until the memory qualification profile, its named
   admission values and the capped monitor renewal exist, and the runs wait
@@ -827,7 +827,7 @@ to the stated scope:
   startup/provider and five host cases under `rtc-single-core-20261018/`. All
   182 compiled repository inputs match integration; no rebuild or test replay
   was needed. Physical service operation remains outstanding. An
-  [SNTP client](history/radio-network-freertos-tcp.md#an-sntp-client-supplies-utc-to-the-rtc-service)
+  SNTP client
   produces RTC SET requests from network time; no image runs it with the RTC
   service. Independent watchdog evidence is recorded above.
 - RTC alarm ownership: **host-verified only.** The driver refuses stale or
@@ -967,10 +967,10 @@ to the stated scope:
   binds the actual platform to one identified card range, preserves a durable
   host backup, authenticates candidate chunks and checks readback before advancing.
   Connected host/core checks pass; the default platform entry remains read-only.
-  The [maintenance watchdog](history/maintenance-watchdog-20261214.md) passes focused progress,
+  The maintenance watchdog passes focused progress,
   cutoff and permanent-loss checks. The native tasks and USB binding
   are implemented. Focused supply, native MMC admission and USB callback checks
-  pass. The complete [maintenance image and launcher](history/storage-maintenance-launch-20261213.md)
+  pass. The complete maintenance image and launcher
   are integrated; focused instruction and host checks pass. A session word now
   lets the maintenance image select the four-bit default-speed or high-speed SD
   profile; zero keeps one data line at 400 kHz. High-speed SD backups now use
@@ -988,7 +988,7 @@ to the stated scope:
   checks pass under `resume-maintenance-usb-1026/snapshot/`; added cost is
   100 code bytes and 32 task-frame bytes with no additional buffers.
   No profile has written physical media or measured DMA backup throughput. The separate
-  [supervised read-only SD service](history/storage-read-application-20261213.md) identifies the
+  supervised read-only SD service identifies the
   card and serves repeated ranges to two native clients: up to sixty-four sectors
   through DMA in high-speed profiles, or eight sectors through PIO in legacy
   profiles. Optional eMMC remains eight-sector PIO.
@@ -1125,7 +1125,7 @@ to the stated scope:
   The native platform binding (`uart-platform.md`, removed from the tree in December 2026; the OS serial service replaced it) now composes actual clock
   and pin leases, reset sequencing, GIC masking and one FreeRTOS owner task.
   Host checks and single-core/SMP native compilation pass. Twelve explicit
-  routes cover all nine controllers. The [native Bluetooth application](history/bluetooth-native-20261213.md)
+  routes cover all nine controllers. The native Bluetooth application
   integrates the polled UART1 binding. The finite UART2 application
   connects actual header pin/clock ownership, FIFO exchange, bounded drain and
   release to copied USB results. Interrupt service now masks the owned source,
@@ -1211,7 +1211,7 @@ to the stated scope:
   `pwm-single-core-20261018/`; one build, sixteen startup/IRQ/profile cases and
   focused host checks pass. Physical waveform and delivery remain unqualified.
   This image and the board, thermal, RTC and crypto boot-CPU-only images now
-  build from [one shared recipe](history/single-core-images-20261213.md). A comparison with the
+  build from one shared recipe. A comparison with the
   previous build finds identical object code in all five; the PWM and crypto
   images link in a different order, so their frozen evidence keeps its earlier
   image. The central build configures `SUNSTONE_A733_PWM` again.
@@ -1346,7 +1346,7 @@ to the stated scope:
   4 GiB. NVMe refuses queue memory above 4 GiB. No transfer above 4 GiB has run
   on hardware.
 
-  DMA-copy [host admission](history/dma-copy-application-20261213.md#the-host-command-reuses-the-sealed-compact-launcher)
+  DMA-copy host admission
   now requires external digest/session-bound authority for selected-channel
   Nonsecure access, controller EL1 access and descriptor/data access through
   recovery. Eight focused host cases pass under
@@ -1393,7 +1393,7 @@ to the stated scope:
   for AArch64. The [stream service](i2s-stream.md) adds bounded capture and playback
   periods, client-held buffer exclusion and explicit FIFO discontinuities.
   A two-core composition passes actual resource ownership, delayed DMA drain and
-  retained failures; affected central targets link. The [native I2S application](history/i2s-application-20261213.md)
+  retained failures; affected central targets link. The native I2S application
   connects the stream service to DMA0, a retained memory pool and USB0 result
   capture. Capture and recorded playback constructors pass instruction checks;
   USB failure revokes further device work. Optional native mimus transcription
@@ -1431,7 +1431,7 @@ to the stated scope:
   and the writer must lead the counter and cursor, by less than one period
   each. No such record exists; CPU-cache review alone does not establish it.
   Runtime PCM direction 6 accepts copied 16 kHz mono S16LE periods through
-  finite TX leases. The [file-input protocol](history/i2s-application-20261213.md#complete-file-input-retains-unknown-serial-completion)
+  finite TX leases. The file-input protocol
   adds BEGIN_FILE and END_INPUT, with an exact short final period and no guard
   padding. Normal EOF requires every declared frame's DMA consumption and an
   observed empty FIFO. Serial-wire completion remains unknown: TX/GEN, clocks,
@@ -1450,7 +1450,7 @@ to the stated scope:
   Physical continuity, playback, wire drain, cache visibility, Bluetooth PCM
   routing and broader audio functions remain unqualified or required work.
 - G2D: **implemented** one retained fill, source-copy, source-over-solid, exact 2× enlargement, general scaling or
-  image-over-image operation per session through the [native application](history/g2d-20261213.md), with copy and scaling
+  image-over-image operation per session through the native application, with copy and scaling
   converting between the eight 32-bit RGB channel orders. Caller geometry is bounded
   to 1280×720 with byte stride at most 5120. Authenticated source input, RCQ
   commands and destination use guarded allocations. Typed global IOMMU admission
@@ -1524,7 +1524,7 @@ to the stated scope:
   `g2d-scale-20261020/root-integration.json`; the sole declared native difference
   is a separately frozen host refusal fix, with all 23 final host sources matching.
   One native build and one launcher are preserved, without an old-matrix replay.
-  The [host coordinator](history/g2d-preparation-20261213.md) uses one 19-second window within
+  The host coordinator uses one 19-second window within
   native 20-second admission, durably saves output before delivery-gated
   generation/digest ACK. Source-over CPU comparison is diagnostic, without a
   qualified hardware-rounding oracle. Every allocation,
@@ -1542,8 +1542,8 @@ to the stated scope:
   returning diagnostic at 1008 MHz. The diagnostic shut down the GPU and returned
   to ROM. The application profiles below retain their separate qualification
   requirements. Native [firmware decoding and staging](gpu.md) is implemented for the
-  board software's target revision. The integrated [single-core compute
-  application](history/gpu-application-20261213.md) permits initial physical validation independently
+  board software's target revision. The integrated single-core compute
+  application permits initial physical validation independently
   of SMP. The earlier returning profile's healthy CLOSE validates firmware power
   states, completes asynchronous platform power-off and releases buffers only
   after verified OFF. Application
@@ -1563,7 +1563,7 @@ to the stated scope:
   `gpu-compute-cleanup-native-20261020/root-integration.json`; it was not executed.
   Default compute backing/VM mappings stay retained and reopen is refused; no full-application
   result transfers from the composition model.
-  [Render firmware cleanup](history/gpu-render-20261213.md#healthy-close-cleans-firmware-objects-before-stopping)
+  Render firmware cleanup
   is also implemented before healthy shutdown: fragment/geometry contexts, supporting
   compute context, reverse-order render-target records and local/global free lists
   require exact successful receipts. Partial receipts stay retained, and late
@@ -1577,7 +1577,7 @@ to the stated scope:
   Firmware, GPU pixels, MMIO and isolation remain modeled. Physical cleanup/visibility
   remains unqualified. Default retained profiles still do not unmap, reclaim or
   reopen; the optional standalone path below has separate disposal evidence.
-  The [texture frame path](history/gpu-render-20261213.md#cpu-work-per-frame) moves each upload
+  The texture frame path moves each upload
   byte once into its GPU-read area, lends the output frame in place for PRESENT
   and READ, and keeps depth and stencil in tile memory with no DRAM load or
   store. Counted under Unicorn, the worker's instructions for a 1080p profile-4
@@ -1586,7 +1586,7 @@ to the stated scope:
   Profile-5 trusted programs, general blending, clipping, mipmaps, B5G6R5,
   4× multisampling and scanout of the rendered frame without a copy remain
   required.
-  Optional [standalone child disposal/reopen](history/gpu-render-20261213.md#standalone-sessions-can-dispose-and-reconstruct-child-resources)
+  Optional standalone child disposal/reopen
   is now implemented for the admitted sole-client single-core image. After healthy
   CLOSE, exact owner/epoch and stopped-backend checks precede child cache ownership,
   offline translation removal and release of three compute/four graphics parent
@@ -1773,7 +1773,7 @@ to the stated scope:
   backing, builds two hardware render-target records and publishes graphics
   before compute and power activation. Source comparisons and native preparation,
   capacity-refusal and deadline cases pass; six affected central targets link.
-  The [retained depth/blend profile](history/gpu-render-20261213.md#depth-testing-and-source-over-blending)
+  The retained depth/blend profile
   extends copied indexed textures through 1080p with fixed trusted shaders.
   Per-frame state selects depth OFF/LESS/LEQUAL/ALWAYS, optional writes while depth is enabled, and
   straight-alpha source-over blending. State is revalidated before replacing input
@@ -1798,12 +1798,12 @@ to the stated scope:
   historical and is superseded for the corrected shared rendering sequence.
   Compute queues retain their separate behavior. Physical graphics, cache visibility,
   confinement and recovery remain unqualified.
-  [Graphics profile 4](history/gpu-render-20261213.md#state-batches-perspective-texturing-and-stencil)
+  Graphics profile 4
   draws up to sixteen index ranges per frame, each with its own depth compare,
   culling, stencil test and one of five fixed blend equations. It adds
   perspective-correct texturing, filtering and address modes, sRGB decoding and
   a packed D32S8 attachment sized from the session. A completed frame can be
-  [lent to a display consumer](history/gpu-render-20261213.md#lending-a-completed-frame-for-presentation)
+  lent to a display consumer
   by physical address. Pinned-Mesa reference, QEMU native-service and linked
   application checks pass with GPU, firmware and USB effects modeled; physical
   rendering is unqualified. A [conformance harness](gpu-conformance.md) compares
@@ -1812,7 +1812,7 @@ to the stated scope:
   board launches remain to run. Arbitrary shaders and blend factors, clipping,
   multisampling, mipmaps, other texture formats, wider compute input/output and
   display use of the lent frame remain required.
-  The [native GPU application](history/gpu-application-20261213.md) connects real firmware,
+  The native GPU application connects real firmware,
   providers, IRQ routing, fixed rendering and copied USB output. Its central
   image links; focused checks verify retention when isolation is unavailable
   and prevention of device access after application failure. Its supervised
@@ -1886,7 +1886,7 @@ to the stated scope:
   `dma-header-integration/root-integration.json`. Load-segment equivalence apart
   from build identity supports reuse of accepted checks; later shared-header
   changes do not invalidate this frozen candidate.
-  The [cache-ordering source audit](history/gpu-render-20261213.md) confirms existing per-job
+  The cache-ordering source audit confirms existing per-job
   firmware flushing and matching completion updates for compute and rendering;
   it identifies no missing host cache command. Evidence:
   `gpu-cache-visibility-20261020/assessment.json`. This reuses pinned source and
@@ -1915,7 +1915,7 @@ to the stated scope:
   Wider dispatch geometry, shape/program replacement, graphics, concurrency
   and physical computation remain required. The accepted
   fixed-workload returning profile is preserved separately.
-  The [combined GPU/NPU application](history/accelerator-composition-20261213.md) retains the
+  The combined GPU/NPU application retains the
   trusted GPU compute service and complete ShuffleNetV2 NPU graph in one image.
   Both reuse one counter, clock registry, locks, PMIC owner and global resource
   manager; NPU reservations precede GPU reservations. One USB owner interleaves
@@ -1938,7 +1938,7 @@ to the stated scope:
   Root verifies 3,433 frozen files and all 24 current sources at `f645c89` under
   `accelerator-host-20261020/root-integration.json`; no native rebuild or physical
   execution occurred. Hardware, arithmetic and RTOS effects remain modeled.
-  Trusted copied frames also feed the [GPU-to-HDMI application](history/gpu-display-20261213.md)
+  Trusted copied frames also feed the GPU-to-HDMI application
   described above; GPU CLOSE precedes display start, and physical output remains
   unqualified.
   The [core-mode check](gpu-compute-mode.md) requires observed single-core compute
@@ -2140,7 +2140,7 @@ to the stated scope:
   23,948 text bytes and 20,480 BSS bytes; initialized data is unchanged.
   Physical source interoperability, controller capabilities, headset audio,
   speaker output, wired PCM routing and wider codecs remain outstanding.
-  The [native Bluetooth application](history/bluetooth-native-20261213.md) connects firmware
+  The native Bluetooth application connects firmware
   bootstrap, UART1, H4/HCI identification and copied USB output. Its headset mode
   reuses Zephyr secure pairing and RAM key policy, requires observed authentication
   and encryption, and publishes copied 8 kHz PCM after synchronous disconnect.
@@ -2189,7 +2189,7 @@ to the stated scope:
   or BSS growth. Host checks use preserved recognizer output and modeled connection
   identities. They establish neither a new full recognition run nor physical
   controller/headset behavior.
-  The optional [mSBC profile](history/bluetooth-native-20261213.md#wideband-capture-through-the-existing-recognizer)
+  The optional mSBC profile
   now negotiates transparent eSCO and decodes copied 16 kHz PCM into the unchanged
   repeated recognizer. Explicit CVSD fallback retains its separate codec identity.
   Two decoded speech segments match portable recognition references; the actual
@@ -2205,7 +2205,7 @@ to the stated scope:
   remain distinct from the internally consistent frozen image; future builds must
   compile affected consumers together. Physical transparent eSCO, headset capture,
   playback/duplex, receive-service bounds and session timing remain unqualified.
-  [Caller PCM playback and duplex](history/bluetooth-native-20261213.md#caller-pcm-playback-and-duplex)
+  Caller PCM playback and duplex
   are implemented for mono 16 kHz signed 16-bit little-endian PCM through mSBC.
   Playback-only starts
   no recognizer; duplex combines playback with repeated capture and the unchanged
@@ -2226,7 +2226,7 @@ to the stated scope:
   transport timing, scheduling and USB effects are modeled. Physical playback,
   capture/duplex, audible output, wider rates/codecs and wire-drained completion
   remain unqualified or required work.
-  The application can also [attach to an AIC8800 module](history/bluetooth-native-20261213.md#attachment-to-a-wi-fi-module-owner)
+  The application can also attach to an AIC8800 module
   that a full Wi-Fi session owns. The Bluetooth client then holds UART1,
   H4/HCI, the wake pins and its own recovery latch. Its failure leaves the
   module and Wi-Fi running, and a module fault ends the client. Besides the
@@ -2258,7 +2258,7 @@ to the stated scope:
   The [radio entropy provider](radio-entropy.md) connects asynchronous crypto
   engine requests to a bounded buffer for copied network random bytes. Shared
   engine faults invalidate buffered bytes; focused checks and native compilation
-  pass. The [native board application](history/board-application-20261213.md) connects actual
+  pass. The native board application connects actual
   platform identity, radio startup, entropy, association and a bounded TCP client.
   A boot-CPU-only image now retains all four USB/radio workload selectors.
   Fifteen actual startup cases, nine host cases and native session-identity
@@ -2266,7 +2266,7 @@ to the stated scope:
   is accepted; all 569 frozen inputs match integration. Physical startup and
   operation remain untested. Entropy qualification, wider modes,
   shutdown and physical topology/recovery remain outstanding.
-  [Native IPv4 networking](history/radio-network-freertos-tcp.md) implements UDP/TCP clients and one
+  Native IPv4 networking implements UDP/TCP clients and one
   admitted IPv4 TCP listener through the actual FreeRTOS+TCP stack. Emulator checks
   cover packet exchange,
   deadlines, socket disposal and association revocation. Native linking passes.
@@ -2334,7 +2334,7 @@ to the stated scope:
   onto a second access point. The board's outgoing client and listener repeat
   a SEND or RECEIVE that timed out during a link loss, keeping reported bytes,
   so an exchange survives recovery; host checks pass. An
-  [SNTP client](history/radio-network-freertos-tcp.md#an-sntp-client-supplies-utc-to-the-rtc-service)
+  SNTP client
   resolves its server, validates replies and exports an RTC SET request; host
   checks and an actual-stack composition pass, but no image runs it yet.
   WPA3 personal is not usable yet: the SAE exchange runs on a pinned minimal
@@ -2358,7 +2358,7 @@ to the stated scope:
   `resume-camera-native-1025/final-snapshot/`; unchanged still-image behavior
   has a selected integration build. No camera is attached and physical capture,
   coherence and drain remain unqualified.
-  The [native application](history/camera-application-20261213.md) connects actual provider
+  The native application connects actual provider
   startup, completed frame copies and USB0 capture. Its supervised mode includes
   explicit manual-power-removal admission, frozen host packaging and durable
   full-frame collection. Native linking and focused mode, admission, launcher and
@@ -2449,7 +2449,7 @@ to the stated scope:
   through USB, then retains hardware because packet and transaction drain remain
   unproved. Live sensor frames do not reach ISP0: raw receiver input,
   parser-to-ISP0 routing and live ISP0 operation remain required.
-  A separate [recorded-image ISP0 application](history/camera-isp0-20261213.md) now accepts one
+  A separate recorded-image ISP0 application now accepts one
   640×480 BGGR12 frame and produces an immutable copied NV16 frame through
   TOP's DDR reader, ISP600, VIPP0 and camera DMA0. It needs no sensor. Pinned
   GPL ISP600 defaults/setters run natively; no opaque tuning or runtime blob is
@@ -2458,7 +2458,7 @@ to the stated scope:
   Final image `32eb5b93…` has one nominal EL1h bounded-call result, seven classified
   failures and five serializer cases. Device effects and output pixels are modeled;
   the fixtures establish neither numerical processing nor full task scheduling.
-  Old invalid negative runs are excluded. The [host workflow](history/isp0-preparation-20261213.md)
+  Old invalid negative runs are excluded. The host workflow
   passes fifteen stream cases, geometry/input/proof and six allocation refusals,
   plus readiness; seven root boot guards and three SRAM cases remain separate.
   Evidence is under `isp0-native-20261020/`. The only current compiled/declared
@@ -2657,7 +2657,7 @@ to the stated scope:
   inference or unchanged mimus acceleration. Broader operators, models,
   concurrency, physical confinement and numerical qualification remain required.
   The complete graph also shares providers and copied USB ownership with the
-  GPU in the [combined application](history/accelerator-composition-20261213.md). Host preparation
+  GPU in the combined application. Host preparation
   and copied capture are software-checked; physical execution remains unqualified.
   The [fixed FP32 relative-attention shift](npu-relative-shift.md) is implemented
   through one shader (SH) operation and three neural-transpose (NT) operations, with an
@@ -2730,7 +2730,7 @@ to the stated scope:
   device output pass for model switching, refused loads, concurrent loading,
   late and dropped interrupts and interim integrity faults, and a host check
   bounds start and reply latency per image. The supervised
-  [NPU board image](history/npu-board-20261213.md), `sunstone-a733-npu-board`, links
+  NPU board image, `sunstone-a733-npu-board`, links
   this runtime with one slot, the five-model catalogue, shared board providers
   and extended memory. It is implemented and host-modeled; the FIFO-direct
   USB path and physical inference qualification remain outstanding. Native
@@ -2775,7 +2775,7 @@ to the stated scope:
   Host checks and runtime instruction comparisons pass; native compilation
   succeeds. Cold startup now validates an immutable ROM profile, sequences
   domain/reset/gates and performs the source-defined VCU reset before identity
-  admission. Host checks and native compilation pass. The [native JPEG application](history/jpeg-application-20261213.md)
+  admission. Host checks and native compilation pass. The native JPEG application
   connects shared providers, decoder IOMMU mappings, guarded buffers and copied
   USB output. Its central image builds; focused checks cover exact reference
   comparison, guards, faults, admission and framing with modeled hardware.
@@ -2799,7 +2799,7 @@ to the stated scope:
   digest before provider startup. USB failure revokes board liveness before
   parking. The affected native link and focused session/failure checks pass;
   prior decoder and numerical evidence was reused.
-  The [High-profile H.264 build](history/h264-native-20261213.md#high-profile-runtime-clips-and-presentation-ordering)
+  The High-profile H.264 build
   is implemented for progressive Baseline, Main and High profile streams, 8-bit
   4:2:0, with CABAC or CAVLC, scaling matrices, weighted prediction, I/P/B
   pictures including reference B pictures, and long-term references in P pictures.
@@ -2837,7 +2837,7 @@ to the stated scope:
   not told which references are long-term. Long-term B references, unrestricted
   streaming, broader formats and broader encoding remain required. Baseline
   builds retain their separate scopes.
-  The separate [full-HD H.264 profile](history/h264-native-20261213.md#full-hd-streaming-and-extended-memory)
+  The separate full-HD H.264 profile
   is implemented for progressive Baseline IDR/P clips with one short-term reference
   and picture-order count type 2. Its coded 1920-by-1088 references retain all rows;
   copied output removes exactly eight bottom rows for visible 1920-by-1080 YU12.
@@ -2860,7 +2860,7 @@ to the stated scope:
   remain unqualified. Wider profiles/reference patterns, unmanifested input and
   allocation reclamation remain required. Existing VGA and small-picture profiles
   retain their separate accepted images and evidence.
-  The [VGA H.264 streaming application](history/h264-native-20261213.md) implements a finite
+  The VGA H.264 streaming application implements a finite
   prepared clip of up to 256 progressive 640-by-480 Baseline IDR/P pictures, with
   one short-term reference and at most 512 KiB per access unit. A fixed retained
   pool alternates decoder reference/output slots across GOPs. Indexed copied
@@ -2927,7 +2927,7 @@ to the stated scope:
   belong to inactive radio/USB-host functions; frozen workload 2 uses private
   USB0 DEVICE output and does not establish those newer functions. Broader
   dimensions, formats, qualities and broader encoding remain required.
-  The [native H.264 encoder](history/h264-encode-native-20261213.md) implements one retained
+  The native H.264 encoder implements one retained
   sequence of 1 to 30 pictures from two caller-supplied 640×480 NV12 frames;
   picture k encodes frame k mod 2. The sequence is Baseline level 3.1, CAVLC,
   fixed QP 26, and one IDR picture followed by P pictures, each referencing the
@@ -2953,7 +2953,7 @@ to the stated scope:
   Wider dimensions and formats, sequences longer than 30 pictures, a new frame
   for each picture, rate control, High/CABAC/B pictures, multiple references,
   unrestricted streaming and H.265 encoding remain required.
-  [HEVC decoding](history/hevc-native-20261213.md) is **implemented** for one uploaded
+  HEVC decoding is **implemented** for one uploaded
   two-picture clip: progressive Main profile, 8-bit 4:2:0, 640×480, one IDR
   and one P picture, with copied NV12 output over USB0. The reviewed parser,
   controller and storage build as `sunstone-a733-hevc` on a typed video-engine
@@ -2974,7 +2974,7 @@ to the stated scope:
   The attached board ROM profile, actual memory/cache/drain authority, physical
   decoding and remaining codec modes remain outstanding.
 
-- DI301 deinterlacer: **implemented** retained [offline WEAVE, initial motion and fixed or selected-strength TNR](history/deinterlace-native-20261213.md)
+- DI301 deinterlacer: **implemented** retained offline WEAVE, initial motion and fixed or selected-strength TNR
   for caller 640×480 NV12 combined-field frames, top field first and 640-byte
   strides. Pinned GPL DI301 configuration from Linux revision `2ac08e8…` runs
   against a private CPU register image; whitelisted masked writes configure the
@@ -2986,7 +2986,7 @@ to the stated scope:
   The earlier WEAVE image passes thirteen linked native cases, one actual full-speed
   TinyUSB case and separate boot/SRAM checks, with device, scheduling and
   memory-authority effects modeled.
-  The [host path](history/deinterlace-preparation-20261213.md) passes thirteen capture cases,
+  The host path passes thirteen capture cases,
   five allocation refusals and supervisor readiness without device access.
   Root accepts frozen image `a472162b…`, 172 objects and 460 compiled inputs at
   `81e55ee` under `deinterlace-native-20261020/root-integration.json`.
@@ -3057,7 +3057,7 @@ to the stated scope:
   `crypto-single-core-20261018/`, with twelve startup groups and six host groups
   passing. This permits independent device validation; physical CE operation and
   entropy quality remain unqualified. The image now builds from the
-  [shared single-core recipe](history/single-core-images-20261213.md) with unchanged object
+  shared single-core recipe with unchanged object
   code, and the central build configures `SUNSTONE_A733_CRYPTO` again.
   The [native SHA/AES application](crypto-application.md) now connects actual
   shared providers, the singleton retained page and copied USB results. Its
@@ -3189,7 +3189,7 @@ to the stated scope:
   are recorded in the image guide. Full Type-C detach needs a new admitted
   session. Focused checks cover attachment, independent power cutoff,
   mass-storage enumeration, copied sector reads, malformed responses,
-  cancellation and disconnects. The [native board application](history/board-application-20261213.md)
+  cancellation and disconnects. The native board application
   connects startup, separate Type-C tasks, host reads and simultaneous USB0
   output. A supervised mode retains resources until manual power removal;
   USB0-only and USB0-with-radio selections can run without a powered host

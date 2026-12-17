@@ -22,7 +22,7 @@ ROM. External microphone and headset operation remain unqualified.
 | --- | --- | --- | --- |
 | Standalone I2S0 internal loopback, cyclic cancellation and drain, raw-ring overrun | qualified on the board | 16 kHz mono, 32-bit samples, 72 copied periods in three rounds | [audio.jsonl](../evidence/audio.jsonl) |
 | Returning OS capture from a biased I2S0 input | qualified on the board (returning lifetime, removed 2026-12-13 with its fixture `apps/audio-returning`) | Four 4,096-byte periods at 16 kHz mono. Open took 0.738 ms. Capture through stop took 514.143 ms for 512 ms of nominal PCM time. | [audio evidence](../evidence/audio.jsonl) |
-| HDMI audio streaming through I2S3, four 4,096-byte periods, up to 576,000 frames | host-tested (its image was deleted on 2026-12-13 with the session) | 50,177 frames and 50 periods in the modeled run | [design](../history/hdmi-audio-streaming-20261214.md), `hdmi-audio-streaming-software` |
+| HDMI audio streaming through I2S3, four 4,096-byte periods, up to 576,000 frames | host-tested (its image was deleted on 2026-12-13 with the session) | 50,177 frames and 50 periods in the modeled run | design, `hdmi-audio-streaming-software` |
 | Bluetooth headset voice-recognition capture (CVSD and mSBC) | host-tested in the controller's HFP gateway; the OS headset library that measured the segments is retired (2026-12-13) | headset library: 2,090,169 owner instructions per 48,000-byte CVSD segment; mSBC decode adds about 36,800 instructions per 60-byte frame | [HFP](../bluetooth-hfp.md), `checks/bt-classic-profiles.py`, `checks/bt-msbc.py`; earlier [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-measure` |
 | I2S and native UART owner notification waits | host-tested | modeled quiet I2S/UART rates 1,000 to 0 wakes/s; the retired headset segment client 4 to 0 wakes/s | [audio owner](../designs/dma-audio-owner-events.md), [UART owner](../designs/bluetooth-uart-events.md) |
 | Capture buffer from the unified ledger at admission | host-tested | an EL0 write to the capture buffer passes in QEMU and faults when it is taken for EL1 only; the retired headset's state came from the ledger too (headset fixture image `.bss` 3,210,688 to 1,905,296 bytes) | [unified memory](../designs/unified-memory.md) (Device owners), `checks/qemu-os-boot.py` |
@@ -37,9 +37,9 @@ ROM. External microphone and headset operation remain unqualified.
 
 ## Evidence
 
-Designs: [HDMI audio streaming](../history/hdmi-audio-streaming-20261214.md) (records in `docs/evidence/hdmi-audio-streaming.jsonl`) and [headset voice recognition](../designs/bluetooth-voice-recognition.md) (records in `docs/evidence/bluetooth-voice-recognition.jsonl`).
+Designs: HDMI audio streaming (records in `docs/evidence/hdmi-audio-streaming.jsonl`) and [headset voice recognition](../designs/bluetooth-voice-recognition.md) (records in `docs/evidence/bluetooth-voice-recognition.jsonl`).
 
-Board results are records in `docs/evidence/audio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-audio-20261101.md).
+Board results are records in `docs/evidence/audio.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 9 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.

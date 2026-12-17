@@ -195,7 +195,7 @@ verifier is unnecessary for this immutable privileged entry once all access
 routes are constrained; the trusted catalogue does not admit arbitrary models.
 Runtime executable-model upload, hot switching, concurrent models and generalized
 graph admission remain unsupported in this registration; concurrent catalogue
-models used the separate, deleted [session runtime](history/npu-session-runtime-20261214.md). The small profile retains a 512-byte tensor
+models used the separate, deleted session runtime. The small profile retains a 512-byte tensor
 API. Separate retained profiles support the authenticated SH/NT graph and the
 [complete published weight-bearing NN graph](npu-complete-nn.md), including
 external working memory and chunked caller data. These implemented profiles do

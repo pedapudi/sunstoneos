@@ -2,7 +2,7 @@
 
 Status: **historical**. The returning diagnostics that this design describes (the probes under `boot/a733` and the tools that built them) were removed from the tree in December 2026, because the OS performs each step they proved at every boot. The design and its evidence file are kept as the record of what the board showed; source and tool names below refer to the history before the removal. The original status follows.
 
-Original status: **host-tested**. The builders, host modules and instruction models are implemented and pass against the current native image; no board has run it. The board sequences are [the refreeze qualification runbook](../history/refreeze-qualification-20261213.md) and [the EL3 qualification runbook](../history/el3-qualification-20261213.md).
+Original status: **host-tested**. The builders, host modules and instruction models are implemented and pass against the current native image; no board has run it. The board sequences are the refreeze qualification runbook and the EL3 qualification runbook (Git history, `docs/history/`).
 
 The returning diagnostics patch a frozen native image and add an overlay. The image must carry the corrected EL1 entry: VPIDR_EL2, VMPIDR_EL2 and CNTHP_CTL_EL2, the three active-priority copies, the Secure priority mask, SCTLR_EL1.nTWE, and the per-core controller's wait for GICD_CTLR.RWP ([multicore correctness](multicore-correctness-1025.md)). The image `762237cd…`, frozen on 2026-10-18, lacks them, and the old frozen bundles that still bind it run from their own source copies.
 
@@ -55,5 +55,5 @@ Host-model results only, from the archive at `22501205`: all fifteen profiles bu
 
 ## Limitations and open work
 
-- Open: the board runs of [the refreeze qualification](../history/refreeze-qualification-20261213.md) and [the EL3 qualification](../history/el3-qualification-20261213.md) with this image.
+- Open: the board runs of the refreeze qualification and the EL3 qualification with this image.
 - `a733_smp_boot`'s call to `a733_el3_security_setup` is unrun on a board, because no returning image enters EL1 through it.

@@ -41,7 +41,7 @@ OFFLINE. Every callback failure, invalid result, clock regression or expired
 deadline latches failure and prevents subsequent stop callbacks. Bookkeeping
 preserves a resource release that already completed, even when a later clock
 check fails. Reserved allocation parents and copied application output remain
-owned after ordinary CLOSE. The optional [standalone GPU lifecycle profile](history/gpu-render-20261213.md#standalone-sessions-can-dispose-and-reconstruct-child-resources)
+owned after ordinary CLOSE. The optional standalone GPU lifecycle profile
 uses this full healthy-stop proof for explicit child mapping/allocation disposal
 and fresh reconstruction; global firmware/provider parents remain pinned.
 

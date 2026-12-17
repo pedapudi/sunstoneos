@@ -290,7 +290,7 @@ press and by a new Enter, zero-sample and odd-byte early ends against the digest
   instead of copying it into a `bt_sco` packet. Reading the peer's remote
   features when the owner enters idle would remove polls after the button press.
 - Waking the owner from the UART receive interrupt
-  ([performance findings](../audit/performance.md), UART and SPI), or repeating
+  (performance findings, UART and SPI), or repeating
   transport steps while they make progress (the radio finding "Repeat transport
   steps while they progress" in the same document), would remove most of the 4
   polls from `AT+BVRA=1` to commit and from commit to setup accepted.

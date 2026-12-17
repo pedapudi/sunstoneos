@@ -68,7 +68,7 @@ The remaining NPU levers first, each with its saving and risk, then the qualific
 
 ## Evidence
 
-Board results are records in `docs/evidence/npu.jsonl`; the `npu-status-*` records hold the results that earlier status prose described. Earlier prose evidence is in [the historical log](../history/status-npu-20261101.md).
+Board results are records in `docs/evidence/npu.jsonl`; the `npu-status-*` records hold the results that earlier status prose described.
 
 <!-- evidence-table:begin -->
 119 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.

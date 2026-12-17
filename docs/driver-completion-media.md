@@ -124,8 +124,8 @@ completion indication.
 | `drivers/camera` | `isp0-sources.json` and `isp0-replay-sources.json` record native source provenance. `isp0-reference-sources.json` identifies the optional host FFmpeg comparison and establishes no ISP completion or pixel-equivalence contract. `isp0-replay.h` declares retained rearm and its exclusion/lifetime conditions. `isp600_default.h` and `ov5640_tables.h` contain parameter data. |
 | `drivers/display` | `a733_dp_internal.h`, `a733_dp_regs.h` define interfaces and offsets. |
 | `drivers/video` | `a733_video_jpeg.c` parses JPEG and creates table data. `a733_video_jpeg_encode_tables.c` contains format tables. `a733_video_encode_platform.c` checks retained ownership and access policies; engine completion belongs to encoder state machines. |
-| `drivers/g2d` | `a733_g2d.c` builds immutable RCQ command memory; `g2d_mixer_type.h` defines its layout. They perform no device MMIO. Actual task completion and reset are in the application owner, outside this directory: see [G2D completion](history/g2d-20261213.md). |
-| `drivers/deinterlace` | `a733_deinterlace.c` runs the adapted DI301 setters against RAM, builds masked register images and consumes copied statistics. `di-port.h` marks any source delay as a violation. Actual start/busy/finish/reset MMIO belongs to the application owner: see [DI completion](history/deinterlace-native-20261213.md). |
+| `drivers/g2d` | `a733_g2d.c` builds immutable RCQ command memory; `g2d_mixer_type.h` defines its layout. They perform no device MMIO. Actual task completion and reset are in the application owner, outside this directory: see G2D completion. |
+| `drivers/deinterlace` | `a733_deinterlace.c` runs the adapted DI301 setters against RAM, builds masked register images and consumes copied statistics. `di-port.h` marks any source delay as a violation. Actual start/busy/finish/reset MMIO belongs to the application owner: see DI completion. |
 
 ## Host models must expose delayed and stale status
 

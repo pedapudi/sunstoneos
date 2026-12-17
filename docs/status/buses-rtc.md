@@ -102,7 +102,7 @@ Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [
 
 ## Evidence
 
-Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-buses-rtc-20261101.md).
+Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 31 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.

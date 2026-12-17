@@ -75,7 +75,7 @@ kernel and U-Boot references. Native SHA-256 and AES execution uses repository
 source; the CE drivers load no opaque CE
 firmware or Linux crypto library. The fixed AES reference comes from NIST
 SP 800-38A, as recorded in [the cipher evidence](crypto-cipher.md).
-The [H.264 application](history/h264-native-20261213.md) adapts open-source Linux Cedrus control
+The H.264 application adapts open-source Linux Cedrus control
 and uses pinned H6-CedarC source references. Its source manifest records licenses
 and hashes. A733 CedarC libraries provide instruction references; the native
 image does not load those Linux libraries. FFmpeg supplies the host pixel oracle.
@@ -182,13 +182,12 @@ pairing and RAM link-key policy through the existing FreeRTOS HCI owner.
 `64e98eb5278d790f3b3e5279ca8b39b45097bbc0`, individual file hashes and the
 Apache-2.0 license. The build compiles the adapted policy into the native image;
 it does not run a Zephyr kernel. Controller firmware remains a separate opaque
-dependency. [Bluetooth integration](history/bluetooth-native-20261213.md) records the exercised
+dependency. Bluetooth integration records the exercised
 incoming-headset path and outstanding physical qualification.
 
 The JPEG diagnostic uses FFmpeg 8.0.1 (`7:8.0.1-3ubuntu2`) as an open-source
 host decoder reference. It is not linked into SunstoneOS. The
-[numerical reference record](history/jpeg-application-20261213.md#offline-evidence-does-not-qualify-physical-operation)
-identifies the selected decoder, input/output hashes, executable and shared
+numerical reference identifies the selected decoder, input/output hashes, executable and shared
 libraries. The native driver uses its own source implementation.
 
 The following opaque dependencies have distinct execution roles:

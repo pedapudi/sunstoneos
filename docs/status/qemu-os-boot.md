@@ -31,7 +31,7 @@ No board was used. The virtual board shares the OS, board application and driver
 
 ## Evidence
 
-Board results with a queue entry are records in `docs/evidence/qemu-os-boot.jsonl`, added with `tools/evidence.py add`. Results cited by path, and earlier prose evidence, are in [the historical log](../history/status-qemu-os-boot-20261101.md).
+Board results with a queue entry are records in `docs/evidence/qemu-os-boot.jsonl`, added with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 2 records in `docs/evidence/qemu-os-boot.jsonl`; run `tools/evidence.py sync` to regenerate this table.

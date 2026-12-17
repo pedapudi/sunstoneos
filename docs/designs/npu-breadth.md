@@ -1,15 +1,14 @@
 # Design: loading, switching and sharing compiled NPU models at runtime
 
 Status: **implemented**, **host-tested** in QEMU with a register model in place
-of the NPU. The runtime drives the OS NPU service and the
-[supervised NPU board image](../history/npu-board-20261213.md); the specific board confirmations
+of the NPU. The runtime drives the OS NPU service; the specific board confirmations
 listed at the end are open. Section numbers refer to
 [docs/performance-architecture.md](../performance-architecture.md).
 
 The runtime loads compiled models into slots. The session declares the slot count, and the admitted graphs determine the
 storage for commands, descriptors, coefficients, shader programs, inputs and outputs. A synchronous client can switch its
 slot's model while other slots run. The resident queue keeps one model per slot. The standalone
-session code (`drivers/npu/npu_session.c`, deleted; [record](../history/npu-session-runtime-20261214.md)) supplied the comparison used by the host measurements below.
+session code (`drivers/npu/npu_session.c`, deleted) supplied the comparison used by the host measurements below.
 
 ## Data flow and ownership
 

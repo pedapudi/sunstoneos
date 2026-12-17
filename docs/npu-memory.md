@@ -151,7 +151,7 @@ The AddressSanitizer/UndefinedBehaviorSanitizer host run passes, followed by
 the AArch64 target compile. No physical device request occurred. The original
 evidence is under `~/.cache/sunstoneos/evidence/npu-memory-20261016/`; the
 session-group cases were added later and pass with the same command. The
-deleted [shared-session QEMU checks](history/npu-session-runtime-20261214.md) exercised the groups with the
+deleted shared-session QEMU checks exercised the groups with the
 native cache operations.
 
 The AArch64 object has SHA-256

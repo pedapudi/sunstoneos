@@ -470,7 +470,7 @@ a board.
 | `libNBGlinker.so` imports a register-read function and reads the NPU identity registers. The NPU backsolve states that it imports none; its conclusion, that the libraries add no register sequence, still holds. | [NPU backsolve](../reference-backsolve-npu.md) |
 | The vendor driver selects the feature row by product ID only; SunstoneOS also requires revision `0x9202`. The stricter check matches the board but would refuse another revision of the same product. | [a733_npu_controller.c](../../drivers/npu/a733_npu_controller.c) line 138 |
 | The vendor completion event is number 4 (`0x44`); SunstoneOS uses event 0 (`0x40`) and waits for interrupt bit 0. Both are self-consistent; the choice matters only if other events share the status register. | [nbg_command.h](../../drivers/npu/nbg_command.h), [a733_npu_controller.c](../../drivers/npu/a733_npu_controller.c) |
-| The A733 NPU has no tensor processor. Models that need transposes rely on neural-core transpose descriptors, which `libVIPhal.so` generates at run time; SunstoneOS's assembler has no such generator. | [nbg-assembly.md](../nbg-assembly.md), [npu-session.md](../history/npu-session-runtime-20261214.md) |
+| The A733 NPU has no tensor processor. Models that need transposes rely on neural-core transpose descriptors, which `libVIPhal.so` generates at run time; SunstoneOS's assembler has no such generator. | [nbg-assembly.md](../nbg-assembly.md), npu-session.md |
 | The SDK's v2 sample model is for a different chip (`0x10000016`). Only the v3 samples apply to the A733. | [npu.md](../npu.md), [npu-compiler.md](../npu-compiler.md) |
 
 ## Repository content that states GPU firmware facts

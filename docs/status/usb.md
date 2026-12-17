@@ -77,7 +77,7 @@ TYPEC24, the USB-C and DisplayPort connector, requires a USB-C adapter or hub. T
 
 Designs: [USB0 takeover](../designs/usb-session-takeover.md) (deleted mode) (`docs/evidence/usb-session-takeover.jsonl`) and [host classes](../designs/usb-host-classes.md).
 
-Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
+Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 49 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.

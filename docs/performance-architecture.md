@@ -328,8 +328,7 @@ keep the manager lock.
   on any refused request.
 
 **Cost.** The project retains resources when a driver cannot tell whether
-hardware finished an operation ([docs/audit/README.md](audit/README.md),
-"Retained resources"). Applied to refusals and contention, the policy removes a
+hardware finished an operation. Applied to refusals and contention, the policy removes a
 device until power-off after one transient condition. For the GPU and NPU
 work, one refused job would end accelerator use until the next boot.
 
@@ -472,10 +471,10 @@ state what the multicore work must reach.
 
 | Metric | Baseline | Budget |
 | --- | --- | --- |
-| Critical-section enter and exit pair, EL1 task, cached eight-core image | Not measured; the port takes task and ISR spinlocks with `DSB SY` and `DMB SY` around each access ([docs/audit/performance.md](audit/performance.md), "Lighten the SMP spinlock and separate per-core state") | At most 100 instructions in the QEMU SMP model, no `DSB SY`, no `SVC` |
+| Critical-section enter and exit pair, EL1 task, cached eight-core image | Not measured; the port takes task and ISR spinlocks with `DSB SY` and `DMB SY` around each access | At most 100 instructions in the QEMU SMP model, no `DSB SY`, no `SVC` |
 | Context switch, task notification to the woken task on the same core | Not measured | At most 800 instructions including FPU state, in the QEMU SMP model |
 | Counter-clock read | `ISB`, `MRS`, a dependent load and a per-core history compare-and-swap on an advancing sample | One counter sample in the uncontended path |
-| Tick-driven wake-ups per idle service task | One per tick for most board services ([docs/audit/performance.md](audit/performance.md), "Keep service tasks off recognition cores") | Zero, except watchdog renewal at its required period |
+| Tick-driven wake-ups per idle service task | One per tick for most board services | Zero, except watchdog renewal at its required period |
 | Cache lines written by more than one core in the scheduler fast path | Five arrays sharing lines | Zero |
 
 ### USB0 evidence channel
