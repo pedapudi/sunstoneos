@@ -1245,21 +1245,6 @@ int npu_runtime_bind_resident(struct npu_runtime *rt, struct a733_npu_startup *s
     if (!rt || !rt->slots) return 0;
     return bind(rt, startup, NULL, task, priority, affinity, 1);
 }
-int npu_runtime_preload(struct npu_runtime *rt, unsigned slot, unsigned model)
-{
-    if (!good(rt) || rt->bound || slot >= rt->slots || model >= rt->count ||
-        state(&rt->slot[slot]) != NPU_RUNTIME_EMPTY ||
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
-    struct npu_runtime_slot *s = &rt->slot[slot];
-    s->model = model; set_state(s, NPU_RUNTIME_LOADING);
-    while (state(s) == NPU_RUNTIME_LOADING && good(rt)) (void)load_work(rt);
-    if (state(s) != NPU_RUNTIME_READY || !good(rt)) return 0;
-    /* Workspace and padding initialize once, before any device can use them. */
-    memset((void *)s->read.cpu, 0, s->read.bytes);
-    memset((void *)s->write.cpu, 0, s->write.bytes);
-    return maintain(rt, AARCH64_CACHE_CLEAN_INVALIDATE, s->read.cpu, s->read.bytes) &&
-        maintain(rt, AARCH64_CACHE_CLEAN_INVALIDATE, s->write.cpu, s->write.bytes);
-}
 /* The resident owner publishes the request once. The worker assembles the graph and publishes completion before
  * notifying the owner. The owner then initializes the slot's tensor windows before claiming the device queue. */
 int npu_runtime_load_resident(struct npu_runtime *rt, unsigned slot, unsigned model, int (*wait)(void))
