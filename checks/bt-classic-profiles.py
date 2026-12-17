@@ -11,6 +11,12 @@ CHECK_INPUTS = [
     'checks/bt-classic-profiles.c',
     'checks/bt-classic-owner.c',
     'checks/bt-classic-reconnect.c',
+    'checks/bt-hfp-service.c',
+    'apps/os/bluetooth-classic-hfp.c',
+    'apps/os/bluetooth-classic-hfp.h',
+    'drivers/bluetooth/bt_hfp_ag.c',
+    'include/bt_hfp_ag.h',
+    'include/bt_sco.h',
     'apps/os/bluetooth-classic.c',
     'apps/os/bluetooth-classic.h',
     'apps/os/bluetooth-classic-audio.h',
@@ -36,7 +42,9 @@ def main():
     options.output.mkdir(parents=True, exist_ok=False)
     image = options.output.resolve() / 'classic-profiles'
     sources = [ROOT / name for name in CHECK_INPUTS
-               if name == 'checks/bt-classic-profiles.c' or name.startswith('drivers/') and name.endswith('.c')]
+               if name == 'checks/bt-classic-profiles.c' or name in (
+                   'drivers/bluetooth/bt_hid_host.c', 'drivers/bluetooth/bt_classic_inquiry.c',
+                   'drivers/bluetooth/bt_spp.c')]
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
                     '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
                     '-I', ROOT / 'include', *sources, '-o', image], check=True)
@@ -59,6 +67,15 @@ def main():
                     '-I', ROOT / 'checks/npu-startup-host', '-I', ROOT / 'include',
                     '-I', security, ROOT / 'checks/bt-classic-reconnect.c', '-o', reconnect], check=True)
     subprocess.run([reconnect], check=True)
+    service = options.output.resolve() / 'hfp-service'
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+                    '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', ROOT / 'checks/npu-startup-host', '-I', ROOT / 'include',
+                    '-Wno-misleading-indentation', '-Wno-array-parameter',
+                    '-I', security, ROOT / 'checks/bt-hfp-service.c',
+                    ROOT / 'drivers/bluetooth/bt_hfp_ag.c', '-o', service], check=True)
+    subprocess.run([service], check=True)
 
 
 if __name__ == '__main__':

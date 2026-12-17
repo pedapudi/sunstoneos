@@ -68,7 +68,10 @@ int bt_msbc_receive(struct bt_msbc *c, uint8_t byte, unsigned damaged, uint8_t p
         c->used = c->damaged = 0;
         if (c->searching && (c->skipped += passed) >= BT_MSBC_FRAME) {
             c->skipped -= BT_MSBC_FRAME;
-            if (byte == 1) c->frame[c->used++] = byte;
+            if (byte == 1) {
+                c->frame[c->used++] = byte;
+                c->damaged = damaged != 0;
+            }
             return 2;
         }
         if (byte != 1) return 0;

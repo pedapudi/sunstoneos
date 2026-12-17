@@ -93,6 +93,19 @@ int main(void)
          &decoded, &missing, &energy);
     /* 2.7 frames of time are gone: two marked, the rest passed over in the search. */
     assert(missing == 2 && decoded == FRAMES - 3);
+
+    /* The search passes over a frame of time, and the byte at its end starts the next frame. That byte came in a
+     * damaged packet, so the frame is reported lost. */
+    bt_msbc_resync(c);
+    decoded = missing = 0;
+    feed(c, stream, 3 * BT_MSBC_FRAME, 60, -1, &decoded, &missing, &energy);
+    uint8_t noise[2 * BT_MSBC_FRAME] = {[2 * BT_MSBC_FRAME - 1] = 1}, pcm[BT_MSBC_PCM];
+    feed(c, noise, sizeof(noise), 60, -1, &decoded, &missing, &energy);
+    assert(decoded == 3 && missing == 1);
+    assert(bt_msbc_receive(c, stream[3 * BT_MSBC_FRAME], 1, pcm) == 2);
+    int last = 0;
+    for (size_t i = 1; i < BT_MSBC_FRAME; ++i) last = bt_msbc_receive(c, stream[3 * BT_MSBC_FRAME + i], 0, pcm);
+    assert(last == 2);
     printf("PASS mSBC receive: %d frames across packet boundaries, loss marks only the touched frames\n", FRAMES);
     return 0;
 }

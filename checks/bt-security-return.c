@@ -220,6 +220,21 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
         for(unsigned i=0;i<f->hci.transport.count;++i)if(f->hci.transport.records[i].owner==BT_H4_OWNED)
             assert(bt_hci_release(&f->hci,f->hci.transport.records[i].serial)==1);
     }
+    {   /* The answer goes before this link's other commands, which wait for the same status. */
+        const uint8_t inquiry[]={0x33,0x8b,0x9e,1,0},room[]={4,0,0},accepted[]={0,1,1,4};
+        assert(bt_hci_request(&f->hci,0x0401,inquiry,5,10000)==1);astep(a);astep(a);
+        event(f,HCI_EV_CMD_COMPLETE,room,3);astep(a);
+        event(f,0x08,encrypted,sizeof(encrypted));astep(a);
+        event(f,0x17,bond.address,sizeof(bond.address));astep(a);
+        security_command(f,a,s,BT_HCI_OP_LINK_KEY_REPLY,&held,sizeof(held));
+        event(f,HCI_EV_CMD_COMPLETE,replied,sizeof(replied));astep(a);
+        event(f,HCI_EV_CMD_STATUS,accepted,4);astep(a);
+        for(unsigned i=0;i<f->hci.transport.count;++i)if(f->hci.transport.records[i].owner==BT_H4_OWNED)
+            assert(bt_hci_release(&f->hci,f->hci.transport.records[i].serial)==1);
+        security_command(f,a,s,0x1408,handle,sizeof(handle));
+        event(f,HCI_EV_CMD_COMPLETE,size,sizeof(size));astep(a);
+        assert(bt_security_authorized(s,gen,&owner,&secure)==1 && !s->fatal && !s->count);
+    }
     assert(bt_security_bond(s,gen,&result,&restored)==1 && restored==(unsigned)use_saved);
     if(use_saved){
         /* A refresh that leaves a short key still ends it. */
@@ -228,7 +243,7 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
         security_command(f,a,s,0x1408,handle,sizeof(handle));
         event(f,HCI_EV_CMD_COMPLETE,brief,sizeof(brief));
         assert(bt_acl_step(a,64,10000)==-1 && s->fatal && bt_security_authorized(s,gen,&owner,&secure)==-1);
-        assert(s->encryption_changes==2 && s->encryption_refreshes==2);
+        assert(s->encryption_changes==3 && s->encryption_refreshes==2);
         return;
     }
     /* The link is lost (Connection Timeout). The ended generation detaches,
@@ -337,10 +352,14 @@ static void expire_pairing(struct fixture *f,struct bt_acl *a,struct bt_security
     /* Late events may arrive while the Disconnect is pending. They cannot
      * queue a new SSP command or publish an authenticated connection. */
     event(f,0x17,s->policy.peer,sizeof(s->policy.peer));astep(a);
+    /* The controller may hold its Disconnect for the key, so it hears that there is none. */
+    security_command(f,a,s,BT_HCI_OP_LINK_KEY_NEG_REPLY,s->policy.peer,6);
+    const uint8_t none[]={1,0x0c,0x04,0,1,2,3,4,5,6};
+    event(f,HCI_EV_CMD_COMPLETE,none,sizeof(none));astep(a);
     const uint8_t auth[]={0x02,0x23,0}; /* Unknown Connection Identifier. */
     event(f,0x06,auth,sizeof(auth));astep(a);
     assert(s->trace.steps==(SS_CLASSIC_PAIR_AUTH_REQUEST|SS_CLASSIC_PAIR_KEY_REQUEST|
-        SS_CLASSIC_PAIR_AUTH_COMPLETE) && s->trace.auth_status==0x02);
+        SS_CLASSIC_PAIR_KEY_NEGATIVE|SS_CLASSIC_PAIR_AUTH_COMPLETE) && s->trace.auth_status==0x02);
     assert(!s->count && !s->pending && !s->connections[0].authenticated && !s->connections[0].br.link_key);
     disconnect_event(f,0x23);astep(a);
     assert(bt_acl_stop(a,3000)==1);
@@ -384,6 +403,11 @@ static void link_refusals(struct fixture *f,struct bt_acl *a,struct bt_security 
             }
         }
     }
+    assert(!s->fatal && !s->count && !s->pending && bt_security_refusal(s,gen)==(int)expected);
+    /* A refused link's key is not used again, and the controller hears so. */
+    event(f,0x17,s->policy.peer,6);astep(a);
+    security_command(f,a,s,BT_HCI_OP_LINK_KEY_NEG_REPLY,s->policy.peer,6);
+    const uint8_t none[]={1,0x0c,0x04,0,1,2,3,4,5,6};event(f,HCI_EV_CMD_COMPLETE,none,sizeof(none));astep(a);
     assert(!s->fatal && !s->count && !s->pending && bt_security_refusal(s,gen)==(int)expected);
     assert(bt_acl_disconnect(a,gen,3000)==1);astep(a);astep(a);
     const uint8_t off[]={0,0x23,0,0};event(f,0x08,off,4);astep(a);                 /* a late event of the ending link */

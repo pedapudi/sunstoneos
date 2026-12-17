@@ -182,19 +182,22 @@ static int ending_pairing(struct bt_security *s,const struct bt_h4_record *r)
     }
     return release(s,r);        /* the link has gone already */
 }
-/* The controller asks for the key of a link whose Disconnect is under way, and may hold that Disconnect until it is
- * answered: 1 answered, 0 no such link, -1 fault. */
+/* The controller asks for the key of a link that is ending or was refused. It may hold its answer to that link's
+ * Disconnect until it has a reply, so it always gets one: the key in use, or none. */
 static int ending_key(struct bt_security *s,const struct bt_h4_record *r)
 {
     const uint8_t *address=r->storage.bytes+2;
+    trace_event(&s->trace,r->storage.bytes);
     for(unsigned i=0;i<s->acl->link_count;++i){
         const struct bt_conn *c=&s->connections[i];const struct bt_acl_link *l=&s->acl->links[i];
-        if(!c->attached||!c->br.link_key||memcmp(c->br.dst.val,address,6)||l->generation!=c->acl_generation||
-            (l->state!=BT_ACL_DISCONNECT_QUEUED&&l->state!=BT_ACL_DISCONNECT_STATUS&&l->state!=BT_ACL_DISCONNECTING))continue;
-        uint8_t key[22];memcpy(key,address,6);memcpy(key+6,c->br.link_key->val,16);
-        return queue(s,BT_HCI_OP_LINK_KEY_REPLY,key,sizeof(key))==1?release(s,r):-1;
+        if(!c->attached||memcmp(c->br.dst.val,address,6)||l->generation!=c->acl_generation||l->state==BT_ACL_CLOSED)continue;
+        uint8_t key[22];memcpy(key,address,6);
+        const unsigned known=c->br.link_key&&!c->refusal;
+        if(known)memcpy(key+6,c->br.link_key->val,16);
+        if(queue(s,known?BT_HCI_OP_LINK_KEY_REPLY:BT_HCI_OP_LINK_KEY_NEG_REPLY,key,known?22:6)!=1)return -1;
+        break;
     }
-    return 0;
+    return release(s,r);
 }
 static int event(void *ctx,const struct bt_h4_record *r)
 {
@@ -289,12 +292,14 @@ static int event(void *ctx,const struct bt_h4_record *r)
     default:return 0;
     }
     if(!live(s)||!s->configured||n!=expected)return fault(s);
+    if(e==0x17&&s->stopping)return ending_key(s,r);
     if(s->policy.report_refusal && (s->stopping || ((e==0x06||e==0x36)&&p[2])))
         return ending_pairing(s,r);
     if(s->stopping && e!=0x06 && e!=0x18 && e!=0x36 && e!=0x3b)return fault(s);
     struct bt_conn *c=e==0x06?bt_conn_lookup_handle((uint16_t)le16(p+3),BT_CONN_TYPE_BR):
         bt_conn_lookup_addr_br((const bt_addr_t *)(const void *)(p+2+(e==0x36)));
-    if(!c){const int ended=e==0x17?ending_key(s,r):0;return ended?ended:release(s,r);}
+    if(!c)return e==0x17?ending_key(s,r):release(s,r);
+    if(e==0x17&&c->refusal){bt_conn_unref(c);return ending_key(s,r);}
     /* A live link's key is not replaced: an existing key or derived proof cannot survive
      * another handshake. The link ends, and the peer may pair on its next one.
      * A Link Key Request on an authenticated link is no such handshake: the peer authenticates this side too, as one
@@ -474,7 +479,16 @@ int bt_security_service(struct bt_security *s,uint64_t deadline)
     }
     if(!s->count)return 1;
     struct bt_hci *h=s->acl->hci;
-    /* The controller may hold the status of a command for a link until its own request for that link has been answered. */
+    /* The controller may hold the status of a command for a link until its own request for that link has been answered.
+     * The answer then goes before the commands that wait for that status. */
+    if(h->command==BT_HCI_WAITING){
+        unsigned k=0;while(k<s->count&&!bt_hci_answers(s->commands[(s->first+k)%BT_SECURITY_COMMANDS].opcode))++k;
+        if(k&&k<s->count){
+            const struct bt_security_command first=s->commands[(s->first+k)%BT_SECURITY_COMMANDS];
+            for(;k;--k)s->commands[(s->first+k)%BT_SECURITY_COMMANDS]=s->commands[(s->first+k-1)%BT_SECURITY_COMMANDS];
+            s->commands[s->first]=first;
+        }
+    }
     const unsigned answer=h->command==BT_HCI_WAITING&&bt_hci_answers(s->commands[s->first].opcode);
     if(!answer&&(h->command!=BT_HCI_IDLE||s->acl->command_link<s->acl->link_count||
         (s->acl->synchronous&&SS_STACK_LOAD(bt_acl_synchronous_ops.acknowledgement_pending, s->acl->synchronous->acknowledgement_pending)(s->acl->synchronous_context))))return 1;

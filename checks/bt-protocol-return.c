@@ -175,6 +175,10 @@ static void incoming_stop(void)
     assert(bt_acl_stop(&a,3000)==1 && bt_acl_quiescent(&a)==0);
     terminal(&f,&a.links[0],0x0e,0);astep(&a);assert(bt_acl_quiescent(&a)==1);
     scan_off(&f,&a);reset_finish(&f);
+    /* With every slot busy, a request gets no reply during a stop either. */
+    enable(&f,&a);for(unsigned i=0;i<a.link_count;++i)(void)listen_peer(&a,i+1);
+    const uint8_t unknown[]={9,2,3,4,5,6};request(&f,unknown,1);
+    assert(bt_acl_close_admission(&a,3000)==1);astep(&a);assert(!bt_acl_receive(&a) && a.state==BT_ACL_ACTIVE);
     ready(&f,&a);assert(bt_acl_stop(&a,3000)==1);request(&f,address,1);
     assert(bt_acl_step(&a,64,3000)==-1 && bt_acl_quiescent(&a)==-1);
 }

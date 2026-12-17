@@ -1397,7 +1397,9 @@ static int advance(void)
         const int retired = retire_link();
         if (retired != 1) return retired;
         const int paged = page_peer(limit(now, classic.attempt_us));
-        if (paged != 1) return paged;
+        if (paged < 0) return -1;
+        /* Another device's request is still being refused, and no page may start: the next one is on the backoff. */
+        if (!paged) return await_peer(now) == 1 ? 0 : -1;
         classic.retry_at = 0;
         classic.state = CONNECTING;
         return 1;

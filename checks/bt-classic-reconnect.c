@@ -14,6 +14,7 @@ SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 8, 64);
 static struct bt_hci controller;
 static struct bt_acl_link slot;
 static uint64_t next_generation = 1, attached, listened_until;
+static unsigned refusing; /* another device asked for a connection, and its refusal is not finished */
 static unsigned pages, listens, ends, recoveries, disconnects, listeners;
 
 void os_application_wake_main(void) {}
@@ -25,6 +26,7 @@ int bt_acl_connect(struct bt_acl *a, const struct bt_acl_peer *peer, uint64_t de
 {
     assert(a == &classic.acl && slot.state == BT_ACL_UNUSED && deadline > controller.transport.now);
     assert(!memcmp(peer->address, classic.peer.address, 6));
+    if (refusing) return 0;
     slot = (struct bt_acl_link){.generation = next_generation++, .state = BT_ACL_CONNECTING, .deadline = deadline};
     memcpy(slot.peer.address, peer->address, 6);
     *generation = slot.generation;
@@ -363,6 +365,15 @@ int main(void)
     release(event);
     assert(listens == 1 && listened_until == classic.deadline && recoveries == 1);
     backoff();
+
+    /* Another device's request is being refused when the page is due: the gateway waits again and pages after that. */
+    const unsigned before = pages;
+    refusing = 1;
+    controller.transport.now = classic.retry_at;
+    settle();
+    assert(pages == before && classic.state == WAITING && slot.state == BT_ACL_WAIT_REQUEST && attached == slot.generation);
+    assert(classic.retry_at > controller.transport.now);
+    refusing = 0;
 
     /* Paged back: connected, then the link is lost (0x08): DISCONNECTED once
      * and the backoff starts again from its first interval. */

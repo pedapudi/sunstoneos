@@ -553,7 +553,8 @@ static int receive_acl(struct bt_l2cap *q,const struct bt_h4_record *record)
             if(q->links[i].assembling!=BT_L2CAP_PDUS){q->rx[q->links[i].assembling].state=BT_L2CAP_FREE;q->links[i].assembling=BT_L2CAP_PDUS;}
             return bt_acl_receive_release(q->acl,record->serial)==1 ? 1 : fault(q,BT_L2CAP_LOWER);
         }
-        return fault(q,BT_L2CAP_OWNERSHIP);
+        /* A handle no link has any more: an LE link's, or a Classic one's, that ended as this data was on its way. */
+        return bt_acl_receive_release(q->acl,record->serial)==1 ? 1 : fault(q,BT_L2CAP_LOWER);
     }
     if(!n || q->links[li].broken)return bt_acl_receive_release(q->acl,record->serial);
     struct bt_l2cap_pdu *r;

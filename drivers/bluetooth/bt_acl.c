@@ -458,7 +458,7 @@ static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
         if(h>0xeff) return fault(a);
         for(unsigned j=0;j<i;++j) if(le16(entries+4*j)==h) return fault(a);
         if(!l){if(!a->synchronous || SS_STACK_LOAD(bt_acl_synchronous_ops.owns, a->synchronous->owns)(a->synchronous_context,(uint16_t)h)!=1)return fault(a);continue;}
-        if(!live(l->state))return fault(a);
+        if(!live(l->state))continue; /* a late report: the link's credits came back when it ended */
         for(unsigned j=0;j<BT_ACL_TX_SLOTS;++j)
             if(a->packets[j].state==BT_ACL_SENT && a->packets[j].link_generation==l->generation) ++owned;
         if(c>owned) return fault(a);
@@ -472,7 +472,7 @@ static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
 #endif
     for(unsigned i=0;i<count;++i) {
         struct bt_acl_link *l=handle(a,le16(entries+4*i));
-        if(!l)continue;
+        if(!l||!live(l->state))continue;
         for(unsigned c=le16(entries+2+4*i);c;--c) {
             struct bt_acl_packet *oldest=0;
             for(unsigned j=0;j<BT_ACL_TX_SLOTS;++j) {
@@ -530,7 +530,7 @@ static int incoming_request(struct bt_acl *a,const struct bt_h4_record *r)
     } else {
         /* With every slot busy, an unknown peer gets no reply: the controller's
          * accept timeout refuses it and its failed completion is released. */
-        if(!unused)return a->admission_closed ? fault(a) : release_record(a,r);
+        if(!unused)return release_record(a,r);
         l=unused;
         *l=(struct bt_acl_link){.generation=a->next_link++,.deadline=deadline,
             .handle=0xffff,.incoming=1,.reason=0x0e,.state=BT_ACL_REJECT_QUEUED};

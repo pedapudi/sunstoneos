@@ -172,11 +172,15 @@ static int receive(void)
     if (!link) return -1;
     if (!hfp->closing && !hfp->ending && link->phase == BT_SCO_OPEN) {
         if (!hfp->announced) {
-            /* The rate of the PCM that follows, before the first of this audio connection. */
+            /* The rate of the PCM that follows, before the first of this audio connection. With no room for it the
+             * packet is dropped, as audio() does. */
             const int sent = publish(SS_CLASSIC_AUDIO_CONFIG, link->codec == 2 ? 16000u : 8000u, NULL, 0);
-            if (sent != 1) return sent;
-            hfp->announced = 1;
+            if (sent < 0) return -1;
+            if (sent) hfp->announced = 1;
+            else ++hfp->dropped;
         }
+    }
+    if (hfp->announced && !hfp->closing && !hfp->ending && link->phase == BT_SCO_OPEN) {
         if (link->codec != 2) {
             if (audio(packet->status, packet->bytes, packet->length) < 0) return -1;
         } else {
@@ -208,6 +212,14 @@ static int release_sent(void)
     for (const struct bt_sco_packet *sent; (sent = bt_sco_result(&hfp->sco));)
         if (bt_sco_release_result(&hfp->sco, sent->serial) != 1) return -1;
     return 0;
+}
+
+/* Every packet sent has left the controller, so that it closes an idle audio connection. */
+static int drained(void)
+{
+    const struct bt_h4 *h4 = &hfp->sco.acl->hci->transport;
+    return hfp->sco.active_tx == BT_SCO_PACKETS && hfp->sco.credits == hfp->sco.capacity &&
+        h4->tx_offset >= h4->tx_length;
 }
 
 /* A slot for the next silence packet. With none, the controller's completion
@@ -367,7 +379,9 @@ static int pump(struct bt_rfcomm *serial)
         const unsigned active = remote ? ag->recognition : hfp->local_voice;
         if (active != hfp->voice) {
             const int sent = publish(SS_CLASSIC_HFP_VOICE, active, NULL, 0);
-            if (sent != 1) return sent;
+            if (sent < 0) return -1;
+            /* No room: the received audio is still taken, as the controller's records serve every Bluetooth device. */
+            if (!sent) return release_sent() < 0 || receive() < 0 ? -1 : 0;
             hfp->voice = active;
             ++hfp->progress;
         }
@@ -397,8 +411,7 @@ static int pump(struct bt_rfcomm *serial)
     if (link->phase == BT_SCO_OPEN && !wanted) {
         /* Recognition ended: close the audio connection once queued silence has gone. */
         if (release_sent() < 0 || receive() < 0) return -1;
-        const struct bt_h4 *h4 = &hfp->sco.acl->hci->transport;
-        if (hfp->sco.active_tx < BT_SCO_PACKETS || h4->tx_offset < h4->tx_length) return 0;
+        if (!drained()) return 0;
         return bt_sco_close(&hfp->sco, hfp->stream, hfp->sco.acl->hci->transport.now +
                             2 * hfp->sco.binding.response_timeout_us) != 1 ? -1 : 0;
     }
@@ -497,8 +510,7 @@ int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
          * Disconnection Complete (Core 5.4 Vol 4 Part E 7.7.5); a Disconnect
          * for that handle would be refused. */
         if (link_ended(link->acl_generation)) return 0;
-        const struct bt_h4 *h4 = &hfp->sco.acl->hci->transport;
-        if (hfp->sco.active_tx < BT_SCO_PACKETS || h4->tx_offset < h4->tx_length) return 0;
+        if (!drained()) return 0;
         return bt_sco_close(&hfp->sco, hfp->stream, deadline) == 1 ? 0 : -1;
     }
     /* A setup or disconnect in flight takes its events first. */
@@ -536,7 +548,8 @@ uint64_t os_classic_hfp_progress(void)
     const struct bt_hfp_ag *ag = &hfp->ag;
     const struct bt_sco *sco = &hfp->sco;
     return hfp->progress ^ (uint64_t)ag->phase << 8 ^ (uint64_t)ag->stage << 12 ^
-        (uint64_t)sco->links[0].phase << 16 ^ ag->transmit << 21 ^ sco->next_packet << 32;
+        (uint64_t)sco->links[0].phase << 16 ^ ag->transmit << 21 ^ sco->next_packet << 32 ^
+        (uint64_t)ag->response_length << 48; /* a queued response leaves in the next pass */
 }
 
 uint64_t os_classic_hfp_deadline(uint64_t until)
@@ -549,6 +562,7 @@ uint64_t os_classic_hfp_deadline(uint64_t until)
         ag->phase == BT_HFP_AG_READY || ag->phase == BT_HFP_AG_INITIALIZING ? ag->line_deadline : 0,
         ag->response_length && !ag->response_accepted && ag->phase != BT_HFP_AG_CLOSING ?
             ag->response_deadline : 0,
+        ag->phase == BT_HFP_AG_READY ? ag->codec_deadline : 0,
         sco->phase != BT_SCO_OPEN && sco->phase != BT_SCO_CLOSED && !bt_sco_overdue(&hfp->sco, sco) ? sco->deadline : 0,
         hfp->sco.refuse ? hfp->sco.refuse_deadline : 0,
         hfp->pacing && sco->phase == BT_SCO_OPEN && !hfp->closing && silence_room() ? hfp->next_silence + 1 : 0,

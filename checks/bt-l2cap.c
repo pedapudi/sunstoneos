@@ -309,11 +309,8 @@ static void early_response_and_fault(void)
     assert(s.q.channels[0].state==BT_L2CAP_CONFIGURING);
     /* A continuation for another handle never appends to this link's buffer. */
     uint8_t partial=0;incoming_fragment(&s,2,&partial,1);poll(&s);
-    const uint8_t invalid[]={2,0x24,0x10,1,0,0};bytes(&s.f,invalid,sizeof(invalid));
-    assert(bt_l2cap_step(&s.q,64,10000)==-1 && s.q.error==BT_L2CAP_OWNERSHIP);
-    assert(s.q.fault_stage==BT_L2CAP_FAULT_RECEIVE && s.q.fault_header==1);
-    assert(bt_l2cap_step(&s.q,64,10000)==-1 && s.q.fault_stage==BT_L2CAP_FAULT_RECEIVE);
-    assert(s.q.rx[s.q.links[0].assembling].length==1 && bt_l2cap_release_receive(&s.q,1)==-1);
+    const uint8_t stray[]={2,0x24,0x10,1,0,0};bytes(&s.f,stray,sizeof(stray));poll(&s);
+    assert(!s.q.error && s.q.rx[s.q.links[0].assembling].length==1 && !bt_acl_receive(&s.a));
 }
 static void unknown_options_and_bounds(void)
 {

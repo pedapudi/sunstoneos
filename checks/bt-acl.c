@@ -273,8 +273,11 @@ static void closed_handle_count(void)
     const uint8_t payload[]={1};queue(&a,l,payload,1);sent(&f,&a,payload,1,0x23);
     disconnect_event(&f,0x23);astep(&a);
     assert(a.credits==2 && a.packets[0].state==BT_ACL_FLUSHED);
-    struct hci_comp_pkts_info stale={0x23,1};completed(&f,&stale,1);
-    assert(bt_acl_step(&a,64,10000)==-1 && a.credits==2 && a.packets[0].state==BT_ACL_FLUSHED);
+    /* A late report for the ended link changes nothing: its credit came back when it ended. Other links go on. */
+    uint64_t other=begin_connect(&f,&a,2);connected(&f,&a,other,0x24);
+    const uint8_t next[]={2};queue(&a,other,next,1);sent(&f,&a,next,1,0x24);assert(a.credits==1);
+    struct hci_comp_pkts_info late[]={{0x23,1},{0x24,1}};completed(&f,late,2);astep(&a);
+    assert(a.credits==2 && a.packets[0].state==BT_ACL_FLUSHED && a.packets[1].state==BT_ACL_CREDIT_RETIRED);
 }
 static void command_ownership(void)
 {
