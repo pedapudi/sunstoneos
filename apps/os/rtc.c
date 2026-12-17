@@ -294,9 +294,10 @@ static int close_op(void)
 static int usable(void){return rtc.open&&!atomic_load(&rtc.faulted);}
 static int arm_op(struct rtc_call *x)
 {
-    if(!usable()||rtc.rtc.state!=A733_RTC_READY||atomic_load(&rtc.alarm_state)!=0)return -1;
+    if(!usable()||rtc.rtc.state!=A733_RTC_READY||atomic_load(&rtc.alarm_state)==POSTED)return -1;
     struct a733_rtc_time t;
     memset(&rtc.alarm,0,sizeof(rtc.alarm));atomic_store(&rtc.irq_flag,0);atomic_store(&rtc.alarm_failed,0);
+    atomic_store(&rtc.irq_count,0);
     rtc.alarm.seconds=x->a;rtc.waiter=x->waiter;
     if(!a733_rtc_read(&rtc.rtc,&t))return fail(5);
     rtc.alarm.armed=*(struct ss_rtc_time *)&t;
@@ -334,8 +335,7 @@ static int dispatch(unsigned op,void *arg)
         return a733_rtc_set_time(&rtc.rtc,x->a,x->b,SS_STACK_BIND(a733_rtc_wait.pause, pause))?1:
             rtc.rtc.state==A733_RTC_READY?-1:fail(3);
     case READ_OP:
-        if(usable()&&(rtc.rtc.state==A733_RTC_READY||rtc.rtc.state==A733_RTC_ARMED||rtc.rtc.state==A733_RTC_FIRED||
-                      rtc.rtc.state==A733_RTC_CANCELLED)){
+        if(usable()&&(rtc.rtc.state==A733_RTC_READY||rtc.rtc.state==A733_RTC_ARMED)){
             struct a733_rtc_time t;
             if(!a733_rtc_read(&rtc.rtc,&t))return fail(4);
             memcpy(&x->out.read.t,&t,sizeof(t));x->out.read.ticks=ss_counter_ticks();

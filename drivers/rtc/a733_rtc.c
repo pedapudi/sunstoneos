@@ -115,15 +115,21 @@ int a733_rtc_set_time(struct a733_rtc *r,uint32_t day,uint32_t hms,int (*pause)(
 {
     if(!r||!pause||!r->rc_mode||r->state!=A733_RTC_READY||!day||day>65535||(hms&~UINT32_C(0x1f3f3f))||
        ((hms>>16)&31)>23||((hms>>8)&63)>59||(hms&63)>59)return 0;
-    uint32_t v;uint64_t written,done;
-    if(!waiting_clear(r,256,pause)||!read_reg(r,HMS,&v)||!timely_now(r,&written)||
-       !write_reg(r,HMS,(v&~UINT32_C(0x1f3f3f))|hms)||!waiting_clear(r,256,pause)||
-       !waiting_clear(r,128,pause)||!read_reg(r,DAY,&v)||
-       !write_reg(r,DAY,(v&~UINT32_C(65535))|day)||!waiting_clear(r,128,pause))return fail(r);
-    struct a733_rtc_time t;
-    if(!coherent(r,&t)||!timely_now(r,&done))return fail(r);
+    uint32_t v;uint64_t written,done,actual;
     const uint64_t requested=(uint64_t)day*86400+((hms>>16)&31)*3600+((hms>>8)&63)*60+(hms&63);
-    const uint64_t actual=seconds(&t);
+    struct a733_rtc_time t;
+    /* The time of day, then the day. Midnight passing between the two writes loses its carry to the day's write, which
+     * leaves the calendar before the request. Writing both again then starts just after a second's edge, so midnight
+     * cannot pass between them. */
+    for(unsigned attempt=0;;++attempt){
+        if(!waiting_clear(r,256,pause)||!read_reg(r,HMS,&v)||!timely_now(r,&written)||
+           !write_reg(r,HMS,(v&~UINT32_C(0x1f3f3f))|hms)||!waiting_clear(r,256,pause)||
+           !waiting_clear(r,128,pause)||!read_reg(r,DAY,&v)||
+           !write_reg(r,DAY,(v&~UINT32_C(65535))|day)||!waiting_clear(r,128,pause)||
+           !coherent(r,&t)||!timely_now(r,&done))return fail(r);
+        actual=seconds(&t);
+        if(actual>=requested||attempt)break;
+    }
     /* The RC runs slower than real time (about 1.1 s per RTC second), so the new calendar can be no
      * later than the request plus the elapsed time, and a lost carry would leave it before the request. */
     if(actual<requested||actual-requested>(done-written+999999)/1000000)return fail(r);
@@ -132,7 +138,7 @@ int a733_rtc_set_time(struct a733_rtc *r,uint32_t day,uint32_t hms,int (*pause)(
 }
 int a733_rtc_read(struct a733_rtc *r,struct a733_rtc_time *out)
 {
-    if(!r||!out||(r->state!=A733_RTC_READY&&r->state!=A733_RTC_ARMED&&r->state!=A733_RTC_FIRED&&r->state!=A733_RTC_CANCELLED))return 0;
+    if(!r||!out||(r->state!=A733_RTC_READY&&r->state!=A733_RTC_ARMED))return 0;
     return coherent(r,out)?1:fail(r);
 }
 int a733_rtc_arm(struct a733_rtc *r,unsigned delay)
@@ -163,6 +169,7 @@ int a733_rtc_arm(struct a733_rtc *r,unsigned delay)
         if(attempt||delay!=1)return fail(r);
         now=latest;
     }
+    atomic_store_explicit(&r->irq_seen,0,memory_order_relaxed);
     atomic_store_explicit(&r->owned,1,memory_order_release);
     if(!write_reg(r,ENABLE,r->saved_enable|1)||!write_reg(r,IRQEN,r->saved_irq_enable|1)||
        !read_reg(r,ENABLE,&en)||!read_reg(r,IRQEN,&irq)||!(en&irq&1))return fail(r);
@@ -204,7 +211,7 @@ int a733_rtc_finish(struct a733_rtc *r,int cancel)
        !read_reg(r,ALDAY,&d)||!read_reg(r,ALHMS,&h)||d!=r->snapshot.saved_day||h!=r->snapshot.saved_hms)return fail(r);
     r->snapshot.alarm_seen=seen;r->snapshot.cancelled=!seen;
     atomic_store_explicit(&r->owned,0,memory_order_release);
-    r->state=seen?A733_RTC_FIRED:A733_RTC_CANCELLED;return 1;
+    r->state=A733_RTC_READY;return 1;
 }
 
 int a733_rtc_quiet_alarm(struct a733_rtc *r,const struct a733_rtc_ops *ops,void *context,uint64_t deadline,unsigned *found)

@@ -77,13 +77,13 @@ int main(void)
     assert(a733_rtc_irq(&r) && m.acks == 1);
     unsigned calls = m.calls;
     assert(!a733_rtc_irq(&r) && m.calls == calls);
-    assert(a733_rtc_finish(&r, 0) && r.state == A733_RTC_FIRED);
+    assert(a733_rtc_finish(&r, 0) && r.state == A733_RTC_READY && r.snapshot.alarm_seen);
     assert(!atomic_load(&r.owned));
     no_irq_io(&m, &r);
 
     open_rtc(&m, &r);
     assert(a733_rtc_arm(&r, 2) && a733_rtc_finish(&r, 1));
-    assert(r.state == A733_RTC_CANCELLED && !atomic_load(&r.owned));
+    assert(r.state == A733_RTC_READY && r.snapshot.cancelled && !atomic_load(&r.owned));
     no_irq_io(&m, &r);
 
     /* Inject one failure at every callback in arm, IRQ and finish. Faults

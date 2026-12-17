@@ -1,6 +1,6 @@
 /* RTC qualification: read the calendar the RTC holds when the application starts (the retention datum: whether the calendar
- * an earlier run set survived), set a known calendar, read it back, arm an alarm three RTC seconds
- * ahead, receive it in the OS owner task, and read the calendar again. apps/rtc-alarm/host.py decodes the result and
+ * an earlier run set survived), set a known calendar, read it back, arm an alarm one and then
+ * three RTC seconds ahead, receive each in the OS owner task, and read the calendar again. apps/rtc-alarm/host.py decodes the result and
  * states the measured RTC second, not its accuracy. */
 #include "sunstone_app.h"
 #include "sunstone_rtc.h"
@@ -37,10 +37,13 @@ void rtc_alarm_main(void)
     report.set_done_ticks=ss_counter_ticks();
     STEP(ss_rtc_read(&report.after_set,&report.after_set_ticks));
     ss_progress();
-    STEP(ss_rtc_arm(3));
-    int r;
-    while((r=ss_rtc_alarm(&report.alarm))==0){ss_progress();ss_rtc_wait(500000);}
-    if(r<0){report.failed=100;(void)ss_rtc_fault(&report.service_fault);}
+    /* Two alarms on one open; the record holds the second. */
+    for(unsigned seconds=1;seconds<=3;seconds+=2){
+        STEP(ss_rtc_arm(seconds));
+        int r;
+        while((r=ss_rtc_alarm(&report.alarm))==0){ss_progress();ss_rtc_wait(500000);}
+        if(r<0){report.failed=100;(void)ss_rtc_fault(&report.service_fault);}
+    }
     STEP(ss_rtc_read(&report.final,&report.final_ticks));
     STEP(ss_rtc_close());
     ss_finish(&report,sizeof report);

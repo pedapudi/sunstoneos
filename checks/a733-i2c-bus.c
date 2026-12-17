@@ -127,6 +127,7 @@ static void clock_words(void)
     assert(a733_i2c_clock_word(24000000, 400000, &word, &rate) && rate == 400000 && (word & 0x100));
     /* The manual's example (N=1, M=2) gives the same rate; the engine takes the finest sampling clock. */
     assert((24000000u / ((1u << (word & 7)) * (((word >> 3) & 15) + 1u) * 10u)) == 400000);
+    assert(a733_i2c_clock_word(24000000, 105000, &word, &rate) && rate == 100000 && !(word & 0x100));
     assert(a733_i2c_clock_word(100000000, 400000, &word, &rate) && rate <= 400000 && rate > 300000);
     /* Brute force: no divisor gives a higher rate at or below the target, for several inputs. */
     static const uint32_t inputs[] = {24000000, 50000000, 100000000, 75000000, 19200000, 26000000, 3000000, 1000000};

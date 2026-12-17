@@ -6,7 +6,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-struct model {uint32_t regs[0x180/4];uint64_t now;unsigned writes[0x180/4],order[16],norder,busy,dyn,crystal,sick;};
+struct model {uint32_t regs[0x180/4];uint64_t now;unsigned writes[0x180/4],order[16],norder,busy,dyn,crystal,sick,midnight;};
 static void reset(struct model *m)
 {
  memset(m,0,sizeof(*m));
@@ -31,6 +31,7 @@ static int wr(void *p,uint32_t o,uint32_t v)
  if(m->norder<16)m->order[m->norder++]=o;
  if(o==0x30)m->regs[o/4]&=~v;else if(o==0)m->regs[0]=v&0xffff;else m->regs[o/4]=v;
  if(o==0x14||o==0x10)m->busy=3;
+ if(o==0x14&&m->midnight){m->midnight=0;m->regs[0x14/4]=0;++m->regs[0x10/4];}
  return 1;
 }
 static int pause(void *p,uint64_t until){struct model *m=p;if(m->now<until)m->now=until;return 1;}
@@ -77,12 +78,22 @@ int main(void)
  m.regs[0x30/4]=1;                       /* the alarm fires */
  assert(a733_rtc_irq(&r)&&!(m.regs[0x30/4]&1));
  m.regs[0x14/4]=(4u<<16)|(5u<<8)|10u;    /* a coherent read after the target */
- assert(a733_rtc_finish(&r,0)&&r.state==A733_RTC_FIRED&&r.snapshot.alarm_seen);
+ assert(a733_rtc_finish(&r,0)&&r.state==A733_RTC_READY&&r.snapshot.alarm_seen);
  assert(!(m.regs[0x28/4]&1)&&!(m.regs[0x2c/4]&1)&&m.regs[0x20/4]==0&&m.regs[0x24/4]==0);
  /* The calendar stays readable after the alarm has finished (the board run refused this read). */
  struct a733_rtc_time after;
  assert(a733_rtc_read(&r,&after)&&after.second==10);
+ /* A second alarm on the same open. */
+ assert(a733_rtc_arm(&r,2)&&r.state==A733_RTC_ARMED);
+ m.regs[0x30/4]=1;assert(a733_rtc_irq(&r));
+ m.regs[0x14/4]=(4u<<16)|(5u<<8)|12u;
+ assert(a733_rtc_finish(&r,0)&&r.state==A733_RTC_READY&&r.snapshot.alarm_seen&&!r.snapshot.cancelled);
  no_source_writes(&m);
+ /* Midnight between the two writes of a calendar set: both are written again. */
+ const uint32_t last=(23u<<16)|(59u<<8)|59u;
+ m.midnight=1;m.norder=0;
+ assert(a733_rtc_set_time(&r,day,last,pause)&&m.norder==4);
+ assert(m.regs[0x10/4]==day&&(m.regs[0x14/4]&0x1f3f3f)==last);
  /* The source moving to the external oscillator while open retains the instance. */
  memset(&r,0,sizeof(r));reset(&m);
  assert(a733_rtc_open_rc(&r,&ops,&m,1000000000));

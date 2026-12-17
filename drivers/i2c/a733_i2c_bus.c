@@ -37,8 +37,8 @@ int a733_i2c_clock_word(uint32_t input_hz, uint32_t target_hz, uint32_t *word, u
             if (!best || d < best) { best = d; best_word = (m << 3) | n; }
         }
     if (!best || input_hz / best == 0) return 0;
-    *word = best_word | (target_hz > 100000u ? 1u << 8 : 0u);
     *rate_hz = (uint32_t)(input_hz / best);
+    *word = best_word | (*rate_hz > 100000u ? 1u << 8 : 0u);   /* the fast mode's 30% high time is too short at 100 kHz */
     return 1;
 }
 

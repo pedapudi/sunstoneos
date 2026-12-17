@@ -192,10 +192,12 @@ static int transfer_op(void *a)
         const int state=a733_spi_poll(&p->spi,64);
         if(state==A733_SPI_COMPLETE){(void)a733_spi_reap(&p->spi);++p->transfers;return 1;}
         if(state==A733_SPI_FAULT||state<0){note(p,F_TRANSFER,p->spi.errors);(void)stop(p);return -1;}
-        if(os_owner_now_us()>=until)break;
+        const uint64_t now=os_owner_now_us();
+        if(now>=until)break;
         if(state==A733_SPI_SETUP||state==A733_SPI_HOLD){
             /* The chip-select times are counted from the engine's own clock reads. */
-            os_owner_sleep_us((state==A733_SPI_SETUP?p->spi.format.setup_us:p->spi.format.hold_us)+1u);
+            const uint64_t wait=(uint64_t)(state==A733_SPI_SETUP?p->spi.format.setup_us:p->spi.format.hold_us)+1u;
+            os_owner_sleep_us(wait<until-now?wait:until-now);
             continue;
         }
         /* ACTIVE: the interrupt runs the engine until it leaves ACTIVE. */

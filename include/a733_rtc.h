@@ -16,8 +16,7 @@ struct a733_rtc_ops {
     int (*write)(void *,uint32_t,uint32_t);
 };
 enum a733_rtc_read_source {A733_RTC_READ_EXTERNAL=1,A733_RTC_READ_RC_NORMAL};
-enum a733_rtc_state {A733_RTC_EMPTY,A733_RTC_READY,A733_RTC_ARMED,
-    A733_RTC_FIRED,A733_RTC_CANCELLED,A733_RTC_RETAINED};
+enum a733_rtc_state {A733_RTC_EMPTY,A733_RTC_READY,A733_RTC_ARMED,A733_RTC_RETAINED};
 struct a733_rtc {
     struct a733_rtc_ops ops;void *context;uint64_t deadline,last;
     struct a733_rtc_snapshot snapshot;
@@ -71,15 +70,15 @@ int a733_rtc_set_time(struct a733_rtc *,uint32_t day,uint32_t hms,int (*pause)(v
  * initialize/set_calendar reject these instance ops before any MMIO. Caller
  * raw ops, if retained independently, remain separate privileged authority. */
 int a733_rtc_open_readonly(struct a733_rtc *,const struct a733_rtc_ops *,void *,uint64_t);
-/* Coherent read by the same owner; permitted during its own active alarm and after it has finished
- * (fired or cancelled), when the saved alarm registers are restored. A retained instance refuses. */
+/* Coherent read by the same owner; permitted during its own active alarm. A retained instance refuses. */
 int a733_rtc_read(struct a733_rtc *,struct a733_rtc_time *);
 int a733_rtc_arm(struct a733_rtc *,unsigned seconds);
 int a733_rtc_irq(struct a733_rtc *);
 /* After masking and confirming GIC inactive and mask propagation complete. Cancellation
  * may acknowledge only the alarm started by this instance. Inherited pending
  * state is refused by open(). Restore saved disabled targets only after quiet
- * readback; clock, calendar, wake output and general-purpose words stay intact. */
+ * readback; clock, calendar, wake output and general-purpose words stay intact. The instance is then READY for another
+ * alarm, and the snapshot says how this one ended (alarm_seen, cancelled). */
 int a733_rtc_finish(struct a733_rtc *,int cancel);
 /* Disarm an alarm that no instance owns: clear the alarm enable and its interrupt enable and acknowledge a pending alarm,
  * then read the three back. The RTC keeps these bits across resets, so an alarm armed before a reset fires later and holds

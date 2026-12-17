@@ -42,7 +42,7 @@ int main(void)
  assert(r.snapshot.initial.year==1970&&r.snapshot.initial.month==1&&r.snapshot.initial.date==1);
  assert(a733_rtc_arm(&r,2));m.regs[5]=2;m.regs[12]=1;
  assert(a733_rtc_irq(&r)&&m.acks==1&&a733_rtc_finish(&r,0));
- assert(r.state==A733_RTC_FIRED&&r.snapshot.alarm_seen&&!r.snapshot.cancelled);
+ assert(r.state==A733_RTC_READY&&r.snapshot.alarm_seen&&!r.snapshot.cancelled);
  assert(m.regs[8]==0xa5000020&&m.regs[9]==0x80000000&&m.regs[0]==0x4011);
  m=base();r=(struct a733_rtc){0};m.regs[4]=1;m.regs[5]=0x173b3b;m.roll=1;opened(&m,&r);
  assert(r.snapshot.initial.day==2&&!r.snapshot.initial.hour);
@@ -58,9 +58,9 @@ int main(void)
   r.snapshot.target_day==1&&r.snapshot.target_hms==3&&(m.regs[9]&0x001f3f3f)==3&&(m.regs[10]&1));
  m=base();r=(struct a733_rtc){0};opened(&m,&r);m.late=2;assert(!a733_rtc_arm(&r,1)&&r.state==A733_RTC_RETAINED&&m.writes==4&&!(m.regs[10]&1));
  m=base();r=(struct a733_rtc){0};opened(&m,&r);assert(a733_rtc_arm(&r,2));assert(!a733_rtc_irq(&r)&&!m.acks);
- m=base();r=(struct a733_rtc){0};opened(&m,&r);assert(a733_rtc_arm(&r,2));assert(a733_rtc_finish(&r,1)&&r.state==A733_RTC_CANCELLED&&!m.acks);
+ m=base();r=(struct a733_rtc){0};opened(&m,&r);assert(a733_rtc_arm(&r,2));assert(a733_rtc_finish(&r,1)&&r.state==A733_RTC_READY&&r.snapshot.cancelled&&!m.acks);
  m=base();r=(struct a733_rtc){0};opened(&m,&r);assert(a733_rtc_arm(&r,2));m.regs[5]=2;m.regs[12]=1;
- assert(a733_rtc_finish(&r,1)&&r.state==A733_RTC_FIRED&&m.acks==1);
+ assert(a733_rtc_finish(&r,1)&&r.state==A733_RTC_READY&&r.snapshot.alarm_seen&&m.acks==1);
  m=base();r=(struct a733_rtc){0};opened(&m,&r);assert(a733_rtc_arm(&r,2));m.regs[12]=1;
  assert(a733_rtc_irq(&r)&&!a733_rtc_finish(&r,0)); /* early event is not completion */
  m=base();r=(struct a733_rtc){0};opened(&m,&r);m.regs[0]^=4;assert(!a733_rtc_arm(&r,2)&&!m.writes);
