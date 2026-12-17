@@ -1039,7 +1039,7 @@ to the stated scope:
   Card operations remain untested.
   Detected removal permanently stops both clients. Unnoticed card replacement,
   hotplug recovery, physical reads, writes and faster modes remain unqualified.
-  A [read-only FAT and exFAT filesystem](filesystem.md), FatFs R0.16 pinned from
+  A read-only FAT and exFAT filesystem (`filesystem.md`, removed in December 2026 with the FatFs port), FatFs R0.16 pinned from
   ESP-IDF v6.1, is **implemented**. It loads whole files through the polled SD
   core into a private buffer. After a read failure that may have started, it
   keeps that buffer and makes no further device call. Twenty host cases over

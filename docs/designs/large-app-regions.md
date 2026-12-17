@@ -22,7 +22,7 @@ An application needs memory for data sets that are far larger than the 48 MiB ap
 - The boot tables map `0x8000_0000`–`0x3_4000_0000` with eleven 1 GiB blocks at EL1 only, when `a733_dram_decode_check()` passes ([memory-map-12g.md](memory-map-12g.md)). An image that links the address-test definition (CMake option `SUNSTONE_A733_DRAM_DECODE_PROBE`) maps it; the default definition returns 0 and maps nothing, so the ledger has no usable ranges.
 - The boot tables are one set, built at EL3 with the MMU off and installed in TTBR0 on every core. Every EL0 task shares them, so an EL0 task can reach any address that has an EL0 mapping; the 48 MiB application window `0x4400_0000`–`0x4700_0000` is shared by all EL0 code ([memory-protection.md](../memory-protection.md)). Per-application root tables add the regions.
 - TCR_EL1 has a 39-bit input range, a 4 KiB granule and `A1` clear, so the ASID comes from TTBR0. MAIR index 1 is write-back, index 2 non-cacheable (`include/a733_cpu_coherence.h`).
-- The SD driver reads with the controller's internal DMA engine in requests of up to 128 KiB below 4 GiB ([the SD card reference](../sd-card.md)). The file system port reads a FAT or exFAT file read-only ([filesystem.md](../filesystem.md)).
+- The SD driver reads with the controller's internal DMA engine in requests of up to 128 KiB below 4 GiB ([the SD card reference](../sd-card.md)). The OS reads a file from the card's FAT32 volume with its own FAT32 reader (`drivers/storage/fat32_rw.c`).
 - The board runner uploads at about 0.55 MB/s, so 730 MB takes about 22 minutes by upload.
 
 ## Ownership and isolation
@@ -151,9 +151,8 @@ their own MMUs.
 The loader runs in an OS task at EL1 on the core that owns the card. Its
 source is one of two kinds, chosen in the declaration:
 
-- **File.** A path on the FAT or exFAT volume that `fatfs_port_mount()`
-  mounts (an unpartitioned volume, or the first MBR partition that holds
-  one). The file is read-only; FatFs write functions are not linked.
+- **File.** A path on the card's FAT32 volume, read with the OS FAT32
+  reader (`drivers/storage/fat32_rw.c`). The file is read-only.
 - **Raw extent.** A first sector and a byte length on the card, outside every
   partition and the boot area, read with the same driver. A raw extent
   needs no file system and no write to one.
@@ -174,11 +173,6 @@ would reach `2^34`, but no board result shows a transfer into memory above
 limit for SD, so direct transfer into the region is not used. The bounce copy runs at memory
 bandwidth (above 5 GB/s on one A55 core, measured in
 [dram-bandwidth.md](dram-bandwidth.md)) and costs under 3% of a read.
-
-The file system port provides `fatfs_port_read(port, path, offset, buffer,
-bytes)`, which reads a byte range of an open file so that a file of more
-than 4 GiB (exFAT) loads in 128 KiB steps. Its argument checks mirror
-`fatfs_port_load`.
 
 
 ## The application's memory in the OS image

@@ -60,7 +60,7 @@ Each finding below carries one of three severities:
   which sizes every allocation from the model's own plan.
 - **Platform:** the GIC save and restore in `platform/a733/monitor.c`, the
   declarative interrupt table in `platform/a733-smp-cached/irq_table.c`, the
-  I2S format and clock plan, the DMA job service, storage and FatFs, the
+  I2S format and clock plan, the DMA job service, storage and FatFs (removed since), the
   device-memory lease allocator, clock, rail and PMIC leases, and the thermal
   driver.
 - **Host tools:** the board test queue, the one-attempt FEL transport in

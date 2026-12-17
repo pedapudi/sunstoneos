@@ -213,7 +213,7 @@ board item below.
 
 ## Firmware from the FAT volume
 
-The storage owner loads the firmware with `fatfs_port_load` into a static
+The storage owner loads the firmware through the OS FAT32 reader into a static
 131,072-byte buffer and compares `storage_digest_bytes()` with the pinned
 hash. On a match, service initialization decodes the plan once with
 `pvr_fw_requirements`; reservation, MIPS setup, start and stop take it. The

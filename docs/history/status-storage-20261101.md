@@ -34,7 +34,7 @@ removal after success or post-CMD11 failure, so it is blocked without physical
 recovery. SDR50 and DDR50 remain unimplemented. Sustained throughput, broader
 extents/cards, card replacement, removal/recovery and voltage timing remain open.
 
-The [read-only FatFs port](../filesystem.md) supports FAT16/FAT32/exFAT in host
+The read-only FatFs port (`filesystem.md`, removed later) supports FAT16/FAT32/exFAT in host
 models, retains a possibly active failed-read buffer and makes no later call.
 No native image links it. GPT, multiple volumes/clients and filesystem writes
 remain unsupported. Optional eMMC software is host-tested; absent media must

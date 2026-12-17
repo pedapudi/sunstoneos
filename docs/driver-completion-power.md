@@ -70,7 +70,7 @@ named. Cached paths are relative to `~/.cache/sunstoneos/sources/`.
 | Same file: `issue_step`, `transfer_step` | FIFO reset, CMD, RINTSTS, STATUS | Waits FIFO reset, command response, required data interrupt, exact bytes and write/select busy release. Late error sample precedes acknowledgment and DONE. |
 | `storage/sdio_card.c`: command/result state machine | CMD5 OCR ready; CMD52 configuration and readback | Card readiness comes from the response ready bit with a bounded retry interval. Controller completion comes from `sunxi_sdio`; CMD52 readback verifies card configuration. |
 | `storage/a733_storage_update.c`: `a733_storage_update_poll` | Granted single-sector write, verification read | Waits platform COMPLETE and error-free result, then compares owned readback bytes before publishing a receipt. No direct MMIO or independent apply register. |
-| `storage/fatfs_port.c`: `mmc_read` | Read-only MMC consumer | Waits core DONE/FAULT and verifies result size before copying. It inherits the controller's hardware completion proof. |
+| `storage/fatfs_port.c` (removed): `mmc_read` | Read-only MMC consumer | Waits core DONE/FAULT and verifies result size before copying. It inherits the controller's hardware completion proof. |
 
 ## PCIe and USB writes
 

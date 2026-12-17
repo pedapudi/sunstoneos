@@ -35,7 +35,6 @@ with loader close, but excludes interrupted writes and transport recovery
 | UHS-I SDR104 at 150 MHz, read only | qualified on the board | 47.6 MB/s per request, 27.4 MB/s sustained; window 16 to 63, delay 40 | [SD card reference](../sd-card.md); `1793650532228649180-1fb49397` |
 | Registered failure return after a read | qualified on the board | 512 MiB verified; no watchdog reset or secondary owner fault | [failure-return record](../evidence/failure-return.jsonl) |
 | Session-start resolution algorithm | host-tested | 256 cut sessions all usable | [SD card reference](../sd-card.md) |
-| File-create module | host-tested | 326-sector backup | [region-test-file-write](../designs/region-test-file-write.md) |
 | FAT32 read cursor | host-tested | 511 links for 256 KiB, against 67,667 | `storage.jsonl` `storage-fat32-read-cursor` |
 | UHS-I SDR104 and SDR50 reads in the OS owner, port 3-3 | qualified on the board | 440,401,920-byte file read back at 46.8 MB/s, 0 mismatches | [SD card reference](../sd-card.md); `1793689311355151182-d43861f7` |
 | Writes at 1.8 V on scratch card 3-3, SDR104 at 150 MHz | qualified on the board | 512 MiB in 42 s, 13.2 MB/s flushed (card-bound), 0 restarts, 0 mismatches on read-back at 46.5 MB/s | [SD card reference](../sd-card.md); `1793692393910115727-f58db0e9`, `1793692075400545011-09988217` |
