@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host side of storage-write-test: its input /input/mode and the decoder of its 512-byte result.
 
-Modes: 0 creates the 512 MiB region test file (no read-back; a guard before the runner's wait ends stops the write, closes
+Modes: 0 creates the 512 MiB region test file, replacing an earlier one (no read-back; a guard before the runner's wait ends stops the write, closes
 cleanly and reports status 11); 5 continues it; 3 reads the whole file back against the stream; 2 reads back what the file
 holds; 4 opens the card only; 9 reformats the MBR partition in place, or, given a (first sector, sector count) in bytes
 16..31 of the input (format_input), creates a fresh FAT32 volume at that range inside the partition. Writes below the

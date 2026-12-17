@@ -458,6 +458,10 @@ void storage_write_main(void)
     }
     int d = fwr_mkdir(&volume, "/sunstone-test");
     if (d && d != FWR_EXISTS) { r.status = E_DIR; r.detail = (uint64_t)-d; finish_report(); }
+    if (mode_id == 0) {                                              /* the file of an earlier run is replaced */
+        rc = fwr_unlink(&volume, PATH);
+        if (rc && rc != FWR_NOT_FOUND) { r.status = E_OPEN; r.detail = (uint64_t)-rc; finish_report(); }
+    }
     uint64_t t0 = ss_counter_ticks();
     rc = fwr_open(&volume, &file, PATH, open_mode, FILE_BYTES, flush->base, flush->bytes);
     if (rc) { r.status = E_OPEN; r.detail = (uint64_t)-rc; finish_report(); }
