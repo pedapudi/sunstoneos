@@ -27,20 +27,20 @@ Every OS image builds its C sources with `-mgeneral-regs-only`. `checks/serial-i
 
 ## Loopback qualification procedure
 
-`apps/serial-loopback` opens UART2 and S_UART0 in loopback at 115200 and 1,500,000 baud (divisors 13 and 1 at 24 MHz; 2080 and 160 counter ticks per 10-bit frame). `apps/serial-loopback/host.py` decodes the record and holds the prediction below. `checks/serial-loopback.py` runs the application, the stream engine and the driver against a model of the controller and shows that each prediction can fail.
+`apps/serial-loopback` opens UART2 and S_UART0 in loopback at 115200 and 1,500,000 baud (divisors 13 and 1 at 24 MHz; 2080 and 177 counter ticks per 10-bit frame). `apps/serial-loopback/host.py` decodes the record and holds the prediction below. `checks/serial-loopback.py` runs the application, the stream engine and the driver against a model of the controller and shows that each prediction can fail.
 
 | Measurement | Prediction |
 | --- | --- |
 | Idle readback | LCR 0x03, MCR 0x10, IER 5, LSR bits 0x60 set, TX and RX levels 0 |
 | TX FIFO depth (transmitter held, 16 bytes more than the FIFO sent) | TFL equals 256 on UART2 and 64 on S_UART0 |
-| Overrun (transmitter released, receive interrupts off) | RFL equals the depth, LSR.OE set, the first depth bytes read back in order |
+| Overrun (transmitter released, receive interrupts off) | RFL is the depth plus one (both controllers count the byte that did not fit), LSR.OE set, the first depth bytes read back in order |
 | Receive trigger (burst of half the FIFO) | one data interrupt at a level of half to half plus 2, no timeout |
-| Receive timeout (burst of half the FIFO less one) | no data interrupt; one timeout interrupt 4 frames (346.7 us at 115200, 26.7 us at 1.5 M) after the last byte, accepted from 3 to 5 frames plus 2 us |
+| Receive timeout (burst of half the FIFO less one) | no data interrupt; one timeout interrupt 4 frames (346.7 us at 115200, 29.5 us at 1.5 M) after the last byte, accepted from 3 to 5 frames plus 2 us |
 | TX-empty interrupt armed on an empty FIFO | within 20 us of arming |
-| TX-empty interrupt after 8 and after 40 bytes | the two spans differ by 32 frames: 66560 ticks at 115200, 5120 at 1.5 M, within 300 and 240 ticks |
+| TX-empty interrupt after 8 and after 40 bytes | the two spans differ by 32 frames: 66560 ticks at 115200, 5664 at 1.5 M, within 300 and 240 ticks |
 | Other causes | no spurious or stray interrupt, no busy or modem cause, line errors limited to the overrun bit |
 
-`apps/serial-loopback` has not run on the board, and its 1.5 Mbaud predictions use the programmed frame time of 160 ticks; the measured frame at divisor 1 is 177 ticks ([rates](#rate-throughput-and-wake-latency)), which moves each of those 1.5 Mbaud figures by 10.6 percent.
+The 1.5 Mbaud predictions use the measured frame time at divisor 1, 177 ticks in place of the programmed 160 ([rates](#rate-throughput-and-wake-latency)). The run `1797468052492113956-bbecec81` on a board meets every prediction.
 
 The record keeps the measured receive-timeout time and the TX-empty times as values (`measured` in the decoded record), because later drivers size their deadlines from them.
 

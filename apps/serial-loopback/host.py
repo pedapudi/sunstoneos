@@ -5,8 +5,8 @@ The record is the 32-byte header and one 1440-byte config_record for each (port,
 (UART2 and S_UART0, each at 115200 and 1500000 baud, in the controller's internal loop). decode() returns the fields and the
 measured values; failures() names every departure from the prediction in docs/designs/serial-class.md.
 
-All times are system-counter ticks (24 MHz). One 10-bit frame is 160 * divisor ticks: 2080 at 115200 baud (divisor 13, 115384
-baud), 160 at 1.5 Mbaud (divisor 1). The measured values the later drivers size their deadlines from are reported, not only
+All times are system-counter ticks (24 MHz). One 10-bit frame is 160 * divisor ticks, 2080 at 115200 baud (divisor 13, 115384
+baud), except at divisor 1 (1.5 Mbaud), where the controller takes 177 (docs/designs/serial-class.md, Rate). The measured values the later drivers size their deadlines from are reported, not only
 judged: timeout_ticks (the receive-timeout interrupt after the last byte arrived, predicted four character times),
 thre_first_ticks (the TX-empty interrupt after it was armed on an empty FIFO) and thre_span_ticks (the TX-empty interrupt after
 the last byte was accepted, for 8 and for 40 bytes, whose difference is 32 frames).
@@ -82,7 +82,7 @@ def decode(payload):
             values[name] = _case(payload, offset)
             offset += CASE_SIZE
         values['port_name'] = PORT_NAMES.get(values['port'])
-        frame = 160 * values['divisor']
+        frame = 177 if values['divisor'] == 1 else 160 * values['divisor']
         values['frame_ticks'] = frame
         values['measured'] = _measured(values, frame)
         records.append(values)
@@ -145,9 +145,10 @@ def failures(decoded):
             out.append(f"{tag}: TX FIFO depth {r['held']['tx_level']} (expected {fifo}), halt {r['held']['halt']:#x}, "
                        f"rx {r['held']['rx_level']}")
         a = r['after']
+        # After an overrun the level register counts the byte that did not fit as well; the FIFO gives back only its depth.
         # Data ready, overrun, TX FIFO empty; the last byte may still be in the shifter, so the transmitter-empty bit is not asked for.
-        if a['rx_level'] != fifo or (a['lsr'] & 0x23) != 0x23:
-            out.append(f"{tag}: after release rx {a['rx_level']} (expected {fifo}), lsr {a['lsr']:#x} (overrun expected)")
+        if a['rx_level'] != fifo + 1 or (a['lsr'] & 0x23) != 0x23:
+            out.append(f"{tag}: after release rx {a['rx_level']} (expected {fifo + 1}), lsr {a['lsr']:#x} (overrun expected)")
         if d['received'] != fifo or d['mismatches']:
             out.append(f"{tag}: receive FIFO gave back {d['received']} of {fifo} bytes, {d['mismatches']} wrong")
         if r['line_errors'] != 2:

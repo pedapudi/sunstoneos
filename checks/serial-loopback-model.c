@@ -3,7 +3,7 @@
  * DesignWare UART in its internal loop and a fake serial class that stands in for apps/os/serial.c (the owner task latency,
  * the interrupt entry latency, the counter). Time is the 24 MHz system counter; every register access costs ACCESS_TICKS.
  *
- * The UART model has what the run measures: a TX FIFO and a one-character shifter that sends a frame of 160 * divisor ticks,
+ * The UART model has what the run measures: a TX FIFO and a one-character shifter that sends a frame of 160 * divisor ticks (177 at divisor 1),
  * the loop that delivers each character to the RX FIFO (overrun when it is full), the receive trigger (half full with FCR 0x80),
  * the character timeout (four character times after the last arrival or read, cleared by reading RBR), the TX-empty
  * interrupt (the FIFO empty, cleared by reading IIR or writing THR), HALT.HTX and the level registers TFL and RFL.
@@ -34,6 +34,7 @@ struct hw {
     uint32_t div, ier, lcr, mcr, halt, lsr_err, dll, dlh;
     uint8_t tx[256], rx[256];
     unsigned txn, rxn;
+    unsigned over;   /* RFL counts a byte that did not fit, as on the board; here until the next read of the FIFO */
     int shifting, thre_pending, timeout_flag, enabled;
     uint8_t shift;
     uint64_t shift_done, last_activity;
@@ -46,7 +47,7 @@ static unsigned event_seq;
 static unsigned owner_pending;      /* 0 none, 1 write start, 2 control */
 static uint64_t owner_due;
 
-static uint64_t frame(void) { return 160u * (hw.div ? hw.div : 1u); }
+static uint64_t frame(void) { return hw.div > 1 ? 160u * hw.div : 177u; }
 static int halted(void) { return hw.halt & 1u; }
 static unsigned cause(void)
 {
@@ -70,7 +71,7 @@ static void deliver(void)
 {
     hw.shifting = 0;
     if (hw.mcr & 0x10u) {
-        if (hw.rxn < hw.fifo) hw.rx[hw.rxn++] = hw.shift; else hw.lsr_err |= 2u;
+        if (hw.rxn < hw.fifo) hw.rx[hw.rxn++] = hw.shift; else { hw.lsr_err |= 2u; hw.over = 1; }
         hw.last_activity = now;
         hw.timeout_flag = 0;
     }
@@ -112,7 +113,7 @@ static uint32_t reg_read(uint32_t o)
     case 0x00: /* RBR */
         if (hw.lcr & 0x80u) return hw.dll;
         if (hw.rxn) { v = hw.rx[0]; memmove(hw.rx, hw.rx + 1, --hw.rxn); }
-        hw.timeout_flag = 0; hw.last_activity = now;
+        hw.over = 0; hw.timeout_flag = 0; hw.last_activity = now;
         break;
     case 0x04: v = (hw.lcr & 0x80u) ? hw.dlh : hw.ier; break;
     case 0x08: { unsigned c = cause(); v = 0xc0u | (c == 1 ? 1u : c);
@@ -125,7 +126,7 @@ static uint32_t reg_read(uint32_t o)
     case 0x7c: v = ((hw.shifting || hw.txn) ? 1u : 0u) | (hw.txn < hw.fifo ? 2u : 0u) | (!hw.txn ? 4u : 0u) |
                    (hw.rxn ? 8u : 0u) | (hw.rxn == hw.fifo ? 16u : 0u); break;
     case 0x80: v = hw.txn; break;
-    case 0x84: v = hw.rxn; break;
+    case 0x84: v = hw.rxn + hw.over; break;
     case 0xa4: v = hw.halt; break;
     default: assert(!"unmodeled register read");
     }
