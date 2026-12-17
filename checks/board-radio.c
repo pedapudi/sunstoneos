@@ -5,6 +5,7 @@
  * exchange run on the network task. The network task is faked at its boundary (network/net.h and
  * include/aic8800_netdev.h) over the real socket rings of network/sockring.c. */
 #include "../apps/os/board-radio.c"
+#include "../apps/os/radio-bench.c"
 #include "../drivers/net/a733_radio_result.c"
 #include <assert.h>
 #include <stddef.h>

@@ -71,7 +71,7 @@ def main():
         board=(ROOT/'apps/os/board-radio.c').read_text()
         definitions=board[board.index('static uint64_t event_min'):]
         # event_work wakes the owner for the serve stage's end, one fence bound before the startup deadline.
-        (a.output/'radio-plan-events.inc').write_text(re.search(r'#define ADDRESS_FENCE_BOUND_US .*\n',board)[0]+module.function(definitions,'event_min')+module.function(definitions,'certify')+module.function(definitions,'event_work'))
+        (a.output/'radio-plan-events.inc').write_text(re.search(r'#define ADDRESS_FENCE_BOUND_US .*\n',(ROOT/'apps/os/radio-bench.h').read_text())[0]+module.function(definitions,'event_min')+module.function(definitions,'certify')+module.function(definitions,'event_work'))
         transport=(ROOT/'drivers/net/aic8800_sdio_transport.c').read_text()
         (a.output/'radio-protocol-deadline.inc').write_text(re.search(r'#define POWER_IDLE_MS .*\n',transport)[0]+''.join(module.function(transport,n) for n in
             ('power_quiet','power_sleep_at','active_state','earlier_future','earlier_timer','aic8800_transport_event_deadline')))
@@ -109,7 +109,7 @@ def main():
             'idle_poll_wakes_per_second_after':0,'tick_mutation_rejected':True},indent=2)+'\n')
         print('PASS radio client sleeps until an answer, a ring publication, a slot or its bound');return
     if a.native_only:
-        units=['apps/os/board-radio.c','drivers/net/a733_radio_events.c','drivers/net/a733_radio_platform.c',
+        units=['apps/os/board-radio.c','apps/os/radio-bench.c','drivers/net/a733_radio_events.c','drivers/net/a733_radio_platform.c',
                'drivers/net/a733_radio_platform_native.c','drivers/net/aic8800_sdio_transport.c','drivers/storage/sunxi_sdio.c']
         kernel=CACHE/'sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
         headers=CACHE/'host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include'
@@ -127,7 +127,7 @@ def main():
             (a.output/(str(index)+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
         (a.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'commands':commands,
             'native_selected_sources':units,'limits':'Selected event branch compiles; image routing and OS task waits are root integration inputs.'},indent=2)+'\n')
-        print('PASS six native SDIO event branch compilation units');return
+        print('PASS seven native SDIO event branch compilation units');return
     if a.retirement_only:
         units=['drivers/net/a733_radio_platform.c','drivers/net/a733_radio_result.c','drivers/storage/sunxi_sdio.c',
                'drivers/storage/sdio_card.c','drivers/clock/a733_clock_leases.c','drivers/power/a733_rail_leases.c',

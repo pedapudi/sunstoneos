@@ -117,7 +117,7 @@ def main():
             run(name + '-link', [a.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections',
                 str(obj), str(digest_object), *(producers if name != 'board-radio-security' else []), '-o', str(artifact)])
             artifacts.append(artifact)
-        for index, source in enumerate(['apps/os/board-radio.c', 'drivers/net/a733_radio.c',
+        for index, source in enumerate(['apps/os/board-radio.c', 'apps/os/radio-bench.c', 'drivers/net/a733_radio.c',
                                         'drivers/net/aic8800_sdio_transport.c',
                                         'drivers/net/a733_radio_entropy.c','drivers/net/a733_radio_platform.c','drivers/net/a733_radio_result.c']):
             artifact = out / ('native-' + str(index) + '.o')
@@ -132,7 +132,7 @@ def main():
         (out / 'result.json').write_text(json.dumps({'passed': True,
             'scope': 'Actual coordinator/profile admission and station busy admission/retention with modeled lower protocol '
                      'observations; the build runs the address, HTTP and local '
-                     'exchanges against a network task faked at net.h over the real socket rings; six actual native '
+                     'exchanges against a network task faked at net.h over the real socket rings; seven actual native '
                      'source compilations.',
             'limits': 'No physical SID, CE quality, RF, firmware transfer, WPA2 or IPv4 hardware qualification.'}, indent=2) + '\n')
     finally:

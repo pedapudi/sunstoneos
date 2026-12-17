@@ -118,7 +118,7 @@ IMAGE_TARGET = 'sunstone-a733-os'
 IMAGE_CONFIGURE = ['-DSUNSTONE_APPLICATION=', '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
                    '-DSUNSTONE_EXTERNAL_APPLICATIONS=']
 EXCLUDED = [
-    (r'^drivers/net/|^drivers/bluetooth/|^apps/os/bluetooth(-classic|-classic-audio|-classic-hfp)?\.c$|^apps/os/board-radio\.c$|^apps/os/radio_scan\.c$|^network/(?!allocator\.c$|ssh/)|'
+    (r'^drivers/net/|^drivers/bluetooth/|^apps/os/bluetooth(-classic|-classic-audio|-classic-hfp)?\.c$|^apps/os/(board-radio|radio-bench)\.c$|^apps/os/radio_scan\.c$|^network/(?!allocator\.c$|ssh/)|'
      r'^apps/os/identity\.c$',
      'the AIC8800 radio, its SDIO transport, its Bluetooth controller with the controller service and its Classic '
      'profiles, the scan producer and the network task (all of which run in the radio owner), and the chip-ID '
