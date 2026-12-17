@@ -3,8 +3,7 @@
 /* POSIX-like file calls for applications (docs/sd-card.md). They sit on the FAT32
  * write service (fat32_rw.h): writes go to a RAM buffer, the buffer flushes in allocation-unit
  * writes, and fsync is the durability point. Every call returns a non-negative value or a negated
- * errno value. The newlib system calls in sunstone_fs_syscalls.c wrap these, so fopen, fwrite,
- * fflush and fclose work on the same files.
+ * errno value.
  *
  * Files are append-only: a file opened for writing continues at its end. Existing data is not
  * overwritten in place (O_TRUNC replaces the file; see rename and the replace rules below). */

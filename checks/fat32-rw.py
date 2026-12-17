@@ -341,10 +341,9 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     work = harness.ram_directory('fat32-rw-')      # the images live in RAM and are removed on exit, error and SIGTERM
     binary = work / 'fat32-rw'
-    (work / 'host_sys.h').write_text('#define SS_SYS(name) host_##name\n')
     run([str(CLANG), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE,
-         '-I', str(ROOT / 'include'), '-include', str(work / 'host_sys.h'), str(ROOT / 'checks/fat32-rw.c'), str(a.library),
-         str(ROOT / 'drivers/storage/sunstone_fs.c'), str(ROOT / 'drivers/storage/sunstone_fs_syscalls.c'),
+         '-I', str(ROOT / 'include'), str(ROOT / 'checks/fat32-rw.c'), str(a.library),
+         str(ROOT / 'drivers/storage/sunstone_fs.c'),
          '-o', str(binary)])
     base = work / 'base.img'
     with open(base, 'wb') as f:

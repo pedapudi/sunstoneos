@@ -32,11 +32,10 @@ def main():
     a = ap.parse_args()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    (out / 'host_sys.h').write_text('#define SS_SYS(name) host_##name\n')
     binary = out / 'fat32-rw'
     subprocess.run([str(harness.CLANG), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE, '-I', str(ROOT / 'include'),
-                    '-include', str(out / 'host_sys.h'), str(ROOT / 'checks/fat32-rw.c'), str(a.library),
-                    str(ROOT / 'drivers/storage/sunstone_fs.c'), str(ROOT / 'drivers/storage/sunstone_fs_syscalls.c'), '-o', str(binary)], check=True)
+                    str(ROOT / 'checks/fat32-rw.c'), str(a.library),
+                    str(ROOT / 'drivers/storage/sunstone_fs.c'), '-o', str(binary)], check=True)
     base = out / 'base.img'
     with open(base, 'wb') as f:
         f.truncate(BASE * 512 + PART_SECTORS * 512)

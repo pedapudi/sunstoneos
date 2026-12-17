@@ -273,13 +273,6 @@ static int cmd_accounting(const char *img, uint64_t base, uint64_t sectors, uint
     return bad || writes_without_yield ? 1 : 0;
 }
 
-/* The newlib system calls, compiled under host_ names (drivers/storage/sunstone_fs_syscalls.c). */
-int host__open(const char *, int, int); int host__close(int); int host__write(int, const char *, int);
-int host__read(int, char *, int); long host__lseek(int, long, int); int host__fstat(int, struct stat *);
-int host__rename(const char *, const char *); int host__unlink(const char *); int host_fsync(int);
-int host_ftruncate(int, off_t); int host_posix_fallocate(int, off_t, off_t);
-void ss_syscalls_bind(struct ss_fs *);
-
 static uint8_t posix_pool[SS_FS_MAX_FILES][1 << 16] __attribute__((aligned(64)));
 
 static int file_equals(struct fwr_volume *v, const char *path, uint64_t seed, uint64_t size)
@@ -394,67 +387,66 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     static struct fwr_volume v; static struct ss_fs fs;
     assert(!fwr_mount(&v, &cfg));
     assert(!ss_fs_init(&fs, &v, &posix_pool[0][0], sizeof posix_pool[0]));
-    ss_syscalls_bind(&fs);
     unsigned fails = 0;
-#define T(cond, what) do { if (!(cond)) { printf("posix FAIL %s (errno %d)\n", what, errno); ++fails; } } while (0)
+#define T(cond, what) do { if (!(cond)) { printf("posix FAIL %s\n", what); ++fails; } } while (0)
     uint8_t buf[3000];
     /* fopen("a")/fwrite/fflush/fsync/fclose equivalents. */
     T(ss_mkdir(&fs, "/logs") == 0, "mkdir");
-    int fd = host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_APPEND, 0644);
+    int fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_APPEND);
     T(fd >= 3, "open append create");
     uint64_t off = 0;
-    for (int i = 0; i < 40; ++i) { stream_fill(buf, 5, off, sizeof buf); T(host__write(fd, (char *)buf, sizeof buf) == (int)sizeof buf, "write"); off += sizeof buf; }
-    T(host__lseek(fd, 0, SS_SEEK_CUR) == (long)off, "ftell");
-    T(host__lseek(fd, 0, SS_SEEK_SET) == -1 && errno == ESPIPE, "seek back refused");
+    for (int i = 0; i < 40; ++i) { stream_fill(buf, 5, off, sizeof buf); T(ss_write(&fs, fd, buf, sizeof buf) == (int)sizeof buf, "write"); off += sizeof buf; }
+    T(ss_lseek(&fs, fd, 0, SS_SEEK_CUR) == (long)off, "ftell");
+    T(ss_lseek(&fs, fd, 0, SS_SEEK_SET) == -ESPIPE, "seek back refused");
     uint64_t writes_before = v.wear.writes;
-    T(host_fsync(fd) == 0, "fsync");
+    T(ss_fsync(&fs, fd) == 0, "fsync");
     T(v.wear.writes > writes_before, "fsync wrote");
     T(file_equals(&v, "/logs/Run-0001.log", 5, off), "durable after fsync");
     /* A would-block write never touches the card. */
     uint64_t w0 = v.wear.writes; size_t pushed = 0; ssize_t k;
     while ((k = ss_write_nowait(&fs, fd, buf, sizeof buf)) > 0) pushed += (size_t)k;
     T(k == 0 && pushed > 0 && v.wear.writes == w0, "nowait does not touch the card");
-    T(host__close(fd) == 0, "close");
+    T(ss_close(&fs, fd) == 0, "close");
     uint64_t total = off + pushed; (void)total;
     /* Append resumes at the end. */
-    fd = host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_APPEND, 0);
+    fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_APPEND);
     T(fd >= 3, "reopen append");
-    struct stat st; T(host__fstat(fd, &st) == 0 && (uint64_t)st.st_size == off + pushed, "fstat size");
-    T(host__close(fd) == 0, "close again");
+    struct ss_stat st; T(ss_fstat(&fs, fd, &st) == 0 && st.size == off + pushed, "fstat size");
+    T(ss_close(&fs, fd) == 0, "close again");
     /* O_TRUNC replaces atomically; O_CREAT on a non-empty file refuses an in-place overwrite. */
-    T(host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT, 0) == -1 && errno == ENOTSUP, "overwrite refused");
-    T(host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL, 0) == -1 && errno == EEXIST, "excl");
-    T(host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL | SS_O_TRUNC, 0) == -1 && errno == EEXIST, "excl trunc");
-    fd = host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_TRUNC, 0);
+    T(ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT) == -ENOTSUP, "overwrite refused");
+    T(ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL) == -EEXIST, "excl");
+    T(ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL | SS_O_TRUNC) == -EEXIST, "excl trunc");
+    fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_TRUNC);
     T(fd >= 3, "open trunc");
-    stream_fill(buf, 6, 0, 1500); T(host__write(fd, (char *)buf, 1500) == 1500, "write new body");
+    stream_fill(buf, 6, 0, 1500); T(ss_write(&fs, fd, buf, 1500) == 1500, "write new body");
     { uint64_t cur; T(!fwr_exists(&v, "/logs/Run-0001.log", &cur, NULL) && cur == off + pushed, "old body visible before fsync"); }
-    T(host_fsync(fd) == 0 && host__close(fd) == 0, "fsync close");
+    T(ss_fsync(&fs, fd) == 0 && ss_close(&fs, fd) == 0, "fsync close");
     T(file_equals(&v, "/logs/Run-0001.log", 6, 1500), "new body after fsync");
     /* The position of a file open for writing is its end, also while its former data is still on the card. */
-    fd = host__open("/logs/Run-0001.log", SS_O_RDWR | SS_O_TRUNC, 0);
-    T(fd >= 3 && host__read(fd, (char *)buf, 16) == 0 && host__lseek(fd, 0, SS_SEEK_CUR) == 0, "nothing to read after O_TRUNC");
-    T(host_posix_fallocate(fd, 0, 700) == 0 && host__lseek(fd, 0, SS_SEEK_CUR) == 700 && host__read(fd, (char *)buf, 16) == 0, "position after posix_fallocate");
-    T(host__close(fd) == 0, "close read-write");
+    fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_RDWR | SS_O_TRUNC);
+    T(fd >= 3 && ss_read(&fs, fd, buf, 16) == 0 && ss_lseek(&fs, fd, 0, SS_SEEK_CUR) == 0, "nothing to read after O_TRUNC");
+    T(ss_posix_fallocate(&fs, fd, 0, 700) == 0 && ss_lseek(&fs, fd, 0, SS_SEEK_CUR) == 700 && ss_read(&fs, fd, buf, 16) == 0, "position after posix_fallocate");
+    T(ss_close(&fs, fd) == 0, "close read-write");
     /* tmp, fsync, rename over the target. */
-    fd = host__open("/logs/cfg.tmp", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL, 0);
-    stream_fill(buf, 7, 0, 900); T(host__write(fd, (char *)buf, 900) == 900, "tmp write");
-    T(host_fsync(fd) == 0 && host__close(fd) == 0, "tmp fsync");
-    T(host__rename("/logs/cfg.tmp", "/logs/Run-0001.log") == 0, "rename over");
+    fd = ss_open(&fs, "/logs/cfg.tmp", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL);
+    stream_fill(buf, 7, 0, 900); T(ss_write(&fs, fd, buf, 900) == 900, "tmp write");
+    T(ss_fsync(&fs, fd) == 0 && ss_close(&fs, fd) == 0, "tmp fsync");
+    T(ss_rename(&fs, "/logs/cfg.tmp", "/logs/Run-0001.log") == 0, "rename over");
     T(file_equals(&v, "/logs/Run-0001.log", 7, 900), "renamed content");
-    T(host__open("/logs/cfg.tmp", SS_O_RDONLY, 0) == -1 && errno == ENOENT, "source gone");
-    T(host__rename("/logs/Run-0001.log", "/other/x") == -1, "missing directory");
+    T(ss_open(&fs, "/logs/cfg.tmp", SS_O_RDONLY) == -ENOENT, "source gone");
+    T(ss_rename(&fs, "/logs/Run-0001.log", "/other/x") < 0, "missing directory");
     /* ftruncate and posix_fallocate. */
-    fd = host__open("/logs/Run-0001.log", SS_O_WRONLY | SS_O_APPEND, 0);
-    T(host_ftruncate(fd, 400) == 0, "ftruncate shrink");
+    fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_APPEND);
+    T(ss_ftruncate(&fs, fd, 400) == 0, "ftruncate shrink");
     T(file_equals(&v, "/logs/Run-0001.log", 7, 400), "shrunk content");
-    T(host_posix_fallocate(fd, 0, 100000) == 0, "posix_fallocate extends");
+    T(ss_posix_fallocate(&fs, fd, 0, 100000) == 0, "posix_fallocate extends");
     uint64_t sz; T(!fwr_exists(&v, "/logs/Run-0001.log", &sz, NULL) && sz == 100000, "fallocate size");
     uint8_t z[512], got[512]; size_t g; memset(z, 0, sizeof z);
     T(!fwr_read(&v, "/logs/Run-0001.log", 99488, got, 512, &g) && !memcmp(got, z, 512), "fallocate zero fill");
     T(ss_fallocate_keep(&fs, fd, 1u << 20) == 0, "fallocate keep");
     T(!fwr_exists(&v, "/logs/Run-0001.log", &sz, NULL) && sz == 100000, "keep size unchanged");
-    T(host__close(fd) == 0, "close fallocate");
+    T(ss_close(&fs, fd) == 0, "close fallocate");
     T(ss_unlink(&fs, "/logs/Run-0001.log") == 0, "unlink");
     T(ss_stat(&fs, "/logs/Run-0001.log", &(struct ss_stat){0}) == -ENOENT, "stat after unlink");
     enum { OPEN_COUNT = 12 };
