@@ -25,6 +25,7 @@ enum a733_pmic_status a733_pmic_result(struct a733_pmic *p,const struct a733_pmi
 {(void)p;(void)r;(void)s;return now<expires?A733_PMIC_PENDING:A733_PMIC_EXPIRED;}
 enum a733_pmic_status a733_pmic_reap(struct a733_pmic *p,const struct a733_pmic_request *r)
 {(void)p;(void)r;if(now<expires)return A733_PMIC_PENDING;held=0;return A733_PMIC_COMPLETE;}
+#define OS_OWNER_LEASE_US 50000u   /* apps/os/device-owner.h */
 #include "rail.inc"
 int main(void)
 {

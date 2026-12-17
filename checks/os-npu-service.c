@@ -131,6 +131,19 @@ static uint32_t first_site, first_value, first_caller;
 /* The wake of the application's end wait (apps/os/application.c); no application runs here. */
 unsigned os_wake_main_calls;
 void os_application_wake_main(void) { ++os_wake_main_calls; }
+/* The producer's OS wait and wake-up (apps/os/npu-queue.c): no application runs here, so the wait ends at once and says
+ * whether it found the event it waits for. */
+static unsigned os_task_wakes, os_isr_wakes, os_waits_for_event, os_waits_idle;
+static uint64_t os_wait_span;
+void os_application_wake_task(TaskHandle_t task) { assert(task); ++os_task_wakes; }
+void os_application_wake_task_from_isr(TaskHandle_t task, long *woken) { assert(task); (void)woken; ++os_isr_wakes; }
+int os_application_wait_ready(uint64_t until, int (*ready)(void *), void *context)
+{
+    if (ready(context)) { ++os_waits_for_event; return 0; }
+    ++os_waits_idle;
+    os_wait_span = until - sunstone_deadline_now_us();
+    return 0;
+}
 void board_fail_note(uint32_t site, uint32_t value, const void *caller)
 {
     if (!first_site) { first_site = site; first_value = value; first_caller = (uint32_t)(uintptr_t)caller; }
@@ -732,6 +745,22 @@ static void queue_client(void *unused)
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
     }
     queue_handles = q->handles;
+    /* The producer's wake-ups and its wait are the OS's, on index 2 through os_wake (include/sunstone_notify.h): the one
+     * notification of index 0 that the application is owed stays, whatever the queue gives and the wait takes. */
+    {
+        TaskHandle_t const self = xTaskGetCurrentTaskHandle();
+        assert(q->producer == (uintptr_t)self);
+        (void)ulTaskNotifyTake(pdTRUE, 0);
+        q->backend.wait(q->context);          /* settle what the open signalled */
+        const unsigned wakes = os_task_wakes, events = os_waits_for_event, idle = os_waits_idle;
+        xTaskNotifyGive(self);
+        q->backend.notify(q->context, q->producer, 0);
+        q->backend.wait(q->context);
+        assert(os_task_wakes == wakes + 1 && os_waits_for_event == events + 1 && os_waits_idle == idle);
+        q->backend.wait(q->context);          /* nothing signalled since: the wait sleeps, for at most one job's timeout */
+        assert(os_waits_idle == idle + 1 && os_wait_span <= 1000000u && os_wait_span > 0);
+        assert(ulTaskNotifyTake(pdTRUE, 0) == 1 && ulTaskNotifyTake(pdTRUE, 0) == 0);
+    }
     if (share_copies) check_shared();
     if (getenv("NPU_SEQUENCES")) check_sequence(q);
     if (queue_stop) {

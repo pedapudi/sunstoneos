@@ -45,8 +45,12 @@
 #define DEFAULT_PERIOD 480u   /* 0x1df + 1: 50 kHz */
 #define CALIBRATION_ALLOWANCE_US 10000u  /* a guess, not derived: see the first-conversion wait in open_op */
 
+/* The longest call is the open (device-owner.h bound_us): the clock lease, the register-lock updates of the bring-up and of
+ * the stop that undoes it, the stop's lease return, and the wait for the first conversions: the converter's calibration,
+ * then each channel once at the slowest sample period (65536 cycles of the 24 MHz clock). */
+#define ADC_BOUND_US (3u*OS_OWNER_LEASE_US+6u*OS_OWNER_LOCK_US+CALIBRATION_ALLOWANCE_US+(SS_ADC_CHANNELS*65536u+23u)/24u)
 enum fault { F_NONE, F_CLOCK, F_SOURCE, F_RESET, F_GIC, F_FIRST, F_CLOSE };
-static struct os_owner owner;
+static struct os_owner owner={.bound_us=ADC_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(adc, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
@@ -72,6 +76,8 @@ void os_adc_irq(void)
 }
 
 static void note(unsigned step,uint32_t detail){if(!adc.fault){adc.fault=step;adc.fault_detail=detail;}}
+/* The controller could not be returned to reset with its gate closed and its lease given back: it may still convert. */
+static int unsafe(void){os_owner_fault(&owner,adc.fault,adc.fault_detail);return 0;}
 /* Hold the controller in reset with its gate closed: from boot, after a close, and before every open. */
 static int hold_reset(void)
 {
@@ -84,8 +90,8 @@ static int stop(void)
 {
     atomic_store_explicit(&adc.live,0,memory_order_release);
     adc.open=0;
-    if(!adc.reset_held&&adc.clock.id&&!hold_reset())return 0;
-    if(!os_owner_clock_release(&adc.clock)){note(F_CLOSE,0);return 0;}
+    if(!adc.reset_held&&adc.clock.id&&!hold_reset())return unsafe();
+    if(!os_owner_clock_release(&adc.clock)){note(F_CLOSE,0);return unsafe();}
     return 1;
 }
 static int all_seen(void *unused)
@@ -173,7 +179,6 @@ static int dispatch(unsigned call,void *arg)
 static void adc_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&owner,dispatch,close_op(NULL));
 }
 int os_adc_task_privileged(void (*entry)(void *),void *context){return !context&&entry==adc_task;}
@@ -188,9 +193,8 @@ int os_adc_start(void)
 
 int ss_adc_open(uint32_t channels,uint32_t source_ohms)
 {
-    if(!os_service_started(OS_SERVICE_ADC)){(void)os_service_open(OS_SERVICE_ADC);os_service_ready(OS_SERVICE_ADC);}
     struct open_args a={channels,source_ohms};
-    return os_owner_call(&owner,CALL_OPEN,&a);
+    return os_owner_open(&owner,CALL_OPEN,&a);
 }
 int ss_adc_read(uint32_t channels,uint16_t code[SS_ADC_CHANNELS])
 {

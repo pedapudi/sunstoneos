@@ -7,6 +7,7 @@
 #include "application.h"
 #undef os_application_wait_ready
 #undef os_application_wait_unless
+#undef os_application_wait_overdue
 #ifdef SUNSTONE_SYSINFO
 #include "sunstone_obs_owner.h"
 #endif
@@ -276,7 +277,7 @@ void os_application_usb_changed(void)
 {os_wake(main_task);}
 /* Register before reading the predicate so an event either changes the
  * predicate or reaches the task through its notification. */
-static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)
+static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time,int certified)
 {
     /* UINT64_MAX asks for no deadline of the caller's own (sunstone_app.h). The deadline wait refuses UINT64_MAX. */
     if(until==UINT64_MAX)until=OS_NO_DEADLINE_US;
@@ -286,7 +287,7 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     if(until<now)until=now;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.wake_on_time=wake_on_time};
     const int is_main=self.task==main_task;
-    if(is_main){
+    if(is_main&&certified){
         if(!board_service_blocked_wait(OS_TASK_APPLICATION,until,UINT64_MAX))return SUNSTONE_DEADLINE_ERROR;
     }
     os_wait_begin(&self);
@@ -306,14 +307,22 @@ static int call_unless(void *context)
 }
 static int application_wait_until_unless(uint64_t until,int (*unless)(void))
 {
-    return application_wait_event(until,unless?call_unless:NULL,&unless,0);
+    return application_wait_event(until,unless?call_unless:NULL,&unless,0,1);
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
 
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
 {
     if(!ready)return SUNSTONE_DEADLINE_ERROR;
-    return application_wait_event(until,ready,context,0);
+    return application_wait_event(until,ready,context,0,1);
+}
+/* The wait of a caller that is past the time it certified for a call that is still not done: its device owner hangs.
+ * Nothing certifies this wait, so that the supervisor, which found the last one run out, stops renewing the watchdogs and
+ * the board resets; the call's end still wakes it, so an owner that is only late is waited for. */
+int os_application_wait_overdue(int (*ready)(void *),void *context)
+{
+    if(!ready)return SUNSTONE_DEADLINE_ERROR;
+    return application_wait_event(OS_NO_DEADLINE_US,ready,context,0,0);
 }
 
 static int time_generation_changed(void *context)
@@ -336,7 +345,7 @@ int ss_time_wait(uint64_t generation,uint64_t until_us)
 {
     while(!time_generation_changed(&generation)){
         if(sunstone_deadline_now_us()>=until_us)return 0;
-        if(application_wait_event(until_us,time_generation_changed,&generation,1)==SUNSTONE_DEADLINE_ERROR)return 0;
+        if(application_wait_event(until_us,time_generation_changed,&generation,1,1)==SUNSTONE_DEADLINE_ERROR)return 0;
     }
     return 1;
 }

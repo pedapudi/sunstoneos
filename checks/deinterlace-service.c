@@ -21,11 +21,11 @@
 
 #include "sunstone_app.h"
 #define SUNSTONE_OS_H
+#define configTICK_RATE_HZ 1000   /* include/FreeRTOSConfig.h; this check's FreeRTOS.h stub has no configuration */
 #define vTaskSuspend(t) abort()
 #include "../apps/os/os-services.h"
 enum os_pck_media_client { OS_PCK_DEINTERLACE = 4 };
 static int started, readied;
-static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
 static void os_service_ready(enum os_service s){(void)s;readied=1;}
 static unsigned os_pck_media_client(enum os_pck_media_client r){assert(r==OS_PCK_DEINTERLACE);return 9;}
@@ -295,6 +295,23 @@ int os_owner_clock_release(struct a733_clock_token *t)
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==84);gic_enabled=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==84);gic_enabled=0;return 1;}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
+/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
+ * reported a fault refuses every open, and is ready only after an open that succeeded. */
+static unsigned faults,fault_step;
+int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_DEINTERLACE)>=0;}
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
+{
+    if(!os_owner_start(o))return -1;
+    const int r=os_owner_call_for(o,op,arg,extra);
+    if(r==1)os_service_ready(OS_SERVICE_DEINTERLACE);
+    return r;
+}
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
+void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
+void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
 struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
@@ -375,7 +392,7 @@ static struct ss_deinterlace_job job(unsigned method,unsigned w,unsigned h,const
 static void run_ok(const struct ss_deinterlace_job *j,struct ss_deinterlace_done *d)
 {
     const unsigned c=cleaned,f=flushed,runs=engine_runs;
-    assert(ss_deinterlace_run(j,d)==1);
+    assert(ss_deinterlace_run(j,d)==1&&last_extra==run_bound_us(j));
     assert(engine_runs==runs+1&&d->status==FINISH&&d->engine_us==1710);
     /* Inputs cleaned (4 planes a picture), the output flushed before the run and again after it. */
     assert(cleaned-c==(j->method==SS_DEINTERLACE_MOTION?8u:4u)&&flushed-f==4u);
@@ -385,7 +402,7 @@ static void run_ok(const struct ss_deinterlace_job *j,struct ss_deinterlace_done
 
 int main(void)
 {
-    assert(os_deinterlace_start()==1&&registered);
+    assert(os_deinterlace_start()==1&&registered&&owner.bound_us>=OS_OWNER_POWER_US+4u*OS_OWNER_LEASE_US);
     uint8_t *in=take(0x400000,SS_ACCESS_READ|SS_ACCESS_WRITE),*out=take(0x200000,SS_ACCESS_READ|SS_ACCESS_WRITE);
     uint8_t *ro=take(0x200000,SS_ACCESS_READ);
     struct ss_deinterlace_done d;
@@ -398,7 +415,7 @@ int main(void)
     /* A registry client that is not a DE_SYS user holds DE_SYS: the open is refused before any CCU write, with its
      * parents returned and no use counted. */
     foreign=1;
-    assert(ss_deinterlace_open()==-1&&traced==0&&di.fault==F_CLOCK&&!parents_held&&!users&&!di.de_sys);
+    assert(ss_deinterlace_open()==-1&&traced==0&&di.fault==F_CLOCK&&!parents_held&&!users&&!di.de_sys&&started&&!readied&&!faults);
     foreign=0;di.fault=0;
     /* The open from boot's state (the DE, the DI and the G2D left running, DE_SYS released): the first use closes
      * every block's module and bus gates (the DI's module gate is 1) and asserts the shared reset (8), before domain 1
@@ -527,7 +544,7 @@ int main(void)
      * close resets the block before it detaches the master. */
     engine_hangs=1;reset_clears_busy=0;
     j=job(SS_DEINTERLACE_WEAVE,640,480,frame1,NULL,out);
-    assert(ss_deinterlace_run(&j,&d)==-1&&di.faulted&&nspans>2);
+    assert(ss_deinterlace_run(&j,&d)==-1&&di.faulted&&nspans>2&&faults==1);
     engine_hangs=0;
     assert(ss_deinterlace_run(&j,&d)==-1);
     traced=0;
@@ -538,6 +555,9 @@ int main(void)
     assert(!parents_held&&!de_sys_leased&&!users&&!gic_enabled&&!attached_model&&!nspans&&!nranges&&!flag_memory&&di_bgr==0&&!(di_clk&CLK_GATE));
     assert(ss_deinterlace_close()==1);
     reset_clears_busy=1;
+    /* The fault was reported once, and its service offers no device; the rest runs as after a restart. */
+    assert(faults==1&&ss_deinterlace_open()==-1);
+    faults=0;
 
     /* DE_SYS shared with another user (the display or the G2D, played here through the same helper): opened first by
      * the other, the DI's open releases nothing new and its close leaves the shared reset released and the lease held;

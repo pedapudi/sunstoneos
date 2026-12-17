@@ -81,6 +81,9 @@ int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const voi
 int os_service_started(enum os_service s){return s==OS_SERVICE_VIDEO_ENCODE;}
 /* The model's faults are the stop's to report (the stop's close): no record or containment outside one (os_quiesce_fault_at). */
 int os_quiesce_stopping(const struct os_quiesce *q){(void)q;return 1;}
+int os_quiesce_recorded(const struct os_quiesce *q){(void)q;return 0;}
+void os_quiesce_contained(struct os_quiesce *q){(void)q;}
+int sunstone_deadline_register(void);
 int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
 {(void)order;return os_quiesce_fault(q,site,value,caller);}
 void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}
@@ -88,6 +91,8 @@ int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context){
     while(!ready(context)){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 1;}
+int os_application_wait_overdue(int (*ready)(void *),void *context){
+    while(!ready(context))vTaskDelay(1);return 1;}
 /* The device owner (apps/os/device-owner.c): its call queue, its waits, its clock lease, its GIC steps and its domain's leases are
  * the real ones, which checks/video-encode-service.py cuts out of the source. */
 #include "owner.inc"

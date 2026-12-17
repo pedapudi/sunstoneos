@@ -131,7 +131,12 @@
 
 enum fault { F_NONE, F_PARENT, F_CLOCK, F_SERDES, F_PINS, F_RESET, F_PHY, F_ROOT, F_ATU, F_READY, F_CLOSE, F_BAR, F_GIC,
     F_BUSY, F_RAIL };
-struct os_owner os_pcie_owner;
+/* The longest call of the port itself is the open (device-owner.h bound_us): the leases of the rail, the clock and the pins
+ * and the stop that returns them, the register-lock updates of the SERDES, the PHY's lock, the 100 ms of slot power and the
+ * 100 ms of PERST# hold, the link's training wait and the device's readiness wait (1 s each), the first configuration wait
+ * and the iATU. The NVMe calls on the same owner add their own times (apps/os/nvme.c). */
+#define PCIE_BOUND_US (6u*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US+PLL_LOCK_BOUND_US+2u*PERST_HOLD_US+2u*READY_US+CONFIG_WAIT_US+ATU_BOUND_US)
+struct os_owner os_pcie_owner={.bound_us=PCIE_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(pcie, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
@@ -242,6 +247,8 @@ static int stop(void)
     if(!os_owner_pins_release(&port.perst)){note(F_CLOSE,1);ok=0;}
     if(!os_owner_clock_release(&port.clock)){note(F_CLOSE,2);ok=0;}
     if(!os_owner_rail_release(&port.rail)){note(F_CLOSE,3);ok=0;}
+    /* The port may still be powered, in reset or holding a lease: this device is unavailable (os_owner_fault). */
+    if(!ok)os_owner_fault(&os_pcie_owner,port.info.fault,port.info.fault_detail);
     return ok;
 }
 
@@ -471,7 +478,6 @@ static int dispatch(unsigned call,void *arg)
 static void pcie_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&os_pcie_owner,dispatch,close_op(NULL));
 }
 int os_pcie_task_privileged(void (*entry)(void *),void *context){return !context&&entry==pcie_task;}
@@ -489,12 +495,9 @@ int os_pcie_start(void)
     return os_pcie_owner.task!=NULL;
 }
 
-void os_pcie_service(void)
-{if(!os_service_started(OS_SERVICE_PCIE)){(void)os_service_open(OS_SERVICE_PCIE);os_service_ready(OS_SERVICE_PCIE);}}
 int ss_pcie_open(void)
 {
-    os_pcie_service();
-    return os_owner_call(&os_pcie_owner,CALL_OPEN,NULL);
+    return os_owner_open(&os_pcie_owner,CALL_OPEN,NULL);
 }
 int ss_pcie_info(struct ss_pcie_info *info)
 {
@@ -510,5 +513,7 @@ int ss_pcie_config_read(unsigned function,unsigned offset,uint32_t *value)
 }
 int ss_pcie_close(void)
 {
-    return os_owner_call(&os_pcie_owner,CALL_CLOSE,NULL);
+    /* The close shuts a drive down first: the queue deletions and the shutdown, which the stop's bound (set at the drive's
+     * open, apps/os/nvme.c) counts. */
+    return os_owner_call_for(&os_pcie_owner,CALL_CLOSE,NULL,os_pcie_owner.quiesce.bound_us);
 }

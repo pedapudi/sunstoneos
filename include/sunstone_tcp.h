@@ -28,7 +28,7 @@ int ss_tcp_accept(struct ss_tcp *listener, struct ss_tcp **connection);
  * and closes the connection. NULL: an argument is 0, no memory, or the radio has failed. */
 struct ss_tcp *ss_tcp_connect(uint32_t address, uint16_t port, uint32_t buffer_bytes);
 /* The IPv4 address, as ss_tcp_connect takes it, that the network's DNS server has for name. It waits for the answer, at
- * most timeout_us, and leaves this task notified. 0: no such name, no answer in time, no network, or a name that is empty
+ * most timeout_us, in an OS wait that touches no notification of the calling task. 0: no such name, no answer in time, no network, or a name that is empty
  * or longer than 253 bytes. */
 uint32_t ss_net_lookup(const char *name, uint64_t timeout_us);
 /* Received bytes, at most bytes of them: their count, 0 none yet, -1 the peer has sent its last byte or the connection
@@ -37,7 +37,7 @@ long ss_tcp_receive(struct ss_tcp *connection, void *data, size_t bytes);
 /* Queue bytes to send: how many the buffer took, 0 none yet, -1 the connection failed. */
 long ss_tcp_send(struct ss_tcp *connection, const void *data, size_t bytes);
 /* The last use of a connection, after which the pointer is invalid. Queued bytes are still sent, then the end of the
- * stream. It waits for the network task to take the connection back, and leaves this task notified. */
+ * stream. It waits for the network task to take the connection back, in an OS wait that touches no notification of the calling task. */
 void ss_tcp_close(struct ss_tcp *connection);
 #ifdef __cplusplus
 }

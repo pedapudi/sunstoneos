@@ -12,6 +12,9 @@
 #include "sunstone_crumb.h"
 #include "board.h"
 #include "app_large.h"
+#include "application.h"
+#include "sunstone_deadline.h"
+#include <stdatomic.h>
 #include <string.h>
 /* The CPU's own instructions of the adapter: on the board they are the real ones; a host build of the open path (the check
  * checks/os-npu-service.py) has no CPU to configure, so they do nothing there. */
@@ -151,19 +154,34 @@ static void pll_completion(void)
     w->first_site=__atomic_load_n(&pll_watch.first_site,__ATOMIC_ACQUIRE);w->first_word=__atomic_load_n(&pll_watch.first_word,__ATOMIC_RELAXED);
 }
 #endif
+/* The producer is an application task: its wake-ups here are the OS's (index 2 through os_wake, include/sunstone_notify.h),
+ * never its own notification, index 0. `signals` counts the events given and `taken` those the producer's wait has seen,
+ * so an event between the producer's test of the fence and its wait is kept. */
+static atomic_uint signals,taken;
 static void notify(void *unused,uintptr_t producer,int isr)
 {
     (void)unused;if(!producer||in_svc)return;
 #ifdef SUNSTONE_NPU_WAKE_TIMING
     if(isr)ring.wake.irq=npu_irq_entry_counter;
 #endif
+    atomic_fetch_add_explicit(&signals,1,memory_order_release);
     /* The SVC's producer is already running and observes failure on return.
      * No task-level notification/critical section may unmask this exception. */
-    if(isr)vTaskNotifyGiveFromISR((TaskHandle_t)producer,irq_woken);
-    else xTaskNotifyGive((TaskHandle_t)producer);
+    if(isr)os_application_wake_task_from_isr((TaskHandle_t)producer,(long *)irq_woken);
+    else os_application_wake_task((TaskHandle_t)producer);
 }
+static int signalled(void *unused)
+{(void)unused;return atomic_load_explicit(&signals,memory_order_acquire)!=atomic_load_explicit(&taken,memory_order_relaxed);}
+/* Each job ends within its own submit timeout, at most 1 s (ss_npu_queue_submit), by its interrupt or by the timeout, so the
+ * next event comes within that time while any job is in flight; the producer's loop (ss_npu_queue_wait) asks again. The
+ * supervisor then sees the main task blocked for that long and its window, and not stalled. */
+#define NPU_JOB_TIMEOUT_MAX_US UINT64_C(1000000)
 static void wait_event(void *unused)
-{(void)unused;(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);}
+{
+    (void)unused;
+    (void)os_application_wait_ready(sunstone_deadline_now_us()+NPU_JOB_TIMEOUT_MAX_US,signalled,NULL);
+    atomic_store_explicit(&taken,atomic_load_explicit(&signals,memory_order_acquire),memory_order_relaxed);
+}
 static int mapped(struct npu_runtime_region r)
 {
     static const struct a733_mapping_rule wb={A733_MAPPING_WRITE,1,

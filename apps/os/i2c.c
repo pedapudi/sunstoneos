@@ -140,13 +140,14 @@ static void note(struct bus *b,unsigned step,uint32_t detail)
 #endif
     }
 }
-/* A step that left the bus's resources held or its state unknown: the bus is retained, as it is, and the stop reports it.
- * 0. The other buses go on. */
+/* A step that left the bus's resources held or its state unknown: the bus is retained, as it is, and this device is
+ * unavailable (os_owner_fault); a stop reports it too. 0. The other buses go on. */
 static int fail(struct bus *b,unsigned step,uint32_t detail)
 {
     note(b,step,detail);
     atomic_store_explicit(&b->live,0,memory_order_release);
     b->phase=FAULT;
+    os_owner_fault(&owner,b->fault,b->fault_detail);
     return 0;
 }
 
@@ -400,7 +401,7 @@ static int dispatch(unsigned call,void *arg)
 static void i2c_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1){board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0,SUNSTONE_CRUMB_HERE());for(;;)vTaskSuspend(NULL);}
+    os_owner_begin(&owner);
     for(;;){
         int stop;
         struct os_owner_call *const call=os_owner_next_until(&owner,next_deadline(),&stop);
@@ -416,6 +417,10 @@ static void i2c_task(void *unused)
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
 int os_i2c_start(void)
 {
+    /* The longest call is the open or the close (device-owner.h bound_us): the leases of the clock and the pins and their
+     * return, the register-lock updates, and the wait for an idle bus (BOUND_US), which a failed open waits for too. A
+     * transfer's own time is its timeout, which runs after the submit call has returned. */
+    owner.bound_us=6u*OS_OWNER_LEASE_US+4u*OS_OWNER_LOCK_US+2u*BOUND_US;
     if(!os_owner_register(&owner,OS_QUIESCE_I2C,OS_SERVICE_I2C))return 0;
     for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
         if(!(routed_mask&(1u<<n)))continue;
@@ -434,10 +439,8 @@ int ss_i2c_open(unsigned n,uint32_t rate_hz)
 {
     struct bus *b=routed(n);
     if(!b||!rate_hz||rate_hz>b->data->max_rate_hz)return -1;
-    /* The class's hardware is per bus: the first open marks the service started. */
-    if(!os_service_started(OS_SERVICE_I2C)){(void)os_service_open(OS_SERVICE_I2C);os_service_ready(OS_SERVICE_I2C);}
     struct call_args a={.bus=n,.rate_hz=rate_hz};
-    return os_owner_call(&owner,CALL_OPEN,&a);
+    return os_owner_open(&owner,CALL_OPEN,&a);
 }
 int ss_i2c_submit(unsigned n,const struct ss_i2c_message *m,uint32_t count,uint32_t timeout_us)
 {

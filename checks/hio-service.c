@@ -25,11 +25,10 @@ void os_hio_task(void *);
 void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)value;(void)caller;abort();}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
-static void vTaskSuspend(TaskHandle_t t){(void)t;abort();}
 static int hio_started;
-static int os_service_started(enum os_service s){(void)s;return hio_started;}
 static int os_service_open(enum os_service s){(void)s;hio_started=1;return 0;}
-static void os_service_ready(enum os_service s){(void)s;}
+static int readied;
+static void os_service_ready(enum os_service s){(void)s;readied=1;}
 static void os_application_wake_task_from_isr(TaskHandle_t t,long *w)
 {(void)t;*w=0;}
 static int os_application_wait_ready(uint64_t t,int (*p)(void *),void *c){(void)t;(void)p;(void)c;return 1;}
@@ -55,6 +54,23 @@ int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_servi
 {assert(o==&owner&&who==OS_QUIESCE_HIO&&service==OS_SERVICE_HIO);return 1;}
 /* The owner's calls run in line; the queue itself is apps/os/device-owner.c (checks/device-owner.c). */
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner);return dispatch(op,arg);}
+/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
+ * reported a fault refuses every open, and is ready only after an open that succeeded. */
+static unsigned faults,fault_step;
+int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_HIO)>=0;}
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
+{
+    if(!os_owner_start(o))return -1;
+    const int r=os_owner_call_for(o,op,arg,extra);
+    if(r==1)os_service_ready(OS_SERVICE_HIO);
+    return r;
+}
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
+void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
+void os_owner_begin(struct os_owner *o){(void)o;}
 struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
 void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
@@ -108,13 +124,14 @@ int os_owner_clock_release(struct a733_clock_token *token){(void)token;abort();}
 int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value){(void)a;(void)mask;(void)value;abort();}
 /* Another task is inside the pin manager for this many calls. */
 static unsigned busy_pins, leases;
+static int release_error;
 static enum a733_pins_result manager(void){if(busy_pins){--busy_pins;return A733_PINS_BUSY;}return A733_PINS_OK;}
 enum a733_pins_result a733_pins_acquire_banked(struct a733_pins *pins,uint64_t owner,
     const struct a733_pin_request_banked *r,size_t n,struct a733_pin_lease_banked *lease,uint64_t t)
 {(void)pins;(void)owner;(void)r;(void)n;(void)lease;(void)t;const enum a733_pins_result m=manager();leases+=m==A733_PINS_OK;return m;}
 enum a733_pins_result a733_pins_release_banked(struct a733_pins *pins,
     struct a733_pin_lease_banked *lease,unsigned off,uint64_t t)
-{(void)pins;(void)lease;(void)off;(void)t;const enum a733_pins_result m=manager();leases-=m==A733_PINS_OK;return m;}
+{(void)pins;(void)lease;(void)off;(void)t;if(release_error)return A733_PINS_RECOVERY;const enum a733_pins_result m=manager();leases-=m==A733_PINS_OK;return m;}
 enum a733_pins_result a733_pins_irq_enable(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
     unsigned bank,uint32_t mask,unsigned enable,uint64_t t)
 {(void)pins;(void)lease;(void)bank;(void)mask;(void)enable;(void)t;return manager();}
@@ -158,7 +175,7 @@ int main(void)
     {size_t fan;assert(slot_of(SS_PWM_FAN,&fan)&&fan==8&&!slot_of(9,&fan));}
     /* A pin that another class also routes (D3 here) is still a header pin: the first open leases it. */
     assert(slots[3].pin==&header_pins[3]&&slots[9].pin==&header_pins[9]&&(pins.authorized[A733_PIN_D]&0x3ffu)==0x3ffu);
-    assert(os_hio_start()&&owner.task==&owner_tcb);
+    assert(os_hio_start()&&owner.task==&owner_tcb&&owner.bound_us>=4u*OS_OWNER_LEASE_US);
 
     /* A full-duty period whose tick count is a multiple of 65536: the active time must fit its 16-bit field, where 65536
      * would read as 0, always off. */
@@ -171,25 +188,50 @@ int main(void)
         assert(error<=(int64_t)(k+1u)*21&&error>=-(int64_t)(k+1u)*21);
     }
     struct ss_gpio_config cfg={.mode=SS_GPIO_EDGE,.edge=SS_GPIO_BOTH,.events=65537};
+    /* An open that fails does not make the service ready. */
+    available_bytes=0;
+    assert(ss_gpio_open(10,&cfg)==-1&&hio_started&&!readied);
     available_bytes=(uint64_t)cfg.events*sizeof(struct ss_gpio_event);
+    assert(ss_gpio_open(10,&cfg)==1&&edge_bytes==available_bytes&&readied);
+    assert(ss_gpio_close(10)==1);
+    /* The events are a ring the application takes from. Four places: the first four edges are recorded and the next two
+     * are lost, because the application has taken none. */
+    cfg.events=4;available_bytes=4*sizeof(struct ss_gpio_event);
     assert(ss_gpio_open(10,&cfg)==1&&edge_bytes==available_bytes);
-    atomic_store(&slots[9].event_count,cfg.events-1);
-    pending=BIT(9);
-    os_hio_irq();
     struct ss_gpio_event event;
-    assert(ss_gpio_event(10,cfg.events-1,&event)==1&&event.sequence==cfg.events-1);
-    pending=BIT(9);
-    os_hio_irq();
     uint32_t lost;
-    assert(ss_gpio_lost(10,&lost)==1&&lost==1);
-    pending=BIT(9);
-    os_hio_irq();
+    for(unsigned i=0;i<6;++i){pending=BIT(9);os_hio_irq();}
     assert(ss_gpio_lost(10,&lost)==1&&lost==2);
+    assert(ss_gpio_event(10,4,&event)==0);
+    /* Taking events 0 and 1 gives their places back: the next two edges are recorded, and none is lost. */
+    assert(ss_gpio_event(10,0,&event)==1&&event.sequence==0&&ss_gpio_event(10,1,&event)==1&&event.sequence==1);
+    assert(ss_gpio_event(10,1,&event)==-1);   /* taken */
+    for(unsigned i=0;i<2;++i){pending=BIT(9);os_hio_irq();}
+    assert(ss_gpio_lost(10,&lost)==1&&lost==2);
+    for(unsigned i=2;i<6;++i)assert(ss_gpio_event(10,i,&event)==1&&event.sequence==i);
+    assert(ss_gpio_event(10,6,&event)==0);
+    /* Capture goes on for as long as the application takes: 100000 edges in bursts of three, none lost. */
+    for(uint32_t i=6;i<100006;i+=3){
+        for(unsigned k=0;k<3;++k){pending=BIT(9);os_hio_irq();}
+        for(unsigned k=0;k<3;++k)assert(ss_gpio_event(10,i+k,&event)==1&&event.sequence==i+k);
+    }
+    assert(ss_gpio_lost(10,&lost)==1&&lost==2);
+    /* A burst longer than the ring loses its tail; the event numbers go on from the last recorded one. */
+    for(unsigned i=0;i<6;++i){pending=BIT(9);os_hio_irq();}
+    assert(ss_gpio_lost(10,&lost)==1&&lost==4);
+    assert(ss_gpio_event(10,100008,&event)==1&&event.sequence==100008);
+    assert(ss_gpio_event(10,100010,&event)==1&&ss_gpio_event(10,100012,&event)==0);
+    /* The numbers wrap at 2^32 with the sequence field. */
+    atomic_store(&slots[9].event_count,UINT64_C(0xfffffffe));atomic_store(&slots[9].event_taken,UINT64_C(0xfffffffe));
+    for(unsigned i=0;i<4;++i){pending=BIT(9);os_hio_irq();}
+    assert(ss_gpio_event(10,0xfffffffe,&event)==1&&event.sequence==0xfffffffe);
+    assert(ss_gpio_event(10,0xffffffff,&event)==1&&ss_gpio_event(10,0,&event)==1&&event.sequence==0&&ss_gpio_event(10,1,&event)==1);
+    assert(ss_gpio_event(10,2,&event)==0&&ss_gpio_event(10,0xfffffffe,&event)==-1);
 
     struct ss_gpio_edge edges[2];
     uint32_t taken;
     ticks=0;gpio_rise=21*1000*TICKS_PER_US;
-    assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==2&&edges[1].level==1);
+    assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==2&&edges[1].level==1&&last_extra==30000);
     assert(edges[1].ticks>=gpio_rise);
     /* The caller's own duration bounds the watch: 20 ms ends before the rise at 21 ms. */
     ticks=0;
@@ -216,12 +258,21 @@ int main(void)
     ticks=0;fall_at=500000;rise_at=600000;
     struct ss_pwm_capture result;
     assert(ss_pwm_capture(1,&result,700000)==1&&result.status==0&&result.low_lock==3125&&!result.cier);
+    /* A capture waits for a falling and then a rising edge, each for the ticks it gave. */
+    assert(last_extra==2u*700000u/24u);
     slots[0].prescale=1;
     ticks=0;
     assert(ss_pwm_capture(1,&result,700000)==1&&result.status==2&&!result.cier&&ticks<rise_at);
     /* A capture whose own bound ends before the fall. */
     ticks=0;
     assert(ss_pwm_capture(1,&result,20000)==1&&result.status==1&&!result.cier&&ticks<fall_at);
+    /* A pin that cannot be given back is this device's fault: reported once, and the service then offers no pin. */
+    const struct ss_gpio_config input={.mode=SS_GPIO_INPUT};
+    assert(!faults&&ss_gpio_open(5,&input)==1);
+    release_error=1;
+    assert(ss_gpio_close(5)==-1&&faults==1&&fault_step==slots[4].fault);
+    release_error=0;
+    assert(ss_gpio_open(6,&input)==-1);
     assert(munmap(slots,header_bytes)==0);
     puts("Header I/O: ten declared pins, 65,537 GPIO events, read-only application view, long watch and PWM capture, duration and timer limits, full-duty PWM periods passed");
     return 0;

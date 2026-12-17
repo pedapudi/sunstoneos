@@ -27,7 +27,7 @@ def main():
     source=(ROOT/'apps/os/application.c').read_text()
     names=('os_notify_waiter','os_wake','os_wait_begin','os_wait_end',
            'application_wait_event','call_unless','application_wait_until_unless','application_wait_for',
-           'time_generation_changed','os_time_changed','ss_time_wait')
+           'time_generation_changed','os_time_changed','ss_time_wait','os_application_wait_overdue')
     waiters = source[source.index('struct os_waiter {'):source.index('static atomic_uint main_wake_pending;')]
     # The far deadline of a wait without one of its own (apps/os/os.h).
     far=next(l for l in (ROOT/'include/sunstone_deadline.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
@@ -36,7 +36,7 @@ def main():
     (args.output/'application-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-application.c','runtime/deadline.c'],
                         'application-events',includes=[args.output],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
-    for case in ([],['race'],['time'],['past']):
+    for case in ([],['race'],['time'],['past'],['overdue']):
         result=subprocess.run([str(exe),*case],text=True,capture_output=True,env=environment(),timeout=30)
         (args.output/((case[0] if case else 'idle')+'.log')).write_text(result.stdout+result.stderr)
         assert result.returncode==0,result.stderr
@@ -52,7 +52,7 @@ def main():
     (args.output/'mutant.log').write_text(result.stdout+result.stderr)
     assert result.returncode!=0,'tick-wake mutation passes'
     (args.output/'application-events.inc').write_text(production)
-    (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'cases':4,
+    (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'cases':5,
         'idle_poll_wakes_per_second_before':1000,'idle_poll_wakes_per_second_after':0,
         'scope':'Real application wait functions and deadline runtime; modeled producer and board liveness.',
         'mutation_rejected':True},indent=2)+'\n')

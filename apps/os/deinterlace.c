@@ -76,7 +76,10 @@
 
 enum fault { F_NONE, F_DOMAIN, F_CLOCK, F_SOURCE, F_RESET, F_GIC, F_MEMORY, F_MAP, F_BUSY, F_TIMEOUT, F_FINISH,
              F_IOMMU, F_UNMAP, F_CLOSE };
-static struct os_owner owner;
+/* The longest fixed call is the open (device-owner.h bound_us): the power domain, the leases of the parents and DE_SYS and
+ * their return, and the register-lock updates of the clock and reset words. A run adds the engine's time (run_bound_us). */
+#define DEINTERLACE_BOUND_US (OS_OWNER_POWER_US+4u*OS_OWNER_LEASE_US+10u*OS_OWNER_LOCK_US)
+static struct os_owner owner={.bound_us=DEINTERLACE_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(deinterlace, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
@@ -100,6 +103,9 @@ static struct {
 } di;
 
 static void note(unsigned step,uint32_t detail){if(!di.fault){di.fault=step;di.fault_detail=detail;}}
+/* The engine may still run, or its planes stay mapped: the open is refused until a close settles it, and this device is
+ * unavailable (os_owner_fault). */
+static void faulted(void){di.faulted=1;os_owner_fault(&owner,di.fault,di.fault_detail);}
 
 /* INTID 84: acknowledge the finish (write one to clear, as di_dev_query_state_with_clear) and wake the owner if a run
  * is armed. A finish with no run armed (one the owner's timeout gave up on) is only counted. */
@@ -165,9 +171,8 @@ static int open_op(void *unused)
     di.open=1;
     return 1;
 }
-static int close_op(void *unused)
+static int release(void)
 {
-    (void)unused;
     int ok=1;
     if(di.clocked){
         os_owner_wr(DI_INT,0);
@@ -193,6 +198,14 @@ static int close_op(void *unused)
     if(!os_owner_clock_release(&di.clock)){note(F_CLOSE,1);ok=0;}
     di.open=0;di.faulted=0;
     return ok?1:-1;
+}
+/* A close that leaves a step undone leaves the engine as it is: this device is unavailable (os_owner_fault). */
+static int close_op(void *unused)
+{
+    (void)unused;
+    const int r=release();
+    if(r!=1)os_owner_fault(&owner,di.fault,di.fault_detail);
+    return r;
 }
 
 /* --- a run ------------------------------------------------------------------------------------------------------- */
@@ -395,14 +408,14 @@ static int run_op(void *p)
     const int mapped=map(motion);
     if(mapped!=1){
         note(F_MAP,os_iommu_owner()->fault_step);
-        if(mapped<0||!unmap())di.faulted=1;
+        if(mapped<0||!unmap())faulted();
         return -1;
     }
     if(!picture_cache(&j.picture,w,h)||(motion&&!picture_cache(&j.next,w,h))||
-       !output_cache(AARCH64_CACHE_CLEAN_INVALIDATE,&j)){note(F_MEMORY,0x10);if(!unmap())di.faulted=1;return -1;}
+       !output_cache(AARCH64_CACHE_CLEAN_INVALIDATE,&j)){note(F_MEMORY,0x10);if(!unmap())faulted();return -1;}
     /* The engine idle: no START pending and not busy; then a stale finish cleared before the program. */
     const uint32_t entry=os_owner_rd(DI_STATUS);
-    if((entry&BUSY)||os_owner_rd(DI_START)){note(F_BUSY,entry);di.faulted=1;return -1;}
+    if((entry&BUSY)||os_owner_rd(DI_START)){note(F_BUSY,entry);faulted();return -1;}
     os_owner_wr(DI_STATUS,FINISH);
     struct word words[WORDS];
     const unsigned n=program(words,&j);
@@ -425,7 +438,7 @@ static int run_op(void *p)
         done.engine_us=(uint32_t)(os_owner_now_us()-started);
         done.status=os_owner_rd(DI_STATUS);
         if(a->done)*a->done=done;
-        if((done.status&BUSY)||os_owner_rd(DI_START)||!unmap())di.faulted=1;
+        if((done.status&BUSY)||os_owner_rd(DI_START)||!unmap())faulted();
         return -1;
     }
     done.status=di.irq_status;
@@ -433,12 +446,12 @@ static int run_op(void *p)
     int ok=1;
     const uint32_t after=os_owner_rd(DI_STATUS);
     if((done.status&(FINISH|BUSY))!=FINISH||(after&BUSY)||os_owner_rd(DI_START)){
-        note(F_FINISH,done.status<<16|(after&0xffffu));di.faulted=1;ok=0;}
+        note(F_FINISH,done.status<<16|(after&0xffffu));faulted();ok=0;}
     struct a733_iommu_owner_fault fault;
-    if(ok&&os_iommu_scan(MASTER,&fault)!=1){note(F_IOMMU,fault.micro_status);di.faulted=1;ok=0;}
+    if(ok&&os_iommu_scan(MASTER,&fault)!=1){note(F_IOMMU,fault.micro_status);faulted();ok=0;}
     /* Lines the CPU may have fetched during the run are dropped before the application reads the output. */
     if(ok&&!output_cache(AARCH64_CACHE_CLEAN_INVALIDATE,&j)){note(F_MEMORY,0x11);ok=0;}
-    if(!di.faulted&&!unmap()){note(F_UNMAP,0);di.faulted=1;ok=0;}
+    if(!di.faulted&&!unmap()){note(F_UNMAP,0);faulted();ok=0;}
     if(ok&&motion)di.dir^=1u;
     done.finish_us=(uint32_t)(os_owner_now_us()-started)-done.engine_us;
     if(a->done)*a->done=done;
@@ -460,7 +473,6 @@ static int dispatch(unsigned call,void *arg)
 static void deinterlace_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&owner,dispatch,close_op(NULL));
 }
 int os_deinterlace_task_privileged(void (*entry)(void *),void *context){return !context&&entry==deinterlace_task;}
@@ -477,15 +489,13 @@ int os_deinterlace_start(void)
 
 int ss_deinterlace_open(void)
 {
-    if(!os_service_started(OS_SERVICE_DEINTERLACE)){
-        (void)os_service_open(OS_SERVICE_DEINTERLACE);os_service_ready(OS_SERVICE_DEINTERLACE);}
-    return os_owner_call(&owner,CALL_OPEN,NULL);
+    return os_owner_open(&owner,CALL_OPEN,NULL);
 }
 int ss_deinterlace_run(const struct ss_deinterlace_job *job,struct ss_deinterlace_done *done)
 {
     if(!job)return -1;
     struct run_args a={job,done};
-    return os_owner_call(&owner,CALL_RUN,&a);
+    return os_owner_call_for(&owner,CALL_RUN,&a,run_bound_us(job));
 }
 int ss_deinterlace_info(struct ss_deinterlace_info *info)
 {

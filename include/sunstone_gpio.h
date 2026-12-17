@@ -23,7 +23,7 @@ struct ss_gpio_config {
     uint32_t drive;     /* 0 to 3, the pad's drive strength code */
     uint32_t level;     /* the first output level, for SS_GPIO_OUTPUT */
     uint32_t edge;      /* enum ss_gpio_edge_kind, for SS_GPIO_EDGE */
-    uint32_t events;    /* edge events kept (ss_gpio_event), for SS_GPIO_EDGE */
+    uint32_t events;    /* edge events the ring holds (ss_gpio_event), for SS_GPIO_EDGE; at least 1 */
 };
 /* The pin, the function the config asks for, and for an edge pin the event store from the memory ledger (read-write for the
  * application). -1 if the header position is not offered, another class holds the pin, or its inherited state is not one the OS
@@ -42,9 +42,12 @@ struct ss_gpio_event {
     uint32_t level;
     uint32_t sequence;   /* the number of the event since open, from 0 */
 };
-/* Event number index (from 0) of the open edge pin: 1 filled, 0 no such event yet, -1 not open or not an edge pin. */
+/* Take event number index (from 0, in the order the edges came) from the ring of the open edge pin: 1 filled, 0 no such event yet,
+ * -1 not open, not an edge pin, or that event was already taken. Taking an event gives its place, and the place of every
+ * event before it, back to the ring, so edges are recorded for as long as the application takes them; read the events in order
+ * (index, index + 1, ...). An application that skips ahead discards the events it skipped. */
 int ss_gpio_event(unsigned header, uint32_t index, struct ss_gpio_event *event);
-/* Edges lost because the event store was full, and the last pending flag the handler found already set when it read it. */
+/* Edges lost since open because the ring already held `events` edges that the application had not taken. */
 int ss_gpio_lost(unsigned header, uint32_t *lost);
 /* A pad watch samples the initial level and each change in the caller's array of count entries. The owner stops when the array
  * fills, window_us elapses, or the service shuts down. *taken receives the number stored.
