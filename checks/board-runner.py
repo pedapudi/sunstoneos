@@ -1152,6 +1152,11 @@ def boot_once_cases(out):
     assert [e['phase'] for e in result['reclaimed']]==['deadline'] and result['reclaimed'][0]['fel_s'] is not None,result['reclaimed']
     assert boot['passed'] and boot['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,boot
     passed('boot-once-unbounded-run-stalls-recovers-and-is-reclaimed-at-the-deadline')
+    # @leave ends the run with the OS serving: nothing is sent to stop it, and no FEL contact follows.
+    result,model,owner,calls=usb0(commands=('info','@leave'),serving='boot')
+    assert calls==['info','refused','info'] and model.serving and 'reclaimed' not in result,(calls,result.get('reclaimed'))
+    assert result['outcome']=='left-running' and 'rom_returned' not in result and board.result_passed(result,decoded=False),result
+    passed('boot-once-leaves-the-card-serving')
     # A card that booted its slot without the host (a host power loss) serves when the run starts: the runner reclaims
     # it before taking the FEL device, then runs as usual.
     result,model,owner,calls=usb0(commands=('reboot usb',),serving='before')

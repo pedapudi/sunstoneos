@@ -48,7 +48,7 @@ DRAM_UNRESOLVED = 'DRAM ownership remains unresolved.'
 # runner has read the region back as zero. It holds the port, the region's address and size and the evidence path, never a
 # credential byte. A later run on the port zeroes the region first, and a credential run is refused if it cannot.
 CREDENTIAL_RESIDUE = Path('~/.cache/sunstoneos/board-queue/credential-residue').expanduser()
-OUTCOMES = ('returned', 'failure-return', 'watchdog-reset', 'no-return', 'refused-before-launch', 'upload-fault', 'host-error')
+OUTCOMES = ('returned', 'left-running', 'failure-return', 'watchdog-reset', 'no-return', 'refused-before-launch', 'upload-fault', 'host-error')
 crumbs = images.load('board_crumbs', ROOT/'tools/a733-crumbs.py')
 import board_state as state
 import board_usb_power as usb_power
@@ -1045,6 +1045,11 @@ class Live:
             self.fel.release()          # the card boots: no FEL work until the board is back, as while an uploaded image runs
         if usb0_run:
             self.usb0_commands(record, armed_at+terms['total_s'], usb0_run)
+            if record['usb0_run']['ended'] == LEFT_RUNNING:
+                # As after a power-up: the OS renews WDT0, a hang boots the card again, and the port's next run reclaims it.
+                record['passed'] = True
+                self.journal()
+                return
         self.wait(max(0, armed_at+terms['total_s']-self.now()), old)
         if self.fel:
             self.fel.acquire()
@@ -1086,7 +1091,8 @@ class Live:
         the steps go on with the OS device of the next boot, a new device node (rebooted_s). After `reboot usb` the board
         resets to FEL and the steps end there. After `halt` the OS keeps USB0 and the steps go on with the same device.
         The step @stall sends usb0-hold's stall request (apps/usb0-hold/main.c), so the image hangs; the steps go on with
-        the OS device of the boot after WDT0's reset (recovered_s), or end when FEL enumerates first."""
+        the OS device of the boot after WDT0's reset (recovered_s), or end when FEL enumerates first.
+        With the step @leave, last, the run ends once the others have passed, and the board keeps serving."""
         console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
         result = record['usb0_run'] = {'commands': list(commands), 'steps': []}
         started = self.now()
@@ -1114,7 +1120,8 @@ class Live:
             self.journal()
             return
         result['os_device_s'] = round(self.now()-started, 3)
-        steps = [('run', line) for line in commands] + [('refused', None), ('run', commands[0])]
+        lines = [line for line in commands if line != LEAVE_STEP]
+        steps = [('run', line) for line in lines] + [('refused', None)] + [('run', line) for line in lines[:1]]
         for kind, line in steps:
             step = {'kind': kind, 'command': line, 'at_s': round(self.now()-started, 3)}
             result['steps'].append(step)
@@ -1163,7 +1170,7 @@ class Live:
                     return
                 result.setdefault('rebooted_s', []).append(round(self.now()-started, 3))
                 self.journal()
-        result['ended'] = 'complete'
+        result['ended'] = LEFT_RUNNING if LEAVE_STEP in commands else 'complete'
         self.journal()
 
     def watch_expiry(self, armed_at, variant):
@@ -1888,6 +1895,8 @@ DAEMON_SOURCE, SUBMIT_SOURCE = 'daemon', 'submit'
 # --usb0-run's hang step and the request it sends (apps/usb0-hold/main.c USB0_HOLD_STALL).
 STALL_STEP, USB0_HOLD_STALL = '@stall', 0x10
 WIFI_STEP = '@wifi'
+# --usb0-run's last step that ends the run with the card's OS serving, for a board in use.
+LEAVE_STEP, LEFT_RUNNING = '@leave', 'left running'
 
 
 REARM_WINDOW_S = 5  # a reset counts as the 16 s interval when it appears within this many seconds after it
@@ -2234,6 +2243,9 @@ def run_image(args, backend=Live, guard=None):
                     timed('boot-once', lambda: churned(owner, 'boot-once', 2, lambda: owner.boot_once(
                         args.run_seconds, getattr(args, 'boot_once_measure', None), getattr(args, 'usb0_run', None) or ())))
                     boot = result['boot_once'] = owner.record['boot_once']
+                    if boot.get('usb0_run', {}).get('ended') == LEFT_RUNNING:
+                        result.update(outcome='left-running', dram_lost=True)
+                        return finish_result(result, evidence, started, stage, owner)
                     result.update(outcome='watchdog-reset', dram_lost=True, rom_returned=True, expected_reset=boot['passed'])
                     if not boot['passed']:
                         result['first_failure'] = {'site': 'boot-once', 'detail': 'The card boot did not end as expected: expected %s, observed %s.' % (
@@ -2420,7 +2432,7 @@ def finish_result(result, evidence, started, stage, owner=None):
 
 def result_passed(result, decoded=True):
     """A normal return or the exact admitted resident test ending."""
-    return (result.get('outcome') == 'returned' or
+    return (result.get('outcome') in ('returned', 'left-running') or
             (result.get('outcome') == 'watchdog-reset' and result.get('expected_reset') is True and
              result.get('dram_lost') is True and result.get('rom_returned') is True and
              not result.get('first_failure') and not result.get('quarantined'))) and \

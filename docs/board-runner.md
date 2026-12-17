@@ -987,6 +987,9 @@ replies and stops reporting, WDT0 resets the board, and the steps go on with
 the OS device of the next boot (`recovered_s`) or end when FEL appears first.
 The step `@wifi` saves the `--wifi` network on the board with the console's
 `setup` command, and only its exit status is recorded.
+The last step `@leave` ends the run with the outcome `left-running` once the
+others have passed. The card's OS keeps serving, as after a power-up, and the
+port's next run reclaims it.
 Outside a run, `tools/sunstone.py usb --port P run COMMAND` does the same
 under the port's board lock, so it refuses while a run holds the port.
 

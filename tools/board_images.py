@@ -309,6 +309,7 @@ def policy(info, args):
             '--boot-once-measure applies only to a --boot-once-slot run.')
     require(not getattr(args, 'usb0_run', None) or (getattr(args, 'boot_once_slot', None) and not getattr(args, 'boot_once_measure', None)),
             '--usb0-run applies only to a --boot-once-slot run that enters the image.')
+    require('@leave' not in (getattr(args, 'usb0_run', None) or ())[:-1], 'The step @leave ends the run, so it comes last.')
     # The radio stage limit shapes the radio profile; an image without the radio's result channel has none.
     require(not getattr(args, 'radio_stage_limit', 0) or 'os_radio_result_descriptor' in (info.get('symbols') or {}),
             '--radio-stage-limit applies only to an image with the radio result channel.')
