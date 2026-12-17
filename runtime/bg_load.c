@@ -10,6 +10,9 @@
  * may reference. Measurement code. */
 #include "FreeRTOS.h"
 #include "sunstone_task_capacity.h"
+#ifdef SUNSTONE_A733_OS
+#include "sunstone_task_stack.h"
+#endif
 #include "task.h"
 #include "a733_counter_time.h"
 #include "sunstone_deadline.h"
@@ -25,7 +28,9 @@
 
 static StaticTask_t task_state[TASKS];
 SS_LINKED_TASKS(background, task_state);
+#ifndef SUNSTONE_A733_OS
 static StackType_t task_stack[TASKS][512];
+#endif
 static TaskHandle_t task_handle[TASKS];
 static struct {
     uint64_t bursts[PHASES], busy_ticks[PHASES];
@@ -84,8 +89,17 @@ void vSunstoneBgStart(void)
     created = 1;
     phase = 1;
     const uint32_t bg_affinity = 0x3fu & ~a733_rt_effective_rt_mask();
-    for (unsigned i = 0; i < TASKS; ++i)
-        task_handle[i]=xTaskCreateStaticAffinitySet(load, "bg-load", 512, (void *)(uintptr_t)i, 1, task_stack[i], &task_state[i], bg_affinity);
+    for (unsigned i = 0; i < TASKS; ++i) {
+#ifdef SUNSTONE_A733_OS
+        const uint32_t words = 2048;
+        StackType_t *stack = os_guarded_task_stack(words);
+        if (!stack) continue;
+#else
+        const uint32_t words = 512;
+        StackType_t *stack = task_stack[i];
+#endif
+        task_handle[i]=xTaskCreateStaticAffinitySet(load, "bg-load", words, (void *)(uintptr_t)i, 1, stack, &task_state[i], bg_affinity);
+    }
 }
 void vSunstoneBgPhase(unsigned next) { phase = next; }
 void vSunstoneBgStop(void)

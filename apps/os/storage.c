@@ -625,7 +625,7 @@ int os_storage_start(void)
     if (!os_quiesce_register(&storage_quiesce)) return 0;
     /* The station takes its networks from the startup pass (wifi_networks). */
     (void)os_wifi_card_begin();
-    worker = os_guarded_task_create_affinity(storage_worker, "storage", 48u * 1024u / sizeof(StackType_t), NULL,
+    worker = os_guarded_task_create_affinity(storage_worker, "storage", 64u * 1024u / sizeof(StackType_t), NULL,
         tskIDLE_PRIORITY + 2, &tcb, a733_rt_effective_service_mask());
     return worker != NULL;
 }

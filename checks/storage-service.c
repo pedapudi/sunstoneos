@@ -156,7 +156,7 @@ void os_log_milestone(const char *event)
 
 void *os_guarded_task_stack(uint32_t words)
 {
-    static StackType_t stack[48u * 1024u / sizeof(StackType_t)];
+    static StackType_t stack[64u * 1024u / sizeof(StackType_t)];
     assert(words <= sizeof stack / sizeof *stack);
     return stack;
 }

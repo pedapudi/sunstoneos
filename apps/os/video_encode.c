@@ -1129,7 +1129,7 @@ int os_video_encode_start(void)
      * back to back from each command to its target or the 10,000 us bound. */
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
-    owner.task=os_guarded_task_create_affinity(os_video_encode_task,"os-video-encode",2048,
+    owner.task=os_guarded_task_create_affinity(os_video_encode_task,"os-video-encode",4096,
         NULL,VE_PRIORITY, &owner_tcb,a733_rt_driver_affinity(VE_CPU));
     return owner.task!=NULL;
 }

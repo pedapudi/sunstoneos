@@ -46,7 +46,7 @@ static void os_application_wake_task_from_isr(TaskHandle_t t,long *w){(void)t;*w
 static int os_application_wait_ready(uint64_t t,int (*p)(void *),void *c){(void)t;(void)p;(void)c;return 1;}
 #include "../apps/os/serial.c"
 
-static _Alignas(4096) StackType_t owner_stack[2048];
+static _Alignas(4096) StackType_t owner_stack[4096];
 static uint32_t reserved_words;
 void *os_guarded_task_stack(uint32_t words)
 {

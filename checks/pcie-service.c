@@ -33,7 +33,7 @@ static void os_service_ready(enum os_service s){(void)s;readied=1;}
 void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
 int sunstone_deadline_register(void){return 1;}
-void *os_guarded_task_stack(uint32_t words){(void)words;static StackType_t stack[2048];return stack;}
+void *os_guarded_task_stack(uint32_t words){(void)words;static StackType_t stack[4096];return stack;}
 TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
     void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task,UBaseType_t affinity)
 {

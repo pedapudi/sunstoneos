@@ -565,7 +565,7 @@ int os_serial_start(void)
         p->shared=p->data->parent==A733_UART_PARENT_APB_UART?A733_CLOCK_APB_UART:A733_CLOCK_APBS1;
         p->gic=(struct gicv3_spi){GICD,p->data->intid};
     }
-    owner.task=os_guarded_task_create_affinity(os_serial_task,"os-serial",2048,NULL,4, &owner_tcb,1);
+    owner.task=os_guarded_task_create_affinity(os_serial_task,"os-serial",4096,NULL,4, &owner_tcb,1);
     return owner.task!=NULL;
 }
 

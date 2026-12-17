@@ -232,7 +232,7 @@ int os_console_start(void)
     console.server = ssh_server_create_local(&console_environment, &config);
     console.conn = console.server ? ssh_local_open(console.server) : NULL;
     if (!console.conn) return 0;
-    console_task = os_guarded_task_create_affinity(task, "os-console", 16u * 1024u / sizeof(StackType_t), NULL,
+    console_task = os_guarded_task_create_affinity(task, "os-console", 32u * 1024u / sizeof(StackType_t), NULL,
         CONSOLE_PRIORITY, &console_tcb, a733_rt_effective_service_mask());
     return console_task != NULL;
 }

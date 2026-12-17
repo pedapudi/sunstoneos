@@ -27,6 +27,7 @@
 #include "qemu_os.h"
 #include "sunstone_deadline.h"
 #include "sunstone_task_capacity.h"
+#include "sunstone_task_stack.h"
 #include "a733_rt_partition.h"
 #include "cached.h"
 #include "sunstone_crumb.h"
@@ -347,7 +348,6 @@ static void monitor(void *unused)
 }
 static StaticTask_t monitor_task;
 SS_LINKED_TASKS(monitor, monitor_task);
-static StackType_t monitor_stack[2048];
 
 /* ---- Start -------------------------------------------------------------- */
 extern void a733_smp_diagnostic_start(void);
@@ -388,5 +388,7 @@ int __real_os_scheduler_tasks_prepare(void);
 int __wrap_os_scheduler_tasks_prepare(void)
 {
     if (!__real_os_scheduler_tasks_prepare()) return 0;
-    return xTaskCreateStaticAffinitySet(monitor, "board-monitor", 2048, NULL, 1, monitor_stack, &monitor_task, 1u << 1) != 0;
+    StackType_t *stack = os_guarded_task_stack(2048);
+    if (!stack) return 0;
+    return xTaskCreateStaticAffinitySet(monitor, "board-monitor", 2048, NULL, 1, stack, &monitor_task, 1u << 1) != 0;
 }

@@ -462,10 +462,10 @@ void a733_smp_diagnostic_start(void)
          A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
     if(!os_usb_quiesce_start||!os_usb_quiesce_start())platform_panic("USB stop registration",5);
     static const struct os_task_stack_bound functions[] OS_TASK_STACK_SECTION = {
-        OS_TASK_STACK_BOUND(pmic, 2048), OS_TASK_STACK_BOUND(board_usb0_task, 2048),
-        OS_TASK_STACK_BOUND(typec, 2048), OS_TASK_STACK_BOUND(power, 2048),
-        OS_TASK_STACK_BOUND(board_host_task, 2048), OS_TASK_STACK_BOUND(radio_owner, 2048),
-        OS_TASK_STACK_BOUND(radio_client, 2048), OS_TASK_STACK_BOUND(supervise, 2048),
+        OS_TASK_STACK_BOUND(pmic, 4096), OS_TASK_STACK_BOUND(board_usb0_task, 2048),
+        OS_TASK_STACK_BOUND(typec, 4096), OS_TASK_STACK_BOUND(power, 2048),
+        OS_TASK_STACK_BOUND(board_host_task, 8192), OS_TASK_STACK_BOUND(radio_owner, 8192),
+        OS_TASK_STACK_BOUND(radio_client, 2048), OS_TASK_STACK_BOUND(supervise, 4096),
     };
     const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
     for(unsigned i=0;i<8;++i){

@@ -578,11 +578,11 @@ int os_application_start(void)
 int os_large_prepare(void);
 const uint64_t *os_large_tag(void);
 const void *os_large_task_tag(void);
-/* Without a placement call, the main task uses the linked stack bound when
- * available, priority 2 alongside the storage tasks, and the application
- * affinity shared by tasks without an explicit placement. */
+/* Without a placement call, the main task uses a 64 KiB guarded stack,
+ * priority 2 alongside the storage tasks, and the application affinity
+ * shared by tasks without an explicit placement. */
 static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
-    2,0,A733_SMP_APPLICATION_MASK};
+    2,65536u,A733_SMP_APPLICATION_MASK};
 static uint32_t main_affinity;
 static StaticTask_t main_task_state;
 SS_LINKED_TASKS(application_main, main_task_state);
@@ -672,7 +672,7 @@ int os_application_prepare(void)
     uint32_t main_measured=os_main_app_stack_bytes;
     if(main_measured>stack_bytes[0])stack_bytes[0]=main_measured;
 #endif
-    if(!stack_bytes[0])stack_bytes[0]=configMINIMAL_STACK_SIZE*sizeof(StackType_t);
+    if(!stack_bytes[0])stack_bytes[0]=65536u;
     void *stacks[sizeof stack_bytes/sizeof stack_bytes[0]];
     unsigned stack_count=1;
     const struct ss_gpu_share *declarations;

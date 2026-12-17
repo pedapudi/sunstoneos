@@ -184,7 +184,7 @@ int os_adc_pins(struct a733_pin_handoff *pins){(void)pins;return 1;}
 int os_adc_start(void)
 {
     if(!os_owner_register(&owner,OS_QUIESCE_ADC,OS_SERVICE_ADC))return 0;
-    owner.task=os_guarded_task_create_affinity(adc_task,"os-adc",1024,NULL,4,&owner_tcb,1);
+    owner.task=os_guarded_task_create_affinity(adc_task,"os-adc",2048,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }
 

@@ -15,6 +15,9 @@
  * and the virtual timer are configured by the core that owns them. Core 0 keeps the task-deadline timer. */
 #include "FreeRTOS.h"
 #include "sunstone_task_capacity.h"
+#ifdef SUNSTONE_A733_OS
+#include "sunstone_task_stack.h"
+#endif
 #include "task.h"
 #ifdef SUNSTONE_CONTROL_TEST
 #define SUNSTONE_COUNTER_MODEL 1
@@ -383,8 +386,10 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
 static StaticTask_t consumer_task, path_task[CORES];
 SS_LINKED_TASKS(control_consumer, consumer_task);
 SS_LINKED_TASKS(control_paths, path_task);
+#ifndef SUNSTONE_A733_OS
 static StackType_t path_stack[CORES][512];
 static StackType_t consumer_stack[512];
+#endif
 static TaskHandle_t consumer_handle;
 static unsigned running;
 
@@ -440,7 +445,13 @@ unsigned ulSunstoneControlStartPathsMode(const unsigned *cores, const unsigned *
         __atomic_store_n(&consumer_parked, !!(mode & SS_CONTROL_HISTOGRAM_ONLY), __ATOMIC_RELEASE);
         __atomic_store_n(&running, 1u, __ATOMIC_RELEASE);
         if (!(mode & SS_CONTROL_HISTOGRAM_ONLY)) {
+#ifdef SUNSTONE_A733_OS
+            const uint32_t words = 2048;
+            StackType_t *stack = os_guarded_task_stack(words);
+            consumer_handle = stack ? xTaskCreateStaticAffinitySet(consumer, "control-sink", words, NULL, 2, stack, &consumer_task, 0x3e) : NULL;
+#else
             consumer_handle = xTaskCreateStaticAffinitySet(consumer, "control-sink", 512, NULL, 2, consumer_stack, &consumer_task, 0x3e);
+#endif
             if (!consumer_handle) { __atomic_store_n(&running, 0u, __ATOMIC_RELEASE); return 0; }
         }
     }
@@ -454,7 +465,13 @@ unsigned ulSunstoneControlStartPathsMode(const unsigned *cores, const unsigned *
         s->paths = paths[i] & 3u;
         s->control.period = s->task.period = frequency / rate_hz[i];
         if (s->paths & 2u) {
+#ifdef SUNSTONE_A733_OS
+            const uint32_t words = 2048;
+            StackType_t *stack = os_guarded_task_stack(words);
+            s->task_handle = stack ? xTaskCreateStaticAffinitySet(task_path, "control-task", words, s, 5, stack, &path_task[c], 1u << c) : NULL;
+#else
             s->task_handle = xTaskCreateStaticAffinitySet(task_path, "control-task", 512, s, 5, path_stack[c], &path_task[c], 1u << c);
+#endif
             if (!s->task_handle) { error(s, SS_CONTROL_ERROR_TASK_CREATE); continue; }
         }
         __atomic_store_n(&s->requested, 1u, __ATOMIC_RELEASE);

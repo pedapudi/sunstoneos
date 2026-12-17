@@ -27,7 +27,7 @@
 #ifndef SUNSTONE_TLBI_CORE
 #define SUNSTONE_TLBI_CORE 5
 #endif
-#define STACK_WORDS 512
+#define STACK_WORDS 2048
 
 /* What the task did, for a host check and for a debugger: wakes, invalidations, the core it ran on, and the most counter
  * ticks (24 MHz) one invalidation and its DSB took. */

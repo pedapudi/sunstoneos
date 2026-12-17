@@ -101,7 +101,7 @@ int gicv3_spi_mask(const struct gicv3_spi *g) { (void)g; return 1; }
 TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_t entry, const char *name, uint32_t words,
     void *arg, UBaseType_t priority, StackType_t *stack, StaticTask_t *task, UBaseType_t affinity)
 { (void)space; (void)entry; (void)name; (void)words; (void)arg; (void)priority; (void)stack; (void)affinity; return task; }
-static _Alignas(4096) StackType_t owner_stack[2048];
+static _Alignas(4096) StackType_t owner_stack[4096];
 void *os_guarded_task_stack(uint32_t words) { (void)words; return owner_stack; }
 
 int main(void)

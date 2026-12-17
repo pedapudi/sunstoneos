@@ -676,7 +676,7 @@ int os_display_start(void)
     if(!os_display_power_start((void *const *)&owner.task)||
        !os_owner_domain_register(&vo1_domain,&owner,10,DOMAIN_OWNER))return 0;
     if(!os_owner_register(&owner,OS_QUIESCE_DISPLAY,OS_SERVICE_DISPLAY))return 0;
-    owner.task=os_guarded_task_create_affinity(display_task,"os-display",2048,NULL,4,&owner_tcb,1);
+    owner.task=os_guarded_task_create_affinity(display_task,"os-display",4096,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }
 

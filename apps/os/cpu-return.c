@@ -121,7 +121,7 @@ int os_cpu_return_start(void)
     SS_STACK_TARGET(os_quiesce.step,pmic_quiesce_step);
     if(!os_quiesce_register(&pmic_quiesce))return 0;
     for(unsigned c=1;c<8;++c){
-        terminal_handle[c]=os_guarded_task_create_affinity(terminal,"os-cpu-return",1024,(void *)(uintptr_t)c,
+        terminal_handle[c]=os_guarded_task_create_affinity(terminal,"os-cpu-return",2048,(void *)(uintptr_t)c,
             configMAX_PRIORITIES-1,&terminal_state[c],(UBaseType_t)1<<c);
         if(!terminal_handle[c])return 0;
     }

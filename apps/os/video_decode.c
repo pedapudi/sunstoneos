@@ -726,7 +726,7 @@ int os_video_decode_start(void)
      * back from each command to its target or the 10,000 us bound. */
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
-    owner.task=os_guarded_task_create_affinity(os_video_decode_task,"os-video-decode",2048,
+    owner.task=os_guarded_task_create_affinity(os_video_decode_task,"os-video-decode",4096,
         NULL,VD_PRIORITY, &owner_tcb,a733_rt_driver_affinity(VD_CPU));
     return owner.task!=NULL;
 }
