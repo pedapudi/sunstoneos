@@ -487,6 +487,8 @@ static void card_config(void *mode)
             static const char label[] = "setup-fixture\n";
             assert(!os_storage_file_replace(SS_BOARD_NAME_PATH, temp, "initial\n", 8));
             assert(!os_storage_file_replace(SS_BOARD_NAME_PATH, temp, label, sizeof label - 1));
+            /* A name set while the OS runs is the one read next. */
+            assert(os_storage_board_name(line) == sizeof label - 1 && !memcmp(line, label, sizeof label - 1));
             struct ssh_fs_stat st;
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
             assert(os_storage_file_replace("/sunstone/ssh", temp, "unused", 6) < 0);

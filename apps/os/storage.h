@@ -22,7 +22,7 @@ int os_storage_settled(void);
 void *os_volume_memory(uint64_t *bytes);
 /* Run run(files, context) on the worker, between requests, with the private directories open to it. */
 int os_storage_exclusive(int (*run)(struct ssh_files *, void *), void *context);
-/* The board name file's bytes as the startup pass read them (0 without one). */
+/* The board name file's bytes as they are now (0 without one). */
 size_t os_storage_board_name(uint8_t line[SS_BOARD_NAME_READ_BYTES]);
 const struct ssh_file_ops *os_storage_file_queue(void);
 const struct ssh_fs *os_storage_file_system(void);

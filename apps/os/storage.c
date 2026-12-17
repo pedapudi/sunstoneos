@@ -92,8 +92,6 @@ static StaticTask_t tcb;
 SS_LINKED_TASKS(storage, tcb);
 static struct job *head, *tail, *handles;
 static bool admitting, retiring, clean, writable;
-static uint8_t name_line[SS_BOARD_NAME_READ_BYTES];
-static size_t name_bytes;
 
 static bool opens(enum ssh_file_op op) { return op == SSH_FILE_OPEN || op == SSH_FILE_OPENDIR; }
 static bool closes(enum ssh_file_op op) { return op == SSH_FILE_CLOSE || op == SSH_FILE_CLOSEDIR; }
@@ -526,7 +524,6 @@ static int mount_card(void)
     SS_STACK_TABLE(ssh_env.release, environment, release);
     ssh_files_init(&card.files, &card.fs, &environment);
     if ((rc = ssh_files_find_identity(&card.files)) < 0) return mount_failed(7, rc);
-    if (fwr_read(&card.volume, SS_BOARD_NAME_PATH, 0, name_line, sizeof name_line, &name_bytes) != FWR_OK) name_bytes = 0;
     return 1;
 }
 
@@ -701,9 +698,13 @@ int os_storage_exclusive(int (*run)(struct ssh_files *, void *), void *context)
 
 size_t os_storage_board_name(uint8_t line[SS_BOARD_NAME_READ_BYTES])
 {
-    if (wait_started() != MOUNTED) return 0;
-    memcpy(line, name_line, name_bytes);
-    return name_bytes;
+    const long fd = os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_OPEN, .path = SS_BOARD_NAME_PATH,
+        .flags = SSH_FS_READ});
+    if (fd < 0) return 0;
+    const long got = os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_READ, .fd = (int)fd,
+        .data = line, .bytes = SS_BOARD_NAME_READ_BYTES});
+    (void)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
+    return got < 0 ? 0 : (size_t)got;
 }
 
 int os_storage_file_replace(const char *path, const char *temp, const void *data, size_t bytes)

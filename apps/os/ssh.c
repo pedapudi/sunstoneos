@@ -789,7 +789,10 @@ static uint64_t restart_progress(struct conn *k,size_t waiting,bool ended)
 
 static void discover_ssh(void)
 {
-    if (!ssh.name[0]) {
+    /* Read now, when the network has started: a name set over the cable before that is announced at once. */
+    uint8_t line[SS_BOARD_NAME_READ_BYTES];
+    const size_t n = ssh.request.files ? os_storage_board_name(line) : 0;
+    if (!n || !os_board_name_parse(ssh.name, line, n)) {
         const struct board_radio_chip_id *id = board_radio_chip_id();
         if (!id) return;
         os_board_name_default(ssh.name, id->words);
@@ -910,11 +913,7 @@ static void task(void *unused)
     /* The storage service mounted the card when the OS started; SSH uses the volume and does not own it. Without a
      * volume the service serves no files, unless its identity lives on the card. */
     const int storage=ssh.answer&&ssh.request.files?os_storage_mounted():0;
-    if(storage>0){
-        uint8_t line[SS_BOARD_NAME_READ_BYTES];
-        const size_t n=os_storage_board_name(line);
-        if(n)(void)os_board_name_parse(ssh.name,line,n);
-    }else ssh.request.files=0;
+    if(storage<=0)ssh.request.files=0;
     if(ssh.answer==1&&ssh.request.card_identity){
         if(storage<=0)ssh.answer=storage<0?storage:-ENODEV;
         else if(!start_generator())ssh.answer=0;
