@@ -171,15 +171,20 @@ static void inquiry_checks(void)
     assert(bt_classic_inquiry_pump(&inquiry) == 1 && command == 0x0401);
     assert(inquiry_record(&inquiry, (const uint8_t[]){0x0f, 4, 0, 1, 1, 4}, 6) == 1);
 
-    uint8_t extended[257] = {0x2f, 255, 1, 1, 2, 3, 4, 5, 6, 1, 0, 0, 0, 0, 0x34, 0x12};
+    uint8_t extended[257] = {0x2f, 255, 1, 1, 2, 3, 4, 5, 6, 1, 0, 0, 0, 0, 0x34, 0x12, (uint8_t)-70};
     extended[17] = 17;
     extended[18] = 0x07; /* Complete List of 128-bit Service Class UUIDs. */
     memcpy(extended + 19, uuid, sizeof(uuid));
     assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1);
-    assert(inquiry.matches == 1 && inquiry.peer.page_scan_mode == 1 && inquiry.peer.clock_offset == 0x9234);
-    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && inquiry.matches == 1);
-    extended[3] ^= 1;
-    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && inquiry.matches == 2);
+    assert(inquiry.matched && inquiry.peer.page_scan_mode == 1 && inquiry.peer.clock_offset == 0x9234);
+    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && inquiry.matched);
+    /* Several devices answer: the strongest signal is the peer, whatever the order. */
+    extended[3] = 9; extended[16] = (uint8_t)-71;
+    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && inquiry.peer.address[0] == 1);
+    extended[3] = 7; extended[16] = (uint8_t)-40;
+    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && inquiry.matched && inquiry.peer.address[0] == 7);
+    extended[3] = 9; extended[16] = (uint8_t)-41;
+    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && inquiry.peer.address[0] == 7);
 
     /* A headset lists Hands-Free (0x111e) after its other 16-bit services; the request names its 128-bit form. */
     static const uint8_t hands_free[16] = {0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0x1e, 0x11, 0, 0};
@@ -187,14 +192,14 @@ static void inquiry_checks(void)
     memcpy(headset.uuid, hands_free, sizeof(hands_free));
     uint8_t report[257] = {0x2f, 255, 1, 1, 2, 3, 4, 5, 6, 1, 0, 0, 0, 0, 0x34, 0x12};
     memcpy(report + 17, (const uint8_t[]){3, 0x09, 'h', 's', 5, 0x03, 0x0b, 0x11, 0x0e, 0x11}, 10);
-    assert(inquiry_record(&headset, report, sizeof(report)) == 1 && !headset.matches && headset.uuid_reports == 1);
+    assert(inquiry_record(&headset, report, sizeof(report)) == 1 && !headset.matched && headset.uuid_reports == 1);
     memcpy(report + 25, (const uint8_t[]){0x1e, 0x11}, 2);
-    assert(inquiry_record(&headset, report, sizeof(report)) == 1 && headset.matches == 1 && headset.uuid_reports == 2);
+    assert(inquiry_record(&headset, report, sizeof(report)) == 1 && headset.matched && headset.uuid_reports == 2);
     memcpy(report + 21, (const uint8_t[]){5, 0x05, 0x1e, 0x11, 0, 0}, 6);
-    assert(inquiry_record(&headset, report, sizeof(report)) == 1 && headset.matches == 1 && headset.uuid_reports == 3);
+    assert(inquiry_record(&headset, report, sizeof(report)) == 1 && headset.matched && headset.uuid_reports == 3);
     report[25] = 1; /* Another 32-bit service with the same low half. */
-    headset.matches = 0;
-    assert(inquiry_record(&headset, report, sizeof(report)) == 1 && !headset.matches);
+    headset.matched = 0;
+    assert(inquiry_record(&headset, report, sizeof(report)) == 1 && !headset.matched);
 
     bt_classic_inquiry_stop(&inquiry);
     assert(bt_classic_inquiry_pump(&inquiry) == 1 && command == 0x0402);

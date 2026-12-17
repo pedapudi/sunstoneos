@@ -1433,7 +1433,7 @@ static int inquiry_step(unsigned budget)
         classic.state = CLOSING;
         return 1;
     }
-    if (by || q->matches != 1) {
+    if (by || !q->matched) {
         const struct ss_classic_inquiry_trace trace = {q->reports, q->uuid_reports};
         if (enqueue(SS_CLASSIC_DISCONNECTED, SS_CLASSIC_INQUIRY_UNMATCHED, 0, &trace, sizeof(trace)) != 1) return 1;
         /* No peer is bound yet, so the application may ask again: the owner is as it was before the request. */

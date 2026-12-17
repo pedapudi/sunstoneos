@@ -203,9 +203,9 @@ int ss_classic_connect(const struct ss_classic_peer *, enum ss_classic_profile,
 
 /* Discover one peer by a service UUID in its 128-bit form and Bluetooth
  * advertising byte order. A peer that lists the service in its 16- or 32-bit
- * form, as headsets do, matches too. No or several matching peers end the
- * call with DISCONNECTED and SS_CLASSIC_INQUIRY_UNMATCHED, after which it may
- * be made again. periods gives the inquiry length in 1.28 s units. */
+ * form, as headsets do, matches too. Of several matching peers the one with
+ * the strongest signal is taken; none ends the call with DISCONNECTED and
+ * SS_CLASSIC_INQUIRY_UNMATCHED, after which it may be made again. periods gives the inquiry length in 1.28 s units. */
 int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
                                   const struct ss_classic_peer *policy,
                                   enum ss_classic_profile,

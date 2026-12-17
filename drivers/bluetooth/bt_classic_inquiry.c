@@ -54,12 +54,14 @@ static void match(struct bt_classic_inquiry *q, const uint8_t *p)
                 uint8_t uuid[UUID_BYTES];
                 expand(uuid, eir + start, width);
                 if (memcmp(q->uuid, uuid, sizeof(q->uuid))) continue;
-                if (q->matches && memcmp(q->peer.address, p + 3, sizeof(q->peer.address))) q->matches = 2;
-                if (!q->matches && p[9] <= 2) {
+                /* Of several, the strongest is the nearest to the board: the one the user holds. */
+                const int8_t rssi = (int8_t)p[16];
+                if (p[9] <= 2 && (!q->matched || rssi > q->rssi)) {
                     memcpy(q->peer.address, p + 3, sizeof(q->peer.address));
                     q->peer.page_scan_mode = p[9];
                     q->peer.clock_offset = (uint16_t)(p[14] | (unsigned)p[15] << 8) | 0x8000u;
-                    q->matches = 1;
+                    q->rssi = rssi;
+                    q->matched = 1;
                 }
                 return;
             }

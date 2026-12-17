@@ -23,8 +23,9 @@ profiles serve one peer until the radio restarts. The separate audio-headset ser
 
 Call `ss_classic_connect` from the application task with the selected peer,
 security level, profile and time budget. Call `ss_classic_connect_discovered`
-to select a unique responder whose Extended Inquiry Response lists a service
-UUID. The call takes the 128-bit form and also matches the 16- and 32-bit
+to select a responder whose Extended Inquiry Response lists a service
+UUID. When several do, the owner takes the one with the strongest signal, which is
+the device nearest the board. The call takes the 128-bit form and also matches the 16- and 32-bit
 entries that stand for it, such as a headset's Hands-Free 0x111E. The owner discards the other inquiry responses and keeps the selected
 identity in memory. Pass existing link keys to restore
 encryption. With `restore_only`, the SDK publishes profile events only after
