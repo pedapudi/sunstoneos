@@ -239,9 +239,9 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o-
 static int registered, domain_refused;
 int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t id)
 {assert(d==&cam.domain&&o==&owner&&domain==0&&id==OWNER_ID&&!owner.task);registered=1;return 1;}
-int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *detail)
+int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint64_t limit,uint32_t *detail)
 {
-    assert(d==&cam.domain&&registered&&pck_client==10);
+    assert(d==&cam.domain&&registered&&pck_client==10&&limit==OS_NO_DEADLINE_US);
     if(domain_refused){*detail=5u<<24;return 0;}
     *detail=0;vi_on=1;return 1;
 }

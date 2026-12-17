@@ -306,8 +306,8 @@ int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_servi
 static int registered;
 int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t id)
 {assert(d==&di.domain&&o==&owner&&domain==1&&id==OWNER_ID);registered=1;return 1;}
-int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *detail)
-{assert(d==&di.domain&&registered&&pck_client==9&&di.de_sys);*detail=0;domain_on=1;record(10);return 1;}
+int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint64_t limit,uint32_t *detail)
+{assert(d==&di.domain&&registered&&pck_client==9&&limit==OS_NO_DEADLINE_US&&di.de_sys);*detail=0;domain_on=1;record(10);return 1;}
 
 /* --- the reference: the words drivers/deinterlace/a733_deinterlace.c generated from the pinned vendor configuration
  * at 640 x 480 (a733_deinterlace_commands with mode 1 and mode 2, masked by a733_deinterlace_words), with its fixed

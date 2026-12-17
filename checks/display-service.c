@@ -277,9 +277,9 @@ int os_display_cldo2(struct a733_pmic_snapshot *s,uint32_t *detail)
 static struct os_owner_domain *domain10;
 int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t id)
 {assert(d&&o==&owner&&domain==10&&id&&!domain10&&!owner.task);domain10=d;return 1;}
-int os_owner_domain_on(struct os_owner_domain *d,unsigned client,uint32_t *detail)
+int os_owner_domain_on(struct os_owner_domain *d,unsigned client,uint64_t limit,uint32_t *detail)
 {
-    assert(d==domain10&&client==os_pck_media_client(OS_PCK_DISPLAY)&&supply_held&&cldo2_reads);
+    assert(d==domain10&&client==os_pck_media_client(OS_PCK_DISPLAY)&&limit==OS_NO_DEADLINE_US&&supply_held&&cldo2_reads);
     *detail=0;
     if(domain10_on)return 1;
     ++domain10_requests;

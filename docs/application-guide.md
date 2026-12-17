@@ -220,7 +220,7 @@ Several OS facilities belong to the main task alone:
   `checks/deadline-owners.py` proves from the linked image that no other
   application task can register one. Other tasks therefore must not call
   `ss_wait_until`, `ss_usb_wait`, `ss_serial_wait`, `ss_i2c_wait`,
-  `ss_g2d_wait`, `ss_pin_wait` or `ss_rtc_wait`; from another task these fail
+  `ss_pin_wait` or `ss_rtc_wait`; from another task these fail
   with details `0x757` to `0x75a`. Worker tasks wait on FreeRTOS primitives
   (task notifications, queues, event groups), and the main task relays device
   events to them.
@@ -408,7 +408,7 @@ The USB class calls return 1 for a result, 0 while pending, -1 on refusal or
 disconnect, `SS_USB_NO_DEVICE` while no device of the class is attached, and
 `SS_USB_HOST_FAILED` once the USB host has failed, when no device will attach; the
 other headers state their own return values. A class's wait call
-(`ss_usb_wait`, `ss_g2d_wait` and so on) runs only in the main task.
+(`ss_usb_wait`, `ss_serial_wait` and so on) runs only in the main task. A device-owner call such as the G2D's, the deinterlacer's or the ADC's returns when it is done and may be made from any task.
 
 ### Reading and publishing system information
 
@@ -541,7 +541,7 @@ partition:
 | `0x755` | `<name>_main` returned. |
 | `0x756` | `ss_finish` from a task other than the main task, a second time, or with more bytes than the result record holds. |
 | `0x757` | An OS wait failed: `ss_wait_until` or `ss_usb_wait` from a task without a deadline slot. |
-| `0x758` to `0x75a` | A class wait (`ss_i2c_wait`, `ss_serial_wait`, `ss_rtc_wait`, `ss_pin_wait`, `ss_g2d_wait`) from a task without a deadline slot. |
+| `0x758` to `0x75a` | A class wait (`ss_i2c_wait`, `ss_serial_wait`, `ss_rtc_wait`, `ss_pin_wait`) from a task without a deadline slot. |
 
 Device calls state their own failure values in their headers.
 
@@ -559,7 +559,7 @@ Device calls state their own failure values in their headers.
 - **Applications are trusted.** The application and the OS are one trust
   domain ([memory protection](memory-protection.md)).
 - **One client per device.** The OS assumes one application: most device owners
-  hold one request slot (G2D, the video decoder, DMA, the NPU mailbox,
+  hold one request slot (the video decoder, DMA, the NPU mailbox,
   the USB0 mailbox) or one per bus or port (I2C, UART) and wake only the main
   task. Several applications at once would need owners that serve several
   clients and release their resources when one client stops.

@@ -147,7 +147,7 @@ static int open_op(void *unused)
     /* The DI's own words through a use of DE_SYS, which the HDMI display and the G2D share (apps/os/de-sys.c), taken
      * before domain 1 so that a first use asserts the shared reset before the domain powers; then the parents, shared. */
     if(!os_de_sys_get(&di.de_sys)){note(F_CLOCK,1);return -1;}
-    if(!os_owner_domain_on(&di.domain,os_pck_media_client(OS_PCK_DEINTERLACE),&detail)){
+    if(!os_owner_domain_on(&di.domain,os_pck_media_client(OS_PCK_DEINTERLACE),OS_NO_DEADLINE_US,&detail)){
         note(F_DOMAIN,detail);(void)os_de_sys_put(&di.de_sys);return -1;}
     if(!di.clock.id&&!os_owner_clock(OWNER_ID,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC,0,
                                      &di.clock)){note(F_CLOCK,0);(void)os_de_sys_put(&di.de_sys);return -1;}

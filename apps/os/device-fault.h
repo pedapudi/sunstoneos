@@ -1,6 +1,6 @@
 #ifndef OS_DEVICE_FAULT_H
 #define OS_DEVICE_FAULT_H
-/* The fault report of an OS-image device service whose owner task makes every device access (the video decoder, G2D
+/* The fault report of an OS-image device service whose owner task makes every device access (the video decoder
  * and the RTC). docs/designs/failure-return-audit.md, "A faulted device service closes before it reports", gives the
  * rule: a service whose operation failed after its first write enters FAULT and gets one close before the quiesce
  * reports; the quiesce reports DONE once the close returns the service to CLOSED, and a board fault otherwise.
@@ -12,7 +12,7 @@
  * - The owner task writes the fault fields, then stores phase FAULT, then, when no close can settle the fault or once
  *   a close has started, stores reported = 1 with release order. A close stores close_started, then CLOSING. The
  *   fault fields are never rewritten after reported is stored: a reported service stays FAULT, and a FAULT service
- *   refuses the two calls that clear them, an open (os_device_open_begin) and a G2D run (os_device_clear_fault).
+ *   refuses the two calls that clear them, an open (os_device_open_begin) and a run (os_device_clear_fault).
  *   Each open therefore begins one fault lifetime, and a service judges a fault against that lifetime's first.
  * - The quiesce step runs on the supervisor's core while the owner task closes. It loads reported with acquire order
  *   and decides from that word and quiesced alone. Two loads of phase and close_started can fall on either side of
@@ -48,7 +48,7 @@ struct os_device_fault {
     uint32_t fault_order;
 };
 
-/* No fault recorded: the start of an open, and of a G2D run on an OPEN service. */
+/* No fault recorded: the start of an open, and of a run on an OPEN service. */
 static inline void os_device_clear_fault(struct os_device_fault *f){f->fault_step=0;f->fault_value=0;}
 
 /* The start of an open in the owner task: OPENING, a close not yet started and no fault. */

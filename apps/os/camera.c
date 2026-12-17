@@ -516,7 +516,7 @@ static int open_op(void *p)
     /* The VI power domain on through the owner's row (which reads no VI gate), then the 24 MHz reference, which the
      * service checks and does not change. */
     uint32_t detail;
-    if(!os_owner_domain_on(&cam.domain,os_pck_media_client(OS_PCK_CAMERA),&detail)){note(F_POWER,detail);return -1;}
+    if(!os_owner_domain_on(&cam.domain,os_pck_media_client(OS_PCK_CAMERA),OS_NO_DEADLINE_US,&detail)){note(F_POWER,detail);return -1;}
     if(!a733_clock_ref24_valid(rd(OSC),rd(CCU))){note(F_REFERENCE,rd(OSC));return -1;}
     a733_clock_mask_t shared;
     const uint32_t apb1=os_owner_apb1_hz(&shared);

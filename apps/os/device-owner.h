@@ -114,11 +114,10 @@ int os_owner_gic_enable(const struct gicv3_spi *);
 int os_owner_gic_disable(const struct gicv3_spi *);
 
 /* A PCK600 power domain (1 DE_SYS, 2 VE_DEC, 3 VE_ENC, 4 NPU) for a device whose block lies in it, through the one
- * power-domain owner (include/a733_power_domains.h), in the order the G2D service uses (apps/os/g2d.c): the DCDC2 rail
- * lease, the PCK600 bus lease for the service's PCK client (it keeps the PPU clock, R_CCU+0x1ac bit 0, that the owner
- * reads), the boot verification of DCDC2, then the row's ON answer. Nothing here writes a rail or a PPU: the
- * power-domain owner does. The leases and the row stay held once the domain is ON, because the owner keeps a counted
- * row's rail pinned and turns domains 1 to 4 off never. */
+ * power-domain owner (include/a733_power_domains.h): the DCDC2 rail lease, the PCK600 bus lease for the service's PCK
+ * client (it keeps the PPU clock, R_CCU+0x1ac bit 0, that the owner reads), the boot verification of DCDC2, then the
+ * row's ON answer. Nothing here writes a rail or a PPU: the power-domain owner does. The leases and the row stay held
+ * once the domain is ON, because the owner keeps a counted row's rail pinned and turns domains 1 to 4 off never. */
 #include "a733_power_domain_row.h"
 #include "a733_rail_leases.h"
 struct os_owner_domain {
@@ -126,12 +125,20 @@ struct os_owner_domain {
     struct a733_rail_token rail;
     uint64_t pck_token;
     const struct os_owner *owner;
+    /* On the power service's clock (microseconds), for the service's records: when the verification was first seen,
+     * when the row was requested and when it was answered ON. 0 until then. */
+    uint64_t verified_us, request_us, on_us;
 };
 /* Before the scheduler (the service's start entry, before the power service first runs): register the row for
  * owner_id; the owner answers it by notifying the device owner's task. 1 registered. */
 int os_owner_domain_register(struct os_owner_domain *, const struct os_owner *, unsigned domain, uint64_t owner_id);
-/* Owner task: the domain ON. 1 ON; 0 refused or failed, with *detail the stage (1 rail, 2 PCK lease, 3 supply, 4 row
- * request, 5 row answer) << 24 | that stage's result; for a row answer, bits 2:0 the row state, bit 3 the PPU clock gate,
- * bits 15:8 and 23:16 the low bytes of the domain's PCK policy and status words. */
-int os_owner_domain_on(struct os_owner_domain *, unsigned pck_client, uint32_t *detail);
+/* Owner task: the leases and the verified supply, with no request of the row, for a service that reads the domain's
+ * state before it asks for the domain. limit is the time (os_owner_now_us, OS_NO_DEADLINE_US for none) that clips the
+ * wait for the verification and the wait for the answer; both also end when the owner's stop has been requested. 1
+ * held; 0 refused, with *detail the stage (1 rail, 2 PCK lease, 3 supply) << 24 | that stage's result. */
+int os_owner_domain_hold(struct os_owner_domain *, unsigned pck_client, uint64_t limit, uint32_t *detail);
+/* Owner task: the domain ON, after os_owner_domain_hold. 1 ON; 0 refused or failed, with *detail the stage (those of
+ * os_owner_domain_hold, 4 row request, 5 row answer) << 24 | that stage's result; for a row answer, bits 2:0 the row
+ * state, bit 3 the PPU clock gate, bits 15:8 and 23:16 the low bytes of the domain's PCK policy and status words. */
+int os_owner_domain_on(struct os_owner_domain *, unsigned pck_client, uint64_t limit, uint32_t *detail);
 #endif

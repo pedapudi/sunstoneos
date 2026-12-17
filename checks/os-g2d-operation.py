@@ -114,6 +114,9 @@ REGIONS = (SURFACE, SOURCE)        # a plan's region number to its extent's base
 # The value of a surface refusal (step 49, G2D_STEP_RUN_SURFACE): the surface's base in 2 MiB units, with bit 31 set for
 # the source.
 OUTPUT_REFUSED, SOURCE_REFUSED = SURFACE >> 21, SOURCE >> 21 | 0x80000000
+ARGS = RCQ + 0x200000          # the call's argument structure, the job and the caller's done record
+JOB, DONE_OUT = ARGS + 0x100, ARGS + 0x800
+SENTINEL = STACK + 0x100        # the owner's dispatch returns here
 BUILT = RCQ + 0x100000          # the builder's own page for the expected arguments
 OPERATION = RCQ + 0x101000      # the operation record that page is built from
 IOVA_BASE = 0x10000000
@@ -121,8 +124,11 @@ LINE = 64
 # System registers that the cache maintenance reads, as the image's EL1 tasks see them on the board: CurrentEL 1, the
 # MMU and data cache on, and CTR_EL0 with DminLine and CWG 4 (64-byte lines). The emulated core reports none of these.
 MRS = {0xd5384240: 4, 0xd5381000: 0x30d01805, 0xd53b0020: (4 << 24) | (4 << 16)}   # CurrentEL, SCTLR_EL1, CTR_EL0
-# apps/os/g2d.c: enum phase, enum op, the request states, the step numbers.
-CLOSED, OPEN, FAULT, CLOSE_OP, RUN_OP, POSTED, DONE = 0, 2, 4, 2, 3, 1, 2
+# apps/os/g2d.c: the observed phases (0 closed, 2 open, 4 faulted and not yet closed), the owner's calls and the step
+# numbers. The calls are made as the owner's dispatch makes them, with the argument structures of the application's
+# calls (struct open_args: info, deadline; struct run_args: job, done, deadline).
+CLOSED, OPEN, FAULT = 0, 2, 4
+CALL_OPEN, CALL_RUN, CALL_CLOSE = 0, 1, 2
 STEP_RUN_ATTACH, STEP_RUN_CACHE, STEP_RUN_LAUNCH, STEP_RUN_TIMEOUT = 57, 59, 61, 62
 CACHE_CLEAN, CACHE_CLEAN_INVALIDATE = 0, 1     # enum aarch64_cache_op
 CMO = {0xd50b7a20: CACHE_CLEAN, 0xd50b7e20: CACHE_CLEAN_INVALIDATE}
@@ -343,7 +349,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     ccu, pck = Registers(CCU, OPENED_CCU), Registers(PCK1, {0x8: 8})
     state = {'time': 1000, 'ticks': 24000, 'iova': IOVA_BASE, 'cache': [], 'stopped': False, 'irq_entered': 0,
              'unmapped': None, 'detach': [], 'events': [], 'attach': [], 'map': [], 'unmap': [], 'prefetch': 0,
-             'ranges': {}, 'gic_enabled': True, 'gic_pending': False, 'lines': []}
+             'ranges': {}, 'gic_enabled': True, 'gic_pending': False, 'lines': [], 'stop': False}
     ol = image.layouts['a733_iommu_owner']
     g2d = image.address('g2d', UNIT)
 
@@ -351,14 +357,14 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     def get(address, n=4): return int.from_bytes(uc.mem_read(address, n), 'little')
     def field(name): return g2d + fields['g2d'][name]
 
-    # The open service with one posted fill. Its open took a use of DE_SYS and is its one user, so the users' lease
-    # is held (apps/os/de-sys.c); the close's put is then the last and asserts the shared reset.
-    put(field('dev.phase'), OPEN); put(field('op'), RUN_OP); put(field('request'), POSTED)
+    # The open service. Its open took a use of DE_SYS and is its one user, so the users' lease is held
+    # (apps/os/de-sys.c); the close's put is then the last and asserts the shared reset.
+    put(field('open'), 1)
     put(field('de_sys'), 1)
     put(image.address('users', '/apps/os/de-sys.c'), 1)
     put(image.address('lease', '/apps/os/de-sys.c') + image.layouts['a733_clock_token']['id'], DE_SYS_LEASE, 8)
-    put(field('job_deadline'), 20_000_000 if early_return else 240_000 if completes else 140_000, 8)
-    job = field('job')
+    deadline = 20_000_000 if early_return else 240_000 if completes else 140_000
+    job = JOB
     jl, sl = image.layouts['ss_g2d_job'], image.layouts['ss_g2d_surface']
     job_bytes = max(jl.values()) + 4                   # the job's last member is a 32-bit word
     w, h = 1 + width // 3, 1 + height // 5
@@ -378,7 +384,6 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
             put(surface + sl['width'], width); put(surface + sl['height'], height); put(surface + sl['stride'], stride)
         for k in ('sx', 'sy', 'dx', 'dy', 'w', 'h'):
             put(job + jl[k], op[k])
-        put(field('request'), 0); put(field('op'), RUN_OP); put(field('request'), POSTED)
     if blits:
         post_blit(blits[0])
 
@@ -396,7 +401,6 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
             put(surface + sl['width'], rw); put(surface + sl['height'], rh); put(surface + sl['stride'], rs)
         for k in ('sx', 'sy', 'dx', 'dy', 'w', 'h', 'degrees', 'flip', 'color'):
             put(job + jl[k], op.get(k, 0))
-        put(field('request'), 0); put(field('op'), RUN_OP); put(field('request'), POSTED)
     if rotates:
         post_rotate(rotates[0])
 
@@ -412,7 +416,6 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
                     put(job + jl[key] + sl[k], v, 8 if k in ('offset', 'chroma_offset') else 4)
         for k in ('sx', 'sy', 'dx', 'dy', 'w', 'h', 'degrees', 'flip', 'color', 'ow', 'oh', 'csc', 'reserved'):
             put(job + jl[k], op.get(k, 0))
-        put(field('request'), 0); put(field('op'), RUN_OP); put(field('request'), POSTED)
     if converts:
         post_convert(converts[0])
 
@@ -455,9 +458,9 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
 
     def wait(m):
         target = m.reg_read(UC_ARM64_REG_X0)
-        if early_return and engine.launched and not get(field('dev.quiesce_wanted')):
-            # The supervisor posts the owner notification while the job sleeps.
-            put(field('dev.quiesce_wanted'), 1)
+        if early_return and engine.launched and not state['stop']:
+            # The supervisor requests the stop while the job sleeps.
+            state['stop'] = True
             ret(m, 0)
             return
         if not engine.line() and engine.deferred:
@@ -480,15 +483,6 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
             m.reg_write(UC_ARM64_REG_PC, image.address('os_g2d_irq'))
             return
         state['time'] = max(state['time'], target)
-        ret(m, 1)
-
-    def g2d_rd(m):
-        off, at = m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1)
-        put(at, engine.read(off))
-        ret(m, 1)
-
-    def g2d_wr(m):
-        engine.write(m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1) & 0xffffffff)
         ret(m, 1)
 
     def extent(m):
@@ -544,10 +538,6 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         if refuse_cache and len(state['cache']) == 1:
             ret(m, 0)                                   # otherwise the image's own function runs
 
-    def stop(m):
-        state['stopped'] = True
-        m.emu_stop()
-
     def prefetch(m):
         state['prefetch'] += 1
         put(m.reg_read(UC_ARM64_REG_X0), PREFETCH[0]); put(m.reg_read(UC_ARM64_REG_X0) + 4, PREFETCH[1])
@@ -597,7 +587,6 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     uc.mmio_map(GICD, 0x1000, gic_read, None, gic_write, None)
     hooks = {
         'sunstone_deadline_register': lambda m: ret(m, 1),
-        'sunstone_deadline_register_index': lambda m: ret(m, 1),
         'sunstone_deadline_now_us': now,
         'sunstone_deadline_wait_until': wait,
         'a733_counter_clock_now': counter_now,
@@ -616,7 +605,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'xQueueCreateMutexStatic': lambda m: ret(m, m.reg_read(UC_ARM64_REG_X1)),
         'xQueueSemaphoreTake': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) + 1), ret(m, 1)),
         'xQueueGenericSend': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) - 1), ret(m, 1)),
-        'board_live': lambda m: ret(m, 1),
+        'os_quiesce_requested': lambda m: ret(m, int(state['stop'])),
         'gicv3_spi_masked': lambda m: ret(m, 1),
         'os_iommu_map': lambda m: (state['map'].append(span_list(m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1))), ret(m, 1)),
         'os_iommu_release': release,
@@ -633,16 +622,11 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'vTaskExitCritical': lambda m: critical(m, False),
         'vTaskEnterCriticalFromISR': lambda m: critical(m, True, 0),
         'vTaskExitCriticalFromISR': lambda m: critical(m, False),
-        'os_application_wake_task': (lambda m: ret(m)) if early_return else stop,
     }
-    if early_return:
-        hooks['ulTaskGenericNotifyTake'] = stop
     for symbol, callback in hooks.items():
         if symbol == 'os_iommu_prefetch' and not image.symbols.get(symbol):
             continue                                    # an image before the stage-3 record
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
-    for symbol, callback in (('g2d_rd', g2d_rd), ('g2d_wr', g2d_wr)):
-        hook_addresses(uc, {image.address(symbol, UNIT)}, lambda m, a, s, u, c=callback: c(m))
 
     def mrs(m, address, size, unused):
         if m.reg_read(UC_ARM64_REG_PC) != address:
@@ -674,25 +658,43 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     uc.hook_add(UC_HOOK_MEM_UNMAPPED, unmapped)
     uc.mem_map(STACK - 0x10000, 0x10000)
 
-    def serve(what):
+    uc.mem_map(STACK, 0x1000)
+    hook_addresses(uc, {SENTINEL}, lambda m, a, s, u: m.emu_stop())
+    dispatch = image.address('dispatch', UNIT)
+
+    def serve(what, call=CALL_RUN):
+        """The owner's dispatch of one call, as its task makes it: the application's argument structure at ARGS."""
         state['stopped'] = False
+        if call == CALL_RUN:
+            put(ARGS, JOB, 8); put(ARGS + 8, DONE_OUT, 8); put(ARGS + 16, deadline, 8)
+        elif call == CALL_CLOSE:
+            put(ARGS, 0, 8)                               # no record wanted
+        uc.reg_write(UC_ARM64_REG_X0, call)
+        uc.reg_write(UC_ARM64_REG_X1, ARGS)
         uc.reg_write(UC_ARM64_REG_SP, STACK - 0x100)
-        uc.reg_write(UC_ARM64_REG_LR, 0)
+        uc.reg_write(UC_ARM64_REG_LR, SENTINEL)
         try:
-            uc.emu_start(image.address('os_g2d_task', UNIT), 0, count=60_000_000)
+            uc.emu_start(dispatch, SENTINEL, count=60_000_000)
         except Exception as error:
             raise AssertionError(f'{name}: {what}: emulation stopped at {hex(uc.reg_read(UC_ARM64_REG_PC))}: {error}; '
                                  f'unmapped access {state["unmapped"]}')
         assert not state.get('storm'), (name, what, 'interrupt storm: %d handler entries' % state['irq_entered'])
-        assert state['stopped'], (name, what, 'the owner did not complete the request', hex(uc.reg_read(UC_ARM64_REG_PC)))
+        assert uc.reg_read(UC_ARM64_REG_PC) == SENTINEL, (name, what, 'the call did not return', hex(uc.reg_read(UC_ARM64_REG_PC)))
+        state['result'] = struct.unpack('<i', int(uc.reg_read(UC_ARM64_REG_X0) & 0xffffffff).to_bytes(4, 'little'))[0]
+
+    def phase():
+        return CLOSED if not get(field('open')) else FAULT if get(field('faulted')) else OPEN
+
+    def fault():
+        word = get(field('fault'), 8)
+        return word >> 32, word & 0xffffffff
     serve('operation')
     ops = []
 
     def op_record():
         dl = image.layouts['ss_g2d_done']
         done = field('done')
-        record = {'result': struct.unpack('<i', uc.mem_read(field('result'), 4))[0],
-                  'fault_step': get(field('dev.fault_step')), 'fault_value': get(field('dev.fault_value')),
+        record = {'result': state['result'], 'fault_step': fault()[0], 'fault_value': fault()[1],
                   'page': bytes(uc.mem_read(RCQ, 4096)), 'writes': list(engine.writes)}
         for k in ('irq_count', 'status_after', 'rcq_status', 'iommu_attached', 'output_iova'):
             record[k] = get(done + dl[k])
@@ -715,7 +717,6 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
                 uc.reg_write(UC_ARM64_REG_LR, 0)
                 uc.emu_start(image.address('os_g2d_irq'), 0, count=10000)
                 assert not state['gic_enabled'], 'the idle handler must mask the unexpected interrupt'
-            put(field('request'), 0); put(field('op'), RUN_OP); put(field('request'), POSTED)
             serve('fill %d' % (len(ops) + 1))
             ops.append(op_record())
     if blits:
@@ -745,21 +746,17 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
             post_convert(op)
             serve('operation %d' % (len(ops) + 1))
             ops.append(op_record())
-    # The operation's events include the owner's own close of a fault outside a stop (apps/os/g2d.c serve).
-    run = {'result': struct.unpack('<i', uc.mem_read(field('result'), 4))[0], 'phase': get(field('dev.phase')),
-           'fault_step': get(field('dev.fault_step')), 'events': list(state['events'])}
+    # The operation's events include the owner's own close of a fault outside a stop (apps/os/g2d.c contain).
+    run = {'result': state['result'], 'phase': phase(), 'fault_step': fault()[0], 'events': list(state['events'])}
     if close:
         # The application takes the operation's result, then posts its close.
         state['events'].clear()
-        put(field('request'), 0); put(field('op'), CLOSE_OP); put(field('request'), POSTED)
-        serve('close')
+        serve('close', CALL_CLOSE)
     done = field('done')
     dl = image.layouts['ss_g2d_done']
     record = {
         'case': name, 'width': width, 'height': height, 'stride': stride, 'offset': offset,
-        'result': struct.unpack('<i', uc.mem_read(field('result'), 4))[0],
-        'request': get(field('request')), 'phase': get(field('dev.phase')),
-        'fault_step': get(field('dev.fault_step')), 'fault_value': get(field('dev.fault_value')),
+        'result': state['result'], 'phase': phase(), 'fault_step': fault()[0], 'fault_value': fault()[1],
         'irq_count': get(done + dl['irq_count']), 'stray': get(done + dl['stray_interrupts']),
         'rcq_status': get(done + dl['rcq_status']), 'status_after': get(done + dl['status_after']),
         'cache': [(op, hex(at), n) for op, at, n in state['cache']],
@@ -830,7 +827,7 @@ def rgb_cache(job, stride, offset=0):
 
 def check_surface(record, state, engine):
     name = record['case']
-    assert record['result'] == 1 and record['phase'] == OPEN and record['request'] == DONE, record
+    assert record['result'] == 1 and record['phase'] == OPEN, record
     assert record['irq_count'] == 1 and record['stray'] == 0 and state['irq_entered'] == 1, record
     assert record['rcq_status'] & 1 and not record['status_after'] & 1, record
     launch = [(o, v) for o, v in engine.writes if o in (0x20, 0x24, 0x28, 0x2c, 0x30, 0x34)][:len(LAUNCH)]
@@ -1013,7 +1010,7 @@ def check_fills(record):
 
 
 def check_close(record, step, closes):
-    # Outside a stop the owner closes a faulted service at once (apps/os/device-fault.h os_device_contain), in the
+    # Outside a stop the owner closes a faulted service at once (apps/os/g2d.c contain), in the
     # operation's own request; the application's later close finds it CLOSED, or FAULT when that close failed.
     name, run, events = record['case'], record['run'], record['run']['events']
     assert run['result'] == -1 and run['phase'] == (CLOSED if closes else FAULT) and run['fault_step'] == step, \
@@ -1027,7 +1024,7 @@ def check_close(record, step, closes):
         assert not record['detach'], (name, 'master 10 detached while the engine runs', record['detach'])
         assert ccu[0xa44] & 0x10001 == 0x10001, (name, 'the bus gate and reset must stay open', record['ccu'])
         return
-    assert record['result'] == 1 and record['phase'] == CLOSED and record['request'] == DONE, (name, record)
+    assert record['result'] == 1 and record['phase'] == CLOSED, (name, record)
     assert record['detach'] == [(1 << G2D_MASTER, False)], (name, 'one detach of master 10, engine stopped', record['detach'])
     assert events.index('reset-3') < events.index('detach') < events.index('ccu-a40'), (name, 'order', events)
     assert not ccu[0xa40] & 0x80000000 and not ccu[0xa44] & 0x10001 and not ccu[0xa74] & 0x10000, (name, record['ccu'])
@@ -1057,8 +1054,7 @@ def main():
                     fields['g2d'] = flat_members(typ)
                 if die.tag == 'DW_TAG_enumerator':
                     n, v = die.attributes['DW_AT_name'].value.decode(), die.attributes['DW_AT_const_value'].value
-                    want = {'OS_DEVICE_CLOSED': CLOSED, 'OS_DEVICE_OPEN': OPEN, 'OS_DEVICE_FAULT': FAULT, 'CLOSE_OP': CLOSE_OP, 'RUN_OP': RUN_OP,
-                            'POSTED': POSTED, 'DONE': DONE, 'G2D_STEP_RUN_ATTACH': STEP_RUN_ATTACH,
+                    want = {'G2D_STEP_RUN_ATTACH': STEP_RUN_ATTACH,
                             'G2D_STEP_RUN_CACHE': STEP_RUN_CACHE, 'G2D_STEP_RUN_LAUNCH': STEP_RUN_LAUNCH,
                             'G2D_STEP_RUN_TIMEOUT': STEP_RUN_TIMEOUT, 'A733_IOMMU_OWNER_FAULT': IOMMU_OWNER_FAULT}.get(n)
                     assert want is None or want == v, (n, v)

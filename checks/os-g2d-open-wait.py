@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Drive the linked G2D open (apps/os/g2d.c) through its supply wait and its row wait, and refuse two compiled mutants.
 
-The owner task's serve, do_open and tokens run as linked in the OS G2D check image under AArch64 emulation. The
-service's rail, clock and PCK600 leases are already held, so tokens goes straight to the supply wait. A G2D that
+The owner's dispatch of an open, do_open and the shared owner's power-domain helper (apps/os/device-owner.c,
+os_owner_domain_hold and os_owner_domain_on) run as linked in the OS G2D check image under AArch64 emulation. The
+service's rail, clock and PCK600 leases are already held, so the helper goes straight to the supply wait. A G2D that
 is closed holds no use of DE_SYS (apps/os/de-sys.c): an open takes one after the row's ON answer, the first, whose
 gate closing and reset are the open's first CCU write, with the registry's grant and the users' mutex modeled; a
 refused open or a row timeout takes none. The power-domain
@@ -42,8 +43,12 @@ Cases:
   service's close, where the model ends.
 - row-deadline-clipped: as row-timeout, with the caller's deadline 8 ms after T: the row wait targets the open's
   deadline, T + 8,000 us, not T + 12,000 us, and the open fails there.
+- stop-during-supply-wait: DCDC2 is never verified and the OS stop is requested during the supply wait: the wait ends
+  at once, not at the deadline, and the open is refused at G2D_STEP_SUPPLY with no row request.
+- stop-during-row-wait: the row is never answered and the stop is requested during the row wait: the wait ends at
+  once and the open fails with G2D_STEP_ROW_TIMEOUT, as at the deadline.
 
-Mutants, each g2d.c compiled with one text changed and linked with the image's own link command into the output
+Mutants, each source compiled with one text changed and linked with the image's own link command into the output
 directory (the build directory is only read):
 - the supply wait bounded by the former fixed G2D_CALL_US (500 ms) from now, unclipped and blind to the clock;
   supply-deadline-clipped and clock-read-fails must fail.
@@ -57,14 +62,14 @@ import shlex
 import subprocess
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
-from unicorn import UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE
+from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, \
     UC_ARM64_REG_X2
 from unicorn import arm64_const
 from harness import machine as harness_machine, environment, flat_members, Image, hook_addresses, save, skip_crumbs, map_segments
 
 GATE_RUNS = [['--build', '{build:ret-g2d}', '--output', '{output}']]
-CHECK_INPUTS = ['apps/os/g2d.c', 'include/a733_power_domains.h', 'include/a733_power_domain_row.h',
+CHECK_INPUTS = ['apps/os/g2d.c', 'apps/os/device-owner.c', 'include/a733_power_domains.h', 'include/a733_power_domain_row.h',
                 'include/sunstone_g2d.h']
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = '/apps/os/g2d.c'
@@ -78,6 +83,7 @@ CCU, R_CCU, PCK1, RTC, GICD = 0x02002000, 0x07010000, 0x07061000, 0x07090000, 0x
 STUBS, STACK = 0x60100000, 0x60800000
 PMIC_NOW, NOTIFY = STUBS, STUBS + 0x100
 T0 = 2_000_000
+ARGS, SENTINEL = STUBS + 0x300, STUBS + 0x800
 OPEN_ALLOWANCE_US = 850_000            # Deadline submitted by the modeled caller.
 NO_DEADLINE_US = (2**64 - 1) // 24    # OS_NO_DEADLINE_US (apps/os/os.h)
 PCK_BOUND_US, TICK_US = 10_000, 1000
@@ -94,10 +100,13 @@ TRANSITION = {'policy_before': 0xa5a50100, 'status_before': 0x100, 'policy_writt
               'pending_word': 0x100, 'reached_word': 0x108, 'all_and': 0x100, 'all_or': 0x108, 'reads': 5,
               'spin_reads': 3, 'commands': 1}
 MUTANTS = [
-    ('const uint64_t until=a733_power_supply_deadline(&providers.domains,g2d.limit);',
-     'const uint64_t until=now_us()+500000u;', 'supply wait on the fixed 500 ms', {'supply-deadline-clipped', 'clock-read-fails'}),
-    ('const uint64_t row_limit=a733_power_row_deadline(&providers.domains,now_us(),g2d.limit);',
-     'const uint64_t row_limit=now_us()+A733_POWER_PCK_BOUND_US+4000;', 'row wait on the fixed 14 ms', {'row-timeout'}),
+    ('apps/os/device-owner.c', 'a733_power_supply_deadline(&providers.domains,limit));',
+     'os_owner_now_us()+500000u);', 'supply wait on the fixed 500 ms', {'supply-deadline-clipped', 'clock-read-fails'}),
+    ('apps/os/device-owner.c', 'a733_power_row_deadline(&providers.domains,os_owner_now_us(),limit));',
+     'os_owner_now_us()+A733_POWER_PCK_BOUND_US+4000);', 'row wait on the fixed 14 ms', {'row-timeout'}),
+    ('apps/os/device-owner.c', 'return a733_power_domain_state(&d->row)!=A733_POWER_ROW_PENDING||stopping(d);',
+     'return a733_power_domain_state(&d->row)!=A733_POWER_ROW_PENDING;', 'row wait blind to the stop',
+     {'stop-during-row-wait'}),
 ]
 CASES = {
     'verified-before': dict(verified=0, answer=600),
@@ -108,6 +117,8 @@ CASES = {
     'row-answer-after-supply': dict(verified=T0 + 3000, answer=11_000),
     'row-timeout': dict(verified=0),
     'row-deadline-clipped': dict(verified=0, deadline=T0 + 8_000),
+    'stop-during-supply-wait': dict(stop='supply'),
+    'stop-during-row-wait': dict(verified=0, stop='row'),
 }
 
 
@@ -120,10 +131,11 @@ def load(path):
     with Path(path).open('rb') as stream:
         elf = ELFFile(stream)
         for cu in elf.get_dwarf_info().iter_CUs():
-            if not cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith(UNIT):
+            unit = cu.get_top_DIE().attributes['DW_AT_name'].value.decode()
+            if not unit.endswith((UNIT, '/apps/os/device-owner.c')):    # the helper's enumerators (the rail's results)
                 continue
             for die in cu.iter_DIEs():
-                if die.tag == 'DW_TAG_variable' and die.attributes.get('DW_AT_name') and \
+                if die.tag == 'DW_TAG_variable' and die.attributes.get('DW_AT_name') and unit.endswith(UNIT) and \
                         die.attributes['DW_AT_name'].value == b'g2d' and 'DW_AT_type' in die.attributes:
                     fields = flat_members(die.get_DIE_from_attribute('DW_AT_type'))
                 if die.tag == 'DW_TAG_enumerator':
@@ -132,7 +144,8 @@ def load(path):
     return image, fields, enums
 
 
-def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0 + OPEN_ALLOWANCE_US, clock_fails=False):
+def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0 + OPEN_ALLOWANCE_US, clock_fails=False,
+             stop=None):
     uc = harness_machine()
     map_segments(uc, image.segments)
     for base, size in ((CCU, 0x2000), (R_CCU, 0x1000), (PCK1, 0x1000), (RTC, 0x1000), (GICD, 0x1000), (STUBS, 0x1000)):
@@ -157,18 +170,18 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)     # its first member, now
     if verified == 0:
         put(authority, DCDC2_VERIFIED)
-    # The leases the start entry and an earlier open left held, the domain-1 row that the start entry registered, and
-    # the posted open.
-    put(field('rail') + L['a733_rail_token']['id'], 1, 8)
+    # The leases the start entry and an earlier open left held, and the domain-1 row that the start entry registered
+    # (os_owner_domain_register) with the owner whose stop ends its waits.
+    put(field('domain.rail') + L['a733_rail_token']['id'], 1, 8)
     put(field('clock') + L['a733_clock_token']['id'], 1, 8)
-    put(field('pck_token'), 1, 8)
-    row = field('row')
+    put(field('domain.pck_token'), 1, 8)
+    row = field('domain.row')
     RL = L['a733_power_domain_row']
     put(row + RL['domains'], domains, 8); put(row + RL['notify'], NOTIFY, 8); put(row + RL['domain'], 1)
-    put(field('job_deadline'), deadline, 8)
-    put(field('dev.phase'), enums['OS_DEVICE_CLOSED']); put(field('op'), enums['OPEN_OP']); put(field('request'), enums['POSTED'])
+    put(field('domain.owner'), STUBS + 0x200, 8)
+    put(ARGS, 0, 8); put(ARGS + 8, deadline, 8)                  # struct open_args: no info record wanted, the deadline
 
-    state = {'de_sys_at': None, 'time': T0, 'waits': [], 'request_at': None, 'answer_at': None, 'stopped': None, 'unmapped': None,
+    state = {'stop': False, 'de_sys_at': None, 'time': T0, 'waits': [], 'request_at': None, 'answer_at': None, 'stopped': None, 'unmapped': None,
              'writes': []}
     events = []
     if verified:
@@ -199,7 +212,12 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
 
     def wait(m):
         target = m.reg_read(UC_ARM64_REG_X0)
-        state['waits'].append(('row' if state['request_at'] is not None else 'supply', state['time'], target))
+        kind = 'row' if state['request_at'] is not None else 'supply'
+        state['waits'].append((kind, state['time'], target))
+        if stop == kind:
+            state['stop'] = True                                 # the supervisor requests the stop during the wait
+            ret(m, 1)
+            return
         due = sorted(e for e in events if e[0] <= target)
         if due:
             at, kind = due[0]
@@ -217,7 +235,7 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
             events.append((state['answer_at'], 'answer'))
         ret(m)
 
-    def stop(why):
+    def halt(why):
         def hook(m):
             state['stopped'] = why
             m.emu_stop()
@@ -239,22 +257,15 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
         put(m.reg_read(UC_ARM64_REG_X2), 8)                    # domain 1 ON, its gates and PPU clock consistent
         ret(m, 1)
 
-    def translate(m):
-        address, out = m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X2)
-        uc.mem_write(out, address.to_bytes(8, 'little') + bytes(8))      # physical, Device-nGnRnE
-        ret(m, 1)
-
     hooks = {
         'sunstone_deadline_register': lambda m: ret(m, 1),
-        'sunstone_deadline_register_index': lambda m: ret(m, 1),
         'sunstone_deadline_now_us': lambda m: ret(m, state['time']),
         'sunstone_deadline_wait_until': wait,
         'a733_counter_clock_now': clock_out,
         'ss_counter_ticks': lambda m: ret(m, state['time'] * 24),
         'a733_rail_poll': lambda m: ret(m, enums['A733_RAIL_READY']),
         'a733_power_domain_check': check,
-        'aarch64_device_translate': translate,
-        'board_live': lambda m: ret(m, 1),
+        'os_quiesce_requested': lambda m: ret(m, int(state['stop'])),
         'a733_clock_acquire': de_sys_lease,
         # The DE_SYS users' mutex (apps/os/de-sys.c): created on first use, taken and given by the one owner task.
         'os_space_lock_count': ret,
@@ -263,8 +274,7 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
         'xQueueGenericSend': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) - 1), ret(m, 1)),
         'vTaskEnterCritical': lambda m: ret(m),
         'vTaskExitCritical': lambda m: ret(m),
-        'a733_platform_lock_enter': stop('first CCU write'),
-        'os_application_wake_task': stop('answered'),
+        'a733_platform_lock_enter': halt('first CCU write'),
     }
     for symbol, callback in hooks.items():
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
@@ -275,21 +285,28 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
     for base, size in ((CCU, 0x2000), (R_CCU, 0x1000), (PCK1, 0x1000), (RTC, 0x1000), (GICD, 0x1000)):
         uc.hook_add(UC_HOOK_MEM_WRITE, written, begin=base, end=base + size - 1)
     hook_addresses(uc, {NOTIFY}, lambda m, a, s, u: notify(m))
-    # A failed open outside a stop is closed by its owner at once (apps/os/device-fault.h os_device_contain): the
-    # close's first store, close_started set (the open clears it), ends the model there, with the service still FAULT.
-    # The close's own path is os-g2d-operation's.
-    close_started = field('dev.close_started')
-    uc.hook_add(UC_HOOK_MEM_WRITE, lambda m, access, address, size, value, data: value and stop('contained close')(m),
-                begin=close_started, end=close_started + 3)
+    def returned(m):
+        state['result'] = int.from_bytes((m.reg_read(UC_ARM64_REG_X0) & 0xffffffff).to_bytes(4, 'little'), 'little', signed=True)
+        halt('answered')(m)
+    hook_addresses(uc, {SENTINEL}, lambda m, a, s, u: returned(m))
+    # A failed open outside a stop is closed by its owner at once (apps/os/g2d.c contain): the close's first read, of
+    # the engine's bus gate word (the service is faulted), ends the model there, with the service still open and
+    # faulted. The close's own path is os-g2d-operation's and os-g2d-fault-return's.
+    def close_begins(m, access, address, size, value, data):
+        if state['request_at'] is not None and not state['stopped']:
+            halt('contained close')(m)
+    uc.hook_add(UC_HOOK_MEM_READ, close_begins, begin=CCU + 0xa44, end=CCU + 0xa47)
 
     def unmapped(m, access, address, size, value, data):
         state['unmapped'] = (access, hex(address), hex(m.reg_read(UC_ARM64_REG_PC)))
         return False
     uc.hook_add(UC_HOOK_MEM_UNMAPPED, unmapped)
+    uc.reg_write(UC_ARM64_REG_X0, enums['CALL_OPEN'])
+    uc.reg_write(UC_ARM64_REG_X1, ARGS)
     uc.reg_write(UC_ARM64_REG_SP, STACK - 0x100)
-    uc.reg_write(UC_ARM64_REG_LR, 0)
+    uc.reg_write(UC_ARM64_REG_LR, SENTINEL)
     try:
-        uc.emu_start(image.address('os_g2d_task', UNIT), 0, count=20_000_000)
+        uc.emu_start(image.address('dispatch', UNIT), 0, count=20_000_000)
     except Exception as error:
         raise AssertionError(f'{name}: emulation stopped at {hex(uc.reg_read(UC_ARM64_REG_PC))}: {error}; '
                              f'unmapped access {state["unmapped"]}')
@@ -298,18 +315,18 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
     info = field('info')
     IL, XL = L['ss_g2d_info'], L['ss_g2d_transition']
     record = {'case': name, 'stopped': state['stopped'], 'waits': state['waits'], 'request_at': state['request_at'],
-              'answer_at': state['answer_at'], 'end': state['time'], 'phase': get(field('dev.phase')),
+              'answer_at': state['answer_at'], 'end': state['time'], 'open': get(field('open')), 'faulted': get(field('faulted')),
               'de_sys_at': state['de_sys_at'], 'de_sys_held': get(field('de_sys')), 'mutex': state.get('mutex', 0),
               'de_sys_users': get(image.address('users', '/apps/os/de-sys.c')),
               'register_writes': state['writes'],
-              'fault_step': get(field('dev.fault_step')),
-              'result': int.from_bytes(uc.mem_read(field('result'), 4), 'little', signed=True),
+              'fault_step': get(field('fault'), 8) >> 32,
+              'result': state.get('result'),
               'transition': {k: get(info + IL['transition'] + XL[k], 8 if k.endswith('_at') else 4)
                              for k in XL}}
     return record
 
 
-def expect(record, enums, verified=None, answer=None, deadline=T0 + OPEN_ALLOWANCE_US, clock_fails=False):
+def expect(record, enums, verified=None, answer=None, deadline=T0 + OPEN_ALLOWANCE_US, clock_fails=False, stop=None):
     """The bounds and outcome the case must show; an empty list when it does."""
     problems = []
     limit = deadline
@@ -329,9 +346,9 @@ def expect(record, enums, verified=None, answer=None, deadline=T0 + OPEN_ALLOWAN
     if verified is None:
         if record['request_at'] is not None or record['stopped'] != 'answered':
             problems.append('a row request without a verified supply')
-        if record['result'] != -1 or record['fault_step'] != enums['G2D_STEP_SUPPLY'] or record['phase'] != enums['OS_DEVICE_CLOSED']:
-            problems.append(f'the open must be refused at the supply step, CLOSED: {record}')
-        if record['end'] != (T0 if clock_fails else supply):
+        if record['result'] != -1 or record['fault_step'] != enums['G2D_STEP_SUPPLY'] or record['open'] or record['faulted']:
+            problems.append(f'the open must be refused at the supply step, closed: {record}')
+        if record['end'] != (T0 if clock_fails or stop else supply):
             problems.append(f'the refusal must come at the supply deadline {supply} us, not {record["end"]} us')
         if record['de_sys_at'] is not None or record['de_sys_held'] or record['de_sys_users']:
             problems.append(f'a refused open must hold no use of DE_SYS: {record}')
@@ -345,10 +362,10 @@ def expect(record, enums, verified=None, answer=None, deadline=T0 + OPEN_ALLOWAN
     if not row_waits or row_waits[0][2] != row:
         problems.append(f'the row wait must target {row} us: {row_waits}')
     if answer is None:
+        end = request if stop else row
         if record['stopped'] != 'contained close' or record['fault_step'] != enums['G2D_STEP_ROW_TIMEOUT'] or \
-                record['phase'] != enums['OS_DEVICE_FAULT'] or record['end'] != row:
-            problems.append(f'the open must fail at the row deadline {row} us with ROW_TIMEOUT, and its owner '
-                            f'begin the close: {record}')
+                not (record['open'] and record['faulted']) or record['end'] != end:
+            problems.append(f'the open must fail at {end} us with ROW_TIMEOUT, and its owner begin the close: {record}')
         if record['de_sys_at'] is not None or record['de_sys_held'] or record['de_sys_users']:
             problems.append(f'a row timeout must take no use of DE_SYS: {record}')
         return problems
@@ -382,7 +399,7 @@ def run_all(elf):
 
 
 def flags(build):
-    """The compile variables of the OS core library, which compiles apps/os/g2d.c."""
+    """The compile variables of the OS core library, which compiles apps/os/g2d.c and apps/os/device-owner.c."""
     out = {}
     for line in (build / CORE_DIR / 'flags.make').read_text().splitlines():
         m = re.match(r'(C_DEFINES|C_INCLUDES|C_FLAGS) = (.*)', line)
@@ -391,16 +408,16 @@ def flags(build):
     return out
 
 
-def mutant_image(build, out, index, old, new):
-    """The image with g2d.c compiled from one changed text and linked by the image's own link command."""
-    text = (ROOT / 'apps/os/g2d.c').read_text()
+def mutant_image(build, out, index, path, old, new):
+    """The image with the source at path compiled from one changed text and linked by the image's own link command."""
+    text = (ROOT / path).read_text()
     assert text.count(old) == 1, ('mutation site must occur once', old)
-    source = out / f'mutant-{index}' / 'apps/os/g2d.c'
+    source = out / f'mutant-{index}' / path
     source.parent.mkdir(parents=True)
     source.write_text(text.replace(old, new))
-    obj, elf = source.parent / 'g2d.c.obj', out / f'mutant-{index}' / ELF_NAME
+    obj, elf = source.parent / (Path(path).name + '.obj'), out / f'mutant-{index}' / ELF_NAME
     rule = next(line.strip() for line in (build / CORE_DIR / 'build.make').read_text().splitlines()
-                if line.startswith('\t') and '-o ' + CORE_DIR + '/apps/os/g2d.c.obj -c ' in line)
+                if line.startswith('\t') and '-o ' + CORE_DIR + '/' + path + '.obj -c ' in line)
     variables = flags(build)
     rule = re.sub(r'\$\((C_DEFINES|C_INCLUDES|C_FLAGS)\)', lambda m: variables[m.group(1)], rule)
     words = shlex.split(rule)
@@ -414,8 +431,8 @@ def mutant_image(build, out, index, old, new):
     with log.open('w') as stream:
         subprocess.run(words, cwd=build, check=True, env=environment(), stdout=stream, stderr=subprocess.STDOUT)
         link = shlex.split((build / TARGET_DIR / 'link.txt').read_text())
-        target = CORE_DIR + '/apps/os/g2d.c.obj'
-        assert link.count(target) == 1, 'the image links g2d.c once'
+        target = CORE_DIR + '/' + path + '.obj'
+        assert link.count(target) == 1, 'the image links the source once'
         link[link.index(target)] = str(obj)
         link[link.index('-o') + 1] = str(elf)
         link = [re.sub(r'^-Wl,-Map,.*', '-Wl,-Map,' + str(elf.with_suffix('.map')), w) for w in link]
@@ -434,8 +451,8 @@ def main():
     failures = [r for r in rows if not r['passed']]
     mutants = []
     if not failures:
-        for index, (old, new, why, must_fail) in enumerate(MUTANTS):
-            failed = {r['case'] for r in run_all(mutant_image(build, a.output, index, old, new)) if not r['passed']}
+        for index, (path, old, new, why, must_fail) in enumerate(MUTANTS):
+            failed = {r['case'] for r in run_all(mutant_image(build, a.output, index, path, old, new)) if not r['passed']}
             mutants.append({'mutant': why, 'failed': sorted(failed), 'refused': must_fail <= failed})
     save(a.output / 'result.json', {
         'passed': not failures and all(m['refused'] for m in mutants), 'physical_access': False, 'image': str(elf),

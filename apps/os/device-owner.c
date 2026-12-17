@@ -296,20 +296,31 @@ int os_owner_gic_disable(const struct gicv3_spi *g)
     return 0;
 }
 
-/* Power domains (device-owner.h): the G2D service's order (apps/os/g2d.c tokens and do_open), with each wait on the
- * owner's notification, which the power-domain owner gives through the row's wake. */
+/* Power domains (device-owner.h): the G2D service's order (apps/os/g2d.c), with each wait on the owner's notification,
+ * which the power-domain owner gives through the row's wake and the stop gives through the quiesce step. */
 static void domain_wake(void *context)
 {
     const struct os_owner *o=context;
     if(o&&o->task)xTaskNotifyGive(o->task);
 }
-static int supply_ended(void *unused)
+/* A wait ends too when the owner's stop has been requested: the call then fails and the stop closes the device. */
+static int stopping(const struct os_owner_domain *d){return d->owner&&os_quiesce_requested(&d->owner->quiesce);}
+static int supply_ended(void *context)
 {
-    (void)unused;
     return (a733_power_authority_load(&providers.shared.rails.authority)&
-        (A733_POWER_SUPPLY_DONE|A733_POWER_DCDC2_VERIFIED))!=0;
+        (A733_POWER_SUPPLY_DONE|A733_POWER_DCDC2_VERIFIED))!=0||stopping(context);
 }
-static int row_answered(void *row){return a733_power_domain_state(row)!=A733_POWER_ROW_PENDING;}
+static int row_answered(void *context)
+{
+    const struct os_owner_domain *d=context;
+    return a733_power_domain_state(&d->row)!=A733_POWER_ROW_PENDING||stopping(d);
+}
+/* The power service's clock, in which the owner's records time the verification and the row. */
+static uint64_t power_now_us(void)
+{
+    uint64_t t=0;
+    return a733_pmic_now(&providers.shared.pmic,&t)==1?t:0;
+}
 int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t owner_id)
 {
     if(!d||!o||!a733_power_domain_row_init(&d->row,&providers.domains,domain,owner_id,&d->rail))return 0;
@@ -320,22 +331,21 @@ int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,
 }
 /* The rail and PCK registries refuse with BUSY while another owner's change is in progress; their changes take
  * microseconds, so the same 50 ms as os_owner_clock bounds the retries. */
-int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *detail)
+int os_owner_domain_hold(struct os_owner_domain *d,unsigned pck_client,uint64_t limit,uint32_t *detail)
 {
     *detail=0;
-    if(a733_power_domain_state(&d->row)==A733_POWER_ROW_ON)return 1;
-    const uint64_t limit=os_owner_now_us()+50000;
+    const uint64_t retry_until=os_owner_now_us()+50000;
     while(!d->rail.id){
         const enum a733_rail_result r=a733_rail_acquire(&providers.shared.rails,d->row.owner,
             A733_RAIL_BIT(A733_RAIL_DCDC2),0,OS_NO_DEADLINE_US,&d->rail);
         if(r==A733_RAIL_READY||r==A733_RAIL_PENDING)break;
-        if(r!=A733_RAIL_BUSY||os_owner_now_us()>=limit){*detail=1u<<24|r;return 0;}
+        if(r!=A733_RAIL_BUSY||os_owner_now_us()>=retry_until){*detail=1u<<24|r;return 0;}
         os_owner_sleep_us(50);
     }
     for(;;){
         const enum a733_rail_result r=a733_rail_poll(&providers.shared.rails,&d->rail);
         if(r==A733_RAIL_READY)break;
-        if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||os_owner_now_us()>=limit){*detail=1u<<24|r;return 0;}
+        if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||os_owner_now_us()>=retry_until){*detail=1u<<24|r;return 0;}
         os_owner_sleep_us(50);
     }
     while(!d->pck_token){
@@ -344,20 +354,29 @@ int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *d
             A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,OS_NO_DEADLINE_US,&d->pck_token,&ready);
         if(r==A733_GPU_RESOURCE_OK)break;
         d->pck_token=0;
-        if(r!=A733_GPU_RESOURCE_BUSY||os_owner_now_us()>=limit){*detail=2u<<24|r;return 0;}
+        if(r!=A733_GPU_RESOURCE_BUSY||os_owner_now_us()>=retry_until){*detail=2u<<24|r;return 0;}
         os_owner_sleep_us(50);
     }
     /* The owner verifies DCDC2 once per boot and wakes every row when it publishes the result, within the bound the
-     * owner's header derives (a733_power_supply_deadline). */
+     * owner's header derives (a733_power_supply_deadline), which the caller's limit clips. */
     SS_STACK_TARGET(os_owner.ready,supply_ended);
-    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,supply_ended),NULL,
-        a733_power_supply_deadline(&providers.domains,OS_NO_DEADLINE_US));
+    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,supply_ended),d,
+        a733_power_supply_deadline(&providers.domains,limit));
     const unsigned w=a733_power_authority_load(&providers.shared.rails.authority);
     if(!(w&A733_POWER_DCDC2_VERIFIED)){*detail=3u<<24|w;return 0;}
+    if(!d->verified_us)d->verified_us=power_now_us();
+    return 1;
+}
+int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint64_t limit,uint32_t *detail)
+{
+    *detail=0;
+    if(a733_power_domain_state(&d->row)==A733_POWER_ROW_ON)return 1;
+    if(!os_owner_domain_hold(d,pck_client,limit,detail))return 0;
+    d->request_us=power_now_us();
     if(!a733_power_domain_request(&d->row,1)){*detail=4u<<24;return 0;}
     SS_STACK_TARGET(os_owner.ready,row_answered);
-    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,row_answered),&d->row,
-        a733_power_row_deadline(&providers.domains,os_owner_now_us(),OS_NO_DEADLINE_US));
+    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,row_answered),d,
+        a733_power_row_deadline(&providers.domains,os_owner_now_us(),limit));
     const enum a733_power_row_state s=a733_power_domain_state(&d->row);
     /* The words the power service's admission reads: the domain's PCK policy and status (bits 3:0 must agree at 0 or
      * 8), the PPU clock gate (R_CCU 0x1ac bit 0) and the authority word's domain-fault and transfer bits. */
@@ -366,5 +385,6 @@ int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *d
         *detail=5u<<24|(os_owner_rd(pck+8)&255u)<<16|(os_owner_rd(pck)&255u)<<8|(os_owner_rd(UINT32_C(0x070101ac))&1u)<<3|s;
         return 0;
     }
+    d->on_us=power_now_us();
     return 1;
 }

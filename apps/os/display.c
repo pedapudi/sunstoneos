@@ -207,7 +207,7 @@ static int hdmi_up(void)
         vo1_release();return note(F_OSC,osc);}
     /* Domain 10 ON before any VO1 register, as the HDMI images powered it before their CCU writes. The row's PCK lease
      * also keeps the PPU clock on for the DE's domain-1 row; the row and its leases stay held (device-owner.h). */
-    if(!os_owner_domain_on(&vo1_domain,os_pck_media_client(OS_PCK_DISPLAY),&detail)){
+    if(!os_owner_domain_on(&vo1_domain,os_pck_media_client(OS_PCK_DISPLAY),OS_NO_DEADLINE_US,&detail)){
         vo1_release();return note(F_DOMAIN10,detail);}
     if(!ccu(vo1_down,sizeof vo1_down/sizeof *vo1_down)){vo1_release();return note(F_VO1_RESET,0);}
     /* A reset needs a few cycles of its 24 MHz clock; the HDMI images held it 10 us, kept here (sure it is enough). */
