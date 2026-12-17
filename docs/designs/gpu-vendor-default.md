@@ -43,9 +43,7 @@ one definition, `include/a733_el3_security.h`:
   after starting the secondaries, which wait for the primary's continuation, and
   before that continuation;
 
-The two assembly interrupt probes (`boot/a733/primary-interrupt-probe.S` and
-`secondary-interrupt-probe.S`) also enter EL1, only to take a timer or software
-interrupt; they access no peripheral behind the SPC. The two build pins of the
+The two build pins of the
 SMP cached boot source (`cmake/a733-storage-maintenance.cmake` and
 `cmake/a733-smp-observe.cmake`) name its SHA-256. QEMU models (`MONITOR_QEMU`)
 omit the writes, because the QEMU machine has none of these blocks. This is

@@ -7,6 +7,8 @@ generic timer, caches and coherency, floating point, idle, power-down and
 DVFS. It is a source comparison only. No fix described here is implemented,
 and no board ran during the comparison.
 
+Historical note: the returning diagnostics named here (`boot/a733/secondary-*-probe.*`, `primary-*-probe.*`, `all-core-*` and `top-opp-relock.*`) were removed from the tree in December 2026, because the OS performs each step they proved at every boot. File and line citations to them point into the git history before their removal; the evidence directories they produced are unchanged.
+
 The A733 has six Cortex-A55 cores (0–5, r2p0) and two Cortex-A76 cores (6–7,
 r4p1) in one DynamIQ cluster. MPIDR affinity level 1 holds the core index. The
 GIC-600 is revision r1p6: the distributor at `0x03400000` reports

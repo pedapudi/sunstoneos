@@ -298,9 +298,9 @@ the CPU-L, CPU-B and DSU clock rates.
   spread of five runs; otherwise the single-core value reverts to the
   noncacheable one. The estimate is 50 to 75 cycles per DRAM descriptor read
   at 494 MHz against 30 to 50 cycles for an L3 hit.
-- **Core-6 walk A/B, which admits the eight-core images.** The secondary
-  cached-entry probe (`boot/a733/native-el1-cache-probe.S` built with
-  `SUNSTONE_SECONDARY_CACHE`) completes cached entry on both Cortex-A76 cores
+- **Core-6 walk A/B, which admits the eight-core images.** A secondary
+  cached-entry probe (the earlier one, `native-el1-cache-probe.S`, was removed
+  with the returning diagnostics) completes cached entry on both Cortex-A76 cores
   through a production eight-core image pinned by SHA-256. The probe first
   gains the forced-walk loop and stores its two counts in the core's probe
   record. Image A is the current eight-core image; image B is the same image

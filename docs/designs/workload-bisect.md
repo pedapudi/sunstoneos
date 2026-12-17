@@ -1,6 +1,8 @@
 # Design: a CPU0 return deadline for the returning eight-core workload
 
-Status: the deadline unit is **qualified on the board** for its failed-survey path (reason 3); the FIQ entry and the EL1 cleaning helper (reasons 1 and 2) are **host-tested** only. The RWP waits and the status-bit masks that its first board run motivated are **host-tested**. Section numbers refer to [performance-architecture.md](../performance-architecture.md).
+Status: **historical**. The returning diagnostics that this design describes (the probes under `boot/a733` and the tools that built them) were removed from the tree in December 2026, because the OS performs each step they proved at every boot. The design and its evidence file are kept as the record of what the board showed; source and tool names below refer to the history before the removal. The original status follows.
+
+Original status: the deadline unit is **qualified on the board** for its failed-survey path (reason 3); the FIQ entry and the EL1 cleaning helper (reasons 1 and 2) are **host-tested** only. The RWP waits and the status-bit masks that its first board run motivated are **host-tested**. Section numbers refer to [performance-architecture.md](../performance-architecture.md).
 
 The returning eight-core workload runs the frozen native image with the workload overlay. Each core runs a worker that holds a floating-point value across 32 one-tick delays, and a background task that increments a counter whenever the worker blocks. CPU0 services the 1 kHz FreeRTOS tick; the tick wakes the secondaries' workers with SGI 0. After the rounds, every core stops its timer and interrupt delivery, the cores clean the owned writable interval (`0x41200000`–`0x41291000`), and CPU0 returns to the boot ROM after the seven secondaries reach OFF.
 

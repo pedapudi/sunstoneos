@@ -470,7 +470,7 @@ match.
 (`gic-x00.c:88`–`107`). One redistributor block serves all eight cores, so the
 block powers down only when every core sets RDPD.
 
-**SunstoneOS today.** Never written (`boot/a733/secondary-local-probe.c:99`).
+**SunstoneOS today.** Never written.
 
 **Change.** Write RDPD = 1 after ChildrenAsleep, in images that power cores
 off.

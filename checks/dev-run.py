@@ -90,7 +90,7 @@ def routing(out):
         assert wrapper.main(['npu','--image','image.elf']) == 9
         assert dispatch.call_args.args[0] == ['npu','--image','image.elf']
     passed('thin-wrapper-preserves-arguments-and-exit-status')
-    for operation in ('run-launch-survey.py', 'run-a64-entry-probe.py', 'run-native-startup-probe.py'):
+    for operation in ('run-launch-survey.py',):
         script = board.images.load('legacy_'+operation.replace('-', '_'), ROOT/'tools'/operation)
         import types
         args=types.SimpleNamespace(build=out, bundle=out, fel=out/'fel', evidence=out/'legacy')

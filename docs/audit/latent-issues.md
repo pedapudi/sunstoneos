@@ -1201,8 +1201,7 @@ single-core startup.
 
 **Fix.** Refresh the drifted patches first. Then define `apply_build_patch`
 once in a shared `cmake/` module, include it from every standalone project,
-and add `--fuzz=0 --batch`. Offsets with exact context may stay allowed. The
-same applies to `tools/run-native-startup-probe.py`. Moving variant
+and add `--fuzz=0 --batch`. Offsets with exact context may stay allowed. Moving variant
 differences into configuration is a separate design decision.
 
 **Verification.** Configure every profile and standalone project with the

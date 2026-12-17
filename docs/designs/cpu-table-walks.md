@@ -52,7 +52,6 @@ consumers use named values, including patch context and computed-value fixtures:
 | --- | --- |
 | `platform/a733/platform.c`, `apps/storage-read-single-core/platform.patch` | Cached walks for the single-core platform |
 | `platform/a733/cpu_continue.c`, `platform/a733/cpu_continue.S`, `checks/a733-cpu-continue.py` | Explicit uncached value for the Normal-NC continuation profile |
-| `boot/a733/native-el1-cache-probe.S`, `checks/native-startup-probe.py`, `tools/run-native-startup-probe.py` | Explicit uncached value of the digest-pinned native image |
 | `apps/gpu-entry-checkpoint/check.py`, `apps/gpu-finite/host-check.py` | Explicit uncached value of their frozen images |
 | `apps/gpu-cache-permission/main.c`, `apps/gpu-cache-permission/check.py` | Explicit cached value of the permission diagnostic |
 | `apps/board-bundles-cpu/main.c`, `tools/prepare-board-bundles.py` | Both values for the forced-walk comparison |
@@ -132,7 +131,6 @@ The remaining writer audit covers these paths:
 | `platform/a733-smp-cached/memory.c`, `platform/a733/cpu_coherence.c` | Cold EL3 stores with translation and caches off; `continue.c` completes `DSB SY` before admission of any walker |
 | `platform/a733/platform.c`, `include/a733_memory_boot.h` | Cold EL1 stores, pre/post `DC CIVAC` and `DSB SY` before TTBR0 and TLBI |
 | `platform/a733/cpu_continue.c` | Separate Normal-NC profile; cold table stores followed by `DSB SY` |
-| `boot/a733/native-ns-publication.S`, `platform/a733-smp-supervised/publication.S` | Inactive temporary EL3 tables, clean and `DSB SY` before TTBR0, TLBI and completion barriers; EL3 walks remain uncached |
 | `apps/sd-backup-probe/region.c` | Cacheable inactive application tables; code publication and space switch both complete `DSB ISH`; local TLBI completes before execution |
 | `apps/os/large_load.c`, `boot/a733/stage2/loader.c` | Payload stores only; neither writes CPU translation tables |
 

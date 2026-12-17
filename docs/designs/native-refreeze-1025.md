@@ -1,6 +1,8 @@
 # Design: running the returning diagnostics on the native image built from bringup
 
-Status: **host-tested**. The builders, host modules and instruction models are implemented and pass against the current native image; no board has run it. The board sequences are [the refreeze qualification runbook](../history/refreeze-qualification-20261213.md) and [the EL3 qualification runbook](../history/el3-qualification-20261213.md).
+Status: **historical**. The returning diagnostics that this design describes (the probes under `boot/a733` and the tools that built them) were removed from the tree in December 2026, because the OS performs each step they proved at every boot. The design and its evidence file are kept as the record of what the board showed; source and tool names below refer to the history before the removal. The original status follows.
+
+Original status: **host-tested**. The builders, host modules and instruction models are implemented and pass against the current native image; no board has run it. The board sequences are [the refreeze qualification runbook](../history/refreeze-qualification-20261213.md) and [the EL3 qualification runbook](../history/el3-qualification-20261213.md).
 
 The returning diagnostics patch a frozen native image and add an overlay. The image must carry the corrected EL1 entry: VPIDR_EL2, VMPIDR_EL2 and CNTHP_CTL_EL2, the three active-priority copies, the Secure priority mask, SCTLR_EL1.nTWE, and the per-core controller's wait for GICD_CTLR.RWP ([multicore correctness](multicore-correctness-1025.md)). The image `762237cd…`, frozen on 2026-10-18, lacks them, and the old frozen bundles that still bind it run from their own source copies.
 

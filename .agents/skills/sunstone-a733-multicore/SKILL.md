@@ -168,7 +168,7 @@ from writable controls, including GICR_WAKER.ChildrenAsleep; a write value is no
 the resulting hardware status. Native code likewise waits for write-pending bits
 (GICR_CTLR.RWP, GICD_CTLR.RWP) with a bound and never compares them: the board has
 read GICR_CTLR.RWP set after a completed wait. Snapshot equalities apply the
-per-field status masks in `boot/a733/secondary-local-probe.h`.
+per-field status masks (GICR_CTLR, GICR_WAKER, GICR_ISPENDR0, GICR_PWRR).
 
 Before extending execution, list newly attempted writes and their restoration
 requirements. Capture original state before the first write. Restore a target's
@@ -214,14 +214,12 @@ coexist with a missing new interval. Treat that interval as unobserved and revie
 code visibility before repeating its launch. The instruction model's shared byte
 array does not model security-tagged cache lines or system-cache retention.
 
-The returning diagnostic now supplies a physically demonstrated publication path
-in `boot/a733/native-ns-publication.S`: temporary Secure executable/Device data
-mappings plus a nonexecutable Nonsecure maintenance alias, followed by exact
-control restoration. Reuse its accepted evidence for unchanged inputs. Its
-`DC IVAC` scope assumes clean immutable code/table lines and excludes dirty
-runtime data. Do not generalize that assumption to a running OS or use broad
-cache discard to avoid proving ownership. The host saves both temporary table
-pages as part of the existing exclusive RAM reservation.
+A returning diagnostic once demonstrated a publication path physically: temporary
+Secure executable/Device data mappings plus a nonexecutable Nonsecure maintenance
+alias, followed by exact control restoration. Its source is removed and its
+accepted evidence remains in `docs/evidence`. Its `DC IVAC` scope assumed clean
+immutable code/table lines and excluded dirty runtime data. Do not generalize that
+assumption to a running OS or use broad cache discard to avoid proving ownership.
 
 ## Separate interrupt delivery, context restoration and task selection
 

@@ -1,5 +1,7 @@
 # Multicore startup must satisfy both firmware and kernel contracts
 
+Historical note: the returning diagnostics named here (`boot/a733/native-*`, `secondary-*-probe.*` and `primary-*-probe.*`) were removed from the tree in December 2026, because the OS performs each step they proved at every boot. File and line citations to them point into the git history before their removal; the evidence directories they produced are unchanged.
+
 A physical diagnostic identified an incorrect interrupt-group readback check.
 Core 1 returned `GICR_IGROUPR0 = 0xfff0ffff`; the driver required `0xffffffff`
 and retained a verification failure. The corrected driver permits unimplemented

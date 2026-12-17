@@ -1,6 +1,8 @@
 # Design: GIC status checks, distributor write waits and EL2 setup for the eight-core images
 
-Status: **host-tested**. The changes are implemented and pass the instruction models and host checks; no board has run the returning profiles with them. The reference comparison is the CPU reference backsolve, [reference-backsolve-cpu.md](../reference-backsolve-cpu.md).
+Status: **historical**. The returning diagnostics that this design describes (the probes under `boot/a733` and the tools that built them) were removed from the tree in December 2026, because the OS performs each step they proved at every boot. The design and its evidence file are kept as the record of what the board showed; source and tool names below refer to the history before the removal. The original status follows.
+
+Original status: **host-tested**. The changes are implemented and pass the instruction models and host checks; no board has run the returning profiles with them. The reference comparison is the CPU reference backsolve, [reference-backsolve-cpu.md](../reference-backsolve-cpu.md).
 
 The design corrects six points in the eight-core startup code and in the returning diagnostics (the overlays that run one interval of startup on the board and return to the boot ROM with a report). The tick, the interrupt exit path, the FreeRTOS port, newlib and the counter clock belong to [multicore-performance-1025.md](multicore-performance-1025.md). Test results and the per-item verification runs are in `docs/evidence/multicore-correctness-1025.jsonl`.
 
