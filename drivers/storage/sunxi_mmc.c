@@ -430,7 +430,7 @@ int sunxi_mmc_write_dma(struct sunxi_mmc *h,const struct sunxi_mmc_write_request
     uint64_t last=r->first_sector+r->blocks-1;
     if((h->card.sector_addressed&&last>UINT32_MAX)||
        (!h->card.sector_addressed&&last>UINT32_MAX/512u))return 0;
-    if(SS_STACK_CALL(sunxi_mmc_write_authority.admit, a->admit)(a->context,r)!=1)return 0;
+    if(SS_STACK_LOAD(sunxi_mmc_write_authority.admit, a->admit)(a->context,r)!=1)return 0;
     h->write_request=*r;
     h->result=(struct sunxi_mmc_result){0};h->deadline_us=r->deadline_us;
     h->borrowed=(uint8_t *)r->source;h->borrowed_bytes=r->bytes;

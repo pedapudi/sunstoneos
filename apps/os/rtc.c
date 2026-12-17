@@ -115,7 +115,8 @@ static int settles(unsigned step)
     if(rtc.rtc.state!=A733_RTC_RETAINED)return 1;
     return !atomic_load(&rtc.rtc.owned)&&(step==2||step==4||step==5);
 }
-static int close_service(void);
+static unsigned close_steps(void);
+static void report(void){(void)os_quiesce_fault(&owner.quiesce,SITE,rtc.fault_step<<24,SUNSTONE_CRUMB_HERE());}
 /* A failed step ends this device only: the first fault since the open is kept and recorded, which outside a stop makes
  * the service unavailable ("no device") and leaves the board running. In a stop the fault is held only when the close
  * cannot settle it, so that a fault that left the hardware idle does not fail the return. A fault the close can settle is
@@ -128,9 +129,8 @@ static int fail(unsigned step)
     const int armed=atomic_load(&rtc.alarm_state)==POSTED;
     if(armed)atomic_store(&rtc.alarm_failed,1);
     const int settled=!rtc.closing&&settles(rtc.fault_step);
-    if(!settled||!os_quiesce_stopping(&owner.quiesce))
-        (void)os_quiesce_fault(&owner.quiesce,SITE,rtc.fault_step<<24,SUNSTONE_CRUMB_HERE());
-    if(settled)(void)close_service();
+    if(!settled||!os_quiesce_stopping(&owner.quiesce))report();
+    if(settled&&close_steps())report();
     if(armed)os_application_wake_task(rtc.waiter);
     return -1;
 }
@@ -159,24 +159,29 @@ static int line_quiet(void *unused)
     os_owner_wr(GICD+0x280+INTID/32*4,1u<<(INTID%32));
     return !(gic_state()&6);
 }
-/* The alarm fired or timed out: acknowledge, restore, publish. 1, or -1 after a fault. */
-static int end_alarm(int timed_out)
+/* The alarm fired or timed out: acknowledge, restore, publish. 0, or the step that failed. */
+static unsigned alarm_steps(int timed_out)
 {
     atomic_store_explicit(&rtc.live,0,memory_order_release);
     begin_operation();
-    if(!os_owner_gic_disable(&rtc.gic))return fail(20);
+    if(!os_owner_gic_disable(&rtc.gic))return 20;
     if(!timed_out){
         if(!a733_rtc_irq(&rtc.rtc)||!os_owner_settle(SS_STACK_BIND(os_owner.ready,line_quiet),NULL,os_owner_now_us()+LINE_US,20))
-            return fail(21);
+            return 21;
     }
-    if(!a733_rtc_finish(&rtc.rtc,timed_out))return fail(22);
+    if(!a733_rtc_finish(&rtc.rtc,timed_out))return 22;
     rtc.alarm.status=timed_out?SS_RTC_ALARM_TIMEOUT:SS_RTC_ALARM_FIRED;
     rtc.alarm.terminal=*(struct ss_rtc_time *)&rtc.rtc.snapshot.terminal;
     rtc.alarm.irq_ticks=rtc.irq_ticks;rtc.alarm.irq_count=atomic_load(&rtc.irq_count);
     rtc.alarm.done_ticks=ss_counter_ticks();
     atomic_store_explicit(&rtc.alarm_state,DONE,memory_order_release);
     os_application_wake_task(rtc.waiter);
-    return 1;
+    return 0;
+}
+static int end_alarm(int timed_out)
+{
+    const unsigned step=alarm_steps(timed_out);
+    return step?fail(step):1;
 }
 
 /* --- calls ---------------------------------------------------------------------------------------------------------- */
@@ -257,24 +262,27 @@ static int do_open(int start,uint32_t flags,struct ss_rtc_info *info)
     info->clock_control=rtc.rtc.snapshot.clock_control;info->clock_status=rtc.rtc.snapshot.clock_status;
     return 1;
 }
-/* The lease and the driver, the last step of every close: 1 once CLOSED. */
-static int release(void)
+/* The close of an open service or of a FAULT one that the close can settle: an armed alarm cancelled, the line masked,
+ * the lease released. 0 once CLOSED, or the step that failed, which leaves the service retained. */
+static unsigned close_steps(void)
 {
-    if(!os_owner_clock_release(&rtc.clock))return fail(9);
+    rtc.closing=1;
+    if(rtc.rtc.state==A733_RTC_ARMED){
+        const unsigned step=alarm_steps(1);
+        if(step)return step;
+    }
+    atomic_store(&rtc.live,0);
+    if(!os_owner_gic_disable(&rtc.gic))return 8;
+    if(!os_owner_clock_release(&rtc.clock))return 9;
     memset(&rtc.rtc,0,sizeof(rtc.rtc));
     atomic_store(&rtc.alarm_state,0);
     rtc.open=0;rtc.closing=0;atomic_store(&rtc.faulted,0);
-    return 1;
+    return 0;
 }
-/* The close of an open service or of a FAULT one that the close can settle: an armed alarm cancelled, the line masked,
- * the lease released. 1 once CLOSED, -1 when a step failed, which leaves the service retained. */
 static int close_service(void)
 {
-    rtc.closing=1;
-    if(rtc.rtc.state==A733_RTC_ARMED&&end_alarm(1)<0)return -1;
-    atomic_store(&rtc.live,0);
-    if(!os_owner_gic_disable(&rtc.gic))return fail(8);
-    return release();
+    const unsigned step=close_steps();
+    return step?fail(step):1;
 }
 /* The application's close, and the close of a stop. A service whose fault its close cannot settle, or whose one close
  * has failed, stays as it is. */
@@ -372,7 +380,7 @@ static void rtc_task(void *unused)
     if(quiet()){
         rtc.quieted=1;os_service_ready(OS_SERVICE_RTC);
         struct ss_rtc_info scratch;
-        if(do_open(1,0,&scratch)==1)(void)release();
+        if(do_open(1,0,&scratch)==1)(void)close_service();
     }
     for(;;){
         int stop;

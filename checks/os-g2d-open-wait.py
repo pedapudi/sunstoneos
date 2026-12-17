@@ -104,7 +104,7 @@ MUTANTS = [
      'os_owner_now_us()+500000u);', 'supply wait on the fixed 500 ms', {'supply-deadline-clipped', 'clock-read-fails'}),
     ('apps/os/device-owner.c', 'a733_power_row_deadline(&providers.domains,os_owner_now_us(),limit));',
      'os_owner_now_us()+A733_POWER_PCK_BOUND_US+4000);', 'row wait on the fixed 14 ms', {'row-timeout'}),
-    ('apps/os/device-owner.c', 'return a733_power_domain_state(&d->row)!=A733_POWER_ROW_PENDING||stopping(d);',
+    ('apps/os/device-owner.c', 'return a733_power_domain_state(&d->row)!=A733_POWER_ROW_PENDING||owner_stopping(d);',
      'return a733_power_domain_state(&d->row)!=A733_POWER_ROW_PENDING;', 'row wait blind to the stop',
      {'stop-during-row-wait'}),
 ]
