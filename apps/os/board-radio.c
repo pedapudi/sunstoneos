@@ -269,9 +269,7 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
 {
     if(!r||!r->constructed)return -1;
     r->event_caller_limit=caller_limit;
-#ifdef SUNSTONE_NET_TCP_TRACE
-    tcp_sample(r);
-#endif
+    radio_bench_tcp_sample(r);
 #define NETWORK_LIVE (r->station.netdev.initialized&&!r->station.netdev.parked)
 #define NETWORK_DEPTH aic8800_netdev_tx_depth(&r->station.netdev)
     if(r->stage==ONLINE&&!atomic_load_explicit(&r->failed,memory_order_acquire)&&!r->platform.aborting&&
@@ -286,24 +284,7 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         const unsigned reason=request?2u:t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->credit_until>t->card->host->last_now?1u:
             NETWORK_DEPTH?3u:0u;
         const uint64_t blocked=sunstone_deadline_now_us();
-        if(!r->timeline&&board_radio_timeline&&(r->timeline=board_radio_timeline())){
-            radio_timeline_start(r->timeline,SS_STACK_BIND(radio_timeline.now_us, sunstone_deadline_now_us));
-            load_follow(r,0); /* the load from here is the first phase's */
-            r->station.transport.timeline=r->timeline;
-        }
-#ifdef SUNSTONE_RADIO_CEILING
-        if(!r->station.netdev.ceiling){
-            r->station.netdev.ceiling=&ceiling;
-            if(r->station.transport.data)r->station.transport.data->ceiling=&ceiling;
-        }
-#endif
-        phase_follow(r,blocked);
-#ifndef SUNSTONE_RADIO_CEILING
-        sample_follow(r,blocked);
-#endif
-#ifdef SUNSTONE_RADIO_CEILING
-        ceiling_sample(r,blocked);
-#endif
+        radio_bench_wait(r,blocked);
         radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,NETWORK_DEPTH);
         /* As the service's wait (sunstone_net.c worker_wait) without its request queue: the client's requests arrive
          * as task notifications, which end the wait as the radio's interrupt does. */
@@ -349,11 +330,11 @@ int board_radio_client_wait(struct board_radio *r)
     uint64_t until=A733_RADIO_NO_DEADLINE;
     if(r->config.scan_only&&r->config.address&&
        (!atomic_load_explicit(&r->address_result,memory_order_acquire)||
-        ((r->lan_step||r->data_step)&&!atomic_load_explicit(&r->data_done,memory_order_acquire)))&&
+        (radio_bench_exchanging(r)&&!atomic_load_explicit(&r->data_done,memory_order_acquire)))&&
        !atomic_load_explicit(&r->failed,memory_order_acquire)&&atomic_load_explicit(&r->network_started,memory_order_acquire)){
         /* A reply is queued, or the resolve or the data exchange's next request is still to be submitted. */
         if(r->client_pending){if(task_ready(r))return 1;until=event_min(until,r->net_until);}
-        if(!r->client_pending&&!r->client_retry&&(!r->client_ticket||r->lan_step||r->data_step)){
+        if(!r->client_pending&&!r->client_retry&&(!r->client_ticket||radio_bench_exchanging(r))){
             /* The frame stream waits for its next slot; every other step submits at once. */
             if(!r->lan_until||sunstone_deadline_now_us()>=r->lan_until)return 1;
             until=r->lan_until;
@@ -847,14 +828,7 @@ static void flow_record(struct board_radio *r)
         /* indication[] is the dispatcher's ring as stored; the decoder orders it by indications. */
         a733_radio_report_station(&r->report,&s);
     }
-    if(r->has_phases){
-        const uint64_t now_us=sunstone_deadline_now_us();
-        phase_follow(r,now_us);phase_close(r,now_us);
-        a733_radio_report_phases(&r->report,&r->phases);
-#ifdef SUNSTONE_RADIO_PROFILE
-        profile_report(&r->report);
-#endif
-    }
+    radio_bench_record(r);
 }
 /* The address section of the record (aic8800_address_trace.h): the network's DHCP and DNS observation, the resolve's
  * outcome and the owner's own facts. Counts, codes and times only. */
@@ -876,14 +850,7 @@ static void address_record(struct board_radio *r,uint32_t flags)
     if(atomic_load_explicit(&r->net_random_short,memory_order_relaxed))a.flags|=AIC8800_ADDRESS_ENTROPY_SHORT;
     a733_radio_report_address(&r->report,&a);
     flow_record(r);
-    /* The data section once the client has ended its exchange; the client stops before the stage's bound. */
-    if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire)){
-        const uint64_t dropped=r->station.netdev.rx_dropped;
-        if(r->recover_count&&r->recover_restored_us)r->data.flags|=A733_RADIO_DATA_REJOINED;
-        r->data.rx_rate=r->station.data.rx_rate;r->data.flags|=A733_RADIO_DATA_RATE_MBIT;r->data.rx_dropped=(uint8_t)(dropped<255u?dropped:255u);
-        a733_radio_report_data(&r->report,&r->data);
-        if(r->timing_state==2)a733_radio_report_timing(&r->report,&r->timing);
-    }
+    radio_bench_address_record(r);
 }
 /* The end of the station's traffic once it is online: the data stage's exchange and the serve stage when the
  * application names no end (SUNSTONE_NET_CALL_DISCOVER_SSH's serve_until). It is the startup deadline, and the OS image
@@ -912,11 +879,7 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
         return publish(r,BOARD_RADIO_PENDING);
     /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
     if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
-        station_poll(r);
-        const int done=atomic_load_explicit(&r->data_done,memory_order_acquire);
-        const unsigned window=atomic_load_explicit(&r->data_window,memory_order_acquire);
-        if(window||done)timing_window(r,window>=2||done);
-        if(!done)return publish(r,BOARD_RADIO_PENDING);
+        if(!radio_bench_data_done(r))return publish(r,BOARD_RADIO_PENDING);
     }
     if(!r->address_offline){
         /* The client has closed its sockets before data_done; the park below stops the network task's passes.
@@ -1878,11 +1841,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 /* Authorized. The trace keeps the slowest confirmation. Without the address stage this is the end. */
                 if(r->assoc.stage<6){
                     r->assoc.stage=6;r->assoc.ms_authorized=(uint32_t)(now/1000u)&0xffffu;
-#ifdef SUNSTONE_RADIO_CEILING
-                    /* The measurement's origin is the handshake's end; the credit indications are kept from here. */
-                    aic8800_ceiling_start(&ceiling,sunstone_deadline_now_us);
-                    if(r->station.transport.data)r->station.transport.data->ceiling=&ceiling;
-#endif
+                    radio_bench_authorized(r);
                     if(r->config.report_memory.allocate){struct aic8800_transport_trace trace;capture_trace(r,&trace);
                         a733_radio_report_trace(&r->report,&trace);}
                     wipe_pmk(r);
@@ -1897,21 +1856,12 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 /* The network attaches once the transport is idle and the owner holds the words for the network's
                  * secret; until then each pass tries again. */
                 address_refill(r);
-#if defined(SUNSTONE_RADIO_CEILING)&&CEILING_HOLD_US
-                /* The network's start waits CEILING_HOLD_US after the handshake (aic8800_ceiling.h). */
-                if(aic8800_ceiling_us(&ceiling)<CEILING_HOLD_US){
-                    r->sample_due=ceiling.origin_us+CEILING_HOLD_US; /* the owner's wake at the hold's end */
-                    return publish(r,BOARD_RADIO_PENDING);
-                }
-                r->sample_due=0;
-#endif
+                if(radio_bench_hold(r))return publish(r,BOARD_RADIO_PENDING);
                 if(atomic_load_explicit(&r->net_random_put,memory_order_relaxed)-
                    atomic_load_explicit(&r->net_random_take,memory_order_acquire)>=ADDRESS_START_WORDS&&
                    a733_radio_start_network(&r->station,&r->config.network)){
                     r->stage=ONLINE;atomic_store_explicit(&r->network_started,1,memory_order_release);
-#ifdef SUNSTONE_RADIO_CEILING
-                    ceiling.head.network_us=aic8800_ceiling_us(&ceiling);
-#endif
+                    radio_bench_network(r);
                     xTaskNotifyGive(r->config.network.clients[0]);
                 }
             }
@@ -2151,16 +2101,13 @@ static int address_client(struct board_radio *r)
         struct sunstone_net_reply reply;
         if(!task_receive(r,&reply))return 0;
         r->client_pending=0;
-        if(r->lan_step||r->data_step){
+        if(radio_bench_exchanging(r)){
             uint64_t now;if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=0;
-            if(r->lan_step)lan_reply(r,&reply,now);else data_reply(r,&reply,now);
+            radio_bench_reply(r,&reply,now);
         }else{
             unsigned resolved=reply.ticket==r->client_ticket&&reply.result==SUNSTONE_NET_OK&&
                 (reply.address[0]|reply.address[1]|reply.address[2]|reply.address[3]);
-            if(resolved&&r->config.data){
-                memcpy(r->data_peer,reply.address,4);
-                if(r->config.lan)r->lan_step=LAN_OPEN_UDP;else lan_fallback(r);
-            }
+            if(resolved&&r->config.data)radio_bench_start(r,reply.address);
             atomic_store_explicit(&r->address_resolved,resolved,memory_order_release);
             atomic_store_explicit(&r->address_result,reply.ticket==r->client_ticket?(unsigned)reply.result+1u:0xffu,
                 memory_order_release);
@@ -2176,9 +2123,8 @@ static int address_client(struct board_radio *r)
         uint64_t ticket;int submitted=task_submit(r,&request,&ticket);
         r->client_retry=!submitted;
         if(submitted){r->client_ticket=ticket;r->client_pending=1;}
-    }else if((r->lan_step||r->data_step)&&!atomic_load_explicit(&r->data_done,memory_order_relaxed)){
-        if(r->lan_step)lan_submit(r);else data_submit(r);
-    }
+    }else if(radio_bench_exchanging(r)&&!atomic_load_explicit(&r->data_done,memory_order_relaxed))
+        radio_bench_submit(r);
     return 0;
 }
 int board_radio_client_poll(struct board_radio *r)
@@ -2188,8 +2134,7 @@ int board_radio_client_poll(struct board_radio *r)
     if(r&&r->self==r&&r->constructed&&r->config.scan_only){
         if(!r->config.address)return 0;
         const int result=address_client(r);
-        const unsigned taken=r->lan_step==LAN_STREAM?r->lan_frame_bytes:r->lan_bytes;
-        atomic_store_explicit(&r->trail_client,(r->lan_step<15u?r->lan_step:15u)<<5|(taken/131072u<31u?taken/131072u:31u),memory_order_relaxed);
+        atomic_store_explicit(&r->trail_client,radio_bench_trail(r),memory_order_relaxed);
         return result;
     }
     /* A full station has no client exchange: its TCP profiles ran on the old network service, which is gone. */

@@ -9,29 +9,36 @@
 /* The data stage's close: the owner closes the socket in its next pass. The client's exchange ends this bound and the
  * fence's before the startup deadline, so that the owner's fence still runs inside it. */
 #define DATA_CLOSE_BOUND_US 1000000u
-/* The local exchange's steps, which the client task and the owner both read. */
-enum {LAN_OPEN_UDP=1,LAN_ASK,LAN_ANSWER,LAN_CLOSE_UDP,LAN_OPEN,LAN_CONNECT,LAN_GO,LAN_UP,LAN_DOWN,LAN_ACK,LAN_STREAM,LAN_CLOSE,
-    LAN_DONE,LAN_STATION,LAN_REPORT,LAN_UP_END};
-/* The timeline's storage, null in an image without apps/os/radio_scan.c, which alone publishes the record. */
-extern struct radio_timeline *board_radio_timeline(void) __attribute__((weak));
-/* The bench side, called by the station service. */
-void profile_report(struct a733_radio_report *report);
-void phase_close(struct board_radio *r,uint64_t now);
-void load_follow(struct board_radio *r,unsigned ended);
-void tcp_sample(struct board_radio *r);
-void sample_follow(struct board_radio *r,uint64_t now);
-void ceiling_sample(struct board_radio *r,uint64_t now);
-void phase_follow(struct board_radio *r,uint64_t now);
-void timing_window(struct board_radio *r,int done);
-void station_poll(struct board_radio *r);
-void data_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now);
-void data_submit(struct board_radio *r);
-void lan_fallback(struct board_radio *r);
-void lan_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now);
-void lan_submit(struct board_radio *r);
+/* The bench side. The station service calls these and nothing else of radio-bench.c. */
+/* The owner's wait while online: starts the timeline, follows the exchange's phases and takes the 100 ms samples. */
+void radio_bench_wait(struct board_radio *r,uint64_t now);
+/* The record's phase section (and the profile's), at the end of the flow section. */
+void radio_bench_record(struct board_radio *r);
+/* The record's data section, once the client has ended its exchange. */
+void radio_bench_address_record(struct board_radio *r);
+/* The data stage at the owner's address poll: samples the station and the time split; 1 once the exchange has ended. */
+int radio_bench_data_done(struct board_radio *r);
+/* Whether the client task is running a data or local exchange; the resolve's reply starts one (radio_bench_start). */
+static inline int radio_bench_exchanging(const struct board_radio *r){return r->lan_step||r->data_step;}
+void radio_bench_start(struct board_radio *r,const uint8_t address[4]);
+/* The client's reply and its next request while an exchange runs. */
+void radio_bench_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now);
+void radio_bench_submit(struct board_radio *r);
+/* The exchange's progress for the client's trail word (board_radio_trail). */
+unsigned radio_bench_trail(const struct board_radio *r);
+#ifdef SUNSTONE_NET_TCP_TRACE
+void radio_bench_tcp_sample(struct board_radio *r); /* each owner wait, from the exchange's connection */
+#else
+static inline void radio_bench_tcp_sample(struct board_radio *r){(void)r;}
+#endif
 #ifdef SUNSTONE_RADIO_CEILING
-#include "aic8800_ceiling.h"
-extern struct aic8800_ceiling ceiling;
+void radio_bench_authorized(struct board_radio *r); /* the handshake's end: the measurement's origin */
+int radio_bench_hold(struct board_radio *r); /* 1 while the network's start waits CEILING_HOLD_US after it */
+void radio_bench_network(struct board_radio *r); /* the network has started */
+#else
+static inline void radio_bench_authorized(struct board_radio *r){(void)r;}
+static inline int radio_bench_hold(struct board_radio *r){(void)r;return 0;}
+static inline void radio_bench_network(struct board_radio *r){(void)r;}
 #endif
 /* The station's side, called by the bench. */
 int task_submit(struct board_radio *r,const struct sunstone_net_request *q,uint64_t *ticket);

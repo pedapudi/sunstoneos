@@ -344,7 +344,7 @@ radio built without that loop refuses to start a network.
   it passes, waits or is dropped, and keeps a waiting A-MSDU's subframes together in one slot until it releases them.
 - The owner sleeps until the radio's interrupt, a task notification or the earliest of the station's bring-up bound, the transport's
   and the task's deadlines (`apps/os/board-radio.c` `event_work`).
-- The data stage's client (`apps/os/board-radio.c`) keeps its steps. It moves bytes on the socket rings from its own
+- The data stage's client (`apps/os/radio-bench.c`) keeps its steps. It moves bytes on the socket rings from its own
   core and sleeps on the task's `wake_app` notification. The owner opens, connects and closes its sockets and starts
   the name lookup, asked through a request word and a notification (`owner_serve`). The exchange's bytes, its
   phases and its timings are read by `tools/lan_peer.py` and `tools/radio_result.py`.

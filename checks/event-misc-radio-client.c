@@ -8,6 +8,7 @@
 #include "sunstone_notify.h"
 #include "a733_range.h"
 #include "radio.h"
+#include "radio-bench.h"
 #include <assert.h>
 #include <stdio.h>
 static struct board_radio radio;

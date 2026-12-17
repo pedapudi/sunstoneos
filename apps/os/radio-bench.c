@@ -6,11 +6,16 @@
 #include "a733_radio_profile.h"
 #include "sunstone_deadline.h"
 #define DATA_PORT 80u
+/* The timeline's storage, null in an image without apps/os/radio_scan.c, which alone publishes the record. */
+extern struct radio_timeline *board_radio_timeline(void) __attribute__((weak));
+/* The local exchange's steps, which the client task and the owner both read. */
+enum {LAN_OPEN_UDP=1,LAN_ASK,LAN_ANSWER,LAN_CLOSE_UDP,LAN_OPEN,LAN_CONNECT,LAN_GO,LAN_UP,LAN_DOWN,LAN_ACK,LAN_STREAM,LAN_CLOSE,
+    LAN_DONE,LAN_STATION,LAN_REPORT,LAN_UP_END};
 #include "core_load.h"
 #ifdef SUNSTONE_RADIO_CEILING
 #include "aic8800_ceiling.h"
 /* The driver-level measurement (aic8800_ceiling.h), which replaces the local exchange's phases in this build. */
-struct aic8800_ceiling ceiling;
+static struct aic8800_ceiling ceiling;
 static uint32_t ceiling_answers; /* the station statistics answers already kept */
 #endif
 #ifdef SUNSTONE_RADIO_PROFILE
@@ -18,7 +23,7 @@ struct a733_radio_profile a733_radio_profile;
 /* The profile of the upload phase, carried in the record's host timeout section in place of a timeout that did not
  * occur: the bytes "SSPROFL1" at offset 40, where the timeout keeps the transport's deadline, and each region as 5 bytes, its
  * ticks divided by 16 in the low 22 bits and its count in the high 18 (both saturating), from offset 0 and then 48. */
-void profile_report(struct a733_radio_report *report)
+static void profile_report(struct a733_radio_report *report)
 {
     if(report->has_host_timeout)return;
     uint8_t *b=(uint8_t *)&report->host_timeout;
@@ -45,7 +50,7 @@ static void phase_counts(const struct board_radio *r,uint64_t c[12])
     c[9]=0; /* unused (struct a733_radio_phase) */c[10]=r->station.net_us;c[11]=r->station.data.transfers;
 }
 /* Writes the phase being timed as it stands at now. */
-void phase_close(struct board_radio *r,uint64_t now)
+static void phase_close(struct board_radio *r,uint64_t now)
 {
     if(r->phase_seen-1u>=4u)return;
 #define u32(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
@@ -64,7 +69,7 @@ void phase_close(struct board_radio *r,uint64_t now)
 /* Core 0's load over the phase that ends, into the timeline's list (include/core_load.h), when the image keeps it: the
  * weak references are null in an image without apps/os/core_load.c. */
 extern void core_load_take(struct core_load_cursor *, struct core_load_report *) __attribute__((weak));
-void load_follow(struct board_radio *r,unsigned ended)
+static void load_follow(struct board_radio *r,unsigned ended)
 {
     if(!core_load_take||!r->timeline||!r->timeline->started)return;
     static struct core_load_report load;
@@ -166,7 +171,7 @@ static void tcp_trace(struct board_radio *r,unsigned phase)
 }
 /* Each owner wait in an upload phase samples the exchange connection: bytes in flight, and bytes in the TX ring not yet
  * sent. */
-void tcp_sample(struct board_radio *r)
+void radio_bench_tcp_sample(struct board_radio *r)
 {
     const unsigned phase=r->phase_seen;
     struct stcp_conn *c=r->net_socket?net_sock_tcp(r->net_socket):NULL;
@@ -199,7 +204,7 @@ void tcp_sample(struct board_radio *r)
  * the firmware's feature bits (MM_VERSION_CFM features, lmac_msg.h enum mm_features); and at
  * the sample: 25 the last MPDU's format and bandwidth byte,
  * 26 its MCS byte, 27 the body bytes received, 28 the interval in microseconds. */
-void sample_follow(struct board_radio *r,uint64_t now)
+static void sample_follow(struct board_radio *r,uint64_t now)
 {
     if(!r->timeline||r->phase_seen!=3u){r->sample_at=0;return;}
     struct aic8800_netdev *n=&r->station.netdev;const struct aic8800_data *d=r->station.transport.data;
@@ -256,7 +261,7 @@ void sample_follow(struct board_radio *r,uint64_t now)
  * 18 those resent (Retry bit), 20 the sum of their RSSI in dBm (as int32), 31 CMD53 reads and 32 their blocks, 66 the
  * peer's datagrams counted (aic8800_ceiling.h head.rx), 67 frames the board put on the bus; at the sample, 25 the last
  * MPDU's format and bandwidth byte, 26 its MCS byte and 28 the interval in microseconds. */
-void ceiling_sample(struct board_radio *r,uint64_t now)
+static void ceiling_sample(struct board_radio *r,uint64_t now)
 {
     const struct aic8800_data *d=r->station.transport.data;
     if(!r->timeline||!d||atomic_load_explicit(&ceiling.mode,memory_order_acquire)!=CEILING_RX){r->sample_at=0;return;}
@@ -275,7 +280,7 @@ void ceiling_sample(struct board_radio *r,uint64_t now)
     for(unsigned k=0;k<10u;++k)r->sample_last[k]=v[k];
 }
 #endif
-void phase_follow(struct board_radio *r,uint64_t now)
+static void phase_follow(struct board_radio *r,uint64_t now)
 {
     const unsigned phase=atomic_load_explicit(&r->lan_phase,memory_order_acquire);
     if(phase==r->phase_seen)return;
@@ -296,7 +301,7 @@ void phase_follow(struct board_radio *r,uint64_t now)
 /* The data stage's time split opens when the owner first sees the client open its window (the HTTP exchange's start, or
  * the local exchange's download) and closes when it sees the window closed or the exchange ended. The owner measures it in
  * board_radio_owner_wait. */
-void timing_window(struct board_radio *r,int done)
+static void timing_window(struct board_radio *r,int done)
 {
 #define saturate(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
     const uint64_t now=sunstone_deadline_now_us();
@@ -334,7 +339,7 @@ static int station_ask(struct board_radio *r)
     if(until>t->deadline)until=t->deadline;
     return aic8800_wifi_probe(w,t,now,until);
 }
-void station_poll(struct board_radio *r)
+static void station_poll(struct board_radio *r)
 {
     struct aic8800_sdio_transport *t=&r->station.transport;struct aic8800_wifi *w=&r->station.wifi;
     if(!r->flow_set){r->flow_set=1;t->flow_reference=r->config.lan?1u:0u;}
@@ -439,7 +444,7 @@ static void data_received(struct board_radio *r,const uint8_t *p,unsigned n,uint
         if(r->timeline)radio_timeline_list(r->timeline,RADIO_TL_DATA_BYTES,1,ms,d->body_bytes);}
 }
 /* One reply of the exchange. A failed reply ends it, through the close when a socket is open. */
-void data_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now)
+static void data_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now)
 {
     struct a733_radio_data *d=&r->data;
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE
@@ -489,7 +494,7 @@ void data_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uin
 }
 /* The next request of the exchange, each bounded by the client's end: the traffic's end (traffic_bound) less the
  * close's and the fence's bounds. A bound passed before a request closes the socket or ends the exchange. */
-void data_submit(struct board_radio *r)
+static void data_submit(struct board_radio *r)
 {
     uint64_t end=traffic_bound(r)-DATA_CLOSE_BOUND_US-ADDRESS_FENCE_BOUND_US,now;
     if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=end;
@@ -589,7 +594,7 @@ enum {LAN_CEILING_C=LAN_UP_END+1,LAN_CEILING_TX,LAN_CEILING_X,LAN_CEILING_E,LAN_
  * "SSTA", the rate_info and the failed transmissions, little-endian (tools/lan_peer.py). */
 #define LAN_REPORT_BYTES 12u
 /* Discovery has ended without a peer: the HTTP exchange runs with the resolved address. */
-void lan_fallback(struct board_radio *r)
+static void lan_fallback(struct board_radio *r)
 {
     r->lan_step=0;r->data_step=1;atomic_store_explicit(&r->data_window,1,memory_order_release);
 }
@@ -597,7 +602,7 @@ static unsigned lan_taken(const struct sunstone_net_reply *reply,unsigned left)
 {return reply->stack_result>0&&(unsigned)reply->stack_result<left?(unsigned)reply->stack_result:left;}
 /* One reply of the local exchange. During discovery a failure falls back to the HTTP exchange; after it, a failure ends
  * the exchange through the close when a socket is open. */
-void lan_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now)
+static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now)
 {
     struct a733_radio_data *d=&r->data;const unsigned step=r->lan_step;
     const int ok=reply->ticket==r->client_ticket&&reply->result==SUNSTONE_NET_OK;
@@ -706,7 +711,7 @@ static int lan_frame(struct board_radio *r,uint64_t now)
     return 1;
 }
 /* The next request of the local exchange, bounded as the HTTP exchange's are. */
-void lan_submit(struct board_radio *r)
+static void lan_submit(struct board_radio *r)
 {
     uint64_t end=traffic_bound(r)-DATA_CLOSE_BOUND_US-ADDRESS_FENCE_BOUND_US,now;
     if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=end;
@@ -787,3 +792,100 @@ void lan_submit(struct board_radio *r)
     r->client_ticket=ticket;r->client_pending=1;r->data.step=step;
     if(r->lan_step==LAN_CONNECT)r->lan_at=now;
 }
+/* The calls the station service makes (radio-bench.h). Each holds statements that apps/os/board-radio.c had in line. */
+void radio_bench_wait(struct board_radio *r,uint64_t blocked)
+{
+    if(!r->timeline&&board_radio_timeline&&(r->timeline=board_radio_timeline())){
+        radio_timeline_start(r->timeline,SS_STACK_BIND(radio_timeline.now_us, sunstone_deadline_now_us));
+        load_follow(r,0); /* the load from here is the first phase's */
+        r->station.transport.timeline=r->timeline;
+    }
+#ifdef SUNSTONE_RADIO_CEILING
+    if(!r->station.netdev.ceiling){
+        r->station.netdev.ceiling=&ceiling;
+        if(r->station.transport.data)r->station.transport.data->ceiling=&ceiling;
+    }
+#endif
+    phase_follow(r,blocked);
+#ifndef SUNSTONE_RADIO_CEILING
+    sample_follow(r,blocked);
+#endif
+#ifdef SUNSTONE_RADIO_CEILING
+    ceiling_sample(r,blocked);
+#endif
+}
+void radio_bench_record(struct board_radio *r)
+{
+    if(r->has_phases){
+        const uint64_t now_us=sunstone_deadline_now_us();
+        phase_follow(r,now_us);phase_close(r,now_us);
+        a733_radio_report_phases(&r->report,&r->phases);
+#ifdef SUNSTONE_RADIO_PROFILE
+        profile_report(&r->report);
+#endif
+    }
+}
+void radio_bench_address_record(struct board_radio *r)
+{
+    /* The data section once the client has ended its exchange; the client stops before the stage's bound. */
+    if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire)){
+        const uint64_t dropped=r->station.netdev.rx_dropped;
+        if(r->recover_count&&r->recover_restored_us)r->data.flags|=A733_RADIO_DATA_REJOINED;
+        r->data.rx_rate=r->station.data.rx_rate;r->data.flags|=A733_RADIO_DATA_RATE_MBIT;r->data.rx_dropped=(uint8_t)(dropped<255u?dropped:255u);
+        a733_radio_report_data(&r->report,&r->data);
+        if(r->timing_state==2)a733_radio_report_timing(&r->report,&r->timing);
+    }
+}
+int radio_bench_data_done(struct board_radio *r)
+{
+    station_poll(r);
+    const int done=atomic_load_explicit(&r->data_done,memory_order_acquire);
+    const unsigned window=atomic_load_explicit(&r->data_window,memory_order_acquire);
+    if(window||done)timing_window(r,window>=2||done);
+    return done;
+}
+void radio_bench_start(struct board_radio *r,const uint8_t address[4])
+{
+    memcpy(r->data_peer,address,4);
+    if(r->config.lan)r->lan_step=LAN_OPEN_UDP;else lan_fallback(r);
+}
+void radio_bench_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now)
+{
+    if(r->lan_step)lan_reply(r,reply,now);else data_reply(r,reply,now);
+}
+void radio_bench_submit(struct board_radio *r)
+{
+    if(r->lan_step)lan_submit(r);else data_submit(r);
+}
+unsigned radio_bench_trail(const struct board_radio *r)
+{
+    const unsigned taken=r->lan_step==LAN_STREAM?r->lan_frame_bytes:r->lan_bytes;
+    return (r->lan_step<15u?r->lan_step:15u)<<5|(taken/131072u<31u?taken/131072u:31u);
+}
+#ifdef SUNSTONE_RADIO_CEILING
+void radio_bench_authorized(struct board_radio *r)
+{
+    /* The measurement's origin is the handshake's end; the credit indications are kept from here. */
+    aic8800_ceiling_start(&ceiling,sunstone_deadline_now_us);
+    if(r->station.transport.data)r->station.transport.data->ceiling=&ceiling;
+}
+int radio_bench_hold(struct board_radio *r)
+{
+#if CEILING_HOLD_US
+    /* The network's start waits CEILING_HOLD_US after the handshake (aic8800_ceiling.h). */
+    if(aic8800_ceiling_us(&ceiling)<CEILING_HOLD_US){
+        r->sample_due=ceiling.origin_us+CEILING_HOLD_US; /* the owner's wake at the hold's end */
+        return 1;
+    }
+    r->sample_due=0;
+#else
+    (void)r;
+#endif
+    return 0;
+}
+void radio_bench_network(struct board_radio *r)
+{
+    (void)r;
+    ceiling.head.network_us=aic8800_ceiling_us(&ceiling);
+}
+#endif
