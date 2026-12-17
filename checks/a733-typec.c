@@ -339,6 +339,10 @@ unsigned typec_native_check(void)
         assert(!atomic_load(&port.provider.revoked)&&atomic_load(&port.output_state)==2);
         /* The provider's progress deadline stops the source, with the write repeated until the lock is free. */
         typec_test_time=atomic_load(&port.provider.progress_until);
+        /* The lease registry is busy at that poll: the recorded reason is still the deadline. */
+        atomic_store(&rails.busy,1);
+        assert(a733_typec_native_power_poll(&port)==-1&&!port.power_fault&&port.stop_reason==3);
+        atomic_store(&rails.busy,0);
         assert(a733_typec_native_power_poll(&port)==-1&&!port.power_fault);
         assert(atomic_load(&port.provider.revoked)&&atomic_load(&port.output_state)==2);
         queue_owner[A733_PLATFORM_REGISTER_LOCK]=0;typec_test_time+=25;

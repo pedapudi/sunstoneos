@@ -472,7 +472,7 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
     int owned=ownership(n,1);
     if(!owned&&!stop){n->power_retry=1;return 1;}
     if(owned!=1){
-        why=1;(void)power_stop(n,t);
+        if(!stop)why=1;(void)power_stop(n,t);
         if(owned<0)n->power_fault=1;
         return -1;
     }

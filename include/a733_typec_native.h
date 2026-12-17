@@ -46,9 +46,9 @@ struct a733_typec_native {
     uint32_t apbs1_found,oscillator_found,lcr_found,stat_found;unsigned bus_clears,fault_clears;
     unsigned stage,index,held,bus_fault,setup_fault,power_fault,enable_issued,stop_phase,irq_enabled;
     unsigned stop_faulted; /* The provider stop failed; it is terminal once its PMIC requests are reaped. */
-    /* Why the power task first stopped the source, a diagnostic: 1 ownership not confirmed (BUSY or lost), 2 INT_N
-     * low while VBUS was on, 3 the provider's progress or power deadline lapsed, 4 the provider revoked or another
-     * stop input, 5 a pin access, 6 the command deadline. */
+    /* Why the power task first stopped the source, a diagnostic: 1 ownership not confirmed (BUSY or lost), 3 the
+     * provider's progress or power deadline lapsed, 4 the provider revoked or another stop input, 5 a pin access, 6 the
+     * command deadline. 2 is in older records only: INT_N low while VBUS was on. */
     unsigned stop_reason;
     unsigned power_retry; /* The last power poll found a lease registry or the pin lock BUSY: poll again at once. */
     unsigned opened; /* stage 8 has opened S_TWI1's gate and reset */
@@ -66,7 +66,7 @@ struct a733_typec_native {
  */
 int a733_typec_native_init(struct a733_typec_native *,const struct a733_typec_native_config *);
 /* Separate power task, polled again at a733_typec_native_power_next. It consumes bounded atomic
- * requests, observes PL9, and disables PL8 on provider revocation or expired
+ * requests and disables PL8 on provider revocation or expired
  * real progress/attachment observations. xHCI never renews these deadlines.
  * It needs no I2C access, even when the provider task retains the I2C mutex.
  * Pre-effect metadata/pin contention revokes admission and permits at most5ms
@@ -81,7 +81,7 @@ int a733_typec_native_init(struct a733_typec_native *,const struct a733_typec_na
  */
 int a733_typec_native_power_poll(struct a733_typec_native *);
 /* Power task, after each poll: when it next needs one, from the time t. UINT64_MAX means a notification only: a VBUS
- * command or GPIO readiness from the provider task, a stop request, or the PL9 interrupt. While VBUS is on or
+ * command or GPIO readiness from the provider task, or a stop request. While VBUS is on or
  * commanded, the earlier of progress_until and power_until; a pending pin write retries after a short interval. */
 uint64_t a733_typec_native_power_next(struct a733_typec_native *,uint64_t t);
 /* Provider task, before a wait with wait_irq: enable PL9's EINT on first use, then clear its pending bit. INT_N is
