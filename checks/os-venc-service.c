@@ -89,11 +89,10 @@ int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context){
     while(!ready(context)){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 1;}
-/* The device owner (apps/os/device-owner.c): its call queue, its waits and its GIC steps are the real ones, which
- * checks/video-encode-service.py cuts out of the source; the domain row is the binding's. */
+/* The device owner (apps/os/device-owner.c): its call queue, its waits, its clock lease, its GIC steps and its domain's leases are
+ * the real ones, which checks/video-encode-service.py cuts out of the source. */
 #include "owner.inc"
-int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t owner_id)
-{(void)o;return a733_power_domain_row_init(&d->row,&providers.domains,domain,owner_id,&d->rail);}
+
 /* As runtime/deadline.c: 0 for a time that the counter cannot express. */
 uint64_t sunstone_deadline_counter(uint64_t until){return until>UINT64_MAX/24u?0:until*24u;}
 int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=host_time_us()+1;return 1;}
@@ -458,7 +457,7 @@ static void test(void *arg){
         mask_busy=2;
         CHECK(app_call(ss_video_encode_close)==1);
         CHECK(mask_reads==3);
-        CHECK(model_closes==1&&!model_close_faulted&&atomic_load(&ve.phase)==VE_CLOSED);
+        CHECK(model_closes==1&&!model_close_faulted&&atomic_load(&ve.u.phase)==VU_CLOSED);
         CHECK(app_call(ss_video_encode_open)==-1); /* the encoder stays closed for the power lifetime */
         CHECK(model_opens==1);
     }else if(!strcmp(name,"close-mask-busy")||!strcmp(name,"close-mask-enabled")){
@@ -468,7 +467,7 @@ static void test(void *arg){
         mask_result=-1;
         CHECK(app_call(ss_video_encode_close)==-1);
         CHECK(mask_reads==(busy_forever ? 100u : 3u));
-        CHECK(model_closes==0&&atomic_load(&ve.phase)==VE_FAULT);
+        CHECK(model_closes==0&&atomic_load(&ve.u.phase)==VU_FAULT);
     }else if(!strcmp(name,"h264-stream")){
         verify=verify_h264;
         stream(9,640,480,SS_VIDEO_CODEC_H264,5,a,r);
@@ -607,7 +606,7 @@ static void test(void *arg){
         for(unsigned k=0;k<4;++k){do{q[k]=ss_video_encode_reap(&d);if(!q[k])ss_video_encode_wait(10000);}while(!q[k]);}
         CHECK(q[0]==1&&q[1]==-1&&q[2]==-1&&q[3]==-1);
         uint32_t step,value;CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_TIMEOUT);
-        CHECK(atomic_load(&ve.phase)==VE_FAULT);
+        CHECK(atomic_load(&ve.u.phase)==VU_FAULT);
         struct ss_video_encode_job j=job(4,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
         CHECK(model_closes==0);
         CHECK(app_call(ss_video_encode_close)==-1);
@@ -618,7 +617,7 @@ static void test(void *arg){
         unsigned passes=0;enum os_quiesce_result s;
         while((s=quiesce_step())==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
         CHECK(s==OS_QUIESCE_DONE&&model_closes==1&&!model_close_faulted&&detached);
-        CHECK(atomic_load(&ve.phase)==VE_CLOSED);
+        CHECK(atomic_load(&ve.u.phase)==VU_CLOSED);
     }else if(!strcmp(name,"quiesce-active")){
         withhold_from=1;
         fill(0,640,480,10);
@@ -639,7 +638,7 @@ static void test(void *arg){
         withhold_from=2;
         for(unsigned k=0;k<2;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit_until(&j,sunstone_deadline_now_us()+10000u)==1);}
         struct ss_video_encode_done d;int q;for(unsigned k=0;k<2;++k){do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);}
-        CHECK(atomic_load(&ve.phase)==VE_FAULT);
+        CHECK(atomic_load(&ve.u.phase)==VU_FAULT);
         unsigned passes=0;enum os_quiesce_result s;
         while((s=quiesce_step())==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
         CHECK(model_closes==1&&model_close_faulted==1);

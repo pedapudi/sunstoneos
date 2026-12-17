@@ -30,13 +30,13 @@ import result_cache
 
 GATE_RUNS = [['--output', '{output}']]
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/video_encode.c', 'apps/os/device-owner.c', 'apps/os/device-owner.h', 'checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c',
+CHECK_INPUTS = ['apps/os/video_encode.c', 'apps/os/video-unit.c', 'apps/os/video-unit.h', 'apps/os/device-owner.c', 'apps/os/device-owner.h', 'checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c',
                 'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c',
                 'checks/result_cache.py']
 CASES = ['open-close', 'close-mask-busy', 'close-mask-enabled', 'open-deadline', 'quiesce-open', 'h264-stream',
          'h264-capacity', 'h264-memory', 'jpeg-stream', 'jpeg-alias', 'queue', 'queue-memory', 'deadline', 'hang', 'quiesce',
          'quiesce-active', 'quiesce-fault', 'jpeg-padding', 'h264-padding', 'late-owner', 'submit-fault']
-UNITS = ['checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
+UNITS = ['checks/os-venc-service.c', 'apps/os/video-unit.c', 'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
          'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_jpeg_encode_tables.c',
          'drivers/storage/storage_digest.c', 'runtime/deadline.c']
 DEFINES = ['SUNSTONE_A733_OS=1', 'SUNSTONE_BOARD_APPLICATION=1']
@@ -57,11 +57,13 @@ args = parser.parse_args()
 verdicts = None if args.all_mutants else CACHE / 'gate-results/video-encode-service'
 out = args.output
 out.mkdir(parents=True, exist_ok=False)
-# The device owner's own code that the service runs on (apps/os/device-owner.c): the call queue and its stop, the waits and the
-# GIC steps, cut out of the source as checks/device-owner.py does, so that the check cannot drift from it.
+# The device owner's own code that the service runs on (apps/os/device-owner.c): the call queue and its stop, the waits, the clock
+# lease, the GIC steps and the domain's rail and PCK leases, cut out of the source as checks/device-owner.py does, so that the check
+# cannot drift from it.
 owner = (ROOT / 'apps/os/device-owner.c').read_text()
-cuts = (('struct os_owner_call {', 'uint32_t os_owner_rd(uintptr_t a)'), ('uint64_t os_owner_now_us(void)', '/* The register lock is held'),
-        ('int os_owner_gic_enable(', '/* Power domains (device-owner.h)'))
+cuts = (('struct os_owner_call {', 'uint32_t os_owner_rd(uintptr_t a)'), ('static uint64_t lease_now(void)', '/* The register lock is held'),
+        ('int os_owner_clock(uint64_t', 'int os_owner_clock_release('), ('int os_owner_gic_enable(', '/* Power domains (device-owner.h)'),
+        ('static void domain_wake(', 'int os_owner_domain_on('))
 (out / 'owner.inc').write_text(''.join(owner[owner.index(a):owner.index(b)] for a, b in cuts))
 includes = [out, ROOT / 'apps/os', ROOT / 'checks', ROOT / 'apps/os/config', ROOT / 'platform/a733-smp-cached',
             ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']

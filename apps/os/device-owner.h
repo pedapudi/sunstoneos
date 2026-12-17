@@ -132,6 +132,11 @@ struct os_owner_domain {
 /* Before the scheduler (the service's start entry, before the power service first runs): register the row for
  * owner_id; the owner answers it by notifying the device owner's task. 1 registered. */
 int os_owner_domain_register(struct os_owner_domain *, const struct os_owner *, unsigned domain, uint64_t owner_id);
+/* The first two stages of os_owner_domain_hold, for a device whose own open sequence requests the row itself (the video decoder and
+ * encoder, apps/os/video-unit.c): the DCDC2 rail lease, and the PCK bus lease for the service's PCK client. 1 held; 0 refused
+ * or failed, with *detail the stage (1 rail, 2 PCK lease) << 24 | the registry's answer. */
+int os_owner_domain_rail(struct os_owner_domain *, uint32_t *detail);
+int os_owner_domain_pck(struct os_owner_domain *, unsigned pck_client, uint32_t *detail);
 /* Owner task: the leases and the verified supply, with no request of the row, for a service that reads the domain's
  * state before it asks for the domain. limit is the time (os_owner_now_us, OS_NO_DEADLINE_US for none) that clips the
  * wait for the verification and the wait for the answer; both also end when the owner's stop has been requested. 1

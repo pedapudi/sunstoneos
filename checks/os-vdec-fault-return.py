@@ -178,13 +178,13 @@ def members(image):
     with open(image, 'rb') as stream:
         elf = ELFFile(stream)
         for cu in elf.get_dwarf_info().iter_CUs():
-            if not cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith(UNIT):
-                continue
+            # The service's own enumerators, and the shared unit's (apps/os/video-unit.h: the phases, the common steps).
+            own = cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith(UNIT)
             for die in cu.iter_DIEs():
-                if die.tag == 'DW_TAG_variable' and die.attributes.get('DW_AT_name') and \
+                if own and die.tag == 'DW_TAG_variable' and die.attributes.get('DW_AT_name') and \
                         die.attributes['DW_AT_name'].value == b'vd' and 'DW_AT_type' in die.attributes:
                     layout = flat_members(die.get_DIE_from_attribute('DW_AT_type'))
-                if die.tag == 'DW_TAG_enumerator':
+                if die.tag == 'DW_TAG_enumerator' and (own or die.attributes['DW_AT_name'].value.startswith(b'VU_')):
                     enums[die.attributes['DW_AT_name'].value.decode()] = die.attributes['DW_AT_const_value'].value
     return layout, enums
 
@@ -380,8 +380,8 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     put(power + manager['client_count'], 1, 8)
     put(power + manager['initialized'], 1)
     put(client + client_layout['id'], PCK_CLIENT_ID)
-    put(vd + layout['pck_client'], PCK_CLIENT_ID)
-    put(vd + layout['pck_token'], PCK_LEASE_ID, 8)
+    put(vd + layout['u.pck_client'], PCK_CLIENT_ID)
+    put(vd + layout['u.domain.pck_token'], PCK_LEASE_ID, 8)
     put(config_field('clocks'), SCRATCH, 8)
     put(config_field('power'), power, 8)
     put(config_field('power_client'), PCK_CLIENT_ID)
@@ -390,7 +390,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     for i, (word, hz) in enumerate(((0, 24_000_000), (0x80000000, 24_000_000), (0x80000000, 24_000_000))):
         put(config_field('fabric') + 4 * i, word); put(config_field('fabric_hz') + 4 * i, hz)
     put(config_field('start'), COLD_NS_ROM)
-    row = vd + layout['domain.row']
+    row = vd + layout['u.domain.row']
     put(config_field('row'), row, 8); put(row + L['a733_power_domain_row']['domain'], 2)
     assert call(image.address('a733_video_platform_scopes'), config, SCRATCH + 0x100) == 1, (name, 'scopes refused')
     shared = get(SCRATCH + 0x100, 16)
@@ -442,11 +442,11 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         put(vd + layout['attached'], 1)
         put(vd + layout['run.state'], enums['A733_VIDEO_JPEG_DONE' if decode == 'drained' else 'A733_VIDEO_JPEG_WAIT'])
     if decode == 'drained':
-        put(vd + layout['phase'], enums['VD_OPEN'])
+        put(vd + layout['u.phase'], enums['VU_OPEN'])
     else:
-        put(vd + layout['phase'], enums['VD_FAULT'])
+        put(vd + layout['u.phase'], enums['VU_FAULT'])
         step = 'VD_STEP_DECODE_TIMEOUT' if decode else 'VD_STEP_COLD'
-        put(vd + layout['fault'], enums[step] << 32 | 0x204, 8)
+        put(vd + layout['u.fault'], enums[step] << 32 | 0x204, 8)
     if 'info' in layout:
         info = vd + layout['info']
         put(info + L['vdec_check_record']['magic'], 0x49444556)
@@ -481,7 +481,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
             break
         if schedule and events is None:
             # The owner's close, with one more quiesce step on the supervisor's core placed among its stores.
-            shared = [(vd + layout[n], 4) for n in ('phase', 'close_started')] + [
+            shared = [(vd + layout['u.' + n], 4) for n in ('phase', 'close_started')] + [
                 (owner + L['os_owner']['quiesce'] + L['os_quiesce']['result'], 4)]
             cores = TwoCores(uc, shared, SENTINEL)
             state['slice_done'] = False
@@ -512,7 +512,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         'posted': posted,
         'case': name, 'passes': len(results), 'last_result': results[-1],
         'done_within_bound': results[-1] == QUIESCE['DONE'], 'elapsed_us': state['time'] - start,
-        'phase': get(vd + layout['phase']), 'recorded_fault_step': get(vd + layout['fault'], 8) >> 32,
+        'phase': get(vd + layout['u.phase']), 'recorded_fault_step': get(vd + layout['u.fault'], 8) >> 32,
         'close_answer': close_answer, 'record': record, 'schedule': schedule, 'events': events,
         'any_fault': QUIESCE['FAULT'] in results,
         'notes': [(hex(s), hex(v)) for s, v in state['notes']],
@@ -560,7 +560,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         put(decoder + L['a733_video_decoder'][field], value)
     put(decoder + L['a733_video_decoder']['version'], VERSION_E0 << 32 | VERSION_E4, 8)
     put(vd + layout['initialized'], 1)
-    put(vd + layout['phase'], enums['VD_OPEN'])
+    put(vd + layout['u.phase'], enums['VU_OPEN'])
     alloc = {'next': ARENA, 'iova': IOVA_BASE, 'spans': [], 'scans': [], 'cache': [], 'events': []}
     reserved = state['decode_ranges'] = {}
 
@@ -634,7 +634,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     set_job(input_base=extents[0], output_base=extents[1], input_offset=0, output_offset=0, input_bytes=len(jpeg),
             output_bytes=host.PIXELS)
     def fault_words():
-        word = get(vd + layout['fault'], 8)
+        word = get(vd + layout['u.fault'], 8)
         return f'fault {word >> 32:#x} {word & 0xffffffff:#x}'
     task = image.address('os_video_decode_task', UNIT)
     problems = []
@@ -730,7 +730,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     post('CALL_CLOSE')
     state['slice_done'] = False
     call(task, 0, stack=STACKS + 0x40000)
-    if answer() != (1, 1) or get(vd + layout['phase']) != enums['VD_CLOSED']:
+    if answer() != (1, 1) or get(vd + layout['u.phase']) != enums['VU_CLOSED']:
         problems.append('the close after the decode must be answered 1 and end CLOSED')
     if [m_ for m_, _ in detaches] != [0xc0] or detaches[0][1] != 0:
         problems.append(f'the close must detach masters 6 and 7 before any CCU write: {detaches}')
@@ -744,8 +744,8 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, post, answer, 
     at_deadline, the supply wait, then the refusal of the binding at the open's deadline."""
     L = image.layouts
     put(vd + layout['initialized'], 1)
-    put(vd + layout['domain.rail'] + L['a733_rail_token']['id'], 1, 8)
-    row = vd + layout['domain.row']
+    put(vd + layout['u.domain.rail'] + L['a733_rail_token']['id'], 1, 8)
+    row = vd + layout['u.domain.row']
     put(row + L['a733_power_domain_row']['domains'], SCRATCH, 8)
     put(row + L['a733_power_domain_row']['notify'], RET, 8)
     providers = image.address('providers')
@@ -789,7 +789,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, post, answer, 
         problems.append(f'after verification the wait must be the PCK600 bound plus two ticks, {verified} us: {rows[1]} us')
     if answer() != (1, -1):
         problems.append('the open must be answered -1')
-    if get(vd + layout['phase']) != enums['VD_CLOSED'] or get(vd + layout['fault'], 8) >> 32 != enums['VD_STEP_ROW_TIMEOUT']:
+    if get(vd + layout['u.phase']) != enums['VU_CLOSED'] or get(vd + layout['u.fault'], 8) >> 32 != enums['VD_STEP_ROW_TIMEOUT']:
         problems.append('the service must end CLOSED with step VD_STEP_ROW_TIMEOUT')
     if ccu.writes or others['ve'].reads or others['ve'].writes:
         problems.append('an unanswered row leaves nothing written and no close')
@@ -799,7 +799,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, post, answer, 
     if get(unit + L['a733_video_unit']['deadline'], 8) or get(unit + L['a733_video_unit']['failed']):
         problems.append('the refused open must leave the binding with no deadline and not failed, so a reopen runs')
     return {'case': 'row-wait-deadline' if at_deadline else 'row-wait', 'waits_us': rows, 'passes': len(state['waits']), 'elapsed_us': state['time'],
-            'phase': get(vd + layout['phase']), 'recorded_fault_step': get(vd + layout['fault'], 8) >> 32,
+            'phase': get(vd + layout['u.phase']), 'recorded_fault_step': get(vd + layout['u.fault'], 8) >> 32,
             'ccu_writes': [(hex(a), hex(v)) for a, v in ccu.writes], 'problems': problems, 'passed': not problems,
             'notes': [(hex(s), hex(v)) for s, v in state['notes']]}
 
@@ -848,7 +848,7 @@ def main():
     a.output.mkdir(parents=True, exist_ok=False)
     image = Image(a.image, LAYOUTS)
     layout, enums = members(a.image)
-    assert layout and enums['VD_CLOSED'] == 0 and enums['VD_FAULT'] == 2
+    assert layout and enums['VU_CLOSED'] == 0 and enums['VU_FAULT'] == 2
     cases = [('quiesce-closes', {}), ('application-closes', {'application_close': True}),
              ('close-step-fails', {'stuck': {0xa8c: 0x00040004}}), ('uncertain-access', {'uncertain': True})]
     rows, failures = [], []
@@ -880,7 +880,7 @@ def main():
                     any(int(s, 16) & 0xfff != SITE_DECODER for s, _ in row['notes']):
                 problems.append('a failed detach must leave the service FAULT with site 0x941 notes')
         else:
-            if not row['done_within_bound'] or row['notes'] or row['phase'] != enums['VD_CLOSED']:
+            if not row['done_within_bound'] or row['notes'] or row['phase'] != enums['VU_CLOSED']:
                 problems.append('the service must close, with no fault note, and the registry reach DONE')
             if name == 'decode-timeout-closes' and row['recorded_fault_step'] != enums['VD_STEP_DECODE_TIMEOUT']:
                 problems.append('the first fault must be kept')
@@ -928,7 +928,7 @@ def main():
                 problems.append(f'the registry did not reach DONE within {BOUND_US} us: the return stops at 0x742')
             if row['notes']:
                 problems.append('a closed service must not publish a fault note')
-            if row['phase'] != enums['VD_CLOSED'] or row['recorded_fault_step'] != enums['VD_STEP_COLD']:
+            if row['phase'] != enums['VU_CLOSED'] or row['recorded_fault_step'] != enums['VD_STEP_COLD']:
                 problems.append('the service must be CLOSED with its first fault kept')
             ccu = {int(k, 16): int(v, 16) for k, v in row['ccu'].items()}
             if ccu[0xa88] & 0x80000000 or ccu[0xa8c] & 0x40004 or ccu[0x220] != 0x01204d00 or ccu[0x5e4] != 0x40306:
@@ -953,7 +953,7 @@ def main():
     races = []
     for schedule in sweep:
         row = run_case(image, layout, enums, 'quiesce-closes', schedule=schedule)
-        if row['any_fault'] or row['notes'] or not row['done_within_bound'] or row['phase'] != enums['VD_CLOSED']:
+        if row['any_fault'] or row['notes'] or not row['done_within_bound'] or row['phase'] != enums['VU_CLOSED']:
             races.append({'schedule': schedule, 'events': row['events'], 'notes': row['notes'], 'phase': row['phase']})
     rows.append({'case': 'quiesce-among-close-stores', 'writer_events': writer_events, 'schedules': len(sweep),
                  'reported': races[:8], 'passed': not races and writer_events >= 2,

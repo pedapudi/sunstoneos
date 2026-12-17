@@ -79,10 +79,10 @@ static int sequence_faults_clear(void)
 static int sequence_drained(uint64_t token)
 {
     if(token!=VD_TOKEN)return -1;
-    if(op_enter(NULL,vd.limit)!=1)return 0;
+    if(video_unit_enter(NULL,vd.limit)!=1)return 0;
     uint32_t status=0;
     const int read=a733_video_platform_native_read(NULL,VE+SEQ_STATUS,&status);
-    (void)op_leave(NULL);
+    (void)video_unit_leave(NULL);
     if(read!=1||(status&(SEQ_BUSY|15u)))return -1;
     if(!sequence_faults_clear())return -1;
     sequence.dma_pending=0;
@@ -142,8 +142,8 @@ static int sequence_copy(void *cookie,uint64_t token,uint64_t deadline)
 }
 static int initialize_sequence(const struct a733_video_platform_config *config)
 {
-    static const struct a733_h264_platform_ops ops={op_now,sequence_admit,sequence_attach,sequence_copy,
-        op_enter,op_leave,a733_video_platform_native_read,sequence_write};
+    static const struct a733_h264_platform_ops ops={video_unit_now,sequence_admit,sequence_attach,sequence_copy,
+        video_unit_enter,video_unit_leave,a733_video_platform_native_read,sequence_write};
     SS_STACK_TABLE(a733_video_unit_ops.now_us, ops, now_us);
     SS_STACK_TABLE(a733_video_unit_ops.enter, ops, enter);
     SS_STACK_TABLE(a733_video_unit_ops.leave, ops, leave);
@@ -191,8 +191,8 @@ static int sequence_copy(void *cookie,uint64_t token,unsigned picture,uint64_t d
 }
 static int initialize_sequence(const struct a733_video_platform_config *config)
 {
-    static const struct a733_hevc_platform_ops ops={op_now,sequence_admit,sequence_attach,sequence_copy,
-        op_enter,op_leave,a733_video_platform_native_read,sequence_write};
+    static const struct a733_hevc_platform_ops ops={video_unit_now,sequence_admit,sequence_attach,sequence_copy,
+        video_unit_enter,video_unit_leave,a733_video_platform_native_read,sequence_write};
     SS_STACK_TABLE(a733_video_unit_ops.now_us, ops, now_us);
     SS_STACK_TABLE(a733_video_unit_ops.enter, ops, enter);
     SS_STACK_TABLE(a733_video_unit_ops.leave, ops, leave);
@@ -284,7 +284,7 @@ static int sequence_wait(unsigned picture)
 static int do_decode(const struct ss_video_decode_jpeg *unused,uint64_t deadline)
 {
     (void)unused;
-    clear_fault();
+    video_unit_clear(&vd.u);
     vd.limit=deadline;
     if(sequence.started||!timely())return refuse(VD_STEP_DECODE,0);
     const struct sequence_io *io=&sequence_io;
@@ -343,7 +343,7 @@ static int do_decode(const struct ss_video_decode_jpeg *unused,uint64_t deadline
             if(state==SEQ_WAIT&&!(sequence.run.status&1u))return sequence_fail(VD_STEP_DECODE_STATUS);
             /* Header flush exposes only a VLD busy bit. Precise waits also
              * bound retries when the register registry is busy. */
-            pause_us(10);
+            os_owner_sleep_us(10);
         }
     }
 }

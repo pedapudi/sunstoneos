@@ -62,8 +62,7 @@ The OS-image service is described in [g2d-os.md](../g2d-os.md). Exact copies of 
    - Then make a USB camera frame one surface for the engine. drivers/usb's UVC path (uvc.c) delivers a frame as up to 1024 payload spans in transfer buffers. Measure a CPU gather into a large-region surface against a descriptor chain of the DMA controller (drivers/dma) copying each span, on the board, and keep the faster.
    - Then parse the UVC colour-matching descriptor through the camera class interface, so that the matrix and range come from the camera.
    - Then convert MJPEG frames, which ss_usb_camera_decode turns into I420 (code 0x2a), through the engine.
-6. Close the window in which an application request posted just before a quiesce opens the device after the quiesce closed it, for the video decoder (`call` in apps/os/video_decode.c tests `quiesce_wanted` and then posts; a quiesce that sets it between the test and the post finds no request, and the owner's next `serve` opens the device). The G2D has no such window since it uses the shared device owner, whose queue answers a call that arrives after the stop with -1 (checks/device-owner.py). Next step for the decoder: refuse an OPEN in `serve` while `quiesce_wanted` is set, and add the interleaving to checks/os-vdec-fault-return.py.
-7. Measure a SIMD conversion on one A76. The existing board comparison used scalar C. RGB888 output, NV12 input, YUV rotation, flips, mixed mixer and rotation jobs and translucent solid backgrounds still need physical evidence.
+6. Measure a SIMD conversion on one A76. The existing board comparison used scalar C. RGB888 output, NV12 input, YUV rotation, flips, mixed mixer and rotation jobs and translucent solid backgrounds still need physical evidence.
 
 ## Evidence
 

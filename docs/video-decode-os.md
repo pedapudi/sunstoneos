@@ -3,7 +3,7 @@
 The OS image has a JPEG service for the VE decoder at `0x01c0e000`.
 It is an optional service: the first `ss_video_decode_open` powers the decoder. Applications call
 [the decoder API](../include/sunstone_video_decode.h). The priority-3
-device owner ([`apps/os/device-owner.h`](../apps/os/device-owner.h)) on CPU 4 uses the shared platform binding for decoder registers. Every
+device owner ([`apps/os/device-owner.h`](../apps/os/device-owner.h)) on CPU 4 uses the shared platform binding for decoder registers. What the decoder and the encoder service have in common (the fault and the phase, the leases of the rail, clocks and PCK600 bus, the wait for the domain's row during the open, the binding's close) is [`apps/os/video-unit.c`](../apps/os/video-unit.c); the decoder keeps its domain, its interrupt, its decode and its measurement record. Every
 call blocks until the owner has run it and returns 1 or -1; calls from several tasks queue.
 The power-domain owner controls PCK600 domain 2.
 An image links the service when its application lists

@@ -10,7 +10,7 @@ the evidence and its scope.
 Any application that holds raw pictures and needs compressed ones uses the encoder: a camera pipeline that sends
 frames over a network, a recorder, a thumbnail generator. The encoder is a device class like the decoder
 ([video-decode-os.md](../video-decode-os.md)): an image links the encoder service when its application lists `sunstone-a733-os-video-encode` in `LIBRARIES` (`apps/os/os-services.h`), the service starts on the application's first open, one device owner (`apps/os/device-owner.h`: one OS task and a call queue, whose stop closes the encoder)
-makes every register access, and the application calls a class interface. Open and close are calls that block until the owner has run them; the pictures are a queue that the owner works between calls. The interface names no application and no
+makes every register access, and the application calls a class interface. What the encoder and the decoder service share (the fault and the phase, the leases, the wait for the domain's row, the binding's close) is `apps/os/video-unit.c`. Open and close are calls that block until the owner has run them; the pictures are a queue that the owner works between calls. The interface names no application and no
 platform. It takes a picture format, dimensions, a codec and its parameters, and buffers that the application owns; the
 per-part facts (register values, supported sizes and formats) stay behind it in the encoder binding, and the board
 description supplies the clock and the interrupt. A second encoder part would add a binding and a description entry,

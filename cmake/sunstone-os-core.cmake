@@ -561,7 +561,7 @@ list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers} "${o
 list(APPEND os_include_dirs "${os_build}")
 # The video unit core is shared by the decoder and encoder services: its own library, linked once whichever of them an
 # image carries (cmake/sunstone-image.cmake).
-list(APPEND os_added drivers/video/a733_video_unit.c)
+list(APPEND os_added drivers/video/a733_video_unit.c apps/os/video-unit.c)
 list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c)
 list(APPEND os_include_dirs "${os_build}")
 # The video decoder service (apps/os/video_decode.c) runs the decoder platform binding. Both are an object library
@@ -650,7 +650,7 @@ foreach(service audio gpu npu radio video-core video-decode video-encode)
       set(selected TRUE)
     elseif(service STREQUAL "video-encode" AND source MATCHES "/apps/os/video_encode\\.c$")
       set(selected TRUE)
-    elseif(service STREQUAL "video-core" AND source MATCHES "/drivers/video/a733_video_unit\\.c$")
+    elseif(service STREQUAL "video-core" AND source MATCHES "/(drivers/video/a733_video_unit|apps/os/video-unit)\\.c$")
       set(selected TRUE)
     endif()
     if(selected)

@@ -331,7 +331,7 @@ int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,
 }
 /* The rail and PCK registries refuse with BUSY while another owner's change is in progress; their changes take
  * microseconds, so the same 50 ms as os_owner_clock bounds the retries. */
-int os_owner_domain_hold(struct os_owner_domain *d,unsigned pck_client,uint64_t limit,uint32_t *detail)
+int os_owner_domain_rail(struct os_owner_domain *d,uint32_t *detail)
 {
     *detail=0;
     const uint64_t retry_until=os_owner_now_us()+50000;
@@ -348,6 +348,12 @@ int os_owner_domain_hold(struct os_owner_domain *d,unsigned pck_client,uint64_t 
         if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||os_owner_now_us()>=retry_until){*detail=1u<<24|r;return 0;}
         os_owner_sleep_us(50);
     }
+    return 1;
+}
+int os_owner_domain_pck(struct os_owner_domain *d,unsigned pck_client,uint32_t *detail)
+{
+    *detail=0;
+    const uint64_t retry_until=os_owner_now_us()+50000;
     while(!d->pck_token){
         struct a733_gpu_power_resources ready={0};
         const enum a733_gpu_resource_result r=a733_gpu_resources_acquire(&providers.shared.gpu,pck_client,
@@ -357,6 +363,11 @@ int os_owner_domain_hold(struct os_owner_domain *d,unsigned pck_client,uint64_t 
         if(r!=A733_GPU_RESOURCE_BUSY||os_owner_now_us()>=retry_until){*detail=2u<<24|r;return 0;}
         os_owner_sleep_us(50);
     }
+    return 1;
+}
+int os_owner_domain_hold(struct os_owner_domain *d,unsigned pck_client,uint64_t limit,uint32_t *detail)
+{
+    if(!os_owner_domain_rail(d,detail)||!os_owner_domain_pck(d,pck_client,detail))return 0;
     /* The owner verifies DCDC2 once per boot and wakes every row when it publishes the result, within the bound the
      * owner's header derives (a733_power_supply_deadline), which the caller's limit clips. */
     SS_STACK_TARGET(os_owner.ready,supply_ended);

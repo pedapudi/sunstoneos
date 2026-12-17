@@ -23,6 +23,7 @@
 #include "cpu-return.h"
 #include "media-deadline.h"
 #include "device-owner.h"
+#include "video-unit.h"
 #include "dma_address_width.h"
 #include "aarch64_device_memory.h"
 #include "iommu.h"
@@ -55,7 +56,6 @@
 #define VE_MODULE_HZ UINT32_C(624000000)       /* the vendor point, A733_VIDEO_VENDOR_HZ */
 #define VE_CPU 5u                              /* an A55 core: not core 0 (tick, SPIs, PMIC task), 4 (decoder), 6 or 7 */
 #define VE_PRIORITY 3u                         /* scheduler band 1 */
-#define VE_BUSY_US 500u /* the block after the binding gives up on a busy registry or register lock */
 #define VE_GUARD 4096u /* an unmapped page on each side of every encoder buffer, in memory and in device addresses */
 #define VE_TOKEN VE_OWNER
 #define VE_IRQ_ARMED UINT64_MAX
@@ -71,13 +71,12 @@ static const uint32_t format_of[]={[SS_VIDEO_FORMAT_NV12]=A733_JPEG_FORMAT_NV12+
  * not calls: the owner works the stream's queue of its own (stream_run), which is why it takes calls with os_owner_take. */
 enum {CALL_OPEN,CALL_CLOSE};
 struct ve_call {struct ss_video_encode_stream_config config;uint64_t deadline;};
-/* The service's phase. A FAULT service gets one close (do_close); the close returns it to CLOSED, or leaves it FAULT. */
-enum {VE_CLOSED,VE_OPEN,VE_FAULT};
 /* Fault steps (ss_video_encode_fault). Steps below VE_STEP_WRITES write nothing, so a refusal there leaves the encoder
  * as it was. */
 enum {
-    VE_STEP_NONE, VE_STEP_RAIL, VE_STEP_CLOCK, VE_STEP_PCK, VE_STEP_SUPPLY, VE_STEP_CONFIG, VE_STEP_ENTRY_WORDS,
-    VE_STEP_ENTRY, VE_STEP_ROW, VE_STEP_ROW_TIMEOUT,
+    VE_STEP_NONE=VU_STEP_NONE, VE_STEP_RAIL=VU_STEP_RAIL, VE_STEP_CLOCK=VU_STEP_CLOCK, VE_STEP_PCK=VU_STEP_PCK,
+    VE_STEP_SUPPLY=VU_STEP_SUPPLY, VE_STEP_CONFIG=VU_STEP_CONFIG, VE_STEP_ENTRY_WORDS=VU_STEP_ENTRY_WORDS,
+    VE_STEP_ENTRY=VU_STEP_ENTRY, VE_STEP_ROW=VU_STEP_ROW, VE_STEP_ROW_TIMEOUT=VU_STEP_ROW_TIMEOUT,
     /* An encode refused before the executor starts: the encoder and the IOMMU are as the open left them. */
     VE_STEP_ENCODE, VE_STEP_ENCODE_INPUT, VE_STEP_ENCODE_OUTPUT, VE_STEP_ENCODE_MEMORY, VE_STEP_ENCODE_IRQ,
     VE_STEP_ENCODE_PARAMS, VE_STEP_ENCODE_SMALL,
@@ -124,11 +123,14 @@ struct ve_h264 {
     struct ve_slot *cur;
     uint32_t overflow;
 };
-/* The application's memory that holds a buffer: an extent it took with ss_memory_acquire, named by its base address. */
-struct large_slot {uint64_t base,bytes;unsigned access;};
+/* The binding's open, cancel and close, which the shared open and close call (apps/os/video-unit.h). */
+static int open_binding(void *b,uint64_t d){return a733_video_encoder_open(b,d);}
+static int cancel_binding(void *b){return a733_video_encoder_cancel(b);}
+static int close_binding(void *b,uint64_t d,unsigned faulted){return a733_video_encoder_close(b,d,faulted);}
+static const struct video_unit_calls binding_calls={open_binding,cancel_binding,close_binding};
 static struct os_owner owner;
 static struct {
-    struct os_owner_domain domain; /* the PCK600 domain 3 row and the rail token the binding is given */
+    struct video_unit u; /* the fault, the leases and the open and close the encoder shares with the decoder */
     struct a733_encode_platform_config config;
     struct a733_encode_platform platform;
     struct a733_jpeg_encode_run run;
@@ -151,76 +153,29 @@ static struct {
     unsigned attached;
     atomic_uint irq_count,stray;
     _Atomic uint64_t irq_completion; /* zero disarmed, VE_IRQ_ARMED waiting, otherwise the IRQ timestamp */
-    uint64_t pck_token;
-    unsigned pck_client,initialized,closed; /* closed: the encoder is closed for this power lifetime */
+    unsigned initialized,closed; /* closed: the encoder is closed for this power lifetime */
     RECORD(struct venc_check_record info;)
-    /* The phase and the fault: the owner task writes them; the application reads the phase (submit) and the fault.
-     * close_started: a close has begun since the open; a FAULT service gets one. */
-    atomic_uint phase;
-    unsigned close_started;
-    _Atomic uint64_t fault; /* step << 32 | value of the first fault since the open */
-    uint32_t fault_order;
     uint64_t submit_refusal; /* synchronous diagnostic owned by the submitting task */
-    uint64_t limit;
+    uint64_t limit; /* the deadline of the picture or the call that runs */
     TaskHandle_t waiter;
-} ve={.gic={GICD,VE_INTID}};
+} ve={.u={.owner=&owner,.binding=&ve.platform.encoder,.calls=&binding_calls,.core=&ve.platform.encoder.unit,
+         .cold_step=&ve.platform.encoder.cold_step,.site=0x961,.cold_fault=VE_STEP_COLD,.close_fault=VE_STEP_CLOSE},
+     .gic={GICD,VE_INTID}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_encode, owner_tcb);
 
 static uint64_t now_us(void){return os_owner_now_us();}
-static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
-static uint64_t owner_us(void){uint64_t t=0;return a733_pmic_now(&providers.shared.pmic,&t)==1?t:0;}
+static uint64_t owner_us(void){return video_unit_owner_us();}
 /* A job is bounded by the deadline its caller gives; with none (0) it waits for the encoder's interrupt, and a stop
  * ends that wait (media-deadline.h). */
 static uint64_t bound_work_deadline(uint64_t requested){return os_media_job_deadline(requested);}
-static uint64_t close_deadline(void){return os_media_close_deadline(lease_now());}
-static int timely(void){uint64_t t=lease_now();return t&&t<ve.limit&&board_live(NULL);}
-static int stopping(void){return os_quiesce_requested(&owner.quiesce);}
+static uint64_t close_deadline(void){return os_media_close_deadline(video_unit_lease_now());}
+static int timely(void){return video_unit_timely(ve.limit);}
+static int refuse(unsigned step,uint32_t value){return video_unit_refuse(&ve.u,step,value);}
+static int fail(unsigned step,uint32_t value){return video_unit_fail(&ve.u,step,value);}
+static int stopping(void){return video_unit_stopping(&ve.u);}
 static int opening(void){return !stopping()&&timely();}
-static void pause_us(uint32_t us){os_owner_sleep_us(us);}
-#define VE_SITE 0x961u /* the board fault site the quiesce reports */
-static uint32_t fault_step(void){return (uint32_t)(atomic_load(&ve.fault)>>32);}
-static uint32_t fault_value(void){return (uint32_t)atomic_load(&ve.fault);}
-static void clear_fault(void){atomic_store(&ve.fault,0);}
-/* A refusal made before any write: records the step and value and leaves the phase to the caller. Returns -1. */
-static int refuse(unsigned step,uint32_t value){atomic_store(&ve.fault,(uint64_t)step<<32|value);return -1;}
-/* The fault record the quiesce reports: this service's site, the first fault's step and value. */
-static void report(void)
-{
-    (void)os_quiesce_fault_at(&owner.quiesce,ve.fault_order,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|VE_SITE,
-        fault_step()<<24|(fault_value()&0xffffff),SUNSTONE_CRUMB_HERE());
-}
-/* A failure: keeps the first fault and enters FAULT. Outside a stop the OS records it at once, which makes the service
- * unavailable (os_quiesce_fault_at). In a stop the service's close follows (stop_close), and reports the fault only if
- * the close does not return the service to CLOSED: a close that failed, or the refusal of an unit whose failure was
- * uncertain, which no close settles (a733_video_encoder_close). Returns -1. */
-static int fail(unsigned step,uint32_t value)
-{
-    uint64_t none=0;
-    (void)atomic_compare_exchange_strong(&ve.fault,&none,(uint64_t)step<<32|value);
-    atomic_store(&ve.phase,VE_FAULT);
-    (void)a733_fault_order_take(&ve.fault_order);
-    if(!os_quiesce_stopping(&owner.quiesce))report();
-    return -1;
-}
-/* The bound on the owner's answer to the row, as the decoder's (apps/os/video_decode.c, row_bound). */
-static uint64_t row_bound(uint64_t *supply,uint64_t *verified)
-{
-    const unsigned w=a733_power_authority_load(&providers.shared.rails.authority);
-    if(w&(A733_POWER_SUPPLY_DONE|A733_POWER_DCDC2_VERIFIED)){
-        if(!*verified)*verified=a733_power_row_deadline(&providers.domains,owner_us(),ve.limit);
-        return *verified;
-    }
-    if(!*supply)*supply=a733_power_supply_deadline(&providers.domains,ve.limit);
-    return *supply;
-}
-
-/* --- the binding's native callbacks ----------------------------------------------------------------------------- */
-static int op_now(void *cookie,uint64_t *out){(void)cookie;*out=lease_now();return *out?1:-1;}
-static int op_spin_now(void *cookie,uint64_t *out){(void)cookie;*out=now_us();return 1;}
-static int op_enter(void *cookie,uint64_t d)
-{(void)cookie;return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,d)==1?1:0;}
-static int op_leave(void *cookie){(void)cookie;a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);return 1;}
+static unsigned phase(void){return atomic_load(&ve.u.phase);}
 
 /* --- the binding's encode callbacks (include/a733_video_encode_platform.h) ------------------------------------------ */
 static int admit(void *cookie,const struct a733_encode_platform_config *c,const struct a733_jpeg_encode_job *j,
@@ -304,58 +259,30 @@ static const uintptr_t words[VENC_CHECK_WORDS]={
 /* The recorded words, read under the register lock through the binding's read allowlist; read only. */
 static int read_words(uint32_t *out)
 {
-    if(!timely()||op_enter(NULL,ve.limit)!=1)return 0;
+    if(!timely()||video_unit_enter(NULL,ve.limit)!=1)return 0;
     unsigned ok=1;
     for(unsigned i=0;i<VENC_CHECK_WORDS&&ok;++i)ok=a733_encode_native_read(NULL,words[i],&out[i])==1;
-    (void)op_leave(NULL);
+    (void)video_unit_leave(NULL);
     return ok;
 }
 #endif
 static int tokens(void)
 {
-    while(!ve.domain.rail.id){
-        enum a733_rail_result r=a733_rail_acquire(&providers.shared.rails,VE_OWNER,A733_RAIL_BIT(A733_RAIL_DCDC2),0,
-            OS_NO_DEADLINE_US,&ve.domain.rail);
-        if(r==A733_RAIL_BUSY&&opening()){pause_us(50);continue;}
-        if(r!=A733_RAIL_READY&&r!=A733_RAIL_PENDING)return refuse(VE_STEP_RAIL,r);
-    }
-    for(;;){
-        enum a733_rail_result r=a733_rail_poll(&providers.shared.rails,&ve.domain.rail);
-        if(r==A733_RAIL_READY)break;
-        if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||!opening())return refuse(VE_STEP_RAIL,r);
-        pause_us(50);
-    }
     static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
     struct a733_encode_platform_config *c=&ve.config;
     if(!c->owner){
         *c=(struct a733_encode_platform_config){.clocks=&providers.shared.clocks,.power=&providers.shared.gpu,
             .owner=VE_OWNER,.handoff=os_boot()->generation,.module=VE_MODULE,.module_hz=VE_MODULE_HZ,
-            .start=A733_VIDEO_COLD_NS_ROM,.row=&ve.domain.row};
+            .start=A733_VIDEO_COLD_NS_ROM,.row=&ve.u.domain.row};
         memcpy(c->fabric,fabric,sizeof(c->fabric));memcpy(c->fabric_hz,fabric_hz,sizeof(c->fabric_hz));
     }
     a733_clock_mask_t scopes;
     if(!a733_encode_platform_scopes(c,&scopes))return refuse(VE_STEP_CONFIG,1);
-    while(!c->clock.id){
-        enum a733_clock_result r=a733_clock_acquire(c->clocks,VE_OWNER,scopes,a733_encode_platform_exclusive(c),
-            OS_NO_DEADLINE_US,&c->clock);
-        if(r==A733_CLOCK_BUSY&&opening()){pause_us(50);continue;}
-        if(r!=A733_CLOCK_OK)return refuse(VE_STEP_CLOCK,r);
-    }
-    while(!ve.pck_token){
-        ve.pck_client=os_pck_media_client(OS_PCK_VIDEO_ENCODE);
-        struct a733_gpu_power_resources ready={0};
-        enum a733_gpu_resource_result r=a733_gpu_resources_acquire(c->power,ve.pck_client,
-            A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,OS_NO_DEADLINE_US,&ve.pck_token,&ready);
-        if(r==A733_GPU_RESOURCE_BUSY&&opening()){ve.pck_token=0;pause_us(50);continue;}
-        if(r==A733_GPU_RESOURCE_FAULT)return fail(VE_STEP_PCK,r|ve.pck_client<<8);
-        if(r!=A733_GPU_RESOURCE_OK){ve.pck_token=0;return refuse(VE_STEP_PCK,r|ve.pck_client<<8);}
-    }
-    c->power_client=ve.pck_client;
-    c->pck=(struct a733_gpu_resource_lease){ve.pck_token,A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,
-        A733_GPU_RESOURCE_STABLE};
+    if(video_unit_leases(&ve.u,OS_PCK_VIDEO_ENCODE,scopes,a733_encode_platform_exclusive(c),&c->clock,&c->pck,&c->power_client)<0)
+        return -1;
     if(!ve.initialized){
-        static const struct a733_encode_platform_ops platform_ops={op_now,admit,memory,copied,op_enter,op_leave,
-            a733_encode_native_read,a733_encode_native_write,op_spin_now,a733_encode_native_write_batch};
+        static const struct a733_encode_platform_ops platform_ops={video_unit_now,admit,memory,copied,video_unit_enter,video_unit_leave,
+            a733_encode_native_read,a733_encode_native_write,video_unit_spin_now,a733_encode_native_write_batch};
         if(!a733_video_unit_native_map())return refuse(VE_STEP_CONFIG,3);
         SS_STACK_TABLE(a733_video_unit_ops.now_us, platform_ops, now_us);
         SS_STACK_TABLE(a733_video_unit_ops.enter, platform_ops, enter);
@@ -382,21 +309,26 @@ static void copy_record(void)
     i->version_high=(uint32_t)(p->version>>32);i->version_low=(uint32_t)p->version;
     i->cold_phase=p->cold_step;
     i->failed=p->unit.failed|p->unit.locked<<1|p->unit.uncertain<<2|p->unit.late<<3;
-    i->fault_step=fault_step();i->fault_value=fault_value();
+    i->fault_step=video_unit_fault_step(&ve.u);i->fault_value=video_unit_fault_value(&ve.u);
     i->measured=providers.domains.measure_transitions;
-    if(a733_power_domain_state(&ve.domain.row)!=A733_POWER_ROW_PENDING)i->transition=ve.domain.row.transition;
+    if(a733_power_domain_state(&ve.u.domain.row)!=A733_POWER_ROW_PENDING)i->transition=ve.u.domain.row.transition;
     if(a733_power_authority_load(&providers.shared.rails.authority)&A733_POWER_DCDC2_VERIFIED){
         i->owner_started_us=providers.domains.started_at;i->owner_verified_us=providers.domains.verified_at;
     }
 #endif
 }
-/* A fault after the first write: the service enters FAULT with the binding's failing access in the record, keeps its
- * leases and gates, and starts nothing new. Its close, from the application or the quiesce, then runs once. */
-static int fault(unsigned step,uint32_t value)
+/* The record of a fault after the first write: the binding's failing access, and the rest of the record. */
+static void record_fault(void)
 {
     RECORD(const struct a733_video_unit *u=&ve.platform.encoder.unit;
         ve.info.refused_address=(uint32_t)u->last_address;ve.info.refused_word=u->last_word;)
     copy_record();
+}
+/* A fault after the first write: the service enters FAULT with the binding's failing access in the record, keeps its
+ * leases and gates, and starts nothing new. Its close, from the application or the quiesce, then runs once. */
+static int fault(unsigned step,uint32_t value)
+{
+    record_fault();
     return fail(step,value);
 }
 static void release_queue(void)
@@ -405,7 +337,7 @@ static void release_queue(void)
 }
 static int do_open(const struct ve_call *args)
 {
-    ve.close_started=0;clear_fault();
+    video_unit_open_begin(&ve.u);
     RECORD(memset(&ve.info,0,sizeof(ve.info));ve.info.magic=VENC_CHECK_INFO_MAGIC;ve.info.bytes=sizeof(ve.info);
         ve.info.requested_ticks=ss_counter_ticks();)
     ve.limit=bound_work_deadline(args->deadline);
@@ -427,62 +359,29 @@ static int do_open(const struct ve_call *args)
     if(tokens()<0)goto refused;
     RECORD(if(!read_words(ve.info.entry)){refuse(VE_STEP_ENTRY_WORDS,0);goto refused;})
     RECORD(ve.info.row_request_us=owner_us();)
-    uint64_t supply_bound=0,verified_bound=0;
-    for(;;){
-        struct a733_video_encoder *p=&ve.platform.encoder;
-        if(stopping()){
-            if(a733_video_encoder_cancel(p)!=A733_VIDEO_OPEN_REFUSED)return fault(VE_STEP_COLD,p->cold_step);
-            refuse(VE_STEP_ROW_TIMEOUT,p->cold_step);
-            goto refused;
-        }
-        const int r=a733_video_encoder_open(p,ve.limit);
-        const enum a733_power_row_state s=a733_power_domain_state(&ve.domain.row);
-        RECORD(if(s!=A733_POWER_ROW_IDLE&&s!=A733_POWER_ROW_PENDING&&!ve.info.row_state){
-            ve.info.row_state=s;ve.info.row_seen_us=owner_us();
+    int r;
+    do{
+        r=video_unit_open_pass(&ve.u,ve.limit);
+        RECORD(if(ve.u.row_state!=A733_POWER_ROW_IDLE&&ve.u.row_state!=A733_POWER_ROW_PENDING&&!ve.info.row_state){
+            ve.info.row_state=ve.u.row_state;ve.info.row_seen_us=owner_us();
             ve.info.authority=a733_power_authority_load(&providers.shared.rails.authority);
         })
-        if(r==1)break;
-        if(r==A733_VIDEO_OPEN_REFUSED){
-            const unsigned step=s==A733_POWER_ROW_IDLE?VE_STEP_ENTRY:
-                s==A733_POWER_ROW_PENDING&&!p->unit.failed?VE_STEP_ROW_TIMEOUT:VE_STEP_ROW;
-            copy_record();refuse(step,p->cold_step|s<<8);goto refused;
-        }
-        if(r<0)return fault(VE_STEP_COLD,p->cold_step|s<<8);
-        if(s==A733_POWER_ROW_PENDING){
-            const uint64_t bound=row_bound(&supply_bound,&verified_bound),t=owner_us();
-            if(t>=bound){
-                copy_record();refuse(VE_STEP_ROW_TIMEOUT,p->cold_step|s<<8);
-                if(a733_video_encoder_cancel(&ve.platform.encoder)!=A733_VIDEO_OPEN_REFUSED)return fault(VE_STEP_COLD,p->cold_step|s<<8);
-                goto refused;
-            }
-            const uint64_t at=lease_now();uint64_t wait=bound-t;
-            if(at>=ve.limit)wait=0;else if(ve.limit-at<wait)wait=ve.limit-at;
-            (void)sunstone_deadline_wait_until(now_us()+wait);
-        }else{
-            pause_us(VE_BUSY_US);
-        }
-    }
+    }while(r==0);
+    if(r==-2){record_fault();return -1;}
+    if(r<0){copy_record();goto refused;}
     RECORD(ve.info.started_ticks=ss_counter_ticks();
         if(!read_words(ve.info.started))return fault(VE_STEP_STARTED_WORDS,0);)
     copy_record();
-    atomic_store(&ve.phase,VE_OPEN);
+    atomic_store(&ve.u.phase,VU_OPEN);
     return 1;
 refused:
     release_queue();
     ve.stream.outstanding=0;
-    atomic_store(&ve.phase,VE_CLOSED);
+    atomic_store(&ve.u.phase,VU_CLOSED);
     return -1;
 }
 /* --- the encode ----------------------------------------------------------------------------------------------------- */
 #define VE_INTID_BIT (1u<<(VE_INTID%32u))
-/* The application's memory at base holding bytes at offset, writable for the output. */
-static const struct large_slot *region(uint64_t base,uint64_t offset,uint32_t bytes,int write,struct large_slot *l)
-{
-    if(!base||!os_large_extent(base,&l->base,&l->bytes,&l->access)||l->base!=base||!(l->access&SS_ACCESS_READ)||
-       (write&&!(l->access&SS_ACCESS_WRITE))||!bytes)
-        return NULL;
-    return offset<=l->bytes&&bytes<=l->bytes-offset?l:NULL;
-}
 /* The device addresses of an extent: its pages mapped between two device pages that nothing maps, so that a transfer past
  * either end faults in the IOMMU instead of reaching the next memory (os_iommu_scan after the encode). */
 static int map_extent(struct ve_buffer *b,uint8_t *cpu,uint32_t mapped,uint32_t used)
@@ -494,10 +393,10 @@ static int map_extent(struct ve_buffer *b,uint8_t *cpu,uint32_t mapped,uint32_t 
 }
 static int gic_words(uint32_t w[3])
 {
-    if(op_enter(NULL,ve.limit)!=1)return 0;
+    if(video_unit_enter(NULL,ve.limit)!=1)return 0;
     unsigned ok=1;
     for(unsigned i=0;i<3&&ok;++i)ok=a733_encode_native_read(NULL,GICD+0x100u*(i+1u)+4u*(VE_INTID/32u),&w[i])==1;
-    (void)op_leave(NULL);
+    (void)video_unit_leave(NULL);
     return ok;
 }
 static void encode_record(void)
@@ -534,7 +433,7 @@ static int advance_to(enum a733_jpeg_encode_state state)
     while(r->state!=state){
         const uint64_t before=progress();
         if(r->state==A733_JPEG_ENCODE_COPIED||a733_jpeg_encode_poll(r)<0)return -1;
-        if(progress()==before){if(!timely())return -1;pause_us(50);}
+        if(progress()==before){if(!timely())return -1;os_owner_sleep_us(50);}
     }
     return 1;
 }
@@ -594,9 +493,9 @@ static int frame_prepare(struct ve_slot *f,unsigned seq)
         f->in_pages=input_pages(j,fmt-1u);
         f->out_cap=j->output_bytes;
         f->exec=(struct a733_jpeg_encode_job){NULL,planes,0,0,f->in_pages,f->out_cap,j->width,j->height,j->stride,fmt-1u,j->quality};
-        struct large_slot input_memory,output_memory;
-        const struct large_slot *in=region(j->input_base,j->input_offset,f->in_pages,0,&input_memory);
-        const struct large_slot *out=region(j->output_base,j->output_offset,f->out_cap,1,&output_memory);
+        struct video_unit_slot input_memory,output_memory;
+        const struct video_unit_slot *in=video_unit_region(j->input_base,j->input_offset,f->in_pages,0,&input_memory);
+        const struct video_unit_slot *out=video_unit_region(j->output_base,j->output_offset,f->out_cap,1,&output_memory);
         if(!in)r=refuse(VE_STEP_ENCODE_INPUT,0);
         else if(!out)r=refuse(VE_STEP_ENCODE_OUTPUT,0);
         else if((in->base|in->bytes|out->base|out->bytes)&4095u||in->bytes>UINT32_MAX||out->bytes>UINT32_MAX||
@@ -910,9 +809,9 @@ static int h264_prepare(struct ve_slot *f,unsigned seq)
     else{
         f->in_pages=input_pages(j,fmt-1u);
         f->out_cap=j->output_bytes;
-        struct large_slot input_memory,output_memory;
-        const struct large_slot *in=region(j->input_base,j->input_offset,f->in_pages,0,&input_memory);
-        const struct large_slot *out=region(j->output_base,j->output_offset,f->out_cap,1,&output_memory);
+        struct video_unit_slot input_memory,output_memory;
+        const struct video_unit_slot *in=video_unit_region(j->input_base,j->input_offset,f->in_pages,0,&input_memory);
+        const struct video_unit_slot *out=video_unit_region(j->output_base,j->output_offset,f->out_cap,1,&output_memory);
         if(!in)r=refuse(VE_STEP_ENCODE_INPUT,0);
         else if(!out||j->output_bytes>A733_H264_ENCODE_MAX_RING_BYTES||
                 (ve.stream.h264_picture_bytes&&j->output_bytes>ve.stream.h264_picture_bytes))
@@ -966,7 +865,7 @@ static int h264_advance_to(enum a733_h264_encode_state state)
     while(r->state!=state){
         const uint64_t before=(uint64_t)r->state<<32|r->index;
         if(r->state==A733_H264_ENCODE_COPIED||a733_h264_encode_poll(r)<0)return -1;
-        if(((uint64_t)r->state<<32|r->index)==before){if(!timely())return -1;pause_us(10);}
+        if(((uint64_t)r->state<<32|r->index)==before){if(!timely())return -1;os_owner_sleep_us(10);}
     }
     return 1;
 }
@@ -1039,11 +938,11 @@ static void h264_publish(struct ve_slot *f,unsigned seq,uint64_t finish_from)
 static int h264_one(uint64_t n)
 {
     struct ve_slot *f=load_work(n);
-    clear_fault();
+    video_unit_clear(&ve.u);
     if(!f->prepared)(void)h264_prepare(f,n);
     if(f->prepared!=1){f->done.sequence=n;frame_done(n,-1);return 1;}
     if(h264_start(f)!=1){
-        if(atomic_load(&ve.phase)==VE_OPEN){ve.h264.started=0;frame_done(n,-1);return 1;}
+        if(phase()==VU_OPEN){ve.h264.started=0;frame_done(n,-1);return 1;}
         fail_rest();return 0;
     }
     if(frame_wait(f)!=1){fail_rest();return 0;}
@@ -1056,7 +955,7 @@ static int h264_one(uint64_t n)
 }
 static void h264_stream_run(void)
 {
-    while(atomic_load(&ve.phase)==VE_OPEN&&!stopping()){
+    while(phase()==VU_OPEN&&!stopping()){
         const uint64_t n=atomic_load_explicit(&ve.finished,memory_order_relaxed);
         if(n>=atomic_load_explicit(&ve.submitted,memory_order_acquire))return;
         if(!h264_one(n))return;
@@ -1079,16 +978,16 @@ static void stream_run(void)
     uint64_t n=0;
     unsigned inflight=0;
     struct ve_slot *f=NULL;
-    while(atomic_load(&ve.phase)==VE_OPEN&&(inflight||!stopping())){
+    while(phase()==VU_OPEN&&(inflight||!stopping())){
         if(!inflight){
             n=atomic_load_explicit(&ve.finished,memory_order_relaxed);
             if(n>=atomic_load_explicit(&ve.submitted,memory_order_acquire))return;
             f=load_work(n);
-            clear_fault();
+            video_unit_clear(&ve.u);
             if(!f->prepared)(void)frame_prepare(f,n);
             if(f->prepared!=1){f->done.sequence=n;frame_done(n,-1);continue;}
             if(frame_start(f,n)!=1){
-                if(atomic_load(&ve.phase)==VE_OPEN){frame_done(n,-1);continue;}
+                if(phase()==VU_OPEN){frame_done(n,-1);continue;}
                 fail_rest();return;
             }
             inflight=1;
@@ -1108,7 +1007,7 @@ static void stream_run(void)
         if(g&&g->prepared==1&&!stopping()){
             if(frame_start(g,m)!=1){
                 frame_publish(f,n,bytes,finish_from);frame_done(n,f->result);
-                if(atomic_load(&ve.phase)==VE_OPEN){g->done.sequence=m;frame_done(m,-1);inflight=0;continue;}
+                if(phase()==VU_OPEN){g->done.sequence=m;frame_done(m,-1);inflight=0;continue;}
                 fail_rest();return;
             }
             chained=1;
@@ -1116,7 +1015,7 @@ static void stream_run(void)
         frame_publish(f,n,bytes,finish_from);frame_done(n,f->result);
         if(chained){n=m;f=g;}else inflight=0;
     }
-    if(atomic_load(&ve.phase)!=VE_OPEN&&inflight)fail_rest();
+    if(phase()!=VU_OPEN&&inflight)fail_rest();
 }
 /* The close of an open service, and the one close of a FAULT service (docs/designs/failure-return-audit.md, "A faulted
  * device service closes before it reports"): INTID 80 masked and observed masked, then the binding's vendor order,
@@ -1125,8 +1024,7 @@ static void stream_run(void)
  * asserted) when a fault may have left the encoder running. */
 static int do_close(void)
 {
-    const unsigned faulted=atomic_load(&ve.phase)==VE_FAULT;
-    ve.close_started=1;
+    const unsigned faulted=video_unit_close_begin(&ve.u);
     ve.limit=close_deadline();
     RECORD(const uint32_t at_fault=ve.info.failed;)
     atomic_store(&ve.irq_completion,0);
@@ -1137,14 +1035,9 @@ static int do_close(void)
         if(os_iommu_detach(A733_VIDEO_ENC_MASTERS)!=1){copy_record();return fail(VE_STEP_CLOSE_DETACH,0);}
         ve.attached=0;
     }
-    for(;;){
-        const int r=a733_video_encoder_close(&ve.platform.encoder,ve.limit,faulted);
-        if(r==1)break;
-        if(r<0||!timely()){
-            copy_record();RECORD(if(faulted)ve.info.failed=at_fault;)
-            return fail(VE_STEP_CLOSE,(uint32_t)r);
-        }
-        if(faulted)pause_us(VE_BUSY_US);
+    if(video_unit_close_binding(&ve.u,ve.limit,faulted)!=1){
+        copy_record();RECORD(if(faulted)ve.info.failed=at_fault;)
+        return -1;
     }
     unsigned reserved=ve.buffer[0].range.masters|ve.buffer[1].range.masters;
     for(unsigned i=0;i<8;++i)reserved|=ve.h264.scratch[i].range.masters;
@@ -1161,32 +1054,22 @@ static int do_close(void)
     ve.closed=1;
     if(!stopping()&&
        atomic_load_explicit(&ve.reaped,memory_order_acquire)==atomic_load(&ve.submitted))release_queue();
-    atomic_store(&ve.phase,VE_CLOSED);
+    video_unit_closed(&ve.u);
     return faulted?-1:1;
 }
-/* An open service, or a FAULT one whose close has not started. */
-static int closable(void)
-{
-    const unsigned phase=atomic_load(&ve.phase);
-    return phase==VE_OPEN||(phase==VE_FAULT&&!ve.close_started);
-}
 /* A FAULT service outside a stop: unavailable, and its close puts the encoder in reset with its clocks gated. */
-static void contain(void)
-{
-    if(atomic_load(&ve.phase)==VE_FAULT&&!ve.close_started&&!os_quiesce_stopping(&owner.quiesce))(void)do_close();
-}
+static void contain(void){if(video_unit_contained(&ve.u))(void)do_close();}
 static int same_stream(struct ss_video_encode_stream_config a,struct ss_video_encode_stream_config b)
 {return a.outstanding==b.outstanding&&a.h264_picture_bytes==b.h264_picture_bytes;}
 static int dispatch(unsigned call,void *arg)
 {
     const struct ve_call *c=arg;
-    const unsigned phase=atomic_load(&ve.phase);
     int r=-1;
     if(call==CALL_OPEN){
-        if(phase==VE_CLOSED&&!ve.closed)r=do_open(c);
-        else if(phase==VE_OPEN&&same_stream(c->config,ve.stream))r=1;
+        if(phase()==VU_CLOSED&&!ve.closed)r=do_open(c);
+        else if(phase()==VU_OPEN&&same_stream(c->config,ve.stream))r=1;
     }
-    else if(call==CALL_CLOSE)r=closable()?do_close():phase==VE_CLOSED?1:-1;
+    else if(call==CALL_CLOSE)r=video_unit_closable(&ve.u)?do_close():phase()==VU_CLOSED?1:-1;
     contain();
     return r;
 }
@@ -1194,10 +1077,8 @@ static int dispatch(unsigned call,void *arg)
  * service to CLOSED, otherwise it is the fault of site 0x961 (apps/os/quiesce.h). */
 static int stop_close(void)
 {
-    if(closable())(void)do_close();
-    if(atomic_load(&ve.phase)==VE_CLOSED)return 1;
-    report();
-    return 0;
+    if(video_unit_closable(&ve.u))(void)do_close();
+    return video_unit_stopped(&ve.u);
 }
 /* The owner serves calls as OS_OWNER_SERVE does (apps/os/device-owner.h), and between them works the stream's queue. */
 static void os_video_encode_task(void *unused)
@@ -1239,8 +1120,10 @@ int os_video_encode_start(void)
     /* The owner task exists from boot and sleeps until a call: the encoder's domain, clocks and interrupt come up in
      * the application's open and go down in its close. */
     os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_ADMIT, 0);
-    if(!os_owner_register(&owner,OS_QUIESCE_VIDEO_ENCODE,OS_SERVICE_VIDEO_ENCODE))return 0;
-    if(!os_owner_domain_register(&ve.domain,&owner,3,VE_OWNER))return 0;
+    SS_STACK_TABLE(video_unit.open, binding_calls, open);
+    SS_STACK_TABLE(video_unit.cancel, binding_calls, cancel);
+    SS_STACK_TABLE(video_unit.close, binding_calls, close);
+    if(!video_unit_register(&ve.u,&owner,OS_QUIESCE_VIDEO_ENCODE,OS_SERVICE_VIDEO_ENCODE,3,VE_OWNER))return 0;
 #ifdef SUNSTONE_VIDEO_ENCODE_MEASURE
     /* The first board stage (docs/power-domains.md, "A transition record sizes the 50 us spin"): the owner reads status
      * back to back from each command to its target or the 10,000 us bound. */
@@ -1303,7 +1186,7 @@ int ss_video_encode_submit_until(const struct ss_video_encode_job *job,uint64_t 
 {
     if(!serving())return -1;
     ve.submit_refusal=0;
-    if(!job||stopping()||atomic_load(&ve.phase)!=VE_OPEN)return -1;
+    if(!job||stopping()||phase()!=VU_OPEN)return -1;
     deadline_us=os_media_job_deadline(deadline_us);
     if(deadline_us<=now_us())return submit_refuse(VE_STEP_ENCODE_TIMEOUT,0);
     const uint64_t n=atomic_load_explicit(&ve.submitted,memory_order_relaxed);
@@ -1373,19 +1256,18 @@ int ss_video_encode_fault(uint32_t *step,uint32_t *value)
 {
     if(!serving())return -1;
     const uint64_t rejected=ve.submit_refusal;
-    if(rejected&&atomic_load_explicit(&ve.phase,memory_order_acquire)==VE_OPEN){
+    if(rejected&&atomic_load_explicit(&ve.u.phase,memory_order_acquire)==VU_OPEN){
         if(step)*step=(uint32_t)(rejected>>32);
         if(value)*value=(uint32_t)rejected;
         return 1;
     }
-    const uint64_t f=atomic_load(&ve.fault);
-    if(step)*step=(uint32_t)(f>>32);
-    if(value)*value=(uint32_t)f;
-    return f>>32?1:0;
+    if(step)*step=video_unit_fault_step(&ve.u);
+    if(value)*value=video_unit_fault_value(&ve.u);
+    return video_unit_fault_step(&ve.u)?1:0;
 }
 /* A result of the stream is ready to reap, or the service faulted. */
 static int ready(void)
-{return atomic_load(&ve.finished)>atomic_load(&ve.reaped)||atomic_load(&ve.phase)==VE_FAULT;}
+{return atomic_load(&ve.finished)>atomic_load(&ve.reaped)||phase()==VU_FAULT;}
 void ss_video_encode_wait(uint32_t wait_us)
 {
     const uint64_t until=now_us()+(wait_us?wait_us:1);

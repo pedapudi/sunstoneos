@@ -158,7 +158,7 @@ def run(elf, codec, scenario, reference):
                             ('pll_locked', 1), ('pll_done', 1)):
             put(unit_field(name), value)
         put(vd+layout['initialized'], 1)
-        put(vd+layout['phase'], enums['VD_OPEN'])
+        put(vd+layout['u.phase'], enums['VU_OPEN'])
         post('CALL_DECODE', 240_000)
         task = image.address('os_video_decode_task', base.UNIT)
         call(task, 0)
@@ -215,13 +215,13 @@ def run(elf, codec, scenario, reference):
                     'stale-irq': 'VD_STEP_DECODE_GIC'}[scenario]
             assert result == 0xffffffff and answer()[1] & 0xffffffff == 0xffffffff
             assert not state['detaches'] and get(unit_field('uncertain')) == 1
-            assert get(vd+layout['phase']) == enums['VD_FAULT']
-            assert get(vd+layout['fault'], 8) >> 32 == enums[step]
+            assert get(vd+layout['u.phase']) == enums['VU_FAULT']
+            assert get(vd+layout['u.fault'], 8) >> 32 == enums[step]
             assert get(OUT+8) == 1
             assert bytes(uc.mem_read(OUT+host.REPORT_BYTES,picture_bytes)) == pixels[:picture_bytes]
         else:
             assert result == 1 and answer()[1] == 1
-            assert get(vd+layout['phase']) == enums['VD_CLOSED']
+            assert get(vd+layout['u.phase']) == enums['VU_CLOSED']
             assert state['detaches'] == [(0xc0,len(ccu.writes))] and len(ccu.writes)>before_close
             assert all(get(record + image.layouts['os_iommu_iova']['masters'], 2) == 0 for record in reserved)
             assert scans == [6,7]*5
