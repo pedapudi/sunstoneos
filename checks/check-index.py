@@ -94,7 +94,6 @@ def output_arguments(option, directory):
 # other case still fails the gate.
 PROSE_CHECKS = {
     'docs-links.py': True,
-    'progress.py': ('test_inventory_and_evidence', 'test_cache_and_changed_format'),
 }
 # Pure-host checks that run QEMU or time a result. The gate runs them one at a time,
 # after the parallel group, so that other checks do not distort their deadlines.
@@ -163,7 +162,7 @@ def mentions():
     names = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', 'docs', '*.md'],
                                     cwd=ROOT, text=True).split()
     texts = {name: (ROOT / name).read_text(errors='replace') for name in names
-             if name.endswith('.md') and not name.startswith('docs/audit/') and (ROOT / name).is_file()}
+             if name.endswith('.md') and (ROOT / name).is_file()}
     return lambda check: sorted(name for name, text in texts.items() if check in text)
 
 

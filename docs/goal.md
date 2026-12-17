@@ -70,7 +70,7 @@ Measure PCM-to-formatted-transcription time, including preprocessing, inference,
 
 9. Track progress and continue autonomously
 
-Keep GitHub issues, the hardware matrix and handoff current. Let the existing dashboard derive progress from those records. Distinguish implemented, software-tested, physically working and qualified.
+Keep GitHub issues, the hardware matrix and handoff current. Distinguish implemented, software-tested, physically working and qualified.
 
 Use the writing skill. Never add vendor attribution tags, generated-by notices or assistant co-author tags; preserve required legal notices.
 

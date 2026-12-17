@@ -107,7 +107,7 @@ import json, os
 indexer = SimpleNamespace(PROSE_CHECKS=json.loads(os.environ.get('GATE_TEST_PROSE', '{}')),
                           SERIAL_CHECKS=set(os.environ.get('GATE_TEST_SERIAL', '').split(',')), generate=lambda: {
     'focused.py': {'pure_host': True, 'required_arguments': ['--output']},
-    'progress.py': {'pure_host': True, 'required_arguments': []},
+    'shared-helpers.py': {'pure_host': True, 'required_arguments': []},
     'pre-push-hook.py': {'pure_host': True, 'required_arguments': ['--output']},
     'image.py': {'pure_host': False, 'library': False, 'required_arguments': ['--image']},
     **json.loads(os.environ.get('GATE_TEST_DECLARED', '{}'))})
@@ -118,7 +118,7 @@ def plan(value=None, changed=None, index=None):
         changed = subprocess.check_output(['git', 'diff', '--name-only', 'HEAD^', 'HEAD'],
                                           cwd=Path(__file__).resolve().parents[1], text=True).splitlines()
     checks = [{'check': 'focused.py', 'status': 'runnable', 'needs': [], 'output': True},
-              {'check': 'progress.py', 'status': 'runnable', 'needs': [], 'output': False}]
+              {'check': 'shared-helpers.py', 'status': 'runnable', 'needs': [], 'output': False}]
     if changed == ['pending']:
         checks.append({'check': 'image.py', 'status': 'pending', 'needs': ['--image'], 'output': False})
     if changed == ['declared']:
@@ -177,24 +177,24 @@ def plan(value=None, changed=None, index=None):
 
     def test_a_check_writes_its_evidence_in_ram_and_the_disk_keeps_its_records(self):
         self.env['GATE_TEST_EVIDENCE'] = '1'
-        result = self.run_gate('--check', 'progress')
+        result = self.run_gate('--check', 'shared-helpers')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         ran = json.loads(self.calls.read_text().splitlines()[0])
         self.assertTrue(ran[-1].startswith('/dev/shm/sunstoneos-gate-case-'), ran)
         self.assertFalse(Path(ran[-1]).exists())                          # the RAM directory is released with the step
-        progress = self.sandbox / 'build/gate-case/evidence/progress'
-        self.assertEqual(sorted(p.name for p in progress.iterdir()), ['result.json', 'retention.json'])
-        retention = json.loads((progress / 'retention.json').read_text())
+        helpers = self.sandbox / 'build/gate-case/evidence/shared-helpers'
+        self.assertEqual(sorted(p.name for p in helpers.iterdir()), ['result.json', 'retention.json'])
+        retention = json.loads((helpers / 'retention.json').read_text())
         self.assertIn('image.elf', retention['linked_elf'])
         commands = (self.sandbox / 'build/gate-case/commands.txt').read_text()
-        self.assertIn(str(progress), commands)                            # commands.txt names the disk path
+        self.assertIn(str(helpers), commands)                            # commands.txt names the disk path
         temporary = json.loads(self.calls.read_text().splitlines()[1])[1]
         self.assertTrue(temporary.startswith('/dev/shm/sunstoneos-gate-case-'), temporary)   # the step's TMPDIR is in RAM
         self.assertFalse(Path(temporary).exists())                        # and is removed with the step
-        self.env['GATE_TEST_FAIL'] = 'checks/progress.py'
-        result = self.run_gate('--check', 'progress', label='failing')
+        self.env['GATE_TEST_FAIL'] = 'checks/shared-helpers.py'
+        result = self.run_gate('--check', 'shared-helpers', label='failing')
         self.assertNotEqual(result.returncode, 0)
-        failed = self.sandbox / 'build/gate-failing/evidence/progress'
+        failed = self.sandbox / 'build/gate-failing/evidence/shared-helpers'
         self.assertTrue((failed / 'image.elf').is_file() and (failed / 'build/CMakeCache.txt').is_file())
 
     def test_a_gate_reclaims_the_ram_directory_of_a_killed_gate(self):
@@ -204,7 +204,7 @@ def plan(value=None, changed=None, index=None):
         handle = os.open(living, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(handle, fcntl.LOCK_EX)                            # as a running gate holds its own
-            result = self.run_gate('--check', 'progress')
+            result = self.run_gate('--check', 'shared-helpers')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(dead.exists())
             self.assertTrue(living.is_dir())
@@ -221,10 +221,10 @@ def plan(value=None, changed=None, index=None):
         self.assertFalse((self.sandbox / 'build/gate-case').exists())
 
     def test_reason_is_optional_metadata(self):
-        result = self.run_gate('--check', 'progress')
+        result = self.run_gate('--check', 'shared-helpers')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.records(), [['python', 'checks/progress.py', '--output',
-                                         str(self.sandbox / 'build/gate-case/evidence/progress')]])
+        self.assertEqual(self.records(), [['python', 'checks/shared-helpers.py', '--output',
+                                         str(self.sandbox / 'build/gate-case/evidence/shared-helpers')]])
 
     def test_source_check_needs_no_build_and_deduplicates(self):
         result = self.run_gate('--reason', 'PMIC source ownership', '--check', 'pmic-tree', '--check', 'pmic-tree')
@@ -338,19 +338,19 @@ def plan(value=None, changed=None, index=None):
         self.assertEqual(calls[0][2], str(self.build('os-sup')))
 
     def test_affected_runs_one_baseline_and_deduplicates_core_checks(self):
-        result = self.run_gate('--affected', 'HEAD~1..HEAD', '--check', 'progress', '--fail-fast')   # the fixed order of the steps
+        result = self.run_gate('--affected', 'HEAD~1..HEAD', '--check', 'shared-helpers', '--fail-fast')   # the fixed order of the steps
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.records()
         self.assertEqual(sum(call[0] == 'cfg.sh' for call in calls), 1)
         self.assertIn('-DSUNSTONE_A733_OS=ON', calls[0])
         runs = [call for call in calls if call[0] == 'python']
-        self.assertEqual([call[1] for call in runs], ['checks/progress.py', 'checks/focused.py'])
+        self.assertEqual([call[1] for call in runs], ['checks/shared-helpers.py', 'checks/focused.py'])
         self.assertIn('--output', runs[1])
         self.assertTrue((self.sandbox / 'build/gate-case/affected.json').is_file())
         record = json.loads((self.sandbox / 'build/gate-case/gate-record.json').read_text())    # tools/land.py reuses this pass
         self.assertEqual(record['base'], 'base')
         self.assertEqual(record['tree'], subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=self.source, text=True).strip())
-        self.assertEqual(sorted(record['checks']), ['focused.py', 'progress.py'])
+        self.assertEqual(sorted(record['checks']), ['focused.py', 'shared-helpers.py'])
 
     def test_landing_gate_records_its_tree_with_the_given_base(self):
         # A --changed pass records its tree only when the caller names the base (tools/land.py passes the merged main commit).
@@ -363,7 +363,7 @@ def plan(value=None, changed=None, index=None):
         record = json.loads((self.sandbox / 'build/gate-landing/gate-record.json').read_text())
         self.assertEqual(record['base'], base)
         self.assertEqual(record['tree'], subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=self.source, text=True).strip())
-        self.assertEqual(sorted(record['checks']), ['focused.py', 'progress.py'])
+        self.assertEqual(sorted(record['checks']), ['focused.py', 'shared-helpers.py'])
         for args in (('--affected', 'HEAD~1..HEAD', '--record-base', 'HEAD'), ('--changed', 'focused.py', '--record-base', 'nonesuch')):
             result = self.run_gate(*args, label='refused')
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -385,7 +385,7 @@ def plan(value=None, changed=None, index=None):
 
     def test_only_narrows_a_changed_selection_and_still_records(self):
         # tools/land.py runs the checks whose inputs differ from every recorded tree; none builds the OS baseline alone.
-        for only, expected in ((['progress.py'], ['checks/progress.py']), ([], [])):
+        for only, expected in ((['shared-helpers.py'], ['checks/shared-helpers.py']), ([], [])):
             self.calls.unlink(missing_ok=True)
             label = 'only-%d' % len(only)
             result = self.run_gate('--changed', 'focused.py', '--record-base', 'HEAD', '--only', *only, label=label)
@@ -397,19 +397,19 @@ def plan(value=None, changed=None, index=None):
             self.assertEqual(sorted(record['checks']), only)
         # A check that this tree removed has nothing to run (tools/land.py also selects through the recorded trees' inputs).
         self.calls.unlink(missing_ok=True)
-        result = self.run_gate('--changed', 'focused.py', '--record-base', 'HEAD', '--only', 'progress.py', 'removed.py', label='only-removed')
+        result = self.run_gate('--changed', 'focused.py', '--record-base', 'HEAD', '--only', 'shared-helpers.py', 'removed.py', label='only-removed')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('not in this tree, nothing to run: removed.py', result.stdout)
-        self.assertEqual([call[1] for call in self.records() if call[0] == 'python'], ['checks/progress.py'])
+        self.assertEqual([call[1] for call in self.records() if call[0] == 'python'], ['checks/shared-helpers.py'])
         result = self.run_gate('--affected', 'base..HEAD', '--only', 'focused.py', label='refused')
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('--only', result.stderr)
 
     def test_parallel_checks_start_longest_first_by_earlier_timings(self):
-        # The selection lists focused.py before progress.py. One worker shows the start order: the longest recorded step first.
-        for durations, expected in (({'indexed-focused': 1.0, 'indexed-progress': 9.0}, ['checks/progress.py', 'checks/focused.py']),
-                                    ({'indexed-focused': 9.0, 'indexed-progress': 1.0}, ['checks/focused.py', 'checks/progress.py']),
-                                    ({'indexed-progress': 9.0}, ['checks/focused.py', 'checks/progress.py'])):   # unrecorded first
+        # The selection lists focused.py before shared-helpers.py. One worker shows the start order: the longest recorded step first.
+        for durations, expected in (({'indexed-focused': 1.0, 'indexed-shared-helpers': 9.0}, ['checks/shared-helpers.py', 'checks/focused.py']),
+                                    ({'indexed-focused': 9.0, 'indexed-shared-helpers': 1.0}, ['checks/focused.py', 'checks/shared-helpers.py']),
+                                    ({'indexed-shared-helpers': 9.0}, ['checks/focused.py', 'checks/shared-helpers.py'])):   # unrecorded first
             earlier = self.sandbox / 'build/gate-earlier/timing.txt'
             earlier.parent.mkdir(parents=True, exist_ok=True)
             earlier.write_text(''.join('%8.1f %s\n' % (seconds, name) for name, seconds in durations.items()))
@@ -459,7 +459,7 @@ def plan(value=None, changed=None, index=None):
         host = next(call for call in calls if 'checks/host-mode.py' in call)
         self.assertEqual(host[-2:], ['--mode', 'extended'])
         self.assertEqual(sum('checks/focused.py' in call for call in calls), 1)
-        self.assertEqual(sum('checks/progress.py' in call for call in calls), 1)
+        self.assertEqual(sum('checks/shared-helpers.py' in call for call in calls), 1)
         self.assertFalse(any('checks/board-mode.py' in call for call in calls))
         self.assertIn('BOARD checks/board-mode.py', result.stdout)
 
@@ -518,7 +518,7 @@ def plan(value=None, changed=None, index=None):
                 runs = [call for call in self.records()[before:] if call[0] == 'python']
                 self.assertEqual(sum('checks/pre-push-hook.py' in call for call in runs), int(expected))
                 self.assertEqual(sum('checks/focused.py' in call for call in runs), 1)
-                self.assertEqual(sum('checks/progress.py' in call for call in runs), 1)
+                self.assertEqual(sum('checks/shared-helpers.py' in call for call in runs), 1)
                 self.assertEqual(len(runs), 8 + int(expected))
 
     def test_full_hook_fixture_default_scope_and_explicit_range(self):
@@ -617,7 +617,7 @@ def plan(value=None, changed=None, index=None):
             path = self.source / name
             original = path.read_text() if path.exists() else None
             path.write_text(content)
-            result = self.run_gate('--reason', 'Dashboard edit', '--check', 'progress', label='dirty')
+            result = self.run_gate('--reason', 'Dashboard edit', '--check', 'shared-helpers', label='dirty')
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn('uncommitted or untracked changes', result.stderr)
             self.assertIn(name, result.stderr)
@@ -630,9 +630,9 @@ def plan(value=None, changed=None, index=None):
         self.assertFalse((self.sandbox / 'gate-trees').exists())
 
     def test_a_slot_checkout_with_local_changes_is_refused_and_kept(self):
-        self.assertEqual(self.run_gate('--reason', 'First', '--check', 'progress', label='first').returncode, 0)
+        self.assertEqual(self.run_gate('--reason', 'First', '--check', 'shared-helpers', label='first').returncode, 0)
         (self.tree / 'left-by-a-step.c').write_text('int left;\n')
-        result = self.run_gate('--reason', 'Second', '--check', 'progress', label='second')
+        result = self.run_gate('--reason', 'Second', '--check', 'shared-helpers', label='second')
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('REFUSED: the slot checkout %s has local changes' % self.tree, result.stderr)
         self.assertIn('?? left-by-a-step.c', result.stderr)
@@ -640,9 +640,9 @@ def plan(value=None, changed=None, index=None):
         self.assertEqual(len(self.records()), 1)
 
     def test_a_slot_checkout_moved_to_the_trash_is_added_again(self):
-        self.assertEqual(self.run_gate('--reason', 'First', '--check', 'progress', label='first').returncode, 0)
+        self.assertEqual(self.run_gate('--reason', 'First', '--check', 'shared-helpers', label='first').returncode, 0)
         self.tree.rename(self.sandbox / 'trashed-tree')      # still registered with Git
-        result = self.run_gate('--reason', 'Second', '--check', 'progress', label='second')
+        result = self.run_gate('--reason', 'Second', '--check', 'shared-helpers', label='second')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.head(self.tree), self.head(self.source))
 
@@ -664,7 +664,7 @@ def plan(value=None, changed=None, index=None):
         self.assertTrue((self.source / 'next-edit.c').is_file())
 
     def test_clean_source_records_its_state(self):
-        self.assertEqual(self.run_gate('--reason', 'Dashboard edit', '--check', 'progress').returncode, 0)
+        self.assertEqual(self.run_gate('--reason', 'Dashboard edit', '--check', 'shared-helpers').returncode, 0)
         summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
         self.assertIn('revision: ' + self.head(self.source), summary)
         self.assertIn('status: clean', summary)
@@ -672,7 +672,7 @@ def plan(value=None, changed=None, index=None):
     def test_failure_is_not_retried_and_later_checks_do_not_run(self):
         checker = str(self.enable_example())
         self.env['GATE_TEST_FAIL'] = checker
-        result = self.run_gate('--reason', 'Application scheduling', '--check', 'example-smp', '--check', 'progress', '--fail-fast')
+        result = self.run_gate('--reason', 'Application scheduling', '--check', 'example-smp', '--check', 'shared-helpers', '--fail-fast')
         self.assertEqual(result.returncode, 1)
         runs = [c for c in self.records() if c[0] == 'python']
         self.assertEqual(len(runs), 1)
@@ -685,7 +685,7 @@ def plan(value=None, changed=None, index=None):
         self.assertEqual([c[0] for c in self.records()], ['cfg.sh'])
 
     def test_reused_label_preserves_evidence(self):
-        args = ('--reason', 'Dashboard edit', '--check', 'progress')
+        args = ('--reason', 'Dashboard edit', '--check', 'shared-helpers')
         self.assertEqual(self.run_gate(*args).returncode, 0)
         before = (self.sandbox / 'build/gate-case/summary.txt').read_bytes()
         self.assertEqual(self.run_gate(*args).returncode, 0)
@@ -715,7 +715,7 @@ def plan(value=None, changed=None, index=None):
         runs = [c for c in calls if c[0] == 'python']
         self.assertEqual(len(runs), 10)
         self.assertEqual(sum('checks/focused.py' in call for call in runs), 1)
-        self.assertEqual(sum('checks/progress.py' in call for call in runs), 1)
+        self.assertEqual(sum('checks/shared-helpers.py' in call for call in runs), 1)
         soak = next(c for c in runs if 'tools/check-smp.py' in c)
         self.assertEqual(soak[soak.index('--trials') + 1], '2')
 
@@ -990,7 +990,7 @@ def plan(value=None, changed=None, index=None):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
         self.assertIn('WARN indexed-focused', summary)
-        self.assertIn('PASS indexed-progress', summary)
+        self.assertIn('PASS indexed-shared-helpers', summary)
 
     def test_real_index_runs_host_only_usb_named_checks_in_the_gate(self):
         spec = importlib.util.spec_from_file_location('real_index', ROOT / 'checks/check-index.py')

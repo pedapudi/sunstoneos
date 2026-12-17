@@ -216,9 +216,6 @@ access, prerequisite completeness, artifact changes, and concurrent claims.
 It also checks retained ownership after the claiming process exits, explicit
 release, failure halt, recovery review, terminal states, and immutable proposals.
 
-The development dashboard (`tools/progress.py`) reads both queues listed above
-and shows each queue's halt state with its port.
-
 The focused check passed on 2026-10-16. Its log and input hashes are retained in
 `~/.cache/sunstoneos/evidence/board-test-queue-20261016/`. That record predates
 the port cases, which pass in the current check without evidence of their own.
