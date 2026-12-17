@@ -477,10 +477,20 @@ static struct os_quiesce ce_quiesce={.owner=OS_QUIESCE_CE,.order=OS_QUIESCE_DEVI
     .device=OS_QUIESCE_DEVICE(OS_SERVICE_CE)};
 /* As entropy_prepare's RWP retry: the register lock or the GIC's RWP is busy, and neither has an interrupt. */
 #define RETIRE_RETRY_US 50u
+/* The owner can no longer run: the consumers go without, and every application call, queued now or later, fails at
+ * once instead of waiting on an owner that will not serve it. */
+static _Noreturn void ended(void)
+{
+    pool.failed=1;notify_waiters();
+    for(;;){
+        for(struct os_owner_call *c;(c=os_owner_take(&os_ce_app_calls));)os_owner_finish(c,-1);
+        (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    }
+}
 static void ce_owner(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1){pool.failed=1;notify_waiters();for(;;)vTaskSuspend(NULL);}
+    if(sunstone_deadline_register()!=1)ended();
     unsigned wiped=0;
     for(;;){
         uint64_t until=OS_NO_DEADLINE_US;
@@ -509,7 +519,7 @@ static void ce_owner(void *unused)
         }
         if(sunstone_deadline_now_us()>=until){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);continue;}
         const int waited=sunstone_deadline_wait_until(until);
-        if(waited==SUNSTONE_DEADLINE_ERROR){pool.failed=1;notify_waiters();for(;;)vTaskSuspend(NULL);}
+        if(waited==SUNSTONE_DEADLINE_ERROR)ended();
         if(ce.started&&!ce.retired&&a733_ce_waiting(&ce.engine)){++ce.wait_wakes;if(waited==SUNSTONE_DEADLINE_EXPIRED)++ce.wait_deadline_wakes;}
     }
 }
