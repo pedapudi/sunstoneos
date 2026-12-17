@@ -5,7 +5,7 @@
  *
  * The commands run on this task, never on the USB0 owner's stack: the owner only copies the line in and the output
  * out. The task's stack is the build's proven bound for its entry (OS_TASK_STACK_WORDS, tools/task-stack-depth.py).
- * The table is the registry and log commands (apps/os/ssh-info.c), which read OS state and change nothing. A command
+ * The table is the registry and log commands (apps/os/ssh-info.c), which read OS state, with setup, reboot and halt. A command
  * that streams (top, watch, log -i) runs while its host keeps asking (CONSOLE_HOST_GONE_US); log -f, whose follower
  * belongs to the SSH service,
  * refuses on a local channel.

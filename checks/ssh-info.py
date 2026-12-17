@@ -8,8 +8,8 @@ from harness import CLANG, SANITIZE, environment
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['apps/os/obs-view.c', 'apps/os/obs-view.h', 'apps/os/obs-text.h',
-                'apps/os/ssh-info.c', 'apps/os/ssh-info.h', 'checks/ssh-info.c',
-                'runtime/obs.c', 'runtime/obs-log.c', 'include/sunstone_obs.h', 'include/sunstone_obs_owner.h',
+                'apps/os/ssh-info.c', 'apps/os/ssh-info.h', 'checks/ssh-info.c', 'checks/console-setup.c',
+                'apps/os/console-setup.c', 'apps/os/wifi-card-format.c', 'apps/os/wifi-card.h', 'runtime/obs.c', 'runtime/obs-log.c', 'include/sunstone_obs.h', 'include/sunstone_obs_owner.h',
                 'include/sunstone_log.h', 'include/sunstone_log_owner.h', 'network/ssh/ssh.h']
 
 
@@ -26,6 +26,11 @@ def main():
     result = subprocess.run([exe], check=True, capture_output=True, text=True, env=environment())
     (out / 'check.log').write_text(result.stdout)
     print(result.stdout, end='')
+    setup = out / 'console-setup'
+    subprocess.run([CLANG, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *SANITIZE, '-Ichecks/npu-startup-host',
+                    '-Iinclude', '-Inetwork', '-Inetwork/ssh', '-Iapps/os', 'checks/console-setup.c', '-o', setup],
+                   cwd=ROOT, check=True, env=environment())
+    subprocess.run([setup], check=True, env=environment())
 
 
 if __name__ == '__main__':

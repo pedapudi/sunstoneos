@@ -282,6 +282,7 @@ static int step(struct ssh_cmd *cmd)
  * reply, [1] bytes of it sent, [2] its status plus one. */
 extern int os_ssh_restart_allowed(void) __attribute__((weak));
 extern void os_ssh_restart_reply(unsigned target) __attribute__((weak));
+extern int os_console_setup(struct ssh_cmd *cmd) __attribute__((weak));  /* with the SSH service */
 static const char *const stop_replies[] = {
     "usage: reboot [usb] | halt\n", "unavailable in this session\n", "a stop is already running\n",
     "rebooting\n", "rebooting to the USB loader\n", "halting\n",
@@ -315,6 +316,13 @@ static int stop_step(struct ssh_cmd *cmd)
 }
 
 #define CMD(label, description) {.name=label, .help=description, .step=step, .stop=stop}
+static int setup_step(struct ssh_cmd *cmd)
+{
+    if (os_console_setup) return os_console_setup(cmd);
+    static const char text[] = "not in this image\n";
+    (void)ssh_cmd_write_err(cmd, text, sizeof text - 1);
+    return 1;
+}
 const struct ssh_command os_ssh_info_commands[] = {
     CMD("info", "read any registry object, including app objects"),
     CMD("ps", "list tasks and their states"),
@@ -334,6 +342,7 @@ const struct ssh_command os_ssh_info_commands[] = {
     CMD("bt", "show Bluetooth controller state"),
     CMD("dmesg", "show retained boot and runtime messages"),
     CMD("log", "read the log; -f follows new messages [-i seconds]"),
+    {.name="setup", .help="over USB only: save a network, a login key or the board name", .step=setup_step},
     {.name="reboot", .help="stop the board and boot the card again; reboot usb returns to the USB loader", .step=stop_step},
     {.name="halt", .help="stop the board's work and wait, the LED flashing slowly", .step=stop_step, .ctx=(void *)1},
 };

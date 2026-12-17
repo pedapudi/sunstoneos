@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import shutil
 import signal
 import struct
@@ -1127,6 +1128,10 @@ class Live:
                 elif line == STALL_STEP:
                     state, _ = console.request(node, USB0_HOLD_STALL, min(seconds, STOP_REPLY_S))
                     step['status'] = 0 if state == 1 else state
+                elif line == WIFI_STEP:     # the --wifi network, as `sunstone.py usb setup` sends it; only the step's name is recorded
+                    entry = load_wifi(self.args.wifi, getattr(self.args, 'wifi_fingerprint', None))
+                    step['status'], _ = console.run(node, shlex.join(
+                        ['setup', 'wifi', 'bench', entry['ssid'], entry['pmk'].hex()]), seconds)
                 else:
                     step['status'], output = console.run(node, line, seconds)
                     step['output'] = output.decode(errors='replace')
@@ -1882,6 +1887,7 @@ RUN_SECONDS = 180
 DAEMON_SOURCE, SUBMIT_SOURCE = 'daemon', 'submit'
 # --usb0-run's hang step and the request it sends (apps/usb0-hold/main.c USB0_HOLD_STALL).
 STALL_STEP, USB0_HOLD_STALL = '@stall', 0x10
+WIFI_STEP = '@wifi'
 
 
 REARM_WINDOW_S = 5  # a reset counts as the 16 s interval when it appears within this many seconds after it

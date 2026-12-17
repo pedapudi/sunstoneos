@@ -22,6 +22,9 @@ void os_console_end(void);
 struct ssh_server;
 /* 1 for the console's own command server: a command learns its transport. */
 int os_console_server(const struct ssh_server *server);
+/* The setup command, for the console only (apps/os/console-setup.c). */
+struct ssh_cmd;
+int os_console_setup(struct ssh_cmd *cmd);
 /* 1 while no command runs and no reply is held: the host has taken the last command's status. */
 int os_console_idle(void);
 #endif

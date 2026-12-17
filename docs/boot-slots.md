@@ -343,8 +343,8 @@ The image mounts the card's FAT32 partition and reads these files from it:
 
 | Path | Contents | Written by |
 | --- | --- | --- |
-| `/sunstone/wifi/NAME` | A Wi-Fi credential record | `tools/sunstone.py card init`, or the board's own `wifi` command |
-| `/sunstone/ssh/authorized_keys`, `/sunstone/name` | SSH public keys; the board's name | `tools/sunstone.py card init` |
+| `/sunstone/wifi/NAME` | A Wi-Fi credential record | `tools/sunstone.py card init` or `usb setup`, or the board's own `wifi` command |
+| `/sunstone/ssh/authorized_keys`, `/sunstone/name` | SSH public keys; the board's name | `tools/sunstone.py card init` or `usb setup` |
 | `/sunstone/firmware/radio-profile.bin` | The radio profile | `apps/os/card.py files --radio-profile` |
 | `/sunstone/firmware/NAME` | A radio firmware image, under the name the image's firmware catalogue gives it | `apps/os/card.py files --firmware-for ELF` |
 | `/input/NAME` | An input of the application | `apps/os/card.py files --file input/NAME=FILE` |

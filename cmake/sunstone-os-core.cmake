@@ -716,7 +716,8 @@ if(EXISTS "${os_monocypher}/monocypher.c")
     network/ssh/ssh_editor.c network/ssh/ssh_file_commands.c apps/os/ssh-control.c
     # The card's files for SFTP and the file commands (struct ss_ssh files) come from the storage service, which an image
     # with the SSH service links too; the host identity and login keys on the card are read on its worker.
-    network/ssh/ssh_identity.c)
+    # The set-up command writes them over USB.
+    network/ssh/ssh_identity.c apps/os/console-setup.c)
   if(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
     list(APPEND os_ssh_sources apps/os/ssh-settings.c apps/os/ssh-wifi-settings.c apps/os/ssh-bluetooth-settings.c)
   endif()

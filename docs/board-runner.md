@@ -985,6 +985,8 @@ option. The step `@stall` sends
 usb0-hold's stall request (`apps/usb0-hold/main.c`, operation `0x10`): the image
 replies and stops reporting, WDT0 resets the board, and the steps go on with
 the OS device of the next boot (`recovered_s`) or end when FEL appears first.
+The step `@wifi` saves the `--wifi` network on the board with the console's
+`setup` command, and only its exit status is recorded.
 Outside a run, `tools/sunstone.py usb --port P run COMMAND` does the same
 under the port's board lock, so it refuses while a run holds the port.
 

@@ -220,6 +220,7 @@ struct board_radio {
      * that ended without one. retry_kind names the wait in progress (radio.c retry_wait_us); conn_failures and
      * auth_failures are wpa_supplicant's consecutive connection and authentication failure counts. */
     uint8_t recover,recover_attempts,recover_rescan,retry_kind,conn_failures,auth_failures;
+    uint8_t wifi_changed;   /* the configured networks changed since the last scan began */
     uint32_t recover_count;
     uint64_t recover_backoff_until,recover_step_deadline,recover_started_us,recover_restored_us;
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE

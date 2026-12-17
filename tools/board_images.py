@@ -298,8 +298,10 @@ def policy(info, args):
         require(approved, '--boot-once-slot requires --approved-by coordinator.')
         require(getattr(args, 'lifetime', 'returning') == 'resident',
                 '--boot-once-slot runs the slot\'s bounded resident image and requires --lifetime resident.')
-        require(not getattr(args, 'marker_clear_test', False) and not getattr(args, 'wifi', None),
-                '--boot-once-slot is incompatible with --marker-clear-test and --wifi.')
+        # A card boot reads its networks from the card; only the @wifi step (tools/board.py usb0_commands) uses --wifi.
+        require(not getattr(args, 'marker_clear_test', False) and
+                (not getattr(args, 'wifi', None) or '@wifi' in (getattr(args, 'usb0_run', None) or ())),
+                '--boot-once-slot is incompatible with --marker-clear-test, and takes --wifi only with --usb0-run @wifi.')
         # A card-writing image booted from the slot takes its write bounds from the slot, not from a run input: the
         # scratch admission (tools/storage_bounds.py) finds them among the slot's asset extents.
         args.boot_once_assets = [e['sha256'] for e in boot_once_slot(args).get('extents', ()) if e.get('kind') == 2]

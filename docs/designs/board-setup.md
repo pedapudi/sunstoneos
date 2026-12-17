@@ -117,6 +117,21 @@ not end it. `tools/sunstone.py` sets the wait (`board.py --run-seconds`) to the
 login minutes plus 3 s for OS setup, 120 s for radio startup, 1 s for the
 network fence and 3 s for radio cleanup.
 
+## Set-up over USB
+
+    tools/sunstone.py usb setup --ssid "Home network" --key ~/.ssh/id_ed25519.pub --name kitchen
+
+This command gives a running board its Wi-Fi network, login key and name over
+the cable that powers it. The board needs no network, login or restart, and
+its card stays in. Each option may be given alone. The command asks for the
+Wi-Fi passphrase and sends the PMK derived from it.
+
+The board runs each setting as a `setup` command on its USB console
+(`apps/os/console-setup.c`). The command writes the files that `card init`
+writes, adds the key to those already there, and applies the network and the
+name at once. Holding the cable is the authority to do so, so the same command
+over SSH is refused.
+
 ## Shell settings
 
 - `wifi scan` shows the SSID, signal strength and security in a terminal.

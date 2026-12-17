@@ -1070,9 +1070,9 @@ static void owner_calls(struct board_radio *r,int live)
                 }else done=1;
             }
         }else if(c->op==SUNSTONE_NET_CALL_WIFI_UPDATE){
-            done=1;
-            if(r->config.serve&&live>=0&&r->station.transport.initialized)
-                result=wifi_update(r,c->wifi_update);
+            /* The volume's networks are published first (apps/os/storage.c wifi_networks); the pass wakes this task. */
+            done=!r->config.serve||!os_wifi_card_loading();
+            if(r->config.serve&&done)result=wifi_update(r,c->wifi_update);
         }
 #endif
         else if(c->op==SUNSTONE_NET_CALL_END_SERVE&&live>=0){
@@ -1359,10 +1359,9 @@ static int wifi_update(struct board_radio *r, const struct os_wifi_update *updat
 {
     int reconnect=os_wifi_card_update(update);
     if(reconnect>0){
-        if(!r->recover){
-            (void)a733_radio_link_down(&r->station);
-            recover_begin(r,sunstone_deadline_now_us());
-        }else if(r->recover==RECOVER_BACKOFF){
+        /* The next scan reads the list. A join under way on the old list first runs to its end (poll_once). */
+        r->wifi_changed=1;
+        if(r->recover==RECOVER_BACKOFF){
             /* A new network ends the wait for the old one, and its failures are its own. */
             r->recover_backoff_until=0;r->conn_failures=0;r->auth_failures=0;
         }
@@ -1498,7 +1497,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
             const uint64_t dl=recover_deadline(r,now,span);
             if(dl<=now)return retain(r);
             if(a733_radio_scan(&r->station,dl)){
-                r->stage=SCANNING;r->recover=RECOVER_SCAN;r->recover_step_deadline=dl;
+                r->wifi_changed=0;r->stage=SCANNING;r->recover=RECOVER_SCAN;r->recover_step_deadline=dl;
             }else recover_retry_if_idle(r);
             return publish(r,BOARD_RADIO_PENDING);
         }
@@ -1744,6 +1743,13 @@ static enum board_radio_result poll_once(struct board_radio *r)
             (void)a733_radio_link_down(&r->station);
         }
 #endif
+#ifdef SUNSTONE_A733_OS
+        if(r->wifi_changed&&!live_survey){
+            (void)a733_radio_link_down(&r->station);
+            recover_begin(r,now);r->recover_rescan=1;
+            return recover_poll(r,now,result);
+        }
+#endif
         if(r->station.netdev.initialized&&r->station.netdev.link_lost){
 #ifdef SUNSTONE_A733_OS
             /* The survey must consume its completion before recovery uses the scanner. */
@@ -1781,7 +1787,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
         if(r->config.associate&&!station_configured())return acquire_retry(r,now,result,RETRY_NETWORK);
         uint64_t deadline=bounded_deadline(r,now,r->config.scan_timeout_us);
         if(a733_radio_scan(&r->station,deadline)){
-            r->scan_started=1;r->operation_deadline=deadline;r->stage=SCANNING;
+            r->scan_started=1;r->wifi_changed=0;r->operation_deadline=deadline;r->stage=SCANNING;
         }
     }else if(r->stage==SCANNING){
         if(now>=r->operation_deadline)return retain(r);

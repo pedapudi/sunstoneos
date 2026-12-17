@@ -4,11 +4,16 @@ import argparse
 import contextlib
 from contextlib import contextmanager
 import fcntl
+import getpass
+import hashlib
+import importlib
 from importlib.util import find_spec
 import json
 import math
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -209,6 +214,32 @@ def usb_run(args):
     return status
 
 
+def usb_setup(args):
+    """Give a running board its network, login key and name over the cable (apps/os/console-setup.c)."""
+    import sunstone_card
+    lines = []
+    if args.name:
+        lines.append(['setup', 'name', args.name])
+    if args.key:
+        lines.append(['setup', 'key', *sunstone_card.public_configuration(args.key)[sunstone_card.SSH_KEYS].decode().split()])
+    if args.ssid:
+        wifi = importlib.import_module('wifi-credential')
+        ssid = wifi.check_ssid(args.ssid)
+        passphrase = wifi.check_passphrase(getpass.getpass(f'Passphrase of {ssid}: '))
+        # The board keeps the derived key in a file, named after the network where a file can be.
+        name = ssid if re.fullmatch(r'[A-Za-z0-9]([A-Za-z0-9_.-]{0,38}[A-Za-z0-9_-])?', ssid) \
+            else 'net-' + hashlib.sha256(ssid.encode()).hexdigest()[:12]
+        lines.append(['setup', 'wifi', name, ssid, wifi.pmk(passphrase, ssid).hex()])
+    if not lines:
+        raise ValueError('Give at least one of --ssid, --key and --name.')
+    for words in lines:
+        print(words[1] + ': ', end='', flush=True)
+        args.command, args.timeout = shlex.join(words), 30
+        if usb_run(args):
+            return 1
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='action', required=True)
@@ -238,6 +269,11 @@ def main(argv=None):
     run.add_argument('--timeout', default=10, type=duration, metavar='SECONDS',
                      help='how long the command may run (default %(default)s)')
     run.set_defaults(action=usb_run)
+    setup = usb_actions.add_parser('setup', help='give the board its Wi-Fi network, login key and name')
+    setup.add_argument('--ssid', help='Wi-Fi network to join; asks for its passphrase')
+    setup.add_argument('--key', type=Path, metavar='PUB', help='OpenSSH Ed25519 public key that may log in')
+    setup.add_argument('--name', help='board name: it answers at NAME.local')
+    setup.set_defaults(action=usb_setup)
     if find_spec('sunstone_card') is not None:
         import sunstone_card
         sunstone_card.add_parser(sub)
