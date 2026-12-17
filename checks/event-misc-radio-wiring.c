@@ -25,8 +25,12 @@ static unsigned mode,requested,terminal,live=1,faults,revokes,waits,polls,progre
 static int os_radio_quiesce_parked(void){return terminal;}
 static int os_radio_quiesce_requested(void){return requested;}
 static int os_radio_quiesce_poll(void *r,int result){assert(r==&radio);(void)result;return 1;}
-/* An image without the Bluetooth controller service. */
+/* An image without the Bluetooth controller service, except in mode 5. */
 static void (*os_bluetooth_poll)(void);
+static unsigned bluetooth_polls;
+/* After the failed bring-up the owner still serves the controller service: at once, and again when it is woken. */
+static void bluetooth_poll(void)
+{assert(host_time_us()==(bluetooth_polls?2000000u:0u));if(++bluetooth_polls==2)longjmp(pass_end,1);}
 static uint64_t (*os_bluetooth_next_deadline)(uint64_t);
 static int (*os_bluetooth_closed)(void);
 static int board_live(void *unused){assert(!unused);return live;}
@@ -108,6 +112,7 @@ static void owner(void *unused)
     radio.station.firmware.state=AIC8800_FW_START_CONFIRMED;
     if(index==6)atomic_store(&board.radio_result,1);
     if(mode<2){host_run_at(1000000,observe,NULL);host_run_at(2000000,publication,NULL);}
+    if(mode==5){os_bluetooth_poll=bluetooth_poll;host_run_at(2000000,publication,NULL);}
     if(mode==2||mode==3||mode==5){
         board.handles[11-index]=host_task_create("peer",notice_peer,NULL,5);
         taskYIELD();
@@ -119,7 +124,7 @@ static void owner(void *unused)
     if(mode<2)assert(waits==1&&polls==1&&!parks&&!faults&&!revokes&&progress==1);
     else if(mode==4)assert(parks==1&&!waits&&!polls&&!faults);
     else if(mode==5){
-        assert(parks==1&&!waits&&!polls&&!progress&&!faults&&!revokes&&!board_fails&&atomic_load(&board.radio_result)==3);
+        assert(bluetooth_polls==2&&!parks&&!waits&&!polls&&!progress&&!faults&&!revokes&&!board_fails&&atomic_load(&board.radio_result)==3);
         taskYIELD();assert(notices==1);
     }
     else{assert(parks==1&&waits==1&&faults==1&&revokes==1&&board_fails==1);taskYIELD();assert(notices==1);}

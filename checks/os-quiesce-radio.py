@@ -302,6 +302,11 @@ static _Noreturn void park(void){++parks;longjmp(pass_end,1);}
 static int board_radio_owner_wait(void *r,uint64_t until)
 {assert(r==&radio&&until==OS_NO_DEADLINE_US);++waits;longjmp(pass_end,1);}
 static void vTaskDelay(unsigned ticks){(void)ticks;assert(0);}
+/* After a failed bring-up the owner waits here for the controller service's next call; it ends the pass. */
+enum { pdTRUE=1 };
+#define portMAX_DELAY UINT32_MAX
+static uint32_t ulTaskNotifyTake(int clear,uint32_t ticks)
+{assert(clear==pdTRUE&&ticks==portMAX_DELAY&&!bring_up);++parks;longjmp(pass_end,1);}
 #define SUNSTONE_CRUMB_FAIL_BOARD 0x1u
 static unsigned board_fails;
 static uint32_t board_radio_trail(void *r){assert(r==&radio);return 0;}

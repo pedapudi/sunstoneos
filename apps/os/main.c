@@ -265,7 +265,11 @@ static void radio_owner(void *unused)
         atomic_store_explicit(&board.radio_result,3,memory_order_release);
         os_service_absent(OS_SERVICE_RADIO);
         if(board.handles[6])xTaskNotifyGive(board.handles[6]);
-        park();
+        /* This task is also the controller service's: an open now or later fails, and a stop finds it closed. */
+        for(;;){
+            if(os_bluetooth_poll)os_bluetooth_poll();
+            (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        }
     }
     atomic_store_explicit(&board.radio_result,1,memory_order_release);
     if(board.handles[6])xTaskNotifyGive(board.handles[6]);

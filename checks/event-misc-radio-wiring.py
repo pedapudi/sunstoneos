@@ -37,7 +37,8 @@ def main():
     includes=[a.output,ROOT/'apps/os']
     exe=host_rtos.build(a.output/'build',sources,'wiring',includes=includes)
     # Modes 0 and 1: the owner's and the client's waits end on their publication. 2 and 3: a failed owner or client wait
-    # fails the board with the radio trail. 4: a stop parks the client. 5: a failed bring-up publishes the service absent.
+    # fails the board with the radio trail. 4: a stop parks the client. 5: a failed bring-up publishes the service absent
+    # and goes on serving the Bluetooth controller service.
     for args in [[str(m)] for m in range(6)]:
         r=subprocess.run([str(exe),*args],capture_output=True,text=True,env=environment(),timeout=30)
         (a.output/('-'.join(args)+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr

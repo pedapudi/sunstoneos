@@ -1707,7 +1707,9 @@ void os_bluetooth_poll(void)
         }
         else{
             struct board_radio *r=os_board_radio();
-            if(r&&(atomic_load_explicit(&r->failed,memory_order_acquire)||r->platform.fault||r->station.fault)){
+            /* A bring-up that failed before there was a radio has only the service's state to show it. */
+            if(os_service_failed(OS_SERVICE_RADIO)||
+               (r&&(atomic_load_explicit(&r->failed,memory_order_acquire)||r->platform.fault||r->station.fault))){
                 note(F_RADIO,0);bt.phase=CLOSED;publish(SS_BLUETOOTH_FAILED);
             }
         }

@@ -32,7 +32,10 @@ TaskHandle_t os_application_main_task(void){return &now;}
 const struct a733_uart_port_data *a733_uart_port_data(unsigned port){(void)port;return 0;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return &now;}
 void os_service_ready(enum os_service s){(void)s;}
-void os_service_absent(enum os_service s){(void)s;assert(!"the controller has served: it starts again");}
+static unsigned radio_absent,absent;
+void os_service_absent(enum os_service s){assert(radio_absent&&s==OS_SERVICE_BLUETOOTH);++absent;} /* one that served starts again */
+int os_service_failed(enum os_service s){assert(s==OS_SERVICE_RADIO);return (int)radio_absent;}
+struct board_radio *os_board_radio(void){return 0;}
 int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=now;return 1;}
 
 static const uint8_t address[6]={1,2,3,4,5,6};
@@ -105,6 +108,17 @@ static void late_requests(void)
     controller_fails();
     restart();
 }
+/* The radio's bring-up failed, so there is no radio to ask: the service fails at once, and a stop finds it closed. */
+static void no_radio(void)
+{
+    struct ss_bluetooth_status status;
+    bt.phase=WAITING;
+    os_bluetooth_poll();
+    assert(ss_bluetooth_status(&status)==1&&status.state==SS_BLUETOOTH_STARTING&&!os_bluetooth_closed());
+    radio_absent=1;
+    os_bluetooth_poll();
+    assert(ss_bluetooth_status(&status)==1&&status.state==SS_BLUETOOTH_FAILED&&absent==1&&os_bluetooth_closed()==1);
+}
 int main(void)
 {
     atomic_store(&wanted_flag,1);
@@ -113,6 +127,8 @@ int main(void)
     packet_under_way();
     late_requests();
     assert(ss_ble_disconnect(0)==-1&&!atomic_load(&bt.callers));
+    publish(SS_BLUETOOTH_STARTING);
+    no_radio();
     puts("A Bluetooth restart waits for the application's calls, ends each link once and leaves no request behind.");
     return 0;
 }
