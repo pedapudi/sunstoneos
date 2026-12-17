@@ -307,12 +307,12 @@ def case_footprint_run():
 
 
 def case_board_hold(home):
-    """A gate holds its next step while a runner is in its FEL work, a dead runner holds nothing, a hung one holds until its deadline,
-    and a gate stays off the CPUs that config reserves."""
+    """A gate holds its next step while any runner is in its FEL work, a dead runner holds nothing, two runners that hold together
+    write nothing into the shared lock file, and a gate stays off the CPUs that config reserves."""
     assert gate_slots.wait_for_board(home, announce=None) == 0.0
-    code = ("import sys,time; sys.path.insert(0,%r); import gate_slots; h=gate_slots.BoardFel(%r, %d); h.acquire(); "
+    code = ("import sys,time; sys.path.insert(0,%r); import gate_slots; h=gate_slots.BoardFel(%r); h.acquire(); "
             "print('HELD', flush=True); sys.stdin.readline(); h.release(); print('FREE', flush=True); time.sleep(30)")
-    runner = Process(code % (str(ROOT / 'tools'), str(home), 60))
+    runner = Process(code % (str(ROOT / 'tools'), str(home)))
     try:
         assert runner.line(WAIT) == 'HELD'
         # The waiter reports STARTED before it waits, so the hold below is measured from the wait's start and not from
@@ -329,13 +329,31 @@ def case_board_hold(home):
         waiter.end()
     finally:
         runner.end()
-    crashed = Process(code % (str(ROOT / 'tools'), str(home), 60))
+    crashed = Process(code % (str(ROOT / 'tools'), str(home)))
     try:
         assert crashed.line(WAIT) == 'HELD'
         crashed.end()                                                                     # killed: the kernel frees its lock
         assert gate_slots.wait_for_board(home, announce=None) < 5.0, 'a dead runner held a gate'
     finally:
         crashed.end()
+    # Two runners hold the shared lock together; the gate waits for both, and the lock file stays empty (a holder that wrote into it
+    # would truncate the other's record).
+    first, second = Process(code % (str(ROOT / 'tools'), str(home))), Process(code % (str(ROOT / 'tools'), str(home)))
+    try:
+        assert first.line(WAIT) == 'HELD' and second.line(WAIT) == 'HELD'
+        waiter = Process("import sys,time; sys.path.insert(0,%r); import gate_slots; print('STARTED', flush=True); "
+                         "gate_slots.wait_for_board(%r, announce=None); print('WAITED', flush=True)" % (str(ROOT / 'tools'), str(home)))
+        assert waiter.line(WAIT) == 'STARTED'
+        first.release()
+        assert first.line(WAIT) == 'FREE'
+        assert waiter.line(1.0) is None, 'a step started while one runner still held the lock'
+        second.release()
+        assert waiter.line(WAIT) == 'WAITED'
+        assert (home / gate_slots.BOARD_FEL_LOCK).stat().st_size == 0, 'a runner wrote into the shared lock file'
+        waiter.end()
+    finally:
+        first.end()
+        second.end()
     keep = Process("import sys,os; sys.path.insert(0,%r); import gate_slots; "
                    "print(sorted(gate_slots.reserve_cpus({'reserved_cpus': [%d]})) == sorted(os.sched_getaffinity(0)), %d in os.sched_getaffinity(0), flush=True)"
                    % (str(ROOT / 'tools'), min(os.sched_getaffinity(0)), min(os.sched_getaffinity(0))))

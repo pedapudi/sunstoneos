@@ -300,16 +300,15 @@ def timing_lock(cache, label='', announce=print, priority=WORKER, poll=0.5):
 # a build or a QEMU run at that moment slows the run, and a slow run can miss its deadlines (docs/validation.md, "Gates and board
 # runs"). The runner holds a shared flock on CACHE/board-fel.lock for that work and releases it while the board runs the application;
 # a gate asks for the exclusive lock without waiting before it starts each step and waits while a runner holds it. The kernel frees
-# the lock when the runner dies, so a crashed runner stalls no gate, and a hung runner stalls a gate for at most the deadline that
-# the runner wrote into the lock file (the run's own lifetime bound).
+# the lock when the runner dies, so a crashed runner stalls no gate; a runner that is alive holds it only across FEL work, each
+# transfer of which has its own timeout.
 BOARD_FEL_LOCK = 'board-fel.lock'
 
 
 class BoardFel:
     """The runner's side: hold the shared lock for the FEL work of one run."""
-    def __init__(self, cache, deadline_seconds):
+    def __init__(self, cache):
         self.path = Path(cache) / BOARD_FEL_LOCK
-        self.deadline_seconds = deadline_seconds
         self.handle = None
 
     def acquire(self):
@@ -318,7 +317,6 @@ class BoardFel:
         try:
             handle = _open(self.path)
             fcntl.flock(handle, fcntl.LOCK_SH)
-            _describe(handle, json.dumps({'pid': os.getpid(), 'deadline': time.time() + self.deadline_seconds}) + '\n')
             self.handle = handle
         except OSError:
             self.handle = None             # a runner never fails for want of this lock
@@ -336,32 +334,22 @@ class BoardFel:
         self.release()
 
 
-def wait_for_board(cache, announce=print, poll=0.05, now=time.time):
-    """The gate's side: return once no runner is in its FEL work, or its deadline has passed. Returns the seconds waited."""
-    path = Path(cache) / BOARD_FEL_LOCK
-    started, announced = now(), False
-    while True:
-        try:
-            handle = _open(path)
-        except OSError:
-            return 0.0
+def wait_for_board(cache, announce=print, now=time.monotonic):
+    """The gate's side: return once no runner is in its FEL work. Returns the seconds waited."""
+    try:
+        handle = _open(Path(cache) / BOARD_FEL_LOCK)
+    except OSError:
+        return 0.0
+    with handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return now() - started if announced else 0.0
+            return 0.0
         except BlockingIOError:
-            handle.seek(0)
-            try:
-                deadline = float(json.loads(handle.read() or '{}').get('deadline', 0))
-            except ValueError:
-                deadline = 0.0
-            if deadline and now() >= deadline:
-                return now() - started                # the runner outlived its own deadline: do not stall behind it
-            if announce and not announced:
+            started = now()
+            if announce:
                 announce('holding the next step: a board run is in its FEL work')
-                announced = True
-        finally:
-            handle.close()
-        time.sleep(poll)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            return now() - started
 
 
 def reserve_cpus(config):

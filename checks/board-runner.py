@@ -18,6 +18,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import threading
 import types
 import time
 from unittest.mock import patch
@@ -1008,7 +1009,22 @@ def boot_once_cases(out):
         assert not any(c[0] in ('exe','reset64') for c in model.calls),'The card boot launches nothing.'
         first=next(i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(flag),hex(board.crumbs.BOOT_ONCE)])
         assert not any(c[0]=='write' for c in model.calls[first:]),'The card boot uploads nothing after the first contact.'
-    result,model,owner=run('card-once-pass')
+    # Gates hold their step for the runner's FEL work only: not while the runner waits for the port lock (the hold begins inside it),
+    # and not while the card boots with no FEL session (the hold ends at the reset and begins again at the return).
+    events=[]
+    def note(name,method):
+        def wrapped(self,*a,**k):
+            events.append((name,getattr(getattr(self,'fel',None),'handle',None) is not None))
+            return method(self,*a,**k)
+        return wrapped
+    with patch.object(board.Live,'wait',note('wait',board.Live.wait)),patch.object(board.Live,'returned',note('returned',board.Live.returned)),\
+         patch.object(board.gate_slots.BoardFel,'acquire',lambda self,_a=board.gate_slots.BoardFel.acquire:(events.append(('acquire',True)),_a(self))[1]),\
+         patch.object(Model,'board_lock',lambda self,node,_l=Model.board_lock:(events.append(('lock',False)),_l(self,node))[1]):
+        result,model,owner=run('card-once-pass')
+    first=[e for e in events if e[0] in ('lock','acquire')][:2]
+    assert first==[('lock',False),('acquire',True)],events
+    assert ('wait',False) in events and ('wait',True) not in events,events        # the board is away: the lock is not held
+    assert ('returned',True) in events,events                                       # the return's FEL reads are under it
     boot=result['boot_once']
     assert result['outcome']=='watchdog-reset' and board.result_passed(result,decoded=False) and result['expected_reset'],result
     assert boot['gp2_written']==board.crumbs.BOOT_ONCE==boot['gp2_readback'] and boot['passed'],boot
@@ -1536,20 +1552,16 @@ def journal_cases(out):
         owner.tx('write','0x41000000',str(file));owner.tx('write','0x41000100',str(file))
         owner.epoch+=1;owner.tx('write','0x41000200',str(file))
     assert flags[1:]==[True,False,False,False,True,False],flags   # flags[0] is adopt()                 # pre/post for each: only the first of an epoch is synced before
-    # A gate holds its step while a runner holds the lock, is released when the runner dies, and is bounded by the runner's deadline.
+    # A gate waits while a runner holds the lock and goes on when the runner releases it; the kernel ends a dead runner's hold
+    # (checks/gate-slots.py), so there is no deadline to wait for.
     cache=root/'cache';cache.mkdir()
-    waited=gate_slots.wait_for_board(cache,announce=None)
-    assert waited==0.0
-    hold=gate_slots.BoardFel(cache,60);hold.acquire()
-    clock=[0.0]
-    def now():
-        return clock[0]
-    def tick(_):clock[0]+=1.0
-    with patch.object(gate_slots.time,'sleep',tick):
-        waited=gate_slots.wait_for_board(cache,announce=None,now=lambda:__import__('time').time()+clock[0])
-    assert waited>=59,waited                                              # nothing released it: the wait ended at the written deadline
-    hold.release()
     assert gate_slots.wait_for_board(cache,announce=None)==0.0
+    hold=gate_slots.BoardFel(cache);hold.acquire()
+    done=threading.Event()
+    waiter=threading.Thread(target=lambda:(gate_slots.wait_for_board(cache,announce=None),done.set()),daemon=True);waiter.start()
+    assert not done.wait(1.0),'a gate started beside a runner in its FEL work'
+    hold.release()
+    assert done.wait(60),'a gate stayed held after the runner released the lock'
     passed('journal-sync-classes-and-gate-hold')
 
 

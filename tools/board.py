@@ -134,8 +134,6 @@ class TransportFailure(RuntimeError):
 #                                                       may hold the image; later writes of the epoch add nothing to know
 #   register writes (writel and any unknown command)    rail, clock, watchdog and power state: always synced
 #   execution (exe, reset64, spl)                       the launch and every code run: always synced, and they start a new DRAM epoch
-# The longest a gate holds a step for one run's FEL work: 60 s, the runner's former default wait for a returning run; a judgement, not measured.
-FEL_HOLD_SECONDS = 60
 FEL_READS = frozenset({'version', 'ver', 'hexdump', 'dump', 'read', 'readl', 'sid'})
 FEL_COMMANDS = FEL_READS | {'write', 'writel', 'exe', 'reset64', 'spl', 'fill', 'clear'}
 FEL_EXECUTES = frozenset({'exe', 'reset64', 'spl'})
@@ -1042,9 +1040,13 @@ class Live:
         self.recovery_deadline = armed_at+terms['total_s']
         record['reset_armed'] = True
         self.journal()
+        if self.fel:
+            self.fel.release()          # the card boots: no FEL work until the board is back, as while an uploaded image runs
         if usb0_run:
             self.usb0_commands(record, armed_at+terms['total_s'], usb0_run)
         self.wait(max(0, armed_at+terms['total_s']-self.now()), old)
+        if self.fel:
+            self.fel.acquire()
         record['seconds_to_return'] = round(self.now()-armed_at, 3)
         self.returned()
         back = self.record['watchdog_return']
@@ -2210,10 +2212,11 @@ def run_image(args, backend=Live, guard=None):
         if guard is not None and type(owner) is Live:   # the real device layer, not a model of it
             owner.guard = guard
         owner.credential = credential
-        # Gates hold their next step while this runner is in its FEL work (gate_slots.BoardFel); the hold ends with the run's own lifetime.
-        owner.fel = gate_slots.BoardFel(CACHE, FEL_HOLD_SECONDS)
-        owner.fel.acquire()
+        # Gates hold their next step while this runner is in its FEL work (gate_slots.BoardFel), which starts once it owns the port:
+        # waiting for another run's port lock moves no USB transfer of this runner.
+        owner.fel = gate_slots.BoardFel(CACHE)
         with owner.locked():
+            owner.fel.acquire()
             try:
                 timed('identity', owner.sanity)
                 timed('usb-source-off', lambda: owner.usb_source_off('admission'))
