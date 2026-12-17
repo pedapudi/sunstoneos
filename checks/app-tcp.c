@@ -32,6 +32,7 @@ static struct net_sock listener, peer[2], remote;
 static int offline;
 static unsigned notified, queued, accepted, refuse, live;
 
+uint64_t sunstone_deadline_now_us(void) { return 1000; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (TaskHandle_t)&notified; }
 static int notify_task(TaskHandle_t t) { assert(t == xTaskGetCurrentTaskHandle()); return (int)++notified; }
 static void notify(void) { ++notified; }
@@ -75,13 +76,18 @@ static void serve(void)
     } else if (c->op == SUNSTONE_NET_CALL_UDP) {
         assert(c->ring_bytes == DATAGRAMS);
         remote = (struct net_sock){0}; give(c, &remote);
+    } else if (c->op == SUNSTONE_NET_CALL_LOOKUP) {
+        assert(!strcmp(c->query->name, "host.example") && c->query->deadline == 1000 + 500);
+        if (!offline) { c->query->address = 0xc0000207; c->result = 1; }
     } else {
         assert(c->op == SUNSTONE_NET_CALL_CLOSE && atomic_load(&c->sock->shared.app_request) == SS_REQ_SHUTDOWN);
         c->sock->closed = 1;
         c->result = 1;
     }
+    struct sunstone_net_query *const q = c->query;
     atomic_store(&c->state, SUNSTONE_NET_CALL_DONE);
     notify();
+    if (q) q->release_owner(q);
 }
 uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait)
 {
@@ -256,6 +262,18 @@ int main(void)
     assert(woken() && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == -1 && ss_udp_send(u, 1, 1, "x", 1) == -1);
     ss_udp_close(u);
     assert(remote.closed && !posted && !live);
+    /* A name: its address, or 0 without an answer, without the radio and for a name DNS cannot hold. */
+    char name[256];
+    memset(name, 'a', sizeof(name)); name[255] = 0;
+    (void)woken();
+    assert(ss_net_lookup("host.example", 500) == 0xc0000207 && woken());
+    offline = 1;
+    assert(!ss_net_lookup("host.example", 500) && !posted);
+    refuse = 1;
+    assert(!ss_net_lookup("host.example", 500));
+    refuse = 0;
+    assert(!ss_net_lookup("", 500) && !ss_net_lookup(name, 500) && !posted);
+    puts("Application lookup: an address, no answer and refusals passed.");
     puts("Application UDP: opening, datagrams both ways, a full buffer and the end passed.");
     puts("Application TCP: accept, connect, both directions, end after the last byte, close and refusals passed.");
     return 0;

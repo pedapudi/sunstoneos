@@ -27,6 +27,10 @@ int ss_tcp_accept(struct ss_tcp *listener, struct ss_tcp **connection);
  * else to do is not held up, and tries again later. Against a peer that does not answer the caller keeps its own limit
  * and closes the connection. NULL: an argument is 0, no memory, or the radio has failed. */
 struct ss_tcp *ss_tcp_connect(uint32_t address, uint16_t port, uint32_t buffer_bytes);
+/* The IPv4 address, as ss_tcp_connect takes it, that the network's DNS server has for name. It waits for the answer, at
+ * most timeout_us, and leaves this task notified. 0: no such name, no answer in time, no network, or a name that is empty
+ * or longer than 253 bytes. */
+uint32_t ss_net_lookup(const char *name, uint64_t timeout_us);
 /* Received bytes, at most bytes of them: their count, 0 none yet, -1 the peer has sent its last byte or the connection
  * failed. */
 long ss_tcp_receive(struct ss_tcp *connection, void *data, size_t bytes);

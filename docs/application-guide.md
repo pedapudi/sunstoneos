@@ -118,11 +118,13 @@ the same receive, send and close. It returns at once and takes bytes before the
 peer has accepted. An attempt that fails is a failed connection (-1), and without
 a network it fails at once, so a task can do its work another way and try again
 later. The caller limits how long it waits for a peer that does not answer.
+`ss_net_lookup(name, timeout_us)` returns the IPv4 address that the network's DNS
+server has for a name, or 0; unlike the other calls it waits for its answer.
 
 [sunstone_udp.h](../include/sunstone_udp.h) has a UDP socket with the same
 rules. It also sends to multicast groups, so an application can ask multicast DNS
 for a host or a service: a question from an ordinary port is answered to that port
-(RFC 6762 section 6.7). There is no call yet that finds an address by name.
+(RFC 6762 section 6.7).
 
 ## Inputs and outputs are files on the volume
 

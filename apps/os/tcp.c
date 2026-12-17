@@ -8,6 +8,8 @@
 #include "task.h"
 #include "sunstone_net.h"
 #include "sockring.h"
+#include "sunstone_deadline.h"
+#include <string.h>
 #include <sunstone_stack_callbacks.h>
 
 struct ss_tcp {
@@ -92,6 +94,36 @@ struct ss_tcp *ss_tcp_connect(uint32_t address, uint16_t port, uint32_t buffer_b
     if (post(t, SUNSTONE_NET_CALL_CONNECT)) return t;
     vPortFree(t);
     return NULL;
+}
+
+struct lookup {
+    struct sunstone_net_query query;    /* first: lookup_released gets its address */
+    struct sunstone_net_call call;
+    atomic_uint released;
+};
+
+/* The network task's last use of the query, after it has completed the call. The lookup ends with the store. */
+static void lookup_released(struct sunstone_net_query *q)
+{
+    struct lookup *l = (struct lookup *)q;
+    const TaskHandle_t task = l->call.task;
+    atomic_store_explicit(&l->released, 1, memory_order_release);
+    (void)xTaskNotifyGive(task);
+}
+
+uint32_t ss_net_lookup(const char *name, uint64_t timeout_us)
+{
+    const size_t length = strnlen(name, SUNSTONE_NET_NAME_BYTES);
+    const uint64_t now = sunstone_deadline_now_us();
+    if (!length || length == SUNSTONE_NET_NAME_BYTES || timeout_us > UINT64_MAX - now) return 0;
+    struct lookup l = {.query = {.name = name, .deadline = now + timeout_us,
+                                 .release_owner = SS_STACK_BIND(sunstone_net_query.release_owner, lookup_released)},
+                       .call = {.op = SUNSTONE_NET_CALL_LOOKUP, .task = xTaskGetCurrentTaskHandle(), .query = &l.query}};
+    if (!sunstone_net_call_post(&l.call)) return 0;
+    while (!atomic_load_explicit(&l.released, memory_order_acquire)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    /* The wait may have taken a socket's notification. */
+    (void)xTaskNotifyGive(l.call.task);
+    return l.call.result ? l.query.address : 0;
 }
 
 /* A connection's socket: 1 it has one, 0 the network task has still to open it, -1 it could not. */
