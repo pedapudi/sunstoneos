@@ -368,7 +368,7 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     source = (ROOT / 'apps/os/radio.c').read_text()
-    body = source[source.index('static enum os_quiesce_result radio_quiesce_step'):source.index('#ifdef SUNSTONE_A733_RADIO_IRQ\nstatic unsigned radio_wait_registered')]
+    body = source[source.index('static enum os_quiesce_result radio_quiesce_step'):source.index('static unsigned radio_wait_registered')]
     body += source[source.index('int os_radio_start(void)'):source.index('/* The Wi-Fi station and the Bluetooth controller share')]
     marker = '    if(!os_radio_quiesce_requested())return 0;'
     variants = {'radio': body,

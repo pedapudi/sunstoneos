@@ -30,9 +30,9 @@ def main():
     (a.output/'radio-limits.h').write_text('#include <stdint.h>\n'+far+'\n')
     production=park+''.join(extract.function(source,n) for n in ('radio_owner','radio_client'))
     (a.output/'radio-loops.inc').write_text(production)
-    # The wait shims: radio.c's SUNSTONE_A733_RADIO_IRQ block, without its closing #endif.
+    # The wait shims: radio.c's block from radio_wait_registered to the supervisor's watch.
     shims=(ROOT/'apps/os/radio.c').read_text();start=shims.index('static unsigned radio_wait_registered')
-    (a.output/'radio-shims.inc').write_text(shims[start:shims.index('#endif\n',start)])
+    (a.output/'radio-shims.inc').write_text(shims[start:shims.index('/* The CPU0 supervisor samples the upload',start)])
     sources=['checks/event-misc-radio-wiring.c','runtime/deadline.c']
     includes=[a.output,ROOT/'apps/os']
     exe=host_rtos.build(a.output/'build',sources,'wiring',includes=includes)

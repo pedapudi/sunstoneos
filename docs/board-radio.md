@@ -105,8 +105,9 @@ rearms security, waiting out a backoff between attempts, and resumes the
 network once the port is authorized again.
 
 The client task submits each request to the owner and is woken with its result.
-The network task exists only in the event-driven owner (`SUNSTONE_A733_RADIO_IRQ`,
-the OS image); a build without it refuses the address stage. Entropy failure
+The network task runs in the event-driven owner; `apps/os/board-radio.c` has no
+build without it (the radio's interrupt, `SUNSTONE_A733_RADIO_IRQ`), because every
+OS image has it. Entropy failure
 closes admission before another radio iteration and fails the station.
 Client, station and external board failures set the shared watchdog revocation
 bit before publishing application failure. Failed owner iterations call only
@@ -166,9 +167,8 @@ changed digest, mismatched chip ID, missing qualification evidence, health
 reconfiguration and overlapping firmware spans. Coordinator cases exercise
 metadata-only owner polling after fault.
 
-`checks/board-radio.py` builds the application twice. Without
-`SUNSTONE_A733_RADIO_IRQ` it checks that the address stage is refused. With it,
-a fake network task at `network/net.h`, over the real socket rings
+`checks/board-radio.py` builds the application once, with the radio's interrupt.
+A fake network task at `network/net.h`, over the real socket rings
 (`network/sockring.c`), serves the address stage (the resolve, then the park of
 the network), the HTTP data stage and the local exchange, including a frame
 stream that fills the transmit ring. The station case proves

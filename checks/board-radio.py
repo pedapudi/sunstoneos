@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check the radio coordinator and its station's admission without protocol replay.
 
-apps/os/board-radio.c ships in two builds: the board image's, without the radio's interrupt and with no network, and the
-OS image's (SUNSTONE_A733_RADIO_IRQ), whose client exchanges run on the network task. checks/board-radio.c is built and
-run once for each."""
+apps/os/board-radio.c is built once, as the OS image's, whose client exchanges run on the network task. The
+service's other build, without the radio's interrupt and with no network, is gone, and so is its half of this check.
+checks/board-radio.c is built with SUNSTONE_A733_RADIO_IRQ, which the radio's own headers and drivers still read."""
 import argparse
 import hashlib
 import json
@@ -105,8 +105,7 @@ def main():
                 str(out / ('host-' + Path(source).stem + '.d')), '-c', source, '-o', str(obj)])
             artifacts.append(obj)
             producers.append(str(obj))
-        builds = {'board-radio': ('checks/board-radio.c', []),
-                  'board-radio-event': ('checks/board-radio.c', ['-DSUNSTONE_A733_RADIO_IRQ=1']),
+        builds = {'board-radio': ('checks/board-radio.c', ['-DSUNSTONE_A733_RADIO_IRQ=1']),
                   'board-radio-security': ('checks/board-radio-security.c', [])}
         for name, (source, defines) in builds.items():
             artifact = out / name
@@ -132,7 +131,7 @@ def main():
             assert 'PASS board radio' in run(name, [str(out / name)])
         (out / 'result.json').write_text(json.dumps({'passed': True,
             'scope': 'Actual coordinator/profile admission and station busy admission/retention with modeled lower protocol '
-                     'observations, in the board and event builds; the event build runs the address, HTTP and local '
+                     'observations; the build runs the address, HTTP and local '
                      'exchanges against a network task faked at net.h over the real socket rings; six actual native '
                      'source compilations.',
             'limits': 'No physical SID, CE quality, RF, firmware transfer, WPA2 or IPv4 hardware qualification.'}, indent=2) + '\n')

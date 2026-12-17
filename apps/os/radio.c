@@ -117,7 +117,6 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     }
     return 1;
 }
-#ifdef SUNSTONE_A733_RADIO_IRQ
 static unsigned radio_wait_registered[2];
 void os_radio_irq(void){board_radio_irq(os_board_radio());}
 static int radio_blocked_until(unsigned service,unsigned index,uint64_t until)
@@ -134,7 +133,6 @@ int os_radio_owner_blocked_until(uint64_t until)
 {return radio_blocked_until(OS_TASK_RADIO,5,until);}
 int os_radio_client_blocked_until(uint64_t until)
 {return radio_blocked_until(OS_TASK_NETWORK,6,until);}
-#endif
 /* The CPU0 supervisor samples the upload (board_radio_watch); outside the owner and quiesce code the checks extract. */
 void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}
 /* Capture the radio platform, station and recovery state in the RTC first-failure

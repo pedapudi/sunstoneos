@@ -5,9 +5,7 @@
 #include "a733_radio_platform_native.h"
 #include "a733_radio_result.h"
 #include "a733_radio.h"
-#ifdef SUNSTONE_A733_RADIO_IRQ
 #include "a733_radio_events.h"
-#endif
 #include "identity.h"
 struct board_radio_config {
     struct a733_native_usb *shared;
@@ -82,7 +80,6 @@ struct board_radio {
     struct a733_radio_platform_native native;
     struct a733_radio_platform platform;
     struct a733_radio station;
-#ifdef SUNSTONE_A733_RADIO_IRQ
     struct a733_radio_events events;
     uint64_t event_until,event_caller_limit,event_caller_due;
     unsigned client_registered,client_retry;
@@ -90,7 +87,6 @@ struct board_radio {
     /* The radio's interrupt and wake counts at the end of the pass that completed the last command write, and that
      * write's completion time: the base of the transport trace's counts. */
     uint64_t trace_interrupts,trace_wakes,trace_tx_at;
-#endif
     struct a733_radio_entropy entropy;
     struct a733_ce_entropy ce_source;
     atomic_uint failed,network_started;
@@ -230,7 +226,6 @@ struct board_radio {
     atomic_uint reassoc_trigger; /* 0 idle, 1 client requested disconnect, 2 owner triggered */
     uint8_t reassoc_done;
 #endif
-#ifdef SUNSTONE_A733_RADIO_IRQ
     /* The client's operation on the network task (aic8800_netdev.h), one at a time, as the service's requests
      * (sunstone_net.h) so the exchange's steps stay the same. Bytes move on the socket's rings from the client's core;
      * the owner opens, connects, closes and resolves (radio.c owner_serve), asked through net_op and answered through
@@ -251,7 +246,6 @@ struct board_radio {
     uint64_t net_until;
     char net_name[SUNSTONE_NET_NAME_BYTES];
     unsigned net_resolves;
-#endif
 };
 /* The native event image replaces the radio owner's final tick wait with
  * this call. The reference composition returns 0 and keeps its old policy.

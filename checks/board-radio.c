@@ -1,8 +1,7 @@
 /* Application orchestration only. Lower protocol proofs are reused; their
  * observations below are explicit checkpoints, not RF or entropy evidence.
  *
- * The check is built twice, as apps/os/board-radio.c is: without SUNSTONE_A733_RADIO_IRQ (the board image), where the radio
- * has no network, and with it (the OS image), where the address stage's resolve, the HTTP exchange and the local
+ * The radio service has one build, the OS image's, where the address stage's resolve, the HTTP exchange and the local
  * exchange run on the network task. The network task is faked at its boundary (network/net.h and
  * include/aic8800_netdev.h) over the real socket rings of network/sockring.c. */
 #include "../apps/os/board-radio.c"
@@ -31,9 +30,7 @@ static atomic_uint recovery_state;
 static int entropy_failed,boundary;
 static unsigned fast_requests,fast_refused;
 static enum a733_radio_state station_result=A733_STATION_MANAGEMENT;
-#ifdef SUNSTONE_A733_RADIO_IRQ
 static void network_task_pass(struct a733_radio *s);
-#endif
 /* ASan retains the unused native startup callback table. These boundaries
  * must never execute in the profile/coordinator check; native image owns them. */
 int a733_platform_lock_enter(struct a733_platform_locks *p,enum a733_platform_lock l,uint64_t d)
@@ -96,9 +93,7 @@ enum a733_radio_state a733_radio_poll(struct a733_radio *s)
 #ifdef EVENT_MISC_RADIO_COMPOSITION
  if(event_station_step){++s->stage;return A733_STATION_PENDING;}
 #endif
-#ifdef SUNSTONE_A733_RADIO_IRQ
  if(station_result==A733_STATION_NETWORK)network_task_pass(s); /* the station's NETWORK stage runs aic8800_netdev_poll */
-#endif
  return station_result;}
 enum a733_radio_state a733_radio_fail(struct a733_radio *s)
 {assert(s==&app.station);++retained;s->fault=1;
@@ -162,12 +157,10 @@ int a733_radio_start_security(struct a733_radio *s,const struct aic8800_supplica
  * aic8800_netdev_activate does. Without the radio's interrupt the station refuses the start. The fence parks the
  * network: the first request stops the network task's passes, and the park completes when park_ok allows. */
 static unsigned park_calls,park_ok=1;
-#ifdef SUNSTONE_A733_RADIO_IRQ
 static unsigned network_admit=1;
 static uint32_t start_words[ADDRESS_START_WORDS];
 struct net {unsigned unused;}; /* opaque to radio.c */
 static struct net fake_net;
-#endif
 static unsigned disconnect_calls,disconnect_busy,retire_sec_calls,finish_sec_calls,rearm_sec_calls,resume_net_calls,authorize_open_calls;
 int a733_radio_disconnect(struct a733_radio *s,uint16_t reason,uint64_t deadline)
 {assert(s==&app.station&&reason&&deadline);if(disconnect_busy)return 0;++disconnect_calls;s->wifi.link=AIC8800_WIFI_DISCONNECTING;return 1;}
@@ -195,14 +188,10 @@ int a733_radio_start_network(struct a733_radio *s,const struct sunstone_net_conf
     if(app.config.address)assert(c->network.dhcp==1&&c->network.entropy_context==&app&&c->network.random32&&
         c->network.random32!=a733_radio_entropy_random32&&c->clients[0]==client_task);
     else assert(c->network.random32==a733_radio_entropy_random32&&c->network.entropy_context==&app.entropy);
-#ifdef SUNSTONE_A733_RADIO_IRQ
     if(!network_admit)return 0;
     for(unsigned i=0;i<ADDRESS_START_WORDS;++i)
         if(c->network.random32(c->network.entropy_context,&start_words[i])!=1)return 0;
     ++network_calls;s->netdev.initialized=1;s->netdev.net=&fake_net;return 1;
-#else
-    return 0;
-#endif
 }
 /* Staged-service model: scan results delivered as events, then a finished scan. */
 static unsigned staged,guard_calls,scan_calls,take_scan_calls,scan_events_left,scan_finished,scan_admit=1,allocations;
@@ -338,7 +327,6 @@ void *sunstone_net_memory(size_t bytes){return arena_allocate(&allocations,bytes
 void sunstone_net_memory_release(void *memory){arena_release(&allocations,memory);}
 int a733_radio_take_record(struct a733_radio *s,struct aic8800_dispatch_record *d)
 {assert(s==&app.station&&d==&app.diagnostic);return 1;}
-#ifdef SUNSTONE_A733_RADIO_IRQ
 /* The data stage's HTTP server: a response in chunks (the status line split, the blank line split across two reads,
  * then full payloads) and its variant. */
 enum {DATA_COMPLETE,DATA_STATUS,DATA_EXCESS,DATA_TIMEOUT,DATA_DEADLINE,DATA_CASES};
@@ -722,7 +710,6 @@ static void exchange(unsigned limit)
         time_us=until;
     }
 }
-#endif
 int main(void)
 {
     /* The application's statement chooses the station's power save; without one the profile's mode stands. */
@@ -748,9 +735,7 @@ int main(void)
         storage_digest_bytes(&full,sizeof(full),digest);
         assert(!startup_profile_valid(&full,digest,&id));
     }
-#ifdef SUNSTONE_A733_RADIO_IRQ
     call_before_radio();
-#endif
     shared.used=1;source.engine=&engine;engine.binding.registry=&shared.clocks;
     atomic_init(&recovery_state,1);
     struct board_radio_config c={.shared=&shared,.chip_id=&id,.recovery_state=&recovery_state,
@@ -771,7 +756,6 @@ int main(void)
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&security_calls==1&&app.stage==CONNECTING);
     boundary=1;assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SECURING);
     app.station.wifi.link=AIC8800_WIFI_SECURED;app.station.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
-#ifdef SUNSTONE_A733_RADIO_IRQ
     /* The authorized station starts the network task with the qualified source's words, and its poll reports the
      * network once the station runs it and holds an address. */
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&network_calls==1&&app.stage==ONLINE&&start_words[3]==0x5a5a5a5au);
@@ -780,11 +764,6 @@ int main(void)
     /* Posted before the radio was built, kept through its start and performed once the network runs. */
     assert(atomic_load(&first_call.state)==SUNSTONE_NET_CALL_DONE&&first_call.result==1);
     refused_calls();
-#else
-    /* Without the radio's interrupt the station refuses the network: the station stays authorized, bounded by the
-     * handshake's deadline. */
-    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&!network_calls&&app.stage==SECURING);
-#endif
     /* A full station has no client exchange: its TCP profiles ran on the old network service. */
     task=(TaskHandle_t)(uintptr_t)2;assert(board_radio_client_poll(&app)==-1);task=c.station.owner_task;
     entropy_failed=1;unsigned calls=station_calls;
@@ -1111,9 +1090,6 @@ int main(void)
             addr.resolve_bytes=11;addr.resolve_timeout=40;addr.network.clients[0]=client_task;addr.network.bootstrap=task;
             addr.network.network=(struct aic8800_network_config){.dhcp=1,.entropy_record=9,.tx_timeout=5,.address_timeout=5};
             a733_radio_report_release(&app.report);memset(&app,0,sizeof(app));report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;
-#ifndef SUNSTONE_A733_RADIO_IRQ
-            assert(!board_radio_init(&app,&addr)&&!app.self);
-#else
             /* Refused: without association, without DHCP, without a name, with a name longer than the network takes. */
             struct board_radio_config bad=addr;bad.associate=0;
             assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
@@ -1552,7 +1528,6 @@ int main(void)
                     !(done->data.flags&A733_RADIO_DATA_DEADLINE)&&!atomic_load(&app.failed));
             }
             station_result=A733_STATION_MANAGEMENT;ce_bytes=0;resolver=-1;
-#endif
         }
         scheduler=taskSCHEDULER_NOT_STARTED;
     }
@@ -1654,7 +1629,6 @@ int main(void)
      * interval (102.4 ms), retries direct connect, falls back to passive scan on refusal after wpas_connection_failed's
      * 100 ms, reconnects, rearms security (wiping the owner's PMK copy) and resumes the network. Also verify
      * data-path loss issues an explicit firmware disconnect before retiring keys. */
-#ifdef SUNSTONE_A733_RADIO_IRQ
     {
         memset(&app,0,sizeof(app));scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);report_used=0;
         scan_events_left=0;scan_finished=0;net_has_address=1;staged=1;park_ok=1;
@@ -1861,11 +1835,6 @@ int main(void)
 #undef HEAR
         a733_radio_report_release(&app.report);
     }
-#endif
-    #ifdef SUNSTONE_A733_RADIO_IRQ
     puts("PASS board radio (event owner): provider wiring, observed WPA2 checkpoints, the address, HTTP and local exchanges on the network task, link-loss recovery, offline acquisition retries, retained entropy fault and the scan-only staged service");
-#else
-    puts("PASS board radio: provider wiring, observed WPA2 checkpoints, the network refused, retained entropy fault and the scan-only staged service");
-#endif
     return 0;
 }
