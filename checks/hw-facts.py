@@ -355,7 +355,6 @@ def test_instructions(image):
 # (include/a733_gic_priority.h, tools/hw_facts.py ns_view and stored_from_ns). These reviewed files still do, each with
 # the number of comparisons: the stream that owns the file changes it, or the image reads the GIC in its own monitor's view.
 LITERAL_COMPARISONS = {
-    'drivers/pwm/a733_pwm.c': (1, 'single-core PWM image: compares with 0xd8 in its own monitor view'),
     'checks/a733-irq-table.c': (1, 'model of the route installer: stored priority'),
     'tools/sunstone-image-link.py': (1, 'route floor: the stored API floor 0xd8 compared with the stored priority'),
 }

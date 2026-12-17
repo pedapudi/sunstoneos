@@ -101,7 +101,7 @@ zero length as disjoint), `drivers/net/a733_radio_entropy.c` `contains`, and the
 | Variant | Meaning | Helper | Files | Example callers |
 | --- | --- | --- | --- | --- |
 | Admit a sample | Refuse a sample earlier than the last one or at or after the deadline; store it only on admission | `a733_deadline_admit(now, &last, deadline)` | 51 | `timely()` in `drivers/thermal/a733_thermal.c`, `drivers/adc/a733_adc.c`, `drivers/crypto/a733_ce.c` |
-| Store, then compare | Refuse only a backward sample, store it, then compare with one or more deadlines | `a733_monotonic_advance(now, &last)` followed by the caller's comparisons | 16 | `timely()` in `drivers/pci/a733_pcie.c`, `drivers/pwm/a733_pwm.c`, `drivers/storage/a733_mmc_platform.c`, `drivers/usb/a733_usb2_platform.c` |
+| Store, then compare | Refuse only a backward sample, store it, then compare with one or more deadlines | `a733_monotonic_advance(now, &last)` followed by the caller's comparisons | 15 | `timely()` in `drivers/pci/a733_pcie.c`, `drivers/storage/a733_mmc_platform.c`, `drivers/usb/a733_usb2_platform.c` |
 | Plain comparison | `now < deadline` with no stored sample, or with extra state | none | 7 local | none |
 | Overflow-checked sum | `*out = now + delta` unless the sum overflows | `a733_deadline_after(now, delta, &out)` | 53 | `drivers/usb/a733_typec.c`, `drivers/usb/a733_typec_pd.c`, `drivers/net/aic8800_*.c` |
 | Saturating sum | `now + delta`, or UINT64_MAX when the sum overflows; a saturated bound never expires | `a733_deadline_after_saturating(now, delta)` | 7 | `drivers/bluetooth/bt_avdtp.c`, `bt_hfp_ag.c`, `bt_rfcomm.c` and `bt_sco.c` |
@@ -236,7 +236,6 @@ of each header. A file that uses several headers is counted once in *Files*.
 | drivers/pci | 5 | 1 | 5 | 1 | 1 | 0 |
 | drivers/pinctrl | 2 | 0 | 1 | 0 | 1 | 0 |
 | drivers/power | 5 | 1 | 4 | 4 | 1 | 0 |
-| drivers/pwm | 2 | 1 | 2 | 1 | 1 | 0 |
 | drivers/rtc | 2 | 0 | 0 | 2 | 0 | 0 |
 | drivers/spi | 3 | 1 | 2 | 2 | 1 | 0 |
 | drivers/storage | 7 | 0 | 7 | 4 | 0 | 0 |
@@ -288,7 +287,6 @@ named `apart`, `contains`, `cpu_range`, `disjoint`, `distinct`,
 | drivers/npu | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
 | drivers/pci | 0 | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 0 |
 | drivers/power | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 |
-| drivers/pwm | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
 | drivers/storage | 1 | 0 | 0 | 2 | 0 | 1 | 3 | 0 | 0 |
 | drivers/usb | 0 | 1 | 0 | 1 | 0 | 1 | 3 | 0 | 0 |
 | drivers/video | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
