@@ -1,17 +1,20 @@
 /* Header I2C class service (include/sunstone_i2c.h): the OS owner of the controllers TWI0 to TWI3 and S_TWI2, in every image.
  * The application names a bus and its rate at open; the board description's header routes say which buses exist.
  *
- * One owner task, on core 0 where the shared interrupts are routed, does every register operation that is not part of a
- * transfer: it takes the clock and pin leases, brings a controller out of reset, programs its rate, unmasks its interrupt,
- * starts transfers and, at a deadline, aborts one. The controller interrupt runs the engine (drivers/i2c/a733_i2c_bus.c)
- * and, when the last step of a transfer ends, publishes the result and wakes the application task: no task sits between
- * the interrupt and the application. The owner sleeps on its notification and on the precise timer (sunstone_deadline),
- * never on the tick. The owner and the interrupt handler share a bus only inside a kernel critical section, so the
- * engine needs no lock. A controller is held by this service from open until close, and never touched otherwise. */
+ * One owner task (apps/os/device-owner.h), on core 0 where the shared interrupts are routed, serves every bus. It does
+ * every register operation that is not part of a transfer: open and close are calls of the owner, which takes the clock
+ * and pin leases, brings a controller out of reset, programs its rate and unmasks its interrupt, or undoes that, and a
+ * submit is a call that starts the transfer and returns. The transfer is the engine's (drivers/i2c/a733_i2c_bus.c): the
+ * controller interrupt runs it and, when the last step ends, publishes the result and wakes the application task, so no
+ * task sits between the interrupt and the application. The owner's own work is the transfer's deadline: it takes calls
+ * with os_owner_next_until and aborts a transfer that outlives its bound. The owner and the interrupt handler share a bus
+ * only inside a kernel critical section, so the engine needs no lock. A controller is held by this service from open
+ * until close, and never touched otherwise. */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 #endif
 #include "os.h"
+#include "device-owner.h"
 #include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
@@ -19,10 +22,6 @@
 #include "board.h"
 #include "a733_i2c_bus.h"
 #include "a733_clock_reference.h"
-#include "a733_platform_locks.h"
-#include "a733_mmio.h"
-#include "gic-wait.h"
-#include "quiesce.h"
 #include "sunstone_board.h"
 #include "sunstone_deadline.h"
 #include "sunstone_i2c.h"
@@ -40,15 +39,24 @@ _Static_assert((int)SS_I2C_OK==(int)A733_I2C_OK&&(int)SS_I2C_NACK_ADDRESS==(int)
     (int)SS_I2C_BUS_ERROR==(int)A733_I2C_BUS_ERROR&&(int)SS_I2C_TIMEOUT==(int)A733_I2C_TIMEOUT&&
     (int)SS_I2C_UNEXPECTED==(int)A733_I2C_UNEXPECTED,"status numbers");
 
-#define CCU UINT32_C(0x02002000)
 #define GICD UINT32_C(0x03400000)
 #define OWNER_BASE UINT64_C(0x4932430000000000)  /* "I2C" in the high bytes; the bus number is added */
-enum phase { CLOSED, OPENING, OPEN, CLOSING, FAULT };
-enum command { NO_COMMAND, OPEN_COMMAND, CLOSE_COMMAND };
-enum transfer { FREE, SUBMITTED, ACTIVE, DONE };
+/* The numbers the observer reports (os_obs_port_state). A bus is opened and closed within one call, so it has no
+ * state in between. */
+enum phase { CLOSED, OPEN=2, FAULT=4 };
+enum transfer { FREE, ACTIVE, DONE };
 /* First failure of a bus, for the evidence record: the step in the high half, a detail below. */
 enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_IDLE, F_GIC, F_START, F_CLOSE_GIC, F_CLOSE_IDLE,
     F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ABORT, F_TIME };
+/* A call of the owner, by a direct call on its kind: the owner task is in every image, so an indirect call there would
+ * have no linked target in an image whose application makes none (apps/os/device-owner.h). */
+enum { CALL_OPEN, CALL_SUBMIT, CALL_CLOSE };
+struct call_args {
+    unsigned bus;
+    uint32_t rate_hz,count,timeout_us;
+    const struct ss_i2c_message *messages;
+    TaskHandle_t waiter;
+};
 
 struct bus {
 #ifdef SUNSTONE_SYSINFO
@@ -62,10 +70,11 @@ struct bus {
     struct a733_clock_token clock;
     struct a733_pin_lease_banked pins;
     struct a733_pin_request_banked requests[2];
-    atomic_uint phase,command,transfer,live;
+    /* The owner writes phase; live, transfer and the result are shared with the controller's interrupt. */
+    unsigned phase;
+    atomic_uint transfer,live;
     uint32_t want_rate,rate,input_hz,word,fault,fault_detail;
     uint32_t inherited_bgr,inherited_parent,lines_open,lines_close,idle_starts,busy_starts;
-    unsigned opened,open_failed;
     const struct ss_i2c_message *messages;
     uint32_t count,timeout_us;
     uint64_t deadline_us,started,finished;
@@ -75,23 +84,14 @@ struct bus {
 };
 static const uint32_t unsampled=SS_I2C_LINES_UNSAMPLED;
 static struct bus buses[A733_I2C_BUS_COUNT];
-static TaskHandle_t owner;
+static struct os_owner owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(i2c, owner_tcb);
-static atomic_uint quiesce_wanted,quiesced;
 /* The buses the board description routes to the header (os_i2c_pins). */
 static unsigned routed_mask;
 
-static uint64_t now_us(void){return sunstone_deadline_now_us();}
-static uint64_t lease_now(void)
-{
-    uint64_t t=0;
-    return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;
-}
-static uint32_t rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}
-static void wr(uintptr_t a,uint32_t v){a733_mmio_write32_dsb_sy_both(a,v);}
-static uint32_t engine_read(void *c,uint32_t o){return rd(((const struct bus *)c)->data->base+o);}
-static void engine_write(void *c,uint32_t o,uint32_t v){wr(((const struct bus *)c)->data->base+o,v);}
+static uint32_t engine_read(void *c,uint32_t o){return os_owner_rd(((const struct bus *)c)->data->base+o);}
+static void engine_write(void *c,uint32_t o,uint32_t v){os_owner_wr(((const struct bus *)c)->data->base+o,v);}
 
 /* --- the routes ---------------------------------------------------------------------------------------------------- */
 static const struct sunstone_i2c_route *route_of(unsigned bus)
@@ -129,7 +129,7 @@ int os_i2c_pins(struct a733_pin_handoff *pins)
     return 1;
 }
 
-/* --- failure and waiting -------------------------------------------------------------------------------------------- */
+/* --- failure -------------------------------------------------------------------------------------------------------- */
 /* A refused operation can record a fault and return to CLOSED. Interrupts
  * also report failures; the observer copies the two fault words as a pair. */
 static void note(struct bus *b,unsigned step,uint32_t detail)
@@ -141,29 +141,14 @@ static void note(struct bus *b,unsigned step,uint32_t detail)
 #endif
     }
 }
-static void fail(struct bus *b,unsigned step,uint32_t detail)
+/* A step that left the bus's resources held or its state unknown: the bus is retained, as it is, and the stop reports it.
+ * 0. The other buses go on. */
+static int fail(struct bus *b,unsigned step,uint32_t detail)
 {
     note(b,step,detail);
     atomic_store_explicit(&b->live,0,memory_order_release);
-    atomic_store_explicit(&b->phase,FAULT,memory_order_release);
-}
-/* Sleep to an absolute time; 1 when the time has passed. */
-static int sleep_until(uint64_t until)
-{
-    if(now_us()>=until)return 1;
-    (void)sunstone_deadline_wait_until(until);
-    return now_us()>=until;
-}
-static void delay_us(uint64_t d){uint64_t t=now_us()+d;while(!sleep_until(t));}
-static int lock(uint64_t deadline)
-{return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
-static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
-/* Read-modify-write one register under the common register lock, with readback. */
-static int update(uintptr_t a,uint32_t mask,uint32_t value)
-{
-    uint32_t next=(rd(a)&~mask)|(value&mask);
-    wr(a,next);
-    return (rd(a)&mask)==(value&mask);
+    b->phase=FAULT;
+    return 0;
 }
 
 /* --- interrupt ------------------------------------------------------------------------------------------------------ */
@@ -194,172 +179,134 @@ void os_i2c_irq_s_twi2(void){irq(A733_I2C_S_TWI2);}
 /* --- owner: open ---------------------------------------------------------------------------------------------------- */
 /* The parent clock of the controller and its rate: APB1 (CCU+0x518) for the main controllers, APBS1 (R_CCU+0x10) for
  * S_TWI2. Both accept the 24 MHz oscillator; APB1 also accepts PERI0 (which the lease must then hold), APBS1 the
- * normalized PLL_REF. The register is read before the lease and compared after it. */
-static int parent(struct bus *b,uint32_t *hz,a733_clock_mask_t *extra)
+ * normalized PLL_REF. The register is read before the lease and compared after it. The rate is exact: a divider that
+ * leaves a remainder is refused, since the controller's rate is computed from it. */
+#define CCU UINT32_C(0x02002000)
+static int parent(struct bus *b,uint32_t *hz,a733_clock_mask_t *shared)
 {
-    const uint32_t v=rd(b->data->parent_register),xo=rd(0x07090160),ref=rd(CCU);
-    *extra=0;
+    const uint32_t v=os_owner_rd(b->data->parent_register),xo=os_owner_rd(0x07090160),ref=os_owner_rd(CCU);
+    const uint32_t divider=(v&31)+1;
     b->inherited_parent=v;
-    if(v&~UINT32_C(0x0700001f))return 0;
-    const uint32_t source=v>>24,divider=(v&31)+1;
-    uint32_t parent_hz;
     if(b->data->parent==A733_I2C_PARENT_APB1){
-        if(source==0){if(!a733_clock_ref24_valid(xo,ref))return 0;parent_hz=24000000;}
-        else if(source==3){
-            if(!a733_clock_ref24_valid(xo,ref)||!a733_clock_peri0_valid(rd(CCU+0xa0)))return 0;
-            parent_hz=600000000;*extra=A733_CLOCK_PERI0;
-        }
-        else return 0;
-    }else{
-        if(source==0){if((xo&UINT32_C(0x10000002))!=UINT32_C(0x10000002))return 0;parent_hz=a733_clock_dcxo_hz(xo);}
-        else if(source==4){if(!a733_clock_ref24_valid(xo,ref))return 0;parent_hz=24000000;}
-        else return 0;
+        *hz=os_owner_apb1_hz(shared);
+        return *hz&&((uint64_t)*hz*divider==24000000u||(uint64_t)*hz*divider==600000000u);
     }
+    *shared=A733_CLOCK_APBS1;
+    if(v&~UINT32_C(0x0700001f))return 0;
+    uint32_t parent_hz;
+    if(v>>24==0){if((xo&UINT32_C(0x10000002))!=UINT32_C(0x10000002))return 0;parent_hz=a733_clock_dcxo_hz(xo);}
+    else if(v>>24==4){if(!a733_clock_ref24_valid(xo,ref))return 0;parent_hz=24000000;}
+    else return 0;
     if(parent_hz%divider)return 0;
     *hz=parent_hz/divider;return 1;
 }
-/* Poll a condition at short intervals on the precise timer, to a deadline. The conditions are controller bits that
- * settle within microseconds and raise no interrupt. */
-static int settle(int (*condition)(struct bus *),struct bus *b,uint64_t deadline)
-{
-    while(!condition(b)){if(now_us()>=deadline)return 0;delay_us(20);}
-    return 1;
-}
-static int reset_done(struct bus *b){return a733_i2c_engine_reset_done(&b->engine);}
-static int idle(struct bus *b){return a733_i2c_engine_idle(&b->engine);}
+/* Controller bits settle within microseconds and raise no interrupt: they are tested at 20 us to a bound. */
+static int reset_done(void *b){return a733_i2c_engine_reset_done(&((struct bus *)b)->engine);}
+static int idle(void *b){return a733_i2c_engine_idle(&((struct bus *)b)->engine);}
+#define SETTLE(condition,b,until) os_owner_settle(SS_STACK_BIND(os_owner.ready,condition),(b),(until),20)
 static int controller_quiet(struct bus *b)
 {
     const uintptr_t base=b->data->base;
-    return !(rd(base+A733_I2C_CNTR)&0xfc)&&rd(base+A733_I2C_STAT)==A733_I2C_STAT_IDLE&&
-        !(rd(base+A733_I2C_DRV_CTRL)&0x80000003)&&!(rd(base+A733_I2C_DRV_INT_CTRL)&3);
+    return !(os_owner_rd(base+A733_I2C_CNTR)&0xfc)&&os_owner_rd(base+A733_I2C_STAT)==A733_I2C_STAT_IDLE&&
+        !(os_owner_rd(base+A733_I2C_DRV_CTRL)&0x80000003)&&!(os_owner_rd(base+A733_I2C_DRV_INT_CTRL)&3);
 }
 /* How far an open got, and so how far a teardown must go back. */
 enum stage { S_NONE, S_CLOCK, S_PINS, S_RESET, S_GATE, S_IRQ };
+#define BOUND_US 50000u
 /* Undo an open, or close a bus, back to the leases: the interrupt masked, the controller disabled and its gate and
  * reset closed, the pins and the clock returned. A step that fails leaves the bus retained (FAULT) with its resources;
  * 1 when the bus is CLOSED. */
-static int teardown(struct bus *b,enum stage stage,int check_idle,uint64_t limit,uint64_t wall)
+static int teardown(struct bus *b,enum stage stage,int check_idle)
 {
     if(stage>=S_IRQ){
-        wr(b->data->base+A733_I2C_CNTR,A733_I2C_CNTR_BUS_EN);
+        os_owner_wr(b->data->base+A733_I2C_CNTR,A733_I2C_CNTR_BUS_EN);
         atomic_store_explicit(&b->live,0,memory_order_release);
-        const int r=os_gic_mask_wait(&b->gic);
-        if(r!=1){fail(b,F_CLOSE_GIC,(uint32_t)r);return 0;}
+        if(!os_owner_gic_disable(&b->gic))return fail(b,F_CLOSE_GIC,0);
     }
     if(stage>=S_GATE){
         if(check_idle){
-            if(!settle(idle,b,wall)){fail(b,F_CLOSE_IDLE,rd(b->data->base+A733_I2C_LCR)<<8|rd(b->data->base+A733_I2C_STAT));return 0;}
+            if(!SETTLE(idle,b,os_owner_now_us()+BOUND_US))
+                return fail(b,F_CLOSE_IDLE,os_owner_rd(b->data->base+A733_I2C_LCR)<<8|os_owner_rd(b->data->base+A733_I2C_STAT));
             b->lines_close=a733_i2c_engine_lines_high(&b->engine);
         }
-        wr(b->data->base+A733_I2C_CNTR,0);
+        os_owner_wr(b->data->base+A733_I2C_CNTR,0);
     }
-    if(stage>=S_RESET){
-        if(!lock(limit)){fail(b,F_CLOSE_GATE,1);return 0;}
-        int ok=update(b->data->bgr,b->data->gate|b->data->reset,0);
-        unlock();
-        if(!ok){fail(b,F_CLOSE_GATE,2);return 0;}
-    }
-    if(stage>=S_PINS){
-        enum a733_pins_result p=a733_pins_release_banked(&providers.shared.pins,&b->pins,1,limit);
-        if(p!=A733_PINS_OK){fail(b,F_CLOSE_PINS,(uint32_t)p);return 0;}
-    }
-    if(stage>=S_CLOCK){
-        if(a733_clock_release(&providers.shared.clocks,&b->clock,limit)!=A733_CLOCK_OK){fail(b,F_CLOSE_CLOCK,0);return 0;}
-        b->clock=(struct a733_clock_token){0};
-    }
+    if(stage>=S_RESET&&!os_owner_update(b->data->bgr,b->data->gate|b->data->reset,0))return fail(b,F_CLOSE_GATE,2);
+    if(stage>=S_PINS&&!os_owner_pins_release(&b->pins))return fail(b,F_CLOSE_PINS,0);
+    if(stage>=S_CLOCK&&!os_owner_clock_release(&b->clock))return fail(b,F_CLOSE_CLOCK,0);
     atomic_store_explicit(&b->live,0,memory_order_release);
     atomic_store_explicit(&b->transfer,FREE,memory_order_release);
-    atomic_store_explicit(&b->phase,CLOSED,memory_order_release);
+    b->phase=CLOSED;
     return 1;
 }
-/* An open that cannot finish is undone, and the application is told once: the bus returns to CLOSED with the first
- * failure recorded. Only a teardown that itself fails retains the bus. */
-static void abandon(struct bus *b,enum stage stage,unsigned step,uint32_t detail)
+/* An open that cannot finish is undone and the caller told: the bus returns to CLOSED with the first failure recorded.
+ * Only a teardown that itself fails retains the bus. 0. */
+static int abandon(struct bus *b,enum stage stage,unsigned step,uint32_t detail)
 {
     note(b,step,detail);
-    b->open_failed=1;
-    (void)teardown(b,stage,0,lease_now()+50000,now_us()+50000);
+    (void)teardown(b,stage,0);
+    return 0;
 }
-#define ABANDON(step,detail) do{abandon(b,stage,(step),(detail));return;}while(0)
-static void open_bus(struct bus *b,unsigned n)
+#define ABANDON(step,detail) return abandon(b,stage,(step),(detail))
+/* 1 once the bus is OPEN. */
+static int open_bus(struct bus *b,unsigned n)
 {
-    atomic_store_explicit(&b->phase,OPENING,memory_order_release);
     enum stage stage=S_NONE;
-    const uint64_t owner_id=OWNER_BASE+n+1,limit=lease_now()+50000,wall=now_us()+50000;
+    const uint64_t owner_id=OWNER_BASE+n+1,wall=os_owner_now_us()+BOUND_US;
     b->lines_open=b->lines_close=unsampled;
-    uint32_t input;a733_clock_mask_t extra;
-    if(!parent(b,&input,&extra))ABANDON(F_PARENT,rd(b->data->parent_register));
+    uint32_t input;a733_clock_mask_t shared;
+    if(!parent(b,&input,&shared))ABANDON(F_PARENT,os_owner_rd(b->data->parent_register));
     uint32_t actual;
     if(!a733_i2c_clock_word(input,b->want_rate,&b->word,&actual))ABANDON(F_PARENT,input);
     b->input_hz=input;b->rate=actual;
-    a733_clock_mask_t shared=extra|(b->data->parent==A733_I2C_PARENT_APB1?A733_CLOCK_FABRIC:A733_CLOCK_APBS1);
-    enum a733_clock_result c=A733_CLOCK_BUSY;
-    while(c==A733_CLOCK_BUSY&&lease_now()<limit){
-        c=a733_clock_acquire(&providers.shared.clocks,owner_id,shared,b->scope,limit,&b->clock);
-        if(c==A733_CLOCK_BUSY)delay_us(50);
-    }
-    if(c!=A733_CLOCK_OK)ABANDON(F_CLOCK,(uint32_t)c);
+    if(!os_owner_clock(owner_id,shared,b->scope,&b->clock))ABANDON(F_CLOCK,0);
     stage=S_CLOCK;
-    if(rd(b->data->parent_register)!=b->inherited_parent)ABANDON(F_PARENT,rd(b->data->parent_register));
+    if(os_owner_rd(b->data->parent_register)!=b->inherited_parent)ABANDON(F_PARENT,os_owner_rd(b->data->parent_register));
     /* The exclusive clock lease makes the controller this owner's. Whatever a boot stage left running in it is stopped:
      * gate closed and reset asserted, so the bring-up below starts it from its reset state. */
-    if(!lock(limit))ABANDON(F_GATE,1);
-    b->inherited_bgr=rd(b->data->bgr);
-    const uint32_t both=b->data->gate|b->data->reset;
-    int ok=update(b->data->bgr,both,0);
-    unlock();
-    if(!ok)ABANDON(F_GATE,b->inherited_bgr);
+    b->inherited_bgr=os_owner_rd(b->data->bgr);
+    if(!os_owner_update(b->data->bgr,b->data->gate|b->data->reset,0))ABANDON(F_GATE,b->inherited_bgr);
     /* The pins, from whatever they hold, to pull-up and the controller function. */
     const unsigned pin[2]={b->route->scl_pin,b->route->sda_pin};
     for(unsigned i=0;i<2;++i)
         b->requests[i]=(struct a733_pin_request_banked){.bank=b->route->bank,.pin=pin[i],
             .desired={.function=b->route->function,.pull=1,.drive=0}};
-    enum a733_pins_result p=A733_PINS_BUSY;
-    while(p==A733_PINS_BUSY&&lease_now()<limit){
-        p=a733_pins_acquire_banked(&providers.shared.pins,owner_id,b->requests,2,&b->pins,limit);
-        if(p==A733_PINS_BUSY)delay_us(50);
+    int retained;
+    /* A lease the pin manager could not complete (a write may have happened) is retained by it, and so by this bus. */
+    if(!os_owner_pins(owner_id,b->requests,2,&b->pins,&retained)){
+        if(retained)return fail(b,F_PINS,1);
+        ABANDON(F_PINS,0);
     }
-    /* RECOVERY means a write may have happened: the pin manager retains the lease, and so does this bus. */
-    if(p==A733_PINS_RECOVERY){fail(b,F_PINS,(uint32_t)p);return;}
-    if(p!=A733_PINS_OK)ABANDON(F_PINS,(uint32_t)p);
     stage=S_PINS;
     /* Manual 18.11.6.1: reset low then high, then the gate, with the pins already in function. */
-    if(!lock(limit))ABANDON(F_GATE,2);
-    ok=update(b->data->bgr,b->data->reset,b->data->reset);
-    unlock();
+    const int released=os_owner_update(b->data->bgr,b->data->reset,b->data->reset);
     stage=S_RESET;
-    if(!ok)ABANDON(F_GATE,3);
-    delay_us(2);
-    if(!lock(limit))ABANDON(F_GATE,4);
-    ok=update(b->data->bgr,b->data->gate,b->data->gate);
-    unlock();
+    if(!released)ABANDON(F_GATE,3);
+    os_owner_sleep_us(2);
+    const int gated=os_owner_update(b->data->bgr,b->data->gate,b->data->gate);
     stage=S_GATE;
-    if(!ok)ABANDON(F_GATE,5);
+    if(!gated)ABANDON(F_GATE,5);
     /* Bring-up of the controller: quiet registers first, then soft reset and the rate. */
-    if(!controller_quiet(b))ABANDON(F_IDLE,rd(b->data->base+A733_I2C_STAT));
+    if(!controller_quiet(b))ABANDON(F_IDLE,os_owner_rd(b->data->base+A733_I2C_STAT));
     a733_i2c_engine_init(&b->engine,&(struct a733_i2c_io){SS_STACK_BIND(a733_i2c_io.read,engine_read),
         SS_STACK_BIND(a733_i2c_io.write,engine_write),b});
     a733_i2c_engine_reset(&b->engine);
-    if(!settle(reset_done,b,wall))ABANDON(F_RESET,rd(b->data->base+A733_I2C_SRST));
+    if(!SETTLE(reset_done,b,wall))ABANDON(F_RESET,os_owner_rd(b->data->base+A733_I2C_SRST));
     /* INT_EN stays set while idle: INT_FLAG, and so the interrupt line, rises only after a START request. */
     a733_i2c_engine_enable(&b->engine,b->word);
-    if(!settle(idle,b,wall))ABANDON(F_IDLE,rd(b->data->base+A733_I2C_LCR)<<8|rd(b->data->base+A733_I2C_STAT));
-    b->lines_open=a733_i2c_engine_lines_high(&b->engine);b->opened=1;
+    if(!SETTLE(idle,b,wall))
+        ABANDON(F_IDLE,os_owner_rd(b->data->base+A733_I2C_LCR)<<8|os_owner_rd(b->data->base+A733_I2C_STAT));
+    b->lines_open=a733_i2c_engine_lines_high(&b->engine);
     /* The interrupt: live first, then the line (which the teardown masks from here on), then INT_EN. */
     atomic_store_explicit(&b->live,1,memory_order_release);
     stage=S_IRQ;
-    int r=0;
-    for(unsigned tries=0;tries<100&&!r;++tries){
-        r=gicv3_spi_rearm(&b->gic);
-        if(r<0)break;
-        if(!r)delay_us(10);
-    }
-    if(r<=0)ABANDON(F_GIC,(uint32_t)r);
-    wr(b->data->base+A733_I2C_CNTR,A733_I2C_CNTR_BUS_EN|A733_I2C_CNTR_INT_EN);
-    atomic_store_explicit(&b->phase,OPEN,memory_order_release);
+    if(!os_owner_gic_enable(&b->gic))ABANDON(F_GIC,0);
+    os_owner_wr(b->data->base+A733_I2C_CNTR,A733_I2C_CNTR_BUS_EN|A733_I2C_CNTR_INT_EN);
+    b->phase=OPEN;
+    return 1;
 }
 
-/* --- owner: close --------------------------------------------------------------------------------------------------- */
+/* --- owner: transfers and close ------------------------------------------------------------------------------------- */
 /* Abort an active transfer: inside the critical section no interrupt can end it at the same moment. */
 static void finish_aborted(struct bus *b)
 {
@@ -373,19 +320,22 @@ static void finish_aborted(struct bus *b)
     taskEXIT_CRITICAL();
     os_application_wake_task(b->waiter);
 }
-static void close_bus(struct bus *b)
+static int close_bus(struct bus *b)
 {
-    atomic_store_explicit(&b->phase,CLOSING,memory_order_release);
     if(atomic_load_explicit(&b->transfer,memory_order_acquire)==ACTIVE)finish_aborted(b);
-    (void)teardown(b,S_IRQ,1,lease_now()+50000,now_us()+50000);
+    return teardown(b,S_IRQ,1);
 }
-
-/* --- owner: loop ---------------------------------------------------------------------------------------------------- */
-static void start_transfer(struct bus *b)
+/* A transfer is started by the call that submits it and ended by the controller's interrupt; the owner enforces its
+ * bound. 1 started, 0 the bus has a transfer in flight or an uncollected result (ask again after ss_i2c_wait). */
+static int submit_op(const struct call_args *a)
 {
+    struct bus *b=&buses[a->bus];
+    if(b->phase!=OPEN)return -1;
+    if(atomic_load_explicit(&b->transfer,memory_order_acquire)!=FREE)return 0;
+    b->messages=a->messages;b->count=a->count;b->timeout_us=a->timeout_us;b->waiter=a->waiter;
     /* The previous STOP has long completed if the bus reads idle; a start before that is hardware-ordered, and counted. */
     if(a733_i2c_engine_idle(&b->engine))++b->idle_starts;else ++b->busy_starts;
-    b->deadline_us=now_us()+b->timeout_us;
+    b->deadline_us=os_owner_now_us()+b->timeout_us;
     b->started=ss_counter_ticks();
     atomic_store_explicit(&b->transfer,ACTIVE,memory_order_release);
     taskENTER_CRITICAL();
@@ -396,84 +346,78 @@ static void start_transfer(struct bus *b)
         atomic_store_explicit(&b->transfer,DONE,memory_order_release);
         os_application_wake_task(b->waiter);
     }
+    return 1;
 }
-/* A close on one bus can consume a wake posted to another bus during RWP. */
-static int request_pending(void)
+/* The owner's own work: a transfer that outlived its bound ends with the engine's abort. */
+static void abort_overdue(void)
 {
     for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
-        if(!(routed_mask&(1u<<n)))continue;
-        const struct bus *b=&buses[n];
-        if(atomic_load_explicit(&b->command,memory_order_acquire)!=NO_COMMAND||
-           (atomic_load_explicit(&b->phase,memory_order_acquire)==OPEN&&
-            atomic_load_explicit(&b->transfer,memory_order_acquire)==SUBMITTED))return 1;
+        struct bus *b=&buses[n];
+        if((routed_mask&(1u<<n))&&b->phase==OPEN&&atomic_load_explicit(&b->transfer,memory_order_acquire)==ACTIVE&&
+           os_owner_now_us()>=b->deadline_us)finish_aborted(b);
     }
-    return 0;
 }
-static void owner_task_body(void)
+static uint64_t next_deadline(void)
 {
-    for(;;){
-        uint64_t next=now_us()+10000000;
-        int all_closed=1;
-        const unsigned quit=atomic_load_explicit(&quiesce_wanted,memory_order_acquire);
-        for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
-            struct bus *b=&buses[n];
-            if(!(routed_mask&(1u<<n)))continue;
-            unsigned phase=atomic_load_explicit(&b->phase,memory_order_acquire);
-            unsigned command=atomic_exchange_explicit(&b->command,NO_COMMAND,memory_order_acq_rel);
-            if(phase==CLOSED&&command==OPEN_COMMAND&&!quit){
-                open_bus(b,n);phase=atomic_load_explicit(&b->phase,memory_order_acquire);os_application_wake_task(b->waiter);
-            }else if(phase==OPEN&&(command==CLOSE_COMMAND||quit)){
-                close_bus(b);phase=atomic_load_explicit(&b->phase,memory_order_acquire);os_application_wake_task(b->waiter);
-            }
-            if(phase==OPEN){
-                if(atomic_load_explicit(&b->transfer,memory_order_acquire)==SUBMITTED)start_transfer(b);
-                if(atomic_load_explicit(&b->transfer,memory_order_acquire)==ACTIVE){
-                    if(now_us()>=b->deadline_us)finish_aborted(b);
-                    else if(b->deadline_us<next)next=b->deadline_us;
-                }
-            }
-#ifdef SUNSTONE_SYSINFO
-            unsigned state=atomic_load_explicit(&b->phase,memory_order_acquire);
-            os_obs_port_state(&b->obs,state);
-#endif
-            if(phase!=CLOSED&&phase!=FAULT)all_closed=0;
-        }
-        if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
-        if(quit!=atomic_load_explicit(&quiesce_wanted,memory_order_acquire)||request_pending())continue;
-        if(now_us()<next)(void)sunstone_deadline_wait_until(next);
+    uint64_t next=OS_NO_DEADLINE_US;
+    for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
+        const struct bus *b=&buses[n];
+        if((routed_mask&(1u<<n))&&b->phase==OPEN&&atomic_load_explicit(&b->transfer,memory_order_acquire)==ACTIVE&&
+           b->deadline_us<next)next=b->deadline_us;
     }
+    return next;
 }
-void os_i2c_task(void *unused)
+/* The stop: every open bus is closed, then the first retained one is reported, so that one bus's failure leaves the
+ * others closed. 1 when every bus is CLOSED. */
+static int close_all(void)
+{
+    for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n)
+        if((routed_mask&(1u<<n))&&buses[n].phase==OPEN)(void)close_bus(&buses[n]);
+    for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n)
+        if((routed_mask&(1u<<n))&&buses[n].phase==FAULT){
+            (void)os_quiesce_fault(&owner.quiesce,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x911,
+                n|buses[n].fault<<8|buses[n].fault_detail<<16,SUNSTONE_CRUMB_HERE());
+            return -1;
+        }
+    return 1;
+}
+static int dispatch(unsigned call,void *arg)
+{
+    const struct call_args *a=arg;
+    struct bus *b=&buses[a->bus];
+    switch(call){
+    case CALL_OPEN:
+        if(b->phase==FAULT)return -1;
+        if(b->phase==OPEN)return 1;
+        b->want_rate=a->rate_hz;
+        return open_bus(b,a->bus)?1:-1;
+    case CALL_SUBMIT:return submit_op(a);
+    case CALL_CLOSE:
+        if(b->phase==FAULT)return -1;
+        return b->phase==CLOSED||close_bus(b)?1:-1;
+    }
+    return -1;
+}
+static void i2c_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1){board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0,SUNSTONE_CRUMB_HERE());for(;;)vTaskSuspend(NULL);}
-    owner_task_body();
+    for(;;){
+        int stop;
+        struct os_owner_call *const call=os_owner_next_until(&owner,next_deadline(),&stop);
+        if(stop)os_owner_closed(&owner,close_all());
+        else if(call)os_owner_finish(call,dispatch(os_owner_call_op(call),os_owner_call_arg(call)));
+        abort_overdue();
+#ifdef SUNSTONE_SYSINFO
+        for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n)if(routed_mask&(1u<<n))os_obs_port_state(&buses[n].obs,buses[n].phase);
+#endif
+    }
 }
 
-/* --- quiesce and start ---------------------------------------------------------------------------------------------- */
-/* A faulted bus stays as it is; the owner closes every other bus before the fault is reported. */
-static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
-{
-    atomic_store_explicit(&quiesce_wanted,1,memory_order_release);
-    if(!atomic_load_explicit(&quiesced,memory_order_acquire)){
-        if(owner)xTaskNotifyGive(owner);
-        return OS_QUIESCE_PENDING;
-    }
-    for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n)
-        if((routed_mask&(1u<<n))&&atomic_load_explicit(&buses[n].phase,memory_order_acquire)==FAULT){
-            (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x911,
-                n|buses[n].fault<<8|buses[n].fault_detail<<16,SUNSTONE_CRUMB_HERE());
-            return OS_QUIESCE_FAULT;
-        }
-    return OS_QUIESCE_DONE;
-}
-static struct os_quiesce i2c_quiesce={.owner=OS_QUIESCE_I2C,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
 int os_i2c_start(void)
 {
-    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_quiesce_register(&i2c_quiesce))return 0;
+    if(!os_owner_register(&owner,OS_QUIESCE_I2C,OS_SERVICE_I2C))return 0;
     for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
         if(!(routed_mask&(1u<<n)))continue;
         struct bus *b=&buses[n];
@@ -481,52 +425,32 @@ int os_i2c_start(void)
         b->gic=(struct gicv3_spi){GICD,b->data->intid};
         b->lines_open=b->lines_close=unsampled;
     }
-    owner=os_guarded_task_create_affinity(os_i2c_task,"os-i2c",2048,NULL,4, &owner_tcb,1);
-    return owner!=NULL;
+    owner.task=os_guarded_task_create_affinity(i2c_task,"os-i2c",2048,NULL,4, &owner_tcb,1);
+    return owner.task!=NULL;
 }
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
-static struct bus *serving(unsigned n)
-{
-    if(n>=A733_I2C_BUS_COUNT||!(routed_mask&(1u<<n))||atomic_load_explicit(&quiesce_wanted,memory_order_acquire))return NULL;
-    /* The class's hardware is per bus: the first call marks the service started. */
-    if(!os_service_started(OS_SERVICE_I2C)){(void)os_service_open(OS_SERVICE_I2C);os_service_ready(OS_SERVICE_I2C);}
-    return &buses[n];
-}
-static void kick(void){if(owner)xTaskNotifyGive(owner);}
+static struct bus *routed(unsigned n){return n<A733_I2C_BUS_COUNT&&(routed_mask&(1u<<n))?&buses[n]:NULL;}
 int ss_i2c_open(unsigned n,uint32_t rate_hz)
 {
-    struct bus *b=serving(n);
+    struct bus *b=routed(n);
     if(!b||!rate_hz||rate_hz>b->data->max_rate_hz)return -1;
-    switch(atomic_load_explicit(&b->phase,memory_order_acquire)){
-    case OPEN:return 1;
-    case FAULT:case CLOSING:return -1;
-    case OPENING:return 0;
-    default:break;
-    }
-    if(b->open_failed&&atomic_load_explicit(&b->command,memory_order_acquire)==NO_COMMAND){b->open_failed=0;return -1;}
-    unsigned none=NO_COMMAND;
-    b->want_rate=rate_hz;b->waiter=xTaskGetCurrentTaskHandle();
-    if(atomic_compare_exchange_strong_explicit(&b->command,&none,OPEN_COMMAND,memory_order_acq_rel,memory_order_acquire))kick();
-    return 0;
+    /* The class's hardware is per bus: the first open marks the service started. */
+    if(!os_service_started(OS_SERVICE_I2C)){(void)os_service_open(OS_SERVICE_I2C);os_service_ready(OS_SERVICE_I2C);}
+    struct call_args a={.bus=n,.rate_hz=rate_hz};
+    return os_owner_call(&owner,CALL_OPEN,&a);
 }
 int ss_i2c_submit(unsigned n,const struct ss_i2c_message *m,uint32_t count,uint32_t timeout_us)
 {
-    struct bus *b=serving(n);
-    if(!b||!m||!count||!timeout_us)return -1;
-    const unsigned phase=atomic_load_explicit(&b->phase,memory_order_acquire);
-    if(phase==FAULT)return -1;
-    if(phase!=OPEN||atomic_load_explicit(&b->transfer,memory_order_acquire)!=FREE)return 0;
+    if(!routed(n)||!m||!count||!timeout_us)return -1;
     for(uint32_t i=0;i<count;++i)
         if(m[i].address>0x7f||(m[i].flags&~SS_I2C_READ)||((m[i].flags&SS_I2C_READ)&&!m[i].length)||(m[i].length&&!m[i].data))return -1;
-    b->messages=m;b->count=count;b->timeout_us=timeout_us;b->waiter=xTaskGetCurrentTaskHandle();
-    atomic_store_explicit(&b->transfer,SUBMITTED,memory_order_release);
-    kick();
-    return 1;
+    struct call_args a={.bus=n,.count=count,.timeout_us=timeout_us,.messages=m,.waiter=xTaskGetCurrentTaskHandle()};
+    return os_owner_call(&owner,CALL_SUBMIT,&a);
 }
 int ss_i2c_result(unsigned n,struct ss_i2c_result *out)
 {
-    struct bus *b=serving(n);
+    struct bus *b=routed(n);
     if(!b||!out)return -1;
     const unsigned t=atomic_load_explicit(&b->transfer,memory_order_acquire);
     if(t==DONE){
@@ -544,12 +468,12 @@ static int any_done(void)
 }
 void ss_i2c_wait(uint32_t wait_us)
 {
-    const uint64_t until=now_us()+(wait_us?wait_us:1);
+    const uint64_t until=sunstone_deadline_now_us()+(wait_us?wait_us:1);
     if(os_application_wait_unless(until,any_done)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
 }
 int ss_i2c_info(unsigned n,struct ss_i2c_info *info)
 {
-    struct bus *b=n<A733_I2C_BUS_COUNT&&(routed_mask&(1u<<n))?&buses[n]:NULL;
+    struct bus *b=routed(n);
     if(!b||!info)return -1;
     *info=(struct ss_i2c_info){n,b->rate,b->input_hz,b->word,b->engine.interrupts,b->engine.spurious,
         atomic_load_explicit(&b->strays,memory_order_relaxed),b->data->intid,b->idle_starts,b->busy_starts,
@@ -558,18 +482,9 @@ int ss_i2c_info(unsigned n,struct ss_i2c_info *info)
 }
 int ss_i2c_close(unsigned n)
 {
-    struct bus *b=n<A733_I2C_BUS_COUNT&&(routed_mask&(1u<<n))?&buses[n]:NULL;
-    if(!b)return -1;
-    switch(atomic_load_explicit(&b->phase,memory_order_acquire)){
-    case CLOSED:return 1;
-    case FAULT:return -1;
-    case CLOSING:return 0;
-    default:break;
-    }
-    unsigned none=NO_COMMAND;
-    b->waiter=xTaskGetCurrentTaskHandle();
-    if(atomic_compare_exchange_strong_explicit(&b->command,&none,CLOSE_COMMAND,memory_order_acq_rel,memory_order_acquire))kick();
-    return 0;
+    if(!routed(n))return -1;
+    struct call_args a={.bus=n};
+    return os_owner_call(&owner,CALL_CLOSE,&a);
 }
 
 #ifdef SUNSTONE_SYSINFO
@@ -577,7 +492,7 @@ int os_i2c_obs_start(void)
 {
     for(unsigned i=0;i<A733_I2C_BUS_COUNT;++i){
         if(!os_obs_device_register(&buses[i].obs,a733_i2c_bus_data(i)->name,OS_OBS_I2C,
-                                   owner && (routed_mask&(1u<<i)),1))return 0;
+                                   owner.task && (routed_mask&(1u<<i)),1))return 0;
     }
     return 1;
 }

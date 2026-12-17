@@ -74,6 +74,9 @@ void os_owner_sleep_us(uint64_t);
 /* Sleep until ready(context) or the absolute time `until`; an interrupt handler that makes it true notifies the owner
  * (os_owner_notify_from_isr). 1 ready, 0 the time passed first. */
 int os_owner_wait(int (*ready)(void *), void *context, uint64_t until);
+/* Test ready(context) every step_us until it holds or the time `until` passes, for controller bits that settle within
+ * microseconds and raise no interrupt. 1 ready, 0 the time passed first. */
+int os_owner_settle(int (*ready)(void *), void *context, uint64_t until, uint64_t step_us);
 void os_owner_notify_from_isr(const struct os_owner *);
 /* Take a clock lease for owner_id, retrying while the registry is busy with another owner's change; 1 held. */
 int os_owner_clock(uint64_t owner_id, a733_clock_mask_t shared, a733_clock_mask_t exclusive, struct a733_clock_token *);

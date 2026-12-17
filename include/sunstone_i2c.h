@@ -12,13 +12,16 @@
  * open and its close. Bus numbers are enum a733_i2c_bus_id in include/a733_i2c_bus.h:
  * 0 TWI0, 1 TWI1, 2 TWI2, 3 TWI3, 4 S_TWI2.
  *
- * Every call returns at once: 1 done, 0 not yet (repeat the identical call
- * after ss_i2c_wait), -1 refused or failed. A transfer is a list of messages
+ * Open, submit and close are calls of the owner task of the I2C service, which
+ * serves every bus: each returns when the owner has run it, and calls of several
+ * tasks queue in the order they arrive. An open or a close returns 1 or -1, never
+ * 0. A submit returns 1 once the transfer has started, and never waits for it:
+ * ss_i2c_result and ss_i2c_wait follow it. A transfer is a list of messages
  * ending with one STOP, with a repeated START between messages. The
  * controller interrupt completes it: the OS reads each received byte and
  * writes each sent byte in that interrupt, and wakes the application task at
- * the final one. The OS starts a transfer from its owner task, one hop; there
- * is no polling and no tick wait. A deadline bounds every transfer precisely:
+ * the final one. The owner starts a transfer in the submit call; there is no
+ * polling and no tick wait. A deadline bounds every transfer precisely:
  * at timeout_us after the start the owner requests STOP and reports
  * SS_I2C_TIMEOUT.
  *
@@ -79,8 +82,8 @@ struct ss_i2c_info {
  * state the OS expects. Repeating it on an open bus returns 1
  * and does nothing. */
 int ss_i2c_open(unsigned bus, uint32_t rate_hz);
-/* Start a transfer: 1 started, 0 the bus is not open yet or still has a transfer
- * or an uncollected result, -1 refused (invalid list, or the service is stopping). */
+/* Start a transfer: 1 started, 0 the bus still has a transfer or an uncollected result (repeat it after
+ * ss_i2c_wait), -1 refused (invalid list, the bus is not open, or the service is stopping). */
 int ss_i2c_submit(unsigned bus, const struct ss_i2c_message *messages, uint32_t count, uint32_t timeout_us);
 /* 1 finished (result is filled and the bus is free for the next submit), 0 still
  * running, -1 no transfer in flight. */
@@ -92,7 +95,7 @@ void ss_i2c_wait(uint32_t wait_us);
  * (fault, fault_detail) and the line samples taken at open and at close. 1 filled, -1 not a header bus. */
 int ss_i2c_info(unsigned bus, struct ss_i2c_info *info);
 /* Release the controller: interrupt masked, bus idle, gate and reset closed, pins
- * and clock lease returned. 1 closed, 0 in progress, -1 failed (the bus is retained).
+ * and clock lease returned; a transfer still running ends as a timeout. 1 closed, -1 failed (the bus is retained).
  * The OS closes every open bus before it returns to the host; closing first is
  * how an application proves the release itself. */
 int ss_i2c_close(unsigned bus);

@@ -440,17 +440,11 @@ static unsigned analog_setup(void)
 static int calibrated(void){return (rd(TOP+4)&UINT32_C(0x1f0008))==UINT32_C(0x100008);}
 
 /* --- the sensor's I2C controller ---------------------------------------------------------------------------------- */
-/* Controller bits that settle within microseconds and raise no interrupt (apps/os/i2c.c, settle): polled at 20 us to
- * the 50 ms bound that service uses. */
-static int twi_settle(int idle)
-{
-    const uint64_t until=os_owner_now_us()+50000u;
-    while(!(idle?a733_i2c_engine_idle(&cam.engine):a733_i2c_engine_reset_done(&cam.engine))){
-        if(os_owner_now_us()>=until)return 0;
-        os_owner_sleep_us(20);
-    }
-    return 1;
-}
+/* Controller bits that settle within microseconds and raise no interrupt: polled at 20 us (os_owner_settle) to the 50 ms
+ * bound the header I2C service (apps/os/i2c.c) uses. */
+static int twi_idle(void *unused){(void)unused;return a733_i2c_engine_idle(&cam.engine);}
+static int twi_reset_done(void *unused){(void)unused;return a733_i2c_engine_reset_done(&cam.engine);}
+#define TWI_SETTLE(condition) os_owner_settle(SS_STACK_BIND(os_owner.ready,condition),NULL,os_owner_now_us()+50000u,20)
 static int twi_open(uint32_t input_hz)
 {
     uint32_t word,rate;
@@ -465,9 +459,9 @@ static int twi_open(uint32_t input_hz)
     a733_i2c_engine_init(&cam.engine,&(struct a733_i2c_io){SS_STACK_BIND(a733_i2c_io.read,twi_read),
         SS_STACK_BIND(a733_i2c_io.write,twi_write),NULL});
     a733_i2c_engine_reset(&cam.engine);
-    if(!twi_settle(0)){note(F_I2C_RESET,rd(base+A733_I2C_SRST));return 0;}
+    if(!TWI_SETTLE(twi_reset_done)){note(F_I2C_RESET,rd(base+A733_I2C_SRST));return 0;}
     a733_i2c_engine_enable(&cam.engine,word);
-    if(!twi_settle(1)){note(F_I2C_IDLE,rd(base+A733_I2C_LCR)<<8|rd(base+A733_I2C_STAT));return 0;}
+    if(!TWI_SETTLE(twi_idle)){note(F_I2C_IDLE,rd(base+A733_I2C_LCR)<<8|rd(base+A733_I2C_STAT));return 0;}
     atomic_store_explicit(&cam.i2c_live,1,memory_order_release);
     if(!os_owner_gic_enable(&cam.i2c_line)){note(F_GIC,cam.i2c_line.intid);return 0;}
     return 1;

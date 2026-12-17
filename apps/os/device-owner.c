@@ -125,6 +125,14 @@ int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
         (void)sunstone_deadline_wait_until(until);
     }
 }
+int os_owner_settle(int (*ready)(void *),void *context,uint64_t until,uint64_t step_us)
+{
+    while(!SS_STACK_CALL(os_owner.ready,ready)(context)){
+        if(os_owner_now_us()>=until)return 0;
+        os_owner_sleep_us(step_us);
+    }
+    return 1;
+}
 void os_owner_notify_from_isr(const struct os_owner *o)
 {
     BaseType_t woken=pdFALSE;

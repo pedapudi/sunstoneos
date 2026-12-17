@@ -199,6 +199,8 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 uint64_t os_owner_now_us(void){return now_us;}
 uint64_t sunstone_deadline_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;if(us>=cam.frame_us&&cam.frame_us)vipp_off_pending=0;}
+int os_owner_settle(int (*ready)(void *),void *context,uint64_t until,uint64_t step_us)
+{while(!ready(context)){if(os_owner_now_us()>=until)return 0;os_owner_sleep_us(step_us);}return 1;}
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 {
     if(!ready(context)&&gic_i2c)os_camera_i2c_irq();
