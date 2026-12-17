@@ -77,19 +77,22 @@ void os_observe_wifi(unsigned stage, unsigned link, bool fault, const struct net
     }
 }
 
-void os_observe_bt(unsigned state, unsigned links, unsigned fault, uint64_t now)
+void os_observe_bt(unsigned state, unsigned links, unsigned fault, unsigned detail, unsigned restarts, uint64_t now)
 {
     static const char *const states[] = {"waiting", "wake-low", "identifying", "configuring", "open", "closing", "closed", "retained"};
     static const struct ss_obs_field fields[] = {
         ENUM("state", states, "Bluetooth controller status"),
         U64("links", "", SS_OBS_GAUGE, "Open LE application links"),
-        U64("fault", "", SS_OBS_GAUGE, "First controller fault code, zero while healthy"),
+        U64("fault", "", SS_OBS_GAUGE, "Latest controller fault code, zero without one"),
+        U64("detail", "", SS_OBS_GAUGE, "That fault's detail word (apps/os/bluetooth-classic.c)"),
+        U64("restarts", "", SS_OBS_COUNTER, "Times a failed controller was started again"),
     };
     static struct ss_obs_writer writer;
-    static unsigned previous_state, previous_links, previous_fault;
-    if (writer.object && previous_state == state && previous_links == links && previous_fault == fault) return;
-    struct ss_obs_value values[] = {number(state), number(links), number(fault)};
+    static unsigned previous_state, previous_links, previous_fault, previous_restarts;
+    if (writer.object && previous_state == state && previous_links == links && previous_fault == fault &&
+        previous_restarts == restarts) return;
+    struct ss_obs_value values[] = {number(state), number(links), number(fault), number(detail), number(restarts)};
     if (publish(&writer, "bt/hci0", fields, LENGTH(fields), values, now)) {
-        previous_state = state; previous_links = links; previous_fault = fault;
+        previous_state = state; previous_links = links; previous_fault = fault; previous_restarts = restarts;
     }
 }
