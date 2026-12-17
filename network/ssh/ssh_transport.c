@@ -57,7 +57,7 @@ struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh
     s->config.packet_bytes = packet;
     if (!s->config.channel_window) s->config.channel_window = SSH_MIN_PAYLOAD_BYTES;
     /* The window is returned by halves (ssh_channel.c), so a whole SFTP request always fits twice. */
-    if (config->fs && s->config.channel_window < 2u * SFTP_MESSAGE_MAX) s->config.channel_window = 2u * SFTP_MESSAGE_MAX;
+    if (config->files && s->config.channel_window < 2u * SFTP_MESSAGE_MAX) s->config.channel_window = 2u * SFTP_MESSAGE_MAX;
     if (!s->config.line_bytes) s->config.line_bytes = 4096;
     if (s->config.out_bytes < output_minimum) s->config.out_bytes = output_minimum;
     if (!s->config.login_grace_us) s->config.login_grace_us = 120000000;

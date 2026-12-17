@@ -251,6 +251,54 @@ static void transfer_pair(const struct ssh_fs *f)
 }
 
 /* Provision the test volume through the same writer before reading it as card identity. */
+/* A replacement takes the original's name only through its caller's close. */
+static int replacement(const char *body)
+{
+    struct ssh_file_request r = {.op=SSH_FILE_OPEN,.path="/kept.bin.part-0",.path2="/kept.bin",
+                                 .flags=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_EXCLUSIVE};
+    void *ticket;
+    assert(!ops->submit(ops->ctx, &r, &ticket));
+    if (!body) { ops->cancel(ops->ctx, ticket); return -1; }
+    const int fd = (int)finish(ticket, NULL);
+    assert(fd >= 0);
+    r = (struct ssh_file_request){.op=SSH_FILE_WRITE,.fd=fd,.offset=UINT64_MAX,.data=(void *)body,.bytes=strlen(body)};
+    assert(!ops->submit(ops->ctx, &r, &ticket) && finish(ticket, NULL) == (long)strlen(body));
+    return fd;
+}
+static void kept_is(const struct ssh_fs *f, const char *body)
+{
+    char bytes[16];
+    struct ssh_fs_stat st;
+    const int fd = f->open(f->ctx, "/kept.bin", SSH_FS_READ);
+    assert(fd >= 0 && f->read(f->ctx, fd, 0, bytes, sizeof bytes) == (long)strlen(body));
+    assert(!memcmp(bytes, body, strlen(body)) && !f->close(f->ctx, fd));
+    assert(f->stat(f->ctx, "/kept.bin.part-0", &st) == -ENOENT);
+}
+static void replacements(const struct ssh_fs *f)
+{
+    struct ssh_file_request r = {.op=SSH_FILE_CLOSE,.fd=replacement("first")};
+    void *ticket;
+    assert(!ops->submit(ops->ctx, &r, &ticket) && !finish(ticket, NULL));
+    kept_is(f, "first");
+    ops->abandon(ops->ctx, replacement("second"), false);
+    kept_is(f, "first");
+    (void)replacement(NULL);          /* canceled before or while it opens */
+    vTaskDelay(1);
+    kept_is(f, "first");
+    r.fd = replacement("third");
+    assert(!ops->submit(ops->ctx, &r, &ticket));
+    ops->cancel(ops->ctx, ticket);    /* its caller closed it: it still takes the name */
+    kept_is(f, "third");
+    /* Another's file of that name is refused and stays. */
+    int fd = f->open(f->ctx, "/kept.bin.part-0", SSH_FS_WRITE|SSH_FS_CREATE);
+    assert(fd >= 0 && !f->close(f->ctx, fd));
+    r = (struct ssh_file_request){.op=SSH_FILE_OPEN,.path="/kept.bin.part-0",.path2="/kept.bin",
+                                  .flags=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_EXCLUSIVE};
+    assert(!ops->submit(ops->ctx, &r, &ticket) && finish(ticket, NULL) == -EEXIST);
+    assert(!f->remove(f->ctx, "/kept.bin.part-0"));
+    assert(!f->remove(f->ctx, "/kept.bin"));
+}
+
 static void import_file(const struct ssh_fs *f, const char *path, const char *source)
 {
     FILE *in = fopen(source, "rb");
@@ -352,6 +400,7 @@ static void run(void *unused)
     if (grant) {
         transfer_pair(f);
         writer_capacity(f);
+        replacements(f);
         char path[] = "/script.py";
         struct ssh_file_request r = {.op=SSH_FILE_OPEN,.path=path,.flags=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE};
         void *ticket;

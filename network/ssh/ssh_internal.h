@@ -227,6 +227,7 @@ size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool e
 bool ssh_path_normalize(const uint8_t *in, size_t n, char *out, size_t cap);
 bool ssh_sftp_start(struct ssh_chan *ch);
 bool ssh_sftp_poll(struct ssh_chan *ch);
+bool ssh_sftp_idle(const struct ssh_chan *ch);
 void ssh_sftp_free(struct ssh_chan *ch);
 
 /* ML-KEM-768 (ssh_mlkem.c): the encapsulation of the hybrid key exchange. False when the public key fails FIPS 203's

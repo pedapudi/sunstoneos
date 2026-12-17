@@ -446,11 +446,13 @@ File commands use the card volume and directory iterator supplied at server crea
 
 ### SFTP
 
-The `sftp` subsystem (`network/ssh/ssh_sftp.c`) implements version 3 over a file interface that the server's
-declaration supplies (`struct ssh_fs` in `network/ssh/ssh.h`): open, read and write at an offset, close, stat, a
-directory listing, remove, mkdir, rmdir and rename, with POSIX meanings and negated `errno` results. A server declared
-without one refuses the subsystem. The host check serves a directory through POSIX calls with the board's rules, and
-a FAT32 disk image through the board's own file code (`checks/ssh-linux.c --card`).
+The `sftp` subsystem (`network/ssh/ssh_sftp.c`) implements version 3 over the file queue that the server's
+declaration supplies (`struct ssh_file_ops` in `network/ssh/ssh_file_request.h`), which the shell's file commands use
+too: open, read and write at an offset, close, stat, a directory listing, remove, mkdir, rmdir and rename, with POSIX
+meanings and negated `errno` results. A request submits one file operation at a time and returns to the server's task,
+which serves the other logins until the operation has its result. A server declared without a queue refuses the
+subsystem. The host check serves a directory through POSIX calls with the board's rules, and a FAT32 disk image
+through the board's own file code (`checks/ssh-linux.c --card`); with `--file-ms` each operation takes that long.
 
 The volume is the storage service's ([SD card](../sd-card.md#the-storage-service), `apps/os/storage.c`): it mounts the
 card's FAT32 partition when the OS starts, under the write fence from the card's MBR, and recovers a dirty volume there. SSH
@@ -480,8 +482,9 @@ OpenSSH 10's `scp` and `sftp put` open an existing destination for writing witho
 and set its size to the bytes written before closing. An append-only file cannot take those writes, so the server
 writes them to a new file named after the destination with `.part-N` appended, the first such name not in use. At
 `CLOSE` it copies the original's bytes beyond the new file's end, unless the client set the size to the bytes
-written, and renames the new file over the original. A connection that ends before `CLOSE` removes the new file and
-leaves the original as it was.
+written, and closes the new file, which the storage service then renames over the original. The service knows the
+file is a replacement from its `OPEN`, so it also removes it when the connection ends before `CLOSE`, or the OS stops,
+and the original stays as it was.
 
 Paths are normalized before they reach the file interface: `.` and `..` are resolved and `..` stops at the served
 root. Requests are served one at a time in arrival order, and a reply is written completely before the next request is

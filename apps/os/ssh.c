@@ -749,10 +749,7 @@ static int configure_commands(struct ssh_config *config)
         .app_pipe_alloc=SS_STACK_BIND(ssh_pipe.alloc, app_pipe_alloc),
         .app_pipe_release=SS_STACK_BIND(ssh_pipe.release, app_pipe_release),
         .wake_shell=SS_STACK_BIND(ssh_config.wake_shell, wake_service)};
-    if (ssh.request.files) {
-        config->fs = os_storage_file_system();
-        config->files = os_storage_file_queue();
-    }
+    if (ssh.request.files) config->files = os_storage_file_queue();
     return 1;
 }
 
@@ -934,7 +931,7 @@ static void task(void *unused)
 #ifdef SUNSTONE_MICROPYTHON
     if(ssh.answer==1&&ssh.request.python_heap_bytes)
         ssh.answer=os_python_configure(ssh.request.python_heap_bytes,ssh.request.python_stack_bytes,
-                                     ssh.request.python_ring_bytes,config.fs,SS_STACK_BIND(os_python_service.wake_ssh, python_wake_ssh));
+                                     ssh.request.python_ring_bytes,ssh.request.files?os_storage_file_system():NULL,SS_STACK_BIND(os_python_service.wake_ssh, python_wake_ssh));
 #endif
     if(ssh.answer!=1)crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     atomic_store_explicit(&ssh.requested,2,memory_order_release);

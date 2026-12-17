@@ -290,7 +290,7 @@ static void start_completion(struct ssh_chan *ch)
     } else if (file || !s->config.complete_object ||
                !SS_STACK_CALL(ssh_config.complete_object, s->config.complete_object)(s->env.ctx, c->command, c->prefix,
                    SS_STACK_BIND(os_obs_view.emit, candidate), c)) {
-        if (s->config.fs || s->config.files) {
+        if (s->config.files) {
             c->directories_only = !file && c->command && (!strcmp(c->command, "cd") || !strcmp(c->command, "rmdir"));
             const char *slash = strrchr(c->prefix, '/');
             c->dir_bytes = slash ? (size_t)(slash + 1 - c->prefix) : 0;

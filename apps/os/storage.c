@@ -67,6 +67,7 @@ struct job {
     TaskHandle_t waiter;
     unsigned notify_index;
     bool done, canceled, owns_extent, settings;
+    bool keep;                   /* the caller closed the file; without it the close drops a replacement */
     long result;
 };
 
@@ -175,6 +176,17 @@ static bool rooted(const char *path)
     }
 }
 
+/* The end of a file opened to replace another: it takes the other's name if its caller closed it and the close kept
+ * every byte, and is removed otherwise. */
+static long settle_replacement(const struct job *j, long result)
+{
+    const struct ssh_fs *fs = &mount->fs;
+    const struct ssh_file_request *r = &j->request;
+    if (!result && j->keep) result = SS_STACK_CALL(ssh_volume_ops.rename, fs->rename)(fs->ctx, r->path, r->path2);
+    if (result || !j->keep) (void)SS_STACK_CALL(ssh_volume_ops.remove, fs->remove)(fs->ctx, r->path);
+    return result;
+}
+
 static int replace_file(const struct replace_request *r)
 {
     if (!writable) return -EROFS;
@@ -209,8 +221,9 @@ static int validate(const struct ssh_file_request *r, bool borrowed)
 {
     if (!r || (unsigned)r->op > SSH_FILE_SYNC) return -EINVAL;
     switch (r->op) {
-    case SSH_FILE_RENAME: if (!rooted(r->path2)) return -EINVAL; /* fall through */
-    case SSH_FILE_OPEN: case SSH_FILE_OPENDIR: case SSH_FILE_REMOVE: case SSH_FILE_STAT:
+    case SSH_FILE_RENAME: if (!r->path2) return -EINVAL; /* fall through */
+    case SSH_FILE_OPEN: if (r->path2 && !rooted(r->path2)) return -EINVAL; /* fall through */
+    case SSH_FILE_OPENDIR: case SSH_FILE_REMOVE: case SSH_FILE_STAT:
     case SSH_FILE_MKDIR: case SSH_FILE_RMDIR: return rooted(r->path) ? 0 : -EINVAL;
     case SSH_FILE_READ: case SSH_FILE_WRITE: case SSH_FILE_READDIR:
         if (r->bytes && !r->data && (r->op == SSH_FILE_WRITE || borrowed)) return -EINVAL;
@@ -232,7 +245,9 @@ static int post(const struct ssh_file_request *r, bool borrowed, bool settings, 
         taskENTER_CRITICAL();
         struct job *j = admitting ? take_handle(r->fd, r->op == SSH_FILE_CLOSEDIR) : NULL;
         if (j) {
-            *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index };
+            /* The record keeps the paths of a replacement. */
+            *j = (struct job){ .request = { .op = r->op, .fd = r->fd, .path = j->request.path, .path2 = j->request.path2 },
+                               .waiter = waiter, .notify_index = index, .keep = true };
             enqueue(j);
         } else rc = admitting ? -EBADF : -ENODEV;
         taskEXIT_CRITICAL();
@@ -253,10 +268,16 @@ static int post(const struct ssh_file_request *r, bool borrowed, bool settings, 
     if (!j) return -ENOMEM;
     *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index, .owns_extent = staged, .settings = settings };
     if (opens(r->op)) {
-        j->handle = pvPortMalloc(sizeof *j->handle);
+        const size_t from = r->path2 ? strlen(r->path) + 1 : 0, to = r->path2 ? strlen(r->path2) + 1 : 0;
+        j->handle = pvPortMalloc(sizeof *j->handle + from + to);
         if (!j->handle) { release_job(j); return -ENOMEM; }
         *j->handle = (struct job){ .request.op = r->op == SSH_FILE_OPEN ? SSH_FILE_CLOSE : SSH_FILE_CLOSEDIR,
                                    .canceled = true };
+        if (from) {
+            char *paths = (char *)(j->handle + 1);
+            j->handle->request.path = memcpy(paths, r->path, from);
+            j->handle->request.path2 = memcpy(paths + from, r->path2, to);
+        }
     }
     char *p = (char *)(j + 1);
     if (a) { j->request.path = memcpy(p, r->path, a); p += a; }
@@ -359,6 +380,8 @@ static void serve(struct job *j)
         result = SS_STACK_CALL(storage_exclusive.run, j->exclusive->run)(mount, j->exclusive->context);
     else if (j->replace) result = replace_file(j->replace);
     else result = skip ? -ECANCELED : execute(&j->request);
+    const bool unclosed = closes(j->request.op) && result < 0;
+    if (j->request.op == SSH_FILE_CLOSE && j->request.path) result = settle_replacement(j, result);
     mount->settings_access = false;
     struct job *unused = j->handle;
     taskENTER_CRITICAL();
@@ -370,7 +393,7 @@ static void serve(struct job *j)
     }
     j->handle = NULL;
     bool discard = j->canceled;
-    if (closes(j->request.op) && result < 0) clean = false;
+    if (unclosed) clean = false;
     /* Once done is set the waiter may release the job: keep what the wake needs. */
     const TaskHandle_t waiter = j->waiter;
     const unsigned index = j->notify_index;
@@ -805,7 +828,7 @@ const struct ssh_fs *os_storage_file_system(void)
  * before the SD0 owner closes the card in DEVICES (apps/os/sd_owner.c): admission closes, the accepted requests drain,
  * every descriptor closes and the volume unmounts, asked without waiting. Its bound counts the writes left: each queued
  * job's flush buffer, each open file's buffer (the dirty data its close can still flush), a directory entry, a FAT run
- * and its second FAT copy, plus the unmount's FSInfo and clean flag; each write is one SD0 write command, bounded by
+ * and its second FAT copy, those three again to remove a replacement, plus the unmount's FSInfo and clean flag; each write is one SD0 write command, bounded by
  * OS_SD_WRITE_US (sd_hw.h, from the SD specification's busy bound, not a measured p99). */
 static uint64_t retire_bound(void)
 {
@@ -816,7 +839,7 @@ static uint64_t retire_bound(void)
     taskEXIT_CRITICAL();
     const uint64_t each = (SS_FILE_WRITE_BUFFER_BYTES + chunk - 1) / chunk;
     const uint64_t files = mount ? mount->volume->open_files : 0;
-    const uint64_t writes = (jobs + files) * each + 3u * files + 2u;
+    const uint64_t writes = (jobs + files) * each + 6u * files + 2u;
     return writes * OS_SD_WRITE_US;
 }
 /* Weak: the host checks link no stop. */

@@ -158,7 +158,6 @@ struct ssh_server *ssh_server_create_local(const struct ssh_env *env, const stru
     s->env = *env;
     s->config = *config;
     s->config.host_seed = NULL;
-    s->config.fs = NULL;
     s->config.files = NULL;
     if (!s->config.channel_window) s->config.channel_window = SSH_MIN_PAYLOAD_BYTES;
     if (!s->config.line_bytes) s->config.line_bytes = 4096;

@@ -8,7 +8,10 @@ enum ssh_file_op {
     SSH_FILE_REMOVE, SSH_FILE_MKDIR, SSH_FILE_RMDIR, SSH_FILE_RENAME, SSH_FILE_SYNC
 };
 
-/* Paths are absolute, rooted at the served volume. UINT64_MAX uses the descriptor's current position.
+/* An OPEN with path2 makes path a replacement for path2: closing the descriptor renames the file over path2. If the
+ * close or the rename fails, or the descriptor is abandoned instead, or its open is canceled, the file is removed and
+ * path2 stays as it was.
+ * Paths are absolute, rooted at the served volume. UINT64_MAX uses the descriptor's current position.
  * READDIR returns 1 with a NUL-terminated name in data and metadata in st, or 0 at the end. */
 struct ssh_file_request {
     enum ssh_file_op op;

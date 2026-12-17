@@ -5,47 +5,15 @@
 #include <errno.h>
 #include <string.h>
 
-static long sync_file_call(const struct ssh_fs *fs, struct ssh_file_request *r)
-{
-    if (!fs) return -ENODEV;
-    void *ctx = fs->ctx;
-    switch (r->op) {
-    case SSH_FILE_OPEN:     return SS_STACK_LOAD(ssh_fs.open, fs->open)(ctx, r->path, r->flags);
-    case SSH_FILE_READ:     return SS_STACK_LOAD(ssh_fs.read, fs->read)(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_WRITE:    return SS_STACK_LOAD(ssh_fs.write, fs->write)(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_CLOSE:    return SS_STACK_LOAD(ssh_fs.close, fs->close)(ctx, r->fd);
-    case SSH_FILE_STAT:     return SS_STACK_LOAD(ssh_fs.stat, fs->stat)(ctx, r->path, &r->st);
-    case SSH_FILE_FSTAT:    return SS_STACK_LOAD(ssh_fs.fstat, fs->fstat)(ctx, r->fd, &r->st);
-    case SSH_FILE_OPENDIR:  return SS_STACK_LOAD(ssh_fs.opendir, fs->opendir)(ctx, r->path);
-    case SSH_FILE_READDIR:  return SS_STACK_LOAD(ssh_fs.readdir, fs->readdir)(ctx, r->fd, r->data, r->bytes, &r->st);
-    case SSH_FILE_CLOSEDIR: return SS_STACK_LOAD(ssh_fs.closedir, fs->closedir)(ctx, r->fd);
-    case SSH_FILE_REMOVE:   return SS_STACK_LOAD(ssh_fs.remove, fs->remove)(ctx, r->path);
-    case SSH_FILE_MKDIR:    return SS_STACK_LOAD(ssh_fs.mkdir, fs->mkdir)(ctx, r->path);
-    case SSH_FILE_RMDIR:    return SS_STACK_LOAD(ssh_fs.rmdir, fs->rmdir)(ctx, r->path);
-    case SSH_FILE_RENAME:   return SS_STACK_LOAD(ssh_fs.rename, fs->rename)(ctx, r->path, r->path2);
-    case SSH_FILE_SYNC:     return -ENOSYS;
-    }
-    return -EINVAL;
-}
-
 void ssh_file_abandon(struct ssh_chan *ch, int fd, bool directory)
 {
-    const struct ssh_config *config = &ch->conn->server->config;
-    if (config->files) SS_STACK_CALL(ssh_file_ops.abandon, config->files->abandon)(config->files->ctx, fd, directory);
-    else {
-        struct ssh_file_request r = { .fd = fd, .op = directory ? SSH_FILE_CLOSEDIR : SSH_FILE_CLOSE };
-        (void)sync_file_call(config->fs, &r);
-    }
+    const struct ssh_file_ops *ops = ch->conn->server->config.files;
+    SS_STACK_CALL(ssh_file_ops.abandon, ops->abandon)(ops->ctx, fd, directory);
 }
 
 int ssh_file_call(struct ssh_chan *ch, void **ticket, struct ssh_file_request *r, long *result)
 {
-    const struct ssh_config *config = &ch->conn->server->config;
-    const struct ssh_file_ops *ops = config->files;
-    if (!ops) {
-        *result = sync_file_call(config->fs, r);
-        return 1;
-    }
+    const struct ssh_file_ops *ops = ch->conn->server->config.files;
     if (!*ticket) {
         int rc = SS_STACK_CALL(ssh_file_ops.submit, ops->submit)(ops->ctx, r, ticket);
         if (rc < 0) {
@@ -464,6 +432,6 @@ const struct ssh_command *ssh_file_builtin(const struct ssh_server *server, size
     };
     SS_STACK_ARRAY(ssh_command.step, commands, step);
     SS_STACK_ARRAY(ssh_command.stop, commands, stop);
-    if (index && !server->config.files && !server->config.fs) return NULL;
+    if (index && !server->config.files) return NULL;
     return index < sizeof commands / sizeof commands[0] ? &commands[index] : NULL;
 }

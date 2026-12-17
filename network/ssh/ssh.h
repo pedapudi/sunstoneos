@@ -110,7 +110,7 @@ struct ssh_env {
 /* The files SFTP serves (docs/designs/ssh.md 8), with POSIX meanings. Paths are absolute and normalized: "/" is the
  * served volume's root, with no "." or ".." component and no repeated or trailing "/". A negative return is a negated
  * errno value. A file opened for writing may accept writes only at its end; write returns -ENOTSUP for any other
- * offset, which SFTP reports as an unsupported operation. Calls may block the server's task while the volume works. */
+ * offset, which SFTP reports as an unsupported operation. The storage task makes these calls (apps/os/storage.c). */
 #define SSH_FS_READ 1u
 #define SSH_FS_WRITE 2u
 #define SSH_FS_CREATE 4u
@@ -152,7 +152,6 @@ struct ssh_config {
     size_t command_count;
     uint32_t packet_bytes;      /* Maximum received wire bytes per packet, including length and tag (0: RFC floor). */
     uint32_t channel_window;    /* Receive bytes per channel (0: one RFC payload). A file channel holds an SFTP request. */
-    const struct ssh_fs *fs;    /* The files SFTP serves, or NULL for no SFTP. */
     uint32_t line_bytes;        /* 4 KiB: the longest command line a shell takes; a longer line rings the bell. */
     uint32_t out_bytes;         /* Queued wire bytes per connection, at least two packets of the size we transmit. */
     uint64_t login_grace_us;    /* 120 s, OpenSSH's LoginGraceTime: an unauthenticated connection is closed then. */
@@ -160,7 +159,7 @@ struct ssh_config {
     size_t history_bytes;       /* Bytes retained per shell channel, zero disables history. */
     size_t pipe_bytes;          /* Internal edge capacity, zero uses the declared channel window. */
     uint64_t refresh_us;        /* Refresh period of interactive monitors. */
-    const struct ssh_file_ops *files; /* Asynchronous shell file service. */
+    const struct ssh_file_ops *files; /* The files of SFTP and the shell (ssh_file_request.h), or NULL for none. */
     bool (*complete_object)(void *ctx, const char *command, const char *prefix,
                             void (*emit)(void *, const char *), void *emit_ctx);
     /* Reserve simultaneous workers before opening redirections. Return zero on success,

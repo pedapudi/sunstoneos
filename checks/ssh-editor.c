@@ -164,8 +164,8 @@ int main(void)
         .config = {.line_bytes = 64, .history_bytes = 9, .complete_object = registry},
         .env = {.alloc=reserve, .release=discard}
     };
-    const struct ssh_fs dummy = {0};
-    server.config.fs = &dummy;
+    const struct ssh_file_ops dummy = {0};
+    server.config.files = &dummy;
     struct ssh_conn conn = {.server = &server};
     char line[64];
     uint8_t input[64];

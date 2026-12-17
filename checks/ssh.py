@@ -311,6 +311,48 @@ def sftp_small_window(out, key, port, root):
     (root / 'window.bin').unlink(missing_ok=True)
 
 
+def sftp_slow_files(out, key, port, root):
+    """Each file operation takes 400 ms. Another login's command does not wait for it, and a connection that ends at any
+    point of an upload leaves the original alone."""
+    args = ssh_args(out, key, port)
+    (root / 'slow.bin').write_bytes(b'original')
+    c = Sftp(args)
+    started = time.monotonic()
+    h = c.open(b'/slow.bin', 2)
+    c.send(6, c.string(h) + struct.pack('>Q', 0) + c.string(b'n' * 32768))
+    c.send(6, c.string(h) + struct.pack('>Q', 32768) + c.string(b'n' * 32768))
+    c.send(6, c.string(h) + struct.pack('>Q', 65536) + c.string(b'n' * 32768))
+    c.send(4, c.string(h))
+    waits = []
+    other = Sftp(args)                          # a second login, whose requests need no file
+    for _ in range(40):
+        t = time.monotonic()
+        other.request(16, other.string(b'/x'))  # REALPATH
+        waits.append(time.monotonic() - t)
+        time.sleep(0.02)
+    other.end()
+    results = [struct.unpack('>I', c.recv()[1][:4])[0] for _ in range(4)]
+    took = time.monotonic() - started
+    c.end()
+    check('a login does not wait for another login\'s file operations', max(waits) < 0.2 and took > 1.6 and
+          results == [0] * 4 and (root / 'slow.bin').read_bytes() == b'n' * 98304, f'{max(waits):.3f} s, {took:.1f} s, {results}')
+    left = []
+    for delay in (0.2, 0.6, 1.0, 1.4):          # in the stat, the open, the write and the close that follow each other
+        (root / 'slow.bin').write_bytes(b'original')
+        c = Sftp(args)
+        c.send(3, c.string(b'/slow.bin') + struct.pack('>II', 2, 0))
+        c.send(6, c.string(struct.pack('>I', 0)) + struct.pack('>Q', 0) + c.string(b'x' * 9))
+        c.send(4, c.string(struct.pack('>I', 0)))
+        time.sleep(delay)
+        c.proc.kill()
+        c.proc.wait()
+        time.sleep(2.4)
+        left.append((sorted(p.name for p in root.iterdir()), (root / 'slow.bin').read_bytes() in (b'original', b'x' * 9)))
+    check('a connection that ends during any file operation of an upload leaves one whole file',
+          all(x == (['slow.bin'], True) for x in left), repr(left))
+    (root / 'slow.bin').unlink()
+
+
 def sftp_tests(out, key, port, root):
     args = ssh_args(out, key, port)
     batch = out / 'sftp-batch'
@@ -679,6 +721,10 @@ def main():
         small = Server(out, 'server-window', authorized, '--sftp-root', str(root), '--window', '1')
         sftp_small_window(out, keys['owner'], small.port, root)
         small.stop()
+
+        slow = Server(out, 'server-slow-files', authorized, '--sftp-root', str(root), '--file-ms', '400')
+        sftp_slow_files(out, keys['owner'], slow.port, root)
+        slow.stop()
 
         r = run(ssh_args(out, keys['stranger'], server.port) + ['echo', 'x'])
         check('a key granted only by a line with options is refused', r.returncode == 255, repr(r.returncode))

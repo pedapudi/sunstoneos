@@ -137,7 +137,7 @@ void ssh_channels_poll(struct ssh_conn *c, uint64_t *deadline)
         if (ch->mode == CHAN_SHELL && !ch->program && !ch->finished) ssh_edit(ch);
         if (ch->mode == CHAN_SFTP && !ch->finished) {
             if (!ssh_sftp_poll(ch)) { ch->exit_status = 1; ch->finished = true; ssh_log(c, "sftp: malformed request"); }
-            else if (ch->eof_in && !ch->in_len) ch->finished = true;
+            else if (ch->eof_in && ssh_sftp_idle(ch)) ch->finished = true;
         }
         if (ch->program) ssh_shell_poll(ch, deadline);
         if (ch->shell_exit && !ch->program) ch->finished = true;
