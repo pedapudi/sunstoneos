@@ -409,7 +409,7 @@ class Image:
 def flat_members(type_die):
     """Member offsets of a DWARF structure type, with the members of every nested structure member, at any depth, at
     their offset in the outer one. Each member is listed under its dotted path: 'result' at the top level,
-    'dev.fault_step' for a service's struct os_device_fault."""
+    'domain.rail' for a service's struct os_owner_domain."""
     paths = {}
 
     def walk(die, base, prefix):

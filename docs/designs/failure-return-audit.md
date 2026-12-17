@@ -87,19 +87,12 @@ The service behaves as follows:
 4. When a close step fails, the service stays FAULT with its resources retained, and its quiesce step publishes FAULT
    with the first fault's site and value. The run then fails at the bound.
 
-The quiesce step runs on the supervisor's core while the owner task closes, so it decides from a single word that the
-owner task publishes after writing the fault record: set when a close step fails, or when the fault is one the close
-cannot settle. It never combines two words such as the phase and a "close started" flag. Two separate loads can fall
-on either side of the close's stores in either load order, and the step then reports a fault while a close that will
-succeed is still running. That report is sticky and ends the run at 0x742. The video decoder
-check places the quiesce step at every point among the close's stores to the words it reads. A service on the shared device owner ([device-owner.h](../../apps/os/device-owner.h)) has no such words: its quiesce step reads the one result the owner stores when its close has ended (`os_owner_closed`), so there is nothing to place it among.
-
-The video decoder and encoder services share this protocol through `struct os_device_fault` in
-[apps/os/device-fault.h](../../apps/os/device-fault.h). The owner task writes the fault step and value, stores FAULT,
-then stores the word `reported` with release order; the quiesce step loads `reported` with acquire order. The fault
-note's value is `step << 24 | value` for these services and the G2D. [os-device-fault.py](../../checks/os-device-fault.py)
-runs the helper on two threads, with the quiesce step's loads at every point among the owner's stores, and refuses
-mutants in which the step reads the phase, `reported` is stored before the fault fields, or either order is dropped.
+The quiesce step runs on the supervisor's core while the owner task closes, so it must decide from a single word. Two
+separate loads, such as the phase and a "close started" flag, can fall on either side of the close's stores, and the
+step would then report a fault while a close that will succeed is still running; that report is sticky and ends the run
+at 0x742. The shared device owner ([device-owner.h](../../apps/os/device-owner.h)) gives its services that word: the
+quiesce step reads the one result the owner stores when its close has ended (`os_owner_closed`). A service's fault note
+has the value `step << 24 | value`.
 
 A service whose hardware cannot be stopped by its vendor close (an interrupted SD write transaction, active DMA work,
 an unproved crypto-engine retirement) retains FAULT under step 4; the table above names those cases.

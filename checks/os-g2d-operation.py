@@ -23,7 +23,7 @@ Cases:
 - cache-refusal: the first cache maintenance refuses. The operation fails at step 59 (RUN_CACHE) with no launch write,
   and the service stays open, so the application's close can run (this check does not run the close).
 - timeout: the engine never sets task end. The operation fails at step 62 (RUN_TIMEOUT); outside a stop the owner
-  closes the faulted service at once (apps/os/device-fault.h os_device_contain), so it ends CLOSED with step 62 kept.
+  closes the faulted service at once, so it ends CLOSED with step 62 kept.
 - Close after a fault (docs/g2d-os.md#operations): the owner's own close of the FAULT service, in the operation's
   request, runs through the image's close with the CCU and PCK1 registers modeled; the application's close then finds
   the service CLOSED. The close must stop the engine (0x28 update off, the 0x08 AHB reset pulse) and read it idle
