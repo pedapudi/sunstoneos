@@ -1420,7 +1420,7 @@ throughput needs a Bluetooth test.
 **Files:** [drivers/uart/a733_uart.c](../../drivers/uart/a733_uart.c),
 `drivers/uart/a733_uart_platform.c` (removed),
 [drivers/spi/a733_spi.c](../../drivers/spi/a733_spi.c),
-[drivers/spi/a733_spi_platform.c](../../drivers/spi/a733_spi_platform.c).
+`drivers/spi/a733_spi_platform.c` (removed).
 
 **Current behavior.** Each received UART byte reads LSR and then RBR. Each read
 runs about four time samples and about eight task-context checks, which mask
@@ -1466,7 +1466,7 @@ and the task blocks on the notification with a one-tick fallback.
 ### Remove the duplicate SPI profile check
 
 **Finding:** `buses-pcie-12` (low).
-**Files:** [drivers/spi/a733_spi_platform.c](../../drivers/spi/a733_spi_platform.c),
+**Files:** `drivers/spi/a733_spi_platform.c` (removed),
 [drivers/spi/a733_spi.c](../../drivers/spi/a733_spi.c).
 
 **Current behavior.** While a transfer is active, each poll validates the clock,

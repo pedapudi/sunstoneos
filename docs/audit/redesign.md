@@ -1443,7 +1443,7 @@ a stale record sends bring-up work to the wrong place.
 | `cpu-startup-8` | Unreachable `.Lreturned` report; repeated SCTLR masks | Remove; use shared macros |
 | `usb-10` | Always-false generator expression on the USB2 host library | Delete line 96 term; keep line 164 |
 | `build-system-14` | TinyUSB treated as optional | Early `FATAL_ERROR` |
-| `buses-pcie-11` | Orphaned [drivers/spi/a733_spi_native.c](https://github.com/pedapudi/sunstoneos/blob/78642c9e18d6de593cd884103bc91b1b97e52f45/drivers/spi/a733_spi_native.c) | Delete with its header and check; repoint [docs/spi.md](../spi.md) to [docs/spi-platform.md](../spi-platform.md) |
+| `buses-pcie-11` | Orphaned [drivers/spi/a733_spi_native.c](https://github.com/pedapudi/sunstoneos/blob/78642c9e18d6de593cd884103bc91b1b97e52f45/drivers/spi/a733_spi_native.c) | Delete with its header and check; repoint [docs/spi.md](../spi.md) to `docs/spi-platform.md` |
 | `buses-pcie-13` | SPI uses the TCR `XCH` name for the GCR soft-reset bit; UART DMA uses raw offsets | Add `GCR_SRST` and named UART DMA registers checked against the manual |
 | `checks-harness-15` | Seven identical, unreferenced `checks/*-port.h` headers | Delete |
 | `host-tools-11` | Unreachable success exit in `run_session` | Section 14.1 |

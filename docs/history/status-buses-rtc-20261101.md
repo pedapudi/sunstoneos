@@ -81,7 +81,7 @@ receive. Evidence is in `spi-irq-20261020/root-integration.json` and
 remain unqualified. SPI4 activation refuses its unproven package mapping, and
 the manual supplies no SPI4 DMA request. Platform quad is refused without
 IO2/IO3 routes. No fitted SPI storage is
-established. See [SPI](../spi.md) and [platform](../spi-platform.md).
+established. See [SPI](../spi.md) and platform.
 
 ## RTC and watchdog
 

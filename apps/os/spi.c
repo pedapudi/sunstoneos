@@ -161,7 +161,7 @@ static int open_op(void *a)
     if(!os_owner_gic_disable(&p->gic)){note(p,F_GIC,0);(void)stop(p);return -1;}
     if(!os_owner_update(p->plan.reset,BGR_GATE|BGR_RESET,0)||!os_owner_update(p->plan.clock,CLOCK_MASK,p->plan.clock_word)){
         note(p,F_RESET,os_owner_rd(p->plan.reset));(void)stop(p);return -1;}
-    os_owner_sleep_us(1);
+    os_owner_sleep_us(10); /* the hold of the pinned CCU reset code (ccu_reset.c), as for the UARTs */
     if(!os_owner_update(p->plan.reset,BGR_RESET,BGR_RESET)||!os_owner_update(p->plan.reset,BGR_GATE,BGR_GATE)){
         note(p,F_RESET,os_owner_rd(p->plan.reset));(void)stop(p);return -1;}
     if(!bring_up(p,&format)){note(p,F_BEGIN,p->spi.state);(void)stop(p);return -1;}

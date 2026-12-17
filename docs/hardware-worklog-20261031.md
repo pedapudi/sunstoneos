@@ -1111,7 +1111,7 @@ to the stated scope:
   Actual-function sanitizer/source evidence is under
   `provider-clock-reference-20261020/root-integration.json` and
   `audio-pwm-hdmi-clock-20261020/root-integration.json`; SPI's separate fourteen
-  parent cases are recorded in [its platform record](spi-platform.md).
+  parent cases are recorded in its platform record.
   These checks model dependency observations and qualify no native application,
   measured frequency or physical operation. Earlier frozen image scopes remain intact.
 - Exposed I2C: **not implemented** for header TWI0–3 or S_TWI2. Internal
@@ -1167,7 +1167,7 @@ to the stated scope:
 - SPI: **implemented** bounded [native master transfers](spi.md) for SPI0–4
   and the always-on controller. Host checks cover wire modes, FIFO completion,
   chip-select timing and retained failures; native compilation passes. The
-  [native platform binding](spi-platform.md) composes real clock/pin leases,
+  native platform binding composes real clock/pin leases,
   reset/GIC handling, inactive chip-select preparation and bounded restoration.
   Focused host checks and native compilation pass. SPI4 route activation refuses
   its unproven package signal mapping. The driver also implements dual and quad

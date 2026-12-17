@@ -76,7 +76,7 @@ Fan and LED PWM and GPADC0-3 divider observations are implemented in the drivers
 
 **Board-qualified scope:** None.
 
-SPI0-4 and S_SPI master FIFO paths and selected DMA are implemented in the driver; no OS service owns SPI, and the standalone SPI3 command-response image was deleted on 2026-12-13. The controllers have no internal loopback (manual 18.8.8: no MOSI-to-MISO bit; the FIFO test bits do not exercise the shifter), so a transfer cannot be qualified without wiring MOSI to MISO or attaching a peer. Peer wiring, IRQ, DMA and cache behavior, and recovery are unqualified. SPI4 activation refuses its unproven package mapping, and the manual supplies no SPI4 DMA request. See [SPI](../spi.md) and [platform](../spi-platform.md).
+SPI0-4 and S_SPI master FIFO paths and selected DMA are implemented in the driver; the OS service apps/os/spi.c serves SPI0 to SPI4, and the standalone SPI3 command-response image was deleted on 2026-12-13. The controllers have no internal loopback (manual 18.8.8: no MOSI-to-MISO bit; the FIFO test bits do not exercise the shifter), so a transfer cannot be qualified without wiring MOSI to MISO or attaching a peer. Peer wiring, IRQ, DMA and cache behavior, and recovery are unqualified. SPI4 activation refuses its unproven package mapping, and the manual supplies no SPI4 DMA request. See [SPI](../spi.md) and [platform](../spi.md).
 
 ## RTC and watchdog
 

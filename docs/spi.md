@@ -47,14 +47,16 @@ approximately 24193.548 Hz. A maximum of 24000 Hz is refused because the next
 available divisor would produce 23437.5 Hz, below the documented operating range.
 Old normal sampling is used throughout this range.
 
-The [platform binding](spi-platform.md) supplies the core's admission callback.
-Under the common register mutex, that callback compares every requested format
-field and the clock plan with the platform configuration, then reads the actual
-oscillator, reference, clock, reset and GIC state. The interrupt must be masked
-and inactive. The platform also owns the pins and clock lease, and its native
-adapter checks the FreeRTOS owner task and register-mutex ownership on every
-access. A privileged boot handoff must establish recovery, electrical safety and
-exclusion of remote users.
+The [SPI service](../apps/os/spi.c) owns the ports SPI0 to SPI4 in the OS
+([interface](../include/sunstone_spi.h)). It checks the oscillator and the
+reference, leases the controller's clock and pins, holds reset for 10
+microseconds with the gate closed, and selects the pins only after the
+controller drives its idle levels.
+
+The published manual and the board schematic show no package pins for SPI4.
+Linux gives it PI2 to PI7 and PI9, mux 4. S_SPI, which no service owns, has two
+routes: PL4 to PL7 with mux 4 and PM0 to PM3 with mux 3 (chip select, clock,
+MOSI, MISO in this order).
 
 The caller programs the clock under the common register mutex before beginning.
 The driver soft-resets only an exclusively owned, disabled, idle controller.
@@ -100,9 +102,8 @@ Full-duplex transfers stay single-lane. Byte counts and FIFO handling are the
 same for every lane count. The automatic dummy-burst counter is unused; callers
 include dummy bytes in the prefix or the multi-lane TX bytes.
 
-Quad transfers need IO2 (WP) and IO3 (HOLD) pins. No admitted platform route
-leases those pins, so the [platform binding](spi-platform.md) refuses `lanes`
-4. Dual transfers reuse MOSI and MISO as the two data lines.
+Quad transfers need IO2 (WP) and IO3 (HOLD) pins, and no route of the service
+leases those. Dual transfers reuse MOSI and MISO as the two data lines.
 
 A DMA transfer names no CPU buffer. The caller starts one DMA0 channel per
 direction, using the controller's request line, 1-byte width and single-beat
@@ -156,8 +157,7 @@ Evidence is stored under `~/.cache/sunstoneos/evidence/spi-20261016/`:
   device tree and the corrected AArch64 core object. The main CCU base is
   `0x02002000`.
 
-Dual, quad and DMA cases run in the same host model and in the
-[platform composition](spi-platform.md). The model checks the BCC value at
+Dual, quad and DMA cases run in the same host model. The model checks the BCC value at
 each transfer start, dual command-response, quad read and quad write data,
 refused lane combinations, DMA transfers of every kind with the FIFO request
 words before and after, a delayed RX channel, handshake mismatch, abandonment
@@ -166,8 +166,7 @@ byte after the hold interval, a detected error that leaves the requests
 enabled, and close with an enabled request.
 
 The `native-correction` and `ccu-base-correction` directories also archive a
-standalone native binding that no image linked. That binding has been removed;
-the [platform binding](spi-platform.md) and its evidence replace it.
+standalone native binding that no image linked. That binding has been removed.
 
 ## Remaining required support
 

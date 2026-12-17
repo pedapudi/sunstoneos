@@ -75,7 +75,7 @@ at the Linux revision above, SHA-256
 | `spi/a733_spi.c`, `a733_spi_begin`, `a733_spi_poll` RESETTING | `GCR.SRST`, bit31; manual 18.9.8.1, p1405 | Requests reset once; waits for self-clear before TCR/FCR initialization. Correct. |
 | `spi/a733_spi.c`, `a733_spi_poll` FIFO_RESET | `FCR.TF_RST/RF_RST`, bits31/15; manual 18.9.8.5, p1413 | Waits for both reset bits to clear, then checks idle/FIFO/buffer counts before enabling. Correct. |
 | `spi/a733_spi.c`, `a733_spi_poll` ACTIVE/HOLD | `TCR.XCH`, `ISR.TC`, FIFO and buffer counts; manual 18.9.8.2/.4/.6/.27, pp1406,1411,1414,1432 | Requires TC, XCH clear and empty FIFOs/buffers. DMA request gating and another idle check precede completion. Setup/hold delays use elapsed time. Correct. |
-| `spi/a733_spi_platform.c`, register stages | CCU SPI gate/reset | Holds reset for 10µs on entry and shutdown. GIC mask propagation is checked separately. Immediate CCU readback validates configuration; SPI self-reset is awaited by the core. |
+| `apps/os/spi.c`, `open_op` and `stop` | CCU SPI gate/reset | Holds reset for 10µs with the gate closed at open. Each CCU write is read back; SPI self-reset is awaited by the core. |
 | `uart/a733_uart.c`, `a733_uart_begin`, `a733_uart_poll` CONFIGURING | `HALT.CHANGE_UPDATE`, bit2; manual 18.10.6.4, p1441, 18.10.9.18, pp1466–1467 | Requests update once and waits for self-clear before clearing DLAB and enabling operation. Correct. |
 | `uart/a733_uart.c`, `a733_uart_poll` CONFIGURING | `FCR.XFIFOR/RFIFOR`, bits2/1; manual 18.10.9.7, p1452 | FCR is write-only; reading its address returns IIR. Source writes the reset command and then configuration. A reset-bit readback wait would be invalid. The current code follows that distinction. |
 | `uart/a733_uart.c`, DRAINING, `a733_uart_dma_release` | `LSR.TEMT`, `USR.BUSY/RFNE/TFE`; manual 18.10.6.5 and 18.10.9 status descriptions | Requires the serializer empty, RX empty, busy clear and TX FIFO empty before publishing drain/release. Correct; software FIFO submission is not completion. |
@@ -122,7 +122,7 @@ memory attributes; these drivers do not independently admit that mapping.
 | PWM reset/gate, control→PERIOD_RDY→PPR, enable/start | `pwm/a733_pwm_native.c`: DSB both; its baseline BGR read is plain after earlier completed stores | Manual 18.7.8.25: readiness/start predicates remain separate. Pinned U-Boot `drivers/pwm/sunxi_pwm.c` supplies no fixed inter-write hold for this sequence. |
 | RTC oscillator, calendar, alarm and boot bus/GIC route | `apps/rtc/{initialize,native,runtime,service-port,snapshot}.c`: reads DSB both, writes DSB after; snapshot route64 also DSB after | Manual 9.1.7 and cached `rtc-native/rtc-sunxi.c:319–337`: post-busy 2ms guard uses 2001µs. GIC propagation is separately checked. |
 | Returning RTC source/alarm operations | `apps/rtc-source-returning/main.c` and `apps/rtc-alarm-returning/main.c`: DSB after reads/writes | Same RTC predicates and holds. `apps/rtc-returning/main.c` is read-only and refuses its write callback; it adds no pending store. |
-| SPI local reset, GCR/FCR reset→poll, setup→XCH and completion→hold | `spi/a733_spi_platform_native.c`: byte/word DSB both | Manual 18.9 and cached `spi/ng/spi-sunxi.c:347–378/543–555`: reset self-clear. Vendor 5µs poll spacing is cadence. Its 100µs ready-GPIO holds at 1032/1065 are slave-only; the native path is master. Caller setup/hold minima use post-access origins. |
+| SPI local reset, GCR/FCR reset→poll, setup→XCH and completion→hold | `apps/os/spi.c`, through the shared owner's accesses | Manual 18.9 and cached `spi/ng/spi-sunxi.c:347–378/543–555`: reset self-clear. Vendor 5µs poll spacing is cadence. Its 100µs ready-GPIO holds at 1032/1065 are slave-only; the native path is master. Caller setup/hold minima use post-access origins. |
 | UART local reset, HALT/LCR/divisor→UPDATE→poll, FCR command/config and drain | `uart/a733_uart_platform_native.c` (removed): DSB both, including each divisor/update write | Manual 18.10.6.4 and cached `uart/sunxi-uart-ng-core.c:sunxi_uart_force_lcr` preserve update ordering with no fixed configuration hold. The vendor 1µs console polling pauses at 721/738 are cadence. Local reset holds 10µs. |
 | Watchdog policy→MODE enable→RESTART, disable→restoration and feed→return | `watchdog/a733_watchdog.c` uses DSB both | Manual 8.3.6.4–.7 and cached `board-kernel/sunxi_wdt.c:sunxi_wdt_set_timeout/start/ping`. Architectural completion precedes the next operation. RESTART has no acknowledgment field; the vendor's reset loop `mdelay(5)` follows restart and is not an inter-write hold. |
 | ROM redirect ENTRY→FLAG publication and FLAG invalidation→ENTRY restoration | `watchdog/a733_rom_return.c` uses DSB both | [Captured ROM/boot0 inventory](vendor-firmware/boot-rom-and-boot0.md) records entry/flag dispatch. Readbacks check stored values; DSB supplies architectural completion between publication steps. No documented fixed hold exists. |
@@ -178,8 +178,8 @@ become a native minimum. No selected nonzero value is established here.
 The following adapters forward accesses to the sequencers listed above. They
 introduce no additional hardware command: `adc/a733_adc_native.c`,
 `audio/a733_audio_leases.c`, `audio/a733_i2s_platform_native.c`,
-`net/a733_radio_platform_native.c`, `pinctrl/a733_pins_native.c`,
-`pwm/a733_pwm_native.c` and `spi/a733_spi_platform_native.c`.
+`net/a733_radio_platform_native.c`, `pinctrl/a733_pins_native.c`
+and `pwm/a733_pwm_native.c`.
 
 `pinctrl/a733_pins.c` writes GPIO mux, drive, pull and output latches. Its R/W
 fields and write-one SET/CLR operations have no apply/busy handshake in the
