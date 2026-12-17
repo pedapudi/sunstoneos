@@ -1,5 +1,4 @@
 #include "a733_uart.h"
-#include "a733_uart_platform_native.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,12 +41,6 @@ int main(void)
  assert(a733_uart_tx_irq(&u,1,100)==-1&&a733_uart_dma_prepare(&u,100)==-1&&writes==before&&!regs[4/4]);
  assert(a733_uart_drain(&u,100)==A733_UART_DRAINING);
  u.state=A733_UART_READY;u.dma_released=0;
- assert(a733_uart_platform_native_address(2,0x02502088,1));
- assert(a733_uart_platform_native_address(2,0x0250208c,0));
- assert(a733_uart_platform_native_address(1,0x02501088,1)&&a733_uart_platform_native_address(8,0x0708108c,1));
- /* The RS-485 control register exists only on RTS-capable UART1..6. */
- assert(a733_uart_platform_native_address(1,0x025010c0,1)&&!a733_uart_platform_native_address(0,0x025000c0,1));
- assert(!a733_uart_platform_native_address(7,0x070800c0,0)&&!a733_uart_platform_native_address(1,0x025010b0,0));
  bad_write=1;assert(a733_uart_dma_prepare(&u,100)==A733_UART_FAULT&&u.dma_owned);
  puts("PASS DMA lease on UART1, UART2 and S_UART1; exclusion; terminal release; request-disable, true TEMT, RX-empty, idle and uncertainty retention");
 }

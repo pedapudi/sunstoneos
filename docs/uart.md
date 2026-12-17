@@ -5,8 +5,6 @@ transmit, automatic RTS/CTS flow control, line-error reporting, interrupt
 service, a finite DMA lease on every port, and IrDA SIR, RS-485 9-bit and
 internal loopback line modes. Host checks and an AArch64 compile pass. Physical serial operation,
 Bluetooth HCI transport and platform resource binding remain unqualified on hardware.
-The [platform binding](uart-platform.md) implements real clock/pin ownership,
-local gate/reset control and a native adapter for polling or deferred IRQ service.
 The OS serial service (`apps/os/serial.c`, [serial class](designs/serial-class.md))
 owns UART2 to UART6 and S_UART0 to S_UART1 with interrupt-driven transfers.
 Physical UART DMA remains unqualified. DMA release is terminal for the
@@ -239,11 +237,7 @@ both directions, the return to UART mode, loopback, IrDA at 115200 baud, every
 refusal and a busy line, and readback faults. The DMA lease model runs on UART1,
 UART2 and S_UART1. The controller compiles as freestanding AArch64 C. The
 linked native write policy, including the ninth-bit rule that follows the last
-modem control and line control writes, has no retained image check. The
-[platform composition check](uart-platform.md#validation-composes-the-real-software-components)
-runs the line modes and the DMA lease on UART1 and S_UART0 through the
-binding's register filter.
-
+modem control and line control writes, has no retained image check. 
 Evidence and exact inputs are under
 `~/.cache/sunstoneos/evidence/uart-20261016/`. Physical qualification requires
 independent recovery, authenticated platform admission, a reference serial peer,

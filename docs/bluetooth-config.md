@@ -13,7 +13,7 @@ ADID data, patches and their configuration. Its start confirmation reports the
 published firmware response. It does not prove that the Bluetooth controller
 is ready for HCI commands.
 
-The [UART platform binding](uart-platform.md) reserves UART1, PG6–PG9, clocks
+The Bluetooth service (`apps/os/bluetooth.c`) reserves UART1, PG6–PG9, clocks
 and pins, and keeps its GIC source masked. H4 additionally requires a live
 binding for completed firmware bootstrap, H4 mode at 1,500,000 baud, hardware
 flow control and unchanged firmware/UART generations. The platform must provide

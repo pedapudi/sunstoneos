@@ -14,7 +14,7 @@ initialization and before any command or interrupt unmask. The Bluetooth
 application selects this path when its authenticated UART configuration has
 `deferred_irq=1`. The native OS binding additionally requires
 `SUNSTONE_A733_OS_HEADSET_IRQ=1`. Polling configurations retain their existing
-behavior. The [UART platform](../uart-platform.md) supplies ownership, mask
+behavior. The Bluetooth service (`apps/os/bluetooth.c`) supplies ownership, mask
 propagation and handler synchronization.
 
 ## The native owner masks and synchronizes before UART service
@@ -32,7 +32,7 @@ service ([service placement](service-placement.md)); it does not create another
 owner task.
 
 The task masks the source for software requests too. Before device service it
-calls `a733_uart_platform_irq_sync` to prove disable propagation and handler
+proves disable propagation (`gic_masked` in `apps/os/bluetooth.c`) and handler
 completion. Pending synchronization and rearm use precise retry deadlines
 spaced by one eighth of the admitted post-interrupt receive budget. Their fixed
 operation deadline cannot move later on successive attempts. A successful

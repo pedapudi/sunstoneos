@@ -61,7 +61,7 @@ the platform lock reads the clock twice more.
 calls `output`, `before` twice and `raw_read`. `output` compares the
 destination with every firmware and resource buffer and translates it with
 `AT`. Each `before` calls `now`, which calls `output` again.
-[drivers/uart/a733_uart_platform_native.c](../drivers/uart/a733_uart_platform_native.c)
+`drivers/uart/a733_uart_platform_native.c` (removed after this analysis)
 `access_allowed` checks the task context and the register-mutex holder per
 access.
 

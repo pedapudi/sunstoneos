@@ -145,7 +145,7 @@ before session expiry.
 
 The UART polling profile observes H4 every 1 ms using absolute compares. A
 notification ends the wait early without moving the next cadence boundary.
-See [UART platform ownership](../uart-platform.md) and [the H4 service budget](../uart.md).
+See [the H4 service budget](../uart.md).
 
 The OS headset build requires a UART1 profile with deferred delivery and an
 admitted interrupt route. The ISR masks the SPI and wakes the Bluetooth owner.

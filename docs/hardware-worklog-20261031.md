@@ -1122,7 +1122,7 @@ to the stated scope:
   always-on UARTs, with format planning, flow control where supported, interrupts,
   error reporting and transmit drain. Host checks, source comparisons and native compilation
   pass. Unread byte errors are preserved when receive capacity is exhausted.
-  The [native platform binding](uart-platform.md) now composes actual clock
+  The native platform binding (`uart-platform.md`, removed from the tree in December 2026; the OS serial service replaced it) now composes actual clock
   and pin leases, reset sequencing, GIC masking and one FreeRTOS owner task.
   Host checks and single-core/SMP native compilation pass. Twelve explicit
   routes cover all nine controllers. The [native Bluetooth application](history/bluetooth-native-20261213.md)

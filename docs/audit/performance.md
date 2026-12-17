@@ -1383,7 +1383,7 @@ initial value.
 
 **Finding:** `buses-pcie-2` (medium).
 **Files:** [drivers/uart/a733_uart.c](../../drivers/uart/a733_uart.c),
-[drivers/uart/a733_uart_platform_native.c](../../drivers/uart/a733_uart_platform_native.c),
+`drivers/uart/a733_uart_platform_native.c` (removed),
 [include/bt_h4.h](../../include/bt_h4.h).
 
 **Current behavior.** Every FIFO control value the driver writes (1, 7 and 9)
@@ -1418,7 +1418,7 @@ throughput needs a Bluetooth test.
 
 **Finding:** `buses-pcie-3` (medium).
 **Files:** [drivers/uart/a733_uart.c](../../drivers/uart/a733_uart.c),
-[drivers/uart/a733_uart_platform.c](../../drivers/uart/a733_uart_platform.c),
+`drivers/uart/a733_uart_platform.c` (removed),
 [drivers/spi/a733_spi.c](../../drivers/spi/a733_spi.c),
 [drivers/spi/a733_spi_platform.c](../../drivers/spi/a733_spi_platform.c).
 

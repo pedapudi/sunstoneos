@@ -117,7 +117,7 @@ first board step: CPU-B to 1404 MHz at 800 mV with the A76 cores off.
 | NSI | 600 (`0xc3000000`, PERI0_600M) after boot0; 24 in a lifetime without boot0 (port 3-1 bb9-read) | 600 (dtsi:1481) | 700 (UM 4.1.4.3, from PLL_DE 3X at 696) | None against the vendor |
 | AHB | 200 (`0x03000002`, PERI0_600M ÷ 3), on both boards | 200 | 200 (UM 4.1.4.3) | None |
 | APB0, APB1 | Inherited from boot0; unread. Drivers accept SYS24M or PERI0_600M ÷ M (`drivers/i2c/a733_twi_native.c:154-157`) | boot0's value; the kernel sets none | 100 each (UM 4.1.4.3) | Unknown until the dump |
-| APB_UART | 24, checked (`drivers/uart/a733_uart_platform.c:35-39`) | boot0's value | 160 (UM 4.1.4.3) | Limits UARTs to 1.5 Mbaud (DS:1704-1707) |
+| APB_UART | 24, checked (`parent_valid` in `apps/os/serial.c`) | boot0's value | 160 (UM 4.1.4.3) | Limits UARTs to 1.5 Mbaud (DS:1704-1707) |
 | GIC | 100 (`0x84000003`, PERI0_400M ÷ 4), read on both boards | Same | Not stated | None |
 
 ### Storage
