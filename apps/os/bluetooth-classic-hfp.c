@@ -21,13 +21,13 @@ static struct hfp_worker {
     /* closing: the owner stops (final); ending: this connection ends and the
      * worker stays for the peer's next connection. */
     uint64_t deadline, stream, progress, closing, ending, next_silence;
-    unsigned pacing;   /* the last pass reached silence(): only then is next_silence a time that a pass serves */
     /* voice: the state last reported; local_voice: the application's state
      * for a Hands-Free unit without voice recognition, whose audio the
      * application opens and closes itself (HFP section 4.11). */
     unsigned connected, retired, features, voice, local_voice, announced, fallback;
     /* The audio the headset refused or ended was followed by the end of its recognition: the next one opens it again. */
     unsigned rearmed;
+    unsigned broken; /* the gateway failed on this link: the link ends, the controller stays */
     /* Audio the application's full event queue could not take, as packets
      * (CVSD) or frames (mSBC); the next PCM event is then a loss marker. */
     unsigned dropped;
@@ -214,23 +214,16 @@ static int release_sent(void)
     return 0;
 }
 
-/* A slot for the next silence packet. With none, the controller's completion
- * event frees one and wakes the service; the cadence is not a deadline then. */
-static int silence_room(void)
-{
-    for (unsigned i = 0; i < BT_SCO_PACKETS; ++i)
-        if (hfp->sco.tx[i].state == BT_SCO_FREE ||
-            (hfp->sco.tx[i].state >= BT_SCO_RETIRED && hfp->sco.tx[i].state <= BT_SCO_NOT_SENT))
-            return 1;
-    return 0;
-}
-
 static int silence(const struct bt_sco_link *link)
 {
     struct bt_sco *sco = &hfp->sco;
     if (release_sent() < 0) return -1;
     const uint64_t now = sco->acl->hci->transport.now;
-    if (link->phase != BT_SCO_OPEN || hfp->closing || hfp->ending || now < hfp->next_silence || !sco->mtu) return 0;
+    if (link->phase != BT_SCO_OPEN || hfp->closing || hfp->ending || !sco->mtu) return 0;
+    if (now < hfp->next_silence) {
+        bt_h4_wait(&sco->acl->hci->transport, hfp->next_silence);
+        return 0;
+    }
     const unsigned wide = link->codec == 2;
     if (wide && !hfp->silence_offset) bt_msbc_silence(hfp->msbc, hfp->silence);
     else if (!wide) for (unsigned i = 0; i < sizeof(hfp->silence); ++i) hfp->silence[i] = 0;
@@ -320,7 +313,8 @@ static int link_ended(uint64_t generation)
 /* The headset did not answer in time, or broke the protocol: its channel or the gateway on it serves no more. */
 int os_classic_hfp_broken(const struct bt_rfcomm *serial)
 {
-    return hfp && (serial->phase == BT_RFCOMM_FAULT || hfp->ag.phase == BT_HFP_AG_FAULT ||
+    return hfp && (hfp->broken || serial->phase == BT_RFCOMM_FAULT || hfp->ag.phase == BT_HFP_AG_FAULT ||
+                   (serial->l2cap && bt_l2cap_link_broken(serial->l2cap, serial->link)) ||
                    (hfp->stream && stream() && bt_sco_overdue(&hfp->sco, stream())));
 }
 
@@ -407,7 +401,6 @@ static int pump(struct bt_rfcomm *serial)
                             2 * hfp->sco.binding.response_timeout_us) != 1 ? -1 : 0;
     }
     if (link->phase != BT_SCO_OPEN) return receive() < 0 ? -1 : 0;
-    hfp->pacing = 1;
     if (silence(link) < 0 || receive() < 0) return -1;
     return 1;
 }
@@ -417,43 +410,21 @@ static int pump(struct bt_rfcomm *serial)
  * connection's opening deadline must not end a ready service. */
 int os_classic_hfp_pump(struct bt_rfcomm *serial)
 {
-    if (hfp) hfp->pacing = 0;
     if (os_classic_hfp_broken(serial)) return receive() < 0 ? -1 : 0; /* its audio still closes */
     const int r = pump(serial);
-    if (r < 0 && os_classic_hfp_broken(serial)) return 0;
+    if (r < 0 && hfp && !hfp->sco.error) {
+        hfp->broken = 1;
+        return 0;
+    }
     return r < 0 ? -1 : hfp && hfp->connected ? 1 : r;
 }
 
-int os_classic_hfp_close(struct bt_rfcomm *serial, uint64_t deadline)
+static int drain_audio(void)
 {
-    if (!hfp) return 1;
-    if (!hfp->retired) {
-        if (!hfp->closing) {
-            if (bt_sco_stop(&hfp->sco, deadline) != 1) return -1;
-            hfp->closing = deadline;
-            ++hfp->progress;
-        }
-        /* The pool is quiescent only once every result and received packet
-         * is released; the pump no longer sends silence that would. */
-        if (release_sent() < 0) return -1;
-        while (bt_sco_receive(&hfp->sco))
-            if (receive() < 0) return -1;
-        const int drained = bt_sco_quiescent(&hfp->sco);
-        if (drained != 1) return drained;
-        hfp->retired = 1;
-    }
-    if (!serial || serial->phase == BT_RFCOMM_OFF || os_classic_hfp_broken(serial)) return 1;
-    struct bt_hfp_ag *ag = &hfp->ag;
-    if (ag->phase == BT_HFP_AG_CLOSED && bt_hfp_ag_release(ag) != 1) return -1;
-    if (ag->phase != BT_HFP_AG_OFF && ag->phase != BT_HFP_AG_CLOSING) {
-        if (bt_hfp_ag_close(ag, deadline) != 1) return -1;
-        return 0;
-    }
-    if (serial->phase == BT_RFCOMM_CLOSED)
-        return ag->phase == BT_HFP_AG_OFF ? bt_rfcomm_release(serial) : 0;
-    if (serial->phase != BT_RFCOMM_CLOSING && bt_rfcomm_close(serial, deadline) != 1)
-        return -1;
-    return 0;
+    if (release_sent() < 0) return -1;
+    while (bt_sco_receive(&hfp->sco))
+        if (receive() < 0) return -1;
+    return 1;
 }
 
 static int end_serial(struct bt_rfcomm *serial, uint64_t deadline)
@@ -476,6 +447,11 @@ static int end_serial(struct bt_rfcomm *serial, uint64_t deadline)
         if (ag->phase == BT_HFP_AG_FAULT && bt_hfp_ag_release(ag) != 1) return -1;
         return bt_rfcomm_release(serial);
     }
+    if (link_ended(serial->link)) {
+        if (bt_rfcomm_pump(serial) < 0) return -1;
+        if (serial->phase == BT_RFCOMM_CLOSED) ++hfp->progress;
+        return 0;
+    }
     if (serial->phase != BT_RFCOMM_CLOSING && serial->phase != BT_RFCOMM_FAULT && bt_rfcomm_close(serial, deadline) != 1)
         return -1;
     if (bt_rfcomm_pump(serial) < 0) return -1;
@@ -483,17 +459,43 @@ static int end_serial(struct bt_rfcomm *serial, uint64_t deadline)
     return 0;
 }
 
+static int close_serial(struct bt_rfcomm *serial, uint64_t deadline)
+{
+    if (!serial || serial->phase == BT_RFCOMM_OFF) return 1;
+    if (link_ended(serial->link)) return end_serial(serial, deadline);
+    /* A broken channel cannot be closed by its own protocol. The owner ends its link next, which closes every channel on
+     * it, and calls here again to release it. */
+    const int r = os_classic_hfp_broken(serial) ? 1 : end_serial(serial, deadline);
+    return r < 0 && os_classic_hfp_broken(serial) ? 1 : r;
+}
+
+int os_classic_hfp_close(struct bt_rfcomm *serial, uint64_t deadline)
+{
+    if (!hfp) return 1;
+    if (!hfp->retired) {
+        if (!hfp->closing) {
+            if (bt_sco_stop(&hfp->sco, deadline) != 1) return -1;
+            hfp->closing = deadline;
+            ++hfp->progress;
+        }
+        /* The pool is quiescent only once every result and received packet
+         * is released; the pump no longer sends silence that would. */
+        if (drain_audio() < 0) return -1;
+        const int drained = bt_sco_quiescent(&hfp->sco);
+        if (drained != 1) return drained;
+        hfp->retired = 1;
+    }
+    return close_serial(serial, deadline);
+}
+
 int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
 {
     if (!hfp) return 1;
-    hfp->pacing = 0;
     if (!hfp->ending) {
         hfp->ending = 1;
         ++hfp->progress;
     }
-    if (release_sent() < 0) return -1;
-    while (bt_sco_receive(&hfp->sco))
-        if (receive() < 0) return -1;
+    if (drain_audio() < 0) return -1;
     const struct bt_sco_link *link = hfp->stream ? stream() : NULL;
     if (hfp->stream && !link) return -1;
     if (link && link->phase == BT_SCO_OPEN) {
@@ -506,26 +508,19 @@ int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
     /* A setup or disconnect in flight takes its events first. */
     if (link && link->phase != BT_SCO_CLOSED && !bt_sco_overdue(&hfp->sco, link))
         return link->phase == BT_SCO_RETAINED ? -1 : 0;
-    if (!serial || serial->phase == BT_RFCOMM_OFF) return 1;
-    if (link_ended(serial->link)) return end_serial(serial, deadline);
-    /* A broken channel cannot be closed by its own protocol. The owner ends its link next, which closes every channel on
-     * it, and calls here again to release it. */
-    const int r = os_classic_hfp_broken(serial) ? 1 : end_serial(serial, deadline);
-    return r < 0 && os_classic_hfp_broken(serial) ? 1 : r;
+    return close_serial(serial, deadline);
 }
 
 int os_classic_hfp_recover(void)
 {
     if (!hfp) return 1;
-    if (release_sent() < 0) return -1;
-    while (bt_sco_receive(&hfp->sco))
-        if (receive() < 0) return -1;
+    if (drain_audio() < 0) return -1;
     if (hfp->stream) {
         const int retired = bt_sco_retire(&hfp->sco, hfp->stream);
         if (retired != 1) return retired;
     }
     hfp->stream = hfp->ending = hfp->next_silence = 0;
-    hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->rearmed = hfp->dropped = 0;
+    hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->rearmed = hfp->broken = hfp->dropped = 0;
     hfp->offset = hfp->decoded = hfp->silence_offset = 0;
     atomic_store_explicit(&hfp->voice_request, 0, memory_order_release);
     ++hfp->progress;
@@ -540,24 +535,4 @@ uint64_t os_classic_hfp_progress(void)
     return hfp->progress ^ (uint64_t)ag->phase << 8 ^ (uint64_t)ag->stage << 12 ^
         (uint64_t)sco->links[0].phase << 16 ^ ag->transmit << 21 ^ sco->next_packet << 32 ^
         (uint64_t)ag->response_length << 48; /* a queued response leaves in the next pass */
-}
-
-uint64_t os_classic_hfp_deadline(uint64_t until)
-{
-    if (!hfp) return until;
-    const struct bt_hfp_ag *ag = &hfp->ag;
-    const struct bt_sco_link *sco = hfp->stream && stream() ? stream() : &hfp->sco.links[0];
-    const uint64_t deadlines[] = {
-        ag->phase == BT_HFP_AG_INITIALIZING ? ag->setup_deadline : 0,
-        ag->phase == BT_HFP_AG_READY || ag->phase == BT_HFP_AG_INITIALIZING ? ag->line_deadline : 0,
-        ag->response_length && !ag->response_accepted && ag->phase != BT_HFP_AG_CLOSING ?
-            ag->response_deadline : 0,
-        ag->phase == BT_HFP_AG_READY ? ag->codec_deadline : 0,
-        sco->phase != BT_SCO_OPEN && sco->phase != BT_SCO_CLOSED && !bt_sco_overdue(&hfp->sco, sco) ? sco->deadline : 0,
-        hfp->sco.refuse ? hfp->sco.refuse_deadline : 0,
-        hfp->pacing && sco->phase == BT_SCO_OPEN && !hfp->closing && silence_room() ? hfp->next_silence + 1 : 0,
-    };
-    for (unsigned i = 0; i < sizeof(deadlines) / sizeof(*deadlines); ++i)
-        if (deadlines[i] && deadlines[i] < until) until = deadlines[i];
-    return until;
 }

@@ -267,6 +267,11 @@ static void data_and_close(void)
     assert(bt_l2cap_release_receive(&s.q,received->serial)==1);
     assert(bt_l2cap_close(&s.q,identity,UINT64_MAX)==1);
     assert(s.q.channels[0].deadline==UINT64_MAX);out=output(&s);
+    /* A running timer wakes the owner and a stopped one does not. */
+    uint64_t *const wake=&s.q.acl->hci->transport.wake;
+    *wake=0;poll(&s);assert(s.q.channels[0].timer==BT_L2CAP_RTX && *wake==s.q.channels[0].timer_deadline);
+    s.q.channels[0].timer=BT_L2CAP_TIMER_NONE;
+    *wake=0;poll(&s);assert(*wake==s.q.channels[0].deadline);
     const struct l2cap_cmd_hdr *disc=command_out(&s,out,L2CAP_DISCONN_REQ);
     struct l2cap_disconn_req pair={0x60,cid};assert(!memcmp((const uint8_t *)disc+4,&pair,4));
     signal_in(&s,L2CAP_DISCONN_RSP,disc->ident,&pair,4);poll(&s);

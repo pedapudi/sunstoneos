@@ -245,8 +245,21 @@ static void refusals_and_partial(void)
     const uint8_t duplicate[]={0,0,0,1,2,3,4,5,6,2,6,2,30,0,30,0,2};
     event(&f.g.rf.d.lower.f,0x2c,duplicate,sizeof(duplicate));
     assert(audio_poll(&f)==-1 && f.q.error==BT_SCO_IDENTITY && f.q.fault_site==BT_SCO_SITE_COMPLETE);
+    /* Peer-wait feature timeout marks the link overdue without faulting the controller;
+     * an unanswered controller Command Status still faults the controller. */
     audio_start(&f,0,0);command(&f,0x041b);status(&f,0x041b,0);f.g.rf.d.lower.f.now=f.q.links[0].deadline;
+    assert(audio_poll(&f)==1 && bt_sco_overdue(&f.q,&f.q.links[0]) && !f.q.error);
+    audio_start(&f,0,0);command(&f,0x041b);f.g.rf.d.lower.f.now=f.q.links[0].deadline;
     assert(audio_poll(&f)==-1 && f.q.links[0].phase==BT_SCO_RETAINED);
+    /* Late NOCP, SCO RX and Synchronous Connection Changed after Disconnection Complete beat Disconnect Status (l->lost). */
+    opened(&f);transmit(&f);assert(bt_sco_close(&f.q,1,100000)==1);held_disconnect(&f);
+    event(&f.g.rf.d.lower.f,5,disconnect,4);assert(audio_poll(&f)==1 && f.q.links[0].lost);
+    const uint8_t late_nocp[]={1,0,0,1,0};event(&f.g.rf.d.lower.f,0x13,late_nocp,sizeof(late_nocp));
+    assert(audio_poll(&f)==1 && !f.q.error);
+    uint8_t late_rx=7;sco_input(&f,0,0,&late_rx,1);assert(audio_poll(&f)==1 && !f.q.error && !bt_sco_receive(&f.q));
+    const uint8_t late_chg[]={0,0,0,6,2,30,0,30,0};event(&f.g.rf.d.lower.f,0x2d,late_chg,sizeof(late_chg));
+    assert(audio_poll(&f)==1 && !f.q.error);
+    status(&f,0x0406,2);assert(f.q.links[0].phase==BT_SCO_CLOSED && !f.q.error);
 }
 static unsigned owned_events(const struct fixture *h)
 {unsigned n=0;for(unsigned i=0;i<h->hci.transport.count;++i)n+=h->hci.transport.records[i].owner==BT_H4_OWNED;return n;}
@@ -415,6 +428,25 @@ static void slow_answer(void)
     struct simulation *s=&f.g.rf.d.lower;const uint8_t ended[]={0,0x23,0,0x16};
     event(&s->f,5,ended,4);for(unsigned i=0;i<3&&f.q.links[0].phase!=BT_SCO_CLOSED;++i)assert(audio_poll(&f)==1);
     assert(s->a.links[0].state==BT_ACL_CLOSED&&f.q.links[0].phase==BT_SCO_CLOSED&&bt_sco_retire(&f.q,f.link)==1);
+    /* Sent audio packet whose completion never arrives marks the link overdue without faulting HCI. */
+    opened(&f);uint64_t tx_id=0;const uint8_t silence[2]={0,0};
+    assert(bt_sco_send(&f.q,f.link,silence,sizeof(silence),f.g.rf.d.lower.f.now+2000,&tx_id)==1);
+    for(unsigned i=0;i<4&&f.q.tx[0].state!=BT_SCO_SENT;++i)assert(audio_poll(&f)==1);
+    assert(f.q.tx[0].state==BT_SCO_SENT&&f.q.credits==f.q.capacity-1);
+    f.g.rf.d.lower.f.now=f.q.tx[0].deadline;
+    assert(audio_poll(&f)==1&&bt_sco_overdue(&f.q,&f.q.links[0])&&!f.q.error);
+    s=&f.g.rf.d.lower;event(&s->f,5,ended,4);
+    for(unsigned i=0;i<3&&f.q.links[0].phase!=BT_SCO_CLOSED;++i)assert(audio_poll(&f)==1);
+    assert(f.q.links[0].phase==BT_SCO_CLOSED&&f.q.credits==f.q.capacity&&f.q.tx[0].state==BT_SCO_FLUSHED);
+    assert(bt_sco_release_result(&f.q,tx_id)==1&&bt_sco_retire(&f.q,f.link)==1&&!f.q.error);
+    /* A Disconnect whose Disconnection Complete never arrives also ends with the ACL instead of faulting HCI. */
+    opened(&f);assert(bt_sco_close(&f.q,f.link,f.g.rf.d.lower.f.now+4000)==1);
+    command(&f,0x0406);status(&f,0x0406,0);assert(f.q.links[0].phase==BT_SCO_DISCONNECT_WAIT);
+    f.g.rf.d.lower.f.now=f.q.links[0].deadline;
+    assert(audio_poll(&f)==1&&bt_sco_overdue(&f.q,&f.q.links[0])&&!f.q.error);
+    s=&f.g.rf.d.lower;event(&s->f,5,ended,4);
+    for(unsigned i=0;i<3&&f.q.links[0].phase!=BT_SCO_CLOSED;++i)assert(audio_poll(&f)==1);
+    assert(f.q.links[0].phase==BT_SCO_CLOSED&&bt_sco_retire(&f.q,f.link)==1&&!f.q.error);
     puts("A setup waits for the controller's outcome, and a refused one opens again");
 }
 /* The headset's service level connection ends, or its security changes, at each stage of its audio: the audio ends and

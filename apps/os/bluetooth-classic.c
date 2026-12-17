@@ -564,6 +564,18 @@ static void close_connecting(uint64_t now, uint32_t status)
         memory_order_release, memory_order_relaxed);
 }
 
+/* A step failed on this connection: the link ends and the controller stays, unless the layers every link shares failed
+ * (-1). */
+static int link_fault(uint32_t status)
+{
+    if (classic.acl.state == BT_ACL_FAULT || classic.l2cap.state == BT_L2CAP_FAULT) return -1;
+    if (classic.state < CLOSING) {
+        close_connecting(classic.acl.hci->transport.now, status);
+        return 1;
+    }
+    return 0;
+}
+
 static int secure_link(void)
 {
     const struct bt_acl_link *connected = link();
@@ -614,7 +626,7 @@ static int secure_link(void)
     if (r != 1) return r;
     if (classic.restore_only && !restored) {
         memset(&bond, 0, sizeof(bond));
-        return -1;
+        return link_fault(0x05); /* Authentication Failure */
     }
     if (!classic.encrypted) {
         r = enqueue(SS_CLASSIC_ENCRYPTED, 0, restored, NULL, 0);
@@ -651,7 +663,9 @@ static int open_profile(void)
 {
     struct bt_sdp *s = &classic.discovery;
     if (s->status == BT_SDP_PENDING) return 0;
-    if (s->status != BT_SDP_COMPLETE) return -1;
+    if (s->status != BT_SDP_COMPLETE)
+        return link_fault(s->status == BT_SDP_EXPIRED ? SS_CLASSIC_OPERATION_TIMEOUT :
+                          s->status == BT_SDP_LINK_LOST ? SS_CLASSIC_PROFILE_CLOSED : SS_CLASSIC_PROFILE_REFUSED);
     if (s->phase != BT_SDP_CLOSED) {
         if (s->phase == BT_SDP_CLOSING) return 0;
         return bt_sdp_close(s, classic.operation_by);
@@ -673,10 +687,6 @@ static int open_profile(void)
     } else if (classic.profile == SS_CLASSIC_HFP_AG) {
         r = os_classic_hfp_open(&classic.serial, &classic.registry, s,
                                 classic.peer.hfp_rfcomm_channel, classic.peer.hfp_features, classic.operation_by);
-        if (r == BT_HFP_NO_ENDPOINT) {
-            close_connecting(classic.acl.hci->transport.now, SS_CLASSIC_PROFILE_REFUSED);
-            return 1;
-        }
     } else {
         const unsigned room = os_classic_declaration->payload_bytes;
         const uint16_t mtu = room < BT_RFCOMM_MTU ? (uint16_t)room : BT_RFCOMM_MTU;
@@ -684,7 +694,7 @@ static int open_profile(void)
                          os_classic_declaration->events, classic.spp_transmit, classic.spp_transmit_count,
                          classic.operation_by);
     }
-    if (r != 1) return r;
+    if (r != 1) return r < 0 ? link_fault(SS_CLASSIC_PROFILE_REFUSED) : r;
     if (bt_sdp_release(s) != 1) return -1;
     classic.state = OPENING;
     return 1;
@@ -812,27 +822,28 @@ static int profiles(void)
     if (security != 1) return security;
     if (classic.profile & AUDIO_PROFILES) {
         int r = os_classic_audio_pump();
+        if (r < 0) return link_fault(SS_CLASSIC_PROTOCOL_ERROR);
         if (r == 1) classic.connected = 1;
         return r;
     }
     if (classic.discovery.phase != BT_SDP_OFF && classic.discovery.phase != BT_SDP_CLOSED &&
         bt_sdp_pump(&classic.discovery) < 0)
-        return -1;
+        return link_fault(SS_CLASSIC_PROTOCOL_ERROR);
     if (classic.profile == SS_CLASSIC_HFP_AG) {
         const int r = os_classic_hfp_pump(&classic.serial);
         if (os_classic_hfp_broken(&classic.serial) && !link_ended() &&
-            (classic.state == OPENING || classic.state == ACTIVE)) {
+            classic.state >= DISCOVERING && classic.state <= ACTIVE) {
             close_connecting(classic.acl.hci->transport.now, SS_CLASSIC_OPERATION_TIMEOUT);
             return 1;
         }
         if (serial_open_failed()) return 1;
         if (r == 1) classic.connected = 1;
-        return r;
+        return r < 0 ? link_fault(SS_CLASSIC_PROTOCOL_ERROR) : r;
     }
     if (classic.hid.state != BT_HID_HOST_OFF && classic.hid.state != BT_HID_HOST_CLOSED) {
         const uint64_t output = classic.hid.output;
         int r = bt_hid_host_pump(&classic.hid);
-        if (r < 0) return -1;
+        if (r < 0) return link_fault(SS_CLASSIC_PROTOCOL_ERROR);
         if (r) ++classic.progress;
         if (output && !classic.hid.output) classic.tx_serial = output;
     }
@@ -854,7 +865,7 @@ static int profiles(void)
     if (serial_link->phase != BT_RFCOMM_OFF && serial_link->phase != BT_RFCOMM_CLOSED)
         result = bt_rfcomm_pump(serial_link);
     if (serial_open_failed()) return 1;
-    if (result < 0) return -1;
+    if (result < 0) return link_fault(SS_CLASSIC_PROTOCOL_ERROR);
     const int serial = serial_events();
     if (serial > 0) ++classic.progress;
     return serial;
@@ -948,14 +959,12 @@ static int connection_expired(uint64_t now)
     const struct bt_acl_link *acl = link();
     if (!acl) return -1;
     if (acl->state == BT_ACL_CLOSED) return secure_link();
-    /* An acknowledged Authentication Requested does not own the HCI
-     * command slot while its asynchronous result is pending. The board
-     * can disconnect this live handle and report the host deadline. */
-    if (acl->state != BT_ACL_CONNECTED || (!classic.auth_started && !classic.incoming) ||
-        classic.security.pending || classic.security.count) return -1;
+    if (acl->state == BT_ACL_CONNECTING || acl->state == BT_ACL_CONNECT_QUEUED) {
+        if (bt_acl_cancel(&classic.acl, classic.link, limit(now, TEARDOWN_US)) < 0) return -1;
+    }
     close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
     /* The resident gateway keeps security for the peer's next connection. */
-    return resident() ? 1 : bt_security_stop(&classic.security, classic.deadline);
+    return resident() || acl->state != BT_ACL_CONNECTED ? 1 : bt_security_stop(&classic.security, classic.deadline);
 }
 
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -1314,7 +1323,17 @@ static int advance(void)
         return send_output();
     case CLOSING: {
         const uint64_t by = close_by();
-        if (now >= by) return -1;
+        struct bt_acl_link *l = link();
+        if (now >= by) {
+            /* Its channels did not close in time: end the link under them. */
+            if (final_close() || !l || l->state != BT_ACL_CONNECTED) return -1;
+            const uint64_t next_by = limit(now, TEARDOWN_US);
+            const int d = bt_acl_disconnect(&classic.acl, classic.link, next_by);
+            if (d != 1) return d;
+            classic.teardown_by = next_by;
+            classic.state = DISCONNECTING;
+            return 1;
+        }
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         if (!classic.closing && classic.profile == SS_CLASSIC_SPP && !classic.tx_diag_done) {
             const uint64_t diag_by = closing_by > UINT64_C(1000000) ?
@@ -1326,12 +1345,6 @@ static int advance(void)
             classic.tx_diag_done = 1;
         }
 #endif
-        struct bt_acl_link *l = link();
-        if (l && l->state != BT_ACL_CLOSED && resident() && bt_l2cap_link_broken(&classic.l2cap, classic.link)) {
-            /* No channel on this link can close by its own protocol: the link ends first, and its channels with it. */
-            const int ending = l->state == BT_ACL_CONNECTED ? bt_acl_disconnect(&classic.acl, classic.link, by) : 0;
-            return ending < 0 ? -1 : 0;
-        }
         int r = close_profile(by);
         if (r != 1) return r;
         if (l && l->state != BT_ACL_CLOSED) {
@@ -1460,6 +1473,7 @@ static int inquiry_step(unsigned budget)
 
 int os_classic_step(unsigned budget, uint64_t deadline)
 {
+    classic.acl.hci->transport.wake = 0;
     if (classic.state == INQUIRING) return inquiry_step(budget);
     if (classic.closing && bt_hci_stopped(classic.acl.hci) == 1) return 1;
     if (bt_l2cap_step(&classic.l2cap, budget, deadline) != 1) {
@@ -1552,24 +1566,13 @@ uint64_t os_classic_deadline(uint64_t until)
     if (classic.state == WAITING && classic.retry_at) until = earlier(until, classic.retry_at);
     if (classic.server.initialized) until = bt_sdp_server_deadline(&classic.server, until);
     if (classic.profile & AUDIO_PROFILES) until = os_classic_audio_deadline(until);
-    if (os_classic_hfp_selected()) until = os_classic_hfp_deadline(until);
-    if (classic.serial.timer) until = earlier(until, classic.serial.timer);
-    if (classic.serial.phase == BT_RFCOMM_CLOSING) until = earlier(until, classic.serial.close_deadline);
+    if (classic.acl.hci->transport.wake) until = earlier(until, classic.acl.hci->transport.wake);
     if (classic.hid.state == BT_HID_HOST_CLOSING) until = earlier(until, classic.hid.deadline);
     if (classic.security.pending) until = earlier(until, classic.security.command_deadline);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     if (classic.acl.diag.waiting_event && classic.acl.diag.event_deadline)
         until = earlier(until, classic.acl.diag.event_deadline);
 #endif
-    for (unsigned i = 0; i < classic.l2cap.channel_count; ++i) {
-        const struct bt_l2cap_channel *c = &classic.l2cap.channels[i];
-        if (c->state == BT_L2CAP_CONNECTING || c->state == BT_L2CAP_CONFIGURING ||
-            c->state == BT_L2CAP_DISCONNECTING) {
-            until = earlier(until, c->deadline);
-            /* bt_l2cap_step serves the time of a running timer only; a stopped one keeps its last time. */
-            if (c->timer != BT_L2CAP_TIMER_NONE) until = earlier(until, c->timer_deadline);
-        }
-    }
     /* Only an active connection sends; one that has just ended drops the request when it is released. */
     if (classic.state == ACTIVE && atomic_load_explicit(&classic.output_pending, memory_order_acquire) == 1)
         until = earlier(until, classic.output_by);

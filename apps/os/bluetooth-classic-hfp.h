@@ -52,6 +52,5 @@ int os_classic_hfp_pump(struct bt_rfcomm *);
 int os_classic_hfp_broken(const struct bt_rfcomm *);
 int os_classic_hfp_close(struct bt_rfcomm *, uint64_t deadline);
 uint64_t os_classic_hfp_progress(void);
-uint64_t os_classic_hfp_deadline(uint64_t until);
 
 #endif

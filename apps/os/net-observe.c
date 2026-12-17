@@ -79,7 +79,7 @@ void os_observe_wifi(unsigned stage, unsigned link, bool fault, const struct net
 
 void os_observe_bt(unsigned state, unsigned links, unsigned fault, unsigned detail, unsigned restarts, uint64_t now)
 {
-    static const char *const states[] = {"waiting", "wake-low", "identifying", "configuring", "open", "closing", "closed", "retained"};
+    static const char *const states[] = {"waiting", "wake-low", "identifying", "configuring", "open", "closing", "closed", "retained", "ending"};
     static const struct ss_obs_field fields[] = {
         ENUM("state", states, "Bluetooth controller status"),
         U64("links", "", SS_OBS_GAUGE, "Open LE application links"),

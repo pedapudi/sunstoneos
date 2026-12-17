@@ -278,6 +278,27 @@ static void closed_handle_count(void)
     const uint8_t next[]={2};queue(&a,other,next,1);sent(&f,&a,next,1,0x24);assert(a.credits==1);
     struct hci_comp_pkts_info late[]={{0x23,1},{0x24,1}};completed(&f,late,2);astep(&a);
     assert(a.credits==2 && a.packets[0].state==BT_ACL_FLUSHED && a.packets[1].state==BT_ACL_CREDIT_RETIRED);
+    /* Late NOCP or Flush Occurred for a retired or lost handle leaves ACL active. */
+    assert(bt_acl_release(&a,1)==1 && bt_acl_release(&a,2)==1 && bt_acl_retire(&a,l)==1);
+    struct hci_comp_pkts_info retired={0x23,1};completed(&f,&retired,1);astep(&a);
+    const uint8_t late_flush[]={0x23,0};event(&f,0x11,late_flush,sizeof(late_flush));astep(&a);
+    assert(a.state==BT_ACL_ACTIVE && a.credits==2);
+    queue(&a,other,next,1);sent(&f,&a,next,1,0x24);assert(a.credits==1);
+    assert(bt_acl_disconnect(&a,other,6000)==1);astep(&a);astep(&a);assert(a.links[other-1].state==BT_ACL_DISCONNECT_STATUS);
+    disconnect_event(&f,0x24);astep(&a);assert(a.links[other-1].lost && a.credits==2);
+    struct hci_comp_pkts_info lost_nocp={0x24,1};completed(&f,&lost_nocp,1);astep(&a);
+    assert(a.state==BT_ACL_ACTIVE && a.credits==2);
+    cs(&f,HCI_OP_DISCONNECT,1,0);astep(&a);
+    assert(a.links[other-1].state==BT_ACL_CLOSED && a.state==BT_ACL_ACTIVE);
+    /* bt_acl_cancel cancels an outgoing page without closing admission on the controller. */
+    ready(&f,&a);uint64_t p1=begin_connect(&f,&a,3);cs(&f,HCI_OP_CREATE_CONN,1,0);astep(&a);
+    assert(bt_acl_cancel(&a,p1,9000)==1 && a.links[0].state==BT_ACL_CANCEL_QUEUED && !a.admission_closed);
+    astep(&a);astep(&a);assert(a.links[0].state==BT_ACL_CANCEL_STATUS);
+    uint8_t cancel_cc[10]={1,0x08,0x04,0,3,2,3,4,5,6};
+    event(&f,0x0e,cancel_cc,sizeof(cancel_cc));astep(&a);assert(a.links[0].state==BT_ACL_CANCELLING);
+    struct hci_ev_conn_complete cancelled={0x02,0,{{3,2,3,4,5,6}},1,0};
+    event(&f,HCI_EV_CONN_COMPLETE,&cancelled,sizeof(cancelled));astep(&a);
+    assert(a.links[0].state==BT_ACL_CLOSED && a.state==BT_ACL_ACTIVE && !a.admission_closed);
 }
 static void command_ownership(void)
 {

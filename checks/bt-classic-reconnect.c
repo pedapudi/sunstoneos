@@ -73,6 +73,19 @@ int bt_l2cap_retire_link(struct bt_l2cap *q, uint64_t generation)
     return 1;
 }
 
+static unsigned cancels;
+int bt_acl_cancel(struct bt_acl *a, uint64_t generation, uint64_t deadline)
+{
+    assert(a == &classic.acl && generation == slot.generation);
+    assert(deadline > controller.transport.now);
+    if (slot.state == BT_ACL_CONNECTING) {
+        slot.state = BT_ACL_CANCEL_QUEUED;
+        ++cancels;
+        return 1;
+    }
+    return 0;
+}
+
 int bt_acl_disconnect(struct bt_acl *a, uint64_t generation, uint64_t deadline)
 {
     assert(a == &classic.acl && generation == slot.generation && slot.state == BT_ACL_CONNECTED);
@@ -136,11 +149,13 @@ int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *r
     return 1;
 }
 
+static unsigned hold_end;
 int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
 {
     assert(serial == &classic.serial && deadline > controller.transport.now);
-    serial->phase = BT_RFCOMM_OFF;
     ++ends;
+    if (hold_end) return 0;
+    serial->phase = BT_RFCOMM_OFF;
     return 1;
 }
 
@@ -206,7 +221,9 @@ int bt_rfcomm_send(struct bt_rfcomm *q, const uint8_t *p, size_t n, uint64_t bou
 int bt_sdp_begin(struct bt_sdp *s, struct bt_l2cap *q, uint64_t link, uint16_t uuid, uint64_t deadline)
 { (void)s; (void)q; (void)link; (void)uuid; (void)deadline; UNUSED_CALL(); }
 int bt_sdp_close(struct bt_sdp *s, uint64_t bound) { (void)s; (void)bound; UNUSED_CALL(); }
+int bt_sdp_pump(struct bt_sdp *s) { (void)s; UNUSED_CALL(); }
 int bt_sdp_release(struct bt_sdp *s) { (void)s; UNUSED_CALL(); }
+int bt_rfcomm_pump(struct bt_rfcomm *q) { (void)q; UNUSED_CALL(); }
 int bt_sdp_server_close(struct bt_sdp_server *s, uint64_t channel, uint64_t bound)
 { (void)s; (void)channel; (void)bound; UNUSED_CALL(); }
 int bt_sdp_server_init(struct bt_sdp_server *s, struct bt_l2cap *l, const struct bt_sdp_ag_profile *p,
@@ -250,7 +267,6 @@ int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by) { (void)data
 
 uint64_t bt_sdp_server_deadline(const struct bt_sdp_server *s, uint64_t until) { (void)s; assert(!"unexpected call"); return until; }
 uint64_t os_classic_audio_deadline(uint64_t until) { assert(!"unexpected call"); return until; }
-uint64_t os_classic_hfp_deadline(uint64_t until) { return until; }
 uint64_t os_classic_hfp_progress(void) { return recoveries; }
 uint64_t os_classic_audio_progress(void) { assert(!"unexpected call"); return 0; }
 
@@ -399,6 +415,29 @@ int main(void)
     assert(classic.retry_at > controller.transport.now);
     refusing = 0;
 
+    /* Expired SDP discovery closes the link instead of faulting the controller. */
+    classic.state = DISCOVERING;
+    classic.discovery = (struct bt_sdp){.phase = BT_SDP_RUNNING, .status = BT_SDP_EXPIRED};
+    assert(open_profile() == 1 && classic.state == CLOSING);
+    assert(classic.disconnect_status == SS_CLASSIC_OPERATION_TIMEOUT && !classic.failure);
+    classic.discovery = (struct bt_sdp){0};
+    classic.teardown_by = 0;
+    classic.state = WAITING;
+
+    /* A page that times out cancels on ACL and enters backoff without restarting the controller. */
+    controller.transport.now = classic.retry_at;
+    settle();
+    assert(classic.state == CONNECTING && slot.state == BT_ACL_CONNECTING);
+    controller.transport.now = classic.operation_by;
+    const unsigned prior_cancels = cancels;
+    settle();
+    assert(classic.state == CLOSING && cancels == prior_cancels + 1 && slot.state == BT_ACL_CANCEL_QUEUED);
+    slot.state = BT_ACL_CLOSED;
+    slot.status = 0x02;
+    settle();
+    assert(classic.state == WAITING && classic.paging && !classic.failure);
+    assert(classic.disconnect_status == SS_CLASSIC_OPERATION_TIMEOUT && ss_classic_event() == NULL);
+
     /* Paged back: connected, then the link is lost (0x08): DISCONNECTED once
      * and the backoff starts again from its first interval. */
     controller.transport.now = classic.retry_at;
@@ -406,11 +445,15 @@ int main(void)
     opened();
     connected(0); /* The gateway paged. */
 
-    /* The peer breaks the protocol: its link ends before any channel on it is closed, and the gateway pages again. */
+    /* The peer breaks L2CAP: CLOSING still closes open SCO audio through os_classic_hfp_end before ACL Disconnect. */
     const unsigned closed = ends;
     broken = 1;
+    hold_end = 1;
     settle();
-    assert(disconnects == 1 && ends == closed && classic.state == CLOSING && slot.state == BT_ACL_DISCONNECT_QUEUED);
+    assert(classic.state == CLOSING && ends > closed && disconnects == 0 && slot.state == BT_ACL_CONNECTED);
+    hold_end = 0;
+    settle();
+    assert(disconnects == 1 && classic.state == DISCONNECTING && slot.state == BT_ACL_DISCONNECT_QUEUED);
     slot.state = BT_ACL_CLOSED;
     slot.reason = 0x16;
     settle();

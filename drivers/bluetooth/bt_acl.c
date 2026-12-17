@@ -231,6 +231,17 @@ int bt_acl_disconnect(struct bt_acl *a,uint64_t generation,uint64_t deadline)
     l->state=BT_ACL_DISCONNECT_QUEUED;l->deadline=deadline;l->status=0;l->reason=0;
     return 1;
 }
+int bt_acl_cancel(struct bt_acl *a,uint64_t generation,uint64_t deadline)
+{
+    if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a ||
+       a->state!=BT_ACL_ACTIVE || !deadline || deadline<=a->hci->transport.now)return -1;
+    struct bt_acl_link *l=link(a,generation);
+    if(!l)return -1;
+    if(l->state==BT_ACL_CONNECT_QUEUED || l->state==BT_ACL_WAIT_REQUEST){l->state=BT_ACL_CLOSED;return 1;}
+    if(l->state==BT_ACL_CONNECTING){l->state=BT_ACL_CANCEL_QUEUED;l->deadline=deadline;return 1;}
+    if(l->state==BT_ACL_CANCEL_QUEUED || l->state==BT_ACL_CANCEL_STATUS || l->state==BT_ACL_CANCELLING)return 0;
+    return -1;
+}
 int bt_acl_submit(struct bt_acl *a,uint64_t generation,unsigned pb,const uint8_t *bytes,
                   size_t n,uint64_t deadline,uint64_t *serial)
 {
@@ -457,8 +468,7 @@ static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
         struct bt_acl_link *l=handle(a,h);
         if(h>0xeff) return fault(a);
         for(unsigned j=0;j<i;++j) if(le16(entries+4*j)==h) return fault(a);
-        if(!l){if(!a->synchronous || SS_STACK_LOAD(bt_acl_synchronous_ops.owns, a->synchronous->owns)(a->synchronous_context,(uint16_t)h)!=1)return fault(a);continue;}
-        if(!live(l->state))continue; /* a late report: the link's credits came back when it ended */
+        if(!l || !live(l->state) || l->lost)continue; /* late report for a retired, closed or lost handle */
         for(unsigned j=0;j<BT_ACL_TX_SLOTS;++j)
             if(a->packets[j].state==BT_ACL_SENT && a->packets[j].link_generation==l->generation) ++owned;
         if(c>owned) return fault(a);
@@ -472,7 +482,7 @@ static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
 #endif
     for(unsigned i=0;i<count;++i) {
         struct bt_acl_link *l=handle(a,le16(entries+4*i));
-        if(!l||!live(l->state))continue;
+        if(!l||!live(l->state)||l->lost)continue;
         for(unsigned c=le16(entries+2+4*i);c;--c) {
             struct bt_acl_packet *oldest=0;
             for(unsigned j=0;j<BT_ACL_TX_SLOTS;++j) {
@@ -677,6 +687,7 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
             if(SS_STACK_LOAD(bt_acl_synchronous_ops.validate_disconnect, a->synchronous->validate_disconnect)(a->synchronous_context,r)!=1)return fault(a);
             SS_STACK_LOAD(bt_acl_synchronous_ops.commit_disconnect, a->synchronous->commit_disconnect)(a->synchronous_context,r);return release_record(a,r);
         }
+        if(event==0x11 && (!l || !live(l->state) || l->lost))return release_record(a,r);
         if(!l || !live(l->state))return fault(a);
         if(event==0x05 && p[2]) {
             if(l->state!=BT_ACL_DISCONNECTING) return fault(a);

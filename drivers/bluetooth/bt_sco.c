@@ -61,6 +61,7 @@ static int ag_current(struct bt_sco *q,const struct bt_hfp_ag *a,uint64_t genera
     return found==1 && SS_STACK_LOAD(bt_rfcomm_registry.authorize_service, a->registry->authorize_service)(a->registry->context,generation,a->rfcomm->service_uuid,a->rfcomm->server)==1 &&
         SS_STACK_LOAD(bt_sco_binding.security, q->binding.security)(q->binding.context,a,security)==1 && security->generation && security->secure_connections<=1;
 }
+static int link_dead(const struct bt_sco_link *l){return !l || l->phase==BT_SCO_CLOSED || l->lost;}
 static int prepare(void *ctx)
 {
     struct bt_sco *q=ctx;if(!valid(q))return -1;
@@ -79,8 +80,16 @@ static int prepare(void *ctx)
              * takes its events under its deadline. */
             if(l->phase==BT_SCO_FEATURE_QUEUED || l->phase==BT_SCO_LISTENING || l->phase==BT_SCO_SETUP_QUEUED ||
                l->phase==BT_SCO_REJECT_QUEUED)l->phase=BT_SCO_CLOSED;
-            else if(bt_sco_overdue(q,l)){l->phase=BT_SCO_CLOSED;q->command_link=q->link_count;}
+            else if(bt_sco_overdue(q,l)){
+                l->phase=BT_SCO_CLOSED;q->command_link=q->link_count;
+                for(unsigned j=0;j<BT_SCO_PACKETS;++j)if(q->tx[j].link==l->generation){
+                    if(q->tx[j].state==BT_SCO_SENT){q->tx[j].state=BT_SCO_FLUSHED;++q->credits;}
+                    else if(q->tx[j].state==BT_SCO_QUEUED)q->tx[j].state=BT_SCO_NOT_SENT;
+                }
+            }
             else if(l->phase!=BT_SCO_OPEN && q->now>=l->deadline)return fault(q,BT_SCO_EXPIRED);
+            if(l->phase!=BT_SCO_CLOSED && l->phase!=BT_SCO_OPEN && !bt_sco_overdue(q,l))
+                bt_h4_wait(&q->acl->hci->transport,l->deadline);
             continue;
         }
         struct bt_sco_security s={0};
@@ -104,6 +113,10 @@ static int prepare(void *ctx)
         if(l->phase==BT_SCO_OPEN&&l->ag->local_codecs&&(l->ag->hf_features&128)&&
            l->ag->selected_codec&&l->ag->selected_codec!=l->codec)return identity(q,BT_SCO_SITE_CODEC);
         if(l->phase!=BT_SCO_OPEN && q->now>=l->deadline && !bt_sco_overdue(q,l))return fault(q,BT_SCO_EXPIRED);
+        if(l->phase!=BT_SCO_OPEN && !bt_sco_overdue(q,l))bt_h4_wait(&q->acl->hci->transport,l->deadline);
+        if(bt_sco_overdue(q,l))
+            for(unsigned j=0;j<BT_SCO_PACKETS;++j)
+                if(q->tx[j].link==l->generation && q->tx[j].state==BT_SCO_QUEUED)q->tx[j].state=BT_SCO_NOT_SENT;
     }
     /* No other submitter can replace the H4 payload before this post-step
      * observation. ACL invokes prepare before and after its HCI step. */
@@ -116,8 +129,17 @@ static int prepare(void *ctx)
         }
     }
     for(unsigned i=0;i<BT_SCO_PACKETS;++i){struct bt_sco_packet *t=&q->tx[i];
-        if(t->state==BT_SCO_QUEUED && q->now>=t->deadline)t->state=BT_SCO_NOT_SENT;
-        else if((t->state==BT_SCO_SENT || t->state==BT_SCO_PARTIAL) && q->now>=t->deadline)return fault(q,BT_SCO_EXPIRED);
+        if(t->state==BT_SCO_QUEUED){
+            if(q->now>=t->deadline)t->state=BT_SCO_NOT_SENT;
+            else bt_h4_wait(&q->acl->hci->transport,t->deadline);
+        }else if(t->state==BT_SCO_PARTIAL){
+            if(q->now>=t->deadline)return fault(q,BT_SCO_EXPIRED);
+            bt_h4_wait(&q->acl->hci->transport,t->deadline);
+        }else if(t->state==BT_SCO_SENT){
+            const struct bt_sco_link *tl=link(q,t->link);
+            if(q->now>=t->deadline){if(!tl || !bt_sco_overdue(q,tl))return fault(q,BT_SCO_EXPIRED);}
+            else if(!tl || !bt_sco_overdue(q,tl))bt_h4_wait(&q->acl->hci->transport,t->deadline);
+        }
     }
     return 1;
 }
@@ -135,7 +157,7 @@ static int credits_valid(void *ctx,const uint8_t *entries,unsigned n)
     struct bt_sco *q=ctx;unsigned total=0;
     if(!valid(q) || q->credits>q->capacity)return -1;
     for(unsigned i=0;i<n;++i){const uint8_t *p=entries+4*i;struct bt_sco_link *l=handle(q,le16(p));
-        if(!l || l->phase==BT_SCO_CLOSED)continue; /* a late report: the credits came back when the connection ended */
+        if(link_dead(l))continue; /* a late report: the credits came back when the connection ended */
         if(l->phase!=BT_SCO_OPEN && l->phase!=BT_SCO_DISCONNECT_QUEUED &&
            l->phase!=BT_SCO_DISCONNECT_STATUS && l->phase!=BT_SCO_DISCONNECT_WAIT)return -1;
         unsigned owned=0;for(unsigned j=0;j<BT_SCO_PACKETS;++j)
@@ -148,7 +170,7 @@ static void credits_commit(void *ctx,const uint8_t *entries,unsigned n)
 {
     struct bt_sco *q=ctx;
     for(unsigned i=0;i<n;++i){const uint8_t *p=entries+4*i;struct bt_sco_link *l=handle(q,le16(p));
-        if(!l || l->phase==BT_SCO_CLOSED)continue;
+        if(link_dead(l))continue;
         for(unsigned c=le16(p+2);c;--c){struct bt_sco_packet *oldest=0;
             for(unsigned j=0;j<BT_SCO_PACKETS;++j){struct bt_sco_packet *t=&q->tx[j];
                 if(t->state==BT_SCO_SENT && t->link==l->generation && (!oldest || t->serial<oldest->serial))oldest=t;}
@@ -228,7 +250,7 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
         if(!l)return 0;
         unsigned held=0;
         for(unsigned i=0;i<q->acl->hci->transport.count;++i)held|=q->held_rx[i]==r->serial;
-        if(l->phase==BT_SCO_CLOSED && !held)return release(q,r); /* late audio of a connection that has ended */
+        if(link_dead(l) && !held)return release(q,r); /* late audio of a connection that has ended */
         if(l->phase!=BT_SCO_OPEN && l->phase!=BT_SCO_DISCONNECT_QUEUED && l->phase!=BT_SCO_DISCONNECT_STATUS && l->phase!=BT_SCO_DISCONNECT_WAIT &&
            !(l->phase==BT_SCO_CLOSED && held && r->serial<l->closed_after))return fault(q,BT_SCO_PROTOCOL);
         if(q->next_packet==UINT64_MAX)return identity(q,BT_SCO_SITE_SERIAL);
@@ -345,6 +367,8 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
     if(event==0x2d){
         if(n!=9)return fault(q,BT_SCO_PROTOCOL);
         struct bt_sco_link *l=handle(q,le16(p+3));if(!l)return 0;
+        if(link_dead(l) || l->phase==BT_SCO_DISCONNECT_QUEUED ||
+           l->phase==BT_SCO_DISCONNECT_STATUS || l->phase==BT_SCO_DISCONNECT_WAIT)return release(q,r);
         /* No local renegotiation is outstanding. Successful remote eSCO
          * renegotiation preserves codec/HCI path; record its actual schedule. */
         if(l->phase!=BT_SCO_OPEN || l->type!=2)return fault(q,BT_SCO_PROTOCOL);
@@ -476,6 +500,8 @@ static int stopping(struct bt_sco *q)
     }
     for(unsigned i=0;i<BT_SCO_PACKETS;++i)if(q->tx[i].state==BT_SCO_QUEUED)q->tx[i].state=BT_SCO_NOT_SENT;
     if(q->refuse&&q->now>=q->refuse_deadline)return fault(q,BT_SCO_EXPIRED);
+    bt_h4_wait(&q->acl->hci->transport,q->stop_deadline);
+    if(q->refuse)bt_h4_wait(&q->acl->hci->transport,q->refuse_deadline);
     return 1;
 }
 int bt_sco_service(struct bt_sco *q)
@@ -494,6 +520,7 @@ int bt_sco_service(struct bt_sco *q)
     /* A refusal past its response bound is left to the controller timeout,
      * and a missing failed completion no longer reserves the next one. */
     if((q->refuse==1 || q->refuse==3) && q->now>=q->refuse_deadline)q->refuse=0;
+    else if(q->refuse==1 || q->refuse==3)bt_h4_wait(&q->acl->hci->transport,q->refuse_deadline);
     if(q->command_link==q->link_count && q->refuse==1){
         uint8_t p[7];for(unsigned j=0;j<6;++j)p[j]=q->refuse_address[j];p[6]=0x0d;
         uint64_t bound=a733_deadline_after_saturating(q->now,q->binding.response_timeout_us);
@@ -533,8 +560,11 @@ int bt_sco_step(struct bt_sco *q,unsigned budget,uint64_t deadline)
     if(!valid(q) || !budget || budget>BT_H4_BUDGET || !deadline)return -1;
     if(prepare(q)!=1||stopping(q)!=1)return -1;
     if(q->stop_deadline&&deadline>q->stop_deadline)deadline=q->stop_deadline;
-    for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED&&q->links[i].phase!=BT_SCO_CLOSED&&
-        q->links[i].phase!=BT_SCO_OPEN&&q->links[i].phase!=BT_SCO_SETUP_WAIT&&deadline>q->links[i].deadline)deadline=q->links[i].deadline;
+    for(unsigned i=0;i<q->link_count;++i){
+        enum bt_sco_phase p=q->links[i].phase;
+        if(p==BT_SCO_UNUSED||p==BT_SCO_CLOSED||p==BT_SCO_OPEN||(!q->stop_deadline&&bt_sco_peer_phase(p)))continue;
+        if(deadline>q->links[i].deadline)deadline=q->links[i].deadline;
+    }
     if(bt_acl_step(q->acl,budget,deadline)!=1)return fault(q,BT_SCO_LOWER);
     return bt_sco_service(q);
 }

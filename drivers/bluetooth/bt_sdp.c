@@ -229,8 +229,8 @@ int bt_sdp_close(struct bt_sdp *q,uint64_t bound)
 static int closing(struct bt_sdp *q,const struct bt_l2cap_channel *c)
 {
     uint64_t now=q->l2cap->acl->hci->transport.now;
-    if(now>=q->close_deadline)return fault(q);
-    if(c->state==BT_L2CAP_OPEN) {
+    if(q->phase==BT_SDP_CLOSING && now>=q->close_deadline)return fault(q);
+    if(q->phase==BT_SDP_CLOSING && c->state==BT_L2CAP_OPEN) {
         int result=bt_l2cap_close(q->l2cap,q->channel,q->close_deadline);
         if(result<0)return fault(q);
     } else if(c->state==BT_L2CAP_CLOSED && !q->tx_serial && !q->held_rx) {
@@ -249,12 +249,14 @@ int bt_sdp_step(struct bt_sdp *q,unsigned budget,uint64_t bound)
 }
 int bt_sdp_pump(struct bt_sdp *q)
 {
-    if(!q || q->phase==BT_SDP_OFF || q->phase==BT_SDP_FAULT)return -1;
+    if(!q || q->phase==BT_SDP_OFF)return -1;
     if(q->phase==BT_SDP_CLOSED)return 0;
+    const struct bt_l2cap_channel *c=channel(q);
+    if(q->phase==BT_SDP_FAULT && (!c || c->link!=q->link || c->state!=BT_L2CAP_CLOSED))return -1;
     if(transmit_result(q)!=1)return -1;
-    const struct bt_l2cap_channel *c=channel(q);if(!c || c->link!=q->link)return fault(q);
+    if(!c || c->link!=q->link)return fault(q);
     uint64_t now=q->l2cap->acl->hci->transport.now;
-    if(q->status==BT_SDP_PENDING) {
+    if(q->phase!=BT_SDP_FAULT && q->status==BT_SDP_PENDING) {
         if(now>=q->deadline)q->status=BT_SDP_EXPIRED;
         else if(c->state==BT_L2CAP_CLOSED || c->state==BT_L2CAP_QUARANTINED)q->status=BT_SDP_LINK_LOST;
     }
@@ -265,13 +267,13 @@ int bt_sdp_pump(struct bt_sdp *q)
         if(p->state==BT_L2CAP_RECEIVED && p->channel==q->channel && (!rx || p->serial<rx->serial))rx=p;
     }
     if(rx) {
-        if(q->status==BT_SDP_PENDING && !q->held_rx)response(q,rx);
-        if(q->phase==BT_SDP_CLOSING || q->held_rx!=rx->serial) {
+        if(q->phase!=BT_SDP_FAULT && q->status==BT_SDP_PENDING && !q->held_rx)response(q,rx);
+        if(q->phase==BT_SDP_CLOSING || q->phase==BT_SDP_FAULT || q->held_rx!=rx->serial) {
             uint64_t serial=rx->serial;if(bt_l2cap_release_receive(q->l2cap,serial)!=1)return fault(q);
             if(q->held_rx==serial)q->held_rx=0;
         }
     }
-    if(q->phase==BT_SDP_CLOSING)return closing(q,c);
+    if(q->phase==BT_SDP_CLOSING || q->phase==BT_SDP_FAULT)return closing(q,c);
     if(q->phase==BT_SDP_RUNNING && q->status==BT_SDP_PENDING && !q->waiting && !q->tx_serial)
         return submit(q,c);
     return 1;

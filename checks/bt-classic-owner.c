@@ -14,7 +14,6 @@ int os_classic_hfp_broken(const struct bt_rfcomm *serial) { return serial->phase
 uint64_t os_classic_hfp_progress(void) { return 0; }
 uint64_t os_classic_audio_progress(void) { return 0; }
 uint64_t os_classic_audio_deadline(uint64_t until) { return until; }
-uint64_t os_classic_hfp_deadline(uint64_t until) { return until; }
 uint64_t bt_sdp_server_deadline(const struct bt_sdp_server *s, uint64_t until) { (void)s; return until; }
 int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, uint64_t link,
                           unsigned features, uint64_t deadline)
@@ -40,6 +39,8 @@ void os_application_wake_main(void)
 }
 
 void os_classic_notify(void) {}
+int bt_acl_cancel(struct bt_acl *a, uint64_t generation, uint64_t deadline)
+{ (void)a; (void)generation; (void)deadline; return 1; }
 
 static void (*meanwhile)(void);      /* what the owner does on its core while a call takes the time */
 uint64_t sunstone_deadline_now_us(void)
@@ -206,18 +207,12 @@ static void profile_cancellation(void)
     atomic_store(&classic.output_pending, 1);
     assert(os_classic_deadline(UINT64_MAX) > 1);
     atomic_store(&classic.output_pending, 0);
-    /* Nor has the timer of a closing channel once it has stopped: bt_l2cap_step serves a running timer only, and a listed
-     * time that no step serves restarts the controller. */
-    struct bt_l2cap_channel *const channels = classic.l2cap.channels;
-    const unsigned channel_count = classic.l2cap.channel_count;
-    struct bt_l2cap_channel closing = {.state = BT_L2CAP_DISCONNECTING, .deadline = 5000, .timer_deadline = 1};
-    classic.l2cap.channels = &closing;
-    classic.l2cap.channel_count = 1;
-    assert(os_classic_deadline(UINT64_MAX) > 1);
-    closing.timer = BT_L2CAP_RTX;
-    assert(os_classic_deadline(UINT64_MAX) == 1);
-    classic.l2cap.channels = channels;
-    classic.l2cap.channel_count = channel_count;
+    /* The time a step of this pass waits for is listed; the next pass clears it. */
+    bt_h4_wait(&classic.acl.hci->transport, 2);
+    bt_h4_wait(&classic.acl.hci->transport, 3);
+    assert(os_classic_deadline(UINT64_MAX) == 2);
+    classic.acl.hci->transport.wake = 0;
+    assert(os_classic_deadline(UINT64_MAX) > 3);
 }
 
 int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by)
@@ -473,13 +468,14 @@ int main(void)
     classic.state = CONNECTING;
     classic.auth_started = 1;
     classic.security.pending = 1;
-    assert(connection_expired(1000) == -1 && classic.state == CONNECTING);
-    classic.security.pending = 0;
+    /* A peer timeout during pairing ends the link cleanly without restarting the controller. */
     assert(connection_expired(1000) == 1 && classic.state == CLOSING);
     assert(classic.disconnect_status == SS_CLASSIC_OPERATION_TIMEOUT && !classic.failure);
     assert(classic.security.stopping);
     assert(atomic_load(&classic.closing_by) == classic.deadline);
     atomic_store(&classic.closing_by, 0);
+    classic.security.pending = 0;
+    classic.security.stopping = 0;
 
     controller.last_status = 0x0c;
     controller.opcode = 0x1004;

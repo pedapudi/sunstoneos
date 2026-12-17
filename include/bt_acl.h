@@ -186,6 +186,8 @@ int bt_acl_listen(struct bt_acl *, const uint8_t address[6], uint64_t deadline,
 int bt_acl_retire(struct bt_acl *, uint64_t link_generation);
 /* Only reason0x13 (local user termination) is currently emitted. */
 int bt_acl_disconnect(struct bt_acl *, uint64_t link_generation, uint64_t deadline);
+/* Cancel one pending outgoing attempt without stopping controller admission. */
+int bt_acl_cancel(struct bt_acl *, uint64_t link_generation, uint64_t deadline);
 /* Close connection/listen admission while permitting upper-layer close data.
  * Unsent attempts close locally; received requests are rejected. Stop follows
  * upper-layer closure and also closes data admission, cancels accepted outgoing

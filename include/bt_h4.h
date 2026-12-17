@@ -59,10 +59,15 @@ struct bt_h4 {
     size_t tx_header;
     size_t tx_length, tx_offset, staged, stage_offset;
     uint64_t now, deadline, partial_deadline, tx_deadline, next_serial, stage_tag;
+    uint64_t wake; /* bt_h4_wait */
     unsigned count, assembling, deferred_irq;
     enum bt_h4_state state;
     enum bt_h4_fault fault_reason;
 };
+/* Wake the owner at this time: called by the step that will act on it. The owner clears wake before each pass, so a time
+ * that no step of the latest pass waits for is not listed. */
+static inline void bt_h4_wait(struct bt_h4 *q, uint64_t at)
+{ if (at && (!q->wake || at < q->wake)) q->wake = at; }
 /* Each record supplies its .storage before init. Record metadata and packet
  * storage must be disjoint from each other, UART, transport and config.
  * Capacity 257..65539. Invalid input leaves object untouched and does no I/O.

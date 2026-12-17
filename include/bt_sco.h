@@ -68,10 +68,24 @@ struct bt_sco {
     /* Which check recorded BT_SCO_IDENTITY (enum bt_sco_identity_site); 0 for other errors. */
     unsigned fault_site;
 };
-/* The controller took a setup and has not reported its outcome in time (seen on the AIC8800 when the headset's link
- * hangs). Only the end of the ACL link ends such a setup: the caller disconnects it, and the slot then closes. */
+/* Phases waiting on the remote link rather than a local HCI command reply. */
+static inline unsigned bt_sco_peer_phase(enum bt_sco_phase p)
+{ return p==BT_SCO_FEATURE_WAIT || p==BT_SCO_SETUP_WAIT || p==BT_SCO_DISCONNECT_QUEUED || p==BT_SCO_DISCONNECT_WAIT; }
+static inline unsigned bt_sco_tx_overdue(const struct bt_sco *q,const struct bt_sco_link *l)
+{
+    if(q->stop_deadline)return 0;
+    for(unsigned i=0;i<BT_SCO_PACKETS;++i)
+        if(q->tx[i].link==l->generation && q->tx[i].state==BT_SCO_SENT && q->now>=q->tx[i].deadline)return 1;
+    return 0;
+}
+/* A peer-wait procedure or sent audio packet timed out: disconnect the ACL link instead of faulting HCI. */
 static inline unsigned bt_sco_overdue(const struct bt_sco *q,const struct bt_sco_link *l)
-{ return l->phase==BT_SCO_SETUP_WAIT && !q->stop_deadline && q->now>=l->deadline; }
+{
+    if(q->stop_deadline)return 0;
+    if(bt_sco_peer_phase(l->phase) && q->now>=l->deadline)return 1;
+    return (l->phase==BT_SCO_OPEN || l->phase==BT_SCO_DISCONNECT_QUEUED || l->phase==BT_SCO_DISCONNECT_WAIT) &&
+        bt_sco_tx_overdue(q,l);
+}
 /* The checks behind BT_SCO_IDENTITY, so a fault word can tell them apart. */
 enum bt_sco_identity_site {BT_SCO_SITE_NONE,
     BT_SCO_SITE_BINDING,    /* the owner's scheduling binding (bt_sco_binding.current) no longer holds */

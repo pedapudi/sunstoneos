@@ -701,6 +701,7 @@ int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
     for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].state==BT_L2CAP_PARTIAL) {
         const unsigned li=link_index(q,q->rx[i].link);
         if(q->acl->hci->transport.now>=q->rx[i].deadline || q->acl->links[li].state==BT_ACL_CLOSED)break_link(q,li);
+        else bt_h4_wait(&q->acl->hci->transport,q->rx[i].deadline);
     }
     if(lower_results(q)!=1)return step_failure(q,-1,BT_L2CAP_FAULT_RESULTS);
     for(unsigned i=0;i<q->channel_count;++i) {
@@ -715,6 +716,10 @@ int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
             if(now>=c->deadline)quarantine(c,BT_L2CAP_CALLER_EXPIRED);
             else if(c->timer!=BT_L2CAP_TIMER_NONE && now>=c->timer_deadline)
                 quarantine(c,c->timer==BT_L2CAP_RTX ? BT_L2CAP_RTX_EXPIRED : BT_L2CAP_ERTX_EXPIRED);
+            else {
+                bt_h4_wait(&q->acl->hci->transport,c->deadline);
+                if(c->timer!=BT_L2CAP_TIMER_NONE)bt_h4_wait(&q->acl->hci->transport,c->timer_deadline);
+            }
         }
     }
     const struct bt_h4_record *record=0;

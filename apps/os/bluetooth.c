@@ -938,7 +938,8 @@ static int adv_record(const struct bt_h4_record *rec)
     else return -1;
     adv.awaiting=0;
     if(adv.step==ADV_DISABLE){
-        if(status){note(F_LINK,(uint32_t)adv.op<<16|(uint32_t)p[0]<<8|status);return -2;}
+        /* 0x0c (Command Disallowed): a racing connection already disabled advertising. */
+        if(status&&status!=0x0c){note(F_LINK,(uint32_t)adv.op<<16|(uint32_t)p[0]<<8|status);return -2;}
         adv_finish(0);
     }else if(status)adv_finish(status);
     else if(adv.step==ADV_ENABLE){

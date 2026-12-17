@@ -40,10 +40,14 @@ int bt_sco_open(struct bt_sco *q, const struct bt_hfp_ag *ag, unsigned listening
     ++opens;
     return 1;
 }
+static unsigned l2cap_broken;
+int bt_l2cap_link_broken(const struct bt_l2cap *q, uint64_t link)
+{ (void)q; (void)link; return (int)l2cap_broken; }
 int bt_sco_close(struct bt_sco *q, uint64_t generation, uint64_t deadline)
 {
     assert(q == &worker.sco && generation == 1 && deadline > controller.transport.now);
     audio_link.phase = BT_SCO_DISCONNECT_QUEUED;
+    audio_link.deadline = deadline;
     ++closes;
     return 1;
 }
@@ -66,6 +70,9 @@ int bt_sco_retry_cvsd(struct bt_sco *q, uint64_t old, uint64_t deadline, uint64_
 { (void)q; (void)old; (void)deadline; (void)id; assert(!"bt_sco_retry_cvsd"); return -1; }
 int bt_rfcomm_release_receive(struct bt_rfcomm *r, uint64_t id)
 { (void)r; (void)id; assert(!"bt_rfcomm_release_receive"); return -1; }
+const struct bt_rfcomm_buffer *bt_rfcomm_result(const struct bt_rfcomm *r) { (void)r; return NULL; }
+int bt_rfcomm_close(struct bt_rfcomm *r, uint64_t bound) { (void)r; (void)bound; assert(!"bt_rfcomm_close"); return -1; }
+int bt_rfcomm_release(struct bt_rfcomm *r) { (void)r; assert(!"bt_rfcomm_release"); return -1; }
 int bt_rfcomm_storage_disjoint(const struct bt_rfcomm *r, const void *p, size_t n)
 { (void)r; (void)p; (void)n; assert(!"bt_rfcomm_storage_disjoint"); return -1; }
 int bt_l2cap_storage_disjoint(const struct bt_l2cap *q, const void *p, size_t n)
@@ -120,10 +127,26 @@ int main(void)
     wake();
     assert(!strcmp(sent, "\r\n+BVRA: 1\r\n") && worker.ag.recognition && voices == 1 && opens == 1);
 
-    /* The service wakes for the headset's answer to a codec offer, which also has a bound once the offer has left. */
+    /* The service wakes for the headset's answer to a codec offer, which also has a bound once the offer has left; a
+     * faulted gateway serves no timer. */
     worker.ag.codec_deadline = 7000;
-    assert(os_classic_hfp_deadline(UINT64_MAX) == 7000);
+    controller.transport.wake = 0;
+    wake();
+    assert(controller.transport.wake == 7000);
     worker.ag.codec_deadline = 0;
+
+    /* The next silence packet is a time to wake for, and not while the audio connection ends. */
+    audio_link.phase = BT_SCO_OPEN;
+    worker.next_silence = 1500;
+    controller.transport.wake = 0;
+    wake();
+    assert(controller.transport.wake == 1500);
+    worker.ending = 1;
+    controller.transport.wake = 0;
+    wake();
+    assert(!controller.transport.wake);
+    worker.ending = 0;
+    audio_link.phase = BT_SCO_CLOSED;
 
     /* The application takes no events: the audio is dropped and counted, and no packet stays in the controller's
      * receive records, first without an announced rate and then when the recognition ends. */
@@ -141,6 +164,21 @@ int main(void)
     room = 1;
     wake();
     assert(voices == 2 && closes == 1);
+
+    /* Even with broken L2CAP, os_classic_hfp_end closes open SCO audio first and skips RFCOMM wire close. */
+    struct bt_acl_link acl_link = {.generation = 5, .state = BT_ACL_CONNECTED};
+    acl.links = &acl_link;
+    acl.link_count = 1;
+    audio_link.acl_generation = 5;
+    audio_link.phase = BT_SCO_OPEN;
+    l2cap_broken = 1;
+    assert(os_classic_hfp_end(&serial, controller.transport.now + 4000) == 0);
+    assert(closes == 2 && audio_link.phase == BT_SCO_DISCONNECT_QUEUED);
+    assert(os_classic_hfp_end(&serial, controller.transport.now + 4000) == 0);
+    audio_link.phase = BT_SCO_CLOSED;
+    assert(os_classic_hfp_end(&serial, controller.transport.now + 4000) == 1);
+    l2cap_broken = 0;
+
     puts("PASS headset service: a queued response leaves in its own wake; a full event queue holds no audio");
     return 0;
 }

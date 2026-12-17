@@ -37,7 +37,6 @@ void os_service_absent(enum os_service s){assert(radio_absent&&s==OS_SERVICE_BLU
 int os_service_failed(enum os_service s){assert(s==OS_SERVICE_RADIO);return (int)radio_absent;}
 struct board_radio *os_board_radio(void){return 0;}
 int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=now;return 1;}
-
 static const uint8_t address[6]={1,2,3,4,5,6};
 /* The service as configure() and the first commands leave it. */
 static void serving(void)
@@ -108,6 +107,13 @@ static void late_requests(void)
     controller_fails();
     restart();
 }
+static void adv_disable_raced(void)
+{
+    uint8_t cc[]={0x0e,4,1,0x0a,0x20,0x0c};
+    struct bt_h4_record rec={.storage={cc,sizeof(cc)},.type=4,.length=sizeof(cc),.tag=7};
+    adv.step=ADV_DISABLE;adv.awaiting=1;adv.op=0x200a;adv.tag=7;adv.link=ADV_NO_LINK;
+    assert(adv_record(&rec)==1&&adv.step==ADV_IDLE&&!adv.awaiting&&bt.phase==OPEN&&!bt.status.fault);
+}
 /* The radio's bring-up failed, so there is no radio to ask: the service fails at once, and a stop finds it closed. */
 static void no_radio(void)
 {
@@ -123,6 +129,7 @@ int main(void)
 {
     atomic_store(&wanted_flag,1);
     serving();
+    adv_disable_raced();
     connect_meets_restart();
     packet_under_way();
     late_requests();

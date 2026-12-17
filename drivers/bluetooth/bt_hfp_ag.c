@@ -304,14 +304,25 @@ static void notify(struct bt_hfp_ag *q)
     }
 #endif
 }
+/* Whether a timer of the gateway has passed; the owner wakes for those that have not. */
+static int expired(struct bt_hfp_ag *q)
+{
+    const uint64_t timers[]={q->codec_deadline,q->line_deadline,q->phase==BT_HFP_AG_INITIALIZING?q->setup_deadline:0,
+        q->response_length && !q->response_accepted?q->response_deadline:0};
+    if(q->phase==BT_HFP_AG_CLOSING)return 0;
+    for(unsigned i=0;i<sizeof(timers)/sizeof(*timers);++i){
+        if(timers[i] && q->now>=timers[i])return 1;
+        bt_h4_wait(&q->rfcomm->l2cap->acl->hci->transport,timers[i]);
+    }
+    return 0;
+}
 static int check_progress(struct bt_hfp_ag *q,unsigned bytes)
 {
     if(!q || !q->rfcomm || !bytes || bytes>512 || q->phase==BT_HFP_AG_OFF || q->phase==BT_HFP_AG_FAULT)return -1;
     if(!identity(q))return fail(q,BT_HFP_AG_IDENTITY);
     if(q->phase==BT_HFP_AG_CLOSED)return 0;
     uint64_t now=stamp(q);if(now<q->now)return fail(q,BT_HFP_AG_LOWER);q->now=now;
-    if(q->phase!=BT_HFP_AG_CLOSING && ((q->codec_deadline && now>=q->codec_deadline) || (q->phase==BT_HFP_AG_INITIALIZING && now>=q->setup_deadline) ||
-       (q->line_deadline && now>=q->line_deadline) || (q->response_length && !q->response_accepted && now>=q->response_deadline)))return fail(q,BT_HFP_AG_EXPIRED);
+    if(expired(q))return fail(q,BT_HFP_AG_EXPIRED);
     return 1;
 }
 static int pump_ag(struct bt_hfp_ag *q,unsigned bytes)

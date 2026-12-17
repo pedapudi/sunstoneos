@@ -637,13 +637,13 @@ int bt_rfcomm_pump(struct bt_rfcomm *q)
     if(!authorized(q)) {
         if(!q->incoming || q->channel || q->admission)return fault(q,BT_RFCOMM_SECURITY);
         if(clock_now(q)>=q->deadline){q->error=BT_RFCOMM_EXPIRED;q->phase=BT_RFCOMM_CLOSED;return 0;}
-        return 1;
+        bt_h4_wait(&q->l2cap->acl->hci->transport,q->deadline);return 1;
     }
     if(transmit_results(q)!=1)return fault(q,BT_RFCOMM_LOWER);
     if(q->incoming && !q->channel) {
         if(!adopt(q)) {
             if(clock_now(q)>=q->deadline){q->error=BT_RFCOMM_EXPIRED;q->phase=BT_RFCOMM_CLOSED;return 0;}
-            return 1;
+            bt_h4_wait(&q->l2cap->acl->hci->transport,q->deadline);return 1;
         }
     }
     const struct bt_l2cap_channel *c=channel(q);if(!c || c->link!=q->link)return fault(q,BT_RFCOMM_LOWER);
@@ -664,6 +664,9 @@ int bt_rfcomm_pump(struct bt_rfcomm *q)
        (q->timer && now>=q->timer)) {
         q->error=BT_RFCOMM_EXPIRED;enter_close(q,a733_deadline_after_saturating(now,20000000));q->wire_closed=1;
     }
+    if(q->phase==BT_RFCOMM_CLOSING)bt_h4_wait(&q->l2cap->acl->hci->transport,q->close_deadline);
+    if(q->phase==BT_RFCOMM_OPENING || q->phase==BT_RFCOMM_NEGOTIATING)bt_h4_wait(&q->l2cap->acl->hci->transport,q->deadline);
+    if(q->timer)bt_h4_wait(&q->l2cap->acl->hci->transport,q->timer);
     const struct bt_l2cap_pdu *rx=0;
     for(unsigned i=0;i<BT_L2CAP_PDUS;++i) {
         const struct bt_l2cap_pdu *p=&q->l2cap->rx[i];

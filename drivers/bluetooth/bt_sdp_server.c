@@ -365,7 +365,7 @@ uint64_t bt_sdp_server_deadline(const struct bt_sdp_server *s,uint64_t until)
     for(unsigned i=0;i<s->session_count;++i) {
         const struct bt_sdp_server_session *q=&s->sessions[i];
         if(!q->channel || q->error)continue;
-        if(q->closing && q->close_deadline<until)until=q->close_deadline;
+        if(q->closing && !q->close_started && q->close_deadline<until)until=q->close_deadline;
         if((q->pending_length || q->tx_serial) && q->deadline<until)until=q->deadline;
     }
     return until;

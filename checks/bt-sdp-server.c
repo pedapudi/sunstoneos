@@ -180,6 +180,7 @@ static void close_pending_tx(void)
     d.lower.automatic_credits=1;unsigned out=sout(&d);
     const struct l2cap_cmd_hdr *c=command_out(&d.lower,out,L2CAP_DISCONN_REQ);
     assert(!d.server.sessions[0].tx_serial && d.server.sessions[0].error==BT_SDP_SERVER_OK);
+    assert(d.server.sessions[0].close_started && bt_sdp_server_deadline(&d.server,UINT64_MAX)==UINT64_MAX);
     uint8_t reply[4];memcpy(reply,c+1,4);signal_in(&d.lower,L2CAP_DISCONN_RSP,c->ident,reply,4);
     for(unsigned i=0;i<15;++i)spoll(&d);
     assert(bt_sdp_server_release_channel(&d.server,identity)==1);
