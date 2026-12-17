@@ -12,6 +12,8 @@ struct bt_msbc {
      * them is one frame's time and is reported as one lost frame. */
     unsigned searching, skipped;
 };
+/* The first byte of an mSBC frame (HFP 1.9 appendix A). */
+#define MSBC_SYNC 0xadu
 /* HFP 1.9 Table 5.3: the H2 header's second byte for sequence numbers 0..3. */
 static const uint8_t sequence[4] = {0x08, 0x38, 0xc8, 0xf8};
 
@@ -58,8 +60,10 @@ static unsigned header(const uint8_t *frame)
 
 int bt_msbc_receive(struct bt_msbc *c, uint8_t byte, unsigned damaged, uint8_t pcm[BT_MSBC_PCM])
 {
-    /* Without a lock, slide until two header bytes appear; the frame then fills. */
-    if (!c->locked && (c->used == 0 ? byte != 1 : c->used == 1 && header((uint8_t[]){1, byte}) == 4)) {
+    /* Without a lock, slide until the header's two bytes and the codec's synchronization byte appear; the frame then fills.
+     * Neither the header's second byte nor that byte can start a header, so only the byte at hand can. */
+    if (!c->locked && (c->used == 0 ? byte != 1 : c->used == 1 ? header((uint8_t[]){1, byte}) == 4 :
+                       c->used == 2 && byte != MSBC_SYNC)) {
         const unsigned passed = c->used + (byte != 1);
         c->used = c->damaged = 0;
         if (c->searching && (c->skipped += passed) >= BT_MSBC_FRAME) {
@@ -82,13 +86,13 @@ int bt_msbc_receive(struct bt_msbc *c, uint8_t byte, unsigned damaged, uint8_t p
         c->skipped = 0;
         return 2;
     }
-    const unsigned in_order = !c->locked || seq == c->sequence;
+    const unsigned gap = c->locked && seq != c->sequence ? 2u : 0u;
     c->locked = 1;
     c->searching = c->skipped = 0;
     c->sequence = (seq + 1) & 3;
     size_t written = 0;
-    if (was_damaged || !in_order || c->frame[59] != 0 ||
+    if (was_damaged || c->frame[59] != 0 ||
         sbc_decode(&c->decoder, c->frame + 2, 57, pcm, BT_MSBC_PCM, &written) != 57 || written != BT_MSBC_PCM)
         return 2;
-    return 1;
+    return (int)(gap | 1u);
 }

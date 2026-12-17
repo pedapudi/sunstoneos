@@ -32,7 +32,7 @@ static struct hfp_worker {
      * (CVSD) or frames (mSBC); the next PCM event is then a loss marker. */
     unsigned dropped;
     /* The receive position in the packet being decoded and the decoded frame
-     * not yet published (0 none, 1 PCM, 2 lost). */
+     * not yet published (bt_msbc_receive: bit 0 PCM, bit 1 a loss before it). */
     size_t offset;
     unsigned decoded;
     uint8_t pcm[BT_MSBC_PCM];
@@ -181,9 +181,8 @@ static int receive(void)
             if (audio(packet->status, packet->bytes, packet->length) < 0) return -1;
         } else {
             for (;;) {
-                if (hfp->decoded && audio(hfp->decoded == 1 ? 0 : HFP_LOST, hfp->decoded == 1 ? hfp->pcm : NULL,
-                                          hfp->decoded == 1 ? BT_MSBC_PCM : 0) < 0)
-                    return -1;
+                if (hfp->decoded & 2u && audio(HFP_LOST, NULL, 0) < 0) return -1;
+                if (hfp->decoded & 1u && audio(0, hfp->pcm, BT_MSBC_PCM) < 0) return -1;
                 hfp->decoded = 0;
                 if (hfp->offset == packet->length) break;
                 hfp->decoded = (unsigned)bt_msbc_receive(hfp->msbc, packet->bytes[hfp->offset++],
