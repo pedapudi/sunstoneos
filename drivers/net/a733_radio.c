@@ -1,5 +1,4 @@
 #include "a733_fault_order.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_radio.h"
 #include "a733_radio_profile.h"
 #include "a733_range.h"
@@ -24,7 +23,7 @@ static int outside(struct a733_radio *s,const void *p,size_t n)
     return 1;
 }
 static int owner(struct a733_radio *s)
-{return s && s->self==s && xTaskGetCurrentTaskHandle()==s->config.owner_task && SS_STACK_LOAD(a733_radio_platform_ops.current, s->platform->ops.current)(s->platform->cookie)==1;}
+{return s && s->self==s && xTaskGetCurrentTaskHandle()==s->config.owner_task && s->platform->ops.current(s->platform->cookie)==1;}
 static int enter(struct a733_radio *s)
 {
     if(!owner(s))return 0;unsigned expected=0;
@@ -52,7 +51,7 @@ static enum a733_radio_state fail_at(struct a733_radio *s,unsigned line)
 #define fail(s) fail_at((s),(unsigned)__LINE__)
 static int now(struct a733_radio *s,uint64_t *out)
 {
-    return SS_STACK_LOAD(a733_radio_platform_ops.now_us, s->platform->ops.now_us)(s->platform->cookie,out)==1&&
+    return s->platform->ops.now_us(s->platform->cookie,out)==1&&
         a733_monotonic_advance(*out,&s->last_now);
 }
 enum a733_radio_state a733_radio_fail(struct a733_radio *s)
@@ -61,7 +60,7 @@ enum a733_radio_state a733_radio_fail(struct a733_radio *s)
     return leave(s,fail_at(s,0)); /* An outside failure is not a radio failure site. */
 }
 static uint64_t profile_now(const struct a733_radio *s)
-{uint64_t t=0;if(s->platform->ops.now_us)(void)SS_STACK_LOAD(a733_radio_platform_ops.now_us, s->platform->ops.now_us)(s->platform->cookie,&t);return t;}
+{uint64_t t=0;if(s->platform->ops.now_us)(void)s->platform->ops.now_us(s->platform->cookie,&t);return t;}
 static int runtime_ready(const struct a733_radio *s)
 {
     return s->firmware.state==AIC8800_FW_START_CONFIRMED&&s->firmware.bt_patch_applied&&

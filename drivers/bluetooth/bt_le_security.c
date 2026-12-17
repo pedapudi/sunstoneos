@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "bt_le_security.h"
-#include "sunstone_stack_callbacks.h"
 #include "bt_smp.h"
 #include "bt_smp_crypto.h"
 #include <stdatomic.h>
@@ -456,7 +455,7 @@ static void send_ltk(struct bt_le_security *host, unsigned link, uint64_t now)
 static int publish_bond(struct bt_le_security *host, unsigned link, unsigned status,
                         const struct ss_ble_bond_record *record, const struct ss_ble_bond *saved)
 {
-    return SS_STACK_LOAD(bt_le_security.publish, host->publish)(link, &(struct bt_le_security_event){
+    return host->publish(link, &(struct bt_le_security_event){
         .type = SS_BLE_EVENT_BONDED, .status = status, .record = record, .saved = saved,
     });
 }
@@ -524,7 +523,7 @@ static int pairing_prompt(struct bt_le_security *host, unsigned link, const stru
     const unsigned token = host->next_token;
     if (type != SS_BLE_EVENT_PASSKEY_DISPLAY)
         atomic_store_explicit(&sec->token, token, memory_order_release);
-    const int sent = SS_STACK_LOAD(bt_le_security.publish, host->publish)(link, &(struct bt_le_security_event){
+    const int sent = host->publish(link, &(struct bt_le_security_event){
         .type = type, .token = token, .passkey = action->value,
     });
     if (!sent)
@@ -696,7 +695,7 @@ void bt_le_security_step(struct bt_le_security *host, unsigned link, uint64_t no
     }
     if (!sec->result_pending)
         handle_action(host, link, now);
-    if (sec->result_pending && SS_STACK_LOAD(bt_le_security.publish, host->publish)(link, &(struct bt_le_security_event){
+    if (sec->result_pending && host->publish(link, &(struct bt_le_security_event){
             .type = SS_BLE_EVENT_ENCRYPTED, .status = sec->result, .level = le->security,
             .restored = sec->result_restored,
             .saved = sec->result_restored ? &host->app->bond_storage[sec->bond] : NULL,

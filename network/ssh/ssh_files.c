@@ -2,7 +2,6 @@
  * writing takes bytes only at its end, a rename stays within one directory and replaces its target, and a file has a
  * size and a type but no times. */
 #include "ssh_files.h"
-#include <sunstone_stack_callbacks.h>
 
 #include <errno.h>
 #include <string.h>
@@ -140,10 +139,10 @@ static int files_opendir(void *ctx, const char *path)
     struct ssh_files *f = of(ctx);
     const int access = path_access(f, path, PATH_READ);
     if (access < 0) return access;
-    struct ssh_files_dir *d = SS_STACK_CALL(ssh_env.alloc, f->env->alloc)(f->env->ctx, sizeof *d);
+    struct ssh_files_dir *d = f->env->alloc(f->env->ctx, sizeof *d);
     if (!d) return -ENOMEM;
     int rc = ss_opendir(f->volume, path, &d->position);
-    if (rc < 0) { SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, d, sizeof *d); return rc; }
+    if (rc < 0) { f->env->release(f->env->ctx, d, sizeof *d); return rc; }
     do d->id = (int)(f->next_dir++ & 0x7fffffffu); while (*find_dir(f, d->id));
     d->next = f->dirs;
     f->dirs = d;
@@ -166,7 +165,7 @@ static int files_closedir(void *ctx, int dir)
     struct ssh_files_dir **p = find_dir(f, dir), *d = *p;
     if (!d) return -EBADF;
     *p = d->next;
-    SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, d, sizeof *d);
+    f->env->release(f->env->ctx, d, sizeof *d);
     return 0;
 }
 
@@ -210,19 +209,19 @@ void ssh_files_init(struct ssh_files *f, struct ss_fs *volume, const struct ssh_
 {
     *f = (struct ssh_files){
         .fs = {
-            .open = SS_STACK_BIND(ssh_volume_ops.open, files_open),
-            .read = SS_STACK_BIND(ssh_volume_ops.read, files_read),
-            .write = SS_STACK_BIND(ssh_volume_ops.write, files_write),
-            .close = SS_STACK_BIND(ssh_volume_ops.close, files_close),
-            .stat = SS_STACK_BIND(ssh_volume_ops.stat, files_stat),
-            .fstat = SS_STACK_BIND(ssh_volume_ops.fstat, files_fstat),
-            .opendir = SS_STACK_BIND(ssh_volume_ops.opendir, files_opendir),
-            .readdir = SS_STACK_BIND(ssh_volume_ops.readdir, files_readdir),
-            .closedir = SS_STACK_BIND(ssh_volume_ops.closedir, files_closedir),
-            .remove = SS_STACK_BIND(ssh_volume_ops.remove, files_remove),
-            .mkdir = SS_STACK_BIND(ssh_volume_ops.mkdir, files_mkdir),
-            .rmdir = SS_STACK_BIND(ssh_volume_ops.rmdir, files_rmdir),
-            .rename = SS_STACK_BIND(ssh_volume_ops.rename, files_rename),
+            .open = files_open,
+            .read = files_read,
+            .write = files_write,
+            .close = files_close,
+            .stat = files_stat,
+            .fstat = files_fstat,
+            .opendir = files_opendir,
+            .readdir = files_readdir,
+            .closedir = files_closedir,
+            .remove = files_remove,
+            .mkdir = files_mkdir,
+            .rmdir = files_rmdir,
+            .rename = files_rename,
             .ctx = f },
         .volume = volume, .env = env };
 }
@@ -249,7 +248,7 @@ int ssh_files_find_identity(struct ssh_files *f)
 void ssh_files_forget_keys(struct ssh_files *f)
 {
     if (!f->login_keys) return;
-    SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, f->login_keys, f->login_keys_bytes);
+    f->env->release(f->env->ctx, f->login_keys, f->login_keys_bytes);
     f->login_keys = NULL;
     f->login_keys_bytes = 0;
 }

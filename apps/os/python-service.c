@@ -1,5 +1,4 @@
 #include "python-service.h"
-#include <sunstone_stack_callbacks.h>
 #include "../../runtime/micropython/port.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -145,7 +144,7 @@ static void interpreter(void *unused)
                                       service.stack_bytes-configMINIMAL_STACK_SIZE*sizeof(StackType_t),job.script,job.raw);
         if (job.in_outer) ssh_pipe_end(job.in,false);
         if (job.out_outer) ssh_pipe_end(job.out,true);
-        void (*wake_ssh)(void)=SS_STACK_LOAD(os_python_service.wake_ssh,service.wake_ssh);
+        void (*wake_ssh)(void)=service.wake_ssh;
         unsigned running=RUNNING;
         if (!atomic_compare_exchange_strong(&service.phase,&running,DONE)) release_job();
         wake_ssh();
@@ -199,7 +198,7 @@ static bool bind_endpoint(struct ssh_cmd *cmd,bool output,struct ssh_pipe **owne
     }
     if (!*owned) return false;
     return ssh_pipe_wake_ctx(*owned,output)==service.worker ||
-           ssh_pipe_bind_wake(*owned,output,SS_STACK_BIND(ssh_pipe.wake, wake_python),service.worker,NULL)==0;
+           ssh_pipe_bind_wake(*owned,output,wake_python,service.worker,NULL)==0;
 }
 bool os_python_bind(struct ssh_cmd *cmd)
 {

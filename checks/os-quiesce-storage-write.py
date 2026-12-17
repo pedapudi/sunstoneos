@@ -13,8 +13,7 @@ spec.loader.exec_module(owner_check)
 CHECK_INPUTS = ['apps/os/sd_owner.c', 'apps/os/large_sd.c', 'apps/os/sd_hw.h',
                 'apps/os/quiesce.c', 'apps/os/quiesce.h',
                 'drivers/storage/fat32_rw.c', 'include/fat32_rw.h',
-                'checks/os-quiesce-storage.py', 'checks/os-quiesce-storage-write.c',
-                'include/sunstone_stack_callbacks.h']
+                'checks/os-quiesce-storage.py', 'checks/os-quiesce-storage-write.c']
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -28,8 +27,8 @@ def main():
     assert serve.index('retirement_write(') < serve.index('hw->write_piece')
     assert 'retirement_written(ok)' in serve
     device = owner_check.function(owner, 'writer_device')
-    assert '.transaction = SS_STACK_BIND(fwr_device.transaction, writer_transaction)' in device
-    assert '.write_classified = SS_STACK_BIND(fwr_device.write_classified, writer_classified)' in device
+    assert '.transaction = writer_transaction' in device
+    assert '.write_classified = writer_classified' in device
     image = args.output/'card.img'
     if not image.exists():
         with image.open('wb') as stream: stream.truncate(73728*512)

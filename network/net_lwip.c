@@ -22,7 +22,6 @@
 #include "lwip/sunstone_lwip_port.h"
 #include "sntp.h"
 #include "../include/sunstone_time.h"
-#include "sunstone_stack_callbacks.h"
 
 #include "lwip/apps/mdns.h"
 #include "lwip/igmp.h"
@@ -105,7 +104,7 @@ void *net_lwip_malloc(size_t size)
 {
     if (size > SIZE_MAX - HEADER)
         return NULL;
-    uint8_t *p = SS_STACK_CALL(net_env.alloc, g_net->env.alloc)(g_net->env.ctx, size + HEADER);
+    uint8_t *p = g_net->env.alloc(g_net->env.ctx, size + HEADER);
     if (!p)
         return NULL;
     memcpy(p, &size, sizeof size);
@@ -125,7 +124,7 @@ void net_lwip_free(void *q)
     uint8_t *p = (uint8_t *)q - HEADER;
     size_t size;
     memcpy(&size, p, sizeof size);
-    SS_STACK_CALL(net_env.release, g_net->env.release)(g_net->env.ctx, p, size + HEADER);
+    g_net->env.release(g_net->env.ctx, p, size + HEADER);
 }
 
 void net_lwip_assert(const char *message, const char *file, int line)
@@ -178,7 +177,7 @@ static uint64_t run_timeouts(uint64_t now)
         struct lwip_timeout timer = *g_timeouts;
         net_lwip_free(g_timeouts);
         g_timeouts = timer.next;
-        SS_STACK_CALL(lwip_timeout.handler, timer.handler)(timer.arg);
+        timer.handler(timer.arg);
     }
     return g_timeouts ? g_timeouts->due : UINT64_MAX;
 }
@@ -249,7 +248,7 @@ static void catch_up(uint64_t now)
         }
         uint64_t runs = useful_ticks(t);
         for (uint64_t k = 0; k < ticks && k < runs; k++)
-            SS_STACK_CALL(lwip_timer.run, c->run)();
+            c->run();
     }
 }
 
@@ -407,7 +406,7 @@ static void discovery_sync(void)
         return;
     if (mdns_resp_add_netif(&g_netif, g_mdns->name) == ERR_OK) {
         g_mdns->slot = mdns_resp_add_service(&g_netif, g_mdns->name, "_ssh", DNSSD_PROTO_TCP, g_mdns->port,
-            SS_STACK_BIND(lwip_mdns.txt, discovery_txt), g_mdns);
+            discovery_txt, g_mdns);
         if (g_mdns->slot >= 0)
             return;
     }
@@ -455,7 +454,7 @@ bool net_ssh_discovery(struct net *n, const char *name, uint16_t port, uint64_t 
         *output++ = alphabet[(bits << (6 - held)) & 63];
     *output = '\0';
     g_mdns = ssh;
-    mdns_resp_register_name_result_cb(SS_STACK_BIND(lwip_mdns.result, discovery_result));
+    mdns_resp_register_name_result_cb(discovery_result);
     return true;
 }
 
@@ -543,8 +542,8 @@ static err_t netif_setup(struct netif *netif)
     netif->hwaddr_len = 6;
     memcpy(netif->hwaddr, g_net->dev->mac, 6);
     netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_LINK_UP;
-    netif->output = SS_STACK_BIND(lwip_netif.output, etharp_output);
-    netif->linkoutput = SS_STACK_BIND(lwip_netif.linkoutput, link_output);
+    netif->output = etharp_output;
+    netif->linkoutput = link_output;
     return ERR_OK;
 }
 
@@ -618,7 +617,7 @@ static u8_t echo_input(void *ctx, struct raw_pcb *pcb, struct pbuf *p, const ip_
             msg.header.id != lwip_htons((uint16_t)(w->nonce >> 16)) ||
             msg.header.seqno != lwip_htons((uint16_t)w->nonce)) continue;
         *at = w->next;
-        SS_STACK_CALL(net_echo.done, w->done)(w->ctx, addr);
+        w->done(w->ctx, addr);
         net_lwip_free(w);
         pbuf_free(p);
         return 1;
@@ -632,19 +631,19 @@ void net_echo(struct net *n, uint32_t addr, void (*done)(void *, uint32_t), void
     ip_addr_t dest;
     ip_addr_set_ip4_u32(&dest, lwip_htonl(addr));
     if (!n->addr || !addr || ip_addr_isbroadcast(&dest, &g_netif) || ip_addr_ismulticast(&dest)) {
-        SS_STACK_CALL(net_echo.done, done)(ctx, 0);
+        done(ctx, 0);
         return;
     }
     if (!g_raw_echo) {
         g_raw_echo = raw_new(IP_PROTO_ICMP);
-        if (g_raw_echo) raw_recv(g_raw_echo, SS_STACK_BIND(lwip_raw.recv, echo_input), NULL);
+        if (g_raw_echo) raw_recv(g_raw_echo, echo_input, NULL);
     }
     struct echo_wait *w = net_lwip_malloc(sizeof *w);
     struct pbuf *p = pbuf_alloc(PBUF_IP, sizeof(struct echo_message), PBUF_RAM);
     if (!w || !p || !g_raw_echo || echo_nonce == UINT64_MAX) {
         if (p) pbuf_free(p);
         net_lwip_free(w);
-        SS_STACK_CALL(net_echo.done, done)(ctx, 0);
+        done(ctx, 0);
         return;
     }
     *w = (struct echo_wait){echoes, addr, ++echo_nonce, done, ctx};
@@ -656,7 +655,7 @@ void net_echo(struct net *n, uint32_t addr, void (*done)(void *, uint32_t), void
     if (raw_sendto(g_raw_echo, p, &dest) != ERR_OK) {
         echoes = w->next;
         net_lwip_free(w);
-        SS_STACK_CALL(net_echo.done, done)(ctx, 0);
+        done(ctx, 0);
     }
     pbuf_free(p);
 }
@@ -682,30 +681,28 @@ void net_lwip_init(struct net *n)
     g_closing = false;
     memcpy(&g_rand, n->env.secret + 8, sizeof g_rand);
     g_rand |= 1;
-    g_linear = SS_STACK_CALL(net_env.alloc, n->env.alloc)(n->env.ctx, LINEAR_MAX);
-    SS_STACK_ARRAY(lwip_timer.run, g_timers, run);
-    SS_STACK_EMPTY_IF_DEAD(lwip_mdns.result, net_ssh_discovery);
-    SS_STACK_TARGET(lwip_igmp.mac_filter, 0); /* The station delivers multicast without a host MAC filter. */
+    g_linear = n->env.alloc(n->env.ctx, LINEAR_MAX);
+    /* The station delivers multicast without a host MAC filter. */
     lwip_init();
     for (int t = 0; t < T_COUNT; t++)
         timer_last[t] = n->now;
-    netif_add(&g_netif, NULL, NULL, NULL, NULL, SS_STACK_BIND(lwip_netif.init, netif_setup),
-              SS_STACK_BIND(lwip_netif.input, ethernet_input));
-    netif_set_status_callback(&g_netif, SS_STACK_BIND(lwip_netif.status, status_changed));
+    netif_add(&g_netif, NULL, NULL, NULL, NULL, netif_setup,
+              ethernet_input);
+    netif_set_status_callback(&g_netif, status_changed);
     netif_set_default(&g_netif);
     netif_set_up(&g_netif);
     g_raw_tcp = raw_new(IP_PROTO_TCP);
-    raw_recv(g_raw_tcp, SS_STACK_BIND(lwip_raw.recv, raw_input), NULL);
+    raw_recv(g_raw_tcp, raw_input, NULL);
     g_raw_udp = raw_new(IP_PROTO_UDP);
-    raw_recv(g_raw_udp, SS_STACK_BIND(lwip_raw.recv, raw_input), NULL);
-    sntp_init(&g_sntp, SS_STACK_BIND(lwip_sntp.random32, net_lwip_random));
+    raw_recv(g_raw_udp, raw_input, NULL);
+    sntp_init(&g_sntp, net_lwip_random);
     g_time_pcb = udp_new();
     if (g_time_pcb && udp_bind(g_time_pcb, IP4_ADDR_ANY, 0) != ERR_OK) {
         udp_remove(g_time_pcb);
         g_time_pcb = NULL;
     }
     if (g_time_pcb)
-        udp_recv(g_time_pcb, SS_STACK_BIND(lwip_udp.recv, time_received), NULL);
+        udp_recv(g_time_pcb, time_received, NULL);
 }
 
 void net_lwip_fini(struct net *n)
@@ -720,7 +717,7 @@ void net_lwip_fini(struct net *n)
     while (echoes) {
         struct echo_wait *w = echoes;
         echoes = w->next;
-        SS_STACK_CALL(net_echo.done, w->done)(w->ctx, 0);
+        w->done(w->ctx, 0);
         net_lwip_free(w);
     }
     /* Let lwIP retire its own DNS callback records before releasing its allocator.
@@ -734,7 +731,7 @@ void net_lwip_fini(struct net *n)
         udp_remove(g_time_pcb);
     g_time_pcb = NULL;
     netif_remove(&g_netif);
-    SS_STACK_CALL(net_env.release, n->env.release)(n->env.ctx, g_linear, LINEAR_MAX);
+    n->env.release(n->env.ctx, g_linear, LINEAR_MAX);
     g_net = NULL;
 }
 
@@ -758,7 +755,7 @@ void net_lwip_input(struct net *n, const uint8_t *frame, size_t len)
             return;
     }
     pbuf_take(p, frame, (u16_t)len);
-    if (SS_STACK_CALL(lwip_netif.input, g_netif.input)(p, &g_netif) != ERR_OK)
+    if (g_netif.input(p, &g_netif) != ERR_OK)
         pbuf_free(p);
 }
 
@@ -794,7 +791,7 @@ void net_lwip_link_down(struct net *n)
         if (g_dns_pending)
             g_dns_pending--;
         if (l->done)
-            SS_STACK_CALL(net_resolve.done, l->done)(l->ctx, 0);
+            l->done(l->ctx, 0);
         net_lwip_free(l);
     }
     sunstone_dhcp_dns_discard();
@@ -807,7 +804,7 @@ void net_lwip_link_down(struct net *n)
     while (echoes) {
         struct echo_wait *w = echoes;
         echoes = w->next;
-        SS_STACK_CALL(net_echo.done, w->done)(w->ctx, 0);
+        w->done(w->ctx, 0);
         net_lwip_free(w);
     }
 }
@@ -883,20 +880,20 @@ static void dns_found(const char *name, const ip_addr_t *addr, void *arg)
     while (*at != l) at = &(*at)->next;
     *at = l->next;
     if (l->done)
-        SS_STACK_CALL(net_resolve.done, l->done)(l->ctx, addr ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(addr))) : 0);
+        l->done(l->ctx, addr ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(addr))) : 0);
     net_lwip_free(l);
 }
 
 void net_lwip_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx)
 {
     if (g_closing) {
-        SS_STACK_CALL(net_resolve.done, done)(ctx, 0);
+        done(ctx, 0);
         return;
     }
     catch_up(n->now);
     struct lookup *l = net_lwip_malloc(sizeof *l);
     if (!l) {
-        SS_STACK_CALL(net_resolve.done, done)(ctx, 0);
+        done(ctx, 0);
         return;
     }
     *l = (struct lookup){lookups, done, ctx};
@@ -904,7 +901,7 @@ void net_lwip_resolve(struct net *n, const char *name, void (*done)(void *ctx, u
     ip_addr_t a;
     const bool was_idle = !g_dns_pending;
     g_dns_pending++;
-    err_t e = dns_gethostbyname(name, &a, SS_STACK_BIND(lwip_dns.found, dns_found), l);
+    err_t e = dns_gethostbyname(name, &a, dns_found, l);
     if (e == ERR_INPROGRESS) {
         if (was_idle)
             timer_last[T_DNS] = n->now;

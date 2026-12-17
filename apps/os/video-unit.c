@@ -8,7 +8,6 @@
 #include "a733_pmic.h"
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
-#include "sunstone_stack_callbacks.h"
 
 uint64_t video_unit_lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
 uint64_t video_unit_owner_us(void){uint64_t t=0;return a733_pmic_now(&providers.shared.pmic,&t)==1?t:0;}
@@ -98,14 +97,14 @@ int video_unit_open_pass(struct video_unit *u,uint64_t limit)
     const unsigned cold=*u->cold_step;
     /* A stop ends the open at its next pass: cancelled if nothing was written, else the unit's close ends it. */
     if(video_unit_stopping(u)){
-        if(SS_STACK_CALL(video_unit.cancel,c->cancel)(u->binding)!=A733_VIDEO_OPEN_REFUSED){
+        if(c->cancel(u->binding)!=A733_VIDEO_OPEN_REFUSED){
             (void)video_unit_fail(u,u->cold_fault,cold);
             return -2;
         }
         video_unit_refuse(u,VU_STEP_ROW_TIMEOUT,cold);
         return -1;
     }
-    const int r=SS_STACK_CALL(video_unit.open,c->open)(u->binding,limit);
+    const int r=c->open(u->binding,limit);
     const enum a733_power_row_state s=a733_power_domain_state(&u->domain.row);
     u->row_state=s;
     if(r==1)return 1;
@@ -127,7 +126,7 @@ int video_unit_open_pass(struct video_unit *u,uint64_t limit)
      * unanswered row leaves nothing to close. The binding drops the open's deadline, so a later open starts with its own. */
     if(t>=bound){
         video_unit_refuse(u,VU_STEP_ROW_TIMEOUT,cold|s<<8);
-        if(SS_STACK_CALL(video_unit.cancel,c->cancel)(u->binding)!=A733_VIDEO_OPEN_REFUSED){
+        if(c->cancel(u->binding)!=A733_VIDEO_OPEN_REFUSED){
             (void)video_unit_fail(u,u->cold_fault,cold|s<<8);
             return -2;
         }
@@ -152,7 +151,7 @@ int video_unit_close_binding(struct video_unit *u,uint64_t limit,unsigned faulte
 {
     const struct video_unit_calls *const c=u->calls;
     for(;;){
-        const int r=SS_STACK_CALL(video_unit.close,c->close)(u->binding,limit,faulted);
+        const int r=c->close(u->binding,limit,faulted);
         if(r==1)return 1;
         if(r<0||!video_unit_timely(limit))return video_unit_fail(u,u->close_fault,(uint32_t)r);
         if(faulted)os_owner_sleep_us(VU_BUSY_US);

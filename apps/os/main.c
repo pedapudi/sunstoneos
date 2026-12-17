@@ -11,7 +11,6 @@
 #include "radio-quiesce.h"
 #include "quiesce.h"
 #include "a733_smp_placement.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_rt_partition.h"
 extern int os_usb_quiesce_start(void) __attribute__((weak));
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
@@ -458,7 +457,7 @@ void a733_smp_diagnostic_start(void)
 #endif
     if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
     if(!os_scheduler_tasks_prepare())platform_panic("scheduler task capacity",4);
-    if(!os_board_providers_init(&b,SS_STACK_BIND(a733_native_usb.fail,board_usb0_provider_fail),
+    if(!os_board_providers_init(&b,board_usb0_provider_fail,
          A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
     if(!os_usb_quiesce_start||!os_usb_quiesce_start())platform_panic("USB stop registration",5);
     static const struct { void (*entry)(void *); uint32_t words; } functions[] = {

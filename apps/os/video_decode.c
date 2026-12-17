@@ -9,7 +9,6 @@
  * reset, then PLL_VE0 disabled; domain 2 stays ON. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
@@ -189,7 +188,7 @@ static int drain(void *cookie,uint64_t token,uint64_t d)
 /* The executor's write, logged: every decoder write of the picture, in order. */
 static int logged_write(void *v,uint64_t token,uint32_t off,unsigned width,uint32_t value,uint64_t d)
 {
-    const int r=SS_STACK_CALL(a733_video_platform_jpeg_ops.write, a733_video_platform_jpeg_ops()->write)
+    const int r=a733_video_platform_jpeg_ops()->write
         (v,token,off,width,value,d);
     if(r==1){
         RECORD(if(vd.writes<VDEC_CHECK_LOG){vd.info.decode.log[vd.writes][0]=off|(uint32_t)width<<24;
@@ -260,16 +259,6 @@ static int tokens(void)
 #else
         static const struct a733_video_platform_ops platform_ops={video_unit_now,admit,memory,drain,video_unit_enter,video_unit_leave,
             a733_video_platform_native_read,a733_video_platform_native_write,video_unit_spin_now,a733_video_platform_native_write_batch};
-        SS_STACK_TABLE(a733_video_unit_ops.now_us, platform_ops, now_us);
-        SS_STACK_TABLE(a733_video_unit_ops.enter, platform_ops, enter);
-        SS_STACK_TABLE(a733_video_unit_ops.leave, platform_ops, leave);
-        SS_STACK_TABLE(a733_video_unit_ops.read, platform_ops, read);
-        SS_STACK_TABLE(a733_video_unit_ops.write, platform_ops, write);
-        SS_STACK_TABLE(a733_video_unit_ops.spin_now_us, platform_ops, spin_now_us);
-        SS_STACK_TABLE(a733_video_unit_ops.write_batch, platform_ops, write_batch);
-        SS_STACK_TABLE(a733_video_platform_ops.admit, platform_ops, admit);
-        SS_STACK_TABLE(a733_video_platform_ops.memory, platform_ops, memory);
-        SS_STACK_TABLE(a733_video_platform_ops.drain, platform_ops, drain);
         if(!a733_video_platform_init(&vd.platform,c,&platform_ops,NULL))return refuse(VD_STEP_CONFIG,2);
 #endif
         vd.initialized=1;
@@ -537,11 +526,10 @@ static int do_decode(const struct ss_video_decode_jpeg *request,uint64_t deadlin
     }
     struct a733_video_jpeg_ops ops=*a733_video_platform_jpeg_ops();
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
-    ops.write=SS_STACK_BIND(a733_video_jpeg_ops.write, logged_write);
-    ops.write_many=SS_STACK_BIND(a733_video_jpeg_ops.write_many, logged_many);
+    ops.write=logged_write;
+    ops.write_many=logged_many;
 #else
-    SS_STACK_REQUIRE(a733_video_jpeg_ops.write, a733_video_platform_jpeg_ops.write);
-    ops.write_many=SS_STACK_BIND(a733_video_jpeg_ops.write_many, a733_video_platform_jpeg_write_many);
+    ops.write_many=a733_video_platform_jpeg_write_many;
 #endif
     const struct a733_video_jpeg_job job={b[0].cpu,j->input_bytes,b[0].iova,input_bytes,b[1].iova,b[1].mapped,
         b[2].iova,b[2].mapped};
@@ -564,8 +552,7 @@ static int do_decode(const struct ss_video_decode_jpeg *request,uint64_t deadlin
     if(a733_video_jpeg_poll(r)<0||r->state!=A733_VIDEO_JPEG_WAIT)return decode_fault(VD_STEP_DECODE_RUN,at(r));
     o->trigger_ticks=trigger;RECORD(vd.info.decode.trigger_ticks=trigger;)
     /* Nothing polls the decoder: the owner blocks until the handler's notification or the bound. */
-    SS_STACK_TARGET(os_owner.ready,decode_ready);
-    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,decode_ready),NULL,vd.limit);
+    (void)os_owner_wait(decode_ready,NULL,vd.limit);
     if(!atomic_load_explicit(&vd.irq_seen,memory_order_acquire)){
         /* Disarmed first: a handler that already took the interrupt sets irq_seen, which is read once more. */
         atomic_store(&vd.armed,0);
@@ -715,9 +702,6 @@ int os_video_decode_start(void)
     /* The owner task exists from boot and sleeps until a call: the decoder's domain, clocks and interrupt come up in
      * the application's open and go down in its close. */
     os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_ADMIT, 0);
-    SS_STACK_TABLE(video_unit.open, binding_calls, open);
-    SS_STACK_TABLE(video_unit.cancel, binding_calls, cancel);
-    SS_STACK_TABLE(video_unit.close, binding_calls, close);
     /* The row is registered before the power service first runs; the rail token is acquired by the owner task before
      * the first request. */
     if(!video_unit_register(&vd.u,&owner,OS_QUIESCE_VIDEO_DECODE,OS_SERVICE_VIDEO_DECODE,2,VD_OWNER))return 0;

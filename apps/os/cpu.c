@@ -13,7 +13,6 @@
 #include "os_obs_devices.h"
 #endif
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_crumb.h"
 #include "cpu-return.h"
 #include "quiesce.h"
@@ -61,7 +60,7 @@ int os_cpu_boot_point_ok(void){return (int)atomic_load_explicit(&boot_point,memo
  * against the point's voltage under its leases), and it leaves a cluster it cannot decode unchanged and reports it. */
 int os_cpu_admit(void)
 {
-    if(!a733_cpu_clock_report(SS_STACK_BIND(a733_cpu_clock_report.read, read_word),NULL,&report))return 0;
+    if(!a733_cpu_clock_report(read_word,NULL,&report))return 0;
     const uint32_t points[2]={mhz(A733_CPU_LITTLE),mhz(A733_CPU_BIG)},mv[2]={0,0};
     atomic_store_explicit(&dsu_mhz,mhz(A733_CPU_DSU),memory_order_relaxed);
     atomic_store_explicit(&record,pack(points,mv,0),memory_order_release);
@@ -123,8 +122,6 @@ static struct os_quiesce clock_quiesce={.owner=OS_QUIESCE_CPU_CLOCK,
     .order=OS_QUIESCE_CLOCK,.step=clock_quiesce_step,.device=OS_QUIESCE_DEVICE_ONLY};
 int os_cpu_quiesce_register(void)
 {
-    SS_STACK_TARGET(os_quiesce.step, clock_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
     return os_quiesce_register(&clock_quiesce);
 }
 /* Emit once per change of return step, owner phase or driver state. The
@@ -282,10 +279,6 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
      * (a733_cpu_clock_close): both rails end at 800 mV, the CPU-B rate at boot0's 1014 MHz. */
     const int stopping=returning_to_boot();
     if(owner.phase==START){
-        SS_STACK_TABLE(a733_cpu_clock_ops.now, clock_ops, now);
-        SS_STACK_TABLE(a733_cpu_clock_ops.read, clock_ops, read);
-        SS_STACK_TABLE(a733_cpu_clock_ops.write, clock_ops, write);
-        SS_STACK_TABLE(a733_cpu_clock_report.read, clock_ops, read);
         /* The driver may set any point of the chip's speed bin, up to its top points; a chip without a bin column has
          * no points, and the driver inspects and reports and changes nothing. */
         const struct a733_cpu_clock_config config={.owner=A733_BOARD_CPU_OWNER};

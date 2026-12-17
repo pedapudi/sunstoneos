@@ -7,7 +7,6 @@
 static void notify(void *);
 #include "device-owner.h"
 #include "sunstone_deadline.h"
-#include "sunstone_stack_callbacks.h"
 #include <stddef.h>
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context);
 void os_application_wake_task(TaskHandle_t task);

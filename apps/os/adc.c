@@ -16,7 +16,6 @@
 #include "device-owner.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_deadline.h"
 #include "sunstone_adc.h"
 #include <stdatomic.h>
@@ -137,8 +136,7 @@ static int open_op(void *p)
      * first_conversion_us reports what each open took, so the first board run can replace the guess with a measured
      * value and a stated margin. */
     const uint64_t round_us=((uint64_t)__builtin_popcount(a->channels)*period+23u)/24u;
-    SS_STACK_TARGET(os_owner.ready,all_seen);
-    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,all_seen),NULL,started+CALIBRATION_ALLOWANCE_US+round_us)){
+    if(!os_owner_wait(all_seen,NULL,started+CALIBRATION_ALLOWANCE_US+round_us)){
         note(F_FIRST,atomic_load_explicit(&adc.seen,memory_order_acquire));(void)stop();return -1;}
     adc.first_us=(uint32_t)(os_owner_now_us()-started);
     adc.open=1;

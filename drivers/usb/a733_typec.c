@@ -2,7 +2,6 @@
 /* FUSB302 register operations follow the published controller data sheet and
  * Linux driver. Copyright 2016-2017 Google, Inc. */
 #include "a733_typec.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include <stddef.h>
 #define ADDRESS 0x22u
@@ -30,10 +29,10 @@ __attribute__((noinline)) void a733_typec_revoke(struct a733_typec *s)
     if(!s->revoked_by)s->revoked_by=(uintptr_t)__builtin_return_address(0);
     /* The first revoke wakes the owners, so one from another task does not wait out the provider's chosen sleep. */
     if(!atomic_exchange_explicit(&s->revoked,1,memory_order_acq_rel)&&s->config.ops.revoked)
-        SS_STACK_CALL(a733_typec_ops.revoked, s->config.ops.revoked)(s->config.context);
+        s->config.ops.revoked(s->config.context);
 }
 static int clock_read(struct a733_typec *s)
-{uint64_t n;if(SS_STACK_CALL(a733_typec_ops.now, s->config.ops.now)(s->config.context,&n)!=1||n<s->now)return 0;s->now=n;return 1;}
+{uint64_t n;if(s->config.ops.now(s->config.context,&n)!=1||n<s->now)return 0;s->now=n;return 1;}
 static void fault(struct a733_typec *s)
 {
     /* Before LOOK no STATUS0 or measurement has been read: a failed transfer there reports the I2C engine's last
@@ -71,7 +70,7 @@ int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
 }
 int a733_typec_begin(struct a733_typec *s)
 {
-    if(!intact(s)||s->state!=A733_TYPEC_NEW||SS_STACK_CALL(a733_typec_ops.servicing, s->config.ops.servicing)(s->config.context)!=1||
+    if(!intact(s)||s->state!=A733_TYPEC_NEW||s->config.ops.servicing(s->config.context)!=1||
        !clock_read(s))return -1;
     s->state=A733_TYPEC_PREPARE;return 0;
 }
@@ -164,7 +163,7 @@ static int output(struct a733_typec *s,unsigned on)
 {
     uint64_t d;if(!a733_deadline_after(s->now,TRANSACTION_US,&d))return -1;
     if(s->stop_deadline&&d>s->stop_deadline)d=s->stop_deadline;
-    int r=SS_STACK_CALL(a733_typec_ops.vbus, s->config.ops.vbus)(s->config.context,on,d);
+    int r=s->config.ops.vbus(s->config.context,on,d);
     if(r==1)s->enabled=on;
     /* The power task notifies this task when it answers; d bounds the wait if it does not. */
     else if(!r)s->wait_until=d;
@@ -176,7 +175,7 @@ static int active(struct a733_typec *s)
     switch(s->step){
     case 0:{
         uint64_t d;if(!a733_deadline_after(s->now,1000,&d))return -1;
-        r=SS_STACK_CALL(a733_typec_ops.irq, s->config.ops.irq)(s->config.context,&s->irq_level,d);
+        r=s->config.ops.irq(s->config.context,&s->irq_level,d);
         if(!r)s->wait_until=s->now+RETRY_US;
         if(r!=1)return r<0?-1:0;
         /* RISE cleared the interrupt registers and unmasked only VBUSOK,
@@ -214,7 +213,7 @@ static int step(struct a733_typec *s)
     int r;
     switch(s->state){
     case A733_TYPEC_PREPARE:
-        r=SS_STACK_CALL(a733_typec_ops.prepare, s->config.ops.prepare)(s->config.context,A733_TYPEC_NO_DEADLINE);
+        r=s->config.ops.prepare(s->config.context,A733_TYPEC_NO_DEADLINE);
         if(r==1){s->prepared=1;s->state=A733_TYPEC_OFF;}else if(!r)s->wait_until=s->now+PREPARE_RETRY_US;
         return r<0?-1:0;
     case A733_TYPEC_OFF:
@@ -409,7 +408,7 @@ static int drain(struct a733_typec *s)
 int a733_typec_poll(struct a733_typec *s)
 {
     if(!intact(s)){a733_typec_revoke(s);return -1;}
-    if(SS_STACK_CALL(a733_typec_ops.servicing, s->config.ops.servicing)(s->config.context)!=1)return -1;
+    if(s->config.ops.servicing(s->config.context)!=1)return -1;
     unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->entered,&zero,1,memory_order_acquire,memory_order_relaxed)){a733_typec_revoke(s);return -1;}
     int r=0;unsigned oldstep=s->step,oldstage=s->state;enum a733_twi_state oldbus=s->config.bus->state;
     s->wait_until=0;s->wait_irq=0;
@@ -424,7 +423,7 @@ int a733_typec_poll(struct a733_typec *s)
         if(drained<0){s->state=A733_TYPEC_UNCERTAIN;goto done;}
     }
     if(s->prepared&&!s->shutdown_attempted){
-        r=SS_STACK_CALL(a733_typec_ops.live, s->config.ops.live)(s->config.context);
+        r=s->config.ops.live(s->config.context);
         if(r<0)fault(s);else if(!r){s->wait_until=s->now+RETRY_US;goto done;}
     }
     r=step(s);
@@ -433,7 +432,7 @@ int a733_typec_poll(struct a733_typec *s)
         uint64_t d;if(a733_deadline_after(s->now,A733_TYPEC_FRESH_US,&d))atomic_store_explicit(&s->progress_until,d,memory_order_release);else fault(s);
     }
     if(r==2&&!s->shutdown_attempted){
-        int health=SS_STACK_CALL(a733_typec_ops.live, s->config.ops.live)(s->config.context);
+        int health=s->config.ops.live(s->config.context);
         if(health<0||!clock_read(s))fault(s);
         else if(health==1){
             r=publish(s);
@@ -455,7 +454,7 @@ done:
 }
 int a733_typec_stop_poll(struct a733_typec *s,uint64_t deadline)
 {
-    if(!intact(s)||SS_STACK_CALL(a733_typec_ops.servicing, s->config.ops.servicing)(s->config.context)!=1||!deadline)return -1;
+    if(!intact(s)||s->config.ops.servicing(s->config.context)!=1||!deadline)return -1;
     if(s->stop_deadline&&s->stop_deadline!=deadline)return -1;
     s->stop_deadline=deadline;
     if(s->state==A733_TYPEC_OFF_RETAINED)return 1;
@@ -493,7 +492,7 @@ static int observation(struct a733_typec *s,struct a733_typec_token *out,uint64_
     unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->publishing,&zero,1,memory_order_acquire,memory_order_relaxed))return 0;
     struct a733_typec_token t=s->published;
     atomic_store_explicit(&s->publishing,0,memory_order_release);
-    uint64_t now;if(SS_STACK_CALL(a733_typec_ops.now, s->config.ops.now)(s->config.context,&now)!=1||now>=deadline){observation_revoke(s,1,0,0);a733_typec_revoke(s);return -1;}
+    uint64_t now;if(s->config.ops.now(s->config.context,&now)!=1||now>=deadline){observation_revoke(s,1,0,0);a733_typec_revoke(s);return -1;}
     if(!t.provider)return 0;
     if(now<t.observed_us||now-t.observed_us>=A733_TYPEC_FRESH_US||atomic_load_explicit(&s->revoked,memory_order_acquire)){
         observation_revoke(s,now<t.observed_us?3:2,now-t.observed_us,now-s->now);a733_typec_revoke(s);return -1;
@@ -503,15 +502,15 @@ static int observation(struct a733_typec *s,struct a733_typec_token *out,uint64_
 int a733_typec_snapshot(struct a733_typec *s,struct a733_typec_token *out,uint64_t deadline)
 {
     if(!intact(s)||!out||!a733_ranges_disjoint(s,sizeof(*s),out,sizeof(*out))||
-       !SS_STACK_CALL(a733_typec_ops.outside, s->config.ops.outside)(s->config.context,out,sizeof(*out)))return -1;
+       !s->config.ops.outside(s->config.context,out,sizeof(*out)))return -1;
     struct a733_typec_token t;int r=observation(s,&t,deadline);if(r==1)*out=t;return r;
 }
 int a733_typec_validate(struct a733_typec *s,const struct a733_typec_token *token,uint64_t deadline)
 {
     if(!intact(s)||!token||!a733_ranges_disjoint(s,sizeof(*s),token,sizeof(*token))||
-       !SS_STACK_CALL(a733_typec_ops.outside, s->config.ops.outside)(s->config.context,token,sizeof(*token)))return -1;
+       !s->config.ops.outside(s->config.context,token,sizeof(*token)))return -1;
     struct a733_typec_token t;int r=observation(s,&t,deadline);if(r!=1)return r;
-    uint64_t now;if(SS_STACK_CALL(a733_typec_ops.now, s->config.ops.now)(s->config.context,&now)!=1||now>=deadline||
+    uint64_t now;if(s->config.ops.now(s->config.context,&now)!=1||now>=deadline||
        token->provider!=t.provider||token->owner!=t.owner||token->generation!=t.generation||
        token->polarity!=t.polarity||token->observed_us>t.observed_us||now<token->observed_us||
        now-token->observed_us>=A733_TYPEC_FRESH_US){a733_typec_revoke(s);return -1;}
@@ -523,14 +522,14 @@ int a733_typec_live(const struct a733_typec *s)
 int a733_typec_dp_snapshot(struct a733_typec *s,struct a733_typec_dp_token *out,uint64_t deadline)
 {
     if(!intact(s)||!out||!a733_ranges_disjoint(s,sizeof(*s),out,sizeof(*out))||
-       !SS_STACK_CALL(a733_typec_ops.outside, s->config.ops.outside)(s->config.context,out,sizeof(*out)))return -1;
+       !s->config.ops.outside(s->config.context,out,sizeof(*out)))return -1;
     struct a733_typec_token cc;int r=observation(s,&cc,deadline);if(r!=1)return r;
     unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->publishing,&zero,1,memory_order_acquire,memory_order_relaxed))return 0;
     struct a733_typec_dp_token t=s->dp_published;
     atomic_store_explicit(&s->publishing,0,memory_order_release);
     if(!t.provider)return 0;
     uint64_t now;
-    if(SS_STACK_CALL(a733_typec_ops.now, s->config.ops.now)(s->config.context,&now)!=1||now>=deadline||now<t.observed_us||
+    if(s->config.ops.now(s->config.context,&now)!=1||now>=deadline||now<t.observed_us||
        now-t.observed_us>=A733_TYPEC_FRESH_US||atomic_load_explicit(&s->revoked,memory_order_acquire)){
         a733_typec_revoke(s);return -1;
     }
@@ -539,10 +538,10 @@ int a733_typec_dp_snapshot(struct a733_typec *s,struct a733_typec_dp_token *out,
 int a733_typec_dp_validate(struct a733_typec *s,const struct a733_typec_dp_token *t,uint64_t deadline)
 {
     if(!intact(s)||!t||!a733_ranges_disjoint(s,sizeof(*s),t,sizeof(*t))||
-       !SS_STACK_CALL(a733_typec_ops.outside, s->config.ops.outside)(s->config.context,t,sizeof(*t)))return -1;
+       !s->config.ops.outside(s->config.context,t,sizeof(*t)))return -1;
     struct a733_typec_dp_token current;int r=a733_typec_dp_snapshot(s,&current,deadline);if(r!=1)return r;
     uint64_t now;
-    if(SS_STACK_CALL(a733_typec_ops.now, s->config.ops.now)(s->config.context,&now)!=1||now>=deadline||
+    if(s->config.ops.now(s->config.context,&now)!=1||now>=deadline||
        t->provider!=current.provider||t->owner!=current.owner||t->generation!=current.generation||
        t->polarity!=current.polarity||t->pin_assignment!=current.pin_assignment||
        t->observed_us>current.observed_us||

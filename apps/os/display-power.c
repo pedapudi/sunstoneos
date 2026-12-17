@@ -10,7 +10,6 @@
 #include "a733_power_domains.h"
 #include "aarch64_device_memory.h"
 #include "sunstone_deadline.h"
-#include "sunstone_stack_callbacks.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
@@ -37,7 +36,7 @@ int os_display_power_start(void *const *task)
 {
     owner_task=task;
     if(!a733_power_domain_row_init(&row,&providers.domains,1,OWNER,&rail))return 0;
-    row.wake=SS_STACK_BIND(a733_power_domain_row.wake,wake_owner);
+    row.wake=wake_owner;
     return 1;
 }
 static uint64_t now_us(void){return sunstone_deadline_now_us();}

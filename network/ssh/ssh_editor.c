@@ -2,7 +2,6 @@
 #include "ssh_editor.h"
 
 #include "ssh_internal.h"
-#include <sunstone_stack_callbacks.h>
 #include "ssh_file_commands.h"
 #include <errno.h>
 
@@ -11,13 +10,13 @@ static const char prompt[] = "sunstone> ";
 static void *allocate(struct ssh_chan *ch, size_t bytes)
 {
     struct ssh_env *e = &ch->conn->server->env;
-    return SS_STACK_CALL(ssh_env.alloc, e->alloc)(e->ctx, bytes);
+    return e->alloc(e->ctx, bytes);
 }
 
 static void release(struct ssh_chan *ch, void *ptr, size_t bytes)
 {
     struct ssh_env *e = &ch->conn->server->env;
-    if (ptr) SS_STACK_CALL(ssh_env.release, e->release)(e->ctx, ptr, bytes);
+    if (ptr) e->release(e->ctx, ptr, bytes);
 }
 
 /* Display and completion output each grow only as their owner needs more bytes. */
@@ -288,8 +287,8 @@ static void start_completion(struct ssh_chan *ch)
         for (size_t i = 0; (cmd = ssh_builtin(s, i)); ++i)
             if (ssh_find_command(s, cmd->name) == cmd) candidate(c, cmd->name);
     } else if (file || !s->config.complete_object ||
-               !SS_STACK_CALL(ssh_config.complete_object, s->config.complete_object)(s->env.ctx, c->command, c->prefix,
-                   SS_STACK_BIND(os_obs_view.emit, candidate), c)) {
+               !s->config.complete_object(s->env.ctx, c->command, c->prefix,
+                   candidate, c)) {
         if (s->config.files) {
             c->directories_only = !file && c->command && (!strcmp(c->command, "cd") || !strcmp(c->command, "rmdir"));
             const char *slash = strrchr(c->prefix, '/');

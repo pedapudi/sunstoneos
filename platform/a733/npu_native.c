@@ -1,5 +1,4 @@
 #include "a733_npu_native.h"
-#include "sunstone_stack_callbacks.h"
 #include "aarch64_device_memory.h"
 #include "a733_range.h"
 #include "a733_mmio.h"
@@ -22,7 +21,7 @@ static int refuse(struct a733_npu_native *n)
 static _Noreturn void fatal(struct a733_npu_native *n)
 {
     refuse(n);
-    if (n && n->fatal) SS_STACK_CALL(npu_native.fatal, n->fatal)(n->fatal_cookie);
+    if (n && n->fatal) n->fatal(n->fatal_cookie);
     __builtin_trap();
 }
 static int translate(void *unused, uintptr_t cpu, int write, struct aarch64_translation *out)
@@ -82,9 +81,9 @@ int a733_npu_native_init(struct a733_npu_native *n, uintptr_t register_cpu,
     if (!device_mapping(register_cpu, register_physical, 0) ||
         !device_mapping(register_cpu, register_physical, 1)) return 0;
     const struct a733_npu_memory_ops ops = {
-        SS_STACK_BIND(npu_memory_ops.translate, translate),
-        SS_STACK_BIND(npu_memory_ops.cache, cache),
-        SS_STACK_BIND(npu_memory_ops.barrier, barrier)
+        translate,
+        cache,
+        barrier
     };
     if (!a733_npu_memory_init(&n->memory, arena, capacity, arena_physical, buffers, count, &ops, n, tables, table_bytes)) return 0;
     n->registers = register_cpu; n->register_physical = register_physical;

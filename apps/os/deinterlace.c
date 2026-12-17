@@ -27,7 +27,6 @@
 #include "device-owner.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_deadline.h"
 #include "sunstone_deinterlace.h"
 #include "a733_clock_reference.h"
@@ -416,8 +415,7 @@ static int run_op(void *p)
     const uint64_t started=os_owner_now_us();
     done.prepare_us=(uint32_t)(started-called);
     os_owner_wr(DI_START,1);
-    SS_STACK_TARGET(os_owner.ready,finished);
-    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,finished),NULL,started+run_bound_us(&j))&&
+    if(!os_owner_wait(finished,NULL,started+run_bound_us(&j))&&
        atomic_exchange_explicit(&di.armed,0,memory_order_acq_rel)){
         /* No finish: the vendor's recovery (di_drv_wait4finish) pulses the engine's own reset and clears the finish.
          * The planes are unmapped only once the engine reads idle; otherwise they stay mapped until the close, which

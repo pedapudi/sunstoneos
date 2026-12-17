@@ -1,4 +1,3 @@
-#include "sunstone_stack_callbacks.h"
 #include "a733_radio_platform_native.h"
 #include "a733_platform_locks.h"
 #include "task.h"
@@ -24,7 +23,7 @@ static int current(void *cookie)
 static int now(void *cookie,uint64_t *v)
 {
     struct a733_radio_platform_native *n=cookie;
-    return current(n)&&a733_platform_lock_live(n->locks)&&SS_STACK_LOAD(a733_platform_locks.now, n->locks->now)(n->locks->context,v);
+    return current(n)&&a733_platform_lock_live(n->locks)&&n->locks->now(n->locks->context,v);
 }
 /* The clock and the dynamic bound with one reading, without the owner check: the platform calls it only inside a
  * controller call whose owner it has checked (a733_radio_platform.c host_time). Outside a return the bound is zero
@@ -33,8 +32,8 @@ static int now_owned(void *cookie,uint64_t *v)
 {
     struct a733_radio_platform_native *n=cookie;
     struct a733_platform_locks *l=n->locks;
-    if(!SS_STACK_LOAD(a733_platform_locks.now, l->now)(l->context,v))return 0;
-    const uint64_t limit=l->deadline?SS_STACK_LOAD(a733_platform_locks.deadline, l->deadline)(l->context):0;
+    if(!l->now(l->context,v))return 0;
+    const uint64_t limit=l->deadline?l->deadline(l->context):0;
     return !limit||*v<limit;
 }
 static int enter(void *cookie,uint64_t deadline)
@@ -164,7 +163,7 @@ int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,
     for(unsigned i=0;i<count;++i)n->dma_regions[i]=regions[i];
     n->dma_region_count=count;
     n->operations.dma=(volatile struct sunxi_mmc_dma_descriptor *)descriptors;
-    n->operations.dma_sync=SS_STACK_BIND(a733_radio_platform_ops.dma_sync, radio_dma_sync);
+    n->operations.dma_sync=radio_dma_sync;
     return 1;
 }
 int a733_radio_platform_native_init(struct a733_radio_platform_native *n,
@@ -173,17 +172,17 @@ int a733_radio_platform_native_init(struct a733_radio_platform_native *n,
     if(!n||n->initialized||!locks||!locks->initialized||!task)return 0;
     n->locks=locks;n->owner_task=task;
     n->operations = (struct a733_radio_platform_ops){
-        .now_us = SS_STACK_BIND(a733_radio_platform_ops.now_us, now),
-        .current = SS_STACK_BIND(a733_radio_platform_ops.current, current),
-        .enter = SS_STACK_BIND(a733_radio_platform_ops.enter, enter),
-        .leave = SS_STACK_BIND(a733_radio_platform_ops.leave, leave),
-        .retain = SS_STACK_BIND(a733_radio_platform_ops.retain, retain),
-        .read = SS_STACK_BIND(a733_radio_platform_ops.read, read32),
-        .write = SS_STACK_BIND(a733_radio_platform_ops.write, write32),
-        .barrier = SS_STACK_BIND(a733_radio_platform_ops.barrier, barrier),
-        .read_owned = SS_STACK_BIND(a733_radio_platform_ops.read_owned, read_owned),
-        .write_owned = SS_STACK_BIND(a733_radio_platform_ops.write_owned, write_owned),
-        .now_owned = SS_STACK_BIND(a733_radio_platform_ops.now_owned, now_owned),
+        .now_us = now,
+        .current = current,
+        .enter = enter,
+        .leave = leave,
+        .retain = retain,
+        .read = read32,
+        .write = write32,
+        .barrier = barrier,
+        .read_owned = read_owned,
+        .write_owned = write_owned,
+        .now_owned = now_owned,
     };
     n->initialized=1;return 1;
 }

@@ -19,7 +19,6 @@
  *
  * The OS source runs unmodified; this file only supplies what it calls. */
 #include "FreeRTOS.h"
-#include "sunstone_stack_callbacks.h"
 #include "task.h"
 #include "platform.h"
 #include <string.h>

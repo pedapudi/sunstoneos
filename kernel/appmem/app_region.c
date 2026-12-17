@@ -1,5 +1,4 @@
 #include "app_region.h"
-#include "sunstone_stack_callbacks.h"
 #include <string.h>
 
 #define SLOT_FIRST 2u                 /* level-1 slot of APP_REGION_BASE */
@@ -327,9 +326,9 @@ int app_space_set_access(struct app_space *s, const struct app_table_arena *a, c
                 if (!kernel_block(kernel, pa) || (access ? kernel != *e : kernel == *e)) return APP_REGION_INVALID;
                 continue;
             }
-            SS_STACK_CALL(umem_cpu_ops.store, cpu->store)(cpu->ctx, e, access ? kernel | ap_bits(access) : kernel);
+            cpu->store(cpu->ctx, e, access ? kernel | ap_bits(access) : kernel);
         }
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
+    cpu->dsb_ish(cpu->ctx);
     return APP_REGION_OK;
 }
 

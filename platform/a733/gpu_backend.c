@@ -7,7 +7,6 @@
  * Copyright (c) 2023 Imagination Technologies Ltd. See drivers/gpu/LICENSE.pvr.
  */
 #include "a733_gpu_backend.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include "a733_mmio.h"
 #include "aarch64_device_memory.h"
@@ -56,7 +55,7 @@ static int healthy(struct a733_gpu_backend *b)
         atomic_load_explicit(&b->error, memory_order_acquire)) return 0;
     if (b->external.revoked && atomic_load_explicit(b->external.revoked, memory_order_acquire))
         return fail(b, A733_GPU_BACKEND_REVOKED);
-    if (b->external.live && SS_STACK_CALL(a733_gpu_backend_external.live, b->external.live)(b->external.context) != 1)
+    if (b->external.live && b->external.live(b->external.context) != 1)
         return fail(b, A733_GPU_BACKEND_REVOKED);
     return 1;
 }
@@ -359,7 +358,7 @@ static struct a733_gpu_backend *timing_live(void)
        b->service->phase!=PVR_GPU_SERVICE_READY || b->service->queue.phase!=PVR_CCB_ACTIVE ||
        b->recovering || atomic_load_explicit(&b->error,memory_order_acquire) ||
        (b->external.revoked && atomic_load_explicit(b->external.revoked,memory_order_acquire)) ||
-       (b->external.live && SS_STACK_CALL(a733_gpu_backend_external.live, b->external.live)(b->external.context)!=1))return NULL;
+       (b->external.live && b->external.live(b->external.context)!=1))return NULL;
     return b;
 }
 #ifdef SUNSTONE_GPU_NSI_PMU
@@ -458,11 +457,11 @@ int a733_gpu_backend_timing_state(struct gpu_queue_timing_state *s)
 {
     struct a733_gpu_backend *b=timing_live();
     if(!b || !s || !b->power->ops.read)return 0;
-    if(SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CCU,0xe0,&s->pll_raw)==1)s->valid|=1u;
-    if(SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CCU,0xb20,&s->clock_raw)==1)s->valid|=2u;
-    if(SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CCU,0xb24,&s->bgr_raw)==1)s->valid|=4u;
-    if(SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CORE,0,&s->core_policy_raw)==1 &&
-       SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CORE,8,&s->core_status_raw)==1)s->valid|=8u;
+    if(b->power->ops.read(b->power->context,A733_GPU_CCU,0xe0,&s->pll_raw)==1)s->valid|=1u;
+    if(b->power->ops.read(b->power->context,A733_GPU_CCU,0xb20,&s->clock_raw)==1)s->valid|=2u;
+    if(b->power->ops.read(b->power->context,A733_GPU_CCU,0xb24,&s->bgr_raw)==1)s->valid|=4u;
+    if(b->power->ops.read(b->power->context,A733_GPU_CORE,0,&s->core_policy_raw)==1 &&
+       b->power->ops.read(b->power->context,A733_GPU_CORE,8,&s->core_status_raw)==1)s->valid|=8u;
     const struct pvr_fw_buffer *system=&b->memory->resources[PVR_FW_SYSTEM_DATA].storage;
     const struct pvr_fw_buffer *runtime=&b->memory->resources[PVR_FW_RUNTIME_CONFIG].storage;
     const struct pvr_fw_buffer *util=&b->memory->resources[PVR_FW_UTILIZATION].storage;
@@ -805,7 +804,7 @@ static int event(void *context, const unsigned char command[PVR_CCB_COMMAND_BYTE
 {
     struct a733_gpu_backend *b = context;
     if (!active(b)) return 0;
-    if (b->external.event && SS_STACK_CALL(a733_gpu_backend_external.event, b->external.event)(b->external.context, command)) return 1;
+    if (b->external.event && b->external.event(b->external.context, command)) return 1;
     /* No owner took the event: the record names it, the low byte of its
      * type and the low 24 bits of its first payload word. */
     return fail_value_at(b, A733_GPU_BACKEND_EVENT, __LINE__,
@@ -827,7 +826,7 @@ static int isolate(void *context)
     if (b->service->stop.phase != PVR_GPU_STOP_ISOLATE ||
         (b->service->stop.unacknowledged && (!b->recovering || !b->recovery_reset)) || !before(b, deadline) ||
         (b->external.isolate ?
-         SS_STACK_CALL(a733_gpu_backend_external.isolate, b->external.isolate)(b->external.context, b->power, deadline) != 1 :
+         b->external.isolate(b->external.context, b->power, deadline) != 1 :
          !a733_gpu_platform_off_begin(b->power, deadline)))
         return fail(b, A733_GPU_BACKEND_ISOLATION);
     if (!b->external.isolate) return 1;
@@ -869,7 +868,7 @@ static int recovery_begin(void *context,uint64_t *limit)
     if (!active(b) || !limit || !output(b,limit,sizeof(*limit)) || !b->service->config.compute_queue ||
         b->service->phase!=PVR_GPU_SERVICE_READY || !b->external.recovery_limit || b->recovering ||
         b->service->irq_fault || b->memory->phase!=A733_GPU_MEMORY_PUBLISHED) return 0;
-    uint64_t end=SS_STACK_CALL(a733_gpu_backend_external.recovery_limit, b->external.recovery_limit)(b->external.context);
+    uint64_t end=b->external.recovery_limit(b->external.context);
     if (!end || end<=b->last_now) return 0;
     b->recovering=1; b->recovery_write=0; b->recovery_reset=0; *limit=end;
     return 1;
@@ -930,65 +929,63 @@ int a733_gpu_backend_bind(struct a733_gpu_backend *b, struct pvr_gpu_service *s,
     if(p->perf.enabled) {
         c->state.gpu_clock_hz=p->perf.selected_hz;
         c->performance_clock=(struct pvr_gpu_clock_ops){
-            SS_STACK_BIND(pvr_gpu_clock_ops.now, now),
-            SS_STACK_BIND(pvr_gpu_clock_ops.sync_write, clock_sync_write),
-            SS_STACK_BIND(pvr_gpu_clock_ops.sync_read, clock_sync_read),
-            SS_STACK_BIND(pvr_gpu_clock_ops.power_state, clock_power_state),
-            SS_STACK_BIND(pvr_gpu_clock_ops.publish, clock_publish)};
-        c->performance_begin=SS_STACK_BIND(pvr_gpu_service_config.performance_begin, performance_begin);
-        c->performance_poll=SS_STACK_BIND(pvr_gpu_service_config.performance_poll, performance_poll);
-        c->performance_rate=SS_STACK_BIND(pvr_gpu_service_config.performance_rate, performance_rate);
+            now,
+            clock_sync_write,
+            clock_sync_read,
+            clock_power_state,
+            clock_publish};
+        c->performance_begin=performance_begin;
+        c->performance_poll=performance_poll;
+        c->performance_rate=performance_rate;
         c->performance_client=1;
     }
 #endif
     c->queue = (struct pvr_ccb_ops){
-        SS_STACK_BIND(pvr_ccb_ops.read, queue_read),
-        SS_STACK_BIND(pvr_ccb_ops.write, queue_write),
-        SS_STACK_BIND(pvr_ccb_ops.barrier, barrier),
-        SS_STACK_BIND(pvr_ccb_ops.kick, kick)};
+        queue_read,
+        queue_write,
+        barrier,
+        kick};
     c->start = (struct pvr_gpu_start_ops){
-        SS_STACK_BIND(pvr_gpu_service_config.start.now, now),
-        SS_STACK_BIND(pvr_gpu_start_ops.read, start_read),
-        SS_STACK_BIND(pvr_gpu_start_ops.write, start_write),
-        SS_STACK_BIND(pvr_gpu_start_ops.started, started),
-        SS_STACK_BIND(pvr_gpu_start_ops.publish, publish)};
+        now,
+        start_read,
+        start_write,
+        started,
+        publish};
     /* The service keeps this writer when it installs no IRQ acknowledgement. */
-    SS_STACK_TARGET(pvr_gpu_control_ops.write32, control_write);
     c->control = (struct pvr_gpu_control_ops){
         now,
-        SS_STACK_BIND(pvr_gpu_control_ops.read32, control_read),
-        SS_STACK_BIND(pvr_gpu_service_config.control.write32, control_write),
-        SS_STACK_BIND(pvr_gpu_control_ops.compat, compat),
-        SS_STACK_BIND(pvr_gpu_service_config.control.event, event)};
-    c->executed = SS_STACK_BIND(pvr_gpu_service_config.executed, executed); c->flush_mmu = 1;
+        control_read,
+        control_write,
+        compat,
+        event};
+    c->executed = executed; c->flush_mmu = 1;
     c->stop = (struct pvr_gpu_stop_ops){
         now,
-        SS_STACK_BIND(pvr_gpu_stop_ops.read, stop_read),
-        SS_STACK_BIND(pvr_gpu_stop_ops.write, stop_write),
-        SS_STACK_BIND(pvr_gpu_stop_ops.sync_write, sync_write),
-        SS_STACK_BIND(pvr_gpu_stop_ops.sync_read, sync_read),
-        SS_STACK_BIND(pvr_gpu_stop_ops.isolate, isolate),
-        external->isolate ? NULL : SS_STACK_BIND(pvr_gpu_stop_ops.isolate_poll, isolate_poll)};
+        stop_read,
+        stop_write,
+        sync_write,
+        sync_read,
+        isolate,
+        external->isolate ? NULL : isolate_poll};
     c->irq = (struct pvr_gpu_service_irq_ops){
-        SS_STACK_BIND(pvr_gpu_service_irq_ops.mask, irq_mask),
-        SS_STACK_BIND(pvr_gpu_service_irq_ops.rearm, irq_rearm)};
+        irq_mask,
+        irq_rearm};
     if (c->compute_queue) {
-        c->job_irq_ack=SS_STACK_BIND(pvr_gpu_service_config.job_irq_ack, job_irq_ack);
-        c->job_now=SS_STACK_BIND(pvr_gpu_service_config.job_now, job_now);
-        c->job_kick=SS_STACK_BIND(pvr_gpu_service_config.job_kick, job_kick);
+        c->job_irq_ack=job_irq_ack;
+        c->job_now=job_now;
+        c->job_kick=job_kick;
 #ifdef SUNSTONE_GPU_FAST_TIMING
         c->job_probe_sample = job_probe_sample;
 #endif
     }
     c->power = (struct pvr_gpu_service_enable_ops){
-        SS_STACK_BIND(pvr_gpu_service_enable_ops.begin, power_begin),
-        SS_STACK_BIND(pvr_gpu_service_enable_ops.poll, power_poll)};
+        power_begin,
+        power_poll};
 #ifdef SUNSTONE_A733_OS
-    c->next_wait=SS_STACK_BIND(pvr_gpu_service_config.next_wait, next_wait);
+    c->next_wait=next_wait;
 #endif
-    SS_STACK_TARGET(pvr_gpu_service_config.enable, 0);
-    c->enable = NULL; c->context = b; c->compute_mode = SS_STACK_BIND(pvr_gpu_service_config.compute_mode, compute_mode);
-    c->recovery_begin=external->recovery_limit && !external->isolate ? SS_STACK_BIND(pvr_gpu_service_config.recovery_begin, recovery_begin) : NULL;
+    c->enable = NULL; c->context = b; c->compute_mode = compute_mode;
+    c->recovery_begin=external->recovery_limit && !external->isolate ? recovery_begin : NULL;
     return 1;
 }
 

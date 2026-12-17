@@ -10,7 +10,6 @@
 #include "sockring.h"
 #include "sunstone_deadline.h"
 #include <string.h>
-#include <sunstone_stack_callbacks.h>
 
 struct ss_tcp {
     struct sunstone_net_call call;  /* a listener's LISTEN, then one ACCEPT after another; a connection's CONNECT, if it made one, and CLOSE */
@@ -40,7 +39,7 @@ static int pending(const struct ss_tcp *t)
 static void attach(struct ss_tcp *t, const struct sunstone_net_call *c)
 {
     t->sock = c->sock;
-    ss_sock_attach(&t->ring, c->shared, c->tx, c->rx, SS_STACK_BIND(ss_sock.kernel_call, kernel_call), c->sock);
+    ss_sock_attach(&t->ring, c->shared, c->tx, c->rx, kernel_call, c->sock);
 }
 
 struct ss_tcp *ss_tcp_listen(uint16_t port, unsigned backlog, uint32_t buffer_bytes)
@@ -117,7 +116,7 @@ uint32_t ss_net_lookup(const char *name, uint64_t timeout_us)
     const uint64_t now = sunstone_deadline_now_us();
     if (!length || length == SUNSTONE_NET_NAME_BYTES || timeout_us > UINT64_MAX - now) return 0;
     struct lookup l = {.query = {.name = name, .deadline = now + timeout_us,
-                                 .release_owner = SS_STACK_BIND(sunstone_net_query.release_owner, lookup_released)},
+                                 .release_owner = lookup_released},
                        .call = {.op = SUNSTONE_NET_CALL_LOOKUP, .task = xTaskGetCurrentTaskHandle(), .query = &l.query}};
     if (!sunstone_net_call_post(&l.call)) return 0;
     while (!atomic_load_explicit(&l.released, memory_order_acquire)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);

@@ -1,6 +1,5 @@
 /* Class-neutral ownership queues. The native USB task publishes completions
  * and dispatches requests after its interrupt or request notification wakes. */
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_usb_service.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -91,7 +90,7 @@ int os_usb_service_no_device(void)
 static int absent(unsigned device)
 {return atomic_load_explicit(&disconnected,memory_order_acquire)&device?-1:os_usb_service_no_device();}
 unsigned os_usb_service_attached(void){return atomic_load_explicit(&connected,memory_order_acquire);}
-static void wake(void){if(ops.wake)SS_STACK_LOAD(os_usb_service_ops.wake, ops.wake)(context);}
+static void wake(void){if(ops.wake)ops.wake(context);}
 int ss_usb_serial_open(unsigned retained)
 {
     if(!retained||retained>=A733_XHCI_ISOCH_BUFFERS||!allowed())return -1;
@@ -214,7 +213,7 @@ static int camera_consumer_ready(void)
 {return os_usb_service_camera_depth()||ss_usb_camera_open(1)==1;}
 static int serial_consumer_ready(void){return 1;}
 #define camera_SLOTS os_usb_service_camera_depth()
-static void changed(void){if(ops.changed)SS_STACK_LOAD(os_usb_service_ops.changed, ops.changed)(context);}
+static void changed(void){if(ops.changed)ops.changed(context);}
 void os_usb_service_init(const struct os_usb_service_ops *o,void *c)
 {if(o)ops=*o;else memset(&ops,0,sizeof(ops));if(!ops.leave)ops.enter=NULL;context=c;}
 void os_usb_service_connected(unsigned devices)
@@ -348,17 +347,17 @@ int ss_usb_serial_write(uint64_t sequence,const void *data,size_t bytes)
     if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL))return absent(OS_USB_SERIAL);
     if(atomic_load_explicit(&tx.state,memory_order_acquire))return 0;
     if(ops.enter){
-        int entered=SS_STACK_LOAD(os_usb_service_ops.enter, ops.enter)(context);if(entered!=1)return entered<0?-1:0;
+        int entered=ops.enter(context);if(entered!=1)return entered<0?-1:0;
         if(!allowed()||atomic_load_explicit(&tx.state,memory_order_acquire)||
            !(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL)){
-            SS_STACK_LOAD(os_usb_service_ops.leave, ops.leave)(context);return 0;
+            ops.leave(context);return 0;
         }
         atomic_store_explicit(&tx.sequence,sequence,memory_order_relaxed);tx.data=data;tx.bytes=bytes;
         atomic_store_explicit(&tx.state,2,memory_order_release);
-        int result=ops.write?SS_STACK_LOAD(os_usb_service_ops.write, ops.write)(context,sequence,data,bytes):-1;
+        int result=ops.write?ops.write(context,sequence,data,bytes):-1;
         if(result==1)last_tx=sequence;
         else atomic_store_explicit(&tx.state,0,memory_order_release);
-        SS_STACK_LOAD(os_usb_service_ops.leave, ops.leave)(context);return result;
+        ops.leave(context);return result;
     }
     last_tx=sequence;atomic_store_explicit(&tx.sequence,sequence,memory_order_relaxed);tx.data=data;tx.bytes=bytes;
     atomic_store_explicit(&tx.state,1,memory_order_release);wake();return 1;
@@ -493,7 +492,7 @@ void os_usb_service_dispatch(void)
 {
     if(atomic_load_explicit(&serial_open,memory_order_acquire)==SERIAL_OPEN_PENDING){
         int r=!atomic_load_explicit(&retiring,memory_order_acquire)&&ops.serial_depth?
-            SS_STACK_LOAD(os_usb_service_ops.serial_depth, ops.serial_depth)(context,serial_retained):-1;
+            ops.serial_depth(context,serial_retained):-1;
         atomic_store_explicit(&serial_open,r==1?SERIAL_OPEN_DONE:SERIAL_OPEN_FAILED,memory_order_release);
         changed();
     }
@@ -515,7 +514,7 @@ void os_usb_service_dispatch(void)
             const uint64_t token=serial[i].value.token;
             /* Releasing the native view may immediately publish the next one. */
             atomic_store_explicit(&serial[i].state,0,memory_order_release);
-            if(ops.release)SS_STACK_LOAD(os_usb_service_ops.release, ops.release)(context,OS_USB_SERIAL,token);}
+            if(ops.release)ops.release(context,OS_USB_SERIAL,token);}
     }
     const int drain_camera=atomic_load_explicit(&retiring,memory_order_acquire)&&
         atomic_load_explicit(&tx.state,memory_order_acquire)!=2;
@@ -523,7 +522,7 @@ void os_usb_service_dispatch(void)
         const uint64_t token=camera[i].value.token;
         if(token&&token!=camera_pinned&&
            (drain_camera||atomic_load_explicit(&camera_states[i],memory_order_acquire)==3)){
-            if(ops.release)SS_STACK_LOAD(os_usb_service_ops.release, ops.release)(context,OS_USB_CAMERA,token);
+            if(ops.release)ops.release(context,OS_USB_CAMERA,token);
             camera[i].value.token=0;
             atomic_store_explicit(&camera_states[i],0,memory_order_release);
         }
@@ -538,15 +537,15 @@ void os_usb_service_dispatch(void)
             config.result=2;atomic_store_explicit(&config.state,3,memory_order_release);changed();
             cfg=3;
         }else{
-            int r=config.control?(ops.control?SS_STACK_LOAD(os_usb_service_ops.control, ops.control)(context,config.lines):-1):
-                ops.configure?SS_STACK_LOAD(os_usb_service_ops.configure, ops.configure)(context,&config.line):-1;
+            int r=config.control?(ops.control?ops.control(context,config.lines):-1):
+                ops.configure?ops.configure(context,&config.line):-1;
             if(r==1)cfg=2;
             else{config.result=-1;atomic_store_explicit(&config.state,3,memory_order_release);changed();cfg=3;}
         }
     }
     if(cfg==2){
-        if(config_cancel==atomic_load_explicit(&config.sequence,memory_order_relaxed)&&ops.cancel)SS_STACK_LOAD(os_usb_service_ops.cancel, ops.cancel)(context,1);
-        int r=ops.configured?SS_STACK_LOAD(os_usb_service_ops.configured, ops.configured)(context):-1;
+        if(config_cancel==atomic_load_explicit(&config.sequence,memory_order_relaxed)&&ops.cancel)ops.cancel(context,1);
+        int r=ops.configured?ops.configured(context):-1;
         if(r){config.result=r==1||r==2?r:-1;atomic_store_explicit(&config.state,3,memory_order_release);changed();}
     }
     unsigned w=1;
@@ -554,9 +553,9 @@ void os_usb_service_dispatch(void)
         const uint64_t sequence=atomic_load_explicit(&tx.sequence,memory_order_relaxed);
         if(tx_cancel==sequence)os_usb_service_write_complete(sequence,2,0);
         else if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL)||!ops.write||
-                SS_STACK_LOAD(os_usb_service_ops.write, ops.write)(context,sequence,tx.data,tx.bytes)!=1)
+                ops.write(context,sequence,tx.data,tx.bytes)!=1)
             os_usb_service_write_complete(sequence,-1,0);
-    }else if(w==2&&tx_cancel==atomic_load_explicit(&tx.sequence,memory_order_relaxed)&&ops.cancel)SS_STACK_LOAD(os_usb_service_ops.cancel, ops.cancel)(context,0);
+    }else if(w==2&&tx_cancel==atomic_load_explicit(&tx.sequence,memory_order_relaxed)&&ops.cancel)ops.cancel(context,0);
     /* Lease release completes before the application observes retirement. */
     if(retirement_drained()&&!atomic_exchange_explicit(&retirement_published,1,memory_order_acq_rel))changed();
 }

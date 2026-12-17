@@ -1,4 +1,3 @@
-#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_platform_native.h"
 #include "a733_mmio.h"
 #include "boot.h"
@@ -30,10 +29,10 @@ static int enter(struct a733_gpu_platform_native *n, uint64_t deadline)
 {
     uint64_t time;
     a733_gpu_platform_native_now(n, &time);
-    if (time >= deadline || !SS_STACK_CALL(a733_gpu_resource_locks.register_enter, n->locks.register_enter)(n->locks.context, deadline)) return 0;
+    if (time >= deadline || !n->locks.register_enter(n->locks.context, deadline)) return 0;
     a733_gpu_platform_native_now(n, &time);
     if (time < deadline) return 1;
-    SS_STACK_CALL(a733_gpu_resource_locks.register_leave, n->locks.register_leave)(n->locks.context);
+    n->locks.register_leave(n->locks.context);
     return 0;
 }
 static int update_reg(void *context, enum a733_gpu_power_bank bank, uint32_t off,
@@ -67,7 +66,7 @@ static int update_reg(void *context, enum a733_gpu_power_bank bank, uint32_t off
 #ifdef SUNSTONE_ACCEL_PLL_WATCH
     if (pll) a733_gpu_pll_watch(clear, set, npu_before, a733_mmio_read32_dsb_sy_both(A733_PLL_NPU_ADDRESS));
 #endif
-    SS_STACK_CALL(a733_gpu_resource_locks.register_leave, n->locks.register_leave)(n->locks.context);
+    n->locks.register_leave(n->locks.context);
     return 1;
 }
 int a733_gpu_platform_native_init(struct a733_gpu_platform_native *n,
@@ -79,9 +78,9 @@ int a733_gpu_platform_native_init(struct a733_gpu_platform_native *n,
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     if (frequency != COUNTER_HZ) return 0;
     *n = (struct a733_gpu_platform_native){.operations = {
-        SS_STACK_BIND(a733_gpu_platform_ops.now, a733_gpu_platform_native_now),
-        SS_STACK_BIND(a733_gpu_platform_ops.read, read_reg),
-        SS_STACK_BIND(a733_gpu_platform_ops.update, update_reg)},
+        a733_gpu_platform_native_now,
+        read_reg,
+        update_reg},
                                           .locks = *locks, .initialized = 1};
     return 1;
 }

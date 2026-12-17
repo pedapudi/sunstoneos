@@ -26,7 +26,6 @@
  * closes before the radio shuts the module down (os_bluetooth_closed, which
  * apps/os/radio.c waits for): the links disconnected, the line masked, the FIFOs drained, UART1 in reset and gated,
  * PM3 low, the pins and the clock returned. A failure closes the port the same way and reports the first failed step. */
-#include "sunstone_stack_callbacks.h"
 #include "os.h"
 #include "cpu-return.h"
 #ifdef SUNSTONE_SYSINFO_NET
@@ -427,7 +426,7 @@ static int configure_synchronous(void)
         .service_generation = bt.hci.transport.binding.uart_generation,
         .receive_latency_us = bt.hfp_latency_us,
         .synchronous_audio = 1, .low_energy = ble_config != NULL,
-        .current = SS_STACK_BIND(bt_hci_incoming_config.current, synchronous_current), .context = &bt,
+        .current = synchronous_current, .context = &bt,
     };
     return bt_hci_configure_outgoing_audio(&bt.hci, &configuration, bt.identify_by);
 }
@@ -618,9 +617,6 @@ static void open_port(void)
     if(!ok)ABANDON(F_RESET,rd(d->bgr));
     const struct a733_uart_format wire={PORT,8,2,0,1,clock_hz,baud,5000};
     bt.uart=(struct a733_uart){0};
-    SS_STACK_TABLE(a733_uart_ops.read32,uart_ops,read32);
-    SS_STACK_TABLE(a733_uart_ops.write32,uart_ops,write32);
-    SS_STACK_TABLE(a733_uart_ops.now_us,uart_ops,now_us);
     int s=a733_uart_begin(&bt.uart,&uart_ops,NULL,&wire,now_us()+CALL_US*5);
     if(s<0||s==A733_UART_FAULT)ABANDON(F_BEGIN,(uint32_t)s&0xff);
     bt.stage=S_UART;
@@ -644,7 +640,7 @@ static void start_hci(void)
     for(unsigned i=0;i<BT_HCI_BOOT_RX_RECORDS;++i)
         bt.boot_records[i].storage=(struct bt_h4_storage){bt.boot_packets[i],sizeof(bt.boot_packets[i])};
     bt.binding=(struct bt_h4_binding){.uart=&bt.uart,.firmware_generation=1,.uart_generation=bt.clock.id,
-        .frame_timeout_us=COMMAND_US,.baud=bt.uart.plan.actual_baud,.current=SS_STACK_BIND(bt_h4_binding.current, binding_current),.context=NULL};
+        .frame_timeout_us=COMMAND_US,.baud=bt.uart.plan.actual_baud,.current=binding_current,.context=NULL};
     atomic_store_explicit(&bt.live,1,memory_order_release);
     bt.identify_by=now_us()+IDENTIFY_US;
     if(bt_hci_init(&bt.hci,&bt.binding,bt.boot_records,BT_HCI_BOOT_RX_RECORDS,bt.identify_by,COMMAND_US)!=1)
@@ -1029,9 +1025,6 @@ static void configure(void)
                     }
                 }
                 if(os_classic_init(&bt.hci,OS_NO_DEADLINE_US)!=1)ABANDON(F_DECLARATION,2);
-                SS_STACK_TABLE(bt_acl_le_ops.prepare, le_host, prepare);
-                SS_STACK_TABLE(bt_acl_le_ops.take, le_host, take);
-                SS_STACK_TABLE(bt_acl_le_ops.owns, le_host, owns);
                 if(ble_config&&os_classic_share(&le_host,ble_config->links)!=1)ABANDON(F_DECLARATION,1);
                 bt.classic=1;
             }
@@ -1053,7 +1046,7 @@ static void configure(void)
             ABANDON(F_SETUP,2);
         if(ble_config->security){
             ble.le.security=1;
-            bt_le_security_init(&ble.security,&ble.le,ble_config,SS_STACK_BIND(bt_le_security.publish, security_event));
+            bt_le_security_init(&ble.security,&ble.le,ble_config,security_event);
         }
         ble.declared=1;
     }
@@ -1845,8 +1838,6 @@ int os_bluetooth_pins(struct a733_pin_handoff *pins)
 extern const struct ss_bluetooth_classic ss_bluetooth_classic __attribute__((weak));
 int os_bluetooth_start(void)
 {
-    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&bluetooth_quiesce))return 0;
     /* An application that declares Bluetooth in its image wants the controller from the start. */
     if(&ss_ble||&ss_bluetooth_classic||(&ss_bluetooth_runtime_declaration&&ss_bluetooth_runtime_declaration))bluetooth_open();

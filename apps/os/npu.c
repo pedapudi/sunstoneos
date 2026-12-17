@@ -1,6 +1,5 @@
 #include "sunstone_accel_obs.h"
 #include "quiesce.h"
-#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 /* The NPU service, an optional service (OS_SERVICE_NPU). Its two tasks exist from boot and wait. The application opens it
@@ -122,8 +121,8 @@ static void meta_release(struct npu_meta *m,void *block,size_t bytes)
 }
 static struct npu_meta *meta_init(struct umem *ledger)
 {
-    meta_state.meta.allocate=SS_STACK_BIND(npu_meta.allocate, meta_allocate);
-    meta_state.meta.release=SS_STACK_BIND(npu_meta.release, meta_release);
+    meta_state.meta.allocate=meta_allocate;
+    meta_state.meta.release=meta_release;
     meta_state.ledger=ledger;meta_state.newest=NULL;
     return &meta_state.meta;
 }
@@ -1016,7 +1015,7 @@ __attribute__((noinline)) static int construct(void)
     int ok=0;
     struct npu_runtime_config config={.models=models,.count=model_count,.slots=slots,.bounds=bounds,.cpu=(uintptr_t)base,
         .physical=base,.bytes=need,.register_cpu=0x03600000,
-        .register_physical=0x03600000,.fatal=SS_STACK_BIND(npu_native.fatal, fatal),.meta=meta,.now_us=SS_STACK_BIND(npu_runtime.now_us, prepare_clock)};
+        .register_physical=0x03600000,.fatal=fatal,.meta=meta,.now_us=prepare_clock};
     uint64_t layout_begin=0,layout_end=0;
     (void)clock_now(&layout_begin);
     const int layout_ok=npu_runtime_prepare(&RT,&config);
@@ -1044,7 +1043,7 @@ __attribute__((noinline)) static int construct(void)
         reserve_end-reserve_begin,pt->decode_us,pt->layout_us,pt->carve_us,pt->place_us,pt->fill_us,pt->native_us,
         finish_end-prepare_end,finish_end-total_begin,cycles_now()-cycles_begin,ticks_now()-ticks_begin,sctlr_now(),midr_now()};
     /* The application's mailbox and the runtime behind it. */
-    if(!ss_npu_service_bind_event(SS_STACK_BIND(npu_mailbox.notify, sdk_notify),NULL)||!os_npu_sdk_bind(&RT)){(void)REFUSE(0x821);goto out;}
+    if(!ss_npu_service_bind_event(sdk_notify,NULL)||!os_npu_sdk_bind(&RT)){(void)REFUSE(0x821);goto out;}
     /* The NPU runs until it is stopped: its end is the OS's (OS_NO_DEADLINE_US) less the 10 ms that the other owners
      * keep, and a stop's deadline is the second end (end()), read by wait_limit(), capped() and watch(). The thermal
      * gate and the health window still bound every request. */
@@ -1066,7 +1065,7 @@ __attribute__((noinline)) static int construct(void)
     if(!os_npu_irq_bind(&RT)){(void)REFUSE(0x826);goto out;}
     /* The synchronous service restarts after a CLOSE and its local stop (os_npu_reopen). The queue does not: its queue and
      * idle power owner are claimed once (docs/designs/npu-lifecycle.md). */
-    if(!queued&&!npu_runtime_restart_enable(&RT,SS_STACK_BIND(npu_service.restart_irq, os_npu_irq_restart))){(void)REFUSE(0x827);goto out;}
+    if(!queued&&!npu_runtime_restart_enable(&RT,os_npu_irq_restart)){(void)REFUSE(0x827);goto out;}
     if(os_npu_diagnostic_bind&&!os_npu_diagnostic_bind(&RT)){(void)REFUSE(0x828);goto out;}
     if(!clock_now(&now)){(void)REFUSE(0x829);goto out;}
     /* The first start is admitted by fresh NORMAL thermal readings within one second, as each restart is (restart). */
@@ -1098,8 +1097,6 @@ int ss_npu_open(const struct ss_npu_config *config)
  * memory beyond their stacks, no interrupt and no register. */
 int os_npu_start(void)
 {
-    SS_STACK_TARGET(os_quiesce.step, npu_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&npu_quiesce))return 0;
     if(!a733_npu_startup_register(&npu_startup,&providers.domains,A733_BOARD_NPU_OWNER))return 0;
     npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,4,&npu_tasks[0],OS_NPU_AFFINITY);

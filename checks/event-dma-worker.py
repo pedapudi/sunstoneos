@@ -32,7 +32,6 @@ def main():
 #include <stdatomic.h>
 #include <setjmp.h>
 #include <stdio.h>
-#include "sunstone_stack_callbacks.h"
 #define SUNSTONE_A733_OS 1
 #define configNUMBER_OF_CORES 2
 #define A733_DMA_CHANNELS 2

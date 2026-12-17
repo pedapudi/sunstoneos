@@ -140,7 +140,6 @@ static inline int a733_power_domain_row_init(struct a733_power_domain_row *r, st
 {
     if (!r || r->domains || !d || d->self != d || d->running || (domain > 5 && domain != 10) ||
         !owner || !rail || !a733_ranges_disjoint(r, sizeof(*r), d, sizeof(*d))) return 0;
-    SS_STACK_TARGET(a733_power_domain_row.wake, 0);
     *r = (struct a733_power_domain_row){.domains = d, .rail = rail, .next = d->rows, .notify = d->ops.notify,
         .notify_context = d->context, .owner = owner, .domain = domain};
     atomic_init(&r->request, 0);

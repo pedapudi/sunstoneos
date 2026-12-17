@@ -40,7 +40,6 @@
 #include "sunstone_app.h"
 #include "a733_storage_digest.h"
 #include "fat32_rw.h"
-#include <sunstone_stack_callbacks.h>
 #include <string.h>
 
 void card_install_main(void);
@@ -137,7 +136,7 @@ static uint8_t *region;
 static int card_read(uint64_t sector, uint32_t count, uint8_t *out)
 {
     r.read_sectors += count;
-    return SS_STACK_LOAD(fwr_device.read, device.read)(device.context, sector, count, out) == 1;
+    return device.read(device.context, sector, count, out) == 1;
 }
 /* The SHA-256 of sectors [first, first + count) as the card holds them. */
 static void card_digest(uint64_t first, uint64_t count, uint8_t out[32])
@@ -324,7 +323,6 @@ static void mount(void)
         ss_memory_acquire(2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR, SS_MEMORY_READ | SS_MEMORY_WRITE, &window) != SS_MEMORY_OK ||
         ss_memory_acquire(c.recovery_bitmap_bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &bitmap) != SS_MEMORY_OK) finish(E_MEMORY, 2);
     c.cluster_buffer = cluster; c.fat_window = window; c.recovery_bitmap = bitmap;
-    SS_STACK_TARGET(fwr_config.now, 0);
     if ((rc = fwr_mount(&volume, &c))) finish(E_MOUNT, 0x100 | (uint64_t)-rc);
     fat_mounted = 1;
 }

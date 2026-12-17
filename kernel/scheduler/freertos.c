@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "../../include/sunstone_stack_callbacks.h"
 /* This adaptation is included by the generated tasks.c after its private TCB,
  * variables and prototypes. Stack construction, task ABI and port frame remain
  * upstream implementations. It is never compiled as a separate translation unit. */
@@ -984,21 +983,16 @@ static void ssKernelInitialize(void)
     SS_KERNEL_PERTURB(SS_PERTURB_API_ENTRY);
     if (ssKernelInitialized) return; /* Boot CPU only, before scheduler start. */
     struct ss_control_ops ops = {
-        .prepare = SS_STACK_BIND(control.ops.prepare, ssKernelControlPrepare),
-        .pause = SS_STACK_BIND(control.ops.pause, ssKernelControlPause),
-        .apply = SS_STACK_BIND(control.ops.apply, ssKernelApply),
-        .deferred = SS_STACK_BIND(control.ops.deferred, ssKernelControlDeferred),
-        .detach = SS_STACK_BIND(control.ops.detach, ssKernelDetach),
-        .adopt = SS_STACK_BIND(control.ops.adopt, ssKernelAdopt),
-        .drained = SS_STACK_BIND(control.ops.drained, ssKernelDrained),
-        .retired = SS_STACK_BIND(control.ops.retired, ssKernelRetired),
-        .dispatch = SS_STACK_BIND(control.ops.dispatch, ssKernelDispatch)
+        .prepare = ssKernelControlPrepare,
+        .pause = ssKernelControlPause,
+        .apply = ssKernelApply,
+        .deferred = ssKernelControlDeferred,
+        .detach = ssKernelDetach,
+        .adopt = ssKernelAdopt,
+        .drained = ssKernelDrained,
+        .retired = ssKernelRetired,
+        .dispatch = ssKernelDispatch
     };
-    SS_STACK_TABLE(owner.backend.barrier, ssKernelBackend, barrier);
-    SS_STACK_TABLE(owner.backend.wait, ssKernelBackend, wait);
-    SS_STACK_TABLE(owner.backend.event, ssKernelBackend, event);
-    SS_STACK_TABLE(owner.backend.publish, ssKernelBackend, publish);
-    SS_STACK_TABLE(owner.backend.sgi, ssKernelBackend, sgi);
     ss_control_init(&ssKernelControl, (UINT64_C(1) << configNUMBER_OF_CORES) - 1,
                     &ssKernelBackend, &ops);
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c)
@@ -1013,7 +1007,7 @@ static void ssKernelInitialize(void)
     }
 #endif
     ss_kernel_registry_init_retirement(&ssKernelRegistry, NULL,
-                                       SS_STACK_BIND(owner.retirement.notify, ssKernelRetirement), NULL, 0);
+                                       ssKernelRetirement, NULL, 0);
 #ifdef SS_OWNER_RUNTIME_STORAGE
     if (ssKernelGrows) ss_kernel_registry_sparse(&ssKernelRegistry);
 #endif
@@ -1084,7 +1078,7 @@ static void ssKernelSlotInitialize(void *opaque, unsigned slot, uint64_t incarna
     ss_deadline_entry_init(&s->deadline);
     for (unsigned n = 0; n < configTASK_NOTIFICATION_ARRAY_ENTRIES; ++n) {
         ss_notification_init(&s->notification[n], 0);
-        s->notification[n].owner_wake = SS_STACK_BIND(notification.owner_wake, ssKernelNotificationWake);
+        s->notification[n].owner_wake = ssKernelNotificationWake;
         s->notification[n].owner_context = s;
     }
     atomic_init(&s->owner, creation->owner);
@@ -1162,7 +1156,7 @@ retry:;
     creation.account = account;
 #endif
     unsigned slot = ss_kernel_handle_register(&ssKernelRegistry, t,
-                                              SS_STACK_BIND(registry.initialize, ssKernelSlotInitialize), &creation);
+                                              ssKernelSlotInitialize, &creation);
     if (slot < SS_OWNER_SLOTS) {
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
         ss_account_task_bind(account, slot, atomic_load_explicit(
@@ -2110,7 +2104,7 @@ static SS_WAKE_HOT bool ssKernelServiceOnce(unsigned c, struct ssKernelCPU *cpu)
     }
     {
         SS_SERVICE_TRACE_BEGIN;
-        ss_owner_drain(&cpu->run, SS_STACK_BIND(owner.inspect, ssKernelInspect), NULL);
+        ss_owner_drain(&cpu->run, ssKernelInspect, NULL);
         SS_SERVICE_TRACE_END(c, 1);
     }
     if (!cpu->selecting) {
@@ -2126,7 +2120,7 @@ static SS_WAKE_HOT bool ssKernelServiceOnce(unsigned c, struct ssKernelCPU *cpu)
     if (cpu->deadline_count) {
         SS_SERVICE_TRACE_BEGIN;
         ss_deadline_expire(&cpu->deadlines, ssKernelKeyNow(), SS_DEADLINE_BATCH,
-                           SS_STACK_BIND(deadline.expire, ssKernelExpired), NULL);
+                           ssKernelExpired, NULL);
         cpu->deadline_count = (uint16_t)cpu->deadlines.count;
         SS_SERVICE_TRACE_END(c, 3);
     }
@@ -3749,7 +3743,7 @@ unsigned ss_kernel_test_drain_held(TaskHandle_t task)
         atomic_load_explicit(&ssKernelControl.gate_phase, memory_order_acquire) == SS_GATE_OPEN);
     ss_control_set_gate(&ssKernelControl, SS_GATE_HELD);
     struct ssKernelMutation mutation = { SS_K_PRIORITY, priority + 1, slot, false };
-    ss_control_publish(&ssKernelControl, slot, SS_STACK_BIND(control.mutate, ssKernelMutate), &mutation);
+    ss_control_publish(&ssKernelControl, slot, ssKernelMutate, &mutation);
     configASSERT(mutation.changed);
     ss_kernel_handle_put(&pin);
     portCLEAR_INTERRUPT_MASK(irq);
@@ -3782,7 +3776,7 @@ void ss_kernel_test_request(TaskHandle_t task, unsigned kind, unsigned argument)
     struct ssKernelMutation mutation = { kind == 0 ? SS_K_ABORT : kind == 1 ? SS_K_SUSPEND : kind == 2 ? SS_K_PRIORITY :
         kind == 3 ? SS_K_AFFINITY : SS_K_DELETE,
         argument, pin.slot, false };
-    ss_control_publish(&ssKernelControl, pin.slot, SS_STACK_BIND(control.mutate, ssKernelMutate), &mutation);
+    ss_control_publish(&ssKernelControl, pin.slot, ssKernelMutate, &mutation);
     configASSERT(mutation.changed);
     ss_kernel_handle_put(&pin);
     portCLEAR_INTERRUPT_MASK(irq);
@@ -3794,7 +3788,7 @@ void ss_kernel_test_resume_then_suspend(TaskHandle_t task, bool final_resume)
     configASSERT(ssKernelHandlePin(task, &pin));
     configASSERT(ss_control_resume_isr(&ssKernelControl, pin.slot));
     struct ssKernelMutation mutation = { SS_K_SUSPEND, 0, pin.slot, false };
-    ss_control_publish(&ssKernelControl, pin.slot, SS_STACK_BIND(control.mutate, ssKernelMutate), &mutation);
+    ss_control_publish(&ssKernelControl, pin.slot, ssKernelMutate, &mutation);
     configASSERT(mutation.changed);
     if (final_resume) configASSERT(ss_control_resume_isr(&ssKernelControl, pin.slot));
     ss_kernel_handle_put(&pin);
@@ -3811,7 +3805,7 @@ bool ss_kernel_test_redirect_saved(unsigned slot)
     struct ss_kernel_pin pin;
     configASSERT(ssKernelHandlePin(s->ready.context, &pin));
     (void)ssKernelPublishReference(&pin); /* The closed route broadcasts incoming hints. */
-    ss_owner_drain(&ssKernelCPUs[c].run, SS_STACK_BIND(owner.inspect, ssKernelInspect), NULL);
+    ss_owner_drain(&ssKernelCPUs[c].run, ssKernelInspect, NULL);
     return true;
 }
 bool ss_kernel_test_route_returned(TaskHandle_t task)
@@ -3993,7 +3987,7 @@ static SS_WAKE_COLD void ssKernelPullServeSlow(unsigned c, struct ssKernelCPU *c
         struct ss_kernel_pin pin;
         if (!ssKernelHandlePin(candidate->context, &pin)) continue;
         struct ssKernelMutation move = { .command = SS_K_MOVE, .argument = target, .slot = pin.slot };
-        (void)ss_control_publish(&ssKernelControl, pin.slot, SS_STACK_BIND(control.mutate, ssKernelMutate), &move);
+        (void)ss_control_publish(&ssKernelControl, pin.slot, ssKernelMutate, &move);
         ss_kernel_handle_put(&pin);
         /* Publication requests the next maintenance entry. The queued task
          * remains owned here until that entry starts its acknowledged move. */
@@ -4024,7 +4018,7 @@ bool ss_kernel_test_move(TaskHandle_t task, unsigned cpu)
     struct ss_kernel_pin pin;
     if (!ssKernelHandlePin(task, &pin)) return false;
     struct ssKernelMutation move = { .command = SS_K_MOVE, .argument = cpu, .slot = pin.slot };
-    (void)ss_control_publish(&ssKernelControl, pin.slot, SS_STACK_BIND(control.mutate, ssKernelMutate), &move);
+    (void)ss_control_publish(&ssKernelControl, pin.slot, ssKernelMutate, &move);
     ss_kernel_handle_put(&pin);
     return move.changed;
 }
@@ -4182,7 +4176,7 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
     if ((command == SS_K_PRIORITY || command == SS_K_AFFINITY) && handle->pxTaskTag)
         mutation.service = a733_rt_effective_service_mask();
 #endif
-    uint64_t sequence = ss_control_publish(&ssKernelControl, pin.slot, SS_STACK_BIND(control.mutate, ssKernelMutate), &mutation);
+    uint64_t sequence = ss_control_publish(&ssKernelControl, pin.slot, ssKernelMutate, &mutation);
     SS_LTRACE_CMD_STAMP(trace_command, 2);
     bool changed = mutation.changed;
     if (!xSchedulerRunning) {

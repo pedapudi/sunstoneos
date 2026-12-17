@@ -14,7 +14,6 @@
  * A lost link is the network's to recover (docs/network-task.md): it ends the socket with STCP_ERR_LINK_LOST, and the
  * worker closes it and opens another, which the radio completes once the station has an address again. The run's
  * traffic resumes, and the result counts the outage (result.h wifi_outages). */
-#include <sunstone_stack_callbacks.h>
 #include "station.h"
 #include "../os/radio.h"
 #include "../os/application.h"
@@ -159,7 +158,7 @@ static void step(void)
     case ST_OPENING:
         if (!posted_done()) break;
         if (call.result != 1) { failed(ST_OPEN_REFUSED); break; }
-        ss_sock_attach(&sock, call.shared, call.tx, call.rx, SS_STACK_BIND(ss_sock.kernel_call, notify_network), call.sock);
+        ss_sock_attach(&sock, call.shared, call.tx, call.rx, notify_network, call.sock);
         next_send = at;
         atomic_store_explicit(&station.state, ST_OPEN, memory_order_release);
         break;

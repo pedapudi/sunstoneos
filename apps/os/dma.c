@@ -7,7 +7,6 @@
  * service. The copy channel needs nothing of the I2S stream: it works whether or not the stream is ever opened. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_rt_partition.h"
 #include "application.h"
 #include "board.h"
@@ -106,13 +105,11 @@ int os_dma_start(void)
     struct a733_dma_pool *pool=os_audio_dma_pool();
     if(dma.p)return 0;
     if(!os_application_main_task()||!pool||pool->ram_count!=(unsigned)__builtin_popcount(OS_DMA_COPY_CHANNELS))return 1;
-    SS_STACK_TARGET(os_quiesce.step, dma_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&dma_quiesce))return 0;
     os_accel_event(OS_ACCEL_DMA, OS_ACCEL_ADMIT, 0);
     dma.p=pool;dma.job=pool->count;
     return dma_service_bind(&pool->service,1,os_application_main_task(),1u<<dma.job)&&
-        dma_service_bind_event(&pool->service,1,SS_STACK_BIND(dma_service_client.notify, client_event),&dma);
+        dma_service_bind_event(&pool->service,1,client_event,&dma);
 }
 /* DMA0 has one interrupt line, INTID 143, for all sixteen channels, and the table one route for it. The line belongs
  * to the pool's owner, the audio service, whose worker polls every channel it serves after each delivery. */

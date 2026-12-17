@@ -5,7 +5,6 @@
  * operations, as a USB camera's would. */
 #include "sunstone_app.h"
 #include "sunstone_csi_camera.h"
-#include "sunstone_stack_callbacks.h"
 
 void camera_capture_main(void);
 void camera_capture_init(void);
@@ -56,28 +55,28 @@ void camera_capture_main(void)
     if(report.open_status==1){
         const struct sunstone_camera_ops *ops=camera.ops;
         struct sunstone_camera_mode m;
-        while(SS_STACK_CALL(sunstone_camera.enumerate,ops->enumerate)(camera.context,report.modes,&m)==1){
+        while(ops->enumerate(camera.context,report.modes,&m)==1){
             if(m.width==640&&m.height==480)report.mode=m;
             ++report.modes;
         }
         const uint64_t t0=ss_counter_ticks();
         report.start_status=report.mode.width?
-            SS_STACK_CALL(sunstone_camera.start,ops->start)(camera.context,&report.mode,now_us()+START_US):-1;
+            ops->start(camera.context,&report.mode,now_us()+START_US):-1;
         ss_progress();
         for(unsigned i=0;i<FRAMES&&report.start_status==1;++i){
             struct frame_record *r=&report.frame[i];
             struct sunstone_camera_frame f;
-            r->status=SS_STACK_CALL(sunstone_camera.next,ops->next)(camera.context,&f,now_us()+FRAME_US);
+            r->status=ops->next(camera.context,&f,now_us()+FRAME_US);
             r->ticks=ss_counter_ticks()-t0;
             if(r->status!=1)break;
             r->width=report.mode.width;r->height=report.mode.height;r->sequence=f.sequence;
             r->bytes[0]=(uint32_t)f.bytes[0];r->bytes[1]=(uint32_t)f.bytes[1];r->stride[0]=f.stride[0];r->stride[1]=f.stride[1];
             r->checksum=checksum(&f);
-            r->release_status=SS_STACK_CALL(sunstone_camera.release,ops->release)(camera.context,f.token,now_us()+FRAME_US);
+            r->release_status=ops->release(camera.context,f.token,now_us()+FRAME_US);
             ss_progress();
         }
         if(report.start_status==1)
-            report.stop_status=SS_STACK_CALL(sunstone_camera.stop,ops->stop)(camera.context,now_us()+START_US);
+            report.stop_status=ops->stop(camera.context,now_us()+START_US);
     }
     (void)ss_csi_camera_info(&report.info);
     report.close_status=ss_csi_camera_close();

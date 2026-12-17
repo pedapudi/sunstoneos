@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "a733_rail_leases.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include <stddef.h>
 
@@ -33,7 +32,7 @@ static int faulted(const struct a733_rail_leases *m)
 static enum a733_rail_result time_check(struct a733_rail_leases *m,uint64_t deadline)
 {
     uint64_t now;
-    if(SS_STACK_CALL(a733_rail_binding.now, m->binding.now)(m->binding.context,&now)!=1 || !a733_monotonic_advance(now,&m->last_now))return fault(m);
+    if(m->binding.now(m->binding.context,&now)!=1 || !a733_monotonic_advance(now,&m->last_now))return fault(m);
     return now<deadline ? A733_RAIL_READY : A733_RAIL_EXPIRED;
 }
 static a733_rail_mask_t expand(a733_rail_mask_t mask)

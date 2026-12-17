@@ -1,5 +1,4 @@
 #include "qualify.h"
-#include <sunstone_stack_callbacks.h>
 #include <errno.h>
 #include <string.h>
 
@@ -87,13 +86,13 @@ static const size_t SECOND_PIECES[] = {777, 3, 262144, 1000003};
 
 static void tick(struct sfq_env *e)
 {
-    void (*progress)(void) = SS_STACK_LOAD(sfq_env.progress, e->progress);
+    void (*progress)(void) = e->progress;
     if (progress) progress();
 }
 
 static uint64_t ticks(struct sfq_env *e)
 {
-    return SS_STACK_LOAD(sfq_env.ticks, e->ticks)();
+    return e->ticks();
 }
 static size_t half(const struct sfq_env *e) { return e->buffer_bytes / 2; }
 static uint8_t *src(struct sfq_env *e) { return e->buffer; }
@@ -165,7 +164,7 @@ static int size_is(const char *path, uint64_t want)
 static int gone(const char *path) { uint64_t size; int directory; return ss_file_stat(path, &size, &directory) == -ENOENT; }
 static int remount(struct sfq_env *e)
 {
-    int (*mount)(void *) = SS_STACK_LOAD(sfq_env.remount, e->remount);
+    int (*mount)(void *) = e->remount;
     return mount ? mount(e->remount_context) : 0;
 }
 

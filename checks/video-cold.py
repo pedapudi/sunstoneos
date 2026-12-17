@@ -53,8 +53,8 @@ CHECKER = [Path(__file__), ROOT / 'checks/harness.py', *(ROOT / name for name in
 LOG_SHA256 = '58ebb5de9912c5c19c82363f51375300ea653df9cf3381721612971ccf233707'
 MUTANTS = [
     ('drivers/video/a733_video_unit.c',
-     'if(SS_STACK_CALL(a733_video_unit_ops.read, u->ops.read)(u->cookie,a,v)!=1){u->uncertain=1;return -1;}',
-     'if(SS_STACK_CALL(a733_video_unit_ops.read, u->ops.read)(u->cookie,a,v)!=1)return -1;',
+     'if(u->ops.read(u->cookie,a,v)!=1){u->uncertain=1;return -1;}',
+     'if(u->ops.read(u->cookie,a,v)!=1)return -1;',
      'unlocked read failure not uncertain'),
     ('drivers/video/a733_video_unit.c', '    if(u->failed||u->locked)return 0;\n    u->last_address=a;\n',
      '    u->last_address=a;\n    if(u->failed||u->locked)return 0;\n', 'refused unlocked read touches the record'),
@@ -64,7 +64,7 @@ MUTANTS = [
      'entry requires 0x1b10 at POWER_OFF'),
     ('drivers/video/a733_video_platform.c', 'p->checked=p->prepared=0;p->quiesced=1;u->failed=faulted;',
      'p->checked=p->prepared=0;u->failed=faulted;', 'reopen after the quiesce'),
-    ('drivers/video/a733_video_unit.c', '        if(SS_STACK_CALL(a733_video_unit_ops.leave, u->ops.leave)(u->cookie)!=1)u->uncertain=1;\n',
+    ('drivers/video/a733_video_unit.c', '        if(u->ops.leave(u->cookie)!=1)u->uncertain=1;\n',
      '', 'a failure inside a hold keeps the mutex'),
     ('drivers/video/a733_video_unit.c', '!(w&UINT32_C(0xb8000000))', '!(w&UINT32_C(0x38000000))', 'entry with enable set'),
     ('drivers/video/a733_video_unit.c', '!(w&UINT32_C(0xb8000000))', '!(w&UINT32_C(0x98000000))', 'entry with lock enable set'),

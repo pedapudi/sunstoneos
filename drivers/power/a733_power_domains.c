@@ -7,7 +7,6 @@
  * Source hashes: sources.lock.json; adaptation scope: drivers/g2d/sources.json.
  */
 #include "a733_power_domains.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include "a733_gpu_opp.h"
 #include "sunstone_crumb.h"
@@ -59,15 +58,15 @@ static int clock(struct a733_power_domains *d,uint64_t *now)
     *now=t;return 1;
 }
 static int rd(const struct a733_power_domains *d,uintptr_t a,uint32_t *v)
-{return SS_STACK_CALL(a733_power_domain_ops.read, d->ops.read)(d->context,a,v)==1;}
+{return d->ops.read(d->context,a,v)==1;}
 static int wr(struct a733_power_domains *d,uintptr_t a,uint32_t v)
-{return SS_STACK_CALL(a733_power_domain_ops.write, d->ops.write)(d->context,a,v)==1;}
+{return d->ops.write(d->context,a,v)==1;}
 static int bits(const struct a733_power_domains *d,uintptr_t a,uint32_t mask,uint32_t expected)
 {uint32_t v;return rd(d,a,&v) && (v&mask)==expected;}
 /* A row's wake, kept out of line: inlined into the service step's loops, the compiler duplicated the call and one
  * copy lost its slot record, which the stack analysis then could not resolve. One call site, one record. */
 __attribute__((noinline)) static void wake_row(const struct a733_power_domain_row *r)
-{if(r->wake)SS_STACK_CALL(a733_power_domain_row.wake, r->wake)(r->wake_context);}
+{if(r->wake)r->wake(r->wake_context);}
 static void publish(struct a733_power_domain_row *r,unsigned generation,enum a733_power_row_state s)
 {
     const int k=slot(r->domain);

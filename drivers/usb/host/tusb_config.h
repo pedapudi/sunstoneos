@@ -26,9 +26,6 @@
 #define CFG_TUH_HID_SET_PROTOCOL_ON_ENUM 0
 /* Every control request carries a completion (stack-control.patch), so the host task never pumps another event while
  * it dispatches one. */
-#include "sunstone_stack_callbacks.h"
-#define USBH_STACK_BIND(slot, callback) SS_STACK_BIND(tinyusb_host.slot, callback)
-#define USBH_STACK_CALL(slot, callback) SS_STACK_CALL(tinyusb_host.slot, callback)
 #define CFG_TUH_ENUMERATION_BUFSIZE 4096
 /* USB 2.0 section 11.23.2.1: seven fixed bytes and two bitmaps for
  * bNbrPorts (eight bits) plus the hub bit. */

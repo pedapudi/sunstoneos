@@ -229,32 +229,14 @@ list(APPEND os_added apps/os/display.c apps/os/display-power.c drivers/display/s
 apply_build_patch("${os_build}/link-os.ld" "${os_root}/apps/os/link.ld" "${os_root}/apps/os/link.patch")
 list(APPEND os_patches "${os_root}/apps/os/link.patch")
 list(APPEND os_generated "${os_build}/link-os.ld")
-set(os_tinyusb_sources "${TINYUSB_DIR}/src/device/usbd.c"
-    "${TINYUSB_DIR}/src/osal/osal.h" "${TINYUSB_DIR}/src/osal/osal_none.h")
-set(os_tinyusb_units "${os_build}/usbd-stack.c"
-    "${os_build}/sunstone_usbd_osal.h" "${os_build}/sunstone_usbd_osal_none.h")
-set(os_tinyusb_patches "${os_root}/patches/tinyusb-stack-usbd.patch"
-    "${os_root}/patches/tinyusb-stack-osal.patch" "${os_root}/patches/tinyusb-stack-osal-none.patch")
-foreach(index RANGE 0 2)
-  list(GET os_tinyusb_sources ${index} original)
-  list(GET os_tinyusb_units ${index} generated)
-  list(GET os_tinyusb_patches ${index} patch)
-  apply_build_patch("${generated}" "${original}" "${patch}")
-endforeach()
-list(REMOVE_ITEM os_sources "${TINYUSB_DIR}/src/device/usbd.c")
-list(APPEND os_sources "${os_build}/usbd-stack.c")
-list(APPEND os_generated ${os_tinyusb_units})
-list(APPEND os_external_inputs ${os_tinyusb_sources})
-list(APPEND os_patches ${os_tinyusb_patches})
-# The USB host stack (drivers/usb/host): the pinned TinyUSB host with the SuperSpeed and stack patches, the Cadence USB3
+# The USB host stack (drivers/usb/host): the pinned TinyUSB host with the SuperSpeed and control patches, the Cadence USB3
 # PHY tables taken from the pinned vendor source, the xHCI adapter, and the input, serial and camera class services,
 # which call the OS's USB service (apps/os/usb-service.c). The host's exports are namespaced (apps/os/host-symbols.h)
 # so that they never meet the USB0 device stack's.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(os_usb_host "${os_build}/usb-host")
 file(MAKE_DIRECTORY "${os_usb_host}")
-apply_build_patch("${os_usb_host}/hub-port.c" "${TINYUSB_DIR}/src/host/hub.c" "${os_root}/drivers/usb/host/hub.patch")
-apply_build_patch("${os_usb_host}/hub-native.c" "${os_usb_host}/hub-port.c" "${os_root}/drivers/usb/host/stack-hub.patch")
+apply_build_patch("${os_usb_host}/hub-native.c" "${TINYUSB_DIR}/src/host/hub.c" "${os_root}/drivers/usb/host/hub.patch")
 # fetch-sources.py stores the Cadence PHY source at its lock archive path. Older caches hold the same file in an
 # extracted board-kernel tree; cadence-source.py checks the pinned digest of whichever copy is used.
 file(READ "${os_root}/sources.lock.json" os_usb_lock)
@@ -270,11 +252,7 @@ if(NOT os_cadence_status EQUAL 0)
   message(FATAL_ERROR "Pinned Cadence USB source preparation failed; run tools/fetch-sources.py pcie-sunxi-cadence-combophy-c")
 endif()
 set(os_host_tiny "${os_usb_host}/tinyusb-ss")
-set(os_host_stack_patches "${os_root}/drivers/usb/host/stack-usbh.patch"
-  "${os_root}/drivers/usb/host/stack-osal-none.patch" "${os_root}/drivers/usb/host/stack-control.patch"
-  "${os_root}/drivers/usb/host/stack-enumeration.patch"
-  "${os_root}/drivers/usb/host/stack-msc.patch" "${os_root}/drivers/usb/host/stack-hid.patch"
-  "${os_root}/drivers/usb/host/stack-hub.patch")
+set(os_host_stack_patches "${os_root}/drivers/usb/host/stack-control.patch")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${os_root}/drivers/usb/host/superspeed.py"
   --source "${TINYUSB_DIR}/src" --output "${os_host_tiny}" RESULT_VARIABLE os_host_stack_status)
 if(NOT os_host_stack_status EQUAL 0)
@@ -375,9 +353,8 @@ list(APPEND os_added network/net.c network/net_lwip.c network/sntp.c runtime/wal
   network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
   network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
   drivers/net/aic8800_frame_trace.c)
-set(lwip_patched_sources core/dns.c core/netif.c core/pbuf.c core/raw.c core/udp.c
-  core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c core/ipv4/igmp.c netif/ethernet.c
-  apps/mdns/mdns.c apps/mdns/mdns_domain.c apps/mdns/mdns_out.c)
+set(lwip_patched_sources core/dns.c core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c
+  apps/mdns/mdns.c apps/mdns/mdns_out.c)
 foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
     core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
     core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c core/ipv4/igmp.c netif/ethernet.c

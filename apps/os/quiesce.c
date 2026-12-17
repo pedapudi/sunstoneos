@@ -1,5 +1,4 @@
 #include "quiesce.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_fault_order.h"
 #include "os-services.h"
 
@@ -123,7 +122,7 @@ void os_quiesce_expire(void)
 {
     if(!sealed)return;
     for(struct os_quiesce *p=owners;p;p=p->next)
-        if(p->expired&&os_quiesce_result(p)==OS_QUIESCE_PENDING)SS_STACK_CALL(os_quiesce.expired, p->expired)(p);
+        if(p->expired&&os_quiesce_result(p)==OS_QUIESCE_PENDING)p->expired(p);
 }
 /* Lowest number first. Each fault is claimed once (visited), so the supervisor and an owner noting on another core
  * never note one twice. A device's own note, and a fault recorded outside a stop, is noted with its own site, as its owner
@@ -139,7 +138,7 @@ void os_quiesce_note_recorded(void (*note)(uint32_t,uint32_t,const void *),int a
         if(__atomic_exchange_n(&first->visited,1u,__ATOMIC_ACQ_REL))continue;
         const uint32_t site=first->own_site?first->site:(first->site&0x80000fffu)|SUNSTONE_CRUMB_FAIL_QUIESCE<<12|
             (uint32_t)first->owner<<16|((first->site>>12)&15u)<<24;
-        if(note)SS_STACK_CALL(os_quiesce.note, note)(site,first->value,first->caller);
+        if(note)note(site,first->value,first->caller);
     }
 }
 void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *))
@@ -167,7 +166,7 @@ unsigned os_quiesce_overrun(enum os_quiesce_order order,uint64_t elapsed_us,uint
         if(p->order!=order||skipped(p)||os_quiesce_result(p)!=OS_QUIESCE_PENDING)continue;
         if(elapsed_us<(p->bound_us?p->bound_us:shared_us))continue;
         ++count;
-        if(p->expired)SS_STACK_CALL(os_quiesce.expired, p->expired)(p);
+        if(p->expired)p->expired(p);
         if(os_quiesce_result(p)==OS_QUIESCE_PENDING)(void)os_quiesce_fault(p,site,p->owner,SUNSTONE_CRUMB_HERE());
     }
     return count;
@@ -203,7 +202,7 @@ enum os_quiesce_result os_quiesce_step_to(void (*note)(uint32_t,uint32_t,const v
             if(r!=OS_QUIESCE_FAULT){
                 unsigned previous=r;
                 atomic_store_explicit(&p->requested,1,memory_order_release);
-                r=SS_STACK_CALL(os_quiesce.step, p->step)(p);
+                r=p->step(p);
                 /* An interrupt may have published a fault during this pass. */
                 if(os_quiesce_result(p)==OS_QUIESCE_FAULT&&r==OS_QUIESCE_PENDING)r=OS_QUIESCE_FAULT;
                 if(r!=OS_QUIESCE_PENDING){

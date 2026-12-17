@@ -5,7 +5,6 @@
 #include "ssh.h"
 #include "ssh_editor.h"
 #include "a733_storage_digest.h"
-#include <sunstone_stack_callbacks.h>
 
 #include <string.h>
 

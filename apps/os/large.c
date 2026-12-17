@@ -8,7 +8,6 @@
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 #endif
-#include "sunstone_stack_callbacks.h"
 #include "board.h"
 #include "sunstone_crumb.h"
 #include "os.h"
@@ -177,17 +176,6 @@ static int ledger_prepare(void)
     size_t cell_count = boot_cells(ranges, count, volume, volume_size, &metadata);
     kernel_table = (struct umem_policy_table){.l2 = os_kernel_l2_mutable()};
     ledger_ready = -1;
-    SS_STACK_TABLE(umem_hooks.lock, umem_boot_hooks, lock);
-    SS_STACK_TABLE(umem_hooks.unlock, umem_boot_hooks, unlock);
-    SS_STACK_TABLE(umem_hooks.convert_chunk, umem_boot_hooks, convert_chunk);
-    SS_STACK_TABLE(umem_hooks.maintain, umem_boot_hooks, maintain);
-    SS_STACK_TABLE(umem_hooks.phys_to_virt, umem_boot_hooks, phys_to_virt);
-    SS_STACK_TABLE(umem_cpu_ops.store, umem_cpu_el1, store);
-    SS_STACK_TABLE(umem_cpu_ops.dsb_ish, umem_cpu_el1, dsb_ish);
-    SS_STACK_TABLE(umem_cpu_ops.isb, umem_cpu_el1, isb);
-    SS_STACK_TABLE(umem_cpu_ops.tlbi_va_all_asids, umem_cpu_el1, tlbi_va_all_asids);
-    SS_STACK_TABLE(umem_cpu_ops.dc_civac, umem_cpu_el1, dc_civac);
-    SS_STACK_TABLE(umem_cpu_ops.tlbi_asid, umem_cpu_el1, tlbi_asid);
     if (!cell_count || umem_policy_init(&policy_map, &umem_cpu_el1, os_kernel_l1_mutable(), &kernel_table, 0) ||
         umem_init(&ledger, &umem_boot_hooks, (void *)(uintptr_t)metadata.base, cell_count, chunk_policy,
                   APP_REGION_FLOOR, sizeof chunk_policy, ranges, count) ||
@@ -220,7 +208,7 @@ static int ledger_prepare(void)
         if ((l1[slot] & 3) == 3 ? slot >= 4 || umem_policy_adopt(&policy_map, slot, os_kernel_area_l2_mutable(slot)) :
             l1[slot] && umem_policy_split(&policy_map, slot)) return 0;
 #ifdef SUNSTONE_SYSINFO
-    ledger.observe_totals = SS_STACK_BIND(umem.observe_totals, os_obs_ledger);
+    ledger.observe_totals = os_obs_ledger;
     os_obs_ledger(&ledger);
 #endif
     ledger_ready = 1;
@@ -843,10 +831,6 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint32_t devi
     /* Write-back memory the GPU writes is the one extent the CPU maps read-only (the space above); every other extent keeps
      * the kernel's read-write mapping, through which the OS's device owners also fill the memory they hold. */
     const unsigned mapped = (gpu & SS_ACCESS_GPU_WRITE) && !uncached ? UMEM_PROT_READ : UMEM_PROT_READ | UMEM_PROT_WRITE;
-    SS_STACK_TABLE(umem_space_map.map, space_ops, map);
-    SS_STACK_TABLE(umem_space_map.unmap, space_ops, unmap);
-    SS_STACK_TABLE(umem_space_free.unmap, space_ops, unmap);
-    SS_STACK_TABLE(umem_space_free.flush, space_ops, flush);
     if (s < 0 || (s = umem_map(&ledger, &b, &space_ops, &kernel_space, 0, b.bytes, mapped, &address)) != UMEM_OK) {
         (void)umem_free(&ledger, &b);
         return s < 0 ? s : UMEM_HW;
@@ -893,8 +877,6 @@ int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, u
     if (!admitted || umem_lookup(&ledger, address, &b) || umem_describe(&ledger, &b, &e, 0) ||
         e.owner != application_owner || !(e.access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return 0;
     uint64_t gpu;
-    SS_STACK_TABLE(umem_space_map.map, queue_space_ops, map);
-    SS_STACK_TABLE(umem_space_map.unmap, queue_space_ops, unmap);
     if (umem_map(&ledger, &b, &queue_space_ops, (void *)context, 0, e.bytes,
                  UMEM_PROT_READ | (e.access & SS_ACCESS_GPU_WRITE ? UMEM_PROT_WRITE : 0), &gpu)) return 0;
     *bytes = e.bytes;
@@ -905,9 +887,6 @@ int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, u
 int os_large_gpu_lease_drop(const void *context, uint64_t address)
 {
     struct umem_buf b;
-    SS_STACK_TABLE(umem_space_unmap.unmap, queue_space_ops, unmap);
-    SS_STACK_TABLE(umem_space_unmap.flush, queue_space_ops, flush);
-    SS_STACK_TABLE(umem_space_unmap.quiesced, queue_space_ops, quiesced);
     return context && umem_lookup(&ledger, address, &b) == UMEM_OK &&
         umem_unmap(&ledger, &b, &queue_space_ops, (void *)context, address) == UMEM_OK;
 }
@@ -940,7 +919,7 @@ int os_large_extent(uint64_t address, uint64_t *base, uint64_t *bytes, unsigned 
 {
     if (!admitted || umem_owner_of(&ledger, address) != application_owner) return 0;
     struct extent_search x = {.address = address};
-    (void)umem_for_each(&ledger, application_owner, SS_STACK_BIND(umem_for_each.fn, extent_match), &x);
+    (void)umem_for_each(&ledger, application_owner, extent_match, &x);
     if (!x.found.bytes) return 0;
     if (base) *base = x.found.base;
     if (bytes) *bytes = x.found.bytes;

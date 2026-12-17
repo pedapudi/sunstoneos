@@ -4,19 +4,18 @@
  * the SSH service adds a connection's half of a channel (ssh_channel.c), which this file calls through weak
  * references, and the file commands and the line editor, which only an SSH channel has. */
 #include "ssh_internal.h"
-#include <sunstone_stack_callbacks.h>
 
 /* The SSH transport's half of a channel (ssh_channel.c), absent from an image without the SSH service. */
 #pragma weak ssh_chan_transport_free
 #pragma weak ssh_chan_data_room
 #pragma weak ssh_chan_send
 
-static void *zalloc(struct ssh_conn *c, size_t n) { return SS_STACK_CALL(ssh_env.alloc, c->server->env.alloc)(c->server->env.ctx, n); }
+static void *zalloc(struct ssh_conn *c, size_t n) { return c->server->env.alloc(c->server->env.ctx, n); }
 static void release(struct ssh_conn *c, void *p, size_t n)
 {
-    if (p) SS_STACK_CALL(ssh_env.release, c->server->env.release)(c->server->env.ctx, p, n);
+    if (p) c->server->env.release(c->server->env.ctx, p, n);
 }
-static void *szalloc(struct ssh_server *s, size_t n) { return SS_STACK_CALL(ssh_env.alloc, s->env.alloc)(s->env.ctx, n); }
+static void *szalloc(struct ssh_server *s, size_t n) { return s->env.alloc(s->env.ctx, n); }
 
 void ssh_chan_free(struct ssh_chan *ch)
 {
@@ -153,7 +152,7 @@ const struct ssh_command *ssh_find_command(const struct ssh_server *s, const cha
 struct ssh_server *ssh_server_create_local(const struct ssh_env *env, const struct ssh_config *config)
 {
     if (!env || !env->alloc || !env->release || !config) return NULL;
-    struct ssh_server *s = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, sizeof *s);
+    struct ssh_server *s = env->alloc(env->ctx, sizeof *s);
     if (!s) return NULL;
     s->env = *env;
     s->config = *config;

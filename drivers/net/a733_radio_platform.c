@@ -1,4 +1,3 @@
-#include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
 #include "a733_radio_platform.h"
 #include "a733_range.h"
@@ -70,7 +69,7 @@ static int abort_possible(struct a733_radio_platform *p)
 {
     if(p->fault||p->stop_requested||p->aborting||p->abort_done||!(p->power_on||p->already_on)||
        p->stage<RSTAGE_SUPPLY_WAIT||p->stage>RSTAGE_READY||!p->pin_lease.id||
-       SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1||
+       p->ops.current(p->cookie)!=1||
        a733_rail_status(p->rails,&p->rail)!=A733_RAIL_READY||
        a733_pmic_live(p->pmic,&p->pmic_lifetime)!=A733_PMIC_READY)return 0;
     return 1;
@@ -85,14 +84,14 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
     (void)a733_fault_order_take(&p->fault_order);
     /* Even a retained MMIO/ownership failure keeps the route and handler;
      * retirement masks delivery before attempting any source cleanup. */
-    if(p->interrupt_retire)(void)SS_STACK_LOAD(a733_radio_platform.interrupt_retire, p->interrupt_retire)(p->interrupt_context);
+    if(p->interrupt_retire)(void)p->interrupt_retire(p->interrupt_context);
     /* An abort is never cut short: while it runs inside its deadline the failure waits for it. */
     if(p->aborting&&!p->stop_requested&&p->last_now<p->deadline)return A733_RADIO_PENDING;
     if(a733_radio_platform_clean(p)){
         /* The module is off: leave the register lock and keep every lease as it is. */
         p->fault=1;
         if(p->host.initialized)sunxi_sdio_stop(&p->host,SUNXI_SDIO_IO_ERROR);
-        if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
+        if(p->held){p->ops.leave(p->cookie);p->held=0;}
         if(!p->contained)p->contained=contain(p);
         return A733_RADIO_RETAINED;
     }
@@ -109,7 +108,7 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
     if(!p->fault)a733_radio_platform_retained_note(p,line,here);
     p->fault=1;
     if(p->host.initialized)sunxi_sdio_stop(&p->host,SUNXI_SDIO_IO_ERROR);
-    if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
+    if(p->held){p->ops.retain(p->cookie);p->held=0;}
     if(!p->contained)p->contained=contain(p);
     /* The module is held off and SDC1 reset: the radio gives back its own clock claims (a733_clock_retain_token
      * releases only this token's), and keeps its rail lease marked retained so that no other client programs BLDO5
@@ -126,7 +125,7 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
 static int observe(struct a733_radio_platform *p)
 {
     uint64_t now;
-    return SS_STACK_LOAD(a733_radio_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)==1&&a733_monotonic_advance(now,&p->last_now);
+    return p->ops.now_us(p->cookie,&now)==1&&a733_monotonic_advance(now,&p->last_now);
 }
 static int timely(struct a733_radio_platform *p)
 {return observe(p)&&p->last_now<p->deadline;}
@@ -134,24 +133,24 @@ static int timely(struct a733_radio_platform *p)
 static int observe_owned(struct a733_radio_platform *p)
 {
     uint64_t now;
-    return SS_STACK_LOAD(a733_radio_platform_ops.now_owned, p->ops.now_owned)(p->cookie,&now)==1&&a733_monotonic_advance(now,&p->last_now);
+    return p->ops.now_owned(p->cookie,&now)==1&&a733_monotonic_advance(now,&p->last_now);
 }
 static enum a733_radio_platform_result finish(struct a733_radio_platform *p,enum a733_radio_platform_result r)
 {
-    if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
+    if(p->held){p->ops.leave(p->cookie);p->held=0;}
     atomic_store_explicit(&p->busy,0,memory_order_release);return r;
 }
 static int lock(struct a733_radio_platform *p)
 {
     if(!timely(p))return -1;
-    int r=SS_STACK_LOAD(a733_radio_platform_ops.enter, p->ops.enter)(p->cookie,p->deadline);
+    int r=p->ops.enter(p->cookie,p->deadline);
     if(r==0)return timely(p)?0:-1;
     if(r!=1)return -1;
     p->held=1;return timely(p)?1:-1;
 }
 enum a733_radio_platform_result a733_radio_platform_retain(struct a733_radio_platform *p)
 {
-    if(!p||!p->initialized||SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1)return A733_RADIO_INVALID;
+    if(!p||!p->initialized||p->ops.current(p->cookie)!=1)return A733_RADIO_INVALID;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return A733_RADIO_BUSY;
     /* Refresh last_now before starting an abort so an idle period longer than ABORT_US
@@ -162,9 +161,9 @@ enum a733_radio_platform_result a733_radio_platform_retain(struct a733_radio_pla
     return finish(p,fail_at(p,0,SUNSTONE_CRUMB_HERE(),allow_abort)); /* An outside retain is not a platform failure site. */
 }
 static int rd(struct a733_radio_platform *p,uintptr_t a,uint32_t *v)
-{return timely(p)&&SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read)(p->cookie,a,v)==1&&timely(p);}
+{return timely(p)&&p->ops.read(p->cookie,a,v)==1&&timely(p);}
 static int wr(struct a733_radio_platform *p,uintptr_t a,uint32_t v)
-{return timely(p)&&SS_STACK_LOAD(a733_radio_platform_ops.write, p->ops.write)(p->cookie,a,v)==1&&timely(p);}
+{return timely(p)&&p->ops.write(p->cookie,a,v)==1&&timely(p);}
 static int update(struct a733_radio_platform *p,uintptr_t a,uint32_t mask,uint32_t expected,uint32_t bits)
 {
     uint32_t old,got;
@@ -284,7 +283,7 @@ static void host_timeout_capture(struct a733_radio_platform *p,uint64_t seen)
     if(p->stage!=RSTAGE_READY)return;
     const uint32_t off[7]={SUNXI_SMHC_RINT,SUNXI_SMHC_STATUS,SUNXI_SMHC_IDST,SUNXI_SMHC_IMASK,0x48u,0x4cu,0x90u};
     uint32_t *to[7]={&c->rint,&c->status,&c->idst,&c->imask,&c->tbc0,&c->tbc1,&c->chda};
-    for(unsigned i=0;i<7u;++i)if(SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read)(p->cookie,SDC+off[i],to[i])!=1)return;
+    for(unsigned i=0;i<7u;++i)if(p->ops.read(p->cookie,SDC+off[i],to[i])!=1)return;
     c->state|=16384u;
 }
 /* Within one controller call (sunxi_sdio.entered), the owner is checked once, at the call's first time read, and every
@@ -301,7 +300,7 @@ static int host_time_checked(struct a733_radio_platform *p,uint64_t *out)
     const int inside=p->ops.now_owned&&p->host.entered;
     if(!(inside&&p->host_checked&&p->checked_call==p->host.calls)) {
         A733_PROFILE_BEGIN(owner);
-        const int owner_ok=SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1;
+        const int owner_ok=p->ops.current(p->cookie)==1;
         A733_PROFILE_END(A733_PROFILE_OWNER_CHECK,owner);
         if(!owner_ok)return 0;
         p->checked_call=p->host.calls;
@@ -345,13 +344,13 @@ static int host_access(struct a733_radio_platform *p,uint32_t off,uint32_t *v,un
         unsigned expected=0;
         if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
         A733_PROFILE_BEGIN(access);
-        const int ok=(writing?SS_STACK_LOAD(a733_radio_platform_ops.write_owned, p->ops.write_owned)(p->cookie,SDC+off,*v):SS_STACK_LOAD(a733_radio_platform_ops.read_owned, p->ops.read_owned)(p->cookie,SDC+off,v))==1;
+        const int ok=(writing?p->ops.write_owned(p->cookie,SDC+off,*v):p->ops.read_owned(p->cookie,SDC+off,v))==1;
         A733_PROFILE_END(A733_PROFILE_REGISTER,access);
         if(!ok)fail(p);
         atomic_store_explicit(&p->busy,0,memory_order_release);
         return ok;
     }
-    if(SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1)return 0;
+    if(p->ops.current(p->cookie)!=1)return 0;
     unsigned entered=0;
     if(!p->core_call) {
         unsigned expected=0;
@@ -360,7 +359,7 @@ static int host_access(struct a733_radio_platform *p,uint32_t off,uint32_t *v,un
         entered=1;
     }
     A733_PROFILE_BEGIN(access);
-    int ok=timely(p)&&(writing?SS_STACK_LOAD(a733_radio_platform_ops.write, p->ops.write)(p->cookie,SDC+off,*v):SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read)(p->cookie,SDC+off,v))==1&&timely(p);
+    int ok=timely(p)&&(writing?p->ops.write(p->cookie,SDC+off,*v):p->ops.read(p->cookie,SDC+off,v))==1&&timely(p);
     A733_PROFILE_END(A733_PROFILE_REGISTER,access);
     if(!ok)fail(p);
     if(entered)atomic_store_explicit(&p->busy,0,memory_order_release);
@@ -370,10 +369,10 @@ static int host_read(void *p,uint32_t off,uint32_t *v){return host_access(p,off,
 int a733_radio_platform_sdio_irq_view(struct a733_radio_platform *p,uint32_t *raw,uint32_t *mask)
 {
     if(!p||!raw||!mask||p->fault||p->core_call||p->stop_requested||p->stage!=RSTAGE_READY||!p->borrower.generation||
-        SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1)return 0;
+        p->ops.current(p->cookie)!=1)return 0;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
-    int ok=SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read)(p->cookie,SDC+SUNXI_SMHC_RINT,raw)==1&&SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read)(p->cookie,SDC+SUNXI_SMHC_IMASK,mask)==1;
+    int ok=p->ops.read(p->cookie,SDC+SUNXI_SMHC_RINT,raw)==1&&p->ops.read(p->cookie,SDC+SUNXI_SMHC_IMASK,mask)==1;
     atomic_store_explicit(&p->busy,0,memory_order_release);
     return ok;
 }
@@ -395,7 +394,7 @@ static int host_module(void *cookie,unsigned divisor)
 {
     struct a733_radio_platform *p=cookie;
     const unsigned source=p->stage==RSTAGE_WIDENING?1u:points[p->point].source;
-    if(p->fault||SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1||!p->core_call||!p->held||!p->four_bit||
+    if(p->fault||p->ops.current(p->cookie)!=1||!p->core_call||!p->held||!p->four_bit||
         !((p->stage==RSTAGE_WIDENING&&divisor==WIDE_DIVISOR)||(p->stage==RSTAGE_RETIMING&&divisor==points[p->point].divisor))||
         !timely(p)||!profile(p)||(source==2&&peri300(p)!=1)){fail(p);return 0;}
     uint32_t old=p->running_module,next=BIT(31)|source<<24|(divisor-1);
@@ -408,25 +407,25 @@ static int host_barrier(void *cookie)
 {
     struct a733_radio_platform *p=cookie;
     if(p->fault)return 0;
-    if(owned_call(p)){if(SS_STACK_LOAD(a733_radio_platform_ops.barrier, p->ops.barrier)(p->cookie)!=1){fail(p);return 0;}return 1;}
-    if(SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1)return 0;
-    if(!timely(p)||SS_STACK_LOAD(a733_radio_platform_ops.barrier, p->ops.barrier)(p->cookie)!=1||!timely(p)){fail(p);return 0;}
+    if(owned_call(p)){if(p->ops.barrier(p->cookie)!=1){fail(p);return 0;}return 1;}
+    if(p->ops.current(p->cookie)!=1)return 0;
+    if(!timely(p)||p->ops.barrier(p->cookie)!=1||!timely(p)){fail(p);return 0;}
     return 1;
 }
 /* The controller core's cache maintenance of a CMD53 buffer, under the same owner check as a register access. */
 static int host_dma_sync(void *cookie,uint8_t *buffer,size_t bytes,unsigned phase)
 {
     struct a733_radio_platform *p=cookie;
-    if(p->fault||SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1)return 0;
+    if(p->fault||p->ops.current(p->cookie)!=1)return 0;
     A733_PROFILE_BEGIN(sync);
-    if(SS_STACK_LOAD(a733_radio_platform_ops.dma_sync, p->ops.dma_sync)(p->cookie,buffer,bytes,phase)!=1){fail(p);return 0;}
+    if(p->ops.dma_sync(p->cookie,buffer,bytes,phase)!=1){fail(p);return 0;}
     A733_PROFILE_END(phase==SUNXI_SDIO_DMA_BEFORE?A733_PROFILE_DMA_CLEAN:A733_PROFILE_DMA_INVALIDATE,sync);
     return 1;
 }
 int a733_radio_platform_event_prepare(struct a733_radio_platform *p,uint64_t *until)
 {
     if(!p||!p->initialized||!until||!a733_ranges_disjoint(p,sizeof(*p),until,sizeof(*until))||
-       SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1)return -1;
+       p->ops.current(p->cookie)!=1)return -1;
     /* Between a borrower's operations the preparation is one controller call, as a poll is: its time read checks the
      * owner and the deadline (host_time), and SDC1's registers are then accessed plainly (host_access). */
     if(p->ops.read_owned&&p->stage==RSTAGE_READY&&p->borrower.generation&&!p->stop_requested&&!p->fault){
@@ -494,12 +493,12 @@ int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_rad
     for(unsigned i=0;i<3;++i)p->selected_mhz[i]=parent_mhz[i][(c->fabric[i]>>24)&7];
     struct sunxi_sdio_config host = {
         .ops = {
-            .read32 = SS_STACK_BIND(sunxi_sdio_ops.read32, host_read),
-            .write32 = SS_STACK_BIND(sunxi_sdio_ops.write32, host_write),
-            .barrier = SS_STACK_BIND(sunxi_sdio_ops.barrier, host_barrier),
-            .now = SS_STACK_BIND(sunxi_sdio_ops.now, host_time),
-            .module = SS_STACK_BIND(sunxi_sdio_ops.module, host_module),
-            .dma_sync = o->dma ? SS_STACK_BIND(sunxi_sdio_ops.dma_sync, host_dma_sync) : NULL,
+            .read32 = host_read,
+            .write32 = host_write,
+            .barrier = host_barrier,
+            .now = host_time,
+            .module = host_module,
+            .dma_sync = o->dma ? host_dma_sync : NULL,
         },
         .context = p, .module_hz = 800000, .dma = o->dma,
     };
@@ -870,7 +869,7 @@ int a733_radio_platform_shutdown(struct a733_radio_platform *p,const struct a733
     if(!p||!p->initialized||!token||!a733_ranges_disjoint(p,sizeof(*p),token,sizeof(*token)))return 0;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
-    int ok=!p->fault&&!p->stop_requested&&SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1&&p->stage==RSTAGE_READY&&token->generation&&
+    int ok=!p->fault&&!p->stop_requested&&p->ops.current(p->cookie)==1&&p->stage==RSTAGE_READY&&token->generation&&
         token->generation==p->borrower.generation&&token->owner==p->borrower.owner&&
         p->host.state==SUNXI_SDIO_READY&&p->card.state==SDIO_CARD_READY&&observe(p)&&
         deadline>p->last_now;
@@ -882,7 +881,7 @@ int a733_radio_platform_stop(struct a733_radio_platform *p,const struct a733_rad
     if(!p||!p->initialized||!token||!output_disjoint(p,token,sizeof(*token)))return 0;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
-    int ok=SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1&&token->generation==p->borrower.generation&&
+    int ok=p->ops.current(p->cookie)==1&&token->generation==p->borrower.generation&&
         token->owner==p->borrower.owner&&deadline;
     if(ok){
         /* Admission closes even if the clock or existing lifetime has failed.
@@ -907,7 +906,7 @@ int a733_radio_platform_stop_release(struct a733_radio_platform *p,const struct 
     if(!p||!p->initialized||!token||!output_disjoint(p,token,sizeof(*token)))return 0;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
-    int ok=SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1&&p->stop_requested&&!p->fault&&
+    int ok=p->ops.current(p->cookie)==1&&p->stop_requested&&!p->fault&&
         token->generation==p->borrower.generation&&token->owner==p->borrower.owner&&
         observe(p)&&p->last_now<p->stop_deadline;
     if(ok)p->stop_released=1;
@@ -995,7 +994,7 @@ static enum a733_radio_platform_result abort_poll(struct a733_radio_platform *p)
     }
     if(p->stage==RSTAGE_ABORT_CLOCKS) {
         if(p->interrupt_retire){
-            int retired=SS_STACK_LOAD(a733_radio_platform.interrupt_retire, p->interrupt_retire)(p->interrupt_context);
+            int retired=p->interrupt_retire(p->interrupt_context);
             if(retired==0&&timely(p))return A733_RADIO_PENDING;
             /* Failed interrupt retirement retains the clock and power graph;
              * neither abort clock-off nor the later rail-off may bypass it. */
@@ -1039,7 +1038,7 @@ static enum a733_radio_platform_result abort_poll(struct a733_radio_platform *p)
 static unsigned contain(struct a733_radio_platform *p)
 {
     void *c=p->cookie;uint64_t now;
-    if(SS_STACK_LOAD(a733_radio_platform_ops.now_us, p->ops.now_us)(c,&now)!=1||now>UINT64_MAX-A733_RADIO_CONTAIN_US)
+    if(p->ops.now_us(c,&now)!=1||now>UINT64_MAX-A733_RADIO_CONTAIN_US)
         return A733_RADIO_CONTAIN_NO_LOCK;
     const uint64_t until=now+A733_RADIO_CONTAIN_US;
     if(p->pin_lease.id&&!(p->abort_flags&ABORT_PM1_LOW)&&
@@ -1048,11 +1047,11 @@ static unsigned contain(struct a733_radio_platform *p)
     if(!p->clock.id)return A733_RADIO_CONTAIN_UNOWNED;
     /* The failure shutdown's constraint: SDC1's clocks stop only once its interrupt is retired. */
     if(p->interrupt_retire&&
-       SS_STACK_LOAD(a733_radio_platform.interrupt_retire, p->interrupt_retire)(p->interrupt_context)!=1)
+       p->interrupt_retire(p->interrupt_context)!=1)
         return A733_RADIO_CONTAIN_IRQ;
-    if(SS_STACK_LOAD(a733_radio_platform_ops.enter, p->ops.enter)(c,until)!=1)return A733_RADIO_CONTAIN_NO_LOCK;
-    int (*const read)(void *,uintptr_t,uint32_t *)=SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read);
-    int (*const write)(void *,uintptr_t,uint32_t)=SS_STACK_LOAD(a733_radio_platform_ops.write, p->ops.write);
+    if(p->ops.enter(c,until)!=1)return A733_RADIO_CONTAIN_NO_LOCK;
+    int (*const read)(void *,uintptr_t,uint32_t *)=p->ops.read;
+    int (*const write)(void *,uintptr_t,uint32_t)=p->ops.write;
     uint32_t m,b;unsigned result=A733_RADIO_CONTAINED;
     if(read(c,CCU+0xd10,&m)!=1||
        ((m&BIT(31))&&(write(c,CCU+0xd10,m&~BIT(31))!=1||read(c,CCU+0xd10,&m)!=1||(m&BIT(31))))||
@@ -1060,7 +1059,7 @@ static unsigned contain(struct a733_radio_platform *p)
        ((b&0x10001u)&&(write(c,CCU+0xd1c,b&~0x10001u)!=1||read(c,CCU+0xd1c,&b)!=1||(b&0x10001u))))
         result=A733_RADIO_CONTAIN_WRITE;
     else{p->abort_flags|=ABORT_CLOCKS_OFF;p->running_module=m;}
-    SS_STACK_LOAD(a733_radio_platform_ops.leave, p->ops.leave)(c);
+    p->ops.leave(c);
     return result;
 }
 /* One bounded shutdown step; the caller's finish() releases the register lock. */
@@ -1116,7 +1115,7 @@ static enum a733_radio_platform_result shutdown_poll(struct a733_radio_platform 
         if(p->host.state==SUNXI_SDIO_QUIESCED)p->stage=RSTAGE_SHUTDOWN_CLOCKS;
     } else if(p->stage==RSTAGE_SHUTDOWN_CLOCKS) {
         if(p->interrupt_retire){
-            int r=SS_STACK_LOAD(a733_radio_platform.interrupt_retire, p->interrupt_retire)(p->interrupt_context);
+            int r=p->interrupt_retire(p->interrupt_context);
             if(r<0)return fail(p);
             if(!r)return A733_RADIO_PENDING;
         }
@@ -1137,7 +1136,7 @@ enum a733_radio_platform_result a733_radio_platform_poll(struct a733_radio_platf
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return A733_RADIO_BUSY;
     if(p->fault)return finish(p,fail(p));
-    if(SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1)return finish(p,A733_RADIO_INVALID);
+    if(p->ops.current(p->cookie)!=1)return finish(p,A733_RADIO_INVALID);
     if(p->stage==RSTAGE_READY&&!p->stop_requested)return finish(p,p->host.state==SUNXI_SDIO_FAULT?fail(p):A733_RADIO_READY);
     if(p->stage==RSTAGE_DOWN)return finish(p,A733_RADIO_DOWN);
     if(!timely(p))return finish(p,fail(p));
@@ -1175,7 +1174,7 @@ int a733_radio_platform_borrow(struct a733_radio_platform *p,uint64_t owner,
         !output_disjoint(p,card,sizeof(*card))||!a733_ranges_disjoint(out,sizeof(*out),card,sizeof(*card)))return 0;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
-    int ok=!p->fault&&!p->stop_requested&&SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1&&p->stage==RSTAGE_READY&&!p->borrower.generation&&
+    int ok=!p->fault&&!p->stop_requested&&p->ops.current(p->cookie)==1&&p->stage==RSTAGE_READY&&!p->borrower.generation&&
         p->host.state==SUNXI_SDIO_READY&&p->card.state==SDIO_CARD_READY;
     if(ok&&!observe(p)){fail(p);ok=0;}
     /* The bring-up's bound (config.deadline_us) ends here: each host request the borrower submits carries its own. */
@@ -1190,7 +1189,7 @@ static enum a733_radio_platform_result live_proof(struct a733_radio_platform *p,
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return A733_RADIO_BUSY;
     if(p->fault)return finish(p,fail(p));
     if(p->stop_requested!=stopping||(stopping&&(p->stop_released||p->stop_phase>=3||deadline!=p->stop_deadline))||
-        SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1||p->stage!=RSTAGE_READY||!token->generation||
+        p->ops.current(p->cookie)!=1||p->stage!=RSTAGE_READY||!token->generation||
         token->generation!=p->borrower.generation||token->owner!=p->borrower.owner)return finish(p,A733_RADIO_INVALID);
     /* Fixed authority outlives individual completed-and-consumed requests.
      * Active or unconsumed work keeps its existing operation deadline. */
@@ -1218,7 +1217,7 @@ enum a733_radio_platform_result a733_radio_platform_stop_held(struct a733_radio_
 static int borrowed(struct a733_radio_platform *p,const struct a733_radio_borrow *token,uint64_t deadline)
 {
     return !p->fault&&!p->stop_requested&&p->stage==RSTAGE_READY&&
-        SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)==1&&token->generation&&
+        p->ops.current(p->cookie)==1&&token->generation&&
         token->generation==p->borrower.generation&&token->owner==p->borrower.owner&&observe(p)&&deadline>p->last_now;
 }
 enum a733_radio_platform_result a733_radio_platform_wake(struct a733_radio_platform *p,

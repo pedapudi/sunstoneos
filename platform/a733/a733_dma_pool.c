@@ -1,5 +1,4 @@
 #include "a733_dma_pool.h"
-#include "sunstone_stack_callbacks.h"
 #include "aarch64_device_memory.h"
 #include "a733_mapping_check.h"
 #include "a733_i2s_platform.h"
@@ -127,7 +126,7 @@ static _Noreturn void fail(struct a733_dma_pool *s)
 {
     if(s==instance && s) {
         atomic_store_explicit(&s->state,A733_DMA_POOL_FAILED,memory_order_release);
-        if(s->native.fatal) SS_STACK_CALL(a733_dma_pool_config.fatal, s->native.fatal)(s->native.fatal_cookie);
+        if(s->native.fatal) s->native.fatal(s->native.fatal_cookie);
     }
     __builtin_trap();
 }
@@ -442,14 +441,7 @@ static int initialize(struct a733_dma_pool *s,const struct a733_dma_pool_config 
         protected[protected_count++]=(struct dma_service_protected){
             s->extent.cpu+offset,s->extent.physical+offset,s->rx_staging_bytes};
     }
-    const struct dma_service_activation activation={s->bootstrap,SS_STACK_BIND(dma_service_activation.prepared, prepared),s};
-    SS_STACK_TABLE(a733_dma_operations.read, operations, read);
-    SS_STACK_TABLE(a733_dma_operations.write, operations, write);
-    SS_STACK_TABLE(a733_dma_operations.cache, operations, cache);
-    SS_STACK_TABLE(a733_dma_operations.barrier, operations, barrier);
-    SS_STACK_TABLE(a733_dma_operations.ticks, operations, ticks);
-    SS_STACK_TABLE(a733_dma_operations.validate_mapping, operations, validate_mapping);
-    SS_STACK_TABLE(a733_dma_operations.validate_fifo, operations, validate_fifo);
+    const struct dma_service_activation activation={s->bootstrap,prepared,s};
     if(!dma_service_init_deferred(&s->service,&operations,s,c->handoff->controller,
         c->handoff->service_channels,c->drain_ticks,s->jobs,(stream?s->count:0)+s->ram_count,protected,protected_count,
         c->priority,c->affinity,&activation)) goto failed;

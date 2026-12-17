@@ -5,7 +5,6 @@
  * and absent (its open answers -1, "no device") when the files or the module are missing. The owner task then builds the radio here (os_radio_bring_up) from the files under
  * /sunstone/firmware/ on the volume, and stops it again when the OS stops (the quiesce step below). */
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "radio-quiesce.h"
@@ -167,8 +166,6 @@ int os_radio_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_radio_start(void)
 {
     if(!board.handles[5]||!board.handles[6])return 0;
-    SS_STACK_TARGET(os_quiesce.step, radio_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, radio_quiesce_expired);
     return os_quiesce_register(&radio_quiesce);
 }
 /* The Wi-Fi station and the Bluetooth controller share the module, and the radio always runs the station to the stage

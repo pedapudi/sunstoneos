@@ -11,7 +11,6 @@
 #include "ce-app.h"
 #include "sunstone_ce.h"
 #include "sunstone_deadline.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_ce_digest_methods.h"
 #include "a733_ce_probe.h"
 #include <string.h>

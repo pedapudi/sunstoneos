@@ -1,5 +1,4 @@
 #include "a733_pmic_native.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_platform_locks.h"
 #include "a733_counter_clock.h"
 #include "task.h"
@@ -106,16 +105,16 @@ int a733_pmic_native_init(struct a733_pmic_native *n,struct a733_platform_locks 
     if(!c->initialized || !c->frequency || c->frequency%1000000u)return 0;
     n->locks=locks;n->task=task;n->holding=0;n->registers=0;
     n->pmic_bus_ops=(struct a733_pmic_ops){
-        .now=SS_STACK_BIND(a733_pmic_ops.now, now),
-        .current=SS_STACK_BIND(a733_pmic_ops.current, current),
-        .enter=SS_STACK_BIND(a733_pmic_ops.enter, enter),
-        .leave=SS_STACK_BIND(a733_pmic_ops.leave, leave),
-        .retain=SS_STACK_BIND(a733_pmic_ops.retain, retain),
-        .read=SS_STACK_BIND(a733_pmic_ops.read, read32),
-        .write=SS_STACK_BIND(a733_pmic_ops.write, write32),
-        .outside=SS_STACK_BIND(a733_pmic_ops.outside, outside),
-        .registers_enter=SS_STACK_BIND(a733_pmic_ops.registers_enter, registers_enter),
-        .registers_leave=SS_STACK_BIND(a733_pmic_ops.registers_leave, registers_leave),
+        .now=now,
+        .current=current,
+        .enter=enter,
+        .leave=leave,
+        .retain=retain,
+        .read=read32,
+        .write=write32,
+        .outside=outside,
+        .registers_enter=registers_enter,
+        .registers_leave=registers_leave,
     };
     n->initialized=1;return 1;
 }

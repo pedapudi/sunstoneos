@@ -17,7 +17,7 @@ def prepare(source,out):
     change('common/tusb_types.h',lambda s:replace(s,'TUSB_SPEED_HIGH = 2,','TUSB_SPEED_HIGH = 2,\n  TUSB_SPEED_SUPER = 3,'))
     change('tusb.c',lambda s:replace(replace(s,'{"Full", "Low", "High"}','{"Full", "Low", "High", "Super"}'),'if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed', 'if (speed == TUSB_SPEED_SUPER) {\n        TU_ASSERT(max_packet_size == 1024);\n      } else if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed'))
     def msc(s):
-        s=replace(s,'#include "tusb_option.h"','#include "tusb_option.h"\n#include "usb-host-memory.h"\nextern void sunstone_usbh_config_continue(uint8_t,uint8_t);')
+        s=replace(s,'#include "tusb_option.h"','#include "tusb_option.h"\n#include "usb-host-memory.h"')
         s=replace(s,'} capacity[CFG_TUH_MSC_MAXLUN];','} *capacity;')
         s=replace(s,'  return p_msc->capacity[lun].block_',
                     '  TU_VERIFY(p_msc->capacity && lun < p_msc->max_lun, 0);\n  return p_msc->capacity[lun].block_')
@@ -30,12 +30,12 @@ def prepare(source,out):
   // Storage without a usable reply stays unmounted, and the enumeration goes on to the other interfaces and devices.
   if(!(xfer->result==XFER_RESULT_STALLED ||
       (xfer->result==XFER_RESULT_SUCCESS && xfer->actual_len==1 && usbh_get_enum_buf()[0]<=15))){
-    sunstone_usbh_config_continue(daddr,p_msc->itf_num);
+    usbh_driver_set_config_complete(daddr,p_msc->itf_num);
     return;
   }""")
         s=replace(s,'  // TODO multiple LUN support',
                     '  p_msc->capacity=usb_host_zalloc(p_msc->max_lun*sizeof(*p_msc->capacity));\n'
-                    '  if(!p_msc->capacity){\n    sunstone_usbh_config_continue(daddr,p_msc->itf_num);\n    return;\n  }')
+                    '  if(!p_msc->capacity){\n    usbh_driver_set_config_complete(daddr,p_msc->itf_num);\n    return;\n  }')
         s=replace(s,'static bool config_test_unit_ready_complete(uint8_t dev_addr, tuh_msc_complete_data_t const* cb_data) {',
                     """static bool config_next_lun(uint8_t dev_addr, uint8_t lun) {
   msch_interface_t* p_msc = get_itf(dev_addr);
@@ -187,10 +187,7 @@ bool tuh_task_event_ready(void) {''')
       is_enum_failed=!tuh_descriptor_get_string_langid(daddr,_usbh_epbuf.ctrl,2,process_enumeration,ENUM_GET_STRING_LANGUAGE_ID);break;
     case ENUM_GET_STRING_LANGUAGE_ID: {''')
     change('host/usbh.c',host)
-    for name, patch in (('host/usbh.c', 'stack-usbh.patch'), ('host/usbh.c', 'stack-control.patch'),
-                        ('host/usbh.c', 'stack-enumeration.patch'),
-                        ('osal/osal_none.h', 'stack-osal-none.patch'), ('class/msc/msc_host.c', 'stack-msc.patch'),
-                        ('class/hid/hid_host.c', 'stack-hid.patch')):
+    for name, patch in (('host/usbh.c', 'stack-control.patch'),):
         # patch reads its input from a file: the stage holds the one being patched, outside the output tree.
         stage=out.with_name(out.name+'-stage')/name
         stage.parent.mkdir(parents=True,exist_ok=True);stage.write_bytes(files[name])

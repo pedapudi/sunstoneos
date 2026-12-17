@@ -11,7 +11,6 @@
 #include "a733_power_domains.h"
 #include "a733_pins.h"
 #include "sunstone_deadline.h"
-#include "sunstone_stack_callbacks.h"
 #include <stddef.h>
 
 #define CCU UINT32_C(0x02002000)
@@ -93,8 +92,6 @@ static enum os_quiesce_result owner_quiesce_step(struct os_quiesce *q)
 }
 int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
 {
-    SS_STACK_TARGET(os_quiesce.step, owner_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
     o->quiesce.owner=who;o->quiesce.order=OS_QUIESCE_DEVICES;o->quiesce.device=OS_QUIESCE_DEVICE(service);
     o->quiesce.step=owner_quiesce_step;
     return os_quiesce_register(&o->quiesce);
@@ -120,14 +117,14 @@ void os_owner_sleep_us(uint64_t us)
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 {
     for(;;){
-        if(SS_STACK_CALL(os_owner.ready,ready)(context))return 1;
+        if(ready(context))return 1;
         if(os_owner_now_us()>=until)return 0;
         (void)sunstone_deadline_wait_until(until);
     }
 }
 int os_owner_settle(int (*ready)(void *),void *context,uint64_t until,uint64_t step_us)
 {
-    while(!SS_STACK_CALL(os_owner.ready,ready)(context)){
+    while(!ready(context)){
         if(os_owner_now_us()>=until)return 0;
         os_owner_sleep_us(step_us);
     }
@@ -324,7 +321,7 @@ static uint64_t power_now_us(void)
 int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t owner_id)
 {
     if(!d||!o||!a733_power_domain_row_init(&d->row,&providers.domains,domain,owner_id,&d->rail))return 0;
-    d->row.wake=SS_STACK_BIND(a733_power_domain_row.wake,domain_wake);
+    d->row.wake=domain_wake;
     d->row.wake_context=(void *)o;
     d->owner=o;
     return 1;
@@ -370,8 +367,7 @@ int os_owner_domain_hold(struct os_owner_domain *d,unsigned pck_client,uint64_t 
     if(!os_owner_domain_rail(d,detail)||!os_owner_domain_pck(d,pck_client,detail))return 0;
     /* The owner verifies DCDC2 once per boot and wakes every row when it publishes the result, within the bound the
      * owner's header derives (a733_power_supply_deadline), which the caller's limit clips. */
-    SS_STACK_TARGET(os_owner.ready,supply_ended);
-    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,supply_ended),d,
+    (void)os_owner_wait(supply_ended,d,
         a733_power_supply_deadline(&providers.domains,limit));
     const unsigned w=a733_power_authority_load(&providers.shared.rails.authority);
     if(!(w&A733_POWER_DCDC2_VERIFIED)){*detail=3u<<24|w;return 0;}
@@ -385,8 +381,7 @@ int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint64_t li
     if(!os_owner_domain_hold(d,pck_client,limit,detail))return 0;
     d->request_us=power_now_us();
     if(!a733_power_domain_request(&d->row,1)){*detail=4u<<24;return 0;}
-    SS_STACK_TARGET(os_owner.ready,row_answered);
-    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,row_answered),d,
+    (void)os_owner_wait(row_answered,d,
         a733_power_row_deadline(&providers.domains,os_owner_now_us(),limit));
     const enum a733_power_row_state s=a733_power_domain_state(&d->row);
     /* The words the power service's admission reads: the domain's PCK policy and status (bits 3:0 must agree at 0 or

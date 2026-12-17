@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#include "sunstone_stack_callbacks.h"
 #include "bluetooth-classic.h"
 #include "bluetooth-classic-audio.h"
 #include "bluetooth-classic-hfp.h"
@@ -378,16 +377,16 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
     if ((d->profiles & SS_CLASSIC_A2DP_SINK) && d->payload_bytes < SS_CLASSIC_L2CAP_MTU - SS_CLASSIC_AUDIO_HEADER)
         mtu = d->payload_bytes + SS_CLASSIC_AUDIO_HEADER;
     if (((d->profiles & AUDIO_PROFILES) &&
-         os_classic_audio_init(&classic.l2cap, SS_STACK_BIND(classic_audio.publish, enqueue),
-                               SS_STACK_BIND(classic_audio.authorize, authorized), NULL) != 1) ||
-        bt_rfcomm_registry_init(&classic.registry, &classic.l2cap, SS_STACK_BIND(bt_rfcomm_registry.authorize_psm, psm),
-                                SS_STACK_BIND(bt_rfcomm_registry.authorize_service, service), NULL,
+         os_classic_audio_init(&classic.l2cap, enqueue,
+                               authorized, NULL) != 1) ||
+        bt_rfcomm_registry_init(&classic.registry, &classic.l2cap, psm,
+                                service, NULL,
                                 sessions, d->links) != 1 ||
         bt_l2cap_init_with_tx(&classic.l2cap, &classic.acl, (uint16_t)mtu, CLASSIC_RTX_US, CLASSIC_ERTX_US,
-                              SS_STACK_BIND(bt_l2cap.authorize, bt_rfcomm_admit), &classic.registry, l2links, channels, d->channels,
+                              bt_rfcomm_admit, &classic.registry, l2links, channels, d->channels,
                               classic.l2cap_tx, classic.l2cap_tx_count) != 1)
         return -1;
-    if (os_classic_hfp_selected() && os_classic_hfp_init(&classic.acl, &classic.security, SS_STACK_BIND(classic_hfp.publish, enqueue)) != 1)
+    if (os_classic_hfp_selected() && os_classic_hfp_init(&classic.acl, &classic.security, enqueue) != 1)
         return -1;
     if (os_classic_hfp_selected() &&
         !(classic.server_sessions = os_classic_memory(OS_CLASSIC_SERVER, (size_t)d->links * sizeof(*classic.server_sessions))))
@@ -518,7 +517,7 @@ static int begin_incoming(void)
         .rfcomm_channel = OS_CLASSIC_HFP_CHANNEL, .brsf_features = brsf,
         .supported_features = (uint16_t)((brsf & 31u) | ((brsf >> 4) & 32u))};
     return bt_sdp_server_init(&classic.server, &classic.l2cap, &ag, CLASSIC_RTX_US, 2 * CLASSIC_RTX_US,
-                              SS_STACK_BIND(bt_sdp_server.policy, sdp_policy), NULL,
+                              sdp_policy, NULL,
                               classic.server_sessions, os_classic_declaration->links);
 }
 
@@ -681,7 +680,7 @@ static int open_profile(void)
                 if (r != 1) return r;
                 classic.announced = 1;
             }
-            r = bt_hid_host_begin(&classic.hid, s, i, classic.operation_by, SS_STACK_BIND(bt_hid_host.publish, hid_event), NULL);
+            r = bt_hid_host_begin(&classic.hid, s, i, classic.operation_by, hid_event, NULL);
             break;
         }
     } else if (classic.profile == SS_CLASSIC_HFP_AG) {
@@ -1297,7 +1296,7 @@ static int advance(void)
             if (bt_security_attach(&classic.security, classic.link) != 1) return -1;
             if (classic.peer.accept_hid_channels &&
                 bt_hid_host_listen(&classic.hid, &classic.l2cap, classic.link,
-                                   classic.operation_by, SS_STACK_BIND(bt_hid_host.publish, hid_event), NULL) != 1)
+                                   classic.operation_by, hid_event, NULL) != 1)
                 return -1;
             classic.state = CONNECTING;
         }

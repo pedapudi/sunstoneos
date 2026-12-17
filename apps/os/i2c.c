@@ -15,7 +15,6 @@
 #endif
 #include "os.h"
 #include "device-owner.h"
-#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -203,7 +202,7 @@ static int parent(struct bus *b,uint32_t *hz,a733_clock_mask_t *shared)
 /* Controller bits settle within microseconds and raise no interrupt: they are tested at 20 us to a bound. */
 static int reset_done(void *b){return a733_i2c_engine_reset_done(&((struct bus *)b)->engine);}
 static int idle(void *b){return a733_i2c_engine_idle(&((struct bus *)b)->engine);}
-#define SETTLE(condition,b,until) os_owner_settle(SS_STACK_BIND(os_owner.ready,condition),(b),(until),20)
+#define SETTLE(condition,b,until) os_owner_settle(condition,(b),(until),20)
 static int controller_quiet(struct bus *b)
 {
     const uintptr_t base=b->data->base;
@@ -288,8 +287,8 @@ static int open_bus(struct bus *b,unsigned n)
     if(!gated)ABANDON(F_GATE,5);
     /* Bring-up of the controller: quiet registers first, then soft reset and the rate. */
     if(!controller_quiet(b))ABANDON(F_IDLE,os_owner_rd(b->data->base+A733_I2C_STAT));
-    a733_i2c_engine_init(&b->engine,&(struct a733_i2c_io){SS_STACK_BIND(a733_i2c_io.read,engine_read),
-        SS_STACK_BIND(a733_i2c_io.write,engine_write),b});
+    a733_i2c_engine_init(&b->engine,&(struct a733_i2c_io){engine_read,
+        engine_write,b});
     a733_i2c_engine_reset(&b->engine);
     if(!SETTLE(reset_done,b,wall))ABANDON(F_RESET,os_owner_rd(b->data->base+A733_I2C_SRST));
     /* INT_EN stays set while idle: INT_FLAG, and so the interrupt line, rises only after a START request. */

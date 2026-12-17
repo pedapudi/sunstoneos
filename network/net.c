@@ -1,7 +1,6 @@
 /* The network task (net.h): receive demultiplexing, frame building, the choice of the next frame, UDP sockets and
  * the kernel's side of the shared socket rings. */
 #include "net_internal.h"
-#include "sunstone_stack_callbacks.h"
 #ifdef SUNSTONE_RADIO_PROFILE
 #include "a733_radio_profile.h" /* the radio owner's diagnostic profile (include/a733_radio_profile.h) */
 #else
@@ -33,22 +32,22 @@ void net_params_default(struct net_params *p)
     p->quantum = 1514;
 }
 
-static void *nalloc(struct net *n, size_t b) { return SS_STACK_CALL(net_env.alloc, n->env.alloc)(n->env.ctx, b); }
+static void *nalloc(struct net *n, size_t b) { return n->env.alloc(n->env.ctx, b); }
 static void nfree(struct net *n, void *p, size_t b)
 {
     if (p)
-        SS_STACK_CALL(net_env.release, n->env.release)(n->env.ctx, p, b);
+        n->env.release(n->env.ctx, p, b);
 }
 static void *shalloc(struct net *n, size_t b)
 {
-    return n->env.shared_alloc ? SS_STACK_CALL(net_env.shared_alloc, n->env.shared_alloc)(n->env.ctx, b) : nalloc(n, b);
+    return n->env.shared_alloc ? n->env.shared_alloc(n->env.ctx, b) : nalloc(n, b);
 }
 static void shfree(struct net *n, void *p, size_t b)
 {
     if (!p)
         return;
     if (n->env.shared_release)
-        SS_STACK_CALL(net_env.shared_release, n->env.shared_release)(n->env.ctx, p, b);
+        n->env.shared_release(n->env.ctx, p, b);
     else
         nfree(n, p, b);
 }
@@ -246,7 +245,7 @@ struct net *net_create(const struct net_env *env, struct net_dev *dev, const str
 {
     if (dev->mtu < IPV4_MIN_MTU || dev->mtu > UINT16_MAX - ETH)
         return NULL;
-    struct net *n = SS_STACK_CALL(net_env.alloc, env->alloc)(env->ctx, sizeof *n);
+    struct net *n = env->alloc(env->ctx, sizeof *n);
     if (!n)
         return NULL;
     n->env = *env;
@@ -266,12 +265,12 @@ struct net *net_create(const struct net_env *env, struct net_dev *dev, const str
     n->p.tcp.reset_ring = dev->rx_burst / (ETH + IP + TCP_MIN + 32);
     n->control_ring = nalloc(n, n->control_size);
     struct stcp_env te = {
-        .alloc = SS_STACK_BIND(stcp_env.alloc, tcp_alloc),
-        .release = SS_STACK_BIND(stcp_env.release, tcp_release),
-        .event = SS_STACK_BIND(stcp_env.event, tcp_event),
-        .pending = SS_STACK_BIND(stcp_env.pending, tcp_pending),
-        .ring_alloc = SS_STACK_BIND(stcp_env.ring_alloc, tcp_ring_alloc),
-        .ring_release = SS_STACK_BIND(stcp_env.ring_release, tcp_ring_release), .ctx = n,
+        .alloc = tcp_alloc,
+        .release = tcp_release,
+        .event = tcp_event,
+        .pending = tcp_pending,
+        .ring_alloc = tcp_ring_alloc,
+        .ring_release = tcp_ring_release, .ctx = n,
     };
     memcpy(te.secret, env->secret, sizeof te.secret);
     n->tcp = stcp_stack_create(&te, &n->p.tcp);
@@ -279,7 +278,7 @@ struct net *net_create(const struct net_env *env, struct net_dev *dev, const str
         if (n->tcp)
             stcp_stack_destroy(n->tcp);
         nfree(n, n->control_ring, n->control_size);
-        SS_STACK_CALL(net_env.release, env->release)(env->ctx, n, sizeof *n);
+        env->release(env->ctx, n, sizeof *n);
         return NULL;
     }
     n->next_port = (uint16_t)(49152 + ((env->secret[0] | env->secret[1] << 8) % 16384));
@@ -294,7 +293,7 @@ void net_destroy(struct net *n)
         sock_free(n->all);
     net_lwip_fini(n);
     nfree(n, n->control_ring, n->control_size);
-    SS_STACK_CALL(net_env.release, n->env.release)(n->env.ctx, n, sizeof *n);
+    n->env.release(n->env.ctx, n, sizeof *n);
 }
 
 void net_set_address(struct net *n, uint32_t addr, uint32_t mask, uint32_t gateway)
@@ -602,7 +601,7 @@ static long flow_frame(struct net *n, struct net_sock *s, uint8_t *f, uint64_t n
 static void output(struct net *n, uint64_t now)
 {
     struct net_dev *d = n->dev;
-    unsigned room = SS_STACK_CALL(net_dev_ops.tx_room, d->ops->tx_room)(d->ctx), sent = 0;
+    unsigned room = d->ops->tx_room(d->ctx), sent = 0;
     while (room) {
         int prio = PRIORITIES - 1;
         struct flist *from = NULL;
@@ -619,12 +618,12 @@ static void output(struct net *n, uint64_t now)
             fl_push(&n->old[prio], s);
             continue;
         }
-        uint8_t *f = SS_STACK_CALL(net_dev_ops.tx_reserve, d->ops->tx_reserve)(d->ctx, (size_t)d->mtu + ETH);
+        uint8_t *f = d->ops->tx_reserve(d->ctx, (size_t)d->mtu + ETH);
         if (!f)
             break;
         long len = flow_frame(n, s, f, now);
         if (len > 0) {
-            SS_STACK_CALL(net_dev_ops.tx_commit, d->ops->tx_commit)(d->ctx, (size_t)len, s->prio);
+            d->ops->tx_commit(d->ctx, (size_t)len, s->prio);
             n->stats.tx_bytes += (size_t)len;
             s->deficit -= (int32_t)len;
             room--, sent++;
@@ -645,7 +644,7 @@ static void output(struct net *n, uint64_t now)
     }
     if (sent) {
         n->stats.tx_frames += sent;
-        SS_STACK_CALL(net_dev_ops.tx_flush, d->ops->tx_flush)(d->ctx);
+        d->ops->tx_flush(d->ctx);
     }
 }
 
@@ -744,7 +743,7 @@ void net_notify(struct net *n, struct net_sock *s)
         atomic_store_explicit(&s->notify_next, head, memory_order_relaxed);
     while (!atomic_compare_exchange_weak_explicit(&n->notified, &head, s, memory_order_release, memory_order_relaxed));
     if (n->env.wake_task)
-        SS_STACK_CALL(NetEnv.wake_task, n->env.wake_task)(n->env.ctx);
+        n->env.wake_task(n->env.ctx);
 }
 
 /* Apply what the application published on s. */
@@ -804,7 +803,7 @@ static void sock_publish(struct net_sock *s)
     os_observe_socket(&s->obs, s->kind == SK_UDP, s->kind == SK_LISTEN, s->c, s->net->now);
 #endif
     if (ss_kernel_publish(k) && s->net->env.wake_app)
-        SS_STACK_CALL(net_env.wake_app, s->net->env.wake_app)(s->net->env.ctx, s);
+        s->net->env.wake_app(s->net->env.ctx, s);
 }
 
 static void accept_queued(struct net *n)

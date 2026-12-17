@@ -3,7 +3,6 @@
  * resident_reset) with GP2 naming the next boot, or, in a halt, the board waits with USB0 serving. */
 #include "cpu-return.h"
 #include "os-task.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "quiesce.h"
 #include "application.h"
@@ -116,9 +115,8 @@ int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
 int os_cpu_return_start(void)
 {
     /* Every boot registers the PMIC owner and creates the terminals, which park the secondary cores at a stop's end. */
-    providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);
-    providers.shared.pin_native.locks.now=SS_STACK_BIND(a733_pin_lock.now,return_pin_now);
-    SS_STACK_TARGET(os_quiesce.step,pmic_quiesce_step);
+    providers.shared.locks.deadline=return_lock_deadline;
+    providers.shared.pin_native.locks.now=return_pin_now;
     if(!os_quiesce_register(&pmic_quiesce))return 0;
     for(unsigned c=1;c<8;++c){
         terminal_handle[c]=os_guarded_task_create_affinity(terminal,"os-cpu-return",2048,(void *)(uintptr_t)c,
@@ -246,7 +244,6 @@ int os_stop_supervise(void *supervisor)
     }
     /* USB0 carries the command's reply and, in a halt, the next command; the reset ends it with the board. */
     os_quiesce_exclude(1u<<OS_QUIESCE_USB0);
-    SS_STACK_TARGET(os_quiesce.note,board_fail_note);
     const unsigned ceiling=halt?OS_QUIESCE_CLOCK:OS_QUIESCE_PMIC;
     for(;;){
         /* A class's deadline is published before its owners are asked to stop: they read it at once. Past the last

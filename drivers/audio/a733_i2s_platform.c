@@ -1,5 +1,4 @@
 #include "a733_i2s_platform.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
 #include "a733_audio_leases.h"
 
@@ -29,7 +28,7 @@ enum { L_IDLE, L_LEASE, L_CHECK, L_PINS, L_RESET_WAIT, L_ENABLE, L_READY,
 static int time_ok(struct a733_audio_parent *p, uint64_t deadline)
 {
     uint64_t now;
-    if (!SS_STACK_CALL(a733_audio_parent.ops.now_us, p->ops.now_us)(p->cookie, &now) || now < p->last_time || now >= deadline) return 0;
+    if (!p->ops.now_us(p->cookie, &now) || now < p->last_time || now >= deadline) return 0;
     p->last_time = now;
     return 1;
 }
@@ -41,14 +40,14 @@ static enum a733_i2s_resource_result local_fail(struct a733_i2s_platform *s)
 static int enter(struct a733_audio_parent *p, uint64_t deadline)
 {
     if (!time_ok(p, deadline)) return -1;
-    if (!SS_STACK_CALL(a733_audio_parent.ops.enter, p->ops.enter)(p->cookie, deadline)) return time_ok(p, deadline) ? 0 : -1;
+    if (!p->ops.enter(p->cookie, deadline)) return time_ok(p, deadline) ? 0 : -1;
     if (time_ok(p, deadline)) return 1;
-    SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);
+    p->ops.leave(p->cookie);
     return -1;
 }
 static int rd(struct a733_audio_parent *p, uint64_t deadline, uintptr_t a, uint32_t *v)
 {
-    return time_ok(p, deadline) && SS_STACK_CALL(a733_audio_parent.ops.read, p->ops.read)(p->cookie, a, v) && time_ok(p, deadline);
+    return time_ok(p, deadline) && p->ops.read(p->cookie, a, v) && time_ok(p, deadline);
 }
 static int update(struct a733_audio_parent *p, uint64_t deadline, uintptr_t a,
                   uint32_t mask, uint32_t value)
@@ -57,7 +56,7 @@ static int update(struct a733_audio_parent *p, uint64_t deadline, uintptr_t a,
     if (!rd(p, deadline, a, &old)) return 0;
     uint32_t next = (old & ~mask) | (value & mask);
     if (next == old) return 1;
-    return SS_STACK_CALL(a733_audio_parent.ops.write, p->ops.write)(p->cookie, a, next) && time_ok(p, deadline) &&
+    return p->ops.write(p->cookie, a, next) && time_ok(p, deadline) &&
            rd(p, deadline, a, &got) && (got & mask) == (next & mask) &&
            (got & ~(mask | (a == AUDIO ? BIT(28) : 0))) ==
            (old & ~(mask | (a == AUDIO ? BIT(28) : 0)));
@@ -115,7 +114,7 @@ static enum a733_i2s_resource_result lease(struct a733_audio_parent *p,
 {
     if (!time_ok(p,deadline)) return RETAINED;
     struct a733_audio_token old = *token;
-    enum a733_i2s_resource_result r = SS_STACK_CALL(a733_audio_parent.ops.acquire, p->ops.acquire)(p->cookie,scope,token,deadline);
+    enum a733_i2s_resource_result r = p->ops.acquire(p->cookie,scope,token,deadline);
     if ((old.id && (token->id != old.id || token->scope != old.scope)) ||
         (r == BUSY && (token->id != old.id || token->scope != old.scope))) {
         if (old.id) *token = old;
@@ -153,7 +152,7 @@ enum a733_i2s_resource_result a733_audio_parent_poll(struct a733_audio_parent *p
         return PENDING;
     }
     if (p->stage == P_PUBLISH) {
-        r = SS_STACK_CALL(a733_audio_parent.ops.publish, p->ops.publish)(p->cookie,&p->audio,&p->published,p->deadline);
+        r = p->ops.publish(p->cookie,&p->audio,&p->published,p->deadline);
         if (r == RETAINED || !time_ok(p,p->deadline)) return parent_fail(p);
         if (r == BUSY || r == PENDING) return PENDING;
         if (r != READY || !p->published.id || p->published.scope != A733_AUDIO_STABLE)
@@ -190,7 +189,7 @@ enum a733_i2s_resource_result a733_audio_parent_poll(struct a733_audio_parent *p
         ok = gate_control(p) && gate_status(p,&enabled);
         if (ok && enabled) p->stage = P_PUBLISH;
     }
-    SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);
+    p->ops.leave(p->cookie);
     if (!ok || !time_ok(p,p->deadline)) return parent_fail(p);
     return p->stage == P_READY ? READY : PENDING;
 }
@@ -208,7 +207,7 @@ static enum a733_i2s_resource_result retire_release(struct a733_audio_parent *p,
     struct a733_audio_token *token)
 {
     if(!token->id)return READY;
-    enum a733_i2s_resource_result r=SS_STACK_CALL(a733_audio_parent.ops.release, p->ops.release)(p->cookie,token,p->retire_deadline);
+    enum a733_i2s_resource_result r=p->ops.release(p->cookie,token,p->retire_deadline);
     if(!time_ok(p,p->retire_deadline)||r==RETAINED)return RETAINED;
     if(r==BUSY||r==PENDING)return PENDING;
     if(r!=READY)return RETAINED;
@@ -251,7 +250,7 @@ enum a733_i2s_resource_result a733_audio_parent_retire(struct a733_audio_parent 
          * Partial cold startup after it still holds exclusive authority. */
         if(!p->cold||p->stage<=P_CHECK){p->retire_stage=R_AUDIO;return PENDING;}
         if(p->audio.scope==A733_AUDIO_STABLE){
-            r=SS_STACK_CALL(a733_audio_parent.ops.publish, p->ops.publish)(p->cookie,&p->audio,&p->published,deadline);
+            r=p->ops.publish(p->cookie,&p->audio,&p->published,deadline);
             if(!time_ok(p,deadline)||r==RETAINED)return parent_fail(p);
             if(r==BUSY){if(p->published.id)return parent_fail(p);return PENDING;}
             if(r!=READY||!p->published.id||p->published.scope!=A733_AUDIO_CHANGE)return parent_fail(p);
@@ -261,7 +260,7 @@ enum a733_i2s_resource_result a733_audio_parent_retire(struct a733_audio_parent 
         p->retire_stage=R_STOP;return PENDING;
     case R_STOP:{
         int held=enter(p,deadline);if(held<0)return parent_fail(p);if(!held)return PENDING;
-        int ok=retire_hardware(p);SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);
+        int ok=retire_hardware(p);p->ops.leave(p->cookie);
         if(!ok||!time_ok(p,deadline))return parent_fail(p);
         p->retire_stage=R_AUDIO;return PENDING;}
     case R_AUDIO:
@@ -340,7 +339,7 @@ static enum a733_i2s_resource_result local_poll(void *cookie, uint64_t deadline)
            update(p,deadline,MODULE,BIT(31),BIT(31));
         if (ok) s->stage=L_READY;
     } else ok=0;
-    SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);
+    p->ops.leave(p->cookie);
     if (!ok || !time_ok(p,deadline)) return local_fail(s);
     return s->stage == L_READY ? READY : PENDING;
 }
@@ -375,7 +374,7 @@ static enum a733_i2s_resource_result local_release(void *cookie, uint64_t deadli
             update(p,deadline,BUS,BIT(16),0) && update(p,deadline,BUS,BIT(0),0) &&
             update(p,deadline,MODULE,MODULE_MASK,s->initial_module) &&
             update(p,deadline,BUS,BUS_MASK,s->initial_bus);
-        SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);
+        p->ops.leave(p->cookie);
         if (!ok || !time_ok(p,deadline)) return local_fail(s);
         s->stage=L_UNPIN;
         return PENDING;
@@ -393,7 +392,7 @@ static enum a733_i2s_resource_result local_release(void *cookie, uint64_t deadli
         return PENDING;
     }
     if (s->stage != L_RELEASE) return local_fail(s);
-    enum a733_i2s_resource_result r=SS_STACK_CALL(a733_audio_parent.ops.release, p->ops.release)(p->cookie,&s->local,deadline);
+    enum a733_i2s_resource_result r=p->ops.release(p->cookie,&s->local,deadline);
     if (r == RETAINED || !time_ok(p,deadline)) return local_fail(s);
     if (r == BUSY || r == PENDING) return PENDING;
     if (r != READY) return local_fail(s);
@@ -405,7 +404,7 @@ static int local_now(void *cookie, uint64_t *now)
     struct a733_i2s_platform *s=cookie;
     if (!s || !s->initialized || s->failed || !a733_audio_parent_ready(s->parent)) return 0;
     uint64_t observed;
-    if (!now || !SS_STACK_CALL(a733_audio_parent.ops.now_us, s->parent->ops.now_us)(s->parent->cookie,&observed) ||
+    if (!now || !s->parent->ops.now_us(s->parent->cookie,&observed) ||
         observed < s->parent->last_time) {
         s->failed=1;
         return 0;
@@ -418,14 +417,14 @@ static int local_read(void *cookie, uintptr_t a, uint32_t *v)
 {
     struct a733_i2s_platform *s=cookie;
     if (!s || s->failed || s->stage != L_READY || !a733_audio_parent_ready(s->parent)) return 0;
-    if (SS_STACK_CALL(a733_audio_parent.ops.read, s->parent->ops.read)(s->parent->cookie,a,v)) return 1;
+    if (s->parent->ops.read(s->parent->cookie,a,v)) return 1;
     s->failed=1; return 0;
 }
 static int local_write(void *cookie, uintptr_t a, uint32_t v)
 {
     struct a733_i2s_platform *s=cookie;
     if (!s || s->failed || s->stage != L_READY || !a733_audio_parent_ready(s->parent)) return 0;
-    if (SS_STACK_CALL(a733_audio_parent.ops.write, s->parent->ops.write)(s->parent->cookie,a,v)) return 1;
+    if (s->parent->ops.write(s->parent->cookie,a,v)) return 1;
     s->failed=1; return 0;
 }
 struct a733_i2s_operations a733_i2s_platform_operations(void)
@@ -521,20 +520,20 @@ static int stream_register(struct a733_i2s_platform *s,uintptr_t a,uint32_t *val
     struct a733_audio_parent *p=s->parent;
     if(!time_ok(p,s->stream_deadline)){s->failed=1;return 0;}
     /* Live-lease queries have completed before entering this mutex. */
-    if(!SS_STACK_CALL(a733_audio_parent.ops.enter, p->ops.enter)(p->cookie,s->stream_deadline)){s->failed=1;return 0;}
+    if(!p->ops.enter(p->cookie,s->stream_deadline)){s->failed=1;return 0;}
     if(!time_ok(p,s->stream_deadline)) {
-        SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);s->failed=1;return 0;
+        p->ops.leave(p->cookie);s->failed=1;return 0;
     }
     uint32_t observed=0;
-    int ok=writing?SS_STACK_CALL(a733_audio_parent.ops.write, p->ops.write)(p->cookie,a,*value):SS_STACK_CALL(a733_audio_parent.ops.read, p->ops.read)(p->cookie,a,&observed);
+    int ok=writing?p->ops.write(p->cookie,a,*value):p->ops.read(p->cookie,a,&observed);
     if(ok && writing && a!=A733_I2S0_BASE+12) {
         uint32_t got;
-        ok=time_ok(p,s->stream_deadline) && SS_STACK_CALL(a733_audio_parent.ops.read, p->ops.read)(p->cookie,a,&got);
+        ok=time_ok(p,s->stream_deadline) && p->ops.read(p->cookie,a,&got);
         /* FIFO flush bits self-clear; all other written fields must match. */
         uint32_t ignore=a==A733_I2S0_BASE+20 ? (3u<<24):0;
         if(ok)ok=(got&~ignore)==(*value&~ignore);
     }
-    SS_STACK_CALL(a733_audio_parent.ops.leave, p->ops.leave)(p->cookie);
+    p->ops.leave(p->cookie);
     if(!ok || !time_ok(p,s->stream_deadline)){s->failed=1;return 0;}
     if(!writing)*value=observed;
     return 1;
@@ -547,13 +546,13 @@ struct a733_i2s_stream_operations a733_i2s_platform_stream_operations(void)
 {
     return (struct a733_i2s_stream_operations){
         .io={
-            .acquire=SS_STACK_BIND(a733_i2s_stream_operations.io.acquire, stream_acquire),
-            .acquire_poll=SS_STACK_BIND(a733_i2s_stream_operations.io.acquire_poll, stream_acquire_poll),
-            .release=SS_STACK_BIND(a733_i2s_stream_operations.io.release, stream_release),
-            .now_us=SS_STACK_BIND(a733_i2s_stream_operations.io.now_us, local_now),
-            .read=SS_STACK_BIND(a733_i2s_stream_operations.io.read, stream_read),
-            .write=SS_STACK_BIND(a733_i2s_stream_operations.io.write, stream_write),
+            .acquire=stream_acquire,
+            .acquire_poll=stream_acquire_poll,
+            .release=stream_release,
+            .now_us=local_now,
+            .read=stream_read,
+            .write=stream_write,
         },
-        .health=SS_STACK_BIND(a733_i2s_stream_operations.health, stream_health),
+        .health=stream_health,
     };
 }

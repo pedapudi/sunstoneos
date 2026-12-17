@@ -14,7 +14,6 @@
  * up fails that open and leaves the board running; a failure of a stream that ran fails the board. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
@@ -691,8 +690,6 @@ int os_audio_capture_read(uint32_t sequence,void **pcm,size_t *bytes)
 int os_audio_stream_open(const struct os_audio_stream_config *c)
 {
     if(!board_live(NULL)||!allocate()||audio->handle||!configure(c))return 0;
-    SS_STACK_TARGET(os_quiesce.step, audio_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&audio_quiesce))return 0;
     /* The stream's owner token: the I2S clock and pin owner. */
     const uint64_t deadline=OS_NO_DEADLINE_US,owner=A733_BOARD_AUDIO_OWNER;
@@ -707,11 +704,11 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     capture_task=audio->handle;
     os_service_owner(OS_SERVICE_AUDIO,audio->handle);
     struct a733_audio_operations backend={
-        .enter=SS_STACK_BIND(a733_audio_leases.backend.enter, enter),
-        .leave=SS_STACK_BIND(a733_audio_leases.backend.leave, leave),
-        .now_us=SS_STACK_BIND(a733_audio_leases.backend.now_us, now),
-        .read=SS_STACK_BIND(a733_audio_leases.backend.read, read_reg),
-        .write=SS_STACK_BIND(a733_audio_leases.backend.write, write_reg),
+        .enter=enter,
+        .leave=leave,
+        .now_us=now,
+        .read=read_reg,
+        .write=write_reg,
     };
     /* PB5 BCLK, PB6 LRCK and PB8 DIN go to their I2S0 function (3) with no pull and drive 0. The pin manager starts
      * each pin from what it holds now and restores that at release; the lease fails only when another owner holds a pin. */
@@ -724,7 +721,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     audio->stream.stream=(struct a733_i2s_stream_profile){audio->stream.stream.format,
         a733_i2s_platform_stream_operations(),&audio->binding,A733_I2S_RECEIVE,OPERATION_US,c->cyclic,A733_I2S_ROUTE_I2S0,NULL,0};
     audio->config=(struct a733_dma_pool_config){&audio->dma,&providers.shared.counter,&providers.shared.clocks,
-        &providers.shared.locks,240000,4096,5,a733_rt_effective_service_mask(),SS_STACK_BIND(a733_dma_pool_config.fatal, dma_fatal),audio,
+        &providers.shared.locks,240000,4096,5,a733_rt_effective_service_mask(),dma_fatal,audio,
         copies};
     /* Each stream channel owns one descriptor page and the declared periods. Cyclic receive also owns a private staging
      * period. Each RAM-copy channel owns one descriptor page here; its source and destination pages are dma.c's. */
@@ -737,7 +734,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
        !a733_dma_pool_backing(&stream_pool,copy_data,copy_bytes))return 0;
     if(!a733_dma_pool_stream_init(&audio->pool,&audio->config,&audio->stream,PERIODS,c->period_bytes))return 0;
     return dma_service_bind(&audio->pool.service,0,audio->handle,1)&&
-        dma_service_bind_event(&audio->pool.service,0,SS_STACK_BIND(dma_service_client.notify, audio_event),audio)&&
+        dma_service_bind_event(&audio->pool.service,0,audio_event,audio)&&
         dma_service_i2s_irq_bind(&audio->irq,&audio->pool.service,A733_SMP_COUNTER_HZ)&&
-        dma_service_bind_retirement(&audio->pool.service,SS_STACK_BIND(dma_service.retirement_mask, mask),&audio->irq);
+        dma_service_bind_retirement(&audio->pool.service,mask,&audio->irq);
 }

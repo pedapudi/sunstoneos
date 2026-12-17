@@ -8,7 +8,6 @@
  * for the OS to stop. */
 #include "os.h"
 #include "cpu-return.h"
-#include "sunstone_stack_callbacks.h"
 #include "application.h"
 #include "board.h"
 #include "boot.h"

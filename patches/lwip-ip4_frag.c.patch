@@ -1,14 +1,6 @@
---- ip4_frag.c
-+++ ip4_frag.c
-@@ -39,6 +39,7 @@
-  */
- 
- #include "lwip/opt.h"
-+#include "sunstone_stack_callbacks.h"
- 
- #if LWIP_IPV4
- 
-@@ -48,6 +49,7 @@
+--- core/ipv4/ip4_frag.c
++++ core/ipv4/ip4_frag.c
+@@ -48,6 +48,7 @@
  #include "lwip/netif.h"
  #include "lwip/stats.h"
  #include "lwip/icmp.h"
@@ -16,7 +8,7 @@
  
  #include <string.h>
  
-@@ -69,14 +71,6 @@
+@@ -69,14 +70,6 @@
  #define IP_REASS_CHECK_OVERLAP 1
  #endif /* IP_REASS_CHECK_OVERLAP */
  
@@ -31,7 +23,7 @@
  #define IP_REASS_FLAG_LASTFRAG 0x01
  
  #define IP_REASS_VALIDATE_TELEGRAM_FINISHED  1
-@@ -108,24 +102,19 @@
+@@ -108,24 +101,19 @@
  #define IP_ADDRESSES_AND_ID_MATCH(iphdrA, iphdrB)  \
    (ip4_addr_eq(&(iphdrA)->src, &(iphdrB)->src) && \
     ip4_addr_eq(&(iphdrA)->dest, &(iphdrB)->dest) && \
@@ -60,7 +52,7 @@
  {
    struct ip_reassdata *r, *prev = NULL;
  
-@@ -133,8 +122,8 @@
+@@ -133,8 +121,8 @@
    while (r != NULL) {
      /* Decrement the timer. Once it reaches 0,
       * clean up the incomplete fragment assembly */
@@ -71,7 +63,7 @@
        LWIP_DEBUGF(IP_REASS_DEBUG, ("ip_reass_tmr: timer dec %"U16_F"\n", (u16_t)r->timer));
        prev = r;
        r = r->next;
-@@ -146,25 +135,61 @@
+@@ -146,25 +134,61 @@
        /* get the next pointer before freeing */
        r = r->next;
        /* free the helper struct and all enqueued pbufs */
@@ -147,7 +139,7 @@
    struct pbuf *p;
    struct ip_reass_helper *iprh;
  
-@@ -175,7 +200,7 @@
+@@ -175,7 +199,7 @@
  
    MIB2_STATS_INC(mib2.ipreasmfails);
  #if LWIP_ICMP
@@ -156,7 +148,7 @@
      iprh = (struct ip_reass_helper *)ipr->p->payload;
      if (iprh->start == 0) {
        /* The first fragment was received, send ICMP time exceeded. */
-@@ -185,9 +210,6 @@
+@@ -185,9 +209,6 @@
        /* Then, copy the original header into it. */
        SMEMCPY(p->payload, &ipr->iphdr, IP_HLEN);
        icmp_time_exceeded(p, ICMP_TE_FRAG);
@@ -166,7 +158,7 @@
        pbuf_free(p);
      }
    }
-@@ -202,102 +224,24 @@
+@@ -202,102 +223,24 @@
      pcur = p;
      /* get the next pointer before freeing */
      p = iprh->next_pbuf;
@@ -181,8 +173,8 @@
 -  ip_reass_pbufcount = (u16_t)(ip_reass_pbufcount - pbufs_freed);
 -
 -  return pbufs_freed;
- }
- 
+-}
+-
 -#if IP_REASS_FREE_OLDEST
 -/**
 - * Free the oldest datagram to make room for enqueueing new fragments.
@@ -235,9 +227,9 @@
 -    }
 -  } while ((pbufs_freed < pbufs_needed) && (other_datagrams > 1));
 -  return pbufs_freed;
--}
+ }
 -#endif /* IP_REASS_FREE_OLDEST */
--
+ 
 -/**
 - * Enqueues a new fragment into the fragment queue
 - * @param fraghdr points to the new fragments IP hdr
@@ -274,7 +266,7 @@
    }
    memset(ipr, 0, sizeof(struct ip_reassdata));
    ipr->timer = IP_REASS_MAXAGE;
-@@ -508,7 +452,7 @@
+@@ -508,7 +451,7 @@
    struct ip_hdr *fraghdr;
    struct ip_reassdata *ipr;
    struct ip_reass_helper *iprh;
@@ -283,7 +275,7 @@
    u8_t hlen;
    int valid;
    int is_last;
-@@ -533,22 +477,9 @@
+@@ -533,22 +476,9 @@
    }
    len = (u16_t)(len - hlen);
  
@@ -309,7 +301,7 @@
    }
  
    /* Look for the datagram the fragment belongs to in the current datagram queue,
-@@ -567,7 +498,7 @@
+@@ -567,7 +497,7 @@
  
    if (ipr == NULL) {
      /* Enqueue a new datagram into the datagram queue */
@@ -318,7 +310,7 @@
      /* Bail if unable to enqueue */
      if (ipr == NULL) {
        goto nullreturn;
-@@ -586,15 +517,23 @@
+@@ -586,15 +516,23 @@
    /* At this point, we have either created a new entry or pointing
     * to an existing one */
  
@@ -348,7 +340,7 @@
    /* find the right place to insert this pbuf */
    /* @todo: trim pbufs if fragments are overlapping */
    valid = ip_reass_chain_frag_into_datagram_and_validate(ipr, p, is_last);
-@@ -603,10 +542,6 @@
+@@ -603,10 +541,6 @@
    }
    /* if we come here, the pbuf has been enqueued */
  
@@ -359,7 +351,7 @@
    if (is_last) {
      u16_t datagram_len = (u16_t)(offset + len);
      ipr->datagram_len = datagram_len;
-@@ -640,14 +575,31 @@
+@@ -640,14 +574,31 @@
  
      p = ipr->p;
  
@@ -399,7 +391,7 @@
      }
  
      /* find the previous entry in the linked list */
-@@ -664,18 +616,12 @@
+@@ -664,18 +615,12 @@
      /* release the sources allocate for the fragment queue entry */
      ip_reass_dequeue_datagram(ipr, ipr_prev);
  
@@ -418,7 +410,7 @@
    return NULL;
  
  nullreturn_ipr:
-@@ -720,7 +666,13 @@
+@@ -720,7 +665,13 @@
    LWIP_ASSERT("pcr != NULL", pcr != NULL);
    LWIP_ASSERT("pcr == p", (void *)pcr == (void *)p);
    if (pcr->original != NULL) {
@@ -433,21 +425,3 @@
    }
    ip_frag_free_pbuf_custom_ref(pcr);
  }
-@@ -835,7 +787,7 @@
-       }
-       pbuf_ref(p);
-       pcr->original = p;
--      pcr->pc.custom_free_function = ipfrag_free_pbuf_custom;
-+      pcr->pc.custom_free_function = SS_STACK_BIND(lwip_pbuf.custom_free, ipfrag_free_pbuf_custom);
- 
-       /* Add it to end of rambuf's chain, but using pbuf_cat, not pbuf_chain
-        * so that it is removed when pbuf_dechain is later called on rambuf.
-@@ -871,7 +823,7 @@
-     /* No need for separate header pbuf - we allowed room for it in rambuf
-      * when allocated.
-      */
--    netif->output(netif, rambuf, dest);
-+    SS_STACK_CALL(lwip_netif.output, netif->output)(netif, rambuf, dest);
-     IPFRAG_STATS_INC(ip_frag.xmit);
- 
-     /* Unfortunately we can't reuse rambuf - the hardware may still be

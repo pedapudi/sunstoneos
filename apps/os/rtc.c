@@ -13,7 +13,6 @@ static struct ss_obs_writer observed_clock;
 #endif
 #include "os.h"
 #include "device-owner.h"
-#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -94,9 +93,9 @@ static int pause(void *c,uint64_t until)
 static struct a733_rtc_ops rtc_ops(void)
 {
     return (struct a733_rtc_ops){
-        SS_STACK_BIND(a733_rtc_ops.now_us, ops_now),
-        SS_STACK_BIND(a733_rtc_ops.read, ops_read),
-        SS_STACK_BIND(a733_rtc_ops.write, ops_write)
+        ops_now,
+        ops_read,
+        ops_write
     };
 }
 /* The driver refuses every access after its deadline, so each operation gets one when it begins. The longest are the
@@ -166,7 +165,7 @@ static unsigned alarm_steps(int timed_out)
     begin_operation();
     if(!os_owner_gic_disable(&rtc.gic))return 20;
     if(!timed_out){
-        if(!a733_rtc_irq(&rtc.rtc)||!os_owner_settle(SS_STACK_BIND(os_owner.ready,line_quiet),NULL,os_owner_now_us()+LINE_US,20))
+        if(!a733_rtc_irq(&rtc.rtc)||!os_owner_settle(line_quiet,NULL,os_owner_now_us()+LINE_US,20))
             return 21;
     }
     if(!a733_rtc_finish(&rtc.rtc,timed_out))return 22;
@@ -189,7 +188,7 @@ static int do_select(struct ss_rtc_switch *record)
 {
     struct a733_rtc_switch s;
     atomic_store(&rtc.switching,1);
-    const int ok=a733_rtc_select_crystal(&rtc.rtc,SS_STACK_BIND(a733_rtc_wait.pause, pause),&s);
+    const int ok=a733_rtc_select_crystal(&rtc.rtc,pause,&s);
     atomic_store(&rtc.switching,0);
     if(!ok)return fail(10);
     memcpy(record,&s,sizeof(s));
@@ -332,7 +331,7 @@ static int dispatch(unsigned op,void *arg)
     case SET_OP:
         /* The driver refuses an invalid day or time before any access and stays READY: a refusal, not a fault. */
         if(!usable()||rtc.rtc.state!=A733_RTC_READY)return -1;
-        return a733_rtc_set_time(&rtc.rtc,x->a,x->b,SS_STACK_BIND(a733_rtc_wait.pause, pause))?1:
+        return a733_rtc_set_time(&rtc.rtc,x->a,x->b,pause)?1:
             rtc.rtc.state==A733_RTC_READY?-1:fail(3);
     case READ_OP:
         if(usable()&&(rtc.rtc.state==A733_RTC_READY||rtc.rtc.state==A733_RTC_ARMED)){

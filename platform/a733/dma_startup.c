@@ -1,5 +1,4 @@
 #include "a733_dma_startup.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_dma_platform_native.h"
 #include "a733_dma_controller.h"
 #include "a733_task_context.h"
@@ -110,12 +109,12 @@ static int initialize(struct a733_dma_startup *b,const struct a733_dma_handoff *
         h->established!=A733_DMA_HANDOFF_REQUIRED || !a733_dma_platform_scopes(&h->allowed,&shared)) return 0;
     b->handoff=*h;b->clock=clock;b->registry=registry;b->locks=locks;
     b->operations=(struct a733_dma_platform_operations){
-        .acquire=SS_STACK_BIND(a733_dma_platform_operations.acquire, acquire),
-        .enter=SS_STACK_BIND(a733_dma_platform_operations.enter, enter),
-        .leave=SS_STACK_BIND(a733_dma_platform_operations.leave, leave),
-        .now_us=SS_STACK_BIND(a733_dma_platform_operations.now_us, now),
-        .read=SS_STACK_BIND(a733_dma_platform_operations.read, read_reg),
-        .write=SS_STACK_BIND(a733_dma_platform_operations.write, write_reg),
+        .acquire=acquire,
+        .enter=enter,
+        .leave=leave,
+        .now_us=now,
+        .read=read_reg,
+        .write=write_reg,
     };
     if(!a733_dma_platform_init(&b->platform,&h->allowed,&b->operations,b)) return 0;
     b->initialized=1;return 1;

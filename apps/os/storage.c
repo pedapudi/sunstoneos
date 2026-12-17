@@ -40,7 +40,6 @@
 #include "sunstone_deadline.h"
 #include "sd-file-region.h"
 #include "event_groups.h"
-#include <sunstone_stack_callbacks.h>
 #include <stdatomic.h>
 #include <errno.h>
 #include <string.h>
@@ -140,19 +139,19 @@ static long execute(struct ssh_file_request *r)
     }
     switch (r->op) {
     case SSH_FILE_OPEN:
-        return SS_STACK_CALL(ssh_volume_ops.open, f->open)(ctx, r->path, r->flags);
-    case SSH_FILE_READ: return SS_STACK_CALL(ssh_volume_ops.read, f->read)(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_WRITE: return SS_STACK_CALL(ssh_volume_ops.write, f->write)(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_STAT: return SS_STACK_CALL(ssh_volume_ops.stat, f->stat)(ctx, r->path, &r->st);
-    case SSH_FILE_FSTAT: return SS_STACK_CALL(ssh_volume_ops.fstat, f->fstat)(ctx, r->fd, &r->st);
-    case SSH_FILE_CLOSE: return SS_STACK_CALL(ssh_volume_ops.close, f->close)(ctx, r->fd);
-    case SSH_FILE_OPENDIR: return SS_STACK_CALL(ssh_volume_ops.opendir, f->opendir)(ctx, r->path);
-    case SSH_FILE_READDIR: return SS_STACK_CALL(ssh_volume_ops.readdir, f->readdir)(ctx, r->fd, r->data, r->bytes, &r->st);
-    case SSH_FILE_CLOSEDIR: return SS_STACK_CALL(ssh_volume_ops.closedir, f->closedir)(ctx, r->fd);
-    case SSH_FILE_REMOVE: return SS_STACK_CALL(ssh_volume_ops.remove, f->remove)(ctx, r->path);
-    case SSH_FILE_MKDIR: return SS_STACK_CALL(ssh_volume_ops.mkdir, f->mkdir)(ctx, r->path);
-    case SSH_FILE_RMDIR: return SS_STACK_CALL(ssh_volume_ops.rmdir, f->rmdir)(ctx, r->path);
-    case SSH_FILE_RENAME: return SS_STACK_CALL(ssh_volume_ops.rename, f->rename)(ctx, r->path, r->path2);
+        return f->open(ctx, r->path, r->flags);
+    case SSH_FILE_READ: return f->read(ctx, r->fd, r->offset, r->data, r->bytes);
+    case SSH_FILE_WRITE: return f->write(ctx, r->fd, r->offset, r->data, r->bytes);
+    case SSH_FILE_STAT: return f->stat(ctx, r->path, &r->st);
+    case SSH_FILE_FSTAT: return f->fstat(ctx, r->fd, &r->st);
+    case SSH_FILE_CLOSE: return f->close(ctx, r->fd);
+    case SSH_FILE_OPENDIR: return f->opendir(ctx, r->path);
+    case SSH_FILE_READDIR: return f->readdir(ctx, r->fd, r->data, r->bytes, &r->st);
+    case SSH_FILE_CLOSEDIR: return f->closedir(ctx, r->fd);
+    case SSH_FILE_REMOVE: return f->remove(ctx, r->path);
+    case SSH_FILE_MKDIR: return f->mkdir(ctx, r->path);
+    case SSH_FILE_RMDIR: return f->rmdir(ctx, r->path);
+    case SSH_FILE_RENAME: return f->rename(ctx, r->path, r->path2);
     case SSH_FILE_SYNC: return ss_fsync(mount->volume, r->fd);
     }
     return -EINVAL;
@@ -180,8 +179,8 @@ static long settle_replacement(const struct job *j, long result)
 {
     const struct ssh_fs *fs = &mount->fs;
     const struct ssh_file_request *r = &j->request;
-    if (!result && j->keep) result = SS_STACK_CALL(ssh_volume_ops.rename, fs->rename)(fs->ctx, r->path, r->path2);
-    if (result || !j->keep) (void)SS_STACK_CALL(ssh_volume_ops.remove, fs->remove)(fs->ctx, r->path);
+    if (!result && j->keep) result = fs->rename(fs->ctx, r->path, r->path2);
+    if (result || !j->keep) (void)fs->remove(fs->ctx, r->path);
     return result;
 }
 
@@ -189,17 +188,17 @@ static int replace_file(const struct replace_request *r)
 {
     if (!writable) return -EROFS;
     const struct ssh_fs *fs = &mount->fs;
-    int fd = SS_STACK_CALL(ssh_volume_ops.open, fs->open)(fs->ctx, r->temp,
+    int fd = fs->open(fs->ctx, r->temp,
         SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_TRUNCATE);
     if (fd < 0) return fd;
-    long written = SS_STACK_CALL(ssh_volume_ops.write, fs->write)(fs->ctx, fd, 0, r->data, r->bytes);
-    int rc = SS_STACK_CALL(ssh_volume_ops.close, fs->close)(fs->ctx, fd);
+    long written = fs->write(fs->ctx, fd, 0, r->data, r->bytes);
+    int rc = fs->close(fs->ctx, fd);
     if (rc < 0) clean = false;
     if (written < 0) rc = (int)written;
     else if ((size_t)written != r->bytes) rc = -EIO;
-    if (!rc) rc = SS_STACK_CALL(ssh_volume_ops.rename, fs->rename)(fs->ctx, r->temp, r->path);
+    if (!rc) rc = fs->rename(fs->ctx, r->temp, r->path);
     if (rc < 0)
-        (void)SS_STACK_CALL(ssh_volume_ops.remove, fs->remove)(fs->ctx, r->temp);
+        (void)fs->remove(fs->ctx, r->temp);
     return rc;
 }
 
@@ -373,9 +372,8 @@ static void serve(struct job *j)
     long result;
     mount->settings_access = j->settings;
     /* Every image links this service; only an image whose callers keep os_storage_exclusive binds a run (apps/os/ssh.c). */
-    SS_STACK_EMPTY_IF_DEAD(storage_exclusive.run, os_storage_exclusive);
     if (j->exclusive)
-        result = SS_STACK_CALL(storage_exclusive.run, j->exclusive->run)(mount, j->exclusive->context);
+        result = j->exclusive->run(mount, j->exclusive->context);
     else if (j->replace) result = replace_file(j->replace);
     else result = skip ? -ECANCELED : execute(&j->request);
     const bool unclosed = closes(j->request.op) && result < 0;
@@ -484,13 +482,8 @@ static int open_device(struct fwr_device *d)
         card.ram = os_volume_memory(&bytes);
         if (!card.ram || bytes < FWR_SECTOR) { card.ram = NULL; return 0; }
         card.ram_sectors = bytes / FWR_SECTOR;
-        SS_STACK_TARGET(fwr_device.yield, 0);
-        SS_STACK_TARGET(fwr_device.transaction, 0);
-        SS_STACK_TARGET(fwr_device.write_classified, 0);
-        SS_STACK_TARGET(fwr_device.write_start, 0);
-        SS_STACK_TARGET(fwr_device.write_status, 0);
-        *d = (struct fwr_device){.read = SS_STACK_BIND(fwr_device.read, ram_read),
-            .write = SS_STACK_BIND(fwr_device.write, ram_write), .sectors = card.ram_sectors};
+        *d = (struct fwr_device){.read = ram_read,
+            .write = ram_write, .sectors = card.ram_sectors};
         writable = true;
         return 1;
     }
@@ -513,15 +506,12 @@ static int mount_card(void)
     if (writable) c->recovery_bitmap = zalloc(NULL, c->recovery_bitmap_bytes);
     if (!c->cluster_buffer || !c->fat_window || (writable && !c->recovery_bitmap))
         return mount_failed(1, 0);
-    SS_STACK_TARGET(fwr_config.now, 0);
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
     release_recovery_bitmap();
     card.mounted = true;
     os_log_milestone("volume mounted");
     if (ss_fs_init_files(&card.fs, &card.volume, NULL, SS_FILE_WRITE_BUFFER_BYTES, 0))
         return mount_failed(6, FWR_INVALID);
-    SS_STACK_TABLE(ssh_env.alloc, environment, alloc);
-    SS_STACK_TABLE(ssh_env.release, environment, release);
     ssh_files_init(&card.files, &card.fs, &environment);
     if ((rc = ssh_files_find_identity(&card.files)) < 0) return mount_failed(7, rc);
     return 1;
@@ -556,7 +546,7 @@ static void wifi_networks(void)
          * the volume's boot sector through it so no record stays there. */
         uint8_t sector[FWR_SECTOR];
         const struct fwr_device *d = &card.config.device;
-        (void)SS_STACK_CALL(fwr_device.read, d->read)(d->context, card.config.base, 1, sector);
+        (void)d->read(d->context, card.config.base, 1, sector);
     }
     os_wifi_card_loaded();
     if (board.handles[5]) xTaskNotifyGive(board.handles[5]);   /* the radio owner, waiting for the networks */
@@ -620,8 +610,6 @@ int os_storage_start(void)
 {
     ready_group = xEventGroupCreateStatic(&ready_storage);
     if (!ready_group) return 0;
-    SS_STACK_TARGET(os_quiesce.step, storage_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
     if (!os_quiesce_register(&storage_quiesce)) return 0;
     /* The station takes its networks from the startup pass (wifi_networks). */
     (void)os_wifi_card_begin();
@@ -751,10 +739,6 @@ int ss_card_network(uint8_t record[SS_CARD_NETWORK_BYTES])
 static const struct ssh_file_ops async = { NULL, submit, poll, cancel, abandon };
 const struct ssh_file_ops *os_storage_file_queue(void)
 {
-    SS_STACK_TABLE(ssh_file_ops.submit, async, submit);
-    SS_STACK_TABLE(ssh_file_ops.poll, async, poll);
-    SS_STACK_TABLE(ssh_file_ops.cancel, async, cancel);
-    SS_STACK_TABLE(ssh_file_ops.abandon, async, abandon);
     return wait_started() == MOUNTED ? &async : NULL;
 }
 
@@ -809,19 +793,6 @@ const struct ssh_fs *os_storage_file_system(void)
 {
     static const struct ssh_fs fs = { sync_open, sync_read, sync_write, sync_close, sync_stat, sync_fstat,
         sync_opendir, sync_readdir, sync_closedir, sync_remove, sync_mkdir, sync_rmdir, sync_rename, NULL };
-    SS_STACK_TABLE(ssh_fs.open, fs, open);
-    SS_STACK_TABLE(ssh_fs.read, fs, read);
-    SS_STACK_TABLE(ssh_fs.write, fs, write);
-    SS_STACK_TABLE(ssh_fs.close, fs, close);
-    SS_STACK_TABLE(ssh_fs.stat, fs, stat);
-    SS_STACK_TABLE(ssh_fs.fstat, fs, fstat);
-    SS_STACK_TABLE(ssh_fs.opendir, fs, opendir);
-    SS_STACK_TABLE(ssh_fs.readdir, fs, readdir);
-    SS_STACK_TABLE(ssh_fs.closedir, fs, closedir);
-    SS_STACK_TABLE(ssh_fs.remove, fs, remove);
-    SS_STACK_TABLE(ssh_fs.mkdir, fs, mkdir);
-    SS_STACK_TABLE(ssh_fs.rmdir, fs, rmdir);
-    SS_STACK_TABLE(ssh_fs.rename, fs, rename);
     return os_storage_file_queue() ? &fs : NULL;
 }
 

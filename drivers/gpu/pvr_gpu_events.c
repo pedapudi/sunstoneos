@@ -2,7 +2,6 @@
  * Firmware event layouts adapted from pvr_rogue_fwif.h and related headers.
  * Copyright (c) 2023 Imagination Technologies Ltd. See LICENSE.pvr.
  */
-#include "sunstone_stack_callbacks.h"
 #include "pvr_gpu_events.h"
 #include "a733_range.h"
 #include <string.h>
@@ -133,7 +132,7 @@ int pvr_gpu_events_dispatch(struct pvr_gpu_events *s, uint64_t epoch, const void
     for (unsigned i = 0; i < count; ++i) if (!targets[i]) return fail(s, PVR_GPU_EVENTS_OWNERSHIP);
     if (!handler) return fail(s, PVR_GPU_EVENTS_UNSUPPORTED);
     s->phase = PVR_GPU_EVENTS_DISPATCHING;
-    int ok = SS_STACK_CALL(pvr_gpu_event_handlers.dispatch, handler)(s->context, e, targets, count);
+    int ok = handler(s->context, e, targets, count);
     if (s->phase != PVR_GPU_EVENTS_DISPATCHING) return 0;
     if (ok != 1) return fail(s, PVR_GPU_EVENTS_ACTION);
     s->phase = PVR_GPU_EVENTS_READY; return 1;

@@ -5,7 +5,6 @@
  * so main.c keeps its panic codes. An optional service's entry declares its pins and creates its tasks; its hardware
  * waits for the service's first open (apps/os/os.h). */
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "cpu-return.h"
 #include "board.h"
 #include "application.h"
@@ -40,7 +39,7 @@ int board_application_pins(struct a733_pin_handoff *pins)
     os_log_boot_start();
     os_log_boot_milestone("stage-2 handoff",os_boot()->armed_at);
 #endif
-    for(unsigned i=0;i<os_application_count;++i)if(SS_STACK_CALL(os_applications.pins, os_applications[i].pins)(pins)!=1)return 0;
+    for(unsigned i=0;i<os_application_count;++i)if(os_applications[i].pins(pins)!=1)return 0;
     return 1;
 }
 /* A refusal records its hook before main.c panics: the value is the hook's
@@ -51,7 +50,7 @@ int board_application_start(void)
     if(!os_application_prepare()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xffff,(const void *)os_application_prepare);return 0;}
     for(unsigned i=0;i<os_application_count;++i){
-        int started=SS_STACK_CALL(os_applications.start, os_applications[i].start)();
+        int started=os_applications[i].start();
 #ifdef SUNSTONE_SYSINFO_LOG
         os_log_boot_append(started==1 ? SS_LOG_INFO : SS_LOG_ERROR,os_applications[i].name);
 #endif

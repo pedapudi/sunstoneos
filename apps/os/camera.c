@@ -29,7 +29,6 @@
 #include "device-owner.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_deadline.h"
 #include "application.h"
 #include "iommu.h"
@@ -202,8 +201,7 @@ static int transfer(const struct a733_i2c_message *m,unsigned count,uint64_t dea
 {
     atomic_store_explicit(&cam.i2c_done,0,memory_order_relaxed);
     if(!a733_i2c_engine_begin(&cam.engine,m,count)){note(F_SENSOR_BUS,0xff);return -1;}
-    SS_STACK_TARGET(os_owner.ready,i2c_finished);
-    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,i2c_finished),NULL,deadline)){
+    if(!os_owner_wait(i2c_finished,NULL,deadline)){
         taskENTER_CRITICAL();
         const int aborted=!atomic_load_explicit(&cam.i2c_done,memory_order_relaxed)&&a733_i2c_engine_abort(&cam.engine);
         taskEXIT_CRITICAL();
@@ -444,7 +442,7 @@ static int calibrated(void){return (rd(TOP+4)&UINT32_C(0x1f0008))==UINT32_C(0x10
  * bound the header I2C service (apps/os/i2c.c) uses. */
 static int twi_idle(void *unused){(void)unused;return a733_i2c_engine_idle(&cam.engine);}
 static int twi_reset_done(void *unused){(void)unused;return a733_i2c_engine_reset_done(&cam.engine);}
-#define TWI_SETTLE(condition) os_owner_settle(SS_STACK_BIND(os_owner.ready,condition),NULL,os_owner_now_us()+50000u,20)
+#define TWI_SETTLE(condition) os_owner_settle(condition,NULL,os_owner_now_us()+50000u,20)
 static int twi_open(uint32_t input_hz)
 {
     uint32_t word,rate;
@@ -456,8 +454,8 @@ static int twi_open(uint32_t input_hz)
     if(!os_owner_update(cam.twi->bgr,BIT(0),BIT(0))){note(F_CCU,cam.twi->bgr);return 0;}
     const uintptr_t base=cam.twi->base;
     if((rd(base+A733_I2C_CNTR)&0xfcu)||rd(base+A733_I2C_STAT)!=A733_I2C_STAT_IDLE){note(F_I2C_IDLE,rd(base+A733_I2C_STAT));return 0;}
-    a733_i2c_engine_init(&cam.engine,&(struct a733_i2c_io){SS_STACK_BIND(a733_i2c_io.read,twi_read),
-        SS_STACK_BIND(a733_i2c_io.write,twi_write),NULL});
+    a733_i2c_engine_init(&cam.engine,&(struct a733_i2c_io){twi_read,
+        twi_write,NULL});
     a733_i2c_engine_reset(&cam.engine);
     if(!TWI_SETTLE(twi_reset_done)){note(F_I2C_RESET,rd(base+A733_I2C_SRST));return 0;}
     a733_i2c_engine_enable(&cam.engine,word);
@@ -804,10 +802,10 @@ static int start_op(void *p)
     cam.attached=1;
     /* The sensor: powered up, identified and configured for the mode, by the caller's deadline. */
     const uint64_t s0=os_owner_now_us();
-    struct ov5640_ops ops={SS_STACK_BIND(ov5640_ops.now_us,s_now),SS_STACK_BIND(ov5640_ops.acquire,s_acquire),
-        SS_STACK_BIND(ov5640_ops.line,s_line),SS_STACK_BIND(ov5640_ops.read,s_read),
-        SS_STACK_BIND(ov5640_ops.write,s_write),SS_STACK_BIND(ov5640_ops.receiver,s_receiver),
-        SS_STACK_BIND(ov5640_ops.release,s_release),SS_STACK_BIND(ov5640_ops.write_block,s_block)};
+    struct ov5640_ops ops={s_now,s_acquire,
+        s_line,s_read,
+        s_write,s_receiver,
+        s_release,s_block};
     cam.sensor=(struct ov5640){0};
     if(ov5640_init(&cam.sensor,&ops,NULL,0)!=1||ov5640_pwdn_only(&cam.sensor)!=1||
        ov5640_select(&cam.sensor,&cam.mode)!=1)return start_fail(a,F_SENSOR,1);
@@ -1030,11 +1028,6 @@ static const struct sunstone_camera_ops csi_ops={csi_enumerate,csi_start,csi_nex
 
 int ss_csi_camera_open(unsigned connector,struct sunstone_camera *camera)
 {
-    SS_STACK_TARGET(sunstone_camera.enumerate,csi_enumerate);
-    SS_STACK_TARGET(sunstone_camera.start,csi_start);
-    SS_STACK_TARGET(sunstone_camera.next,csi_next);
-    SS_STACK_TARGET(sunstone_camera.release,csi_release);
-    SS_STACK_TARGET(sunstone_camera.stop,csi_stop);
     if(!camera)return -1;
     if(!os_service_started(OS_SERVICE_CAMERA)){(void)os_service_open(OS_SERVICE_CAMERA);os_service_ready(OS_SERVICE_CAMERA);}
     const int r=os_owner_call(&owner,CALL_OPEN,&connector);

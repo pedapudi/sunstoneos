@@ -18,7 +18,6 @@
 #include "device-owner.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_deadline.h"
 #include "sunstone_board.h"
 #include "sunstone_spi.h"
@@ -124,11 +123,6 @@ static int stop(struct port *p)
 static int bring_up(struct port *p,const struct a733_spi_format *format)
 {
     const uint64_t until=os_owner_now_us()+2u*64u*p->plan.divisor/24u+2u*(1000000u/configTICK_RATE_HZ);
-    SS_STACK_TABLE(a733_spi_ops.read32,engine_ops,read32);
-    SS_STACK_TABLE(a733_spi_ops.write32,engine_ops,write32);
-    SS_STACK_TABLE(a733_spi_ops.read8,engine_ops,read8);
-    SS_STACK_TABLE(a733_spi_ops.write8,engine_ops,write8);
-    SS_STACK_TABLE(a733_spi_ops.now_us,engine_ops,now_us);
     if(a733_spi_begin(&p->spi,&engine_ops,p,format,until)!=A733_SPI_RESETTING)return 0;
     for(;;){
         const int state=a733_spi_poll(&p->spi,64);
@@ -206,8 +200,7 @@ static int transfer_op(void *a)
         taskENTER_CRITICAL();
         arm(p);
         taskEXIT_CRITICAL();
-        SS_STACK_TARGET(os_owner.ready,ended);
-        if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,ended),p,until))break;
+        if(!os_owner_wait(ended,p,until))break;
     }
     /* The transaction outlived its bound: the controller is reset, and the port must be opened again. The interrupt runs
      * on this core, so the critical section keeps it from running the engine while the owner stops it. */

@@ -1,5 +1,4 @@
 #include "umem_policy.h"
-#include "sunstone_stack_callbacks.h"
 #include "umem.h"
 #include "a733_device_memory_layout.h"
 
@@ -39,18 +38,18 @@ int umem_policy_split(struct umem_el1_map *p, unsigned slot)
     uint64_t base = (uint64_t)slot << 30;
     for (unsigned j = 0; j < 512; ++j) {
         uint64_t attrs = block & ~UINT64_C(0x0000ffffc0000000);       /* every field except the output address */
-        SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, &page[j],
+        p->cpu.store(p->cpu.ctx, &page[j],
             (attrs & ~UINT64_C(3)) | ((base + (uint64_t)j * BLOCK) & UINT64_C(0x0000ffffffe00000)) | 1);
     }
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, &p->l1[slot], 0);
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, p->cpu.tlbi_va_all_asids)(p->cpu.ctx, base);
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, &p->l1[slot], (uint64_t)(uintptr_t)page | 3);
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
+    p->cpu.dsb_ish(p->cpu.ctx);
+    p->cpu.store(p->cpu.ctx, &p->l1[slot], 0);
+    p->cpu.dsb_ish(p->cpu.ctx);
+    p->cpu.tlbi_va_all_asids(p->cpu.ctx, base);
+    p->cpu.dsb_ish(p->cpu.ctx);
+    p->cpu.isb(p->cpu.ctx);
+    p->cpu.store(p->cpu.ctx, &p->l1[slot], (uint64_t)(uintptr_t)page | 3);
+    p->cpu.dsb_ish(p->cpu.ctx);
+    p->cpu.isb(p->cpu.ctx);
     p->split[i] = (struct umem_policy_table){page, base, 0};
     umem_policy_add_table(p, &p->split[i]);
     p->split_mask |= 1u << i;
@@ -83,19 +82,19 @@ static void set_attribute(struct umem_el1_map *p, uint64_t chunk, uint64_t attri
     /* Break: clear the valid bit of every entry; the other bits stay for the make step. */
     for (struct umem_policy_table *t = p->tables; t; t = t->next) {
         uint64_t *e = entry_of(t, chunk);
-        if (e) SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, e, *e & ~UINT64_C(1));
+        if (e) p->cpu.store(p->cpu.ctx, e, *e & ~UINT64_C(1));
     }
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, p->cpu.tlbi_va_all_asids)(p->cpu.ctx, chunk);
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
+    p->cpu.dsb_ish(p->cpu.ctx);
+    p->cpu.tlbi_va_all_asids(p->cpu.ctx, chunk);
+    p->cpu.dsb_ish(p->cpu.ctx);
+    p->cpu.isb(p->cpu.ctx);
     /* Make: the same descriptors with the new attribute index. */
     for (struct umem_policy_table *t = p->tables; t; t = t->next) {
         uint64_t *e = entry_of(t, chunk);
-        if (e) SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, e, (*e & ~ATTR_MASK) | attribute | 1);
+        if (e) p->cpu.store(p->cpu.ctx, e, (*e & ~ATTR_MASK) | attribute | 1);
     }
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
+    p->cpu.dsb_ish(p->cpu.ctx);
+    p->cpu.isb(p->cpu.ctx);
 }
 
 int umem_policy_convert(void *ctx, uint64_t chunk, unsigned policy)
@@ -121,7 +120,7 @@ int umem_policy_convert(void *ctx, uint64_t chunk, unsigned policy)
     /* Any core may fill its cache from the chunk for as long as a write-back entry maps it, so the lines are removed
      * once none does. A chunk that becomes write-back has no line: it was cleaned here when it became non-cacheable.
      * A refusal leaves both the descriptors and the ledger's policy unchanged. */
-    if (policy == UMEM_NC && SS_STACK_CALL(umem_cpu_ops.dc_civac, p->cpu.dc_civac)(p->cpu.ctx, chunk, BLOCK)) {
+    if (policy == UMEM_NC && p->cpu.dc_civac(p->cpu.ctx, chunk, BLOCK)) {
         set_attribute(p, chunk, old);
         return -1;
     }
@@ -157,13 +156,13 @@ int umem_policy_protect(struct umem_el1_map *p, uint64_t base, uint64_t bytes, i
     for (uint64_t chunk = base; chunk < base + bytes; chunk += BLOCK)
         for (struct umem_policy_table *t = p->tables; t; t = t->next) {
             uint64_t *e = entry_of(t, chunk);
-            if (e) SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, e,
+            if (e) p->cpu.store(p->cpu.ctx, e,
                                                                     writable ? *e & ~AP_READ_ONLY : *e | AP_READ_ONLY);
         }
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
+    p->cpu.dsb_ish(p->cpu.ctx);
     for (uint64_t chunk = base; chunk < base + bytes; chunk += BLOCK)
-        SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, p->cpu.tlbi_va_all_asids)(p->cpu.ctx, chunk);
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
-    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
+        p->cpu.tlbi_va_all_asids(p->cpu.ctx, chunk);
+    p->cpu.dsb_ish(p->cpu.ctx);
+    p->cpu.isb(p->cpu.ctx);
     return 0;
 }

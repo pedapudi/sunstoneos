@@ -23,10 +23,8 @@ CHECK_INPUTS = ['network/net.c', 'network/net.h', 'network/net_internal.h', 'net
                 'network/sntp.c', 'network/sntp.h', 'runtime/wallclock.c', 'include/wallclock.h', 'include/sunstone_time.h',
                 'network/sockring.c', 'network/sockring.h', 'network/reorder.c', 'network/reorder.h', 'network/tcp',
                 'checks/net-task.c', 'checks/net-task-sim.c', 'patches/lwip-ip4.c.patch', 'patches/lwip-ip4_frag.c.patch',
-                'patches/lwip-dns.c.patch', 'patches/lwip-dhcp.c.patch', 'patches/lwip-ethernet.c.patch',
-                'patches/lwip-netif.c.patch', 'patches/lwip-pbuf.c.patch', 'patches/lwip-raw.c.patch',
-                'patches/lwip-udp.c.patch', 'patches/lwip-igmp.c.patch', 'patches/lwip-mdns.c.patch',
-                'patches/lwip-mdns_domain.c.patch', 'patches/lwip-mdns_out.c.patch', 'patches/lwip-mdns_priv.h.patch', 'include/sunstone_stack_callbacks.h', 'sources.lock.json', 'apps/os/ssh-control.c',
+                'patches/lwip-dns.c.patch', 'patches/lwip-dhcp.c.patch', 'patches/lwip-mdns.c.patch',
+                'patches/lwip-mdns_out.c.patch', 'patches/lwip-mdns_priv.h.patch', 'sources.lock.json', 'apps/os/ssh-control.c',
                 'apps/os/ssh-control.h', 'checks/ssh-control.c', 'include/sunstone_net.h']
 SOURCES = ['network/net.c', 'network/net_lwip.c', 'network/sntp.c', 'runtime/wallclock.c', 'network/sockring.c', 'network/reorder.c', 'network/tcp/tcp.c',
            'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c', 'network/tcp/tcp_cc.c',

@@ -1,4 +1,3 @@
-#include "sunstone_stack_callbacks.h"
 #include "a733_radio_entropy.h"
 #include "a733_range.h"
 
@@ -57,7 +56,7 @@ int a733_radio_entropy_init(struct a733_radio_entropy *s,const struct a733_radio
             !a733_ranges_disjoint_nonempty(objects[i],sizes[i],c.provider_state,c.provider_bytes) ||
             !a733_ranges_disjoint_nonempty(objects[i],sizes[i],c.qualification_context,c.qualification_bytes) ||
             !a733_ce_engine_outside(e,objects[i],sizes[i]))return 0;
-    if(SS_STACK_CALL(a733_radio_entropy.qualified, c.qualified)(c.qualification_context,e,c.qualification_record)!=1 ||
+    if(c.qualified(c.qualification_context,e,c.qualification_record)!=1 ||
         c.source->engine!=e || c.source->bound_engine!=e || c.source->active || c.source->fault ||
         !e->initialized || e->fault || a733_clock_token_status(e->binding.registry,&e->binding.token)!=A733_CLOCK_OK)return 0;
     s->config=c;s->engine=e;s->self=s;
@@ -110,7 +109,7 @@ enum a733_radio_entropy_result a733_radio_entropy_poll(struct a733_radio_entropy
         xSemaphoreTake(s->config.pool_mutex,0)!=pdTRUE)return finish(s,A733_RADIO_ENTROPY_BUSY);
     unsigned failed=0;
     if(!s->engine->initialized || s->engine->fault || s->config.source->engine!=s->engine ||
-        SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->controller.ops.now_us)(s->engine->controller.cookie,&now)!=1 || !a733_monotonic_advance(now,&s->last_now))failed=1;
+        s->engine->controller.ops.now_us(s->engine->controller.cookie,&now)!=1 || !a733_monotonic_advance(now,&s->last_now))failed=1;
     else {
         if(!s->deadline && !a733_deadline_after(now,s->config.request_timeout_us,&s->deadline))failed=1;
         if(now>=s->deadline)failed=1;
@@ -134,7 +133,7 @@ enum a733_radio_entropy_result a733_radio_entropy_poll(struct a733_radio_entropy
      * revoke already buffered bytes before that retention can finish. */
     if(s->config.source->fault || s->engine->fault || s->engine->controller.fault)failed=1;
     if(!failed && s->staged) {
-        if(SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->controller.ops.now_us)(s->engine->controller.cookie,&now)!=1 ||
+        if(s->engine->controller.ops.now_us(s->engine->controller.cookie,&now)!=1 ||
             !a733_deadline_admit(now,&s->last_now,s->deadline))failed=1;
         else {
             enum a733_clock_result r=a733_clock_token_status(s->engine->binding.registry,&s->engine->binding.token);

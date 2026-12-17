@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "../../include/sunstone_stack_callbacks.h"
 #include "freertos_control.h"
 #include <stddef.h>
 #include "latency_trace.h"
@@ -48,7 +47,7 @@ static void hint(struct ss_control *c, unsigned cpu, unsigned slot)
     ss_latency_cause_sgi_begin(cpu);
 #endif
     ss_owner_barrier(c->backend);
-    if (c->backend && c->backend->sgi) SS_STACK_CALL(owner.backend.sgi, c->backend->sgi)(c->backend->context, cpu);
+    if (c->backend && c->backend->sgi) c->backend->sgi(c->backend->context, cpu);
 #ifdef SUNSTONE_LATENCY_CAUSE
     ss_latency_cause_sgi_end(cpu);
 #endif
@@ -110,7 +109,7 @@ void ss_control_wake_mask(struct ss_control *c, unsigned cpu, _Atomic uint64_t *
     ss_latency_cause_sgi_begin(cpu);
 #endif
     ss_owner_barrier(c->backend);
-    if (c->backend && c->backend->sgi) SS_STACK_CALL(owner.backend.sgi, c->backend->sgi)(c->backend->context, cpu);
+    if (c->backend && c->backend->sgi) c->backend->sgi(c->backend->context, cpu);
 #ifdef SUNSTONE_LATENCY_CAUSE
     ss_latency_cause_sgi_end(cpu);
 #endif
@@ -255,7 +254,7 @@ uint64_t ss_control_publish(struct ss_control *c, unsigned slot,
     s->desired.suspended = (atomic_load_explicit(&s->suspension, memory_order_acquire) &
                             SS_CONTROL_SUSPENDED) != 0;
     bool was_suspended = s->desired.suspended;
-    if (!s->desired.dead && SS_STACK_CALL(control.mutate, mutate)(context, &s->desired)) {
+    if (!s->desired.dead && mutate(context, &s->desired)) {
         if (s->desired.suspended != was_suspended) {
             if (s->desired.suspended)
                 atomic_fetch_or_explicit(&s->suspension,
@@ -294,7 +293,7 @@ bool ss_control_suspend_current(struct ss_control *c, unsigned slot, unsigned cp
     /* The current task immediately saves its frame. An interrupt that arrives
      * before that transition already supplies the required owner entry. */
     if (owner != cpu && c->backend && c->backend->sgi)
-        SS_STACK_CALL(owner.backend.sgi, c->backend->sgi)(c->backend->context, owner);
+        c->backend->sgi(c->backend->context, owner);
     return !(old & SS_CONTROL_SUSPENDED);
 }
 bool ss_control_resume_isr(struct ss_control *c, unsigned slot)
@@ -387,11 +386,11 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
         s->retained = true;
     }
     if (cpu == s->owner && s->retained && c->ops.prepare &&
-        !SS_STACK_CALL(control.ops.prepare, c->ops.prepare)(c->ops.context, cpu, slot))
+        !c->ops.prepare(c->ops.context, cpu, slot))
         goto out_unlock;
     if (s->phase == 3 && cpu == s->transfer.old_owner &&
         route_drained(s, s->transfer.route_epoch)) {
-        if (!c->ops.drained || SS_STACK_CALL(control.ops.drained, c->ops.drained)(c->ops.context, cpu, slot)) {
+        if (!c->ops.drained || c->ops.drained(c->ops.context, cpu, slot)) {
             s->old_drained = true;
             hint(c, s->owner, slot);
         } else {
@@ -406,7 +405,7 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
          * release it. Close/last-put already publishes retirement to every
          * owner, so only local activation drainage needs another checkpoint. */
         if (ss_owner_references_retired(s->descriptor)) {
-            if (!c->ops.drained || SS_STACK_CALL(control.ops.drained, c->ops.drained)(c->ops.context, cpu, slot)) {
+            if (!c->ops.drained || c->ops.drained(c->ops.context, cpu, slot)) {
                 s->drain_mask |= UINT64_C(1) << cpu;
                 retire = s->drain_mask == c->active_mask;
             } else hint(c, cpu, slot);
@@ -416,14 +415,14 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
         if (s->phase == 2) {
             /* Detach has acknowledged the saved frame. Adopt before applying
              * even a deletion that arrived during transfer. */
-            SS_STACK_CALL(control.ops.adopt, c->ops.adopt)(c->ops.context, slot, task, &s->transfer);
+            c->ops.adopt(c->ops.context, slot, task, &s->transfer);
             route_adopt(s);
             s->phase = 3; hint(c, s->transfer.old_owner, slot);
         }
         if (s->desired.dead) {
             (void)route_close(s);
-            if (!SS_STACK_CALL(control.ops.apply, c->ops.apply)(c->ops.context, slot, task, &s->desired)) {
-                if (!c->ops.deferred || !SS_STACK_CALL(control.ops.deferred, c->ops.deferred)(c->ops.context, slot)) hint(c, cpu, slot);
+            if (!c->ops.apply(c->ops.context, slot, task, &s->desired)) {
+                if (!c->ops.deferred || !c->ops.deferred(c->ops.context, slot)) hint(c, cpu, slot);
                 goto out_unlock;
             }
             atomic_store_explicit(&s->applied, s->desired.sequence, memory_order_release);
@@ -443,12 +442,12 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
                 }
             }
             if (s->phase == 1) {
-                if (SS_STACK_CALL(control.ops.detach, c->ops.detach)(c->ops.context, slot, task, &s->transfer)) {
+                if (c->ops.detach(c->ops.context, slot, task, &s->transfer)) {
                     s->phase = 2; s->owner = s->transfer.new_owner;
                     hint(c, s->owner, slot);
                 } else hint(c, cpu, slot);
             } else {
-                bool completed = SS_STACK_CALL(control.ops.apply, c->ops.apply)(c->ops.context, slot, task, &s->desired);
+                bool completed = c->ops.apply(c->ops.context, slot, task, &s->desired);
                 bool eligible = (s->desired.affinity & (UINT64_C(1) << cpu)) != 0;
                 if (completed && eligible) {
                     /* Only the actual owner can finish a saved-frame fence.
@@ -460,7 +459,7 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
                     s->desired.offcpu_sequence = 0;
                     atomic_store_explicit(&s->applied, s->desired.sequence, memory_order_release);
                 }
-                else if (!c->ops.deferred || !SS_STACK_CALL(control.ops.deferred, c->ops.deferred)(c->ops.context, slot)) hint(c, cpu, slot);
+                else if (!c->ops.deferred || !c->ops.deferred(c->ops.context, slot)) hint(c, cpu, slot);
                 if (s->phase == 3) {
                     /* The acknowledgment follows old-epoch closure, reader
                      * retirement and a fresh owner drain. New-route publishers
@@ -485,7 +484,7 @@ out_unlock:
 #endif
     /* A last-put callback may publish retirement; never invoke under lock. */
     if (put) ss_owner_put(s->descriptor);
-    if (retire && c->ops.retired) SS_STACK_CALL(control.ops.retired, c->ops.retired)(c->ops.context, slot, incarnation);
+    if (retire && c->ops.retired) c->ops.retired(c->ops.context, slot, incarnation);
     /* unlock already completes the serving/applied stores and wakes FIFO
      * waiters. Only post-unlock lifetime work can require another event. */
     if (put || retire) ss_owner_event(c->backend);
@@ -526,7 +525,7 @@ unsigned ss_control_drain_excluding(struct ss_control *c, unsigned cpu, uint64_t
                     visited[w] |= bit;
                     consume(c, cpu, slot); ++count;
                     c->cursor[cpu].value = (slot + 1) & (SS_OWNER_SLOTS-1);
-                    __typeof__(c->ops.pause) pause = SS_STACK_LOAD(control.ops.pause, c->ops.pause);
+                    __typeof__(c->ops.pause) pause = c->ops.pause;
                     if (pause && pause(c->ops.context, cpu)) return count;
                 }
             }
@@ -594,7 +593,7 @@ void ss_control_suspend_all(struct ss_control *c, unsigned cpu, uintptr_t holder
 #endif
     for (unsigned target = 0; target < SS_CONTROL_CPUS; ++target)
         if ((c->active_mask & (UINT64_C(1) << target)) && c->backend && c->backend->sgi)
-            SS_STACK_CALL(owner.backend.sgi, c->backend->sgi)(c->backend->context, target);
+            c->backend->sgi(c->backend->context, target);
     (void)ss_control_checkpoint(c, cpu);
     while (atomic_load_explicit(&c->gate_ack, memory_order_acquire) != (turn << SS_CONTROL_CPUS | c->active_mask))
         ss_owner_wait(c->backend);
@@ -608,10 +607,10 @@ bool ss_control_resume_all(struct ss_control *c, unsigned cpu, uintptr_t holder,
         c->gate_holder != holder || c->gate_incarnation != incarnation) return false;
     if (--c->gate_depth) return false;
     ss_control_set_gate(c, SS_GATE_RELEASING);
-    bool yielded = c->ops.dispatch && SS_STACK_CALL(control.ops.dispatch, c->ops.dispatch)(c->ops.context, cpu);
+    bool yielded = c->ops.dispatch && c->ops.dispatch(c->ops.context, cpu);
     for (unsigned target = 0; target < SS_CONTROL_CPUS; ++target)
         if ((c->active_mask & (UINT64_C(1) << target)) && c->backend && c->backend->sgi)
-            SS_STACK_CALL(owner.backend.sgi, c->backend->sgi)(c->backend->context, target);
+            c->backend->sgi(c->backend->context, target);
     ss_control_set_gate(c, SS_GATE_OPEN);
     atomic_fetch_add_explicit(&c->gate_serving, 1, memory_order_release);
     ss_owner_event(c->backend); return yielded;

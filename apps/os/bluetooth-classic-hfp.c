@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#include "sunstone_stack_callbacks.h"
 #include "bluetooth-classic.h"
 #include "bluetooth-classic-hfp.h"
 #include "bt_msbc.h"
@@ -51,7 +50,7 @@ static int current(void *context, const struct bt_h4_binding *binding, uint64_t 
     const struct bt_hci *hci = context;
     const struct bt_hci_incoming_config *configuration = &hci->incoming_config;
     return binding == &hci->transport.binding &&
-        SS_STACK_LOAD(bt_hci_incoming_config.current, configuration->current)(configuration->context, binding, generation, latency);
+        configuration->current(configuration->context, binding, generation, latency);
 }
 
 static int authorized(void *context, const struct bt_hfp_ag *ag, struct bt_sco_security *proof)
@@ -79,8 +78,8 @@ int os_classic_hfp_init(struct bt_acl *acl, struct bt_security *security,
         .scheduling_generation = hci->incoming_config.service_generation,
         .service_latency_us = hci->incoming_config.receive_latency_us,
         .response_timeout_us = hci->command_timeout_us,
-        .current = SS_STACK_BIND(bt_sco_binding.current, current),
-        .security = SS_STACK_BIND(bt_sco_binding.security, authorized), .context = hci,
+        .current = current,
+        .security = authorized, .context = hci,
     };
     if (bt_sco_init(&worker->sco, acl, &binding, storage, links, held) != 1) return -1;
     /* The wideband codec exists when the controller can carry transparent
@@ -135,7 +134,7 @@ int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *r
 
 static int publish(enum ss_classic_event_type type, unsigned status, const void *data, size_t bytes)
 {
-    return SS_STACK_LOAD(classic_hfp.publish, hfp->publish)(type, status, 0, data, bytes);
+    return hfp->publish(type, status, 0, data, bytes);
 }
 
 /* Audio goes to the application or, when its queue is full, is dropped and
@@ -144,7 +143,7 @@ static int publish(enum ss_classic_event_type type, unsigned status, const void 
 static int audio(unsigned status, const void *data, size_t bytes)
 {
     if (hfp->dropped) {
-        const int marked = SS_STACK_LOAD(classic_hfp.publish, hfp->publish)(SS_CLASSIC_HFP_PCM, HFP_LOST,
+        const int marked = hfp->publish(SS_CLASSIC_HFP_PCM, HFP_LOST,
                                                                             hfp->dropped, NULL, 0);
         if (marked < 0) return -1;
         if (!marked) return ++hfp->dropped, 0;

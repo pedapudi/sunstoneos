@@ -53,7 +53,7 @@ bool ssh_sftp_start(struct ssh_chan *ch)
 {
     const struct ssh_server *server = ch->conn->server;
     if (!server->config.files) return false;
-    ch->sftp = SS_STACK_CALL(ssh_env.alloc, server->env.alloc)(server->env.ctx, sizeof *ch->sftp);
+    ch->sftp = server->env.alloc(server->env.ctx, sizeof *ch->sftp);
     if (ch->sftp) ch->sftp->original = -1;
     return ch->sftp != NULL;
 }
@@ -63,7 +63,7 @@ static void free_handle(struct ssh_chan *ch, struct sftp_handle *h)
 {
     const struct ssh_env *env = &ch->conn->server->env;
     if (h->fd >= 0) ssh_file_abandon(ch, h->fd, h->dir);
-    SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, h, h->bytes);
+    env->release(env->ctx, h, h->bytes);
 }
 
 void ssh_sftp_free(struct ssh_chan *ch)
@@ -79,7 +79,7 @@ void ssh_sftp_free(struct ssh_chan *ch)
         f->handles = h->next;
         free_handle(ch, h);
     }
-    SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, f, sizeof *f);
+    env->release(env->ctx, f, sizeof *f);
     ch->sftp = NULL;
 }
 
@@ -173,7 +173,7 @@ static struct sftp_handle *opening(struct ssh_chan *ch, const char *path, bool d
     const struct ssh_env *env = &ch->conn->server->env;
     if (f->opening) return f->opening;
     const size_t bytes = sizeof *f->opening + strlen(path) + 1;
-    struct sftp_handle *h = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, bytes);
+    struct sftp_handle *h = env->alloc(env->ctx, bytes);
     if (!h) return NULL;
     h->bytes = bytes;
     h->fd = -1;

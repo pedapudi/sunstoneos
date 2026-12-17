@@ -14,7 +14,6 @@
 #include "ss_obs_path.h"
 #endif
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"

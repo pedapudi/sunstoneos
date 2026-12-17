@@ -5,7 +5,6 @@
  * deadlines. A write leaves the controller only inside the card's fence, which the owner builds from the
  * card's partition table and binds here (hw_fence, include/a733_storage_fence.h). A failure retains every uncertain
  * resource. */
-#include <sunstone_stack_callbacks.h>
 #include "FreeRTOS.h"
 #include "task.h"
 #include "app_region.h"
@@ -464,8 +463,8 @@ const struct os_sd_device *os_sd_open_owner_device(void)
         if(!sd_admission())return DIAGP(4,0);
         if (!configure(start18)) return DIAGP(4, 0);
         if (!a733_mmc_platform_native_init_selected(&native, &providers.shared.locks, xTaskGetCurrentTaskHandle(), SUNXI_MMC_SD,
-                A733_MMC_EMMC_SDC2, SS_STACK_BIND(a733_mmc_native.admit, admit), &platform)) return DIAGP(5, 0);
-        native.operations.dma_sync = SS_STACK_BIND(a733_mmc_platform_ops.dma_sync, dma_sync);
+                A733_MMC_EMMC_SDC2, admit, &platform)) return DIAGP(5, 0);
+        native.operations.dma_sync = dma_sync;
         uint64_t init_report = a733_mmc_platform_init_report(&platform, &config, &native.operations,
                 &native, &providers.shared.clocks, &providers.shared.pins, &providers.shared.rails, &providers.shared.pmic);
         if (init_report) return DIAGP(6, init_report);
@@ -518,7 +517,7 @@ const struct os_sd_device *os_sd_open_owner_device(void)
     os_sd_pf_open = platform.pf_found; os_sd_pf_closed = 0;
     record_mode();
     device = (struct os_sd_device){
-        .sync = {NULL, SS_STACK_BIND(os_sd_hw.sync_read, sd_read), card.sectors},
+        .sync = {NULL, sd_read, card.sectors},
         .buffer_sectors = (uint32_t)(buffer_bytes / 512u),
     };
     return &device;
@@ -617,11 +616,11 @@ static struct storage_wait_ops drive_operations(struct drive *d, uint32_t rechec
 {
     return (struct storage_wait_ops){
         .context = d,
-        .poll = SS_STACK_BIND(storage_wait_ops.poll, dr_poll),
-        .hint = SS_STACK_BIND(storage_wait_ops.hint, dr_hint),
-        .now_us = SS_STACK_BIND(storage_wait_ops.now_us, dr_now),
-        .sleep_until = SS_STACK_BIND(storage_wait_ops.sleep_until, dr_sleep),
-        .live = SS_STACK_BIND(storage_wait_ops.live, dr_live),
+        .poll = dr_poll,
+        .hint = dr_hint,
+        .now_us = dr_now,
+        .sleep_until = dr_sleep,
+        .live = dr_live,
         .recheck_us = recheck_us,
     };
 }
@@ -668,7 +667,6 @@ static int hw_fence(const uint8_t *blob, size_t bytes)
     if (!a733_storage_bounds_parse(&bounds, fence_blob[0], bytes)) return DIAG(22, bytes);
     /* a733_storage_bounds_verify re-reads backup sectors only for bounds that are not a fence, and refuses those without
      * a reader: the OS installs no read callback. */
-    SS_STACK_TARGET(a733_storage_bounds.read, 0);
     if (!a733_storage_bounds_verify(&bounds, NULL, NULL)) return DIAG(23, bounds.state);
     if (!a733_storage_bounds_card_is(&bounds, card.cid)) return DIAG(25, card.cid[3]);          /* a fence for another card: nothing is writable */
     if (!a733_mmc_platform_native_bind_bounds(&native, &platform, &bounds)) return DIAG(24, 0);
@@ -783,7 +781,7 @@ const struct os_sd_hw *os_sd_open_owner(void)
     if (!d) return 0;
     /* The owner task sleeps on the controller interrupt and on one-shot timers (sunstone_deadline), never on the tick. */
     owner_task = xTaskGetCurrentTaskHandle();
-    if (!sd_admission() || !sunxi_mmc_set_irq(&platform.core, SS_STACK_BIND(sunxi_mmc.irq_taken, irq_taken), NULL)) { (void)DIAG(9, 0); return 0; }
+    if (!sd_admission() || !sunxi_mmc_set_irq(&platform.core, irq_taken, NULL)) { (void)DIAG(9, 0); return 0; }
     if (!a733_mmc_platform_irq(&platform, 1)) { (void)DIAG(9, 1); return 0; }
     irq_live = 1; irq_owner_on = 1;
     int armed = 0;
@@ -796,18 +794,18 @@ const struct os_sd_hw *os_sd_open_owner(void)
     if (!armed) { irq_live = 0; (void)DIAG(9, 3); return 0; }
     hw = (struct os_sd_hw){
         .device = d, .sectors = card.sectors, .sector_addressed = card.sector_addressed, .cid = card.cid,
-        .allocation_unit = SS_STACK_BIND(os_sd_hw.allocation_unit, hw_allocation_unit),
-        .fence = SS_STACK_BIND(os_sd_hw.fence, hw_fence),
-        .fence_renew = SS_STACK_BIND(os_sd_hw.fence_renew, hw_fence_renew),
-        .write_piece = SS_STACK_BIND(os_sd_hw.write_piece, hw_write_piece),
-        .live = SS_STACK_BIND(os_sd_hw.live, hw_live),
-        .set_write_region = SS_STACK_BIND(os_sd_hw.set_write_region, hw_set_write_region),
-        .owner_sleep_us = SS_STACK_BIND(os_sd_hw.owner_sleep_us, hw_owner_sleep_us),
-        .owner_wakes = SS_STACK_BIND(os_sd_hw.owner_wakes, hw_owner_wakes),
-        .irq_counts = SS_STACK_BIND(os_sd_hw.irq_counts, hw_irq_counts),
-        .close = SS_STACK_BIND(os_sd_hw.close, os_sd_close_owner),
-        .closed = SS_STACK_BIND(os_sd_hw.closed, hw_closed),
-        .release_write_region = SS_STACK_BIND(os_sd_hw.release_write_region, release_write_region),
+        .allocation_unit = hw_allocation_unit,
+        .fence = hw_fence,
+        .fence_renew = hw_fence_renew,
+        .write_piece = hw_write_piece,
+        .live = hw_live,
+        .set_write_region = hw_set_write_region,
+        .owner_sleep_us = hw_owner_sleep_us,
+        .owner_wakes = hw_owner_wakes,
+        .irq_counts = hw_irq_counts,
+        .close = os_sd_close_owner,
+        .closed = hw_closed,
+        .release_write_region = release_write_region,
     };
     return &hw;
 }

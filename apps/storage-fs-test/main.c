@@ -17,7 +17,6 @@
  * an image at the approved top points. */
 #include "sunstone_app.h"
 #include "qualify.h"
-#include <sunstone_stack_callbacks.h>
 #include <errno.h>
 #include <string.h>
 
@@ -107,8 +106,8 @@ void storage_fs_main(void)
     ss_activity_begin(); activity = 1;
 
     struct sfq_env env = {
-        .ticks = SS_STACK_BIND(sfq_env.ticks, ss_counter_ticks),
-        .progress = SS_STACK_BIND(sfq_env.progress, ss_progress),
+        .ticks = ss_counter_ticks,
+        .progress = ss_progress,
         .buffer = scratch,
         .buffer_bytes = SCRATCH_BYTES,
     };

@@ -1,4 +1,3 @@
-#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_resources.h"
 #include "a733_range.h"
 #include "a733_clock_reference.h"
@@ -80,7 +79,7 @@ static int fail(struct a733_gpu_resource_manager *m, enum a733_gpu_resource_erro
 static int time_ok(struct a733_gpu_resource_manager *m)
 {
     uint64_t now;
-    if (!SS_STACK_CALL(a733_gpu_resource_ops.now, m->ops.now)(m->context, &now)) return fail(m, A733_GPU_RESOURCE_IO);
+    if (!m->ops.now(m->context, &now)) return fail(m, A733_GPU_RESOURCE_IO);
     if (now < m->last_now) return fail(m, A733_GPU_RESOURCE_CLOCK);
     m->last_now = now;
     if (now >= m->deadline) return fail(m, A733_GPU_RESOURCE_TIMEOUT);
@@ -90,7 +89,7 @@ static int read32(struct a733_gpu_resource_manager *m, uintptr_t address, uint32
 {
     ++m->stage;
     if (!time_ok(m)) return 0;
-    if (!SS_STACK_CALL(a733_gpu_resource_ops.read32, m->ops.read32)(m->context, address, out)) return fail(m, A733_GPU_RESOURCE_IO);
+    if (!m->ops.read32(m->context, address, out)) return fail(m, A733_GPU_RESOURCE_IO);
     m->last_value = *out;
     return time_ok(m);
 }
@@ -109,7 +108,7 @@ static int gate(struct a733_gpu_resource_manager *m, uintptr_t address, uint32_t
         if ((v & (key & ~bit)) != (key & ~bit)) return fail(m, A733_GPU_RESOURCE_GATE);
         ++m->stage;
         if (!time_ok(m)) return 0;
-        if (!SS_STACK_CALL(a733_gpu_resource_ops.update32, m->ops.update32)(m->context, address, key & ~bit, bit | key, m->deadline))
+        if (!m->ops.update32(m->context, address, key & ~bit, bit | key, m->deadline))
             return fail(m, A733_GPU_RESOURCE_IO);
         if (!time_ok(m)) return 0;
         if (!check(m, address, bit, bit, A733_GPU_RESOURCE_GATE)) return 0;
@@ -153,7 +152,7 @@ static int supply(struct a733_gpu_resource_manager *m, uint32_t mask,
     if (!(mask & A733_GPU_RESOURCE_RAIL)) return 1;
     ++m->stage;
     if (!time_ok(m)) return 0;
-    if (!SS_STACK_CALL(a733_gpu_resource_ops.rail, m->ops.rail)(m->context, &m->rail, m->deadline)) return fail(m, A733_GPU_RESOURCE_IO);
+    if (!m->ops.rail(m->context, &m->rail, m->deadline)) return fail(m, A733_GPU_RESOURCE_IO);
     if (!time_ok(m)) return 0;
     const struct a733_gpu_resource_rail *r = &m->rail;
     /* DCDC4 at the GPU operating point, which the GPU platform set before

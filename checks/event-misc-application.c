@@ -4,7 +4,6 @@
 #include "application-limits.h"   /* OS_NO_DEADLINE_US, from apps/os/os.h (checks/event-misc-application.py) */
 #include "sunstone_deadline.h"
 #include "sunstone_notify.h"
-#include "sunstone_stack_callbacks.h"
 #include "wallclock.h"
 #include <assert.h>
 #include <stdatomic.h>

@@ -2,7 +2,6 @@
 /* xHCI 1.2 sections4.6,4.9,4.10,4.11.2.2,5.4/5.5,6.2/6.4/6.5.
  * Ordered NC DMA is supplied by the native owner. Never reclaim this parent. */
 #include "a733_xhci.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include "dma_address_width.h"
 #include <string.h>
@@ -115,14 +114,14 @@ static void put64(void *v,uint64_t n)
 static int outside(const struct a733_xhci *x,const void *p,size_t bytes)
 {
     return p&&a733_ranges_disjoint(x,sizeof(*x),p,bytes)&&a733_ranges_disjoint(x->pool,sizeof(*x->pool),p,bytes)&&
-        a733_ranges_disjoint((void *)x->extent.cpu,x->extent.bytes,p,bytes)&&SS_STACK_CALL(a733_xhci.outside, x->ops.outside)(x->context,p,bytes)==1;
+        a733_ranges_disjoint((void *)x->extent.cpu,x->extent.bytes,p,bytes)&&x->ops.outside(x->context,p,bytes)==1;
 }
 static int owner(const struct a733_xhci *x)
-{return x&&x->self==x&&!x->notifying&&SS_STACK_CALL(a733_xhci.current, x->ops.current)(x->context)==1;}
+{return x&&x->self==x&&!x->notifying&&x->ops.current(x->context)==1;}
 static void notify(struct a733_xhci *x,enum a733_xhci_event event,unsigned address,unsigned ep,unsigned bytes,unsigned result)
 {
     const struct a733_xhci_notice n={event,x->generation,address,ep,bytes,result};
-    x->notifying=1;SS_STACK_CALL(a733_xhci.notice, x->ops.notice)(x->context,&n);x->notifying=0;
+    x->notifying=1;x->ops.notice(x->context,&n);x->notifying=0;
 }
 static int fault_at(struct a733_xhci *x,unsigned line)
 {
@@ -147,7 +146,7 @@ static int memory_held(struct a733_xhci *x,uint64_t deadline)
 #define GUARD_REFUSE(why) do{if(!x->guard_fault)x->guard_fault=(why);return -1;}while(0)
     if(x->failed||!device_memory_describe(x->pool,x->memory,&e,&s)||s!=DEVICE_MEMORY_DEVICE||
        e.cpu!=x->extent.cpu||e.physical!=x->extent.physical||e.bytes!=x->extent.bytes)GUARD_REFUSE(1);
-    if(SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1)GUARD_REFUSE(2);
+    if(x->ops.now(x->context,&now)!=1)GUARD_REFUSE(2);
     if(!a733_deadline_admit(now,&x->last_now,deadline))GUARD_REFUSE(3);
 #undef GUARD_REFUSE
     return 1;
@@ -157,10 +156,10 @@ static int guard(struct a733_xhci *x,uint64_t deadline)
     uint64_t now;
 #define GUARD_REFUSE(why) do{if(!x->guard_fault)x->guard_fault=(why);return -1;}while(0)
     if(memory_held(x,deadline)!=1)return -1;
-    int live=SS_STACK_CALL(a733_xhci.live, x->ops.live)(x->context,x->generation,deadline);
+    int live=x->ops.live(x->context,x->generation,deadline);
     if(live!=0&&live!=1)GUARD_REFUSE(4);
     if(live==1)x->admitted_until=x->last_now+PASS_US;
-    if(SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,deadline))GUARD_REFUSE(5);
+    if(x->ops.now(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,deadline))GUARD_REFUSE(5);
 #undef GUARD_REFUSE
     return live;
 }
@@ -194,16 +193,16 @@ static int checked(struct a733_xhci *x)
 static int admitted(struct a733_xhci *x)
 {
     uint64_t now;
-    if(x->failed||SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1||
+    if(x->failed||x->ops.now(x->context,&now)!=1||
        !a733_deadline_admit(now,&x->last_now,x->deadline))return fault(x);
     return now<x->admitted_until||checked(x);
 }
 static int rd(struct a733_xhci *x,uint32_t offset,uint32_t *out)
-{return offset<MAX_OFFSET&&!(offset&3)&&admitted(x)&&SS_STACK_CALL(a733_xhci.read32, x->ops.read32)(x->context,offset,out)==1;}
+{return offset<MAX_OFFSET&&!(offset&3)&&admitted(x)&&x->ops.read32(x->context,offset,out)==1;}
 static int wr(struct a733_xhci *x,uint32_t offset,uint32_t v)
-{return offset<MAX_OFFSET&&!(offset&3)&&admitted(x)&&SS_STACK_CALL(a733_xhci.write32, x->ops.write32)(x->context,offset,v)==1;}
+{return offset<MAX_OFFSET&&!(offset&3)&&admitted(x)&&x->ops.write32(x->context,offset,v)==1;}
 static int wr64(struct a733_xhci *x,uint32_t offset,uint64_t v)
-{return offset<MAX_OFFSET-7&&!(offset&7)&&admitted(x)&&SS_STACK_CALL(a733_xhci.write64, x->ops.write64)(x->context,offset,v)==1;}
+{return offset<MAX_OFFSET-7&&!(offset&7)&&admitted(x)&&x->ops.write64(x->context,offset,v)==1;}
 /* A barrier orders the CPU's view of the DMA memory and touches no controller register, so it needs that memory
  * still held and the deadline not passed, not the platform observation a register access needs (guard's live: clock,
  * rail, PMIC and Type-C state). Every isochronous TD crosses several barriers (its event, its acquire and release), and
@@ -213,7 +212,7 @@ static int wr64(struct a733_xhci *x,uint32_t offset,uint64_t v)
 static int barrier(struct a733_xhci *x)
 {
     if(memory_held(x,x->deadline)!=1)return fault(x);
-    return SS_STACK_CALL(a733_xhci.barrier, x->ops.barrier)(x->context)==1&&(memory_held(x,x->deadline)==1||fault(x));
+    return x->ops.barrier(x->context)==1&&(memory_held(x,x->deadline)==1||fault(x));
 }
 static unsigned dci(unsigned address)
 {return (address&15)?2*(address&15)+!!(address&128):1;}
@@ -1142,12 +1141,12 @@ int a733_xhci_init(struct a733_xhci *x,const struct a733_xhci_ops *ops,void *con
        !ops->now||!ops->current||!ops->live||!ops->read32||!ops->write32||!ops->write64||!ops->barrier||!ops->outside||!ops->notice||
        !a733_ranges_disjoint(x,sizeof(*x),ops,sizeof(*ops))||!a733_ranges_disjoint(x,sizeof(*x),pool,sizeof(*pool)))return 0;
     const struct a733_xhci_ops copied=*ops;struct device_memory_extent e;enum device_memory_state state;
-    if(SS_STACK_CALL(a733_xhci.current, copied.current)(context)!=1||!device_memory_describe(pool,lease,&e,&state)||state!=DEVICE_MEMORY_CPU||
+    if(copied.current(context)!=1||!device_memory_describe(pool,lease,&e,&state)||state!=DEVICE_MEMORY_CPU||
        e.bytes!=A733_XHCI_MEMORY_BYTES||(e.cpu&4095)||(e.physical&4095)||
        e.physical>UINT64_MAX-e.bytes||!a733_ranges_disjoint(x,sizeof(*x),(void *)e.cpu,e.bytes)||
-       !a733_ranges_disjoint(pool,sizeof(*pool),(void *)e.cpu,e.bytes)||SS_STACK_CALL(a733_xhci.outside, copied.outside)(context,x,sizeof(*x))!=1||
-       SS_STACK_CALL(a733_xhci.outside, copied.outside)(context,(void *)e.cpu,e.bytes)!=1)return 0;
-    uint64_t now;if(SS_STACK_CALL(a733_xhci.now, copied.now)(context,&now)!=1||now>=deadline||SS_STACK_CALL(a733_xhci.live, copied.live)(context,generation,deadline)!=1)return 0;
+       !a733_ranges_disjoint(pool,sizeof(*pool),(void *)e.cpu,e.bytes)||copied.outside(context,x,sizeof(*x))!=1||
+       copied.outside(context,(void *)e.cpu,e.bytes)!=1)return 0;
+    uint64_t now;if(copied.now(context,&now)!=1||now>=deadline||copied.live(context,generation,deadline)!=1)return 0;
     struct device_memory_allocation *allocation=device_memory_lookup(pool,lease);
     if(!allocation||allocation->state!=DEVICE_MEMORY_CPU)return 0;
     *x=(struct a733_xhci){.self=x,.ops=copied,.context=context,.pool=pool,.memory=lease,.extent=e,
@@ -1417,7 +1416,7 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
          * an owner with an idle device makes none, and a stop then found its device's teardown deadline already passed
          * and refused the halt (all-services stops on 3-3: guard refusal 3 at the stop's first step). */
         {uint64_t now;
-         if(SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,x->stop_deadline)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}}
+         if(x->ops.now(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,x->stop_deadline)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}}
         for(unsigned j=0;j<a733_xhci_device_count(x);++j){
             struct a733_xhci_device *d=&x->devices[j];
             for(unsigned i=0;i<a733_xhci_endpoint_count(d);++i)d->endpoints[i].caller=NULL;
@@ -1566,7 +1565,7 @@ int a733_xhci_reset_port(struct a733_xhci *x,uint64_t deadline)
     if(x&&x->require_ss)return owner(x)&&!x->failed&&!x->stop_phase&&x->connected&&x->speed==4&&settled(x,deadline)==1;
     if(!owner(x)||x->failed||x->stop_phase||x->phase!=P_ACTIVE||!x->connected||x->port_reset||(d->slot&&!d->detach)||
        settled(x,deadline)!=1)return 0;
-    uint64_t now=0;(void)SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now);
+    uint64_t now=0;(void)x->ops.now(x->context,&now);
     x->port_reset=1;x->reset_deadline=deadline;x->reset_started=now;return 1;
 }
 int a733_xhci_port_connected(const struct a733_xhci *x)

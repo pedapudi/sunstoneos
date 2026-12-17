@@ -20,7 +20,6 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
-#include "sunstone_stack_callbacks.h"
 #include "pvr_compute_job.h"
 #include "pvr_internal.h"
 #include "gpu_queue.h"

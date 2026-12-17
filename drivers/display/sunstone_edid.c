@@ -5,7 +5,6 @@
  * Copyright (c) 2010 Red Hat, Inc.
  * Required MIT notice is retained in docs/display-panel-MIT.txt.
  * No Linux runtime interfaces are used. */
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_display.h"
 #include "a733_range.h"
 #include <string.h>
@@ -43,7 +42,7 @@ static int add(struct edid_reader *out,struct sunstone_display_mode m)
 {
     if(!sunstone_display_mode_valid(&m))return 0;
     ++out->info->mode_count;
-    if(out->visit)SS_STACK_CALL(sunstone_display_mode.visit,out->visit)(out->context,&m);
+    if(out->visit)out->visit(out->context,&m);
     return 1;
 }
 static int dtd(const uint8_t *p,struct edid_reader *out,unsigned preferred)

@@ -23,7 +23,6 @@
 #include "device-owner.h"
 #include "owner-memory.h"
 #include "cpu-return.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_nvme.h"
 #include "sunstone_pcie.h"
 #include "pcie.h"
@@ -96,8 +95,7 @@ static int run(unsigned y,uint32_t command[16])
     for(unsigned i=0;i<16;++i)q->sq[q->tail*16u+i]=command[i];
     q->tail=(uint16_t)((q->tail+1u)%ENTRIES);
     doorbell(2u*y,q->tail);            /* the write's leading DSB orders the entry before the doorbell */
-    SS_STACK_TARGET(os_owner.ready,completed);
-    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,completed),q,os_owner_now_us()+(y?IO_US:ADMIN_US))){
+    if(!os_owner_wait(completed,q,os_owner_now_us()+(y?IO_US:ADMIN_US))){
         drive.hung=1;nvme_note(N_TIMEOUT,command[0]&0xffu);return 0;}
     /* The entry, then the data it completes. The drive writes both from the outer shareable domain, which an acquire fence
      * (DMB ISHLD) does not cover. */

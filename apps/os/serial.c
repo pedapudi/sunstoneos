@@ -24,7 +24,6 @@
 #include "os_obs_devices.h"
 #endif
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -250,7 +249,7 @@ static int parent_valid(struct port *p)
 }
 /* Poll a condition at short intervals on the precise timer, to a deadline. The conditions are controller bits that settle
  * within microseconds and raise no interrupt. */
-#define SETTLE(condition,p,deadline) os_owner_settle(SS_STACK_BIND(os_owner.ready,condition),(p),(deadline),20)
+#define SETTLE(condition,p,deadline) os_owner_settle(condition,(p),(deadline),20)
 static int configured(void *port)
 {
     struct port *const p=port;
@@ -371,9 +370,6 @@ static void open_port(struct port *p,unsigned n)
     if(!released)ABANDON(F_RESET,os_owner_rd(p->data->bgr));
     /* Controller configuration: divisor, line control and FIFOs, then the interrupt enables the driver sets at READY. */
     p->uart=(struct a733_uart){0};
-    SS_STACK_TABLE(a733_uart_ops.read32,uart_ops,read32);
-    SS_STACK_TABLE(a733_uart_ops.write32,uart_ops,write32);
-    SS_STACK_TABLE(a733_uart_ops.now_us,uart_ops,now_us);
     int s=a733_uart_begin(&p->uart,&uart_ops,p,&p->wire,counter_us()+CALL_US*5);
     if(s<0||s==A733_UART_FAULT)ABANDON(F_BEGIN,(uint32_t)s&0xff);
     stage=S_UART;
@@ -388,7 +384,7 @@ static void open_port(struct port *p,unsigned n)
     /* The interrupt: live first, then the line (which the teardown masks from here on). */
     a733_uart_stream_init(&p->stream,&p->uart,p->memory,p->format.rx_bytes,p->scratch,
         p->format.trace?(struct ss_serial_event *)(p->memory+p->format.rx_bytes):NULL,p->format.trace);
-    p->stream.early=SS_STACK_BIND(a733_uart_stream.early,early_wake);p->stream.early_context=p;p->yield=0;
+    p->stream.early=early_wake;p->stream.early_context=p;p->yield=0;
     atomic_store_explicit(&p->live,1,memory_order_release);
     stage=S_IRQ;
     if(!os_owner_gic_enable(&p->gic))ABANDON(F_GIC,0x100u);

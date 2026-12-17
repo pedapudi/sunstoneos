@@ -3,7 +3,6 @@
 #include "os.h"
 #include <errno.h>
 #include "sunstone_log.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #undef os_application_wait_ready
@@ -293,7 +292,7 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     os_wait_begin(&self);
     int result=0;
     const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
-    if(!kept&&!(ready&&SS_STACK_CALL(app_wait_ready,ready)(context))){
+    if(!kept&&!(ready&&ready(context))){
         result=is_main?sunstone_deadline_wait_until(until):
                        sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
     }
@@ -303,11 +302,11 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
 static int call_unless(void *context)
 {
     int (**unless)(void)=context;
-    return SS_STACK_CALL(app_wait_unless,*unless)();
+    return (*unless)();
 }
 static int application_wait_until_unless(uint64_t until,int (*unless)(void))
 {
-    return application_wait_event(until,unless?SS_STACK_BIND(app_wait_ready,call_unless):NULL,&unless,0);
+    return application_wait_event(until,unless?call_unless:NULL,&unless,0);
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
 
@@ -337,7 +336,7 @@ int ss_time_wait(uint64_t generation,uint64_t until_us)
 {
     while(!time_generation_changed(&generation)){
         if(sunstone_deadline_now_us()>=until_us)return 0;
-        if(application_wait_event(until_us,SS_STACK_BIND(app_wait_ready,time_generation_changed),&generation,1)==SUNSTONE_DEADLINE_ERROR)return 0;
+        if(application_wait_event(until_us,time_generation_changed,&generation,1)==SUNSTONE_DEADLINE_ERROR)return 0;
     }
     return 1;
 }
@@ -345,16 +344,12 @@ int ss_time_wait(uint64_t generation,uint64_t until_us)
  * second predicate check in application_wait_until_unless close the race. */
 static void application_wait_for(int (*done)(void),uint32_t failure)
 {
-    while(!SS_STACK_CALL(app_wait_done,done)()){
+    while(!done()){
         if(!board_live(NULL))ss_fail(failure);
         ss_progress();
         if(application_wait_until_unless(OS_NO_DEADLINE_US,done)==SUNSTONE_DEADLINE_ERROR)ss_fail(failure);
     }
 }
-#define application_wait_for(callback, failure) do { \
-    SS_STACK_TARGET(app_wait_unless, callback); \
-    application_wait_for(SS_STACK_BIND(app_wait_done, callback), failure); \
-} while (0)
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
 #include "owner-wakes.h"
 static int usb_empty_never(void){return 0;}
@@ -374,7 +369,7 @@ static _Noreturn void usb_empty_measure(void)
     while(a733_smp_counter()/24<end){
         if(os_application_live()<0)ss_fail(0x750);
         ss_progress();
-        if(application_wait_until_unless(end,SS_STACK_BIND(app_wait_unless,usb_empty_never))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x750);
+        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x750);
     }
     os_usb_empty_observe(after);
     if(os_usb_failure_state()&4u)usb_port_report();
@@ -400,7 +395,7 @@ static _Noreturn void usb_port_report(void)
         if(os_application_live()<0||a733_smp_counter()/24>=limit)
             ss_fail_value(0x792|(uint32_t)board.typec.provider.device_id<<16,os_usb_host_state());
         ss_progress();
-        if(application_wait_until_unless(limit,SS_STACK_BIND(app_wait_unless,usb_port_mounted))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x792);
+        if(application_wait_until_unless(limit,usb_port_mounted)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x792);
     }
     uint8_t report[256];const size_t bytes=os_usb_port_report(report,sizeof(report));
     if(!bytes)ss_fail(0x793);
@@ -415,7 +410,7 @@ static _Noreturn void usb_inventory(uint32_t observation_us)
     while(a733_smp_counter()/24<end){
         if(os_application_live()<0)ss_fail(0x795);
         ss_progress();
-        if(application_wait_until_unless(end,SS_STACK_BIND(app_wait_unless,usb_empty_never))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
+        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
     }
     os_usb_inventory_request();
     application_wait_for(os_usb_inventory_ready,0x795);
@@ -493,7 +488,7 @@ static void peer_entry(void *context)
         if(sunstone_deadline_task_wait_until(OS_NO_DEADLINE_US,SS_NOTIFY_DEADLINE)==SUNSTONE_DEADLINE_ERROR)
             ss_fail(0x758);
     }
-    SS_STACK_CALL(app_gpu_peer.main,peer->declaration->main)();
+    peer->declaration->main();
     /* Returning from the entry does not release a GPU-owned buffer. */
     if (!peer_queue || !peer->client) ss_fail(0x75a);
     while (atomic_load(&peer_queue->clients[peer->client].client_owed)) {
@@ -523,12 +518,12 @@ static void main_entry(void *unused)
     while(!(live=application_entry_ready())){
         /* A stop before entry suspends this task here like any other (application_quiesce_step). */
         ss_progress();
-        if(application_wait_until_unless(OS_NO_DEADLINE_US,SS_STACK_BIND(app_wait_unless,live_changed))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+        if(application_wait_until_unless(OS_NO_DEADLINE_US,live_changed)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }
     if(live<0)ss_fail(0x750);
     /* Opted-in constructors run with the same task and TLS as main. */
     for (void (*const *entry)(void) = __app_task_init_start; entry != __app_task_init_end; ++entry)
-        SS_STACK_CALL(app_task_init.call,*entry)();
+        (*entry)();
     atomic_store_explicit(&peer_ready, 1, memory_order_release);
     for (unsigned i = 0; i < gpu_peer_count; ++i)
         xTaskNotifyGiveIndexed(gpu_peers[i].task, SS_NOTIFY_DEADLINE);
@@ -693,8 +688,6 @@ int os_application_prepare(void)
             stacks[i + 1], &peer->task_state, (UBaseType_t)1 << peer->core);
         if (!peer->task) return 0;
     }
-    SS_STACK_TARGET(os_quiesce.step, application_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, application_quiesce_expired);
     if(!os_quiesce_register(&application_quiesce))return 0;
     /* The main task's tag at creation lets the kernel place it below the service tasks when its affinity includes a service
      * core (os_space_placed_priority). */
@@ -767,7 +760,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
             ss_fail_value(0x75f,npu_state);
         ss_progress();
         /* The client's report and the bootstrap's local stop wake the main task (os_application_wake_main). */
-        if(application_wait_until_unless(window_end,SS_STACK_BIND(app_wait_unless,npu_retired))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+        if(application_wait_until_unless(window_end,npu_retired)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }
 #ifdef SUNSTONE_SYSINFO
     os_obs_app_end();
@@ -852,7 +845,7 @@ int ss_host_recv(struct ss_host_request *request,uint32_t wait_us)
      * a USB event the OS reports, does not end the call. */
     for(uint64_t until=a733_smp_counter()/24+wait_us;state==HOST_EMPTY&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
         /* The offer wakes only a registered waiter: test the mailbox again once registered. */
-        if(application_wait_until_unless(until,SS_STACK_BIND(app_wait_unless,host_request_pending))==SUNSTONE_DEADLINE_ERROR)return -1;
+        if(application_wait_until_unless(until,host_request_pending)==SUNSTONE_DEADLINE_ERROR)return -1;
         state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
     }
     if(!board_live(NULL))return -1;

@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "a733_typec_native.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_platform_locks.h"
 #include "a733_counter_clock.h"
 #include "a733_clock_reference.h"
@@ -42,9 +41,9 @@ static int now(void *p,uint64_t *out)
 {
     struct a733_typec_native *n=p;
     if(!intact(n)||!a733_platform_lock_live(n->config.locks)||
-       SS_STACK_CALL(a733_platform_locks.now, n->config.locks->now)(n->config.locks->context,out)!=1)return 0;
+       n->config.locks->now(n->config.locks->context,out)!=1)return 0;
     uint64_t deadline=atomic_load_explicit(&n->stop_deadline,memory_order_acquire);
-    uint64_t shared=n->config.locks->deadline?SS_STACK_CALL(a733_platform_locks.deadline, n->config.locks->deadline)(n->config.locks->context):0;
+    uint64_t shared=n->config.locks->deadline?n->config.locks->deadline(n->config.locks->context):0;
     return (!deadline||*out<deadline)&&(!shared||*out<shared);
 }
 static int outside(void *p,const void *x,unsigned long bytes)
@@ -122,7 +121,7 @@ static void block_off(struct a733_typec_native *n,unsigned held)
     if(!n->opened||n->stop_phase>=8)return;
     uint64_t t;
     n->block=A733_FAULT_BLOCK_UNKNOWN;
-    if(!held&&(SS_STACK_CALL(a733_platform_locks.now, n->config.locks->now)(n->config.locks->context,&t)!=1||
+    if(!held&&(n->config.locks->now(n->config.locks->context,&t)!=1||
        a733_platform_lock_step(n->config.locks,A733_PLATFORM_REGISTER_LOCK,t+A733_FAULT_LOCK_US)!=1))return;
     uint32_t v=a733_mmio_read32_dsb_sy_both(BGR);
     /* A fault can land inside a transfer to the FUSB302. Reset in the middle of a byte, the controller leaves the device
@@ -131,7 +130,7 @@ static void block_off(struct a733_typec_native *n,unsigned held)
      * disabled and the bus cleared and ended with a STOP before the gate and reset, also past the stop's deadline (a
      * containment at the deadline is the case that needs it most): bounded on the raw counter by CONTAIN_CLEAR_US. */
     if((v&0x20002)==0x20002&&current(n)&&
-       SS_STACK_CALL(a733_platform_locks.now, n->config.locks->now)(n->config.locks->context,&t)==1&&
+       n->config.locks->now(n->config.locks->context,&t)==1&&
        ((a733_mmio_read32_dsb_sy_both(BASE+0x10)&255u)!=0xf8||(a733_mmio_read32_dsb_sy_both(BASE+0x20)&0x30)!=0x30)){
         ++n->fault_clears;a733_mmio_write32_dsb_sy_both(BASE+0xc,0);(void)bus_clear(n,t+CONTAIN_CLEAR_US);
         v=a733_mmio_read32_dsb_sy_both(BGR);
@@ -192,7 +191,7 @@ static int update(struct a733_typec_native *n,uintptr_t a,uint32_t mask,uint32_t
 static int clear_time(struct a733_typec_native *n,uint64_t until,uint64_t *t)
 {
     if(!until)return now(n,t);
-    return SS_STACK_CALL(a733_platform_locks.now, n->config.locks->now)(n->config.locks->context,t)==1&&*t<until;
+    return n->config.locks->now(n->config.locks->context,t)==1&&*t<until;
 }
 /* SCL at 100 kHz needs 4.7 us low and 4.0 us high (UM10204 table 10): each line level is held 10 us. */
 static int line(struct a733_typec_native *n,uint32_t level,uint64_t until)
@@ -399,14 +398,14 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
         .bank=banks[i],.pin=pins[i],
         .desired={i==0?1u:i==1?14u:w->i2c_function,0,0},.output_value=0,.irq_mode=i==1?3u:0u};
     n->bus_ops=(struct a733_twi_ops){
-        .now=SS_STACK_BIND(a733_twi_ops.now, now),
-        .authenticate=SS_STACK_BIND(a733_twi_ops.authenticate, bus_auth),
-        .enter=SS_STACK_BIND(a733_twi_ops.enter, bus_enter),
-        .leave=SS_STACK_BIND(a733_twi_ops.leave, bus_leave),
-        .retain=SS_STACK_BIND(a733_twi_ops.retain, bus_retain),
-        .read=SS_STACK_BIND(a733_twi_ops.read, bus_read),
-        .write=SS_STACK_BIND(a733_twi_ops.write, bus_write),
-        .current=SS_STACK_BIND(a733_twi_ops.current, bus_current),
+        .now=now,
+        .authenticate=bus_auth,
+        .enter=bus_enter,
+        .leave=bus_leave,
+        .retain=bus_retain,
+        .read=bus_read,
+        .write=bus_write,
+        .current=bus_current,
     };
     atomic_init(&n->gpio_ready,0);atomic_init(&n->command,0);atomic_init(&n->result,0);
     atomic_init(&n->output_state,0);atomic_init(&n->command_deadline,0);
@@ -414,14 +413,14 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
     atomic_init(&n->provider_stopped,0);atomic_init(&n->power_stopped,0);
     struct a733_typec_config cfg=c->electrical;
     cfg.ops=(struct a733_typec_ops){
-        .outside=SS_STACK_BIND(a733_typec_ops.outside, outside),
-        .now=SS_STACK_BIND(a733_typec_ops.now, now),
-        .servicing=SS_STACK_BIND(a733_typec_ops.servicing, current),
-        .prepare=SS_STACK_BIND(a733_typec_ops.prepare, prepare),
-        .live=SS_STACK_BIND(a733_typec_ops.live, live),
-        .vbus=SS_STACK_BIND(a733_typec_ops.vbus, vbus),
-        .irq=SS_STACK_BIND(a733_typec_ops.irq, irq),
-        .revoked=SS_STACK_BIND(a733_typec_ops.revoked, revoked),
+        .outside=outside,
+        .now=now,
+        .servicing=current,
+        .prepare=prepare,
+        .live=live,
+        .vbus=vbus,
+        .irq=irq,
+        .revoked=revoked,
     };cfg.context=n;cfg.bus=&n->bus;
     instance=n;return a733_typec_init(&n->provider,&cfg);
 }

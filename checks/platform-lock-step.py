@@ -7,15 +7,13 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['platform/a733/shared_locks.c', 'include/a733_platform_locks.h',
-                'drivers/pinctrl/a733_pins_native.c', 'platform/a733/native_usb.c', 'apps/os/cpu-return.c',
-                'include/sunstone_stack_callbacks.h']
+                'drivers/pinctrl/a733_pins_native.c', 'platform/a733/native_usb.c', 'apps/os/cpu-return.c']
 
 SHIM = r'''
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
-#include "sunstone_stack_callbacks.h"
 typedef unsigned TickType_t;
 typedef unsigned TaskHandle_t;
 enum a733_platform_lock { A733_PLATFORM_REGISTER_LOCK, A733_PLATFORM_I2C_LOCK,
@@ -136,7 +134,7 @@ def main():
     mutants = [source.replace('lock_enter(p,lock,deadline,1)', 'lock_enter(p,lock,deadline,0)'),
                source.replace('deadline=lock_deadline(p,deadline);', ''),
                source.replace('configASSERT(xSemaphoreGive(p->mutex[lock]) == pdTRUE);', ''),
-               source.replace('!SS_STACK_CALL(a733_pin_lock.now, n->locks.now)(n->locks.cookie,&now) || ', ''),
+               source.replace('!n->locks.now(n->locks.cookie,&now) || ', ''),
                source.replace('a733_platform_lock_enter(&n->locks,A733_PLATFORM_REGISTER_LOCK,deadline);',
                               'a733_platform_lock_step(&n->locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;')]
     for i, mutant in enumerate(mutants):

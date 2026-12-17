@@ -3,7 +3,6 @@
  * pvr_cccb.h and pvr_rogue_fwif.h. Copyright (c) 2023 Imagination Technologies Ltd.
  * See LICENSE.pvr for retained terms.
  */
-#include "sunstone_stack_callbacks.h"
 #include "pvr_cccb.h"
 #include "pvr_internal.h"
 #include <string.h>
@@ -96,7 +95,7 @@ static enum pvr_cccb_result fail(struct pvr_cccb *s, unsigned error)
 }
 static int clock_now(struct pvr_cccb *s, uint64_t *now)
 {
-    if (SS_STACK_CALL(pvr_cccb_ops.now, s->ops.now)(s->context,now)!=1) { fail(s,PVR_CCCB_IO); return 0; }
+    if (s->ops.now(s->context,now)!=1) { fail(s,PVR_CCCB_IO); return 0; }
     if (*now<s->last_now || *now<s->queue->last_now) {
         fail(s,PVR_CCCB_CLOCK); return 0;
     }
@@ -107,13 +106,13 @@ static int clock_now(struct pvr_cccb *s, uint64_t *now)
 static int read32(struct pvr_cccb *s, uint32_t off, uint32_t *value)
 {
     unsigned char b[4];
-    if (SS_STACK_CALL(pvr_cccb_ops.read, s->ops.read)(s->context,PVR_CCCB_CONTROL,off,b,4)!=1) return 0;
+    if (s->ops.read(s->context,PVR_CCCB_CONTROL,off,b,4)!=1) return 0;
     *value=get32(b); return 1;
 }
 static int refresh_read_cursor(struct pvr_cccb *s)
 {
     uint32_t mask, read;
-    if (SS_STACK_CALL(pvr_cccb_ops.barrier, s->ops.barrier)(s->context,PVR_CCB_ACQUIRE)!=1 ||
+    if (s->ops.barrier(s->context,PVR_CCB_ACQUIRE)!=1 ||
         !read32(s,12,&mask) || !read32(s,4,&read)) { fail(s,PVR_CCCB_IO); return 0; }
     if (mask!=s->size-1 || read>mask || (read&7) ||
         ((read-s->read)&mask)>((s->write-s->read)&mask)) {
@@ -148,7 +147,7 @@ static int write_step(struct pvr_cccb *s)
         if (remaining<cmd->bytes+2*PVR_CCCB_HEADER_BYTES) {
             put32(header,PVR_CCB_MAGIC|221u);
             put32(header+4,remaining-PVR_CCCB_HEADER_BYTES);
-            if (SS_STACK_CALL(pvr_cccb_ops.write, s->ops.write)(s->context,PVR_CCCB_COMMANDS,s->cursor,header,sizeof(header))!=1)
+            if (s->ops.write(s->context,PVR_CCCB_COMMANDS,s->cursor,header,sizeof(header))!=1)
                 return 0;
             s->cursor=0; return 1;
         }
@@ -160,7 +159,7 @@ static int write_step(struct pvr_cccb *s)
         if (bytes>PVR_CCCB_CHUNK_BYTES) bytes=PVR_CCCB_CHUNK_BYTES;
         data=(const unsigned char *)cmd->payload+s->payload_offset;
     }
-    if (SS_STACK_CALL(pvr_cccb_ops.write, s->ops.write)(s->context,PVR_CCCB_COMMANDS,s->cursor,data,bytes)!=1) return 0;
+    if (s->ops.write(s->context,PVR_CCCB_COMMANDS,s->cursor,data,bytes)!=1) return 0;
     s->cursor+=bytes;
     if (s->writing_payload) s->payload_offset+=bytes;
     else s->writing_payload=1;
@@ -198,7 +197,7 @@ static enum pvr_cccb_result stage_now(struct pvr_cccb *s,const struct pvr_cccb_c
     s->phase=PVR_CCCB_WRITE;
     while (s->phase==PVR_CCCB_WRITE)
         if (!write_step(s)) return fail(s,PVR_CCCB_IO);
-    if (staged_phase==PVR_CCCB_STAGED && SS_STACK_CALL(pvr_cccb_ops.barrier, s->ops.barrier)(s->context,PVR_CCB_RELEASE)!=1)
+    if (staged_phase==PVR_CCCB_STAGED && s->ops.barrier(s->context,PVR_CCB_RELEASE)!=1)
         return fail(s,PVR_CCCB_IO);
     put32(s->kick+12,s->cursor);
     s->phase=staged_phase;
@@ -239,7 +238,7 @@ enum pvr_cccb_result pvr_cccb_try_publish(struct pvr_cccb *s,uint64_t now,uint64
         return PVR_CCCB_INVALID;
     if (s->queue->phase!=PVR_CCB_ACTIVE || s->queue->epoch!=s->epoch)
         return fail(s,PVR_CCCB_QUEUE);
-    if (SS_STACK_CALL(pvr_cccb_ops.barrier, s->ops.barrier)(s->context,PVR_CCB_RELEASE)!=1) return fail(s,PVR_CCCB_IO);
+    if (s->ops.barrier(s->context,PVR_CCB_RELEASE)!=1) return fail(s,PVR_CCCB_IO);
     s->last_now=now;
     return publish_now(s,now,deadline);
 }
@@ -298,8 +297,8 @@ enum pvr_cccb_result pvr_cccb_poll(struct pvr_cccb *s)
     case PVR_CCCB_FORMAT: {
         unsigned char control[PVR_CCCB_CONTROL_BYTES]={0};
         put32(control+12,s->size-1);
-        if (SS_STACK_CALL(pvr_cccb_ops.write, s->ops.write)(s->context,PVR_CCCB_CONTROL,0,control,sizeof(control))!=1 ||
-            SS_STACK_CALL(pvr_cccb_ops.barrier, s->ops.barrier)(s->context,PVR_CCB_RELEASE)!=1) return fail(s,PVR_CCCB_IO);
+        if (s->ops.write(s->context,PVR_CCCB_CONTROL,0,control,sizeof(control))!=1 ||
+            s->ops.barrier(s->context,PVR_CCB_RELEASE)!=1) return fail(s,PVR_CCCB_IO);
         s->phase=PVR_CCCB_IDLE; break;
     }
     case PVR_CCCB_SPACE:
@@ -309,7 +308,7 @@ enum pvr_cccb_result pvr_cccb_poll(struct pvr_cccb *s)
         if (!write_step(s)) return fail(s,PVR_CCCB_IO);
         break;
     case PVR_CCCB_PUBLISH:
-        if (SS_STACK_CALL(pvr_cccb_ops.barrier, s->ops.barrier)(s->context,PVR_CCB_RELEASE)!=1) return fail(s,PVR_CCCB_IO);
+        if (s->ops.barrier(s->context,PVR_CCB_RELEASE)!=1) return fail(s,PVR_CCCB_IO);
         put32(s->kick+12,s->cursor);
         s->phase=s->paired ? PVR_CCCB_STAGED : PVR_CCCB_SUBMIT; break;
     case PVR_CCCB_SUBMIT: {

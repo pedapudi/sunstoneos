@@ -1,6 +1,5 @@
 #include "sunstone_accel_obs.h"
 #include "npu_runtime_queue.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_stack.h"
 #include "a733_mmio.h"
 #include "a733_npu_idle.h"
@@ -125,7 +124,7 @@ static int ungate_here(struct npu_runtime_queue *q)
     const uint64_t began = ticks(), resumed = q->power.counters.resumes;
     if (npu_idle_resume(&q->power) != 1 || q->power.phase != NPU_IDLE_ON) { power_failed(q); return 0; }
     if (q->power.counters.resumes != resumed) {
-        const int quiet = SS_STACK_CALL(npu_queue_power.quiet, q->power_config.quiet)(q->runtime->service.irq_cookie);
+        const int quiet = q->power_config.quiet(q->runtime->service.irq_cookie);
         if (quiet != 1) {
             npu_idle_retain(&q->power, NPU_IDLE_RESUME_IRQ, 0, (uint32_t)quiet, 1);
             power_failed(q); return 0;
@@ -265,7 +264,7 @@ static void irq_fault(struct npu_runtime_queue *q, BaseType_t *woken, unsigned s
     atomic_store_explicit(&q->queue.failed, 1, memory_order_release);
     atomic_store_explicit(&q->runtime->service.signals->runtime_failed, 1, memory_order_release);
     atomic_fetch_or_explicit(&q->runtime->service.signals->irq_pending, 2u, memory_order_release);
-    if (q->progress_from_isr) SS_STACK_CALL(npu_queue_events.progress_from_isr, q->progress_from_isr)(q->progress_cookie, woken);
+    if (q->progress_from_isr) q->progress_from_isr(q->progress_cookie, woken);
     q->woken = NULL;
     vTaskNotifyGiveFromISR(q->task, woken);
     if (q->power_task) vTaskNotifyGiveFromISR(q->power_task, woken);
@@ -294,7 +293,7 @@ static void irq(void *cookie, BaseType_t *woken)
         atomic_store_explicit(&q->runtime->service.signals->runtime_failed, 1, memory_order_release);
         atomic_fetch_or_explicit(&q->runtime->service.signals->irq_pending, 2u, memory_order_release);
     }
-    if (q->progress_from_isr) SS_STACK_CALL(npu_queue_events.progress_from_isr, q->progress_from_isr)(q->progress_cookie, woken);
+    if (q->progress_from_isr) q->progress_from_isr(q->progress_cookie, woken);
     /* Completion refreshes the idle time and wakes no task; the owner's alarm
      * observes it. The first completion after an ungate at a doorbell wakes the
      * owner once, so that it arms its idle alarm again. */
@@ -332,13 +331,13 @@ int npu_runtime_queue_claim(struct npu_runtime_queue *q, struct npu_runtime *rt)
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(q->frequency));
     if (!q->frequency || q->frequency > 1000000000) return 0;
     const struct npu_queue_ops ops = {
-        .validate = SS_STACK_BIND(npu_queue_ops.validate, validate),
-        .start = SS_STACK_BIND(npu_queue_ops.start, start),
-        .complete = SS_STACK_BIND(npu_queue_ops.complete, complete),
-        .notify_from_isr = SS_STACK_BIND(npu_queue_ops.notify_from_isr, notify),
+        .validate = validate,
+        .start = start,
+        .complete = complete,
+        .notify_from_isr = notify,
     };
     if (!npu_queue_init(&q->queue, &ops, q)) return 0;
-    q->direct = (struct npu_service_direct){SS_STACK_BIND(npu_service_direct.irq, irq), q};
+    q->direct = (struct npu_service_direct){irq, q};
     const uint64_t saved = npu_runtime_queue_lock();
     if (atomic_load_explicit(&rt->service.signals->irq_pending, memory_order_acquire)) {
         npu_runtime_queue_unlock(saved); return 0;
@@ -362,7 +361,7 @@ int npu_runtime_queue_claim(struct npu_runtime_queue *q, struct npu_runtime *rt)
         atomic_store_explicit(&rt->service.signals->runtime_failed, 1, memory_order_release);
         npu_runtime_queue_unlock(armed_saved); return -1;
     }
-    const int armed = SS_STACK_CALL(npu_irq_ops.rearm, rt->service.irq_ops.rearm)(rt->service.irq_cookie);
+    const int armed = rt->service.irq_ops.rearm(rt->service.irq_cookie);
     if (armed == 1) { q->claimed = 1; rt->service.irq_masked = 0; }
     else {
         if (armed < 0) npu_service_irq_mask_lost(rt->service.signals);
@@ -458,7 +457,7 @@ static void power_owner(void *argument)
             if (ready == 1 && q->power.counters.resumes != resumed) {
                 /* An interrupt pending after the ungate is attributed to the
                  * resume; an invalid binding is a fault of its own. */
-                const int after = SS_STACK_CALL(npu_queue_power.quiet, q->power_config.quiet)(q->runtime->service.irq_cookie);
+                const int after = q->power_config.quiet(q->runtime->service.irq_cookie);
                 q->power_resume_irq = after != 1;
                 if (after < 0) npu_idle_retain(&q->power, NPU_IDLE_RESUME_IRQ, 0, (uint32_t)after, 1);
             }
@@ -478,7 +477,7 @@ static void power_owner(void *argument)
             } else {
                 /* The first suspend write follows this decision in the same
                  * raw IRQ lock. No RTOS wrapper can unmask it. */
-                const int quiet = SS_STACK_CALL(npu_queue_power.quiet, q->power_config.quiet)(q->runtime->service.irq_cookie);
+                const int quiet = q->power_config.quiet(q->runtime->service.irq_cookie);
                 if (quiet == 1) {
                     (void)npu_idle_gate(&q->power);
                     if (!q->power.enabled) deadline = ticks_to_us(q, now) + delay_us;
@@ -522,16 +521,16 @@ int npu_runtime_queue_power_start(struct npu_runtime_queue *q,
         !power_health(q)) return 0;
     q->power_config = *config;
     const struct npu_idle_ops ops = {
-        .read = SS_STACK_BIND(npu_idle_ops.read, power_read),
-        .write = SS_STACK_BIND(npu_idle_ops.write, power_write),
-        .now = SS_STACK_BIND(npu_idle_ops.now, power_now),
-        .health = SS_STACK_BIND(npu_idle_ops.health, power_health),
+        .read = power_read,
+        .write = power_write,
+        .now = power_now,
+        .health = power_health,
     };
     if (npu_idle_init(&q->power, config->part, &ops, q, q->frequency, config->enabled, config->strict) != 1) return -1;
     const uint64_t saved = npu_runtime_queue_lock();
     const uint32_t full_idle = config->part->full_idle;
     if (!power_read(q, config->part->status, &q->last_idle) || (q->last_idle & full_idle) != full_idle ||
-        SS_STACK_CALL(npu_queue_power.quiet, config->quiet)(q->runtime->service.irq_cookie) != 1) {
+        config->quiet(q->runtime->service.irq_cookie) != 1) {
         npu_idle_retain(&q->power, NPU_IDLE_FULL_IDLE, config->part->status, q->last_idle, full_idle);
         power_failed(q); npu_runtime_queue_unlock(saved); return -1;
     }
@@ -577,7 +576,7 @@ int npu_runtime_queue_return(struct npu_runtime_queue *q)
     /* The provider may enter the RTOS critical section. In the single-core
      * SRE port that can clear DAIF on exit, so invoke it before our raw lock.
      * A late IRQ during masking is retained and caught by the locked recheck. */
-    int result = SS_STACK_CALL(npu_irq_ops.mask, s->irq_ops.mask)(s->irq_cookie);
+    int result = s->irq_ops.mask(s->irq_cookie);
     if (result < 0) npu_service_irq_mask_lost(s->signals);
     const uint64_t saved = npu_runtime_queue_lock();
     const uint64_t count = atomic_load_explicit(&q->queue.completed, memory_order_acquire);

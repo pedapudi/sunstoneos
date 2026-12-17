@@ -6,7 +6,6 @@
  * the bind function that attaches the callbacks to an NPU runtime. */
 #include "npu_construct.h"
 #include "a733_npu_irq.h"
-#include "sunstone_stack_callbacks.h"
 #include "npu_service.h"
 #include "gicv3_spi.h"
 #include "a733_mmio.h"
@@ -162,12 +161,6 @@ static int bind_ready(void)
 static const struct npu_service_irq_ops ops={mask,rearm,stop};
 static inline void stack_irq_bindings(void)
 {
-    SS_STACK_TABLE(npu_irq_ops.mask, ops, mask);
-    SS_STACK_TABLE(npu_irq_ops.rearm, ops, rearm);
-    SS_STACK_TABLE(npu_irq_ops.stop, ops, stop);
-    SS_STACK_TABLE(npu_irq_dispatch.call, ops, mask);
-    SS_STACK_TABLE(npu_irq_dispatch.call, ops, rearm);
-    SS_STACK_TABLE(npu_irq_dispatch.call, ops, stop);
 }
 #ifndef NPU_IRQ_EXTERNAL_BIND
 int npu_application_irq_bind(struct npu_service *service)
@@ -225,7 +218,7 @@ void NPU_IRQ_HANDLER(void)
      * directly notifies its waiting client. Errors mask this same source. */
     if(binding.service && binding.service->direct) {
         BaseType_t woken=pdFALSE;
-        SS_STACK_CALL(npu_service_direct.irq, binding.service->direct->irq)(binding.service->direct->context, &woken);
+        binding.service->direct->irq(binding.service->direct->context, &woken);
         if(atomic_load_explicit(&binding.service->signals->irq_pending,memory_order_acquire)) {
             if(!gicv3_spi_mask(&source))binding.fault=1;
             binding.masked=1;

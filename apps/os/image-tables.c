@@ -6,7 +6,6 @@
 #include "application.h"
 #include "irq_table.h"
 #include "a733_smp_placement.h"
-#include "sunstone_stack_callbacks.h"
 #include "board.h"
 
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
@@ -68,8 +67,6 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
     struct a733_rail_holder *rail_holders,unsigned rail_holder_count,
     struct a733_clock_holder *clock_holders,unsigned clock_holder_count)
 {
-    SS_STACK_ARRAY(os_applications.pins,os_applications,pins);
-    SS_STACK_ARRAY(os_applications.start,os_applications,start);
     size_t count=0;
     pck_clients[count++].id=A733_BOARD_USB2_PCK_CLIENT;
     pck_clients[count++].id=A733_BOARD_NPU_PCK_CLIENT;
@@ -85,7 +82,7 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
     register_media_pck(OS_PCK_VIDEO_ENCODE,&count);
 #endif
     return a733_native_usb_init_clients(&providers.shared,config,
-        SS_STACK_BIND(a733_native_usb.live,board_live),fail,NULL,
+        board_live,fail,NULL,
         rail_holders,rail_holder_count,clock_holders,clock_holder_count,pck_clients,count);
 }
 #ifdef SUNSTONE_APPLICATION_ENTRY

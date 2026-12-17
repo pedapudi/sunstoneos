@@ -3,7 +3,6 @@
 #include "application.h"
 #include "cpu-return.h"
 #include "quiesce.h"
-#include "sunstone_stack_callbacks.h"
 #include "board.h"
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
@@ -20,8 +19,6 @@ static struct os_quiesce usb_quiesce={
 /* Called before the board creates its host, Type-C and power tasks. */
 int os_usb_quiesce_start(void)
 {
-    SS_STACK_TARGET(os_quiesce.step, usb_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, usb_quiesce_expired);
     return os_quiesce_register(&usb_quiesce);
 }
 /* The stop's bound passed with the USB step still pending, whatever it waited on: the Type-C provider must still end its
@@ -714,20 +711,9 @@ void board_host_task(void *unused)
         .release=usb_release,.write=usb_write,.configure=usb_configure,
         .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel,
         .serial_depth=usb_serial_depth};
-    SS_STACK_TABLE(os_usb_service_ops.wake, service_ops, wake);
-    SS_STACK_TABLE(os_usb_service_ops.release, service_ops, release);
-    SS_STACK_TABLE(os_usb_service_ops.write, service_ops, write);
-    SS_STACK_TABLE(os_usb_service_ops.configure, service_ops, configure);
-    SS_STACK_TABLE(os_usb_service_ops.configured, service_ops, configured);
-    SS_STACK_TABLE(os_usb_service_ops.changed, service_ops, changed);
-    SS_STACK_TABLE(os_usb_service_ops.enter, service_ops, enter);
-    SS_STACK_TABLE(os_usb_service_ops.leave, service_ops, leave);
-    SS_STACK_TABLE(os_usb_service_ops.control, service_ops, control);
-    SS_STACK_TABLE(os_usb_service_ops.serial_depth, service_ops, serial_depth);
-    SS_STACK_TABLE(os_usb_service_ops.cancel, service_ops, cancel);
     os_usb_service_init(&service_ops,NULL);
     a733_usb2_transport_init(&board.host);
-    a733_usb2_set_input(&board.host,SS_STACK_BIND(sunstone_usb_hid.emit, usb_input),NULL);
+    a733_usb2_set_input(&board.host,usb_input,NULL);
     struct sunstone_usb_transport *transport=a733_usb2_transport(&board.host);
     if(os_usb_serial_native_start(transport)!=1)usb_fail();
 #ifdef SUNSTONE_BOARD_HOST_DEADLINE

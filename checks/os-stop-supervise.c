@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include "quiesce.h"
 #include "cpu-return.h"
-#define SS_STACK_TARGET(...) ((void)0)
 #define STOP_REPLY_US 1000u
 static uint64_t now_us=1000;
 static struct {atomic_uint fatal;} board;

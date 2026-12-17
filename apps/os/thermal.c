@@ -9,7 +9,6 @@
 #include "os_obs_devices.h"
 #endif
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -444,7 +443,7 @@ static int step(void)
         uint64_t t;
         if(thermal.driver.fault||(r!=A733_THERMAL_READY&&r!=A733_THERMAL_PENDING&&r!=A733_THERMAL_BUSY))return fault();
         if(r!=A733_THERMAL_READY)return 1;
-        if(!a733_counter_clock_now(&providers.shared.counter,&t)||!a733_thermal_policy_init(&thermal.policy,t,SS_STACK_BIND(a733_thermal_policy.notify, policy),&thermal)||
+        if(!a733_counter_clock_now(&providers.shared.counter,&t)||!a733_thermal_policy_init(&thermal.policy,t,policy,&thermal)||
            !a733_thermal_policy_cpu_limit(&thermal.policy,thermal.cpu_critical_millicelsius))
             return fault();
 #ifdef SUNSTONE_THERMAL_PERF_PASSIVE_MC
@@ -595,13 +594,13 @@ static int construct(void)
     if(thermal.config.apb1>>24==3)shared|=A733_CLOCK_PERI0;
     if(a733_clock_acquire(&providers.shared.clocks,A733_BOARD_THERMAL_OWNER,shared,exclusive,deadline(),&thermal.token)!=A733_CLOCK_OK)return 0;
     struct a733_thermal_ops ops={
-        .now_us=SS_STACK_BIND(a733_thermal_ops.now_us, now),
-        .authorize=SS_STACK_BIND(a733_thermal_ops.authorize, authorize),
-        .enter=SS_STACK_BIND(a733_thermal_ops.enter, enter),
-        .leave=SS_STACK_BIND(a733_thermal_ops.leave, leave),
-        .retain=SS_STACK_BIND(a733_thermal_ops.retain, retain),
-        .read=SS_STACK_BIND(a733_thermal_ops.read, read_register),
-        .write=SS_STACK_BIND(a733_thermal_ops.write, write_register),
+        .now_us=now,
+        .authorize=authorize,
+        .enter=enter,
+        .leave=leave,
+        .retain=retain,
+        .read=read_register,
+        .write=write_register,
     };
     return a733_thermal_init(&thermal.driver,&thermal.config,&ops,&thermal,&providers.shared.clocks,&thermal.token);
 }
@@ -623,8 +622,6 @@ int os_thermal_memory(void)
 }
 int os_thermal_start(void)
 {
-    SS_STACK_TARGET(os_quiesce.step, thermal_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_cpu_quiesce_register()||!os_quiesce_register(&thermal_quiesce))return 0;
     /* An image without an application has not taken the table yet. */
     if(!os_thermal_memory()||!construct())return 0;

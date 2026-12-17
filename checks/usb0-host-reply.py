@@ -12,8 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['apps/os/application.c', 'apps/os/application.h', 'apps/os/large.c', 'apps/os/usb0.c', 'apps/os/console.h',
                 'include/a733_mapping_check.h',
-                'apps/os/thermal.c', 'include/sunstone_app.h', 'include/sunstone_host.h',
-                'include/sunstone_stack_callbacks.h']
+                'apps/os/thermal.c', 'include/sunstone_app.h', 'include/sunstone_host.h']
 
 FIXTURE = r'''
 #include <assert.h>
@@ -24,7 +23,6 @@ FIXTURE = r'''
 #include <string.h>
 #include "sunstone_app.h"
 #include "sunstone_host.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_usb0_stop.h"
 #include "thermal-report.h"
 #include "perf.h"

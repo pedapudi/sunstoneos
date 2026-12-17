@@ -1,4 +1,3 @@
-#include <sunstone_stack_callbacks.h>
 #include "radio.h"
 #include "radio-bench.h"
 #include "sunstone_net_memory.h"
@@ -796,7 +795,7 @@ static void lan_submit(struct board_radio *r)
 void radio_bench_wait(struct board_radio *r,uint64_t blocked)
 {
     if(!r->timeline&&board_radio_timeline&&(r->timeline=board_radio_timeline())){
-        radio_timeline_start(r->timeline,SS_STACK_BIND(radio_timeline.now_us, sunstone_deadline_now_us));
+        radio_timeline_start(r->timeline,sunstone_deadline_now_us);
         load_follow(r,0); /* the load from here is the first phase's */
         r->station.transport.timeline=r->timeline;
     }

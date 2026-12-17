@@ -23,7 +23,6 @@
 #include "display-power.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_deadline.h"
 #include "sunstone_board.h"
 #include "sunstone_display_service.h"
@@ -281,9 +280,8 @@ static int read_edid(void)
     }
     struct sunstone_edid_info info={0};
     for(unsigned b=0;b<blocks;++b){
-        SS_STACK_TARGET(sunstone_display_mode.visit,visit);
         const int r=sunstone_display_edid_block(hd.edid+b*SUNSTONE_EDID_BLOCK_BYTES,b,&info,
-            SS_STACK_BIND(sunstone_display_mode.visit,visit),NULL);
+            visit,NULL);
         if(r!=SUNSTONE_EDID_OK){hd.mode_count=0;return note(F_EDID,0x100u*b+(uint32_t)-r);}
     }
     hd.info.edid_bytes=blocks*SUNSTONE_EDID_BLOCK_BYTES;
@@ -613,8 +611,7 @@ static int show_op(void *p)
     }
     /* The DE loads the queue at the end of the frame it scans, which is at most two field interrupts away; one frame
      * more is margin for the order of the DE's frame end and the TCON's field interrupt (a choice, sure it is enough). */
-    SS_STACK_TARGET(os_owner.ready,finished);
-    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,finished),NULL,started+3u*hd.frame_us))
+    if(!os_owner_wait(finished,NULL,started+3u*hd.frame_us))
         return note(F_FLIP,rd(DE+0x8144))-1;
     wr(DE+0x8144,(rd(DE+0x8144)&~0xdu)|DE_FINISH);
     hd.info.flip_us=(uint32_t)(os_owner_now_us()-started);++hd.info.flips;

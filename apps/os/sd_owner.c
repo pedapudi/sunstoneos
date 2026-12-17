@@ -9,7 +9,6 @@
  * buffer. Each request lives on its caller's stack, and the caller sleeps on a task notification until the owner
  * finishes it; the owner sleeps on one until a request arrives. Tasks that wait for the card to open wait on one
  * event-group bit. Controller completion and bounded register waits are served inside a request by apps/os/large_sd.c. */
-#include <sunstone_stack_callbacks.h>
 #include "FreeRTOS.h"
 #include "sunstone_task_capacity.h"
 #include "task.h"
@@ -178,8 +177,6 @@ int os_sd_closing(void)
 {return os_stop_requested()&&(!os_stop_resident||!os_stop_resident()||os_quiesce_requested(&storage_quiesce));}
 int os_sd_quiesce_register(void)
 {
-    SS_STACK_TARGET(os_quiesce.step, storage_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
     return os_quiesce_register(&storage_quiesce);
 }
 
@@ -190,7 +187,7 @@ static size_t fence_build(const struct a733_storage_fence_window *window, uint8_
 {
     uint8_t sector0[512];
     const struct os_sd_device *d = hw->device;
-    if (!hw->cid || SS_STACK_CALL(os_sd_hw.sync_read, d->sync.read)(d->sync.context, 0, 1, sector0) != 1) return 0;
+    if (!hw->cid || d->sync.read(d->sync.context, 0, 1, sector0) != 1) return 0;
     const size_t bytes = a733_storage_fence_build(sector0, hw->sectors, hw->cid, window, blob);
     if (!bytes && !os_sd_diag[0]) os_sd_diag[0] = 26;
     return bytes;
@@ -248,11 +245,11 @@ static void serve(struct request *r)
     }
     switch (r->kind) {
     case K_READ:
-        ok = SS_STACK_CALL(os_sd_hw.sync_read, d->sync.read)(d->sync.context, r->sector, r->count, r->buffer) == 1;
+        ok = d->sync.read(d->sync.context, r->sector, r->count, r->buffer) == 1;
         break;
     case K_CLASSIFIED_WRITE:
         if (retirement_write(r->phase, r->token))
-            ok = SS_STACK_CALL(os_sd_hw.write_piece, hw->write_piece)(r->sector, r->count, r->source);
+            ok = hw->write_piece(r->sector, r->count, r->source);
         retirement_written(ok);
         break;
     case K_WRITE_RANGE: {
@@ -264,7 +261,7 @@ static void serve(struct request *r)
         ok = 1;
         while (left && ok) {
             uint32_t n = fwr_write_piece_sectors(sector, left, d->buffer_sectors, unit_sectors);
-            ok = retirement_write(FWR_PHASE_DATA, r->token) && SS_STACK_CALL(os_sd_hw.write_piece, hw->write_piece)(sector, n, data);
+            ok = retirement_write(FWR_PHASE_DATA, r->token) && hw->write_piece(sector, n, data);
             retirement_written(ok);
             if (ok && left > n && os_quiesce_requested(&storage_quiesce)) ok = 0;
             sector += n; left -= n; data += (size_t)n * 512u;
@@ -277,7 +274,7 @@ static void serve(struct request *r)
         uint8_t blob[A733_STORAGE_FENCE_BYTES];
         size_t bytes = 0;
         ok = !writes_enabled && transaction.session != UINT32_MAX && (bytes = fence_build(NULL, blob)) != 0 &&
-            SS_STACK_CALL(os_sd_hw.fence, hw->fence)(blob, bytes);
+            hw->fence(blob, bytes);
         if(ok){writes_enabled=1;ok=retirement_enable();}
         break;
     }
@@ -289,7 +286,7 @@ static void serve(struct request *r)
         const struct a733_storage_fence_window window = {r->value, r->sector, r->count};
         size_t bytes = 0;
         ok = writes_enabled && (opening ? !boot_open : boot_open) && (bytes = fence_build(opening ? &window : NULL, blob)) != 0 &&
-            SS_STACK_CALL(os_sd_hw.fence_renew, hw->fence_renew)(blob, bytes);
+            hw->fence_renew(blob, bytes);
         if (ok) boot_open = (unsigned)opening;
         break;
     }
@@ -301,19 +298,19 @@ static void serve(struct request *r)
         ok = boot_open != 0;
         while (left && ok) {
             const uint32_t n = left < d->buffer_sectors ? left : d->buffer_sectors;
-            ok = SS_STACK_CALL(os_sd_hw.write_piece, hw->write_piece)(sector, n, data);
+            ok = hw->write_piece(sector, n, data);
             sector += n; left -= n; data += (size_t)n * 512u;
         }
         break;
     }
-    case K_UNIT: ok = SS_STACK_CALL(os_sd_hw.allocation_unit, hw->allocation_unit)(&r->value); break;
-    case K_REGION: ok = SS_STACK_CALL(os_sd_hw.set_write_region, hw->set_write_region)(r->buffer, r->bytes); break;
+    case K_UNIT: ok = hw->allocation_unit(&r->value); break;
+    case K_REGION: ok = hw->set_write_region(r->buffer, r->bytes); break;
     case K_RELEASE_REGION:
-        ok = !transaction.active && !transaction.failed && SS_STACK_CALL(os_sd_hw.release_write_region, hw->release_write_region)(r->buffer, r->bytes);
+        ok = !transaction.active && !transaction.failed && hw->release_write_region(r->buffer, r->bytes);
         break;
     case K_CLOSE:
         if(writes_enabled&&(atomic_load_explicit(&retirement,memory_order_acquire)&255u))break;
-        SS_STACK_CALL(os_sd_hw.close, hw->close)();ok=hw->closed&&SS_STACK_CALL(os_sd_hw.closed, hw->closed)();
+        hw->close();ok=hw->closed&&hw->closed();
         if(ok){atomic_store(&closed,1);atomic_store_explicit(&storage_state,SD_CLOSED,memory_order_release);}
         else atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
         break;
@@ -350,8 +347,8 @@ static int owner_quiesce_step(void)
             diag_word(),SUNSTONE_CRUMB_HERE());
         return 1;
     }
-    SS_STACK_CALL(os_sd_hw.close, hw->close)();
-    if(!hw->closed||!SS_STACK_CALL(os_sd_hw.closed, hw->closed)()){
+    hw->close();
+    if(!hw->closed||!hw->closed()){
         atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
         (void)os_quiesce_fault(&storage_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x904,
             diag_word(),SUNSTONE_CRUMB_HERE());
@@ -451,7 +448,7 @@ static void main_wait(uint64_t limit, int (*done)(void), const _Atomic uint64_t 
             limit = atomic_load_explicit(write_until_us, memory_order_acquire);
         if (sunstone_deadline_now_us() >= limit) return;
         board_service_progress(OS_TASK_APPLICATION);
-        if (os_application_wait_unless(limit, SS_STACK_BIND(app_wait_unless, done)) == SUNSTONE_DEADLINE_ERROR) return;
+        if (os_application_wait_unless(limit, done) == SUNSTONE_DEADLINE_ERROR) return;
     }
 }
 /* How long the main task may wait for request r before its first expected progress (apps/os/sd_hw.h derives each term). */
@@ -637,15 +634,14 @@ static int write_region(uint8_t *base, size_t bytes)
 static int writer_device(struct fwr_device *d)
 {
     if (!hw || atomic_load(&ready) != 1) return 0;
-    SS_STACK_TARGET(fwr_device.yield, 0);
     *d = (struct fwr_device){
-        .context = NULL, .read = SS_STACK_BIND(fwr_device.read, writer_read),
-        .write = SS_STACK_BIND(fwr_device.write, writer_write), .yield = NULL,
-        .write_start = SS_STACK_BIND(fwr_device.write_start, writer_write_start),
-        .write_status = SS_STACK_BIND(fwr_device.write_status, writer_write_status), .sectors = hw->sectors,
+        .context = NULL, .read = writer_read,
+        .write = writer_write, .yield = NULL,
+        .write_start = writer_write_start,
+        .write_status = writer_write_status, .sectors = hw->sectors,
         .au_sectors = unit_sectors, .max_write_sectors = hw->device->buffer_sectors,
-        .transaction = SS_STACK_BIND(fwr_device.transaction, writer_transaction),
-        .write_classified = SS_STACK_BIND(fwr_device.write_classified, writer_classified),
+        .transaction = writer_transaction,
+        .write_classified = writer_classified,
     };
     return 1;
 }
@@ -744,10 +740,10 @@ int ss_storage_owner_stats(struct ss_storage_owner_stats *out)
 {
     if (!out || atomic_load_explicit(&ready,memory_order_acquire)!=1) return 0;
     uint64_t now = sunstone_deadline_now_us();
-    uint64_t slept = atomic_load(&idle_us) + SS_STACK_CALL(os_sd_hw.owner_sleep_us, hw->owner_sleep_us)();
-    *out = (struct ss_storage_owner_stats){now - first_us, slept, atomic_load(&wake_count) + SS_STACK_CALL(os_sd_hw.owner_wakes, hw->owner_wakes)(),
+    uint64_t slept = atomic_load(&idle_us) + hw->owner_sleep_us();
+    *out = (struct ss_storage_owner_stats){now - first_us, slept, atomic_load(&wake_count) + hw->owner_wakes(),
                                                      0, atomic_load(&owner_core_mask), atomic_load(&caller_core_mask)};
-    SS_STACK_CALL(os_sd_hw.irq_counts, hw->irq_counts)(out->irq_entries, &out->irq_stray, &out->irq_recheck);
+    hw->irq_counts(out->irq_entries, &out->irq_stray, &out->irq_recheck);
     for (unsigned c = 0; c < 8; ++c) if (out->irq_entries[c]) out->irq_cores |= 1u << c;
     return 1;
 }

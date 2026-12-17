@@ -29,7 +29,6 @@
 #include "device-owner.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_deadline.h"
 #include "sunstone_pcie.h"
 #include "pcie.h"

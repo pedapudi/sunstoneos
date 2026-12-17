@@ -654,7 +654,7 @@ static void queue_completion(void *argument)
     BaseType_t woken = pdFALSE;
     taskENTER_CRITICAL();
     npu_queue_irq(&q->queue);
-    SS_STACK_CALL(npu_queue_events.progress_from_isr, q->progress_from_isr)(q->progress_cookie, &woken);
+    q->progress_from_isr(q->progress_cookie, &woken);
     taskEXIT_CRITICAL();
     vTaskSuspend(NULL);
 }

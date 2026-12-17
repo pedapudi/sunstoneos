@@ -1,7 +1,6 @@
 /* Card configuration for the radio owner. The storage service reads the directory once at startup.
  * A scan result selects a record only after the radio has checked the access point's security. */
 #include "wifi-card.h"
-#include "sunstone_stack_callbacks.h"
 #include "sunstone_net_memory.h"
 #include "FreeRTOS.h"
 #include "task.h"

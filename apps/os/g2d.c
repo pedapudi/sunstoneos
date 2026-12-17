@@ -21,7 +21,6 @@ static struct os_obs_device observed;
 static struct ss_obs_writer observed_clock;
 #endif
 #include "os.h"
-#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
@@ -545,8 +544,7 @@ static int arm(unsigned kind)
 static int finished(void *unused){(void)unused;return atomic_load_explicit(&g2d.irq_seen,memory_order_acquire)||stopping();}
 static int await_finish(struct ss_g2d_done *d,unsigned status_off)
 {
-    SS_STACK_TARGET(os_owner.ready,finished);
-    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,finished),NULL,g2d.limit);
+    (void)os_owner_wait(finished,NULL,g2d.limit);
     if(!atomic_load_explicit(&g2d.irq_seen,memory_order_acquire)&&!disarm()){
         const uint32_t status=g2d_rd(status_off);
         d->stray_finishes=atomic_load(&g2d.stray_finishes);d->stray_word=g2d.stray_word;

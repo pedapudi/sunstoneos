@@ -1,6 +1,5 @@
 #include "a733_usb_platform.h"
 #include "a733_clock_reference.h"
-#include "sunstone_stack_callbacks.h"
 #include <stddef.h>
 #define BIT(n) (UINT32_C(1)<<(n))
 #define CCU UINT32_C(0x02002000)
@@ -61,7 +60,7 @@ static void record(struct a733_usb_platform *p,unsigned kind,uintptr_t address,
 }
 static int timely(struct a733_usb_platform *p)
 {
-    uint64_t now=0;int result=SS_STACK_CALL(a733_usb_platform_ops.now_us, p->ops.now_us)(p->cookie,&now);p->last_sample_us=now;
+    uint64_t now=0;int result=p->ops.now_us(p->cookie,&now);p->last_sample_us=now;
     if (result!=1 || now<p->last_now || now>=p->config.deadline_us) {
         record(p,A733_USB_FAILURE_TIME,p->last_address,0,0,p->last_observed,
             p->last_observed_valid,result);return 0;
@@ -72,7 +71,7 @@ static int rd(struct a733_usb_platform *p,uintptr_t a,uint32_t *v)
 {
     p->last_address=a;p->last_observed_valid=0;
     if(!timely(p))return 0;
-    int result=SS_STACK_CALL(a733_usb_platform_ops.read, p->ops.read)(p->cookie,a,v);p->last_callback_result=result;
+    int result=p->ops.read(p->cookie,a,v);p->last_callback_result=result;
     if(result==A733_USB_PLATFORM_IO_BUSY){p->io_busy=1;return 0;}
     if(result!=1){record(p,A733_USB_FAILURE_READ,a,0,0,0,0,result);return 0;}
     p->last_observed=*v;p->last_observed_valid=1;return timely(p);
@@ -88,7 +87,7 @@ static int store(struct a733_usb_platform *p,uintptr_t a,uint32_t mask,uint32_t 
 {
     if(!timely(p))return 0;
     p->wrote=1;++p->writes_attempted;
-    int result=SS_STACK_CALL(a733_usb_platform_ops.write, p->ops.write)(p->cookie,a,next);p->last_callback_result=result;
+    int result=p->ops.write(p->cookie,a,next);p->last_callback_result=result;
     if(result==A733_USB_PLATFORM_IO_BUSY){p->io_busy=1;return 0;}
     if(result!=1){record(p,A733_USB_FAILURE_WRITE,a,mask,next,old,1,result);return 0;}
     ++p->poll_writes;++p->writes_completed;++p->step;
@@ -193,12 +192,12 @@ static void block_off(struct a733_usb_platform *p)
     if(!p->opened)return;
     uint64_t now;unsigned held=p->held,i=0;
     p->block=A733_FAULT_BLOCK_UNKNOWN;
-    if(!held&&(SS_STACK_CALL(a733_usb_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)!=1||
-       SS_STACK_CALL(a733_usb_platform_ops.enter, p->ops.enter)(p->cookie,now+A733_FAULT_LOCK_US)!=1))return;
-    for(uint32_t v;i<3&&SS_STACK_CALL(a733_usb_platform_ops.read, p->ops.read)(p->cookie,at[i],&v)==1&&
-        (!(v&own[i])||SS_STACK_CALL(a733_usb_platform_ops.write, p->ops.write)(p->cookie,at[i],v&~own[i])==1);++i){}
+    if(!held&&(p->ops.now_us(p->cookie,&now)!=1||
+       p->ops.enter(p->cookie,now+A733_FAULT_LOCK_US)!=1))return;
+    for(uint32_t v;i<3&&p->ops.read(p->cookie,at[i],&v)==1&&
+        (!(v&own[i])||p->ops.write(p->cookie,at[i],v&~own[i])==1);++i){}
     if(i==3)p->block=A733_FAULT_BLOCK_OFF;
-    if(!held)SS_STACK_CALL(a733_usb_platform_ops.leave, p->ops.leave)(p->cookie);
+    if(!held)p->ops.leave(p->cookie);
 }
 static enum a733_usb_platform_result failed(struct a733_usb_platform *p)
 {
@@ -206,7 +205,7 @@ static enum a733_usb_platform_result failed(struct a733_usb_platform *p)
     if(!p->failure.kind)record(p,A733_USB_FAILURE_STAGE,p->last_address,0,0,
         p->last_observed,p->last_observed_valid,p->last_callback_result);
     p->fault=1;
-    if (p->held) {SS_STACK_CALL(a733_usb_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
+    if (p->held) {p->ops.retain(p->cookie);p->held=0;}
     if (p->token.id && a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY)
         return finish(p,A733_USB_PLATFORM_BUSY);
     p->stage=FAULTED;return finish(p,A733_USB_PLATFORM_RETAINED);
@@ -239,7 +238,7 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
     if (cr==A733_CLOCK_BUSY) return finish(p,A733_USB_PLATFORM_BUSY);
     if(cr!=A733_CLOCK_OK){record(p,A733_USB_FAILURE_CLOCK_TOKEN,0,0,0,0,0,cr);return failed(p);}
     if (p->stage==AUTHORIZE) {
-        int r=SS_STACK_CALL(a733_usb_platform_ops.authorize, p->ops.authorize)(p->cookie,&p->config,&p->token);
+        int r=p->ops.authorize(p->cookie,&p->config,&p->token);
         if(r!=0&&r!=1){record(p,A733_USB_FAILURE_AUTHORITY,0,0,0,0,0,r);return failed(p);}
         if(!timely(p))return failed(p);
         if (r) p->stage=BLOCK_RESET;
@@ -259,7 +258,7 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
         if (p->last_now<p->wait_until) return finish(p,A733_USB_PLATFORM_PENDING);
         p->stage=p->stage==WAIT_BLOCK_RESET?BASELINE:p->stage+1;return finish(p,A733_USB_PLATFORM_PENDING);
     }
-    int entered=SS_STACK_CALL(a733_usb_platform_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us);
+    int entered=p->ops.enter(p->cookie,p->config.deadline_us);
     if (entered!=0) p->held=1;
     if (entered!=1) {
         if(entered!=0){record(p,A733_USB_FAILURE_LOCK,0,0,0,0,0,entered);return failed(p);}
@@ -305,12 +304,12 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
      * so the run again reads back the write this pass made and repeats none of the stage's writes (p->step counts
      * them); no stage both sets and clears a bit, so their order holds. */
     if(!ok&&!p->failure.kind){
-        SS_STACK_CALL(a733_usb_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;
+        p->ops.leave(p->cookie);p->held=0;
         if(!timely(p))return failed(p);
         return finish(p,p->io_busy?A733_USB_PLATFORM_BUSY:A733_USB_PLATFORM_PENDING);
     }
     if (!ok || !timely(p)) return failed(p);
-    SS_STACK_CALL(a733_usb_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;
+    p->ops.leave(p->cookie);p->held=0;
     if (!timely(p)) return failed(p);
     p->stage=next;p->step=0;
     return finish(p,A733_USB_PLATFORM_PENDING);

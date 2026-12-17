@@ -2,7 +2,6 @@
 /* High and low performance modes: the per-bin table, the DSU rule, the
  * planner and the switch engine (docs/designs/performance-modes.md). */
 #include "a733_perf_mode.h"
-#include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
 #include "a733_cpu_clock.h"
 #include <stddef.h>
@@ -166,7 +165,7 @@ int a733_perf_plan(const struct a733_perf_entry *e,unsigned change,const struct 
 }
 
 enum { IDLE, APPLY, RELEASE, READ };
-static int now(struct a733_perf *p,uint64_t *t){return SS_STACK_CALL(a733_perf_ops.now, p->ops.now)(p->cookie,t)==1;}
+static int now(struct a733_perf *p,uint64_t *t){return p->ops.now(p->cookie,t)==1;}
 int a733_perf_init(struct a733_perf *p,uint32_t sid_word,unsigned owned,const struct a733_perf_ops *ops,void *cookie)
 {
     if(!p || !ops || !ops->now || !ops->admit || !ops->act || (owned&~A733_PERF_SELECTABLE))return 0;
@@ -217,7 +216,7 @@ enum a733_perf_reason a733_perf_request(struct a733_perf *p,enum a733_perf_comma
         if(to[b].mhz==r->read[b].mhz && (b<=A733_PERF_DSU || to[b].mv==r->read[b].mv))change&=~A733_PERF_BIT(b);
     const int n=a733_perf_plan(p->entry,change,r->read,to,p->plan);
     if(n<0)return refuse(p,A733_PERF_RULE);
-    const enum a733_perf_reason admitted=SS_STACK_CALL(a733_perf_ops.admit, p->ops.admit)(p->cookie,change);
+    const enum a733_perf_reason admitted=p->ops.admit(p->cookie,change);
     if(admitted!=A733_PERF_OK)return refuse(p,admitted);
     for(unsigned b=0;b<A733_PERF_BLOCKS;++b)r->target[b]=to[b];
     p->count=(unsigned)n;p->phase=APPLY;
@@ -267,7 +266,7 @@ enum a733_perf_result a733_perf_step(struct a733_perf *p)
                 }
                 if(s->action==A733_PERF_HOLD)p->held|=A733_PERF_BIT(s->block);
             }
-            enum a733_perf_status st=SS_STACK_CALL(a733_perf_ops.act, p->ops.act)(p->cookie,(enum a733_perf_action)s->action,
+            enum a733_perf_status st=p->ops.act(p->cookie,(enum a733_perf_action)s->action,
                 (enum a733_perf_block)s->block,s->value,p->deadline,p->start,0);
             p->start=0;
             if(st==A733_PERF_PENDING) {
@@ -301,7 +300,7 @@ enum a733_perf_result a733_perf_step(struct a733_perf *p)
                 if(t>UINT64_MAX-A733_PERF_ACCEL_US){retained(p,p->block,t);break;}
                 p->deadline=t+A733_PERF_ACCEL_US;
             }
-            enum a733_perf_status st=SS_STACK_CALL(a733_perf_ops.act, p->ops.act)(p->cookie,A733_PERF_RELEASE,
+            enum a733_perf_status st=p->ops.act(p->cookie,A733_PERF_RELEASE,
                 (enum a733_perf_block)p->block,0,p->deadline,p->start,0);
             p->start=0;
             if(st==A733_PERF_PENDING && t<p->deadline)return r->result;
@@ -320,7 +319,7 @@ enum a733_perf_result a733_perf_step(struct a733_perf *p)
             p->deadline=t+A733_PERF_READ_US;
         }
         struct a733_perf_point point={0,0};
-        enum a733_perf_status st=SS_STACK_CALL(a733_perf_ops.act, p->ops.act)(p->cookie,A733_PERF_READ,(enum a733_perf_block)p->block,0,p->deadline,p->start,&point);
+        enum a733_perf_status st=p->ops.act(p->cookie,A733_PERF_READ,(enum a733_perf_block)p->block,0,p->deadline,p->start,&point);
         p->start=0;
         if(st==A733_PERF_FAILED || (st==A733_PERF_PENDING && t>=p->deadline)) {
             retained(p,p->block,t);break;

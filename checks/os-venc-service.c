@@ -31,7 +31,6 @@
 #include "a733_video_encode_platform.h"
 #include "device-owner.h"
 #include "os-services.h"
-#include "sunstone_stack_callbacks.h"
 #include <stddef.h>
 #include "dma_address_width.h"
 #include "aarch64_device_memory.h"
