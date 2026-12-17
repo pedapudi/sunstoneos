@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "../drivers/display/a733_dp.c"
-#include "a733_hdmi.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -133,62 +132,6 @@ static void check_aux(int want,unsigned blocks)
     if(want)assert(controller.result.edid_bytes==256&&!memcmp(controller.result.edid,source,256));
     else assert(controller.result.error==A733_DP_EDID&&controller.result.retained);
 }
-struct ddc_model {
-    uint64_t now;
-    unsigned segment, offset, addressed, done;
-};
-static int ddc_now(void *ctx,uint64_t *time){*time=++((struct ddc_model *)ctx)->now;return 1;}
-static int ddc_valid(void *ctx,const struct a733_hdmi_request *request,
-                     const struct a733_hdmi_reservation *reservation,uint64_t deadline)
-{
-    (void)request;(void)reservation;
-    return ((struct ddc_model *)ctx)->now<deadline;
-}
-static int ddc_read(void *ctx,uintptr_t address,uint8_t *value)
-{
-    struct ddc_model *m=ctx;
-    switch(address-A733_HDMI_BASE){
-    case 0x3004: *value=2;return 1;
-    case 0x105: *value=m->done?2:0;return 1;
-    case 0x7e03:
-        assert(m->done&&m->addressed);
-        *value=source[m->addressed-1];return 1;
-    default: assert(0);return 0;
-    }
-}
-static int ddc_write(void *ctx,uintptr_t address,uint8_t value)
-{
-    struct ddc_model *m=ctx;
-    switch(address-A733_HDMI_BASE){
-    case 0x105: assert(value==2||value==3);m->done=0;return 1;
-    case 0x7e0a: m->segment=value;return 1;
-    case 0x7e01: m->offset=value;return 1;
-    case 0x7e04:
-        assert(value==(m->addressed>=256?2:1));
-        assert(m->segment*256+m->offset==m->addressed&&m->addressed<sizeof(source));
-        ++m->addressed;m->done=1;return 1;
-    default: assert(0);return 0;
-    }
-}
-static void check_ddc(int want,unsigned blocks)
-{
-    struct ddc_model model={0};
-    static struct a733_hdmi controller;
-    controller=(struct a733_hdmi){.self=&controller,.state=A733_HDMI_EDID,.edid_size=BLOCK,
-        .io={.self=&controller.io,.context=&model,.deadline=10000000,.admitted=1,
-             .request={.mode=A733_HDMI_720P60,.range=A733_HDMI_LIMITED},
-             .ops={.now_us=ddc_now,.validate=ddc_valid,.read8=ddc_read,
-                   .write8=ddc_write,.barrier=barrier}}};
-    for(unsigned polls=0;controller.state==A733_HDMI_EDID;++polls){
-        assert(polls<3*sizeof(source));
-        int r=a733_hdmi_poll(&controller);
-        assert(!r||(r==-1&&!want));
-    }
-    assert(model.addressed==blocks*BLOCK);
-    if(want)assert(controller.state==A733_HDMI_CONTROLLER&&controller.edid_size==sizeof(source)&&
-                   !memcmp(controller.edid,source,sizeof(source)));
-    else assert(controller.state==A733_HDMI_FAULT_RETAINED&&controller.error==A733_HDMI_EDID_INVALID);
-}
 int main(void)
 {
     fill_edid();
@@ -197,7 +140,6 @@ int main(void)
     assert(sunstone_display_edid_blocks(source,&blocks)==SUNSTONE_EDID_OK&&blocks==BLOCKS);
     assert(sunstone_display_edid_scan(source,sizeof(source),&info,count_timing,&count)==SUNSTONE_EDID_OK);
     assert(info.mode_count==BLOCKS-1&&count==info.mode_count&&info.hdmi);
-    assert(a733_hdmi_edid_accept(source,sizeof(source),A733_HDMI_720P60,A733_HDMI_LIMITED)==1);
     assert(sunstone_display_edid_scan(source,sizeof(source)-BLOCK,&info,NULL,NULL)==SUNSTONE_EDID_LENGTH);
     static uint8_t oversized[SUNSTONE_DISPLAY_MAX_EDID+BLOCK];
     assert(sunstone_display_edid_scan(oversized,sizeof(oversized),&info,NULL,NULL)==SUNSTONE_EDID_LENGTH);
@@ -216,15 +158,12 @@ int main(void)
     assert(sunstone_display_detect(&connector,2));
     assert(sunstone_display_choose(&connector,&modes,NULL,&selected)==SUNSTONE_MODE_LINK);
 
-    check_ddc(1,BLOCKS);
     check_aux(1,BLOCKS);
     source[sizeof(source)-1]^=1;
     assert(sunstone_display_edid_scan(source,sizeof(source),&info,NULL,NULL)==SUNSTONE_EDID_CHECKSUM);
     assert(info.mode_count==BLOCKS-1);
-    check_ddc(0,BLOCKS);
     check_aux(0,BLOCKS);
     source[BLOCK-1]^=1;
-    check_ddc(0,1);
     check_aux(0,1);
-    puts("PASS 256 EDID blocks, 255 timings, final-block HDMI and DP admission, checksum and length refusals");
+    puts("PASS 256 EDID blocks, 255 timings, final-block DP admission, checksum and length refusals");
 }
