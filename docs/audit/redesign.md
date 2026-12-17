@@ -312,10 +312,10 @@ Findings: `supervisor-apps-2`, `x-concurrency-5`, `x-concurrency-6`.
 An application receives a device interrupt only by patching two files. Its
 `boot.patch` writes the GIC distributor registers for its interrupt (group,
 trigger, priority, route) as raw stores in the EL3 boot code of
-[platform/a733-smp-cached/boot.c](../../platform/a733-smp-cached/boot.c). Its
+`platform/a733-smp-cached/boot.c`. Its
 `platform.patch` inserts `if(interrupt==N){handler();return;}` into
 `vApplicationIRQHandler` in
-[platform/a733-smp-cached/platform.c](../../platform/a733-smp-cached/platform.c).
+`platform/a733-smp-cached/platform.c`.
 There are 27 boot patches and 13 platform patches of this kind.
 
 Because behaviour depends on where each line lands, the copies differ:
@@ -415,7 +415,7 @@ two incompatible meanings:
   (apps/os/session.c lines 20-27).
 - In images with the 768 MiB extended device memory, the same words are the
   layout identifier, reservation identity and WB/NC bounds
-  ([platform/a733/device_memory_layout.c](../../platform/a733/device_memory_layout.c)
+  (`platform/a733/device_memory_layout.c`
   line 66).
 
 An application that needs both forks the EL3 boot. At least seven
@@ -504,7 +504,7 @@ disagree (`cpu-startup-4`):
 | --- | --- | --- | --- | --- | --- |
 | [platform/a733/monitor.S](../../platform/a733/monitor.S) and [monitor.c](../../platform/a733/monitor.c) | `0x505` (RES1 bits 4-5 clear) | not written | `0` | none | yes |
 | apps/storage-read-single-core/monitor.c and start.S | `0x505` | not written | `0` | yes | yes |
-| [platform/a733/cpu_continue.S](../../platform/a733/cpu_continue.S), [platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S) | `0x535` (TF-A) | `MTPME`, `0` | RES1 | yes | no |
+| [platform/a733/cpu_continue.S](../../platform/a733/cpu_continue.S), `platform/a733-smp-cached/continue.S` | `0x535` (TF-A) | `MTPME`, `0` | RES1 | yes | no |
 
 The Arm architecture leaves the `MDCR` trap fields UNKNOWN after a warm
 reset, which is why TF-A writes them. Leaving them unwritten is a robustness
@@ -1146,7 +1146,7 @@ a few correct a design choice inside the subsystem.
   the recognition path today, so this is low priority.
 - **Layout per `#ifdef` family** (`npu-5`, medium). Buffer sizes, device
   addresses, CPU offsets and roles are written by hand in
-  [platform/a733/npu_reserved.c](../../platform/a733/npu_reserved.c),
+  `platform/a733/npu_reserved.c`,
   [drivers/npu/npu_convolution.c](../../drivers/npu/npu_convolution.c) and two
   headers for each model family. Proposal now: define each family's buffer
   table once and derive `A733_NPU_RESERVED_BYTES` from it with a

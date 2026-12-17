@@ -1,14 +1,26 @@
-# Cached eight-core FreeRTOS diagnostic
+# Cached eight-core start of the A733
 
-The separate cached image boots all eight A733 CPUs into a shared FreeRTOS
-scheduler. It applies the supported CPU revision workarounds, installs matching
-cached RAM mappings at EL3 and nonsecure EL1, and exercises affinity, inter-core
-interrupts, timer ticks and floating-point context preservation. Physical
-coherence, reset recovery and board operation are not qualified.
+Every SunstoneOS image starts the same way: core 0 enters at EL3, admits the
+boot contract, builds the translation tables, starts the other seven cores,
+and all eight enter nonsecure EL1 with translation and caches on before one
+FreeRTOS scheduler runs on them. This document describes that start from the
+admission to the scheduler.
 
-The image is implemented in `platform/a733-smp-cached/`. The existing host launcher
-admits only the uncached diagnostic. Cached-image execution requires a separate
-launcher review and independent watchdog/FEL recovery qualification.
+The start code is in two directories:
+
+| File | What it holds |
+| --- | --- |
+| [apps/os/boot.c](../apps/os/boot.c) | EL3 on core 0: contract copy, watchdog readback, interrupt distributor, secondary power-on, stop and reset |
+| [apps/os/admission.c](../apps/os/admission.c) | The contract's terms and the boot record the OS reads afterwards |
+| [apps/os/continue.S](../apps/os/continue.S) | Per-core EL3 setup, entry to EL1, vectors, fault path |
+| [apps/os/platform.c](../apps/os/platform.c) | EL1: pre-scheduler check of the eight cores, tick, interrupt dispatch, exit |
+| [start.S](../platform/a733-smp-cached/start.S) | The image's entry point |
+| [continue.c](../platform/a733-smp-cached/continue.c) | Per-core CPU workarounds, redistributor, EL3 cache enable and the waits between the cores |
+| [memory.c](../platform/a733-smp-cached/memory.c) | The EL3 and EL1 translation tables |
+| [irq_table.c](../platform/a733-smp-cached/irq_table.c) | Routes of the device interrupts |
+
+`cmake/a733-smp-cached.cmake` generates the patched FreeRTOS kernel and port
+files and the per-core continuation that the OS target compiles.
 
 ## Boot memory stays consistent while cores enable translation
 
@@ -18,52 +30,51 @@ Device-nGnRnE before and after enabling its MMU. Naturally aligned scalar
 loads/stores and `DSB SY` publish boot state. No exclusive instruction accesses
 this region. Boot C uses `-mstrict-align` and `-mgeneral-regs-only`.
 
-Five immutable 4 KiB table pages occupy the separate reservation at
-`0x421f0000..0x42200000`. Three pages provide EL3 level-one, level-two and
-level-three tables. Two pages provide EL1 level-one and level-two tables.
-EL3 CPU mappings select Secure Normal-noncacheable attributes for EL3 table
-pages and Nonsecure Normal-noncacheable attributes for EL1 table pages. These
-physical address spaces match the respective table walkers. All table writes
-finish before publication and the first walk. Access flags are preset; hardware
-access-flag and dirty-state updates are disabled. Software never reads or writes
-the table pages after publication.
+The translation tables occupy the separate reservation that starts at
+`0x421f0000`. Three 4 KiB pages hold the EL3 level-one, level-two and
+level-three tables. EL1 has a level-one and a level-two page, one level-three
+page for aliases, and two level-two pages for the application image area.
+EL3 maps the table pages as Normal non-cacheable memory, with the nonsecure
+physical address space for the EL1 level-one and level-two pages. All table
+writes of the boot finish before publication and the first walk. EL1 has no
+identity mapping of this reservation; it reaches its own tables only through
+the write-back alias that [memory protection](memory-protection.md) describes.
 
 Ordinary RAM uses Write-Back, Write-Allocate, Inner Shareable attributes at both
 exception levels. EL3 descriptors select the nonsecure physical address space,
-matching nonsecure EL1. Code at `0x41000000..0x41200000` is immutable and read-only.
-Other ordinary RAM is execute-never. EL1 has no CPU mapping for the boot monitor
-or table reservation. MMIO remains Device memory.
+matching nonsecure EL1. Code starts at `0x41000000` in as many read-only 2 MiB
+blocks as it needs, and read-only data has the next block. Other ordinary RAM
+is execute-never. MMIO remains Device memory.
 
-The boot sequence is bounded by the contract's absolute startup deadline:
+The contract's startup deadline, one second after the watchdog was armed,
+bounds every wait of this sequence:
 
-1. Core 0 validates the immutable watchdog contract and readbacks. It cleans and
-   invalidates the table section, writes the tables with Device stores, and
-   publishes code and initial RAM with `DC CVAC`. It then applies its CPU and
-   DSU reset workarounds while the other cores remain parked.
-2. The primary powers and releases each secondary through the authenticated
-   entry protocol. Each secondary applies its local reset workarounds and checks
-   that the DSU identity matches the primary. Each core prepares its GIC
+1. Core 0 admits the contract and compares the watchdog registers with it. It
+   cleans and invalidates the table section, writes the tables with Device
+   stores, and publishes code and initial RAM with `DC CVAC`. It then applies
+   its CPU and DSU reset workarounds while the other cores remain parked.
+2. Core 0 powers and releases each secondary through the authenticated entry
+   protocol. Each secondary applies its local reset workarounds and checks
+   that the DSU identity matches core 0's. Each core prepares its GIC
    redistributor and publishes readiness in its own Device record.
-3. All cores wait for every reset/GIC record. Each enables its EL3 translation
-   and caches after clearing and verifying `SCR_EL3.SIF`. That control must allow
-   Secure instruction fetches from the immutable NS-mapped code. Each core
-   records the actual SCTLR and TTBR readbacks, and waits until every
-   core has published successful EL3 adoption. This barrier accesses only the
-   Device monitor; it cannot introduce a Device/Normal alias on its flags.
-4. Each core enters EL1 through a stackless assembly path. It enables the same
-   cached RAM profile and verifies the control-register readbacks before any
-   stack or runtime-data access. It then installs the runtime vectors and
-   publishes its cached runtime record.
+3. All cores wait for every reset and GIC record. Each enables its EL3
+   translation and caches after clearing and verifying `SCR_EL3.SIF`. That
+   control must allow Secure instruction fetches from the immutable NS-mapped
+   code. Each core records the actual SCTLR and TTBR readbacks, and waits until
+   every core has published successful EL3 adoption. This barrier accesses only
+   the Device monitor; it cannot introduce a Device/Normal alias on its flags.
+4. Each core enters EL1 through a stackless assembly path. With translation
+   off it removes the nonsecure cache lines of the boot record and of its own
+   stack, then enables the cached RAM profile and verifies the control-register
+   readbacks. Only then does it switch to its guarded stack, install the
+   runtime vectors and publish its cached runtime record.
 5. An eight-core exclusive-access check requires 32 protected increments per
-   core and a final total of 256. Only then can the port start FreeRTOS. Sixteen
-   pinned tasks exercise every core, timer wakeups and floating-point context.
+   core and a final total of 256. Only then can the port start FreeRTOS.
 
 Arm's Trusted Firmware-A documents Device memory for shared boot state during
 incremental MMU/cache adoption in
 [`firmware-design.rst`](https://github.com/ARM-software/arm-trusted-firmware/blob/0892ad4db8f8f4c95775cc7d0505b6c12dda1f9e/docs/design/firmware-design.rst).
-This image uses the stricter nGnRnE subtype, matching MMU-off data accesses.
-Device attributes do not establish DRAM ownership or the board's security
-controller configuration.
+This start uses the stricter nGnRnE subtype, matching MMU-off data accesses.
 
 ## Exception paths preserve the cache transition
 
@@ -96,50 +107,34 @@ or late enable therefore cannot write ordinary RAM using uncertain attributes.
 The EL3 monitor records the failure in that core's Device slot and retains all
 ownership. Unsupported contexts and recursive report failures park.
 
-The only TLB invalidations are the cold-entry local operations in the coherence
-component. They include the required duplicated invalidation sequence. This
-image has no runtime remapping, shared TLB invalidation or CPU power-down path.
+The start's only TLB invalidations are the cold-entry local operations in the
+coherence component. They include the required duplicated invalidation
+sequence. What the running OS changes in its tables, and how it invalidates
+them, is in [memory protection](memory-protection.md).
 CPU coherence setup clears inherited `CPUACTLR2_EL1` bit 16 on Cortex-A76 so
 store-to-load forwarding stays enabled.
 
-## Retained results and external admission
+## The contract and the retained result
 
-The cached contract magic is `0x4153373343414331`; the result magic is
-`0x4153373343525331`. Contract version 1 retains the bounded four-second watchdog
-lease, generation, epoch and image build identity. These distinct values prevent
-the uncached launcher's contract from admitting this image accidentally.
+The contract is the whole handoff from the program that loaded the image: the
+card's stage 2 or the bench runner. [boot.h](../platform/a733-smp-cached/boot.h)
+defines its layout, `A733_OS_CONTRACT_MAGIC` its magic, and its version is 3.
+`a733_smp_contract_refusal` in [admission.c](../apps/os/admission.c) checks each
+term because the boot depends on it: this image's build identity, the boot's
+epoch and generation, the boot source, the watchdog as the writer armed it, and
+the range of a bench volume. A refused contract stops with the name of the
+refused term ([a733_admission_refusal.h](../include/a733_admission_refusal.h));
+`checks/admission-stop-name.py` covers the names and `checks/os-contract-admission.py`
+the terms.
 
-Core 0 publishes final status in the retained result at `0x42000000`. Each core
-also has a retained boot/fault record. EL1 completion or failure reaches those
-records through SMC; EL1 cannot write the secure monitor directly. The diagnostic
-never feeds or disarms the watchdog, releases the board lease, changes ROM-return
-configuration, or resets the board itself.
-
-Before physical admission, the coordinator must establish:
-
-- Exclusive ownership of CPUs, memory, DMA participants and the recovery lease.
-- Cold-entry cache invalidity and resolution of all dirty aliases, including
-  secure/nonsecure aliases left by prior firmware.
-- The intended DRAM bytes are reachable in both required physical address
-  spaces; descriptor NS bits do not prove the interconnect mapping.
-- Supported measured CPU and DSU revisions, compatible shareability and actual
-  hardware coherency across the A55/A76 cluster.
-- Independent watchdog progress, expiry and qualified ROM return with storage
-  preserved, plus retained-report retrieval after recovery.
+Core 0 publishes the final status in the retained result at `0x42000000`. Each
+core also has a retained boot and fault record. EL1 completion or failure
+reaches those records through SMC; EL1 cannot write the secure monitor. The
+start never feeds or disarms the watchdog, so a hang ends in its reset.
 
 Publication cleans owned ranges and issues `DSB SY`. It cannot repair an
 unknown firmware cache alias, drain another bus master or recover a stalled bus.
 A software deadline cannot bound an instruction blocked by the interconnect.
-
-## No finish time
-
-The admission does not read the contract's `diagnostic_deadline` word, and the
-interrupt handler has no deadline stop. The workload ends by itself
-(`platform_exit`). A hang is bounded by the armed watchdog, which the image
-never feeds; the contract's FEL flag (`0x5aa5a55a`), redirect flag
-(`0xfa50392f`) and entry (`0x20`) send its reset back to FEL. The startup
-deadline, at most one second after admission, bounds the bring-up so that a
-hang there stops with a named detail before the watchdog resets the board.
 
 ## A fixed interrupt table serves images with several device owners
 
@@ -165,50 +160,20 @@ handler. [irq_table.c](../platform/a733-smp-cached/irq_table.c) provides:
   core. An interrupt outside the table, or delivered to another core, keeps
   the existing status-4 stop.
 
-Images built without the definition, including every existing device image
-and its `platform.patch`, compile the handler unchanged. The host model
-`checks/a733-irq-table.c` covers validation, dispatch, route programming and
-nine refusals against a modeled distributor.
+The OS target defines `SUNSTONE_A733_IRQ_TABLE`.
 
-## Build and evidence
+## Checks
 
-Build the separate target with the pinned FreeRTOS source and AArch64 toolchain:
+`checks/qemu-os-boot.py` admits a bench contract with the OS's admission and
+runs the OS from there; a virtual board replaces the EL3 boot. These checks
+run the start code itself:
 
-```sh
-cmake -S platform/a733-smp-cached -B /outside/repository/build \
-  -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/aarch64-clang.cmake" \
-  -DFREERTOS_DIR=/absolute/path/to/pinned/FreeRTOS-Kernel
-cmake --build /outside/repository/build --target a733-smp-cached-diagnostic
-```
+- `checks/cached-device-reservations.py`: the tables at EL3 and EL1 on eight
+  cores, and the pre-scheduler check
+  ([cached device reservations](cached-device-reservations.md)).
+- `checks/device-memory-capacity.py`: every EL1 and EL3 entry of the builder
+  ([device memory](device-memory-capacity.md)).
+- `checks/rt-cores.py`: the fault path's L3 partition cleanup.
 
-The ELF contains a build-input identity derived from source, headers, generated
-port files, linker layout and compiler identity. Preserve that identity alongside
-the final ELF hash. The checker snapshots inputs before building and supports
-`--image` to execute a preserved ELF without rebuilding it.
-
-The native instruction model passed all eight cores through reset, both
-translation barriers, shared atomics and FreeRTOS. Every core completed 32
-floating-point context rounds, progressed its background task and handled
-inter-core interrupts. The primary timer advanced, and the diagnostic published
-success with all eight completion bits. A missing secondary retained failure
-before cached execution.
-
-Focused checks on the corrected image passed all eight transitions with inherited
-`SCR_EL3.SIF=1`. A sticky SIF bit refused entry before any EL1 core started.
-Terminal report states refused repeat writes. Both pre-enable and uncertain
-post-enable EL1 exceptions reached the retained EL3 report with an unusable EL1
-stack.
-
-Evidence is under `~/.cache/sunstoneos/evidence/`:
-
-- `smp-cached-scheduler-completion-20261016` records the completed scheduler and
-  missing-secondary cases, using preserved machine checkpoints.
-- `smp-cached-sif-transition-20261016` records the corrected adoption and terminal
-  report paths.
-- `smp-cached-cold-vectors-20261016` records stackless cold and late-failure paths.
-- `smp-cached-final-build-20261016` preserves the final ELF, build inputs and
-  executable-object comparison supporting reuse after build dependency changes.
-
-The model executes the image's native instructions with explicit system-register, GIC,
-timer and exclusive-monitor behavior. Shared host memory does not model A733
-cache tags, the DSU, interconnect ordering or physical interrupt timing.
+No host model reproduces A733 cache tags, the DSU, interconnect ordering or
+physical interrupt timing; those rest on board runs.

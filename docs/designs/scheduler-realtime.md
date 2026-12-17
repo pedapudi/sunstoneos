@@ -44,14 +44,14 @@ medium-priority interferers has no isolated physical test.
 [The configuration](../../include/FreeRTOSConfig.h#L35) selects preemption, time
 slicing and a 1 kHz tick. The image sets its priority count from the
 standard priority range and the application's declaration. [CPU0 programs the physical generic
-timer](../../platform/a733-smp-cached/platform.c#L122), and only [CPU0 private
-peripheral interrupt 30 (PPI30) advances global time](../../platform/a733-smp-cached/platform.c#L146).
+timer](../../apps/os/platform.c#L149), and only [CPU0 private
+peripheral interrupt 30 (PPI30) advances global time](../../apps/os/platform.c#L180).
 Secondaries receive scheduler software-generated interrupts (SGIs) and [execute
 wait-for-interrupt (WFI) when idle](../../include/a733_cpu_power.h#L23). The
 idle-priority time-slice rule sends no SGI when only the eight kernel idle tasks
 are ready, so the system has one periodic scheduler timer.
 
-The [late-tick path](../../platform/a733-smp-cached/platform.c#L133) processes at
+The [late-tick path](../../apps/os/platform.c#L201) processes at
 most three periods per IRQ; further overdue periods keep the timer's level
 assertion, and each acknowledgment advances the original compare phase. A higher tick
 rate would add work and lock traffic, so the tick stays at 1 kHz and sub-tick
@@ -456,7 +456,7 @@ In `local_boot` ([platform/a733-smp-cached/continue.c](../../platform/a733-smp-c
 4. `ACTLR_EL3` remains 0, so EL1 cannot alter the partition.
 
 Every EL3 exit clears both registers when `a733_l3_partition_active` is nonzero:
-`a733_cached_el3_fault` ([platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S))
+`a733_cached_el3_fault` ([apps/os/continue.S](../../apps/os/continue.S))
 clears `CLUSTERPARTCR_EL1` and `CLUSTERTHREADSID_EL1` on normal return, SMCs,
 and faults, and `failed()` in `continue.c` clears them before parking.
 

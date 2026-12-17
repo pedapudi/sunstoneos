@@ -374,7 +374,7 @@ barrier, or extra check (a check or step the reference does not perform).
 | Program every core's entry address once | `sunxi_pm.c:48`–`61` | Program the target's entry words at each power-on | `platform/a733/cpu_start.c:68`–`75` | Different order | None |
 | Set AArch64, wait for OFF, set power mode then hotplug enable, wait for ON, clear enable then mode | `sunxi_native_pm_ncat2.c:42`–`61` | Same writes in the same order; the OFF and clear-request states are required at entry instead of awaited; polls have a deadline | `cpu_start.c:57`–`95` | Extra check | Low: a refusal is reported, and the target is not started |
 | Target clears `GIC_WAKEUP_DISABLE` before GIC setup | `sunxi_native_pm_ncat2.c:68`–`73`; `psci_on.c:171` | Target clears hotplug-control bit 1 after the frame scan, before redistributor power | `platform/a733/cpu_continue.c:84`–`85` | None | None |
-| SCR_EL3 for Nonsecure: NS, RW, HCE, FIQ by routing; EA and SIF set | `context_mgmt.c:314`, `:490`, `:501`; `el3_common_macros.S:556`–`559` | `0x535`: NS, FIQ, HCE, RW; EA clear; SIF cleared later so that EL3 can fetch Nonsecure-mapped code | `platform/a733-smp-cached/continue.S:88`–`89`, `:213`–`229` | Different value | Low |
+| SCR_EL3 for Nonsecure: NS, RW, HCE, FIQ by routing; EA and SIF set | `context_mgmt.c:314`, `:490`, `:501`; `el3_common_macros.S:556`–`559` | `0x535`: NS, FIQ, HCE, RW; EA clear; SIF cleared later so that EL3 can fetch Nonsecure-mapped code | `apps/os/continue.S:97`–`98`, `a733_cached_allow_ns_code` | Different value | Low |
 | VPIDR_EL2 and VMPIDR_EL2 from MIDR and MPIDR | `context_mgmt.c:1154`–`1155` | Not written; EL1 reads of MIDR and MPIDR return their reset values | `continue.S:101`–`117` | Missing step | Low: recorded EL1 MPIDR values match the hardware |
 | CNTHP_CTL_EL2.ENABLE = 0 | `context_mgmt.c:1208` | Not written; the field is UNKNOWN after a warm reset | `continue.S:112`–`114` | Missing step | Medium-low: an enabled EL2 timer asserts PPI 26, and the cleanup and drain checks then park the core |
 | HCR_EL2.RW, CPTR_EL2 RES1, CNTHCTL_EL2 EL1PCEN and EL1PCTEN, CNTVOFF 0, VTTBR 0, MDCR_EL2.HPMN, HSTR 0, SCTLR_EL2 RES1 | `context_mgmt.c:1120`–`1199`, `:1253` | Same values | `continue.S:101`–`117` | None | None |
@@ -391,7 +391,7 @@ barrier, or extra check (a check or step the reference does not perform).
 | EL3 CPU interface: SRE, DFB, DIB, Enable; Secure PMR `0xff`; Group 0 and Secure Group 1 enabled | `gicv3_main.c:275`–`336` | ICC_SRE_EL3 = `0xf`; ICC_CTLR_EL3 = 0; Group 0 and both Group 1 enables cleared; Secure PMR `0xff` with readback | `continue.S:70`–`86` | Different value | Low: SunstoneOS uses no Secure interrupt |
 | EL1 CPU interface: PMR, BPR1 = 0, ICC_CTLR_EL1, all active-priority registers zeroed, Group 1 enabled | `irq-gic-v3.c:1202`–`1281` | ICC_CTLR_EL1 = 0, BPR1 = 0, PMR = 255, Group 1 enabled; active priorities not written | `continue.S:172`–`178` | Missing step | Low: each launch enters through a warm reset, which zeroes them (IHI 0069G 12.2.2) |
 | EL3 PMR before Nonsecure entry | `gicv3_main.c:275`–`336` | Present in the cached image; absent in the uncached image's continuation | `platform/a733/cpu_continue.S:60`–`128` | Missing step | Low unless the uncached image delivers interrupts |
-| Tick: CVAL = counter + delta | `arm_arch_timer.c:741` | CVAL = previous CVAL + interval | `platform/a733-smp-cached/platform.c:124`–`128` | Different value | Low: a late tick fires again at once; bounded |
+| Tick: CVAL = counter + delta | `arm_arch_timer.c:741` | CVAL = previous CVAL + interval | `apps/os/platform.c` (`platform_tick_ack`) | Different value | Low: a late tick fires again at once; bounded |
 | 10 kHz event stream for WFE waits | `arm_arch_timer.c:915`–`956` | CNTKCTL_EL1 = 3, no event stream | `continue.S:139`–`140` | Missing step | Low-medium: a lost event leaves a core in WFE with interrupts masked |
 | Lock release: store, DSB, SEV | Arm's recommended sequence; upstream FreeRTOS has SEV before DSB (`portable/GCC/ARM_CR82/port.c:1566`–`1580`) | Store, DSB, SEV | `patches/freertos-smp-c.patch:248`–`256` | None | None |
 | Caches: hardware coherency, data cache enabled early on warm entry, no SMPEN | `allwinner-common-ncat2.mk:22`–`23` | EL3 MMU and caches enabled after GIC setup and an all-core barrier | `platform/a733-smp-cached/continue.c:115`–`125`; `platform/a733/cpu_coherence.S:303`–`363` | Different order | None |
@@ -490,7 +490,7 @@ CPU0 return deadline is built in (`docs/history/rank-7-diagnosis-20261213.md`,
 4. **CNTHP_CTL_EL2 is never cleared** (missing step). CNTHP_CTL_EL2.ENABLE is
    UNKNOWN after a warm reset. TF-A clears it when EL2 is unused
    (`context_mgmt.c:1208`); SunstoneOS writes CNTHCTL_EL2 and CNTVOFF_EL2 only
-   (`platform/a733-smp-cached/continue.S:112`–`114`). An enabled EL2 physical
+   (`apps/os/continue.S:112`–`114`). An enabled EL2 physical
    timer asserts PPI 26, a level-sensitive interrupt. It is never delivered,
    because all PPIs except 30 stay disabled, but it is pending, and the checks
    in item 3 then park the core. The vendor BL31 clears it as TF-A does
@@ -527,7 +527,7 @@ CPU0 return deadline is built in (`docs/history/rank-7-diagnosis-20261213.md`,
    TF-A and the vendor BL31 copy the hardware values
    (`context_mgmt.c:1154`–`1155`; `monitor.fex@0x4854`–`0x4890`). SunstoneOS
    derives its core index at EL1 from MPIDR (`platform/a733-smp-cached/continue.c:25`–`30`;
-   `platform/a733-smp-cached/continue.S:419`–`421`). The board records show EL1 MPIDR equal to the
+   `apps/os/continue.S`, `a733_cached_enter_el1`). The board records show EL1 MPIDR equal to the
    hardware value, so the reset values are correct on these cores today.
 
 8. **Active-priority registers are not zeroed** (missing step). Linux zeroes
@@ -545,7 +545,7 @@ CPU0 return deadline is built in (`docs/history/rank-7-diagnosis-20261213.md`,
 
 10. **The uncached image lacks the EL3 PMR write** (missing step). The cached
     continuation sets the Secure PMR before Nonsecure entry
-    (`platform/a733-smp-cached/continue.S:82`–`86`); the uncached image's
+    (`apps/os/continue.S:82`–`86`); the uncached image's
     continuation does not (`platform/a733/cpu_continue.S:60`–`128`). With
     `SCR_EL3.FIQ = 1` and a Secure PMR below `0x80`, Nonsecure PMR writes are
     ignored (IHI 0069G 4.8.1), and no interrupt is delivered. This matters only
@@ -588,7 +588,7 @@ The numbers refer to the ranked list above.
 3. **Clear CNTHP_CTL_EL2 and set VPIDR_EL2 and VMPIDR_EL2 at EL3** (items 4
    and 7), as `init_nonsecure_el2_unused` does (`context_mgmt.c:1154`–`1155`,
    `:1208`). Add the three writes beside CNTHCTL_EL2 in
-   `platform/a733-smp-cached/continue.S:112`–`114`.
+   `apps/os/continue.S:112`–`114`.
 4. **Enable the event stream** (item 5). Set CNTKCTL_EL1.EVNTEN with a
    divider near 10 kHz at `continue.S:139`–`140`, as
    `arm_arch_timer.c:915`–`956` does. At 24 MHz, EVNTI = 11 triggers on bit 11

@@ -16,7 +16,7 @@ configuration maps only that hook to the function; enabling both hooks would
 execute two `WFI` per active idle iteration.
 
 - **EL0 WFI.** Idle tasks run at EL0, so `SCTLR_EL1.nTWI` (bit 16) is set
-  beside `nTWE` in `platform/a733-smp-cached/continue.S`; otherwise EL0 `WFI`
+  beside `nTWE` in `apps/os/continue.S`; otherwise EL0 `WFI`
   traps with exception class `0x01` (Arm DDI0616A.a, section E3.2).
 - **Wake sources.** New work reaches an idle core as SGI0, because
   `prvYieldForTask` treats a core running an idle task as preemptible by any

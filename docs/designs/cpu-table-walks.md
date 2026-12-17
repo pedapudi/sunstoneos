@@ -30,8 +30,7 @@ tables) and `A733_CPU_COHERENCE_TCR_UNCACHED_WALK` (`0x200803019`), and defines
 `SUNSTONE_CACHED_SINGLE_CORE` or enables `SUNSTONE_A733_CACHEABLE_TABLE_WALKS`.
 The eight-core default enables that option. Assembly
 takes the value from the header, Python reads it through `tools/a733_tcr.py`,
-and every user, including the profile check in
-`platform/a733/device_memory_layout.c`, compares with its own image's value.
+and every user compares with its own image's value.
 Both profiles run the flush and table check below. With non-cacheable walks,
 the flush removes a stale line that a later eviction could write over the
 tables, and the check refuses tables corrupted by such a write-back.
@@ -167,15 +166,14 @@ check; the dirty-line experiment bounds later ones.
 ## Stage-2 blocks above the boot image
 
 When `a733_dram_decode_check()` returns 1 in `memory.c`, the builder maps DRAM
-above the boot image at EL1 as write-back memory with `A733_EL1_DRAM_BLOCK`. It uses 2 MiB level-2 blocks for `0x48000000`–`0x79000000` (unless the extended device-memory layout already maps it) and 1 GiB level-1 blocks for
+above the boot image at EL1 as write-back memory with `A733_EL1_DRAM_BLOCK`. It uses 2 MiB level-2 blocks for `0x48000000`–`0x79000000` and 1 GiB level-1 blocks for
 `0x80000000` up to `A733_DRAM_MAP_END` (`0x3_4000_0000`). OS images also map
 the decoded DRAM at EL3 as Normal non-cacheable memory, so return cleanup can
 reach device-visible regions chosen at runtime. Other images leave those
 EL3 entries invalid. A mapped write-back block receives speculative reads, so the
 check runs at EL3 on every boot, rather than reading a retained word that an
 earlier boot could have left. The default definition in `memory.c` is weak and
-returns 0, so no entry above the boot image is written. An image that sets
-`SUNSTONE_A733_DRAM_DECODE_PROBE` links
+returns 0, so no entry above the boot image is written. The OS image links
 `drivers/dram/a733_dram_decode_probe.c`, whose address test writes a distinct
 token to each probe address and reads every token back to refuse aliased or
 absent cells within the tested map (the basis is in
@@ -226,10 +224,6 @@ caches or walk latency.
   `MAIR = 0x4400`) and the frozen native and GPU fixtures select the shared
   uncached constant. Every `TCR_EL3` literal retains its separate profile.
   The probes enter EL1 through a production eight-core image pinned by SHA-256.
-- Three private builds patch `platform/a733-smp-cached/continue.S` and pin its
-  SHA-256 in `cmake/a733-smp-observe.cmake`, `cmake/a733-smp-supervised.cmake`
-  and `cmake/a733-storage-maintenance.cmake`; their hooks read neither TCR nor
-  the tables.
 - `checks/a733-cpu-coherence.py` holds the primitive cases. A corrupted
   checksum or a root entry 1 outside the monitor interval leaves
   `SCTLR_EL1.M` clear and writes no system register. The flush refuses ranges

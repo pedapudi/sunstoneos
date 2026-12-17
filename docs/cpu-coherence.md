@@ -197,85 +197,62 @@ caches, synchronizes instruction execution and checks control/root readback.
 A late result after enable can leave caches active. Failure therefore retains
 all ownership and requires the caller to stop; it cannot authorize memory reuse
 or automatic cache disable. Every participating EL3 context must adopt the
-matching translated profile before concurrent cached operation. The current
-noncacheable diagnostic continuation cannot call these primitives unchanged.
+matching translated profile before concurrent cached operation.
 
 ## EL1 table walks read descriptors through the data caches
 
-**Status: implemented in the cached single-core images and checked in
-instruction models; not run on the board.** With `TCR_EL1` IRGN0 = ORGN0 =
+The eight-core OS images use cacheable walks. With `TCR_EL1` IRGN0 = ORGN0 =
 `0b01`, a descriptor read that misses the walk caches can be served from a
 core's data cache or the DynamIQ Shared Unit (DSU) L3 cache instead of DRAM.
 A cacheable walker can also hit a stale line over a table page, so the tables
-follow this sequence. The eight-core images run the same sequence with
-noncacheable walks, where it removes stale lines that a later eviction could
-write over the tables:
+follow this sequence:
 
 1. **Cold entry, core 0, EL3, MMU off.** `a733_cached_memory_prepare()` flushes
-   the table section (the five table pages and the checksum line) with
+   the table section (the table pages and the checksum line) with
    `DC CIVAC` before it writes the first descriptor. This removes any Secure
    dirty line that a later eviction could write back over a descriptor. The
    descriptor writes that follow are Device stores, which allocate no line, so
    `platform/a733-smp-cached/continue.c` publishes code and initial RAM but not
    the table section.
 2. **Build.** The builder and `a733_cached_memory_prepare()` write every
-   descriptor. No code writes a table after preparation returns. As its last
-   step, core 0 stores the 64-bit additive sum of the 1,024 words of the EL1
-   root and level-2 pages in `a733_cached_el1_table_sum`. That symbol is a
-   64-byte line of its own placed after the five pages in the
-   `.bss.a733_cached_tables` section, so the table pages keep their addresses
-   and table memory grows from 20 KiB to 20 KiB plus 64 bytes. Only whole
+   descriptor. As its last step, core 0 stores the 64-bit additive sum of the
+   words of the five EL1 pages (root, level two, the level-three alias page and
+   the two application-area pages) in `a733_cached_el1_table_sum`. That symbol
+   is a 64-byte line of its own placed after the pages in the
+   `.bss.a733_cached_tables` section. Only whole
    table pages receive the EL3 Normal noncacheable mapping; the checksum page
    keeps the Device mapping of the other monitor pages.
 3. **EL1 entry, every core, MMU off.** The EL1 enable primitive, or
-   `a733_cpu_coherence_check_el1()` in the single-core images, flushes the two
+   `a733_cpu_coherence_check_el1()` in the single-core images, flushes the
    EL1 pages in the Nonsecure space, reads them back and compares the sum (see
    the previous section). A dirty Nonsecure line written back before the check
    makes the check refuse. The check and the EL1 enable occupy their own
    input section, because only images with the cached table builder define
    the checksum; an image that links the file for publication alone drops
    them under `--gc-sections`.
-4. **Runtime.** The EL1 walker is the only reader of the EL1 tables. EL1 has no
-   data mapping of the monitor interval, and EL3 does not access the tables
-   after preparation.
+4. **Runtime.** EL1 has no identity mapping of the monitor interval. The OS
+   changes its tables through a write-back alias that has the walker's
+   attributes ([memory protection](memory-protection.md)), and EL3 does not
+   access the tables after preparation.
 
-The tables are immutable once core 0 returns from preparation, and the record
-barrier in `continue.c` holds every secondary until then, so no lock is
-needed. For a flush with the MMU off to remove a stale line from another
+The record barrier in `continue.c` holds every secondary until core 0 returns
+from preparation, so the build needs no lock. For a flush with the MMU off to remove a stale line from another
 core's cache, `DC CIVAC` must reach every cache in the Outer Shareable domain.
 The Arm Architecture Reference Manual states this for Device-type accesses, but
 no copy of that manual is pinned here.
 
-The counts below come from `checks/cpu-table-walks.py` on the cached
-eight-core diagnostic image:
+`checks/cpu-table-walks.py` counts these on an OS image:
 
 | Per boot | Count |
 | --- | --- |
-| `a733_cpu_coherence_enable_el1()` instructions, success path | 2,233 |
-| EL3 `DC CIVAC` before the first descriptor write | 321 |
-| EL1 `DC CIVAC` per core | 128 |
-| EL1 `LDP` readback per core | 512 (1,024 words) |
+| `a733_cpu_coherence_enable_el1()` instructions, success path | 5,423 |
+| EL3 `DC CIVAC` in `a733_cached_memory_prepare()` (513 lines of tables, 4,096 of the EL1 stacks) | 4,609 |
+| EL1 `DC CIVAC` of the tables per core | 320 |
+| EL1 `LDP` readback per core | 1,280 (2,560 words) |
 | `DC CVAC` publication of the table section in `continue.c` | 0 |
-| Table section bytes | 20,544 |
+| Table section bytes | 32,832 |
 
-For the eight-core diagnostic image this is 1,345 table-line operations per
-boot: 321 at EL3 and 128 on each of the eight cores. The supervised image's
-table section also holds two temporary EL3 pages, so its EL3 flush covers 449
-lines, and `a733_supervised_ns_publish()` maintains 128 more lines of those
-pages and 128 lines of the EL1 pages, 1,729 in total. A cached single-core
-image runs 449. At 494 MHz and at most 70 cycles per maintenance operation the
-estimate for the diagnostic image is about 0.19 ms, plus about 0.1 ms per core for the readback at
-200 ns per Device load. The work runs once per boot.
-
-When `A733_DEVICE_MEMORY_LAYOUT` reaches 2, `a733_cached_memory_prepare()`
-also maps `0x8000_0000`–`0xFFFF_FFFF` at EL1 as two 1 GiB write-back blocks
-(`0x0060000080000705` and `0x00600000c0000705`, EL1 read/write, never
-executable) and leaves the EL3 entries invalid. A mapped write-back block
-receives speculative reads, so preparation first calls
-`a733_dram_decode_check()`, which the DRAM-controller component must provide.
-It must confirm on every boot that DRAM decodes linearly to `0x3_4000_0000`
-with no protected region, including the boot0 secure region, inside the two
-blocks. The header constant is 1, so this code is compiled out.
+The work runs once per boot.
 
 ### Board measurement before the profile is adopted
 
@@ -391,12 +368,11 @@ All TF-A references use revision
 | [Translation architecture helpers](https://github.com/ARM-software/arm-trusted-firmware/blob/0892ad4db8f8f4c95775cc7d0505b6c12dda1f9e/lib/xlat_tables_v2/aarch64/xlat_tables_arch.c) | Execute-never fields, TCR and completion ordering |
 | [EL3 common macros](https://github.com/ARM-software/arm-trusted-firmware/blob/0892ad4db8f8f4c95775cc7d0505b6c12dda1f9e/include/arch/aarch64/el3_common_macros.S) | Speculative-translation entry/restore obligations |
 
-[The table-walk check](../checks/cpu-table-walks.py) runs a linked cached
-eight-core image in a Unicorn instruction model with modeled system registers,
+[The table-walk check](../checks/cpu-table-walks.py) runs a linked OS image in a Unicorn instruction model with modeled system registers,
 cache maintenance and counter. It executes the actual
 `a733_cached_memory_prepare()` and checks that the table-section flush precedes
 the builder call and the first descriptor write, that the checksum line
-follows the five table pages and that the checksum is the last table write. It
+follows the table pages and that the checksum is the last table write. It
 counts the instructions, `LDP` loads and `DC CIVAC` operations of a successful
 EL1 enable and checks that the enable installs the eight-core `TCR_EL1`. It
 also checks the two header TCR values and the absence of table writes after
@@ -410,14 +386,10 @@ the table check and the EL1 enable belong to the coherence check above.
 
 ```sh
 ~/.cache/sunstoneos/venv/bin/python checks/cpu-table-walks.py --output OUT \
-  --image BUILD/a733-smp-cached-diagnostic.elf \
-  --single-core-image BUILD/sunstone-a733-crypto-single-core.elf
+  --image BUILD/sunstone-a733-os.elf
 ```
 
 `--baseline` records the same counts for an image built before this profile.
-The image must not use the extended device-memory profile, whose preparation
-requires boot admission; `checks/device-memory-capacity.py` covers that
-profile on eight QEMU CPUs.
 
 The source archive is retained at
 `~/.cache/sunstoneos/sources/cpu-coherence/tf-a.tar.gz`, SHA-256

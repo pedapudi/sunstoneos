@@ -122,7 +122,7 @@ Closed or unavailable:
 The vendor chain runs boot0, BL31, SCP and Linux. SunstoneOS enters from
 ROM FEL, calls boot0 functions for PMIC, clock and DRAM setup through
 [the DDR wrapper](../boot/a733/ddr-entry.S), and uses its own EL3/EL1 images.
-The [cached EL3 boot](../platform/a733-smp-cached/boot.c) calls
+The [cached EL3 boot](../apps/os/boot.c) calls
 `a733_el3_security_setup()` before entering non-secure EL1. Compare each image's
 actual entry path; the vendor sequence alone does not establish inherited state.
 

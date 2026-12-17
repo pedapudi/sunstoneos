@@ -31,7 +31,7 @@ Read only the layer implicated by the observation:
 | ARMED, ARRIVED, RELEASE and RELEASED | `platform/a733/cpu_entry.S`, `docs/cpu-entry.md` |
 | Identity, revision controls and publication | `platform/a733/cpu_coherence.c`, `docs/cpu-coherence.md` |
 | Local interrupt initialization | `platform/a733/cpu_continue.c`, `docs/cpu-continue.md` |
-| Cached EL3/EL1 transition and barriers | `platform/a733-smp-cached/continue.c`, `continue.S` and `docs/a733-smp-cached.md` |
+| Cached EL3/EL1 transition and barriers | `platform/a733-smp-cached/continue.c`, `apps/os/continue.S` and `docs/a733-smp-cached.md` |
 | Returning diagnostics, progress and copied reports | `tools/board.py`, `tools/board_probe.py`, `include/sunstone_crumb.h`, `docs/board-probe-contract.md` |
 
 A power-state observation does not prove entry. ARRIVED does not prove RELEASED,

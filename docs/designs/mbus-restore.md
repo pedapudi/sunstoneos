@@ -21,7 +21,7 @@ MBUS clocks the memory-bus fabric between the DRAM controller and the bus master
 
 ## The restore repeats the ROM's sequence with boot0's source, from SRAM
 
-`a733_el3_mbus_restore()` in [`include/a733_el3_mbus.h`](../../include/a733_el3_mbus.h) runs at EL3 in both EL3 monitors (`platform/a733/monitor.c`, `apps/storage-read-single-core/monitor.c`), before their security setup, and in the SMP boot (`platform/a733-smp-cached/boot.c`) before any secondary core is released. No driver has started an MBUS master at that point.
+`a733_el3_mbus_restore()` in [`include/a733_el3_mbus.h`](../../include/a733_el3_mbus.h) runs at EL3 in both EL3 monitors (`platform/a733/monitor.c`, `apps/storage-read-single-core/monitor.c`), before their security setup, and in the SMP boot (`apps/os/boot.c`) before any secondary core is released. No driver has started an MBUS master at that point.
 
 - **Admission.** It acts only when the masked word (gate, DFS enable, update, source and divider) is the ROM's `0x84000000` and MSI_LITE0's gate and both resets read released. At `0x81000000` it does nothing, and any other value is left alone for the drivers' fabric checks. The ROM's clock setup runs on every forced-FEL entry whether or not boot0 ran in the power cycle, so a lifetime without boot0 also starts at `0x84000000` and is restored. That is intended: 600 MHz is right whenever the bus starts at the ROM's 400 MHz, and PERI0_600M runs in both cases.
 - **Bus masters.** Before any write it requires the masters that an earlier image could have left running to be idle. Otherwise it skips the restore with no write and returns the code below: MBUS stays at 400 MHz, the monitor logs the code, and the image continues. An image that returned with the GPU still clocked therefore does not stop every later image of the lifetime. The drivers' fabric checks then see 400 MHz and refuse sessions that name 600 MHz.
@@ -65,7 +65,6 @@ The vendor device tree assigns G2D 300 MHz (`sun60iw2p1.dtsi` lines 3383–3384)
 
 - `checks/el3-mbus.py OUTPUT` builds `checks/el3-mbus.c` with sanitizers and runs the admission, master-check and read-back cases. It also assembles `boot/a733/mbus-window.S`, requires it to be free of relocations and equal to the header's array, and runs it under Unicorn at `0x5f000` (including a stuck update bit at each of the four waits). It also pins the sixteen ROM and boot0 words that the header cites.
 - `checks/a733-monitor-are.py` runs the returning monitor's instructions: from the ROM's value it requires the six MBUS writes before the BL31 security writes and the log line `MBUS 0x84000000 0x81000000 0`. With the GPU clocked or DMA0 busy it requires the log line with code 8 or 9, no MBUS write and a normal start.
-- `checks/a733-smp-cached.py` models boot0's value, so the restore makes no write there; no host check (evidence: a733-smp-supervised-secondary-local) admits the restore's two reads.
 - `checks/sram-window-reservation.py` fails when any linker script region, `ldr sp` stack, Python SRAM region table or hexadecimal literal outside the owning files overlaps `0x5f000`–`0x5ffff`. The DDR start (`tools/run-ddr.py`, `boot/a733/ddr-entry.S`) loads boot0 over the page before any image runs and is allowed with that reason.
 - `checks/board-bundles.py`: the row numbers with `RESERVED_POSITIONS` (19 and 20) count from 1 without a gap.
 

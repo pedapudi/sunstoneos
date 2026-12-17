@@ -4,7 +4,7 @@ Status: **implemented**, checked in QEMU and on the host, for the extended-layou
 
 Readers are assumed to know AArch64 stage-1 translation, the FreeRTOS SMP port and non-coherent DMA.
 
-Ten images have a 768 MiB write-back device pool, `dma32`, and a 16 MiB Normal non-cacheable pool, `uncached`. Boot checks the extended pools with one address translation (`AT`) per 2 MiB block. Acquire, release and retain are serialized with the kernel's critical section, while the per-access lease check (describe) stays lock-free. Large `dma32` extents align to the GPU MMU's largest page, and the clean after acquire lives in the pool and covers only pages that can hold dirty lines.
+This design gives an image a 768 MiB write-back device pool, `dma32`, and a 16 MiB Normal non-cacheable pool, `uncached`. No image links this extended layout now: the OS images give device memory from the [large-memory ledger](large-app-regions.md), and the allocator, the per-block check and the local pools described here are the parts in use. Boot checks the extended pools with one address translation (`AT`) per 2 MiB block. Acquire, release and retain are serialized with the kernel's critical section, while the per-access lease check (describe) stays lock-free. Large `dma32` extents align to the GPU MMU's largest page, and the clean after acquire lives in the pool and covers only pages that can hold dirty lines.
 
 ## Map and protection
 

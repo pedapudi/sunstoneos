@@ -46,12 +46,10 @@ from the hardware:
 
 ## EL1 maps 12,174 MiB of DRAM when the decode check passes
 
-The EL0 column gives each descriptor's EL0 permission. It matters to the
-cached diagnostic images, whose FreeRTOS tasks start at EL0 unless the image
-selects EL1 and call kernel functions directly; no OS image task runs at EL0.
-Kernel data, stacks and heap therefore stay readable and writable at EL0. MMIO
-and the extended device pools are privileged. The local layout's pools lie
-inside EL0 read-write data blocks.
+The EL0 column gives each descriptor's EL0 permission. No OS image task runs at
+EL0, so kernel data, stacks and heap may stay readable and writable there. MMIO
+is privileged. An image's local device pools lie inside EL0 read-write data
+blocks.
 
 | Physical range | Use | EL1 descriptor | EL0 access |
 | --- | --- | --- | --- |
@@ -62,33 +60,28 @@ inside EL0 read-write data blocks.
 | after that, to `0x4200_0000` | data, BSS, stacks, heap | WB, XN | read-write |
 | `0x4200_0000`–`0x4220_0000` | secure monitor and tables | invalid | none |
 | `0x4220_0000`–`0x4800_0000` | boot assets; recognizer models, input and arena | WB, XN | read-write |
-| `0x4800_0000`–`0x7800_0000` | extended: pool `dma32`; local: no owner | 384 blocks, WB, XN | none |
-| `0x7800_0000`–`0x7900_0000` | extended: pool `uncached`; local: no owner | extended: 8 blocks, Normal non-cacheable, XN; local: 8 blocks, WB, XN | none |
+| `0x4800_0000`–`0x7900_0000` | ledger-managed memory, when the decode check passes | 392 blocks, WB, XN | none |
 | `0x7900_0000`–`0x8000_0000` | no owner | invalid | none |
 | Application span from `0x8000_0000` | application text, read-only data, data and BSS | 2 MiB blocks, WB, permissions below | permissions below |
 | Remaining upper DRAM through `0x3_4000_0000` | ledger-managed memory | 2 MiB blocks (the ledger splits each slot's 1 GiB block for its policy and permission changes), WB, XN | none |
 
 WB means Normal write-back write-allocate, inner shareable. XN means
 execute-never at both EL0 and EL1 (UXN and PXN set). Every writable entry is
-execute-never, so no entry is both writable and executable. Images other than
-the OS keep read-only data in the text block and their data from `0x4120_0000`
-(`platform/a733-smp-cached/link.ld`); the OS link script
-(`apps/os/link.patch`) gives read-only data its own block, described in
-the next section. The two invalid
+execute-never, so no entry is both writable and executable. The link script
+[apps/os/link.ld](../apps/os/link.ld) with `apps/os/link.patch` applied gives
+read-only data its own block, described in the next section. The two invalid
 ranges inside the first 1 GiB of DRAM cover 114 MiB, so EL1 maps 910 MiB below
 `0x8000_0000` and 12,174 MiB in all. The upper DRAM starts at level-1
 entry 2 and ends in entry 12. Each slot used by the application image has
 one level-2 table, as described below.
 
-The local layout's rows `0x4800_0000`–`0x7900_0000` and
-`0x8000_0000`–`0x3_4000_0000` exist only when the decode check passes; the
-extended layout's pools exist always and its 1 GiB blocks only when the check
-passes. All new entries use `A733_EL1_DRAM_BLOCK` from
+The rows `0x4800_0000`–`0x7900_0000` and `0x8000_0000`–`0x3_4000_0000`
+exist only when the decode check passes. All their entries use `A733_EL1_DRAM_BLOCK` from
 `include/a733_device_memory_layout.h`, the word the memory qualification image
 also uses. The ledger manages the usable upper DRAM and reserves the
 application image extent for the kernel before admitting allocations.
 
-The local layout differs in two more places. Its write-back pool, at most
+An image can also link local device pools. The write-back pool, at most
 2 MiB (4 MiB with the large NPU graph), lies after BSS and below `0x41f0_0000`
 inside the write-back data blocks. When the image links an uncached pool, the
 level-2 entry for `0x41c0_0000`–`0x41e0_0000` is Normal non-cacheable and
@@ -124,8 +117,7 @@ so the identity lies below `0x41bf_ffe0`.
 
 With the uncached block linked, the device pool must end at or
 below `0x41c0_0000` (`ASSERT(... __device_pool_end <= 0x41c00000 ...)` in
-`platform/a733-smp-cached/link.ld`); without it, at or below `0x41f0_0000`
-(`platform/a733-smp-cached/link.ld`).
+`apps/os/link.ld`); without it, at or below `0x41f0_0000`.
 The linker enforces those boundaries for the core. The application image
 grows within its own loader address range.
 
@@ -186,15 +178,14 @@ tables enter the checksum that every core verifies before using the shared map.
 
 The OS image built with GPU linear layers (`SUNSTONE_A733_OS_GPU_LINEAR`)
 compiles the builder with `A733_GPU_OUTPUT_EL0_READ_ONLY`. The builder then
-rewrites local-layout level-2 entries 54 and 55,
+rewrites level-2 entries 54 and 55,
 `0x46C0_0000`–`0x4700_0000`, with AP[2:1] = 0b11, the value of the text
 block, and keeps UXN, PXN, write-back and inner shareable. AArch64 stage-1
 permissions cannot give EL1 write access together with EL0 read-only access,
 so EL1 loses write access too. No CPU store can therefore leave a dirty line
 over the GPU's output. The GPU kernel's completion must use `DC CIVAC`, which
 needs read permission only, because `DC IVAC` is checked as a write and faults
-on the region. EL3 keeps its read-write entries. The builder stops with
-`#error` when the definition meets the extended layout.
+on the region. EL3 keeps its read-write entries.
 
 `aarch64_device_translate_el0()` in `arch/aarch64/device_memory.c` translates
 an address with the EL0 permission check (`AT S1E0R`, `AT S1E0W`). It runs at
@@ -206,8 +197,7 @@ EL1 with the MMU on and has the signature, sequence and cost of
 A level-2 block descriptor gives one output address, one memory attribute
 and one permission to all 2 MiB it maps. One address translation (`AT`) of
 any address in the block therefore reports what every page of the block
-reports. Extended pool preparation makes one write translation per 2 MiB
-block: 384 for `dma32` and 8 for `uncached`. Local pool preparation in images
+reports. Local pool preparation in images
 whose tables come from the cached builder or from `platform/a733/platform.c`
 makes one write translation at the pool start and one at each following
 2 MiB boundary below the end: two or three for 2 MiB pools, and three with
@@ -215,9 +205,9 @@ the large NPU graph.
 
 This holds only while every pool entry is a block descriptor. The QEMU
 fixtures in `checks/device-memory-capacity.py` compare all 1,024 EL1 level-1
-and level-2 entries of the builder with the table above. They run the
-extended layout and three local-layout images: with the uncached pool,
-without it, and with the read-only GPU output view. Each runs with the decode
+and level-2 entries of the builder with the table above. They run three
+images: with the uncached pool, without it, and with the read-only GPU output
+view. Each runs with the decode
 check passing and failing. They also check that every valid level-2 entry is a block
 descriptor and that no valid entry is writable and executable. A change to
 any entry, including one that splits a pool block into pages, fails that
@@ -234,26 +224,19 @@ RAM.
 
 The capacity check also finds every branch to a pool preparation in each
 built image. An image that links local pools must call each linked
-preparation. An extended-layout image may call them only from
-`a733_device_memory_prepare()`, because a call from elsewhere, such as
-`platform_init()`, makes that function refuse and stops the boot.
+preparation.
 
 Level-1 entry 0, the MMIO block, has a shareability field of zero in the
-builder's tables. Two monitor variants (`apps/storage-read-single-core/monitor.c`
-and `apps/dsi-scanout/monitor.patch`) set its outer-shareable field after the
-tables are prepared. That write changes no pool entry, and the capacity check
-scans the sources and fails on any later write to the cached tables of
-another form. Once the table builder sets the field itself and those writes
-are deleted, the golden entry changes with it.
+builder's tables. The capacity check scans the sources for writes to the cached
+tables outside the builder and allows only one that sets this field, because it
+changes no pool entry.
 
 ## What the map does not protect
 
 - Nothing separates the application from the OS in the OS image (the first
   section): an application bug can corrupt any OS state.
-- In the cached diagnostic images, kernel data, kernel stacks and FreeRTOS
-  lock words are writable at EL0.
-- Read-only data of images other than the OS shares the executable text
-  block.
+- Kernel data, kernel stacks and FreeRTOS lock words have EL0 write
+  permission; no task runs at EL0.
 - Admitted NPU models stay writable. A read-only model mapping would change
   the tables after preparation, which needs a mapping generation counter.
 - `SCTLR_EL1.WXN` is not set. The golden comparison already refuses any

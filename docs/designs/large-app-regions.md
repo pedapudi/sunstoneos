@@ -19,7 +19,7 @@ An application needs memory for data sets that are far larger than the 48 MiB ap
 
 ## What exists
 
-- The boot tables map `0x8000_0000`–`0x3_4000_0000` with eleven 1 GiB blocks at EL1 only, when `a733_dram_decode_check()` passes ([memory-map-12g.md](memory-map-12g.md)). An image that links the address-test definition (CMake option `SUNSTONE_A733_DRAM_DECODE_PROBE`) maps it; the default definition returns 0 and maps nothing, so the ledger has no usable ranges.
+- The boot tables map `0x8000_0000`–`0x3_4000_0000` with eleven 1 GiB blocks at EL1 only, when `a733_dram_decode_check()` passes ([memory-map-12g.md](memory-map-12g.md)). The OS image links the address-test definition (`drivers/dram/a733_dram_decode_probe.c`); the default definition returns 0 and maps nothing, so an image with it has no usable ledger ranges.
 - The boot tables are one set, built at EL3 with the MMU off and installed in TTBR0 on every core. Every EL0 task shares them, so an EL0 task can reach any address that has an EL0 mapping; the 48 MiB application window `0x4400_0000`–`0x4700_0000` is shared by all EL0 code ([memory-protection.md](../memory-protection.md)). Per-application root tables add the regions.
 - TCR_EL1 has a 39-bit input range, a 4 KiB granule and `A1` clear, so the ASID comes from TTBR0. MAIR index 1 is write-back, index 2 non-cacheable (`include/a733_cpu_coherence.h`).
 - The SD driver reads with the controller's internal DMA engine in requests of up to 128 KiB below 4 GiB ([the SD card reference](../sd-card.md)). The OS reads a file from the card's FAT32 volume with its own FAT32 reader (`drivers/storage/fat32_rw.c`).
@@ -261,8 +261,7 @@ The pieces below are implemented in the OS image and checked on the host and in 
   (reported, normal return), one flipped bit (digest mismatch, normal return), a task outside the space faults at the
   region base with a level 1 permission fault, a device that is present and fails (metadata, request start, mid-stream,
   absent), switch cost, and regions beyond the board's memory (no start).
-- **Test application** `apps/large-region-test` (`SUNSTONE_APPLICATION=large-region-test`, needs
-  `-DSUNSTONE_A733_DRAM_DECODE_PROBE=ON`): it now reads `/input/read-test` (`tools/region_test_file.py write`) with
+- **Test application** `apps/large-region-test` (`SUNSTONE_APPLICATION=large-region-test`): it now reads `/input/read-test` (`tools/region_test_file.py write`) with
   `ss_file_read` into 1 GiB taken with `ss_memory_acquire`, then runs the switch benchmark and read passes with the
   vector loads of `apps/dram-bandwidth/kernel.c` (a 40 MiB window ten times and the full gigabyte three times), timed with
   the 24 MHz counter; its decoder compares the fold of the memory with the file's. Without the file it reports why and

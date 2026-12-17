@@ -1,81 +1,48 @@
 # Cached eight-core device reservations
 
-The cached image can reserve the NPU convolution service's state, GPU firmware
-and fixed GPU compute context before task creation. This is offline preparation.
-GPU and NPU startup still require their actual platform, power, identity, interrupt,
-recovery and isolation providers.
+An image can reserve a write-back and a non-cacheable pool for device buffers
+inside the OS's own memory. Both pools are optional: without a pool size the
+linker reserves no bytes, and the OS images then give device memory from the
+[large-memory ledger](designs/large-app-regions.md).
 
-The linker accepts an optional 2 MiB write-back pool after image BSS and an optional
-2 MiB non-cacheable pool at `0x41c00000..0x41e00000`. Both belong to the existing
-image reservation. Code, ordinary driver state, all EL1 stacks and write-back
-allocations end before the non-cacheable block. The secure monitor, its stacks
-and the shared translation tables remain in `0x42000000..0x42200000`.
-With no pool sizes supplied, the linker reserves no pool bytes.
+[The link script](../apps/os/link.ld) places the write-back pool after the
+image's BSS and the non-cacheable pool, one complete 2 MiB block, at
+`0x41c00000..0x41e00000`. Code, ordinary driver state, all EL1 stacks and
+write-back allocations end before the non-cacheable block. The link fails when
+they do not.
 
-[The table constructor](../platform/a733-smp-cached/memory.c) runs on the primary
+[The table constructor](../platform/a733-smp-cached/memory.c) runs on core 0
 at EL3 with interrupts masked and both translation regimes cold. It builds the
-complete EL3 and EL1 profiles and gives the non-cacheable block matching attributes
-in both profiles. EL3 retains its nonsecure physical-address selection for that
-block. EL1 cannot access the secure monitor or translation tables. Table publication
-precedes secondary release and cache adoption; later calls refuse active regimes.
-The image does not change cache attributes at runtime.
+complete EL3 and EL1 profiles and gives the non-cacheable block the same memory
+attribute in both. EL3 selects the nonsecure physical address space for that
+block. EL1 cannot access the secure monitor through the pools. Table
+publication precedes secondary release and cache adoption, and a later call
+refuses because a regime is active. The attributes of a pool never change at
+runtime.
 
-[The platform hook](../platform/a733-smp-cached/platform.c) is enabled by
-`SUNSTONE_A733_CACHED_DEVICES`. Its build supplies immutable
-`a733_cached_device_inputs`, the actual constructor dependencies and both pool
-sizes. The input structure, firmware, authenticated NPU model and callback storage
-remain in the image. The firmware and model bytes must be included in the build
-identity. The firmware clock field must agree with the later admitted GPU clock.
+## Device preparation waits for all eight cores
 
-The platform also exports `a733_smp_device_preparation_admitted` independently
-of that option. Native DMA setup can use the same actual boot guard without
-constructing accelerator objects. Removing the conditional compilation leaves
-the guard body unchanged. The affected native platform unit compiles and exports
-the guard; evidence is in
-`~/.cache/sunstoneos/evidence/cached-preparation-guard-20261016/`.
-This change has no new complete-image or runtime result. The previously sealed
-physical observer bundle remains unchanged.
+All eight cores complete the pre-scheduler check in
+[apps/os/platform.c](../apps/os/platform.c) before core 0 prepares any device.
+`a733_smp_device_preparation_admitted()` tells device code whether that point
+has been reached. It requires core 0 at EL1 with translation and caches on and
+interrupts masked, all eight cores through the check, the kernel's release flag
+still clear, and the startup deadline not passed. The other cores stay behind
+the kernel's release flag until core 0 starts the scheduler, so preparation
+runs alone.
 
-All eight cores complete the existing pre-scheduler barrier before the primary
-calls [the device constructor](../platform/a733-smp-cached/devices.c). Admission
-checks actual barrier completion, primary EL1 identity, enabled caches and the
-unreleased kernel flag. Admission also checks the startup deadline before
-construction and before publishing success. Secondary cores remain behind the kernel release flag.
-The primary constructs the NPU convolution state, GPU firmware state, MIPS mappings,
-compute programs, context, command and planner-sized GPU page tables. Successful
-preparation is published with release/acquire ordering. A failed admitted attempt
-cannot retry; all acquired parent allocations remain reserved. No child allocation
-can release its parent.
+## Check
 
-These constructors occupy 399 write-back pages and 51 non-cacheable pages.
-The write-back pool retains 113 free pages, or 452 KiB. A CE entropy engine
-would consume one additional page, leaving 448 KiB. This composition creates no
-entropy engine or entropy readiness. A 640×480 NV16 camera frame alone requires
-600 KiB. Concurrent camera, video, DMA and accelerator use needs additional boot
-reservations backed by a qualified DRAM handoff; the initial pools do not establish
-capacity for every onboard device.
+`checks/cached-device-reservations.py` links the table constructor, the
+pre-scheduler check and the pool allocator with the OS's link script and runs
+them on eight QEMU CPUs. Every core translates both pools and their borders at
+EL3 and EL1. The check also requires the refusal of a table construction
+while a regime is active, the refusals of
+`a733_smp_device_preparation_admitted()`, and one unreleasable lease in each
+pool.
+Earlier results are in
+[cached-device-reservations.jsonl](evidence/cached-device-reservations.jsonl).
 
-Cold exclusive ownership, resolved dirty aliases, reset cache state and physical
-interconnect coherence remain external boot prerequisites. Register readbacks,
-software barriers and retained allocations cannot establish them. The reported
-12 GiB capacity remains unqualified. All metadata and mappings remain private and
-immutable under the existing cooperative platform contract. Ordinary EL0 access
-is not isolated by these mappings. Other pool users remain idle during construction
-and serialize every later pool mutation through a common owner or lock.
-
-No host check remains for the reservations. A QEMU reset harness with eight
-emulated Cortex-A53 CPUs executed read and write translations across both
-complete pools at EL3 and EL1 on every core, the cold-regime refusal, the
-protected-range checks, primary/barrier/deadline admission, actual NPU and GPU
-constructor preparation and release publication. It showed that all six parent
-leases remain device-owned and unreleasable
-([cached-device-reservations.jsonl](evidence/cached-device-reservations.jsonl)).
-Preparation evidence does not qualify physical cache coherence, watchdog
-recovery or device completion.
-
-Relinking identical objects with the prior and current default linker scripts
-produces identical allocated sections, load-segment bytes and geometry, and symbol
-values. Both absent pools end at BSS without adding bytes. An image whose BSS and
-write-back pool reach into the non-cacheable block fails to link. Raw inputs,
-executed ELF and results are retained in
-`~/.cache/sunstoneos/evidence/cached-device-reservations-20261016/`.
+Register readbacks, software barriers and retained allocations do not show
+physical cache coherence, and the mappings do not isolate EL0 code from the
+pools.

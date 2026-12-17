@@ -2,11 +2,11 @@
 
 Status: the cached-base consolidation, the first port change (items 1 to 5) and the placement header are **implemented** and checked in emulation only. Acquire and release locks (item 6) are **implemented** as FIFO ticket locks, which are **qualified on the board** in [the scheduler locks status](../status/scheduler-locks.md). PMR writes without `DSB` (item 7) are **open**. Section numbers refer to [performance-architecture.md](../performance-architecture.md).
 
-The observe and supervised images build from the cached diagnostic's source list. The SMP port drops supervisor calls, locks and barriers that protect no shared data. Compile-time constants name the A55 cluster (cores 0–5), the A76 pair (cores 6 and 7) and the core of each role.
+The SMP port drops supervisor calls, locks and barriers that protect no shared data. Compile-time constants name the A55 cluster (cores 0–5), the A76 pair (cores 6 and 7) and the core of each role.
 
 ## Data flow and ownership
 
-- **Build.** Only `cmake/a733-smp-cached.cmake` patches `port.c`, `portASM.S`, `portmacro.h` and `tasks.c`. The observe and supervised images, like `cmake/a733-smp-cached-devices.cmake`, take the cached target's `SOURCES`, replace `boot.c`, `continue.S`, `diagnostic.c` and the admission file, and add their USB and publication sources. Each keeps its identity tag, contract and result magic, and its pinned hashes of the cached `boot.c` and `continue.S`.
+- **Build.** Only `cmake/a733-smp-cached.cmake` patches `port.c`, `portASM.S`, `portmacro.h` and `tasks.c`. The OS image compiles the patched files with its own start code in `apps/os`.
 - **Scheduler state.** Each core owns its critical nesting, interrupt nesting, yield request, FPU flag and lock-ownership bits. The task and ISR locks are the only port state that several cores write.
 - **Core type.** Admission verifies it once: `valid_report()` in `platform/a733/cpu_entry.c` and `a733_cpu_coherence_plan()` in `platform/a733/cpu_coherence.c` refuse any started core whose `MIDR_EL1` is not Cortex-A55 (part 0xD05) for cores 0–5 or Cortex-A76 (part 0xD0B) for cores 6 and 7. Under the scheduler the type is a fixed function of the core index, so nothing reads `MIDR` again.
 - **Image identity.** The port patches alter every cached-family build identity, so board evidence stays bound to the identity it ran.
@@ -15,7 +15,7 @@ The observe and supervised images build from the cached diagnostic's source list
 
 Items 1 to 5 remove instructions and keep every barrier on a path that still touches shared data.
 
-1. **Core index and current task in `TPIDRRO_EL0`.** Bits [47:0] hold the current TCB address, bits [55:48] the core index, and bit 56 is set when the task runs at EL1. The register is UNKNOWN at reset, so the entry code of the cached images (`platform/a733-smp-cached/continue.S`) and the eight-core diagnostic (`a733_smp_pre_scheduler`) clears it before the first kernel call. The context-restore path writes all three fields for the task it resumes, and `prvSelectHighestPriorityTask` writes the TCB field on its own core.
+1. **Core index and current task in `TPIDRRO_EL0`.** Bits [47:0] hold the current TCB address, bits [55:48] the core index, and bit 56 is set when the task runs at EL1. The register is UNKNOWN at reset, so the entry code of the cached images (`apps/os/continue.S`) and the eight-core diagnostic (`a733_smp_pre_scheduler`) clears it before the first kernel call. The context-restore path writes all three fields for the task it resumes, and `prvSelectHighestPriorityTask` writes the TCB field on its own core.
    - While the TCB field is zero, `ucPortGetCoreID` and `xTaskGetCurrentTaskHandle` take the supervisor-call path, so QEMU, the instruction models and every check that starts an image part-way work without an entry write.
    - Once the field is set, `ucPortGetCoreID` is `MRS`, `UBFX`, `RET`, and `xTaskGetCurrentTaskHandle` returns the TCB field with one `MRS`. A task's own TCB does not change when it migrates, so the read needs no mask.
    - An EL0 task can read the register; it holds that task's own handle and core, which the API already returns.

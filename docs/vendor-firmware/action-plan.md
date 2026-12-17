@@ -312,7 +312,7 @@ period bounds the latency.
 ([CPU backsolve](../reference-backsolve-cpu.md#divergences-ranked-by-their-chance-of-stopping-a-core),
 item 5).
 
-**SunstoneOS today.** Absent. CNTKCTL_EL1 = 3 (`platform/a733-smp-cached/continue.S:139`–`140`,
+**SunstoneOS today.** Absent. CNTKCTL_EL1 = 3 (`apps/os/continue.S:139`–`140`,
 `platform/a733/cpu_continue.S:121`).
 
 **Change.** Write CNTKCTL_EL1 = `0xa7`: EL0 counter access, EVNTEN, and
@@ -525,7 +525,7 @@ Each tranche names its files and the work it waits for.
 | 1 | Host analysis and records: 9 (decode), 12 (search), 13, 17, 18 | `drivers/clock/a733_cpu_clock.c`, documents, cache analysis | Nothing |
 | 2 | Read-only state row: 4 | `tools/prepare-board-bundles.py` | The GPU vendor-state work, which edits the same file |
 | 3 | Production EL3 security setup: 1; the monitor's SRAM-routing restore from action 2 | `platform/a733/monitor.c` | The GPU vendor-state work, so that one write table serves both monitors |
-| 4 | CPU startup robustness: 7, 8, 15, 16 | `platform/a733-smp-cached/continue.S`, `platform/a733/cpu_continue.S`, `irq_table.c`, the GIC probes, `patches/freertos-smp-c.patch` | Multicore correctness (`continue.S`, `irq_table.c`, the probes) and multicore performance (the FreeRTOS patch); action 15 also waits for tranche 2 |
+| 4 | CPU startup robustness: 7, 8, 15, 16 | `apps/os/continue.S`, `platform/a733/cpu_continue.S`, `irq_table.c`, the GIC probes, `patches/freertos-smp-c.patch` | Multicore correctness (`continue.S`, `irq_table.c`, the probes) and multicore performance (the FreeRTOS patch); action 15 also waits for tranche 2 |
 | 5 | NPU production: 2, 6, 11 | `drivers/npu/`, `platform/a733/npu_native.c` | Tranche 3 for the EL3 restore; action 6 on port 3-1 also needs its bin from tranche 2 |
 | 6 | GPU firmware start: 5 | `drivers/gpu/pvr_gpu_start.c`, its reference check | The GPU vendor state becoming the production default |
 | 7 | CPU and DSU clocks: 3, 10, 14 | `drivers/clock/a733_cpu_clock.c`, `apps/os/cpu.c`, `platform/a733/cpu_coherence.c` | Tranche 1 for the settle wait; the performance design gate; the user's approval of each change |

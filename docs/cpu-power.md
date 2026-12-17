@@ -54,7 +54,7 @@ The image change has four parts:
   shares its time slice whenever an application task of idle priority is
   ready, because the list then exceeds eight entries. Round-robin among tasks
   of any higher priority is unchanged.
-- **EL0 WFI.** Idle tasks run at EL0. `platform/a733-smp-cached/continue.S`
+- **EL0 WFI.** Idle tasks run at EL0. `apps/os/continue.S`
   sets `SCTLR_EL1.nTWI` (bit 16) beside `nTWE`; otherwise `WFI` at EL0 traps
   to EL1 with exception class `0x01` (Arm DDI0616A.a, section E3.2).
   `SCR_EL3.TWI` and `HCR_EL2.TWI` are already 0.
@@ -70,7 +70,7 @@ The check no host check (evidence: cpu-power-states-model-budgets (docs/evidence
 cached diagnostic image with a workload in which one task per secondary core
 blocks on a notification and the core 0 task sleeps for 64 ticks. It executes
 the image in the instruction model of
-[a733-smp-cached.py](../checks/a733-smp-cached.py), where `WFI` stops a core
+`checks/a733-smp-cached.py` (removed), where `WFI` stops a core
 until an interrupt is pending for it. After the 64-tick window, a notification
 from core 0 and then a two-tick delay must each wake every secondary task on
 its own core.

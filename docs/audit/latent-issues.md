@@ -669,7 +669,7 @@ as documented.
 **Root cause.** Physical multicore work produced two corrections: commit
 2633e50 initializes the Secure `ICC_PMR_EL1` at EL3, and commit cddf71b sets
 `SCTLR_EL1.nTWE` so EL0 `WFE` does not trap. Both went only into
-[platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S).
+`platform/a733-smp-cached/continue.S`.
 The uncached image links
 [platform/a733/cpu_continue.S](../../platform/a733/cpu_continue.S), which
 still sets `SCR_EL3=0x535` (FIQ routed to EL3) without the Secure PMR write and

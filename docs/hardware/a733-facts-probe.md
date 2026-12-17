@@ -24,7 +24,7 @@ A fact is one decoded field of one register. Its entry in the JSON file has thes
 
 Each register is decoded by the layout of the view it was read in. The A733 probe reads the GIC at Non-secure EL1
 with two security states (`GICD_CTLR.DS` clear). `DS` is not visible to Non-secure software; that it is clear is
-taken from source (`platform/a733-smp-cached/boot.c:95` stops the boot when `DS` is set), as is `SCR_EL3.FIQ` = 1
+taken from source (`apps/os/boot.c:229` stops the boot when `DS` is set), as is `SCR_EL3.FIQ` = 1
 (`continue.S:98-99`); the shifted `ICC_PMR_EL1` view and the `ICC_IGRPEN0_EL1` trap agree. In that view `GICD_CTLR` shows only EnableGrp1 (bit 0), EnableGrp1A
 (bit 1), ARE_NS (bit 4) and RWP (bit 31); `DS`, `ARE_S`, EnableGrp0 and EnableGrp1S are not shown (IHI0069,
 `GICD_CTLR`, "Non-secure access when GICD_CTLR.DS == 0"). `GICD_IGROUPR`, `GICD_IGRPMODR`, `GICR_IGROUPR0` and
@@ -188,13 +188,13 @@ measurement.
 
 | # | Value or behaviour | Code site | Host model site | Fact |
 | --- | --- | --- | --- | --- |
-| 1 | PPI 27 priority byte written (the API mask since 1a1c6b061), Non-secure read-back | `platform/a733-smp-cached/platform.c` (a733_smp_primary_el1), `apps/npu-finite/deadline.c` | `platform/qemu-os/platform.c` local_init, GIC models | `gic.redist.intid27.priority[_after_write]` |
-| 2 | PPI 30 priority byte | `platform/a733-smp-cached/platform.c` | `platform/qemu-os/platform.c` | `gic.redist.intid30.priority[_after_write]` |
-| 3 | `ICC_PMR_EL1` unmasked read-back (0xf0 measured; an earlier run showed 0xf8) | `platform/a733/platform.c` configASSERT, `apps/os/cpu-return.c` core_can_schedule, `apps/os/cpu-return-el0.S` | `GicModel` in `tools/hw_facts.py`; the five Unicorn models | `gic.cpuif.icc_pmr_el1.readback_after_write_ff` |
+| 1 | PPI 27 priority byte written (the API mask since 1a1c6b061), Non-secure read-back | `apps/os/platform.c` (a733_smp_primary_el1), `apps/npu-finite/deadline.c` | `platform/qemu-os/platform.c` local_init, GIC models | `gic.redist.intid27.priority[_after_write]` |
+| 2 | PPI 30 priority byte | `apps/os/platform.c` | `platform/qemu-os/platform.c` | `gic.redist.intid30.priority[_after_write]` |
+| 3 | `ICC_PMR_EL1` unmasked read-back (0xf0 measured; an earlier run showed 0xf8) | `platform/a733/platform.c` configASSERT, `apps/os/cpu-return.c` core_can_schedule, `apps/os/cpu-return-el0.S` | `GicModel` in `tools/hw_facts.py` | `gic.cpuif.icc_pmr_el1.readback_after_write_ff` |
 | 4 | `ICC_PMR_EL1` read-back of the API mask | `patches/freertos-smp-c.patch` (xPortStartScheduler) | same | `...readback_after_write_api_mask` |
-| 5 | Secure PMR bit 7 after EL3 writes 0xff | `platform/a733-smp-cached/continue.S` | `secure_pmr` in the Unicorn models | `gic.cpuif.icc_pmr_el1.inherited` |
-| 6 | `ICC_CTLR_EL1` PRIbits 5 (only `ICC_AP0R0` and `ICC_AP1R0` exist), IDbits | `platform/a733-smp-cached/continue.S` comments and active priority clears | `checks/a733-smp-cached.py` | `gic.cpuif.icc_ctlr_el1.pribits`, `.idbits` |
-| 7 | `ICC_RPR_EL1` at idle 0xff | the FreeRTOS port (`patches/freertos-smp-c.patch`) | no host check (evidence: docs/evidence/a733-facts-probe.jsonl a733-facts-probe-removed-host-check-results), `checks/a733-smp-cached.py` | `gic.cpuif.icc_rpr_el1.idle` |
+| 5 | Secure PMR bit 7 after EL3 writes 0xff | `apps/os/continue.S` | none | `gic.cpuif.icc_pmr_el1.inherited` |
+| 6 | `ICC_CTLR_EL1` PRIbits 5 (only `ICC_AP0R0` and `ICC_AP1R0` exist), IDbits | `apps/os/continue.S` comments and active priority clears | none | `gic.cpuif.icc_ctlr_el1.pribits`, `.idbits` |
+| 7 | `ICC_RPR_EL1` at idle 0xff | the FreeRTOS port (`patches/freertos-smp-c.patch`) | no host check (evidence: docs/evidence/a733-facts-probe.jsonl a733-facts-probe-removed-host-check-results) | `gic.cpuif.icc_rpr_el1.idle` |
 | 8 | `GICD_CTLR` ARE_S and ARE_NS set and group enables clear at route time | `platform/a733-smp-cached/irq_table.c` (a733_irq_table_route) | `checks/a733-irq-table.c` | `gic.dist.gicd_ctlr.*` |
 | 9 | `GICD_TYPER` line count bounds each routed INTID | `platform/a733-smp-cached/irq_table.c` | `checks/a733-irq-table.c` | `gic.dist.gicd_typer.itlinesnumber` |
 | 10 | INTID 97 group, configuration, enable, pending, active, priority, route (bind clauses 3 to 9) | `platform/a733/npu_irq.c` bind_refusal | no host check (evidence: npu-board-image-checks) | `gic.dist.spi97.*` |
@@ -203,15 +203,15 @@ measurement.
 | 13 | Other device SPIs: 56 to 61, 67, 69, 70, 80, 81, 95, 149, 153, 161, 185, 200, 201, 228, 242 | `drivers/spi`, `include/a733_pwm.h`, `a733_lradc.h`, `a733_adc.h`, `a733_gpu_backend.h`, `a733_ce.h`, `drivers/rtc/a733_rtc_boot.c`, `apps/isp0/irq.h`, `apps/pcie-*/irq.c` | per-driver checks | `gic.dist.spiN.*` |
 | 14 | SGI 0 to 3 priorities and group (Secure 0xd8, 0xf0, 0xe8 and 0xe0 since 1a1c6b061; Non-secure view) | `platform/a733-smp-cached/continue.c`, port | `checks/hw-facts.py` (`test_image_state`) | `gic.redist.intid0.priority` to `intid3.priority` |
 | 15 | `GICR_TYPER`, `GICR_WAKER` words read at pre-release admission | `platform/a733-smp-cached/continue.c` | none | `gic.redist.gicr_typer`, `gicr_waker` |
-| 16 | Redistributor group, enable, pending, active words of SGI and PPI frames | `platform/a733-smp-cached/continue.c` | the Unicorn models (`0x10080`, `0x10100`) | `gic.redist.sgi_ppi.*` |
-| 17 | `CNTFRQ_EL0` is 24 MHz | `platform/a733/counter_clock.c`, `platform/a733-smp-cached/start.S` (writes it), `include/` conversions by 24 | `platform/qemu-os/platform.c` (declares 24 MHz), `checks/a733-smp-cached.py` | `cpu.cntfrq_el0` |
-| 18 | `MPIDR_EL1` affinity: core in Aff1, Aff0, Aff2 and Aff3 zero | `platform/a733/cpu_start.c` a733_cpu_index | `checks/a733-smp-cached.py` (`0x81000000 | c << 8`) | `cpu.mpidr_el1.*` |
-| 19 | `MIDR_EL1` masked part number: Cortex-A55 on cores 0 to 5, Cortex-A76 on cores 6 and 7 | `platform/a733/cpu_coherence.c`, `platform/a733/cpu_entry.c` | `checks/a733-smp-cached.py`, no host check (evidence: docs/evidence/a733-facts-probe.jsonl a733-facts-probe-removed-host-check-results) (`0x412fd050`, `0x414fd0b1`) | `cpu.midr_el1.*` |
-| 20 | `REVIDR_EL1` selects errata workarounds | `platform/a733/cpu_entry.c` | the same models | `cpu.revidr_el1` |
-| 21 | `CTR_EL0`, `CLIDR_EL1`, `CCSIDR_EL1` per cache: line size, sets, ways, levels | `arch/aarch64/cache.S`, `platform/a733/cpu_observation.c`, `kernel/scheduler/topology.c` | `checks/a733-smp-cached.py` (`ctr_el0`, `clidr_el1`) | `cpu.ctr_el0.*`, `cpu.clidr_el1`, `cache.ccsidr_el1.selN` |
-| 22 | `ID_AA64ISAR0_EL1` atomics (LSE), `ID_AA64MMFR2_EL1.CCIDX` | `platform/a733/cpu_observation.c` | `checks/a733-smp-cached.py` | `cpu.id_aa64isar0_el1.atomic`, `cpu.id_aa64mmfr2_el1.ccidx` |
-| 23 | `ID_AA64MMFR0_EL1` physical address range, granules | `arch/aarch64`, `platform/a733-smp-cached/memory.c` table geometry | `checks/a733-smp-cached.py` (`id_aa64mmfr0_el1: 2`) | `cpu.id_aa64mmfr0_el1.*` |
-| 24 | `ID_AA64PFR0_EL1` EL levels, GIC system registers, FP and AdvSIMD | the cached boot and the port | the models | `cpu.id_aa64pfr0_el1.*` |
+| 16 | Redistributor group, enable, pending, active words of SGI and PPI frames | `platform/a733-smp-cached/continue.c` | none | `gic.redist.sgi_ppi.*` |
+| 17 | `CNTFRQ_EL0` is 24 MHz | `platform/a733/counter_clock.c`, `platform/a733-smp-cached/start.S` (writes it), `include/` conversions by 24 | `platform/qemu-os/platform.c` (declares 24 MHz) | `cpu.cntfrq_el0` |
+| 18 | `MPIDR_EL1` affinity: core in Aff1, Aff0, Aff2 and Aff3 zero | `platform/a733/cpu_start.c` a733_cpu_index | none | `cpu.mpidr_el1.*` |
+| 19 | `MIDR_EL1` masked part number: Cortex-A55 on cores 0 to 5, Cortex-A76 on cores 6 and 7 | `platform/a733/cpu_coherence.c`, `platform/a733/cpu_entry.c` | no host check (evidence: docs/evidence/a733-facts-probe.jsonl a733-facts-probe-removed-host-check-results) | `cpu.midr_el1.*` |
+| 20 | `REVIDR_EL1` selects errata workarounds | `platform/a733/cpu_entry.c` | none | `cpu.revidr_el1` |
+| 21 | `CTR_EL0`, `CLIDR_EL1`, `CCSIDR_EL1` per cache: line size, sets, ways, levels | `arch/aarch64/cache.S`, `platform/a733/cpu_observation.c`, `kernel/scheduler/topology.c` | none | `cpu.ctr_el0.*`, `cpu.clidr_el1`, `cache.ccsidr_el1.selN` |
+| 22 | `ID_AA64ISAR0_EL1` atomics (LSE), `ID_AA64MMFR2_EL1.CCIDX` | `platform/a733/cpu_observation.c` | none | `cpu.id_aa64isar0_el1.atomic`, `cpu.id_aa64mmfr2_el1.ccidx` |
+| 23 | `ID_AA64MMFR0_EL1` physical address range, granules | `arch/aarch64`, `platform/a733-smp-cached/memory.c` table geometry | none | `cpu.id_aa64mmfr0_el1.*` |
+| 24 | `ID_AA64PFR0_EL1` EL levels, GIC system registers, FP and AdvSIMD | the cached boot and the port | none | `cpu.id_aa64pfr0_el1.*` |
 | 25 | `PMCR_EL0.N` event counters | `platform/a733/cpu_pmu.c`, `continue.S` MDCR_EL2.HPMN | `checks/cpu-pmu.py` | not in the probe: no image reads it at EL1 on a board |
 | 26 | NPU admission words: PCK clock gate, two fabric gates, PCK4 policy and status (both 8) | `tools/board_images.py` validate_npu_on, `tools/board.py` npu_on_state, `drivers/power/a733_power_domains.c` | `checks/board-npu-on-admission.py` | `mmio.0x070101ac`, `0x020025c0`, `0x020025e0`, `0x07064000`, `0x07064008`; runner copies in `runner.mmio.*` |
 | 27 | PMIC rails DCDC3 and DCDC5 at 800 mV, DCXO 26 MHz, voltage bin | rail helper (`tools/board_state.py`), `drivers/power/a733_pmic.c` | `platform/qemu-os/mmio.c`, `checks/a733-pmic.c` | `runner.rail.*` (not in the probe) |
@@ -225,7 +225,7 @@ runner and PMIC values.
 
 ## Adoption plan
 
-Host models are converted first and driver code second. The models of rows 3 to 7 and 14 read the facts file;
+Host models are converted first and driver code second. `GicModel` (rows 3, 4 and 14) reads the facts file;
 no driver behaviour depends on it.
 
 Implemented:
@@ -234,10 +234,8 @@ Implemented:
   bits from `ICC_CTLR_EL1.PRIbits`, selects the shifted or unshifted Non-secure view that reproduces the
   measured `ICC_PMR_EL1` read-back, fails with `ContradictsTable` when neither does, and returns an observed
   Non-secure priority for an interrupt that has one.
-- `checks/a733-smp-cached.py` and no host check (evidence: docs/evidence/a733-facts-probe.jsonl a733-facts-probe-removed-host-check-results) use `GicModel` for the priority mask,
-  the Non-secure writes, the Non-secure reads and the `ICC_PMR_EL1` and `ICC_RPR_EL1` views.
-- `checks/hw-facts.py` fails when one of those models hard-codes the mask, the shift or a Non-secure priority
-  literal, when the table and the layout of the C code differ, and when the facts file is malformed.
+- `checks/hw-facts.py` fails when `GicModel`, the table or the layout of the C code differ, and when the facts file
+  is malformed.
 
 Remaining, in order:
 
@@ -249,10 +247,8 @@ Remaining, in order:
    Non-secure priority byte by `NS_VIEW(route priority)` taken from the measured pair for INTID 187, 97 and 27.
 4. `platform/qemu-os/platform.c` and the QEMU board registers: seed `CNTFRQ_EL0`, `MIDR_EL1`, `MPIDR_EL1` and
    the PMR read-back from the table where QEMU allows it, and state where QEMU differs.
-5. `checks/a733-smp-cached.py` ID registers, `CTR_EL0`, `CLIDR_EL1` and `MIDR_EL1` (rows 17 to 24): load the
-   per-core values.
-6. Rows 26 and 27: `tools/board_images.py` reads its gate masks and expected policy values from the table.
-7. Rows 8, 9, 11 and 13: compare the route installer's checks with the measured Secure and Non-secure fields.
+5. Rows 26 and 27: `tools/board_images.py` reads its gate masks and expected policy values from the table.
+6. Rows 8, 9, 11 and 13: compare the route installer's checks with the measured Secure and Non-secure fields.
 
 ## Host tests
 

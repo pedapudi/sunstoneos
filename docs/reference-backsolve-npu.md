@@ -318,8 +318,7 @@ kernel (`linux-orangepi` `2ac08e8c…`).
 - The sources do not say whether the front end fetches exactly that many bytes, stops at the END pair, or only treats the
   count as an upper bound. The register specification is closed (see the list of closed references above), and the
   vendor always writes the maximum, so no source shows that a smaller count works or that the front end never reads
-  beyond a short buffer. SunstoneOS documents that assumed a full prefetch span (`docs/npu-memory.md`,
-  `docs/npu-reserved.md`) recorded a safe rule, not a measurement.
+  beyond a short buffer. SunstoneOS documents that assumed a full prefetch span (`docs/npu-memory.md`) recorded a safe rule, not a measurement.
 
 The reading used here is a fetch size in 8-byte units that the front end does not exceed. It is a hypothesis with no
 vendor basis for values other than the maximum, so the first board run that writes a smaller word confirms or refutes it.
@@ -513,7 +512,7 @@ Nonsecure EL1 is stored as 0xd8.
 | PPI 27, OS image | `platform/a733-smp-cached/continue.c:112-125`; `platform.c:121` | EL3 reads IGROUPR0 (group 1 set) and IGRPMODR0 (clear), clears the ICFGR1 edge bit and reads it back; EL1 then writes priority byte 0xd8 and ISENABLER0 | Group by the base monitor, as for Linux's bulk write; priority written at Nonsecure EL1, stored as 0xec |
 | PPI 27, idle benchmark | `apps/npu-finite/monitor.c:49-79` | EL3: captures priorities, base init, clears ICFGR edge bit, writes Secure priority 0xd8, waits for RWP, reads back | Matches the Secure view |
 | PPI 27, setup check | `apps/npu-finite/deadline.c` | EL1 reads the priority byte and requires the Nonsecure view 0xb0 | Matches the view, fixed in 5dd7cb4b |
-| SGI | `platform/a733-smp-cached/platform.c:191` | The FreeRTOS cross-core yield; no NPU code configures it | Not an NPU path. Its priority is set by the port and is not derived here |
+| SGI | `apps/os/platform.c:228` | The FreeRTOS cross-core yield; no NPU code configures it | Not an NPU path. Its priority is set by the port and is not derived here |
 
 **Answer on the API mask.** The three views agree. The platform builds with
 `SUNSTONE_SECURE_MONITOR`, so `configUNIQUE_INTERRUPT_PRIORITIES` is 16,
@@ -522,7 +521,7 @@ Nonsecure EL1 is stored as 0xd8.
 `11 << 4 = 0xb0` to `ICC_PMR_EL1` at Nonsecure EL1 (`patches/freertos-smp-c.patch:109`;
 `freertos-smp-asm.patch:176`). The monitor sets `SCR_EL3.FIQ = 1`:
 `scr_el3 = 0x505` at `platform/a733/monitor.c:124-125` and `0x535` at
-`platform/a733-smp-cached/continue.S:98`, and initializes the Secure PMR to 0xff
+`apps/os/continue.S:98`, and initializes the Secure PMR to 0xff
 so the Nonsecure PMR write takes effect (`continue.S:82-86`). The PMR is thus
 stored as `(0xb0 >> 1) | 0x80 = 0xd8`. The GIC signals an interrupt only when its
 stored priority is numerically below the stored PMR. The stored priority of

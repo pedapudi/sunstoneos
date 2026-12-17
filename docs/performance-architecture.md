@@ -211,12 +211,6 @@ the CPU relies on it.
 
 **Where.**
 
-- [platform/a733/device_memory_layout.c](../platform/a733/device_memory_layout.c)
-  `a733_device_memory_prepare` translates every 4 KiB page of the extended
-  pools, read and write: 196,608 write-back pages and 4,096 non-cacheable pages
-  ([checks/device-memory-capacity.c](../checks/device-memory-capacity.c)
-  asserts `(196608+4096)/64` batches). EL1 maps those pools with 2 MiB blocks
-  ([platform/a733-smp-cached/memory.c](../platform/a733-smp-cached/memory.c)).
 - [drivers/dma/dma_memory.c](../drivers/dma/dma_memory.c) `dma_memory_accept`
   translates every 4 KiB page of every mapping on every submit, for job tables
   that are fixed when the DMA service initializes.
@@ -230,9 +224,7 @@ the CPU relies on it.
 **Cost.** Each translation in
 [arch/aarch64/device_memory.c](../arch/aarch64/device_memory.c) masks DAIF,
 saves `PAR_EL1`, issues `AT`, an `ISB` that drains the pipeline, reads and
-restores `PAR_EL1`, and restores DAIF: an estimated 30–100 cycles. Boot
-preparation performs about 401,000 translations (counted), which is an
-estimated 25–80 ms at 494 MHz; 392 block checks cover the same memory. An NPU
+restores `PAR_EL1`, and restores DAIF: an estimated 30–100 cycles. An NPU
 job over a 4 MiB graph pool performs at least 2,048 translations (counted)
 before any page-table scan.
 
@@ -513,8 +505,7 @@ that services a packet 20 µs after it is written; the model is not a maintained
 
 | Metric | Baseline | Budget |
 | --- | --- | --- |
-| Translations to admit the extended device pools | About 401,000 (counted) | One per 2 MiB block: 392 for the same 784 MiB |
-| Memory mapped at EL1 | 128 MiB of DDR in 2 MiB blocks ([platform/a733/cpu_coherence.c](../platform/a733/cpu_coherence.c)), plus the extended pools | Full 12 GiB in 1 GiB and 2 MiB blocks, with page-table memory under 64 KiB |
+| Memory mapped at EL1 | 128 MiB of DDR in 2 MiB blocks ([platform/a733/cpu_coherence.c](../platform/a733/cpu_coherence.c)) | Full 12 GiB in 1 GiB and 2 MiB blocks, with page-table memory under 64 KiB |
 | Per-page work in any DDR admission or test path | Per page | Per block, except a memory test that writes every byte by design |
 
 ## 4. How designs and reviews apply this document

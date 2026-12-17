@@ -65,8 +65,7 @@ shared data:
   `xTaskGetCurrentTaskHandle` read it with one `MRS`. A task's own handle does
   not change when it migrates, so the read needs no interrupt mask.
 - **Zero means not yet resumed.** The register is UNKNOWN at reset. The entry
-  code of the cached images (`platform/a733-smp-cached/continue.S`) and the
-  eight-core diagnostic (`a733_smp_pre_scheduler`) clears it before any kernel
+  code (`apps/os/continue.S`) clears it before any kernel
   call; QEMU and the instruction models reset it to zero. While the TCB field
   is zero, both functions use the supervisor-call path, so code that runs
   before the first task, and emulators that start an image part-way, behave as
@@ -134,8 +133,8 @@ design's targets of 100 instructions for the EL1 pair, 180 for the EL0 pair and
 pair are the four calls to `vPortRecursiveLock`, which keep their `configASSERT`
 checks and barriers.
 
-The cached eight-core instruction model, run with `--count`, gives the median
-per call over its scheduler run:
+The instruction model of a cached eight-core diagnostic image gave the median
+per call over its scheduler run. The image and its model no longer exist:
 
 | Function | Base: instructions, SVC, DSB, ISB | Changed |
 | --- | --- | --- |
@@ -149,12 +148,6 @@ The seven supervisor calls that this table still shows in the tick were
 `SVC 117`, which sends the yield SGI to other cores; the next section removes
 them. In this image every task runs at EL0, so the remaining
 critical-section calls use the supervisor path for the mask.
-
-```sh
-cache="$HOME/.cache/sunstoneos"
-python3 checks/a733-smp-cached.py --evidence "$cache/evidence/smp-cached-count" \
-  --image <a733-smp-cached-diagnostic.elf> --count
-```
 
 The counts are emulator evidence. QEMU models no cache-line transfer between
 cores, so it shows neither the cost of a nesting word written by another core
@@ -184,9 +177,8 @@ admits that core; the union of those tasks' affinity masks is computed once
 per distinct running priority per tick. The idle priority keeps its length
 test, so idle tasks without per-core affinity behave as before.
 
-Measured with the cached eight-core instruction model on the diagnostic built
-from the base tree and from this tree (2026-10-24). `checks/a733-smp-cached.py
---count` reports, in `tick_by_wakes`, the ticks that wake no task (no
+The same model ran the diagnostic built before and after this change
+(2026-10-24). It separates the ticks that wake no task (no
 `prvYieldForTask` entry), the ticks taken while the scheduler is suspended,
 which only pend the tick, and the ticks that wake tasks, whose SGIs are
 required preemptions:
@@ -214,29 +206,6 @@ EL0 round trip rises from 14,127 to 14,169 instructions: the EL0 send path is
 5 instructions longer, and QEMU's lock-wait interleaving amplifies a longer
 send, as a control build with five no-ops in the base send path shows (EL0
 round trip 14,147, EL1 12,240). The rule allowed 24 instructions per EL0 send.
-
-### One cached base builds every cached eight-core image
-
-The observe and supervised images take the cached diagnostic's source list and
-its patched kernel, and replace only the boot, vector, diagnostic and
-admission files (`a733_smp_observer` in
-cmake/a733-smp-observe.cmake, deleted on 2026-12-14 with both images). The build
-patches one kernel instead of three, and the three CMake files have 200 lines
-instead of 325. Built from the same sources before the port changes, each
-image's instructions matched the previous build. Outside the 32 bytes of
-`a733_smp_build_id`, the cached image is byte-identical; the observe and
-supervised images differ in 433 and 1,018 bytes, all in `configASSERT`
-file-name strings, whose kernel copy path now names the cached build, and in
-the addresses that point at them.
-
-The port changes alter every cached-family build identity, so board evidence
-stays bound to the identity it ran:
-
-| Image | Identity before these changes | Identity with them |
-| --- | --- | --- |
-| Cached diagnostic | `e377251e3653dc4d48a9066d26ae552aa2c3e6abbc7e9ed3d57793a3630acf1d` | `a84a36befd4d61e29e911b683faeb1e7f322048e120f23ad392fe10282237027` |
-| USB observer | `144491f5679836f651aabe0a84e91cee41e9057418266dfc89a96aa3dcd6b4f0` | `2c7773bfd399465a3def5f795bd45944f069913a4d7a9ab3f13e877cd4625458` |
-| Supervised observer | `83ea52a2b4a287cf53fd9a6e1fea572fba6236ee999ebb2360dbbd42a8b63206` | `fe89501ef8801cbd9d69aab3b1c6902e3d4ab9f2db64cd0b5b38c6b2d050f2aa` |
 
 ## Each task keeps its own thread pointer
 

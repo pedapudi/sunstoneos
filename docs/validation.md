@@ -329,10 +329,10 @@ at different depths or names put the same headers in different places beside the
 at different checkout paths (found in the stage-1 decoder image check), and `build-id-inputs.txt` showed a block of
 `kernel/scheduler/*.h` moved. The identities now sort their inputs by portable path (`src/...`, `build/...`, `cache/...`:
 `sunstone_sort_inputs` in `cmake/aarch64-clang.cmake`, applied before every digest loop and inside `sunstone_identity_digests`), and the
-gpu-application and cached-devices identities pass the text of their compile options, definitions and link options through
-`sunstone_portable_text`, which the other identities already did. `checks/build-id-checkout-path.py` copies the tree to two paths of
-different depth and name, configures both, and requires the same eleven `build-id.txt` files with the same ids; on bringup before the change
-eight of the eleven differed. A copy with one source byte changed must change the OS image id.
+gpu-application identity passes the text of its compile options, definitions and link options through
+`sunstone_portable_text`, as the other identities do. `checks/build-id-checkout-path.py` copies the tree to two paths of
+different depth and name, configures both, and requires the same `build-id.txt` files with the same ids. A copy with one source byte
+changed must change the OS image id.
 
 The board record's `git_revision` is the revision of the source the image was built from, read from the image. Every image carries the
 48-byte object `a733_source_revision`: `SRV1`, the 40 hex digits of HEAD, a flag that the revision was known and a flag for uncommitted

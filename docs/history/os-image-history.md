@@ -1238,7 +1238,7 @@ The resulting image uses the 808-byte session and requests no CPU operating-poin
 change. Its recognition task and inference worker run on A55 cores 2 and 3.
 
 This configuration still starts all eight CPUs through
-[cached boot](../../platform/a733-smp-cached/boot.c) before the shared scheduler
+cached boot (`platform/a733-smp-cached/boot.c`) before the shared scheduler
 runs. Disabling A76 recognition changes task placement; it does not remove
 secondary startup, coherence, interrupt delivery or scheduling from the image.
 The current CPU qualification image has physically completed its finite

@@ -1,12 +1,12 @@
 # Bounded scheduling and payload checks on all eight CPUs
 
 Status: the CPU reliability application builds, passes its OS link check and
-passes offline return-image preparation. Its scheduler model passes seven
-cases. Image `02-reliability` ran on 3-3 and failed with the CPU clock
-driver in RETAINED at `return-cpu.c:159`. Evidence is under
-`~/.cache/sunstoneos/evidence/cpu-reliability-1031/start-1/`. Another worker owns
-the defect. Physical startup repeatability, sustained operation, full restoration,
-recurring local interrupts and idle/wake remain unqualified.
+passes offline return-image preparation. No host check executes it. Image
+`02-reliability` ran on 3-3 and failed with the CPU clock driver in RETAINED at
+`return-cpu.c:159`. Evidence is under `~/.cache/sunstoneos/evidence/cpu-
+reliability-1031/start-1/`. Another worker owns the defect. Physical startup
+repeatability, sustained operation, full restoration, recurring local interrupts
+and idle/wake remain unqualified.
 
 The application extends the existing finite CPU workload through the general
 [application kit](../../include/sunstone_app.h). It uses the existing FreeRTOS
@@ -76,28 +76,6 @@ are needed. Artifact hashes, full coordinator commands and stage-specific
 failure expectations are in the build directory's `README.md`.
 Further launches remain held pending resolution of the recorded failure
 and current runner admission.
-
-The host check uses the real patched FreeRTOS kernel, task creation,
-notifications, delays, interrupt frames and existing floating-point assembly.
-OS admission, clock/thermal records, architectural registers and peripherals
-are fixtures. Eight rounds exercise the same loop as the board image.
-It stops at `ss_finish`; existing CPU-return checks cover the terminal barrier.
-
-```sh
-"$HOME/.cache/sunstoneos/bin/cfg.sh" "$PWD" "$cpu_build/scheduler-model" \
-  -S "$PWD/checks/cpu-reliability-model" -DMIMUS_DIR=
-cmake --build "$cpu_build/scheduler-model" --target a733-smp-cached-diagnostic -j8
-"$HOME/.cache/sunstoneos/venv/bin/python3" -B checks/cpu-reliability.py \
-  "$cpu_build/scheduler-model/a733-smp-cached-diagnostic.elf" \
-  --out "$cpu_build/scheduler-check-reviewed"
-```
-
-Passing cases cover normal execution, delayed suspension, completion before
-notification, payload corruption, a missing producer, wrong operating points
-and thermal throttling. Both delayed-worker cases retain the worker at
-completion and verify the immutable result. Decoder cases reject malformed
-headers, too few ticks, incomplete rounds and wrong payload sums.
-No model result establishes physical cache coherence or IRQ delivery timing.
 
 The longer recognition failure remains unlocated. Its saved run record is
 `~/.cache/sunstoneos/evidence/sol-cpu-robustness-1031/recognition-return/session.json`.

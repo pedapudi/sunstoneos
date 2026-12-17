@@ -106,7 +106,7 @@ Both continuation paths write `MDCR_EL3 = 0x10000000` (`MDCR_MTPME_BIT`), so
 `TPM` (bit 6) is 0 and EL1 PMU accesses do not trap to EL3; `SCR_EL3 = 0x535`
 makes EL1 Non-secure, where counting is permitted. Both
 [platform/a733/cpu_continue.S](../../platform/a733/cpu_continue.S) and
-[platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S)
+[apps/os/continue.S](../../apps/os/continue.S)
 copy `PMCR_EL0.N` into `MDCR_EL2.HPMN` (keeping `TPM`, `TPMCR` and `HPME`
 zero), as the vendor monitor does, because `HPMN = 0` leaves EL1 no counter and
 is CONSTRAINED UNPREDICTABLE on Armv8.2 cores. `checks/a733-cpu-continue.py`

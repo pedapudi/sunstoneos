@@ -24,8 +24,7 @@ Status:
   refuses. No pinned source documents the DRAM controller or firewall
   registers, so it makes no access and returns 0. The cached table builder in
   `platform/a733-smp-cached/memory.c` links a weak definition with the same
-  result. The OS image always links the address-test definition, and other images
-  do when built with `SUNSTONE_A733_DRAM_DECODE_PROBE`:
+  result. The OS image always links the address-test definition:
   `drivers/dram/a733_dram_decode_probe.c` replaces the weak one and tests the addresses
   by writing and reading back a distinct token at each probe address and
   returns 1 only when every token returns intact.

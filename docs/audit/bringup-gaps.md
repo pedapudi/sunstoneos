@@ -98,7 +98,7 @@ and NPU. Three mechanisms prevent combination:
 
 - Each device adds its interrupt with a `platform.patch` file that inserts one
   interrupt number into the shared handler in
-  [platform.c](../../platform/a733-smp-cached/platform.c). Patches for
+  `platform/a733-smp-cached/platform.c`. Patches for
   different devices cannot be combined into one handler.
 - The board composition exposes one link-time application hook,
   `board_application_start` in
@@ -332,7 +332,7 @@ boot to the primary agent.
 
 | Contract variant | Lifetime | Watchdog and FEL fields |
 | --- | --- | --- |
-| Generic cached admission ([admission.c](../../platform/a733-smp-cached/admission.c)) | 4 s watchdog lease | Required, FEL flag `0x5aa5a55a` |
+| Generic cached admission (`platform/a733-smp-cached/admission.c`) | 4 s watchdog lease | Required, FEL flag `0x5aa5a55a` |
 | Supervised board (admission.c) | 60 s; 20 s for G2D, DisplayPort, deinterlace and ISP0 | Required to be zero |
 | Armed board and storage maintenance | Session deadline below the recovery bound | Required |
 | Supervised mimus | 180 s | Required to be zero |

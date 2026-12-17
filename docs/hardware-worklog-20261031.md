@@ -2688,7 +2688,7 @@ to the stated scope:
   Physical inference, SRAM confinement and interrupt delivery remain unqualified;
   this graph does not run or replace unchanged mimus.
   Arbitrary model uploads, runtime switching, other operators and mimus
-  acceleration remain outstanding. The [native memory session](npu-reserved.md)
+  acceleration remain outstanding. The native memory session (`docs/npu-reserved.md`, removed)
   now reserves one linker-owned allocation for all six buffers and private
   tables, then invokes the actual authenticated preparation path. Focused
   emulator checks execute native translation/cache operations and retain the

@@ -9,7 +9,7 @@ The port sources are `patches/freertos-smp-c.patch`, `patches/freertos-smp-asm.p
 ## Measurement
 
 - The instruction counts of the plain FreeRTOS SMP kernel (critical-section pairs, notifications, the same-core switch, cross-core round trips, an SGI to the sending core, one counter clock read, the tick wakes of an unpinned task, `__getreent`) came from a two-core QEMU image under `-icount shift=0` on `cortex-a55` and `cortex-a76` cores. That kernel no longer exists, its check was removed, and the records are in `docs/evidence/multicore-performance-1025.jsonl`.
-- [checks/a733-smp-cached.py](../../checks/a733-smp-cached.py) `--count` runs the cached eight-core diagnostic in the instruction model and gives the median instructions, `SVC`, `DSB`, `DMB` and `ISB` per call and per IRQ. `--late-ticks 5` puts the counter five periods past the pending tick deadline while core 0 has no IRQ in progress. The model treats the timer PPI as level-sensitive, as the GIC does, and reports `CNTP_CTL_EL0.ISTATUS`.
+- `checks/a733-smp-cached.py --count` ran a cached eight-core diagnostic image in an instruction model and gave the median instructions, `SVC`, `DSB`, `DMB` and `ISB` per call and per IRQ. `--late-ticks 5` put the counter five periods past the pending tick deadline while core 0 has no IRQ in progress. The model treated the timer PPI as level-sensitive, as the GIC does, and reported `CNTP_CTL_EL0.ISTATUS`. The image and its model were removed.
 
 QEMU on an x86-64 host and the instruction model execute the real instructions but do not reproduce the Arm memory model, so neither can show a missing or misplaced barrier. The ordering arguments below rest on reasoning until a board session tests them.
 
@@ -35,7 +35,7 @@ Two cores read `CNTPCT_EL0` at slightly different times, so a sample taken after
 - The `DSB SY` and `ISB` before `ERET` on the exit that returns to the interrupted task. `ERET` uses the `SPSR_EL1` and `ELR_EL1` just written and is a context synchronization event, which also completes the EOI. Linux `kernel_exit` and TF-A `el3_exit` return with no barrier between.
 - The `DSB SY` and `ISB` on the exit that switches context. `portSAVE_CONTEXT` reads `SPSR_EL1` and `ELR_EL1` back with `MRS`, which observes the writes in program order, and another core that resumes the saved task is ordered by the kernel locks that `vTaskSwitchContext` takes. `portRESTORE_CONTEXT` keeps its own `DSB SY` and `ISB` after the PMR write.
 
-One `DSB SY` stays before `MSR ICC_EOIR1_EL1`, so a handler's device write that clears a level interrupt completes before the EOI; no reference shows it unneeded with these device drivers. No `ISB` follows the EOI because the next dependent instruction is the `ERET`, or the `ISB` after the PMR write on the switching exit. The SGI handler's per-core count (`platform/a733-smp-cached/platform.c`) is a relaxed load and store, because only its own core writes it.
+One `DSB SY` stays before `MSR ICC_EOIR1_EL1`, so a handler's device write that clears a level interrupt completes before the EOI; no reference shows it unneeded with these device drivers. No `ISB` follows the EOI because the next dependent instruction is the `ERET`, or the `ISB` after the PMR write on the switching exit. The SGI handler's per-core count (`apps/os/platform.c`) is a relaxed load and store, because only its own core writes it.
 
 ## Wake placement
 
@@ -45,7 +45,7 @@ The partitioned kernel places a woken task by owner (`docs/designs/scheduler-par
 
 ## Late ticks in up to three calls per IRQ
 
-The tick acknowledgement advances the compare value by one period, so a tick IRQ taken N periods late would leave the compare value in the past and the timer would fire N more times in a row. The tick IRQ in `platform/a733-smp-cached/platform.c` therefore:
+The tick acknowledgement advances the compare value by one period, so a tick IRQ taken N periods late would leave the compare value in the past and the timer would fire N more times in a row. The tick IRQ in `apps/os/platform.c` therefore:
 
 - reads `CNTP_CTL_EL0.ISTATUS` and processes no tick when the timer condition no longer holds, as Linux's timer handler acts only on `ISTATUS`;
 - after the first tick handler call reads `ISTATUS` again; when the condition still holds, the IRQ was late. It makes at most three tick handler calls in all (`TICK_CALLS_PER_IRQ`), as `hrtimer_interrupt` retries at most three times, with one comparison of the counter against the next deadline plus a period deciding whether a third call is due;

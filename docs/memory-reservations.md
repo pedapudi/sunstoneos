@@ -16,7 +16,7 @@ The compact profile takes `__device_pool_size` in multiples of 4 KiB.
 For example, `-Wl,--defsym=__device_pool_size=65536` reserves 64 KiB of backing.
 Without a size declaration, the linker reserves no backing or records.
 It refuses partial pages, a pool that would leave the image's RAM reservation
-(below `0x41f00000` in the cached SMP image, `platform/a733-smp-cached/link.ld`)
+(below `0x41f00000`, `apps/os/link.ld`)
 and a pool that would overlap an uncached mapping.
 
 The `.device_pool` section reserves memory without adding upload bytes.
@@ -135,10 +135,9 @@ clean uses EL1-only instructions, so acquire on a write-back pool must run at
 EL1. A pool initialized as Non-cacheable runs no clean. The [GPU firmware constructor](gpu-reserved.md)
 adds a separate optional uncached linker block with attributes established before
 MMU/cache enable. Both pools remain disjoint inside the existing image reservation.
-[NPU convolution](npu-reserved.md) binds one complete session to the write-back pool.
 IOMMU tables, camera frames and video buffers still need concrete consumer
-bindings and device-address policies. Cached multicore builds use their own
-linker geometry, with separate admission for extended device-memory reservations.
+bindings and device-address policies. The geometry of the eight-core images is
+in [cached device reservations](cached-device-reservations.md).
 
 ## DMA users bind through the pool session
 

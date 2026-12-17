@@ -638,7 +638,7 @@ each one before changing it.
 ### Avoid SVCs for core identity and thread-local state
 
 **Findings:** `smp-4` (low), `x-concurrency-7` (low).
-**Files:** [platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S),
+**Files:** `platform/a733-smp-cached/continue.S`,
 [runtime/newlib_smp.c](../../runtime/newlib_smp.c),
 [patches/freertos-smp-asm.patch](../../patches/freertos-smp-asm.patch),
 [patches/freertos-smp-c.patch](../../patches/freertos-smp-c.patch),
@@ -712,7 +712,7 @@ review of the acquire and release ordering.
 **Finding:** `smp-10` (low).
 **Files:** [include/FreeRTOSConfig.h](../../include/FreeRTOSConfig.h),
 [platform/a733-smp-cached/FreeRTOSConfig.h](../../platform/a733-smp-cached/FreeRTOSConfig.h),
-[platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S).
+`platform/a733-smp-cached/continue.S`.
 
 **Current behavior.** Both idle hooks are disabled. The cached EL1 entry sets
 `SCTLR_EL1 = 0x30d41805`, which leaves `nTWI` clear, so EL0 cannot execute

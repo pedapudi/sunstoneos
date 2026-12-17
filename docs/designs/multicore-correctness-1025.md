@@ -40,7 +40,7 @@ Scope: `cpu_continue.c` links into every image built from the cached sources and
 
 ## 3. Every core sets up the unused EL2 and zeroes its active priorities
 
-`a733_cached_enter_el1` in `platform/a733-smp-cached/continue.S` performs the steps that the references perform for an operating system entered at EL1 with EL2 unused:
+`a733_cached_enter_el1` in `apps/os/continue.S` performs the steps that the references perform for an operating system entered at EL1 with EL2 unused:
 
 - beside CNTHCTL_EL2 and CNTVOFF_EL2: VPIDR_EL2 = MIDR_EL1, VMPIDR_EL2 = MPIDR_EL1, CNTHP_CTL_EL2 = 0;
 - at EL3, after the group enables are cleared and before SCR_EL3 is set: SCR_EL3.NS cleared, then ICC_AP0R0_EL1 = 0, an ISB, and the Secure ICC_AP1R0_EL1 = 0;

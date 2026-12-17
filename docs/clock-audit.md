@@ -148,7 +148,7 @@ first board step: CPU-B to 1404 MHz at 800 mV with the A76 cores off.
 | Clock | (a) Current | (b) Vendor top | (c) Hardware maximum | (d) Gap and cause |
 | --- | --- | --- | --- | --- |
 | DCXO | 26, enabled and stable (`0x07090160` = `0x983fb0f7`, both boards) | 26 | 26 crystal (DS:6033) | None |
-| Generic timer | `CNTFRQ_EL0` = 24 MHz (`platform/a733-smp-cached/continue.S:21-23`); FreeRTOS tick 1 kHz | 24 | Fixed | None |
+| Generic timer | `CNTFRQ_EL0` = 24 MHz (`apps/os/continue.S:21-23`); FreeRTOS tick 1 kHz | 24 | Fixed | None |
 | PLL_REF | 24 from 26 × 96 ÷ 104 (`0xf8675f00`, both boards) | Same (ccu.c:38-56) | VCO 1.9–2.8 GHz (UM 4.1.3.2) | None |
 | PLL_CPU_L, PLL_CPU_B, PLL_DSU | See the CPU table | | VCO 650 MHz to 2.26 GHz (UM 4.1.3.2) | |
 | PLL_DDR | Unread; boot0 sets it during training | boot0 | VCO 1.26–2.52 GHz | Unknown until the dump |

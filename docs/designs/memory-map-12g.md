@@ -65,8 +65,7 @@ replaces the weak definition with it. The capacity check reads each built
 image's symbol table and reports which definition was linked.
 
 **Address-test definition.** `drivers/dram/a733_dram_decode_probe.c` defines
-the check by an address test and links into cached images when the CMake
-option `SUNSTONE_A733_DRAM_DECODE_PROBE` is on. The memory qualification
+the check by an address test. The OS image links it. The memory qualification
 image's run on port 3-1 passed its window scan over 6,258,688 words and its
 page signature over 3,129,344 pages in `0x4400_0000`–`0x3_4000_0000`, with no
 page holding another page's signature (an alias) and no beacon; the training

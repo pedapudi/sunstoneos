@@ -566,7 +566,7 @@ GIC, USB0 and UART0 bases) are listed separately in that file.
 
 SunstoneOS's EL3 code is [`monitor.c`](../../platform/a733/monitor.c) and
 [`monitor.S`](../../platform/a733/monitor.S) for the boot core, and
-[`continue.S`](../../platform/a733-smp-cached/continue.S) with
+[`continue.S`](../../apps/os/continue.S) with
 [`cpu_continue.c`](../../platform/a733/cpu_continue.c) for secondaries.
 Secondary power-on is [`cpu_start.c`](../../platform/a733/cpu_start.c).
 

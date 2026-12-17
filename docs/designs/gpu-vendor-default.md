@@ -38,8 +38,7 @@ one definition, `include/a733_el3_security.h`:
 - `platform/a733/monitor.c`, which the returning images use;
 - `apps/storage-read-single-core/monitor.c`, which the single-core application
   images use;
-- `platform/a733-smp-cached/boot.c` (`a733_smp_boot`), which the multicore
-  application and OS images use through their boot patches. It makes the writes
+- `apps/os/boot.c` (`a733_smp_boot`), which the OS images use. It makes the writes
   after starting the secondaries, which wait for the primary's continuation, and
   before that continuation;
 

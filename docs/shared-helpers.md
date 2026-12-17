@@ -71,7 +71,7 @@ ordinary address. A *wrapping* range is one whose exclusive end does not fit.
 | Variant | Meaning | Helper | Files | Example callers |
 | --- | --- | --- | --- | --- |
 | Disjoint, NULL and wrap refused | Both non-NULL, both ends fit, no shared byte; zero length allowed | `a733_ranges_disjoint` | 53 | the native adapters, the crypto engine and PCIe drivers, `drivers/usb/a733_typec.c`; `bt_range_disjoint()` in `include/bt_memory.h` |
-| Disjoint and nonempty | As above, and both lengths nonzero | `a733_ranges_disjoint_nonempty` | 10 | `drivers/gpu/pvr_cccb.c`, `platform/a733/npu_reserved.c`, `platform/a733/dma_startup.c` |
+| Disjoint and nonempty | As above, and both lengths nonzero | `a733_ranges_disjoint_nonempty` | 10 | `drivers/gpu/pvr_cccb.c`, `platform/a733/dma_startup.c` |
 | Empty ranges are disjoint | Zero length is disjoint from everything, even NULL | `a733_ranges_disjoint_or_empty` | 1 | `bt_range_disjoint_empty()` in `include/bt_memory.h` |
 | Optional second range | First range required; NULL second range is absent | `a733_ranges_disjoint_optional_second` | 1 | `drivers/net/aic8800_dispatch.c` |
 | Fail-closed overlap | True when either end wraps or a byte is shared; no NULL rule | `a733_ranges_overlap_or_wrap` (pointers), `a733_extents_overlap_or_wrap` (integers) | 16 | `drivers/display/*.c`, `drivers/camera/*.c`, `drivers/pinctrl/a733_pins.c`, `drivers/iommu/a733_iommu.c` |
@@ -149,7 +149,7 @@ use them. A `struct a733_mapping_rule` states the rule:
 | Device registers, one direction | `READ` or `WRITE`, `{0x00, ANY}`, identity | `platform/a733/maintenance_watchdog.c` `mappings` |
 | NPU device registers | `{0x00, ANY}` or `{0x04, ANY}`, given physical address | `device_mapping` in `platform/a733/npu_native.c` |
 | Write-back pools and images | `WRITE` or `READ`, `{0xff, INNER}`, identity | `memory_reservations.c`, `a733_dma_pool.c` `image`, `gpu_reserved.c` `private_image` |
-| Normal-NC pool | `READ_WRITE`, `{0x44, OUTER \| INNER}`, same SH, identity | `memory_uncached.c`, NC pages in `device_memory_layout.c` |
+| Normal-NC pool | `READ_WRITE`, `{0x44, OUTER \| INNER}`, same SH, identity | `memory_uncached.c` |
 | Display mapping | `READ_WRITE`, given attribute with `OUTER \| INNER` unless the attribute is 0x00, same SH, given physical address | `a733_display_native_mapping()` |
 | USB2 buffers | `WRITE`, given attribute with `OUTER \| INNER` for 0x44 and `ANY` otherwise, identity | `mappings` in `drivers/usb/a733_usb2_native.c` |
 | GPU output spans | `WRITE`, `{0xff, ANY}` or `{0x44, ANY}`, physical address not compared | `output_span` in `platform/a733/gpu_backend.c` |
@@ -324,8 +324,7 @@ The copies that a migration could replace are:
   interrupt-table and observer USB units under `platform/`,
   `apps/storage-read-single-core/monitor.c` and the stage-2 loader and
   admission under `boot/a733/stage2/`.
-- Mapping checks: the direct calls in `platform/a733-smp-cached/devices.c` and
-  `apps/storage-read-single-core/runtime.c`.
+- Mapping checks: the direct calls in `apps/storage-read-single-core/runtime.c`.
 
 `enum a733_dma_cache` is the cache operation type of the DMA controller's
 callback table, so its uses stay with that interface. The counts come from

@@ -10,7 +10,7 @@ In the resident lifetime of the integrated OS image
 ([os-image.md](../os-image.md)), an EL1 exception on any core takes the
 stackless path `a733_cached_cold_fault`, which issues an SMC with the EL1
 syndrome in `x1`. The EL3 handler `a733_cached_el3_fault`
-([continue.S](../../platform/a733-smp-cached/continue.S)) parks the core. Every
+([continue.S](../../apps/os/continue.S)) parks the core. Every
 park of any core stops WDT0 renewal, each EL1 fault and deliberate exit leaves a
 record in the retained-result reservation, and the next boot reports the
 previous boot's records over USB0.
@@ -91,7 +91,7 @@ No interrupt is added: the supervising task polls every 20 ms for renewal,
 which section 3 permits.
 
 - **Slots.** The eight slots occupy `0x42001000`–`0x42001400` inside the 16 KiB
-  `.result` reservation at `0x42000000` ([link.ld](../../platform/a733-smp-cached/link.ld)).
+  `.result` reservation at `0x42000000` ([link.ld](../../apps/os/link.ld)).
   No other OS-image record uses that page. EL1 keeps no mapping of it. EL3 sees
   it as Secure Device-nGnRnE with translation on and as Secure Device memory
   with it off, so every access is uncached and needs no cache maintenance.
