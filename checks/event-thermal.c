@@ -26,6 +26,8 @@ enum a733_thermal_result event_stop(struct a733_thermal *driver,uint64_t until)
     ++stops;return A733_THERMAL_STOPPED;
 }
 int os_stop_requested(void){return returning;}
+/* The bound of the stop's current class, which an earlier class has passed; 0 outside a stop. */
+uint64_t os_stop_deadline_us(void){return returning?1:0;}
 /* The owner reports each completed step to the supervisor (BOARD_PROGRESS). */
 static unsigned progress;
 void board_service_progress(unsigned service){assert(service==OS_TASK_THERMAL);++progress;}
@@ -62,6 +64,14 @@ static void test(void *unused)
         assert(reads==seen&&!closing&&os_quiesce_recorded(&thermal_quiesce));
         returning=1;assert(os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_FAULT);
         printf("fault_reads=%u\n",reads);fflush(stdout);
+        return;
+    }
+    if(!strcmp(scenario,"late")){
+        /* A stop whose earlier classes are past their bound: the sampling goes on, and the sensor has no fault. */
+        const unsigned seen=reads;returning=1;
+        wait_until(phase+1100000);
+        assert(reads==seen+4&&!failures&&!os_quiesce_recorded(&thermal_quiesce));
+        printf("late_reads=%u\n",reads);fflush(stdout);
         return;
     }
     const unsigned wakes=clocks-1;
@@ -103,7 +113,7 @@ static void test(void *unused)
 int main(int argc,char **argv)
 {
     assert(argc==3);scenario=argv[1];phase=strtoull(argv[2],NULL,10);
-    assert(!strcmp(scenario,"idle")||!strcmp(scenario,"irq")||!strcmp(scenario,"fault"));
+    assert(!strcmp(scenario,"idle")||!strcmp(scenario,"irq")||!strcmp(scenario,"fault")||!strcmp(scenario,"late"));
     assert(os_quiesce_register(&thermal_quiesce));
     host_rtos_run(test,NULL,2,2000000);return 0;
 }

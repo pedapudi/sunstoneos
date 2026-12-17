@@ -31,7 +31,7 @@ def run(exe,scenario,phase):
     return values
 
 exe=build('candidate');cases=[]
-for scenario,phase in [('idle',0),('idle',123),('irq',123),('fault',0)]:
+for scenario,phase in [('idle',0),('idle',123),('irq',123),('fault',0),('late',0)]:
     cases.append(dict(scenario=scenario,**run(exe,scenario,phase)))
 baseline=[]
 if a.baseline_source:
@@ -45,6 +45,14 @@ mutant=host_rtos.mutated(a.output,'apps/os/thermal.c',
 control=build('negative-control',['THERMAL_SOURCE="'+str(mutant)+'"'])
 result=subprocess.run([str(control),'idle','123'],capture_output=True,text=True,env=environment(),timeout=20)
 assert result.returncode!=0,'tick-wake control passed'
+# A read bounded by the stop's deadline must fail once an earlier class has passed it.
+mutant=host_rtos.mutated(a.output,'apps/os/thermal.c',
+    'return a733_smp_counter()/24+A733_THERMAL_STALE_US;',
+    'const uint64_t until=a733_smp_counter()/24+A733_THERMAL_STALE_US,stop=os_stop_deadline_us();return stop&&stop<until?stop:until;',
+    'thermal-stop-bound.c')
+control=build('stop-bound-control',['THERMAL_SOURCE="'+str(mutant)+'"'])
+result=subprocess.run([str(control),'late','0'],capture_output=True,text=True,env=environment(),timeout=20)
+assert result.returncode!=0,'stop-bound control passed'
 (a.output/'result.json').write_text(json.dumps(dict(passed=True,cases=cases,baseline=baseline,
     negative_control='tick-wake control fails',source_sha256=hashlib.sha256((ROOT/'apps/os/thermal.c').read_bytes()).hexdigest(),
     limits='Real thermal task, FreeRTOS kernel and deadline implementation; modeled THS, GIC and CPU clock effects.'),indent=2)+'\n')

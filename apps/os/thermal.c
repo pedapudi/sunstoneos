@@ -238,12 +238,9 @@ int os_thermal_report_copy(uint64_t expected,uint32_t offset,size_t bytes,
 }
 /* The bound of one driver operation (a read of the five channels, or the stop): the policy's staleness period, after
  * which a reading no longer counts as fresh and the policy throttles whatever the read then returns
- * (A733_THERMAL_STALE_US, the thermal zones' polling delay). A stop's own bound ends it sooner. */
-static uint64_t deadline(void)
-{
-    const uint64_t until=a733_smp_counter()/24+A733_THERMAL_STALE_US,stop=os_stop_requested()?os_stop_deadline_us():0;
-    return stop&&stop<until?stop:until;
-}
+ * (A733_THERMAL_STALE_US, the thermal zones' polling delay). It does not take a stop's bound: the sampling goes on while
+ * the earlier classes stop, and one of them past its bound would make the next read a thermal fault. */
+static uint64_t deadline(void){return a733_smp_counter()/24+A733_THERMAL_STALE_US;}
 static int live(void)
 {return board_live(NULL)&&!atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&
     !atomic_load_explicit(&thermal.failed,memory_order_acquire);}

@@ -61,7 +61,7 @@ enum a733_thermal_result cadence_poll(struct a733_thermal *d)
 {(void)d;return poll_ready?A733_THERMAL_READY:A733_THERMAL_PENDING;}
 enum a733_thermal_result cadence_read(struct a733_thermal *d,uint64_t deadline,struct a733_thermal_sample *s)
 {
-    (void)deadline;
+    assert(deadline>model_time);   /* the driver faults on a deadline that has passed (a733_thermal.c timely) */
     if(read_fault){
         /* A driver fault, as fault_at in drivers/thermal/a733_thermal.c: its site, the fault flag, the token retained. */
         d->fault=1;d->fault_site=read_fault;(void)a733_clock_retain(NULL,NULL);return A733_THERMAL_RETAINED;
