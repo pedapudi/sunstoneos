@@ -13,7 +13,6 @@
 #define vTaskSuspend(t) abort()
 #include "../apps/os/os-services.h"
 static int started, readied;
-static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
 static void os_service_ready(enum os_service s){(void)s;readied=1;}
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
@@ -36,7 +35,7 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 static uint64_t now_us;
 static uint32_t bgr, gpadc24m=UINT32_C(0x80000000), apb1=0, sr_con=UINT32_C(0x01df002f), ctrl=UINT32_C(0x00800000);
 static uint32_t cs_en, intc, ints, data[SS_ADC_CHANNELS];
-static int gic_enabled, clock_held, converts=1, reset_pulses;
+static int gic_enabled, clock_held, converts=1, reset_pulses, release_fails;
 static uint32_t trace[16];static unsigned traced;
 static void record(uint32_t step){assert(traced<16);trace[traced++]=step;}
 uint32_t os_owner_rd(uintptr_t a)
@@ -107,11 +106,24 @@ int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclus
     clock_held=1;t->id=1;return 1;
 }
 int os_owner_clock_release(struct a733_clock_token *t)
-{if(t->id){assert(clock_held);clock_held=0;t->id=0;}return 1;}
+{if(t->id&&release_fails)return 0;if(t->id){assert(clock_held);clock_held=0;t->id=0;}return 1;}
 uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared){*shared=A733_CLOCK_FABRIC;return apb1==0?24000000u:0;}
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==70);gic_enabled=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==70);gic_enabled=0;return 1;}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
+/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
+ * reported a fault refuses every open, and is ready only after an open that succeeded. */
+static unsigned faults,fault_step;
+int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_ADC)>=0;}
+int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+{
+    if(!os_owner_start(o))return -1;
+    const int r=os_owner_call(o,op,arg);
+    if(r==1)os_service_ready(OS_SERVICE_ADC);
+    return r;
+}
+void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
+void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
 struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
@@ -126,6 +138,8 @@ int main(void)
     assert(os_adc_start()==1);
     /* Boot left the controller running (gate open, reset released, enabled): the open restarts it from reset. */
     bgr=BGR_GATE|BGR_RESET;ctrl|=CTRL_EN|CTRL_CONTINUOUS;cs_en=1;
+    /* An open that is refused does not make the service ready. */
+    assert(ss_adc_open(0,0)==-1&&started&&!readied);
     assert(ss_adc_open(0xf,10100)==1&&started&&readied&&clock_held);
     static const uint32_t order[]={6,7,1,2,3,4,5};
     assert(traced==sizeof order/sizeof *order&&!memcmp(trace,order,sizeof order));
@@ -156,7 +170,15 @@ int main(void)
     converts=1;
     /* GPADC0_24M not running from the oscillator: refused before any controller write. */
     gpadc24m=0;
-    assert(ss_adc_open(1,0)==-1&&!clock_held);
+    assert(ss_adc_open(1,0)==-1&&!clock_held&&!faults);
+    /* A controller that cannot be returned to reset with its lease given back is this device's fault: reported once, and
+     * the service then offers no device. */
+    gpadc24m=UINT32_C(0x80000000);traced=0;
+    assert(ss_adc_open(1,0)==1&&clock_held);
+    release_fails=1;
+    assert(ss_adc_close()==-1&&faults==1&&fault_step==adc.fault);
+    release_fails=0;
+    assert(ss_adc_open(1,0)==-1&&ss_adc_close()==1&&!clock_held&&faults==1);
     puts("PASS adc-service");
     return 0;
 }

@@ -136,6 +136,9 @@ static struct {
 } cam;
 
 static void note(unsigned step,uint32_t detail){if(!cam.info.fault){cam.info.fault=step;cam.info.fault_detail=detail;}}
+/* The camera could not be returned to the state in which it uses nothing: it keeps what it holds, and this device is
+ * unavailable (os_owner_fault). */
+static void retain(void){cam.phase=RETAINED;os_owner_fault(&owner,cam.info.fault,cam.info.fault_detail);}
 static uint32_t rd(uintptr_t a){return os_owner_rd(a);}
 static void wr(uintptr_t a,uint32_t v){os_owner_wr(a,v);}
 /* Masked write of a camera-block register (not shared with another owner) with readback of the field. */
@@ -490,7 +493,7 @@ static int teardown(void)
     cam.phase=CLOSED;
     return 1;
 }
-static int give_up(void){if(!teardown())cam.phase=RETAINED;return -1;}
+static int give_up(void){if(!teardown())retain();return -1;}
 
 /* --- open ----------------------------------------------------------------------------------------------------------- */
 static const struct twi *bus_twi(const struct camera_sensor_bus *b)
@@ -537,7 +540,7 @@ static int open_op(void *p)
     int retained;
     if(!os_owner_pins(OWNER_ID,r,pin_requests(b,t,r),&cam.pins,&retained)){
         note(F_PINS,(uint32_t)retained);
-        if(retained){cam.phase=RETAINED;return -1;}
+        if(retained){retain();return -1;}
         return give_up();
     }
     if(!release_reset()){note(F_CCU,2);return give_up();}
@@ -752,8 +755,8 @@ static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
         cam.sensor_on=0;
     }
     /* Retained mappings, or a DMA that still writes, keep the memory the application must not get back. */
-    if(rd(DMA_ACTIVE)&1u){note(F_DRAIN,rd(DMA_ACTIVE));a->keep_memory=1;cam.phase=RETAINED;return -1;}
-    if(cam.attached&&os_iommu_detach(CAMERA_MASTERS)!=1){a->keep_memory=1;cam.phase=RETAINED;return -1;}
+    if(rd(DMA_ACTIVE)&1u){note(F_DRAIN,rd(DMA_ACTIVE));a->keep_memory=1;retain();return -1;}
+    if(cam.attached&&os_iommu_detach(CAMERA_MASTERS)!=1){a->keep_memory=1;retain();return -1;}
     cam.attached=0;
     if(cam.frame_range.masters&&os_iommu_release(&cam.frame_range)!=1)a->keep_memory=1;
     if(cam.parameter_range.masters&&os_iommu_release(&cam.parameter_range)!=1)a->keep_memory=1;
@@ -885,10 +888,10 @@ static int stop_op(void *p)
         if(!pwdn(1))note(F_SENSOR,0xfe);  /* the driver faulted before its release: power the sensor down here */
     }
     cam.sensor_on=0;
-    if(rd(DMA_ACTIVE)&1u){note(F_DRAIN,rd(DMA_ACTIVE));cam.phase=RETAINED;return -1;}
+    if(rd(DMA_ACTIVE)&1u){note(F_DRAIN,rd(DMA_ACTIVE));retain();return -1;}
     struct a733_iommu_owner_fault f;
     if(os_iommu_scan(A733_IOMMU_CSI_MASTER,&f)==0)cam.info.iommu_fault=f.micro_status?f.micro_status:1;
-    if(os_iommu_detach(CAMERA_MASTERS)!=1){note(F_IOMMU,3);cam.phase=RETAINED;return -1;}
+    if(os_iommu_detach(CAMERA_MASTERS)!=1){note(F_IOMMU,3);retain();return -1;}
     cam.attached=0;
     a->release=cam.frames;cam.frames=NULL;
     cam.phase=OPEN;
@@ -928,7 +931,6 @@ static int dispatch(unsigned call,void *arg)
 static void camera_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&owner,dispatch,end());
 }
 int os_camera_task_privileged(void (*entry)(void *),void *context){return !context&&entry==camera_task;}
@@ -1036,8 +1038,7 @@ int ss_csi_camera_open(unsigned connector,struct sunstone_camera *camera)
     SS_STACK_TARGET(sunstone_camera.release,csi_release);
     SS_STACK_TARGET(sunstone_camera.stop,csi_stop);
     if(!camera)return -1;
-    if(!os_service_started(OS_SERVICE_CAMERA)){(void)os_service_open(OS_SERVICE_CAMERA);os_service_ready(OS_SERVICE_CAMERA);}
-    const int r=os_owner_call(&owner,CALL_OPEN,&connector);
+    const int r=os_owner_open(&owner,CALL_OPEN,&connector);
     if(r==1)*camera=(struct sunstone_camera){&csi_ops,NULL};
     return r;
 }

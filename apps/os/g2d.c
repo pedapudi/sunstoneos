@@ -842,7 +842,6 @@ __attribute__((noinline)) static int stop_close(void)
 static void g2d_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&owner,dispatch,stop_close());
 }
 
@@ -916,13 +915,8 @@ int os_g2d_start(void)
 /* The calls wait until the owner has done them: 1 done, -1 refused or failed. */
 int ss_g2d_open_until(struct ss_g2d_info *info,uint64_t deadline_us)
 {
-    if(!owner.task)return -1;
-    /* A service a fault made unavailable refuses the open: no device. */
-    if(os_service_open(OS_SERVICE_G2D)<0)return -1;
     const struct open_args a={info,os_media_job_deadline(deadline_us)};
-    const int r=os_owner_call(&owner,CALL_OPEN,(void *)&a);
-    if(r==1)os_service_ready(OS_SERVICE_G2D);
-    return r;
+    return os_owner_open(&owner,CALL_OPEN,(void *)&a);
 }
 int ss_g2d_open(struct ss_g2d_info *info){return ss_g2d_open_until(info,0);}
 int ss_g2d_close(struct ss_g2d_closed *closed){return os_owner_call(&owner,CALL_CLOSE,closed);}

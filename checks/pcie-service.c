@@ -23,7 +23,6 @@
 #define vTaskSuspend(t) abort()
 #include "../apps/os/os-services.h"
 static int started, readied;
-static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
 static void os_service_ready(enum os_service s){(void)s;readied=1;}
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
@@ -484,11 +483,25 @@ int os_owner_rail(uint64_t id,unsigned rail,struct a733_rail_token *lease,unsign
     assert(id==OWNER_ID&&rail==A733_RAIL_BLDO1&&!lease->id&&!rail_held&&!clock_held&&!perst_leased);
     rail_held=1;lease->id=3;*enabled=rail_enabled;*uv=rail_uv;return 1;
 }
+static int rail_release_fails;
 int os_owner_rail_release(struct a733_rail_token *lease)
-{if(lease->id){assert(rail_held&&!perst_leased&&!clock_held);rail_held=0;lease->id=0;}return 1;}
+{if(lease->id&&rail_release_fails)return 0;if(lease->id){assert(rail_held&&!perst_leased&&!clock_held);rail_held=0;lease->id=0;}return 1;}
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==184&&g->distributor==0x03400000);gic_on=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==184);gic_on=0;return 1;}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&os_pcie_owner&&o->task);return dispatch(op,arg);}
+/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
+ * reported a fault refuses every open, and is ready only after an open that succeeded. */
+static unsigned faults,fault_step;
+int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_PCIE)>=0;}
+int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+{
+    if(!os_owner_start(o))return -1;
+    const int r=os_owner_call(o,op,arg);
+    if(r==1)os_service_ready(OS_SERVICE_PCIE);
+    return r;
+}
+void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
+void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
 struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
@@ -620,6 +633,10 @@ int main(void)
     parents_on();controller_reset();
     struct ss_pcie_info info;
 
+    /* An open that fails starts the service and does not make it ready; a refusal is no fault. */
+    lock_fails=1;
+    assert(ss_pcie_open()==-1&&started&&!readied&&!faults);assert_closed();
+    lock_fails=0;
     /* A FEL boot: SERDES unset, the port in reset. The open sets SERDES under the exclusive lease and finds the device. */
     assert(ss_pcie_open()==1&&started&&readied&&serdes_exclusive_seen);
     assert(ss_pcie_info(&info)==1);assert_up(&info);
@@ -684,6 +701,13 @@ int main(void)
     assert(ss_nvme_open(1)==1&&os_pcie_owner.quiesce.bound_us>=(uint64_t)IO_US+2u*ADMIN_US+drive.shutdown_us);
     assert(close_op(NULL)==1&&shutdowns==s+1);nvme_closed();
     assert(close_op(NULL)==1);
+    /* A port whose power cannot be given back is this device's fault: reported once, and the service then offers no
+     * port. */
+    assert(!faults&&ss_pcie_open()==1);
+    rail_release_fails=1;
+    assert(ss_pcie_close()==-1&&faults==1&&fault_step==F_CLOSE);
+    rail_release_fails=0;
+    assert(ss_pcie_open()==-1);
     puts("PASS pcie-service");
     return 0;
 }

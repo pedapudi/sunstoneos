@@ -243,6 +243,8 @@ static int stop(void)
     if(!os_owner_pins_release(&port.perst)){note(F_CLOSE,1);ok=0;}
     if(!os_owner_clock_release(&port.clock)){note(F_CLOSE,2);ok=0;}
     if(!os_owner_rail_release(&port.rail)){note(F_CLOSE,3);ok=0;}
+    /* The port may still be powered, in reset or holding a lease: this device is unavailable (os_owner_fault). */
+    if(!ok)os_owner_fault(&os_pcie_owner,port.info.fault,port.info.fault_detail);
     return ok;
 }
 
@@ -472,7 +474,6 @@ static int dispatch(unsigned call,void *arg)
 static void pcie_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&os_pcie_owner,dispatch,close_op(NULL));
 }
 int os_pcie_task_privileged(void (*entry)(void *),void *context){return !context&&entry==pcie_task;}
@@ -490,12 +491,9 @@ int os_pcie_start(void)
     return os_pcie_owner.task!=NULL;
 }
 
-void os_pcie_service(void)
-{if(!os_service_started(OS_SERVICE_PCIE)){(void)os_service_open(OS_SERVICE_PCIE);os_service_ready(OS_SERVICE_PCIE);}}
 int ss_pcie_open(void)
 {
-    os_pcie_service();
-    return os_owner_call(&os_pcie_owner,CALL_OPEN,NULL);
+    return os_owner_open(&os_pcie_owner,CALL_OPEN,NULL);
 }
 int ss_pcie_info(struct ss_pcie_info *info)
 {

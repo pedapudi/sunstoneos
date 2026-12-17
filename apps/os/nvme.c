@@ -276,8 +276,7 @@ int os_nvme_dispatch(unsigned call,void *arg)
 }
 int ss_nvme_open(uint32_t namespace_id)
 {
-    os_pcie_service();
-    return os_owner_call(&os_pcie_owner,OS_NVME_OPEN,&namespace_id);
+    return os_owner_open(&os_pcie_owner,OS_NVME_OPEN,&namespace_id);
 }
 int ss_nvme_info(struct ss_nvme_info *info)
 {

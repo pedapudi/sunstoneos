@@ -1084,7 +1084,7 @@ static int stop_close(void)
 static void os_video_encode_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
+    os_owner_begin(&owner);
     for(;;){
         const int stop=os_quiesce_requested(&owner.quiesce);
         if(stop&&os_quiesce_result(&owner.quiesce)==OS_QUIESCE_PENDING){os_owner_closed(&owner,stop_close());continue;}
@@ -1141,12 +1141,8 @@ static int call(unsigned op,struct ss_video_encode_stream_config config,uint64_t
 {
     if(!serving())return -1;
     ve.submit_refusal=0;
-    /* A service a fault made unavailable refuses the open: no device. */
-    if(op==CALL_OPEN&&os_service_open(OS_SERVICE_VIDEO_ENCODE)<0)return -1;
     struct ve_call c={.config=config,.deadline=deadline_us};
-    const int r=os_owner_call(&owner,op,&c);
-    if(op==CALL_OPEN&&r==1)os_service_ready(OS_SERVICE_VIDEO_ENCODE);
-    return r;
+    return op==CALL_OPEN?os_owner_open(&owner,op,&c):os_owner_call(&owner,op,&c);
 }
 int ss_video_encode_caps(struct ss_video_encode_caps *out)
 {

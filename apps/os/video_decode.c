@@ -677,7 +677,6 @@ static int stop_close(void)
 static void os_video_decode_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&owner,dispatch,stop_close());
 }
 
@@ -739,11 +738,7 @@ static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t dead
     if(!serving())return -1;
     struct vd_call c={.job=job,.deadline=os_media_job_deadline(deadline_us)};
     if(job&&c.deadline<=now_us())return -1;
-    /* A service a fault made unavailable refuses the open: no device. */
-    if(op==CALL_OPEN&&os_service_open(OS_SERVICE_VIDEO_DECODE)<0)return -1;
-    const int r=os_owner_call(&owner,op,&c);
-    if(op==CALL_OPEN&&r==1)os_service_ready(OS_SERVICE_VIDEO_DECODE);
-    return r;
+    return op==CALL_OPEN?os_owner_open(&owner,op,&c):os_owner_call(&owner,op,&c);
 }
 int ss_video_decode_open_until(uint64_t deadline_us){return call(CALL_OPEN,NULL,deadline_us);}
 int ss_video_decode_open(void){return ss_video_decode_open_until(0);}

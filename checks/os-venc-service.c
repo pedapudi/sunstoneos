@@ -82,6 +82,9 @@ int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const voi
 int os_service_started(enum os_service s){return s==OS_SERVICE_VIDEO_ENCODE;}
 /* The model's faults are the stop's to report (the stop's close): no record or containment outside one (os_quiesce_fault_at). */
 int os_quiesce_stopping(const struct os_quiesce *q){(void)q;return 1;}
+int os_quiesce_recorded(const struct os_quiesce *q){(void)q;return 0;}
+void os_quiesce_contained(struct os_quiesce *q){(void)q;}
+int sunstone_deadline_register(void);
 int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
 {(void)order;return os_quiesce_fault(q,site,value,caller);}
 void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}

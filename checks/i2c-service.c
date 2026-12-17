@@ -27,15 +27,10 @@ struct os_owner { TaskHandle_t task; struct os_owner_call *head, *tail; struct o
 enum os_service { OS_SERVICE_I2C };
 enum os_quiesce_owner { OS_QUIESCE_I2C };
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)1; }
-static void vTaskSuspend(TaskHandle_t t) { (void)t; abort(); }
-static int os_service_started(enum os_service s) { (void)s; return 1; }
-static int os_service_open(enum os_service s) { (void)s; return 0; }
-static void os_service_ready(enum os_service s) { (void)s; }
 static unsigned wakes;
 static void os_application_wake_task(TaskHandle_t t) { (void)t; ++wakes; }
 static void os_application_wake_task_from_isr(TaskHandle_t t, long *w) { (void)t; *w = 0; }
 static int os_application_wait_unless(uint64_t t, int (*p)(void)) { (void)t; (void)p; return 1; }
-static void board_fail_at(uint32_t s, uint32_t v, const void *c) { (void)s; (void)v; (void)c; abort(); }
 static uint32_t os_owner_rd(uintptr_t);
 static void os_owner_wr(uintptr_t, uint32_t);
 static uint64_t os_owner_now_us(void);
@@ -58,6 +53,12 @@ static void *os_owner_call_arg(const struct os_owner_call *c) { (void)c; return 
 static void os_owner_finish(struct os_owner_call *c, int r) { (void)c; (void)r; }
 static void os_owner_closed(struct os_owner *o, int r) { (void)o; (void)r; }
 static int os_owner_call(struct os_owner *o, unsigned op, void *arg) { (void)o; (void)op; (void)arg; return -1; }
+/* The device owner's open, begin and fault (apps/os/device-owner.c, checked by checks/device-owner.c). */
+static unsigned faults, fault_step, fault_detail;
+static int os_owner_open(struct os_owner *o, unsigned op, void *arg) { return os_owner_call(o, op, arg); }
+static void os_owner_begin(struct os_owner *o) { (void)o; }
+static void os_owner_fault(struct os_owner *o, unsigned step, uint32_t detail)
+{ (void)o; if (!faults++) { fault_step = step; fault_detail = detail; } }
 static int os_quiesce_fault(struct os_quiesce *q, uint32_t s, uint32_t v, const void *c)
 { (void)c; if (!q->faults++) { q->site = s; q->value = v; } return 1; }
 #include "../apps/os/i2c.c"
@@ -83,7 +84,8 @@ static int os_owner_update(uintptr_t a, uint32_t mask, uint32_t v)
 static int os_owner_settle(int (*ready)(void *), void *c, uint64_t until, uint64_t step)
 { while (!ready(c)) { if (clock_us >= until) return 0; clock_us += step; } return 1; }
 static int os_owner_gic_enable(const struct gicv3_spi *g) { (void)g; return 1; }
-static int os_owner_gic_disable(const struct gicv3_spi *g) { (void)g; ++masked; return 1; }
+static int gic_fails;
+static int os_owner_gic_disable(const struct gicv3_spi *g) { (void)g; ++masked; return !gic_fails; }
 static int os_owner_clock_release(struct a733_clock_token *t)
 { if (!t->id) return 1; assert(t->id == 1); ++clock_releases; *t = (struct a733_clock_token){0}; return 1; }
 static int os_owner_pins_release(struct a733_pin_lease_banked *l)
@@ -150,5 +152,13 @@ int main(void)
     assert(bad->phase == FAULT && owner.quiesce.faults == 1);
     assert(owner.quiesce.site == (SUNSTONE_CRUMB_FAIL_RETURN | SUNSTONE_CRUMB_FAIL_BOARD << 12 | 0x911));
     assert(owner.quiesce.value == (n[0] | F_CLOSE_PINS << 8 | 7u << 16));
+    /* A bus that cannot be closed is this device's fault when it happens, not only at a stop: the owner reports it with the
+     * bus's own first failure, and the transfers of the other buses go on. */
+    assert(!faults);
+    good->phase = OPEN;
+    good->clock.id = good->pins.id = 1;
+    gic_fails = 1;
+    assert(dispatch(CALL_CLOSE, &(struct call_args){.bus = n[1]}) == -1 && good->phase == FAULT);
+    assert(faults == 1 && fault_step == good->fault && fault_step == F_CLOSE_GIC);
     puts("PASS I2C service: the owner bounds a transfer, and a stop closes the healthy bus before it reports the faulted one");
 }

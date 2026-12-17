@@ -95,6 +95,14 @@ static int note(unsigned step,uint32_t detail)
     if(!hd.info.fault){hd.info.fault=step;hd.info.fault_detail=detail;}
     return 0;
 }
+/* A step that returns the display to idle failed: its blocks may still run, so this device is unavailable
+ * (os_owner_fault). */
+static int unsafe(unsigned step,uint32_t detail)
+{
+    note(step,detail);
+    os_owner_fault(&owner,hd.info.fault,hd.info.fault_detail);
+    return 0;
+}
 static uint32_t rd(uintptr_t a){return os_owner_rd(a);}
 static void wr(uintptr_t a,uint32_t v){os_owner_wr(a,v);}
 /* A field of a block this service owns, with the readback the drivers made. */
@@ -173,7 +181,7 @@ static void vo1_release(void)
 /* Hold VO1 in reset with its gates closed and return its lease. */
 static void hdmi_down(void)
 {
-    if(hd.up&&!ccu(vo1_down,sizeof vo1_down/sizeof *vo1_down))(void)note(F_VO1_RESET,1);
+    if(hd.up&&!ccu(vo1_down,sizeof vo1_down/sizeof *vo1_down))(void)unsafe(F_VO1_RESET,1);
     hd.up=0;
     vo1_release();
 }
@@ -322,8 +330,8 @@ static const struct step de_up_steps[]={
 };
 static void de_down_all(void)
 {
-    if(hd.de_up&&!ccu(de_down,3))(void)note(F_DE_RESET,1);
-    else if(!os_de_sys_put(&hd.de_sys))(void)note(F_DE_RESET,3);
+    if(hd.de_up&&!ccu(de_down,3))(void)unsafe(F_DE_RESET,1);
+    else if(!os_de_sys_put(&hd.de_sys))(void)unsafe(F_DE_RESET,3);
     hd.de_up=0;
     (void)os_owner_clock_release(&hd.de);
 }
@@ -485,13 +493,13 @@ static int tv_setup(void)
 static void hdmi_stop(void)
 {
     static const struct step mute[]={{0x1018,3,2},{0x3000,0x10,0x10},{0x3000,8,0},{0x4001,0x7f,0x7f}};
-    if(!hfields(mute,4))(void)note(F_STOP,0);
+    if(!hfields(mute,4))(void)unsafe(F_STOP,0);
     atomic_store_explicit(&hd.live,0,memory_order_release);
     wr(TV+0x04,0x1f00);   /* interrupt disabled, field flag cleared (the W0C flags 12:8 written 1 stay) */
-    if(!os_owner_gic_disable(&line))(void)note(F_STOP,1);
-    if(!field(TV+0x90,1u<<31,0)||!field(TOP+0x20,0x10100000,0)||!field(PHY+0x20,1u<<27,0))(void)note(F_STOP,2);
+    if(!os_owner_gic_disable(&line))(void)unsafe(F_STOP,1);
+    if(!field(TV+0x90,1u<<31,0)||!field(TOP+0x20,0x10100000,0)||!field(PHY+0x20,1u<<27,0))(void)unsafe(F_STOP,2);
     /* The vendor's top_phy_power(OFF): PHY reset, PDDQ, TX power, SVSRET and HPD sense cleared. */
-    if(!field(PHY,0x1f,0))(void)note(F_STOP,3);
+    if(!field(PHY,0x1f,0))(void)unsafe(F_STOP,3);
 }
 
 /* --- operations ------------------------------------------------------------------------------------------------------ */
@@ -499,12 +507,12 @@ static void off_all(void)
 {
     if(hd.on){
         hdmi_stop();
-        if(!field(DE+0x8140,1,0))(void)note(F_STOP,4);
+        if(!field(DE+0x8140,1,0))(void)unsafe(F_STOP,4);
         /* The DE ends its frame and its fetches within one frame of the stop. */
         os_owner_sleep_us(hd.frame_us);
     }
     hd.on=0;
-    if(!os_display_detach())(void)note(F_DETACH,0);
+    if(!os_display_detach())(void)unsafe(F_DETACH,0);
     de_down_all();
     hdmi_down();
 }
@@ -662,7 +670,6 @@ static int dispatch(unsigned call,void *arg)
 static void display_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&owner,dispatch,end());
 }
 int os_display_task_privileged(void (*entry)(void *),void *context){return !context&&entry==display_task;}
@@ -680,10 +687,12 @@ int os_display_start(void)
     return owner.task!=NULL;
 }
 
+/* The probes (the outputs, the modes) read the sink through the controller before any mode is set: the service starts
+ * with the first of them, and is ready once a mode is set. */
 static int call(unsigned op,void *arg)
 {
-    if(!os_service_started(OS_SERVICE_DISPLAY)){(void)os_service_open(OS_SERVICE_DISPLAY);os_service_ready(OS_SERVICE_DISPLAY);}
-    return os_owner_call(&owner,op,arg);
+    if(!os_owner_start(&owner))return -1;
+    return op==CALL_SET_MODE?os_owner_open(&owner,op,arg):os_owner_call(&owner,op,arg);
 }
 int ss_display_outputs(struct ss_display_output out[SS_DISPLAY_OUTPUTS])
 {

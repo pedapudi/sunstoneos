@@ -24,7 +24,6 @@
 #define pdFALSE 0
 #include "../apps/os/os-services.h"
 static int started, readied;
-static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
 static void os_service_ready(enum os_service s){(void)s;readied=1;}
 enum os_pck_media_client { OS_PCK_CAMERA = 5 };
@@ -234,6 +233,19 @@ int os_owner_gic_enable(const struct gicv3_spi *g)
 int os_owner_gic_disable(const struct gicv3_spi *g){if(g->intid==DMA_INTID)gic_dma=0;else gic_i2c=0;return 1;}
 int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;abort();}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
+/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
+ * reported a fault refuses every open, and is ready only after an open that succeeded. */
+static unsigned faults,fault_step;
+int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_CAMERA)>=0;}
+int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+{
+    if(!os_owner_start(o))return -1;
+    const int r=os_owner_call(o,op,arg);
+    if(r==1)os_service_ready(OS_SERVICE_CAMERA);
+    return r;
+}
+void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
+void os_owner_begin(struct os_owner *o){(void)o;}
 /* PCK600 domain 0 through the power-domain owner's row: registered at start for domain 0; ON turns the domain on,
  * unless the owner refuses (domain_refused, answered as a row refusal, stage 5). */
 static int registered, domain_refused;
@@ -414,6 +426,9 @@ static int cnext(struct sunstone_camera_frame *f){return camera.ops->next(camera
 int main(void)
 {
     assert(os_camera_start()==1);
+    /* An open that fails starts the service and does not make it ready; a refusal that left nothing held is no fault. */
+    boot_state(PLL_OFF,1);pll_locks=0;
+    assert(ss_csi_camera_open(0,&camera)==-1&&started&&!readied&&!faults);
     boot_state(PLL_ON,1);
     /* Open: from the running state, gates closed and resets asserted, pins, resets released, analog setup, the I2C
      * interrupt, the sensor clock. */
@@ -565,6 +580,8 @@ int main(void)
     boot_state(PLL_ON,1);sensor_present=0;
     assert(ss_csi_camera_open(0,&camera)==1);put(DMA_ACTIVE,1);
     assert(cstart(640,480)==-1&&held_memory&&attached&&cam.phase==RETAINED);
+    /* What the camera keeps is this device's fault: reported once, and the service then offers no camera. */
+    assert(faults==1&&fault_step==cam.info.fault&&ss_csi_camera_open(0,&camera)==-1);
     puts("PASS camera-service");
     return 0;
 }

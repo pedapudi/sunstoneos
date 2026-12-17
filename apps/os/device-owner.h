@@ -26,12 +26,23 @@ struct os_owner {
     TaskHandle_t task;
     struct os_owner_call *head, *tail;
     struct os_quiesce quiesce;
+    /* 1 once the owner task could not start (os_owner_begin): it serves nothing, and every call returns -1. Set and read
+     * so that no call is queued after the last ones are refused. */
+    atomic_uint unserved;
 };
 /* Application task: have the owner run call `op` of its service on arg, and return its result; -1 when the owner has
  * not started or the OS is stopping. The owner dispatches each call by a direct call on op, never through a function pointer: its task is
  * linked into every image (OS_SERVICE_ROWS), and an indirect call there would have no linked target in an image whose
  * application makes no call (tools/task-stack-depth.py). */
 int os_owner_call(struct os_owner *, unsigned op, void *arg);
+/* The application's first use of the device, in the one order that keeps the service's state true: the service is marked
+ * started before the owner touches the device (so that a stop waits for the owner), and ready only after an open has
+ * succeeded. os_owner_start marks it started, for a call that probes the device before any open (1; 0 when there is no
+ * owner or a fault has made the service unavailable, so that no device is offered). os_owner_open starts it, runs the
+ * open (op, arg) and marks it ready when the open returns 1. An open that fails leaves the service started and not
+ * ready, and a retry may succeed. Every later call is os_owner_call. */
+int os_owner_start(struct os_owner *);
+int os_owner_open(struct os_owner *, unsigned op, void *arg);
 /* The service's start entry, before it creates the task: the OS stop includes this owner. 1 registered. */
 int os_owner_register(struct os_owner *, enum os_quiesce_owner, enum os_service);
 /* Owner task: the oldest queued call, waiting for one (os_owner_next: NULL asks the owner to close the device for a
@@ -49,10 +60,20 @@ unsigned os_owner_call_op(const struct os_owner_call *);
 void *os_owner_call_arg(const struct os_owner_call *);
 void os_owner_finish(struct os_owner_call *, int result);
 void os_owner_closed(struct os_owner *, int result);
-/* The owner task's body after its deadline registration: serve calls through the service's dispatch until a stop, which
- * evaluates close: the device closed from whatever state it is in, 1 when every step held. */
+/* Owner task, first: its deadline registration, which every wait on a time needs. When no slot is left the owner can run
+ * no call and no close: the device was never touched, so the fault (os_owner_fault's record) ends this service only,
+ * the queued and later calls return -1 and a stop finds it done. The task then sleeps for good. */
+void os_owner_begin(struct os_owner *);
+/* Owner task: the device could not be returned to the state in which it uses nothing (a reset, a gate, an interrupt, a
+ * pin or a lease did not hold), so it may still drive its bus or hold what it leased. Its service becomes unavailable
+ * ("no device" at the next open) and the board runs on: a fault stays with the device that had it. step and detail are
+ * the service's own record of the first failure. The record is the first one only; a failure that the close puts right
+ * is no fault, and a fault in a stop is the close's result (os_owner_closed), so nothing is recorded in a stop. */
+void os_owner_fault(struct os_owner *, unsigned step, uint32_t detail);
+/* The owner task's body: serve calls through the service's dispatch until a stop, which evaluates close: the device
+ * closed from whatever state it is in, 1 when every step held. */
 #define OS_OWNER_SERVE(o, dispatch, close) \
-    for(;;){struct os_owner_call *const call_=os_owner_next(o); \
+    for(os_owner_begin(o);;){struct os_owner_call *const call_=os_owner_next(o); \
         if(call_)os_owner_finish(call_,(dispatch)(os_owner_call_op(call_),os_owner_call_arg(call_))); \
         else os_owner_closed(o,close);}
 

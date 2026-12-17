@@ -32,6 +32,7 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg)
     struct os_owner_call c={.op=op,.arg=arg,.result=-1,.waiter=xTaskGetCurrentTaskHandle()};
     atomic_init(&c.done,0);
     taskENTER_CRITICAL();
+    if(atomic_load_explicit(&o->unserved,memory_order_relaxed)){taskEXIT_CRITICAL();return -1;}
     if(o->tail)o->tail->next=&c;else o->head=&c;
     o->tail=&c;
     taskEXIT_CRITICAL();
@@ -40,6 +41,18 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg)
      * the other (os_application_wait_ready). */
     while(!call_done(&c))(void)os_application_wait_ready(UINT64_MAX,call_done,&c);
     return c.result;
+}
+static enum os_service owner_service(const struct os_owner *o){return (enum os_service)(o->quiesce.device-1u);}
+int os_owner_start(struct os_owner *o)
+{
+    return o&&o->task&&os_service_open(owner_service(o))>=0;
+}
+int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+{
+    if(!os_owner_start(o))return -1;
+    const int r=os_owner_call(o,op,arg);
+    if(r==1)os_service_ready(owner_service(o));
+    return r;
 }
 struct os_owner_call *os_owner_take(struct os_owner *o)
 {
@@ -83,11 +96,32 @@ void os_owner_closed(struct os_owner *o,int result)
     else (void)os_quiesce_fault(&o->quiesce,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x906u,
         (uint32_t)result,SUNSTONE_CRUMB_HERE());
 }
-/* A service that no application has opened has nothing to close, and its device is not touched. */
+void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail)
+{
+    if(os_quiesce_stopping(&o->quiesce)||os_quiesce_recorded(&o->quiesce))return;
+    (void)os_quiesce_fault(&o->quiesce,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x907u,
+        step<<24|(detail&0xffffffu),SUNSTONE_CRUMB_HERE());
+}
+void os_owner_begin(struct os_owner *o)
+{
+    if(sunstone_deadline_register()==1)return;
+    os_quiesce_contained(&o->quiesce);
+    os_owner_fault(o,0xff,0);
+    struct os_owner_call *c;
+    taskENTER_CRITICAL();
+    atomic_store_explicit(&o->unserved,1,memory_order_relaxed);
+    c=o->head;
+    o->head=o->tail=NULL;
+    taskEXIT_CRITICAL();
+    while(c){struct os_owner_call *next=c->next;os_owner_finish(c,-1);c=next;}
+    for(;;)vTaskSuspend(NULL);
+}
+/* A service that no application has opened, or whose owner could not start, has nothing to close, and its device is
+ * not touched. */
 static enum os_quiesce_result owner_quiesce_step(struct os_quiesce *q)
 {
     struct os_owner *const o=(struct os_owner *)((char *)q-offsetof(struct os_owner,quiesce));
-    if(!os_service_started((enum os_service)(q->device-1u)))os_quiesce_complete(q);
+    if(atomic_load_explicit(&o->unserved,memory_order_relaxed)||!os_service_started((enum os_service)(q->device-1u)))os_quiesce_complete(q);
     else if(os_quiesce_result(q)==OS_QUIESCE_PENDING)xTaskNotifyGive(o->task);
     return os_quiesce_result(q);
 }

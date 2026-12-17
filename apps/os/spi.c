@@ -110,7 +110,11 @@ static int stop(struct port *p)
     ok&=os_owner_pins_release(&p->pins);
     ok&=os_owner_clock_release(&p->clock);
     p->spi=(struct a733_spi){0};
-    if(!ok)note(p,F_CLOSE,0);
+    if(!ok){
+        /* The controller may still run or hold its pins and clock: this device is unavailable (os_owner_fault). */
+        note(p,F_CLOSE,0);
+        os_owner_fault(&owner,p->fault,p->fault_detail);
+    }
     return ok;
 }
 /* The engine's soft reset and FIFO reset raise no interrupt and clear themselves within a few module clocks, so begin
@@ -247,7 +251,6 @@ static int dispatch(unsigned call,void *arg)
 static void spi_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&owner,dispatch,close_all());
 }
 int os_spi_task_privileged(void (*entry)(void *),void *context){return !context&&entry==spi_task;}
@@ -278,9 +281,8 @@ static struct port *routed(unsigned port){return port<PORTS&&ports[port].route?&
 int ss_spi_open(unsigned port,const struct ss_spi_config *config)
 {
     if(!routed(port)||!config)return -1;
-    if(!os_service_started(OS_SERVICE_SPI)){(void)os_service_open(OS_SERVICE_SPI);os_service_ready(OS_SERVICE_SPI);}
     struct open_args a={port,config};
-    return os_owner_call(&owner,CALL_OPEN,&a);
+    return os_owner_open(&owner,CALL_OPEN,&a);
 }
 int ss_spi_transfer(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *rx,uint32_t rx_bytes,uint32_t flags,
     uint32_t timeout_us)

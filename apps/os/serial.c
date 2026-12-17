@@ -191,6 +191,8 @@ static void isr_fault(struct port *p,int state)
 {
     (void)gicv3_spi_mask(&p->gic);
     fail(p,F_ISR,(uint32_t)state&0xff);
+    /* The owner reports the fault (report_faults). */
+    os_owner_notify_from_isr(&owner);
     BaseType_t woken=pdFALSE;
     os_application_wake_task_from_isr(atomic_load_explicit(&p->waiter,memory_order_relaxed),(long *)&woken);
     portYIELD_FROM_ISR(woken);
@@ -528,6 +530,16 @@ static int close_all(void)
     }
     return all?1:-1;
 }
+/* A port that failed (an interrupt cause the stream could not serve, or a step that left its resources held) is
+ * unavailable: its service reports it once (os_owner_fault). */
+static void report_faults(void)
+{
+    for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
+        struct port *p=&ports[n];
+        if((offered_mask&(1u<<n))&&atomic_load_explicit(&p->phase,memory_order_acquire)==FAULT)
+            os_owner_fault(&owner,p->fault,p->fault_detail);
+    }
+}
 /* Ends the writes whose time is up; when the earliest of the others ends, or OS_NO_DEADLINE_US with none. */
 static uint64_t expire_writes(void)
 {
@@ -546,11 +558,12 @@ static uint64_t expire_writes(void)
 void os_serial_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
+    os_owner_begin(&owner);
     for(int stop;;){
         struct os_owner_call *const call=os_owner_next_until(&owner,expire_writes(),&stop);
         if(call)os_owner_finish(call,dispatch(os_owner_call_op(call),os_owner_call_arg(call)));
         else if(stop)os_owner_closed(&owner,close_all());
+        report_faults();
     }
 }
 
@@ -571,12 +584,11 @@ int os_serial_start(void)
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static struct port *port_of(unsigned n){return n<A733_UART_PORT_COUNT&&(offered_mask&(1u<<n))?&ports[n]:NULL;}
-/* The class's hardware is per port: the first call marks the service started. */
+/* The class's hardware is per port: the first open of a port starts the service. */
 static int call(unsigned op,struct call c)
 {
-    if(!os_service_started(OS_SERVICE_SERIAL)){(void)os_service_open(OS_SERVICE_SERIAL);os_service_ready(OS_SERVICE_SERIAL);}
     c.waiter=xTaskGetCurrentTaskHandle();
-    return os_owner_call(&owner,op,&c);
+    return op==CALL_OPEN?os_owner_open(&owner,op,&c):os_owner_call(&owner,op,&c);
 }
 int ss_serial_open(unsigned n,const struct ss_serial_format *f)
 {

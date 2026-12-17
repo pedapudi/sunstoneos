@@ -17,7 +17,6 @@
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_stack_callbacks.h"
-#include "sunstone_deadline.h"
 #include "sunstone_adc.h"
 #include <stdatomic.h>
 
@@ -73,6 +72,8 @@ void os_adc_irq(void)
 }
 
 static void note(unsigned step,uint32_t detail){if(!adc.fault){adc.fault=step;adc.fault_detail=detail;}}
+/* The controller could not be returned to reset with its gate closed and its lease given back: it may still convert. */
+static int unsafe(void){os_owner_fault(&owner,adc.fault,adc.fault_detail);return 0;}
 /* Hold the controller in reset with its gate closed: from boot, after a close, and before every open. */
 static int hold_reset(void)
 {
@@ -85,8 +86,8 @@ static int stop(void)
 {
     atomic_store_explicit(&adc.live,0,memory_order_release);
     adc.open=0;
-    if(!adc.reset_held&&adc.clock.id&&!hold_reset())return 0;
-    if(!os_owner_clock_release(&adc.clock)){note(F_CLOSE,0);return 0;}
+    if(!adc.reset_held&&adc.clock.id&&!hold_reset())return unsafe();
+    if(!os_owner_clock_release(&adc.clock)){note(F_CLOSE,0);return unsafe();}
     return 1;
 }
 static int all_seen(void *unused)
@@ -175,7 +176,6 @@ static int dispatch(unsigned call,void *arg)
 static void adc_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
     OS_OWNER_SERVE(&owner,dispatch,close_op(NULL));
 }
 int os_adc_task_privileged(void (*entry)(void *),void *context){return !context&&entry==adc_task;}
@@ -190,9 +190,8 @@ int os_adc_start(void)
 
 int ss_adc_open(uint32_t channels,uint32_t source_ohms)
 {
-    if(!os_service_started(OS_SERVICE_ADC)){(void)os_service_open(OS_SERVICE_ADC);os_service_ready(OS_SERVICE_ADC);}
     struct open_args a={channels,source_ohms};
-    return os_owner_call(&owner,CALL_OPEN,&a);
+    return os_owner_open(&owner,CALL_OPEN,&a);
 }
 int ss_adc_read(uint32_t channels,uint16_t code[SS_ADC_CHANNELS])
 {

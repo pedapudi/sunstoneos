@@ -34,12 +34,11 @@ static int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 static int os_memory_held_release(void *base)
 {assert(base&&base==memory_held);free(memory_held);memory_held=NULL;++memory_releases;return SS_MEMORY_OK;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
-static void vTaskSuspend(TaskHandle_t t){(void)t;abort();}
 static unsigned pins_held;
 static int serial_started;
-static int os_service_started(enum os_service s){(void)s;return serial_started;}
 static int os_service_open(enum os_service s){(void)s;serial_started=1;return 0;}
-static void os_service_ready(enum os_service s){(void)s;}
+static int readied;
+static void os_service_ready(enum os_service s){(void)s;readied=1;}
 static unsigned wakes;
 static void os_application_wake_task(TaskHandle_t t){(void)t;++wakes;}
 static void os_application_wake_task_from_isr(TaskHandle_t t,long *w){(void)t;*w=0;}
@@ -66,6 +65,19 @@ int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_servi
 {assert(o==&owner&&who==OS_QUIESCE_SERIAL&&service==OS_SERVICE_SERIAL);return 1;}
 /* The owner's calls run in line. */
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner);return dispatch(op,arg);}
+/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
+ * reported a fault refuses every open, and is ready only after an open that succeeded. */
+static unsigned faults,fault_step;
+int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_SERIAL)>=0;}
+int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+{
+    if(!os_owner_start(o))return -1;
+    const int r=os_owner_call(o,op,arg);
+    if(r==1)os_service_ready(OS_SERVICE_SERIAL);
+    return r;
+}
+void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
+void os_owner_begin(struct os_owner *o){(void)o;}
 struct os_owner_call *os_owner_next_until(struct os_owner *o,uint64_t until,int *stop){(void)o;(void)until;(void)stop;abort();}
 int os_owner_settle(int (*ready)(void *),void *context,uint64_t until,uint64_t step_us)
 {while(!ready(context)){if(clock_us>=until)return 0;clock_us+=step_us;}return 1;}
@@ -133,7 +145,7 @@ static void reset_case(unsigned taken)
  memset(ports,0,sizeof(ports));memset(registers,0,sizeof(registers));register_count=0;
  retained_clock=retained_pins=mask_failure=mode_failure=0;free(memory_held);memory_held=NULL;
  clock_acquires=clock_releases=pin_acquires=pin_releases=memory_acquires=memory_releases=0;
- offered_mask=pinned_mask=0;stopping=0;fault_records=0;
+ offered_mask=pinned_mask=0;stopping=0;fault_records=0;serial_started=readied=0;faults=0;
  /* The board's routes: UART2 on PB0 and PB1, the other six ports with no header pins. A header pin that another class
   * also routes is still declared: the first open leases it. taken: PB0 held by another lease when UART2 opens. */
  struct a733_pin_handoff pins={0};
@@ -197,6 +209,8 @@ int main(void)
  {const struct ss_serial_format f={1500000,SS_SERIAL_NORMAL,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
   struct port *q=&ports[2];
   assert(ss_serial_open(2,&f)==-1&&atomic_load(&q->phase)==CLOSED&&q->fault==F_PINS&&!retained_clock&&!retained_pins&&!memory_held);
+  /* An open that fails starts the service and does not make it ready; a refusal is no fault. */
+  assert(serial_started&&!readied&&!faults);
   assert(pin_acquires==0&&clock_releases==clock_acquires&&memory_releases==memory_acquires);}
  reset_case(0);struct port *p=&ports[2];
  {const struct ss_serial_format f={1500000,SS_SERIAL_LOOPBACK,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
@@ -207,6 +221,9 @@ int main(void)
  reset_case(0);p=&ports[2];
  open_in_line(p,2,SS_SERIAL_NORMAL,1500000,SERIAL_SERVICE_RX_BYTES);mask_failure=1;
  assert(call(CALL_CLOSE,(struct call){.port=2})==-1&&close_all()==-1);
+ /* The owner reports the port's fault once, between calls, and the service then offers no port. */
+ report_faults();report_faults();
+ assert(faults==1&&fault_step==F_CLOSE_GIC&&ss_serial_open(2,&(struct ss_serial_format){1500000,SS_SERIAL_NORMAL,8,0,2,SERIAL_SERVICE_RX_BYTES,0})==-1);
  assert(atomic_load(&p->phase)==FAULT&&retained_clock&&retained_pins&&memory_held&&!memory_releases);
  assert((*reg(p->data->bgr)&0x10001)==0x10001&&clock_releases==0&&pin_releases==0);
  assert(fault_records==1&&fault_site==(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x951));

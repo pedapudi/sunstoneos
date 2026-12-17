@@ -15,9 +15,9 @@
 #define vTaskSuspend(t) abort()
 #include "../apps/os/os-services.h"
 static int started;
-static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
-static void os_service_ready(enum os_service s){(void)s;}
+static int readied;
+static void os_service_ready(enum os_service s){(void)s;readied=1;}
 static uint8_t a733_mmio_read8(uintptr_t);
 static void a733_mmio_write8(uintptr_t,uint8_t);
 #include "../apps/os/spi.c"
@@ -151,7 +151,8 @@ int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclus
     assert(id==OWNER_BASE+3&&!clock_held&&(shared&A733_CLOCK_OSC)&&exclusive==A733_CLOCK_SPI3);
     clock_held=1;t->id=1;return 1;
 }
-int os_owner_clock_release(struct a733_clock_token *t){if(t->id){assert(clock_held);clock_held=0;t->id=0;}return 1;}
+static int release_fails;
+int os_owner_clock_release(struct a733_clock_token *t){if(t->id&&release_fails)return 0;if(t->id){assert(clock_held);clock_held=0;t->id=0;}return 1;}
 int os_owner_pins(uint64_t id,const struct a733_pin_request_banked *r,unsigned n,struct a733_pin_lease_banked *l,int *retained)
 {
     assert(id==OWNER_BASE+3&&n==4&&!pins_held&&live()&&(gcr&1));
@@ -163,6 +164,19 @@ int os_owner_pins_release(struct a733_pin_lease_banked *l){if(l->id){assert(pins
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==59);gic_enabled=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==59);gic_enabled=0;return 1;}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
+/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
+ * reported a fault refuses every open, and is ready only after an open that succeeded. */
+static unsigned faults,fault_step;
+int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_SPI)>=0;}
+int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+{
+    if(!os_owner_start(o))return -1;
+    const int r=os_owner_call(o,op,arg);
+    if(r==1)os_service_ready(OS_SERVICE_SPI);
+    return r;
+}
+void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
+void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
 struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
@@ -181,6 +195,9 @@ int main(void)
     assert(os_spi_start()==1);
     /* Boot left SPI3 running: the open resets it before anything else. */
     const struct ss_spi_config config={.max_hz=1000000,.mode=0,.cs=0};
+    /* An open that is refused does not make the service ready. */
+    const struct ss_spi_config no_chip={.max_hz=1000000,.cs=2};
+    assert(ss_spi_open(3,&no_chip)==-1&&started&&!readied);
     assert(ss_spi_open(3,&config)==1&&started&&clock_held&&pins_held&&gic_enabled);
     assert(clk==ports[3].plan.clock_word&&ports[3].plan.actual_hz==1000000);
     assert(fcr==FIFO_HALF&&(gcr&3)==3);
@@ -223,6 +240,13 @@ int main(void)
     assert(ss_spi_close(3)==1);
     /* A stop of the OS closes every open port. */
     assert(ss_spi_open(3,&config)==1&&close_all()==1&&!clock_held&&!pins_held&&!gic_enabled&&bgr==0);
+    /* A port that cannot be returned to reset with its lease given back is this device's fault: reported once, and the
+     * service then offers no device. A transfer that stalled and was reset above is not one. */
+    assert(!faults&&ss_spi_open(3,&config)==1);
+    release_fails=1;
+    assert(ss_spi_close(3)==-1&&faults==1&&fault_step==ports[3].fault);
+    release_fails=0;
+    assert(ss_spi_open(3,&config)==-1);
     puts("PASS spi-service");
     return 0;
 }
