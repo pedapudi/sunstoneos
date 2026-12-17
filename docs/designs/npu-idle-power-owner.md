@@ -60,10 +60,9 @@ ungate cannot interleave. No predicate over the ring is needed: an entry publish
 through the doorbell, which ungates it. A gate that falls between a publish and its doorbell costs one ungate and
 changes no result.
 
-This replaces the benchmark's ungate-by-owner path (`npu_runtime_queue_admit`, `npu_runtime_queue_wait_ready`,
-`npu_runtime_queue_power_kick`) for the OS. The owner path was built for EL1 producers that can block; an EL0
-producer inside the doorbell cannot block or notify a task (`apps/os/npu-queue.c`, `notify`), and the in-place ungate
-needs neither.
+The owner never ungates for a job. It resumes the device only for the stop (`power_stop`), so that the stop reaches
+registers of a running clock. An EL0 producer inside the doorbell cannot block or notify a task
+(`apps/os/npu-queue.c`, `notify`), and the in-place ungate needs neither.
 
 ## Latency added
 

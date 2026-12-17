@@ -372,15 +372,6 @@ int npu_runtime_queue_claim(struct npu_runtime_queue *q, struct npu_runtime *rt)
     npu_runtime_queue_unlock(armed_saved);
     return armed == 1 ? 1 : -1;
 }
-int npu_runtime_queue_wait(struct npu_runtime_queue *q, struct npu_queue_fence fence)
-{
-    if (!owner(q)) return -1;
-    for (;;) {
-        int result = npu_queue_fence_status(&q->queue, fence);
-        if (result) return result;
-        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    }
-}
 static int power_health(void *cookie)
 {
     struct npu_runtime_queue *q = cookie;
@@ -439,47 +430,6 @@ static int job_overdue(struct npu_runtime_queue *q, uint64_t now)
     sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU), (uint32_t)(now - q->started), SUNSTONE_CRUMB_HERE());
     return 1;
 }
-int npu_runtime_queue_admit(struct npu_runtime_queue *q)
-{
-    if (!q || !q->claimed || atomic_load_explicit(&q->queue.failed, memory_order_acquire) ||
-        q->power_stop || (q->power.initialized && q->power.phase == NPU_IDLE_RETAINED)) return -1;
-    if (!q->power.initialized || q->power.phase == NPU_IDLE_ON) return 1;
-    if (!q->power_resume) {
-        q->power_resume = 1; q->power_requested_at = ticks();
-        ++q->power_stats.resume_requests;
-    }
-    return 0;
-}
-void npu_runtime_queue_power_kick(struct npu_runtime_queue *q)
-{
-    if (q && q->power_task && q->power_resume) xTaskNotifyGive(q->power_task);
-}
-int npu_runtime_queue_wait_ready(struct npu_runtime_queue *q)
-{
-    if (!owner(q)) return -1;
-    for (;;) {
-        const uint64_t saved = npu_runtime_queue_lock();
-        const int ready = npu_runtime_queue_admit(q);
-        npu_runtime_queue_unlock(saved);
-        if (ready) return ready;
-        npu_runtime_queue_power_kick(q);
-        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    }
-}
-int npu_runtime_queue_submit(struct npu_runtime_queue *q, struct npu_queue_job *job,
-                             struct npu_queue_command *command, struct npu_queue_fence after,
-                             uint64_t timeout, struct npu_queue_fence *out)
-{
-    if (!owner(q)) return -1;
-    const uint64_t saved = npu_runtime_queue_lock();
-    int result = npu_runtime_queue_admit(q);
-    if (result == 1) {
-        result = npu_queue_submit(&q->queue, job, command, after, timeout, out);
-        if (result == 0) result = -1;
-    }
-    npu_runtime_queue_unlock(saved);
-    return result;
-}
 /* A busy device, an idle device before its delay and a transiently non-quiet
  * interrupt controller each leave the owner an alarm; none polls the device. */
 #define QUIET_RETRY_US UINT64_C(1000)
@@ -502,7 +452,7 @@ static void power_owner(void *argument)
         uint64_t deadline = 0;
         if (q->power.phase != NPU_IDLE_RETAINED && !power_health(q))
             npu_idle_retain(&q->power, NPU_IDLE_HEALTH, 0, 0, 1);
-        if (q->power.phase != NPU_IDLE_RETAINED && (q->power_stop || q->power_resume)) {
+        if (q->power.phase != NPU_IDLE_RETAINED && q->power_stop) {
             const uint64_t resumed = q->power.counters.resumes;
             const int ready = npu_idle_resume(&q->power);
             if (ready == 1 && q->power.counters.resumes != resumed) {
@@ -512,16 +462,7 @@ static void power_owner(void *argument)
                 q->power_resume_irq = after != 1;
                 if (after < 0) npu_idle_retain(&q->power, NPU_IDLE_RESUME_IRQ, 0, (uint32_t)after, 1);
             }
-            if (ready == 1 && q->power.phase == NPU_IDLE_ON) {
-                if (q->power_resume) {
-                    const uint64_t us = ticks_to_us(q, ticks() - q->power_requested_at);
-                    q->power_stats.last_request_to_ready_us = us;
-                    if (us > q->power_stats.max_request_to_ready_us)
-                        q->power_stats.max_request_to_ready_us = us;
-                    q->power_resume = 0; notify_ready = 1;
-                }
-                if (q->power_stop) stopped = 1;
-            }
+            if (ready == 1 && q->power.phase == NPU_IDLE_ON) stopped = 1;
         }
         if (q->power.phase == NPU_IDLE_RETAINED) {
             power_failed(q); notify_ready = 1;
