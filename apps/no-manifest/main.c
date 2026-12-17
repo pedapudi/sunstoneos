@@ -1,5 +1,5 @@
 /* no-manifest: the application that tests the default placement. It has no init hook, so its main task has priority 2, a
- * 4096-byte stack and any Cortex-A55 core but the service core: ss_main_core() is SS_MAIN_CORE_ANY and ss_worker_cores() 0.
+ * 64 KiB guarded stack and any Cortex-A55 core but the service core: ss_main_core() is SS_MAIN_CORE_ANY and ss_worker_cores() 0.
  * Its main task checks that placement. Once the clock owner is ready and the thermal service has a complete, fresh sensor
  * set (ss_throttled() is 0), it waits for ten absolute deadlines 100 ms apart inside a recorded activity
  * (ss_activity_begin and ss_activity_end), whose thermal window the runner copies after the return, and returns how late

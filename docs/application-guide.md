@@ -197,9 +197,9 @@ which.
   without an affinity gets the application's cores. A task from `xTaskCreate`
   takes its TCB from the heap and its stack from the guarded stack allocator,
   above an unmapped guard page; `vTaskDelete` returns both. Memory, not a
-  declared count, bounds the number of tasks. The stack size the caller gives
-  and the guard page protect such a task; the stack-depth proof covers the OS's
-  own tasks. The OS creates no worker task.
+  declared count, bounds the number of tasks. The caller's stack size, compiler
+  stack-clash probing (4 KiB probe interval) and the unmapped guard page protect
+  every task. The OS creates no worker task.
 
 **Every task has its own `thread_local` variables.** C11 `thread_local`
 (`_Thread_local`) works in every task. When the kernel
@@ -245,8 +245,8 @@ which is also the core where the NPU queue's producer task must run.
 
 **The init hook places the main task.** `ss_main_task(priority, stack_bytes,
 affinity)` takes a core mask from `SS_CORE(n)`, `SS_CORES_A55` or `SS_CORES_A76`.
-Without the call the main task has priority 2, a 4096-byte stack and the A55
-cores other than core 0 (`A733_SMP_APPLICATION_MASK`).
+Without the call the main task has priority 2, a 64 KiB guarded stack and the
+A55 cores other than core 0 (`A733_SMP_APPLICATION_MASK`).
 
 - **One core in the affinity** fixes the main core. `ss_main_core()` returns
   it, and `ss_worker_cores()` returns every other core the application may use:
@@ -436,7 +436,7 @@ Every command runs from the repository root. Build directories go under
 The worked example is [apps/hello-compute](../apps/hello-compute/main.c), which
 returns the Adler-32 checksum of the file `/input/data` and reports progress
 after each read. It makes no placement call, so its main task runs at priority 2
-with a 4 KiB stack on the Cortex-A55 cores other than core 0. An in-tree
+with a 64 KiB guarded stack on the Cortex-A55 cores other than core 0. An in-tree
 application is registered in [cmake/a733-os.cmake](../cmake/a733-os.cmake):
 
 ```cmake
@@ -459,7 +459,7 @@ fetch command when one is missing. The build ends with the image link check,
 which prints `PASS OS image link: hello-compute ...`. To
 run hello-compute's main task on a Cortex-A76 core, configure with
 `-DSUNSTONE_HELLO_CLUSTER=a76`, which compiles an init hook that calls
-`ss_main_task(2, 4096, SS_CORE(6))`.
+`ss_main_task(2, 16384, SS_CORE(6))`.
 
 ### An external application
 

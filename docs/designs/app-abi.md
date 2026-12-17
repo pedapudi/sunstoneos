@@ -41,7 +41,7 @@ and run an application against this interface.
   `void <name>_init(void)`, with `-` written as `_`, and declares them itself.
 - **Main task.** The init hook calls `ss_main_task(priority, stack_bytes,
   affinity)` and `ss_progress_window(window_us)`. Without the calls the main
-  task has priority 2, a 4 KiB stack and the Cortex-A55 cores other than core 0,
+  task has priority 2, a 64 KiB guarded stack and the Cortex-A55 cores other than core 0,
   and the supervision window is 1 s. `ss_main_core()`, `ss_worker_cores()` and
   `ss_npu_core()` report the placement (`os_worker_cores` in
   [apps/os/application.c](../../apps/os/application.c)). The OS creates no
@@ -233,9 +233,8 @@ of that field for its own operations.
   `xTaskCreate`, from its init hook or any task: the TCB comes from the heap,
   the stack from the guarded stack allocator above an unmapped guard page, and
   the scheduler's tables grow when they are full, so memory bounds the number of
-  tasks. `vTaskDelete` returns both. The caller's stack size and the guard page
-  protect such a task; the stack-depth proof (`tools/task-stack-depth.py`)
-  covers the OS's own tasks.
+  tasks. `vTaskDelete` returns both. The caller's stack size, compiler
+  stack-clash probing and the unmapped guard page protect every task.
 - **`add_sunstone_image(target APPLICATION name)`**:
   the image. It compiles `apps/os/image-tables.c` with the application's name
   and entry point, links the core, the services and the application, and adds
@@ -445,8 +444,8 @@ windows are available immediately.
 
 - `checks/sunstone-app-abi.py`: the compiled layout of the interface and
   hello-compute at input boundaries.
-- `checks/all-services.py`: the all-services image's layout, inputs and task
-  stacks.
+- `checks/all-services.py`: the all-services image's result layout, pool
+  snapshot ring, inputs and loopback echo peer.
 - `checks/os-audio-replay.py`: the production capture implementation compiled
   without I2S support, under AddressSanitizer, UndefinedBehaviorSanitizer and
   AArch64 instruction emulation.

@@ -562,7 +562,7 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
 #define SS_CORES_A55 0x3fu
 #define SS_CORES_A76 0xc0u
 /* The main task's placement, from the init hook only. Without the call the main task has priority 2, below the OS's
- * interrupt-driven service tasks, a 4096-byte stack and the A55 cores but the service core 0 (SS_CORES_A55 less SS_CORE(0)),
+ * interrupt-driven service tasks, a 64 KiB guarded stack and the A55 cores but the service core 0 (SS_CORES_A55 less SS_CORE(0)),
  * as every task the application creates
  * without an affinity. Any task of the application whose affinity includes the service core, this one included, runs at
  * priority 1 at most, below every OS task there: the kernel lowers a higher priority at its creation and at each priority

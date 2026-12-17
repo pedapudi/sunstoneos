@@ -44,19 +44,13 @@ cfg.sh SRC BUILD -DPython3_EXECUTABLE=$HOME/.cache/sunstoneos/venv/bin/python3 -
   -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON -DSUNSTONE_APPLICATION=all-services \
   -DSUNSTONE_COMPOSE_ARTIFACTS=$HOME/.cache/sunstoneos/build/npu-board/session-artifacts.json
 cmake --build BUILD --target sunstone-a733-os-all-services -j8
-checks/all-services.py --image BUILD/sunstone-a733-os-all-services.elf
+checks/all-services.py
 ```
 
 `SUNSTONE_COMPOSE_ARTIFACTS` names the NPU reference vectors, as for compose-measure. The image wraps
 `board_radio_client_poll` so that the Wi-Fi worker runs on the radio's client task.
 
-Stack sizes come from `tools/task-stack-depth.py` on the linked image:
-
-- The storage task's deepest call path is 12,656 bytes, and every task stack also reserves 848 bytes. The stack is
-  therefore 13,504 bytes; `checks/all-services.py --image` checks it again on each build.
-- The main task's frame is 1,104 bytes, and its deepest proven call (`ss_clock_info`) is 8,000 bytes. With the 848-byte
-  reservation that totals 9,952 bytes. The GPU queue's calls have no proof yet, because the tool stops at an indirect call
-  in `os_usb_memory_alias`. The main task therefore keeps compose-measure's 16 KiB.
+The main task uses a 64 KiB guarded stack (`ss_main_task`), and the storage workload task uses a 32 KiB static stack.
 
 ## Inputs
 

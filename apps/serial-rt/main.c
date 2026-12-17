@@ -10,7 +10,7 @@
  * handler's wake, the scheduler and the return from the wait. The interrupt entry itself (GIC to handler) is not in it.
  * Parts 2 and 3 run idle and under load: a read-modify-write task (priority 1, one per core, 128 KiB each) on every
  * core but this task's core 2 (load 1), or on every core including core 2, where each wake preempts a running task (load 2).
- * It runs on core 2 (pinned here), with the default 4 KiB stack and 1 s progress window, and
+ * It runs on core 2 (pinned here), with the default 64 KiB stack and 1 s progress window, and
  * declares its result size (ss_result_bytes).
  * apps/serial-rt/host.py decodes the record. */
 #include "sunstone_app.h"

@@ -67,7 +67,7 @@ the NPU's physical window (0x803), and the regions must fit the NPU's 32-bit dev
 
 **At the open** (`construct` in `apps/os/npu.c`, on the NPU's bootstrap task) the memory is computed from the declaration and the graphs of its pack, if any (`npu_runtime_requirements_with`). A graph that is not admissible, a device address space that the regions overflow, or a reservation that the ledger cannot supply is refused with the resource's code in the first-failure note, and the open returns -1. The pool is carved for the declared slots, the tables are built and the runtime is prepared; nothing is allocated afterwards. A queue opened deeper than the declared in-flight depth is refused at open.
 
-The graph catalogue, plans and every table named in the first row above are carved in the order `lay_out` walks the declaration, the device-visible ones from the pool and the trusted ones from the metadata arena; the regions follow the pool's tables. The arithmetic is one function for sizing and for prepare, so the pool size that `checks/npu-pool-size.py` reports covers the tables. The peak stack of the start-up and loading tasks is 4,144 bytes for `os_npu_start` and at most 3,856 for the other start and load entries (`npu-resources-stack-depth`).
+The graph catalogue, plans and every table named in the first row above are carved in the order `lay_out` walks the declaration, the device-visible ones from the pool and the trusted ones from the metadata arena; the regions follow the pool's tables. The arithmetic is one function for sizing and for prepare, so the pool size that `checks/npu-pool-size.py` reports covers the tables.
 
 ## The pool
 
