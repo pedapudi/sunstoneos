@@ -272,12 +272,7 @@ void latency_workload_pace_a76(const uint64_t bytes_per_second[2], uint64_t coun
 void latency_workload_snapshot(struct latency_workload_report *);
 #endif
 void latency_workload_progress(void);
-#ifdef SUNSTONE_LATENCY_MODEL
-void latency_dma_model_tick(void);
-void latency_dma_model_start(void);
-unsigned latency_dma_model_stop(void);
-void latency_dma_model_init(void);
-#elif defined(SUNSTONE_LATENCY_DMA)
+#ifdef SUNSTONE_LATENCY_DMA
 void latency_dma_native_start(void);
 unsigned latency_dma_native_stop(void);
 #endif

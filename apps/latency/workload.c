@@ -274,14 +274,9 @@ static void band_notify_background(void)
 }
 #endif
 __attribute__((weak)) void latency_workload_progress(void) {}
-#if defined(SUNSTONE_LATENCY_DMA)
-static void latency_dma_model_tick(void) {}
-#define latency_dma_model_start latency_dma_native_start
-#define latency_dma_model_stop latency_dma_native_stop
-#elif !defined(SUNSTONE_LATENCY_MODEL)
-static void latency_dma_model_tick(void) {}
-static void latency_dma_model_start(void) {}
-static unsigned latency_dma_model_stop(void) { return 0; }
+#ifndef SUNSTONE_LATENCY_DMA
+static void latency_dma_native_start(void) {}
+static unsigned latency_dma_native_stop(void) { return 0; }
 #endif
 
 /* The kernel calls this on a core right after it stores its new current
@@ -434,7 +429,6 @@ static inline void tlbi_broadcast(void)
 void ss_latency_tick_hook(uint64_t due)
 {
     unsigned p = atomic_load_explicit(&phase, memory_order_acquire);
-    if (p == BUSY) latency_dma_model_tick();
     if (p != IDLE && p != BUSY) return;
     /* A tick that came due before this phase began belongs to the phase before it: the interrupt reached this core late. The
      * recorder places a sample in the phase that holds its whole interval, so a release for such a tick would count toward
@@ -815,7 +809,7 @@ void latency_workload_run(struct latency_result *out)
     /* Require a full sweep on every core before taking loaded samples. */
     for (unsigned c = 0; c < LATENCY_CORES; ++c)
         while (LATENCY_STREAMS(c) && !atomic_load_explicit(&load[c].sweeps, memory_order_acquire)) wait_tick();
-    latency_dma_model_start();
+    latency_dma_native_start();
     ss_latency_phase_set(SS_LAT_BUSY);
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
     if (ss_latency_top_enabled()) xTaskNotifyGive(load_task[A733_SMP_SERVICE_CORE]);
@@ -875,7 +869,7 @@ void latency_workload_run(struct latency_result *out)
     for (unsigned c = 0; c < LATENCY_CORES; ++c)
         while (!ss_latency_task_suspended(load_task[c])) wait_tick();
 #endif
-    out->dma_jobs = latency_dma_model_stop();
+    out->dma_jobs = latency_dma_native_stop();
 #ifdef SUNSTONE_LATENCY_NPU
     /* The queue closes after the last measured window. */
     {

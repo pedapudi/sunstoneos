@@ -44,7 +44,6 @@ SELECTED = {
     'include/os_space.h': {'model-images.py'},          # the SMP platform of the CPU reliability model includes it
     'apps/latency/workload.c': {'latency-control-integration.py', 'model-images.py'},
     'apps/latency/model.c': {'latency-control-integration.py', 'model-images.py'},
-    'apps/latency/dma-model.c': {'model-images.py'},
     'apps/latency-cost/native.c': {'model-images.py'},
     'checks/cpu-reliability-model/application.c': {'model-images.py'},
 }

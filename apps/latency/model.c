@@ -20,12 +20,6 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
 _Static_assert(configTASK_NOTIFICATION_ARRAY_ENTRIES >= 2, "a deadline notification index");
 unsigned sunstone_deadline_notify_index(void) { return 1; }
 #endif
-#ifdef SUNSTONE_LATENCY_CPU_ONLY
-/* The CPU control has no DMA client; these hooks stand for the board image's absence of one. */
-void latency_dma_model_tick(void) {}
-void latency_dma_model_start(void) {}
-unsigned latency_dma_model_stop(void) { return 0; }
-#endif
 static struct latency_result result;
 static StaticTask_t controller_state;
 static StackType_t controller_stack[2048];
@@ -446,9 +440,6 @@ static void controller(void *argument)
         }
     }
     configASSERT(result.core[0].metric[SS_LAT_IRQ].count);
-#ifndef SUNSTONE_LATENCY_CPU_ONLY
-    configASSERT(result.core[0].metric[SS_LAT_DMA].count);
-#endif
 #ifdef SUNSTONE_LATENCY_NPU
     /* The whole result, for the board image's decoder (checks/latency-npu.py decodes it with apps/latency/host.py). */
     {
@@ -481,9 +472,6 @@ void kernel_main(void)
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
     latency_workload_init();
-#ifndef SUNSTONE_LATENCY_CPU_ONLY
-    latency_dma_model_init();
-#endif
     configASSERT(xTaskCreateStaticAffinitySet(controller, "latency-control", 2048, NULL, 5,
         controller_stack, &controller_state, 1));
     vTaskStartScheduler();
