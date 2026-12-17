@@ -74,6 +74,8 @@ class Model(owner.Model):
    ('npu_runtime_collect',self.collect),('npu_runtime_stop_poll',self.local_stop),
    ('npu_runtime_startup_poll',lambda:0),('npu_service_activate',lambda:0)]:self.hooks[layout.address(name)]=fn
   self.hooks[layout.address('xTaskGetSchedulerState')]=lambda:2
+  # The model has no kernel task to carry the count of OS locks (include/os_space.h).
+  self.hooks[layout.address('os_space_lock_count')]=lambda:0
   # Every image links the GPU queue and the finish retires it first (apps/os/application.c). This application never
   # opens the GPU, so the retirement is the cold return, whose real code checks/os-gpu-untouched.py and
   # os-gpu-unconstructed.py run; here it publishes that code's version-2 receipt with reason 0.

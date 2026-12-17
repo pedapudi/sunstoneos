@@ -1,5 +1,6 @@
 /* Host check for declared real-time cores, DSU L3 partition derivation,
  * placement masks, system-information registry rows and shell rt view. */
+#include "os_space.h" /* its kernel hooks come before FreeRTOS.h, as in the kernel configuration */
 #include "os_obs_devices.h"
 #include "obs-view.h"
 #include "sunstone_obs_owner.h"
@@ -7,7 +8,6 @@
 #include "sunstone_cpu_observation.h"
 #include "application.h"
 #include "os.h"
-#include "os_space.h"
 #include "a733_rt_partition.h"
 #include "a733_thermal.h"
 #include "a733_pmic.h"
