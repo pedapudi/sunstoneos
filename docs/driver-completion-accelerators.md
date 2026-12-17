@@ -231,7 +231,7 @@ checked for independent MMIO trigger/completion protocols. Memory publication
 through the CCB and NPU controller remains covered in the tables above.
 
 - **GPU:** `LICENSE.pvr`, `a733_gpu_clock_parent.c`, `gpu_queue.c`, `pvr_cccb.c`, `pvr_compute_context.c`, `pvr_compute_job.c`, `pvr_compute_mode.c`, `pvr_compute_package.c`, `pvr_compute_probe.inc`, `pvr_compute_programs.c`, `pvr_compute_service.c`, `pvr_compute_usc.inc`, `pvr_firmware.c`, `pvr_free_list.c`, `pvr_fw_state.c`, `pvr_gpu_events.c`, `pvr_gpu_service.c`, `pvr_gpu_vm.c`, `pvr_mips.c`, `pvr_render_context.c`, `pvr_render_draw.c`, `pvr_render_job.c`, `pvr_render_programs.c`, `pvr_render_service.c`, `pvr_render_target.c`, `pvr_render_texture.c`.
-- **NPU:** `a733_npu_memory.c`, `a733_npu_mmu.c`, `a733_npu_platform.c`, `a733_npu_runtime_interim.c`, `catalogue.py`, `nbg_assembly.c`, `nbg_checksum.c`, `nbg_command.h`, `nbg_model.c`, `nbg_relocation.c`, `nbg_sh_nt.c`, `npu_job.c`, `npu_models.inc`, `npu_service.c`.
+- **NPU:** `a733_npu_memory.c`, `a733_npu_mmu.c`, `a733_npu_platform.c`, `a733_npu_runtime_interim.c`, `catalogue.py`, `nbg_assembly.c`, `nbg_checksum.c`, `nbg_command.h`, `nbg_model.c`, `nbg_relocation.c`, `nbg_sh_nt.c`, `npu_models.inc`, `npu_service.c`.
 - **DMA:** `a733_dma.c`, `dma_memory.c`, `dma_service.c`, `dma_service_i2s.c`, `dma_service_i2s_stream.c`.
 - **IOMMU:** every file has an entry in the tables.
 - **CRYPTO:** `a733_ce_cipher.c`, `a733_ce_entropy.c`, `a733_ce_hash.c`, `a733_ce_engine.c`.
