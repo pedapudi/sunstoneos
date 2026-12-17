@@ -32,9 +32,9 @@ def main():
     # The one place that binds the write path is the fence built from the card's own sector 0.
     owner = (ROOT / 'apps/os/sd_owner.c').read_text()
     binding = (ROOT / 'apps/os/large_sd.c').read_text()
-    assert owner.count('a733_storage_fence_build(') == 1 and 'd->sync.read)(d->sync.context, 0, 1, sector0)' in owner, \
+    assert owner.count('a733_storage_fence_build(') == 1 and 'd->sync.read(d->sync.context, 0, 1, sector0)' in owner, \
         'the owner does not build the fence from sector 0 of the card'
-    assert owner.count('hw->fence)(') == 1 and owner.count('hw->fence_renew)(') == 1, 'the owner binds the fence in more than one place'
+    assert owner.count('hw->fence(') == 1 and owner.count('hw->fence_renew(') == 1, 'the owner binds the fence in more than one place'
     assert binding.count('a733_mmc_platform_native_bind_bounds(') == 1 and binding.count('a733_storage_bounds_parse(') == 1, \
         'the SD binding binds bounds outside hw_fence'
     assert 'a733_storage_bounds_card_is(&bounds, card.cid)' in binding, 'the fence is not tied to the card in the slot'

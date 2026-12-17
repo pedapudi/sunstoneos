@@ -367,8 +367,8 @@ static int compute_batch_exercise(void)
     const uint64_t code = pvr_get64(input->compute + 8);
     /* 64 consecutive Vulkan compute command buffers must fit behind ONE KICK. */
     const unsigned single_first = dispatch_count;
-    unsigned char raw64[COMPUTE_SINGLE_KICK_JOBS][sizeof(input->compute)];
-    struct ss_gpu_vk_stream streams64[COMPUTE_SINGLE_KICK_JOBS];
+    static unsigned char raw64[COMPUTE_SINGLE_KICK_JOBS][sizeof(input->compute)];
+    static struct ss_gpu_vk_stream streams64[COMPUTE_SINGLE_KICK_JOBS];
     for (unsigned i = 0; i < COMPUTE_SINGLE_KICK_JOBS; ++i) {
         memcpy(raw64[i], input->compute, sizeof(raw64[i]));
         pvr_put64(raw64[i]+8, code + i*4);
@@ -391,8 +391,8 @@ static int compute_batch_exercise(void)
      * prefix retirement, ring wrap and unpublished retry in two KICKs. */
     const unsigned first = dispatch_count;
     const uint64_t wrap_kicks = reply.dispatch_kicks, wrap_jobs = a733_gpu_render_completed(&renderer);
-    unsigned char raw[COMPUTE_BATCH_JOBS][sizeof(input->compute)];
-    struct ss_gpu_vk_stream streams[COMPUTE_BATCH_JOBS];
+    static unsigned char raw[COMPUTE_BATCH_JOBS][sizeof(input->compute)];
+    static struct ss_gpu_vk_stream streams[COMPUTE_BATCH_JOBS];
     for (unsigned i = 0; i < COMPUTE_BATCH_JOBS; ++i) {
         memcpy(raw[i], input->compute, sizeof(raw[i]));
         pvr_put64(raw[i]+8, code + i*4);
