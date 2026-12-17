@@ -2,18 +2,24 @@
  * UART2 to UART6 and S_UART0 to S_UART1, in every image. The application gives the format, the receive ring's size and the
  * trace's at open; the board description says which ports exist and which reach the header.
  *
- * One owner task, on core 0 where the shared interrupts are routed, does every register operation that is not a byte
- * transfer: it takes the clock lease (and, in normal mode, the pin lease), brings the controller out of reset, configures
- * it through the one UART driver (drivers/uart/a733_uart.c), unmasks its interrupt, starts a write, runs a diagnostic
- * control and tears the port down. The controller interrupt moves the bytes: it reads the receive FIFO into the port's
- * ring, writes the pending transmit span into the TX FIFO, stamps the event with the system counter and wakes the
- * application task. No task sits between the interrupt and the application, and nothing polls: the owner sleeps on its
- * notification and on the precise timer (sunstone_deadline). The owner calls the driver only inside a kernel critical
- * section, the interrupt handler calls it with the port live, so the driver object needs no lock. The handler and
- * everything it reaches are C built with -mgeneral-regs-only, which every OS image's C sources get from sunstone-os-settings
- * (checks/serial-irq-regs.py reads the linked image to show that no FP or vector register is used on the path). The only waits
- * on hardware bits are the microsecond settles at open and close (reset hold, line-control update, transmitter empty),
- * as in the I2C class. A port is held by this service from open until close, and never touched otherwise. */
+ * The device owner (apps/os/device-owner.h), one task on core 0 where the shared interrupts are routed, does every register
+ * operation that is not a byte transfer, for all the ports in one queue: the application's open, close, control and the
+ * start of a write are its calls. It takes the clock lease (and, in normal mode, the pin lease), brings the controller out
+ * of reset, configures it through the one UART driver (drivers/uart/a733_uart.c), unmasks its interrupt, starts a write,
+ * runs a diagnostic control and tears the port down. The bytes do not go through calls: the controller interrupt moves
+ * them, reading the receive FIFO into the port's ring, writing the pending transmit span into the TX FIFO, stamping the
+ * event with the system counter and waking the application task, which reads the ring and collects a write's result
+ * without the owner. The owner has work of its own besides its calls, the time a write may take, so it serves its queue
+ * with os_owner_take and sleeps on the precise timer to the earliest deadline of a write (sunstone_deadline). The owner calls
+ * the driver only inside a kernel critical section, the interrupt handler calls it with the port live, so the driver
+ * object needs no lock. The handler and everything it reaches are C built with -mgeneral-regs-only, which every OS image's C
+ * sources get from sunstone-os-settings (checks/serial-irq-regs.py reads the linked image to show that no FP or vector
+ * register is used on the path). The only waits on hardware bits are the microsecond settles at open and close (reset hold,
+ * line-control update, transmitter empty), as in the I2C class. A port is held by this service from open until close, and
+ * never touched otherwise.
+ *
+ * A port that fails after its first write is retained (FAULT) with its resources: its calls return -1, and a stop closes
+ * the other ports and then reports it. One port's failure does not end the others, so the OS is not told of it before a stop. */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 #endif
@@ -27,8 +33,7 @@
 #include "a733_uart_bus.h"
 #include "a733_uart_stream.h"
 #include "a733_clock_reference.h"
-#include "a733_platform_locks.h"
-#include "a733_mmio.h"
+#include "device-owner.h"
 #include "gicv3_spi.h"
 #include "quiesce.h"
 #include "sunstone_board.h"
@@ -48,7 +53,6 @@ _Static_assert(sizeof(struct a733_uart_byte)==2,"scratch layout");
 #define OWNER_BASE UINT64_C(0x5541525400000000)  /* "UART" in the high bytes; the port number is added */
 #define BAUD_PPM 5000u
 #define CLOCK_HZ 24000000u
-#define ISR_BOUND_US 5000u     /* a whole 256-byte FIFO drained or filled in one handler stays far inside this */
 #define CALL_US 20000u         /* an owner-side driver call under the critical section */
 /* Register offsets (manual 18.10.5) that the diagnostics read directly. */
 #define REG_IER 0x04u
@@ -58,14 +62,13 @@ _Static_assert(sizeof(struct a733_uart_byte)==2,"scratch layout");
 #define REG_HALT 0xa4u
 #define LSR_TEMT 0x40u
 
+/* The phases are the numbers the observation reports (apps/os/obs-devices.c). OPENING and CLOSING are the owner's alone, a
+ * port's readers and the interrupt see only that it is not OPEN. */
 enum phase { CLOSED, OPENING, OPEN, CLOSING, FAULT };
-enum command { NO_COMMAND, OPEN_COMMAND, CLOSE_COMMAND };
 #define TX_FREE A733_STREAM_TX_FREE
-#define TX_SUBMITTED A733_STREAM_TX_SUBMITTED
 #define TX_SENDING A733_STREAM_TX_SENDING
 #define TX_TAIL A733_STREAM_TX_TAIL
 #define TX_DONE A733_STREAM_TX_DONE
-enum control_state { CTL_FREE, CTL_SUBMITTED, CTL_DONE };
 /* First failure of a port, for the evidence record: the step in the low byte, a detail above. */
 enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_BEGIN, F_MODE, F_GIC, F_CLOSE_GIC, F_CLOSE_LINE,
     F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ISR, F_TX, F_CONTROL, F_MEMORY };
@@ -84,41 +87,29 @@ struct port {
     struct a733_clock_token clock;
     struct a733_pin_lease_banked pins;
     struct a733_pin_request_banked requests[2];
-    atomic_uint phase,command,live,control_state;
+    atomic_uint phase,live;
     struct ss_serial_format format;
-    uint32_t fault,fault_detail,inherited_bgr,inherited_parent,open_failed;
+    uint32_t fault,fault_detail,inherited_bgr,inherited_parent;
     struct a733_uart_stream stream;   /* the interrupt's work: receive ring, write, trace (drivers/uart/a733_uart_stream.c) */
-    const void *tx_data;              /* a write the application has submitted and the owner has not started */
-    uint32_t tx_length,tx_timeout_us;
-    uint64_t tx_deadline_us;
-    uint32_t control_op,control_arg;
-    int32_t control_status;
-    struct ss_serial_state control_state_out;
+    uint64_t tx_deadline_us;          /* the owner's: when the write in flight fails */
     atomic_uint strays;
-    TaskHandle_t waiter;
+    /* The application task that the interrupt wakes: the caller of the last call. The interrupt reads it while a call stores it. */
+    _Atomic(TaskHandle_t) waiter;
     /* The receive ring and the trace, which the application reads: memory the OS takes at open, held until close. */
     uint8_t *memory;
     struct a733_uart_byte scratch[FIFO_MAX];   /* the interrupt's copy of one FIFO, which only EL1 touches */
 };
 static struct port ports[A733_UART_PORT_COUNT];
-static TaskHandle_t owner;
+static struct os_owner owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(serial, owner_tcb);
-static atomic_uint quiesce_wanted,quiesced,event_seq;
+static atomic_uint event_seq;
 /* The ports the board description lists, and those of them it routes to header pins (os_serial_pins). */
 static unsigned offered_mask,pinned_mask;
 
-static uint64_t now_us(void){return sunstone_deadline_now_us();}
-static uint64_t lease_now(void)
-{
-    uint64_t t=0;
-    return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;
-}
-static uint32_t rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}
-static void wr(uintptr_t a,uint32_t v){a733_mmio_write32_dsb_sy_both(a,v);}
 /* The driver's register and time callbacks: the port's own registers, and the system counter in microseconds. */
-static int uart_read(void *c,uintptr_t a,uint32_t *v){(void)c;*v=rd(a);return 1;}
-static int uart_write(void *c,uintptr_t a,uint32_t v){(void)c;wr(a,v);return 1;}
+static int uart_read(void *c,uintptr_t a,uint32_t *v){(void)c;*v=os_owner_rd(a);return 1;}
+static int uart_write(void *c,uintptr_t a,uint32_t v){(void)c;os_owner_wr(a,v);return 1;}
 static int uart_now(void *c,uint64_t *t){(void)c;*t=ss_counter_ticks()/24u;return 1;}
 static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
 static uint64_t counter_us(void){return ss_counter_ticks()/24u;}
@@ -193,23 +184,6 @@ static void fail(struct port *p,unsigned step,uint32_t detail)
     atomic_store_explicit(&p->live,0,memory_order_release);
     atomic_store_explicit(&p->phase,FAULT,memory_order_release);
 }
-static int sleep_until(uint64_t until)
-{
-    if(now_us()>=until)return 1;
-    (void)sunstone_deadline_wait_until(until);
-    return now_us()>=until;
-}
-static void delay_us(uint64_t d){uint64_t t=now_us()+d;while(!sleep_until(t));}
-static int lock(uint64_t deadline)
-{return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
-static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
-static int update(uintptr_t a,uint32_t mask,uint32_t value)
-{
-    uint32_t next=(rd(a)&~mask)|(value&mask);
-    wr(a,next);
-    return (rd(a)&mask)==(value&mask);
-}
-
 /* --- interrupt ------------------------------------------------------------------------------------------------------ */
 /* An interrupt cause the stream could not serve retains the port: the line is masked, the first failure recorded and the
  * application woken. */
@@ -218,7 +192,7 @@ static void isr_fault(struct port *p,int state)
     (void)gicv3_spi_mask(&p->gic);
     fail(p,F_ISR,(uint32_t)state&0xff);
     BaseType_t woken=pdFALSE;
-    os_application_wake_task_from_isr(p->waiter,(long *)&woken);
+    os_application_wake_task_from_isr(atomic_load_explicit(&p->waiter,memory_order_relaxed),(long *)&woken);
     portYIELD_FROM_ISR(woken);
 }
 /* A receive cause is known, the FIFO not yet drained: wake the reader now, so that its processing overlaps the drain (the
@@ -228,7 +202,7 @@ static void early_wake(void *context)
     struct port *p=context;
     atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
     BaseType_t woken=pdFALSE;
-    os_application_wake_task_from_isr(p->waiter,(long *)&woken);
+    os_application_wake_task_from_isr(atomic_load_explicit(&p->waiter,memory_order_relaxed),(long *)&woken);
     if(woken)p->yield=1;
 }
 static void irq(unsigned n)
@@ -247,7 +221,7 @@ static void irq(unsigned n)
     atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
     BaseType_t woken=pdFALSE;
     _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
-    os_application_wake_task_from_isr(p->waiter,(long *)&woken);
+    os_application_wake_task_from_isr(atomic_load_explicit(&p->waiter,memory_order_relaxed),(long *)&woken);
     if(p->yield){p->yield=0;woken=!pdFALSE;}
     portYIELD_FROM_ISR(woken);
 }
@@ -266,19 +240,19 @@ void os_serial_irq_s_uart1(void){irq(8);}
  * read before the lease and compared after it. */
 static int parent_valid(struct port *p)
 {
-    const uint32_t v=rd(p->data->parent_register),osc=rd(OSC);
+    const uint32_t v=os_owner_rd(p->data->parent_register),osc=os_owner_rd(OSC);
     p->inherited_parent=v;
     if(v&UINT32_C(0x0300001f))return 0;
     const uint32_t source=v>>24;
-    if(p->data->parent==A733_UART_PARENT_APB_UART)return source==0&&a733_clock_ref24_valid(osc,rd(CCU));
-    if(source==4)return a733_clock_ref24_valid(osc,rd(CCU));
+    if(p->data->parent==A733_UART_PARENT_APB_UART)return source==0&&a733_clock_ref24_valid(osc,os_owner_rd(CCU));
+    if(source==4)return a733_clock_ref24_valid(osc,os_owner_rd(CCU));
     return source==0&&(osc&(UINT32_C(1)<<28|UINT32_C(2)))==(UINT32_C(1)<<28|UINT32_C(2))&&a733_clock_dcxo_hz(osc)==CLOCK_HZ;
 }
 /* Poll a condition at short intervals on the precise timer, to a deadline. The conditions are controller bits that settle
  * within microseconds and raise no interrupt. */
 static int settle(int (*condition)(struct port *),struct port *p,uint64_t deadline)
 {
-    while(!condition(p)){if(now_us()>=deadline)return 0;delay_us(20);}
+    while(!condition(p)){if(os_owner_now_us()>=deadline)return 0;os_owner_sleep_us(20);}
     return 1;
 }
 static int configured(struct port *p)
@@ -299,28 +273,16 @@ static int drained(struct port *p)
 }
 /* How far an open got, and so how far a teardown must go back. */
 enum stage { S_NONE, S_CLOCK, S_PINS, S_GATE, S_RESET, S_UART, S_IRQ };
-static void reset_off(struct port *p,uint64_t limit,int *ok)
-{
-    *ok=lock(limit);
-    if(!*ok)return;
-    *ok=update(p->data->bgr,p->data->reset,0);
-    unlock();
-}
 /* Undo an open, or close a port, back to the leases: the interrupt masked, the FIFOs empty and the line idle, the
  * controller reset and its gate closed, the pins and the clock returned. A step that fails leaves the port retained
  * (FAULT) with its resources; 1 when the port is CLOSED. */
-static int teardown(struct port *p,enum stage stage,uint64_t limit,uint64_t wall)
+static int teardown(struct port *p,enum stage stage)
 {
     struct a733_uart *u=&p->uart;
+    const uint64_t wall=os_owner_now_us()+50000;
     if(stage>=S_IRQ){
         atomic_store_explicit(&p->live,0,memory_order_release);
-        int r=gicv3_spi_mask(&p->gic);
-        for(unsigned tries=0;r==1&&tries<200;++tries){
-            r=gicv3_spi_masked(&p->gic);
-            if(r==1)break;
-            if(r==0)delay_us(10);
-        }
-        if(r!=1){fail(p,F_CLOSE_GIC,(uint32_t)r);return 0;}
+        if(!os_owner_gic_disable(&p->gic)){fail(p,F_CLOSE_GIC,0);return 0;}
     }
     if(stage>=S_UART&&u->state==A733_UART_READY){
         /* Release a held transmitter, empty the FIFOs, let the character in the shift register finish, empty them again
@@ -340,47 +302,33 @@ static int teardown(struct port *p,enum stage stage,uint64_t limit,uint64_t wall
             {fail(p,F_CLOSE_LINE,0x100u|(uint32_t)u->state);return 0;}
     }
     if(stage>=S_RESET){
-        int ok;
-        reset_off(p,limit,&ok);
-        if(!ok){fail(p,F_CLOSE_GATE,1);return 0;}
-        delay_us(10);
+        if(!os_owner_update(p->data->bgr,p->data->reset,0)){fail(p,F_CLOSE_GATE,os_owner_rd(p->data->bgr));return 0;}
+        os_owner_sleep_us(10);
     }
-    if(stage>=S_GATE){
-        if(!lock(limit)){fail(p,F_CLOSE_GATE,2);return 0;}
-        int ok=update(p->data->bgr,p->data->gate|p->data->reset,0);
-        unlock();
-        if(!ok){fail(p,F_CLOSE_GATE,3);return 0;}
-    }
-    if(stage>=S_PINS&&(p->format.mode==SS_SERIAL_NORMAL)){
-        enum a733_pins_result r=a733_pins_release_banked(&providers.shared.pins,&p->pins,1,limit);
-        if(r!=A733_PINS_OK){fail(p,F_CLOSE_PINS,(uint32_t)r);return 0;}
-    }
-    if(stage>=S_CLOCK){
-        if(a733_clock_release(&providers.shared.clocks,&p->clock,limit)!=A733_CLOCK_OK){fail(p,F_CLOSE_CLOCK,0);return 0;}
-        p->clock=(struct a733_clock_token){0};
-    }
+    if(stage>=S_GATE&&!os_owner_update(p->data->bgr,p->data->gate|p->data->reset,0)){
+        fail(p,F_CLOSE_GATE,os_owner_rd(p->data->bgr));return 0;}
+    if(stage>=S_PINS&&(p->format.mode==SS_SERIAL_NORMAL)&&!os_owner_pins_release(&p->pins)){fail(p,F_CLOSE_PINS,0);return 0;}
+    if(stage>=S_CLOCK&&!os_owner_clock_release(&p->clock)){fail(p,F_CLOSE_CLOCK,0);return 0;}
     atomic_store_explicit(&p->live,0,memory_order_release);
     atomic_store_explicit(&p->stream.tx_state,TX_FREE,memory_order_release);
-    atomic_store_explicit(&p->control_state,CTL_FREE,memory_order_release);
     /* No interrupt can reach the ring any more: the line is masked and the controller is in reset. */
     if(p->memory){(void)os_memory_held_release(p->memory);p->memory=NULL;}
     atomic_store_explicit(&p->phase,CLOSED,memory_order_release);
     return 1;
 }
-/* An open that cannot finish is undone, and the application is told once: the port returns to CLOSED with the first
- * failure recorded. Only a teardown that itself fails retains the port. */
+/* An open that cannot finish is undone: the port returns to CLOSED with the first failure recorded, and the open returns
+ * -1. Only a teardown that itself fails retains the port. */
 static void abandon(struct port *p,enum stage stage,unsigned step,uint32_t detail)
 {
     note(p,step,detail);
-    p->open_failed=1;
-    (void)teardown(p,stage,lease_now()+50000,now_us()+50000);
+    (void)teardown(p,stage);
 }
 #define ABANDON(step,detail) do{abandon(p,stage,(step),(detail));return;}while(0)
 static void open_port(struct port *p,unsigned n)
 {
     atomic_store_explicit(&p->phase,OPENING,memory_order_release);
     enum stage stage=S_NONE;
-    const uint64_t owner_id=OWNER_BASE+n+1,limit=lease_now()+50000,wall=now_us()+50000;
+    const uint64_t owner_id=OWNER_BASE+n+1,wall=os_owner_now_us()+50000;
     const int normal=p->format.mode==SS_SERIAL_NORMAL;
     /* The ring and the trace first: the application reads them, so they come from the ledger mapped for it. They are mapped read-write:
      * the controller interrupt writes them from core 0, where it can interrupt an application task whose address space is the current
@@ -388,31 +336,17 @@ static void open_port(struct port *p,unsigned n)
     void *memory=NULL;
     if(os_memory_held_acquire(memory_bytes(&p->format),SS_MEMORY_READ|SS_MEMORY_WRITE,&memory)!=SS_MEMORY_OK)ABANDON(F_MEMORY,0);
     p->memory=memory;
-    if(!parent_valid(p))ABANDON(F_PARENT,rd(p->data->parent_register));
-    enum a733_clock_result c=A733_CLOCK_BUSY;
-    while(c==A733_CLOCK_BUSY&&lease_now()<limit){
-        c=a733_clock_acquire(&providers.shared.clocks,owner_id,p->shared,p->scope,limit,&p->clock);
-        if(c==A733_CLOCK_BUSY)delay_us(50);
-    }
-    if(c!=A733_CLOCK_OK)ABANDON(F_CLOCK,(uint32_t)c);
+    if(!parent_valid(p))ABANDON(F_PARENT,os_owner_rd(p->data->parent_register));
+    if(!os_owner_clock(owner_id,p->shared,p->scope,&p->clock))ABANDON(F_CLOCK,0);
     stage=S_CLOCK;
-    if(rd(p->data->parent_register)!=p->inherited_parent)ABANDON(F_PARENT,rd(p->data->parent_register));
+    if(os_owner_rd(p->data->parent_register)!=p->inherited_parent)ABANDON(F_PARENT,os_owner_rd(p->data->parent_register));
     /* The exclusive clock lease makes the controller this owner's. Whatever a boot stage left running in it is stopped:
      * gate closed and reset asserted, so the bring-up below starts it from its reset state. */
-    if(!lock(limit))ABANDON(F_GATE,1);
-    p->inherited_bgr=rd(p->data->bgr);
+    p->inherited_bgr=os_owner_rd(p->data->bgr);
     const uint32_t both=p->data->gate|p->data->reset;
-    int ok=update(p->data->bgr,both,0);
-    unlock();
-    if(!ok)ABANDON(F_GATE,p->inherited_bgr);
+    if(!os_owner_update(p->data->bgr,both,0))ABANDON(F_GATE,p->inherited_bgr);
     /* The interrupt line stays masked and unpended until the controller is configured. */
-    int r=gicv3_spi_mask(&p->gic);
-    for(unsigned tries=0;r==1&&tries<200;++tries){
-        r=gicv3_spi_masked(&p->gic);
-        if(r==1)break;
-        if(r==0)delay_us(10);
-    }
-    if(r!=1)ABANDON(F_GIC,(uint32_t)r);
+    if(!os_owner_gic_disable(&p->gic))ABANDON(F_GIC,0);
     if(normal){
         /* The header pins, from whatever they hold, to the UART function. Loopback takes none. */
         const struct sunstone_serial_route *rp=p->route;
@@ -420,28 +354,22 @@ static void open_port(struct port *p,unsigned n)
         for(unsigned i=0;i<2;++i)
             p->requests[i]=(struct a733_pin_request_banked){.bank=rp->bank,.pin=pin[i],
                 .desired={.function=rp->function,.pull=1,.drive=0}};
-        enum a733_pins_result pr=A733_PINS_BUSY;
-        while(pr==A733_PINS_BUSY&&lease_now()<limit){
-            pr=a733_pins_acquire_banked(&providers.shared.pins,owner_id,p->requests,2,&p->pins,limit);
-            if(pr==A733_PINS_BUSY)delay_us(50);
+        int retained;
+        if(!os_owner_pins(owner_id,p->requests,2,&p->pins,&retained)){
+            /* A lease the pin manager could not complete is retained by it, and so by this port. */
+            if(retained){fail(p,F_PINS,1);return;}
+            ABANDON(F_PINS,0);
         }
-        /* RECOVERY means a write may have happened: the pin manager retains the lease, and so does this port. */
-        if(pr==A733_PINS_RECOVERY){fail(p,F_PINS,(uint32_t)pr);return;}
-        if(pr!=A733_PINS_OK)ABANDON(F_PINS,(uint32_t)pr);
         stage=S_PINS;
     }
     /* Gate on with reset still asserted, a hold, then reset released (the sequence of the platform binding). */
-    if(!lock(limit))ABANDON(F_GATE,2);
-    ok=update(p->data->bgr,both,p->data->gate);
-    unlock();
+    const int gated=os_owner_update(p->data->bgr,both,p->data->gate);
     stage=S_GATE;
-    if(!ok)ABANDON(F_GATE,3);
-    delay_us(10);
-    if(!lock(limit))ABANDON(F_GATE,4);
-    ok=update(p->data->bgr,both,both);
-    unlock();
+    if(!gated)ABANDON(F_GATE,os_owner_rd(p->data->bgr));
+    os_owner_sleep_us(10);
+    const int released=os_owner_update(p->data->bgr,both,both);
     stage=S_RESET;
-    if(!ok)ABANDON(F_RESET,rd(p->data->bgr));
+    if(!released)ABANDON(F_RESET,os_owner_rd(p->data->bgr));
     /* Controller configuration: divisor, line control and FIFOs, then the interrupt enables the driver sets at READY. */
     p->uart=(struct a733_uart){0};
     SS_STACK_TABLE(a733_uart_ops.read32,uart_ops,read32);
@@ -464,52 +392,45 @@ static void open_port(struct port *p,unsigned n)
     p->stream.early=SS_STACK_BIND(a733_uart_stream.early,early_wake);p->stream.early_context=p;p->yield=0;
     atomic_store_explicit(&p->live,1,memory_order_release);
     stage=S_IRQ;
-    r=0;
-    for(unsigned tries=0;tries<100&&!r;++tries){
-        r=gicv3_spi_rearm(&p->gic);
-        if(r<0)break;
-        if(!r)delay_us(10);
-    }
-    if(r<=0)ABANDON(F_GIC,(uint32_t)r|0x100u);
+    if(!os_owner_gic_enable(&p->gic))ABANDON(F_GIC,0x100u);
     atomic_store_explicit(&p->phase,OPEN,memory_order_release);
 }
 
 /* --- owner: transfers, diagnostics, close --------------------------------------------------------------------------- */
 /* End the write in flight, whatever its state: the interrupt is disarmed inside the critical section, so none can end it
- * at the same moment. */
-static void notify(struct port *p)
-{
-    atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
-    os_application_wake_task(p->waiter);
-}
+ * at the same moment. The application waits for the result in ss_serial_wait: it is woken. */
 static void finish_write(struct port *p,int32_t status)
 {
     taskENTER_CRITICAL();
     if(a733_uart_stream_write_end(&p->stream,status))(void)a733_uart_tx_irq(&p->uart,0,counter_us()+CALL_US);
     taskEXIT_CRITICAL();
-    notify(p);
+    atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
+    os_application_wake_task(atomic_load_explicit(&p->waiter,memory_order_relaxed));
 }
-static void start_write(struct port *p)
+/* Start a write: 1 started, 0 the port has a write or an uncollected result, -1 refused. */
+static int start_write(struct port *p,const void *data,uint32_t length,uint32_t timeout_us)
 {
-    p->tx_deadline_us=now_us()+p->tx_timeout_us;
+    if(atomic_load_explicit(&p->stream.tx_state,memory_order_acquire)!=TX_FREE)return 0;
+    p->tx_deadline_us=os_owner_now_us()+timeout_us;
     taskENTER_CRITICAL();
-    const int s=a733_uart_stream_write(&p->stream,p->tx_data,p->tx_length,ss_counter_ticks());
+    const int s=a733_uart_stream_write(&p->stream,data,length,ss_counter_ticks());
     taskEXIT_CRITICAL();
     if(s!=A733_UART_READY){
         note(p,F_TX,(uint32_t)s&0xff);
         finish_write(p,SS_SERIAL_TX_FAULT);
     }
+    return 1;
 }
-static void run_control(struct port *p)
+static int run_control(struct port *p,unsigned op,uint32_t arg,struct ss_serial_state *out)
 {
     struct a733_uart *u=&p->uart;
     const uint64_t deadline=counter_us()+CALL_US;
     struct ss_serial_state st={0};
     int s=A733_UART_READY;
     taskENTER_CRITICAL();
-    switch(p->control_op){
-    case SS_SERIAL_RX_IRQ:s=a733_uart_rx_irq(u,p->control_arg,deadline);break;
-    case SS_SERIAL_HOLD_TX:s=a733_uart_hold_tx(u,p->control_arg,deadline);break;
+    switch(op){
+    case SS_SERIAL_RX_IRQ:s=a733_uart_rx_irq(u,arg,deadline);break;
+    case SS_SERIAL_HOLD_TX:s=a733_uart_hold_tx(u,arg,deadline);break;
     case SS_SERIAL_FLUSH:
         s=a733_uart_flush(u,deadline);
         a733_uart_stream_discard(&p->stream);
@@ -519,8 +440,9 @@ static void run_control(struct port *p)
         s=a733_uart_levels(u,deadline,&tx,&rx)==1?A733_UART_READY:-1;
         if(s==A733_UART_READY)s=a733_uart_line_status(u,deadline,&st.lsr);
         st.tx_level=tx;st.rx_level=rx;
-        st.usr=rd(p->data->base+REG_USR);st.lcr=rd(p->data->base+REG_LCR);st.mcr=rd(p->data->base+REG_MCR);
-        st.ier=rd(p->data->base+REG_IER);st.halt=rd(p->data->base+REG_HALT);st.line_errors=u->errors;
+        st.usr=os_owner_rd(p->data->base+REG_USR);st.lcr=os_owner_rd(p->data->base+REG_LCR);
+        st.mcr=os_owner_rd(p->data->base+REG_MCR);st.ier=os_owner_rd(p->data->base+REG_IER);
+        st.halt=os_owner_rd(p->data->base+REG_HALT);st.line_errors=u->errors;
         break;}
     case SS_SERIAL_TRACE_CLEAR:
         a733_uart_stream_trace_clear(&p->stream);
@@ -528,89 +450,118 @@ static void run_control(struct port *p)
     default:s=-1;break;
     }
     taskEXIT_CRITICAL();
-    if(s==A733_UART_FAULT)note(p,F_CONTROL,p->control_op);
-    p->control_status=s==A733_UART_READY?1:-1;
-    p->control_state_out=st;
-    atomic_store_explicit(&p->control_state,CTL_DONE,memory_order_release);
-    notify(p);
+    if(s==A733_UART_FAULT)note(p,F_CONTROL,op);
+    if(out)*out=st;
+    return s==A733_UART_READY?1:-1;
 }
-static void close_port(struct port *p)
+static int close_port(struct port *p)
 {
     atomic_store_explicit(&p->phase,CLOSING,memory_order_release);
     const unsigned t=atomic_load_explicit(&p->stream.tx_state,memory_order_acquire);
     if(t==TX_SENDING||t==TX_TAIL)finish_write(p,SS_SERIAL_TX_TIMEOUT);
-    (void)teardown(p,S_IRQ,lease_now()+50000,now_us()+50000);
+    return teardown(p,S_IRQ);
 }
 
-/* --- owner: loop ---------------------------------------------------------------------------------------------------- */
-static void owner_task_body(void)
+/* --- the owner's calls ----------------------------------------------------------------------------------------------- */
+enum { CALL_OPEN, CALL_WRITE, CALL_CONTROL, CALL_CLOSE };
+struct call {
+    unsigned port;
+    TaskHandle_t waiter;
+    const struct ss_serial_format *format;
+    struct a733_uart_format wire;
+    const void *data;
+    uint32_t length,timeout_us,arg;
+    struct ss_serial_state *state;
+};
+static void observe(struct port *p)
 {
-    for(;;){
-        uint64_t next=now_us()+10000000;
-        int all_closed=1,again=0;
-        const int quit=atomic_load_explicit(&quiesce_wanted,memory_order_acquire);
-        for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
-            struct port *p=&ports[n];
-            if(!(offered_mask&(1u<<n)))continue;
-            unsigned phase=atomic_load_explicit(&p->phase,memory_order_acquire);
-            unsigned command=atomic_exchange_explicit(&p->command,NO_COMMAND,memory_order_acq_rel);
-            if(phase==CLOSED&&command==OPEN_COMMAND&&!quit){
-                open_port(p,n);phase=atomic_load_explicit(&p->phase,memory_order_acquire);notify(p);again=1;
-            }else if(phase==OPEN&&(command==CLOSE_COMMAND||quit)){
-                close_port(p);phase=atomic_load_explicit(&p->phase,memory_order_acquire);notify(p);again=1;
-            }
-            if(phase==OPEN){
-                if(atomic_load_explicit(&p->control_state,memory_order_acquire)==CTL_SUBMITTED)run_control(p);
-                if(atomic_load_explicit(&p->stream.tx_state,memory_order_acquire)==TX_SUBMITTED)start_write(p);
-                const unsigned t=atomic_load_explicit(&p->stream.tx_state,memory_order_acquire);
-                if(t==TX_SENDING||t==TX_TAIL){
-                    if(now_us()>=p->tx_deadline_us)finish_write(p,SS_SERIAL_TX_TIMEOUT);
-                    else if(p->tx_deadline_us<next)next=p->tx_deadline_us;
-                }
-            }
 #ifdef SUNSTONE_SYSINFO
-            unsigned state=atomic_load_explicit(&p->phase,memory_order_acquire);
-            os_obs_port_state(&p->obs,state);
+    os_obs_port_state(&p->obs,atomic_load_explicit(&p->phase,memory_order_acquire));
+#else
+    (void)p;
 #endif
-            if(phase!=CLOSED&&phase!=FAULT)all_closed=0;
-        }
-        if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
-        /* The settles of an open or a close can take the notification of a request to another port, or of the stop. */
-        if(again)continue;
-        if(now_us()<next)(void)sunstone_deadline_wait_until(next);
+}
+static int run(unsigned op,const struct call *c)
+{
+    struct port *p=&ports[c->port];
+    const unsigned phase=atomic_load_explicit(&p->phase,memory_order_acquire);
+    atomic_store_explicit(&p->waiter,c->waiter,memory_order_relaxed);
+    switch(op){
+    case CALL_OPEN:
+        if(phase==OPEN)return 1;
+        if(phase!=CLOSED)return -1;
+        p->format=*c->format;p->wire=c->wire;
+        open_port(p,c->port);
+        return atomic_load_explicit(&p->phase,memory_order_acquire)==OPEN?1:-1;
+    case CALL_WRITE:
+        return phase==OPEN?start_write(p,c->data,c->length,c->timeout_us):-1;
+    case CALL_CONTROL:
+        return phase==OPEN&&p->format.mode==SS_SERIAL_LOOPBACK?run_control(p,c->arg>>16,c->arg&0xffff,c->state):-1;
+    case CALL_CLOSE:
+        if(phase==CLOSED)return 1;
+        if(phase!=OPEN)return -1;
+        return close_port(p)?1:-1;
+    default:return -1;
     }
 }
+static int dispatch(unsigned op,void *arg)
+{
+    const struct call *c=arg;
+    const int r=run(op,c);
+    observe(&ports[c->port]);
+    return r;
+}
+/* A stop closes every open port. A port that could not be closed, or had failed, stays as it is, and the first of them
+ * is the stop's record: its number, its first failure and that failure's detail. */
+static int close_all(void)
+{
+    int all=1;
+    for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
+        struct port *p=&ports[n];
+        if(!(offered_mask&(1u<<n)))continue;
+        if(atomic_load_explicit(&p->phase,memory_order_acquire)==OPEN)(void)close_port(p);
+        observe(p);
+        if(atomic_load_explicit(&p->phase,memory_order_acquire)==FAULT){
+            if(all)(void)os_quiesce_fault(&owner.quiesce,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x951,
+                n|p->fault<<8|p->fault_detail<<16,SUNSTONE_CRUMB_HERE());
+            all=0;
+        }
+    }
+    return all?1:-1;
+}
+/* Ends the writes whose time is up; when the earliest of the others ends, or OS_NO_DEADLINE_US with none. */
+static uint64_t expire_writes(void)
+{
+    uint64_t next=OS_NO_DEADLINE_US;
+    for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
+        struct port *p=&ports[n];
+        if(!(offered_mask&(1u<<n))||atomic_load_explicit(&p->phase,memory_order_acquire)!=OPEN)continue;
+        const unsigned t=atomic_load_explicit(&p->stream.tx_state,memory_order_acquire);
+        if(t!=TX_SENDING&&t!=TX_TAIL)continue;
+        if(os_owner_now_us()>=p->tx_deadline_us)finish_write(p,SS_SERIAL_TX_TIMEOUT);
+        else if(p->tx_deadline_us<next)next=p->tx_deadline_us;
+    }
+    return next;
+}
+/* The owner serves its queue itself, with os_owner_take rather than OS_OWNER_SERVE, because it has work of its own between
+ * calls: a write that outlives its time fails at that time, with no call to carry it. The stop is os_owner_next's. */
 void os_serial_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    owner_task_body();
+    for(;;){
+        const int stopping=os_quiesce_requested(&owner.quiesce);
+        if(stopping&&os_quiesce_result(&owner.quiesce)==OS_QUIESCE_PENDING){os_owner_closed(&owner,close_all());continue;}
+        struct os_owner_call *c=os_owner_take(&owner);
+        if(c){os_owner_finish(c,stopping?-1:dispatch(os_owner_call_op(c),os_owner_call_arg(c)));continue;}
+        (void)sunstone_deadline_wait_until(stopping?OS_NO_DEADLINE_US:expire_writes());
+    }
 }
 
-/* --- quiesce and start ---------------------------------------------------------------------------------------------- */
-/* A faulted port stays as it is; the owner closes every other port before the fault is reported. */
-static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
-{
-    atomic_store_explicit(&quiesce_wanted,1,memory_order_release);
-    if(!atomic_load_explicit(&quiesced,memory_order_acquire)){
-        if(owner)xTaskNotifyGive(owner);
-        return OS_QUIESCE_PENDING;
-    }
-    for(unsigned n=0;n<A733_UART_PORT_COUNT;++n)
-        if((offered_mask&(1u<<n))&&atomic_load_explicit(&ports[n].phase,memory_order_acquire)==FAULT){
-            (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x951,
-                n|ports[n].fault<<8|ports[n].fault_detail<<16,SUNSTONE_CRUMB_HERE());
-            return OS_QUIESCE_FAULT;
-        }
-    return OS_QUIESCE_DONE;
-}
-static struct os_quiesce serial_quiesce={.owner=OS_QUIESCE_SERIAL,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
 int os_serial_start(void)
 {
-    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_quiesce_register(&serial_quiesce))return 0;
+    if(!os_owner_register(&owner,OS_QUIESCE_SERIAL,OS_SERVICE_SERIAL))return 0;
     for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
         if(!(offered_mask&(1u<<n)))continue;
         struct port *p=&ports[n];
@@ -618,54 +569,36 @@ int os_serial_start(void)
         p->shared=p->data->parent==A733_UART_PARENT_APB_UART?A733_CLOCK_APB_UART:A733_CLOCK_APBS1;
         p->gic=(struct gicv3_spi){GICD,p->data->intid};
     }
-    owner=os_guarded_task_create_affinity(os_serial_task,"os-serial",2048,NULL,4, &owner_tcb,1);
-    return owner!=NULL;
+    owner.task=os_guarded_task_create_affinity(os_serial_task,"os-serial",2048,NULL,4, &owner_tcb,1);
+    return owner.task!=NULL;
 }
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
-static struct port *serving(unsigned n)
+static struct port *port_of(unsigned n){return n<A733_UART_PORT_COUNT&&(offered_mask&(1u<<n))?&ports[n]:NULL;}
+/* The class's hardware is per port: the first call marks the service started. */
+static int call(unsigned op,struct call c)
 {
-    if(n>=A733_UART_PORT_COUNT||!(offered_mask&(1u<<n))||atomic_load_explicit(&quiesce_wanted,memory_order_acquire))return NULL;
-    /* The class's hardware is per port: the first call marks the service started. */
     if(!os_service_started(OS_SERVICE_SERIAL)){(void)os_service_open(OS_SERVICE_SERIAL);os_service_ready(OS_SERVICE_SERIAL);}
-    return &ports[n];
+    c.waiter=xTaskGetCurrentTaskHandle();
+    return os_owner_call(&owner,op,&c);
 }
-static void kick(void){if(owner)xTaskNotifyGive(owner);}
 int ss_serial_open(unsigned n,const struct ss_serial_format *f)
 {
-    struct port *p=serving(n);
-    if(!p||!f)return -1;
-    switch(atomic_load_explicit(&p->phase,memory_order_acquire)){
-    case OPEN:return 1;
-    case FAULT:case CLOSING:return -1;
-    case OPENING:return 0;
-    default:break;
-    }
-    if(p->open_failed&&atomic_load_explicit(&p->command,memory_order_acquire)==NO_COMMAND){p->open_failed=0;return -1;}
+    struct port *p=port_of(n);
     struct a733_uart_format wire;
-    if(f->mode>SS_SERIAL_LOOPBACK||(f->mode==SS_SERIAL_NORMAL&&!(pinned_mask&(1u<<n)))||!f->baud||
+    if(!p||!f||f->mode>SS_SERIAL_LOOPBACK||(f->mode==SS_SERIAL_NORMAL&&!(pinned_mask&(1u<<n)))||!f->baud||
        !a733_uart_stream_rx_valid(f->rx_bytes)||f->trace>(UINT64_MAX-f->rx_bytes)/sizeof(struct ss_serial_event)||
        !wire_format(p,f,&wire))return -1;
-    unsigned none=NO_COMMAND;
-    p->format=*f;p->wire=wire;p->waiter=xTaskGetCurrentTaskHandle();
-    if(atomic_compare_exchange_strong_explicit(&p->command,&none,OPEN_COMMAND,memory_order_acq_rel,memory_order_acquire))kick();
-    return 0;
+    return call(CALL_OPEN,(struct call){.port=n,.format=f,.wire=wire});
 }
 int ss_serial_write(unsigned n,const void *data,uint32_t length,uint32_t timeout_us)
 {
-    struct port *p=serving(n);
-    if(!p||!data||!length||!timeout_us)return -1;
-    const unsigned phase=atomic_load_explicit(&p->phase,memory_order_acquire);
-    if(phase==FAULT)return -1;
-    if(phase!=OPEN||atomic_load_explicit(&p->stream.tx_state,memory_order_acquire)!=TX_FREE)return 0;
-    p->tx_data=data;p->tx_length=length;p->tx_timeout_us=timeout_us;p->waiter=xTaskGetCurrentTaskHandle();
-    atomic_store_explicit(&p->stream.tx_state,TX_SUBMITTED,memory_order_release);
-    kick();
-    return 1;
+    if(!port_of(n)||!data||!length||!timeout_us)return -1;
+    return call(CALL_WRITE,(struct call){.port=n,.data=data,.length=length,.timeout_us=timeout_us});
 }
 int ss_serial_write_result(unsigned n,struct ss_serial_tx_result *out)
 {
-    struct port *p=serving(n);
+    struct port *p=port_of(n);
     if(!p||!out)return -1;
     const unsigned t=atomic_load_explicit(&p->stream.tx_state,memory_order_acquire);
     if(t==TX_DONE){
@@ -677,13 +610,13 @@ int ss_serial_write_result(unsigned n,struct ss_serial_tx_result *out)
 }
 int ss_serial_read(unsigned n,void *buffer,uint32_t capacity)
 {
-    struct port *p=serving(n);
+    struct port *p=port_of(n);
     if(!p||(!buffer&&capacity)||atomic_load_explicit(&p->phase,memory_order_acquire)!=OPEN)return -1;
     return (int)a733_uart_stream_read(&p->stream,buffer,capacity);
 }
 int ss_serial_event(unsigned n,uint32_t index,struct ss_serial_event *event)
 {
-    struct port *p=serving(n);
+    struct port *p=port_of(n);
     if(!p||!event||atomic_load_explicit(&p->phase,memory_order_acquire)!=OPEN)return -1;
     if(index>=atomic_load_explicit(&p->stream.events,memory_order_acquire))return 0;
     *event=p->stream.trace[index];
@@ -693,12 +626,12 @@ uint32_t ss_serial_events(void){return atomic_load_explicit(&event_seq,memory_or
 static int changed(void *seen){return atomic_load_explicit(&event_seq,memory_order_acquire)!=*(const uint32_t *)seen;}
 void ss_serial_wait(uint32_t seen,uint32_t wait_us)
 {
-    const uint64_t until=now_us()+(wait_us?wait_us:1);
+    const uint64_t until=os_owner_now_us()+(wait_us?wait_us:1);
     if(os_application_wait_ready(until,changed,&seen)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
 }
 int ss_serial_info(unsigned n,struct ss_serial_info *info)
 {
-    struct port *p=n<A733_UART_PORT_COUNT&&(offered_mask&(1u<<n))?&ports[n]:NULL;
+    struct port *p=port_of(n);
     if(!p||!info)return -1;
     *info=(struct ss_serial_info){.port=n,.mode=p->format.mode,.baud_request=p->format.baud,.baud_actual=p->uart.plan.actual_baud,
         .divisor=p->uart.plan.divisor,.fifo_bytes=p->data->fifo_bytes,.gic_intid=p->data->intid,.plan_fcr=p->uart.plan.fcr,
@@ -711,38 +644,15 @@ int ss_serial_info(unsigned n,struct ss_serial_info *info)
 }
 int ss_serial_control(unsigned n,unsigned op,uint32_t arg,struct ss_serial_state *state)
 {
-    struct port *p=serving(n);
-    if(!p||op<SS_SERIAL_RX_IRQ||op>SS_SERIAL_TRACE_CLEAR||(op==SS_SERIAL_SAMPLE&&!state))return -1;
-    const unsigned phase=atomic_load_explicit(&p->phase,memory_order_acquire);
-    if(phase==OPENING)return 0;
-    if(phase!=OPEN||p->format.mode!=SS_SERIAL_LOOPBACK)return -1;
-    const unsigned c=atomic_load_explicit(&p->control_state,memory_order_acquire);
-    if(c==CTL_DONE){
-        const int status=p->control_status;
-        if(state)*state=p->control_state_out;
-        atomic_store_explicit(&p->control_state,CTL_FREE,memory_order_release);
-        return status;
-    }
-    if(c==CTL_SUBMITTED)return 0;
-    p->control_op=op;p->control_arg=arg;p->waiter=xTaskGetCurrentTaskHandle();
-    atomic_store_explicit(&p->control_state,CTL_SUBMITTED,memory_order_release);
-    kick();
-    return 0;
+    if(!port_of(n)||op<SS_SERIAL_RX_IRQ||op>SS_SERIAL_TRACE_CLEAR||(op==SS_SERIAL_SAMPLE&&!state)||arg>0xffff)return -1;
+    return call(CALL_CONTROL,(struct call){.port=n,.arg=op<<16|arg,.state=state});
 }
 int ss_serial_close(unsigned n)
 {
-    struct port *p=n<A733_UART_PORT_COUNT&&(offered_mask&(1u<<n))?&ports[n]:NULL;
+    struct port *p=port_of(n);
     if(!p)return -1;
-    switch(atomic_load_explicit(&p->phase,memory_order_acquire)){
-    case CLOSED:return 1;
-    case FAULT:return -1;
-    case CLOSING:return 0;
-    default:break;
-    }
-    unsigned none=NO_COMMAND;
-    p->waiter=xTaskGetCurrentTaskHandle();
-    if(atomic_compare_exchange_strong_explicit(&p->command,&none,CLOSE_COMMAND,memory_order_acq_rel,memory_order_acquire))kick();
-    return 0;
+    if(atomic_load_explicit(&p->phase,memory_order_acquire)==CLOSED)return 1;
+    return call(CALL_CLOSE,(struct call){.port=n});
 }
 
 #ifdef SUNSTONE_SYSINFO
@@ -750,7 +660,7 @@ int os_serial_obs_start(void)
 {
     for(unsigned i=0;i<A733_UART_PORT_COUNT;++i){
         if(!os_obs_device_register(&ports[i].obs,a733_uart_port_data(i)->name,OS_OBS_SERIAL,
-                                   owner && (offered_mask&(1u<<i)),1))return 0;
+                                   owner.task && (offered_mask&(1u<<i)),1))return 0;
     }
     return 1;
 }

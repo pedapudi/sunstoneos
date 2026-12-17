@@ -9,10 +9,11 @@
  * ss_serial_control. The receive ring and the trace come from the memory ledger at open, mapped read-write for the application to read (the handler can run while an application task is current, and a read-only EL0
  * mapping is read-only to EL1 too), and go back at close.
  *
- * Every call returns at once: 1 done, 0 not yet (repeat the identical call after ss_serial_wait), -1 refused or failed.
- * Nothing polls. The controller interrupt moves every byte: it reads the receive FIFO into the ring, writes the pending
- * transmit span into the TX FIFO, and wakes the application task. The OS owner task does the register work that is not a
- * byte transfer (open, close, control, starting a write) and sleeps on its notification and on the precise timer.
+ * Open, close, control and the start of a write are calls to the OS device owner: each returns when it is done, 1 done or
+ * -1 refused or failed (a write returns 0 while the previous write's result is uncollected: repeat it after ss_serial_wait).
+ * The other calls return at once. Nothing polls. The controller interrupt moves every byte: it reads the receive FIFO into the ring, writes the pending
+ * transmit span into the TX FIFO, and wakes the application task. The OS owner does the register work that is not a
+ * byte transfer (open, close, control, starting a write), ends a write at its time, and sleeps on its notification and on the precise timer.
  * The receive FIFO trigger follows the baud rate (half full above 9600 baud, one character at or below), as the vendor
  * driver sets it; a shorter burst ends with the receive-timeout interrupt. A port whose state is uncertain is retained:
  * every later call returns -1. */
@@ -49,7 +50,7 @@ struct ss_serial_tx_result {
     uint64_t accepted_ticks;  /* ... in the interrupt that wrote the last byte */
     uint64_t empty_ticks;     /* ... in the TX-empty interrupt that followed it (the last byte has left the FIFO); 0 if none */
 };
-/* Send length bytes. 1 started, 0 the port is not open yet or still has a write or an uncollected result, -1 refused. The
+/* Send length bytes. 1 started, 0 the port still has a write or an uncollected result, -1 refused (the port is not open). The
  * write completes when the TX FIFO has emptied after the last byte (the TX-empty interrupt), or fails at timeout_us after
  * the start. The caller keeps the buffer unchanged and valid until ss_serial_write_result returns 1. */
 int ss_serial_write(unsigned port, const void *data, uint32_t length, uint32_t timeout_us);
@@ -88,7 +89,7 @@ struct ss_serial_info {
 /* Counters and the plan: valid for an offered port at any time, and the way to read why an open failed. 1 filled, -1 not offered. */
 int ss_serial_info(unsigned port, struct ss_serial_info *info);
 
-/* Controller diagnostics, loopback mode only: they run in the owner task and answer like the other calls (0 until done). */
+/* Controller diagnostics, loopback mode only: they run in the owner and return when done. */
 enum ss_serial_control_op {
     SS_SERIAL_RX_IRQ = 1,     /* arg 1 arms the receive-side interrupts, 0 disarms them (the FIFO then fills and overruns) */
     SS_SERIAL_HOLD_TX = 2,    /* arg 1 holds the transmitter (writes collect in the TX FIFO), 0 releases it */
@@ -106,7 +107,7 @@ struct ss_serial_state {
 int ss_serial_control(unsigned port, unsigned op, uint32_t arg, struct ss_serial_state *state);
 
 /* Release the controller: interrupt masked, FIFOs emptied, the line idle, gate and reset closed, pins and clock lease
- * returned. 1 closed, 0 in progress, -1 failed (the port is retained). The OS closes every open port before it returns to
+ * returned. 1 closed, -1 failed (the port is retained). The OS closes every open port before it returns to
  * the host; closing first is how an application proves the release itself. */
 int ss_serial_close(unsigned port);
 
