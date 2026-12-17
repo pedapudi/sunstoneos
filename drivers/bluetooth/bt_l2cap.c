@@ -161,7 +161,7 @@ static int initialize(struct bt_l2cap *q,struct bt_acl *a,uint16_t mtu,uint64_t 
     if(tx_pool && tx_count < BT_L2CAP_PDUS)return -1;
     size_t link_bytes=a->link_count*sizeof(*links),channel_bytes=count*sizeof(*channels);
     size_t tx_bytes=(size_t)tx_count*sizeof(*tx_pool);
-    if(!count||count>BT_L2CAP_DYNAMIC_CIDS||!bt_classic_span(links,a->link_count,struct bt_l2cap_link)||
+    if(!count||count>=BT_L2CAP_DYNAMIC_CIDS||!bt_classic_span(links,a->link_count,struct bt_l2cap_link)||
        !bt_classic_span(channels,count,struct bt_l2cap_channel)||
        !bt_range_disjoint(q,sizeof(*q),links,link_bytes)||!bt_range_disjoint(q,sizeof(*q),channels,channel_bytes)||
        !bt_range_disjoint(links,link_bytes,channels,channel_bytes)||
@@ -204,6 +204,18 @@ int bt_l2cap_init_bootstrap(struct bt_l2cap *q,struct bt_acl *a,uint16_t mtu,uin
                   int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,const struct bt_h4_binding *binding,
                   struct bt_l2cap_link *links,struct bt_l2cap_channel *channels,unsigned count)
 {return binding?initialize(q,a,mtu,timeout,ertx,authorize,context,binding,links,channels,count,NULL,0):-1;}
+/* After a channel took next_cid and next_channel: the next of each. CIDs go round, past those still in use: there are
+ * fewer channel records than CIDs (initialize). */
+static void channel_taken(struct bt_l2cap *q)
+{
+    ++q->next_channel;
+    unsigned used;
+    do {
+        q->next_cid=q->next_cid==0xffff ? 0x40 : q->next_cid+1;used=0;
+        for(unsigned i=0;i<q->channel_count;++i)
+            if(q->channels[i].state!=BT_L2CAP_UNUSED && q->channels[i].local_cid==q->next_cid)used=1;
+    } while(used);
+}
 int bt_l2cap_open_with_mtu(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint16_t receive_mtu,
                           uint64_t bound,uint64_t *identity)
 {
@@ -211,7 +223,7 @@ int bt_l2cap_open_with_mtu(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint16_
        receive_mtu<48 || receive_mtu>BT_L2CAP_MTU ||
        !live(q,link) || !(psm&1) || (psm&0x100) || bound<=q->acl->hci->transport.now)return -1;
     unsigned slot=q->channel_count;
-    if(q->next_cid>0xffff || q->next_channel==UINT64_MAX)return BT_L2CAP_EXHAUSTED;
+    if(q->next_channel==UINT64_MAX)return BT_L2CAP_EXHAUSTED;
     for(unsigned i=0;i<q->channel_count;++i)if(q->channels[i].state==BT_L2CAP_UNUSED){slot=i;break;}
     if(slot==q->channel_count)return BT_L2CAP_EXHAUSTED;
     if(!free_pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q)))return 0;
@@ -220,7 +232,7 @@ int bt_l2cap_open_with_mtu(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint16_
         .psm=psm,.local_mtu=receive_mtu,.remote_mtu=672,.state=BT_L2CAP_CONNECTING};
     uint8_t bytes[4];put16(bytes,psm);put16(bytes+2,c.local_cid);
     int r=request(q,&c,2,bytes,4);
-    if(r==1){q->channels[slot]=c;*identity=c.generation;++q->next_channel;++q->next_cid;}return r;
+    if(r==1){q->channels[slot]=c;*identity=c.generation;channel_taken(q);}return r;
 }
 int bt_l2cap_open(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint64_t bound,uint64_t *identity)
 {return q ? bt_l2cap_open_with_mtu(q,link,psm,q->local_mtu,bound,identity) : -1;}
@@ -393,22 +405,18 @@ static unsigned reject(uint8_t *reply,unsigned id,unsigned reason,unsigned local
 static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t *cmd,unsigned n)
 {
     unsigned li=link_index(q,rx->link);if(li==q->acl->link_count)return fault(q,BT_L2CAP_OWNERSHIP);
-    struct bt_l2cap_request *requests=q->links[li].requests;
-    struct bt_l2cap_request *cache=&requests[cmd[1]-1];
-    if(cache->length) {
-        unsigned rotated=1;
-        for(unsigned i=0;i<BT_L2CAP_IDENTIFIERS;++i)if(i!=cmd[1]-1 &&
-            requests[i].sequence<=cache->sequence)rotated=0;
-        if(!rotated) {
-            if(cache->length!=n+4 || !equal(cache->request,cmd,n+4))return PEER;
-            if(pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),cache->reply_serial))return 1;
-            uint64_t bound;if(transport_deadline(q,&bound)!=1)return -1;
-            int result=emit(q,rx->link,1,cache->reply,cache->reply_length,bound,0,&cache->reply_serial);
-            if(result==1)pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),cache->reply_serial)->channel=cache->channel;return result;
-        }
-        if(pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),cache->reply_serial))return 0;
+    struct bt_l2cap_link *const peer=&q->links[li];
+    /* A repeated request gets its saved response. The same identifier on another request starts a new one, whether or
+     * not the peer used all the others first (Core Vol 3 Part A 4 asks that of it). */
+    for(unsigned i=0;i<BT_L2CAP_RECENT_REQUESTS;++i) {
+        struct bt_l2cap_request *const seen=&peer->requests[i];
+        if(!seen->length || seen->request[1]!=cmd[1])continue;
+        if(seen->length!=n+4 || !equal(seen->request,cmd,n+4)){seen->length=0;continue;}
+        if(pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),seen->reply_serial))return 1;
+        uint64_t bound;if(transport_deadline(q,&bound)!=1)return -1;
+        int result=emit(q,rx->link,1,seen->reply,seen->reply_length,bound,0,&seen->reply_serial);
+        if(result==1)pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),seen->reply_serial)->channel=seen->channel;return result;
     }
-    if(q->links[li].peer_sequence==UINT64_MAX)return fault(q,BT_L2CAP_CAPACITY);
     if(!free_pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q)))return 0;
     unsigned code=cmd[0],id=cmd[1],rn=0;const uint8_t *p=cmd+4;
     uint8_t reply[BT_L2CAP_SIGNAL_MTU]={0};reply[0]=(uint8_t)(code+1);reply[1]=(uint8_t)id;
@@ -426,7 +434,7 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
         if(!(psm&1) || (psm&0x100))result=2;
         if(!result) {int allow=SS_STACK_LOAD(bt_l2cap.authorize, q->authorize)(q->context,rx->link,(uint16_t)psm,1);
             if(allow!=1)result=allow<0 ? 3 : 2;}
-        if(!result && (slot==q->channel_count || q->next_cid>0xffff || q->next_channel==UINT64_MAX))result=4;
+        if(!result && (slot==q->channel_count || q->next_channel==UINT64_MAX))result=4;
         unsigned local=0;
         if(!result) {
             local=q->next_cid;c=&q->channels[slot];updated=(struct bt_l2cap_channel){
@@ -480,10 +488,12 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
     if(c) {
         if(code==4 && !(get16(p+2)&1) && !get16(reply+8))updated.output_serial=serial;
         *c=updated;pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),serial)->channel=c->generation;
-        if(code==2){++q->next_channel;++q->next_cid;}
+        if(code==2)channel_taken(q);
     }
-    cache->channel=c ? c->generation : 0;cache->link=rx->link;cache->reply_serial=serial;cache->sequence=++q->links[li].peer_sequence;cache->length=n+4;cache->reply_length=rn;
-    copy(cache->request,cmd,n+4);copy(cache->reply,reply,rn);return 1;
+    struct bt_l2cap_request *const saved=&peer->requests[peer->next_request];
+    peer->next_request=(peer->next_request+1)%BT_L2CAP_RECENT_REQUESTS;
+    saved->channel=c ? c->generation : 0;saved->reply_serial=serial;saved->length=n+4;saved->reply_length=rn;
+    copy(saved->request,cmd,n+4);copy(saved->reply,reply,rn);return 1;
 }
 static int response_code(unsigned code)
 {return code==1 || code==3 || code==5 || code==7 || code==9 || code==11 ||

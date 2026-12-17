@@ -328,7 +328,7 @@ static void unknown_options_and_bounds(void)
     const uint8_t malformed[]={8,42,0,0,2,43,4,0,1};incoming_pdu(&s,1,malformed,sizeof(malformed),0);
     unsigned requests=0;
     for(unsigned i=0;i<s.a.link_count;++i)
-        for(unsigned j=0;j<BT_L2CAP_IDENTIFIERS;++j)requests+=!!s.q.links[i].requests[j].length;
+        for(unsigned j=0;j<BT_L2CAP_RECENT_REQUESTS;++j)requests+=!!s.q.links[i].requests[j].length;
     /* It ends that link: its channels are quarantined, what it sends is dropped, and L2CAP serves on. */
     poll(&s);assert(s.q.state==BT_L2CAP_ACTIVE && bt_l2cap_link_broken(&s.q,s.link) && !bt_l2cap_link_broken(&s.q,s.link+1));
     assert(s.q.channels[0].state==BT_L2CAP_QUARANTINED);
@@ -338,7 +338,7 @@ static void unknown_options_and_bounds(void)
     for(unsigned i=0;i<BT_L2CAP_PDUS;++i)assert(s.q.rx[i].state==BT_L2CAP_FREE);
     unsigned after=0;
     for(unsigned i=0;i<s.a.link_count;++i)
-        for(unsigned j=0;j<BT_L2CAP_IDENTIFIERS;++j)after+=!!s.q.links[i].requests[j].length;
+        for(unsigned j=0;j<BT_L2CAP_RECENT_REQUESTS;++j)after+=!!s.q.links[i].requests[j].length;
     assert(after==requests);
 }
 /* The headset leaves while a signalling command is still with the controller: that link ends, L2CAP serves on. */
@@ -413,7 +413,8 @@ static void local_disconnect_data(void)
     assert(bt_l2cap_release_channel(&s.q,identity)==1);
     assert(bt_l2cap_retire_link(&s.q,s.link+1)==-1);
     assert(bt_l2cap_retire_link(&s.q,s.link)==1 && s.a.links[0].state==BT_ACL_UNUSED);
-    assert(s.q.links[0].next_id==1 && s.q.links[0].assembling==BT_L2CAP_PDUS && !s.q.links[0].peer_sequence);
+    assert(s.q.links[0].next_id==1 && s.q.links[0].assembling==BT_L2CAP_PDUS &&
+        !s.q.links[0].next_request && !s.q.links[0].requests[0].length);
     assert(bt_l2cap_retire_link(&s.q,s.link)==-1);
     struct bt_acl_peer peer={{1,2,3,4,5,6},1,0,0x8123};uint64_t next=0;
     assert(bt_acl_connect(&s.a,&peer,5000,&next)==1 && next>s.link && s.a.links[0].generation==next);

@@ -90,7 +90,7 @@ int bt_sdp_server_admit(void *ctx,uint64_t link,uint16_t psm,unsigned incoming)
     for(unsigned i=0;i<l->acl->link_count;++i)if(l->acl->links[i].generation==link &&
        l->acl->links[i].state==BT_ACL_CONNECTED && !l->acl->links[i].flush_seen)live=1;
     if(!live)return -1;
-    if(l->next_cid>0xffff || l->next_channel==UINT64_MAX)return 0;
+    if(l->next_channel==UINT64_MAX)return 0;
     for(unsigned i=0;i<l->channel_count;++i)free|=l->channels[i].state==BT_L2CAP_UNUSED;
     for(unsigned i=0;i<s->session_count;++i) {
         if(s->sessions[i].channel && s->sessions[i].link==link)return 0;

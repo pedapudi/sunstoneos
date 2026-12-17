@@ -115,7 +115,7 @@ int bt_avdtp_admit(void *ctx,uint64_t link,uint16_t psm,unsigned incoming)
        l->acl->links[i].state==BT_ACL_CONNECTED && !l->acl->links[i].flush_seen)live=1;
     if(!live)return -1;
     for(unsigned i=0;i<q->l2cap->channel_count;++i)if(l->channels[i].state==BT_L2CAP_UNUSED)free=1;
-    if(!free || l->next_cid>0xffff || l->next_channel==UINT64_MAX || q->closing)return 0;
+    if(!free || l->next_channel==UINT64_MAX || q->closing)return 0;
     if(!q->signal){q->link=link;q->signal=l->next_channel;q->stream=BT_AVDTP_IDLE;q->incoming=1;return 1;}
     const struct bt_l2cap_channel *s=channel(q,q->signal);
     /* The source opens the transport channel only after an accepted OPEN. */

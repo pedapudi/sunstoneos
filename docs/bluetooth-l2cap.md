@@ -137,16 +137,15 @@ fields. On reused identifiers, such responses and CID-less Command Rejects are
 ambiguous and mark the link broken. Successful responses still check
 the fresh local CID, so an old endpoint cannot complete a new channel request.
 
-The peer request cache has one entry for every nonzero identifier on each ACL
-link. An exact duplicate receives the saved response without repeating channel
-creation or configuration. If the response is still owned, its existing copy
-remains scheduled. A changed request may replace an entry only after every other
-identifier has appeared more recently and the previous response has retired.
+Each ACL link keeps the peer's eight latest requests with their responses. An
+exact duplicate receives the saved response without repeating channel creation
+or configuration. If the response is still owned, its existing copy remains
+scheduled. A peer repeats a request when it missed the response, before it sends
+many others, so eight entries hold every request that it can still repeat.
 
-This rule derives from Core section 4's full-rotation requirement. It assumes
-compliant identifier rotation and the ordered ACL transport, without inventing
-a packet-age limit. A changed request before full rotation marks the link
-broken. Cache entries retain response bytes and host generations independently
+Another request with a recent identifier is a new request. Core section 4 asks a
+peer to use every other identifier first; some devices use a smaller range, and
+their connections work all the same. Cache entries retain response bytes and host generations independently
 of reusable channel slots. Response copies still associated with a channel block
 its release until lower ownership ends.
 
@@ -155,21 +154,20 @@ its release until lower ownership ends.
 | Resource | Implemented bound |
 | --- | --- |
 | Concurrent channel records | Application-declared, reusable after confirmed closure and backing release |
-| Wire CIDs | 65,472 per worker lifetime, without reuse |
+| Wire CIDs | 65,472, taken in turn past those in use |
 | Data receive limit | Configurable 48–1,024 bytes; the protocol default is 672 |
 | Signaling receive limit | 64 bytes per signaling packet |
 | Outgoing signaling commands | At most 48 bytes, compatible with the mandatory peer minimum |
 | Configuration option accumulation | 64 bytes per channel |
 | Transmit and receive storage | Eight complete packet buffers in each direction |
 | Outstanding ACL fragments | Sixteen descriptors, matching the lower transmit pool |
-| Cached peer requests | 255 per declared ACL link |
+| Cached peer requests | The latest eight per declared ACL link |
 | Locally issued signaling identifiers | 1–255, with full-rotation and ambiguity restrictions |
 | RTX and ERTX | 1–60 seconds and 60–300 seconds, respectively |
 | Local retransmissions | Zero for the admitted infinite-flush profile |
 
-The caller supplies one replay table per ACL entry. Each table has 255 entries
-and uses approximately 42 KiB on AArch64. Each peer-cache walk examines at most
-255 entries. Local channel or identity exhaustion returns
+The caller supplies one replay table per ACL entry, about 1.3 KiB on AArch64.
+Local channel or identity exhaustion returns
 `BT_L2CAP_EXHAUSTED` without admitting a new operation. Temporary packet-pool
 exhaustion applies backpressure. Faulted or uncertain owners require externally
 proven recovery before their storage is reused.

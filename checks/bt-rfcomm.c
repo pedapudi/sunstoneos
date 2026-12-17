@@ -212,13 +212,13 @@ static void declared_receive_window(void)
     }
     const uint64_t old_generation=f.client.channel;
     assert(bt_rfcomm_release(&f.client)==1 && !f.client.receive && !f.registry.session[0]);
-    const unsigned cid=f.d.lower.q.next_cid;
-    f.d.lower.q.next_cid=UINT16_MAX+1u;
+    const uint64_t identity=f.d.lower.q.next_channel;
+    f.d.lower.q.next_channel=UINT64_MAX;
     receive[0].credit_after=123;
     assert(bt_rfcomm_begin_with_receive(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
                                         receive,8,100000000)==BT_L2CAP_EXHAUSTED);
     assert(!f.client.receive && !f.registry.session[0] && receive[0].credit_after==123);
-    f.d.lower.q.next_cid=cid;
+    f.d.lower.q.next_channel=identity;
     assert(bt_rfcomm_begin_with_receive(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
                                         receive,8,100000000)==1);
     assert(f.client.channel!=old_generation && f.client.receive==receive && f.client.receive_count==8 &&

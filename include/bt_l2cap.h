@@ -7,7 +7,8 @@
 #define BT_L2CAP_PDUS 8u
 #define BT_L2CAP_MTU SS_CLASSIC_L2CAP_MTU_MAX
 #define BT_L2CAP_SIGNAL_MTU 64u
-#define BT_L2CAP_IDENTIFIERS 255u
+/* A peer that missed a response repeats its request before it sends many others. */
+#define BT_L2CAP_RECENT_REQUESTS 8u
 #define BT_L2CAP_EXHAUSTED (-2)
 enum bt_l2cap_state { BT_L2CAP_OFF, BT_L2CAP_ACTIVE, BT_L2CAP_FAULT };
 enum bt_l2cap_error { BT_L2CAP_NONE, BT_L2CAP_LOWER, BT_L2CAP_PROTOCOL,
@@ -48,14 +49,13 @@ struct bt_l2cap_pdu {
 };
 struct bt_l2cap_fragment { uint64_t acl_serial, pdu_serial; size_t length; unsigned accepted; };
 struct bt_l2cap_request {
-    uint64_t link, reply_serial, sequence, channel;
+    uint64_t reply_serial, channel;
     unsigned length, reply_length;
     uint8_t request[BT_L2CAP_SIGNAL_MTU], reply[BT_L2CAP_SIGNAL_MTU];
 };
 struct bt_l2cap_link {
-    struct bt_l2cap_request requests[BT_L2CAP_IDENTIFIERS];
-    uint64_t peer_sequence;
-    unsigned next_id, assembling, rotation_broken, broken;
+    struct bt_l2cap_request requests[BT_L2CAP_RECENT_REQUESTS];
+    unsigned next_request, next_id, assembling, rotation_broken, broken;
     uint8_t local_used[32];
 };
 struct bt_l2cap {

@@ -91,7 +91,7 @@ int bt_avrcp_admit(void *context, uint64_t link, uint16_t psm, unsigned incoming
     if (!incoming)
         return 1;
     struct bt_l2cap *lower = q->lower;
-    if (lower->next_channel == UINT64_MAX || lower->next_cid > UINT16_MAX)
+    if (lower->next_channel == UINT64_MAX)
         return 0;
     for (unsigned i = 0; i < lower->channel_count; ++i) {
         if (lower->channels[i].state == BT_L2CAP_UNUSED) {

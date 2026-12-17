@@ -102,12 +102,24 @@ static void peer_rotation(void)
         assert(reply->ident==id && reply->len==1 && ((const uint8_t *)reply)[4]==byte);
         s.outputs=0;
     }
-    uint8_t replacement=77;signal_in(&s,L2CAP_ECHO_REQ,1,&replacement,1);unsigned out=output(&s);
-    assert(((const uint8_t *)command_out(&s,out,9))[4]==replacement && s.q.links[0].peer_sequence==256);
-    signal_in(&s,L2CAP_ECHO_REQ,1,&replacement,1);out=output(&s);
-    assert(((const uint8_t *)command_out(&s,out,9))[4]==replacement && s.q.links[0].peer_sequence==256);
-    replacement=78;signal_in(&s,L2CAP_ECHO_REQ,1,&replacement,1);
-    poll(&s);assert(s.q.state==BT_L2CAP_ACTIVE && bt_l2cap_link_broken(&s.q,s.link));
+    /* A repeat gets the saved response and takes no entry; another request with the identifier is a new one, after a
+     * full round and at once. */
+    for(uint8_t replacement=77;replacement<80;++replacement)for(unsigned repeat=0;repeat<2;++repeat) {
+        const unsigned entry=s.q.links[0].next_request;
+        signal_in(&s,L2CAP_ECHO_REQ,1,&replacement,1);unsigned out=output(&s);
+        assert(((const uint8_t *)command_out(&s,out,9))[4]==replacement);
+        assert(s.q.links[0].next_request==(repeat ? entry : (entry+1)%BT_L2CAP_RECENT_REQUESTS));
+    }
+    assert(s.q.state==BT_L2CAP_ACTIVE && !bt_l2cap_link_broken(&s.q,s.link));
+}
+/* Channel identifiers go round, past the one that is in use. */
+static void channel_identifiers_go_round(void)
+{
+    struct simulation s;setup(&s);
+    const uint64_t kept=open_channel(&s);const unsigned used=s.q.channels[0].local_cid;
+    s.q.next_cid=0xffff;
+    uint64_t identity;assert(bt_l2cap_open(&s.q,s.link,1,UINT64_MAX,&identity)==1);
+    assert(s.q.channels[1].local_cid==0xffff && used==0x40 && s.q.next_cid==0x41 && kept!=identity);
 }
 static void final_response_under_backpressure(void)
 {
@@ -132,7 +144,7 @@ static void final_response_under_backpressure(void)
 int main(void)
 {
     retirement_after_timeout();pending_and_ertx();close_cancel_and_reuse();
-    local_rotation();peer_rotation();final_response_under_backpressure();
+    local_rotation();peer_rotation();channel_identifiers_go_round();final_response_under_backpressure();
     puts("L2CAP changed behavior: RTX/ERTX, caller expiry, retained credits, confirmed-close cancellation, opaque/CID reuse, full identifier rotations and capacity-delayed response passed.");
     return 0;
 }
