@@ -49,6 +49,7 @@ It reads source text only and runs no build.
 import argparse
 import re
 from pathlib import Path
+CHECK_INPUTS = ['drivers/power']
 if not __debug__:
     raise SystemExit('checks require assertions; unset PYTHONOPTIMIZE and do not pass -O')
 

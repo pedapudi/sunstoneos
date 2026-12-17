@@ -14,6 +14,7 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'apps/sd-backup-probe'))
 import input as probe_input
+CHECK_INPUTS = ['apps/sd-backup-probe/input.py']
 
 
 def main():

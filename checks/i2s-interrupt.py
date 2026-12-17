@@ -10,6 +10,8 @@ from elftools.elf.elffile import ELFFile
 import harness  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+CHECK_INPUTS = ['drivers/audio', 'drivers/dma', 'kernel/scheduler', 'platform/a733', 'platform/a733-smp-cached',
+                'platform/qemu-smp']
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],
 ]

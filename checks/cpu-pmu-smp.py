@@ -23,6 +23,7 @@ import re
 import subprocess
 from pathlib import Path
 import harness  # noqa: E402
+from scheduler_kernel import scheduler_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
@@ -77,7 +78,7 @@ def main():
                                    ROOT / 'patches' / patch])
             source = port / name
             target.replace(source)
-    kernel, kernel_includes, image_flags, kernel_flags = harness.scheduler_kernel(a.freertos, out / 'kernel', port / 'portASM.S')
+    kernel, kernel_includes, image_flags, kernel_flags = scheduler_kernel(a.freertos, out / 'kernel', port / 'portASM.S')
     includes = [*kernel_includes, ROOT / 'platform/qemu-smp', ROOT / 'include', ROOT / 'runtime/include',
                 a.freertos / 'include', port]
     sources = [ROOT / 'platform/qemu-smp/start.S', ROOT / 'platform/qemu-smp/platform.c', ROOT / 'runtime/memory.c',

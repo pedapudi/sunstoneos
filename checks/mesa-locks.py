@@ -6,9 +6,10 @@ from pathlib import Path
 import struct
 import sys
 
-RUNTIME = Path(__file__).resolve().parents[1]
-ROOT = RUNTIME.parents[2]
-sys.path.insert(0, str(ROOT / 'checks'))
+GATE_RUNS = [['--output', '{output}']]
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / 'sdk/mesa/runtime'
+CHECK_INPUTS = ('sdk/mesa/runtime/include',)
 spec = importlib.util.spec_from_file_location('os_boot', ROOT / 'checks/qemu-os-boot.py')
 os_boot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(os_boot)

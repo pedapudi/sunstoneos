@@ -38,14 +38,14 @@ def endpoints(value):
 
 
 def inventory(revision):
-    tree = indexer.Revision(revision)
+    tree = indexer.Tree(revision)
     result = {}
-    for path in tree.files:
-        if path.parent != ROOT / 'checks' or path.suffix != '.py' or path.name in ('harness.py', 'check-index.py', 'affected.py'):
+    for name in sorted(tree.names):
+        folder, base = name.rpartition('/')[::2]
+        if folder != 'checks' or not base.endswith('.py') or base in ('harness.py', 'check-index.py', 'affected.py'):
             continue
-        inputs = indexer.covered(path, tree)
-        result[path.name] = {'inputs': sorted(inputs), 'input_directories': sorted(
-            p for p in inputs if ROOT / p in tree.directories)}
+        inputs = indexer.covered(name, tree)
+        result[base] = {'inputs': sorted(inputs), 'input_directories': sorted(inputs & tree.directories)}
     return result
 
 

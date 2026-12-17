@@ -10,6 +10,7 @@ import subprocess
 import sys
 from harness import CACHE, CLANG, SANITIZE, environment
 from host_rtos import KERNEL
+CHECK_INPUTS = ['drivers/usb/host']
 
 ROOT = Path(__file__).resolve().parents[1]
 

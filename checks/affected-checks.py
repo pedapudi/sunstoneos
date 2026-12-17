@@ -26,7 +26,7 @@ def current_inputs():
     }
     index = {}
     for name, paths in expected.items():
-        inputs = indexer.covered(ROOT / 'checks' / name)
+        inputs = indexer.covered('checks/' + name)
         assert set(paths) <= inputs, (name, sorted(set(paths) - inputs))
         index[name] = {'inputs': sorted(inputs), 'input_directories': []}
     selections = {}

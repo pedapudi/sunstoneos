@@ -49,7 +49,8 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--model', '{build:latency-npu-model}', '--image', '{elf:ret-latency-npu}', '--image-build', '{build:ret-latency-npu}',
               '--default-image', '{elf:ret-latency-bar}', '--graphs', '{fixture:npu-graphs}', '--output', '{output}']]
-CHECK_INPUTS = ('apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/npu.c', 'apps/latency/npu.h',
+CHECK_INPUTS = ('drivers/npu', 'platform/a733/npu_irq.c',
+                'apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/npu.c', 'apps/latency/npu.h',
                 'apps/accel-overlap/pack.py', 'tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py',
                 'apps/os/npu.c', 'apps/os/os-task.h', 'checks/service-placement.py')
 TARGET = 'latency-partitioned-pmu-model'

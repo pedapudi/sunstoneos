@@ -14,6 +14,7 @@ from unicorn import (Uc, UC_ARCH_ARM, UC_ARCH_ARM64, UC_MODE_THUMB, UC_MODE_ARM,
                      UC_HOOK_CODE, UC_HOOK_MEM_WRITE)
 from unicorn import arm_const as arm, arm64_const as a64
 ROOT = Path(__file__).resolve().parents[1]
+CHECK_INPUTS = ['boot/a733/cold-entry.S', 'boot/a733/cold-entry.ld']
 GATE_RUNS = [['--boot0', '{cache}/sources/board-boot/boot0_sdcard_orangepizero3w.fex', '--output', '{output}']]
 
 

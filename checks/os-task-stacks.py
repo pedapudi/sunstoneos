@@ -7,8 +7,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/passive-idle-stack.S', 'cmake/sunstone-image.cmake', 'cmake/sunstone-os-core.cmake',
-                'patches/freertos-partitioned-port-asm.patch', 'include/sunstone_stack_callbacks.h',
+# The call paths of every task run through all the code of an image, so any source that an image links is an input.
+CHECK_INPUTS = ['apps/os', 'cmake/sunstone-image.cmake', 'cmake/sunstone-os-core.cmake', 'drivers', 'include', 'kernel',
+                'network', 'platform/a733', 'runtime', 'patches/freertos-partitioned-port-asm.patch',
                 'tools/gate_images.py', 'tools/task-stack-depth.py']
 GATE_RUNS = [
     ['--image', '{elf:sup}'],

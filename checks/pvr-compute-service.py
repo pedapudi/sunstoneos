@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import subprocess
 import harness  # noqa: E402
+CHECK_INPUTS = ['drivers/gpu', 'kernel/scheduler', 'platform/a733', 'platform/a733-smp-cached', 'platform/qemu-smp']
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--firmware', '{cache}/sources/gpu/rogue_36.56.104.183_v1.fw', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64'],
 ]

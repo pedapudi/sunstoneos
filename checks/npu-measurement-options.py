@@ -16,7 +16,8 @@ import argparse, re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['cmake/sunstone-os-core.cmake', 'drivers/npu/npu_runtime_queue.c', 'checks/os-npu-graphs.py']
+CHECK_INPUTS = ['cmake', 'tools', 'apps', 'checks', 'CMakeLists.txt',
+                'cmake/sunstone-os-core.cmake', 'drivers/npu/npu_runtime_queue.c', 'checks/os-npu-graphs.py']
 OPTIONS = ('SUNSTONE_NPU_TENSOR_PAGE_SHIFTS', 'SUNSTONE_NPU_TRAFFIC_COUNTERS', 'SUNSTONE_NPU_OP_TIMING')
 CMAKE = 'cmake/sunstone-os-core.cmake'
 QUEUE = 'drivers/npu/npu_runtime_queue.c'

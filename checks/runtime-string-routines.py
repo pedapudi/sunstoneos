@@ -21,6 +21,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
 from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_LR,
                                  UC_ARM64_REG_SP)
+CHECK_INPUTS = ['runtime/memmove.c', 'runtime/memory.c', 'runtime/include/string.h']
 
 ROOT = Path(__file__).resolve().parents[1]
 CODE, RETURN, DATA, STACK = 0x100000, 0x0ff000, 0x200000, 0x300000

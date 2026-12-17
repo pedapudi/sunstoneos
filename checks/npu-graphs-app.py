@@ -31,7 +31,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
-CHECK_INPUTS = ('apps/npu-graphs/main.c', 'apps/npu-graphs/vectors.py', 'apps/npu-graphs/host.py', 'apps/npu-graphs/receipt.h',
+CHECK_INPUTS = ('drivers/npu',
+                'apps/npu-graphs/main.c', 'apps/npu-graphs/vectors.py', 'apps/npu-graphs/host.py', 'apps/npu-graphs/receipt.h',
                 'apps/npu-graphs/vectors.h', 'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/npu-queue.json', 'apps/npu-graphs/npu-joined.json',
                 'apps/npu-graphs/npu.json', 'apps/cpu-npu-concurrency/input.h', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
                 'tools/npu_graph_layout.py', 'checks/npu-graphs-app/sdk.c', 'checks/npu-graphs-app/rescale.c',

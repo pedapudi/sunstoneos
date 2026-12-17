@@ -18,7 +18,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py', 'tools/npu_graph_layout.c',
+CHECK_INPUTS = ('drivers/npu',
+                'tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py', 'tools/npu_graph_layout.c',
                 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_assembly.c', 'apps/cpu-npu-concurrency/npu.json')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}', '--catalogue', '{cache}/build/npu-board/session-artifacts.json']]
 PAGE = 4096

@@ -19,18 +19,20 @@ A few checks match the device-access scan by text but open no device; HOST_ONLY 
 them. PROSE_CHECKS marks checks whose failure may be documentation prose alone, and
 SERIAL_CHECKS marks pure-host checks that the gate runs one at a time.
 
-Coverage is textual: a check covers a path when the check, or a checks/ file
-it names (followed transitively), names that path or one of its parent
-directories, or when the path is reached through #include from a named source.
-Changed paths are relative to the repository root; a directory selects every
-check that covers a path below it.
-A check whose GATE_RUNS name an image also covers the CMake files that the
-gate's configure step for that image reads (configure_inputs) and, for an image that is not an integrated OS image, the
-source files the build graph compiles into it (tools/build_graph.py reads them from CMake's file API and caches them
-by the content of those CMake files); the include closure of each source follows as for any other path.
-Paths assembled from separate string segments are not found, so an empty
-selection is not proof that no check covers a change.
-CHECK_INPUTS supplies supplementary literal repository paths. The hook fixture
+A check covers the files it uses, as far as its text shows them (covered): the paths that its code names, the checks/
+scripts and modules it uses and what their code names, the files that a tool it uses reads, every #include reached from
+a source, and a file name looked up in the directories that the code names. A directory itself is an input only of a
+script that lists directories. Comments and docstrings are prose and select nothing. The rule was compared with the
+files that each check of a full gate opened (2026-12-16): what it cannot see is declared in CHECK_INPUTS.
+Changed paths are relative to the repository root; a directory selects every check that covers a path below it.
+A check whose GATE_RUNS name an image, or that configures a build itself, also covers the CMake files, kernel patches and linker scripts that the gate's
+configure step reads (configure_inputs) and, for an image that is not an integrated OS image, the source files the
+build graph compiles into it (tools/build_graph.py reads them from CMake's file API and caches them by the content of
+those CMake files).
+A name that the code puts together from variables is not found, so an empty selection is not proof that no check covers
+a change; such a check declares its files in CHECK_INPUTS.
+CHECK_INPUTS supplies supplementary literal repository paths; a directory stands for every file below it and the headers
+of its sources. The hook fixture
 uses its complete declared inventory plus the hook, harness and fixture itself,
 matching the pre-push hook's conditional fixture policy.
 GATE_RUNS, GATE_BOARD and GATE_WAIVED are the check's own answer to tools/integration-gate.py (checks/gate-inputs.py):
@@ -40,14 +42,12 @@ the argument lists of the runs the gate makes ({output}, {cache}/..., {elf:IMAGE
 import argparse
 import ast
 import functools
-import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tarfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -106,7 +106,7 @@ SIBLING = re.compile(r"""with_name\(\s*['"]([\w.-]+\.py)['"]|['"]checks/([\w.-]+
 USB = re.compile(r"""^\s*(?:import|from)\s+usb\b|usb-access|usb_guard|/dev/bus/usb|sunxi-fel|board_lock|board-test-queue|"""
                  r"""tools/(?:run|usb|prepare)-|sunstoneos-a733-""", re.M)
 PATH_TOKEN = re.compile(r"""[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*""")
-INCLUDE = re.compile(r"""^\s*#\s*include\s+"([^"]+)\"""", re.M)
+INCLUDE = re.compile(r"""^\+?\s*#\s*include\s+(["<])([^">]+)[">]""", re.M)
 # A gate run that names an image ({elf:X}, {build:X} or {bundle:X}) makes the gate configure the top-level
 # project for that image, so the CMake files the configure step reads are inputs of the check.
 IMAGE_RUN = re.compile(r"""\{(?:elf|build|bundle):""")
@@ -150,6 +150,10 @@ def run_environment():
     environment['PATH'] = str(cache / 'host/usr/lib/llvm-21/bin') + os.pathsep + environment.get('PATH', '')
     environment['SUNSTONEOS_DIR'] = str(ROOT)
     return environment
+
+
+# Two revisions of the repository share nearly every file, so what is read from a text is kept by the text.
+parse = functools.lru_cache(maxsize=None)(ast.parse)
 
 
 def checks():
@@ -223,7 +227,7 @@ def library(tree, text):
 def scan(path, seen=()):
     """Arguments, cache areas and USB use, including checks this one executes as source."""
     text = path.read_text()
-    tree = ast.parse(text)
+    tree = parse(text)
     required, areas, usb = arguments(tree), set(CACHE_AREA.findall(text)), bool(USB.search(text))
     if 'exec(compile(' in text:
         for name in sorted({a or b for a, b in SIBLING.findall(text)} - set(seen)):
@@ -243,7 +247,7 @@ def literals(tree, prefix):
 
 def entry(path, documents):
     text = path.read_text()
-    tree = ast.parse(text)
+    tree = parse(text)
     doc = ast.get_docstring(tree) or ''
     required, areas, usb = scan(path)
     if path.name in HOST_ONLY:
@@ -271,126 +275,148 @@ def generate():
     for path in checks():
         try:
             index[path.name] = entry(path, documents)
-            inputs = covered(path)
+            inputs = covered('checks/' + path.name)
             index[path.name]['inputs'] = sorted(inputs)
-            index[path.name]['input_directories'] = sorted(p for p in inputs if (ROOT / p).is_dir())
+            index[path.name]['input_directories'] = sorted(inputs & checkout().directories)
         except (SyntaxError, UnicodeDecodeError, ValueError) as error:
             raise SystemExit(f'checks/{path.name}: cannot be classified: {error}')
     return index
 
 
-class Revision:
-    """Read a committed dependency graph without changing the checkout."""
-    def __init__(self, revision):
-        archive = subprocess.check_output(['git', 'archive', '--format=tar', revision], cwd=ROOT)
-        self.files = {}
-        self.directories = set()
-        with tarfile.open(fileobj=io.BytesIO(archive)) as stream:
-            for member in stream:
-                path = ROOT / member.name.rstrip('/')
-                if member.isdir():
-                    self.directories.add(path)
-                elif member.isfile():
-                    self.files[path] = stream.extractfile(member).read()
+class Tree:
+    """The repository's files, in the checkout or, with a revision, in a commit."""
+    def __init__(self, revision=None):
+        self.revision = revision
+        names = git('ls-tree', '-r', '-z', '--name-only', revision) if revision else \
+            git('ls-files', '-z', '--cached', '--others', '--exclude-standard')
+        self.names = frozenset(n for n in names.split('\0') if n and (revision or (ROOT / n).is_file()))
+        self.directories = frozenset(d.as_posix() for n in self.names for d in Path(n).parents if d.name)
+        self.suffixes = {}                              # each path suffix of one or more parts, for an #include found by -I
+        for name in sorted(self.names):
+            if name.endswith(('.h', '.inc', '.c')):
+                parts = name.split('/')
+                for at in range(1, len(parts)):
+                    self.suffixes.setdefault('/'.join(parts[at:]), []).append(name)
+        self.texts, self.reader = {}, None
 
-    def text(self, path):
-        return self.files[path].decode(errors='replace')
+    def read(self, name):
+        if not self.revision:
+            return (ROOT / name).read_bytes()
+        if self.reader is None:
+            self.reader = subprocess.Popen(['git', 'cat-file', '--batch'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.reader.stdin.write(('%s:%s\n' % (self.revision, name)).encode())
+        self.reader.stdin.flush()
+        data = self.reader.stdout.read(int(self.reader.stdout.readline().split()[2]) + 1)
+        return data[:-1]
+
+    def text(self, name):
+        if name not in self.texts:
+            self.texts[name] = self.read(name).decode(errors='replace')
+        return self.texts[name]
+
+    def names_in(self, name):
+        return code_names(self.text(name))
+
+    def declared(self, name):
+        return declarations(self.text(name))
+
+
+def git(*arguments):
+    return subprocess.check_output(['git', *arguments], cwd=ROOT).decode()
 
 
 @functools.lru_cache(maxsize=None)
-def declarations(path, revision=None):
-    """Literal supplementary input paths, relative to the repository root."""
-    text = revision.text(path) if revision else path.read_text(errors='replace')
-    values = ()
-    for node in ast.parse(text).body:
-        if not isinstance(node, ast.Assign):
-            continue
-        names = {target.id for target in node.targets if isinstance(target, ast.Name)}
-        if 'CHECK_INPUTS' in names:
-            values = ast.literal_eval(node.value)
-            if not isinstance(values, (list, tuple)) or not all(isinstance(v, str) for v in values):
-                raise ValueError('CHECK_INPUTS must be a literal list or tuple of repository paths')
-    inputs = set()
-    for value in values or ():
-        candidate = Path(os.path.normpath(ROOT / value))
-        if not candidate.is_relative_to(ROOT):
-            raise ValueError('CHECK_INPUTS must stay inside the repository')
-        inputs.add(candidate)
+def checkout():
+    return Tree()
+
+
+@functools.lru_cache(maxsize=None)
+def declarations(text):
+    """CHECK_INPUTS of a check: literal supplementary input paths, relative to the repository root."""
+    values = literals(parse(text), 'CHECK_INPUTS').get('CHECK_INPUTS', ())
+    if not isinstance(values, (list, tuple)) or not all(isinstance(v, str) for v in values):
+        raise ValueError('CHECK_INPUTS must be a literal list or tuple of repository paths')
+    inputs = {os.path.normpath(v) for v in values}
+    if any(v.startswith(('..', '/')) for v in inputs):
+        raise ValueError('CHECK_INPUTS must stay inside the repository')
     return frozenset(inputs)
 
 
+# Calls (and the git command) that read whatever files a directory holds.
+LISTING = {'glob', 'rglob', 'iterdir', 'listdir', 'scandir', 'walk', 'copytree', 'ls-files'}
+
+
 @functools.lru_cache(maxsize=None)
-def named(path, includes_only, revision=None):
-    """Repository files and subdirectories one file names; only #include targets for non-check sources."""
-    text = revision.text(path) if revision else path.read_text(errors='replace')
-    if path.suffix == '.py' and not includes_only:
-        lines = text.split('\n')           # the gate declarations name no repository inputs
-        for node in ast.parse(text).body:
-            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id.startswith('GATE_') for t in node.targets):
-                lines[node.lineno - 1:node.end_lineno] = [''] * (node.end_lineno - node.lineno + 1)
-        text = '\n'.join(lines)
-    tokens = set(INCLUDE.findall(text)) if includes_only else set(PATH_TOKEN.findall(text)) | set(INCLUDE.findall(text))
-    found = set()
-    for token in tokens:
-        if '/' not in token and '.' not in token:
+def code_names(text):
+    """What the code of a Python file names: the path-like words of its strings, the modules it imports, and whether it
+    lists directories and whether it configures a build (with cmake, or the host script or tool that runs it). Comments and docstrings are prose, and the gate declarations (GATE_*) name no repository inputs."""
+    tree = parse(text)
+    skipped = {id(child) for node in tree.body if isinstance(node, ast.Assign)
+               and any(isinstance(t, ast.Name) and t.id.startswith('GATE_') for t in node.targets) for child in ast.walk(node)}
+    skipped |= {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}     # a string that is a statement
+
+    def joined(node):
+        """The literal tail of a path expression: 'apps/os/x.c' for ROOT / 'apps' / 'os/x.c'."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            left, right = joined(node.left), joined(node.right)
+            return right and (left + '/' + right if left else right)
+        return None
+
+    words, modules, lists, configures = set(), set(), False, False
+    for node in ast.walk(tree):
+        if id(node) in skipped:
             continue
-        for base in (ROOT, path.parent, ROOT / 'include'):
-            candidate = Path(os.path.normpath(base / token))
-            exists = candidate in revision.files or candidate in revision.directories if revision else candidate.exists()
-            directory = candidate in revision.directories if revision else candidate.is_dir()
-            if candidate.is_relative_to(ROOT) and candidate.parent != ROOT.parent and exists:
-                # A top-level directory such as drivers/ or checks/ would select everything under it.
-                if not (directory and candidate.parent == ROOT) and candidate != ROOT:
-                    found.add(candidate)
-                break
-    if not includes_only and re.search(r'^import harness$', text, re.M):
-        found.add(ROOT / 'checks/harness.py')
-    if not includes_only and path.suffix == '.py':
-        found.update(declarations(path, revision))
-    return frozenset(found)
-
-
-def builds_image(path, revision=None):
-    """Whether one of the check's GATE_RUNS names an image that the gate configures and builds."""
-    text = revision.text(path) if revision else path.read_text(errors='replace')
-    runs = literals(ast.parse(text), 'GATE_RUNS').get('GATE_RUNS', ())
-    return any(IMAGE_RUN.search(argument) for run in runs for argument in run)
+        value = joined(node) if isinstance(node, (ast.Constant, ast.BinOp)) else None
+        if value:
+            words.update(w for w in PATH_TOKEN.findall(value) if '/' in w or '.' in w)
+            words.update(target for _, target in INCLUDE.findall(value))
+            lists = lists or value in LISTING
+            configures = configures or value in ('cmake', 'bin/cfg.sh', 'tools/configure.py')
+        elif isinstance(node, ast.Call):
+            lists = lists or getattr(node.func, 'attr', getattr(node.func, 'id', None)) in LISTING
+        elif isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module)
+    return frozenset(words), frozenset(modules), lists, configures
 
 
 IMAGE_NAME = re.compile(r"""\{(?:elf|build):([A-Za-z0-9_-]+)\}""")
+# A kernel patch or a linker script that a CMake file names.
+CMAKE_INPUT = re.compile(r"""[\w.${}/-]+\.(?:patch|ld)\b""")
 
 
-def run_images(path, revision=None):
+def gate_runs(name, tree):
+    return literals(parse(tree.text(name)), 'GATE_RUNS').get('GATE_RUNS', ())
+
+
+def run_images(name, tree):
     """The gate_images recipes that the check's GATE_RUNS name."""
-    text = revision.text(path) if revision else path.read_text(errors='replace')
-    runs = literals(ast.parse(text), 'GATE_RUNS').get('GATE_RUNS', ())
-    names = {name for run in runs for argument in run for name in IMAGE_NAME.findall(argument)}
-    return sorted(name for name in names if name in gate_images.IMAGES)
+    names = {image for run in gate_runs(name, tree) for argument in run for image in IMAGE_NAME.findall(argument)}
+    return sorted(image for image in names if image in gate_images.IMAGES)
 
 
 def recipe_roots(recipe):
     """The CMake files a configure of the recipe starts from, each with the source directory it configures."""
     project = recipe.get('project')
     if project:
-        return [(ROOT / project / 'CMakeLists.txt', ROOT / project), (ROOT / 'cmake/aarch64-clang.cmake', ROOT)]
-    return [(ROOT / name, ROOT) for name in CONFIGURE_ROOTS]
+        return ((project + '/CMakeLists.txt', project), ('cmake/aarch64-clang.cmake', ''))
+    return tuple((name, '') for name in CONFIGURE_ROOTS)
 
 
 @functools.lru_cache(maxsize=None)
-def image_sources(image, revision=None):
+def image_sources(image, tree):
     """The repository paths of the source files that the build graph compiles into one image recipe (none for an OS image)."""
     recipe = gate_images.IMAGES[image]
-    roots = tuple(recipe_roots(recipe))
-    texts = {path.relative_to(ROOT).as_posix(): (revision.files[path] if revision else path.read_bytes())
-             for path in configure_inputs(revision, roots)}
+    texts = {name: tree.read(name) for name in cmake_files(tree, recipe_roots(recipe))}
     extract = None
-    if revision:
+    if tree.revision:
         def extract(directory):
             directory.mkdir(parents=True)
-            for member, data in revision.files.items():
-                target = directory / member.relative_to(ROOT)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
+            archive = subprocess.run(['git', 'archive', '--format=tar', tree.revision], cwd=ROOT, check=True, capture_output=True)
+            subprocess.run(['tar', '-x', '-C', str(directory)], input=archive.stdout, check=True)
             return directory
     try:
         return frozenset(build_graph.image_sources(ROOT, recipe, texts, extract) or ())
@@ -399,69 +425,134 @@ def image_sources(image, revision=None):
 
 
 @functools.lru_cache(maxsize=None)
-def configure_inputs(revision=None, roots=None):
+def cmake_files(tree, roots=tuple((name, '') for name in CONFIGURE_ROOTS)):
     """The CMake files a configure of the top-level project can read: the configure roots and every file they reach
     through include() and add_subdirectory(), under any option. An argument that still holds an unknown variable after
     the checkout and directory variables are replaced is an application root that a configure option selects
     (-DSUNSTONE_APPLICATION_X_ROOT=): it stands for that path below every in-repository application, apps/*/. An
     external application's files are outside the checkout."""
-    files = revision.files if revision else {p for p in ROOT.joinpath('apps').glob('*/**/*') if p.is_file()}
-    found = set()
-    stack = list(roots) if roots else [(ROOT / name, ROOT) for name in CONFIGURE_ROOTS]
+    found, stack = set(), list(roots)
     while stack:
-        path, source_dir = stack.pop()
-        exists = path in revision.files if revision else path.is_file()
-        if path in found or not exists:
+        name, source_dir = stack.pop()
+        if name in found or name not in tree.names:
             continue
-        found.add(path)
-        text = revision.text(path) if revision else path.read_text(errors='replace')
-        for command, argument in [*CMAKE_READ.findall(text), *(('include', name) for name in CMAKE_SCRIPT.findall(text))]:
-            value = argument.replace('${CMAKE_CURRENT_LIST_DIR}', str(path.parent))
-            value = value.replace('${CMAKE_CURRENT_SOURCE_DIR}', str(source_dir))
-            for name in SOURCE_ROOT_VARIABLES:
-                value = value.replace('${' + name + '}', str(ROOT))
+        found.add(name)
+        text = tree.text(name)
+        for command, argument in [*CMAKE_READ.findall(text), *(('include', script) for script in CMAKE_SCRIPT.findall(text))]:
+            value = argument.replace('${CMAKE_CURRENT_LIST_DIR}', os.path.dirname(name) or '.')
+            value = value.replace('${CMAKE_CURRENT_SOURCE_DIR}', source_dir or '.')
+            checkout_path = value != argument
+            for variable in SOURCE_ROOT_VARIABLES:
+                value, checkout_path = value.replace('${' + variable + '}', '.'), checkout_path or '${' + variable + '}' in value
+            include = command.lower() == 'include'
             if '${' in value:
                 suffix = value.rsplit('}', 1)[1].lstrip('/')
-                if command.lower() == 'include' and suffix:
-                    stack.extend((f, source_dir) for f in files if f.parent.parent.parent == ROOT / 'apps'
-                                 and f.relative_to(ROOT / 'apps').as_posix().split('/', 1)[1] == suffix)
+                if include and suffix:
+                    stack.extend((f, source_dir) for f in tree.names if re.fullmatch(r'apps/[^/]+/' + re.escape(suffix), f))
                 continue
-            if command.lower() == 'include' and '/' not in value and not value.endswith('.cmake'):
+            if include and '/' not in value and not value.endswith('.cmake'):
                 continue                                   # a module from CMake's own path
-            target = Path(os.path.normpath(source_dir / value))
-            if not target.is_relative_to(ROOT):
-                continue
-            if command.lower() == 'add_subdirectory':
-                stack.append((target / 'CMakeLists.txt', target))
-            else:
-                stack.append((target, source_dir))
+            target = os.path.normpath(value if checkout_path else os.path.join(source_dir, value))
+            stack.append((target, source_dir) if include else (os.path.join(target, 'CMakeLists.txt'), target))
     return frozenset(found)
 
 
-def covered(path, revision=None):
-    """Paths named by a check, followed through the checks/ files it names and their #include closure, plus the
-    CMake files of the configure step when the check's gate runs build an image."""
-    top = path
-    seen, stack = set(), [path]
-    if top.suffix == '.py' and (top in revision.files if revision else top.is_file()):
-        for image in run_images(top, revision):
-            stack.extend(ROOT / name for name in image_sources(image, revision))
+@functools.lru_cache(maxsize=None)
+def configure_inputs(tree):
+    """The CMake files of a configure with the patches and linker scripts that they name. A variable in a name
+    (patches/lwip-${source}.patch) stands for any text, and a name without a directory is one in patches/."""
+    found = cmake_files(tree)
+    patterns = set()
+    for name in found:
+        for word in CMAKE_INPUT.findall(tree.text(name)):
+            word = re.sub(r'^\$\{\w+\}/', '', word)
+            word = re.escape(word if '/' in word else 'patches/' + word)
+            patterns.add(re.sub(r'\\\$\\\{\w+\\\}', '[^/]*', word))
+    named = re.compile('|'.join(sorted(patterns)) or '$.')
+    return found | {name for name in tree.names if name.endswith(('.patch', '.ld')) and named.fullmatch(name)}
+
+
+def includes(name, tree, words):
+    """The repository files an #include of a source names: beside it, from the root or in include/. Another quoted name
+    is every file whose path ends with it, since a build's -I directories are not known here. Another <name> can be the
+    C library's, so it goes to words and counts only in a directory that the check names."""
+    found = set()
+    for quote, target in INCLUDE.findall(tree.text(name)):
+        near = (os.path.normpath(os.path.join(base, target)) for base in (os.path.dirname(name), '', 'include'))
+        exact = next((path for path in near if path in tree.names), None)
+        if exact:
+            found.add(exact)
+        elif quote == '"':
+            found.update(tree.suffixes.get(target, ()))
+        else:
+            words.add(target)
+        if target == 'FreeRTOS.h':                         # the kernel's header, which includes the build's configuration
+            words.add('FreeRTOSConfig.h')
+    return found
+
+
+def covered(name, tree=None):
+    """The repository files a check reads, with the directories it lists: what its code and the checks/ modules and
+    scripts it uses name (code_names), the sources of the model images its gate runs build, the #include closure of every
+    source among them, and the CMake files, patches and linker scripts of the configure step when a gate run builds an
+    image. A directory that the code names without listing it is where the names without a directory are looked up."""
+    tree = tree or checkout()
+    inputs, stack = set(), [name]
+    if name in tree.names:
+        for image in run_images(name, tree):
+            stack.extend(image_sources(image, tree))
+        if any(IMAGE_RUN.search(argument) for run in gate_runs(name, tree) for argument in run):
+            inputs |= configure_inputs(tree)
+    words, places = set(), {'', 'checks'}
     while stack:
         current = stack.pop()
-        if current in seen:
-            continue
-        seen.add(current)
-        exists = current in revision.files if revision else current.is_file()
-        if exists and current.parent == ROOT / 'checks' and current.suffix == '.py':
-            if current.name in COMPLETE_INPUTS:
-                seen.update(declarations(current, revision))
-                seen.update(ROOT / name for name in COMPLETE_INPUTS[current.name])
-                continue
-        if exists and current.suffix in ('.py', '.c', '.cc', '.h', '.S', '.inc'):
-            stack.extend(named(current, current.parent != ROOT / 'checks', revision))
-    if top.suffix == '.py' and (top in revision.files if revision else top.is_file()) and builds_image(top, revision):
-        seen.update(configure_inputs(revision))
-    return {p.relative_to(ROOT).as_posix() for p in seen}
+        if current not in inputs:
+            inputs.add(current)
+            stack.extend(used(current, tree, words, places, inputs))
+        if not stack:                                      # every place is known: look the words up in each
+            paths = {os.path.normpath(os.path.join(place, word)) for word in words for place in places}
+            stack.extend(paths & tree.names - inputs)
+    return inputs
+
+
+def used(name, tree, words, places, inputs):
+    """The files that one input of a check leads to. What a checks/ script names goes to words and places, and a
+    directory that it lists is an input itself."""
+    if name in tree.directories:                           # declared: the sources in it, whose headers are inputs too
+        return {path for path in tree.names if path.startswith(name + '/') and path.endswith(('.c', '.S'))}
+    if name not in tree.names:
+        return ()
+    if name.endswith(('.c', '.cc', '.h', '.S', '.inc', '.patch')):
+        return includes(name, tree, words)
+    folder, base = os.path.split(name)
+    if not name.endswith('.py'):
+        return ()
+    if folder == 'checks' and base in COMPLETE_INPUTS:
+        inputs.update(tree.declared(name), COMPLETE_INPUTS[base])
+        return ()
+    named, modules, lists, configures = tree.names_in(name)
+    # A script finds its neighbours first; checks and tools import from each other. A tool that names a check in a
+    # string reports on it or runs it, and is no part of it.
+    found = set()
+    for script in [module + '.py' for module in modules] + [word for word in named if word.endswith('.py')]:
+        homes = [folder, *(home for home in ('checks', 'tools') if home != folder), '']
+        paths = [path for path in (os.path.normpath(os.path.join(home, script)) for home in homes) if path in tree.names]
+        found.update(paths if folder == 'checks' else
+                     [path for path in paths[:1] if script[:-3] in modules or not path.startswith('checks/')])
+    if folder != 'checks' or base in ('check-index.py', 'affected.py'):
+        # The files a tool reads are the check's inputs, not the checks and documents it mentions. A source without its
+        # directory is a name that the tool compares (a compile unit of the debug data).
+        files = {os.path.normpath(word if '/' in word else os.path.join(folder, word)) for word in named
+                 if '/' in word or not word.endswith(('.c', '.h', '.S'))} & tree.names
+        return found | {path for path in files if not path.startswith(('checks/', 'docs/')) and not path.endswith('.py')}
+    if configures:
+        found |= configure_inputs(tree)
+    words |= named
+    directories = {os.path.normpath(os.path.join(d, word)) for word in named for d in ('', 'checks')} & tree.directories
+    places |= directories
+    if lists:
+        inputs.update(d for d in directories if '/' in d)  # a top-level directory would select everything below it
+    return found | tree.declared(name)
 
 
 def select(index, changed):

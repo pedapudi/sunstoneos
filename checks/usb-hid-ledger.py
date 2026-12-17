@@ -10,7 +10,8 @@ from elftools.elf.elffile import ELFFile
 from harness import CACHE, CLANG, environment
 
 ROOT=Path(__file__).resolve().parents[1]
-CHECK_INPUTS=['drivers/usb/a733_xhci_tinyusb.c','drivers/usb/host/hid.c','drivers/usb/host/tusb_config.h',
+CHECK_INPUTS=['drivers/usb/host',
+                'drivers/usb/a733_xhci_tinyusb.c','drivers/usb/host/hid.c','drivers/usb/host/tusb_config.h',
               'drivers/usb/host/superspeed.py','include/usb-host-memory.h','include/sunstone_usb_hid.h']
 
 

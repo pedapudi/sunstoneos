@@ -95,7 +95,7 @@ drops a record whose paths include all of another's, because that record cannot
 narrow the result. For each remaining record it selects the affected checks with
 `checks/affected.py --from TREE --changed PATH...`. The selection reads the
 inputs in both the tip and the record's tree, as an `--affected` range reads both
-endpoints. The selections run side by side, about 16 s each. Then it applies one
+endpoints. The selections run side by side, about 19 s each. Then it applies one
 rule: **a check runs again only when its inputs differ from every remaining
 record's tree.** A check whose inputs match one record's tree has that record's
 result. The OS baseline builds unless some record's tree differs from the tip only
@@ -258,9 +258,10 @@ that a full gate runs, though most of the branches changed fewer than 30 files. 
 steps in 911 s. The items below are ordered by the time they would save.
 
 1. **A few shared files select most of the checks.** A change to a shared header or to `cmake/sunstone-os-core.cmake`
-   selects every check that inspects a linked OS image. Before changing the selection, measure which input files
-   account for most selected checks. One candidate change is for a check to skip when the linked image and every other
-   input it declares are byte-identical to those of its last passing run.
+   selects every check that inspects a linked OS image. Since 2026-12-16 a check that only mentions another check in a
+   comment, or uses a directory only as an include path, no longer inherits its files: a change to one file of the OS
+   selects 10 to 30 checks where it selected about 100. What remains is a check that could skip when the linked image
+   and every other input it declares are byte-identical to those of its last passing run.
 2. **A branch is often gated twice.** Workers run an `--affected` gate on their branch, and the landing gated it again.
    Since 2026-12-13 the landing reruns only the checks whose inputs differ from both the worker's tree and the last
    landed tree ("The gate runs once").

@@ -39,6 +39,7 @@ GATE_RUNS = [
 ]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402  Refuses to run with assertions disabled.
+from scheduler_kernel import scheduler_kernel
 FLAGS = ['--target=aarch64-none-elf', '-march=armv8-a', '-mstrict-align', '-ffreestanding', '-fno-builtin',
          '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
          '-ffunction-sections', '-fdata-sections', '-O2', '-g', '-Wall', '-Wextra', '-Werror']
@@ -158,7 +159,7 @@ def main():
                                      ROOT / 'patches' / patch])
             source = port / name
             target.replace(source)
-    kernel, kernel_includes, image_flags, kernel_flags = harness.scheduler_kernel(a.freertos, out / 'kernel', port / 'portASM.S')
+    kernel, kernel_includes, image_flags, kernel_flags = scheduler_kernel(a.freertos, out / 'kernel', port / 'portASM.S')
     common_includes = [*kernel_includes, ROOT / 'platform/qemu-smp', ROOT / 'include', ROOT / 'runtime/include',
                        a.freertos / 'include', port]
     objects = out / 'objects'

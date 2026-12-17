@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--firmware', '{cache}/evidence/gpu-render-20261017/native1/fixtures/gpu.fw', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],
 ]
-CHECK_INPUTS = ['checks/gpu_model_linker.py']
+CHECK_INPUTS = ['drivers/gpu', 'kernel/scheduler', 'platform/a733', 'platform/a733-smp-cached', 'platform/qemu-smp',
+                'checks/gpu_model_linker.py']
 
 
 def sha(path):

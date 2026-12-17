@@ -23,6 +23,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 # The default cases, then the returning build (GPU_QUEUE_RETURNING): the final PARK (31-33, which os-gpu-return relies on),
 # the worker's failure return (69-75, which os-quiesce-gpu relies on) and the graphics-only lifetime (76).
+CHECK_INPUTS = ['drivers/gpu', 'kernel/scheduler', 'platform/a733', 'platform/a733-smp-cached', 'platform/qemu-smp']
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--firmware', '{cache}/sources/gpu/rogue_36.56.104.183_v1.fw', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],
     ['--output', '{output}', '--cases', '31', '32', '33', '69', '70', '71', '72', '73', '74', '75', '76', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--firmware', '{cache}/sources/gpu/rogue_36.56.104.183_v1.fw', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],

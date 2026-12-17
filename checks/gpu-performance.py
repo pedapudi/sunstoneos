@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
+CHECK_INPUTS = ['checks/perf-os-model.c', 'checks/perf-os-host', 'drivers/power', 'drivers/clock', 'apps/os/perf.c']
 GATE_RUNS = [
     ['--output', '{output}', '--sources', '{cache}/sources/gpu/board-2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/imagination'],
 ]

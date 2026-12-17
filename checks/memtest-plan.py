@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402  (assertion policy)
+CHECK_INPUTS = ['apps/memtest/plan.c']
 
 
 def module(name, path):

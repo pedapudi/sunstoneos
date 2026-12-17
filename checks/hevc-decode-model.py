@@ -22,6 +22,7 @@ from pathlib import Path
 import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
+CHECK_INPUTS = ['drivers/video/hevc']
 GATE_RUNS = [['--output', '{output}']]
 CACHE=Path.home()/'.cache/sunstoneos'
 SOURCES=['checks/hevc-decode-model.c','drivers/video/hevc/parse.c','checks/hevc-decode-model/storage.c',

@@ -10,7 +10,8 @@ import argparse, ctypes as c, importlib.util, subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['tools/npu-catalogue.py', 'include/nbg_assembly.h', 'drivers/npu/nbg_layout_abi.c',
+CHECK_INPUTS = ['drivers/npu',
+                'tools/npu-catalogue.py', 'include/nbg_assembly.h', 'drivers/npu/nbg_layout_abi.c',
                 'drivers/npu/nbg_assembly.c', 'checks/npu-catalogue-layout.py']
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)

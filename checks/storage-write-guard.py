@@ -34,6 +34,7 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'apps/storage-write-test'))
 import host                                                     # the result decoder
+CHECK_INPUTS = ['apps/storage-write-test/host.py']
 spec = importlib.util.spec_from_file_location('fat32rw_check', ROOT / 'checks/fat32-rw.py')
 fat = importlib.util.module_from_spec(spec); spec.loader.exec_module(fat)
 BASE, PART = 32768, 262144
