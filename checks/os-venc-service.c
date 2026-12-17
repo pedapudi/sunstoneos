@@ -29,7 +29,10 @@
 #include "a733_platform_locks.h"
 #include "a733_power_domains.h"
 #include "a733_video_encode_platform.h"
-#include "device-fault.h"
+#include "device-owner.h"
+#include "os-services.h"
+#include "sunstone_stack_callbacks.h"
+#include <stddef.h>
 #include "dma_address_width.h"
 #include "aarch64_device_memory.h"
 #include "gicv3_spi.h"
@@ -68,16 +71,29 @@ static uint64_t model_return_deadline,model_open_ready_at,model_open_limit,model
 static unsigned model_open_calls,model_open_cancelled;
 uint64_t os_stop_deadline_us(void){return model_return_deadline;}
 uint64_t ss_counter_ticks(void){return host_counter();}
+/* The OS's quiesce registry (apps/os/quiesce.c) as the owner reads it: the supervisor's request, the owner's result. A fault in a
+ * stop is the result FAULT with the record printed. */
 int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
-int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller){(void)q;(void)caller;printf("quiesce fault site %#x value %#x\n",site,value);return 0;}
-/* The model's faults are the stop's to report (the quiesce step): no record or containment outside one
- * (apps/os/device-fault.h os_device_fail, os_device_contain). */
+int os_quiesce_requested(const struct os_quiesce *q){return (int)atomic_load(&q->requested);}
+enum os_quiesce_result os_quiesce_result(const struct os_quiesce *q){return (enum os_quiesce_result)atomic_load(&q->result);}
+void os_quiesce_complete(struct os_quiesce *q){unsigned none=OS_QUIESCE_PENDING;(void)atomic_compare_exchange_strong(&q->result,&none,OS_QUIESCE_DONE);}
+int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
+{(void)caller;printf("quiesce fault site %#x value %#x\n",site,value);atomic_store(&q->result,OS_QUIESCE_FAULT);return 1;}
+int os_service_started(enum os_service s){return s==OS_SERVICE_VIDEO_ENCODE;}
+/* The model's faults are the stop's to report (the stop's close): no record or containment outside one (os_quiesce_fault_at). */
 int os_quiesce_stopping(const struct os_quiesce *q){(void)q;return 1;}
 int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
 {(void)order;return os_quiesce_fault(q,site,value,caller);}
 void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
+int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context){
+    while(!ready(context)){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 1;}
+/* The device owner (apps/os/device-owner.c): its call queue, its waits and its GIC steps are the real ones, which
+ * checks/video-encode-service.py cuts out of the source; the domain row is the binding's. */
+#include "owner.inc"
+int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t owner_id)
+{(void)o;return a733_power_domain_row_init(&d->row,&providers.domains,domain,owner_id,&d->rail);}
 /* As runtime/deadline.c: 0 for a time that the counter cannot express. */
 uint64_t sunstone_deadline_counter(uint64_t until){return until>UINT64_MAX/24u?0:until*24u;}
 int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=host_time_us()+1;return 1;}
@@ -290,11 +306,18 @@ static void verify_jpeg(unsigned k,const struct ss_video_encode_done *d,const ui
     CHECK(d->width==320&&d->height==240&&au[0]==0xff&&au[1]==0xd8);
     CHECK(find_marker(au,d->output_bytes,(uint8_t)(10+k))!=~0u);
 }
+/* The supervisor's step of the service's quiesce owner: its request, published before the step, then the step. */
+static enum os_quiesce_result quiesce_step(void)
+{
+    atomic_store(&owner.quiesce.requested,1);
+    return owner.quiesce.step(&owner.quiesce);
+}
 static uint64_t caller_open_deadline;
 static int open_timed(void)
 {
     return ss_video_encode_open_stream_until(&(const struct ss_video_encode_stream_config){.outstanding=2},caller_open_deadline);
 }
+static void open_in_task(void *unused){(void)unused;(void)open_timed();vTaskDelete(NULL);}
 static int open_deep(void)
 {
     return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=5});
@@ -337,11 +360,11 @@ static void test(void *arg){
         const uint64_t start=sunstone_deadline_now_us();
         model_open_ready_at=start+600000u;
         caller_open_deadline=start+900000u;
-        CHECK(open_timed()==0);
+        /* The open blocks in its own task; the stop comes while it waits for the row. */
+        xTaskCreate(open_in_task,"open",4096,NULL,1,NULL);
         while(!model_open_calls)vTaskDelay(1);
-        struct os_quiesce q={0};
         enum os_quiesce_result state;
-        while((state=quiesce_step(&q))==OS_QUIESCE_PENDING){
+        while((state=quiesce_step())==OS_QUIESCE_PENDING){
             CHECK(sunstone_deadline_now_us()<model_open_ready_at);
             vTaskDelay(1);
         }
@@ -435,16 +458,17 @@ static void test(void *arg){
         mask_busy=2;
         CHECK(app_call(ss_video_encode_close)==1);
         CHECK(mask_reads==3);
-        CHECK(model_closes==1&&!model_close_faulted&&atomic_load(&ve.dev.phase)==OS_DEVICE_CLOSED);
+        CHECK(model_closes==1&&!model_close_faulted&&atomic_load(&ve.phase)==VE_CLOSED);
         CHECK(app_call(ss_video_encode_open)==-1); /* the encoder stays closed for the power lifetime */
         CHECK(model_opens==1);
     }else if(!strcmp(name,"close-mask-busy")||!strcmp(name,"close-mask-enabled")){
         const unsigned busy_forever=!strcmp(name,"close-mask-busy");
+        /* The owner's GIC disable (os_owner_gic_disable) observes the mask 100 times, 10 us apart, before it gives up. */
         mask_busy=busy_forever ? 200 : 2;
         mask_result=-1;
         CHECK(app_call(ss_video_encode_close)==-1);
-        CHECK(mask_reads==(busy_forever ? 200u : 3u));
-        CHECK(model_closes==0&&atomic_load(&ve.dev.phase)==OS_DEVICE_FAULT);
+        CHECK(mask_reads==(busy_forever ? 100u : 3u));
+        CHECK(model_closes==0&&atomic_load(&ve.phase)==VE_FAULT);
     }else if(!strcmp(name,"h264-stream")){
         verify=verify_h264;
         stream(9,640,480,SS_VIDEO_CODEC_H264,5,a,r);
@@ -583,7 +607,7 @@ static void test(void *arg){
         for(unsigned k=0;k<4;++k){do{q[k]=ss_video_encode_reap(&d);if(!q[k])ss_video_encode_wait(10000);}while(!q[k]);}
         CHECK(q[0]==1&&q[1]==-1&&q[2]==-1&&q[3]==-1);
         uint32_t step,value;CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_TIMEOUT);
-        CHECK(atomic_load(&ve.dev.phase)==OS_DEVICE_FAULT);
+        CHECK(atomic_load(&ve.phase)==VE_FAULT);
         struct ss_video_encode_job j=job(4,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
         CHECK(model_closes==0);
         CHECK(app_call(ss_video_encode_close)==-1);
@@ -591,10 +615,10 @@ static void test(void *arg){
         CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_TIMEOUT); /* the first fault is kept */
     }else if(!strcmp(name,"quiesce")){
         stream(3,640,480,SS_VIDEO_CODEC_H264,~0u,a,r);
-        struct os_quiesce q={0};unsigned passes=0;enum os_quiesce_result s;
-        while((s=quiesce_step(&q))==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
+        unsigned passes=0;enum os_quiesce_result s;
+        while((s=quiesce_step())==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
         CHECK(s==OS_QUIESCE_DONE&&model_closes==1&&!model_close_faulted&&detached);
-        CHECK(atomic_load(&ve.dev.phase)==OS_DEVICE_CLOSED);
+        CHECK(atomic_load(&ve.phase)==VE_CLOSED);
     }else if(!strcmp(name,"quiesce-active")){
         withhold_from=1;
         fill(0,640,480,10);
@@ -603,9 +627,8 @@ static void test(void *arg){
         while(!triggers)vTaskDelay(1);
         const uint64_t begin=sunstone_deadline_now_us();
         model_return_deadline=begin+700000u;
-        struct os_quiesce q={0};
         enum os_quiesce_result state;
-        while((state=quiesce_step(&q))==OS_QUIESCE_PENDING){
+        while((state=quiesce_step())==OS_QUIESCE_PENDING){
             CHECK(sunstone_deadline_now_us()<model_return_deadline);
             vTaskDelay(1);
         }
@@ -616,9 +639,9 @@ static void test(void *arg){
         withhold_from=2;
         for(unsigned k=0;k<2;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit_until(&j,sunstone_deadline_now_us()+10000u)==1);}
         struct ss_video_encode_done d;int q;for(unsigned k=0;k<2;++k){do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);}
-        CHECK(atomic_load(&ve.dev.phase)==OS_DEVICE_FAULT);
-        struct os_quiesce qq={0};unsigned passes=0;enum os_quiesce_result s;
-        while((s=quiesce_step(&qq))==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
+        CHECK(atomic_load(&ve.phase)==VE_FAULT);
+        unsigned passes=0;enum os_quiesce_result s;
+        while((s=quiesce_step())==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
         CHECK(model_closes==1&&model_close_faulted==1);
         CHECK(s==OS_QUIESCE_FAULT||s==OS_QUIESCE_DONE);
         printf("faulted quiesce ends %s\n",s==OS_QUIESCE_FAULT?"FAULT":"DONE");

@@ -9,8 +9,8 @@ the evidence and its scope.
 
 Any application that holds raw pictures and needs compressed ones uses the encoder: a camera pipeline that sends
 frames over a network, a recorder, a thumbnail generator. The encoder is a device class like the decoder
-([video-decode-os.md](../video-decode-os.md)): an image links the encoder service when its application lists `sunstone-a733-os-video-encode` in `LIBRARIES` (`apps/os/os-services.h`), the service starts on the application's first open, one OS owner task
-makes every register access, and the application calls a class interface. The interface names no application and no
+([video-decode-os.md](../video-decode-os.md)): an image links the encoder service when its application lists `sunstone-a733-os-video-encode` in `LIBRARIES` (`apps/os/os-services.h`), the service starts on the application's first open, one device owner (`apps/os/device-owner.h`: one OS task and a call queue, whose stop closes the encoder)
+makes every register access, and the application calls a class interface. Open and close are calls that block until the owner has run them; the pictures are a queue that the owner works between calls. The interface names no application and no
 platform. It takes a picture format, dimensions, a codec and its parameters, and buffers that the application owns; the
 per-part facts (register values, supported sizes and formats) stay behind it in the encoder binding, and the board
 description supplies the clock and the interrupt. A second encoder part would add a binding and a description entry,
@@ -444,7 +444,7 @@ acknowledgment and the interrupt arming, and the unit's first pictures (an IDR p
 
 ### The service's host check
 
-`checks/video-encode-service.py` (with `checks/os-venc-service.c`) runs the service's own owner task, its encode binding and both executors on the host runtime against a model of the
+`checks/video-encode-service.py` (with `checks/os-venc-service.c`) runs the service's own owner, with the real call queue of `apps/os/device-owner.c`, its encode binding and both executors on the host runtime against a model of the
 encoder's registers and interrupt. The cold start and close of the binding are checked by `checks/video-encode-cold.py` and are one recorded call here. Six cases: open and close (the
 second open after a close is refused); an H.264 stream of nine pictures with the queue kept full, answered in submission order, each unit holding its own picture's marker, the first and the requested pictures
 IDR with the parameter sets in front, then the refusals (an odd side, a height or width below the minimum, another size, a quality, an output too small for the unit, the other codec) each answering -1 with its step and the stream

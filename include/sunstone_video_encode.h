@@ -2,10 +2,13 @@
 #define SUNSTONE_VIDEO_ENCODE_H
 /* Video encoder class: compress raw pictures into JPEG pictures or an H.264 stream. Any application that holds raw
  * pictures can use it: a camera pipeline, a recorder, a thumbnailer or a network sender. The first
- * ss_video_encode_open powers the encoder. One OS owner task does every register access (apps/os/video_encode.c,
- * docs/designs/video-encode.md). The application owns every buffer: pictures and compressed output are memory it took
- * with ss_memory_acquire (sunstone_app.h), named by that memory's base address and a byte offset. Every call returns at once: 1 done, 0 not
- * yet (repeat the identical call after ss_video_encode_wait), -1 refused or failed. One request is in flight.
+ * ss_video_encode_open powers the encoder. One device owner (apps/os/device-owner.h) does every register access
+ * (apps/os/video_encode.c, docs/designs/video-encode.md). The application owns every buffer: pictures and compressed output are
+ * memory it took with ss_memory_acquire (sunstone_app.h), named by that memory's base address and a byte offset. Open and close block
+ * until the owner has run them and return 1 done or -1 refused or failed; a call made after a stop of the OS began returns -1. The
+ * pictures are a stream: submit queues one (0 when the queue is full), reap takes the oldest answer (0 when none is ready), and
+ * ss_video_encode_picture is a submit and a reap that return 0 until the answer is ready (repeat the identical call after
+ * ss_video_encode_wait).
  *
  * The interface names no part. What the encoder part supports (formats, sizes, qualities) is reported by
  * ss_video_encode_caps; a request outside it is refused with its reason in ss_video_encode_fault, never approximated.
@@ -116,7 +119,7 @@ int ss_video_encode_done(struct ss_video_encode_done *out);
  * While open, the submitting task sees its immediate refusal until its next submit, completed reap or lifecycle call.
  * A service fault takes precedence. */
 int ss_video_encode_fault(uint32_t *step, uint32_t *value);
-/* Block until the request in flight is answered or wait_us elapses. */
+/* Block until an answer is ready to reap, the service faults, or wait_us elapses. */
 void ss_video_encode_wait(uint32_t wait_us);
 #ifdef __cplusplus
 }
