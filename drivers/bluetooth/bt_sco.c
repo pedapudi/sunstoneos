@@ -509,7 +509,8 @@ int bt_sco_service(struct bt_sco *q)
             if(l->phase==BT_SCO_FEATURE_QUEUED){op=0x041b;n=2;put16(p,l->acl_handle);}
             else if(l->phase==BT_SCO_SETUP_QUEUED){op=l->listening ? 0x043e : 0x043d;n=l->listening ? 63 : 59;parameters(l,p);}
             else if(l->phase==BT_SCO_REJECT_QUEUED){op=0x042a;n=7;for(unsigned j=0;j<6;++j)p[j]=l->address[j];p[6]=l->reason;}
-            else if(l->phase==BT_SCO_DISCONNECT_QUEUED){op=0x0406;n=3;put16(p,l->handle);p[2]=0x13;}
+            /* The controller does not answer a Disconnect for a connection whose packets it still holds. */
+            else if(l->phase==BT_SCO_DISCONNECT_QUEUED && q->credits==q->capacity){op=0x0406;n=3;put16(p,l->handle);p[2]=0x13;}
             if(!op)continue;
             int result=bt_hci_synchronous_request(q->acl->hci,q,(uint16_t)op,p,n,l->deadline);
             if(result<0)return fault(q,BT_SCO_LOWER);

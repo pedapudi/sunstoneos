@@ -134,17 +134,13 @@ int main(void)
     packet();
     assert(configurations == 1 && losses == 1 && frames == 1 && !worker.dropped);
     worker.ag.recognition = 0;
-    worker.sco.credits = 3;
     packet();
     assert(voices == 1 && worker.dropped == 1 && !closes);
 
-    /* The audio connection closes once the controller has sent its last packet. */
+    /* The audio connection closes once the application can be told. */
     room = 1;
     wake();
-    assert(voices == 2 && !closes);
-    worker.sco.credits = 4;
-    wake();
-    assert(closes == 1);
-    puts("PASS headset service: a queued response leaves in its own wake; a full event queue holds no audio; audio closes when drained");
+    assert(voices == 2 && closes == 1);
+    puts("PASS headset service: a queued response leaves in its own wake; a full event queue holds no audio");
     return 0;
 }

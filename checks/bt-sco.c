@@ -154,6 +154,14 @@ static uint64_t transmit(struct audio_fixture *f)
     assert(f->g.rf.d.lower.f.tn==before+sizeof(expected) && !memcmp(f->g.rf.d.lower.f.tx+before,expected,sizeof(expected)));
     assert(f->q.credits==2 && f->q.tx[0].state==BT_SCO_SENT);return serial;
 }
+/* The controller holds one sent packet: the Disconnect waits for its completion. */
+static void held_disconnect(struct audio_fixture *f)
+{
+    const uint8_t completed[]={1,0,0,1,0};
+    for(unsigned i=0;i<5;++i)assert(audio_poll(f)==1);
+    assert(f->q.links[0].phase==BT_SCO_DISCONNECT_QUEUED && f->g.rf.d.lower.f.hci.command==BT_HCI_IDLE);
+    event(&f->g.rf.d.lower.f,0x13,completed,sizeof(completed));command(f,0x0406);
+}
 static void credits_and_audio(void)
 {
     struct audio_fixture f;audio_start(&f,0,0);struct simulation *s=&f.g.rf.d.lower;
@@ -178,8 +186,8 @@ static void credits_and_audio(void)
     uint64_t first=bt_sco_receive(&f.q)->serial;assert(bt_sco_release_receive(&f.q,first)==1);assert(audio_poll(&f)==1);
     for(unsigned i=1;i<9;++i){const struct bt_sco_packet *r=bt_sco_receive(&f.q);assert(r && r->bytes[0]==i);assert(bt_sco_release_receive(&f.q,r->serial)==1);}
     audio=transmit(&f);assert(bt_sco_close(&f.q,f.link,100000)==1);
-    command(&f,0x0406);status(&f,0x0406,0);const uint8_t done[]={0,0,0,0x13};event(&s->f,5,done,4);assert(audio_poll(&f)==1);
-    assert(f.q.links[0].phase==BT_SCO_CLOSED && f.q.credits==3 && bt_sco_result(&f.q)->serial==audio && bt_sco_result(&f.q)->state==BT_SCO_FLUSHED);
+    held_disconnect(&f);status(&f,0x0406,0);const uint8_t done[]={0,0,0,0x13};event(&s->f,5,done,4);assert(audio_poll(&f)==1);
+    assert(f.q.links[0].phase==BT_SCO_CLOSED && f.q.credits==3 && bt_sco_result(&f.q)->serial==audio && bt_sco_result(&f.q)->state==BT_SCO_RETIRED);
     assert(bt_sco_open(&f.q,&f.g.ag,0,100000,&audio)==-1);
     puts("Synchronous PCM bytes, mixed typed credits, loss metadata, retained RX and confirmed disconnect passed");
 }
@@ -224,9 +232,9 @@ static void refusals_and_partial(void)
     assert(f.q.credits==3 && f.q.tx[0].state==BT_SCO_FLUSHED && f.q.active_tx==BT_SCO_PACKETS && f.q.acl->state==BT_ACL_ACTIVE);
     /* The headset ends the audio before the controller answers this side's own Disconnect, whatever the answer is. */
     for(unsigned refused=0;refused<=2;refused+=2){
-        opened(&f);transmit(&f);assert(bt_sco_close(&f.q,1,100000)==1);command(&f,0x0406);
+        opened(&f);transmit(&f);assert(bt_sco_close(&f.q,1,100000)==1);held_disconnect(&f);
         event(&f.g.rf.d.lower.f,5,disconnect,4);assert(audio_poll(&f)==1);
-        assert(f.q.links[0].phase==BT_SCO_DISCONNECT_STATUS && f.q.credits==3 && f.q.tx[0].state==BT_SCO_FLUSHED);
+        assert(f.q.links[0].phase==BT_SCO_DISCONNECT_STATUS && f.q.credits==3 && f.q.tx[0].state==BT_SCO_RETIRED);
         status(&f,0x0406,refused);
         assert(f.q.links[0].phase==BT_SCO_CLOSED && f.q.links[0].local_closed && f.q.command_link==f.q.link_count);
     }
@@ -329,7 +337,9 @@ static void link_loss_retire(void)
 }
 static void close_local(struct audio_fixture *f,unsigned status_code)
 {
-    assert(bt_sco_close(&f->q,f->link,100000)==1);command(f,0x0406);status(f,0x0406,0);
+    assert(bt_sco_close(&f->q,f->link,100000)==1);
+    if(f->q.credits<f->q.capacity)held_disconnect(f);else command(f,0x0406);
+    status(f,0x0406,0);
     uint8_t done[]={status_code,0,0,0x13};event(&f->g.rf.d.lower.f,5,done,4);assert(audio_poll(f)==1);
 }
 static void reopen_refusal(struct audio_fixture *f,int expected)
@@ -342,7 +352,7 @@ static void reopen_cases(void)
 {
     struct audio_fixture f;opened(&f);reopen_refusal(&f,-1);
     /* The close receipt follows actual local status/completion, and old copied
-     * RX plus one classified held H4 record and FLUSHED TX still block rearm. */
+     * RX plus one classified held H4 record and an unreleased TX result still block rearm. */
     for(unsigned i=0;i<9;++i){uint8_t x=(uint8_t)i;sco_input(&f,0,0,&x,1);assert(audio_poll(&f)==1);}
     uint64_t sent=transmit(&f);close_local(&f,0);
     assert(f.q.links[0].local_closed&&f.q.links[0].closed_after>f.q.links[0].acknowledgement);
@@ -415,12 +425,14 @@ static void headset_leaves(void)
             audio_start(&f,0,0);remote(&f,1);enhanced(&f,0,1);f.secure=1;
             assert(audio_poll(&f)==1&&f.q.links[0].phase==BT_SCO_SETUP_WAIT);
             complete(&f,0,0,2);
-        }else {opened(&f);f.secure=1;}
-        command(&f,0x0406);status(&f,0x0406,0);
+        }else {opened(&f);transmit(&f);f.secure=1;}
+        if(setup)command(&f,0x0406);else held_disconnect(&f);
+        status(&f,0x0406,0);
         event(&f.g.rf.d.lower.f,5,done,4);assert(audio_poll(&f)==1);
         assert(f.q.links[0].phase==BT_SCO_CLOSED&&!f.q.error);
     }
-    puts("A headset that leaves ends its audio only");
+    opened(&f);transmit(&f);assert(bt_sco_stop(&f.q,100000)==1);held_disconnect(&f);
+    puts("A headset that leaves ends its audio only; every close waits for the packets sent");
 }
 int main(int argc,char **argv)
 {(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();reopen_cases();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();link_loss_retire();slow_answer();headset_leaves();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}

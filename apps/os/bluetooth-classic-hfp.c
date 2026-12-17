@@ -214,14 +214,6 @@ static int release_sent(void)
     return 0;
 }
 
-/* Every packet sent has left the controller, so that it closes an idle audio connection. */
-static int drained(void)
-{
-    const struct bt_h4 *h4 = &hfp->sco.acl->hci->transport;
-    return hfp->sco.active_tx == BT_SCO_PACKETS && hfp->sco.credits == hfp->sco.capacity &&
-        h4->tx_offset >= h4->tx_length;
-}
-
 /* A slot for the next silence packet. With none, the controller's completion
  * event frees one and wakes the service; the cadence is not a deadline then. */
 static int silence_room(void)
@@ -409,9 +401,8 @@ static int pump(struct bt_rfcomm *serial)
     }
     if (link->phase == BT_SCO_RETAINED) return -1;
     if (link->phase == BT_SCO_OPEN && !wanted) {
-        /* Recognition ended: close the audio connection once queued silence has gone. */
+        /* Recognition ended: close the audio connection; silence still queued is dropped. */
         if (release_sent() < 0 || receive() < 0) return -1;
-        if (!drained()) return 0;
         return bt_sco_close(&hfp->sco, hfp->stream, hfp->sco.acl->hci->transport.now +
                             2 * hfp->sco.binding.response_timeout_us) != 1 ? -1 : 0;
     }
@@ -510,7 +501,6 @@ int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
          * Disconnection Complete (Core 5.4 Vol 4 Part E 7.7.5); a Disconnect
          * for that handle would be refused. */
         if (link_ended(link->acl_generation)) return 0;
-        if (!drained()) return 0;
         return bt_sco_close(&hfp->sco, hfp->stream, deadline) == 1 ? 0 : -1;
     }
     /* A setup or disconnect in flight takes its events first. */
