@@ -135,7 +135,7 @@ static int credits_valid(void *ctx,const uint8_t *entries,unsigned n)
     struct bt_sco *q=ctx;unsigned total=0;
     if(!valid(q) || q->credits>q->capacity)return -1;
     for(unsigned i=0;i<n;++i){const uint8_t *p=entries+4*i;struct bt_sco_link *l=handle(q,le16(p));
-        if(!l)continue;
+        if(!l || l->phase==BT_SCO_CLOSED)continue; /* a late report: the credits came back when the connection ended */
         if(l->phase!=BT_SCO_OPEN && l->phase!=BT_SCO_DISCONNECT_QUEUED &&
            l->phase!=BT_SCO_DISCONNECT_STATUS && l->phase!=BT_SCO_DISCONNECT_WAIT)return -1;
         unsigned owned=0;for(unsigned j=0;j<BT_SCO_PACKETS;++j)
@@ -148,7 +148,7 @@ static void credits_commit(void *ctx,const uint8_t *entries,unsigned n)
 {
     struct bt_sco *q=ctx;
     for(unsigned i=0;i<n;++i){const uint8_t *p=entries+4*i;struct bt_sco_link *l=handle(q,le16(p));
-        if(!l)continue;
+        if(!l || l->phase==BT_SCO_CLOSED)continue;
         for(unsigned c=le16(p+2);c;--c){struct bt_sco_packet *oldest=0;
             for(unsigned j=0;j<BT_SCO_PACKETS;++j){struct bt_sco_packet *t=&q->tx[j];
                 if(t->state==BT_SCO_SENT && t->link==l->generation && (!oldest || t->serial<oldest->serial))oldest=t;}
@@ -228,6 +228,7 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
         if(!l)return 0;
         unsigned held=0;
         for(unsigned i=0;i<q->acl->hci->transport.count;++i)held|=q->held_rx[i]==r->serial;
+        if(l->phase==BT_SCO_CLOSED && !held)return release(q,r); /* late audio of a connection that has ended */
         if(l->phase!=BT_SCO_OPEN && l->phase!=BT_SCO_DISCONNECT_QUEUED && l->phase!=BT_SCO_DISCONNECT_STATUS && l->phase!=BT_SCO_DISCONNECT_WAIT &&
            !(l->phase==BT_SCO_CLOSED && held && r->serial<l->closed_after))return fault(q,BT_SCO_PROTOCOL);
         if(q->next_packet==UINT64_MAX)return identity(q,BT_SCO_SITE_SERIAL);

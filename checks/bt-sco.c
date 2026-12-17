@@ -313,8 +313,10 @@ static void closed_held_receive(void)
         assert(r && r->bytes[0]==i && r->acquired<f.q.links[0].closed_after);
         assert(bt_sco_release_receive(&f.q,r->serial)==1);assert(audio_poll(&f)==1);}
     assert(!bt_sco_receive(&f.q));uint8_t late=9;sco_input(&f,0,0,&late,1);
-    assert(audio_poll(&f)==-1 && f.q.error==BT_SCO_PROTOCOL);
-    puts("Known audio RX retained before disconnect drains after confirmed close; newly acquired late RX remains refused.");
+    assert(audio_poll(&f)==1 && !f.q.error && !bt_sco_receive(&f.q));
+    const uint8_t completed[]={1,0,0,1,0};event(&f.g.rf.d.lower.f,0x13,completed,sizeof(completed));
+    assert(audio_poll(&f)==1 && !f.q.error && f.q.credits==f.q.capacity && f.q.acl->state==BT_ACL_ACTIVE);
+    puts("Known audio RX retained before disconnect drains after confirmed close; late RX and late completions are released.");
 }
 /* Link loss ends the synchronous link and then its ACL (Connection Timeout).
  * The closed slot retires only once its ACL has ended, so the peer's next
@@ -393,9 +395,10 @@ static void reopen_cases(void)
     /* The peer's close deletes the handle as the local one does. */
     assert(!f.q.links[0].local_closed&&bt_sco_reopen(&f.q,f.link,100000,&id)==1&&id==f.link+1);
     opened(&f);close_local(&f,0x0c);assert(!f.q.links[0].local_closed);reopen_refusal(&f,-1);
-    /* A newly acquired late packet is rejected under the closed generation. */
+    /* A late packet of the closed connection is dropped and the slot still reopens. */
     opened(&f);close_local(&f,0);uint8_t late=9;sco_input(&f,0,0,&late,1);
-    assert(audio_poll(&f)==-1&&f.q.error==BT_SCO_PROTOCOL);reopen_refusal(&f,-1);
+    assert(audio_poll(&f)==1&&!f.q.error&&!bt_sco_receive(&f.q));
+    assert(bt_sco_reopen(&f.q,f.link,100000,&id)==1&&id==f.link+1);
     puts("PASS local-close receipt, copied/H4 drain, unchanged security, generation refusal and five same-slot/handle reopenings");
 }
 /* A peer that holds the setup request past the owner's own limit is waited for; it then refuses, and the slot opens
@@ -435,4 +438,4 @@ static void headset_leaves(void)
     puts("A headset that leaves ends its audio only; every close waits for the packets sent");
 }
 int main(int argc,char **argv)
-{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();reopen_cases();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();link_loss_retire();slow_answer();headset_leaves();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}
+{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();reopen_cases();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();link_loss_retire();slow_answer();headset_leaves();closed_held_receive();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}
