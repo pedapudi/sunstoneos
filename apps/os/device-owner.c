@@ -304,16 +304,16 @@ static void domain_wake(void *context)
     if(o&&o->task)xTaskNotifyGive(o->task);
 }
 /* A wait ends too when the owner's stop has been requested: the call then fails and the stop closes the device. */
-static int stopping(const struct os_owner_domain *d){return d->owner&&os_quiesce_requested(&d->owner->quiesce);}
+static int owner_stopping(const struct os_owner_domain *d){return d->owner&&os_quiesce_requested(&d->owner->quiesce);}
 static int supply_ended(void *context)
 {
     return (a733_power_authority_load(&providers.shared.rails.authority)&
-        (A733_POWER_SUPPLY_DONE|A733_POWER_DCDC2_VERIFIED))!=0||stopping(context);
+        (A733_POWER_SUPPLY_DONE|A733_POWER_DCDC2_VERIFIED))!=0||owner_stopping(context);
 }
 static int row_answered(void *context)
 {
     const struct os_owner_domain *d=context;
-    return a733_power_domain_state(&d->row)!=A733_POWER_ROW_PENDING||stopping(d);
+    return a733_power_domain_state(&d->row)!=A733_POWER_ROW_PENDING||owner_stopping(d);
 }
 /* The power service's clock, in which the owner's records time the verification and the row. */
 static uint64_t power_now_us(void)
