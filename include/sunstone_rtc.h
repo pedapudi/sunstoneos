@@ -56,7 +56,9 @@ int ss_rtc_set(uint32_t day, uint32_t hms);
 int ss_rtc_read(struct ss_rtc_time *time, uint64_t *ticks);
 /* Arm the alarm, 1 to 10 RTC seconds ahead; it returns once armed. One alarm per open. */
 int ss_rtc_arm(unsigned seconds);
-/* 1 once the alarm has fired (or timed out) and the RTC is restored; 0 while armed. */
+/* 1 once the alarm has fired (or timed out) and the RTC is restored; 0 while armed; -1 when none is armed, or when a fault
+ * ended the armed one (the service is closed or retained; ss_rtc_fault gives the step). The fault also wakes the task that
+ * armed it, so ss_rtc_wait returns. */
 int ss_rtc_alarm(struct ss_rtc_alarm *alarm);
 void ss_rtc_wait(uint32_t wait_us);
 /* The service's first failure since the image started: 1 with its step, 0 none, -1 not declared. A failure whose

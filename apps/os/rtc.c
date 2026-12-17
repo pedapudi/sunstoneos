@@ -49,7 +49,8 @@ static struct {
      * open (the RTC's faults carry no value). */
     unsigned open,closing,quieted;
     uint32_t fault_step;
-    atomic_uint faulted,live,irq_flag,irq_count,alarm_state,switching;
+    /* alarm_failed: a fault ended an armed alarm, so it will never be published (ss_rtc_alarm says so). */
+    atomic_uint faulted,live,irq_flag,irq_count,alarm_state,alarm_failed,switching;
     struct ss_rtc_alarm alarm;
     uint64_t irq_ticks,alarm_deadline_us;
     TaskHandle_t waiter;
@@ -124,10 +125,13 @@ static int fail(unsigned step)
     if(!rtc.fault_step)rtc.fault_step=step;
     atomic_store(&rtc.live,0);
     atomic_store(&rtc.faulted,1);
+    const int armed=atomic_load(&rtc.alarm_state)==POSTED;
+    if(armed)atomic_store(&rtc.alarm_failed,1);
     const int settled=!rtc.closing&&settles(rtc.fault_step);
     if(!settled||!os_quiesce_stopping(&owner.quiesce))
         (void)os_quiesce_fault(&owner.quiesce,SITE,rtc.fault_step<<24,SUNSTONE_CRUMB_HERE());
     if(settled)(void)close_service();
+    if(armed)os_application_wake_task(rtc.waiter);
     return -1;
 }
 
@@ -276,7 +280,7 @@ static int arm_op(struct rtc_call *x)
 {
     if(!usable()||rtc.rtc.state!=A733_RTC_READY||atomic_load(&rtc.alarm_state)!=0)return -1;
     struct a733_rtc_time t;
-    memset(&rtc.alarm,0,sizeof(rtc.alarm));atomic_store(&rtc.irq_flag,0);
+    memset(&rtc.alarm,0,sizeof(rtc.alarm));atomic_store(&rtc.irq_flag,0);atomic_store(&rtc.alarm_failed,0);
     rtc.alarm.seconds=x->a;rtc.waiter=x->waiter;
     if(!a733_rtc_read(&rtc.rtc,&t))return fail(5);
     rtc.alarm.armed=*(struct ss_rtc_time *)&t;
@@ -418,10 +422,10 @@ int ss_rtc_alarm(struct ss_rtc_alarm *a)
 {
     if(!a)return -1;
     if(atomic_load_explicit(&rtc.alarm_state,memory_order_acquire)==DONE){*a=rtc.alarm;return 1;}
-    return atomic_load(&rtc.faulted)?-1:0;
+    return atomic_load(&rtc.alarm_failed)||!atomic_load(&rtc.alarm_state)?-1:0;
 }
 static int alarm_ready(void)
-{return atomic_load(&rtc.alarm_state)==DONE||atomic_load(&rtc.faulted);}
+{return atomic_load(&rtc.alarm_state)==DONE||atomic_load(&rtc.alarm_failed);}
 void ss_rtc_wait(uint32_t wait_us)
 {
     const uint64_t until=sunstone_deadline_now_us()+(wait_us?wait_us:1);

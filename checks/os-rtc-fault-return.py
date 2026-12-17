@@ -29,6 +29,8 @@ kept. A fault it cannot settle leaves the service retained, and the stop reports
   service opens again, and an alarm arm fails after its write (step 6) with the driver RETAINED. The second open began
   a new fault lifetime, so the close is judged on step 6, not on the earlier lifetime's step 4: the service stays
   retained and reports site 0x921 with step 6. An open that keeps the earlier lifetime's fault closes it and returns DONE.
+- alarm-ended-by-fault: an armed alarm reaches its deadline and the line cannot be masked (step 20); the close settles it and
+  the alarm is gone. The task that armed it is woken and ss_rtc_alarm returns -1, not 0 for ever.
 - set-refused: a calendar set with day 0 is refused by the driver before any access. The service stays OPEN, with no
   fault recorded, and the quiesce's close returns DONE.
 - read-a-minute-later: a calendar read 60 s after the open. Each operation has its own deadline, so the read succeeds,
@@ -53,6 +55,7 @@ from harness import machine as harness_machine, flat_members, Image, hook_addres
 GATE_RUNS = [['--image', '{elf:ret-rtc}', '--output', '{output}']]
 UNIT = '/apps/os/rtc.c'
 RTC, GICD = 0x07090000, 0x03400000
+WAITER = 0x77
 STACKS, SENTINEL, NOTE = 0x60000000, 0x60100000, 0x60100100
 BOUND_US, PASS_US = 3_000_000, 10_000
 QUIESCE = {'PENDING': 0, 'DONE': 1, 'FAULT': 2}
@@ -82,8 +85,14 @@ class Registers:
             self.words[offset] = value
 
 
+def ctypes_int(v):
+    v &= 0xffffffff
+    return v - (1 << 32) if v >> 31 else v
+
+
 def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_after_open=False, pending=False,
-             close_mask_fails=False, close_mask_busy=0, sequence=(), inside_stop=True, idle_us=0):
+             close_mask_fails=False, close_mask_busy=0, sequence=(), inside_stop=True, idle_us=0, rearm=False,
+             expire_us=0, mask_fail_first=0):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
@@ -100,7 +109,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
     # board_fail_note (fault_notes) and, when the close can settle it, closed by the owner in the same call
     # (rtc.c fail).
     state = {'time': 1000, 'requested': 0, 'notes': [], 'slice_done': False, 'rules': False, 'skip': 0, 'masks': 0,
-             'released': 0, 'mask_reads': 0, 'stop': int(inside_stop), 'fault_notes': []}
+             'released': 0, 'mask_reads': 0, 'stop': int(inside_stop), 'fault_notes': [], 'wakes': []}
     rtc = image.address('rtc', UNIT)
     owner = image.address('owner', UNIT)
 
@@ -147,7 +156,8 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         # close under test.
         if state['rules'] and state['masks'] > state['skip']:
             state['mask_reads'] += 1
-            ret(m, int(not close_mask_fails and state['mask_reads'] % (close_mask_busy + 1) == 0))
+            ret(m, int(not close_mask_fails and state['mask_reads'] > mask_fail_first and
+                       state['mask_reads'] % (close_mask_busy + 1) == 0))
         else:
             ret(m, 1)
 
@@ -172,14 +182,14 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         'ss_counter_ticks': lambda m: ret(m, state['time'] * 24),
         'gicv3_spi_mask': mask,
         'gicv3_spi_masked': masked,
-        'gicv3_spi_rearm': lambda m: ret(m, -1),
+        'gicv3_spi_rearm': lambda m: ret(m, 1 if rearm else -1),
         'vTaskEnterCritical': lambda m: ret(m),
         'vTaskExitCritical': lambda m: ret(m),
         'os_stop_requested': lambda m: ret(m, state['requested']),
         'os_stop_resident': lambda m: ret(m, state['stop']),
         'board_fail_note': lambda m: (state['fault_notes'].append((m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1))),
                                       ret(m)),
-        'os_application_wake_task': lambda m: ret(m),
+        'os_application_wake_task': lambda m: (state['wakes'].append(m.reg_read(UC_ARM64_REG_X0)), ret(m)),
         'xTaskGenericNotify': lambda m: ret(m, 1),
     }
     for symbol, callback in hooks.items():
@@ -223,7 +233,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         uc.mem_write(CALL, bytes(image.sizes['os_owner_call']))
         uc.mem_write(ARGS, bytes(image.sizes['rtc_call']))
         put(CALL + oc['op'], enums[op]); put(CALL + oc['arg'], ARGS, 8); put(CALL + oc['result'], 0xffffffff)
-        put(ARGS + args['a'], a); put(ARGS + args['b'], b)
+        put(ARGS + args['a'], a); put(ARGS + args['b'], b); put(ARGS + args['waiter'], WAITER, 8)
         put(owner + image.layouts['os_owner']['head'], CALL, 8); put(owner + image.layouts['os_owner']['tail'], CALL, 8)
         owner_slice(op)
         assert get(CALL + oc['done']) == 1, (name, op, 'not served')
@@ -239,13 +249,22 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
     # own check of the line is not the close under test.
     if pending:
         gicd.words[0x200 + word] = 1 << INTID % 32
-    state['rules'], state['skip'], state['masks'] = True, int(pending), 0
+    state['rules'], state['skip'], state['masks'] = not expire_us, int(pending), 0
     results = {'open': serve('OPEN_OP', KEEP_RC)}
     rtc_regs.ticking = tick_after_open
     state['time'] += idle_us
     if request:
         op, a, b = request
         results[op] = serve(op, a, b)
+    if expire_us:
+        # The alarm's time passes with the owner asleep; its end meets the fault (mask_fail_first) and the application
+        # that armed it must be told, since the close that settles the fault resets the alarm.
+        state['time'] += expire_us
+        state['rules'], state['skip'], state['mask_reads'] = True, state['masks'], 0   # the masks of the alarm's end are the case's
+        owner_slice('alarm deadline')
+        alarm = STACKS + 0xc0800
+        results['alarm'] = \
+            ctypes_int(call(image.address('ss_rtc_alarm'), alarm))
     # Calls made in order, each after its register change: (op, a, b, ticking, stuck words).
     results['sequence'] = []
     for op, a, b, ticking, words in sequence:
@@ -272,7 +291,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         'done_within_bound': passes[-1] == QUIESCE['DONE'], 'elapsed_us': state['time'] - start,
         'phase': phase(), 'fault': get(field('fault_step')),
         'driver_state': get(driver + layout['a733_rtc']['state']),
-        'notes': [(hex(s), hex(v)) for s, v in state['notes']],
+        'notes': [(hex(s), hex(v)) for s, v in state['notes']], 'wakes': state['wakes'],
         'releases_total': state['released'], 'acquires_total': state.get('acquired', 0),
         'fault_notes': [(hex(s), hex(v)) for s, v in state['fault_notes']], 'inside_stop': inside_stop,
         'mask_reads': state['mask_reads'],
@@ -307,6 +326,7 @@ def main():
         ('armed-line-refused', ('ARM_OP', 3, 0), {}),
         ('arm-write-fails', ('ARM_OP', 3, 0), {'stuck': (0x20,)}),
         ('close-step-fails', None, {'pending': True, 'close_mask_fails': True}),
+        ('alarm-ended-by-fault', ('ARM_OP', 3, 0), {'rearm': True, 'expire_us': 30_000_000, 'mask_fail_first': 100}),
         ('set-refused', ('SET_OP', 0, 4 << 16), {}),
         ('read-a-minute-later', ('READ_OP', 0, 0), {'idle_us': 60_000_000}),
         ('reopen-write-retained', None, {'sequence': (('READ_OP', 0, 0, True, ()), ('CLOSE_OP', 0, 0, False, ()),
@@ -328,6 +348,9 @@ def main():
                                 f'and the arm fault at step 6: {got}')
         if want and row['driver_after_request'] != enums[want]:
             problems.append(f"the driver must be {want} after the call, not {row['driver_after_request']}")
+        if name == 'alarm-ended-by-fault' and (row['results'].get('alarm') != -1 or WAITER not in row['wakes']):
+            problems.append(f"a fault that ends an armed alarm must wake its waiter and make ss_rtc_alarm return -1, "
+                            f"not {row['results'].get('alarm')} with wakes {row['wakes']}")
         if name == 'armed-line-refused' and not row['alarm_enabled']:
             problems.append('the arm must have enabled the alarm')
         if name == 'set-refused':
