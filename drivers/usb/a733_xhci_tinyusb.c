@@ -19,13 +19,10 @@ static void retire_slot(struct a733_usb2_descriptor *desc)
 void a733_usb2_host_forget_observations(struct a733_usb2_native *n)
 {
     if(!n||n!=host)return;
-#if SUNSTONE_USB_HOST_GENERIC
     if(!n->descriptors)return;
-#endif
     for(unsigned i=0;i<a733_xhci_device_count(&n->core);++i)retire_slot(&n->descriptors[i]);
 }
 #endif
-#if SUNSTONE_USB_HOST_GENERIC
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_uvc.h"
 #include "sunstone_usb_serial.h"
@@ -63,7 +60,6 @@ static uint64_t halt_next(void);
 static void halt_run(void);
 static void camera_disconnect(uint8_t address);
 
-#endif
 static unsigned descriptor_index(unsigned address);
 static unsigned le16(const uint8_t *);
 static void bot_recovery_poll(void);
@@ -122,24 +118,18 @@ static int generic_configuration(struct a733_usb2_generic *out,const uint8_t *p,
 }
 static struct a733_usb2_generic *generic_at(unsigned address)
 {
-#if SUNSTONE_USB_HOST_GENERIC
     if(!host||!host->generic_host||!host->descriptors)return NULL;
     const unsigned i=descriptor_index(address);
     if(i<a733_xhci_device_count(&host->core)&&host->descriptors[i].generic.ready)
         return &host->descriptors[i].generic;
-#else
-    (void)address;
-#endif
     return NULL;
 }
 static void mounted_update(void)
 {
     host->mounted=host->dual_leaf?(host->msc_mounted&&host->hid_mounted):
         (host->msc_mounted||host->hid_mounted||host->audio_mounted);
-#if SUNSTONE_USB_HOST_GENERIC
     if(host->generic_host&&host->descriptors)for(unsigned i=0;i<a733_xhci_device_count(&host->core);++i)
         host->mounted|=host->descriptors[i].generic.mounted;
-#endif
 }
 /* A device that is still being enumerated and is not a hub. What it answers, or what the host cannot use in it, ends its
  * own enumeration: TinyUSB gives it up and closes it, and the other devices go on. */
@@ -154,12 +144,7 @@ static struct a733_usb2_descriptor *enumerating(unsigned record)
  * that owns a parent slot. */
 static unsigned hub_count(const struct a733_usb2_native *n)
 {
-#if SUNSTONE_USB_HOST_GENERIC
     return n->hubs?a733_xhci_device_count(&n->core):0;
-#else
-    (void)n;
-    return A733_USB2_HUBS;
-#endif
 }
 static struct a733_usb2_hub *hub_record(unsigned record)
 {
@@ -262,25 +247,19 @@ static void notice_lost_at(unsigned line)
 #define lost() lost_at(__LINE__)
 #define notice_lost() notice_lost_at(__LINE__)
 /* The generic transport can also deliver a recovered transfer from its poll. */
-#if SUNSTONE_USB_HOST_GENERIC
 #define delivery_lost_at lost_at
-#else
-#define delivery_lost_at notice_lost_at
-#endif
 #define delivery_lost() delivery_lost_at(__LINE__)
 extern uint32_t a733_tinyusb_next_timeout_ms(uint32_t now_ms);
 int a733_usb2_host_work_pending(struct a733_usb2_native *n)
 {
     if(!n||n!=host||!owner()||!n->stack_started)return 0;
     if(a733_xhci_work_pending(&n->core)||tuh_task_event_ready())return 1;
-#if SUNSTONE_USB_HOST_GENERIC
     /* Completed TDs not yet taken wait for the next batch's pass while the ring keeps half its cover outstanding
      * (ISOCH_BATCH_FRACTION in a733_xhci.c): the interrupt service consumes what has arrived before it ends, and a
      * pass for each such remainder doubled the passes of a stream (entry 1797291533429575068-57dbfa91). */
     if(n->generic_host&&camera.active&&camera.negotiation.alt.type==1&&n->core.isoch.done&&
        2*(n->core.isoch.count-n->core.isoch.done)<n->core.isoch.depth)return 1;
     if(n->generic_host&&(transport_pending()||halt_pending(0)))return 1;
-#endif
     return 0;
 }
 uint64_t a733_usb2_host_deadline(struct a733_usb2_native *n)
@@ -302,9 +281,7 @@ uint64_t a733_usb2_host_deadline(struct a733_usb2_native *n)
     if(n->read_pending)EARLIER(n->read_deadline);
     if(n->hid.pending)EARLIER(n->hid.deadline);
     if(n->audio.starting)EARLIER(n->audio.start_deadline);
-#if SUNSTONE_USB_HOST_GENERIC
     if(n->generic_host)EARLIER(halt_next());
-#endif
     for(unsigned i=0;i<hub_count(n);++i){const struct a733_usb2_hub *h=&n->hubs[i];
         if(h->present&&h->status_deferred&&n->core.devices[h->record-1].hub_configured)EARLIER(h->power_good_deadline);}
     uint32_t ms=a733_tinyusb_next_timeout_ms((uint32_t)(now/1000));
@@ -342,9 +319,7 @@ static void leaf_kind(void)
 static void forget(unsigned address)
 {
     struct a733_usb2_native *n=host;
-#if SUNSTONE_USB_HOST_GENERIC
     if(address)halt_forget(address);
-#endif
     for(unsigned i=0;i<a733_xhci_device_count(&n->core);++i)
         if(!n->core.devices[i].port_ready||n->core.devices[i].detach){
 #ifdef SUNSTONE_SYSINFO
@@ -379,12 +354,10 @@ static void forget(unsigned address)
 }
 uint32_t tusb_time_millis_api(void)
 {uint64_t now;if(!clock_now(&now)){lost();return host?(uint32_t)(host->last_now/1000):0;}return (uint32_t)(now/1000);}
-#if SUNSTONE_USB_HOST_GENERIC
 unsigned a733_tinyusb_slot_count(void)
 {
     return host?a733_xhci_device_count(&host->core):0;
 }
-#endif
 int a733_usb2_host_bind(struct a733_usb2_native *n)
 {
     if(host||!n||n->self!=n||!n->core_started||!n->core.self||SS_STACK_CALL(a733_xhci.current, n->core.ops.current)(n->core.context)!=1)return 0;
@@ -393,7 +366,6 @@ int a733_usb2_host_bind(struct a733_usb2_native *n)
     const tusb_rhport_init_t init={.role=TUSB_ROLE_HOST,.speed=n->core.require_ss?TUSB_SPEED_SUPER:TUSB_SPEED_HIGH};
     if(!tusb_init(0,&init)){lost();return 0;}return 1;
 }
-#if SUNSTONE_USB_HOST_GENERIC
 /* Once the core has read MaxSlots and created its records, size the
  * adapter's cached storage before hardware starts or classes attach. */
 static int prepare_device_tables(struct a733_usb2_native *n)
@@ -409,7 +381,6 @@ static int prepare_device_tables(struct a733_usb2_native *n)
     n->hubs=hubs;n->descriptors=descriptors;
     return 1;
 }
-#endif
 int a733_usb2_host_poll(struct a733_usb2_native *n)
 {
     uint64_t now;if(n!=host||!clock_now(&now)){lost();return -1;}
@@ -424,16 +395,12 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
                 lost();return -1;
             }
             h->status_deferred=0;
-#if SUNSTONE_USB_HOST_GENERIC
             if(host->generic_host)halt_submitted(h->address,h->endpoint,h->status_buffer,h->status_bytes,0);
-#endif
         }
     }
     enum a733_xhci_result r=a733_xhci_poll(&host->core);
     if(r==A733_XHCI_RETAINED||r==A733_XHCI_INVALID){lost();return -1;}
-#if SUNSTONE_USB_HOST_GENERIC
     if(!n->hubs&&n->core.dcbaa&&!prepare_device_tables(n)){lost();return -1;}
-#endif
     /* Notice validation records metadata only. Apply it after core callbacks
      * return, before the queued TinyUSB completion can issue another request. */
     for(unsigned i=0;i<hub_count(host);++i){
@@ -448,10 +415,8 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
         }
     }
     if(!host->failed&&r!=A733_XHCI_BUSY){tuh_task_ext(0,false);if(!host->failed)bot_recovery_poll();}
-#if SUNSTONE_USB_HOST_GENERIC
     if(!host->failed&&host->generic_host){transport_cancels_run();halt_run();transport_completions();transport_retire();camera_poll();
         if(!host->failed&&a733_xhci_isoch_top_up(&host->core)<0){lost();return -1;}}
-#endif
 #if CFG_TUH_AUDIO
     /* Hand completed isochronous packets to the pending class request. Each
      * completion lets the class queue its next request in the same poll. */
@@ -845,7 +810,6 @@ static int control_response(const struct a733_xhci_notice *e)
             if(bytes==9){if(desc->configuration_probe)return 0;memcpy(desc->configuration_prefix,p,9);desc->configuration_probe=1;return 1;}
             if(bytes!=total||!desc->configuration_probe||memcmp(desc->configuration_prefix,p,9))return 0;
             if(generic_configuration(&desc->generic,p,bytes)){
-#if SUNSTONE_USB_HOST_GENERIC
                 unsigned video=0;
                 for(unsigned i=0;i<32;++i)video|=desc->generic.classes[i]==14;
                 if(video){
@@ -857,7 +821,6 @@ static int control_response(const struct a733_xhci_notice *e)
                     if(sunstone_uvc_descriptors(&camera.catalog,p,bytes)!=0)return 0;
                     camera.address=e->address;
                 }
-#endif
                 return 1;
             }
             /* Existing storage/audio profiles retain their class-specific checks. */
@@ -919,9 +882,7 @@ static int control_response(const struct a733_xhci_notice *e)
 /* Hand a transfer's completion to its owner: a direct transport request, a hub, the HID or BOT owner, or TinyUSB. */
 static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_notice *event)
 {
-#if SUNSTONE_USB_HOST_GENERIC
     if(host->generic_host&&transport_notice(event))return;
-#endif
     if(event->endpoint&15){
         struct a733_usb2_hub *h=hub_at(event->address);
         if(h){
@@ -968,9 +929,7 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
         /* The core announces a root attachment only with no slot bound, so no
          * device state from an earlier attachment can remain in use. */
         ++n->attach_notices;forget(0);
-#if SUNSTONE_USB_HOST_GENERIC
         halt_forget(~0u); /* Every device of the earlier attachment is gone. */
-#endif
         if(n->msc_seen)forget(n->address);if(n->hid_seen)forget(n->hid_address);
         if(n->audio_seen)forget(n->audio.address);
         for(unsigned i=0;i<hub_count(n);++i)hub_release(&n->hubs[i]);
@@ -984,21 +943,17 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
         a733_usb2_host_forget_observations(n);
 #endif
         withdraw_msc();withdraw_hid();withdraw_audio();n->control_buffer=NULL;n->control_bytes=0;
-#if SUNSTONE_USB_HOST_GENERIC
         halt_forget(~0u);
-#endif
         mounted_update();hcd_event_device_remove(0,false);
     }
     else if(event->kind==A733_XHCI_TRANSFER){
         uint64_t now,d=deadline();
         if(!d||!clock_now(&now)||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,d)!=1){notice_lost();return;}
-#if SUNSTONE_USB_HOST_GENERIC
         /* notify() sets core.notifying until the callback returns. Both
          * delivery paths can mark a loss; owner() bars a second notice. */
         SS_STACK_BOUND_CALLS(a733_usb2_host_notice, halt_notice, 1);
         SS_STACK_BOUND_CALLS(a733_usb2_host_notice, transfer_deliver, 1);
         if(host->generic_host&&halt_notice(event))return;
-#endif
         transfer_deliver(n,event);
     }else notice_lost();
 }
@@ -1030,7 +985,6 @@ void hcd_device_close(uint8_t port,uint8_t address)
     if(!address&&a733_xhci_retire_zero(&host->core))return;
     if(!a733_xhci_detach(&host->core,address)){lost();return;}
     forget(address);
-#if SUNSTONE_USB_HOST_GENERIC
     /* Detach revokes bounced caller destinations before freeing report storage.
      * TinyUSB's class-unmount callback runs before hcd_device_close. */
     if(host->generic_host&&address&&address<=a733_tinyusb_slot_count()){
@@ -1039,7 +993,6 @@ void hcd_device_close(uint8_t port,uint8_t address)
             (void)sunstone_usb_hid_unmount(state,state->generation);
         }
     }
-#endif
 }
 
 bool hcd_edpt_open(uint8_t port,uint8_t address,const tusb_desc_endpoint_t *e)
@@ -1194,9 +1147,7 @@ bool hcd_edpt_xfer(uint8_t port,uint8_t address,uint8_t ep,uint8_t *buffer,uint1
        (host->control_setup[1]!=48||bytes!=6||!buffer||memcmp(buffer,host->descriptors[host->control_device].ss.ss_sel,6))){lost();return false;}
     int ok=a733_xhci_transfer(&host->core,address,ep,buffer,bytes,d);
     if(!ok&&(ep&15))lost();
-#if SUNSTONE_USB_HOST_GENERIC
     if(ok&&(ep&15)&&host->generic_host&&generic_at(address))halt_submitted(address,ep,buffer,bytes,0);
-#endif
     if(ok&&ep==128&&bytes){host->control_buffer=buffer;host->control_bytes=bytes;}
     return ok;
 }
@@ -1205,9 +1156,7 @@ bool hcd_edpt_abort_xfer(uint8_t port,uint8_t address,uint8_t ep)
     if(!owner()||port)return false;
     /* TinyUSB completes the aborted control request itself; a data stage's destination is revoked by the core. */
     if(!(ep&15)&&address==host->control_address){host->control_buffer=NULL;host->control_bytes=0;}
-#if SUNSTONE_USB_HOST_GENERIC
     if((ep&15)&&host->generic_host&&halt_abort(address,ep,0))return true; /* Its transfer is off the ring. */
-#endif
     return a733_xhci_abort(&host->core,address,ep);
 }
 /* Generic class clear-halt has no asynchronous completion contract here. The
@@ -1274,7 +1223,6 @@ int a733_usb2_read_result(struct a733_usb2_native *n,uint8_t out[512])
 }
 void tuh_hid_mount_cb(uint8_t address,uint8_t instance,const uint8_t *descriptor,uint16_t bytes)
 {
-#if SUNSTONE_USB_HOST_GENERIC
     if(owner()&&generic_at(address)){
         if(!address||address>a733_tinyusb_slot_count()||instance>=CFG_TUH_HID||hid_generation==UINT64_MAX){lost();return;}
         struct sunstone_usb_hid *state=&generic_hid[address-1][instance];
@@ -1283,7 +1231,6 @@ void tuh_hid_mount_cb(uint8_t address,uint8_t instance,const uint8_t *descriptor
             (void)a733_tinyusb_hid_receive(address,instance,state->input,(uint16_t)state->input_bytes);
         return;
     }
-#endif
     uint64_t now;
     if(!owner()||!host->hid_seen||address!=host->hid_address||host->hid_mounted||instance||
        !a733_xhci_device_speed(&host->core,address)||!descriptor||bytes!=host->hid.descriptor_bytes||
@@ -1293,22 +1240,18 @@ void tuh_hid_mount_cb(uint8_t address,uint8_t instance,const uint8_t *descriptor
 }
 void tuh_hid_umount_cb(uint8_t address,uint8_t instance)
 {
-#if SUNSTONE_USB_HOST_GENERIC
     if(owner()&&host->generic_host&&address&&address<=a733_tinyusb_slot_count()&&instance<CFG_TUH_HID)return;
-#endif
     if(!owner()||!host->hid_seen||address!=host->hid_address||instance){lost();return;}
     withdraw_hid();mounted_update();
 }
 void tuh_hid_report_received_cb(uint8_t address,uint8_t instance,const uint8_t *report,uint16_t bytes)
 {
     if(!owner()){lost();return;}
-#if SUNSTONE_USB_HOST_GENERIC
     if(generic_at(address)&&address&&address<=a733_tinyusb_slot_count()&&instance<CFG_TUH_HID){
         struct sunstone_usb_hid *state=&generic_hid[address-1][instance];
         (void)sunstone_usb_hid_report(state,state->generation,report,bytes);
         (void)a733_tinyusb_hid_receive(address,instance,state->input,(uint16_t)state->input_bytes);return;
     }
-#endif
     uint64_t now;struct a733_usb2_hid *h=&host->hid;
     /* Pinned TinyUSB ignores result in hidh_xfer_cb. Only the HCD's validated
      * successful event may reach this callback, including actual short/ZLP. */
@@ -1433,7 +1376,6 @@ int a733_usb2_audio_start(struct a733_usb2_native *n,uint32_t rate,unsigned chan
 int a733_usb2_audio_read(struct a733_usb2_native *n,struct a733_usb2_audio_block *out){(void)n;(void)out;return -1;}
 #endif
 
-#if SUNSTONE_USB_HOST_GENERIC
 struct transport_request {
     unsigned used,address,endpoint,direct,done,result,actual;
     uintptr_t ticket;
@@ -1753,12 +1695,6 @@ int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,stru
     }
     return 1;
 }
-#else
-int a733_usb2_generic_enable(struct a733_usb2_native *n){(void)n;return 0;}
-struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n){(void)n;return NULL;}
-int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,struct a733_usb2_device_report *out)
-{(void)n;(void)index;(void)out;return 0;}
-#endif
 
 void tuh_mount_cb(uint8_t address)
 {
@@ -1766,9 +1702,7 @@ void tuh_mount_cb(uint8_t address)
 }
 void tuh_umount_cb(uint8_t address)
 {
-#if SUNSTONE_USB_HOST_GENERIC
     camera_disconnect(address);
-#endif
     (void)address;
     if(owner()&&host->generic_host){
         struct a733_usb2_generic *g=generic_at(address);if(g)g->mounted=0;
@@ -1776,7 +1710,6 @@ void tuh_umount_cb(uint8_t address)
     }
 }
 
-#if SUNSTONE_USB_HOST_GENERIC
 static void camera_release_packet(void *context,void *lease)
 {
     (void)context;
@@ -1980,17 +1913,3 @@ usbh_class_driver_t const *usbh_app_driver_get_cb(uint8_t *count)
     SS_STACK_TABLE(tinyusb_host.class.close, driver, close);
     *count=host&&host->generic_host?1:0;return &driver;
 }
-#else
-void a733_usb2_set_input(struct a733_usb2_native *n,a733_usb2_input_emit emit,void *context){(void)n;(void)emit;(void)context;}
-int a733_usb2_camera_start(struct a733_usb2_native *n){(void)n;return -1;}
-int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
-{(void)n;(void)retained;return -1;}
-int a733_usb2_camera_select(struct a733_usb2_native *n,unsigned f,unsigned w,unsigned h,unsigned r)
-{(void)n;(void)f;(void)w;(void)h;(void)r;return 0;}
-const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *n){(void)n;return NULL;}
-const struct sunstone_uvc_negotiation *a733_usb2_camera_negotiation(struct a733_usb2_native *n){(void)n;return NULL;}
-const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *n){(void)n;return NULL;}
-unsigned a733_usb2_camera_stage(struct a733_usb2_native *n){(void)n;return 0;}
-const struct sunstone_uvc_frame *a733_usb2_camera_acquire(struct a733_usb2_native *n){(void)n;return NULL;}
-int a733_usb2_camera_release(struct a733_usb2_native *n,const struct sunstone_uvc_frame *f,uint64_t g,uint64_t s){(void)n;(void)f;(void)g;(void)s;return 0;}
-#endif

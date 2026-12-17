@@ -7,7 +7,7 @@
 #ifdef SUNSTONE_A733_OS
 #include "../../apps/os/application.h"
 #endif
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
+#if defined(SUNSTONE_USB_HOST_MEMORY)
 #include "a733_usb_memory.h"
 #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY) || defined(SUNSTONE_CAMERA_EXTERNAL_POOL)
 #error "USB class memory requires its own fixed pool profile"
@@ -158,7 +158,7 @@ int a733_cached_memory_prepare(void)
     if(!a733_camera_memory_admitted() || wb!=A733_CAMERA_POOL_START || we!=A733_CAMERA_POOL_END ||
        nc!=ne || (uintptr_t)__bss_end>(uintptr_t)__heap_end ||
        (uintptr_t)__heap_end>0x41f00000)return 0;
-#elif defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
+#elif defined(SUNSTONE_USB_HOST_MEMORY)
     /* These are immutable linker allocations, not physical RAM discovery.
      * The runner establishes launch authority before this image executes. */
     if(
@@ -231,7 +231,7 @@ int a733_cached_memory_prepare(void)
         a733_cached_el1_l2[i]=common|BIT(53);
     }
 #else
-#if !defined(SUNSTONE_USB_HOST_GENERIC) || !SUNSTONE_USB_HOST_GENERIC
+#if !defined(SUNSTONE_USB_HOST_MEMORY)
     if (ne != nc) {
         /* Change both aliases before any cache adoption; preserve NS/AP/XN. */
         a733_cached_el3_l2[14] = (a733_cached_el3_l2[14] & ~UINT64_C(28)) | 8;
@@ -283,7 +283,7 @@ int a733_cached_memory_prepare(void)
         }
     }
 #endif
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
+#if defined(SUNSTONE_USB_HOST_MEMORY)
 #if !defined(SUNSTONE_USB_LEDGER_MEMORY) || !SUNSTONE_USB_LEDGER_MEMORY
     /* One immutable NC physical view in both regimes. Controller metadata,
      * scratch and the remaining pool are inaccessible at EL0. */

@@ -41,7 +41,7 @@ def main():
         assert result.returncode == 0, (label, result.stderr)
 
     clang = harness.CLANG
-    common = [clang, '-std=c11', '-g', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT/'include'), '-DSUNSTONE_USB_HOST_GENERIC=1']
+    common = [clang, '-std=c11', '-g', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT/'include'), '-DSUNSTONE_USB_HOST_MEMORY=1']
     run('pool-build', common+['-O1', *harness.SANITIZE, '-fno-pie', '-no-pie', ROOT/'checks/usb-memory-pool.c',
         ROOT/'platform/a733/memory_uncached.c', ROOT/'runtime/device_memory_pool.c',
         '-Wl,--defsym=__uncached_pool_start=0x42200000', '-Wl,--defsym=__uncached_pool_end=0x42a00000',

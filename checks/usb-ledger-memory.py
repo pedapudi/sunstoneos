@@ -27,7 +27,7 @@ def build(out,count):
         '.rodata : { *(.rodata*) } . = 0x41200000; .data : { *(.data*) } .bss : { *(.bss*) *(COMMON) } }\n')
     flags=[str(harness.CLANG),'--target=aarch64-none-elf','-march=armv8-a','-std=c11','-O2','-g','-ffreestanding',
         '-fno-builtin','-fno-stack-protector','-mstrict-align','-mgeneral-regs-only','-Wall','-Wextra','-Werror',
-        '-DDEVICE_MEMORY_POOL_SINGLE_THREAD=1','-DSUNSTONE_USB_LEDGER_MEMORY=1','-DSUNSTONE_USB_HOST_GENERIC=1',
+        '-DDEVICE_MEMORY_POOL_SINGLE_THREAD=1','-DSUNSTONE_USB_LEDGER_MEMORY=1','-DSUNSTONE_USB_HOST_MEMORY=1',
         '-DSUNSTONE_USB_HOST_DEVICES='+str(count)+'u','-I'+str(out),'-I'+str(ROOT/'include'),
         '-I'+str(ROOT/'apps/os'),'-I'+str(ROOT/'runtime/include')]
     objects=[]

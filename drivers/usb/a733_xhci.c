@@ -7,13 +7,10 @@
 #include "dma_address_width.h"
 #include <string.h>
 #include <limits.h>
-#if SUNSTONE_USB_HOST_GENERIC
 #include "usb-host-memory.h"
-#endif
 #define BIT(n) (UINT32_C(1)<<(n))
 #define TYPE(n) ((uint32_t)(n)<<10)
 #define IOC BIT(5)
-#if SUNSTONE_USB_HOST_GENERIC
 #define ISOCH_BASE A733_XHCI_DATA_OFFSET
 #define EVENT_OFFSET A733_USB_EVENT_OFFSET
 #define ERST_OFFSET 8192u
@@ -33,20 +30,6 @@ static uint32_t ring_offset(unsigned j,unsigned i){return block_offset(j)+8192+4
 static uint32_t bounce_offset(unsigned j,unsigned i)
 {return block_offset(j)+8192+4096*SUNSTONE_USB_HOST_ENDPOINTS+4096*A733_XHCI_DMA_BUFFERS*i;}
 #define DEVICE_ENDPOINTS 1u
-#else
-#define EVENT_OFFSET 8192u
-#define ERST_OFFSET 12288u
-#define EVENT_BYTES 4096u
-#define RING_BASE (16384u+A733_XHCI_DEVICES*8192u)
-#define BOUNCE_BASE (RING_BASE+A733_XHCI_DMA_ENDPOINTS*4096u)
-#define ISOCH_BASE (BOUNCE_BASE+A733_XHCI_DMA_ENDPOINTS*A733_XHCI_DMA_BUFFERS*4096u)
-#define SCRATCH_BASE 98304u
-static uint32_t input_offset(unsigned j){return 16384+8192*j;}
-static uint32_t device_offset(unsigned j){return 20480+8192*j;}
-static uint32_t ring_offset(unsigned j,unsigned i){return RING_BASE+4096*(j*2+i);}
-static uint32_t bounce_offset(unsigned j,unsigned i){return BOUNCE_BASE+4096*A733_XHCI_DMA_BUFFERS*(j*2+i);}
-#define DEVICE_ENDPOINTS 2u
-#endif
 /* Shared NC pages: bulk reserved/completed/queued, ISO queued/borrowed. */
 enum { DMA_FREE,DMA_RESERVED,DMA_COMPLETE,DMA_QUEUED,DMA_ISO_QUEUED,DMA_ISO_BORROWED };
 static uint64_t dma_token_sequence;
@@ -79,7 +62,7 @@ static void buffer_give(struct a733_xhci_isoch *s,unsigned i)
 {
     const unsigned was=s->held[i];
     s->held[i]=0;s->owner[i]=0;s->token[i]=0;
-    if(SUNSTONE_USB_HOST_GENERIC&&was)s->free_list[s->free_count++]=(uint16_t)i;
+    if(was)s->free_list[s->free_count++]=(uint16_t)i;
 }
 #define MAX_OFFSET UINT32_C(0x8000)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
@@ -271,7 +254,6 @@ static struct a733_xhci_endpoint *endpoint(struct a733_xhci_device *d,unsigned a
     for(unsigned i=1;i<a733_xhci_endpoint_count(d);++i)if(d->endpoints[i].opened&&d->endpoints[i].address==address)return &d->endpoints[i];
     return NULL;
 }
-#if SUNSTONE_USB_HOST_GENERIC
 static void endpoint_dma_release(struct a733_xhci *x,struct a733_xhci_device *d)
 {
     for(unsigned i=1;i<d->endpoint_count;++i){
@@ -309,7 +291,6 @@ static struct a733_xhci_endpoint *endpoint_dma_acquire(struct a733_xhci *x,struc
     x->dma_pairs[pair/64]|=UINT64_C(1)<<(pair%64);
     return e;
 }
-#endif
 
 /* Fixed context pair and EP0/data ring and bounce pages of one device record. */
 static void pages(struct a733_xhci *x,unsigned j)
@@ -317,10 +298,8 @@ static void pages(struct a733_xhci *x,unsigned j)
     uint8_t *p=(void *)x->extent.cpu;uint64_t base=x->extent.physical;struct a733_xhci_device *d=&x->devices[j];
     d->input=p+input_offset(j);d->input_pa=base+input_offset(j);
     d->device=p+device_offset(j);d->device_pa=base+device_offset(j);
-#if SUNSTONE_USB_HOST_GENERIC
     d->endpoints=&d->ep0;
     d->endpoint_count=d->endpoint_capacity=1;
-#endif
     for(unsigned i=0;i<DEVICE_ENDPOINTS;++i){
         struct a733_xhci_endpoint *e=&d->endpoints[i];
         e->ring=(void *)(p+ring_offset(j,i));e->ring_pa=base+ring_offset(j,i);
@@ -333,7 +312,6 @@ static int event_layout(struct a733_xhci *x,unsigned trbs)
 {
     const unsigned trb_bytes=sizeof(*x->events);
     unsigned capacity=EVENT_BYTES/trb_bytes;
-#if SUNSTONE_USB_HOST_GENERIC
     /* A controller with one ERST entry can still consume a ring of up to
      * 4096 TRBs when the ring starts at the next 64 KiB boundary. */
     const unsigned room=(unsigned)(65536-(x->event_pa&65535))/trb_bytes;
@@ -342,7 +320,6 @@ static int event_layout(struct a733_xhci *x,unsigned trbs)
         x->events+=room;x->event_pa+=room*trb_bytes;
         capacity-=room;
     }
-#endif
     unsigned filled=0;
     while(filled<trbs){
         const uint64_t address=x->event_pa+(uint64_t)filled*trb_bytes;
@@ -387,17 +364,15 @@ static int layout(struct a733_xhci *x)
     if(x->scratchpads){put64(x->dcbaa,x->erst_pa+64);for(unsigned i=0;i<x->scratchpads;++i)put64(x->scratch+8*i,base+SCRATCH_BASE+4096*i);}
     x->command_cycle=x->event_cycle=1;
     /* Fixed pages avoid cached aliases and keep every DMA pointer stable. */
-    _Static_assert(SCRATCH_BASE+8*4096<=(SUNSTONE_USB_HOST_GENERIC?A733_XHCI_DATA_OFFSET:A733_XHCI_MEMORY_BYTES),"retained parent extent");
+    _Static_assert(SCRATCH_BASE+8*4096<=A733_XHCI_DATA_OFFSET,"retained parent extent");
     _Static_assert((A733_XHCI_ISOCH_MAX_TDS+2)*sizeof(struct a733_xhci_trb)<=4096,"ring extent");
     _Static_assert(A733_XHCI_TRANSFER_BYTES<=4096,"bounce extent");
-#if SUNSTONE_USB_HOST_GENERIC
     if(slots>1){
         struct a733_xhci_device *devices=usb_host_zalloc(slots*sizeof(*devices));
         if(!devices)return 0;
         x->devices=devices;
         x->device_count=slots;
     }
-#endif
     for(unsigned j=0;j<a733_xhci_device_count(x);++j)pages(x,j);
     return barrier(x);
 }
@@ -411,7 +386,7 @@ static int reclaim(struct a733_xhci *x,unsigned j)
     for(unsigned k=0;k<A733_XHCI_ISOCH_BUFFERS;++k){
         unsigned owner=x->isoch.owner[k];
         if(owner&&(owner-1)/A733_XHCI_ENDPOINTS==j){
-            if(SUNSTONE_USB_HOST_GENERIC)memset((uint8_t *)x->extent.cpu+ISOCH_BASE+k*A733_XHCI_ISOCH_PACKET,0,A733_XHCI_ISOCH_PACKET);
+            memset((uint8_t *)x->extent.cpu+ISOCH_BASE+k*A733_XHCI_ISOCH_PACKET,0,A733_XHCI_ISOCH_PACKET);
             buffer_give(&x->isoch,k);
         }
     }
@@ -419,11 +394,7 @@ static int reclaim(struct a733_xhci *x,unsigned j)
         /* Other devices may retain bulk pages in this shared pool. */
         x->isoch.device=x->isoch.requested=x->isoch.head=x->isoch.count=x->isoch.done=x->isoch.skip=0;
         x->isoch.depth=x->isoch.endpoint=0;
-#if SUNSTONE_USB_HOST_GENERIC
         usb_host_free(x->isoch.td);x->isoch.td=NULL;
-#else
-        memset(x->isoch.td,0,sizeof(x->isoch.td));
-#endif
     }
     if(d->slot)put64(x->dcbaa+8*d->slot,0);
     memset(p+input_offset(j),0,8192);
@@ -431,14 +402,7 @@ static int reclaim(struct a733_xhci *x,unsigned j)
         memset(p+ring_offset(j,i),0,4096);
         memset(p+bounce_offset(j,i),0,4096*A733_XHCI_DMA_BUFFERS);
     }
-#if !SUNSTONE_USB_HOST_GENERIC
-    if(x->extra_endpoint_owner==j+1){
-        memset(p+RING_BASE+6*4096,0,4096);memset(p+BOUNCE_BASE+6*4096,0,4096);x->extra_endpoint_owner=0;
-    }
-#endif
-#if SUNSTONE_USB_HOST_GENERIC
     endpoint_dma_release(x,d);
-#endif
     memset(d,0,sizeof(*d));pages(x,j);
     if(x->default_device==j)x->default_device=0;
     return barrier(x);
@@ -704,18 +668,16 @@ static int isoch_refill(struct a733_xhci *x,struct a733_xhci_device *d,struct a7
     const unsigned batch=s->depth/ISOCH_BATCH_FRACTION?s->depth/ISOCH_BATCH_FRACTION:1;
     while(s->count<s->depth){
         unsigned i=(s->head+s->count)%s->depth;
-        unsigned buffer=i;
-        if(SUNSTONE_USB_HOST_GENERIC)buffer=buffer_take(s);
-        else while(buffer<A733_XHCI_ISOCH_BUFFERS&&s->held[buffer])++buffer;
+        unsigned buffer=buffer_take(s);
         if(buffer==A733_XHCI_ISOCH_BUFFERS)break;
         s->td[i].buffer=buffer;s->held[buffer]=DMA_ISO_QUEUED;
         /* BEI except on the last TD of each batch of ring slots. A refill that leaves the ring short (no free buffer)
          * lets its last TD interrupt as well, as the slot that ends its batch may stay empty; one that fills the ring
          * queues every batch end. */
         unsigned bei=0;
-        if(SUNSTONE_USB_HOST_GENERIC&&(i+1)%batch&&(s->count+1==s->depth||buffer_available(s)))bei=BEI;
+        if((i+1)%batch&&(s->count+1==s->depth||buffer_available(s)))bei=BEI;
         s->owner[buffer]=(unsigned)(d-x->devices)*A733_XHCI_ENDPOINTS+(unsigned)(e-d->endpoints)+1;
-        if(!ring_queue(x,e->ring,e->ring_pa,e->ring_trbs,&e->index,&e->cycle,(SUNSTONE_USB_HOST_GENERIC?x->extent.physical+ISOCH_BASE:e->bounce_pa)+buffer*A733_XHCI_ISOCH_PACKET,e->packet*(e->burst+1),
+        if(!ring_queue(x,e->ring,e->ring_pa,e->ring_trbs,&e->index,&e->cycle,(x->extent.physical+ISOCH_BASE)+buffer*A733_XHCI_ISOCH_PACKET,e->packet*(e->burst+1),
            TYPE(5)|IOC|BIT(2)|BIT(31)|(e->burst<<16)|bei,&s->td[i].trb))return 0;
         s->td[i].state=1;s->td[i].bytes=0;++s->count;
     }
@@ -830,16 +792,12 @@ static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
          * can clear the device before Dequeue. No stalled payload is copied. */
         if(!d->address||(d->recovering&&number!=1))return 0;
         if(number==1){
-            if(!SUNSTONE_USB_HOST_GENERIC){
-                static const uint8_t max_lun[8]={0xa1,0xfe,0,0,0,0,1,0};
-                if(d->speed<3||d->speed>4||memcmp(d->setup,max_lun,8))return 0;
-            }
             if(d->control_stage==CONTROL_IDLE||
                (e->kind!=T_SETUP&&e->kind!=T_DATA&&e->kind!=T_STATUS))return 0;
             /* Another endpoint's cancel holds the device's recovery: this one follows it and reports the STALL. */
             if(d->recovering){e->caller=NULL;e->error=1;e->cancel=1;e->pending=5;return 1;}
         }else if(!d->read_recovery){
-            if(!SUNSTONE_USB_HOST_GENERIC||(e->transfer_type!=2&&e->transfer_type!=3)||e->kind!=T_NORMAL)return 0;
+            if((e->transfer_type!=2&&e->transfer_type!=3)||e->kind!=T_NORMAL)return 0;
             return halted(x,d,e,code,residual);
         }else {
             if(e->transfer_type!=2||e->kind!=T_NORMAL)return 0;
@@ -1195,10 +1153,8 @@ int a733_xhci_init(struct a733_xhci *x,const struct a733_xhci_ops *ops,void *con
     if(!allocation||allocation->state!=DEVICE_MEMORY_CPU)return 0;
     *x=(struct a733_xhci){.self=x,.ops=copied,.context=context,.pool=pool,.memory=lease,.extent=e,
         .generation=generation,.deadline=deadline,.last_now=now};
-#if SUNSTONE_USB_HOST_GENERIC
     x->devices=&x->root_device;
     x->device_count=1;
-#endif
     allocation->state=DEVICE_MEMORY_DEVICE;
     if(!checked(x))return 0;return 1;
 }
@@ -1225,7 +1181,7 @@ int a733_xhci_work_pending(const struct a733_xhci *x)
             const struct a733_xhci_device *d=&x->devices[x->isoch.device-1];
             const struct a733_xhci_endpoint *e=&d->endpoints[x->isoch.endpoint];
             if(!d->detach&&d->port_ready==3&&e->configured&&!e->aborted)
-                if(!SUNSTONE_USB_HOST_GENERIC||buffer_available(&x->isoch))return 1;
+                if(buffer_available(&x->isoch))return 1;
         }
         /* Once every device record is reclaimed the teardown's last step, and then the announcement of a connection
          * the port already shows, need no hardware event: without these the owner slept until its old lifetime
@@ -1633,21 +1589,7 @@ int a733_xhci_open(struct a733_xhci *x,unsigned address,unsigned ep,unsigned typ
         packet!=8&&packet!=16&&packet!=32&&packet!=64))return 0;
     struct a733_xhci_endpoint *e=endpoint(d,ep);
     if(e)return e->packet==packet&&e->transfer_type==type&&!e->aborted;
-#if SUNSTONE_USB_HOST_GENERIC
     e=endpoint_dma_acquire(x,d);
-#else
-    for(unsigned i=1;i<A733_XHCI_ENDPOINTS&&!e;++i)if(!d->endpoints[i].opened){
-        e=&d->endpoints[i];
-        if(i==2){
-            if(x->extra_endpoint_owner)return 0;
-            x->extra_endpoint_owner=(unsigned)(d-x->devices)+1;
-            uint8_t *p=(void *)x->extent.cpu;uint64_t base=x->extent.physical;
-            e->ring=(void *)(p+RING_BASE+6*4096);e->ring_pa=base+RING_BASE+6*4096;
-            e->bounce=p+BOUNCE_BASE+6*4096;e->bounce_pa=base+BOUNCE_BASE+6*4096;e->cycle=1;
-            e->ring_trbs=A733_XHCI_SERIAL_RING_TRBS;
-        }
-    }
-#endif
     if(!e)return 0;
     e->opened=1;e->transfer_type=type;e->number=dci(ep);e->address=ep;
     e->packet=packet;e->direction=!!(ep&128);e->deadline=deadline;return 1;
@@ -1670,11 +1612,7 @@ int a733_xhci_open_interrupt(struct a733_xhci *x,unsigned address,unsigned ep,
     else{encoded=3;for(unsigned v=interval;v>1;v>>=1)++encoded;}
     struct a733_xhci_endpoint *e=endpoint(d,ep);
     if(e)return e->packet==packet&&e->transfer_type==3&&e->interval==encoded&&!e->aborted;
-#if SUNSTONE_USB_HOST_GENERIC
     e=endpoint_dma_acquire(x,d);
-#else
-    if(!d->endpoints[1].opened)e=&d->endpoints[1];
-#endif
     if(!e)return 0;
     e->opened=1;e->transfer_type=3;e->interval=encoded;
     e->number=dci(ep);e->address=ep;e->packet=packet;e->direction=!!(ep&128);e->deadline=deadline;return 1;
@@ -1694,13 +1632,8 @@ int a733_xhci_open_isoch(struct a733_xhci *x,unsigned address,unsigned ep,
     struct a733_xhci_endpoint *e=endpoint(d,ep);
     if(e)return e->packet==packet&&e->burst==burst&&e->transfer_type==1&&e->interval==encoded&&!e->aborted;
     if(x->isoch.device)return 0;
-#if SUNSTONE_USB_HOST_GENERIC
     e=endpoint_dma_acquire(x,d);
     if(!e)return 0;
-#else
-    if(d->endpoints[1].opened)return 0;
-    e=&d->endpoints[1];
-#endif
     e->opened=1;e->transfer_type=1;e->interval=encoded;e->burst=burst;
     e->number=dci(ep);e->address=ep;e->packet=packet;e->direction=1;e->deadline=deadline;
     x->isoch.device=(unsigned)(d-x->devices)+1;
@@ -1719,10 +1652,8 @@ int a733_xhci_isoch_start_depth(struct a733_xhci *x,unsigned address,unsigned ep
     if(!e||!depth||depth>A733_XHCI_ISOCH_MAX_TDS)return 0;
     struct a733_xhci_isoch *s=&x->isoch;
     if(s->requested)return s->depth==depth;
-#if SUNSTONE_USB_HOST_GENERIC
     s->td=usb_host_zalloc(depth*sizeof(*s->td));
     if(!s->td)return 0;
-#endif
     s->depth=depth;
     e->ring_trbs=depth+2; /* One unused dequeue position plus the Link TRB. */
     s->requested=1;
@@ -1749,7 +1680,6 @@ int a733_xhci_isoch_start(struct a733_xhci *x,unsigned address,unsigned ep)
 int a733_xhci_isoch_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
     const uint8_t **data,unsigned *bytes,uint64_t *token)
 {
-    if(!SUNSTONE_USB_HOST_GENERIC)return -1;
     struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
     if(!e||!outside(x,data,sizeof(*data))||!outside(x,bytes,sizeof(*bytes))||
        !outside(x,token,sizeof(*token)))return -1;
@@ -1770,7 +1700,6 @@ int a733_xhci_isoch_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
 }
 int a733_xhci_isoch_release(struct a733_xhci *x,unsigned address,unsigned ep,uint64_t token)
 {
-    if(!SUNSTONE_USB_HOST_GENERIC)return 0;
     if(!owner(x)||x->failed||!token)return 0;
     if(x->stop_phase!=S_DONE&&memory_held(x,x->deadline)!=1)return fault(x);
     struct a733_xhci_isoch *s=&x->isoch;const unsigned i=token_buffer(token);
@@ -1783,7 +1712,7 @@ int a733_xhci_isoch_release(struct a733_xhci *x,unsigned address,unsigned ep,uin
 }
 int a733_xhci_isoch_top_up(struct a733_xhci *x)
 {
-    if(!SUNSTONE_USB_HOST_GENERIC||!owner(x)||x->failed||x->stop_phase||x->phase!=P_ACTIVE||x->command_kind)return 0;
+    if(!owner(x)||x->failed||x->stop_phase||x->phase!=P_ACTIVE||x->command_kind)return 0;
     return isoch_top_up(x);
 }
 int a733_xhci_isoch_take(struct a733_xhci *x,unsigned address,unsigned ep,uint8_t *out,unsigned capacity,unsigned *bytes)
@@ -1791,18 +1720,6 @@ int a733_xhci_isoch_take(struct a733_xhci *x,unsigned address,unsigned ep,uint8_
     struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
     if(!e||!outside(x,bytes,sizeof(*bytes))||capacity<e->packet*(e->burst+1)||
        !outside(x,out,e->packet*(e->burst+1)))return -1;
-    if(!SUNSTONE_USB_HOST_GENERIC){
-        struct a733_xhci_isoch *s=&x->isoch;
-        while(s->done){
-            unsigned i=s->head,state=s->td[i].state,n=s->td[i].bytes,buffer=s->td[i].buffer;
-            s->td[i].state=0;s->head=(i+1)%s->depth;--s->count;--s->done;
-            s->held[buffer]=0;s->owner[buffer]=0;
-            if(state==3)continue;
-            if(state!=2||n>e->packet*(e->burst+1)||!barrier(x)){fault(x);return -1;}
-            memcpy(out,e->bounce+buffer*A733_XHCI_ISOCH_PACKET,n);*bytes=n;return 1;
-        }
-        return 0;
-    }
     const uint8_t *data;unsigned n;uint64_t token;
     int result=a733_xhci_isoch_acquire(x,address,ep,&data,&n,&token);
     if(result!=1)return result;
@@ -1812,7 +1729,6 @@ int a733_xhci_isoch_take(struct a733_xhci *x,unsigned address,unsigned ep,uint8_
 int a733_xhci_dma_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
     uint8_t **data,unsigned *capacity,uint64_t *token)
 {
-    if(!SUNSTONE_USB_HOST_GENERIC)return -1;
     struct a733_xhci_device *d=device_address(x,address);
     struct a733_xhci_endpoint *e=d?endpoint(d,ep):NULL;
     if(!owner(x)||x->failed||!d||d->detach||!e||!(ep&15)||!e->opened||e->aborted||
@@ -1828,7 +1744,6 @@ int a733_xhci_dma_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
 }
 int a733_xhci_dma_release(struct a733_xhci *x,unsigned address,unsigned ep,uint64_t token)
 {
-    if(!SUNSTONE_USB_HOST_GENERIC)return 0;
     if(!owner(x)||x->failed||!(ep&15)||!token||(x->stop_phase!=S_DONE&&!checked(x)))return 0;
     struct a733_xhci_isoch *s=&x->isoch;const unsigned i=token_buffer(token);
     if(i>=A733_XHCI_ISOCH_BUFFERS||s->token[i]!=token||

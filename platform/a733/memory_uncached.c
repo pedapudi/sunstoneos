@@ -3,7 +3,7 @@
 #include "a733_mapping_check.h"
 #include "a733_memory_critical.h"
 #include "a733_device_memory_layout.h"
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
+#if defined(SUNSTONE_USB_HOST_MEMORY)
 #include "a733_usb_memory.h"
 #endif
 
@@ -12,7 +12,7 @@ extern unsigned char __device_pool_end[];
 static struct device_memory_pool uncached_pool;
 #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
 static struct device_memory_allocation uncached_pool_records[(A733_DEVICE_NC_END - A733_DEVICE_NC_START) / DEVICE_MEMORY_PAGE];
-#elif defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
+#elif defined(SUNSTONE_USB_HOST_MEMORY)
 static struct device_memory_allocation uncached_pool_records[A733_USB_MEMORY_BYTES / DEVICE_MEMORY_PAGE];
 #else
 /* The compact NC mapping occupies one 2 MiB translation block. */
@@ -53,7 +53,7 @@ static struct device_memory_pool *published;
 static int check_local(void)
 {
     uintptr_t start = (uintptr_t)__uncached_pool_start, end = (uintptr_t)__uncached_pool_end;
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
+#if defined(SUNSTONE_USB_HOST_MEMORY)
     if(start!=A733_USB_MEMORY_BASE||end!=A733_USB_MEMORY_END||
        (uintptr_t)__device_pool_end>0x41f00000)return 0;
 #else

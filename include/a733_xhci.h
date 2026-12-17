@@ -4,9 +4,6 @@
 #include "device_memory_pool.h"
 #include <stdint.h>
 
-#ifndef SUNSTONE_USB_HOST_GENERIC
-#define SUNSTONE_USB_HOST_GENERIC 0
-#endif
 #define A733_XHCI_TRANSFER_BYTES 4096u
 /* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
  * counter ticks without overflow. */
@@ -16,7 +13,6 @@
  * series, and the xHCI route string (section 6.2.2) holds five port nibbles. */
 #define A733_XHCI_HUB_TIERS 5u
 #define A733_XHCI_DMA_BUFFERS 1u /* Legacy bounce page per endpoint. */
-#if SUNSTONE_USB_HOST_GENERIC
 #include "a733_usb_memory.h"
 /* Build parameters of the generic host. The arena header
  * (a733_usb_memory.h) sizes the parent lease from SUNSTONE_USB_HOST_DEVICES (at
@@ -44,17 +40,6 @@ _Static_assert(A733_XHCI_DEVICE_BASE<=A733_XHCI_DATA_OFFSET&&A733_XHCI_TAIL_BASE
 #define A733_XHCI_ISOCH_PACKET 4096u /* Page stride; service payload <=3072. */
 #define A733_XHCI_ISOCH_BUFFERS (A733_XHCI_DATA_BYTES/A733_XHCI_ISOCH_PACKET)
 #define A733_XHCI_ISOCH_MAX_TDS A733_USB_MAX_TRANSFER_TDS
-#else
-#define A733_XHCI_MEMORY_BYTES 131072u
-#define A733_XHCI_ENDPOINTS 3u
-#define A733_XHCI_DEVICES 3u
-#define A733_XHCI_DMA_ENDPOINTS 7u
-#define A733_XHCI_ISOCH_PACKET 512u
-#define A733_XHCI_ISOCH_BUFFERS (A733_XHCI_TRANSFER_BYTES/A733_XHCI_ISOCH_PACKET)
-#define A733_XHCI_ISOCH_MAX_TDS A733_XHCI_ISOCH_BUFFERS
-#define A733_XHCI_DATA_OFFSET 0u
-#define A733_XHCI_DATA_BYTES 0u /* No public DMA leases in the legacy profile. */
-#endif
 
 enum a733_xhci_result { A733_XHCI_PENDING,A733_XHCI_READY,A733_XHCI_BUSY,
     A733_XHCI_INVALID,A733_XHCI_RETAINED };
@@ -111,20 +96,12 @@ struct a733_xhci_device {
     unsigned halts,halt_code,halt_endpoint,halt_state;
     unsigned detach,stopping; /* detach:1 stopping endpoints,2 disabling slot; stopping:endpoint index+1. */
     uint8_t setup[8];
-#if SUNSTONE_USB_HOST_GENERIC
     struct a733_xhci_endpoint ep0,*endpoints;
     unsigned endpoint_count,endpoint_capacity;
-#else
-    struct a733_xhci_endpoint endpoints[A733_XHCI_ENDPOINTS];
-#endif
 };
 static inline unsigned a733_xhci_endpoint_count(const struct a733_xhci_device *d)
 {
-#if SUNSTONE_USB_HOST_GENERIC
     return d->endpoint_count;
-#else
-    (void)d;return A733_XHCI_ENDPOINTS;
-#endif
 }
 /* One isochronous IN stream per controller. Entries from head through
  * count are in TD order, with the first done entries already completed.
@@ -135,11 +112,7 @@ struct a733_xhci_isoch_td {
 };
 struct a733_xhci_isoch {
     unsigned device,endpoint,requested,head,count,done,skip,depth;
-#if SUNSTONE_USB_HOST_GENERIC
     struct a733_xhci_isoch_td *td;
-#else
-    struct a733_xhci_isoch_td td[A733_XHCI_ISOCH_MAX_TDS];
-#endif
     uint64_t token[A733_XHCI_ISOCH_BUFFERS];
     unsigned held[A733_XHCI_ISOCH_BUFFERS],owner[A733_XHCI_ISOCH_BUFFERS],references[A733_XHCI_ISOCH_BUFFERS];
     /* Generic profile: the free buffers are those on free_list and every index from fresh up (a733_xhci.c
@@ -189,24 +162,15 @@ struct a733_xhci {
     unsigned irq_mode,irq_service,irq_events,irq_asserted;
     uint64_t reset_deadline,stop_deadline,halt_deadline;
     unsigned stop_phase; /* Private return state; the startup phase remains provenance. */
-#if SUNSTONE_USB_HOST_GENERIC
     struct a733_xhci_device root_device,*devices;
     unsigned device_count;
     uint64_t dma_pairs[(A733_XHCI_DMA_SHARED+63u)/64u];
-#else
-    struct a733_xhci_device devices[A733_XHCI_DEVICES];
-#endif
     struct a733_xhci_isoch isoch;
 };
 
 static inline unsigned a733_xhci_device_count(const struct a733_xhci *x)
 {
-#if SUNSTONE_USB_HOST_GENERIC
     return x->device_count;
-#else
-    (void)x;
-    return A733_XHCI_DEVICES;
-#endif
 }
 
 /* Called after the actual USB2 platform is prepared, before publishing DMA

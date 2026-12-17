@@ -294,7 +294,7 @@ set_property(TARGET a733-os-usb2-host PROPERTY COMPILE_OPTIONS -march=armv8-a -m
   "$<$<COMPILE_LANGUAGE:C>:-mgeneral-regs-only>" -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables
   -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse)
 target_compile_options(a733-os-usb2-host PRIVATE -include "${os_root}/apps/os/host-symbols.h")
-target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_OS_HOST=1
+target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_OS_HOST=1
   SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
 set_source_files_properties("${os_cdc_source}" TARGET_DIRECTORY a733-os-usb2-host
   PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")
@@ -787,7 +787,7 @@ if(SUNSTONE_UMEM_TEST_WINDOW)
 endif()
 # Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, a733-os-usb2-host above)
 # with the interrupt-completed host; an application opens them. Their memory is the ledger's.
-target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_MEMORY=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
 target_compile_options(sunstone-a733-os-core PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fstack-size-section>")
