@@ -25,8 +25,11 @@ int main(void)
  enum a733_mmc_platform_result r=A733_MMC_PENDING;
  for(unsigned i=0;i<200&&r!=A733_MMC_COMPLETE;++i)r=step();
  assert(r==A733_MMC_COMPLETE&&a733_mmc_platform_take(&m.platform,&result,1000000)==A733_MMC_READY&&!result.write_started);
- assert(a733_mmc_platform_read(&m.platform,0,1,data,sizeof(data),1000000)==A733_MMC_PENDING);
+ /* The open checks the reference and the leases hold it after that: an open that loses it during card identification
+  * sends no further command and keeps the controller. */
+ actual();while(m.platform.stage!=14)assert(step()!=A733_MMC_RETAINED); /* IDENTIFY */
  unsigned commands=m.card.command_count;*pmic_model_word(&m.power,0x02002000)^=1u<<8;
- assert(step()==A733_MMC_RETAINED&&m.platform.core.borrowed==data&&m.card.command_count==commands);retained();
+ while((r=step())==A733_MMC_PENDING||r==A733_MMC_BUSY)assert(m.card.command_count==commands);
+ assert(r==A733_MMC_RETAINED&&m.card.command_count==commands);retained();
  puts("PASS exact REF decoder and actual26MHz SD/PERI0 source with retained ratio loss");
 }

@@ -211,12 +211,10 @@ static int write32(void *context, uint32_t offset, uint32_t value)
         }
     }
     if (offset == SUNXI_SMHC_CMD && (value & SUNXI_SMHC_CMD_DATA)) {
-        uint32_t g,base,bytes;
+        uint32_t g,base;
         if (!read32(0,SUNXI_SMHC_GCTRL,&g)) return 0;
         if ((g & SUNXI_SMHC_GCTRL_DMA_ENABLE) &&
-            (!dma_owned || !read32(0,SUNXI_SMHC_DLBA,&base) || base != (uint32_t)((uintptr_t)descriptors >> 2) ||
-             !read32(0,SUNXI_SMHC_BCNT,&bytes) ||
-             !a733_mmc_dma_chain(descriptors,sizeof descriptors / sizeof *descriptors,card.borrowed,card.borrowed_bytes,bytes))) return 0;
+            (!dma_owned || !read32(0,SUNXI_SMHC_DLBA,&base) || base != (uint32_t)((uintptr_t)descriptors >> 2))) return 0;
     }
     __asm__ volatile("dsb sy" ::: "memory");
     *(volatile uint32_t *)(uintptr_t)(SDC0 + offset) = value;
