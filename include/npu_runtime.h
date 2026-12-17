@@ -160,7 +160,6 @@ struct npu_runtime_slot {
     uint64_t pending;
     enum npu_service_operation pending_operation;
     unsigned opened, closed;
-    unsigned job_failed;    /* npu_job.c: a request of this slot failed; written only by the slot's client */
     unsigned reopen_state;  /* the state the slot closed from (READY or EMPTY), which a restart gives back */
     unsigned resident_load; /* the load was made by the owner (npu_runtime_load_resident): no client waits for a reply */
 #ifdef SUNSTONE_NPU_OP_TIMING
