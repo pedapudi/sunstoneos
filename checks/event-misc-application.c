@@ -15,7 +15,7 @@ static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
 static uint64_t os_application_window_us=1000000;
 enum {OS_TASK_APPLICATION};
-static unsigned complete,progresses,waits,race,past;
+static unsigned complete,progresses,waits,race,past,certificates;
 static void os_wake(TaskHandle_t);
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {
@@ -28,7 +28,7 @@ static int board_service_blocked_until(unsigned service,uint64_t until)
 }
 /* As apps/os/services.c: the wait's end plus the window, never past the cutoff. */
 static int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t cutoff)
-{const uint64_t w=os_application_window_us;uint64_t limit=until>UINT64_MAX-w?UINT64_MAX:until+w;
+{++certificates;const uint64_t w=os_application_window_us;uint64_t limit=until>UINT64_MAX-w?UINT64_MAX:until+w;
  return board_service_blocked_until(service,limit<cutoff?limit:cutoff);}
 static int board_live(void *unused){assert(!unused);return 1;}
 static void ss_progress(void){++progresses;}
@@ -101,12 +101,29 @@ static void past_owner(void *unused)
     const uint64_t now=host_time_us();
     const uint64_t ends[]={now,now-1,now-os_application_window_us-1,1,0};
     for(unsigned i=0;i<sizeof(ends)/sizeof(*ends);++i)
-        assert(application_wait_event(ends[i],NULL,NULL,0)==SUNSTONE_DEADLINE_EXPIRED);
+        assert(application_wait_event(ends[i],NULL,NULL,0,1)==SUNSTONE_DEADLINE_EXPIRED);
     assert(host_time_us()==now&&!waiters);
+}
+/* A wait past the time it was certified for (a device owner that has not finished): the main task blocks with no certificate,
+ * so the supervisor stops renewing the watchdogs, and the owner's finish still ends it. */
+static int finished(void *unused){(void)unused;return complete;}
+static void overdue_owner(void *unused)
+{
+    (void)unused;main_task=xTaskGetCurrentTaskHandle();
+    assert(sunstone_deadline_register());
+    host_run_at(1000000,publish,NULL);
+    const unsigned before=certificates;
+    (void)os_application_wait_overdue(finished,NULL);
+    assert(complete&&certificates==before&&host_time_us()==1000000&&!waiters);
 }
 int main(int argc,char **argv)
 {
     host_timer_handler(sunstone_deadline_irq);
+    if(argc>1&&!strcmp(argv[1],"overdue")){
+        host_rtos_run(overdue_owner,NULL,4,6000000);
+        puts("PASS an overdue wait carries no certificate and still ends with the call");
+        return 0;
+    }
     if(argc>1&&!strcmp(argv[1],"past")){
         past=1;
         host_rtos_run(past_owner,NULL,4,6000000);

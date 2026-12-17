@@ -233,6 +233,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         uc.mem_write(CALL, bytes(image.sizes['os_owner_call']))
         uc.mem_write(ARGS, bytes(image.sizes['rtc_call']))
         put(CALL + oc['op'], enums[op]); put(CALL + oc['arg'], ARGS, 8); put(CALL + oc['result'], 0xffffffff)
+        put(CALL + oc['owner'], owner, 8)   # which owner finishes the call (os_owner_finish)
         put(ARGS + args['a'], a); put(ARGS + args['b'], b); put(ARGS + args['waiter'], WAITER, 8)
         put(owner + image.layouts['os_owner']['head'], CALL, 8); put(owner + image.layouts['os_owner']['tail'], CALL, 8)
         owner_slice(op)

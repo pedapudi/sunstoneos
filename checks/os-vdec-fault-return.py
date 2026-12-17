@@ -230,7 +230,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         """Queue an application call for the owner, as os_owner_call does, and return its address."""
         c, a = L['os_owner_call'], L['vd_call']
         for field, value, n in (('op', enums[op], 4), ('arg', VCALL, 8), ('result', 0xffffffff, 4), ('done', 0, 4),
-                                ('waiter', 0, 8), ('next', 0, 8)):
+                                ('waiter', 0, 8), ('owner', owner, 8), ('next', 0, 8)):
             put(CALL + c[field], value, n)
         put(VCALL + a['job'], job or 0, 8); put(VCALL + a['deadline'], deadline, 8); put(VCALL + a['out'], 0, 8)
         put(owner + L['os_owner']['head'], CALL, 8); put(owner + L['os_owner']['tail'], CALL, 8)
