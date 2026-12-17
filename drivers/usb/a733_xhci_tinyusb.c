@@ -1017,7 +1017,7 @@ void tuh_msc_mount_cb(uint8_t address)
     unsigned readable=0;
     for(unsigned i=0;i<host->msc_luns;++i)
         readable|=tuh_msc_get_block_count(address,(uint8_t)i)&&tuh_msc_get_block_size(address,(uint8_t)i)==512;
-    if(!readable){lost();return;}
+    if(!readable)return; /* A card reader with no card, or blocks of another size: not mounted, and the other devices go on. */
     host->address=address;host->msc_mounted=1;host->read_failed=host->read_pending=host->read_complete=0;mounted_update();
 }
 /* TinyUSB closes a class only while removing its device; the device close

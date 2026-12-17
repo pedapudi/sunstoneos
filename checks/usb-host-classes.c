@@ -33,6 +33,9 @@ static void generic_input(void *context,const struct sunstone_hid_event *e)
 static uint32_t reg[0x8000/4];
 static const char *mode;
 static int has(const char *word){return strstr(mode,word)!=NULL;}
+/* The fault of storage the host cannot use, until working storage replaces it. */
+static unsigned replaced;
+static int unfit(const char *fault){return !replaced&&has("unfit-")&&has(fault);}
 
 /* ---- Shared platform composition, as in the USB2 host check ---- */
 static int gpu_read(void *v,uintptr_t a,uint32_t *out){*out=*pmic_model_word(v,a);return 1;}
@@ -307,7 +310,7 @@ static int request(struct dev *d)
     }else if(d->kind==HUB&&s[0]==0xa0&&s[1]==0){d->data_len=4;memset(d->data,0,4);}
     else if(d->kind==HUB&&s[0]==0xa3&&s[1]==0){
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
-    }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=has("invalid-lun")?16:has("many-luns")?15:0;}
+    }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=unfit("invalid-lun")?16:has("many-luns")?15:0;}
     else if(s[0]&0x80)return 0;
     return 1;
 }
@@ -370,12 +373,12 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             if(d->msc_phase==1){
                 unsigned op=d->cbw[15];memset(buffer,0,length);
                 if(op==0x25){const uint8_t capacity[]={0,0,0,(uint8_t)(127+d->cbw[13]),0,0,2,0};memcpy(buffer,capacity,8);}
-                else if(op==3){assert(has("many-luns")&&d->cbw[13]==1&&length==18);buffer[0]=0x70;buffer[2]=2;buffer[12]=0x3a;}
+                else if(op==3){assert((unfit("no-medium")||(has("many-luns")&&d->cbw[13]==1))&&length==18);buffer[0]=0x70;buffer[2]=2;buffer[12]=0x3a;}
                 else if(op==0x28)for(unsigned k=0;k<512;++k)buffer[k]=(uint8_t)(k*17+3+d->cbw[13]);
                 d->msc_phase=2;complete(slot,dci,e,t,1,0);
             }else{
                 assert(length==13);memset(buffer,0,13);put32(buffer,0x53425355);put32(buffer+4,get32(d->cbw+4));
-                if(has("many-luns")&&!d->cbw[15]&&d->cbw[13]==1)buffer[12]=1;
+                if(!d->cbw[15]&&(unfit("no-medium")||(has("many-luns")&&d->cbw[13]==1)))buffer[12]=1;
                 d->msc_phase=0;complete(slot,dci,e,t,1,0);
             }
         }else if(e->type==7){
@@ -549,6 +552,25 @@ int main(int argc,char **argv)
         puts("PASS a device the host cannot use leaves the keyboard beside it working, and its port too");
         return 0;
     }
+    if(has("unfit-")){
+        /* Storage with more units than BOT 1.0 section 3.2 allows, or a card reader with no card: the host does not mount it.
+         * The keyboard beside it works, and so does storage that replaces it on the port. */
+        root=make(HUB,3,NULL,0);root->self_reported=1;
+        struct dev *storage=make(MSC,3,root,1),*keyboard=make(HID,2,root,3);
+        finish_devices();start_core();attach_root();
+        keyboard->hid_reports=3;
+        for(unsigned i=0;i<200000&&!generic_inputs&&!n.failed;++i)poll();
+        if(n.failed||!generic_inputs||n.msc_mounted||(has("invalid-lun")&&storage->cbw[0]))
+            FAIL("failed %u line %u inputs %u storage %u cbw %u",n.failed,n.lost_line,generic_inputs,n.msc_mounted,storage->cbw[0]);
+        unplug_child(root,1);
+        for(unsigned i=0;i<20000&&!n.failed;++i)poll();
+        replaced=1;replug_child(root,1);
+        for(unsigned i=0;i<60000&&!n.msc_mounted&&!n.failed;++i)poll();
+        if(n.failed||!n.msc_mounted)FAIL("the replacement did not mount: failed %u line %u",n.failed,n.lost_line);
+        read_sector();
+        puts("PASS storage the host cannot use leaves the keyboard beside it working, and its port too");
+        return 0;
+    }
     if(has("wide-hub")){
         root=make(HUB,3,NULL,0);root->self_reported=1;root->ports=16;
         struct dev *leaf=make(HID,2,root,16);
@@ -576,16 +598,6 @@ int main(int argc,char **argv)
             puts("PASS a hub below the admitted tiers is given up before its child receives a slot; the host keeps running");return 0;
         }
         struct dev *leaf=tier->child[3];
-        if(has("invalid-lun")){
-            /* The host no longer stops for it (a device it cannot use ends only its own enumeration), and the protection stays:
-             * no SCSI command reaches the device and nothing mounts. The MSC class returns without completing its
-             * configuration when GET MAX LUN is declined (superspeed.py, the BOT 1.0 section 3.2 check), so TinyUSB does not
-             * close the device: it stays half-enumerated until it is unplugged. */
-            for(unsigned i=0;i<60000&&!n.failed;++i)poll();
-            if(n.failed||leaf->cbw[0]||n.msc_mounted||n.mounted||leaf->configured!=1)FAIL("failed %u cbw %u msc %u mounted %u configured %u",n.failed,leaf->cbw[0],n.msc_mounted,n.mounted,leaf->configured);
-            puts("PASS GET MAX LUN above the BOT limit is rejected before SCSI commands; nothing mounts and the host keeps running");
-            return 0;
-        }
         until_mounted();
         slot_fields(tier,2,0,0);slot_fields(leaf,0x32,leaf->speed<3?tier->slot:0,leaf->speed<3?3:0);
         if(has("hid-ls")){

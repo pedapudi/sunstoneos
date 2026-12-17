@@ -17,7 +17,7 @@ def prepare(source,out):
     change('common/tusb_types.h',lambda s:replace(s,'TUSB_SPEED_HIGH = 2,','TUSB_SPEED_HIGH = 2,\n  TUSB_SPEED_SUPER = 3,'))
     change('tusb.c',lambda s:replace(replace(s,'{"Full", "Low", "High"}','{"Full", "Low", "High", "Super"}'),'if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed', 'if (speed == TUSB_SPEED_SUPER) {\n        TU_ASSERT(max_packet_size == 1024);\n      } else if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed'))
     def msc(s):
-        s=replace(s,'#include "tusb_option.h"','#include "tusb_option.h"\n#include "usb-host-memory.h"')
+        s=replace(s,'#include "tusb_option.h"','#include "tusb_option.h"\n#include "usb-host-memory.h"\nextern void sunstone_usbh_config_continue(uint8_t,uint8_t);')
         s=replace(s,'} capacity[CFG_TUH_MSC_MAXLUN];','} *capacity;')
         s=replace(s,'  return p_msc->capacity[lun].block_',
                     '  TU_VERIFY(p_msc->capacity && lun < p_msc->max_lun, 0);\n  return p_msc->capacity[lun].block_')
@@ -26,11 +26,16 @@ def prepare(source,out):
                     '  const uint32_t block_size = p_msc->capacity[lun].block_size;\n  TU_VERIFY(block_size);')
         s=replace(s,'  tu_memclr(p_msc, sizeof(msch_interface_t));',
                     '  usb_host_free(p_msc->capacity);\n  tu_memclr(p_msc, sizeof(msch_interface_t));')
-        s=replace(s,'  // MAXLUN\'s response is minus 1 by specs, STALL means 1',"""  // BOT 1.0 section 3.2: the reply names the last LUN. A STALL means LUN 0.
-  TU_VERIFY(xfer->result==XFER_RESULT_STALLED ||
-      (xfer->result==XFER_RESULT_SUCCESS && xfer->actual_len==1 && usbh_get_enum_buf()[0]<=15),);""")
+        s=replace(s,'  // MAXLUN\'s response is minus 1 by specs, STALL means 1',"""  // BOT 1.0 section 3.2: the reply names the last LUN, at most 15. A STALL means LUN 0.
+  // Storage without a usable reply stays unmounted, and the enumeration goes on to the other interfaces and devices.
+  if(!(xfer->result==XFER_RESULT_STALLED ||
+      (xfer->result==XFER_RESULT_SUCCESS && xfer->actual_len==1 && usbh_get_enum_buf()[0]<=15))){
+    sunstone_usbh_config_continue(daddr,p_msc->itf_num);
+    return;
+  }""")
         s=replace(s,'  // TODO multiple LUN support',
-                    '  p_msc->capacity=usb_host_zalloc(p_msc->max_lun*sizeof(*p_msc->capacity));\n  TU_VERIFY(p_msc->capacity,);')
+                    '  p_msc->capacity=usb_host_zalloc(p_msc->max_lun*sizeof(*p_msc->capacity));\n'
+                    '  if(!p_msc->capacity){\n    sunstone_usbh_config_continue(daddr,p_msc->itf_num);\n    return;\n  }')
         s=replace(s,'static bool config_test_unit_ready_complete(uint8_t dev_addr, tuh_msc_complete_data_t const* cb_data) {',
                     """static bool config_next_lun(uint8_t dev_addr, uint8_t lun) {
   msch_interface_t* p_msc = get_itf(dev_addr);
