@@ -3,9 +3,11 @@
 /* RTC class: absolute time and one non-waking alarm. Every image starts the RTC owner, and every application may call it.
  * The RTC runs from the internal RC oscillator the board starts with; the OS never changes the clock source, and the
  * RC rate is not asserted: ss_rtc_alarm reports the system-counter ticks across the alarm interval, from which the
- * caller derives the measured RTC second. Every call returns at once: 1 done, 0 not yet (repeat the identical call
- * after ss_rtc_wait), -1 refused or failed. One request is in flight. The alarm interrupt (INTID 228) is taken by the
- * OS owner task, which acknowledges it and wakes the application task. */
+ * caller derives the measured RTC second. Every call except ss_rtc_alarm and ss_rtc_wait runs on the RTC's owner task and
+ * returns when it has run: 1 done, -1 refused or failed; none returns 0 any more, and a caller that repeats a call while
+ * it returns 0 works unchanged. Calls of several tasks queue in the order they arrive; ss_rtc_measure holds the owner for the
+ * n RTC seconds it times. The alarm interrupt (INTID 228) is taken by the OS owner task, which acknowledges it and wakes the
+ * task that armed the alarm. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -52,6 +54,7 @@ int ss_rtc_measure(unsigned seconds, struct ss_rtc_rate *rate);
 /* Set the calendar to day (1 = 1970-01-01) and hms (hour << 16 | minute << 8 | second). */
 int ss_rtc_set(uint32_t day, uint32_t hms);
 int ss_rtc_read(struct ss_rtc_time *time, uint64_t *ticks);
+/* Arm the alarm, 1 to 10 RTC seconds ahead; it returns once armed. One alarm per open. */
 int ss_rtc_arm(unsigned seconds);
 /* 1 once the alarm has fired (or timed out) and the RTC is restored; 0 while armed. */
 int ss_rtc_alarm(struct ss_rtc_alarm *alarm);

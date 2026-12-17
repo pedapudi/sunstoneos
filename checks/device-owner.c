@@ -25,7 +25,9 @@ void os_service_absent(enum os_service s){(void)s;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return &stopping;}
 static void notify(void *task){assert(task==&owner);++wakes;}
 void os_application_wake_task(TaskHandle_t task){assert(task==&stopping);}
-int sunstone_deadline_wait_until(uint64_t until){(void)until;longjmp(asleep,1);}
+static uint64_t slept_until;
+static int wake_returns;
+int sunstone_deadline_wait_until(uint64_t until){slept_until=until;if(wake_returns)return 0;longjmp(asleep,1);}
 
 static int dispatch(unsigned op,void *arg){assert(!closes);++ran;if(op==2)stopping=1;return (int)op+*(int *)arg;}
 static int device_close(void){++closes;return close_result;}
@@ -55,6 +57,19 @@ int main(int count,char **arguments)
         return 0;
     }
     started=1;
+    if(which=='t'){
+        /* An owner with work of its own: a wake with no call returns to it with its time passed on, and not as a stop;
+         * a stop is told apart and, once the owner reports it closed, ends the stop. */
+        int stop=1;
+        wake_returns=1;
+        assert(os_owner_next_until(&owner,77,&stop)==NULL&&!stop&&slept_until==77);
+        stopping=1;
+        assert(pass()==OS_QUIESCE_PENDING);
+        assert(os_owner_next_until(&owner,77,&stop)==NULL&&stop==1);
+        os_owner_closed(&owner,1);
+        assert(pass()==OS_QUIESCE_DONE);
+        return 0;
+    }
     assert(os_owner_call(&owner,1,&ten)==11&&ran==1&&!closes);
     if(which=='f')close_result=-1;
     /* The stop arrives while call 2 runs: that call ends with its own result, then the device closes once. */

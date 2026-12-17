@@ -138,7 +138,6 @@ int os_hio_pins(struct a733_pin_handoff *);
 int os_hio_start(void);
 void os_hio_irq(void);
 /* The RTC class (include/sunstone_rtc.h, apps/os/rtc.c). */
-void os_rtc_task(void *);
 int os_rtc_pins(struct a733_pin_handoff *);
 int os_rtc_start(void);
 void os_rtc_irq(void);

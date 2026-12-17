@@ -59,15 +59,22 @@ void os_owner_finish(struct os_owner_call *c,int result)
     atomic_store_explicit(&c->done,1,memory_order_release);
     os_application_wake_task(waiter);
 }
+struct os_owner_call *os_owner_next_until(struct os_owner *o,uint64_t until,int *stop)
+{
+    *stop=0;
+    const int stopping=os_quiesce_requested(&o->quiesce);
+    if(stopping&&os_quiesce_result(&o->quiesce)==OS_QUIESCE_PENDING){*stop=1;return NULL;}
+    struct os_owner_call *c=os_owner_take(o);
+    if(c&&!stopping)return c;
+    if(c)os_owner_finish(c,-1);
+    else (void)sunstone_deadline_wait_until(until);
+    return NULL;
+}
 struct os_owner_call *os_owner_next(struct os_owner *o)
 {
-    for(;;){
-        const int stopping=os_quiesce_requested(&o->quiesce);
-        if(stopping&&os_quiesce_result(&o->quiesce)==OS_QUIESCE_PENDING)return NULL;
-        struct os_owner_call *c=os_owner_take(o);
-        if(c&&!stopping)return c;
-        if(c){os_owner_finish(c,-1);continue;}
-        (void)sunstone_deadline_wait_until(OS_NO_DEADLINE_US);
+    for(int stop;;){
+        struct os_owner_call *c=os_owner_next_until(o,OS_NO_DEADLINE_US,&stop);
+        if(c||stop)return c;
     }
 }
 void os_owner_closed(struct os_owner *o,int result)

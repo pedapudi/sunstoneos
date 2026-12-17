@@ -40,6 +40,11 @@ int os_owner_register(struct os_owner *, enum os_quiesce_owner, enum os_service)
  * that the caller's os_owner_call returns. */
 struct os_owner_call *os_owner_next(struct os_owner *);
 struct os_owner_call *os_owner_take(struct os_owner *);
+/* Owner task, for an owner whose device has work of its own that ends at a time or on an interrupt (an alarm, a transfer
+ * deadline): as os_owner_next, but a wake with no call to run returns NULL with *stop 0 once the time `until` has passed
+ * or a notification has come (os_owner_notify_from_isr), so that the owner can do that work and ask again. *stop 1: close the
+ * device, as os_owner_next's NULL. */
+struct os_owner_call *os_owner_next_until(struct os_owner *, uint64_t until, int *stop);
 unsigned os_owner_call_op(const struct os_owner_call *);
 void *os_owner_call_arg(const struct os_owner_call *);
 void os_owner_finish(struct os_owner_call *, int result);

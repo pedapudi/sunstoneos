@@ -3,7 +3,7 @@
 
 A call that is running ends with its own result, the device then closes once, and later calls return -1. A service that
 no application has opened ends without touching its device. A close that fails is the owner's fault in the stop. A supply
-reading that the PMIC answers late leaves no request behind."""
+reading that the PMIC answers late leaves no request behind. An owner with work of its own (os_owner_next_until) is woken at its time without a call, and told apart from a stop."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -32,7 +32,7 @@ def main():
     subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-O1', f'-I{args.output.resolve()}',
                     '-Iinclude', 'checks/device-owner-rail.c', '-o', str(rail)], cwd=ROOT, check=True)
     subprocess.run([str(rail)], check=True)
-    for case in ('open', 'unused', 'fault'):
+    for case in ('open', 'unused', 'fault', 'timed'):
         subprocess.run([str(exe), case], check=True)
     print('PASS device-owner: a stop closes an open device once, after the call that is running; a late supply reading is returned')
 

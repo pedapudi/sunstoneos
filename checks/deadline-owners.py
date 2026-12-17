@@ -531,10 +531,10 @@ def mutant_image(build, elf, output, tag, chosen, mutate):
 def second_rtc_task(text):
     """apps/os/rtc.c with a second registering task created in its start entry."""
     start = 'int os_rtc_start(void)\n{'
-    creation = 'owner=os_guarded_task_create_affinity(os_rtc_task,"os-rtc",'
+    creation = 'owner.task=os_guarded_task_create_affinity(rtc_task,"os-rtc",'
     assert text.count(start) == text.count(creation) == 1, 'apps/os/rtc.c no longer creates its owner as expected'
     text = text.replace(start, 'static StaticTask_t second_tcb;\n' + start, 1)
-    return text.replace(creation, '(void)os_guarded_task_create_affinity(os_rtc_task,"os-rtc-2",2048,NULL,4,'
+    return text.replace(creation, '(void)os_guarded_task_create_affinity(rtc_task,"os-rtc-2",2048,NULL,4,'
                         '&second_tcb,1);\n    ' + creation, 1)
 
 
