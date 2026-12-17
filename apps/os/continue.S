@@ -631,7 +631,7 @@ a733_cached_el1_vectors:
     ldp x0, x1, [sp, #32]
     mov x3, #0x07090000
     ldr w4, [x3, #0x110]
-    cbnz w4, .Lfail_second
+    cbnz w4, 1f
     str w0, [x3, #0x114]
     str w2, [x3, #0x118]
     str w1, [x3, #0x11c]
@@ -649,32 +649,6 @@ a733_cached_el1_vectors:
     ldp x2, x3, [sp], #16
     ldp x0, x1, [sp], #16
     eret
-.Lfail_second:
-    // A device failure after an application failure (the halt of an application whose NPU, GPU or other device then fails):
-    // this later record, the device's, replaces the words and FAULT's level becomes 0xc (SUNSTONE_CRUMB_FAIL_LEVEL_SECOND). FAULT's
-    // bits 15:0 then keep the application's site (group 4 << 12 | detail), so the reset preserves both failures. Anything else keeps
-    // the first record. x3 = RTC base, w4 = FAULT, x0 = site, x1 = value, x2 = caller.
-    ubfx w5, w4, #16, #4
-    cmp w5, #0xb
-    b.ne 1b
-    ldr w5, [x3, #0x114]
-    ubfx w5, w5, #12, #4
-    cmp w5, #4                // the first record is an application failure (SUNSTONE_CRUMB_FAIL_APPLICATION)
-    b.ne 1b
-    ubfx w5, w0, #12, #4
-    cmp w5, #4
-    b.eq 1b                   // and this one is not
-    ldr w5, [x3, #0x114]      // the application's site
-    and w4, w4, #0xfff00000   // magic and the application's core
-    orr w4, w4, #0xc0000
-    bfxil w4, w5, #0, #16
-    str w0, [x3, #0x114]
-    str w2, [x3, #0x118]
-    str w1, [x3, #0x11c]
-    dsb sy
-    str w4, [x3, #0x110]
-    dsb sy
-    b 1b
 .Lresult_record:
     // sunstone_crumb_result(word, bytes) (include/sunstone_crumb.h): a finished application's result beside the stop
     // reason, only while FAULT is clear (a fault keeps its record): ESR the payload bytes, FAR its first word, then ELR

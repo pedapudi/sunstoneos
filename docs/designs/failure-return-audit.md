@@ -138,19 +138,19 @@ Each descriptor keeps its first site, value and caller in RAM, with release and
 acquire publication. The supervisor reports these records even when an earlier
 owner remains PENDING. It also flushes available records at the global timeout.
 
-The RTC retains one secondary record after an application first record, at level
-`0xc`. Its group is `QUIESCE` (`0xc`); the separate USB0 guard group is `0xb`.
-Bits 23:16 identify the registered owner. Bits 27:24 identify the original
-failure group, and bits 11:0 retain its detail or
-source line. The value and caller retain their original meanings. The descriptor
-keeps the full original site, including auxiliary bits. The
-[decoder](../../tools/a733-crumbs.py) prints the owner, source group and code.
+The RTC words keep the first failure and nothing replaces it. A failed
+application closes the board, and the supervisor and every owner that sees the
+closed board then fail too; those later notes are consequences. A device fault
+outside a stop is noted when it happens, so a device that fails first has the
+record before the application fails because of it.
 
-Additional owner records remain separate in RAM; the limited RTC slot keeps the
-first reported secondary fault. A watchdog reset invalidates those RAM records.
-The original application failure remains in the application result record when
-the image returns normally. Non-application first records retain the existing
-RTC replacement policy.
+A fault that a stop holds is noted in group `QUIESCE` (`0xc`); the separate USB0
+guard group is `0xb`. Bits 23:16 identify the registered owner. Bits 27:24
+identify the original failure group, and bits 11:0 retain its detail or source
+line. The value and caller retain their original meanings. The descriptor keeps
+the full original site, including auxiliary bits. The
+[decoder](../../tools/a733-crumbs.py) prints the owner, source group and code.
+A watchdog reset invalidates the descriptors, which are in RAM.
 
 ## Checks cover every registration
 

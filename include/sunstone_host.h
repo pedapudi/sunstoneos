@@ -72,8 +72,8 @@ struct ss_result {
 SS_STATIC_ASSERT(sizeof(struct ss_result) == 56 && offsetof(struct ss_result, status) == 40 &&
     offsetof(struct ss_result, payload_bytes) == 48, "ss_result layout");
 
-/* The payload of a result whose status is SS_RESULT_FAILED. The OS writes it
- * once, for the first failure, before a failure return to the boot ROM. Site,
+/* The payload of a result whose status is SS_RESULT_FAILED, which images
+ * wrote before a failure return to the boot ROM, until 2026-12-13. Now a failure is in the RTC words only. Site,
  * value and caller are the words of the first-failure breadcrumb
  * (sunstone_crumb.h), so the RTC record and this record describe one event.
  * Context is 1 for a failure after the scheduler started, 2 for a failure

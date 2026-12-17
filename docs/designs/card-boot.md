@@ -1063,13 +1063,15 @@ to reach the vector is kept, so which one wins depends on the phase of their
 20 ms and 25 ms periods. The script and logs are in
 `~/.cache/sunstoneos/build/card-boot-4-1208/qemu-input-stage3/`.
 
-**The application's word now survives the reset.** At level `0xc`, FAULT
+**The application's word survives the reset.** In images from 2026-12-08 to
+2026-12-16, at level `0xc`, FAULT
 keeps the application's core in bits 22:20 and its site's low half
 (group 4 << 12 | detail) in bits 15:0, in place of SPSR.M and the low byte
-(`include/sunstone_crumb.h`). For the stage 3 failure it would have read
+(`tools/a733-crumbs.py`). For the stage 3 failure it would have read
 `0xfa1c4753`, and `tools/a733-crumbs.py` decodes it as "application failure
-0x753 on core 1, then a device failure". `checks/crumb-second-record.py` runs
-the block on the stage 3 words.
+0x753 on core 1, then a device failure". Later images keep
+the application's record unchanged, because what fails after it is its
+consequence. `checks/crumb-fail-record.py` runs the block on both cases.
 
 **The rerun.** The plan adds the input as an asset
 (`--asset input-0.bin@0x44000000`) and uses an image with the new FAULT word

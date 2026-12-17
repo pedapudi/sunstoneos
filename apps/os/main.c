@@ -20,7 +20,6 @@ extern void os_usb_failure_checkpoint(unsigned);
 #include "host_irq.h"
 #include "sunstone_crumb.h"
 #include "sunstone_log.h"
-#include "fail_record.h"
 #include "sunstone_task_stack.h"
 #include "cached.h"
 #include "a733_memory_uncached.h"
@@ -108,18 +107,19 @@ static void fail_close(void)
 {atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
  atomic_store_explicit(&board.fatal,1,memory_order_release);}
 #ifdef SUNSTONE_CRUMBS
-static atomic_uint fail_recorded,fail_second_recorded;
+static atomic_uint fail_recorded;
 #endif
 uint32_t board_live_refusal(void)
 {
     const uint64_t now=a733_smp_counter()/24;
     return (atomic_load_explicit(&board.fatal,memory_order_acquire)?1u<<28:0)|(uint32_t)((now/1000)&0x0fffffff);
 }
-/* EL0 or EL1. The first caller records its site in the breadcrumb words. */
+/* EL0 or EL1. The first caller on any core records its site in the breadcrumb words; what fails after it is most often its
+ * consequence (an application's failure ends the boot, and the owners that see the closed board fail too). */
 __attribute__((noinline)) void board_fail_note(uint32_t site,uint32_t value,const void *caller)
 {
 #ifdef SUNSTONE_CRUMBS
-    if(board_fail_record_wanted(&fail_recorded,&fail_second_recorded,site))sunstone_crumb_fail(site,value,caller);
+    if(!atomic_exchange_explicit(&fail_recorded,1,memory_order_acq_rel))sunstone_crumb_fail(site,value,caller);
 #else
     (void)site;(void)value;(void)caller;
 #endif

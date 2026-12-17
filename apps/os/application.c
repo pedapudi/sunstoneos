@@ -173,16 +173,6 @@ int os_result_memory(void)
     published=r;published_capacity=declared;
     return 1;
 }
-void os_application_failed(const struct ss_failure *failure,uint64_t epoch)
-{
-    struct ss_result *r=(void *)ss_result_record;
-    r->magic=SS_RESULT_MAGIC;r->version=SS_RESULT_VERSION;r->bytes=OS_RESULT_FIXED_BYTES;
-    r->epoch=epoch;r->reserved=0;
-    memcpy(r+1,failure,sizeof(*failure));r->payload_bytes=sizeof(*failure);
-    atomic_thread_fence(memory_order_release);
-    r->status=SS_RESULT_FAILED;
-    atomic_store_explicit(&finished,1,memory_order_release);
-}
 /* The OS's wake-ups of an application task (docs/notifications.md): they use the runtime's index, never the
  * application's index 0, and reach the task only while it sleeps in an OS wait that registered here, so that a
  * deadline wait of the application does not end because of an OS event. A wait registers a node on the waiting task's
@@ -562,9 +552,7 @@ static void main_entry(void *unused)
             usb_inventory(observation_us);
         }
         /* No such file: the run names no observation. Any other refusal fails with detail 0x800 plus the open's error
-         * number (entry 1797254290413277266-88a51f65 placed the file, yet the launcher went on to the port report). The
-         * number is in the detail because a device failure that follows keeps only the detail of the application's
-         * record (include/sunstone_crumb.h; entry 1797254629679143724-ff306ec4 lost 0x796's value that way). */
+         * number (entry 1797254290413277266-88a51f65 placed the file, yet the launcher went on to the port report). */
         if(fd!=-ENOENT)ss_fail(0x800|((uint32_t)-fd&0xffu));
     }
     if(os_usb_failure_state()&4u)usb_port_report();

@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""The retained failure record keeps the first failure, except that a device failure after an application failure replaces it (level 0xc).
+"""The retained failure record keeps the first failure.
 
 The EL1 vector's first-failure call (SVC #0x5c0e, `.Lfail_record` of apps/os/continue.S) stores a failure's site, value and caller in the
-RTC words that a watchdog reset preserves. An application's failure is the first record of every failure return, and a device that then
-fails (the NPU, the GPU) would be invisible. The handler now lets one device failure replace an application's record, FAULT's level
-becoming 0xc (SUNSTONE_CRUMB_FAIL_LEVEL_SECOND), and the decoder (tools/a733-crumbs.py) says so. FAULT's bits 15:0 then keep the application's
-site (group 4 << 12 | detail) and bits 22:20 its core, because after a card boot the reset loses the DRAM result that holds the rest.
+RTC words that a watchdog reset preserves. What fails after an application's failure is its consequence (the supervisor's end of the boot,
+the owners that see the closed board), so no later failure replaces a record: the application's value and caller would be lost.
 
-The block is cut out of apps/os/continue.S, assembled for AArch64 and run in Unicorn with the RTC page mapped, on five
-seeded records: an application's record replaced by a device's (site, value and caller are the device's, FAULT's level is 0xc and its low
-half is the application's site), the same from an application at EL1 on core 1, an application's record kept against another application failure, a second record kept against a third failure, a device's record kept against
-another device, and a fault record kept. Three mutants must fail: the replacement removed, the replacement without the test that the first
-record is an application's, and the replacement without the application's site. The decoder must name both failures.
+The block is cut out of apps/os/continue.S, assembled for AArch64 and run in Unicorn with the RTC page mapped, on seeded records and on
+clear words. A mutant without the test of FAULT must fail. The decoder (tools/a733-crumbs.py) still reads level 0xc of older images, where
+a device's failure replaced an application's.
 """
 import argparse
 import importlib.util
@@ -57,16 +53,14 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     text = block()
-    assert text.count('cbnz w4, .Lfail_second') == 1
     cases = [
-        # (name, FAULT, ESR, new site, expected replaced)
-        ('an application failure replaced by a device failure', 0xfa0b0000, 0x80004ff0, 0x80008e5a, True),
-        ('an application failure at EL1 on core 1 replaced by a device failure', 0xfa1b0400, 0x80004753, 0x00002156, True),
-        ('a registered storage fault names its owner', 0xfa0b0000, 0x80004ff0, 0x8106c901, True),
-        ('an application failure kept against another application failure', 0xfa0b0000, 0x80004ff0, 0x80004100, False),
-        ('a second record kept against a third failure', 0xfa0c0000, 0x80008e5a, 0x80009001, False),
-        ('a device failure kept against another device', 0xfa0b0000, 0x80008e5a, 0x80009001, False),
-        ('a fault record kept', 0xfa010400, 0x80004ff0, 0x80008e5a, False),
+        # (name, FAULT, ESR, new site)
+        ('the first failure', 0, 0, 0x80004ff0),
+        ('an application failure kept against a device failure', 0xfa0b0000, 0x80004ff0, 0x80008e5a),
+        ('an application failure at EL1 on core 1 kept against the supervisor', 0xfa1b0400, 0x80004753, 0x00001054),
+        ('an application failure kept against another application failure', 0xfa0b0000, 0x80004ff0, 0x80004100),
+        ('a device failure kept against another device', 0xfa0b0000, 0x80008e5a, 0x80009001),
+        ('a fault record kept', 0xfa010400, 0x80004ff0, 0x80008e5a),
     ]
 
     def check(text, label, expect_all=True):
@@ -75,7 +69,7 @@ def main():
         finish = int(re.search(r'^([0-9a-f]+) T finish', symbols, re.M).group(1), 16)
         done = CODE + finish
         wrong = []
-        for name, fault, esr, site, replaced in cases:
+        for name, fault, esr, site in cases:
             uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
             uc.mem_map(CODE, 0x100000); uc.mem_write(CODE, code)
             uc.mem_map(STACK, 0x10000)
@@ -89,19 +83,17 @@ def main():
             uc.reg_write(UC_ARM64_REG_X2, 0xabcd1234)
             uc.emu_start(CODE, done, count=1000)
             got = struct.unpack('<4I', bytes(uc.mem_read(RTC + 0x110, 16)))
-            want = ((fault & 0xfff00000 | 0xc0000 | esr & 0xffff, site, 0xabcd1234, 0x5555) if replaced
-                    else (fault, esr, 0x11111111, 0x22222222))
+            want = (fault, esr, 0x11111111, 0x22222222) if fault else (got[0], site, 0xabcd1234, 0x5555)
+            if not fault and got[0] & 0xff0f0000 != 0xfa0b0000:
+                wrong.append('%s: FAULT %#x' % (name, got[0]))
             if got != want:
                 wrong.append('%s: %s, wanted %s' % (name, [hex(x) for x in got], [hex(x) for x in want]))
         return wrong
     problem = check(text, 'real')
     assert not problem, problem
-    for name, old, new in (('the replacement removed', 'cbnz w4, .Lfail_second', 'cbnz w4, 1f'),
-                           ('the replacement without the test that the first record is an application\'s', 'b.ne 1b\n    ubfx w5, w0, #12, #4',
-                            'nop\n    ubfx w5, w0, #12, #4'),
-                           ('the replacement without the application\'s site', 'bfxil w4, w5, #0, #16', 'nop')):
-        assert text.count(old) == 1, name
-        assert check(text.replace(old, new), 'mutant-' + str(abs(hash(name)) % 1000)), 'the check did not notice ' + name
+    old = 'cbnz w4, 1f'
+    assert text.count(old) == 1
+    assert check(text.replace(old, 'nop'), 'mutant'), 'the check did not notice a replaced record'
     # The result word (SVC #0x5c0f, .Lresult_record): a finished application's payload bytes, first word and marker,
     # stored only while FAULT is clear.
     def result(text, label):
@@ -159,7 +151,7 @@ def main():
         record = decoded['board_failure']
         assert record['session'] == 0xfedcba98 and record['storage_phase'] == name, record
         assert 'SESSION 0xfedcba98, phase ' + name in decoded['summary'], decoded['summary']
-    # The stage 3 card boot's words (run 78184094) with the application's site the handler now keeps: hello-compute's input check
+    # The stage 3 card boot's words (run 78184094) as images before 2026-12-16 kept the application's site: hello-compute's input check
     # (ss_fail(0x753), apps/os/application.c) on core 1, then the thermal owner's liveness failure.
     words = dict.fromkeys(crumbs.WORDS, 0)
     words.update(tag=0x5c0dfa45, last=0x01115fff, fault=0xfa1c4753, esr=0x2156, elr=0x410a80d0, far=0x20000101)
@@ -207,8 +199,9 @@ def main():
     assert rec['ce_stage_name'] == 'WAIT' and rec['ce_operation_name'] == 'TRNG' and rec['pool_requested'] and rec['deadline_expired'], rec
     assert rec['pool_blocks'] == 7 and rec['ce_finished'] and not rec['clocks_failed'] and rec['status_ns'] == '0x10' and rec['error_ns'] == '0x2', rec
     assert 'CE engine retained: stage WAIT, op TRNG' in decoded['summary'], decoded['summary']
-    print('PASS second record: a device failure replaces an application failure in the retained words (level 0xc) and nothing else replaces a record; '
-          '7 seeded records, 20 owner decodes, the stage 3 words, radio/CE retention decodes, 3 mutants fail; result word: 2 cases, 1 mutant fails, decoded')
+    print('PASS failure record: the first failure is stored and nothing replaces it; 6 seeded records, 1 mutant fails; owner, stage 3 and '
+          'radio/CE decodes; result word: 2 cases, 1 mutant fails, decoded')
+
 
 
 if __name__ == '__main__':

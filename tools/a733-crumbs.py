@@ -21,7 +21,9 @@ KEY = 0x16aa0000
 RETURN_ROM = 0x0503  # SUNSTONE_CRUMB_RETURN_ROM: value is the WDT0 mode after the disarm
 EL3_STOP = 0x0111    # SUNSTONE_CRUMB_EL3_STOP: value is min(status, 15) << 12 | detail & 0xfff
 FAIL_LEVEL = 0xb     # SUNSTONE_CRUMB_FAIL_LEVEL: the first board failure, from EL0 or EL1
-FAIL_LEVEL_SECOND = 0xc  # SUNSTONE_CRUMB_FAIL_LEVEL_SECOND: a device failure that followed an application failure
+# Images before 2026-12-16 only: a later device failure replaced an application's record. ESR, ELR and FAR are then the
+# device's; FAULT keeps the application's core in bits 22:20 and its site (group 4 << 12 | detail) in bits 15:0.
+FAIL_LEVEL_SECOND = 0xc
 CUTOFF = 0x73c       # older images' cpu-return fail_cutoff(): no return request before the supervisor's cutoff
 NPU_RETIREMENT_FAILED = 0x75f  # application ss_finish: the NPU retirement wait gave up before the cutoff
 # enum os_npu_stop_issuer of apps/os/npu.h: who set the NPU's terminal STOP (SUNSTONE_CRUMB_NPU_STOP_CUTOFF).
@@ -249,7 +251,7 @@ def board_failure(words, defines, elf):
     """Decode a level 0xb record: the first board_fail and its site."""
     fault, site, caller, value = words['fault'], words['esr'], words['elr'], words['far']
     groups = {v: k[len('FAIL_'):].lower() for k, v in defines.items()
-              if k.startswith('FAIL_') and k not in ('FAIL_SVC', 'FAIL_LEVEL', 'FAIL_LEVEL_SECOND', 'FAIL_RETURN')}
+              if k.startswith('FAIL_') and k not in ('FAIL_SVC', 'FAIL_LEVEL', 'FAIL_RETURN')}
     group = (site >> 12) & 15
     slot = (fault >> 8) & 255
     record = {'core': (fault >> 20) & 15, 'level': FAIL_LEVEL, 'group': groups.get(group, f'unknown {group}'),
@@ -598,7 +600,7 @@ def decode(words, epoch, elf=None):
     if fault >> 24 == defines['FAULT_MAGIC'] and (fault >> 16) & 15 in (FAIL_LEVEL, FAIL_LEVEL_SECOND):
         result['board_failure'] = board_failure(words, defines, elf)
         if (fault >> 16) & 15 == FAIL_LEVEL_SECOND:
-            # FAULT bits 15:0 hold the application's site, not SPSR.M (include/sunstone_crumb.h): the device's level is not recorded.
+            # FAULT bits 15:0 hold the application's site, not SPSR.M (FAIL_LEVEL_SECOND): the device's level is not recorded.
             result['board_failure']['after_application_failure'] = True
             result['board_failure']['exception_level'] = 'not recorded'
             result['board_failure']['application_detail'] = fault & 0xfff

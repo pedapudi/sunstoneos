@@ -81,7 +81,7 @@ def header_cases():
     passed('decode-stage-fault-and-foreign-session')
     assert defines['FAIL_SVC'] == 0x5c0e and defines['FAIL_LEVEL'] == crumbs.FAIL_LEVEL
     assert defines['FAIL_RETURN'] == 1 << 31
-    groups = {k: v for k, v in defines.items() if k.startswith('FAIL_') and k not in ('FAIL_SVC', 'FAIL_LEVEL', 'FAIL_LEVEL_SECOND', 'FAIL_RETURN')}
+    groups = {k: v for k, v in defines.items() if k.startswith('FAIL_') and k not in ('FAIL_SVC', 'FAIL_LEVEL', 'FAIL_RETURN')}
     assert len(set(groups.values())) == len(groups) and all(0 < v < 16 for v in groups.values())
     words = dict.fromkeys(crumbs.WORDS, 0)
     words.update(tag=0x5c0d0000 | EPOCH & 0xffff, last=crumbs.EL3_STOP << 16 | 15 << 12 | 0x736,
@@ -225,7 +225,7 @@ def board_failure_cases(image_path, prior, model, rtc):
     assert m.stop == 'return' and [rtc(m, o) for o in (0x110, 0x114, 0x118, 0x11c)] == first, 'first writer wins'
     # Even with the RAM claim lost, the vector keeps an earlier record.
     claim = symbols['fail_recorded']
-    assert m.u32(claim) == site
+    assert m.u32(claim) == 1
     m.put32(claim, 0)
     m.call(5, 'board_fail_at', (0x5123, 7, 0x41001234))
     assert [rtc(m, o) for o in (0x110, 0x114, 0x118, 0x11c)] == first, 'the vector keeps a set FAULT'

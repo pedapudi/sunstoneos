@@ -96,9 +96,6 @@ int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
 /* The low 32 bits of the return address of the application's latest ss_progress call (0 before the first): where its
  * waiting loop is. The cutoff failure of the return supervisor records it. */
 uint32_t os_application_progress_site(void);
-/* Publish the failure record as the result (status SS_RESULT_FAILED)
- * and mark the application finished. The caller holds the failure return. */
-void os_application_failed(const struct ss_failure *,uint64_t epoch);
 void os_application_usb_ready(void);
 /* Logs the application main milestone once main has been entered (include/sunstone_log.h). */
 void os_application_log_main(void);
