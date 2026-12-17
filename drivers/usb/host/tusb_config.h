@@ -24,13 +24,8 @@
 #define CFG_TUH_HID_EPIN_BUFSIZE 64
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 #define CFG_TUH_HID_SET_PROTOCOL_ON_ENUM 0
-/* The OS's host owns every control producer. Its requests carry completions so the owner never pumps another event
- * while dispatching one; only the standalone host fixture (usb-generic-host without --os-host) keeps sync calls. */
-#ifdef SUNSTONE_USB_OS_HOST
-#define SUNSTONE_USB_HOST_ASYNC_ONLY 1
-#else
-#define SUNSTONE_USB_HOST_ASYNC_ONLY 0
-#endif
+/* Every control request carries a completion (stack-control.patch), so the host task never pumps another event while
+ * it dispatches one. */
 #include "sunstone_stack_callbacks.h"
 #define USBH_STACK_BIND(slot, callback) SS_STACK_BIND(tinyusb_host.slot, callback)
 #define USBH_STACK_CALL(slot, callback) SS_STACK_CALL(tinyusb_host.slot, callback)

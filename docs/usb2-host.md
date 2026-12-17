@@ -124,12 +124,10 @@ mutex ([PMIC runtime](pmic-runtime.md)). A PMIC BUSY that lasts 2 ms therefore
 means a stalled holder. The USB2 platform holds REGISTER_LOCK for its register
 phases and observes the providers before the first register access of each
 phase. If that first observation stays BUSY for 2 ms, the platform releases
-REGISTER_LOCK and returns PENDING; a later poll repeats the phase, and the
-startup deadline bounds the repetitions. A BUSY that lasts 2 ms after a
-register access faults the host. Like any platform fault after the lock is
-taken, that fault retains REGISTER_LOCK. The host check covers both platform
-cases and a BUSY that never clears inside an xHCI access; each ends after about
-2 ms.
+REGISTER_LOCK and returns PENDING, and a later poll repeats the phase. The
+platform does not observe the providers again within a phase. The host check
+covers this case and a BUSY that never clears inside an xHCI access; each ends
+after about 2 ms.
 A Type-C provider that fails ends the host. An attachment that ends does not:
 the controller keeps running, and the root port reports the disconnect.
 
@@ -860,11 +858,9 @@ is disabled. TinyUSB ignores root attach and remove events for 150 ms after a
 root attachment while it debounces the connection. A device that leaves in
 that window ends its own enumeration when TinyUSB finds the port disconnected.
 
-A device must mount by the startup deadline. After a removal, the adapter waits
-for a new attachment until the OS stops (the OS run has no time bound). The next root attachment
-or hub port connection must then mount within the startup budget, measured
-from that attachment. The budget is the startup deadline minus the time at
-which the TinyUSB stack started.
+Neither the first attachment nor a later one has a time limit: the host waits for
+a device until the OS stops. Each control request of an enumeration ends after
+5 s at the latest (`CFG_TUH_CONTROL_TIMEOUT_MS`).
 
 The host takes any device. It gives up a device it cannot use and goes on with the others. This covers a device that
 does not accept its address or refuses a request, one whose descriptors are
@@ -874,10 +870,13 @@ more (a refused request is not tried again), and then leaves it. The port works
 again for the next device. This also holds for a device in the root port, which
 is closed while it is still plugged in. This reaches a device up to the point where the host has admitted its
 configuration; so a hub that is refused for its tier or power budget is given up when it is refused at its device
-descriptor and ends the host when it is refused after the host has marked it a hub, and a mass-storage device
-that reports more than 16 logical units is not mounted and receives no SCSI command, but TinyUSB does not close
-it (the storage class returns without completing its configuration), so it stays half-enumerated until it is
-unplugged. A hub that fails after it is marked still ends the host.
+descriptor and ends the host when it is refused after the host has marked it a hub. A hub that fails after it is marked
+still ends the host.
+
+Storage the host cannot use stays attached and is not mounted: a device that reports more than 16 logical units, which
+receives no SCSI command, and one with no readable unit, such as a card reader with no card or a disk whose blocks are
+not 512 bytes. The other devices work. The host does not look for a card put in later; unplug the reader and plug it in
+again.
 
 Endpoint close and generic bulk clear-halt requests also end the host. The
 bounded READ10 owner has the recovery sequence described above.

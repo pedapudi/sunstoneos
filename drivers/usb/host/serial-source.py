@@ -69,11 +69,7 @@ static void sunstone_cdch_rx_done(uint8_t idx,uint32_t count,bool ok) {
     old = ('  const uint8_t itf_offset = (p_cdc->serial_drid == SERIAL_DRIVER_ACM) ? 1 : 0;\n'
            '  usbh_driver_set_config_complete(p_cdc->daddr, p_cdc->bInterfaceNumber + itf_offset);')
     assert old in s
-    s = s.replace(old, '''#if SUNSTONE_USB_HOST_ASYNC_ONLY
-  sunstone_usbh_config_continue(daddr, interface);
-#else
-  usbh_driver_set_config_complete(daddr, interface);
-#endif''')
+    s = s.replace(old, '  sunstone_usbh_config_continue(daddr, interface);')
     # The class switches on the immutable table for the enumerated bridge.
     members = ('open', 'process_set_config', 'request_complete', 'set_control_line_state',
                'set_baudrate', 'set_data_format', 'set_line_coding')

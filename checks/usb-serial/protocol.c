@@ -11,7 +11,7 @@ bool usbh_edpt_claim(uint8_t a,uint8_t e) { (void)a;(void)e; return true; }
 bool usbh_edpt_release(uint8_t a,uint8_t e) { (void)a;(void)e; return true; }
 bool usbh_edpt_xfer_with_callback(uint8_t a,uint8_t e,uint8_t *b,uint16_t l,tuh_xfer_cb_t cb,uintptr_t u) { (void)a;(void)e;(void)b;(void)l;(void)cb;(void)u; return true; }
 static uint8_t config_address, config_interface;
-void usbh_driver_set_config_complete(uint8_t a,uint8_t i) { config_address=a; config_interface=i; }
+void sunstone_usbh_config_continue(uint8_t a,uint8_t i) { config_address=a; config_interface=i; }
 bool sunstone_serial_prepare(unsigned n,uint8_t a,uint8_t i,uint8_t o) { (void)n;(void)a;(void)i;(void)o; return false; }
 static uint16_t vid,pid; static unsigned opened;
 bool tuh_vid_pid_get(uint8_t addr,uint16_t *v,uint16_t *p) { (void)addr; *v=vid; *p=pid; return true; }

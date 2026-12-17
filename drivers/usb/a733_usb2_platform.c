@@ -82,12 +82,10 @@ static int timely(struct a733_usb2_platform *p)
 {uint64_t n;if(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&n)!=1||!a733_monotonic_advance(n,&p->last_now))return 0;return n<p->deadline;}
 static int health(struct a733_usb2_platform *);
 static int attachment(struct a733_usb2_platform *);
-/* Each access needs a fresh observation. Provider or publication BUSY is
- * metadata contention: repeat the observation without MMIO for at most BUSY_US
- * of counter time and never past the deadline, which timely() enforces.
- * Returns 1 when permitted, 0 when BUSY lasted the whole budget and -1 on
- * refusal or lateness. A holder that keeps BUSY longer has stalled, so after
- * an access the platform treats it like a refusal. */
+/* Called before the first register access of a locked phase. Provider or publication BUSY is metadata contention:
+ * repeat the observation without MMIO for at most BUSY_US of counter time and never past the deadline, which timely()
+ * enforces. Returns 1 when permitted, 0 when BUSY lasted the whole budget (the phase is repeated at a later poll) and
+ * -1 on refusal or lateness. */
 static int observe(struct a733_usb2_platform *p)
 {
     if(!timely(p))return -1;
