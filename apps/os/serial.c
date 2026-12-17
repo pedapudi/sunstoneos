@@ -10,7 +10,7 @@
  * them, reading the receive FIFO into the port's ring, writing the pending transmit span into the TX FIFO, stamping the
  * event with the system counter and waking the application task, which reads the ring and collects a write's result
  * without the owner. The owner has work of its own besides its calls, the time a write may take, so it serves its queue
- * with os_owner_take and sleeps on the precise timer to the earliest deadline of a write (sunstone_deadline). The owner calls
+ * with os_owner_next_until and sleeps on the precise timer to the earliest deadline of a write (sunstone_deadline). The owner calls
  * the driver only inside a kernel critical section, the interrupt handler calls it with the port live, so the driver
  * object needs no lock. The handler and everything it reaches are C built with -mgeneral-regs-only, which every OS image's C
  * sources get from sunstone-os-settings (checks/serial-irq-regs.py reads the linked image to show that no FP or vector
@@ -250,24 +250,23 @@ static int parent_valid(struct port *p)
 }
 /* Poll a condition at short intervals on the precise timer, to a deadline. The conditions are controller bits that settle
  * within microseconds and raise no interrupt. */
-static int settle(int (*condition)(struct port *),struct port *p,uint64_t deadline)
+#define SETTLE(condition,p,deadline) os_owner_settle(SS_STACK_BIND(os_owner.ready,condition),(p),(deadline),20)
+static int configured(void *port)
 {
-    while(!condition(p)){if(os_owner_now_us()>=deadline)return 0;os_owner_sleep_us(20);}
-    return 1;
-}
-static int configured(struct port *p)
-{
+    struct port *const p=port;
     if(a733_uart_poll(&p->uart)<0||p->uart.state==A733_UART_FAULT)return 1;   /* stop waiting; the caller checks the state */
     return p->uart.state==A733_UART_READY;
 }
-static int line_idle(struct port *p)
+static int line_idle(void *port)
 {
+    struct port *const p=port;
     uint32_t lsr=0;
     if(a733_uart_line_status(&p->uart,counter_us()+CALL_US,&lsr)!=A733_UART_READY)return 1;
     return (lsr&LSR_TEMT)!=0;
 }
-static int drained(struct port *p)
+static int drained(void *port)
 {
+    struct port *const p=port;
     const int s=a733_uart_poll(&p->uart);
     return s==A733_UART_DRAINED||s==A733_UART_FAULT||s<0;
 }
@@ -293,12 +292,12 @@ static int teardown(struct port *p,enum stage stage)
         if(s==A733_UART_READY)s=a733_uart_tx_irq(u,0,counter_us()+CALL_US);
         if(s==A733_UART_READY)s=a733_uart_flush(u,counter_us()+CALL_US);
         taskEXIT_CRITICAL();
-        if(s!=A733_UART_READY||!settle(line_idle,p,wall)){fail(p,F_CLOSE_LINE,(uint32_t)s);return 0;}
+        if(s!=A733_UART_READY||!SETTLE(line_idle,p,wall)){fail(p,F_CLOSE_LINE,(uint32_t)s);return 0;}
         taskENTER_CRITICAL();
         s=a733_uart_flush(u,counter_us()+CALL_US);
         if(s==A733_UART_READY)s=a733_uart_drain(u,counter_us()+CALL_US);
         taskEXIT_CRITICAL();
-        if(s<0||s==A733_UART_FAULT||(s==A733_UART_DRAINING&&!settle(drained,p,wall))||u->state!=A733_UART_DRAINED)
+        if(s<0||s==A733_UART_FAULT||(s==A733_UART_DRAINING&&!SETTLE(drained,p,wall))||u->state!=A733_UART_DRAINED)
             {fail(p,F_CLOSE_LINE,0x100u|(uint32_t)u->state);return 0;}
     }
     if(stage>=S_RESET){
@@ -379,7 +378,7 @@ static void open_port(struct port *p,unsigned n)
     if(s<0||s==A733_UART_FAULT)ABANDON(F_BEGIN,(uint32_t)s&0xff);
     stage=S_UART;
     while(p->uart.state==A733_UART_CONFIGURING){
-        if(!settle(configured,p,wall))ABANDON(F_BEGIN,0x100u);
+        if(!SETTLE(configured,p,wall))ABANDON(F_BEGIN,0x100u);
     }
     if(p->uart.state!=A733_UART_READY)ABANDON(F_BEGIN,0x200u|(uint32_t)p->uart.state);
     if(!normal){
@@ -543,18 +542,15 @@ static uint64_t expire_writes(void)
     }
     return next;
 }
-/* The owner serves its queue itself, with os_owner_take rather than OS_OWNER_SERVE, because it has work of its own between
- * calls: a write that outlives its time fails at that time, with no call to carry it. The stop is os_owner_next's. */
+/* The owner has work of its own between calls: a write that outlives its time fails at that time, with no call to carry it. */
 void os_serial_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    for(;;){
-        const int stopping=os_quiesce_requested(&owner.quiesce);
-        if(stopping&&os_quiesce_result(&owner.quiesce)==OS_QUIESCE_PENDING){os_owner_closed(&owner,close_all());continue;}
-        struct os_owner_call *c=os_owner_take(&owner);
-        if(c){os_owner_finish(c,stopping?-1:dispatch(os_owner_call_op(c),os_owner_call_arg(c)));continue;}
-        (void)sunstone_deadline_wait_until(stopping?OS_NO_DEADLINE_US:expire_writes());
+    for(int stop;;){
+        struct os_owner_call *const call=os_owner_next_until(&owner,expire_writes(),&stop);
+        if(call)os_owner_finish(call,dispatch(os_owner_call_op(call),os_owner_call_arg(call)));
+        else if(stop)os_owner_closed(&owner,close_all());
     }
 }
 

@@ -66,7 +66,9 @@ int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_servi
 {assert(o==&owner&&who==OS_QUIESCE_SERIAL&&service==OS_SERVICE_SERIAL);return 1;}
 /* The owner's calls run in line. */
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner);return dispatch(op,arg);}
-struct os_owner_call *os_owner_take(struct os_owner *o){(void)o;abort();}
+struct os_owner_call *os_owner_next_until(struct os_owner *o,uint64_t until,int *stop){(void)o;(void)until;(void)stop;abort();}
+int os_owner_settle(int (*ready)(void *),void *context,uint64_t until,uint64_t step_us)
+{while(!ready(context)){if(clock_us>=until)return 0;clock_us+=step_us;}return 1;}
 unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
 void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
 void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
