@@ -43,9 +43,7 @@ core number in TPIDR_EL1; the single-core port keeps one pair.
 | Any task, no EL check | Always masks and restores DAIF, then requires IRQs unmasked on entry, zero nesting, a running scheduler and any current task. CurrentEL is not read. | `a733_task_context_any_no_el_check()` | `platform/a733/shared_locks.c` |
 
 Instance checks (`initialized`, `self == n`, sealed configuration) stay at the
-call site, before the helper. The TWI and camera adapters replace the check
-with `a733_camera_model_current()` when `SUNSTONE_CAMERA_MODEL` is defined; that
-conditional stays at the call site too.
+call site, before the helper.
 
 ### Single ranges
 

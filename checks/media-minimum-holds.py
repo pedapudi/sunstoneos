@@ -178,44 +178,6 @@ int main(void){
  puts("PASS sensor fractional power/PWDN/reset/table/mode minima, costly callbacks and expiry");
 }
 '''
-CAPTURE = fixture('a733-camera-capture.c')+r'''
-static unsigned phase_ticks;
-static uint64_t csi_effect,epoch_floor,epoch_ticks;
-static int sample_clock(void *v,uint64_t *out){
- struct model *m=v;*out=m->now;
- if(m->capture->quiet_from&&m->capture->quiet_from!=epoch_floor){epoch_floor=m->capture->quiet_from;epoch_ticks=epoch_floor*24+phase_ticks;}
- return 1;
-}
-static void sample_cost(struct model *m){
- uint64_t t=m->now*24+phase_ticks+cost;m->now=t/24;phase_ticks=(unsigned)(t%24);
- if(m->capture->state==A733_CAPTURE_SAMPLE||m->capture->state==A733_CAPTURE_REARM_SAMPLE)csi_effect=t;
-}
-static int read_cost(void *v,uint64_t token,enum a733_csi_region region,uint16_t off,uint32_t *out,uint64_t d){sample_cost(v);return csi_read(v,token,region,off,out,d);}
-static int write_sample_cost(void *v,uint64_t token,enum a733_csi_region region,uint16_t off,uint32_t value,uint64_t d){sample_cost(v);return csi_write(v,token,region,off,value,d);}
-static int clock_hold(void *v,uint64_t *out){struct model *m=v;m->now=us();*out=us();return 1;}
-int main(void){
- for(unsigned target=0;target<2;target++)for(unsigned phase=0;phase<3;phase++)for(unsigned costly=0;costly<2;costly++){
-  model.retained=1;setup(0);phase_ticks=phase==2?23:phase;cost=costly?37:0;csi_effect=epoch_floor=epoch_ticks=0;capture.config.ops.now_us=sample_clock;
-  capture.config.csi.read=read_cost;capture.config.csi.write=write_sample_cost;
-  assert(drive()==1&&capture.state==A733_CAPTURE_READABLE);
-  assert(a733_camera_capture_rearm(&capture,model.now+10000000)==1);
-  enum a733_capture_state waiting=target?A733_CAPTURE_REARM_WAIT:A733_CAPTURE_REARM_QUIET;
-  while(capture.state!=waiting){assert(a733_camera_capture_poll(&capture)==0);model.now+=1000;}
-  /* The actual preceding receiver sample supplied quiet_from. Model its
-   * completion within that microsecond, rather than inventing a new epoch. */
-  uint64_t origin=epoch_ticks;assert(epoch_floor==capture.quiet_from&&origin>=csi_effect);
-  capture.config.ops.now_us=clock_hold;ticks=(capture.quiet_from+capture.quiet_us)*24;model.now=us();
-  unsigned calls=model.calls;
-  assert(ticks-origin<=capture.quiet_us*24);
-  for(unsigned i=0;i<3;i++)assert(a733_camera_capture_poll(&capture)==0);
-  assert(model.calls==calls&&capture.state==waiting);
-  ticks+=24;model.now=us();assert(ticks-origin>capture.quiet_us*24);
-  assert(a733_camera_capture_poll(&capture)==0&&capture.state==(target?A733_CAPTURE_REARM_RECEIVER:A733_CAPTURE_REARM_SAMPLE));
-  capture.deadline=model.now;calls=model.calls;assert(a733_camera_capture_poll(&capture)==-1&&calls==model.calls);
- }
- puts("PASS capture actual post-sample quiet epoch, fractional/costly exact-boundary refusal and expiry");
-}
-'''
 
 
 def video_reset():
@@ -292,7 +254,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--evidence',type=Path,required=True)
     p.add_argument('--dsi-reference',type=Path,required=True)
-    p.add_argument('--case',choices=['pll','dsi','hdmi','sensor','capture','video','framebuffer','all'],default='all')
+    p.add_argument('--case',choices=['pll','dsi','hdmi','sensor','video','framebuffer','all'],default='all')
     p.add_argument('--cc',default=str(harness.CLANG))
     a=p.parse_args();a.evidence.mkdir(parents=True,exist_ok=True)
     cases={
@@ -300,7 +262,6 @@ def main():
         'dsi':(DSI,['drivers/display/a733_dsi_phy.c','drivers/display/a733_dsi.c',str(a.dsi_reference)]),
         'hdmi':(HDMI,['drivers/display/a733_hdmi.c','drivers/display/sunstone_edid.c','drivers/display/a733_hdmi_phy.c','drivers/display/a733_tcon_tv.c']),
         'sensor':(SENSOR,['drivers/camera/ov5640.c']),
-        'capture':(CAPTURE,['drivers/camera/camera_sensor.c','drivers/camera/sensor_registry.c','drivers/camera/ov5640_sensor.c','drivers/camera/ov5647_sensor.c','drivers/camera/ov5640.c','drivers/camera/a733_camera_platform.c','drivers/camera/a733_csi_receiver.c','drivers/camera/a733_camera_route.c','drivers/camera/a733_camera_dma.c','drivers/iommu/a733_iommu.c','drivers/camera/a733_camera_capture.c']),
         'video':(video_reset(),[]),
         'framebuffer':(framebuffer_reset(),[]),
     }
@@ -328,7 +289,7 @@ def main():
         results[name]=run([str(binary)]);print(results[name],end='')
     inputs=[Path(__file__),Path(harness.__file__),a.dsi_reference,*dependencies]
     inputs += [ROOT/u for _,units in cases.values() for u in units if not Path(u).is_absolute()]
-    inputs += [ROOT/'checks'/name for name in ['a733-display-pll.c','a733-dsi-phy.c','a733-hdmi.c','ov5640.c','a733-camera-capture.c']]
+    inputs += [ROOT/'checks'/name for name in ['a733-display-pll.c','a733-dsi-phy.c','a733-hdmi.c','ov5640.c']]
     inputs += [ROOT/u for u in ('drivers/video/a733_video_platform.c','drivers/display/a733_display_framebuffer.c')]
     (a.evidence/'results.json').write_text(json.dumps(dict(passed=True,physical=False,scope=__doc__,results=results,inputs={str(f):hashlib.sha256(f.read_bytes()).hexdigest() for f in inputs}),indent=2)+'\n')
 

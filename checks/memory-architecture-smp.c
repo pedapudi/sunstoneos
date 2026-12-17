@@ -18,7 +18,7 @@
  *
  * FIXTURE_LEDGER is defined for the current pool. Without it the image is
  * built against an earlier pool source and runs only the per-access
- * measurements (describe, xHCI register read, camera memory check). */
+ * measurements (describe, xHCI register read). */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "platform.h"
@@ -119,9 +119,6 @@ void __wrap_vTaskExitCritical(void)
 extern void fixture_xhci_setup(struct device_memory_pool *, struct device_memory_lease,
                                struct device_memory_extent);
 extern int fixture_xhci_rd(uint32_t offset, uint32_t *value);
-extern void fixture_camera_setup(struct device_memory_pool *, struct device_memory_lease,
-                                 struct device_memory_extent);
-extern int fixture_camera_memory_owned(void);
 
 #define POOL_PAGES 256u
 static unsigned char backing[POOL_PAGES * DEVICE_MEMORY_PAGE] __attribute__((aligned(1 << 21)));
@@ -152,14 +149,11 @@ static void access_measurements(void)
     CHECK(device_memory_acquire(&pool, 9, 16 * DEVICE_MEMORY_PAGE, &l, &e));
     device_memory_lookup(&pool, l)->state = DEVICE_MEMORY_DEVICE; /* As the drivers' holders do. */
     fixture_xhci_setup(&pool, l, e);
-    fixture_camera_setup(&pool, l, e);
     if (fixture_mode == 2) {
         marker("TRACE describe\n");
         CHECK(device_memory_describe(&pool, l, &d, &s));
         marker("TRACE xhci_rd\n");
         CHECK(fixture_xhci_rd(0x20, &v));
-        marker("TRACE camera_memory\n");
-        CHECK(fixture_camera_memory_owned());
         marker("TRACE end\n");
     } else {
         MEASURE(n, CHECK(device_memory_describe(&pool, l, &d, &s)));
@@ -167,8 +161,6 @@ static void access_measurements(void)
         say("describe_instructions", n);
         MEASURE(n, CHECK(fixture_xhci_rd(0x20, &v)));
         say("xhci_rd_instructions", n);
-        MEASURE(n, CHECK(fixture_camera_memory_owned()));
-        say("camera_memory_instructions", n);
     }
     device_memory_lookup(&pool, l)->state = DEVICE_MEMORY_CPU;
     CHECK(device_memory_release(&pool, l));

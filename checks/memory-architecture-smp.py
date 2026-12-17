@@ -6,7 +6,7 @@ SMP port patches plus the privileged-task patch, so every task runs at EL1.
 Three runs of the current pool:
 
   measure   -icount shift=0: PMU instructions retired for describe, one xHCI
-            register read, the camera memory check, the critical-section pair,
+            register read, the critical-section pair,
             the hold of a worst-case acquire, a release and a retain, and a
             local-pool getter's first-call hold and later call;
             nested-masking assertions; a short cross-core run.
@@ -192,8 +192,6 @@ def main():
             r.compile(ROOT / 'checks/memory-architecture-smp.c', work / 'fixture.o', includes, [*image_flags, *extra]),
             r.compile(ROOT / 'checks/memory-architecture-smp-xhci.c', work / 'xhci.o', includes,
                       [*image_flags, '-Wno-unused-function']),
-            r.compile(ROOT / 'checks/memory-architecture-smp-camera.c', work / 'camera.o', includes,
-                      [*image_flags, '-DSUNSTONE_CAMERA_MODEL', '-Wno-unused-function']),
         ]
         elf = work / 'memory-architecture-smp.elf'
         r.run('link-' + label, [a.lld, '-nostdlib', '-static', '--gc-sections',
@@ -213,7 +211,7 @@ def main():
         sections = harness.trace_sections(trace_log, counted, COUNTED)
         # One section follows each marker; the one after the first end marker
         # holds the ledger set-up between the two groups.
-        names = ['describe', 'xhci_rd', 'camera_memory'] + ([None, 'acquire', 'release', 'retain', 'getter']
+        names = ['describe', 'xhci_rd'] + ([None, 'acquire', 'release', 'retain', 'getter']
                                                             if revision is None else [])
         assert len(sections) >= len(names) + 1, sections
         result['trace'] = {name: counts for name, counts in zip(names, sections) if name}
@@ -227,7 +225,7 @@ def main():
             assert result['contend']['contended_retain_entries'] > 0, result['contend']
             assert result['contend']['stale_describe_accepted'] > 0, result['contend']
             assert result['contend']['stale_describe_refused'] > 0, result['contend']
-            for call in ('describe', 'xhci_rd', 'camera_memory', 'getter'):
+            for call in ('describe', 'xhci_rd', 'getter'):
                 assert all(result['trace'][call][n] == 0 for n in ('svc', 'dsb', 'isb')), result['trace']
             # A prepared getter is one acquire load: no barrier of any kind.
             assert result['trace']['getter']['dmb'] == 0, result['trace']

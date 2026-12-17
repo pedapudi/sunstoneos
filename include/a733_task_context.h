@@ -14,8 +14,8 @@
  * The two predicates differ and must not be substituted for each other:
  * a733_task_context_owner_el1() requires EL1 and one designated task, while
  * a733_task_context_any_no_el_check() accepts any task and does not read
- * CurrentEL. Instance checks such as `initialized` or `self == n`, and model
- * hooks such as SUNSTONE_CAMERA_MODEL, stay at the call site. */
+ * CurrentEL. Instance checks such as `initialized` or `self == n` stay at the
+ * call site. */
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdint.h>
