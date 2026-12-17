@@ -3535,7 +3535,7 @@ static void ssKernelCleanup(void)
     configASSERT(!cpu->control_draining && !cpu->selecting && !cpu->preempt &&
                  !ssKernelHolds(cpu));
     /* A destructor that leaves a critical section comes back here; the outer call claims what is left, so a task's
-     * stack holds one destructor however many tasks wait for cleanup (tools/task-stack-depth.py bounds it so). */
+     * stack holds one destructor however many tasks wait for cleanup. */
     TCB_t *self = ssKernelSelf();
     struct ssKernelTask *own = self ? &ssKernelTasks[self->uxOwnerSlot] : NULL;
     if (own && own->cleaning) return;

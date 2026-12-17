@@ -490,18 +490,7 @@ list(APPEND os_external_inputs "${os_root}/drivers/bluetooth/msbc-source.json")
 # The libsbc license (LGPL-2.1-or-later) and its pinned source record stay beside the build that links the codec.
 file(COPY "${SUNSTONE_BT_SBC_DIR}/COPYING.LIB" "${os_root}/drivers/bluetooth/msbc-source.json"
   DESTINATION "${os_bluetooth}/msbc-license")
-# libsbc calls its encoder primitives and frame packers through pointers. The native stack proof
-# (tools/task-stack-depth.py) resolves an indirect call only through a named slot, so a reviewed overlay of the pinned
-# sources marks each call (SS_STACK_CALL) and each assignment (SS_STACK_BIND), as for newlib and the supplicant.
-set(os_sbc_sources)
-file(MAKE_DIRECTORY "${os_bluetooth}/sbc")
-foreach(name IN ITEMS sbc sbc_primitives)
-  set(patch "${os_root}/patches/libsbc-${name}-stack-callbacks.patch")
-  apply_build_patch("${os_bluetooth}/sbc/${name}.c" "${SUNSTONE_BT_SBC_DIR}/sbc/${name}.c" "${patch}")
-  list(APPEND os_sbc_sources "${os_bluetooth}/sbc/${name}.c")
-  list(APPEND os_generated "${os_bluetooth}/sbc/${name}.c")
-  list(APPEND os_external_inputs "${patch}")
-endforeach()
+set(os_sbc_sources "${SUNSTONE_BT_SBC_DIR}/sbc/sbc.c" "${SUNSTONE_BT_SBC_DIR}/sbc/sbc_primitives.c")
 list(APPEND os_sources ${os_sbc_sources})
 # A76 placement, the CPU clock owner and the performance-mode service are in every image; the top operating points come
 # from the chip's speed bin (apps/os/cpu.c). The admission record reads the CPU clock words once before the scheduler.
@@ -798,9 +787,7 @@ endif()
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_MEMORY=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
-target_compile_options(sunstone-a733-os-core PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fstack-size-section>")
-target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_NATIVE_PASSIVE_IDLE_STACK=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
-  SUNSTONE_STACK_CALLBACK_METADATA=1
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
   SUNSTONE_CRUMBS=1
   "$<$<BOOL:${SUNSTONE_A733_OS_STACK_WATERMARK}>:SUNSTONE_A733_OS_STACK_WATERMARK=1>"
   # The image's tables hold the deadline slots, sized by the services the image links (include/sunstone_deadline.h).
@@ -840,8 +827,7 @@ target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network")
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_SYSINFO_LOG=1
   SUNSTONE_SYSINFO_ACCOUNT=1 SUNSTONE_SYSINFO_NET=1
   "$<$<BOOL:${SUNSTONE_SYSINFO_NO_RT_TASK_TIME}>:SUNSTONE_SYSINFO_NO_RT_TASK_TIME=1>")
-target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_STACK_CALLBACK_METADATA=1)
-target_compile_options(a733-os-usb2-host PRIVATE -fstack-size-section)
+target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_SYSINFO=1)
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
 if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)

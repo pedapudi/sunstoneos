@@ -28,7 +28,7 @@ static inline __attribute__((always_inline)) TaskHandle_t os_guarded_task_create
 }
 
 #define os_guarded_task_create(entry, name, words, arg, priority, tcb) \
-    os_guarded_task_create_words(entry, name, OS_TASK_STACK_WORDS(entry, words), arg, priority, tcb)
+    os_guarded_task_create_words(entry, name, words, arg, priority, tcb)
 #define os_guarded_task_create_affinity(entry, name, words, arg, priority, tcb, affinity) \
-    os_guarded_task_create_affinity_words(entry, name, OS_TASK_STACK_WORDS(entry, words), arg, priority, tcb, affinity)
+    os_guarded_task_create_affinity_words(entry, name, words, arg, priority, tcb, affinity)
 #endif

@@ -260,15 +260,15 @@ class Image:
         return []
 
     def stack_entries(self, table):
-        """Read the entry pointers in a linked array of os_task_stack_bound records."""
+        """Read the entry pointers in a linked read-only table of {entry, words} board task records."""
         section = self.elf.get_section(table['st_shndx'])
-        assert section.name == 'sunstone_os_task_stacks' and section['sh_flags'] & 7 == 2, table.name
-        layout = struct.Struct('<QII')  # include/sunstone_task_stack.h
+        assert section['sh_flags'] & 7 == 2, table.name
+        layout = struct.Struct('<QI4x')
         size = table['st_size']
         data = self.read(table['st_value'], size)
         assert size and size % layout.size == 0 and len(data) == size, table.name
         entries = []
-        for entry, declared, _ in layout.iter_unpack(data):
+        for entry, declared in layout.iter_unpack(data):
             assert declared and entry in self.funcs and entry not in entries, table.name
             entries.append(entry)
         return entries

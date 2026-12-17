@@ -537,7 +537,7 @@ int npu_runtime_queue_power_start(struct npu_runtime_queue *q,
     }
     npu_runtime_queue_unlock(saved);
 #ifdef SUNSTONE_A733_OS
-    const uint32_t power_words = OS_TASK_STACK_WORDS(power_owner, 2048);
+    const uint32_t power_words = 2048;
     StackType_t *power_stack = os_guarded_task_stack(power_words);
     if (!power_stack) return -1;
 #else

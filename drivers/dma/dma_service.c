@@ -721,7 +721,7 @@ static int initialize(struct dma_service *s,const struct a733_dma_operations *op
     atomic_init(&s->quiesce_fault,DMA_QUIESCE_NO_FAULT);
     atomic_init(&s->abandoned,0);
 #ifdef SUNSTONE_A733_OS
-    const uint32_t worker_words = OS_TASK_STACK_WORDS(worker, DMA_SERVICE_STACK_WORDS);
+    const uint32_t worker_words = DMA_SERVICE_STACK_WORDS;
     StackType_t *worker_stack = os_guarded_task_stack(worker_words);
     if (!worker_stack) return 0;
 #else

@@ -1,6 +1,6 @@
 --- input
 +++ output
-@@ -1,28 +1,57 @@
+@@ -1,28 +1,56 @@
  ENTRY(a733_smp_entry)
  PROVIDE(_freertos_vector_table = a733_cached_el1_vectors);
  MEMORY {
@@ -43,7 +43,6 @@
          __stop_sunstone_gpu_program = .;
 -    } > CODE
 +    } > RODATA
-+    sunstone_os_task_stacks : { *(sunstone_os_task_stacks) } > RODATA
 +    /* The boot record (apps/os/admission.c), last in RODATA: the 2 MiB block that EL1 maps read-only and
 +     * execute-never. EL3 writes it. It has cache lines of its own, so that flushing it touches nothing else. */
 +    .os_boot (NOLOAD) : ALIGN(64) {
@@ -66,7 +65,7 @@
      /* The thread-local template (C11 thread_local): each task copies it to the
       * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
      .tdata : ALIGN(ALIGNOF(.tbss)) { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM
-@@ -44,11 +73,19 @@
+@@ -44,11 +72,19 @@
      .boot_stack (NOLOAD) : ALIGN(4096) {
          . += 16384; __a733_smp_boot_stack_top = .;
      } > MONITOR
@@ -87,7 +86,7 @@
          . = ALIGN(16); __bss_end = .;
      } > RAM
      /* The newlib heap (runtime/newlib.c). A C++ application sets its size
-@@ -93,7 +130,26 @@
+@@ -93,7 +129,25 @@
             "uncached pool overlaps image state or write-back pool")
      ASSERT(__bss_end <= 0x41f00000 && __device_pool_end <= 0x41f00000 &&
             __uncached_pool_end <= 0x41f00000, "mutable RAM exceeds the platform's 0x41f00000 bound (memory.c)")
@@ -111,6 +110,5 @@
 +        __app_bss_start = .; *libsunstone-app.a:*(.bss .bss.* COMMON) __app_bss_end = .;
 +        . = ALIGN(0x200000); __app_image_end = .;
 +    } > APP
-+    .sunstone_callbacks 0 : { *(.sunstone_callbacks) } :NONE
      /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }
  }

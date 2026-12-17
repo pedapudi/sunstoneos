@@ -1546,7 +1546,7 @@ int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service
         configASSERT(client->replies);
     }
 #ifdef SUNSTONE_A733_OS
-    const uint32_t worker_words = OS_TASK_STACK_WORDS(worker, PVR_GPU_SERVICE_STACK_WORDS);
+    const uint32_t worker_words = PVR_GPU_SERVICE_STACK_WORDS;
     StackType_t *worker_stack = os_guarded_task_stack(worker_words);
     if (!worker_stack) return 0;
 #else

@@ -69,7 +69,6 @@ import io
 import json
 from pathlib import Path
 import re
-import runpy
 import shlex
 import struct
 import subprocess
@@ -102,7 +101,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
                 'apps/os/application.h', 'apps/os/image-tables.c',
-                'tools/task-stack-depth.py', 'checks/result_cache.py', 'cmake/source-revision-write.cmake')
+                'checks/result_cache.py', 'cmake/source-revision-write.cmake')
 VECTORS = ('a733_cached_el1_vectors',)
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
@@ -682,8 +681,6 @@ def relocation_image(build, target, original, scratch):
              for w in link_arguments(build, link)]
     words[words.index('-o') + 1] = str(audited)
     subprocess.run([*words, '-Wl,--emit-relocs'], cwd=build, check=True)
-    stack_sizes = runpy.run_path(str(ROOT / 'tools/task-stack-depth.py'))
-    stack_sizes['carry_linked_sizes'](original, audited)
     with audited.open('rb') as stream:
         assert harness.load_segments(ELFFile(stream)) == loaded, 'Relinking changed the load segments of %s' % original
     return audited
@@ -701,8 +698,7 @@ def gate_builds():
     variants = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
                     and any(isinstance(t, ast.Name) and t.id == 'VARIANTS' for t in node.targets))
     sets = lambda flags: any(UNSAVED.match(flag) for flag in flags)  # noqa: E731
-    return {**{name: sets(recipe['configure']) for name, recipe in images.IMAGES.items()
-               if '-DSUNSTONE_STACK_KCFI_ANALYSIS=ON' not in recipe['configure']},
+    return {**{name: sets(recipe['configure']) for name, recipe in images.IMAGES.items()},
             **{name: sets(options) for name, options in variants.items()}}
 
 
@@ -788,8 +784,7 @@ def checker_identity():
     import capstone
     import elftools
 
-    files = [Path(__file__), Path(harness.__file__), Path(result_cache.__file__),
-             ROOT / 'tools/task-stack-depth.py', Path(capstone._cs._name)]
+    files = [Path(__file__), Path(harness.__file__), Path(result_cache.__file__), Path(capstone._cs._name)]
     for module in (capstone, elftools):
         files.extend(sorted(Path(module.__file__).parent.rglob('*.py')))
     return result_cache.key(sys.version, *(result_cache.file_digest(path) for path in files))

@@ -747,10 +747,8 @@ static void usb_close(void)
 #define STORAGE_BYTES ((sizeof(struct result) + 511u) & ~(size_t)511u)
 static uint8_t storage_buffer[STORAGE_BYTES];
 static StaticTask_t storage_tcb;
-/* The storage task's stack in 8-byte words: its proven deepest call path, 12,656 bytes (ss_file_open through the
- * storage service's post to the memory ledger, tools/task-stack-depth.py on the linked image), and the 848 bytes every
- * task stack reserves (task-stacks.json port_reservation_bytes). checks/all-services.py --image measures it again. */
-#define STORAGE_STACK_WORDS ((12656u + 848u) / 8u)
+/* 32 KiB stack for the storage workload task. */
+#define STORAGE_STACK_WORDS (32u * 1024u / sizeof(StackType_t))
 static StackType_t storage_stack[STORAGE_STACK_WORDS];
 static atomic_uint storage_final, storage_final_done;
 
@@ -880,13 +878,9 @@ static int wifi_closed(void)
 
 void all_services_init(void)
 {
-    /* As compose-measure and apps/npu-soak: an A76 core of its own, below the OS's service tasks, with mimus's stack.
-     * The stack in bytes: the main function's frame is 1,104 bytes and its deepest proven call (ss_clock_info, through
-     * snprintf) 8,000, plus the 848 bytes every task stack reserves: 9,952 bytes. The GPU queue's calls have no proof
-     * yet (tools/task-stack-depth.py stops at an indirect call in os_usb_memory_alias), so 16 KiB is compose-measure's
-     * figure kept, 6,432 bytes above the proven part, not a bound for the GPU calls.
+    /* An A76 core of its own, below the OS's service tasks, with a 32 KiB guarded main stack.
      * The progress window is the end's need (END_US): the HFP close and the final write report no progress. */
-    ss_main_task(2, 16384, SS_CORE(6));
+    ss_main_task(2, 32768, SS_CORE(6));
     ss_progress_window(END_US);
 }
 

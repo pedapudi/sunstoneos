@@ -667,20 +667,12 @@ int os_application_prepare(void)
         if(hook_refused)return 0;
     }
     uint32_t stack_bytes[configNUMBER_OF_CORES] = {placement.stack_bytes};
-#ifdef SUNSTONE_NATIVE_PASSIVE_IDLE_STACK
-    extern const volatile uint32_t os_main_app_stack_bytes, os_gpu_peer_stack_bytes;
-    uint32_t main_measured=os_main_app_stack_bytes;
-    if(main_measured>stack_bytes[0])stack_bytes[0]=main_measured;
-#endif
     if(!stack_bytes[0])stack_bytes[0]=65536u;
     void *stacks[sizeof stack_bytes/sizeof stack_bytes[0]];
     unsigned stack_count=1;
     const struct ss_gpu_share *declarations;
     unsigned count;
     if (!peer_declarations(&declarations, &count) || count != gpu_peer_count) return 0;
-#ifdef SUNSTONE_NATIVE_PASSIVE_IDLE_STACK
-    const uint32_t peer_measured = os_gpu_peer_stack_bytes;
-#endif
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
@@ -689,11 +681,7 @@ int os_application_prepare(void)
         for (unsigned j = 0; j < i; ++j)
             if (!strcmp(declaration->name, declarations[j].name)) return 0;
         worker_cores &= ~(1u << peer->core);
-        uint32_t bytes = declaration->stack_bytes;
-#ifdef SUNSTONE_NATIVE_PASSIVE_IDLE_STACK
-        if (peer_measured > bytes) bytes = peer_measured;
-#endif
-        stack_bytes[stack_count++] = bytes;
+        stack_bytes[stack_count++] = declaration->stack_bytes;
     }
     if (!os_large_application_stacks(stack_bytes, stacks, stack_count)) return 0;
     for (unsigned i = 0; i < count; ++i) {

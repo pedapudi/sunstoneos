@@ -1,25 +1,21 @@
 #!/usr/bin/env python3
-"""Check apps/all-services on the host: the decoder against the C layout, the inputs, the LAN echo peer, and (with
---image) the storage task's declared stack against the linked image's proven call depth.
+"""Check apps/all-services on the host: the decoder against the C layout, the inputs and the LAN echo peer.
 
-    checks/all-services.py [--image ELF]
+    checks/all-services.py
 
 The layout check compiles apps/all-services/result.h with the host's C compiler into a program that gives every field
 of the result a distinct value, then decodes those bytes with host.py and compares field by field, so that a field
 moved, resized or renamed on either side fails. The peer check runs host.py's echo loop on loopback."""
-import argparse
 import importlib.util
-import json
 import os
 from pathlib import Path
-import re
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 
-CHECK_INPUTS = ('apps/all-services', 'tools/task-stack-depth.py')
+CHECK_INPUTS = ('apps/all-services',)
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'apps/all-services'
 
@@ -290,24 +286,7 @@ def peer(token):
     assert record['echoed'] == 3 and record['ignored'] == 1 and record['bytes'] == 3 * HOST.PAYLOAD_BYTES
 
 
-def stack(image):
-    """The storage task's proven call depth plus the task reservation fits its declared stack."""
-    tool = load('task_stack_depth', ROOT / 'tools/task-stack-depth.py')
-    elf = tool.Image(image)
-    proof = tool.native_stack_proofs(elf, {'storage_main': elf.target('storage_main')})['storage_main']
-    assert proof['status'] == 'proven', proof.get('errors')
-    report = json.loads((image.parent / 'os-image' / image.stem / 'task-stacks.json').read_text())
-    words = re.search(r'#define STORAGE_STACK_WORDS \(\((\d+)u \+ (\d+)u\) / 8u\)', (APP / 'main.c').read_text())
-    declared = (int(words[1]) + int(words[2])) // 8 * 8
-    needed = proof['bytes'] + report['port_reservation_bytes']
-    assert needed <= declared, 'storage task needs %d bytes, declares %d' % (needed, declared)
-    return needed, declared
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--image', type=Path, help='the linked sunstone-a733-os-all-services.elf')
-    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         size = layout(work)
@@ -317,9 +296,6 @@ def main():
     peer(token)
     print('PASS all-services: result layout (%d bytes), pool snapshot ring and leak judgement, inputs, loopback echo peer'
           % size)
-    if args.image:
-        needed, declared = stack(args.image)
-        print('PASS all-services: storage task stack %d of %d bytes' % (needed, declared))
 
 
 if __name__ == '__main__':

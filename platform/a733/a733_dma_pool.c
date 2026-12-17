@@ -414,7 +414,7 @@ static int initialize(struct a733_dma_pool *s,const struct a733_dma_pool_config 
         }
     }
 #ifdef SUNSTONE_A733_OS
-    const uint32_t bootstrap_words = OS_TASK_STACK_WORDS(bootstrap, 2048);
+    const uint32_t bootstrap_words = 2048;
     StackType_t *bootstrap_stack=os_guarded_task_stack(bootstrap_words);
     if(!bootstrap_stack)goto failed;
 #else

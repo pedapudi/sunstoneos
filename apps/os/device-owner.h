@@ -28,9 +28,7 @@ struct os_owner {
     struct os_quiesce quiesce;
 };
 /* Application task: have the owner run call `op` of its service on arg, and return its result; -1 when the owner has
- * not started or the OS is stopping. The owner dispatches each call by a direct call on op, never through a function pointer: its task is
- * linked into every image (OS_SERVICE_ROWS), and an indirect call there would have no linked target in an image whose
- * application makes no call (tools/task-stack-depth.py). */
+ * not started or the OS is stopping. The owner dispatches each call directly on op. */
 int os_owner_call(struct os_owner *, unsigned op, void *arg);
 /* The service's start entry, before it creates the task: the OS stop includes this owner. 1 registered. */
 int os_owner_register(struct os_owner *, enum os_quiesce_owner, enum os_service);
