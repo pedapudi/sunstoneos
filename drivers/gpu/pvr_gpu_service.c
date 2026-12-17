@@ -12,9 +12,6 @@
 #include "a733_gpu_backend.h"
 #include "a733_gpu_graphics_memory.h"
 #include "sunstone_latency.h"
-#ifdef SUNSTONE_GPU_LIFECYCLE
-#include "a733_gpu_disposal.h"
-#endif
 #include <string.h>
 
 /* Images without the compute queue leave these references uncalled. */
@@ -1173,14 +1170,6 @@ static void advance_locked(struct pvr_gpu_service *s)
         }
         ++s->graphics_cleanup_index;return;
     }
-#ifdef SUNSTONE_GPU_LIFECYCLE
-    case PVR_GPU_SERVICE_DISPOSING: {
-        int result=a733_gpu_disposal_poll(s);
-        if(result<0){fail(s,PVR_GPU_SERVICE_COMPUTATION);return;}
-        if(result==1)s->phase=PVR_GPU_SERVICE_DISPOSED;
-        return;
-    }
-#endif
     case PVR_GPU_SERVICE_DRAINING: {
         uint64_t current;
         if (!sample(s, &current)) { fail(s, PVR_GPU_SERVICE_CLOCK); return; }
@@ -1291,19 +1280,6 @@ static enum pvr_gpu_service_result op_park(struct pvr_gpu_service *s, const stru
     if (r == PVR_GPU_SERVICE_OK) s->phase = PVR_GPU_SERVICE_PARKING;
     return r;
 }
-static enum pvr_gpu_service_result op_dispose(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
-{
-#ifdef SUNSTONE_GPU_LIFECYCLE
-    enum pvr_gpu_service_result r = op_stopped_owner(s, m, 1);
-    if (r != PVR_GPU_SERVICE_OK) return r;
-    if (a733_gpu_disposal_begin(s, m->epoch) != 1) return PVR_GPU_SERVICE_INVALID;
-    s->phase = PVR_GPU_SERVICE_DISPOSING;
-    return PVR_GPU_SERVICE_OK;
-#else
-    (void)s; (void)m;
-    return PVR_GPU_SERVICE_INVALID;
-#endif
-}
 static enum pvr_gpu_service_result op_open(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
 {
     const struct pvr_gpu_service_request *r = &m->request;
@@ -1322,26 +1298,6 @@ static enum pvr_gpu_service_result op_open(struct pvr_gpu_service *s, const stru
         !s->config.render_queue || !s->config.compute_queue ||
         s->config.compute_queue->phase != PVR_COMPUTE_QUEUE_BOUND ||
         atomic_load(&s->config.compute_queue->create_pending))) return PVR_GPU_SERVICE_INVALID;
-#ifdef SUNSTONE_GPU_LIFECYCLE
-    if (s->phase == PVR_GPU_SERVICE_DISPOSED) {
-        if (m->client != s->closed_owner || s->epoch == UINT64_MAX) return PVR_GPU_SERVICE_DENIED;
-        if (!deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
-        struct a733_gpu_disposal *d = a733_gpu_disposal_owner(s);
-        if (!d) return PVR_GPU_SERVICE_INVALID;
-        if (s->deadline > d->limit) s->deadline = d->limit;
-        s->phase = PVR_GPU_SERVICE_RECONSTRUCTING;
-        if (a733_gpu_disposal_rebuild(s) != 1) { fail(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT; }
-        memset(&s->free_lists, 0, sizeof(s->free_lists)); memset(&s->free_list_events, 0, sizeof(s->free_list_events));
-        memset(s->graphics_cleanup_tokens, 0, sizeof(s->graphics_cleanup_tokens));
-        memset(s->graphics_cleanup_status, 0, sizeof(s->graphics_cleanup_status));
-        memset(s->graphics_cleanup_address, 0, sizeof(s->graphics_cleanup_address));
-        memset(s->graphics_cleanup_type, 0, sizeof(s->graphics_cleanup_type));
-        s->graphics_cleanup_count = s->graphics_cleanup_index = s->graphics_events_retired = 0;
-        s->owner = m->client; ++s->epoch;
-        atomic_store_explicit(&s->published_epoch, s->epoch, memory_order_release);
-        return prepare(s) ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_FAULT;
-    }
-#endif
     if ((s->phase != PVR_GPU_SERVICE_COLD && s->phase != PVR_GPU_SERVICE_STOPPED) ||
         s->epoch == UINT64_MAX) return PVR_GPU_SERVICE_BUSY;
     if ((s->config.free_lists.count || s->config.compute) && s->phase == PVR_GPU_SERVICE_STOPPED)
@@ -1406,7 +1362,7 @@ static enum pvr_gpu_service_result execute_locked(struct pvr_gpu_service *s,
     const struct pvr_gpu_service_request *r = &m->request;
     int zero_timeout = r->operation == PVR_GPU_SERVICE_STATUS || r->operation == PVR_GPU_SERVICE_RENDER_OUTPUT ||
         r->operation == PVR_GPU_SERVICE_COMPUTE_OUTPUT || r->operation == PVR_GPU_SERVICE_COMPUTE_CANCEL;
-    if (((unsigned)r->operation > PVR_GPU_SERVICE_DISPOSE && r->operation != PVR_GPU_SERVICE_QUEUE_CREATE &&
+    if (((unsigned)r->operation > PVR_GPU_SERVICE_TEXTURE && r->operation != PVR_GPU_SERVICE_QUEUE_CREATE &&
          r->operation != PVR_GPU_SERVICE_QUEUE_ATTACH && r->operation != PVR_GPU_SERVICE_QUEUE_DESTROY &&
          !(r->operation == PVR_GPU_SERVICE_PARK && s->config.park) &&
          !((r->operation == PVR_GPU_SERVICE_RENDER_REPLAY || r->operation == PVR_GPU_SERVICE_RENDER_OPEN) &&
@@ -1418,7 +1374,6 @@ static enum pvr_gpu_service_result execute_locked(struct pvr_gpu_service *s,
     if (m->epoch != s->epoch) return PVR_GPU_SERVICE_INVALID;
     switch (r->operation) {
     case PVR_GPU_SERVICE_PARK: return op_park(s, m);
-    case PVR_GPU_SERVICE_DISPOSE: return op_dispose(s, m);
     case PVR_GPU_SERVICE_OPEN:
     case PVR_GPU_SERVICE_RENDER_OPEN:
     case PVR_GPU_SERVICE_QUEUE_CREATE: return op_open(s, m);
@@ -1497,7 +1452,7 @@ static uint64_t progress(const struct pvr_gpu_service *s)
     return hash;
 }
 /* Return 1 when the step progressed and another may follow at once. OPEN
- * preparation and disposal perform CPU-only work and never wait on the GPU. */
+ * preparation performs CPU-only work and never wait on the GPU. */
 static int step_locked(struct pvr_gpu_service *s)
 {
     enum pvr_gpu_service_phase phase = s->phase;
@@ -1528,7 +1483,7 @@ static int step_locked(struct pvr_gpu_service *s)
     if (phase == PVR_GPU_SERVICE_READY && s->phase == PVR_GPU_SERVICE_READY &&
         s->config.render_queue && a733_gpu_render_busy(s->config.render_queue)) return 1;
     if (phase == PVR_GPU_SERVICE_BUILDING || phase == PVR_GPU_SERVICE_PUBLISHING_GRAPHICS ||
-        phase == PVR_GPU_SERVICE_PUBLISHING || phase == PVR_GPU_SERVICE_DISPOSING) return 1;
+        phase == PVR_GPU_SERVICE_PUBLISHING) return 1;
     return progress(s) != before;
 }
 static __attribute__((noinline)) int step(struct pvr_gpu_service *s)
@@ -1599,8 +1554,7 @@ fault:
 static int is_idle_phase(enum pvr_gpu_service_phase phase)
 {
     return phase == PVR_GPU_SERVICE_COLD || phase == PVR_GPU_SERVICE_STOPPED ||
-        phase == PVR_GPU_SERVICE_FAILED || phase == PVR_GPU_SERVICE_DISPOSED ||
-        phase == PVR_GPU_SERVICE_RECONSTRUCTING || phase == PVR_GPU_SERVICE_PARKED;
+        phase == PVR_GPU_SERVICE_FAILED || phase == PVR_GPU_SERVICE_PARKED;
 }
 /* Earliest deadline across in-flight compute, render, non-direct queue and free-list work. */
 static uint64_t ready_work_deadline(struct pvr_gpu_service *s, int *busy)

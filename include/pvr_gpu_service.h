@@ -27,7 +27,6 @@ struct a733_gpu_queue;
 struct pvr_gpu_service;
 struct pvr_render_service;
 struct a733_gpu_graphics_memory;
-struct a733_gpu_disposal;
 struct a733_gpu_render;
 struct pvr_render_texture_request;
 struct pvr_render_texture_frame;
@@ -60,15 +59,14 @@ enum pvr_gpu_service_phase { PVR_GPU_SERVICE_COLD, PVR_GPU_SERVICE_STARTING,
     PVR_GPU_SERVICE_CHECKING, PVR_GPU_SERVICE_READY, PVR_GPU_SERVICE_STOPPING,
     PVR_GPU_SERVICE_STOPPED, PVR_GPU_SERVICE_FAILED, PVR_GPU_SERVICE_ENABLING,
     PVR_GPU_SERVICE_BUILDING, PVR_GPU_SERVICE_DRAINING, PVR_GPU_SERVICE_PUBLISHING, PVR_GPU_SERVICE_PUBLISHING_GRAPHICS,
-    PVR_GPU_SERVICE_COMPUTE_CLEANUP, PVR_GPU_SERVICE_GRAPHICS_CLEANUP, PVR_GPU_SERVICE_DISPOSING, PVR_GPU_SERVICE_DISPOSED,
-    PVR_GPU_SERVICE_RECONSTRUCTING, PVR_GPU_SERVICE_PARKING, PVR_GPU_SERVICE_PARKED,
+    PVR_GPU_SERVICE_COMPUTE_CLEANUP, PVR_GPU_SERVICE_GRAPHICS_CLEANUP, PVR_GPU_SERVICE_PARKING, PVR_GPU_SERVICE_PARKED,
     PVR_GPU_SERVICE_RECOVERING };
 #define PVR_GPU_SERVICE_RECOVERY_STOP_US UINT64_C(300000)
 #define PVR_GPU_SERVICE_RECOVERY_READY_US UINT64_C(1000000)
 enum pvr_gpu_service_operation { PVR_GPU_SERVICE_STATUS, PVR_GPU_SERVICE_OPEN,
     PVR_GPU_SERVICE_CLOSE, PVR_GPU_SERVICE_COMPUTE, PVR_GPU_SERVICE_RENDER, PVR_GPU_SERVICE_RENDER_OUTPUT,
     PVR_GPU_SERVICE_COMPUTE_OUTPUT, PVR_GPU_SERVICE_COMPUTE_CANCEL, PVR_GPU_SERVICE_COMPUTE_INPUT,
-    PVR_GPU_SERVICE_DRAW, PVR_GPU_SERVICE_TEXTURE, PVR_GPU_SERVICE_DISPOSE,
+    PVR_GPU_SERVICE_DRAW, PVR_GPU_SERVICE_TEXTURE,
     PVR_GPU_SERVICE_PERFORMANCE, PVR_GPU_SERVICE_PARK, PVR_GPU_SERVICE_QUEUE_CREATE,
     PVR_GPU_SERVICE_RENDER_REPLAY, PVR_GPU_SERVICE_RENDER_OPEN,
     PVR_GPU_SERVICE_QUEUE_ATTACH, PVR_GPU_SERVICE_QUEUE_DESTROY
@@ -198,9 +196,6 @@ struct pvr_gpu_service_config {
     /* Concrete native free-list/HWRT owner; published before compute and power. */
     struct a733_gpu_graphics_memory *graphics;
     struct pvr_render_service *render;
-    /* Standalone lifecycle images only: the exclusive owner of child disposal
-     * and reconstruction. NULL, as in every other image, refuses DISPOSE. */
-    struct a733_gpu_disposal *disposal;
     /* Optional generic compute queue; excludes fixed compute and graphics. */
     struct pvr_compute_queue *compute_queue;
     struct pvr_fw_heap *compute_heap;

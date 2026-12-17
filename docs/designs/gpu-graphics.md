@@ -393,7 +393,7 @@ change a record after validation.
 Owners other than this design:
 
 1. **GPU runtime** (`pvr_gpu_service.c`, `pvr_cccb.c`, `pvr_free_list.c`,
-   `platform/a733/gpu_graphics_memory.c`, `gpu_disposal.c`, `checks/pvr-*`):
+   `platform/a733/gpu_graphics_memory.c`, `checks/pvr-*`):
    PRESENT and READ replies by task notification and the two worker waits; ring
    space from the firmware read offset and plain CCCB stores; deletion of the
    TEXTURE WRITE copy and the 64 KiB output accessor; the 2 MiB-aligned lease

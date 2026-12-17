@@ -1047,20 +1047,3 @@ int a733_gpu_backend_stopped(struct a733_gpu_backend *b,struct pvr_gpu_service *
              s->queue.phase==PVR_CCB_RETIRED && s->control.phase==PVR_GPU_CONTROL_RETIRED)) &&
         s->irq_masked && !s->irq_fault;
 }
-int a733_gpu_backend_rebind_children(struct a733_gpu_backend *b)
-{
-    if(!b || !healthy(b) || b->phase!=A733_GPU_BACKEND_ISOLATED ||
-       b->service->phase!=PVR_GPU_SERVICE_RECONSTRUCTING)return 0;
-    struct pvr_gpu_service_config *c=&b->service->config;
-    if(c->free_lists.count) {
-        b->free_list_ops=c->free_lists.ops;b->free_list_context=c->context;
-        c->free_lists.ops=(struct pvr_free_list_ops){
-            SS_STACK_BIND(pvr_free_list_ops.allocate, free_allocate),
-            SS_STACK_BIND(pvr_free_list_ops.publish_page, free_page),
-            SS_STACK_BIND(pvr_free_list_ops.read, free_read),
-            SS_STACK_BIND(pvr_free_list_ops.write, free_write),
-            SS_STACK_BIND(pvr_free_list_ops.publish, free_publish),
-            SS_STACK_BIND(pvr_free_list_ops.recover_targets, free_recover)};
-    }
-    c->context=b;return 1;
-}

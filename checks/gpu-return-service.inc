@@ -135,8 +135,8 @@ static void return_client(void)
     }else{
         configASSERT(service.phase==PVR_GPU_SERVICE_PARKED && park_calls==2 &&
                      __wrap_a733_gpu_backend_stopped(NULL,&service));
-        const enum pvr_gpu_service_operation refused[]={PVR_GPU_SERVICE_OPEN,PVR_GPU_SERVICE_PARK,PVR_GPU_SERVICE_DISPOSE};
-        for(unsigned i=0;i<3;++i){
+        const enum pvr_gpu_service_operation refused[]={PVR_GPU_SERVICE_OPEN,PVR_GPU_SERVICE_PARK};
+        for(unsigned i=0;i<sizeof refused/sizeof *refused;++i){
             request.operation=refused[i];
             configASSERT(pvr_gpu_service_send(&service,&request,10,&ticket));
             while(!pvr_gpu_service_collect(&service,ticket,&reply,1)){}
