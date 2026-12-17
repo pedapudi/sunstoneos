@@ -118,10 +118,8 @@ class Lock:
 
 
 def gate_passes(summary):
-    if not summary.is_file():
-        return False
-    lines = summary.read_text(errors='replace').splitlines()
-    return any('PASS selected' in l for l in lines) and not any(re.search(r'\bFAIL\b', l) for l in lines)
+    lines = summary.read_text(errors='replace').splitlines() if summary.is_file() else []
+    return any(l.startswith('PASS selected') for l in lines) and not gate_failures(summary)
 
 
 def start_step(name, command, cwd):
@@ -218,8 +216,10 @@ def integration_tree(args, ref):
 
 
 def gate_failures(summary):
+    """The gate writes each verdict at the start of a line (tools/integration-gate.py); its header lines quote the reason and the
+    command, which may contain any word, so only a verdict at the start of a line counts."""
     lines = summary.read_text(errors='replace').splitlines() if summary.is_file() else []
-    return [l for l in lines if re.match(r'(FAIL|SKIP|INCOMPLETE)\b', l)]
+    return [l for l in lines if re.match(r'(FAIL|SKIP|INCOMPLETE|INCONCLUSIVE)\b', l)]
 
 
 def landed_tips(cache):

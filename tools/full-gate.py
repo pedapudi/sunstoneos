@@ -32,7 +32,7 @@ def failing_steps(summary):
     text = summary.read_text(errors='replace') if summary.is_file() else ''
     named = re.search(r'^FAIL selected integration checks: (.*)$', text, re.M)
     steps = [s.strip() for s in named.group(1).split(',')] if named else []
-    return steps or [l for l in text.splitlines() if re.match(r'(FAIL|SKIP|INCOMPLETE)\b', l)]
+    return steps or land.gate_failures(summary)
 
 
 def run(args):

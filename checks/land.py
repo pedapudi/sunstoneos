@@ -699,6 +699,19 @@ def default_gate(root):
     for name in ('tools/land.py', 'tools/full-gate.py'):
         assert 'integration-gate.sh' not in (ROOT / name).read_text(), name
     passed('the default gate command is tools/integration-gate.py of the gated worktree, not a wrapper script')
+    # A verdict counts at the start of a line: the header quotes the reason and the command, which may say FAIL or PASS selected.
+    def verdict(text):
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / 'summary.txt'
+        path.write_text(text)
+        return land.gate_passes(path), land.gate_failures(path)
+    header = 'reason: fix FAIL handling\nsource: /x\ncheckout: /y\nselection: --reason \'fix FAIL handling\'\n'
+    assert verdict(header + 'PASS kernel\nPASS selected integration checks; unselected behavior is not revalidated\n') == (True, [])
+    assert verdict('reason: PASS selected\nFAIL kernel\n') == (False, ['FAIL kernel'])
+    for word in ('SKIP', 'INCOMPLETE', 'INCONCLUSIVE'):
+        assert not verdict(header + 'PASS selected integration checks\n%s kernel\n' % word)[0], word
+    assert not land.gate_passes(root / 'absent.txt')
+    passed('a gate passes on a verdict at the start of a line, not on free text that quotes FAIL or PASS selected')
 
 
 def union_merge(root):
