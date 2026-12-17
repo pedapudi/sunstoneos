@@ -558,8 +558,8 @@ Device calls state their own failure values in their headers.
   image and must be rebuilt with each OS change.
 - **Applications are trusted.** The application and the OS are one trust
   domain ([memory protection](memory-protection.md)).
-- **One client per device.** The OS assumes one application: most device owners
-  hold one request slot (the video decoder, DMA, the NPU mailbox,
-  the USB0 mailbox) or one per bus or port (I2C, UART) and wake only the main
-  task. Several applications at once would need owners that serve several
-  clients and release their resources when one client stops.
+- **One client per device.** The OS assumes one application. The services on the
+  shared device owner queue the calls of any task; DMA, the NPU mailbox and the
+  USB0 mailbox hold one request slot and wake only the main task. Several
+  applications at once would need owners that release one client's resources when
+  that client stops.

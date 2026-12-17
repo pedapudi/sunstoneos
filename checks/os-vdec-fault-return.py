@@ -2,8 +2,9 @@
 """Execute the linked return of a faulted video decoder service (apps/os/video_decode.c) through the production quiesce
 registry.
 
-The image's own os_quiesce_register, os_quiesce_step_to over every class, decoder quiesce step, owner task and decoder platform binding run
-under AArch64 emulation, with the owner task run between supervisor passes as its task would be. The binding is
+The image's own os_owner_register, os_quiesce_step_to over every class, the device owner's quiesce step, the decoder's owner task
+and decoder platform binding run under AArch64 emulation, with the owner task run between supervisor passes as its task would be.
+An application call is a queued os_owner_call (apps/os/device-owner.h) that the check links into the owner's list. The binding is
 initialized by its own a733_video_platform_init from a configuration at the vendor point; the decoder is then left as
 the stage-1 board run 1794712072331160946-bd447f26 left it, refused in hold B (cold step 4) with PLL_VE0 running and
 open, the module gate open, and reset and bus gate released. The CCU, RTC, R_CCU, GIC, PCK and decoder pages are
@@ -26,7 +27,7 @@ Cases, each starting from a service that failed in hold B (phase FAULT, step VD_
 - uncertain-access: the binding's failure was an access with an unknown effect. The close touches nothing and the
   registry reports FAULT (site 0x941).
 - quiesce-among-close-stores: as quiesce-closes, but the quiesce step that runs during the close is placed at every
-  point among the close's stores to the words the step reads (phase, close_started, reported and quiesced), with a
+  point among the close's stores to the service's phase and close mark and the quiesce result, with a
   pause after each of its first three loads of them so that its loads can straddle one or more stores
   (harness.TwoCores). No placement may report 0x941; every one must reach DONE with the service CLOSED.
 Three cases start from a decode with masters 6 and 7 attached; the IOMMU owner's detach is a hook that records when
@@ -65,18 +66,12 @@ owner's block with no timeout returns when index 0 has a count and otherwise hol
 as decode-timeout-closes, and the input arrives during the close's detach of masters 6 and 7, whose release of the
 IOMMU's clock lease finds the clock registry busy once and waits 50 us in the owner's task through the deadline
 runtime (clock_lease, apps/os/iommu.c):
-- request-during-close: the application posts a decode during the quiesce's close (its post tested quiesce_wanted
-  before the quiesce set it). The owner must answer it (refused, -1, the service being CLOSED). An owner whose
-  deadline waits take index 0 consumes the post's notification in the detach's wait, then blocks with the decode
-  posted and the application's call stranded (bringup at 5d3de101a).
+- request-during-close: the application queues a decode during the quiesce's close, with its notification, which the
+  detach's deadline wait takes. The owner must answer it (refused, -1) once the close has ended: the queue, not the
+  notification, holds the call.
 - quiesce-during-close: the application's close of the FAULT service runs first, and the quiesce arrives during it.
-  The owner answers the close (-1) and the registry reaches DONE. The owner tests quiesce_wanted after every request
-  and the supervisor's quiesce step notifies the owner again on every PENDING pass, so a quiesce notification taken by
-  a deadline wait does not strand the quiesce; the case guards that order.
-- hints-reach-deadline-waits: the power row's wake and INTID 81 (with nothing armed) each give the owner the index
-  its deadline waits take, which is not index 0.
-- deadline-waits-on-index-0: request-during-close with the owner's deadline index forced to 0. The case must fail,
-  which shows that request-during-close detects an owner whose deadline waits take its inputs' index.
+  The owner answers the close (-1) and the registry reaches DONE: the supervisor's quiesce step notifies the owner again
+  on every PENDING pass, and the owner tests the request after every call.
 The image of the hold-B run (c1a4e4fc...) fails the first two cases: its quiesce step reports FAULT on every pass
 until the bound. The image of the stage-1 rerun (7d63776e...) fails quiesce-among-close-stores: its quiesce step
 decides from phase and close_started.
@@ -97,6 +92,7 @@ GATE_RUNS = [['--image', '{elf:ret-vdec}', '--output', '{output}']]
 UNIT = '/apps/os/video_decode.c'
 CCU, RTC, R_CCU, GIC, PCK, VE = 0x02002000, 0x07090000, 0x07010000, 0x03400000, 0x07062000, 0x01c0e000
 STACKS, SENTINEL, NOTE, SCRATCH = 0x60000000, 0x60100000, 0x60100100, 0x60100200
+CALL, VCALL, JOB = 0x60100800, 0x60100840, 0x60100880  # the queued call, its arguments and the decode's job
 RET, PMIC_NOW = 0x60100600, 0x60100700
 ROM, ROM_BASE = Path.home() / '.cache/sunstoneos/sources/brom/ns-brom.bin', 0x17000
 ROM_SHA256 = '95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169'
@@ -129,7 +125,7 @@ LAYOUTS = {'a733_video_decoder', 'a733_video_unit', 'vdec_check_decode',
            'a733_gpu_resource_manager', 'a733_gpu_resource_client',
            'vdec_check_record', 'board_provider', 'a733_native_usb', 'a733_rail_leases', 'a733_power_domains',
            'a733_pmic', 'a733_pmic_config', 'a733_rail_token', 'a733_video_cold_record', 'a733_power_transition',
-           'a733_power_service_config', 'video_decode_check_result', 'os_iommu_iova'}
+           'a733_power_service_config', 'video_decode_check_result', 'os_iommu_iova', 'os_owner', 'os_owner_call', 'vd_call', 'os_quiesce', 'ss_video_decode_jpeg'}
 # The decode case's memory: the application's two memory extents and the owner's allocations.
 REGIONS, ARENA = 0x61000000, 0x61200000
 IOVA_BASE = 0x10000000  # apps/os/iommu-space.h
@@ -194,8 +190,7 @@ def members(image):
 
 
 def run_case(image, layout, enums, name, stuck=None, uncertain=False, application_close=False, schedule=None,
-             row_wait=False, decode=None, detach=1, inject=None, mutant=False, hints=False,
-             codec=None, decoder_model=None, exercise=None):
+             row_wait=False, decode=None, detach=1, inject=None, codec=None, decoder_model=None, exercise=None):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
@@ -229,7 +224,22 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     def unit_field(field): return unit + L['a733_video_unit'][field]
     def config_field(field): return config + L['a733_video_platform_config'][field]
 
-    put(vd + layout['job_deadline'], 240_000, 8)
+    owner = image.address('owner', UNIT)
+
+    def post(op, deadline=0, job=None):
+        """Queue an application call for the owner, as os_owner_call does, and return its address."""
+        c, a = L['os_owner_call'], L['vd_call']
+        for field, value, n in (('op', enums[op], 4), ('arg', VCALL, 8), ('result', 0xffffffff, 4), ('done', 0, 4),
+                                ('waiter', 0, 8), ('next', 0, 8)):
+            put(CALL + c[field], value, n)
+        put(VCALL + a['job'], job or 0, 8); put(VCALL + a['deadline'], deadline, 8); put(VCALL + a['out'], 0, 8)
+        put(owner + L['os_owner']['head'], CALL, 8); put(owner + L['os_owner']['tail'], CALL, 8)
+        return CALL
+
+    def answer():
+        """(done, result) of the queued call."""
+        result = get(CALL + L['os_owner_call']['result'])
+        return get(CALL + L['os_owner_call']['done']), result - (1 << 32) if result >> 31 else result
 
     def ret(m, value=None):
         if value is not None:
@@ -284,17 +294,6 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         state['slice_done'] = True
         m.emu_stop()
 
-    def block(m):
-        if not continuous:
-            wait(m)
-            return
-        index = m.reg_read(UC_ARM64_REG_X0)
-        if state['pending'][index]:
-            count, state['pending'][index] = state['pending'][index], 0
-            ret(m, count)
-            return
-        stop_slice(m, True)
-
     def give(m):
         if m.reg_read(UC_ARM64_REG_X0) == FAKE_TASK:
             state['pending'][m.reg_read(UC_ARM64_REG_X1)] += 1
@@ -313,9 +312,9 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
                 # The input arrives during the detach, with its notification, as the application's call and the
                 # quiesce step give.
                 if inject == 'request':
-                    put(vd + layout['op'], enums['DECODE_OP']); put(vd + layout['request'], enums['POSTED'])
+                    post('CALL_DECODE', state['time'] + 240_000, JOB)
                 else:
-                    put(vd + layout['dev.quiesce_wanted'], 1)
+                    put(owner + L['os_owner']['quiesce'] + L['os_quiesce']['requested'], 1)
                 state['pending'][0] += 1
                 state['injected'] = True
             deadline_wait(state['time'] + 50)           # the clock-lease release, the registry busy once
@@ -330,10 +329,8 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
 
     hooks = {
         'sunstone_deadline_register': lambda m: register(m, 0),
-        'sunstone_deadline_register_index': lambda m: register(m, 0 if mutant else m.reg_read(UC_ARM64_REG_X0)),
         'sunstone_deadline_now_us': now,
         'sunstone_deadline_wait_until': wait,
-        'ulTaskGenericNotifyTake': block,  # the owner task's idle block
         'xTaskGenericNotify': give,
         'vTaskGenericNotifyGiveFromISR': give,
         'a733_counter_clock_now': counter_now,
@@ -346,6 +343,9 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         'board_live': lambda m: ret(m, 1),
         'os_stop_requested': lambda m: ret(m, state['requested']),
         'os_application_wake_task': lambda m: ret(m),
+        'vTaskEnterCritical': lambda m: ret(m),                  # the call queue's lock (os_owner_take)
+        'vTaskExitCritical': lambda m: ret(m),
+        'os_service_started': lambda m: ret(m, 1),               # the service has been opened, so its quiesce closes it
         'a733_rail_poll': lambda m: ret(m, 0),                  # A733_RAIL_READY: the decoder's DCDC2 token
         # The IOMMU owner's detach of masters 6 and 7: when it comes among the CCU writes, and its answer.
         'os_iommu_detach': iommu_detach,
@@ -390,7 +390,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     for i, (word, hz) in enumerate(((0, 24_000_000), (0x80000000, 24_000_000), (0x80000000, 24_000_000))):
         put(config_field('fabric') + 4 * i, word); put(config_field('fabric_hz') + 4 * i, hz)
     put(config_field('start'), COLD_NS_ROM)
-    row = vd + layout['row']
+    row = vd + layout['domain.row']
     put(config_field('row'), row, 8); put(row + L['a733_power_domain_row']['domain'], 2)
     assert call(image.address('a733_video_platform_scopes'), config, SCRATCH + 0x100) == 1, (name, 'scopes refused')
     shared = get(SCRATCH + 0x100, 16)
@@ -416,12 +416,12 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     # The init checks the pages, so no hold that follows walks a page table.
     assert state['translations'] == MAPPED_PAGES, (name, 'the init must check the pages', state['translations'])
     if exercise:
-        return exercise(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field)
+        return exercise(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field, post, answer)
     if decode in ('run', 'attach-retained'):
         return decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder,
-                               unit_field, attach_result=-2 if decode == 'attach-retained' else 1)
+                               unit_field, post, answer, attach_result=-2 if decode == 'attach-retained' else 1)
     if row_wait:
-        return row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call=lambda: call(
+        return row_wait_case(uc, image, layout, enums, state, put, get, ret, post, answer, task_call=lambda: call(
             image.address('os_video_decode_task', UNIT), 0, stack=STACKS + 0x40000), ccu=ccu, others=others, vd=vd,
             at_deadline=row_wait == 'deadline')
     # The decoder as hold B's refusal left it; or, for a decode, started and prepared, its unit not failed.
@@ -442,22 +442,17 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         put(vd + layout['attached'], 1)
         put(vd + layout['run.state'], enums['A733_VIDEO_JPEG_DONE' if decode == 'drained' else 'A733_VIDEO_JPEG_WAIT'])
     if decode == 'drained':
-        put(vd + layout['dev.phase'], enums['OS_DEVICE_OPEN'])
+        put(vd + layout['phase'], enums['VD_OPEN'])
     else:
-        put(vd + layout['dev.phase'], enums['OS_DEVICE_FAULT'])
+        put(vd + layout['phase'], enums['VD_FAULT'])
         step = 'VD_STEP_DECODE_TIMEOUT' if decode else 'VD_STEP_COLD'
-        put(vd + layout['dev.fault_step'], enums[step]); put(vd + layout['dev.fault_value'], 0x204)
+        put(vd + layout['fault'], enums[step] << 32 | 0x204, 8)
     if 'info' in layout:
         info = vd + layout['info']
         put(info + L['vdec_check_record']['magic'], 0x49444556)
 
-    put(image.address('owner', UNIT), FAKE_TASK, 8)
+    put(owner, FAKE_TASK, 8)
     task = image.address('os_video_decode_task', UNIT)
-    if hints:
-        # The row's wake and INTID 81 with nothing armed: the notification index each gives the owner.
-        call(image.address('wake_owner', UNIT), 0)
-        call(image.address('os_video_decode_irq'))
-        return {'gives': state.get('gives', [])}
     def owner_slice():
         state['slice_done'] = False
         if state['blocked']:
@@ -470,13 +465,13 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
 
     close_answer = None
     if application_close:
-        put(vd + layout['op'], enums['CLOSE_OP']); put(vd + layout['request'], enums['POSTED'])
+        post('CALL_CLOSE')
         owner_slice()
-        if get(vd + layout['request']) == enums['DONE']:
-            close_answer = get(vd + layout['result']) - (1 << 32) if get(vd + layout['result']) >> 31 else \
-                get(vd + layout['result'])
-    quiesce = image.address('video_decode_quiesce', UNIT)
-    assert call(image.address('os_quiesce_register'), quiesce) == 1, (name, 'registration refused')
+        done, answered = answer()
+        if done:
+            close_answer = answered
+    assert call(image.address('os_owner_register'), owner, image.enums['OS_QUIESCE_VIDEO_DECODE'],
+                image.enums['OS_SERVICE_VIDEO_DECODE']) == 1, (name, 'registration refused')
     state['requested'] = 1
     start, results, events = state['time'], [], None
     while state['time'] - start < BOUND_US:
@@ -486,7 +481,8 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
             break
         if schedule and events is None:
             # The owner's close, with one more quiesce step on the supervisor's core placed among its stores.
-            shared = [(vd + layout['dev.' + n], 4) for n in ('phase', 'close_started', 'reported', 'quiesced')]
+            shared = [(vd + layout[n], 4) for n in ('phase', 'close_started')] + [
+                (owner + L['os_owner']['quiesce'] + L['os_quiesce']['result'], 4)]
             cores = TwoCores(uc, shared, SENTINEL)
             state['slice_done'] = False
             enter(task, 0, stack=STACKS + 0x40000)
@@ -505,9 +501,8 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         state['time'] += PASS_US
     posted = None
     if inject:
-        result = get(vd + layout['result'])
-        posted = {'injected': bool(state.get('injected')), 'request': get(vd + layout['request']),
-                  'op': get(vd + layout['op']), 'result': result - (1 << 32) if result >> 31 else result,
+        done, result = answer()
+        posted = {'injected': bool(state.get('injected')), 'done': done, 'result': result,
                   'deadline_index': state['deadline_index'], 'blocked': state['blocked'],
                   'waits_with_input_pending': sum(1 for w in state['deadline_waits'] if w['pending'][0])}
     record = {}
@@ -517,7 +512,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         'posted': posted,
         'case': name, 'passes': len(results), 'last_result': results[-1],
         'done_within_bound': results[-1] == QUIESCE['DONE'], 'elapsed_us': state['time'] - start,
-        'phase': get(vd + layout['dev.phase']), 'recorded_fault_step': get(vd + layout['dev.fault_step']),
+        'phase': get(vd + layout['phase']), 'recorded_fault_step': get(vd + layout['fault'], 8) >> 32,
         'close_answer': close_answer, 'record': record, 'schedule': schedule, 'events': events,
         'any_fault': QUIESCE['FAULT'] in results,
         'notes': [(hex(s), hex(v)) for s, v in state['notes']],
@@ -530,7 +525,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
 
 
 def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field,
-                    attach_result=1):
+                    post, answer, attach_result=1):
     """The service's decode, from an OPEN service whose decoder is started (as after run 6b3ec3f5's open), through
     the image's own do_decode, executor, binding and INTID 81 handler, then the application's close. The IOMMU owner
     and the allocator are answered by hooks; the decoder model completes at the trigger, and the planes are filled
@@ -565,7 +560,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         put(decoder + L['a733_video_decoder'][field], value)
     put(decoder + L['a733_video_decoder']['version'], VERSION_E0 << 32 | VERSION_E4, 8)
     put(vd + layout['initialized'], 1)
-    put(vd + layout['dev.phase'], enums['OS_DEVICE_OPEN'])
+    put(vd + layout['phase'], enums['VD_OPEN'])
     alloc = {'next': ARENA, 'iova': IOVA_BASE, 'spans': [], 'scans': [], 'cache': [], 'events': []}
     reserved = state['decode_ranges'] = {}
 
@@ -633,19 +628,23 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
                              ('os_iommu_unmap', unmap), ('os_iommu_map', remap),
                              ('os_owner_private_memory_release', release), ('aarch64_device_cache', cache)):
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
-    job = vd + layout['job']
-    for field, value, n in (('input_base', extents[0], 8), ('output_base', extents[1], 8), ('input_offset', 0, 8),
-                            ('output_offset', 0, 8), ('input_bytes', len(jpeg), 4), ('output_bytes', host.PIXELS, 4)):
-        put(job + layout['job.' + field] - layout['job'], value, n)
+    def set_job(**fields):
+        for field, value in fields.items():
+            put(JOB + L['ss_video_decode_jpeg'][field], value, 8 if field.endswith(('base', 'offset')) else 4)
+    set_job(input_base=extents[0], output_base=extents[1], input_offset=0, output_offset=0, input_bytes=len(jpeg),
+            output_bytes=host.PIXELS)
+    def fault_words():
+        word = get(vd + layout['fault'], 8)
+        return f'fault {word >> 32:#x} {word & 0xffffffff:#x}'
     task = image.address('os_video_decode_task', UNIT)
     problems = []
-    put(vd + layout['job.output_bytes'], 1)
-    put(vd + layout['op'], enums['DECODE_OP']); put(vd + layout['request'], enums['POSTED'])
+    set_job(output_bytes=1)
+    post('CALL_DECODE', state['time'] + 240_000, JOB)
     state['slice_done'] = False
     call(task, 0, stack=STACKS + 0x40000)
-    if get(vd + layout['result']) != 0xffffffff or get(vd + layout['request']) != enums['DONE'] or alloc['spans']:
+    if answer() != (1, -1) or alloc['spans']:
         problems.append('a short output must be refused before the masters attach')
-    put(vd + layout['job.output_bytes'], host.PIXELS)
+    set_job(output_bytes=host.PIXELS)
     # An APP1 payload gives the second frame a larger input span with identical pixels.
     expanded = jpeg[:2] + b'\xff\xe1\x10\x02' + bytes(4096) + jpeg[2:]
     ve, gic = others['ve'], others['gic']
@@ -653,25 +652,22 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     for frame, source in enumerate((jpeg, expanded, jpeg), 1):
         uc.mem_write(REGIONS, source)
         uc.mem_write(REGIONS + 0x100000, b'\x5a' * host.PIXELS)
-        put(vd + layout['job.input_bytes'], len(source))
+        set_job(input_bytes=len(source))
         deadline = state['time'] + 240_000
-        put(vd + layout['job_deadline'], deadline, 8)
-        put(vd + layout['request'], enums['POSTED'])
+        post('CALL_DECODE', deadline, JOB)
         state['slice_done'] = False
         call(task, 0, stack=STACKS + 0x40000)
         if attach_result == -2:
-            if not alloc['spans'] or getattr(ve, 'triggered', False) or get(vd + layout['result']) != 0xffffffff:
+            if not alloc['spans'] or getattr(ve, 'triggered', False) or answer() != (1, -1):
                 problems.append('an attach that retains ownership must fault before starting the decoder')
-            put(vd + layout['op'], enums['CLOSE_OP']); put(vd + layout['request'], enums['POSTED'])
+            post('CALL_CLOSE')
             state['slice_done'] = False
             call(task, 0, stack=STACKS + 0x40000)
             if not (len(state['detaches']) == 1 and state['detaches'][0][0] == 0xc0 and state['detaches'][0][1] > 0):
                 problems.append(f'fault close must retire both retained masters after closing VE0: {state["detaches"]}')
             return {'case': 'decode-attach-retained', 'passed': not problems, 'problems': problems}
-        if not getattr(ve, 'triggered', False) or get(vd + layout['request']) == enums['DONE']:
-            problems.append(f'frame {frame} must block for INTID 81 after the trigger; '
-                            f"fault {get(vd + layout['dev.fault_step']):#x} "
-                            f"{get(vd + layout['dev.fault_value']):#x}")
+        if not getattr(ve, 'triggered', False) or answer()[0]:
+            problems.append(f'frame {frame} must block for INTID 81 after the trigger; {fault_words()}')
             return {'case': 'decode-runs', 'passed': False, 'problems': problems}
         if not gic.words.get(0x108, 0) & 1 << 17:
             problems.append('INTID 81 must be enabled for the trigger')
@@ -697,10 +693,8 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         output = bytes(uc.mem_read(REGIONS + 0x100000, host.PIXELS))
         done = {k: get(vd + layout['done.' + k]) for k in ('magic', 'width', 'height', 'output_bytes')}
         done_sha = bytes(uc.mem_read(vd + layout['done.sha256'], 32)).hex()
-        result = get(vd + layout['result'])
-        if get(vd + layout['request']) != enums['DONE'] or result != 1:
-            problems.append(f"frame {frame} must be answered 1: {result:#x}, fault "
-                            f"{get(vd + layout['dev.fault_step']):#x} {get(vd + layout['dev.fault_value']):#x}")
+        if answer() != (1, 1):
+            problems.append(f'frame {frame} must be answered 1: {answer()}, {fault_words()}')
         if output != reference or done_sha != host.REFERENCE_SHA256:
             problems.append(f'frame {frame} pixels or their hash differ from the reference')
         if done != {'magic': host.DONE_MAGIC, 'width': 48, 'height': 32, 'output_bytes': host.PIXELS}:
@@ -733,10 +727,10 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         problems.append(f'the second request must retire and replace only the input mapping: {alloc["events"]}')
     # Then the application's close: the masters detached before the binding's close.
     detaches = state['detaches']
-    put(vd + layout['op'], enums['CLOSE_OP']); put(vd + layout['request'], enums['POSTED'])
+    post('CALL_CLOSE')
     state['slice_done'] = False
     call(task, 0, stack=STACKS + 0x40000)
-    if get(vd + layout['result']) != 1 or get(vd + layout['dev.phase']) != enums['OS_DEVICE_CLOSED']:
+    if answer() != (1, 1) or get(vd + layout['phase']) != enums['VD_CLOSED']:
         problems.append('the close after the decode must be answered 1 and end CLOSED')
     if [m_ for m_, _ in detaches] != [0xc0] or detaches[0][1] != 0:
         problems.append(f'the close must detach masters 6 and 7 before any CCU write: {detaches}')
@@ -745,13 +739,13 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
 
 
 
-def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu, others, vd, at_deadline=False):
+def row_wait_case(uc, image, layout, enums, state, put, get, ret, post, answer, task_call, ccu, others, vd, at_deadline=False):
     """The open of a CLOSED service whose row the owner never answers: the two bounds, then the refusal; or, with
     at_deadline, the supply wait, then the refusal of the binding at the open's deadline."""
     L = image.layouts
     put(vd + layout['initialized'], 1)
-    put(vd + layout['rail'] + L['a733_rail_token']['id'], 1, 8)
-    row = vd + layout['row']
+    put(vd + layout['domain.rail'] + L['a733_rail_token']['id'], 1, 8)
+    row = vd + layout['domain.row']
     put(row + L['a733_power_domain_row']['domains'], SCRATCH, 8)
     put(row + L['a733_power_domain_row']['notify'], RET, 8)
     providers = image.address('providers')
@@ -763,8 +757,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     put(domains + L['a733_power_domains']['config'] + L['a733_power_service_config']['tick_us'], TICK_US)
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)  # its first member, now
     authority = shared + L['a733_native_usb']['rails'] + L['a733_rail_leases']['authority']
-    put(vd + layout['job_deadline'], state['time'] + OPEN_ALLOWANCE_US, 8)
-    put(vd + layout['op'], enums['OPEN_OP']); put(vd + layout['request'], enums['POSTED'])
+    post('CALL_OPEN', state['time'] + OPEN_ALLOWANCE_US)
     rows = []
 
     def resume():
@@ -794,9 +787,9 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
         problems.append(f'before verification the wait must end at the open deadline, {supply} us: {rows[0]} us')
     if not at_deadline and not verified - 100 <= rows[1] <= verified:
         problems.append(f'after verification the wait must be the PCK600 bound plus two ticks, {verified} us: {rows[1]} us')
-    if get(vd + layout['request']) != enums['DONE'] or get(vd + layout['result']) != 0xffffffff:
+    if answer() != (1, -1):
         problems.append('the open must be answered -1')
-    if get(vd + layout['dev.phase']) != enums['OS_DEVICE_CLOSED'] or get(vd + layout['dev.fault_step']) != enums['VD_STEP_ROW_TIMEOUT']:
+    if get(vd + layout['phase']) != enums['VD_CLOSED'] or get(vd + layout['fault'], 8) >> 32 != enums['VD_STEP_ROW_TIMEOUT']:
         problems.append('the service must end CLOSED with step VD_STEP_ROW_TIMEOUT')
     if ccu.writes or others['ve'].reads or others['ve'].writes:
         problems.append('an unanswered row leaves nothing written and no close')
@@ -806,7 +799,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     if get(unit + L['a733_video_unit']['deadline'], 8) or get(unit + L['a733_video_unit']['failed']):
         problems.append('the refused open must leave the binding with no deadline and not failed, so a reopen runs')
     return {'case': 'row-wait-deadline' if at_deadline else 'row-wait', 'waits_us': rows, 'passes': len(state['waits']), 'elapsed_us': state['time'],
-            'phase': get(vd + layout['dev.phase']), 'recorded_fault_step': get(vd + layout['dev.fault_step']),
+            'phase': get(vd + layout['phase']), 'recorded_fault_step': get(vd + layout['fault'], 8) >> 32,
             'ccu_writes': [(hex(a), hex(v)) for a, v in ccu.writes], 'problems': problems, 'passed': not problems,
             'notes': [(hex(s), hex(v)) for s, v in state['notes']]}
 
@@ -855,7 +848,7 @@ def main():
     a.output.mkdir(parents=True, exist_ok=False)
     image = Image(a.image, LAYOUTS)
     layout, enums = members(a.image)
-    assert layout and enums['OS_DEVICE_CLOSED'] == 0 and enums['OS_DEVICE_FAULT'] == 4
+    assert layout and enums['VD_CLOSED'] == 0 and enums['VD_FAULT'] == 2
     cases = [('quiesce-closes', {}), ('application-closes', {'application_close': True}),
              ('close-step-fails', {'stuck': {0xa8c: 0x00040004}}), ('uncertain-access', {'uncertain': True})]
     rows, failures = [], []
@@ -869,7 +862,6 @@ def main():
     for name, options in (('decode-timeout-closes', {'decode': 'timeout'}),
                           ('request-during-close', {'decode': 'timeout', 'inject': 'request'}),
                           ('quiesce-during-close', {'decode': 'timeout', 'inject': 'quiesce', 'application_close': True}),
-                          ('deadline-waits-on-index-0', {'decode': 'timeout', 'inject': 'request', 'mutant': True}),
                           ('decode-drained-closes', {'decode': 'drained', 'application_close': True}),
                           ('decode-detach-fails', {'decode': 'timeout', 'detach': -1})):
         row = run_case(image, layout, enums, name, **options)
@@ -888,7 +880,7 @@ def main():
                     any(int(s, 16) & 0xfff != SITE_DECODER for s, _ in row['notes']):
                 problems.append('a failed detach must leave the service FAULT with site 0x941 notes')
         else:
-            if not row['done_within_bound'] or row['notes'] or row['phase'] != enums['OS_DEVICE_CLOSED']:
+            if not row['done_within_bound'] or row['notes'] or row['phase'] != enums['VD_CLOSED']:
                 problems.append('the service must close, with no fault note, and the registry reach DONE')
             if name == 'decode-timeout-closes' and row['recorded_fault_step'] != enums['VD_STEP_DECODE_TIMEOUT']:
                 problems.append('the first fault must be kept')
@@ -898,30 +890,16 @@ def main():
             problems.append('the close must not touch a decoder register')
         if options.get('inject'):
             p, inject = row['posted'], options['inject']
-            want_op = enums['DECODE_OP'] if inject == 'request' else enums['CLOSE_OP']
             if not p['injected'] or not p['waits_with_input_pending']:
                 problems.append('the input did not arrive during a deadline wait of the close')
-            elif p['request'] != enums['DONE'] or p['op'] != want_op or p['result'] != -1:
-                problems.append(f"the owner left the {inject} unanswered: request {p['request']}, op {p['op']}, "
-                                f"result {p['result']} (expected DONE, {want_op}, -1); deadline index "
-                                f"{p['deadline_index']}, owner blocked {p['blocked']}")
-            if options.get('mutant'):
-                # The mutant must fail; its row passes when it does.
-                problems = [] if problems else ['an owner whose deadline waits take index 0 was not detected']
+            elif p['done'] != 1 or p['result'] != -1:
+                problems.append(f"the owner left the {inject} unanswered: done {p['done']}, result {p['result']} "
+                                f"(expected 1, -1); owner blocked {p['blocked']}")
         row['passed'] = not problems
         row['problems'] = problems
         if problems:
             failures.append(name)
         rows.append(row)
-    # The producers that end the owner's deadline waits give the index those waits take.
-    index = next(r['posted']['deadline_index'] for r in rows if r['case'] == 'request-during-close')
-    gives = run_case(image, layout, enums, 'hints-reach-deadline-waits', decode='timeout', hints=True)['gives']
-    ok = index not in (None, 0) and gives == [index, index]
-    rows.append({'case': 'hints-reach-deadline-waits', 'deadline_index': index, 'gives': gives, 'passed': ok,
-                 'problems': [] if ok else [f'the row wake and INTID 81 must give the deadline index {index}, not '
-                                            f'index 0: gave {gives}']})
-    if not ok:
-        failures.append('hints-reach-deadline-waits')
     row = run_case(image, layout, enums, 'decode-runs', decode='run')
     rows.append(row)
     if not row['passed']:
@@ -950,7 +928,7 @@ def main():
                 problems.append(f'the registry did not reach DONE within {BOUND_US} us: the return stops at 0x742')
             if row['notes']:
                 problems.append('a closed service must not publish a fault note')
-            if row['phase'] != enums['OS_DEVICE_CLOSED'] or row['recorded_fault_step'] != enums['VD_STEP_COLD']:
+            if row['phase'] != enums['VD_CLOSED'] or row['recorded_fault_step'] != enums['VD_STEP_COLD']:
                 problems.append('the service must be CLOSED with its first fault kept')
             ccu = {int(k, 16): int(v, 16) for k, v in row['ccu'].items()}
             if ccu[0xa88] & 0x80000000 or ccu[0xa8c] & 0x40004 or ccu[0x220] != 0x01204d00 or ccu[0x5e4] != 0x40306:
@@ -975,7 +953,7 @@ def main():
     races = []
     for schedule in sweep:
         row = run_case(image, layout, enums, 'quiesce-closes', schedule=schedule)
-        if row['any_fault'] or row['notes'] or not row['done_within_bound'] or row['phase'] != enums['OS_DEVICE_CLOSED']:
+        if row['any_fault'] or row['notes'] or not row['done_within_bound'] or row['phase'] != enums['VD_CLOSED']:
             races.append({'schedule': schedule, 'events': row['events'], 'notes': row['notes'], 'phase': row['phase']})
     rows.append({'case': 'quiesce-among-close-stores', 'writer_events': writer_events, 'schedules': len(sweep),
                  'reported': races[:8], 'passed': not races and writer_events >= 2,
@@ -993,7 +971,7 @@ def main():
     for row in rows:
         detail = f"{row['schedules']} placements over {row['writer_events']} close stores" if 'schedules' in row else \
             f"{row['passes']} passes, {row['elapsed_us']} us" if 'passes' in row else \
-            f"gives {row['gives']}" if 'gives' in row else 'host.py offsets match the DWARF'
+            'host.py offsets match the DWARF'
         print('PASS' if row['passed'] else 'FAIL', row['case'], detail, '; '.join(row['problems']))
     if failures:
         raise SystemExit(f'{len(failures)} of {len(rows)} cases failed')

@@ -269,28 +269,23 @@ static int sequence_arm(void)
     if(!gic_words(irq)||((irq[0]|irq[1]|irq[2])&VD_INTID_BIT))return 0;
     atomic_store_explicit(&vd.irq_seen,0,memory_order_relaxed);
     atomic_store_explicit(&vd.armed,1,memory_order_release);
-    int armed=0;
-    do {
-        armed=gicv3_spi_rearm(&vd.gic);
-        if(!armed)pause_us(10);
-    } while(!armed&&timely());
-    return armed==1;
+    return os_owner_gic_enable(&vd.gic);
 }
 static int sequence_wait(unsigned picture)
 {
-    while(!atomic_load_explicit(&vd.irq_seen,memory_order_acquire)){
-        if(!timely()||atomic_load_explicit(&vd.dev.quiesce_wanted,memory_order_acquire))return 0;
-        (void)sunstone_deadline_wait_until(vd.limit);
-    }
+    SS_STACK_TARGET(os_owner.ready,decode_ready);
+    (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,decode_ready),NULL,vd.limit);
+    if(!atomic_load_explicit(&vd.irq_seen,memory_order_acquire))return 0;
     if(atomic_load_explicit(&vd.irq_seen,memory_order_acquire)!=1)return 0;
     sequence.report->frame[picture].irq=vd.irq_ticks;
     return 1;
 }
 
-static int do_decode(void)
+static int do_decode(const struct ss_video_decode_jpeg *unused,uint64_t deadline)
 {
-    os_device_clear_fault(&vd.dev);
-    vd.limit=vd.job_deadline;
+    (void)unused;
+    clear_fault();
+    vd.limit=deadline;
     if(sequence.started||!timely())return refuse(VD_STEP_DECODE,0);
     const struct sequence_io *io=&sequence_io;
     if(!io->stream||!io->stream_bytes||!io->report)return refuse(VD_STEP_DECODE_INPUT,0);
@@ -324,7 +319,7 @@ static int do_decode(void)
             return refuse(VD_STEP_DECODE_MEMORY,i);
     }
     for(;;){
-        if(!timely()||atomic_load_explicit(&vd.dev.quiesce_wanted,memory_order_acquire))
+        if(!timely()||stopping())
             return sequence_fail(VD_STEP_DECODE_TIMEOUT);
         const unsigned state=sequence.run.state,index=sequence.run.index;
 #if SUNSTONE_VDEC_CODEC == 264

@@ -1,9 +1,9 @@
 #ifndef SUNSTONE_VIDEO_DECODE_H
 #define SUNSTONE_VIDEO_DECODE_H
 /* Video decoder class for baseline JPEG on VE0. The first ss_video_decode_open powers the decoder. One OS
- * owner task does every register access (apps/os/video_decode.c, docs/video-decode-os.md). Every call returns at once:
- * 1 done, 0 not yet (repeat the identical call after ss_video_decode_wait), -1 refused or failed. One request is in
- * flight.
+ * device owner does every register access (apps/os/video_decode.c, apps/os/device-owner.h, docs/video-decode-os.md).
+ * Every call blocks until the owner has run it, and returns 1 done or -1 refused or failed; calls from several tasks
+ * run one at a time in the order they arrived. A call made after a stop of the OS began returns -1.
  *
  * Open powers PCK600 domain 2 through the shared power-domain owner, cold-starts the decoder with PLL_VE0 at 624 MHz and
  * reads its identity. Each decode produces one picture. One open accepts multiple pictures in succession. */
@@ -46,7 +46,8 @@ int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *,uint64_t dead
 int ss_video_decode_done(struct ss_video_decode_done *out);
 /* 1 with the step and value of the check that refused or failed, 0 when none, -1 without the service. */
 int ss_video_decode_fault(uint32_t *step, uint32_t *value);
-/* Block until the request in flight is answered or wait_us elapses. */
+/* Returns at once: every call blocks until it is answered, so no request is in flight to wait for. Kept for callers
+ * that waited for a call that returned 0, which no call returns now. */
 void ss_video_decode_wait(uint32_t wait_us);
 #ifdef __cplusplus
 }

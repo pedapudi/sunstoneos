@@ -3,7 +3,8 @@
 The OS image has a JPEG service for the VE decoder at `0x01c0e000`.
 It is an optional service: the first `ss_video_decode_open` powers the decoder. Applications call
 [the decoder API](../include/sunstone_video_decode.h). The priority-3
-owner task on CPU 4 uses the shared platform binding for decoder registers.
+device owner ([`apps/os/device-owner.h`](../apps/os/device-owner.h)) on CPU 4 uses the shared platform binding for decoder registers. Every
+call blocks until the owner has run it and returns 1 or -1; calls from several tasks queue.
 The power-domain owner controls PCK600 domain 2.
 An image links the service when its application lists
 `sunstone-a733-os-video-decode` in `LIBRARIES`.
@@ -19,7 +20,7 @@ Applications can set an absolute job deadline with `ss_video_decode_jpeg_until`.
 Open accepts an absolute deadline through `ss_video_decode_open_until`.
 A call without a deadline (`ss_video_decode_open`, `ss_video_decode_jpeg`)
 waits for the engine's completion interrupt, and a stop ends that wait
-(`apps/os/media-deadline.h`). A return request wakes the owner
+(`apps/os/media-deadline.h`). The stop's request wakes the owner
 even during an interrupt wait. An unfinished job enters the retained failure
 path so the owner can close the device before detaching its mappings.
 
@@ -78,8 +79,8 @@ images.
 
 The service follows the rule in [the failure-return audit](designs/failure-return-audit.md#a-faulted-device-service-closes-before-it-reports): a faulted device service closes before it reports.
 
-1. A failure after the first write puts the service in FAULT. The open returns -1, and `ss_video_decode_fault` gives the step and value. The service keeps its tokens and gates and starts nothing new.
-2. The application's close, or the stop's quiesce if it comes first, runs the binding's close once with `faulted` set ([video-platform.md, Close](video-platform.md#close)).
+1. A failure after the first write puts the service in FAULT. The open returns -1, and `ss_video_decode_fault` gives the step and value. The service keeps its tokens and gates and starts nothing new. Outside a stop the failure is recorded with the OS at once (site `0x941`), which makes the service unavailable, and the owner closes the device before it answers the call that failed.
+2. The application's close, or the stop's close if it comes first, runs the binding's close once with `faulted` set ([video-platform.md, Close](video-platform.md#close)).
 3. When every step reads back, the service is CLOSED and stays closed for the power lifetime. The close answers -1, the fault stays in `ss_video_decode_fault`, and the quiesce reports DONE. The run therefore ends with a normal return and its result record.
 4. Two cases make the service stay FAULT, and the quiesce then reports fault site `0x941`, with the failing step in bits 31:24 and its value in bits 23:0:
    - a close step whose readback differs;
@@ -87,7 +88,7 @@ The service follows the rule in [the failure-return audit](designs/failure-retur
 
 The record names the word a refused comparison judged and why the unit failed ([video-platform.md](video-platform.md#cold-startup-identifies-a-fixed-rom-profile-before-power-on), "Failures").
 
-[checks/os-vdec-fault-return.py](../checks/os-vdec-fault-return.py) executes the image's own quiesce registry, owner task and binding, starting from the state that the stage-1 run `1794712072331160946-bd447f26` left when hold B refused:
+[checks/os-vdec-fault-return.py](../checks/os-vdec-fault-return.py) executes the image's own quiesce registry, device owner and binding, with the application's calls queued as `os_owner_call`s, starting from the state that the stage-1 run `1794712072331160946-bd447f26` left when hold B refused:
 - the quiesce or an application close closes the decoder, and the registry reaches DONE within the 3 s bound with no fault note;
 - a close step that does not hold, or an uncertain failure, stays FAULT at site `0x941`.
 

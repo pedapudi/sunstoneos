@@ -74,7 +74,7 @@ def run(elf, codec, scenario, reference):
     pixels = default_ref if default_ref is not None else reference
     picture_bytes = host.REFERENCE[codec][0]
 
-    def exercise(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field):
+    def exercise(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field, post, answer):
         uc.mem_map(IN, 0x200000)
         uc.mem_map(OUT, 0x200000)
         uc.mem_map(ARENA, 0x400000)
@@ -158,14 +158,13 @@ def run(elf, codec, scenario, reference):
                             ('pll_locked', 1), ('pll_done', 1)):
             put(unit_field(name), value)
         put(vd+layout['initialized'], 1)
-        put(vd+layout['dev.phase'], enums['OS_DEVICE_OPEN'])
-        put(vd+layout['op'], enums['DECODE_OP'])
-        put(vd+layout['request'], enums['POSTED'])
+        put(vd+layout['phase'], enums['VD_OPEN'])
+        post('CALL_DECODE', 240_000)
         task = image.address('os_video_decode_task', base.UNIT)
         call(task, 0)
         gic = others['gic']
         delivered = 0
-        while get(vd+layout['request']) != enums['DONE']:
+        while not answer()[0]:
             until, _ = state['waits'][-1]
             if until == 240_000:
                 assert engine.triggers == delivered + 1 and gic.words[0x108] & (1 << 17)
@@ -201,7 +200,7 @@ def run(elf, codec, scenario, reference):
             ret(uc, 0)
             uc.emu_start(uc.reg_read(UC_ARM64_REG_PC), base.SENTINEL, count=5_000_000)
 
-        result = get(vd+layout['result'])
+        result = answer()[1] & 0xffffffff
         before_close = len(ccu.writes)
         input_slots = 1 if codec == 264 else 2
         assert spans and all(s[3] == 1 for s in spans[:input_slots]) and all(s[3] == 3 for s in spans[input_slots:])
@@ -209,21 +208,20 @@ def run(elf, codec, scenario, reference):
         expected_triggers = 1 if scenario == 'stale-irq' else 2
         assert scans == [6,7]*(2*expected_irqs) and delivered == expected_irqs
         assert engine.triggers == expected_triggers and events.count('interrupt-wait') == expected_triggers
-        put(vd+layout['op'], enums['CLOSE_OP'])
-        put(vd+layout['request'], enums['POSTED'])
+        post('CALL_CLOSE')
         call(task, 0)
         if scenario != 'complete':
             step = {'timeout': 'VD_STEP_DECODE_TIMEOUT', 'late-fault': 'VD_STEP_DECODE_RUN',
                     'stale-irq': 'VD_STEP_DECODE_GIC'}[scenario]
-            assert result == 0xffffffff and get(vd+layout['result']) == 0xffffffff
+            assert result == 0xffffffff and answer()[1] & 0xffffffff == 0xffffffff
             assert not state['detaches'] and get(unit_field('uncertain')) == 1
-            assert get(vd+layout['dev.phase']) == enums['OS_DEVICE_FAULT']
-            assert get(vd+layout['dev.fault_step']) == enums[step]
+            assert get(vd+layout['phase']) == enums['VD_FAULT']
+            assert get(vd+layout['fault'], 8) >> 32 == enums[step]
             assert get(OUT+8) == 1
             assert bytes(uc.mem_read(OUT+host.REPORT_BYTES,picture_bytes)) == pixels[:picture_bytes]
         else:
-            assert result == 1 and get(vd+layout['result']) == 1
-            assert get(vd+layout['dev.phase']) == enums['OS_DEVICE_CLOSED']
+            assert result == 1 and answer()[1] == 1
+            assert get(vd+layout['phase']) == enums['VD_CLOSED']
             assert state['detaches'] == [(0xc0,len(ccu.writes))] and len(ccu.writes)>before_close
             assert all(get(record + image.layouts['os_iommu_iova']['masters'], 2) == 0 for record in reserved)
             assert scans == [6,7]*5

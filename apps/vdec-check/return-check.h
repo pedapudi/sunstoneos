@@ -20,8 +20,8 @@ struct vdec_sequence_report {
 _Static_assert(sizeof(struct vdec_sequence_report)==112, "host.py checks the report wire layout");
 
 /* Decode the stream (Annex B, prefixed by the first picture's byte count for HEVC) into the report and the pixels
- * behind it, report_bytes in all. Both are the caller's memory, kept until the call returns nonzero: 1 decoded, 0
- * pending (call again after ss_video_decode_wait), -1 refused or failed (apps/os/video_decode.c). */
+ * behind it, report_bytes in all. Both are the caller's memory, kept until the call returns: 1 decoded, -1 refused or
+ * failed (apps/os/video_decode.c). The call blocks until the owner has run it. */
 #include <stddef.h>
 int vdec_check_sequence(const void *stream, size_t stream_bytes, void *report, size_t report_bytes);
 
