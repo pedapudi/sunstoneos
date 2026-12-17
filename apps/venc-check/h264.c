@@ -111,7 +111,7 @@ static void fill_picture(uint8_t *buf, uint32_t k)
 
 void venc_h264_main(void);
 void venc_h264_init(void);
-void venc_h264_init(void) { ss_main_task(2, 8192, SS_CORE(2)); }
+void venc_h264_init(void) { ss_main_task(2, 65536, SS_CORE(2)); }
 
 void venc_h264_main(void)
 {

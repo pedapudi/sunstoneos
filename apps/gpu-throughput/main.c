@@ -205,7 +205,7 @@ const uint32_t ss_result_bytes = sizeof(struct throughput_result);
 
 void gpu_throughput_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(6));
+    ss_main_task(2, 65536, SS_CORE(6));
 }
 
 void gpu_throughput_main(void)

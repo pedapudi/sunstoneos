@@ -85,7 +85,7 @@ const struct ss_rt_cores ss_rt_cores = { .mask = SUNSTONE_LATENCY_RT_CORES };
 
 void latency_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(6));
+    ss_main_task(2, 32768, SS_CORE(6));
 #ifdef SUNSTONE_LATENCY_NPU
     /* The NPU ring's producer, the NPU's owner tasks and its interrupt on CPU0 (cmake/a733-os.cmake). */
     if (ss_npu_core() != LATENCY_NPU_CORE) ss_fail_value(LATENCY_NPU_FAIL_CORE, ss_npu_core());

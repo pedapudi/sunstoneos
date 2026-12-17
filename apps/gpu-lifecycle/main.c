@@ -73,7 +73,7 @@ static uint32_t checked_output(const volatile uint32_t *output, uint32_t sequenc
 
 void gpu_lifecycle_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 65536, SS_CORE(2));
     ss_progress_window(5000000);
 }
 void gpu_lifecycle_main(void)

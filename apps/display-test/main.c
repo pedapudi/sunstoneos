@@ -25,7 +25,7 @@ const uint32_t ss_result_bytes = sizeof(struct report);
 
 void display_test_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
     /* Setting a mode reads the EDID (about 0.1 s a block) and waits 50 ms for the link. */
     ss_progress_window(2000000);
 }

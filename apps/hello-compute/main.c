@@ -17,7 +17,7 @@ void hello_compute_main(void);
 void hello_compute_init(void);
 void hello_compute_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(6));
+    ss_main_task(2, 16384, SS_CORE(6));
 }
 #endif
 

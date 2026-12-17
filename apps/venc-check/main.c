@@ -175,7 +175,7 @@ void venc_check_init(void);
 /* The main task on core 2 with an 8 KiB stack. */
 void venc_check_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(2));
+    ss_main_task(2, 65536, SS_CORE(2));
 }
 
 void venc_check_main(void)

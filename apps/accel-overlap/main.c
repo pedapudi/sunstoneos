@@ -942,7 +942,7 @@ static void clock_words(void)
 
 void accel_overlap_init(void)
 {
-    ss_main_task(3, 16384, SS_CORE(6));
+    ss_main_task(3, 65536, SS_CORE(6));
     const uint32_t workers = ss_worker_cores();
     if (ss_main_core() != MAIN_CORE || ss_npu_core() != NPU_CORE || !(workers >> NPU_CORE & 1u)) ss_fail(0x060);
     for (unsigned w = 0; w < STREAM_WORKERS; ++w)

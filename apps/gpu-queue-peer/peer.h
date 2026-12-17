@@ -9,8 +9,8 @@ int gpu_queue_peer_accepted(uint32_t wait_ticks);
 int gpu_queue_peer_wait(uint32_t wait_ticks);
 /* 1 when a reset failed the peer's first job and it resubmitted, else 0. */
 unsigned gpu_queue_peer_resets(void);
-/* The peer's task: priority 2, the owner's default, and a 16 KiB stack. */
+/* The peer's task: priority 2, the owner's default, and a 64 KiB stack. */
 #define GPU_QUEUE_PEER_COMPOSITION(shared_program) \
     const struct ss_gpu_share ss_gpu_share = { \
-        "gpu-queue-peer", 2u, 16384u, gpu_queue_peer_main, &(shared_program) }
+        "gpu-queue-peer", 2u, 65536u, gpu_queue_peer_main, &(shared_program) }
 #endif

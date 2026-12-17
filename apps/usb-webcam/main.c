@@ -45,7 +45,7 @@ const uint32_t ss_result_bytes = HEADER + LIST + FRAME_ROOM;
 
 void usb_webcam_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
 }
 
 static uint64_t now_us(void) { return ss_counter_ticks() / 24; }

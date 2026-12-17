@@ -40,7 +40,7 @@ void CHECK_INIT(void);
 void CHECK_MAIN(void);
 void CHECK_INIT(void)
 {
-    ss_main_task(2, 8192, SS_CORE(2));
+    ss_main_task(2, 65536, SS_CORE(2));
 }
 
 static const void *stream;

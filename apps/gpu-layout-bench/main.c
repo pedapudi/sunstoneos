@@ -322,7 +322,7 @@ const uint32_t ss_result_bytes = sizeof(struct layout_bench_result);
 
 void gpu_layout_bench_init(void)
 {
-    ss_main_task(2, 16384, SS_CORE(6));
+    ss_main_task(2, 65536, SS_CORE(6));
 }
 
 void gpu_layout_bench_main(void)

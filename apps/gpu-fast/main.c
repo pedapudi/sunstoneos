@@ -316,7 +316,7 @@ static void read_config(struct bench_input *input)
 
 void gpu_fast_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(2));
+    ss_main_task(2, 65536, SS_CORE(2));
 }
 void gpu_fast_main(void)
 {

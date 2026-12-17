@@ -22,7 +22,7 @@ static void hold(void){ss_wait_until(ss_counter_ticks()/24u+3000000u);}
 
 void fan_pwm_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
     ss_progress_window(10000000);
 }
 void fan_pwm_main(void)

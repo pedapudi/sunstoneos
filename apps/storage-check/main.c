@@ -40,7 +40,7 @@ static _Noreturn void finish(unsigned step, int value, unsigned before)
 
 void storage_check_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(2));
+    ss_main_task(2, 32768, SS_CORE(2));
 }
 
 void storage_check_main(void)

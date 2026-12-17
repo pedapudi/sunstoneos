@@ -39,7 +39,7 @@ static int at_top(void)
 }
 void event_waits_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(6));
+    ss_main_task(2, 16384, SS_CORE(6));
 }
 void event_waits_main(void)
 {

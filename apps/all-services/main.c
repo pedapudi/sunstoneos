@@ -880,7 +880,7 @@ void all_services_init(void)
 {
     /* An A76 core of its own, below the OS's service tasks, with a 32 KiB guarded main stack.
      * The progress window is the end's need (END_US): the HFP close and the final write report no progress. */
-    ss_main_task(2, 32768, SS_CORE(6));
+    ss_main_task(2, 65536, SS_CORE(6));
     ss_progress_window(END_US);
 }
 

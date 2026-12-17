@@ -147,7 +147,7 @@ static unsigned load(const char *path, unsigned access, struct ss_span *span)
 
 void gpu_linear_replay_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(6));
+    ss_main_task(2, 65536, SS_CORE(6));
 }
 
 void gpu_linear_replay_main(void)

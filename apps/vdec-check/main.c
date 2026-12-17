@@ -76,7 +76,7 @@ static uint8_t *memory(size_t bytes)
 
 void vdec_check_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(2));
+    ss_main_task(2, 65536, SS_CORE(2));
 }
 void vdec_check_main(void)
 {

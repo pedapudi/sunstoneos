@@ -37,7 +37,7 @@ static void top(void)
 }
 void dma_events_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(6));
+    ss_main_task(2, 16384, SS_CORE(6));
 }
 void dma_events_main(void)
 {

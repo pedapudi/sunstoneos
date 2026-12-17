@@ -23,7 +23,7 @@ const uint32_t ss_result_bytes = sizeof(struct report);
 
 void adc_read_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
     ss_progress_window(2000000);
 }
 void adc_read_main(void)

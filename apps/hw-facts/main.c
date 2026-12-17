@@ -14,7 +14,7 @@ const uint32_t ss_result_bytes = sizeof(struct hwf_table);
 
 void hw_facts_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
 }
 void hw_facts_main(void)
 {

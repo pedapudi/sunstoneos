@@ -13,7 +13,7 @@ void wifi_udp_check_main(void);
 
 void wifi_udp_check_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
 }
 
 static void read_peer(uint8_t input[INPUT_BYTES])

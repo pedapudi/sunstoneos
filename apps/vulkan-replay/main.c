@@ -56,7 +56,7 @@ static int read_input(const char *path, void *data, uint64_t bytes)
 
 void vulkan_replay_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(2));
+    ss_main_task(2, 65536, SS_CORE(2));
 }
 void vulkan_replay_main(void)
 {

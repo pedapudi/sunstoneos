@@ -17,7 +17,7 @@ const uint32_t ss_result_bytes = 1580 + 4 + 1400 * 8;
 
 void usb_empty_fail_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
     ss_progress_window(2000000);
 }
 void usb_empty_fail_main(void)

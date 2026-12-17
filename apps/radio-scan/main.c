@@ -13,7 +13,7 @@ _Static_assert(sizeof(struct radio_scan_result) <= 48, "radio-scan result fits t
 
 void radio_scan_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
 }
 void radio_scan_main(void)
 {

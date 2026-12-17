@@ -164,7 +164,7 @@ static void relay_task(void *unused)
 
 void ssh_shell_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
 }
 /* Serving: until the service asks the application to finish, whatever the radio is doing; the OS's stop parks the
  * application here. Finishing: until the radio has fenced the network after the service drained. */

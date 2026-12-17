@@ -77,7 +77,7 @@ static uint32_t differing(const uint8_t *out, const uint8_t *frame, int still_on
 
 void deinterlace_check_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
     ss_progress_window(2000000);
 }
 void deinterlace_check_main(void)

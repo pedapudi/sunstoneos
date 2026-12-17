@@ -23,7 +23,7 @@ _Static_assert(sizeof(struct queue_add_result) == 48, "queue-add result fits the
 
 void queue_add_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 16384, SS_CORE(2));
 }
 void queue_add_main(void)
 {

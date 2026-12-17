@@ -21,7 +21,7 @@ void bluetooth_check_main(void);
 void bluetooth_check_init(void)
 {
     /* The same task can run the Classic audio or HID fixture. */
-    ss_main_task(2, 16384, SS_CORE(2));
+    ss_main_task(2, 32768, SS_CORE(2));
 }
 
 /* The file at path read whole into the heap; 0 when it is absent, and an empty file is refused. */

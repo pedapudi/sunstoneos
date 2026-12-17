@@ -98,7 +98,7 @@ const uint32_t ss_result_bytes = sizeof(struct contexts_result);
 
 void gpu_contexts_init(void)
 {
-    ss_main_task(2, 4096, SS_CORE(2));
+    ss_main_task(2, 65536, SS_CORE(2));
 }
 
 void gpu_contexts_main(void)

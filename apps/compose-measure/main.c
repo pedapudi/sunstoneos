@@ -365,7 +365,7 @@ static void card_read(void)
 void compose_measure_init(void)
 {
     /* As apps/npu-soak: an A76 core of its own, below the OS's service tasks. */
-    ss_main_task(2, 16384, SS_CORE(6));
+    ss_main_task(2, 65536, SS_CORE(6));
     ss_progress_window(2000000);
 }
 
