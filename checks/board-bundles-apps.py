@@ -65,7 +65,7 @@ The check:
   detail lines, and of bundle 4's walk-block acceptance on the walk records
   that port 3-3 returned;
 - writes each image's controlled outcomes, which the runner of --tree must
-  accept, and build.json for tools/prepare-board-bundles.py.
+  accept, and build.json.
 
 Run it from the source tree, which must lie outside ~/.cache/sunstoneos: the
 provider objects record the compile directory. No step contacts a device.

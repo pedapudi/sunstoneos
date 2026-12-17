@@ -53,7 +53,7 @@ consumers use named values, including patch context and computed-value fixtures:
 | `platform/a733/cpu_continue.c`, `platform/a733/cpu_continue.S`, `checks/a733-cpu-continue.py` | Explicit uncached value for the Normal-NC continuation profile |
 | `apps/gpu-entry-checkpoint/check.py`, `apps/gpu-finite/host-check.py` | Explicit uncached value of their frozen images |
 | `apps/gpu-cache-permission/main.c`, `apps/gpu-cache-permission/check.py` | Explicit cached value of the permission diagnostic |
-| `apps/board-bundles-cpu/main.c`, `tools/prepare-board-bundles.py` | Both values for the forced-walk comparison |
+| `apps/board-bundles-cpu/main.c`, `prepare-board-bundles.py` (retired) | Both values for the forced-walk comparison |
 | `checks/memtest-map-admission.py`, `checks/region-el0.c` | Explicit cached value for the mapping fixtures |
 | `arch/aarch64/umem_cpu.c` | Descriptor-store cleaning for the image's uncached-walk override |
 

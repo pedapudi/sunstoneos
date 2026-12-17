@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Read the 32-bit words of one Read bundle through the boot ROM's FEL interface.
 
-Usage (under the coordinator's bundle-run.py, which sets SUNSTONE_USB_PORT):
-  board-read.py WORDS.json EVIDENCE_DIR
+Usage (the coordinator sets SUNSTONE_USB_PORT):
+  board-bundles-next-read.py WORDS.json EVIDENCE_DIR
 
-tools/prepare-board-bundles.py ships this file unchanged as board-read.py in
-every Read bundle (docs/designs/board-bundles-next.md). WORDS.json is data
-only: each word has either a block with no software gate (CCU, R_CCU, SID,
+WORDS.json is data only: each word has either a block with no software gate (CCU, R_CCU, SID,
 the CPU PLL block, SPC or S_TZMA) or a condition word listed earlier, with a
 mask and a value. The reader:
 
