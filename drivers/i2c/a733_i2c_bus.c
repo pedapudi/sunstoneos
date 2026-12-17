@@ -120,13 +120,13 @@ int a733_i2c_engine_irq(struct a733_i2c_engine *e)
         wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG | (m->length > 1 ? A733_I2C_CNTR_ACK : 0u));
         return 0;
     case 0x50: /* byte received and acknowledged */
-        if (!reading) break;
-        if (e->cursor < m->length) m->data[e->cursor++] = (uint8_t)rd(e, A733_I2C_DATA);
+        if (!reading || e->cursor + 1 >= m->length) break;
+        m->data[e->cursor++] = (uint8_t)rd(e, A733_I2C_DATA);
         wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG | (e->cursor + 1 < m->length ? A733_I2C_CNTR_ACK : 0u));
         return 0;
     case 0x58: /* last byte received, not acknowledged */
-        if (!reading) break;
-        if (e->cursor < m->length) m->data[e->cursor++] = (uint8_t)rd(e, A733_I2C_DATA);
+        if (!reading || e->cursor + 1 != m->length) break;
+        m->data[e->cursor++] = (uint8_t)rd(e, A733_I2C_DATA);
         return next(e);
     case 0x20: case 0x48:
         if (reading != (status == 0x48)) break;

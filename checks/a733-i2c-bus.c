@@ -232,6 +232,19 @@ int main(void)
     assert(a733_i2c_engine_begin(&e, &one, 1));
     m.stat = 0x18; m.flag = 1;   /* a write acknowledgement during a read */
     assert(run(&e, &m) > 0 && e.result == A733_I2C_UNEXPECTED);
+    /* A read's status that does not fit the byte's position ends the transfer, and no byte is taken for it: 0x58 (not
+     * acknowledged) before the last byte, 0x50 (acknowledged) at the last. */
+    for (unsigned at = 0; at < 4; ++at) {
+        setup(&e, &m);
+        uint8_t got[4] = {0x5a, 0x5a, 0x5a, 0x5a};
+        struct a733_i2c_message four = {0x50, A733_I2C_READ, got, 4};
+        assert(a733_i2c_engine_begin(&e, &four, 1));
+        while (e.active && !(m.phase == RX && e.cursor == at && (m.stat == 0x50 || m.stat == 0x58))) a733_i2c_engine_irq(&e);
+        m.stat = at == 3 ? 0x50 : 0x58;
+        a733_i2c_engine_irq(&e);
+        assert(!e.active && e.result == A733_I2C_UNEXPECTED && m.stops == 1);
+        for (unsigned i = at; i < 4; ++i) assert(got[i] == 0x5a);
+    }
 
     /* Deadline abort: STOP is requested, the transfer ends as TIMEOUT, and a late interrupt is spurious. */
     setup(&e, &m);
