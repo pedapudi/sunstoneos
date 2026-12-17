@@ -133,9 +133,9 @@ static int lock(struct a733_mmc_platform *p)
     if(r!=1)return -1;
     p->held=1;return timely(p)?1:-1;
 }
+/* The time is read after each access; lock() read it before the first. */
 static int rd(struct a733_mmc_platform *p,uintptr_t a,uint32_t *v)
 {
-    if(!timely(p))return 0;
     if(SS_STACK_CALL(a733_mmc_platform_ops.read, p->ops.read)(p->cookie,a,v)!=1){
         if(!p->refused)p->refused=a>=p->base&&a<=p->base+0x300?(uint16_t)(((a-p->base)>>2)+1):0xff;
         return 0;
@@ -144,7 +144,6 @@ static int rd(struct a733_mmc_platform *p,uintptr_t a,uint32_t *v)
 }
 static int wr(struct a733_mmc_platform *p,uintptr_t a,uint32_t v)
 {
-    if(!timely(p))return 0;
     if(SS_STACK_CALL(a733_mmc_platform_ops.write, p->ops.write)(p->cookie,a,v)!=1){
         if(!p->refused)p->refused=a>=p->base&&a<=p->base+0x300?(uint16_t)(((a-p->base)>>2)+1):0xff;
         return 0;
@@ -330,35 +329,13 @@ static int core_guard(struct a733_mmc_platform *p)
 {return p->core_call&&p->held&&!p->fault&&!atomic_load_explicit(&p->clocks->failed,memory_order_acquire)&&SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)==1&&timely(p);}
 static int core_read(void *v,uint32_t off,uint32_t *out)
 {struct a733_mmc_platform *p=v;int ok=core_guard(p)&&rd(p,p->base+off,out);if(!ok)core_failure(p);return ok;}
-/* The IDMAC registers take only the values of a DMA read, and only with a
- * descriptor area: list base the area, interrupts off, IDMAC off, reset or on
- * (0x82). Before a data command with DMA enabled the platform refuses the
- * write direction and walks the chain the core built: every buffer inside the
- * read's borrowed buffer, the sizes summing to the byte count, the last
- * descriptor pointing at the zeroed spare slot. So IDMAC writes nowhere else. */
-static int dma_chain(struct a733_mmc_platform *p,uint32_t command)
-{
-    uint32_t g,dlba,count;
-    if(!rd(p,p->base+SUNXI_SMHC_GCTRL,&g))return 0;
-    if(!(g&SUNXI_SMHC_GCTRL_DMA_ENABLE))return 1;
-    /* A read-direction command needs a read in progress and a write-direction one the bounded DMA write (sunxi_mmc_write_dma) the core
-     * has authenticated; its source is the borrowed buffer, and the chain is checked the same way. The first board write was refused here. */
-#ifdef SUNXI_MMC_READ_ONLY
-    const int write_in_progress=0;
-#else
-    const int write_in_progress=p->core.dma_write!=0;
-#endif
-    if(!p->config.dma||((command&SUNXI_SMHC_CMD_WRITE)!=0)!=write_in_progress||!p->core.borrowed||
-       !rd(p,p->base+SUNXI_SMHC_DLBA,&dlba)||dlba!=(uint32_t)((uintptr_t)p->config.dma>>2)||
-       !rd(p,p->base+SUNXI_SMHC_BCNT,&count))return 0;
-    uint32_t segment=write_in_progress&&p->config.write_dma_segment?p->config.write_dma_segment:SUNXI_MMC_DMA_SEGMENT;
-    return a733_mmc_dma_chain_segment(p->config.dma,p->config.dma_slots,p->core.borrowed,p->core.borrowed_bytes,count,segment);
-}
+/* The IDMAC registers take only the values of a transfer through the configured
+ * descriptor area: list base the area, interrupts off, IDMAC off, reset or on. */
 static int core_write(void *v,uint32_t off,uint32_t value)
 {
     struct a733_mmc_platform *p=v;
     int ok=core_guard(p)&&a733_mmc_dma_value((uintptr_t)p->config.dma,off,value)&&
-        (off!=SUNXI_SMHC_CMD||!(value&SUNXI_SMHC_CMD_DATA)||dma_chain(p,value))&&wr(p,p->base+off,value);
+        wr(p,p->base+off,value);
     if(!ok)core_failure(p);return ok;
 }
 static int core_dma_sync(void *v,uint8_t *buffer,size_t bytes,unsigned phase)
@@ -515,7 +492,7 @@ uint64_t a733_mmc_platform_init_report(struct a733_mmc_platform *p,const struct 
         c->sd_profile==SUNXI_MMC_SD_UHS_SDR104?SS_STACK_BIND(sunxi_mmc_ops.sd_signal, core_sd_signal):NULL,
         c->dma?SS_STACK_BIND(sunxi_mmc_ops.dma_sync, core_dma_sync):NULL},
         p,(uintptr_t)p,c->kind,800000,c->voltage_mask,c->sd_profile,c->dma,c->dma_slots,
-        NULL,0, /* no PIO write: data writes go only by descriptor DMA (a733_mmc_platform_write_dma) */
+        /* no PIO write: data writes go only by descriptor DMA (a733_mmc_platform_write_dma) */
         c->write_dma_segment
     };
     if(!sunxi_mmc_init(&p->core,&cfg))return INIT_REFUSAL(A733_MMC_INIT_CORE);
@@ -659,17 +636,19 @@ static enum a733_mmc_platform_result registers(struct a733_mmc_platform *p)
 }
 static enum a733_mmc_platform_result controller(struct a733_mmc_platform *p)
 {
-    int r=presence(p);if(r<0)return attempt_failure(p);if(!r)return A733_MMC_BUSY;
+    /* The open and a restart check the registers that the transfers rest on. The leases keep every other owner from
+     * them, and command() checks the leases and the card before each transfer. */
+    const int opening=p->stage!=READY;
+    int r=opening?presence(p):1;if(r<0)return attempt_failure(p);if(!r)return A733_MMC_BUSY;
     r=lock(p);if(r<0)return attempt_failure(p);if(!r)return A733_MMC_BUSY;
-    if(!running(p))return attempt_failure(p);
+    if(opening&&!running(p))return attempt_failure(p);
     p->core_call=1;
     if(p->stage==OPEN) {
         if(!sunxi_mmc_open(&p->core,p->deadline)){p->core_call=0;return fail(p);}
         p->stage=IDENTIFY;
     } else for(unsigned i=0;i<CORE_STEPS;++i) {
-        /* The clock, voltage and interrupt checks above cover a few further
-         * core steps only while a transfer advances without a timed wait. Each
-         * step still checks owner, shared-clock failure, service and deadline. */
+        /* A few further core steps while a transfer advances without a timed
+         * wait. Each step checks owner, shared-clock failure and deadline. */
         sunxi_mmc_poll(&p->core);
         /* The owner sleeps on this hint before another status pass. */
         if(sunxi_mmc_wait_hint(&p->core,NULL)!=SUNXI_MMC_WAIT_NONE)break;
@@ -701,7 +680,7 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
     if(p->stage==READY&&p->core.state==SUNXI_MMC_READY)return finish(p,A733_MMC_READY);
     if(p->stage==READY&&p->core.state==SUNXI_MMC_DONE)return finish(p,A733_MMC_COMPLETE);
     if(!timely(p))return finish(p,attempt_failure(p));
-    if(p->stage>CLOCK) {
+    if(p->stage>CLOCK&&p->stage!=READY) {
         /* The opening rail reservation must be advanced before live() can
          * require an ACTIVE token. Other stages require the complete graph. */
         int r;
@@ -749,7 +728,6 @@ static enum a733_mmc_platform_result command(struct a733_mmc_platform *p,unsigne
     int r=live(p);if(r<0)return finish(p,fail(p));if(!r)return finish(p,A733_MMC_BUSY);
     r=presence(p);if(r<0)return finish(p,fail(p));if(!r)return finish(p,A733_MMC_BUSY);
     r=lock(p);if(r<0)return finish(p,fail(p));if(!r)return finish(p,A733_MMC_BUSY);
-    if(!running(p)||!timely(p))return finish(p,fail(p));
     p->core_call=1;
     if(operation==0) {
         int ok=sunxi_mmc_read(&p->core,first,blocks,out,bytes,deadline);

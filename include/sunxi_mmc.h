@@ -161,10 +161,6 @@ struct sunxi_mmc_config {
      * that only this core writes. Every sector read uses IDMAC. */
     volatile struct sunxi_mmc_dma_descriptor *dma;
     size_t dma_slots;
-    /* Private capacity for the immutable snapshot of a PIO write. NULL with
-     * zero bytes disables PIO writes. The span belongs to the core lifetime. */
-    uint8_t *pio_snapshot;
-    size_t pio_snapshot_bytes;
     /* Zero keeps the full descriptor span. A 512-byte write segment exposes
      * byte progress during a multi-block command. */
     uint16_t write_dma_segment;
@@ -226,19 +222,12 @@ struct sunxi_mmc_write_request {
     size_t bytes;
     uint64_t deadline_us;
 };
-struct sunxi_mmc_write_identity {
-    uintptr_t core, token;   /* token: the writer's config.token */
-    enum sunxi_mmc_kind kind;
-    struct sunxi_mmc_card card;
-};
 struct sunxi_mmc_write_authority {
     void *context;
-    /* Exactly 1 allows this exact immutable request on this card. Bounded,
-     * non-reentrant; temporary arguments must not be retained or changed. The
+    /* 1 allows this request. Asked once, before the first command. The
      * OS's provider is the card's write fence (drivers/storage/a733_storage_bounds.c),
      * which allows only sectors inside the ranges its verified table declares. */
-    int (*admit)(void *,const struct sunxi_mmc_write_identity *,
-                 const struct sunxi_mmc_write_request *);
+    int (*admit)(void *,const struct sunxi_mmc_write_request *);
 };
 struct sunxi_mmc {
     struct sunxi_mmc_config config;
@@ -256,9 +245,6 @@ struct sunxi_mmc {
     uint8_t dma_read; /* The current read uses IDMAC. */
     uint64_t read_start_us, sd_ocr_since;
     struct sunxi_mmc_write_request write_request;
-    struct sunxi_mmc_write_identity write_identity;
-    struct sunxi_mmc_write_authority write_authority;
-    unsigned writing;
     uint8_t dma_write; /* The write in progress is a CMD25 descriptor-DMA write. */
     uint8_t wait;      /* enum sunxi_mmc_wait of the last poll that did not finish */
     uint32_t (*irq_taken)(void *);   /* see sunxi_mmc_set_irq */
@@ -322,18 +308,6 @@ static inline uint8_t sunxi_mmc_piece_class(uint32_t blocks) { return blocks <= 
  * requires a 64-byte aligned buffer and enough registered descriptors. */
 int sunxi_mmc_read(struct sunxi_mmc *, uint64_t first_sector, uint32_t blocks,
                    uint8_t *buffer, size_t bytes, uint64_t absolute_deadline_us);
-/* Low-level, default-denied write primitive, below boot/update policy. A missing
- * authority refuses without callbacks or MMIO. Accepted input is copied into a
- * registered private snapshot. The original source stays borrowed until
- * successful take; a fault retains it and every lease. Source and callback-owned
- * storage must stay exclusive and disjoint from the core. Request and authority
- * descriptors are copied; the caller may reuse those descriptors after return.
- * Writes use CMD24 separately for each sector in the active user area. No atomic
- * multi-sector, power-loss durability, rollback or readback claim is made.
- * Default native platform APIs and register filters remain read-only; the
- * separate concrete storage service may bind an authenticated writer. */
-int sunxi_mmc_write(struct sunxi_mmc *,const struct sunxi_mmc_write_request *,
-                    const struct sunxi_mmc_write_authority *);
 /* ACMD13: the 64-byte SD Status into buffer (SD cards only, READY state). Complete with poll and
  * take like a read; result.received is 64. Present in the read-only build. */
 #define SUNXI_MMC_SD_STATUS_BYTES 64u

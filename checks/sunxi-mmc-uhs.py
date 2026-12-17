@@ -231,7 +231,7 @@ runtime_mutations = [
     ('no-runtime-step-down', 'drivers/storage/a733_mmc_platform.c', 'ceiling=timing-1;why=SUNXI_MMC_MODE_ERRORS;', 'ceiling=timing;why=SUNXI_MMC_MODE_ERRORS;'),
     ('no-retune-first', 'drivers/storage/a733_mmc_platform.c', 'if(errors>=2){', 'if(errors>=1){'),
     ('irq-mode-not-left-after-fault', 'drivers/storage/a733_mmc_platform.c', 'if(p&&p->initialized&&!enable){p->irq_mode=0;return 1;}', ''),
-    ('writes-not-recoverable', 'drivers/storage/sunxi_mmc.c', 'h->state == SUNXI_MMC_FAULT && h->config.kind == SUNXI_MMC_SD &&', 'h->state == SUNXI_MMC_FAULT && !h->writing && h->config.kind == SUNXI_MMC_SD &&'),
+    ('writes-not-recoverable', 'drivers/storage/sunxi_mmc.c', 'h->state == SUNXI_MMC_FAULT && h->config.kind == SUNXI_MMC_SD &&', 'h->state == SUNXI_MMC_FAULT && !h->dma_write && h->config.kind == SUNXI_MMC_SD &&'),
     ('setup-clock-update-unmasked', 'drivers/storage/sunxi_mmc.c', '!wr(h, 4, (1u << 16) | MASK_DAT0) || !fence(h) || !wr(h, 0x18, UPDATE)', '!wr(h, 4, 1u << 16) || !fence(h) || !wr(h, 0x18, UPDATE)'),
     ('restart-pending-fatal', 'drivers/storage/a733_mmc_platform.c', 'return masked_pending(p,p->core.restart!=0);', 'return masked_pending(p,0);'),
     ('restart-forgets-1v8', 'drivers/storage/sunxi_mmc.c', 'fresh.reenter = h->card.signal_1v8;', 'fresh.reenter = 0;'),

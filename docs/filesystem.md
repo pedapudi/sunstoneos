@@ -100,8 +100,8 @@ task can use that function to yield or to record watchdog progress. The read
 succeeds only when the core returns to READY with no error and exactly the
 requested byte count.
 
-The core checks the deadline, the platform's retained ownership and card
-presence on every poll. A CRC error, a removed card, lost ownership or an
+The core checks the deadline and the platform's retained ownership on every
+poll, and the platform checks card presence before each request. A CRC error, a removed card, lost ownership or an
 expired deadline faults the core; the binding then reports a failure and the
 port stops. If the core refuses to start, because it is not READY or the
 deadline has already passed, the binding reports a refusal and nothing is

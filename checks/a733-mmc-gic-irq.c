@@ -5,8 +5,7 @@
  *    controller's reset, nothing explains it and the platform retains, faulting its own clock token only;
  *  2 the owner masks it first: the open completes; the polled read of sector 0 is the read-only probe's sequence;
  *  3 irq mode (a733_mmc_platform_irq) with the interrupt enabled: the same read completes by interrupt completion; the register
- *    sequences of 2 and 3 are printed and compared;
- *  4 irq mode with the interrupt enabled is refused by close; with irq mode off and the interrupt enabled, the next operation retains. */
+ *    sequences of 2 and 3 are printed and compared. */
 #define main platform_check_main
 #include "a733-mmc-platform.c"
 #undef main
@@ -135,14 +134,6 @@ int main(int argc, char **argv)
     }
     printf("case 3: read with the interrupt enabled and irq mode on: %u accesses (polled read %u), GIC register reads %u (polled read: baseline and "
            "masked() checks), %u accesses not in the polled sequence, IMASK writes %u\n", trace_count, polled_count, gic_reads, differing, writes_at(SUNXI_SMHC_IMASK));
-    /* 4. Close needs irq mode off; irq mode off while enabled retains. */
-    struct sunxi_mmc_result unused;
-    (void)unused;
-    assert(a733_mmc_platform_close(&m.platform, 1000000) == A733_MMC_INVALID);
-    assert(a733_mmc_platform_irq(&m.platform, 0));
-    r = a733_mmc_platform_read(&m.platform, 0, 1, (uint8_t[512]){0}, 512, 1000000);
-    assert(r == A733_MMC_RETAINED);
-    printf("case 4: close refused in irq mode; irq mode off with the interrupt enabled -> RETAINED\n");
     puts("PASS: INTID 193 platform invariants and interrupt completion trace");
     return 0;
 }

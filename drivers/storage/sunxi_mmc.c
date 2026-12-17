@@ -63,7 +63,7 @@
 
 enum { P_IDLE, P_SD_IF, P_SD_APP, P_SD_OCR, P_MMC_QUERY, P_MMC_OCR,
        P_CID, P_RCA, P_CSD, P_SELECT, P_STATUS, P_BLOCKLEN, P_EXT,
-       P_EXT_STATUS, P_READ, P_READ_STATUS, P_WRITE_PRE, P_WRITE, P_WRITE_STATUS,
+       P_EXT_STATUS, P_READ, P_READ_STATUS, P_WRITE_PRE,
        P_SD_SCR_APP, P_SD_SCR, P_SD_WIDTH_APP, P_SD_WIDTH,
        P_SD_SWITCH_CHECK, P_SD_SWITCH_SET, P_SD_CLOCK, P_SD_MODE_STATUS,
        P_SD_VOLTAGE, P_SD_SIGNAL, P_SD_UHS_CHECK, P_SD_UHS_SET, P_SD_TUNE,
@@ -198,17 +198,8 @@ int sunxi_mmc_init(struct sunxi_mmc *h, const struct sunxi_mmc_config *c)
         if (a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), base, bytes) ||
             a733_extents_overlap_prechecked((uintptr_t)c, sizeof(*c), base, bytes)) return 0;
     } else if (c->dma_slots) return 0;
-    /* Read-only builds cannot borrow write-snapshot memory. */
-    if (!WRITE_ON && c->pio_snapshot) return 0;
     if (WRITE_ON && c->write_dma_segment &&
         !sunxi_mmc_dma_write_blocks(c->dma_slots,c->write_dma_segment)) return 0;
-    if (WRITE_ON && c->pio_snapshot) {
-        if (c->pio_snapshot_bytes < SUNXI_MMC_BLOCK_BYTES ||
-            !a733_ranges_disjoint(h, sizeof(*h), c->pio_snapshot, c->pio_snapshot_bytes) ||
-            !a733_ranges_disjoint(c, sizeof(*c), c->pio_snapshot, c->pio_snapshot_bytes) ||
-            (c->dma && !a733_ranges_disjoint((const void *)c->dma, c->dma_slots * sizeof *c->dma,
-                                             c->pio_snapshot, c->pio_snapshot_bytes))) return 0;
-    } else if (c->pio_snapshot_bytes) return 0;
     *h = (struct sunxi_mmc){0};
     h->config = *c;
     h->initialized = 1;
@@ -355,9 +346,6 @@ int sunxi_mmc_read(struct sunxi_mmc *h, uint64_t first, uint32_t blocks,
                  a733_extents_overlap_prechecked(base, bytes, (uintptr_t)h->config.dma,
                                                 h->config.dma_slots * sizeof *h->config.dma))) ||
         a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), base, bytes) ||
-        (WRITE_ON && h->config.pio_snapshot &&
-         a733_extents_overlap_prechecked(base, bytes, (uintptr_t)h->config.pio_snapshot,
-                                        h->config.pio_snapshot_bytes)) ||
         first >= h->card.sectors || blocks > h->card.sectors - first) return 0;
     uint64_t last = first + blocks - 1;
     if ((h->card.sector_addressed && last > UINT32_MAX) ||
@@ -408,17 +396,6 @@ uint32_t sunxi_mmc_au_sectors(const uint8_t status[SUNXI_MMC_SD_STATUS_BYTES], i
     return sectors[value];
 }
 #ifndef SUNXI_MMC_READ_ONLY
-static int same_card(const struct sunxi_mmc_card *a,const struct sunxi_mmc_card *b)
-{
-    for(unsigned i=0;i<4;++i)if(a->cid[i]!=b->cid[i]||a->csd[i]!=b->csd[i])return 0;
-    return a->ocr==b->ocr&&a->sectors==b->sectors&&a->rca==b->rca&&
-        a->sector_addressed==b->sector_addressed&&a->ext_revision==b->ext_revision;
-}
-static int same_request(const struct sunxi_mmc_write_request *a,const struct sunxi_mmc_write_request *b)
-{
-    return a->policy_token==b->policy_token&&a->first_sector==b->first_sector&&
-        a->blocks==b->blocks&&a->source==b->source&&a->bytes==b->bytes&&a->deadline_us==b->deadline_us;
-}
 static int writable(const struct sunxi_mmc *h)
 {
     /* CSD command class4, 512-byte writes, and neither whole-card WP flag.
@@ -429,62 +406,10 @@ static int writable(const struct sunxi_mmc *h)
         (!(h->ext_csd[179]&7u)&&!h->ext_csd[61]&&!h->ext_csd[15]&&!h->ext_csd[33]&&
          !(h->ext_csd[171]&5u));
 }
-static int write_admitted(struct sunxi_mmc *h)
-{
-    const struct sunxi_mmc_write_identity *i=&h->write_identity;
-    if(!h->writing||!h->write_authority.admit||i->core!=(uintptr_t)h||
-       i->token!=h->config.token||i->kind!=h->config.kind||!same_card(&i->card,&h->card)||
-       !writable(h)||h->deadline_us!=h->write_request.deadline_us||
-       h->borrowed!=h->write_request.source||h->borrowed_bytes!=h->write_request.bytes)goto fail;
-    struct sunxi_mmc_write_identity identity=*i;
-    struct sunxi_mmc_write_request request=h->write_request;
-    struct sunxi_mmc_write_authority authority=h->write_authority;
-    int result=SS_STACK_CALL(sunxi_mmc_write_authority.admit, authority.admit)(authority.context,&identity,&request);
-    if(result!=1||identity.core!=(uintptr_t)h||identity.token!=h->config.token||
-       identity.kind!=h->config.kind||!same_card(&identity.card,&h->card)||
-       !same_card(&identity.card,&h->write_identity.card)||
-       identity.core!=h->write_identity.core||identity.token!=h->write_identity.token||
-       identity.kind!=h->write_identity.kind||!same_request(&request,&h->write_request)||
-       authority.admit!=h->write_authority.admit||authority.context!=h->write_authority.context||
-       !writable(h)||h->deadline_us!=request.deadline_us||h->borrowed!=request.source||
-       h->borrowed_bytes!=request.bytes)goto fail;
-    return 1;
-fail: fault(h,SUNXI_MMC_ADMISSION);return 0;
-}
-int sunxi_mmc_write(struct sunxi_mmc *h,const struct sunxi_mmc_write_request *r,
-                    const struct sunxi_mmc_write_authority *a)
-{
-    if(!h||!h->initialized||h->entered||h->state!=SUNXI_MMC_READY||
-       !a733_span_excl(r,sizeof(*r))||!a733_span_excl(a,sizeof(*a))||!a->admit||!r->policy_token||
-       a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r,sizeof(*r))||
-       a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)a,sizeof(*a))||
-       !r->blocks||r->blocks>SUNXI_MMC_COMMAND_BLOCKS||r->bytes!=(size_t)r->blocks*512u||
-       !h->config.pio_snapshot||r->bytes>h->config.pio_snapshot_bytes||
-       !a733_ranges_disjoint(h->config.pio_snapshot,h->config.pio_snapshot_bytes,r->source,r->bytes)||
-       !a733_ranges_disjoint(h->config.pio_snapshot,h->config.pio_snapshot_bytes,r,sizeof(*r))||
-       !a733_ranges_disjoint(h->config.pio_snapshot,h->config.pio_snapshot_bytes,a,sizeof(*a))||
-       !a733_span_excl(r->source,r->bytes)||
-       a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r->source,r->bytes)||
-       a733_extents_overlap_prechecked((uintptr_t)r,sizeof(*r),(uintptr_t)r->source,r->bytes)||
-       a733_extents_overlap_prechecked((uintptr_t)a,sizeof(*a),(uintptr_t)r->source,r->bytes)||
-       r->deadline_us<=h->last_us||r->first_sector>=h->card.sectors||
-       r->blocks>h->card.sectors-r->first_sector||!writable(h))return 0;
-    uint64_t last=r->first_sector+r->blocks-1;
-    if((h->card.sector_addressed&&last>UINT32_MAX)||
-       (!h->card.sector_addressed&&last>UINT32_MAX/512u))return 0;
-    h->write_request=*r;h->write_authority=*a;
-    h->write_identity=(struct sunxi_mmc_write_identity){(uintptr_t)h,h->config.token,h->config.kind,h->card};
-    for(size_t n=0;n<r->bytes;++n)h->config.pio_snapshot[n]=r->source[n];
-    h->result=(struct sunxi_mmc_result){0};h->deadline_us=r->deadline_us;
-    h->borrowed=(uint8_t *)r->source;h->borrowed_bytes=r->bytes;
-    h->writing=1;h->state=SUNXI_MMC_WRITING;
-    queue(h,P_WRITE_PRE,13u|RESP|CRC|WAIT,(uint32_t)h->card.rca<<16,0,0);
-    return 1;
-}
 /* One CMD25 write through the registered descriptor DMA area. The
  * source is read by the controller, so it must stay exclusive and cache-clean for the whole operation
  * (the adapter cleans it before the transfer); the core keeps no copy. The authority callback sees the
- * exact request as for sunxi_mmc_write and every poll re-authenticates it. A transfer is not atomic: a
+ * exact request and decides it here, before the first command. A transfer is not atomic: a
  * fault retains the operation. Requires a DMA configuration. */
 int sunxi_mmc_write_dma(struct sunxi_mmc *h,const struct sunxi_mmc_write_request *r,
                         const struct sunxi_mmc_write_authority *a)
@@ -505,11 +430,11 @@ int sunxi_mmc_write_dma(struct sunxi_mmc *h,const struct sunxi_mmc_write_request
     uint64_t last=r->first_sector+r->blocks-1;
     if((h->card.sector_addressed&&last>UINT32_MAX)||
        (!h->card.sector_addressed&&last>UINT32_MAX/512u))return 0;
-    h->write_request=*r;h->write_authority=*a;
-    h->write_identity=(struct sunxi_mmc_write_identity){(uintptr_t)h,h->config.token,h->config.kind,h->card};
+    if(SS_STACK_CALL(sunxi_mmc_write_authority.admit, a->admit)(a->context,r)!=1)return 0;
+    h->write_request=*r;
     h->result=(struct sunxi_mmc_result){0};h->deadline_us=r->deadline_us;
     h->borrowed=(uint8_t *)r->source;h->borrowed_bytes=r->bytes;
-    h->writing=1;h->dma_write=1;h->dma_read=1;h->state=SUNXI_MMC_WRITING;
+    h->dma_write=1;h->dma_read=1;h->state=SUNXI_MMC_WRITING;
     h->entered=1;
     int timed=time_ok(h);
     h->entered=0;
@@ -940,16 +865,9 @@ static int ready(struct sunxi_mmc *h) { return ready_except(h, 0); }
 #ifndef SUNXI_MMC_READ_ONLY
 static void next_write(struct sunxi_mmc *h)
 {
-    if(h->dma_write) {
-        uint64_t first=h->write_request.first_sector;
-        queue(h,P_WRITE_DMA,25u|RESP|CRC|DATA|WRITE|AUTO|WAIT,(uint32_t)(h->card.sector_addressed?first:first*512u),
-              h->borrowed,h->borrowed_bytes);
-        return;
-    }
-    uint64_t first=h->write_request.first_sector+h->result.confirmed_blocks;
-    uint32_t arg=(uint32_t)(h->card.sector_addressed?first:first*512u);
-    queue(h,P_WRITE,24u|RESP|CRC|DATA|WRITE|WAIT,arg,
-          h->config.pio_snapshot+h->result.confirmed_blocks*512u,512);
+    uint64_t first=h->write_request.first_sector;
+    queue(h,P_WRITE_DMA,25u|RESP|CRC|DATA|WRITE|AUTO|WAIT,(uint32_t)(h->card.sector_addressed?first:first*512u),
+          h->borrowed,h->borrowed_bytes);
 }
 #endif
 /* SD v2 capability data is read at the admitted identification clock. No
@@ -1437,9 +1355,6 @@ static void protocol(struct sunxi_mmc *h)
     case P_WRITE_PRE:
         if(ready(h))next_write(h);
         return;
-    case P_WRITE:
-        if(card_response(h))ready_status(h,P_WRITE_STATUS);
-        return;
     case P_WRITE_DMA:
         /* The data, the automatic CMD12 and the controller teardown are done; the card may still program. */
         if(card_response(h)){
@@ -1456,17 +1371,6 @@ static void protocol(struct sunxi_mmc *h)
             ready_status(h,P_WRITE_DMA_STATUS);
         } else fault(h,SUNXI_MMC_CARD);
         return;
-    case P_WRITE_STATUS:
-        if(!card_response(h))return;
-        if((r&0x1f00u)==TRAN_READY) {
-            ++h->result.confirmed_blocks;
-            if(h->result.confirmed_blocks==h->write_request.blocks)h->state=SUNXI_MMC_DONE;
-            else next_write(h);
-        } else if(((r>>9)&15u)==7u||((r&0x1f00u)==0x800u)) {
-            if(!a733_deadline_after(h->last_us,1000,&h->retry_us)){fault(h,SUNXI_MMC_TIME);return;}
-            ready_status(h,P_WRITE_STATUS);
-        } else fault(h,SUNXI_MMC_CARD);
-        return;
 #endif
     default: fault(h, SUNXI_MMC_CARD); return;
     }
@@ -1480,9 +1384,6 @@ void sunxi_mmc_poll(struct sunxi_mmc *h)
     if (h->admitted && SS_STACK_CALL(sunxi_mmc_ops.retained, h->config.ops.retained)(h->config.context, h->config.token) != 1) {
         fault(h, SUNXI_MMC_ADMISSION); goto out;
     }
-#ifndef SUNXI_MMC_READ_ONLY
-    if(h->writing&&(!write_admitted(h)||!time_ok(h)))goto out;
-#endif
     h->wait = SUNXI_MMC_WAIT_NONE;
     if (h->state == SUNXI_MMC_READING) ++h->result.polls;
     if (UHS_ON && h->restart) restart_step(h);
@@ -1523,7 +1424,7 @@ int sunxi_mmc_take(struct sunxi_mmc *h, struct sunxi_mmc_result *out)
     *out = h->result;
     if (h->state == SUNXI_MMC_DONE) {
         h->state = SUNXI_MMC_READY; h->borrowed = 0; h->borrowed_bytes = 0; h->data = 0; h->data_bytes = 0;
-        h->writing=0;h->dma_write=0;
+        h->dma_write=0;
     }
     return 1;
 }

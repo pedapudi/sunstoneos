@@ -250,11 +250,14 @@ int main(int argc,char **argv)
     ready_storage();
     assert(a733_mmc_platform_read(&m.platform,0,1,buffer,sizeof(buffer),1000000)==A733_MMC_PENDING);
     *pmic_model_word(&m.power,0x02000310)=1u<<6;
+    /* The card leaves during a transfer: the next request sees it. */
+    enum a733_mmc_platform_result r=A733_MMC_PENDING;
+    for(unsigned i=0;i<200&&r!=A733_MMC_COMPLETE;++i){r=step();assert(r!=A733_MMC_RETAINED);}
     unsigned a=m.accesses;
-    assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_RETAINED&&m.platform.core.borrowed==buffer);
+    assert(a733_mmc_platform_take(&m.platform,&result,1000000)==A733_MMC_RETAINED&&m.platform.core.borrowed==buffer);
     contained(a);retained();
     storage_setup(SUNXI_MMC_SD);m.power.pmic[0x11]=0;
-    enum a733_mmc_platform_result r=A733_MMC_PENDING;
+    r=A733_MMC_PENDING;
     for(unsigned i=0;i<1000&&r!=A733_MMC_RETAINED;++i)r=step();
     assert(r==A733_MMC_RETAINED&&!m.accesses&&!m.platform.pin.id);retained();
     storage_setup(SUNXI_MMC_SD);*pmic_model_word(&m.power,0x02000048)=3u<<10;

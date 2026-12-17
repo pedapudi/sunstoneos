@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import sd_read_only_scan as scan
 LLD = str(Path.home() / '.cache/sunstoneos/host/usr/lib/llvm-21/bin/lld')
-FORBIDDEN_SYMBOLS = ('sunxi_mmc_write', 'next_write', 'write_admitted')
+FORBIDDEN_SYMBOLS = ('sunxi_mmc_write_dma', 'next_write')
 FORBIDDEN_COMMANDS = (24, 25, 38)
 
 
@@ -70,7 +70,7 @@ def main():
     nm = {name: run(['llvm-nm-21', str(args.output / f'{name}.o')], args.output / f'{name}-nm.log')
           for name in ('read-only', 'control')}
     assert 'sunxi_mmc_read_only_build' in nm['read-only'] and 'sunxi_mmc_read_only_build' not in nm['control']
-    assert 'sunxi_mmc_write' in nm['control'] and 'next_write' in nm['control'], 'control lost its write path'
+    assert 'sunxi_mmc_write_dma' in nm['control'] and 'next_write' in nm['control'], 'control lost its write path'
     for symbol in FORBIDDEN_SYMBOLS:
         assert not re.search(rf'\b{symbol}\b', nm['read-only']), symbol
 

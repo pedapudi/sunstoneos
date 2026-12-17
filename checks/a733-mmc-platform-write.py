@@ -2,8 +2,8 @@
 """Drive the bounded CMD25 DMA write through the platform's own core callbacks (drivers/storage/a733_mmc_platform.c) against the strict write model.
 
 checks/sunxi-mmc-write-dma.c drives the core directly with the model's callbacks, so the platform's admission of the write (its
-descriptor-chain check, the IDMAC value filter, its cache-sync and guard callbacks) is never run by it. The first board write was refused in that
-admission (dma_chain rejected every write-direction command). This check builds a test from the model's source: its controller, card and `h` are
+IDMAC value filter, its cache-sync and guard callbacks) is never run by it. The first board write was refused in that
+admission. This check builds a test from the model's source: its controller, card and `h` are
 the platform's core (`platform.core`), its register accesses go through core_read/core_write/core_dma_sync, and each of the nominal writes and one
 interrupt-completion write must complete with the platform in the path, and with the native adapter's register filter
 (drivers/storage/a733_mmc_platform_native.c, built with A733_MMC_NATIVE_HOST_TEST) between the platform and the model, bound to a verified bounds object. --platform names an older platform source for the mutation check."""
@@ -24,20 +24,19 @@ a.evidence.mkdir(parents=True, exist_ok=True)
 model = (root / 'checks/sunxi-mmc-write-dma.c').read_text()
 model = model[:model.index('int main(void)')]
 for name in ('finish', 'command', 'update', 'live', 'lock', 'rd', 'wr', 'masked', 'running', 'registers', 'controller', 'metadata', 'profile', 'voltage',
-             'presence', 'supply', 'close_idle', 'barrier', 'admit', 'retained', 'outside', 'dma_chain', 'fail', 'timely'):
+             'presence', 'supply', 'close_idle', 'barrier', 'admit', 'retained', 'outside', 'fail', 'timely'):
     model = re.sub(r'(?<![\w.>])%s\b(?=\s*[(,])' % name, 'model_' + name, model)
-assert 'static struct sunxi_mmc h;' in model and 'assert(sunxi_mmc_init(&h, &c));' in model and 'id->token == 77' in model
-# The platform reads the list base and the byte count back to walk the chain before it admits the command.
+assert 'static struct sunxi_mmc h;' in model and 'assert(sunxi_mmc_init(&h, &c));' in model
+# The register filter reads the block size, the byte count and the argument back before it admits the command.
 assert 'default: assert(!"unexpected controller read"); return 0;' in model
 model = model.replace('default: assert(!"unexpected controller read"); return 0;',
-                      'case SUNXI_SMHC_DLBA: case SUNXI_SMHC_BCNT: case SUNXI_SMHC_BLKSZ: case SUNXI_SMHC_ARG: *out = m.reg[off / 4]; return 1;\n    default: assert(!"unexpected controller read"); return 0;')
+                      'case SUNXI_SMHC_BCNT: case SUNXI_SMHC_BLKSZ: case SUNXI_SMHC_ARG: *out = m.reg[off / 4]; return 1;\n    default: assert(!"unexpected controller read"); return 0;')
 model = model.replace('m.polls, m.sleeps, m.isr_runs, h.command_step); exit(1); }',
                       'm.polls, m.sleeps, m.isr_runs, h.command_step); fprintf(stderr, "platform fault %u line %u why %u refused %u\\n", platform.fault, platform.fault_line, platform.fault_why, platform.refused); exit(1); }')
 assert 'static int start(unsigned blocks)' in model
 model = model.replace('static int start(unsigned blocks)', 'static int model_start(unsigned blocks)')
 model = model.replace('static struct sunxi_mmc h;', 'static struct a733_mmc_platform platform;\n#define h (platform.core)')
 model = model.replace('assert(sunxi_mmc_init(&h, &c));', 'assert(platform_core_init(&c));')
-model = model.replace('id->token == 77', 'id->token == (uintptr_t)&platform')
 head = '''#define _GNU_SOURCE
 #include "%s"
 #include "a733_platform_locks.h"
@@ -88,7 +87,7 @@ static int platform_core_init(const struct sunxi_mmc_config *c)
     platform.ops.now_us = clock_now;                                       /* the model's clock; the native adapter has none */
     platform.ops.dma_sync = dma_sync;
     struct sunxi_mmc_config cfg = {{core_read, core_write, core_barrier, core_now, core_admit, core_retained, core_sd_module,
-        core_read_fifo, core_write_fifo, NULL, core_dma_sync}, &platform, (uintptr_t)&platform, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_HIGH_SPEED4, c->dma,c->dma_slots,NULL,0,c->write_dma_segment};
+        core_read_fifo, core_write_fifo, NULL, core_dma_sync}, &platform, (uintptr_t)&platform, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_HIGH_SPEED4, c->dma,c->dma_slots,c->write_dma_segment};
     return sunxi_mmc_init(&platform.core, &cfg);
 }
 /* One verified bounds object admitting sectors 0 to 599 for writes, bound to the adapter once the card record is set. */

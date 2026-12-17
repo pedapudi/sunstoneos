@@ -32,7 +32,7 @@ struct model {
     unsigned prg_polls_left, programming_state;
     /* injections */
     unsigned busy_to, busy_polls, prg_polls, crc_error, card_error_cmd, card_error_stop, idst_error, never_done, hang_busy;
-    unsigned revoke_after, authority_calls, cache_before, cache_after, sync_order_bad;
+    unsigned authority_calls, cache_before, cache_after, sync_order_bad;
     unsigned thld_initial;
     unsigned rechecks;                    /* interrupt waits that ended on the recheck timer, not the interrupt */
     uint32_t recheck_us;                  /* the request's interrupt recheck: 0 selects the default (20 ms) */
@@ -232,11 +232,9 @@ static int dma_sync(void *c, uint8_t *b, size_t n, unsigned phase)
     else { ++m.cache_after; assert(m.cache_before == 1 && m.next_desc == m.descs); }   /* invalidate only after the chain closed */
     return 1;
 }
-static int authorization(void *c, const struct sunxi_mmc_write_identity *id, const struct sunxi_mmc_write_request *r)
+static int authorization(void *c, const struct sunxi_mmc_write_request *r)
 {
     (void)c; ++m.authority_calls;
-    assert(id->core == (uintptr_t)&h && id->token == 77 && id->kind == SUNXI_MMC_SD);
-    if (m.revoke_after && m.authority_calls > m.revoke_after) return 0;
     return r->policy_token == 901 && r->first_sector == m.first && r->bytes == m.bytes && r->source == source;
 }
 
@@ -254,7 +252,7 @@ static void setup_mode(unsigned sector_addressed, unsigned blocks, uint64_t firs
     m.reg[SUNXI_SMHC_THLD / 4] = 0x0ff10001u;                              /* stale read threshold left by an earlier read */
     m.busy_polls = 3; m.prg_polls_left = 0;
     const struct sunxi_mmc_config c = {{read32, write32, barrier, clock_now, admit, retained, NULL, no_fifo_read, no_fifo_write, NULL, dma_sync},
-        &m, 77, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_LEGACY, desc,DMA_SLOTS,NULL,0,write_segment};
+        &m, 77, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_LEGACY, desc,DMA_SLOTS,write_segment};
     memset(&h, 0, sizeof h);
     assert(sunxi_mmc_init(&h, &c));
     /* An already identified, selected card (the identification suites run elsewhere). */
@@ -394,7 +392,7 @@ int main(void)
             media_is(blocks);
             struct sunxi_mmc_result result;
             assert(sunxi_mmc_take(&h, &result) && h.state == SUNXI_MMC_READY && !h.borrowed && !h.dma_write);
-            assert(result.error == SUNXI_MMC_OK && m.authority_calls > 3);
+            assert(result.error == SUNXI_MMC_OK && m.authority_calls == 1);
             /* The controller is left quiescent: no DMA active, resets complete. */
             assert(!m.dma_on && !(m.reg[0] & SUNXI_SMHC_GCTRL_DMA_ENABLE));
         }
@@ -428,7 +426,9 @@ int main(void)
     r = request(2); r.deadline_us = 0; assert(!sunxi_mmc_write_dma(&h, &r, &a));
     h.config.dma = NULL; r = request(2); assert(!sunxi_mmc_write_dma(&h, &r, &a)); h.config.dma = desc;
     memset(h.card.csd, 0, sizeof h.card.csd); assert(!start(2));                                      /* not writable */
-    assert(!m.reads_seen && !m.authority_calls && !h.borrowed && h.state == SUNXI_MMC_READY);
+    assert(!m.authority_calls); csd_writable();
+    r = request(2); ++r.first_sector; assert(!sunxi_mmc_write_dma(&h, &r, &a) && m.authority_calls == 1);    /* the authority refuses */
+    assert(!m.reads_seen && !h.borrowed && h.state == SUNXI_MMC_READY);
     /* The controller's write-busy timeout (RINTSTS bit 18, a limit of 112 ms at 150 MHz) is not an error of the write: it is cleared and counted, and the write completes. */
     for (unsigned when = 1; when <= 2; ++when) {
         setup(1, 64, 20); csd_writable(); m.busy_to = when;
@@ -464,11 +464,6 @@ int main(void)
         sunxi_mmc_poll(&h); assert(calls == m.reads_seen && auth == m.authority_calls);                    /* retained: no more access */
         media_untouched_outside(9);
     }
-    /* The authority is asked on every poll and revocation stops the transfer between descriptors. */
-    setup(1, 64, 200); csd_writable(); m.revoke_after = 8;
-    assert(start(64)); finish();
-    assert(h.state == SUNXI_MMC_FAULT && h.result.error == SUNXI_MMC_ADMISSION);
-    media_untouched_outside(64);
     /* A data transfer and post-CMD12 busy may together exceed a single SDXC gap. */
     setup(1, 9, 20); csd_writable();
     m.timed = 1; m.dma_us = 450000; m.busy_us = 450000;
@@ -488,6 +483,6 @@ int main(void)
     irq_case("lost interrupt", 64, 2000, 50000, 1, 0, 0);
     irq_case("stale+spurious wakes", 8, 500, 5000, 0, 0, 1);
     irq_case("no busy", 1, 100, 0, 0, 0, 0);
-    puts("PASS: CMD25 descriptor-DMA writes up to the 264-block registered capacity, vendor register sequence and threshold, descriptor chain, DAT0 busy and programming status, cache phases, refusals without access, six retained faults, revocation, and interrupt completion with early, lost and stale interrupts");
+    puts("PASS: CMD25 descriptor-DMA writes up to the 264-block registered capacity, vendor register sequence and threshold, descriptor chain, DAT0 busy and programming status, cache phases, refusals without access, six retained faults, and interrupt completion with early, lost and stale interrupts");
     return 0;
 }

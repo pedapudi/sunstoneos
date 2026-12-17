@@ -170,13 +170,14 @@ static void read_ok(uint8_t *buffer)
     assert(r == A733_MMC_COMPLETE && a733_mmc_platform_take(&m.platform, &result, 9000000) == A733_MMC_READY);
     assert(result.received == 4096 && !result.write_started);
 }
-static void lost(uint8_t *buffer, uintptr_t address, uint32_t clear, uint32_t set)
+/* A register that a restart rests on has changed: the platform sends the card no further command. */
+static void lost(uintptr_t address, uint32_t clear, uint32_t set)
 {
     begin(1, 1, 3); assert(settle() == A733_MMC_READY);
-    assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, 9000000) == A733_MMC_PENDING);
+    assert(a733_mmc_platform_restart(&m.platform, 9000000, 3, SUNXI_MMC_MODE_RETUNE) == A733_MMC_PENDING);
     unsigned commands = u.base.command_count;
     uint32_t *w = pmic_model_word(&m.power, address); *w = (*w & ~clear) | set;
-    assert(uhs_step() == A733_MMC_RETAINED && m.platform.core.borrowed == buffer && u.base.command_count == commands);
+    assert(uhs_step() == A733_MMC_RETAINED && u.base.command_count == commands);
     retained();
 }
 /* Runtime recovery through the platform: a failed read is A733_MMC_ERROR, the recovery policy identifies again at the same ceiling (a new tuning) and then steps
@@ -253,7 +254,7 @@ static void attempt_timeout(uint8_t *buffer)
 static void write_fault(uint8_t *buffer, enum sunxi_mmc_error error)
 {
     struct sunxi_mmc *c = &m.platform.core;
-    c->state = SUNXI_MMC_FAULT; c->result.error = error; c->writing = 1; c->dma_write = 1; c->borrowed = buffer; c->borrowed_bytes = 512;
+    c->state = SUNXI_MMC_FAULT; c->result.error = error; c->dma_write = 1; c->borrowed = buffer; c->borrowed_bytes = 512;
     c->protocol = 27; c->result.interrupts = 0x8080u; c->result.tbc0 = 96u * 512u; c->result.tbc1 = 112u * 512u; c->result.desc_index = 12; c->result.where_valid = 1;
     c->result.rint_late = 0x8000u | (1u << 18); c->result.fault_line = 1234;                /* and the write-busy timeout, bit 18, which the low 16 bits cannot show; the line of the check that raised it */
     c->result.dma_status = (1u << 2) | (1u << 9); c->write_request.blocks = 256;                 /* an IDMAC fatal bus error and its summary, in a piece of 256 sectors */
@@ -308,7 +309,7 @@ static void write_recovery(uint8_t *buffer)
         assert((where >> 32 & 511) == 96 && (where >> 48 & 511) == 96 && (where >> 41 & 15) == 9 && (where >> 57 & 15) == 9 && (where >> 45 & 3) == 3 && (where >> 61 & 3) == 3);                                                                     /* the card-side blocks of each */
     }
     read_ok(buffer);                                                                    /* the retry completes and clears the count */
-    assert(m.platform.recover_errors == 0 && !m.platform.core.writing);
+    assert(m.platform.recover_errors == 0 && !m.platform.core.dma_write);
     /* Down to the lowest mode (SDR12 on a card at 1.8 V), and a stop there is a clean fault: the record is intact and the platform is not restarted. */
     for (unsigned i = 0; i < 4; ++i) { write_fault(buffer, SUNXI_MMC_TIMEOUT); recover_to_ready(); }
     assert(m.platform.core.card.timing == 1 || m.platform.core.card.timing == 0);
@@ -320,7 +321,7 @@ static void write_recovery(uint8_t *buffer)
     assert(m.platform.core.state == SUNXI_MMC_FAULT && m.platform.core.result.error == SUNXI_MMC_CARD && m.platform.core.result.interrupts == 0x8080u && m.platform.core.protocol == 27);
     /* An unrecoverable error (a lost register, a deadline in the platform) is not offered for a restart. */
     begin(1, 1, 3); assert(settle() == A733_MMC_READY);
-    m.platform.core.state = SUNXI_MMC_FAULT; m.platform.core.result.error = SUNXI_MMC_IO; m.platform.core.writing = 1;
+    m.platform.core.state = SUNXI_MMC_FAULT; m.platform.core.result.error = SUNXI_MMC_IO; m.platform.core.dma_write = 1;
     assert(uhs_step() == A733_MMC_RETAINED);
 }
 /* The retry budget of an owner is the ladder: faults with no success in between walk SDR104, SDR50, SDR25, SDR12 and end at the lowest mode, in A733_MMC_RECOVERIES calls
@@ -441,9 +442,9 @@ int main(void)
     begin(1, 1, 3); pf_settle = 0; assert(settle() == A733_MMC_RETAINED);
     assert(pf_writes == 1 && m.platform.core.result.error == SUNXI_MMC_SIGNAL && !u.cid_seen); retained();
     /* After the switch: losing 1.8 V, the selector or the 300 MHz branch retains. */
-    lost(buffer, 0x02000048, 3u << 10, 2u << 10);
-    lost(buffer, 0x02000070, 0, 1);
-    lost(buffer, 0x02003988, 1u << 21, 0);
+    lost(0x02000048, 3u << 10, 2u << 10);
+    lost(0x02000070, 0, 1);
+    lost(0x02003988, 1u << 21, 0);
     /* The default aperture filter keeps the PF selector read-only; THLD is a
      * selected SMHC register. */
     assert(!a733_mmc_platform_native_address(SUNXI_MMC_SD, 0x02000070, 1));

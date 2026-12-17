@@ -121,9 +121,8 @@ int a733_storage_bounds_allows(const struct a733_storage_bounds *b, uint64_t fir
     return 0;
 }
 
-static int authorize(void *context, const struct sunxi_mmc_write_identity *identity, const struct sunxi_mmc_write_request *request)
+static int authorize(void *context, const struct sunxi_mmc_write_request *request)
 {
-    (void)identity;
     return request->policy_token == A733_BOUNDED_WRITE_TOKEN && a733_storage_bounds_allows(context, request->first_sector, request->blocks);
 }
 void a733_storage_bounds_authority(const struct a733_storage_bounds *b, struct sunxi_mmc_write_authority *out)
