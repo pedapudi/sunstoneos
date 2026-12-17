@@ -573,14 +573,13 @@ def main():
         days = float(args.items[0]) if args.items else 7
         cutoff = time.time() - days * 86400
         targets = [p for p in BUILD.iterdir() if p.name not in references and newest(p) < cutoff]
-    if args.mode != "stale-builds":
-        kept = []
-        for target in targets:
-            try:
-                kept.append(check(target, references))
-            except SystemExit as refusal:
-                print(refusal)
-        targets = kept
+    kept = []
+    for target in targets:
+        try:
+            kept.append(check(target, references))
+        except SystemExit as refusal:
+            print(refusal)
+    targets = kept
     total = 0
     for target in targets:
         if not target.exists() and not target.is_symlink():

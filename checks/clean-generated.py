@@ -86,6 +86,13 @@ def main():
     code, text = run(home, 'build', 'fresh', '--apply', '--recent')
     assert not (build / 'fresh').exists(), text
     passed.append('a recent path is refused unless --recent')
+    # stale-builds holds the same rule: days small enough to reach a build in use select it, and the 6 hours still protect it
+    make(build / 'fresh-stale', old=False)
+    code, text = run(home, 'stale-builds', '0', '--apply')
+    assert (build / 'fresh-stale').exists() and 'changed within the last 6 hours' in text, text
+    code, text = run(home, 'stale-builds', '0', '--apply', '--recent')
+    assert not (build / 'fresh-stale').exists(), text
+    passed.append('stale-builds refuses a recent build unless --recent')
     # referenced by evidence, by a queue database, and pinned
     make(build / 'cited')
     make(build / 'queued')
@@ -126,6 +133,12 @@ def main():
     code, text = run(home, 'path', str(link), '--apply')
     assert elsewhere.exists() and 'not inside an allowed root' in text, text
     passed.append('a path outside the roots, a root itself and a link out of the build directory are refused')
+    # stale-builds applies the same refusals to what it finds in the build directory
+    os.utime(link, (OLD, OLD), follow_symlinks=False)
+    code, text = run(home, 'stale-builds', '7', '--apply')
+    assert all(p.exists() for p in (build / 'queue.sqlite3', build / 'a.token', link, elsewhere)), text
+    assert 'queue database or token' in text and 'not inside an allowed root' in text, text
+    passed.append('stale-builds refuses queue databases and tokens and a link out of the build directory')
     evidence(home, store, passed)
     slim(home, build, passed)
     # a build directory that a check names as a default input is protected, derived from the checks' sources
