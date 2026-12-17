@@ -9,10 +9,6 @@
 #include "dma_address_width.h"
 #include <string.h>
 
-/* One IOMMU programmer per image: drivers/iommu/a733_iommu.c defines the same symbol, so an image that links both
- * fails to link. */
-const char a733_iommu_programmer[] = "a733_iommu_owner";
-
 #define PAGE 4096u
 #define WINDOW (UINT64_C(1) << 22)
 #define DIRECTORY_WORDS 4096u

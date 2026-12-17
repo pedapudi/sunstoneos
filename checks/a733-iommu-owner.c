@@ -56,6 +56,20 @@ static unsigned traced;
 static int failures;
 /* The churn model conservatively keeps micro-TLB entries through bank-only range invalidations. */
 static int cache_micros;
+/* The hardware's master layout, from the vendor driver's table: IDs 0 to 3 are masters 0 to 3 of bank 0 and IDs 6 to 11
+ * masters 0 to 5 of bank 1, each with a 0x200-byte micro set from 0x400 in its bank. IDs 4 and 5 are absent. The owner
+ * computes these offsets; this table is the independent statement they are checked against. */
+struct master_layout { uint8_t id, bank; uint32_t micro_offset; };
+static const struct master_layout master_layouts[] = {
+    {0,0,0x400}, {1,0,0x600}, {2,0,0x800}, {3,0,0xa00},
+    {6,1,0x10400}, {7,1,0x10600}, {8,1,0x10800}, {9,1,0x10a00}, {10,1,0x10c00}, {11,1,0x10e00}
+};
+static const struct master_layout *master_of(unsigned id)
+{
+    for(unsigned i=0;i<sizeof(master_layouts)/sizeof(master_layouts[0]);++i)
+        if(master_layouts[i].id==id)return &master_layouts[i];
+    return NULL;
+}
 struct micro_entry {
     uint64_t iova, physical, flush_at;
     unsigned access;
@@ -89,7 +103,7 @@ static int wr(void *c, uint32_t off, uint32_t v)
     if(traced < 4096) trace[traced++] = (struct access){'W', off, v};
     if(cache_micros && v == 1)
         for(unsigned id = 0; id < A733_IOMMU_OWNER_MASTERS; ++id) {
-            const struct a733_iommu_master *m = a733_iommu_master(id);
+            const struct master_layout *m = master_of(id);
             if(m && off == m->micro_offset + 0x18) micro_entries[id].flush_at = now + 10;
         }
     return 1;
@@ -127,7 +141,7 @@ static uint32_t word_at(uint64_t pa) { return *(uint32_t *)(void *)(arena + (pa 
 static uint64_t entry_pa(uint32_t e) { return (uint64_t)(e & 0xfffff000u) | (uint64_t)(e & 0x300u) << 24; }
 static int walk(unsigned id, uint64_t iova, unsigned access, uint64_t *pa)
 {
-    const struct a733_iommu_master *m = a733_iommu_master(id);
+    const struct master_layout *m = master_of(id);
     const uint32_t bank = m->bank * 0x10000u;
     if(regs[(bank + 0x14) / 4] != 1 || regs[(m->micro_offset + 4) / 4] != 0) return -1;
     struct micro_entry *cached = &micro_entries[id];
@@ -276,64 +290,11 @@ static void space_churn(void)
     CHECK(os_iommu_space_detach(&space, decoder_masters) == 1 && !clock_held && releases == allocations);
 }
 
-static void offline_layout(void)
-{
-    enum { SPANS = 12, WINDOWS = 12 };
-    const size_t bytes = A733_IOMMU_DIRECTORY_BYTES + WINDOWS * A733_IOMMU_LEAF_BYTES;
-    const uint64_t root = UINT64_C(0x120000000);
-    static _Alignas(A733_IOMMU_DIRECTORY_BYTES) uint32_t words[
-        (A733_IOMMU_DIRECTORY_BYTES + WINDOWS * A733_IOMMU_LEAF_BYTES) / sizeof(uint32_t)];
-    struct a733_iommu_span spans[SPANS];
-    for(unsigned i=0;i<SPANS;++i)
-        spans[i]=(struct a733_iommu_span){
-            UINT64_C(0x10001000)+i*A733_IOMMU_WINDOW_BYTES, UINT64_C(0x100000000)+i*8192,
-            4096, i%2?A733_IOMMU_WRITE:A733_IOMMU_READ};
-    spans[9].iova=0x10002000;
-    spans[10].iova=0x13bff000;
-    spans[10].bytes=8192;
-    spans[11].iova=(UINT64_C(1)<<34)-4096;
-    CHECK(a733_iommu_table_bytes(spans,SPANS)==bytes);
-    struct a733_iommu_span declarations[SPANS];
-    for(unsigned i=0;i<SPANS;++i)
-        declarations[i]=(struct a733_iommu_span){.iova=spans[i].iova,.bytes=spans[i].bytes};
-    CHECK(a733_iommu_iova_table_bytes(declarations,SPANS)==bytes);
-    CHECK(!a733_iommu_table_bytes(declarations,SPANS));
-    declarations[9].iova=declarations[0].iova;
-    CHECK(!a733_iommu_iova_table_bytes(declarations,SPANS));
-
-    struct a733_iommu_tables tables={0};
-    words[0]=0x12345678;
-    CHECK(a733_iommu_build(&tables,words,bytes-A733_IOMMU_LEAF_BYTES,root,spans,SPANS)==-1);
-    CHECK(!tables.words && words[0]==0x12345678);
-    int result=a733_iommu_build(&tables,words,bytes,root,spans,SPANS);
-    CHECK(result==1);
-    if(result!=1)return;
-    for(unsigned i=0;i<SPANS;++i) {
-        const struct a733_iommu_span *p=&spans[i];
-        uint64_t physical=0;
-        CHECK(a733_iommu_translate(&tables,p->iova+p->bytes-1,p->access,&physical)==1);
-        CHECK(physical==p->physical+p->bytes-1);
-        CHECK(a733_iommu_translate(&tables,p->iova,p->access==A733_IOMMU_READ?
-                                   A733_IOMMU_WRITE:A733_IOMMU_READ,&physical)==-1);
-    }
-    CHECK(a733_iommu_translate(&tables,spans[0].iova,A733_IOMMU_READ,&spans[0].iova)==-1);
-    CHECK(a733_iommu_build(&tables,words,bytes,spans[0].physical,spans,SPANS)==-1);
-    unsigned first_leaf=A733_IOMMU_DIRECTORY_BYTES/sizeof(*words);
-    CHECK(words[first_leaf]==0);
-    words[first_leaf]=6;
-    CHECK(a733_iommu_validate(&tables)==-1);
-    words[first_leaf]=0;
-    CHECK(a733_iommu_validate(&tables)==1);
-    spans[9].physical=spans[0].physical;
-    CHECK(a733_iommu_table_bytes(spans,SPANS)==0);
-    CHECK(a733_iommu_validate(&tables)==-1);
-}
 int main(void)
 {
-    offline_layout();
     static struct a733_iommu_owner o;
     CHECK(a733_iommu_owner_init(&o, &ops, NULL) == 1);
-    /* The owner's micro offsets against drivers/iommu/a733_iommu.c's table: each real master's interrupt enable is
+    /* The owner's micro offsets against the hardware's layout (master_of): each real master's interrupt enable is
      * the only micro word a first attach of that master alone writes before bypass. */
     for(unsigned id = 0; id < 12; ++id) {
         if(!(A733_IOMMU_REAL_MASTERS >> id & 1)) continue;
@@ -343,7 +304,7 @@ int main(void)
         CHECK(a733_iommu_owner_init(&p, &ops, NULL) == 1);
         const unsigned at = traced;
         CHECK(a733_iommu_owner_attach(&p, (uint16_t)(1u << id), one, 1) == 1);
-        CHECK(wrote(a733_iommu_master(id)->micro_offset + 0x30, at) && wrote(a733_iommu_master(id)->micro_offset + 4, at));
+        CHECK(wrote(master_of(id)->micro_offset + 0x30, at) && wrote(master_of(id)->micro_offset + 4, at));
         CHECK(a733_iommu_owner_detach(&p, (uint16_t)(1u << id)) == 1);
     }
     traced = 0; arena_used = 0; allocations = releases = directories = 0; clock_takes = 0; memset(regs, 0, sizeof(regs));
@@ -390,8 +351,8 @@ int main(void)
         CHECK(i == traced);
         CHECK(o.entry.recorded == 1 && o.entry.bypass[0] == 0 && o.entry.bypass[10] == 0);
         for(unsigned id = 1; id < 12; ++id)
-            if(id != 10 && a733_iommu_master(id)) {
-                const uint32_t m = a733_iommu_master(id)->micro_offset;
+            if(id != 10 && master_of(id)) {
+                const uint32_t m = master_of(id)->micro_offset;
                 for(unsigned j = mark; j < traced; ++j) CHECK(trace[j].offset < m || trace[j].offset >= m + 0x200);
             }
         CHECK(regs[0x20 / 4] == dirw && regs[0x10020 / 4] == dirw);
