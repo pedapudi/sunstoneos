@@ -80,8 +80,8 @@ if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND
 endif()
 # The OS builds on the cached eight-core platform (cmake/a733-smp-cached.cmake): it compiles that platform's generated
 # kernel units (the partitioned scheduler's tasks.c, queue.c and event_groups.c, the port and continue-core.c).
-if(NOT TARGET a733-smp-cached-diagnostic)
-  message(FATAL_ERROR "The OS kit builds on the cached eight-core platform (cmake/a733-smp-cached.cmake)")
+if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/freertos-a733-smp-cached/continue-core.c")
+  message(FATAL_ERROR "The OS kit builds on the cached eight-core platform's generated sources (cmake/a733-smp-cached.cmake)")
 endif()
 set(SUNSTONE_RSN_DIR "" CACHE PATH "Pinned wpa_supplicant source")
 if(NOT SUNSTONE_RSN_DIR)

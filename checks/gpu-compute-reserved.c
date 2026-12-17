@@ -1,5 +1,5 @@
 #include "a733_gpu_compute_reserved.h"
-#include "a733_npu_reserved.h"
+#include "npu_convolution_layout.h"
 #include "platform.h"
 #include <string.h>
 
@@ -32,7 +32,7 @@ void kernel_main(void)
      * leases model only their complete retained occupancy for this new layout. */
     struct device_memory_lease npu, entropy, pressure = {0};
     struct device_memory_extent npu_range, entropy_range, pressure_range;
-    configASSERT(device_memory_acquire(wb, 7, A733_NPU_RESERVED_BYTES, &npu, &npu_range));
+    configASSERT(device_memory_acquire(wb, 7, NPU_CONVOLUTION_RESERVED_BYTES, &npu, &npu_range));
     configASSERT(device_memory_acquire(wb, 8, 4096, &entropy, &entropy_range));
     device_memory_lookup(wb, npu)->state = DEVICE_MEMORY_DEVICE;
     device_memory_lookup(wb, entropy)->state = DEVICE_MEMORY_DEVICE;

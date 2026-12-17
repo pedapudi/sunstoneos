@@ -31,7 +31,7 @@ extern void ss_kernel_local_timer_irq(void);
 #endif
 /* Precise deadlines (runtime/deadline.c, platform/qemu-smp/deadline.c): the
  * virtual timer on CPU0, at the tick's priority, as on the A733
- * (platform/a733-smp-cached/platform.c). */
+ * (apps/os/platform.c). */
 #ifdef SUNSTONE_TASK_DEADLINES
 #include "sunstone_deadline.h"
 #define DEADLINE_IRQ 27U

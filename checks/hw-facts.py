@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Check the hardware facts table: layout, decoder, facts file and the host models that read it.
+"""Check the hardware facts table: layout, decoder, facts file and the GIC model on it.
 
 No board is used. The check compares the C layout (include/a733_hw_facts.h and the slot table) with the
-decoder's description, decodes synthetic tables, checks docs/hardware/a733-facts.json, evaluates the GIC
-model against the facts file and against contradicting files, and fails when a host model hard-codes the
-GIC priority-mask or priority-view values that the facts file states (docs/hardware/a733-facts.md).
+decoder's description, decodes synthetic tables, checks docs/hardware/a733-facts.json, and evaluates the
+GIC model against the facts file and against contradicting files (docs/hardware/a733-facts.md).
 """
 import argparse
 import copy
@@ -23,30 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('hw_facts', ROOT / 'tools/hw_facts.py')
 hw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hw)
-
-# Host models that stand in for the GIC. Each reads GicModel instead of restating the values.
-MODELS = ('checks/a733-smp-cached.py',)
-# The literals that encoded the priority mask and the Non-secure views.
-FORBIDDEN = (
-    (re.compile(r'&\s*0xf8\b'), 'a priority mask literal'),
-    (re.compile(r'<<\s*1\)\s*&\s*255'), 'a Non-secure priority shift'),
-    (re.compile(r'>>\s*1\)\s*\|\s*128'), 'a Non-secure priority write transform'),
-    (re.compile(r'==\s*0xe0\b'), 'a Non-secure priority value'),
-)
-
-
-def scan(text):
-    """The first forbidden literal on each line that concerns priorities or ICC_PMR_EL1."""
-    found = []
-    for number, line in enumerate(text.splitlines(), 1):
-        code = line.split('#')[0]
-        if not re.search(r'pmr|prior|raw|rpr|mask', code, re.I):
-            continue
-        for pattern, what in FORBIDDEN:
-            if pattern.search(code):
-                found.append((number, what, line.strip()))
-                break
-    return found
 
 
 def test_layout():
@@ -327,19 +302,6 @@ def test_models():
         pass
 
 
-def test_no_hardcoded_values():
-    for pattern, sample in ((r'&0xf8', "raw=((v>>1)|128)&0xf8"), ('shift', "value=(mask<<1)&255 if mask&128 else 0"),
-                            ('ns', "r['icc_pmr_el1']=((value>>1)|128)&0xf8"), ('rpr', "assert (priority << 1) & 255 == 0xe0")):
-        assert scan(sample), 'the scan misses ' + pattern
-    assert not scan("value = GIC.pmr_ns_read(mask)  # not (mask << 1) & 255")
-    problems = []
-    for name in MODELS:
-        text = (ROOT / name).read_text()
-        problems += ['%s:%d: %s: %s' % (name, n, what, line) for n, what, line in scan(text)]
-        assert 'GicModel' in text or 'first.GIC' in text or 'GIC.' in text, name + ' does not use the facts model'
-    assert not problems, 'a host model hard-codes values that docs/hardware/a733-facts.json states:\n' + '\n'.join(problems)
-
-
 ALLOWED_SYSREGS = {
     'MPIDR_EL1', 'MIDR_EL1', 'REVIDR_EL1', 'CNTFRQ_EL0', 'CTR_EL0', 'CLIDR_EL1', 'DCZID_EL0', 'CCSIDR_EL1', 'CSSELR_EL1',
     'ID_AA64PFR0_EL1', 'ID_AA64PFR1_EL1', 'ID_AA64DFR0_EL1', 'ID_AA64DFR1_EL1', 'ID_AA64AFR0_EL1', 'ID_AA64ISAR0_EL1',
@@ -462,7 +424,6 @@ def main():
     test_merge_keeps_entries()
     test_image_state()
     test_models()
-    test_no_hardcoded_values()
     test_helper()
     test_priority_literals()
     registers = test_instructions(None)
@@ -470,9 +431,9 @@ def main():
         test_instructions(args.image)
     assumed = hw.GicModel().facts.assumed
     (args.output / 'result.json').write_text(json.dumps({'passed': True, 'table_bytes': hw.TABLE_BYTES,
-        'core_slots': len(hw.CORE_SPECS), 'shared_slots': len(hw.SHARED_SPECS), 'models': MODELS,
+        'core_slots': len(hw.CORE_SPECS), 'shared_slots': len(hw.SHARED_SPECS),
         'assumptions': sorted(assumed), 'system_registers': registers}, indent=2) + '\n')
-    print('PASS hw-facts: layout, decoder, facts file and %d host models' % len(MODELS))
+    print('PASS hw-facts: layout, decoder, facts file and the GIC model')
 
 
 if __name__ == '__main__':

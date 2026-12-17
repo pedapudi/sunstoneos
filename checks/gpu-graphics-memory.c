@@ -1,5 +1,5 @@
 #include "a733_gpu_graphics_memory.h"
-#include "a733_npu_reserved.h"
+#include "npu_convolution_layout.h"
 #include "platform.h"
 #include <string.h>
 extern const unsigned char gpu_firmware[], gpu_firmware_end[];
@@ -127,7 +127,7 @@ void kernel_main(void)
     configASSERT(wb && nc);
     struct device_memory_lease npu, entropy, pressure;
     struct device_memory_extent extent;
-    configASSERT(device_memory_acquire(wb, 7, A733_NPU_RESERVED_BYTES, &npu, &extent));
+    configASSERT(device_memory_acquire(wb, 7, NPU_CONVOLUTION_RESERVED_BYTES, &npu, &extent));
     device_memory_lookup(wb, npu)->state = DEVICE_MEMORY_DEVICE;
     configASSERT(device_memory_acquire(wb, 8, 4096, &entropy, &extent));
     device_memory_lookup(wb, entropy)->state = DEVICE_MEMORY_DEVICE;

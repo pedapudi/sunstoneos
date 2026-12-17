@@ -19,7 +19,7 @@ CHECK_INPUTS = (
     'apps/os/obs-devices.c',
     'apps/os/obs-view.c',
     'platform/a733-smp-cached/continue.c',
-    'platform/a733-smp-cached/continue.S',
+    'apps/os/continue.S',
 )
 GATE_RUNS = [['--output', '{output}']]
 
@@ -53,7 +53,7 @@ def check_el3_dsu_programming(out: Path):
     cont_s = out / 'continue.S.o'
     subprocess.run([*cflags, '-c', str(ROOT / 'platform/a733-smp-cached/continue.c'), '-o', str(cont_c)],
                    check=True, env=harness.environment())
-    subprocess.run([*cflags, '-c', str(ROOT / 'platform/a733-smp-cached/continue.S'), '-o', str(cont_s)],
+    subprocess.run([*cflags, '-c', str(ROOT / 'apps/os/continue.S'), '-o', str(cont_s)],
                    check=True, env=harness.environment())
 
     dis_c = subprocess.check_output(

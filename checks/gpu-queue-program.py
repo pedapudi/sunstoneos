@@ -112,7 +112,7 @@ stop_name='__stop_'+section_name
 (a.build/'entry.S').write_text('.text\n.global _start\n.global a733_smp_entry\n_start:\na733_smp_entry:\n    ret\n')
 subprocess.run([a.cc,'--target=aarch64-none-elf','-c',str(a.build/'entry.S'),'-o',str(a.build/'entry.o')],check=True)
 linked=[]
-for script in ('platform/a733-smp-cached/link.ld','platform/qemu-smp/link.ld'):
+for script in ('apps/os/link.ld','platform/qemu-smp/link.ld'):
     for nonempty in (False,True):
         tag=Path(script).parent.name+('-program' if nonempty else '-empty')
         elf=a.build/(tag+'.elf')

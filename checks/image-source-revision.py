@@ -125,9 +125,8 @@ def main():
     assert done.returncode == 0, done.stdout[-600:] + done.stderr[-600:]
     listed = (configured / 'source-revision-targets.txt').read_text().split()
     images = {path.parent.name for path in configured.rglob('build-id.txt')}
-    # An OS configure makes the OS image and the two cached platform images (diagnostic and devices); every image it
-    # makes is listed for the revision object.
-    assert {'os-image', 'freertos-a733-smp-cached', 'a733-smp-cached-devices'} <= images, sorted(images)
+    # Every image with a build id that the configure makes is listed for the revision object.
+    assert 'os-image' in images, sorted(images)
     assert len(listed) >= len(images), (len(listed), sorted(images))
     print('PASS a configure lists %d images for the revision object (%d build ids)' % (len(listed), len(images)))
 

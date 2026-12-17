@@ -438,7 +438,7 @@ TRAP_ENTRY = '1793590176547518274-e819ce89'
 SEEDS.append(dict(name='gic.cpuif.icc_igrpen0_el1.read_traps_to_el3', source='ICC_IGRPEN0_EL1 (mrs at Non-secure EL1)',
                   view=view('cpuif'), core=4, status='measured', value=1, queue_entry=TRAP_ENTRY,
                   note='measured: the first EL3 exception was ESR 0x623c32b9 (EC 0x18, a trapped system register access) at the mrs of '
-                       'ICC_IGRPEN0_EL1, ELR 0x4107c1c0, on core 4, and the monitor stopped. With SCR_EL3.FIQ set (FROM SOURCE: the monitor writes 0x535, platform/a733-smp-cached/continue.S:98-99, fact monitor.scr_el3.fiq) the '
+                       'ICC_IGRPEN0_EL1, ELR 0x4107c1c0, on core 4, and the monitor stopped. With SCR_EL3.FIQ set (FROM SOURCE: the monitor writes 0x535, apps/os/continue.S:97-98, fact monitor.scr_el3.fiq) the '
                        'GIC architecture gives EL3 the Group 0 interface, so Non-secure EL1 accesses to ICC_IGRPEN0_EL1, ICC_BPR0_EL1, ICC_AP0Rn_EL1, '
                        'ICC_IAR0_EL1, ICC_EOIR0_EL1 and ICC_HPPIR0_EL1 trap to EL3 (IHI0069, the ICC_IGRPEN0_EL1 and ICC_BPR0_EL1 register descriptions; '
                        'Linux irq-gic-v3.c gic_has_group0).'))
@@ -458,12 +458,12 @@ ROUTES = (  # INTID, core, stored (Secure) priority, route-table file and line, 
 )
 LOCAL_VISIBLE = tuple(range(16)) + (27, 30)  # SGIs and the two timer PPIs that source assigns to Non-secure Group 1
 SOURCE_SCALARS = (
-    ('monitor.scr_el3', 0x535, 'platform/a733-smp-cached/continue.S:98-99', 'SCR_EL3 the cached monitor writes before entering Non-secure EL1: NS, FIQ, HCE and RW set, with the RES1 bits 4 and 5 (platform/a733/monitor.c:124-125 writes 0x505 without them)'),
-    ('monitor.scr_el3.ns', 1, 'platform/a733-smp-cached/continue.S:98-99', 'EL1 runs in the Non-secure state'),
-    ('monitor.scr_el3.fiq', 1, 'platform/a733-smp-cached/continue.S:98-99', 'Group 0 interrupts go to EL3 as FIQ, so Non-secure EL1 accesses to the Group 0 CPU interface registers trap to EL3 (consistent with queue entry 1793590176547518274-e819ce89)'),
-    ('monitor.gicd_ctlr.ds', 0, 'platform/a733-smp-cached/boot.c:95', 'the boot stops if DS is set: the GIC keeps two security states'),
-    ('monitor.gicd_ctlr.are_s_are_ns', 3, 'platform/a733-smp-cached/boot.c:103', 'affinity routing enabled for both states'),
-    ('monitor.gicd_ctlr.enable_grp0_grp1ns', 3, 'platform/a733-smp-cached/boot.c:104', 'Group 0 and Non-secure Group 1 enabled'),
+    ('monitor.scr_el3', 0x535, 'apps/os/continue.S:97-98', 'SCR_EL3 the cached monitor writes before entering Non-secure EL1: NS, FIQ, HCE and RW set, with the RES1 bits 4 and 5 (platform/a733/monitor.c:124-125 writes 0x505 without them)'),
+    ('monitor.scr_el3.ns', 1, 'apps/os/continue.S:97-98', 'EL1 runs in the Non-secure state'),
+    ('monitor.scr_el3.fiq', 1, 'apps/os/continue.S:97-98', 'Group 0 interrupts go to EL3 as FIQ, so Non-secure EL1 accesses to the Group 0 CPU interface registers trap to EL3 (consistent with queue entry 1793590176547518274-e819ce89)'),
+    ('monitor.gicd_ctlr.ds', 0, 'apps/os/boot.c:229', 'the boot stops if DS is set: the GIC keeps two security states'),
+    ('monitor.gicd_ctlr.are_s_are_ns', 3, 'apps/os/boot.c:237', 'affinity routing enabled for both states'),
+    ('monitor.gicd_ctlr.enable_grp0_grp1ns', 3, 'apps/os/boot.c:241', 'Group 0 and Non-secure Group 1 enabled'),
 )
 
 
@@ -496,8 +496,8 @@ def source_facts():
                                      (3, 'stored_priority', 0xe0, 'platform/a733-smp-cached/continue.c:136 (SS_BAND_SGI_PRIORITY(3))'),
                                      (27, 'trigger_level', 1, 'platform/a733-smp-cached/continue.c:152-154'),
                                      (30, 'trigger_level', 1, 'platform/a733/cpu_continue.c:118'),
-                                     (30, 'stored_priority_written_ns', 0xb0, 'platform/a733-smp-cached/platform.c:118 (portMAX_API_PRIORITY_MASK, the API level, written at Non-secure EL1)'),
-                                     (27, 'stored_priority_written_ns', 0xb0, 'platform/a733-smp-cached/platform.c:126 (portMAX_API_PRIORITY_MASK, written at Non-secure EL1 under SUNSTONE_TASK_DEADLINES)')):
+                                     (30, 'stored_priority_written_ns', 0xb0, 'apps/os/platform.c:132 (portMAX_API_PRIORITY_MASK, the API level, written at Non-secure EL1)'),
+                                     (27, 'stored_priority_written_ns', 0xb0, 'apps/os/platform.c:140 (portMAX_API_PRIORITY_MASK, written at Non-secure EL1 under SUNSTONE_TASK_DEADLINES)')):
         out.append(dict(name='config.intid%d.%s' % (intid, field), source='source: ' + ref, view=dict(el=3 if 'written_ns' not in field else 1,
                         security='secure' if 'written_ns' not in field else SECURITY, interface='gic-redistributor-sgi-frame'),
                         core='all', status=FROM_SOURCE, value=value, source_ref=ref,
@@ -658,7 +658,7 @@ def empty_document():
     return {'schema': SCHEMA, 'security_state_note': 'the image runs at EL1 in the Non-secure state that the cached monitor enters '
             '(SCR_EL3.NS set at entry); SCR_EL3 is not readable at EL1, so the state is stated, not read back',
             'decoding': {'a733-board': 'GIC registers decoded in the ns-ds0 layout: Non-secure access with two security states (GICD_CTLR.DS clear). '
-                         'DS is not visible to Non-secure software; that it is clear is FROM SOURCE (monitor.gicd_ctlr.ds: platform/a733-smp-cached/boot.c:95 '
+                         'DS is not visible to Non-secure software; that it is clear is FROM SOURCE (monitor.gicd_ctlr.ds: apps/os/boot.c:229 '
                          'stops the boot when DS is set) and agrees with the shifted ICC_PMR_EL1 view. A field the view cannot see is recorded as '
                          'raz-in-view, not as measured 0.'},
             'facts': blank_facts()}

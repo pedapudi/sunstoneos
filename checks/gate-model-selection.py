@@ -31,21 +31,17 @@ SYMBOL = 'ss_task_create_static_affinity_set'
 FORWARDS = {
     'latency-control-busy-model': 'apps/latency/model.c',
     'latency-cost-model': 'apps/latency-cost/model.c',
-    'cpu-reliability-model': 'checks/cpu-reliability-model/application.c',
 }
 GATE_RUNS = [['--output', '{output}',
               '--build', 'latency-control-busy-model', '{build:latency-control-busy-model}',
-              '--build', 'latency-cost-model', '{build:latency-cost-model}',
-              '--build', 'cpu-reliability-model', '{build:cpu-reliability-model}']]
+              '--build', 'latency-cost-model', '{build:latency-cost-model}']]
 CHECK_INPUTS = ('checks/affected.py', 'checks/check-index.py', 'tools/build_graph.py', 'tools/gate_images.py')
 # path changed -> the checks it must select
 SELECTED = {
     'include/sunstone_app.h': {'latency-control-integration.py', 'model-images.py'},
-    'include/os_space.h': {'model-images.py'},          # the SMP platform of the CPU reliability model includes it
     'apps/latency/workload.c': {'latency-control-integration.py', 'model-images.py'},
     'apps/latency/model.c': {'latency-control-integration.py', 'model-images.py'},
     'apps/latency-cost/native.c': {'model-images.py'},
-    'checks/cpu-reliability-model/application.c': {'model-images.py'},
 }
 DEFINITION = re.compile(r'(?:/\*(?:(?!\*/).)*?\*/\n)?void \*%s\(.*?\n\}\n' % SYMBOL, re.S)
 

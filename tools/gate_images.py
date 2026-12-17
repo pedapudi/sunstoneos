@@ -221,18 +221,6 @@ IMAGES = {
     # and the pinned kernel only (no cfg.sh, which configures the top-level project)
     'latency-cost-model': {'project': 'apps/latency-cost', 'configure': ['-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'],
                            'target': 'latency-cost-model', 'elf': 'latency-cost-model.elf'},
-    'cpu-reliability-model': {'project': 'checks/cpu-reliability-model',
-                              'configure': ['-DSUNSTONE_IRQ_FP_UNSAVED=ON', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'],
-                              'target': 'a733-smp-cached-diagnostic', 'elf': 'a733-smp-cached-diagnostic.elf'},
-    # the A733 board and diagnostic images outside the OS, with the options that add the board applications;
-    # checks/irq-general-regs.py walks every executable it links with configSS_IRQ_SAVES_FP 0. The OS option is off,
-    # after the gate's own -DSUNSTONE_A733_OS=ON: with it, the storage-maintenance image does not link.
-    'a733-applications': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_A733_OS=OFF',
-    ], 'target': [
-        'a733-smp-cached-diagnostic', 'sunstone-a733-smp-cached-devices',
-    ], 'elf': 'a733-smp-cached-diagnostic.elf'},
     # the image that links the services a core option selects: the invalidation task, whose deadline owners
     # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.
     'os-deadline-owners': {'configure': [

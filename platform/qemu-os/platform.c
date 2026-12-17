@@ -291,7 +291,7 @@ void platform_tick_setup(void) {
     tick_interval = frequency() / configTICK_RATE_HZ;
     const uint64_t epoch = raw_counter();
     next_tick = epoch; platform_tick_ack();
-    /* Tick n of kernel time begins at epoch + n periods, as on the board (platform/a733-smp-cached/platform.c). */
+    /* Tick n of kernel time begins at epoch + n periods, as on the board (apps/os/platform.c). */
     ss_kernel_timebase(epoch, tick_interval);
     uint64_t enable = 1;
     __asm__ volatile("msr cntp_ctl_el0, %0\n isb" :: "r"(enable) : "memory");

@@ -483,7 +483,7 @@ def continuation_cases():
     MDCR_EL2 write takes a register that an MRS of PMCR_EL0 in the eight lines
     before it produced, and the continuation model expects 6."""
     failures = []
-    for path in ['platform/a733/cpu_continue.S', 'platform/a733-smp-cached/continue.S']:
+    for path in ['platform/a733/cpu_continue.S', 'apps/os/continue.S']:
         lines = [line.split('//')[0].strip() for line in (ROOT / path).read_text().splitlines()]
         writes = [i for i, line in enumerate(lines) if line.startswith('msr mdcr_el2,')]
         if len(writes) != 1 or lines[writes[0]].endswith('xzr') or not any(
@@ -563,7 +563,7 @@ def main():
     cases += single_core_cases(Machine(out / 'cpu-pmu-single.elf'))
     pinned, missing = source_cases(read)
     read(ROOT / 'platform/a733/cpu_continue.S')
-    read(ROOT / 'platform/a733-smp-cached/continue.S')
+    read(ROOT / 'apps/os/continue.S')
     read(ROOT / 'checks/a733-cpu-continue.py')
     pending = continuation_cases()
     status = 'FAIL' if pending else 'PASS'

@@ -89,14 +89,13 @@ GATE_RUNS = [[
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',
     '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}',
     '--walk', '{build:ret-ssh-shell}',
-    '--walk', '{build:a733-applications}', '--walk', '{build:di301}',
-    '--walk', '{build:cpu-reliability-model}',
+    '--walk', '{build:di301}',
     '--output', '{output}', '--cache', '{cache}/gate-results/irq-general-regs']]
 CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns.patch', 'patches/freertos-latency-asm.patch',
                 'patches/freertos-partitioned-port-asm.patch',
                 'platform/a733-smp-cached/FreeRTOSConfig.h', 'platform/qemu-os/FreeRTOSConfig.h',
-                'platform/a733-smp-cached/platform.c', 'platform/a733-smp-cached/irq_table.c',
-                'platform/a733-smp-cached/continue.S', 'kernel/scheduler', 'drivers', 'docs/driver-validation.md',
+                'apps/os/platform.c', 'platform/a733-smp-cached/irq_table.c',
+                'apps/os/continue.S', 'kernel/scheduler', 'drivers', 'docs/driver-validation.md',
                 # the configuration chain that sets configSS_IRQ_SAVES_FP, and the builds the check discovers it in
                 'include/FreeRTOSConfig.h',
                 'apps/os/config/FreeRTOSConfig.h',
@@ -110,8 +109,6 @@ VECTORS = ('a733_cached_el1_vectors',)
 # (name, the unit that defines it) -> (the units that may take its address, why).
 PY_SERVICE = 'apps/os/python-service.c'
 APP = 'apps/cpu-npu-concurrency/main.c'
-FP_TASK = 'the FP-context task entry of the diagnostic, which creates one per core; check_fp_context (checks/fp-context.S) ' \
-          'verifies that its own FP registers survive task switches'
 TASK_ONLY = {
     ('a733_cpu_secondary_continue', 'continue.S'): (
         ('platform/a733/cpu_entry_native.c',), 'the EL3 continuation that a powered-on secondary core branches to from '
@@ -131,10 +128,6 @@ TASK_ONLY = {
                                                'it calls from its own reads'),
     ('worker', APP): ((APP,), 'the cpu-gemm task entry of the CPU and NPU load application, which its init hook '
                       'creates'),
-    ('worker', 'platform/a733-smp-cached/diagnostic.c'): (('platform/a733-smp-cached/diagnostic.c',), FP_TASK),
-    ('main_entry', 'a733-smp-cached-diagnostic.dir/application.c'): (
-        ('a733-smp-cached-diagnostic.dir/application.c',), 'the cpu-rel-main task entry of the CPU reliability model '
-        '(checks/cpu-reliability-model/application.c), which its init creates'),
     ('task', 'apps/os/ssh.c'): (('apps/os/ssh.c',), 'the SSH service entry, passed to task creation'),
     ('interpreter', PY_SERVICE): ((PY_SERVICE,), 'the Python task entry passed to task creation'),
     ('get_byte', PY_SERVICE): ((PY_SERVICE,), 'the input function in the interpreter task-local ss_python_io'),

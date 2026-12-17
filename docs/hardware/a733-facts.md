@@ -8,10 +8,10 @@ by our own monitor and installers; "measured" values come from the probe run on 
 ## Security state
 
 - The OS runs at EL1 in the Non-secure state. The monitor writes `SCR_EL3` = 0x535: NS, FIQ, HCE and RW set
-  (`platform/a733-smp-cached/continue.S:98-99`; facts `monitor.scr_el3`, `.ns`, `.fiq`; from source). EL2 is unused.
-- The GIC keeps two security states: the boot stops if `GICD_CTLR.DS` is set (`platform/a733-smp-cached/boot.c:95`;
+  (`apps/os/continue.S:97-98`; facts `monitor.scr_el3`, `.ns`, `.fiq`; from source). EL2 is unused.
+- The GIC keeps two security states: the boot stops if `GICD_CTLR.DS` is set (`apps/os/boot.c:229`;
   `monitor.gicd_ctlr.ds`), and it enables affinity routing for both states and Group 0 and Non-secure Group 1
-  (`boot.c:103-104`).
+  (`apps/os/boot.c:237-241`).
 - `SCR_EL3.FIQ` is set, so Group 0 belongs to EL3 and a Non-secure EL1 access to a Group 0 CPU interface register
   traps to the monitor (IHI0069, `ICC_IGRPEN0_EL1`; Linux `irq-gic-v3.c` `gic_has_group0`).
 

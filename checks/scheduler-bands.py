@@ -90,8 +90,8 @@ def device_priorities(platform, platform_c=None):
     assert stored, 'no route table found'
     if platform == 'a733':
         # Routes are stored (Secure) bytes written at EL3; the PPIs are written at Non-secure EL1
-        # (platform/a733-smp-cached/platform.c), so their stored byte is the Non-secure write rule's.
-        platform_c = platform_c or (ROOT / 'platform/a733-smp-cached/platform.c').read_text()
+        # (apps/os/platform.c), so their stored byte is the Non-secure write rule's.
+        platform_c = platform_c or (ROOT / 'apps/os/platform.c').read_text()
         written = set()
         for ppi in (27, 30):
             write = re.search(r'\(g\+0x400\+%d\)=([^;]+);' % ppi, platform_c)
@@ -163,7 +163,7 @@ def main():
             assert broken, 'the old design (%s) passed' % label
             print('PASS old design refused (%s, %s): %s' % (label, platform, broken))
         # The deadline PPI written as 0xd8 at Non-secure EL1 reads 0xd0 (measured), the band-3 mask.
-        platform_c = (ROOT / 'platform/a733-smp-cached/platform.c').read_text()
+        platform_c = (ROOT / 'apps/os/platform.c').read_text()
         before = '(g+0x400+27)=portMAX_API_PRIORITY_MASK;'
         assert platform_c.count(before) == 1
         broken = judge(values(header, 'a733', work), 'a733', platform_c.replace(before, '(g+0x400+27)=0xd8;'))

@@ -702,8 +702,8 @@ static _Noreturn void enter(const struct slot_header *h)
     /* The gate's mode 0xb1 counts 16 s nominal; on the board's RC clock it
      * measured 16.97 to 18.17 s (docs/designs/card-boot.md, rule 2). */
     c->expires_at = armed + 16 * A733_SMP_COUNTER_HZ;
-    /* The lease identifies this arming to the image's services. The shared contract check refuses zero
-     * (platform/a733-smp-cached/admission.c); the restart's counter value is this boot's own nonzero identity. */
+    /* The lease identifies this arming: the restart's counter value is this boot's own nonzero identity. No
+     * admission term reads it (apps/os/admission.c). */
     c->lease = armed;
     c->watchdog_mode = 0xb1;
     c->watchdog_configuration = 1;

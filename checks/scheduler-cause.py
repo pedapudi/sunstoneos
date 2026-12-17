@@ -63,7 +63,7 @@ class Model:
             dst,key=i.op_str.split(', ')
             if key=='tpidrro_el0':value=0x43000000|(self.core<<48)|((1<<56) if self.el1 else 0)
             elif key=='tpidr_el1':assert self.el1;value=self.core
-            # CNTKCTL_EL1.EL0VCTEN is set on the board (platform/a733-smp-cached/continue.S).
+            # CNTKCTL_EL1.EL0VCTEN is set on the board (apps/os/continue.S).
             elif key=='cntvct_el0':value=self.clock
             elif key=='cntpct_el0':
                 if self.pair_pending:

@@ -2,7 +2,7 @@
 unicorn==2.1.4
 pyusb==1.3.1
 pyelftools==0.33
-# Disassembles linked entry code in the SMP model (a733-smp-cached.py and its users).
+# Disassembles linked code (irq-general-regs.py, codegen-alignment.py and others).
 capstone==5.0.9
 # Optional: aic8800-supplicant.py checks its fixed AES key-wrap answers against this package when it is installed.
 cryptography==46.0.5

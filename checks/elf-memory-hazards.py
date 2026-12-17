@@ -27,7 +27,7 @@ STRING_ROUTINES = ('memcpy', 'memmove', 'memset')
 # C entries and fault handlers that EL3 assembly reaches with translation off.
 DEFAULT_ROOTS = (r'^(local_boot|monitor_init|a733_cpu_.*|a733_smp_boot|a733_cached_prepare'
                  r'|a733_cached_el3_fault|a733_cached_cold_fault|a733_stage2_main)$')
-# Entered at EL1 after the eret in a733_cached_enter_el1 (platform/a733-smp-cached/continue.S), with EL1 translation on.
+# Entered at EL1 after the eret in a733_cached_enter_el1 (apps/os/continue.S), with EL1 translation on.
 EL1_ENTRIES = ('a733_cached_el1',)
 FUNCTION = re.compile(r'^([0-9a-f]+) <([^>]+)>:$')
 INSTRUCTION = re.compile(r'^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$')

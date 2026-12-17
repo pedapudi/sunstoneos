@@ -251,10 +251,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   # 1 GiB of acquired memory needs the upper memory mapped, which the table builder does only after the address-test
-  # decode check (cmake/a733-smp-cached.cmake). The test reads /input/read-test into it (apps/large-region-test/main.c).
-  if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
-    message(FATAL_ERROR "large-region-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
-  endif()
+  # decode check (drivers/dram/a733_dram_decode_probe.c). The test reads /input/read-test into it (apps/large-region-test/main.c).
   option(SUNSTONE_LARGE_REGION_SHORT_READ "Report the SD owner's counters across an idle second after the read (a card boot)" OFF)
   add_sunstone_application(large-region
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
@@ -265,10 +262,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
 elseif(SUNSTONE_APPLICATION STREQUAL "heap-test")
   # The heap beyond the linked 1 MiB grows from the memory ledger in upper memory (step 1 of
   # docs/designs/application-memory-layout.md); the table builder maps upper memory only after the address-test decode
-  # check (cmake/a733-smp-cached.cmake).
-  if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
-    message(FATAL_ERROR "heap-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
-  endif()
+  # check (drivers/dram/a733_dram_decode_probe.c).
   set(SUNSTONE_HEAP_TEST_MODE "0" CACHE STRING "0: use the heap; 3: share it with a worker")
   add_sunstone_application(heap-test
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/heap-test/main.c")
@@ -278,18 +272,12 @@ elseif(SUNSTONE_APPLICATION STREQUAL "heap-test")
   add_sunstone_image(sunstone-a733-os-heap-test APPLICATION heap-test)
 elseif(SUNSTONE_APPLICATION STREQUAL "memory-acquire")
   # Memory while the application runs (docs/designs/application-memory-layout.md, open item 2): the ledger hands out
-  # upper memory only after the address-test decode check (cmake/a733-smp-cached.cmake).
-  if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
-    message(FATAL_ERROR "memory-acquire needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
-  endif()
+  # upper memory only after the address-test decode check (drivers/dram/a733_dram_decode_probe.c).
   add_sunstone_application(memory-acquire
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memory-acquire/main.c")
   add_sunstone_image(sunstone-a733-os-memory-acquire APPLICATION memory-acquire)
 elseif(SUNSTONE_APPLICATION STREQUAL "nc-qualify")
   # The board qualification of the ledger's non-cacheable conversion (docs/designs/ledger-nc.md).
-  if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
-    message(FATAL_ERROR "nc-qualify needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
-  endif()
   add_sunstone_application(nc-qualify
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/nc-qualify/main.c")
   add_sunstone_image(sunstone-a733-os-nc-qualify APPLICATION nc-qualify)
@@ -307,9 +295,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "all-services")
   target_link_options(sunstone-a733-os-all-services PRIVATE -Wl,--wrap=board_radio_client_poll
     -Wl,--wrap=board_radio_client_wait)
 elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
-  if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
-    message(FATAL_ERROR "slot1-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
-  endif()
   set(SUNSTONE_SLOT1_TEST_MODE "0" CACHE STRING "0: use the region; 1: use it, then read the byte after it; 2: overflow the main stack")
   add_sunstone_application(slot1-test
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/slot1-test/main.c")
@@ -317,10 +302,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   add_sunstone_image(sunstone-a733-os-slot1-test APPLICATION slot1-test)
 elseif(SUNSTONE_APPLICATION STREQUAL "large-6g")
   # 6 GiB of acquired memory: bandwidth and integrity (apps/large-6g/main.c). The ledger hands out upper memory only after
-  # the address-test decode check (cmake/a733-smp-cached.cmake).
-  if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
-    message(FATAL_ERROR "large-6g needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
-  endif()
+  # the address-test decode check (drivers/dram/a733_dram_decode_probe.c).
   add_sunstone_application(large-6g
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c")
   add_sunstone_image(sunstone-a733-os-large-6g APPLICATION large-6g)

@@ -2,7 +2,7 @@
  "schema": "sunstone-a733-facts-v1",
  "security_state_note": "the image runs at EL1 in the Non-secure state that the cached monitor enters (SCR_EL3.NS set at entry); SCR_EL3 is not readable at EL1, so the state is stated, not read back",
  "decoding": {
-  "a733-board": "GIC registers decoded in the ns-ds0 layout: Non-secure access with two security states (GICD_CTLR.DS clear). DS is not visible to Non-secure software; that it is clear is FROM SOURCE (monitor.gicd_ctlr.ds: platform/a733-smp-cached/boot.c:95 stops the boot when DS is set) and agrees with the shifted ICC_PMR_EL1 view. A field the view cannot see is recorded as raz-in-view, not as measured 0."
+  "a733-board": "GIC registers decoded in the ns-ds0 layout: Non-secure access with two security states (GICD_CTLR.DS clear). DS is not visible to Non-secure software; that it is clear is FROM SOURCE (monitor.gicd_ctlr.ds: apps/os/boot.c:229 stops the boot when DS is set) and agrees with the shifted ICC_PMR_EL1 view. A field the view cannot see is recorded as raz-in-view, not as measured 0."
  },
  "facts": [
   {
@@ -21992,7 +21992,7 @@
    "status": "measured",
    "value": 1,
    "queue_entry": "1793590176547518274-e819ce89",
-   "note": "measured: the first EL3 exception was ESR 0x623c32b9 (EC 0x18, a trapped system register access) at the mrs of ICC_IGRPEN0_EL1, ELR 0x4107c1c0, on core 4, and the monitor stopped. With SCR_EL3.FIQ set (FROM SOURCE: the monitor writes 0x535, platform/a733-smp-cached/continue.S:98-99, fact monitor.scr_el3.fiq) the GIC architecture gives EL3 the Group 0 interface, so Non-secure EL1 accesses to ICC_IGRPEN0_EL1, ICC_BPR0_EL1, ICC_AP0Rn_EL1, ICC_IAR0_EL1, ICC_EOIR0_EL1 and ICC_HPPIR0_EL1 trap to EL3 (IHI0069, the ICC_IGRPEN0_EL1 and ICC_BPR0_EL1 register descriptions; Linux irq-gic-v3.c gic_has_group0)."
+   "note": "measured: the first EL3 exception was ESR 0x623c32b9 (EC 0x18, a trapped system register access) at the mrs of ICC_IGRPEN0_EL1, ELR 0x4107c1c0, on core 4, and the monitor stopped. With SCR_EL3.FIQ set (FROM SOURCE: the monitor writes 0x535, apps/os/continue.S:97-98, fact monitor.scr_el3.fiq) the GIC architecture gives EL3 the Group 0 interface, so Non-secure EL1 accesses to ICC_IGRPEN0_EL1, ICC_BPR0_EL1, ICC_AP0Rn_EL1, ICC_IAR0_EL1, ICC_EOIR0_EL1 and ICC_HPPIR0_EL1 trap to EL3 (IHI0069, the ICC_IGRPEN0_EL1 and ICC_BPR0_EL1 register descriptions; Linux irq-gic-v3.c gic_has_group0)."
   },
   {
    "name": "runner.mmio.0x020025c0",
@@ -22122,7 +22122,7 @@
   },
   {
    "name": "monitor.scr_el3",
-   "source": "source: platform/a733-smp-cached/continue.S:98-99",
+   "source": "source: apps/os/continue.S:97-98",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22131,12 +22131,12 @@
    "core": null,
    "status": "from-source",
    "value": 1333,
-   "source_ref": "platform/a733-smp-cached/continue.S:98-99",
+   "source_ref": "apps/os/continue.S:97-98",
    "note": "SCR_EL3 the cached monitor writes before entering Non-secure EL1: NS, FIQ, HCE and RW set, with the RES1 bits 4 and 5 (platform/a733/monitor.c:124-125 writes 0x505 without them)"
   },
   {
    "name": "monitor.scr_el3.ns",
-   "source": "source: platform/a733-smp-cached/continue.S:98-99",
+   "source": "source: apps/os/continue.S:97-98",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22145,12 +22145,12 @@
    "core": null,
    "status": "from-source",
    "value": 1,
-   "source_ref": "platform/a733-smp-cached/continue.S:98-99",
+   "source_ref": "apps/os/continue.S:97-98",
    "note": "EL1 runs in the Non-secure state"
   },
   {
    "name": "monitor.scr_el3.fiq",
-   "source": "source: platform/a733-smp-cached/continue.S:98-99",
+   "source": "source: apps/os/continue.S:97-98",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22159,12 +22159,12 @@
    "core": null,
    "status": "from-source",
    "value": 1,
-   "source_ref": "platform/a733-smp-cached/continue.S:98-99",
+   "source_ref": "apps/os/continue.S:97-98",
    "note": "Group 0 interrupts go to EL3 as FIQ, so Non-secure EL1 accesses to the Group 0 CPU interface registers trap to EL3 (consistent with queue entry 1793590176547518274-e819ce89)"
   },
   {
    "name": "monitor.gicd_ctlr.ds",
-   "source": "source: platform/a733-smp-cached/boot.c:95",
+   "source": "source: apps/os/boot.c:229",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22173,12 +22173,12 @@
    "core": null,
    "status": "from-source",
    "value": 0,
-   "source_ref": "platform/a733-smp-cached/boot.c:95",
+   "source_ref": "apps/os/boot.c:229",
    "note": "the boot stops if DS is set: the GIC keeps two security states"
   },
   {
    "name": "monitor.gicd_ctlr.are_s_are_ns",
-   "source": "source: platform/a733-smp-cached/boot.c:103",
+   "source": "source: apps/os/boot.c:237",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22187,12 +22187,12 @@
    "core": null,
    "status": "from-source",
    "value": 3,
-   "source_ref": "platform/a733-smp-cached/boot.c:103",
+   "source_ref": "apps/os/boot.c:237",
    "note": "affinity routing enabled for both states"
   },
   {
    "name": "monitor.gicd_ctlr.enable_grp0_grp1ns",
-   "source": "source: platform/a733-smp-cached/boot.c:104",
+   "source": "source: apps/os/boot.c:241",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22201,7 +22201,7 @@
    "core": null,
    "status": "from-source",
    "value": 3,
-   "source_ref": "platform/a733-smp-cached/boot.c:104",
+   "source_ref": "apps/os/boot.c:241",
    "note": "Group 0 and Non-secure Group 1 enabled"
   },
   {
@@ -22794,7 +22794,7 @@
   },
   {
    "name": "config.intid30.stored_priority_written_ns",
-   "source": "source: platform/a733-smp-cached/platform.c:118 (portMAX_API_PRIORITY_MASK, the API level, written at Non-secure EL1)",
+   "source": "source: apps/os/platform.c:132 (portMAX_API_PRIORITY_MASK, the API level, written at Non-secure EL1)",
    "view": {
     "el": 1,
     "security": "non-secure",
@@ -22803,12 +22803,12 @@
    "core": "all",
    "status": "from-source",
    "value": 176,
-   "source_ref": "platform/a733-smp-cached/platform.c:118 (portMAX_API_PRIORITY_MASK, the API level, written at Non-secure EL1)",
+   "source_ref": "apps/os/platform.c:132 (portMAX_API_PRIORITY_MASK, the API level, written at Non-secure EL1)",
    "note": "the value the code writes; a Non-secure write of v stores ((v >> 1) | 0x80) & 0xf8"
   },
   {
    "name": "config.intid27.stored_priority_written_ns",
-   "source": "source: platform/a733-smp-cached/platform.c:126 (portMAX_API_PRIORITY_MASK, written at Non-secure EL1 under SUNSTONE_TASK_DEADLINES)",
+   "source": "source: apps/os/platform.c:140 (portMAX_API_PRIORITY_MASK, written at Non-secure EL1 under SUNSTONE_TASK_DEADLINES)",
    "view": {
     "el": 1,
     "security": "non-secure",
@@ -22817,7 +22817,7 @@
    "core": "all",
    "status": "from-source",
    "value": 176,
-   "source_ref": "platform/a733-smp-cached/platform.c:126 (portMAX_API_PRIORITY_MASK, written at Non-secure EL1 under SUNSTONE_TASK_DEADLINES)",
+   "source_ref": "apps/os/platform.c:140 (portMAX_API_PRIORITY_MASK, written at Non-secure EL1 under SUNSTONE_TASK_DEADLINES)",
    "note": "the value the code writes; a Non-secure write of v stores ((v >> 1) | 0x80) & 0xf8"
   },
   {
