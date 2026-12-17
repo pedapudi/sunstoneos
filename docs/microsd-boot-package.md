@@ -70,8 +70,8 @@ The reserved monitor load interval is `0x47000000..0x47400000`. Payloads must
 also fit the package within the published image extent. With the packer's
 alignment, the largest admitted payload is 4,176,896 bytes; a nominal 4 MiB
 payload does not fit. Package staging begins at `0x42e00000`; the selected
-application ELF ranges below `0x42200000` and extended pool at `0x48000000` do
-not overlap this monitor reservation. These addresses specify packaging bounds,
+application ELF ranges below `0x42200000` do not overlap this monitor
+reservation. These addresses specify packaging bounds,
 not a CPU entry or memory-ownership qualification.
 
 ```sh

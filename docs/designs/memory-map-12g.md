@@ -4,7 +4,7 @@ Status: **implemented** and checked in QEMU; not qualified on the board. The add
 
 ## Behavior
 
-- EL1 maps DRAM up to `0x3_4000_0000` in both layouts, when the per-boot DRAM decode check passes.
+- EL1 maps DRAM up to `0x3_4000_0000`, when the per-boot DRAM decode check passes.
 - In the OS image built with GPU linear layers, `0x46C0_0000`–`0x4700_0000` is read-only at EL0 and EL1.
 - `aarch64_device_translate_el0()` translates with `AT S1E0R` and `AT S1E0W`.
 - Both local pools are prepared once at boot, and their getters do not prepare. In images whose tables come from `memory.c` or `platform/a733/platform.c`, the pool check translates once per 2 MiB block instead of once per page.
@@ -15,27 +15,24 @@ Core 0 at EL3, MMU off, runs `a733_cached_memory_prepare()` once. After the
 existing builder `a733_cpu_coherence_tables()` and before the table sum, it
 calls `a733_dram_decode_check(ranges, count)` with the ranges it is about to
 map. When the check returns 1, it writes the new entries. When it returns 0,
-it writes none and preparation continues, so the image keeps the map below `0x4800_0000` and its extended pools.
+it writes none and preparation continues, so the image keeps the map below `0x4800_0000`.
 Refusing the boot would stop images that have no consumer above that map. No allocator, pool or task owns any byte of the new range, so mapping it
 grants no memory. A later consumer, such as a stage-2 class, verifies its own
 range at admission with one `AT` per block and keeps the remote-writer
 prerequisite of [memory-architecture.md](memory-architecture.md).
 
-| EL1 entries | Range | Extended layout | Local layout |
-| --- | --- | --- | --- |
-| level-2 64–455 | `0x4800_0000`–`0x7900_0000` | unchanged pools | `A733_EL1_DRAM_BLOCK(pa)` |
-| level-2 456–511 | `0x7900_0000`–`0x8000_0000` | invalid | invalid |
-| level-1 2–12 | `0x8000_0000`–`0x3_4000_0000` | `A733_EL1_DRAM_BLOCK(pa)` | `A733_EL1_DRAM_BLOCK(pa)` |
-| EL3 level-1 2–12 | same | 1 GiB blocks in the OS image, invalid elsewhere | 1 GiB blocks in the OS image, invalid elsewhere |
+| Table entries | Range | Content |
+| --- | --- | --- |
+| EL1 level-2 64–455 | `0x4800_0000`–`0x7900_0000` | `A733_EL1_DRAM_BLOCK(pa)` |
+| EL1 level-2 456–511 | `0x7900_0000`–`0x8000_0000` | invalid |
+| EL1 level-1 2–12 | `0x8000_0000`–`0x3_4000_0000` | `A733_EL1_DRAM_BLOCK(pa)` |
+| EL3 level-1 2–12 | same | 1 GiB blocks in the OS image, invalid elsewhere |
 
 `A733_EL1_DRAM_BLOCK(pa)` in `include/a733_device_memory_layout.h` is Normal
 write-back (MAIR index 1, `0xff`), inner shareable, access flag set, EL1
 read-write, no EL0 access, UXN and PXN. The memory qualification image uses
-the same word. Both layouts then map 12,174 MiB, the stage-3 figure: 910 MiB
-below 4 GiB plus eleven 1 GiB blocks. The stage-2 branch under
-`A733_DEVICE_MEMORY_LAYOUT >= 2`, which refuses preparation, is replaced by
-this one. The layout constant stays 1, because it also names the boot-record
-profile that the class owners raise.
+the same word. EL1 then maps 12,174 MiB: 910 MiB below `0x8000_0000` plus
+eleven 1 GiB blocks.
 
 
 **Decode check contract.** `include/a733_dram.h` declares
@@ -43,8 +40,7 @@ profile that the class owners raise.
 count)`, where each range is a 64-bit physical base and size, and
 `include/a733_device_memory_layout.h` includes that header. `memory.c`
 builds the list from the same constant table that drives its entry writes:
-`0x8000_0000`–`0x3_4000_0000` in both layouts, and
-`0x4800_0000`–`0x7900_0000` first in the local layout. The check returns 1
+`0x4800_0000`–`0x7900_0000`, then `0x8000_0000`–`0x3_4000_0000`. The check returns 1
 only when, for every byte of every listed range, the DRAM controller decodes
 the address linearly from `0x4000_0000` with no alias, the decoded size
 reaches `0x3_4000_0000`, and the firewall grants Non-secure read and write
@@ -52,7 +48,7 @@ with no protected region overlapping. Any other result, including an
 unreadable register, returns 0. Its budget is controller and firewall
 register reads only, with no DRAM access, at most 64 register reads and at
 most 2,000 instructions. The golden comparison records the ranges passed and
-asserts that they equal the entries written in each layout.
+asserts that they equal the entries written.
 
 The DRAM-controller code defines the check in
 `drivers/dram/a733_dram_decode.c`. That definition makes no access and
@@ -103,13 +99,12 @@ prerequisite of [memory-architecture.md](memory-architecture.md) requires.
 
 
 **GPU output view.** When `A733_GPU_OUTPUT_EL0_READ_ONLY` is defined, the
-builder rewrites local-layout level-2 entries 54 and 55 with AP[2:1] = 0b11,
+builder rewrites level-2 entries 54 and 55 with AP[2:1] = 0b11,
 the value the text block at `0x4100_0000` already uses, and sets UXN and PXN.
 The attributes stay write-back and inner shareable. The macro is a compile
 definition that `cmake/a733-os.cmake` adds in its GPU linear branch, which
 already requires the CMake variable of the same name. The flag therefore
-implies the mapping in every build. `memory.c` stops with `#error` if the
-macro meets `SUNSTONE_A733_EXTENDED_DEVICE_MEMORY`. EL3 entries are unchanged,
+implies the mapping in every build. EL3 entries are unchanged,
 because EL3 never touches the region. AArch64 stage-1 permissions cannot give
 EL1 write access together with EL0 read-only access, so EL1 loses write
 access. The GPU kernel owner's `DC CIVAC` completion
@@ -132,20 +127,15 @@ pool source then link and boot unchanged. It is called once on core 0 at
 EL1, after the tables are installed and before the scheduler starts: in
 `platform_init()` of `platform/a733/platform.c` for single-core images, and
 on the core-0 path of `platform/a733-smp-cached/continue.c` for cached
-images. A refusal stops the boot as an extended-preparation refusal does.
+images. A refusal stops the boot.
 The pool initialization publishes the pool pointer with a release store, and
 each getter returns that pointer after one load-acquire. Before
 preparation, after a refusal and when the image links no pool it returns
 NULL.
 
-Extended-layout images do not call it, because `a733_device_memory_prepare()`
-prepares both pools inside its binding state machine; a second preparation
-outside it makes that function refuse. `platform.c` compiles the call only
-without `SUNSTONE_A733_EXTENDED_DEVICE_MEMORY`, which the GPU single-core
-compute, draw and texture images inherit from the GPU render image. The
-capacity check's image scan finds every `B` and `BL` to a pool preparation
-in each built image and fails when an image that links
-`a733_device_memory_prepare()` makes one from any other function.
+The capacity check's image scan finds every `B` and `BL` to a pool
+preparation in each built image and fails when a linked preparation is never
+called.
 
 In the QEMU fixtures on `platform/qemu-smp/platform.c`, the preparation runs
 after the secondary cores report online. Each secondary core then waits at
@@ -168,7 +158,7 @@ which take their tables and the stride from `memory.c`. A weak definition of
 such as the QEMU fixtures. The host check links a test definition for its
 2 MiB cases. A file that defines the stride does not include
 `a733_memory_critical.h`; it sees the declaration in
-`a733_device_memory_layout.h`. The golden local-layout comparison proves that
+`a733_device_memory_layout.h`. The golden comparison proves that
 each checked entry of `memory.c` is a block descriptor; `platform.c` writes
 only block descriptors in level 2 and has no comparison.
 
@@ -237,11 +227,11 @@ QEMU execution traces and the golden comparison (record `memory-map-12g-qemu` in
 
 | Metric | Figure |
 | --- | --- |
-| DRAM mapped at EL1 | 12,174 MiB in both layouts when the check passes; 910 MiB (extended) and 126 MiB (local) when it fails |
+| DRAM mapped at EL1 | 12,174 MiB when the check passes; 126 MiB when it fails |
 | Translation-table memory | 20,544 bytes in every fixture image |
-| Descriptor stores added at boot | 11 extended, 403 local, plus 2 for the read-only view |
+| Descriptor stores added at boot | 403, plus 2 for the read-only view |
 | `AT` and `TLBI` added at boot | 0 and 0 (321 `DC` with and without the map) |
-| Instructions in `a733_cached_memory_prepare()`, decode check excluded | 20,785 extended, 16,882 local |
+| Instructions in `a733_cached_memory_prepare()`, decode check excluded | 16,882 |
 | Local pool check | 2 or 3 `AT` once at boot (3 for an unaligned 2 MiB pool and the uncached pool; 1 for a 64 KiB pool alone) |
 | Local getter after preparation | 5 instructions, one load-acquire, no barrier |
 | `aarch64_device_translate_el0()` | 48 instructions, one `AT`, one `ISB`, no `DSB` |
@@ -252,7 +242,7 @@ QEMU execution traces and the golden comparison (record `memory-map-12g-qemu` in
 2. **DRAM-controller code.** Make `a733_dram_decode_check()` read the controller and firewall registers to the contract above once a register source exists, and link `drivers/dram/a733_dram_decode.c` into the images that build `memory.c`.
 3. **Other designs.** [cpu-table-walks.md](cpu-table-walks.md) and [cpu-coherence.md](../cpu-coherence.md) should replace their `0x8000_0000`–`0xFFFF_FFFF` requirement with this contract.
 
-The OS image maps every gigabyte and every 2 MiB block of DRAM that the decode check passed at EL3 too, as normal write-back memory with the attributes of a level-2 block, because the return cleans at EL3 the device-visible ranges that the OS publishes (`apps/os/device-ranges.h`), and the OS chooses them at run time. The fixtures that build the extended layout map nothing there.
+The OS image maps every gigabyte and every 2 MiB block of DRAM that the decode check passed at EL3 too, as normal write-back memory with the attributes of a level-2 block, because the return cleans at EL3 the device-visible ranges that the OS publishes (`apps/os/device-ranges.h`), and the OS chooses them at run time.
 
 ## The last 2 MiB block belongs to the decode probe
 

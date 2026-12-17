@@ -1,5 +1,5 @@
-/* Actual native GPU owner/VM/service under FreeRTOS. Only architectural pool
- * admission and GPU/firmware effects are modeled; no physical authority. */
+/* Actual native GPU owner/VM/service under FreeRTOS. Only the pool ranges
+ * and GPU/firmware effects are modeled; no physical authority. */
 #define client fixed_render_client
 #define kernel_main fixed_render_kernel_main
 #define profile fixed_render_profile
@@ -10,15 +10,12 @@
 #undef profile
 #undef client
 #undef kernel_main
-#include "a733_device_memory_layout.h"
 #include "a733_mapping_check.h"
+#include "gpu-model-pools.h"
 void kernel_main(void);
 extern void platform_exit_privileged(unsigned) __attribute__((noreturn));
-static unsigned model_ready,stopping,isolated,frame_width,frame_height;
+static unsigned stopping,isolated,frame_width,frame_height;
 static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+1920u*1080u*4u];
-/* READY is modeled: the pools are prepared directly, without the boot record
- * and table-profile checks of a733_device_memory_prepare(). */
-int a733_device_memory_ready(void){return model_ready;}
 static uint32_t pixel(unsigned frame,unsigned i)
 {return ((graphics.draw==3 && frame==2)?0x80000000u:0xff000000u) | ((frame*17)&255)<<16 | ((i/frame_width)&255)<<8 | ((i%frame_width+frame)&255);}
 static int texture_read_reg(void *ctx,uint32_t off,uint32_t width,uint64_t *out)
@@ -253,33 +250,26 @@ void kernel_main(void)
 {
     static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init();configASSERT(gpu_render_case<8);
-    configASSERT(!a733_memory_reservations_init() && !a733_memory_uncached_init());
-    if (gpu_render_case >= 6) {
-        const int wb = gpu_render_case == 6;
-        const uintptr_t bad = (wb ? A733_DEVICE_WB_END : A733_DEVICE_NC_END) - A733_DEVICE_MEMORY_BLOCK;
-        const uintptr_t good = (wb ? A733_DEVICE_NC_END : A733_DEVICE_WB_END) - A733_DEVICE_MEMORY_BLOCK;
-        struct aarch64_translation t;
-        /* Actual AT observes the injected final-block attribute before the
-         * real pool walk rejects it. The other pool keeps its correct type. */
-        configASSERT(aarch64_device_translate(bad,1,&t) && t.physical==bad &&
-            t.attributes==(wb ? A733_MAIR_NORMAL_NC : A733_MAIR_NORMAL_WB));
-        configASSERT(aarch64_device_translate(good,1,&t) && t.physical==good &&
-            t.attributes==(wb ? A733_MAIR_NORMAL_NC : A733_MAIR_NORMAL_WB));
-        if (wb) configASSERT(!a733_memory_reservations_prepare());
-        else {
-            configASSERT(a733_memory_reservations_prepare());
-            configASSERT(!a733_memory_uncached_prepare());
-        }
-        configASSERT(!model_ready && !a733_memory_reservations_init() && !a733_memory_uncached_init());
-        configASSERT(!firmware.admitted && graphics.phase==A733_GPU_GRAPHICS_NEW && !service.initialized);
-        platform_puts(wb ? "PASS texture: final write-back block mismatch refuses preparation before GPU admission\n" :
-            "PASS texture: final uncached block mismatch refuses preparation before GPU admission\n");
-        platform_exit_privileged(0);
-    }
-    configASSERT(a733_memory_reservations_prepare() && a733_memory_uncached_prepare());model_ready=1;
     configASSERT(a733_memory_reservations_init() && a733_memory_uncached_init());
     frame_width=gpu_render_case==4?1280:1920;frame_height=gpu_render_case==4?720:1080;
     const struct a733_gpu_graphics_profile profile={{frame_width,frame_height,16384},1024,1024,25,5000000,0,0};
+    if(gpu_render_case>=6) {
+        /* The table gives the first block of one pool the other pool's memory
+         * type, and the firmware's lease starts there. The firmware owner
+         * translates every page of both leases before it writes them. */
+        const int wb=gpu_render_case==6;
+        const uintptr_t bad=wb?MODEL_WB_POOL:MODEL_NC_POOL,good=wb?MODEL_NC_POOL:MODEL_WB_POOL;
+        const unsigned found=wb?A733_MAIR_NORMAL_NC:A733_MAIR_NORMAL_WB;
+        struct aarch64_translation t;
+        configASSERT(aarch64_device_translate(bad,1,&t) && t.physical==bad && t.attributes==found);
+        configASSERT(aarch64_device_translate(good,1,&t) && t.physical==good && t.attributes==found);
+        configASSERT(!a733_gpu_reserved_prepare(&firmware,9,gpu_firmware,(size_t)(gpu_firmware_end-gpu_firmware),400000000));
+        configASSERT(firmware.wb_extent.physical==MODEL_WB_POOL && firmware.nc_extent.physical==MODEL_NC_POOL);
+        configASSERT(!firmware.prepared && firmware.memory.phase==A733_GPU_MEMORY_FAILED);
+        platform_puts(wb?"PASS texture: write-back lease mapped non-cacheable refuses the GPU firmware owner\n":
+            "PASS texture: non-cacheable lease mapped write-back refuses the GPU firmware owner\n");
+        platform_exit_privileged(0);
+    }
     configASSERT(a733_gpu_reserved_prepare(&firmware,9,gpu_firmware,(size_t)(gpu_firmware_end-gpu_firmware),400000000));
     configASSERT(a733_gpu_compute_reserved_prepare(&compute,&firmware,&service,10));
     configASSERT(gpu_render_case==4?

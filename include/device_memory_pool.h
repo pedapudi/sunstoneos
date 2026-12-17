@@ -8,10 +8,10 @@
 enum device_memory_state { DEVICE_MEMORY_FREE, DEVICE_MEMORY_CPU,
                            DEVICE_MEMORY_DEVICE, DEVICE_MEMORY_RETAINED };
 /* A class fixes the minimum alignment of every extent acquired from a pool.
- * NONE keeps the caller's alignment; the local-layout pools, the extended
- * `uncached` pool and pools built inside a lease use it. DMA32 follows the GPU
- * MMU's largest pages: 2 MiB for requests of at least 2 MiB, 64 KiB for
- * requests of at least 64 KiB, otherwise 4 KiB. */
+ * NONE keeps the caller's alignment; every pool of the images uses it. DMA32
+ * follows the GPU MMU's largest pages: 2 MiB for requests of at least 2 MiB,
+ * 64 KiB for requests of at least 64 KiB, otherwise 4 KiB; only the checks
+ * build a pool of that class. */
 enum device_memory_class { DEVICE_MEMORY_CLASS_NONE, DEVICE_MEMORY_CLASS_DMA32 };
 /* The CPU mapping of the whole backing range. Acquire cleans recycled pages of
  * a write-back pool; a Normal non-cacheable pool needs no cleaning. */

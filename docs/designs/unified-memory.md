@@ -21,8 +21,6 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | C3 | Monitor, result, contract, boot tables | `0x4200_0000`..`0x4220_0000`, tables at `0x421f_0000` | `MONITOR` in `link.ld` | The EL3 monitor, boot record and translation tables live there | Software, fixed by the boot chain ([application-memory-layout.md](application-memory-layout.md), "What stays fixed") |
 | C4 | Local write-back device pool | Linked, page-aligned writable RAM below the non-cacheable block | `__device_pool_size` in the platform build, placement assertions in `link.ld` and translation checks in `platform/a733/memory_reservations.c` | Excludes image state and the non-cacheable block | Linked reservation. Several build profiles still declare 2 MiB. |
 | C5 | Local uncached block | one 2 MiB block at `0x41c0_0000` | `__uncached_pool_size`, `ASSERT(== 2097152)` in `link.ld`; `a733_memory_boot_uncached()` | "never share cached and uncached aliases", so one complete level-2 block | Software |
-| C6 | Extended `dma32` pool | `0x4800_0000`..`0x7800_0000`, 768 MiB | `A733_DEVICE_WB_START/END` in `include/a733_device_memory_layout.h`; no image links the pool | Pool below 4 GiB, in 2 MiB blocks | Software |
-| C7 | Extended `uncached` pool | `0x7800_0000`..`0x7900_0000`, 16 MiB, Normal non-cacheable | `A733_DEVICE_NC_START/END`; no image links the pool | Same | Software |
 | C8 | Device pool admission | Supplied lease records and backing pages | `device_memory_pool_init_typed` in `runtime/device_memory_pool.c` | Each admitted lease takes one supplied record and at least one backing page | Declaration |
 | C9 | Boot-table DRAM end | `0x3_4000_0000` (12 GiB) | `A733_DRAM_MAP_END` in `include/a733_device_memory_layout.h` | Installed memory | Hardware: training reports 12,288 MiB on both boards ([status/memory-dma.md](../status/memory-dma.md)); the address test passes over `0x4400_0000`..`0x3_4000_0000` (record `1793600664425885881-a871e54d`) |
 | C10 | EL1 map above the image is conditional | no mapping above `0x7900_0000` unless the decode check passes | `drivers/dram/a733_dram_decode_probe.c`, which the OS image links; the weak `a733_dram_decode_check()` returns 0 | No pinned source documents the controller and firewall registers | Software. The address-test definition passed on the board |
@@ -448,7 +446,7 @@ count from its caller.
 - `checks/device-memory-capacity.c` and `checks/memory-reservations.c` run against the adapter, then are replaced by `checks/umem-ledger.c` cases for pool-shaped use (the same admission orders).
 - The IOMMU table walker (`a733_iommu_translate`) over tables built for 100 spans in 40 windows, including a span at physical `0x1_8000_0000`, which the existing check does not cover ([dma-high-memory.md](dma-high-memory.md)).
 - The DMA0 model of `checks/dma-address-width.c` extended with descriptors above 4 GiB and with the derived segment limits.
-- The extended-layout boot comparison in `checks/device-memory-capacity.py` becomes a comparison of the boot table with the ledger's initial state (all `WB`, 1 GiB blocks).
+- The boot-table comparison in `checks/device-memory-capacity.py` becomes a comparison of the boot table with the ledger's initial state (all `WB`, 1 GiB blocks).
 - Check that the write-back and non-cacheable linker reservations have zero length in OS images.
 
 **Board run.** One image runs four tests with ledger buffers above 4 GiB:

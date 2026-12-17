@@ -34,10 +34,10 @@ def record():
         'el0': (0x40000000, 0x48000000),
         'image': {
             'entry': 0x41000000,
-            # linker memory regions CODE and RAM of platform/a733-smp-cached/link.ld
+            # linker memory regions CODE and RAM of apps/os/link.ld
             'code': (0x41000000, 0x41200000),
             'ram': (0x41200000, 0x42000000),
-            # The OS image (apps/os/sealed-link.patch) takes as many 2 MiB blocks of text from 'entry' as its linked code
+            # The OS image (apps/os/link.patch) takes as many 2 MiB blocks of text from 'entry' as its linked code
             # needs, then one block of read-only data at the next block boundary
             # (__os_rodata_block), which EL1 and EL0 map read-only and execute-never, and starts its RAM after that block
             # (__os_ram_block). The addresses follow from each image's link; this is the read-only data's size.

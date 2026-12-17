@@ -1,6 +1,3 @@
-#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
-#include "a733_device_memory_layout.h"
-#endif
 #include "cached.h"
 #include "cpu-return.h"
 #include "sunstone_crumb.h"
@@ -212,9 +209,6 @@ void a733_smp_boot(void)
     RESULT->status=UINT64_MAX;RESULT->stage=1;
     /* The boot record, which EL1 reads in place of the contract (apps/os/admission.c). */
     if(!os_boot_prepare(&admission))a733_smp_stop(3,0x30c);
-    #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
-    if (!a733_device_memory_boot_admit(&admission)) a733_smp_stop(3, 0x107);
-    #endif
     extern int board_identity_prepare(uint64_t);
     if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
     /* The runner wrote the bench volume over FEL: clean it to DRAM before any core maps it. */

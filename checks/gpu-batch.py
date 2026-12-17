@@ -10,14 +10,13 @@ import subprocess
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 import harness  # noqa: E402
-import gpu_model_linker
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--firmware', '{cache}/evidence/gpu-render-20261017/native1/fixtures/gpu.fw', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],
 ]
 CHECK_INPUTS = ['drivers/gpu', 'kernel/scheduler', 'platform/a733', 'platform/a733-smp-cached', 'platform/qemu-smp',
-                'checks/gpu_model_linker.py']
+                'checks/gpu-model-pools.h']
 
 
 def sha(path):
@@ -47,10 +46,8 @@ def main():
     def write(path, text):
         if not path.exists() or path.read_text() != text:
             path.write_text(text)
-    # Only the accepted architecture admission is modeled. Actual GPU code
-    # consumes native singleton pool commits and real EL1 translations below.
-    linker=project/'link.ld'
-    write(linker,gpu_model_linker.script(ROOT/'platform/qemu-smp/link.ld'))
+    # The GPU code runs on the pool ranges of gpu-model-pools.h: this table maps
+    # 1 GiB of DRAM, with the non-cacheable range at its level-2 blocks.
     platform = project / 'platform.c'
     platform_text = (ROOT / 'platform/qemu-smp/platform.c').read_text()
     platform_text = platform_text.replace('uint64_t mair = 0xff00', 'uint64_t mair = 0x44ff00')
@@ -61,11 +58,10 @@ def main():
 project(gpu_batch_check LANGUAGES C ASM)
 add_subdirectory("{ROOT}" sunstone)
 get_target_property(sources gpu-service-model SOURCES)
-list(FILTER sources EXCLUDE REGEX "checks/pvr-gpu-service.c$|platform/qemu-smp/platform.c$")
+list(FILTER sources EXCLUDE REGEX "checks/pvr-gpu-service.c$|platform/qemu-smp/platform.c$|memory_reservations.c$|memory_uncached.c$")
 list(APPEND sources "{platform}"
   "{ROOT}/checks/gpu-batch.c" "{ROOT}/platform/a733/gpu_memory.c"
-  "{ROOT}/platform/a733/gpu_reserved.c" "{ROOT}/platform/a733/memory_uncached.c"
-  "{ROOT}/runtime/device_memory_pool.c" "{ROOT}/platform/a733/memory_reservations.c"
+  "{ROOT}/platform/a733/gpu_reserved.c" "{ROOT}/runtime/device_memory_pool.c"
   "{ROOT}/platform/a733/gpu_compute_reserved.c"
   "{ROOT}/platform/a733/gpu_graphics_memory.c" "{ROOT}/drivers/gpu/pvr_render_target.c"
   "{ROOT}/drivers/gpu/pvr_render_texture.c" "{ROOT}/drivers/gpu/pvr_render_draw.c" "{ROOT}/drivers/gpu/pvr_render_programs.c" "{ROOT}/drivers/gpu/pvr_render_context.c"
@@ -81,12 +77,6 @@ set(sources "${{normalized}}")
 list(REMOVE_DUPLICATES sources)
 set_property(TARGET gpu-service-model PROPERTY SOURCES "${{sources}}")
 target_include_directories(gpu-service-model PRIVATE "{fixtures}")
-get_target_property(options gpu-service-model LINK_OPTIONS)
-list(FILTER options EXCLUDE REGEX "-Wl,-T,")
-list(APPEND options "-Wl,-T,{linker}")
-target_compile_definitions(gpu-service-model PRIVATE SUNSTONE_A733_EXTENDED_DEVICE_MEMORY=1)
-set_property(TARGET gpu-service-model PROPERTY LINK_OPTIONS "${{options}}")
-set_property(TARGET gpu-service-model PROPERTY LINK_DEPENDS "{linker}")
 ''')
     environment = os.environ.copy()
     environment['PATH'] = str(args.lld.resolve().parent) + os.pathsep + environment.get('PATH', '')
@@ -117,13 +107,9 @@ set_property(TARGET gpu-service-model PROPERTY LINK_DEPENDS "{linker}")
         with binary.open('rb') as stream:
             elf = ELFFile(stream)
             symbols = {s.name: s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
-            gpu_model_linker.check_records(elf,symbols)
             selector = symbols['gpu_render_case']
             section = next(s for s in elf.iter_sections() if s['sh_addr'] <= selector < s['sh_addr'] + s['sh_size'])
             selector_offset = section['sh_offset'] + selector - section['sh_addr']
-        assert symbols['__device_pool_end'] - symbols['__device_pool_start'] == 805306368
-        assert symbols['__device_pool_end'] <= symbols['__uncached_pool_start'] == 0x78000000
-        assert symbols['__uncached_pool_end'] == 0x79000000
         dependencies = set()
         selected_commands = [entry for entry in json.loads((build / 'compile_commands.json').read_text())
                              if 'CMakeFiles/gpu-service-model.dir/' in entry.get('command', '')]
@@ -145,10 +131,10 @@ set_property(TARGET gpu-service-model PROPERTY LINK_DEPENDS "{linker}")
         for path in build.rglob('*.obj.d'):
             data = path.read_text().replace('\\\n', ' ')
             dependencies.update(Path(p) for p in shlex.split(data.split(':', 1)[1]))
-        dependencies.update([ROOT / 'checks/gpu-batch.py', Path(gpu_model_linker.__file__), ROOT / 'platform/a733/link.ld',
+        dependencies.update([ROOT / 'checks/gpu-batch.py', ROOT / 'platform/a733/link.ld',
             ROOT / 'platform/qemu-smp/platform.c', ROOT / 'platform/qemu-smp/link.ld',
             ROOT / 'cmake/gpu.cmake', ROOT / 'CMakeLists.txt',
-            project / 'CMakeLists.txt', linker, platform, fixtures / 'gpu.fw', build / 'compile_commands.json'])
+            project / 'CMakeLists.txt', platform, fixtures / 'gpu.fw', build / 'compile_commands.json'])
         inputs = {}
         for index, source in enumerate(sorted(p.resolve() for p in dependencies)):
             target = out / 'inputs' / str(index) / source.name
@@ -173,8 +159,7 @@ set_property(TARGET gpu-service-model PROPERTY LINK_DEPENDS "{linker}")
             assert 'PASS batch:' in log, log
             results[str(mode)] = {'result': log.strip(), 'elf_sha256': sha(selected), 'selector_offset': selector_offset}
         assert all(sha(Path(p)) == v['sha256'] for p, v in inputs.items()), 'inputs changed'
-        results.update(status='pass',physical_access=False,architectural_admission='modeled; accepted unchanged CPU proof reused', elf_sha256=sha(binary), symbols={k: v for k, v in symbols.items()
-                       if k.startswith('__device_pool') or k.startswith('__uncached_pool')})
+        results.update(status='pass',physical_access=False,elf_sha256=sha(binary))
     finally:
         (out / ('commands-resume.json' if args.resume else 'commands.json')).write_text(json.dumps(commands, indent=2) + '\n')
         (out / 'results.json').write_text(json.dumps(results, indent=2) + '\n')

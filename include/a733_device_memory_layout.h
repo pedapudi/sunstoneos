@@ -3,22 +3,12 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "a733_dram.h"
-#if defined(SUNSTONE_CAMERA_APPLICATION)
-#include "a733_camera_profile.h"
-#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY) || defined(SUNSTONE_NPU_LARGE_GRAPH) || defined(A733_GPU_OUTPUT_EL0_READ_ONLY)
-#error Camera memory cannot share another device pool profile
-#endif
-#if A733_CAMERA_LARGE_MEMORY
-#define SUNSTONE_CAMERA_EXTERNAL_POOL 1
-int a733_camera_memory_admitted(void);
-#endif
-#endif
 /* The large NPU graph uses existing identity-mapped image RAM. This fixed
  * exception grants no external-memory, cache, device or physical authority.
  * The runtime with USB input owns it. */
 #if defined(SUNSTONE_NPU_LARGE_GRAPH)
 #if !defined(SUNSTONE_NPU_SINGLE_CORE) || !defined(SUNSTONE_NPU_INTERRUPT) || \
-    defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY) || !defined(SUNSTONE_NPU_RUNTIME_INPUT)
+    !defined(SUNSTONE_NPU_RUNTIME_INPUT)
 #error Large NPU graphs require the single-core IRQ runtime with USB input
 #endif
 #define A733_NPU_GRAPH_POOL_START UINT64_C(0x41600000)
@@ -30,12 +20,7 @@ static inline int a733_device_memory_local_pool_valid(uintptr_t start, uintptr_t
     return start == A733_NPU_GRAPH_POOL_START && end == A733_NPU_GRAPH_POOL_END;
 }
 #endif
-#define A733_DEVICE_MEMORY_LAYOUT 1u
-#define A733_DEVICE_WB_START UINT64_C(0x48000000)
-#define A733_DEVICE_WB_END UINT64_C(0x78000000)
-#define A733_DEVICE_NC_START UINT64_C(0x78000000)
-#define A733_DEVICE_NC_END UINT64_C(0x79000000)
-/* The EL1 tables map both extended pools with 2 MiB level-2 blocks. */
+/* The EL1 tables map the local non-cacheable pool with one 2 MiB level-2 block. */
 #define A733_DEVICE_MEMORY_BLOCK ((size_t)2 << 20)
 /* EL1 stage-1 block descriptor for DRAM beyond the boot image: physical
  * address pa, UXN and PXN, access flag, inner shareable (SH = 0b11), MAIR
@@ -65,42 +50,4 @@ static inline int a733_device_memory_local_pool_valid(uintptr_t start, uintptr_t
  * weak default beside the check, 4096, checks every page. A file that defines
  * it must not include a733_memory_critical.h. */
 extern const uintptr_t a733_local_pool_stride;
-struct a733_device_memory_layout {
-    uint64_t profile, wb_start, wb_end, nc_start, nc_end;
-};
-/* Exact immutable layout shape, not RAM discovery or physical qualification. */
-int a733_device_memory_layout_valid(const struct a733_device_memory_layout *);
-/* v2 keeps the boot contract's 224-byte ABI. Its six former reserved words are
- * profile, external DRAM reservation identity, WB start/end, NC start/end.
- * The surrounding boot record authenticates build/epoch/generation/boot lease.
- * The launch coordinator must verify actual physical ownership evidence for
- * these exact intervals; nonzero words alone never establish that evidence. */
-int a733_device_memory_handoff_valid(const struct a733_device_memory_layout *, const uint64_t words[6]);
-#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
-struct a733_smp_contract;
-/* Actual primary EL3 cold boot only. Validate the copied live v2 contract and
- * immutable linker geometry; refuse any second admission. External DRAM
- * qualification, resolved aliases and all-master exclusion remain mandatory
- * launch prerequisites. This routine does not manufacture them. */
-int a733_device_memory_boot_admit(const struct a733_smp_contract *);
-/* Transitional table-builder interface: the builder reads the admitted layout
- * and reports completion. Once the builder reads the layout constants above
- * directly, these two calls are removed. */
-int a733_device_memory_tables_admitted(struct a733_device_memory_layout *);
-int a733_device_memory_tables_complete(void);
-/* One call on core 0 at EL1, after the eight-core barrier and before the
- * scheduler starts. It prepares the `dma32` and `uncached` pools (one write
- * translation per 2 MiB block, 392 in all), then checks the installed table
- * base, TCR, MAIR and the admitted epoch and deadline once, and sets READY. It
- * returns 1 when READY, -1 on refusal; a refusal is retained, and a pool
- * initialized before a refused check stays unreachable because the getters
- * test READY. Other cores and later calls change nothing. No allocation,
- * clearing, DMA or MMIO. */
-int a733_device_memory_prepare(void);
-/* True once preparation has succeeded. The EL1 tables do not change after
- * preparation, so READY also marks the final mapping. Starting the scheduler
- * orders it before every task. It does not authorize EL0 access, master
- * reachability, cache coherence or device drain. */
-int a733_device_memory_ready(void);
-#endif
 #endif

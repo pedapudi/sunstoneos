@@ -41,9 +41,6 @@
 /* Stream output stays in one retired slot. Still capture uses a separate
  * packed CPU allocation. The wire length remains the same for both. */
 #define A733_CAMERA_OUTPUT_STORAGE_BYTES (A733_CAMERA_IS_STREAM ? 0u : A733_CAMERA_PAGE_ROUND(A733_CAMERA_FRAME_BYTES))
-#define A733_CAMERA_LARGE_MEMORY (A733_CAMERA_SOURCE_BYTES+A733_CAMERA_OUTPUT_STORAGE_BYTES>2097152u)
-#define A733_CAMERA_POOL_START UINT64_C(0x48000000)
-#define A733_CAMERA_POOL_END UINT64_C(0x4a000000)
 #define A733_CAMERA_PROFILE_MAGIC UINT32_C(0x43414d50)
 #define A733_CAMERA_NV16 UINT32_C(0x3631564e)
 struct a733_camera_image_profile {

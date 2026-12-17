@@ -157,7 +157,7 @@ EL3 function that the cached table builder in
 `platform/a733-smp-cached/memory.c` calls once on core 0, with the MMU off,
 before it maps DRAM above the boot image at EL1
 ([12 GiB EL1 map](designs/memory-map-12g.md)). The builder passes
-`0x4800_0000`–`0x7900_0000` (local layout only) and
+`0x4800_0000`–`0x7900_0000` and
 `0x8000_0000`–`0x3_4000_0000`. A mapped write-back block receives speculative
 reads, so the check must refuse any range it cannot prove safe. It may return
 1 only when, for every byte of every listed range, this boot's controller

@@ -180,10 +180,8 @@ void platform_init(void)
     __asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
     sctlr |= (1UL << 12) | (1UL << 2) | 1;
     __asm__ volatile("msr sctlr_el1, %0\n isb" :: "r"(sctlr) : "memory");
-#if !defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
     // Both local pools are checked against the installed tables once, here,
-    // before the scheduler starts; their getters do not prepare. Extended
-    // images prepare their pools in a733_device_memory_prepare() instead.
+    // before the scheduler starts; their getters do not prepare.
     configASSERT(a733_memory_local_prepare());
     // The ledger's kernel critical section masks IRQs through the priority
     // mask. In the single-core port uxPortSetInterruptMask clears DAIF.I as
@@ -192,7 +190,6 @@ void platform_init(void)
     // that a733_smp_diagnostic_start() checks before it creates any task;
     // task creation clears DAIF.I again, so that admission must stay first.
     __asm__ volatile("msr daifset, #2" ::: "memory");
-#endif
     // EL3 owns distributor security and the recovery timer. EL1 owns only
     // the nonsecure physical timer and its Group 1 CPU interface.
     *(volatile uint8_t *)(GICR_SGI + 0x400 + TIMER_IRQ) =

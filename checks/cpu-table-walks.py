@@ -356,7 +356,7 @@ def measure(image_path, baseline):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--image', type=Path, required=True, help='linked cached eight-core image without the extended device-memory profile')
+    p.add_argument('--image', type=Path, required=True, help='linked cached eight-core image')
     p.add_argument('--single-core-image', type=Path, action='append', default=[],
                    help='image whose patched platform_init() adopts the cached EL1 tables')
     p.add_argument('--baseline', action='store_true',

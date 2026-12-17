@@ -41,7 +41,7 @@ static inline int a733_memory_local_check(uintptr_t start, uintptr_t end, const 
     return start < end;
 }
 
-/* One preparation of a local-layout pool. `*result` is 0 before the first
+/* One preparation of a local pool. `*result` is 0 before the first
  * call, 1 when the pool is ready or the image links none, and -1 after a
  * refusal; it never changes once set. A later call costs one acquire load.
  * `init` publishes the initialized pool with a release store of the pointer

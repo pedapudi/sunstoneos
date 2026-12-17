@@ -1,5 +1,5 @@
 /* Actual native GPU owner/VM/service under FreeRTOS with graphics profile 4.
- * Only architectural pool admission and GPU/firmware effects are modeled;
+ * Only the pool ranges and GPU/firmware effects are modeled;
  * no physical authority or rasterization is claimed. */
 #define client fixed_render_client
 #define kernel_main fixed_render_kernel_main
@@ -11,13 +11,11 @@
 #undef profile
 #undef client
 #undef kernel_main
+#include "gpu-model-pools.h"
 void kernel_main(void);
 extern void platform_exit_privileged(unsigned) __attribute__((noreturn));
-static unsigned model_ready,stopping,isolated,frame_width,frame_height;
+static unsigned stopping,isolated,frame_width,frame_height;
 static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+1920u*1080u*4u+256];
-/* READY is modeled: the pools are prepared directly, without the boot record
- * and table-profile checks of a733_device_memory_prepare(). */
-int a733_device_memory_ready(void){return model_ready;}
 /* Frame states and batch tables submitted by the client; the kick handler
  * decodes the native command stream against them. */
 static const uint32_t frames[2]={2u|PVR_RENDER_BATCH_LINEAR|0u<<6|1u<<9,3u|3u<<6|4u<<9|PVR_RENDER_BATCH_SRGB};
@@ -353,8 +351,6 @@ void kernel_main(void)
 {
     static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init();configASSERT(gpu_render_case<4);
-    configASSERT(!a733_memory_reservations_init() && !a733_memory_uncached_init());
-    configASSERT(a733_memory_reservations_prepare() && a733_memory_uncached_prepare());model_ready=1;
     configASSERT(a733_memory_reservations_init() && a733_memory_uncached_init());
     const unsigned widths[]={1920,640,63,3840},heights[]={1080,360,17,2160};
     frame_width=widths[gpu_render_case];frame_height=heights[gpu_render_case];

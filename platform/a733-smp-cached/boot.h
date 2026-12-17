@@ -16,11 +16,7 @@
 /* Host publishes magic last, after the immutable contract and image. The image
  * copies this record before mutation; no field authorizes arbitrary MMIO/code.
  * Proof of watchdog/FEL qualification and exclusive ownership stays external.
- * Version 1 requires reserved[] zero. The large-memory image requires version 2:
- * reserved[] = {layout ID, DRAM reservation ID, WB start, WB end, NC start, NC end}.
- * Host qualification must bind real DRAM and remote-firmware exclusion evidence
- * to these linked ranges, build ID, epoch, generation and watchdog lease.
- * A nonzero reservation ID alone supplies no physical qualification. */
+ * The OS image admits version 3 and refuses every other (apps/os/admission.c). */
 struct a733_smp_contract {
     uint64_t magic, version, bytes, epoch, generation, inverse_generation;
     uint8_t build_id[32];
@@ -29,8 +25,7 @@ struct a733_smp_contract {
     uint64_t fel_flag, redirect_flag, redirect_entry, alternate_flag;
     /* The OS image names the first three words (apps/os/admission.c): boot_source is 1 from the card (stage 2 wrote the
      * contract) and 2 from the bench (the runner wrote it over FEL); volume_base and volume_bytes give the bench boot's
-     * FAT32 image in DRAM, both zero from the card, whose FAT32 partition is the volume. The cached diagnostic images use
-     * reserved[] as the version note above says. */
+     * FAT32 image in DRAM, both zero from the card, whose FAT32 partition is the volume. reserved_os[] is zero. */
     union { uint64_t reserved[6];
             struct { uint64_t boot_source, volume_base, volume_bytes, reserved_os[3]; }; };
 };

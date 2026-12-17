@@ -5,7 +5,7 @@ builder, `platform/a733-smp-cached/memory.c`, installs at EL1. The integrated
 OS image, the other cached multicore images and the cached single-core images
 use it. For each range the document gives what the entry maps and which
 exception level can use it. Readers are assumed to know AArch64 stage-1
-translation and the FreeRTOS SMP port. Both layouts are implemented and
+translation and the FreeRTOS SMP port. The map is implemented and
 checked with the DRAM decode check passing and failing. The application
 image area is qualified on the board for card boot and for applications
 that acquire memory from the ledger
@@ -160,7 +160,7 @@ of an address that the DRAM controller aliases or that the boot0 firewall
 protects could return another region's data or raise an SError. The builder
 therefore runs `a733_dram_decode_check(ranges, count)` on core 0 at EL3, after
 `a733_cpu_coherence_tables()` and before the table checksum, with the ranges
-it is about to map: `0x4800_0000`–`0x7900_0000` (local layout only) and
+it is about to map: `0x4800_0000`–`0x7900_0000` and
 `0x8000_0000`–`0x3_4000_0000`. The OS links the address test in
 `drivers/dram/a733_dram_decode_probe.c`. It writes a token in an EL3
 scratch word and a second token in the reserved top block, then checks

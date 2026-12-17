@@ -53,17 +53,11 @@ for each 4 MiB window covered by the parameters and source slots.
 
 Totals include tables, parameters and source slots. Still totals also include
 the page-rounded output allocation. The source allocation's 16 KiB alignment
-can consume up to 12,288 bytes in the compact pool. The maximum profile's
-fixed pool address is already aligned.
+can consume up to 12,288 bytes in the compact pool.
 
-Images whose operation fits use the 2 MiB compact pool. Larger images use a
-camera-only 32 MiB write-back pool at the half-open physical and identity CPU
-range `0x48000000..0x4a000000` (`A733_CAMERA_POOL_START` and `_END` in
-`include/a733_camera_profile.h`). Its allocator keeps page alignment, with
-16 KiB requested for the source allocation, and uses the bounded ledger without
-the general extended pool's coarse allocation class.
-
-The largest stream has this layout:
+Images whose operation fits use the 2 MiB compact pool. No image supplies a
+larger pool, so the larger sizes are checked only on the host. The host check
+places the arena at `0x48000000`, where the largest stream has this layout:
 
 | Object | Physical and CPU range | Bytes |
 | --- | --- | ---: |
@@ -75,7 +69,6 @@ The largest stream has this layout:
 | UV slot 0 | `0x48e7e000..0x4934e000` | 5,046,272 |
 | UV slot 1 | `0x4934e000..0x4981e000` | 5,046,272 |
 | UV slot 2 | `0x4981e000..0x49cee000` | 5,046,272 |
-| Unallocated remainder | `0x49cee000..0x4a000000` | 3,219,456 |
 
 The source allocation is 30,334,976 bytes. The exported frame contains
 10,077,696 image bytes. Each source plane slot has 3328 padding bytes followed

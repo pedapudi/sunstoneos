@@ -1,14 +1,13 @@
 #ifndef SUNSTONE_A733_MEMORY_LOCAL_H
 #define SUNSTONE_A733_MEMORY_LOCAL_H
-/* The boot preparation of both local-layout pools: the write-back pool of
+/* The boot preparation of both local pools: the write-back pool of
  * a733_memory_reservations.h and the non-cacheable pool of
  * a733_memory_uncached.h. Call it once on core 0 at EL1, after the identity
  * tables are installed and the MMU and data cache are on, and before the
  * scheduler starts: platform_init() of platform/a733/platform.c and the core-0
  * path of platform/a733-smp-cached/continue.c do. It returns 1 when both pools
  * are ready or absent and 0 after a refusal, which the caller treats as a
- * boot failure. Extended-layout images do not call it; there
- * a733_device_memory_prepare() prepares both pools.
+ * boot failure.
  *
  * Only the boot file that calls it includes this header. Its weak
  * definitions stand for a pool source the image does not link and report an

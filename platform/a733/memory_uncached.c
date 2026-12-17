@@ -10,9 +10,7 @@
 extern unsigned char __uncached_pool_start[], __uncached_pool_end[];
 extern unsigned char __device_pool_end[];
 static struct device_memory_pool uncached_pool;
-#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
-static struct device_memory_allocation uncached_pool_records[(A733_DEVICE_NC_END - A733_DEVICE_NC_START) / DEVICE_MEMORY_PAGE];
-#elif defined(SUNSTONE_USB_HOST_MEMORY)
+#if defined(SUNSTONE_USB_HOST_MEMORY)
 static struct device_memory_allocation uncached_pool_records[A733_USB_MEMORY_BYTES / DEVICE_MEMORY_PAGE];
 #else
 /* The compact NC mapping occupies one 2 MiB translation block. */
@@ -26,25 +24,6 @@ static int init_pool(uintptr_t start, uintptr_t end)
                                       DEVICE_MEMORY_NON_CACHEABLE, uncached_pool_records, count);
 }
 
-#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
-int a733_memory_uncached_prepare(void)
-{
-    uintptr_t start = (uintptr_t)__uncached_pool_start, end = (uintptr_t)__uncached_pool_end;
-    /* Normal-NC identity blocks, outer or inner shareable; one write
-     * translation per 2 MiB block descriptor, as for the write-back pool. */
-    static const struct a733_mapping_rule nc = {A733_MAPPING_WRITE, 1,
-        {{A733_MAIR_NORMAL_NC, A733_SH_OUTER | A733_SH_INNER}}, 0, 1};
-    return start == A733_DEVICE_NC_START && end == A733_DEVICE_NC_END &&
-        a733_mapping_check_stride(aarch64_device_translate, start, start, end - start,
-                                  A733_DEVICE_MEMORY_BLOCK, &nc) &&
-        init_pool(start, end);
-}
-
-struct device_memory_pool *a733_memory_uncached_init(void)
-{
-    return a733_device_memory_ready() ? &uncached_pool : NULL;
-}
-#else
 static int local_result; /* See a733_memory_prepare_once(). */
 /* The initialized pool, or NULL before preparation, after a refusal and when
  * the image links none. */
@@ -88,4 +67,3 @@ struct device_memory_pool *a733_memory_uncached_init(void)
     /* The boot prepared the pool before the scheduler started. */
     return __atomic_load_n(&published, __ATOMIC_ACQUIRE);
 }
-#endif

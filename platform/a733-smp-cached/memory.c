@@ -9,16 +9,10 @@
 #endif
 #if defined(SUNSTONE_USB_HOST_MEMORY)
 #include "a733_usb_memory.h"
-#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY) || defined(SUNSTONE_CAMERA_EXTERNAL_POOL)
-#error "USB class memory requires its own fixed pool profile"
-#endif
 #endif
 /* Physical pools use 2 MiB level-2 blocks, so one translation per block
  * checks their attributes at admission. */
 const uintptr_t a733_local_pool_stride = (uintptr_t)2 << 20;
-#if defined(A733_GPU_OUTPUT_EL0_READ_ONLY) && defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
-#error "The read-only GPU output view rewrites local-layout entries; the extended layout has none"
-#endif
 #define TABLE __attribute__((section(".bss.a733_cached_tables"),aligned(4096)))
 #define BIT(n) (UINT64_C(1) << (n))
 uint64_t a733_cached_el3_l1[512] TABLE, a733_cached_el3_l2[512] TABLE;
@@ -80,19 +74,14 @@ extern unsigned char a733_cpu_el1_stacks[];
 extern unsigned char __uncached_pool_start[], __uncached_pool_end[];
 /* DRAM above the boot image that EL1 maps when this boot's decode check
  * passes: level-2 blocks below 0x80000000, level-1 blocks from there. The same
- * table is the list the check receives and drives the entry writes. The
- * extended layout already maps 0x48000000-0x79000000 with its pools. */
-#if !defined(SUNSTONE_CAMERA_EXTERNAL_POOL)
+ * table is the list the check receives and drives the entry writes. */
 static const struct a733_dram_range dram_map[] = {
-#if !defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
     {UINT64_C(0x48000000), UINT64_C(0x79000000) - UINT64_C(0x48000000)},
-#endif
     {UINT64_C(0x80000000), A733_DRAM_APP_END - UINT64_C(0x80000000)},
 };
 #define DRAM_MAP_RANGES (unsigned)(sizeof dram_map / sizeof dram_map[0])
 /* The one word the decode check writes: kernel memory (EL3 bss), outside every range above. */
 static uint64_t dram_probe_scratch[1];
-#endif
 /* No image links drivers/dram/a733_dram_decode.c yet, so this default is the
  * one definition in every image: no decode evidence, so no entry above the
  * current map. The driver's definition, which has the same declaration in
@@ -149,16 +138,7 @@ int a733_cached_memory_prepare(void)
         !a733_cpu_index(mpidr, &core) || core) return 0;
     uintptr_t wb = (uintptr_t)__device_pool_start, we = (uintptr_t)__device_pool_end;
     uintptr_t nc = (uintptr_t)__uncached_pool_start, ne = (uintptr_t)__uncached_pool_end;
-#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
-    struct a733_device_memory_layout layout;
-    if (!a733_device_memory_tables_admitted(&layout) ||
-        (uintptr_t)__bss_end > (uintptr_t)__heap_end || (uintptr_t)__heap_end > 0x42000000 ||
-        wb != layout.wb_start || we != layout.wb_end || nc != layout.nc_start || ne != layout.nc_end) return 0;
-#elif defined(SUNSTONE_CAMERA_EXTERNAL_POOL)
-    if(!a733_camera_memory_admitted() || wb!=A733_CAMERA_POOL_START || we!=A733_CAMERA_POOL_END ||
-       nc!=ne || (uintptr_t)__bss_end>(uintptr_t)__heap_end ||
-       (uintptr_t)__heap_end>0x41f00000)return 0;
-#elif defined(SUNSTONE_USB_HOST_MEMORY)
+#if defined(SUNSTONE_USB_HOST_MEMORY)
     /* These are immutable linker allocations, not physical RAM discovery.
      * The runner establishes launch authority before this image executes. */
     if(
@@ -196,7 +176,7 @@ int a733_cached_memory_prepare(void)
             (uintptr_t)a733_cached_el1_l2, 1) != 1) return 0;
 #if defined(SUNSTONE_A733_OS)
     /* The OS text takes as many level-2 blocks from 0x41000000 as its linked code needs, and read-only data starts at the
-     * next block (apps/os/sealed-link.patch). The builder above maps the first block as text in both regimes; every
+     * next block (apps/os/link.patch). The builder above maps the first block as text in both regimes; every
      * further text block gets the same entry at its own address, so EL3 and EL1 execute the whole text and neither
      * writes it. */
     const uintptr_t text_end = (uintptr_t)__os_rodata_block;
@@ -214,23 +194,6 @@ int a733_cached_memory_prepare(void)
     a733_cached_el1_l2[(text_end - UINT64_C(0x40000000)) >> 21] |=
         (UINT64_C(3) << 6) | BIT(53) | BIT(54);
 #endif
-#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
-    /* Both regimes use identical memory attributes. New EL1 blocks deny EL0. */
-    for (uintptr_t a = wb; a < ne; a += 0x200000) {
-        unsigned i = (unsigned)((a - 0x40000000) >> 21);
-        uint64_t common = a | BIT(54) | BIT(10) | (UINT64_C(3) << 8) | 1 |
-            (a < we ? UINT64_C(4) : UINT64_C(8));
-        a733_cached_el3_l2[i] = common | BIT(5) | BIT(6);
-        a733_cached_el1_l2[i] = common | BIT(53);
-    }
-#elif defined(SUNSTONE_CAMERA_EXTERNAL_POOL)
-    for(uintptr_t a=wb;a<we;a+=0x200000){
-        unsigned i=(unsigned)((a-0x40000000)>>21);
-        uint64_t common=a|BIT(54)|BIT(10)|(UINT64_C(3)<<8)|5;
-        a733_cached_el3_l2[i]=common|BIT(5)|BIT(6);
-        a733_cached_el1_l2[i]=common|BIT(53);
-    }
-#else
 #if !defined(SUNSTONE_USB_HOST_MEMORY)
     if (ne != nc) {
         /* Change both aliases before any cache adoption; preserve NS/AP/XN. */
@@ -246,7 +209,6 @@ int a733_cached_memory_prepare(void)
      * translation off, before these tables take effect. */
     a733_cached_el1_l2[54] |= (UINT64_C(3) << 6) | BIT(53) | BIT(54);
     a733_cached_el1_l2[55] |= (UINT64_C(3) << 6) | BIT(53) | BIT(54);
-#endif
 #endif
     for (unsigned i = 0; i < 512; ++i) {
         uintptr_t a = 0x42000000 + (uintptr_t)i * 4096;
@@ -271,7 +233,6 @@ int a733_cached_memory_prepare(void)
      * executable. A mapped block receives speculative reads, so it is written
      * only when this boot's decode is linear there with no protected region.
      * EL3 entries stay invalid: EL3 does not access that range. */
-#if !defined(SUNSTONE_CAMERA_EXTERNAL_POOL)
     if (a733_dram_decode_check(dram_map, DRAM_MAP_RANGES, dram_probe_scratch, 1) == 1) {
         for (unsigned r = 0; r < DRAM_MAP_RANGES; ++r) {
             uint64_t base = dram_map[r].base, level1 = base >= UINT64_C(0x80000000);
@@ -282,7 +243,6 @@ int a733_cached_memory_prepare(void)
                 *entry++ = v;
         }
     }
-#endif
 #if defined(SUNSTONE_USB_HOST_MEMORY)
 #if !defined(SUNSTONE_USB_LEDGER_MEMORY) || !SUNSTONE_USB_LEDGER_MEMORY
     /* One immutable NC physical view in both regimes. Controller metadata,
@@ -327,10 +287,6 @@ int a733_cached_memory_prepare(void)
         sum += a733_cached_table_alias_l3[i] + a733_cached_el1_area_l2[0][i] + a733_cached_el1_area_l2[1][i];
     #endif
     a733_cached_el1_table_sum[0] = sum;
-#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
-    return a733_device_memory_tables_complete();
-#else
     return 1;
-#endif
 }
 

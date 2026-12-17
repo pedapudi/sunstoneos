@@ -6,9 +6,6 @@
 #ifdef SUNSTONE_TASK_DEADLINES
 #include "sunstone_deadline.h"
 #endif
-#ifdef SUNSTONE_A733_CACHED_DEVICES
-#include "a733_cached_devices.h"
-#endif
 /* Keep CPU0's mutable tick compare on its own 64-byte line, away from the data the other cores read. `used` keeps the
  * whole line: without it the compiler keeps only the words read, drops the padding, and the next object shares the
  * tick's line. */
@@ -122,10 +119,6 @@ _Noreturn void platform_panic(const char *file,unsigned line)
 }
 void a733_smp_primary_el1(void)
 {
-#ifdef SUNSTONE_A733_CACHED_DEVICES
-    if (!a733_cached_devices_prepare(&a733_cached_device_inputs))
-        a733_smp_exit_privileged(4, 0x206);
-#endif
     uintptr_t r=a733_cached_runtime[0].redistributor,g=r+0x10000;
     /* The tick sits at the API level with SGI 0 and the devices, so no band
      * mask holds it (kernel/scheduler/bands.h). */
