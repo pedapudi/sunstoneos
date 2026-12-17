@@ -370,6 +370,10 @@ int sunstone_deadline_register(void){return 1;}
 int sunstone_deadline_wait_until(uint64_t until){assert(until>time_us);time_us=until;++blocks;return 1;}
 /* Task notifications: the client's operations and outcomes wake the owner; the owner's answers wake the client. */
 static unsigned owner_wakes,client_wakes;
+/* A completed call also wakes its caller's OS wait (apps/os/application.c): an application task waits for it there, on
+ * index 2, and not on the notification it keeps for itself. */
+static unsigned os_task_wakes;
+void os_application_wake_task(TaskHandle_t t){(void)t;++os_task_wakes;}
 BaseType_t xTaskGenericNotify(TaskHandle_t t,UBaseType_t i,uint32_t v,eNotifyAction a,uint32_t *old)
 {
     assert(!i&&!v&&a==eIncrement&&!old);
@@ -641,7 +645,7 @@ static void call_before_radio(void)
 /* A radio that cannot be built ends the waiting calls, and the queue takes no more. */
 static void refused_calls(void)
 {
-    const unsigned releases=released_queries,wakes=client_wakes;
+    const unsigned releases=released_queries,wakes=client_wakes,os_wakes=os_task_wakes;
     struct sunstone_net_query ping={.name="gateway",.deadline=time_us+1,.release_owner=query_release};
     struct sunstone_net_call listen={.op=SUNSTONE_NET_CALL_LISTEN,.task=client_task,.port=22};
     struct sunstone_net_call echo={.op=SUNSTONE_NET_CALL_PING,.task=client_task,.query=&ping};
@@ -649,7 +653,7 @@ static void refused_calls(void)
     board_radio_refuse_calls();
     assert(atomic_load(&listen.state)==SUNSTONE_NET_CALL_DONE&&!listen.result);
     assert(atomic_load(&echo.state)==SUNSTONE_NET_CALL_DONE&&!echo.result&&ping.status==SUNSTONE_NET_LINK_LOST);
-    assert(client_wakes==wakes+2&&released_queries==releases+1);
+    assert(client_wakes==wakes+2&&os_task_wakes==os_wakes+2&&released_queries==releases+1);
     board_radio_refuse_calls();
     assert(!sunstone_net_call_post(&listen)&&client_wakes==wakes+2&&station_opens==1);
 }

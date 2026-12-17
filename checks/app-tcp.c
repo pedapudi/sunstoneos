@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* The application's TCP and UDP calls (apps/os/tcp.c) over the real socket rings (network/sockring.c), with this file as the
- * network task: what each call returns, that a call returning 0 is followed by a notification when it can succeed, and
- * that a connection's end is reported after its last byte. */
+ * network task: what each call returns, that a call returning 0 is followed by a notification when it can succeed, that a
+ * connection's end is reported after its last byte, and that the waits inside a call (a lookup, a close) are OS waits
+ * (os_application_wait_ready) that take none of the application's own index-0 notifications. */
 #include <stddef.h>
 #include "FreeRTOS.h"
 #include "task.h"
@@ -14,6 +15,15 @@ uint32_t ulTaskNotifyTake(BaseType_t, TickType_t);
 #undef xTaskNotifyGive
 #define xTaskNotifyGive(task) notify_task(task)
 static int notify_task(TaskHandle_t);
+/* What apps/os/tcp.c takes from the OS headers: the network task's window, and the OS wait and its wake-up. */
+#define SUNSTONE_OS_H
+#define SUNSTONE_OS_APPLICATION_H
+enum { OS_TASK_NETWORK };
+struct os_task_row { const char *name; uint64_t window_us; };
+static const struct os_task_row os_task_rows[] = {[OS_TASK_NETWORK] = {"network", 1000000}};
+static unsigned os_waits, os_wakes;
+static int os_application_wait_ready(uint64_t until, int (*ready)(void *), void *context);
+static void os_application_wake_task(TaskHandle_t task) { (void)task; ++os_wakes; }
 #include "../apps/os/tcp.c"
 #include <assert.h>
 #include <stdio.h>
@@ -86,15 +96,25 @@ static void serve(void)
     }
     struct sunstone_net_query *const q = c->query;
     atomic_store(&c->state, SUNSTONE_NET_CALL_DONE);
-    notify();
+    notify();               /* the call's own wake-up of the task, which an application may sleep on */
+    ++os_wakes;             /* and of its OS wait, if it is in one */
     if (q) q->release_owner(q);
 }
+/* The OS never takes the application's notification index 0 inside its calls. */
 uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait)
 {
-    assert(clear == pdTRUE && wait == portMAX_DELAY);
-    if (!notified) serve();
-    assert(notified);
-    return woken();
+    (void)clear; (void)wait;
+    assert(!"an OS wait took the application's notification");
+    return 0;
+}
+/* The caller sleeps in an OS wait for a time ahead, and the network task runs meanwhile. */
+static int os_application_wait_ready(uint64_t until, int (*ready)(void *), void *context)
+{
+    assert(until > sunstone_deadline_now_us());
+    ++os_waits;
+    if (!ready(context)) serve();
+    assert(ready(context));
+    return 0;
 }
 
 static void arrive(void) { ++queued; ++listener.kernel.rx_prod; publish(&listener); }
@@ -167,9 +187,13 @@ int main(void)
     receive(&peer[1], "in");
     assert(woken() && ss_tcp_receive(two, data, sizeof(data)) == 2 && ss_tcp_send(two, "X", 1) == 0);
 
-    /* Close sends what is queued, waits for the network task and leaves the notification it may have taken. */
+    /* Close sends what is queued and waits for the network task in an OS wait. The wake-ups the application is owed stay
+     * its own: none is taken. */
+    (void)woken();
+    notified = 2;
+    const unsigned waited = os_waits;
     ss_tcp_close(one);
-    assert(peer[0].closed && woken());
+    assert(peer[0].closed && os_waits == waited + 1 && woken() >= 2);
     sent(&peer[0], "XYZ");
     peer[1].kernel.status |= SS_ST_ERROR;
     publish(&peer[1]);
@@ -266,7 +290,9 @@ int main(void)
     char name[256];
     memset(name, 'a', sizeof(name)); name[255] = 0;
     (void)woken();
-    assert(ss_net_lookup("host.example", 500) == 0xc0000207 && woken());
+    notified = 3;   /* wake-ups the application is owed: the lookup's OS wait takes none of them */
+    const unsigned lookups = os_waits;
+    assert(ss_net_lookup("host.example", 500) == 0xc0000207 && os_waits == lookups + 1 && woken() >= 3);
     offline = 1;
     assert(!ss_net_lookup("host.example", 500) && !posted);
     refuse = 1;

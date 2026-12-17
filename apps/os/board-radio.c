@@ -1,6 +1,7 @@
 #define SUNSTONE_AIC8800_FAULT_SITE_CAPTURE 1
 #include <sunstone_stack_callbacks.h>
 #include "radio.h"
+#include "application.h"
 #include "a733_ce_native.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
@@ -973,7 +974,10 @@ static void call_done(struct sunstone_net_call *c,int result)
     TaskHandle_t task=c->task;
     struct sunstone_net_query *query=c->query;
     atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_DONE,memory_order_release); /* the caller may reuse c from here */
+    /* The call's service sleeps on its own notification; an application task also waits for the call in an OS wait
+     * (apps/os/tcp.c served, ss_net_lookup), which this wakes without touching the application's index 0. */
     xTaskNotifyGive(task);
+    os_application_wake_task(task);
     if(query)SS_STACK_LOAD(sunstone_net_query.release_owner, query->release_owner)(query);
 }
 enum { QUERY_NEW, QUERY_DNS, QUERY_ADDRESSED, QUERY_ECHO, QUERY_ANSWERED };

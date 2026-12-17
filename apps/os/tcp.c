@@ -9,6 +9,8 @@
 #include "sunstone_net.h"
 #include "sockring.h"
 #include "sunstone_deadline.h"
+#include "os.h"
+#include "application.h"
 #include <string.h>
 #include <sunstone_stack_callbacks.h>
 
@@ -102,13 +104,28 @@ struct lookup {
     atomic_uint released;
 };
 
+/* A wait of this file inside an application's call ends by the network task's completion of a call, which wakes the
+ * calling task's OS wait (os_application_wake_task: index 2, docs in include/sunstone_notify.h) and never takes the
+ * application's own notification, index 0. The network task serves a posted call at its next pass and owes the
+ * supervisor a report within its window, so the wait is certified for one window at a time (a stalled network task
+ * is the supervisor's to find: it stops renewing the watchdog). */
+static uint64_t pass_end(uint64_t not_before)
+{
+    const uint64_t now = sunstone_deadline_now_us();
+    return (not_before > now ? not_before : now) + os_task_rows[OS_TASK_NETWORK].window_us;
+}
+
 /* The network task's last use of the query, after it has completed the call. The lookup ends with the store. */
 static void lookup_released(struct sunstone_net_query *q)
 {
     struct lookup *l = (struct lookup *)q;
     const TaskHandle_t task = l->call.task;
     atomic_store_explicit(&l->released, 1, memory_order_release);
-    (void)xTaskNotifyGive(task);
+    os_application_wake_task(task);
+}
+static int lookup_done(void *context)
+{
+    return atomic_load_explicit(&((struct lookup *)context)->released, memory_order_acquire);
 }
 
 uint32_t ss_net_lookup(const char *name, uint64_t timeout_us)
@@ -120,9 +137,8 @@ uint32_t ss_net_lookup(const char *name, uint64_t timeout_us)
                                  .release_owner = SS_STACK_BIND(sunstone_net_query.release_owner, lookup_released)},
                        .call = {.op = SUNSTONE_NET_CALL_LOOKUP, .task = xTaskGetCurrentTaskHandle(), .query = &l.query}};
     if (!sunstone_net_call_post(&l.call)) return 0;
-    while (!atomic_load_explicit(&l.released, memory_order_acquire)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    /* The wait may have taken a socket's notification. */
-    (void)xTaskNotifyGive(l.call.task);
+    /* The network task ends the lookup at its deadline at the latest. */
+    while (!lookup_done(&l)) (void)os_application_wait_ready(pass_end(l.query.deadline), lookup_done, &l);
     return l.call.result ? l.query.address : 0;
 }
 
@@ -178,9 +194,10 @@ long ss_tcp_send(struct ss_tcp *t, const void *data, size_t bytes)
     return 0;
 }
 
+static int served_call(void *context) { return !pending(context); }
 static void served(const struct ss_tcp *t)
 {
-    while (pending(t)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    while (pending(t)) (void)os_application_wait_ready(pass_end(0), served_call, (void *)t);
 }
 static void end(struct ss_tcp *t)
 {
@@ -203,8 +220,6 @@ void ss_tcp_close(struct ss_tcp *t)
     if (opened(t) == 1) end(t);
     vPortFree(t->next);
     vPortFree(t);
-    /* The wait may have taken another socket's notification. */
-    (void)xTaskNotifyGive(xTaskGetCurrentTaskHandle());
 }
 
 /* A UDP socket is opened, waited for and closed as a connection is; its rings hold datagrams. */

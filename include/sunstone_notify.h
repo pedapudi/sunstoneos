@@ -4,7 +4,13 @@
  *
  * Index 0 belongs to the task that owns it. For a task of an application, the main task and every task the
  * application creates, it is the application's alone: the FreeRTOS calls without an index. No OS, SDK or runtime
- * code gives or takes it for such a task. An OS service task owns its own index 0 for its own waits. The G2D and
+ * code takes it for such a task, and none gives it except where a call documents that it does: a call that returns 0
+ * for its caller to try again (the TCP and UDP calls, include/sunstone_tcp.h; the events of a Bluetooth reader that is
+ * not the main task, include/sunstone_ble.h) gives the calling task's index 0 when the call may succeed, so that the
+ * task sleeps in ulTaskNotifyTake and tries again on any wake-up. That wake-up is an extra one, harmless to a task that
+ * counts none, and the application's own waits on index 0 stay its own. An OS service task owns its own index 0 for
+ * its own waits. The OS's waits inside an application's call (ss_net_lookup, ss_tcp_close, ss_npu_queue_wait) are on
+ * index 2, and their wake-ups reach the task through os_wake only while it sleeps in them. The G2D and
  * video decoder owners (apps/os/g2d.c, apps/os/video_decode.c) block on it for their inputs alone: the application's
  * request and the quiesce. Nothing else takes it in those tasks.
  *
