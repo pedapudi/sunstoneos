@@ -15,7 +15,7 @@ a reviewed return path. No MIPI panel is attached or selected.
 
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
-| G2D command builder and display-ring CPU span validation | host-tested | accepted pages byte-identical to the earlier builder | [design](../designs/display-command-admission.md), `display-command-admission-host` |
+| G2D command builder CPU span validation | host-tested | accepted pages byte-identical to the earlier builder | [design](../designs/display-command-admission.md), `display-command-admission-host` |
 | DisplayPort, four lanes at 5.4 Gb/s, 1280 by 720 at 60 Hz | implemented | 22 matching PHY traces and 1483 preparation operations in archived models | [design](../designs/displayport-top-rate.md), `displayport-top-rate-host` |
 | OS-image G2D fill through IOMMU master 10, INTID 83 completion ([g2d-os.md](../g2d-os.md#operations)) | board-qualified on 3-1 | 420 by 271 surface, CRC as predicted; launch to interrupt 11.5 us | `1794714427314630502-a44050c7` |
 | OS-image G2D copy, unconverted and ARGB8888 to BGRA8888, two operations in one session ([g2d-os.md](../g2d-os.md#operations)) | board-qualified on 3-1 | 395 by 257 surfaces, CRC and 12 samples as predicted; alpha-0 pixels written as 0; launch to interrupt 130.5 us for 32,148 pixels | `1794725199336568290-5c9e9da6` |
