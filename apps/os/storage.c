@@ -851,10 +851,10 @@ static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
     const unsigned s = atomic_load_explicit(&state, memory_order_acquire);
     if (s == STARTING) return OS_QUIESCE_PENDING;
     if (s != MOUNTED) return OS_QUIESCE_DONE;
-    if (!q->bound_us) q->bound_us = retire_bound();
     taskENTER_CRITICAL();
     if (admitting) { admitting = false; retiring = true; }
     taskEXIT_CRITICAL();
+    if (!q->bound_us) q->bound_us = retire_bound();   /* after admission closed: no job can join those it counts */
     xTaskNotifyGive(worker);
     return OS_QUIESCE_PENDING;
 }

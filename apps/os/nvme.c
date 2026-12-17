@@ -27,7 +27,6 @@
 #include "sunstone_nvme.h"
 #include "sunstone_pcie.h"
 #include "pcie.h"
-#include <stdatomic.h>
 #include <string.h>
 
 #define PAGE 4096u
@@ -100,7 +99,11 @@ static int run(unsigned y,uint32_t command[16])
     SS_STACK_TARGET(os_owner.ready,completed);
     if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,completed),q,os_owner_now_us()+(y?IO_US:ADMIN_US))){
         drive.hung=1;nvme_note(N_TIMEOUT,command[0]&0xffu);return 0;}
-    atomic_thread_fence(memory_order_acquire);      /* the entry, then the data it completes */
+    /* The entry, then the data it completes. The drive writes both from the outer shareable domain, which an acquire fence
+     * (DMB ISHLD) does not cover. */
+#ifdef __aarch64__
+    __asm__ volatile("dmb oshld" ::: "memory");
+#endif
     const uint32_t dw3=q->cq[q->head*4u+3u];
     q->head=(uint16_t)((q->head+1u)%ENTRIES);
     if(!q->head)q->phase^=1u;
@@ -221,6 +224,7 @@ static int nvme_open_op(void *p)
     const uint32_t nsid=*(const uint32_t *)p;
     if(!os_nvme_stop())return -1;
     drive.info=(struct ss_nvme_info){0};drive.cid=0;
+    drive.shutdown_us=SHUTDOWN_UNREPORTED_US;   /* until this drive reports its own */
     const int port=os_pcie_port_open();
     if(port<=0){if(port<0)nvme_note(N_PORT,0);return port;}
     return start(nsid);
@@ -247,6 +251,17 @@ static int io_op(void *p)
     }
     return 1;
 }
+/* Commit the drive's volatile write cache (NVMe Base 7.1, Flush). */
+static int flush_op(void *unused)
+{
+    (void)unused;
+    if(!drive.open)return -1;
+    uint32_t c[16]={0x00u,drive.info.namespace_id};
+    if(run(1,c))return 1;
+    nvme_note(N_COMMAND,0);
+    if(drive.hung)(void)os_nvme_stop();
+    return -1;
+}
 static int nvme_close_op(void *unused){(void)unused;return os_nvme_stop()&&os_pcie_port_close()==1?1:-1;}
 
 int os_nvme_dispatch(unsigned call,void *arg)
@@ -254,6 +269,7 @@ int os_nvme_dispatch(unsigned call,void *arg)
     switch(call){
     case OS_NVME_OPEN:return nvme_open_op(arg);
     case OS_NVME_IO:return io_op(arg);
+    case OS_NVME_FLUSH:return flush_op(arg);
     case OS_NVME_CLOSE:return nvme_close_op(arg);
     }
     return -1;
@@ -280,6 +296,10 @@ int ss_nvme_write(uint64_t lba,uint32_t blocks,const void *data)
     if(!data)return -1;
     struct io a={lba,blocks,1,(uint8_t *)(uintptr_t)data};
     return os_owner_call(&os_pcie_owner,OS_NVME_IO,&a);
+}
+int ss_nvme_flush(void)
+{
+    return os_owner_call(&os_pcie_owner,OS_NVME_FLUSH,NULL);
 }
 int ss_nvme_close(void)
 {

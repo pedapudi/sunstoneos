@@ -2,8 +2,8 @@
 #define SUNSTONE_PCIE_H
 /* The PCIe root port (PCIE0 on the COMB1 PHY lane) and the device directly behind it. On the Orange Pi Zero 3W the port
  * reaches the sixteen-pin FPC connector (schematic v1.2 sheet 16): one lane, the 100 MHz reference clock from the SoC, and
- * PERST# on PD22. The connector carries 5 V unswitched; its power-enable pin (PCIE_PWREN_H, PD23) is not driven by the OS,
- * so a carrier that waits for it stays unpowered (docs/os-device-services.md).
+ * PERST# on PD22. The connector carries 5 V unswitched; its power-enable pin (PCIE_PWREN_H, PD23) is driven high while the
+ * port is open and low otherwise, for a carrier that switches its slot's power with it.
  *
  * An application opens the port to find out whether a device is attached: the open brings the port up from reset, holds
  * the device in PERST# while the PHY starts, releases it, trains the link and reads the device's identity. A board with

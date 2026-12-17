@@ -227,11 +227,13 @@ static int hold_reset(void)
     /* PERST# asserted, then the slot's power off (CEM: PERST# goes low before the power leaves its tolerance). */
     if(port.perst.id&&(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),0)||
                        !os_owner_pins_write(&port.perst,A733_PIN_D,B(PWREN),0))){note(F_PINS,1);return 0;}
-    if((os_owner_rd(SUBSYS_PCIE)&(7u<<16))==(7u<<16)){
+    /* The subsystem's registers answer only while the SERDES clock runs, which a failed take_clock can leave off. */
+    const int serdes=serdes_ready();
+    if(serdes&&(os_owner_rd(SUBSYS_PCIE)&(7u<<16))==(7u<<16)){
         os_owner_wr(COMB1_TOP,os_owner_rd(COMB1_TOP)&~1u);
         os_owner_wr(COMB1_TOP+0x100,os_owner_rd(COMB1_TOP+0x100)&~1u);
     }
-    return set(SUBSYS_PCIE,7u<<16,0)&&set(DCXO_SERDES,B(5),0)&&set(ITS_BGR,B(1),0)&&set(ITS_BGR,B(16),0)&&
+    return (!serdes||set(SUBSYS_PCIE,7u<<16,0))&&set(DCXO_SERDES,B(5),0)&&set(ITS_BGR,B(1),0)&&set(ITS_BGR,B(16),0)&&
         set(PCIE_AXI,B(31),0)&&set(PCIE_AUX,B(31),0)&&set(PCIE_BGR,PCIE_RESETS,0);
 }
 static int stop(void)
@@ -404,12 +406,15 @@ int os_pcie_bar(unsigned index,uintptr_t *base,uint32_t *bytes)
     os_pcie_config_write(at,UINT32_MAX);
     const uint32_t low=os_pcie_config_read(at)&~UINT32_C(15);
     uint32_t high=UINT32_MAX;
+    const uint32_t old_high=wide?os_pcie_config_read(at+4):0;
     if(wide){os_pcie_config_write(at+4,UINT32_MAX);high=os_pcie_config_read(at+4);}
     const uint32_t size=~low+1u;
     /* A 64-bit BAR of 4 GiB or more has size bits in its upper half; the window is 96 MiB. */
     const uint32_t placed=(port.next_bar+size-1u)&~(size-1u);
     if(!low||high!=UINT32_MAX||size>MEM_BYTES||placed<port.next_bar||placed-MEM>MEM_BYTES-size){
-        note(F_BAR,low);os_pcie_config_write(at,old);return 0;}
+        note(F_BAR,low);os_pcie_config_write(at,old);
+        if(wide)os_pcie_config_write(at+4,old_high);
+        return 0;}
     os_pcie_config_write(at,placed);
     if(wide)os_pcie_config_write(at+4,0);
     port.next_bar=placed+size;

@@ -108,7 +108,8 @@ int ss_serial_control(unsigned port, unsigned op, uint32_t arg, struct ss_serial
 
 /* Release the controller: interrupt masked, FIFOs emptied, the line idle, gate and reset closed, pins and clock lease
  * returned. 1 closed, -1 failed (the port is retained). The OS closes every open port before it returns to
- * the host; closing first is how an application proves the release itself. */
+ * the host; closing first is how an application proves the release itself. The receive ring goes back with the port, so
+ * close it when no other task of the application is in ss_serial_read or ss_serial_event on it. */
 int ss_serial_close(unsigned port);
 
 #ifdef __cplusplus

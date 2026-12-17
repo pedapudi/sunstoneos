@@ -105,7 +105,7 @@ static uint16_t ep_command;
 #define BAR_BYTES 0x4000u
 struct mq { uint64_t base; uint32_t size, head, tail, phase, cqid, ien; int live; };
 static struct { uint32_t mdts, dstrd, flbas, rtd3e, mqes, stall, to, version, crwmt, ready_delay, no_shutdown;
-    uint64_t fail_lba; } nv={.mqes=63,.fail_lba=UINT64_MAX,.to=20,.version=0x00010400u,.ready_delay=20000};
+    uint64_t fail_lba; unsigned fail_flush; } nv={.mqes=63,.fail_lba=UINT64_MAX,.to=20,.version=0x00010400u,.ready_delay=20000};
 static struct {
     uint32_t cc, aqa; uint64_t asq, acq, ready_at, shutdown_at;
     struct mq sq[2], cq[2];
@@ -176,6 +176,7 @@ static void transfer(uint64_t prp1,uint64_t prp2,uint8_t *at,size_t bytes,int wr
         if(write)memcpy(at+4096*i,m,n);else memcpy(m,at+4096*i,n);
     }
 }
+static unsigned flushes;
 static void execute(unsigned y,const uint32_t *c)
 {
     const uint32_t op=c[0]&0xffu,cid=c[0]>>16;
@@ -192,6 +193,7 @@ static void execute(unsigned y,const uint32_t *c)
     case 0x00:assert(c[10]==1&&ctl.sq[1].live);ctl.sq[1].live=0;break;
     case 0x04:assert(c[10]==1&&ctl.cq[1].live&&!ctl.sq[1].live);ctl.cq[1].live=0;break;   /* its SQ deleted first */
     default:abort();
+    }else if(op==0x00){assert(c[1]==1);++flushes;if(nv.fail_flush)status=0x6;
     }else{
         assert((op==0x01||op==0x02)&&c[1]==1);
         const uint64_t slba=c[10]|(uint64_t)c[11]<<32;const uint32_t nlb=(c[12]&0xffffu)+1u;
@@ -547,9 +549,11 @@ static void nvme_checks(void)
     assert(ss_nvme_read(100,1,out)==1&&!memcmp(out,in,512));
     assert(ss_pcie_open()==-1);                                   /* the port is the drive's while it is open */
     assert(commands==io_reads+io_writes+5&&interrupts-before==commands);
+    assert(ss_nvme_flush()==1&&flushes==1);
+    nv.fail_flush=1;assert(ss_nvme_flush()==-1&&flushes==2&&ss_nvme_info(&ni)==1&&ni.status==6);nv.fail_flush=0;
     unsigned s=shutdowns,b=bme_off_after_shutdown;
     assert(ss_nvme_close()==1&&shutdowns==s+1&&bme_off_after_shutdown==b+1);nvme_closed();
-    assert(ss_nvme_read(0,1,out)==-1&&ss_nvme_close()==1);
+    assert(ss_nvme_read(0,1,out)==-1&&ss_nvme_flush()==-1&&ss_nvme_close()==1);
 
     /* MDTS 1 (8 KiB), 4 KiB blocks, doorbell stride 8, no RTD3E: five blocks in three commands. Opening an open drive
      * shuts it down first; ss_pcie_close closes the drive with the port. */

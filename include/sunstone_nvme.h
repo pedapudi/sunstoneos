@@ -31,6 +31,9 @@ int ss_nvme_info(struct ss_nvme_info *);
  * open, the range is empty or passes the end of the namespace, or a command failed. */
 int ss_nvme_read(uint64_t lba, uint32_t blocks, void *data);
 int ss_nvme_write(uint64_t lba, uint32_t blocks, const void *data);
+/* Make every block written so far survive a loss of power: a write may complete while its data is only in the drive's
+ * volatile cache. 1 done, -1 when the drive is not open or the command failed. */
+int ss_nvme_flush(void);
 /* Delete the I/O queues, shut the controller down normally (which commits its volatile write cache), clear its bus
  * mastering and close the port (ss_pcie_close). 1 closed. */
 int ss_nvme_close(void);

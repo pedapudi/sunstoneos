@@ -108,6 +108,11 @@ int main(void)
     a733_native_host_store(cur_base + SUNXI_SMHC_CLKCR, 0);
     task_ok = 0; assert(!n.operations.write(&n, 0x02000070, 1)); task_ok = 1;                          /* not the owning task */
     assert(n.operations.write(&n, 0x02000070, 1) && !n.operations.write(&n, 0x02000070, 1));           /* 3.3 V once */
+    /* Other banks' bits in the register stay as they are, and a write that would change one is refused. */
+    fresh(SUNXI_MMC_SD, SUNXI_MMC_SD_UHS_SDR104, 0);
+    a733_native_host_store(0x02000070, 0x13);
+    assert(!n.operations.write(&n, 0x02000070, 0) && n.operations.write(&n, 0x02000070, 0x12) && n.operations.write(&n, 0x02000070, 0x13));
+    a733_native_host_store(0x02000070, 0);
     for (unsigned profile = SUNXI_MMC_SD_LEGACY; profile < SUNXI_MMC_SD_UHS_SDR104; ++profile) {
         fresh(SUNXI_MMC_SD, (enum sunxi_mmc_sd_profile)profile, 0);
         assert(!n.operations.write(&n, 0x02000070, 0) && !n.operations.write(&n, 0x02000070, 1));      /* other profiles never write it */
