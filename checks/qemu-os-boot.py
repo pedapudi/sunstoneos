@@ -106,6 +106,8 @@ DEFINES = ['-DSUNSTONE_A733_OS=1', '-DSUNSTONE_A733_SMP_DIAGNOSTIC=1', '-DSUNSTO
            '-DSUNSTONE_NEWLIB=1', '-DSUNSTONE_SMP_NEWLIB=1', '-D__DYNAMIC_REENT__=1']
 CFLAGS = ['--target=aarch64-none-elf', '-march=armv8-a', '-mstrict-align', '-mgeneral-regs-only', '-ffreestanding',
           '-fno-builtin', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+          '-Xclang', '-fstack-clash-protection', '-mstack-probe-size=4096',
+          '-Wframe-larger-than=8192', '-Werror=frame-larger-than',
           '-ffunction-sections', '-fdata-sections', '-O2', '-g', '-Wall', '-Wextra', '-include', 'stdint.h']
 
 # The image's own sources. checks/qemu-os-boot.py does not keep a copy of the OS source list: image_sources()
@@ -300,7 +302,9 @@ class Image:
         objects, jobs = [], []
         for source, extra in units:
             source = Path(source)
-            unit_flags = flags if source.suffix != '.S' else [f for f in flags if f not in ('-mgeneral-regs-only',)]
+            unit_flags = flags if source.suffix != '.S' else [f for f in flags if f not in (
+                '-mgeneral-regs-only', '-Xclang', '-fstack-clash-protection', '-mstack-probe-size=4096',
+                '-Wframe-larger-than=8192', '-Werror=frame-larger-than')]
             if source.suffix == '.S':
                 i = unit_flags.index('-include')
                 unit_flags = unit_flags[:i] + unit_flags[i + 2:]

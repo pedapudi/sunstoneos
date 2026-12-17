@@ -160,7 +160,8 @@ static int image_area_take(void)
 static int ledger_prepare(void)
 {
     if (ledger_ready) return ledger_ready > 0;
-    uint64_t l1[512] = {0}, l2[512];
+    static uint64_t l1[512], l2[512];
+    memset(l1, 0, sizeof l1);
     struct app_region_range usable[APP_REGION_SLOTS];
     os_kernel_l1_head(l1);
     os_kernel_l2_slot1(l2);

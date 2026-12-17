@@ -292,7 +292,8 @@ set(os_host_sources "${os_root}/drivers/usb/a733_xhci_tinyusb.c" "${os_usb_host}
 add_library(a733-os-usb2-host OBJECT ${os_host_sources} "${os_cdc_source}" ${os_host_class_sources})
 set_property(TARGET a733-os-usb2-host PROPERTY COMPILE_OPTIONS -march=armv8-a -mstrict-align
   "$<$<COMPILE_LANGUAGE:C>:-mgeneral-regs-only>" -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables
-  -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse)
+  -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse
+  "$<$<COMPILE_LANGUAGE:C>:SHELL:-Xclang -fstack-clash-protection -mstack-probe-size=4096;-Wframe-larger-than=8192;-Werror=frame-larger-than>")
 target_compile_options(a733-os-usb2-host PRIVATE -include "${os_root}/apps/os/host-symbols.h")
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_OS_HOST=1
   SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
@@ -725,6 +726,9 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")
   add_library(sunstone-a733-os-ssh OBJECT EXCLUDE_FROM_ALL ${os_ssh_sources})
   target_link_libraries(sunstone-a733-os-ssh PRIVATE sunstone-os-settings)
+  # Upstream libcrux ML-KEM-768 allocates polynomial matrices on the stack (22.9 KiB); stack-clash probing covers it.
+  set_source_files_properties("${os_root}/network/ssh/ssh_mlkem.c" TARGET_DIRECTORY sunstone-a733-os-ssh
+    PROPERTIES COMPILE_OPTIONS "-Wframe-larger-than=24576")
   target_include_directories(sunstone-a733-os-ssh PRIVATE "${os_root}/network" "${os_root}/network/ssh"
     "${os_root}/third_party/libcrux-mlkem768" "${os_monocypher}" "${os_monocypher}/optional")
   target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_A733_OS_SSH=1 INTERFACE SUNSTONE_A733_OS_SSH=1)
@@ -744,10 +748,14 @@ endif()
 add_library(sunstone-os-settings INTERFACE)
 # The OS core's code generation: AArch64 v8.1 with LSE atomics, freestanding, strict alignment (relaxed per unit by
 # cmake/codegen-align.cmake), general registers only in C (exception code saves no FP state), one section per
-# function and object for the linker's garbage collection. Every C unit sees stdint.h.
+# function and object for the linker's garbage collection. Stack-clash probing touches every 4 KiB page on large frames
+# and VLAs so no allocation can step over a task's unmapped 4 KiB guard page; Clang's bare-metal driver drops
+# -fstack-clash-protection unless passed to cc1. Every C unit sees stdint.h.
 set_property(TARGET sunstone-a733-os-core PROPERTY COMPILE_OPTIONS -march=armv8-a -mstrict-align
   "$<$<COMPILE_LANGUAGE:C>:-mgeneral-regs-only>" -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables
   -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse
+  "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-Xclang -fstack-clash-protection -mstack-probe-size=4096>"
+  "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<BOOL:$<TARGET_PROPERTY:SUNSTONE_APPLICATION_NAME>>>>:-Wframe-larger-than=8192;-Werror=frame-larger-than>"
   "$<$<COMPILE_LANGUAGE:C>:-include;stdint.h>")
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/apps/os/config"
   "${os_root}/platform/a733-smp-cached" "${os_root}/drivers/usb"
