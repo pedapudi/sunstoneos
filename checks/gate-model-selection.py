@@ -42,7 +42,6 @@ CHECK_INPUTS = ('checks/affected.py', 'checks/check-index.py', 'tools/build_grap
 SELECTED = {
     'include/sunstone_app.h': {'latency-control-integration.py', 'model-images.py'},
     'include/os_space.h': {'model-images.py'},          # the SMP platform of the CPU reliability model includes it
-    'apps/os/application.c': {'model-images.py'},
     'apps/latency/workload.c': {'latency-control-integration.py', 'model-images.py'},
     'apps/latency/model.c': {'latency-control-integration.py', 'model-images.py'},
     'apps/latency/dma-model.c': {'model-images.py'},
