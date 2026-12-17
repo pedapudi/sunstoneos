@@ -132,7 +132,12 @@
 
 enum fault { F_NONE, F_PARENT, F_CLOCK, F_SERDES, F_PINS, F_RESET, F_PHY, F_ROOT, F_ATU, F_READY, F_CLOSE, F_BAR, F_GIC,
     F_BUSY, F_RAIL };
-struct os_owner os_pcie_owner;
+/* The longest call of the port itself is the open (device-owner.h bound_us): the leases of the rail, the clock and the pins
+ * and the stop that returns them, the register-lock updates of the SERDES, the PHY's lock, the 100 ms of slot power and the
+ * 100 ms of PERST# hold, the link's training wait and the device's readiness wait (1 s each), the first configuration wait
+ * and the iATU. The NVMe calls on the same owner add their own times (apps/os/nvme.c). */
+#define PCIE_BOUND_US (6u*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US+PLL_LOCK_BOUND_US+2u*PERST_HOLD_US+2u*READY_US+CONFIG_WAIT_US+ATU_BOUND_US)
+struct os_owner os_pcie_owner={.bound_us=PCIE_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(pcie, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
@@ -509,5 +514,7 @@ int ss_pcie_config_read(unsigned function,unsigned offset,uint32_t *value)
 }
 int ss_pcie_close(void)
 {
-    return os_owner_call(&os_pcie_owner,CALL_CLOSE,NULL);
+    /* The close shuts a drive down first: the queue deletions and the shutdown, which the stop's bound (set at the drive's
+     * open, apps/os/nvme.c) counts. */
+    return os_owner_call_for(&os_pcie_owner,CALL_CLOSE,NULL,os_pcie_owner.quiesce.bound_us);
 }

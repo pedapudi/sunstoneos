@@ -57,7 +57,11 @@ struct port {
     atomic_uint active, ended;
 };
 static struct port ports[PORTS];
-static struct os_owner owner;
+/* The longest fixed call is the open (device-owner.h bound_us): the leases of the clock and the pins and the stop that
+ * returns them, the register-lock updates of the bring-up and the stop, and the engine's resets, which the open waits for
+ * for two scheduler ticks. A bit rate's own share of the reset wait (bring_up) and a transfer's timeout come on top. */
+#define SPI_BOUND_US (6u*OS_OWNER_LEASE_US+8u*OS_OWNER_LOCK_US+2u*(1000000u/configTICK_RATE_HZ))
+static struct os_owner owner={.bound_us=SPI_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(spi, owner_tcb);
 
@@ -282,7 +286,10 @@ int ss_spi_open(unsigned port,const struct ss_spi_config *config)
 {
     if(!routed(port)||!config)return -1;
     struct open_args a={port,config};
-    return os_owner_open(&owner,CALL_OPEN,&a);
+    /* The engine's two resets are taken to clear within 64 module clocks each (bring_up). */
+    struct a733_spi_plan plan;
+    const uint64_t resets=a733_spi_plan(port,config->max_hz,&plan)?0:2u*64u*plan.divisor/24u;
+    return os_owner_open_for(&owner,CALL_OPEN,&a,resets);
 }
 int ss_spi_transfer(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *rx,uint32_t rx_bytes,uint32_t flags,
     uint32_t timeout_us)
@@ -292,7 +299,7 @@ int ss_spi_transfer(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *r
     if(flags&SS_SPI_DUPLEX){if(tx_bytes!=rx_bytes)return -1;kind=A733_SPI_FULL_DUPLEX;}
     else kind=!rx_bytes?A733_SPI_WRITE:!tx_bytes?A733_SPI_READ:A733_SPI_WRITE_READ;
     struct transfer_args a={port,{.kind=kind,.tx=tx,.rx=rx,.tx_bytes=tx_bytes,.rx_bytes=rx_bytes},timeout_us};
-    return os_owner_call(&owner,CALL_TRANSFER,&a);
+    return os_owner_call_for(&owner,CALL_TRANSFER,&a,timeout_us);
 }
 int ss_spi_info(unsigned port,struct ss_spi_info *info)
 {

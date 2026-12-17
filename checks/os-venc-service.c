@@ -92,6 +92,8 @@ int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context){
     while(!ready(context)){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 1;}
+int os_application_wait_overdue(int (*ready)(void *),void *context){
+    while(!ready(context))vTaskDelay(1);return 1;}
 /* The device owner (apps/os/device-owner.c): its call queue, its waits, its clock lease, its GIC steps and its domain's leases are
  * the real ones, which checks/video-encode-service.py cuts out of the source. */
 #include "owner.inc"

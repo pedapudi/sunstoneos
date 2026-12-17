@@ -69,13 +69,17 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner);re
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_SERIAL)>=0;}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
 {
     if(!os_owner_start(o))return -1;
-    const int r=os_owner_call(o,op,arg);
+    const int r=os_owner_call_for(o,op,arg,extra);
     if(r==1)os_service_ready(OS_SERVICE_SERIAL);
     return r;
 }
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
 void os_owner_begin(struct os_owner *o){(void)o;}
 struct os_owner_call *os_owner_next_until(struct os_owner *o,uint64_t until,int *stop){(void)o;(void)until;(void)stop;abort();}
@@ -153,7 +157,7 @@ static void reset_case(unsigned taken)
  pins_held=taken;
  assert(os_serial_pins(&pins)&&offered_mask==0x1fcu&&pinned_mask==0x4u);
  assert(pins.authorized[A733_PIN_B]==3u);
- assert(os_serial_start());
+ assert(os_serial_start()&&owner.bound_us>=4u*OS_OWNER_LEASE_US+2u*50000u);
 }
 static void open_in_line(struct port *p,unsigned n,unsigned mode,unsigned baud,unsigned rx)
 {

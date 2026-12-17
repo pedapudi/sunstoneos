@@ -34,7 +34,9 @@ _Static_assert(sizeof(struct ss_rtc_time)==sizeof(struct a733_rtc_time),"time la
 #define SITE (SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x921u)
 enum {OPEN_OP,SET_OP,READ_OP,ARM_OP,CLOSE_OP,SELECT_OP,MEASURE_OP};
 enum {POSTED=1,DONE=2};
-static struct os_owner owner;
+/* Each operation is given OPERATION_US (begin_operation), which covers the calendar set and the crystal selection (a second
+ * for each of their waits, four at most); a measure adds the seconds it runs (device-owner.h bound_us). */
+static struct os_owner owner={.bound_us=5000000u};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(rtc, owner_tcb);
 /* The service's state is the owner's, except the words an application or the handler reads (the atomics). A service is
@@ -410,7 +412,7 @@ int os_rtc_start(void)
 static int call(unsigned op,struct rtc_call *a)
 {
     if(os_service_open(OS_SERVICE_RTC)<0&&op==OPEN_OP)return -1;
-    return os_owner_call(&owner,op,a);
+    return os_owner_call_for(&owner,op,a,op==MEASURE_OP?(uint64_t)a->a*1000000u:0);
 }
 int ss_rtc_open(struct ss_rtc_info *info)
 {return ss_rtc_open_with(info,0);}

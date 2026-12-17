@@ -22,38 +22,53 @@ struct os_owner_call {
     int result;
     atomic_uint done;
     TaskHandle_t waiter;
+    struct os_owner *owner;
     struct os_owner_call *next;
 };
 static int call_done(void *c)
 {return (int)atomic_load_explicit(&((struct os_owner_call *)c)->done,memory_order_acquire);}
-int os_owner_call(struct os_owner *o,unsigned op,void *arg)
+static uint64_t add_saturating(uint64_t a,uint64_t b){return b>UINT64_MAX-a?UINT64_MAX:a+b;}
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra_us)
 {
     if(!o||!o->task)return -1;
-    struct os_owner_call c={.op=op,.arg=arg,.result=-1,.waiter=xTaskGetCurrentTaskHandle()};
+    struct os_owner_call c={.op=op,.arg=arg,.result=-1,.waiter=xTaskGetCurrentTaskHandle(),.owner=o};
     atomic_init(&c.done,0);
+    const uint64_t now=sunstone_deadline_now_us();
+    uint64_t until=UINT64_MAX;
     taskENTER_CRITICAL();
     if(atomic_load_explicit(&o->unserved,memory_order_relaxed)){taskEXIT_CRITICAL();return -1;}
+    /* This call ends within its bound after the work ahead of it, which ends by the bounds of its own calls. */
+    if(o->bound_us&&extra_us!=UINT64_MAX&&o->committed_us!=UINT64_MAX)
+        until=add_saturating(add_saturating(o->committed_us>now?o->committed_us:now,o->bound_us),extra_us);
+    o->committed_us=until;
     if(o->tail)o->tail->next=&c;else o->head=&c;
     o->tail=&c;
     taskEXIT_CRITICAL();
     xTaskNotifyGive(o->task);
     /* The waiter registers before it tests the flag, and the owner sets the flag before it wakes: one of the two sees
-     * the other (os_application_wait_ready). */
-    while(!call_done(&c))(void)os_application_wait_ready(UINT64_MAX,call_done,&c);
+     * the other (os_application_wait_ready). A wait runs to the time it was certified for and no longer: an owner that
+     * has not finished by then hangs, and the wait that follows carries no certificate (os_application_wait_overdue). */
+    while(!call_done(&c)){
+        if(until==UINT64_MAX)(void)os_application_wait_ready(UINT64_MAX,call_done,&c);
+        else if(sunstone_deadline_now_us()<until)(void)os_application_wait_ready(until,call_done,&c);
+        else (void)os_application_wait_overdue(call_done,&c);
+    }
     return c.result;
 }
+int os_owner_call(struct os_owner *o,unsigned op,void *arg){return os_owner_call_for(o,op,arg,0);}
 static enum os_service owner_service(const struct os_owner *o){return (enum os_service)(o->quiesce.device-1u);}
 int os_owner_start(struct os_owner *o)
 {
     return o&&o->task&&os_service_open(owner_service(o))>=0;
 }
-int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra_us)
 {
     if(!os_owner_start(o))return -1;
-    const int r=os_owner_call(o,op,arg);
+    const int r=os_owner_call_for(o,op,arg,extra_us);
     if(r==1)os_service_ready(owner_service(o));
     return r;
 }
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
 struct os_owner_call *os_owner_take(struct os_owner *o)
 {
     taskENTER_CRITICAL();
@@ -67,6 +82,11 @@ void *os_owner_call_arg(const struct os_owner_call *c){return c->arg;}
 void os_owner_finish(struct os_owner_call *c,int result)
 {
     c->result=result;
+    /* The work ahead of a later call ends with the last one: an owner with none queued has nothing committed. */
+    struct os_owner *const o=c->owner;
+    taskENTER_CRITICAL();
+    if(!o->head)o->committed_us=0;
+    taskEXIT_CRITICAL();
     /* The call lives on the waiter's stack: nothing of it is touched after done. */
     TaskHandle_t waiter=c->waiter;
     atomic_store_explicit(&c->done,1,memory_order_release);
@@ -177,7 +197,7 @@ void os_owner_notify_from_isr(const struct os_owner *o)
  * lease time bound the wait by far. */
 int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 {
-    if(a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,lease_now()+10000)!=1)return 0;
+    if(a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,lease_now()+OS_OWNER_LOCK_US)!=1)return 0;
     const uint32_t next=(os_owner_rd(a)&~mask)|(value&mask);
     os_owner_wr(a,next);
     const int ok=(os_owner_rd(a)&mask)==(value&mask);
@@ -186,7 +206,7 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 }
 int os_owner_clock(uint64_t owner_id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *token)
 {
-    const uint64_t limit=lease_now()+50000;
+    const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
     for(;;){
         const enum a733_clock_result r=a733_clock_acquire(&providers.shared.clocks,owner_id,shared,exclusive,limit,token);
         if(r!=A733_CLOCK_BUSY)return r==A733_CLOCK_OK;
@@ -197,14 +217,14 @@ int os_owner_clock(uint64_t owner_id,a733_clock_mask_t shared,a733_clock_mask_t 
 int os_owner_clock_release(struct a733_clock_token *token)
 {
     if(!token->id)return 1;
-    if(a733_clock_release(&providers.shared.clocks,token,lease_now()+50000)!=A733_CLOCK_OK)return 0;
+    if(a733_clock_release(&providers.shared.clocks,token,lease_now()+OS_OWNER_LEASE_US)!=A733_CLOCK_OK)return 0;
     *token=(struct a733_clock_token){0};
     return 1;
 }
 int os_owner_pins(uint64_t owner_id,const struct a733_pin_request_banked *requests,unsigned count,
     struct a733_pin_lease_banked *lease,int *retained)
 {
-    const uint64_t limit=lease_now()+50000;
+    const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
     *retained=0;
     for(;;){
         const enum a733_pins_result r=a733_pins_acquire_banked(&providers.shared.pins,owner_id,requests,count,lease,limit);
@@ -218,7 +238,7 @@ int os_owner_pins(uint64_t owner_id,const struct a733_pin_request_banked *reques
 int os_owner_pins_release(struct a733_pin_lease_banked *lease)
 {
     if(!lease->id)return 1;
-    const uint64_t limit=lease_now()+50000;
+    const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
     for(;;){
         const enum a733_pins_result r=a733_pins_release_banked(&providers.shared.pins,lease,1,limit);
         if(r==A733_PINS_OK)break;
@@ -230,7 +250,7 @@ int os_owner_pins_release(struct a733_pin_lease_banked *lease)
 }
 int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
 {
-    const uint64_t limit=lease_now()+50000;
+    const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
     for(;;){
         const enum a733_pins_result r=a733_pins_write_outputs(&providers.shared.pins,lease,bank,mask,levels,limit);
         if(r==A733_PINS_OK)return 1;
@@ -245,7 +265,7 @@ int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,
 int os_owner_rail(uint64_t owner_id,unsigned rail,struct a733_rail_token *lease,unsigned *enabled,uint32_t *uv)
 {
     if(!lease||!enabled||!uv||rail>=A733_RAIL_COUNT)return 0;
-    const uint64_t limit=lease_now()+50000;
+    const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
     while(!lease->id){
         const enum a733_rail_result r=a733_rail_acquire(&providers.shared.rails,owner_id,A733_RAIL_BIT(rail),0,
             OS_NO_DEADLINE_US,lease);
@@ -281,7 +301,7 @@ int os_owner_rail(uint64_t owner_id,unsigned rail,struct a733_rail_token *lease,
     for(;;){
         const enum a733_pmic_status r=a733_pmic_reap(&providers.shared.pmic,&request);
         if(r==A733_PMIC_COMPLETE)break;
-        if((r!=A733_PMIC_BUSY&&r!=A733_PMIC_PENDING)||lease_now()>=deadline+50000)return 0;
+        if((r!=A733_PMIC_BUSY&&r!=A733_PMIC_PENDING)||lease_now()>=deadline+OS_OWNER_LEASE_US)return 0;
         os_owner_sleep_us(50);
     }
     if(s!=A733_PMIC_COMPLETE||shot.rail!=(enum a733_rail)rail||!shot.decoded)return 0;
@@ -291,7 +311,7 @@ int os_owner_rail(uint64_t owner_id,unsigned rail,struct a733_rail_token *lease,
 int os_owner_rail_release(struct a733_rail_token *lease)
 {
     if(!lease||!lease->id)return 1;
-    const uint64_t limit=lease_now()+50000;
+    const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
     for(;;){
         const enum a733_rail_result r=a733_rail_release(&providers.shared.rails,lease,OS_NO_DEADLINE_US);
         if(r==A733_RAIL_READY){*lease=(struct a733_rail_token){0};return 1;}
@@ -368,7 +388,7 @@ int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,
 int os_owner_domain_rail(struct os_owner_domain *d,uint32_t *detail)
 {
     *detail=0;
-    const uint64_t retry_until=os_owner_now_us()+50000;
+    const uint64_t retry_until=os_owner_now_us()+OS_OWNER_LEASE_US;
     while(!d->rail.id){
         const enum a733_rail_result r=a733_rail_acquire(&providers.shared.rails,d->row.owner,
             A733_RAIL_BIT(A733_RAIL_DCDC2),0,OS_NO_DEADLINE_US,&d->rail);
@@ -387,7 +407,7 @@ int os_owner_domain_rail(struct os_owner_domain *d,uint32_t *detail)
 int os_owner_domain_pck(struct os_owner_domain *d,unsigned pck_client,uint32_t *detail)
 {
     *detail=0;
-    const uint64_t retry_until=os_owner_now_us()+50000;
+    const uint64_t retry_until=os_owner_now_us()+OS_OWNER_LEASE_US;
     while(!d->pck_token){
         struct a733_gpu_power_resources ready={0};
         const enum a733_gpu_resource_result r=a733_gpu_resources_acquire(&providers.shared.gpu,pck_client,

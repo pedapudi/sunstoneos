@@ -418,6 +418,10 @@ static void i2c_task(void *unused)
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
 int os_i2c_start(void)
 {
+    /* The longest call is the open or the close (device-owner.h bound_us): the leases of the clock and the pins and their
+     * return, the register-lock updates, and the wait for an idle bus (BOUND_US), which a failed open waits for too. A
+     * transfer's own time is its timeout, which runs after the submit call has returned. */
+    owner.bound_us=6u*OS_OWNER_LEASE_US+4u*OS_OWNER_LOCK_US+2u*BOUND_US;
     if(!os_owner_register(&owner,OS_QUIESCE_I2C,OS_SERVICE_I2C))return 0;
     for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
         if(!(routed_mask&(1u<<n)))continue;

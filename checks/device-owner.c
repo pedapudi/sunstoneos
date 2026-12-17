@@ -10,6 +10,7 @@ static void notify(void *);
 #include "sunstone_stack_callbacks.h"
 #include <stddef.h>
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context);
+int os_application_wait_overdue(int (*ready)(void *),void *context);
 void os_application_wake_task(TaskHandle_t task);
 int os_service_started(enum os_service);
 int os_service_open(enum os_service);
@@ -49,8 +50,20 @@ static void turn(void)
 {
     if(!setjmp(asleep))OS_OWNER_SERVE(&owner,dispatch,device_close());
 }
+/* The waits of a call: the time each is certified to, and whether an owner that hangs is given a wait with no certificate. */
+static uint64_t clock_us=1000,last_until;
+static unsigned certified_waits,overdue_waits;
+static int hangs,nested;
+uint64_t sunstone_deadline_now_us(void){return clock_us;}
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
-{(void)until;turn();assert(ready(context));return 1;}
+{
+    ++certified_waits;last_until=until;
+    if(nested){--nested;int ten=10;assert(os_owner_call(&owner,1,&ten)==11);}
+    if(hangs){clock_us=until;return 1;}      /* the owner does not run: the time passes */
+    turn();assert(ready(context));return 1;
+}
+int os_application_wait_overdue(int (*ready)(void *),void *context)
+{++overdue_waits;hangs=0;turn();assert(ready(context));return 1;}
 static enum os_quiesce_result pass(void)
 {unsigned at;return os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,&at);}
 
@@ -71,6 +84,24 @@ int main(int count,char **arguments)
         assert(os_owner_call(&owner,1,&ten)==-1&&wakes==before&&os_owner_open(&owner,1,&ten)==-1&&!readies);
         stopping=1;
         assert(pass()==OS_QUIESCE_DONE&&!closes);
+        return 0;
+    }
+    if(which=='d'){
+        /* A call is certified for the owner's bound from now, and later calls for their bounds past the work ahead. */
+        owner.bound_us=1000;clock_us=5000;started=1;
+        assert(os_owner_call(&owner,1,&ten)==11&&certified_waits==1&&last_until==6000&&!overdue_waits&&!owner.committed_us);
+        assert(os_owner_call_for(&owner,1,&ten,500)==11&&last_until==6500&&!owner.committed_us);
+        /* A second call queued while the first waits ends a bound after it; the owner serves both and is idle again. */
+        nested=1;certified_waits=0;
+        assert(os_owner_call(&owner,1,&ten)==11&&certified_waits==2&&last_until==7000&&!owner.committed_us);
+        /* A caller that cannot say how long its call takes, or an owner with no bound, waits with none. */
+        assert(os_owner_call_for(&owner,1,&ten,UINT64_MAX)==11&&last_until==UINT64_MAX);
+        owner.bound_us=0;
+        assert(os_owner_call(&owner,1,&ten)==11&&last_until==UINT64_MAX);
+        /* An owner that has not finished at the certified time is hung: the wait that follows has no certificate, and the
+         * call still ends when the owner does. */
+        owner.bound_us=1000;hangs=1;certified_waits=overdue_waits=0;
+        assert(os_owner_call(&owner,1,&ten)==11&&certified_waits==1&&overdue_waits==1);
         return 0;
     }
     if(which=='r'){

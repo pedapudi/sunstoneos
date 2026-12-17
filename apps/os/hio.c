@@ -101,7 +101,11 @@ static size_t slot_count;
 static atomic_uint event_seq,edge_mask,irq_users,pwm_users;
 static atomic_uint strays,irq_entries;
 static struct a733_clock_token pwm_clock;
-static struct os_owner owner;
+/* The longest fixed call is an open or a close (device-owner.h bound_us): the leases of the pin and of the PWM clock and
+ * their return, the register-lock updates of the PWM controller's gate and reset, and the period registers' settles
+ * (100 samples every 5 us, twice). A watch or a capture adds the time its caller gives it. */
+#define HIO_BOUND_US (4u*OS_OWNER_LEASE_US+6u*OS_OWNER_LOCK_US+2u*100u*5u)
+static struct os_owner owner={.bound_us=HIO_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(hio, owner_tcb);
 
@@ -577,7 +581,10 @@ int os_hio_start(void)
 static int call(unsigned op,struct call c)
 {
     c.waiter=xTaskGetCurrentTaskHandle();
-    return op==OP_OPEN_GPIO||op==OP_OPEN_PWM?os_owner_open(&owner,op,&c):os_owner_call(&owner,op,&c);
+    /* The caller's own time: a watch samples for its window, a capture waits for the falling edge and then for the rising
+     * one, each for the timeout it gave (in counter ticks). */
+    const uint64_t extra=op==OP_WATCH?c.b:op==OP_PWM_CAPTURE?2u*(uint64_t)c.a/TICKS_PER_US:0;
+    return op==OP_OPEN_GPIO||op==OP_OPEN_PWM?os_owner_open_for(&owner,op,&c,extra):os_owner_call_for(&owner,op,&c,extra);
 }
 static int slot_of(unsigned header,size_t *slot)
 {

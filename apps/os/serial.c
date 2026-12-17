@@ -570,6 +570,11 @@ void os_serial_task(void *unused)
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
 int os_serial_start(void)
 {
+    /* The longest call is the open or the close (device-owner.h bound_us): the leases of the clock and the pins and their
+     * return, the register-lock updates, the driver's calls (CALL_US each, nine at most between begin, mode and the
+     * flushes) and the teardown's two settles of 50 ms, which a failed open runs too. A write's own time is its timeout,
+     * which runs after the call has returned (expire_writes). */
+    owner.bound_us=4u*OS_OWNER_LEASE_US+8u*OS_OWNER_LOCK_US+9u*CALL_US+2u*50000u;
     if(!os_owner_register(&owner,OS_QUIESCE_SERIAL,OS_SERVICE_SERIAL))return 0;
     for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
         if(!(offered_mask&(1u<<n)))continue;

@@ -21,11 +21,27 @@
 #include "os-services.h"
 #include "quiesce.h"
 
+/* The longest the owner's own helpers retry a lease (clock, pins, rail, PCK) that another owner's change holds, and the
+ * longest it waits for the register lock of os_owner_update: the terms of a service's bound (struct os_owner). */
+#define OS_OWNER_LEASE_US 50000u
+#define OS_OWNER_LOCK_US 10000u
+/* What a service that turns its power domain on waits for beyond its leases (os_owner_domain_on): the supply's
+ * verification, the domain's transition and the two service ticks the power owner allows its consumers
+ * (include/a733_power_domains.h; the PMIC provider's own start-up, which has no deadline, is the PMIC task's to report). */
+#define OS_OWNER_POWER_US (A733_POWER_SUPPLY_BUDGET_US+A733_POWER_PCK_BOUND_US+2u*(1000000u/configTICK_RATE_HZ))
 struct os_owner_call;
 struct os_owner {
     TaskHandle_t task;
     struct os_owner_call *head, *tail;
     struct os_quiesce quiesce;
+    /* The longest the owner takes to run one call once it starts it, from the device's own limits (leases, settles, the
+     * protocol's time), which the service sets before the scheduler starts; 0 declares none. A caller that waits for a
+     * call certifies its wait to that time past the work already queued (os_owner_call), so that an owner that hangs is
+     * found by the supervisor, which stops renewing the watchdogs, and a wait that is valid is not mistaken for one. A call
+     * whose own length the caller chooses (a transfer's timeout) adds it (os_owner_call_for). */
+    uint64_t bound_us;
+    /* When the work queued and running ends, by the bounds of its calls; 0 when there is none. Under the kernel lock. */
+    uint64_t committed_us;
     /* 1 once the owner task could not start (os_owner_begin): it serves nothing, and every call returns -1. Set and read
      * so that no call is queued after the last ones are refused. */
     atomic_uint unserved;
@@ -35,6 +51,8 @@ struct os_owner {
  * linked into every image (OS_SERVICE_ROWS), and an indirect call there would have no linked target in an image whose
  * application makes no call (tools/task-stack-depth.py). */
 int os_owner_call(struct os_owner *, unsigned op, void *arg);
+/* As os_owner_call for a call that takes extra_us more than the owner's bound (UINT64_MAX when it has none). */
+int os_owner_call_for(struct os_owner *, unsigned op, void *arg, uint64_t extra_us);
 /* The application's first use of the device, in the one order that keeps the service's state true: the service is marked
  * started before the owner touches the device (so that a stop waits for the owner), and ready only after an open has
  * succeeded. os_owner_start marks it started, for a call that probes the device before any open (1; 0 when there is no
@@ -43,6 +61,8 @@ int os_owner_call(struct os_owner *, unsigned op, void *arg);
  * ready, and a retry may succeed. Every later call is os_owner_call. */
 int os_owner_start(struct os_owner *);
 int os_owner_open(struct os_owner *, unsigned op, void *arg);
+/* As os_owner_open for an open that takes extra_us more than the owner's bound. */
+int os_owner_open_for(struct os_owner *, unsigned op, void *arg, uint64_t extra_us);
 /* The service's start entry, before it creates the task: the OS stop includes this owner. 1 registered. */
 int os_owner_register(struct os_owner *, enum os_quiesce_owner, enum os_service);
 /* Owner task: the oldest queued call, waiting for one (os_owner_next: NULL asks the owner to close the device for a
@@ -140,6 +160,7 @@ int os_owner_gic_disable(const struct gicv3_spi *);
  * row's ON answer. Nothing here writes a rail or a PPU: the power-domain owner does. The leases and the row stay held
  * once the domain is ON, because the owner keeps a counted row's rail pinned and turns domains 1 to 4 off never. */
 #include "a733_power_domain_row.h"
+#include "a733_power_domains.h"
 #include "a733_rail_leases.h"
 struct os_owner_domain {
     struct a733_power_domain_row row;

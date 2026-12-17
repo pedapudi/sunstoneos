@@ -45,8 +45,12 @@
 #define DEFAULT_PERIOD 480u   /* 0x1df + 1: 50 kHz */
 #define CALIBRATION_ALLOWANCE_US 10000u  /* a guess, not derived: see the first-conversion wait in open_op */
 
+/* The longest call is the open (device-owner.h bound_us): the clock lease, the register-lock updates of the bring-up and of
+ * the stop that undoes it, the stop's lease return, and the wait for the first conversions: the converter's calibration,
+ * then each channel once at the slowest sample period (65536 cycles of the 24 MHz clock). */
+#define ADC_BOUND_US (3u*OS_OWNER_LEASE_US+6u*OS_OWNER_LOCK_US+CALIBRATION_ALLOWANCE_US+(SS_ADC_CHANNELS*65536u+23u)/24u)
 enum fault { F_NONE, F_CLOCK, F_SOURCE, F_RESET, F_GIC, F_FIRST, F_CLOSE };
-static struct os_owner owner;
+static struct os_owner owner={.bound_us=ADC_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(adc, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};

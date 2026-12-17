@@ -106,7 +106,11 @@ struct twi { uintptr_t base, bgr; uint16_t intid; uint32_t rate; a733_clock_mask
 static const struct twi twi11={UINT32_C(0x0251b000),CCU+0xeac,54,400000,A733_CLOCK_TWI11,0};
 static const struct twi twi9={UINT32_C(0x02519000),CCU+0xea4,52,100000,A733_CLOCK_TWI9,3};
 
-static struct os_owner owner;
+/* The longest fixed call is the open or the start (device-owner.h bound_us): the power domain, the leases of the clock and
+ * the pins and their return, the register-lock updates of the CSIC's gates and resets, and the settles of the PLL, the TWI
+ * and the sensor's stop (a few milliseconds each, 100 ms in all). A start adds the time its caller gave it. */
+#define CAMERA_BOUND_US (OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US+100000u)
+static struct os_owner owner={.bound_us=CAMERA_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(camera, owner_tcb);
 static struct {
@@ -993,7 +997,8 @@ static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t de
     void *frames;
     if(os_memory_device_acquire(bytes,SS_MEMORY_READ,UMEM_DEV_CAMERA,&frames)!=SS_MEMORY_OK){note(F_MEMORY,5);return -1;}
     struct start_args a={size,frames,bytes,deadline,0};
-    const int r=os_owner_call(&owner,CALL_START,&a);
+    const uint64_t now=sunstone_deadline_now_us();
+    const int r=os_owner_call_for(&owner,CALL_START,&a,deadline>now?deadline-now:0);
     if(r!=1&&!a.keep_memory)(void)os_memory_held_release(frames);
     return r==1?1:-1;
 }

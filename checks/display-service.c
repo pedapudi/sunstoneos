@@ -11,6 +11,7 @@
 #include "task.h"
 
 #define SUNSTONE_OS_H
+#define configTICK_RATE_HZ 1000   /* include/FreeRTOSConfig.h; this check's FreeRTOS.h stub has no configuration */
 #define vTaskSuspend(t) abort()
 #include "sunstone_app.h"
 #include "../apps/os/os-services.h"
@@ -257,13 +258,17 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o-
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_DISPLAY)>=0;}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
 {
     if(!os_owner_start(o))return -1;
-    const int r=os_owner_call(o,op,arg);
+    const int r=os_owner_call_for(o,op,arg,extra);
     if(r==1)os_service_ready(OS_SERVICE_DISPLAY);
     return r;
 }
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
 void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
@@ -374,7 +379,7 @@ int main(void)
     ccu_w[0xa20/4]=0x80000000;ccu_w[0xa24/4]=0x10001;ccu_w[0xa40/4]=0x80000000;ccu_w[0xa44/4]=0x10001;
     hdmi_b[0x7e0c]=7;hdmi_b[0x1001]=0x55;
     make_edid(1);
-    assert(os_display_start()==1&&hd.hdmi_port==0);
+    assert(os_display_start()==1&&hd.hdmi_port==0&&owner.bound_us>=OS_OWNER_POWER_US+EDID_MAX*1000u);
 
     /* Outputs: HDMI connected from the hot-plug line, read from reset; the others unavailable; all down after. */
     struct ss_display_output out[SS_DISPLAY_OUTPUTS];

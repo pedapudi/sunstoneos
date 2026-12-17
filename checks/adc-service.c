@@ -115,13 +115,17 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o-
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_ADC)>=0;}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
 {
     if(!os_owner_start(o))return -1;
-    const int r=os_owner_call(o,op,arg);
+    const int r=os_owner_call_for(o,op,arg,extra);
     if(r==1)os_service_ready(OS_SERVICE_ADC);
     return r;
 }
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
 void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
@@ -136,6 +140,8 @@ int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_servi
 int main(void)
 {
     assert(os_adc_start()==1);
+    /* Its calls are certified to the open's bound: its leases, the register locks and the first conversions. */
+    assert(owner.bound_us>=CALIBRATION_ALLOWANCE_US+3u*OS_OWNER_LEASE_US);
     /* Boot left the controller running (gate open, reset released, enabled): the open restarts it from reset. */
     bgr=BGR_GATE|BGR_RESET;ctrl|=CTRL_EN|CTRL_CONTINUOUS;cs_en=1;
     /* An open that is refused does not make the service ready. */

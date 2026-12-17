@@ -58,13 +58,17 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner);re
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_HIO)>=0;}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
 {
     if(!os_owner_start(o))return -1;
-    const int r=os_owner_call(o,op,arg);
+    const int r=os_owner_call_for(o,op,arg,extra);
     if(r==1)os_service_ready(OS_SERVICE_HIO);
     return r;
 }
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
 void os_owner_begin(struct os_owner *o){(void)o;}
 struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
@@ -171,7 +175,7 @@ int main(void)
     {size_t fan;assert(slot_of(SS_PWM_FAN,&fan)&&fan==8&&!slot_of(9,&fan));}
     /* A pin that another class also routes (D3 here) is still a header pin: the first open leases it. */
     assert(slots[3].pin==&header_pins[3]&&slots[9].pin==&header_pins[9]&&(pins.authorized[A733_PIN_D]&0x3ffu)==0x3ffu);
-    assert(os_hio_start()&&owner.task==&owner_tcb);
+    assert(os_hio_start()&&owner.task==&owner_tcb&&owner.bound_us>=4u*OS_OWNER_LEASE_US);
 
     /* A full-duty period whose tick count is a multiple of 65536: the active time must fit its 16-bit field, where 65536
      * would read as 0, always off. */
@@ -227,7 +231,7 @@ int main(void)
     struct ss_gpio_edge edges[2];
     uint32_t taken;
     ticks=0;gpio_rise=21*1000*TICKS_PER_US;
-    assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==2&&edges[1].level==1);
+    assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==2&&edges[1].level==1&&last_extra==30000);
     assert(edges[1].ticks>=gpio_rise);
     /* The caller's own duration bounds the watch: 20 ms ends before the rise at 21 ms. */
     ticks=0;
@@ -254,6 +258,8 @@ int main(void)
     ticks=0;fall_at=500000;rise_at=600000;
     struct ss_pwm_capture result;
     assert(ss_pwm_capture(1,&result,700000)==1&&result.status==0&&result.low_lock==3125&&!result.cier);
+    /* A capture waits for a falling and then a rising edge, each for the ticks it gave. */
+    assert(last_extra==2u*700000u/24u);
     slots[0].prescale=1;
     ticks=0;
     assert(ss_pwm_capture(1,&result,700000)==1&&result.status==2&&!result.cier&&ticks<rise_at);

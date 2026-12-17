@@ -87,7 +87,11 @@ static int open_binding(void *b,uint64_t d){return a733_video_decoder_open(b,d);
 static int cancel_binding(void *b){return a733_video_decoder_cancel(b);}
 static int close_binding(void *b,uint64_t d,unsigned faulted){return a733_video_decoder_close(b,d,faulted);}
 static const struct video_unit_calls binding_calls={open_binding,cancel_binding,close_binding};
-static struct os_owner owner;
+/* The fixed part of a call (device-owner.h bound_us): the power domain, the leases of the clocks and their return, and the
+ * register-lock updates of the unit's gates and resets. A call adds the time its caller's deadline allows, and has no bound
+ * when it gave none. */
+#define VDEC_BOUND_US (OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US)
+static struct os_owner owner={.bound_us=VDEC_BOUND_US};
 static struct {
     struct video_unit u; /* the fault, the leases and the open and close the decoder shares with the encoder */
     struct a733_video_platform_config config;
@@ -738,7 +742,9 @@ static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t dead
     if(!serving())return -1;
     struct vd_call c={.job=job,.deadline=os_media_job_deadline(deadline_us)};
     if(job&&c.deadline<=now_us())return -1;
-    return op==CALL_OPEN?os_owner_open(&owner,op,&c):os_owner_call(&owner,op,&c);
+    /* A close is given the interval a failure's recovery is given (os_media_close_deadline). */
+    const uint64_t extra=op==CALL_CLOSE?OS_FAILURE_RETURN_US:os_media_job_extra_us(c.deadline,now_us());
+    return op==CALL_OPEN?os_owner_open_for(&owner,op,&c,extra):os_owner_call_for(&owner,op,&c,extra);
 }
 int ss_video_decode_open_until(uint64_t deadline_us){return call(CALL_OPEN,NULL,deadline_us);}
 int ss_video_decode_open(void){return ss_video_decode_open_until(0);}

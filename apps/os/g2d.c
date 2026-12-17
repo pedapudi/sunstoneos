@@ -79,7 +79,11 @@ enum {
     G2D_STEP_RUN_IOMMU, G2D_STEP_CLOSE_GIC=72, G2D_STEP_CLOSE_DETACH, G2D_STEP_CLOSE_STOP, G2D_STEP_CLOSE_RESET,
     G2D_STEP_CLOSE_IDLE
 };
-static struct os_owner owner;
+/* The fixed part of a call (device-owner.h bound_us): the power domain, the leases of the clocks and the DE_SYS use and their
+ * return, and the register-lock updates of the gates and resets. A job or an open adds the time its caller's deadline allows,
+ * and has no bound when it gave none. */
+#define G2D_BOUND_US (OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US)
+static struct os_owner owner={.bound_us=G2D_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(g2d, owner_tcb);
 static const struct gicv3_spi gic={GICD,G2D_INTID};
@@ -916,7 +920,7 @@ int os_g2d_start(void)
 int ss_g2d_open_until(struct ss_g2d_info *info,uint64_t deadline_us)
 {
     const struct open_args a={info,os_media_job_deadline(deadline_us)};
-    return os_owner_open(&owner,CALL_OPEN,(void *)&a);
+    return os_owner_open_for(&owner,CALL_OPEN,(void *)&a,os_media_job_extra_us(a.deadline,sunstone_deadline_now_us()));
 }
 int ss_g2d_open(struct ss_g2d_info *info){return ss_g2d_open_until(info,0);}
 int ss_g2d_close(struct ss_g2d_closed *closed){return os_owner_call(&owner,CALL_CLOSE,closed);}
@@ -932,7 +936,7 @@ int ss_g2d_run_until(const struct ss_g2d_job *job,struct ss_g2d_done *done,uint6
 {
     if(!job)return -1;
     const struct run_args a={job,done,os_media_job_deadline(deadline_us)};
-    return os_owner_call(&owner,CALL_RUN,(void *)&a);
+    return os_owner_call_for(&owner,CALL_RUN,(void *)&a,os_media_job_extra_us(a.deadline,sunstone_deadline_now_us()));
 }
 int ss_g2d_run(const struct ss_g2d_job *job,struct ss_g2d_done *done)
 {return ss_g2d_run_until(job,done,0);}

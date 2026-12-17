@@ -237,13 +237,17 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o-
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_CAMERA)>=0;}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
 {
     if(!os_owner_start(o))return -1;
-    const int r=os_owner_call(o,op,arg);
+    const int r=os_owner_call_for(o,op,arg,extra);
     if(r==1)os_service_ready(OS_SERVICE_CAMERA);
     return r;
 }
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
 void os_owner_begin(struct os_owner *o){(void)o;}
 /* PCK600 domain 0 through the power-domain owner's row: registered at start for domain 0; ON turns the domain on,
@@ -425,7 +429,7 @@ static int cnext(struct sunstone_camera_frame *f){return camera.ops->next(camera
 
 int main(void)
 {
-    assert(os_camera_start()==1);
+    assert(os_camera_start()==1&&owner.bound_us>=OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US);
     /* An open that fails starts the service and does not make it ready; a refusal that left nothing held is no fault. */
     boot_state(PLL_OFF,1);pll_locks=0;
     assert(ss_csi_camera_open(0,&camera)==-1&&started&&!readied&&!faults);
@@ -461,6 +465,8 @@ int main(void)
     /* Start VGA. */
     memset(trace,0,sizeof trace);events=0;
     assert(cstart(640,480)==1&&held_memory&&attached&&sensor_streaming);
+    /* A start adds the time its caller's deadline leaves. */
+    assert(last_extra==2000000u);
     printf("start order %s\n",trace);
     assert(!strcmp(trace,"ISdps"));
     struct ss_csi_camera_info info;

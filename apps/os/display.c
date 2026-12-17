@@ -57,7 +57,12 @@ enum fault {
     F_EDID, F_MODE, F_FORMAT, F_DE_CLOCK, F_PLL_DE, F_DOMAIN1, F_DE_RESET, F_DE_SETUP, F_HDMI_VIDEO, F_PHY_PLL,
     F_PHY_I2C, F_PHY_LOCK, F_TV, F_GIC, F_START, F_MEMORY, F_MAP, F_SUBMIT, F_FLIP, F_STOP, F_DETACH
 };
-static struct os_owner owner;
+/* The longest call is a mode set or the probe's EDID read (device-owner.h bound_us): the power domain and the supply read, the
+ * leases of the clocks and DE_SYS and their return, the register-lock updates of the CCU steps, the EDID (a byte takes about
+ * 1 ms, the first that fails 10 ms), the PHY's and TCON's settles (20 ms each, six), the source's 50 ms start delay and
+ * the frames the owner waits for after the flip and the stop (five at 20 ms). */
+#define DISPLAY_BOUND_US (OS_OWNER_POWER_US+8u*OS_OWNER_LEASE_US+24u*OS_OWNER_LOCK_US+EDID_MAX*1000u+10000u+6u*20000u+50000u+5u*20000u)
+static struct os_owner owner={.bound_us=DISPLAY_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(display, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};

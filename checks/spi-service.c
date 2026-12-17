@@ -168,13 +168,17 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o-
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_SPI)>=0;}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
 {
     if(!os_owner_start(o))return -1;
-    const int r=os_owner_call(o,op,arg);
+    const int r=os_owner_call_for(o,op,arg,extra);
     if(r==1)os_service_ready(OS_SERVICE_SPI);
     return r;
 }
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
 void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
@@ -192,20 +196,22 @@ int main(void)
 {
     struct a733_pin_handoff handoff={0};
     assert(os_spi_pins(&handoff)==1&&handoff.authorized[A733_PIN_E]==0x1f);
-    assert(os_spi_start()==1);
+    assert(os_spi_start()==1&&owner.bound_us>=6u*OS_OWNER_LEASE_US);
     /* Boot left SPI3 running: the open resets it before anything else. */
     const struct ss_spi_config config={.max_hz=1000000,.mode=0,.cs=0};
     /* An open that is refused does not make the service ready. */
     const struct ss_spi_config no_chip={.max_hz=1000000,.cs=2};
     assert(ss_spi_open(3,&no_chip)==-1&&started&&!readied);
     assert(ss_spi_open(3,&config)==1&&started&&clock_held&&pins_held&&gic_enabled);
+    /* The open adds the engine's two resets at this rate (24 module clocks per bit), and a transfer its own timeout. */
+    assert(last_extra==2u*64u*ports[3].plan.divisor/24u);
     assert(clk==ports[3].plan.clock_word&&ports[3].plan.actual_hz==1000000);
     assert(fcr==FIFO_HALF&&(gcr&3)==3);
     /* Full duplex: short (one FIFO) and long (many interrupts). */
     static const uint32_t sizes[]={1,16,64,65,4096,5000};
     for(unsigned i=0;i<sizeof sizes/sizeof *sizes;++i){
         pattern();irqs=0;
-        assert(ss_spi_transfer(3,tx,sizes[i],rx,sizes[i],SS_SPI_DUPLEX,1000000)==1);
+        assert(ss_spi_transfer(3,tx,sizes[i],rx,sizes[i],SS_SPI_DUPLEX,1000000)==1&&last_extra==1000000);
         assert(!memcmp(rx,tx,sizes[i])&&!overflows&&!ier);
         assert(sizes[i]<=64||irqs>=sizes[i]/32u-1u);
     }

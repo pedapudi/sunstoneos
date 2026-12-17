@@ -493,13 +493,17 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&os_pcie_o
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_PCIE)>=0;}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
 {
     if(!os_owner_start(o))return -1;
-    const int r=os_owner_call(o,op,arg);
+    const int r=os_owner_call_for(o,op,arg,extra);
     if(r==1)os_service_ready(OS_SERVICE_PCIE);
     return r;
 }
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
 void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
@@ -559,7 +563,7 @@ static void nvme_checks(void)
     nv.fail_lba=7;
     assert(ss_nvme_read(0,8,out)==-1&&ss_nvme_info(&ni)==1&&ni.status==0x281&&ni.fault==N_COMMAND);
     nv.fail_lba=UINT64_MAX;
-    assert(ss_nvme_read(100,1,out)==1&&!memcmp(out,in,512));
+    assert(ss_nvme_read(100,1,out)==1&&!memcmp(out,in,512)&&last_extra==IO_US);
     assert(ss_pcie_open()==-1);                                   /* the port is the drive's while it is open */
     assert(commands==io_reads+io_writes+5&&interrupts-before==commands);
     assert(ss_nvme_flush()==1&&flushes==1);
@@ -627,7 +631,7 @@ static void nvme_checks(void)
 
 int main(void)
 {
-    assert(os_pcie_start()==1);
+    assert(os_pcie_start()==1&&os_pcie_owner.bound_us>=2u*READY_US+2u*PERST_HOLD_US);
     struct a733_pin_handoff handoff={0};
     assert(os_pcie_pins(&handoff)==1&&handoff.authorized[A733_PIN_D]==(B(22)|B(23)));
     parents_on();controller_reset();

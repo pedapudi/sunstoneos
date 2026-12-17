@@ -77,7 +77,10 @@
 
 enum fault { F_NONE, F_DOMAIN, F_CLOCK, F_SOURCE, F_RESET, F_GIC, F_MEMORY, F_MAP, F_BUSY, F_TIMEOUT, F_FINISH,
              F_IOMMU, F_UNMAP, F_CLOSE };
-static struct os_owner owner;
+/* The longest fixed call is the open (device-owner.h bound_us): the power domain, the leases of the parents and DE_SYS and
+ * their return, and the register-lock updates of the clock and reset words. A run adds the engine's time (run_bound_us). */
+#define DEINTERLACE_BOUND_US (OS_OWNER_POWER_US+4u*OS_OWNER_LEASE_US+10u*OS_OWNER_LOCK_US)
+static struct os_owner owner={.bound_us=DEINTERLACE_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(deinterlace, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
@@ -494,7 +497,7 @@ int ss_deinterlace_run(const struct ss_deinterlace_job *job,struct ss_deinterlac
 {
     if(!job)return -1;
     struct run_args a={job,done};
-    return os_owner_call(&owner,CALL_RUN,&a);
+    return os_owner_call_for(&owner,CALL_RUN,&a,run_bound_us(job));
 }
 int ss_deinterlace_info(struct ss_deinterlace_info *info)
 {

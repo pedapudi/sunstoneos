@@ -276,7 +276,9 @@ int os_nvme_dispatch(unsigned call,void *arg)
 }
 int ss_nvme_open(uint32_t namespace_id)
 {
-    return os_owner_open(&os_pcie_owner,OS_NVME_OPEN,&namespace_id);
+    /* The controller's own limits: it is disabled and enabled within CAP.TO each (at most 255 units of 500 ms), and the open
+     * issues five admin commands (identify twice, the features and the two queues). */
+    return os_owner_open_for(&os_pcie_owner,OS_NVME_OPEN,&namespace_id,2u*(uint64_t)127500000u+5u*(uint64_t)ADMIN_US);
 }
 int ss_nvme_info(struct ss_nvme_info *info)
 {
@@ -288,19 +290,20 @@ int ss_nvme_read(uint64_t lba,uint32_t blocks,void *data)
 {
     if(!data)return -1;
     struct io a={lba,blocks,0,data};
-    return os_owner_call(&os_pcie_owner,OS_NVME_IO,&a);
+    return os_owner_call_for(&os_pcie_owner,OS_NVME_IO,&a,IO_US);
 }
 int ss_nvme_write(uint64_t lba,uint32_t blocks,const void *data)
 {
     if(!data)return -1;
     struct io a={lba,blocks,1,(uint8_t *)(uintptr_t)data};
-    return os_owner_call(&os_pcie_owner,OS_NVME_IO,&a);
+    return os_owner_call_for(&os_pcie_owner,OS_NVME_IO,&a,IO_US);
 }
 int ss_nvme_flush(void)
 {
-    return os_owner_call(&os_pcie_owner,OS_NVME_FLUSH,NULL);
+    return os_owner_call_for(&os_pcie_owner,OS_NVME_FLUSH,NULL,IO_US);
 }
 int ss_nvme_close(void)
 {
-    return os_owner_call(&os_pcie_owner,OS_NVME_CLOSE,NULL);
+    /* The two queue deletions and the shutdown, as the stop's bound counts them. */
+    return os_owner_call_for(&os_pcie_owner,OS_NVME_CLOSE,NULL,2u*(uint64_t)ADMIN_US+drive.shutdown_us);
 }

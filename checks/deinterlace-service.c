@@ -21,6 +21,7 @@
 
 #include "sunstone_app.h"
 #define SUNSTONE_OS_H
+#define configTICK_RATE_HZ 1000   /* include/FreeRTOSConfig.h; this check's FreeRTOS.h stub has no configuration */
 #define vTaskSuspend(t) abort()
 #include "../apps/os/os-services.h"
 enum os_pck_media_client { OS_PCK_DEINTERLACE = 4 };
@@ -298,13 +299,17 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o-
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_DEINTERLACE)>=0;}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg)
+/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
+static uint64_t last_extra;
+int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
+int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
 {
     if(!os_owner_start(o))return -1;
-    const int r=os_owner_call(o,op,arg);
+    const int r=os_owner_call_for(o,op,arg,extra);
     if(r==1)os_service_ready(OS_SERVICE_DEINTERLACE);
     return r;
 }
+int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
 void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
@@ -387,7 +392,7 @@ static struct ss_deinterlace_job job(unsigned method,unsigned w,unsigned h,const
 static void run_ok(const struct ss_deinterlace_job *j,struct ss_deinterlace_done *d)
 {
     const unsigned c=cleaned,f=flushed,runs=engine_runs;
-    assert(ss_deinterlace_run(j,d)==1);
+    assert(ss_deinterlace_run(j,d)==1&&last_extra==run_bound_us(j));
     assert(engine_runs==runs+1&&d->status==FINISH&&d->engine_us==1710);
     /* Inputs cleaned (4 planes a picture), the output flushed before the run and again after it. */
     assert(cleaned-c==(j->method==SS_DEINTERLACE_MOTION?8u:4u)&&flushed-f==4u);
@@ -397,7 +402,7 @@ static void run_ok(const struct ss_deinterlace_job *j,struct ss_deinterlace_done
 
 int main(void)
 {
-    assert(os_deinterlace_start()==1&&registered);
+    assert(os_deinterlace_start()==1&&registered&&owner.bound_us>=OS_OWNER_POWER_US+4u*OS_OWNER_LEASE_US);
     uint8_t *in=take(0x400000,SS_ACCESS_READ|SS_ACCESS_WRITE),*out=take(0x200000,SS_ACCESS_READ|SS_ACCESS_WRITE);
     uint8_t *ro=take(0x200000,SS_ACCESS_READ);
     struct ss_deinterlace_done d;
