@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run EDID parsing and DisplayPort AUX acquisition with a modeled sink."""
+"""Run EDID parsing, connector mode choice and DisplayPort AUX acquisition with a modeled sink."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -15,9 +15,7 @@ args.output.mkdir(parents=True, exist_ok=True)
 binary = args.output / 'display-edid'
 root = Path(__file__).resolve().parents[1]
 sources = ['checks/display-edid.c', 'drivers/display/sunstone_edid.c',
-           'drivers/display/sunstone_connector.c', 'drivers/display/a733_hdmi.c',
-           'drivers/display/a733_display_modes.c', 'drivers/display/a733_hdmi_phy.c',
-           'drivers/display/a733_tcon_tv.c']
+           'drivers/display/sunstone_connector.c', 'drivers/display/a733_display_modes.c']
 env = environment()
 env['TMPDIR'] = str(args.output.resolve())
 subprocess.run([str(CLANG), '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',

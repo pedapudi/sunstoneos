@@ -208,8 +208,7 @@ packet sockets. The physical exchange remains unqualified.
 The standalone Bluetooth image recorded a finite SBC capture (profile version
 2, mode 6) through the pinned BlueZ libsbc decoder
 (`drivers/bluetooth/msbc-source.json`) and returned the PCM over USB. That image
-was deleted on 2026-12-13 with the board session; its design and host evidence
-are in [its record](history/bluetooth-native-20261213.md). The OS Bluetooth
+was deleted on 2026-12-13 with the board session. The OS Bluetooth
 controller service runs the A2DP sink in every image
 (`apps/os/bluetooth-classic-audio.c`).
 

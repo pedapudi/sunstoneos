@@ -1,8 +1,8 @@
 # PWM0, the fan and the status LED
 
-The PWM0 driver (`drivers/pwm/a733_pwm.c`) programs the controller's channels in
-cycle mode. The OS header GPIO and PWM service (`apps/os/hio.c`,
-[design](designs/header-gpio-pwm.md)) drives channels 0 to 4 on the header pads
+The OS header GPIO and PWM service (`apps/os/hio.c`,
+[design](designs/header-gpio-pwm.md)) programs the controller's channels in cycle
+mode. It drives channels 0 to 4 on the header pads
 PD0 to PD4, and channel 5 on the fan's PD5. The board description lists PD5 at
 position 0, which applications name as `SS_PWM_FAN` (include/sunstone_pwm.h);
 `apps/fan-pwm` runs it at 40 kHz, the 600-tick period that the retired

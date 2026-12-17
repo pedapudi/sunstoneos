@@ -183,7 +183,7 @@ the cold-start model, `checks/a733-video-platform.c` the inherited-start model.
 2. Decode at 624 MHz: the JPEG decode application's cold start on port 3-3,
    comparing the decoded picture with the host decoder and reading the PLL
    word after the run. It needed the physical evidence records that its launch
-   required ([JPEG application](../history/jpeg-application-20261213.md)); none exist.
+   required; none exist.
 3. Encoder: a cold start for PLL_VE1, then the H.264 and JPEG encoder
    applications with frame timing.
 

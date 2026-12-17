@@ -26,44 +26,4 @@ struct a733_adc_ops {
  int (*enter)(void *,uint64_t);void (*leave)(void *);void (*retain)(void *);
  int (*read)(void *,uintptr_t,uint32_t *);int (*write)(void *,uintptr_t,uint32_t);
 };
-struct a733_adc {
- struct a733_adc_config config;struct a733_adc_ops ops;struct a733_clock_token token;
- struct a733_clock_leases *registry;void *cookie;atomic_uint busy;struct a733_adc_thresholds thresholds;
- uint64_t deadline,last_now;uint32_t sequence,low_seen,high_seen;unsigned initialized,stage,fault,held,opened;
- uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
- enum a733_fault_block block; /* what the first fault did to the GPADC's own reset and gates */
-};
-/* Private zero-once objects and token are disjoint and permanent. GPADC is
- * exclusive; REF/OSC/FABRIC and GPADC24M stable, PERI0 stable for APB1 parent3.
- * configure_adc_clock additionally requires exclusive GPADC24M. Callbacks are
- * bounded/nonreentrant. A fault after startup opened the block asserts its reset and gates it (a733_fault_block.h);
- * no release or restart is provided. */
-int a733_adc_init(struct a733_adc *,const struct a733_adc_config *,const struct a733_adc_ops *,void *,struct a733_clock_leases *,const struct a733_clock_token *);
-/* Owner task, after init and before the first poll; no MMIO. Selects compare
- * windows that startup programs before enabling the converter. Without this
- * call the passive profile requires every compare enable and status clear. */
-int a733_adc_configure_thresholds(struct a733_adc *,const struct a733_adc_thresholds *);
-enum a733_adc_result a733_adc_poll(struct a733_adc *);
-/* Task-only deferred service. Copy each observed selected channel before W1C
- * only its observed flag. Values are latest observations, not synchronized or
- * lossless conversions; flags may reassert while reading/W1C. Zero is valid.
- * Caller handles GIC mask/rearm/EOI. Output remains unchanged without SAMPLE.
- * Calls before READY or with a zero deadline return INVALID without I/O; an
- * expired deadline or non-owner caller still faults and retains.
- * Terminal fault retries retention metadata only, never healthy I/O. */
-enum a733_adc_result a733_adc_read(struct a733_adc *,uint64_t,struct a733_adc_sample *);
-/* Owner-task-only, no MMIO. read() also copies and W1C-clears only observed
- * selected low/high compare statuses; they may reassert while the input stays
- * outside its window. This returns and clears the channel bits latched since
- * the previous call: SAMPLE when any is set, AGAIN when none. Without
- * configured windows it returns INVALID. A non-owner caller faults and retains. */
-enum a733_adc_result a733_adc_thresholds(struct a733_adc *,uint32_t *low,uint32_t *high);
-/* Owner-task-only configured disable after READY. Caller masks its GIC IRQ
- * before entry and supplies a fresh absolute deadline. STOPPED means converter
- * and local interrupt enables were read back disabled; it does not prove an
- * in-flight analog conversion drained. All clocks, resets, memory and leases
- * remain owned. No restart/release is provided. Uncertainty faults permanently;
- * BUSY requires checking the owner-only fault latch before retry. Repeated
- * STOPPED calls and later poll/read calls perform no callbacks or MMIO. */
-enum a733_adc_result a733_adc_stop(struct a733_adc *,uint64_t deadline);
 #endif

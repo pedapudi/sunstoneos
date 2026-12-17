@@ -25,7 +25,7 @@ stay valid within their recorded scope.
 | [Workload VM](gpu-vm.md), [native table publication](gpu-vm-memory.md), and [translation invalidation](gpu-flush.md) | Offline tables and publication exist; live mapping changes and invalidation integration remain required |
 | [Event decoding](gpu-events.md) | Typed decoding and resource-resolved dispatch of the firmware events the control worker delegates; the render path of the Vulkan replay handles free-list growth and reconstruction (`platform/a733/gpu_render.c`) |
 | [Compute programs](gpu-compute-programs.md) and the [compute queue](designs/gpu-compute-queue.md) | Actual shader/command generation, reserved memory, publication and guarded output checking exist; simulated completion does not establish GPU execution. The fixed numerical job and its service were removed |
-| [Offscreen rendering, historical record](history/gpu-render-20261213.md) | The fixed 64 × 64 RGBA8 clear that the service once rendered by itself was removed; the Vulkan replay path renders recorded frames |
+| Offscreen rendering, historical record | The fixed 64 × 64 RGBA8 clear that the service once rendered by itself was removed; the Vulkan replay path renders recorded frames |
 | [Core-mode admission](gpu-compute-mode.md) | Post-power native observation must establish the supported single-core profile before startup/submission; physical observation remains required |
 
 The native backend ([backend](../platform/a733/gpu_backend.c)) forwards the lifecycle service's

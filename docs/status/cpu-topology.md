@@ -35,7 +35,7 @@ not qualify sustained operation, other operating points, energy costs or thermal
 
 ## Evidence
 
-Board results with a queue entry are records in `docs/evidence/cpu-topology.jsonl`, added with `tools/evidence.py add`. Results cited by path, and earlier prose evidence, are in [the historical log](../history/status-cpu-topology-20261101.md).
+Board results with a queue entry are records in `docs/evidence/cpu-topology.jsonl`, added with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 3 records in `docs/evidence/cpu-topology.jsonl`; run `tools/evidence.py sync` to regenerate this table.

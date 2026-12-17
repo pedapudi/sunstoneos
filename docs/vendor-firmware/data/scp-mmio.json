@@ -360,7 +360,6 @@
      "apps/storage-read/native.c",
      "checks/a733-clock-reference-sd.c",
      "checks/a733-mmc-platform.c",
-     "checks/a733-pcie.c",
      "checks/a733-radio-platform.c"
     ],
     "status": "observed"
@@ -403,8 +402,7 @@
      "apps/board-bundles-cpu/main.c",
      "apps/storage-read/native.c",
      "checks/a733-clock-reference-sd.c",
-     "checks/a733-mmc-platform.c",
-     "checks/a733-pcie.c"
+     "checks/a733-mmc-platform.c"
     ],
     "status": "observed"
    },
@@ -878,8 +876,7 @@
     ],
     "sunstoneos_files": [
      "checks/os-cpu-clock-native.py",
-     "include/a733_clock_leases.h",
-     "tools/prepare-board-bundles.py"
+     "include/a733_clock_leases.h"
     ],
     "status": "observed"
    },
@@ -919,8 +916,7 @@
     ],
     "sunstoneos_files": [
      "checks/os-cpu-clock-native.py",
-     "include/a733_clock_leases.h",
-     "tools/prepare-board-bundles.py"
+     "include/a733_clock_leases.h"
     ],
     "status": "observed"
    }
@@ -5143,8 +5139,6 @@
      "0x4000d45c"
     ],
     "sunstoneos_files": [
-     "drivers/display/a733_hdmi_phy.c",
-     "platform/a733/hdmi_native.c"
     ],
     "status": "observed"
    },
@@ -5295,7 +5289,6 @@
      "apps/thermal-returning/adc-check.py",
      "checks/a733-clock-reference-pmic.c",
      "checks/a733-clock-reference-sd.c",
-     "checks/a733-pcie.c",
      "checks/a733-pmic-parent.c"
     ],
     "status": "observed"

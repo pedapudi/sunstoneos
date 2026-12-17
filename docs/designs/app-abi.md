@@ -312,9 +312,7 @@ hello-compute application uses the same interface. Optional compatibility
 variables come from records in `apps/*/source.json` that contain
 `application_directory`; provenance-only records define no selector. The
 selector is the uppercase directory name with hyphens replaced by underscores,
-followed by `_DIR`; `MIMUS_DIR` selects the external mimus checkout. An OS-side
-source record may carry a `dashboard` object with `title` and `document` for
-the progress view (`tools/progress.py`).
+followed by `_DIR`; `MIMUS_DIR` selects the external mimus checkout.
 
 The integration gate accepts repeatable `--application PATH` arguments or the
 semicolon-separated `SUNSTONE_EXTERNAL_APPLICATIONS` environment variable, and

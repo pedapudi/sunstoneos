@@ -120,17 +120,16 @@ static void parse_cases(const uint8_t *clip,size_t n,const uint64_t r[4])
 static void storage_cases(struct hevc_storage *s,const uint8_t *clip,size_t n,const struct a733_hevc_plan *plan)
 {
     static struct device_memory_pool wb,nc;
-    static struct device_memory_allocation wb_records[3], nc_records[9];
+    static struct device_memory_allocation wb_records[3], nc_records[8];
     uint8_t *wbm=aligned_alloc(16384,4u<<20),*ncm=aligned_alloc(16384,4u<<20);assert(wbm&&ncm);
     assert(device_memory_pool_init(&wb,(uintptr_t)wbm,0x48000000,4u<<20,wb_records,sizeof(wb_records)/sizeof(wb_records[0])));
     assert(device_memory_pool_init(&nc,(uintptr_t)ncm,0x78000000,4u<<20,nc_records,sizeof(nc_records)/sizeof(nc_records[0])));
     assert(hevc_storage_init(s,&wb,&nc,99)&&!hevc_storage_guards(s));
     for(unsigned i=0;i<HEVC_BUFFERS;++i){
-        struct device_memory_extent e;enum device_memory_state state;uint64_t pa;
-        assert(device_memory_describe(&nc,s->nc_leases[i+1],&e,&state)&&state==DEVICE_MEMORY_CPU);
-        assert(s->tables.spans[i].physical==e.physical+4096&&s->tables.spans[i].physical!=(uintptr_t)s->buffers[i]);
-        assert(a733_iommu_translate(&s->tables,s->job.buffers[i].iova,A733_IOMMU_READ,&pa)==1&&pa==e.physical+4096);
-        assert((a733_iommu_translate(&s->tables,s->job.buffers[i].iova,A733_IOMMU_WRITE,&pa)==1)==(i>=HEVC_OUTPUT0));
+        struct device_memory_extent e;enum device_memory_state state;
+        assert(device_memory_describe(&nc,s->nc_leases[i],&e,&state)&&state==DEVICE_MEMORY_CPU);
+        assert(s->spans[i].iova==s->job.buffers[i].iova&&s->spans[i].physical==e.physical+4096&&s->spans[i].physical!=(uintptr_t)s->buffers[i]);
+        assert(((s->spans[i].access&A733_IOMMU_WRITE)!=0)==(i>=HEVC_OUTPUT0));
     }
     for(unsigned i=0;i<3;++i){struct device_memory_extent e;enum device_memory_state state;
         assert(device_memory_describe(&wb,s->wb_leases[i],&e,&state)&&state==DEVICE_MEMORY_RETAINED);}

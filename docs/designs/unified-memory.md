@@ -2,7 +2,7 @@
 
 Status: **design**, with the ledger core **implemented** and checked on the host and in QEMU (`kernel/umem/umem.c`, `kernel/umem/umem_policy.c`, `include/umem.h`). The OS image takes the bench volume and its NPU reservation from the ledger: the NPU's reservation is taken at the application's first `ss_npu_open`, trimmed to what the runtime places, mapped in the application's space and published for the return (`apps/os/device-ranges.h`); the NPU service's EL1 metadata comes from kernel-owned ledger chunks. The EL3 tables map all DRAM that the decode check passed. The mappings of the GPU, NPU and IOMMU spaces, the SDK calls and the other migration steps are not built. The inventory records the code as it stands before the migration; every section after the inventory specifies the end state. Board runs listed under the migration order are unscheduled.
 
-Readers are assumed to know AArch64 stage-1 translation, the FreeRTOS SMP port and non-coherent DMA. They should also have read [memory-architecture.md](memory-architecture.md), [memory-map-12g.md](memory-map-12g.md), [application-memory-layout.md](application-memory-layout.md), [large-app-regions.md](large-app-regions.md), [dma-high-memory.md](dma-high-memory.md), [npu-resources.md](npu-resources.md) and [../memory-protection.md](../memory-protection.md).
+Readers are assumed to know AArch64 stage-1 translation, the FreeRTOS SMP port and non-coherent DMA. They should also have read [memory-architecture.md](memory-architecture.md), [memory-map-12g.md](memory-map-12g.md), [application-memory-layout.md](application-memory-layout.md), [large-app-regions.md](large-app-regions.md), [npu-resources.md](npu-resources.md) and [../memory-protection.md](../memory-protection.md).
 
 The board has 12 GiB of LPDDR5 at `0x4000_0000`..`0x3_4000_0000`. Today four allocators and a set of fixed windows divide it: the region ledger over upper memory, the NPU pool, and the application window of `tools/memory_layout.py`. A buffer in one of them cannot move to another, and each fixed window bounds what a device can use.
 
@@ -72,12 +72,10 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | --- | --- | --- | --- | --- | --- |
 | D1 | DMA0 address width | data below 2^35; descriptors below `0xffff_f800` | `A733_DMA0_DATA_LIMIT`, `A733_DMA0_DESCRIPTOR_LIMIT` in `include/dma_address_width.h` | Descriptor parameter bits 11-13 and 15-17 carry address bits 34:32; the link word ends a chain at `0xffff_f800` | Hardware (A733 manual and vendor `sunxi-dma.c`); data above 4 GiB passes on the board ("Each device has one measured width") |
 | D2 | DMA0 job shape | 25-bit byte count per segment and six-bit request ID per direction. Callers declare RAM windows and FIFO routes. | `A733_DMA_MAX_SEGMENTS`, `A733_DMA_MAX_SEGMENT_BYTES`, `A733_DMA_MAX_REQUEST` in `include/a733_dma.h`; `include/dma_memory.h` | Descriptor fields and admitted caller tables | Hardware and declaration |
-| D3 | IOMMU geometry | two banks, one directory each (4,096 entries, 16 KiB), 1,024-entry leaf tables, 4 KiB pages only, IOVA 34 bits, physical bits 33:32 in entry bits 9:8 | `drivers/iommu/a733_iommu.c`; `A733_IOMMU_PHYSICAL_LIMIT` in `include/dma_address_width.h` | Vendor `sunxi-iommu-pgtable.c`, `sunxi-iommu-v2.c`; A733 manual p. 406 (two banks, 16 GiB address spaces) | Hardware |
-| D4 | Offline IOMMU tables | One 16 KiB directory and a 4 KiB leaf per distinct 4 MiB window. | `a733_iommu_table_bytes` in `include/a733_iommu.h` | Allwinner v2 page tables for the admitted spans | Hardware and declaration |
+| D3 | IOMMU geometry | two banks, one directory each (4,096 entries, 16 KiB), 1,024-entry leaf tables, 4 KiB pages only, IOVA 34 bits, physical bits 33:32 in entry bits 9:8 | `drivers/iommu/a733_iommu_owner.c`; `A733_IOMMU_PHYSICAL_LIMIT` in `include/dma_address_width.h` | Vendor `sunxi-iommu-pgtable.c`, `sunxi-iommu-v2.c`; A733 manual p. 406 (two banks, 16 GiB address spaces) | Hardware |
 | D5 | IOVA policy | below 4 GiB | `A733_IOMMU_IOVA_LIMIT` | Camera route parameters hold the address shifted right by 2, below 4 GiB | Software for most masters; hardware (vendor `vin` source) for the camera route |
-| D6 | Camera buffers | fixed IOVA `0x1000_0000`; 651,264-byte VGA still allocation; 4 KiB guard | `A733_CAMERA_NATIVE_IOVA`, `A733_CAMERA_NATIVE_*` in `include/a733_camera_native.h`, `include/a733_camera_profile.h` | Fixed capture profile | Software |
 | D7 | xHCI | 131,072 bytes below 4 GiB unless `HCCPARAMS1.AC64` is 1 | `A733_XHCI_MEMORY_BYTES` in `include/a733_xhci.h` | AC64 unread on this part | Hardware (xHCI 1.2, 5.3.6); value unread |
-| D8 | PCIe endpoint DMA | below 4 GiB; NVMe pool of six pages | `DMA_ADDRESS_32BIT_LIMIT`; `a733_pcie_nvme_init` | The root port's inbound width is unpublished | Unknown hardware fact |
+| D8 | PCIe endpoint DMA | below 4 GiB | The OS allocator's non-cacheable memory, `apps/os/nvme.c` | The root port's inbound width is unpublished | Unknown hardware fact |
 | D9 | Crypto engine | below 2^40 | `drivers/crypto/a733_ce.c:19` | Vendor driver | Hardware |
 | D10 | Codec and display profiles | H.264 input 8 KiB, 512 KiB or 4 MiB; slot and motion-vector sizes; G2D result 192 bytes | `A733_H264_*` in `include/a733_video_h264.h`, `A733_G2D_*` | Fixed service profiles | Software |
 
@@ -441,7 +439,6 @@ count from its caller.
 **Host checks.**
 
 - `checks/device-memory-capacity.c` and `checks/memory-reservations.c` run against the adapter, then are replaced by `checks/umem-ledger.c` cases for pool-shaped use (the same admission orders).
-- The IOMMU table walker (`a733_iommu_translate`) over tables built for 100 spans in 40 windows, including a span at physical `0x1_8000_0000`, which the existing check does not cover ([dma-high-memory.md](dma-high-memory.md)).
 - The DMA0 model of `checks/dma-address-width.c` extended with descriptors above 4 GiB and with the derived segment limits.
 - The boot-table comparison in `checks/device-memory-capacity.py` becomes a comparison of the boot table with the ledger's initial state (all `WB`, 1 GiB blocks).
 - Check that the write-back and non-cacheable linker reservations have zero length in OS images.

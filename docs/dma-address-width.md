@@ -32,25 +32,20 @@ Widths come from the board kernel source (`2ac08e8c`), its device tree
 | Crypto engine | Direct below 2^40 | `drivers/crypto/a733_ce.c:19` |
 | GPU | Direct through the GPU MMU; physical below 2^36 | `platform/a733/gpu_vm_memory.c:7` |
 | NPU | Direct through the NPU MMU; physical below 2^40. The MMU image must not cross a 4 GiB boundary. Command addresses are 32-bit device addresses that the NPU MMU translates | `drivers/npu/a733_npu_memory.c:7,51`; `a733_npu_controller.c:70,130` |
-| Display engine 0, G2D, deinterlacer, video decoders and encoder, CSI, ISP | IOMMU. Master IOVA below 4 GiB; physical below 2^34, because leaf and directory bits 9:8 hold physical bits 33:32 | `A733_IOMMU_IOVA_LIMIT` in `a733_iommu_init`; `A733_IOMMU_PHYSICAL_LIMIT` in the table builder and validator |
+| Display engine 0, G2D, deinterlacer, video decoders and encoder, CSI, ISP | IOMMU. Master IOVA below 4 GiB; physical below 2^34, because leaf and directory bits 9:8 hold physical bits 33:32 | `A733_IOMMU_IOVA_LIMIT` and `A733_IOMMU_PHYSICAL_LIMIT` in `drivers/iommu/a733_iommu_owner.c` |
 | xHCI (USB3) | Direct below 2^34 when `HCCPARAMS1.AC64` is 1 (IOMMU bank 0 bypass, which reaches all DRAM); below 4 GiB otherwise | `DMA_ADDRESS_32BIT_LIMIT` in `capabilities`, `drivers/usb/a733_xhci.c` |
-| PCIe endpoint DMA (NVMe, endpoint test) | Refuse above 4 GiB; the root port's inbound address width is unpublished | `DMA_ADDRESS_32BIT_LIMIT` in `a733_pcie_nvme_init`; endpoint test `drivers/pci/a733_pcie_epf_test.c:45` |
+| PCIe endpoint DMA (NVMe) | Below 4 GiB; the root port's inbound address width is unpublished | The OS allocator's non-cacheable memory, `apps/os/nvme.c` |
 | USB0 (MUSB), SD/MMC, SDIO | Programmed I/O; no DMA | — |
 | EHCI/OHCI | Disabled | — |
 
-The camera is an IOMMU master like the others. `struct a733_capture_span`
-carries separate IOVA and physical fields. The capture driver limits each IOVA
-with `A733_IOMMU_IOVA_LIMIT`, and the IOMMU builder limits each physical span
-with `A733_IOMMU_PHYSICAL_LIMIT`. The native camera gives the device fixed
-IOVAs from `A733_CAMERA_NATIVE_IOVA` (`0x1000_0000`), so its 663,552-byte
-allocation may lie anywhere in DRAM below 2^34. Its constructor refuses an
-allocation that ends above 2^34 before it writes any byte
-([camera-native.md](camera-native.md)).
+The camera is an IOMMU master like the others. The OS camera service gives the
+device its own IOVAs below `A733_IOMMU_IOVA_LIMIT`, and the owner limits each
+physical span with `A733_IOMMU_PHYSICAL_LIMIT`, so a frame allocation may lie
+anywhere in DRAM below 2^34.
 
-The NVMe driver writes queue bases and PRP entries as two 32-bit halves. The
-inbound width of the root port that forwards them is unknown, so
-`a733_pcie_nvme_init` refuses queue memory that ends above 4 GiB, before any
-configuration or BAR access ([pcie.md](pcie.md)).
+The NVMe service keeps its queue memory below 4 GiB because it writes queue
+bases and PRP entries as two 32-bit halves and the inbound width of the root
+port that forwards them is unknown.
 
 ## Named limits
 
@@ -66,11 +61,9 @@ limits as exclusive ends: an accepted range satisfies
 | `A733_IOMMU_IOVA_LIMIT` | 4 GiB | Device addresses given to IOMMU masters |
 | `DMA_ADDRESS_32BIT_LIMIT` | 4 GiB | Masters that write 32-bit bus addresses, outside the DMA and IOMMU drivers |
 
-The IOMMU's 34-bit IOVA space stays private to `drivers/iommu/a733_iommu.c`,
-because the table geometry takes the directory index from IOVA bits 33:22.
-`a733_iommu_translate` keeps that bound, since it walks tables that need not
-have passed `a733_iommu_init`. A static assertion keeps the IOVA policy inside
-that space.
+The IOMMU's 34-bit IOVA space stays private to `drivers/iommu/a733_iommu_owner.c`,
+because the table geometry takes the directory index from IOVA bits 33:22. A
+static assertion keeps the IOVA policy inside that space.
 
 ## Width checks on a DMA0 submit
 
@@ -194,25 +187,12 @@ implemented.
 
 ## Host checks
 
-The width check (since removed) asserts the limit values and
-counts IOMMU leaf words for one plane below and above 4 GiB. It admits an IOMMU
-span that ends at 4 GiB, refuses one that ends a page later, and sums the named
-pool sizes. The [NVMe model](../checks/a733-pcie-nvme.c) admits a pool
-that ends at 4 GiB and refuses one that ends a page later.
-
-No host check covers the DMA0 controller's refusal of a chain whose second
-descriptor crosses `0xfffff800`, its recovery on a channel that is not quiet,
-or completion of a chain that ends at the limit. No host check captures a
-camera image from an allocation at physical `0x1_8000_0000` or refuses one
+The width check (since removed) asserted the limit values and the NVMe pool
+bound. No host check covers the DMA0 controller's refusal of a chain whose
+second descriptor crosses `0xfffff800`, its recovery on a channel that is not
+quiet, or completion of a chain that ends at the limit. No host check captures
+a camera image from an allocation at physical `0x1_8000_0000` or refuses one
 across 2^34.
-
-```sh
-F="-std=c11 -O2 -g -Wall -Wextra -Werror -Iinclude \
-  -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
-clang-21 $F checks/dma-address-width.c drivers/iommu/a733_iommu.c \
-  -o ~/.cache/sunstoneos/build/dma-address-width-check
-~/.cache/sunstoneos/build/dma-address-width-check
-```
 
 ## Board evidence that would confirm the rules
 

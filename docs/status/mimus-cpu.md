@@ -30,7 +30,7 @@ Writable constructor and GOT metadata stay in image RAM; the storage linker patc
 
 ## Evidence
 
-Board results are records in [mimus-cpu.jsonl](../evidence/mimus-cpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-mimus-cpu-20261101.md).
+Board results are records in [mimus-cpu.jsonl](../evidence/mimus-cpu.jsonl); add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 8 records in `docs/evidence/mimus-cpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.

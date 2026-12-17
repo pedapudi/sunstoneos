@@ -215,7 +215,7 @@ and host numerical references do not establish physical inference. An independen
 boot-CPU profile is implemented alongside the cached all-core profile. All-core
 hardware support remains required.
 
-The deleted [session runtime](history/npu-session-runtime-20261214.md) ran up to eight catalogue models on
+The deleted session runtime ran up to eight catalogue models on
 the NPU at once, one client task per model, with round-robin job starts
 through the service's shared mode. The general assembler now accepts graphs
 with several inputs and outputs, UINT8, INT8 and INT16 tensors, and the
@@ -491,7 +491,7 @@ owned internal SRAM; its physical confinement remains unqualified.
    reset, stale interrupts, repeated loads, concurrent CPU access and power
    transitions remain required hardware coverage.
 4. **Extend admission beyond the trusted catalogue.** Concurrent models from
-   the [session catalogue](history/npu-session-runtime-20261214.md) were implemented, including
+   the session catalogue were implemented, including
    multi-tensor graphs and compiled fully connected layers, and checked
    only in emulation; that runtime is deleted. Uncatalogued model uploads, runtime model switching and
    tensor-processor, shader or software operations in general graphs are

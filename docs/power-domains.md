@@ -42,7 +42,6 @@ Only domain 5, whose one bus master is the GPU, is ever powered off.
 | Consumer | Domain | Row owner and rail token | Reads the answer in |
 | --- | --- | --- | --- |
 | GPU controller ([`a733_gpu_power.c`](../drivers/gpu/a733_gpu_power.c)) | 5 | The GPU platform's DCDC4 consumer; `a733_gpu_platform_bind_pmic` registers the row on the owner bound to the PMIC provider | `a733_gpu_power_poll` |
-| Framebuffer ([`a733_display_framebuffer.c`](../drivers/display/a733_display_framebuffer.c)) | 1 | The output controller's DCDC2 token, lent through the configuration | Its cold-start step |
 | G2D (`apps/g2d/native.c`) | 1 | G2D's DCDC2 token | Its setup step and register guards |
 
 The GPU controller keeps its own preconditions. Before the row request it

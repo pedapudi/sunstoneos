@@ -339,8 +339,7 @@ affinity operations. Those are implemented natively: all eight physical cores
 reach their first FreeRTOS task context, pass the production barrier and 256
 shared atomic increments, and shut down to independently observed OFF. Task
 bodies, timer preemption on every core and sustained workloads remain modeled
-only. [Supervised startup](history/a733-smp-supervised-20261214.md) records the physical
-checkpoints; the [reference audit](a733-multicore-reference-audit.md) records the
+only. The [reference audit](a733-multicore-reference-audit.md) records the
 architectural decisions.
 
 The separate [SMP C/C++ runtime](smp-runtime.md) supplies task-local library

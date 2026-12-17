@@ -39,13 +39,11 @@ core number in TPIDR_EL1; the single-core port keeps one pair.
 
 | Variant | Meaning | Helper | Callers |
 | --- | --- | --- | --- |
-| EL1 and owner task | Refuses unless CurrentEL is EL1 and IRQs were unmasked on entry, before masking. Then requires zero nesting, a running scheduler and the given task as the current task. | `a733_task_context_owner_el1(owner)` | 13 files: the ADC, camera, TWI, radio, PCIe, PMIC, PWM, SPI, UART and USB2 native adapters, `platform/a733/hdmi_native.c`, `typec_native.c` and `maintenance_watchdog.c` |
+| EL1 and owner task | Refuses unless CurrentEL is EL1 and IRQs were unmasked on entry, before masking. Then requires zero nesting, a running scheduler and the given task as the current task. | `a733_task_context_owner_el1(owner)` | 9 files: the ADC, TWI, radio, PMIC, SPI, UART and USB2 native adapters, `typec_native.c` and `maintenance_watchdog.c` |
 | Any task, no EL check | Always masks and restores DAIF, then requires IRQs unmasked on entry, zero nesting, a running scheduler and any current task. CurrentEL is not read. | `a733_task_context_any_no_el_check()` | `platform/a733/shared_locks.c` |
 
 Instance checks (`initialized`, `self == n`, sealed configuration) stay at the
-call site, before the helper. The TWI and camera adapters replace the check
-with `a733_camera_model_current()` when `SUNSTONE_CAMERA_MODEL` is defined; that
-conditional stays at the call site too.
+call site, before the helper.
 
 ### Single ranges
 
@@ -70,13 +68,13 @@ ordinary address. A *wrapping* range is one whose exclusive end does not fit.
 
 | Variant | Meaning | Helper | Files | Example callers |
 | --- | --- | --- | --- | --- |
-| Disjoint, NULL and wrap refused | Both non-NULL, both ends fit, no shared byte; zero length allowed | `a733_ranges_disjoint` | 53 | the native adapters, the crypto engine and PCIe drivers, `drivers/usb/a733_typec.c`; `bt_range_disjoint()` in `include/bt_memory.h` |
+| Disjoint, NULL and wrap refused | Both non-NULL, both ends fit, no shared byte; zero length allowed | `a733_ranges_disjoint` | 53 | the native adapters, the crypto engine driver, `drivers/usb/a733_typec.c`; `bt_range_disjoint()` in `include/bt_memory.h` |
 | Disjoint and nonempty | As above, and both lengths nonzero | `a733_ranges_disjoint_nonempty` | 10 | `drivers/gpu/pvr_cccb.c`, `platform/a733/dma_startup.c` |
 | Empty ranges are disjoint | Zero length is disjoint from everything, even NULL | `a733_ranges_disjoint_or_empty` | 1 | `bt_range_disjoint_empty()` in `include/bt_memory.h` |
 | Optional second range | First range required; NULL second range is absent | `a733_ranges_disjoint_optional_second` | 1 | `drivers/net/aic8800_dispatch.c` |
-| Fail-closed overlap | True when either end wraps or a byte is shared; no NULL rule | `a733_ranges_overlap_or_wrap` (pointers), `a733_extents_overlap_or_wrap` (integers) | 16 | `drivers/display/*.c`, `drivers/camera/*.c`, `drivers/pinctrl/a733_pins.c`, `drivers/iommu/a733_iommu.c` |
+| Fail-closed overlap | True when either end wraps or a byte is shared; no NULL rule | `a733_ranges_overlap_or_wrap` (pointers), `a733_extents_overlap_or_wrap` (integers) | 7 | `drivers/display/*.c`, `drivers/pinctrl/a733_pins.c` |
 | Fail-closed, empty never overlaps | Zero length never overlaps; otherwise fail-closed | `a733_extents_overlap_nonempty_or_wrap` | 1 | `drivers/display/a733_dsi.c` |
-| Disjoint, wrap refused, no NULL rule | Both ends fit and no shared address | `a733_extents_disjoint_checked` | 3 | `drivers/display/a733_dp.c`, `a733_display_pll.c`, `drivers/gpu/a733_gpu_platform.c` |
+| Disjoint, wrap refused, no NULL rule | Both ends fit and no shared address | `a733_extents_disjoint_checked` | 2 | `drivers/display/a733_dp.c`, `drivers/gpu/a733_gpu_platform.c` |
 | Intersection by distance | Integer intervals intersect; zero length never does; no wrap concept | `a733_extents_intersect` | 7 | `drivers/npu/a733_npu_memory.c`, `drivers/spi/a733_spi.c`, `drivers/uart/a733_uart.c` |
 | Disjoint, unchecked | `a + an <= b \|\| b + bn <= a`, modular | `a733_extents_disjoint_prechecked` | 22 | `drivers/gpu/pvr_*.c`, `drivers/npu/nbg_assembly.c`, `platform/a733/gpu_memory.c` |
 | Overlap, unchecked | `a < b + bn && b < a + an`, modular | `a733_extents_overlap_prechecked` | 24 | `drivers/net/aic8800_*.c`, `drivers/dma/*.c`, `drivers/npu/nbg_*.c`, `runtime/device_memory_pool.c` |
@@ -100,8 +98,8 @@ zero length as disjoint), `drivers/net/a733_radio_entropy.c` `contains`, and the
 
 | Variant | Meaning | Helper | Files | Example callers |
 | --- | --- | --- | --- | --- |
-| Admit a sample | Refuse a sample earlier than the last one or at or after the deadline; store it only on admission | `a733_deadline_admit(now, &last, deadline)` | 51 | `timely()` in `drivers/thermal/a733_thermal.c`, `drivers/adc/a733_adc.c`, `drivers/crypto/a733_ce.c` |
-| Store, then compare | Refuse only a backward sample, store it, then compare with one or more deadlines | `a733_monotonic_advance(now, &last)` followed by the caller's comparisons | 16 | `timely()` in `drivers/pci/a733_pcie.c`, `drivers/pwm/a733_pwm.c`, `drivers/storage/a733_mmc_platform.c`, `drivers/usb/a733_usb2_platform.c` |
+| Admit a sample | Refuse a sample earlier than the last one or at or after the deadline; store it only on admission | `a733_deadline_admit(now, &last, deadline)` | 42 | `timely()` in `drivers/thermal/a733_thermal.c`, `drivers/crypto/a733_ce.c` |
+| Store, then compare | Refuse only a backward sample, store it, then compare with one or more deadlines | `a733_monotonic_advance(now, &last)` followed by the caller's comparisons | 10 | `timely()` in `drivers/storage/a733_mmc_platform.c`, `drivers/usb/a733_usb2_platform.c` |
 | Plain comparison | `now < deadline` with no stored sample, or with extra state | none | 7 local | none |
 | Overflow-checked sum | `*out = now + delta` unless the sum overflows | `a733_deadline_after(now, delta, &out)` | 53 | `drivers/usb/a733_typec.c`, `drivers/usb/a733_typec_pd.c`, `drivers/net/aic8800_*.c` |
 | Saturating sum | `now + delta`, or UINT64_MAX when the sum overflows; a saturated bound never expires | `a733_deadline_after_saturating(now, delta)` | 7 | `drivers/bluetooth/bt_avdtp.c`, `bt_hfp_ag.c`, `bt_rfcomm.c` and `bt_sco.c` |
@@ -119,8 +117,8 @@ clobber. The accessor name states where the barriers are.
 | --- | --- | --- | --- | --- |
 | Fenced on both sides | DSB SY; access; DSB SY | `a733_mmio_readN_dsb_sy_both`, `a733_mmio_writeN_dsb_sy_both` | 49 | `read32`/`write32` in the native adapters other than the PMIC adapter's S_TWI0 accesses, `apps/*/native.c` register loads |
 | Completion after | Access; DSB SY | `a733_mmio_readN_dsb_sy_after`, `a733_mmio_writeN_dsb_sy_after` | 29 | `platform/a733/dma_native.c` reads, the PMIC adapter's S_TWI0 control write (qualified for snapshots on the board; [pmic-runtime.md](pmic-runtime.md)) |
-| Fenced sequence | DSB SY, then several accesses, such as a read-modify-write check | `a733_mmio_dsb_sy()` with the plain accessors | 21 | read-modify-write paths in the native adapters |
-| Plain | One volatile access, no barrier, no memory clobber | `a733_mmio_readN`, `a733_mmio_writeN` | 24 | the accesses that follow `a733_mmio_dsb_sy()`; `drivers/pci/a733_pcie_native.c` 8- and 16-bit accesses |
+| Fenced sequence | DSB SY, then several accesses, such as a read-modify-write check | `a733_mmio_dsb_sy()` with the plain accessors | 19 | read-modify-write paths in the native adapters |
+| Plain | One volatile access, no barrier, no memory clobber | `a733_mmio_readN`, `a733_mmio_writeN` | 20 | the accesses that follow `a733_mmio_dsb_sy()` |
 
 A file can contain more than one placement. The barrier forms compile for
 AArch64 and AArch32; the plain accessors also compile on the host. Register
@@ -144,13 +142,12 @@ use them. A `struct a733_mapping_rule` states the rule:
 
 | Rule family | Rule | Example callers |
 | --- | --- | --- |
-| Device registers, read and write | `READ_WRITE`, `{0x00, ANY}`, identity | `mapped` in `platform/a733/hdmi_native.c`, `drivers/display/a733_display_framebuffer.c`; `at` in `typec_native.c` |
+| Device registers, read and write | `READ_WRITE`, `{0x00, ANY}`, identity | `at` in `typec_native.c` |
 | Device registers, write, outer shareable | `WRITE`, `{0x00, OUTER}`, identity | `device` in `drivers/video/a733_video_unit.c` |
 | Device registers, one direction | `READ` or `WRITE`, `{0x00, ANY}`, identity | `platform/a733/maintenance_watchdog.c` `mappings` |
 | NPU device registers | `{0x00, ANY}` or `{0x04, ANY}`, given physical address | `device_mapping` in `platform/a733/npu_native.c` |
 | Write-back pools and images | `WRITE` or `READ`, `{0xff, INNER}`, identity | `memory_reservations.c`, `a733_dma_pool.c` `image`, `gpu_reserved.c` `private_image` |
 | Normal-NC pool | `READ_WRITE`, `{0x44, OUTER \| INNER}`, same SH, identity | `memory_uncached.c` |
-| Display mapping | `READ_WRITE`, given attribute with `OUTER \| INNER` unless the attribute is 0x00, same SH, given physical address | `a733_display_native_mapping()` |
 | USB2 buffers | `WRITE`, given attribute with `OUTER \| INNER` for 0x44 and `ANY` otherwise, identity | `mappings` in `drivers/usb/a733_usb2_native.c` |
 | GPU output spans | `WRITE`, `{0xff, ANY}` or `{0x44, ANY}`, physical address not compared | `output_span` in `platform/a733/gpu_backend.c` |
 
@@ -220,24 +217,21 @@ of each header. A file that uses several headers is counted once in *Files*.
 
 | Group | Files | task | range | deadline | mmio | mapping |
 | --- | --- | --- | --- | --- | --- | --- |
-| drivers/adc | 3 | 1 | 2 | 2 | 1 | 0 |
-| drivers/audio | 3 | 0 | 1 | 1 | 1 | 0 |
+| drivers/adc | 2 | 1 | 1 | 1 | 1 | 0 |
+| drivers/audio | 2 | 0 | 1 | 0 | 1 | 0 |
 | drivers/bluetooth | 10 | 0 | 3 | 9 | 0 | 0 |
-| drivers/camera | 7 | 1 | 7 | 2 | 1 | 0 |
-| drivers/clock | 4 | 0 | 3 | 3 | 1 | 0 |
+| drivers/camera | 1 | 0 | 1 | 1 | 0 | 0 |
+| drivers/clock | 2 | 0 | 2 | 2 | 0 | 0 |
 | drivers/crypto | 7 | 0 | 7 | 5 | 1 | 0 |
-| drivers/display | 13 | 0 | 11 | 13 | 1 | 1 |
+| drivers/display | 5 | 0 | 5 | 5 | 0 | 0 |
 | drivers/dma | 7 | 0 | 4 | 2 | 1 | 0 |
 | drivers/gpu | 26 | 0 | 23 | 4 | 3 | 0 |
 | drivers/i2c | 2 | 1 | 2 | 1 | 1 | 0 |
-| drivers/iommu | 1 | 0 | 1 | 1 | 0 | 0 |
 | drivers/net | 13 | 1 | 12 | 8 | 1 | 0 |
 | drivers/npu | 13 | 0 | 10 | 3 | 2 | 2 |
-| drivers/pci | 5 | 1 | 5 | 1 | 1 | 0 |
 | drivers/pinctrl | 2 | 0 | 1 | 0 | 1 | 0 |
 | drivers/power | 5 | 1 | 4 | 4 | 1 | 0 |
-| drivers/pwm | 2 | 1 | 2 | 1 | 1 | 0 |
-| drivers/rtc | 2 | 0 | 0 | 2 | 0 | 0 |
+| drivers/rtc | 1 | 0 | 0 | 1 | 0 | 0 |
 | drivers/spi | 3 | 1 | 2 | 2 | 1 | 0 |
 | drivers/storage | 7 | 0 | 7 | 4 | 0 | 0 |
 | drivers/thermal | 2 | 0 | 1 | 1 | 1 | 0 |
@@ -249,7 +243,7 @@ of each header. A file that uses several headers is counted once in *Files*.
 | platform/ | 21 | 4 | 14 | 3 | 9 | 12 |
 | include/ | 4 | 0 | 3 | 1 | 0 | 1 |
 | apps/* (40 applications) | 63 | 0 | 4 | 25 | 28 | 37 |
-| Total | 245 | 14 | 137 | 112 | 61 | 55 |
+| Total | 220 | 12 | 117 | 97 | 57 | 54 |
 
 The headers under `include/` that call the helpers are `bt_memory.h`
 (`bt_range_disjoint()` and `bt_range_disjoint_empty()`),
@@ -286,9 +280,7 @@ named `apart`, `contains`, `cpu_range`, `disjoint`, `distinct`,
 | drivers/gpu | 0 | 0 | 0 | 9 | 0 | 0 | 0 | 0 | 0 |
 | drivers/net | 0 | 0 | 1 | 5 | 4 | 0 | 0 | 0 | 0 |
 | drivers/npu | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
-| drivers/pci | 0 | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 0 |
 | drivers/power | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 |
-| drivers/pwm | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
 | drivers/storage | 1 | 0 | 0 | 2 | 0 | 1 | 3 | 0 | 0 |
 | drivers/usb | 0 | 1 | 0 | 1 | 0 | 1 | 3 | 0 | 0 |
 | drivers/video | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |

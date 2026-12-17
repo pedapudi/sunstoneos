@@ -83,8 +83,11 @@ The review a change needs depends on what it touches:
   simplicity, hardware performance and correctness. The same three review the
   code. Measure before and after; an unexplained regression blocks the merge.
 
-Build and run the checks you changed, in a build whose feature flags select the
-changed branches ([docs/validation.md](docs/validation.md)). Do not run the
+Build and run the checks your change affects
+([docs/validation.md](docs/validation.md)). Test behaviour by running the code:
+extend the subsystem's existing test before writing a new one, and add no build
+option, image or check script for a single fix. A new check does not match C
+source with regular expressions or mutate it as text. Do not run the
 affected gate after each commit: the gate runs once, at landing, and the landing
 reuses a passing gate ([docs/landing.md](docs/landing.md#the-gate-runs-once)). You
 may run it once before you ask for a landing. A commit, rebase or handoff does not
@@ -96,7 +99,11 @@ shared-dependency reason; `tools/land.py --full-gate` opts in to it. Driver and 
 
 Design and status documents describe the current state only: what is
 implemented and how, interfaces, invariants, qualified figures with a pointer
-to their record, limitations and open work. A board run's prediction and result
+to their record, limitations and open work. A driver's register facts,
+invariants and concurrency rules belong in comments beside the code that relies
+on them; a document covers what no single source file shows and does not
+restate the code. When code is deleted, delete or correct every document that
+describes it. A board run's prediction and result
 go in an evidence record in `docs/evidence/` ([the record format](docs/evidence.md)),
 never in a design or status document: queue entry ID, image, conditions,
 prediction, measurement and conclusion, one record per run. Add it with
@@ -129,7 +136,7 @@ in a design or status document.
   of a newly cached reference. Read instructions once; later, read only the
   relevant heading or symbol. After context recovery, read the objective and
   recent Git changes. Never substitute a cached conclusion for live board state.
-- Discover paths with one scoped `rg --files` search. Summarize large output,
+- Discover paths with one scoped `git ls-files` search. Summarize large output,
   and print named fields from large JSON files. After a failed command, find its
   cause and resume only the failed steps.
 - Invoke tools by their configured paths: `ld.lld` needs its name and Python its
@@ -150,8 +157,8 @@ in a design or status document.
   vendor reference (vendor source and binaries, upstream Linux, TF-A, manuals)
   and diff SunstoneOS against it, including checks the reference lacks. A run
   tests a prediction from that diff and changes one variable against a
-  known-good image and input. Write the prediction in the run's evidence
-  record before the run. Never guess one power cycle at a time.
+  known-good image and input. State the prediction in the submission's
+  hypothesis before the run; the evidence record carries it with the result. Never guess one power cycle at a time.
 - Make every failure observable. A bench run, which the runner ends with
   `reboot usb` or at its own time limit, runs under the host-armed WDT0
   watchdog, and the image records progress in RTC breadcrumbs that survive its reset
@@ -214,9 +221,9 @@ in a design or status document.
 
 ## Evidence and completion
 
-The [progress dashboard](docs/progress-ui.md) reads the hardware matrix, the
-handoff, the evidence records, the validation policy, Git activity and the test
-queue. Update those records; keep no second status summary in dashboard code.
+The hardware matrix, the handoff, the evidence records, the validation policy
+and the test queue are the status record. Update those records; keep no second
+status summary.
 Keep raw logs in the local cache; the evidence record points to them.
 No driver is qualified because it compiles. Completion requires the entire
 accepted objective; label intermediate milestones as such.

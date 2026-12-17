@@ -2,7 +2,7 @@
 
 **Status: the crystal is selected at OS start by default (the selection at start is not yet run on the board) and holds on the board (second within 72.4 ppm of the counter); implemented; the RC source, calendar set, alarm and retention hold on the board; the read after the alarm is corrected and not yet run on the board.**
 
-The board starts with the RTC selected to the internal RC oscillator (clock control 0x401c, source status 0, prescaler 0x0f, calibration clear, RC enabled in `+0x160`). The earlier read-only record measured one RTC second in about 1.1 s; two runs 70 s apart show 59 RTC seconds, so about 1.19 s. The rate is uncalibrated and not asserted. The external-source open and the calendar writer in `drivers/rtc/a733_rtc_initialize.c` accept only the external 32.768 kHz source, so they refuse this state. This design adds an RTC mode that writes the calendar and arms one alarm without writing any clock-source register.
+The board starts with the RTC selected to the internal RC oscillator (clock control 0x401c, source status 0, prescaler 0x0f, calibration clear, RC enabled in `+0x160`). The earlier read-only record measured one RTC second in about 1.1 s; two runs 70 s apart show 59 RTC seconds, so about 1.19 s. The rate is uncalibrated and not asserted. The external-source open of `drivers/rtc/a733_rtc.c` accepts only the external 32.768 kHz source, so it refuses this state. This design adds an RTC mode that writes the calendar and arms one alarm without writing any clock-source register.
 
 ## Vendor sequence and the diff of our code
 
@@ -32,11 +32,11 @@ Time budget: boot and admission about 1.2 s, wait for the CPU clock owner until 
 
 The V1.2 schematic, sheet 8 ("08_CORE1"), connects crystal Y2 (32.768 kHz, 12 pF load, 20 ppm) between the SoC pins X32KIN (W37) and X32KOUT (V37), with 12 pF C0G capacitors C151 and C158. The pinned device tree feeds the RTC and the other blocks from `rtc_ccu` `CLK_OSC32K` as the low-speed clock (`losc`). The board therefore fits the crystal, and the RC source it runs from is the boot default, not a board limitation. A crystal source would give 20 ppm instead of the measured error of about 16%.
 
-Proposed design (needs the coordinator's approval before any run, because it writes the clock-source selection): reuse `source()` of `drivers/rtc/a733_rtc_initialize.c`, which the manual's section 9.1.7 sequence already defines: select the external oscillator (control bit 0) with the gate (bit 4), poll the oscillator health (status bit 2 clear, four consecutive samples), then accept the external state `(control & 0x193) == 0x11, (status & 7) == 1`. After the switch the existing `a733_rtc_open` and `a733_rtc_set_time` paths apply unchanged. The run reads the calendar before and after, which the switch must preserve, then measures one RTC second against the system counter over ten seconds. The failure case (crystal not oscillating) leaves the RC selected and reports the health bits. The register writes are the control word at offset 0 only, with the key field.
+Proposed design (needs the coordinator's approval before any run, because it writes the clock-source selection): apply the manual's section 9.1.7 sequence (`a733_rtc_select_crystal`): select the external oscillator (control bit 0) with the gate (bit 4), poll the oscillator health (status bit 2 clear, four consecutive samples), then accept the external state `(control & 0x193) == 0x11, (status & 7) == 1`. After the switch the existing `a733_rtc_open` and `a733_rtc_set_time` paths apply unchanged. The run reads the calendar before and after, which the switch must preserve, then measures one RTC second against the system counter over ten seconds. The failure case (crystal not oscillating) leaves the RC selected and reports the health bits. The register writes are the control word at offset 0 only, with the key field.
 
 ## Crystal selection: vendor sequence and the diff of our code
 
-The manual (section 9.1.7.1 and 9.1.7.2) and `ccu-sun60iw2-rtc.c` define the sequence that `source()` in `drivers/rtc/a733_rtc_initialize.c` follows. `a733_rtc_select_crystal` applies it to an instance that is already open on the RC.
+The manual (section 9.1.7.1 and 9.1.7.2) and `ccu-sun60iw2-rtc.c` define the sequence. `a733_rtc_select_crystal` applies it to an instance that is already open on the RC.
 
 | Step | Vendor and manual | Service |
 | --- | --- | --- |
