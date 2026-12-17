@@ -88,8 +88,24 @@ int bt_security_refusal(struct bt_security *s, uint64_t generation)
     return 0;
 }
 
+int bt_sdp_server_admit(void *server, uint64_t link, uint16_t psm, unsigned incoming)
+{ (void)server; (void)link; (void)psm; (void)incoming; return 1; }
+int os_classic_audio_admit(uint64_t link, uint16_t psm, unsigned incoming)
+{ (void)link; (void)psm; (void)incoming; UNUSED_CALL(); }
+int bt_hid_host_admit(const struct bt_hid_host *h, uint64_t link, uint16_t psm)
+{ (void)h; (void)link; (void)psm; UNUSED_CALL(); }
+static unsigned starts, expects;   /* who secures the link: this side, or the peer that opened it */
+static int secured = 1;
+int bt_security_expect(struct bt_security *s, uint64_t generation)
+{
+    assert(s == &classic.security && generation == slot.generation && slot.state == BT_ACL_CONNECTED);
+    ++expects;
+    return 1;
+}
+
 int bt_security_start(struct bt_security *s, uint64_t generation)
 {
+    ++starts;
     assert(s == &classic.security && generation == slot.generation && slot.state == BT_ACL_CONNECTED);
     return 1;
 }
@@ -99,7 +115,15 @@ int bt_security_bond(struct bt_security *s, uint64_t generation, struct ss_class
     assert(s == &classic.security && generation == slot.generation);
     memset(bond, 0, sizeof(*bond));
     *restored = 1; /* The key this session's pairing left in the key table. */
-    return 1;
+    return secured;
+}
+
+int bt_security_authorized(struct bt_security *s, uint64_t link, uint64_t *generation, unsigned *sc)
+{
+    assert(s == &classic.security && link == slot.generation);
+    *generation = link;
+    *sc = 1;
+    return secured;
 }
 
 int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, uint64_t link,
@@ -416,6 +440,16 @@ int main(void)
     assert(classic.state != WAITING && classic.incoming && classic.retry_at);
     slot.state = BT_ACL_CONNECTED;
     slot.handle_valid = 1;
+    const unsigned started = starts;
+    secured = 0;
+    settle();
+    assert(starts == started && expects);   /* The peer secures the link it opened, */
+    assert(psm(NULL, slot.generation, 1, 1) != -1);
+    settle();
+    assert(starts == started && psm(NULL, slot.generation, 3, 1) == -1);
+    settle();
+    assert(starts == started + 1);          /* and this side does once the peer asks for its channel without that. */
+    secured = 1;
     settle();
     assert(listeners == 1 && classic.serial.phase == BT_RFCOMM_LISTENING && classic.state == OPENING);
     event = take(SS_CLASSIC_ENCRYPTED);

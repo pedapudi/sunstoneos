@@ -435,6 +435,36 @@ static void another_peer(struct fixture *f,struct bt_acl *a,struct bt_security *
     assert(bt_security_bind(s,&next)==-1 && bt_security_import_bond(s,&record)==1);
 }
 
+/* A saved peer opens the link and secures it. This side asks for nothing, or (both) its channel request came first and
+ * this side's own authentication crosses the peer's. */
+static void peer_secures(struct fixture *f,struct bt_acl *a,struct bt_security *s,int both)
+{
+    const struct ss_classic_bond bond={.address={1,2,3,4,5,6},.key={0x91,0x92,0x93}};
+    assert(bt_security_import_bond(s,&bond)==1);
+    configure_security(f,a,s,0);
+    uint64_t gen=begin_connect_types(f,a,1,0x331e);assert(bt_security_attach(s,gen)==1);connected(f,a,gen,0x23);
+    const uint8_t handle[]={0x23,0},authenticated[]={0,0x23,0},encrypted[]={0,0x23,0,1};
+    assert(bt_security_expect(s,gen)==1 && bt_security_expect(s,gen)==1);
+    astep(a);assert(bt_security_service(s,3000)==1 && !s->count && !s->pending);
+    if(both){
+        assert(bt_security_start(s,gen)==1);security_command(f,a,s,BT_HCI_OP_AUTH_REQUESTED,handle,2);
+        cs(f,BT_HCI_OP_AUTH_REQUESTED,1,0);astep(a);
+    }
+    event(f,0x17,bond.address,6);astep(a);
+    struct bt_hci_cp_link_key_reply reply={0};
+    memcpy(reply.bdaddr.val,bond.address,6);memcpy(reply.link_key,bond.key,sizeof(bond.key));
+    security_command(f,a,s,BT_HCI_OP_LINK_KEY_REPLY,&reply,sizeof(reply));
+    const uint8_t replied[]={1,0x0b,0x04,0,1,2,3,4,5,6},size[]={1,0x08,0x14,0,0x23,0,16};
+    event(f,HCI_EV_CMD_COMPLETE,replied,sizeof(replied));astep(a);
+    uint64_t owner;unsigned secure;
+    event(f,0x08,encrypted,4);astep(a);security_command(f,a,s,0x1408,handle,2);
+    assert(bt_security_authorized(s,gen,&owner,&secure)==0);
+    event(f,HCI_EV_CMD_COMPLETE,size,7);astep(a);
+    assert(bt_security_authorized(s,gen,&owner,&secure)==1 && owner==gen);
+    if(both){event(f,0x06,authenticated,3);astep(a);}
+    assert(bt_security_service(s,3000)==1 && !s->count && !s->pending && !bt_security_refusal(s,gen));
+    assert(bt_security_authorized(s,gen,&owner,&secure)==1);
+}
 int main(int argc,char **argv)
 {
     (void)incoming_regression_main;assert(argc==2);unsigned which=(unsigned)atoi(argv[1]);
@@ -484,6 +514,8 @@ int main(int argc,char **argv)
         page_scan_last(&f,&a,&s);
     }else if(which==18){
         another_peer(&f,&a,&s);
+    }else if(which>=28){
+        peer_secures(&f,&a,&s,which==29);
     }else if(which>=20){
         link_refusals(&f,&a,&s,which-20);
     }else if(which==5 || which==6){

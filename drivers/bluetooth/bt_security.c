@@ -269,6 +269,8 @@ static int event(void *ctx,const struct bt_h4_record *r)
          * Refresh Complete (Core 5.4 Vol 4 Part E 7.7.8, 7.7.39). That link stays authorized while its key size is read
          * again, so an open voice link carries on; a short size faults at the reply. */
         if(e==0x08){c->encrypt=p[5];c->key_verified=0;}
+        /* The controller encrypts only with the key both sides hold, which it got from this host. */
+        if(c->peer_secures&&c->encrypt&&(c->key_restored||c->key_generated))c->authenticated=1;
         if(s->stopping){bt_conn_unref(c);return release(s,r);}
         if(!c->authenticated||!c->encrypt||c->encrypt>2||!c->br.link_key||
             (!!(c->br.link_key->flags&BT_LINK_KEY_SC)!=(c->encrypt==2))){
@@ -300,6 +302,8 @@ static int event(void *ctx,const struct bt_h4_record *r)
         bt_conn_lookup_addr_br((const bt_addr_t *)(const void *)(p+2+(e==0x36)));
     if(!c)return e==0x17?ending_key(s,r):release(s,r);
     if(e==0x17&&c->refusal){bt_conn_unref(c);return ending_key(s,r);}
+    /* This side's own authentication, which ended after the peer had secured the link. */
+    if(e==0x06&&!p[2]&&c->peer_secures&&c->authenticated&&!c->refusal){bt_conn_unref(c);return release(s,r);}
     /* A live link's key is not replaced: an existing key or derived proof cannot survive
      * another handshake. The link ends, and the peer may pair on its next one.
      * A Link Key Request on an authenticated link is no such handshake: the peer authenticates this side too, as one
@@ -436,16 +440,29 @@ int bt_security_detach(struct bt_security *s,uint64_t generation)
     if(c->references||s->pending||s->count||s->allocated)return 0;
     *c=(struct bt_conn){0};return 1;
 }
-int bt_security_start(struct bt_security *s,uint64_t generation)
+static struct bt_conn *securing(struct bt_security *s,uint64_t generation)
 {
-    if(!live(s)||s->stopping||!s->configured||s->entered)return -1;
+    if(!live(s)||s->stopping||!s->configured||s->entered)return NULL;
     struct bt_conn *c=connection(s,generation);struct bt_acl_link *l=c?actual(s,c):NULL;
-    if(!l||l->state!=BT_ACL_CONNECTED||!l->handle_valid)return -1;
-    if(c->refusal)return 0;
+    if(!l||l->state!=BT_ACL_CONNECTED||!l->handle_valid)return NULL;
     /* This entry secures a selected service. Core 5.4 Vol 3 Part C 6.5.3.1
      * calls this General Bonding, as does Zephyr's L2CAP channel security. */
-    atomic_set_bit(c->flags,BT_CONN_BR_GENERAL_BONDING);
-    c->handle=l->handle;s->entered=1;int result=bt_ssp_start_security(c);s->entered=0;
+    if(!c->refusal){atomic_set_bit(c->flags,BT_CONN_BR_GENERAL_BONDING);c->handle=l->handle;}
+    return c;
+}
+int bt_security_expect(struct bt_security *s,uint64_t generation)
+{
+    struct bt_conn *c=securing(s,generation);
+    if(!c)return -1;
+    if(c->refusal)return 0;
+    c->peer_secures=1;return 1;
+}
+int bt_security_start(struct bt_security *s,uint64_t generation)
+{
+    struct bt_conn *c=securing(s,generation);
+    if(!c)return -1;
+    if(c->refusal)return 0;
+    s->entered=1;int result=bt_ssp_start_security(c);s->entered=0;
     return result==0?1:result==-EBUSY?0:fault(s);
 }
 int bt_security_refusal(struct bt_security *s,uint64_t generation)

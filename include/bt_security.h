@@ -85,6 +85,9 @@ int bt_security_step(struct bt_security *,unsigned budget,uint64_t deadline);
  * command work after their step, never advances HCI a second time. */
 int bt_security_service(struct bt_security *,uint64_t deadline);
 int bt_security_start(struct bt_security *,uint64_t acl_generation);
+/* The peer opened this link and secures it: encryption that it starts with the link's key authorizes the link. Two
+ * sides that authenticate at once can stop each other until the link manager's 30 s limit ends the link. */
+int bt_security_expect(struct bt_security *,uint64_t acl_generation);
 /* Auth/pairing HCI status for the attached generation once commands retire.
  * Zero while pending or absent. A negative return means owner or link fault. */
 int bt_security_refusal(struct bt_security *,uint64_t acl_generation);

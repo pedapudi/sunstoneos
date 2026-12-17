@@ -55,6 +55,13 @@ void bt_security_abandon(struct bt_security *s) { (void)s; }
 void os_classic_hfp_ended(void) {}
 void os_classic_audio_ended(void) {}
 
+int bt_security_expect(struct bt_security *s, uint64_t id)
+{
+    (void)s; (void)id;
+    assert(!"this profile's link is secured by this side");
+    return -1;
+}
+
 int bt_security_start(struct bt_security *s, uint64_t id)
 {
     (void)s;

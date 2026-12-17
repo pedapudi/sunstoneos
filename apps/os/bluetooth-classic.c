@@ -95,7 +95,7 @@ static struct {
     unsigned attempt, incoming, outage, paging, detached;
     uint32_t failure, failure_site, disconnect_status;
     enum state state;
-    unsigned auth_started, encrypted, bonded, connected, announced, closing, stopped;
+    unsigned auth_started, unsecured, encrypted, bonded, connected, announced, closing, stopped;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     struct ss_classic_spp_measurement spp_measurement;
     struct ss_classic_tx_diag tx_diag;
@@ -221,6 +221,7 @@ static int psm(void *context, uint64_t acl, uint16_t psm_id, unsigned incoming)
     if (resident() && incoming && psm_id == 1)
         return classic.server.initialized ? bt_sdp_server_admit(&classic.server, acl, psm_id, incoming) : 0;
     int r = authorized(context, acl, psm_id, incoming);
+    if (r < 0 && resident() && incoming && psm_id == 3) classic.unsecured = 1;
     if (r != 1) return r;
     if (resident() && incoming) return psm_id == 3 && classic.incoming && classic.state < CLOSING;
     if (classic.profile & AUDIO_PROFILES)
@@ -599,9 +600,12 @@ static int secure_link(void)
         if (r != 1) return r;
     }
     if (!classic.auth_started) {
-        int r = bt_security_start(&classic.security, classic.link);
+        /* The Hands-Free unit secures the link it opened, unless it asks for its channel without doing so. */
+        const int peer = resident() && classic.incoming && !classic.unsecured;
+        const int r = peer ? bt_security_expect(&classic.security, classic.link) :
+            bt_security_start(&classic.security, classic.link);
         if (r != 1) return r;
-        classic.auth_started = 1;
+        classic.auth_started = !peer;
     }
 
     struct ss_classic_bond bond = {0};
@@ -947,7 +951,7 @@ static int connection_expired(uint64_t now)
     /* An acknowledged Authentication Requested does not own the HCI
      * command slot while its asynchronous result is pending. The board
      * can disconnect this live handle and report the host deadline. */
-    if (acl->state != BT_ACL_CONNECTED || !classic.auth_started ||
+    if (acl->state != BT_ACL_CONNECTED || (!classic.auth_started && !classic.incoming) ||
         classic.security.pending || classic.security.count) return -1;
     close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
     /* The resident gateway keeps security for the peer's next connection. */
@@ -1088,7 +1092,7 @@ static int recover(uint64_t now)
     }
     const int retired = retire_link();
     if (retired != 1) return retired;
-    classic.auth_started = classic.encrypted = classic.bonded = classic.connected = 0;
+    classic.auth_started = classic.unsecured = classic.encrypted = classic.bonded = classic.connected = 0;
     classic.incoming = 0;
     classic.teardown_by = 0;
     atomic_store_explicit(&classic.output_pending, 0, memory_order_release);

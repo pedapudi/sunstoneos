@@ -64,7 +64,7 @@ struct bt_conn {
     uint64_t flags[1],acl_generation,firmware_generation,uart_generation;
     uint16_t handle;
     uint8_t key_generated, key_restored, refusal;
-    unsigned encrypt,sec_level,required_sec_level,key_size,key_verified,references,attached,authenticated;
+    unsigned encrypt,sec_level,required_sec_level,key_size,key_verified,references,attached,authenticated,peer_secures;
     struct {bt_addr_t dst;struct bt_keys_link_key *link_key;uint8_t remote_io_capa,remote_auth,local_auth,pairing_method;} br;
 };
 struct bt_conn_auth_cb {
