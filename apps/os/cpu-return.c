@@ -256,6 +256,10 @@ int os_stop_supervise(void *supervisor)
         }
         if(class_at>ceiling)break;
         if(os_quiesce_step_to(board_fail_note,(enum os_quiesce_order)class_at,NULL)==OS_QUIESCE_PENDING){
+            /* An owner that can count its work only once asked states its bound in its step (the storage service: the
+             * writes left once admission closed); the class's deadline grows to it. */
+            const uint64_t bound=os_quiesce_class_bound((enum os_quiesce_order)class_at,OS_FAILURE_RETURN_US);
+            if(bound>class_bound){class_bound=bound;atomic_store_explicit(&stop_deadline,class_since+bound,memory_order_release);}
             /* An owner still stopping past its own bound records where it stood and the stop goes on (D9). */
             if(os_quiesce_overrun((enum os_quiesce_order)class_at,now-class_since,OS_FAILURE_RETURN_US,
                    SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x745)){

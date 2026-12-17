@@ -471,10 +471,10 @@ static int step(void)
         /* The final missing channel may arrive without changing policy level,
          * so the transition callback alone cannot release startup throttling. */
         publish_load(level);
-        /* NPU admission uses an exclusive deadline; the policy's age==1 s
-         * remains fresh, so its equivalent boundary is one microsecond later. */
-        os_npu_thermal(level==A733_THERMAL_NORMAL&&a733_thermal_policy_seen(&thermal.policy)==31,
-            level!=A733_THERMAL_NORMAL,fresh_until()+1,t,OS_NPU_STOP_THERMAL_LEVEL);
+        /* Fresh readings of every channel admit NPU work at NORMAL and at THROTTLE, which is a load hint
+         * (include/a733_thermal.h); a CRITICAL reading stops the board above. Admission uses an exclusive deadline; the
+         * policy's age==1 s remains fresh, so its equivalent boundary is one microsecond later. */
+        os_npu_thermal(a733_thermal_policy_seen(&thermal.policy)==31,0,fresh_until()+1,t,OS_NPU_STOP_THERMAL_LEVEL);
         /* Keep the 25 ms phase. Completion time skips slots crossed during
          * a read; an early IRQ read leaves the next periodic deadline intact. */
         if(t>=thermal.next_read)
