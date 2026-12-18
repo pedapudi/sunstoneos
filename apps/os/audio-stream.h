@@ -10,15 +10,14 @@
  * (os_audio_stream_configure). The client then starts and stops runs and reads
  * and releases periods. Each run restarts the frame count at zero.
  *
- * The DMA0 interrupt wakes the DMA worker at each period's queue end. The
- * receive DMA writes each period into its own allocation. Finite mode copies
- * that period into the next client slot before returning it to DMA. Cyclic mode
- * copies the driver's guarded staging lease and never reads raw DMA pages.
- * When every slot is read but not released, the stream drops the
- * completed period instead, and the next delivered period's first frame
- * shows the gap. A stream fault, a discontinuity reported by the DMA service
- * or a stream that stops by itself fails the board through board_fail and
- * keeps every reservation, lease and the stream held.
+ * The DMA0 interrupt (INTID 143) wakes the shared DMA0/I2S0 owner task on core 0.
+ * The receive DMA writes each period into its own allocation. Both finite and
+ * cyclic modes copy each completed period once into the client ring (cyclic mode
+ * under a one-period guard and pre/post DMA position checks). When every slot is
+ * read but not released, the stream drops the completed period instead, and the
+ * next delivered period's first frame shows the gap. An I2S0, pin or PLL_AUDIO1
+ * fault stays with audio: channel 0 and I2S0 stop, clocks and pins release,
+ * OS_SERVICE_AUDIO becomes unavailable, and DMA0 channel 1 and the board run on.
  *
  * Run-time calls belong to the EL1 stream owner. The application uses the
  * scalar capture mailbox instead. */
@@ -50,9 +49,8 @@ struct os_audio_stream_config {
      * The client keeps the buffer reserved while the stream exists and writes none
      * of its bytes while a run is active. */
     uint8_t *buffer;
-    /* 0 finite periods; 1 hardware-linked RX with guarded staging copies.
-     * Physical cyclic use requires measured DMA completion/reuse ordering
-     * (docs/i2s-stream.md); choosing this mode establishes no such evidence. */
+    /* 0 finite periods; 1 hardware-linked RX with one-period guard and position check.
+     * Physical cyclic use requires measured DMA completion/reuse ordering (docs/i2s.md). */
     unsigned cyclic;
     size_t buffer_bytes; /* Complete span, including the period records. */
 };

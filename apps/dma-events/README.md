@@ -41,8 +41,7 @@ set. A stop with detail `0x340+n` is the EL3 open's refusal `n`
 (`apps/os/dma-open.c`).
 
 [The host consumer check](../../checks/dma-events.py) models successful bus
-movement, a corrupt byte, operation expiry and an idle wake. It also executes
-the real completion adapter with stale reply hints and raced device progress.
-The [worker check](../../checks/event-dma-worker.py) rejects completion polling
-before an interrupt, including polling induced by STATUS requests. These models
-establish software control flow and do not establish physical DMA behavior.
+movement, a corrupt byte, operation expiry and an idle wake. The
+[real-owner check](../../checks/dma-audio-owner.py) exercises `apps/os/dma.c`
+and `apps/os/audio.c` directly under ASan/UBSan. These models establish
+software control flow and do not establish physical DMA behavior.

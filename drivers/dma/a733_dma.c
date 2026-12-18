@@ -1,4 +1,5 @@
 #include "a733_dma.h"
+#include "a733_clock_reference.h"
 #include "a733_range.h"
 #include "dma_address_width.h"
 
@@ -141,4 +142,48 @@ enum a733_dma_result a733_dma_build_cyclic(struct a733_dma_descriptor *output,
     enum a733_dma_result r=a733_dma_build(output,capacity,bus,segments,count);
     if(r==A733_DMA_OK)put32(output[count-1].bytes+20,(uint32_t)bus);
     return r;
+}
+
+int a733_dma_parents_valid(uint32_t osc, uint32_t ref, uint32_t peri0, uint32_t pat0, uint32_t pat1,
+    uint32_t gate_cfg, uint32_t gate_stat, const uint32_t fabric[3], const uint32_t expected_fabric[3],
+    uint32_t dma_bus, uint32_t mbus_gate)
+{
+    static const uint32_t fabric_masks[3] = {UINT32_C(0x0300001f), UINT32_C(0x8700001f), UINT32_C(0x8700001f)};
+    static const uint32_t parent_mhz[3][8] = {
+        {24, 0, 0, 600, 0, 0, 0, 0},
+        {24, 0, 800, 600, 480, 0, 0, 0},
+        {24, 600, 0, 480, 400, 0, 0, 0},
+    };
+    if (!fabric || !expected_fabric || !a733_clock_ref24_valid(osc, ref)) return 0;
+    if ((dma_bus & UINT32_C(0x10001)) != UINT32_C(0x10001) || !(mbus_gate & 1u)) return 0;
+    unsigned need_peri0 = 0;
+    unsigned selected_mhz[3];
+    for (unsigned i = 0; i < 3u; ++i) {
+        if ((fabric[i] & fabric_masks[i]) != expected_fabric[i]) return 0;
+        if (i && !(expected_fabric[i] & (UINT32_C(1) << 31))) return 0;
+        selected_mhz[i] = parent_mhz[i][(expected_fabric[i] >> 24) & 7u];
+        if (!selected_mhz[i]) return 0;
+        if (selected_mhz[i] != 24u) need_peri0 = 1;
+    }
+    if (!need_peri0) return 1;
+    if (!a733_clock_peri0_valid(peri0) || (pat0 & (UINT32_C(1) << 31)) || (pat1 & (UINT32_C(1) << 27)))
+        return 0;
+    const unsigned n = ((peri0 >> 8) & 255u) + 1u;
+    if (n < 53u || n > 105u) return 0;
+    for (unsigned i = 0; i < 3u; ++i) {
+        unsigned divisor, branches;
+        switch (selected_mhz[i]) {
+        case 24u:  continue;
+        case 600u: divisor = (((peri0 >> 20) & 7u) + 1u) * 2u; branches = (UINT32_C(1) << 11) | (UINT32_C(1) << 9); break;
+        case 400u: divisor = (((peri0 >> 20) & 7u) + 1u) * 3u; branches = (UINT32_C(1) << 11) | (UINT32_C(1) << 2) | (UINT32_C(1) << 1); break;
+        case 800u: divisor = ((peri0 >> 16) & 7u) + 1u; branches = UINT32_C(1) << 10; break;
+        case 480u: divisor = ((peri0 >> 2) & 7u) + 1u; branches = (UINT32_C(1) << 8) | (UINT32_C(1) << 7); break;
+        default:   return 0;
+        }
+        const uint32_t enabled = branches << 16, required = branches | enabled;
+        if ((gate_cfg & required) != required || (gate_stat & enabled) != enabled ||
+            24u * n != selected_mhz[i] * divisor)
+            return 0;
+    }
+    return 1;
 }

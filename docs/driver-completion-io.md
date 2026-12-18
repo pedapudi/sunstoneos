@@ -40,8 +40,7 @@ manifests preserve URLs and hashes:
 The U-Boot GPADC and PWM comparisons use revision
 `b791be842935b27268ae3d00e943a9075495f30a`, cached under
 `~/.cache/sunstoneos/sources/u-boot-orangepi-b791be842935b27268ae3d00e943a9075495f30a/`.
-The audio CCU helpers are under `i2s-platform/`; their hashes and URLs are
-pinned in [the I2S platform sources](i2s-platform.md#pinned-sources-define-the-initial-profile).
+The audio CCU helpers are under `i2s-platform/`; see [I2S0 streams](i2s.md).
 The cached watchdog BSP source is `board-kernel/sunxi_wdt.c`, from
 [`bsp/drivers/watchdog/sunxi_wdt.c`](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/watchdog/sunxi_wdt.c)
 at the Linux revision above, SHA-256

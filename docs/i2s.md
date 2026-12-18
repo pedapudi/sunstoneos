@@ -1,30 +1,28 @@
 # I2S0 receive and transmit streams
 
 I2S0 is the external digital-audio controller on the 40-pin header. Its native
-support has three layers:
+support has two parts:
 
-- The format planner in [a733_i2s.h](../include/a733_i2s.h) checks a requested
-  format and computes the controller register values, clock divisors, pin set and
-  DMA access width. It performs no I/O.
-- The [stream driver](i2s-stream.md) programs I2S0 from that plan and moves
-  audio through the native [DMA controller](dma.md). It supports finite receive,
-  transmit and simultaneous receive/transmit periods, hardware-linked repeated
-  playback, checked-copy repeated capture, and finite playback with an explicit
-  final period. The [DMA service](dma-service.md) runs it in one serialized
-  worker.
-- The [platform binding](i2s-platform.md) leases the I2S0 clocks, reset and pins,
-  and the native application connects the service to DMA0
-  startup, linker-owned memory and USB observation.
+- The pure format planner in [a733_i2s.h](../include/a733_i2s.h) and
+  [a733_i2s.c](../drivers/audio/a733_i2s.c) checks a requested format and
+  computes controller register values, clock divisors, pin set and DMA access
+  width without I/O.
+- The I2S0 capture owner in [apps/os/audio.c](../apps/os/audio.c) runs directly
+  on the core-0 DMA0 owner task ([apps/os/dma.c](../apps/os/dma.c),
+  [dma.md](dma.md)) using DMA0 channel 0 (DRQ 3). On first open it brings up
+  `PLL_AUDIO1` (614.4 MHz, DIV5) and publishes `A733_CLOCK_AUDIO5`; each capture
+  run leases `A733_CLOCK_I2S0` and pins PB5/PB6/PB8, configures I2S0 at
+  24.576 MHz, and copies each completed period once into the client buffer in
+  both finite and cyclic modes. An I2S0, pin or `PLL_AUDIO1` fault stays with
+  audio and leaves DMA0 channel 1 running.
 
-Status: implemented and software-tested in host models and two-core emulator
-compositions. A standalone returning diagnostic exercises internal I2S0
-loopback. External audio and the OS microphone capture path remain unqualified.
-See [audio status](status/audio.md). The remaining requirements are:
+Status: implemented and software-tested in [checks/dma-audio-owner.py](../checks/dma-audio-owner.py)
+and [checks/os-image-audio.py](../checks/os-image-audio.py). External audio and
+the OS microphone capture path remain unqualified on hardware. See
+[audio status](status/audio.md). The remaining requirements are:
 
-- Repeated capture needs the device ordering contract described in
-  [i2s-stream.md](i2s-stream.md) before physical admission.
-- Period handoff timing, FIFO continuity, cache visibility and final serial-wire
-  drain need physical qualification. Cancellation can truncate queued output.
+- Period handoff timing, FIFO continuity, cache visibility and cyclic receive
+  ordering need physical qualification.
 - A microphone and a playback device must be selected, wired and qualified.
 - External clock input, wider TDM frames, Bluetooth PCM, wire timestamps and
   power transitions are not implemented.

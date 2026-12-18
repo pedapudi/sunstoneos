@@ -1,7 +1,6 @@
 #ifndef SUNSTONE_A733_MEMORY_RESERVATIONS_H
 #define SUNSTONE_A733_MEMORY_RESERVATIONS_H
 #include "device_memory_pool.h"
-#include "a733_dma_native.h"
 /* The write-back boot pool: at most 2 MiB inside image RAM (4 MiB with the
  * large NPU graph), with the caller's alignment. The OS image links no such
  * pool; its getter takes one page from the ledger (apps/os/device-memory.c).
