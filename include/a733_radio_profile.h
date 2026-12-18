@@ -28,8 +28,8 @@ enum a733_radio_profile_region {
     A733_PROFILE_NET_RX_END,   /* the end of a received transfer (net_rx_end) */
     A733_PROFILE_NET_PASS,     /* the stack's pass (net_pass): timers, acknowledgements and output */
     A733_PROFILE_CMD53_READ,   /* a data read's time from issue until the transport sees it finished */
-    A733_PROFILE_DMA_CLEAN,    /* cleaning a CMD53 buffer before the transfer (a733_radio_platform.c host_dma_sync) */
-    A733_PROFILE_DMA_INVALIDATE, /* invalidating a read's buffer after it */
+    A733_PROFILE_DMA_CLEAN,    /* cleaning a CMD53 write's buffer before the transfer (a733_radio_platform.c host_dma_sync) */
+    A733_PROFILE_DMA_INVALIDATE, /* invalidating a read's buffer before and after the transfer */
     A733_PROFILE_PARSE,        /* the transport's walk of a received transfer (drain_rx), its frames' delivery included */
     A733_PROFILE_EVENT_WORK,   /* the owner's check of its interrupt sources before it sleeps (apps/os/board-radio.c event_work) */
     A733_PROFILE_NET_SOCKETS,  /* the stack pass's socket reads and publications (net_pass sock_take, sock_publish) */

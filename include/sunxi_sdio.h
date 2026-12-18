@@ -15,8 +15,12 @@
 #define SUNXI_SDIO_FIFO_BUDGET_WIDE 1024u
 /* Descriptor DMA (IDMAC): the largest CMD53 in 4 KiB descriptors, plus the zeroed slot the last one points at. */
 #define SUNXI_SDIO_DMA_DESCRIPTORS ((SUNXI_SDIO_MAX_BYTES + SUNXI_SMHC_DMA_SEGMENT - 1u) / SUNXI_SMHC_DMA_SEGMENT + 1u)
-#define SUNXI_SDIO_DMA_BEFORE 0u /* dma_sync: clean the buffer to the point of coherency before the transfer. */
+#define SUNXI_SDIO_DMA_BEFORE 0u /* dma_sync: clean the buffer to the point of coherency before a write. */
 #define SUNXI_SDIO_DMA_AFTER 1u  /* dma_sync: invalidate it after a read. */
+/* dma_sync before a read: invalidate the buffer. The device overwrites it, so a dirty line is stale and writing it back
+ * costs memory bandwidth for nothing; invalidating also stops a later eviction from overwriting the device's data. The
+ * buffer's lines belong to it alone, and the CPU holds nothing in them it still needs. */
+#define SUNXI_SDIO_DMA_BEFORE_READ 2u
 
 enum sunxi_sdio_state { SUNXI_SDIO_UNPREPARED, SUNXI_SDIO_PREPARING,
     SUNXI_SDIO_READY, SUNXI_SDIO_QUEUED, SUNXI_SDIO_ACTIVE,
@@ -52,7 +56,7 @@ struct sunxi_sdio_ops {
      * parent and this linear module divisor while the card clock is stopped. */
     int (*module)(void *, unsigned divisor);
     /* Optional; required with config.dma. Cache maintenance of an identity-mapped CMD53 buffer, 64-byte aligned, over
-     * its length rounded up to 64 bytes: SUNXI_SDIO_DMA_BEFORE cleans it, SUNXI_SDIO_DMA_AFTER invalidates it. */
+     * its length rounded up to 64 bytes: SUNXI_SDIO_DMA_BEFORE cleans it for a write, SUNXI_SDIO_DMA_BEFORE_READ and SUNXI_SDIO_DMA_AFTER invalidate it for a read. */
     int (*dma_sync)(void *, uint8_t *buffer, size_t bytes, unsigned phase);
 };
 struct sunxi_sdio_config {

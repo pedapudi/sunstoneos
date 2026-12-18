@@ -178,10 +178,10 @@ static int write_cb(void *context, uint32_t offset, uint32_t value)
             x->bytes = x->regs[0x14 / 4]; x->position = 0; x->write = (arg >> 31) != 0;
             assert(!x->write || x->bytes <= sizeof(x->transmitted));
             if (x->dma) {
-                /* The IDMAC is started before the command, on a cleaned buffer (the board kernel's set_dat before exe_cmd). */
+                /* The IDMAC is started before the command, on a cleaned write buffer or an invalidated read buffer (the board kernel's set_dat before exe_cmd). */
                 assert(x->regs[0x80 / 4] == 0x82u && (x->regs[0] & (1u << 5)) && !(x->regs[0] & (1u << 31)));
                 assert(x->regs[0x84 / 4] == (uint32_t)((uintptr_t)dma_list >> 2) && x->regs[0x40 / 4] == 0x200700f8u);
-                assert(x->syncs && x->sync[x->syncs - 1].phase == SUNXI_SDIO_DMA_BEFORE &&
+                assert(x->syncs && x->sync[x->syncs - 1].phase == (x->write ? SUNXI_SDIO_DMA_BEFORE : SUNXI_SDIO_DMA_BEFORE_READ) &&
                        x->sync[x->syncs - 1].bytes == x->bytes &&
                        (uint32_t)((uintptr_t)x->sync[x->syncs - 1].buffer >> 2) == dma_list[0].buffer);
             }
@@ -567,7 +567,7 @@ static void dma(void)
     complete(&request);
     for (unsigned i = 0; i < large; ++i) assert(buffer[i] == (uint8_t)i);
     assert(buffer[large] == 0x5a && m.descriptors_used == 1 + 14 && !m.fifo_accesses);
-    assert(m.syncs == 3 && m.sync[1].phase == SUNXI_SDIO_DMA_BEFORE && m.sync[1].bytes == large &&
+    assert(m.syncs == 3 && m.sync[1].phase == SUNXI_SDIO_DMA_BEFORE_READ && m.sync[1].bytes == large &&
            m.sync[2].phase == SUNXI_SDIO_DMA_AFTER && m.sync[2].position == large && m.sync[2].bytes == large);
     assert(host.counts.words - words == large / 4 && !(m.regs[0x88 / 4] & 2)); /* the receive bit acknowledged */
     for (unsigned i = 0; i < 14; ++i) {
