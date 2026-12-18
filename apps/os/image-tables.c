@@ -183,7 +183,7 @@ const struct a733_irq_route a733_irq_routes[] = {
     {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},
 #endif
     /* Non-secure Crypto Engine completion interrupt (GIC SPI 168, INTID 200), in every image: the CE owner
-     * (apps/os/ce.c) runs on core 0, where a733_ce_events_begin requires the route. Secure INTID 201 stays
+     * (apps/os/ce.c) runs on core 0, where this route points. Secure INTID 201 stays
      * permanently masked. */
     {200,0,0xd8,os_ce_irq},
     /* DMA0's one line, to the pool's owner (os_dma0_irq). The hardware-facts probe takes the line

@@ -2,7 +2,7 @@
 
 **Status: implemented.**
 
-CE hashing, SHA and HMAC, MD5 and SM3, AES ECB, CBC and CTR, GCM through CE AES plus CPU GHASH, conditioned TRNG requests, authenticated inputs and CPU-staging erasure have software evidence. SID reads four ID words.
+The CE owner (`apps/os/ce.c`) serves MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512 and SM3 digests, HMAC, AES ECB, CBC and CTR, and a bring-up TRNG reservoir. SID reads four ID words.
 
 **Board-qualified scope:** None.
 
@@ -40,14 +40,14 @@ CPU5 maxima rose by 1.958 and 3.375 µs.
 
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
-| CE digests, HMAC, AES ECB, CBC, CTR and GCM, conditioned TRNG requests | host-tested | software evidence only | `security-host-checks` in [security.jsonl](../evidence/security.jsonl) |
+| CE digests, HMAC, AES ECB, CBC and CTR | implemented | no board known answer | [engine inventory](../security-engines.md), `ss_ce_hash` and `ss_ce_cipher` in [sunstone_ce.h](../../include/sunstone_ce.h) |
+| CE TRNG reservoir for the radio station and SSH | implemented | 256 bytes, bring-up only | [radio entropy](../radio-entropy.md) |
 | SID read | implemented | four ID words | [identity](../../apps/os/identity.c) |
-| Application hash, HMAC and cipher requests | not offered | the OS CE owner serves entropy only; the standalone image that ran these operations was deleted on 2026-12-13 without having run on the board | [engine inventory](../security-engines.md) |
-| Entropy assessment of the TRNG | open | no raw-source export known | [entropy](../entropy.md) |
+| Entropy assessment of the TRNG | open | no raw-source export known | [security engines](../security-engines.md) |
 
 ## Open work
 
-1. Hash, HMAC and cipher requests for applications: requests to the OS CE owner (`apps/os/ce.c`), only once an application needs them. The drivers and their host evidence remain ([engine inventory](../security-engines.md)).
+1. Qualify the CE operations on the board: known answers, completion and prior-writer exclusion ([engine inventory](../security-engines.md)).
 2. Establish entropy: no A733 raw-source export or startup completion counter is known, and other `sunxi-trng` layouts do not establish the selected CE node. Entropy assessment, raw-source checks and current-enable startup tests are missing.
 3. Add native CE GCM and further AES modes, DES, 3DES, SM4, RC4, RSA, ECC, SM2, PRNG and DRBG, key-ladder operations, eFuse provisioning and mutable secure storage. Internal key erasure is unproven.
 4. Check the device page tables against the image's read-only blocks. The OS link script (`apps/os/link.patch`) places the text from 0x41000000 and then read-only data with the boot record (`os_boot`) in a read-only block of their own ([memory protection](../memory-protection.md)), and its page-table check covers only the EL1 regime. The GPU and NPU page tables are built at run time from the application's opens, the registered graphs and device-memory leases, so no host check walks the tables an image builds. Their inputs exclude CODE by construction:
@@ -60,10 +60,10 @@ CPU5 maxima rose by 1.958 and 3.375 µs.
 ## CE board probe
 
 1. **State at entry (read-only), done.** At FEL entry the CE reads `CE_CLK_REG` `0x81000000` and `CE_BGR_REG` `0x00030003` (the live-state capture of a 2026-11-03 scan run): enabled, out of reset, so the boot ROM or an earlier stage left it running. The CE's own registers are not read in FEL, so DMA activity is not excluded; the reset-and-gate cycle at bring-up in `apps/os/ce.c` is the exclusion.
-2. **Secure bank, dropped.** The vendor's non-secure Linux driver gets TRNG bytes from the non-secure bank alone and programs no health register ([crypto-engine.md](../crypto-engine.md)), so the OS neither maps nor reads the secure bank and no SPC layout is needed.
+2. **Secure bank, dropped.** The vendor's non-secure Linux driver gets TRNG bytes from the non-secure bank alone and programs no health register ([security engines](../security-engines.md)), so the OS neither maps nor reads the secure bank and no SPC layout is needed.
 3. **CE owner (`apps/os/ce.c`).** One straight-line device owner on core 0, with INTID 200 routed there, serves both the bring-up TRNG reservoir (for the radio station and SSH service) and the application crypto API (`ss_ce_hash`, `ss_ce_cipher`). On first use it verifies static MMIO and DMA-page mappings and the GIC route once, leases `A733_CLOCK_CE` and its parents through `os_owner_clock`, cycles reset and gates if boot left CE running, enables CE at 400 MHz (`PLL_PERI0_400M`), allocates one 4 KiB DMA page from `umem` (`UMEM_DEV_CRYPTO`), and drives tasks via INTID 200 without taking the global register lock on private CE registers. On fault it resets and gates the block, releases the clock lease, wipes DMA and reservoir memory, wakes waiters, and fails later calls while the board runs on. In its quiesce step it retires INTID 200, gates clocks, releases its lease and frees its DMA page. Health tests stay at hardware defaults; the reservoir is unqualified and for bring-up only ([entropy](../entropy.md)).
 
-See [engine inventory](../security-engines.md), [entropy](../entropy.md), [identity](../../apps/os/identity.c) and [source provenance](../../drivers/crypto/security-sources.json).
+See [engine inventory](../security-engines.md), [radio entropy](../radio-entropy.md), [identity](../../apps/os/identity.c) and [source provenance](../../drivers/crypto/security-sources.json).
 
 ## Evidence
 

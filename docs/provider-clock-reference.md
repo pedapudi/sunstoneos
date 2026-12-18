@@ -48,7 +48,7 @@ repeats them. They establish configured-rate admission, not measured board
 frequencies, electrical readiness, radio operation, USB transfers, camera
 operation or CE execution. Component and physical-admission requirements still
 apply; see [USB2 host](usb2-host.md),
-[radio platform](radio-platform.md) and [crypto engine](crypto-engine.md).
+[radio platform](radio-platform.md) and [security engines](security-engines.md).
 
 ## I2S follow-up
 

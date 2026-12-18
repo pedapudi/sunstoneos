@@ -96,14 +96,10 @@ Offsets in this table are relative to the named register bank.
 | Same, `begin_stop`, `a733_dma_poll` | IRQ disable, pause, EN=0, unpause; pending W1C `+0x38`; descriptor restoration. | DMA terminate source `:1268–1300`; manual §13.1.7.3,6,7. Teardown polls EN=0 **and** channel BUSY=0, checks pending clear and restored descriptor before cache acquire/release. This is stronger than the reference's write-only terminate. |
 | Same, cyclic receive helpers | Package count/cursor reads after cyclic submission. | Manual package/count definitions and source residue handling. The code explicitly calls this a consistency check, not a completion fence. A physical bound on data arrival versus counter/cursor progress remains unqualified. |
 | Same | Directory `+0x20`, prefetch `+0x2c`, invalidate modes `+0x40/+0x60`, IRQ masks, bypass, authority `+0x1c`, enable `+0x14`. | IOMMU `sunxi_iommu_hw_init`. Each ordinary write has its own readback. Unavailable microsets are skipped explicitly; no synthetic observation is supplied. Enable follows flush and clear. |
-| `a733_ce.c`, `poll` SUBMIT/WAIT | Descriptor `+0/+4`, IRQ enable `+8`, load `+0x10`; status `+0xc`, error `+0x18`. | Manual §19.1.7.1–7; CE `ss_ctrl_start/ss_ctrl_hash_start`. Status value 1 means completed successfully, 2 means failure. Pending starts clear; output acquire follows success. TLR readback is not a substitute for task completion. |
-| Same, completion cleanup | ISR W1C `+0xc`, IRQ disable `+8`. | Manual §19.1.7.4. IRQ readback follows W1C; the next PREPARE requires ISR clear. No same-call ISR-clear wait exists. Delayed W1C can cause conservative refusal on reuse, but cannot create a fresh completion because submission first checks zero. |
-| Same, `prepare`, `provision` | CE LPC `+0xd0` bit 1; secure health `+0x90…+0x9c`. | Manual §19.1.7.8 and §19.1.8.34–37. Each field is read back; low-power config bit 0 must already be clear. The source does not prescribe a separate apply/ready wait for health programming. |
-| `a733_ce_clock.c`, `a733_ce_clock_provision` | CCU `+0xac0/+0xac4/+0x5e4` local clocks/reset. | CE clock manifest: `sunxi_ce.c:1148–1215`; manual §4.1.6.84,117–118. Each RMW gets exact readback, with parent/effective branch checks before and after. No PLL is retuned, and no completion bit is documented for these local fields. The reference calls `reset_control_deassert`; its `ccu_reset_deassert` has no delay. The separate 10 µs `ccu_reset_reset` pulse is not invoked. |
 
 The MMIO adapters `a733_gpu_resources_native.c`,
-`a733_gpu_platform_native.c`, `a733_npu_platform_native.c`,
-`a733_dma_platform_native.c` and `a733_ce_native.c` forward these writes.
+`a733_gpu_platform_native.c`, `a733_npu_platform_native.c`
+and `a733_dma_platform_native.c` forward these writes.
 Their barriers order transactions; controller status and timing checks supply
 completion.
 
@@ -134,7 +130,6 @@ code. A raw volatile store or DMB is not recorded as a completion barrier.
 | DMA0 local reset, gates and global configuration | `a733_dma_platform.c` → `a733_dma_platform_native.c` | Each admitted RMW has DSB before the read and after the store; readbacks use DSB on both sides. | DMA source initialization order and native reset contract. The reset baseline is held for more than 20 rounded µs before release; no other fixed inter-write hold is prescribed. |
 | DMA descriptors, enable, pause/stop and pending clear | Controller → `platform/a733/dma_native.c` | Register writes use DSB before/after; reads end in DSB. Descriptor cache publication and teardown have explicit barrier callbacks. | DMA submit and terminate source. Address/IRQ configuration precedes enable; disable plus channel BUSY clear precedes output acquisition. These conditions do not establish cyclic counter/data ordering. |
 | IOMMU install and global/micro TLB flush | IOMMU core → camera native, display framebuffer, or JPEG/H.264/HEVC/ISP/G2D/DI application adapters | Camera/display stores use DSB before/after. Codec and ISP/G2D/DI stores end with DSB. The final request therefore precedes the flush timestamp. | `sunxi_tlb_flush:516–540`: all requests, full 10 µs hold, then bank clear. Native rounded endpoint adds 1 µs. The owner retains inaccessible/skipped masters explicitly. |
-| CE descriptor/IRQ/load/status and cold CCU configuration | CE core/clock → `a733_ce_native.c` ordinary or clock writer | Explicit DSB before the allowed RMW and after the store. Native cache sync uses `aarch64_device_cache`. | CE v5 source task order and manual §19.1.7. Result status remains required. The effective cold path uses reset deassert; the separate reset helper's 10 µs pulse is not part of this sequence. |
 | Accelerator GIC masking/rearm | `gicv3_spi.c` and native IRQ adapters | Mask store ends in DSB; software masking persists. RWP is observed by the asynchronous rearm or NPU mask callback. | GIC §12.9.1/7. Architectural write completion does not establish distributor propagation; no inter-write time hold is substituted for RWP. |
 
 The confirmed native ordering omission was the NPU writer's absent post-store
@@ -233,6 +228,5 @@ through the CCB and NPU controller remains covered in the tables above.
 - **NPU:** `a733_npu_memory.c`, `a733_npu_mmu.c`, `a733_npu_platform.c`, `a733_npu_runtime_interim.c`, `catalogue.py`, `nbg_assembly.c`, `nbg_checksum.c`, `nbg_command.h`, `nbg_model.c`, `nbg_relocation.c`, `nbg_sh_nt.c`, `npu_models.inc`, `npu_service.c`.
 - **DMA:** `a733_dma.c`, `dma_memory.c`, `dma_service.c`, `dma_service_i2s.c`, `dma_service_i2s_stream.c`.
 - **IOMMU:** every file has an entry in the tables.
-- **CRYPTO:** `a733_ce_cipher.c`, `a733_ce_entropy.c`, `a733_ce_hash.c`, `a733_ce_engine.c`.
 
 The recorded results of the removed host checks are in [the evidence record](evidence/driver-completion-accelerators.jsonl).

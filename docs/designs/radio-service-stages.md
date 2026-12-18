@@ -105,7 +105,7 @@ device is touched. The sequence after the passive 2.4 GHz scan is:
 1. The owner picks the strongest scan result whose SSID equals the credential's and whose RSN element offers PSK and CCMP
    (and does not require protected management frames). None found ends the stage as a clean radio failure.
 2. It waits for the CE reservoir (at least 128 bytes), which fills beside the radio from the first poll. The entropy is
-   unqualified and bring-up only ([entropy](../entropy.md)); the profile declares this in `network_reserved[1]`.
+   unqualified and bring-up only ([radio entropy](../radio-entropy.md)); the profile declares this in `network_reserved[1]`.
 3. It builds the target (BSSID, SSID, the scan channel's index) and the supplicant configuration (the PMK from
    `ss_wifi_credential()` at EL1, the AP's RSN element) and calls connect. The PMK copy in the board's configuration is
    zeroed once the supplicant has taken it; the supplicant struct is zeroed when the module is down.
