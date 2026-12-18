@@ -51,7 +51,7 @@ SECTIONS {
         __heap_end = .;
     } > RAM
     .tables (NOLOAD) : ALIGN(4096) { *(.tables) } > TABLES
-    /* The application image area, as the A733 OS link script places it (apps/os/sealed-link.patch): the application's
+    /* The application image area, as the A733 OS link script places it (apps/os/link.patch): the application's
      * objects, which checks/qemu-os-boot.py links as libsunstone-app.a, in their own 2 MiB blocks from 0x80000000. */
     .app_text : { __app_image_start = .; *libsunstone-app.a:*(.text .text.*) } > APP
     .app_rodata : ALIGN(0x200000) { __app_rodata_start = .; *libsunstone-app.a:*(.rodata .rodata.*) } > APP

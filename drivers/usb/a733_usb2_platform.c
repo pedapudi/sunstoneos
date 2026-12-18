@@ -18,7 +18,7 @@ enum { CLOCK,RAIL,RAIL_WAIT,IDENTITY,PCK,SUPPLY,ATTACH,SERDES,BASELINE,CLOCKS,PH
 enum { REAP=1,PHY3,RESTORE_DWC,PHY2,ROUTE,CLOCK_OFF,RESET_OFF,VERIFY,STOPPED }; /* stop_phase */
 /* The common SERDES clock, serdes-phy-cfg at CCU+0x13c0, as the vendor combo PHY sets it for USB: 100 MHz
  * (sunxi-cadence-combophy.c combo0_usb_phy_init, clk_set_rate 100000000), from pll-peri0-600m (mux 1 of
- * ccu-sun60iw2.c serdes_phy_cfg_parents) divided by M=6. DisplayPort's 0x80000000 (sys24M, apps/displayport/native.c)
+ * ccu-sun60iw2.c serdes_phy_cfg_parents) divided by M=6. DisplayPort's 0x80000000 (sys24M)
  * is the vendor DP path, which enables the clock without setting a rate; the two disagree and USB takes the vendor
  * USB value. */
 #define SERDES_CFG UINT32_C(0x81000005)

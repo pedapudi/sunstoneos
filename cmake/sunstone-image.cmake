@@ -103,7 +103,7 @@ function(add_sunstone_image target)
   endif()
   get_target_property(devices sunstone-a733-os-core SUNSTONE_DEVICE_OBJECTS)
   # The application's objects form libsunstone-app.a, which the OS link script places in the application image area
-  # (apps/os/sealed-link.patch, docs/designs/application-memory-layout.md). OS service libraries link in the core.
+  # (apps/os/link.patch, docs/designs/application-memory-layout.md). OS service libraries link in the core.
   set(app_archive)
   if(IMAGE_APPLICATION)
     set(area_objects $<TARGET_OBJECTS:${IMAGE_APPLICATION}>)

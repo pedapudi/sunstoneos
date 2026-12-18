@@ -22,7 +22,7 @@
 #ifndef A733_SMP_SERVICE_MASK
 #define A733_SMP_SERVICE_MASK (1u << A733_SMP_SERVICE_CORE)
 #endif
-/* The network owner's core, with its interrupt INTID 194 (apps/os/image-tables.c, apps/os/main.patch): the service
+/* The network owner's core, with its interrupt INTID 194 (apps/os/image-tables.c, apps/os/main.c): the service
  * core unless the build dedicates a core to it. The owner starts only on the core its interrupt is routed to
  * (a733_radio_events_begin). */
 #ifndef A733_SMP_NETWORK_CORE

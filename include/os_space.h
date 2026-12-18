@@ -54,7 +54,7 @@ unsigned char os_space_application_creates(void);
              (created)->pxTaskTag = (__typeof__((created)->pxTaskTag))&os_space_application_tag; } while (0)
 #define os_space_inherit(creator, created) os_space_assign((creator), (created), 0)
 /* An application task may run on a service core only below every service task there: the stop chain (the USB0 owner and
- * the supervisor at 4, the PMIC owner at 3, apps/os/main.patch), the thermal owner (4) and the SD owner and the USB0
+ * the supervisor at 4, the PMIC owner at 3, apps/os/main.c), the thermal owner (4) and the SD owner and the USB0
  * console (2) are then never starved by application work. The kernel lowers the base priority of a tagged task whose
  * affinity includes a service core to OS_SPACE_SERVICE_CORE_PRIORITY at creation and at every priority or affinity
  * change. The whole mask counts, not the core the task runs on now: the scheduler may move a task to any core of its
