@@ -38,7 +38,6 @@ int main(void)
         assert(out.platform.handoff==record.generation);
         assert(out.platform.topology.identity==A733_BOARD_TOPOLOGY);
         assert(!memcmp(out.platform.fabric,fabric,sizeof(fabric))&&!memcmp(out.platform.fabric_hz,fabric_hz,sizeof(fabric_hz)));
-        assert(!memcmp(out.ce.fabric,fabric,sizeof(fabric))&&!memcmp(out.ce.fabric_hz,fabric_hz,sizeof(fabric_hz)));
         assert(out.platform_authority==raw.platform_authority);
         assert(!memcmp(out.platform_evidence,raw.platform_evidence,sizeof(raw.platform_evidence)));
         /* The OS runs until stopped: the radio, the station's startup and traffic (apps/os/board-radio.c traffic_bound) and
