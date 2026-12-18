@@ -419,10 +419,49 @@ static const char *pair(struct ss_ssh_run *run, const struct peer *peer, uint64_
     return result;
 }
 
+static char *put(char *out, const char *s)
+{
+    const size_t n = strlen(s);
+    memcpy(out, s, n);
+    return out + n;
+}
+
+/* The controller's state, what it last failed at, and what the shell holds: bonded devices and the last scan's. */
+static int controller(struct ss_ssh_run *run, uint64_t until)
+{
+    static const char *const states[] = {"starting", "ready", "failed: the module or its firmware files are absent, or the first start failed"};
+    struct ss_bluetooth_status status;
+    if (!ss_bluetooth_status(&status)) {
+        (void)output(run, "Bluetooth is not in this image.\n", until);
+        return 1;
+    }
+    unsigned bonds = 0;
+    for (size_t i = 0; i < ss_ble.bonds; ++i)
+        bonds += ss_ble.bond_storage[i].level != 0;
+    char line[256], *p = put(line, "bt0  ");
+    p = put(p, status.state < 3 ? states[status.state] : "unknown");
+    if (status.fault) {
+        p = put(p, "\n  last fault  step ");
+        p = decimal(p, status.fault);
+        p = put(p, ", code ");
+        p = decimal(p, status.fault_detail);
+    }
+    p = put(p, "\n  restarts    ");
+    p = decimal(p, status.restarts);
+    p = put(p, "\n  bonded      ");
+    p = decimal(p, bonds);
+    p = put(p, " (bt list)\n  last scan   ");
+    p = decimal(p, (unsigned)peers_seen);
+    p = put(p, " devices (bt scan)\n");
+    *p = 0;
+    return output(run, line, until) ? 0 : 1;
+}
+
 int shell_bluetooth(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until)
 {
-    static const char usage[] = "Usage: bt scan|list; bt pair NUMBER|UUID; bt forget NUMBER\n";
     restore_needed();
+    if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status")))
+        return controller(run, until);
     if (!initialized) {
         (void)output(run, "Bluetooth settings are unavailable.\n", until);
         return 1;
@@ -469,7 +508,6 @@ int shell_bluetooth(struct ss_ssh_run *run, int argc, const char *const *argv, u
                 return output(run, result, until) ? 0 : 1;
         }
     } else {
-        (void)output(run, usage, until);
         return 2;
     }
     if (stopped(run))

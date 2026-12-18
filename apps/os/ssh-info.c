@@ -5,6 +5,7 @@
 #include "sunstone_log.h"
 #include "cpu-return.h"
 #include "console.h"
+#include "wifi-status.h"
 #include <string.h>
 
 struct info_run {
@@ -21,7 +22,7 @@ struct info_run {
     const char *pending;
     size_t bytes, sent;
     int status;
-    bool error, waiting, rates, baseline, forever;
+    bool error, waiting, rates, baseline, forever, usage;
     uint64_t interval_us, deadline_us, remaining;
 };
 
@@ -98,7 +99,7 @@ static void start(struct info_run *r, struct ssh_cmd *cmd)
 {
     const char *name = ssh_cmd_arg(cmd, 0), *path = NULL;
     bool log = !strcmp(name, "log"), dmesg = !strcmp(name, "dmesg"), follow = false;
-    bool timed = !strcmp(name, "top") || !strcmp(name, "load") || !strcmp(name, "accel");
+    bool timed = !strcmp(name, "top") || !strcmp(name, "accel");
     bool have_interval = false, have_count = false;
     r->forever = !strcmp(name, "top");
     r->remaining = 1;
@@ -142,9 +143,7 @@ static void start(struct info_run *r, struct ssh_cmd *cmd)
     }
     return;
 usage:
-    message(r, 2, timed ? "usage: COMMAND [-i SECONDS] [-n SAMPLES] [OBJECT]\n" :
-                  log ? "usage: log [-f [-i SECONDS]]\n" :
-                  dmesg ? "usage: dmesg\n" : "usage: COMMAND [OBJECT]\n");
+    r->usage = true;
 }
 
 /* A quiet socket may never deliver another packet. Schedule continuation
@@ -254,6 +253,11 @@ static int step(struct ssh_cmd *cmd)
         ssh_cmd_state(cmd)[0] = (uintptr_t)r;
         start(r, cmd);
     }
+    if (r->usage) {
+        int rc = ssh_cmd_usage(cmd);
+        if (rc != SSH_CMD_MORE) stop(cmd);
+        return rc;
+    }
     if (!r->bytes) {
         int rc = r->log ? next_log(r, cmd) : next_view(r, cmd);
         if (rc == 0) { stop(cmd); return 0; }
@@ -284,7 +288,7 @@ extern int os_ssh_restart_allowed(void) __attribute__((weak));
 extern void os_ssh_restart_reply(unsigned target) __attribute__((weak));
 extern int os_console_setup(struct ssh_cmd *cmd) __attribute__((weak));  /* with the SSH service */
 static const char *const stop_replies[] = {
-    "usage: reboot [usb] | halt\n", "unavailable in this session\n", "a stop is already running\n",
+    NULL, "unavailable in this session\n", "a stop is already running\n",
     "rebooting\n", "rebooting to the USB loader\n", "halting\n",
 };
 static int stop_step(struct ssh_cmd *cmd)
@@ -303,6 +307,7 @@ static int stop_step(struct ssh_cmd *cmd)
         st[0] = reply;
         st[2] = status + 1;
     }
+    if (!stop_replies[st[0]]) return ssh_cmd_usage(cmd);
     const char *line = stop_replies[st[0]];
     const size_t length = strlen(line);
     const int status = (int)st[2] - 1;
@@ -315,7 +320,42 @@ static int stop_step(struct ssh_cmd *cmd)
     return status;
 }
 
-#define CMD(label, description) {.name=label, .help=description, .step=step, .stop=stop}
+/* The Wi-Fi status over the USB0 console and, where an application has no `wifi` of its own, SSH: the text of
+ * apps/os/wifi-status.c from the radio owner's latest record. state[0]: the text, state[1]: bytes written. The
+ * application's settings verbs (scan, list, join, forget) run only over SSH (apps/os/ssh-wifi-settings.c). */
+static void wifi_stop(struct ssh_cmd *cmd)
+{
+    struct text *t = (struct text *)(uintptr_t)ssh_cmd_state(cmd)[0];
+    if (!t) return;
+    free(t->s);
+    free(t);
+    ssh_cmd_state(cmd)[0] = 0;
+}
+
+static int wifi_step(struct ssh_cmd *cmd)
+{
+    uint64_t *st = ssh_cmd_state(cmd);
+    if (ssh_cmd_interrupted(cmd)) { wifi_stop(cmd); return 130; }
+    struct text *t = (struct text *)(uintptr_t)st[0];
+    if (!t) {
+        const int argc = ssh_cmd_argc(cmd);
+        if (argc > 2 || (argc == 2 && strcmp(ssh_cmd_arg(cmd, 1), "status"))) return ssh_cmd_usage(cmd);
+        struct os_wifi_status status;
+        t = calloc(1, sizeof *t);
+        if (!t) return 1;
+        st[0] = (uintptr_t)t;
+        os_wifi_status_read(&status);
+        os_wifi_status_text(t, &status, ssh_cmd_now(cmd));
+        if (t->error) { wifi_stop(cmd); return 1; }
+    }
+    st[1] += ssh_cmd_write(cmd, t->s + st[1], t->len - st[1]);
+    if (st[1] < t->len) return SSH_CMD_MORE;
+    wifi_stop(cmd);
+    return 0;
+}
+
+#define VIEW "[OBJECT]"
+#define CMD(label, description, arguments) {.name=label, .help=description, .step=step, .stop=stop, .usage=arguments}
 static int setup_step(struct ssh_cmd *cmd)
 {
     if (os_console_setup) return os_console_setup(cmd);
@@ -324,26 +364,27 @@ static int setup_step(struct ssh_cmd *cmd)
     return 1;
 }
 const struct ssh_command os_ssh_info_commands[] = {
-    CMD("info", "read any registry object, including app objects"),
-    CMD("ps", "list tasks and their states"),
-    CMD("top", "follow CPU, task and interrupt load [-i seconds] [-n samples]"),
-    CMD("load", "sample CPU, task and interrupt load [-i seconds]"),
-    CMD("free", "show allocator and heap usage"),
-    CMD("lsdev", "list linked devices and accelerators"),
-    CMD("lsusb", "list attached USB devices"),
-    CMD("sensors", "read sensor values and freshness"),
-    CMD("clocks", "read clock rates"),
-    CMD("rails", "read supply settings"),
-    CMD("rt", "show real-time wake, jitter and deadline statistics"),
-    CMD("irqs", "list interrupt counts and handler time by core"),
-    CMD("accel", "sample accelerator utilisation [-i seconds]"),
-    CMD("net", "show interface and connection state"),
-    CMD("wifi", "show station state"),
-    CMD("bt", "show Bluetooth controller state"),
-    CMD("dmesg", "show retained boot and runtime messages"),
-    CMD("log", "read the log; -f follows new messages [-i seconds]"),
-    {.name="setup", .help="over USB only: save a network, a login key or the board name", .step=setup_step},
-    {.name="reboot", .help="stop the board and boot the card again; reboot usb returns to the USB loader", .step=stop_step},
-    {.name="halt", .help="stop the board's work and wait, the LED flashing slowly", .step=stop_step, .ctx=(void *)1},
+    CMD("info", "show a registry object or every object under a path, including app objects", VIEW),
+    CMD("ps", "list tasks and their states", VIEW),
+    CMD("top", "follow CPU, task and interrupt load", "[-i SECONDS] [-n SAMPLES] [OBJECT]"),
+    CMD("free", "show allocator and heap usage", VIEW),
+    CMD("lsdev", "list linked devices and accelerators", VIEW),
+    CMD("lsusb", "list attached USB devices", VIEW),
+    CMD("sensors", "read sensor values and freshness", VIEW),
+    CMD("clocks", "read clock rates", VIEW),
+    CMD("rails", "read supply settings", VIEW),
+    CMD("rt", "show real-time wake, jitter and deadline statistics", VIEW),
+    CMD("irqs", "list interrupt counts and handler time by core", VIEW),
+    CMD("accel", "sample accelerator utilisation", "[-i SECONDS] [-n SAMPLES] [OBJECT]"),
+    CMD("net", "show the network interface and its sockets", VIEW),
+    {.name="wifi", .help="show the Wi-Fi connection: network, signal, channel, address, time online; scan, list, join and forget are over SSH",
+     .step=wifi_step, .stop=wifi_stop, .usage="[status]"},
+    CMD("bt", "show Bluetooth controller state", VIEW),
+    CMD("dmesg", "show retained boot and runtime messages", ""),
+    CMD("log", "read the log; -f follows new messages", "[-f [-i SECONDS]]"),
+    {.name="setup", .help="over USB only: save a network, a login key or the board name", .step=setup_step,
+     .usage="wifi NAME SSID PMK-HEX | key ssh-ed25519 BASE64 | name NAME"},
+    {.name="reboot", .help="stop the board and boot the card again; reboot usb returns to the USB loader", .step=stop_step, .usage="[usb]"},
+    {.name="halt", .help="stop the board's work and wait, the LED flashing slowly", .step=stop_step, .ctx=(void *)1, .usage=""},
 };
 const size_t os_ssh_info_command_count = sizeof os_ssh_info_commands / sizeof *os_ssh_info_commands;

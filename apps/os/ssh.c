@@ -143,7 +143,7 @@ struct ss_ssh_run {
     _Atomic unsigned exited, done, released;
 };
 _Static_assert(sizeof(struct ss_shared)<=128u,"SS_SSH_RUN_BYTES counts a 128-byte shared page");
-struct app_command { const char *name, *help, *private_input_subcommand; };
+struct app_command { const char *name, *help, *private_input_subcommand, *usage; };
 struct pipe_waiter { TaskHandle_t task; }; /* shared across iterations of watch */
 struct acceptor {
     struct acceptor *next;
@@ -594,7 +594,7 @@ static int stats_cmd(struct ssh_cmd *cmd)
     return ssh_cmd_write(cmd,text,n)==n?0:1;
 }
 static const struct ssh_command commands[]={
-    {"stats","where the previous connection's time went",stats_cmd,NULL,NULL, NULL},
+    {"stats","where the previous connection's time went",stats_cmd,NULL,NULL, NULL, ""},
 };
 #define SSH_COMMANDS commands
 #define SSH_COMMAND_COUNT (sizeof commands/sizeof commands[0])
@@ -716,7 +716,7 @@ static int configure_commands(struct ssh_config *config)
     for (size_t i = 0; i < ssh.app_count; ++i)
         ssh.table[used++] = (struct ssh_command){ssh.app[i].name, ssh.app[i].help,
             app_step, (void *)(uintptr_t)i, app_stop,
-            ssh.app[i].private_input_subcommand};
+            ssh.app[i].private_input_subcommand, ssh.app[i].usage};
 #ifdef SUNSTONE_SSH_PROFILE
     memcpy(ssh.table + used, commands, sizeof commands);
     used += SSH_COMMAND_COUNT;
@@ -1035,7 +1035,8 @@ int ss_ssh_serve(const struct ss_ssh *config)
         if(__builtin_add_overflow(bytes,strlen(c->name)+1u,&bytes)||
            __builtin_add_overflow(bytes,(c->help?strlen(c->help):0u)+1u,&bytes)||
            (c->private_input_subcommand&&
-            __builtin_add_overflow(bytes,strlen(c->private_input_subcommand)+1u,&bytes))){
+            __builtin_add_overflow(bytes,strlen(c->private_input_subcommand)+1u,&bytes))||
+           (c->usage&&__builtin_add_overflow(bytes,strlen(c->usage)+1u,&bytes))){
             atomic_store(&ssh.requested,0u);return 0;
         }
     }
@@ -1052,6 +1053,13 @@ int ss_ssh_serve(const struct ss_ssh *config)
                 n=strlen(c->private_input_subcommand)+1u;
                 memcpy(w,c->private_input_subcommand,n);
                 app[i].private_input_subcommand=w;
+                w+=n;
+            }
+            app[i].usage=NULL;
+            if(c->usage){
+                n=strlen(c->usage)+1u;
+                memcpy(w,c->usage,n);
+                app[i].usage=w;
                 w+=n;
             }
         }

@@ -209,6 +209,8 @@ const struct ssh_command *ssh_find_command(const struct ssh_server *s, const cha
 /* The i-th built-in command of this server, or NULL past the last: the general ones, then the file commands when the
  * server serves files. */
 const struct ssh_command *ssh_builtin(const struct ssh_server *s, size_t i);
+/* The step that answers NAME help, NAME -h and NAME --help for a command with a usage line (ssh_commands.c). */
+extern const struct ssh_command ssh_describe;
 
 bool ssh_duration_us(const char *text, uint64_t *out);
 int ssh_shell_start(struct ssh_chan *, const char *, size_t);

@@ -91,9 +91,9 @@ int os_console_setup(struct ssh_cmd *cmd)
         char name[SS_BOARD_NAME_MAX + 1];
         rc = os_ssh_hostname(name, ssh_cmd_arg(cmd, 2));
     } else rc = -EINVAL;
+    if (rc == -EINVAL) return ssh_cmd_usage(cmd);
     text = !rc ? "saved\n" : rc == -ENETDOWN ? "saved; it applies when the network starts\n" :
         rc == -EPERM ? "only over the USB cable\n" : rc == -ENODEV ? "no card\n" :
-        rc == -EINVAL ? "usage: setup wifi NAME SSID PMK-HEX | key ssh-ed25519 BASE64 | name NAME\n" :
         rc == -EROFS ? "the card is read-only\n" : "the card could not be written\n";
     const int failed = rc && rc != -ENETDOWN;
     (void)(failed ? ssh_cmd_write_err(cmd, text, strlen(text)) : ssh_cmd_write(cmd, text, strlen(text)));

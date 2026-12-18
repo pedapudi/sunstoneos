@@ -1,6 +1,7 @@
 /* Exercise the production registry, log batch and shell step against a client
  * window one byte wide. Time advances only when the fixture allows it. */
 #include "ssh-info.h"
+#include "wifi-status.h"
 #include "cpu-return.h"
 #include "console.h"
 #include "sunstone_obs_owner.h"
@@ -70,6 +71,16 @@ size_t ssh_cmd_write(struct ssh_cmd *cmd, const void *s, size_t n)
 }
 size_t ssh_cmd_write_err(struct ssh_cmd *cmd, const void *s, size_t n) { return ssh_cmd_write(cmd, s, n); }
 void *ssh_cmd_ctx(const struct ssh_cmd *cmd) { return cmd->ctx; }
+/* The engine's (network/ssh/ssh_commands.c), for the production table's entry named by argv[0]. */
+static const struct ssh_command *command(const char *name);
+int ssh_cmd_usage(struct ssh_cmd *cmd)
+{
+    const struct ssh_command *def = command(cmd->argv[0]);
+    const char *parts[] = {"usage: ", def->name, *def->usage ? " " : "", def->usage, "\n"};
+    for (size_t i = 0; i < COUNT(parts); ++i)
+        for (const char *p = parts[i]; *p; ++p) ssh_cmd_write(cmd, p, 1);
+    return 2;
+}
 struct ssh_server *ssh_cmd_server(const struct ssh_cmd *cmd) { return cmd->server; }
 /* The stop commands' collaborators: the console's server, the stop routine and SSH. */
 static struct ssh_server *const console_server = (struct ssh_server *)&console_server;
@@ -195,7 +206,7 @@ static void status(void)
     assert(!strcmp(cmd.output,"object not found\n"));
     ss_obs_retire(&sensor);
 
-    const char *empty[] = {"ps","free","lsdev","lsusb","sensors","clocks","rails","rt","irqs","net","wifi","bt","accel"};
+    const char *empty[] = {"ps","free","lsdev","lsusb","sensors","clocks","rails","rt","irqs","net","bt","accel"};
     for (size_t i=0; i<COUNT(empty); ++i) {
         cmd = COMMAND(empty[i]); run(&cmd,0);
         assert(!strcmp(cmd.output,"no objects\n"));
@@ -425,7 +436,7 @@ static void stops(void)
     assert(!strcmp(cmd.output, "a stop is already running\n") && !requested);
     cmd = COMMAND("reboot", "now");
     while (def->step(&cmd) == SSH_CMD_MORE) {}
-    assert(!strcmp(cmd.output, "usage: reboot [usb] | halt\n"));
+    assert(!strcmp(cmd.output, "usage: reboot [usb]\n"));
     /* Over SSH the stop waits for the reply's acknowledgment: the SSH service takes the target. */
     current = OS_STOP_NONE;
     cmd = COMMAND("reboot");
@@ -441,8 +452,66 @@ static void stops(void)
     while (def->step(&cmd) == SSH_CMD_MORE) {}
     assert(!strcmp(cmd.output, "rebooting to the USB loader\n") && requested == OS_STOP_REBOOT_USB);
 }
+/* Every command declares its usage, and refuses an argument it does not take with that usage on the error stream and
+ * status 2 (the engine answers help, -h and --help from the same text: checks/ssh.py). */
+static void usages(void)
+{
+    for (size_t i = 0; i < os_ssh_info_command_count; ++i) {
+        const struct ssh_command *def = os_ssh_info_commands + i;
+        assert(def->name && def->help && *def->help && def->usage);
+        if (!strcmp(def->name, "setup")) continue;  /* its arguments are checked with the storage and radio calls: checks/console-setup.c */
+        struct ssh_cmd cmd = COMMAND(def->name, "bogus", "extra", "words");
+        cmd.server = console_server;
+        run(&cmd, 2);
+        char expected[256];
+        snprintf(expected, sizeof expected, "usage: %s%s%s\n", def->name, *def->usage ? " " : "", def->usage);
+        assert(!strcmp(cmd.output, expected));
+    }
+}
+
+/* The wifi command prints the radio owner's latest record. */
+static void wifi(void)
+{
+    struct os_wifi_status s = {.phase = OS_WIFI_ONLINE, .ssid = "example-net", .ssid_bytes = 11, .has_signal = 1,
+        .signal_dbm = -52, .frequency_mhz = 5180, .width_mhz = 80, .has_rate = 1, .rate_kbit = 866700,
+        .address = 0xc0000214, .gateway = 0xc0000201, .online_since_us = 1000000, .saved_networks = 1};
+    os_wifi_status_publish(&s);
+    struct ssh_cmd cmd = COMMAND("wifi");
+    cmd.now = 3661000000u;
+    run(&cmd, 0);
+    assert(strstr(cmd.output, "wifi0  online\n") && strstr(cmd.output, "example-net\n") && strstr(cmd.output, "-52 dBm"));
+    assert(strstr(cmd.output, "192.0.2.20, gateway 192.0.2.1") && strstr(cmd.output, "1 h 1 min 0 s"));
+    assert(strstr(cmd.output, "channel    36 (5 GHz, 80 MHz wide, 5180 MHz)\n") &&
+           strstr(cmd.output, "866.7 Mbit/s expected") && strstr(cmd.output, "-52 dBm when it joined"));
+    cmd = COMMAND("wifi", "status");
+    run(&cmd, 0);
+    assert(strstr(cmd.output, "example-net"));
+    /* Why the board is not online, and what to run, for each cause. */
+    static const struct { struct os_wifi_status s; const char *text[3]; } offline[] = {
+        {{.phase = OS_WIFI_NOT_STARTED}, {"wifi0  not started\n", "starts at the first network use", NULL}},
+        {{.phase = OS_WIFI_WAITING, .cause = OS_WIFI_NO_SAVED_NETWORK}, {"no saved network\n", "wifi join NAME [SSID]", "setup wifi"}},
+        {{.phase = OS_WIFI_WAITING, .cause = OS_WIFI_OUT_OF_RANGE, .ssid = "example-net", .ssid_bytes = 11, .saved_networks = 1},
+         {"no saved network in range", "example-net\n", "wifi scan"}},
+        {{.phase = OS_WIFI_WAITING, .cause = OS_WIFI_AUTH_FAILED, .auth_failed = 3, .saved_networks = 1},
+         {"authentication failed", "authentication failed 3", "right passphrase"}},
+        {{.phase = OS_WIFI_ONLINE, .reconnects = 2, .address = 0xc0000214, .online_since_us = 5, .disconnect_reason = 3,
+          .received_bytes = 1234, .sent_bytes = 99}, {"2 reconnects", "reason code 3", "1234 bytes received, 99 bytes sent"}},
+    };
+    for (size_t i = 0; i < COUNT(offline); ++i) {
+        os_wifi_status_publish(&offline[i].s);
+        cmd = COMMAND("wifi");
+        run(&cmd, 0);
+        for (size_t j = 0; j < 3; ++j) assert(!offline[i].text[j] || strstr(cmd.output, offline[i].text[j]));
+        assert(!strstr(cmd.output, "gateway") || offline[i].s.gateway);
+    }
+    cmd = COMMAND("wifi", "scan");  /* the settings verbs run over SSH (apps/os/ssh-wifi-settings.c) */
+    run(&cmd, 2);
+}
+
 int main(void)
 {
+    usages();
+    wifi();
     stops();
     status();
     rates();

@@ -18,6 +18,9 @@ struct ss_ssh_command {
     /* For this first argument, discard unread channel input on completion or interrupt.
      * Set for commands that prompt for secrets so queued bytes cannot reach the shell editor. */
     const char *private_input_subcommand;
+    /* The arguments as a usage line shows them after the name, "" for none, or NULL for a command that takes any words.
+     * The shell answers `NAME help`, `NAME -h` and `NAME --help` with this and the help line, without a run. */
+    const char *usage;
 };
 
 struct ss_ssh {

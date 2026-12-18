@@ -445,8 +445,8 @@ static int private_receive(struct ssh_cmd *cmd)
 
 static const struct ssh_command commands[] = {
     { .name = "private", .step = private_receive, .private_input_subcommand = "receive" },
-    { "hold", "discard input until it ends", hold, NULL, hold_stop, NULL },
-    { "trap-int", "handle foreground interrupts", trap_int, NULL, NULL, NULL },
+    { "hold", "discard input until it ends", hold, NULL, hold_stop, NULL, NULL },
+    { "trap-int", "handle foreground interrupts", trap_int, NULL, NULL, NULL, NULL },
 };
 
 static void *limited_alloc(void *ctx, size_t n)
@@ -595,10 +595,17 @@ static int print_local(struct ssh_cmd *cmd)
     }
     return ssh_cmd_local(cmd) ? 0 : 1;
 }
+/* A command that takes [-n COUNT] [NAME] and refuses a name that begins with x. */
+static int pick(struct ssh_cmd *cmd)
+{
+    const char *a = ssh_cmd_arg(cmd, 1);
+    return a && *a == 'x' ? ssh_cmd_usage(cmd) : 0;
+}
 static const struct ssh_command local_commands[] = {
-    { "hold", "discard input until it ends", hold, NULL, hold_stop, NULL },
-    { "trap-int", "handle foreground interrupts", trap_int, NULL, NULL, NULL },
-    { "print-local", "300 bytes, then whether the channel is local", print_local, NULL, NULL, NULL },
+    { "hold", "discard input until it ends", hold, NULL, hold_stop, NULL, NULL },
+    { "trap-int", "handle foreground interrupts", trap_int, NULL, NULL, NULL, NULL },
+    { "print-local", "300 bytes, then whether the channel is local", print_local, NULL, NULL, NULL, NULL },
+    { "pick", "pick a name", pick, NULL, NULL, NULL, "[-n COUNT] [NAME]" },
 };
 /* Runs LINE on CONN to its end, taking output STEP bytes at a time; returns the status, the output in OUT. */
 static int local_run(struct ssh_conn *conn, const char *line, size_t step, char *out, size_t cap)
@@ -628,7 +635,7 @@ static int local_run(struct ssh_conn *conn, const char *line, size_t step, char 
 static int local_channel(void)
 {
     const struct ssh_env env = { .alloc = zalloc, .release = release };
-    struct ssh_config config = { .commands = local_commands, .command_count = 3, .out_bytes = 64 };
+    struct ssh_config config = { .commands = local_commands, .command_count = 4, .out_bytes = 64 };
     struct ssh_server *server = ssh_server_create_local(&env, &config);
     if (!server || ssh_conn_open(server, 0)) { fprintf(stderr, "local server\n"); return 1; }
     struct ssh_conn *conn = ssh_local_open(server);
@@ -644,6 +651,25 @@ static int local_channel(void)
     if (rc != 0 || *out) { fprintf(stderr, "hold: %d [%s]\n", rc, out); return 1; }
     rc = local_run(conn, "no-such-command", 64, out, sizeof out);
     if (rc <= 0 || !*out) { fprintf(stderr, "unknown: %d [%s]\n", rc, out); return 1; }
+    /* One answer to a request for help and to refused arguments, from the command's own usage line. */
+    static const char described[] = "usage: pick [-n COUNT] [NAME]\npick a name\n";
+    static const char *const asked[] = {"pick help", "pick -h", "pick --help", "help pick"};
+    for (size_t i = 0; i < sizeof asked / sizeof *asked; ++i) {
+        rc = local_run(conn, asked[i], 5, out, sizeof out);
+        if (rc != 0 || strcmp(out, described)) { fprintf(stderr, "%s: %d [%s]\n", asked[i], rc, out); return 1; }
+    }
+    rc = local_run(conn, "pick x", 64, out, sizeof out);
+    if (rc != 2 || strcmp(out, "usage: pick [-n COUNT] [NAME]\n")) { fprintf(stderr, "pick x: %d [%s]\n", rc, out); return 1; }
+    rc = local_run(conn, "uptime -h", 64, out, sizeof out);
+    if (rc != 0 || strcmp(out, "usage: uptime\ntime since the board started\n")) { fprintf(stderr, "uptime -h: %d [%s]\n", rc, out); return 1; }
+    rc = local_run(conn, "help echo", 64, out, sizeof out);
+    if (rc != 0 || strcmp(out, "echo: write the arguments\n")) { fprintf(stderr, "help echo: %d [%s]\n", rc, out); return 1; }
+    rc = local_run(conn, "help nosuch", 64, out, sizeof out);
+    if (rc != 2 || strcmp(out, "usage: help [COMMAND]\n")) { fprintf(stderr, "help nosuch: %d [%s]\n", rc, out); return 1; }
+    rc = local_run(conn, "echo help", 64, out, sizeof out);   /* a command that takes any words is not asked for help */
+    if (rc != 0 || strcmp(out, "help\n")) { fprintf(stderr, "echo help: %d [%s]\n", rc, out); return 1; }
+    rc = local_run(conn, "help", 64, out, sizeof out);
+    if (rc != 0 || !strstr(out, "pick       pick a name\n")) { fprintf(stderr, "help: %d [%s]\n", rc, out); return 1; }
     rc = local_run(conn, "echo 'open", 64, out, sizeof out);
     if (rc != 2 || !strstr(out, "syntax")) { fprintf(stderr, "syntax: %d [%s]\n", rc, out); return 1; }
     /* Ending a running line stops it and drops its output; the next line runs. */

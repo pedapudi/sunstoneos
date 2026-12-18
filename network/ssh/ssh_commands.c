@@ -23,16 +23,65 @@ static bool field(struct ssh_cmd *cmd, const char *text, size_t size, uint64_t *
     return true;
 }
 
+/* NAME's usage line and help line, or for a command that takes any words its name and help line. state[1]: the field
+ * being written, state[2]: its bytes written. */
+static int describe(struct ssh_cmd *cmd, const struct ssh_command *def)
+{
+    uint64_t *st = ssh_cmd_state(cmd);
+    const char *help = def->help ? def->help : "";
+    const char *const with_usage[] = { "usage: ", def->name, def->usage && *def->usage ? " " : "", def->usage, "\n", help, "\n" };
+    const char *const without[] = { def->name, ": ", help, "\n", "", "", "" };
+    const char *const *fields = def->usage ? with_usage : without;
+    while (st[1] < 7) {
+        if (!field(cmd, fields[st[1]], strlen(fields[st[1]]), &st[2])) return SSH_CMD_MORE;
+        ++st[1];
+    }
+    return 0;
+}
+
+/* Answers NAME help, NAME -h and NAME --help (ssh_shell.c resolve_command swaps it in for the command's own step). */
+static int describe_self(struct ssh_cmd *cmd)
+{
+    return describe(cmd, ssh_find_command(ssh_cmd_server(cmd), cmd->argv[0]));
+}
+const struct ssh_command ssh_describe = { "", NULL, describe_self, NULL, NULL, NULL, NULL };
+
+int ssh_cmd_usage(struct ssh_cmd *cmd)
+{
+    char line[256];
+    struct ssh_text t;
+    ssh_text_init(&t, line, sizeof line);
+    ssh_text_str(&t, "usage: ");
+    ssh_text_str(&t, cmd->def->name);
+    if (cmd->def->usage && *cmd->def->usage) {
+        ssh_text_str(&t, " ");
+        ssh_text_str(&t, cmd->def->usage);
+    }
+    ssh_text_str(&t, "\n");
+    if (ssh_cmd_room(cmd) < t.n) return SSH_CMD_MORE;
+    return ssh_cmd_write_err(cmd, line, t.n) == t.n ? 2 : SSH_CMD_MORE;
+}
+
+/* help lists the commands; help NAME describes one. state[0]: the command being listed. */
 static int help(struct ssh_cmd *cmd)
 {
     const struct ssh_server *s = ssh_cmd_server(cmd);
     uint64_t *st = ssh_cmd_state(cmd);
     const char pad[] = "           ";
+    if (cmd->argc > 1) {
+        const struct ssh_command *def = cmd->argc == 2 ? ssh_find_command(s, cmd->argv[1]) : NULL;
+        if (!def) {
+            const char text[] = "usage: help [COMMAND]\n";
+            return ssh_cmd_write_err(cmd, text, sizeof text - 1) ? 2 : SSH_CMD_MORE;
+        }
+        return describe(cmd, def);
+    }
     for (;;) {
         const struct ssh_command *def = st[0] < s->config.command_count ? &s->config.commands[st[0]]
                                          : ssh_builtin(s, st[0] - s->config.command_count);
         if (!def) return 0;
-        if (st[0] >= s->config.command_count && ssh_find_command(s, def->name) != def) { ++st[0]; continue; }
+        /* A name in the table twice, or a built-in one the table replaces, is listed once. */
+        if (ssh_find_command(s, def->name) != def) { ++st[0]; continue; }
         size_t name = strlen(def->name);
         const char *fields[] = { def->name, pad, def->help ? def->help : "", "\n" };
         size_t sizes[] = { name, name < 10 ? 11 - name : 1, strlen(fields[2]), 1 };
@@ -119,10 +168,7 @@ static int sleep_cmd(struct ssh_cmd *cmd)
     uint64_t *st = ssh_cmd_state(cmd), now = ssh_cmd_now(cmd);
     if (!st[0]) {
         uint64_t delay;
-        if (cmd->argc != 2 || !ssh_duration_us(cmd->argv[1], &delay)) {
-            const char msg[] = "usage: sleep SECONDS\n";
-            return field(cmd, msg, sizeof msg - 1, &st[2]) ? 2 : SSH_CMD_MORE;
-        }
+        if (cmd->argc != 2 || !ssh_duration_us(cmd->argv[1], &delay)) return ssh_cmd_usage(cmd);
         st[0] = 1;
         st[1] = delay > UINT64_MAX - now ? UINT64_MAX : now + delay;
     }
@@ -133,11 +179,7 @@ static int sleep_cmd(struct ssh_cmd *cmd)
 }
 
 /* The parser schedules the command that follows watch's interval. */
-static int watch_usage(struct ssh_cmd *cmd)
-{
-    const char msg[] = "usage: watch INTERVAL COMMAND\n";
-    return field(cmd, msg, sizeof msg - 1, &cmd->state[0]) ? 2 : SSH_CMD_MORE;
-}
+static int watch_usage(struct ssh_cmd *cmd) { return ssh_cmd_usage(cmd); }
 
 static int exit_cmd(struct ssh_cmd *cmd)
 {
@@ -147,13 +189,13 @@ static int exit_cmd(struct ssh_cmd *cmd)
 }
 
 static const struct ssh_command general[] = {
-    { "help", "list the commands", help, NULL, NULL, NULL },
-    { "echo", "write the arguments", echo, NULL, NULL, NULL },
-    { "cat", "copy input, or FILE..., to output", cat, NULL, cat_stop, NULL },
-    { "uptime", "time since the board started", uptime, NULL, NULL, NULL },
-    { "watch", "repeat COMMAND every INTERVAL seconds", watch_usage, NULL, NULL, NULL },
-    { "sleep", "wait SECONDS", sleep_cmd, NULL, NULL, NULL },
-    { "exit", "end the session", exit_cmd, NULL, NULL, NULL },
+    { "help", "list the commands, or describe one", help, NULL, NULL, NULL, "[COMMAND]" },
+    { "echo", "write the arguments", echo, NULL, NULL, NULL, NULL },
+    { "cat", "copy input, or FILE..., to output", cat, NULL, cat_stop, NULL, "[FILE...]" },
+    { "uptime", "time since the board started", uptime, NULL, NULL, NULL, "" },
+    { "watch", "repeat COMMAND every INTERVAL seconds", watch_usage, NULL, NULL, NULL, "INTERVAL COMMAND [ARGUMENT...]" },
+    { "sleep", "wait SECONDS", sleep_cmd, NULL, NULL, NULL, "SECONDS" },
+    { "exit", "end the session", exit_cmd, NULL, NULL, NULL, "[STATUS]" },
 };
 const struct ssh_command *ssh_builtin(const struct ssh_server *s, size_t i)
 {

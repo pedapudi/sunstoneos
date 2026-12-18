@@ -31,6 +31,11 @@ struct ssh_command {
      * ended): step is not called again, and the command's state goes with the channel. */
     void (*stop)(struct ssh_cmd *cmd);
     const char *private_input_subcommand;
+    /* The command's arguments as a usage line shows them after its name ("[-i SECONDS] [OBJECT]"; "" for none), or NULL
+     * for a command that takes any words (echo). With it the shell answers `NAME help`, `NAME -h` and `NAME --help` itself
+     * with the usage and the help line, and `help NAME` the same; a command that rejects its arguments calls
+     * ssh_cmd_usage. So a command's one usage text serves all three. A file or host named help is spelled ./help. */
+    const char *usage;
 };
 
 /* A pipeline edge has one producer and one consumer. A worker retains its borrowed edge
@@ -84,6 +89,9 @@ bool ssh_cmd_interrupted(const struct ssh_cmd *cmd); /* Ctrl-C on a terminal, or
  * watch and disconnect still cancel the run. Raw channels carry literal bytes unchanged. */
 bool ssh_cmd_take_interrupt(struct ssh_cmd *cmd);
 int ssh_cmd_argc(const struct ssh_cmd *cmd);
+/* Writes "usage: NAME ARGUMENTS" to standard error. Returns 2, the status of a command that refuses its arguments, or
+ * SSH_CMD_MORE when the line does not fit yet; a step then returns that value and calls again when it is stepped. */
+int ssh_cmd_usage(struct ssh_cmd *cmd);
 const char *ssh_cmd_arg(const struct ssh_cmd *cmd, int i);
 void *ssh_cmd_ctx(const struct ssh_cmd *cmd);
 uint64_t ssh_cmd_now(const struct ssh_cmd *cmd);

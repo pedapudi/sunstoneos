@@ -66,8 +66,8 @@ static int stream(struct ssh_cmd *cmd)
     return SSH_CMD_MORE;
 }
 const struct ssh_command os_ssh_info_commands[] = {
-    { "big", "more output than the ring", big, NULL, NULL, NULL },
-    { "stream", "a line a second", stream, NULL, NULL, NULL },
+    { "big", "more output than the ring", big, NULL, NULL, NULL, NULL },
+    { "stream", "a line a second", stream, NULL, NULL, NULL, NULL },
 };
 const size_t os_ssh_info_command_count = sizeof os_ssh_info_commands / sizeof *os_ssh_info_commands;
 

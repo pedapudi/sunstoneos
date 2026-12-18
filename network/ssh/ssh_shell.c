@@ -172,6 +172,13 @@ static void resolve_command(struct ssh_cmd *cmd)
      * before any stage starts or takes its input. */
     int name = cmd->argc >= 3 && !strcmp(cmd->argv[0], "watch") ? 2 : 0;
     cmd->def = ssh_find_command(cmd->chan->conn->server, cmd->argv[name]);
+    /* One answer to a request for help, whatever the command: its usage and help line. */
+    if (cmd->def && cmd->def->usage && cmd->argc == name + 2 &&
+        (!strcmp(cmd->argv[name + 1], "help") || !strcmp(cmd->argv[name + 1], "-h") ||
+         !strcmp(cmd->argv[name + 1], "--help"))) {
+        cmd->def = &ssh_describe;
+        return;
+    }
     const char *subcommand = cmd->def ? cmd->def->private_input_subcommand : NULL;
     if (subcommand && cmd->argc > name + 1 && !strcmp(cmd->argv[name + 1], subcommand)) {
         cmd->private_input = true;
@@ -308,7 +315,7 @@ static int missing_command(struct ssh_cmd *cmd)
     }
     return 127;
 }
-static const struct ssh_command missing = { "", NULL, missing_command, NULL, NULL, NULL };
+static const struct ssh_command missing = { "", NULL, missing_command, NULL, NULL, NULL, NULL };
 
 static int admit(struct ssh_chan *ch, struct pipeline *j)
 {

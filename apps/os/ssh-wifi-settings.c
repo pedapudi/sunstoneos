@@ -1,8 +1,11 @@
 #include "ssh-settings.h"
 #include "wifi-card.h"
+#include "wifi-status.h"
+#include "obs-text.h"
 #include "storage.h"
 #include "sunstone_app.h"
 #include "sunstone_net.h"
+#include "sunstone_deadline.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -153,8 +156,20 @@ static int join(struct ss_ssh_run *run, const char *name, const char *ssid, cons
     return rc;
 }
 
+static int status(struct ss_ssh_run *run, uint64_t until)
+{
+    struct os_wifi_status state;
+    struct text text = {0};
+    os_wifi_status_read(&state);
+    os_wifi_status_text(&text, &state, sunstone_deadline_now_us());
+    int ok = !text.error && text.s && shell_write(run, text.s, until);
+    free(text.s);
+    return ok ? 0 : 1;
+}
+
 int shell_wifi(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until)
 {
+    if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) return status(run, until);
     if (argc == 2 && !strcmp(argv[1], "scan")) return survey(run, until);
     int rc;
     if (argc == 2 && !strcmp(argv[1], "list")) rc = list(run, until);
@@ -175,6 +190,5 @@ int shell_wifi(struct ss_ssh_run *run, int argc, const char *const *argv, uint64
     return rc ? 1 : 0;
 
 usage:
-    shell_write(run, "usage: wifi scan|list|join NAME [SSID]|forget NAME\n", until);
     return 2;
 }

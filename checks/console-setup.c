@@ -25,6 +25,7 @@ const char *ssh_cmd_arg(const struct ssh_cmd *c, int i) { return i < c->argc ? c
 struct ssh_server *ssh_cmd_server(const struct ssh_cmd *c) { (void)c; return NULL; }
 size_t ssh_cmd_write(struct ssh_cmd *c, const void *d, size_t n) { assert(n < sizeof c->out); memcpy(c->out, d, n); c->out[n] = 0; return n; }
 size_t ssh_cmd_write_err(struct ssh_cmd *c, const void *d, size_t n) { return ssh_cmd_write(c, d, n); }
+int ssh_cmd_usage(struct ssh_cmd *c) { return ssh_cmd_write(c, "usage: setup\n", 13) ? 2 : -1; }
 int os_console_server(const struct ssh_server *s) { (void)s; return usb; }
 void *sunstone_net_memory(size_t n) { return malloc(n); }
 void sunstone_net_memory_release(void *p) { free(p); }

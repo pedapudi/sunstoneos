@@ -405,8 +405,8 @@ static int make_dir(struct ssh_cmd *cmd) { return file_run(cmd, MKDIR, false); }
 static int remove_dir(struct ssh_cmd *cmd) { return file_run(cmd, RMDIR, false); }
 static int rename_file(struct ssh_cmd *cmd) { return file_run(cmd, RENAME, false); }
 
-const struct ssh_command ssh_file_source = { "<", NULL, source, NULL, ssh_file_stop, NULL };
-const struct ssh_command ssh_file_sink = { ">", NULL, sink, NULL, ssh_file_stop, NULL };
+const struct ssh_command ssh_file_source = { "<", NULL, source, NULL, ssh_file_stop, NULL, NULL };
+const struct ssh_command ssh_file_sink = { ">", NULL, sink, NULL, ssh_file_stop, NULL, NULL };
 
 int ssh_file_prepare(struct ssh_cmd *cmd)
 {
@@ -417,13 +417,13 @@ int ssh_file_prepare(struct ssh_cmd *cmd)
 const struct ssh_command *ssh_file_builtin(const struct ssh_server *server, size_t index)
 {
     static const struct ssh_command commands[] = {
-        { "pwd", "print the working directory", pwd, NULL, ssh_file_stop, NULL },
-        { "cd", "change the working directory: cd [DIR]", cd, NULL, ssh_file_stop, NULL },
-        { "ls", "list a directory, or show a file: ls [PATH]", ls, NULL, ssh_file_stop, NULL },
-        { "rm", "remove files: rm PATH...", remove_file, NULL, ssh_file_stop, NULL },
-        { "mv", "rename within a directory, replacing TO: mv FROM TO", rename_file, NULL, ssh_file_stop, NULL },
-        { "mkdir", "make directories: mkdir PATH...", make_dir, NULL, ssh_file_stop, NULL },
-        { "rmdir", "remove empty directories: rmdir PATH...", remove_dir, NULL, ssh_file_stop, NULL },
+        { "pwd", "print the working directory", pwd, NULL, ssh_file_stop, NULL, "" },
+        { "cd", "change the working directory", cd, NULL, ssh_file_stop, NULL, "[DIR]" },
+        { "ls", "list a directory, or show a file", ls, NULL, ssh_file_stop, NULL, "[PATH]" },
+        { "rm", "remove files", remove_file, NULL, ssh_file_stop, NULL, "PATH..." },
+        { "mv", "rename within a directory, replacing TO", rename_file, NULL, ssh_file_stop, NULL, "FROM TO" },
+        { "mkdir", "make directories", make_dir, NULL, ssh_file_stop, NULL, "PATH..." },
+        { "rmdir", "remove empty directories", remove_dir, NULL, ssh_file_stop, NULL, "PATH..." },
     };
     if (index && !server->config.files) return NULL;
     return index < sizeof commands / sizeof commands[0] ? &commands[index] : NULL;

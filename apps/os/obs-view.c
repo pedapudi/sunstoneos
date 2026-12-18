@@ -17,7 +17,6 @@ static const struct selection selections[] = {
     {"info", NULL, false},
     {"ps", CLASSES("task"), false},
     {"top", CLASSES("cpu", "task", "irq"), true},
-    {"load", CLASSES("cpu", "task", "irq"), true},
     {"free", CLASSES("mem"), false},
     {"lsdev", CLASSES("device", "accel"), false},
     {"lsusb", CLASSES("usb"), false},
@@ -28,7 +27,6 @@ static const struct selection selections[] = {
     {"irqs", CLASSES("irq"), false},
     {"accel", CLASSES("accel"), true},
     {"net", CLASSES("net", "socket"), false},
-    {"wifi", CLASSES("net"), false},
     {"bt", CLASSES("bt"), false},
 };
 #undef CLASSES
@@ -315,11 +313,6 @@ static void count_row(struct os_obs_view *v, const char *path, const struct ss_o
     }
 }
 
-static bool accepts(const struct selection *s, const char *path)
-{
-    return strcmp(s->command, "wifi") || !strcmp(path, "net/wifi0");
-}
-
 static bool matches(const char *path, const char *filter)
 {
     if (!filter) return true;
@@ -373,7 +366,7 @@ static int cursor_row(struct os_obs_view *v, const char *group, const char **lin
     if (rc == -ENOSPC) return 1; /* First candidate retired while its path buffer grew. */
     if (rc != 1) return rc;
     const char *path = v->entry.path.data;
-    if (!accepts(v->sel, path) || !matches(path, v->filter)) return 1;
+    if (!matches(path, v->filter)) return 1;
     struct ss_obs_reader reader = {0};
     rc = ss_obs_open(v->entry.id, &reader);
     if (rc) return rc == -ENOENT ? 1 : rc;
@@ -430,7 +423,7 @@ bool os_ssh_info_complete(void *ctx, const char *command, const char *prefix,
         struct ss_obs_cursor cur = {0};
         const char *class_name = sel->classes ? sel->classes[group] : NULL;
         while (next_entry(&cur, class_name, &e) == 1)
-            if (accepts(sel, e.path.data) && !strncmp(e.path.data, prefix, n)) emit(emit_ctx, e.path.data);
+            if (!strncmp(e.path.data, prefix, n)) emit(emit_ctx, e.path.data);
     } while (sel->classes && sel->classes[++group]);
     free(e.path.data);
     return true;

@@ -89,7 +89,7 @@ static int query(struct ssh_cmd *cmd)
         int argc = ssh_cmd_argc(cmd);
         if (argc < 2 || argc > 3 || !len || len >= SUNSTONE_NET_NAME_BYTES ||
             (argc == 3 && !timeout_ms(ssh_cmd_arg(cmd, 2), &wait)) || !wait || wait > UINT64_MAX - now)
-            return failure(cmd, ping ? "usage: ping HOST|gateway [TIMEOUT_MS]\n" : "usage: nslookup HOST [TIMEOUT_MS]\n", 2);
+            return ssh_cmd_usage(cmd);
         r = sunstone_net_memory(sizeof *r + len + 1);
         if (!r) return failure(cmd, "out of memory\n", 1);
         *r = (struct request){.query={.name=r->name, .deadline=now+wait,
@@ -132,8 +132,10 @@ static int query(struct ssh_cmd *cmd)
 }
 
 const struct ssh_command os_ssh_control_commands[] = {
-    {"ping", "send one IPv4 echo to HOST or gateway [TIMEOUT_MS]", query, (void *)SUNSTONE_NET_CALL_PING, stop_query, NULL},
-    {"nslookup", "resolve HOST [TIMEOUT_MS]", query, (void *)SUNSTONE_NET_CALL_LOOKUP, stop_query, NULL},
+    {"ping", "send one IPv4 echo to HOST, or to the gateway, and print the round trip", query, (void *)SUNSTONE_NET_CALL_PING, stop_query, NULL,
+     "HOST|gateway [TIMEOUT_MS]"},
+    {"nslookup", "resolve HOST to an IPv4 address", query, (void *)SUNSTONE_NET_CALL_LOOKUP, stop_query, NULL,
+     "HOST [TIMEOUT_MS]"},
     /* reboot, reboot usb and halt are the shell's in every transport (apps/os/ssh-info.c). */
 };
 const size_t os_ssh_control_command_count = sizeof os_ssh_control_commands / sizeof os_ssh_control_commands[0];

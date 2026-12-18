@@ -8,10 +8,7 @@ int ss_ssh_board_setting(struct ss_ssh_run *run, int argc, const char *const *ar
     if (argc < 1) return 2;
     if (!strcmp(argv[0], "wifi")) return shell_wifi(run, argc, argv, until);
     if (!strcmp(argv[0], "bt")) return shell_bluetooth(run, argc, argv, until);
-    if (strcmp(argv[0], "hostname") || argc > 2) {
-        shell_write(run, "usage: hostname [NAME]\n", until);
-        return 2;
-    }
+    if (strcmp(argv[0], "hostname") || argc > 2) return 2;
     char name[SS_BOARD_NAME_MAX + 1];
     if (os_ssh_hostname(name, argc == 2 ? argv[1] : NULL)) {
         shell_write(run, "Hostname operation failed.\n", until);

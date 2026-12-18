@@ -58,11 +58,13 @@ enum shell_command { RELAY,
     BLUETOOTH,
 };
 static const struct ss_ssh_command commands[] = {
-    [RELAY] = {.name="relay", .help="copy input to output in the application; exit with STATUS"},
-    [WIFI] = {.name="wifi", .help="scan, join, forget or list Wi-Fi networks",
-              .private_input_subcommand="join"},
-    [HOSTNAME] = {.name="hostname", .help="show or change the board name"},
-    [BLUETOOTH] = {.name="bt", .help="scan, pair, forget or list Bluetooth devices"},
+    [RELAY] = {.name="relay", .help="copy input to output in the application; exit with STATUS", .usage="[STATUS]"},
+    [WIFI] = {.name="wifi", .help="show the Wi-Fi connection, or scan, list, join and forget networks",
+              .private_input_subcommand="join",
+              .usage="[status | scan | list | join NAME [SSID] | forget NAME]"},
+    [HOSTNAME] = {.name="hostname", .help="show or change the board name", .usage="[NAME]"},
+    [BLUETOOTH] = {.name="bt", .help="show the Bluetooth controller, or scan, pair, forget and list devices",
+                   .usage="[status | scan | list | pair NUMBER|UUID | forget NUMBER]"},
 };
 static struct ssh_shell_result result;
 static StackType_t relay_stack[RELAY_STACK_WORDS];
@@ -133,6 +135,20 @@ static int relay(struct ss_ssh_run *run, int status)
     }
 }
 
+/* A settings command that refused its arguments (status 2) gets the usage line its table entry declares. */
+static void refuse(struct ss_ssh_run *run, const struct ss_ssh_command *c)
+{
+    char line[160];
+    const size_t name = strlen(c->name), usage = strlen(c->usage);
+    if (name + usage + 9 > sizeof line) return;
+    char *p = memcpy(line, "usage: ", 7) + 7;
+    p = (char *)memcpy(p, c->name, name) + name;
+    *p++ = ' ';
+    p = (char *)memcpy(p, c->usage, usage) + usage;
+    *p++ = '\n';
+    (void)ss_ssh_write(run, line, (size_t)(p - line));
+}
+
 static void relay_task(void *unused)
 {
     (void)unused;
@@ -155,6 +171,7 @@ static void relay_task(void *unused)
             break;
         case WIFI: case HOSTNAME: case BLUETOOTH:
             status = ss_ssh_board_setting(run, argc, argv, UINT64_MAX);
+            if (status == 2) refuse(run, &commands[command]);
             break;
         }
         ss_ssh_exit(run, status);

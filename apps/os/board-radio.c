@@ -6,6 +6,7 @@
 #include "sunstone_wifi.h"
 #ifdef SUNSTONE_A733_OS
 #include "../os/wifi-card.h"
+#include "../os/wifi-status.h"
 #endif
 #include "sunstone_net_memory.h"
 #include <string.h>
@@ -52,6 +53,9 @@ static struct os_wifi_scan *live_survey;
 static int wifi_update(struct board_radio *, const struct os_wifi_update *);
 #endif
 static void owner_calls(struct board_radio *,int);
+#ifdef SUNSTONE_A733_OS
+static void publish_status(const struct board_radio *);
+#endif
 /* The OS services' calls: posted onto call_head from any task and taken by the radio owner (owner_calls). The queue
  * outlives the radio object, which the first call itself causes to be built: a call posted before that waits in it.
  * closed_calls marks a queue that takes no more. */
@@ -1017,6 +1021,9 @@ static int scan_idle(const struct board_radio *r)
 #endif
 static void owner_calls(struct board_radio *r,int live)
 {
+#ifdef SUNSTONE_A733_OS
+    publish_status(r);
+#endif
     /* Terminal state closes producer admission in the same exchange that takes
      * the last list. A producer racing teardown either joins it or is refused. */
 #ifdef SUNSTONE_A733_OS
@@ -1332,6 +1339,59 @@ static int station_configured(void)
     return 1;
 #endif
 }
+#ifdef SUNSTONE_A733_OS
+/* The shell's wifi command reads this record (apps/os/wifi-status.h); the owner refreshes it on every pass. */
+static void publish_status(const struct board_radio *r)
+{
+    static uint64_t online_since;
+    const struct aic8800_wifi *w=&r->station.wifi;
+    const struct net *net=r->station.netdev.initialized&&!r->station.netdev.failed?r->station.netdev.net:NULL;
+    const uint32_t address=net?net_address(net):0;
+    const uint64_t now=sunstone_deadline_now_us();
+    struct os_wifi_status s={.saved_networks=(uint8_t)(os_wifi_card_profiles()>255?255:os_wifi_card_profiles()),
+        .reconnects=r->recover_count,.refused=r->conn_failures,.auth_failed=r->auth_failures,
+        .disconnect_reason=w->disconnect_reason};
+    const int configured=station_configured();
+    switch(r->stage){
+    case STARTING:s.phase=OS_WIFI_STARTING;break;
+    case CONNECTING:s.phase=r->recover==RECOVER_BACKOFF?OS_WIFI_WAITING:OS_WIFI_JOINING;break;
+    case SECURING:s.phase=OS_WIFI_JOINING;break;
+    case ONLINE:s.phase=address?OS_WIFI_ONLINE:OS_WIFI_ADDRESSING;break;
+    case SCANNING:case SCANNED:s.phase=OS_WIFI_SEARCHING;break;
+    default:s.phase=OS_WIFI_STOPPED;
+    }
+    if(r->recover==RECOVER_SCAN)s.phase=OS_WIFI_SEARCHING;
+    if(!configured)s.phase=OS_WIFI_WAITING;
+    if(s.phase!=OS_WIFI_ONLINE){
+        /* The last attempt's outcome: retry_kind names it while the station waits to try again. */
+        const int failed=r->recover_attempts||r->conn_failures||r->auth_failures||r->recover==RECOVER_BACKOFF;
+        s.cause=!configured?OS_WIFI_NO_SAVED_NETWORK:!failed?OS_WIFI_NO_CAUSE:
+            r->retry_kind==RETRY_NETWORK?OS_WIFI_OUT_OF_RANGE:r->retry_kind==RETRY_CONNECT?OS_WIFI_REFUSED:
+            r->retry_kind==RETRY_AUTH?OS_WIFI_AUTH_FAILED:OS_WIFI_LINK_LOST;
+    }
+    const uint8_t *ssid;size_t ssid_bytes;
+    if(ss_wifi_credential&&!ss_wifi_credential(&ssid,&ssid_bytes,&(const uint8_t *){0},&(const uint8_t *){0},&(size_t){0})&&
+       ssid_bytes<=sizeof s.ssid){
+        memcpy(s.ssid,ssid,ssid_bytes);s.ssid_bytes=(uint8_t)ssid_bytes;
+    }
+    if(r->cand_found&&configured){
+        s.has_signal=s.has_rate=1;s.signal_dbm=r->cand_rssi;
+        s.frequency_mhz=r->cand_frequency;s.width_mhz=(uint8_t)(20u<<(r->cand_width<2?r->cand_width:2));
+        s.rate_kbit=r->cand_kbit;
+        if(w->answers){s.signal_dbm=w->answer[(w->answers-1u)%AIC8800_WIFI_ANSWERS].rssi;s.signal_live=1;}
+    }
+    if(net){
+        struct net_stats stats;
+        net_stats(net,&stats);
+        s.received_bytes=stats.rx_bytes;s.sent_bytes=stats.tx_bytes;
+        s.address=address;s.gateway=address?net_gateway(net):0;
+    }
+    if(!address)online_since=0;
+    else if(!online_since)online_since=now;
+    s.online_since_us=online_since;
+    os_wifi_status_publish(&s);
+}
+#endif
 static void recover_begin(struct board_radio *r,uint64_t now)
 {
     r->recover_started_us=now;r->recover_restored_us=0;
