@@ -239,33 +239,6 @@ attributes (the EL3 L3 table at `0x42000000`), when the tables can change after
 admission, or when two translation regimes map the region; then each regime is
 checked once per granule.
 
-### 1.6 Data copied between owners that could hand over the buffer
-
-**Where.**
-
-- NPU: `npu_convolution_send` copies the input into the input buffer,
-  `npu_convolution_output` copies the output out, and the large-graph build
-  clears the whole intermediate pool on every job
-  ([drivers/npu/npu_convolution.c](../drivers/npu/npu_convolution.c)).
-
-**Cost.** Counted: a 3,968-byte GPU compute result needs 31 request-reply round
-trips, each moving a reply of about 520 bytes through two queue copies, so
-about 32 KB of copying and 62 context switches deliver 4 KB. I2S copies every
-received byte twice, once one byte at a time.
-
-**Lighter design.** The producer hands over the buffer itself. A ring of
-device-memory slots moves through explicit states: CPU-owned, device-owned,
-completed, consumer-owned and free. The device writes a slot; the completion
-path invalidates only the written range, once, and publishes (slot, length,
-generation) on a completion queue. The consumer reads in place and returns the
-slot. Replies carry descriptors and no payload. One copy remains where the
-consumer must keep data beyond the ring depth or where an EL0 task has no
-mapping of the buffer; that copy uses `memcpy` rather than a byte loop.
-
-**Heavier form required when** a cyclic DMA engine overwrites a slot before the
-slowest admitted consumer can return it; then the design sizes a snapshot copy
-and states the consumer latency that forces it.
-
 ### 1.7 Global try-locks and linear scans on hot paths
 
 **Where.**
@@ -445,7 +418,7 @@ Baselines are counted for the compute path of the accelerator image.
 
 ### NPU
 
-Baselines are counted for `npu_convolution` in the large-graph build.
+The baselines were counted on the standalone convolution backend (deleted) in its large-graph build; the budgets are the targets for the OS runtime.
 
 | Metric | Baseline | Budget |
 | --- | --- | --- |

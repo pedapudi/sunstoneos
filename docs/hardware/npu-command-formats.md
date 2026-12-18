@@ -311,7 +311,7 @@ The load-state stream of each operation is copied without change, apart from pat
 order. The stream ends with its own cache flush, semaphore and stall, so nothing is inserted between a shader operation and
 the next operation. The first shader operation of a graph carries the prologue; the loader does not add or remove it. The
 neural-network and transpose operations that surround a shader keep their own rules. Class: Inferred from the vendor
-concatenation rule and from the existing assembly of the relative-shift model (`nbg_sh_nt.c`); no board run qualifies it.
+concatenation rule and from the assembly of the relative-shift model (the deleted `nbg_sh_nt.c`); no board run qualifies it.
 
 **Long tensors (S7): the hardware cannot run a dimension of 65,536 or more.** The relative-shift gather of an attention layer reads
 the position-score table, `rows` x (2T - 1) 16-bit elements per head, as one flat tensor, and its constant index table holds

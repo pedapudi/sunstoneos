@@ -52,7 +52,7 @@ The returning profiles run the frozen native entry, which lacks these steps. `na
 
 Reference: TF-A `init_nonsecure_el2_unused` (`context_mgmt.c`); the vendor BL31 does the same; Linux `gic_cpu_sys_reg_init` zeroes ICC_AP0Rn, then ICC_AP1Rn, then enables Group 1. TF-A writes no active-priority register.
 
-Cost: each core executes 13 more instructions once per entry; the mirror adds 18 once per core to the returning profiles from the secondary cache profile onwards and to the CPU0 profiles with `--el1`. The observer and storage-maintenance builds pin the hash of `continue.S` in `cmake/a733-smp-observe.cmake` and `cmake/a733-storage-maintenance.cmake`. The uncached diagnostic's continuation (`platform/a733/cpu_continue.S`) is unchanged because it does not deliver interrupts.
+Cost: each core executes 13 more instructions once per entry; the mirror adds 18 once per core to the returning profiles from the secondary cache profile onwards and to the CPU0 profiles with `--el1`. The observer and storage-maintenance builds pin the hash of `continue.S` in `cmake/a733-smp-observe.cmake` and `cmake/a733-storage-maintenance.cmake`.
 
 ## 4. The return-deadline constants have one definition
 

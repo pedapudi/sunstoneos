@@ -102,15 +102,14 @@ mask with no count.
 
 ## EL2 and EL3 controls
 
-Both continuation paths write `MDCR_EL3 = 0x10000000` (`MDCR_MTPME_BIT`), so
+The continuation writes `MDCR_EL3 = 0x10000000` (`MDCR_MTPME_BIT`), so
 `TPM` (bit 6) is 0 and EL1 PMU accesses do not trap to EL3; `SCR_EL3 = 0x535`
-makes EL1 Non-secure, where counting is permitted. Both
-[platform/a733/cpu_continue.S](../../platform/a733/cpu_continue.S) and
+makes EL1 Non-secure, where counting is permitted. 
 [apps/os/continue.S](../../apps/os/continue.S)
-copy `PMCR_EL0.N` into `MDCR_EL2.HPMN` (keeping `TPM`, `TPMCR` and `HPME`
+copies `PMCR_EL0.N` into `MDCR_EL2.HPMN` (keeping `TPM`, `TPMCR` and `HPME`
 zero), as the vendor monitor does, because `HPMN = 0` leaves EL1 no counter and
-is CONSTRAINED UNPREDICTABLE on Armv8.2 cores. `checks/a733-cpu-continue.py`
-expects `mdcr_el2` = 6 for the modeled `PMCR_EL0`. An access trapped at EL2 or
+is CONSTRAINED UNPREDICTABLE on Armv8.2 cores. `checks/cpu-pmu.py`
+requires that copy. An access trapped at EL2 or
 EL3 ends in the EL1 synchronous-exception panic rather than a refusal.
 
 ## Interrupts, memory and synchronization

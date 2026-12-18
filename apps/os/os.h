@@ -158,7 +158,7 @@ int os_ce_entropy_ready(void);
 int os_ce_entropy_failed(void);
 int os_ce_entropy_bytes(void *,uint8_t *,size_t);
 void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,unsigned *wait_deadline_wakes);
-/* The board's radio, for the OS services that serve its module's clients (apps/os/main.patch). */
+/* The board's radio, for the OS services that serve its module's clients (apps/os/main.c). */
 struct board_radio;
 struct board_radio *os_board_radio(void);
 void os_gpu_client_memory(void);

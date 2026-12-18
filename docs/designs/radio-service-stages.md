@@ -105,7 +105,7 @@ device is touched. The sequence after the passive 2.4 GHz scan is:
 1. The owner picks the strongest scan result whose SSID equals the credential's and whose RSN element offers PSK and CCMP
    (and does not require protected management frames). None found ends the stage as a clean radio failure.
 2. It waits for the CE reservoir (at least 128 bytes), which fills beside the radio from the first poll. The entropy is
-   unqualified and bring-up only ([entropy](../entropy.md)); the profile declares this in `network_reserved[1]`.
+   unqualified and bring-up only ([radio entropy](../radio-entropy.md)); the profile declares this in `network_reserved[1]`.
 3. It builds the target (BSSID, SSID, the scan channel's index) and the supplicant configuration (the PMK from
    `ss_wifi_credential()` at EL1, the AP's RSN element) and calls connect. The PMK copy in the board's configuration is
    zeroed once the supplicant has taken it; the supplicant struct is zeroed when the module is down.
@@ -716,19 +716,10 @@ Without that authority, Bluetooth retains FAULT
 
 A scan-only or association return reports DONE after DOWN readbacks, transport
 and PMIC retirement, and credential cleanup. The crypto engine is not the
-radio's: its owner retires it in its own quiesce step (`os_ce_retire_step` in
-`apps/os/ce.c`), after wiping the reservoir: a TRNG
-task still in flight is polled to completion and its block zeroed, the
-controller must be idle, and `a733_ce_clock_retire` takes the CE down by the
-reverse of its bring-up (bus gate, MBUS gate, clock gate, module gate, both
-resets, then the clock source, each read back under the register lock). The
-clock token is then released, and the descriptor page is returned from the
-device, zeroed, cleaned and freed to the ledger. A CE that cannot be proved down
-keeps the CE's FAULT value `0x905` with the unmet step in bits 31:16 (1 clock, 2
-deadline, 3 engine fault or failed task, 4 not idle, 5 clock refused after a
-write, 6 token, 7 page, 8 INTID 200). Full-station and entropy-only runs retain FAULT
-value `0x905`: the full station's own entropy source and the entropy stage have
-no retirement path.
+radio's: its owner retires it in its own quiesce step (`ce_close` in `apps/os/ce.c`),
+which wipes the reservoir, retires INTID 200, takes the clock block down, releases the
+clock token and returns the descriptor page from the device, zeroed, cleaned and freed
+to the ledger. A CE that cannot be proved down reports a failed close.
 
 A registered owner fault records its diagnostic and permits independent
 cleanup to continue, but prevents per-core terminal release
@@ -1450,4 +1441,4 @@ Building `sunstone-a733-os-radio-scan` with `-DSUNSTONE_RADIO_TEST_REASSOCIATE=O
 
 ### Retention breadcrumbs and owner wake invariants
 
-Before an unclean fault retains the shared clock registry, `a733_radio_platform_retained_note` records `SUNSTONE_CRUMB_FAIL_RADIO` (`0xe`, platform stage and line, board and recovery stage, station fail line/stage, transport/Wi-Fi error, link state, abort flags, and pre-retention `clocks.failed`), and `a733_ce_retained_note` records `SUNSTONE_CRUMB_FAIL_CE` (`0xd` with `SUNSTONE_CRUMB_CE_ENGINE`, CE line, stage, operation, reservoir state, and `status_ns`/`error_ns`). Both run before `a733_clock_retain()` so thermal liveness cannot mask the primary fault, and `tools/a733-crumbs.py` decodes both records. In-flight CE TRNG refills are driven by the non-secure CE completion interrupt (GIC INTID 200, SPI 168, active-high level-sensitive, routed to `A733_SMP_NETWORK_CORE` at priority `0xd8`; secure INTID 201 stays masked): `drivers/crypto/a733_ce_events.c` unmasks INTID 200 before `SUBMIT` writes `CE_TLR_NS`, the ISR (`os_ce_irq`) only masks INTID 200 and notifies the radio owner without touching CE MMIO, `os_ce_entropy_prepare(&until)` re-reads `CE_ISR_NS` in task context under `A733_PLATFORM_REGISTER_LOCK` whenever it unmasks in `WAIT` (covering both level and edge delivery), and `os_ce_retire_step()` masks, drains and clears INTID 200 before gating CE clocks; `a733_radio_platform_retain()` refreshes `last_now` before arming the 2 s failure-shutdown bound; and `net_lwip_dhcp()` aligns lwIP's fine and coarse DHCP timers to the start time so the first `DHCPDISCOVER` waits the full 2.0 s backoff.
+Before an unclean fault retains the shared clock registry, `a733_radio_platform_retained_note` records `SUNSTONE_CRUMB_FAIL_RADIO` (`0xe`, platform stage and line, board and recovery stage, station fail line/stage, transport/Wi-Fi error, link state, abort flags, and pre-retention `clocks.failed`), before `a733_clock_retain()` so thermal liveness cannot mask the primary fault; `tools/a733-crumbs.py` decodes the record. The CE owner (`apps/os/ce.c`) takes the non-secure CE completion interrupt (GIC INTID 200, SPI 168, active-high level-sensitive, routed to core 0 at priority `0xd8`; secure INTID 201 stays masked); its ISR (`os_ce_irq`) touches no CE MMIO and notifies the owner; `a733_radio_platform_retain()` refreshes `last_now` before arming the 2 s failure-shutdown bound; and `net_lwip_dhcp()` aligns lwIP's fine and coarse DHCP timers to the start time so the first `DHCPDISCOVER` waits the full 2.0 s backoff.

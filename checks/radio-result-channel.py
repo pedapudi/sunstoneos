@@ -8,7 +8,6 @@ root = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/'tools'))
 import radio_result
 import radio_result_channel as channel
-import ce_probe_result
 
 RAM = (0x40000000, 0x80000000)
 
@@ -70,21 +69,6 @@ for name, descriptor in [
     except ValueError:
         continue
     raise SystemExit('accepted: ' + name)
-# The CE entropy stage publishes its fixed 96-byte record through the same descriptor.
-ce = struct.pack('<QII4I3I3I3I3IQQ', ce_probe_result.MAGIC, 1, ce_probe_result.SIZE, 6, 0, 0, 0b11101,
-                 0x81000000, 0x30003, 0x40306, 0x81000000, 0x30003, 0x40306, 0x10, 0, 2, 32, 1500, 2000000,
-                 0x41000000, 0x41000100)
-read, reads = memory_for(ce)
-decoded, raw = channel.read_record(read, channel.MAGIC + struct.pack('<2Q', 0x41234560, len(ce)), RAM)
-assert raw == ce and decoded['stage'] == 'done' and decoded['bytes_returned'] == 32 and decoded['task_us'] == 1500
-bad = bytearray(ce); bad[0] ^= 1
-read, _ = memory_for(bytes(bad))
-try:
-    channel.read_record(read, channel.MAGIC + struct.pack('<2Q', 0x41234560, len(bad)), RAM)
-except ValueError:
-    pass
-else:
-    raise SystemExit('accepted a 96-byte record with the wrong magic')
 # An access point entry with an SSID length or any SSID byte is refused before any field reaches a result.
 for offset, value in ((6, 2), (12, ord('n')), (radio_result.AP_BYTES - 1, 1)):
     bad = bytearray(record(3))
@@ -95,4 +79,4 @@ for offset, value in ((6, 2), (12, ord('n')), (radio_result.AP_BYTES - 1, 1)):
         assert 'SSID' in str(e), e
     else:
         raise SystemExit(f'accepted an access point entry with byte {offset} set')
-print('PASS radio result channel: descriptor, length from the head, records of 0, 3 and 2000 access points read whole, six refusals, three SSID refusals, and the 96-byte CE entropy record')
+print('PASS radio result channel: descriptor, length from the head, records of 0, 3 and 2000 access points read whole, six refusals, three SSID refusals')

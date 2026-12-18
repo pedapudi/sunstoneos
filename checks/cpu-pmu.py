@@ -479,18 +479,16 @@ def layout_cases(machine, elf):
 
 
 def continuation_cases():
-    """MDCR_EL2.HPMN must equal PMCR_EL0.N in both continuation sources: the one
+    """MDCR_EL2.HPMN must equal PMCR_EL0.N in the continuation source: the one
     MDCR_EL2 write takes a register that an MRS of PMCR_EL0 in the eight lines
-    before it produced, and the continuation model expects 6."""
+    before it produced."""
     failures = []
-    for path in ['platform/a733/cpu_continue.S', 'apps/os/continue.S']:
+    for path in ['apps/os/continue.S']:
         lines = [line.split('//')[0].strip() for line in (ROOT / path).read_text().splitlines()]
         writes = [i for i, line in enumerate(lines) if line.startswith('msr mdcr_el2,')]
         if len(writes) != 1 or lines[writes[0]].endswith('xzr') or not any(
                 line.startswith('mrs ') and line.endswith('pmcr_el0') for line in lines[max(0, writes[0] - 8):writes[0]]):
             failures.append(f'{path} does not copy PMCR_EL0.N into MDCR_EL2.HPMN')
-    if "'mdcr_el2': 6" not in (ROOT / 'checks/a733-cpu-continue.py').read_text():
-        failures.append('checks/a733-cpu-continue.py does not expect MDCR_EL2 = 6')
     return failures
 
 
@@ -562,9 +560,7 @@ def main():
     run('link-single-core', [LLD, '-T', out / 'module.ld', single, out / 'stub.o', '-o', out / 'cpu-pmu-single.elf'])
     cases += single_core_cases(Machine(out / 'cpu-pmu-single.elf'))
     pinned, missing = source_cases(read)
-    read(ROOT / 'platform/a733/cpu_continue.S')
     read(ROOT / 'apps/os/continue.S')
-    read(ROOT / 'checks/a733-cpu-continue.py')
     pending = continuation_cases()
     status = 'FAIL' if pending else 'PASS'
     (out / 'results.json').write_text(json.dumps({

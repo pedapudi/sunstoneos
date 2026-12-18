@@ -901,8 +901,7 @@ def capture(owner, plan, args):
                 decoded['radio'], raw_radio = channel.read_record(
                     lambda address, size, name: owner.read(address, size, out/(name + '.bin')),
                     copied['radio-descriptor'], records.RAM, ledger_ranges=ledger_records,
-                    radio=load('capture_radio_decoder', tree/'tools/radio_result.py'),
-                    entropy=load('capture_entropy_decoder', tree/'tools/ce_probe_result.py'))
+                    radio=load('capture_radio_decoder', tree/'tools/radio_result.py'))
                 decoded['radio_capture_sha256'] = hashlib.sha256(raw_radio).hexdigest()
                 decoded['radio_capture_status'] = 'decoded'
             except (ValueError, KeyError, struct.error) as error:

@@ -166,15 +166,13 @@ core alike, so a moved task still reads an existing register.
 
 ## Prerequisite: MDCR_EL2 gives EL1 the event counters
 
-`MDCR_EL3` is `0x10000000` in both continuation paths: `TPM` is 0, so EL1 PMU
-accesses do not trap to EL3. Both
-[platform/a733/cpu_continue.S](../platform/a733/cpu_continue.S) and
+`MDCR_EL3` is `0x10000000` in the continuation: `TPM` is 0, so EL1 PMU
+accesses do not trap to EL3.
 [apps/os/continue.S](../apps/os/continue.S)
-read `PMCR_EL0.N` at EL3 and write it into `MDCR_EL2.HPMN` with `TPM`,
+reads `PMCR_EL0.N` at EL3 and writes it into `MDCR_EL2.HPMN` with `TPM`,
 `TPMCR` and `HPME` zero, as the vendor monitor does. `HPMN` = 0 would reserve
 every event counter for EL2 and is CONSTRAINED UNPREDICTABLE on Armv8.2 cores.
-`checks/a733-cpu-continue.py` expects `MDCR_EL2` = 6 for the modeled
-`PMCR_EL0`. An access trapped at EL2 or EL3 ends in the EL1
+`checks/cpu-pmu.py` requires that copy. An access trapped at EL2 or EL3 ends in the EL1
 synchronous-exception panic rather than a refusal.
 
 ## Validation

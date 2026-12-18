@@ -374,7 +374,7 @@ DRAM outside the 128 MiB that `platform_init()` maps. All bundles run one core.
 | PCK600 policy, status and command | `pck600_domains.c`; PCK-600 TRM `PPU_PWPR`, `PPU_PWSR` | First access |
 | Delay row `+0xc00`-`+0xc10` | `pck600_domains.c` | **Unproven**: absent from the TRM |
 | NSI port fields after domain 1 ON | `sunxi_set_nsi_qos_params` takes the master's domain first ([dram-bus-priority.md](dram-bus-priority.md)) | Port 2 follows that order; ports 14 and 15 **unproven**: their masters' domains are not identified |
-| Counter controls | `platform/a733/cpu_continue.S`; TF-A `0892ad4d` `arch.h` | Host-modeled |
+| Counter controls | `apps/os/continue.S`; TF-A `0892ad4d` `arch.h` | Host-modeled |
 | `TCR_EL1` switch with the MMU on; fault syndromes | Arm DDI 0487 | **Unproven**: not fetched in `checks/cpu-pmu-sources.json`, so no section is pinned |
 
 ## Qualified figures

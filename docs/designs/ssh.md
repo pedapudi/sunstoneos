@@ -46,10 +46,9 @@ moves the board's Wi-Fi network onto [the SunstoneOS TCP](../network-tcp.md); ev
 - **SHA-256** exists in portable C with no OS dependency (`drivers/storage/storage_digest.c`,
   `include/a733_storage_digest.h:5-9`), with an optional path that uses the CPU's SHA-256 instructions
   (`a733_storage_digest.h:10-14`).
-- **The crypto engine (CE)** hashes and runs AES in ECB, CBC and CTR, with GCM built from engine CTR and a CPU GHASH
-  (`docs/security-engines.md:87-89`). Each request carries at most 2,048 bytes (`docs/crypto-cipher.md:5-6`).
-  Completion is polled once per RTOS tick (`docs/security-engines.md:130-131`). In the OS image the engine belongs to
-  the radio service (`docs/status/security.md:37`). Its board-qualified scope is none (`docs/status/security.md:7`).
+- **The crypto engine (CE)** hashes (MD5, SHA-1 to SHA-512, SM3), computes HMAC and runs AES in ECB, CBC and CTR through
+  `ss_ce_hash` and `ss_ce_cipher` (`include/sunstone_ce.h`); GCM is not offered. The CE owner (`apps/os/ce.c`) runs a call
+  as engine tasks and wakes the caller on INTID 200. Its board-qualified scope is none (`docs/status/security.md`).
 - **The CPU's own instructions.** `ID_AA64ISAR0_EL1` reads 0x100010211120 on all eight cores
   (`docs/hardware/a733-facts.json`, `cpu.id_aa64isar0_el1`): AES is 2, so the AES and the 64-bit polynomial multiply
   (PMULL) instructions are present, and SHA2 is 1, so SHA-256 is accelerated and SHA-512 is not. Every task saves the
@@ -60,7 +59,7 @@ moves the board's Wi-Fi network onto [the SunstoneOS TCP](../network-tcp.md); ev
 The only source is the CE's true random number generator (TRNG), whose 32-byte blocks are conditioned by SHA-256 in
 the engine. Its status is **board-tested, unqualified** (`docs/status/radio.md:18`): it delivers 32 bytes in about
 4 ms on the board, but its health tests run at hardware defaults and nothing characterizes the source
-(`docs/entropy.md:20-25`), so "no production key may come from it" (`docs/status/radio.md:10`). The CE owner holds
+(`docs/security-engines.md`, "Raw entropy access remains a reference gap"), so "no production key may come from it" (`docs/status/radio.md:10`). The CE owner holds
 a 256-byte reservoir that any task may take from, all or nothing (`os_ce_entropy_bytes`, `apps/os/ce.c`); the SSH
 service takes its seeds from it directly and is notified after each refill. No
 generator for other services exists; the lwIP random function is an xorshift generator (`network/net_lwip.c:77`) and

@@ -1,59 +1,16 @@
 # A733 security-engine implementation and qualification
 
-The OS CE owner (`apps/os/ce.c`) serves entropy to its consumers. Hash, HMAC
-and cipher requests reached the engine only through the standalone crypto image,
-which was deleted with the board session on 2026-12-13 without having run on the
-board; its CPU-staging erasure code and check went with it, and their host results
-stay in [the evidence file](evidence/security-engines.jsonl).
-
-The [engine](crypto-engine.md), [hash service](crypto-hash.md),
-[cipher service](crypto-cipher.md), [entropy service](entropy.md) and
-[CE clock](crypto-application.md) records describe the existing interfaces
-and their physical evidence limits. No CE cryptographic operation is physically
-qualified by these host checks.
-
-## MD5 and SM3 use the existing retained hash path
-
-The hash controller and stream service accept A733 hash selectors 0 (MD5) and
-6 (SM3), alongside the existing SHA methods. Include
-`a733_ce_digest_methods.h` with `a733_ce_hash.h` to request them through
-`a733_ce_hash_start`. Use `a733_ce_digest_size` for the final output size.
-The older `a733_ce_hash_*` size helpers describe SHA methods only.
-
-MD5 uses 64-byte compression blocks, a 16-byte state and a little-endian
-64-bit message length in software padding. SM3 uses 64-byte blocks, a 32-byte
-state and a big-endian length. The first task selects the engine's default IV;
-later tasks reuse its opaque output as the next IV. Every compression runs on
-CE. HMAC uses the existing inner/outer passes and key hashing on the same engine.
-MD5 remains useful for hardware qualification and legacy interoperability;
-applications requiring collision resistance must choose another hash.
-
-The implementation adds no allocation, MMIO address, clock point or authority.
-Each task still accepts at most 2048 input bytes and returns at most 64 state
-bytes. A stream retains its existing absolute deadline and client slot. HMAC
-keys remain bounded to 1024 bytes. Task completion permits reuse of these
-reserved buffers; it does not authorize release or reset.
-
-A one-time host run compiled the actual controller, services and native
-request parser with sanitizers and compared results with host OpenSSL through
-`hashlib` and `hmac`. The comparison used a descriptor model that implements compression
-independently of the production code (210 stream cases and 27 application
-cases; see [the evidence file](evidence/security-engines.jsonl)). No retained
-check repeats it. The model does not establish the physical engine's digest
-byte order.
-
-The check covers 210 streams across MD5 and SM3: fifteen message lengths with
-plain hashing and six HMAC key lengths. Lengths include both sides of padding
-and 2048-byte submission boundaries. Another 27 application cases cover empty
-and `abc` known answers, maximum application messages, HMAC and unchanged
-SHA-256. Reserved selectors, wrong digest sizes and completion errors are
-refused; completion errors retain memory and leave caller output unchanged.
-
-The host request producer also needs selectors 0 and 6 and output sizes 16
-and 32. That shared Python file is outside this stream's implementation
-ownership. Its separate patch was checked through an isolated build copy with
-the native parser. Until integration, the tracked host preparer refuses these
-two methods. Existing SHA and AES requests retain their wire format.
+The OS CE owner (`apps/os/ce.c`, interface [include/sunstone_ce.h](../include/sunstone_ce.h))
+is the only user of the engine. It keeps a 256-byte bring-up TRNG reservoir for the
+radio station and the SSH service ([radio entropy](radio-entropy.md)) and runs
+applications' MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512 and SM3 digests, their
+HMACs (keys to 1024 bytes) and AES ECB, CBC and CTR calls (`ss_ce_hash`,
+`ss_ce_cipher`) between the reservoir's refills. Every compression and block
+transform runs on the engine; software adds only the padding, the HMAC key
+blocks and the CTR counter. No CE operation is physically qualified: no known
+answer, completion or physical output has been recorded from the board. Host
+results of the earlier layered driver stay in
+[the evidence file](evidence/security-engines.jsonl).
 
 ## The silicon inventory includes unfinished hardware functions
 
@@ -66,12 +23,12 @@ code. Adapted CE definitions retain their original license notices.
 
 | Hardware function | Native support and remaining evidence |
 | --- | --- |
-| MD5, SHA-1/224/256/384/512, SM3 | Implemented with software padding and engine compression; host-tested. All require physical known answers, visibility and completion evidence. The pinned Linux caller implements MD5 and SHA; SM3 has a selector but no registered caller in that source. |
-| HMAC | The native service composes HMAC over each supported engine hash. Hardware HMAC selector support is documented for SHA-1 and SHA-256 but is not used by this service. |
-| AES | ECB, CBC and CTR use native CE modes at 128/192/256 bits. GCM uses engine AES and CPU GHASH; native CE GCM remains missing. CTS, OFB, CFB, CBC-MAC, OCB, XTS and the other CTR widths remain missing. |
+| MD5, SHA-1/224/256/384/512, SM3 | Implemented in `apps/os/ce.c` with software padding and engine compression. All require physical known answers, visibility and completion evidence. The pinned Linux caller implements MD5 and SHA; SM3 has a selector but no registered caller in that source. |
+| HMAC | `ss_ce_hash` composes HMAC over each supported engine hash. Hardware HMAC selector support is documented for SHA-1 and SHA-256 but is not used by this service. |
+| AES | ECB, CBC and CTR use native CE modes at 128/192/256 bits. GCM is not offered; native CE GCM remains missing. CTS, OFB, CFB, CBC-MAC, OCB, XTS and the other CTR widths remain missing. |
 | DES, 3DES, SM4, RC4 | The datasheet lists these blocks. Native operations remain missing. Their presence is independent of an application's algorithm choices. |
 | Public-key engine | RSA to 4096 bits, ECC to 521 bits and SM2 are applicable. User-manual sections 19.1.4.16–17 describe microcode operations and operand ordering. Native operations remain missing. |
-| Conditioned TRNG | Implemented with assessed-profile admission and secure health-register checks. Raw-source assessment, startup completion, physical output and recovery remain unqualified. |
+| Conditioned TRNG | The reservoir reads the non-secure bank at the hardware's default health settings. Raw-source assessment, startup completion, physical output and recovery remain unqualified. |
 | PRNG and DRBG | The manual describes PRNG and deterministic-generator state operations. Native coverage remains missing; neither substitutes for entropy-source assessment. |
 | Hardware keys and key ladders | HUK, SSK, RSSK and internal-key selectors exist; the secure bank has key-ladder controls. Native access and applicable operations remain missing. Existing tasks select caller-supplied keys only. |
 | SID and one-time storage | The datasheet describes 4 Kbits of eFuse with protection and SRAM shadows. The board identity path reads four chip-ID words. It establishes no key access, provisioning or mutable secure-storage service. |
@@ -103,39 +60,18 @@ still requires a documented raw path, source assessment and successful startup
 tests for the current enable epoch. Conditioned-output statistics or discarded
 request counts establish none of those requirements.
 
-## Physical use waits for ownership and a returning-image contract
+## Physical qualification is open
 
 The reference CE node requests 400 MHz from PERI0-400 and routes nonsecure
-and secure interrupts to INTIDs 200 and 201. The existing fixed clock profile
-uses that rate. This change adds no operating point or voltage transition.
-
-The deleted crypto image masked both routes and polled completion once per
-RTOS tick. The source handler reads channel status, acknowledges it and wakes
-its waiter; the caller then disables the channel interrupt and acquires DMA
-output. An IRQ owner must carry that completion identity through notification
-and output acquisition.
+and secure interrupts to INTIDs 200 and 201. The OS owner enables the engine at
+400 MHz on first use and takes completion on INTID 200; the secure interrupt and
+the secure bank stay untouched. The change adds no operating point or voltage
+transition.
 
 The reference stop helper is unsupported. Neither task success nor zero status
-proves that predecessor DMA has drained. Before a launch, the coordinator must
-establish prior CE writers, exclusion of future secure/nonsecure clients,
-secure-bank access, reachable private memory and stable clock ownership.
+proves that predecessor DMA has drained, so the owner resets and gates the block
+after a fault and refuses later calls until the next boot. Before a board run
+qualifies an operation, the coordinator must establish prior CE writers,
+exclusion of future secure/nonsecure clients, secure-bank access, reachable
+private memory and stable clock ownership.
 The [remote-writer audit](remote-writers.md) retains this separate CE requirement.
-
-
-## Host evidence and integration inputs
-
-All evidence below is under `~/.cache/sunstoneos/build/security-1031/`.
-Independent review covered the erasure ownership rules, descriptor methods,
-padding, test model and shared host-parser patch.
-
-| Check | Result and scope |
-| --- | --- |
-| Digest comparison with host OpenSSL (no retained check) | Passed 210 stream cases and 27 application cases, with reserved-selector and retained-error checks; see `digests-check/`. The host producer supports the extended digest selectors. |
-| Linked MD5/SM3 upload, erasure and publication (no retained check) | Passed linked MD5/SM3 upload and publication in `digests-native/`, complete CPU-erasure and producer-ownership in `staging-native/`, and producer refusal and post-copy expiry in the upload directories above. CE completion is modeled. |
-| OS-only, hello-compute and external mimus | All three baseline targets build with Clang 21 through the cached configuration wrapper. Independent OS builds use empty `MIMUS_DIR`; mimus uses its pinned external checkout. |
-
-The host request producer and public headers support MD5/SM3 selectors and
-digest lengths. The hardware matrix, handoff and reference index link this
-inventory and retain the open physical requirements.
-The image archive's README gives its SHA-256, expected diagnostic bytes,
-failure stages and the reason no coordinator launch command is currently valid.

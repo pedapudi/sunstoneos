@@ -385,30 +385,6 @@ def board_failure(words, defines, elf):
                       rail_held=bool(value >> 26 & 1), request_held=bool(value >> 27 & 1),
                       deadline_expired=bool(value >> 28 & 1), timer_expired=bool(value >> 29 & 1),
                       parked=bool(value >> 30 & 1), critical=bool(value >> 31 & 1))
-    if record['group'] == 'ce':
-        aux = record['aux']
-        if site & defines.get('CE_ENGINE', 0):
-            stages = ('ADMIT', 'PREPARE', 'SUBMIT', 'WAIT', 'DONE', 'FAILED')
-            ops = ('TRNG', 'SHA256', 'AES')
-            st, op = aux & 7, aux >> 3 & 3
-            record.update(
-                site_kind='a733_ce.c line', ce_kind='engine_retained',
-                ce_stage=st, ce_stage_name=stages[st] if st < len(stages) else 'UNKNOWN',
-                ce_operation=op, ce_operation_name=ops[op] if op < len(ops) else 'UNKNOWN',
-                pool_requested=bool(aux >> 5 & 1), deadline_expired=bool(aux >> 6 & 1),
-                pool_blocks=aux >> 7 & 15, ce_retired=bool(aux >> 11 & 1),
-                clocks_failed=bool(aux >> 12 & 1), ce_finished=bool(aux >> 13 & 1),
-                status_ns=hex(value & 0xffff), error_ns=hex(value >> 16 & 0xffff))
-            if caller:
-                record['caller_source'] = symbolize(elf, caller - 4 if site >> 31 else caller)
-            return record
-        # apps/os/ce.c: a CE clock bring-up failure. ELR and FAR are register words, not addresses.
-        bgr = (aux & 3) | (aux >> 2 & 3) << 16
-        clk = (aux >> 4 & 31) | (aux >> 9 & 7) << 24 | (aux >> 12 & 1) << 31
-        record.update(site_kind='a733_ce_clock.c line', caller_kind='register word',
-                      ce_clk_last=hex(clk), ce_bgr_last=hex(bgr), write_refused=bool(aux >> 13 & 1),
-                      mbus_last=hex(value), mbus_entry=hex(caller))
-        return record
     if record['group'] == 'radio':
         aux = record['aux']
         board_stages = ('STARTING', 'CONNECTING', 'SECURING', 'ONLINE', 'SCANNING', 'SCANNED', 'SHUTTING_DOWN', 'DOWN')
@@ -647,16 +623,6 @@ def decode(words, epoch, elf=None):
                     f"{f['site_kind']} {f['site']:#x}, value {f['value']}, caller {f['caller']}")
         if f.get('caller_source'):
             text += f" ({f['caller_source']})"
-        if f['group'] == 'ce' and f.get('ce_kind') == 'engine_retained':
-            text += (f"; CE engine retained: stage {f['ce_stage_name']}, op {f['ce_operation_name']}, "
-                     f"pool_requested={f['pool_requested']}, deadline_expired={f['deadline_expired']}, "
-                     f"pool_blocks={f['pool_blocks']}, finished={f['ce_finished']}, retired={f['ce_retired']}, "
-                     f"pre-retention clocks_failed={f['clocks_failed']}, status_ns={f['status_ns']}, error_ns={f['error_ns']}")
-        elif f['group'] == 'ce':
-            text = (f"first board failure on core {f['core']} at {f['exception_level']}: CE clock bring-up at "
-                    f"a733_ce_clock.c line {f['site']}; CCU 0x5e4 {f['mbus_entry']} at entry, {f['mbus_last']} last read; "
-                    f"CE_CLK {f['ce_clk_last']}, CE_BGR {f['ce_bgr_last']} last read"
-                    f"{'; the last write was refused' if f['write_refused'] else ''}")
         if f['group'] == 'radio':
             detail = (f"host {f['host_state_name']} prepare_fail {f['prepare_fail_name']} error {f['host_error_name']}"
                       if 'prepare_fail_name' in f else

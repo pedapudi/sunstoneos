@@ -129,7 +129,7 @@ void monitor_init(void)
     value = 1UL << 31;
     __asm__ volatile("msr hcr_el2, %0" :: "r"(value));
 #ifdef SUNSTONE_MONITOR_COUNTERS
-    // Event counters for EL1, as platform/a733/cpu_continue.S sets them:
+    // Event counters for EL1, as apps/os/continue.S sets them:
     // MDCR_EL3 at its TF-A reset value (MTPME, TPM clear), no EL2 trap of
     // CP15 groups, and MDCR_EL2.HPMN = PMCR_EL0.N with TPM, TPMCR and HPME
     // clear. After reset into EL3 the MDCR_EL2 trap bits are UNKNOWN.

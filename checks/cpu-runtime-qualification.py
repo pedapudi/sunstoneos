@@ -31,7 +31,7 @@ class Model:
             self.uc.mem_map(a,n)
         self.core = 0
         # The modeled entries start after the EL3 entry code, which sets CNTFRQ_EL0 to the 24 MHz counter rate
-        # (platform/a733/cpu_continue.S); the OS's counter conversion reads it (include/a733_counter_time.h).
+        # (apps/os/continue.S); the OS's counter conversion reads it (include/a733_counter_time.h).
         self.reg = [dict(scr_el3=0x530, mpidr_el1=0x81000000|(c<<8), currentel=12, cntfrq_el0=24000000,
                          daif=0x3c0, sctlr_el3=0, icc_sre_el3=0,
                          icc_igrpen0_el1=0, icc_igrpen1_el3=0) for c in range(8)]

@@ -185,8 +185,8 @@ its loader enters a slot. On core 0 at EL3 with the MMU off, the experiment:
 
 1. fills the five table pages at `0x421f0000`–`0x421f5000` with a known
    pattern through the Secure alias;
-2. cleans the same pages with `DC CVAC` through the Nonsecure alias, using the
-   temporary EL3 mapping of `platform/a733-smp-supervised/publication.S`;
+2. cleans the same pages with `DC CVAC` through the Nonsecure alias, using a
+   temporary EL3 mapping of the Nonsecure alias;
 3. reads the pages back through the Secure alias and records every word that
    differs from the pattern, with its address.
 

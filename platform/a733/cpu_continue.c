@@ -182,7 +182,7 @@ static int monitor_range(const void *p,size_t n)
     uintptr_t a=(uintptr_t)p;
     return a>=UINT32_C(0x42000000) && a<UINT32_C(0x42200000) && n<=UINT32_C(0x42200000)-a;
 }
-/* The OS image's text takes every 2 MiB block from 0x41000000 to its read-only data block (apps/os/sealed-link.patch);
+/* The OS image's text takes every 2 MiB block from 0x41000000 to its read-only data block (apps/os/link.patch);
  * other images keep one text block and do not define the symbol. */
 extern unsigned char __os_rodata_block[] __attribute__((weak));
 static int code_range(const void *p,size_t n)

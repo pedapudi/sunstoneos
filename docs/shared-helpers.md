@@ -89,9 +89,7 @@ buffer against the adapter instance and its locks. They stay local and call the
 shared predicate inside. Three one-line wrappers, `overlap` in
 `drivers/spi/a733_spi.c` and `drivers/uart/a733_uart.c` and `separate` in
 `drivers/npu/nbg_assembly.c`, convert pointers to integers and call the header
-function. Four helpers match no header function and stay local:
-`drivers/npu/nbg_sh_nt.c` `overlap` and `separate` (unchecked forms that treat
-zero length as disjoint), `drivers/net/a733_radio_entropy.c` `contains`, and the
+function. One helper matches no header function and stays local: the
 32-bit window check `range` in `platform/a733/cpu_entry_native.c`.
 
 ### Deadlines
@@ -306,7 +304,7 @@ The copies that a migration could replace are:
   because many are inline tests in functions with other names. Examples are
   `clock_ok()` in `drivers/uart/a733_uart.c`, `time_ok()` in
   `drivers/audio/a733_i2s_platform.c`, the operation samplers of
-  `drivers/crypto/a733_ce_cipher.c`, `a733_ce_hash.c` and `a733_ce_entropy.c`,
+  `apps/os/ce.c`,
   and tests in the Wi-Fi units `drivers/net/aic8800_*.c`. Several of them
   record a failure or test other state in the same expression.
 - MMIO: the AArch32 `rd`/`wr` accessors of the `platform/*/launch.c`

@@ -2628,7 +2628,7 @@ to the stated scope:
   run on hardware and does not resolve the observed numerical mismatch.
   Earlier two-core checks pass with modeled device registers and real FreeRTOS locks; the central
   target links. Uncertain register operations retain mutex ownership before
-  release. [Trusted convolution registration](npu-convolution.md) authenticates
+  release. Trusted convolution registration authenticates
   the complete compiled model, private allocations and commands before startup
   and publication. Copied inputs, matching output completion and explicit result
   reaping pass focused emulator checks. The output bytes are modeled, so these
@@ -3043,7 +3043,7 @@ to the stated scope:
   source/native checks and a relocatable composition link pass. SHA-only sessions
   require no entropy-quality assertion. The same streams provide SHA-1, SHA-224,
   SHA-384, SHA-512 and HMAC over all five hashes on the engine.
-  [AES transforms](crypto-cipher.md) use the same retained session for
+  AES transforms use the same retained session for
   128/192/256-bit keys in ECB, CBC, CTR and GCM, with private output staging,
   software IV chaining, software GHASH, constant-time tag verification and
   successful-task cleanup of key, IV and counter lines. Host models compare
@@ -3059,7 +3059,7 @@ to the stated scope:
   entropy quality remain unqualified. The image now builds from the
   shared single-core recipe with unchanged object
   code, and the central build configures `SUNSTONE_A733_CRYPTO` again.
-  The [native SHA/AES application](crypto-application.md) now connects actual
+  The native SHA/AES application now connects actual
   shared providers, the singleton retained page and copied USB results. Its
   native link and focused admission, orchestration, publication and host checks
   pass; all 223 preserved repository inputs match integration. A read-only board
@@ -3086,7 +3086,7 @@ to the stated scope:
   The change adds 2,072 text bytes and 4,096 BSS bytes without another DMA
   allocation. Physical predecessor exclusion, secure-bank access and engine
   operation remain unqualified.
-  [Fixed cold CE provisioning](crypto-application.md)
+  Fixed cold CE provisioning
   now supports version-3 caller sessions. After request authentication, it admits
   independently excluded, reset-held/gated CE state, preserves neighboring MBUS
   gates and uses retained parent/CE ownership to program the fixed CE400 profile.
