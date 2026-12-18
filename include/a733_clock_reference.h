@@ -29,4 +29,13 @@ static inline int a733_clock_peri0_valid(uint32_t pll)
     unsigned n=((pll>>8)&255)+1,p0=((pll>>20)&7)+1;
     return (pll&UINT32_C(0xfe000002))==UINT32_C(0xfe000000)&&n>=53&&n<=105&&24u*n==1200u*p0;
 }
+/* GPADC0_24M at CCU+0xfc0 (manual 4.1.6.170): gate bit 31 set, divider 1
+ * (bits 4:0 zero), and either SYS_CLK24M (mux 0, normalized through PLL_REF)
+ * or direct DCXO (mux 1) when XO_CTRL0 (RTC+0x160) reports a 24 MHz crystal. */
+static inline int a733_clock_gpadc24m_valid(uint32_t gpadc,uint32_t oscillator)
+{
+    const uint32_t masked=gpadc&UINT32_C(0x8700001f);
+    return masked==UINT32_C(0x80000000) ||
+        (a733_clock_dcxo_hz(oscillator)==24000000u && masked==UINT32_C(0x81000000));
+}
 #endif

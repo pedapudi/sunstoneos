@@ -62,6 +62,4 @@ void os_cpu_return_pmic(void);
 int os_cpu_return_devices_ready(void);
 struct a733_cpu_clock;
 struct a733_thermal_policy;
-int os_cpu_return_thermal_ready(void);
-uint32_t os_cpu_return_thermal_state(void);
 #endif

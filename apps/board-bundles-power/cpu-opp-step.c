@@ -54,9 +54,8 @@
 #include "platform.h"
 #include "a733_range.h"
 #include "a733_mmio.h"
-#include "a733_adc_native.h"
+#include "a733_clock_reference.h"
 #include "a733_thermal.h"
-#include "a733_thermal_native.h"
 #include "a733_cpu_clock.h"
 #include "a733_cpu_pmu.h"
 
@@ -152,56 +151,40 @@ static const struct plan plan = {"DCDC3 and DCDC5 restored to 800 mV at boot clo
 #define STR(x) STR2(x)
 #define BUNDLE "board bundle " STR(OPP_BUNDLE)
 
-static struct a733_adc_native binding;
+#define THS_BASE UINT32_C(0x02522000)
+#define THS_CCU  UINT32_C(0x02002000)
+#define THS_SID  UINT32_C(0x03006244)
+#define THS_XO   UINT32_C(0x07090160)
+#define THS_MASK UINT32_C(31)
+
 static struct a733_clock_token thermal_token;
-static struct a733_thermal thermal;
-static struct a733_thermal_config thermal_config;
-static struct a733_thermal_ops thermal_ops;
 static struct a733_thermal_policy policy;
 static struct a733_cpu_clock cpu;
-static TaskHandle_t owner;
-static unsigned sets;
+static uint32_t thermal_seq;
+static unsigned sets, thermal_active;
 
-/* Thermal callbacks: the common register mutex through the ADC native
- * binding, as the deleted returning thermal image (apps/thermal-returning/main.c)
- * bound them. Neither analog interrupt may be pending or enabled. */
-static int now_us(void *unused, uint64_t *out)
-{ (void)unused; return a733_counter_clock_now(&bb_power.counter, out); }
+/* Neither analog interrupt may be pending or enabled. */
 static int quiet(void)
 {
     return !(a733_mmio_read32(0x03400000) & (1u << 31)) &&
            !((a733_mmio_read32(0x03400108) | a733_mmio_read32(0x03400208) | a733_mmio_read32(0x03400308)) & 0xc0);
 }
-static int current(void) { return binding.operations.current(&binding) == 1; }
-static int enter(void *unused, uint64_t end)
+static int ccu_update(uintptr_t a, uint32_t mask, uint32_t value)
 {
-    (void)unused;
-    const int held = binding.operations.enter(&binding, end);
-    return held == 1 ? (quiet() ? 1 : -1) : held;
+    if (a733_platform_lock_enter(&bb_power.locks, A733_PLATFORM_REGISTER_LOCK, bb_power.deadline) != 1)
+        return 0;
+    const uint32_t next = (a733_mmio_read32_dsb_sy_both(a) & ~mask) | (value & mask);
+    a733_mmio_write32_dsb_sy_both(a, next);
+    const int ok = (a733_mmio_read32_dsb_sy_both(a) & mask) == (value & mask);
+    a733_platform_lock_leave(&bb_power.locks, A733_PLATFORM_REGISTER_LOCK);
+    return ok;
 }
-static void leave(void *unused) { (void)unused; binding.operations.leave(&binding); }
-static void retain(void *unused) { (void)unused; binding.operations.retain(&binding); }
-static int accessible(void)
+static int ths_update(unsigned offset, uint32_t mask, uint32_t value)
 {
-    return current() && quiet() && thermal.held &&
-           !(atomic_load_explicit(&bb_power.locks.retained, memory_order_acquire) & 1) &&
-           xSemaphoreGetMutexHolder(bb_power.locks.mutex[A733_PLATFORM_REGISTER_LOCK]) == owner;
-}
-static int thermal_read(void *unused, uintptr_t a, uint32_t *out)
-{ (void)unused; return accessible() && a733_thermal_native_read(NULL, a, out) == 1; }
-static int thermal_write(void *unused, uintptr_t a, uint32_t value)
-{ (void)unused; return accessible() && a733_thermal_native_write(NULL, a, value) == 1; }
-static int unused_admit(void *v, const struct a733_adc_config *c, const struct a733_clock_token *t)
-{ (void)v; (void)c; (void)t; return 0; }
-static int admit(void *unused, const struct a733_thermal_config *c, const struct a733_clock_token *t)
-{
-    (void)unused;
-    return current() && quiet() && c == &thermal.config && c->owner == thermal_config.owner &&
-           c->handoff == thermal_config.handoff && c->startup_deadline_us == thermal_config.startup_deadline_us &&
-           c->apb1 == thermal_config.apb1 && c->apb1_hz == thermal_config.apb1_hz &&
-           c->configure_adc_clock == thermal_config.configure_adc_clock && !c->alarm_mask && !c->critical_mask &&
-           t->id == thermal_token.id && t->owner == thermal_token.owner && t->shared == thermal_token.shared &&
-           t->exclusive == thermal_token.exclusive;
+    const uintptr_t a = THS_BASE + offset;
+    const uint32_t next = (a733_mmio_read32_dsb_sy_both(a) & ~mask) | (value & mask);
+    a733_mmio_write32_dsb_sy_both(a, next);
+    return a733_mmio_read32_dsb_sy_both(a) == next;
 }
 static int notify(void *unused, enum a733_thermal_level level)
 { (void)unused; (void)level; return 1; }
@@ -241,8 +224,7 @@ static _Noreturn void fail(const char *what)
     bb_line_dec(&l, "cluster", cpu.cluster);
     bb_line_dec(&l, "failed", cpu.failed);
     bb_line_dec(&l, "parked", (uint64_t)a733_cpu_clock_parked(&cpu));
-    bb_line_dec(&l, "thermal_stage", thermal.stage);
-    bb_line_dec(&l, "thermal_fault", thermal.fault);
+    bb_line_dec(&l, "thermal_active", thermal_active);
     bb_line_end(&l);
     bb_power_print(&l);
     bb_power_fail(what);
@@ -266,28 +248,33 @@ static _Noreturn void refuse(const char *what) { controlled("REFUSED", what); }
 
 /* One full set of the five sensors, then one policy update. Returns the
  * level in force. */
-static enum a733_thermal_level sensor_set(void)
+static __attribute__((noinline)) enum a733_thermal_level sensor_set(void)
 {
     struct a733_thermal_sample set = {0};
     while (set.valid != 31) {
-        struct a733_thermal_sample sample;
-        const enum a733_thermal_result r = a733_thermal_read(&thermal, bb_power.deadline, &sample);
-        REQUIRE(r == A733_THERMAL_BUSY || r == A733_THERMAL_AGAIN || r == A733_THERMAL_SAMPLE, "thermal read");
-        REQUIRE(!thermal.fault, "thermal read uncertainty");
-        if (r == A733_THERMAL_SAMPLE) {
-            REQUIRE(!sample.alarm && !sample.alarm_off && !sample.critical, "unexpected thermal events");
-            for (unsigned i = 0; i < A733_THERMAL_SENSORS; ++i)
-                if (sample.valid & (1u << i)) {
-                    set.code[i] = sample.code[i];
-                    set.millicelsius[i] = sample.millicelsius[i];
+        REQUIRE(quiet() && (a733_mmio_read32_dsb_sy_both(THS_BASE + 0x04) & THS_MASK) == THS_MASK, "thermal read");
+        const uint32_t flags = a733_mmio_read32_dsb_sy_both(THS_BASE + 0x20) & THS_MASK;
+        const uint32_t crit = a733_mmio_read32_dsb_sy_both(THS_BASE + 0x24) & THS_MASK;
+        const uint32_t off = a733_mmio_read32_dsb_sy_both(THS_BASE + 0x28) & THS_MASK;
+        const uint32_t alarm = a733_mmio_read32_dsb_sy_both(THS_BASE + 0x2c) & THS_MASK;
+        REQUIRE(!crit && !off && !alarm, "unexpected thermal events");
+        for (unsigned i = 0; i < A733_THERMAL_SENSORS; ++i)
+            if (flags & (1u << i)) {
+                const uint16_t code = (uint16_t)(a733_mmio_read32_dsb_sy_both(THS_BASE + 0xc0 + 4 * i) & 4095u);
+                int32_t mc;
+                if (a733_thermal_temperature(code, &mc)) {
+                    set.code[i] = code;
+                    set.millicelsius[i] = mc;
+                    set.valid |= (uint8_t)(1u << i);
                 }
-            set.valid |= sample.valid;
-            set.observed_us = sample.observed_us;
-            set.sequence = sample.sequence;
-        }
+            }
+        if (flags)
+            a733_mmio_write32_dsb_sy_both(THS_BASE + 0x20, flags);
         if (set.valid != 31)
             bb_power_pause("thermal set deadline");
     }
+    set.observed_us = bb_power_now();
+    set.sequence = ++thermal_seq;
     const enum a733_thermal_level level =
         a733_thermal_policy_update(&policy, bb_power_now(), A733_THERMAL_SAMPLE, &set);
     struct bb_line l;
@@ -306,42 +293,66 @@ static enum a733_thermal_level sensor_set(void)
     return level;
 }
 
-static void thermal_start(void)
+static __attribute__((noinline)) void thermal_start(void)
 {
-    owner = xTaskGetCurrentTaskHandle();
-    REQUIRE(a733_adc_native_init(&binding, &bb_power.locks, owner, unused_admit, NULL), "thermal binding");
-    REQUIRE(current() && quiet(), "analog interrupts quiescent");
-    const uint32_t apb1 = a733_mmio_read32(0x02002518) & 0x0300001f;
+    REQUIRE(quiet(), "analog interrupts quiescent");
+    const uint32_t osc = a733_mmio_read32_dsb_sy_both(THS_XO);
+    const uint32_t ref = a733_mmio_read32_dsb_sy_both(THS_CCU);
+    const uint32_t apb1 = a733_mmio_read32_dsb_sy_both(THS_CCU + 0x518) & UINT32_C(0x0300001f);
     const unsigned parent = apb1 >> 24, div = (apb1 & 31) + 1;
     const uint32_t hz = parent == 0 ? 24000000u : parent == 3 ? 600000000u : 0;
-    REQUIRE(hz && !(hz % div), "APB1 selection");
+    REQUIRE(a733_clock_ref24_valid(osc, ref) && hz && !(hz % div), "APB1 selection");
     a733_clock_mask_t shared = A733_CLOCK_OSC | A733_CLOCK_REF | A733_CLOCK_FABRIC;
     if (parent == 3)
         shared |= A733_CLOCK_PERI0;
     REQUIRE(a733_clock_acquire(&bb_power.clocks, THERMAL_OWNER, shared, A733_CLOCK_THS | A733_CLOCK_GPADC24M,
                                bb_power.deadline, &thermal_token) == A733_CLOCK_OK, "exclusive analog lease");
-    const uint32_t source = a733_mmio_read32(0x02002fc0);
-    thermal_config = (struct a733_thermal_config){.owner = THERMAL_OWNER, .handoff = 1,
-        .startup_deadline_us = bb_power.deadline, .apb1 = apb1, .apb1_hz = hz / div,
-        .configure_adc_clock = !(source & (1u << 31))};
-    thermal_ops = (struct a733_thermal_ops){now_us, admit, enter, leave, retain, thermal_read, thermal_write};
-    REQUIRE(a733_thermal_init(&thermal, &thermal_config, &thermal_ops, NULL, &bb_power.clocks, &thermal_token),
-            "thermal init");
-    enum a733_thermal_result r;
-    while ((r = a733_thermal_poll(&thermal)) != A733_THERMAL_READY) {
-        REQUIRE((r == A733_THERMAL_PENDING || r == A733_THERMAL_BUSY) && !thermal.fault, "thermal startup");
-        bb_power_pause("thermal startup deadline");
+    uint32_t efuse[3];
+    for (unsigned i = 0; i < 3; ++i)
+        efuse[i] = a733_mmio_read32_dsb_sy_both(THS_SID + 4 * i);
+    struct a733_thermal_calibration cal;
+    REQUIRE(a733_thermal_calibrate(efuse, &cal), "thermal calibration");
+    const uint32_t source = a733_mmio_read32_dsb_sy_both(THS_CCU + 0xfc0);
+    if (!(source & (UINT32_C(1) << 31))) {
+        const uint32_t cold = a733_clock_dcxo_hz(osc) == 24000000u ? (UINT32_C(1) << 24) : 0;
+        REQUIRE(ccu_update(THS_CCU + 0xfc0, UINT32_C(0x0700001f), cold) &&
+                ccu_update(THS_CCU + 0xfc0, UINT32_C(1) << 31, UINT32_C(1) << 31), "GPADC24M enable");
+    } else {
+        REQUIRE(a733_clock_gpadc24m_valid(source, osc), "GPADC24M source");
     }
+    REQUIRE(ccu_update(THS_CCU + 0xfe4, UINT32_C(1) << 16, UINT32_C(1) << 16) &&
+            ccu_update(THS_CCU + 0xfe4, 1u, 1u), "THS clock and reset");
+    REQUIRE(!(a733_mmio_read32_dsb_sy_both(THS_BASE + 0x04) & THS_MASK) &&
+            !(a733_mmio_read32_dsb_sy_both(THS_BASE + 0x10) & THS_MASK) &&
+            !(a733_mmio_read32_dsb_sy_both(THS_BASE + 0x14) & THS_MASK) &&
+            !(a733_mmio_read32_dsb_sy_both(THS_BASE + 0x18) & THS_MASK), "inherited thermal service");
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint32_t mask = i == 2 ? 4095u : UINT32_C(0x0fff0fff);
+        uint32_t val = cal.correction[2 * i];
+        if (i < 2)
+            val |= (uint32_t)cal.correction[2 * i + 1] << 16;
+        REQUIRE(ths_update(0xa0 + 4 * i, mask, val), "thermal calibration write");
+    }
+    REQUIRE(ths_update(0x00, UINT32_MAX, UINT32_C(0x01df002f)) &&
+            ths_update(0x08, UINT32_C(0xfffff000), 28u << 12) &&
+            ths_update(0x30, 7u, 5u), "thermal setup");
+    a733_mmio_write32_dsb_sy_both(THS_BASE + 0x20, THS_MASK);
+    a733_mmio_write32_dsb_sy_both(THS_BASE + 0x24, THS_MASK);
+    a733_mmio_write32_dsb_sy_both(THS_BASE + 0x28, THS_MASK);
+    a733_mmio_write32_dsb_sy_both(THS_BASE + 0x2c, THS_MASK);
+    REQUIRE(ths_update(0x04, THS_MASK, THS_MASK), "thermal enable");
+    thermal_active = 1;
     REQUIRE(a733_thermal_policy_init(&policy, bb_power_now(), notify, NULL), "thermal policy");
 }
 
-static void thermal_stop(void)
+static __attribute__((noinline)) void thermal_stop(void)
 {
-    enum a733_thermal_result r;
-    while ((r = a733_thermal_stop(&thermal, bb_power.deadline)) != A733_THERMAL_STOPPED) {
-        REQUIRE(r == A733_THERMAL_BUSY && !thermal.fault, "thermal configured disable");
-        bb_power_pause("thermal disable deadline");
-    }
+    if (!thermal_active)
+        return;
+    REQUIRE(quiet() && !(a733_mmio_read32_dsb_sy_both(THS_BASE + 0x10) & THS_MASK) &&
+            ths_update(0x14, THS_MASK, 0) && ths_update(0x18, THS_MASK, 0) &&
+            ths_update(0x04, THS_MASK, 0), "thermal configured disable");
+    thermal_active = 0;
 }
 /* The configured words of one domain and its pattern and LFM words. */
 static void words(const char *label, enum a733_cpu_domain d)

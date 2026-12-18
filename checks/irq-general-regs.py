@@ -484,6 +484,7 @@ def vm_boundary(image, map_text):
         return set(), ['no cross-reference table for the linked MicroPython port']
     exports = {'ss_python_run', 'ss_python_io_events'}
     imports = set('calloc free setjmp longjmp snprintf memchr memcmp memcpy memmove memset strchr '
+                  'ss_memcpy_unaligned ss_memmove_unaligned ss_memset_unaligned '
                   'strcmp strlen strncmp ss_log_batch ss_log_next ss_log_subsystem_name os_log_arm os_log_disarm '
                   'ss_obs_close ss_obs_next ss_obs_open ss_obs_read ss_obs_schema'.split())
     seen_exports, problems = set(), []

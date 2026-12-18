@@ -88,7 +88,7 @@
 /* The supply read back before the slot is driven: BLDO1, required enabled at 1.8 V and held shared while open. The
  * sources disagree on which output supplies VCC-PD, the bank that drives PERST# and PCIE_PWREN_H, and they cannot settle
  * it; only a measurement on the board can:
- *  - Schematic v1.2 sheet 6 (docs/pcie.md lines 41-43): "The detailed power drawing on sheet 6 identifies U1B pin P6 as
+ *  - Schematic v1.2 sheet 6, the detailed power drawing: "The detailed power drawing on sheet 6 identifies U1B pin P6 as
  *    BLDO1 ... Its lower-left branch connects VCC-PD, VCC-PL, VCC-IO and VCC-PE."
  *  - The vendor device tree (sun60i-a733-orangepi-zero3w.dts line 1798): "pcie1v8-supply = <&reg_bldo1>;".
  *  - Schematic v1.2 sheet 2, the power-sequence summary (schematic-v1.2.txt lines 146-148): "VCC-PD/VCC-LVDS0/",

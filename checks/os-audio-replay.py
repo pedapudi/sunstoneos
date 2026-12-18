@@ -36,7 +36,8 @@ def main():
     units = json.loads((a.build / 'compile_commands.json').read_text())
     unit = next(v for v in units if v['file'].endswith('/apps/os/capture.c'))
     compiled_root = str(Path(unit['file']).resolve().parents[2])
-    flags = [flag.replace(compiled_root, str(ROOT)) for flag in shlex.split(unit['command'])]
+    flags = [flag.replace(compiled_root, str(ROOT)) for flag in shlex.split(unit['command'])
+             if not flag.endswith('sunstone_relaxed_memory.h')]
     flags = flags[:flags.index('-o')]
     cross = flags + [str(ROOT / 'checks/os-audio-replay.c'), str(ROOT / 'runtime/memory.c'),
                      '-nostdlib', '--ld-path=' + str(LLD), '-Wl,-Ttext=0x41000000',

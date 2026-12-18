@@ -1,10 +1,10 @@
 # Native A733 thermal monitoring
 
-The thermal driver implements cold initialization, factory calibration and
-polling for the A733's five physical sensors. The OS thermal service
-(`apps/os/thermal.c`, a core service in every image) binds it to the shared
-providers and its interrupt. The driver also programs alarm, hysteresis
-and critical-temperature interrupt thresholds and collects their pending events.
+The OS thermal service (`apps/os/thermal.c`, a core service in every image)
+drives the A733's five physical THS sensors directly on a single owner task,
+using `apps/os/device-owner.h` for shared CCU updates and private THS register
+access. Pure calibration, temperature conversion and board policy functions
+live in `drivers/thermal/a733_thermal.c` (`include/a733_thermal.h`).
 Physical temperature accuracy and interrupt delivery remain unqualified.
 
 | Channel | Location |
@@ -56,36 +56,41 @@ but does not independently establish the A733 conversion coefficients.
 
 ## Resource ownership and real clock setup
 
-The driver borrows an immutable, live common-registry token. THS ownership is
-exclusive and includes its controller, bus gate/reset and interrupt. Its shared
-GPADC24M dependency retains REF and OSC stability. FABRIC ownership includes
-stable APB1 selection; PERI0 is also required when APB1 uses its 600 MHz output.
-All overlapping clock writers must use the registry and common register mutex.
+The thermal owner leases `A733_CLOCK_THS` exclusively (controller, bus
+gate/reset and interrupt) alongside shared `A733_CLOCK_FABRIC`, `A733_CLOCK_REF`
+and `A733_CLOCK_OSC` (plus `A733_CLOCK_PERI0` when APB1 selects PERI0). Shared
+CCU writes (`CCU+0xfc0` and `CCU+0xfe4`) go through `os_owner_update` under the
+common register lock; private THS registers (`0x02522000`) use `os_owner_rd`
+and `os_owner_wr` without the global lock.
 
-The driver uses the detected raw oscillator and the shared normalized REF24
-validator. GPADC clock word CCU `0x0fc0` selects SYS_CLK24M with mux zero or raw
-DCXO with mux one (A733 manual section4.1.6.170). Cold configuration uses direct
-DCXO at 24 MHz and normalized SYS_CLK24M for supported 26/19.2 MHz oscillators,
-always with divider one. It requires exclusive GPADC24M ownership and
-authenticated exclusion of every ADC/THS consumer. Stable shared ownership
-permits adoption of either already enabled 24 MHz path. Direct 26/19.2 MHz DCXO,
-unsupported sources and divisors are refused.
+Both the thermal service and GPADC (`apps/os/adc.c`) validate `CCU+0xfc0`
+(`GPADC0_24M`, A733 manual section 4.1.6.170) through one shared predicate,
+`a733_clock_gpadc24m_valid` in `include/a733_clock_reference.h`. It accepts
+divider 1 with either `SYS_CLK24M` (mux 0, normalized through `PLL_REF`) or
+direct DCXO (mux 1) when `XO_CTRL0` (`0x07090160`) reports a 24 MHz crystal.
+When boot leaves `GPADC0_24M` gated off, the thermal service takes
+`A733_CLOCK_GPADC24M` exclusively, programs the matching 24 MHz source and
+enables bit 31 during startup, then calls `a733_clock_publish_stable` to
+downgrade `A733_CLOCK_GPADC24M` to shared ownership so `ss_adc_open()` can
+share it. When boot leaves `GPADC0_24M` already enabled on a valid 24 MHz
+source, thermal leases it shared from the start and never writes `CCU+0xfc0`.
+Direct 26/19.2 MHz DCXO, unsupported sources and divisors other than 1 are
+refused.
 
-Native reads validate the oscillator, reference PLL, selected APB1 parent and
-APB1 divider. When PERI0 is selected, its integer factors, software gates,
-No-Auto controls and effective output status must match. The PLL factor check
-is the shared `a733_clock_peri0_valid` rule in
-`include/a733_clock_reference.h`, also used by the ADC and CE drivers.
-Reserved PERI0 bit 24 does not select a source. Parent and APB1
-registers remain read-only. The driver enables the ADC clock before deasserting
-THS reset and enabling its bus gate at CCU `0x0fe4`.
+Startup validates the oscillator, `PLL_REF`, selected APB1 parent and APB1
+divider once before enabling the sensor block. When PERI0 is selected, its
+integer factors (`a733_clock_peri0_valid`), software gates, No-Auto controls
+and effective output status must match. Parent and APB1 registers remain
+read-only. Startup enables `GPADC0_24M` (if cold) before releasing THS reset
+and enabling its bus gate at `CCU+0xfe4`.
 
-THS base is `0x02522000`. Initialization refuses inherited enabled sensors or
+THS base is `0x02522000`. Startup refuses inherited enabled sensors or
 interrupt controls. It programs the factory corrections, fixed acquisition
-control `0x01df002f`, filter value 5 and period field 28. It clears stale pending
-flags, installs configured thresholds and enables all five sensors last.
-The A733 reference driver uses period 28; the manual's generic example uses 58.
-Both use the same documented period field.
+control `0x01df002f`, filter value 5 and period field 28. It clears stale
+pending flags, installs configured alarm and critical thresholds, leaves
+`THS_DATA_INTC` clear pending board qualification, and enables all five sensors
+last. The A733 reference driver uses period 28; the manual's generic example
+uses 58. Both use the same documented period field.
 
 The platform must authenticate readable SID shadows, AVCC/ADC and digital supply
 stability, Device mappings, register security permissions, remote-writer exclusion
@@ -97,11 +102,13 @@ no voltage, PCK policy or eFuse contents.
 
 ## Polling and deferred interrupt service
 
-`a733_thermal_read` observes data-ready and alarm status, collects the latest
+`ths_read` in `apps/os/thermal.c` runs on a 25 ms phase (or when GIC SPI 39,
+INTID 71, wakes the task on an alarm or critical event). It reads data-ready
+and alarm status directly without the global register lock, collects the latest
 valid values and writes one only to observed pending bits. Zero data codes are
 not published as valid measurements. Samples include a channel-valid mask,
 raw codes, converted temperatures, event masks, sequence and observation time.
-A sample can contain only events; callers must check its channel-valid mask.
+A sample can contain only events; callers check its channel-valid mask.
 
 Data-ready status establishes a conversion since the preceding acknowledgement.
 Channels are not sampled simultaneously, and overwritten conversions are not
@@ -123,9 +130,9 @@ converted readings, not on these events.
 
 ## A fixed board policy throttles and stops work
 
-`a733_thermal_policy_update` runs in the controller's owner task after every
-`a733_thermal_read`. It keeps the latest valid reading of each channel and
-publishes one of three levels:
+`a733_thermal_policy_update` runs in the owner task after every THS read. It
+keeps the latest valid reading of each channel and publishes one of three
+levels:
 
 - **Normal.** No trip is active and every channel has a recent reading.
 - **Throttle.** A channel has reached its passive trip and has not yet cooled
@@ -225,22 +232,18 @@ this policy to run on a qualified controller first.
 
 ## A fault ends the sensor's service
 
-All operations have bounded work and absolute deadlines. After a failed or
-uncertain access the driver puts the THS in reset and gates its bus clock
-(`contain` in `drivers/thermal/a733_thermal.c`), returns its clock lease and
-performs no further register access. No failed operation publishes a partial
-sample or a successful initialization.
+After a failed startup, read or stop check, `ths_contain` in `apps/os/thermal.c`
+gates the THS bus clock and asserts THS reset (`CCU+0xfe4`), and closes
+`GPADC0_24M` (`CCU+0xfc0` bit 31) only if the thermal owner still holds
+`A733_CLOCK_GPADC24M` exclusively (before `a733_clock_publish_stable`); once
+shared, `GPADC0_24M` stays enabled for GPADC. Retaining the THS clock token
+sets `no_temperature` in the clock registry without poisoning other devices.
 
 The OS then runs on without temperature readings. The clock registry refuses
 every clock rise (`a733_clock_rise`), the NPU is cancelled, and the CPU clocks
 return to their boot points (`returning_to_boot` in `apps/os/cpu.c`), because
-nothing could lower them when the die gets hot. The thermal task carries out that
-return before it ends. The service starts again only with the OS.
-
-Clock-token validation runs again after acquiring the common register mutex,
-because ownership can fail while a task waits. Transient registry contention
-releases the mutex without accessing the controller and permits another attempt
-within the deadline.
+nothing could lower them when the die gets hot. The thermal task carries out
+that return before it ends. The service starts again only with the OS.
 
 The policy acts on readings whose physical accuracy is not yet qualified.
 

@@ -140,8 +140,7 @@ POWER_UNITS = ['apps/board-bundles-power/power.c', 'apps/board-bundles-power/tra
                'arch/aarch64/device_memory.c']
 # Bundle 20: the CPU operating-point step on bundle 15's image.
 OPP_STEP_UNITS = POWER_UNITS + ['apps/board-bundles-power/cpu-opp-step.c', 'drivers/clock/a733_cpu_clock.c',
-                                'drivers/thermal/a733_thermal.c', 'drivers/thermal/a733_thermal_native.c',
-                                'drivers/adc/a733_adc_native.c', 'platform/a733/cpu_pmu.c']
+                                'drivers/thermal/a733_thermal.c', 'platform/a733/cpu_pmu.c']
 DRAM_UNITS = ['apps/board-bundles-dram/main.c', 'apps/board-bundles-dram/sequence.c', 'drivers/dram/a733_dram.c',
               'arch/aarch64/device_memory.c']
 # Synchronous external abort on a data access: EC 0x25, DFSC 0b010000.
