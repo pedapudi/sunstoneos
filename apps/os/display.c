@@ -2,9 +2,8 @@
 /* Display output service (include/sunstone_display_service.h): the board's mini-HDMI output through TCON TV0 and the
  * display engine (DE).
  *
- * The register sequences are the ones the repository's display drivers implement, from the A733 vendor display and HDMI
- * drivers and the DesignWare HDMI driver (drivers/display/a733_hdmi.c, a733_hdmi_phy.c, a733_tcon_tv.c,
- * a733_display_engine.c, platform/a733/hdmi_native.c at 6da3eb2aa), rewritten here as straight-line owner code:
+ * The register sequences come from the A733 vendor display and HDMI drivers and the DesignWare HDMI driver, written here as
+ * straight-line owner code:
  * Copyright (C) 2016 Allwinner. Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved.
  * Copyright (C) 2013-2015 Mentor Graphics Inc. Copyright (C) 2011-2013 Freescale Semiconductor, Inc.
  * Copyright (C) 2010, Guennadi Liakhovetski <g.liakhovetski@gmx.de>
@@ -149,7 +148,7 @@ static int sample(uintptr_t a,unsigned width,uint32_t mask,uint32_t every,uint32
 }
 
 /* --- VO1: the HDMI controller, its PHY and TCON TV0 ------------------------------------------------------------------ */
-/* VO1 resets and gates (hdmi_native.c CCU_PREPARE): HDMI_24M/SFR 0x1690, TCON TV0 0x1604, HDMI 0x168c (two resets),
+/* VO1 resets and gates: HDMI_24M/SFR 0x1690, TCON TV0 0x1604, HDMI 0x168c (two resets),
  * the VO1 top 0x16cc and the VO1 bus reset 0x16ec. */
 static const struct step vo1_down[]={
     {0x16cc,1,0},{0x1604,1,0},{0x168c,1,0},{0x1690,1u<<31,0},
@@ -164,7 +163,7 @@ static const struct step hdmi_clocks[]={
     {0x168c,3u<<16,3u<<16},{0x1690,7u<<24,0},  /* SFR from SYS24M */
     {0x168c,1,1},{0x1690,1u<<31,1u<<31}
 };
-/* The PHY and controller state before DDC (a733_hdmi_phy.c preflight_steps): interrupts muted, AV mute set, the
+/* The PHY and controller state before DDC: interrupts muted, AV mute set, the
  * clocks of the main controller gated, the PHY powered with its output gate off. */
 static const struct step preflight_hdmi[]={
     {0x1ff,3,3},{0x1018,3,2},{0x4001,0x7f,0x7f},{0x4005,1,1},{0x3000,0xdf,0x16},{0x3006,0xff,0xf3}
@@ -316,7 +315,7 @@ static int probe(int edid)
 
 /* --- the display engine ---------------------------------------------------------------------------------------------- */
 /* PLL_DE (CCU 0x2e0) enabled, locked and at 2400 MHz from the 24 MHz reference, its 3X output (600 MHz, the DE clock's
- * parent 0, sun60iw2p1.dtsi assigned-clocks) gated on; the DE AHB and MBUS gates on (a733_media_clock.c stable()). */
+ * parent 0, sun60iw2p1.dtsi assigned-clocks) gated on; the DE AHB and MBUS gates on. */
 static int pll_de(void)
 {
     const uint32_t v=rd(CCU+0x2e0),n=((v>>8)&255)+1,p=((v>>16)&7)+1;
@@ -347,12 +346,12 @@ static int de_up(void)
     hd.de_up=1;
     if(!ccu(de_down,3)){de_down_all();return note(F_DE_RESET,0);}
     os_owner_sleep_us(10);   /* as for VO1 */
-    /* Power before the resets are released, as the DE images did (a733_display_framebuffer.c cold_step). */
+    /* The domain is powered and coherent before the resets are released. */
     if(!os_display_domain(&detail)){de_down_all();return note(F_DOMAIN1,detail);}
     if(!ccu(de_up_steps,5)){de_down_all();return note(F_DE_RESET,2);}
     return 1;
 }
-/* DE top and display 1 (vendor de_top.c; a733_display_engine.c setup): display 1's clock, reset and MBUS enables,
+/* DE top and display 1 (vendor de_top.c): display 1's clock, reset and MBUS enables,
  * display 1 routed to TCON TV0 (route 4), its output size, the RCQ header cleared; the overlay's layer 0 configured
  * but disabled, layers 1 to 3 cleared, the blender on pipe 0 over an opaque black background. */
 static int de_setup(uint32_t format)
@@ -364,7 +363,7 @@ static int de_setup(uint32_t format)
     };
     if(!fields(DE,top,sizeof top/sizeof *top))return 0;
     wr(DE+0x8148,size);wr(DE+0x8154,0);wr(DE+0x8158,0);wr(DE+0x815c,0);
-    /* The register blocks the vendor publishes, cleared (a733_display_engine.c spans): four layers of seven words,
+    /* The register blocks the vendor publishes, cleared: four layers of seven words,
      * the high addresses and window size, the downsampling words; the blender's two blocks. */
     static const struct {uint32_t offset,words;} spans[]={{OVL,7},{OVL+0x20,7},{OVL+0x40,7},{OVL+0x60,7},
         {OVL+0x80,3},{OVL+0xe0,7},{BLD,24},{BLD+0x80,32}};
@@ -378,7 +377,7 @@ static int de_setup(uint32_t format)
 }
 
 /* --- the HDMI video path ----------------------------------------------------------------------------------------------- */
-/* Controller video and packet configuration (a733_hdmi.c video_fixed) for 8-bit RGB with CTA limited range. */
+/* Controller video and packet configuration for 8-bit RGB with CTA limited range. */
 static const struct step video_fixed[]={
     {0x1000,0xfb,0x78},{0x1011,0xff,12},{0x1012,0xff,32},{0x1013,0xff,1},{0x1014,0xff,11},{0x1015,0x3f,22},
     {0x1016,0x3f,33},{0x10e0,0xff,0x10},{0x0801,0xff,0x40},{0x0802,0x27,0x27},{0x0803,3,0},{0x0804,0x7f,0x47},
@@ -434,7 +433,7 @@ static int phy_write(uint8_t address,uint16_t value)
     return (uint16_t)(os_owner_rd8(HDMI+0x3024)<<8|os_owner_rd8(HDMI+0x3025))==value;
 }
 /* PHY PLL from the DCXO: N 0x5a (26 MHz) or 0x62 (24 MHz), P0 31: 26 MHz x 91 / 32 = 73.9375 MHz or 24 MHz x 99 / 32 =
- * 74.25 MHz (vendor phy_top.c table rows, pinned in a733_hdmi_phy.c). The rest as the vendor's top_phy_config. */
+ * 74.25 MHz (vendor phy_top.c table rows). The rest as the vendor's top_phy_config. */
 static uint32_t pll_n(void){return hd.dcxo_hz==26000000?0x5a:0x62;}
 /* The pixel rate the PLL makes and the frame and vertical-blank times at it, rounded up. */
 static void rates(void)
@@ -459,7 +458,7 @@ static int hdmi_phy(void)
     if(!sample(PHY+0x40,4,1,50,20000)||!sample(PHY+0x40,4,1,50,20000))return note(F_PHY_PLL,rd(PHY+0x40));
     os_owner_sleep_us(21);
     if(!field(PHY+0x20,1u<<27,1u<<27))return note(F_PHY_PLL,1);
-    /* Controller PHY interface reset pulse, then its configuration (a733_hdmi_phy.c stages 6 to 11). */
+    /* Controller PHY interface reset pulse, then its configuration. */
     if(!hfield(0x3000,0x20,0))return note(F_PHY_PLL,2);
     os_owner_sleep_us(6);
     if(!hfield(0x3000,0x20,0x20)||!hfield(0x4005,1,0)||!hfield(0x3027,4,0)||!hfield(0x3028,0x44,0))
@@ -477,7 +476,7 @@ static int hdmi_phy(void)
     if(!(os_owner_rd8(HDMI+0x3004)&1))return note(F_PHY_LOCK,2);
     return 1;
 }
-/* TCON TV0 timing for the mode, the DE as its source, HDMI fed from TV0 with the PHY clock (a733_tcon_tv.c). */
+/* TCON TV0 timing for the mode, the DE as its source, HDMI fed from TV0 with the PHY clock. */
 static int tv_setup(void)
 {
     const struct sunstone_display_mode *m=&p720;

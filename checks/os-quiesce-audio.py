@@ -69,7 +69,8 @@ def main():
         assert source_problem(stopped, owner) == 'stop in the quiesce callback'
         unit = next(u for u in commands if u['file'].endswith('/apps/os/' + owner + '.c'))
         compiled_root = str(Path(unit['file']).resolve().parents[2])
-        flags = [flag.replace(compiled_root, str(ROOT)) for flag in shlex.split(unit['command'])]
+        flags = [flag.replace(compiled_root, str(ROOT)) for flag in shlex.split(unit['command'])
+                 if not flag.endswith('sunstone_relaxed_memory.h')]
         flags = flags[:flags.index('-o')]
         sources = ('checks/os-image-audio.c', 'apps/os/capture.c', 'drivers/audio/a733_i2s.c')
         command = flags + [str(ROOT / p) for p in (*sources, 'runtime/memory.c', 'runtime/memmove.c')] + [

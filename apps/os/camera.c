@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* CSI camera service (include/sunstone_csi_camera.h): the OS owner of the camera path, an optional service that starts
- * on the first open. The register sequences of the analog PHY, receiver, VIPP and capture DMA are those of the in-tree
- * drivers (drivers/camera/a733_camera_platform.c, a733_csi_receiver.c, a733_camera_route.c, a733_camera_dma.c), which
- * adapt the A733 Linux camera driver:
+ * on the first open. The register sequences of the analog PHY, receiver, VIPP and capture DMA adapt the A733 Linux camera
+ * driver:
  * Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved.
  * Copyright (c) 2007-2021 Allwinnertech Co., Ltd.
  * The sensor is the in-tree OV5640 driver (drivers/camera/ov5640.c), run by the owner over the connector's I2C bus.
@@ -288,8 +287,8 @@ static int sensor_run(void)
  * vind0 csi_top = csi_isp = <324000000>) and the SoC tree parents both on CLK_PLL_VIDEO0_4X (sun60iw2p1.dtsi vind0
  * clocks). 324 MHz * P0 must be 24 MHz * N with the VCO 24 MHz * N in the vendor clock driver's 1272-2520 MHz
  * (ccu-sun60iw2.c pll_video0_clk, N 53 to 105). Two integer points meet both: P0 4, N 54 (VCO 1296 MHz), and P0 6, N
- * 81 (VCO 1944 MHz). The first is chosen: the retired standalone camera image ran the board on it
- * (docs/history/camera-isp0-20261213.md, "24 MHz x 54 / 4"). The 3X output (P1) is not used and stays gated; the lock
+ * 81 (VCO 1944 MHz). The first is chosen: the board ran on it (24 MHz x 54 / 4) before this service
+ * existed. The 3X output (P1) is not used and stays gated; the lock
  * levels stay at their reset value 0. Bits outside the documented fields are kept as found, as the board kernel's
  * read-modify-writes keep them. */
 #define PLL_FIELDS UINT32_C(0xfc70ffe2) /* the documented fields but P1 (18:16), which the 4X output does not use */
@@ -353,7 +352,7 @@ static int hold_reset(void)
     if(ok)cam.clocks_open=0;
     return ok;
 }
-/* The media clock's source order (drivers/clock/a733_media_clock.c): resets released, module clocks configured while
+/* The media clock's source order: resets released, module clocks configured while
  * gated, bus gates, then module gates. CSI from VIDEO0PLL4X (source 5), ISP from VIDEO0PLL4X (source 4), both
  * undivided; the sensor clock CSI_MASTERn from the 24 MHz oscillator (source 0) undivided, still gated. */
 static int release_reset(void)
@@ -426,7 +425,7 @@ static unsigned ccu_close(uint32_t *word)
  * 31 and 21:0). */
 static uint32_t ccu_detail(unsigned step,int closing,uint32_t word)
 {return (word&UINT32_C(0x803fffff))|(uint32_t)step<<24|(closing?BIT(28):0u);}
-/* The shared analog PHY (docs/camera-platform.md, A733 manual 16.1.10): trim 0xb00 with link mode 0, internal
+/* The shared analog PHY (A733 manual 16.1.10): trim 0xb00 with link mode 0, internal
  * reference and no PRBS while power and reset stay clear; software calibration with SET 0x10 (the automatic-calibration
  * RESETN bit kept as found); then PWDNZ, RSTN, VREF and LVLDO in that order. */
 static unsigned analog_setup(void)
@@ -567,7 +566,7 @@ static int open_op(void *p)
 }
 
 /* --- modes ---------------------------------------------------------------------------------------------------------- */
-/* The receiver's limits (docs/csi-receiver.md): width a multiple of 16 up to 2592, even height up to 1944. */
+/* The receiver's limits: width a multiple of 16 up to 2592, even height up to 1944. */
 static int mode_of(unsigned size,struct ov5640_mode *m)
 {
     if(size>=OV5640_SIZES||ov5640_mode_get(m,(enum ov5640_size)size,OV5640_UYVY,0)!=1)return 0;
@@ -777,7 +776,7 @@ static int start_op(void *p)
     cam.slot_bytes=(cam.uv_offset+cam.plane+4095u)&~4095u;
     cam.frame_us=(uint32_t)(((uint64_t)cam.mode.htotal*cam.mode.vtotal*1000000u+cam.mode.pixel_hz-1u)/cam.mode.pixel_hz);
     cam.settle=settle_cycles(cam.mode.link_hz);
-    /* The vendor source's deskew defaults, 2 on port 0 and 7 on port 1 (combo_csi_reg.c, docs/csi-receiver.md). */
+    /* The vendor source's deskew defaults, 2 on port 0 and 7 on port 1 (combo_csi_reg.c). */
     cam.deskew=cam.bus->port?7u:2u;
     cam.info.width=cam.mode.width;cam.info.height=cam.mode.height;cam.info.csi_hz=CSI_HZ;
     cam.info.link_hz=cam.mode.link_hz;cam.info.pixel_hz=cam.mode.pixel_hz;

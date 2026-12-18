@@ -107,7 +107,7 @@ def main():
     flags = shlex.split(unit['command'])
     compiled_root = str(Path(unit['file']).resolve().parents[2])
     flags = [flag.replace(compiled_root, str(ROOT)) for flag in flags]
-    flags = flags[:flags.index('-o')]
+    flags = [f for f in flags[:flags.index('-o')] if not f.endswith('sunstone_relaxed_memory.h')]  # the model links the strict memory.c
     link = [str(ROOT / 'runtime/memory.c'), str(ROOT / 'runtime/memmove.c'), '-nostdlib', '--ld-path=' + str(args.lld),
             '-Wl,-Ttext=0x41000000', '-Wl,-e,os_check_run', '-Wl,--gc-sections',
             '-Wl,--wrap=os_audio_stream_open']

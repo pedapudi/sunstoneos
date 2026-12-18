@@ -8,6 +8,7 @@
 #include "task.h"
 #include "sunstone_app.h"
 #include "sunstone_deadline.h"
+#include "sunstone_notify.h"
 
 /* ss_counter_ticks() and ss_wait_until() share the A733 24 MHz counter. */
 #define COUNTER_HZ UINT64_C(24000000)
@@ -31,20 +32,20 @@ int nanosleep(const struct timespec *request, struct timespec *remaining)
     const uint64_t end = now + seconds * COUNTER_HZ + fraction;
     if (end == now) return 0;
     if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) { errno = EAGAIN; return -1; }
+    const uint64_t until_us = end / 24 + (end % 24 != 0);
     if (sunstone_deadline_registered()) {
         /* The main task's precise OS wait also publishes its supervision deadline.
          * A device completion may return early. */
-        const uint64_t until_us = end / 24 + (end % 24 != 0);
         do { ss_wait_until(until_us); } while (ss_counter_ticks() < end);
     } else {
-        /* Worker tasks have no reserved deadline slots. Round up a FreeRTOS
-         * relative delay past the deadline even at the end of the current tick. */
-        _Static_assert(COUNTER_HZ % configTICK_RATE_HZ == 0, "A733 counter ticks per scheduler tick");
+        /* A worker task has no reserved deadline slot. Its wait ends at the local deadline timer, to the microsecond, on
+         * the application task's wait index; a wake hint ends it early. */
         do {
-            uint64_t delta = (end - now) / (COUNTER_HZ / configTICK_RATE_HZ) + 1;
-            vTaskDelay(delta < portMAX_DELAY ? (TickType_t)delta : portMAX_DELAY - 1);
-            now = ss_counter_ticks();
-        } while (now < end);
+            if (sunstone_deadline_task_wait_until(until_us, SS_NOTIFY_DEADLINE) == SUNSTONE_DEADLINE_ERROR) {
+                errno = EINVAL;
+                return -1;
+            }
+        } while (ss_counter_ticks() < end);
     }
     return 0;
 }
