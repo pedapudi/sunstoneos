@@ -24,10 +24,12 @@ extern "C" {
 /* 2 when the volume is mounted writable, 1 when read-only (the card has no write fence), otherwise negative: the
  * startup step that failed in bits 15:8 of its negation and its status in bits 7:0 (apps/os/storage.c mount_card). */
 int ss_storage_mounted(void);
-/* Every open is served at once, with no declaration. A writer's flush buffer, which the storage service takes when the
- * file opens and returns at its close: the 4 MiB allocation unit the card is programming (docs/sd-card.md, "The write
+/* Every open is served at once, with no declaration. A writer's flush buffer is the storage service's. It starts at 4 KiB
+ * and grows with what the file has buffered, so a file costs memory in proportion to what it holds, and it is returned at the
+ * file's close. The most it takes is this: the 4 MiB allocation unit the card is programming (docs/sd-card.md, "The write
  * order") and 12 MiB behind it, what a 16 MB/s producer sends during the card's slowest unit write, 0.75 s
- * (docs/sd-card.md section 11). A reader needs no buffer. */
+ * (docs/sd-card.md section 11). A file that buffers less than a unit is written once, at its sync or close. A reader needs
+ * no buffer. */
 #define SS_FILE_WRITE_BUFFER_BYTES (16u << 20)
 /* A descriptor, or a negated errno value. A file opened for writing accepts writes only at its end. */
 int ss_file_open(const char *path, unsigned flags);
@@ -36,12 +38,24 @@ long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes);
 long ss_file_write(int fd, uint64_t offset, const void *data, size_t bytes);
 /* Flushes a writer's data and metadata to the card before it returns. */
 int ss_file_close(int fd);
+/* The same flush with the file left open: when it returns, everything written so far is durable. 0 or a negated errno
+ * value. */
+int ss_file_sync(int fd);
 int ss_file_stat(const char *path, uint64_t *size, int *directory);
 int ss_file_mkdir(const char *path);
-/* Removes a file or an empty directory. */
+/* Removes a file (-EISDIR for a directory); ss_file_rmdir removes an empty directory (-ENOTEMPTY, -ENOTDIR). */
 int ss_file_remove(const char *path);
+int ss_file_rmdir(const char *path);
 /* Replaces to when it exists. */
 int ss_file_rename(const char *from, const char *to);
+/* A directory listing. ss_dir_open gives a directory descriptor (a negated errno value: -ENOENT, -ENOTDIR). ss_dir_read
+ * gives the next entry other than "." and "..": 1 with its name (at most cap - 1 bytes and a NUL; -ENAMETOOLONG when it does
+ * not fit), its size and whether it is a directory (size and directory may be NULL), or 0 at the end. ss_dir_close ends the
+ * listing. Entries come in the order the volume stores them; an entry created or removed during the listing may or may not
+ * appear. Directory descriptors are separate from file descriptors. */
+int ss_dir_open(const char *path);
+int ss_dir_read(int dir, char *name, size_t cap, uint64_t *size, int *directory);
+int ss_dir_close(int dir);
 
 /* The microSD card as a block device, on a bench boot. There the volume above is the runner's image in DRAM and the OS
  * does not open the card, so an application may: to install files on the card's FAT32 partition with its own FAT32 code

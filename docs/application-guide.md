@@ -177,6 +177,14 @@ partition starts after the card's boot area, as on every card the tools
 prepare; the OS writes nowhere else on the card. `ss_storage_mounted` reports
 which.
 
+A directory is listed with `ss_dir_open`, `ss_dir_read` (name, size, whether it is
+a directory) and `ss_dir_close`; `ss_file_mkdir`, `ss_file_remove`, `ss_file_rmdir`
+and `ss_file_rename` change it. `ss_file_sync` makes what a writer has written
+durable without closing it. An open writer costs memory in proportion to what the
+file has buffered: its flush buffer starts at 4 KiB and reaches 16 MiB only for a
+file that buffers more than a 4 MiB allocation unit, so many small files can be
+open at once.
+
 ## One application has many tasks
 
 - **The main task** runs `<name>_main`. The OS creates it with the priority,

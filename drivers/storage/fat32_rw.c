@@ -1122,6 +1122,26 @@ size_t fwr_write(struct fwr_file *f, const void *data, size_t n)
     return n;
 }
 
+int fwr_rebuffer(struct fwr_file *f, uint8_t *buffer, size_t capacity)
+{
+    if (!f || f->closed || f->failed || !buffer || capacity < S || capacity % S) return FWR_INVALID;
+    /* A run in flight is read from the old buffer by the device. */
+    if (f->volume->flushing == f) return FWR_BUSY;
+    uint64_t boff = f->written_to & ~(uint64_t)(S - 1);
+    if (f->size - boff > capacity) return FWR_INVALID;
+    for (uint64_t o = boff; o < f->size;) {
+        size_t from = o % f->capacity, to = o % capacity;
+        uint64_t n = f->size - o;
+        if (n > f->capacity - from) n = f->capacity - from;
+        if (n > capacity - to) n = capacity - to;
+        memcpy(buffer + to, f->buffer + from, (size_t)n);
+        o += n;
+    }
+    f->buffer = buffer;
+    f->capacity = capacity;
+    return FWR_OK;
+}
+
 /* The alignment a flush honours: the allocation unit, or when the buffer is smaller than two units
  * the largest divisor of the unit (a power of two times a small factor) that fits half the buffer. */
 static uint32_t flush_unit(const struct fwr_file *f)

@@ -251,6 +251,60 @@ static void expect_file(const char *path, const uint8_t *expected, size_t bytes)
     assert(got == bytes && memcmp(actual, expected, bytes) == 0);
 }
 
+/* A writer outside the pool takes a buffer in proportion to what the file buffers, and the bytes are the stream however the
+ * buffer moved: from a file that starts inside a sector (so the ring wraps at an offset), across every doubling up to the
+ * largest size, and when a growth cannot allocate. */
+static void check_growth(void)
+{
+    uint8_t *data = scratch;
+    const size_t total = 3 * BUFFER + 4321, first = 700;
+    for (size_t i = 0; i < total + first; ++i) data[i] = (uint8_t)(i * 131 + i / 251);
+    assert(!fs.writer_bytes);
+    int pooled[POOL_FILES];
+    for (unsigned i = 0; i < POOL_FILES; ++i) {
+        char name[] = "/pool0.bin";
+        name[5] += (char)i;
+        pooled[i] = ss_open(&fs, name, SS_O_WRONLY | SS_O_CREAT);
+        assert(pooled[i] >= 0);
+    }
+    assert(fs.writer_bytes == POOL_FILES * BUFFER);
+    const size_t held = fs.writer_bytes;
+    /* A small file takes a small buffer. */
+    int fd = ss_open(&fs, "/grown.bin", SS_O_WRONLY | SS_O_CREAT);
+    assert(fd >= 0 && volume.files->capacity == SS_FS_FIRST_BUFFER && fs.writer_bytes == held + SS_FS_FIRST_BUFFER);
+    assert(ss_write(&fs, fd, data, first) == (ssize_t)first && volume.files->capacity == SS_FS_FIRST_BUFFER);
+    assert(ss_close(&fs, fd) == 0 && fs.writer_bytes == held);
+    expect_file("/grown.bin", data, first);
+    /* It continues from inside a sector, in writes that make the buffer double at each size, up to the largest. */
+    fd = ss_open(&fs, "/grown.bin", SS_O_WRONLY | SS_O_APPEND);
+    assert(fd >= 0 && volume.files->capacity == SS_FS_FIRST_BUFFER);
+    static const size_t step[] = {1000, 2500, 5000, 11000, 33000, 70000, 140000, 1};
+    size_t done = first;
+    size_t last = volume.files->capacity;
+    for (unsigned i = 0; done < total; i = (i + 1) % (sizeof step / sizeof step[0])) {
+        size_t n = step[i] < total - done ? step[i] : total - done;
+        assert(ss_write(&fs, fd, data + done, n) == (ssize_t)n);
+        done += n;
+        const size_t cap = volume.files->capacity;
+        assert(cap >= last && cap <= BUFFER && fs.writer_bytes == held + cap);
+        last = cap;
+    }
+    assert(last == BUFFER);
+    assert(ss_close(&fs, fd) == 0 && fs.writer_bytes == held);
+    expect_file("/grown.bin", data, total);
+    /* A growth that cannot allocate leaves the buffer as it is; the file is the same stream, flushed in smaller pieces. */
+    fd = ss_open(&fs, "/starved.bin", SS_O_WRONLY | SS_O_CREAT);
+    assert(fd >= 0);
+    allocations_before_failure = 0;
+    assert(ss_write(&fs, fd, data, total) == (ssize_t)total);
+    assert(volume.files->capacity == SS_FS_FIRST_BUFFER && allocations_before_failure == SIZE_MAX);
+    assert(ss_close(&fs, fd) == 0);
+    expect_file("/starved.bin", data, total);
+    for (unsigned i = 0; i < POOL_FILES; ++i) assert(ss_close(&fs, pooled[i]) == 0);
+    assert(!fs.writer_bytes);
+    assert(ss_unlink(&fs, "/grown.bin") == 0 && ss_unlink(&fs, "/starved.bin") == 0);
+}
+
 /* Start the second flight before a producer write wraps, then consume the flight from the retained pointer.
  * A one-sector wrap offset also forces a short flight or a split synchronous flush. */
 static void check_ring(int force)
@@ -349,6 +403,7 @@ static int cmd_functional(const char *out)
                (unsigned long long)r->paced[i].mismatches, (unsigned long long)r->paced[i].requests, r->paced[i].p50 / 24.0, r->paced[i].p99 / 24.0, r->paced[i].max / 24.0);
     }
     check_file_limits();
+    check_growth();
     if (volume.align_ok) {
         check_ring(0);
         check_ring(1);
