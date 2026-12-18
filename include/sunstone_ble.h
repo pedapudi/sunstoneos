@@ -162,6 +162,12 @@ int ss_ble_pairable(int accept);
  * 0 when the declared table is full, or -1 for invalid input or state. */
 int ss_ble_bonds_clear(void);
 int ss_ble_bond_import(const struct ss_ble_bond_record *record);
+/* Forget the saved key of one peer, by its identity address, while other links stay up (ss_ble_bonds_clear needs none).
+ * The radio owner erases it between its passes over the links and the call waits for that: 1 forgotten, 0 no saved key has
+ * that identity, -1 refused: the controller is not ready, no security is declared, a request of another task is under way, or
+ * a link to that peer is open (disconnect it first; its key may be in use). The call changes the cached table only; a file the
+ * application keeps of the bonds is the application's to rewrite. */
+int ss_ble_bond_remove(unsigned address_type, const uint8_t address[6]);
 /* The version-1 file codec for callers that serialize file access through a volume owner.
  * Decode yields 1 for an LE record, 0 for a Classic record, or -EBADMSG for invalid bytes. */
 void ss_ble_bond_encode(const struct ss_ble_bond_record *, uint8_t bytes[SS_BOND_FILE_RECORD_BYTES]);

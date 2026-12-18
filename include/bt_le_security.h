@@ -16,6 +16,12 @@ struct bt_le_security {
     int (*publish)(unsigned link, const struct bt_le_security_event *);
     unsigned generation, next_token, key_owner, ecc_failed, progress;
     atomic_uint refuse;   /* written by the application's task (ss_ble_pairable) */
+    /* The application's request to forget one saved key (bt_le_security_remove_post): its state, the peer's identity and
+     * the owner's answer. */
+    atomic_uint removal;
+    unsigned removal_type, removal_result;
+    uint8_t removal_address[6];
+    void *removal_waiter;
     struct { uint64_t tag; unsigned kind, opcode, link, generation; } command;
     struct { uint64_t deadline; unsigned kind, link, generation; } ecc;
 };
@@ -32,4 +38,16 @@ int bt_le_security_ccc(struct bt_le_security *, unsigned link, unsigned handle, 
 void bt_le_security_clear(const struct ss_ble *);
 void bt_le_security_expire(struct bt_le_security *, uint64_t now);
 int bt_le_security_import(const struct ss_ble *, const struct ss_ble_bond_record *);
+/* Forgetting one saved key while links are up is the owner's work, because the owner reads the table whenever a link connects
+ * or pairs. The application posts the peer's identity and the waiter it wants woken (post: 1, or -1 when the identity is not
+ * one or a request is already under way); the owner serves it between its passes over the links (serve: the waiter of the
+ * request it served, or NULL); the application takes the answer (finished: the answer is there; result: 0 not yet, else
+ * BT_LE_BOND_*), which frees the mailbox for the next request. A request that no owner serves can be taken back (cancel: 1
+ * taken back, 0 the owner has it). */
+enum { BT_LE_BOND_REMOVED = 1, BT_LE_BOND_ABSENT, BT_LE_BOND_IN_USE /* a link to the peer is open */ };
+int bt_le_security_remove_post(struct bt_le_security *, unsigned address_type, const uint8_t address[6], void *waiter);
+void *bt_le_security_serve(struct bt_le_security *);
+int bt_le_security_remove_finished(const struct bt_le_security *);
+int bt_le_security_remove_result(struct bt_le_security *);
+int bt_le_security_remove_cancel(struct bt_le_security *);
 #endif

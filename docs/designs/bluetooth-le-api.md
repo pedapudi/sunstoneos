@@ -368,6 +368,13 @@ which the storage service owns, the application encodes the record with
 `ss_ble_bonds_clear` and `ss_ble_bond_import`, as
 `apps/bluetooth-check/bond_store.c` does.
 
+`ss_ble_bond_remove(type, address)` forgets one peer's key while other links stay up, which `ss_ble_bonds_clear` and
+`ss_ble_bond_load` cannot. The radio owner reads the table whenever a link connects or pairs, so the call posts the identity
+to the owner and waits while the owner erases the key and its CCC values between its passes over the links. The controller
+holds no key (the host answers each LTK request), so nothing there forbids it. The key of a peer whose link is open is
+refused, because that link may be restoring or saving with it. The cached table changes; a file the application keeps is the
+application's to rewrite.
+
 `ss_ble_bond_load(fs, path)` replaces the runtime table while the application
 has no active links, initiations or advertisements. The loader applies the
 last key and the later CCC records for each identity. The radio owner resolves
