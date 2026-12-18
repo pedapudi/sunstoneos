@@ -7,7 +7,7 @@
  * one per core: the power service (core 0), the NPU bootstrap (core 1) and
  * the GPU retirement (core 6); see the comment above threaded_case(). Case
  * 10 runs the NPU retirement beside the DMA0 owner's final verification
- * (drivers/dma/a733_dma_platform.c) instead of the GPU's. None of the cases
+ * (drivers/dma/a733_dma.c) instead of the GPU's. None of the cases
  * is a hardware test.
  * Local stop assumes the caller already established controller quiescence;
  * neither firmware drain nor OS thermal policy is modeled here. */
@@ -17,7 +17,7 @@
 #undef main
 #include "a733_pmic_consumer.h"
 #include "a733_cpu_clock.h"
-#include "a733_dma_platform.h"
+#include "a733_dma.h"
 #include "a733_dma_regs.h"
 
 static struct a733_gpu_power gpu;
@@ -419,7 +419,7 @@ static int cpu_gpu_case(unsigned mode)
  * to the sampled runs in case 8 and to those runs in case 9. A failed condition
  * prints one JSON line with its "violation" text and aborts.
  * Case 10 is the returning lifetime's NPU retirement beside the RAM-copy
- * service's. The DMA0 owner's last step is a733_dma_platform_verify_retired:
+ * service's. The DMA0 owner's last step verifies adopted clock parents under the register lock:
  * under the platform register lock that the NPU sequencer also takes, it
  * reads the oscillator, PLL_REF, PERI0 and its gate words, the AHB, NSI and
  * MBUS fabric words, the DMA0 bus and MBUS gates and the controller, and
@@ -577,12 +577,14 @@ static void *gpu_thread(void *unused)
     atomic_store(&gpu_active,0);atomic_store(&gpu_done,1);atomic_store(&alive[1],0);
     return 0;
 }
-/* The DMA0 owner of case 10: the production platform state machine over the
- * NPU model's oscillator and CCU words, the model's platform register lock
- * and clock registry, and a DMA0 register file. It adopts the controller as
- * the OS does (cold 0: EL3 has opened its bus and MBUS gates). */
+/* The DMA0 owner of case 10: verifies the adopted DMA0 state via a733_dma_parents_valid
+ * over the NPU model's oscillator and CCU words, taking the model's platform register lock
+ * and clock registry just as apps/os/dma.c verify_adopted() does. */
 #define DMA0 UINT32_C(0x04601000)
-static struct a733_dma_platform dma0;
+static struct {
+    struct a733_clock_token token;
+    unsigned ready, retire_fault;
+} dma0;
 static uint32_t dma0_regs[0x500/4];
 static unsigned dma0_reads;
 MODEL_UNSANITIZED static uint32_t *dma0_word(uintptr_t a)
@@ -591,22 +593,30 @@ MODEL_UNSANITIZED static uint32_t *dma0_word(uintptr_t a)
     if(a>=CCU && a<CCU+0x2000)return word(a);
     assert(a>=DMA0 && a<DMA0+sizeof(dma0_regs) && !(a&3));return &dma0_regs[(a-DMA0)/4];
 }
-MODEL_UNSANITIZED static int dma0_read(void *v,uintptr_t a,uint32_t *out)
-{assert(v==&r && REGISTER_MINE);MODEL_GUARD();++dma0_reads;*out=*dma0_word(a);return 1;}
-/* Adoption and the final verification write nothing. */
-static int dma0_write(void *v,uintptr_t a,uint32_t value){(void)v;(void)a;(void)value;assert(0);return 0;}
-static enum a733_dma_platform_result dma0_acquire(void *v,const struct a733_dma_platform_config *c,
-    a733_clock_mask_t shared,struct a733_clock_token *token)
-{
-    assert(v==&r && !REGISTER_MINE);
-    if(token->id)return A733_DMA_PLATFORM_READY;
-    const enum a733_clock_result x=a733_clock_acquire(&m.clocks,c->owner,shared,A733_CLOCK_DMA0,c->deadline_us,token);
-    return x==A733_CLOCK_OK ? A733_DMA_PLATFORM_READY : x==A733_CLOCK_BUSY ? A733_DMA_PLATFORM_BUSY : A733_DMA_PLATFORM_RETAINED;
-}
+MODEL_UNSANITIZED static uint32_t dma0_read(uintptr_t a)
+{assert(REGISTER_MINE);MODEL_GUARD();++dma0_reads;return *dma0_word(a);}
 /* The DMA0 words the verification depends on, as the adopted owner left them. */
 static const uintptr_t dma0_words[]={0x07090160,CCU,CCU+0xa0,CCU+0xa8,CCU+0xac,CCU+0x1908,CCU+0x1988,CCU+0x500,CCU+0x580,
     CCU+0x588,CCU+0x704,CCU+0x5e4,DMA0+A733_DMA_REG_AUTO_GATE,DMA0+A733_DMA_REG_CPU_ROUTE,DMA0+A733_DMA_REG_MCU_ROUTE};
 static uint32_t dma0_before[sizeof(dma0_words)/sizeof(*dma0_words)];
+static int dma0_check_locked(void)
+{
+    const uint32_t osc=dma0_read(0x07090160),ref=dma0_read(CCU),peri0=dma0_read(CCU+0xa0);
+    const uint32_t pat0=dma0_read(CCU+0xa8),pat1=dma0_read(CCU+0xac);
+    const uint32_t gcfg=dma0_read(CCU+0x1908),gstat=dma0_read(CCU+0x1988);
+    const uint32_t fab[3]={dma0_read(CCU+0x500),dma0_read(CCU+0x580),dma0_read(CCU+0x588)};
+    static const uint32_t expected[3]={0x03000001,0x82000001,0x84000000};
+    const uint32_t bus=dma0_read(CCU+0x704),mbus=dma0_read(CCU+0x5e4);
+    if(!a733_dma_parents_valid(osc,ref,peri0,pat0,pat1,gcfg,gstat,fab,expected,bus,mbus))return 0;
+    if(dma0_read(DMA0+A733_DMA_REG_BUSY))return 0;
+    static const unsigned offsets[]={A733_DMA_QUIET_REGISTERS};
+    for(unsigned ch=0;ch<16;++ch)
+        for(unsigned j=0;j<sizeof(offsets)/sizeof(*offsets);++j)
+            if(dma0_read(DMA0+A733_DMA_REG_CHANNELS+A733_DMA_REG_CHANNEL_STRIDE*ch+offsets[j]))return 0;
+    return (dma0_read(DMA0+A733_DMA_REG_CPU_ROUTE)&0xffff)==1 &&
+           (dma0_read(DMA0+A733_DMA_REG_MCU_ROUTE)&0xffff)==0 &&
+           dma0_read(DMA0+A733_DMA_REG_AUTO_GATE)==4;
+}
 static void dma0_adopt(void)
 {
     memset(&dma0,0,sizeof(dma0));memset(dma0_regs,0,sizeof(dma0_regs));dma0_reads=0;
@@ -614,23 +624,23 @@ static void dma0_adopt(void)
      * auto-gating at 4 and channel 0 routed to the CPU, none to the MCU. */
     r.ccu[0x704/4]=0x10001;r.ccu[0x5e4/4]=0x40302|1;
     dma0_regs[A733_DMA_REG_AUTO_GATE/4]=4;dma0_regs[A733_DMA_REG_CPU_ROUTE/4]=1;
-    static const struct a733_dma_platform_operations ops={dma0_acquire,enter,leave,now_us,dma0_read,dma0_write};
-    struct a733_dma_platform_config c={.fabric={0x03000001,0x82000001,0x84000000},
-        .rate_hz={300000000,400000000,400000000},.expected_cpu=1,.desired_cpu=1,.owner=41,.handoff=0x1234,
-        .deadline_us=m.now+1000000};
-    assert(a733_dma_platform_init(&dma0,&c,&ops,&r));
-    enum a733_dma_platform_result x;
-    for(unsigned i=0;(x=a733_dma_platform_poll(&dma0))==A733_DMA_PLATFORM_PENDING;++i){assert(i<100);m.now+=20;}
-    assert(x==A733_DMA_PLATFORM_READY && a733_dma_platform_ready(&dma0));
+    const a733_clock_mask_t shared=A733_CLOCK_FABRIC|A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0;
+    assert(a733_clock_acquire(&m.clocks,41,shared,A733_CLOCK_DMA0,m.now+1000000,&dma0.token)==A733_CLOCK_OK);
+    assert(enter(&r,m.now+1000000)==1);
+    assert(dma0_check_locked());
+    leave(&r);
+    dma0.ready=1;
     for(unsigned i=0;i<sizeof(dma0_words)/sizeof(*dma0_words);++i)dma0_before[i]=*dma0_word(dma0_words[i]);
 }
 static void dma0_verify(void)
 {
-    const unsigned long begin=event();enum a733_dma_platform_result x;
-    while((x=a733_dma_platform_verify_retired(&dma0,run_limit))==A733_DMA_PLATFORM_BUSY)
+    const unsigned long begin=event();
+    while(enter(&r,run_limit)==0)
         bounded("deadline: the DMA0 verification stayed BUSY");
+    const int ok=dma0_check_locked();
+    leave(&r);
     const unsigned long end=event();
-    if(x!=A733_DMA_PLATFORM_READY)violation("the DMA0 retirement verification did not return READY",dma0.retire_fault);
+    if(!ok){dma0.ready=0;dma0.retire_fault=1;violation("the DMA0 retirement verification did not pass",1);}
     if(rec.verifications<sizeof(rec.verify_at)/sizeof(*rec.verify_at)){
         rec.verify_at[rec.verifications][0]=begin;rec.verify_at[rec.verifications][1]=end;
     }
@@ -685,7 +695,7 @@ static void dma_end_state(unsigned wire,uint32_t ahb,uint32_t mbus,uint32_t pck,
     if(r.ccu[0x2a0/4]!=job_pll)violation("PLL_NPU changed across the retirements",r.ccu[0x2a0/4]);
     if((r.ccu[0xb00/4]&(1u<<31)) || (r.ccu[0xb04/4]&0xf0001)!=(1u<<19))
         violation("the NPU local stop left its gates or resets open",r.ccu[0xb04/4]);
-    if(!a733_dma_platform_ready(&dma0) || dma0.retire_fault)violation("the DMA0 owner is not READY after its verifications",dma0.retire_fault);
+    if(!dma0.ready || dma0.retire_fault)violation("the DMA0 owner is not READY after its verifications",dma0.retire_fault);
     for(unsigned i=0;i<sizeof(dma0_words)/sizeof(*dma0_words);++i)
         if(*dma0_word(dma0_words[i])!=dma0_before[i])violation("a word the DMA0 owner verifies changed across the retirements",dma0_words[i]);
     struct a733_clock_token other={0};

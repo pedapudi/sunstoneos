@@ -65,8 +65,16 @@ enum a733_dma_result a733_dma_build(
     struct a733_dma_descriptor *output, size_t capacity, uint64_t descriptor_bus,
     const struct a733_dma_segment *segments, size_t count);
 
-/* Concrete immutable playback ring. Same validation/atomic failure contract;
- * every segment reads RAM and writes the same FIFO, with equal payload sizes. */
+/* Concrete immutable cyclic ring. Same validation/atomic failure contract;
+ * every segment shares the same FIFO endpoint and equal payload sizes. */
 enum a733_dma_result a733_dma_build_cyclic(struct a733_dma_descriptor *,size_t,
     uint64_t,const struct a733_dma_segment *,size_t);
+
+/* Verify the adopted DMA0 parent clocks, fabric selectors and gates from a snapshot
+ * of OSC (0x07090160), PLL_REF (CCU+0x00), PLL_PERI0 (CCU+0xa0/a8/ac/1908/1988),
+ * fabric AHB/NSI/MBUS (CCU+0x500/580/588), DMA0 BGR (CCU+0x704) and MBUS gate (CCU+0x5e4).
+ * Pure register-word check; no MMIO or locking. */
+int a733_dma_parents_valid(uint32_t osc, uint32_t ref, uint32_t peri0, uint32_t pat0, uint32_t pat1,
+    uint32_t gate_cfg, uint32_t gate_stat, const uint32_t fabric[3], const uint32_t expected_fabric[3],
+    uint32_t dma_bus, uint32_t mbus_gate);
 #endif

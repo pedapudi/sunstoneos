@@ -42,7 +42,7 @@ section 3 come from a host model of the shared service loop, run on
   status or from the absence of any device access what the device can still
   do. Examples: a request refused before any register write, or a DMA channel
   that reads back quiet with the saved descriptor (the check in
-  [drivers/dma/a733_dma_controller.c](../drivers/dma/a733_dma_controller.c)).
+  [apps/os/dma.c](../apps/os/dma.c)).
 
 ## 1. Mechanisms that cost time without a matching safety requirement
 
@@ -211,9 +211,6 @@ the CPU relies on it.
 
 **Where.**
 
-- [drivers/dma/dma_memory.c](../drivers/dma/dma_memory.c) `dma_memory_accept`
-  translates every 4 KiB page of every mapping on every submit, for job tables
-  that are fixed when the DMA service initializes.
 - [drivers/npu/a733_npu_memory.c](../drivers/npu/a733_npu_memory.c)
   `live_mappings` translates every page of the MMU arena and of every buffer
   in both `a733_npu_memory_publish` and `a733_npu_memory_finish`, and
@@ -246,13 +243,6 @@ checked once per granule.
 
 **Where.**
 
-- I2S cyclic receive: `a733_dma_cyclic_rx_copy` copies each 4 KiB period into
-  a snapshot, then `a733_i2s_stream_copy`
-  ([drivers/audio/a733_i2s_stream.c](../drivers/audio/a733_i2s_stream.c))
-  copies the snapshot to the client one byte at a time.
-  `dma_service_copy_period` ([drivers/dma/dma_service.c](../drivers/dma/dma_service.c))
-  checks the destination against every job's descriptors and mappings on each
-  call.
 - NPU: `npu_convolution_send` copies the input into the input buffer,
   `npu_convolution_output` copies the output out, and the large-graph build
   clears the whole intermediate pool on every job
@@ -433,11 +423,11 @@ most 768 MiB.
 
 | Metric | Baseline | Budget |
 | --- | --- | --- |
-| Bytes per descriptor, memory-to-memory and bulk device transfers | 4 KiB in the DMA pool (`exact_mapping` in [platform/a733/a733_dma_pool.c](../platform/a733/a733_dma_pool.c)); policy limit 1 MiB | At least 64 KiB when the transfer is that large |
+| Bytes per descriptor, memory-to-memory and bulk device transfers | 4 KiB in the RAM-copy path ([apps/os/dma.c](../apps/os/dma.c)) | At least 64 KiB when the transfer is that large |
 | Bytes per descriptor, cyclic audio | 4 KiB per period | Period of at least 5 ms of audio |
-| Interrupts per transfer | One when the interrupt is bound; tick polling otherwise | One per transfer or period |
-| Address translations per submit | One per 4 KiB of every mapping (counted) | Zero for an admitted job table |
-| Copies per received audio byte | Two, one of them byte by byte (counted) | One at most, by `memcpy` |
+| Interrupts per transfer | One per transfer or period (INTID 143) | One per transfer or period |
+| Address translations per submit | Zero after adoption ([apps/os/dma.c](../apps/os/dma.c)) | Zero for an admitted job table |
+| Copies per received audio byte | One by `memcpy` ([apps/os/audio.c](../apps/os/audio.c)) | One at most, by `memcpy` |
 
 ### GPU
 

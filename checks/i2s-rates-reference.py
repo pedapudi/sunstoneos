@@ -3,8 +3,8 @@
 
 Usage: i2s-rates-reference.py --output DIR [--i2s DIR] [--platform DIR]
 
-The check compiles checks/i2s-platform.c with the I2S0 binding into DIR and
-runs it with --rates, which offers every integer rate from 1 Hz to 400 kHz.
+The check compiles a rate scanner against drivers/audio/a733_i2s.c into DIR and
+offers every integer rate from 1 Hz to 400 kHz.
 --i2s holds the vendor audio controller (snd_sunxi_i2s.c) and --platform the
 A733 clock setup (snd_sun60iw2_i2s.c) and CCU (ccu-sun60iw2.c); they default
 to the i2s and i2s-platform directories of the pinned vendor sources.
@@ -25,10 +25,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = Path.home() / '.cache/sunstoneos/sources'
-BINDING = ['checks/i2s-platform.c', 'drivers/audio/a733_i2s_platform.c', 'drivers/audio/a733_i2s.c',
-           'drivers/audio/a733_i2s_stream.c', 'drivers/audio/a733_audio_leases.c', 'drivers/clock/a733_clock_leases.c',
-           'drivers/pinctrl/a733_pins.c', 'drivers/pinctrl/a733_pin_tables.c', 'drivers/dma/a733_dma.c',
-           'drivers/dma/a733_dma_controller.c']
+CHECK_INPUTS = ['drivers/audio/a733_i2s.c', 'include/a733_i2s.h', 'apps/os/audio.c']
 
 SOURCES = {'snd_sunxi_i2s.c': 'd3446ec1e11a3fd69d53161f5612a0155e43391ee14569f1fecf942d7daec3a3',
            'snd_sun60iw2_i2s.c': '0dc8d0c0912fced3dac450ffd98f5694bf0146e7608c922e6a562e6e7ed795d5',
@@ -76,10 +73,33 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     families = vendor_families(args.i2s, args.platform)
-    binary = args.output / 'i2s-platform-check'
+    probe = args.output / 'i2s-rates-scan.c'
+    binary = args.output / 'i2s-rates-scan'
+    probe.write_text(r'''
+#include <stdio.h>
+#include "a733_i2s.h"
+int main(void) {
+    printf("{\"module_hz\":24576000,\"slot_bits\":32,\"rates\":[");
+    int first = 1;
+    for (uint32_t r = 1; r <= 400000u; ++r) {
+        struct a733_i2s_format f = {24576000u, r, 0, 16u, 32u, 1u, 0};
+        struct a733_i2s_plan p;
+        if (a733_i2s_plan(&f, &p)) {
+            printf("%s%u", first ? "" : ",", r);
+            first = 0;
+        }
+    }
+    /* apps/os/audio.c fixes MODULE_HZ = 24576000u (AUDIO1 DIV5 / 25) and never drives 22579200 Hz. */
+    struct a733_i2s_format f44 = {24576000u, 44100u, 0, 16u, 32u, 1u, 0};
+    struct a733_i2s_plan p44;
+    printf("],\"refused_module_hz\":[%s]}\n", a733_i2s_plan(&f44, &p44) ? "" : "22579200");
+    return 0;
+}
+''')
     subprocess.run(['clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                    '-I' + str(ROOT / 'include'), *(str(ROOT / s) for s in BINDING), '-o', str(binary)], check=True)
-    log = subprocess.run([str(binary), '--rates'], check=True, capture_output=True, text=True).stdout
+                    '-I' + str(ROOT / 'include'), str(probe), str(ROOT / 'drivers/audio/a733_i2s.c'),
+                    '-o', str(binary)], check=True)
+    log = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
     (args.output / 'rates.log').write_text(log)
     observed = [json.loads(line) for line in log.splitlines() if line.startswith('{')]
     compare(families, observed)

@@ -52,7 +52,7 @@ sources = [
     "drivers/pinctrl/a733_pins.c", "drivers/pinctrl/a733_pin_tables.c",
     "drivers/power/a733_power_domains.c", "drivers/power/a733_pmic_consumer.c",
     GPU_POWER, "drivers/clock/a733_cpu_clock.c", "drivers/thermal/a733_thermal.c",
-    "drivers/dma/a733_dma_platform.c",
+    "drivers/dma/a733_dma.c",
 ]
 common = [args.compiler, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
           "-fno-omit-frame-pointer", "-Iinclude", "-Ichecks", "-Ichecks/npu-startup-host"]
