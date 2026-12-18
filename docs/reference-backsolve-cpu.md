@@ -390,7 +390,7 @@ barrier, or extra check (a check or step the reference does not perform).
 | (as above) | (as above) | The same comparisons include GICR_PWRR's group status bits, GICR_WAKER.ChildrenAsleep and GICR_ISPENDR0; the workload drain refuses any pending PPI other than SGI 0 and PPI 30 | same lines; `boot/a733/all-core-first-task-probe.S:205`–`224` | Extra check | Medium-low |
 | EL3 CPU interface: SRE, DFB, DIB, Enable; Secure PMR `0xff`; Group 0 and Secure Group 1 enabled | `gicv3_main.c:275`–`336` | ICC_SRE_EL3 = `0xf`; ICC_CTLR_EL3 = 0; Group 0 and both Group 1 enables cleared; Secure PMR `0xff` with readback | `continue.S:70`–`86` | Different value | Low: SunstoneOS uses no Secure interrupt |
 | EL1 CPU interface: PMR, BPR1 = 0, ICC_CTLR_EL1, all active-priority registers zeroed, Group 1 enabled | `irq-gic-v3.c:1202`–`1281` | ICC_CTLR_EL1 = 0, BPR1 = 0, PMR = 255, Group 1 enabled; active priorities not written | `continue.S:172`–`178` | Missing step | Low: each launch enters through a warm reset, which zeroes them (IHI 0069G 12.2.2) |
-| EL3 PMR before Nonsecure entry | `gicv3_main.c:275`–`336` | Present in the cached image; absent in the uncached image's continuation | `platform/a733/cpu_continue.S:60`–`128` | Missing step | Low unless the uncached image delivers interrupts |
+| EL3 PMR before Nonsecure entry | `gicv3_main.c:275`–`336` | Present: the continuation sets the Secure PMR | `apps/os/continue.S:82`–`86` | Matches | None |
 | Tick: CVAL = counter + delta | `arm_arch_timer.c:741` | CVAL = previous CVAL + interval | `apps/os/platform.c` (`platform_tick_ack`) | Different value | Low: a late tick fires again at once; bounded |
 | 10 kHz event stream for WFE waits | `arm_arch_timer.c:915`–`956` | CNTKCTL_EL1 = 3, no event stream | `continue.S:139`–`140` | Missing step | Low-medium: a lost event leaves a core in WFE with interrupts masked |
 | Lock release: store, DSB, SEV | Arm's recommended sequence; upstream FreeRTOS has SEV before DSB (`portable/GCC/ARM_CR82/port.c:1566`–`1580`) | Store, DSB, SEV | `patches/freertos-smp-c.patch:248`–`256` | None | None |
@@ -544,8 +544,7 @@ CPU0 return deadline is built in (the rank 7 diagnosis, "Every refusal in the di
 
 10. **The uncached image lacks the EL3 PMR write** (missing step). The cached
     continuation sets the Secure PMR before Nonsecure entry
-    (`apps/os/continue.S:82`–`86`); the uncached image's
-    continuation does not (`platform/a733/cpu_continue.S:60`–`128`). With
+    (`apps/os/continue.S:82`–`86`). With
     `SCR_EL3.FIQ = 1` and a Secure PMR below `0x80`, Nonsecure PMR writes are
     ignored (IHI 0069G 4.8.1), and no interrupt is delivered. This matters only
     if that image is used for interrupt delivery.

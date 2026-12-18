@@ -1,13 +1,13 @@
 # All eight CPUs have a diagnostic path into the SMP kernel
 
-The [CPU continuation](../platform/a733/cpu_continue.S) supplies the fixed target
+The [CPU continuation](../apps/os/continue.S) supplies the fixed target
 used by the [secondary entry](cpu-entry.md). It configures each core's local
 interrupt interface, installs separate EL3 and EL1 exception vectors, establishes
 an EL1 stack and translation profile, and joins the FreeRTOS secondary-start
 handshake. A primary entry uses the same EL1 setup and calls the image's primary
 kernel function.
 
-The implementation passes host sanitizer and instruction-emulator checks.
+The state machine (`platform/a733/cpu_continue.c`) passes a host sanitizer check; the assembly entry code has no instruction-level check.
 Physical execution remains unqualified. The native build requires a dedicated
 eight-core image; existing single-core and QEMU images retain their own startup.
 Cache-enabled coherent operation and applicable CPU/DSU errata remain required
@@ -168,32 +168,19 @@ The original entry acknowledgment remains unchanged.
 
 ## Evidence separates component execution from physical support
 
-The first batch passed host sanitizer checks and native instruction emulation:
+The host check builds the state machine under sanitizers and runs it:
 
 ```sh
 ~/.cache/sunstoneos/venv/bin/python checks/a733-cpu-continue.py \
-  --evidence ~/.cache/sunstoneos/evidence/cpu-continue-20261016
+  --evidence ~/.cache/sunstoneos/evidence/cpu-continue
 ```
 
-The host model checks all eight local banks with reordered redistributor frames,
-wait conditions, preserved unrelated bits, retained failures and table permissions.
-It injects uncertain and late completion at all 38 operations in the secondary
-sequence. The instruction harness executes the actual C and assembly continuation
-for every core. It also checks CPU-interface refusal, failed exclusives, shared-check
-refusal, missing primary readiness and late GIC completion.
-
-A focused follow-up checks corrected EL3 reset constants while reusing unchanged
-C objects and host evidence. A second follow-up reuses that same executed ELF
-and checks the noncacheable-exclusive Data Abort path and SVC119 argument routing.
-The final evidence directories are `cpu-continue-registers-20261016` and
-`cpu-continue-vectors-20261016` under the same cache location. Each records its
-reused evidence identity. The runner refuses to overwrite an evidence directory.
-
-The emulator models privileged registers, barriers, GIC accesses and exception-level
-transitions. Image hooks are bounded fixtures; these component results do not
-prove FreeRTOS task execution, physical translation behavior, inter-core exclusion,
-interrupt delivery or coherent caches. The dedicated image supplies separate
-integration checks. Existing entry and power-controller evidence remains valid.
+It checks all eight local banks with reordered redistributor frames, wait
+conditions, preserved unrelated bits, retained failures and table permissions,
+and injects uncertain and late completion at all 38 operations in the secondary
+sequence. It does not run the assembly entry code, FreeRTOS tasks, physical
+translation, inter-core exclusion, interrupt delivery or coherent caches. The
+runner refuses to overwrite an evidence directory.
 
 Source snapshots, commands, logs, native objects and executed images remain outside
 Git. The largest reported direct C stack frame is 272 bytes. The implementation
@@ -221,13 +208,10 @@ before reading local interrupt state. Each poll keeps the existing one-operation
 limit and checks the original deadline. Uncertain accesses retain ownership.
 Both native access adapters permit the selected frame's power register.
 
-Focused sanitizer cases cover an already-powered primary, a powered-down
+Focused sanitizer cases (`--gic-power-only`) cover an already-powered primary, a powered-down
 secondary, a group transition followed by a rejected request, each of the three
-power-operation failures, and both group and power-completion deadlines. Two
-native instruction cases reach the primary and secondary kernel-entry hooks.
-The models reject interrupt-state access before power-up. The cached adapter
-also compiles with the existing supervised image configuration. Evidence is
-under `~/.cache/sunstoneos/evidence/gic600-power-20261018/`.
+power-operation failures, and both group and power-completion deadlines. The
+models reject interrupt-state access before power-up.
 
 The returning diagnostic has not executed this correction. It needs matching
 redistributor power observation and cleanup before physical qualification.
