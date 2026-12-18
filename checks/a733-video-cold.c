@@ -309,6 +309,7 @@ struct lifetime {
     unsigned early; /* the open starts before the owner's first step, so the row waits for supply verification */
     unsigned refuse_first; /* service: the first open reaches its own deadline with the row pending, then a reopen */
     unsigned log; /* service: print the decode's writes */
+    unsigned reopen; /* after the quiesce's close, open the same decoder again */
 };
 struct outcome {
     int result;unsigned writes,owner_ppu_writes,owner_commands,decoder_pck_reads,polls_after_on;
@@ -346,7 +347,7 @@ static int service_open(struct a733_video_decoder *p,uint64_t d)
         ((uint64_t)(p->unit.identity[1]&0xfffff)<<32|(p->unit.identity[2]&0xfffff))==version);
     return r;
 }
-/* A closed decoder's next open or acquire: refused. */
+/* A faulted decoder's next open or acquire: refused. */
 static int reopen(struct a733_video_platform *p,struct a733_video_decoder *dec,uint64_t d)
 {
     uint64_t t=0;
@@ -491,20 +492,33 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
         }
     }
     if(result==1&&quiesce) {
+        const uint32_t started[3]={m->ccu[0xa88/4],m->ccu[0xa8c/4],m->ccu[0x220/4]&~LOCKBIT};
         const unsigned before=m->writes;c->quiesced=1;c->stopping=1;c->pll_seq=0;
         const uint64_t close_start=m->now;
         assert(a733_video_decoder_close(dec,run.deadline+200000,0)==1);
         assert(!m->lock&&m->writes>before);
         /* The close's hold is stamped after its lock and after its unlock. */
         assert(dec->cold.close_at>=close_start&&dec->cold.close_at<=dec->cold.closed_at&&dec->cold.closed_at<=m->now);
-        /* Closed for the rest of the power lifetime: a later open is refused with no access. */
-        {
-            const unsigned accesses=m->reads+m->writes;
-            assert(reopen(&p,dec,run.deadline+200000)==-1&&m->reads+m->writes==accesses&&!dec->unit.failed&&!m->lock);
-        }
         /* The quiesce leaves the entry state and domain 2 ON. */
         assert(!(m->ccu[0xa88/4]&0x80000000)&&!(m->ccu[0xa8c/4]&0x40004)&&domain_on());
         if(vendor)assert(m->ccu[0x220/4]==((A733_VIDEO_PLL_FACTORS)|(m->ccu[0x220/4]&(1u<<24))));
+        /* A closed decoder opens again, from the entry state the quiesce left: the start runs as the first did (the row is
+         * asked again and answered ON, the PLL is programmed again) and ends in the words the first start reached. */
+        if(l->reopen) {
+        c->quiesced=0;c->stopping=0;c->pll_seq=0;c->pll_locked=0;c->waiting=0;c->relock=0;
+        const uint64_t again_deadline=run.deadline+400000;
+        int again=0;unsigned tries=0;
+        while(!again&&++tries<20000) {
+            again=a733_video_decoder_open(dec,again_deadline);
+            if(!again&&a733_power_domain_state(&c->row)==A733_POWER_ROW_PENDING) {
+                if(d.notified||pm->now>=d.wake_at)service_step();
+                else if(d.wake_at!=UINT64_MAX)pm->now=d.wake_at;
+            }
+        }
+        assert(again==1&&dec->checked&&dec->requested&&!dec->unit.deadline&&!dec->unit.failed&&!m->lock&&domain_on());
+        assert(m->ccu[0xa88/4]==started[0]&&m->ccu[0xa8c/4]==started[1]&&(m->ccu[0x220/4]&~LOCKBIT)==started[2]);
+        assert(!dec->cold.closed_at&&dec->cold.entered_at&&dec->cold.on_at>=dec->cold.entered_at);
+        }
     }
     assert(clocks.holders[0].token.id==config.clock.id&&pck_client.lease.token==token);
     return o;
@@ -767,6 +781,14 @@ int main(int argc,char **argv)
         assert(reset.result==1&&!reset.owner_ppu_writes&&vm->events[0].address==CCU+0x5e4);
         printf("lifetime2 (CCU at the FEL words): result%d writes%u owner_ppu_writes%u\n",reset.result,reset.writes,
             reset.owner_ppu_writes);
+    }
+    /* A closed decoder opens again in the same power lifetime (a733_video_decoder_close, then a733_video_decoder_open): the
+     * words the first start reached come back, for the JPEG executor's open and for the service's. */
+    for(unsigned service=0;service<2;++service) {
+        const struct lifetime l={.ack_us=10,.pll=PLL_LOCKS,.pll_entry=FEL_PLL,.service=service,.reopen=1};
+        const struct outcome o=lifetime(&c,&l,0,0,1);
+        assert(o.result==1&&o.owner_commands==1);
+        printf("reopen (%s): result%d\n",service?"service":"executor",o.result);
     }
     /* The OS service's open and close from the FEL words, domain 2 OFF and then adopted ON. */
     {

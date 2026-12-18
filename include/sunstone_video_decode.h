@@ -14,10 +14,10 @@ extern "C" {
 /* Open: power, cold start and identity. */
 int ss_video_decode_open(void);
 int ss_video_decode_open_until(uint64_t deadline_us);
-/* Close: the quiesce (module gate, bus gate, reset, then PLL_VE0 disabled; domain 2 stays ON). The decoder then stays
- * closed for the rest of the board's power lifetime: a later open is refused. After an open that failed past its first
- * write, close runs the same steps once and returns -1 with the fault kept (ss_video_decode_fault); the application can
- * then end normally. */
+/* Close: the quiesce (module gate, bus gate, reset, then PLL_VE0 disabled; domain 2 stays ON). That is the entry state of the
+ * start, so a later open starts the decoder again and may follow at once. After an open that failed past its first write,
+ * close runs the same steps once and returns -1 with the fault kept (ss_video_decode_fault); the decoder then stays closed
+ * for the rest of the board's power lifetime, and the application can end normally. */
 int ss_video_decode_close(void);
 /* One baseline JPEG picture (8-bit YCbCr 4:2:0, one interleaved scan, at most 1920 by 1080), read from input_bytes
  * bytes at input_offset of the application's memory at input_base, decoded into packed active YU12 (the width by

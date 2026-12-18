@@ -411,17 +411,23 @@ started decoder (`faulted` 0, the quiesce) and for one that failed
 reset asserted, then PLL_VE0's output gate, lock enable, enable and LDO
 cleared, each write read back. That leaves `0x01204d00` with the board's bit
 24. Domain 2 stays ON and the critical gates stay as they are, so the end state
-is an admitted entry state for the next power lifetime.
+is an admitted entry state for the next start, whether a later power lifetime's or a reopen's.
 
 - The close writes only CCU words, so the state a fault left (PLL enabled with
   its output open or closed, the module gate open or closed) needs no decoder
   access.
 - After a fault, a unit that failed on a value or a deadline is closed. A unit whose failure was uncertain is never touched.
 - A close step whose readback differs fails the unit with the lock released.
-- Within one power lifetime the closed decoder stays closed: every later open
-  or acquire returns -1 with no register access.
+- A close of a started decoder leaves the entry state, so the same decoder opens again: the close drops the start's
+  progress (the cold step, the row request, the PLL state and the record, a733_video_unit_rearm) and the next open
+  runs the cold start from its beginning, asks the row again and ends in the words the first start reached
+  (`checks/video-cold.py`, the reopen cases). The rule that a closed decoder stays closed was a choice of the first
+  implementation, kept by no measurement: the model that admits the entry state for the next power lifetime already
+  admits the state the close leaves. After a fault the unit stays failed and closed for the rest of the power
+  lifetime: every later open or acquire returns -1 with no register access. The board has not yet run a second start
+  in one power lifetime.
 
-The OS service calls the close at most once
+The OS service calls the close once for each open, and once for a fault
 ([video-decode-os.md](video-decode-os.md#faults-after-the-first-write)).
 
 The A733 kernel performs the cold VCU pulse without inspecting compound identity.

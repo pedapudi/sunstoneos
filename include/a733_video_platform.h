@@ -117,7 +117,8 @@ int a733_video_decoder_cancel(struct a733_video_decoder *);
 /* The close of a started decoder (faulted 0) or of one that failed (faulted 1), in the vendor's order under one
  * register-lock hold; docs/video-platform.md, "Close", describes the steps and which failed units it touches. The
  * caller ensures no job is outstanding; d is a new deadline for this call. faulted 0 refuses a failed unit
- * with no access. 1 closed for the rest of the power lifetime (after a fault the unit stays failed); 0 effect-free
+ * with no access. 1 closed, in the entry state, so that the decoder opens again (after a fault the unit stays failed and closed for
+ * the rest of the power lifetime); 0 effect-free
  * busy lock, call again; -1 refused: an uncertain unit, untouched, or a close step whose readback differs. */
 int a733_video_decoder_close(struct a733_video_decoder *,uint64_t d,unsigned faulted);
 /* Pure scope derivation; requires the exclusive scopes below and the exact
