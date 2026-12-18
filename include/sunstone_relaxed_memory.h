@@ -12,6 +12,16 @@
  * runs 1796900355297467133-0802358b and 1796900731975304885-d143524d). Above 64 and 32 bytes checks/memory-unaligned.py
  * requires the routines to store in address order, which an inline expansion does not promise, so those stay calls. */
 #include <stddef.h>
+#ifdef __cplusplus
+/* A C++ unit names the routines through the library's declarations (std::memcpy is ::memcpy, and <cstring> undefines a macro
+ * of that name), so the symbols are redirected instead: every call in the unit binds to the unaligned routines. There is no
+ * inline expansion of a small constant copy as in C; C++ units build with -fno-builtin too and had none. */
+extern "C" {
+void *memcpy(void *__restrict dest, const void *__restrict src, size_t count) __asm__("ss_memcpy_unaligned");
+void *memmove(void *dest, const void *src, size_t count) __asm__("ss_memmove_unaligned");
+void *memset(void *dest, int value, size_t count) __asm__("ss_memset_unaligned");
+}
+#else
 void *ss_memcpy_unaligned(void *restrict dest, const void *restrict src, size_t count);
 void *ss_memmove_unaligned(void *dest, const void *src, size_t count);
 void *ss_memset_unaligned(void *dest, int value, size_t count);
@@ -38,4 +48,5 @@ static inline __attribute__((always_inline)) void *ss_memset_relaxed(void *dest,
 #define memcpy ss_memcpy_relaxed
 #define memmove ss_memmove_relaxed
 #define memset ss_memset_relaxed
+#endif
 #endif

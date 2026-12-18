@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """The code generation flags of the units of an OS image: which units are compiled for strict alignment.
 
-cmake/codegen-align.cmake lists the units that must keep -mstrict-align (code that runs with the MMU off, at EL3, or on
-Device memory) and the units that run under Normal write-back memory and are built with -mno-strict-align; the build writes
-both lists to alignment-classes.json beside compile_commands.json. This check reads the two files of an OS build and requires:
+cmake/codegen-align.cmake lists the units that must keep -mstrict-align (code that runs with the MMU off, at EL3, or reaches
+Device memory through an ordinary pointer); every other C and C++ unit of an OS image runs under Normal memory and is built with
+-mno-strict-align. The build writes the list to alignment-classes.json beside compile_commands.json. This check reads the two
+files of an OS build and requires:
 
 - every relaxed unit and every application unit has -mtune=cortex-a55, and no strict unit has it except the memory routines of
   the classes file's tuned_strict list (the tuning unrolls boot and device code by 9 percent and gains nothing there);
 - every unit on the strict list ends with -mstrict-align as the last of the two alignment flags (the last one wins);
-- every unit on the relaxed list ends with -mno-strict-align, and a C unit of it is compiled with the force-included
+- every other unit ends with -mno-strict-align, and a C or C++ unit of it is compiled with the force-included
   include/sunstone_relaxed_memory.h, so that it links the unaligned memory routines;
-- no unit is on both lists, and a unit on neither the strict, the strict-by-default nor the relaxed list is reported;
 - no function of a relaxed unit is reachable, by direct calls, from the EL3 code that runs before the MMU is on or on Device
   memory (a733_smp_boot, the return terminal): such a unit would fault on an unaligned access there and hang the boot;
-- a relaxed C unit calls the unaligned memory routines of runtime/memory_unaligned.c, and a strict unit the shared strict ones
+- a relaxed unit calls the unaligned memory routines of runtime/memory_unaligned.c, and a strict unit the shared strict ones
   (runtime/memory.c, memmove.c): the force-included header is the whole difference between them.
 
 Then it mutates the build record twice, once by removing -mstrict-align from a unit of the strict list and once by appending
@@ -61,37 +61,26 @@ def units(commands, classes):
 
 def problems(commands, classes):
     strict = [re.compile(p) for p in classes['strict']]
-    default = [re.compile(p) for p in classes['strict_default']]
-    relaxed = [re.compile(p) for p in classes['relaxed']]
-    found, count = [], {'strict': 0, 'relaxed': 0, 'default': 0, 'application': 0}
+    found, count = [], {'strict': 0, 'relaxed': 0, 'application': 0}
     for target, path, arguments in units(commands, classes):
         name = path
-        is_strict = any(p.search(path) for p in strict)
-        is_relaxed = any(p.search(path) for p in relaxed) or target in classes['applications']
-        if is_strict and is_relaxed:
-            found.append('%s: on both the strict and the relaxed list' % name)
-        elif is_strict:
+        is_strict = any(p.search(path) for p in strict) and target not in classes['applications']
+        if is_strict:
             count['strict'] += 1
             if effective(arguments) != 'strict':
                 found.append('%s: on the strict list but built without -mstrict-align' % name)
             tuned = any(re.search(p, path) for p in classes.get('tuned_strict', ()))
             if ('-mtune=cortex-a55' in arguments) != tuned:
                 found.append('%s: a strict unit %s -mtune=cortex-a55' % (name, 'without' if tuned else 'built with'))
-        elif is_relaxed:
+        elif not path.endswith('.S'):
             count['application' if target in classes['applications'] else 'relaxed'] += 1
             if effective(arguments) != 'relaxed':
-                found.append('%s: on the relaxed list but built with -mstrict-align' % name)
+                found.append('%s: not on the strict list but built with -mstrict-align' % name)
             if '-mtune=cortex-a55' not in arguments:
                 found.append('%s: not built with -mtune=cortex-a55' % name)
-            if re.search(r'\.c$', path) and not path.endswith('/runtime/memory_unaligned.c') \
+            if re.search(r'\.(c|cc|cpp)$', path) and not path.endswith('/runtime/memory_unaligned.c') \
                     and not any(HEADER in a for a in arguments):
-                found.append('%s: relaxed C unit without the force-included %s' % (name, HEADER))
-        elif any(p.search(path) for p in default):
-            count['default'] += 1
-            if effective(arguments) != 'strict':
-                found.append('%s: strict by default but built without -mstrict-align' % name)
-        elif not path.endswith('.S'):
-            found.append('%s: on no alignment list (cmake/codegen-align.cmake)' % name)
+                found.append('%s: relaxed unit without the force-included %s' % (name, HEADER))
     return found, count
 
 
@@ -131,7 +120,7 @@ def call_graph(elf_path, map_path):
 def el3_problems(graph, classes):
     """Functions of relaxed units reachable from the EL3 roots without passing into the EL1 world."""
     calls, names, objects, globals_ = graph
-    relaxed = [re.compile(p) for p in classes['relaxed']]
+    strict = [re.compile(p) for p in classes['strict']]
     assert all(root in globals_ for root in EL3_ROOTS), 'the EL3 roots are not in the image'
     stops = {globals_[n] for n in EL1_ENTRIES if n in globals_}
     seen, stack = {}, [(globals_[root], None) for root in EL3_ROOTS]
@@ -146,7 +135,7 @@ def el3_problems(graph, classes):
     found = []
     for at in sorted(seen, key=lambda a: (names[a], a)):
         obj = objects.get(at)
-        if obj and any(r.search('/' + obj.split('.dir/', 1)[-1][:-4]) for r in relaxed):
+        if obj and not any(r.search('/' + obj.split('.dir/', 1)[-1][:-4]) for r in strict):
             chain, step = [names[at]], at
             while seen.get(step):
                 step = seen[step]
@@ -186,8 +175,9 @@ def main():
         bad, _ = problems(changed, classes)
         assert any(victim in line and 'strict' in line for line in bad), (kind, victim, bad[:3])
         mutants.append({'mutation': kind, 'unit': victim.replace(str(ROOT) + '/', ''), 'refused': True})
-    relaxed_victim = next(e['file'] for e in commands if any(p.search(e['file']) for p in map(re.compile, classes['relaxed']))
-                          and '-mno-strict-align' in e['command'] and e['file'].endswith('.c')
+    relaxed_victim = next(e['file'] for e in commands if '-mno-strict-align' in e['command']
+                          and re.search(r'CMakeFiles/(%s)\.dir' % '|'.join(map(re.escape, classes['targets'])), e.get('output', ''))
+                          and not any(p.search(e['file']) for p in strict) and e['file'].endswith('.c')
                           and not e['file'].endswith('memory_unaligned.c'))
     changed = copy.deepcopy(commands)
     for entry in changed:
@@ -200,15 +190,15 @@ def main():
     graph = call_graph(args.elf, args.build / 'os-image/image.map')
     reached = el3_problems(graph, classes)
     assert not reached, '\n'.join(reached[:20])
-    # Mutation: the contract admission, which runs at EL3, listed as relaxed.
-    changed = dict(classes, relaxed=classes['relaxed'] + [r'/apps/os/admission\.c$'])
+    # Mutation: the contract admission, which runs at EL3, taken off the strict list.
+    changed = dict(classes, strict=[p for p in classes['strict'] if not re.search(p, '/apps/os/admission.c')])
     assert any(line.startswith('a733_smp_contract_valid ') or 'a733_smp_contract_refusal' in line
                for line in el3_problems(graph, changed)), \
         'a relaxed unit reachable from EL3 passed the check'
-    mutants.append({'mutation': 'listed apps/os/admission.c, which the EL3 boot calls, as relaxed', 'refused': True})
+    mutants.append({'mutation': 'took apps/os/admission.c, which the EL3 boot calls, off the strict list', 'refused': True})
     (args.output / 'result.json').write_text(json.dumps({'counts': count, 'mutations': mutants}, indent=1))
-    print('PASS alignment classes: %d strict, %d strict by default, %d relaxed and %d application units follow their lists, '
-          'no relaxed function is reachable from EL3; %d mutations refused' % (count['strict'], count['default'], count['relaxed'], count['application'], len(mutants)))
+    print('PASS alignment classes: %d strict, %d relaxed and %d application units follow the strict list, '
+          'no relaxed function is reachable from EL3; %d mutations refused' % (count['strict'], count['relaxed'], count['application'], len(mutants)))
 
 
 main()
