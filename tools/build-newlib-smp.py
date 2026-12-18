@@ -41,9 +41,16 @@ key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[
 build = cache / "build/newlib-smp" / key
 prefix = cache / "host" / ("newlib-smp-" + key)
 build.mkdir(parents=True, exist_ok=True)
-env = dict(os.environ, PATH=str(args.toolchain.resolve() / "bin") + os.pathsep + os.environ["PATH"],
-           CFLAGS_FOR_TARGET=flags)
 patched = build / "source"
+# Where the build ran, and where the toolchain lives, must not reach libc.a and libm.a through debug information and __FILE__:
+# the library would then differ by host and by cache key, and so would every image that links it. Each root gets the name
+# that the image builds give it (cmake/aarch64-clang.cmake), longest last because the compiler uses the last map that matches.
+# They are added here, not to `flags`, which the cache key hashes: the key would then depend on the paths it names.
+roots = sorted([(patched, "newlib-smp-src"), (build, "newlib-smp-build"), (prefix, "newlib-smp"),
+                (args.toolchain.resolve(), "newlib")], key=lambda root: len(str(root[0])))
+maps = " ".join(f"-ffile-prefix-map={path}={name}" for path, name in roots)
+env = dict(os.environ, PATH=str(args.toolchain.resolve() / "bin") + os.pathsep + os.environ["PATH"],
+           CFLAGS_FOR_TARGET=f"{flags} {maps}")
 if not patched.exists():
     # Staged beside the result and renamed into place, so that an interrupted copy or a patch that fails leaves no tree that the
     # next run would take for a patched one. The patch applies exactly (--fuzz=0), as cmake/patch.cmake does.

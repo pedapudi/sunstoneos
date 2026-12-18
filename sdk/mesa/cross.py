@@ -64,16 +64,22 @@ def native_tools(output, jobs):
     return {**env, 'PATH': ':'.join([*paths, env['PATH']])}
 
 
-def cross_file(path, newlib, smp):
+def cross_file(path, newlib, smp, source, build):
     sysroot = newlib / 'aarch64-none-elf'
     target_lib = smp / 'aarch64-none-elf/lib'
     gcc_lib = newlib / 'lib/gcc/aarch64-none-elf/14.3.1'
+    # Where the checkout, the toolchain and this build live must not reach __FILE__ and the debug information of the archive,
+    # which every image links. The names are those of the image builds (cmake/aarch64-clang.cmake); the longest root goes last
+    # because the compiler uses the last map that matches.
+    prefix = [f'-ffile-prefix-map={root}={name}' for root, name in sorted(
+        [(ROOT, 'src'), (newlib, 'newlib'), (smp, 'newlib-smp'), (source, 'mesa-src'), (build, 'mesa-build')],
+        key=lambda item: len(str(item[0])))]
     c = ['--target=aarch64-none-elf', '-march=armv8.1-a+lse', '-mtune=cortex-a76',
          '-ffunction-sections', '-fdata-sections', '-ftls-model=local-exec',
          '-DHAVE_SUNSTONEOS=1', '-D_GNU_SOURCE', '-D__DYNAMIC_REENT__=1',
          '-I' + str(HERE / 'runtime/include'),
          '-isystem', str(smp / 'aarch64-none-elf/include'), '-isystem', str(sysroot / 'include'),
-         '-idirafter', str(ROOT / 'include'), '-include', 'alloca.h']
+         '-idirafter', str(ROOT / 'include'), '-include', 'alloca.h', *prefix]
     cxx = ['-fno-use-cxa-atexit', '-isystem', str(sysroot / 'include/c++/14.3.1'),
            '-isystem', str(sysroot / 'include/c++/14.3.1/aarch64-none-elf'), *c]
     link = ['--target=aarch64-none-elf', '--ld-path=' + str(LLD), '-nostdlib',
@@ -186,8 +192,10 @@ def main():
         if file.is_file():
             key.update(file.relative_to(ROOT).as_posix().encode())
             key.update(file.read_bytes())
-    key.update(os.fsencode(args.newlib.resolve()))
-    key.update(os.fsencode(args.smp_newlib.resolve()))
+    # The toolchain by its name and the SMP runtime by the digests of its installed files, not by where they are: the identity,
+    # which is compiled into the driver, must not change with the directory they sit in.
+    key.update(args.newlib.resolve().name.encode())
+    key.update(json.dumps(json.loads((args.smp_newlib / 'build.json').read_text())['outputs'], sort_keys=True).encode())
     for compiler in (CC, CXX):
         key.update(subprocess.check_output([compiler, '--version']))
     key.update(repr(OPTIONS).encode())
@@ -202,7 +210,7 @@ def main():
         prepare(source, build_id)
         (target / 'source-ready').touch()
     if not (build / 'build.ninja').exists():
-        cross_file(ini, args.newlib.resolve(), args.smp_newlib.resolve())
+        cross_file(ini, args.newlib.resolve(), args.smp_newlib.resolve(), source, build)
         call([VENV / 'bin/meson', 'setup', build, source, '--cross-file', ini, *OPTIONS], env=env)
     call([VENV / 'bin/ninja', '-C', build, '-j', args.jobs, DRIVER], env=env)
     archive, size = link_driver(build, target)

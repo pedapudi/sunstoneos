@@ -106,6 +106,45 @@ def main():
     assert not list((home / '.cache/sunstoneos/build/newlib-smp').glob('*/source')), 'a failed patch left a source tree behind'
     results['newlib-staging'] = 'a failed patch leaves nothing'
 
+    # With a patch that applies, the builder hands the compiler a map for each root that would put a host path into libc.a: the
+    # build, the patched source and the toolchain (and the install prefix), the longest last. A fake configure and make record
+    # what the builder passes them.
+    (source / 'file.c').write_text('different\n')
+    (source / 'configure').write_text('#!/bin/sh\nprintf "%s\\n" "$CFLAGS_FOR_TARGET" > flags.txt\nprintf "%s\\n" "$@" > arguments.txt\n')
+    (toolchain / 'bin/make').write_text('#!/bin/sh\n[ "$1" = install-target-newlib ] && mkdir -p "$(sed -n s/^--prefix=//p arguments.txt)"\nexit 0\n')
+    for tool in (source / 'configure', toolchain / 'bin/make'):
+        tool.chmod(0o755)
+    built = subprocess.run([sys.executable, '-B', str(fixture / 'tools/build-newlib-smp.py')], capture_output=True, text=True,
+                           env={**harness.environment(), 'HOME': str(home)})
+    assert not built.returncode, built.stdout + built.stderr
+    build, prefix = next((home / '.cache/sunstoneos/build/newlib-smp').iterdir()), Path(built.stdout.strip())
+    maps = [m for m in (build / 'flags.txt').read_text().split() if m.startswith('-ffile-prefix-map=')]
+    expected = [(build / 'source', 'newlib-smp-src'), (build, 'newlib-smp-build'), (prefix, 'newlib-smp'), (toolchain.resolve(), 'newlib')]
+    expected.sort(key=lambda root: len(str(root[0])))
+    assert maps == [f'-ffile-prefix-map={path}={name}' for path, name in expected], maps
+    results['newlib-prefix-maps'] = 'the build, source, prefix and toolchain are renamed'
+
+    # The Mesa SDK's cross compiles map the same kinds of root, and compiling with its maps leaves no path of the build in the object.
+    spec = importlib.util.spec_from_file_location('mesa_cross', ROOT / 'sdk/mesa/cross.py')
+    cross = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cross)
+    mesa = out / 'mesa-fixture'
+    newlib, smp, src, bld = (mesa / name for name in ('newlib', 'newlib-smp', 'src', 'build'))
+    for directory in (newlib, smp, src, bld):
+        directory.mkdir(parents=True)
+    ini = mesa / 'sunstone.ini'
+    cross.cross_file(ini, newlib, smp, src, bld)
+    c_args = ast.literal_eval(next(line for line in ini.read_text().splitlines() if line.startswith('c_args = ')).split(' = ', 1)[1])
+    mesa_maps = [a for a in c_args if a.startswith('-ffile-prefix-map=')]
+    assert mesa_maps == [f'-ffile-prefix-map={path}={name}' for path, name in sorted(
+        [(cross.ROOT, 'src'), (newlib, 'newlib'), (smp, 'newlib-smp'), (src, 'mesa-src'), (bld, 'mesa-build')],
+        key=lambda root: len(str(root[0])))], mesa_maps
+    (src / 'a.c').write_text('const char *where(void) { return __FILE__; }\n')
+    subprocess.run(['clang-21', '--target=aarch64-none-elf', '-g', '-c', '../src/a.c', '-o', 'a.o', *mesa_maps], cwd=bld, check=True,
+                   env=harness.environment())
+    assert str(mesa).encode() not in (bld / 'a.o').read_bytes(), 'the Mesa object names the build computer\'s directories'
+    results['mesa-prefix-maps'] = 'the checkout, toolchain, runtime, source and build are renamed'
+
     # Board mode: a supervised-only profile never switches the mode on itself.
     def configure(name, *options):
         build = out / name
