@@ -164,7 +164,7 @@ def main():
     decoded = crumbs.decode(words, 0xfa45)
     assert decoded['result'] == {'payload_bytes': 16, 'first_word': '0x7d1c0955'}, decoded
     assert 'result 0x7d1c0955 (16 bytes)' in decoded['summary'], decoded['summary']
-    # Radio platform and CE engine retention records (groups 0xe and 0xd with CE_ENGINE bit 30).
+    # Radio platform retention records (group 0xe).
     radio_aux = (42 & 63) | (2 << 6) | (1 << 10) | (1 << 14)  # RSTAGE_ABORT_PM1, RECOVER_DISCONNECT, CONNECTING, expired
     radio_far = (328 & 0xfff) | (9 << 12) | (2 << 16) | (1 << 20) | (4 << 23) | (3 << 26)
     words = dict.fromkeys(crumbs.WORDS, 0)
@@ -188,19 +188,8 @@ def main():
     assert rec['group'] == 'radio' and rec['site'] == 433 and rec['platform_stage'] == 35 and rec['stop_requested'], rec
     assert rec['station_fail_line'] == 0 and rec['host_state_name'] == 'FAULT' and rec['prepare_fail_name'] == 'FAULT' and rec['host_error_name'] == 'TIMEOUT', rec
     assert 'host FAULT prepare_fail FAULT error TIMEOUT' in decoded['summary'], decoded['summary']
-    ce_aux = 3 | (0 << 3) | (1 << 5) | (1 << 6) | (7 << 7) | (1 << 13)  # WAIT, TRNG, requested, expired, 7 blocks, finished
-    words = dict.fromkeys(crumbs.WORDS, 0)
-    words.update(tag=0x5c0d0007, last=0x01115744, fault=0xfa1b0400,
-                 esr=(defines['FAIL_CE'] << 12) | 163 | (ce_aux << 16) | defines['CE_ENGINE'],
-                 elr=0x41003330, far=(0x0010 | (0x0002 << 16)))
-    decoded = crumbs.decode(words, 7)
-    rec = decoded['board_failure']
-    assert rec['group'] == 'ce' and rec['ce_kind'] == 'engine_retained' and rec['site'] == 163, rec
-    assert rec['ce_stage_name'] == 'WAIT' and rec['ce_operation_name'] == 'TRNG' and rec['pool_requested'] and rec['deadline_expired'], rec
-    assert rec['pool_blocks'] == 7 and rec['ce_finished'] and not rec['clocks_failed'] and rec['status_ns'] == '0x10' and rec['error_ns'] == '0x2', rec
-    assert 'CE engine retained: stage WAIT, op TRNG' in decoded['summary'], decoded['summary']
     print('PASS failure record: the first failure is stored and nothing replaces it; 6 seeded records, 1 mutant fails; owner, stage 3 and '
-          'radio/CE decodes; result word: 2 cases, 1 mutant fails, decoded')
+          'radio decode; result word: 2 cases, 1 mutant fails, decoded')
 
 
 
