@@ -22,6 +22,14 @@ int os_board_name_parse(char name[SS_BOARD_NAME_MAX + 1], const uint8_t *line, s
     return 1;
 }
 
+int os_board_name_choose(char name[SS_BOARD_NAME_MAX + 1], const uint8_t *line, size_t bytes, const uint32_t *sid)
+{
+    if (bytes && os_board_name_parse(name, line, bytes)) return 1;
+    if (!sid) return 0;
+    os_board_name_default(name, sid);
+    return 1;
+}
+
 void os_board_name_default(char name[SS_BOARD_NAME_MAX + 1], const uint32_t sid[4])
 {
     static const char domain[] = "sunstone-name";

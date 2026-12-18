@@ -11,7 +11,7 @@ An image links the service when its application lists
 
 One open can decode a sequence of baseline JPEG frames. Each frame completes
 on INTID 81 and drains before the owner returns its packed YU12 pixels.
-The service stays closed after CLOSE until the next board power lifetime.
+After CLOSE the service opens again; a service that closed after a fault stays closed until the next board power lifetime.
 Port 3-1 has decoded and verified 64 repetitions of the 48-by-32 fixture.
 The H.264 and HEVC executors have standalone applications.
 See the [video evidence](evidence/video.jsonl).
@@ -81,7 +81,7 @@ The service follows the rule in [the failure-return audit](designs/failure-retur
 
 1. A failure after the first write puts the service in FAULT. The open returns -1, and `ss_video_decode_fault` gives the step and value. The service keeps its tokens and gates and starts nothing new. Outside a stop the failure is recorded with the OS at once (site `0x941`), which makes the service unavailable, and the owner closes the device before it answers the call that failed.
 2. The application's close, or the stop's close if it comes first, runs the binding's close once with `faulted` set ([video-platform.md, Close](video-platform.md#close)).
-3. When every step reads back, the service is CLOSED and stays closed for the power lifetime. The close answers -1, the fault stays in `ss_video_decode_fault`, and the quiesce reports DONE. The run therefore ends with a normal return and its result record.
+3. When every step reads back, the service is CLOSED and, after a fault, stays closed for the power lifetime. The close answers -1, the fault stays in `ss_video_decode_fault`, and the quiesce reports DONE. The run therefore ends with a normal return and its result record.
 4. Two cases make the service stay FAULT, and the quiesce then reports fault site `0x941`, with the failing step in bits 31:24 and its value in bits 23:0:
    - a close step whose readback differs;
    - a binding failure whose effect is unknown, which the close does not touch.

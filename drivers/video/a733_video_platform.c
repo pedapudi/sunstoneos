@@ -188,6 +188,8 @@ static int cold(struct a733_video_decoder *p)
 /* The start: the cold start, or the inherited powered baseline under one hold. */
 static int start(struct a733_video_decoder *p)
 {
+    /* The record of an earlier start and close was taken by the caller; this start records its own. */
+    if(!p->cold_step&&p->cold.closed_at)p->cold=(struct a733_video_cold_record){0};
     struct a733_video_unit *u=&p->unit;
     if(p->config.start==A733_VIDEO_COLD_NS_ROM)return cold(p);
     int r=lock(u);if(r!=1)return r;
@@ -273,7 +275,13 @@ int a733_video_decoder_close(struct a733_video_decoder *p,uint64_t d,unsigned fa
     if(!close_steps(u))return fail(u);
     if(unlock(u)!=1)return -1;
     p->cold.closed_at=u->last_now;
-    p->checked=p->prepared=0;p->quiesced=1;u->failed=faulted;
+    p->checked=p->prepared=0;u->failed=faulted;
+    /* The close leaves the entry state (domain 2 ON, the PLL disabled, reset asserted, the gates closed), which the next
+     * start admits as the first did: a closed decoder opens again. After a fault the unit stays failed and closed for the
+     * rest of the power lifetime. */
+    if(faulted){p->quiesced=1;return 1;}
+    p->cold_step=p->step=p->requested=0;
+    a733_video_unit_rearm(u);
     return 1;
 }
 /* VeReset policy45/52 delegates external reset; policy51 uses top+4 bit16.

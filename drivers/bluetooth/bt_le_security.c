@@ -168,12 +168,89 @@ int bt_le_security_import(const struct ss_ble *app, const struct ss_ble_bond_rec
     return 1;
 }
 
+/* The mailbox: IDLE, FILLING while the application writes the identity, POSTED, SERVING while the owner works, DONE. */
+enum { REMOVE_IDLE, REMOVE_FILLING, REMOVE_POSTED, REMOVE_SERVING, REMOVE_DONE };
+
+int bt_le_security_remove_post(struct bt_le_security *host, unsigned address_type, const uint8_t address[6], void *waiter)
+{
+    unsigned idle = REMOVE_IDLE;
+    if (!address_is_identity(address_type, address) || all_zero(address, 6) ||
+        !atomic_compare_exchange_strong_explicit(&host->removal, &idle, REMOVE_FILLING, memory_order_acq_rel,
+                                                 memory_order_acquire))
+        return -1;
+    host->removal_type = address_type;
+    memcpy(host->removal_address, address, 6);
+    host->removal_waiter = waiter;
+    atomic_store_explicit(&host->removal, REMOVE_POSTED, memory_order_release);
+    return 1;
+}
+
+/* The key is erased where it stands, so that no other slot moves: a link holds the slot of its own peer (sec->bond,
+ * sec->replacement) and would follow it to another peer's key. A link to the peer itself may be using the key (a restore, a
+ * stored LTK reply, a CCC to save), so that one is refused. */
+static unsigned remove_bond(struct bt_le_security *host)
+{
+    const struct ss_ble *app = host->app;
+    const unsigned slot = identity_slot(app, host->removal_type, host->removal_address);
+    if (slot == NO_PEER)
+        return BT_LE_BOND_ABSENT;
+    for (unsigned link = 0; link < host->le->count; ++link) {
+        const struct link_security *sec = security_at(host, link);
+        if (sec->generation && (sec->bond == slot || sec->replacement == slot))
+            return BT_LE_BOND_IN_USE;
+    }
+    erase(&app->bond_storage[slot], sizeof(app->bond_storage[slot]));
+    if (app->attribute_count)
+        memset(bond_ccc(app, slot), 0, app->attribute_count);
+    return BT_LE_BOND_REMOVED;
+}
+
+void *bt_le_security_serve(struct bt_le_security *host)
+{
+    unsigned posted = REMOVE_POSTED;
+    if (!atomic_compare_exchange_strong_explicit(&host->removal, &posted, REMOVE_SERVING, memory_order_acq_rel,
+                                                 memory_order_acquire))
+        return NULL;
+    host->removal_result = remove_bond(host);
+    /* The waiter is read first: once DONE is stored the application may post the next request over it. */
+    void *const waiter = host->removal_waiter;
+    atomic_store_explicit(&host->removal, REMOVE_DONE, memory_order_release);
+    return waiter;
+}
+
+int bt_le_security_remove_finished(const struct bt_le_security *host)
+{
+    return atomic_load_explicit(&host->removal, memory_order_acquire) == REMOVE_DONE;
+}
+
+int bt_le_security_remove_result(struct bt_le_security *host)
+{
+    if (atomic_load_explicit(&host->removal, memory_order_acquire) != REMOVE_DONE)
+        return 0;
+    const unsigned result = host->removal_result;
+    atomic_store_explicit(&host->removal, REMOVE_IDLE, memory_order_release);
+    return (int)result;
+}
+
+int bt_le_security_remove_cancel(struct bt_le_security *host)
+{
+    unsigned posted = REMOVE_POSTED;
+    return atomic_compare_exchange_strong_explicit(&host->removal, &posted, REMOVE_IDLE, memory_order_acq_rel,
+                                                   memory_order_acquire);
+}
+
 void bt_le_security_init(struct bt_le_security *host, struct bt_le *le, const struct ss_ble *app,
                          int (*publish)(unsigned, const struct bt_le_security_event *))
 {
-    /* The application's choice (ss_ble_pairable) outlives the controller. */
+    /* The application's choice (ss_ble_pairable) and a request to forget a key outlive the controller. */
+    uint8_t address[6];
+    memcpy(address, host->removal_address, 6);
     *host = (struct bt_le_security){.le = le, .app = app, .publish = publish, .key_owner = NO_PEER,
-                                    .refuse = atomic_load_explicit(&host->refuse, memory_order_acquire)};
+                                    .refuse = atomic_load_explicit(&host->refuse, memory_order_acquire),
+                                    .removal = atomic_load_explicit(&host->removal, memory_order_acquire),
+                                    .removal_type = host->removal_type, .removal_result = host->removal_result,
+                                    .removal_waiter = host->removal_waiter};
+    memcpy(host->removal_address, address, 6);
 }
 
 static void init_smp(const struct bt_le_security *host, unsigned link)

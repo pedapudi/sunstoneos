@@ -205,6 +205,10 @@ int fwr_exists(struct fwr_volume *, const char *path, uint64_t *size, int *is_di
  * units advised) belong to the file until close. The buffer resides in Normal memory. */
 int fwr_open(struct fwr_volume *, struct fwr_file *, const char *path, unsigned mode,
              uint64_t prealloc_bytes, uint8_t *buffer, size_t capacity);
+/* Moves the file's buffered bytes into another buffer of another capacity (a multiple of 512, holding at least the bytes not
+ * yet written), which the file then owns; the caller releases the old one. FWR_BUSY while a write-behind run of the file reads
+ * the old buffer: the file is unchanged and the caller may try again after fwr_wait. */
+int fwr_rebuffer(struct fwr_file *, uint8_t *buffer, size_t capacity);
 /* Buffers up to n bytes from Normal memory without touching the card and returns the number accepted. */
 size_t fwr_write(struct fwr_file *, const void *data, size_t n);
 /* Writer-task call. With force it writes everything buffered and returns when the card has it. Otherwise it flushes aligned

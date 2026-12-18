@@ -450,7 +450,13 @@ static int run(unsigned op,const struct call *c)
         return 1;}
     case OP_PWM_CAPTURE:{
         /* The falling edge reloads the timer and the rising edge latches the low time
-         * (A733 User Manual V1.00, sections 18.7.5.4 and 18.7.8.30). */
+         * (A733 User Manual V1.00, sections 18.7.5.4 and 18.7.8.30).
+         * The owner polls here, for the duration of the call, although PWM0 has an interrupt (GIC_SPI 35, INTID 67). The
+         * latch is the 16-bit counter, so a rising edge more than 65536 prescaled counts after the falling edge latches a
+         * wrapped value; the loops below bound that from the last poll that saw the falling edge still clear, which is
+         * within one read of the edge. An interrupt wait would know the edge only as late as the interrupt's latency, and
+         * the bound would then widen by that latency, which no board run has measured (docs/designs/header-gpio-pwm.md).
+         * The call is a diagnostic of the pad's waveform, bounded by the caller's timeout. */
         if(phase!=PWM_OPEN||!(s->flags&SS_PWM_CAPTURE))return -1;
         const unsigned ch=s->pin->pwm_channel;
         struct ss_pwm_capture *o=c->out;

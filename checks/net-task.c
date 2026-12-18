@@ -1545,6 +1545,148 @@ static void test_mdns(void)
     nframes = 0;
 }
 
+/* The records of one DNS message that a check looks for: the first of a type and owner, with its data and class. */
+struct mdns_record { bool found; unsigned cls, ttl; const uint8_t *data; size_t bytes; char target[256]; };
+static void mdns_find(const uint8_t *dns, size_t len, unsigned type, const char *owner, struct mdns_record *out)
+{
+    size_t at = 12;
+    *out = (struct mdns_record){0};
+    const unsigned records = rd16(dns + 6) + rd16(dns + 8) + rd16(dns + 10);
+    for (unsigned i = 0; i < records; ++i) {
+        char name[256];
+        if (!dns_name_read(dns, len, &at, name) || at + 10 > len)
+            return;
+        const unsigned t = rd16(dns + at);
+        const size_t bytes = rd16(dns + at + 8);
+        if (!out->found && t == type && !strcmp(name, owner)) {
+            out->found = true;
+            out->cls = rd16(dns + at + 2);
+            out->ttl = rd32(dns + at + 4);
+            out->data = dns + at + 10;
+            out->bytes = bytes;
+            size_t next = at + 10 + (type == 33 ? 6 : 0);
+            if (type == 12 || type == 33)
+                CHECK(dns_name_read(dns, len, &next, out->target));
+        }
+        at += 10 + bytes;
+    }
+}
+
+/* From frame `from`: after the third probe, the first announcement (a response whose A record is not a goodbye), or NULL. */
+static const uint8_t *mdns_announced(unsigned from, uint64_t *now, uint64_t *next, size_t *bytes)
+{
+    unsigned probes = 0;
+    for (unsigned guard = 0; guard < 100; ++guard) {
+        for (unsigned i = from; i < nframes; ++i) {
+            const uint8_t *f = frames[i];
+            if (frame_len[i] < 54 || f[23] != 17 || rd16(f + 34) != MDNS_PORT)
+                continue;
+            if (!(f[44] & 0x80u)) {
+                ++probes;
+                continue;
+            }
+            struct mdns_record a;
+            *bytes = frame_len[i] - 42;
+            mdns_find(f + 42, *bytes, 1, "bench.local", &a);
+            if (probes >= 3 && a.found && a.ttl)
+                return f + 42;
+        }
+        from = nframes;
+        *now = *next;
+        *next = net_pass(net, *now);
+    }
+    return NULL;
+}
+
+/* An application's service without SSH: the board's name answers, the service is announced under it, a second service
+ * joins and a withdrawal leaves the other announced again, and a stop says goodbye to what is left. */
+static void test_mdns_application(void)
+{
+    struct net_env env = {.alloc = xalloc, .release = xfree, .secret = {7, 0, 0, 0, 0, 0, 0, 0, 31}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 57344};
+    memcpy(dev.mac, mac, sizeof mac);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    if (!net)
+        return;
+    static const uint8_t text[] = {4, 'a', '=', 'b', 'c'};
+    static const uint8_t split[] = {5, 'a'};
+    CHECK(net_mdns_publish(net, "bench", "demo._tcp", 8080, text, sizeof text) == -1 &&
+          net_mdns_publish(net, "bench", "_demo._icmp", 8080, text, sizeof text) == -1 &&
+          net_mdns_publish(net, "bench", "_Demo._tcp", 8080, text, sizeof text) == -1 &&
+          net_mdns_publish(net, "bench", "_a-service-name-too-long._tcp", 8080, text, sizeof text) == -1 &&
+          net_mdns_publish(net, "bench", "_demo._tcp", 0, text, sizeof text) == -1 &&
+          net_mdns_publish(net, "bench", "_demo._tcp", 8080, split, sizeof split) == -1 &&
+          net_mdns_publish(net, "", "_demo._tcp", 8080, text, sizeof text) == -1);
+    const int demo = net_mdns_publish(net, "bench", "_demo._tcp", 8080, text, sizeof text);
+    CHECK(demo >= 0);
+    CHECK(net_pass(net, 0) == UINT64_MAX && nframes == 0);       /* nothing leaves before an address */
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    uint64_t now = 0, next = net_pass(net, now);
+    size_t bytes = 0;
+    const uint8_t *announcement = mdns_announced(0, &now, &next, &bytes);
+    CHECK(announcement != NULL);
+    if (announcement) {
+        struct mdns_record a, ptr, srv, txt, ssh;
+        mdns_find(announcement, bytes, 1, "bench.local", &a);
+        mdns_find(announcement, bytes, 12, "_demo._tcp.local", &ptr);
+        mdns_find(announcement, bytes, 33, "bench._demo._tcp.local", &srv);
+        mdns_find(announcement, bytes, 16, "bench._demo._tcp.local", &txt);
+        mdns_find(announcement, bytes, 12, "_ssh._tcp.local", &ssh);
+        CHECK(a.found && a.bytes == 4 && rd32(a.data) == ADDR && ptr.found && !strcmp(ptr.target, "bench._demo._tcp.local"));
+        CHECK(srv.found && rd16(srv.data + 4) == 8080 && !strcmp(srv.target, "bench.local"));
+        CHECK(txt.found && txt.bytes == sizeof text && !memcmp(txt.data, text, sizeof text) && !ssh.found);
+    }
+    /* SSH joins the same name, and both services are announced together, the second service under the same host. */
+    uint8_t key[32] = {0};
+    CHECK(net_ssh_discovery(net, "other-name", 2222, 0, key));
+    char name[NET_SSH_NAME_MAX + 1];
+    CHECK(net_ssh_hostname(net, NULL, name) && !strcmp(name, "bench"));
+    announcement = mdns_announced(nframes, &now, &next, &bytes);
+    CHECK(announcement != NULL);
+    if (announcement) {
+        struct mdns_record demo_ptr, ssh_ptr;
+        mdns_find(announcement, bytes, 12, "_demo._tcp.local", &demo_ptr);
+        mdns_find(announcement, bytes, 12, "_ssh._tcp.local", &ssh_ptr);
+        CHECK(demo_ptr.found && ssh_ptr.found && !strcmp(ssh_ptr.target, "bench._ssh._tcp.local"));
+    }
+    /* The application's service goes: every record gets its goodbye, and the SSH listener is announced again. */
+    unsigned before = nframes;
+    net_mdns_unpublish(net, demo);
+    CHECK(net_control_pending(net));
+    now = next + 1;
+    next = net_pass(net, now);
+    const uint8_t *goodbye = mdns_frame(before, true, &bytes);
+    CHECK(goodbye != NULL);
+    if (goodbye) {
+        struct mdns_record ptr;
+        mdns_find(goodbye, bytes, 12, "bench._demo._tcp.local", &ptr);
+        struct mdns_record srv;
+        mdns_find(goodbye, bytes, 33, "bench._demo._tcp.local", &srv);
+        CHECK(srv.found && srv.ttl == 0);
+    }
+    announcement = mdns_announced(before, &now, &next, &bytes);
+    CHECK(announcement != NULL);
+    if (announcement) {
+        struct mdns_record demo_ptr, ssh_ptr;
+        mdns_find(announcement, bytes, 12, "_demo._tcp.local", &demo_ptr);
+        mdns_find(announcement, bytes, 12, "_ssh._tcp.local", &ssh_ptr);
+        CHECK(!demo_ptr.found && ssh_ptr.found && ssh_ptr.ttl != 0);
+    }
+    /* The name alone, and every place taken: four services, then a refusal. */
+    CHECK(net_mdns_publish(net, NULL, NULL, 0, NULL, 0) >= 0);
+    CHECK(net_mdns_publish(net, NULL, "_a._udp", 1, NULL, 0) >= 0 && net_mdns_publish(net, NULL, "_b._udp", 2, NULL, 0) >= 0);
+    CHECK(net_mdns_publish(net, NULL, "_c._udp", 3, NULL, 0) == -1);
+    before = nframes;
+    net_mdns_close(net);
+    CHECK(net_control_pending(net));
+    net_pass(net, next + 1);
+    CHECK(mdns_frame(before, true, &bytes) != NULL);
+    CHECK(!net_control_pending(net));
+    net_destroy(net);
+    nframes = 0;
+}
+
 int main(void)
 {
     test_reorder();
@@ -1561,6 +1703,7 @@ int main(void)
     test_link_loss_frees_connections();
     test_close_sends_last_bytes();
     test_mdns();
+    test_mdns_application();
     if (failures) {
         printf("FAIL: %d\n", failures);
         return 1;

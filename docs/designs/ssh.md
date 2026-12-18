@@ -457,7 +457,7 @@ through the board's own file code (`checks/ssh-linux.c --card`); with `--file-ms
 The volume is the storage service's ([SD card](../sd-card.md#the-storage-service), `apps/os/storage.c`): it mounts the
 card's FAT32 partition when the OS starts, under the write fence from the card's MBR, and recovers a dirty volume there. SSH
 uses it and does not own it. With `files` nonzero (`include/sunstone_ssh.h`) the service serves the volume; every open
-is served at once, and a writer's flush buffer is the storage service's (`SS_FILE_WRITE_BUFFER_BYTES`). Without a
+is served at once, and a writer's flush buffer is the storage service's (it grows with the file, up to `SS_FILE_WRITE_BUFFER_BYTES`). Without a
 volume the service serves no files, unless its identity is on the card, when it serves nothing.
 
 The storage worker serializes requests from SFTP, shell commands, Python, the settings commands and the

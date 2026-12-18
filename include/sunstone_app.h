@@ -102,9 +102,10 @@ extern const uint32_t ss_result_bytes;
  * task first runs. It changes nothing for a task already in the space. */
 void ss_large_attach(void *task);
 /* Memory while the application runs (docs/designs/application-memory-layout.md). The C library's heap starts as the
- * image's linked heap and grows from the memory ledger on demand, in 2 MiB blocks, so malloc needs no declaration; an
+ * image's linked heap and grows from the memory ledger on demand, in 4 KiB pages (by at least a quarter of its size, so a
+ * growing heap makes few calls), so malloc needs no declaration; an
  * input too large to copy is read from its file into memory taken here. ss_memory_acquire takes bytes, rounded up
- * to whole 2 MiB blocks, from the memory ledger, zeroes it and maps it in the application's tables with the CPU access
+ * to whole 4 KiB pages (to whole 2 MiB blocks when a GPU bit is set: a GPU queue maps its memory in blocks), from the memory ledger, zeroes it and maps it in the application's tables with the CPU access
  * asked for: SS_MEMORY_READ, or SS_MEMORY_READ | SS_MEMORY_WRITE. *base receives its address, which is also its physical
  * address. SS_MEMORY_UNCACHED maps it non-cacheable instead of write-back, so CPU stores reach memory without cache
  * maintenance. The GPU bits say that a GPU address space may map the memory: SS_MEMORY_GPU_READ for a buffer the GPU
@@ -136,7 +137,7 @@ int ss_memory_release(void *base);
  *   ledger_bytes: bytes the memory ledger's owners hold: applications, device buffers, the network, both heaps.
  *   ledger_meta_bytes: the ledger's own entry storage, which grows with the most extents ever held at once.
  *   heap_bytes: bytes in the kernel heap's allocated blocks (pvPortMalloc), which the ledger sees only as whole spans.
- *   c_heap_bytes: bytes in the C library heap's allocated blocks (malloc), which the ledger sees only as 2 MiB growth.
+ *   c_heap_bytes: bytes in the C library heap's allocated blocks (malloc), which the ledger sees only as the heap's growth.
  *   tasks: tasks that exist. deadline_owners: deadline wait slots that hold an owner (never given back while the task
  *   lives). files: open file and directory handles of the storage service. */
 struct ss_pool_usage {

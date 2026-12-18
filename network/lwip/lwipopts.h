@@ -36,21 +36,29 @@
 #define LWIP_MDNS_SEARCH 0
 #define LWIP_NUM_NETIF_CLIENT_DATA 1  /* The responder owns one pointer on the netif. */
 
-/* The one IPv4 SSH service's largest message before compression. The record writer
- * checks uncompressed room before writing each record. Allow A, reverse PTR, service
- * type PTR, service instance PTR, SRV and TXT, plus a legacy unicast question. */
+/* The largest announcement: the host's records and the records of every service, each at its worst case, before
+ * compression. The record writer checks uncompressed room before writing each record, and a record that does not fit ends the
+ * message, so the packet holds the worst case: A, reverse PTR, then for each service the type PTR, the service
+ * instance PTR, SRV and TXT, plus a legacy unicast question. A service is SSH (its text is the name, the run and the
+ * fingerprint) or an application's (a type of SS_MDNS_TYPE_MAX bytes with its length, and SS_MDNS_APP_TXT_MAX bytes of text,
+ * which net.h gives as NET_MDNS_TYPE_MAX and NET_MDNS_TXT_MAX). */
+#define MDNS_MAX_SERVICES 4
+#define SS_MDNS_TYPE_MAX 16
+#define SS_MDNS_APP_TXT_MAX 100
 #define SS_MDNS_HOST_WIRE (1 + MDNS_LABEL_MAXLEN + sizeof "\005local")
-#define SS_MDNS_SERVICE_WIRE (sizeof "\004_ssh\004_tcp\005local")
+#define SS_MDNS_SERVICE_WIRE (1 + SS_MDNS_TYPE_MAX + sizeof "\004_tcp\005local")
 #define SS_MDNS_INSTANCE_WIRE (1 + MDNS_LABEL_MAXLEN + SS_MDNS_SERVICE_WIRE)
 #define SS_MDNS_REVERSE_WIRE (sizeof "\003255\003255\003255\003255\007in-addr\004arpa")
 #define SS_MDNS_ENUM_WIRE (sizeof "\011_services\007_dns-sd\004_udp\005local")
 #define SS_MDNS_FINGERPRINT_TEXT ((32 * 8 + 5) / 6)
 #define SS_MDNS_TXT_WIRE (sizeof "name=" + MDNS_LABEL_MAXLEN + sizeof "run=" + 2 * sizeof(uint64_t) + \
                           sizeof "fp=SHA256:" + SS_MDNS_FINGERPRINT_TEXT)
-#define MDNS_OUTPUT_PACKET_SIZE (12 + (SS_MDNS_HOST_WIRE + 10 + 4) + \
-    (SS_MDNS_REVERSE_WIRE + 10 + SS_MDNS_HOST_WIRE) + (SS_MDNS_ENUM_WIRE + 10 + SS_MDNS_SERVICE_WIRE) + \
+#define SS_MDNS_SERVICE_RECORDS (SS_MDNS_ENUM_WIRE + 10 + SS_MDNS_SERVICE_WIRE) + \
     (SS_MDNS_SERVICE_WIRE + 10 + SS_MDNS_INSTANCE_WIRE) + (SS_MDNS_INSTANCE_WIRE + 10 + 6 + SS_MDNS_HOST_WIRE) + \
-    (SS_MDNS_INSTANCE_WIRE + 10 + SS_MDNS_TXT_WIRE) + (SS_MDNS_INSTANCE_WIRE + 4))
+    (SS_MDNS_INSTANCE_WIRE + 10 + SS_MDNS_TXT_WIRE)
+#define MDNS_OUTPUT_PACKET_SIZE (12 + (SS_MDNS_HOST_WIRE + 10 + 4) + \
+    (SS_MDNS_REVERSE_WIRE + 10 + SS_MDNS_HOST_WIRE) + MDNS_MAX_SERVICES * (SS_MDNS_SERVICE_RECORDS) + \
+    (SS_MDNS_INSTANCE_WIRE + 4))
 #define LWIP_DNS 1
 /* The DHCP parser forwards each server option fragment to the resolver port. */
 #define LWIP_DHCP_MAX_DNS_SERVERS 0

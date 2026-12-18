@@ -91,6 +91,9 @@ struct a733_video_unit {
     unsigned pll_state,pll_started,pll_locked,pll_done,pll_reads;
 };
 extern const struct a733_video_unit_desc a733_video_decoder_unit,a733_video_encoder_unit;
+/* After a close that left the unit in its entry state: forget the start's progress (PLL state, lock and deadline) so that the
+ * next start reads the entry state again and runs from its beginning. The identity and the leases stay. */
+void a733_video_unit_rearm(struct a733_video_unit *);
 
 /* How a unit starts: from the state an earlier owner left (INHERITED), or from the boot ROM's FEL state (COLD_NS_ROM),
  * which powers the domain through the owner's row and programs the unit's PLL_VE. */

@@ -142,7 +142,7 @@ int a733_rtc_read(struct a733_rtc *r,struct a733_rtc_time *out)
 }
 int a733_rtc_arm(struct a733_rtc *r,unsigned delay)
 {
-    if(!r||r->read_only||r->state!=A733_RTC_READY||delay<1||delay>10)return 0;
+    if(!r||r->read_only||r->state!=A733_RTC_READY||!delay)return 0;
     struct a733_rtc_time now,latest;
     if(!coherent(r,&now))return fail(r);
     uint32_t rd,rh,pending,en,irq,output;
@@ -150,7 +150,8 @@ int a733_rtc_arm(struct a733_rtc *r,unsigned delay)
      * still disabled and its registers hold only this owner's values, so
      * retarget once from the later read. A longer delay reached during this
      * short sequence, or a second miss, means the sequence stalled; the RTC
-     * is then retained. */
+     * is then retained. The alarm compares the calendar day and the time of day,
+     * so any delay works until the day passes the counter's 16 bits. */
     for(unsigned attempt=0;;++attempt){
         uint64_t target=seconds(&now)+delay;
         if(target/86400>65535)return fail(r);

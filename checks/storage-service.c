@@ -375,6 +375,34 @@ static void application_files(void)
     assert(fd >= 0 && os_storage_open_files() == 1);
     assert(ss_file_read(fd, 0, &c, 1) == 1 && c == '7' && !ss_file_close(fd) && !os_storage_open_files());
     assert(!ss_file_remove("/count"));
+    /* A sync makes what is written durable with the file open: the directory entry shows it before the close. */
+    fd = ss_file_open("/listed.bin", SS_FILE_WRITE | SS_FILE_CREATE);
+    assert(fd >= 0 && ss_file_write(fd, UINT64_MAX, "abc", 3) == 3);
+    assert(!ss_file_sync(fd) && !ss_file_stat("/listed.bin", &size, &directory) && size == 3);
+    assert(ss_file_sync(-1) < 0 && ss_file_sync(fd + 100) < 0);
+    assert(!ss_file_close(fd));
+    /* A directory is created, listed with each entry's size and kind, and removed. */
+    assert(!ss_file_mkdir("/listed.d"));
+    int listing = ss_dir_open("/");
+    assert(listing >= 0 && os_storage_open_files() == 1);
+    unsigned found = 0;
+    char name[32];
+    uint64_t entry_size = 99;
+    int entry_directory = -1, r;
+    while ((r = ss_dir_read(listing, name, sizeof name, &entry_size, &entry_directory)) == 1) {
+        if (!strcmp(name, "listed.bin")) { assert(entry_size == 3 && !entry_directory); found |= 1; }
+        else if (!strcmp(name, "listed.d")) { assert(!entry_size && entry_directory); found |= 2; }
+        assert(strcmp(name, ".") && strcmp(name, ".."));
+    }
+    assert(r == 0 && found == 3 && ss_dir_read(listing, name, sizeof name, NULL, NULL) == 0);
+    assert(!ss_dir_close(listing) && !os_storage_open_files() && ss_dir_close(listing) == -EBADF);
+    /* A name that does not fit is refused, not cut. */
+    listing = ss_dir_open("/");
+    assert(listing >= 0 && ss_dir_read(listing, name, 2, NULL, NULL) == -ENAMETOOLONG && !ss_dir_close(listing));
+    assert(ss_dir_open("/absent.d") == -ENOENT && ss_dir_open("/listed.bin") == -ENOTDIR);
+    assert(ss_file_remove("/listed.d") == -EISDIR && ss_file_rmdir("/listed.bin") == -ENOTDIR);
+    assert(!ss_file_remove("/listed.bin") && !ss_file_rmdir("/listed.d") && !os_storage_open_files());
+    assert(ss_dir_open("/listed.d") == -ENOENT);
 }
 
 static void run(void *unused)

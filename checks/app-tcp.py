@@ -13,6 +13,6 @@ output = parser.parse_args().output.resolve()
 output.mkdir(parents=True, exist_ok=False)
 program = output / 'app-tcp'
 subprocess.run(['clang', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g',
-                '-I', 'checks/npu-startup-host', '-I', 'include', '-I', 'network',
+                '-I', 'checks/npu-startup-host', '-I', 'include', '-I', 'network', '-I', 'network/ssh',
                 'checks/app-tcp.c', 'network/sockring.c', '-o', program], cwd=ROOT, check=True)
 subprocess.run([program], check=True)

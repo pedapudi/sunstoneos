@@ -68,6 +68,27 @@ static void give(struct sunstone_net_call *c, struct net_sock *s)
 }
 static void publish(struct net_sock *s) { if (ss_kernel_publish(&s->kernel)) notify(); }
 
+/* The board's name for the application: a name file's line, or the default of the chip identity. */
+static size_t name_line_bytes;
+static uint8_t name_line[SS_BOARD_NAME_READ_BYTES];
+size_t os_storage_board_name(uint8_t line[SS_BOARD_NAME_READ_BYTES]) { memcpy(line, name_line, name_line_bytes); return name_line_bytes; }
+static const struct board_radio_chip_id chip = {.words = {1, 2, 3, 4}};
+/* The choice itself is checked with the name file's reader (checks/ssh-admission.c): here the file's line, or a default. */
+int os_board_name_choose(char name[SS_BOARD_NAME_MAX + 1], const uint8_t *line, size_t bytes, const uint32_t *sid)
+{
+    if (bytes) { memcpy(name, line, bytes); name[bytes] = 0; return 1; }
+    if (!sid) return 0;
+    assert(sid[3] == 4);
+    strcpy(name, "sunstone-default");
+    return 1;
+}
+const struct board_radio_chip_id *board_radio_chip_id(void) { return &chip; }
+static int mdns_places = 1, mdns_published, mdns_withdrawn;
+static const char *mdns_name = "sunstone-default";
+
+/* The port a UDP call must carry, and whether the network task finds it taken. */
+static uint16_t udp_port;
+static int udp_taken;
 /* The network task performs the posted call. */
 static void serve(void)
 {
@@ -84,8 +105,18 @@ static void serve(void)
         assert(c->address == 0xc0000201 && c->port == 8080 && c->ring_bytes == RING);
         if (!offline) { remote = (struct net_sock){0}; give(c, &remote); }
     } else if (c->op == SUNSTONE_NET_CALL_UDP) {
-        assert(c->ring_bytes == DATAGRAMS);
-        remote = (struct net_sock){0}; give(c, &remote);
+        assert(c->ring_bytes == DATAGRAMS && c->port == udp_port);
+        if (!udp_taken) { remote = (struct net_sock){0}; give(c, &remote); }
+    } else if (c->op == SUNSTONE_NET_CALL_MDNS_PUBLISH) {
+        assert(!strcmp(c->name, mdns_name));
+        assert(c->type ? !strcmp(c->type, "_demo._tcp") && c->port == 8080 && c->txt_bytes == 9 &&
+                         !memcmp(c->txt, "\x04" "a=bc" "\x03" "d=e", 9)
+                       : !c->port && !c->txt_bytes);
+        c->result = mdns_places > 0;
+        if (c->result) { --mdns_places; ++mdns_published; c->handle = 3; }
+    } else if (c->op == SUNSTONE_NET_CALL_MDNS_UNPUBLISH) {
+        assert(c->handle == 3);
+        ++mdns_places; ++mdns_withdrawn; c->result = 1;
     } else if (c->op == SUNSTONE_NET_CALL_LOOKUP) {
         assert(!strcmp(c->query->name, "host.example") && c->query->deadline == 1000 + 500);
         if (!offline) { c->query->address = 0xc0000207; c->result = 1; }
@@ -286,6 +317,51 @@ int main(void)
     assert(woken() && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == -1 && ss_udp_send(u, 1, 1, "x", 1) == -1);
     ss_udp_close(u);
     assert(remote.closed && !posted && !live);
+    /* A port the application chooses reaches the network task; one that is taken fails the socket as a failed open. */
+    udp_port = 5000;
+    u = ss_udp_open_on(5000, DATAGRAMS);
+    assert(u);
+    serve();
+    assert(woken() && ss_udp_send(u, 0xe00000fb, 5353, "query", 5) == 1);
+    ss_udp_close(u);
+    assert(remote.closed && !posted && !live);
+    udp_taken = 1;
+    u = ss_udp_open_on(5000, DATAGRAMS);
+    assert(u);
+    serve();
+    assert(woken() && ss_udp_send(u, 1, 1, "x", 1) == -1 && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == -1);
+    ss_udp_close(u);
+    assert(!posted && !live);
+    udp_taken = 0; udp_port = 0;
+    /* A service: the board's name from its default and from a name file, published once the network task serves, refused when
+     * the places are taken, and withdrawn with its handle; the name alone has no type. */
+    static const char *const text[] = {"a=bc", "d=e"};
+    char board[SS_MDNS_NAME_MAX + 1];
+    assert(ss_mdns_name(board) && !strcmp(board, "sunstone-default"));
+    assert(!ss_mdns_advertise("_demo._tcp", 0, text, 2) &&
+           !ss_mdns_advertise("_a-very-long-service-name._tcp", 8080, text, 2) && !ss_mdns_advertise(NULL, 80, NULL, 0));
+    static const char *const too_long[] = {"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"};
+    assert(!ss_mdns_advertise("_demo._tcp", 8080, too_long, 1) && !live);
+    struct ss_mdns *service = ss_mdns_advertise("_demo._tcp", 8080, text, 2);
+    assert(service && ss_mdns_status(service) == 0 && posted);
+    serve();
+    assert(ss_mdns_status(service) == 1 && mdns_published == 1 && !posted);
+    struct ss_mdns *other = ss_mdns_advertise("_demo._tcp", 8080, text, 2);
+    assert(other);
+    serve();
+    assert(ss_mdns_status(other) == -1 && mdns_published == 1);
+    ss_mdns_withdraw(other);                     /* a refused service is only freed */
+    ss_mdns_withdraw(service);
+    assert(mdns_withdrawn == 1 && !posted && mdns_places == 1);
+    memcpy(name_line, "bench-7", 7); name_line_bytes = 7; mdns_name = "bench-7";
+    assert(ss_mdns_name(board) && !strcmp(board, "bench-7"));
+    struct ss_mdns *held = ss_mdns_advertise(NULL, 0, NULL, 0);
+    assert(held);
+    serve();
+    assert(ss_mdns_status(held) == 1);
+    ss_mdns_withdraw(held);
+    assert(!live && mdns_withdrawn == 2);
+    mdns_name = "sunstone-default"; name_line_bytes = 0;
     /* A name: its address, or 0 without an answer, without the radio and for a name DNS cannot hold. */
     char name[256];
     memset(name, 'a', sizeof(name)); name[255] = 0;

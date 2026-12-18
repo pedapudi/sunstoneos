@@ -2,6 +2,8 @@
 #include "bond_store.h"
 #include "storage-file-calls.h"
 #include "bt_le_security.h"
+#include "bt_smp.h"
+#include "../drivers/bluetooth/bt_smp_crypto.h"
 #include "sunstone_app.h"
 #include "sunstone_bonds.h"
 #include "sunstone_fs.h"
@@ -9,6 +11,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +60,84 @@ static void require_empty_le_table(void)
         for (unsigned i = 0; i < ss_ble.attribute_count; ++i)
             assert(!ss_ble.bond_ccc[slot * ss_ble.attribute_count + i]);
     }
+}
+
+/* Forgetting one key while a link is up (bt_le_security_remove_*, behind ss_ble_bond_remove). The host's one link has the
+ * layout the declaration gave it; the SMP engine is not part of this check, so its entry points are stubs. */
+void bt_smp_init(struct bt_smp *smp, const struct bt_smp_config *config) { (void)smp; (void)config; }
+int bt_smp_resolves(const uint8_t irk[16], const uint8_t address[6]) { (void)irk; (void)address; return 0; }
+static struct bt_hci test_hci;
+static struct bt_le_link test_link;
+static struct bt_le test_le = {.hci = &test_hci, .base = (uint8_t *)&test_link, .stride = sizeof(test_link), .count = 1};
+
+static const uint8_t *identity_of(unsigned peer)
+{
+    static uint8_t address[6];
+    address[0] = (uint8_t)peer;
+    return address;
+}
+
+static unsigned ble_slot_with(unsigned peer)
+{
+    for (unsigned slot = 0; slot < ss_ble.bonds; ++slot)
+        if (ss_ble.bond_storage[slot].level && ss_ble.bond_storage[slot].address[0] == peer)
+            return slot;
+    return UINT_MAX;
+}
+
+static int remove_bond_of(struct bt_le_security *host, unsigned peer, void *waiter)
+{
+    assert(bt_le_security_remove_post(host, 0, identity_of(peer), waiter) == 1);
+    assert(!bt_le_security_remove_finished(host) && !bt_le_security_remove_result(host));
+    assert(bt_le_security_serve(host) == waiter && bt_le_security_remove_finished(host));
+    return bt_le_security_remove_result(host);
+}
+
+static void removal(void)
+{
+    assert(ss_ble_bonds_clear() == 1);
+    for (unsigned peer = 1; peer <= 3; ++peer) {
+        const struct ss_ble_bond_record record = le_bond(peer);
+        assert(ss_ble_bond_import(&record) == 1);
+    }
+    const struct ss_ble_bond_record notify = {.bond = le_bond(2).bond, .ccc_handle = CCC + 1, .ccc_bits = 1};
+    assert(ss_ble_bond_import(&notify) == 1);
+    const unsigned first = ble_slot_with(1), second = ble_slot_with(2), third = ble_slot_with(3);
+    assert(first == 0 && second == 1 && third == 2);
+
+    struct bt_le_security host = {.le = &test_le, .app = &ss_ble};
+    test_link = (struct bt_le_link){.state = BT_LE_CONNECTED, .peer_type = 0, .peer = {2}};
+    bt_le_security_connect(&host, 0);     /* the link is open to peer 2 */
+
+    /* One request at a time; a request that no owner serves is taken back; nothing posted, nothing served. */
+    static const uint8_t none[6];
+    assert(bt_le_security_remove_post(&host, 0, none, NULL) == -1 && bt_le_security_remove_post(&host, 2, identity_of(1), NULL) == -1);
+    assert(bt_le_security_serve(&host) == NULL && !bt_le_security_remove_finished(&host));
+    assert(bt_le_security_remove_post(&host, 0, identity_of(1), NULL) == 1 && bt_le_security_remove_post(&host, 0, identity_of(3), NULL) == -1);
+    assert(bt_le_security_remove_cancel(&host) == 1 && bt_le_security_remove_cancel(&host) == 0 && bt_le_security_serve(&host) == NULL);
+
+    /* A key of a peer that is not connected goes while the link to another stays; the other keys stay where they were. */
+    int waiter;
+    const struct ss_ble_bond before = ss_ble.bond_storage[second];
+    assert(remove_bond_of(&host, 1, &waiter) == BT_LE_BOND_REMOVED);
+    const struct ss_ble_bond erased = {0};
+    assert(!memcmp(&ss_ble.bond_storage[first], &erased, sizeof(erased)));
+    assert(!memcmp(&ss_ble.bond_storage[second], &before, sizeof(before)) && ble_slot_with(3) == third);
+    assert(ss_ble.bond_ccc[second * ss_ble.attribute_count + CCC] == 1);
+    assert(remove_bond_of(&host, 1, NULL) == BT_LE_BOND_ABSENT);
+
+    /* The key of the connected peer is refused, with its CCC, until the link ends. */
+    assert(remove_bond_of(&host, 2, NULL) == BT_LE_BOND_IN_USE);
+    assert(!memcmp(&ss_ble.bond_storage[second], &before, sizeof(before)) && ss_ble.bond_ccc[second * ss_ble.attribute_count + CCC] == 1);
+    bt_le_security_end(&host, 0);
+    assert(remove_bond_of(&host, 2, NULL) == BT_LE_BOND_REMOVED);
+    assert(!memcmp(&ss_ble.bond_storage[second], &erased, sizeof(erased)) && !ss_ble.bond_ccc[second * ss_ble.attribute_count + CCC]);
+
+    /* The freed slots take new keys; the key that was never touched is whole. */
+    const struct ss_ble_bond_record fresh = le_bond(4);
+    assert(ss_ble_bond_import(&fresh) == 1 && ble_slot_with(4) == first && ble_slot_with(3) == third);
+    assert(ss_ble_bonds_clear() == 1);
+    require_empty_le_table();
 }
 
 /* The card image mounted read-write for the save phase and read-only for the restore phase's process. */
@@ -226,6 +307,7 @@ int main(int argc, char **argv)
     writable = writing;
     mount(&card);
     if (writing) {
+        removal();
         save(&files);
         store_save();
     } else {

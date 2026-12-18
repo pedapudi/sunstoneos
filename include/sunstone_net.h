@@ -38,11 +38,17 @@ struct sunstone_net_reply {
  *    (SS_ST_CONNECTED) or the attempt failed (SS_ST_ERROR). Result 0 when the network has no address: the caller may
  *    have another way to do its work, so it is not kept waiting.
  *  - CLOSE: the service's last use of sock.
- *  - UDP: a UDP socket on an ephemeral port with rings of ring_bytes each way (network/sockring.h ss_sock_sendto),
+ *  - UDP: a UDP socket on port (0: an ephemeral port; a port that is taken fails the call) with rings of ring_bytes
+ *    each way (network/sockring.h ss_sock_sendto),
  *    once the network has its address, so that no datagram leaves from 0.0.0.0; sock, shared, tx and rx return it.
  *  - SSH_HOSTNAME: read the current mDNS name into hostname, or replace it with name and re-probe.
  *    hostname holds at least 64 bytes.
  *  - UNDISCOVER_SSH: withdraw the SSH records when the service stops.
+ *  - MDNS_PUBLISH: publish the service of type (name, say "_http._tcp") at port with the TXT strings in txt, each after its
+ *    length byte, txt_bytes in all, under the board's name, which the call carries as name when no record of the name
+ *    exists yet; a NULL type holds the name alone. handle returns the service's place; result 0 when the arguments are
+ *    refused, every place is taken or the network does not serve.
+ *  - MDNS_UNPUBLISH: withdraw the service handle.
  *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the boot's epoch. Zero serve_until keeps the
  *    ordinary serve bound; no OS caller sets another.
  * The listener and its connections wake task. The caller keeps the call's memory until state is
@@ -52,7 +58,7 @@ enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,
     SUNSTONE_NET_CALL_UDP=5,SUNSTONE_NET_CALL_LOOKUP,SUNSTONE_NET_CALL_PING,
     SUNSTONE_NET_CALL_END_SERVE,SUNSTONE_NET_CALL_DISCOVER_SSH,SUNSTONE_NET_CALL_UNDISCOVER_SSH,
     SUNSTONE_NET_CALL_SSH_HOSTNAME,SUNSTONE_NET_CALL_WIFI_SCAN,SUNSTONE_NET_CALL_WIFI_UPDATE,
-    SUNSTONE_NET_CALL_CONNECT };
+    SUNSTONE_NET_CALL_CONNECT,SUNSTONE_NET_CALL_MDNS_PUBLISH,SUNSTONE_NET_CALL_MDNS_UNPUBLISH };
 #define SUNSTONE_NET_CALL_POSTED 1u
 #define SUNSTONE_NET_CALL_DONE 2u
 struct net_sock;
@@ -82,6 +88,9 @@ struct sunstone_net_call {
     const char *name;
     char *hostname;
     uint8_t fingerprint[32];
+    const char *type;
+    const uint8_t *txt;size_t txt_bytes;
+    int handle;
     uint64_t serve_until;
     struct os_wifi_scan *wifi_scan;
     const struct os_wifi_update *wifi_update;

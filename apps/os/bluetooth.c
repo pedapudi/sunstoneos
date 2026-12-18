@@ -1466,7 +1466,11 @@ static void links_advance(void)
         push();
     }
     const uint64_t now=now_us();
-    if(ble_config->security)bt_le_security_expire(&ble.security,now);
+    if(ble_config->security){
+        bt_le_security_expire(&ble.security,now);
+        void *const waiter=bt_le_security_serve(&ble.security);
+        if(waiter)os_application_wake_task(waiter);
+    }
     for(unsigned i=0;i<ble.le.count;++i)link_service(i,now);
     if(bt_le_advance(&ble.le,now)<0)ABANDON(F_LINK,2);
 }
@@ -2165,6 +2169,25 @@ int ss_ble_bonds_clear(void)
 int ss_ble_bond_import(const struct ss_ble_bond_record *record)
 {
     return record&&bonds_idle()?bt_le_security_import(ble_config,record):-1;
+}
+/* The owner reads the key table whenever a link connects or pairs, so it erases the key (links_advance) and the call waits for
+ * it. The wait is outside BLE_CALL: a restart waits for the calls inside it, and the owner serves a request only between
+ * its passes. A request that the owner does not serve, because the controller has gone, is taken back. */
+static int bond_removal_done(void *context){(void)context;return bt_le_security_remove_finished(&ble.security);}
+int ss_ble_bond_remove(unsigned address_type,const uint8_t address[6])
+{
+    {
+        BLE_CALL(ready);
+        if(ready!=1||!ble_config->security||!address)return -1;
+        if(bt_le_security_remove_post(&ble.security,address_type,address,xTaskGetCurrentTaskHandle())!=1)return -1;
+        wake_owner();
+    }
+    int result;
+    while(!(result=bt_le_security_remove_result(&ble.security))){
+        if(ble_ready()!=1&&bt_le_security_remove_cancel(&ble.security))return -1;
+        (void)os_application_wait_ready(sunstone_deadline_now_us()+1000000u,bond_removal_done,NULL);
+    }
+    return result==BT_LE_BOND_REMOVED?1:result==BT_LE_BOND_ABSENT?0:-1;
 }
 int ss_ble_event(struct ss_ble_event *e)
 {

@@ -83,13 +83,24 @@ uint32_t net_address(const struct net *n);
 /* The time client's declared server (network/sntp.h), tried after the servers DHCP option 42 lists. */
 void net_time_server(struct net *n, uint32_t addr, uint16_t port);
 
-/* The network owner publishes the SSH listener once it has an address. The inputs are copied.
- * Stop queues the goodbye while the interface is still up. The owner drains the control frames
- * before parking the transport. */
+/* The network owner publishes the board's name and services under it by multicast DNS and DNS-SD once it has an address.
+ * The inputs are copied. Stop queues the goodbye while the interface is still up. The owner drains the control frames
+ * before parking the transport. The name is one DNS label; the first service or hold sets it, and every service's
+ * instance carries it (a conflict adds a suffix to both). A service's type is "_name._tcp" or "_name._udp" with at most
+ * NET_MDNS_TYPE_MAX - 1 characters of name; its text is at most NET_MDNS_TXT_MAX bytes of TXT strings, each after its length
+ * byte. Those bounds and the number of services (MDNS_MAX_SERVICES) size one announcement to the packet that carries it. */
 #define NET_SSH_NAME_MAX 63u
+#define NET_MDNS_TYPE_MAX 16u
+#define NET_MDNS_TXT_MAX 100u
 bool net_ssh_discovery(struct net *n, const char *name, uint16_t port, uint64_t run, const uint8_t fingerprint[32]);
 bool net_ssh_hostname(struct net *n, const char *requested, char name[NET_SSH_NAME_MAX + 1]);
 void net_ssh_discovery_stop(struct net *n);
+/* Publish a service, or with a NULL type only hold the name (port and text then 0): the handle, at least 0, or -1 when the
+ * arguments are not valid or every place is taken. */
+int net_mdns_publish(struct net *n, const char *name, const char *type, uint16_t port, const uint8_t *txt, size_t txt_bytes);
+void net_mdns_unpublish(struct net *n, int handle);
+/* Withdraw every record, the SSH listener's and the services', with the goodbye, and stop the responder. */
+void net_mdns_close(struct net *n);
 bool net_control_pending(const struct net *n);
 /* DNS through lwIP: done is called with the address, or 0 on failure, from net_resolve itself when the name is
  * cached, else from a later pass. */

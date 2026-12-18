@@ -52,8 +52,11 @@ static void *adjust_heap(struct _reent *context, ptrdiff_t change)
     if (!heap_break) heap_break = heap_low;
     uintptr_t magnitude = change < 0 ? (uintptr_t)(-(change + 1)) + 1 : (uintptr_t)change;
     if (change > 0 && magnitude > heap_high - heap_break && runtime_heap_grow) {
-        const size_t block = (size_t)2 << 20;     /* the ledger's unit */
-        const size_t bytes = (magnitude + block - 1) & ~(block - 1);
+        /* The ledger's unit is a page. The heap grows by at least a quarter of its size, so that growing to any size makes a
+         * number of ledger extents and calls that grows with the logarithm of the size, not with the size. */
+        const size_t page = 4096, quarter = (heap_high - heap_low) / 4;
+        const size_t asked = magnitude > quarter ? magnitude : quarter;
+        const size_t bytes = (asked + page - 1) & ~(page - 1);
         uintptr_t base = 0;
         if (bytes >= magnitude && runtime_heap_grow(heap_high, bytes, &base) && base >= heap_high) {
             if (base == heap_high) heap_high += bytes;

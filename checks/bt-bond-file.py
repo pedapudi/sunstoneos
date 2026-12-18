@@ -24,6 +24,7 @@ CHECK_INPUTS = [
     'include/bt_le_security.h',
     'include/bt_le.h',
     'include/bt_smp.h',
+    'drivers/bluetooth/bt_smp_crypto.h',
     'include/sunstone_fs.h',
     'include/fat32_rw.h',
     'include/fat32_dir.h',

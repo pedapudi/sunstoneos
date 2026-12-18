@@ -889,7 +889,7 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
          * bbd48ecd the station had re-associated and sent its DHCP discover when this failed it. */
         if(!net_address(r->station.netdev.net)&&!r->config.serve){address_record(r,0);return retain(r);}
         if (r->config.serve) {
-            net_ssh_discovery_stop(r->station.netdev.net);
+            net_mdns_close(r->station.netdev.net);
             r->station.netdev.next = 0;
         }
         r->address_offline=1;
@@ -1113,6 +1113,15 @@ static void owner_calls(struct board_radio *r,int live)
                 net_ssh_discovery_stop(d->net);
                 result = 1;
                 break;
+            case SUNSTONE_NET_CALL_MDNS_PUBLISH:
+                if (!r->config.serve || r->address_offline) break;
+                c->handle = net_mdns_publish(d->net, c->name, c->type, c->port, c->txt, c->txt_bytes);
+                result = c->handle >= 0;
+                break;
+            case SUNSTONE_NET_CALL_MDNS_UNPUBLISH:
+                net_mdns_unpublish(d->net, c->handle);
+                result = 1;
+                break;
             case SUNSTONE_NET_CALL_LISTEN:
                 s=net_tcp_listen(d->net,c->port,&o,c->backlog);
                 if(s)net_sock_set_app(s,c->task);
@@ -1124,7 +1133,7 @@ static void owner_calls(struct board_radio *r,int live)
                 break;
             case SUNSTONE_NET_CALL_CLOSE:if(c->sock)net_sock_close(c->sock);result=1;break;
             case SUNSTONE_NET_CALL_UDP:
-                s=net_udp_open(d->net,0,&o);
+                s=net_udp_open(d->net,c->port,&o); /* port 0: the network chooses */
                 if(s)net_sock_set_app(s,c->task);
                 break;
             default:break;

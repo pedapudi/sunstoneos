@@ -17,9 +17,10 @@
  * and the shell use it after an application has ended. Only the OS stop retires the service (storage_quiesce_step):
  * the queue drains, every descriptor closes and the volume is unmounted clean.
  *
- * Any open is served at once. A reader needs only its descriptor. A writer takes a flush buffer of
- * SS_FILE_WRITE_BUFFER_BYTES from the heap when it opens and returns it when it closes; the SD owner copies a flush
- * from it into the controller's own DMA buffer (apps/os/large_sd.c hw_write_piece), as it copies every FAT write.
+ * Any open is served at once. A reader needs only its descriptor. A writer's flush buffer comes from the heap and grows
+ * with what the file has buffered, up to SS_FILE_WRITE_BUFFER_BYTES (drivers/storage/sunstone_fs.c grow); it returns
+ * when the file closes. The SD owner copies a flush from it into the controller's own DMA buffer
+ * (apps/os/large_sd.c hw_write_piece), as it copies every FAT write.
  *
  * A client may leave a request running when it goes away (an SSH channel that disconnects). Its copied operands and
  * its reserved close record then outlive it. */
@@ -811,7 +812,10 @@ static uint64_t retire_bound(void)
     taskEXIT_CRITICAL();
     const uint64_t each = (SS_FILE_WRITE_BUFFER_BYTES + chunk - 1) / chunk;
     const uint64_t files = mount ? mount->volume->open_files : 0;
-    const uint64_t writes = (jobs + files) * each + 6u * files + 2u;
+    /* A queued job may fill a writer's buffer to its largest size, so each counts one full buffer; the open files hold
+     * what they have grown to, which is at most that many bytes each. */
+    const uint64_t held = mount ? mount->volume->writer_bytes / chunk + files : 0;
+    const uint64_t writes = jobs * each + held + 6u * files + 2u;
     return writes * OS_SD_WRITE_US;
 }
 /* Weak: the host checks link no stop. */
@@ -850,6 +854,20 @@ int ss_file_stat(const char *path, uint64_t *size, int *directory)
     }
     return rc;
 }
+int ss_file_sync(int fd) { return (int)os_storage_file_call(&(struct ssh_file_request){.op = SSH_FILE_SYNC, .fd = fd}); }
+int ss_dir_open(const char *path) { return sync_opendir(NULL, path); }
+int ss_dir_read(int dir, char *name, size_t cap, uint64_t *size, int *directory)
+{
+    struct ssh_fs_stat st;
+    int rc = sync_readdir(NULL, dir, name, cap, &st);
+    if (rc == 1) {
+        if (size) *size = st.size;
+        if (directory) *directory = st.directory;
+    }
+    return rc;
+}
+int ss_dir_close(int dir) { return sync_closedir(NULL, dir); }
 int ss_file_mkdir(const char *path) { return sync_mkdir(NULL, path); }
 int ss_file_remove(const char *path) { return sync_remove(NULL, path); }
+int ss_file_rmdir(const char *path) { return sync_rmdir(NULL, path); }
 int ss_file_rename(const char *from, const char *to) { return sync_rename(NULL, from, to); }

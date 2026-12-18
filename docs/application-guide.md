@@ -124,7 +124,18 @@ server has for a name, or 0; unlike the other calls it waits for its answer.
 [sunstone_udp.h](../include/sunstone_udp.h) has a UDP socket with the same
 rules. It also sends to multicast groups, so an application can ask multicast DNS
 for a host or a service: a question from an ordinary port is answered to that port
-(RFC 6762 section 6.7).
+(RFC 6762 section 6.7). `ss_udp_open_on(port, bytes)` binds the local port the
+application names, so it can receive datagrams sent to a known port; a port that is
+taken makes the socket's first send or receive return -1.
+
+[sunstone_mdns.h](../include/sunstone_mdns.h) advertises an application's service by
+multicast DNS and DNS-SD under the board's network name, whether or not SSH
+serves. `ss_mdns_advertise("_demo._tcp", port, txt, count)` returns at once and the
+service is announced once the board has joined a network; `ss_mdns_status` says
+whether the responder took it, and `ss_mdns_withdraw` says goodbye to it. A
+browser for `_demo._tcp` then finds the instance named like the board, with the
+port and text strings given. `ss_mdns_name` gives the name, which the board's
+`/sunstone/name` file sets.
 
 ## Inputs and outputs are files on the volume
 
@@ -174,6 +185,14 @@ The bench volume is writable. The card's volume is writable when its FAT32
 partition starts after the card's boot area, as on every card the tools
 prepare; the OS writes nowhere else on the card. `ss_storage_mounted` reports
 which.
+
+A directory is listed with `ss_dir_open`, `ss_dir_read` (name, size, whether it is
+a directory) and `ss_dir_close`; `ss_file_mkdir`, `ss_file_remove`, `ss_file_rmdir`
+and `ss_file_rename` change it. `ss_file_sync` makes what a writer has written
+durable without closing it. An open writer costs memory in proportion to what the
+file has buffered: its flush buffer starts at 4 KiB and reaches 16 MiB only for a
+file that buffers more than a 4 MiB allocation unit, so many small files can be
+open at once.
 
 ## One application has many tasks
 

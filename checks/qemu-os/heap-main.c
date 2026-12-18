@@ -1,6 +1,6 @@
 /* Test application of checks/qemu-os-boot.py for a heap that grows from the application memory ledger
  * (docs/designs/application-memory-layout.md, step 1). After the application fills the linked heap,
- * a larger request makes the C library's sbrk take 2 MiB blocks from the ledger (runtime_heap_grow, apps/os/memory.c).
+ * a larger request makes the C library's sbrk take pages from the ledger (runtime_heap_grow, apps/os/memory.c).
  * The check fills memory the ledger may hand out with a pattern before the boot, so memory that is not zeroed shows.
  *
  * The file /input/mode holds a mode (u64, mode.h):
@@ -84,12 +84,12 @@ void heap_test_init(void)
 static void grow_past_blocker(void)
 {
     const unsigned access = SS_MEMORY_READ | SS_MEMORY_WRITE;
-    /* The 4 MiB hole is one size class above the 2 MiB growth request, so an unconstrained search picks it first. */
+    /* The 4 MiB hole is above the 1 MiB growth request's size class, so an unconstrained search picks it first. */
     void *hole, *blocker;
     if (ss_memory_acquire(4 * MIB, access, &hole) != SS_MEMORY_OK) ss_fail(0xe0d);
     volatile uint64_t *heap = _sbrk(MIB);
     if (heap == (void *)-1 || (uintptr_t)heap != (uintptr_t)hole + 4 * MIB) ss_fail(0xe0e);
-    const uintptr_t end = (uintptr_t)heap + 2 * MIB;
+    const uintptr_t end = (uintptr_t)heap + MIB;      /* the heap's extent is the 1 MiB asked for */
     if (ss_memory_acquire(2 * MIB, access, &blocker) != SS_MEMORY_OK || (uintptr_t)blocker != end) ss_fail(0xe0f);
     heap[0] = UINT64_C(0x6f6c642068656170);
     if (ss_memory_release(hole) != SS_MEMORY_OK) ss_fail(0xe10);
@@ -135,7 +135,7 @@ void heap_test_main(void)
         finish(TAG_OK, (uintptr_t)base, 0, writer_tag && writer_tag == (uintptr_t)xTaskGetApplicationTaskTag(NULL), fold);
     }
 
-    /* The block, which sbrk took beyond the linked heap, is zero. */
+    /* The extent, which sbrk took beyond the linked heap, is zero. */
     volatile uint64_t *a = (volatile uint64_t *)base;
     uint64_t nonzero = 0;
     for (size_t i = 0; i < MIB / 8; ++i) nonzero |= a[i];
@@ -145,7 +145,7 @@ void heap_test_main(void)
     if ((uint8_t *)_sbrk(-(ptrdiff_t)(MIB / 2)) != base + MIB) finish(TAG_BAD, 4, 0, 0, 0);
     volatile uint64_t *b = _sbrk(MIB / 2);
     if ((uint8_t *)b != base + MIB / 2 || b[0] != ~(uint64_t)(MIB / 16)) finish(TAG_BAD, 5, (uintptr_t)b, 0, 0);
-    /* The first block holds 1 MiB more. Taking 2 MiB more crosses its end: sbrk takes a second block, zeroed. */
+    /* The extent holds nothing more. Taking 2 MiB more crosses its end: sbrk takes a second extent, zeroed, at its end. */
     volatile uint64_t *c = _sbrk(2 * MIB);
     if ((uint8_t *)c != base + MIB) finish(TAG_BAD, 6, (uintptr_t)c, 0, 0);
     uint64_t fold = 0;
