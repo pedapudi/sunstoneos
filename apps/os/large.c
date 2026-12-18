@@ -907,23 +907,13 @@ void ss_large_attach(void *task)
 /* The application's extent that holds address, for a device class that is handed a buffer by address (a G2D surface, a
  * video frame): its base, size and SS_ACCESS_* bits. 0 when address is not in memory the application took with
  * ss_memory_acquire or a device class holds for it. */
-struct extent_search { uint64_t address; struct umem_extent found; };
-static int extent_match(void *ctx, const struct umem_extent *e)
-{
-    struct extent_search *x = ctx;
-    if (x->address < e->base || x->address - e->base >= e->bytes) return 0;
-    x->found = *e;
-    return 1;
-}
 int os_large_extent(uint64_t address, uint64_t *base, uint64_t *bytes, unsigned *access)
 {
-    if (!admitted || umem_owner_of(&ledger, address) != application_owner) return 0;
-    struct extent_search x = {.address = address};
-    (void)umem_for_each(&ledger, application_owner, extent_match, &x);
-    if (!x.found.bytes) return 0;
-    if (base) *base = x.found.base;
-    if (bytes) *bytes = x.found.bytes;
-    if (access) *access = x.found.access & ~HELD;
+    struct umem_extent e;
+    if (!admitted || !umem_extent_at(&ledger, address, &e) || e.owner != application_owner) return 0;
+    if (base) *base = e.base;
+    if (bytes) *bytes = e.bytes;
+    if (access) *access = e.access & ~HELD;
     return 1;
 }
 

@@ -199,6 +199,12 @@ static void case_basic(void)
     CHECK(umem_owner_of(&ledger, a.base) == 1 && umem_owner_of(&ledger, a.base + 8191) == 1 &&
           umem_owner_of(&ledger, a.base + 8192) != 1, "owner_of", a.base, 0);
     CHECK(umem_owner_of(&ledger, HOLE_LO + 0x1000) == 0, "owner of the hole", 0, 0);
+    struct umem_extent at;
+    uint64_t steps0 = ledger.steps;
+    CHECK(umem_extent_at(&ledger, a.base + 8191, &at) == 1 && at.base == a.base && at.bytes == a.bytes && at.owner == 1 &&
+          !locks && ledger.steps - steps0 <= 64, "extent_at inside an extent: one descent, lock released", at.base, ledger.steps - steps0);
+    CHECK(!umem_extent_at(&ledger, a.base + 8192, &at) || at.base != a.base, "extent_at past the end", 0, 0);
+    CHECK(!umem_extent_at(&ledger, HOLE_LO + 0x1000, &at), "extent_at in the hole", 0, 0);
     CHECK(umem_check(&ledger) == 0, "check", umem_check(&ledger), 0);
     /* A request of 1 GiB or more is placed on a 1 GiB boundary when one is free. */
     struct umem_request rg = req(GIB + 2 * MIB, 3);
