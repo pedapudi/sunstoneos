@@ -7,4 +7,4 @@ This page described the separate `dma_startup.c` bootstrap layer. EL3 opens DMA0
 The counter-skew record in [counter-skew.jsonl](evidence/counter-skew.jsonl) cites this heading. It compared ordered
 counter reads across every pair of the eight cores, 2.8 million handoffs, and found no reading below the previous
 core's. On that result a time read keeps no history: `a733_counter_clock_now` in
-[platform/a733/counter_clock.c](../platform/a733/counter_clock.c) returns the counter after an instruction barrier.
+[platform/a733/counter_clock.c](../platform/a733/counter_clock.c) returns the counter read between an instruction barrier and a dependent load.
