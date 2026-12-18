@@ -43,7 +43,6 @@ tools/cpu-reviewed-points.json
 drivers/clock/a733_cpu_clock.c
 drivers/clock/a733_cpu_cycles_native.c
 drivers/clock/a733_clock_leases.c
-drivers/clock/a733_media_clock*.c
 drivers/power/a733_pmic*.c
 drivers/power/a733_rail_leases.c
 drivers/power/a733_power_domains*.c
@@ -63,11 +62,9 @@ include/a733_power_authority.h
 include/a733_power_domain*.h
 include/a733_gpu_opp.h
 include/a733_gpu_power.h
-include/a733_gpu_clock_parent.h
 include/pvr_gpu_clock.h
 include/a733_npu_startup.h
 include/a733_perf_mode.h
-include/a733_display_pll.h
 apps/os/perf.[ch]
 tools/radio_scan_prepare.py
 docs/designs/radio-vendor-power-sequence.md

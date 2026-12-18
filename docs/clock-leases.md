@@ -187,28 +187,6 @@ ownership. Reference and audio-parent tokens remain held for platform lifetime.
 Partial failures retain tokens. There is no automatic rollback or parent
 teardown.
 
-## GPU startup binds the existing resource manager
-
-The [GPU parent binding](../include/a733_gpu_clock_parent.h) connects the common
-registry to the existing GPU resource manager without changing that manager's
-interface. Initialize both managers and reserve a private GPU client identity
-before admitting any GPU, audio or other clock clients.
-
-Poll the binding to readiness. It first acquires shared peripheral PLL0,
-reference and oscillator ownership in the common registry. It then acquires
-the corresponding parent lease in the GPU manager, which verifies the inherited
-24 MHz reference and 400 MHz parent. Each poll performs at most one acquisition.
-The binding does not program clocks, gates, regulators or GPU power.
-
-Both tokens remain held until reboot. They prevent parent changes through
-either manager while ordinary GPU local leases can open, close and reopen.
-Future retuning requires coordinated, verified release. Deleting either token
-would violate the other manager's ownership contract.
-
-Startup must stop admission if the binding fails. A timeout or invalid inherited
-profile retains any acquired tokens. Terminal polls perform no callbacks.
-The registry and GPU manager must use the same monotonic microsecond clock.
-
 ## DMA preparation requires controller and interconnect authority
 
 The DMA0 scope is exclusive and requires a platform handoff covering the entire

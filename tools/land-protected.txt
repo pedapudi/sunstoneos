@@ -50,16 +50,13 @@ include/a733_power_domain*.h
 drivers/gpu/a733_gpu_power.c
 drivers/gpu/a733_gpu_performance.c
 drivers/gpu/pvr_gpu_clock.c
-drivers/clock/a733_media_clock*.c
 include/a733_gpu_opp.h
 include/a733_gpu_power.h
-include/a733_gpu_clock_parent.h
 include/pvr_gpu_clock.h
 # NPU clock and supply start-up.
 drivers/npu/a733_npu_startup.c
 include/a733_npu_startup.h
-# Display PLL and DDR frequency programming.
-include/a733_display_pll.h
+# DDR frequency programming.
 drivers/dram/a733_dram.c
 
 # Storage write paths: the card write driver and the tools that plan card writes.

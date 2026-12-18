@@ -5,7 +5,6 @@
  * touches. The file uses only the public ledger, registry and GPU manager
  * interface, so it builds against the merge-base tree as well. */
 #include "a733_rail_leases.h"
-#include "a733_gpu_clock_parent.h"
 #include <stddef.h>
 
 void *memset(void *d,int c,size_t n){unsigned char *p=d;while(n--)*p++=(unsigned char)c;return d;}
