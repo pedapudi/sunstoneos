@@ -70,10 +70,10 @@ GATE_RUNS = [['--elf', '{elf:sup}', '--elf', '{elf:ret-gpu}', '--elf', '{elf:ret
 # outside them that creates a registering task must be added here.
 CHECK_INPUTS = ['apps/os', 'runtime/deadline.c', 'include/sunstone_deadline.h',
                 'include/sunstone_deadline_slot.h', 'apps/os/image-tables.c', 'tools/gate_images.py',
-                'cmake/sunstone-image.cmake', 'drivers/dma/dma_service.c', 'drivers/gpu/gpu_queue.c',
+                'cmake/sunstone-image.cmake', 'drivers/gpu/gpu_queue.c',
                 'drivers/gpu/pvr_gpu_service.c', 'drivers/net/a733_radio_events.c', 'drivers/net/aic8800_netdev.c',
                 'drivers/net/a733_radio.c', 'network', 'drivers/npu/npu_runtime_queue.c', 'drivers/npu/npu_service.c',
-                'drivers/npu/a733_npu_runtime.c', 'platform/a733/a733_dma_pool.c', 'runtime/bg_load.c',
+                'drivers/npu/a733_npu_runtime.c', 'runtime/bg_load.c',
                 'apps/latency/workload.c', 'runtime/latency.c']
 OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'
 # The task creations: the function and the argument register that holds the new task's entry function.
@@ -101,10 +101,7 @@ MAIN_TASK_TCB = 'main_task_state'
 # the radio owner's event loop (drivers/net/a733_radio_events.c) and creates no task of its own.
 EXCLUDED = {}
 # Functions that register and that no registering task reaches by direct calls, with the task each runs in.
-CALLBACKS = {
-    'audio.c:mask': 'the I2S stream\'s retirement callback (dma_service_bind_retirement), called by the dma-service worker, '
-                    'which registers at its entry (drivers/dma/dma_service.c)',
-}
+CALLBACKS = {}
 # Creating functions reached only through a function pointer, with the term whose tasks reach that pointer: their
 # registering creations belong to that term.
 POINTER_CREATORS = {

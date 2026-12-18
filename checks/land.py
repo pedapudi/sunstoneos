@@ -303,6 +303,7 @@ def run(root):
     intersect_gate(fx)
     stale_guard(fx)
     default_gate(root / 'defaultgate')
+    protected_list()
     land_queue(root / 'queue')
 
 
@@ -712,6 +713,21 @@ def default_gate(root):
         assert not verdict(header + 'PASS selected integration checks\n%s kernel\n' % word)[0], word
     assert not land.gate_passes(root / 'absent.txt')
     passed('a gate passes on a verdict at the start of a line, not on free text that quotes FAIL or PASS selected')
+
+
+def protected_list():
+    """The real protected list covers the files that decide which sectors the card may take and which checks a landing runs."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('land_protected', LAND)
+    land = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(land)
+    patterns = land.protected_patterns((ROOT / 'tools/land-protected.txt').read_text())
+    protect = ['drivers/storage/a733_storage_fence.c', 'drivers/storage/a733_storage_bounds.c', 'include/a733_storage_fence.h',
+               'include/a733_storage_bounds.h', 'tools/storage_bounds.py', 'tools/land-queue.py', 'tools/integration-gate.py',
+               'checks/affected.py', 'checks/check-index.py', 'checks/gate-inputs.py']
+    free = ['drivers/storage/fat32_rw.c', 'apps/os/sd_owner.c', 'apps/os/storage.c', 'checks/land.py', 'tools/gate_images.py']
+    assert land.protected_hits(protect + free, patterns) == sorted(protect), land.protected_hits(protect + free, patterns)
+    passed('the protected list covers the write fence and the gate decision code, and not the file system or the checks')
 
 
 def union_merge(root):

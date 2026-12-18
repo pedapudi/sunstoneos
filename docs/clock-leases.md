@@ -165,11 +165,11 @@ relinquishes its existing exclusive authority.
 
 ## Audio publication preserves ownership through PLL startup
 
-The [audio binding](../include/a733_audio_leases.h) supplies resource callbacks
-to the existing [I2S platform controller](i2s-platform.md). It forwards register,
-time and mutex callbacks with their original context. The binding, parent and
-local controller have one serialized owner; the registry supports independent
-callers concurrently.
+The [I2S0 owner](../apps/os/audio.c) acquires `A733_CLOCK_REF | A733_CLOCK_OSC`
+and `A733_CLOCK_AUDIO_CHANGE` directly through `os_owner_clock` and publishes
+`A733_CLOCK_AUDIO5` after verifying `PLL_AUDIO1` lock and gate status.
+The core-0 DMA0/I2S0 owner serializes all audio clock changes; the registry
+supports independent callers concurrently.
 
 Cold audio startup requires exclusive ownership of audio PLL1, both outputs
 and all covered local audio consumers. The existing parent controller verifies
@@ -192,7 +192,7 @@ teardown.
 The DMA0 scope is exclusive and requires a platform handoff covering the entire
 controller, its channels, dedicated bus/MBUS gates, reset and CPU/MCU routing.
 Idle channel registers cannot establish that remote firmware has relinquished
-ownership. The [startup binding](dma-startup.md) retains this scope throughout use.
+ownership. The [DMA0 owner](../apps/os/dma.c) retains this scope until retirement.
 
 The fabric scope protects AHB, NSI, MBUS and APB1 interconnect selectors, dividers
 and global source gates. Shared fabric ownership does not stabilize the

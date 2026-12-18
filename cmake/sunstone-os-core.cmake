@@ -33,7 +33,9 @@ option(SUNSTONE_ACCEL_NSI_COUNTERS "Give the GPU owner task the NSI port 6 and 1
 if(SUNSTONE_ACCEL_NSI_COUNTERS AND SUNSTONE_GPU_NSI_PMU)
   message(FATAL_ERROR "SUNSTONE_ACCEL_NSI_COUNTERS and SUNSTONE_GPU_NSI_PMU would both own the port 6 counter bank")
 endif()
+option(SUNSTONE_A733_OS_CORE "Build the OS core without an application" OFF)
 option(SUNSTONE_A733_CPU_TOPOLOGY "Expose read-only topology and per-core architectural observations" OFF)
+option(SUNSTONE_A733_OS_HELLO "Build the hello-compute OS image" OFF)
 option(SUNSTONE_A733_OS_STACK_WATERMARK "Measure native EL1 stack writes and verify task guard translations" OFF)
 option(SUNSTONE_A733_HW_FACTS "Record the hardware facts table on every core before the scheduler (docs/hardware/a733-facts-probe.md)" OFF)
 # SUNSTONE_A733_OS_CPU_RETURN is removed. A build directory configured before the removal keeps it in its cache,
@@ -62,7 +64,7 @@ if(DEFINED CACHE{SUNSTONE_A733_OS_SD_WRITE})
   endif()
   unset(SUNSTONE_A733_OS_SD_WRITE CACHE)
 endif()
-if(NOT SUNSTONE_A733_OS)
+if(NOT SUNSTONE_A733_OS AND NOT SUNSTONE_A733_OS_CORE AND NOT SUNSTONE_A733_OS_HELLO)
   return()
 endif()
 include_guard(GLOBAL)
@@ -215,7 +217,7 @@ list(APPEND os_added apps/os/usb-memory.c)
 # whose owner runs the application's calls (apps/os/device-owner.c).
 list(APPEND os_added apps/os/device-owner.c apps/os/adc.c)
 list(APPEND os_added apps/os/spi.c drivers/spi/a733_spi.c)
-list(APPEND os_added apps/os/camera.c drivers/camera/ov5640.c)
+list(APPEND os_added apps/os/camera.c drivers/camera/ov5640.c drivers/camera/ov5647.c)
 list(APPEND os_added apps/os/deinterlace.c)
 list(APPEND os_added apps/os/de-sys.c)
 list(APPEND os_added apps/os/pcie.c apps/os/nvme.c drivers/pci/a733_pcie_phy_table.c)
@@ -381,13 +383,9 @@ list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800
 # The radio profile's bounds for an OS that runs until it is stopped (apps/os/radio_profile.c).
 list(APPEND os_added apps/os/radio_profile.c)
 # The I2S capture service and the RAM-copy service are in every image, and each starts on its first open (apps/os/
-# os-services.h). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition.
-list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/a733_dma_pool.c platform/a733/dma_startup.c
-    platform/a733/dma_native.c drivers/dma/dma_memory.c drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c
-    drivers/dma/a733_dma_platform.c drivers/dma/a733_dma_platform_native.c drivers/dma/dma_service.c
-    drivers/dma/dma_service_i2s.c drivers/dma/dma_service_i2s_stream.c drivers/audio/a733_i2s.c
-    drivers/audio/a733_i2s_stream.c drivers/audio/a733_i2s_platform.c drivers/audio/a733_i2s_platform_native.c
-    drivers/audio/a733_audio_leases.c drivers/audio/dma_service_i2s_irq.c)
+# os-services.h). One straight-line device owner on core 0 (apps/os/dma.c, apps/os/audio.c) serves both channels of DMA0
+# (channel 0 I2S0 RX, channel 1 RAM copy) over the pure descriptor and I2S divider encoders.
+list(APPEND os_added apps/os/audio.c apps/os/dma.c drivers/dma/a733_dma.c drivers/audio/a733_i2s.c)
 # Secure EL3 opens DMA0 for them before EL1, which adopts it (apps/os/dma-open.c).
 list(APPEND os_added apps/os/dma-open.c)
 # The NPU service is in every image and starts on the application's ss_npu_open.
@@ -602,7 +600,7 @@ foreach(service audio gpu npu radio video-core video-decode video-encode)
       set(selected TRUE)
     elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|memory|vm_memory|backend)|gpu-firmware\\.S)")
       set(selected TRUE)
-    elseif(service STREQUAL "npu" AND source MATCHES "/(apps/os/npu[^/]*|drivers/npu/|platform/a733/npu_native\\.c|npu-models\\.c)")
+    elseif(service STREQUAL "npu" AND source MATCHES "/(apps/os/npu[^/]*|drivers/npu/|platform/a733/npu_native\\.c|npu-models\\.c|npu_admitted_models\\.c)")
       set(selected TRUE)
     elseif(service STREQUAL "radio" AND source MATCHES "/apps/os/radio[^/]*\\.c$")
       set(selected TRUE)

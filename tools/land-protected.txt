@@ -59,11 +59,18 @@ include/a733_npu_startup.h
 # DDR frequency programming.
 drivers/dram/a733_dram.c
 
-# Storage write paths: the card write driver and the tools that plan card writes.
+# Storage write paths: the card write driver, the write fence and bounds that decide which sectors it may write (a write
+# below the data partition can leave the board unbootable), and the tools that plan card writes. The file system and the
+# SD owner sit above the fence and cannot write outside it, so they are not listed.
 drivers/storage/sunxi_mmc.c
 drivers/storage/a733_mmc_platform*.c
+drivers/storage/a733_storage_fence.c
+drivers/storage/a733_storage_bounds.c
 include/sunxi_mmc.h
 include/a733_mmc_platform*.h
+include/a733_storage_fence.h
+include/a733_storage_bounds.h
+tools/storage_bounds.py
 tools/prepare-microsd-boot.py
 tools/prepare-card-ddr.py
 tools/boot-slots.py
@@ -78,6 +85,12 @@ tools/sunstone_abi.py
 apps/os/image-tables.c
 tools/cpu-reviewed-points.json
 
-# The landing tool and its protected list.
+# The landing tool, its queue (which approves every entry it lands) and its protected list, and the code that land.py runs from
+# the tree it lands to decide what a gate runs and whether it passed: a branch that changed them would judge itself.
 tools/land.py
+tools/land-queue.py
 tools/land-protected.txt
+tools/integration-gate.py
+checks/affected.py
+checks/check-index.py
+checks/gate-inputs.py

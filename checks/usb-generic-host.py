@@ -98,7 +98,7 @@ bool model_usb_address_space(unsigned slots) {
     source = host.read_text()
     if not source.endswith(address_check):
         host.write_text(source + address_check)
-    run('hub', ['patch', '--silent', '--output', out / 'hub.c', tiny / 'host/hub.c',
+    run('hub', ['patch', '--silent', '--fuzz=0', '--output', out / 'hub.c', tiny / 'host/hub.c',
                 ROOT / 'drivers/usb/host/hub.patch'])
     run('cdc', [sys.executable, ROOT / 'drivers/usb/host/serial-source.py',
                 '--source', tiny / 'class/cdc/cdc_host.c', '--output', out / 'cdc.c'])

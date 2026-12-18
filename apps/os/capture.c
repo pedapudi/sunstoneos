@@ -76,16 +76,14 @@ static int replay_read(uint32_t sequence,void **pcm,size_t *bytes)
     }
     *pcm=opened.buffer+SS_CAPTURE_HEADROOM;*bytes=(size_t)replay.ready_frames*replay.frame_bytes;return 1;
 }
-/* Bind the I2S stream once before scheduling: its state, its DMA0 pool and its tasks. No pin, clock or I2S register
- * is touched until the first ss_capture_open opens the service (apps/os/audio.c). */
+/* Bind the I2S stream once before scheduling: its state and default 16-bit period size. No pin, clock, DMA0 or I2S
+ * register is touched until the first ss_capture_open opens the service (apps/os/audio.c). */
 static unsigned capture_bound;
 int os_capture_start(void)
 {
     if(capture_bound)return 0;
-    /* The DMA pool and the stream's DMA binding exist only before the scheduler (platform/a733/a733_dma_pool.c,
-     * dma_startup.c), and the binding fixes the DMA access width, the sample container, in the descriptors. The stream is
-     * bound for 16-bit samples in whole-page periods; the rate and channels here are placeholders that a733_i2s_plan
-     * accepts, and ss_capture_open gives the stream the application's rate, channels and buffer before the first run. */
+    /* Bind for 16-bit samples in whole-page periods; ss_capture_open supplies the application's rate, channels and
+     * buffer on the first open. */
     static const struct os_audio_stream_config binding={.format={16000,1,16,{0}},.period_bytes=OS_AUDIO_CAPTURE_PERIOD_BYTES};
     capture_bound=1;
     /* A stream that cannot be bound (no memory for its state) leaves the image without capture: the open then fails,

@@ -1,0 +1,261 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Native control for OmniVision OV5647 cameras.
+ * Register table and stream sequences adapted from Linux v6.12
+ * drivers/media/i2c/ov5647.c (pinned in drivers/camera/sensor-sources.json).
+ * Based on Samsung S5K6AAFX SXGA 1/6" 1.3M CMOS Image Sensor driver
+ * Copyright (C) 2011 Sylwester Nawrocki <s.nawrocki@samsung.com>
+ * Based on Omnivision OV7670 Camera Driver
+ * Copyright (C) 2006-7 Jonathan Corbet <corbet@lwn.net>
+ * Copyright (C) 2016, Synopsys, Inc.
+ */
+#include "ov5647.h"
+#include "a733_camera_common.h"
+#include <stddef.h>
+#include <stdint.h>
+
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+struct regval { uint16_t reg; uint8_t value; };
+
+/* Linux v6.12 drivers/media/i2c/ov5647.c ov5647_640x480_10bpp (2 lanes,
+ * 640x480 SBGGR10, htotal=1852, vtotal=504). Ends with 0x0100=0x01, so the
+ * driver runs it at start, after the CSI receiver is armed. */
+static const struct regval vga[] = {
+    {0x0100, 0x00}, {0x0103, 0x01}, {0x3035, 0x11}, {0x3036, 0x46},
+    {0x303c, 0x11}, {0x3821, 0x07}, {0x3820, 0x41}, {0x370c, 0x03},
+    {0x3612, 0x59}, {0x3618, 0x00}, {0x5000, 0x06}, {0x5003, 0x08},
+    {0x5a00, 0x08}, {0x3000, 0xff}, {0x3001, 0xff}, {0x3002, 0xff},
+    {0x301d, 0xf0}, {0x3a18, 0x00}, {0x3a19, 0xf8}, {0x3c01, 0x80},
+    {0x3b07, 0x0c}, {0x380c, 0x07}, {0x380d, 0x3c}, {0x3814, 0x35},
+    {0x3815, 0x35}, {0x3708, 0x64}, {0x3709, 0x52}, {0x3808, 0x02},
+    {0x3809, 0x80}, {0x380a, 0x01}, {0x380b, 0xe0}, {0x3800, 0x00},
+    {0x3801, 0x10}, {0x3802, 0x00}, {0x3803, 0x00}, {0x3804, 0x0a},
+    {0x3805, 0x2f}, {0x3806, 0x07}, {0x3807, 0x9f}, {0x3630, 0x2e},
+    {0x3632, 0xe2}, {0x3633, 0x23}, {0x3634, 0x44}, {0x3620, 0x64},
+    {0x3621, 0xe0}, {0x3600, 0x37}, {0x3704, 0xa0}, {0x3703, 0x5a},
+    {0x3715, 0x78}, {0x3717, 0x01}, {0x3731, 0x02}, {0x370b, 0x60},
+    {0x3705, 0x1a}, {0x3f05, 0x02}, {0x3f06, 0x10}, {0x3f01, 0x0a},
+    {0x3a08, 0x01}, {0x3a09, 0x2e}, {0x3a0a, 0x00}, {0x3a0b, 0xfb},
+    {0x3a0d, 0x02}, {0x3a0e, 0x01}, {0x3a0f, 0x58}, {0x3a10, 0x50},
+    {0x3a1b, 0x58}, {0x3a1e, 0x50}, {0x3a11, 0x60}, {0x3a1f, 0x28},
+    {0x4001, 0x02}, {0x4004, 0x02}, {0x4000, 0x09}, {0x3000, 0x00},
+    {0x3001, 0x00}, {0x3002, 0x00}, {0x3017, 0xe0}, {0x301c, 0xfc},
+    {0x3636, 0x06}, {0x3016, 0x08}, {0x3827, 0xec}, {0x3018, 0x44},
+    {0x3035, 0x21}, {0x3106, 0xf5}, {0x3034, 0x1a}, {0x301c, 0xf8},
+    {0x4800, 0x34}, {0x3503, 0x03}, {0x0100, 0x01},
+};
+
+/* Quiet LP11 idle after power-up and stream-off; stream-on clears clock gate
+ * and channel mask (Linux ov5647_stream_on / ov5647_stream_off). */
+static const struct regval quiet[] = {
+    {0x3000, 0x0f}, {0x3001, 0xff}, {0x3002, 0xe4},
+    {0x4800, 0x25}, {0x4202, 0x0f}, {0x300d, 0x01},
+};
+static const struct regval on[] = {
+    {0x4800, 0x04}, {0x4202, 0x00}, {0x300d, 0x00},
+};
+static const struct regval off[] = {
+    {0x4800, 0x25}, {0x4202, 0x0f}, {0x300d, 0x01},
+};
+
+int ov5647_mode_get(struct camera_mode *mode, enum ov5647_size size)
+{
+    if (!mode || size != OV5647_VGA) return -1;
+    /* Linux v6.12 specifies 55 MHz pixel rate and 137.5 MHz link clock at
+     * 25 MHz XCLK (Raspberry Pi Camera v1.3 onboard crystal). Scaled linearly
+     * to the connector's 24 MHz MCLK: 52.8 MHz pixel rate, 132 MHz link clock.
+     * Both link rates yield the same 46-cycle D-PHY settle count at 324 MHz. */
+    *mode = (struct camera_mode){
+        .xclk_hz = 24000000u, .link_hz = 132000000u, .pixel_hz = 52800000u,
+        .width = 640u, .height = 480u, .htotal = 1852u, .vtotal = 504u,
+        .lanes = 2u, .virtual_channel = 0u, .csi_data_type = 0x2bu,
+        .bytes_per_pixel = 2u, .size = OV5647_VGA, .format = CAMERA_SBGGR10,
+    };
+    return 1;
+}
+
+static int fault(struct ov5647 *s) { s->state = OV5647_FAULT; return -1; }
+static int time_ok(struct ov5647 *s)
+{
+    uint64_t n;
+    return s->ops.now_us(s->context, &n) == 1 &&
+           a733_deadline_admit(n, &s->now, s->deadline) ? 1 : fault(s);
+}
+static int delay(struct ov5647 *s, uint64_t us)
+{
+    if (us == UINT64_MAX || !a733_deadline_after(s->now, us + 1, &s->wait_until))
+        return fault(s);
+    return 0;
+}
+static int read_reg(struct ov5647 *s, uint16_t reg, uint8_t *v)
+{
+    return s->ops.read(s->context, s->token, OV5647_I2C_ADDR, reg, v, s->deadline);
+}
+static int write_reg(struct ov5647 *s, uint16_t reg, uint8_t v)
+{
+    return s->ops.write(s->context, s->token, OV5647_I2C_ADDR, reg, v, s->deadline);
+}
+
+int ov5647_init(struct ov5647 *s, const struct ov5647_ops *ops, void *context,
+                int color_bars)
+{
+    if (!s || !ops || s->initialized || s->state != OV5647_NEW ||
+        (color_bars != 0 && color_bars != 1) ||
+        a733_ranges_overlap_or_wrap(s, sizeof(*s), ops, sizeof(*ops)) ||
+        (context && a733_ranges_overlap_or_wrap(s, sizeof(*s), context, 1)) ||
+        !ops->now_us || !ops->acquire || !ops->pwdn || !ops->read ||
+        !ops->write || !ops->receiver || !ops->release) return -1;
+    *s = (struct ov5647){
+        .ops = *ops, .context = context,
+        .test_pattern = (uint8_t)color_bars, .initialized = 1,
+    };
+    return ov5647_mode_get(&s->mode, OV5647_VGA);
+}
+
+static int begin(struct ov5647 *s, enum ov5647_state state, uint64_t deadline)
+{
+    if (!deadline || deadline <= s->now) return -1;
+    s->state = state; s->deadline = deadline; s->index = 0; s->phase = 0;
+    s->wait_until = 0;
+    return 1;
+}
+int ov5647_open(struct ov5647 *s, uint64_t deadline)
+{
+    if (!s || !s->initialized || s->state != OV5647_NEW) return -1;
+    return begin(s, OV5647_ACQUIRE, deadline);
+}
+int ov5647_start(struct ov5647 *s, uint64_t receiver, uint64_t deadline)
+{
+    if (!s || !s->initialized || s->state != OV5647_READY || !receiver ||
+        (s->receiver_token && s->receiver_token != receiver) ||
+        !deadline || deadline <= s->now) return -1;
+    s->receiver_token = receiver;
+    return begin(s, OV5647_RECEIVER, deadline);
+}
+int ov5647_stop(struct ov5647 *s, uint64_t deadline)
+{
+    if (!s || !s->initialized || s->state != OV5647_STREAMING) return -1;
+    return begin(s, OV5647_STOPPING, deadline);
+}
+int ov5647_close(struct ov5647 *s, uint64_t deadline)
+{
+    if (!s || !s->initialized || s->state != OV5647_READY) return -1;
+    return begin(s, OV5647_RELEASING, deadline);
+}
+
+int ov5647_poll(struct ov5647 *s)
+{
+    int r;
+    uint8_t v;
+    uint64_t token;
+    if (!s || !s->initialized || s->state == OV5647_FAULT) return -1;
+    if (s->state == OV5647_READY || s->state == OV5647_STREAMING ||
+        s->state == OV5647_CLOSED) return 1;
+    if (s->state == OV5647_NEW) return -1;
+    if (time_ok(s) != 1) return -1;
+    if (s->wait_until) {
+        if (s->now < s->wait_until) return 0;
+        s->wait_until = 0;
+    }
+    switch (s->state) {
+    case OV5647_ACQUIRE:
+        token = s->token;
+        r = s->ops.acquire(s->context, s->deadline, &token);
+        if (s->token && token != s->token) return fault(s);
+        if (!s->token) s->token = token;
+        if (r < 0 || r > 1 || (r == 1 && !s->token) || time_ok(s) != 1)
+            return fault(s);
+        if (!r) return 0;
+        s->state = OV5647_POWER_WAIT;
+        return delay(s, 5000);
+    case OV5647_POWER_WAIT:
+        s->state = OV5647_PWDN;
+        return 0;
+    case OV5647_PWDN:
+        r = s->ops.pwdn(s->context, s->token, 0, s->deadline);
+        if (r != 1 || time_ok(s) != 1) return fault(s);
+        /* Linux PWDN_ACTIVE_DELAY_MS = 20 ms before SCCB access. */
+        s->state = OV5647_BUS_WAIT;
+        return delay(s, 20000);
+    case OV5647_BUS_WAIT:
+        s->state = OV5647_IDENTIFY;
+        return 0;
+    case OV5647_IDENTIFY:
+        r = read_reg(s, (uint16_t)(0x300a + s->index), &v);
+        if (r != 1 || time_ok(s) != 1 || v != (s->index ? 0x47u : 0x56u))
+            return fault(s);
+        if (++s->index == 2) { s->index = 0; s->state = OV5647_QUIET; }
+        return 0;
+    case OV5647_QUIET:
+        if (s->index == COUNT(quiet)) {
+            s->index = 0; s->state = OV5647_READY;
+            return 1;
+        }
+        r = write_reg(s, quiet[s->index].reg, quiet[s->index].value);
+        if (r != 1 || time_ok(s) != 1) return fault(s);
+        ++s->index;
+        return 0;
+    case OV5647_RECEIVER:
+        r = s->ops.receiver(s->context, s->token, s->receiver_token,
+                            &s->mode, s->deadline);
+        if (r < 0 || r > 1 || time_ok(s) != 1) return fault(s);
+        if (!r) return 0;
+        s->index = 0; s->phase = 0; s->state = OV5647_CONFIGURE;
+        return 0;
+    case OV5647_CONFIGURE:
+        if (s->index < COUNT(vga)) {
+            const struct regval *e = &vga[s->index++];
+            r = write_reg(s, e->reg, e->value);
+            if (r != 1 || time_ok(s) != 1) return fault(s);
+            /* Software reset completion has no readable self-clear bit in the
+             * reference driver; hold 5 ms before the next register access. */
+            if (e->reg == 0x0103) return delay(s, 5000);
+            return 0;
+        }
+        switch (s->phase++) {
+        case 0: r = read_reg(s, 0x4814, &s->saved); break;
+        case 1: r = write_reg(s, 0x4814, (uint8_t)(s->saved & ~0xc0u)); break;
+        case 2: r = write_reg(s, 0x380e, (uint8_t)(s->mode.vtotal >> 8)); break;
+        case 3: r = write_reg(s, 0x380f, (uint8_t)s->mode.vtotal); break;
+        case 4: r = write_reg(s, 0x503d, s->test_pattern ? 0x80u : 0u); break;
+        case 5:
+            r = read_reg(s, 0x0100, &v);
+            if (r == 1 && !(v & 1u)) r = -1;
+            break;
+        case 6:
+            r = read_reg(s, 0x503d, &v);
+            if (r == 1 && v != (s->test_pattern ? 0x80u : 0u)) r = -1;
+            break;
+        default:
+            s->state = OV5647_STARTING; s->index = 0;
+            return 0;
+        }
+        if (r != 1 || time_ok(s) != 1) return fault(s);
+        return 0;
+    case OV5647_STARTING:
+    case OV5647_STOPPING: {
+        const int starting = s->state == OV5647_STARTING;
+        const struct regval *e = &(starting ? on : off)[s->index % COUNT(on)];
+        if (s->index < COUNT(on)) r = write_reg(s, e->reg, e->value);
+        else {
+            r = read_reg(s, e->reg, &v);
+            if (r == 1 && v != e->value) r = -1;
+        }
+        if (r != 1 || time_ok(s) != 1) return fault(s);
+        if (++s->index == 2 * COUNT(on)) {
+            s->state = starting ? OV5647_STREAMING : OV5647_READY;
+            return 1;
+        }
+        return 0;
+    }
+    case OV5647_RELEASING:
+        r = s->ops.release(s->context, s->token, s->deadline);
+        if (r == 1) s->token = 0;
+        if (r < 0 || r > 1 || time_ok(s) != 1) return fault(s);
+        if (!r) return 0;
+        s->state = OV5647_CLOSED;
+        return 1;
+    default:
+        return fault(s);
+    }
+}

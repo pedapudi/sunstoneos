@@ -31,7 +31,7 @@ static unsigned count,writes;
 static uint32_t *word(uintptr_t address){for(unsigned i=0;i<count;i++)if(registers[i].address==address)return &registers[i].value;assert(count<96);registers[count].address=address;return &registers[count++].value;}
 static void initial(unsigned osc,unsigned n,unsigned m){memset(registers,0,sizeof registers);count=writes=0;*word(0x07090160)=0x10000003|(osc<<14);*word(CCU)=0xf8000000|((n-1)<<8)|((m-1)<<16);*word(CCU+0xa0)=0xfe000000|(99<<8)|(1<<20)|(2<<16)|(4<<2);*word(CCU+0x1908)=0x0fff0fff;*word(CCU+0x1988)=0x0fff0000;}
 '''
-    cases=[('twi','drivers/i2c/a733_twi_native.c','a733_twi_native_prepare'),('usb2','drivers/usb/a733_usb2_platform.c','parents'),('radio','drivers/net/a733_radio_platform.c','profile'),('ce','drivers/crypto/a733_ce.c','a733_ce_parents_valid'),('i2s','drivers/audio/a733_i2s_platform.c','reference')]
+    cases=[('twi','drivers/i2c/a733_twi_native.c','a733_twi_native_prepare'),('usb2','drivers/usb/a733_usb2_platform.c','parents'),('radio','drivers/net/a733_radio_platform.c','profile'),('ce','drivers/crypto/a733_ce.c','a733_ce_parents_valid'),('i2s','drivers/audio/a733_i2s.c','a733_i2s_ref_valid')]
     cases.append(('bluetooth','apps/os/bluetooth.c','parent_setup'))
     results=json.loads((a.output/'completed.json').read_text()) if a.resume else []
     for name,path,fn in cases:
@@ -63,10 +63,7 @@ static int update(uintptr_t address,uint32_t mask,uint32_t value)
 static void prepare(void){memset(&bt,0,sizeof bt);}
 '''
         elif name=='i2s':
-            typ,header='a733_audio_parent','a733_i2s_platform.h'
-            extra='uint64_t deadline,'
-            ignored='(void)deadline;'
-            setup=f'#include "{header}"\n#define OSC UINT32_C(0x07090160)\nstatic struct {typ} p;\nstatic int rd(struct {typ} *p,{extra}uintptr_t address,uint32_t *value){{(void)p;{ignored}*value=*word(address);return 1;}}\nstatic void prepare(void){{memset(&p,0,sizeof p);}}\nstatic int test(void);\n'
+            setup='#include "a733_i2s.h"\nstatic void prepare(void){}\nstatic int test(void);\n'
         elif name=='twi':
             setup='''#include "a733_twi.h"
 #include "a733_range.h"
@@ -116,6 +113,8 @@ static int test(void);
         reg,exp,*word(CCU+0x1908),*word(CCU+0x1988),ce_require_rc16m);
 }
 '''
+        elif name=='i2s':
+            tail='static int test(void){return a733_i2s_ref_valid(*word(0x07090160),*word(CCU));}\n'
         elif name!='twi':tail=f'static int test(void){{return {fn}(&p);}}\n'
         main='''int main(void){unsigned osc[]={0,3,2,1},nn[]={96,96,96,100},mm[]={96,96,104,80};
 for(unsigned i=0;i<4;i++){initial(osc[i],nn[i],mm[i]);prepare();assert(test());}

@@ -22,9 +22,9 @@
 #include "os_obs_memory.h"
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
-#define U(name,unit,desc) {name, SS_OBS_U64, unit, SS_OBS_GAUGE, desc}
-#define B(name,desc) {name, SS_OBS_BOOL, NULL, SS_OBS_GAUGE, desc}
-#define E(name,labels,desc) {name, SS_OBS_ENUM, NULL, SS_OBS_GAUGE, desc, 0, labels, COUNT(labels)}
+#define U(n,u,d) {.name=(n), .type=SS_OBS_U64, .unit=(u), .kind=SS_OBS_GAUGE, .meaning=(d)}
+#define B(n,d) {.name=(n), .type=SS_OBS_BOOL, .kind=SS_OBS_GAUGE, .meaning=(d)}
+#define E(n,l,d) {.name=(n), .type=SS_OBS_ENUM, .kind=SS_OBS_GAUGE, .meaning=(d), .labels=(l), .label_count=COUNT(l)}
 #define VALUE(n) ((struct ss_obs_value){.present=true, .as.u64=(n)})
 #define BOOL(v) ((struct ss_obs_value){.present=true, .as.boolean=(v)})
 #define MAYBE(n,v) ((struct ss_obs_value){.present=!!(n), .as.u64=(v)})
@@ -51,7 +51,7 @@ static const char *const sensor_names[A733_THERMAL_SENSORS] = {
 };
 static struct ss_obs_writer sensors[COUNT(sensor_names)];
 static const struct ss_obs_field sensor_fields[] = {
-    {"temperature", SS_OBS_I64, "m°C", SS_OBS_GAUGE, "Last calibrated reading"},
+    {.name="temperature", .type=SS_OBS_I64, .unit="m°C", .kind=SS_OBS_GAUGE, .meaning="Last calibrated reading"},
     E("policy", policies, "Policy level across the five channels"),
     U("sample_us","us","Time of last valid reading"),
     U("fresh_until_us","us","Inclusive freshness deadline for this channel"),
@@ -161,7 +161,7 @@ static int read_ledger(void *ctx, struct os_obs_output *out)
 }
 
 static const struct ss_obs_field heap_fields[] = {
-    {"peak_bytes",SS_OBS_U64,"B",SS_OBS_MAXIMUM,"High-water mark of the C allocator break"}
+    {.name="peak_bytes", .type=SS_OBS_U64, .unit="B", .kind=SS_OBS_MAXIMUM, .meaning="High-water mark of the C allocator break"}
 };
 static struct ss_obs_writer heap;
 static int read_heap(void *ctx,struct os_obs_output *out)
@@ -176,9 +176,9 @@ static const char *const core_types[] = {"cortex-a55","cortex-a76"};
 static const struct ss_obs_field cpu_fields[] = {
     U("core",NULL,"Logical CPU number"), E("type",core_types,"Observed core type"),
     U("counter_hz","Hz","Architectural counter frequency"),
-    {"idle_ticks", SS_OBS_U64, "ticks", SS_OBS_COUNTER, "Idle execution since boot"},
+    {.name="idle_ticks", .type=SS_OBS_U64, .unit="ticks", .kind=SS_OBS_COUNTER, .meaning="Idle execution since boot"},
     U("task_id",NULL,"Task running at the sample"),
-    {"irq_ticks", SS_OBS_U64, "ticks", SS_OBS_COUNTER, "Time in outer interrupts since boot"}
+    {.name="irq_ticks", .type=SS_OBS_U64, .unit="ticks", .kind=SS_OBS_COUNTER, .meaning="Time in outer interrupts since boot"}
 };
 static struct ss_obs_writer cpus[configNUMBER_OF_CORES];
 
@@ -269,12 +269,12 @@ void os_obs_usb_attach(struct ss_obs_writer *writer,unsigned root_port,unsigned 
  * Reading the registry copies this sample instead of entering the serial class. */
 static const struct ss_obs_field usb_serial_fields[] = {
     U("generation",NULL,"Last serial attachment generation"), B("attached","Serial port attached"),
-    {"received",SS_OBS_U64,"B",SS_OBS_COUNTER,"Completed receive bytes since boot"},
-    {"released",SS_OBS_U64,"B",SS_OBS_COUNTER,"Released receive bytes since boot"},
-    {"backpressure",SS_OBS_U64,NULL,SS_OBS_COUNTER,"Receives refused with no free slot"},
-    {"dropped",SS_OBS_U64,"B",SS_OBS_COUNTER,"Unread bytes discarded at detach"},
-    {"errors",SS_OBS_U64,NULL,SS_OBS_COUNTER,"Failed receives"},
-    {"stale",SS_OBS_U64,NULL,SS_OBS_COUNTER,"Late transfer completions"}
+    {.name="received", .type=SS_OBS_U64, .unit="B", .kind=SS_OBS_COUNTER, .meaning="Completed receive bytes since boot"},
+    {.name="released", .type=SS_OBS_U64, .unit="B", .kind=SS_OBS_COUNTER, .meaning="Released receive bytes since boot"},
+    {.name="backpressure", .type=SS_OBS_U64, .kind=SS_OBS_COUNTER, .meaning="Receives refused with no free slot"},
+    {.name="dropped", .type=SS_OBS_U64, .unit="B", .kind=SS_OBS_COUNTER, .meaning="Unread bytes discarded at detach"},
+    {.name="errors", .type=SS_OBS_U64, .kind=SS_OBS_COUNTER, .meaning="Failed receives"},
+    {.name="stale", .type=SS_OBS_U64, .kind=SS_OBS_COUNTER, .meaning="Late transfer completions"}
 };
 void os_obs_serial_stats(struct ss_obs_writer *w,unsigned port,uint64_t gen,int attached,
                          const struct ss_usb_serial_stats *s)
@@ -356,9 +356,9 @@ static const struct ss_obs_field rt_class_fields[] = {
     U("l3_scheme",NULL,"DSU L3 partition scheme ID for this class"),
     U("l3_ways","ways","L3 ways allocated to this class"),
     U("wake_mean_ns","ns","Measured busy-phase mean ready-to-running wake latency"),
-    {"wake_max_ns",SS_OBS_U64,"ns",SS_OBS_MAXIMUM,"Measured busy-phase maximum ready-to-running wake latency"},
+    {.name="wake_max_ns", .type=SS_OBS_U64, .unit="ns", .kind=SS_OBS_MAXIMUM, .meaning="Measured busy-phase maximum ready-to-running wake latency"},
     U("wake_lines","lines","Measured wake-path cache-line footprint per core"),
-    {"conditions",SS_OBS_STRING,NULL,SS_OBS_GAUGE,"Board measurement conditions for this bound",64}
+    {.name="conditions", .type=SS_OBS_STRING, .kind=SS_OBS_GAUGE, .meaning="Board measurement conditions for this bound", .max_bytes=64}
 };
 static struct ss_obs_writer rt_classes[A733_RT_CLASS_COUNT];
 
