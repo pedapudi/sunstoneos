@@ -224,12 +224,14 @@ void ss_tcp_close(struct ss_tcp *t)
 /* A UDP socket is opened, waited for and closed as a connection is; its rings hold datagrams. */
 struct ss_udp { struct ss_tcp t; };
 
-struct ss_udp *ss_udp_open(uint32_t buffer_bytes)
+struct ss_udp *ss_udp_open(uint32_t buffer_bytes) { return ss_udp_open_on(0, buffer_bytes); }
+
+struct ss_udp *ss_udp_open_on(uint16_t port, uint32_t buffer_bytes)
 {
     if (!buffer_bytes) return NULL;
     struct ss_udp *u = pvPortMalloc(sizeof(*u));
     if (!u) return NULL;
-    *u = (struct ss_udp){.t = {.call = {.ring_bytes = buffer_bytes}}};
+    *u = (struct ss_udp){.t = {.call = {.port = port, .ring_bytes = buffer_bytes}}};
     if (post(&u->t, SUNSTONE_NET_CALL_UDP)) return u;
     vPortFree(u);
     return NULL;

@@ -38,7 +38,8 @@ struct sunstone_net_reply {
  *    (SS_ST_CONNECTED) or the attempt failed (SS_ST_ERROR). Result 0 when the network has no address: the caller may
  *    have another way to do its work, so it is not kept waiting.
  *  - CLOSE: the service's last use of sock.
- *  - UDP: a UDP socket on an ephemeral port with rings of ring_bytes each way (network/sockring.h ss_sock_sendto),
+ *  - UDP: a UDP socket on port (0: an ephemeral port; a port that is taken fails the call) with rings of ring_bytes
+ *    each way (network/sockring.h ss_sock_sendto),
  *    once the network has its address, so that no datagram leaves from 0.0.0.0; sock, shared, tx and rx return it.
  *  - SSH_HOSTNAME: read the current mDNS name into hostname, or replace it with name and re-probe.
  *    hostname holds at least 64 bytes.

@@ -68,6 +68,9 @@ static void give(struct sunstone_net_call *c, struct net_sock *s)
 }
 static void publish(struct net_sock *s) { if (ss_kernel_publish(&s->kernel)) notify(); }
 
+/* The port a UDP call must carry, and whether the network task finds it taken. */
+static uint16_t udp_port;
+static int udp_taken;
 /* The network task performs the posted call. */
 static void serve(void)
 {
@@ -84,8 +87,8 @@ static void serve(void)
         assert(c->address == 0xc0000201 && c->port == 8080 && c->ring_bytes == RING);
         if (!offline) { remote = (struct net_sock){0}; give(c, &remote); }
     } else if (c->op == SUNSTONE_NET_CALL_UDP) {
-        assert(c->ring_bytes == DATAGRAMS);
-        remote = (struct net_sock){0}; give(c, &remote);
+        assert(c->ring_bytes == DATAGRAMS && c->port == udp_port);
+        if (!udp_taken) { remote = (struct net_sock){0}; give(c, &remote); }
     } else if (c->op == SUNSTONE_NET_CALL_LOOKUP) {
         assert(!strcmp(c->query->name, "host.example") && c->query->deadline == 1000 + 500);
         if (!offline) { c->query->address = 0xc0000207; c->result = 1; }
@@ -286,6 +289,22 @@ int main(void)
     assert(woken() && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == -1 && ss_udp_send(u, 1, 1, "x", 1) == -1);
     ss_udp_close(u);
     assert(remote.closed && !posted && !live);
+    /* A port the application chooses reaches the network task; one that is taken fails the socket as a failed open. */
+    udp_port = 5000;
+    u = ss_udp_open_on(5000, DATAGRAMS);
+    assert(u);
+    serve();
+    assert(woken() && ss_udp_send(u, 0xe00000fb, 5353, "query", 5) == 1);
+    ss_udp_close(u);
+    assert(remote.closed && !posted && !live);
+    udp_taken = 1;
+    u = ss_udp_open_on(5000, DATAGRAMS);
+    assert(u);
+    serve();
+    assert(woken() && ss_udp_send(u, 1, 1, "x", 1) == -1 && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == -1);
+    ss_udp_close(u);
+    assert(!posted && !live);
+    udp_taken = 0; udp_port = 0;
     /* A name: its address, or 0 without an answer, without the radio and for a name DNS cannot hold. */
     char name[256];
     memset(name, 'a', sizeof(name)); name[255] = 0;
