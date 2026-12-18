@@ -91,11 +91,10 @@ def main():
         stub('xTaskGetCurrentTaskHandle', 0x1234)
         stub('xTaskGetSchedulerState', 2)
         stub('a733_clock_acquire', 0)
-        stub('a733_thermal_init', 1)
-        stub('a733_thermal_poll', 2)
+        stub('thermal_start', 0, unit)
         stub('a733_cpu_clock_init', 1)
         stub('sensor_set', 1 if case == 'thermal-level' else 0, unit)
-        stub('a733_thermal_stop', 7)  # A733_THERMAL_STOPPED
+        stub('thermal_stop', 0, unit)
         def now():
             state['now'] += 1000
             return state['now']

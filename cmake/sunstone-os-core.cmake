@@ -203,7 +203,7 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/irq.c
   runtime/deadline.c runtime/deadline-a733.c
   runtime/newlib.c runtime/newlib_smp.c runtime/newlib_syscalls_smp.c runtime/new_delete.cc runtime/cxx_terminate.cc
   apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/ce.c drivers/crypto/a733_ce_events.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
-  drivers/thermal/a733_thermal_native.c drivers/gpu/gicv3_spi.c platform/a733/fault.S platform/a733/fault.c
+  drivers/gpu/gicv3_spi.c platform/a733/fault.S platform/a733/fault.c
   # The shell (docs/designs/ssh.md 7, 8): its sessions, parser, built-ins and pipes, the OS's command table
   # (apps/os/ssh-info.c) and the USB0 console that runs it with no network (apps/os/console.c). The SSH service
   # (sunstone-a733-os-ssh) is its second transport.
@@ -979,7 +979,7 @@ set(os_inputs ${os_host_inputs} ${os_sources} ${os_headers} ${os_generated} ${os
   "${os_root}/include/os_memory_tables.h" "${os_root}/include/umem.h"
   "${os_root}/include/umem_policy.h" "${os_root}/include/umem_cpu.h"
   "${os_root}/platform/a733-smp-cached/irq_table.h" "${os_root}/include/a733_fault.h"
-  "${os_root}/include/a733_thermal.h" "${os_root}/include/a733_thermal_native.h"
+  "${os_root}/include/a733_thermal.h"
   "${os_root}/include/gicv3_spi.h" "${os_root}/include/sunstone_deadline.h" "${CMAKE_CURRENT_LIST_FILE}")
 list(REMOVE_DUPLICATES os_inputs)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${os_inputs})

@@ -21,8 +21,7 @@ platform = ReturningPlatform(a.evidence.resolve(), build=a.platform_build.resolv
 units = ['apps/board-bundles-power/power.c', 'apps/board-bundles-power/trace.c',
          'apps/board-bundles-power/cpu-opp-step.c', 'drivers/power/a733_power_domains.c',
          'drivers/power/a733_power_domains_native.c', 'arch/aarch64/device_memory.c',
-         'drivers/clock/a733_cpu_clock.c', 'drivers/thermal/a733_thermal.c',
-         'drivers/thermal/a733_thermal_native.c', 'drivers/adc/a733_adc_native.c', 'platform/a733/cpu_pmu.c']
+         'drivers/clock/a733_cpu_clock.c', 'drivers/thermal/a733_thermal.c', 'platform/a733/cpu_pmu.c']
 platform.compile([ROOT / u for u in units], [f'-DOPP_BUNDLE={a.bundle}',
     *(['-DOS_CPU_RETURN_DCDC3_800=1'] if a.cpu_return_dcdc3_800 else [])])
 platform.reuse(list(PROVIDER_UNITS))

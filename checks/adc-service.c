@@ -33,7 +33,7 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 
 /* --- the model ------------------------------------------------------------------------------------------------------ */
 static uint64_t now_us;
-static uint32_t bgr, gpadc24m=UINT32_C(0x80000000), apb1=0, sr_con=UINT32_C(0x01df002f), ctrl=UINT32_C(0x00800000);
+static uint32_t bgr, gpadc24m=UINT32_C(0x80000000), xo_ctrl0=UINT32_C(0x10000002), apb1=0, sr_con=UINT32_C(0x01df002f), ctrl=UINT32_C(0x00800000);
 static uint32_t cs_en, intc, ints, data[SS_ADC_CHANNELS];
 static int gic_enabled, clock_held, converts=1, reset_pulses, release_fails;
 static uint32_t trace[16];static unsigned traced;
@@ -52,7 +52,7 @@ uint32_t os_owner_rd(uintptr_t a)
     case DATA_INTS:return ints;
     default:
         if(a>=CH_DATA(0)&&a<CH_DATA(SS_ADC_CHANNELS))return data[(a-CH_DATA(0))/4];
-        if(a==0x07090160)return 0;
+        if(a==0x07090160)return xo_ctrl0;
         fprintf(stderr,"read %#lx\n",(unsigned long)a);abort();
     }
 }
@@ -174,8 +174,19 @@ int main(void)
     assert(wait_span==10000u+20u);
     assert(ss_adc_info(&info)==1&&info.fault==F_FIRST&&info.channels==0);
     converts=1;
-    /* GPADC0_24M not running from the oscillator: refused before any controller write. */
+    /* GPADC0_24M not running from a valid 24 MHz source: refused before any controller write. */
     gpadc24m=0;
+    assert(ss_adc_open(1,0)==-1&&!clock_held&&!faults);
+    /* Direct DCXO (mux 1, 0x81000000) is valid when XO_CTRL0 reports 24 MHz, and refused on 26 MHz. */
+    gpadc24m=UINT32_C(0x81000000);xo_ctrl0=UINT32_C(0x10008002); /* 26 MHz */
+    assert(ss_adc_open(1,0)==-1&&!clock_held&&!faults);
+    xo_ctrl0=UINT32_C(0x10000002); /* 24 MHz */
+    traced=0;
+    assert(ss_adc_open(1,0)==1&&clock_held&&ss_adc_close()==1&&!clock_held);
+    /* A divider other than 1 or another mux is refused. */
+    gpadc24m=UINT32_C(0x80000001);
+    assert(ss_adc_open(1,0)==-1&&!clock_held&&!faults);
+    gpadc24m=UINT32_C(0x82000000);
     assert(ss_adc_open(1,0)==-1&&!clock_held&&!faults);
     /* A controller that cannot be returned to reset with its lease given back is this device's fault: reported once, and
      * the service then offers no device. */

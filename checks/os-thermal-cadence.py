@@ -201,14 +201,15 @@ for label,until in (('complete',2000000),('full',80000000)):
 # clock registry's flag, and the driver's site was lost). It is the thermal service's own record: a "no device" with no
 # board failure (apps/os/quiesce.c os_quiesce_fault_at).
 SITE=0x30077
-m.call(0,1000000);step(m,1000000);m.call(15,1025000,SITE)
-assert step(m,1025000)==0xffffffff and m.state()[4]==0 and m.call(16,1025000)==SITE,hex(m.call(16,1025000))
-cases.append('driver-fault-in-read-reports-its-site')
-# The pass after a driver fault finds the owner lost: the failure value is still the driver's site (op 17 sets the fault,
-# its site and the registry's flag, as the retaining driver leaves them).
+m.call(0,1000000);step(m,1000000);m.call(15,1025000,1)
+assert step(m,1025000)==0xffffffff and m.state()[4]==0
+fault_val=m.call(16,1025000)
+assert fault_val>>16==2 and (fault_val&0xffff)>0,hex(fault_val)
+cases.append('hardware-fault-in-read-reports-its-site')
+# The pass after a hardware fault finds the owner lost: the failure value is still the fault site.
 m.call(0,1000000);step(m,1000000);m.call(17,1025000,SITE)
 assert step(m,1025000)==0xffffffff and m.state()[4]==0 and m.call(16,1025000)==SITE,hex(m.call(16,1025000))
-cases.append('lost-owner-after-driver-fault-reports-its-site')
+cases.append('lost-owner-after-hardware-fault-reports-its-site')
 controls={}
 if not a.no_control:
     # Negative control: a read that restarts the 25 ms sensor period from its own completion

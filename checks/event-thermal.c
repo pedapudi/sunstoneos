@@ -6,25 +6,17 @@
 #ifdef THERMAL_EVENT_BASELINE
 #define idle_deadline() ((uint64_t)idle_ticks())
 #endif
-#define a733_thermal_stop event_stop
 #define os_stop_requested cadence_no_return_requested
 #define main cadence_fixture_main
 #include "os-thermal-cadence.c"
 #undef main
-#undef a733_thermal_stop
 #undef os_stop_requested
 #include "sunstone_deadline.h"
 
-static unsigned stops;
 static int returning;
 static uint32_t gic_control;
 static uint64_t phase;
 static const char *scenario;
-enum a733_thermal_result event_stop(struct a733_thermal *driver,uint64_t until)
-{
-    assert(driver==&thermal.driver&&until>host_time_us());
-    ++stops;return A733_THERMAL_STOPPED;
-}
 int os_stop_requested(void){return returning;}
 /* The bound of the stop's current class, which an earlier class has passed; 0 outside a stop. */
 uint64_t os_stop_deadline_us(void){return returning?1:0;}
@@ -101,7 +93,7 @@ static void test(void *unused)
     returning=1;
     assert(os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_PENDING);
     wait_until(phase+1001000);
-    assert(stops==1&&os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_DONE);
+    assert(hw_stops==1&&os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_DONE);
     unsigned before=clocks;wait_until(phase+1025000);assert(clocks==before);
     puts("PASS thermal owner: exact cadence, interrupt wake and quiesce stop");
 #else

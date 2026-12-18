@@ -870,42 +870,18 @@ static void close_cases(void)
         "nothing raised from FEL and card boot words (no clock step), rails raised by an earlier image, only CPU-B raised, an inherited "
         "raised CPU-L and a raise in flight; every case at 1014/1014 MHz with both rails at 800 mV and no change used");
 }
-/* The thermal owner for the thermal rule: the actual THS driver over modeled registers. */
-static struct a733_thermal ths;
-static unsigned ths_held,ths_writes;
-static int ths_now(void *v,uint64_t *out){(void)v;*out=pm.now;return 1;}
-static int ths_authorize(void *v,const struct a733_thermal_config *c,const struct a733_clock_token *t)
-{(void)v;(void)c;(void)t;return 1;}
-static int ths_enter(void *v,uint64_t d){(void)v;assert(!ths_held && pm.now<d);ths_held=1;return 1;}
-static void ths_leave(void *v){(void)v;assert(ths_held);ths_held=0;}
-static void ths_retain(void *v){(void)v;assert(ths_held);ths_held=0;} /* gives the mutex back */
-static int ths_read(void *v,uintptr_t a,uint32_t *out){(void)v;assert(ths_held);*out=*word(a);return 1;}
-static int ths_write(void *v,uintptr_t a,uint32_t value){(void)v;assert(ths_held);++ths_writes;*word(a)=value;return 1;}
-/* Model case, the thermal rule: the thermal owner faults after opening the THS (an inherited service found running);
- * it leaves the THS in reset with its clocks gated, gives its THS token back and numbers its fault. From then on a
- * CPU raise is refused with the named reason before any clock or PMIC access, a lowering completes, and a device that
- * raises no clock takes and gives back its own clock as before. The policy stays NORMAL here: the refusal is the
- * registry's own rule, not the policy's level. */
+/* Model case, the thermal rule: when the THS owner faults and retains its THS token,
+ * a CPU raise is refused with the named reason before any clock or PMIC access, a lowering
+ * completes, and a device that raises no clock takes and gives back its own clock as before.
+ * The policy stays NORMAL here: the refusal is the registry's own rule, not the policy's level. */
 static void thermal_rule(void)
 {
     setup(0x00000200,2,30,30,30);assert(heat(50000)==A733_THERMAL_NORMAL);
-    *word(0x02002518)=0;*word(0x02002fc0)=0;*word(0x02002fe4)=0;
-    *word(0x03006244)=0x739730fa;*word(0x03006248)=0x39739739;*word(0x0300624c)=0x00000297;
-    *word(0x02522004)=1; /* an inherited service, refused instead of cleared */
     struct a733_clock_token token;
     assert(a733_clock_acquire(&pm.clocks,77,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC,
         A733_CLOCK_THS|A733_CLOCK_GPADC24M,pm.now+1000000,&token)==A733_CLOCK_OK);
-    const struct a733_thermal_config config={.owner=77,.handoff=1,.startup_deadline_us=pm.now+1000000,
-        .apb1=0,.apb1_hz=24000000,.configure_adc_clock=1};
-    const struct a733_thermal_ops tops={ths_now,ths_authorize,ths_enter,ths_leave,ths_retain,ths_read,ths_write};
-    memset(&ths,0,sizeof(ths));ths_held=ths_writes=0;
-    assert(a733_thermal_init(&ths,&config,&tops,0,&pm.clocks,&token));
     assert(a733_clock_rise(&pm.clocks)==A733_CLOCK_RISE_ALLOWED);
-    enum a733_thermal_result r=A733_THERMAL_PENDING;
-    for(unsigned i=0;r==A733_THERMAL_PENDING && i<4;++i)r=a733_thermal_poll(&ths);
-    assert(r==A733_THERMAL_RETAINED && ths.fault && ths.fault_order && ths.contained && !ths_held);
-    /* Three enables at startup (GPADC24M gate, THS reset release, THS bus gate), then the same three turned back. */
-    assert(ths_writes==6 && !(*word(0x02002fe4)&0x10001) && !(*word(0x02002fc0)&0x80000000));
+    assert(a733_clock_retain(&pm.clocks,&token)==A733_CLOCK_OK);
     assert(a733_clock_token_status(&pm.clocks,&token)==A733_CLOCK_INVALID && !atomic_load(&pm.clocks.failed));
     assert(a733_clock_rise(&pm.clocks)==A733_CLOCK_REFUSE_NO_TEMPERATURE);
     /* A raise: refused, named, before any CPU or PMIC write. */

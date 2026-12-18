@@ -10,14 +10,15 @@
  * converter raises no interrupt afterwards. A read copies the data registers.
  *
  * The controller's 24 MHz clock, GPADC0_24M (CCU+0xfc0), is shared with the thermal sensor, a core service that
- * gates it on at boot: this service only leases it shared and never writes it. The bus clock is APB1, as boot left it.
- * The pads are dedicated analog inputs with no pin function to select. */
+ * ensures it is enabled at boot and holds it shared: this service only leases it shared and never writes it. The bus
+ * clock is APB1, as boot left it. The pads are dedicated analog inputs with no pin function to select. */
 #include "os.h"
 #include "device-owner.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_deadline.h"
 #include "sunstone_adc.h"
+#include "a733_clock_reference.h"
 #include <stdatomic.h>
 
 #define CCU UINT32_C(0x02002000)
@@ -111,9 +112,9 @@ static int open_op(void *p)
     a733_clock_mask_t shared;
     if(!os_owner_apb1_hz(&shared)){note(F_SOURCE,os_owner_rd(CCU+0x518));return -1;}
     if(!os_owner_clock(OWNER_ID,shared|A733_CLOCK_GPADC24M,A733_CLOCK_GPADC,&adc.clock)){note(F_CLOCK,0);return -1;}
-    /* The thermal service gates GPADC0_24M on at boot from the 24 MHz oscillator (bits 26:24 0, divider 1). */
+    /* The thermal service ensures GPADC0_24M is enabled at boot from SYS_CLK24M or direct 24 MHz DCXO. */
     const uint32_t source=os_owner_rd(GPADC24M);
-    if((source&UINT32_C(0x8700001f))!=UINT32_C(0x80000000)){note(F_SOURCE,source);(void)stop();return -1;}
+    if(!a733_clock_gpadc24m_valid(source,os_owner_rd(UINT32_C(0x07090160)))){note(F_SOURCE,source);(void)stop();return -1;}
     if(!hold_reset()){(void)stop();return -1;}
     /* Manual 18.12.6.1 steps 1 and 2: release the reset, then open the gate. */
     os_owner_sleep_us(2);

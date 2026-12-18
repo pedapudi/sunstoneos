@@ -35,7 +35,7 @@ class Model(prior.Model):
         self.core = 0
         self.events = []
         self.handles = []
-        self.stop_result = 7
+        self.stop_result = 1
         self.thermal_context = None
         self.thermal_running = False
         self.mutex_held = False
@@ -54,7 +54,7 @@ class Model(prior.Model):
         self.task_local = {}
         self.hooks[layout.address('pvTaskGetThreadLocalStoragePointer')] = self.task_local_get
         self.hooks[layout.address('vTaskSetThreadLocalStoragePointer')] = self.task_local_set
-        self.hooks[layout.address('a733_thermal_stop')] = self.thermal_stop
+        self.hooks[layout.address('ths_stop', 'apps/os/thermal.c')] = self.thermal_stop
         self.hooks[layout.address('xTaskGenericNotify')] = self.notify
         self.hooks[layout.address('os_task_create_static_affinity_set')] = self.create
         self.hooks[layout.address('os_guarded_task_stack')] = self.task_stack
@@ -234,7 +234,7 @@ def main():
     assert step() == pending and model.events == [('notify', 0x3000)] and not model.q('pmic', 'requested')
     model.events.clear()
     model.close_thermal()
-    assert model.events == [('thermal-stop', 7), ('suspend', 0)]
+    assert model.events == [('thermal-stop', 1), ('suspend', 0)]
     model.events.clear()
     assert step() == pending and model.events == [('notify', 0x1000)] and model.q('pmic', 'requested')
     model.events.clear()
@@ -258,7 +258,7 @@ def main():
         model.events.clear()
         if case in ('thermal-stop-failed', 'ths-rwp-deadline'):
             if case == 'thermal-stop-failed':
-                model.stop_result = 5
+                model.stop_result = 0
             else:
                 model.put32(0x03400000, 1 << 31)
             assert model.thermal_pass() == 'yield'
