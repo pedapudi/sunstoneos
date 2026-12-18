@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 
+GATE_RUNS = [['--output', '{output}', '--', '-DSUNSTONE_LLD={cache}/host/usr/bin/ld.lld-21']]
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('harness', ROOT / 'checks/harness.py')
 harness = importlib.util.module_from_spec(spec)
