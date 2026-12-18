@@ -82,7 +82,7 @@ For the open image area:
 
 The image links a 1 MiB heap (`heap_base` in the record). Beyond it the heap grows from the ledger while the application runs; no declaration sizes it:
 
-- When the C library's `sbrk` reaches the limit of its current extent, the memory service allocates zeroed read-write memory in 2 MiB blocks. It first requests a contiguous extension at the current end. If that address is unavailable, it sets the current end as the lower bound of the ledger search. Newlib accepts a noncontiguous extent above its current heap as a foreign `sbrk` result.
+- When the C library's `sbrk` reaches the limit of its current extent, the memory service allocates zeroed read-write memory in pages, at least a quarter of the heap's size so that the number of extents grows with the logarithm of the heap. It first requests a contiguous extension at the current end. If that address is unavailable, it sets the current end as the lower bound of the ledger search. Newlib accepts a noncontiguous extent above its current heap as a foreign `sbrk` result.
 - The growth sleeps in the memory service, so it needs the scheduler: before the scheduler runs, the heap is the linked 1 MiB. The allocator's lock is a mutex in the OS image (`runtime/newlib_smp.c`), so sleeping inside `sbrk` is allowed.
 - The ledger covers the slot 1 area in every image and upper memory when the decode check passes, so the heap is bounded by the free memory of the image's map, not by a declaration.
 - The static constructors of the application and the C library run once, in `runtime_init`, which `os_application_prepare` calls after `os_large_prepare` has attached the heap; no boot code runs the `.init_array`. A constructor runs before the scheduler, so it takes memory from the linked heap.
@@ -158,7 +158,9 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);
 ```
 
-`ss_memory_acquire` takes `bytes`, rounded up to whole 2 MiB blocks, from the ledger. It zeroes the memory and maps it
+`ss_memory_acquire` takes `bytes`, rounded up to whole 4 KiB pages, from the ledger; memory with a GPU access bit takes whole
+2 MiB blocks, because a GPU queue maps its leases in blocks and write-back memory the GPU writes is made read-only for the
+CPU, a permission that the kernel's table holds per block. It zeroes the memory and maps it
 in the application's tables with the access asked for, read or read-write. The address is also the physical address.
 `ss_memory_release` gives back memory that `ss_memory_acquire` returned. Both return `SS_MEMORY_OK` or a negative
 status (`include/sunstone_app.h`).
@@ -172,9 +174,9 @@ above idle, so zeroing delays no other service. These are setup and teardown cal
 
 **Ledger.** The unified ledger (`include/umem.h`) already takes its entry storage from the memory it manages, so a
 run-time request needs no storage sized at build time. A request fails with `SS_MEMORY_NO_SPACE` only when no free
-extent of the size exists. The extent is 2 MiB aligned; a request of 1 GiB or more is placed on a 1 GiB boundary when
+extent of the size exists. The extent is page aligned (2 MiB aligned with a GPU access bit); a request of 1 GiB or more is placed on a 1 GiB boundary when
 one is free, as the ledger places every such request (`alloc_locked` in `kernel/umem/umem.c`), which keeps large gaps
-whole. The space maps run-time memory with 2 MiB blocks either way. The board run's 1 GiB extents lay at `0x8000_0000`.
+whole. The kernel's table maps all of it read-write already, so a page extent changes no entry; only write-back memory the GPU writes does, and it is whole blocks. The board run's 1 GiB extents lay at `0x8000_0000`.
 
 **Table pages.** Admission builds the space with its own level-2 page for every gigabyte the kernel maps
 (`APP_SPACE_PRIVATE_TABLES` in `include/app_region.h`). The exception is a gigabyte that one of the application's

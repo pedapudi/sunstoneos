@@ -8,15 +8,16 @@
  *           bytes 0 to 4 as negated statuses, the GPU memory word}. The GPU memory word holds negated statuses in bytes
  *           0 to 4: the acquire and release of 2 MiB that the GPU may read, which no queue leases; the acquire of 2 MiB
  *           uncached that both the CPU and the GPU may write; its release; and a write-back acquire with CPU and GPU
- *           write. Byte 5 counts the words of the uncached memory that did not read back as written. */
+ *           write. Byte 5 counts the words of the uncached memory that did not read back as written. Word 8 counts the failures
+ *           of three small extents (the end of memory_test_main). */
 #include "sunstone_app.h"
 #include "mode.h"
 #include "sunstone_task_capacity.h"
 
 /* Application data that no acquire returned: its release is refused as not owned. */
 static uint64_t input_unowned;
-/* The result is eight words, more than the 48 bytes of the fixed record. */
-const uint32_t ss_result_bytes = 64;
+/* The result is nine words, more than the 48 bytes of the fixed record. */
+const uint32_t ss_result_bytes = 72;
 void memory_test_main(void);
 void memory_test_init(void);
 
@@ -54,7 +55,7 @@ void memory_test_main(void)
 {
     const uint64_t mode = qemu_test_mode();
     void *p;
-    uint64_t result[8] = {TAG};
+    uint64_t result[9] = {TAG};
     if (ss_memory_acquire(256 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE, &p)) ss_fail(0xe05);
     result[1] = (uintptr_t)p;
     volatile uint64_t *w = p;
@@ -100,5 +101,26 @@ void memory_test_main(void)
     gpu_status[4] = ss_memory_acquire(2 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_WRITE, &refused);
     for (unsigned i = 0; i < 5; ++i) result[7] |= (uint64_t)(uint8_t)-gpu_status[i] << (8 * i);
     result[7] |= (mismatched < 255 ? mismatched : 255) << 40;
+    /* Small extents take pages, not blocks: three of 1, 5000 and 8192 bytes lie within one 2 MiB of each other, read zero, hold
+     * what is written to them, and a release of one leaves the others whole. Word 8 counts what failed. */
+    void *small[3];
+    static const uint64_t sizes[3] = {1, 5000, 8192};
+    uint64_t failed = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (ss_memory_acquire(sizes[i], SS_MEMORY_READ | SS_MEMORY_WRITE, &small[i])) { ++failed; small[i] = NULL; continue; }
+        const uint64_t distance = (uintptr_t)small[i] > (uintptr_t)small[0] ? (uintptr_t)small[i] - (uintptr_t)small[0]
+                                                                              : (uintptr_t)small[0] - (uintptr_t)small[i];
+        failed += ((uintptr_t)small[i] & 0xfff) != 0 || distance >= 2 * MIB;
+        volatile uint8_t *bytes = small[i];
+        for (uint64_t k = 0; k < sizes[i]; ++k) failed += bytes[k] != 0;
+        for (uint64_t k = 0; k < sizes[i]; ++k) bytes[k] = (uint8_t)(k + i + 1);
+    }
+    if (small[1] && ss_memory_release(small[1])) ++failed;
+    for (unsigned i = 0; i < 3; i += 2) {
+        volatile uint8_t *bytes = small[i];
+        for (uint64_t k = 0; bytes && k < sizes[i]; ++k) failed += bytes[k] != (uint8_t)(k + i + 1);
+        if (bytes && ss_memory_release(small[i])) ++failed;
+    }
+    result[8] = failed;
     ss_finish(result, sizeof result);
 }

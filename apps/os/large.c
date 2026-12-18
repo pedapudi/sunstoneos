@@ -773,11 +773,19 @@ static int space_map(void *s, const struct umem_buf *b, uint64_t offset, uint64_
     *address = b->base + offset;
     return prot & UMEM_PROT_WRITE ? UMEM_OK : kernel_protect(*address, bytes, 0);
 }
-static int space_unmap(void *s, uint64_t address, uint64_t bytes) { (void)s; return kernel_protect(address, bytes, 1); }
+/* Only write-back memory that the GPU writes was made read-only, and it is whole 2 MiB blocks (acquire); every other
+ * extent keeps the kernel's read-write mapping, so releasing it changes no entry. */
+static int space_unmap(void *s, uint64_t address, uint64_t bytes)
+{
+    (void)s;
+    return (address | bytes) & (APP_REGION_BLOCK - 1) ? UMEM_OK : kernel_protect(address, bytes, 1);
+}
 static const struct umem_space_ops space_ops = {UMEM_SPACE_CPU, space_map, space_unmap, space_flush, 0};
 /* The ledger's CPU space has no state of its own: the kernel's tables are the policy map's. */
 static char kernel_space;
-/* An acquire takes whole 2 MiB blocks, prepares them outside the ledger's lock, and then maps the extent. */
+/* An acquire takes pages, prepares them outside the ledger's lock, and then maps the extent. Memory that a GPU address space
+ * may map takes whole 2 MiB blocks instead: a GPU queue's leases are mapped in blocks (platform/a733/gpu_queue.c), and write-back
+ * memory the GPU writes is mapped read-only for the CPU, a permission that the kernel's table gives per block. */
 /* The extent's access record marks memory a device class holds (os_memory_held_acquire): the bit is above the SS_ACCESS_*
  * bits, which are the only ones a mapping reads. */
 #define HELD 0x80u
@@ -796,7 +804,8 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint32_t devi
         ((gpu & SS_ACCESS_GPU_WRITE) && (cpu & APP_REGION_WRITE) && !uncached) ||
         (held && gpu) || (cpu_only && (held || gpu))) return UMEM_INVALID;
     struct umem_buf b;
-    struct umem_request r = {.bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1), .align = APP_REGION_BLOCK,
+    const uint64_t unit = gpu ? APP_REGION_BLOCK : UMEM_PAGE;
+    struct umem_request r = {.bytes = (bytes + unit - 1) & ~(unit - 1), .align = unit,
                              .owner = application_owner, .access = (uint8_t)((access & ~cpu_only) | (held ? HELD : 0)),
                              .base = heap_end, .phys_min = heap_end, .flags = cpu_only ? UMEM_CPU_ONLY : 0,
                              .policy = uncached ? UMEM_NC : UMEM_WB,
@@ -804,7 +813,7 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint32_t devi
                               * GPU memory the GPU's: its device limit (umem_device_limit_set) and the 256 KiB page
                               * alignment of BRN 71317. */
                              .device_mask = devices | (gpu ? UMEM_DEV_GPU : 0)};
-    if (heap_end && !(heap_end & (APP_REGION_BLOCK - 1))) r.flags |= UMEM_AT;
+    if (heap_end && !(heap_end & (unit - 1))) r.flags |= UMEM_AT;
     int s = umem_alloc(&ledger, &r, &b);
     if (s && (r.flags & UMEM_AT)) {
         r.flags &= ~UMEM_AT;
@@ -813,7 +822,7 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint32_t devi
     if (s) return s;
     if (times) {
         /* Each new acquire zeroes its entire extent before issuing any clean. */
-        const uint64_t blocks = b.bytes / APP_REGION_BLOCK, start = ss_counter_ticks();
+        const uint64_t blocks = (b.bytes + APP_REGION_BLOCK - 1) / APP_REGION_BLOCK, start = ss_counter_ticks();
         uint64_t after_zero = 0, step = 0;
         do {
             s = umem_prepare_step(&ledger, &b, APP_REGION_BLOCK);

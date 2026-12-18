@@ -942,16 +942,16 @@ def main():
     c.clean()
     c.require(c.finished is not None and c.finished['status'] == '1', 'the heap application did not finish')
     tag, base, peak, error, linked = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
-    # The first block is 2 MiB aligned and above the linked heap; the break reached 3 MiB: the first block's 1 MiB, then
-    # 2 MiB more that cross into a second block at its end. The request for more memory than the machine has failed with ENOMEM.
-    c.require(tag == 0x48454150204f4b and base and not base & 0x1fffff and peak == 3 << 20 and error == 12,
+    # The first extent is page aligned and above the linked heap; the break reached 3 MiB: the first extent's 1 MiB, then
+    # 2 MiB more that cross its end. The request for more memory than the machine has failed with ENOMEM.
+    c.require(tag == 0x48454150204f4b and base and not base & 0xfff and peak == 3 << 20 and error == 12,
               'heap result tag %#x base %#x peak %#x errno %d' % (tag, base, peak, error))
     heap_base = base
     c = run_case('heap-grows-past-blocked-end', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(5), '4G', stale_at)
     c.clean()
     c.require(c.finished is not None and c.finished['status'] == '1', 'the heap application did not finish')
     tag, hole, base, blocker, growth = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
-    c.require(tag == 0x48454150204f4b and base == hole + (4 << 20) and blocker == base + (2 << 20)
+    c.require(tag == 0x48454150204f4b and base == hole + (4 << 20) and blocker == base + (1 << 20)
               and growth >= blocker + (2 << 20),
               'heap result tag %#x hole %#x base %#x blocker %#x growth %#x' % (tag, hole, base, blocker, growth))
     # A worker of the application writes the heap and the main task reads it.
@@ -1020,7 +1020,7 @@ def main():
     expected_fold = 0xffffffffffffffff
     for i in range(0, (64 << 20) // 8, 512):
         expected_fold ^= (0x9e3779b97f4a7c15 * (i + 1)) & (2 ** 64 - 1)
-    c.require(tag == 0x534c4f5431 and 0x48000000 <= address and address + size <= 0x79000000 and not address & 0x1fffff
+    c.require(tag == 0x534c4f5431 and 0x48000000 <= address and address + size <= 0x79000000 and not address & 0xfff
               and size == 64 << 20 and fold == expected_fold,
               'slot 1 memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
 
@@ -1073,9 +1073,12 @@ def main():
     # and only memory the call returned can be given back.
     c = run_case('memory-acquire-release', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(0), '4G')
     c.clean()
-    tag, first, second, nonzero, worker, gib, refusals, gpu = struct.unpack('<6QqQ', bytes.fromhex(c.finished['result']))
-    c.require(tag == 0x4d454d4f5259 and first and second and not (first | second | gib) & 0x1fffff,
+    tag, first, second, nonzero, worker, gib, refusals, gpu, small = struct.unpack('<6QqQQ', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x4d454d4f5259 and first and second and not (first | second | gib) & 0xfff,
               'memory result %#x, bases %#x %#x %#x' % (tag, first, second, gib))
+    # Three small extents (1, 5000 and 8192 bytes) lie within 2 MiB of each other: a page is the unit, and each reads zero,
+    # holds what is written and survives the release of its neighbour.
+    c.require(small == 0, '%d failures among three small extents' % small)
     c.require(nonzero == 0, '%d words of the second acquire were not zero' % nonzero)
     c.require(worker == 0, 'the worker task\'s acquire and release returned %d' % worker)
     # Second release, static application data, an address inside an extent: not owned (3); no bytes, write-only access: invalid (1).
