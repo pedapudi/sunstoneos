@@ -44,6 +44,7 @@ size_t ssh_cmd_write(struct ssh_cmd *cmd,const void *p,size_t bytes)
     return 1;
 }
 size_t ssh_cmd_write_err(struct ssh_cmd *c,const void *p,size_t bytes) { return ssh_cmd_write(c,p,bytes); }
+int ssh_cmd_usage(struct ssh_cmd *c) { static const char text[]="usage\n"; for (size_t i=0;i<sizeof text-1;++i) ssh_cmd_write(c,text+i,1); return 2; }
 uint64_t *ssh_cmd_state(struct ssh_cmd *c) { return c->st; }
 uint64_t ssh_cmd_now(const struct ssh_cmd *c) { return c->now; }
 void ssh_cmd_wake_at(struct ssh_cmd *c,uint64_t when) { c->wake=when; }
