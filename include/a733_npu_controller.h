@@ -72,9 +72,6 @@ struct a733_npu_controller {
      * 5 both read. Another core may read it; volatile. */
     volatile uint32_t mmu_stage;
     unsigned bootstrap;
-#ifdef SUNSTONE_NPU_ACTIVE_CANCEL
-    uint64_t diagnostic_ticket, diagnostic_elapsed;
-#endif
 };
 
 /* Privileged, single-owner controller core. Zero-initialize once. The platform

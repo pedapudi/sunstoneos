@@ -243,9 +243,6 @@ struct npu_service {
     void (*observe)(void *,const struct npu_service *,unsigned);
     void *observe_cookie;
     uint64_t trigger_ticks; /* Native adapter's counter at the trigger write, kept only under an observer. */
-#ifdef SUNSTONE_NPU_ACTIVE_CANCEL
-    struct npu_service_cancel_diagnostic *cancel_diagnostic;
-#endif
 };
 
 /* Single service worker telemetry, copied after retirement by the host. Idle
@@ -274,11 +271,6 @@ int npu_service_observe(struct npu_service *,
 /* Bind once after the sole client and IRQ, before scheduling. Normal restart,
  * shared/runtime use and additional clients are excluded. Recovery remains a
  * request from that client and preserves activation and exclusive ownership. */
-#ifdef SUNSTONE_NPU_ACTIVE_CANCEL
-int npu_service_cancel_diagnostic_enable(struct npu_service *,
-    struct npu_service_cancel_diagnostic *,unsigned command,
-    uint64_t (*trigger)(void *),int (*check)(void *,unsigned),void *cookie,int (*irq)(void *));
-#endif
 
 /* Optional normal restart for the deferred, single-client IRQ service. Bind
  * before scheduling, after client 0 and its IRQ. ready runs in the worker
