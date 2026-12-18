@@ -329,7 +329,7 @@ static void timing_window(struct board_radio *r,int done)
 #define LAN_UPLOADS BOARD_RADIO_LAN_UPLOADS /* the local exchange's uploads: reference flow control, then current */
 #define STATION_US 1000000u
 /* Ask the firmware for the station's statistics through the Wi-Fi worker; 1 if sent. */
-static int station_ask(struct board_radio *r)
+int radio_bench_station_ask(struct board_radio *r)
 {
     struct aic8800_sdio_transport *t=&r->station.transport;struct aic8800_wifi *w=&r->station.wifi;
     /* The transport's clock, which the worker's deadlines use. */
@@ -354,7 +354,7 @@ static void station_poll(struct board_radio *r)
             atomic_store_explicit(&r->station_done,wanted,memory_order_release);
         }else if(!k&&!r->station_asking){
             const uint32_t next=w->answers+1u;
-            if(station_ask(r)){r->station_asking=1;r->station_index[i]=(uint8_t)(next<255u?next:255u);}
+            if(radio_bench_station_ask(r)){r->station_asking=1;r->station_index[i]=(uint8_t)(next<255u?next:255u);}
             /* Busy with another command: the next pass asks again. Otherwise (no station link, say)
              * there is nothing to ask, and the exchange goes on with an empty report. */
             else if(!(w->initialized&&w->owner==t&&w->state!=AIC8800_WIFI_READY)){
@@ -367,7 +367,7 @@ static void station_poll(struct board_radio *r)
     /* The download's 100 ms samples (sample_follow) list the station's statistics: ask for them as often. */
     if(r->timeline&&r->phase_seen==3u&&!r->station_asking&&!atomic_load_explicit(&r->data_done,memory_order_acquire)){
         const uint64_t us=sunstone_deadline_now_us();
-        if(us-r->station_sampled>=100000u&&station_ask(r)){r->station_asking=2;r->station_sampled=us;}
+        if(us-r->station_sampled>=100000u&&radio_bench_station_ask(r)){r->station_asking=2;r->station_sampled=us;}
     }
 #endif
 #ifdef SUNSTONE_RADIO_CEILING
@@ -388,7 +388,7 @@ static void station_poll(struct board_radio *r)
     const uint64_t us=sunstone_deadline_now_us();
     if(!r->sample_due)r->sample_due=us;
     if(us>=r->sample_due){
-        if(!r->station_asking&&station_ask(r))r->station_asking=2;
+        if(!r->station_asking&&radio_bench_station_ask(r))r->station_asking=2;
         r->sample_due=us+SAMPLE_US;
     }
 #undef SAMPLING

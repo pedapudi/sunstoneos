@@ -28,9 +28,11 @@ enum os_wifi_cause {
 struct os_wifi_status {
     uint8_t phase, cause;
     uint8_t ssid[32], ssid_bytes;       /* the network being joined or joined */
-    /* The signal as the firmware last measured it (live), else as the scan that chose the access point saw it. The rate
-     * is what that access point's beacon lets this chip expect, not a measurement: no measured rate is kept. */
-    uint8_t has_signal, signal_live, has_rate;
+    /* The signal and rate as the scan that chose the access point saw them, until the firmware answers a probe
+     * (SUNSTONE_NET_CALL_WIFI_PROBE, asked once by each wifi command): measured_us is when it did, 0 before. The scan's rate
+     * is what the access point's beacon lets this chip expect; the firmware's is the rate of its last transmission. */
+    uint8_t has_signal, has_rate, rate_measured;
+    uint64_t measured_us;
     int8_t signal_dbm;
     uint16_t frequency_mhz;             /* 0 until a channel is chosen */
     uint8_t width_mhz;                  /* 20, 40 or 80 */
@@ -44,6 +46,10 @@ struct os_wifi_status {
     uint64_t received_bytes, sent_bytes;
 };
 
+/* Asks the radio owner once, for at most timeout_us, to measure the signal and rate, and returns when it has answered or
+ * the time has passed; the record keeps the scan's values on a failure. Blocks the calling task: the USB0 console and the
+ * application's task call it, never the SSH service's (apps/os/wifi-probe.c). */
+void os_wifi_status_probe(uint64_t timeout_us);
 /* Radio owner only. */
 void os_wifi_status_publish(const struct os_wifi_status *);
 /* Any task: a consistent copy of the latest record. */

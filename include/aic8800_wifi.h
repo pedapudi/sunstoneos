@@ -168,6 +168,11 @@ int aic8800_wifi_probe(struct aic8800_wifi *, const void *, uint64_t now, uint64
  * NULL, receives the width in MHz the rate assumes. Used to choose among access points of one network. */
 uint32_t aic8800_wifi_expected_kbit(uint8_t band, int he_enabled, int rssi_dbm, const uint8_t *ies, size_t bytes,
     unsigned *width_mhz);
+/* The PHY rate in kbit/s of a station's rate_info word as the firmware answers a probe (struct aic8800_wifi answer: MCS bits
+ * 6:0, bandwidth 8:7, guard interval 10:9, format 13:11, with the format numbering of hal_desc.h FORMATMOD_*: 0 non-HT, 2 and
+ * 3 HT, 4 VHT, 5 and 6 HE). VHT and HE keep the stream count in MCS bits 6:4. 0 for a word the tables do not define (HE
+ * extended range included). The layout is the vendor header's; no board answer has checked it yet. */
+uint32_t aic8800_wifi_rate_kbit(uint32_t rate_info);
 void aic8800_wifi_step(struct aic8800_wifi *, const void *owner, uint64_t now);
 void aic8800_wifi_observe(struct aic8800_wifi *, const void *owner, uint64_t now);
 int aic8800_wifi_sent(struct aic8800_wifi *, const void *owner);

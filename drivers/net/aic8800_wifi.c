@@ -155,6 +155,26 @@ uint32_t aic8800_wifi_expected_kbit(uint8_t band,int he_enabled,int rssi_dbm,con
     const uint32_t tones=width==80?980u:width==40?468u:234u;
     return (uint32_t)((uint64_t)kbit20[mcs]*tones/234u);
 }
+uint32_t aic8800_wifi_rate_kbit(uint32_t info)
+{
+    static const uint16_t legacy[16]={1000,2000,5500,11000,0,0,0,0,48000,24000,12000,6000,54000,36000,18000,9000};
+    static const uint8_t bits12[12]={6,12,18,24,36,48,54,60,72,80,90,100}; /* coded bits per subcarrier x 12 */
+    static const uint16_t ht_carriers[4]={52,108,234,468},he_carriers[4]={234,468,980,1960};
+    const unsigned mcs=info&0x7f,bw=(info>>7)&3u,gi=(info>>9)&3u,format=(info>>11)&7u;
+    unsigned streams,index,carriers,symbol; /* symbol time in 0.1 us */
+    if(format==0)return legacy[mcs&15u];
+    if(format==2||format==3){
+        if(mcs>31||bw>1)return 0;
+        streams=mcs/8+1;index=mcs%8;carriers=ht_carriers[bw];symbol=(gi&1u)?36u:40u;
+    }else if(format==4){
+        streams=((mcs>>4)&7u)+1;index=mcs&15u;carriers=ht_carriers[bw];symbol=(gi&1u)?36u:40u;
+        if(index>9)return 0;
+    }else if(format==5||format==6){
+        streams=((mcs>>4)&7u)+1;index=mcs&15u;carriers=he_carriers[bw];symbol=128u+(8u<<gi);
+        if(index>11||gi>2)return 0;
+    }else return 0;
+    return carriers*bits12[index]*streams*10000u/(12u*symbol);
+}
 static void channel(uint8_t *p,const struct aic8800_wifi_channel *c)
 {put16(p,c->frequency);p[2]=c->band;p[3]=c->flags;p[4]=(uint8_t)c->max_power_dbm;}
 void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)

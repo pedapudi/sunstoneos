@@ -12,6 +12,9 @@
 /* The bench side. The station service calls these and nothing else of radio-bench.c. */
 /* The owner's wait while online: starts the timeline, follows the exchange's phases and takes the 100 ms samples. */
 void radio_bench_wait(struct board_radio *r,uint64_t now);
+/* Asks the firmware for the station's statistics (MM_GET_STA_INFO_REQ) through the Wi-Fi worker; 1 if sent, 0 when the worker
+ * is busy or has no station link. The answer joins the worker's answers (struct aic8800_wifi answer, answers). */
+int radio_bench_station_ask(struct board_radio *r);
 /* The record's phase section (and the profile's), at the end of the flow section. */
 void radio_bench_record(struct board_radio *r);
 /* The record's data section, once the client has ended its exchange. */

@@ -332,6 +332,11 @@ static void wifi_stop(struct ssh_cmd *cmd)
     ssh_cmd_state(cmd)[0] = 0;
 }
 
+/* The probe blocks its task for the owner's answer: the console's task may wait for the owners (as setup does), the SSH
+ * service's must not. */
+extern void os_wifi_status_probe(uint64_t) __attribute__((weak));
+#define WIFI_PROBE_US 300000u
+
 static int wifi_step(struct ssh_cmd *cmd)
 {
     uint64_t *st = ssh_cmd_state(cmd);
@@ -341,6 +346,7 @@ static int wifi_step(struct ssh_cmd *cmd)
         const int argc = ssh_cmd_argc(cmd);
         if (argc > 2 || (argc == 2 && strcmp(ssh_cmd_arg(cmd, 1), "status"))) return ssh_cmd_usage(cmd);
         struct os_wifi_status status;
+        if (ssh_cmd_local(cmd) && os_wifi_status_probe) os_wifi_status_probe(WIFI_PROBE_US);
         t = calloc(1, sizeof *t);
         if (!t) return 1;
         st[0] = (uintptr_t)t;

@@ -89,7 +89,12 @@ void os_wifi_status_text(struct text *t, const struct os_wifi_status *s, uint64_
         line(t, "signal");
         word(t, s->signal_dbm < 0 ? "-" : "");
         number(t, (uint64_t)(s->signal_dbm < 0 ? -(int)s->signal_dbm : s->signal_dbm));
-        word(t, s->signal_live ? " dBm\n" : " dBm when it joined\n");
+        if (!s->measured_us) word(t, " dBm when it joined\n");
+        else {
+            const uint64_t age = now_us > s->measured_us ? (now_us - s->measured_us) / 1000000u : 0;
+            if (age < 3) word(t, " dBm\n");
+            else { word(t, " dBm, measured "); number(t, age); word(t, " s ago\n"); }
+        }
     }
     if (s->frequency_mhz) {
         line(t, "channel");
@@ -106,7 +111,7 @@ void os_wifi_status_text(struct text *t, const struct os_wifi_status *s, uint64_
     if (s->has_rate) {
         line(t, "link rate");
         decimal_places(t, s->rate_kbit);
-        word(t, " Mbit/s expected from the access point's beacon\n");
+        word(t, s->rate_measured ? " Mbit/s, the last transmission's rate\n" : " Mbit/s expected from the access point's beacon\n");
     }
     if (s->address) {
         line(t, "address");

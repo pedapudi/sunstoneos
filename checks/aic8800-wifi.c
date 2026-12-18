@@ -425,6 +425,12 @@ int main(int argc,char **argv)
      assert(aic8800_wifi_expected_kbit(1,1,-60,ies,sizeof(ies),&width)==288136&&width==80);
      assert(aic8800_wifi_expected_kbit(1,1,-67,ies,sizeof(ies),&width)==144068&&width==80);
      assert(aic8800_wifi_expected_kbit(1,1,-90,ies,sizeof(ies),&width)==1000);
+     /* A probe answer's rate_info (IEEE 802.11-2020 rate tables): HE 80 MHz MCS 11, one stream, 0.8 us guard: 600.5
+      * Mbit/s; VHT 80 MHz MCS 9, one stream, long guard: 390; HT 20 MHz MCS 7: 65 (72.2 short guard); OFDM code 12: 54. */
+     assert(aic8800_wifi_rate_kbit(5u<<11|2u<<7|11u)==600490);
+     assert(aic8800_wifi_rate_kbit(4u<<11|2u<<7|9u)==390000);
+     assert(aic8800_wifi_rate_kbit(2u<<11|7u)==65000&&aic8800_wifi_rate_kbit(2u<<11|1u<<9|7u)==72222);
+     assert(aic8800_wifi_rate_kbit(12u)==54000&&aic8800_wifi_rate_kbit(7u<<11)==0);
      /* With HE disabled, the lower-signal VHT candidate outranks the HT candidate. */
      assert(aic8800_wifi_expected_kbit(0,0,-45,ies,sizeof(ies),&width)==150000&&width==40);
      assert(aic8800_wifi_expected_kbit(1,0,-63,ies,sizeof(ies),&width)==195000&&width==80);

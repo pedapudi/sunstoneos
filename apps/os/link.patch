@@ -44,10 +44,10 @@
 -    } > CODE
 +    } > RODATA
 +    /* The boot record (apps/os/admission.c), last in RODATA: the 2 MiB block that EL1 maps read-only and
-+     * execute-never. EL3 writes it. It has cache lines of its own, so that flushing it touches nothing else. */
-+    .os_boot (NOLOAD) : ALIGN(64) {
++     * execute-never. EL3 writes it. It has a page of its own: its cache lines are flushed alone, and no other object or section end shares the page that checks/os-boot-record.py finds code naming. */
++    .os_boot (NOLOAD) : ALIGN(4096) {
 +        *(.bss.os_boot)
-+        . = ALIGN(64);
++        . = ALIGN(4096);
 +    } > RODATA
 +    ASSERT(ADDR(.os_boot) + SIZEOF(.os_boot) <= __os_ram_block,
 +           "the boot record must end inside the read-only RODATA block")

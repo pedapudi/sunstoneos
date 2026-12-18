@@ -1062,6 +1062,20 @@ static void owner_calls(struct board_radio *r,int live)
                     r->event_ready=1;
                 }else done=1;
             }
+        }else if(c->op==SUNSTONE_NET_CALL_WIFI_PROBE){
+            /* Asked once the worker is free; answered when the firmware's answer count moves past the one the ask
+             * recorded (handle counts answers + 1). The shell waits on the call for a bounded time and lends no more. */
+            struct aic8800_wifi *w=&r->station.wifi;
+            const uint64_t now=sunstone_deadline_now_us();
+            if(!c->handle){
+                if(live>0&&r->stage==ONLINE&&!r->recover&&!live_survey&&w->state==AIC8800_WIFI_READY&&!w->probing&&
+                   radio_bench_station_ask(r))c->handle=(int)(w->answers+1u);
+            }else if(w->answers+1u!=(uint32_t)c->handle){
+                publish_status(r);
+                done=result=1;
+            }
+            if(!done&&now>=c->deadline)done=1;
+            else if(!done&&c->deadline<d->next)d->next=c->deadline;
         }else if(c->op==SUNSTONE_NET_CALL_WIFI_UPDATE){
             /* The volume's networks are published first (apps/os/storage.c wifi_networks); the pass wakes this task. */
             done=!r->config.serve||!os_wifi_card_loading();
@@ -1343,7 +1357,8 @@ static int station_configured(void)
 /* The shell's wifi command reads this record (apps/os/wifi-status.h); the owner refreshes it on every pass. */
 static void publish_status(const struct board_radio *r)
 {
-    static uint64_t online_since;
+    static uint64_t online_since,probe_at;
+    static uint32_t probe_base,probe_seen;
     const struct aic8800_wifi *w=&r->station.wifi;
     const struct net *net=r->station.netdev.initialized&&!r->station.netdev.failed?r->station.netdev.net:NULL;
     const uint32_t address=net?net_address(net):0;
@@ -1378,7 +1393,15 @@ static void publish_status(const struct board_radio *r)
         s.has_signal=s.has_rate=1;s.signal_dbm=r->cand_rssi;
         s.frequency_mhz=r->cand_frequency;s.width_mhz=(uint8_t)(20u<<(r->cand_width<2?r->cand_width:2));
         s.rate_kbit=r->cand_kbit;
-        if(w->answers){s.signal_dbm=w->answer[(w->answers-1u)%AIC8800_WIFI_ANSWERS].rssi;s.signal_live=1;}
+    }
+    /* The firmware's answer to the last probe, kept for as long as this link lasts (a probe answers the link it asked on). */
+    if(!address)probe_base=w->answers;
+    if(address&&w->answers>probe_base){
+        const unsigned at=(w->answers-1u)%AIC8800_WIFI_ANSWERS;
+        if(w->answers!=probe_seen){probe_seen=w->answers;probe_at=now;}
+        s.has_signal=1;s.signal_dbm=w->answer[at].rssi;s.measured_us=probe_at;
+        const uint32_t kbit=aic8800_wifi_rate_kbit(w->answer[at].rate);
+        if(kbit){s.has_rate=s.rate_measured=1;s.rate_kbit=kbit;}
     }
     if(net){
         struct net_stats stats;

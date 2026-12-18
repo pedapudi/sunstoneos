@@ -207,7 +207,7 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/irq.c
   # (sunstone-a733-os-ssh) is its second transport.
   network/ssh/ssh_session.c network/ssh/ssh_shell.c network/ssh/ssh_token.c network/ssh/ssh_commands.c
   network/ssh/ssh_pipe.c
-  apps/os/ssh-info.c apps/os/wifi-status.c apps/os/obs-view.c apps/os/console.c)
+  apps/os/ssh-info.c apps/os/wifi-status.c apps/os/wifi-probe.c apps/os/obs-view.c apps/os/console.c)
 # One SD0 owner task serves the storage service (apps/os/sd_owner.c); the SD core is built with its write path, which
 # writes only inside the card's fence, built from the card's partition table (drivers/storage/a733_storage_fence.c).
 list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/storage_wait.c)

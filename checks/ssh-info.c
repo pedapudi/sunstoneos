@@ -486,6 +486,13 @@ static void wifi(void)
     cmd = COMMAND("wifi", "status");
     run(&cmd, 0);
     assert(strstr(cmd.output, "example-net"));
+    /* A probe's answer replaces the scan's values and says how old it is. */
+    s.measured_us = 3660000000u; s.signal_dbm = -61; s.rate_measured = 1; s.rate_kbit = 600490;
+    os_wifi_status_publish(&s);
+    cmd = COMMAND("wifi"); cmd.now = 3661000000u; run(&cmd, 0);
+    assert(strstr(cmd.output, "-61 dBm\n") && strstr(cmd.output, "600.4 Mbit/s, the last transmission's rate"));
+    cmd = COMMAND("wifi"); cmd.now = 3700000000u; run(&cmd, 0);
+    assert(strstr(cmd.output, "-61 dBm, measured 40 s ago"));
     /* Why the board is not online, and what to run, for each cause. */
     static const struct { struct os_wifi_status s; const char *text[3]; } offline[] = {
         {{.phase = OS_WIFI_NOT_STARTED}, {"wifi0  not started\n", "starts at the first network use", NULL}},
