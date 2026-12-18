@@ -1,10 +1,8 @@
 {
   "repository": "https://github.com/pedapudi/mimus.git",
-  "revision": "f0f39344788c656ed0e5c20818e00b1bd054db84",
-  "base_revision": "18c7c81968f56c8c985af0ec26448184cf6a17ec",
-  "local_worktree": "/home/sunil/git/mimus-worktrees/app-model-s7-1208",
-  "branch": "port/sunstoneos-nomanifest-1208",
-  "application_directory": "sunstoneos",
-  "task_count": 9,
-  "task_count_basis": "Up to seven parallel-runtime workers, one host responder and one optional NPU producer in the pinned application"
+  "revision": "4999f103275ae1fba9a234180ceac35b70866660",
+  "base_revision": "03ea9baef679ce638176d3aa19efdccacb50f547",
+  "local_worktree": "/home/sunil/git/mimus-worktrees/pin-4999f10",
+  "branch": "main",
+  "application_directory": "sunstoneos"
 }
