@@ -1,8 +1,6 @@
-# Retired: recorded CPU recognition with ROM return
+# CPU clock failure breadcrumbs
 
-This page described the returning lifetime's recorded recognition run of 2026-10-29 and its approval procedure, removed with the session on 2026-12-13. Evidence records cite it by this path. The record is [docs/history/cpu-recognition-return-20261029.md](../../docs/history/cpu-recognition-return-20261029.md). The breadcrumb formats that `apps/os/cpu.c` writes are current and stay here.
-
-## CPU clock failure breadcrumbs
+The returning lifetime, in which a CPU recognition run was recorded and approved before the board returned to its ROM, was removed with the session on 2026-12-13; every OS image now runs until it is stopped. Evidence records still cite this page by its path. The breadcrumb formats that `apps/os/cpu.c` writes are current and stay here.
 
 Before the driver retains either shared manager, its optional observer records
 the first fault statement as breadcrumb group `cpu_retained`. Later owner

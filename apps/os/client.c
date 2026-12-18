@@ -134,8 +134,7 @@ size_t os_usb_port_report(void *out,size_t max)
 
 /* Found-state record (the USB diagnostic build only). The run that connects and the run that does not are compared word
  * by word. A, at the host task's start before the platform touches anything: the clock audit's register lists
- * (tools/prepare-board-bundles.py CCU_OFFSETS, R_CCU_OFFSETS below the crypt key, RTC_CLOCK_OFFSETS) and the power
- * controller's domain words. B, the subsystem words (found_subsys) before BASELINE. C, after CLOCKS, after PHY_SETUP,
+ * (found_ccu, found_rccu below the crypt key, found_rtc) and the power controller's domain words. B, the subsystem words (found_subsys) before BASELINE. C, after CLOCKS, after PHY_SETUP,
  * at platform READY and at the inventory: the USB2 PHY, the DWC_usb31 globals, the subsystem and combo PHY top words;
  * the inventory adds the xHCI capability, operational and port registers, read live. Each entry is an address and
  * its value; a stage starts with the marker 0xffffff00|stage and the counter in microseconds. */
