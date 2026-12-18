@@ -1,7 +1,6 @@
 #ifndef SUNSTONE_BOARD_RADIO_H
 #define SUNSTONE_BOARD_RADIO_H
 #include "a733_native_usb.h"
-#include "a733_radio_entropy.h"
 #include "a733_radio_platform_native.h"
 #include "a733_radio_result.h"
 #include "a733_radio.h"
@@ -11,7 +10,6 @@ struct board_radio_config {
     struct a733_native_usb *shared;
     struct a733_radio_platform_config platform;
     struct a733_radio_config station;
-    struct a733_radio_entropy_config entropy;
     struct aic8800_wifi_target target;
     struct aic8800_supplicant_config security;
     struct sunstone_net_config network;
@@ -87,8 +85,6 @@ struct board_radio {
     /* The radio's interrupt and wake counts at the end of the pass that completed the last command write, and that
      * write's completion time: the base of the transport trace's counts. */
     uint64_t trace_interrupts,trace_wakes,trace_tx_at;
-    struct a733_radio_entropy entropy;
-    struct a733_ce_entropy ce_source;
     atomic_uint failed,network_started;
     atomic_uint client_status,verified_received;
     const struct board_radio_profile *startup_profile;
@@ -278,7 +274,7 @@ struct board_radio_profile {
     uint32_t chip_id[4];
     uint8_t platform_evidence[32],ce_evidence[32],entropy_evidence[32];
     struct a733_radio_platform_config platform;
-    struct a733_ce_config ce;
+    uint64_t ce_reserved[12]; /* Preserves the 1,872-byte radio-profile.bin wire layout (96 bytes at offset 336). */
     uint64_t firmware_address[4],firmware_bytes[4];
     struct aic8800_radio_identity radio_identity;
     struct aic8800_transport_config transport;
@@ -364,12 +360,8 @@ static inline int board_radio_profile_network_valid(const struct board_radio_pro
 /* Keep beside the actual shared native_usb provider, outside radio/source
  * storage. Every future cached-pool or CE consumer must share pool_mutex. */
 struct board_radio_ce_provider {
-    StaticSemaphore_t mutex_storage;
-    SemaphoreHandle_t pool_mutex;
     struct a733_native_usb *shared;
     const struct board_radio_profile *profile;
-    struct a733_clock_token token;
-    struct a733_ce_entropy *source;
     unsigned used;
 };
 /* Authenticated profile/span admission occurs in board startup before this

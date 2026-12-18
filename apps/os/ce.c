@@ -1,532 +1,835 @@
-/* The Crypto Engine's owner, in every image (docs/status/security.md, "CE board probe"). One owner task on core 0
- * performs every CE step: the vendor's non-secure bring-up with a reset-and-gate cycle at its start, a buffer from the
- * unified allocator, an initial 32-byte TRNG task, and interrupt-driven refills of an unqualified entropy reservoir
- * (INTID 200, routed to core 0, wakes it). Consumers never touch the engine. A consumer asks for the reservoir once
- * (os_ce_entropy_want), which starts the bring-up on first use and names the task to notify after each refill or a
- * failure; it then takes bytes from any task (os_ce_entropy_bytes, all or nothing), which asks the owner to refill.
- * Until a consumer asks, the CE is untouched: the first request opens the service (OS_SERVICE_CE). The CE's own quiesce step, on the owner, wipes the reservoir and
- * retires the engine (os_ce_retire_step), independent of its consumers: the radio station and the SSH service. */
+/* Crypto Engine service (include/sunstone_ce.h, apps/os/os.h): one straight-line device owner on core 0
+ * driving the A733 (sun60iw2) non-secure CE bank (0x04603000) via GIC INTID 200.
+ *
+ * The owner serves two kinds of work, one engine task at a time:
+ * - An unqualified TRNG entropy reservoir (256 bytes, bring-up only) for the radio station and SSH service
+ *   (os_ce_entropy_want, os_ce_entropy_ready, os_ce_entropy_failed, os_ce_entropy_bytes, os_ce_entropy_stats).
+ * - Application hashes, HMACs and AES ECB/CBC/CTR calls (ss_ce_hash, ss_ce_cipher) queued on ce_owner.
+ *
+ * Until the first consumer or application calls CE, the engine stays untouched. On first use the owner checks
+ * static MMIO and DMA-page mappings and the GIC route once, leases the CE clock and parents, cycles reset and
+ * gates if boot left CE running, enables CE at 400 MHz (PLL_PERI0_400M) and sets CE_LPC bit 1 (double-entropy
+ * source; the secure bank at 0x04603800 is never touched and health tests run at hardware defaults). Shared CCU
+ * writes go through os_owner_update under the common register lock; private CE registers use plain os_owner_rd
+ * and os_owner_wr without the global lock. A fault stays with CE: the block is reset and gated, waiters are
+ * woken, later calls return -1, and the board runs on. */
 #include "os.h"
+#include "device-owner.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
-#include "cpu-return.h"
-#include "quiesce.h"
+#include "sunstone_ce.h"
 #include "board.h"
+#include "a733_board.h"
 #include "a733_ce.h"
-#include "a733_ce_clock.h"
-#include "a733_ce_events.h"
-#include "a733_ce_native.h"
-#include "a733_ce_probe.h"
-#include "ce-app.h"
+#include "a733_gic_priority.h"
 #include "a733_mapping_check.h"
-#include "a733_mmio.h"
 #include "aarch64_device_memory.h"
-#include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
 #include "umem.h"
 #include <string.h>
 
 struct umem *os_large_umem(void);
 
-#define CE_OWNER UINT64_C(0x434550524f4245) /* "CEPROBE" */
-/* The TRNG for the reservoir; the hash and AES units for applications (apps/os/ce-app.c). */
-#define CE_PROFILE A733_CE_TRNG_SHA256_AES128
+#define CE_OWNER    UINT64_C(0x434550524f4245) /* "CEPROBE" */
+#define CE_CCU      UINT32_C(0x02002000)
+#define CE_RTC_XO   UINT32_C(0x07090160)
+#define CE_GIC      UINT32_C(0x03400000)
+#define CE_NS       A733_CE_NS_BASE
+#define CE_BIT200   (UINT32_C(1) << 8)
+#define CE_BIT201   (UINT32_C(1) << 9)
+#define CE_WAITERS  2u
+#define CE_IRQ_STORED_PRIORITY 0xd8u
+#if defined(portPRIORITY_SHIFT)
+_Static_assert(CE_IRQ_STORED_PRIORITY >= A733_GIC_STORED_API_FLOOR(configMAX_API_CALL_INTERRUPT_PRIORITY << portPRIORITY_SHIFT),
+    "CE route priority must permit FreeRTOS FromISR calls");
+#endif
+
+/* Base bound for one call (device-owner.h): clock lease, bring-up CCU updates, and one task timeout.
+ * Application calls add their chunk count via os_owner_call_for. */
+#define CE_BASE_BOUND_US (OS_OWNER_LEASE_US + 14u * OS_OWNER_LOCK_US + A733_CE_TASK_TIMEOUT_US)
+
+enum ce_fault_step {
+    CE_F_NONE, CE_F_MAP, CE_F_GIC, CE_F_CLOCK, CE_F_PARENTS, CE_F_CCU,
+    CE_F_QUIET, CE_F_LPC, CE_F_ALLOC, CE_F_CACHE, CE_F_TIMEOUT, CE_F_DEADLINE,
+    CE_F_ENGINE, CE_F_TRNG_ZERO,
+};
+
+static struct os_owner ce_owner = {.bound_us = CE_BASE_BOUND_US};
+static StaticTask_t ce_tcb;
+SS_LINKED_TASKS(ce_task, ce_tcb);
+static const struct gicv3_spi ce_line = {CE_GIC, A733_CE_NS_INTID};
+
 static struct {
-    struct a733_ce_probe probe;
-    struct a733_ce engine;
-    struct a733_ce_clock clock;
-    struct a733_ce_events events;
-    struct a733_ce_config config;
     struct a733_clock_token token;
     struct umem_buf buffer;
-    struct a733_ce_memory *memory;
-    uint64_t physical;
-    unsigned started, finished, buffer_state, rwp_retry;
+    struct a733_ce_memory *mem;
+    uint64_t pa;
+    unsigned up, clocks_touched, buffer_device, contained, irq_started, irq_masked;
     unsigned blocks, wait_wakes, wait_deadline_wakes;
-    /* Why the last admission was refused, for the record: bit 0 scheduler, 1 board, 2 mapping, 3 GIC mask, bits 7:4 the
-     * first unmapped address of mappings() plus one; bit 8 the clock token was refused. */
-    unsigned denied;
-    unsigned detail; /* The failing step's own detail for the record, set where the step fails. */
-    unsigned retired; /* os_ce_retire_step proved the CE down: nothing more reaches the engine. */
-} ce;
-/* The reservoir of CE bytes: UNQUALIFIED, for bring-up only (docs/radio-entropy.md). The owner appends and consumers
- * take, each inside the kernel critical section; requested is the owner's alone. */
-static struct { uint8_t bytes[256]; unsigned count, requested, failed; } pool;
-/* The consumers to notify, at most one per consumer: the radio owner and the SSH service. */
-#define CE_WAITERS 2u
-static struct { TaskHandle_t owner, waiters[CE_WAITERS]; atomic_uint wanted; StaticTask_t tcb; } service;
-/* The CE's quiesce descriptor, a device owner: a CE fault is recorded there in fault order (apps/os/quiesce.h). */
-static struct os_quiesce ce_quiesce;
-SS_LINKED_TASKS(ce_owner, service.tcb);
+    atomic_uint wanted, failed, irq_pending, irq_failed, irqs;
+    TaskHandle_t waiters[CE_WAITERS];
+} ce = {.irq_masked = 1};
 
-/* The engine's configuration and its clock leases carry a lifetime bound; the OS runs until it is stopped. Each CE
- * request has its own deadline (a733_ce_request), and a stop retires the engine within the stop's bound. */
-static uint64_t deadline_us(void){return OS_NO_DEADLINE_US;}
-static int now(void *v,uint64_t *n){return v==&ce?a733_counter_clock_now(&providers.shared.counter,n):0;}
-static int enter(void *v,uint64_t d)
-{return v==&ce&&board_live(NULL)?a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,d):-1;}
-static void leave(void *v){if(v==&ce)a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
-static void retain_lock(void *v){if(v==&ce)(void)a733_platform_lock_retain(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
+/* Unqualified TRNG reservoir (bring-up only): owner appends, consumers draw under the kernel critical section. */
+static struct {
+    _Alignas(64) uint8_t bytes[256];
+    unsigned count, failed;
+} pool;
+_Static_assert(sizeof(struct a733_ce_memory) <= 4096u &&
+    offsetof(struct a733_ce_memory, iv) + 64u == offsetof(struct a733_ce_memory, input) &&
+    (sizeof(struct a733_ce_memory) % 64u) == 0, "CE DMA page layout");
 
-static int device(uintptr_t a)
+static void wipe(void *p, size_t n)
 {
-    /* Device identity mapping; the write translation must be outer shareable. */
-    static const struct a733_mapping_rule rule={A733_MAPPING_WRITE,1,{{A733_MAIR_DEVICE_NGNRNE,A733_SH_OUTER}},0,1};
-    return a733_mapping_check(aarch64_device_translate,a,a,&rule);
-}
-/* The CE register page (non-secure bank at +0x000, whose page also holds the secure bank, which is never touched),
- * the clock controller, the RTC word and the GIC pages that mask and route the CE interrupts. */
-static unsigned unmapped(void)
-{
-    static const uintptr_t addresses[]={0x02002000,0x02003000,0x07090160,0x04603000,0x03400118,0x03406640};
-    for(unsigned i=0;i<sizeof(addresses)/sizeof(addresses[0]);++i)if(!device(addresses[i]))return i+1;
-    return 0;
-}
-static int mappings(void){return !unmapped();}
-static int masked(void)
-{
-    if(!device(0x03400118))return 0;
-    return !(a733_mmio_read32_dsb_sy_both(0x03400118)&0x300); /* INTIDs 200 and 201 */
-}
-/* The engine asks before each step whether its state is still the one the owner built: the mappings, the masked
- * interrupts, the descriptor memory and the clock token. */
-static int authorize(void *v,const struct a733_ce_config *c,const struct a733_clock_token *t,const struct a733_ce_memory *m)
-{
-    if(v!=&ce||!board_live(NULL)||!mappings()||!masked()||!ce.engine.initialized||m!=ce.memory||
-       c->owner!=CE_OWNER||c->profile!=CE_PROFILE||c->health_profile||c->configure_health||
-       t->id!=ce.token.id||t->owner!=ce.token.owner||t->shared!=ce.token.shared||t->exclusive!=ce.token.exclusive)return 0;
-    for(unsigned i=0;i<4;++i)if(c->health[i])return 0;
-    struct umem_extent e;int state;
-    if(umem_describe(os_large_umem(),&ce.buffer,&e,&state)||state!=UMEM_DEVICE||e.base!=ce.physical||
-       c->descriptor_physical!=e.base||c->output_physical!=e.base+256)return 0;
-    /* Every 64-byte line of the descriptor object is write-back and inner shareable at its physical address. */
-    static const struct a733_mapping_rule wb={A733_MAPPING_WRITE,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},0,1};
-    if(!a733_mapping_check_stride(aarch64_device_translate,(uintptr_t)m,e.base,sizeof(*m),64,&wb))return 0;
-    return a733_clock_token_status(&providers.shared.clocks,&ce.token)==A733_CLOCK_OK;
-}
-static int clock_authorize(void *v)
-{
-    if(v!=&ce)return 0;
-    unsigned denied=0,gap;
-    if(xTaskGetSchedulerState()!=taskSCHEDULER_RUNNING)denied|=1;
-    if(!board_live(NULL))denied|=2;
-    if((gap=unmapped())!=0)denied|=4|gap<<4;
-    else if(!masked())denied|=8;
-    if(denied)ce.denied=denied;
-    return !denied;
+    volatile uint8_t *b = p;
+    while (n--) *b++ = 0;
 }
 
-static int op_bring_up(void *v)
+static size_t round64(size_t n)
 {
-    (void)v;
-    /* The CE clock registry token: the CE exclusive, the stable parents and RC16M shared. */
-    if(a733_clock_acquire(&providers.shared.clocks,CE_OWNER,
-           A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M,A733_CLOCK_CE,
-           deadline_us(),&ce.token)!=A733_CLOCK_OK){ce.denied|=1u<<8;ce.detail=(ce.denied&0x1ffu)<<12;return -1;}
-    static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
-    ce.config=(struct a733_ce_config){.owner=CE_OWNER,.profile=CE_PROFILE};
-    memcpy(ce.config.fabric,fabric,sizeof(ce.config.fabric));
-    memcpy(ce.config.fabric_hz,fabric_hz,sizeof(ce.config.fabric_hz));
-    const struct a733_ce_clock_ops clocks={
-        .authorize=clock_authorize,
-        .now_us=now,
-        .enter=enter,
-        .leave=leave,
-        .retain=retain_lock,
-        .read=a733_ce_native_read,
-        .write=a733_ce_clock_native_write};
-    /* Found enabled at entry, the CE is taken down by the reverse of the bring-up first (drivers/crypto/a733_ce_clock.c). */
-    if(!a733_ce_clock_provision(&ce.clock,&ce.config,&clocks,&ce,&providers.shared.clocks,&ce.token))
-        {ce.detail=(ce.clock.fail_line&0xfffu)|(ce.denied&0x1ffu)<<12;return -1;} /* a write-free refusal keeps the token and the lock; after a write the provision retained them */
-    return 1;
-}
-static void clean(const void *base,size_t bytes)
-{
-    for(uintptr_t a=(uintptr_t)base&~(uintptr_t)63;a<(uintptr_t)base+bytes;a+=64)
-        __asm__ volatile("dc civac, %0"::"r"(a):"memory");
-    __asm__ volatile("dsb sy":::"memory");
-}
-/* One 4 KiB device-reachable page: the descriptor object (3,520 bytes) from the unified ledger with the crypto
- * device's address limit; zeroed and cleaned by the ledger, then handed to the device. */
-static int op_alloc(void *v,uint64_t *descriptor,uint64_t *output)
-{
-    (void)v;
-    struct umem *ledger=os_large_umem();
-    if(!ledger){ce.detail=1;return -1;}
-    if(!ce.buffer.generation){
-        /* The OS ledger has no cache-maintenance hook (apps/os/large.c), so the page is raw, as every kernel user's is:
-         * zeroed and cleaned here before the device sees it. */
-        struct umem_request r={.bytes=4096,.align=4096,.window=4096,.device_mask=UMEM_DEV_CRYPTO,
-                               .owner=UMEM_OWNER_KERNEL,.policy=UMEM_WB,.flags=UMEM_RAW};
-        int status=umem_alloc(ledger,&r,&ce.buffer);
-        if(status!=UMEM_OK){ce.detail=2|(unsigned)(-status)<<4;return -1;}
-        volatile uint8_t *page=(volatile uint8_t *)(uintptr_t)ce.buffer.base;
-        for(unsigned i=0;i<4096;++i)page[i]=0;
-        clean((const void *)(uintptr_t)ce.buffer.base,4096);
-    }
-    if(!umem_ready(ledger,&ce.buffer)){ce.detail=3;return -1;}
-    if(!ce.buffer_state){
-        int status=umem_handoff(ledger,&ce.buffer,UMEM_CPU,UMEM_DEVICE,NULL,0);
-        if(status!=UMEM_OK){ce.detail=4|(unsigned)(-status)<<4;return -1;}
-        ce.buffer_state=1;
-    }
-    ce.physical=ce.buffer.base;
-    ce.memory=(struct a733_ce_memory *)(uintptr_t)ce.buffer.base; /* The kernel maps DRAM one to one. */
-    *descriptor=ce.buffer.base;*output=ce.buffer.base+256;
-    return 1;
-}
-static int op_configure(void *v)
-{
-    (void)v;
-    ce.config.descriptor_physical=ce.physical;ce.config.output_physical=ce.physical+256;
-    const struct a733_ce_ops ops={
-        .now_us=now,
-        .authorize=authorize,
-        .enter=enter,
-        .leave=leave,
-        .retain=retain_lock,
-        .read=a733_ce_native_read,
-        .write=a733_ce_native_write,
-        .sync=a733_ce_native_sync};
-    if(!a733_ce_init(&ce.engine,&ce.config,&ops,&ce,&providers.shared.clocks,&ce.token,ce.memory))return -1;
-    return a733_ce_events_init(&ce.events,&ce.engine,xTaskGetCurrentTaskHandle())&&
-           a733_ce_events_begin(&ce.events)?1:-1;
-}
-static enum a733_ce_result poll_engine(uint8_t block[A733_CE_PROBE_BYTES])
-{
-    if(a733_ce_submitting(&ce.engine)){
-        /* Unmask INTID 200 while CE_ICR_NS/CE_ISR_NS are quiet, before SUBMIT writes CE_TLR_NS,
-         * so even a sub-microsecond completion cannot miss an edge or level. */
-        int armed=a733_ce_events_arm_before_submit(&ce.events);
-        if(armed<0)return A733_CE_RETAINED;
-        if(!armed){ce.rwp_retry=1;return A733_CE_BUSY;}
-        ce.rwp_retry=0;
-    }
-    enum a733_ce_result r=a733_ce_poll(&ce.engine,block);
-    if(r==A733_CE_RANDOM){
-        ++ce.blocks;
-        if(!a733_ce_events_disarm(&ce.events))return A733_CE_RETAINED;
-    }
-    return r;
-}
-static int op_request(void *v,uint64_t deadline)
-{
-    (void)v;
-    enum a733_ce_result r=a733_ce_request(&ce.engine,deadline);
-    ce.detail=(ce.engine.fail_line&0xfffu)|((unsigned)r&7u)<<16;
-    return r==A733_CE_PENDING?1:r==A733_CE_BUSY?0:-1;
-}
-static int op_poll(void *v,uint8_t block[A733_CE_PROBE_BYTES])
-{
-    (void)v;
-    enum a733_ce_result r=poll_engine(block);
-    /* For the record if this poll is the last: the controller's first failing source line (bits 11:0), its stage (14:12),
-     * its fault flag (15), this result (18:16), the status word's task bits (20:19) and the error word's low bits (23:21). */
-    ce.detail=(ce.engine.fail_line&0xfffu)|((unsigned)ce.engine.stage&7u)<<12|(ce.engine.fault?1u<<15:0)|
-        ((unsigned)r&7u)<<16|((ce.engine.status_ns>>4)&3u)<<19|(ce.engine.error_ns&7u)<<21;
-    return r==A733_CE_RANDOM?1:(r==A733_CE_PENDING||r==A733_CE_BUSY)?0:-1;
-}
-/* Capture the CE engine and reservoir state at the controller's first fault, before its containment and token release. */
-void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *here)
-{
-    if(p!=&ce.engine)return;
-    const unsigned fail_line=(p->fail_line?p->fail_line:line)&0xfffu;
-    const uint32_t aux=((uint32_t)p->stage&7u)|(((uint32_t)p->operation&3u)<<3)|
-        (pool.requested?1u<<5:0u)|
-        (p->last_now>=p->deadline?1u<<6:0u)|
-        (((pool.count/A733_CE_PROBE_BYTES)&0xfu)<<7)|
-        (ce.retired?1u<<11:0u)|
-        (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<12:0u)|
-        (ce.finished?1u<<13:0u);
-    const uint32_t value=(p->status_ns&0xffffu)|((p->error_ns&0xffffu)<<16);
-    os_quiesce_record(&ce_quiesce,p->fault_order,SUNSTONE_CRUMB_FAIL_CE<<12|fail_line|aux<<16|SUNSTONE_CRUMB_CE_ENGINE,value,here);
-}
-/* A failure after the engine exists is the controller's fault (a733_ce_fault): noted once, the CE block reset and
- * gated, its clock token released. Before the engine exists the bring-up is complete and consistent (or handled by the
- * clock code itself), no task has started and nothing is retained, so the failure needs only its record. */
-static void op_retain(void *v)
-{
-    (void)v;
-    (void)a733_ce_events_disarm(&ce.events);
-    if(ce.token.id&&ce.engine.initialized)(void)a733_ce_fault(&ce.engine);
-}
-/* The failing step's own detail for the record. Bring-up: the clock provision's first failing source line (bits 11:0)
- * and the admission denial (bits 20:12). Allocation: the step that failed (bits 3:0: 1 no ledger, 2 alloc, 3 prepare,
- * 4 handoff) and the negative umem status (bits 11:4). Request and poll: see op_poll. */
-static unsigned op_detail(void *v){(void)v;return ce.detail;}
-
-static void probe_start(void)
-{
-    if(ce.started)return;
-    ce.started=1;
-    const struct a733_ce_probe_ops ops={.ctx=&ce,
-        .now_us=now,
-        .read=a733_ce_native_read,
-        .bring_up=op_bring_up,
-        .alloc=op_alloc,
-        .configure=op_configure,
-        .request=op_request,
-        .poll=op_poll,
-        .retain=op_retain,
-        .detail=op_detail};
-    a733_ce_probe_init(&ce.probe,&ops);
-}
-static void probe_step(void)
-{
-    if(!ce.started||ce.finished||ce.retired)return;
-    int r=a733_ce_probe_step(&ce.probe);
-    if(r<0){
-        /* A bring-up failure after admission names the clock step and the CE words (group CE, include/sunstone_crumb.h);
-         * the record survives the watchdog that follows a retained write. Any other failure names the failing stage. */
-        if((ce.probe.record.failure_stage&0xffu)==A733_CE_PROBE_CLOCKED&&ce.clock.fail_line&&!ce.denied)
-            (void)os_quiesce_fault_at(&ce_quiesce,ce.clock.fault_order,SUNSTONE_CRUMB_FAIL_CE<<12|(ce.clock.fail_line&0xfffu)|a733_ce_clock_fail_aux(&ce.clock)<<16,
-                ce.clock.seen_mbus,(const void *)(uintptr_t)ce.clock.entry_mbus);
-        else (void)os_quiesce_fault_at(&ce_quiesce,ce.clock.fault_order,SUNSTONE_CRUMB_FAIL_SITE(BOARD)|SUNSTONE_CRUMB_FAIL_RETURN,
-            ce.probe.record.failure_stage,__builtin_return_address(0));
-    }
-    if(r)ce.finished=1;
+    return (n + 63u) & ~(size_t)63u;
 }
 
-/* Owner task only: one bounded step of the bring-up (the probe and its one 32-byte task), then of the refills. */
-static void entropy_step(void)
+static int ce_cache(enum aarch64_cache_op op, const void *base, size_t bytes)
 {
-    if(!ce.started||pool.failed||ce.retired)return;
-    if(!ce.finished){probe_step();if(ce.finished&&ce.probe.record.failed)pool.failed=1;return;}
-    if(ce.probe.record.failed)return;
-    uint64_t t;
-    if(now(&ce,&t)!=1)return;
-    if(!pool.requested&&pool.count+A733_CE_PROBE_BYTES<=sizeof(pool.bytes)){
-        enum a733_ce_result r=a733_ce_request(&ce.engine,t+A733_CE_PROBE_STEP_LIMIT_US);
-        if(r==A733_CE_PENDING)pool.requested=1;else if(r!=A733_CE_BUSY)pool.failed=1;
-    }else if(pool.requested){
-        uint8_t block[A733_CE_PROBE_BYTES];
-        enum a733_ce_result r=poll_engine(block);
-        if(r==A733_CE_RANDOM){
-            taskENTER_CRITICAL();
-            if(!pool.failed){for(unsigned i=0;i<sizeof(block);++i)pool.bytes[pool.count+i]=block[i];pool.count+=A733_CE_PROBE_BYTES;}
-            taskEXIT_CRITICAL();
-            for(unsigned i=0;i<sizeof(block);++i)((volatile uint8_t *)block)[i]=0;
-            pool.requested=0;
-        }else if(r!=A733_CE_PENDING&&r!=A733_CE_BUSY){(void)a733_ce_events_disarm(&ce.events);pool.failed=1;}
-    }
+    return aarch64_device_cache(op, (uintptr_t)base, bytes) == 1;
 }
-/* Owner task only: 1 when a step is ready now; 0 to wait, with *until bounded by the CE task's deadline or the RWP retry
- * while the engine works, or left as it is when there is nothing to do; -1 on a GIC or engine fault. */
-static int entropy_prepare(uint64_t *until)
+
+#ifndef CE_GIC_ROUTE_DEFINED
+static uint64_t ce_gic_route(uintptr_t a)
 {
-    if(!ce.started||ce.retired||pool.failed||(ce.finished&&ce.probe.record.failed))return 0;
-    if(ce.rwp_retry){
-        ce.rwp_retry=0;
-        uint64_t t=sunstone_deadline_now_us();
-        if(t>UINT64_MAX-50u)return -1;
-        if(t+50u<*until)*until=t+50u;
-        return 0;
-    }
-    if(!ce.finished){
-        if(ce.probe.stage==A733_CE_PROBE_REQUESTED&&a733_ce_waiting(&ce.engine))
-            return a733_ce_events_prepare(&ce.events,until);
-        return 1;
-    }
-    if(pool.requested){
-        if(a733_ce_waiting(&ce.engine))return a733_ce_events_prepare(&ce.events,until);
-        return 1;
-    }
-    return pool.count+A733_CE_PROBE_BYTES<=sizeof(pool.bytes);
+    uint64_t v;
+    __asm__ volatile("dsb sy" ::: "memory");
+    v = *(volatile uint64_t *)a;
+    __asm__ volatile("dsb sy" ::: "memory");
+    return v;
 }
+#endif
+#ifndef CE_DMA_PA_DEFINED
+static uint64_t ce_dma_pa(uint64_t base) { return base; }
+#endif
+
+static int ce_is_failed(void)
+{
+    return atomic_load_explicit(&ce.failed, memory_order_acquire) ||
+           atomic_load_explicit(&ce_owner.unserved, memory_order_acquire);
+}
+
 static void notify_waiters(void)
 {
-    for(unsigned i=0;i<CE_WAITERS;++i){
-        TaskHandle_t w=__atomic_load_n(&service.waiters[i],__ATOMIC_ACQUIRE);
-        if(w)xTaskNotifyGive(w);
+    for (unsigned i = 0; i < CE_WAITERS; ++i) {
+        TaskHandle_t w = __atomic_load_n(&ce.waiters[i], __ATOMIC_ACQUIRE);
+        if (w) xTaskNotifyGive(w);
     }
 }
-/* Zero the reservoir and the blocks in flight, and clean them to DRAM: the bytes seeded nonces and keys. */
-static void entropy_wipe(void)
+
+/* Zero the reservoir and clean it to DRAM so seeded entropy does not linger. */
+static void wipe_pool(void)
 {
     taskENTER_CRITICAL();
-    volatile uint8_t *b=pool.bytes;
-    for(unsigned i=0;i<sizeof(pool.bytes);++i)b[i]=0;
-    pool.count=0;pool.failed=1;
+    wipe(pool.bytes, sizeof(pool.bytes));
+    pool.count = 0;
+    pool.failed = 1;
     taskEXIT_CRITICAL();
-    clean(pool.bytes,sizeof(pool.bytes));
+    (void)ce_cache(AARCH64_CACHE_CLEAN, pool.bytes, sizeof(pool.bytes));
 }
-void os_ce_irq(void){a733_ce_events_irq(&ce.events);}
-struct os_owner os_ce_app_calls;
-struct a733_ce *os_ce_engine(void){return &ce.engine;}
-struct a733_ce_events *os_ce_events(void){return &ce.events;}
-int os_ce_closing(void){return os_quiesce_requested(&ce_quiesce);}
-int os_ce_engine_usable(void){return ce.finished&&!ce.probe.record.failed&&!ce.retired&&a733_ce_idle(&ce.engine);}
-int os_ce_app_open(void)
+
+/* --- interrupt control ---------------------------------------------------------------------------------------------- */
+/* ISR touches no CE registers: mask INTID 200 in GICD, latch pending, notify owner task on core 0. */
+void os_ce_irq(void)
 {
-    if(!service.owner)return 0;
-    os_ce_app_calls.task=service.owner;
-    if(!atomic_exchange_explicit(&service.wanted,1,memory_order_acq_rel))(void)os_service_open(OS_SERVICE_CE);
+    UBaseType_t saved = taskENTER_CRITICAL_FROM_ISR();
+    if (!ce.irq_masked) {
+        ce.irq_masked = 1;
+        if (!gicv3_spi_mask(&ce_line))
+            atomic_store_explicit(&ce.irq_failed, 1, memory_order_release);
+    } else {
+        (void)gicv3_spi_mask(&ce_line);
+    }
+    atomic_store_explicit(&ce.irq_pending, 1, memory_order_release);
+    atomic_fetch_add_explicit(&ce.irqs, 1, memory_order_relaxed);
+    taskEXIT_CRITICAL_FROM_ISR(saved);
+    os_owner_notify_from_isr(&ce_owner);
+}
+
+static int irq_arm(void)
+{
+    for (unsigned tries = 0; tries < 100u; ++tries) {
+        int r = 1;
+        taskENTER_CRITICAL();
+        atomic_store_explicit(&ce.irq_pending, 0, memory_order_release);
+        if (ce.irq_masked) {
+            r = gicv3_spi_rearm(&ce_line);
+            if (r == 1) ce.irq_masked = 0;
+        }
+        taskEXIT_CRITICAL();
+        if (r > 0) return 1;
+        if (r < 0) return 0;
+        os_owner_sleep_us(10);
+    }
+    return 0;
+}
+
+static int irq_disarm(void)
+{
+    int ok = 1;
+    taskENTER_CRITICAL();
+    if (!ce.irq_masked) {
+        ce.irq_masked = 1;
+        ok = gicv3_spi_mask(&ce_line);
+    }
+    atomic_store_explicit(&ce.irq_pending, 0, memory_order_release);
+    taskEXIT_CRITICAL();
+    return ok;
+}
+
+static int irq_retire(void)
+{
+    if (!ce.irq_started) return 1;
+    if (!irq_disarm()) return 0;
+    for (unsigned tries = 0; tries < 100u; ++tries) {
+        const int masked = gicv3_spi_masked(&ce_line);
+        if (masked < 0) return 0;
+        if (masked && !(os_owner_rd(CE_GIC + 0x318) & CE_BIT200)) break;
+        if (tries == 99u) return 0;
+        os_owner_sleep_us(10);
+    }
+    os_owner_wr(CE_GIC + 0x298, CE_BIT200);
+    return !((os_owner_rd(CE_GIC + 0x218) | os_owner_rd(CE_GIC + 0x318)) & CE_BIT200) &&
+           !(os_owner_rd(CE_GIC + 0x118) & CE_BIT201);
+}
+
+/* --- clock, reset and fault containment ----------------------------------------------------------------------------- */
+/* Reverse of vendor bring-up: bus sys gate, CE MBUS gate (bit 2, preserving neighbors), module clock gate,
+ * bus gate, both resets (CE_SYS_RST bit 17 and CE_RST bit 16), then clock source/divider. */
+static int clock_down(void)
+{
+    static const struct { uint32_t off, mask; } steps[] = {
+        {0xac4, 2u}, {0x5e4, 4u}, {0xac0, UINT32_C(1) << 31},
+        {0xac4, 1u}, {0xac4, 0x30000u}, {0xac0, 0x0700001fu},
+    };
+    for (unsigned i = 0; i < sizeof(steps) / sizeof(*steps); ++i) {
+        const uintptr_t a = CE_CCU + steps[i].off;
+        if ((os_owner_rd(a) & steps[i].mask) && !os_owner_update(a, steps[i].mask, 0))
+            return 0;
+    }
+    return (os_owner_rd(CE_CCU + 0xac0) & 0x8700001fu) == 0 &&
+           (os_owner_rd(CE_CCU + 0xac4) & 0x30003u) == 0 &&
+           (os_owner_rd(CE_CCU + 0x5e4) & 4u) == 0;
+}
+
+/* Vendor sun60iw2 bring-up order to 400 MHz (PLL_PERI0_400M / 1). */
+static int clock_up(void)
+{
+    static const struct { uint32_t off, mask, val; } steps[] = {
+        {0xac0, 0x8700001fu, 0x01000000u},
+        {0xac4, 0x00030000u, 0x00030000u},
+        {0xac4, 0x00000001u, 0x00000001u},
+        {0xac0, 0x80000000u, 0x80000000u},
+        {0x5e4, 0x00000004u, 0x00000004u},
+        {0xac4, 0x00000002u, 0x00000002u},
+    };
+    for (unsigned i = 0; i < sizeof(steps) / sizeof(*steps); ++i)
+        if (!os_owner_update(CE_CCU + steps[i].off, steps[i].mask, steps[i].val))
+            return 0;
     return 1;
 }
+
+static void scrub_dma_data(void)
+{
+    if (!ce.mem) return;
+    const size_t span = sizeof(*ce.mem) - offsetof(struct a733_ce_memory, output);
+    wipe(ce.mem->output, span);
+    (void)ce_cache(AARCH64_CACHE_CLEAN, ce.mem->output, round64(span));
+}
+
+static int ce_fault(unsigned step, uint32_t detail)
+{
+    if (!atomic_exchange_explicit(&ce.failed, 1, memory_order_acq_rel)) {
+        (void)irq_disarm();
+        ce.up = 0;
+        if (ce.clocks_touched) {
+            ce.contained = (unsigned)clock_down();
+            if (ce.contained && !os_owner_clock_release(&ce.token))
+                ce.contained = 0;
+            if (!ce.contained && ce.token.id) {
+                if (a733_clock_retain(&providers.shared.clocks, &ce.token) != A733_CLOCK_BUSY)
+                    ce.token = (struct a733_clock_token){0};
+            }
+            if (ce.contained) scrub_dma_data();
+        } else {
+            ce.contained = (unsigned)os_owner_clock_release(&ce.token);
+        }
+        wipe_pool();
+        os_owner_fault(&ce_owner, step, detail);
+        notify_waiters();
+    }
+    return 0;
+}
+
+/* One-time bring-up on first use: verify static mappings and GIC route, acquire clock lease, verify parents,
+ * cycle reset/gates to exclude any prior boot-ROM DMA, enable CE at 400 MHz and allocate the 4 KiB DMA page. */
+static int bring_up(void)
+{
+    static const struct a733_mapping_rule dev = {A733_MAPPING_WRITE, 1, {{A733_MAIR_DEVICE_NGNRNE, A733_SH_OUTER}}, 0, 1};
+    static const uintptr_t mmio[] = {0x02002000, 0x02003000, CE_RTC_XO, CE_NS, CE_GIC + 0x118, CE_GIC + 0x6640};
+    for (unsigned i = 0; i < sizeof(mmio) / sizeof(*mmio); ++i)
+        if (!a733_mapping_check(aarch64_device_translate, mmio[i], mmio[i], &dev))
+            return ce_fault(CE_F_MAP, i + 1u);
+
+    /* Verify EL3 GIC route (apps/os/image-tables.c): INTID 200 level-sensitive, priority 0xd8, routed to this core,
+     * quiet (disabled, not pending, not active), and secure INTID 201 permanently masked. */
+    const uint64_t route = ce_gic_route(CE_GIC + 0x6640);
+    const unsigned core = (unsigned)(route >> 8) & 255u;
+    if ((os_owner_rd(CE_GIC + 0xc30) & (3u << 16)) ||
+        (os_owner_rd(CE_GIC + 0x4c8) & 255u) != A733_GIC_NS_VIEW(CE_IRQ_STORED_PRIORITY) ||
+        (route & ~(UINT64_C(255) << 8)) || core != (unsigned)portGET_CORE_ID() ||
+        ((os_owner_rd(CE_GIC + 0x118) | os_owner_rd(CE_GIC + 0x218) | os_owner_rd(CE_GIC + 0x318)) & CE_BIT200) ||
+        (os_owner_rd(CE_GIC + 0x118) & CE_BIT201))
+        return ce_fault(CE_F_GIC, 0);
+    ce.irq_started = 1;
+
+    if (!os_owner_clock(CE_OWNER,
+            A733_CLOCK_PERI0 | A733_CLOCK_REF | A733_CLOCK_OSC | A733_CLOCK_FABRIC | A733_CLOCK_RC16M,
+            A733_CLOCK_CE, &ce.token))
+        return ce_fault(CE_F_CLOCK, 0);
+
+    static const uint32_t expected_fabric[3] = A733_BOARD_FABRIC;
+    const uint32_t fabric[3] = {
+        os_owner_rd(CE_CCU + 0x500), os_owner_rd(CE_CCU + 0x580), os_owner_rd(CE_CCU + 0x588),
+    };
+    if (!a733_ce_parents_valid(os_owner_rd(CE_RTC_XO), os_owner_rd(CE_CCU),
+            os_owner_rd(CE_CCU + 0xa0), os_owner_rd(CE_CCU + 0xa8), os_owner_rd(CE_CCU + 0xac),
+            fabric, expected_fabric, os_owner_rd(CE_CCU + 0x1908), os_owner_rd(CE_CCU + 0x1988), 1u))
+        return ce_fault(CE_F_PARENTS, 0);
+
+    ce.clocks_touched = 1;
+    if (!clock_down() || !clock_up())
+        return ce_fault(CE_F_CCU, os_owner_rd(CE_CCU + 0xac4));
+
+    if ((os_owner_rd(CE_NS + A733_CE_REG_ICR) & 0xfu) ||
+        (os_owner_rd(CE_NS + A733_CE_REG_ISR) & 0xffu) ||
+        os_owner_rd(CE_NS + A733_CE_REG_ERR) ||
+        (os_owner_rd(CE_NS + A733_CE_REG_TLR) & A733_CE_TLR_BUSY_MASK))
+        return ce_fault(CE_F_QUIET, os_owner_rd(CE_NS + A733_CE_REG_ISR));
+
+    /* Enable the TRNG double-entropy source (CE_REG_LPC bit 1); refuse low-power mode (bit 0). */
+    const uint32_t lpc = os_owner_rd(CE_NS + A733_CE_REG_LPC);
+    if (lpc & 1u) return ce_fault(CE_F_LPC, lpc);
+    if (!(lpc & 2u)) {
+        os_owner_wr(CE_NS + A733_CE_REG_LPC, lpc | 2u);
+        if (os_owner_rd(CE_NS + A733_CE_REG_LPC) != (lpc | 2u))
+            return ce_fault(CE_F_LPC, os_owner_rd(CE_NS + A733_CE_REG_LPC));
+    }
+
+    struct umem *ledger = os_large_umem();
+    if (!ledger) return ce_fault(CE_F_ALLOC, 1);
+    struct umem_request req = {
+        .bytes = 4096, .align = 4096, .window = 4096,
+        .device_mask = UMEM_DEV_CRYPTO, .owner = UMEM_OWNER_KERNEL,
+        .policy = UMEM_WB, .flags = UMEM_RAW,
+    };
+    int status = umem_alloc(ledger, &req, &ce.buffer);
+    if (status != UMEM_OK) return ce_fault(CE_F_ALLOC, 2u | ((unsigned)(-status) << 4));
+    if (!umem_ready(ledger, &ce.buffer)) return ce_fault(CE_F_ALLOC, 3);
+    ce.mem = (struct a733_ce_memory *)(uintptr_t)ce.buffer.base;
+    ce.pa = ce_dma_pa(ce.buffer.base);
+    if (!ce.pa || (ce.pa & 63u) || ce.pa >= (UINT64_C(1) << 40) ||
+        sizeof(*ce.mem) > (UINT64_C(1) << 40) - ce.pa)
+        return ce_fault(CE_F_ALLOC, 5);
+    static const struct a733_mapping_rule wb = {A733_MAPPING_WRITE, 1, {{A733_MAIR_NORMAL_WB, A733_SH_INNER}}, 0, 1};
+    if (!a733_mapping_check_stride(aarch64_device_translate, (uintptr_t)ce.mem, ce.pa, sizeof(*ce.mem), 64, &wb))
+        return ce_fault(CE_F_MAP, 0x10u);
+    wipe(ce.mem, 4096);
+    if (!ce_cache(AARCH64_CACHE_CLEAN_INVALIDATE, ce.mem, 4096))
+        return ce_fault(CE_F_CACHE, 0);
+    status = umem_handoff(ledger, &ce.buffer, UMEM_CPU, UMEM_DEVICE, NULL, 0);
+    if (status != UMEM_OK) return ce_fault(CE_F_ALLOC, 4u | ((unsigned)(-status) << 4));
+    ce.buffer_device = 1;
+    ce.up = 1;
+    return 1;
+}
+
+static int ce_close(void)
+{
+    wipe_pool();
+    notify_waiters();
+    if (!ce.clocks_touched && !ce.token.id && !ce.buffer.generation)
+        return ce_is_failed() ? (int)ce.contained : 1;
+    int ok = 1;
+    if (ce.irq_started && !irq_retire()) ok = 0;
+    if (ce.up) {
+        if (!clock_down()) ok = 0;
+        ce.up = 0;
+    } else if (ce_is_failed() && !ce.contained) {
+        ok = 0;
+    }
+    if (!os_owner_clock_release(&ce.token)) ok = 0;
+    if (ce.buffer.generation && ok) {
+        struct umem *ledger = os_large_umem();
+        if (!ledger) ok = 0;
+        else {
+            if (ce.buffer_device) {
+                if (umem_handoff(ledger, &ce.buffer, UMEM_DEVICE, UMEM_CPU, NULL, 0) != UMEM_OK) ok = 0;
+                else ce.buffer_device = 0;
+            }
+            if (ok) {
+                wipe(ce.mem, 4096);
+                (void)ce_cache(AARCH64_CACHE_CLEAN_INVALIDATE, ce.mem, 4096);
+                if (umem_free(ledger, &ce.buffer) != UMEM_OK) ok = 0;
+                else { memset(&ce.buffer, 0, sizeof(ce.buffer)); ce.mem = NULL; ce.pa = 0; }
+            }
+        }
+    }
+    return ok;
+}
+
+/* --- single-task engine runner -------------------------------------------------------------------------------------- */
+/* Run one prepared descriptor on channel 2, waiting for INTID 200 without holding the global register lock. */
+static int run_task(uint32_t doorbell)
+{
+    if ((os_owner_rd(CE_NS + A733_CE_REG_ICR) & 0xfu) ||
+        (os_owner_rd(CE_NS + A733_CE_REG_ISR) & 0xffu) ||
+        os_owner_rd(CE_NS + A733_CE_REG_ERR) ||
+        (os_owner_rd(CE_NS + A733_CE_REG_TLR) & A733_CE_TLR_BUSY_MASK))
+        return ce_fault(CE_F_QUIET, os_owner_rd(CE_NS + A733_CE_REG_ISR));
+
+    /* Unmask INTID 200 while CE_ICR/CE_ISR are quiet, before CE_TLR launches the task. */
+    if (!irq_arm()) return ce_fault(CE_F_GIC, 1);
+
+    os_owner_wr(CE_NS + A733_CE_REG_TSK0, (uint32_t)ce.pa);
+    os_owner_wr(CE_NS + A733_CE_REG_TSK1, (os_owner_rd(CE_NS + A733_CE_REG_TSK1) & ~0xffu) | (uint32_t)(ce.pa >> 32));
+    os_owner_wr(CE_NS + A733_CE_REG_ICR, (os_owner_rd(CE_NS + A733_CE_REG_ICR) & ~4u) | 4u);
+    const uint64_t deadline = os_owner_now_us() + A733_CE_TASK_TIMEOUT_US;
+    os_owner_wr(CE_NS + A733_CE_REG_TLR, doorbell);
+
+    for (;;) {
+        if (atomic_load_explicit(&ce.irq_failed, memory_order_acquire))
+            return ce_fault(CE_F_GIC, 2);
+        if (atomic_load_explicit(&ce.irq_pending, memory_order_acquire))
+            break;
+        if (os_owner_rd(CE_NS + A733_CE_REG_ISR) & 0x30u)
+            break;
+        if (os_owner_now_us() >= deadline)
+            return ce_fault(CE_F_TIMEOUT, os_owner_rd(CE_NS + A733_CE_REG_ISR));
+        const int w = sunstone_deadline_wait_until(deadline);
+        if (w == SUNSTONE_DEADLINE_ERROR)
+            return ce_fault(CE_F_DEADLINE, 0);
+        ++ce.wait_wakes;
+        if (w == SUNSTONE_DEADLINE_EXPIRED)
+            ++ce.wait_deadline_wakes;
+    }
+
+    if (!irq_disarm()) return ce_fault(CE_F_GIC, 3);
+    const uint32_t isr = os_owner_rd(CE_NS + A733_CE_REG_ISR);
+    const uint32_t err = os_owner_rd(CE_NS + A733_CE_REG_ERR);
+    if (err || (isr & ~0x30u) || ((isr >> 4) & 3u) != 1u)
+        return ce_fault(CE_F_ENGINE, ((err & 0xffffu) << 16) | (isr & 0xffffu));
+    os_owner_wr(CE_NS + A733_CE_REG_ISR, 0x30u);
+    os_owner_wr(CE_NS + A733_CE_REG_ICR, os_owner_rd(CE_NS + A733_CE_REG_ICR) & ~4u);
+    if (os_owner_rd(CE_NS + A733_CE_REG_ICR) & 0xfu)
+        return ce_fault(CE_F_ENGINE, 0xffffffu);
+    return 1;
+}
+
+/* --- TRNG reservoir ------------------------------------------------------------------------------------------------- */
+static int pool_needs_refill(void)
+{
+    taskENTER_CRITICAL();
+    const int need = !pool.failed && pool.count + A733_CE_RANDOM_BYTES <= sizeof(pool.bytes);
+    taskEXIT_CRITICAL();
+    return need;
+}
+
+static int refill_one(void)
+{
+    const uint64_t out_pa = ce.pa + offsetof(struct a733_ce_memory, output);
+    a733_ce_desc_trng(ce.mem->descriptor, out_pa, A733_CE_RANDOM_BYTES);
+    if (!ce_cache(AARCH64_CACHE_CLEAN, ce.mem->descriptor, sizeof(ce.mem->descriptor)) ||
+        !ce_cache(AARCH64_CACHE_CLEAN_INVALIDATE, ce.mem->output, sizeof(ce.mem->output)))
+        return ce_fault(CE_F_CACHE, 1);
+    if (!run_task(A733_CE_TLR_HASH_RBG)) return 0;
+    if (!ce_cache(AARCH64_CACHE_INVALIDATE, ce.mem->output, sizeof(ce.mem->output)))
+        return ce_fault(CE_F_CACHE, 2);
+
+    uint8_t block[A733_CE_RANDOM_BYTES];
+    memcpy(block, ce.mem->output, sizeof(block));
+    wipe(ce.mem->output, sizeof(ce.mem->output));
+    if (!ce_cache(AARCH64_CACHE_CLEAN, ce.mem->output, sizeof(ce.mem->output))) {
+        wipe(block, sizeof(block));
+        return ce_fault(CE_F_CACHE, 3);
+    }
+    if (ce.blocks == 0) {
+        uint8_t any = 0;
+        for (unsigned i = 0; i < sizeof(block); ++i) any |= block[i];
+        if (!any) { wipe(block, sizeof(block)); return ce_fault(CE_F_TRNG_ZERO, 0); }
+    }
+    ++ce.blocks;
+    taskENTER_CRITICAL();
+    if (!pool.failed && pool.count + sizeof(block) <= sizeof(pool.bytes)) {
+        memcpy(pool.bytes + pool.count, block, sizeof(block));
+        pool.count += sizeof(block);
+    }
+    taskEXIT_CRITICAL();
+    wipe(block, sizeof(block));
+    return 1;
+}
+
+/* --- application hash / HMAC ---------------------------------------------------------------------------------------- */
+static struct {
+    unsigned method, block;
+    uint64_t done, message;
+    size_t queued;
+    uint8_t state[64];
+    uint8_t buffer[A733_CE_HASH_CHUNK + 128u];
+} h;
+
+static int hash_compress(size_t take)
+{
+    if (os_quiesce_requested(&ce_owner.quiesce)) return 0;
+    const unsigned state_bytes = a733_ce_digest_state(h.method);
+    const unsigned cont = h.done != 0;
+    memcpy(ce.mem->input, h.buffer, take);
+    if (cont) memcpy(ce.mem->iv, h.state, state_bytes);
+    a733_ce_desc_hash(ce.mem->descriptor, h.method,
+        ce.pa + offsetof(struct a733_ce_memory, input), (uint32_t)take,
+        ce.pa + offsetof(struct a733_ce_memory, iv), cont, (h.done + take) * 8u,
+        ce.pa + offsetof(struct a733_ce_memory, output), state_bytes);
+
+    const void *src_base = cont ? (const void *)ce.mem->iv : (const void *)ce.mem->input;
+    const size_t src_bytes = (cont ? sizeof(ce.mem->iv) : 0u) + round64(take);
+    if (!ce_cache(AARCH64_CACHE_CLEAN, ce.mem->descriptor, sizeof(ce.mem->descriptor)) ||
+        !ce_cache(AARCH64_CACHE_CLEAN, src_base, src_bytes) ||
+        !ce_cache(AARCH64_CACHE_CLEAN_INVALIDATE, ce.mem->output, sizeof(ce.mem->output)))
+        return ce_fault(CE_F_CACHE, 4);
+    if (!run_task(A733_CE_TLR_HASH_RBG)) return 0;
+    if (!ce_cache(AARCH64_CACHE_INVALIDATE, ce.mem->output, sizeof(ce.mem->output)))
+        return ce_fault(CE_F_CACHE, 5);
+    memcpy(h.state, ce.mem->output, state_bytes);
+    h.done += take;
+    h.queued -= take;
+    if (h.queued) memmove(h.buffer, h.buffer + take, h.queued);
+    return 1;
+}
+
+static void hash_begin(unsigned method)
+{
+    wipe(&h, sizeof(h));
+    h.method = method;
+    h.block = a733_ce_digest_block(method);
+}
+
+static int hash_absorb(const uint8_t *in, size_t n)
+{
+    while (n) {
+        size_t take = A733_CE_HASH_CHUNK - h.queued;
+        if (take > n) take = n;
+        memcpy(h.buffer + h.queued, in, take);
+        h.queued += take;
+        h.message += take;
+        in += take;
+        n -= take;
+        if (h.queued == A733_CE_HASH_CHUNK && !hash_compress(A733_CE_HASH_CHUNK))
+            return 0;
+    }
+    return 1;
+}
+
+static int hash_finish(uint8_t *digest)
+{
+    const size_t padded = (h.queued + 1u + h.block / 8u + h.block - 1u) & ~(size_t)(h.block - 1u);
+    h.buffer[h.queued] = 0x80u;
+    memset(h.buffer + h.queued + 1u, 0, padded - h.queued - 1u);
+    const uint64_t bits = h.message * 8u;
+    for (unsigned i = 0; i < 8u; ++i)
+        h.buffer[h.method == SS_CE_MD5 ? padded - 8u + i : padded - 1u - i] = (uint8_t)(bits >> (8u * i));
+    h.queued = padded;
+    while (h.queued)
+        if (!hash_compress(h.queued > A733_CE_HASH_CHUNK ? A733_CE_HASH_CHUNK : h.queued))
+            return 0;
+    memcpy(digest, h.state, a733_ce_digest_size(h.method));
+    return 1;
+}
+
+struct hash_args {
+    unsigned method;
+    const uint8_t *key;
+    size_t key_bytes;
+    const uint8_t *data;
+    size_t bytes;
+    uint8_t *digest;
+};
+
+static int hash_op(const struct hash_args *x)
+{
+    if (ce_is_failed()) return -1;
+    if (!ce.up && !bring_up()) return -1;
+    if (!os_service_running(OS_SERVICE_CE)) os_service_ready(OS_SERVICE_CE);
+
+    const unsigned size = a733_ce_digest_size(x->method);
+    uint8_t key[128] = {0}, inner[64], pad[128];
+    int ok = 1;
+    if (!x->key_bytes) {
+        hash_begin(x->method);
+        ok = hash_absorb(x->data, x->bytes) && hash_finish(x->digest);
+    } else {
+        const unsigned block = a733_ce_digest_block(x->method);
+        if (x->key_bytes > block) {
+            hash_begin(x->method);
+            ok = hash_absorb(x->key, x->key_bytes) && hash_finish(key);
+        } else {
+            memcpy(key, x->key, x->key_bytes);
+        }
+        for (unsigned i = 0; i < block; ++i) pad[i] = key[i] ^ 0x36u;
+        if (ok) {
+            hash_begin(x->method);
+            ok = hash_absorb(pad, block) && hash_absorb(x->data, x->bytes) && hash_finish(inner);
+        }
+        for (unsigned i = 0; i < block; ++i) pad[i] = key[i] ^ 0x5cu;
+        if (ok) {
+            hash_begin(x->method);
+            ok = hash_absorb(pad, block) && hash_absorb(inner, size) && hash_finish(x->digest);
+        }
+        wipe(pad, sizeof(pad));
+        wipe(inner, sizeof(inner));
+        wipe(key, sizeof(key));
+    }
+    wipe(&h, sizeof(h));
+    if (ce.up) scrub_dma_data();
+    return ok ? 1 : -1;
+}
+
+/* --- application AES ------------------------------------------------------------------------------------------------ */
+struct cipher_args {
+    unsigned mode, decrypt;
+    const uint8_t *key;
+    size_t key_bytes;
+    uint8_t *iv;
+    const uint8_t *input;
+    uint8_t *output;
+    size_t bytes;
+};
+
+static int cipher_op(const struct cipher_args *x)
+{
+    if (ce_is_failed()) return -1;
+    if (!ce.up && !bring_up()) return -1;
+    if (!os_service_running(OS_SERVICE_CE)) os_service_ready(OS_SERVICE_CE);
+
+    uint8_t chain[16] = {0}, next[16];
+    if (x->mode != SS_CE_ECB) memcpy(chain, x->iv, 16);
+
+    /* Publish the key once for all chunks of this call; scrub once at the end. */
+    wipe(ce.mem->key, sizeof(ce.mem->key));
+    memcpy(ce.mem->key, x->key, x->key_bytes);
+    int ok = ce_cache(AARCH64_CACHE_CLEAN, ce.mem->key, sizeof(ce.mem->key));
+    if (!ok) (void)ce_fault(CE_F_CACHE, 6);
+
+    const uint64_t key_pa = ce.pa + offsetof(struct a733_ce_memory, key);
+    const uint64_t iv_pa = ce.pa + offsetof(struct a733_ce_memory, iv);
+    const uint64_t next_iv_pa = ce.pa + offsetof(struct a733_ce_memory, output);
+    const uint64_t in_pa = ce.pa + offsetof(struct a733_ce_memory, input);
+    const uint64_t out_pa = ce.pa + offsetof(struct a733_ce_memory, cipher_output);
+
+    for (size_t at = 0; ok && at < x->bytes;) {
+        if (os_quiesce_requested(&ce_owner.quiesce)) { ok = 0; break; }
+        const size_t take = x->bytes - at > A733_CE_CIPHER_CHUNK ? A733_CE_CIPHER_CHUNK : x->bytes - at;
+        /* CBC decryption continues from the last ciphertext block, read before in-place output overwrites it. */
+        if (x->mode == SS_CE_CBC && x->decrypt) memcpy(next, x->input + at + take - 16u, 16);
+
+        memcpy(ce.mem->input, x->input + at, take);
+        if (x->mode != SS_CE_ECB) {
+            wipe(ce.mem->iv, sizeof(ce.mem->iv));
+            memcpy(ce.mem->iv, chain, 16);
+        }
+        a733_ce_desc_aes(ce.mem->descriptor, x->mode, x->mode == SS_CE_CTR ? 0u : x->decrypt,
+            (unsigned)x->key_bytes, x->mode == SS_CE_CTR ? 128u : 0u,
+            key_pa, iv_pa, next_iv_pa, in_pa, out_pa, (uint32_t)take);
+
+        const size_t span = round64(take);
+        const void *src_base = x->mode != SS_CE_ECB ? (const void *)ce.mem->iv : (const void *)ce.mem->input;
+        const size_t src_bytes = (x->mode != SS_CE_ECB ? sizeof(ce.mem->iv) : 0u) + span;
+        if (!ce_cache(AARCH64_CACHE_CLEAN, ce.mem->descriptor, sizeof(ce.mem->descriptor)) ||
+            !ce_cache(AARCH64_CACHE_CLEAN, src_base, src_bytes) ||
+            !ce_cache(AARCH64_CACHE_CLEAN_INVALIDATE, ce.mem->cipher_output, span) ||
+            (x->mode != SS_CE_ECB && !ce_cache(AARCH64_CACHE_CLEAN_INVALIDATE, ce.mem->output, sizeof(ce.mem->output)))) {
+            ok = ce_fault(CE_F_CACHE, 7);
+            break;
+        }
+        if (!run_task(A733_CE_TLR_SYMM)) { ok = 0; break; }
+        if (!ce_cache(AARCH64_CACHE_INVALIDATE, ce.mem->cipher_output, span) ||
+            (x->mode != SS_CE_ECB && !ce_cache(AARCH64_CACHE_INVALIDATE, ce.mem->output, sizeof(ce.mem->output)))) {
+            ok = ce_fault(CE_F_CACHE, 8);
+            break;
+        }
+        memcpy(x->output + at, ce.mem->cipher_output, take);
+        if (x->mode == SS_CE_CBC && !x->decrypt) memcpy(next, x->output + at + take - 16u, 16);
+        if (x->mode == SS_CE_CTR) {
+            memcpy(next, chain, 16);
+            uint64_t carry = take / 16u;
+            for (unsigned i = 16; i-- && carry;) {
+                carry += next[i];
+                next[i] = (uint8_t)carry;
+                carry >>= 8;
+            }
+        }
+        if (x->mode != SS_CE_ECB) memcpy(chain, next, 16);
+        at += take;
+    }
+
+    if (ce.up) scrub_dma_data();
+    if (ok && x->mode != SS_CE_ECB) memcpy(x->iv, chain, 16);
+    wipe(chain, sizeof(chain));
+    wipe(next, sizeof(next));
+    return ok ? 1 : -1;
+}
+
+/* --- owner task and public entry points ----------------------------------------------------------------------------- */
+enum { CALL_HASH, CALL_CIPHER };
+static int dispatch(unsigned op, void *arg)
+{
+    if (op == CALL_HASH) return hash_op(arg);
+    if (op == CALL_CIPHER) return cipher_op(arg);
+    return -1;
+}
+
+static void drain_calls_fail(void)
+{
+    for (struct os_owner_call *c; (c = os_owner_take(&ce_owner));)
+        os_owner_finish(c, -1);
+}
+
+static void ce_task(void *unused)
+{
+    (void)unused;
+    os_owner_begin(&ce_owner);
+    for (;;) {
+        if (os_quiesce_requested(&ce_owner.quiesce)) {
+            if (os_quiesce_result(&ce_owner.quiesce) == OS_QUIESCE_PENDING) {
+                drain_calls_fail();
+                os_owner_closed(&ce_owner, ce_close() ? 1 : -1);
+            } else {
+                drain_calls_fail();
+                (void)sunstone_deadline_wait_until(OS_NO_DEADLINE_US);
+            }
+            continue;
+        }
+        struct os_owner_call *call = os_owner_take(&ce_owner);
+        if (call) {
+            os_owner_finish(call, dispatch(os_owner_call_op(call), os_owner_call_arg(call)));
+            continue;
+        }
+        if (atomic_load_explicit(&ce.wanted, memory_order_acquire) && !ce_is_failed() && pool_needs_refill()) {
+            if (!ce.up && !bring_up()) continue;
+            if (refill_one()) {
+                if (!os_service_running(OS_SERVICE_CE) && os_ce_entropy_ready())
+                    os_service_ready(OS_SERVICE_CE);
+                notify_waiters();
+            }
+            continue;
+        }
+        int stop = 0;
+        call = os_owner_next_until(&ce_owner, OS_NO_DEADLINE_US, &stop);
+        if (call)
+            os_owner_finish(call, dispatch(os_owner_call_op(call), os_owner_call_arg(call)));
+    }
+}
+
+int os_ce_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
+int os_ce_start(void)
+{
+    if (!os_owner_register(&ce_owner, OS_QUIESCE_CE, OS_SERVICE_CE)) return 0;
+    /* Core 0, where INTID 200 is routed (apps/os/image-tables.c). */
+    ce_owner.task = os_guarded_task_create_affinity(ce_task, "os-ce", 2048, NULL, 4, &ce_tcb, 1);
+    return ce_owner.task != NULL;
+}
+
 int os_ce_entropy_want(TaskHandle_t waiter)
 {
-    if(!service.owner||!waiter)return 0;
-    unsigned i=0;
-    for(;i<CE_WAITERS;++i){
-        TaskHandle_t empty=NULL;
-        if(__atomic_compare_exchange_n(&service.waiters[i],&empty,waiter,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)||empty==waiter)break;
+    if (!ce_owner.task || !waiter || atomic_load_explicit(&ce_owner.unserved, memory_order_acquire))
+        return 0;
+    unsigned i = 0;
+    for (; i < CE_WAITERS; ++i) {
+        TaskHandle_t empty = NULL;
+        if (__atomic_compare_exchange_n(&ce.waiters[i], &empty, waiter, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ||
+            empty == waiter)
+            break;
     }
-    if(i==CE_WAITERS)return 0;
-    if(!atomic_exchange_explicit(&service.wanted,1,memory_order_acq_rel)){
-        (void)os_service_open(OS_SERVICE_CE);
-        xTaskNotifyGive(service.owner);
+    if (i == CE_WAITERS) return 0;
+    if (!atomic_exchange_explicit(&ce.wanted, 1, memory_order_acq_rel)) {
+        (void)os_owner_start(&ce_owner);
+        xTaskNotifyGive(ce_owner.task);
     }
     return 1;
 }
-int os_ce_entropy_ready(void){return ce.finished&&!ce.probe.record.failed&&!pool.failed&&pool.count>=128;}
-void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,unsigned *wait_deadline_wakes)
+
+int os_ce_entropy_ready(void)
 {
-    if(blocks)*blocks=ce.blocks;
-    if(irqs)*irqs=atomic_load_explicit(&ce.events.interrupts,memory_order_relaxed);
-    if(wait_wakes)*wait_wakes=ce.wait_wakes;
-    if(wait_deadline_wakes)*wait_deadline_wakes=ce.wait_deadline_wakes;
+    if (!ce.up || ce_is_failed()) return 0;
+    taskENTER_CRITICAL();
+    const int ready = !pool.failed && pool.count >= 128u;
+    taskEXIT_CRITICAL();
+    return ready;
 }
-int os_ce_entropy_failed(void){return pool.failed||(ce.finished&&ce.probe.record.failed);}
-int os_ce_entropy_bytes(void *context,uint8_t *out,size_t n)
+
+int os_ce_entropy_failed(void)
+{
+    return ce_is_failed();
+}
+
+void os_ce_entropy_stats(unsigned *blocks, unsigned *irqs, unsigned *wait_wakes, unsigned *wait_deadline_wakes)
+{
+    if (blocks) *blocks = ce.blocks;
+    if (irqs) *irqs = atomic_load_explicit(&ce.irqs, memory_order_relaxed);
+    if (wait_wakes) *wait_wakes = ce.wait_wakes;
+    if (wait_deadline_wakes) *wait_deadline_wakes = ce.wait_deadline_wakes;
+}
+
+int os_ce_entropy_bytes(void *context, uint8_t *out, size_t n)
 {
     (void)context;
-    int taken=0;
+    int taken = 0;
     taskENTER_CRITICAL();
-    if(out&&n&&n<=pool.count&&!pool.failed){
-        for(size_t i=0;i<n;++i)out[i]=pool.bytes[i];
-        for(size_t i=0;i+n<pool.count;++i)pool.bytes[i]=pool.bytes[i+n];
-        for(size_t i=pool.count-n;i<pool.count;++i)((volatile uint8_t *)pool.bytes)[i]=0;
-        pool.count-=(unsigned)n;taken=1;
+    if (out && n && n <= pool.count && !pool.failed) {
+        memcpy(out, pool.bytes, n);
+        memmove(pool.bytes, pool.bytes + n, pool.count - n);
+        wipe(pool.bytes + pool.count - n, n);
+        pool.count -= (unsigned)n;
+        taken = 1;
     }
     taskEXIT_CRITICAL();
-    if(taken&&service.owner)xTaskNotifyGive(service.owner); /* room for a refill */
+    if (taken && ce_owner.task) xTaskNotifyGive(ce_owner.task);
     return taken;
 }
 
-/* The CE's retirement in its quiesce step, on the owner task like every other CE step, after the reservoir is wiped. A TRNG task still in flight (a reservoir refill, or the
- * bring-up's own task) is polled to completion and its block zeroed; the controller must then be idle (a733_ce_idle).
- * The CE is taken down by the reverse of its bring-up (a733_ce_clock_retire: reset held, gates and the MBUS gate
- * closed, read back), its clock token released, and the descriptor page, which held the last random blocks, returned
- * from the device, zeroed, cleaned and freed to the ledger. A bring-up refused before any write changed no register:
- * only its token is released. 1: retired, or the CE never started. 0: a task is still in flight, or the register lock
- * is busy, before the deadline. Negative: the CE stays retained, and the value names the unmet step for the 0x905
- * fault (1 the clock, 2 the deadline, 3 the engine faulted or the task failed, 4 the engine not idle, 5 the clock
- * refused after a write, 6 the token, 7 the page, 8 INTID 200 retirement). */
-static int os_ce_retire_step(uint64_t deadline_us)
+static uint64_t chunks_bound_us(uint64_t chunks)
 {
-    if(ce.retired||!ce.started){ce.retired=1;return 1;}
-    uint64_t t;
-    if(now(&ce,&t)!=1)return -1;
-    if(ce.engine.initialized&&!a733_ce_idle(&ce.engine)){
-        if(ce.engine.fault){(void)a733_ce_events_disarm(&ce.events);return -3;}
-        uint8_t block[A733_CE_PROBE_BYTES];
-        enum a733_ce_result r=a733_ce_poll(&ce.engine,block);
-        for(unsigned i=0;i<sizeof(block);++i)((volatile uint8_t *)block)[i]=0;
-        if(r==A733_CE_PENDING||r==A733_CE_BUSY){
-            if(t<deadline_us)return 0;
-            (void)a733_ce_events_disarm(&ce.events);
-            return -2;
-        }
-        if(r!=A733_CE_RANDOM){(void)a733_ce_events_disarm(&ce.events);return -3;}
-        pool.requested=0;
-        if(!a733_ce_idle(&ce.engine)){(void)a733_ce_events_disarm(&ce.events);return -4;}
-    }
-    /* Retire INTID 200 (masked, inactive, pending cleared, secure INTID 201 masked) before gating CE clocks. */
-    {
-        int irq=a733_ce_events_retire(&ce.events);
-        if(irq<0)return -8;
-        if(!irq)return t<deadline_us?0:-2;
-    }
-    if(ce.clock.state==A733_CE_CLOCK_READY){
-        if(!a733_ce_clock_retire(&ce.clock)){
-            if(ce.clock.state!=A733_CE_CLOCK_READY)return -5;
-            return t<deadline_us?0:-2;
-        }
-    }else if(ce.clock.state==A733_CE_CLOCK_RETAINED&&(ce.clock.writes||ce.clock.held))return -5;
-    else if(ce.clock.state==A733_CE_CLOCK_ATTEMPTING)return -5;
-    if(ce.token.id){
-        enum a733_clock_result r=a733_clock_release(&providers.shared.clocks,&ce.token,deadline_us);
-        if(r!=A733_CLOCK_OK)return -6;
-        memset(&ce.token,0,sizeof(ce.token));
-    }
-    if(ce.buffer.generation){
-        struct umem *ledger=os_large_umem();
-        if(!ledger)return -7;
-        if(ce.buffer_state){
-            if(umem_handoff(ledger,&ce.buffer,UMEM_DEVICE,UMEM_CPU,NULL,0)!=UMEM_OK)return -7;
-            ce.buffer_state=0;
-        }
-        volatile uint8_t *page=(volatile uint8_t *)(uintptr_t)ce.buffer.base;
-        for(unsigned i=0;i<4096;++i)page[i]=0;
-        clean((const void *)(uintptr_t)ce.buffer.base,4096);
-        if(umem_free(ledger,&ce.buffer)!=UMEM_OK)return -7;
-        memset(&ce.buffer,0,sizeof(ce.buffer));ce.memory=NULL;ce.physical=0;
-    }
-    ce.retired=1;return 1;
+    const uint64_t max_chunks = (UINT64_MAX - CE_BASE_BOUND_US - 1u) / A733_CE_TASK_TIMEOUT_US;
+    return (chunks > max_chunks ? max_chunks : chunks) * A733_CE_TASK_TIMEOUT_US;
 }
 
-/* The CE's own return: the owner wipes the reservoir, then retires the engine. A fault's value is 0x905 with the unmet
- * retirement step (os_ce_retire_step) in bits 31:16, the value the radio's return recorded when it retired the CE. */
-static enum os_quiesce_result ce_quiesce_step(struct os_quiesce *q)
+int ss_ce_hash(unsigned method, const void *key, size_t key_bytes, const void *data, size_t bytes,
+    uint8_t *digest, size_t digest_bytes)
 {
-    if(os_quiesce_result(q)==OS_QUIESCE_PENDING&&service.owner)xTaskNotifyGive(service.owner);
-    return os_quiesce_result(q);
+    if (!a733_ce_digest_block(method) || !digest || digest_bytes != a733_ce_digest_size(method) ||
+        (bytes && !data) || (key_bytes && !key) || key_bytes > SS_CE_HMAC_KEY_MAX ||
+        bytes > (UINT64_MAX >> 3) - A733_CE_HASH_CHUNK - SS_CE_HMAC_KEY_MAX ||
+        !os_owner_start(&ce_owner))
+        return -1;
+    struct hash_args x = {method, key, key_bytes, data, bytes, digest};
+    const uint64_t chunks = (bytes + 128u + A733_CE_HASH_CHUNK - 1u) / A733_CE_HASH_CHUNK + (key_bytes ? 4u : 0u);
+    return os_owner_call_for(&ce_owner, CALL_HASH, &x, chunks_bound_us(chunks));
 }
-static struct os_quiesce ce_quiesce={.owner=OS_QUIESCE_CE,.order=OS_QUIESCE_DEVICES,.step=ce_quiesce_step,
-    .device=OS_QUIESCE_DEVICE(OS_SERVICE_CE)};
-/* As entropy_prepare's RWP retry: the register lock or the GIC's RWP is busy, and neither has an interrupt. */
-#define RETIRE_RETRY_US 50u
-/* The owner can no longer run: the consumers go without, and every application call, queued now or later, fails at
- * once instead of waiting on an owner that will not serve it. */
-static _Noreturn void ended(void)
+
+int ss_ce_cipher(unsigned mode, unsigned decrypt, const uint8_t *key, size_t key_bytes, uint8_t iv[16],
+    const void *input, void *output, size_t bytes)
 {
-    pool.failed=1;notify_waiters();
-    for(;;){
-        for(struct os_owner_call *c;(c=os_owner_take(&os_ce_app_calls));)os_owner_finish(c,-1);
-        (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-    }
-}
-static void ce_owner(void *unused)
-{
-    (void)unused;
-    if(sunstone_deadline_register()!=1)ended();
-    unsigned wiped=0;
-    for(;;){
-        uint64_t until=OS_NO_DEADLINE_US;
-        if(os_quiesce_requested(&ce_quiesce)){
-            if(os_quiesce_result(&ce_quiesce)!=OS_QUIESCE_PENDING){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);continue;}
-            if(!wiped){entropy_wipe();wiped=1;notify_waiters();}
-            const int r=os_ce_retire_step(os_stop_deadline_us());
-            if(r>0){os_quiesce_complete(&ce_quiesce);continue;}
-            if(r<0){(void)os_quiesce_fault(&ce_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x905u,0x905u|(uint32_t)-r<<16,SUNSTONE_CRUMB_HERE());continue;}
-            const uint64_t t=sunstone_deadline_now_us();
-            if(t<UINT64_MAX-RETIRE_RETRY_US&&t+RETIRE_RETRY_US<until)until=t+RETIRE_RETRY_US;
-        }else if(atomic_load_explicit(&service.wanted,memory_order_acquire)){
-            if(!ce.started)probe_start();
-            const unsigned before=pool.count,failed=(unsigned)os_ce_entropy_failed();
-            entropy_step();
-            if(pool.count!=before||(unsigned)os_ce_entropy_failed()!=failed)notify_waiters();
-            /* The open's result: the reservoir filled, or the engine did not come up (the consumers go without). */
-            if(os_ce_entropy_failed())os_service_absent(OS_SERVICE_CE);
-            else if(!os_service_running(OS_SERVICE_CE)&&os_ce_entropy_ready())os_service_ready(OS_SERVICE_CE);
-            /* Applications' calls run between refills, and fail once the engine has (apps/os/ce-app.c). */
-            if(os_ce_app_calls.head&&(os_ce_entropy_failed()||(ce.finished&&!pool.requested))){
-                (void)os_ce_app_serve_one();continue;}
-            const int ready=entropy_prepare(&until);
-            if(ready<0){(void)a733_ce_events_disarm(&ce.events);pool.failed=1;notify_waiters();}
-            else if(ready)continue;
-        }
-        if(sunstone_deadline_now_us()>=until){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);continue;}
-        const int waited=sunstone_deadline_wait_until(until);
-        if(waited==SUNSTONE_DEADLINE_ERROR)ended();
-        if(ce.started&&!ce.retired&&a733_ce_waiting(&ce.engine)){++ce.wait_wakes;if(waited==SUNSTONE_DEADLINE_EXPIRED)++ce.wait_deadline_wakes;}
-    }
-}
-int os_ce_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
-int os_ce_start(void)
-{
-    if(!os_quiesce_register(&ce_quiesce))return 0;
-    /* Core 0, where INTID 200 is routed: a733_ce_events_begin requires the owner on the route's core. */
-    service.owner=os_guarded_task_create_affinity(ce_owner,"os-ce",2048,NULL,4,&service.tcb,1);
-    return service.owner!=NULL;
+    if (mode > SS_CE_CTR || decrypt > 1u || !key ||
+        (key_bytes != 16u && key_bytes != 24u && key_bytes != 32u) ||
+        (mode != SS_CE_ECB && !iv) || !input || !output || !bytes || (bytes % 16u) ||
+        !os_owner_start(&ce_owner))
+        return -1;
+    struct cipher_args x = {mode, decrypt, key, key_bytes, iv, input, output, bytes};
+    const uint64_t chunks = (bytes + A733_CE_CIPHER_CHUNK - 1u) / A733_CE_CIPHER_CHUNK;
+    return os_owner_call_for(&ce_owner, CALL_CIPHER, &x, chunks_bound_us(chunks));
 }

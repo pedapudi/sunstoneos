@@ -32,7 +32,6 @@ int os_radio_profile_runtime(struct board_radio_profile *out,const struct board_
     out->platform.handoff=boot->generation;
     out->platform.topology.identity=A733_BOARD_TOPOLOGY;
     memcpy(out->platform.fabric,fabric,sizeof(fabric));memcpy(out->platform.fabric_hz,fabric_hz,sizeof(fabric_hz));
-    memcpy(out->ce.fabric,fabric,sizeof(fabric));memcpy(out->ce.fabric_hz,fabric_hz,sizeof(fabric_hz));
     /* The record words only have to be nonzero: they name this radio's entropy and platform records to the network
      * and the supplicant. A file without them takes this boot's generation. */
     if(!out->platform_authority)out->platform_authority=boot->generation;

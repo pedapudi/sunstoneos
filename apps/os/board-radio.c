@@ -1,7 +1,6 @@
 #define SUNSTONE_AIC8800_FAULT_SITE_CAPTURE 1
 #include "radio.h"
 #include "application.h"
-#include "a733_ce_native.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
 #include "sunstone_wifi.h"
@@ -109,7 +108,7 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
         !a733_ranges_disjoint(r,sizeof(*r),input,sizeof(*input)))return 0;
     const struct board_radio_config *c=input;
     unsigned staged=c->report_memory.allocate!=NULL;
-    if(c->scan_only&&(!staged||!c->scan_timeout_us))return 0;
+    if(!c->scan_only||!staged||!c->scan_timeout_us)return 0;
     if(c->associate&&(!c->scan_only||c->enumeration_only||!c->connect_timeout_us||!c->security_timeout_us||
         !c->security.command_timeout))return 0;
     /* The address stage: DHCP with the network's own bounds, one name to resolve, and a client task. */
@@ -131,15 +130,6 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
         !c->recovery_state||!a733_ranges_disjoint(r,sizeof(*r),c->recovery_state,sizeof(*c->recovery_state))||
         !a733_ranges_disjoint(r,sizeof(*r),c->shared,sizeof(*c->shared))||
         !a733_ranges_disjoint(r,sizeof(*r),c->chip_id,sizeof(*c->chip_id))||
-        (!c->scan_only&&(
-        c->station.owner_task!=c->entropy.owner||c->network.bootstrap!=c->station.owner_task||
-        c->entropy.clock!=&c->shared->counter||!c->entropy.source||!c->entropy.source->engine||
-        c->entropy.source->engine->binding.registry!=&c->shared->clocks||
-        c->target.security!=AIC8800_WIFI_WPA2_PSK_CCMP||
-        !c->target.beacon_evidence||c->target.beacon_evidence!=c->security.beacon_record||
-        c->security.entropy_record!=c->entropy.qualification_record||
-        c->network.network.entropy_record!=c->entropy.qualification_record||
-        !c->association_timeout_us||!c->security_timeout_us))||
         c->startup_deadline_us<c->station.bootstrap_deadline)return 0;
     r->self=r;r->config=*c;atomic_init(&r->failed,1);atomic_init(&r->network_started,0);
     atomic_init(&r->client_status,0);atomic_init(&r->verified_received,0);
@@ -148,11 +138,7 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     struct board_radio_config *p=&r->config;
     p->station.runtime.read_platform_id=platform_id;
     p->station.runtime.context=(void *)p->chip_id;
-    /* The association stage brings its own (unqualified) entropy callback in the configuration. */
-    if(!p->associate){p->security.entropy=a733_radio_entropy_bytes;p->security.entropy_context=&r->entropy;}
-    p->network.network.random32=p->address?address_random32:
-        a733_radio_entropy_random32;
-    p->network.network.entropy_context=p->address?(void *)r:(void *)&r->entropy;
+    if(p->address){p->network.network.random32=address_random32;p->network.network.entropy_context=(void *)r;}
     p->network.network.transport=&r->station.transport;
     p->network.network.dispatcher=&r->station.dispatcher;
     if(staged&&!a733_radio_report_init(&r->report,&p->report_memory))return 0;
@@ -161,8 +147,7 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     const struct a733_radio_dma_region dma_regions[]={
         {r->station.transport.rx,sizeof(r->station.transport.rx)},{r->station.transport.tx,sizeof(r->station.transport.tx)},
         {r->station.data.request,sizeof(r->station.data.request)}};
-    if((!p->scan_only&&!a733_radio_entropy_init(&r->entropy,&p->entropy))||
-        !a733_radio_platform_native_init(&r->native,&p->shared->locks,p->station.owner_task)||
+    if(!a733_radio_platform_native_init(&r->native,&p->shared->locks,p->station.owner_task)||
         !a733_radio_platform_native_dma(&r->native,dma_regions,sizeof(dma_regions)/sizeof(dma_regions[0]))||
         !a733_radio_platform_init(&r->platform,&p->platform,&r->native.operations,&r->native,
             &p->shared->clocks,&p->shared->pins,&p->shared->rails,&p->shared->pmic)||
@@ -404,7 +389,6 @@ static enum board_radio_result retain(struct board_radio *r)
     if(!waiting&&!a733_radio_platform_clean(&r->platform)&&
        (!os_radio_quiesce_fault||!os_radio_quiesce_fault(r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu),
            __builtin_return_address(0))))atomic_fetch_or_explicit(r->config.recovery_state,4,memory_order_acq_rel);
-    if(!r->config.scan_only)(void)a733_radio_entropy_retain(&r->entropy);
     if(waiting)return BOARD_RADIO_PENDING;
     if(r->config.report_memory.allocate){
         a733_radio_report_platform(&r->report,&r->platform);
@@ -1639,14 +1623,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
     r->event_ready=0;r->event_before_stage=r->stage;
     if(atomic_load_explicit(&r->failed,memory_order_acquire)||
         (atomic_load_explicit(r->config.recovery_state,memory_order_acquire)&4))return retain(r);
-    enum a733_radio_entropy_result entropy=A733_RADIO_ENTROPY_PENDING;
     A733_PROFILE_BEGIN(entropy_began);
-    if(!r->config.scan_only){
-        entropy=a733_radio_entropy_poll(&r->entropy);
-        if(entropy==A733_RADIO_ENTROPY_RETAINED||entropy==A733_RADIO_ENTROPY_INVALID||
-            atomic_load_explicit(&r->entropy.fault,memory_order_acquire)||
-            atomic_load_explicit(&r->config.entropy.source->engine->fault,memory_order_acquire))return retain(r);
-    }
     if(r->config.associate&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN){
         /* The association stage draws the CE owner's unqualified entropy (apps/os/ce.c), which notifies this task after
          * each refill. A CE failure ends the stage as a clean radio failure with the record. */
@@ -1810,12 +1787,6 @@ static enum board_radio_result poll_once(struct board_radio *r)
         if(a733_radio_connect(&r->station,&r->config.target,deadline)){
             r->operation_deadline=deadline;r->stage=CONNECTING;r->assoc.stage=3;r->assoc.ms_connect=(uint32_t)(now/1000u)&0xffffu;
         }
-    }else if(r->stage==STARTING){
-        if(entropy!=A733_RADIO_ENTROPY_READY)return publish(r,BOARD_RADIO_PENDING);
-        uint64_t deadline=bounded_deadline(r,now,r->config.association_timeout_us);
-        if(a733_radio_connect(&r->station,&r->config.target,deadline)){
-            r->operation_deadline=deadline;r->stage=CONNECTING;
-        }
     }else if(r->stage==CONNECTING){
         if(now>=r->operation_deadline)return retain(r);
         if(r->station.wifi.link==AIC8800_WIFI_SECURITY_PENDING){
@@ -1884,14 +1855,6 @@ static enum board_radio_result poll_once(struct board_radio *r)
 }
 static int evidence(const uint8_t bytes[32])
 {unsigned value=0;for(unsigned i=0;i<32;++i)value|=bytes[i];return value!=0;}
-static int ce_now(void *cookie,uint64_t *now)
-{struct board_radio_ce_provider *p=cookie;return a733_counter_clock_now(&p->shared->counter,now);}
-static int ce_enter(void *cookie,uint64_t deadline)
-{struct board_radio_ce_provider *p=cookie;return a733_platform_lock_enter(&p->shared->locks,A733_PLATFORM_REGISTER_LOCK,deadline);}
-static void ce_leave(void *cookie)
-{struct board_radio_ce_provider *p=cookie;a733_platform_lock_leave(&p->shared->locks,A733_PLATFORM_REGISTER_LOCK);}
-static void ce_retain(void *cookie)
-{struct board_radio_ce_provider *p=cookie;(void)a733_platform_lock_retain(&p->shared->locks,A733_PLATFORM_REGISTER_LOCK);}
 /* The station's power save is the application's choice (include/sunstone_wifi.h): an image that defines ss_wifi states
  * it, and any other image gets the radio profile's mode, which the board profile sets to off. */
 extern const struct ss_wifi ss_wifi __attribute__((weak));
@@ -1907,29 +1870,6 @@ static struct aic8800_wifi_config wifi_config(const struct board_radio_profile *
     c.he=1;
 #endif
     return c;
-}
-static int ce_authorize(void *cookie,const struct a733_ce_config *c,const struct a733_clock_token *t,
-    const struct a733_ce_memory *memory)
-{
-    struct board_radio_ce_provider *p=cookie;
-    const struct board_radio_profile *f=p->profile;
-    if(!p->used||!f->ce_authority||!f->secure_ce_authority||!evidence(f->ce_evidence)||
-        !p->source||p->source->engine!=&p->source->owned_engine||
-        memory!=p->source->engine->controller.memory||t->id!=p->token.id||
-        t->owner!=p->token.owner||t->shared!=p->token.shared||t->exclusive!=p->token.exclusive||
-        c->owner!=f->ce.owner||c->profile!=A733_CE_TRNG_ONLY||
-        c->health_profile!=f->ce.health_profile||c->configure_health)return 0;
-    for(unsigned i=0;i<4;++i)if(c->health[i]!=f->ce.health[i])return 0;
-    for(unsigned i=0;i<3;++i)if(c->fabric[i]!=f->ce.fabric[i]||c->fabric_hz[i]!=f->ce.fabric_hz[i])return 0;
-    return 1;
-}
-static int entropy_qualified(void *cookie,const struct a733_ce_engine *engine,uint64_t record)
-{
-    struct board_radio_ce_provider *p=cookie;const struct board_radio_profile *f=p->profile;
-    return p->used&&p->source&&engine==p->source->engine&&engine==&p->source->owned_engine&&
-        record==f->entropy_record&&record&&f->characterization_record&&f->startup_test_record&&
-        f->health_enable_epoch&&evidence(f->entropy_evidence)&&engine->binding.token.id==p->token.id&&
-        engine->controller.config.health_profile==f->ce.health_profile&&!f->ce.configure_health;
 }
 /* The address stage's one lookup (BOARD_RADIO_STAGE_ADDRESS): an A query for this name through the leased DNS server. */
 static const char address_name[]="example.com";
@@ -1956,32 +1896,18 @@ __attribute__((weak)) int board_radio_firmware_placed(uint64_t address,uint64_t 
 static int startup_profile_valid(const struct board_radio_profile *f,const uint8_t expected[32],
     const struct board_radio_chip_id *id)
 {
-    unsigned scan=board_radio_profile_scan_only(f);
     if(!f||!expected||!id||
-        f->magic!=BOARD_RADIO_PROFILE_MAGIC||(f->version!=BOARD_RADIO_PROFILE_VERSION&&f->version!=BOARD_RADIO_PROFILE_LISTENER_VERSION&&f->version!=BOARD_RADIO_PROFILE_SCAN_VERSION)||f->bytes!=sizeof(*f)||!board_radio_profile_network_valid(f)||
-        !f->platform_authority||
-        !evidence(f->platform_evidence)||
-        !id->secure_read_record)return 0;
-    /* A scan-only profile is not bound to one board: the firmware's binding check reads the chip
-     * identity from the secure reader, and the profile's own copy is unused. */
-    if(!scan&&memcmp(f->chip_id,id->words,sizeof(f->chip_id)))return 0;
-    if(scan){
-        if(board_radio_stage_associates(board_radio_profile_stage_limit(f))&&
-            (!f->refill_timeout_us||!f->security_timeout_us||!f->command_timeout_us))return 0;
-        /* The address stage: the network's transmit and queue bounds and the resolve's bound (the lease bounds are
-         * checked with the network fields). The resolve and the fence end before the startup deadline. */
-        if(board_radio_stage_addresses(board_radio_profile_stage_limit(f))&&
-            (!f->tx_timeout_us||!f->queue_timeout_ticks||f->queue_timeout_ticks>(uint32_t)(portMAX_DELAY/2)||
-             !f->client_timeout_ticks||f->client_timeout_ticks>(uint32_t)(portMAX_DELAY/2)))return 0;
-        if(f->tcp_mode||!f->association_timeout_us||f->startup_deadline_us<f->bootstrap_deadline_us)return 0;
-    }else if(!f->ce_authority||!f->secure_ce_authority||
-        !evidence(f->ce_evidence)||!evidence(f->entropy_evidence)||
-        !f->entropy_record||!f->characterization_record||!f->startup_test_record||!f->health_enable_epoch||
-        f->ce.configure_health||f->ce.profile!=A733_CE_TRNG_ONLY||
-        !f->peer_port||!f->request_bytes||f->request_bytes>sizeof(f->request)||
-        !f->response_bytes||f->response_bytes>sizeof(f->response)||!f->client_timeout_ticks||
-        f->client_timeout_ticks>(uint32_t)(portMAX_DELAY/2)||
-        f->client_deadline_us<=f->startup_deadline_us)return 0;
+        f->magic!=BOARD_RADIO_PROFILE_MAGIC||!board_radio_profile_scan_only(f)||f->bytes!=sizeof(*f)||
+        !board_radio_profile_network_valid(f)||!f->platform_authority||
+        !evidence(f->platform_evidence)||!id->secure_read_record)return 0;
+    if(board_radio_stage_associates(board_radio_profile_stage_limit(f))&&
+        (!f->refill_timeout_us||!f->security_timeout_us||!f->command_timeout_us))return 0;
+    /* The address stage: the network's transmit and queue bounds and the resolve's bound (the lease bounds are
+     * checked with the network fields). The resolve and the fence end before the startup deadline. */
+    if(board_radio_stage_addresses(board_radio_profile_stage_limit(f))&&
+        (!f->tx_timeout_us||!f->queue_timeout_ticks||f->queue_timeout_ticks>(uint32_t)(portMAX_DELAY/2)||
+         !f->client_timeout_ticks||f->client_timeout_ticks>(uint32_t)(portMAX_DELAY/2)))return 0;
+    if(f->tcp_mode||!f->association_timeout_us||f->startup_deadline_us<f->bootstrap_deadline_us)return 0;
     uint8_t actual[32];storage_digest_bytes(f,sizeof(*f),actual);
     if(memcmp(actual,expected,sizeof(actual)))return 0;
     for(unsigned i=0;i<4;++i){
@@ -2001,90 +1927,51 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         owner==client||!recovery_state||!constructing(owner)||
         !startup_profile_valid(f,expected,id)||!a733_ranges_disjoint(r,sizeof(*r),providers,provider_bytes)||
         !a733_ranges_disjoint(r,sizeof(*r),f,sizeof(*f)))return 0;
-    if(board_radio_profile_scan_only(f)){
-        const unsigned stage=board_radio_stage(f);
-        /* Scan-only: no crypto engine or entropy source is built, and the first-run guard is asked for
-         * until the supply route is confirmed on the board. */
-        p->used=1;p->shared=shared;p->profile=f;
-        struct board_radio_config sc={.shared=shared,.platform=f->platform,.chip_id=id,.recovery_state=recovery_state,
-            .network={.bootstrap=owner,.clients={client}},
-            .startup_deadline_us=f->startup_deadline_us,
-            .scan_only=1,.first_run_guard=1,.scan_timeout_us=f->association_timeout_us,
-            .associate=board_radio_stage_associates(stage),
-            .connect_timeout_us=f->refill_timeout_us,.security_timeout_us=f->security_timeout_us,
-            .address=board_radio_stage_addresses(stage),
-            .address_timeout_us=(uint64_t)f->client_timeout_ticks*(1000000u/configTICK_RATE_HZ)+ADDRESS_FENCE_BOUND_US,
-            .resolve_name=address_name,.resolve_bytes=sizeof(address_name)-1u,
-            .data=stage==BOARD_RADIO_STAGE_DATA,
-            .data_request=data_request,.data_request_bytes=sizeof(data_request)-1u,.data_body_bytes=DATA_BODY_BYTES,
-            .lan=stage==BOARD_RADIO_STAGE_DATA,
-            .serve=stage==BOARD_RADIO_STAGE_SERVE,
-            .resolve_timeout=(TickType_t)f->client_timeout_ticks,
-            .enumeration_only=stage!=BOARD_RADIO_STAGE_SCAN&&
-                !board_radio_stage_associates(stage),
-            .security={.entropy=os_ce_entropy_bytes,.entropy_record=f->platform_authority,.beacon_record=f->platform_authority,
-                .ticks_per_second=1000000,.command_timeout=f->command_timeout_us,.key_mgmt=AIC8800_SUPPLICANT_PSK},
-            .four_bit=stage==BOARD_RADIO_STAGE_FIRMWARE, /* the firmware upload needs 4 bits at 25 MHz */
-            .report_memory={report_allocate,
-                report_release,NULL}};
-        sc.station=(struct a733_radio_config){.owner_task=owner,.owner=f->station_owner,
-            .bootstrap_deadline=f->bootstrap_deadline_us,.transport=f->transport,.bootstrap=f->bootstrap,
-            .firmware={.identity=f->radio_identity,.profile=1,.table_bursts=1,
-                .bluetooth_baud=bluetooth_boot_baud()},
-            .runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
-            .enumeration_only=sc.enumeration_only,
-            .identity_only=stage>=BOARD_RADIO_STAGE_IDENTITY&&
-                !board_radio_stage_associates(stage),
-            .firmware_only=stage==BOARD_RADIO_STAGE_FIRMWARE};
-#ifdef SUNSTONE_RADIO_TEST_TABLE_BURSTS
-        sc.station.firmware.table_verify=1;
-#endif
-        if(sc.data){sc.resolve_name=data_name;sc.resolve_bytes=sizeof(data_name)-1u;}
-        for(unsigned i=0;i<4;++i)sc.station.firmware.blobs[i]=(struct aic8800_firmware_blob){
-            (const uint8_t *)(uintptr_t)f->firmware_address[i],(size_t)f->firmware_bytes[i]};
-        if(sc.address){
-            sc.network.network=(struct aic8800_network_config){.entropy_record=f->platform_authority,
-                .tx_timeout=f->tx_timeout_us,.dhcp=f->network_dhcp,.address_timeout=(TickType_t)f->address_timeout_ticks};
-            if(os_time_server&&!os_time_server(sc.network.network.time_server,&sc.network.network.time_port))
-                sc.network.network.time_port=0;
-        }
-        if(!board_radio_init(r,&sc))return 0;
-        r->startup_profile=f;return 1;
-    }
-    p->used=1;p->shared=shared;p->profile=f;p->source=&r->ce_source;
-    p->pool_mutex=xSemaphoreCreateMutexStatic(&p->mutex_storage);
-    if(!p->pool_mutex)return 0;
-    a733_clock_mask_t stable=A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M;
-    if(a733_clock_acquire(&shared->clocks,f->ce.owner,stable,A733_CLOCK_CE,f->bootstrap_deadline_us,&p->token)!=A733_CLOCK_OK)return 0;
-    struct a733_ce_ops ops={.now_us=ce_now,.authorize=ce_authorize,.enter=ce_enter,.leave=ce_leave,.retain=ce_retain,
-        .read=a733_ce_native_read,.write=a733_ce_native_write,.sync=a733_ce_native_sync};
-    if(xSemaphoreTake(p->pool_mutex,0)!=pdTRUE)return 0;
-    int bound=a733_ce_entropy_native_init(&r->ce_source,&f->ce,&ops,p,&shared->clocks,&p->token);
-    BaseType_t released=xSemaphoreGive(p->pool_mutex);
-    if(!bound||released!=pdTRUE)return 0;
-    struct board_radio_config c={.shared=shared,.platform=f->platform,.chip_id=id,.recovery_state=recovery_state,
-        .entropy={.source=&r->ce_source,.owner=owner,.pool_mutex=p->pool_mutex,.clock=&shared->counter,
-            .qualification_record=f->entropy_record,.request_timeout_us=f->refill_timeout_us,
-            .provider_state=providers,.provider_bytes=provider_bytes,.qualified=entropy_qualified,
-            .qualification_context=p,.qualification_bytes=sizeof(*p)},
-        .target=f->target,.startup_deadline_us=f->startup_deadline_us,
-        .association_timeout_us=f->association_timeout_us,.security_timeout_us=f->security_timeout_us};
-    c.station=(struct a733_radio_config){.owner_task=owner,.owner=f->station_owner,
+    const unsigned stage=board_radio_stage(f);
+    p->used=1;p->shared=shared;p->profile=f;
+    struct board_radio_config sc={.shared=shared,.platform=f->platform,.chip_id=id,.recovery_state=recovery_state,
+        .network={.bootstrap=owner,.clients={client}},
+        .startup_deadline_us=f->startup_deadline_us,
+        .scan_only=1,.first_run_guard=1,.scan_timeout_us=f->association_timeout_us,
+        .associate=board_radio_stage_associates(stage),
+        .connect_timeout_us=f->refill_timeout_us,.security_timeout_us=f->security_timeout_us,
+        .address=board_radio_stage_addresses(stage),
+        .address_timeout_us=(uint64_t)f->client_timeout_ticks*(1000000u/configTICK_RATE_HZ)+ADDRESS_FENCE_BOUND_US,
+        .resolve_name=address_name,.resolve_bytes=sizeof(address_name)-1u,
+        .data=stage==BOARD_RADIO_STAGE_DATA,
+        .data_request=data_request,.data_request_bytes=sizeof(data_request)-1u,.data_body_bytes=DATA_BODY_BYTES,
+        .lan=stage==BOARD_RADIO_STAGE_DATA,
+        .serve=stage==BOARD_RADIO_STAGE_SERVE,
+        .resolve_timeout=(TickType_t)f->client_timeout_ticks,
+        .enumeration_only=stage!=BOARD_RADIO_STAGE_SCAN&&
+            !board_radio_stage_associates(stage),
+        .security={.entropy=os_ce_entropy_bytes,.entropy_record=f->platform_authority,.beacon_record=f->platform_authority,
+            .ticks_per_second=1000000,.command_timeout=f->command_timeout_us,.key_mgmt=AIC8800_SUPPLICANT_PSK},
+        .four_bit=stage==BOARD_RADIO_STAGE_FIRMWARE, /* the firmware upload needs 4 bits at 25 MHz */
+        .report_memory={report_allocate,
+            report_release,NULL}};
+    sc.station=(struct a733_radio_config){.owner_task=owner,.owner=f->station_owner,
         .bootstrap_deadline=f->bootstrap_deadline_us,.transport=f->transport,.bootstrap=f->bootstrap,
-        .firmware={.identity=f->radio_identity,.profile=1,.bluetooth_baud=bluetooth_boot_baud()},
-        .runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f)};
-    for(unsigned i=0;i<4;++i)c.station.firmware.blobs[i]=(struct aic8800_firmware_blob){
+        .firmware={.identity=f->radio_identity,.profile=1,.table_bursts=1,
+            .bluetooth_baud=bluetooth_boot_baud()},
+        .runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
+        .enumeration_only=sc.enumeration_only,
+        .identity_only=stage>=BOARD_RADIO_STAGE_IDENTITY&&
+            !board_radio_stage_associates(stage),
+        .firmware_only=stage==BOARD_RADIO_STAGE_FIRMWARE};
+#ifdef SUNSTONE_RADIO_TEST_TABLE_BURSTS
+    sc.station.firmware.table_verify=1;
+#endif
+    if(sc.data){sc.resolve_name=data_name;sc.resolve_bytes=sizeof(data_name)-1u;}
+    for(unsigned i=0;i<4;++i)sc.station.firmware.blobs[i]=(struct aic8800_firmware_blob){
         (const uint8_t *)(uintptr_t)f->firmware_address[i],(size_t)f->firmware_bytes[i]};
-    c.security=(struct aic8800_supplicant_config){.entropy_record=f->entropy_record,
-        .beacon_record=f->target.beacon_evidence,.ticks_per_second=1000000,.command_timeout=f->command_timeout_us,
-        .ap_rsn_bytes=f->ap_rsn_bytes};
-    memcpy(c.security.pmk,f->pmk,sizeof(f->pmk));memcpy(c.security.ap_rsn,f->ap_rsn,sizeof(f->ap_rsn));
-    c.network=(struct sunstone_net_config){.bootstrap=owner,.clients={client},.network={
-        .entropy_record=f->entropy_record,.tx_timeout=f->tx_timeout_us,
-        .dhcp=f->network_dhcp,.address_timeout=(TickType_t)f->address_timeout_ticks}};
-    memcpy(c.network.network.address,f->address,4);memcpy(c.network.network.netmask,f->netmask,4);
-    memcpy(c.network.network.gateway,f->gateway,4);
-    if(!board_radio_init(r,&c))return 0;
+    if(sc.address){
+        sc.network.network=(struct aic8800_network_config){.entropy_record=f->platform_authority,
+            .tx_timeout=f->tx_timeout_us,.dhcp=f->network_dhcp,.address_timeout=(TickType_t)f->address_timeout_ticks};
+        if(os_time_server&&!os_time_server(sc.network.network.time_server,&sc.network.network.time_port))
+            sc.network.network.time_port=0;
+    }
+    if(!board_radio_init(r,&sc))return 0;
     r->startup_profile=f;return 1;
 }
 int board_radio_client_result(const struct board_radio *r,unsigned *verified)

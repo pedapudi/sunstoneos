@@ -150,14 +150,12 @@ set(os_sources
   drivers/usb/a733_usb2_platform.c drivers/usb/a733_usb2_native.c drivers/usb/a733_xhci.c drivers/usb/a733_usb3_phy.c
   runtime/device_memory_pool.c
   apps/os/board-radio.c apps/os/radio-bench.c apps/os/tcp.c drivers/net/a733_radio.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
-  drivers/net/a733_radio_platform_native.c drivers/net/a733_radio_entropy.c
+  drivers/net/a733_radio_platform_native.c
   drivers/net/aic8800_sdio_transport.c drivers/net/aic8800_sdio_codec.c
   drivers/net/aic8800_runtime.c drivers/net/aic8800_data.c drivers/net/aic8800_dispatch.c
   drivers/net/aic8800_firmware.c drivers/net/aic8800_wifi.c
   drivers/storage/sdio_card.c drivers/storage/sunxi_sdio.c
-  drivers/crypto/a733_ce.c drivers/crypto/a733_ce_native.c drivers/crypto/a733_ce_entropy.c
-  drivers/crypto/a733_ce_engine.c drivers/crypto/a733_ce_hash.c drivers/crypto/a733_ce_cipher.c
-  drivers/crypto/a733_ce_clock.c drivers/crypto/a733_ce_probe.c
+  drivers/crypto/a733_ce.c
   # The USB2 owner's interrupt binding (CPU0 completes the host's interrupt) and its SPI helper.
   apps/os/host_irq.c drivers/gpu/gicv3_spi.c)
 if(SUNSTONE_A733_PERF_SESSION)
@@ -202,7 +200,7 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/irq.c
   apps/os/usb-service.c apps/os/large.c apps/os/memory.c apps/os/pools.c apps/os/shared-heap.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/umem/umem.c apps/os/application.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
   runtime/deadline.c runtime/deadline-a733.c
   runtime/newlib.c runtime/newlib_smp.c runtime/newlib_syscalls_smp.c runtime/new_delete.cc runtime/cxx_terminate.cc
-  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/ce.c drivers/crypto/a733_ce_events.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
+  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/ce.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
   drivers/gpu/gicv3_spi.c platform/a733/fault.S platform/a733/fault.c
   # The shell (docs/designs/ssh.md 7, 8): its sessions, parser, built-ins and pipes, the OS's command table
   # (apps/os/ssh-info.c) and the USB0 console that runs it with no network (apps/os/console.c). The SSH service
@@ -220,7 +218,6 @@ list(APPEND os_added apps/os/usb-memory.c)
 list(APPEND os_added apps/os/device-owner.c apps/os/adc.c)
 list(APPEND os_added apps/os/spi.c drivers/spi/a733_spi.c)
 list(APPEND os_added apps/os/camera.c drivers/camera/ov5640.c)
-list(APPEND os_added apps/os/ce-app.c)
 list(APPEND os_added apps/os/deinterlace.c)
 list(APPEND os_added apps/os/de-sys.c)
 list(APPEND os_added apps/os/pcie.c apps/os/nvme.c drivers/pci/a733_pcie_phy_table.c)
