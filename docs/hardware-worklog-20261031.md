@@ -2628,7 +2628,7 @@ to the stated scope:
   run on hardware and does not resolve the observed numerical mismatch.
   Earlier two-core checks pass with modeled device registers and real FreeRTOS locks; the central
   target links. Uncertain register operations retain mutex ownership before
-  release. [Trusted convolution registration](npu-convolution.md) authenticates
+  release. Trusted convolution registration authenticates
   the complete compiled model, private allocations and commands before startup
   and publication. Copied inputs, matching output completion and explicit result
   reaping pass focused emulator checks. The output bytes are modeled, so these

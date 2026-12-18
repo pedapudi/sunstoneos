@@ -114,8 +114,7 @@ enum os_npu_stop_issuer { OS_NPU_STOP_UNKNOWN, OS_NPU_STOP_QUEUES, OS_NPU_STOP_S
 /* Existing OS thermal owner only. Freshness is the minimum of all five
  * channel timestamps+1s. STOP is terminal; its first deadline is immutable. ISSUER names a STOP's source. */
 void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now,enum os_npu_stop_issuer issuer);
-/* SUBMIT output fill: the word of NPU_CONVOLUTION_OUTPUT_POISON
- * (include/npu_convolution.h), little-endian and repeated from each output
+/* SUBMIT output fill: this word, little-endian and repeated from each output
  * tensor's first byte. The client writes it before SUBMIT; the runtime cleans
  * and invalidates the output lines before the job, so a byte that the job does
  * not write still holds its pattern byte afterwards. */

@@ -253,10 +253,6 @@ checked once per granule.
   `dma_service_copy_period` ([drivers/dma/dma_service.c](../drivers/dma/dma_service.c))
   checks the destination against every job's descriptors and mappings on each
   call.
-- NPU: `npu_convolution_send` copies the input into the input buffer,
-  `npu_convolution_output` copies the output out, and the large-graph build
-  clears the whole intermediate pool on every job
-  ([drivers/npu/npu_convolution.c](../drivers/npu/npu_convolution.c)).
 
 **Cost.** Counted: a 3,968-byte GPU compute result needs 31 request-reply round
 trips, each moving a reply of about 520 bytes through two queue copies, so
@@ -455,7 +451,7 @@ Baselines are counted for the compute path of the accelerator image.
 
 ### NPU
 
-Baselines are counted for `npu_convolution` in the large-graph build.
+The baselines were counted on the standalone convolution backend (deleted) in its large-graph build; the budgets are the targets for the OS runtime.
 
 | Metric | Baseline | Budget |
 | --- | --- | --- |

@@ -36,7 +36,7 @@ Local stop leaves PLL_NPU enabled, locked at the profile and with its output gat
 
 ## Register window
 
-The startup structure holds one atomic word, `window_open`. The bootstrap task stores 1 with release order when it reaches READY, and 0 at the start of local stop and on any failure. The NPU backends that bind a startup, [`npu_convolution.c`](../../drivers/npu/npu_convolution.c) and [`a733_npu_runtime.c`](../../drivers/npu/a733_npu_runtime.c) (and the deleted `npu_session.c`), load it with acquire order before every register read and write and refuse the access while it is 0. A refusal makes no bus access; the controller then faults with an I/O failure and retains its resources. READY requires the routing, so an open window implies the SRAM belongs to the NPU. The window costs one acquire load and one compare per register access.
+The startup structure holds one atomic word, `window_open`. The bootstrap task stores 1 with release order when it reaches READY, and 0 at the start of local stop and on any failure. The NPU backend that binds a startup, [`a733_npu_runtime.c`](../../drivers/npu/a733_npu_runtime.c), loads it with acquire order before every register read and write and refuse the access while it is 0. A refusal makes no bus access; the controller then faults with an I/O failure and retains its resources. READY requires the routing, so an open window implies the SRAM belongs to the NPU. The window costs one acquire load and one compare per register access.
 
 The raw adapter ([`npu_native.c`](../../platform/a733/npu_native.c)) has no startup and keeps no window. Only host models call it directly.
 
