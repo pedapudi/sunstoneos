@@ -4,6 +4,7 @@
  * rings here, in the caller. */
 #include "sunstone_tcp.h"
 #include "sunstone_udp.h"
+#include "sunstone_mdns.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_net.h"
@@ -11,6 +12,10 @@
 #include "sunstone_deadline.h"
 #include "os.h"
 #include "application.h"
+#include "sunstone_board_name.h"
+#include "storage.h"
+#include "identity.h"
+#include "net.h"
 #include <string.h>
 
 struct ss_tcp {
@@ -264,3 +269,75 @@ long ss_udp_receive(struct ss_udp *u, void *data, size_t bytes, uint32_t *addres
 }
 
 void ss_udp_close(struct ss_udp *u) { ss_tcp_close(&u->t); }
+
+/* An advertised service: the call that publishes it, then the one that withdraws it, with the memory they carry. */
+struct ss_mdns {
+    struct sunstone_net_call call;
+    char name[SS_MDNS_NAME_MAX + 1], type[NET_MDNS_TYPE_MAX + sizeof "._tcp"];
+    uint8_t txt[NET_MDNS_TXT_MAX];
+    int posted;
+};
+_Static_assert(SS_MDNS_NAME_MAX == NET_SSH_NAME_MAX && SS_MDNS_TXT_MAX == NET_MDNS_TXT_MAX &&
+               SS_MDNS_TYPE_MAX + 1 == NET_MDNS_TYPE_MAX, "the application's limits are the responder's");
+
+int ss_mdns_name(char name[SS_MDNS_NAME_MAX + 1])
+{
+    uint8_t line[SS_BOARD_NAME_READ_BYTES];
+    const size_t bytes = os_storage_board_name(line);
+    const struct board_radio_chip_id *id = board_radio_chip_id();
+    return os_board_name_choose(name, line, bytes, id ? id->words : NULL);
+}
+
+static int mdns_pending(const struct ss_mdns *m)
+{
+    return m->posted && atomic_load_explicit(&m->call.state, memory_order_acquire) != SUNSTONE_NET_CALL_DONE;
+}
+static int mdns_served(void *context) { return !mdns_pending(context); }
+
+struct ss_mdns *ss_mdns_advertise(const char *type, uint16_t port, const char *const *txt, unsigned txt_count)
+{
+    enum { TYPE_BYTES = NET_MDNS_TYPE_MAX + sizeof "._tcp" };   /* "_name._tcp" and its NUL */
+    const size_t type_bytes = type ? strnlen(type, TYPE_BYTES) : 0;
+    size_t bytes = 0;
+    if (type ? (!port || !type_bytes || type_bytes >= TYPE_BYTES) : (port || txt_count)) return NULL;
+    if (txt_count && !txt) return NULL;
+    for (unsigned i = 0; i < txt_count; ++i) {
+        const size_t n = txt[i] ? strnlen(txt[i], 256) : 256;
+        if (n > 255 || bytes + 1 + n > SS_MDNS_TXT_MAX) return NULL;
+        bytes += 1 + n;
+    }
+    struct ss_mdns *m = pvPortMalloc(sizeof(*m));
+    if (!m) return NULL;
+    *m = (struct ss_mdns){0};
+    if (!ss_mdns_name(m->name)) { vPortFree(m); return NULL; }
+    if (type) memcpy(m->type, type, type_bytes);
+    for (unsigned i = 0, at = 0; i < txt_count; ++i) {
+        const size_t n = strlen(txt[i]);
+        m->txt[at++] = (uint8_t)n;
+        memcpy(m->txt + at, txt[i], n);
+        at += (unsigned)n;
+    }
+    m->call = (struct sunstone_net_call){.op = SUNSTONE_NET_CALL_MDNS_PUBLISH, .task = xTaskGetCurrentTaskHandle(),
+        .name = m->name, .type = type ? m->type : NULL, .port = port, .txt = m->txt, .txt_bytes = bytes, .handle = -1};
+    if (sunstone_net_call_post(&m->call)) { m->posted = 1; return m; }
+    vPortFree(m);
+    return NULL;
+}
+
+int ss_mdns_status(const struct ss_mdns *m)
+{
+    if (mdns_pending(m)) return 0;
+    return m->call.op == SUNSTONE_NET_CALL_MDNS_PUBLISH && m->call.result == 1 ? 1 : -1;
+}
+
+void ss_mdns_withdraw(struct ss_mdns *m)
+{
+    while (mdns_pending(m)) (void)os_application_wait_ready(pass_end(0), mdns_served, m);
+    if (m->call.op == SUNSTONE_NET_CALL_MDNS_PUBLISH && m->call.result == 1) {
+        m->call.op = SUNSTONE_NET_CALL_MDNS_UNPUBLISH;
+        m->call.result = 0;
+        if (sunstone_net_call_post(&m->call))      /* refused: the network has ended, and the records with it */
+            while (mdns_pending(m)) (void)os_application_wait_ready(pass_end(0), mdns_served, m);
+    }
+    vPortFree(m);
+}

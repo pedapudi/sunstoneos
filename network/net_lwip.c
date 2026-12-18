@@ -70,16 +70,26 @@ static uint8_t *g_dhcp_dns;
 static size_t g_dhcp_dns_bytes, g_dhcp_dns_capacity;
 static struct udp_pcb *g_time_pcb;
 static struct sntp g_sntp;
-static struct mdns_ssh {
+/* The responder's state: the board's name, and the services published under it. A service is the SSH listener, one an
+ * application advertises (net_mdns_publish), or a hold, which keeps the name alone. */
+static struct mdns_host {
     char base[NET_SSH_NAME_MAX + 1], name[NET_SSH_NAME_MAX + 1];
     char fingerprint[SS_MDNS_FINGERPRINT_TEXT + 1];
     uint64_t run;
     uint32_t addr;
-    uint16_t port;
     unsigned suffix;
-    s8_t slot;
     bool claimed;
+    struct mdns_service {
+        bool used, ssh, hold;
+        s8_t slot;                   /* in lwIP's table, or -1 while the responder is off the interface */
+        uint8_t proto, txt_bytes;
+        uint16_t port;
+        char type[NET_MDNS_TYPE_MAX + 1];
+        uint8_t txt[NET_MDNS_TXT_MAX];   /* the TXT strings, each after its length byte */
+    } service[MDNS_MAX_SERVICES];
 } *g_mdns;
+_Static_assert(NET_MDNS_TYPE_MAX == SS_MDNS_TYPE_MAX && NET_MDNS_TXT_MAX == SS_MDNS_APP_TXT_MAX &&
+               NET_MDNS_TXT_MAX < SS_MDNS_TXT_WIRE, "the packet size accounts for the services' type and text");
 static struct lwip_timeout {
     struct lwip_timeout *next;
     uint64_t due;
@@ -308,24 +318,30 @@ static void discovery_log(const char *message)
         os_log_ssh(NULL, message);
 }
 
-static void discovery_txt(struct mdns_service *service, void *arg)
+static void discovery_txt(struct mdns_service *lwip, void *arg)
 {
-    const struct mdns_ssh *ssh = arg;
+    const struct mdns_service *service = arg;
+    if (!service->ssh) {
+        for (unsigned at = 0; at < service->txt_bytes; at += 1u + service->txt[at])
+            mdns_resp_add_service_txtitem(lwip, (const char *)service->txt + at + 1, service->txt[at]);
+        return;
+    }
+    const struct mdns_host *ssh = g_mdns;
     char name[sizeof "name=" + NET_SSH_NAME_MAX] = "name=";
     const size_t len = strlen(ssh->name);
     memcpy(name + sizeof "name=" - 1, ssh->name, len);
-    mdns_resp_add_service_txtitem(service, name, sizeof "name=" - 1 + len);
+    mdns_resp_add_service_txtitem(lwip, name, sizeof "name=" - 1 + len);
     if (ssh->run) {
         static const char hex[] = "0123456789abcdef";
         char run[sizeof "run=" - 1 + 2 * sizeof ssh->run] = "run=";
         uint64_t value = ssh->run;
         for (size_t i = sizeof run; i > sizeof "run=" - 1; value >>= 4)
             run[--i] = hex[value & 15];
-        mdns_resp_add_service_txtitem(service, run, sizeof run);
+        mdns_resp_add_service_txtitem(lwip, run, sizeof run);
     }
     char fp[sizeof "fp=SHA256:" - 1 + sizeof ssh->fingerprint - 1] = "fp=SHA256:";
     memcpy(fp + sizeof "fp=SHA256:" - 1, ssh->fingerprint, sizeof ssh->fingerprint - 1);
-    mdns_resp_add_service_txtitem(service, fp, sizeof fp);
+    mdns_resp_add_service_txtitem(lwip, fp, sizeof fp);
 }
 
 static void discovery_withdraw(struct netif *netif)
@@ -335,10 +351,13 @@ static void discovery_withdraw(struct netif *netif)
     g_mdns->claimed = false;
 }
 
+/* Every service's instance name is the host's. */
 static void discovery_probe(struct netif *netif)
 {
     mdns_resp_rename_netif(netif, g_mdns->name);
-    mdns_resp_rename_service(netif, (u8_t)g_mdns->slot, g_mdns->name);
+    for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
+        if (g_mdns->service[i].used && g_mdns->service[i].slot >= 0)
+            mdns_resp_rename_service(netif, (u8_t)g_mdns->service[i].slot, g_mdns->name);
 }
 
 static void discovery_result(struct netif *netif, u8_t result, s8_t slot)
@@ -391,6 +410,17 @@ bool net_ssh_hostname(struct net *n, const char *requested, char name[NET_SSH_NA
     return true;
 }
 
+static void mdns_close(void);
+/* Register a service with lwIP on the live interface. lwIP then probes and announces again. */
+static bool service_register(struct mdns_service *service)
+{
+    if (service->hold)
+        return true;
+    service->slot = mdns_resp_add_service(&g_netif, g_mdns->name, service->type, (enum mdns_sd_proto)service->proto,
+                                          service->port, discovery_txt, service);
+    return service->slot >= 0;
+}
+
 static void discovery_sync(void)
 {
     if (!g_mdns)
@@ -402,65 +432,59 @@ static void discovery_sync(void)
     g_mdns->claimed = false;
     if (mdns_resp_netif_active(&g_netif))
         mdns_resp_remove_netif(&g_netif);
+    for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
+        g_mdns->service[i].slot = -1;
     if (!addr)
         return;
     if (mdns_resp_add_netif(&g_netif, g_mdns->name) == ERR_OK) {
-        g_mdns->slot = mdns_resp_add_service(&g_netif, g_mdns->name, "_ssh", DNSSD_PROTO_TCP, g_mdns->port,
-            discovery_txt, g_mdns);
-        if (g_mdns->slot >= 0)
+        bool all = true;
+        for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
+            if (g_mdns->service[i].used)
+                all = service_register(&g_mdns->service[i]) && all;
+        if (all)
             return;
     }
     discovery_log("mDNS could not start on the interface");
-    net_ssh_discovery_stop(g_net);
+    mdns_close();
 }
 
-bool net_ssh_discovery(struct net *n, const char *name, uint16_t port, uint64_t run, const uint8_t fingerprint[32])
+/* The responder starts with its first service or hold, with the board's name then given. */
+static bool mdns_open(struct net *n, const char *name)
 {
-    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    _Static_assert(NET_SSH_NAME_MAX == MDNS_LABEL_MAXLEN, "SSH hostname is one mDNS label");
-    _Static_assert(MDNS_MAX_SERVICES == 1, "mDNS frame sizing accounts for one SSH service");
-    if (n != g_net || g_mdns || !name || !port || !fingerprint || !*name || strlen(name) > NET_SSH_NAME_MAX)
+    _Static_assert(NET_SSH_NAME_MAX == MDNS_LABEL_MAXLEN, "the host name is one mDNS label");
+    if (n != g_net)
         return false;
-    struct mdns_ssh *ssh = net_lwip_calloc(1, sizeof *ssh);
-    if (!ssh)
+    if (g_mdns)
+        return true;
+    if (!name || !*name || strlen(name) > NET_SSH_NAME_MAX)
+        return false;
+    struct mdns_host *host = net_lwip_calloc(1, sizeof *host);
+    if (!host)
         return false;
     if (sunstone_mdns_init() != ERR_OK) {
-        net_lwip_free(ssh);
+        net_lwip_free(host);
         return false;
     }
     if (igmp_start(&g_netif) != ERR_OK) {
         sunstone_mdns_fini();
-        net_lwip_free(ssh);
+        net_lwip_free(host);
         return false;
     }
     g_netif.flags |= NETIF_FLAG_IGMP;
-    strcpy(ssh->base, name);
-    strcpy(ssh->name, name);
-    ssh->port = port;
-    ssh->run = run;
-    ssh->suffix = 1;
-    uint32_t bits = 0;
-    unsigned held = 0;
-    char *output = ssh->fingerprint;
-    for (unsigned i = 0; i < 32; ++i) {
-        bits = (bits << 8) | fingerprint[i];
-        held += 8;
-        while (held >= 6) {
-            held -= 6;
-            *output++ = alphabet[(bits >> held) & 63];
-        }
-    }
-    if (held)
-        *output++ = alphabet[(bits << (6 - held)) & 63];
-    *output = '\0';
-    g_mdns = ssh;
+    strcpy(host->base, name);
+    strcpy(host->name, name);
+    host->suffix = 1;
+    for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
+        host->service[i].slot = -1;
+    g_mdns = host;
     mdns_resp_register_name_result_cb(discovery_result);
     return true;
 }
 
-void net_ssh_discovery_stop(struct net *n)
+/* The goodbye goes out while the interface is still up. */
+static void mdns_close(void)
 {
-    if (n != g_net || !g_mdns)
+    if (!g_mdns)
         return;
     if (g_mdns->claimed && netif_is_link_up(&g_netif) && g_net->addr)
         sunstone_mdns_goodbye(&g_netif);
@@ -474,6 +498,165 @@ void net_ssh_discovery_stop(struct net *n)
     g_timeout_failed = false;
 }
 
+static struct mdns_service *service_take(void)
+{
+    for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
+        if (!g_mdns->service[i].used)
+            return &g_mdns->service[i];
+    return NULL;
+}
+
+/* A service takes its place, and joins the interface when one is up. The slot's index is its handle. */
+static int service_add(struct mdns_service *service)
+{
+    service->used = true;
+    service->slot = -1;
+    if (mdns_resp_netif_active(&g_netif) && !service_register(service)) {
+        *service = (struct mdns_service){.slot = -1};
+        return -1;
+    }
+    return (int)(service - g_mdns->service);
+}
+
+bool net_ssh_discovery(struct net *n, const char *name, uint16_t port, uint64_t run, const uint8_t fingerprint[32])
+{
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (n != g_net || !port || !fingerprint || !name || !*name)
+        return false;
+    const bool fresh = !g_mdns;
+    if (!mdns_open(n, name))
+        return false;
+    for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
+        if (g_mdns->service[i].used && g_mdns->service[i].ssh)
+            return false;
+    struct mdns_service *service = service_take();
+    if (!service) {
+        if (fresh)
+            mdns_close();
+        return false;
+    }
+    g_mdns->run = run;
+    uint32_t bits = 0;
+    unsigned held = 0;
+    char *output = g_mdns->fingerprint;
+    for (unsigned i = 0; i < 32; ++i) {
+        bits = (bits << 8) | fingerprint[i];
+        held += 8;
+        while (held >= 6) {
+            held -= 6;
+            *output++ = alphabet[(bits >> held) & 63];
+        }
+    }
+    if (held)
+        *output++ = alphabet[(bits << (6 - held)) & 63];
+    *output = '\0';
+    *service = (struct mdns_service){.ssh = true, .proto = DNSSD_PROTO_TCP, .port = port, .type = "_ssh"};
+    if (service_add(service) < 0) {
+        if (fresh)
+            mdns_close();
+        return false;
+    }
+    return true;
+}
+
+/* The text is the TXT strings, each after its length byte, and nothing more. */
+static bool txt_valid(const uint8_t *txt, size_t bytes)
+{
+    if (bytes > NET_MDNS_TXT_MAX || (bytes && !txt))
+        return false;
+    size_t at = 0;
+    while (at < bytes)
+        at += 1u + txt[at];
+    return at == bytes;
+}
+
+/* A service type, "_name._tcp" or "_name._udp": the name is a DNS-SD service name, lower case letters, digits and
+ * hyphens, at most 15 of them after the underscore (RFC 6763 section 7.2). */
+static bool type_parse(const char *type, char name[NET_MDNS_TYPE_MAX + 1], uint8_t *proto)
+{
+    const char *dot = type ? strchr(type, '.') : NULL;
+    if (!dot || type[0] != '_' || dot - type < 2 || dot - type > (long)NET_MDNS_TYPE_MAX)
+        return false;
+    for (const char *c = type + 1; c < dot; ++c)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-'))
+            return false;
+    if (!strcmp(dot, "._tcp"))
+        *proto = DNSSD_PROTO_TCP;
+    else if (!strcmp(dot, "._udp"))
+        *proto = DNSSD_PROTO_UDP;
+    else
+        return false;
+    memcpy(name, type, (size_t)(dot - type));
+    name[dot - type] = '\0';
+    return true;
+}
+
+int net_mdns_publish(struct net *n, const char *name, const char *type, uint16_t port, const uint8_t *txt, size_t txt_bytes)
+{
+    char label[NET_MDNS_TYPE_MAX + 1];
+    uint8_t proto = 0;
+    if (n != g_net || (type && (!port || !type_parse(type, label, &proto) || !txt_valid(txt, txt_bytes))) ||
+        (!type && (port || txt_bytes)))
+        return -1;
+    const bool fresh = !g_mdns;
+    if (!mdns_open(n, name))
+        return -1;
+    struct mdns_service *service = service_take();
+    int handle = -1;
+    if (service) {
+        *service = (struct mdns_service){.hold = !type, .proto = proto, .port = port, .txt_bytes = (uint8_t)txt_bytes};
+        if (type)
+            strcpy(service->type, label);
+        if (txt_bytes)
+            memcpy(service->txt, txt, txt_bytes);
+        handle = service_add(service);
+    }
+    if (handle < 0 && fresh)
+        mdns_close();
+    return handle;
+}
+
+void net_mdns_unpublish(struct net *n, int handle)
+{
+    if (n != g_net || !g_mdns || handle < 0 || handle >= MDNS_MAX_SERVICES || !g_mdns->service[handle].used)
+        return;
+    struct mdns_service *service = &g_mdns->service[handle];
+    unsigned left = 0;
+    for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
+        left += g_mdns->service[i].used && &g_mdns->service[i] != service;
+    if (!left) {
+        mdns_close();
+        return;
+    }
+    /* The records of the service go with a goodbye of every record, and the others are announced again. */
+    if (mdns_resp_netif_active(&g_netif) && service->slot >= 0) {
+        discovery_withdraw(&g_netif);
+        (void)mdns_resp_del_service(&g_netif, (u8_t)service->slot);
+        *service = (struct mdns_service){.slot = -1};
+        mdns_resp_restart(&g_netif);
+    } else {
+        *service = (struct mdns_service){.slot = -1};
+    }
+}
+
+void net_mdns_close(struct net *n)
+{
+    if (n == g_net)
+        mdns_close();
+}
+
+/* The SSH listener's records go; the others stay. */
+void net_ssh_discovery_stop(struct net *n)
+{
+    if (n != g_net || !g_mdns)
+        return;
+    for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
+        if (g_mdns->service[i].used && g_mdns->service[i].ssh) {
+            net_mdns_unpublish(n, (int)i);       /* the last service ends the responder: no more to look at */
+            return;
+        }
+}
+
 uint64_t net_lwip_timers(struct net *n, uint64_t now)
 {
     catch_up(now);
@@ -481,7 +664,7 @@ uint64_t net_lwip_timers(struct net *n, uint64_t now)
     uint64_t next = run_timeouts(now);
     if (g_timeout_failed) {
         discovery_log("mDNS timer allocation failed");
-        net_ssh_discovery_stop(n);
+        mdns_close();
         next = UINT64_MAX;
     }
     if (sntp_due(&g_sntp) <= now)
@@ -708,7 +891,7 @@ void net_lwip_init(struct net *n)
 void net_lwip_fini(struct net *n)
 {
     g_closing = true;
-    net_ssh_discovery_stop(n);
+    mdns_close();
     sunstone_dns_clear();
     sunstone_dhcp_dns_discard();
     sunstone_reass_clear();

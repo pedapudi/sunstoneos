@@ -128,6 +128,15 @@ for a host or a service: a question from an ordinary port is answered to that po
 application names, so it can receive datagrams sent to a known port; a port that is
 taken makes the socket's first send or receive return -1.
 
+[sunstone_mdns.h](../include/sunstone_mdns.h) advertises an application's service by
+multicast DNS and DNS-SD under the board's network name, whether or not SSH
+serves. `ss_mdns_advertise("_demo._tcp", port, txt, count)` returns at once and the
+service is announced once the board has joined a network; `ss_mdns_status` says
+whether the responder took it, and `ss_mdns_withdraw` says goodbye to it. A
+browser for `_demo._tcp` then finds the instance named like the board, with the
+port and text strings given. `ss_mdns_name` gives the name, which the board's
+`/sunstone/name` file sets.
+
 ## Inputs and outputs are files on the volume
 
 The storage service mounts one FAT32 volume before the application's main task

@@ -428,6 +428,22 @@ void net_ssh_discovery_stop(struct net *n)
     if (discovery_active) goodbye_pending=true;
     discovery_active=false;
 }
+/* Every published record goes at the fence; an application's service is published and withdrawn through the calls. */
+void net_mdns_close(struct net *n)
+{
+    assert(n==&fake_net);
+    if (discovery_active) goodbye_pending=true;
+    discovery_active=false;
+}
+static unsigned mdns_published;
+static int mdns_handle=-1;
+int net_mdns_publish(struct net *n,const char *name,const char *type,uint16_t port,const uint8_t *txt,size_t txt_bytes)
+{
+    assert(n==&fake_net&&!strcmp(name,"bench")&&!strcmp(type,"_demo._tcp")&&port==8080&&txt_bytes==5&&!memcmp(txt,"\004a=bc",5));
+    ++mdns_published;
+    return mdns_handle=2;
+}
+void net_mdns_unpublish(struct net *n,int handle){assert(n==&fake_net&&handle==mdns_handle);mdns_handle=-1;}
 bool net_control_pending(const struct net *n){assert(n==&fake_net);return goodbye_pending;}
 uint32_t net_address(const struct net *n){assert(n==&fake_net);return net_has_address?0x0a000002u:0u;}
 void net_resolve(struct net *n,const char *name,void (*done)(void *,uint32_t),void *ctx,uint64_t now)
@@ -1292,6 +1308,17 @@ int main(void)
                 atomic_store(&call_head,&rename);
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&rename.result==1&&
                     atomic_load(&rename.state)==SUNSTONE_NET_CALL_DONE&&!strcmp(name,"renamed"));
+                /* An application's service is published and withdrawn through the radio owner, under the same name. */
+                static const uint8_t txt[]={4,'a','=','b','c'};
+                struct sunstone_net_call publish={.op=SUNSTONE_NET_CALL_MDNS_PUBLISH,.task=task,.name="bench",
+                    .type="_demo._tcp",.port=8080,.txt=txt,.txt_bytes=sizeof txt};
+                atomic_store(&call_head,&publish);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&publish.result==1&&publish.handle==2&&mdns_published==1&&
+                    atomic_load(&publish.state)==SUNSTONE_NET_CALL_DONE);
+                struct sunstone_net_call withdraw={.op=SUNSTONE_NET_CALL_MDNS_UNPUBLISH,.task=task,.handle=2};
+                atomic_store(&call_head,&withdraw);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&withdraw.result==1&&mdns_handle==-1&&
+                    atomic_load(&withdraw.state)==SUNSTONE_NET_CALL_DONE);
                 const uint64_t end=discovery.serve_until-FAILURE_SHUTDOWN_BOUND_US-ADDRESS_FENCE_BOUND_US;
                 time_us=end-1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks);
