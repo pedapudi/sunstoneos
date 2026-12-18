@@ -7,11 +7,13 @@ only far enough to reach its profile guard. Clang 21 and ld.lld must be on PATH,
 or pass toolchain cache options such as -DSUNSTONE_LLD=... after "--".
 """
 import argparse
+import ast
 import importlib.util
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('harness', ROOT / 'checks/harness.py')
@@ -24,6 +26,10 @@ def run(command):
     if result.returncode:
         raise RuntimeError(result.stdout + result.stderr)
     return result.stdout + result.stderr
+
+
+def constant(node):
+    return node.value if isinstance(node, ast.Constant) else None
 
 
 def main():
@@ -63,6 +69,42 @@ def main():
     harness.refused(lambda: apply('fuzz', out / 'fuzz.c', patch), 'Could not apply', RuntimeError)
     results['fuzz'] = 'refused'
     assert not (out / 'fuzz.out').exists() and not (out / 'fuzz.out.tmp').exists()
+
+    # Every other patch the tools, the SDK and the checks run is held to the same rule. The default-fuzz call above is the one control.
+    inexact = []
+    for directory in ('tools', 'sdk', 'checks', 'drivers'):
+        for path in sorted((ROOT / directory).rglob('*.py')):
+            if path == Path(__file__).resolve():
+                continue
+            for node in ast.walk(ast.parse(path.read_text(), str(path))):
+                if isinstance(node, ast.List) and node.elts and constant(node.elts[0]) == 'patch' \
+                        and '--fuzz=0' not in [constant(e) for e in node.elts]:
+                    inexact.append(f'{path.relative_to(ROOT)}:{node.lineno}')
+    assert not inexact, 'patch without --fuzz=0: ' + ', '.join(inexact)
+    results['patch-calls'] = 'exact'
+
+    # The newlib builder stages its patched copy: a patch that fails leaves no tree that the next run takes for a patched one.
+    # The fixture is a tiny source, a patch that cannot apply, and empty files where the builder digests the toolchain.
+    fixture = out / 'newlib-fixture'
+    home, source = fixture / 'home', fixture / 'source'
+    toolchain = home / '.cache/sunstoneos/host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf'
+    for name in ('gcc', 'as', 'ar', 'ranlib'):
+        (toolchain / 'bin' / ('aarch64-none-elf-' + name)).parent.mkdir(parents=True, exist_ok=True)
+        (toolchain / 'bin' / ('aarch64-none-elf-' + name)).write_text(name)
+    (toolchain / 'libexec/gcc/aarch64-none-elf/14.3.1').mkdir(parents=True)
+    (toolchain / 'libexec/gcc/aarch64-none-elf/14.3.1/cc1').write_text('cc1')
+    for name, text in (('tools/fetch-sources.py', f'print({str(source)!r})\n'),
+                       ('tools/build-newlib-smp.py', (ROOT / 'tools/build-newlib-smp.py').read_text()),
+                       ('patches/newlib-reclaim.patch', '--- a/file.c\n+++ b/file.c\n@@ -1 +1 @@\n-different\n+changed\n')):
+        (fixture / name).parent.mkdir(parents=True, exist_ok=True)
+        (fixture / name).write_text(text)
+    source.mkdir()
+    (source / 'file.c').write_text('nothing like the patch\n')
+    built = subprocess.run([sys.executable, '-B', str(fixture / 'tools/build-newlib-smp.py')], capture_output=True, text=True,
+                           env={**harness.environment(), 'HOME': str(home)})
+    assert built.returncode and 'patch' in built.stdout + built.stderr, built.stdout + built.stderr
+    assert not list((home / '.cache/sunstoneos/build/newlib-smp').glob('*/source')), 'a failed patch left a source tree behind'
+    results['newlib-staging'] = 'a failed patch leaves nothing'
 
     # Board mode: a supervised-only profile never switches the mode on itself.
     def configure(name, *options):

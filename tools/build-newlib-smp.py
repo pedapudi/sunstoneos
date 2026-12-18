@@ -45,9 +45,14 @@ env = dict(os.environ, PATH=str(args.toolchain.resolve() / "bin") + os.pathsep +
            CFLAGS_FOR_TARGET=flags)
 patched = build / "source"
 if not patched.exists():
-    shutil.copytree(source, patched)
-    subprocess.run(["patch", "--batch", "--forward", "-p1", "-i", str(patch)], cwd=patched,
+    # Staged beside the result and renamed into place, so that an interrupted copy or a patch that fails leaves no tree that the
+    # next run would take for a patched one. The patch applies exactly (--fuzz=0), as cmake/patch.cmake does.
+    staging = build / "source.staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    shutil.copytree(source, staging)
+    subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", str(patch)], cwd=staging,
                    stdout=subprocess.DEVNULL, check=True)
+    staging.rename(patched)
 commands = [[str(patched / "configure"), *options, "--prefix=" + str(prefix)],
             ["make", "-j", str(args.jobs), "all-target-newlib"],
             ["make", "install-target-newlib"]]

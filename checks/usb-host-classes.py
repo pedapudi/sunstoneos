@@ -59,7 +59,7 @@ def main():
     run('stack', [sys.executable, root/'drivers/usb/host/superspeed.py', '--source', tiny, '--output', out/'tinyusb-ss'])
     cadence = a.sources/'pcie/kernel/bsp/drivers/phy/sunxi-cadence-combophy.c'
     run('ss-source', [sys.executable, root/'drivers/usb/host/cadence-source.py', '--source', cadence, '--output', out/'ss-cadence.inc'])
-    run('hub-patch', ['patch', '--silent', '--output', out/'hub-native.c', tiny/'host/hub.c', root/'drivers/usb/host/hub.patch'])
+    run('hub-patch', ['patch', '--silent', '--fuzz=0', '--output', out/'hub-native.c', tiny/'host/hub.c', root/'drivers/usb/host/hub.patch'])
     includes = [root/'drivers/usb/host', out/'tinyusb-ss', root/'include', root/'checks', tiny/'host', out]
     flags = [compiler, '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
              '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer',
