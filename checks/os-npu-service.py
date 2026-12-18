@@ -21,7 +21,7 @@ from harness import environment
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CACHE = Path.home() / '.cache/sunstoneos'
-CHECK_INPUTS = ('tools/npu-fixtures.json', 'checks/os-npu-unopened-traps.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'apps/os/npu-queue.c', 'tools/npu-test-models.py', 'drivers/npu/a733_npu_runtime.c',
+CHECK_INPUTS = ('tools/npu-fixtures.json', 'checks/os-npu-unopened-traps.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/npu-graph-index.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'apps/os/npu-queue.c', 'tools/npu-test-models.py', 'drivers/npu/a733_npu_runtime.c',
                 'drivers/npu/npu_service.c', 'drivers/npu/nbg_assembly.c', 'runtime/npu_app_queue.c', 'drivers/npu/npu_runtime_sequence.c',
                 'checks/os-npu-service.c', 'checks/os-npu-service.py', 'checks/nbg_wide.py', 'include/npu_runtime.h')
 sys.path.insert(0, str(ROOT / 'checks'))
@@ -80,7 +80,7 @@ subprocess.run([sys.executable, str(ROOT / 'tools/npu-test-models.py'), '--artif
                check=True, env=env)
 includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/os/config', ROOT / 'platform/a733-smp-cached',
             ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
-UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_declaration.c', 'drivers/npu/a733_npu_runtime.c', 'drivers/npu/a733_npu_runtime_interim.c',
+UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'apps/os/npu-graph-index.c', 'drivers/npu/npu_declaration.c', 'drivers/npu/a733_npu_runtime.c', 'drivers/npu/a733_npu_runtime_interim.c',
          'drivers/npu/npu_pool.c', 'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_controller.c', 'drivers/npu/a733_npu_memory.c',
          'drivers/npu/a733_npu_mmu.c', 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_checksum.c',
          'drivers/npu/nbg_relocation.c', 'drivers/storage/storage_digest.c',
@@ -122,7 +122,7 @@ for name, env in (('restart', {}), ('submit longer than two seconds', {'CYCLES':
     print('%s: %s' % (name, lines[-1]))
 # Case 32 links the real os_npu_start. Every service call it makes after its first test is left unresolved, so that
 # reaching one (a binding, a pool, a platform call) stops the program: an NPU the application has not opened makes none of them.
-exe32 = host_rtos.build(out / 'exe32', [*UNITS, 'checks/os-npu-unopened-traps.c', generated / 'npu-models.c'], 'os-npu-service-unopened', defines=[*DEFINES, 'UNOPENED_CASE=1'], includes=includes,
+exe32 = host_rtos.build(out / 'exe32', [*(u for u in UNITS if u != 'apps/os/npu-graph-index.c'), 'checks/os-npu-unopened-traps.c', generated / 'npu-models.c'], 'os-npu-service-unopened', defines=[*DEFINES, 'UNOPENED_CASE=1'], includes=includes,
                         flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'],
                         link=['-Wl,--gc-sections'])
 done = subprocess.run([str(exe32), '32', str(out)], capture_output=True, text=True, env=environment(), timeout=600)

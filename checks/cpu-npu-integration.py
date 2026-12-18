@@ -289,7 +289,8 @@ if not a.late_isr_only:
  # effect; the local C loop and all stop ordering execute without replacing
  # the bootstrap function. Each resume returns SUNSTONE_DEADLINE_NOTIFIED (0). The bootstrap's construction of the
  # NPU on the application's first open (construct in apps/os/npu.c) is the model's boundary: the device state the
- # model installs stands for its result.
+ # model installs stands for its result. construct runs, with the real runtime and service,
+ # in every case of checks/os-npu-service.c; this model has no ledger, reservation or startup sequencer to run it on.
  construct=[a for (unit,name),v in layout.functions.items() if name=='construct' and unit.endswith('apps/os/npu.c') for a in v]
  assert len(construct)==1,('the bootstrap constructs the NPU on its first open (construct in apps/os/npu.c), and the image '
   'inlines it into bootstrap: this model cannot stand in for the construction and enter the open loop')

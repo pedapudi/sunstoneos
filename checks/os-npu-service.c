@@ -80,17 +80,14 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_
 #ifndef OS_NPU_SOURCE
 #define OS_NPU_SOURCE "../apps/os/npu.c"
 #endif
-/* The open's construction (apps/os/npu.c construct: the reservation from the memory service, the runtime's layout, the
- * SDK, startup and interrupt bindings) is what each case below does itself, with the bounds it tests, before the
- * scheduler starts. So the bootstrap's call of construct() is this check's answer that the runtime is constructed: the
- * declaration and the definition become construct_unused(void), which nothing calls, and the call os_npu_check_constructed().
- * The rest of the bootstrap, the client and the service are the production code. */
-static int os_npu_check_constructed(void);
-#define construct(...) CONSTRUCT_ ## __VA_ARGS__
-#define CONSTRUCT_ os_npu_check_constructed()
-#define CONSTRUCT_void construct_unused(void)
+/* The open's construction (apps/os/npu.c construct) runs as production code on the bootstrap task: the declaration, the
+ * reservation from the memory service, the runtime's layout, the SDK, startup and interrupt bindings. What it takes from the
+ * rest of the image is modeled below: the ledger, the reservation, the startup sequencer and the interrupt route. The rest of
+ * the bootstrap, the client and the service are the production code too. */
+static int opened;                     /* the case's open constructs the NPU on the bootstrap task */
+static unsigned mode;                  /* the case (argv[1]) */
+static uint64_t modeled_end(void);
 #include OS_NPU_SOURCE
-#undef construct
 #include "../apps/os/npu-declaration.c"
 #include "../apps/os/quiesce.c"
 
@@ -430,14 +427,93 @@ static unsigned npu_opened, npu_ready, npu_absent;
 void os_service_owner(enum os_service s, TaskHandle_t t) { assert(s == OS_SERVICE_NPU); npu_owner = t; }
 int os_service_started(enum os_service s) { assert(s == OS_SERVICE_NPU); return (int)npu_opened; }
 void os_service_await(enum os_service s) { assert(s == OS_SERVICE_NPU && npu_opened); }
-void os_service_ready(enum os_service s) { assert(s == OS_SERVICE_NPU); ++npu_ready; }
+static void inspect_construction(void);
+void os_service_ready(enum os_service s)
+{
+    assert(s == OS_SERVICE_NPU);
+    if (!npu_ready++ && opened) {
+        inspect_construction();
+    }
+}
 void os_service_absent(enum os_service s) { assert(s == OS_SERVICE_NPU); ++npu_absent; }
-static int os_npu_check_constructed(void) { return npu.started && npu.attempted; }
+/* The image's memory for the open (apps/os/large.c, owner-memory.h), modeled with identity addresses below 2 GiB, where the
+ * runtime registers physical addresses (below 2^40). The ledger is the production one (kernel/umem/umem.c): the open's
+ * EL1 metadata comes from it, as it does in the image. The NPU's reservation is one anonymous mapping aligned to the
+ * allocation group. */
+#define LEDGER_BYTES (UINT64_C(128) << 20)
+static int fixture_convert(void *c, uint64_t chunk, unsigned policy) { (void)c; (void)chunk; (void)policy; return 0; }
+static int fixture_maintain(void *c, enum umem_op op, uint64_t base, uint64_t bytes) { (void)c; (void)op; (void)base; (void)bytes; return 0; }
+static uint64_t ledger_base;
+/* The application's declared command-stream size, which the open reads as a weak constant (apps/os/npu.c construct). The check
+ * sets it from the case before the open, so it is one object under its own name and the linker's name of the constant. */
+uint32_t fixture_command_bytes __asm__("ss_npu_graph_command_bytes");
+struct umem *os_large_umem(void)
+{
+    static struct umem ledger;
+    static int ready;
+    if (!ready) {
+        void *raw = mmap(NULL, LEDGER_BYTES + UMEM_CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT | MAP_NORESERVE, -1, 0);
+        assert(raw != MAP_FAILED);
+        const uint64_t base = ((uintptr_t)raw + UMEM_CHUNK - 1) & ~(UMEM_CHUNK - 1);
+        ledger_base = base;
+        const struct umem_range range = {base, LEDGER_BYTES};
+        const struct umem_hooks hooks = {.convert_chunk = fixture_convert, .maintain = fixture_maintain};
+        static uint8_t policy[LEDGER_BYTES / UMEM_CHUNK];
+        void *cells = aligned_alloc(64, 4096 * umem_cell_bytes());
+        assert(cells && umem_init(&ledger, &hooks, cells, 4096, policy, base, sizeof policy, &range, 1) == UMEM_OK);
+        ready = 1;
+    }
+    return &ledger;
+}
+void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes)
+{
+    (void)attributes;
+    assert(align && !(align & (align - 1)));
+    void *p = aligned_alloc(align, (bytes + align - 1) & ~(align - 1));
+    if (p) memset(p, 0, bytes);
+    return p;
+}
+static void *fixture_pool; static size_t fixture_pool_bytes;
+int os_memory_device_acquire(uint64_t bytes, unsigned access, uint32_t devices, void **base)
+{
+    assert(devices == UMEM_DEV_NPU && access == (SS_MEMORY_READ | SS_MEMORY_WRITE) && !fixture_pool && bytes && !(bytes & (NPU_RUNTIME_GROUP_BYTES - 1)));
+    uint8_t *raw = mmap(NULL, bytes + NPU_RUNTIME_GROUP_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT | MAP_NORESERVE, -1, 0);
+    if (raw == MAP_FAILED) return SS_MEMORY_NO_SPACE;
+    fixture_pool = (void *)(((uintptr_t)raw + NPU_RUNTIME_GROUP_BYTES - 1) & ~(uintptr_t)(NPU_RUNTIME_GROUP_BYTES - 1));
+    fixture_pool_bytes = bytes;
+    *base = fixture_pool;
+    return SS_MEMORY_OK;
+}
+#ifndef UNOPENED_CASE   /* case 32 traps the open's calls (checks/os-npu-unopened-traps.c) */
+int os_npu_sdk_bind(const struct npu_runtime *r) { (void)r; return 1; }
+int a733_npu_startup_init(struct a733_npu_startup *s, const struct a733_npu_startup_config *c,
+                          const struct a733_npu_startup_providers *p, const struct a733_npu_startup_ops *o, void *cookie)
+{
+    assert(s == &npu_startup && !o && !cookie && npu_constructing());
+    s->initialized = 1; s->providers = *p; s->config = *c;
+    return 1;
+}
+static unsigned npu_irq_bound;
+static void model_pool_set(void *pool, size_t bytes, int mapped);
+int os_npu_irq_bind(struct npu_runtime *rt)
+{
+    assert(rt == &npu.device->runtime && !npu_irq_bound++);
+    runtime_of_model = rt;
+    /* MUTATE_POOL_UNMAPPED: the kernel's table does not map the pool, which the queue's open must refuse. */
+    if (mode == 33) model_pool_set(fixture_pool, fixture_pool_bytes, !getenv("MUTATE_POOL_UNMAPPED"));
+    /* The run's own end replaces the OS's (construct sets it before this binding). */
+    npu.end = modeled_end();
+    return npu_runtime_bind_irq(rt, &irq_ops, rt, 1, 0);
+}
+#endif
 #ifdef UNOPENED_CASE
 /* Case 32 links the real os_npu_start. Everything the NPU's open reaches is a trap: an NPU the application never opens
  * must stop at creating its two tasks. */
 static unsigned start_reached;
 int ss_npu_service_bind_event(void (*f)(void *), void *c) { (void)f; (void)c; ++start_reached; return 1; }
+#else
+/* The SDK mailbox binding of the open: the check's client takes the mailbox's place (os-npu-sdk-*.c test the SDK). */
+int ss_npu_service_bind_event(void (*f)(void *), void *c) { (void)f; (void)c; return 1; }
 #endif
 
 /* The client: the sequence of the OS application mailbox, through the wrapper. */
@@ -948,7 +1024,11 @@ static uint32_t canary_now(void)
 static void verify(void *unused)
 {
     (void)unused;
-    for (unsigned waited = 0; !finished && live_value && waited < (long_run ? 2000000u : fault_case ? 30000u : npu.device->runtime.slots > 40 ? 200000u : 5000u); ++waited) {
+    /* The thermal owner (apps/os/npu.c os_npu_thermal): once the open has constructed the NPU it allows work until the first
+     * deadline, which the bootstrap's start waits for. */
+    while (opened && !npu.started && !atomic_load(&npu.absent) && live_value) vTaskDelay(1);
+    if (opened && npu.started) os_npu_thermal(1, 0, npu.end, 0, OS_NPU_STOP_UNKNOWN);
+    for (unsigned waited = 0; !finished && live_value && waited < (long_run ? 2000000u : fault_case ? 30000u : npu.device && npu.device->runtime.slots > 40 ? 200000u : 5000u); ++waited) {
         if (stop_during_job && !thermal_stop_at && model.running && !model.bootstrap) {
             thermal_stop_at = host_time_us();
             os_npu_thermal(0, 1, 0, thermal_stop_at, OS_NPU_STOP_THERMAL_LEVEL);
@@ -1149,11 +1229,151 @@ static void check_trust(const struct npu_runtime *rt, uintptr_t pool_lo, uintptr
         TRUST(rt->queue_meta, rt->queue_meta_bytes);
     }
 }
+/* The NPU's end for the modeled run (apps/os/npu.c end()), which bounds every wait. The fault scenarios end the service at 8 s,
+ * so a blocked worker's reply wait (to 7 s, NPU_WAITER_MARGIN_US before it) ends inside the modeled run. */
+static uint64_t modeled_end(void)
+{ return long_run ? UINT64_C(1000000000000) : fault_case ? UINT64_C(8000000) : UINT64_C(60000000); }
+/* The boot's two tasks (os_npu_start): the bootstrap, which constructs the NPU on the application's open, and the client. */
+static void create_tasks(void)
+{
+    npu.end = modeled_end();
+    npu.bootstrap = os_guarded_task_create_affinity_words(bootstrap, "os-npu-boot", STACK, NULL, 4,
+                                                          &npu_tasks[0], OS_NPU_AFFINITY);
+    TaskFunction_t worker = mode == 33 ? queue_client : client;
+    npu.client = os_guarded_task_create_affinity_words(worker, "os-npu-app", STACK, NULL, 3,
+                                                      &npu_tasks[1], OS_NPU_AFFINITY);
+    assert(npu.bootstrap && npu.client && guarded_task_stacks == 2);
+}
+/* A graph pack of the catalogue's graphs, as an application gives it to ss_npu_open (apps/os/npu-graph-index.h, version 2):
+ * an entry that shares names the graph it copies. */
+static void *graph_pack(const struct npu_runtime_model *models, unsigned count, size_t *bytes)
+{
+    size_t total = 16 + 16 * (size_t)count;
+    for (unsigned i = 0; i < count; ++i) if (!models[i].shares) total += (models[i].bytes + 63) & ~(size_t)63;
+    uint8_t *pack = calloc(1, total);
+    assert(pack);
+    const uint32_t magic = OS_NPU_INDEX_MAGIC, version = 2;
+    const uint64_t n = count;
+    memcpy(pack, &magic, 4); memcpy(pack + 4, &version, 4); memcpy(pack + 8, &n, 8);
+    size_t at = 16 + 16 * (size_t)count;
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t offset = models[i].shares ? models[i].shares - 1u : at, length = models[i].shares ? 0 : models[i].bytes;
+        memcpy(pack + 16 + 16 * (size_t)i, &offset, 8); memcpy(pack + 24 + 16 * (size_t)i, &length, 8);
+        if (!models[i].shares) { memcpy(pack + at, models[i].data, models[i].bytes); at += (models[i].bytes + 63) & ~(size_t)63; }
+    }
+    *bytes = total;
+    return pack;
+}
+/* The slot layout of a prepared runtime (case 30): every slot's regions are registered, distinct and ascending, and each lies
+ * in its own pages of the NPU's address space. Prints the totals that os-npu-graphs.py compares. */
+static void check_slot_regions(struct npu_runtime *rt, unsigned slots, size_t need, size_t meta_bytes)
+{
+    const unsigned n = rt->slots;
+    /* Thirty-one slots: every slot's regions are registered, distinct, ascending and inside the NPU's 32-bit address
+     * space; the per-graph tables lie at the start of the reservation; the page tables hold 1 + 4 * 31 buffers. */
+    assert(rt->slots == slots && rt->native.memory.count == 1 + 4 * n);
+    uint64_t last = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        const struct npu_runtime_slot *sl = &rt->slot[i];
+        assert(sl->command.device > last && sl->constant.device > sl->command.device && sl->read.device > sl->constant.device);
+        assert(sl->write.device > sl->read.device && (uint64_t)sl->write.device + sl->write.bytes <= UINT64_C(1) << 32);
+        last = sl->command.device;
+        assert(walk_tables((uint32_t)sl->constant.device, 0) == 1 && walk_tables((uint32_t)sl->write.device, 1) == 1);
+    }
+    check_low_range_unmapped(rt);
+    /* Isolation of each slot: the page after each of its four regions is not mapped, and the regions of different slots do not
+     * overlap in the device's address space (the mapped ranges above are distinct and ascending). */
+    unsigned widest = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        const struct npu_runtime_slot *sl = &rt->slot[i];
+        const struct npu_runtime_region *r[4] = {&sl->command, &sl->constant, &sl->read, &sl->write};
+        for (unsigned k = 0; k < 4; ++k) assert(walk_tables((uint32_t)(r[k]->device + r[k]->bytes), 0) == 0);
+        assert(sl->layout.capacity >= NBG_LAYOUT_ENTRIES(1, 1) && sl->tensor_capacity >= sl->layout.inputs + sl->layout.outputs);
+        if (sl->layout.capacity > widest) widest = sl->layout.capacity;
+    }
+    if (getenv("EXPECT_WIDE")) assert(widest >= NBG_LAYOUT_ENTRIES(12, 10));
+    assert(rt->service.client_count == n && rt->service.table_commands == n + 1);
+    assert(npu_runtime_reservation(os_npu_models, os_npu_model_count, 0, UINT64_MAX >> 1, &(size_t){0}) == NPU_DECLARATION_SLOTS);
+    /* The command allocation is the largest resident graph's stream rounded to a page, not the 512 KiB hardware bound. */
+    for (unsigned i = 0; i < n; ++i)
+        assert(rt->slot[i].command.bytes < NPU_RUNTIME_COMMAND_BYTES && !(rt->slot[i].command.bytes & 4095));
+    size_t regions = 0;
+    for (unsigned i = 0; i < n; ++i)
+        regions += rt->slot[i].command.bytes + rt->slot[i].constant.bytes + rt->slot[i].read.bytes +
+                   rt->slot[i].write.bytes;
+    printf("%u slots: %zu bytes reserved, %zu bytes in the slots' regions, %zu bytes of EL1 metadata, %u buffers registered\n",
+           n, need, regions, meta_bytes, (unsigned)rt->native.memory.count);
+}
+
+/* What the open built, before any job. In the cases that give the open a graph pack, a registration is refused by name; in
+ * those that declare graph bounds, the command allocation follows the declared stream and a graph beyond the bound is refused. */
+static uint32_t declared_command_bytes, declared_graph_bytes;
+static int sealed_pack;
+static void inspect_construction(void)
+{
+    struct npu_runtime *rt = &npu.device->runtime;
+    assert(npu.pool == fixture_pool && npu.started && npu.attempted);
+    /* MUTATE_META_IN_POOL: the pool EL0 can write is taken to include the ledger the metadata comes from, as if the allocator
+     * were wrong; check_trust must refuse. */
+    if (getenv("MUTATE_META_IN_POOL")) check_trust(rt, (uintptr_t)ledger_base, (uintptr_t)ledger_base + LEDGER_BYTES);
+    else check_trust(rt, (uintptr_t)fixture_pool, (uintptr_t)fixture_pool + fixture_pool_bytes);
+    check_low_range_unmapped(rt);
+    check_constant_region_read_only();
+    if (declared_command_bytes) {
+        assert(rt->slot[0].command.bytes == ((declared_command_bytes + NBG_COMMAND_TAIL_BYTES + 4095u) & ~(size_t)4095u));
+        void *too_large = calloc(1, declared_graph_bytes + 1);
+        unsigned unused;
+        assert(too_large && !npu_runtime_register(rt, too_large, declared_graph_bytes + 1, &unused));
+        assert(rt->register_refusal == NPU_REGISTER_TOO_LARGE);
+        free(too_large);
+    }
+    if (sealed_pack) {
+        /* A pool sized exactly from its graphs has no room for another: a later registration is refused by name, and nothing
+         * is taken from a slot or kept in reserve for it. */
+        static unsigned char later[64];
+        unsigned entry = 99;
+        assert(npu_runtime_register(rt, later, sizeof later, &entry) == 0 && entry == 99);
+        assert(rt->register_refusal == NPU_REGISTER_SEALED);
+    }
+    if (mode == 30) {
+        /* The layout of every slot, and the refusal of an image whose declaration needs more metadata than it linked. */
+        size_t meta = 0;
+        for (const struct meta_chunk *c = meta_state.newest; c; c = c->previous) meta += c->used;
+        check_slot_regions(rt, rt->slots, fixture_pool_bytes, meta);
+        static struct npu_runtime shortfall;
+        static struct npu_meta_window short_window;
+        static uint8_t short_memory[64];
+        npu_meta_window_init(&short_window, short_memory, sizeof short_memory);
+        struct npu_runtime_bounds bounds = {.per_graph = 1};
+        const size_t scratch_bytes = npu_runtime_scratch_bytes(os_npu_models, os_npu_model_count);
+        assert(scratch_bytes);
+        bounds.scratch = aligned_alloc(64, (scratch_bytes + 63) & ~(size_t)63); bounds.scratch_bytes = scratch_bytes;
+        const size_t need = npu_runtime_requirements_with(os_npu_models, os_npu_model_count, rt->slots, &bounds);
+        free(bounds.scratch); bounds.scratch = NULL; bounds.scratch_bytes = 0;
+        assert(need);
+        void *spare = mmap(NULL, need + NPU_RUNTIME_GROUP_BYTES, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT | MAP_NORESERVE, -1, 0);
+        assert(spare != MAP_FAILED);
+        static _Alignas(4096) uint8_t register_page[4096];
+        struct npu_runtime_config config = {.models = os_npu_models, .count = os_npu_model_count, .slots = rt->slots,
+            .bounds = bounds, .cpu = (((uintptr_t)spare + NPU_RUNTIME_GROUP_BYTES - 1) & ~(uintptr_t)(NPU_RUNTIME_GROUP_BYTES - 1)),
+            .bytes = need, .register_cpu = (uintptr_t)register_page, .register_physical = 0x03600000, .fatal = fatal,
+            .meta = &short_window.meta};
+        config.physical = config.cpu;
+        npu_constructor = xTaskGetCurrentTaskHandle();   /* the owner names itself while it constructs (include/npu_construct.h) */
+        const int prepared = npu_runtime_prepare(&shortfall, &config);
+        npu_constructor = NULL;
+        if (prepared || shortfall.refusal != NPU_DECLARATION_MEMORY) fprintf(stderr, "shortfall: prepared %d refusal %s\n", prepared, npu_declaration_name(shortfall.refusal));
+        assert(!prepared && shortfall.refusal == NPU_DECLARATION_MEMORY);
+        fflush(stdout);
+        _exit(0);
+    }
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2 || argc == 3);
     host_timer_handler(sunstone_deadline_irq);
-    const unsigned mode = (unsigned)strtoul(argv[1], NULL, 10);
+    mode = (unsigned)strtoul(argv[1], NULL, 10);
 #ifdef UNOPENED_CASE
     if (mode == 32) {
         /* Case 32: an NPU the application has not opened. The start entry creates the bootstrap and client tasks and
@@ -1171,8 +1391,12 @@ int main(int argc, char **argv)
     /* The cases below prepare the runtime themselves, so they hold the device state that the open takes from the ledger
      * (device_take in apps/os/npu.c). */
     static struct os_npu_device device;
-    npu.device = &device;
-    device.runtime.service.signals = &npu.signals;   /* as device_take does */
+    opened = mode == 20 || mode == 21 || mode == 22 || mode == 25 || mode == 26 || mode == 33 || mode == 34 ||
+        (mode == 30 && !getenv("UNIFORM"));
+    if (!opened) {
+        npu.device = &device;
+        device.runtime.service.signals = &npu.signals;   /* as device_take does */
+    }
     if (mode == 27) {
         /* Case 27: declarations and reservations (docs/designs/npu-resources.md). The image links one graph and no
          * queue, so it needs one slot, one graph and no links. */
@@ -1223,7 +1447,7 @@ int main(int argc, char **argv)
         restart_cycles = (unsigned)strtoul(getenv("CYCLES") ? getenv("CYCLES") : "20", NULL, 0);
         stop_during_job = getenv("STOP_DURING_JOB") != NULL;
     }
-    assert(mode == 20 || mode == 21 || mode == 26 || mode == 27 || mode == 28 || mode == 30 || mode == 33 || mode == 34 || ((mode == 22 || mode == 25) && argc == 3));
+    assert(mode == 20 || mode == 21 || mode == 26 || mode == 27 || mode == 30 || mode == 33 || mode == 34 || ((mode == 22 || mode == 25) && argc == 3));
     if (argc == 3) input_directory = argv[2];
     if (mode == 21) bootstrap_us = 30000;
     if (mode == 26) { long_run = (unsigned)strtoul(getenv("LONG_JOBS") ? getenv("LONG_JOBS") : "120000", NULL, 0); job_us = 3; }
@@ -1237,7 +1461,7 @@ int main(int argc, char **argv)
         assert((uintptr_t)sunstone_npu_canary + (1u << 20) < UINT64_C(0x100000000)); /* build this check without PIE */
 #endif
     }
-    runtime_of_model = &npu.device->runtime;
+    if (!opened) runtime_of_model = &npu.device->runtime;   /* the open's interrupt binding sets it otherwise */
     model.regs[0x20 / 4] = 0x9000; model.regs[0x24 / 4] = 0x9202;
     model.regs[0x30 / 4] = 0x1000003b; model.regs[0x28 / 4] = 0x20240101; model.regs[1] = IDLE;
     model.masked = 1;
@@ -1246,9 +1470,8 @@ int main(int argc, char **argv)
     if (getenv("NPU_BOUNDS"))
         sscanf(getenv("NPU_BOUNDS"), "%u,%zu,%zu,%zu", &bounds.capacity, &bounds.graph_bytes, &bounds.tensor_bytes,
                &bounds.command_bytes);
-    /* Case 28: the 31 slots of the command mask. Case 30: one slot for each catalogue model, each sized by its own graph
-     * (the queue image's layout); environment UNIFORM sizes every slot for the largest graph, to compare the totals. */
-    /* NPU_SLOTS sets the slot count of case 30, as an application's declaration does. */
+    /* Case 30: one slot for each catalogue model, each sized by its own graph (the queue image's layout); environment UNIFORM
+     * sizes every slot for the largest graph, to compare the totals. */
     queue_stop = getenv("QUEUE_STOP") != NULL;
     if (mode == 33 && getenv("REGISTER_LATER")) {
         register_later = (unsigned)atoi(getenv("REGISTER_LATER"));
@@ -1258,7 +1481,7 @@ int main(int argc, char **argv)
     const struct npu_runtime_model *run_models = os_npu_models;
     unsigned run_count = os_npu_model_count;
     if (mode == 33 && getenv("SHARE_COPIES")) {
-        assert(!register_later && !getenv("NPU_SLOTS") && !getenv("UNIFORM"));
+        assert(!register_later && !getenv("UNIFORM"));
         const unsigned n = (unsigned)atoi(getenv("SHARE_COPIES"));
         assert(n && n <= os_npu_model_count);
         static struct npu_runtime_model *both;      /* static: the runtime reads it at prepare, and it stays reachable */
@@ -1292,179 +1515,90 @@ int main(int argc, char **argv)
         assert(!npu_runtime_requirements_with(wrong, 3, 3, &per));                       /* a copy that holds another graph */
         free(per.scratch);
     }
-    const unsigned linked = register_later ? 0 : run_count;
-    const unsigned slots = register_later ? register_later : mode == 28 ? (getenv("NPU_SLOTS") ? (unsigned)atoi(getenv("NPU_SLOTS")) : 31u) : mode == 30 || mode == 33 ? (getenv("NPU_SLOTS") ? (unsigned)atoi(getenv("NPU_SLOTS")) : run_count) : 1;
-    if ((mode == 30 || mode == 33) && !getenv("UNIFORM") && !register_later) {
-        assert(slots <= run_count && !bounds.capacity);
-        bounds.per_graph = 1;
-    }
-    if (mode == 30 && getenv("NPU_QUEUE")) { bounds.queue = 1; bounds.queue_depth = 64; sscanf(getenv("NPU_QUEUE"), "%u,%u", &bounds.queue_links, &bounds.queue_image_links); }
-    if (mode == 33) { bounds.queue = 1; bounds.queue_links = 8; bounds.queue_image_links = 0; bounds.queue_depth = 64; bounds.capacity = register_later;
-                      bounds.sequences = getenv("NPU_SEQUENCES") ? (unsigned)atoi(getenv("NPU_SEQUENCES")) : 0; }
-    /* Work memory for the sizing, as the open gives it (construct in apps/os/npu.c): the graphs given at the open need it
-     * for their layouts; an open whose graphs are all registered later gives none and lays out none. */
-    const size_t scratch_bytes = linked ? npu_runtime_scratch_bytes(run_models, linked) : 0;
-    assert(scratch_bytes || !linked);
-    bounds.scratch = scratch_bytes ? aligned_alloc(64, (scratch_bytes + 63) & ~(size_t)63) : NULL; bounds.scratch_bytes = scratch_bytes;
-    if (bounds.command_bytes) {
-        struct npu_runtime_bounds oversized = bounds;
-        oversized.command_bytes = UINT32_MAX;
-        size_t unused;
-        assert(npu_runtime_reservation_with(run_models, linked, slots, SIZE_MAX / 4, &unused, &oversized) ==
-               NPU_DECLARATION_DEVICE_SPACE);
-    }
-    const size_t need = npu_runtime_requirements_with(run_models, linked, slots, &bounds);
-    const size_t meta_need = npu_runtime_meta_bytes_with(run_models, linked, slots, &bounds);
-    assert(meta_need);
-    free(bounds.scratch); bounds.scratch = NULL; bounds.scratch_bytes = 0; /* prepare takes its work memory from the reservation */
-    assert(need && !(need & (NPU_RUNTIME_GROUP_BYTES - 1)));
-    if (mode == 30 && getenv("NPU_SIZE_ONLY")) {         /* the reservation alone */
-        printf("%u slots: %zu bytes reserved, 0 bytes in the slots' regions, %zu bytes of EL1 metadata\n", slots, need, meta_need);
+    if (opened) {
+        /* The application's declaration and graph pack; the bootstrap constructs the NPU from them (apps/os/npu.c construct),
+         * and inspect_construction examines the result when the service is ready. The synchronous service has one slot; the
+         * queue has a slot for each graph, the links an application may choose, and the sequences it may join. An open that
+         * links no graph declares the bounds of the graphs it registers later (NPU_BOUNDS=capacity,graph_bytes,tensor_bytes
+         * [,command_bytes]). */
+        struct ss_npu_config declaration = {.slots = 1, .in_flight = 1, .graphs = run_count};
+        if (mode == 30 || mode == 33) {
+            declaration.slots = declaration.graphs = register_later ? register_later : run_count;
+            declaration.in_flight = 64; declaration.links = 8;
+            declaration.sequences = getenv("NPU_SEQUENCES") ? (unsigned)atoi(getenv("NPU_SEQUENCES")) : 0;
+        }
+        if (register_later) {
+            assert(bounds.graph_bytes && bounds.tensor_bytes);
+            declaration.graph_bytes = (uint32_t)bounds.graph_bytes; declaration.tensor_bytes = (uint32_t)bounds.tensor_bytes;
+            declared_graph_bytes = declaration.graph_bytes;
+            declared_command_bytes = fixture_command_bytes = (uint32_t)bounds.command_bytes;
+            if (bounds.command_bytes) {
+                /* A stream longer than the NPU's address space allows is refused when the open sizes the reservation. */
+                struct npu_runtime_bounds oversized = {.capacity = register_later, .graph_bytes = bounds.graph_bytes,
+                    .tensor_bytes = bounds.tensor_bytes, .command_bytes = UINT32_MAX};
+                size_t unused;
+                assert(npu_runtime_reservation_with(NULL, 0, register_later, SIZE_MAX / 4, &unused, &oversized) ==
+                       NPU_DECLARATION_DEVICE_SPACE);
+            }
+        } else {
+            declaration.pack = graph_pack(run_models, run_count, &declaration.pack_bytes);
+            sealed_pack = 1;
+        }
+        if (mode == 33) {
+            /* The open's declaration selects the ring (os_npu_queued) when it has more than one job in flight; none declared
+             * selects nothing. */
+            struct ss_npu_config config = {0};
+            declare(&config);
+            assert(!os_npu_queued());
+            config.slots = 1; config.graphs = 1; config.in_flight = 1;
+            declare(&config);
+            assert(!os_npu_queued());
+            /* The synchronous service admits exactly one slot; the ring admits the slots declared. */
+            struct ss_npu_config other = config;
+            other.slots = 3; other.graphs = 3; other.links = 0;
+            assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_SLOTS);
+            other.in_flight = 2;
+            assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_OK);
+            /* Joined sequences run on the ring alone. */
+            other.sequences = 1;
+            assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_OK);
+            other.in_flight = 1; other.slots = 1; other.graphs = 1;
+            assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_SEQUENCES);
+            first_site = first_value = first_caller = 0;     /* the refusal above left its note */
+        }
+        declare(&declaration);
+        npu_opened = 1;
+        create_tasks();
+        host_rtos_run(verify, NULL, 6, long_run ? UINT64_C(4000000000) : 30000000);
         return 0;
     }
-    /* The runtime registers physical addresses below 2^40, so the pool is placed in the low
-     * 2 GiB of the host address space and aligned to the allocation group. */
-    /* MUTATE_META_IN_POOL: the metadata comes from the pool's own tail, as if the allocator were wrong; check_trust must refuse. */
-    const size_t slack = getenv("MUTATE_META_IN_POOL") ? (meta_need + NPU_RUNTIME_GROUP_BYTES) & ~(size_t)(NPU_RUNTIME_GROUP_BYTES - 1) : 0;
-    uint8_t *raw = mmap(NULL, need + slack + NPU_RUNTIME_GROUP_BYTES, PROT_READ | PROT_WRITE,
-                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
-    assert(raw != MAP_FAILED);
-    void *pool = (void *)(((uintptr_t)raw + NPU_RUNTIME_GROUP_BYTES - 1) & ~(uintptr_t)(NPU_RUNTIME_GROUP_BYTES - 1));
-    static struct npu_meta_window meta_window;
-    /* The OS grows its metadata from the ledger as registrations copy graphs (apps/os/npu.c meta_allocate); this window is
-     * fixed, so it is given room for the copies of the graphs registered later. */
-    const size_t meta_room = meta_need + register_later * ((os_npu_models[register_model].bytes + 63) & ~(size_t)63);
-    npu_meta_window_init(&meta_window, getenv("MUTATE_META_IN_POOL") ? (uint8_t *)pool + need : calloc(1, meta_room + 64), meta_room);
-    static _Alignas(4096) uint8_t register_page[4096];
-    struct npu_runtime_config config = {.count = linked, .slots = slots, .bounds = bounds, .cpu = (uintptr_t)pool,
-        .physical = (uintptr_t)pool, .bytes = need, .register_cpu = (uintptr_t)register_page,
-        .register_physical = 0x03600000, .fatal = fatal, .meta = &meta_window.meta};
-    config.models = run_models;
-    if (mode == 30) {
-        /* An image whose declaration needs more metadata than it linked is refused at start, naming the memory. */
-        static struct npu_runtime shortfall;
-        static struct npu_meta_window short_window;
-        static uint8_t short_memory[64];
-        npu_meta_window_init(&short_window, short_memory, sizeof short_memory);
-        struct npu_runtime_config small = config;
-        small.meta = &short_window.meta;
-        assert(!npu_runtime_prepare(&shortfall, &small) && shortfall.refusal == NPU_DECLARATION_MEMORY);
+    /* UNIFORM (case 30): every slot sized for the largest graph, which no open does, prepared on its own to compare its
+     * totals with the open's per-graph slots (os-npu-graphs.py). */
+    assert(mode == 30 && getenv("UNIFORM"));
+    {
+        struct npu_runtime_bounds uniform = {.graph_bytes = bounds.graph_bytes, .tensor_bytes = bounds.tensor_bytes};
+        const unsigned slots = run_count;
+        const size_t scratch_bytes = npu_runtime_scratch_bytes(run_models, run_count);
+        assert(scratch_bytes);
+        uniform.scratch = aligned_alloc(64, (scratch_bytes + 63) & ~(size_t)63); uniform.scratch_bytes = scratch_bytes;
+        const size_t need = npu_runtime_requirements_with(run_models, run_count, slots, &uniform);
+        const size_t meta_need = npu_runtime_meta_bytes_with(run_models, run_count, slots, &uniform);
+        assert(meta_need && need && !(need & (NPU_RUNTIME_GROUP_BYTES - 1)));
+        free(uniform.scratch); uniform.scratch = NULL; uniform.scratch_bytes = 0; /* prepare takes its work memory from the reservation */
+        uint8_t *raw = mmap(NULL, need + NPU_RUNTIME_GROUP_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+        assert(raw != MAP_FAILED);
+        void *pool = (void *)(((uintptr_t)raw + NPU_RUNTIME_GROUP_BYTES - 1) & ~(uintptr_t)(NPU_RUNTIME_GROUP_BYTES - 1));
+        static struct npu_meta_window meta_window;
+        npu_meta_window_init(&meta_window, calloc(1, meta_need + 64), meta_need);
+        static _Alignas(4096) uint8_t register_page[4096];
+        const struct npu_runtime_config config = {.models = run_models, .count = run_count, .slots = slots, .bounds = uniform,
+            .cpu = (uintptr_t)pool, .physical = (uintptr_t)pool, .bytes = need, .register_cpu = (uintptr_t)register_page,
+            .register_physical = 0x03600000, .fatal = fatal, .meta = &meta_window.meta};
+        static struct os_npu_device sizing;
+        npu.device = &sizing; runtime_of_model = &sizing.runtime;
+        sizing.runtime.service.signals = &npu.signals;   /* as device_take does */
+        assert(npu_runtime_prepare(&sizing.runtime, &config));
+        check_slot_regions(&sizing.runtime, slots, need, meta_need);
     }
-    if (!npu_runtime_prepare(&npu.device->runtime, &config)) { fprintf(stderr, "prepare refused: %s (meta %zu used %zu)\n", npu_declaration_name(npu.device->runtime.refusal), meta_need, meta_window.used); abort(); }
-    check_trust(&npu.device->runtime, (uintptr_t)pool, (uintptr_t)pool + need + slack);
-    if (bounds.command_bytes) {
-        struct npu_runtime *rt = runtime_of_model;
-        assert(rt->slot[0].command.bytes == ((bounds.command_bytes + NBG_COMMAND_TAIL_BYTES + 4095u) & ~(size_t)4095u));
-        void *too_large = calloc(1, bounds.graph_bytes + 1);
-        unsigned unused;
-        assert(too_large && !npu_runtime_register(rt, too_large, bounds.graph_bytes + 1, &unused));
-        assert(rt->register_refusal == NPU_REGISTER_TOO_LARGE);
-        free(too_large);
-    }
-    if (bounds.per_graph) {
-        /* A pool sized exactly from its graphs has no room for another: a later registration is refused by name, and nothing
-         * is taken from a slot or kept in reserve for it. */
-        static unsigned char later[64];
-        unsigned entry = 99;
-        assert(npu_runtime_register(&npu.device->runtime, later, sizeof later, &entry) == 0 && entry == 99);
-        assert(npu.device->runtime.register_refusal == NPU_REGISTER_SEALED);
-    }
-    if (mode == 33) {
-        model_pool_set(pool, need, !getenv("MUTATE_POOL_UNMAPPED"));
-        /* The open's declaration selects the ring (os_npu_queued) when it has more than one job in flight; none
-         * declared selects nothing. */
-        struct ss_npu_config config = {0};
-        declare(&config);
-        assert(!os_npu_queued());
-        config.slots = 1; config.graphs = 1; config.in_flight = 1;
-        declare(&config);
-        assert(!os_npu_queued());
-        /* The synchronous service admits exactly one slot; the ring admits the slots declared. */
-        struct ss_npu_config other = config;
-        other.slots = 3; other.graphs = 3; other.links = 0;
-        assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_SLOTS);
-        other.in_flight = 2;
-        assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_OK);
-        /* Joined sequences run on the ring alone. */
-        other.sequences = 1;
-        assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_OK);
-        other.in_flight = 1; other.slots = 1; other.graphs = 1;
-        assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_SEQUENCES);
-        first_site = first_value = first_caller = 0;     /* the refusal above left its note */
-        config.slots = slots; config.graphs = slots; config.in_flight = 64;
-        config.sequences = bounds.sequences;   /* the most sequences the open may ask for */
-        declare(&config);
-        assert(os_npu_queued());
-        assert(os_npu_queue_prepare(&npu.device->runtime));   /* the bind and the tables, as the admission-time preparation runs them */
-    }
-    if (mode == 28 || mode == 30) {
-        const unsigned n = npu.device->runtime.slots;
-        /* Thirty-one slots: every slot's regions are registered, distinct, ascending and inside the NPU's 32-bit address
-         * space; the per-graph tables lie at the start of the reservation; the page tables hold 1 + 4 * 31 buffers. */
-        assert(npu.device->runtime.slots == slots && npu.device->runtime.native.memory.count == 1 + 4 * n);
-        uint64_t last = 0;
-        for (unsigned i = 0; i < n; ++i) {
-            const struct npu_runtime_slot *sl = &npu.device->runtime.slot[i];
-            assert(sl->command.device > last && sl->constant.device > sl->command.device && sl->read.device > sl->constant.device);
-            assert(sl->write.device > sl->read.device && (uint64_t)sl->write.device + sl->write.bytes <= UINT64_C(1) << 32);
-            last = sl->command.device;
-            assert(walk_tables((uint32_t)sl->constant.device, 0) == 1 && walk_tables((uint32_t)sl->write.device, 1) == 1);
-        }
-        check_low_range_unmapped(&npu.device->runtime);
-        /* Isolation of each slot: the page after each of its four regions is not mapped, and the regions of different slots do not
-         * overlap in the device's address space (the mapped ranges above are distinct and ascending). */
-        unsigned widest = 0;
-        for (unsigned i = 0; i < n; ++i) {
-            const struct npu_runtime_slot *sl = &npu.device->runtime.slot[i];
-            const struct npu_runtime_region *r[4] = {&sl->command, &sl->constant, &sl->read, &sl->write};
-            for (unsigned k = 0; k < 4; ++k) assert(walk_tables((uint32_t)(r[k]->device + r[k]->bytes), 0) == 0);
-            assert(sl->layout.capacity >= NBG_LAYOUT_ENTRIES(1, 1) && sl->tensor_capacity >= sl->layout.inputs + sl->layout.outputs);
-            if (sl->layout.capacity > widest) widest = sl->layout.capacity;
-        }
-        if (getenv("EXPECT_WIDE")) assert(widest >= NBG_LAYOUT_ENTRIES(12, 10));
-        assert(npu.device->runtime.service.client_count == n && npu.device->runtime.service.table_commands == n + 1);
-        assert(npu_runtime_reservation(os_npu_models, os_npu_model_count, 0, UINT64_MAX >> 1, &(size_t){0}) == NPU_DECLARATION_SLOTS);
-        /* The command allocation is the largest resident graph's stream rounded to a page, not the 512 KiB hardware bound. */
-        for (unsigned i = 0; i < n; ++i)
-            assert(npu.device->runtime.slot[i].command.bytes < NPU_RUNTIME_COMMAND_BYTES && !(npu.device->runtime.slot[i].command.bytes & 4095));
-        size_t regions = 0;
-        for (unsigned i = 0; i < n; ++i)
-            regions += npu.device->runtime.slot[i].command.bytes + npu.device->runtime.slot[i].constant.bytes + npu.device->runtime.slot[i].read.bytes +
-                       npu.device->runtime.slot[i].write.bytes;
-        printf("%u slots: %zu bytes reserved, %zu bytes in the slots' regions, %zu bytes of EL1 metadata, %u buffers registered\n",
-               n, need, regions, meta_need, (unsigned)npu.device->runtime.native.memory.count);
-        return 0;
-    }
-    check_low_range_unmapped(&npu.device->runtime);
-    check_constant_region_read_only();
-    /* The NPU's end (apps/os/npu.c end()), which bounds every wait. The fault scenarios end the service at 8 s, so a
-     * blocked worker's reply wait (to 7 s, NPU_WAITER_MARGIN_US before it) ends inside the modeled run. */
-    npu.end = long_run ? UINT64_C(1000000000000) : fault_case ? UINT64_C(8000000) : UINT64_C(60000000);
-    npu.bootstrap = os_guarded_task_create_affinity_words(bootstrap, "os-npu-boot", STACK, NULL, 4,
-                                                          &npu_tasks[0], OS_NPU_AFFINITY);
-    TaskFunction_t worker = mode == 33 ? queue_client : client;
-    npu.client = os_guarded_task_create_affinity_words(worker, "os-npu-app", STACK, NULL, 3,
-                                                      &npu_tasks[1], OS_NPU_AFFINITY);
-    assert(npu.bootstrap && npu.client && guarded_task_stacks == 2);
-    npu_startup.initialized = 1;
-    npu_startup.providers.counter = &providers.shared.counter;
-    assert(a733_npu_startup_bind_task(&npu_startup, npu.bootstrap));
-    TaskHandle_t clients[] = {npu.client};
-    if (mode == 33) assert(npu_runtime_bind_resident(&npu.device->runtime, &npu_startup, npu.client, 4, 1));
-    else assert(npu_runtime_bind(&npu.device->runtime, &npu_startup, clients, 4, 1));
-    assert(npu_runtime_bind_irq(&npu.device->runtime, &irq_ops, &npu.device->runtime, 1, 0));
-    if (mode == 34) {
-        /* The startup's providers that the restart's lifetime reads (npu_runtime_restart_poll), as the image binds them. */
-        static struct a733_clock_leases clocks; static struct a733_platform_locks locks;
-        npu_startup.providers.clocks = &clocks; npu_startup.providers.locks = &locks;
-        npu_startup.config.deadline_us = npu.end;
-        assert(npu_runtime_restart_enable(&npu.device->runtime, os_npu_irq_restart));
-    }
-    npu.initial_deadline = 1000000;
-    atomic_init(&npu.gate, npu.initial_deadline << 3);
-    npu.started = 1; npu.attempted = 1; npu_opened = 1;
-    /* The thermal owner allows work until its first deadline. */
-    os_npu_thermal(1, 0, npu.end, 0, OS_NPU_STOP_UNKNOWN);
-    host_rtos_run(verify, NULL, 6, long_run ? UINT64_C(4000000000) : 30000000);
     return 0;
 }
