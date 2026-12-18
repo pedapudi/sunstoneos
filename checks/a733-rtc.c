@@ -64,5 +64,26 @@ int main(void)
  /* Operations without a write are refused before any access. */
  {m=base();struct a733_rtc scratch;unsigned seen;m.regs[0x2c/4]=1;
   struct a733_rtc_ops reads={now,rd,0};assert(!a733_rtc_quiet_alarm(&scratch,&reads,&m,1000000,&seen)&&!m.reads);}
+ /* A delay is any number of seconds: the alarm words hold the calendar day and the time of day of the target, so an
+  * hour, a day crossing and many days ahead are written as the sum of the calendar and the delay. */
+ {
+  static const struct {uint32_t day,hms,delay,target_day,target_hms;} t[]={
+   {1,0,11,1,0x0b},                                  /* just past the former limit of 10 s */
+   {1,0x0a1e1e,3600,1,0x0b1e1e},                     /* 10:30:30 + 1 h, as hour 11 */
+   {1,0x173b3a,3,2,1},                               /* 23:59:58 + 3 s crosses midnight */
+   {1,0x0c0000,3*86400+5,4,0x0c0005},                /* three days and five seconds */
+   {20000,0x173b3b,86400,20001,0x173b3b},
+  };
+  for(unsigned i=0;i<sizeof(t)/sizeof(t[0]);++i){
+   m=base();r=(struct a733_rtc){0};m.regs[4]=t[i].day;m.regs[5]=t[i].hms;opened(&m,&r);
+   assert(a733_rtc_arm(&r,t[i].delay)&&r.state==A733_RTC_ARMED);
+   assert(r.snapshot.target_day==t[i].target_day&&r.snapshot.target_hms==t[i].target_hms);
+   assert((m.regs[8]&65535)==t[i].target_day&&(m.regs[9]&0x001f3f3f)==t[i].target_hms&&(m.regs[10]&1));
+  }
+  /* A zero delay is no alarm; a target beyond the 16-bit day counter is refused before the alarm words are written. */
+  m=base();r=(struct a733_rtc){0};opened(&m,&r);assert(!a733_rtc_arm(&r,0)&&r.state==A733_RTC_READY&&!m.writes);
+  m=base();r=(struct a733_rtc){0};m.regs[4]=65535;opened(&m,&r);
+  assert(!a733_rtc_arm(&r,86400)&&r.state==A733_RTC_RETAINED&&!m.writes);
+ }
  puts("PASS: RTC TypeA read/alarm/retained failure and stale alarm disarm");return 0;
 }

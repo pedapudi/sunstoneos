@@ -31,6 +31,8 @@ _Static_assert(sizeof(struct ss_rtc_time)==sizeof(struct a733_rtc_time),"time la
 #define OWNER_ID UINT64_C(0x5254430000000001)  /* "RTC" */
 /* The board fault site the service reports (docs/designs/failure-return-audit.md); the value is the fault step << 24. */
 #define SITE (SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x921u)
+/* The two time records have the same layout (above); a copy keeps the driver's record out of the application's type. */
+static void copy_time(struct ss_rtc_time *to,const struct a733_rtc_time *from){memcpy(to,from,sizeof(*to));}
 enum {OPEN_OP,SET_OP,READ_OP,ARM_OP,CLOSE_OP,SELECT_OP,MEASURE_OP};
 enum {POSTED=1,DONE=2};
 /* Each operation is given OPERATION_US (begin_operation), which covers the calendar set and the crystal selection (a second
@@ -172,7 +174,7 @@ static unsigned alarm_steps(int timed_out)
     }
     if(!a733_rtc_finish(&rtc.rtc,timed_out))return 22;
     rtc.alarm.status=timed_out?SS_RTC_ALARM_TIMEOUT:SS_RTC_ALARM_FIRED;
-    rtc.alarm.terminal=*(struct ss_rtc_time *)&rtc.rtc.snapshot.terminal;
+    copy_time(&rtc.alarm.terminal,&rtc.rtc.snapshot.terminal);
     rtc.alarm.irq_ticks=rtc.irq_ticks;rtc.alarm.irq_count=atomic_load(&rtc.irq_count);
     rtc.alarm.done_ticks=ss_counter_ticks();
     atomic_store_explicit(&rtc.alarm_state,DONE,memory_order_release);
@@ -251,7 +253,7 @@ static int do_open(int start,uint32_t flags,struct ss_rtc_info *info)
         if(start&&os_owner_clock_release(&rtc.clock)){memset(&rtc.rtc,0,sizeof(rtc.rtc));return -1;}
         return fail(2);
     }
-    info->initial=*(struct ss_rtc_time *)&rtc.rtc.snapshot.initial;
+    copy_time(&info->initial,&rtc.rtc.snapshot.initial);
     info->prescaler=rtc.rtc.prescaler;info->calibration=rtc.rtc.calibration;info->oscillator=rtc.rtc.oscillator;
 #ifdef SUNSTONE_SYSINFO
     os_obs_clock_readback(&observed_clock,rtc.rtc.read_source==A733_RTC_READ_EXTERNAL?32768:0,rtc.rtc.read_source,1);
@@ -301,7 +303,7 @@ static int arm_op(struct rtc_call *x)
     atomic_store(&rtc.irq_count,0);
     rtc.alarm.seconds=x->a;rtc.waiter=x->waiter;
     if(!a733_rtc_read(&rtc.rtc,&t))return fail(5);
-    rtc.alarm.armed=*(struct ss_rtc_time *)&t;
+    copy_time(&rtc.alarm.armed,&t);
     atomic_store_explicit(&rtc.live,1,memory_order_release);
     rtc.alarm.arm_ticks=ss_counter_ticks();
     if(!a733_rtc_arm(&rtc.rtc,x->a)){
@@ -311,8 +313,8 @@ static int arm_op(struct rtc_call *x)
     }
     rtc.alarm.arm_ticks=ss_counter_ticks();
     rtc.alarm.target_day=rtc.rtc.snapshot.target_day;rtc.alarm.target_hms=rtc.rtc.snapshot.target_hms;
-    /* Generous bound: the RC second is about 1.1 s; allow 2 s per second plus 2 s. */
-    rtc.alarm_deadline_us=os_owner_now_us()+(uint64_t)(x->a*2+2)*1000000;
+    /* Generous bound, for an interrupt that never comes: the RC second is about 1.19 s, so allow 2 s per second plus 2 s. */
+    rtc.alarm_deadline_us=os_owner_now_us()+((uint64_t)x->a*2+2)*1000000;
     if(!os_owner_gic_enable(&rtc.gic))return fail(7);
     atomic_store(&rtc.alarm_state,POSTED);
     return 1;
@@ -431,7 +433,7 @@ int ss_rtc_read(struct ss_rtc_time *t,uint64_t *ticks)
 }
 int ss_rtc_arm(unsigned seconds)
 {
-    if(seconds<1||seconds>10)return -1;
+    if(!seconds)return -1;
     struct rtc_call a={.a=seconds,.waiter=xTaskGetCurrentTaskHandle()};
     return call(ARM_OP,&a);
 }

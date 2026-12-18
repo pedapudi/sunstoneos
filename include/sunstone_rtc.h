@@ -29,7 +29,7 @@ struct ss_rtc_info {
 enum {SS_RTC_ALARM_FIRED = 1, SS_RTC_ALARM_TIMEOUT = 2};
 struct ss_rtc_alarm {
     int32_t status;
-    uint32_t seconds;                 /* requested delay in RTC seconds, 1 to 10 */
+    uint32_t seconds;                 /* requested delay in RTC seconds */
     struct ss_rtc_time armed, terminal;
     uint32_t target_day, target_hms;
     uint64_t arm_ticks;               /* counter when the alarm was armed */
@@ -54,7 +54,8 @@ int ss_rtc_measure(unsigned seconds, struct ss_rtc_rate *rate);
 /* Set the calendar to day (1 = 1970-01-01) and hms (hour << 16 | minute << 8 | second). */
 int ss_rtc_set(uint32_t day, uint32_t hms);
 int ss_rtc_read(struct ss_rtc_time *time, uint64_t *ticks);
-/* Arm the alarm, 1 to 10 RTC seconds ahead; it returns once armed. -1 while an alarm is armed: one at a time. */
+/* Arm the alarm that many RTC seconds ahead (at least 1; hours or days work, up to the calendar's 65535-day counter);
+ * it returns once armed. -1 while an alarm is armed (one at a time), or when the target day is beyond the counter. */
 int ss_rtc_arm(unsigned seconds);
 /* 1 once the alarm has fired (or timed out) and the RTC is restored; 0 while armed; -1 when none is armed, or when a fault
  * ended the armed one (the service is closed or retained; ss_rtc_fault gives the step). The fault also wakes the task that
