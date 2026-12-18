@@ -43,7 +43,6 @@ def main():
             'checks/board-radio.c', 'checks/board-radio-security.c', 'network/sockring.c', 'network/sockring.h',
             'drivers/net/a733_radio.c', 'include/a733_radio.h',
             'drivers/net/aic8800_sdio_transport.c', 'include/aic8800_sdio_transport.h',
-            'drivers/net/a733_radio_entropy.c', 'include/a733_radio_entropy.h',
             'drivers/net/a733_radio_platform.c', 'include/a733_radio_platform.h',
             'drivers/storage/storage_digest.c'])
         for dep in out.glob('*.d'):
@@ -119,7 +118,7 @@ def main():
             artifacts.append(artifact)
         for index, source in enumerate(['apps/os/board-radio.c', 'apps/os/radio-bench.c', 'drivers/net/a733_radio.c',
                                         'drivers/net/aic8800_sdio_transport.c',
-                                        'drivers/net/a733_radio_entropy.c','drivers/net/a733_radio_platform.c','drivers/net/a733_radio_result.c']):
+                                        'drivers/net/a733_radio_platform.c', 'drivers/net/a733_radio_result.c']):
             artifact = out / ('native-' + str(index) + '.o')
             run('native-' + str(index), [a.cc, '--target=aarch64-none-elf', '-mcpu=cortex-a55',
                 '-ffreestanding', '-fno-builtin', '-mgeneral-regs-only', *common,

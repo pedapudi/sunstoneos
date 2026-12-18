@@ -31,7 +31,7 @@ static unsigned count,writes;
 static uint32_t *word(uintptr_t address){for(unsigned i=0;i<count;i++)if(registers[i].address==address)return &registers[i].value;assert(count<96);registers[count].address=address;return &registers[count++].value;}
 static void initial(unsigned osc,unsigned n,unsigned m){memset(registers,0,sizeof registers);count=writes=0;*word(0x07090160)=0x10000003|(osc<<14);*word(CCU)=0xf8000000|((n-1)<<8)|((m-1)<<16);*word(CCU+0xa0)=0xfe000000|(99<<8)|(1<<20)|(2<<16)|(4<<2);*word(CCU+0x1908)=0x0fff0fff;*word(CCU+0x1988)=0x0fff0000;}
 '''
-    cases=[('twi','drivers/i2c/a733_twi_native.c','a733_twi_native_prepare'),('usb2','drivers/usb/a733_usb2_platform.c','parents'),('radio','drivers/net/a733_radio_platform.c','profile'),('ce','drivers/crypto/a733_ce.c','clocks'),('i2s','drivers/audio/a733_i2s_platform.c','reference')]
+    cases=[('twi','drivers/i2c/a733_twi_native.c','a733_twi_native_prepare'),('usb2','drivers/usb/a733_usb2_platform.c','parents'),('radio','drivers/net/a733_radio_platform.c','profile'),('ce','drivers/crypto/a733_ce.c','a733_ce_parents_valid'),('i2s','drivers/audio/a733_i2s_platform.c','reference')]
     cases.append(('bluetooth','apps/os/bluetooth.c','parent_setup'))
     results=json.loads((a.output/'completed.json').read_text()) if a.resume else []
     for name,path,fn in cases:
@@ -87,30 +87,41 @@ static struct a733_twi_native p;
 static void prepare(void){memset(&p,0,sizeof p);p.self=&p;p.base=A733_TWI11_BASE;p.bgr=A733_TWI11_BGR;p.first_pin=7;*word(p.base+0x10)=0xf8;*word(p.base+0x20)=0x30;*word(0x207)=8;*word(0x208)=8;}
 static int test(void){p.config.apb1_hz=(p.config.apb1>>24==3?600000000u:24000000u)/((p.config.apb1&31)+1);assert(a733_twi_divider(p.config.apb1_hz,&p.divider,&p.rate_hz));return a733_twi_native_prepare(&p,100)==1;}
 '''
+        elif name=='ce':
+            setup='''#include "a733_ce.h"
+static unsigned ce_require_rc16m=1;
+static void prepare(void){ce_require_rc16m=1;}
+static int test(void);
+'''
         else:
-            typ={'usb2':'a733_usb2_platform','radio':'a733_radio_platform','ce':'a733_ce'}[name]
+            typ={'usb2':'a733_usb2_platform','radio':'a733_radio_platform'}[name]
             setup=f'#include "{typ}.h"\nstatic struct {typ} p;\nstatic int rd(struct {typ} *p,uintptr_t a,uint32_t *v){{(void)p;*v=*word(a);return 1;}}\n'
             if name=='usb2':
                 setup+=''.join(table(text,t)+'\n' for t in ['fabric_off','fabric_mask','parent_mhz'])
                 setup+='static int ck(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v){uint32_t r;return rd(p,a,&r)&&(r&m)==v;}\n'
                 body='*word(CCU+0x13c0)=0x81000005;*word(CCU+0x13c4)=BIT(16);*word(CCU+0x5c0)=BIT(8);*word(CCU+0x5e0)=BIT(28);*word(CCU+0x1b28)=0x20000;*word(0x070101ac)=1;*word(0x07067000)=*word(0x07067008)=*word(0x07068000)=*word(0x07068008)=8;'
-            elif name=='radio':
+            else:
                 setup+=''.join(table(text,t)+'\n' for t in ['fabric_off','fabric_mask'])
                 body='*word(CCU+0x5c0)=BIT(24);*word(CCU+0x5e0)=BIT(30);*word(CCU+0x59c)=0x30001;'
-            else:
-                setup+=''.join(table(text,t)+'\n' for t in ['fabric_offset','fabric_mask','parent_mhz'])
-                setup+='static int bits(struct a733_ce *p,uintptr_t a,uint32_t m,uint32_t v){uint32_t r;return rd(p,a,&r)&&(r&m)==v;}\n'
-                body='p.config.profile=A733_CE_TRNG_ONLY;*word(CCU+0xac0)=0x81000000;*word(CCU+0xac4)=0x30003;*word(CCU+0x5e4)=4;'
             setup+=f'static void prepare(void){{memset(&p,0,sizeof p);{body}}}\nstatic int test(void);\n'
         tail=''
         if name=='bluetooth':
             tail='static int test(void){return !parent_setup(a733_uart_port_data(1),24000000u);}\n'
+        elif name=='ce':
+            tail='''static int test(void){
+    const uint32_t fab[3]={*word(CCU+0x500),*word(CCU+0x580),*word(CCU+0x588)};
+    const uint32_t exp[3]={0,BIT(31),BIT(31)};
+    const uint32_t reg[3]={fab[0],fab[1]|BIT(31),fab[2]|BIT(31)};
+    return a733_ce_parents_valid(*word(0x07090160),*word(CCU),*word(CCU+0xa0),*word(CCU+0xa8),*word(CCU+0xac),
+        reg,exp,*word(CCU+0x1908),*word(CCU+0x1988),ce_require_rc16m);
+}
+'''
         elif name!='twi':tail=f'static int test(void){{return {fn}(&p);}}\n'
         main='''int main(void){unsigned osc[]={0,3,2,1},nn[]={96,96,96,100},mm[]={96,96,104,80};
 for(unsigned i=0;i<4;i++){initial(osc[i],nn[i],mm[i]);prepare();assert(test());}
 for(unsigned fault=0;fault<5;fault++){initial(2,96,104);prepare();switch(fault){case 0:*word(CCU)=0xf8000000|(95<<8)|(95<<16);break;case 1:*word(0x07090160)&=~BIT(28);break;case 2:*word(0x07090160)&=~BIT(1);break;case 3:*word(CCU)&=~BIT(28);break;case 4:*word(CCU)=0xf8000000|(78<<8)|(78<<16);break;}assert(!test());assert(!writes);}
 '''
-        if name=='ce':main+='initial(2,96,104);prepare();*word(0x07090160)&=~1u;assert(!test());p.config.profile=A733_CE_SHA256_ONLY;assert(test());\n'
+        if name=='ce':main+='initial(2,96,104);prepare();*word(0x07090160)&=~1u;assert(!test());ce_require_rc16m=0;assert(test());\n'
         if name=='bluetooth':
             main+='''
 const struct a733_uart_port_data *uart=a733_uart_port_data(1);

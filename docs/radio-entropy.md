@@ -1,25 +1,19 @@
-# Radio consumers draw copied bytes from the actual CE entropy service
+# Radio and SSH entropy draw from the CE owner reservoir
 
-The radio entropy adapter connects asynchronous A733 crypto-engine requests to
-the synchronous random-byte callbacks used by WPA2 and the network task. One
-radio task refills a fixed reservoir. That task, and one optional second
-consumer task, consume copied bytes without calling the hardware. Independent source review, the focused
-sanitizer composition and native compilation passed. Physical entropy remains
-unqualified.
+The CE device owner in [apps/os/ce.c](../apps/os/ce.c) maintains a 256-byte
+bring-up TRNG reservoir (`os_ce_entropy_want`, `os_ce_entropy_ready`,
+`os_ce_entropy_failed`, `os_ce_entropy_bytes`, `os_ce_entropy_stats`) for the
+Wi-Fi supplicant, network stack and SSH service. Consumers draw copied bytes
+under a short critical section without touching CE hardware. Physical entropy
+remains unqualified; see [entropy](entropy.md).
 
-The adapter is defined in [a733_radio_entropy.h](../include/a733_radio_entropy.h)
-and implemented in [a733_radio_entropy.c](../drivers/net/a733_radio_entropy.c).
-It borrows an initialized [CE entropy client](entropy.md), its actual shared
-engine and the existing common pool mutex. It creates no allocator, CE owner,
-clock token or mutex. Other CE clients must use the same engine and mutex.
-The dedicated entropy client cannot have another request owner.
+## Bring-up source scope
 
-## The association stage's bring-up source is not this adapter
-
-The association stage (`--radio-stage-limit 5`) does not construct this adapter. It passes the supplicant a callback that
-draws from the CE owner's unqualified reservoir (`apps/os/ce.c`) (see [entropy](entropy.md)). That is for bring-up on the board
-only, never for production: nothing in the stage qualifies the source, and the profile must declare the entropy
-unqualified before the stage runs. The qualification requirement below applies to every production use.
+Consumers in the current OS image draw from the CE owner's unqualified reservoir
+in [apps/os/ce.c](../apps/os/ce.c). That source is for bring-up only, never for
+production: health tests run at hardware defaults and raw-source
+characterization has not been completed. The qualification requirement below
+applies to any production use.
 
 ## Physical qualification remains an independent prerequisite
 

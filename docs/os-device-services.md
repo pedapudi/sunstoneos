@@ -34,7 +34,7 @@ then returns its clock and pin leases.
 | --- | --- | --- | --- | --- |
 | GPADC0 | [sunstone_adc.h](../include/sunstone_adc.h) | [apps/os/adc.c](../apps/os/adc.c) | `checks/adc-service.py` | `apps/adc-read` |
 | SPI (SPI3 on the header) | [sunstone_spi.h](../include/sunstone_spi.h) | [apps/os/spi.c](../apps/os/spi.c) | `checks/spi-service.py` | `apps/spi-loopback` |
-| Crypto Engine (hash, HMAC, AES) | [sunstone_ce.h](../include/sunstone_ce.h) | [apps/os/ce-app.c](../apps/os/ce-app.c), in the owner of [apps/os/ce.c](../apps/os/ce.c) | `checks/ce-app-service.py` | `apps/ce-vectors` |
+| Crypto Engine (hash, HMAC, AES) | [sunstone_ce.h](../include/sunstone_ce.h) | [apps/os/ce.c](../apps/os/ce.c), with [drivers/crypto/a733_ce.c](../drivers/crypto/a733_ce.c) | `checks/ce-app-service.py`, `checks/ce-irq.py`, `checks/a733-ce.py` | `apps/ce-vectors` |
 | Fan (PD5, PWM0 channel 5) | [sunstone_pwm.h](../include/sunstone_pwm.h), `SS_PWM_FAN` | [apps/os/hio.c](../apps/os/hio.c), the header PWM class | `checks/hio-service.py` | `apps/fan-pwm` |
 | G2D 2D engine | [sunstone_g2d.h](../include/sunstone_g2d.h) | [apps/os/g2d.c](../apps/os/g2d.c) | `checks/os-g2d-operation.py`, `checks/os-g2d-fault-return.py`, `checks/os-g2d-open-wait.py` | `apps/g2d-check` |
 | DI301 deinterlacer | [sunstone_deinterlace.h](../include/sunstone_deinterlace.h) | [apps/os/deinterlace.c](../apps/os/deinterlace.c) | `checks/deinterlace-service.py` | `apps/deinterlace-check` |
@@ -105,28 +105,28 @@ PE0 and PE1.
 
 ### Crypto Engine
 
-The Crypto Engine already had an OS owner, `apps/os/ce.c`, which brings the engine up and keeps the OS entropy
-reservoir filled from its random number generator. Applications' hashes, HMACs and AES calls go to the same owner
-rather than to a second one, because the engine runs one task at a time and every task shares its descriptor page and
-its completion interrupt (INTID 200).
+One straight-line device owner on core 0 ([apps/os/ce.c](../apps/os/ce.c), with pure CE v5 descriptor builders and
+parent-clock checks in [drivers/crypto/a733_ce.c](../drivers/crypto/a733_ce.c)) drives the non-secure CE bank
+(`0x04603000`) through GIC INTID 200. It keeps the OS bring-up TRNG entropy reservoir filled and serves application
+hashes, HMACs and AES calls (`ss_ce_hash`, `ss_ce_cipher`) one hardware task at a time over its shared 4 KiB DMA page.
 
-The owner admits the engine with the random number generator and the hash and AES units together
-(`A733_CE_TRNG_SHA256_AES128`). The clock admission in `drivers/crypto/a733_ce_clock.c` accepts any admitted profile,
-and holds RC16M only when the profile includes the random number generator.
+On first use the owner checks static MMIO and DMA-page mappings and the GIC route once, leases the CE clock and parents
+(`A733_CLOCK_CE`, `PLL_PERI0`, `REF`, `OSC`, `FABRIC`, `RC16M`), cycles reset and gates if boot left CE enabled, brings
+CE up to 400 MHz (`PLL_PERI0_400M`) in the vendor six-step order, and sets `CE_REG_LPC` bit 1 (double-entropy source).
+Shared CCU writes (`CCU+0xac0`, `CCU+0xac4`, `CCU+0x5e4` bit 2) go through `os_owner_update`; private CE registers use
+plain `os_owner_rd`/`os_owner_wr` without the global register lock.
 
-The owner serves an application's call when no refill is in flight. The call is split into engine tasks, and the
-service chains them in software, as the engine's own hash stream (`drivers/crypto/a733_ce_hash.c`) does:
+Application calls split into hardware tasks chained in software:
 
-- A hash carries its state from one compression of at most 2048 bytes to the next, and adds the method's padding
-  before the last compression.
-- HMAC is an inner and an outer hash over the block-sized key (RFC 2104). A key longer than the block is replaced by its
-  hash first.
-- AES runs tasks of at most 1024 bytes. CBC continues from the last ciphertext block, and CTR continues from the counter
-  advanced by the blocks already done. The engine's key, IV and data lines are cleared after every AES task.
+- Hashes carry intermediate state across compressions of at most 2048 bytes (`A733_CE_HASH_CHUNK`) and append the
+  method's padding before the final compression.
+- HMAC computes inner and outer hashes over the block-sized key (RFC 2104), pre-hashing keys longer than one block.
+- AES runs tasks of at most 1024 bytes (`A733_CE_CIPHER_CHUNK`). CBC continues from the last ciphertext block, CTR
+  advances the 128-bit counter across chunks, and DMA key, IV and data lines are scrubbed after every call.
 
-Each task has the bound that the reservoir's refills have (`A733_CE_PROBE_STEP_LIMIT_US`, 2 s). A task that fails or
-outlives its bound leaves the engine retained, as before, and both the reservoir and the applications' calls are then
-out of service until the next boot.
+Each task is bounded by `A733_CE_TASK_TIMEOUT_US` (50 ms) and each application call scales its watchdog budget with chunk
+count (`os_owner_call_for`). A fault resets and gates the CE block, releases the clock lease, wipes the DMA page and
+reservoir, wakes waiting consumers, and fails later calls with `-1` while the rest of the board runs on.
 
 The random number generator's bytes are not offered to applications: they are unqualified
 ([radio-entropy.md](radio-entropy.md)).

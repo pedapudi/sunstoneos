@@ -57,7 +57,7 @@ MOVABLE = {
 # Owners bound to core 0, with the start function whose task creation the check reads (None: pinned elsewhere).
 CORE0 = {
     'os_rtc_irq': ('os_rtc_start', 'alarms are rare; moving it changes nothing measurable'),
-    'os_ce_irq': ('os_ce_start', 'a733_ce_events_begin requires the owner on the route\'s core; TRNG refills are rare'),
+    'os_ce_irq': ('os_ce_start', 'apps/os/ce.c verifies the route on core 0; TRNG refills are rare'),
     'os_i2c_irq_': ('os_i2c_start', 'the owner\'s critical section excludes its handler only on the same core'),
     'os_serial_irq_': ('os_serial_start', 'the owner\'s critical section excludes its handler only on the same core'),
     'os_adc_irq': ('os_adc_start', 'the handler and the owner share only atomics; the owner was placed with its route, '

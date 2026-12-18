@@ -13,8 +13,6 @@
 #include <stdlib.h>
 static struct board_radio app;
 static struct a733_native_usb shared;
-static struct a733_ce_entropy source;
-static struct a733_ce_engine engine;
 static const struct board_radio_chip_id id={7,{0x11223344,0x55667788,0x99aabbcc,0xddeeff00}};
 static TaskHandle_t task=(TaskHandle_t)(uintptr_t)1;
 /* The address stage's client task, which the owner's answers wake. */
@@ -25,10 +23,8 @@ static uint64_t time_us=100;
 static unsigned event_clock_cost,event_station_step;
 #endif
 static unsigned abort_model,abort_steps_left;
-static unsigned entropy_calls,station_calls,retained,connects,security_calls,network_calls;
-static unsigned entropy_retains;
+static unsigned station_calls,retained,connects,security_calls,network_calls;
 static atomic_uint recovery_state;
-static int entropy_failed,boundary;
 static unsigned fast_requests,fast_refused;
 static enum a733_radio_state station_result=A733_STATION_MANAGEMENT;
 static void network_task_pass(struct a733_radio *s);
@@ -40,10 +36,6 @@ void a733_platform_lock_leave(struct a733_platform_locks *p,enum a733_platform_l
 {(void)p;(void)l;assert(0);}
 int a733_platform_lock_retain(struct a733_platform_locks *p,enum a733_platform_lock l)
 {(void)p;(void)l;assert(0);return 0;}
-int a733_ce_native_read(void *p,uintptr_t a,uint32_t *v){(void)p;(void)a;(void)v;assert(0);return 0;}
-int a733_ce_native_write(void *p,uintptr_t a,uint32_t v){(void)p;(void)a;(void)v;assert(0);return 0;}
-int a733_ce_native_sync(void *p,struct a733_ce_memory *m,enum a733_ce_sync s)
-{(void)p;(void)m;(void)s;assert(0);return 0;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return task;}
 BaseType_t xTaskGetSchedulerState(void){return scheduler;}
 int a733_counter_clock_now(void *p,uint64_t *n){assert(p==&shared.counter);*n=time_us;
@@ -51,19 +43,6 @@ int a733_counter_clock_now(void *p,uint64_t *n){assert(p==&shared.counter);*n=ti
  time_us+=event_clock_cost;
 #endif
  return 1;}
-int a733_radio_entropy_init(struct a733_radio_entropy *e,const struct a733_radio_entropy_config *c)
-{assert(e==&app.entropy&&c->source==&source&&c->clock==&shared.counter);atomic_init(&e->fault,0);return 1;}
-enum a733_radio_entropy_result a733_radio_entropy_poll(struct a733_radio_entropy *e)
-{assert(e==&app.entropy);++entropy_calls;if(entropy_failed){atomic_store(&e->fault,1);return A733_RADIO_ENTROPY_BUSY;}
- return A733_RADIO_ENTROPY_READY;}
-enum a733_radio_entropy_result a733_radio_entropy_retain(struct a733_radio_entropy *e)
-{assert(e==&app.entropy&&(atomic_load(&recovery_state)&4));
- unsigned stale=1;assert(!atomic_compare_exchange_strong(&recovery_state,&stale,3)&&(stale&4));
- ++entropy_retains;atomic_store(&e->fault,1);
- return entropy_retains==1?A733_RADIO_ENTROPY_BUSY:A733_RADIO_ENTROPY_RETAINED;}
-int a733_radio_entropy_bytes(void *p,uint8_t *o,size_t n){(void)p;(void)o;(void)n;return 0;}
-/* The qualified source's words, which a full station's network takes for its secret. */
-int a733_radio_entropy_random32(void *p,uint32_t *o){assert(p==&app.entropy);*o=0x5a5a5a5au;return 1;}
 int a733_radio_platform_native_init(struct a733_radio_platform_native *n,struct a733_platform_locks *l,void *owner)
 {assert(n==&app.native&&l==&shared.locks&&owner==task);return 1;}
 /* Descriptor DMA covers exactly the CMD53 buffers: the transport's receive and command buffers and the data frame. */
@@ -90,7 +69,7 @@ int a733_radio_init(struct a733_radio *s,struct a733_radio_platform *p,
     s->deadline=9000;return 1;
 }
 enum a733_radio_state a733_radio_poll(struct a733_radio *s)
-{assert(s==&app.station&&(app.config.scan_only||entropy_calls>station_calls));++station_calls;
+{assert(s==&app.station&&app.config.scan_only);++station_calls;
 #ifdef EVENT_MISC_RADIO_COMPOSITION
  if(event_station_step){++s->stage;return A733_STATION_PENDING;}
 #endif
@@ -146,13 +125,11 @@ int a733_radio_connect(struct a733_radio *s,const struct aic8800_wifi_target *t,
  memcpy((uint8_t *)&s->dispatcher+16,t->ssid,t->ssid_bytes);memcpy(s->wifi.station_payload+3,t->ssid,t->ssid_bytes);return 1;}
  assert(s==&app.station&&t==&app.config.target&&deadline==1100);++connects;s->wifi.link=AIC8800_WIFI_CONNECTING;return 1;}
 int a733_radio_start_security(struct a733_radio *s,const struct aic8800_supplicant_config *c,uint64_t d)
-{if(app.config.associate){(void)d;assoc_security=*c;++security_calls;s->wifi.link=AIC8800_WIFI_CONNECTING;
+{assert(app.config.associate);(void)d;assoc_security=*c;++security_calls;s->wifi.link=AIC8800_WIFI_CONNECTING;
  /* The supplicant keeps the configuration and derives keys into its slots; the transport queues key records. */
  s->supplicant.config=*c;memcpy(s->supplicant.small[0]+40,c->pmk,32);memcpy(s->supplicant.large[0]+100,c->pmk,32);
  memcpy(s->transport.rx+9,c->pmk,32);memcpy(s->security.keys,c->pmk,32);
  s->transport.security=&s->security;s->transport.supplicant=&s->supplicant;return 1;}
- assert(s==&app.station&&c->entropy==a733_radio_entropy_bytes&&c->entropy_context==&app.entropy&&d==2100);
- ++security_calls;return boundary;}
 /* The network's start and the address stage's fence. The station starts the network once it admits it (network_admit),
  * and the start takes the four words of the network task's secret from the configuration's random32, as
  * aic8800_netdev_activate does. Without the radio's interrupt the station refuses the start. The fence parks the
@@ -185,10 +162,9 @@ int a733_radio_start_network(struct a733_radio *s,const struct sunstone_net_conf
 {
     assert(s==&app.station&&c==&app.config.network&&c->network.transport==&s->transport&&
         c->network.dispatcher==&s->dispatcher&&c->bootstrap==task);
-    /* The address stage's network: DHCP, and random words from the owner's pre-drawn ring, not the qualified source. */
-    if(app.config.address)assert(c->network.dhcp==1&&c->network.entropy_context==&app&&c->network.random32&&
-        c->network.random32!=a733_radio_entropy_random32&&c->clients[0]==client_task);
-    else assert(c->network.random32==a733_radio_entropy_random32&&c->network.entropy_context==&app.entropy);
+    /* The address stage's network: DHCP, and random words from the owner's pre-drawn ring. */
+    assert(app.config.address&&c->network.dhcp==1&&c->network.entropy_context==&app&&c->network.random32&&
+        c->clients[0]==client_task);
     if(!network_admit)return 0;
     for(unsigned i=0;i<ADDRESS_START_WORDS;++i)
         if(c->network.random32(c->network.entropy_context,&start_words[i])!=1)return 0;
@@ -320,9 +296,6 @@ BaseType_t xQueueSemaphoreTake(QueueHandle_t q,TickType_t t){(void)q;(void)t;ass
 BaseType_t xQueueGenericSend(QueueHandle_t q,const void *i,TickType_t t,const BaseType_t p){(void)q;(void)i;(void)t;(void)p;assert(0);return 0;}
 enum a733_clock_result a733_clock_acquire(struct a733_clock_leases *l,uint64_t o,a733_clock_mask_t s,a733_clock_mask_t e,uint64_t d,struct a733_clock_token *t)
 {(void)l;(void)o;(void)s;(void)e;(void)d;(void)t;assert(0);return A733_CLOCK_FAULT;}
-int a733_ce_entropy_native_init(struct a733_ce_entropy *e,const struct a733_ce_config *c,const struct a733_ce_ops *o,void *x,
-    struct a733_clock_leases *l,const struct a733_clock_token *t)
-{(void)e;(void)c;(void)o;(void)x;(void)l;(void)t;assert(0);return 0;}
 /* The profile-level startup takes its scan list from the FreeRTOS heap. */
 void *sunstone_net_memory(size_t bytes){return arena_allocate(&allocations,bytes);}
 void sunstone_net_memory_release(void *memory){arena_release(&allocations,memory);}
@@ -725,7 +698,6 @@ int main(void)
         .platform_authority=1,.ce_authority=2,.secure_ce_authority=3,.entropy_record=4,
         .characterization_record=5,.startup_test_record=6,.health_enable_epoch=7,
         .platform_evidence={1},.ce_evidence={2},.entropy_evidence={3},
-        .ce={.profile=A733_CE_TRNG_ONLY},
         .startup_deadline_us=8000,.client_deadline_us=9500,.peer_port=80,.request_bytes=4,.response_bytes=4,
         .client_timeout_ticks=3,.firmware_address={0x43010000,0x43020000,0x43030000,0x43040000},
         .firmware_bytes={1708,28468,23272,341260}};
@@ -741,47 +713,51 @@ int main(void)
         assert(!startup_profile_valid(&full,digest,&id));
     }
     call_before_radio();
-    shared.used=1;source.engine=&engine;engine.binding.registry=&shared.clocks;
+    shared.used=1;
     atomic_init(&recovery_state,1);
-    struct board_radio_config c={.shared=&shared,.chip_id=&id,.recovery_state=&recovery_state,
-        .station={.owner_task=task,.bootstrap_deadline=500},
-        .entropy={.source=&source,.owner=task,.clock=&shared.counter,.qualification_record=9},
-        .target={.security=AIC8800_WIFI_WPA2_PSK_CCMP,.beacon_evidence=8},
-        .security={.beacon_record=8,.entropy_record=9},.network={.bootstrap=task,.network={.entropy_record=9}},
-        .startup_deadline_us=8000,.association_timeout_us=1000,.security_timeout_us=2000};
-    c.chip_id=NULL;assert(!board_radio_init(&app,&c)&&!app.self);c.chip_id=&id;
-    c.security.beacon_record=7;assert(!board_radio_init(&app,&c)&&!app.self);c.security.beacon_record=8;
-    assert(board_radio_init(&app,&c));assert(!board_radio_init(&app,&c));
-    scheduler=taskSCHEDULER_RUNNING;
-    task=(TaskHandle_t)(uintptr_t)2;assert(board_radio_poll(&app)==BOARD_RADIO_INVALID&&!entropy_calls);
-    task=c.station.owner_task;
-    app.station.dispatcher.initialized=1;
-    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&connects==1&&app.startup_events==1&&app.diagnostic_records==1);
-    app.station.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
-    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&security_calls==1&&app.stage==CONNECTING);
-    boundary=1;assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SECURING);
-    app.station.wifi.link=AIC8800_WIFI_SECURED;app.station.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
-    /* The authorized station starts the network task with the qualified source's words, and its poll reports the
-     * network once the station runs it and holds an address. */
-    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&network_calls==1&&app.stage==ONLINE&&start_words[3]==0x5a5a5a5au);
-    station_result=A733_STATION_NETWORK;
-    assert(board_radio_poll(&app)==BOARD_RADIO_NETWORK);
-    /* Posted before the radio was built, kept through its start and performed once the network runs. */
-    assert(atomic_load(&first_call.state)==SUNSTONE_NET_CALL_DONE&&first_call.result==1);
-    refused_calls();
-    /* A full station has no client exchange: its TCP profiles ran on the old network service. */
-    task=(TaskHandle_t)(uintptr_t)2;assert(board_radio_client_poll(&app)==-1);task=c.station.owner_task;
-    entropy_failed=1;unsigned calls=station_calls;
-    assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&station_calls==calls&&retained==1);
-    station_result=A733_STATION_MANAGEMENT;
-    unsigned polls=entropy_calls;assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&entropy_calls==polls&&entropy_retains==2);
-    unsigned expected=1;assert(!atomic_compare_exchange_strong(&recovery_state,&expected,3));
-    assert((expected&4)&&atomic_load(&app.failed));
-    assert(board_radio_external_failure(&app)==BOARD_RADIO_RETAINED&&entropy_calls==polls&&entropy_retains==3);
+    {
+        /* Init admission, task ownership, pre-init service calls drained once ONLINE, and call refusal. */
+        struct board_radio_config c={.shared=&shared,.chip_id=&id,.recovery_state=&recovery_state,
+            .station={.owner_task=task,.bootstrap_deadline=500,
+                .wifi={.channel_count=2,.channels={{.frequency=2412},{.frequency=2437}}}},
+            .security={.entropy=os_ce_entropy_bytes,.entropy_record=9,.beacon_record=9,
+                .ticks_per_second=1000000,.command_timeout=1000},
+            .network={.bootstrap=task,.clients={client_task},
+                .network={.dhcp=1,.entropy_record=9,.tx_timeout=5,.address_timeout=5}},
+            .startup_deadline_us=8000,.scan_timeout_us=1000,.connect_timeout_us=500,.security_timeout_us=700,
+            .address_timeout_us=2000,.resolve_name="example.com",.resolve_bytes=11,.resolve_timeout=40,
+            .scan_only=1,.associate=1,.address=1,.report_memory={arena_allocate,arena_release,&allocations}};
+        c.scan_only=0;assert(!board_radio_init(&app,&c)&&!app.self);c.scan_only=1;
+        c.chip_id=NULL;assert(!board_radio_init(&app,&c)&&!app.self);c.chip_id=&id;
+        assert(board_radio_init(&app,&c));assert(!board_radio_init(&app,&c));
+        scheduler=taskSCHEDULER_RUNNING;
+        task=(TaskHandle_t)(uintptr_t)2;assert(board_radio_poll(&app)==BOARD_RADIO_INVALID);
+        task=c.station.owner_task;
+        staged=1;scan_events_left=0;scan_finished=0;entropy_is_ready=0;entropy_is_failed=0;ce_bytes=64;
+        app.station.dispatcher.initialized=1;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SCANNING);
+        scan_events_left=3;(void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);
+        entropy_is_ready=1;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==CONNECTING);
+        app.station.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SECURING);
+        app.station.wifi.link=AIC8800_WIFI_SECURED;app.station.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE);
+        station_result=A733_STATION_NETWORK;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
+        /* Posted before the radio was built, kept through its start and performed once the network runs. */
+        assert(atomic_load(&first_call.state)==SUNSTONE_NET_CALL_DONE&&first_call.result==1);
+        refused_calls();
+        station_result=A733_STATION_MANAGEMENT;ce_bytes=0;entropy_is_ready=0;scan_events_left=0;scan_finished=0;
+        assert(board_radio_external_failure(&app)==BOARD_RADIO_RETAINED&&(atomic_load(&recovery_state)&4)&&
+            atomic_load(&app.failed));
+        a733_radio_report_release(&app.report);
+        scan_calls=take_scan_calls=0;
+    }
     /* The staged service with no credential: guard request, scan before anything else, no
      * entropy, connect or network, and a terminal SCANNED result with every access point recorded. */
     memset(&app,0,sizeof(app));staged=1;scan_events_left=3;scan_finished=0;report_used=0;
-    unsigned entropy_before=entropy_calls,connects_before=connects,network_before=network_calls,security_before=security_calls;
+    unsigned begins_before=entropy_begins,connects_before=connects,network_before=network_calls,security_before=security_calls;
     struct board_radio_config scan_only={.shared=&shared,.chip_id=&id,.recovery_state=&recovery_state,
         .station={.owner_task=task,.bootstrap_deadline=500},
         .startup_deadline_us=8000,.scan_timeout_us=1000,.scan_only=1,.first_run_guard=1,
@@ -816,7 +792,7 @@ int main(void)
         /* Three sightings of two BSSIDs: listed = sightings - merges. */
         assert(report->scan.sightings==3&&report->scan.merges==1&&report->scan.sightings-report->scan.merges==report->ap_count);
     }
-    assert(entropy_calls==entropy_before&&connects==connects_before&&network_calls==network_before&&security_calls==security_before);
+    assert(entropy_begins==begins_before&&connects==connects_before&&network_calls==network_before&&security_calls==security_before);
     /* Shutdown: refused unless the transport is quiet, then only the platform is polled until DOWN. */
     {
         uint64_t before=app.station.transport.completed_transfers;(void)before;
@@ -1541,8 +1517,8 @@ int main(void)
     memset(&app,0,sizeof(app));scan_events_left=0;scan_finished=0;report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
     assert(board_radio_init(&app,&scan_only));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.station.dispatcher.initialized=1;
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SCANNING);
-    unsigned retains_before=entropy_retains;time_us=1100;
-    assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&entropy_retains==retains_before&&board_radio_report(&app)->head.failed==0);
+    time_us=1100;
+    assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&board_radio_report(&app)->head.failed==0);
     a733_radio_report_release(&app.report);
     /* The smallest probe: enumeration only. No widening request, no transport or firmware, and the owner
      * reports the terminal result as soon as the station says ENUMERATED. */
@@ -1624,10 +1600,10 @@ int main(void)
         sp.association_timeout_us=1000;sp.tcp_mode=1;storage_digest_bytes(&sp,sizeof(sp),sd);assert(!startup_profile_valid(&sp,sd,&id));
         sp.tcp_mode=0;storage_digest_bytes(&sp,sizeof(sp),sd);
         memset(&app,0,sizeof(app));scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);report_used=0;
-        struct board_radio_ce_provider ce={0};uint8_t providers[16]={0};unsigned guards=guard_calls,entropy_at=entropy_calls;
+        struct board_radio_ce_provider ce={0};uint8_t providers[16]={0};unsigned guards=guard_calls,begins_at=entropy_begins;
         assert(board_radio_startup(&app,&shared,&ce,providers,sizeof(providers),&sp,sd,&id,task,(TaskHandle_t)(uintptr_t)3,&recovery_state));
-        assert(app.config.scan_only&&app.config.first_run_guard&&guard_calls==guards+1&&ce.used&&!ce.pool_mutex);
-        assert(app.config.scan_timeout_us==1000&&app.startup_profile==&sp&&board_radio_report(&app)&&entropy_calls==entropy_at);
+        assert(app.config.scan_only&&app.config.first_run_guard&&guard_calls==guards+1&&ce.used);
+        assert(app.config.scan_timeout_us==1000&&app.startup_profile==&sp&&board_radio_report(&app)&&entropy_begins==begins_at);
         a733_radio_report_release(&app.report);
     }
     /* Link-loss recovery: unsolicited link loss parks the network, retires/finishes keys, backs off by one beacon

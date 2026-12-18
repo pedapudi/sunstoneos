@@ -8,12 +8,13 @@ the engine and memory after completion. The [entropy service](entropy.md) compos
 repeated tasks using one allocation from the actual linker memory pool.
 Physical randomness, health-test efficacy and board operation are unqualified.
 
-The implementation is in `drivers/crypto/a733_ce.c` and
-`drivers/crypto/a733_ce_native.c`. The interfaces are `include/a733_ce.h` and
-`include/a733_ce_native.h`. These files provide the common command controller. The [SHA and HMAC stream
-interface](crypto-hash.md) and the [AES mode interface](crypto-cipher.md)
-share its actual retained session with entropy. Hardware key selection and
-asymmetric APIs remain required.
+The pure CE v5 descriptor builders and parent-clock check live in
+[drivers/crypto/a733_ce.c](../drivers/crypto/a733_ce.c) and
+[include/a733_ce.h](../include/a733_ce.h). One straight-line device owner in
+[apps/os/ce.c](../apps/os/ce.c) drives the non-secure CE bank (`0x04603000`)
+for both the OS bring-up TRNG reservoir and the application API in
+[include/sunstone_ce.h](../include/sunstone_ce.h) (`ss_ce_hash` and
+`ss_ce_cipher`). Hardware key selection and asymmetric APIs remain unimplemented.
 
 ## Hardware path and memory ownership
 
@@ -92,7 +93,7 @@ a later stage needs the secure bank (key storage), it comes back with a board re
 
 The vendor bring-up order is: deassert the reset, enable the bus gate, enable the module clock with its parent
 `PLL_PERI0_400M` at 400 MHz, enable the MBUS gate and the system gate, then set the second entropy source
-(`sunxi_ce.c:1150-1225`). `a733_ce_clock.c` follows it from a CE held in reset and gated. The board's CE is not: at FEL
+(`sunxi_ce.c:1150-1225`). `apps/os/ce.c` follows it from a CE held in reset and gated. The board's CE is not: at FEL
 entry it reads `CE_CLK_REG` `0x81000000` and `CE_BGR_REG` `0x00030003` (queue entry 1793756349340594212-e9227edb), so an
 enabled CE is first taken down by the exact reverse of the bring-up, each step read back. That reset-and-gate cycle
 (`CE_BGR_REG` bits 17 and 16 for the resets, 1 and 0 for the gates) is the exclusion of whatever DMA the boot ROM left.

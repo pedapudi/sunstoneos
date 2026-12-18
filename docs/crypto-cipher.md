@@ -26,16 +26,15 @@ remote-client exclusion, independent prior DMA drain and recovery. These are
 physical prerequisites. An AES-only profile needs no entropy health assertion.
 A mixed profile retains the existing TRNG qualification requirements.
 
-The public API is [a733_ce_cipher.h](../include/a733_ce_cipher.h).
-`a733_ce_cipher_start` takes the mode, key, IV, AAD, tag length and direction,
-copies them and the input into private CPU staging and returns a generation.
-`a733_ce_cipher_begin` is the same call for AES-128 ECB. Polling that generation
-publishes output once, after every task and key cleanup succeeds. The output may
-reuse the caller's original input storage. Invalid key, IV, AAD, tag or data
-lengths, directions, aliases and stale generations cannot start a task.
-The AES capability bit, named `A733_CE_CAP_AES128` and aliased
-`A733_CE_CAP_AES`, admits every key size and mode, because they use the same
-execution unit, memory and security authority.
+The application API is [sunstone_ce.h](../include/sunstone_ce.h) (`ss_ce_cipher`),
+implemented by the CE device owner in [apps/os/ce.c](../apps/os/ce.c) using the
+pure symmetric descriptor builder (`a733_ce_desc_aes`) in
+[drivers/crypto/a733_ce.c](../drivers/crypto/a733_ce.c) and
+[a733_ce.h](../include/a733_ce.h). It supports AES-128, AES-192 and AES-256 in
+ECB, CBC and CTR modes, chaining 1024-byte hardware tasks in place or into a
+separate output buffer and scrubbing the DMA key, IV and data lines after every
+call. Invalid mode, direction, key length or non-block-aligned byte counts return
+`-1` without touching hardware.
 
 ## Symmetric descriptors use byte lengths and normal input keys
 

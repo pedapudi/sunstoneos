@@ -139,7 +139,7 @@ first board step: CPU-B to 1404 MHz at 800 mV with the A76 cores off.
 | TWI, S_TWI0 (PMIC) | S_TWI0 400 kHz, inherited and checked (`drivers/power/a733_pmic.c:113-145`); TWI9 and TWI11 at most 100 kHz | 400 kHz (dts:1946-1947) | 400 kHz standard fast mode | None for the PMIC; other TWI at the standard rate their devices need |
 | UART | APB_UART 24; Bluetooth UART 1.5 Mbaud with divisor 1 ([UART](uart.md)) | Radio firmware default 1.5 Mbaud ([Bluetooth HCI](bluetooth-hci.md)) | 10 Mb/s with a 160 MHz APB clock (DS:1704) | None at the radio's rate |
 | I2S | PLL_AUDIO1 3072 VCO, DIV5 614.4, I2S0 24.576 (`drivers/audio/a733_i2s_platform.c:7-15`) | Same parents and default (ccu.c, `pll_audio1_div5_clk`) | Audio rates | None |
-| Crypto engine | 400, PERI0_400M (`drivers/crypto/a733_ce_clock.c:79-87`) | 400 (dtsi:2408) | Not stated | None |
+| Crypto engine | 400, PERI0_400M (`apps/os/ce.c`, `clock_up`) | 400 (dtsi:2408) | Not stated | None |
 | DMA | Bus gates only; runs on AHB and MBUS | Same | Bus limits | Follows the MBUS gap |
 | GPADC, THS | 24, SYS24M on the 26 MHz board (`drivers/thermal/a733_thermal.c:96-121`) | 24 | 1 MHz sampling (DS:1792) | None |
 
