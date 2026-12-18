@@ -51,9 +51,10 @@ struct sunstone_net_reply {
  *  - MDNS_UNPUBLISH: withdraw the service handle.
  *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the boot's epoch. Zero serve_until keeps the
  *    ordinary serve bound; no OS caller sets another.
- *  - WIFI_PROBE: ask the firmware once for the station's signal and rate (radio-bench.c radio_bench_station_ask) and publish the
- *    answer in the shell's status record (apps/os/wifi-status.h); result 1 when it answered before deadline (the deadline
- *    clock, microseconds), 0 when it did not, there is no link, or the station was busy. handle is the call's own state.
+ *  - WIFI_STATUS: publish the station's state in the shell's status record (apps/os/wifi-status.h); online, first ask the
+ *    firmware once for the station's signal and rate (radio-bench.c radio_bench_station_ask) and publish again with the
+ *    answer. result 1 when done, 0 when the answer did not come by deadline (the deadline clock, microseconds; the first
+ *    record stands). handle is the call's own state.
  * The listener and its connections wake task. The caller keeps the call's memory until state is
  * SUNSTONE_NET_CALL_DONE, and the owner notifies task when it is. */
 enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,SUNSTONE_NET_CALL_CLOSE,
@@ -62,7 +63,7 @@ enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,
     SUNSTONE_NET_CALL_END_SERVE,SUNSTONE_NET_CALL_DISCOVER_SSH,SUNSTONE_NET_CALL_UNDISCOVER_SSH,
     SUNSTONE_NET_CALL_SSH_HOSTNAME,SUNSTONE_NET_CALL_WIFI_SCAN,SUNSTONE_NET_CALL_WIFI_UPDATE,
     SUNSTONE_NET_CALL_CONNECT,SUNSTONE_NET_CALL_MDNS_PUBLISH,SUNSTONE_NET_CALL_MDNS_UNPUBLISH,
-    SUNSTONE_NET_CALL_WIFI_PROBE };
+    SUNSTONE_NET_CALL_WIFI_STATUS };
 #define SUNSTONE_NET_CALL_POSTED 1u
 #define SUNSTONE_NET_CALL_DONE 2u
 struct net_sock;

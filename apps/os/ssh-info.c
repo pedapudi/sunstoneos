@@ -23,7 +23,8 @@ struct info_run {
     struct text head;   /* the net command's interface lines, sent before its socket summary */
     size_t bytes, sent;
     int status;
-    bool error, waiting, rates, baseline, forever, usage;
+    bool error, waiting, rates, baseline, forever, usage, summary;
+    uint64_t status_call;
     uint64_t interval_us, deadline_us, remaining;
 };
 
@@ -145,12 +146,7 @@ static void start(struct info_run *r, struct ssh_cmd *cmd)
         r->rates = r->baseline = timed;
         /* net shows the interface and counts the sockets; -a or an object path shows the registry's rows. */
         if (net && !all && !path) {
-            struct os_wifi_status status;
-            os_wifi_status_read(&status);
-            os_net_status_text(&r->head, &status);
-            if (r->head.error) { message(r, 1, "out of memory\n"); return; }
-            r->pending = r->head.s;
-            r->bytes = r->head.len;
+            r->summary = true;
             os_obs_view_summarize(r->view);
         }
         os_obs_view_begin(r->view);
@@ -257,6 +253,8 @@ static int next_log(struct info_run *r, struct ssh_cmd *cmd)
     return 1;
 }
 
+static int status_wait(struct ssh_cmd *cmd, uint64_t *deadline);
+
 static int step(struct ssh_cmd *cmd)
 {
     if (ssh_cmd_interrupted(cmd)) { stop(cmd); return 130; }
@@ -271,6 +269,16 @@ static int step(struct ssh_cmd *cmd)
         int rc = ssh_cmd_usage(cmd);
         if (rc != SSH_CMD_MORE) stop(cmd);
         return rc;
+    }
+    if (r->summary) {
+        /* The interface lines come first, from the record the owner publishes when asked. */
+        if (status_wait(cmd, &r->status_call)) return SSH_CMD_MORE;
+        struct os_wifi_status status;
+        os_wifi_status_read(&status);
+        os_net_status_text(&r->head, &status);
+        r->summary = false;
+        if (r->head.error) message(r, 1, "out of memory\n");
+        else { r->pending = r->head.s; r->bytes = r->head.len; }
     }
     if (!r->bytes) {
         int rc = r->log ? next_log(r, cmd) : next_view(r, cmd);
@@ -346,12 +354,23 @@ static void wifi_stop(struct ssh_cmd *cmd)
     ssh_cmd_state(cmd)[0] = 0;
 }
 
-/* One owner call measures the signal and rate first; the step polls for its answer and never blocks. state[2]: the call's
- * deadline, 0 when none is out. The probe is absent from the host check's build. */
+/* wifi and net ask the radio owner to publish the record (apps/os/wifi-probe.c); the step polls for the owner's answer and
+ * never blocks. *deadline: the call's, 0 before the ask and 1 when there was nothing to ask. The call is absent from the host
+ * check's build, which publishes the record itself. */
 extern uint64_t os_wifi_status_probe_start(uint64_t) __attribute__((weak));
 extern int os_wifi_status_probe_done(void) __attribute__((weak));
 #define WIFI_PROBE_US 300000u
 #define WIFI_POLL_US 10000u
+
+/* SSH_CMD_MORE while the call is out, else 0. */
+static int status_wait(struct ssh_cmd *cmd, uint64_t *deadline)
+{
+    if (!*deadline) *deadline = os_wifi_status_probe_start ? os_wifi_status_probe_start(WIFI_PROBE_US) : 0;
+    if (!*deadline) *deadline = 1;
+    if (*deadline == 1 || os_wifi_status_probe_done() || ssh_cmd_now(cmd) >= *deadline) return 0;
+    ssh_cmd_wake_at(cmd, ssh_cmd_now(cmd) + WIFI_POLL_US);
+    return SSH_CMD_MORE;
+}
 
 static int wifi_step(struct ssh_cmd *cmd)
 {
@@ -361,11 +380,7 @@ static int wifi_step(struct ssh_cmd *cmd)
     if (!t) {
         const int argc = ssh_cmd_argc(cmd);
         if (argc > 2 || (argc == 2 && strcmp(ssh_cmd_arg(cmd, 1), "status"))) return ssh_cmd_usage(cmd);
-        if (!st[2] && os_wifi_status_probe_start && (st[2] = os_wifi_status_probe_start(WIFI_PROBE_US)) == 0) st[2] = 1;
-        if (st[2] > 1 && !os_wifi_status_probe_done() && ssh_cmd_now(cmd) < st[2]) {
-            ssh_cmd_wake_at(cmd, ssh_cmd_now(cmd) + WIFI_POLL_US);
-            return SSH_CMD_MORE;
-        }
+        if (status_wait(cmd, &st[2])) return SSH_CMD_MORE;
         struct os_wifi_status status;
         t = calloc(1, sizeof *t);
         if (!t) return 1;

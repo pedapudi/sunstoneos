@@ -1,4 +1,5 @@
-/* The shell's one owner call for the Wi-Fi status: measure the signal and rate now. */
+/* The shell's owner call for the Wi-Fi status: the owner builds the record when asked (apps/os/board-radio.c publish_status),
+ * and online measures the signal and rate first. */
 #include "wifi-status.h"
 #include "sunstone_deadline.h"
 #include "sunstone_net.h"
@@ -10,14 +11,12 @@ static _Atomic bool posted;
 
 uint64_t os_wifi_status_probe_start(uint64_t timeout_us)
 {
-    struct os_wifi_status s;
-    os_wifi_status_read(&s);
-    /* Only a station with an address has a link to ask on; the owner is then running its passes. */
-    if (s.phase != OS_WIFI_ONLINE) return 0;
+    /* Before the owner has built the radio nobody answers, and posting would start the station: the record stays "not started". */
+    if (!os_wifi_station_built()) return 0;
     if (atomic_load_explicit(&posted, memory_order_acquire) &&
         atomic_load_explicit(&call.state, memory_order_acquire) != SUNSTONE_NET_CALL_DONE)
         return 0;
-    call = (struct sunstone_net_call){.op = SUNSTONE_NET_CALL_WIFI_PROBE, .task = xTaskGetCurrentTaskHandle(),
+    call = (struct sunstone_net_call){.op = SUNSTONE_NET_CALL_WIFI_STATUS, .task = xTaskGetCurrentTaskHandle(),
         .deadline = sunstone_deadline_now_us() + timeout_us};
     const uint64_t deadline = call.deadline;
     atomic_store_explicit(&posted, true, memory_order_release);

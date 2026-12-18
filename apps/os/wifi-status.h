@@ -29,7 +29,7 @@ struct os_wifi_status {
     uint8_t phase, cause;
     uint8_t ssid[32], ssid_bytes;       /* the network being joined or joined */
     /* The signal and rate as the scan that chose the access point saw them, until the firmware answers a probe
-     * (SUNSTONE_NET_CALL_WIFI_PROBE, asked once by each wifi command): measured_us is when it did, 0 before. The scan's rate
+     * (SUNSTONE_NET_CALL_WIFI_STATUS, asked by each wifi or net command): measured_us is when it did, 0 before. The scan's rate
      * is what the access point's beacon lets this chip expect; the firmware's is the rate of its last transmission. */
     uint8_t has_signal, has_rate, rate_measured;
     uint64_t measured_us;
@@ -46,10 +46,12 @@ struct os_wifi_status {
     uint64_t received_bytes, sent_bytes;
 };
 
-/* Asks the radio owner once to measure the signal and rate (apps/os/wifi-probe.c). start posts the call and returns its
- * deadline on the deadline clock, or 0 when there is nothing to ask (no link, or another command's call is still out);
- * done is 1 once the owner has completed it, by that deadline at the latest. The record keeps the scan's values when the
- * owner could not measure. probe is start and a wait for done, for a task that may block (the application's). */
+/* Asks the radio owner to publish the record (apps/os/wifi-probe.c), measuring the signal and rate first when it is online.
+ * Nothing publishes it otherwise. start posts the call and returns its deadline on the deadline clock, or 0 when there is
+ * nothing to ask (the radio is not built, or another command's call is still out): the record then stays as it was. done
+ * is 1 once the owner has completed the call, by that deadline at the latest. probe is start and a wait for done, for a task
+ * that may block (the application's). */
+int os_wifi_station_built(void);
 uint64_t os_wifi_status_probe_start(uint64_t timeout_us);
 int os_wifi_status_probe_done(void);
 void os_wifi_status_probe(uint64_t timeout_us);
