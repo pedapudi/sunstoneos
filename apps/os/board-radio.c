@@ -1407,7 +1407,7 @@ static void publish_status(const struct board_radio *r)
         struct net_stats stats;
         net_stats(net,&stats);
         s.received_bytes=stats.rx_bytes;s.sent_bytes=stats.tx_bytes;
-        s.address=address;s.gateway=address?net_gateway(net):0;
+        s.address=address;s.gateway=address?net_gateway(net):0;s.dns=address?net_dns_server(net):0;
     }
     if(!address)online_since=0;
     else if(!online_since)online_since=now;

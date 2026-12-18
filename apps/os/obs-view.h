@@ -18,6 +18,8 @@ struct os_obs_scan {
     bool cpu0_idle_valid;
 };
 struct os_obs_view *os_obs_view_open(const char *command, const char *path_filter);
+/* Count the socket rows and show the totals instead of the rows, for the net command. Select it before the first sample. */
+void os_obs_view_summarize(struct os_obs_view *);
 /* Use the single-record cursor even for a periodic command. Select it before
  * the first sample to compare inventory strategies on the same workload. */
 void os_obs_view_use_cursor(struct os_obs_view *);

@@ -20,6 +20,7 @@ struct info_run {
         bool following, batch_open, armed;
     } *log;
     const char *pending;
+    struct text head;   /* the net command's interface lines, sent before its socket summary */
     size_t bytes, sent;
     int status;
     bool error, waiting, rates, baseline, forever, usage;
@@ -42,6 +43,7 @@ static void stop(struct ssh_cmd *cmd)
         free(r->log);
     }
     os_obs_view_close(r->view);
+    free(r->head.s);
     free(r);
     ssh_cmd_state(cmd)[0] = 0;
 }
@@ -100,7 +102,7 @@ static void start(struct info_run *r, struct ssh_cmd *cmd)
     const char *name = ssh_cmd_arg(cmd, 0), *path = NULL;
     bool log = !strcmp(name, "log"), dmesg = !strcmp(name, "dmesg"), follow = false;
     bool timed = !strcmp(name, "top") || !strcmp(name, "accel");
-    bool have_interval = false, have_count = false;
+    bool have_interval = false, have_count = false, net = !strcmp(name, "net"), all = false;
     r->forever = !strcmp(name, "top");
     r->remaining = 1;
     r->interval_us = ssh_cmd_refresh_us(cmd);
@@ -108,6 +110,8 @@ static void start(struct info_run *r, struct ssh_cmd *cmd)
         const char *a = ssh_cmd_arg(cmd, i);
         if (log && !strcmp(a, "-f") && !follow) {
             follow = true;
+        } else if (net && !strcmp(a, "-a") && !all) {
+            all = true;
         } else if ((timed || log) && !strcmp(a, "-i") && !have_interval &&
                    interval(ssh_cmd_arg(cmd, ++i), &r->interval_us)) {
             have_interval = true;
@@ -139,6 +143,16 @@ static void start(struct info_run *r, struct ssh_cmd *cmd)
         r->view = os_obs_view_open(name, path);
         if (!r->view) { message(r, 1, "out of memory\n"); return; }
         r->rates = r->baseline = timed;
+        /* net shows the interface and counts the sockets; -a or an object path shows the registry's rows. */
+        if (net && !all && !path) {
+            struct os_wifi_status status;
+            os_wifi_status_read(&status);
+            os_net_status_text(&r->head, &status);
+            if (r->head.error) { message(r, 1, "out of memory\n"); return; }
+            r->pending = r->head.s;
+            r->bytes = r->head.len;
+            os_obs_view_summarize(r->view);
+        }
         os_obs_view_begin(r->view);
     }
     return;
@@ -332,10 +346,12 @@ static void wifi_stop(struct ssh_cmd *cmd)
     ssh_cmd_state(cmd)[0] = 0;
 }
 
-/* The probe blocks its task for the owner's answer: the console's task may wait for the owners (as setup does), the SSH
- * service's must not. */
-extern void os_wifi_status_probe(uint64_t) __attribute__((weak));
+/* One owner call measures the signal and rate first; the step polls for its answer and never blocks. state[2]: the call's
+ * deadline, 0 when none is out. The probe is absent from the host check's build. */
+extern uint64_t os_wifi_status_probe_start(uint64_t) __attribute__((weak));
+extern int os_wifi_status_probe_done(void) __attribute__((weak));
 #define WIFI_PROBE_US 300000u
+#define WIFI_POLL_US 10000u
 
 static int wifi_step(struct ssh_cmd *cmd)
 {
@@ -345,8 +361,12 @@ static int wifi_step(struct ssh_cmd *cmd)
     if (!t) {
         const int argc = ssh_cmd_argc(cmd);
         if (argc > 2 || (argc == 2 && strcmp(ssh_cmd_arg(cmd, 1), "status"))) return ssh_cmd_usage(cmd);
+        if (!st[2] && os_wifi_status_probe_start && (st[2] = os_wifi_status_probe_start(WIFI_PROBE_US)) == 0) st[2] = 1;
+        if (st[2] > 1 && !os_wifi_status_probe_done() && ssh_cmd_now(cmd) < st[2]) {
+            ssh_cmd_wake_at(cmd, ssh_cmd_now(cmd) + WIFI_POLL_US);
+            return SSH_CMD_MORE;
+        }
         struct os_wifi_status status;
-        if (ssh_cmd_local(cmd) && os_wifi_status_probe) os_wifi_status_probe(WIFI_PROBE_US);
         t = calloc(1, sizeof *t);
         if (!t) return 1;
         st[0] = (uintptr_t)t;
@@ -382,7 +402,7 @@ const struct ssh_command os_ssh_info_commands[] = {
     CMD("rt", "show real-time wake, jitter and deadline statistics", VIEW),
     CMD("irqs", "list interrupt counts and handler time by core", VIEW),
     CMD("accel", "sample accelerator utilisation", "[-i SECONDS] [-n SAMPLES] [OBJECT]"),
-    CMD("net", "show the network interface and its sockets", VIEW),
+    CMD("net", "show the Wi-Fi interface, its address and traffic, and a count of sockets by state; -a lists every socket", "[-a] [OBJECT]"),
     {.name="wifi", .help="show the Wi-Fi connection: network, signal, channel, address, time online; scan, list, join and forget are over SSH",
      .step=wifi_step, .stop=wifi_stop, .usage="[status]"},
     CMD("bt", "show Bluetooth controller state", VIEW),

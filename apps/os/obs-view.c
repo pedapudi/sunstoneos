@@ -51,6 +51,16 @@ struct observations {
 typedef int next_row_fn(struct os_obs_view *, const char *, const char **, size_t *);
 static next_row_fn cursor_row, inventory_row;
 
+/* What the net summary keeps of the socket rows: a count per TCP state (named by the schema's labels), the UDP sockets,
+ * and the ports that listen. */
+#define TALLY_STATES 16u
+#define TALLY_PORTS 8u
+struct tally {
+    unsigned counts[TALLY_STATES], udp, ports, extra_ports;
+    char names[TALLY_STATES][16];
+    uint16_t port[TALLY_PORTS];
+};
+
 struct os_obs_view {
     next_row_fn *next_row;
     struct ss_obs_cursor cursor;
@@ -66,7 +76,8 @@ struct os_obs_view {
     struct text text;
     struct os_obs_scan scan;
     uint64_t now_us;
-    bool begun, baseline, matched, sampled, done, timed;
+    bool begun, baseline, matched, sampled, done, timed, summary;
+    struct tally tally;
 };
 
 static int resize_copy(struct ss_obs_buf *b)
@@ -111,6 +122,11 @@ struct os_obs_view *os_obs_view_open(const char *command, const char *filter)
         memcpy(v->filter, filter, n);
     }
     return v;
+}
+
+void os_obs_view_summarize(struct os_obs_view *v)
+{
+    if (!v->begun) v->summary = true;
 }
 
 void os_obs_view_use_cursor(struct os_obs_view *v)
@@ -186,6 +202,70 @@ static bool counter(const struct ss_obs_schema_info *s, const struct ss_obs_row 
         return true;
     }
     return false;
+}
+
+/* The cell named name, whatever its type; false when the field is absent from the row. */
+static bool cell(const struct ss_obs_schema_info *s, const struct ss_obs_row *r, const char *name,
+                 const struct ss_obs_field_info **info, uint64_t *value)
+{
+    const struct ss_obs_field_info *f = ss_obs_fields(s);
+    const struct ss_obs_cell *cells = ss_obs_cells(r);
+    for (size_t i = 0; i < s->count; ++i) {
+        if (!cells[i].present || strcmp(ss_obs_text(s, f[i].name), name)) continue;
+        *info = f + i;
+        *value = cells[i].value;
+        return true;
+    }
+    return false;
+}
+
+static void tally_add(struct tally *t, const struct ss_obs_schema_info *s, const struct ss_obs_row *r)
+{
+    const struct ss_obs_field_info *info;
+    uint64_t protocol, state, port;
+    if (cell(s, r, "protocol", &info, &protocol)) {
+        const char *label = ss_obs_label(s, info, (size_t)protocol);
+        if (label && !strcmp(label, "udp")) { ++t->udp; return; }
+    }
+    if (!cell(s, r, "state", &info, &state) || state >= TALLY_STATES) return;
+    const char *label = ss_obs_label(s, info, (size_t)state);
+    if (!label) return;
+    if (!t->counts[state]++) {
+        strncpy(t->names[state], label, sizeof t->names[state] - 1);
+    }
+    if (label && !strcmp(label, "listen") && cell(s, r, "port", &info, &port) && port) {
+        if (t->ports < TALLY_PORTS) t->port[t->ports++] = (uint16_t)port;
+        else ++t->extra_ports;
+    }
+}
+
+static void tally_text(struct text *t, const struct tally *k)
+{
+    unsigned total = k->udp;
+    for (size_t i = 0; i < TALLY_STATES; ++i) total += k->counts[i];
+    word(t, "  sockets    ");
+    number(t, total);
+    const char *separator = total ? ": " : "";
+    for (size_t i = 0; i < TALLY_STATES; ++i) {
+        if (!k->counts[i]) continue;
+        word(t, separator);
+        number(t, k->counts[i]);
+        word(t, " ");
+        word(t, k->names[i]);
+        separator = ", ";
+    }
+    if (k->udp) { word(t, separator); number(t, k->udp); word(t, " udp"); }
+    word(t, "\n");
+    if (k->ports) {
+        word(t, "  listening  tcp ");
+        for (unsigned i = 0; i < k->ports; ++i) {
+            if (i) word(t, ", ");
+            number(t, k->port[i]);
+        }
+        if (k->extra_ports) { word(t, " and "); number(t, k->extra_ports); word(t, " more"); }
+        word(t, "\n");
+    }
+    word(t, "  each one   net -a\n");
 }
 
 static void field(struct text *t, const struct ss_obs_schema_info *s, const struct ss_obs_row *r, size_t i)
@@ -329,6 +409,11 @@ static int read_row(struct os_obs_view *v, struct ss_obs_reader *reader, const c
     if (rc == -ENOENT) return 1;
     if (rc && rc != -EAGAIN) return rc;
     v->matched = true;
+    if (v->summary) {
+        /* The net command's summary: rows are counted, not shown. */
+        if (rc != -EAGAIN && !strncmp(path, "socket/", 7)) tally_add(&v->tally, s, v->row.data);
+        return 1;
+    }
     v->text.len = 0;
     if (!v->baseline) printable(&v->text, path, strlen(path), false);
     if (rc == -EAGAIN) {
@@ -402,6 +487,14 @@ int os_obs_view_next(struct os_obs_view *v, const char **line, size_t *bytes)
         return 1;
     }
     v->done = true;
+    if (v->summary) {
+        v->text.len = 0;
+        tally_text(&v->text, &v->tally);
+        if (v->text.error) return v->text.error;
+        *line = v->text.s;
+        *bytes = v->text.len;
+        return 1;
+    }
     if (v->filter && !v->matched) return -ENOENT;
     if (!v->matched && !v->baseline) {
         *line = "no objects\n";

@@ -127,6 +127,13 @@ void *net_lwip_calloc(size_t count, size_t size)
     return size && count > SIZE_MAX / size ? NULL : net_lwip_malloc(count * size);
 }
 
+uint32_t net_dns_server(const struct net *n)
+{
+    (void)n;
+    const ip_addr_t *server = dns_getserver(0);
+    return server && IP_IS_V4(server) ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(server))) : 0;
+}
+
 void net_lwip_free(void *q)
 {
     if (!q)

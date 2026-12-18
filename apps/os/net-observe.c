@@ -17,7 +17,7 @@ static bool publish(struct ss_obs_writer *writer, const char *path, const struct
     return ss_obs_publish(writer, &sample) == 0;
 }
 
-void os_observe_socket(struct ss_obs_writer *w, bool udp, bool listening, const struct stcp_conn *c, uint64_t now)
+void os_observe_socket(struct ss_obs_writer *w, bool udp, bool listening, uint16_t port, const struct stcp_conn *c, uint64_t now)
 {
     static const char *const protocols[] = {"tcp", "udp"};
     static const char *const states[] = {"closed", "listen", "syn-sent", "syn-received", "established",
@@ -28,8 +28,10 @@ void os_observe_socket(struct ss_obs_writer *w, bool udp, bool listening, const 
         ENUM("state", states, "TCP connection state"),
         U64("acked", "bytes", SS_OBS_COUNTER, "TCP stream bytes cumulatively acknowledged"),
         U64("srtt", "us", SS_OBS_GAUGE, "Smoothed TCP round-trip time"),
+        U64("port", "", SS_OBS_GAUGE, "Local port, zero until bound"),
     };
     struct ss_obs_value values[LENGTH(fields)] = {number(udp)};
+    values[4] = number(port);
     if (!udp) values[1] = number(listening ? STCP_LISTEN : STCP_CLOSED);
     if (c) {
         struct stcp_info info;

@@ -37,7 +37,7 @@ struct os_wifi_status {
     uint16_t frequency_mhz;             /* 0 until a channel is chosen */
     uint8_t width_mhz;                  /* 20, 40 or 80 */
     uint32_t rate_kbit;
-    uint32_t address, gateway;          /* IPv4, host order; 0 for none */
+    uint32_t address, gateway, dns;     /* IPv4, host order; 0 for none */
     uint64_t online_since_us;           /* when the address was leased */
     uint32_t reconnects;                /* links restored since the station started */
     uint8_t refused, auth_failed;       /* consecutive failures of the current attempt run */
@@ -46,14 +46,19 @@ struct os_wifi_status {
     uint64_t received_bytes, sent_bytes;
 };
 
-/* Asks the radio owner once, for at most timeout_us, to measure the signal and rate, and returns when it has answered or
- * the time has passed; the record keeps the scan's values on a failure. Blocks the calling task: the USB0 console and the
- * application's task call it, never the SSH service's (apps/os/wifi-probe.c). */
+/* Asks the radio owner once to measure the signal and rate (apps/os/wifi-probe.c). start posts the call and returns its
+ * deadline on the deadline clock, or 0 when there is nothing to ask (no link, or another command's call is still out);
+ * done is 1 once the owner has completed it, by that deadline at the latest. The record keeps the scan's values when the
+ * owner could not measure. probe is start and a wait for done, for a task that may block (the application's). */
+uint64_t os_wifi_status_probe_start(uint64_t timeout_us);
+int os_wifi_status_probe_done(void);
 void os_wifi_status_probe(uint64_t timeout_us);
 /* Radio owner only. */
 void os_wifi_status_publish(const struct os_wifi_status *);
 /* Any task: a consistent copy of the latest record. */
 void os_wifi_status_read(struct os_wifi_status *);
+/* Appends the interface lines of the net command: state, address, gateway, DNS server and traffic. */
+void os_net_status_text(struct text *t, const struct os_wifi_status *);
 /* Appends the person-readable status, one fact to a line, to t; now_us is the reader's clock reading. */
 void os_wifi_status_text(struct text *t, const struct os_wifi_status *, uint64_t now_us);
 

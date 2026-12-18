@@ -112,6 +112,8 @@ void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32
 void net_echo(struct net *n, uint32_t addr, void (*done)(void *, uint32_t), void *ctx, uint64_t now);
 void net_query_cancel(struct net *n, void *ctx);
 uint32_t net_gateway(const struct net *n);
+/* The first DNS server the lease gave (host order), 0 without one. Called from the task that runs the network, as lwIP is. */
+uint32_t net_dns_server(const struct net *n);
 
 /* The driver's upcalls: each frame of a receive transfer, valid only during the call, then the transfer's end. */
 void net_rx(struct net *n, const uint8_t *frame, size_t len, uint64_t now);

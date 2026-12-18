@@ -206,7 +206,7 @@ static void status(void)
     assert(!strcmp(cmd.output,"object not found\n"));
     ss_obs_retire(&sensor);
 
-    const char *empty[] = {"ps","free","lsdev","lsusb","sensors","clocks","rails","rt","irqs","net","bt","accel"};
+    const char *empty[] = {"ps","free","lsdev","lsusb","sensors","clocks","rails","rt","irqs","bt","accel"};
     for (size_t i=0; i<COUNT(empty); ++i) {
         cmd = COMMAND(empty[i]); run(&cmd,0);
         assert(!strcmp(cmd.output,"no objects\n"));
@@ -515,8 +515,43 @@ static void wifi(void)
     run(&cmd, 2);
 }
 
+/* net prints the interface and counts the sockets by state with the listening ports; -a lists the sockets. */
+static void net(void)
+{
+    static const char *const protocols[] = {"tcp", "udp"};
+    static const char *const states[] = {"closed", "listen", "time-wait"};
+    const struct ss_obs_field fields[] = {
+        {"protocol", SS_OBS_ENUM, "", SS_OBS_GAUGE, "Transport protocol", 0, protocols, COUNT(protocols)},
+        {"state", SS_OBS_ENUM, "", SS_OBS_GAUGE, "TCP connection state", 0, states, COUNT(states)},
+        {"port", SS_OBS_U64, "", SS_OBS_GAUGE, "Local port", 0, NULL, 0},
+    };
+    struct ss_obs_writer sockets[4] = {{0}};
+    const char *const paths[] = {"socket/1", "socket/2", "socket/3", "socket/4"};
+    const struct ss_obs_value rows[4][3] = {
+        {VALUE(0), VALUE(1), VALUE(22)}, {VALUE(0), VALUE(2), VALUE(0)}, {VALUE(0), VALUE(2), VALUE(0)},
+        {VALUE(1), {0}, VALUE(5353)},
+    };
+    for (size_t i = 0; i < COUNT(sockets); ++i) {
+        declare(&sockets[i], paths[i], fields, COUNT(fields));
+        set(&sockets[i], 10, rows[i], COUNT(fields));
+    }
+    struct os_wifi_status s = {.phase = OS_WIFI_ONLINE, .address = 0xc0000214, .gateway = 0xc0000201, .dns = 0xc0000201,
+        .received_bytes = 5, .sent_bytes = 7};
+    os_wifi_status_publish(&s);
+    struct ssh_cmd cmd = COMMAND("net");
+    run(&cmd, 0);
+    assert(strstr(cmd.output, "wifi0  online\n") && strstr(cmd.output, "192.0.2.20, gateway 192.0.2.1, dns 192.0.2.1"));
+    assert(strstr(cmd.output, "sockets    4: 1 listen, 2 time-wait, 1 udp\n") && strstr(cmd.output, "listening  tcp 22\n"));
+    assert(!strstr(cmd.output, "socket/"));
+    cmd = COMMAND("net", "-a");
+    run(&cmd, 0);
+    assert(strstr(cmd.output, "socket/2 protocol=tcp state=time-wait") && !strstr(cmd.output, "sockets    "));
+    for (size_t i = 0; i < COUNT(sockets); ++i) ss_obs_retire(&sockets[i]);
+}
+
 int main(void)
 {
+    net();
     usages();
     wifi();
     stops();

@@ -67,6 +67,25 @@ static const char *remedy(const struct os_wifi_status *s)
     }
 }
 
+void os_net_status_text(struct text *t, const struct os_wifi_status *s)
+{
+    static const char *const phases[] = {"not started", "starting", "searching", "joining", "waiting for an address", "online",
+        "not connected", "stopped"};
+    word(t, "wifi0  ");
+    word(t, s->phase < sizeof phases / sizeof *phases ? phases[s->phase] : "unknown");
+    word(t, "\n");
+    if (s->address) {
+        line(t, "address");
+        address(t, s->address);
+        if (s->gateway) { word(t, ", gateway "); address(t, s->gateway); }
+        if (s->dns) { word(t, ", dns "); address(t, s->dns); }
+        word(t, "\n");
+    }
+    line(t, "traffic");
+    number(t, s->received_bytes); word(t, " bytes received, ");
+    number(t, s->sent_bytes); word(t, " bytes sent\n");
+}
+
 void os_wifi_status_text(struct text *t, const struct os_wifi_status *s, uint64_t now_us)
 {
     static const char *const phases[] = {"not started", "starting", "searching for a saved network", "joining",

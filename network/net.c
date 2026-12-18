@@ -153,7 +153,7 @@ static struct net_sock *sock_new(struct net *n, enum sock_kind kind, struct stcp
         s->kind = kind;
         s->c = c;
 #ifdef SUNSTONE_SYSINFO_NET
-        os_observe_socket(&s->obs, kind == SK_UDP, kind == SK_LISTEN, c, n->now);
+        os_observe_socket(&s->obs, kind == SK_UDP, kind == SK_LISTEN, 0, c, n->now);
 #endif
         s->all_next = n->all;
         if (n->all)
@@ -231,7 +231,7 @@ static void tcp_event(void *ctx, struct stcp_conn *c, unsigned events)
     }
 #ifdef SUNSTONE_SYSINFO_NET
     /* An incoming handshake can be visible before accept maps its rings. */
-    if (!s->mapped && s->kind == SK_TCP) os_observe_socket(&s->obs, false, false, s->c, n->now);
+    if (!s->mapped && s->kind == SK_TCP) os_observe_socket(&s->obs, false, false, s->lport, s->c, n->now);
 #endif
     mark_dirty(s);
 }
@@ -800,7 +800,7 @@ static void sock_publish(struct net_sock *s)
         k->status |= SS_ST_ERROR | (uint32_t)STCP_ERR_ABORTED << SS_ST_ERROR_SHIFT;
     }
 #ifdef SUNSTONE_SYSINFO_NET
-    os_observe_socket(&s->obs, s->kind == SK_UDP, s->kind == SK_LISTEN, s->c, s->net->now);
+    os_observe_socket(&s->obs, s->kind == SK_UDP, s->kind == SK_LISTEN, s->lport, s->c, s->net->now);
 #endif
     if (ss_kernel_publish(k) && s->net->env.wake_app)
         s->net->env.wake_app(s->net->env.ctx, s);
