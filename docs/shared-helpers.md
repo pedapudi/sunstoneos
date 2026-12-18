@@ -89,9 +89,7 @@ buffer against the adapter instance and its locks. They stay local and call the
 shared predicate inside. Three one-line wrappers, `overlap` in
 `drivers/spi/a733_spi.c` and `drivers/uart/a733_uart.c` and `separate` in
 `drivers/npu/nbg_assembly.c`, convert pointers to integers and call the header
-function. Three helpers match no header function and stay local:
-`drivers/npu/nbg_sh_nt.c` `overlap` and `separate` (unchecked forms that treat
-zero length as disjoint), and the
+function. One helper matches no header function and stays local: the
 32-bit window check `range` in `platform/a733/cpu_entry_native.c`.
 
 ### Deadlines

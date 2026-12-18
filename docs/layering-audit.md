@@ -169,28 +169,16 @@ qualification service remains separate, as the
 [queue design](designs/gpu-compute-queue.md) specifies. The queue clears no output
 memory implicitly.
 
-### 7. The NPU admits only networks listed inside the driver, through one built-in client
+### 7. The NPU has one built-in client
 
-- **Admission table in the driver:** the admission table, including
-  `linear-i16-per-row`, is a source file in `drivers/npu`
-  (`drivers/npu/npu_models.inc`). The table generator writes
-  that file into the driver tree (`drivers/npu/catalogue.py`).
 - **One OS-created client:** the OS NPU service has one slot and one client
   task that the OS creates. Its policy is fixed: a 1 s submit cap and a 60 s
   work window (`apps/os/npu.c:185,248-250,291-297`).
-- **Fixed model count:** both image builds fail unless the catalogue holds
-  exactly five models (`apps/os/npu-catalogue.py:17`).
 - **Recognizer build gate:** the NPU build option refuses audio, radio and
   headset with the message "requires recorded recognition"
   (`cmake/a733-os.cmake:69-79`).
-- **Model profiles in L0:** an older single-model path reshapes the L0
-  device-memory layout through compile-time profiles for particular test
-  networks (`include/a733_device_memory_layout.h:16-35`,
-  `drivers/npu/nbg_sh_nt.c:28-61`).
-- **Correct structure:** a model table supplied at link time and composed
-  from the applications' registrations, runtime slots handed to registered
-  application tasks, and deadlines per request. The single-model
-  path is retired in favour of `npu_runtime`.
+- **Correct structure:** runtime slots handed to registered application
+  tasks, and deadlines per request.
 - **Severity:** blocks a second application. **Effort:** medium.
 
 ### 8. Audio capture is the recognizer's input path
