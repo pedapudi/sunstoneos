@@ -1,10 +1,10 @@
 /* Execute the actual OS request predicates. RTOS waits and runtime replies
  * are modeled; no MMIO or accelerator work occurs. */
-/* The open's construction (apps/os/npu.c construct: the reservation, the runtime's layout, the SDK, startup and interrupt
- * bindings) is what main() below sets up itself: the device state, its slot, the gate and the start. So the bootstrap's
- * call of construct() is this check's answer that the runtime is constructed: the declaration and the definition become
- * construct_unused(void), which nothing calls, and the call os_npu_check_constructed(). The rest of the bootstrap is the
- * production code. */
+/* This check replaces the runtime and the service with stubs, so the bootstrap's call of construct() (apps/os/npu.c: the
+ * reservation, the runtime's layout, the SDK, startup and interrupt bindings) has nothing to construct from. The call is
+ * answered here that the runtime is constructed: the declaration and the definition become construct_unused(void), which
+ * nothing calls, and the call os_npu_check_constructed(). construct() itself runs, with the real runtime and service, in every
+ * case of checks/os-npu-service.c. The rest of the bootstrap is the production code. */
 static int os_npu_check_constructed(void);
 #define construct(...) CONSTRUCT_ ## __VA_ARGS__
 #define CONSTRUCT_ os_npu_check_constructed()

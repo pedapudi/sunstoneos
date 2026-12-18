@@ -755,6 +755,17 @@ uint16_t umem_owner_of(struct umem *u, uint64_t pa)
     return owner;
 }
 
+/* The allocated extent that holds pa: one descent of the tree, under one lock. 0 when pa is free or outside the ledger. */
+int umem_extent_at(struct umem *u, uint64_t pa, struct umem_extent *out)
+{
+    lock(u);
+    const C *c = tree_floor(u, pa);
+    int found = c && pa - c->e.base < c->e.bytes && !(c->e.flags & E_FREE);
+    if (found) *out = (struct umem_extent){c->e.base, c->e.bytes, c->e.owner, c->e.policy, c->e.access};
+    unlock(u);
+    return found;
+}
+
 static const C *tree_first(const C *t)
 {
     while (t && t->e.left) t = t->e.left;

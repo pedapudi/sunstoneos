@@ -16,6 +16,10 @@ struct ss_udp;
  * data. The first use of the network starts Wi-Fi, and the socket opens once the board has joined a network, however long
  * that takes. NULL: buffer_bytes is 0, no memory, or the radio has failed. */
 struct ss_udp *ss_udp_open(uint32_t buffer_bytes);
+/* The same on the local port the application chooses, to receive what is sent to it (port 0 is ss_udp_open). A port that
+ * is taken, by another socket or by the OS's own use of it, fails the open once the network has it: the first send or
+ * receive returns -1. */
+struct ss_udp *ss_udp_open_on(uint16_t port, uint32_t buffer_bytes);
 /* Queue one datagram: 1, or 0 when it was not sent because the buffer has no room or the socket is not open yet, or -1 when
  * the network has ended, the datagram is empty or it can never fit. The task is notified when the socket opens, but not
  * when the buffer has room again. */

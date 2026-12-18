@@ -18,16 +18,22 @@ None of these files include an OS header, so the host checks compile the same fi
 `lwip:` are in the `src/` directory of lwIP at commit af676ca (version 2.2.2 development), pinned in
 `sources.lock.json` as `lwip` and fetched by `python3 tools/fetch-sources.py lwip`.
 
-## SSH discovery uses the IPv4 multicast link
+## Discovery of the board and its services uses the IPv4 multicast link
 
 The network owner runs the pinned lwIP mDNS responder from `src/apps/mdns`
 under its BSD-3-Clause licence. The build applies the port patches and
-compiles the original source with its licence headers. The responder joins
-the IPv4 multicast group using lwIP IGMP once the SSH listener and an address
-are available. Three probes precede the claim. If another responder has
+compiles the original source with its licence headers. The responder starts with
+the first service or hold of the name (the SSH listener, a service an application advertises through
+`include/sunstone_mdns.h`, or the name alone) and joins the IPv4 multicast group using lwIP IGMP once
+an address is available. All of them share one host name and one probe, and a service's instance carries the host's name.
+The responder keeps `MDNS_MAX_SERVICES` (4) places, and one announcement must fit one packet, so the
+packet (`MDNS_OUTPUT_PACKET_SIZE`, `network/lwip/lwipopts.h`) is sized for every place at its worst case:
+a service type of at most 15 characters and 100 bytes of text for an application's, the name, run and fingerprint
+for SSH. A service that leaves is said goodbye to with every other record, and the responder announces those that stay
+again; the last one to leave ends the responder. Three probes precede the claim. If another responder has
 claimed the name, the owner appends the next numeric suffix, logs the name
-and probes again. The board publishes its A record and an `_ssh._tcp` instance.
-SRV gives the listener port. The TXT strings give `name`, the run epoch
+and probes again. The board publishes its A record and, for each service, its PTR, SRV and TXT records; the SSH listener's is an `_ssh._tcp` instance.
+SRV gives the service's port. The TXT strings give `name`, the run epoch
 `run` in 16 lowercase hexadecimal digits when present, and the OpenSSH
 SHA-256 fingerprint `fp`.
 

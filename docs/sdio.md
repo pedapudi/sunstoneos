@@ -183,8 +183,8 @@ word passes through the CPU.
    resets to clear (`sunxi_mmc_start_dma`).
 2. It chains the buffer in 4 KiB descriptors, the last pointing at a zeroed
    slot (`sunxi_mmc_init_idma_des`). The largest CMD53, 261,632 bytes, needs 64
-   descriptors and the spare slot (`SUNXI_SDIO_DMA_DESCRIPTORS`). It cleans the
-   buffer's cache lines, writes DLBA, clears IDST, sets GCTRL's DMA enable and
+   descriptors and the spare slot (`SUNXI_SDIO_DMA_DESCRIPTORS`). It cleans a write's
+   buffer lines and invalidates a read's (the device overwrites them), writes DLBA, clears IDST, sets GCTRL's DMA enable and
    writes DMAC `0x82` (fixed burst, IDMAC on). For a read, when the owner waits
    on events, IDIE enables the receive interrupt, as the board kernel does.
 3. The transfer is complete when the response, data-over and, for a read,

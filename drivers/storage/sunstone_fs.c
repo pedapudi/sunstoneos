@@ -127,8 +127,10 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
             ++slot;
         }
         f->pool_slot = slot < fs->pool_buffers ? slot : SIZE_MAX;
-        uint8_t *buffer = f->pool_slot == SIZE_MAX ? malloc(fs->buffer_bytes) : fs->pool + slot * fs->buffer_bytes;
-        r = buffer ? FAIL(fwr_open(fs->volume, &f->file, path, mode, fs->prealloc_default, buffer, fs->buffer_bytes)) : -ENOMEM;
+        /* A heap buffer starts small and grows with what is written (grow); a pool buffer is the size the pool was given. */
+        const size_t bytes = f->pool_slot != SIZE_MAX || fs->buffer_bytes < SS_FS_FIRST_BUFFER ? fs->buffer_bytes : SS_FS_FIRST_BUFFER;
+        uint8_t *buffer = f->pool_slot == SIZE_MAX ? malloc(bytes) : fs->pool + slot * fs->buffer_bytes;
+        r = buffer ? FAIL(fwr_open(fs->volume, &f->file, path, mode, fs->prealloc_default, buffer, bytes)) : -ENOMEM;
         if (r) {
             if (f->pool_slot == SIZE_MAX) free(buffer);
             free(f);
@@ -138,10 +140,35 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
         f->position = f->file.size;
         f->next_writer = *writer;
         *writer = f;
+        fs->writer_bytes += f->file.capacity;
     }
     fs->files[fd - FD_BASE] = f;
     ++fs->open_files;
     return fd;
+}
+
+/* A heap-backed writer's buffer is the size of what the file has buffered: before n more bytes are accepted it doubles until
+ * the buffered bytes would stay below half of it, the point (fwr_service) at which a flush starts, so that a file the buffer
+ * holds whole is written once, at its close or sync, and a file that outgrows an allocation unit has the full buffer by then.
+ * A pool buffer and a buffer at the largest size stay as they are. A buffer that cannot grow, for want of memory or because
+ * the card is reading the old one, stays: the buffer then flushes in smaller pieces and the file is still correct. */
+static void grow(struct ss_fs *fs, struct ss_fs_file *f, size_t n)
+{
+    if (f->pool_slot != SIZE_MAX || f->file.capacity >= fs->buffer_bytes) return;
+    const uint64_t buffered = f->file.size - (f->file.written_to & ~(uint64_t)(FWR_SECTOR - 1));
+    const uint64_t want = 2 * (buffered + n) + 1;
+    size_t capacity = f->file.capacity;
+    while (capacity < want && capacity < fs->buffer_bytes)
+        capacity = capacity > fs->buffer_bytes / 2 ? fs->buffer_bytes : capacity * 2;
+    if (capacity == f->file.capacity) return;
+    uint8_t *buffer = malloc(capacity), *old = f->file.buffer;
+    if (!buffer) return;
+    const size_t old_bytes = f->file.capacity;
+    if (fwr_rebuffer(&f->file, buffer, capacity)) { free(buffer); return; }
+    volatile uint8_t *wipe = old;               /* the old buffer may have held a secret (ss_close_secret) */
+    for (size_t i = 0; i < old_bytes; ++i) wipe[i] = 0;
+    free(old);
+    fs->writer_bytes += capacity - old_bytes;
 }
 
 ssize_t ss_write_nowait(struct ss_fs *fs, int fd, const void *data, size_t n)
@@ -152,6 +179,7 @@ ssize_t ss_write_nowait(struct ss_fs *fs, int fd, const void *data, size_t n)
     if (!data && n) return -EINVAL;
     if (n && f->file.size == UINT32_MAX) return -EFBIG;
     if (n > UINT32_MAX - f->file.size) n = (size_t)(UINT32_MAX - f->file.size);
+    grow(fs, f, n);
     size_t k = fwr_write(&f->file, data, n);
     f->position = f->file.size;
     return (ssize_t)k;
@@ -165,6 +193,7 @@ ssize_t ss_write(struct ss_fs *fs, int fd, const void *data, size_t n)
     if (!data && n) return -EINVAL;
     if (n && f->file.size == UINT32_MAX) return -EFBIG;
     if (n > UINT32_MAX - f->file.size) n = (size_t)(UINT32_MAX - f->file.size);
+    grow(fs, f, n);
     const uint8_t *p = data;
     size_t done = 0;
     while (done < n) {
@@ -231,11 +260,12 @@ static int close_file(struct ss_fs *fs, int fd, bool secret)
         r = fwr_close(&f->file);
         if (secret) {
             volatile uint8_t *b = f->file.buffer;
-            for (size_t i = 0; i < fs->buffer_bytes; ++i) b[i] = 0;
+            for (size_t i = 0; i < f->file.capacity; ++i) b[i] = 0;
         }
         struct ss_fs_file **writer = &fs->writers;
         while (*writer != f) writer = &(*writer)->next_writer;
         *writer = f->next_writer;
+        fs->writer_bytes -= f->file.capacity;
         if (f->pool_slot == SIZE_MAX) free(f->file.buffer);
     }
     fs->files[fd - FD_BASE] = NULL;

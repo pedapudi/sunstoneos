@@ -280,7 +280,7 @@ static int resets_done(struct sunxi_sdio *h, uint32_t *value)
     return !dma_request(h) || (rd(h, DMAC, value) && !(*value & SUNXI_SMHC_DMAC_RESET));
 }
 /* Chain the request's buffer in 4 KiB descriptors, the last pointing at a zeroed slot, as the board kernel's
- * sunxi_mmc_init_idma_des does; clean the buffer; then point the IDMAC at the list and start it
+ * sunxi_mmc_init_idma_des does; clean a write's buffer and invalidate a read's; then point the IDMAC at the list and start it
  * (sunxi_mmc_start_dma). Only a read's last descriptor raises the receive interrupt, which IDIE enables when the
  * owner waits on events: the board kernel enables it for reads and waits for it besides data-over. */
 static int sdio_dma_start(struct sunxi_sdio *h)
@@ -303,7 +303,8 @@ static int sdio_dma_start(struct sunxi_sdio *h)
     }
     d[n].config = 0; d[n].size = 0; d[n].buffer = 0; d[n].next = 0;
     if (!sunxi_sdio_time(h, &began)) return 0;
-    if (h->config.ops.dma_sync(h->config.context, h->request.data, bytes, SUNXI_SDIO_DMA_BEFORE) != 1) {
+    if (h->config.ops.dma_sync(h->config.context, h->request.data, bytes,
+            (h->request.argument & START) ? SUNXI_SDIO_DMA_BEFORE : SUNXI_SDIO_DMA_BEFORE_READ) != 1) {
         sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return 0;
     }
     if (!sunxi_sdio_time(h, &ended)) return 0;

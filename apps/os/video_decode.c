@@ -110,7 +110,7 @@ static struct {
     unsigned attached;
     atomic_uint armed,irq_seen,irq_count,stray;
     uint64_t irq_ticks;
-    unsigned initialized,closed; /* closed: the decoder is closed for this power lifetime */
+    unsigned initialized,closed; /* closed: a fault closed the decoder for this power lifetime (the binding refuses an open) */
     RECORD(struct vdec_check_record info;)
     uint64_t limit; /* the deadline of the call that runs */
 } vd={.u={.owner=&owner,.binding=&vd.platform.decoder,.calls=&binding_calls,.core=&vd.platform.decoder.unit,
@@ -636,7 +636,7 @@ static int do_close(void)
         vd.info.closed_ticks=ss_counter_ticks();)
     copy_record();
     RECORD(if(faulted)vd.info.failed=at_fault;)
-    vd.closed=1;
+    if(faulted)vd.closed=1;
     video_unit_closed(&vd.u);
     return faulted?-1:1;
 }

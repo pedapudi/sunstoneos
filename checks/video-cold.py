@@ -7,7 +7,7 @@ register model of the CCU, the published nonsecure boot ROM and the decoder. PCK
 model's PPU words: the decoder requests it through its row and writes no PCK600 register. The model starts from the
 port 3-3 FEL words (gates 0x5c0 0x110103ff, 0x5e0 0xf1055803, 0x5e4 0x4; PLL_VE0 0x41305a00) and from fifteen other
 PLL entry and lock cases, the CCU words a hold-B fault left (refused at entry with no write), domain 2 OFF or adopted ON, critical gates clear after ON, two power lifetimes
-joined by the quiesce (docs/designs/video-pll.md), the VE+0x804 pulse under two readbacks that no source documents,
+joined by the quiesce, and a reopen in the same lifetime (docs/designs/video-pll.md), the VE+0x804 pulse under two readbacks that no source documents,
 and faults after the first write closed by a733_video_decoder_close. The OS service's lifetimes open the JPEG
 binding's decoder with a733_video_decoder_open, then decode the fixture with the executor at the board's device
 addresses under the run's own deadline: 661 writes. The run with the board's decoder identity prints those writes,
@@ -62,8 +62,11 @@ MUTANTS = [
      'unlocked read on a failed unit'),
     ('drivers/video/a733_video_platform.c', 'check(u,CCU+0x1b10,0x30001,0x20000)', 'check(u,CCU+0x1b10,0x30001,0x10000)',
      'entry requires 0x1b10 at POWER_OFF'),
-    ('drivers/video/a733_video_platform.c', 'p->checked=p->prepared=0;p->quiesced=1;u->failed=faulted;',
-     'p->checked=p->prepared=0;u->failed=faulted;', 'reopen after the quiesce'),
+    ('drivers/video/a733_video_platform.c', 'if(faulted){p->quiesced=1;return 1;}', 'if(faulted)return 1;',
+     'reopen after a faulted close'),
+    ('drivers/video/a733_video_platform.c', '    a733_video_unit_rearm(u);\n', '', 'reopen without rearming the start'),
+    ('drivers/video/a733_video_platform.c', 'p->cold_step=p->step=p->requested=0;', 'p->step=p->requested=0;',
+     'reopen from the end of the cold start'),
     ('drivers/video/a733_video_unit.c', '        if(u->ops.leave(u->cookie)!=1)u->uncertain=1;\n',
      '', 'a failure inside a hold keeps the mutex'),
     ('drivers/video/a733_video_unit.c', '!(w&UINT32_C(0xb8000000))', '!(w&UINT32_C(0x38000000))', 'entry with enable set'),

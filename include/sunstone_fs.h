@@ -13,6 +13,9 @@
 #include "fat32_rw.h"
 #include "fat32_dir.h"
 
+/* The first size of a write buffer that comes from the heap; it grows with what the file buffers, up to buffer_bytes. */
+#define SS_FS_FIRST_BUFFER 4096u
+
 /* Number of buffers supplied to the legacy ss_fs_init entry point. */
 #define SS_FS_MAX_FILES 8u
 
@@ -38,6 +41,7 @@ struct ss_fs {
     uint8_t *pool;
     size_t pool_buffers;
     size_t buffer_bytes;
+    size_t writer_bytes;         /* the capacity of every open writer's buffer, which a stop may have to flush */
     uint64_t prealloc_default;   /* clusters reserved when a file is created, in bytes; 0: none */
 };
 
@@ -46,7 +50,9 @@ struct ss_stat { uint64_t size; int is_directory; };
 /* Legacy initializer for a pool of SS_FS_MAX_FILES buffers. */
 int ss_fs_init(struct ss_fs *, struct fwr_volume *, uint8_t *pool, size_t buffer_bytes);
 /* Supply an optional pool of pool_buffers write buffers, each buffer_bytes long.
- * Write opens use the pool first, then allocate from the heap. Read-only opens
+ * Write opens use the pool first, then allocate from the heap. A pool buffer is buffer_bytes
+ * long; a heap buffer starts at SS_FS_FIRST_BUFFER and grows as the file buffers more, up to
+ * buffer_bytes, so a file costs memory in proportion to what it holds. Read-only opens
  * allocate only their descriptor and path. Close all descriptors before
  * reinitializing the filesystem. The buffer size is a multiple of 512.
  * To sustain a producer while a flush is in flight, allow one allocation unit

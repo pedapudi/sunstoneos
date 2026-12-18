@@ -17,7 +17,7 @@ from harness import environment
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CACHE = Path.home() / '.cache/sunstoneos'
-CHECK_INPUTS = ('tools/npu-fixtures.json', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'tools/npu-test-models.py', 'apps/npu-graphs/models-a1.json', 'apps/npu-graphs/models-a2.json', 'apps/npu-graphs/models-b.json', 'apps/npu-graphs/models-sh.json',
+CHECK_INPUTS = ('tools/npu-fixtures.json', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/npu-graph-index.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'tools/npu-test-models.py', 'apps/npu-graphs/models-a1.json', 'apps/npu-graphs/models-a2.json', 'apps/npu-graphs/models-b.json', 'apps/npu-graphs/models-sh.json',
                 'drivers/npu/a733_npu_runtime.c', 'drivers/npu/nbg_assembly.c',
                 'checks/os-npu-service.c', 'checks/os-npu-graphs.py', 'tools/npu-fixtures.json')
 sys.path.insert(0, str(ROOT / 'checks'))
@@ -27,7 +27,7 @@ parser.add_argument('--graphs', type=Path, default=CACHE / 'build/npu-graph-vari
 args = parser.parse_args()
 out = args.output.resolve(); out.mkdir(parents=True, exist_ok=False)
 artifacts = json.loads((args.graphs / 'artifacts.json').read_text())
-UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_declaration.c', 'drivers/npu/a733_npu_runtime.c', 'drivers/npu/a733_npu_runtime_interim.c', 'drivers/npu/npu_pool.c',
+UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'apps/os/npu-graph-index.c', 'drivers/npu/npu_declaration.c', 'drivers/npu/a733_npu_runtime.c', 'drivers/npu/a733_npu_runtime_interim.c', 'drivers/npu/npu_pool.c',
          'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_controller.c', 'drivers/npu/a733_npu_memory.c',
          'drivers/npu/a733_npu_mmu.c', 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_assembly.c',
          'drivers/npu/nbg_checksum.c', 'drivers/npu/nbg_relocation.c', 'drivers/storage/storage_digest.c',
@@ -58,10 +58,7 @@ for label, listing in (('a1', 'models-a1.json'), ('a2', 'models-a2.json'), ('b',
     exe = host_rtos.build(work / 'exe', [*UNITS, generated / 'npu-models.c'],
                           'os-npu-graphs', defines=DEFINES, includes=includes,
                           flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
-    # The reservation also covers graphs registered later (7 more of 262144 bytes, tensors of 262144 bytes, as the NPU bounds of
-    # the graphs application state): small graphs make those bounds the size of every region, whole pages.
-    done = subprocess.run([str(exe), '22', str(inputs)], capture_output=True, text=True,
-                          env={**environment(), 'NPU_BOUNDS': '7,262144,262144'}, timeout=1800)
+    done = subprocess.run([str(exe), '22', str(inputs)], capture_output=True, text=True, env=environment(), timeout=1800)
     (work / 'run.log').write_text(done.stdout + done.stderr)
     assert done.returncode == 0, (label, done.stdout[-600:], done.stderr[-800:])
     ran.append((label, len(names)))
@@ -86,8 +83,7 @@ for label, listing in (('a1', 'models-a1.json'), ('a2', 'models-a2.json'), ('b',
         pages = host_rtos.build(work / 'exe-pages', [*UNITS, generated / 'npu-models.c'], 'os-npu-graphs',
                                 defines=DEFINES + ['SUNSTONE_NPU_TENSOR_PAGE_SHIFTS={12,20,16}'], includes=includes,
                                 flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
-        r = subprocess.run([str(pages), '22', str(inputs)], capture_output=True, text=True,
-                           env={**environment(), 'NPU_BOUNDS': '7,262144,262144'}, timeout=1800)
+        r = subprocess.run([str(pages), '22', str(inputs)], capture_output=True, text=True, env=environment(), timeout=1800)
         (work / 'run-pages.log').write_text(r.stdout + r.stderr)
         assert r.returncode == 0, ('a1 with tensor pages', r.stdout[-600:], r.stderr[-800:])
         print('set a1, slots 1 and 2 in 1 MiB and 64 KiB pages:', r.stdout.strip().splitlines()[-1])

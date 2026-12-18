@@ -96,6 +96,12 @@ int a733_video_unit_init(struct a733_video_unit *u,const struct a733_video_unit_
     for(unsigned i=0;i<3;++i)u->selected_mhz[i]=mhz[i][(c->fabric[i]>>24)&7];
     return 1;
 }
+void a733_video_unit_rearm(struct a733_video_unit *u)
+{
+    u->deadline=0;
+    u->pll_inherited=0;
+    u->pll_state=u->pll_started=u->pll_locked=u->pll_done=u->pll_reads=0;
+}
 int a733_video_unit_fail(struct a733_video_unit *u)
 {
     if(u->locked){

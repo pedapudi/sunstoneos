@@ -116,13 +116,13 @@ static int barrier(void *cookie)
     if(!current(n)||!a733_platform_lock_live(n->locks))return 0;
     a733_mmio_dsb_sy();return 1;
 }
-/* Clean before a transfer, invalidate after a read: whole lines of a buffer inside one admitted region. */
+/* Clean before a write, invalidate before and after a read: whole lines of a buffer inside one admitted region. */
 static int radio_dma_sync(void *cookie,uint8_t *buffer,size_t bytes,unsigned phase)
 {
     struct a733_radio_platform_native *n=cookie;
     uintptr_t a=(uintptr_t)buffer;
     size_t span=(bytes+63u)&~(size_t)63u;
-    if(!current(n)||!bytes||span<bytes||(a&63u)||(phase!=SUNXI_SDIO_DMA_BEFORE&&phase!=SUNXI_SDIO_DMA_AFTER))return 0;
+    if(!current(n)||!bytes||span<bytes||(a&63u)||phase>SUNXI_SDIO_DMA_BEFORE_READ)return 0;
     for(unsigned i=0;i<n->dma_region_count;++i) {
         uintptr_t base=(uintptr_t)n->dma_regions[i].base;
         size_t size=n->dma_regions[i].bytes;

@@ -783,11 +783,8 @@ static void discover_ssh(void)
     /* Read now, when the network has started: a name set over the cable before that is announced at once. */
     uint8_t line[SS_BOARD_NAME_READ_BYTES];
     const size_t n = ssh.request.files ? os_storage_board_name(line) : 0;
-    if (!n || !os_board_name_parse(ssh.name, line, n)) {
-        const struct board_radio_chip_id *id = board_radio_chip_id();
-        if (!id) return;
-        os_board_name_default(ssh.name, id->words);
-    }
+    const struct board_radio_chip_id *id = board_radio_chip_id();
+    if (!os_board_name_choose(ssh.name, line, n, id ? id->words : NULL)) return;
     /* RFC 4253 section 6.6. OpenSSH fingerprints the complete public-key blob. */
     uint8_t key[] = {0, 0, 0, 11, 's', 's', 'h', '-', 'e', 'd', '2', '5', '5', '1', '9',
                      0, 0, 0, 32, [19 + 31] = 0};
