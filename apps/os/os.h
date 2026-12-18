@@ -21,23 +21,16 @@ unsigned os_pck_media_client(enum os_pck_media_client);
 int os_thermal_throttled(void);
 #include "sunstone_deadline.h"   /* OS_NO_DEADLINE_US */
 #include "npu.h"
-#include "a733_dma_platform.h"
-#include "a733_dma_startup.h"
 #include "a733_cpu_clock.h"
-/* DMA0's established facts in the handoff the OS derives: the watchdog owns recovery (A733_DMA_HANDOFF_REQUIRED). */
-#define OS_AUDIO_DMA_ESTABLISHED UINT32_C(0x3f)
 /* DMA0 is the OS's from startup (apps/os/dma-open.c): Secure EL3 opens it before EL1, sets every channel Non-secure and
- * routes every channel to the CPU, and EL1 adopts it for the RAM-copy service and the I2S stream, which share it through
- * one owner (apps/os/dma.c). */
+ * routes every channel to the CPU, and EL1 adopts it for the RAM-copy service (channel 1) and the I2S0 capture stream
+ * (channel 0), which share one straight-line owner on core 0 (apps/os/dma.c, apps/os/audio.c). */
 #define OS_DMA0_CPU_ROUTE UINT32_C(0xffff)
 /* DMA0's owner token in the clock registry. */
 #define OS_DMA0_OWNER UINT64_C(0x304144534f533733)
 /* The RAM-copy service's channel: channel 1, beside the I2S stream's channel 0. */
 #define OS_DMA_COPY_CHANNELS UINT16_C(0x0002)
 #define OS_DMA_STREAM_CHANNELS UINT16_C(0x0001)
-/* The handoff of DMA0 as the EL3 step leaves it, for the given service channels and startup deadline: the board fabric,
- * this boot's generation as the lease, the routes above and the established facts. */
-int os_dma0_handoff(uint16_t service_channels,uint64_t deadline_us,struct a733_dma_handoff *out);
 /* The services, their ids (OS_SERVICE_*), their start entries, whether each is a core or an optional service, and the
  * supervised tasks' ids (OS_TASK_*) come from one declaration (apps/os/os-services.h). */
 #include "os-services.h"
@@ -91,20 +84,12 @@ int os_cpu_clock_step(const struct a733_thermal_policy *);
 int os_cpu_clock_busy(void);
 /* EL0-safe: 1 once the boot's raise has finished, whatever its result. */
 int os_cpu_clock_ready(void);
-/* The RAM-copy service (include/sunstone_dma.h, apps/os/dma.c). The audio service's pool is DMA0's one owner and carries
- * the copy channels: os_audio_dma_pool gives that pool once the stream is bound (NULL before), and os_dma_copy_data the
- * copy buffers that os_dma_memory allocated for it. */
+/* The RAM-copy service and DMA0 owner (include/sunstone_dma.h, apps/os/dma.c): one task on core 0 serves both
+ * DMA0 channel 1 (RAM copy) and channel 0 (I2S0 capture, apps/os/audio.c) on INTID 143. */
 int os_dma_pins(struct a733_pin_handoff *);
 int os_dma_start(void);
 void os_dma0_irq(void);
 int os_dma_return_ready(void);
-/* The pool's return (apps/os/audio.c), before it quiesces the pool: a parked application makes no more calls, so the copy
- * service ends its channel for it (dma_service_abandon). */
-void os_dma_abandon_parked(void);
-int os_dma_copy_data(void **,size_t *);
-struct a733_dma_pool;
-struct a733_dma_pool *os_audio_dma_pool(void);
-/* 1 once the stream has failed: its stop then never retires the pool. */
 int os_audio_failed(void);
 /* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c): every bus the board description routes to the header. A
  * bus is touched only between its open and its close. */
@@ -140,13 +125,9 @@ void os_hio_irq(void);
 int os_rtc_pins(struct a733_pin_handoff *);
 int os_rtc_start(void);
 void os_rtc_irq(void);
-/* The capture stream (audio-stream.h); its start entry is
- * os_audio_stream_open, which the composition calls with the client's
- * configuration. */
+/* The capture stream (audio-stream.h); its start entry is os_audio_stream_open. */
 #include "audio-stream.h"
-void os_audio_task(void *);
 int os_audio_pins(struct a733_pin_handoff *);
-void os_audio_irq(void);
 /* The radio service's start entry (apps/os/radio.c): it registers the radio's stop step and touches nothing of the
  * module, whose owner and network client tasks main.c creates. */
 int os_radio_pins(struct a733_pin_handoff *);

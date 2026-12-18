@@ -48,8 +48,8 @@
  * tasks. class is OS_CORE or OS_OPTIONAL (above). owners is the number of tasks the entry can create whose entry function
  * registers a deadline owner (sunstone_deadline_register): the tasks its start function creates, and the tasks those tasks
  * create. The count assumes that each creation call creates one task. checks/deadline-owners.py derives the same number
- * from the linked code of each image and refuses a column that differs. The audio and dma rows both count the DMA0
- * pool's two tasks (OS_DMA_POOL_OWNERS). The npu row counts the queue's idle power owner, which the queue's open starts.
+ * from the linked code of each image and refuses a column that differs. The dma row creates the single owner task
+ * shared by DMA0 and I2S0 audio capture (apps/os/dma.c, apps/os/audio.c), so audio counts 0. The npu row counts the queue's idle power owner, which the queue's open starts.
  * The large row counts none. The sd row's task, the SD0 owner, registers when it opens the card for the first storage
  * call. The board's own tasks (apps/os/main.c) are not start entries: the PMIC and USB0 are core, and the USB host
  * (Type-C, port power, USB2) and the radio (owner and network client) are the optional services USB_HOST and RADIO. */
@@ -66,8 +66,8 @@
     X(CE, "ce", os_ce, os_ce_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(TLBI, "tlbi", os_tlbi, os_tlbi_start, OS_WITH_TLBI, 1, OS_CORE) \
     X(NPU, "npu", os_npu, os_npu_start, OS_ALWAYS, 4, OS_OPTIONAL) \
-    X(AUDIO, "audio", os_audio, os_capture_start, OS_ALWAYS, 3, OS_OPTIONAL) \
-    X(DMA, "dma", os_dma, os_dma_start, OS_ALWAYS, 2, OS_OPTIONAL) \
+    X(AUDIO, "audio", os_audio, os_capture_start, OS_ALWAYS, 0, OS_OPTIONAL) \
+    X(DMA, "dma", os_dma, os_dma_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(RADIO, "radio", os_radio, os_radio_start, OS_ALWAYS, 0, OS_OPTIONAL) \
     X(BLUETOOTH, "bluetooth", os_bluetooth, os_bluetooth_start, OS_ALWAYS, 0, OS_OPTIONAL) \
     X(I2C, "i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1, OS_OPTIONAL) \
@@ -102,7 +102,6 @@ enum os_service { OS_SERVICE_ROWS(OS_SERVICE_ID_) OS_SERVICE_USB_HOST, OS_SERVIC
 #define OS_SUPERVISED_ROWS(X) \
     X(THERMAL, "thermal", 1000000, OS_SERVICE_THERMAL, OS_ALWAYS) \
     X(NPU, "npu", 5000000, OS_SERVICE_NPU, OS_ALWAYS) \
-    X(AUDIO, "audio", 1000000, OS_SERVICE_AUDIO, OS_ALWAYS) \
     X(RADIO, "radio", 1000000, OS_SERVICE_RADIO, OS_ALWAYS) \
     X(NETWORK, "network", 1000000, OS_SERVICE_RADIO, OS_ALWAYS)
 
@@ -113,16 +112,13 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
 /* The deadline owners of the image, one slot each (runtime/deadline.c): every task that can register one. The image's
  * own tables size the slots from this sum (apps/os/image-tables.c), since only they see the services that the image
  * links per application (the video decoder and encoder). The terms:
- * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once,
- *   though both the audio and the dma rows count them: platform/a733/a733_dma_pool.c creates them for one pool
- *   per boot (its instance, which a second initialization refuses), the audio service's or the dma service's;
+ * - each linked start entry's owners column (the dma entry creates the one owner task shared by DMA0 and I2S0);
  * - the board's seven registering tasks (apps/os/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;
  * - the supervised application's main task (apps/os/application.c);
  * - the background load's tasks (runtime/bg_load.c), a measurement option;
  * - the latency diagnostic's wake tasks in its precise mode (apps/latency/workload.c), a measurement option. */
-#define OS_DMA_POOL_OWNERS 2u
 #define OS_BOARD_DEADLINE_OWNERS 7u
 #define OS_APPLICATION_DEADLINE_OWNERS 1u
 #ifdef SUNSTONE_BG_LOAD
@@ -140,7 +136,7 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
 #define OS_LATENCY_DEADLINES 0u
 #endif
 #define OS_START_OWNERS_(NAME, name, prefix, start, with, owners, class) with((owners) +)
-#define OS_DEADLINE_OWNERS (OS_SERVICE_ROWS(OS_START_OWNERS_) 0u - OS_DMA_POOL_OWNERS + \
+#define OS_DEADLINE_OWNERS (OS_SERVICE_ROWS(OS_START_OWNERS_) 0u + \
     OS_BOARD_DEADLINE_OWNERS + OS_APPLICATION_DEADLINE_OWNERS + OS_BG_DEADLINES + \
     OS_LATENCY_DEADLINES)
 /* The supervision table's rows after the application's, and the service each one follows, indexed by task id. Of the

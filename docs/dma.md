@@ -1,33 +1,27 @@
 # DMA controller implementation and qualification requirements
 
-The native [descriptor encoder](../drivers/dma/a733_dma.c) builds finite DMA
-chains for incrementing memory and fixed peripheral FIFO ports. It has no host
-execution model. The encoder compiles for AArch64 and has not executed on
-physical hardware.
+The native [descriptor encoder](../drivers/dma/a733_dma.c) builds finite and
+cyclic DMA chains for incrementing memory and fixed peripheral FIFO ports and
+validates DMA0's inherited fabric and peripheral clock registers.
 
-The [polled controller core](../drivers/dma/a733_dma_controller.c) implements
-channel claims, mapped-buffer ownership, cache-operation callbacks, completion,
-and bounded cancellation. It has no host model. The [RAM admission policy and
-native cache/MMIO adapter](dma-memory.md) have host and FreeRTOS emulator checks.
-The [DMA pool](dma-pool.md) registers board RAM, and the native
-policy admits the UART2, I2S0 and HDMI-audio FIFO routes their images use. The
-[DMA service](dma-service.md) serializes production access, and the
-[DMA platform startup](dma-platform.md) prepares DMA0 clocks, reset and CPU
-routing. The service can wait for the DMA0 interrupt between DMA events when
-the platform binds it; GIC routing of that interrupt, DMA1, descriptor addresses
-at or above `0xfffff800` and physical qualification remain open.
-The controller has not executed on physical hardware.
+One straight-line device owner task on core 0 ([apps/os/dma.c](../apps/os/dma.c),
+[apps/os/audio.c](../apps/os/audio.c), [apps/os/dma-internal.h](../apps/os/dma-internal.h))
+owns DMA0 (`0x04601000`, GIC INTID 143): channel 0 serves I2S0 microphone
+capture and channel 1 serves the fixed 4 KiB RAM-to-RAM copy service
+([include/sunstone_dma.h](../include/sunstone_dma.h)). Secure EL3 opens DMA0
+before EL1 starts ([apps/os/dma-open.c](../apps/os/dma-open.c)). Until the first
+copy or capture open, EL1 touches neither DMA0 nor its clock lease. On first use
+the owner validates static MMIO and buffer mappings and the GIC route once,
+leases `A733_CLOCK_DMA0` and its fabric parents, and verifies the EL3-adopted
+state. Steady-state copies and I2S transfers access private channel registers
+directly without `AT` translations or the global register lock. Host checks in
+[checks/dma-audio-owner.py](../checks/dma-audio-owner.py) exercise the real
+owner under AddressSanitizer and UndefinedBehaviorSanitizer.
 
 Calling the encoder alone performs no hardware access and does not transfer
 buffer ownership to a device. Before physical DMA experiments, qualify the independent
 watchdog and a reset path that returns to ROM without executing storage code.
 See [recovery requirements](watchdog.md).
-
-The [cyclic receive output check](designs/dma-rx-copy-ownership.md) excludes
-metadata and every retained channel allocation before observing progress.
-Twenty-six host refusal cases preserve memory and callback counts; an adjacent
-valid output copies its completed period. Sanitizers and twelve selected
-FreeRTOS cyclic-audio cases pass. Physical cyclic ordering remains unqualified.
 
 ## Hardware facts and unresolved addressing
 
@@ -210,97 +204,33 @@ management unit (IOMMU), cache ownership, or conflicts with other active channel
 
 ## Controller ownership and completion
 
-The [controller interface](../include/a733_dma_controller.h) requires serialized
-calls and an exclusive platform lease for its authorized channel mask.
-CPU interrupt routing alone is insufficient ownership evidence.
-The platform must prepare clocks, resets, and autogating before claiming channels.
-The controller never accesses the GIC. Each submission enables the channel's
-queue-end (finite) or package-end (cyclic) interrupt bit and the timeout bit,
-and poll acknowledges their pending events. The DMA0 interrupt therefore only
-wakes the caller, which still polls; the [service](dma-service.md) defines that
-wake path. Poll counts every acknowledgement that includes an interrupt-enabled
-bit in the controller's wrapping `events` counter. `a733_dma_event_wait()`
-reports whether a channel is active with its deadline more than a given margin
-away, so the caller can wait for the interrupt instead of polling each tick.
+The core-0 owner task ([apps/os/dma.c](../apps/os/dma.c)) serializes channel 0
+(I2S0 RX) and channel 1 (4 KiB RAM copy) and handles INTID 143 directly:
 
-Claims require CPU routing without always-on processor routing, a disabled idle
-channel, no pending or enabled interrupts, and zero pause, mode, and descriptor-high
-registers. Claiming a channel saves its descriptor pointer without writing hardware.
-The implementation never changes controller-global registers or processor routing.
+- **Adoption (once on first use):** validates MMIO and static buffer mappings
+  with `a733_mapping_check`, checks the EL3 GIC route (level-sensitive, core 0,
+  priority `0xd8`), leases `A733_CLOCK_DMA0` with fabric/PERI0/REF/OSC parents,
+  snapshots shared CCU words under `A733_PLATFORM_REGISTER_LOCK`, and verifies
+  all 16 channels quiet, `CPU_ROUTE == 0xffff`, `MCU_ROUTE == 0`, and
+  `AUTO_GATE == 4`.
+- **Channel operations:** `os_dma0_ch_claim` verifies quiet/routed state and
+  saves `DESCRIPTOR`; `os_dma0_ch_submit` programs `DESCRIPTOR`, `IRQ_ENABLE`
+  (`12` for finite queue-end + timeout, `10` for cyclic package-end + timeout),
+  reads them back, and enables the channel; `os_dma0_ch_stop` runs the vendor
+  mask-pause-disable-resume-drain sequence, clears pending bits, verifies idle
+  and quiet, and restores `DESCRIPTOR`.
+- **Interrupt and cache handling:** `os_dma0_irq` masks INTID 143 and wakes
+  `os-dma`; the owner checks channel pending bits, cleans/invalidates data and
+  descriptor cache lines as required, and rearms INTID 143 only while at least
+  one channel is active.
+- **Fault containment and stop:** a DMA0 fault stops active channels, notifies
+  `os_audio_on_dma_fault`, masks and retires INTID 143, verifies adopted state
+  and releases the clock lease (or retains it if state is unverified), marks
+  `OS_SERVICE_DMA` absent, and lets the board continue.
 
-A transfer provides a descriptor allocation, segments, and RAM mappings with
-explicit CPU addresses, bus addresses, sizes, and DMA read/write directions.
-Each allocation owns complete 64-byte cache lines. The platform callback must
-validate canonical RAM mappings and reject reserved or aliased memory.
-A separate callback validates each FIFO's request ID, address, access width,
-burst length, and direction against its peripheral.
-
-The core rejects buffer overlap with descriptors, controller state, or transfer
-metadata. Concurrent transfers can share read-only source allocations.
-Any overlap involving a writable allocation is rejected, including disjoint
-written byte ranges within the same owned cache lines. Two channels cannot use
-the same FIFO port in the same direction concurrently. A read FIFO and a write
-FIFO may share one register address, as the UART receive and transmit registers
-do; each direction still needs its own native port admission. CPU writes to
-leased allocations are forbidden.
-
-Submission retains the immutable transfer metadata and its allocations before
-cache preparation. It cleans source and descriptor lines, cleans and invalidates
-destination lines, and invokes the platform barrier before enabling the channel.
-Configuration readback and the transfer deadline must pass before enable.
-Cache preparation that exhausts the deadline causes failure without starting DMA.
-
-Polling distinguishes queue end from half/package events and timeout.
-It acknowledges only the selected channel's pending bits. Queue completion
-or a stop-register write alone does not prove that outstanding writes drained.
-The core requires the channel to be disabled and its busy bit to clear.
-It then verifies restored channel settings, invalidates destination lines, and
-invokes a final barrier before releasing allocations. Timeout takes precedence
-over queue completion when both events are observed.
-
-A FIFO producer must disable its DMA requests before poll stops the channel.
-`a733_dma_finite_state()` lets it observe queue end, error events and timeout
-for its active finite transfer without acknowledging them. The query applies
-the same routing, mode and descriptor-high checks as poll and retains the channel
-in recovery when they fail.
-
-Cancellation issues one pause/disable/resume sequence. Each poll performs a
-bounded amount of work and never waits internally. The caller schedules polls
-against a monotonic 64-bit tick source; elapsed-time arithmetic handles counter
-wrap. Transfer and stop durations must be nonzero and below half the counter range.
-
-| Returned state | Allocation ownership and next action |
-| --- | --- |
-| `ACTIVE` | Buffers remain leased; continue polling or request cancellation |
-| `STOPPING` | Stop or failed submission is draining; continue polling |
-| `COMPLETE` | Queue end, quiescence, and restoration observed; buffers released |
-| `CANCELED` or `FAILED` | Quiescence and restoration observed; buffers released, contents may be partial |
-| `RECOVERY` | Independent recovery required; retain every transfer for which `a733_dma_owns()` remains true |
-
-Ignored stop writes, uncleared pending events, failed restoration, or unexpected
-processor routing can leave a channel in recovery state. The core provides no
-forced-release or live-context reinitialization operation. Failed transfers remain
-in conflict checks so another channel cannot reuse their buffers.
-The platform must invoke independent recovery when required. An independent
-watchdog must also bound MMIO accesses that stall before a poll can return.
-
-The [native adapter](dma-memory.md) provides cache instructions, memory barriers,
-and page-translation validation. Platform integration must supply dedicated RAM
-reservations, verified FIFO routes, and serialization through the FreeRTOS service.
-The SMP runtime runs application tasks at the unprivileged exception level, EL0,
-so controller access requires a privileged service. Physical tests must establish
-that enable/busy observations and cache operations provide the assumed drain
-and visibility guarantees.
-
-The I2S application uses [fixed cyclic rings](i2s-stream.md#hardware-linked-repeated-streaming)
-with immutable TX and checked RX staging. RX device ordering and physical
-visibility remain unqualified.
-
-Pause, hardware timeout modes, burst mode, IOspeed mode,
-request handshakes, DMA1, physical interrupt delivery and GIC routing, IOMMU
-integration, and concurrent peripheral workloads remain required.
-Data addresses crossing 4 GiB boundaries and transfers near the upper address
-limit need physical tests; software representation does not establish bus behavior.
+Pause, hardware timeout modes, DMA1, IOMMU integration, and concurrent
+peripheral workloads remain open. Physical tests of `apps/dma-events/` and
+`apps/all-services/` qualify copy-channel and I2S0 transfers on hardware.
 
 ## Descriptor encoder build
 

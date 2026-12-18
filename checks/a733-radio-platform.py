@@ -115,7 +115,7 @@ assert refused['platform_failure'] and refused['platform_failure']['line'] > 0 a
 kernel = args.sources/'FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
 smp_port = args.evidence/'smp-port'
 smp_port.mkdir()
-run(['patch', '--silent', '-o', smp_port/'portmacro.h',
+run(['patch', '--silent', '--fuzz=0', '-o', smp_port/'portmacro.h',
      kernel/'portable/GCC/ARM_CR82/portmacro.h', root/'patches/freertos-smp-macro.patch'])
 native = [compiler, '--target=aarch64-none-elf', '-std=c11', '-O2', '-ffreestanding',
           '-fno-builtin', '-Wall', '-Wextra', '-Werror']

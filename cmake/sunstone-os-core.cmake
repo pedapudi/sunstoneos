@@ -383,14 +383,9 @@ list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800
 # The radio profile's bounds for an OS that runs until it is stopped (apps/os/radio_profile.c).
 list(APPEND os_added apps/os/radio_profile.c)
 # The I2S capture service and the RAM-copy service are in every image, and each starts on its first open (apps/os/
-# os-services.h). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
-# (the deleted cmake/a733-i2s-application.cmake).
-list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/a733_dma_pool.c platform/a733/dma_startup.c
-    platform/a733/dma_native.c drivers/dma/dma_memory.c drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c
-    drivers/dma/a733_dma_platform.c drivers/dma/a733_dma_platform_native.c drivers/dma/dma_service.c
-    drivers/dma/dma_service_i2s.c drivers/dma/dma_service_i2s_stream.c drivers/audio/a733_i2s.c
-    drivers/audio/a733_i2s_stream.c drivers/audio/a733_i2s_platform.c drivers/audio/a733_i2s_platform_native.c
-    drivers/audio/a733_audio_leases.c drivers/audio/dma_service_i2s_irq.c)
+# os-services.h). One straight-line device owner on core 0 (apps/os/dma.c, apps/os/audio.c) serves both channels of DMA0
+# (channel 0 I2S0 RX, channel 1 RAM copy) over the pure descriptor and I2S divider encoders.
+list(APPEND os_added apps/os/audio.c apps/os/dma.c drivers/dma/a733_dma.c drivers/audio/a733_i2s.c)
 # Secure EL3 opens DMA0 for them before EL1, which adopts it (apps/os/dma-open.c).
 list(APPEND os_added apps/os/dma-open.c)
 # The NPU service is in every image and starts on the application's ss_npu_open.

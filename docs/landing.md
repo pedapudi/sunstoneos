@@ -243,9 +243,15 @@ The list covers:
   PMIC driver, rail leases, power domains, the GPU power and clock sources,
   the media clock owner, the NPU start-up, the display PLL and DRAM
   programming;
-- the storage write paths: the card write driver, the storage update service,
-  and the tools that prepare or update cards;
-- `tools/land.py` and `tools/land-protected.txt`.
+- the storage write paths: the card write driver, the write fence and bounds
+  that decide which sectors it may write, and the tools that prepare or update
+  cards (the file system and the SD owner above the fence are not listed: they
+  cannot write outside it);
+- the landing tool, its queue and its protected list, and the gate code that
+  `tools/land.py` runs from the tree being landed to decide what the gate runs
+  and whether it passed (`tools/integration-gate.py`, `checks/affected.py`,
+  `checks/check-index.py`, `checks/gate-inputs.py`): a branch that changed
+  them would otherwise judge itself.
 
 A new file that sets a clock or voltage, or writes storage, is added to the list
 in the same commit that adds the file, and that commit is landed by the

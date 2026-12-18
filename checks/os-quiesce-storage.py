@@ -100,6 +100,20 @@ int main(int argc,char **argv)
 }
 '''
 
+STATS_SETUP = r'''
+#include "sunstone_storage.h"
+static atomic_int ready=1;
+static _Atomic uint64_t idle_us, wake_count, first_us;
+static _Atomic uint32_t owner_core_mask, caller_core_mask;
+static uint64_t sunstone_deadline_now_us(void){return 5;}
+static uint64_t zero(void){return 0;}
+static void counts(uint32_t e[8],uint32_t *s,uint32_t *r){(void)e;*s=*r=0;}
+struct os_sd_hw {uint64_t (*owner_sleep_us)(void);uint64_t (*owner_wakes)(void);void (*irq_counts)(uint32_t *,uint32_t *,uint32_t *);};
+static const struct os_sd_hw hardware={zero,zero,counts},*hw=&hardware;
+int main(void){struct ss_storage_owner_stats s;return !ss_storage_owner_stats(&s);}
+'''
+
+
 def adapter(source):
     a = source.index('enum { SD_UNOPENED')
     enum = source[a:source.index(';', a)+1]
@@ -128,7 +142,7 @@ def main():
     def check(text,name,cases):
         d=args.output/name;d.mkdir(exist_ok=True)
         src=d/'check.c';src.write_text(text);binary=d/'check'
-        command=['clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Wno-unused-function',
+        command=['clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Werror=missing-field-initializers','-Wno-unused-function',
                  '-fsanitize=address,undefined','-I'+str(ROOT/'include'),'-I'+str(ROOT/'apps/os'),str(src),str(ROOT/'apps/os/quiesce.c'),'-o',str(binary)]
         built=subprocess.run(command,capture_output=True,text=True)
         (d/'build.log').write_text(built.stdout+built.stderr)
@@ -146,6 +160,9 @@ def main():
         call=function(text,'storage_quiesce_step')
         exits=text.replace(call,call.replace('{','{platform_exit(9);',1),1)
         assert not check(exits,name+'-exit',cases)
+    # The owner's statistics literal is compiled with the image's -Wextra, which reports an initializer that stops short of the
+    # struct's fields; the host shim's flags would not.
+    assert check(PREAMBLE+STATS_SETUP.replace('int main',function(owner,'ss_storage_owner_stats')+'\nint main'),'stats',1)
     print('PASS storage quiescence cases and registration, exit, deadline and ownership mutants; native hardware effects are modeled')
 
 

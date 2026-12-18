@@ -19,7 +19,7 @@
  * is the watchdog's. The one refusal is a running E902: it is a second processor that may be issuing DMA0 requests
  * now (another owner holding the controller), and resetting the controller under it would corrupt its transfers.
  *
- * The routes and auto gate are what EL1's adoption reads back (drivers/dma/a733_dma_platform.c controller): CPU route
+ * The routes and auto gate are what EL1's adoption reads back (apps/os/dma.c verify_adopted): CPU route
  * 0xffff, MCU route 0, auto gate 4 (OS_DMA0_CPU_ROUTE). The audio gate is enabled and forced on for the I2S stream,
  * because the audio parent waits for its effective status after it enables PLL_AUDIO1 (manual 4.1.4.6), and only EL3
  * runs before every audio consumer. This step writes no rail and no PLL; the gates it opens are DMA0's own and the
@@ -173,7 +173,7 @@ unsigned os_dma_open_prepare(uint64_t deadline)
 unsigned os_dma_open_restore(uint64_t deadline)
 {
     if(!open_state.requested)return 0;
-    /* EL1 has verified its retirement (a733_dma_platform_verify_adopted): every channel quiet, the routes as opened. */
+    /* EL1 has verified its retirement (apps/os/dma.c verify_adopted): every channel quiet, the routes as opened. */
     if(!open_state.active||a733_smp_counter()>=deadline||dma_state()!=1||!dma_quiet()||!e902_held()||!spi_quiet()||
        !i2s_closed()||(rd(SEC)&CHANNELS)!=CHANNELS||(rd(DMA+A733_DMA_REG_CPU_ROUTE)&CHANNELS)!=OS_DMA0_CPU_ROUTE||
        (rd(DMA+A733_DMA_REG_MCU_ROUTE)&CHANNELS))return 1;

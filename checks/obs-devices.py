@@ -11,11 +11,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    # The host flags silence missing-field-initializers; the OS image build reports it, so the registry's field tables are held to it here.
     binary = host_rtos.build(
         args.output, ['checks/obs-devices.c', 'apps/os/obs-devices.c', 'runtime/obs.c',
                       'drivers/usb/host/serial.c'], 'obs-devices',
         defines=['SUNSTONE_COUNTER_MODEL=1', 'SUNSTONE_SYSINFO=1'], includes=[ROOT/'apps/os', ROOT/'apps/os/config',
-        ROOT/'platform/a733-smp-cached', ROOT/'drivers/usb', ROOT/'network/include'], flags=['-pthread'], shim=False)
+        ROOT/'platform/a733-smp-cached', ROOT/'drivers/usb', ROOT/'network/include'], flags=['-pthread', '-Wmissing-field-initializers'], shim=False)
     host_rtos.run(binary).check_returncode()
 
 

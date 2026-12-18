@@ -408,7 +408,7 @@ def ensure_patched_mesa(cache_root, host):
                 tf.extract(member, src, filter='data')
 
     for patch in PATCHES:
-        subprocess.run(['patch', '--batch', '--forward', '-p1', '-i', str(ROOT / patch)],
+        subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(ROOT / patch)],
                        cwd=src, check=True, stdout=subprocess.DEVNULL)
 
     venv = host['PRODUCER_VENV']

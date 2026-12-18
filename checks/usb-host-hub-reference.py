@@ -17,7 +17,7 @@ def main():
         assert text in xhci
     tiny=sources/'tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973/src';hub=tiny/'host/hub.c';patch=ROOT/'drivers/usb/host/hub.patch'
     with tempfile.TemporaryDirectory() as tmp:
-        output=Path(tmp)/'hub.c';subprocess.run(['patch','--silent','--output',str(output),str(hub),str(patch)],check=True)
+        output=Path(tmp)/'hub.c';subprocess.run(['patch','--silent','--fuzz=0','--output',str(output),str(hub),str(patch)],check=True)
         adapted=output.read_text()
         # USB2 hubs keep descriptor type 0x29 and the nine-byte request; a SuperSpeed hub selects type 0x2a and 12 bytes.
         assert ('.bRequest = HUB_REQUEST_GET_DESCRIPTOR,\n    .wValue   = tuh_speed_get(xfer->daddr)==TUSB_SPEED_SUPER?0x2a00:0x2900,\n'
