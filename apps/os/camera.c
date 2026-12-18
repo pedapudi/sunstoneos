@@ -4,11 +4,13 @@
  * driver:
  * Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved.
  * Copyright (c) 2007-2021 Allwinnertech Co., Ltd.
- * The sensor is the in-tree OV5640 driver (drivers/camera/ov5640.c), run by the owner over the connector's I2C bus.
- *
- * Path: OV5640 -> two CSI-2 lanes -> combo PHY and packet port N -> parser N -> ISP bypass -> VIPP0 at unity ->
- * capture DMA0 -> NV16 in memory, where N is the connector's port. ISP0 processing is not on this path: the sensor
- * delivers YUV 4:2:2 and the VIPP passes it through.
+ * The service drives either OmniVision sensor on the connector's I2C bus, chosen by chip ID at open:
+ * - OV5640 (0x5640 at 0x3c, drivers/camera/ov5640.c): two CSI-2 lanes -> combo PHY and packet port N -> parser N ->
+ *   ISP1 pass-through -> VIPP0 at unity -> capture DMA0 -> NV16 in memory.
+ * - OV5647 (0x5647 at 0x36, drivers/camera/ov5647.c): two CSI-2 lanes -> combo PHY and packet port N (DT 0x2b) ->
+ *   parser N (RAW stream) -> ISP1 pass-through (VIPP0 off) -> capture DMA0 -> SBGGR10 in memory.
+ * ISP0 processing is not on either path: OV5640 delivers YUV 4:2:2 and OV5647 delivers 10-bit raw Bayer straight to
+ * DMA0 without VIPP or ISP0.
  *
  * Open takes the VI block from whatever state it is in: module clocks gated, the CSI and VIDEO_IN resets asserted,
  * PLL_VIDEO0 brought to the board's 324 MHz on its 4X output (or found there), the resets released, the module clocks
@@ -42,6 +44,7 @@
 #include "a733_twi.h"
 #include "camera_sensor.h"
 #include "ov5640.h"
+#include "ov5647.h"
 #include "sunstone_board.h"
 #include "sunstone_csi_camera.h"
 #include <stdatomic.h>
@@ -98,6 +101,7 @@ enum fault {
 };
 enum phase { CLOSED, OPEN, STREAMING, RETAINED };
 enum slot_state { FREE, DMA_OWNED, READY, HELD };
+enum sensor_kind { SENSOR_NONE, SENSOR_OV5640, SENSOR_OV5647 };
 /* The sensor's I2C controllers (manual 18.11; CCU gate bit 0, reset bit 16) and the rate the board device tree gives
  * each bus: TWI11 400 kHz, TWI9 100 kHz. */
 struct twi { uintptr_t base, bgr; uint16_t intid; uint32_t rate; a733_clock_mask_t scope; uint8_t drive; };
@@ -105,9 +109,10 @@ static const struct twi twi11={UINT32_C(0x0251b000),CCU+0xeac,54,400000,A733_CLO
 static const struct twi twi9={UINT32_C(0x02519000),CCU+0xea4,52,100000,A733_CLOCK_TWI9,3};
 
 /* The longest fixed call is the open or the start (device-owner.h bound_us): the power domain, the leases of the clock and
- * the pins and their return, the register-lock updates of the CSIC's gates and resets, and the settles of the PLL, the TWI
- * and the sensor's stop (a few milliseconds each, 100 ms in all). A start adds the time its caller gave it. */
-#define CAMERA_BOUND_US (OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US+100000u)
+ * the pins and their return, the register-lock updates of the CSIC's gates and resets, the settles of the PLL, the TWI
+ * and the sensor's stop, and the open-time chip-ID probe across both PWDN polarities (up to 52 ms of holds, 150 ms in
+ * all). A start adds the time its caller gave it. */
+#define CAMERA_BOUND_US (OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US+150000u)
 static struct os_owner owner={.bound_us=CAMERA_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(camera, owner_tcb);
@@ -118,12 +123,14 @@ static struct {
     struct a733_clock_token clock;
     struct a733_pin_lease_banked pins;
     struct a733_i2c_engine engine;
-    struct ov5640 sensor;
-    struct ov5640_mode mode;
+    enum sensor_kind sensor_kind, active_sensor;
+    unsigned pwdn_active_high;
+    union { struct ov5640 ov5640; struct ov5647 ov5647; } sensor;
+    struct camera_mode mode;
     enum phase phase;
     struct os_owner_domain domain;
     unsigned connector, clocks_open, sensor_on, pll_on;
-    uint32_t i2c_rate, settle, deskew, plane, uv_offset, slot_bytes, frame_us;
+    uint32_t i2c_rate, settle, deskew, plane, stride, uv_offset, slot_bytes, frame_us;
     /* Frame slots: the application-readable extent (frames), its device address and the parameter page. */
     uint8_t *frames, *parameters;  /* parameters: the page after the slots */
     uint64_t frame_iova, parameter_iova;
@@ -162,12 +169,12 @@ static int pin_write(const struct a733_pin_lease_banked *lease,unsigned bank,uin
     return a733_pins_write_outputs(&providers.shared.pins,lease,bank,mask,levels,t+PIN_UPDATE_US)==A733_PINS_OK;
 }
 #endif
-/* PWDN asserted (sensor powered down) or released; the board gives its polarity. */
+/* PWDN asserted (sensor powered down) or released; polarity is the board default or what open's probe found. */
 static int pwdn(int asserted)
 {
     const struct camera_gpio *g=&cam.bus->pwdn;
     const uint32_t mask=BIT(g->pin);
-    return pin_write(&cam.pins,g->bank,mask,(asserted?g->active_high:!g->active_high)?mask:0);
+    return pin_write(&cam.pins,g->bank,mask,(asserted?cam.pwdn_active_high:!cam.pwdn_active_high)?mask:0);
 }
 /* The connector's pins, each in its function: ten CSI lanes, the sensor clock, PWDN as an output driven asserted, and
  * the I2C pair with the SoC pull-up. Drive levels follow the board device tree (MCLK 20 mA; TWI11 10 mA, TWI9 40 mA). */
@@ -203,21 +210,26 @@ void os_camera_i2c_irq(void)
     os_owner_notify_from_isr(&owner);
 }
 static int i2c_finished(void *unused){(void)unused;return (int)atomic_load_explicit(&cam.i2c_done,memory_order_acquire);}
-static int transfer(const struct a733_i2c_message *m,unsigned count,uint64_t deadline)
+static int transfer_raw(const struct a733_i2c_message *m,unsigned count,uint64_t deadline,int record_fault)
 {
     atomic_store_explicit(&cam.i2c_done,0,memory_order_relaxed);
-    if(!a733_i2c_engine_begin(&cam.engine,m,count)){note(F_SENSOR_BUS,0xff);return -1;}
+    if(!a733_i2c_engine_begin(&cam.engine,m,count)){if(record_fault)note(F_SENSOR_BUS,0xff);return -1;}
     if(!os_owner_wait(i2c_finished,NULL,deadline)){
         taskENTER_CRITICAL();
         const int aborted=!atomic_load_explicit(&cam.i2c_done,memory_order_relaxed)&&a733_i2c_engine_abort(&cam.engine);
         taskEXIT_CRITICAL();
-        if(aborted){note(F_SENSOR_BUS,A733_I2C_TIMEOUT);return -1;}
+        if(aborted){if(record_fault)note(F_SENSOR_BUS,A733_I2C_TIMEOUT);return -1;}
     }
-    if(cam.engine.result!=A733_I2C_OK){note(F_SENSOR_BUS,(uint32_t)cam.engine.result|cam.engine.last_status<<8);return -1;}
+    if(cam.engine.result!=A733_I2C_OK){
+        if(record_fault)note(F_SENSOR_BUS,(uint32_t)cam.engine.result|cam.engine.last_status<<8);
+        return -1;
+    }
     return 1;
 }
+static int transfer(const struct a733_i2c_message *m,unsigned count,uint64_t deadline)
+{return transfer_raw(m,count,deadline,1);}
 
-/* --- the OV5640 driver's platform operations ---------------------------------------------------------------------- */
+/* --- the sensor drivers' platform operations ---------------------------------------------------------------------- */
 static int s_now(void *c,uint64_t *now){(void)c;*now=os_owner_now_us();return 1;}
 /* The service holds every resource the driver asks for before it opens: the 24 MHz clock runs and PWDN is asserted. */
 static int s_acquire(void *c,uint64_t deadline,uint64_t *token){(void)c;(void)deadline;*token=1;return 1;}
@@ -228,6 +240,8 @@ static int s_line(void *c,uint64_t token,enum ov5640_line line,int asserted,uint
     if(line!=OV5640_PWDN_LINE)return -1;
     return pwdn(asserted)?1:-1;
 }
+static int s_pwdn(void *c,uint64_t token,int asserted,uint64_t deadline)
+{(void)c;(void)token;(void)deadline;return pwdn(asserted)?1:-1;}
 static int s_read(void *c,uint64_t token,uint8_t address,uint16_t reg,uint8_t *value,uint64_t deadline)
 {
     (void)c;(void)token;
@@ -252,32 +266,71 @@ static int s_block(void *c,uint64_t token,uint8_t address,uint16_t reg,const uin
     return transfer(&m,1,deadline);
 }
 /* The receiver, VIPP and DMA are armed before the driver's start reaches this step. */
-static int s_receiver(void *c,uint64_t token,uint64_t receiver,const struct ov5640_mode *mode,uint64_t deadline)
+static int s_receiver(void *c,uint64_t token,uint64_t receiver,const struct camera_mode *mode,uint64_t deadline)
 {(void)c;(void)token;(void)receiver;(void)mode;(void)deadline;return 1;}
 static int s_release(void *c,uint64_t token,uint64_t deadline){(void)c;(void)token;(void)deadline;return pwdn(1)?1:-1;}
-/* The bound on the sensor's stop: the driver writes 0x300e and 0x4202 and reads both back (ov5640.c, STOPPING), four
- * transfers. On the wire a write is START, address, two register bytes and a value, each with its acknowledge, and
- * STOP (38 bit times); a read is START, address, two register bytes, repeated START, address, one value and STOP (48);
- * 172 bit times in all, 430 us at 400 kHz and 1720 us at 100 kHz. Each transfer ends in an interrupt that wakes this
- * task, which a ready task of equal priority can delay by one time slice (configTICK_RATE_HZ), so four slices are
- * added. A higher-priority task can delay it further, and nothing bounds that here: a stop that overruns shows as
- * F_SENSOR, with PWDN asserted all the same. */
+/* The bound on the sensor's stop: OV5640 writes 0x300e and 0x4202 and reads both back (4 transfers, 172 bit times);
+ * OV5647 writes 0x4800, 0x4202 and 0x300d and reads all three back (6 transfers, 258 bit times). On the wire a write
+ * is 38 bit times and a read 48. Each transfer ends in an interrupt that wakes this task, which a ready task of equal
+ * priority can delay by one time slice (configTICK_RATE_HZ), so one slice per transfer is added. */
 static uint64_t sensor_stop_us(void)
 {
     if(!cam.i2c_rate)return 0;
-    return (172u*1000000ull+cam.i2c_rate-1u)/cam.i2c_rate+4u*(1000000u/configTICK_RATE_HZ);
+    const unsigned transfers=cam.active_sensor==SENSOR_OV5647?6u:4u;
+    const unsigned bits=cam.active_sensor==SENSOR_OV5647?258u:172u;
+    return ((uint64_t)bits*1000000ull+cam.i2c_rate-1u)/cam.i2c_rate+(uint64_t)transfers*(1000000u/configTICK_RATE_HZ);
 }
-/* Run the driver to its next resting state, sleeping through the waits it asks for (power, reset and table delays). */
+static unsigned sensor_state(void)
+{return cam.active_sensor==SENSOR_OV5647?(unsigned)cam.sensor.ov5647.state:(unsigned)cam.sensor.ov5640.state;}
+/* Run the active sensor driver to its next resting state, sleeping through the waits it asks for. */
 static int sensor_run(void)
 {
     for(;;){
-        const int r=ov5640_poll(&cam.sensor);
+        const int r=cam.active_sensor==SENSOR_OV5647?ov5647_poll(&cam.sensor.ov5647):ov5640_poll(&cam.sensor.ov5640);
         if(r)return r;
-        if(cam.sensor.wait_until){
+        const uint64_t until=cam.active_sensor==SENSOR_OV5647?cam.sensor.ov5647.wait_until:cam.sensor.ov5640.wait_until;
+        if(until){
             const uint64_t now=os_owner_now_us();
-            if(cam.sensor.wait_until>now)os_owner_sleep_us(cam.sensor.wait_until-now);
+            if(until>now)os_owner_sleep_us(until-now);
         }
     }
+}
+static int probe_read_id(uint8_t address,uint16_t *id)
+{
+    uint8_t b[2]={0,0};
+    for(unsigned i=0;i<2;++i){
+        uint8_t a[2]={0x30,(uint8_t)(0x0a+i)};
+        const struct a733_i2c_message m[2]={{address,0,a,2},{address,A733_I2C_READ,&b[i],1}};
+        if(transfer_raw(m,2,os_owner_now_us()+10000u,0)!=1)return 0;
+    }
+    *id=(uint16_t)((uint16_t)b[0]<<8|b[1]);
+    return 1;
+}
+/* Identify OV5640 (0x5640 at 0x3c) or OV5647 (0x5647 at 0x36) by chip ID. First try the board's active-high PWDN
+ * polarity (OV5640 and bare-pinout OV5647), then active-low PWDN / active-high enable (Raspberry Pi Camera v1.3
+ * OV5647, whose pin 17 enables the module's LDOs). Always returns with the sensor powered down. */
+static int probe_sensor(void)
+{
+    cam.sensor_kind=SENSOR_NONE;cam.info.sensor_id=0;
+    const unsigned polarities[2]={cam.bus->pwdn.active_high?1u:0u,cam.bus->pwdn.active_high?0u:1u};
+    for(unsigned p=0;p<2;++p){
+        cam.pwdn_active_high=polarities[p];
+        if(!pwdn(1))return -1;
+        os_owner_sleep_us(5000);
+        if(!pwdn(0))return -1;
+        os_owner_sleep_us(21000);
+        uint16_t id=0;
+        if(p==0&&probe_read_id(0x3cu,&id)==1&&id==0x5640u){
+            cam.sensor_kind=SENSOR_OV5640;cam.info.sensor_id=0x5640u;
+            return pwdn(1)?1:-1;
+        }
+        if(probe_read_id(OV5647_I2C_ADDR,&id)==1&&id==OV5647_CHIP_ID){
+            cam.sensor_kind=SENSOR_OV5647;cam.info.sensor_id=OV5647_CHIP_ID;
+            return pwdn(1)?1:-1;
+        }
+    }
+    cam.pwdn_active_high=cam.bus->pwdn.active_high;
+    return pwdn(1)?0:-1;
 }
 
 /* --- clocks, resets and the analog PHY ---------------------------------------------------------------------------- */
@@ -491,6 +544,7 @@ static int teardown(void)
     if(cam.pll_on){if(!video0_down()){note(F_CLOSE,5);return 0;}cam.pll_on=0;}
     if(!os_owner_pins_release(&cam.pins)){note(F_CLOSE,3);return 0;}
     if(!os_owner_clock_release(&cam.clock)){note(F_CLOSE,4);return 0;}
+    cam.sensor_kind=SENSOR_NONE;cam.active_sensor=SENSOR_NONE;
     cam.phase=CLOSED;
     return 1;
 }
@@ -508,12 +562,13 @@ static int open_op(void *p)
     if(connector>=board->camera_count||connector>=SS_CSI_CAMERA_CONNECTORS)return -1;
     const struct camera_sensor_bus *b=&board->camera[connector];
     const struct twi *t=bus_twi(b);
-    /* The profile this service drives: two lanes on virtual channel 0, the parser of the same port, a 24 MHz sensor
-     * clock, the OV5640 at 0x3c, PWDN present and no reset line. */
+    /* The connector profile this service drives: two lanes on virtual channel 0, the parser of the same port, a
+     * 24 MHz sensor clock, PWDN present and no reset line. Either OV5640 (0x3c) or OV5647 (0x36) may be attached. */
     if(!t||b->port>1||b->parser!=b->port||b->lanes!=2||b->virtual_channel||b->xclk_hz!=24000000u||
-       b->i2c_address!=0x3c||!b->pwdn.present||b->reset.present||b->mclk<1||b->mclk>2)return -1;
+       !b->pwdn.present||b->reset.present||b->mclk<1||b->mclk>2)return -1;
     cam.info=(struct ss_csi_camera_info){.connector=connector,.slots=SLOTS};
-    cam.bus=b;cam.twi=t;cam.connector=connector;
+    cam.bus=b;cam.twi=t;cam.connector=connector;cam.pwdn_active_high=b->pwdn.active_high;
+    cam.sensor_kind=SENSOR_NONE;cam.active_sensor=SENSOR_NONE;
     cam.dma_line=(struct gicv3_spi){UINT32_C(0x03400000),DMA_INTID};
     cam.i2c_line=(struct gicv3_spi){UINT32_C(0x03400000),t->intid};
     const uint64_t t0=os_owner_now_us();
@@ -559,24 +614,35 @@ static int open_op(void *p)
     if(a){note(F_ANALOG,(rd(TOP)&UINT32_C(0x67001f0f))|a<<4);return give_up();}
     if(!calibrated()){note(F_CALIBRATION,rd(TOP+4));return give_up();}
     if(!twi_open(apb1))return give_up();
-    /* The sensor clock last: running while PWDN keeps the sensor down, as the driver's acquire requires. */
+    /* The sensor clock last, then probe the connector's I2C bus to identify OV5640 or OV5647 by chip ID, returning
+     * the sensor to power-down afterward so it stays down until start. */
     if(!os_owner_update(CSI_MASTER(b->mclk),BIT(31),BIT(31))){note(F_CCU,3);return give_up();}
+    if(probe_sensor()<0){note(F_PINS,2);return give_up();}
     cam.info.open_us=(uint32_t)(os_owner_now_us()-t0);
     return 1;
 }
 
 /* --- modes ---------------------------------------------------------------------------------------------------------- */
+static int is_raw(const struct camera_mode *m){return m->format==CAMERA_SBGGR10;}
+static uint32_t fourcc_of(const struct camera_mode *m)
+{return is_raw(m)?SUNSTONE_CAMERA_SBGGR10:SUNSTONE_CAMERA_NV16;}
+static unsigned mode_count(enum sensor_kind kind)
+{return kind==SENSOR_OV5640?OV5640_SIZES:kind==SENSOR_OV5647?OV5647_SIZES:0u;}
 /* The receiver's limits: width a multiple of 16 up to 2592, even height up to 1944. */
-static int mode_of(unsigned size,struct ov5640_mode *m)
+static int mode_of(enum sensor_kind kind,unsigned size,struct camera_mode *m)
 {
-    if(size>=OV5640_SIZES||ov5640_mode_get(m,(enum ov5640_size)size,OV5640_UYVY,0)!=1)return 0;
+    if(kind==SENSOR_OV5640){
+        if(size>=OV5640_SIZES||ov5640_mode_get(m,(enum ov5640_size)size,OV5640_UYVY,0)!=1)return 0;
+    }else if(kind==SENSOR_OV5647){
+        if(size>=OV5647_SIZES||ov5647_mode_get(m,(enum ov5647_size)size)!=1)return 0;
+    }else return 0;
     return m->width<=2592u&&!(m->width&15u)&&m->height<=1944u&&!(m->height&1u);
 }
-static void contract_mode(const struct ov5640_mode *m,struct sunstone_camera_mode *out)
+static void contract_mode(const struct camera_mode *m,struct sunstone_camera_mode *out)
 {
     uint64_t num=(uint64_t)m->htotal*m->vtotal,den=m->pixel_hz;
     for(uint64_t x=num,y=den;;){if(!y){num/=x;den/=x;break;}const uint64_t z=x%y;x=y;y=z;}
-    *out=(struct sunstone_camera_mode){m->width,m->height,SUNSTONE_CAMERA_NV16,(uint32_t)num,(uint32_t)den};
+    *out=(struct sunstone_camera_mode){m->width,m->height,fourcc_of(m),(uint32_t)num,(uint32_t)den};
 }
 /* The D-PHY receiver ignores the lanes for THS-SETTLE after HS entry; the specification allows 85 ns + 6 UI to
  * 145 ns + 10 UI. The PHY counts that window in CSI top-clock cycles (the vendor's automatic value is 145 ns of the top
@@ -597,17 +663,18 @@ static unsigned run(const struct step *s,unsigned count)
     }
     return 0;
 }
-/* VIPP0 fed from the port's parser through the ISP bypass, at unity, with its parameter image at parameter_iova. */
+/* Parser N -> ISP1 pass-through -> DMA0 (with VIPP0 at unity for YUV422, or VIPP0 left disabled for RAW Bayer as in
+ * the vendor sunxi_scaler.c raw pass-through). */
 static unsigned route_arm(void)
 {
     const uint32_t v=rd(VIPP);
     if((v&0x53u)||rd(VIPP+0x20)||rd(VIPP+0x24)||(rd(ROUTE+4)&0x11u))return 0x80u|v;
     for(unsigned i=0;i<4;++i)if(rd(VIPP+0x40+0x40*i)&0x15u)return 0x90u+i;
-    const struct step s[]={
-        {ROUTE+0x40,0xf,(uint32_t)cam.bus->parser*4u,RMW},{ROUTE+0xa0,0xf,4,RMW},
-        {VIPP,0x13,1,RMW}};
-    unsigned r=run(s,sizeof s/sizeof *s);
-    if(r)return r;
+    const struct step route[]={
+        {ROUTE+0x40,0xf,(uint32_t)cam.bus->parser*4u,RMW},{ROUTE+0xa0,0xf,4,RMW}};
+    unsigned r=run(route,sizeof route/sizeof *route);
+    if(r||is_raw(&cam.mode))return r;
+    if(!set(VIPP,0x13,1))return 3;
     wr(VIPP+0x30,UINT32_C(0xffffff03));
     if(rd(VIPP+0x30))return 0x20;
     const struct step t[]={
@@ -623,19 +690,23 @@ static void program_slot(unsigned k)
 {
     const uint64_t y=cam.frame_iova+(uint64_t)k*cam.slot_bytes;
     wr(DMA_Y,(uint32_t)(y>>2));
-    wr(DMA_UV,(uint32_t)((y+cam.uv_offset)>>2));
+    wr(DMA_UV,cam.uv_offset?(uint32_t)((y+cam.uv_offset)>>2):0u);
 }
-/* DMA0 channel 0 online, NV16 progressive, slot 0's addresses, statuses cleared, then enabled. */
+/* DMA0 channel 0 online: NV16 progressive (OUTPUT_FMT 4, two planes) or RAW10 (OUTPUT_FMT 1, single plane of 16-bit
+ * LE pixels on FIFO0, stride 2*width, flip width in single Bayer components). */
 static unsigned dma_arm(void)
 {
     if((rd(DMA)&1u)||rd(DMA+0x100))return 0x80;
     for(unsigned c=0;c<4;++c)if((rd(DMA+0x200+0x200*c)&0x183u)||rd(DMA+0x250+0x200*c))return 0x90+c;
-    const uint32_t w=cam.mode.width,h=cam.mode.height;
+    const int raw=is_raw(&cam.mode);
+    const uint32_t w=cam.mode.width,h=cam.mode.height,st=cam.stride;
+    const uint32_t cfg=raw?UINT32_C(0x00010800):UINT32_C(0x00040800);
+    const uint32_t flip=raw?(h<<16|w):(h<<16|2u*w);
     const struct step s[]={
         {DMA,UINT32_C(0x70007301),1,RMW},{DMA+4,1,0,RMW},{DMA+0x200,0x183,0,RMW},
-        {DMA+0x204,UINT32_C(0x002f3ffc),UINT32_C(0x00040800),RMW},
+        {DMA+0x204,UINT32_C(0x002f3ffc),cfg,RMW},
         {DMA+0x210,UINT32_C(0x3fff3fff),w<<16,RMW},{DMA+0x214,UINT32_C(0x3fff3fff),h<<16,RMW},
-        {DMA+0x238,UINT32_C(0x3fff3fff),w<<16|w,RMW},{DMA+0x23c,UINT32_C(0x3fff3fff),h<<16|2u*w,RMW},
+        {DMA+0x238,UINT32_C(0x3fff3fff),st<<16|st,RMW},{DMA+0x23c,UINT32_C(0x3fff3fff),flip,RMW},
         {DMA+0x230,UINT32_MAX,0,EXACT},{DMA_STATUS,0,UINT32_C(0x2fe0e7),W1C}};
     unsigned r=run(s,sizeof s/sizeof *s);
     if(r)return r;
@@ -644,13 +715,16 @@ static unsigned dma_arm(void)
     wr(DMA_INT_EN,DMA_EVENTS);
     return set(DMA+0x200,1,1)?0:0x41;
 }
-/* The port's PHY, packet port and parser for two lanes of YUV 4:2:2 8-bit (data type 0x1e) on virtual channel 0, the
- * parser cropping the mode's size from offset 0 in continuous video capture; the packet port enabled last. */
+/* The port's PHY, packet port and parser for two lanes of YUV 4:2:2 8-bit (DT 0x1e, parser format 3) or RAW10 (DT
+ * 0x2b, parser format 0) on virtual channel 0, cropping the mode's size from offset 0; packet port enabled last. */
 static unsigned receiver_arm(void)
 {
     const unsigned p=cam.bus->port;
     const uintptr_t phy=PHY(p),port=PORT(p),parser=PARSER(p);
-    const uint32_t uyvy=2;  /* the sequence code of UYVY, the order the sensor sends (YUYV is 0) */
+    const int raw=is_raw(&cam.mode);
+    const uint32_t seq=raw?0u:2u;  /* 2 = UYVY for OV5640; unused (0) for RAW */
+    const uint32_t dt=cam.mode.csi_data_type;
+    const uint32_t infmt=raw?0u:3u;  /* manual 16.1.13.10: 0 = RAW stream, 3 = YUV422 */
     const struct step s[]={
         {port+0x118,0,0x1fff,W1C},{parser+0x44,0,7,W1C},
         {phy,0x3f0,0x130,RMW},{phy,UINT32_C(0x34071000),UINT32_C(0x04041000),RMW},{phy+8,0x1010,0x1000,RMW},
@@ -660,27 +734,29 @@ static unsigned receiver_arm(void)
         {phy+0x18,UINT32_C(0x01f00000),cam.deskew<<20,RMW},
         {port+0x110,UINT32_C(0x400e000f),UINT32_C(0x000e000f),RMW},{port,UINT32_C(0x80030f00),0x200,RMW},
         {port+4,UINT32_MAX,p?0x54u:0x10u,EXACT},{port+8,0xffff,0,RMW},
-        {port+0x100,UINT32_C(0x00030041),1u|uyvy<<16,RMW},{port+0x108,UINT32_MAX,0x1e,EXACT},
+        {port+0x100,UINT32_C(0x00030041),1u|seq<<16,RMW},{port+0x108,UINT32_MAX,dt,EXACT},
         {parser,0x8000,0x8000,RMW},{parser,1,1,RMW},{parser,1,0,RMW},{parser,1,1,RMW},{parser,2,2,RMW},
-        {parser+8,0xe0,uyvy<<6,RMW},{parser,BIT(31),BIT(31),RMW},{parser+0x24,UINT32_MAX,3,EXACT},
+        {parser+8,0xe0,seq<<6,RMW},{parser,BIT(31),BIT(31),RMW},{parser+0x24,UINT32_MAX,infmt,EXACT},
         {parser+0x28,UINT32_C(0x1fff1fff),(uint32_t)cam.mode.width<<16,RMW},
         {parser+0x2c,UINT32_C(0x1fff1fff),(uint32_t)cam.mode.height<<16,RMW},
         {parser+0xc,UINT32_C(0x3c3c3c3c),0,RMW},{parser+0xc,3,2,RMW},
         {port,1,1,RMW}};
     return run(s,sizeof s/sizeof *s);
 }
-/* The receiver, VIPP and DMA back to disabled in the vendor's close order (vin.c: capture, scaler, then CSI and MIPI),
- * while frames still arrive, so that VIPP's capture-off reaches a frame boundary. 0 done. */
+/* The receiver, VIPP (when YUV422 enabled it) and DMA back to disabled in the vendor's close order (vin.c: capture,
+ * scaler, then CSI and MIPI), while frames still arrive, so that VIPP's capture-off reaches a frame boundary. 0 done. */
 static unsigned path_disable(void)
 {
     unsigned bad=0;
     if(!set(DMA+0x200,1,0))bad|=1;
     if(!set(DMA,1,0))bad|=2;
-    wr(VIPP+0x40,rd(VIPP+0x40)&~5u);
-    /* Capture-off completes at the next frame boundary: within one frame period, so two periods bound it. */
-    for(unsigned i=0;i<2&&(rd(VIPP+0x40)&1u);++i)os_owner_sleep_us(cam.frame_us);
-    if(rd(VIPP+0x40)&1u)bad|=4;
-    if(!set(VIPP,3,0))bad|=8;
+    if(!is_raw(&cam.mode)){
+        wr(VIPP+0x40,rd(VIPP+0x40)&~5u);
+        /* Capture-off completes at the next frame boundary: within one frame period, so two periods bound it. */
+        for(unsigned i=0;i<2&&(rd(VIPP+0x40)&1u);++i)os_owner_sleep_us(cam.frame_us);
+        if(rd(VIPP+0x40)&1u)bad|=4;
+        if(!set(VIPP,3,0))bad|=8;
+    }
     const unsigned p=cam.bus->port;
     const struct step s[]={
         {PORT(p),1,0,RMW},{PARSER(p),BIT(31),0,RMW},{PARSER(p)+0xc,UINT32_C(0x03030303),0,RMW},{PARSER(p),1,0,RMW},
@@ -742,7 +818,7 @@ void os_camera_irq(void)
     }
 }
 
-struct start_args { unsigned size; uint8_t *frames; uint64_t frame_bytes, deadline; int keep_memory; };
+struct start_args { enum sensor_kind kind; unsigned size; uint8_t *frames; uint64_t frame_bytes, deadline; int keep_memory; };
 static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
 {
     note(step,detail);
@@ -751,7 +827,11 @@ static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
     (void)os_owner_gic_disable(&cam.dma_line);
     (void)path_disable();
     if(cam.sensor_on){
-        if(cam.sensor.state==OV5640_STREAMING&&ov5640_stop(&cam.sensor,os_owner_now_us()+sensor_stop_us())==1)(void)sensor_run();
+        if(cam.active_sensor==SENSOR_OV5647){
+            if(cam.sensor.ov5647.state==OV5647_STREAMING&&
+               ov5647_stop(&cam.sensor.ov5647,os_owner_now_us()+sensor_stop_us())==1)(void)sensor_run();
+        }else if(cam.sensor.ov5640.state==OV5640_STREAMING&&
+                 ov5640_stop(&cam.sensor.ov5640,os_owner_now_us()+sensor_stop_us())==1)(void)sensor_run();
         if(!pwdn(1))note(F_SENSOR,0xfe);
         cam.sensor_on=0;
     }
@@ -767,57 +847,76 @@ static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
 static int start_op(void *p)
 {
     struct start_args *a=p;
-    if(cam.phase!=OPEN||!mode_of(a->size,&cam.mode))return -1;
+    if(cam.phase!=OPEN)return -1;
+    const enum sensor_kind kind=cam.sensor_kind!=SENSOR_NONE?cam.sensor_kind:a->kind;
+    if((cam.sensor_kind!=SENSOR_NONE&&cam.sensor_kind!=a->kind)||!mode_of(kind,a->size,&cam.mode))return -1;
     const uint64_t t0=os_owner_now_us();
     if(a->deadline<=t0)return -1;
+    cam.active_sensor=kind;
     cam.started_us=t0;
-    cam.plane=(uint32_t)cam.mode.width*cam.mode.height;
-    cam.uv_offset=(cam.plane+63u)&~63u;
-    cam.slot_bytes=(cam.uv_offset+cam.plane+4095u)&~4095u;
+    const int raw=is_raw(&cam.mode);
+    if(raw){
+        cam.plane=(uint32_t)cam.mode.width*cam.mode.height*2u;
+        cam.stride=(uint32_t)cam.mode.width*2u;
+        cam.uv_offset=0;
+        cam.slot_bytes=(cam.plane+4095u)&~4095u;
+    }else{
+        cam.plane=(uint32_t)cam.mode.width*cam.mode.height;
+        cam.stride=cam.mode.width;
+        cam.uv_offset=(cam.plane+63u)&~63u;
+        cam.slot_bytes=(cam.uv_offset+cam.plane+4095u)&~4095u;
+    }
     cam.frame_us=(uint32_t)(((uint64_t)cam.mode.htotal*cam.mode.vtotal*1000000u+cam.mode.pixel_hz-1u)/cam.mode.pixel_hz);
     cam.settle=settle_cycles(cam.mode.link_hz);
     /* The vendor source's deskew defaults, 2 on port 0 and 7 on port 1 (combo_csi_reg.c). */
     cam.deskew=cam.bus->port?7u:2u;
     cam.info.width=cam.mode.width;cam.info.height=cam.mode.height;cam.info.csi_hz=CSI_HZ;
     cam.info.link_hz=cam.mode.link_hz;cam.info.pixel_hz=cam.mode.pixel_hz;
-    cam.info.settle=cam.settle;cam.info.deskew=cam.deskew;
+    cam.info.settle=cam.settle;cam.info.deskew=cam.deskew;cam.info.format=fourcc_of(&cam.mode);
     cam.info.starts=cam.info.delivered=cam.info.dropped=0;cam.info.dma_status=0;cam.info.first_frame_us=0;
     if(cam.settle<1u||cam.settle>255u)return -1;
-    if((uint64_t)SLOTS*cam.slot_bytes+4096u>a->frame_bytes||!a->frames||
-       (uintptr_t)a->frames+a->frame_bytes>A733_IOMMU_PHYSICAL_LIMIT)return start_fail(a,F_MEMORY,0);
+    const uint64_t need=(uint64_t)SLOTS*cam.slot_bytes+(raw?0u:4096u);
+    if(need>a->frame_bytes||!a->frames||(uintptr_t)a->frames+a->frame_bytes>A733_IOMMU_PHYSICAL_LIMIT)
+        return start_fail(a,F_MEMORY,0);
     cam.frames=a->frames;
-    /* The VIPP parameter image: the page after the slots, in the same extent (the application may read it; it holds
-     * only the scaler's unity setting). */
-    cam.parameters=cam.frames+(size_t)SLOTS*cam.slot_bytes;
-    a733_vipp_unity_parameters(cam.parameters,cam.mode.width,cam.mode.height);
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)cam.parameters,1024))return start_fail(a,F_MEMORY,2);
+    if(!raw){
+        /* The VIPP parameter image: the page after the slots, in the same extent (the application may read it; it holds
+         * only the scaler's unity setting). */
+        cam.parameters=cam.frames+(size_t)SLOTS*cam.slot_bytes;
+        a733_vipp_unity_parameters(cam.parameters,cam.mode.width,cam.mode.height);
+        if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)cam.parameters,1024))return start_fail(a,F_MEMORY,2);
+    }else{cam.parameters=NULL;cam.parameter_iova=0;}
     /* The allocator zeroed the slots through the cache: no line may be written back over a frame. */
     if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)cam.frames,(size_t)SLOTS*cam.slot_bytes))
         return start_fail(a,F_MEMORY,3);
     /* One unmapped guard page on each side of the slots: a DMA overrun faults in the IOMMU instead of landing in
      * other memory. */
     if(os_iommu_iova((uint64_t)SLOTS*cam.slot_bytes,4096,&cam.frame_iova,&cam.frame_range,CAMERA_MASTERS,4096)!=1||
-       os_iommu_iova(4096,4096,&cam.parameter_iova,&cam.parameter_range,CAMERA_MASTERS,0)!=1)
+       (!raw&&os_iommu_iova(4096,4096,&cam.parameter_iova,&cam.parameter_range,CAMERA_MASTERS,0)!=1))
         return start_fail(a,F_IOMMU,1);
     const struct a733_iommu_span spans[2]={
         {cam.frame_iova,(uintptr_t)cam.frames,(uint64_t)SLOTS*cam.slot_bytes,A733_IOMMU_WRITE},
         {cam.parameter_iova,(uintptr_t)cam.parameters,4096,A733_IOMMU_READ}};
-    const int attached=os_iommu_attach(CAMERA_MASTERS,spans,2);
+    const int attached=os_iommu_attach(CAMERA_MASTERS,spans,raw?1u:2u);
     if(attached==OS_IOMMU_ATTACH_RETAINED)cam.attached=1;
     if(attached!=1)return start_fail(a,F_IOMMU,2);
     cam.attached=1;
-    /* The sensor: powered up, identified and configured for the mode, by the caller's deadline. */
+    /* The sensor: powered up, identified and prepared (OV5640 full config, OV5647 LP11 quiet) by the deadline. */
     const uint64_t s0=os_owner_now_us();
-    struct ov5640_ops ops={s_now,s_acquire,
-        s_line,s_read,
-        s_write,s_receiver,
-        s_release,s_block};
-    cam.sensor=(struct ov5640){0};
-    if(ov5640_init(&cam.sensor,&ops,NULL,0)!=1||ov5640_pwdn_only(&cam.sensor)!=1||
-       ov5640_select(&cam.sensor,&cam.mode)!=1)return start_fail(a,F_SENSOR,1);
-    if(ov5640_open(&cam.sensor,a->deadline)!=1)return start_fail(a,F_SENSOR,2);
+    if(kind==SENSOR_OV5647){
+        struct ov5647_ops ops={s_now,s_acquire,s_pwdn,s_read,s_write,s_receiver,s_release};
+        cam.sensor.ov5647=(struct ov5647){0};
+        if(ov5647_init(&cam.sensor.ov5647,&ops,NULL,0)!=1)return start_fail(a,F_SENSOR,1);
+        if(ov5647_open(&cam.sensor.ov5647,a->deadline)!=1)return start_fail(a,F_SENSOR,2);
+    }else{
+        struct ov5640_ops ops={s_now,s_acquire,s_line,s_read,s_write,s_receiver,s_release,s_block};
+        cam.sensor.ov5640=(struct ov5640){0};
+        if(ov5640_init(&cam.sensor.ov5640,&ops,NULL,0)!=1||ov5640_pwdn_only(&cam.sensor.ov5640)!=1||
+           ov5640_select(&cam.sensor.ov5640,&cam.mode)!=1)return start_fail(a,F_SENSOR,1);
+        if(ov5640_open(&cam.sensor.ov5640,a->deadline)!=1)return start_fail(a,F_SENSOR,2);
+    }
     cam.sensor_on=1;
-    if(sensor_run()!=1)return start_fail(a,F_SENSOR,0x100u|cam.sensor.state);
+    if(sensor_run()!=1)return start_fail(a,F_SENSOR,0x100u|sensor_state());
     cam.info.sensor_us=(uint32_t)(os_owner_now_us()-s0);
     /* The ring: slot 0 programmed for the first frame, the others free. */
     for(unsigned k=0;k<SLOTS;++k){cam.state[k]=FREE;cam.sequence[k]=0;}
@@ -830,7 +929,11 @@ static int start_op(void *p)
     atomic_store_explicit(&cam.live,1,memory_order_release);
     if(!os_owner_gic_enable(&cam.dma_line))return start_fail(a,F_GIC,DMA_INTID);
     if((r=receiver_arm()))return start_fail(a,F_RECEIVER,r);
-    if(ov5640_start(&cam.sensor,1,a->deadline)!=1||sensor_run()!=1)return start_fail(a,F_SENSOR,0x200u|cam.sensor.state);
+    const uint64_t s1=os_owner_now_us();
+    const int begun=kind==SENSOR_OV5647?ov5647_start(&cam.sensor.ov5647,1,a->deadline):
+                                        ov5640_start(&cam.sensor.ov5640,1,a->deadline);
+    if(begun!=1||sensor_run()!=1)return start_fail(a,F_SENSOR,0x200u|sensor_state());
+    if(kind==SENSOR_OV5647)cam.info.sensor_us+=(uint32_t)(os_owner_now_us()-s1);
     cam.phase=STREAMING;
     return 1;
 }
@@ -854,8 +957,13 @@ static int take_op(void *p)
     uint8_t *y=cam.frames+(size_t)k*cam.slot_bytes;
     /* The DMA wrote the slot behind the cache: drop any line a speculative read brought in meanwhile. */
     if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)y,cam.slot_bytes)){note(F_MEMORY,4);return -1;}
-    *a->frame=(struct sunstone_camera_frame){.plane={y,y+cam.uv_offset},.bytes={cam.plane,cam.plane},
-        .stride={cam.mode.width,cam.mode.width},.sequence=cam.sequence[k],.token=cam.sequence[k]*SLOTS+k};
+    if(cam.uv_offset){
+        *a->frame=(struct sunstone_camera_frame){.plane={y,y+cam.uv_offset},.bytes={cam.plane,cam.plane},
+            .stride={cam.stride,cam.stride},.sequence=cam.sequence[k],.token=cam.sequence[k]*SLOTS+k};
+    }else{
+        *a->frame=(struct sunstone_camera_frame){.plane={y,NULL},.bytes={cam.plane,0},
+            .stride={cam.stride,0},.sequence=cam.sequence[k],.token=cam.sequence[k]*SLOTS+k};
+    }
     return 1;
 }
 static int release_op(void *p)
@@ -883,9 +991,13 @@ static int stop_op(void *p)
     int ok=os_owner_gic_disable(&cam.dma_line);
     const unsigned bad=path_disable();
     if(bad){note(F_STOP,bad);ok=0;}
-    if(ov5640_stop(&cam.sensor,os_owner_now_us()+sensor_stop_us())!=1||sensor_run()!=1||
-       ov5640_close(&cam.sensor,os_owner_now_us()+PIN_UPDATE_US)!=1||sensor_run()!=1){
-        note(F_SENSOR,0x300u|cam.sensor.state);ok=0;
+    const int stopped=cam.active_sensor==SENSOR_OV5647?
+        (ov5647_stop(&cam.sensor.ov5647,os_owner_now_us()+sensor_stop_us())==1&&sensor_run()==1&&
+         ov5647_close(&cam.sensor.ov5647,os_owner_now_us()+PIN_UPDATE_US)==1&&sensor_run()==1):
+        (ov5640_stop(&cam.sensor.ov5640,os_owner_now_us()+sensor_stop_us())==1&&sensor_run()==1&&
+         ov5640_close(&cam.sensor.ov5640,os_owner_now_us()+PIN_UPDATE_US)==1&&sensor_run()==1);
+    if(!stopped){
+        note(F_SENSOR,0x300u|sensor_state());ok=0;
         if(!pwdn(1))note(F_SENSOR,0xfe);  /* the driver faulted before its release: power the sensor down here */
     }
     cam.sensor_on=0;
@@ -964,10 +1076,11 @@ int os_camera_start(void)
 static int csi_enumerate(void *c,unsigned index,struct sunstone_camera_mode *out)
 {
     (void)c;
-    struct ov5640_mode m;
+    struct camera_mode m;
     if(!out)return -1;
-    for(unsigned size=0,n=0;size<OV5640_SIZES;++size){
-        if(!mode_of(size,&m))continue;
+    const unsigned limit=mode_count(cam.sensor_kind);
+    for(unsigned size=0,n=0;size<limit;++size){
+        if(!mode_of(cam.sensor_kind,size,&m))continue;
         if(n++==index){contract_mode(&m,out);return 1;}
     }
     return 0;
@@ -975,25 +1088,35 @@ static int csi_enumerate(void *c,unsigned index,struct sunstone_camera_mode *out
 static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t deadline)
 {
     (void)c;
-    if(!want||want->format!=SUNSTONE_CAMERA_NV16)return -1;
-    struct ov5640_mode m;
+    if(!want)return -1;
+    const enum sensor_kind kind=cam.sensor_kind!=SENSOR_NONE?cam.sensor_kind:
+        want->format==SUNSTONE_CAMERA_SBGGR10?SENSOR_OV5647:
+        want->format==SUNSTONE_CAMERA_NV16?SENSOR_OV5640:SENSOR_NONE;
+    const unsigned limit=mode_count(kind);
+    struct camera_mode m;
     struct sunstone_camera_mode have;
     unsigned size=0;
-    for(;size<OV5640_SIZES;++size){
-        if(!mode_of(size,&m))continue;
+    for(;size<limit;++size){
+        if(!mode_of(kind,size,&m))continue;
         contract_mode(&m,&have);
         /* A zero interval takes the mode's own. */
-        if(have.width==want->width&&have.height==want->height&&
+        if(have.format==want->format&&have.width==want->width&&have.height==want->height&&
            ((!want->interval_num&&!want->interval_den)||(want->interval_den&&
             (uint64_t)want->interval_num*have.interval_den==(uint64_t)have.interval_num*want->interval_den)))
             break;
     }
-    if(size==OV5640_SIZES)return -1;
-    const uint32_t plane=(uint32_t)m.width*m.height;
-    const uint64_t bytes=(uint64_t)SLOTS*((((plane+63u)&~63u)+plane+4095u)&~UINT64_C(4095))+4096u;
+    if(size==limit)return -1;
+    uint64_t bytes;
+    if(is_raw(&m)){
+        const uint32_t plane=(uint32_t)m.width*m.height*2u;
+        bytes=(uint64_t)SLOTS*((plane+4095u)&~UINT64_C(4095));
+    }else{
+        const uint32_t plane=(uint32_t)m.width*m.height;
+        bytes=(uint64_t)SLOTS*((((plane+63u)&~63u)+plane+4095u)&~UINT64_C(4095))+4096u;
+    }
     void *frames;
     if(os_memory_device_acquire(bytes,SS_MEMORY_READ,UMEM_DEV_CAMERA,&frames)!=SS_MEMORY_OK){note(F_MEMORY,5);return -1;}
-    struct start_args a={size,frames,bytes,deadline,0};
+    struct start_args a={kind,size,frames,bytes,deadline,0};
     const uint64_t now=sunstone_deadline_now_us();
     const int r=os_owner_call_for(&owner,CALL_START,&a,deadline>now?deadline-now:0);
     if(r!=1&&!a.keep_memory)(void)os_memory_held_release(frames);

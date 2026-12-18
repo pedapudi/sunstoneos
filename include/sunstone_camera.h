@@ -9,13 +9,17 @@
  * in microseconds. Return 1 ready, 0 pending/no frame, -1 retained fault.
  * enumerate is read-only and returns 0 at the end of the mode inventory. */
 #define SUNSTONE_CAMERA_NV16 UINT32_C(0x3631564e)
+#define SUNSTONE_CAMERA_SBGGR10 UINT32_C(0x30314742)
 #define SUNSTONE_CAMERA_YUYV UINT32_C(0x56595559)
 #define SUNSTONE_CAMERA_UYVY UINT32_C(0x59565955)
 #define SUNSTONE_CAMERA_MJPEG UINT32_C(0x47504a4d)
 struct sunstone_camera_mode { uint32_t width,height,format,interval_num,interval_den; };
-/* CSI NV16 uses plane/bytes/stride and no spans. Packed or encoded USB
- * frames use spans, NULL planes and bytes[0] for total frame size. A span's
- * lease is a provider-private cookie; release only the complete frame token. */
+/* CSI frames use plane/bytes/stride and no spans: NV16 uses planes 0 and 1
+ * (Y and interleaved Cb/Cr), while single-plane RAW Bayer (SBGGR10: 10-bit
+ * samples in little-endian 16-bit words) uses plane 0 with plane[1] NULL and
+ * bytes[1]/stride[1] zero. Packed or encoded USB frames use spans, NULL planes
+ * and bytes[0] for total frame size. A span's lease is a provider-private
+ * cookie; release only the complete frame token. */
 struct sunstone_camera_span { const uint8_t *data; size_t bytes; void *lease; };
 struct sunstone_camera_frame {
     const uint8_t *plane[2];
