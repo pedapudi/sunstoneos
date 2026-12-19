@@ -376,12 +376,13 @@ static int hfp_poll(struct hfp *h, const struct fixture_input *peer, const struc
          * result keeps the whole detail, whose encoding uses all 32 bits (apps/os/bluetooth-classic.c). */
         out.bluetooth_fault_detail = controller.fault_detail;
         fail(W_HFP, 2 | controller.fault << 24 | (controller.fault_detail & 0xffffu) << 8);
-    } else {
-        t->events_max = controller.events_max;
-        out.irq_wait_max_us = controller.irq_wait_max_us;
-        out.irq_wait_hfp_max_us = controller.irq_wait_hfp_max_us;
-        memcpy(out.irq_wait, controller.irq_wait, sizeof out.irq_wait);
-        memcpy(out.irq_wait_hfp, controller.irq_wait_hfp, sizeof out.irq_wait_hfp);
+    } else t->events_max = controller.events_max;
+    struct ss_bluetooth_irq_wait wait;
+    if (ss_bluetooth_irq_wait(&wait) == 1) {
+        out.irq_wait_max_us = wait.max_us;
+        out.irq_wait_hfp_max_us = wait.hfp_max_us;
+        memcpy(out.irq_wait, wait.bins, sizeof out.irq_wait);
+        memcpy(out.irq_wait_hfp, wait.hfp_bins, sizeof out.irq_wait_hfp);
     }
     if (h->segment) out.voice_refreshes += controller.encryption_refreshes - out.encryption_refreshes;
     out.encryption_refreshes = controller.encryption_refreshes;

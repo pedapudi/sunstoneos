@@ -131,6 +131,7 @@ static struct {
     atomic_uint callers;           /* the application's LE calls under way: a restart ends the links once there are none */
     _Atomic uint32_t state;
     struct ss_bluetooth_status status;
+    struct ss_bluetooth_irq_wait irq_wait; /* written by the owner alone */
 } bt={.gic={GICD,35}};
 
 /* --- the application's declaration and the event queue (include/sunstone_ble.h) ------------------------------------ */
@@ -1560,18 +1561,18 @@ static void serve(void)
 {
     /* The wait of an interrupt for the owner: the line stays masked from the interrupt until this serve rearms it, so
      * each interrupt is served once and a pass that finds pending clear (another wake) has no interrupt to count. The
-     * owner writes the counts, and ss_bluetooth_status's reader takes a copy. */
+     * owner writes the counts, and ss_bluetooth_irq_wait's reader takes a copy. */
     if(atomic_exchange_explicit(&bt.pending,0,memory_order_acquire)){
         const uint64_t at=now_us(),irq=atomic_load_explicit(&bt.irq_us,memory_order_relaxed);
         const uint32_t wait=at>irq?(uint32_t)(at-irq<UINT32_MAX?at-irq:UINT32_MAX):0;
         unsigned bin=wait<2?0:31-(unsigned)__builtin_clz(wait);
         if(bin>SS_BLUETOOTH_IRQ_WAIT_BINS-1)bin=SS_BLUETOOTH_IRQ_WAIT_BINS-1;
-        struct ss_bluetooth_status *s=&bt.status;
-        ++s->irq_wait[bin];
-        if(wait>s->irq_wait_max_us)s->irq_wait_max_us=wait;
+        struct ss_bluetooth_irq_wait *w=&bt.irq_wait;
+        ++w->bins[bin];
+        if(wait>w->max_us)w->max_us=wait;
         if(atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed)){
-            ++s->irq_wait_hfp[bin];
-            if(wait>s->irq_wait_hfp_max_us)s->irq_wait_hfp_max_us=wait;
+            ++w->hfp_bins[bin];
+            if(wait>w->hfp_max_us)w->hfp_max_us=wait;
         }
     }
     atomic_store_explicit(&ble.blocked,0,memory_order_relaxed);
@@ -1889,6 +1890,12 @@ int ss_bluetooth_status(struct ss_bluetooth_status *status)
     const uint32_t state=atomic_load_explicit(&bt.state,memory_order_acquire);
     if(state==SS_BLUETOOTH_STARTING){*status=(struct ss_bluetooth_status){0};return 1;}
     *status=bt.status;status->state=state;
+    return 1;
+}
+int ss_bluetooth_irq_wait(struct ss_bluetooth_irq_wait *wait)
+{
+    if(!wait)return 0;
+    *wait=bt.irq_wait;
     return 1;
 }
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
