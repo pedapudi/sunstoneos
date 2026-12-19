@@ -127,7 +127,7 @@ uint32_t ss_npu_core(void){return current_peer()?SS_NPU_CORE_NONE:npu_core;}
  * other Cortex-A55 cores, and from an A76 main task every other core. The application's task creations choose their
  * affinity; the mask says where they may go. */
 uint32_t os_worker_cores(unsigned core)
-{return core<8?((core>=6?0xffu:SS_CORES_A55)&~(1u<<core)):0;}
+{return core<8?((core>=6?0xffu:SS_CORES_A55)&~(1u<<core)&~a733_rt_effective_rt_mask()):0;}
 /* The worker core a single extra task takes first (the GPU peer): the main task's cluster, its pair before any other core.
  * Cores 0 and 1 carry the shared interrupts, the PMIC task and the NPU interrupt, so they come last. 8 when there is none. */
 unsigned os_preferred_worker(uint32_t mask)
@@ -614,7 +614,10 @@ int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity)
 {
     if(!os_space_app_init_active)return -1;
     if(!priority||priority>=configMAX_PRIORITIES||stack_bytes<configMINIMAL_STACK_SIZE*sizeof(StackType_t)||
-       stack_bytes%sizeof(StackType_t)||!affinity||(affinity&~0xffu)){hook_refused=1;return -1;}
+       stack_bytes%sizeof(StackType_t)||
+       !os_space_affinity_allowed(affinity,a733_rt_effective_rt_mask())){
+        hook_refused=1;return -1;
+    }
     const __typeof__(placement) before=placement;
     placement.priority=priority;placement.stack_bytes=stack_bytes;placement.affinity=affinity;
     if(!place()){placement=before;(void)place();hook_refused=1;return -1;}
@@ -714,7 +717,8 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *),const char *name,
 {
     const int hook=xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED;
     const void *space=hook?(os_space_app_init_active?(const void *)os_large_tag():NULL):(const void *)xTaskGetApplicationTaskTag(NULL);
-    if(!space)return NULL;
+    if(!space||!os_space_affinity_allowed((uint32_t)affinity,a733_rt_effective_rt_mask()))
+        return NULL;
     return os_task_create_static_affinity_set(space,entry,name,stack_words,arg,(UBaseType_t)priority,
         (StackType_t *)stack,(StaticTask_t *)tcb,(UBaseType_t)affinity);
 }

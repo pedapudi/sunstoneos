@@ -53,19 +53,26 @@ unsigned char os_space_application_creates(void);
          } else if (os_space_app_init_active) \
              (created)->pxTaskTag = (__typeof__((created)->pxTaskTag))&os_space_application_tag; } while (0)
 #define os_space_inherit(creator, created) os_space_assign((creator), (created), 0)
-/* An application task may run on a service core only below every service task there: the stop chain (the USB0 owner and
- * the supervisor at 4, the PMIC owner at 3, apps/os/main.c), the thermal owner (4) and the SD owner and the USB0
- * console (2) are then never starved by application work. The kernel lowers the base priority of a tagged task whose
- * affinity includes a service core to OS_SPACE_SERVICE_CORE_PRIORITY at creation and at every priority or affinity
- * change. The whole mask counts, not the core the task runs on now: the scheduler may move a task to any core of its
- * mask. A donated priority (a service task waiting on a mutex the application holds) is kept: the service task waits on
- * the application either way, and the donation shortens that wait. Priority 1 while the SD owner is at 2. */
-#define OS_SPACE_SERVICE_CORE_PRIORITY 1u
+/* Every OS owner runs at priority 2 or above (apps/os/os-services.h). The kernel caps the base priority of every
+ * tagged (application) task at OS_SPACE_APPLICATION_PRIORITY (1) on every core, at creation and at every priority or
+ * affinity change, so an application task cannot outrank or starve an OS owner on core 0, the elastic A55 pool or any
+ * other core. A donated priority (an OS task waiting on a mutex the application holds) is kept. */
+#define OS_SPACE_APPLICATION_PRIORITY 1u
+#define OS_SPACE_SERVICE_CORE_PRIORITY OS_SPACE_APPLICATION_PRIORITY
 static inline unsigned os_space_placed_priority(const void *space, unsigned priority, uint64_t affinity,
                                                 uint64_t service_mask)
 {
-    return space && (affinity & service_mask) && priority > OS_SPACE_SERVICE_CORE_PRIORITY ?
-        OS_SPACE_SERVICE_CORE_PRIORITY : priority;
+    (void)affinity;
+    (void)service_mask;
+    return space && priority > OS_SPACE_APPLICATION_PRIORITY ? OS_SPACE_APPLICATION_PRIORITY : priority;
+}
+/* Application placement admission: non-empty core mask within 0..7, never straddling declared reserved real-time
+ * cores (ss_rt_cores) and bulk cores. Without a valid ss_rt_cores declaration, rt_mask is 0 (no core is reserved). */
+static inline int os_space_affinity_allowed(uint32_t affinity, uint32_t rt_mask)
+{
+    if (!affinity || (affinity & ~0xffu)) return 0;
+    if ((affinity & rt_mask) && (affinity & ~rt_mask)) return 0;
+    return 1;
 }
 static inline unsigned os_space_affinity(const void *space)
 { return space ? a733_rt_effective_app_mask() : a733_rt_effective_service_mask(); }

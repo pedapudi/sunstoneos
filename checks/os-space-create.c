@@ -42,14 +42,26 @@ int main(void)
     assert(os_space_affinity(kernel)==EXPECTED_SERVICE_MASK);
     assert(os_space_affinity(space_b)==EXPECTED_APPLICATION_MASK);
     assert(A733_SMP_SERVICE_CORE==0u);
-    /* An application task whose mask touches a service core runs below every service task there; an OS task and an
-     * application task off the service cores keep their priority. */
+    /* Every application task is capped below every OS owner on every core; OS tasks keep their full priority. */
     const uint64_t service_mask=EXPECTED_SERVICE_MASK;
-    assert(os_space_placed_priority(space_a,7,1,service_mask)==OS_SPACE_SERVICE_CORE_PRIORITY);
-    assert(os_space_placed_priority(space_a,2,0x3,service_mask)==OS_SPACE_SERVICE_CORE_PRIORITY);
+    assert(os_space_placed_priority(space_a,7,1,service_mask)==OS_SPACE_APPLICATION_PRIORITY);
+    assert(os_space_placed_priority(space_a,2,0x3,service_mask)==OS_SPACE_APPLICATION_PRIORITY);
     assert(os_space_placed_priority(space_a,1,1,service_mask)==1 && os_space_placed_priority(space_a,0,1,service_mask)==0);
+    assert(os_space_placed_priority(space_a,7,EXPECTED_APPLICATION_MASK,service_mask)==OS_SPACE_APPLICATION_PRIORITY);
+    assert(os_space_placed_priority(space_a,6,0xc0u,service_mask)==OS_SPACE_APPLICATION_PRIORITY);
     assert(os_space_placed_priority(kernel,4,1,service_mask)==4);
-    assert(os_space_placed_priority(space_a,7,EXPECTED_APPLICATION_MASK,service_mask)==7);
-    assert(OS_SPACE_SERVICE_CORE_PRIORITY<2u);  /* below the SD owner and the console, the lowest service tasks */
+    assert(os_space_placed_priority(kernel,7,1,service_mask)==7);
+    assert(os_space_placed_priority(kernel,7,EXPECTED_APPLICATION_MASK,service_mask)==7);
+    assert(OS_SPACE_APPLICATION_PRIORITY<2u);  /* strictly below every OS owner */
+    /* Application affinity admission: refuses empty/out-of-range masks and masks straddling declared real-time cores
+     * and bulk cores; without ss_rt_cores declared, no core is reserved. */
+    assert(os_space_affinity_allowed(EXPECTED_APPLICATION_MASK, 0u));
+    assert(os_space_affinity_allowed(0x40u, 0u));
+    assert(!os_space_affinity_allowed(0u, 0u));
+    assert(!os_space_affinity_allowed(0x100u, 0u));
+    assert(os_space_affinity_allowed(0x40u, 0xc2u));
+    assert(os_space_affinity_allowed(0x3cu, 0xc2u));
+    assert(!os_space_affinity_allowed(0x44u, 0xc2u));
+    assert(a733_rt_effective_rt_mask()==0u);
     puts("os-space-create host case passed");
 }

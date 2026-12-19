@@ -736,19 +736,18 @@ static void npu_wait_subphase(unsigned expected, uint64_t start, unsigned subpha
         }
 }
 #endif
-/* The wake worker of the service core measures the OS's own wake latency there, at the top priority: it is instrumentation
- * of the OS, not application work, so it is an OS task, which the cap on application tasks of a service core
- * (include/os_space.h) leaves alone. The other cores' workers are application tasks as before, on cores the cap does not
- * touch. The model has no application spaces. */
+/* Every wake worker measures the OS's own wake latency at the top priority: it is instrumentation of the OS, not
+ * application work, so in OS images it is an OS task (apps/latency/os-task.c) that the application priority cap
+ * (include/os_space.h) leaves alone. The QEMU model has no application spaces. */
 static void *create_wake(unsigned c)
 {
 #ifndef SUNSTONE_LATENCY_MODEL
-    if (c == A733_SMP_SERVICE_CORE)
-        return ss_latency_os_task_create(wake_worker, "latency-wake", 1024, (void *)(uintptr_t)c, configMAX_PRIORITIES - 1,
-                                         wake_stack[c], &wake_state[c], 1U << c);
-#endif
+    return ss_latency_os_task_create(wake_worker, "latency-wake", 1024, (void *)(uintptr_t)c, configMAX_PRIORITIES - 1,
+                                     wake_stack[c], &wake_state[c], 1U << c);
+#else
     return ss_task_create_static_affinity_set(wake_worker, "latency-wake", 1024, (void *)(uintptr_t)c,
                                               configMAX_PRIORITIES - 1, wake_stack[c], &wake_state[c], 1U << c);
+#endif
 }
 void latency_workload_init(void)
 {
@@ -774,10 +773,17 @@ void latency_workload_init(void)
 #endif
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
     for (unsigned i = 0; i < LATENCY_BAND_PROBES; ++i) {
+#ifndef SUNSTONE_LATENCY_MODEL
+        probe_task[i] = ss_latency_os_task_create(probe_worker, "latency-band-probe", 1024,
+            (void *)(uintptr_t)i, BAND_PROBE_PRIORITY, probe_stack[i], &probe_state[i], 1U << (1 + i));
+        background_task[i] = ss_latency_os_task_create(background_worker, "latency-band-background", 1024,
+            (void *)(uintptr_t)i, BAND_BACKGROUND_PRIORITY, background_stack[i], &background_state[i], 1U << (1 + i));
+#else
         probe_task[i] = ss_task_create_static_affinity_set(probe_worker, "latency-band-probe", 1024,
             (void *)(uintptr_t)i, BAND_PROBE_PRIORITY, probe_stack[i], &probe_state[i], 1U << (1 + i));
         background_task[i] = ss_task_create_static_affinity_set(background_worker, "latency-band-background", 1024,
             (void *)(uintptr_t)i, BAND_BACKGROUND_PRIORITY, background_stack[i], &background_state[i], 1U << (1 + i));
+#endif
         configASSERT(probe_task[i] && background_task[i]);
     }
 #endif

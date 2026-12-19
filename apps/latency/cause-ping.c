@@ -240,10 +240,14 @@ void latency_cause_ping_init(void)
         result.pair[pair].source_group = result.pair[pair].target_group = UINT64_MAX;
     }
     for (unsigned i = 0; i < 3; ++i) {
-        /* The application's init hook calls this: the kit call names the
-         * application's space, which a direct FreeRTOS creation cannot. */
+        /* OS latency instrumentation runs at the top priority above the application cap (apps/latency/os-task.c). */
+#ifndef SUNSTONE_LATENCY_MODEL
+        tasks[i] = ss_latency_os_task_create(i ? peer : driver, "cause-ping", 1024,
+            (void *)(uintptr_t)i, configMAX_PRIORITIES - 1, task_stack[i], &task_state[i], 1u << task_core[i]);
+#else
         tasks[i] = ss_task_create_static_affinity_set(i ? peer : driver, "cause-ping", 1024,
             (void *)(uintptr_t)i, configMAX_PRIORITIES - 1, task_stack[i], &task_state[i], 1u << task_core[i]);
+#endif
         configASSERT(tasks[i]);
     }
 }
