@@ -14,7 +14,7 @@ if(SUNSTONE_LATENCY_CONTROL)
 endif()
 add_sunstone_application(${latency_name}
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../native.c" "${CMAKE_CURRENT_LIST_DIR}/../workload.c"
-  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/..")
+  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.." "${SUNSTONE_SOURCE_ROOT}/apps/os")
 target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY=1 SUNSTONE_LATENCY_RUN_US=${latency_run_us})
 option(SUNSTONE_ACCOUNT_IRQ_COMPARE "Select the IRQ accounting writer in a latency run" OFF)
 if(SUNSTONE_ACCOUNT_IRQ_COMPARE)

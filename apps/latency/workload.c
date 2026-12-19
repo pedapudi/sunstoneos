@@ -11,6 +11,9 @@ static struct latency_idle_sample quiet_cpu0[2];
 #include "sunstone_latency_clock_park.h"
 #endif
 #include "a733_smp_placement.h"
+#ifndef SUNSTONE_LATENCY_MODEL
+#include "os-task.h"
+#endif
 #include <stdatomic.h>
 #include <stdbool.h>
 #ifdef SUNSTONE_LATENCY_MODEL
@@ -736,11 +739,24 @@ static void npu_wait_subphase(unsigned expected, uint64_t start, unsigned subpha
         }
 }
 #endif
+/* The wake worker of the service core measures the OS's own wake latency there, at the top priority: it is instrumentation
+ * of the OS, not application work, so it is an OS task, which the cap on application tasks of a service core
+ * (include/os_space.h) leaves alone. The other cores' workers are application tasks as before, on cores the cap does not
+ * touch. The model has no application spaces. */
+static void *create_wake(unsigned c)
+{
+#ifndef SUNSTONE_LATENCY_MODEL
+    if (c == A733_SMP_SERVICE_CORE)
+        return os_task_create_static_affinity_set(NULL, wake_worker, "latency-wake", 1024, (void *)(uintptr_t)c,
+                                                  configMAX_PRIORITIES - 1, wake_stack[c], &wake_state[c], 1U << c);
+#endif
+    return ss_task_create_static_affinity_set(wake_worker, "latency-wake", 1024, (void *)(uintptr_t)c,
+                                              configMAX_PRIORITIES - 1, wake_stack[c], &wake_state[c], 1U << c);
+}
 void latency_workload_init(void)
 {
     for (unsigned c = 0; c < LATENCY_CORES; ++c) {
-        wake_task[c] = ss_task_create_static_affinity_set(wake_worker, "latency-wake", 1024,
-            (void *)(uintptr_t)c, configMAX_PRIORITIES - 1, wake_stack[c], &wake_state[c], 1U << c);
+        wake_task[c] = create_wake(c);
         unsigned priority = 1;
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
         /* The SSH service runs commands at priority 3. */
