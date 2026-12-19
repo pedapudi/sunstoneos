@@ -179,6 +179,19 @@ def main():
     cmake_head = commit('Change an included CMake file')
     cmake_range = select(cmake_base + '..' + cmake_head)
     assert [check['check'] for check in cmake_range['checks']] == ['os-image.py'], cmake_range
+    # An image recipe is read from the tree being indexed: a revision whose tools/gate_images.py lacks an image that the running
+    # checkout has (or lacks a target the recipe now names) contributes no sources for it, and is not asked for the new target.
+    recipes = (source / 'tools/gate_images.py').read_text()
+    write('tools/gate_images.py', 'IMAGES = {}\n')
+    older = commit('An older recipe table without the image')
+    write('tools/gate_images.py', recipes)
+    commit('Restore the recipe table')
+    probe = ('import importlib.util, sys\nspec = importlib.util.spec_from_file_location("ci", "checks/check-index.py")\n'
+             'ci = importlib.util.module_from_spec(spec); sys.modules["ci"] = ci; spec.loader.exec_module(ci)\n'
+             'old = ci.Tree(sys.argv[1])\nassert ci.tree_recipes(old) == {}, ci.tree_recipes(old)\n'
+             'assert ci.image_sources("sup", old) == frozenset()\n'
+             'assert ci.tree_recipes(ci.Tree("HEAD")) == ci.gate_images.IMAGES\nprint("recipes")\n')
+    assert run(sys.executable, '-B', '-c', probe, older) == 'recipes'
     # Mutation: a branch that deletes or renames a file a document links to selects the link check, and the link check fails.
     shutil.copyfile(ROOT / 'checks/docs-links.py', source / 'checks/docs-links.py')
     write('apps/linked.py', 'print("linked")\n')

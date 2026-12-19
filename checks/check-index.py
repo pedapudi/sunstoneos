@@ -404,9 +404,21 @@ def recipe_roots(recipe):
 
 
 @functools.lru_cache(maxsize=None)
+def tree_recipes(tree):
+    """The image recipes of the tree's own tools/gate_images.py: a revision's recipes name the targets that revision builds,
+    which the running checkout's may not (a branch adds a target to an existing recipe)."""
+    if not tree.revision:
+        return gate_images.IMAGES
+    return literals(parse(tree.text('tools/gate_images.py')), 'IMAGES').get('IMAGES', {}) \
+        if 'tools/gate_images.py' in tree.names else {}
+
+
+@functools.lru_cache(maxsize=None)
 def image_sources(image, tree):
     """The repository paths of the source files that the build graph compiles into one image recipe (none for an OS image)."""
-    recipe = gate_images.IMAGES[image]
+    recipe = tree_recipes(tree).get(image)
+    if recipe is None:
+        return frozenset()          # the tree has no such image, so it builds none of its sources
     texts = {name: tree.read(name) for name in cmake_files(tree, recipe_roots(recipe))}
     extract = None
     if tree.revision:
