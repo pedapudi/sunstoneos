@@ -226,6 +226,21 @@ static void discovery_requests(void)
     assert(bt_hci_release(&f.hci,r->serial)==1);
     r=bt_hci_next(&f.hci);assert(r && r->storage.bytes[0]==0x01);
     assert(bt_hci_release(&f.hci,r->serial)==1);
+    /* Remote Name Request (Command Status, 10 bytes) and Cancel (Command Complete, 6 bytes). */
+    const uint8_t rnr[10]={1,0,0,0,0,2,1,0,0x34,0x92};
+    assert(bt_hci_request(&f.hci,0x0419,rnr,9,9000)==-1 && bt_hci_request(&f.hci,0x041a,rnr,5,9000)==-1);
+    assert(bt_hci_request(&f.hci,0x0419,rnr,10,9000)==1 && f.hci.external_command==1);
+    step(&f,64);cs(&f,0x0419,1,0);step(&f,64);
+    assert(f.hci.command==BT_HCI_IDLE && f.hci.command_accepted);
+    r=bt_hci_next(&f.hci);assert(r && r->storage.bytes[0]==HCI_EV_CMD_STATUS);
+    assert(bt_hci_release(&f.hci,r->serial)==1);
+    assert(bt_hci_request(&f.hci,0x041a,rnr,6,9000)==1 && f.hci.external_command==2);
+    step(&f,64);
+    const uint8_t rnr_cc[10]={1,0x1a,0x04,0,1,0,0,0,0,2};
+    event(&f,HCI_EV_CMD_COMPLETE,rnr_cc,sizeof(rnr_cc));step(&f,64);
+    assert(f.hci.command==BT_HCI_IDLE && f.hci.command_accepted);
+    r=bt_hci_next(&f.hci);assert(r && r->storage.bytes[0]==HCI_EV_CMD_COMPLETE);
+    assert(bt_hci_release(&f.hci,r->serial)==1);
     /* A refused LE Set Scan Enable returns its status without a fault. */
     const uint8_t enable[2]={1,1};
     assert(bt_hci_request(&f.hci,0x200c,enable,2,9000)==1);step(&f,64);cc(&f,0x200c,1,1,0x0c);step(&f,64);

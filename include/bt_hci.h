@@ -122,7 +122,8 @@ int bt_hci_stopped(const struct bt_hci *);
  * Disconnect (0x0406,3 bytes), Create Connection Cancel (0x0408,6 bytes),
  * Accept Connection Request (0x0409,7 bytes),
  * Reject Connection Request (0x040a,7 bytes), and discovery: Inquiry (0x0401,5),
- * Inquiry Cancel (0x0402,0), Set Event Mask (0x0c01,8), Write Inquiry Mode
+ * Inquiry Cancel (0x0402,0), Remote Name Request (0x0419,10), Remote Name
+ * Request Cancel (0x041a,6), Set Event Mask (0x0c01,8), Write Inquiry Mode
  * (0x0c45,1), LE Set Scan Parameters (0x200b,7) and LE Set Scan Enable (0x200c,2),
  * and the LE connection commands: LE Read Buffer Size (0x2002,0), LE Create
  * Connection (0x200d,25) and LE Create Connection Cancel (0x200e,0).
