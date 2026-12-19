@@ -95,6 +95,7 @@ _Static_assert(configNUMBER_OF_CORES == 8, "exercise every owner");
 #define LOCAL_PHASE_LIVENESS_MS 7600U
 #define VICTIMS 32U
 #define WITHHOLD_ROUNDS 16U
+#define SPREAD_ROUNDS 16U
 static StaticTask_t worker_state[8], busy_state[8], mover_state[2], control_state, victim_state[VICTIMS];
 static StackType_t worker_stack[8][2048], busy_stack[8][1024], mover_stack[2][2048], control_stack[4096], victim_stack[VICTIMS][1024];
 static TaskHandle_t workers[8], movers[2], backgrounds[8], controller, local_sender, local_receiver, home_blocker;
@@ -111,6 +112,12 @@ static volatile unsigned control_round, control_phase;
 static unsigned isolated_local, selected_idle[8];
 static unsigned withholding, blocker_release, withhold_cores, blocker_parked;
 static uint64_t withholding_completed, withholding_observations, withholding_ticks;
+/* Idle pull with two waiting tasks and two idle peers: where each waiter ran, and how many moves the owner started. */
+static StaticTask_t spread_state[2];
+static StackType_t spread_stack[2][2048];
+static TaskHandle_t spread_waiters[2];
+static unsigned spread_core[2], spread_done;
+extern unsigned long ss_kernel_idle_pulls(void);
 /* The fixture's own timing limits (busy-wait bounds and the local-phase tick
  * bound) scale with an injected scheduler delay, so a delay alone cannot trip
  * them; a lost wake still exceeds any scaled limit. One loaded turn costs a
@@ -461,6 +468,15 @@ static void local_send(void *unused)
     xTaskNotifyGive(controller);
     vTaskSuspend(NULL);
     for (;;) {}
+}
+static void spread_wait(void *argument)
+{
+    const unsigned id = (unsigned)(uintptr_t)argument;
+    for (;;) {
+        configASSERT(ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 1);
+        __atomic_store_n(&spread_core[id], portGET_CORE_ID(), __ATOMIC_RELAXED);
+        __atomic_fetch_add(&spread_done, 1, __ATOMIC_RELEASE);
+    }
 }
 static void withhold_home(void *unused)
 {
@@ -1191,6 +1207,55 @@ static void control(void *unused)
     platform_puts("\n");
     configASSERT(withholding_observations == 0 && withholding_completed == WITHHOLD_ROUNDS);
     configASSERT(withhold_cores == (1U << 2)); /* every receiver completion ran on the idle peer */
+    control_phase = 0x520;
+    /* Waiters of priority 4 queue behind the blocker on core 1 and may run on cores 1 to 3; cores 2 and 3 idle. A waiter
+     * that already has a move is not offered to the next idle core, which would overwrite its destination, and no
+     * waiter is left queued while a core idles. Rounds alternate between one waiter and two.
+     * One waiter runs on the first idle core it is given, so it takes exactly one move. Two waiters arrive one after
+     * the other and may both go to the same idle core, where the second is pulled on to the other: each takes one
+     * move and at most one of them a second. */
+    unsigned moves_one = 0, moves_two = 0, spread_stranded = 0, spread_home = 0;
+    for (unsigned id = 0; id < 2; ++id) {
+        spread_waiters[id] = xTaskCreateStaticAffinitySet(spread_wait, "spread-wait", 2048, (void *)(uintptr_t)id, 4,
+            spread_stack[id], &spread_state[id], 2);
+        configASSERT(spread_waiters[id]);
+    }
+    vTaskDelay(limit(2));
+    for (unsigned id = 0; id < 2; ++id) vTaskCoreAffinitySet(spread_waiters[id], 0xE);
+    for (unsigned i = 0; i < SPREAD_ROUNDS; ++i) {
+        for (unsigned wait = 0; wait < 1000 && !__atomic_load_n(&blocker_parked, __ATOMIC_ACQUIRE); ++wait) vTaskDelay(1);
+        __atomic_store_n(&blocker_release, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&spread_done, 0, __ATOMIC_RELAXED);
+        xTaskNotifyGive(home_blocker);
+        configASSERT(ulTaskNotifyTake(pdTRUE, limit(pdMS_TO_TICKS(1000))) == 1);
+        configASSERT(__atomic_load_n(&selected_idle[2], __ATOMIC_RELAXED) && __atomic_load_n(&selected_idle[3], __ATOMIC_RELAXED));
+        const unsigned waiters = 1 + (i & 1);
+        const unsigned long pulls = ss_kernel_idle_pulls();
+        for (unsigned id = 0; id < waiters; ++id) xTaskNotifyGive(spread_waiters[id]);
+        for (unsigned wait = 0; wait < 100 && __atomic_load_n(&spread_done, __ATOMIC_ACQUIRE) != waiters; ++wait) vTaskDelay(limit(1));
+        if (waiters == 1) moves_one += (unsigned)(ss_kernel_idle_pulls() - pulls);
+        else moves_two += (unsigned)(ss_kernel_idle_pulls() - pulls);
+        /* Still held down by the blocker: a waiter that has not run is stranded, though two cores idle. */
+        if (__atomic_load_n(&spread_done, __ATOMIC_ACQUIRE) != waiters) ++spread_stranded;
+        configASSERT(xTaskGetCurrentTaskHandleForCore(1) == home_blocker);
+        __atomic_store_n(&blocker_release, 1, __ATOMIC_RELEASE);
+        for (unsigned wait = 0; wait < 1000 && __atomic_load_n(&spread_done, __ATOMIC_ACQUIRE) != waiters; ++wait) vTaskDelay(limit(1));
+        configASSERT(__atomic_load_n(&spread_done, __ATOMIC_ACQUIRE) == waiters);
+        for (unsigned id = 0; id < waiters; ++id) spread_home += spread_core[id] == 1;
+        /* Return the waiters to their home owner for the next round. */
+        for (unsigned id = 0; id < 2; ++id) vTaskCoreAffinitySet(spread_waiters[id], 2);
+        vTaskDelay(limit(2));
+        for (unsigned id = 0; id < 2; ++id) vTaskCoreAffinitySet(spread_waiters[id], 0xE);
+    }
+    platform_puts("spread-pull rounds="); platform_hex(SPREAD_ROUNDS);
+    platform_puts(" idle-peers=2 one-waiter-moves="); platform_hex(moves_one);
+    platform_puts(" two-waiter-moves="); platform_hex(moves_two);
+    platform_puts(" stranded-rounds="); platform_hex(spread_stranded);
+    platform_puts(" ran-on-home="); platform_hex(spread_home);
+    platform_puts("\n");
+    configASSERT(moves_one == SPREAD_ROUNDS / 2 && moves_two >= SPREAD_ROUNDS && moves_two <= 3 * SPREAD_ROUNDS / 2);
+    configASSERT(spread_stranded == 0 && spread_home == 0);
+    for (unsigned id = 0; id < 2; ++id) vTaskDelete(spread_waiters[id]);
     for (unsigned id = 0; id < 8; ++id) {
         configASSERT(__atomic_load_n(&worker_round[id], __ATOMIC_RELAXED) == ROUNDS);
         configASSERT(__atomic_load_n(&busy[id], __ATOMIC_RELAXED) > 0);
