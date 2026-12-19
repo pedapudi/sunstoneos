@@ -359,9 +359,13 @@ The image serves the local exchange and the HTTP exchange. A link loss starts th
 ([radio service stages](designs/radio-service-stages.md)). A
 fixed address has no name server, since the task takes its name server from DHCP.
 
-The image records core 0's time per task and per interrupt for each phase (`include/core_load.h`). The network's time
-is the radio owner's, since the network task runs in it; with the owner on the network core, core 0's record holds the
-other services alone.
+The image records core 0's time per task and per interrupt for each phase (`include/core_load.h`), and the radio's
+interrupt (INTID 194) wherever it is routed. The network's time is the radio owner's, since the network task runs in
+it; with the owner on the network core, core 0's record holds the other services alone. The record also lists the
+owner's interrupt wakes by the time from the interrupt to the owner running, per phase, and `tools/radio_result.py`
+reads them with the interrupt's rate and handler time as `timeline.interrupt_cost`. A build with
+`SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` routes INTID 194 to core 0 and keeps the owner on core 5, to measure what that
+costs.
 
 The OS image replaced FreeRTOS+TCP with the network task after alternating runs of both on 2026-12-09, each with
 6-second phases against the local peer on the same access point. The network task's TCP used CUBIC in these runs:

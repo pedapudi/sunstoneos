@@ -42,7 +42,15 @@ Terms used throughout:
    service core unless the build dedicates another. Every OS image links the network owner and dedicates core 5 (`cmake/service-mask.cmake`). Three places read the constant: the
    owner's affinity (`apps/os/main.patch`), INTID 194's route (`apps/os/image-tables.c`) and the owner's start check
    (`a733_radio_events_begin`), so the owner and its interrupt move together. The preprocessor refuses a dedicated core
-   inside the service cores or outside the A55 cluster.
+   inside the service cores or outside the A55 cluster. The build option `SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE`
+   (off) routes INTID 194 to the service core instead, `A733_SMP_RADIO_IRQ_CORE`, with the owner still on its own
+   core, to measure what the cross-core wake costs before the design takes it. The image table declares the two cores
+   beside the route (`a733_radio_irq_core`, `a733_radio_owner_core`), and the start check compares the hardware route
+   with the first and the running owner with the second. The split is safe because the handler and the owner share
+   the line's `masked` and `pending` state only under the kernel's interrupt lock (the owner's `taskENTER_CRITICAL`
+   takes it on any core, the handler's `taskENTER_CRITICAL_FROM_ISR` takes it too), and the rest atomically; the owner
+   retires the line only after `GICD_ISACTIVER` shows no handler running on another core
+   (`gicv3_spi_masked`).
 6. Applications take every core outside the service and dedicated cores, and the real-time bar judges those cores. A
    task created without an affinity runs on their A55 part: cores 1 to 5 by default, 1 to 4 in a build that starts the
    network. The A76 cores 6 and 7 are application cores, reserved for no service, but only an explicit placement names
@@ -69,7 +77,7 @@ A local interrupt mask excludes a handler only on its own core.
 | `board-pmic` | core 0, explicit (`apps/os/main.c:410`) | Owner requests notify it. Its idle deadline is 500 ms (`apps/os/main.c:522`). | none | `checks/qemu-os-boot.py`, `checks/power-domains-tree.py` | no handler | core 0 |
 | `board-usb0` | core 0 (`main.patch`) | INTID 188 handler, notifications and deadlines (`apps/os/usb0-wait.h`) | 188 to core 0 | `checks/service-placement.py` | the owner rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
 | `board-typec`, `board-power` | core 0 (`main.patch`) | INTID 230 handler (PL9, the FUSB302 INT_N), notifications and deadlines (`apps/os/typec-wait.h`) | 230 to core 0 | `checks/service-placement.py` | the provider rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
-| `board-radio`, `board-net` (radio client) | the owner: `A733_SMP_NETWORK_CORE`, explicit in IRQ images (`main.patch`): core 5 in builds that start the network, core 0 otherwise (rule 5); the client: default | poll every tick (`apps/os/main.c:166-211`); INTID 194 handler in IRQ images | 194 to `A733_SMP_NETWORK_CORE` | `a733_radio_events_begin` requires the owner on the core that `GICD_IROUTER` names for INTID 194, with a targeted route (`a733_radio_events.c`); `checks/event-misc-sdio.py` covers a route to another core, to the owner's core and an untargeted route; `checks/service-placement.py` refuses a route to any core but 0 and 5; `checks/event-misc-radio-wiring.py` pins the text | kernel critical section on both sides | dedicated core in network builds; otherwise core 0, bound to its handler's core |
+| `board-radio`, `board-net` (radio client) | the owner: `A733_SMP_NETWORK_CORE`, explicit in IRQ images (`main.patch`): core 5 in builds that start the network, core 0 otherwise (rule 5); the client: default | poll every tick (`apps/os/main.c:166-211`); INTID 194 handler in IRQ images | 194 to `A733_SMP_RADIO_IRQ_CORE`: `A733_SMP_NETWORK_CORE`, or the service core in a `SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` build | `a733_radio_events_begin` requires a targeted route to `a733_radio_irq_core` and the owner on `a733_radio_owner_core` (`a733_radio_events.c`); `checks/event-misc-sdio.py` covers, in the one-core, dedicated and split placements, a route to another core, a route to the other placement's core, an owner on another core and an untargeted route; `checks/service-placement.py` refuses a route to any core but 0 and 5; `checks/event-misc-radio-wiring.py` pins the text | kernel critical section on both sides, across cores | dedicated core in network builds; otherwise core 0 |
 | `board-usb2` (USB2 and xHCI host) | core 0, explicit in IRQ images (`apps/os/main.c:413`) | INTID 187 handler | 187 to core 0 | none | kernel critical section on both sides | movable |
 | `board-watchdog` (the supervisor) | core 0, explicit (`main.patch:296`) | precise deadline | none | `cpu-return.c:324` fails with `0x73f` off core 0 | none | core 0 |
 | `os-thermal` | default | INTID 71 handler; precise deadline | 71 to core 0 | `checks/qemu-os-boot.py:872-877,1313-1314` require `thermal_cores=='1'` | kernel critical section on both sides | movable |
