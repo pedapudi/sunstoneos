@@ -1293,6 +1293,26 @@ static void ssKernelCommandsFinish(unsigned, uint64_t);
 static void ssKernelCommandsRelease(void);
 static void ssKernelWait(unsigned, uint64_t, uint64_t);
 static uint64_t ssKernelCommandsDetach(void);
+#if configSS_BAND_SGIS
+/* A publication to `owner` whose band SGI the owner's running band holds stays in the owner's inbox until that band
+ * falls. If the task may run on a core that idles now, the owner takes it at once through SGI 0, which no band holds:
+ * the service pass queues it, and idle pull moves it to the idle core. A task that no idle core may run keeps waiting
+ * for its band, and no band mask is weakened. The owner's mask is read after the hint is visible. A band that rises
+ * after the read, or an idle core that appears after this call, is not relayed: the task waits for the band as before. */
+static void ssKernelRelayHeldPublication(unsigned owner, unsigned slot, unsigned priority)
+{
+    /* Each read waits for the one before it, so a task pinned to its owner, the common one, touches no line beyond the
+     * affinity word that the publication already reads, and one that no idle core may run does not read the mask. */
+    uint64_t eligible = atomic_load_explicit(&ssKernelControl.slot[slot].affinity, memory_order_acquire) &
+        ~(UINT64_C(1) << owner);
+    if (!eligible) return;
+    eligible &= atomic_load_explicit(&ssKernelIdleMask, memory_order_acquire);
+    if (!eligible) return;
+    atomic_thread_fence(memory_order_seq_cst);
+    if (SS_BAND_SGI_PRIORITY(ss_band(priority)) >= (unsigned)(xPortCoreStates[owner].ullOpenMask ^ 0xffU))
+        ssKernelSGI(NULL, owner);
+}
+#endif
 /* Object publications retain waiter references until the outer metadata lock
  * is released. No producer writes a foreign owner node or timeout entry. Every
  * caller holds the local API mask, which ss_owner_publish requires: one
@@ -1310,7 +1330,12 @@ static bool ssKernelPublishReference(struct ss_kernel_pin *pin)
         if (route.owner == self && !ssKernelCPUs[route.owner].control_draining &&
             gate != SS_GATE_ACQUIRING && gate != SS_GATE_HELD)
             ssKernelInspect(NULL, pin->slot, priority), local = true;
-        else ss_owner_publish(&ssKernelCPUs[route.owner].run, self, pin->slot, priority);
+        else {
+            ss_owner_publish(&ssKernelCPUs[route.owner].run, self, pin->slot, priority);
+#if configSS_BAND_SGIS
+            if (route.owner != self) ssKernelRelayHeldPublication(route.owner, pin->slot, priority);
+#endif
+        }
         ss_control_route_put(&route);
     } else {
         /* One failed admission never waits for a moving route. Ordinary hints
