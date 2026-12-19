@@ -231,6 +231,7 @@ struct npu_service {
     uint8_t *request_storage;            /* client_count messages */
     struct npu_service_client *clients;  /* client_count entries */
     TaskHandle_t worker;
+    UBaseType_t worker_priority;
     UBaseType_t affinity;
     StaticTask_t worker_state;
 #ifndef SUNSTONE_A733_OS

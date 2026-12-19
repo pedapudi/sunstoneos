@@ -896,7 +896,7 @@ static int initialize(struct npu_service *s, const struct a733_npu_ops *ops, voi
     const uint32_t worker_words = NPU_SERVICE_STACK_WORDS;
     StackType_t *worker_stack = s->worker_stack;
 #endif
-    s->initialized = 1; s->affinity = affinity; instance = s; creating_worker = 1;
+    s->initialized = 1; s->worker_priority = priority; s->affinity = affinity; instance = s; creating_worker = 1;
 #if configNUMBER_OF_CORES > 1
     s->worker = xTaskCreateStaticAffinitySet(worker, "npu-service", worker_words,
         s, priority, worker_stack, &s->worker_state, affinity);
@@ -1166,7 +1166,7 @@ int npu_service_send_until(struct npu_service *s, const struct npu_service_reque
     struct npu_service_client *c = caller(s, &slot);
     if (!c || c->pending || c->next_ticket == UINT64_MAX ||
         atomic_load_explicit(&s->activation_state,memory_order_acquire)!=SERVICE_ACTIVE) return 0;
-    os_owner_priority_check(s->worker);
+    os_owner_priority_check(s->worker_priority);
     struct npu_service_message m = {.request = *request, .ticket = c->next_ticket + 1,
                                     .submit_until_us = until, .client = slot};
     c->pending = m.ticket;

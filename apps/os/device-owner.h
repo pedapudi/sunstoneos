@@ -32,6 +32,7 @@
 struct os_owner_call;
 struct os_owner {
     TaskHandle_t task;
+    unsigned priority;
     struct os_owner_call *head, *tail;
     struct os_quiesce quiesce;
     /* The longest the owner takes to run one call once it starts it, from the device's own limits (leases, settles, the

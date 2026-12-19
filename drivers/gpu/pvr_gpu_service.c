@@ -74,7 +74,6 @@ static int attaching_compute_context(const struct pvr_gpu_service *s)
 static void worker(void *);
 static BaseType_t request_send(struct pvr_gpu_service *s,const struct pvr_gpu_service_message *m,TickType_t wait)
 {
-    os_owner_priority_check(s->worker);
     BaseType_t result=xQueueSend(s->requests,m,wait);
 #ifdef SUNSTONE_A733_OS
     if(result==pdTRUE)xTaskNotifyGive(s->worker);
@@ -1550,7 +1549,7 @@ int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service
     const uint32_t worker_words = PVR_GPU_SERVICE_STACK_WORDS;
     StackType_t *worker_stack = s->worker_stack;
 #endif
-    instance = s; s->initialized = 1; creating_worker = 1;
+    instance = s; s->initialized = 1; s->worker_priority = priority; creating_worker = 1;
 #if configNUMBER_OF_CORES > 1
     s->worker = xTaskCreateStaticAffinitySet(worker, "gpu-service", worker_words,
         s, priority, worker_stack, &s->worker_state, affinity);
@@ -1584,6 +1583,7 @@ static int pvr_gpu_service_enqueue(struct pvr_gpu_service *s, struct pvr_gpu_ser
     struct pvr_gpu_service_message *m, TickType_t wait, uint64_t *ticket)
 {
     if (!c || c->pending || c->next_ticket == UINT64_MAX) return 0;
+    os_owner_priority_check(s->worker_priority);
     m->ticket = c->next_ticket + 1;
     c->pending = m->ticket;
     if (request_send(s, m, wait) != pdTRUE) { c->pending = 0; return 0; }

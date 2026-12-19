@@ -751,7 +751,7 @@ int os_ce_entropy_want(TaskHandle_t waiter)
 {
     if (!ce_owner.task || !waiter || atomic_load_explicit(&ce_owner.unserved, memory_order_acquire))
         return 0;
-    os_owner_priority_check(ce_owner.task);
+    os_owner_priority_check(OS_PRIORITY_CE);
     unsigned i = 0;
     for (; i < CE_WAITERS; ++i) {
         TaskHandle_t empty = NULL;

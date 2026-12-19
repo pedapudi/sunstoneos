@@ -353,7 +353,7 @@ static int vbus(void *p,unsigned on,uint64_t d)
     atomic_store_explicit(&n->result,0,memory_order_relaxed);
     atomic_store_explicit(&n->command_deadline,d,memory_order_relaxed);
     if(on)n->enable_issued=1;
-    os_owner_priority_check((TaskHandle_t)n->config.power_task);
+    os_owner_priority_check(n->power_priority);
     atomic_store_explicit(&n->command,on?2u:1u,memory_order_release);notify(n->config.power_task);return 0;
 }
 static int irq(void *p,unsigned *level,uint64_t d)
@@ -391,6 +391,7 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
        w->scl_pin>31 || w->sda_pin>31 || w->supplies[0]>=A733_RAIL_COUNT ||
        w->supplies[1]>=A733_RAIL_COUNT)return 0;
     n->self=n;n->config=*c;n->sealed=*c;n->wiring=w;
+    n->power_priority=(unsigned)os_owner_priority_of((TaskHandle_t)c->power_task);
     const unsigned pins[]={w->vbus_pin,w->irq_pin,w->scl_pin,w->sda_pin};
     const unsigned banks[]={w->vbus_bank,w->irq_bank,w->scl_bank,w->sda_bank};
     /* The pins start from whatever they hold: PL8, the SY6280 enable, becomes an output driven low, so VBUS is off

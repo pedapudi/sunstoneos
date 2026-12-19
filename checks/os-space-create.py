@@ -88,7 +88,6 @@ def main():
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static TaskHandle_t owner_lo, owner_hi;
 static StaticSemaphore_t mtx_buf;
 static SemaphoreHandle_t mtx;
 static int invert_mode;
@@ -103,23 +102,21 @@ static void test_task(void *unused)
 {
     (void)unused;
     /* Lower or equal base priority passes, even while temporarily boosted by mutex inheritance. */
-    os_owner_priority_check(owner_hi);
-    os_owner_priority_check(xTaskGetCurrentTaskHandle());
+    os_owner_priority_check(4u);
+    os_owner_priority_check(3u);
     mtx = xSemaphoreCreateMutexStatic(&mtx_buf);
     assert(mtx && xSemaphoreTake(mtx, 0) == pdTRUE);
     (void)host_task_create("booster", booster, NULL, 5);
     assert(uxTaskPriorityGet(NULL) == 5 && uxTaskBasePriorityGet(NULL) == 3);
-    os_owner_priority_check(owner_hi);
+    os_owner_priority_check(3u);
     assert(xSemaphoreGive(mtx) == pdTRUE);
-    if (invert_mode) os_owner_priority_check(owner_lo);
+    if (invert_mode) os_owner_priority_check(2u);
     puts("priority-order-runtime passed");
 }
 int main(int argc, char **argv)
 {
     invert_mode = argc > 1 && !strcmp(argv[1], "invert");
     (void)host_rtos_prepare(test_task, NULL, 3, 100000);
-    owner_lo = host_server_create("owner-lo", 2);
-    owner_hi = host_server_create("owner-hi", 3);
     host_rtos_start();
     return 0;
 }
@@ -132,6 +129,45 @@ int main(int argc, char **argv)
     if bad_run.returncode == 0:
         sys.exit('os_owner_priority_check accepted a caller outranking its owner')
     print('priority-order-runtime inversion refused (rc=%d)' % bad_run.returncode)
+    # On the integrated OS (SUNSTONE_A733_OS + SUNSTONE_CRUMBS), a priority violation records board_fail_at()
+    # with (caller_prio << 8) | owner_prio instead of panicking silently.
+    os_fail_c = args.output / 'priority-order-os-fail.c'
+    os_fail_c.write_text('''#include "host_rtos.h"
+#include "os_priority_order.h"
+#include <assert.h>
+#include <stdio.h>
+static unsigned fail_calls;
+static uint32_t fail_site, fail_value;
+void board_fail_at(uint32_t site, uint32_t value, const void *caller)
+{
+    (void)caller;
+    ++fail_calls;
+    fail_site = site;
+    fail_value = value;
+}
+static void test_task(void *unused)
+{
+    (void)unused;
+    os_owner_priority_check(6u);
+    assert(fail_calls == 0);
+    os_owner_priority_check(4u);
+    assert(fail_calls == 1);
+    assert((fail_site >> 12) == SUNSTONE_CRUMB_FAIL_BOARD);
+    assert(fail_value == ((6u << 8) | 4u));
+    puts("priority-order-os-fail passed");
+}
+int main(void)
+{
+    (void)host_rtos_prepare(test_task, NULL, 6, 100000);
+    host_rtos_start();
+    return 0;
+}
+''')
+    os_fail_exe = host_rtos.build(args.output / 'priority-order-os-fail', [os_fail_c], 'priority-order-os-fail',
+                                  defines=['SUNSTONE_A733_OS=1'])
+    os_fail_run = subprocess.run([str(os_fail_exe)], capture_output=True, text=True, env=harness.environment(), timeout=30)
+    print(os_fail_run.stdout + os_fail_run.stderr, end='')
+    os_fail_run.check_returncode()
     # Elastic A55 pool registry (apps/os/services.c): NPU open excludes core 1 from every registered owner and close
     # restores it; a declared NPU queue (ss_npu_queue_edges.count != 0) keeps core 1 excluded even when closed.
     services_src = (ROOT / 'apps/os/services.c').read_text()

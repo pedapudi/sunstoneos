@@ -141,7 +141,7 @@ static void initialize(void)
     requests_queue=xQueueCreateStatic(1,sizeof(struct pvr_gpu_service_request),requests_storage,&requests_state);
     static struct pvr_gpu_service_client clients[4];
     service.clients=clients;service.client_count=sizeof(clients)/sizeof(clients[0]);
-    service.clients[0].task=owner_task;service.worker=worker_task;service.requests=requests_queue;
+    service.clients[0].task=owner_task;service.worker=worker_task;service.worker_priority=2;service.requests=requests_queue;
     assert(xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED);
 #ifdef GPU_CLIENT_BASELINE
     q.slot_state=PVR_COMPUTE_QUEUE_IDLE;

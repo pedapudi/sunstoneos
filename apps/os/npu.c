@@ -450,7 +450,7 @@ int os_npu_perf_retune(unsigned mhz,unsigned sequence,uint64_t deadline)
        !sequence || sequence>0xffff || atomic_load_explicit(&perf_request,memory_order_acquire) ||
        !clock_now(&now) || now>=deadline)return 0;
     perf_deadline=deadline;
-    os_owner_priority_check(npu.bootstrap);
+    os_owner_priority_check(OS_PRIORITY_NPU_BOOT);
     atomic_store_explicit(&perf_request,sequence<<16|mhz,memory_order_release);
     xTaskNotifyGive(npu.bootstrap);return 1;
 }
@@ -724,7 +724,7 @@ int os_npu_reopen(void)
     if(!atomic_load_explicit(&npu.closed,memory_order_acquire)||!os_npu_stopped()||os_npu_stopping())return 0;
     uint64_t now;if(!clock_now(&now))return FAIL_REQUEST(NPU_SERVICE_OPEN,0,0,NULL,1,0);
     atomic_store_explicit(&npu.transition_by,capped(now),memory_order_release);
-    os_owner_priority_check(npu.bootstrap);
+    os_owner_priority_check(OS_PRIORITY_NPU_BOOT);
     atomic_store_explicit(&npu.restart,RESTART_ASKED,memory_order_release);
     xTaskNotifyGive(npu.bootstrap);
     unsigned answer;

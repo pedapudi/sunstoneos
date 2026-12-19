@@ -25,7 +25,7 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--image',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True)
 a=p.parse_args()
-image=Image(a.image,['pvr_gpu_service_reply','pvr_compute_queue','pvr_compute_queue_client','pvr_gpu_service','pvr_gpu_service_client','gpu_queue_job',
+image=Image(a.image,['pvr_gpu_service_reply','pvr_compute_queue','pvr_compute_queue_client','pvr_gpu_service','pvr_gpu_service_client','pvr_gpu_service_config','gpu_queue_job',
                      'gpu_queue_binding','gpu_queue_lease_info','gpu_queue_record','gpu_queue_program','gpu_queue_context_config'])
 enums=dict(image.enums)
 
@@ -33,7 +33,8 @@ def ev(name):return enums[name]
 SCRATCH=0x50000000
 results=[]
 for case in ('timely-record','timeout-then-late-record','owed-fault-record','wrong-caller','stale-handle',
-             'parked-submit','revoked-submit','invalid-bindings','create-ticket-timeout','create-ready-timeout'):
+             'parked-submit','revoked-submit','invalid-bindings','create-ticket-timeout','create-ready-timeout',
+             'supervisor-quiesce','priority-inversion-reports'):
     u=harness_machine()
     map_segments(u,image.segments,extra=((SCRATCH,0x100000),))
     skip_crumbs(u,image)
@@ -52,18 +53,21 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     q=SCRATCH+0x10000;service=SCRATCH+0x30000;job=SCRATCH+0x50000;output=SCRATCH+0x51000;worker=0x7777
     state={'scheduler':1,'task':0x1234,'ticks':0,'receive':0,'sends':0,'collect':0,'available':True,'live':1,
            'time':0,'sequence':0,'publish_at':None,'waits':0,'wakes':0,'expiries':0,'publications':0,
-           'worker_wakes':0}
+           'worker_wakes':0,'caller_prio':1,'board_fails':[],'panics':0}
     names=('xTaskGetSchedulerState','xTaskGetCurrentTaskHandle','uxTaskBasePriorityGet','xTaskGetTickCount',
            'xQueueGenericCreateStatic','xQueueGenericSend','xQueueReceive','pvr_compute_queue_runtime_sync',
            'pvr_gpu_service_send_epoch','pvr_gpu_service_collect','pvr_compute_queue_runtime_opened',
            'sunstone_deadline_now_us','xTaskGenericNotify',
-           'pvr_gpu_service_event_sequence','pvr_gpu_service_wait_event','pvr_gpu_service_notify_clients')
-    hooks={image.address(n):n for n in names}
+           'pvr_gpu_service_event_sequence','pvr_gpu_service_wait_event','pvr_gpu_service_notify_clients',
+           'platform_panic','board_fail_at')
+    hooks={image.address(n):n for n in names if n in image.symbols}
     def hook(machine,address,size,unused):
         name=hooks[address];args=[machine.reg_read(UC_ARM64_REG_X0+i) for i in range(5)]
         if name=='xTaskGetSchedulerState':ret(state['scheduler'])
         elif name=='xTaskGetCurrentTaskHandle':ret(state['task'])
-        elif name=='uxTaskBasePriorityGet':ret(4 if args[0]==worker else 1)
+        elif name=='uxTaskBasePriorityGet':ret(4 if args[0]==worker else state['caller_prio'])
+        elif name=='platform_panic':state['panics']+=1;raise AssertionError((case,'platform_panic',args[1]))
+        elif name=='board_fail_at':state['board_fails'].append((args[0],args[1],args[2]));ret()
         elif name=='xTaskGetTickCount':ret(state['ticks'])
         elif name=='pvr_compute_queue_runtime_sync':ret(state['live']&0xffffffff)
         elif name=='pvr_compute_queue_runtime_opened':ret()
@@ -122,10 +126,33 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     sf(service,'pvr_gpu_service','requests',0x6789,8)
     sf(service,'pvr_gpu_service','published_epoch',1,8)
     sf(service,'pvr_gpu_service','worker',worker,8)
+    if 'worker_priority' in image.layouts['pvr_gpu_service']:
+        sf(service,'pvr_gpu_service','worker_priority',4,8)
     assert call('pvr_compute_queue_client_bind',q,submitter,1)==1
     sf(field(submitter,'pvr_compute_queue_client','slot'),'gpu_queue_job','binding_data',SCRATCH+0x55000,8)
     state['scheduler']=2
-    if case.startswith('create-'):
+    if case=='supervisor-quiesce':
+        # board-watchdog (priority 6) posts a non-blocking quiesce wake to gpu-service (priority 4) during reboot usb.
+        sf(service,'pvr_gpu_service','initialized',1)
+        sf(field(service,'pvr_gpu_service','config'),'pvr_gpu_service_config','compute_queue',q,8)
+        sf(field(service,'pvr_gpu_service','config'),'pvr_gpu_service_config','park',0x1000,8)
+        state['caller_prio']=6
+        assert call('pvr_gpu_service_quiesce',service,1000000)==1
+        assert state['sends']==1 and state['worker_wakes']==1 and not state['panics'] and not state['board_fails'],state
+    elif case=='priority-inversion-reports':
+        # A real client submit from priority 6 (> gpu-service priority 4) records board_fail_at(0x604) without panicking.
+        sf(q,'pvr_compute_queue','generation',1)
+        sf(q,'pvr_compute_queue','create_done',1)
+        sf(submitter,'pvr_compute_queue_client','slot_state',ev('PVR_COMPUTE_QUEUE_IDLE'))
+        sf(job,'gpu_queue_job','sequence',1)
+        sf(job,'gpu_queue_job','bindings',1,2)
+        for i in range(3):put(field(job,'gpu_queue_job','groups')+4*i,1)
+        state['caller_prio']=6
+        assert call('gpu_queue_submit',1,job)==ev('GPU_QUEUE_OK')
+        assert not state['panics'] and len(state['board_fails'])==1,state
+        site,value,caller=state['board_fails'][0]
+        assert (site>>12)==1 and value==((6<<8)|4) and caller!=0,(hex(site),hex(value),hex(caller))
+    elif case.startswith('create-'):
         config=SCRATCH+0x60000;program=SCRATCH+0x61000
         sf(config,'gpu_queue_context_config','program',program,8)
         sf(config,'gpu_queue_context_config','lease_count',1)

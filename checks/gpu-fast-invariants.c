@@ -149,6 +149,7 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
     svc.initialized = 1;
     svc.phase = PVR_GPU_SERVICE_READY;
     svc.worker = (TaskHandle_t)(uintptr_t)0x1000;
+    svc.worker_priority = 4;
     svc.clients[0].task = (TaskHandle_t)(uintptr_t)0x2000;
     svc.config.job_now = mock_now_cb;
     svc.config.job_kick = mock_doorbell;

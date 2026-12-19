@@ -684,7 +684,7 @@ int gpu_queue_submit(struct gpu_queue_context c, const struct gpu_queue_job *job
     atomic_store(v.not_after, job->not_after_us);
     atomic_store(v.client_owed, 1); atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_SUBMITTED);
     if (!atomic_exchange(&q->wake, 1)) {
-        os_owner_priority_check(q->service->worker);
+        os_owner_priority_check(q->service->worker_priority);
         const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_NO_CLIENT, .ticket = PVR_GPU_SERVICE_QUEUE_WAKE};
         configASSERT(xQueueSend(q->service->requests, &wake, 0) == pdTRUE);
 #ifdef SUNSTONE_A733_OS

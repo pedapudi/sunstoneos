@@ -1067,7 +1067,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
         }
         ssh.app=app;ssh.app_count=config->command_count;
     }
-    os_owner_priority_check(owner);
+    os_owner_priority_check(OS_PRIORITY_SSH);
     ssh.request=*config;ssh.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&ssh.requested,1,memory_order_release);
     xTaskNotifyGive(owner);
@@ -1092,7 +1092,7 @@ int ss_ssh_stop(void)
 {
     unsigned idle=0;
     if(!owner||!serving()||!atomic_compare_exchange_strong(&ssh.stop,&idle,3u))return 0;
-    os_owner_priority_check(owner);
+    os_owner_priority_check(OS_PRIORITY_SSH);
     ssh.stop_waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&ssh.stop,1,memory_order_release);
     xTaskNotifyGive(owner);
@@ -1248,7 +1248,7 @@ void ss_ssh_exit(struct ss_ssh_run *r,int status)
     set_waiter(r,xTaskGetCurrentTaskHandle(),false);
     r->status=status&255;
     if(r->app.sh)ss_sock_shutdown(&r->app);
-    os_owner_priority_check(owner);
+    os_owner_priority_check(OS_PRIORITY_SSH);
     atomic_store_explicit(&r->exited,1,memory_order_release);
     xTaskNotifyGive(owner);
     /* The service ends the run within its next passes, or the channel's end does; only a failed wait stops this one,

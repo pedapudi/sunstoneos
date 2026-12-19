@@ -307,7 +307,7 @@ void os_python_stop(void)
 {
     service.enabled=false;
     atomic_store(&service.cancel,true);
-    if (service.worker) { os_owner_priority_check(service.worker); wake_python(NULL); }
+    if (service.worker) { os_owner_priority_check(OS_PRIORITY_PYTHON); wake_python(NULL); }
     unsigned phase;
     while ((phase=atomic_load(&service.phase))==RUNNING || phase==ORPHAN)
         (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);

@@ -43,7 +43,7 @@ static void notify(void *v)
 {
     struct a733_power_domains_native *n=v;
     if(n && n->initialized && xTaskGetCurrentTaskHandle()!=(TaskHandle_t)n->task){
-        os_owner_priority_check((TaskHandle_t)n->task);
+        os_owner_priority_check(n->task_priority);
         xTaskNotifyGive((TaskHandle_t)n->task);
     }
 }
@@ -54,7 +54,7 @@ int a733_power_domains_native_init(struct a733_power_domains_native *n,void *tas
         .read=read32,
         .write=write32,
         .notify=notify,
-    },.task=task,.initialized=1,
+    },.task=task,.task_priority=(unsigned)os_owner_priority_of((TaskHandle_t)task),.initialized=1,
         .mapped=mapped()};
     return 1;
 }

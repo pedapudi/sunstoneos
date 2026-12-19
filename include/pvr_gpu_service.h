@@ -291,6 +291,7 @@ struct pvr_gpu_service {
     struct pvr_gpu_service_client *clients;
     unsigned client_count;
     TaskHandle_t worker;
+    UBaseType_t worker_priority;
     StaticTask_t worker_state;
 #ifndef SUNSTONE_A733_OS
     StackType_t worker_stack[PVR_GPU_SERVICE_STACK_WORDS];

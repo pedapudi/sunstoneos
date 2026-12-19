@@ -11,6 +11,7 @@
 struct a733_power_domains_native {
     struct a733_power_domain_ops operations;
     void *task; /* the service task, also the PMIC provider task */
+    unsigned task_priority;
     unsigned initialized, mapped; /* both set by init and never changed */
 };
 /* Before the scheduler, with the created service task. It runs the mapping

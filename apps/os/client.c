@@ -381,7 +381,15 @@ static void os_usb_camera_native_release(uint64_t token)
 static void usb_changed(void *unused)
 {(void)unused;void os_application_usb_changed(void);os_application_usb_changed();}
 static void usb_request_wake(void *unused)
-{(void)unused;if(board.handles[4]){os_owner_priority_check(board.handles[4]);xTaskNotifyGive(board.handles[4]);}}
+{
+    (void)unused;
+    if(board.handles[4]){
+        /* During a stop, usb_quiesce_step() calls os_usb_service_retire() from board-watchdog (priority 6) as a
+         * non-blocking retirement wake; client calls are already refused by os_stop_requested(). */
+        if(!os_stop_requested())os_owner_priority_check(OS_PRIORITY_BOARD_USB2);
+        xTaskNotifyGive(board.handles[4]);
+    }
+}
 static void usb_release(void *unused,unsigned device,uint64_t token)
 {(void)unused;if(device==OS_USB_SERIAL)os_usb_serial_native_release(token);
  else if(device==OS_USB_CAMERA)os_usb_camera_native_release(token);}
