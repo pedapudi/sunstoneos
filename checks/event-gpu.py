@@ -55,7 +55,7 @@ def run(image_path, case):
     map_segments(u, image.segments, extra=((SCRATCH, 0x40000),))
     service, queue, task = SCRATCH + 0x1000, SCRATCH + 0x10000, SCRATCH + 0x24000
     state = {'now': 100, 'wakes': 0, 'waits': [], 'blocked': False, 'index': None, 'samples': 0, 'locks': 0,
-             'bursts': [], 'runs': [], 'last': 100, 'began': 100, 'yields': 0}
+             'bursts': [], 'runs': [], 'last': 100, 'began': 100, 'yields': 0, 'lends': [], 'lending': 0}
     measured_idle = case in ('idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow')
 
     def put(address, value, width=8):
@@ -170,7 +170,9 @@ def run(image_path, case):
                  'sunstone_deadline_notify_index', 'ulTaskGenericNotifyTake', 'xQueueReceive',
                  'uxQueueMessagesWaiting', 'xTaskGetSchedulerState', 'xTaskGetCurrentTaskHandle',
                  'vTaskEnterCritical', 'vTaskExitCritical', 'xTaskGenericNotify', 'platform_panic',
-                 'pvr_gpu_call', 'pvr_gpu_service_send_epoch', 'pvr_gpu_service_collect', 'os_space_lock_count'):
+                 'pvr_gpu_call', 'pvr_gpu_service_send_epoch', 'pvr_gpu_service_collect', 'os_space_lock_count',
+                 'uxTaskPriorityGet', 'uxTaskBasePriorityGet', 'xTaskGetApplicationTaskTag', 'ss_kernel_lend',
+                 'ss_kernel_lend_end'):
         if name in image.symbols:
             hooks[image.address(name)] = name
     if case != 'worker-start-wait':
@@ -221,6 +223,21 @@ def run(image_path, case):
             ret(task)
         elif name == 'xTaskGetSchedulerState':
             ret(2)
+        elif name in ('uxTaskPriorityGet', 'uxTaskBasePriorityGet'):
+            # The client is an application task at 5, above the worker's declared priority (0 in this fixture), so its
+            # wait lends the worker its priority (include/os_priority_order.h).
+            ret(5)
+        elif name == 'xTaskGetApplicationTaskTag':
+            ret(0x9000)
+        elif name == 'ss_kernel_lend':
+            assert not state['lending'], (case, 'nested loan')
+            state['lending'] = 1
+            state['lends'].append(args[0])
+            ret()
+        elif name == 'ss_kernel_lend_end':
+            assert state['lending'], (case, 'loan ended twice')
+            state['lending'] = 0
+            ret()
         elif name == 'uxQueueMessagesWaiting':
             ret()
         elif name == 'xTaskGenericNotify':
@@ -386,6 +403,9 @@ def run(image_path, case):
         assert u.reg_read(UC_ARM64_REG_X0) == (1 if case == 'expiry' else 0)
         assert state['waits'] == ([] if case == 'before-arm' else [12345])
         assert get(field(client, 'pvr_gpu_service_client', 'event_waiting'), 4) == 0
+        # A client that waits lends the worker its priority until the event or the deadline; one that saw the event
+        # before arming does not wait and lends nothing.
+        assert state['lends'] == ([] if case == 'before-arm' else [task]) and not state['lending'], state
         if case == 'during-arm':
             assert state['index'] == 2, 'late event hint leaked from runtime wait'
     elif lifecycle_case:
