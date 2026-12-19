@@ -37,7 +37,7 @@ TIMELINE_EVENT = struct.Struct('<IBBH')
 TIMELINE_KINDS = ('none', 'tx_start', 'tx_end', 'rx_status', 'rx_read', 'credit', 'sleep', 'wake', 'enqueue',
                   'dequeue', 'phase', 'net_submit', 'net_take', 'net_send', 'ip_event', 'echo_rx', 'echo_take',
                   'echo_reply', 'echo_write', 'echo_sent', 'echo_ip', 'echo_ip_ready', 'load_span', 'load_name',
-                  'load_task', 'load_irq', 'load_irqs', 'load_ip', 'load_pass', 'load_passes', 'data_bytes', 'tcp_count', 'reorder_count', 'profile', 'sample')
+                  'load_task', 'load_irq', 'load_irqs', 'load_ip', 'load_pass', 'load_passes', 'data_bytes', 'tcp_count', 'reorder_count', 'profile', 'sample', 'irq_run')
 # A kept window's direction: a receive or transmit silence, an echo's time on the board, or the list of every echo event
 # in the current-flow uploads.
 TIMELINE_WINDOWS = ('receive', 'transmit', 'echo', 'echo_list')
@@ -377,7 +377,83 @@ def decode_timeline(raw):
         raise ValueError('radio result timeline length does not match its contents')
     return {'logged': logged, 'silences': silences, 'silence_threshold_ms': silence_ms,
             'stream_origin_us': None if origin == 0xffffffff else origin,
-            'gaps': sorted(kept, key=lambda g: -g['silence_ms']), 'tail': decode_timeline_events(raw[at:], tail)}
+            'gaps': sorted(kept, key=lambda g: -g['silence_ms']), 'tail': decode_timeline_events(raw[at:], tail),
+            'interrupt_cost': decode_interrupt_cost(kept)}
+
+
+RADIO_INTID = 194
+IRQ_RUN_MAX = 65535
+# The list holds this many events (RADIO_TIMELINE_ECHO_EVENTS); a full list has dropped the events logged after it filled.
+LIST_EVENTS = 4096
+PHASE_NAMES = ('outside',) + EXCHANGE_PHASES
+
+
+def irq_run_bounds(bucket):
+    """The microseconds [low, high) of an interrupt-to-running bucket (radio_irq_run_bucket in include/radio_timeline.h);
+    the last bucket has no high bound."""
+    if bucket < 4:
+        return bucket, bucket + 1
+    e, m = bucket // 4 + 1, bucket % 4
+    return (4 + m) << (e - 2), (5 + m) << (e - 2) if bucket < 63 else None
+
+
+def irq_run_quantile(buckets, total, fraction):
+    """The bucket holding the given fraction of the wakes, as the [low, high) microseconds it spans."""
+    seen = 0
+    for bucket in sorted(buckets):
+        seen += buckets[bucket]
+        if seen >= fraction * total:
+            return list(irq_run_bounds(bucket))
+    return None
+
+
+def decode_interrupt_cost(kept):
+    """What the radio's interrupt cost in each exchange phase, from the event list (the head of direction 'echo_list'):
+
+    - interrupts: the radio's interrupt (INTID 194) as the load sampler counted it, on whichever core it is routed to:
+      how many, their total time in the handler and the time per interrupt, and how many a second;
+    - owner_wake: the wakes the interrupt caused while the owner was blocked, by the time from the handler's stamp to the
+      owner running, as the bucket [low, high) in microseconds that holds the median and the 99th percentile, and the
+      longest time exactly. The stamp is taken in the handler, so the time omits the hardware's delivery to the core and
+      any wait for the kernel's interrupt lock before the stamp.
+    - core0_other_us: the time core 0 spent in all its other interrupts in the phase;
+    - list_full: the list reached its capacity, so events of the later phases may be missing."""
+    lists = [g for g in kept if g['direction'] == 'echo_list']
+    if not lists:
+        return None
+    events = lists[0]['events']
+    phases = {}
+    for us, kind, a, b in events:
+        if kind not in ('load_span', 'load_irq', 'load_irqs', 'irq_run'):
+            continue
+        phase = a
+        row = phases.setdefault(phase, {'span_us': None, 'irq_us': {}, 'irq_count': {}, 'run': {}, 'run_max_us': None})
+        if kind == 'load_span':
+            row['span_us'] = us
+        elif kind == 'load_irq':
+            row['irq_us'][b] = us
+        elif kind == 'load_irqs':
+            row['irq_count'][b] = us
+        elif b == IRQ_RUN_MAX:
+            row['run_max_us'] = us
+        else:
+            row['run'][b] = us
+    out = {}
+    for phase, row in sorted(phases.items()):
+        span = row['span_us']
+        count, total_us = row['irq_count'].get(RADIO_INTID, 0), row['irq_us'].get(RADIO_INTID, 0)
+        wakes = sum(row['run'].values())
+        out[PHASE_NAMES[phase] if phase < len(PHASE_NAMES) else phase] = {
+            'span_ms': round(span / 1000, 1) if span else None,
+            'interrupts': {'count': count, 'per_s': round(count * 1e6 / span) if span else None,
+                           'total_ms': round(total_us / 1000, 2),
+                           'us_each': round(total_us / count, 2) if count else None,
+                           'share_of_span': round(total_us / span, 4) if span else None},
+            'owner_wake': {'wakes': wakes, 'p50_us': irq_run_quantile(row['run'], wakes, 0.5) if wakes else None,
+                           'p99_us': irq_run_quantile(row['run'], wakes, 0.99) if wakes else None,
+                           'max_us': row['run_max_us']},
+            'core0_other_us': sum(v for k, v in row['irq_us'].items() if k != RADIO_INTID)}
+    return {'phases': out, 'list_full': len(events) >= LIST_EVENTS}
 
 
 def decode_scan_skips(raw):

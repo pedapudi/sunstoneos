@@ -56,6 +56,13 @@ def main():
         assert len(listed) == 1 and [e[1] for e in listed[0]['events'][:5]] == [
             'echo_rx', 'echo_take', 'echo_reply', 'echo_write', 'echo_sent'], listed
         assert decoded['tail'] and decoded['tail'][-1][1] == 'phase'
+        # The interrupt wakes listed at the end of the echo phase: 100 wakes, the median in the bucket of 100 us, the 99th
+        # percentile in the bucket of 400 us, and the longest exactly.
+        cost = decoded['interrupt_cost']['phases']['up_current']['owner_wake']
+        assert cost['wakes'] == 100 and cost['max_us'] == 5000, cost
+        for quantile, value in (('p50_us', 101), ('p99_us', 401)):
+            low, high = cost[quantile]
+            assert low <= value < high and high - low <= max(low // 4, 1), (quantile, cost)
     result = {"result": "passed" if run.returncode == 0 else "failed", "command": command,
               "exit_code": run.returncode,
               "compiler": subprocess.check_output([args.cc, "--version"], text=True).splitlines()[0],
