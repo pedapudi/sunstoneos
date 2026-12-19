@@ -24,7 +24,8 @@ application's preparation (os_application_prepare, which creates the main task a
 create at most one task; every creation that can register in these images uses static task storage that only one call
 can hold. The exceptions are the creations of ARRAYS, each in a loop that passes one element of a static TCB array per
 task: such a creation counts as many tasks as the array has elements, the array's size over the size of the main
-task's TCB (main_task_state in apps/os/application.c), and must be the only creation of its entry, inside its declared function.
+task's TCB (main_task_state in apps/os/application.c), and must be the only creation of its entry, inside its declared function, or share the elements with a second creation there that
+the OS makes for one core (ss_latency_os_task_create).
 
 A registration can also be reached through a function pointer, such as a retirement callback that a service worker
 calls. The check finds each function that calls sunstone_deadline_register and that no registering task reaches by
@@ -420,15 +421,18 @@ def analyse(image):
         if key in ARRAYS:
             function, array, _ = ARRAYS[key]
             sites = [site for site in image.sites if e in ([site[2]] if site[2] else site[3])]
-            if len(sites) != 1 or image.name(sites[0][1]) != function:
-                arrays.append('%s is created at %d sites (%s), not once in %s' % (
+            # The array's elements are shared by the sites: a creation for the cores the application's tasks run on and one
+            # for a core whose task the OS creates (ss_latency_os_task_create) each take some elements of wake_state, so the
+            # first site counts the whole array and the others none.
+            if not sites or any(image.name(site[1]) != function for site in sites):
+                arrays.append('%s is created at %d sites (%s), not only in %s' % (
                     key, len(sites), ', '.join(image.name(site[1]) for site in sites), function))
                 continue
             size, tcb = image.symbols[array]['st_size'], image.tcb_size()
             if size % tcb:
                 arrays.append('%s is %d bytes, not a whole number of %d-byte TCBs' % (array, size, tcb))
                 continue
-            counts[(here, e)] = size // tcb
+            counts[(here, e)] = size // tcb if here == min(site[0] for site in sites) else 0
     return {'starts': starts, 'terms': terms, 'shared': shared, 'excluded': excluded,
             'unresolved': unresolved, 'unattributed': unattributed + arrays,
             'uncovered': sorted(image.name(f) for f in callers - covered), 'counts': counts,
