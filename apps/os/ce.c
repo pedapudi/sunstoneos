@@ -23,6 +23,7 @@
 #include "a733_ce.h"
 #include "a733_gic_priority.h"
 #include "a733_mapping_check.h"
+#include "a733_rt_partition.h"
 #include "aarch64_device_memory.h"
 #include "sunstone_deadline.h"
 #include "umem.h"
@@ -739,8 +740,9 @@ int os_ce_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 int os_ce_start(void)
 {
     if (!os_owner_register(&ce_owner, OS_QUIESCE_CE, OS_SERVICE_CE)) return 0;
-    /* Core 0, where INTID 200 is routed (apps/os/image-tables.c). */
-    ce_owner.task = os_guarded_task_create_affinity(ce_task, "os-ce", 2048, NULL, 4, &ce_tcb, 1);
+    /* Bound to the service core (core 0), where INTID 200 is routed (apps/os/image-tables.c) and bring_up checks portGET_CORE_ID(). */
+    ce_owner.task = os_guarded_task_create_affinity(ce_task, "os-ce", 2048, NULL, 4, &ce_tcb,
+                                                    (UBaseType_t)(1u << A733_RT_SERVICE_CORE));
     return ce_owner.task != NULL;
 }
 

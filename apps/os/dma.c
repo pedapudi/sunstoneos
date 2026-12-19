@@ -27,6 +27,7 @@
 #include "a733_mapping_check.h"
 #include "a733_mmio.h"
 #include "a733_platform_locks.h"
+#include "a733_rt_partition.h"
 #include "dma_address_width.h"
 #include "owner-memory.h"
 #include "sunstone_dma.h"
@@ -702,8 +703,9 @@ int os_dma_start(void)
     if (os_dma_owner.task) return 0;
     if (!os_owner_register(&os_dma_owner, OS_QUIESCE_DMA, OS_SERVICE_DMA)) return 0;
     os_dma_owner.quiesce.step = dma_quiesce_step;
-    /* Core 0, where INTID 143 is routed (apps/os/image-tables.c). */
-    os_dma_owner.task = os_guarded_task_create_affinity(dma_task, "os-dma", 2048, NULL, 5, &dma_tcb, 1);
+    /* Bound to the service core (core 0), where INTID 143 is routed (apps/os/image-tables.c) and os_dma0_ensure checks portGET_CORE_ID(). */
+    os_dma_owner.task = os_guarded_task_create_affinity(dma_task, "os-dma", 2048, NULL, 5, &dma_tcb,
+                                                        (UBaseType_t)(1u << A733_RT_SERVICE_CORE));
     if (!os_dma_owner.task) return 0;
     os_accel_event(OS_ACCEL_DMA, OS_ACCEL_ADMIT, 0);
     return 1;

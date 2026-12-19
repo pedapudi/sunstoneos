@@ -184,13 +184,13 @@ const struct a733_irq_route a733_irq_routes[] = {
     {194,A733_SMP_RADIO_IRQ_CORE,0xd8,os_radio_irq},
 #endif
     /* Non-secure Crypto Engine completion interrupt (GIC SPI 168, INTID 200), in every image: the CE owner
-     * (apps/os/ce.c) runs on core 0, where this route points. Secure INTID 201 stays
-     * permanently masked. */
-    {200,0,0xd8,os_ce_irq},
-    /* DMA0's one line, to the pool's owner (os_dma0_irq). The hardware-facts probe takes the line
-     * itself. */
+     * (apps/os/ce.c) is bound to the service core and checks portGET_CORE_ID() against this route. Secure INTID 201
+     * stays permanently masked. */
+    {200,A733_SMP_SERVICE_CORE,0xd8,os_ce_irq},
+    /* DMA0's one line: the DMA0 owner (apps/os/dma.c) is bound to the service core and checks portGET_CORE_ID()
+     * against this route. The hardware-facts probe takes the line itself. */
 #ifndef SUNSTONE_A733_HW_FACTS
-    {143,0,0xd8,os_dma0_irq},
+    {143,A733_SMP_SERVICE_CORE,0xd8,os_dma0_irq},
 #endif
     /* The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker. The hardware-facts probe
      * takes the line itself. */

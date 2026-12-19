@@ -88,7 +88,8 @@ A local interrupt mask excludes a handler only on its own core.
 | `os-g2d` | the service mask (`os_g2d_start` in `g2d.c`) | INTID 83 handler; precise deadline | 83 to core 0 | none | atomics; the handler runs in the kernel critical section, and so does the owner's timeout disarm, so a handler on core 0 cannot write the engine after the owner has gone on to close it | movable |
 | `os-video-decode` | core 4, explicit (`video_decode.c:47,694`) | INTID 81 handler | 81 to core 0 | none | atomics and a distributor mask; already woken across cores | movable; stays on core 4 |
 | `os-video-encode` | core 5, explicit (`video_encode.c`, `VE_CPU`) | INTID 80 handler | 80 to core 0 | none | atomics and a distributor mask; already woken across cores | movable; stays on core 5 |
-| `os-audio`, `dma-boot`, `dma-service` | default, and the service mask through the DMA owner's configuration (`dma.c:129`, `audio.c:485`) | notifications; INTID 143 handler | 143 to core 0 | `dma_service.c:579` requires a nonempty mask | kernel critical section on both sides | movable |
+| `os-ce` | core 0, explicit (`ce.c`, `1u << A733_RT_SERVICE_CORE`) | INTID 200 handler; requests and TRNG refill | 200 to core 0 | `ce.c` checks `portGET_CORE_ID()` against INTID 200's route; `checks/service-placement.py` | kernel critical section on both sides | core 0 |
+| `os-dma` | core 0, explicit (`dma.c`, `1u << A733_RT_SERVICE_CORE`) | INTID 143 handler; DMA0 ch0 (I2S0) and ch1 (RAM copy) requests | 143 to core 0 | `dma.c` checks `portGET_CORE_ID()` against INTID 143's route; `checks/service-placement.py` | kernel critical section on both sides | core 0 |
 | `os-headset`, `bluetooth` | default | INTID 35 handler | 35 to core 0 | `configASSERT` of the binding (`headset.c:129`) | kernel critical section on both sides | movable |
 | Bluetooth controller service (on the radio owner, `apps/os/bluetooth.c`) | the radio owner's core | INTID 35 handler; HCI command and connection deadlines | 35 to the radio owner's core (`A733_SMP_NETWORK_CORE`) | `checks/service-placement.py` | the handler masks its line and notifies the radio owner on the same core, which rearms the line after its HCI steps | bound to the radio owner's core |
 | `os-npu-boot`, `os-npu-app`, `npu-service`, `npu-power` | `1 << OS_NPU_CORE` (core 1) | INTID 97 handler; the direct queue's producer | 97 to `OS_NPU_CORE` | `os_npu_irq_bind` (`npu_irq.c:145`), the callbacks' core test (`npu_irq.c:48-53`), `npu_service.c:1313`, `npu_runtime_queue.c:290`, `checks/latency-npu.py:180-189` | **same core only:** the queue lock is `msr daifset` (`npu_runtime_queue.c:36-42`), and the queue sets `SCTLR_EL1.UCI` on that core | bound to `OS_NPU_CORE` |
@@ -180,7 +181,7 @@ The sum is about 1,500 to 2,000 cycles, 0.8 to 1.1 µs at 1794 MHz, before the W
 
 ### Stage 2: movable owners made safe off core 0 (implemented)
 
-- **Changes.** `os-g2d`, `large-load` and the DMA owner's configured affinity take `A733_SMP_SERVICE_MASK` in place of
+- **Changes.** `os-g2d` and `large-load` take `A733_SMP_SERVICE_MASK` in place of
   an explicit core 0. In IRQ images the USB2 owner keeps the default affinity. Every other board task in
   `apps/os/main.patch` is moved to core 0 before the start: the supervisor, the tick pollers, and USB2 when it polls
   without its interrupt. `os-video-decode` keeps its explicit core 4, where it already runs with its handler on core 0.
