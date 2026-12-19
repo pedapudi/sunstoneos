@@ -72,7 +72,7 @@ CHECK_INPUTS = ['checks/result_cache.py', 'tools/qemu-critical-path.c', 'tools/q
                 'checks/scheduler-partitioned-qemu.c',
                 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
                 'checks/scheduler-precise-qemu.c', 'checks/scheduler-admission-qemu.c',
-                'checks/scheduler-idle-timer-qemu.c', 'platform/qemu-smp/platform.c', 'patches/freertos-smp-privileged.patch',
+                'checks/scheduler-idle-timer-qemu.c', 'checks/scheduler-slice-qemu.c', 'platform/qemu-smp/platform.c', 'patches/freertos-smp-privileged.patch',
                 'runtime/deadline.c', 'platform/qemu-smp/deadline.c',
                 'checks/scheduler-objects-qemu.c', 'checks/scheduler-yield-qemu.c']
 
@@ -293,7 +293,8 @@ def main():
                     ('scheduler-yield-storm-qemu', 'PASS yield:', 8),
                     ('scheduler-partitioned-heap-qemu', 'PASS partitioned heap lifecycle:', 2),
                     ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
-                    ('scheduler-idle-timer-qemu', 'PASS idle timer:', 2))):
+                    ('scheduler-idle-timer-qemu', 'PASS idle timer:', 2),
+                    ('scheduler-slice-qemu', 'PASS slice:', 2))):
                 print(verdict, flush=True)
         # The bound must still catch a regression: extra work on the wake path, with every other input equal, crosses it. The model may
         # also fail its own accounting at this size; the critical path of the wakes it did serve is what is asserted.
@@ -607,6 +608,15 @@ def main():
              ('    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];\n    bool ready = cpu->run.ready_bitmap != 0 || cpu->reschedule;',
               '    bool ready = ss_owner_ready(&ssKernelCPUs[ssKernelCPUId()].run, tskIDLE_PRIORITY)->head != NULL;')],
             'FAIL idle timer: WFI reached with a runnable task after idle control drain', 'scheduler-idle-timer-qemu'),
+        # A slice that the tick found due ends in the service pass even when the tick has already asked for a reschedule, as
+        # CPU0 with its periodic tick does: an equal-priority task made ready by that tick's interrupt otherwise waits for
+        # the running task to block.
+        'slice-expiry-after-tick': ('adapter',
+            [('    if (__builtin_expect(cpu->slice_active, 0))\n        ssKernelServiceSliceExpired(cpu);\n    uint64_t next;',
+              '    uint64_t next;'),
+             ('        SS_SERVICE_TRACE_END(c, 4);\n    }\n',
+              '        SS_SERVICE_TRACE_END(c, 4);\n        if (__builtin_expect(cpu->slice_active, 0))\n            ssKernelServiceSliceExpired(cpu);\n    }\n')],
+            'FAIL slice: the waiter did not run after a release from the tick', 'scheduler-slice-qemu'),
     })
     for name in args.case or cases:
         kind, changes, expected, *named = cases[name]
@@ -662,7 +672,7 @@ def main():
         def passing(status, log):
             return status > 0 and any(site in log for site in expected)
 
-        status, log = execute(elf, directory, 2 if model == 'scheduler-idle-timer-qemu' else 8, passing=passing)
+        status, log = execute(elf, directory, 2 if model in ('scheduler-idle-timer-qemu', 'scheduler-slice-qemu') else 8, passing=passing)
         seen = [site for site in expected if site in log]
         assert passing(status, log), (name, expected, directory / 'qemu.log')
         print(f'PASS linked old-behavior negative: {name} ({seen[0]})', flush=True)

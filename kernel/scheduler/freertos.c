@@ -2128,9 +2128,12 @@ static SS_WAKE_HOT bool ssKernelServiceOnce(unsigned c, struct ssKernelCPU *cpu)
         SS_SERVICE_TRACE_BEGIN;
         ssKernelSliceRefresh(c, false, false);
         SS_SERVICE_TRACE_END(c, 4);
-        if (__builtin_expect(cpu->slice_active, 0))
-            ssKernelServiceSliceExpired(cpu);
     }
+    /* The tick of a CPU with a periodic tick (CPU0 outside the one-shot build) requests this pass by setting reschedule when
+     * a slice is due, so the expiry that turns that request into a rotation cannot depend on reschedule being clear. A switch
+     * that something else asked for resets the slice again when it selects. */
+    if (__builtin_expect(cpu->slice_active, 0))
+        ssKernelServiceSliceExpired(cpu);
     uint64_t next;
     return (__builtin_expect(cpu->deadline_count != 0, 0) &&
             ss_deadline_next(&cpu->deadlines, &next) && next <= ssKernelKeyNow()) ||
