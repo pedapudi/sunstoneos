@@ -3662,7 +3662,9 @@ static bool ssKernelMutateState(void *opaque, struct ss_control_state *state)
         state->dead = true;
         return true;
     case SS_K_MOVE:
-        if (m->argument >= configNUMBER_OF_CORES || !(state->affinity & (UINT64_C(1) << m->argument))) return false;
+        /* A task has one destination until the owner starts its transfer and clears it. */
+        if (state->move_to_plus_one || m->argument >= configNUMBER_OF_CORES ||
+            !(state->affinity & (UINT64_C(1) << m->argument))) return false;
         state->move_to_plus_one = (unsigned)m->argument + 1;
         return true;
     case SS_K_PREEMPT:
@@ -3945,7 +3947,8 @@ static uint64_t ssKernelPullTargets(struct ssKernelCPU *cpu, unsigned c)
     }
     return targets & ((UINT64_C(1) << configNUMBER_OF_CORES) - 1) & ~(UINT64_C(1) << c);
 }
-static struct ss_owner_task *ssKernelPullCandidate(struct ssKernelCPU *cpu, unsigned target)
+/* The first waiting task after `after` (the first one when `after` is NULL), in priority then queue order, that may run on `target`. */
+static struct ss_owner_task *ssKernelPullCandidate(struct ssKernelCPU *cpu, unsigned target, const struct ss_owner_task *after)
 {
     /* A task that would preempt the running one runs here at once; pull only waiting ones. */
     const unsigned running = cpu->run.current ? cpu->run.current->priority : 0;
@@ -3954,8 +3957,10 @@ static struct ss_owner_task *ssKernelPullCandidate(struct ssKernelCPU *cpu, unsi
         const unsigned p = 31u - (unsigned)__builtin_clz(bitmap);
         bitmap &= ~(UINT32_C(1) << p);
         unsigned seen = 0;
-        for (struct ss_owner_task *t = ss_owner_ready(&cpu->run, p)->head; t && seen < 8; t = t->next, ++seen)
-            if ((t->affinity >> target) & 1u) return t;
+        for (struct ss_owner_task *t = ss_owner_ready(&cpu->run, p)->head; t && seen < 8; t = t->next, ++seen) {
+            if (after == t) after = NULL;
+            else if (!after && ((t->affinity >> target) & 1u)) return t;
+        }
     }
     return NULL;
 }
@@ -3996,13 +4001,18 @@ static SS_WAKE_COLD void ssKernelPullServeSlow(unsigned c, struct ssKernelCPU *c
     while (serve) {
         const unsigned target = (unsigned)__builtin_ctzll(serve);
         serve &= serve - 1;
-        struct ss_owner_task *candidate = ssKernelPullCandidate(cpu, target);
-        if (!candidate) continue;
-        struct ss_kernel_pin pin;
-        if (!ssKernelHandlePin(candidate->context, &pin)) continue;
-        struct ssKernelMutation move = { .command = SS_K_MOVE, .argument = target, .slot = pin.slot };
-        (void)ss_control_publish(&ssKernelControl, pin.slot, ssKernelMutate, &move);
-        ss_kernel_handle_put(&pin);
+        /* The publication refuses a task that already has a destination, from this pass or an earlier one
+         * whose transfer has not started; the next waiter that can run on this core is offered instead. */
+        struct ssKernelMutation move = { .command = SS_K_MOVE, .argument = target };
+        for (struct ss_owner_task *candidate = ssKernelPullCandidate(cpu, target, NULL); candidate;
+             candidate = ssKernelPullCandidate(cpu, target, candidate)) {
+            struct ss_kernel_pin pin;
+            if (!ssKernelHandlePin(candidate->context, &pin)) continue;
+            move.slot = pin.slot;
+            (void)ss_control_publish(&ssKernelControl, pin.slot, ssKernelMutate, &move);
+            ss_kernel_handle_put(&pin);
+            if (move.changed) break;
+        }
         /* Publication requests the next maintenance entry. The queued task
          * remains owned here until that entry starts its acknowledged move. */
         if (move.changed) {
