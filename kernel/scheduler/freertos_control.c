@@ -464,7 +464,11 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
                     /* The acknowledgment follows old-epoch closure, reader
                      * retirement and a fresh owner drain. New-route publishers
                      * and unrelated lifetime pins do not postpone retirement. */
-                    if (s->old_drained) s->phase = 0;
+                    if (s->old_drained) {
+                        s->phase = 0;
+                        /* A move requested during the transfer is acted on at phase 0, by the next entry. */
+                        if (s->desired.move_to_plus_one) hint(c, cpu, slot);
+                    }
                 }
                 if (!s->phase && completed && eligible) { s->retained = false; put = true; }
                 else if (!eligible) hint(c, cpu, slot);

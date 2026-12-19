@@ -638,7 +638,9 @@ affinity masks of its queued tasks (at most eight entries per priority), and a
 global bitmap marks the CPUs that run only their idle task. At the end of a service
 entry an owner that keeps its current task takes each target that is idle or has
 asked (`pull_requests`), picks the highest-priority waiting task that may run
-there and publishes a move control. The ordinary acknowledged transfer detaches the
+there and has no move pending, and publishes a move control. The control holds one
+destination per task until the owner starts the transfer, and refuses a second one,
+so each waiter gets one idle CPU and the next waiter is offered the next. The ordinary acknowledged transfer detaches the
 task and the target adopts it; no CPU edits a foreign queue. A CPU that selects its
 idle task sets its idle bit and asks each owner whose targets include it, with one
 coalesced bit and one SGI. A task that would preempt the running one is not pulled,
