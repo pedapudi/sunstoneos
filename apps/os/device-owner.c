@@ -11,6 +11,7 @@
 #include "a733_power_domains.h"
 #include "a733_pins.h"
 #include "sunstone_deadline.h"
+#include "os_priority_order.h"
 #include <stddef.h>
 
 #define CCU UINT32_C(0x02002000)
@@ -30,6 +31,7 @@ static uint64_t add_saturating(uint64_t a,uint64_t b){return b>UINT64_MAX-a?UINT
 int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra_us)
 {
     if(!o||!o->task)return -1;
+    os_owner_priority_check(o->task);
     struct os_owner_call c={.op=op,.arg=arg,.result=-1,.waiter=xTaskGetCurrentTaskHandle(),.owner=o};
     atomic_init(&c.done,0);
     const uint64_t now=sunstone_deadline_now_us();

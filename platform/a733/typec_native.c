@@ -10,6 +10,7 @@
 #include "sunstone_board.h"
 #include "a733_usb_supply.h"
 #include "task.h"
+#include "os_priority_order.h"
 #include <stddef.h>
 #define BASE UINT32_C(0x07084000)
 #define BGR UINT32_C(0x0701019c)
@@ -352,6 +353,7 @@ static int vbus(void *p,unsigned on,uint64_t d)
     atomic_store_explicit(&n->result,0,memory_order_relaxed);
     atomic_store_explicit(&n->command_deadline,d,memory_order_relaxed);
     if(on)n->enable_issued=1;
+    os_owner_priority_check((TaskHandle_t)n->config.power_task);
     atomic_store_explicit(&n->command,on?2u:1u,memory_order_release);notify(n->config.power_task);return 0;
 }
 static int irq(void *p,unsigned *level,uint64_t d)

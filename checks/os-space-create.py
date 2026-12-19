@@ -7,9 +7,11 @@ import sys
 
 sys.dont_write_bytecode = True
 import harness
+import host_rtos
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['include/os_space.h', 'include/a733_smp_placement.h', 'apps/os/os-services.h', 'checks/os-space-create.c']
+CHECK_INPUTS = ['include/os_space.h', 'include/a733_smp_placement.h', 'include/os_priority_order.h',
+                'apps/os/os-services.h', 'checks/os-space-create.c']
 
 
 def main():
@@ -53,7 +55,8 @@ def main():
         if result.returncode == 0 or refusal not in result.stderr:
             sys.exit('%s compiled; the placement header must refuse it' % ' '.join(defines))
         print('%s refused' % ' '.join(defines))
-    # Priority call-dependency enforcement (apps/os/os-services.h): valid table compiles, inversions do not.
+    # Priority band and strict-ordering enforcement (apps/os/os-services.h) plus runtime call-dependency enforcement
+    # (include/os_priority_order.h): valid edges pass (including mutex-inherited caller), inversions abort.
     prio_c = args.output / 'priority-deps.c'
     prio_c.write_text('#include "os_space.h"\n#include "os-services.h"\n'
                       'OS_OWNER_PRIORITY_ASSERTS(8u, OS_SPACE_SERVICE_CORE_PRIORITY)\n'
@@ -64,8 +67,7 @@ def main():
                          capture_output=True, text=True, cwd=ROOT, env=harness.environment())
     print(res.stdout + res.stderr, end='')
     res.check_returncode()
-    for macro, value, msg in (('OS_PRIORITY_STORAGE', '2u', 'SSH calls storage synchronously'),
-                              ('OS_PRIORITY_BOARD_NET', '4u', 'network client strictly below radio owner'),
+    for macro, value, msg in (('OS_PRIORITY_BOARD_NET', '4u', 'network client strictly below radio owner'),
                               ('OS_PRIORITY_SD', '1u', 'strictly above applications')):
         bad = args.output / ('priority-bad-%s.c' % macro)
         bad.write_text('#include "os_space.h"\n#include "os-services.h"\n'
@@ -79,6 +81,57 @@ def main():
         if r.returncode == 0 or msg not in r.stderr:
             sys.exit('%s=%s compiled; OS_OWNER_PRIORITY_ASSERTS must refuse it' % (macro, value))
         print('%s=%s refused' % (macro, value))
+    order_c = args.output / 'priority-order-runtime.c'
+    order_c.write_text('''#include "host_rtos.h"
+#include "semphr.h"
+#include "os_priority_order.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+static TaskHandle_t owner_lo, owner_hi;
+static StaticSemaphore_t mtx_buf;
+static SemaphoreHandle_t mtx;
+static int invert_mode;
+static void booster(void *unused)
+{
+    (void)unused;
+    assert(xSemaphoreTake(mtx, portMAX_DELAY) == pdTRUE);
+    assert(xSemaphoreGive(mtx) == pdTRUE);
+    vTaskSuspend(NULL);
+}
+static void test_task(void *unused)
+{
+    (void)unused;
+    /* Lower or equal base priority passes, even while temporarily boosted by mutex inheritance. */
+    os_owner_priority_check(owner_hi);
+    os_owner_priority_check(xTaskGetCurrentTaskHandle());
+    mtx = xSemaphoreCreateMutexStatic(&mtx_buf);
+    assert(mtx && xSemaphoreTake(mtx, 0) == pdTRUE);
+    (void)host_task_create("booster", booster, NULL, 5);
+    assert(uxTaskPriorityGet(NULL) == 5 && uxTaskBasePriorityGet(NULL) == 3);
+    os_owner_priority_check(owner_hi);
+    assert(xSemaphoreGive(mtx) == pdTRUE);
+    if (invert_mode) os_owner_priority_check(owner_lo);
+    puts("priority-order-runtime passed");
+}
+int main(int argc, char **argv)
+{
+    invert_mode = argc > 1 && !strcmp(argv[1], "invert");
+    (void)host_rtos_prepare(test_task, NULL, 3, 100000);
+    owner_lo = host_server_create("owner-lo", 2);
+    owner_hi = host_server_create("owner-hi", 3);
+    host_rtos_start();
+    return 0;
+}
+''')
+    order_exe = host_rtos.build(args.output / 'priority-order', [order_c], 'priority-order')
+    ok = subprocess.run([str(order_exe)], capture_output=True, text=True, env=harness.environment(), timeout=30)
+    print(ok.stdout + ok.stderr, end='')
+    ok.check_returncode()
+    bad_run = subprocess.run([str(order_exe), 'invert'], capture_output=True, text=True, env=harness.environment(), timeout=30)
+    if bad_run.returncode == 0:
+        sys.exit('os_owner_priority_check accepted a caller outranking its owner')
+    print('priority-order-runtime inversion refused (rc=%d)' % bad_run.returncode)
     # Elastic A55 pool registry (apps/os/services.c): NPU open excludes core 1 from every registered owner and close
     # restores it; a declared NPU queue (ss_npu_queue_edges.count != 0) keeps core 1 excluded even when closed.
     services_src = (ROOT / 'apps/os/services.c').read_text()

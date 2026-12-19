@@ -19,6 +19,7 @@
 #include "cpu-return.h"
 #include "os_space.h"
 #include "os-task.h"
+#include "os_priority_order.h"
 #include "board.h"
 #include "os.h"
 #include "application.h"
@@ -485,6 +486,7 @@ static void wait_request(struct request *r)
 }
 static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
 {
+    os_owner_priority_check(owner);
     atomic_fetch_add(&posting,1);
     if(atomic_load(&closed)||os_sd_closing()){
         atomic_fetch_sub_explicit(&posting,1,memory_order_release);return 0;
@@ -546,6 +548,7 @@ static int wait_ready(void)
 static int start(void)
 {
     if(os_sd_closing())return 0;
+    os_owner_priority_check(owner);
     unsigned state=SD_UNOPENED;
     if(atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_STARTING,memory_order_acq_rel,memory_order_acquire))
         xTaskNotifyGive(owner);

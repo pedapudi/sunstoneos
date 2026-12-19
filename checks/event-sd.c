@@ -7,6 +7,7 @@
 #include "device_memory_pool.h"
 #include "sunstone_notify.h"
 #include "sunstone_storage.h"
+#include "os_priority_order.h"
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -222,7 +223,7 @@ static void main_task_setup(void)
     main_task=test_task;
     assert(board_service_deadline_register(OS_TASK_APPLICATION));
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
-    owner=owner_task=host_task_create("sd-owner",owner_main,NULL,2);
+    owner=owner_task=host_task_create("sd-owner",owner_main,NULL,OS_PRIORITY_SD);
 }
 
 static void event(void *p)
@@ -265,7 +266,7 @@ static void test(void *unused)
     ready_group=xEventGroupCreateStatic(&ready_storage);assert(ready_group);
     if(mode==0){
         uint64_t initial=host_switches();
-        owner=owner_task=host_task_create("sd-idle",owner_main,NULL,2);
+        owner=owner_task=host_task_create("sd-idle",owner_main,NULL,OS_PRIORITY_SD);
         /* Until a storage call asks, the owner leaves the card unopened and stays asleep. */
         assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_EXPIRED);
         assert(!opens&&!hw&&ready==0);
@@ -289,11 +290,11 @@ static void test(void *unused)
         assert(controller(&platform)==A733_MMC_PENDING&&core_polls==1);
         puts("PASS platform stops its core batch at the IRQ wait hint");
     } else if(mode==12){
-        owner=owner_task=host_task_create("sd-owner",owner_main,NULL,2);
-        host_task_create("worker",storage_caller,(void *)(uintptr_t)0,3);
+        owner=owner_task=host_task_create("sd-owner",owner_main,NULL,OS_PRIORITY_SD);
+        host_task_create("worker",storage_caller,(void *)(uintptr_t)0,OS_PRIORITY_STORAGE);
         assert(sunstone_deadline_wait_until(now_us()+1000u)==SUNSTONE_DEADLINE_EXPIRED);
         assert(storage_state==SD_STARTING&&!started[0]);
-        host_task_create("second",storage_caller,(void *)(uintptr_t)1,3);
+        host_task_create("second",storage_caller,(void *)(uintptr_t)1,OS_PRIORITY_STORAGE);
         while(!started[0]||!started[1])
             assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_NOTIFIED);
         /* Both hear the one open. The mailbox holds one request, so a post that finds another task's request there is
@@ -308,34 +309,34 @@ static void test(void *unused)
         assert(started[0]!=2||unit_sectors==8u);
         /* A call after the open returns from the ready wait at once. */
         const unsigned before=served;
-        host_task_create("late",storage_caller,(void *)(uintptr_t)2,3);
+        host_task_create("late",storage_caller,(void *)(uintptr_t)2,OS_PRIORITY_STORAGE);
         assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_NOTIFIED);
         assert(started[2]==2&&served==before+2&&served_kind[before]==K_FENCE&&served_kind[before+1]==K_UNIT);
         assert(opens==1&&now_us()==200000u);
         printf("PASS two storage calls during the open: both hear it, %s; a later call returns at once\n",
                started[0]==2&&started[1]==2?"both are served in turn":"one is served and one refused cleanly");
     } else if(mode==13){
-        owner=owner_task=host_task_create("sd-owner",owner_main,NULL,2);
-        host_task_create("worker",storage_caller,(void *)(uintptr_t)0,3);
+        owner=owner_task=host_task_create("sd-owner",owner_main,NULL,OS_PRIORITY_SD);
+        host_task_create("worker",storage_caller,(void *)(uintptr_t)0,OS_PRIORITY_STORAGE);
         assert(sunstone_deadline_wait_until(now_us()+1000u)==SUNSTONE_DEADLINE_EXPIRED);
         assert(storage_state==SD_STARTING&&!started[0]);
-        host_task_create("second",storage_caller,(void *)(uintptr_t)1,3);
+        host_task_create("second",storage_caller,(void *)(uintptr_t)1,OS_PRIORITY_STORAGE);
         while(!started[0]||!started[1])
             assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_NOTIFIED);
-        /* The callers outrank the owner, so the note is already written when they hear the failure. */
+        /* The failure note is published before the ready bit wakes the callers. */
         assert(started[0]==1&&started[1]==1&&opens==1&&ready==-1&&storage_state==SD_FAILED&&fail_notes==1);
         assert(now_us()==200000u);
-        host_task_create("late",storage_caller,(void *)(uintptr_t)2,3);
+        host_task_create("late",storage_caller,(void *)(uintptr_t)2,OS_PRIORITY_STORAGE);
         assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_NOTIFIED);
         assert(started[2]==1&&opens==1&&now_us()==200000u);
         puts("PASS a failed open answers every waiting task and every later one");
     } else if(mode==14){
-        owner=owner_task=host_task_create("sd-owner",owner_main,NULL,2);
-        host_task_create("worker",storage_caller,(void *)(uintptr_t)0,3);
+        owner=owner_task=host_task_create("sd-owner",owner_main,NULL,OS_PRIORITY_SD);
+        host_task_create("worker",storage_caller,(void *)(uintptr_t)0,OS_PRIORITY_STORAGE);
         while(!started[0])
             assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_NOTIFIED);
         assert(started[0]==1&&!opens&&ready==-1&&storage_state==SD_CLOSED&&quiesce_completed==1);
-        host_task_create("late",storage_caller,(void *)(uintptr_t)2,3);
+        host_task_create("late",storage_caller,(void *)(uintptr_t)2,OS_PRIORITY_STORAGE);
         assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_NOTIFIED);
         assert(started[2]==1&&!opens&&now_us()==0u);
         puts("PASS a CPU return before the open answers the waiting task without touching the card");

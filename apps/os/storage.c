@@ -31,6 +31,7 @@
 #include "sunstone_board_name.h"
 #include "ssh_files.h"
 #include "os-task.h"
+#include "os_priority_order.h"
 #include "application.h"
 #include "a733_smp_placement.h"
 #include "a733_rt_partition.h"
@@ -236,6 +237,7 @@ static int post(const struct ssh_file_request *r, bool borrowed, bool settings, 
 {
     int rc = validate(r, borrowed);
     if (rc) return rc;
+    os_owner_priority_check(worker);
     TaskHandle_t waiter = xTaskGetCurrentTaskHandle();
     unsigned index = borrowed ? SS_NOTIFY_REQUEST_WAIT : SS_NOTIFY_OWN;
     if (closes(r->op)) {
@@ -656,6 +658,7 @@ static int job_done(void *context)
 static int call_borrowed(struct job *j)
 {
     if (wait_started() != MOUNTED) return -ENODEV;
+    os_owner_priority_check(worker);
     j->waiter = xTaskGetCurrentTaskHandle();
     j->notify_index = SS_NOTIFY_REQUEST_WAIT;
     taskENTER_CRITICAL();

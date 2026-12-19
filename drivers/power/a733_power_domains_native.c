@@ -6,6 +6,7 @@
 #include "a733_task_context.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "os_priority_order.h"
 
 /* Each window once, from init before the scheduler starts, so the result is
  * immutable before any task reads it: the PPU blocks are written, so their
@@ -41,8 +42,10 @@ static int write32(void *v,uintptr_t a,uint32_t value)
 static void notify(void *v)
 {
     struct a733_power_domains_native *n=v;
-    if(n && n->initialized && xTaskGetCurrentTaskHandle()!=(TaskHandle_t)n->task)
+    if(n && n->initialized && xTaskGetCurrentTaskHandle()!=(TaskHandle_t)n->task){
+        os_owner_priority_check((TaskHandle_t)n->task);
         xTaskNotifyGive((TaskHandle_t)n->task);
+    }
 }
 int a733_power_domains_native_init(struct a733_power_domains_native *n,void *task)
 {

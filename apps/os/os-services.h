@@ -155,26 +155,37 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
 #define OS_SERVICE_CLASS_(NAME, name, prefix, start, with, owners, class) [OS_SERVICE_##NAME] = (class),
 #define OS_SERVICE_CLASSES {OS_SERVICE_ROWS(OS_SERVICE_CLASS_) [OS_SERVICE_USB_HOST] = OS_OPTIONAL}
 
-/* OS task priorities derived from synchronous call-wait dependencies (OS_OWNER_WAIT_ROWS).
- * Every OS task creation in apps/os/ takes its priority from this table, and apps/os/image-tables.c enforces every
- * edge at compile time so a priority inversion refuses the build.
+/* OS task priorities. Every OS task creation in apps/os/ takes its priority from this table.
  *
- * Bands (kernel/scheduler/bands.h): 0 idle, 1 application cap, 2-3 lower OS and compute owners, 4-5 I/O owners,
- * 6 supervisor, 7 stop terminals.
+ * Call-dependency rule: an owner runs at or above the base priority of every task that calls it and waits for it.
+ * Real call edges are checked at runtime on every synchronous submit/call path (include/os_priority_order.h:
+ * os_owner_priority_check in device-owner.c, a733_power_domains_native.c, storage.c, sd_owner.c, board-radio.c,
+ * bluetooth.c, ce.c, client.c, typec_native.c, npu_service.c, npu.c, pvr_gpu_service.c, gpu_queue.c, ssh.c,
+ * python-service.c). apps/os/image-tables.c enforces the band boundaries and the strict radio-over-client rule at
+ * build time.
  *
- * Exception: BOARD_PMIC stays at 3 while its power steps still busy-spin up to 1 ms (A733_POWER_PMIC_SPIN_US); its
- * callers sleep while waiting for it rather than spinning. */
+ * Bands (kernel/scheduler/bands.h):
+ *   0: idle
+ *   1: application cap on every core (OS_SPACE_APPLICATION_PRIORITY)
+ *   2: network client (strictly below board-radio) and console
+ *   3: compute and higher-level services (SSH, MicroPython, video decode/encode, NPU app/power)
+ *   4: I/O, storage, power and device owners (including board-pmic, board-typec, board-power)
+ *   5: real-time DMA0 / I2S0 audio capture owner (never calls PMIC; preempts 0.8 ms PMIC bus steps on core 0)
+ *   6: supervisor (board-watchdog)
+ *   7: CPU return stop terminals */
 enum { OS_PRIORITY_APPLICATION = 1u, OS_PRIORITY_BOARD_WATCHDOG = 6u, OS_PRIORITY_CPU_RETURN = 7u };
 #define OS_OWNER_PRIORITY_ROWS(X) \
     X(BOARD_NET, 2u) \
     X(CONSOLE, 2u) \
-    X(PYTHON, 2u) \
-    X(BOARD_PMIC, 3u) \
+    X(PYTHON, 3u) \
     X(SSH, 3u) \
     X(VIDEO_DECODE, 3u) \
     X(VIDEO_ENCODE, 3u) \
     X(NPU_APP, 3u) \
     X(NPU_POWER, 3u) \
+    X(BOARD_PMIC, 4u) \
+    X(BOARD_TYPEC, 4u) \
+    X(BOARD_POWER, 4u) \
     X(STORAGE, 4u) \
     X(SD, 4u) \
     X(BOARD_RADIO, 4u) \
@@ -197,43 +208,15 @@ enum { OS_PRIORITY_APPLICATION = 1u, OS_PRIORITY_BOARD_WATCHDOG = 6u, OS_PRIORIT
     X(PCIE, 4u) \
     X(CAMERA, 4u) \
     X(DISPLAY, 4u) \
-    X(BOARD_TYPEC, 5u) \
-    X(BOARD_POWER, 5u) \
     X(DMA, 5u)
 
 #define OS_PRIORITY_ENUM_(NAME, prio) OS_PRIORITY_##NAME = (prio),
 enum { OS_OWNER_PRIORITY_ROWS(OS_PRIORITY_ENUM_) };
 
-/* X(CALLER, CALLEE, STRICT, REASON): every synchronous owner call edge (notification wait, no mutex priority
- * inheritance), plus strict ordering edges required by scheduling containment:
- *   STRICT == 0: OS_PRIORITY_CALLEE >= OS_PRIORITY_CALLER (no priority inversion across notification waits)
- *   STRICT == 1: OS_PRIORITY_CALLEE >  OS_PRIORITY_CALLER (strictly outranks on a shared core)
- * BOARD_PMIC (3) is omitted until its 1 ms busy-spin becomes a deadline wait. */
-#define OS_OWNER_WAIT_ROWS(X) \
-    X(BOARD_NET, BOARD_RADIO, 1, "network client strictly below radio owner; equal priority stalled uploads for 120 ms") \
-    X(SSH, BOARD_RADIO, 1, "SSH runs strictly below the Wi-Fi network owner") \
-    X(SSH, STORAGE, 0, "SSH calls storage synchronously for files, keys and settings") \
-    X(SSH, CE, 0, "SSH draws TRNG entropy from CE") \
-    X(CONSOLE, BOARD_USB0, 0, "console writes through USB0") \
-    X(CONSOLE, STORAGE, 0, "console setup commands call storage synchronously") \
-    X(PYTHON, STORAGE, 0, "MicroPython reads and writes files through storage") \
-    X(PYTHON, BOARD_RADIO, 0, "MicroPython sockets call the radio owner") \
-    X(BOARD_RADIO, STORAGE, 0, "radio bring-up reads firmware and profiles synchronously from storage") \
-    X(BOARD_RADIO, CE, 0, "radio station draws TRNG entropy from CE") \
-    X(STORAGE, SD, 0, "storage submits sector transfers synchronously to sd-owner") \
-    X(NPU_APP, NPU_BOOT, 0, "NPU client waits on NPU bootstrap") \
-    X(NPU_APP, NPU_SERVICE, 0, "NPU client calls NPU runtime service") \
-    X(VIDEO_DECODE, BOARD_RADIO, 1, "I/O network owner outranks video decode compute on the elastic pool") \
-    X(VIDEO_ENCODE, BOARD_RADIO, 1, "I/O network owner outranks video encode compute on the elastic pool") \
-    X(BOARD_WATCHDOG, CPU_RETURN, 1, "stop terminals outrank the supervisor")
-
 #define OS_CHECK_OWNER_BOUNDS_(NAME, prio) \
     _Static_assert((OS_PRIORITY_##NAME) > OS_PRIORITY_APPLICATION && \
                    (OS_PRIORITY_##NAME) < OS_PRIORITY_BOARD_WATCHDOG, \
                    "every OS service priority must lie strictly above applications and below board-watchdog");
-#define OS_CHECK_WAIT_EDGE_(CALLER, CALLEE, STRICT, REASON) \
-    _Static_assert((STRICT) ? ((OS_PRIORITY_##CALLEE) > (OS_PRIORITY_##CALLER)) \
-                            : ((OS_PRIORITY_##CALLEE) >= (OS_PRIORITY_##CALLER)), REASON);
 #define OS_OWNER_PRIORITY_ASSERTS(max_prio, app_cap) \
     _Static_assert(OS_PRIORITY_APPLICATION == (app_cap), \
                    "application priority cap must match OS_SPACE_SERVICE_CORE_PRIORITY"); \
@@ -241,6 +224,7 @@ enum { OS_OWNER_PRIORITY_ROWS(OS_PRIORITY_ENUM_) };
                    OS_PRIORITY_CPU_RETURN > OS_PRIORITY_BOARD_WATCHDOG && \
                    OS_PRIORITY_CPU_RETURN < (max_prio), \
                    "watchdog and stop terminal priorities must sit strictly above services and below configMAX_PRIORITIES"); \
-    OS_OWNER_PRIORITY_ROWS(OS_CHECK_OWNER_BOUNDS_) \
-    OS_OWNER_WAIT_ROWS(OS_CHECK_WAIT_EDGE_)
+    _Static_assert(OS_PRIORITY_BOARD_RADIO > OS_PRIORITY_BOARD_NET, \
+                   "network client strictly below radio owner; equal priority stalled uploads for 120 ms"); \
+    OS_OWNER_PRIORITY_ROWS(OS_CHECK_OWNER_BOUNDS_)
 #endif

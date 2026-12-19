@@ -221,7 +221,7 @@ def main():
           f'{len(writers)} delay-row writers and {len(allowlists)} native allowlists, the GPU adapter reaching only '
           f'the CORE6 page and no delay-row word (two seeded mutants refused), a decoder write through its PCK macro refused; {len(domain4_rows)} '
           'domain-4 row sources and no NPU write to domain 4; '
-          f'{len(IMAGES)} images run their PMIC work from one service task below USB0 on core 0; '
+          f'{len(IMAGES)} images run their PMIC work from one service task on core 0; '
           'no critical section, scheduler suspension or wait in the owner')
 
 

@@ -2,6 +2,7 @@
 #include "npu_arch.h"
 #include "sunstone_task_stack.h"
 #include "npu_service.h"
+#include "os_priority_order.h"
 #include "sunstone_crumb.h"
 #include "a733_range.h"
 #ifdef SUNSTONE_A733_OS
@@ -1165,6 +1166,7 @@ int npu_service_send_until(struct npu_service *s, const struct npu_service_reque
     struct npu_service_client *c = caller(s, &slot);
     if (!c || c->pending || c->next_ticket == UINT64_MAX ||
         atomic_load_explicit(&s->activation_state,memory_order_acquire)!=SERVICE_ACTIVE) return 0;
+    os_owner_priority_check(s->worker);
     struct npu_service_message m = {.request = *request, .ticket = c->next_ticket + 1,
                                     .submit_until_us = until, .client = slot};
     c->pending = m.ticket;

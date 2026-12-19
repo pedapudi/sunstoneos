@@ -1,6 +1,7 @@
 #include "sunstone_accel_obs.h"
 #include "quiesce.h"
 #include "os-task.h"
+#include "os_priority_order.h"
 #include "sunstone_task_capacity.h"
 /* The NPU service, an optional service (OS_SERVICE_NPU). Its two tasks exist from boot and wait. The application opens it
  * with ss_npu_open and its declaration; the bootstrap task then takes the runtime's memory from the ledger, constructs the
@@ -449,6 +450,7 @@ int os_npu_perf_retune(unsigned mhz,unsigned sequence,uint64_t deadline)
        !sequence || sequence>0xffff || atomic_load_explicit(&perf_request,memory_order_acquire) ||
        !clock_now(&now) || now>=deadline)return 0;
     perf_deadline=deadline;
+    os_owner_priority_check(npu.bootstrap);
     atomic_store_explicit(&perf_request,sequence<<16|mhz,memory_order_release);
     xTaskNotifyGive(npu.bootstrap);return 1;
 }
@@ -722,6 +724,7 @@ int os_npu_reopen(void)
     if(!atomic_load_explicit(&npu.closed,memory_order_acquire)||!os_npu_stopped()||os_npu_stopping())return 0;
     uint64_t now;if(!clock_now(&now))return FAIL_REQUEST(NPU_SERVICE_OPEN,0,0,NULL,1,0);
     atomic_store_explicit(&npu.transition_by,capped(now),memory_order_release);
+    os_owner_priority_check(npu.bootstrap);
     atomic_store_explicit(&npu.restart,RESTART_ASKED,memory_order_release);
     xTaskNotifyGive(npu.bootstrap);
     unsigned answer;

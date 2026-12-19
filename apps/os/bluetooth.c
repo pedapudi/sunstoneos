@@ -27,6 +27,7 @@
  * apps/os/radio.c waits for): the links disconnected, the line masked, the FIFOs drained, UART1 in reset and gated,
  * PM3 low, the pins and the clock returned. A failure closes the port the same way and reports the first failed step. */
 #include "os.h"
+#include "os_priority_order.h"
 #include "cpu-return.h"
 #ifdef SUNSTONE_SYSINFO_NET
 #include "net-observe.h"
@@ -271,7 +272,7 @@ static void bluetooth_open(void)
     (void)os_service_open(OS_SERVICE_BLUETOOTH);
     (void)os_service_open(OS_SERVICE_RADIO);
     atomic_store_explicit(&bt.pending,1,memory_order_release);
-    if(board.handles[5])xTaskNotifyGive(board.handles[5]);
+    if(board.handles[5]){os_owner_priority_check(board.handles[5]);xTaskNotifyGive(board.handles[5]);}
 }
 /* Read during radio construction, before the firmware mode record is written. The record is written whether or not the
  * controller is wanted yet: the module's firmware takes its UART rate once, when it starts, and an application may
@@ -1884,7 +1885,7 @@ int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result)
 static void wake_owner(void)
 {
     atomic_store_explicit(&bt.pending,1,memory_order_release);
-    if(board.handles[5])xTaskNotifyGive(board.handles[5]);
+    if(board.handles[5]){os_owner_priority_check(board.handles[5]);xTaskNotifyGive(board.handles[5]);}
 }
 int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_classic *classic)
 {

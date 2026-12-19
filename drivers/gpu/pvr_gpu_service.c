@@ -1,4 +1,5 @@
 #include "pvr_gpu_service.h"
+#include "os_priority_order.h"
 #include "sunstone_task_stack.h"
 #include "pvr_internal.h"
 #include "pvr_gpu_crumb.h"
@@ -73,6 +74,7 @@ static int attaching_compute_context(const struct pvr_gpu_service *s)
 static void worker(void *);
 static BaseType_t request_send(struct pvr_gpu_service *s,const struct pvr_gpu_service_message *m,TickType_t wait)
 {
+    os_owner_priority_check(s->worker);
     BaseType_t result=xQueueSend(s->requests,m,wait);
 #ifdef SUNSTONE_A733_OS
     if(result==pdTRUE)xTaskNotifyGive(s->worker);

@@ -1,5 +1,6 @@
 #define SUNSTONE_AIC8800_FAULT_SITE_CAPTURE 1
 #include "radio.h"
+#include "os_priority_order.h"
 #include "application.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
@@ -1166,7 +1167,7 @@ int sunstone_net_call_post(struct sunstone_net_call *c)
      * takes the queue, so a call that still sees none is in the queue when the owner takes it, or refuses it
      * (board_radio_refuse_calls). */
     struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
-    if(r)xTaskNotifyGive(r->events.owner);
+    if(r){os_owner_priority_check(r->events.owner);xTaskNotifyGive(r->events.owner);}
     else (void)os_radio_station_open();
     return 1;
 }

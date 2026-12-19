@@ -1,5 +1,6 @@
 /* USB2 owner and the application's single-sector/read-keyboard mailboxes. */
 #include "os.h"
+#include "os_priority_order.h"
 #include "application.h"
 #include "cpu-return.h"
 #include "quiesce.h"
@@ -380,7 +381,7 @@ static void os_usb_camera_native_release(uint64_t token)
 static void usb_changed(void *unused)
 {(void)unused;void os_application_usb_changed(void);os_application_usb_changed();}
 static void usb_request_wake(void *unused)
-{(void)unused;if(board.handles[4])xTaskNotifyGive(board.handles[4]);}
+{(void)unused;if(board.handles[4]){os_owner_priority_check(board.handles[4]);xTaskNotifyGive(board.handles[4]);}}
 static void usb_release(void *unused,unsigned device,uint64_t token)
 {(void)unused;if(device==OS_USB_SERIAL)os_usb_serial_native_release(token);
  else if(device==OS_USB_CAMERA)os_usb_camera_native_release(token);}

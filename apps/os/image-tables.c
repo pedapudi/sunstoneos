@@ -10,6 +10,10 @@
 
 /* Enforce the dependency-derived priority table at build time (apps/os/os-services.h). */
 OS_OWNER_PRIORITY_ASSERTS(configMAX_PRIORITIES, OS_SPACE_SERVICE_CORE_PRIORITY)
+#if !defined(INCLUDE_uxTaskPriorityGet) || INCLUDE_uxTaskPriorityGet != 1 || \
+    !defined(configUSE_MUTEXES) || configUSE_MUTEXES != 1
+#error "OS images require INCLUDE_uxTaskPriorityGet == 1 and configUSE_MUTEXES == 1 for runtime call-dependency checks"
+#endif
 
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
 #include "sunstone_task_capacity.h"

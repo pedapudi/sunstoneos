@@ -6,6 +6,7 @@
 #define xTaskNotifyGive(task) notify(task)
 static void notify(void *);
 #include "device-owner.h"
+#include "os_priority_order.h"
 #include "sunstone_deadline.h"
 #include <stddef.h>
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context);

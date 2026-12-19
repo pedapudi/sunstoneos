@@ -16,6 +16,7 @@
 #include "os.h"
 #include "device-owner.h"
 #include "os-task.h"
+#include "os_priority_order.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_ce.h"
 #include "board.h"
@@ -750,6 +751,7 @@ int os_ce_entropy_want(TaskHandle_t waiter)
 {
     if (!ce_owner.task || !waiter || atomic_load_explicit(&ce_owner.unserved, memory_order_acquire))
         return 0;
+    os_owner_priority_check(ce_owner.task);
     unsigned i = 0;
     for (; i < CE_WAITERS; ++i) {
         TaskHandle_t empty = NULL;
