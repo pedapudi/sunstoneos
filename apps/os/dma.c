@@ -705,7 +705,7 @@ int os_dma_start(void)
     os_dma_owner.quiesce.step = dma_quiesce_step;
     /* Bound to the service core (core 0), where INTID 143 is routed (apps/os/image-tables.c) and os_dma0_ensure checks portGET_CORE_ID(). */
     os_dma_owner.task = os_guarded_task_create_affinity(dma_task, "os-dma", 2048, NULL, OS_PRIORITY_DMA, &dma_tcb,
-                                                        (UBaseType_t)(1u << A733_RT_SERVICE_CORE));
+                                                        (UBaseType_t)(1u << A733_SMP_SERVICE_CORE));
     if (!os_dma_owner.task) return 0;
     os_accel_event(OS_ACCEL_DMA, OS_ACCEL_ADMIT, 0);
     return 1;

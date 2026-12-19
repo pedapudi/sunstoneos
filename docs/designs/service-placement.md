@@ -41,16 +41,20 @@ Terms used throughout:
 4. A device interrupt's route is one of its owner's allowed cores. A movable owner's interrupt stays on core 0, which
    every service mask contains, and the handler wakes the owner across cores. A bound owner's interrupt is routed to
    the owner's core.
-5. In elastic pool mode (`A733_SMP_ELASTIC_POOL`, default in `SUNSTONE_A733_OS`), no core is dedicated
-   (`A733_SMP_DEDICATED_MASK = 0`), INTID 194 and INTID 35 route statically to core 0, and `board-radio`, `board-usb2`,
-   `os-video-decode`, `os-video-encode`, `os-g2d`, `os-deinterlace`, `os-ssh` and `os-python` run on the elastic A55
-   pool (`os_elastic_affinity()`, tracked by `apps/os/services.c`). Opening the NPU removes core 1 (`OS_NPU_CORE`) from
-   every tracked elastic owner and closing restores it; an image declaring `ss_npu_queue_edges` excludes core 1 from
-   boot. `a733_radio_events_begin` checks INTID 194's route against `a733_radio_irq_core` and the running core against
-   `a733_radio_owner_mask` (`A733_SMP_RADIO_OWNER_MASK`). Disabling `SUNSTONE_A733_ELASTIC_POOL` restores the pinned
-   core-5 radio placement (`A733_SMP_NETWORK_CORE = 5u`); `SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` routes INTID 194 to
-   core 0 while keeping that pinned core-5 owner. Both `os_radio_irq` and `os_bluetooth_irq` exclude their task-side
-   masked/rearm paths across cores with `taskENTER_CRITICAL_FROM_ISR` / `taskENTER_CRITICAL`.
+5. In elastic pool mode (`A733_SMP_ELASTIC_POOL`, default in every `-DSUNSTONE_A733_OS=ON` build including the shipped
+   `mimus` image, `radio-scan`, `all-services` and `latency`, unless `SUNSTONE_A733_BLUETOOTH_MEASURE=ON` or
+   `SUNSTONE_A733_ELASTIC_POOL=OFF`), no core is dedicated (`A733_SMP_DEDICATED_MASK = 0`), INTID 194 and INTID 35 route
+   statically to core 0, and `board-radio`, `board-usb2`, `os-video-decode`, `os-video-encode`, `os-g2d`,
+   `os-deinterlace`, `os-ssh` and `os-python` run on the elastic A55 pool (`os_elastic_affinity()`, tracked by
+   `apps/os/services.c`). Opening the NPU removes core 1 (`OS_NPU_CORE`) from every tracked elastic owner and closing
+   restores it; an image declaring `ss_npu_queue_edges` excludes core 1 from boot. `a733_radio_events_begin` checks
+   INTID 194's route against `a733_radio_irq_core` and the running core against `a733_radio_owner_mask`
+   (`A733_SMP_RADIO_OWNER_MASK`). Disabling `SUNSTONE_A733_ELASTIC_POOL` restores the pinned core-5 radio placement
+   (`A733_SMP_NETWORK_CORE = 5u`); `SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` routes INTID 194 to core 0 while keeping
+   that pinned core-5 owner. Both `os_radio_irq` and `os_bluetooth_irq` exclude their task-side masked/rearm paths
+   across cores with `taskENTER_CRITICAL_FROM_ISR` / `taskENTER_CRITICAL`. Core-0 interrupt routing with a floating
+   owner has been measured on the board only for Wi-Fi (INTID 194) so far; Bluetooth HFP latency under heavy Wi-Fi is
+   the board run that confirms INTID 35 on core 0.
 6. Applications take every core outside the service and dedicated cores, and the real-time bar judges those cores. A
    task created without an affinity runs on their A55 part: cores 1 to 5 by default, 1 to 4 in a build that starts the
    network. The A76 cores 6 and 7 are application cores, reserved for no service, but only an explicit placement names
@@ -90,10 +94,10 @@ A local interrupt mask excludes a handler only on its own core.
 | `os-video-decode` | elastic A55 pool (`os_elastic_affinity()`, tracked in `video_decode.c`) | INTID 81 handler | 81 to core 0 | `checks/service-placement.py` | atomics and a distributor mask; woken across cores | elastic A55 pool (movable) |
 | `os-video-encode` | elastic A55 pool (`os_elastic_affinity()`, tracked in `video_encode.c`) | INTID 80 handler | 80 to core 0 | `checks/service-placement.py` | atomics and a distributor mask; woken across cores | elastic A55 pool (movable) |
 | `os-ssh`, `os-python` | elastic A55 pool (`os_elastic_affinity()`, tracked in `ssh.c`, `python-service.c`) | socket/pipe notifications | none | none | no hardware interrupt | elastic A55 pool (movable) |
-| `os-ce` | core 0, explicit (`ce.c`, `1u << A733_RT_SERVICE_CORE`) | INTID 200 handler; requests and TRNG refill | 200 to core 0 | `ce.c` checks `portGET_CORE_ID()` against INTID 200's route; `checks/service-placement.py` | kernel critical section on both sides | core 0 |
-| `os-dma` | core 0, explicit (`dma.c`, `1u << A733_RT_SERVICE_CORE`) | INTID 143 handler; DMA0 ch0 (I2S0) and ch1 (RAM copy) requests | 143 to core 0 | `dma.c` checks `portGET_CORE_ID()` against INTID 143's route; `checks/service-placement.py` | kernel critical section on both sides | core 0 |
+| `os-ce` | core 0, explicit (`ce.c`, `1u << A733_SMP_SERVICE_CORE`) | INTID 200 handler; requests and TRNG refill | 200 to core 0 | `ce.c` checks `portGET_CORE_ID()` against INTID 200's route; `checks/service-placement.py` | kernel critical section on both sides | core 0 |
+| `os-dma` | core 0, explicit (`dma.c`, `1u << A733_SMP_SERVICE_CORE`) | INTID 143 handler; DMA0 ch0 (I2S0) and ch1 (RAM copy) requests | 143 to core 0 | `dma.c` checks `portGET_CORE_ID()` against INTID 143's route; `checks/service-placement.py` | kernel critical section on both sides | core 0 |
 | `os-headset`, `bluetooth` | default | INTID 35 handler | 35 to core 0 | `configASSERT` of the binding (`headset.c:129`) | kernel critical section on both sides | movable |
-| Bluetooth controller service (on the radio owner, `apps/os/bluetooth.c`) | the radio owner's core(s) | INTID 35 handler; HCI command and connection deadlines | 35 to `A733_SMP_BLUETOOTH_IRQ_CORE` (core 0 in elastic mode) | `checks/service-placement.py` | kernel critical section on both sides (`os_bluetooth_irq` and `serve()` masked/rearm handshake), with `gicv3_spi_masked` on close | shares `board-radio` |
+| Bluetooth controller service (on the radio owner, `apps/os/bluetooth.c`) | the radio owner's core(s) | INTID 35 handler; HCI command and connection deadlines | 35 to `A733_SMP_BLUETOOTH_IRQ_CORE` (core 0 in elastic mode; measured only for Wi-Fi so far, confirmed by HFP latency under heavy Wi-Fi) | `checks/service-placement.py` | kernel critical section on both sides (`os_bluetooth_irq` and `serve()` masked/rearm handshake), with `gicv3_spi_masked` on close | shares `board-radio` |
 | `os-npu-boot`, `os-npu-app`, `npu-service`, `npu-power` | `1 << OS_NPU_CORE` (core 1) | INTID 97 handler; the direct queue's producer | 97 to `OS_NPU_CORE` | `os_npu_irq_bind` (`npu_irq.c:145`), the callbacks' core test (`npu_irq.c:48-53`), `npu_service.c:1313`, `npu_runtime_queue.c:290`, `checks/latency-npu.py:180-189` | **same core only:** the queue lock is `msr daifset` (`npu_runtime_queue.c:36-42`), and the queue sets `SCTLR_EL1.UCI` on that core | bound to `OS_NPU_CORE` |
 | `gpu-service` | core 0 (`os_gpu_queue_start(A733_SMP_SERVICE_CORE)`) | INTID 95 handler | 95 to core 0 | `os_gpu_queue_start_entry` refuses a route to another core | the queue send and notification are cross-core safe | core 0 |
 | `os-cpu-return` terminals | `1 << c` for each core | the supervisor's notifications | none | `cpu-return.c:104` fails with `0x737` off its core | per-core by purpose | bound to each core |
