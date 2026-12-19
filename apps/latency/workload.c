@@ -11,9 +11,6 @@ static struct latency_idle_sample quiet_cpu0[2];
 #include "sunstone_latency_clock_park.h"
 #endif
 #include "a733_smp_placement.h"
-#ifndef SUNSTONE_LATENCY_MODEL
-#include "os-task.h"
-#endif
 #include <stdatomic.h>
 #include <stdbool.h>
 #ifdef SUNSTONE_LATENCY_MODEL
@@ -747,8 +744,8 @@ static void *create_wake(unsigned c)
 {
 #ifndef SUNSTONE_LATENCY_MODEL
     if (c == A733_SMP_SERVICE_CORE)
-        return os_task_create_static_affinity_set(NULL, wake_worker, "latency-wake", 1024, (void *)(uintptr_t)c,
-                                                  configMAX_PRIORITIES - 1, wake_stack[c], &wake_state[c], 1U << c);
+        return ss_latency_os_task_create(wake_worker, "latency-wake", 1024, (void *)(uintptr_t)c, configMAX_PRIORITIES - 1,
+                                         wake_stack[c], &wake_state[c], 1U << c);
 #endif
     return ss_task_create_static_affinity_set(wake_worker, "latency-wake", 1024, (void *)(uintptr_t)c,
                                               configMAX_PRIORITIES - 1, wake_stack[c], &wake_state[c], 1U << c);

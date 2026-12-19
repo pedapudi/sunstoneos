@@ -14,8 +14,11 @@ if(SUNSTONE_LATENCY_CONTROL)
 endif()
 add_sunstone_application(${latency_name}
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../native.c" "${CMAKE_CURRENT_LIST_DIR}/../workload.c"
-  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.." "${SUNSTONE_SOURCE_ROOT}/apps/os")
+  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/..")
 target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY=1 SUNSTONE_LATENCY_RUN_US=${latency_run_us})
+# The service core's wake worker is created by the OS (apps/latency/os-task.c), as an OS task.
+target_sources(sunstone-a733-os-core PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../os-task.c")
+target_include_directories(sunstone-a733-os-core PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os")
 option(SUNSTONE_ACCOUNT_IRQ_COMPARE "Select the IRQ accounting writer in a latency run" OFF)
 if(SUNSTONE_ACCOUNT_IRQ_COMPARE)
   if(NOT SUNSTONE_LATENCY_SYSINFO_TOP)
