@@ -38,6 +38,10 @@ int a733_platform_lock_retain(struct a733_platform_locks *p,enum a733_platform_l
 {(void)p;(void)l;assert(0);return 0;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return task;}
 BaseType_t xTaskGetSchedulerState(void){return scheduler;}
+UBaseType_t uxTaskBasePriorityGet(const TaskHandle_t t){(void)t;return 4u;}
+#ifdef EVENT_MISC_RADIO_COMPOSITION
+void host_assert_failed(const char *file,unsigned line){fprintf(stderr,"FAIL assert %s:%u\n",file,line);abort();}
+#endif
 int a733_counter_clock_now(void *p,uint64_t *n){assert(p==&shared.counter);*n=time_us;
 #ifdef EVENT_MISC_RADIO_COMPOSITION
  time_us+=event_clock_cost;

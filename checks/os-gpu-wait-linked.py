@@ -53,7 +53,7 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     state={'scheduler':1,'task':0x1234,'ticks':0,'receive':0,'sends':0,'collect':0,'available':True,'live':1,
            'time':0,'sequence':0,'publish_at':None,'waits':0,'wakes':0,'expiries':0,'publications':0,
            'worker_wakes':0}
-    names=('xTaskGetSchedulerState','xTaskGetCurrentTaskHandle','xTaskGetTickCount',
+    names=('xTaskGetSchedulerState','xTaskGetCurrentTaskHandle','uxTaskBasePriorityGet','xTaskGetTickCount',
            'xQueueGenericCreateStatic','xQueueGenericSend','xQueueReceive','pvr_compute_queue_runtime_sync',
            'pvr_gpu_service_send_epoch','pvr_gpu_service_collect','pvr_compute_queue_runtime_opened',
            'sunstone_deadline_now_us','xTaskGenericNotify',
@@ -63,6 +63,7 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
         name=hooks[address];args=[machine.reg_read(UC_ARM64_REG_X0+i) for i in range(5)]
         if name=='xTaskGetSchedulerState':ret(state['scheduler'])
         elif name=='xTaskGetCurrentTaskHandle':ret(state['task'])
+        elif name=='uxTaskBasePriorityGet':ret(4 if args[0]==worker else 1)
         elif name=='xTaskGetTickCount':ret(state['ticks'])
         elif name=='pvr_compute_queue_runtime_sync':ret(state['live']&0xffffffff)
         elif name=='pvr_compute_queue_runtime_opened':ret()

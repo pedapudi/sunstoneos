@@ -95,6 +95,7 @@ int os_application_wait_overdue(int (*ready)(void *),void *context){
     while(!ready(context))vTaskDelay(1);return 1;}
 /* The device owner (apps/os/device-owner.c): its call queue, its waits, its clock lease, its GIC steps and its domain's leases are
  * the real ones, which checks/video-encode-service.py cuts out of the source. */
+#include "os_priority_order.h"
 #include "owner.inc"
 
 /* As runtime/deadline.c: 0 for a time that the counter cannot express. */

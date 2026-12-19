@@ -71,6 +71,9 @@ int os_memory_held_acquire(uint64_t n,unsigned access,void **base)
 int os_memory_held_release(void *p){give(APP_LEDGER,p);return SS_MEMORY_OK;}
 uint64_t sunstone_deadline_now_us(void){return clock_us;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)current_task;}
+BaseType_t xTaskGetSchedulerState(void){return taskSCHEDULER_RUNNING;}
+UBaseType_t uxTaskBasePriorityGet(const TaskHandle_t t){return t==owner?OS_PRIORITY_SSH:OS_PRIORITY_APPLICATION;}
+void host_assert_failed(const char *file,unsigned line){fprintf(stderr,"FAIL assert %s:%u\n",file,line);abort();}
 void os_application_wake_task(TaskHandle_t t){assert((uintptr_t)t<=WRITER);++wake_count[(uintptr_t)t];}
 BaseType_t xTaskGenericNotify(TaskHandle_t t,UBaseType_t i,uint32_t value,eNotifyAction act,uint32_t *prev)
 {return pdPASS;}

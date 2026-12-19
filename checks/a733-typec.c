@@ -39,6 +39,7 @@ static unsigned stop_check(void);
 BaseType_t xTaskGetSchedulerState(void)
 {return scheduler?taskSCHEDULER_RUNNING:taskSCHEDULER_NOT_STARTED;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (TaskHandle_t)(uintptr_t)current_task;}
+UBaseType_t uxTaskBasePriorityGet(const TaskHandle_t task){(void)task;return 4u;}
 BaseType_t xTaskGenericNotify(TaskHandle_t task,UBaseType_t index,uint32_t value,eNotifyAction action,uint32_t *previous)
 {
     (void)value;(void)previous;uintptr_t t=(uintptr_t)task;
