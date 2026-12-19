@@ -52,9 +52,20 @@ Terms used throughout:
    (`A733_SMP_RADIO_OWNER_MASK`). Disabling `SUNSTONE_A733_ELASTIC_POOL` restores the pinned core-5 radio placement
    (`A733_SMP_NETWORK_CORE = 5u`); `SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` routes INTID 194 to core 0 while keeping
    that pinned core-5 owner. Both `os_radio_irq` and `os_bluetooth_irq` exclude their task-side masked/rearm paths
-   across cores with `taskENTER_CRITICAL_FROM_ISR` / `taskENTER_CRITICAL`. Core-0 interrupt routing with a floating
-   owner has been measured on the board only for Wi-Fi (INTID 194) so far; Bluetooth HFP latency under heavy Wi-Fi is
-   the board run that confirms INTID 35 on core 0.
+   across cores with `taskENTER_CRITICAL_FROM_ISR` / `taskENTER_CRITICAL`.
+
+   Bluetooth stays inside `board-radio`. Its wait for the owner is measured from `os_bluetooth_irq` to `serve()`
+   taking the interrupt (`ss_bluetooth_irq_wait`, reported in the all-services result). Conditions: all-services on
+   3-1 with an mSBC HFP call (a 7.5 ms frame interval, 30 voice activations) while the Wi-Fi worker sends a 1,472-byte
+   datagram to the host's echo every 1 ms, about 12 Mbit/s each way. Result, two runs with about 49,000 interrupts
+   each during the call: 47% waited 8-32 us and 48% waited 128-256 us; about 0.3% waited over 0.5 ms; about 10 per run
+   waited 4-8 ms, with the longest 5.5 and 8.2 ms. Every run that connected a call lost 1 to 7 of its 24,000 frames,
+   on this placement and on the pinned core-5 one alike, and the largest frame gaps (45 to 190 ms) are an order of
+   magnitude longer than any wait. The UART's automatic RTS/CTS holds the controller's bytes during a wait, so a late
+   service loses nothing. A separate Bluetooth task would not remove any measured loss, so it is not built. The test
+   load is UDP at 12 Mbit/s; 250 Mbit/s TCP has not been run together with a call, although the owner's passes in that
+   load average 17-25 us. Two of seven loaded runs failed to connect the call (one on each placement); that failure
+   is open and is not attributed to the placement.
 6. Applications take every core outside the service and dedicated cores, and the real-time bar judges those cores. A
    task created without an affinity runs on their A55 part: cores 1 to 5 by default, 1 to 4 in a build that starts the
    network. The A76 cores 6 and 7 are application cores, reserved for no service, but only an explicit placement names
