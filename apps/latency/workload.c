@@ -111,6 +111,11 @@ static TaskHandle_t wake_task[LATENCY_CORES], load_task[LATENCY_CORES];
 static atomic_uint phase, ready_mask, stop_load;
 static TickType_t began;
 static struct latency_result *report;
+/* Each slot has one writer at a time: a release is skipped by CPU0's tick hook only while the core's own wake task
+ * has not finished, and a core outside the release mask is admitted only on that core. The report is read after every
+ * wake task has parked. */
+static struct latency_drop_report drops;
+static uint64_t drop_last_due[LATENCY_CORES];
 
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 /* Spread the read/write traffic across the sweep. Each 4 KiB block moves
@@ -295,6 +300,23 @@ void ss_latency_current_set(unsigned core, void *task, int idle)
  * changes to the running task. Admit a sample only when its target core runs
  * the idle task or this diagnostic's memory task, as the phase requires. The
  * running task comes from the target's own copy in its wake slot. */
+_Static_assert(configMAX_TASK_NAME_LEN == 16, "a drop event keeps the whole task name");
+static void drop_note(unsigned c, unsigned p, unsigned reason, uint64_t due, void *task)
+{
+    /* The deadline path and the notification both test one release's admission: file it once. */
+    if (c >= LATENCY_CORES || due == drop_last_due[c]) return;
+    drop_last_due[c] = due;
+    const unsigned row = p - IDLE;
+    const uint64_t seen = drops.count[row][c][0] + drops.count[row][c][1];
+    ++drops.count[row][c][reason];
+    if (seen >= LATENCY_DROP_EVENTS) return;
+    struct latency_drop_event *e = &drops.event[row][c][seen];
+    e->due = due;
+    e->index = atomic_load_explicit(&wake[c].completed, memory_order_relaxed);
+    e->reason = reason;
+    e->task = (uintptr_t)task;
+    if (task) __builtin_memcpy(e->name, pcTaskGetName((TaskHandle_t)task), sizeof e->name);
+}
 static bool admitted(unsigned c, unsigned p)
 {
     void *running = atomic_load_explicit(&wake[c].running, memory_order_acquire);
@@ -304,6 +326,13 @@ static bool admitted(unsigned c, unsigned p)
     /* Any other core outside the streaming mask stays idle in the busy phase. */
     if (p == IDLE || !LATENCY_STREAMS(c)) return atomic_load_explicit(&wake[c].running_idle, memory_order_relaxed);
     return running == load_task[c];
+}
+/* admitted(), and for a release that is not admitted the task that was running, as the reason for its lost sample. */
+static bool admit(unsigned c, unsigned p)
+{
+    if (admitted(c, p)) return true;
+    drop_note(c, p, LATENCY_DROP_UNADMITTED, wake[c].deadline, atomic_load_explicit(&wake[c].running, memory_order_acquire));
+    return false;
 }
 void ss_latency_task_ready(void *task)
 {
@@ -317,7 +346,7 @@ void ss_latency_task_ready(void *task)
             /* A precise wake that its own core's deadline expiry has not
              * stamped already (ss_latency_deadline_ready): the notification
              * of CPU0's deadline interrupt. */
-            if (wake[c].metric < SS_LAT_METRICS || !admitted(c, p)) return;
+            if (wake[c].metric < SS_LAT_METRICS || !admit(c, p)) return;
             wake[c].released = wake[c].deadline;
             wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
             return;
@@ -326,7 +355,7 @@ void ss_latency_task_ready(void *task)
         if (!LATENCY_RELEASED(c) || task != wake_task[c] ||
             !atomic_load_explicit(&wake[c].pending, memory_order_acquire)) continue;
 #endif
-        if (!admitted(c, p)) return;
+        if (!admit(c, p)) return;
         wake[c].released = ready;
         wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
         return;
@@ -341,7 +370,7 @@ void ss_latency_deadline_ready(void *task, uint64_t counter)
     if (p != IDLE && p != BUSY) return;
     const unsigned c = portGET_CORE_ID();
     if (c >= LATENCY_CORES || LATENCY_RELEASED(c) || task != wake_task[c] ||
-        !atomic_load_explicit(&wake[c].pending, memory_order_acquire) || !admitted(c, p)) return;
+        !atomic_load_explicit(&wake[c].pending, memory_order_acquire) || !admit(c, p)) return;
     wake[c].released = wake[c].deadline = counter;
     wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
 }
@@ -453,8 +482,11 @@ void ss_latency_tick_hook(uint64_t due)
         __asm__ volatile("mrs %0, daif" : "=r"(admission));
         configASSERT(!(admission & UINT64_C(0x80)));
 #endif
-        if (!LATENCY_RELEASED(c) || atomic_load_explicit(&wake[c].completed, memory_order_acquire) >= limit ||
-            atomic_load_explicit(&wake[c].pending, memory_order_acquire)) continue;
+        if (!LATENCY_RELEASED(c) || atomic_load_explicit(&wake[c].completed, memory_order_acquire) >= limit) continue;
+        if (atomic_load_explicit(&wake[c].pending, memory_order_acquire)) {
+            drop_note(c, p, LATENCY_DROP_PENDING, due, NULL);
+            continue;
+        }
         wake[c].metric = SS_LAT_METRICS;
         wake[c].deadline = due;
         atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
@@ -781,6 +813,18 @@ void latency_workload_init(void)
         configASSERT(probe_task[i] && background_task[i]);
     }
 #endif
+}
+void latency_workload_drops(struct latency_drop_report *out)
+{
+    *out = drops;
+    out->magic = LATENCY_DROP_MAGIC;
+    out->version = 1;
+    out->bytes = sizeof *out;
+    out->events_per_slot = LATENCY_DROP_EVENTS;
+    out->cores = LATENCY_CORES;
+    out->phases = 2;
+    out->idle_samples = LATENCY_IDLE_SAMPLES;
+    out->busy_samples = LATENCY_BUSY_SAMPLES;
 }
 void latency_workload_run(struct latency_result *out)
 {

@@ -1537,7 +1537,8 @@ def missing_periods(cores, frequency):
     than one tick after the previous one marks a period that gave no sample, such as a wake that was not admitted or a
     release CPU0 skipped because the previous wake was still pending; the remaining samples would then hide it from the
     bar. The precise wait's stamps are rounded up to a microsecond, so the count of periods is rounded to the nearest.
-    Returns (core, metric, index, periods) for every pair whose release stamps are not one period apart."""
+    Returns (core, metric, index, periods, previous release stamp) for every pair whose release stamps are not one period
+    apart."""
     period = frequency // KERNEL_TICK_HZ
     found = []
     for core in cores:
@@ -1546,8 +1547,80 @@ def missing_periods(cores, frequency):
             for index in range(1, len(ready)):
                 periods = (ready[index] - ready[index - 1] + period // 2) // period
                 if periods != 1:
-                    found.append((core['core'], metric, index, periods))
+                    found.append((core['core'], metric, index, periods, ready[index - 1]))
     return found
+
+
+DROP_MAGIC = 0x53534c4144524f31  # apps/latency/workload.h, struct latency_drop_report
+DROP_HEADER = struct.Struct('<8Q')
+DROP_EVENT = struct.Struct('<2Q2I16s')
+DROP_EVENTS = 4
+DROP_REASONS = ('pending', 'not_admitted')
+DROP_BYTES = DROP_HEADER.size + 2 * 8 * 2 * 8 + 2 * 8 * DROP_EVENTS * DROP_EVENT.size
+
+
+def peel_drops(payload):
+    """Split the drop report, the last section of the image's report, from the result."""
+    if len(payload) < DROP_BYTES or struct.unpack_from('<Q', payload, len(payload) - DROP_BYTES)[0] != DROP_MAGIC:
+        return payload, b''
+    return payload[:-DROP_BYTES], payload[-DROP_BYTES:]
+
+
+def decode_drops(raw, bounds):
+    """The releases that gave a core no sample, with the reason: the previous wake had not finished (pending), or the core
+    ran a task other than the one the phase measures when its wake task became ready (not_admitted, with that task). The
+    counts are exact; the first DROP_EVENTS drops of each core and phase are listed with their release's counter value
+    (apps/latency/workload.c, drop_note). Returns {(phase, core): {'counts': {reason: n}, 'events': [...]}} for the phases
+    'idle' and 'busy'."""
+    magic, version, size, per_slot, cores, phases, idle, busy = DROP_HEADER.unpack_from(raw)
+    if (magic, version, size, per_slot, cores, phases, idle, busy) != (DROP_MAGIC, 1, DROP_BYTES, DROP_EVENTS, 8, 2, 64, 128):
+        raise ValueError('drop report header differs')
+    counts = struct.unpack_from('<32Q', raw, DROP_HEADER.size)
+    at = DROP_HEADER.size + 256
+    found = {}
+    for row, phase in enumerate(('idle', 'busy')):
+        begin, end = bounds[phase]
+        for core in range(8):
+            by_reason = dict(zip(DROP_REASONS, counts[(row * 8 + core) * 2:][:2]))
+            events, seen = [], {name: 0 for name in DROP_REASONS}
+            for slot in range(DROP_EVENTS):
+                due, task, index, reason, name = DROP_EVENT.unpack_from(raw, at + ((row * 8 + core) * DROP_EVENTS + slot) * DROP_EVENT.size)
+                if slot >= sum(by_reason.values()):
+                    if due or task or index or reason or any(name):
+                        raise ValueError('an unused drop slot holds data')
+                    continue
+                if reason >= len(DROP_REASONS) or (reason == 0) != (not task) or not begin <= due < end or \
+                        index > (64 if row == 0 else 192):
+                    raise ValueError('core %d %s drop event %d is invalid' % (core, phase, slot))
+                seen[DROP_REASONS[reason]] += 1
+                events.append({'due': due, 'index': index, 'reason': DROP_REASONS[reason],
+                               'task': hex(task) if task else None,
+                               'task_name': name.split(b'\0')[0].decode('ascii', 'replace') if task else None})
+            if any(seen[name] > by_reason[name] for name in DROP_REASONS):
+                raise ValueError('core %d %s drop events exceed the counts' % (core, phase))
+            found[(phase, core)] = {'counts': by_reason, 'events': events}
+    return found
+
+
+def unexplained_periods(gaps, drops, frequency):
+    """Split the skipped periods of missing_periods() into those the drop report explains and those it does not. A period
+    is explained when a drop was recorded for the release due one period after the sample before it, to within half a
+    period; a gap is explained when all of its missing periods are. A gap of fewer than one period is never explained.
+    Returns (explained, unexplained), each a list of (core, metric, index, periods, reasons)."""
+    period = frequency // KERNEL_TICK_HZ
+    explained, unexplained = [], []
+    for core, metric, index, periods, previous in gaps:
+        events = drops[('idle' if metric == 'wake_idle' else 'busy', core)]['events']
+        reasons = []
+        for k in range(1, periods):
+            match = next((e for e in events if abs(e['due'] - (previous + k * period)) <= period // 2), None)
+            if match is None:
+                break
+            reasons.append(match['reason'] if match['task_name'] is None else
+                           'not_admitted: %s %s' % (match['task_name'], match['task']))
+        (explained if periods > 1 and len(reasons) == periods - 1 else unexplained).append(
+            (core, metric, index, periods, reasons))
+    return explained, unexplained
 
 
 TOP_MAGIC = 0x5353544F50524E31
@@ -1661,6 +1734,7 @@ def decode_clock_parks(words):
 def decode(payload, dma=False):
     if len(payload) < RESULT_BYTES:
         raise ValueError(f'latency result must contain {RESULT_BYTES} bytes')
+    payload, drop_tail = peel_drops(payload)
     payload, top_tail = peel_top(payload)
     workload_tail = None
     if top_tail is not None:
@@ -1916,8 +1990,20 @@ def decode(payload, dma=False):
         result['wake_segments'] = decode_wake_segments(wake_tail, frequency)
     # The NPU load stops each core's samples between its sub-phases (npu.h), so only its sub-phases are periodic.
     gaps = [] if npu_tail else missing_periods(cores, frequency)
+    drops = decode_drops(drop_tail, result['phase_bounds']) if drop_tail else None
+    if drops is not None:
+        result['dropped_samples'] = {'%s_core%d' % key: value for key, value in drops.items()
+                                     if any(value['counts'].values())}
     if gaps:
-        raise ValueError('wake samples skip kernel periods (core, metric, sample, periods since the previous): %s' % gaps[:8])
+        # A release that gave no sample for a reason the record names is the instrument's admission rule at work: the core
+        # was running another task, so the sample would not have measured the phase's wake. The samples kept are whole and
+        # in order, so the run measures that interference instead of being corrupt. A skip with no recorded reason may be a
+        # lost wake, which the remaining samples would hide, so it still refuses the run.
+        explained, unexplained = unexplained_periods(gaps, drops, frequency) if drops is not None else ([], gaps)
+        if unexplained:
+            raise ValueError('wake samples skip kernel periods that no drop explains (core, metric, sample, periods since '
+                             'the previous): %s' % [g[:4] for g in unexplained[:8]])
+        result['explained_skips'] = [dict(zip(('core', 'metric', 'sample', 'periods', 'reasons'), g)) for g in explained]
     if npu_tail:
         if not cause_tail or not scheduler_tail:
             raise ValueError('NPU load report requires the traced cause profile')
