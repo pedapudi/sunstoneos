@@ -77,6 +77,7 @@ static void test(void *unused)
     }
     instance=&service;
     service.worker=host_task_create("npu-owner",worker,&service,4);
+    service.worker_priority=4;
     assert(service.worker);
     pause_until(2000137);
     assert(npu_service_wakes.waits==1&&!npu_service_wakes.events&&!npu_service_wakes.deadlines);

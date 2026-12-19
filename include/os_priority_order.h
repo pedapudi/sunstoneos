@@ -17,10 +17,10 @@
  * immediately via configASSERT(). */
 #include "FreeRTOS.h"
 #include "task.h"
-#include "sunstone_crumb.h"
 #include <stdint.h>
 
 #if defined(SUNSTONE_A733_OS) && (defined(SUNSTONE_CRUMBS) || !defined(__aarch64__))
+#include "sunstone_crumb.h"
 extern void board_fail_at(uint32_t site, uint32_t value, const void *caller) __attribute__((weak));
 #endif
 
@@ -62,6 +62,11 @@ static inline void os_owner_priority_check_at(UBaseType_t owner_priority, uint32
 #endif
 }
 
+#if defined(SUNSTONE_A733_OS) && (defined(SUNSTONE_CRUMBS) || !defined(__aarch64__))
 #define os_owner_priority_check(owner_priority) \
     os_owner_priority_check_at((owner_priority), SUNSTONE_CRUMB_FAIL_SITE(BOARD), SUNSTONE_CRUMB_HERE())
+#else
+#define os_owner_priority_check(owner_priority) \
+    os_owner_priority_check_at((owner_priority), 0u, NULL)
+#endif
 #endif
