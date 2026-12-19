@@ -17,6 +17,12 @@ static struct {
     unsigned writing,data_active,drop_command,hold_data,busy,late_error,fail_pending,race;
     uint64_t rwp_until,rwp_delay,route; /* route: GICD_IROUTER194 */
 } model;
+/* The placement the image table declares (apps/os/image-tables.c); the check builds it for each placement. */
+#ifndef TEST_IRQ_CORE
+#define TEST_IRQ_CORE 0u
+#define TEST_OWNER_CORE 0u
+#endif
+const unsigned a733_radio_irq_core=TEST_IRQ_CORE,a733_radio_owner_core=TEST_OWNER_CORE;
 static void raise_if_ready(void);
 static void device_irq(void *unused)
 {
@@ -165,14 +171,20 @@ static void owner(void *unused)
 {
     unsigned mode=(unsigned)(uintptr_t)unused;
     if(mode>=4){
-        /* The route names the owner's core (a733_radio_events_begin): core 5 here. An owner on another core, or a route
-         * that is not targeted at one core, fails the events; the owner on the route's core starts, and a later call
+        /* The route names a733_radio_irq_core and the owner runs on a733_radio_owner_core, which are one core or two
+         * (the build's placement). A route to another core, an owner on another core, or a route that is not targeted
+         * at one core fails the events; the owner on its core with the route on the radio's starts, and a later call
          * from another core is refused. */
-        model.route=mode==6?UINT64_C(1)<<31|UINT64_C(5)<<8:UINT64_C(5)<<8;host_core_id=mode==4?0:5;
+        const unsigned irq=a733_radio_irq_core,home=a733_radio_owner_core,other=3u;
+        assert(other!=irq&&other!=home);
+        /* Mode 8 routes the line to the owner's core: the other placement's route, refused where the two differ. */
+        model.route=mode==6?UINT64_C(1)<<31|(uint64_t)irq<<8:(uint64_t)(mode==4?other:mode==8?home:irq)<<8;
+        host_core_id=mode==7?other:home;
+        if(mode==8&&home==irq){assert(a733_radio_events_begin(&events));return;}
         if(mode!=5){assert(!a733_radio_events_begin(&events)&&atomic_load(&events.failed));return;}
-        assert(a733_radio_events_begin(&events)&&events.core==5&&a733_radio_events_begin(&events));
-        host_core_id=0;assert(!a733_radio_events_begin(&events)&&!atomic_load(&events.failed));
-        host_core_id=5;assert(a733_radio_events_begin(&events));host_core_id=0;return;
+        assert(a733_radio_events_begin(&events)&&a733_radio_events_begin(&events));
+        host_core_id=other;assert(!a733_radio_events_begin(&events)&&!atomic_load(&events.failed));
+        host_core_id=home;assert(a733_radio_events_begin(&events));host_core_id=0;return;
     }
     if(mode==1){
         model.pending=1;unsigned accesses=model.accesses;
@@ -254,7 +266,8 @@ int main(int argc,char **argv)
     struct sunxi_sdio_config config={{host_read,host_write,host_barrier,host_time,NULL},&platform,800000};
     assert(sunxi_sdio_init(&platform.host,&config));model.regs[SUNXI_SMHC_VERSION/4]=0x50300;
     unsigned mode=argc>1?(!strcmp(argv[1],"missing")?2:!strcmp(argv[1],"late-error")?3:!strcmp(argv[1],"route-other-core")?4:
-        !strcmp(argv[1],"route-core")?5:!strcmp(argv[1],"route-not-targeted")?6:1):0;
+        !strcmp(argv[1],"route-core")?5:!strcmp(argv[1],"route-not-targeted")?6:
+        !strcmp(argv[1],"owner-other-core")?7:!strcmp(argv[1],"route-owner-core")?8:1):0;
     TaskHandle_t task=host_rtos_prepare(owner,(void *)(uintptr_t)mode,4,6000000);
     assert(a733_radio_events_init(&events,&platform,task));host_timer_handler(sunstone_deadline_irq);host_rtos_start();
     puts("PASS SDIO event idle, command/FIFO, rearm race and retained retirement");

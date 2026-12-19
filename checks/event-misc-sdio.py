@@ -181,17 +181,23 @@ def main():
     (a.output/'radio-events.inc').write_text(production)
     sources=['checks/event-misc-sdio.c','drivers/storage/sunxi_sdio.c','runtime/deadline.c']
     results=[]
-    def run(name,arguments=()):
-        exe=host_rtos.build(a.output/name,sources,name,includes=[a.output])
+    def run(name,arguments=(),defines=()):
+        exe=host_rtos.build(a.output/name,sources,name,defines=defines,includes=[a.output])
         r=subprocess.run([str(exe),*arguments],text=True,capture_output=True,env=environment(),timeout=30)
         (a.output/(name+'.log')).write_text(r.stdout+r.stderr)
         results.append({'case':name,'returncode':r.returncode})
         return r
-    # The route cases: the owner starts only on the core INTID 194 is routed to (A733_SMP_NETWORK_CORE).
-    for name,args in [('normal',()),('refusal',('refusal',)),('missing',('missing',)),('late-error',('late-error',)),
-                      ('route-core',('route-core',)),('route-other-core',('route-other-core',)),
-                      ('route-not-targeted',('route-not-targeted',))]:
+    for name,args in [('normal',()),('refusal',('refusal',)),('missing',('missing',)),('late-error',('late-error',))]:
         r=run(name,args);assert r.returncode==0,r.stderr
+    # The route cases: the owner starts only on the core the image declares for it, and only when INTID 194 is routed to
+    # the core the image declares for the interrupt. They run in each placement: one core, a dedicated owner core with
+    # its interrupt, and the owner on its core with the interrupt on the service core
+    # (SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE).
+    placements={'':(),'-dedicated':('TEST_IRQ_CORE=5u','TEST_OWNER_CORE=5u'),'-split':('TEST_IRQ_CORE=0u','TEST_OWNER_CORE=5u')}
+    for suffix,defines in placements.items():
+        for name,args in [('route-core',('route-core',)),('route-other-core',('route-other-core',)),
+                          ('route-not-targeted',('route-not-targeted',)),('owner-other-core',('owner-other-core',)),('route-owner-core',('route-owner-core',))]:
+            r=run(name+suffix,args,defines);assert r.returncode==0,r.stderr
     mutant=production.replace('int result=sunstone_deadline_wait_until(until);','vTaskDelay(1);int result=SUNSTONE_DEADLINE_NOTIFIED;')
     assert mutant!=production;(a.output/'radio-events.inc').write_text(mutant)
     r=run('tick-mutant');assert r.returncode!=0,'idle tick wake accepted'

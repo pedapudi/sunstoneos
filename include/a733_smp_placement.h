@@ -22,11 +22,20 @@
 #ifndef A733_SMP_SERVICE_MASK
 #define A733_SMP_SERVICE_MASK (1u << A733_SMP_SERVICE_CORE)
 #endif
-/* The network owner's core, with its interrupt INTID 194 (apps/os/image-tables.c, apps/os/main.c): the service
- * core unless the build dedicates a core to it. The owner starts only on the core its interrupt is routed to
- * (a733_radio_events_begin). */
+/* The network owner's core (apps/os/main.c), and by default the core of its interrupt INTID 194
+ * (apps/os/image-tables.c): the service core unless the build dedicates a core to it. The owner starts only on this
+ * core, and only when INTID 194 is routed to A733_SMP_RADIO_IRQ_CORE (a733_radio_events_begin). */
 #ifndef A733_SMP_NETWORK_CORE
 #define A733_SMP_NETWORK_CORE A733_SMP_SERVICE_CORE
+#endif
+/* The core INTID 194 is routed to: the radio owner's own core, unless the build routes the line to the service core while
+ * the owner stays on its dedicated core (SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE, a measurement of what the cross-core
+ * wake costs; cmake/service-mask.cmake). The handler masks its line and notifies the owner under the kernel's interrupt
+ * lock, which excludes the owner's critical sections on any core, so the two need not share a core. */
+#ifdef A733_SMP_RADIO_IRQ_ON_SERVICE_CORE
+#define A733_SMP_RADIO_IRQ_CORE A733_SMP_SERVICE_CORE
+#else
+#define A733_SMP_RADIO_IRQ_CORE A733_SMP_NETWORK_CORE
 #endif
 #define A733_SMP_DEDICATED_MASK (A733_SMP_NETWORK_CORE == A733_SMP_SERVICE_CORE ? 0u : 1u << A733_SMP_NETWORK_CORE)
 #define A733_SMP_APPLICATION_MASK (A733_SMP_A55_MASK & ~A733_SMP_SERVICE_MASK & ~A733_SMP_DEDICATED_MASK)

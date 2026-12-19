@@ -16,3 +16,11 @@ if(SUNSTONE_A733_BLUETOOTH_MEASURE)
 elseif(SUNSTONE_A733_OS)
   add_compile_definitions(A733_SMP_NETWORK_CORE=5u)
 endif()
+# INTID 194, the radio module's line, goes to the service core while the radio owner keeps its dedicated core
+# (A733_SMP_RADIO_IRQ_CORE): the handler on core 0 then wakes the owner on core 5 across cores. This measures what that
+# split costs the radio and core 0 before the design makes it the default (docs/designs/service-placement.md). It has
+# no effect where the owner is on the service core already.
+option(SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE "Route the radio interrupt (INTID 194) to the service core, with the radio owner on its own core" OFF)
+if(SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE)
+  add_compile_definitions(A733_SMP_RADIO_IRQ_ON_SERVICE_CORE=1)
+endif()

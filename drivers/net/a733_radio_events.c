@@ -36,23 +36,23 @@ int a733_radio_events_begin(struct a733_radio_events *e)
 {
     if(!e||!e->initialized||e->owner!=xTaskGetCurrentTaskHandle()||
        e->platform->ops.current(e->platform->cookie)!=1||atomic_load(&e->failed))return 0;
-    if(e->started)return portGET_CORE_ID()==e->core;
+    if(e->started)return portGET_CORE_ID()==a733_radio_owner_core;
     /* With the distributor's security extension enabled, the stored
      * priority reads as its Nonsecure view. */
     /* IGROUPR/IGRPMODR are RAZ from Nonsecure EL1 with DS=0. The EL3
      * route installer proves those fields; the owner checks readable state.
      * GICD_IROUTER194 is a targeted route (Interrupt_Routing_Mode 0) to the core
-     * whose affinity level 1 it holds (irq_table.c, affinity), and the owner
-     * runs on that core. */
+     * whose affinity level 1 it holds (irq_table.c, affinity). The image table
+     * routes it to a733_radio_irq_core and the owner runs on
+     * a733_radio_owner_core; the two are one core unless the build splits them. */
     const uint64_t route=event_route(GIC+0x6610);
     const unsigned core=(unsigned)(route>>8)&255u;
     if((event_read(GIC+0xc30)&(3u<<4))||
        ((event_read(GIC+0x4c0)>>16)&255u)!=A733_GIC_NS_VIEW(SDIO_IRQ_STORED_PRIORITY)||
-       (route&~(UINT64_C(255)<<8))||core!=(unsigned)portGET_CORE_ID()||
+       (route&~(UINT64_C(255)<<8))||core!=a733_radio_irq_core||portGET_CORE_ID()!=a733_radio_owner_core||
        ((event_read(GIC+0x118)|event_read(GIC+0x218)|event_read(GIC+0x318))&BIT194)){
         atomic_store(&e->failed,1);return 0;
     }
-    e->core=core;
     if(!sunstone_deadline_register()){atomic_store(&e->failed,1);return 0;}
     e->registered=1;e->started=1;return 1;
 }
