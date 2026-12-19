@@ -120,6 +120,7 @@ static struct {
     unsigned ended;                /* every link has ended towards the application: the start waits for restart_at alone */
     uint64_t restart_at;
     unsigned classic, classic_closing; /* the Classic host is set up; it is closing the controller */
+    _Atomic uint64_t irq_us;       /* The latest interrupt's time; read by serve() once it has taken pending. */
     _Atomic uint64_t hfp_irq_at;   /* Interrupt time plus one. */
     unsigned hfp_irq_late;         /* The binding failed on an interrupt waiting past its bound. */
     _Atomic uint64_t hfp_irq_bound; /* Interrupt to service (configure_synchronous); nonzero once HFP is configured. */
@@ -1508,6 +1509,7 @@ void os_bluetooth_irq(void)
     (void)gicv3_spi_mask(&bt.gic);
     if(atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed))
         atomic_store_explicit(&bt.hfp_irq_at,now_us()+1,memory_order_release);
+    atomic_store_explicit(&bt.irq_us,now_us(),memory_order_relaxed);
     atomic_store_explicit(&bt.pending,1,memory_order_release);
     atomic_store_explicit(&bt.masked,1,memory_order_release);
     taskEXIT_CRITICAL_FROM_ISR(saved);
@@ -1556,7 +1558,22 @@ static int active(void){return bt.phase==IDENTIFYING||bt.phase==CONFIGURING||bt.
  * that request, so a take between the two is not missed. */
 static void serve(void)
 {
-    (void)atomic_exchange_explicit(&bt.pending,0,memory_order_acquire);
+    /* The wait of an interrupt for the owner: the line stays masked from the interrupt until this serve rearms it, so
+     * each interrupt is served once and a pass that finds pending clear (another wake) has no interrupt to count. The
+     * owner writes the counts, and ss_bluetooth_status's reader takes a copy. */
+    if(atomic_exchange_explicit(&bt.pending,0,memory_order_acquire)){
+        const uint64_t at=now_us(),irq=atomic_load_explicit(&bt.irq_us,memory_order_relaxed);
+        const uint32_t wait=at>irq?(uint32_t)(at-irq<UINT32_MAX?at-irq:UINT32_MAX):0;
+        unsigned bin=wait<2?0:31-(unsigned)__builtin_clz(wait);
+        if(bin>SS_BLUETOOTH_IRQ_WAIT_BINS-1)bin=SS_BLUETOOTH_IRQ_WAIT_BINS-1;
+        struct ss_bluetooth_status *s=&bt.status;
+        ++s->irq_wait[bin];
+        if(wait>s->irq_wait_max_us)s->irq_wait_max_us=wait;
+        if(atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed)){
+            ++s->irq_wait_hfp[bin];
+            if(wait>s->irq_wait_hfp_max_us)s->irq_wait_hfp_max_us=wait;
+        }
+    }
     atomic_store_explicit(&ble.blocked,0,memory_order_relaxed);
     a733_mmio_dsb_sy();
     /* Identification and configuration together are bounded like Linux's whole initialization (IDENTIFY_US). */

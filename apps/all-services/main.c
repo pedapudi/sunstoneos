@@ -38,6 +38,7 @@
 #include "vectors.h"
 #include "program.h"
 #include "result.h"
+_Static_assert(IRQ_WAIT_BINS == SS_BLUETOOTH_IRQ_WAIT_BINS, "interrupt wait bins (result.h)");
 #include "station.h"
 #include <string.h>
 
@@ -375,7 +376,13 @@ static int hfp_poll(struct hfp *h, const struct fixture_input *peer, const struc
          * result keeps the whole detail, whose encoding uses all 32 bits (apps/os/bluetooth-classic.c). */
         out.bluetooth_fault_detail = controller.fault_detail;
         fail(W_HFP, 2 | controller.fault << 24 | (controller.fault_detail & 0xffffu) << 8);
-    } else t->events_max = controller.events_max;
+    } else {
+        t->events_max = controller.events_max;
+        out.irq_wait_max_us = controller.irq_wait_max_us;
+        out.irq_wait_hfp_max_us = controller.irq_wait_hfp_max_us;
+        memcpy(out.irq_wait, controller.irq_wait, sizeof out.irq_wait);
+        memcpy(out.irq_wait_hfp, controller.irq_wait_hfp, sizeof out.irq_wait_hfp);
+    }
     if (h->segment) out.voice_refreshes += controller.encryption_refreshes - out.encryption_refreshes;
     out.encryption_refreshes = controller.encryption_refreshes;
     out.encryption_changes = controller.encryption_changes;
@@ -959,7 +966,7 @@ void all_services_main(void)
     }
 
     out.tag = RESULT_TAG;
-    out.version = 3;
+    out.version = 4;
     out.snapshot_seconds = ROW_SECONDS;
     out.main_core = ss_main_core();
     out.capture_frames = config->capture_frames;

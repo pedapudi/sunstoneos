@@ -60,7 +60,10 @@ SNAPSHOTS = 64
 SNAPSHOT = struct.Struct('<2I4Q2I')
 POOLS = ('ledger_bytes', 'ledger_meta_bytes', 'heap_bytes', 'c_heap_bytes', 'tasks', 'deadline_owners', 'files')
 SIZE_V2 = SIZE_V1 + 8 + SNAPSHOTS * SNAPSHOT.size
-SIZE = SIZE_V2 + 24
+SIZE_V3 = SIZE_V2 + 24
+IRQ_WAIT_BINS = 14
+# Version 4: the Bluetooth interrupt wait (result.h irq_wait).
+SIZE = SIZE_V3 + 8 + 8 * IRQ_WAIT_BINS
 # The low byte of a worker's failure detail (main.c fail calls); higher bits carry the call's own status.
 DETAILS = {1: 'setup', 2: 'controller or registration', 3: 'connect or lease', 4: 'submit, encryption or rate',
            5: 'collect, bond or registration refused', 6: 'connected or fault record', 7: 'audio event or close',
@@ -128,8 +131,14 @@ def pool_trend(snapshots):
             'verdict': 'climbing' if any(p['verdict'] == 'climbing' for p in pools.values()) else 'steady'}
 
 
+def irq_wait_summary(longest, bins):
+    """The longest wait and the count per octave: bin 0 is under 2 us, bin i is [2^i, 2^(i+1)) us, the last is open."""
+    edges = ['<2us'] + ['%dus' % (1 << i) for i in range(1, IRQ_WAIT_BINS)]
+    return {'count': sum(bins), 'max_us': longest, 'bins': {edge: n for edge, n in zip(edges, bins) if n}}
+
+
 def decode(payload):
-    if len(payload) not in (SIZE, SIZE_V2, SIZE_V1):
+    if len(payload) not in (SIZE, SIZE_V3, SIZE_V2, SIZE_V1):
         raise ValueError('all-services result is %d bytes, not %d' % (len(payload), SIZE))
     at, parts = 0, []
     for part in PARTS:
@@ -139,7 +148,7 @@ def decode(payload):
     (tag, version, status, end_reason, _, main_core, capture_frames, rows, loop_gap, _, begin, end,
      elapsed, thermal_samples, level_max, throttled_samples) = head[:16]
     level_seconds, temp_max, clock = head[16:19], head[19:24], head[25]
-    if tag != TAG or (version, len(payload)) not in ((1, SIZE_V1), (2, SIZE_V2), (3, SIZE)):
+    if tag != TAG or (version, len(payload)) not in ((1, SIZE_V1), (2, SIZE_V2), (3, SIZE_V3), (4, SIZE)):
         raise ValueError('all-services tag %#x version %d, %d bytes' % (tag, version, len(payload)))
     workers = {}
     for name, (state, detail, failed_at) in zip(WORKERS, parts[1:1 + len(WORKERS)]):
@@ -232,6 +241,13 @@ def decode(payload):
         result['wifi']['outages'], detail, changes, refreshes, in_voice, _ = struct.unpack_from('<6I', payload, SIZE_V2)
         result['hfp'].update(controller_fault_detail='%#010x' % detail, encryption_changes=changes,
                              encryption_refreshes=refreshes, encryption_refreshes_in_voice=in_voice)
+    if version >= 4:
+        longest, longest_hfp = struct.unpack_from('<2I', payload, SIZE_V3)
+        bins = struct.unpack_from('<%dI' % (2 * IRQ_WAIT_BINS), payload, SIZE_V3 + 8)
+        # From the UART1 interrupt to the radio owner serving it; HFP voice frames come every 7.5 ms.
+        result['bluetooth_irq_wait'] = {
+            'all': irq_wait_summary(longest, bins[:IRQ_WAIT_BINS]),
+            'hfp': irq_wait_summary(longest_hfp, bins[IRQ_WAIT_BINS:])}
     result['passed'] = status == 0
     return result
 

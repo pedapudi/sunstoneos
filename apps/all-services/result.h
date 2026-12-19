@@ -7,6 +7,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Bins of the Bluetooth interrupt wait (main.c asserts they are ss_bluetooth_status's). */
+enum { IRQ_WAIT_BINS = 14 };
+
 /* The workers, in the order of the result's worker table and status bits. */
 enum { W_NPU, W_HFP, W_GPU, W_DMA, W_CAPTURE, W_STORAGE, W_WIFI, W_USB, WORKERS };
 /* A worker's state: its service did not open on this board, or (USB) no device attached in the whole run (W_NOT_AVAILABLE); the configuration gives no input for it (the NPU graph, the HFP peer, the LAN peer or the capture frame
@@ -135,6 +138,10 @@ struct result {
     uint32_t wifi_outages, bluetooth_fault_detail;
     /* ss_bluetooth_status.encryption_changes and encryption_refreshes, and the refreshes during a voice segment */
     uint32_t encryption_changes, encryption_refreshes, voice_refreshes, reserved2;
+    /* version 4: ss_bluetooth_status's interrupt wait (longest, then a count per octave), over every interrupt and over
+     * those while HFP audio is configured */
+    uint32_t irq_wait_max_us, irq_wait_hfp_max_us;
+    uint32_t irq_wait[IRQ_WAIT_BINS], irq_wait_hfp[IRQ_WAIT_BINS];
 };
 
 /* Whether a snapshot is due at at_s seconds from the run's start, and if so make room for it: a full ring keeps the
@@ -166,5 +173,5 @@ ALL_SERVICES_ASSERT(sizeof(struct hfp_totals) == 96 && sizeof(struct wifi_totals
 ALL_SERVICES_ASSERT(offsetof(struct result, worker) == 184 && offsetof(struct result, row) == 720, "header (host.py)");
 ALL_SERVICES_ASSERT(sizeof(struct pool_snapshot) == 48, "pool snapshot (host.py SNAPSHOT)");
 ALL_SERVICES_ASSERT(sizeof(struct result) == 720 + ROWS * 112 + OCTAVES * SUB * 4 + LOG2_HISTOGRAMS * LOG2_BINS * 4 + 8 +
-                    SNAPSHOTS * 48 + 24, "result geometry (host.py SIZE)");
+                    SNAPSHOTS * 48 + 24 + 8 + 8 * IRQ_WAIT_BINS, "result geometry (host.py SIZE)");
 #endif

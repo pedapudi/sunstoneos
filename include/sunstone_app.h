@@ -186,6 +186,7 @@ void ss_radio_status(struct ss_radio_status *status);
  * Times are counter microseconds; the controller's own address is reported only as present or absent. fault is the
  * first failed step (enum in apps/os/bluetooth.c), detail its code. */
 enum { SS_BLUETOOTH_STARTING, SS_BLUETOOTH_READY, SS_BLUETOOTH_FAILED };
+enum { SS_BLUETOOTH_IRQ_WAIT_BINS = 14 };
 struct ss_bluetooth_status {
     uint32_t state, fault, fault_detail, unsolicited;  /* unsolicited: events no command or scan asked for, released */
     uint8_t hci_version, lmp_version, address_present, sco_mtu;
@@ -206,6 +207,11 @@ struct ss_bluetooth_status {
     uint32_t events_max;                              /* most events queued at once */
     /* Classic links: encryptions started, and encryptions the controller paused and resumed with a new key. */
     uint16_t encryption_changes, encryption_refreshes;
+    /* From the UART1 interrupt to the radio owner beginning to serve it (it serves Wi-Fi first): the longest wait in
+     * microseconds and a count per octave, over every interrupt and over those while an HFP link's audio is configured.
+     * Bin 0 is under 2 us, bin i is [2^i, 2^(i+1)) us, the last bin is 2^(bins - 1) us or more. */
+    uint32_t irq_wait_max_us, irq_wait_hfp_max_us;
+    uint32_t irq_wait[SS_BLUETOOTH_IRQ_WAIT_BINS], irq_wait_hfp[SS_BLUETOOTH_IRQ_WAIT_BINS];
 };
 /* 1 with a snapshot (the first call starts the controller), 0 in an image without the service. */
 int ss_bluetooth_status(struct ss_bluetooth_status *status);

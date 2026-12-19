@@ -40,7 +40,7 @@ static unsigned id;
 #define F(field) ((field) = (__typeof__(field))(++id))
 int main(void)
 {
-    F(out.version); out.version = 3; out.tag = RESULT_TAG;
+    F(out.version); out.version = 4; out.tag = RESULT_TAG;
     F(out.status); F(out.end_reason); F(out.reserved0); F(out.main_core); F(out.capture_frames);
     out.rows = 130; F(out.loop_gap_max_us); F(out.reserved1);
     out.begin_us = 1000000; out.end_us = 61000000; F(out.elapsed_us);
@@ -93,6 +93,8 @@ int main(void)
     out.wifi_outages = 7;
     out.bluetooth_fault_detail = 0x7d001408;
     out.encryption_changes = 11; out.encryption_refreshes = 12; out.voice_refreshes = 13;
+    out.irq_wait_max_us = 9000; out.irq_wait_hfp_max_us = 300;
+    for (int i = 0; i < IRQ_WAIT_BINS; ++i) { out.irq_wait[i] = 100 + i; out.irq_wait_hfp[i] = i == 8 ? 5 : 0; }
     fwrite(&out, sizeof out, 1, stdout);
     return 0;
 }
@@ -187,7 +189,15 @@ def layout(work):
     assert result['wifi']['outages'] == 7, result['wifi']
     assert [result['hfp'][k] for k in ('controller_fault_detail', 'encryption_changes', 'encryption_refreshes',
             'encryption_refreshes_in_voice')] == ['0x7d001408', 11, 12, 13], result['hfp']
-    # A version-2 result (before the outages) still decodes, without them; a version-1 result without the snapshots too.
+    wait = result['bluetooth_irq_wait']
+    assert wait['all']['max_us'] == 9000 and wait['all']['count'] == sum(100 + i for i in range(14))
+    assert wait['all']['bins']['<2us'] == 100 and wait['all']['bins']['8192us'] == 113, wait
+    assert wait['hfp'] == {'count': 5, 'max_us': 300, 'bins': {'256us': 5}}, wait
+    # A version-3 result (before the interrupt wait) still decodes, without it; version 2 without the outages too, and
+    # a version-1 result without the snapshots.
+    old = bytearray(payload[:HOST.SIZE_V3])
+    old[8:12] = (3).to_bytes(4, 'little')
+    assert 'bluetooth_irq_wait' not in HOST.decode(bytes(old)) and HOST.decode(bytes(old))['wifi']['outages'] == 7
     old = bytearray(payload[:HOST.SIZE_V2])
     old[8:12] = (2).to_bytes(4, 'little')
     assert 'outages' not in HOST.decode(bytes(old))['wifi']
