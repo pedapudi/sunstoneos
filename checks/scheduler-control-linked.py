@@ -72,7 +72,8 @@ CHECK_INPUTS = ['checks/result_cache.py', 'tools/qemu-critical-path.c', 'tools/q
                 'checks/scheduler-partitioned-qemu.c',
                 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
                 'checks/scheduler-precise-qemu.c', 'checks/scheduler-admission-qemu.c',
-                'checks/scheduler-idle-timer-qemu.c', 'checks/scheduler-slice-qemu.c', 'platform/qemu-smp/platform.c', 'patches/freertos-smp-privileged.patch',
+                'checks/scheduler-idle-timer-qemu.c', 'checks/scheduler-slice-qemu.c', 'checks/scheduler-lend-qemu.c',
+                'include/os_priority_order.h', 'platform/qemu-smp/platform.c', 'patches/freertos-smp-privileged.patch',
                 'runtime/deadline.c', 'platform/qemu-smp/deadline.c',
                 'checks/scheduler-objects-qemu.c', 'checks/scheduler-yield-qemu.c']
 
@@ -294,7 +295,8 @@ def main():
                     ('scheduler-partitioned-heap-qemu', 'PASS partitioned heap lifecycle:', 2),
                     ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
                     ('scheduler-idle-timer-qemu', 'PASS idle timer:', 2),
-                    ('scheduler-slice-qemu', 'PASS slice:', 2))):
+                    ('scheduler-slice-qemu', 'PASS slice:', 2),
+                    ('scheduler-lend-qemu', 'PASS lend:', 2))):
                 print(verdict, flush=True)
         # The bound must still catch a regression: extra work on the wake path, with every other input equal, crosses it. The model may
         # also fail its own accounting at this size; the critical path of the wakes it did serve is what is asserted.

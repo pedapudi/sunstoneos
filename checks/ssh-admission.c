@@ -73,6 +73,12 @@ uint64_t sunstone_deadline_now_us(void){return clock_us;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)current_task;}
 BaseType_t xTaskGetSchedulerState(void){return taskSCHEDULER_RUNNING;}
 UBaseType_t uxTaskBasePriorityGet(const TaskHandle_t t){return t==owner?OS_PRIORITY_SSH:OS_PRIORITY_APPLICATION;}
+/* The application's tasks run above the SSH owner here, so every call that waits for it lends it their priority
+ * (include/os_priority_order.h); each loan ends before its call returns. */
+UBaseType_t uxTaskPriorityGet(const TaskHandle_t t){return t==owner?OS_PRIORITY_SSH:configMAX_PRIORITIES-1;}
+static unsigned lending,loans;
+void ss_kernel_lend(TaskHandle_t server){assert(!lending&&server);lending=1;++loans;}
+void ss_kernel_lend_end(void){assert(lending);lending=0;}
 void host_assert_failed(const char *file,unsigned line){fprintf(stderr,"FAIL assert %s:%u\n",file,line);abort();}
 void os_application_wake_task(TaskHandle_t t){assert((uintptr_t)t<=WRITER);++wake_count[(uintptr_t)t];}
 BaseType_t xTaskGenericNotify(TaskHandle_t t,UBaseType_t i,uint32_t value,eNotifyAction act,uint32_t *prev)
@@ -392,6 +398,8 @@ static void test_ring_memory(void)
 
 /* ss_ssh_stop closes the listening socket, at once when the network has answered the listen, or when it answers. */
 static struct sunstone_net_call *posted;
+int sunstone_net_call_lend(void){return 0;}
+void sunstone_net_call_lend_end(int lent){assert(!lent);}
 int sunstone_net_call_post(struct sunstone_net_call *c)
 {
     posted=c;
@@ -461,6 +469,7 @@ int main(void)
     test_watch();
     test_cancel();
     test_internal_stages();
+    assert(loans&&!lending);
     puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, stop commands, board name, listener close and cancellation pass");
     return 0;
 }

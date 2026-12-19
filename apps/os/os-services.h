@@ -157,22 +157,25 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
 
 /* OS task priorities. Every OS task creation in apps/os/ takes its priority from this table.
  *
- * Call-dependency rule: an owner runs at or above the base priority of every task that calls it and waits for it.
- * Real call edges are checked at runtime on every synchronous submit/call path (include/os_priority_order.h:
- * os_owner_priority_check in device-owner.c, a733_power_domains_native.c, storage.c, sd_owner.c, board-radio.c,
- * bluetooth.c, ce.c, client.c, typec_native.c, npu_service.c, npu.c, pvr_gpu_service.c, gpu_queue.c, ssh.c,
- * python-service.c). apps/os/image-tables.c enforces the band boundaries and the strict radio-over-client rule at
- * build time.
+ * Call-dependency rule: an OS owner runs at or above the base priority of every OS task that calls it and waits for it.
+ * Real call edges are checked at runtime on every submit/call path (include/os_priority_order.h: os_owner_priority_check
+ * in a733_power_domains_native.c, storage.c, sd_owner.c, board-radio.c, bluetooth.c, ce.c, client.c, typec_native.c,
+ * npu_service.c, npu.c, gpu_queue.c, pvr_gpu_service.c, and through os_owner_lend in device-owner.c, ssh.c,
+ * python-service.c, storage.c, sd_owner.c, bluetooth.c, npu.c, tcp.c and pvr_gpu_service.c). An application's task is
+ * exempt: it may run above the owner, and where it waits it lends the owner its priority. apps/os/image-tables.c
+ * enforces the band boundaries and the strict radio-over-client rule at build time.
  *
- * Bands (kernel/scheduler/bands.h):
+ * Levels (kernel/scheduler/bands.h groups them into reschedule bands):
  *   0: idle
- *   1: application cap on every core (OS_SPACE_APPLICATION_PRIORITY)
+ *   1: an application's main task when the application does not choose (OS_PRIORITY_APPLICATION, below every OS task)
  *   2: network client (strictly below board-radio) and console
  *   3: compute and higher-level services (SSH, MicroPython, video decode/encode, NPU app/power)
  *   4: I/O, storage, power and device owners (including board-pmic, board-typec, board-power)
  *   5: real-time DMA0 / I2S0 audio capture owner (never calls PMIC; preempts 0.8 ms PMIC bus steps on core 0)
  *   6: supervisor (board-watchdog)
- *   7: CPU return stop terminals */
+ *   7: CPU return stop terminals
+ * An application task may take any level from 0 to configMAX_PRIORITIES - 1, at, between or above these
+ * (docs/designs/scheduler-realtime.md, "Priorities"); nothing lowers it. */
 enum { OS_PRIORITY_APPLICATION = 1u, OS_PRIORITY_BOARD_WATCHDOG = 6u, OS_PRIORITY_CPU_RETURN = 7u };
 #define OS_OWNER_PRIORITY_ROWS(X) \
     X(BOARD_NET, 2u) \
@@ -216,10 +219,8 @@ enum { OS_OWNER_PRIORITY_ROWS(OS_PRIORITY_ENUM_) };
 #define OS_CHECK_OWNER_BOUNDS_(NAME, prio) \
     _Static_assert((OS_PRIORITY_##NAME) > OS_PRIORITY_APPLICATION && \
                    (OS_PRIORITY_##NAME) < OS_PRIORITY_BOARD_WATCHDOG, \
-                   "every OS service priority must lie strictly above applications and below board-watchdog");
-#define OS_OWNER_PRIORITY_ASSERTS(max_prio, app_cap) \
-    _Static_assert(OS_PRIORITY_APPLICATION == (app_cap), \
-                   "application priority cap must match OS_SPACE_SERVICE_CORE_PRIORITY"); \
+                   "every OS service priority must lie strictly above the default application level and below board-watchdog");
+#define OS_OWNER_PRIORITY_ASSERTS(max_prio) \
     _Static_assert(OS_PRIORITY_BOARD_WATCHDOG > OS_PRIORITY_APPLICATION && \
                    OS_PRIORITY_CPU_RETURN > OS_PRIORITY_BOARD_WATCHDOG && \
                    OS_PRIORITY_CPU_RETURN < (max_prio), \

@@ -2224,11 +2224,14 @@ int ss_ble_bond_remove(unsigned address_type,const uint8_t address[6])
         if(bt_le_security_remove_post(&ble.security,address_type,address,xTaskGetCurrentTaskHandle())!=1)return -1;
         wake_owner();
     }
+    /* A caller above the radio owner lends it its priority until the removal ends (include/os_priority_order.h). */
+    const int lent=os_owner_lend(board.handles[5],OS_PRIORITY_BOARD_RADIO);
     int result;
     while(!(result=bt_le_security_remove_result(&ble.security))){
-        if(ble_ready()!=1&&bt_le_security_remove_cancel(&ble.security))return -1;
+        if(ble_ready()!=1&&bt_le_security_remove_cancel(&ble.security)){os_owner_lend_end(lent);return -1;}
         (void)os_application_wait_ready(sunstone_deadline_now_us()+1000000u,bond_removal_done,NULL);
     }
+    os_owner_lend_end(lent);
     return result==BT_LE_BOND_REMOVED?1:result==BT_LE_BOND_ABSENT?0:-1;
 }
 int ss_ble_event(struct ss_ble_event *e)

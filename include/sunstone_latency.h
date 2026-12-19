@@ -7,8 +7,9 @@
 extern "C" {
 #endif
 
-/* Create a task of the OS, not of the application, so that the cap on application priority on a service core does not apply
- * (include/os_space.h). For the wake worker of the service core, which measures the OS's own wake latency (apps/latency). */
+/* Create a task of the OS, not of the application: it carries no application tag, so a stop does not suspend it and its
+ * waits use the OS's notification index (include/os_space.h). For the workers that measure the OS's own wake latency
+ * (apps/latency). */
 void *ss_latency_os_task_create(void (*entry)(void *), const char *name, uint32_t stack_words, void *arg,
                                 unsigned long priority, void *stack, void *tcb, unsigned long affinity);
 

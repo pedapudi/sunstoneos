@@ -1172,6 +1172,12 @@ int sunstone_net_call_post(struct sunstone_net_call *c)
     else (void)os_radio_station_open();
     return 1;
 }
+int sunstone_net_call_lend(void)
+{
+    struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
+    return r?os_owner_lend(r->events.owner,OS_PRIORITY_BOARD_RADIO):0;
+}
+void sunstone_net_call_lend_end(int lent){os_owner_lend_end(lent);}
 void board_radio_refuse_calls(void)
 {
     struct sunstone_net_call *c=atomic_exchange_explicit(&call_head,&closed_calls,memory_order_acq_rel);

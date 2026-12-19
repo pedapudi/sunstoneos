@@ -658,20 +658,25 @@ static int job_done(void *context)
 static int call_borrowed(struct job *j)
 {
     if (wait_started() != MOUNTED) return -ENODEV;
-    os_owner_priority_check(OS_PRIORITY_STORAGE);
     j->waiter = xTaskGetCurrentTaskHandle();
     j->notify_index = SS_NOTIFY_REQUEST_WAIT;
+    /* A caller above the owner lends it its priority until the reply (include/os_priority_order.h). */
+    const int lent = os_owner_lend(worker, OS_PRIORITY_STORAGE);
     taskENTER_CRITICAL();
     bool online = admitting;
     if (online) enqueue(j);
     taskEXIT_CRITICAL();
-    if (!online) return -ENODEV;
+    if (!online) {
+        os_owner_lend_end(lent);
+        return -ENODEV;
+    }
     xTaskNotifyGive(worker);
     const bool main_task = j->waiter == os_application_main_task();
     while (!job_done(j)) {
         if (main_task) (void)os_application_wait_ready(UINT64_MAX, job_done, j);
         else (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_REQUEST_WAIT, pdTRUE, portMAX_DELAY);
     }
+    os_owner_lend_end(lent);
     return (int)j->result;
 }
 
@@ -712,14 +717,20 @@ static long file_call(struct ssh_file_request *r, bool settings)
 {
     if (wait_started() != MOUNTED) return -ENODEV;
     struct job *j;
+    /* A caller above the owner lends it its priority until the reply (include/os_priority_order.h). */
+    const int lent = os_owner_lend(worker, OS_PRIORITY_STORAGE);
     int rc = post(r, true, settings, &j);
-    if (rc) return rc;
+    if (rc) {
+        os_owner_lend_end(lent);
+        return rc;
+    }
     long result;
     const bool main_task = xTaskGetCurrentTaskHandle() == os_application_main_task();
     while (!poll(NULL, j, r, &result)) {
         if (main_task) (void)os_application_wait_ready(UINT64_MAX, job_done, j);
         else (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_REQUEST_WAIT, pdTRUE, portMAX_DELAY);
     }
+    os_owner_lend_end(lent);
     return result;
 }
 

@@ -820,7 +820,9 @@ int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
     struct sunstone_net_call call = { .op = SUNSTONE_NET_CALL_SSH_HOSTNAME,
         .task = xTaskGetCurrentTaskHandle(), .name = requested ? label : NULL, .hostname = name };
     if (!sunstone_net_call_post(&call)) return -ENETDOWN;
+    const int lent = sunstone_net_call_lend();  /* on, when an application lent this task more than the radio owner's */
     while (!done(&call)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    sunstone_net_call_lend_end(lent);
     return call.result == 1 ? 0 : -ENETDOWN;
 }
 
@@ -1067,12 +1069,15 @@ int ss_ssh_serve(const struct ss_ssh *config)
         }
         ssh.app=app;ssh.app_count=config->command_count;
     }
-    os_owner_priority_check(OS_PRIORITY_SSH);
+    const int lent=os_owner_lend(owner,OS_PRIORITY_SSH);
     ssh.request=*config;ssh.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&ssh.requested,1,memory_order_release);
     xTaskNotifyGive(owner);
     while(!answered())
-        if(os_application_wait_unless(now_us()+1000000u,answered)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75a);
+        if(os_application_wait_unless(now_us()+1000000u,answered)==SUNSTONE_DEADLINE_ERROR){
+            os_owner_lend_end(lent);ss_fail(0x75a);
+        }
+    os_owner_lend_end(lent);
     return ssh.answer;
 }
 
@@ -1092,12 +1097,15 @@ int ss_ssh_stop(void)
 {
     unsigned idle=0;
     if(!owner||!serving()||!atomic_compare_exchange_strong(&ssh.stop,&idle,3u))return 0;
-    os_owner_priority_check(OS_PRIORITY_SSH);
+    const int lent=os_owner_lend(owner,OS_PRIORITY_SSH);
     ssh.stop_waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&ssh.stop,1,memory_order_release);
     xTaskNotifyGive(owner);
     while(!stopped())
-        if(os_application_wait_unless(now_us()+1000000u,stopped)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75d);
+        if(os_application_wait_unless(now_us()+1000000u,stopped)==SUNSTONE_DEADLINE_ERROR){
+            os_owner_lend_end(lent);ss_fail(0x75d);
+        }
+    os_owner_lend_end(lent);
     return ssh.stop_answer;
 }
 static int accept_ready(void *ctx)
@@ -1248,7 +1256,7 @@ void ss_ssh_exit(struct ss_ssh_run *r,int status)
     set_waiter(r,xTaskGetCurrentTaskHandle(),false);
     r->status=status&255;
     if(r->app.sh)ss_sock_shutdown(&r->app);
-    os_owner_priority_check(OS_PRIORITY_SSH);
+    const int lent=os_owner_lend(owner,OS_PRIORITY_SSH);
     atomic_store_explicit(&r->exited,1,memory_order_release);
     xTaskNotifyGive(owner);
     /* The service ends the run within its next passes, or the channel's end does; only a failed wait stops this one,
@@ -1257,9 +1265,11 @@ void ss_ssh_exit(struct ss_ssh_run *r,int status)
     while(!run_done(r)){
         if(os_application_wait_ready(until,run_done,r)==SUNSTONE_DEADLINE_ERROR){
             set_waiter(r,NULL,false);
+            os_owner_lend_end(lent);
             return;
         }
     }
+    os_owner_lend_end(lent);
     set_waiter(r,NULL,false);
     /* The last access: the service frees the run once it sees this. */
     atomic_store_explicit(&r->released,1,memory_order_release);

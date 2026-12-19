@@ -159,7 +159,7 @@ IMAGES = {
     'scheduler-control-models': {'configure': [], 'target': ['scheduler-partitioned-qemu', 'scheduler-partitioned-storm-qemu',
                   'scheduler-objects-qemu', 'scheduler-yield-qemu', 'scheduler-yield-storm-qemu',
                   'scheduler-partitioned-heap-qemu', 'scheduler-precise-qemu', 'scheduler-idle-timer-qemu',
-                  'scheduler-slice-qemu'],
+                  'scheduler-slice-qemu', 'scheduler-lend-qemu'],
         'elf': 'scheduler-partitioned-qemu.elf'},
     'scheduler-admission-model': {'configure': [], 'target': 'scheduler-admission-qemu',
                                   'elf': 'scheduler-admission-qemu.elf'},

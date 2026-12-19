@@ -42,17 +42,6 @@ int main(void)
     assert(os_space_affinity(kernel)==EXPECTED_SERVICE_MASK);
     assert(os_space_affinity(space_b)==EXPECTED_APPLICATION_MASK);
     assert(A733_SMP_SERVICE_CORE==0u);
-    /* Every application task is capped below every OS owner on every core; OS tasks keep their full priority. */
-    const uint64_t service_mask=EXPECTED_SERVICE_MASK;
-    assert(os_space_placed_priority(space_a,7,1,service_mask)==OS_SPACE_APPLICATION_PRIORITY);
-    assert(os_space_placed_priority(space_a,2,0x3,service_mask)==OS_SPACE_APPLICATION_PRIORITY);
-    assert(os_space_placed_priority(space_a,1,1,service_mask)==1 && os_space_placed_priority(space_a,0,1,service_mask)==0);
-    assert(os_space_placed_priority(space_a,7,EXPECTED_APPLICATION_MASK,service_mask)==OS_SPACE_APPLICATION_PRIORITY);
-    assert(os_space_placed_priority(space_a,6,0xc0u,service_mask)==OS_SPACE_APPLICATION_PRIORITY);
-    assert(os_space_placed_priority(kernel,4,1,service_mask)==4);
-    assert(os_space_placed_priority(kernel,7,1,service_mask)==7);
-    assert(os_space_placed_priority(kernel,7,EXPECTED_APPLICATION_MASK,service_mask)==7);
-    assert(OS_SPACE_APPLICATION_PRIORITY<2u);  /* strictly below every OS owner */
     /* Application affinity admission: refuses empty/out-of-range masks and masks straddling declared real-time cores
      * and bulk cores; without ss_rt_cores declared, no core is reserved. */
     assert(os_space_affinity_allowed(EXPECTED_APPLICATION_MASK, 0u));

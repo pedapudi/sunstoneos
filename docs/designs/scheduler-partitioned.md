@@ -850,6 +850,7 @@ Mechanism. An object hashes, by its address, to one of 64 slots (`SS_OBJECT_SLOT
 | Walk of an event group's waiter list (`xEventGroupSetBits`, `vEventGroupDelete`) | T of the slot for the walk; I of the slot for one waiter at a time | raised while I is held |
 | Owner timing out or repairing a waiter | I of the slot recorded when the waiter blocked | raised |
 | Priority donation (`xTaskPriorityInherit` and its inverse) | the donation lock, a leaf | raised |
+| A caller's loan to the owner it waits for (`ss_kernel_lend`, `ss_kernel_lend_end`, and its end at the caller's deletion; [scheduler-realtime.md](scheduler-realtime.md#an-owner-serves-at-its-callers-priority)) | the donation lock, a leaf | raised |
 
 The slot needs no field in the object, so `StaticQueue_t` and its siblings keep their layout. A task that blocks on an event list records the slot (`event_slot`) under the object's lock; the owner that later times the waiter out takes I of that slot, so it excludes the senders and receivers of the same object and nothing else. The insertion into the event list holds I of the slot as well. Without it, a waiter placing itself on a list under T alone would race with the owner of another waiter of that list, which removes its item under I alone.
 

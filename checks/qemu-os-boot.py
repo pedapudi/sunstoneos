@@ -1165,8 +1165,8 @@ def main():
     opened(run_case('storage-write-card-open', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), mode4, MEMORY, card),
            'the card did not open')
     # The SD owner is created by the OS start list and opens the card for the application's first storage call, made from a
-    # tagged task: the owner is an OS task and must carry no application tag, so that the kernel places it as a service
-    # (include/os_space.h). The main task, by contrast, is tagged.
+    # tagged task: the owner is an OS task and must carry no application tag, so that it takes the service cores and a stop
+    # does not suspend it as an application task (include/os_space.h). The main task, by contrast, is tagged.
     c = run_case('storage-write-owner-untagged', storage_write_space_elf, scenario(usb_ready_ms=usb_delay_ms), mode4, '4G', card)
     space = opened(c, 'the card did not open with a tagged main task')
     c.require(len(space) == 1 and space[0].get('main') == '1' and space[0].get('sdowner') == '0',
@@ -1212,18 +1212,23 @@ def main():
     c.require(word == 1 << 31 | 9 << 8 | 3 << 12, 'the record %#x does not carry stage 7 with platform stage 9 and result 3' % word)
 
     # Declared real-time cores: placement masks, spread service-mask exclusion, EL0 registry reading and refusal of core 0.
+    # The last word is the application tasks' priorities (checks/qemu-os/rt-cores-main.c priorities): a child created at
+    # 7 keeps 7, also across an affinity change, and the main task runs at the default 1. Nothing lowers an application
+    # task (docs/designs/scheduler-realtime.md, "Priorities").
+    TASK_PRIORITIES = 7 | 7 << 8 | 1 << 16
     def decode_rt_result(c):
         chunks = sorted((int(l['offset']), l['hex']) for l in lines(c.output, 'APP-RESULT'))
         c.require(chunks, 'rt-cores result was not printed')
         raw = bytes.fromhex(''.join(h for _, h in chunks))
-        c.require(len(raw) == 18 * 8, 'unexpected rt-cores result length %d' % len(raw))
-        return struct.unpack('<18Q', raw)
+        c.require(len(raw) == 19 * 8, 'unexpected rt-cores result length %d' % len(raw))
+        return struct.unpack('<19Q', raw)
 
     c = run_case('rt-cores-declared', rt_declared_elf, scenario(usb_ready_ms=usb_delay_ms), [], '4G')
     c.clean()
     words = decode_rt_result(c)
     c.require(words == (0x5254434f52455331, 0xc2, 0x3c, 0x3c, 0x3c, 1, 0xc2, 0xc3, 0x3c, 4, 12, 0x1e,
-                        4900, 7200, 3800, 6400, 19400, 20600),
+                        4900, 7200, 3800, 6400, 19400, 20600,
+                        TASK_PRIORITIES),
               'rt-cores-declared reported unexpected state: %s' % (words,))
     space = lines(c.output, 'TASK-SPACE')
     c.require(len(space) == 1 and space[0].get('thermal_cores') == '1',
@@ -1233,7 +1238,8 @@ def main():
     c.clean()
     words = decode_rt_result(c)
     c.require(words == (0x5254434f52455331, 0xc2, 0x20, 0x20, 0x20, 1, 0xc2, 0xdf, 0x20, 4, 12, 0x1e,
-                        4900, 7200, 3800, 6400, 19400, 20600),
+                        4900, 7200, 3800, 6400, 19400, 20600,
+                        TASK_PRIORITIES),
               'rt-cores-declared-spread reported unexpected state: %s' % (words,))
     space = lines(c.output, 'TASK-SPACE')
     c.require(len(space) == 1 and space[0].get('thermal_cores') == '29',
@@ -1243,7 +1249,8 @@ def main():
     c.clean()
     words = decode_rt_result(c)
     c.require(words == (0x5254434f52455331, 0x00, 0xfe, 0x3e, 0x3e, 0, 0, 0, 0xfe, 0, 16, 0,
-                        0, 0, 0, 0, 30000, 244800),
+                        0, 0, 0, 0, 30000, 244800,
+                        TASK_PRIORITIES),
               'rt-cores-undeclared reported unexpected state: %s' % (words,))
 
     c = run_case('rt-cores-invalid', rt_invalid_elf, scenario(usb_ready_ms=usb_delay_ms), [], '4G')

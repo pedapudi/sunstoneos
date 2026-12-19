@@ -142,7 +142,9 @@ uint32_t ss_net_lookup(const char *name, uint64_t timeout_us)
                        .call = {.op = SUNSTONE_NET_CALL_LOOKUP, .task = xTaskGetCurrentTaskHandle(), .query = &l.query}};
     if (!sunstone_net_call_post(&l.call)) return 0;
     /* The network task ends the lookup at its deadline at the latest. */
+    const int lent = sunstone_net_call_lend();  /* while the radio owner serves it */
     while (!lookup_done(&l)) (void)os_application_wait_ready(pass_end(l.query.deadline), lookup_done, &l);
+    sunstone_net_call_lend_end(lent);
     return l.call.result ? l.query.address : 0;
 }
 
@@ -201,7 +203,9 @@ long ss_tcp_send(struct ss_tcp *t, const void *data, size_t bytes)
 static int served_call(void *context) { return !pending(context); }
 static void served(const struct ss_tcp *t)
 {
+    const int lent = sunstone_net_call_lend();  /* while the radio owner serves it */
     while (pending(t)) (void)os_application_wait_ready(pass_end(0), served_call, (void *)t);
+    sunstone_net_call_lend_end(lent);
 }
 static void end(struct ss_tcp *t)
 {
@@ -332,6 +336,7 @@ int ss_mdns_status(const struct ss_mdns *m)
 
 void ss_mdns_withdraw(struct ss_mdns *m)
 {
+    const int lent = sunstone_net_call_lend();  /* while the radio owner serves it */
     while (mdns_pending(m)) (void)os_application_wait_ready(pass_end(0), mdns_served, m);
     if (m->call.op == SUNSTONE_NET_CALL_MDNS_PUBLISH && m->call.result == 1) {
         m->call.op = SUNSTONE_NET_CALL_MDNS_UNPUBLISH;
@@ -339,5 +344,6 @@ void ss_mdns_withdraw(struct ss_mdns *m)
         if (sunstone_net_call_post(&m->call))      /* refused: the network has ended, and the records with it */
             while (mdns_pending(m)) (void)os_application_wait_ready(pass_end(0), mdns_served, m);
     }
+    sunstone_net_call_lend_end(lent);
     vPortFree(m);
 }

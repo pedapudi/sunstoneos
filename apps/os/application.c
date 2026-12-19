@@ -582,11 +582,11 @@ int os_application_start(void)
 int os_large_prepare(void);
 const uint64_t *os_large_tag(void);
 const void *os_large_task_tag(void);
-/* Without a placement call, the main task uses a 64 KiB guarded stack,
- * priority 2 alongside the storage tasks, and the application affinity
- * shared by tasks without an explicit placement. */
+/* Without a placement call, the main task uses a 64 KiB guarded stack, priority OS_PRIORITY_APPLICATION (1, below every
+ * OS task: an application that does not rank its main task leaves every OS task ahead of it), and the application
+ * affinity shared by tasks without an explicit placement. */
 static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
-    2,65536u,A733_SMP_APPLICATION_MASK};
+    OS_PRIORITY_APPLICATION,65536u,A733_SMP_APPLICATION_MASK};
 static uint32_t main_affinity;
 static StaticTask_t main_task_state;
 SS_LINKED_TASKS(application_main, main_task_state);
@@ -694,15 +694,14 @@ int os_application_prepare(void)
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
-        /* Created with the application's tag, so the kernel places it as an application task (os_space_placed_priority). */
+        /* Created with the application's tag: an application task, at the priority its declaration names. */
         peer->task = os_task_create_static_affinity_set(os_large_task_tag(), peer_entry, declaration->name,
             stack_bytes[i + 1] / sizeof(StackType_t), peer, declaration->priority,
             stacks[i + 1], &peer->task_state, (UBaseType_t)1 << peer->core);
         if (!peer->task) return 0;
     }
     if(!os_quiesce_register(&application_quiesce))return 0;
-    /* The main task's tag at creation lets the kernel place it below the service tasks when its affinity includes a service
-     * core (os_space_placed_priority). */
+    /* Created with the application's tag, at the priority of the placement. */
     main_task=os_task_create_static_affinity_set(os_large_task_tag(),main_entry,ss_application.name,
         stack_bytes[0]/sizeof(StackType_t),NULL,placement.priority,stacks[0],&main_task_state,(UBaseType_t)main_affinity);
     if(!main_task)return 0;

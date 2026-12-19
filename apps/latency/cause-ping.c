@@ -240,7 +240,7 @@ void latency_cause_ping_init(void)
         result.pair[pair].source_group = result.pair[pair].target_group = UINT64_MAX;
     }
     for (unsigned i = 0; i < 3; ++i) {
-        /* OS latency instrumentation runs at the top priority above the application cap (apps/latency/os-task.c). */
+        /* OS latency instrumentation: an OS task at the top priority, as the wake workers (apps/latency/workload.c). */
 #ifndef SUNSTONE_LATENCY_MODEL
         tasks[i] = ss_latency_os_task_create(i ? peer : driver, "cause-ping", 1024,
             (void *)(uintptr_t)i, configMAX_PRIORITIES - 1, task_stack[i], &task_state[i], 1u << task_core[i]);

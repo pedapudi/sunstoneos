@@ -307,10 +307,14 @@ void os_python_stop(void)
 {
     service.enabled=false;
     atomic_store(&service.cancel,true);
-    if (service.worker) { os_owner_priority_check(OS_PRIORITY_PYTHON); wake_python(NULL); }
+    /* The SSH task, which an application may have lent a priority above the worker's, lends it on until the worker has
+     * stopped (include/os_priority_order.h). */
+    const int lent = os_owner_lend(service.worker, OS_PRIORITY_PYTHON);
+    if (service.worker) wake_python(NULL);
     unsigned phase;
     while ((phase=atomic_load(&service.phase))==RUNNING || phase==ORPHAN)
         (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    os_owner_lend_end(lent);
     if (atomic_load(&service.phase)!=IDLE) release_job();
     service.fs=NULL;
 }

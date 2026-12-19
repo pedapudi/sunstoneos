@@ -50,6 +50,10 @@ static unsigned woken(void) { const unsigned n = notified; notified = 0; return 
 void *pvPortMalloc(size_t n) { ++live; return malloc(n); }
 void vPortFree(void *p) { if (p) --live; free(p); }
 
+/* Every wait for a posted call lends to the radio owner, and ends its loan before it returns. */
+static int lending;
+int sunstone_net_call_lend(void) { assert(!lending); lending = 1; return 1; }
+void sunstone_net_call_lend_end(int lent) { assert(lent && lending); lending = 0; }
 int sunstone_net_call_post(struct sunstone_net_call *c)
 {
     assert(c->task == xTaskGetCurrentTaskHandle() && !posted);
@@ -376,6 +380,7 @@ int main(void)
     refuse = 0;
     assert(!ss_net_lookup("", 500) && !ss_net_lookup(name, 500) && !posted);
     puts("Application lookup: an address, no answer and refusals passed.");
+    assert(!lending);
     puts("Application UDP: opening, datagrams both ways, a full buffer and the end passed.");
     puts("Application TCP: accept, connect, both directions, end after the last byte, close and refusals passed.");
     return 0;

@@ -572,12 +572,16 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
 #define SS_CORE(n) (1u << (n))
 #define SS_CORES_A55 0x3fu
 #define SS_CORES_A76 0xc0u
-/* The main task's placement, from the init hook only. Without the call the main task has priority 2, below the OS's
- * interrupt-driven service tasks, a 64 KiB guarded stack and the A55 cores but the service core 0 (SS_CORES_A55 less SS_CORE(0)),
- * as every task the application creates
- * without an affinity. Any task of the application whose affinity includes the service core, this one included, runs at
- * priority 1 at most, below every OS task there: the kernel lowers a higher priority at its creation and at each priority
- * or affinity change (include/os_space.h os_space_placed_priority). affinity is a mask of cores 0 to 7. One core places the main task there, and ss_worker_cores()
+/* The main task's placement, from the init hook only. Without the call the main task has priority 1, below every OS task,
+ * a 64 KiB guarded stack and the A55 cores but the service core 0 (SS_CORES_A55 less SS_CORE(0)), as every task the
+ * application creates without an affinity. priority is 1 to configMAX_PRIORITIES - 1 (0 to 7 in the standard build), and every task
+ * of the application runs at the priority it is given, at, between or above the OS's own levels: 2 the network client
+ * and console, 3 compute services, 4 device owners (USB, storage, radio, I2C and the others), 5 audio DMA, 6 the board
+ * watchdog, 7 the stop's core terminals. A task that computes without blocking delays every OS task below it on its
+ * core: at 4 or above the device owners placed there, at 6 or 7 the watchdog and the stop (docs/designs/
+ * scheduler-realtime.md, "Priorities"). An OS call that waits for the owner serving it, made from a task above that
+ * owner, is served at the caller's priority (include/os_priority_order.h). affinity is a mask of cores 0 to 7.
+ * One core places the main task there, and ss_worker_cores()
  * then names every other core the application may use (the other Cortex-A55 cores, and on an A76 core every other core);
  * the application's own task creations choose their affinity. Several cores let the main task run on any of them, with
  * main_core SS_MAIN_CORE_ANY and no worker cores. A main task on a Cortex-A76 core, or any task the application creates there,

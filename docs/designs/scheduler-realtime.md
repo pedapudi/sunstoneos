@@ -7,37 +7,86 @@ to know interrupt handling, task priorities and mutual exclusion. Qualification
 is in [scheduler status](../status/scheduler.md) and the measurement boundaries
 are in [latency status](../status/latency.md).
 
-## Service priorities fit within eight levels
+## Priorities
 
-Larger numbers preempt smaller numbers on an eligible core. Applications
-choose their main task's priority with `ss_main_task`; the table describes the services and reserves the free
-levels. It does not enforce an application policy.
+Larger numbers preempt smaller numbers on an eligible core. The standard build has eight levels, 0 to 7; an
+application that declares a higher maximum gets more, up to 31
+([task priorities](../../include/sunstone_task_priorities.h)). The OS's own tasks take theirs from one table,
+[apps/os/os-services.h](../../apps/os/os-services.h):
 
-| Priority | Use or reservation | Source |
-| ---: | --- | --- |
-| 0 | Kernel idle tasks, one pinned to each core | [cached configuration](../../platform/a733-smp-cached/FreeRTOSConfig.h#L13) |
-| 1 | Diagnostic memory/background load; available for background application work | [latency workload](../../apps/latency/workload.c#L171) |
-| 2 | CPU latency application's main task | [latency application](../../apps/latency/) |
-| 3 | PMIC owner, NPU application client and recorded mimus board application | [board tasks](../../apps/os/main.c), [NPU tasks](../../apps/os/npu.c#L294), external application's init hook |
-| 4 | USB, radio, watchdog supervision, thermal, audio, Bluetooth, GPU and DMA service work | [board tasks](../../apps/os/main.c), [thermal](../../apps/os/thermal.c#L319), [GPU](../../apps/os/gpu-runtime.h#L4), [DMA](../../apps/os/dma.c#L58) |
-| 5 | Type-C and power owners | [board tasks](../../apps/os/main.c) |
-| 6 | Available for a bounded urgent service with a demonstrated need | [priority count](../../include/FreeRTOSConfig.h#L38) |
-| 7 | Returning CPU terminal tasks and highest-priority latency probes | [CPU return](../../apps/os/cpu-return.c#L60), [latency workload](../../apps/latency/workload.c#L171) |
+| Priority | OS tasks at this level |
+| ---: | --- |
+| 0 | Kernel idle tasks, one pinned to each core |
+| 1 | None. An application's main task runs here when the application does not choose (`OS_PRIORITY_APPLICATION`) |
+| 2 | Network client (strictly below the radio owner) and console |
+| 3 | SSH, MicroPython, video decode and encode, NPU application client and NPU power |
+| 4 | Device and storage owners: PMIC, Type-C, power, USB0, USB2, radio, storage, SD, thermal, CE, TLB invalidation, NPU boot and service, GPU, I2C, serial, HIO, RTC, G2D, ADC, SPI, deinterlace, PCIe, camera, display |
+| 5 | DMA0 and I2S0 audio capture |
+| 6 | Supervisor (`board-watchdog`) |
+| 7 | CPU-return stop terminals, one per core 1 to 7 ([CPU return](../../apps/os/cpu-return.c)) |
 
-Several services share priority four; their execution budgets and affinities
-need combined-load evidence. Default OS affinity covers the six A55 cores, and
-explicit placements admit the two A76 cores. The latency workload pins its probe
-and memory task to each physical core, and CPU0's timer wakes remote probes through
-production SGIs.
+### An application task may take any level
 
-The pinned upstream `xTaskPriorityInherit` raises a contended mutex holder and
-reschedules an eligible core if that ready holder is not running. Ordinary release
-restores base priority after the holder releases its last mutex, and timeout
-disinheritance adjusts a holder with one outstanding mutex. These are the
-simplified upstream semantics; full transitive inheritance and a priority ceiling
-protocol need different mechanisms, so bounded response paths avoid nested mutex
-dependencies. Cross-core priority inversion with a high-priority waiter and
-medium-priority interferers has no isolated physical test.
+An application chooses the priority of each of its tasks, from 0 to `configMAX_PRIORITIES - 1`: its main task with
+`ss_main_task`, its other tasks when it creates them. The OS does not lower it at creation or on an affinity change
+(the kernel's priority change, which OS images do not offer to applications, does not either). The application's tag
+([include/os_space.h](../../include/os_space.h)) marks the task for the stop path and the default affinity; it does
+not change the priority.
+
+The cost of a high level falls on the OS tasks that share the task's core. A task that computes without blocking at
+priority 4 or above delays every device owner placed on its core (USB, storage, the radio) until it blocks or a slice
+passes to an equal-priority owner; at 6 or 7 it competes with the supervisor and the stop path. Equal priorities share
+the core in 1 ms slices (`configUSE_TIME_SLICING`, 1 kHz tick). The default application affinity excludes core 0,
+where the console (2), USB0 (4) and the supervisor (6) run; an application that places a task on core 0 and computes
+there at 3 or above delays the console, at 5 or above USB0, and at 7 the supervisor, whose missed watchdog kick resets
+the board. The application owns these trade-offs; the OS states them and does not cap them.
+
+A stop still reaches an application task at any level. The stop's application step suspends the application's tasks
+through a kernel command (SGI 0, which no band mask holds), whatever their priority, before it wakes the stop terminals
+at 7. If an application task at 7 is still running on a core when that core's terminal wakes (the step ran out of time,
+or the task holds an OS lock and is not yet suspended), the two share the core in slices: the terminal runs within
+1 ms, plus 1 ms for every other ready level-7 task ahead of it. Cores 1 to 7 end a slice with their local timer
+([scheduler-slice-qemu](../../checks/scheduler-slice-qemu.c) covers core 0's periodic tick). An application that
+declares levels above 7 can run above the terminals, and its tasks are then stopped only by the suspension.
+
+### An owner serves at its caller's priority
+
+An OS call hands a request to an owner task and waits for it through a notification, a queue or a flag, so mutex
+inheritance does not reach it. A caller above its owner would otherwise wait while every task between the two runs
+ahead of the owner: an unbounded wait. The kernel lends the caller's priority to the owner for as long as the caller
+waits ([`ss_kernel_lend`](../../kernel/scheduler/freertos.c), [the call sites' helper](../../include/os_priority_order.h)):
+
+- The owner runs at the highest of its base priority, any mutex donation and the highest level among the tasks that
+  lend to it. The kernel counts lenders per level, so several callers raise the owner to the highest of them, and it
+  falls back level by level as each one ends.
+- A caller lends the priority it has when it begins to wait, only when that is above the owner's declared priority;
+  a call from at or below the owner costs one priority read.
+- The loan ends when the caller stops waiting: on completion, when its wait times out and it gives up, and when the
+  caller is deleted.
+- A request already in progress when a higher caller arrives is raised at once and finishes at the raised priority,
+  as does all work queued ahead of the new caller. A task between the two priorities therefore delays the caller by no
+  more than the owner's own work ahead of the reply.
+
+The limits: a loan is not transitive after it begins (an owner that, serving a lent request, calls a further owner
+lends the priority it has at that moment, so a later raise does not pass on); a task lends to one owner at a time;
+owners serve their queues in arrival order, not by priority; a suspended caller (a stopped application) keeps its loan
+until it is deleted or resumes and ends it; on the owner's own core the loan can outlast the reply by at most one tick,
+until the caller runs. Calls that post and return without waiting (Bluetooth posts, USB serial reads that poll, the
+NPU application mailbox) lend nothing, because no caller waits; an application that polls such a call at a high
+priority keeps the owner off its core until it blocks.
+
+The OS's own tasks still follow the call-dependency table: an OS task's base priority is at or below that of every
+owner it calls, and `os_owner_priority_check` reports a violation as a board failure. An application's task is exempt.
+[checks/scheduler-lend-qemu.c](../../checks/scheduler-lend-qemu.c) runs lending on the linked kernel and
+[checks/os-space-create.py](../../checks/os-space-create.py) through the call helper on the host.
+
+### Mutexes
+
+Mutex inheritance raises a contended mutex holder to its highest waiter and restores it after the holder releases
+its last mutex; timeout disinheritance adjusts a holder with one outstanding mutex. Full transitive inheritance and a
+priority ceiling protocol need different mechanisms, so bounded response paths avoid nested mutex dependencies.
+Cross-core priority inversion with a high-priority waiter and medium-priority interferers has no isolated physical
+test.
 
 ## The global tick has one owner
 

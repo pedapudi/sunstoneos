@@ -105,6 +105,11 @@ struct sunstone_net_call {
 /* 1 when posted: the first call starts the Wi-Fi station, and a call posted while it starts waits for it. 0 when this
  * image runs no network owner, or the owner has ended. */
 int sunstone_net_call_post(struct sunstone_net_call *c);
+/* A caller that waits for a posted call lends the radio owner its priority while it waits, when it runs above the owner
+ * (include/os_priority_order.h): sunstone_net_call_lend before the wait, and sunstone_net_call_lend_end with its result
+ * once the caller stops waiting. */
+int sunstone_net_call_lend(void);
+void sunstone_net_call_lend_end(int lent);
 /* The radio configuration's resolver wait (resolve_timeout), or zero when the caller must supply one. */
 uint64_t sunstone_net_query_timeout_us(void);
 void sunstone_net_query_cancel(struct sunstone_net_query *);

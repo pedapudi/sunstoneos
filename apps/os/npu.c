@@ -724,12 +724,15 @@ int os_npu_reopen(void)
     if(!atomic_load_explicit(&npu.closed,memory_order_acquire)||!os_npu_stopped()||os_npu_stopping())return 0;
     uint64_t now;if(!clock_now(&now))return FAIL_REQUEST(NPU_SERVICE_OPEN,0,0,NULL,1,0);
     atomic_store_explicit(&npu.transition_by,capped(now),memory_order_release);
-    os_owner_priority_check(OS_PRIORITY_NPU_BOOT);
+    /* The client task, which an application may have lent a higher priority, lends it to the bootstrap until the
+     * restart answers or the wait fails (include/os_priority_order.h). */
+    const int lent=os_owner_lend(npu.bootstrap,OS_PRIORITY_NPU_BOOT);
     atomic_store_explicit(&npu.restart,RESTART_ASKED,memory_order_release);
     xTaskNotifyGive(npu.bootstrap);
     unsigned answer;
     while((answer=atomic_load_explicit(&npu.restart,memory_order_acquire))==RESTART_ASKED)
-        if(progress(&now)!=1||os_npu_wait()!=1)return -1;
+        if(progress(&now)!=1||os_npu_wait()!=1){os_owner_lend_end(lent);return -1;}
+    os_owner_lend_end(lent);
     if(answer!=RESTART_DONE){atomic_store_explicit(&npu.transition_by,0,memory_order_release);return 0;}
     const int opened=os_npu_open();
     atomic_store_explicit(&npu.transition_by,0,memory_order_release);

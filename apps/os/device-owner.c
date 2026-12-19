@@ -31,13 +31,14 @@ static uint64_t add_saturating(uint64_t a,uint64_t b){return b>UINT64_MAX-a?UINT
 int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra_us)
 {
     if(!o||!o->task)return -1;
-    os_owner_priority_check(o->priority);
     struct os_owner_call c={.op=op,.arg=arg,.result=-1,.waiter=xTaskGetCurrentTaskHandle(),.owner=o};
     atomic_init(&c.done,0);
     const uint64_t now=sunstone_deadline_now_us();
     uint64_t until=UINT64_MAX;
+    /* A caller above the owner lends it its priority until the call returns (include/os_priority_order.h). */
+    const int lent=os_owner_lend(o->task,o->priority);
     taskENTER_CRITICAL();
-    if(atomic_load_explicit(&o->unserved,memory_order_relaxed)){taskEXIT_CRITICAL();return -1;}
+    if(atomic_load_explicit(&o->unserved,memory_order_relaxed)){taskEXIT_CRITICAL();os_owner_lend_end(lent);return -1;}
     /* This call ends within its bound after the work ahead of it, which ends by the bounds of its own calls. */
     if(o->bound_us&&extra_us!=UINT64_MAX&&o->committed_us!=UINT64_MAX)
         until=add_saturating(add_saturating(o->committed_us>now?o->committed_us:now,o->bound_us),extra_us);
@@ -54,6 +55,7 @@ int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra_us
         else if(sunstone_deadline_now_us()<until)(void)os_application_wait_ready(until,call_done,&c);
         else (void)os_application_wait_overdue(call_done,&c);
     }
+    os_owner_lend_end(lent);
     return c.result;
 }
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){return os_owner_call_for(o,op,arg,0);}

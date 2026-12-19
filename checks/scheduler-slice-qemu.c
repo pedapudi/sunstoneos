@@ -5,9 +5,8 @@
 #include <stdint.h>
 
 /* Time slicing on CPU0 when it keeps the periodic tick (the latency image, whose tick releases its wake worker). Two tasks
- * at priority 1 are pinned to CPU0 as the cap of include/os_space.h makes any application tasks that may run on a service
- * core: one never blocks, the other is made ready by a notification from the tick interrupt itself, as the latency fixture's
- * wake worker is. The ready task shares the core with a task that never blocks, so it runs when the slice of that task
+ * at one priority are pinned to CPU0, as an application task may share a level with an OS task there: one never blocks,
+ * the other is made ready by a notification from the tick interrupt itself, as the latency fixture's wake worker is. The ready task shares the core with a task that never blocks, so it runs when the slice of that task
  * ends, at the next tick: within one tick of the release, and in every one of the rounds. */
 #define ROUNDS 50u
 #define SLICES_ALLOWED 2u       /* the release is at a tick, the slice ends at the next tick; one more for the switch */

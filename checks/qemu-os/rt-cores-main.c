@@ -1,5 +1,6 @@
 /* QEMU OS test application for declared real-time cores, default placement
- * masks, and system-information registry rows (rt/partition, rt/class/*). */
+ * masks, system-information registry rows (rt/partition, rt/class/*) and the
+ * priorities of application tasks. */
 #include "sunstone_app.h"
 #include "sunstone_obs.h"
 #include "sunstone_task_capacity.h"
@@ -8,8 +9,8 @@
 #include <string.h>
 
 void rt_cores_test_main(void);
-/* The result is eighteen words, more than the 48 bytes of the fixed record. */
-const uint32_t ss_result_bytes = 18 * 8;
+/* The result is nineteen words, more than the 48 bytes of the fixed record. */
+const uint32_t ss_result_bytes = 19 * 8;
 
 #ifdef TEST_RT_CORES_MASK
 const struct ss_rt_cores ss_rt_cores = { .mask = TEST_RT_CORES_MASK };
@@ -68,17 +69,33 @@ static uint64_t read_obs_field(const char *path, const char *name, uint64_t abse
     return value;
 }
 
+/* An application task runs at the priority it asks for, above the OS's own levels too: the child, created at the top
+ * level, keeps it, and keeps it when it moves to the lowest core of its mask. The main task, placed without
+ * ss_main_task, runs at the default level 1. One byte each, lowest first. (The OS image does not offer vTaskPrioritySet
+ * to applications.) */
+static uint64_t priorities(TaskHandle_t child)
+{
+    const uint64_t created = uxTaskPriorityGet(child);
+    const UBaseType_t cores = vTaskCoreAffinityGet(child);
+    vTaskCoreAffinitySet(child, cores & -cores);
+    const uint64_t moved = uxTaskPriorityGet(child);
+    return created | moved << 8 | (uint64_t)uxTaskPriorityGet(NULL) << 16;
+}
+
 void rt_cores_test_main(void)
 {
-    TaskHandle_t child = xTaskCreateStatic(child_entry, "rt-child", 512, NULL, 1, child_stack, &child_tcb);
+    TaskHandle_t child = xTaskCreateStatic(child_entry, "rt-child", 512, NULL, configMAX_PRIORITIES - 1, child_stack,
+                                           &child_tcb);
     if (!child) ss_fail(0xd01);
+    const uint64_t child_cores = vTaskCoreAffinityGet(child);
 
-    const uint64_t out[18] = {
+    const uint64_t task_priorities = priorities(child);
+    const uint64_t out[19] = {
         UINT64_C(0x5254434f52455331), /* "RTCORES1" */
         ss_rt_core_mask(),
         ss_bulk_core_mask(),
         (uint64_t)vTaskCoreAffinityGet(NULL),
-        (uint64_t)vTaskCoreAffinityGet(child),
+        child_cores,
         read_obs_field("rt/partition", "active", 99),
         read_obs_field("rt/partition", "rt_cores", 99),
         read_obs_field("rt/partition", "quiet_cores", 99),
@@ -92,6 +109,7 @@ void rt_cores_test_main(void)
         read_obs_field("rt/class/quiet-a76", "wake_max_ns", 0),
         read_obs_field("rt/class/streaming-a55", "wake_mean_ns", 0),
         read_obs_field("rt/class/service", "wake_max_ns", 0),
+        task_priorities,
     };
     ss_finish(out, sizeof(out));
 }

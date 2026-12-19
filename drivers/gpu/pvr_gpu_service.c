@@ -1605,7 +1605,11 @@ int pvr_gpu_service_wait_event(struct pvr_gpu_service *s, uint64_t sequence, uin
     if (changed) atomic_store_explicit(&c->event_waiting, 0, memory_order_release);
     taskEXIT_CRITICAL();
     if (changed) return SUNSTONE_DEADLINE_NOTIFIED;
+    /* Every client wait is for the worker's next event: a client above the worker (an application's GPU peer) lends it its
+     * priority until the event or the wait's end (include/os_priority_order.h). */
+    const int lent = os_owner_lend(s->worker, s->worker_priority);
     int result = sunstone_deadline_task_wait_until(until, c->event_index);
+    os_owner_lend_end(lent);
     taskENTER_CRITICAL();
     atomic_store_explicit(&c->event_waiting, 0, memory_order_release);
     if (c->event_gave) (void)ulTaskNotifyTakeIndexed(c->event_index, pdTRUE, 0);

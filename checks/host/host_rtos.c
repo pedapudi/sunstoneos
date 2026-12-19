@@ -142,9 +142,11 @@ void vPortYield(void)
     transfer(from, context_of(pxCurrentTCB));
 }
 void host_isr_request_switch(void) { switch_pending = 1; }
+static int lending(void *tcb);
 void host_task_dying(void *tcb)
 {
     struct host_context *c = context_of(tcb);
+    if (lending(tcb)) fail("a task deleted while it lends (not modelled on the host)");
     c->dead = 1;
 }
 BaseType_t xPortStartScheduler(void)
@@ -435,4 +437,61 @@ void host_call(TaskHandle_t server, void (*fn)(void *), void *argument)
     uint8_t done;
     if (xQueueSend(s->requests, &call, portMAX_DELAY) != pdTRUE) fail("host_call send");
     if (xQueueReceive(s->replies, &done, portMAX_DELAY) != pdTRUE) fail("host_call reply");
+}
+
+/* ---- lending ------------------------------------------------------------ */
+/* The partitioned kernel's lending (kernel/scheduler/freertos.c, ss_kernel_lend) on the unmodified kernel: a server runs
+ * at the highest of its own base priority and the levels its lenders lend, set here as its base priority and put back
+ * when the last lender ends. One core, so suspending the scheduler serializes the table. A lender's deletion while it
+ * lends is not modelled (host_task_dying refuses it); the QEMU model checks/scheduler-lend-qemu.c covers it. */
+#define HOST_LENDS 16
+static struct { TaskHandle_t lender, server; UBaseType_t level; } lends[HOST_LENDS];
+static struct { TaskHandle_t server; UBaseType_t base; } lend_bases[HOST_LENDS];
+static void lend_apply(TaskHandle_t server)
+{
+    unsigned b = HOST_LENDS;
+    UBaseType_t top = 0;
+    for (unsigned i = 0; i < HOST_LENDS; ++i) {
+        if (lend_bases[i].server == server) b = i;
+        if (lends[i].lender && lends[i].server == server && lends[i].level > top) top = lends[i].level;
+    }
+    if (b == HOST_LENDS) fail("lend_apply without a base");
+    vTaskPrioritySet(server, top > lend_bases[b].base ? top : lend_bases[b].base);
+    if (!top) lend_bases[b].server = NULL;
+}
+void ss_kernel_lend(TaskHandle_t server)
+{
+    TaskHandle_t self = xTaskGetCurrentTaskHandle();
+    if (!server || server == self) return;
+    vTaskSuspendAll();
+    unsigned free_lend = HOST_LENDS, free_base = HOST_LENDS, base = HOST_LENDS;
+    for (unsigned i = 0; i < HOST_LENDS; ++i) {
+        if (lends[i].lender == self) fail("a task lends to one server at a time");
+        if (!lends[i].lender && free_lend == HOST_LENDS) free_lend = i;
+        if (lend_bases[i].server == server) base = i;
+        if (!lend_bases[i].server && free_base == HOST_LENDS) free_base = i;
+    }
+    if (free_lend == HOST_LENDS || (base == HOST_LENDS && free_base == HOST_LENDS)) fail("too many lenders");
+    if (base == HOST_LENDS) lend_bases[free_base].server = server, lend_bases[free_base].base = uxTaskBasePriorityGet(server);
+    lends[free_lend].lender = self;
+    lends[free_lend].server = server;
+    lends[free_lend].level = uxTaskPriorityGet(NULL);
+    lend_apply(server);
+    (void)xTaskResumeAll();
+}
+void ss_kernel_lend_end(void)
+{
+    TaskHandle_t self = xTaskGetCurrentTaskHandle();
+    vTaskSuspendAll();
+    for (unsigned i = 0; i < HOST_LENDS; ++i)
+        if (lends[i].lender == self) {
+            lends[i].lender = NULL;
+            lend_apply(lends[i].server);
+        }
+    (void)xTaskResumeAll();
+}
+static int lending(void *tcb)
+{
+    for (unsigned i = 0; i < HOST_LENDS; ++i) if (lends[i].lender == (TaskHandle_t)tcb) return 1;
+    return 0;
 }

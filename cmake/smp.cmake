@@ -121,6 +121,23 @@ set_target_properties(scheduler-slice-qemu PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
 sunstone_scheduler_partitioned_bind(scheduler-slice-qemu "${smp_build}")
 
+# Lending from a caller to the owner it waits for (checks/scheduler-lend-qemu.c).
+add_executable(scheduler-lend-qemu EXCLUDE_FROM_ALL
+  platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
+  checks/scheduler-lend-qemu.c
+  "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
+  "${smp_build}/port.c" "${smp_build}/portASM.S")
+target_include_directories(scheduler-lend-qemu PRIVATE
+  checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
+  "${FREERTOS_DIR}/include" "${smp_build}")
+target_compile_options(scheduler-lend-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+target_link_options(scheduler-lend-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
+  "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-lend-qemu.map")
+set_target_properties(scheduler-lend-qemu PROPERTIES SUFFIX ".elf"
+  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+sunstone_scheduler_partitioned_bind(scheduler-lend-qemu "${smp_build}")
+
 # Exercise the CPU0 idle boundary with its local timer and a privileged idle task, as in the native OS.
 apply_build_patch("${smp_build}/port-idle-timer.c" "${smp_build}/port.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-privileged.patch")

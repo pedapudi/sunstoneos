@@ -2,12 +2,13 @@
 #define SUNSTONE_OS_SPACE_H
 /* The application's tasks in the OS image's one address space (docs/memory-protection.md).
  *
- * Every task runs at EL1 in the kernel's translation table. A task's tag (pxTaskTag) marks it as the application's: the
- * kernel places a tagged task below the service tasks on a service core and gives an untagged task created without an
- * affinity the service cores (below). A task takes its creator's tag, so every task the application creates, directly or
- * through other tasks, is the application's; a task created from the application's init hook, before any task runs,
- * takes the application's tag (os_space_application_tag). OS services create their tasks from boot code or from their
- * own untagged tasks. */
+ * Every task runs at EL1 in the kernel's translation table. A task's tag (pxTaskTag) marks it as the application's: a
+ * stop suspends the tagged tasks (os_space_stop_application), and a task created without an affinity takes the
+ * application cores when tagged and the service cores when not (below). The tag does not change a task's priority: an
+ * application task runs at the priority it asks for, 0 to configMAX_PRIORITIES - 1 (docs/designs/scheduler-realtime.md).
+ * A task takes its creator's tag, so every task the application creates, directly or through other tasks, is the
+ * application's; a task created from the application's init hook, before any task runs, takes the application's tag
+ * (os_space_application_tag). OS services create their tasks from boot code or from their own untagged tasks. */
 #include <stdint.h>
 #include "a733_rt_partition.h"
 /* The live kernel level-1 entries for slots 0 to 15. OS platforms read through
@@ -53,19 +54,6 @@ unsigned char os_space_application_creates(void);
          } else if (os_space_app_init_active) \
              (created)->pxTaskTag = (__typeof__((created)->pxTaskTag))&os_space_application_tag; } while (0)
 #define os_space_inherit(creator, created) os_space_assign((creator), (created), 0)
-/* Every OS owner runs at priority 2 or above (apps/os/os-services.h). The kernel caps the base priority of every
- * tagged (application) task at OS_SPACE_APPLICATION_PRIORITY (1) on every core, at creation and at every priority or
- * affinity change, so an application task cannot outrank or starve an OS owner on core 0, the elastic A55 pool or any
- * other core. A donated priority (an OS task waiting on a mutex the application holds) is kept. */
-#define OS_SPACE_APPLICATION_PRIORITY 1u
-#define OS_SPACE_SERVICE_CORE_PRIORITY OS_SPACE_APPLICATION_PRIORITY
-static inline unsigned os_space_placed_priority(const void *space, unsigned priority, uint64_t affinity,
-                                                uint64_t service_mask)
-{
-    (void)affinity;
-    (void)service_mask;
-    return space && priority > OS_SPACE_APPLICATION_PRIORITY ? OS_SPACE_APPLICATION_PRIORITY : priority;
-}
 /* Application placement admission: non-empty core mask within 0..7, never straddling declared reserved real-time
  * cores (ss_rt_cores) and bulk cores. Without a valid ss_rt_cores declaration, rt_mask is 0 (no core is reserved). */
 static inline int os_space_affinity_allowed(uint32_t affinity, uint32_t rt_mask)

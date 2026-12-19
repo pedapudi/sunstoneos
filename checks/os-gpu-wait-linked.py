@@ -34,7 +34,7 @@ SCRATCH=0x50000000
 results=[]
 for case in ('timely-record','timeout-then-late-record','owed-fault-record','wrong-caller','stale-handle',
              'parked-submit','revoked-submit','invalid-bindings','create-ticket-timeout','create-ready-timeout',
-             'supervisor-quiesce','priority-inversion-reports'):
+             'supervisor-quiesce','priority-inversion-reports','application-above-worker'):
     u=harness_machine()
     map_segments(u,image.segments,extra=((SCRATCH,0x100000),))
     skip_crumbs(u,image)
@@ -53,8 +53,8 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     q=SCRATCH+0x10000;service=SCRATCH+0x30000;job=SCRATCH+0x50000;output=SCRATCH+0x51000;worker=0x7777
     state={'scheduler':1,'task':0x1234,'ticks':0,'receive':0,'sends':0,'collect':0,'available':True,'live':1,
            'time':0,'sequence':0,'publish_at':None,'waits':0,'wakes':0,'expiries':0,'publications':0,
-           'worker_wakes':0,'caller_prio':1,'board_fails':[],'panics':0}
-    names=('xTaskGetSchedulerState','xTaskGetCurrentTaskHandle','uxTaskBasePriorityGet','xTaskGetTickCount',
+           'worker_wakes':0,'caller_prio':1,'tag':0,'board_fails':[],'panics':0}
+    names=('xTaskGetSchedulerState','xTaskGetCurrentTaskHandle','uxTaskBasePriorityGet','xTaskGetApplicationTaskTag','xTaskGetTickCount',
            'xQueueGenericCreateStatic','xQueueGenericSend','xQueueReceive','pvr_compute_queue_runtime_sync',
            'pvr_gpu_service_send_epoch','pvr_gpu_service_collect','pvr_compute_queue_runtime_opened',
            'sunstone_deadline_now_us','xTaskGenericNotify',
@@ -66,6 +66,7 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
         if name=='xTaskGetSchedulerState':ret(state['scheduler'])
         elif name=='xTaskGetCurrentTaskHandle':ret(state['task'])
         elif name=='uxTaskBasePriorityGet':ret(4 if args[0]==worker else state['caller_prio'])
+        elif name=='xTaskGetApplicationTaskTag':ret(state['tag'])
         elif name=='platform_panic':state['panics']+=1;raise AssertionError((case,'platform_panic',args[1]))
         elif name=='board_fail_at':state['board_fails'].append((args[0],args[1],args[2]));ret()
         elif name=='xTaskGetTickCount':ret(state['ticks'])
@@ -139,8 +140,10 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
         state['caller_prio']=6
         assert call('pvr_gpu_service_quiesce',service,1000000)==1
         assert state['sends']==1 and state['worker_wakes']==1 and not state['panics'] and not state['board_fails'],state
-    elif case=='priority-inversion-reports':
-        # A real client submit from priority 6 (> gpu-service priority 4) records board_fail_at(0x604) without panicking.
+    elif case in ('priority-inversion-reports','application-above-worker'):
+        # A client submit from an OS task at priority 6 (> gpu-service priority 4) records board_fail_at(0x604) without
+        # panicking: the call-dependency table forbids it. An application's task may take priority 6
+        # (include/os_priority_order.h); its submit is not a defect and records nothing.
         sf(q,'pvr_compute_queue','generation',1)
         sf(q,'pvr_compute_queue','create_done',1)
         sf(submitter,'pvr_compute_queue_client','slot_state',ev('PVR_COMPUTE_QUEUE_IDLE'))
@@ -148,10 +151,14 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
         sf(job,'gpu_queue_job','bindings',1,2)
         for i in range(3):put(field(job,'gpu_queue_job','groups')+4*i,1)
         state['caller_prio']=6
+        state['tag']=0x9000 if case=='application-above-worker' else 0
         assert call('gpu_queue_submit',1,job)==ev('GPU_QUEUE_OK')
-        assert not state['panics'] and len(state['board_fails'])==1,state
-        site,value,caller=state['board_fails'][0]
-        assert (site>>12)==1 and value==((6<<8)|4) and caller!=0,(hex(site),hex(value),hex(caller))
+        if case=='application-above-worker':
+            assert not state['panics'] and not state['board_fails'],state
+        else:
+            assert not state['panics'] and len(state['board_fails'])==1,state
+            site,value,caller=state['board_fails'][0]
+            assert (site>>12)==1 and value==((6<<8)|4) and caller!=0,(hex(site),hex(value),hex(caller))
     elif case.startswith('create-'):
         config=SCRATCH+0x60000;program=SCRATCH+0x61000
         sf(config,'gpu_queue_context_config','program',program,8)

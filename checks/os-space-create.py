@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the task-creation hook of include/os_space.h: the tag from the creator or the creation call, a direct creation in the init hook tagged as the application's with its cores noted, the default affinity of an OS task equal to the build's service mask, that of an application's task equal to the A55 cores outside the service mask and the network core, and an application task's priority capped below the service tasks when its mask touches a service core."""
+"""Check the task-creation hook of include/os_space.h: the tag from the creator or the creation call, a direct creation in the init hook tagged as the application's with its cores noted, the default affinity of an OS task equal to the build's service mask and that of an application's task equal to the A55 cores outside the service mask and the network core. The header changes no priority: an application task keeps the priority it asks for at creation and at a later affinity change, which checks/qemu-os/rt-cores-main.c shows on the linked kernel (checks/qemu-os-boot.py)."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -11,7 +11,7 @@ import host_rtos
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['include/os_space.h', 'include/a733_smp_placement.h', 'include/os_priority_order.h',
-                'apps/os/os-services.h', 'checks/os-space-create.c']
+                'apps/os/os-services.h', 'checks/os-space-create.c', 'checks/host/host_rtos.c']
 
 
 def main():
@@ -59,7 +59,7 @@ def main():
     # (include/os_priority_order.h): valid edges pass (including mutex-inherited caller), inversions abort.
     prio_c = args.output / 'priority-deps.c'
     prio_c.write_text('#include "os_space.h"\n#include "os-services.h"\n'
-                      'OS_OWNER_PRIORITY_ASSERTS(8u, OS_SPACE_SERVICE_CORE_PRIORITY)\n'
+                      'OS_OWNER_PRIORITY_ASSERTS(8u)\n'
                       'int main(void) { return 0; }\n')
     res = subprocess.run([str(harness.CLANG), '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
                           '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'apps/os'),
@@ -68,11 +68,11 @@ def main():
     print(res.stdout + res.stderr, end='')
     res.check_returncode()
     for macro, value, msg in (('OS_PRIORITY_BOARD_NET', '4u', 'network client strictly below radio owner'),
-                              ('OS_PRIORITY_SD', '1u', 'strictly above applications')):
+                              ('OS_PRIORITY_SD', '1u', 'strictly above the default application level')):
         bad = args.output / ('priority-bad-%s.c' % macro)
         bad.write_text('#include "os_space.h"\n#include "os-services.h"\n'
                        '#define %s %s\n'
-                       'OS_OWNER_PRIORITY_ASSERTS(8u, OS_SPACE_SERVICE_CORE_PRIORITY)\n'
+                       'OS_OWNER_PRIORITY_ASSERTS(8u)\n'
                        'int main(void) { return 0; }\n' % (macro, value))
         r = subprocess.run([str(harness.CLANG), '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
                             '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'apps/os'),
@@ -168,6 +168,90 @@ int main(void)
     os_fail_run = subprocess.run([str(os_fail_exe)], capture_output=True, text=True, env=harness.environment(), timeout=30)
     print(os_fail_run.stdout + os_fail_run.stderr, end='')
     os_fail_run.check_returncode()
+    # An application task outranks the owner it calls (include/os_priority_order.h): the order check leaves it alone, and
+    # its loan (os_owner_lend, the host model of ss_kernel_lend) makes the owner serve it ahead of a middle task that
+    # computes without blocking, within the owner's own work; the loan ends when the call completes and when the caller
+    # gives up. Without the loan the middle task holds the owner off. One core: the owner at 2, the middle task at 3 and
+    # the caller at 4, tagged as the application's.
+    lend_c = args.output / 'priority-lend.c'
+    lend_c.write_text('''#include "host_rtos.h"
+#include "os_priority_order.h"
+#include <assert.h>
+#include <stdio.h>
+#define WORK_US 4000u
+static TaskHandle_t owner, middle, caller;
+static volatile unsigned requests, served, middle_on, progress;
+static void owner_task(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        while (served == requests) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        for (unsigned i = 0; i < WORK_US / 100u; ++i) { host_advance_us(100); ++progress; }
+        ++served;
+        xTaskNotifyGive(caller);
+    }
+}
+static void middle_task(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        while (middle_on) host_advance_us(100);
+    }
+}
+/* Hand the owner a request with the middle task computing, wait up to wait_us, and return how long it took (0: gave up). */
+static uint64_t call(int lend, uint64_t wait_us)
+{
+    middle_on = 1;
+    xTaskNotifyGive(middle);
+    const int lent = lend ? os_owner_lend(owner, 2u) : 0;
+    assert(lent == lend && uxTaskPriorityGet(owner) == (lend ? 4u : 2u));
+    const unsigned want = ++requests;
+    const uint64_t begin = host_time_us();
+    xTaskNotifyGive(owner);
+    while (served < want && host_time_us() - begin < wait_us)
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
+    const uint64_t took = served >= want ? host_time_us() - begin : 0;
+    os_owner_lend_end(lent);
+    assert(uxTaskPriorityGet(owner) == 2u);
+    return took;
+}
+static void test_task(void *unused)
+{
+    (void)unused;
+    caller = xTaskGetCurrentTaskHandle();
+    vTaskSetApplicationTaskTag(NULL, (TaskHookFunction_t)1);
+    owner = host_task_create("owner", owner_task, NULL, 2);
+    middle = host_task_create("middle", middle_task, NULL, 3);
+    os_owner_priority_check(2u);                         /* an application task above its owner is not a defect */
+    assert(call(0, 3 * WORK_US) == 0);                   /* no loan: the middle task holds the owner off */
+    middle_on = 0;
+    while (served != requests) vTaskDelay(1);
+    const uint64_t took = call(1, 10 * WORK_US);         /* a loan: the owner's own work and the wake */
+    assert(took >= WORK_US && took <= WORK_US + 1000u);
+    middle_on = 0;
+    /* A caller that gives up ends its loan in the middle of the request, and the middle task holds the owner off. */
+    assert(call(1, WORK_US / 2u) == 0);
+    const unsigned before = progress;
+    vTaskDelay(pdMS_TO_TICKS(3 * WORK_US / 1000u));
+    assert(progress == before);
+    middle_on = 0;
+    while (served != requests) vTaskDelay(1);
+    printf("priority-lend passed: served in %llu us of %u us work above a computing middle task\\n",
+           (unsigned long long)took, WORK_US);
+}
+int main(void)
+{
+    (void)host_rtos_prepare(test_task, NULL, 4, 100000);
+    host_rtos_start();
+    return 0;
+}
+''')
+    lend_exe = host_rtos.build(args.output / 'priority-lend', [lend_c], 'priority-lend',
+                               defines=['configUSE_APPLICATION_TASK_TAG=1'])
+    lend_run = subprocess.run([str(lend_exe)], capture_output=True, text=True, env=harness.environment(), timeout=30)
+    print(lend_run.stdout + lend_run.stderr, end='')
+    lend_run.check_returncode()
     # Elastic A55 pool registry (apps/os/services.c): NPU open excludes core 1 from every registered owner and close
     # restores it; a declared NPU queue (ss_npu_queue_edges.count != 0) keeps core 1 excluded even when closed.
     services_src = (ROOT / 'apps/os/services.c').read_text()

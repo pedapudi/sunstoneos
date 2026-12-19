@@ -264,8 +264,8 @@ which is also the core where the NPU queue's producer task must run.
 
 **The init hook places the main task.** `ss_main_task(priority, stack_bytes,
 affinity)` takes a core mask from `SS_CORE(n)`, `SS_CORES_A55` or `SS_CORES_A76`.
-Without the call the main task has priority 2, a 64 KiB guarded stack and the
-A55 cores other than core 0 (`A733_SMP_APPLICATION_MASK`).
+Without the call the main task has priority 1, below every OS task, a 64 KiB
+guarded stack and the A55 cores other than core 0 (`A733_SMP_APPLICATION_MASK`).
 
 - **One core in the affinity** fixes the main core. `ss_main_core()` returns
   it, and `ss_worker_cores()` returns every other core the application may use:
@@ -282,15 +282,31 @@ A55 cores other than core 0 (`A733_SMP_APPLICATION_MASK`).
 
 A value the OS refuses in the hook returns -1 and refuses the application's
 start. `ss_main_task` refuses a priority of 0 or of `configMAX_PRIORITIES` (8)
-or more. Most applications use 2.
+or more.
+
+**Priorities.** Every task of the application runs at the priority it is given,
+from 0 to 7, at, between or above the OS's own levels: 2 for the network client
+and the console, 3 for compute services (SSH, MicroPython, video, the NPU
+client), 4 for the device owners (USB, storage, radio, I2C, GPU and the
+others), 5 for audio DMA, 6 for the board watchdog and 7 for the stop's core
+terminals. Larger numbers preempt smaller ones on a core, and tasks of one level
+share the core in 1 ms slices. The OS lowers no application task, so ranking
+above the OS is the application's responsibility, as for a real-time thread on
+any RTOS. A task that computes without blocking delays every OS task below it on
+its core: at 4 or above the device owners placed there (the elastic A55 cores 1
+to 5 carry the radio and USB2 owners, video, SSH and MicroPython), on core 0 at
+3 or above the console that receives a `reboot`, and at 6 or 7 the watchdog and
+the stop. An OS call that waits for the owner serving it, made from a task above
+that owner, does not wait behind middle-priority work: the owner serves it at the
+caller's priority. A call that posts and returns lends nothing, so polling one
+from a high priority keeps the owner off the core until the task blocks
+([scheduler-realtime.md](designs/scheduler-realtime.md#priorities)).
 
 **Affinity of other tasks.** `ss_task_create_static_affinity_set` takes a
 FreeRTOS core mask and passes it through: the worker cores guide the
 application, and the OS does not enforce them. A task created without an
 affinity runs on the A55 cores other than core 0. Pinning a task keeps it on
-that core; it does not keep core 0's services off core 0. Any application task
-whose affinity includes core 0 runs at priority 1 at most, below every OS task
-there.
+that core; it does not keep core 0's services off core 0.
 
 ### Separating real-time tasks from bulk memory work
 
@@ -454,7 +470,7 @@ Every command runs from the repository root. Build directories go under
 
 The worked example is [apps/hello-compute](../apps/hello-compute/main.c), which
 returns the Adler-32 checksum of the file `/input/data` and reports progress
-after each read. It makes no placement call, so its main task runs at priority 2
+after each read. It makes no placement call, so its main task runs at priority 1
 with a 64 KiB guarded stack on the Cortex-A55 cores other than core 0. An in-tree
 application is registered in [cmake/a733-os.cmake](../cmake/a733-os.cmake):
 

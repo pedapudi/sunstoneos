@@ -906,7 +906,7 @@ const uint64_t os_space_application_tag = 1;
 
 const uint64_t *os_large_tag(void) { return &os_space_application_tag; }
 /* Every task of the application carries the tag: it tells the runtime that index 0 of the task is the application's, and
- * the kernel places a tagged task below the service tasks on a service core (include/os_space.h os_space_placed_priority). */
+ * a stop suspends every tagged task (include/os_space.h). */
 const void *os_large_task_tag(void) { return &os_space_application_tag; }
 void ss_large_attach(void *task)
 {

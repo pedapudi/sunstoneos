@@ -5,8 +5,9 @@ the service core for the tick, supervisor, core-0-bound owners and static SPI en
 `board-usb2`, `os-video-decode`, `os-video-encode`, `os-g2d`, `os-deinterlace`, `os-ssh`, `os-python`) share the elastic
 A55 pool (`cores 1..5`, minus declared real-time cores and minus core 1 while the NPU is open or statically declared),
 with their interrupts routed statically to core 0. Core 5 is no longer dedicated to the radio owner by default, so
-applications get all five A55 application cores (`0x3e`) plus the A76 pair (`cores 6..7`), with every tagged
-application task capped below every OS owner on every core (`OS_SPACE_APPLICATION_PRIORITY = 1`). Setting
+applications get all five A55 application cores (`0x3e`) plus the A76 pair (`cores 6..7`). An application task runs at
+the priority it asks for, so one at 4 or above that computes on an elastic core delays the owners placed there
+([scheduler-realtime.md](scheduler-realtime.md#priorities)). Setting
 `-DSUNSTONE_A733_ELASTIC_POOL=OFF` restores the dedicated core-5 radio placement for board comparison.
 
 Terms used throughout:

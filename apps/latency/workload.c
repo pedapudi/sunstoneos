@@ -803,9 +803,9 @@ static void npu_wait_subphase(unsigned expected, uint64_t start, unsigned subpha
         }
 }
 #endif
-/* Every wake worker measures the OS's own wake latency at the top priority: it is instrumentation of the OS, not
- * application work, so in OS images it is an OS task (apps/latency/os-task.c) that the application priority cap
- * (include/os_space.h) leaves alone. The QEMU model has no application spaces. */
+/* Every wake worker measures the OS's own wake latency at the top priority. It is instrumentation of the OS, not
+ * application work, so in OS images it is an OS task (apps/latency/os-task.c), as in the board records its results are
+ * compared with; an application task could take the same priority. The QEMU model has no application spaces. */
 static void *create_wake(unsigned c)
 {
 #ifndef SUNSTONE_LATENCY_MODEL

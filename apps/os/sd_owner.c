@@ -476,6 +476,8 @@ static int main_request_done(void)
  * progress window later. */
 static void wait_request(struct request *r)
 {
+    /* A caller above the owner lends it its priority while it waits (include/os_priority_order.h). */
+    const int lent = os_owner_lend(owner, OS_PRIORITY_SD);
     if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {
         atomic_store(&main_request, r);
         if (is_write(r->kind)) main_wait(0, main_request_done, &r->write_until_us);
@@ -483,6 +485,7 @@ static void wait_request(struct request *r)
         atomic_store(&main_request, NULL);
     }
     while (!atomic_load_explicit(&r->done, memory_order_acquire)) ulTaskNotifyTakeIndexed(WAIT_INDEX, pdTRUE, portMAX_DELAY);
+    os_owner_lend_end(lent);
 }
 static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
 {
@@ -548,12 +551,15 @@ static int wait_ready(void)
 static int start(void)
 {
     if(os_sd_closing())return 0;
-    os_owner_priority_check(OS_PRIORITY_SD);
     unsigned state=SD_UNOPENED;
     if(atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_STARTING,memory_order_acq_rel,memory_order_acquire))
         xTaskNotifyGive(owner);
     else if(state!=SD_STARTING&&state!=SD_OPEN)return 0;
-    return wait_ready();
+    /* The open's waiters lend the owner their priority until the result or the bound (include/os_priority_order.h). */
+    const int lent=os_owner_lend(owner,OS_PRIORITY_SD);
+    const int opened=wait_ready();
+    os_owner_lend_end(lent);
+    return opened;
 }
 
 /* --- the writer's view -------------------------------------------------------------------------------------------- */
