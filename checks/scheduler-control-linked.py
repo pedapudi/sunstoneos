@@ -600,6 +600,13 @@ def main():
             [('            ssKernelTimerFinish(c, cpu, idle);',
               '            /* old: non-switching IRQ exit did not sync CNTP */')],
             'FAIL idle timer: remote deadline published during idle selection did not wake', 'scheduler-idle-timer-qemu'),
+        # Active idle must yield on any ready priority or reschedule before entering WFI.
+        'active-idle-service-wake': ('adapter',
+            [('    bool yield = cpu->run.ready_bitmap != 0 || cpu->reschedule;\n    bool pending = yield;',
+              '    bool yield = false;\n    bool pending = ss_owner_ready(&cpu->run, tskIDLE_PRIORITY)->head != NULL;'),
+             ('    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];\n    bool ready = cpu->run.ready_bitmap != 0 || cpu->reschedule;',
+              '    bool ready = ss_owner_ready(&ssKernelCPUs[ssKernelCPUId()].run, tskIDLE_PRIORITY)->head != NULL;')],
+            'FAIL idle timer: WFI reached with a runnable task after idle control drain', 'scheduler-idle-timer-qemu'),
     })
     for name in args.case or cases:
         kind, changes, expected, *named = cases[name]

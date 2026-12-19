@@ -3405,7 +3405,7 @@ static void ssKernelAdoptMasked(void *context, unsigned slot, void *task,
                                         s, transfer->wait_generation, transfer->deadline));
         ssKernelCPUs[c].deadline_count = (uint16_t)ssKernelCPUs[c].deadlines.count;
         s->hot_flags |= SS_TASK_HAS_DEADLINE;
-        if (!ssKernelCPUs[c].service_depth) ssKernelCPUs[c].timer_deferred = true;
+        ssKernelCPUs[c].timer_deferred = true;
     }
     atomic_store_explicit(&s->owner, c, memory_order_release);
     atomic_store_explicit(&s->execution,
@@ -3487,7 +3487,8 @@ static void ssKernelActiveIdleWait(void)
      * power-down code". Only completed retirements publish cleanup bits. */
     __asm__ volatile("msr daifset, #2" ::: "memory");
     struct ssKernelCPU *cpu = &ssKernelCPUs[0];
-    bool pending = ss_owner_ready(&cpu->run, tskIDLE_PRIORITY)->head != NULL;
+    bool yield = cpu->run.ready_bitmap != 0 || cpu->reschedule;
+    bool pending = yield;
     for (unsigned w = 0; w < SS_OWNER_WORDS && !pending; ++w)
         pending = atomic_load_explicit(&ssKernelCleanupPending[w], memory_order_acquire) != 0;
     const uint64_t compare = pending ? UINT64_MAX : ssKernelTimerSync(0, cpu);
@@ -3500,11 +3501,12 @@ static void ssKernelActiveIdleWait(void)
     if (due) {
         ssKernelService();
         (void)ssKernelTimerSync(0, cpu);
+        yield = cpu->run.ready_bitmap != 0 || cpu->reschedule;
     } else if (!pending) {
         vApplicationPassiveIdleHook();
     }
     __asm__ volatile("msr daifclr, #2" ::: "memory");
-    if (due && cpu->reschedule) portYIELD();
+    if (yield) portYIELD();
 }
 #endif
 
@@ -3534,8 +3536,20 @@ static void ssKernelCleanup(void)
     struct ssKernelTask *own = self ? &ssKernelTasks[self->uxOwnerSlot] : NULL;
     if (own && own->cleaning) return;
     if (own) own->cleaning = true;
-    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) for (;;) {
+    const bool is_idle = self && (self->uxTaskAttributes & taskATTRIBUTE_IS_IDLE);
+    bool stop = false;
+    for (unsigned w = 0; w < SS_OWNER_WORDS && !stop; ++w) for (;;) {
         UBaseType_t irq = portSET_INTERRUPT_MASK();
+        /* Let higher-priority runnable work preempt idle TCB destruction immediately. */
+        if (is_idle) {
+            struct ssKernelCPU *local = &ssKernelCPUs[ssKernelCPUId()];
+            if ((local->run.ready_bitmap & ~(UINT32_C(1) << tskIDLE_PRIORITY)) ||
+                local->reschedule) {
+                portCLEAR_INTERRUPT_MASK(irq);
+                stop = true;
+                break;
+            }
+        }
         uint64_t bits = atomic_load_explicit(&ssKernelCleanupPending[w], memory_order_acquire);
         if (!bits) { portCLEAR_INTERRUPT_MASK(irq); break; }
         TCB_t *current = ssKernelSelf();
@@ -4692,7 +4706,8 @@ static UBaseType_t ssKernelForEach(TaskStatusCallbackFunction_t callback, void *
 static bool ssKernelIdleShouldYield(void)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
-    bool ready = ss_owner_ready(&ssKernelCPUs[ssKernelCPUId()].run, tskIDLE_PRIORITY)->head != NULL;
+    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    bool ready = cpu->run.ready_bitmap != 0 || cpu->reschedule;
     portCLEAR_INTERRUPT_MASK(irq);
     return ready;
 }
