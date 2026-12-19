@@ -78,11 +78,18 @@ enum phase { QUIET, IDLE, BUSY, STOP };
 struct wake_slot {
     _Alignas(64) atomic_uint pending;
     atomic_uint completed, parked;
-    uint64_t released;
     unsigned metric;
+    uint64_t released;
     _Atomic(void *) running;
-    atomic_uint running_idle;
     uint64_t deadline;
+    atomic_uint running_idle;
+    /* The releases that gave this core no sample, which the releaser notes here with stores to the line it writes anyway
+     * and the core's wake task files in the report (drop_file) once it has run: the count of pending skips in the low
+     * 16 bits and of unadmitted releases in the high 16, then the latest one's counter value and, if unadmitted, the
+     * task that was running (zero for a pending skip). */
+    atomic_uint drops;
+    uint64_t drop_due;
+    _Atomic(void *) drop_task;
 };
 _Static_assert(sizeof(struct wake_slot) == 64, "one line per wake slot");
 struct load_slot {
@@ -111,6 +118,8 @@ static TaskHandle_t wake_task[LATENCY_CORES], load_task[LATENCY_CORES];
 static atomic_uint phase, ready_mask, stop_load;
 static TickType_t began;
 static struct latency_result *report;
+/* Core c's wake task is the only writer of its rows, and the report is read after every wake task has parked. */
+static struct latency_drop_report drops;
 
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 /* Spread the read/write traffic across the sweep. Each 4 KiB block moves
@@ -291,6 +300,52 @@ void ss_latency_current_set(unsigned core, void *task, int idle)
     atomic_store_explicit(&wake[core].running_idle, idle != 0, memory_order_relaxed);
     atomic_store_explicit(&wake[core].running, task, memory_order_release);
 }
+/* The releaser's note of a release that gave no sample: reason LATENCY_DROP_PENDING or LATENCY_DROP_UNADMITTED, and the
+ * task that was running in the second case. A release is noted once: the deadline path and the notification of a precise
+ * wake both test its admission. Only one releaser writes a slot at a time: CPU0's tick hook skips a core only while that
+ * core's wake task has not finished, and a core outside the release mask is admitted only on that core. */
+static void drop_note(unsigned c, unsigned reason, uint64_t due, void *task)
+{
+    if (wake[c].drop_due == due) return;
+    wake[c].drop_due = due;
+    atomic_store_explicit(&wake[c].drop_task, task, memory_order_relaxed);
+    atomic_store_explicit(&wake[c].drops,
+        atomic_load_explicit(&wake[c].drops, memory_order_relaxed) + (reason == LATENCY_DROP_PENDING ? 1u : 1u << 16), memory_order_release);
+}
+_Static_assert(configMAX_TASK_NAME_LEN == 16, "a drop event keeps the whole task name");
+/* Core c's wake task, after each wake: add the releases noted since the last call to the report's counts, and keep the
+ * latest as an event while the core's phase has room, with the number of samples the core has taken by then. A note's
+ * counter value places it in its phase. The count word is read on both sides of the note, which a releaser writes before
+ * it counts. Counts are exact; when one call files several releases, only the
+ * latest has an event, and the decoder refuses a skip with none. */
+static void drop_file(unsigned c, unsigned *filed)
+{
+    unsigned count, again = atomic_load_explicit(&wake[c].drops, memory_order_acquire);
+    uint64_t due;
+    void *task;
+    do {
+        count = again;
+        due = wake[c].drop_due;
+        task = atomic_load_explicit(&wake[c].drop_task, memory_order_relaxed);
+        again = atomic_load_explicit(&wake[c].drops, memory_order_acquire);
+    } while (count != again);
+    if (count == *filed) return;
+    uint64_t bounds[SS_LAT_PHASES][2];
+    ss_latency_phase_bounds(bounds);
+    const unsigned row = bounds[SS_LAT_BUSY][0] && due >= bounds[SS_LAT_BUSY][0]; /* the busy bound is set when it begins */
+    uint64_t *total = drops.count[row][c];
+    const uint64_t seen = total[0] + total[1];
+    total[0] += (count - *filed) & 0xffffu;
+    total[1] += ((count >> 16) - (*filed >> 16)) & 0xffffu;
+    *filed = count;
+    if (seen >= LATENCY_DROP_EVENTS) return;
+    struct latency_drop_event *e = &drops.event[row][c][seen];
+    e->due = due;
+    e->index = atomic_load_explicit(&wake[c].completed, memory_order_relaxed);
+    e->reason = task != NULL;
+    e->task = (uintptr_t)task;
+    if (task) __builtin_memcpy(e->name, pcTaskGetName((TaskHandle_t)task), sizeof e->name);
+}
 /* The kernel calls this after ready-list insertion while its locks exclude
  * changes to the running task. Admit a sample only when its target core runs
  * the idle task or this diagnostic's memory task, as the phase requires. The
@@ -305,6 +360,13 @@ static bool admitted(unsigned c, unsigned p)
     if (p == IDLE || !LATENCY_STREAMS(c)) return atomic_load_explicit(&wake[c].running_idle, memory_order_relaxed);
     return running == load_task[c];
 }
+/* admitted(), and for a release that is not admitted the task that was running, as the reason for its lost sample. */
+static bool admit(unsigned c, unsigned p)
+{
+    if (admitted(c, p)) return true;
+    drop_note(c, LATENCY_DROP_UNADMITTED, wake[c].deadline, atomic_load_explicit(&wake[c].running, memory_order_acquire));
+    return false;
+}
 void ss_latency_task_ready(void *task)
 {
     const uint64_t ready = ss_latency_now();
@@ -317,7 +379,7 @@ void ss_latency_task_ready(void *task)
             /* A precise wake that its own core's deadline expiry has not
              * stamped already (ss_latency_deadline_ready): the notification
              * of CPU0's deadline interrupt. */
-            if (wake[c].metric < SS_LAT_METRICS || !admitted(c, p)) return;
+            if (wake[c].metric < SS_LAT_METRICS || !admit(c, p)) return;
             wake[c].released = wake[c].deadline;
             wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
             return;
@@ -326,7 +388,7 @@ void ss_latency_task_ready(void *task)
         if (!LATENCY_RELEASED(c) || task != wake_task[c] ||
             !atomic_load_explicit(&wake[c].pending, memory_order_acquire)) continue;
 #endif
-        if (!admitted(c, p)) return;
+        if (!admit(c, p)) return;
         wake[c].released = ready;
         wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
         return;
@@ -341,7 +403,7 @@ void ss_latency_deadline_ready(void *task, uint64_t counter)
     if (p != IDLE && p != BUSY) return;
     const unsigned c = portGET_CORE_ID();
     if (c >= LATENCY_CORES || LATENCY_RELEASED(c) || task != wake_task[c] ||
-        !atomic_load_explicit(&wake[c].pending, memory_order_acquire) || !admitted(c, p)) return;
+        !atomic_load_explicit(&wake[c].pending, memory_order_acquire) || !admit(c, p)) return;
     wake[c].released = wake[c].deadline = counter;
     wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
 }
@@ -453,8 +515,11 @@ void ss_latency_tick_hook(uint64_t due)
         __asm__ volatile("mrs %0, daif" : "=r"(admission));
         configASSERT(!(admission & UINT64_C(0x80)));
 #endif
-        if (!LATENCY_RELEASED(c) || atomic_load_explicit(&wake[c].completed, memory_order_acquire) >= limit ||
-            atomic_load_explicit(&wake[c].pending, memory_order_acquire)) continue;
+        if (!LATENCY_RELEASED(c) || atomic_load_explicit(&wake[c].completed, memory_order_acquire) >= limit) continue;
+        if (atomic_load_explicit(&wake[c].pending, memory_order_acquire)) {
+            drop_note(c, LATENCY_DROP_PENDING, due, NULL);
+            continue;
+        }
         wake[c].metric = SS_LAT_METRICS;
         wake[c].deadline = due;
         atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
@@ -487,6 +552,7 @@ static void wake_worker(void *argument)
     configASSERT(ss_latency_deadline_register());
 #endif
     atomic_fetch_or_explicit(&ready_mask, 1U << c, memory_order_release);
+    unsigned filed = 0;
     for (;;) {
         if (LATENCY_RELEASED(c)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         else wait_own(c);
@@ -535,6 +601,7 @@ static void wake_worker(void *argument)
 #endif
             atomic_fetch_add_explicit(&wake[c].completed, 1, memory_order_release);
         }
+        drop_file(c, &filed);
         ss_latency_timer_flush(c);
         atomic_store_explicit(&wake[c].pending, 0, memory_order_release);
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
@@ -787,6 +854,18 @@ void latency_workload_init(void)
         configASSERT(probe_task[i] && background_task[i]);
     }
 #endif
+}
+void latency_workload_drops(struct latency_drop_report *out)
+{
+    *out = drops;
+    out->magic = LATENCY_DROP_MAGIC;
+    out->version = 1;
+    out->bytes = sizeof *out;
+    out->events_per_slot = LATENCY_DROP_EVENTS;
+    out->cores = LATENCY_CORES;
+    out->phases = 2;
+    out->idle_samples = LATENCY_IDLE_SAMPLES;
+    out->busy_samples = LATENCY_BUSY_SAMPLES;
 }
 void latency_workload_run(struct latency_result *out)
 {

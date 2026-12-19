@@ -1255,6 +1255,51 @@ static void control(void *unused)
     platform_puts("\n");
     configASSERT(moves_one == SPREAD_ROUNDS / 2 && moves_two >= SPREAD_ROUNDS && moves_two <= 3 * SPREAD_ROUNDS / 2);
     configASSERT(spread_stranded == 0 && spread_home == 0);
+#if configSS_BAND_SGIS
+    control_phase = 0x530;
+    /* A publication that cannot preempt waits for its band, unless an idle core may run the task. The blocker runs on core 1
+     * at priority 5 (band 2), whose open mask holds band 1's SGI. A band-1 waiter (priority 2) with cores 1 to 3 in its
+     * affinity, made ready while cores 2 and 3 idle, must run on one of them while the blocker still runs; a band-1 waiter
+     * pinned to core 1 must still wait for the release (band masking is intact). */
+    unsigned band_pull_stranded = 0, band_pull_on_home = 0, band_pinned_early = 0;
+    unsigned long band_pull_wait = 0;
+    vTaskPrioritySet(spread_waiters[0], 2);
+    vTaskPrioritySet(spread_waiters[1], 2);
+    vTaskCoreAffinitySet(spread_waiters[1], 2);
+    vTaskDelay(limit(2));
+    for (unsigned i = 0; i < SPREAD_ROUNDS; ++i) {
+        for (unsigned wait = 0; wait < 1000 && !__atomic_load_n(&blocker_parked, __ATOMIC_ACQUIRE); ++wait) vTaskDelay(1);
+        __atomic_store_n(&blocker_release, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&spread_done, 0, __ATOMIC_RELAXED);
+        xTaskNotifyGive(home_blocker);
+        configASSERT(ulTaskNotifyTake(pdTRUE, limit(pdMS_TO_TICKS(1000))) == 1);
+        configASSERT(__atomic_load_n(&selected_idle[2], __ATOMIC_RELAXED) && __atomic_load_n(&selected_idle[3], __ATOMIC_RELAXED));
+        TickType_t start = xTaskGetTickCount();
+        xTaskNotifyGive(spread_waiters[1]);
+        xTaskNotifyGive(spread_waiters[0]);
+        for (unsigned wait = 0; wait < 100 && !__atomic_load_n(&spread_done, __ATOMIC_ACQUIRE); ++wait) vTaskDelay(limit(1));
+        band_pull_wait += xTaskGetTickCount() - start;
+        if (!__atomic_load_n(&spread_done, __ATOMIC_ACQUIRE)) ++band_pull_stranded;
+        else if (__atomic_load_n(&spread_core[0], __ATOMIC_RELAXED) == 1) ++band_pull_on_home;
+        /* The pinned waiter has had the same time and more, and must still be held. */
+        vTaskDelay(limit(2));
+        if (__atomic_load_n(&spread_done, __ATOMIC_ACQUIRE) > 1) ++band_pinned_early;
+        configASSERT(xTaskGetCurrentTaskHandleForCore(1) == home_blocker);
+        __atomic_store_n(&blocker_release, 1, __ATOMIC_RELEASE);
+        for (unsigned wait = 0; wait < 1000 && __atomic_load_n(&spread_done, __ATOMIC_ACQUIRE) != 2; ++wait) vTaskDelay(limit(1));
+        configASSERT(__atomic_load_n(&spread_done, __ATOMIC_ACQUIRE) == 2 && spread_core[1] == 1);
+        vTaskCoreAffinitySet(spread_waiters[0], 2);
+        vTaskDelay(limit(2));
+        vTaskCoreAffinitySet(spread_waiters[0], 0xE);
+    }
+    platform_puts("band-pull rounds="); platform_hex(SPREAD_ROUNDS);
+    platform_puts(" stranded-rounds="); platform_hex(band_pull_stranded);
+    platform_puts(" ran-on-home="); platform_hex(band_pull_on_home);
+    platform_puts(" pinned-early="); platform_hex(band_pinned_early);
+    platform_puts(" wait-ticks="); platform_hex(band_pull_wait);
+    platform_puts("\n");
+    configASSERT(band_pull_stranded == 0 && band_pull_on_home == 0 && band_pinned_early == 0);
+#endif
     for (unsigned id = 0; id < 2; ++id) vTaskDelete(spread_waiters[id]);
     for (unsigned id = 0; id < 8; ++id) {
         configASSERT(__atomic_load_n(&worker_round[id], __ATOMIC_RELAXED) == ROUNDS);

@@ -73,6 +73,30 @@ struct latency_wake_sample {
 };
 #define LATENCY_WAKE_IDLE 1U
 #define LATENCY_WAKE_BUSY 2U
+/* Why a core's release gave no sample. The tick hook skips a core whose previous wake task has not finished
+ * (LATENCY_DROP_PENDING), and a sample is not kept when the core ran a task other than the one the phase measures when
+ * its wake task became ready (LATENCY_DROP_UNADMITTED, apps/latency/workload.c, admitted). The first
+ * LATENCY_DROP_EVENTS events of each core and phase are kept, each with the release's counter value, the number of samples
+ * the core had taken when its wake task filed it and, for an unadmitted release, the task that was running: its handle
+ * and its name. Counts are exact. The section follows the result in the image's report (apps/latency/native.c) and the decoder names it by
+ * its magic at the end. */
+#define LATENCY_DROP_MAGIC UINT64_C(0x53534c4144524f31)
+#define LATENCY_DROP_EVENTS 4U
+#define LATENCY_DROP_PENDING 0U
+#define LATENCY_DROP_UNADMITTED 1U
+struct latency_drop_event {
+    uint64_t due, task;
+    uint32_t index, reason;
+    char name[16];
+};
+struct latency_drop_report {
+    uint64_t magic, version, bytes, events_per_slot, cores, phases, idle_samples, busy_samples;
+    /* [phase: idle, busy][core][reason] */
+    uint64_t count[2][LATENCY_CORES][2];
+    struct latency_drop_event event[2][LATENCY_CORES][LATENCY_DROP_EVENTS];
+} __attribute__((aligned(64)));
+_Static_assert(sizeof(struct latency_drop_report) == 64 + 256 + 2 * LATENCY_CORES * LATENCY_DROP_EVENTS * 40,
+    "drop report layout");
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
 /* The band probes (docs/designs/scheduler-partitioned.md, "Reschedule bands").
  * A probe task at priority 6 (band 3) on each of CPUs 1 and 2 spins on the
@@ -256,6 +280,7 @@ void latency_workload_init(void);
 void latency_workload_bind(void *buffer);
 #endif
 void latency_workload_run(struct latency_result *);
+void latency_workload_drops(struct latency_drop_report *);
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 #include "top.h"
 #define LATENCY_WORKLOAD_REPORT_MAGIC UINT64_C(0x53534c4154574c31)
