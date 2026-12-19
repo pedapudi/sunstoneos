@@ -14,6 +14,7 @@
 #define SUNSTONE_A733_RT_PARTITION_H
 #define SUNSTONE_DEADLINE_H
 #define SUNSTONE_OS_OBS_VIEW_H
+#include "../apps/os/os-services.h"
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
 typedef struct { int unused; } StaticTask_t;

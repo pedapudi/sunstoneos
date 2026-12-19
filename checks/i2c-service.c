@@ -12,6 +12,7 @@
 #include "sunstone_deadline.h"
 #include "sunstone_app.h"
 #include "sunstone_i2c.h"
+#include "../apps/os/os-services.h"
 #include "../apps/os/os-task.h"
 #define SUNSTONE_OS_H
 #define SUNSTONE_OS_APPLICATION_H
@@ -26,7 +27,6 @@ struct os_owner_call;
 struct os_owner { TaskHandle_t task; struct os_owner_call *head, *tail; struct os_quiesce quiesce; uint64_t bound_us; };
 #define OS_OWNER_LEASE_US 50000u
 #define OS_OWNER_LOCK_US 10000u
-enum os_service { OS_SERVICE_I2C };
 enum os_quiesce_owner { OS_QUIESCE_I2C };
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)1; }
 static unsigned wakes;

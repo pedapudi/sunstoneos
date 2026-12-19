@@ -23,7 +23,7 @@ def extract(text,name):
     return text[start:end]+'\n'
 application=(ROOT/'apps/os/application.c').read_text()
 placement=a.output/'worker-cores.c'
-placement.write_text('#include <stdint.h>\n#include "sunstone_app.h"\n'+''.join(
+placement.write_text('#include <stdint.h>\n#include "sunstone_app.h"\n#include "a733_rt_partition.h"\n'+''.join(
     extract(application,n) for n in ('uint32_t os_worker_cores','unsigned os_preferred_worker','unsigned os_first_worker')))
 def build(source,name,baseline=False):
     target=host_rtos.build(a.output,['checks/gpu-clients.c',source,'apps/os/gpu-share.c',placement],name,

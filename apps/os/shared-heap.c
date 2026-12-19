@@ -39,7 +39,9 @@ static SemaphoreHandle_t heap_lock(void)
 {
     if (heap_assert_task_context() == taskSCHEDULER_NOT_STARTED) return NULL;
     SemaphoreHandle_t m = os_mutex(&heap_mutex, &heap_mutex_storage);
-#if defined(INCLUDE_xTaskGetIdleTaskHandle) && INCLUDE_xTaskGetIdleTaskHandle == 1
+#if !defined(INCLUDE_xTaskGetIdleTaskHandle) || INCLUDE_xTaskGetIdleTaskHandle != 1
+#error "apps/os/shared-heap.c requires INCLUDE_xTaskGetIdleTaskHandle == 1 so idle TCB cleanup never blocks"
+#endif
 #if configNUMBER_OF_CORES > 1
     const int idle = xTaskGetCurrentTaskHandle() == xTaskGetIdleTaskHandleForCore(portGET_CORE_ID());
 #else
@@ -51,7 +53,6 @@ static SemaphoreHandle_t heap_lock(void)
         while (xSemaphoreTake(m, 0) != pdTRUE) portYIELD();
         return m;
     }
-#endif
     configASSERT(xSemaphoreTake(m, portMAX_DELAY) == pdTRUE);
     return m;
 }

@@ -289,7 +289,7 @@ static void monitor(void *unused)
             cleared = 1;
             put(&l, "THROTTLE-CLEARED t_us="); put_dec(&l, t); flush(&l);
         }
-        if (os_application_finished() && (cleared || t > s->limit_us) && t >= s->hold_us) {
+        if (board_live(NULL) && os_application_finished() && (cleared || t > s->limit_us) && t >= s->hold_us) {
             {   /* The address space of the application's tasks and of the OS task that serves its storage calls: the main
                  * task is tagged when the application has a space, the SD owner (created by the OS start list) is not. */
                 struct line s = {.used = 0};

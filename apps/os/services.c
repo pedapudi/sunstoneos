@@ -9,8 +9,12 @@
 #include "application.h"
 #include <stdatomic.h>
 #include "sunstone_deadline.h"
+#include "sunstone_npu_queue.h"
 #ifdef SUNSTONE_A733_FAULT_PAGE
 #include "a733_fault.h"
+#endif
+#ifndef OS_NPU_CORE
+#define OS_NPU_CORE 1u
 #endif
 extern const struct ss_npu_queue_edges ss_npu_queue_edges __attribute__((weak));
 uint64_t a733_smp_counter(void);

@@ -31,6 +31,8 @@ typedef struct { void *unused; } StaticSemaphore_t, StaticTask_t, StaticQueue_t;
 #define vTaskNotifyGiveFromISR(task, woken) ((void)(task), (void)(woken))
 #define taskENTER_CRITICAL() ((void)0)
 #define taskEXIT_CRITICAL() ((void)0)
+#define taskENTER_CRITICAL_FROM_ISR() ((UBaseType_t)0)
+#define taskEXIT_CRITICAL_FROM_ISR(saved) ((void)(saved))
 #define xTaskNotifyGive(task) ((void)(task))
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
 BaseType_t xTaskGetSchedulerState(void);

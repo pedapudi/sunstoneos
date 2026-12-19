@@ -460,7 +460,7 @@ void a733_smp_diagnostic_start(void)
     if(!os_board_providers_init(&b,board_usb0_provider_fail,
          A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
     if(!os_usb_quiesce_start||!os_usb_quiesce_start())platform_panic("USB stop registration",5);
-    static const struct { void (*entry)(void *); uint32_t words; UBaseType_t priority; } functions[] = {
+    static const struct { void (*entry)(void *); uint32_t words; uint32_t priority; } functions[] = {
         {pmic, 4096, OS_PRIORITY_BOARD_PMIC}, {board_usb0_task, 2048, OS_PRIORITY_BOARD_USB0},
         {typec, 4096, OS_PRIORITY_BOARD_TYPEC}, {power, 2048, OS_PRIORITY_BOARD_POWER},
         {board_host_task, 8192, OS_PRIORITY_BOARD_USB2}, {radio_owner, 8192, OS_PRIORITY_BOARD_RADIO},
