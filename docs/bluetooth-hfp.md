@@ -92,11 +92,13 @@ when the gateway paged it. The next step depends on how the connection ended:
 A final `SS_CLASSIC_DISCONNECTED` with status 0 and restored 0 follows the
 application's `ss_classic_disconnect`. By then the gateway has erased the
 headset's key and stopped page scan, so the headset cannot connect, and the
-application may connect or discover another one. The application keeps any key it
+application may discover another peer with `ss_classic_discover` and connect
+the chosen address with `ss_classic_connect`. The application keeps any key it
 wants to use again. The bluetooth-check HFP case with
 `tools/bluetooth_hfp_peer.py --another` pairs two headsets in one boot this way.
-`checks/bt-classic-reconnect.c` checks the backoff, the wait-only cases, the
-events, incoming acceptance and the release against stubbed lower layers. The
+`checks/bt-classic-reconnect.c` checks discovery delivery and cancellation,
+the backoff, the wait-only cases, the events, incoming acceptance and the
+release against stubbed lower layers. The
 same board case with `--reconnect` covers link loss, a peer that stays unreachable, and a release
 followed by the headset's own connection. The peer loses the link by switching
 its radio off, for 3 s or, to stay unreachable, 45 s. Its controller may still end the link as it shuts down (0x15, in

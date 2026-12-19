@@ -415,6 +415,20 @@ static void request_meets_restart(void)
     const struct ss_classic_event *e = ss_classic_event();
     assert(e && e->type == SS_CLASSIC_DISCONNECTED && e->status == SS_CLASSIC_CONTROLLER_RESTARTED);
     assert(ss_classic_event_release(e) == 1 && !ss_classic_event());
+
+    /* Same for a discovery request: restart emits SS_CLASSIC_DISCOVERY_DONE with CONTROLLER_RESTARTED. */
+    struct ss_classic_discovery disc = {.periods = 8, .filter = SS_CLASSIC_FILTER_CLASS,
+                                        .class_mask = 0x001f00u, .class_value = 0x000400u};
+    atomic_store(&classic.request, NO_REQUEST);
+    atomic_store(&classic.ready, 1);
+    assert(ss_classic_discover(&disc, 1000000) == -1); /* timeout <= 8 * 1.28 s */
+    meanwhile = controller_gone;
+    assert(ss_classic_discover(&disc, 20000000) == 1);
+    assert(!ended && !atomic_load(&classic.callers));
+    assert(os_classic_ended() == 1 && atomic_load(&classic.request) == NO_REQUEST);
+    e = ss_classic_event();
+    assert(e && e->type == SS_CLASSIC_DISCOVERY_DONE && e->status == SS_CLASSIC_CONTROLLER_RESTARTED);
+    assert(ss_classic_event_release(e) == 1 && !ss_classic_event());
 }
 
 int main(void)

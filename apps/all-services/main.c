@@ -54,7 +54,7 @@ SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 64, 6, UINT
  * also wake the task (gpu_queue.h, apps/os/dma.c client_event).
  * JOB_TIMEOUT_US: the longest one NPU job may take (the NPU's own window is 5 s, apps/os/os-services.h).
  * CLOSE_US: the HFP close, one response interval each for SCO, RFCOMM/L2CAP and ACL (compose-measure).
- * SETUP_US: the HFP connection's inquiry and page (ss_classic_connect_discovered's 60 s bound) and the peer's first
+ * SETUP_US: the HFP connection's inquiry and page (60 s bound each) and the peer's first
  * activation, compose-measure's setup bound.
  * END_US: what the end at the window needs after the last job: the HFP close, then the final result write; the
  * progress window declares it, since the end reports no progress meanwhile. The OS's stop parks the application.
@@ -246,7 +246,9 @@ static int npu_close(void)
 /* --- HFP: segments of voice-activated audio (compose-measure) -------------------------------------------------- */
 struct tone { int32_t in_phase, quadrature; uint32_t absolute, samples; uint8_t low, partial, done; };
 struct hfp {
-    int requested, closing, segment, ending, lossy;
+    int requested, discovered, found, closing, segment, ending, lossy;
+    int8_t best_rssi;
+    struct ss_classic_peer peer;
     uint64_t segment_at, activated_at, last_frame_at, setup_by;
     struct tone tone;
 };
@@ -286,6 +288,23 @@ static void hfp_event(struct hfp *h, const struct ss_classic_event *event, unsig
     struct hfp_totals *t = &out.hfp;
     struct row *r = row_at(at);
     switch (event->type) {
+    case SS_CLASSIC_DISCOVERED:
+        if (event->length >= sizeof(struct ss_classic_discovered)) {
+            struct ss_classic_discovered d = {0};
+            memcpy(&d, event->data, sizeof(d));
+            if (!h->found || ((d.flags & SS_CLASSIC_FOUND_RSSI) && d.rssi > h->best_rssi)) {
+                memcpy(h->peer.address, d.address, sizeof(h->peer.address));
+                h->peer.page_scan_mode = d.page_scan_mode;
+                h->peer.clock_offset = d.clock_offset;
+                h->best_rssi = d.rssi;
+                h->found = 1;
+            }
+        }
+        break;
+    case SS_CLASSIC_DISCOVERY_DONE:
+        if (event->status || !h->found) fail(W_HFP, 8 | (uint32_t)(event->status ? event->status : 0x102u) << 8);
+        else { h->discovered = 1; h->requested = 0; }
+        break;
     /* The gateway serves for as long as the OS runs (sunstone_classic.h): a connection that ends gives DISCONNECTED
      * with restored SS_CLASSIC_RECONNECTING, then ENCRYPTED with the stored link key (restored 1) and CONNECTED again. */
     case SS_CLASSIC_ENCRYPTED:
@@ -388,8 +407,18 @@ static int hfp_poll(struct hfp *h, const struct fixture_input *peer, const struc
     out.encryption_refreshes = controller.encryption_refreshes;
     out.encryption_changes = controller.encryption_changes;
     if (!h->requested && running && active(W_HFP)) {
-        h->requested = ss_classic_connect_discovered(peer->uuid, peer->inquiry_periods, policy, SS_CLASSIC_HFP_AG,
-                                                    NULL, 0, 0, 60000000u);
+        if (!h->discovered) {
+            struct ss_classic_discovery disc = {.periods = peer->inquiry_periods, .filter = SS_CLASSIC_FILTER_UUID};
+            memcpy(disc.uuid, peer->uuid, sizeof(disc.uuid));
+            h->best_rssi = INT8_MIN;
+            h->requested = ss_classic_discover(&disc, 60000000u);
+        } else {
+            struct ss_classic_peer target = *policy;
+            memcpy(target.address, h->peer.address, sizeof(target.address));
+            target.page_scan_mode = h->peer.page_scan_mode;
+            target.clock_offset = h->peer.clock_offset;
+            h->requested = ss_classic_connect(&target, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000u);
+        }
         if (h->requested < 0) fail(W_HFP, 3 | (uint32_t)-h->requested << 8);
     }
     const struct ss_classic_event *event;

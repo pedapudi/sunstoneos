@@ -25,7 +25,7 @@ enum ss_classic_event_type {
     SS_CLASSIC_CONNECTED, SS_CLASSIC_HID_REPORT, SS_CLASSIC_SPP_DATA,
     SS_CLASSIC_HID_UNPLUG, SS_CLASSIC_TRANSMITTED, SS_CLASSIC_DISCONNECTED,
     SS_CLASSIC_AUDIO_CONFIG, SS_CLASSIC_AUDIO_DATA, SS_CLASSIC_AVRCP_COMMAND, SS_CLASSIC_HFP_PCM,
-    SS_CLASSIC_HFP_VOICE,
+    SS_CLASSIC_HFP_VOICE, SS_CLASSIC_DISCOVERED, SS_CLASSIC_DISCOVERY_DONE,
 };
 /* ss_classic_peer.hfp_features: wideband speech (mSBC, 16 kHz) when the
  * controller and the Hands-Free unit both support it, and voice recognition
@@ -64,7 +64,6 @@ struct ss_classic_pairing_trace {
 /* Host expiry is outside the controller's one-byte HCI status range. */
 #define SS_CLASSIC_OPERATION_TIMEOUT 0x100u
 #define SS_CLASSIC_PROFILE_REFUSED 0x101u
-#define SS_CLASSIC_INQUIRY_UNMATCHED 0x102u
 /* The HFP Hands-Free unit released the service level connection. */
 #define SS_CLASSIC_PROFILE_CLOSED 0x103u
 /* The controller failed and the OS restarts it. The request has ended; ss_classic_connect returns 0 until it is ready. */
@@ -77,6 +76,48 @@ struct ss_classic_pairing_trace {
  * the peer's connection (0: it paged the peer). */
 #define SS_CLASSIC_ACCEPTED 1u
 
+#define SS_CLASSIC_NAME_MAX 248u
+
+/* Flags in ss_classic_discovered.flags. */
+#define SS_CLASSIC_FOUND_UUID       1u /* EIR listed the requested service UUID */
+#define SS_CLASSIC_FOUND_RSSI       2u /* rssi is valid (Extended or RSSI inquiry report) */
+#define SS_CLASSIC_FOUND_NAME       4u /* UTF-8 name bytes follow this header */
+#define SS_CLASSIC_FOUND_SHORT_NAME 8u /* EIR carried a shortened local name (0x08) */
+
+/* Payload header of SS_CLASSIC_DISCOVERED, followed immediately by name_length
+ * UTF-8 bytes (not NUL-terminated). Declare payload_bytes >= SS_CLASSIC_DISCOVERED_BYTES
+ * to receive maximum-length (248-byte) Bluetooth names without truncation. */
+struct ss_classic_discovered {
+    uint8_t address[6];
+    uint8_t page_scan_mode;
+    int8_t rssi;
+    uint16_t clock_offset;
+    uint8_t class_of_device[3];
+    uint8_t flags;
+    uint8_t name_length;
+    uint8_t reserved;
+};
+#define SS_CLASSIC_DISCOVERED_BYTES (sizeof(struct ss_classic_discovered) + SS_CLASSIC_NAME_MAX)
+
+/* Filter flags for ss_classic_discovery.filter. When zero, every responder is
+ * reported. When both UUID and CLASS are set, a responder matches if it
+ * satisfies either criterion; add SS_CLASSIC_FILTER_ALL to require both. */
+#define SS_CLASSIC_FILTER_UUID  1u
+#define SS_CLASSIC_FILTER_CLASS 2u
+#define SS_CLASSIC_FILTER_ALL   4u
+
+/* Options in ss_classic_discovery.flags. */
+#define SS_CLASSIC_DISCOVER_RESOLVE_NAMES 1u
+
+struct ss_classic_discovery {
+    unsigned periods;     /* 1..0x30 controller inquiry periods (1.28 s each) */
+    uint8_t filter;       /* bitmask of SS_CLASSIC_FILTER_* */
+    uint8_t flags;        /* bitmask of SS_CLASSIC_DISCOVER_* */
+    uint8_t uuid[16];     /* 128-bit service UUID in Bluetooth advertising byte order */
+    uint32_t class_mask;  /* 24-bit little-endian Class of Device mask */
+    uint32_t class_value; /* expected (cod & class_mask) value */
+};
+
 struct ss_classic_inquiry_trace {
     uint16_t extended_reports, reports_with_services;
 };
@@ -86,7 +127,9 @@ struct ss_classic_inquiry_trace {
  * SS_CLASSIC_OPERATION_TIMEOUT when the host's time budget expires, or
  * SS_CLASSIC_PROFILE_REFUSED for a confirmed profile opening refusal.
  * After an ACL attempt its payload is an ss_classic_pairing_trace.
- * An unmatched inquiry carries counts in ss_classic_inquiry_trace.
+ * SS_CLASSIC_DISCOVERY_DONE ends a discovery search (with counts in
+ * ss_classic_inquiry_trace; restored 1 when ended early by ss_classic_disconnect,
+ * status SS_CLASSIC_CONTROLLER_RESTARTED if the controller restarted).
  *
  * The HFP gateway (SS_CLASSIC_HFP_AG) serves for the whole session. When a
  * connection ends, or the first attempt fails, DISCONNECTED arrives once with
@@ -201,16 +244,15 @@ int ss_classic_connect(const struct ss_classic_peer *, enum ss_classic_profile,
                        const struct ss_classic_bond *, size_t bonds,
                        int restore_only, uint64_t timeout_us);
 
-/* Discover one peer by a service UUID in its 128-bit form and Bluetooth
- * advertising byte order. A peer that lists the service in its 16- or 32-bit
- * form, as headsets do, matches too. Of several matching peers the one with
- * the strongest signal is taken; none ends the call with DISCONNECTED and
- * SS_CLASSIC_INQUIRY_UNMATCHED, after which it may be made again. periods gives the inquiry length in 1.28 s units. */
-int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
-                                  const struct ss_classic_peer *policy,
-                                  enum ss_classic_profile,
-                                  const struct ss_classic_bond *, size_t bonds,
-                                  int restore_only, uint64_t timeout_us);
+/* Start a General Inquiry and report each matching responder as an
+ * SS_CLASSIC_DISCOVERED event without connecting. Duplicate reports of one
+ * address during a search are suppressed unless they bring a new name, UUID
+ * match or stronger signal. When SS_CLASSIC_DISCOVER_RESOLVE_NAMES is set,
+ * devices whose EIR has no complete name are queried with HCI Remote Name
+ * Request (0x0419) after inquiry ends and reported again when their name
+ * arrives. SS_CLASSIC_DISCOVERY_DONE ends the search; call ss_classic_disconnect
+ * to stop it early, and ss_classic_connect with the chosen address afterwards. */
+int ss_classic_discover(const struct ss_classic_discovery *, uint64_t timeout_us);
 
 /* The application's single task borrows the oldest queued event until it calls
  * release. Copy key updates before releasing them. Borrowing is copy-free;
@@ -231,10 +273,11 @@ size_t ss_classic_tx_mtu(void);
  * means transport retirement or an AVRCP response. Return 1 accepted, 0 busy,
  * -1 invalid or inactive. */
 int ss_classic_send(const void *, size_t bytes, uint64_t timeout_us);
-/* End the service of the current request: 1 begun, 0 no request or a close
- * already begun, -1 refusal. The final DISCONNECTED reports its end. The
- * service fails if it has not ended within timeout_us; the controller takes
- * up to 5.12 s to end a page in progress (Core 5.4 Vol 4 Part E 6.6). */
+/* End the service of the current request (a connection or a discovery search):
+ * 1 begun, 0 no request or a close already begun, -1 refusal. The final
+ * DISCONNECTED (or DISCOVERY_DONE for a search) reports its end. The service
+ * fails if it has not ended within timeout_us; the controller takes up to
+ * 5.12 s to end a page in progress (Core 5.4 Vol 4 Part E 6.6). */
 int ss_classic_disconnect(uint64_t timeout_us);
 
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE

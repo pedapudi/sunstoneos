@@ -176,26 +176,57 @@ unsigned os_classic_hfp_sco_fault(void) { return 0; }
 int os_classic_hfp_broken(const struct bt_rfcomm *serial) { return serial->phase == BT_RFCOMM_FAULT; }
 int bt_acl_incoming(struct bt_acl *a, uint64_t timeout) { (void)a; (void)timeout; UNUSED_CALL(); }
 int bt_acl_stop(struct bt_acl *a, uint64_t deadline) { (void)a; (void)deadline; UNUSED_CALL(); }
-static unsigned inquiries;
-int bt_classic_inquiry_init(struct bt_classic_inquiry *q, struct bt_hci *h, const uint8_t uuid[16],
-                            unsigned periods, uint64_t deadline)
+static unsigned inquiries, inquiry_emit_device;
+int bt_classic_inquiry_init(struct bt_classic_inquiry *q, struct bt_hci *h,
+                            const struct bt_classic_inquiry_config *cfg, uint64_t deadline)
 {
-    assert(q == &classic.inquiry && q->state == BT_CLASSIC_INQUIRY_OFF && h == &controller && uuid[0] == 7 && periods == 8);
+    assert(q == &classic.inquiry && q->state == BT_CLASSIC_INQUIRY_OFF && h == &controller &&
+           cfg && cfg->uuid[0] == 7 && cfg->periods == 8);
     assert(deadline > controller.transport.now);
+    memset(q, 0, sizeof(*q));
     q->state = BT_CLASSIC_INQUIRY_ACTIVE;
     q->deadline = deadline;
     ++inquiries;
     return 1;
 }
 int bt_classic_inquiry_record(struct bt_classic_inquiry *q, const struct bt_h4_record *r) { (void)q; (void)r; UNUSED_CALL(); }
-/* The inquiry ends with five reports, two of them with services, none the requested one. */
+/* The inquiry ends with five reports, two of them with services; when inquiry_emit_device is set,
+ * also publishes a matched device with a long UTF-8 name to verify payload truncation and delivery. */
 int bt_classic_inquiry_pump(struct bt_classic_inquiry *q)
 {
     q->reports = 5; q->uuid_reports = 2;
+    if (inquiry_emit_device && !q->count) {
+        struct bt_classic_inquiry_device *d = &q->devices[0];
+        const uint8_t addr[6] = {2, 0, 0, 0, 0, 2};
+        memcpy(d->peer.address, addr, 6);
+        d->peer.page_scan_mode = 1;
+        d->peer.clock_offset = 0x9234;
+        d->class_of_device[1] = 0x04;
+        d->rssi = -45;
+        d->flags = BT_CLASSIC_INQUIRY_UUID | BT_CLASSIC_INQUIRY_RSSI | BT_CLASSIC_INQUIRY_NAME;
+        /* 47 ASCII bytes + one 3-byte UTF-8 character (50 bytes) > 48-byte room (64 - 16): must truncate cleanly to 47. */
+        memset(d->name, 'x', 47);
+        d->name[47] = 0xe2; d->name[48] = 0x80; d->name[49] = 0x99;
+        d->name_length = 50;
+        d->dirty = 1;
+        q->count = 1;
+    }
     q->state = BT_CLASSIC_INQUIRY_DONE;
     return 1;
 }
 void bt_classic_inquiry_stop(struct bt_classic_inquiry *q) { assert(released()); q->stopping = 1; }
+const struct bt_classic_inquiry_device *bt_classic_inquiry_next(const struct bt_classic_inquiry *q)
+{
+    for (unsigned i = 0; i < q->count; ++i)
+        if (q->devices[i].dirty) return &q->devices[i];
+    return NULL;
+}
+int bt_classic_inquiry_ack(struct bt_classic_inquiry *q, const struct bt_classic_inquiry_device *d)
+{
+    assert(q == &classic.inquiry && d == &q->devices[0] && d->dirty);
+    q->devices[0].dirty = 0;
+    return 1;
+}
 int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline) { (void)budget; (void)deadline; return h == &controller ? 1 : -1; }
 void bt_acl_le_prepare(struct bt_acl *a) { (void)a; }
 int bt_acl_le_take(struct bt_acl *a, const struct bt_h4_record *r) { (void)a; (void)r; return 0; }
@@ -369,22 +400,35 @@ int main(void)
     controller.transport.now = 1000;
     atomic_store(&classic.ready, 1);
 
-    /* A headset that is not in pairing mode yet: each inquiry ends unmatched and the application asks again. */
-    const uint8_t uuid[16] = {7};
-    const struct ss_classic_peer policy = {.minimum_security = 2, .hfp_features = SS_CLASSIC_HFP_VOICE_RECOGNITION};
+    /* Discovery reports matches (with UTF-8-safe name truncation to declared payload_bytes) and ends with DISCOVERY_DONE,
+     * leaving the service free for repeated searches or a subsequent ss_classic_connect. */
+    struct ss_classic_discovery disc = {.periods = 8, .filter = SS_CLASSIC_FILTER_UUID,
+                                        .flags = SS_CLASSIC_DISCOVER_RESOLVE_NAMES};
+    disc.uuid[0] = 7;
     for (unsigned i = 1; i <= 3; ++i) {
-        assert(ss_classic_connect_discovered(uuid, 8, &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
-        assert(ss_classic_connect_discovered(uuid, 8, &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 0);
+        inquiry_emit_device = (i == 3);
+        assert(ss_classic_discover(&disc, 60000000) == 1);
+        assert(ss_classic_discover(&disc, 60000000) == 0);
         assert(advance() == 1 && classic.state == INQUIRING && inquiries == i);
-        assert(ss_classic_connect_discovered(uuid, 8, &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 0);
+        assert(ss_classic_discover(&disc, 60000000) == 0);
         assert(inquiry_step(1) == 1 && classic.state == INITIAL);
-        const struct ss_classic_event *unmatched = take(SS_CLASSIC_DISCONNECTED);
-        const struct ss_classic_inquiry_trace *trace = (const void *)unmatched->data;
-        assert(unmatched->status == SS_CLASSIC_INQUIRY_UNMATCHED && !unmatched->restored);
-        assert(unmatched->length == sizeof(*trace) && trace->extended_reports == 5 && trace->reports_with_services == 2);
-        release(unmatched);
+        if (i == 3) {
+            const struct ss_classic_event *found = take(SS_CLASSIC_DISCOVERED);
+            assert(!found->status && found->length == sizeof(struct ss_classic_discovered) + 47);
+            struct ss_classic_discovered hdr = {0};
+            memcpy(&hdr, found->data, sizeof(hdr));
+            assert(hdr.address[0] == 2 && hdr.address[5] == 2 && hdr.rssi == -45 && hdr.name_length == 47);
+            assert(found->data[sizeof(hdr)] == 'x' && found->data[sizeof(hdr) + 46] == 'x');
+            release(found);
+        }
+        const struct ss_classic_event *done = take(SS_CLASSIC_DISCOVERY_DONE);
+        const struct ss_classic_inquiry_trace *trace = (const void *)done->data;
+        assert(!done->status && !done->restored);
+        assert(done->length == sizeof(*trace) && trace->extended_reports == 5 && trace->reports_with_services == 2);
+        release(done);
         controller.transport.now += 20000000;
     }
+    inquiry_emit_device = 0;
 
     classic.profile = SS_CLASSIC_HFP_AG;
     classic.peer = (struct ss_classic_peer){.address = {2, 0, 0, 0, 0, 1}, .minimum_security = 2,
@@ -535,13 +579,21 @@ int main(void)
     assert(event->status == 0 && event->restored == 0);
     release(event);
 
-    /* A close during a search ends the search alone. */
-    assert(ss_classic_connect_discovered(uuid, 8, &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    /* A close during a search ends the search alone (DISCOVERY_DONE with restored 1), then connect succeeds. */
+    assert(ss_classic_discover(&disc, 60000000) == 1);
     assert(advance() == 1 && classic.state == INQUIRING);
     assert(ss_classic_disconnect(1000000) == 1);
     assert(inquiry_step(1) == 1 && classic.state == INITIAL && !classic.closing_by && unbinds == 1);
-    event = take(SS_CLASSIC_DISCONNECTED);
-    assert(event->status == SS_CLASSIC_INQUIRY_UNMATCHED);
+    event = take(SS_CLASSIC_DISCOVERY_DONE);
+    assert(!event->status && event->restored == 1);
+    release(event);
+
+    /* A close before the owner takes a discovery request also emits DISCOVERY_DONE. */
+    assert(ss_classic_discover(&disc, 60000000) == 1);
+    assert(ss_classic_disconnect(1000000) == 1);
+    settle();
+    event = take(SS_CLASSIC_DISCOVERY_DONE);
+    assert(classic.state == INITIAL && !classic.closing_by && !event->status && event->restored == 1);
     release(event);
 
     /* Another headset: a new policy on the same security module, and the incoming service is not set up twice. */
