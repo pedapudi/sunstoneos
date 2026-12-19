@@ -159,8 +159,9 @@ int os_python_configure(size_t heap,size_t stack,size_t ring,const struct ssh_fs
     if (!service.worker) {
         service.stack_bytes=stack;
         service.worker=os_guarded_task_create_runtime(interpreter,"os-python",stack/sizeof(StackType_t),NULL,
-                                                      OS_PRIORITY_PYTHON,&service.tcb,1u,&service.stack);
+                                                      OS_PRIORITY_PYTHON,&service.tcb,os_elastic_affinity(),&service.stack);
         if (!service.worker) return 0;
+        os_elastic_track(service.worker);
     }
     service.heap_bytes=heap;
     service.ring_bytes=ring;

@@ -174,13 +174,15 @@ static int open_op(void *unused)
 static int release(void)
 {
     int ok=1;
+    if(di.clocked)os_owner_wr(DI_INT,0);
+    /* Disable the core-0 interrupt line and wait for any active handler to finish before resetting or gating DI
+     * clocks, because the owner runs on the elastic A55 pool and its handler accesses DI_STATUS. */
+    if(!os_owner_gic_disable(&line)){note(F_GIC,2);ok=0;}
     if(di.clocked){
-        os_owner_wr(DI_INT,0);
         /* An engine still busy (a run that never finished) goes into reset before its master returns to bypass, so that
          * it cannot reach memory at its device addresses. */
         if(os_owner_rd(DI_STATUS)&BUSY)ok&=hold_reset();
     }
-    if(!os_owner_gic_disable(&line)){note(F_GIC,2);ok=0;}
     /* The vendor detaches with the engine clocked (the DI probe and the G2D service did the same); the detach forgets
      * every range of the master, the flag buffers' included. */
     if(di.attached){
@@ -483,7 +485,8 @@ int os_deinterlace_start(void)
     /* The row is registered before the power service first runs; the owner's first open requests it. */
     if(!os_owner_domain_register(&di.domain,&owner,1,OWNER_ID))return 0;
     if(!os_owner_register(&owner,OS_QUIESCE_DEINTERLACE,OS_SERVICE_DEINTERLACE))return 0;
-    owner.task=os_guarded_task_create_affinity(deinterlace_task,"os-deinterlace",4096,NULL,OS_PRIORITY_DEINTERLACE,&owner_tcb,1);
+    owner.task=os_guarded_task_create_affinity(deinterlace_task,"os-deinterlace",4096,NULL,OS_PRIORITY_DEINTERLACE,&owner_tcb,os_elastic_affinity());
+    os_elastic_track(owner.task);
     return owner.task!=NULL;
 }
 

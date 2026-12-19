@@ -47,8 +47,8 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
     void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task,UBaseType_t affinity)
 {
     (void)words;(void)stack;
-    assert(!space&&entry==deinterlace_task&&!strcmp(name,"os-deinterlace")&&!arg&&priority==4&&affinity==1&&
-           task==&owner_tcb);
+    assert(!space&&entry==deinterlace_task&&!strcmp(name,"os-deinterlace")&&!arg&&priority==4&&
+           affinity==a733_rt_effective_app_mask()&&task==&owner_tcb);
     return task;
 }
 

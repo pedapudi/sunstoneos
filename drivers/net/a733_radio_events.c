@@ -32,24 +32,29 @@ int a733_radio_events_init(struct a733_radio_events *e,struct a733_radio_platfor
     p->interrupt_retire=a733_radio_events_retire;p->interrupt_context=e;
     e->initialized=1;return 1;
 }
+static int owner_core_ok(void)
+{
+    const unsigned core=(unsigned)portGET_CORE_ID();
+    return core<32u&&((a733_radio_owner_mask>>core)&1u)!=0u;
+}
 int a733_radio_events_begin(struct a733_radio_events *e)
 {
     if(!e||!e->initialized||e->owner!=xTaskGetCurrentTaskHandle()||
        e->platform->ops.current(e->platform->cookie)!=1||atomic_load(&e->failed))return 0;
-    if(e->started)return portGET_CORE_ID()==a733_radio_owner_core;
+    if(e->started)return owner_core_ok();
     /* With the distributor's security extension enabled, the stored
      * priority reads as its Nonsecure view. */
     /* IGROUPR/IGRPMODR are RAZ from Nonsecure EL1 with DS=0. The EL3
      * route installer proves those fields; the owner checks readable state.
      * GICD_IROUTER194 is a targeted route (Interrupt_Routing_Mode 0) to the core
      * whose affinity level 1 it holds (irq_table.c, affinity). The image table
-     * routes it to a733_radio_irq_core and the owner runs on
-     * a733_radio_owner_core; the two are one core unless the build splits them. */
+     * routes it to a733_radio_irq_core and the owner runs on any core in
+     * a733_radio_owner_mask (the elastic A55 pool or a pinned core). */
     const uint64_t route=event_route(GIC+0x6610);
     const unsigned core=(unsigned)(route>>8)&255u;
     if((event_read(GIC+0xc30)&(3u<<4))||
        ((event_read(GIC+0x4c0)>>16)&255u)!=A733_GIC_NS_VIEW(SDIO_IRQ_STORED_PRIORITY)||
-       (route&~(UINT64_C(255)<<8))||core!=a733_radio_irq_core||portGET_CORE_ID()!=a733_radio_owner_core||
+       (route&~(UINT64_C(255)<<8))||core!=a733_radio_irq_core||!owner_core_ok()||
        ((event_read(GIC+0x118)|event_read(GIC+0x218)|event_read(GIC+0x318))&BIT194)){
         atomic_store(&e->failed,1);return 0;
     }

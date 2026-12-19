@@ -7,12 +7,16 @@ set(SUNSTONE_SERVICE_MASK "" CACHE STRING "Service mask for OS tasks created wit
 if(NOT SUNSTONE_SERVICE_MASK STREQUAL "")
   add_compile_definitions(A733_SMP_SERVICE_MASK=${SUNSTONE_SERVICE_MASK})
 endif()
-# A dedicated core for the network owner (A733_SMP_NETWORK_CORE): the radio owner, which runs the network task, held
-# 44 to 45% of core 0 during a 250 Mbit/s download, so the OS image, which links the network, gives it core 5 with its
-# interrupt. Other builds leave the owner on the service core.
+# Heavy movable OS owners (radio, USB2, video decode/encode, G2D, deinterlace, SSH, Python) share the elastic A55
+# pool (cores 1..5 minus declared real-time cores and core 1 while the NPU is open or declared), with their interrupts
+# routed statically to core 0. Disabling SUNSTONE_A733_ELASTIC_POOL restores the dedicated core-5 radio placement for
+# board comparison.
 option(SUNSTONE_A733_BLUETOOTH_MEASURE "Measure Bluetooth receive processing on core 0" OFF)
+option(SUNSTONE_A733_ELASTIC_POOL "Run heavy movable OS owners on the elastic A55 pool with static core-0 interrupts" ON)
 if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   add_compile_definitions(A733_SMP_NETWORK_CORE=0u)
+elseif(SUNSTONE_A733_OS AND SUNSTONE_A733_ELASTIC_POOL)
+  add_compile_definitions(A733_SMP_ELASTIC_POOL=1)
 elseif(SUNSTONE_A733_OS)
   add_compile_definitions(A733_SMP_NETWORK_CORE=5u)
 endif()

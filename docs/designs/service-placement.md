@@ -1,26 +1,30 @@
-# Declared core placement: service cores, dedicated cores and application cores
+# Declared core placement: service cores, elastic A55 pool and application cores
 
-Status: **stages 1, 2 and 4 implemented; stage 3 measured: spreading the services does not pay, and the default mask
-stays.** An OS service task created without an explicit affinity runs on the cores of one build-time service mask. The
-default mask is core 0 alone, which is the placement of every image. Stage 2 made the movable services safe off core 0.
-Stage 3 compared the default mask with cores 0, 4 and 5 on the board and found no gain beyond what one run per
-configuration can resolve, so run-time reservation of cores by pinning is not built. That comparison ran without
-network load. During an internet download at about 250 Mbit/s the network owner, the radio owner that runs the network
-task, held 44 to 45% of core 0, while every other service, the tick and their interrupts together held under 1%. A
-build that starts the network therefore dedicates core 5 to the network owner and its interrupt (rule 5, stage 4), and
-core 0 is then 0.2% busy during the download.
+Status: **elastic A55 pool implemented (`SUNSTONE_A733_ELASTIC_POOL=ON`, default in `SUNSTONE_A733_OS`).** Core 0 stays
+the service core for the tick, supervisor, core-0-bound owners and static SPI entry. Heavy movable OS owners (`board-radio`,
+`board-usb2`, `os-video-decode`, `os-video-encode`, `os-g2d`, `os-deinterlace`, `os-ssh`, `os-python`) share the elastic
+A55 pool (`cores 1..5`, minus declared real-time cores and minus core 1 while the NPU is open or statically declared),
+with their interrupts routed statically to core 0. Core 5 is no longer dedicated to the radio owner by default, so
+applications get all five A55 application cores (`0x3e`) plus the A76 pair (`cores 6..7`), with every tagged
+application task capped below every OS owner on every core (`OS_SPACE_APPLICATION_PRIORITY = 1`). Setting
+`-DSUNSTONE_A733_ELASTIC_POOL=OFF` restores the dedicated core-5 radio placement for board comparison.
 
 Terms used throughout:
 
 - **Service task.** A task of the kernel's address space: a task created with no application tag, such as the SD owner,
   the thermal service or the radio owner.
-- **Service mask.** The cores on which a service task created without an affinity may run. It always contains core 0
-  and only A55 cores (0 to 5).
-- **Movable service.** A service task that can run on any core of the service mask once stage 2 has made it safe there.
-- **Bound service.** A service task with an explicit affinity that the service mask never changes.
-- **Dedicated core.** An A55 core outside the service mask that the build gives to one owner, because that owner's
-  measured load needs a core of its own.
-- **Application cores.** Every core outside the service mask and the dedicated cores.
+- **Service mask.** The cores on which a lightweight OS task created without an affinity may run (`A733_SMP_SERVICE_MASK`).
+  It always contains core 0 and only A55 cores (0 to 5).
+- **Elastic A55 pool.** The A55 application cores (`A733_SMP_ELASTIC_MASK`, cores 1 to 5 by default) minus declared
+  real-time cores (`ss_rt_cores`) and minus core 1 (`OS_NPU_CORE`) while the NPU is open or declares a direct queue
+  (`ss_npu_queue_edges`). Heavy movable OS owners run here (`os_elastic_affinity()`, `os_elastic_track()` in
+  `apps/os/services.c`).
+- **Movable service.** A service task whose handler exclusion holds across cores, so its interrupt stays statically
+  routed to core 0 while the owner runs on the service mask or the elastic A55 pool.
+- **Bound service.** A service task pinned to core 0 (same-core IRQ exclusion or core-0 contract) or to `OS_NPU_CORE`.
+- **Dedicated core.** Optional build-time core (`A733_SMP_DEDICATED_MASK`, empty when `A733_SMP_ELASTIC_POOL` is on)
+  for comparing a pinned core-5 radio owner against the elastic pool.
+- **Application cores.** Every core outside the service mask and any dedicated cores.
 
 ## The rule
 
@@ -37,20 +41,16 @@ Terms used throughout:
 4. A device interrupt's route is one of its owner's allowed cores. A movable owner's interrupt stays on core 0, which
    every service mask contains, and the handler wakes the owner across cores. A bound owner's interrupt is routed to
    the owner's core.
-5. A build may dedicate a core to an owner whose measured load needs one (`A733_SMP_DEDICATED_MASK`). Today that
-   owner is the network owner: the radio owner, which runs the network task. Its core, `A733_SMP_NETWORK_CORE`, is the
-   service core unless the build dedicates another. Every OS image links the network owner and dedicates core 5 (`cmake/service-mask.cmake`). Three places read the constant: the
-   owner's affinity (`apps/os/main.patch`), INTID 194's route (`apps/os/image-tables.c`) and the owner's start check
-   (`a733_radio_events_begin`), so the owner and its interrupt move together. The preprocessor refuses a dedicated core
-   inside the service cores or outside the A55 cluster. The build option `SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE`
-   (off) routes INTID 194 to the service core instead, `A733_SMP_RADIO_IRQ_CORE`, with the owner still on its own
-   core, to measure what the cross-core wake costs before the design takes it. The image table declares the two cores
-   beside the route (`a733_radio_irq_core`, `a733_radio_owner_core`), and the start check compares the hardware route
-   with the first and the running owner with the second. The split is safe because the handler and the owner share
-   the line's `masked` and `pending` state only under the kernel's interrupt lock (the owner's `taskENTER_CRITICAL`
-   takes it on any core, the handler's `taskENTER_CRITICAL_FROM_ISR` takes it too), and the rest atomically; the owner
-   retires the line only after `GICD_ISACTIVER` shows no handler running on another core
-   (`gicv3_spi_masked`).
+5. In elastic pool mode (`A733_SMP_ELASTIC_POOL`, default in `SUNSTONE_A733_OS`), no core is dedicated
+   (`A733_SMP_DEDICATED_MASK = 0`), INTID 194 and INTID 35 route statically to core 0, and `board-radio`, `board-usb2`,
+   `os-video-decode`, `os-video-encode`, `os-g2d`, `os-deinterlace`, `os-ssh` and `os-python` run on the elastic A55
+   pool (`os_elastic_affinity()`, tracked by `apps/os/services.c`). Opening the NPU removes core 1 (`OS_NPU_CORE`) from
+   every tracked elastic owner and closing restores it; an image declaring `ss_npu_queue_edges` excludes core 1 from
+   boot. `a733_radio_events_begin` checks INTID 194's route against `a733_radio_irq_core` and the running core against
+   `a733_radio_owner_mask` (`A733_SMP_RADIO_OWNER_MASK`). Disabling `SUNSTONE_A733_ELASTIC_POOL` restores the pinned
+   core-5 radio placement (`A733_SMP_NETWORK_CORE = 5u`); `SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` routes INTID 194 to
+   core 0 while keeping that pinned core-5 owner. Both `os_radio_irq` and `os_bluetooth_irq` exclude their task-side
+   masked/rearm paths across cores with `taskENTER_CRITICAL_FROM_ISR` / `taskENTER_CRITICAL`.
 6. Applications take every core outside the service and dedicated cores, and the real-time bar judges those cores. A
    task created without an affinity runs on their A55 part: cores 1 to 5 by default, 1 to 4 in a build that starts the
    network. The A76 cores 6 and 7 are application cores, reserved for no service, but only an explicit placement names
@@ -77,21 +77,23 @@ A local interrupt mask excludes a handler only on its own core.
 | `board-pmic` | core 0, explicit (`apps/os/main.c:410`) | Owner requests notify it. Its idle deadline is 500 ms (`apps/os/main.c:522`). | none | `checks/qemu-os-boot.py`, `checks/power-domains-tree.py` | no handler | core 0 |
 | `board-usb0` | core 0 (`main.patch`) | INTID 188 handler, notifications and deadlines (`apps/os/usb0-wait.h`) | 188 to core 0 | `checks/service-placement.py` | the owner rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
 | `board-typec`, `board-power` | core 0 (`main.patch`) | INTID 230 handler (PL9, the FUSB302 INT_N), notifications and deadlines (`apps/os/typec-wait.h`) | 230 to core 0 | `checks/service-placement.py` | the provider rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
-| `board-radio`, `board-net` (radio client) | the owner: `A733_SMP_NETWORK_CORE`, explicit in IRQ images (`main.patch`): core 5 in builds that start the network, core 0 otherwise (rule 5); the client: default | poll every tick (`apps/os/main.c:166-211`); INTID 194 handler in IRQ images | 194 to `A733_SMP_RADIO_IRQ_CORE`: `A733_SMP_NETWORK_CORE`, or the service core in a `SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` build | `a733_radio_events_begin` requires a targeted route to `a733_radio_irq_core` and the owner on `a733_radio_owner_core` (`a733_radio_events.c`); `checks/event-misc-sdio.py` covers, in the one-core, dedicated and split placements, a route to another core, a route to the other placement's core, an owner on another core and an untargeted route; `checks/service-placement.py` refuses a route to any core but 0 and 5; `checks/event-misc-radio-wiring.py` pins the text | kernel critical section on both sides, across cores | dedicated core in network builds; otherwise core 0 |
-| `board-usb2` (USB2 and xHCI host) | core 0, explicit in IRQ images (`apps/os/main.c:413`) | INTID 187 handler | 187 to core 0 | none | kernel critical section on both sides | movable |
+| `board-radio`, `board-net` (radio client) | owner: elastic A55 pool (`os_elastic_affinity()`, tracked) when `A733_SMP_ELASTIC_POOL`, else `1u << A733_SMP_NETWORK_CORE`; client (`board-net`, priority 2): `a733_rt_effective_app_mask()` | INTID 194 and INTID 35 handlers | 194 to `A733_SMP_RADIO_IRQ_CORE` (core 0 in elastic mode); 35 to `A733_SMP_BLUETOOTH_IRQ_CORE` (core 0 in elastic mode) | `a733_radio_events_begin` checks route against `a733_radio_irq_core` and running core against `a733_radio_owner_mask`; `checks/event-misc-sdio.py` covers one-core, dedicated, split and elastic placements; `checks/service-placement.py`; `checks/event-misc-radio-wiring.py` | kernel critical section on both sides, across cores (radio and Bluetooth) | elastic A55 pool (default) or dedicated core 5 |
+| `board-usb2` (USB2 and xHCI host) | elastic A55 pool (`os_elastic_affinity()`, tracked in `apps/os/main.c`) | INTID 187 handler | 187 to core 0 | `checks/service-placement.py` | kernel critical section on both sides | elastic A55 pool (movable) |
 | `board-watchdog` (the supervisor) | core 0, explicit (`main.patch:296`) | precise deadline | none | `cpu-return.c:324` fails with `0x73f` off core 0 | none | core 0 |
 | `os-thermal` | default | INTID 71 handler; precise deadline | 71 to core 0 | `checks/qemu-os-boot.py:872-877,1313-1314` require `thermal_cores=='1'` | kernel critical section on both sides | movable |
 | `sd-owner` | default | INTID 193 handler; requests | 193 to core 0 | `checks/event-sd.py:240` pins the route text; `checks/qemu-os-boot.py:1313` requires `sdowner_cores=='1'` | atomics and write-one-to-clear status; before it reconfigures the controller, the owner waits until INTID 193 is masked and inactive, so no handler is still running on core 0 | movable |
 | `os-rtc` | core 0, explicit (`rtc.c:315`) | INTID 228 handler; precise deadline | 228 to core 0 | none | atomics and a distributor mask | core 0 |
 | `os-i2c` | core 0, explicit (`i2c.c:474`) | requests; the handler wakes the application directly | 43-46 and 237 to core 0 | none | **same core only** (`i2c.c:376,401`) | core 0 |
 | `os-serial` | core 0, explicit (`serial.c:580`) | requests; the handler wakes the application directly | one per port, to core 0 | `checks/serial-loopback.py:55` pins the route text | **same core only** (`serial.c:207-224,307`) | core 0 |
-| `os-g2d` | the service mask (`os_g2d_start` in `g2d.c`) | INTID 83 handler; precise deadline | 83 to core 0 | none | atomics; the handler runs in the kernel critical section, and so does the owner's timeout disarm, so a handler on core 0 cannot write the engine after the owner has gone on to close it | movable |
-| `os-video-decode` | core 4, explicit (`video_decode.c:47,694`) | INTID 81 handler | 81 to core 0 | none | atomics and a distributor mask; already woken across cores | movable; stays on core 4 |
-| `os-video-encode` | core 5, explicit (`video_encode.c`, `VE_CPU`) | INTID 80 handler | 80 to core 0 | none | atomics and a distributor mask; already woken across cores | movable; stays on core 5 |
+| `os-g2d` | elastic A55 pool (`os_elastic_affinity()`, tracked in `g2d.c`) | INTID 83 handler; precise deadline | 83 to core 0 | `checks/service-placement.py` | atomics; the handler runs in the kernel critical section, and so does the owner's timeout disarm, so a handler on core 0 cannot write the engine after the owner has gone on to close it | elastic A55 pool (movable) |
+| `os-deinterlace` | elastic A55 pool (`os_elastic_affinity()`, tracked in `deinterlace.c`) | INTID 84 handler; precise deadline | 84 to core 0 | `checks/service-placement.py`, `checks/deinterlace-service.py` | atomics and distributor mask; `release()` disables INTID 84 and drains any active core-0 handler before resetting or gating DI clocks | elastic A55 pool (movable) |
+| `os-video-decode` | elastic A55 pool (`os_elastic_affinity()`, tracked in `video_decode.c`) | INTID 81 handler | 81 to core 0 | `checks/service-placement.py` | atomics and a distributor mask; woken across cores | elastic A55 pool (movable) |
+| `os-video-encode` | elastic A55 pool (`os_elastic_affinity()`, tracked in `video_encode.c`) | INTID 80 handler | 80 to core 0 | `checks/service-placement.py` | atomics and a distributor mask; woken across cores | elastic A55 pool (movable) |
+| `os-ssh`, `os-python` | elastic A55 pool (`os_elastic_affinity()`, tracked in `ssh.c`, `python-service.c`) | socket/pipe notifications | none | none | no hardware interrupt | elastic A55 pool (movable) |
 | `os-ce` | core 0, explicit (`ce.c`, `1u << A733_RT_SERVICE_CORE`) | INTID 200 handler; requests and TRNG refill | 200 to core 0 | `ce.c` checks `portGET_CORE_ID()` against INTID 200's route; `checks/service-placement.py` | kernel critical section on both sides | core 0 |
 | `os-dma` | core 0, explicit (`dma.c`, `1u << A733_RT_SERVICE_CORE`) | INTID 143 handler; DMA0 ch0 (I2S0) and ch1 (RAM copy) requests | 143 to core 0 | `dma.c` checks `portGET_CORE_ID()` against INTID 143's route; `checks/service-placement.py` | kernel critical section on both sides | core 0 |
 | `os-headset`, `bluetooth` | default | INTID 35 handler | 35 to core 0 | `configASSERT` of the binding (`headset.c:129`) | kernel critical section on both sides | movable |
-| Bluetooth controller service (on the radio owner, `apps/os/bluetooth.c`) | the radio owner's core | INTID 35 handler; HCI command and connection deadlines | 35 to the radio owner's core (`A733_SMP_NETWORK_CORE`) | `checks/service-placement.py` | the handler masks its line and notifies the radio owner on the same core, which rearms the line after its HCI steps | bound to the radio owner's core |
+| Bluetooth controller service (on the radio owner, `apps/os/bluetooth.c`) | the radio owner's core(s) | INTID 35 handler; HCI command and connection deadlines | 35 to `A733_SMP_BLUETOOTH_IRQ_CORE` (core 0 in elastic mode) | `checks/service-placement.py` | kernel critical section on both sides (`os_bluetooth_irq` and `serve()` masked/rearm handshake), with `gicv3_spi_masked` on close | shares `board-radio` |
 | `os-npu-boot`, `os-npu-app`, `npu-service`, `npu-power` | `1 << OS_NPU_CORE` (core 1) | INTID 97 handler; the direct queue's producer | 97 to `OS_NPU_CORE` | `os_npu_irq_bind` (`npu_irq.c:145`), the callbacks' core test (`npu_irq.c:48-53`), `npu_service.c:1313`, `npu_runtime_queue.c:290`, `checks/latency-npu.py:180-189` | **same core only:** the queue lock is `msr daifset` (`npu_runtime_queue.c:36-42`), and the queue sets `SCTLR_EL1.UCI` on that core | bound to `OS_NPU_CORE` |
 | `gpu-service` | core 0 (`os_gpu_queue_start(A733_SMP_SERVICE_CORE)`) | INTID 95 handler | 95 to core 0 | `os_gpu_queue_start_entry` refuses a route to another core | the queue send and notification are cross-core safe | core 0 |
 | `os-cpu-return` terminals | `1 << c` for each core | the supervisor's notifications | none | `cpu-return.c:104` fails with `0x737` off its core | per-core by purpose | bound to each core |

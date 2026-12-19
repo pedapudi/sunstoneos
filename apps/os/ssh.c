@@ -1007,7 +1007,8 @@ static void task(void *unused)
 int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
-    owner=os_guarded_task_create_affinity(task,"os-ssh",128u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,a733_rt_effective_service_mask());
+    owner=os_guarded_task_create_affinity(task,"os-ssh",128u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,os_elastic_affinity());
+    os_elastic_track(owner);
     return owner!=NULL;
 }
 

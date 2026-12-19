@@ -89,7 +89,7 @@ IMAGES = {
     'OS': ('apps/os/main.c',
            'xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,functions[i].priority,',
            '{pmic, 4096, OS_PRIORITY_BOARD_PMIC}, {board_usb0_task, 2048, OS_PRIORITY_BOARD_USB0},',
-           'vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);'),
+           'vTaskCoreAffinitySet(board.handles[i],1u);'),
 }
 # A domain-4 row registration: a733_power_domain_row_init(row, owner, 4, ...).
 DOMAIN4_ROW = re.compile(r'a733_power_domain_row_init\s*\([^;]*?,[^;,]*?,\s*4\s*,', re.S)

@@ -20,14 +20,14 @@ struct a733_radio_events {
     _Atomic uint64_t irq_us;
 };
 int a733_radio_events_init(struct a733_radio_events *,struct a733_radio_platform *,TaskHandle_t);
-/* The cores the build places the radio's interrupt and its owner on, which the image table declares beside the route
- * (apps/os/image-tables.c, A733_SMP_RADIO_IRQ_CORE and A733_SMP_NETWORK_CORE in include/a733_smp_placement.h): one core
- * unless the build splits them. */
-extern const unsigned a733_radio_irq_core,a733_radio_owner_core;
+/* The core the build routes INTID 194 to and the core mask the radio owner may run on, declared by the image table
+ * beside the route (apps/os/image-tables.c, A733_SMP_RADIO_IRQ_CORE and A733_SMP_RADIO_OWNER_MASK in
+ * include/a733_smp_placement.h). */
+extern const unsigned a733_radio_irq_core,a733_radio_owner_mask;
 /* Owner-only route validation before the platform starts. No route mutation. The route must be targeted at
- * a733_radio_irq_core and the owner must run on a733_radio_owner_core. The handler and the owner exclude each other
- * across cores: both take the kernel's interrupt lock around the masked and pending state, and the rest they share is
- * atomic. */
+ * a733_radio_irq_core and the owner must run on a core in a733_radio_owner_mask. The handler and the owner exclude
+ * each other across cores: both take the kernel's interrupt lock around the masked and pending state, and the rest
+ * they share is atomic. */
 int a733_radio_events_begin(struct a733_radio_events *);
 void a733_radio_events_irq(struct a733_radio_events *);
 /* Arm/recheck without blocking, for the existing owned socket worker. */

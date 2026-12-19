@@ -909,7 +909,8 @@ int os_g2d_start(void)
      * waits out (docs/g2d-os.md#the-supply-verification-wait). The NPU startup marks the supply settled on the same
      * grounds. The call takes effect only before the power service first runs. */
     settled_supply=(unsigned)a733_power_domains_settled_supply(&providers.domains);
-    owner.task=os_guarded_task_create_affinity(g2d_task,"os-g2d",4096,NULL,OS_PRIORITY_G2D,&owner_tcb,a733_rt_effective_service_mask());
+    owner.task=os_guarded_task_create_affinity(g2d_task,"os-g2d",4096,NULL,OS_PRIORITY_G2D,&owner_tcb,os_elastic_affinity());
+    os_elastic_track(owner.task);
     return owner.task!=NULL;
 }
 

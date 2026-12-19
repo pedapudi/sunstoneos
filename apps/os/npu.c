@@ -759,6 +759,8 @@ static int restart(void)
         if(!watch(&now,&why))return fail_watch(NPU_SERVICE_OPEN,0,0,NULL,&why);
     }
     complete();
+    /* Keep elastic OS owners off core 1 while the NPU restarts and runs. */
+    os_elastic_exclude_npu(1);
     /* From here the NPU is not stopped: no retune is served and the stopped proof is withdrawn before any register write. */
     atomic_store_explicit(&npu.stopped,0,memory_order_release);
     ++starts;record_transitions();
@@ -789,6 +791,8 @@ static void bootstrap(void *unused)
     /* Nothing of the NPU is touched before the application opens it (ss_npu_open). */
     os_service_await(OS_SERVICE_NPU);
     if(!registered||!construct()){absent();vTaskSuspend(NULL);return;}
+    /* Keep elastic OS owners off core 1 while the NPU is open. */
+    os_elastic_exclude_npu(1);
     atomic_store_explicit(&bootstrap_ran,1,memory_order_release);
     xTaskNotifyGive(npu.client);
     for(;;) {
@@ -799,6 +803,7 @@ static void bootstrap(void *unused)
             if(os_npu_stopping()) {
                 /* No startup step or activation has occurred; nothing can restart it. The thermal policy refused the
                  * start, so the open fails. */
+                os_elastic_exclude_npu(0);
                 atomic_store_explicit(&npu.stopped,1,memory_order_release);os_service_absent(OS_SERVICE_NPU);
                 os_application_wake_main();
                 xTaskNotifyGive(npu.client);vTaskSuspend(NULL);return;
@@ -816,6 +821,7 @@ static void bootstrap(void *unused)
              * with the stage in the first-failure note; no job was accepted, so the board stays live. */
             (void)os_quiesce_fault_at(&npu_quiesce,npu_startup.fault_order,SUNSTONE_CRUMB_FAIL_SITE(NPU),0x820u|((unsigned)npu_startup.stage&15u),
                 SUNSTONE_CRUMB_HERE());
+            os_elastic_exclude_npu(0);
             atomic_store_explicit(&npu.stopped,1,memory_order_release);
             absent();vTaskSuspend(NULL);return;
         }
@@ -842,6 +848,7 @@ static void bootstrap(void *unused)
                         if(r==A733_NPU_PLATFORM_RETAINED){(void)FAIL_REQUEST(NPU_SERVICE_CLOSE,0,0,NULL,A733_NPU_PLATFORM_READY,r);goto failed;}
                         if(r==A733_NPU_PLATFORM_READY) {
                             ++stops;record_transitions();
+                            os_elastic_exclude_npu(0);
                             atomic_store_explicit(&npu.transition_by,0,memory_order_release);
                             atomic_store_explicit(&npu.stopped,1,memory_order_release);os_application_wake_main();
                             xTaskNotifyGive(npu.client);

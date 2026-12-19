@@ -189,11 +189,12 @@ def main():
         return r
     for name,args in [('normal',()),('refusal',('refusal',)),('missing',('missing',)),('late-error',('late-error',))]:
         r=run(name,args);assert r.returncode==0,r.stderr
-    # The route cases: the owner starts only on the core the image declares for it, and only when INTID 194 is routed to
-    # the core the image declares for the interrupt. They run in each placement: one core, a dedicated owner core with
-    # its interrupt, and the owner on its core with the interrupt on the service core
-    # (SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE).
-    placements={'':(),'-dedicated':('TEST_IRQ_CORE=5u','TEST_OWNER_CORE=5u'),'-split':('TEST_IRQ_CORE=0u','TEST_OWNER_CORE=5u')}
+    # The route cases: the owner starts only on a core in the mask the image declares for it, and only when INTID 194 is
+    # routed to the core the image declares for the interrupt. They run in each placement: one core, a dedicated owner
+    # core with its interrupt, a split core-0 IRQ with core-5 owner, and the elastic A55 pool with a core-0 IRQ.
+    placements={'':(),'-dedicated':('TEST_IRQ_CORE=5u','TEST_OWNER_MASK=0x20u'),
+                '-split':('TEST_IRQ_CORE=0u','TEST_OWNER_MASK=0x20u'),
+                '-elastic':('TEST_IRQ_CORE=0u','TEST_OWNER_MASK=0x3eu')}
     for suffix,defines in placements.items():
         for name,args in [('route-core',('route-core',)),('route-other-core',('route-other-core',)),
                           ('route-not-targeted',('route-not-targeted',)),('owner-other-core',('owner-other-core',)),('route-owner-core',('route-owner-core',))]:

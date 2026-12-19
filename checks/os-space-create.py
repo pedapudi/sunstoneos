@@ -31,7 +31,9 @@ def main():
                           ('os-space-create-spread', ['-DA733_SMP_SERVICE_MASK=0x1Fu', '-DEXPECTED_SERVICE_MASK=0x1Fu',
                                                       '-DEXPECTED_APPLICATION_MASK=0x20u']),
                           ('os-space-create-network', ['-DA733_SMP_NETWORK_CORE=5u', '-DEXPECTED_SERVICE_MASK=1u',
-                                                       '-DEXPECTED_APPLICATION_MASK=0x1Eu'])):
+                                                       '-DEXPECTED_APPLICATION_MASK=0x1Eu']),
+                          ('os-space-create-elastic', ['-DA733_SMP_ELASTIC_POOL=1', '-DEXPECTED_SERVICE_MASK=1u',
+                                                       '-DEXPECTED_APPLICATION_MASK=0x3Eu'])):
         binary, result = build(name, defines)
         print(result.stdout + result.stderr, end='')
         result.check_returncode()
@@ -77,6 +79,59 @@ def main():
         if r.returncode == 0 or msg not in r.stderr:
             sys.exit('%s=%s compiled; OS_OWNER_PRIORITY_ASSERTS must refuse it' % (macro, value))
         print('%s=%s refused' % (macro, value))
+    # Elastic A55 pool registry (apps/os/services.c): NPU open excludes core 1 from every registered owner and close
+    # restores it; a declared NPU queue (ss_npu_queue_edges.count != 0) keeps core 1 excluded even when closed.
+    services_src = (ROOT / 'apps/os/services.c').read_text()
+    elastic_start = services_src.index('#define OS_ELASTIC_MAX')
+    elastic_end = services_src.index('/* Optional services', elastic_start)
+    elastic_code = services_src[elastic_start:elastic_end]
+    for mode, declared, want_open, want_closed in (('dynamic', 0, '0x3Cu', '0x3Eu'), ('declared', 2, '0x3Cu', '0x3Cu')):
+        src = args.output / ('elastic-pool-%s.c' % mode)
+        src.write_text('''#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#define configNUMBER_OF_CORES 8
+#define OS_NPU_CORE 1u
+#define taskSCHEDULER_NOT_STARTED 0
+#define taskSCHEDULER_RUNNING 1
+typedef struct fake_task { uint32_t affinity; } *TaskHandle_t;
+static int sched_state = taskSCHEDULER_NOT_STARTED;
+static int crit_depth;
+static int xTaskGetSchedulerState(void) { return sched_state; }
+static void taskENTER_CRITICAL(void) { ++crit_depth; }
+static void taskEXIT_CRITICAL(void) { assert(crit_depth > 0); --crit_depth; }
+static void vTaskCoreAffinitySet(TaskHandle_t t, uint32_t mask) { assert(crit_depth == 0); t->affinity = mask; }
+#include "a733_rt_partition.h"
+#include "sunstone_npu_queue.h"
+__attribute__((weak)) const struct ss_npu_queue_edges ss_npu_queue_edges = { NULL, %d };
+''' % declared + elastic_code + '''
+int main(void) {
+    struct fake_task t1 = {0}, t2 = {0}, t3 = {0};
+    assert(os_elastic_pool_mask() == %s);
+    os_elastic_pool_register(&t1);
+    os_elastic_pool_register(&t2);
+    assert(t1.affinity == %s && t2.affinity == %s);
+    sched_state = taskSCHEDULER_RUNNING;
+    os_elastic_pool_exclude_npu(1);
+    assert(os_elastic_pool_mask() == %s && t1.affinity == %s && t2.affinity == %s);
+    os_elastic_pool_register(&t3);
+    assert(t3.affinity == %s);
+    os_elastic_pool_exclude_npu(0);
+    assert(os_elastic_pool_mask() == %s && t1.affinity == %s && t2.affinity == %s && t3.affinity == %s);
+    assert(crit_depth == 0);
+    return 0;
+}
+''' % (want_closed, want_closed, want_closed, want_open, want_open, want_open, want_open,
+       want_closed, want_closed, want_closed, want_closed))
+        exe = args.output / ('elastic-pool-%s' % mode)
+        r = subprocess.run([str(harness.CLANG), '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE,
+                            '-DA733_SMP_ELASTIC_POOL=1', '-I' + str(ROOT / 'include'), str(src), '-o', str(exe)],
+                           capture_output=True, text=True, cwd=ROOT, env=harness.environment())
+        print(r.stdout + r.stderr, end='')
+        r.check_returncode()
+        subprocess.run([str(exe)], check=True, env=harness.environment())
+        print('elastic-pool-%s passed' % mode)
 
 if __name__ == '__main__':
     main()

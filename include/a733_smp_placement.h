@@ -22,23 +22,32 @@
 #ifndef A733_SMP_SERVICE_MASK
 #define A733_SMP_SERVICE_MASK (1u << A733_SMP_SERVICE_CORE)
 #endif
-/* The network owner's core (apps/os/main.c), and by default the core of its interrupt INTID 194
- * (apps/os/image-tables.c): the service core unless the build dedicates a core to it. The owner starts only on this
- * core, and only when INTID 194 is routed to A733_SMP_RADIO_IRQ_CORE (a733_radio_events_begin). */
+/* The network owner's core (apps/os/main.c) when pinned to a single core: the service core unless the build dedicates
+ * another. In elastic pool mode (A733_SMP_ELASTIC_POOL), no core is dedicated and heavy movable owners share the
+ * elastic A55 pool (A733_SMP_ELASTIC_MASK), with INTID 194 and INTID 35 routed statically to core 0. */
 #ifndef A733_SMP_NETWORK_CORE
 #define A733_SMP_NETWORK_CORE A733_SMP_SERVICE_CORE
 #endif
-/* The core INTID 194 is routed to: the radio owner's own core, unless the build routes the line to the service core while
- * the owner stays on its dedicated core (SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE, a measurement of what the cross-core
- * wake costs; cmake/service-mask.cmake). The handler masks its line and notifies the owner under the kernel's interrupt
- * lock, which excludes the owner's critical sections on any core, so the two need not share a core. */
-#ifdef A733_SMP_RADIO_IRQ_ON_SERVICE_CORE
+/* The core INTID 194 is routed to: the service core in elastic pool mode or when split explicitly
+ * (SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE), otherwise the radio owner's pinned core. The handler masks its line and
+ * notifies the owner under the kernel's interrupt lock, which excludes the owner's critical sections on any core. */
+#if defined(A733_SMP_ELASTIC_POOL) || defined(A733_SMP_RADIO_IRQ_ON_SERVICE_CORE)
 #define A733_SMP_RADIO_IRQ_CORE A733_SMP_SERVICE_CORE
 #else
 #define A733_SMP_RADIO_IRQ_CORE A733_SMP_NETWORK_CORE
 #endif
 #define A733_SMP_DEDICATED_MASK (A733_SMP_NETWORK_CORE == A733_SMP_SERVICE_CORE ? 0u : 1u << A733_SMP_NETWORK_CORE)
 #define A733_SMP_APPLICATION_MASK (A733_SMP_A55_MASK & ~A733_SMP_SERVICE_MASK & ~A733_SMP_DEDICATED_MASK)
+/* Elastic A55 pool for heavy movable OS owners (cores 1..5 by default; apps/os/services.c further excludes declared
+ * real-time cores and core 1 while the NPU is open or declared). */
+#define A733_SMP_ELASTIC_MASK A733_SMP_APPLICATION_MASK
+#ifdef A733_SMP_ELASTIC_POOL
+#define A733_SMP_RADIO_OWNER_MASK A733_SMP_ELASTIC_MASK
+#define A733_SMP_BLUETOOTH_IRQ_CORE A733_SMP_SERVICE_CORE
+#else
+#define A733_SMP_RADIO_OWNER_MASK (1u << A733_SMP_NETWORK_CORE)
+#define A733_SMP_BLUETOOTH_IRQ_CORE A733_SMP_NETWORK_CORE
+#endif
 #if !((A733_SMP_SERVICE_MASK >> A733_SMP_SERVICE_CORE) & 1u) || (A733_SMP_SERVICE_MASK & ~A733_SMP_A55_MASK)
 #error "the service mask must hold the service core and only A55 cores"
 #endif

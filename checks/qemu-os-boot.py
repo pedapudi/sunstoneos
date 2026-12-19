@@ -611,7 +611,7 @@ def a55_board(work):
     assert source.count(create) == 1, 'apps/os/main.c no longer creates its tasks without an affinity'
     source = source.replace(create, create.replace('xTaskCreateStatic(', 'xTaskCreateStaticAffinitySet(').replace(
         '&board.tasks[i]);', '&board.tasks[i],A733_SMP_A55_MASK);'))
-    assert source.count('        vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);\n') == 1, \
+    assert source.count('            vTaskCoreAffinitySet(board.handles[i],1u);\n') == 1, \
         'the PMIC task no longer moves to core 0 before the start'
     directory = Path(work)
     directory.mkdir(parents=True, exist_ok=True)

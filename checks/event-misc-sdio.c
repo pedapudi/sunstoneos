@@ -20,9 +20,9 @@ static struct {
 /* The placement the image table declares (apps/os/image-tables.c); the check builds it for each placement. */
 #ifndef TEST_IRQ_CORE
 #define TEST_IRQ_CORE 0u
-#define TEST_OWNER_CORE 0u
+#define TEST_OWNER_MASK 1u
 #endif
-const unsigned a733_radio_irq_core=TEST_IRQ_CORE,a733_radio_owner_core=TEST_OWNER_CORE;
+const unsigned a733_radio_irq_core=TEST_IRQ_CORE,a733_radio_owner_mask=TEST_OWNER_MASK;
 static void raise_if_ready(void);
 static void device_irq(void *unused)
 {
@@ -171,18 +171,23 @@ static void owner(void *unused)
 {
     unsigned mode=(unsigned)(uintptr_t)unused;
     if(mode>=4){
-        /* The route names a733_radio_irq_core and the owner runs on a733_radio_owner_core, which are one core or two
-         * (the build's placement). A route to another core, an owner on another core, or a route that is not targeted
-         * at one core fails the events; the owner on its core with the route on the radio's starts, and a later call
-         * from another core is refused. */
-        const unsigned irq=a733_radio_irq_core,home=a733_radio_owner_core,other=3u;
-        assert(other!=irq&&other!=home);
-        /* Mode 8 routes the line to the owner's core: the other placement's route, refused where the two differ. */
+        /* The route names a733_radio_irq_core and the owner runs on any core of a733_radio_owner_mask (one core or
+         * the elastic A55 pool). A route to another core, an owner outside its mask, or a route that is not targeted
+         * at one core fails the events; the owner inside its mask with the route on the radio's starts (including
+         * across migrations within the mask), and a later call from outside the mask is refused. */
+        const unsigned irq=a733_radio_irq_core,mask=a733_radio_owner_mask;
+        assert(mask!=0u);
+        const unsigned home=(unsigned)__builtin_ctz(mask);
+        unsigned other=8u;
+        for(unsigned c=0;c<8u;++c)if(c!=irq&&!((mask>>c)&1u)){other=c;break;}
+        assert(other<8u);
+        /* Mode 8 routes the line to the owner's first core: the other placement's route, refused where it differs from irq. */
         model.route=mode==6?UINT64_C(1)<<31|(uint64_t)irq<<8:(uint64_t)(mode==4?other:mode==8?home:irq)<<8;
         host_core_id=mode==7?other:home;
         if(mode==8&&home==irq){assert(a733_radio_events_begin(&events));return;}
         if(mode!=5){assert(!a733_radio_events_begin(&events)&&atomic_load(&events.failed));return;}
         assert(a733_radio_events_begin(&events)&&a733_radio_events_begin(&events));
+        for(unsigned c=0;c<8u;++c)if((mask>>c)&1u){host_core_id=c;assert(a733_radio_events_begin(&events));}
         host_core_id=other;assert(!a733_radio_events_begin(&events)&&!atomic_load(&events.failed));
         host_core_id=home;assert(a733_radio_events_begin(&events));host_core_id=0;return;
     }

@@ -63,5 +63,12 @@ int main(void)
     assert(os_space_affinity_allowed(0x3cu, 0xc2u));
     assert(!os_space_affinity_allowed(0x44u, 0xc2u));
     assert(a733_rt_effective_rt_mask()==0u);
+#ifdef A733_SMP_ELASTIC_POOL
+    assert(A733_SMP_DEDICATED_MASK==0u);
+    assert(A733_SMP_ELASTIC_MASK==0x3Eu);
+    assert(A733_SMP_RADIO_OWNER_MASK==0x3Eu);
+    assert(A733_SMP_RADIO_IRQ_CORE==A733_SMP_SERVICE_CORE);
+    assert(A733_SMP_BLUETOOTH_IRQ_CORE==A733_SMP_SERVICE_CORE);
+#endif
     puts("os-space-create host case passed");
 }

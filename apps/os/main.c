@@ -476,16 +476,26 @@ void a733_smp_diagnostic_start(void)
         board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,functions[i].priority,board.stacks[i],&board.tasks[i]);
         if(!board.handles[i])platform_panic("board tasks",5);
 #if configNUMBER_OF_CORES > 1
-        /* Core 0 keeps the supervisor, which publishes the EL3 stop record (apps/os/cpu-return.c), the PMIC owner, the
-         * USB0, Type-C and power owners with their core-0 interrupt routes. USB2 with its interrupt runs on the service
-         * mask and is woken from core 0 (docs/designs/service-placement.md). The radio owner, which runs the network
-         * task, runs on its interrupt's core, A733_SMP_NETWORK_CORE. The radio's client (board-net) is application code
-         * and runs on the A55 application cores, with backpressure at the socket. On core 0 the client and the owner
-         * traded its sends, and each upload began with 120 ms in which nothing was transmitted (run
-         * 1796853323608576526-acd25217). The radio owner (priority 4) therefore never shares a core with the client. */
-        if(i!=4)
-        vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);
-        if(i==6)vTaskCoreAffinitySet(board.handles[i],a733_rt_effective_app_mask());
+        /* Core 0 keeps the supervisor, which publishes the EL3 stop record (apps/os/cpu-return.c), the PMIC owner, and
+         * the USB0, Type-C and power owners with their core-0 interrupt routes. USB2 (4) runs on the elastic A55 pool,
+         * woken from its core-0 handler. In elastic pool mode the radio owner (5) shares the elastic A55 pool with
+         * INTID 194 and INTID 35 routed statically to core 0; otherwise it stays on A733_SMP_NETWORK_CORE. The network
+         * client (board-net, 6) runs at priority 2 (strictly below board-radio at 4) on the A55 application cores. */
+        if(i==4){
+            vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());
+            os_elastic_track(board.handles[i]);
+        }else if(i==5){
+#ifdef A733_SMP_ELASTIC_POOL
+            vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());
+            os_elastic_track(board.handles[i]);
+#else
+            vTaskCoreAffinitySet(board.handles[i],1u<<A733_SMP_NETWORK_CORE);
+#endif
+        }else if(i==6){
+            vTaskCoreAffinitySet(board.handles[i],a733_rt_effective_app_mask());
+        }else{
+            vTaskCoreAffinitySet(board.handles[i],1u);
+        }
 #endif
     }
     /* The optional services' tasks wait for the first open. */

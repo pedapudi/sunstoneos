@@ -50,8 +50,9 @@ MOVABLE = {
     'board_host_irq': 'kernel critical section on both sides (USB2 with its interrupt)',
     'os_sd_irq': 'atomics; the owner waits for INTID 193 to be masked and inactive before it reconfigures the controller',
     'os_g2d_irq': 'kernel critical section around the handler and the owner\'s timeout disarm',
-    'os_video_decode_irq': 'atomics and a distributor mask; the owner already runs on core 4',
-    'os_video_encode_irq': 'atomics and a distributor mask; the owner already runs on core 5',
+    'os_video_decode_irq': 'atomics and a distributor mask; the owner runs on the elastic A55 pool',
+    'os_video_encode_irq': 'atomics and a distributor mask; the owner runs on the elastic A55 pool',
+    'os_deinterlace_irq': 'atomics and a distributor mask; release() disables INTID 84 before gating clocks, and the owner runs on the elastic A55 pool',
 }
 # Owners bound to core 0, with the start function whose task creation the check reads (None: pinned elsewhere).
 CORE0 = {
@@ -64,8 +65,6 @@ CORE0 = {
                    'as every device owner of apps/os/device-owner.h is'),
     'os_spi_irq_': ('os_spi_start', 'the owner stops a timed-out transfer inside its critical section, which excludes the '
                     'handler only on the same core'),
-    'os_deinterlace_irq': ('os_deinterlace_start', 'the handler and the owner share only atomics; the owner was placed with '
-                           'its route, as every device owner of apps/os/device-owner.h is'),
     'os_pcie_irq': ('os_pcie_start', 'the handler reads the live flag and the INTx mask the owner sets before it, and alone '
                     'acknowledges the SII status; the owner was placed with its route'),
     'os_camera_irq': ('os_camera_start', 'the owner takes and releases frame slots inside its critical section, which '
@@ -85,9 +84,9 @@ CORE0 = {
 RADIO = {
     'os_radio_irq': 'the handler and the owner exclude each other across cores (the kernel\'s interrupt lock around the '
                     'masked and pending state, atomics for the rest); a733_radio_events_begin requires the route on '
-                    'A733_SMP_RADIO_IRQ_CORE and apps/os/main.c pins the owner to A733_SMP_NETWORK_CORE',
-    'os_bluetooth_irq': 'the Bluetooth controller service runs on the radio owner; its line goes to the radio owner\'s core, '
-                        'so the handler\'s notification never crosses cores',
+                    'A733_SMP_RADIO_IRQ_CORE and the owner inside A733_SMP_RADIO_OWNER_MASK',
+    'os_bluetooth_irq': 'the Bluetooth controller service runs on the radio owner; its handler and serve() exclude each '
+                        'other across cores via the kernel critical section, with INTID 35 routed to A733_SMP_BLUETOOTH_IRQ_CORE',
 }
 DEVICE = {
     'os_npu_irq': 'bound to the application\'s NPU core (ss_npu_core): os_npu_irq_bind and checks/latency-npu.py compare route and owner',

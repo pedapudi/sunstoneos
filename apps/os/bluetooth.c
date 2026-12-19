@@ -1501,11 +1501,15 @@ void os_bluetooth_irq(void)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     bt_measure_interrupt();
 #endif
+    /* Exclude serve()'s masked-state check and rearm across cores: INTID 35 runs on core 0 while the radio owner
+     * runs on the elastic A55 pool. pending is published before masked so serve() never rearms with an unseen IRQ. */
+    const UBaseType_t saved=taskENTER_CRITICAL_FROM_ISR();
     (void)gicv3_spi_mask(&bt.gic);
     if(atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed))
         atomic_store_explicit(&bt.hfp_irq_at,now_us()+1,memory_order_release);
-    atomic_store_explicit(&bt.masked,1,memory_order_release);
     atomic_store_explicit(&bt.pending,1,memory_order_release);
+    atomic_store_explicit(&bt.masked,1,memory_order_release);
+    taskEXIT_CRITICAL_FROM_ISR(saved);
     BaseType_t woken=pdFALSE;
     if(board.handles[5])vTaskNotifyGiveFromISR(board.handles[5],&woken);
     portYIELD_FROM_ISR(woken);
@@ -1607,8 +1611,9 @@ static void serve(void)
     if(ble.declared)publish_counts();
     if(ble.pushed){ble.pushed=0;wake_reader();}
     /* The interrupt masks itself; the line is rearmed once the transport can take bytes again. A level still asserted
-     * after the rearm interrupts again at once. */
-    if(bt_h4_irq_ready(&bt.hci.transport)&&atomic_exchange_explicit(&bt.masked,0,memory_order_acq_rel)){
+     * after the rearm interrupts again at once. The masked check and rearm take the kernel critical section to exclude
+     * os_bluetooth_irq() on core 0 across cores; the RWP retry delay stays outside the critical section. */
+    if(bt_h4_irq_ready(&bt.hci.transport)&&atomic_load_explicit(&bt.masked,memory_order_acquire)){
         const uint64_t bound=atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed);
         uint64_t rearm_by=0;
         if(bound){
@@ -1617,11 +1622,18 @@ static void serve(void)
             const uint64_t irq=atomic_exchange_explicit(&bt.hfp_irq_at,0,memory_order_acq_rel);
             rearm_by=(irq ? irq - 1 : now_us())+bound;
         }
-        /* Cleared first: an interrupt during the rearm masks the line again and records it. */
         int r=0;
         for(unsigned tries=0;tries<100&&!r;++tries){
             if(rearm_by&&now_us()>=rearm_by)ABANDON(F_SETUP,5);
-            r=gicv3_spi_rearm(&bt.gic);if(!r)delay_us(10);
+            taskENTER_CRITICAL();
+            if(!atomic_load_explicit(&bt.masked,memory_order_acquire)){
+                r=1;
+            }else{
+                r=gicv3_spi_rearm(&bt.gic);
+                if(r>0)atomic_store_explicit(&bt.masked,0,memory_order_release);
+            }
+            taskEXIT_CRITICAL();
+            if(!r)delay_us(10);
         }
         if(rearm_by&&now_us()>rearm_by)ABANDON(F_SETUP,5);
         if(r<=0)ABANDON(F_GIC,(uint32_t)r|0x100u);

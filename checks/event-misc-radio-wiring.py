@@ -80,19 +80,30 @@ int main(void)
     assert 'os_service_owner(OS_SERVICE_RADIO,board.handles[5]);' in source
     app=(ROOT/'apps/os/image-tables.c').read_text()
     assert '#ifdef SUNSTONE_A733_RADIO_IRQ\nextern void os_radio_irq(void);\n#endif' in app
-    # The line goes to A733_SMP_RADIO_IRQ_CORE, the network owner's core (A733_SMP_NETWORK_CORE) unless the build splits
-    # them, where the radio owner (index 5) runs; a733_radio_events_begin checks both against the image table's
-    # declaration.
+    # The line goes to A733_SMP_RADIO_IRQ_CORE (core 0 in elastic pool mode or when split explicitly) while the radio
+    # owner runs on A733_SMP_RADIO_OWNER_MASK; a733_radio_events_begin checks both against the image table's declaration.
     assert ('#ifdef SUNSTONE_A733_RADIO_IRQ\n'
-            '/* What a733_radio_events_begin checks the route and the owner against. */\n'
-            'const unsigned a733_radio_irq_core=A733_SMP_RADIO_IRQ_CORE,a733_radio_owner_core=A733_SMP_NETWORK_CORE;\n'
+            "/* What a733_radio_events_begin checks the route and the owner's core against. */\n"
+            'const unsigned a733_radio_irq_core=A733_SMP_RADIO_IRQ_CORE,a733_radio_owner_mask=A733_SMP_RADIO_OWNER_MASK;\n'
             '#endif') in app
-    # USB2 (index 4) keeps the service mask, the network client (index 6) runs on the application cores, and every other
-    # board task runs on core 0.
+    # USB2 (index 4) and the elastic radio owner (index 5) use the elastic A55 pool; the network client (index 6) runs
+    # on the application cores, and core-0 bound tasks (0, 1, 2, 3, 7) stay on core 0.
     assert '#ifdef SUNSTONE_A733_RADIO_IRQ\n    {194,A733_SMP_RADIO_IRQ_CORE,0xd8,os_radio_irq},\n#endif' in app
-    assert ('        if(i!=4)\n'
-            '        vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);\n'
-            '        if(i==6)vTaskCoreAffinitySet(board.handles[i],a733_rt_effective_app_mask());') in source
+    assert ('        if(i==4){\n'
+            '            vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());\n'
+            '            os_elastic_track(board.handles[i]);\n'
+            '        }else if(i==5){\n'
+            '#ifdef A733_SMP_ELASTIC_POOL\n'
+            '            vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());\n'
+            '            os_elastic_track(board.handles[i]);\n'
+            '#else\n'
+            '            vTaskCoreAffinitySet(board.handles[i],1u<<A733_SMP_NETWORK_CORE);\n'
+            '#endif\n'
+            '        }else if(i==6){\n'
+            '            vTaskCoreAffinitySet(board.handles[i],a733_rt_effective_app_mask());\n'
+            '        }else{\n'
+            '            vTaskCoreAffinitySet(board.handles[i],1u);\n'
+            '        }') in source
     assert 'if(!radio_ready_notified&&board.handles[5])' in source
     assert source.index('pmic_ready,1,memory_order_release')<source.index('radio_ready_notified=1;xTaskNotifyGive(board.handles[5])')
     cmake=(ROOT/'cmake/sunstone-os-core.cmake').read_text()
