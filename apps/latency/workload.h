@@ -76,9 +76,9 @@ struct latency_wake_sample {
 /* Why a core's release gave no sample. The tick hook skips a core whose previous wake task has not finished
  * (LATENCY_DROP_PENDING), and a sample is not kept when the core ran a task other than the one the phase measures when
  * its wake task became ready (LATENCY_DROP_UNADMITTED, apps/latency/workload.c, admitted). The first
- * LATENCY_DROP_EVENTS drops of each core and phase are kept with the release's counter value, the sample index the
- * core had reached and, for an unadmitted release, the task that was running: its handle and its name. Counts are
- * exact. The section follows the result in the image's report (apps/latency/native.c) and the decoder names it by
+ * LATENCY_DROP_EVENTS events of each core and phase are kept, each with the release's counter value, the number of samples
+ * the core had taken when its wake task filed it and, for an unadmitted release, the task that was running: its handle
+ * and its name. Counts are exact. The section follows the result in the image's report (apps/latency/native.c) and the decoder names it by
  * its magic at the end. */
 #define LATENCY_DROP_MAGIC UINT64_C(0x53534c4144524f31)
 #define LATENCY_DROP_EVENTS 4U

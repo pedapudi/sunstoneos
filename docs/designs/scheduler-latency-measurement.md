@@ -177,8 +177,9 @@ A release can give a core no sample for two reasons: the previous wake task has 
 was running a task other than the one the phase measures when the wake task became ready (`not_admitted`; an idle-phase
 sample is kept only from an idle core, so that the sample measures the idle wake). The report ends with a drop section
 (`struct latency_drop_report`) holding, for each core and phase, the exact count of each reason and the first four
-drops, each with its release's counter value, the sample index reached and, for `not_admitted`, the running task's
-handle and name. The decoder accepts a missing period that a recorded drop explains, because the kept samples are whole
+drops, each with its release's counter value, the samples taken so far and, for `not_admitted`, the running task's
+handle and name. The releaser notes a drop with three stores to the core's wake slot, a line it writes anyway; the
+core's own wake task files it in the report after its next wake. The decoder accepts a missing period that a recorded drop explains, because the kept samples are whole
 and the drop is a measurement of what else ran on the core. A pending drop is accepted on the same ground: the
 previous wake's own late sample is in the record, so the budget checks see it. A missing period with no recorded drop,
 for example a tick that never came or a drop beyond the first four, may be a lost wake that the remaining samples hide,
