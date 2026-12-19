@@ -118,7 +118,7 @@ target_compile_definitions(scheduler-idle-timer-qemu PRIVATE SUNSTONE_CPU0_ONESH
   SS_KERNEL_TEST_DEADLINES=1 SS_IRQ_COUNTS=1)
 target_compile_options(scheduler-idle-timer-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
 target_link_options(scheduler-idle-timer-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
-  -Wl,--wrap=vPortClearInterruptMask
+  -Wl,--wrap=uxPortSetInterruptMask -Wl,--wrap=vPortClearInterruptMask
   "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
   "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-idle-timer-qemu.map")
 set_target_properties(scheduler-idle-timer-qemu PROPERTIES SUFFIX ".elf"

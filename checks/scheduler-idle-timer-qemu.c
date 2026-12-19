@@ -15,9 +15,18 @@
  *     CVAL while the software shadow still matches) on secondary CPU1: must be
  *     repaired before returning to EL0 passive idle WFI.
  *  4. Remote deadline migrated onto CPU1 while CPU1 is selecting idle: must
- *     arm CNTP on the adopting non-switching SGI exit and wake on time. */
+ *     arm CNTP on the adopting non-switching SGI exit and wake on time.
+ *  5. CPU0 active idle servicing a remote wake whose SGI arrived during its own
+ *     control drain (control_draining == true): the woken higher-priority task
+ *     is ready in cpu->run.ready[p] with no pending SGI or timer, and active
+ *     idle must yield rather than entering WFI until the next distant deadline.
+ *  6. CPU0 active idle expiring a higher-priority deadline inside its own
+ *     ssKernelService() pass with a later deadline still armed: must yield
+ *     immediately rather than reprogramming CNTP to the later deadline and
+ *     entering WFI. */
 extern void ssKernelObjectSuspend(void);
 extern BaseType_t ssKernelObjectResume(void);
+extern UBaseType_t __real_uxPortSetInterruptMask(void);
 extern void __real_vPortClearInterruptMask(UBaseType_t mask);
 extern int ss_kernel_notify_take_until(UBaseType_t index, uint64_t until);
 extern bool ss_kernel_active_idle_entry(TaskFunction_t entry);
@@ -27,7 +36,10 @@ extern bool ss_kernel_test_move(TaskHandle_t task, unsigned cpu);
 extern uint32_t qemu_smp_timer_irqs[configNUMBER_OF_CORES];
 extern uint32_t qemu_smp_sgi_irqs[configNUMBER_OF_CORES];
 
-enum phase { START, FUTURE, DUE, MANDATORY_FRAME, CPU1_DESYNC, REMOTE_SELECT_IDLE };
+enum phase {
+    START, FUTURE, DUE, MANDATORY_FRAME, CPU1_DESYNC, REMOTE_SELECT_IDLE,
+    IDLE_CONTROL_WAKE, IDLE_SERVICE_EXPIRED
+};
 static volatile enum phase phase;
 static bool injected, early_finished, hold_finished, slept_future;
 static unsigned expired;
@@ -39,12 +51,16 @@ static volatile uint64_t cpu1_key;
 static volatile uint32_t cpu1_round, cpu1_corrupted, cpu1_woke;
 static volatile uint64_t mig_key;
 static volatile uint32_t mig_hook_armed, mig_selecting_idle, mig_moved, mig_woke;
+static volatile uint64_t ctrl_far_key, exp_prime_key, exp_key, exp_far_key;
+static volatile uint32_t ctrl_step, ctrl_woke, exp_primed, exp_injected, exp_woke;
 
 static StaticTask_t early_tcb, idle_waiter_tcb, holder_tcb;
 static StaticTask_t mf_worker_tcb, cpu1_waiter_tcb, cpu1_corruptor_tcb, mig_waiter_tcb;
+static StaticTask_t idle_wake_tcb;
 static StackType_t early_stack[1024], idle_waiter_stack[1024], holder_stack[1024];
 static StackType_t mf_worker_stack[1024], cpu1_waiter_stack[1024];
 static StackType_t cpu1_corruptor_stack[1024], mig_waiter_stack[1024];
+static StackType_t idle_wake_stack[1024];
 
 static uint64_t counter(void)
 {
@@ -83,6 +99,34 @@ static void require(bool condition, const char *what)
     platform_exit(1);
 }
 
+UBaseType_t __wrap_uxPortSetInterruptMask(void)
+{
+    const UBaseType_t previous = __real_uxPortSetInterruptMask();
+    if (portGET_CORE_ID() == 0 && phase == IDLE_CONTROL_WAKE &&
+        __atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) == 0 &&
+        xTaskGetCurrentTaskHandle() == xTaskGetIdleTaskHandleForCore(0)) {
+        /* Active idle just entered ssKernelService() and masked API IRQs.
+         * Have CPU1 publish a control request for CPU0 now so ssKernelService()
+         * enters ssKernelControlDrainSlow() on this pass. */
+        __atomic_store_n(&ctrl_step, 1, __ATOMIC_RELEASE);
+        const uint64_t limit = ctrl_far_key;
+        while (__atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) < 2 && counter() < limit)
+            __asm__ volatile("yield");
+    } else if (portGET_CORE_ID() == 0 && phase == IDLE_SERVICE_EXPIRED &&
+               __atomic_load_n(&exp_primed, __ATOMIC_ACQUIRE) &&
+               !__atomic_load_n(&exp_injected, __ATOMIC_ACQUIRE) &&
+               xTaskGetCurrentTaskHandle() == xTaskGetIdleTaskHandleForCore(0)) {
+        /* Active idle just entered ssKernelService() before ss_deadline_expire().
+         * Hold past exp_key with CNTP stopped so ss_deadline_expire() pops the
+         * higher-priority deadline in task context with no PPI30 pending on exit,
+         * matching the level-deasserted / GIC propagation window. */
+        __atomic_store_n(&exp_injected, 1, __ATOMIC_RELEASE);
+        __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
+        while (counter() < exp_key) __asm__ volatile("yield");
+    }
+    return previous;
+}
+
 void __wrap_vPortClearInterruptMask(UBaseType_t mask)
 {
     /* Active idle restores its API mask after the general service and
@@ -113,6 +157,24 @@ void __wrap_vPortClearInterruptMask(UBaseType_t mask)
         __atomic_store_n(&mf_selected_idle, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&mf_armed, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&mf_triggered, 1, __ATOMIC_RELEASE);
+    } else if (portGET_CORE_ID() == 0 && phase == IDLE_CONTROL_WAKE &&
+               __atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) == 2 &&
+               xTaskGetCurrentTaskHandle() == xTaskGetIdleTaskHandleForCore(0)) {
+        /* ssKernelControlDrainSlow() just set control_draining = true and is
+         * opening PMR. Unmask first so the move SGI0 is taken and discarded,
+         * then have CPU1 wake the higher-priority CPU0 task and wait until its
+         * band SGI is also taken and discarded while control_draining is true. */
+        __real_vPortClearInterruptMask(mask);
+        const uint32_t sgi_before = __atomic_load_n(&qemu_smp_sgi_irqs[0], __ATOMIC_RELAXED);
+        __atomic_store_n(&ctrl_step, 3, __ATOMIC_RELEASE);
+        const uint64_t limit = ctrl_far_key;
+        while (__atomic_load_n(&qemu_smp_sgi_irqs[0], __ATOMIC_RELAXED) == sgi_before &&
+               counter() < limit)
+            __asm__ volatile("yield");
+        require(__atomic_load_n(&qemu_smp_sgi_irqs[0], __ATOMIC_RELAXED) > sgi_before,
+                "wake SGI did not arrive during idle control drain");
+        __atomic_store_n(&ctrl_step, 4, __ATOMIC_RELEASE);
+        return;
     }
     __real_vPortClearInterruptMask(mask);
 }
@@ -147,6 +209,16 @@ void ss_kernel_test_expired(unsigned cpu, void *task, uint64_t key)
     } else if (phase == REMOTE_SELECT_IDLE) {
         require(cpu == 1 && task == &mig_waiter_tcb && key == mig_key,
                 "wrong migrated task or deadline expired");
+    } else if (phase == IDLE_CONTROL_WAKE) {
+        require(false, "far deadline expired before idle-serviced remote wake ran");
+    } else if (phase == IDLE_SERVICE_EXPIRED) {
+        if (!__atomic_load_n(&exp_primed, __ATOMIC_ACQUIRE)) {
+            require(cpu == 0 && task == &idle_waiter_tcb && key == exp_prime_key,
+                    "wrong idle-service prime task or deadline");
+        } else {
+            require(cpu == 0 && task == &idle_wake_tcb && key == exp_key,
+                    "wrong idle-service expired task or deadline");
+        }
     }
     __atomic_fetch_add(&expired, 1, __ATOMIC_RELAXED);
 }
@@ -158,6 +230,14 @@ void vApplicationPassiveIdleHook(void)
         require((timer_control() & 3) == 1 && timer_compare() == idle_key,
                 "WFI reached with the published deadline unarmed");
         slept_future = true;
+    } else if (portGET_CORE_ID() == 0 && phase == IDLE_CONTROL_WAKE &&
+               __atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) == 4 &&
+               !__atomic_load_n(&ctrl_woke, __ATOMIC_ACQUIRE)) {
+        require(false, "WFI reached with a runnable task after idle control drain");
+    } else if (portGET_CORE_ID() == 0 && phase == IDLE_SERVICE_EXPIRED &&
+               __atomic_load_n(&exp_injected, __ATOMIC_ACQUIRE) &&
+               !__atomic_load_n(&exp_woke, __ATOMIC_ACQUIRE)) {
+        require(false, "WFI reached with a runnable task after idle deadline expiry");
     }
     __asm__ volatile("dsb sy\n wfi" ::: "memory");
 }
@@ -231,9 +311,46 @@ static void cpu1_corruptor(void *unused)
             }
             __atomic_store_n(&cpu1_corrupted, 1, __ATOMIC_RELEASE);
             __asm__ volatile("msr daifclr, #2" ::: "memory");
+        } else if (phase == IDLE_CONTROL_WAKE) {
+            const uint64_t limit = ctrl_far_key;
+            while (__atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) < 1 && counter() < limit)
+                __asm__ volatile("yield");
+            require(__atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) == 1,
+                    "CPU0 idle did not enter service for control wake");
+            require(ss_kernel_test_move((TaskHandle_t)&early_tcb, 1),
+                    "publish control move for CPU0");
+            __atomic_store_n(&ctrl_step, 2, __ATOMIC_RELEASE);
+            while (__atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) < 3 && counter() < limit)
+                __asm__ volatile("yield");
+            require(__atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) == 3,
+                    "CPU0 idle did not open control drain");
+            xTaskNotifyGive((TaskHandle_t)&idle_wake_tcb);
         }
         /* Blocking immediately enters ssKernelSwitch(1) selecting EL0 idle. */
     }
+}
+
+static void idle_wake_worker(void *unused)
+{
+    (void)unused;
+    /* Phase 4: woken remotely while CPU0 active idle drained control work. */
+    require(ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 1, "idle wake control trigger");
+    require(portGET_CORE_ID() == 0, "idle wake worker not on CPU0");
+    require(counter() < ctrl_far_key, "idle-serviced remote wake stalled until far deadline");
+    __atomic_store_n(&ctrl_woke, 1, __ATOMIC_RELEASE);
+    xTaskNotifyGive((TaskHandle_t)&idle_waiter_tcb);
+
+    /* Phase 5: deadline expired inside CPU0 active idle's ssKernelService(). */
+    require(ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 1, "idle wake expiry trigger");
+    require(portGET_CORE_ID() == 0, "idle wake expiry worker not on CPU0");
+    exp_key = counter() + ticks_per_ms();
+    require(ss_kernel_notify_take_until(0, exp_key) == 2,
+            "idle-service expired wait did not expire");
+    require(counter() < exp_far_key, "idle-service expired wake stalled until far deadline");
+    __atomic_store_n(&exp_woke, 1, __ATOMIC_RELEASE);
+    xTaskNotifyGive((TaskHandle_t)&idle_waiter_tcb);
+    vTaskSuspend(NULL);
+    require(false, "idle wake worker resumed");
 }
 
 static void mig_waiter(void *unused)
@@ -325,7 +442,43 @@ static void wait_at_idle(void *unused)
     require(__atomic_load_n(&expired, __ATOMIC_RELAXED) == 8,
             "migrated deadline did not expire");
 
-    platform_puts("PASS idle timer: deferred PPI30, mandatory-frame expiry, CPU0/CPU1 desync repair and remote idle-select wake\n");
+    /* Phase 4: Remote wake SGI discarded during CPU0 active idle's control drain,
+     * then drained in the same ssKernelService() pass before WFI. */
+    vTaskCoreAffinitySet((TaskHandle_t)&early_tcb, 3);
+    __atomic_store_n(&ctrl_step, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ctrl_woke, 0, __ATOMIC_RELAXED);
+    ctrl_far_key = counter() + 20 * ticks_per_ms();
+    phase = IDLE_CONTROL_WAKE;
+    xTaskNotifyGive((TaskHandle_t)&cpu1_corruptor_tcb);
+    require(ss_kernel_notify_take_until(0, ctrl_far_key) == 1,
+            "idle control-wake far waiter expired before woken task ran");
+    require(__atomic_load_n(&ctrl_woke, __ATOMIC_ACQUIRE) == 1 &&
+            __atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) == 4,
+            "idle control-wake phase did not exercise drain window");
+
+    /* Phase 5: Higher-priority deadline expired inside CPU0 active idle's
+     * ssKernelService() with a later deadline still in the heap. First finish
+     * the previous active-idle iteration through WFI so CPU0 resumes idle at
+     * the top of its loop (prvCheckTasksWaitingTermination -> ssKernelService). */
+    __atomic_store_n(&exp_primed, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&exp_injected, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&exp_woke, 0, __ATOMIC_RELAXED);
+    phase = IDLE_SERVICE_EXPIRED;
+    exp_prime_key = counter() + ticks_per_ms();
+    require(ss_kernel_notify_take_until(0, exp_prime_key) == 2,
+            "idle expiry prime wait did not expire");
+    __atomic_store_n(&exp_primed, 1, __ATOMIC_RELEASE);
+    xTaskNotifyGive((TaskHandle_t)&idle_wake_tcb);
+    require(ss_kernel_test_deadlines(0) == 1, "idle expiry worker did not publish deadline");
+    exp_far_key = exp_key + 20 * ticks_per_ms();
+    require(ss_kernel_notify_take_until(0, exp_far_key) == 1,
+            "idle expiry far waiter expired before woken task ran");
+    require(__atomic_load_n(&exp_woke, __ATOMIC_ACQUIRE) == 1 &&
+            __atomic_load_n(&exp_injected, __ATOMIC_ACQUIRE) == 1 &&
+            __atomic_load_n(&expired, __ATOMIC_RELAXED) == 10,
+            "idle-service expiry phase did not exercise service window");
+
+    platform_puts("PASS idle timer: deferred PPI30, mandatory-frame expiry, CPU0/CPU1 desync repair, remote idle-select wake and active-idle service wake\n");
     platform_exit(0);
 }
 
@@ -376,6 +529,8 @@ void kernel_main(void)
                 cpu1_corruptor_stack, &cpu1_corruptor_tcb, 2) != NULL, "create cpu1 corruptor");
     require(xTaskCreateStaticAffinitySet(mig_waiter, "migwait", 1024, NULL, 5,
                 mig_waiter_stack, &mig_waiter_tcb, 1) != NULL, "create mig waiter");
+    require(xTaskCreateStaticAffinitySet(idle_wake_worker, "idlwake", 1024, NULL, 5,
+                idle_wake_stack, &idle_wake_tcb, 1) != NULL, "create idle wake worker");
     vTaskStartScheduler();
     require(false, "scheduler returned");
 }
