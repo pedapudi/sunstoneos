@@ -150,9 +150,9 @@ int a733_radio_events_retire(void *cookie)
     }
     int disabled=gicv3_spi_masked(&e->irq);
     if(disabled<0)return -1;
-    if(!disabled||(event_read(GIC+0x318)&BIT194))return 0;
-    /* Controller delivery is now disabled and read back. A stale pending
-     * level may be cleared only after the last active handler has returned. */
+    if(!disabled)return 0;
+    /* Controller delivery is now disabled and read back, and the last active handler has returned. A stale pending
+     * level may be cleared. */
     event_write(GIC+0x298,BIT194);
     if((event_read(GIC+0x218)|event_read(GIC+0x318))&BIT194)return 0;
     e->retired=1;return 1;

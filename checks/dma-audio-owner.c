@@ -391,10 +391,18 @@ int gicv3_spi_rearm(const struct gicv3_spi *line)
     hw_irq_masked_flag = 0;
     return 1;
 }
+/* The distributor's answer (drivers/gpu/gicv3_spi.c): -1 while enabled, 0 while the line is active. A handler another
+ * core took before the mask returns (writes end-of-interrupt) after hw_handler_polls observations. */
+static unsigned hw_handler_polls;
 int gicv3_spi_masked(const struct gicv3_spi *line)
 {
     assert(line->intid == DMA0_INTID);
     if (!hw_irq_masked_flag) return -1;
+    uint32_t *active = &reg_gic[(0x300u + DMA0_GIC_WORD) / 4u];
+    if (*active & DMA0_GIC_BIT) {
+        if (--hw_handler_polls == 0) *active &= ~DMA0_GIC_BIT;
+        return 0;
+    }
     hw_irq_retired_flag = 1;
     return 1;
 }
@@ -790,9 +798,13 @@ static void test_ram_copy_lifecycle(void)
     cur_task = main_task_handle;
     assert(ss_dma_owner_stats(NULL) == 0);
 
-    /* OS stop cleanly retires INTID 143, verifies adopted state and releases clock lease. */
+    /* OS stop cleanly retires INTID 143, verifies adopted state and releases clock lease. A handler on another core is
+     * still active when the stop begins: the close waits for it and then retires the line. */
+    reg_gic[(0x300u + DMA0_GIC_WORD) / 4u] |= DMA0_GIC_BIT;
+    hw_handler_polls = 3;
     trigger_os_stop();
     assert(os_quiesce_result(&os_dma_owner.quiesce) == OS_QUIESCE_DONE);
+    assert(hw_handler_polls == 0 && !(reg_gic[(0x300u + DMA0_GIC_WORD) / 4u] & DMA0_GIC_BIT));
     assert(hw_irq_retired_flag == 1 && dma.token.id == 0);
     puts("PASS test 2: DMA0 adoption, ch1 RAM copy lifecycle, zero steady-state AT/locks and stats guards");
 }

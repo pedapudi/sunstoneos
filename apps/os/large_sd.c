@@ -309,9 +309,8 @@ static int sd_irq_mask_settled(void)
     for (unsigned tries = 0; tries < GIC_TRIES; ++tries) {
         if(!sd_time_left(UINT64_MAX))return 0;
         int r = gicv3_spi_masked(&sd_gic);
-        /* The owner may run on another core than the handler (A733_SMP_SERVICE_MASK): a handler taken before the mask
-         * keeps INTID 193 active until it returns, and the owner reconfigures the controller only after that. */
-        if (r > 0 && (sd_irq_state() & 4u)) { sd_pause(); continue; }
+        /* gicv3_spi_masked answers 1 only when no handler is still active: the owner may run on another core than the
+         * handler (A733_SMP_SERVICE_MASK) and reconfigures the controller only after the handler has returned. */
         if (r) {
             /* A level interrupt that fired while the source was unserved leaves its pending bit set; the platform wants none it cannot
              * explain. With the source masked the owner may clear a stale one (GICD_ICPENDR, word 6); a line still asserted stays pending

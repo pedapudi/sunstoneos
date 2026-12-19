@@ -41,6 +41,9 @@ uint32_t __wrap_ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickT
 int gicv3_spi_mask(const struct gicv3_spi *s)
 {assert((host_critical_depth()||host_in_isr())&&s->intid==187);
  if(gic)gic[0x114/4]&=~BIT(27);return 1;}
+/* The distributor's answer (drivers/gpu/gicv3_spi.c): 0 while RWP is set or the line is active, -1 while enabled. */
+int gicv3_spi_masked(const struct gicv3_spi *s)
+{assert(s->intid==187&&gic);return gic[0]>>31?0:gic[0x114/4]&BIT(27)?-1:gic[0x314/4]&BIT(27)?0:1;}
 int gicv3_spi_rearm(const struct gicv3_spi *s)
 {assert((host_critical_depth()||host_in_isr())&&s->intid==187);
  assert(!stopped_source);if(gic)gic[0x114/4]|=BIT(27);++rearms;return 1;}

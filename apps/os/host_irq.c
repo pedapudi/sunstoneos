@@ -32,9 +32,7 @@ static uint32_t read32(unsigned off)
 static int quiescent_mask(void)
 {
     if(!irq.masked){irq.masked=1;if(!gicv3_spi_mask(&source))return -1;}
-    if(read32(0)&(1u<<31))return 0;
-    if(read32(0x114)&(1u<<27))return -1;
-    return read32(0x314)&(1u<<27)?0:1;
+    return gicv3_spi_masked(&source);
 }
 int board_host_irq_bind(void)
 {

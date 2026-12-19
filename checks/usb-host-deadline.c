@@ -27,6 +27,7 @@ int board_service_blocked_until(unsigned service,uint64_t budget)
 {assert(service==BOARD_SERVICE_USB2&&budget==A733_USB2_NO_DEADLINE&&budget>host_time_us());return 1;}
 /* The GIC masks and rearms under the kernel critical section or in the handler. */
 int gicv3_spi_mask(const struct gicv3_spi *source){assert((host_critical_depth()||host_in_isr())&&source->intid==187);return 1;}
+int gicv3_spi_masked(const struct gicv3_spi *source){(void)source;assert(!"this check holds no distributor");return -1;}
 int gicv3_spi_rearm(const struct gicv3_spi *source){assert((host_critical_depth()||host_in_isr())&&source->intid==187);return 1;}
 int a733_xhci_interrupt_start(struct a733_xhci *core){(void)core;return 1;}
 int a733_xhci_interrupt_begin(struct a733_xhci *core){(void)core;return 1;}

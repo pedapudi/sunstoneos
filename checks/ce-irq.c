@@ -223,7 +223,9 @@ static uint32_t prng = 0x2468ace1u;
 
 int gicv3_spi_rearm(const struct gicv3_spi *s) { (void)s; gic_isenabler |= CE_BIT200; return 1; }
 int gicv3_spi_mask(const struct gicv3_spi *s) { (void)s; gic_isenabler &= ~CE_BIT200; return 1; }
-int gicv3_spi_masked(const struct gicv3_spi *s) { (void)s; return (gic_isenabler & CE_BIT200) == 0; }
+/* The distributor's answer (drivers/gpu/gicv3_spi.c): -1 while enabled, 0 while a handler is active. */
+int gicv3_spi_masked(const struct gicv3_spi *s)
+{ (void)s; return gic_isenabler & CE_BIT200 ? -1 : gic_isactiver & CE_BIT200 ? 0 : 1; }
 
 static uint32_t rd_le32(const uint8_t *p)
 { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
@@ -253,6 +255,10 @@ static void complete_dma_buffer(uint32_t doorbell)
         for (uint32_t i = 0; i < n; ++i) dst[i] = src[i] ^ 0x5au;
     }
 }
+
+/* A handler that another core took before the close masked the line, and that returns 300 us later. */
+static unsigned handler_returns;
+static void handler_return(void *arg) { (void)arg; gic_isactiver &= ~CE_BIT200; ++handler_returns; }
 
 static void fire_irq(void *arg)
 {
@@ -328,6 +334,7 @@ int os_owner_update(uintptr_t a, uint32_t mask, uint32_t value)
     uint32_t *r = a == CE_CCU + 0xac0u ? &ccu_ac0 : a == CE_CCU + 0xac4u ? &ccu_ac4 :
                   a == CE_CCU + 0x5e4u ? &ccu_5e4 : NULL;
     assert(r != NULL);
+    assert(!(gic_isactiver & CE_BIT200)); /* no clock or reset changes while a handler may still read the engine */
     *r = (*r & ~mask) | (value & mask);
     if (r == &ccu_ac4 && !(ccu_ac4 & 0x30000u)) ce_icr = ce_isr = ce_lpc = 0;
     return 1;
@@ -389,12 +396,14 @@ static void driver_task(void *unused)
 
     /* 5. Real OS quiesce: ce_task drains, retires INTID 200, gates clocks, releases lease & umem. */
     stop_req = 1;
+    gic_isactiver |= CE_BIT200;
+    host_run_at(host_time_us() + 300, handler_return, NULL);
     unsigned at = 0;
     while (os_quiesce_step_to(note_fault, OS_QUIESCE_DEVICES, &at) == OS_QUIESCE_PENDING)
         vTaskDelay(1);
     assert(os_quiesce_result(&ce_owner.quiesce) == OS_QUIESCE_DONE);
     assert(ccu_ac0 == 0 && ccu_ac4 == 0 && ccu_5e4 == 0x00040302u && !umem_allocd);
-    assert((gic_isenabler & CE_BIT200) == 0);
+    assert((gic_isenabler & CE_BIT200) == 0 && handler_returns == 1 && !gic_isactiver);
     /* Post-quiesce: calls fail and exclusive CE clock lease is free again. */
     assert(ss_ce_hash(SS_CE_SHA256, NULL, 0, "x", 1, digest, 32) == -1);
     assert(a733_clock_acquire(&providers.shared.clocks, 999, A733_CLOCK_PERI0, A733_CLOCK_CE,

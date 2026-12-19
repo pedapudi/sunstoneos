@@ -343,6 +343,11 @@ static int drained(void)
     const int s=a733_uart_poll(&bt.uart);
     return s==A733_UART_DRAINED||s==A733_UART_FAULT||s<0;
 }
+/* Masks INTID 35 and waits, bounded, until no handler is running for it: gicv3_spi_masked answers 1 only when the line is
+ * disabled and not active. The handler runs on the line's core (A733_SMP_NETWORK_CORE), the radio owner's, so today
+ * nothing runs concurrently with the close; the wait keeps os_bluetooth_irq's stores (masked, pending, hfp_irq_at)
+ * ahead of the next open's reset of them if the owner and the line are ever placed on different cores. The wait is
+ * delay_us, not os_owner_sleep_us, which would swallow a radio wake hint. */
 static int gic_masked(void)
 {
     int r=gicv3_spi_mask(&bt.gic);

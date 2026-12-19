@@ -40,6 +40,9 @@ int a733_xhci_work_pending(const struct a733_xhci *x)
 {assert(!host_critical_depth()&&x==&board.host.core);return work_pending;}
 int gicv3_spi_mask(const struct gicv3_spi *s)
 {assert((host_critical_depth()||host_in_isr())&&s->intid==187);regs[0x114/4]&=~(1u<<27);return 1;}
+/* The distributor's answer (drivers/gpu/gicv3_spi.c): 0 while RWP is set or the line is active, -1 while enabled. */
+int gicv3_spi_masked(const struct gicv3_spi *s)
+{assert(s->intid==187);return regs[0]>>31?0:regs[0x114/4]&(1u<<27)?-1:regs[0x314/4]&(1u<<27)?0:1;}
 int gicv3_spi_rearm(const struct gicv3_spi *s)
 {assert((host_critical_depth()||host_in_isr())&&s->intid==187);if(regs[0]>>31)return 0;if(rearm_fail)return -1;regs[0x114/4]|=1u<<27;return 1;}
 int a733_xhci_interrupt_start(struct a733_xhci *x)

@@ -67,7 +67,7 @@ int gicv3_spi_mask(const struct gicv3_spi *irq)
     model.rwp_until=host_time_us()+model.rwp_delay;return 1;
 }
 int gicv3_spi_masked(const struct gicv3_spi *irq)
-{assert(irq->intid==194);return host_time_us()<model.rwp_until?0:model.enabled?-1:1;}
+{assert(irq->intid==194);return host_time_us()<model.rwp_until||(!model.enabled&&model.active)?0:model.enabled?-1:1;}
 int gicv3_spi_rearm(const struct gicv3_spi *irq)
 {
     assert(irq->intid==194);

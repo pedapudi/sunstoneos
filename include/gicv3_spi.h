@@ -23,8 +23,14 @@ int gicv3_spi_mask(const struct gicv3_spi *);
  * Neither operation acknowledges, clears pending state, or sends EOI.
  */
 int gicv3_spi_rearm(const struct gicv3_spi *);
-/* Observe a prior disable: 0 while GICD_CTLR.RWP is set, 1 after RWP clears
- * and ISENABLER confirms disabled, -1 for invalid binding/still enabled.
+/* Observe a prior disable: 0 while GICD_CTLR.RWP is set or while the interrupt
+ * is still active (a handler taken before the disable has not finished, and may
+ * run on another core), 1 after RWP clears, ISENABLER confirms disabled and
+ * ISACTIVER is clear, -1 for invalid binding/still enabled. 1 means no handler
+ * for this interrupt is running and none will start, so the caller may then
+ * gate the device's clock or assert its reset. A pending bit does not stop it
+ * (a disabled interrupt is not forwarded); a caller that must reopen without a
+ * stale delivery clears it with GICD_ICPENDR once this returns 1.
  * The caller bounds deferred observations; this function issues no writes. */
 int gicv3_spi_masked(const struct gicv3_spi *);
 #endif

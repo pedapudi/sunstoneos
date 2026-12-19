@@ -190,7 +190,7 @@ static int irq_retire(void)
     for (unsigned tries = 0; tries < 100u; ++tries) {
         const int masked = gicv3_spi_masked(&ce_line);
         if (masked < 0) return 0;
-        if (masked && !(os_owner_rd(CE_GIC + 0x318) & CE_BIT200)) break;
+        if (masked) break;
         if (tries == 99u) return 0;
         os_owner_sleep_us(10);
     }

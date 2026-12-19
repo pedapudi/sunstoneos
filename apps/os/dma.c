@@ -190,7 +190,7 @@ static int dma_irq_retire(void)
     for (unsigned tries = 0; tries < 100u; ++tries) {
         const int masked = gicv3_spi_masked(&dma_line);
         if (masked < 0) return 0;
-        if (masked && !(os_owner_rd(DMA0_GIC + 0x300u + DMA0_GIC_WORD) & DMA0_GIC_BIT)) break;
+        if (masked) break;
         if (tries == 99u) return 0;
         os_owner_sleep_us(10);
     }

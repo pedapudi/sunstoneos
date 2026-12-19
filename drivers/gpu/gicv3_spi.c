@@ -33,8 +33,12 @@ int gicv3_spi_rearm(const struct gicv3_spi *s)
 int gicv3_spi_masked(const struct gicv3_spi *s)
 {
     if(!valid(s))return -1;
+    const uint32_t bit=UINT32_C(1)<<(s->intid%32);
     /* GICD_CTLR.RWP completes propagation of ICENABLER before verification. */
     if(*reg(s,0)&(UINT32_C(1)<<31))return 0;
     __asm__ volatile("dsb sy":::"memory");
-    return (*reg(s,0x100+4*(s->intid/32))&(UINT32_C(1)<<(s->intid%32)))?-1:1;
+    if(*reg(s,0x100+4*(s->intid/32))&bit)return -1;
+    /* A delivery taken before the disable stays active (GICD_ISACTIVER) until its handler writes end-of-interrupt, and
+     * that handler may be running on another core. A pending bit is not read: a disabled interrupt is not forwarded. */
+    return (*reg(s,0x300+4*(s->intid/32))&bit)?0:1;
 }
