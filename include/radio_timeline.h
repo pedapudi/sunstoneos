@@ -82,6 +82,10 @@ enum radio_timeline_kind {
     /* The network task's download sampled every 100 ms by the owner (apps/os/board-radio.c sample_follow), kept in the list
      * only: a the measure, b the milliseconds since the download phase began, us its value over the interval. */
     RADIO_TL_SAMPLE,
+    /* The owner's interrupt wakes by the time from the radio's interrupt to the owner running, when a phase ends, kept in
+     * the list only (radio_timeline_irq_run): a the phase, b the bucket and us the wakes in it, or b = 65535 and us the
+     * longest time in microseconds. */
+    RADIO_TL_IRQ_RUN,
     RADIO_TL_KINDS
 };
 struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };
@@ -90,6 +94,18 @@ struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };
  * registers when it logs nothing but receive status and credit readings; otherwise it is empty. */
 enum radio_timeline_pass { RADIO_PASS_DATA, RADIO_PASS_REGISTERS, RADIO_PASS_EMPTY, RADIO_PASS_WAIT, RADIO_PASS_KINDS };
 struct radio_timeline_passes { uint64_t us[RADIO_PASS_KINDS]; uint32_t n[RADIO_PASS_KINDS]; };
+/* The time from the radio's interrupt to the owner running, of each wake the interrupt caused, in buckets four to the
+ * octave (a bucket spans a quarter of its lower bound or less): bucket i below 4 holds i microseconds, and bucket
+ * 4(e-1)+m for e >= 2 holds [(4+m)2^(e-2), (5+m)2^(e-2)). The last bucket holds everything from 114,688 us up, which only the
+ * recorded maximum tells apart. One per phase, like the passes. */
+#define RADIO_IRQ_RUN_BUCKETS 64u
+struct radio_timeline_irq_run { uint32_t n[RADIO_IRQ_RUN_BUCKETS]; uint32_t max_us; };
+static inline unsigned radio_irq_run_bucket(uint32_t us)
+{
+    if(us<4u)return us;
+    const unsigned e=31u-(unsigned)__builtin_clz(us),i=4u*(e-1u)+((us>>(e-2u))&3u);
+    return i<RADIO_IRQ_RUN_BUCKETS?i:RADIO_IRQ_RUN_BUCKETS-1u;
+}
 #define RADIO_TIMELINE_EVENTS 16384u
 #define RADIO_TIMELINE_SILENCE_US 100000u
 #define RADIO_TIMELINE_GAPS 4u
@@ -148,6 +164,7 @@ struct radio_timeline {
     uint8_t phase, started;
     uint32_t wake_us, sleep_us, pass_data, pass_registers; /* the owner's current pass or wait */
     struct radio_timeline_passes passes[5]; /* per phase, 0 outside the phases */
+    struct radio_timeline_irq_run irq_run[5]; /* per phase, 0 outside the phases; the owner alone writes it */
     uint32_t echo_logged; /* echo events offered to the list; atomic */
     struct radio_timeline_echo open[RADIO_TIMELINE_ECHOES_OPEN];
     struct radio_timeline_gap gap[RADIO_TIMELINE_GAPS];
@@ -232,6 +249,22 @@ static inline void radio_timeline_list(struct radio_timeline *t,unsigned kind,un
     const uint32_t i=__atomic_fetch_add(&t->echo_logged,1u,__ATOMIC_RELAXED);
     if(i<RADIO_TIMELINE_ECHO_EVENTS)
         t->echo[i]=(struct radio_timeline_event){.us=us,.kind=(uint8_t)kind,.a=(uint8_t)a,.b=(uint16_t)(b<65535u?b:65535u)};
+}
+/* Counts one interrupt wake of the owner, `us` microseconds from the interrupt to the owner running. */
+static inline void radio_timeline_irq_run(struct radio_timeline *t,uint32_t us)
+{
+    if(!t||!t->started)return;
+    struct radio_timeline_irq_run *h=&t->irq_run[t->phase<5u?t->phase:0u];
+    ++h->n[radio_irq_run_bucket(us)];
+    if(us>h->max_us)h->max_us=us;
+}
+/* Puts a phase's interrupt wakes into the list (RADIO_TL_IRQ_RUN) as the phase ends, and starts its count again. */
+static inline void radio_timeline_irq_run_list(struct radio_timeline *t,unsigned ended)
+{
+    struct radio_timeline_irq_run *h=&t->irq_run[ended<5u?ended:0u];
+    for(unsigned k=0;k<RADIO_IRQ_RUN_BUCKETS;++k)if(h->n[k])radio_timeline_list(t,RADIO_TL_IRQ_RUN,ended,k,h->n[k]);
+    radio_timeline_list(t,RADIO_TL_IRQ_RUN,ended,65535u,h->max_us);
+    *h=(struct radio_timeline_irq_run){0};
 }
 /* The owner's part of following echoes: a request handed on, its reply taken, and the writes that carry replies. */
 static inline void radio_timeline_echo(struct radio_timeline *t,unsigned kind,unsigned a,uint32_t us,uint32_t seq)

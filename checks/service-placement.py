@@ -11,9 +11,10 @@ entry, and each entry's handler is classed by its owner:
   (RTC). Its interrupt must be routed to core 0, and the affinity its start function passes to the task creator
   must be core 0 alone. The images built with the service mask spread over cores 0 to 3 (core 5 is the network
   owner's, core 4 the applications') make an owner that takes the service mask visible as 0xf.
-- The radio owner, the network owner, runs on the core its interrupts are routed to (the radio module's, which
-  a733_radio_events_begin requires, and UART1's for the Bluetooth service it runs): A733_SMP_NETWORK_CORE, the service
-  core or the core 5 that a build starting the network dedicates to it.
+- The radio owner, the network owner, runs on A733_SMP_NETWORK_CORE, the service core or the core 5 that a build
+  starting the network dedicates to it. UART1's interrupt goes to that core, for the Bluetooth service it runs. The
+  radio module's interrupt goes to that core too, or to the service core in a build that measures the cross-core wake
+  (SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE); a733_radio_events_begin requires the route.
 - An owner bound to a device core (the NPU service) is checked where its binding is made: os_npu_irq_bind and
   checks/latency-npu.py.
 
@@ -82,8 +83,9 @@ CORE0 = {
                          'interrupt work off the application\'s cores'),
 }
 RADIO = {
-    'os_radio_irq': 'a733_radio_events_begin requires the owner on the route\'s core; apps/os/main.c pins the owner to '
-                    'A733_SMP_NETWORK_CORE, the core of the route',
+    'os_radio_irq': 'the handler and the owner exclude each other across cores (the kernel\'s interrupt lock around the '
+                    'masked and pending state, atomics for the rest); a733_radio_events_begin requires the route on '
+                    'A733_SMP_RADIO_IRQ_CORE and apps/os/main.c pins the owner to A733_SMP_NETWORK_CORE',
     'os_bluetooth_irq': 'the Bluetooth controller service runs on the radio owner; its line goes to the radio owner\'s core, '
                         'so the handler\'s notification never crosses cores',
 }

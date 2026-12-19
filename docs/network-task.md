@@ -359,9 +359,24 @@ The image serves the local exchange and the HTTP exchange. A link loss starts th
 ([radio service stages](designs/radio-service-stages.md)). A
 fixed address has no name server, since the task takes its name server from DHCP.
 
-The image records core 0's time per task and per interrupt for each phase (`include/core_load.h`). The network's time
-is the radio owner's, since the network task runs in it; with the owner on the network core, core 0's record holds the
-other services alone.
+The image records core 0's time per task and per interrupt for each phase (`include/core_load.h`), and the radio's
+interrupt (INTID 194) wherever it is routed. The network's time is the radio owner's, since the network task runs in
+it; with the owner on the network core, core 0's record holds the other services alone. The record also lists the
+owner's interrupt wakes by the time from the interrupt to the owner running, per phase, and `tools/radio_result.py`
+reads them with the interrupt's rate and handler time as `timeline.interrupt_cost`. A build with
+`SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` routes INTID 194 to core 0 and keeps the owner on core 5, to measure what that
+costs.
+
+Six LAN runs on board 3-1 on 2026-12-18 compared the two placements, alternating, three each, from one tree. With the
+interrupt on core 5 (entries 1797663983244168294-dfedf32e, 1797664159889850176-e65d2191,
+1797664313061740763-b00abc21), the owner ran 3 to 4 us after the interrupt at the median, at most 6 us. With it on core 0
+(entries 1797664089833916233-7756f3fa, 1797664236459172800-0929b87b, 1797664389644629185-f4c7e64d), the median was 4 to 5
+us and the maximum 10 to 13 us: the cross-core wake adds about 1 us typically and 7 us at worst. The handler took 1.3 to
+1.6 us per interrupt on core 0 and 1.5 to 2.0 us on core 5. The download raised about 9,000 interrupts a second, which
+cost core 0 1.4% of its time. The rates overlapped: the reference upload ran at 223 to 281 Mbit/s with the interrupt on
+core 5 and 134, 223 and 230 with it on core 0; the current upload at 175 to 199 against 171 to 192; the download at 271
+to 287 against 289 to 292. Core 0 ran nothing else heavy in these runs, so they measure the wake and the handler alone,
+not core 0's other services under this load, and not its longest masked spans.
 
 The OS image replaced FreeRTOS+TCP with the network task after alternating runs of both on 2026-12-09, each with
 6-second phases against the local peer on the same access point. The network task's TCP used CUBIC in these runs:

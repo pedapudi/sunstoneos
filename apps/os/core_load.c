@@ -1,4 +1,5 @@
-/* Read the radio timeline's core-0 projection of the system counters. */
+/* Read the radio timeline's projection of the system counters: core 0's tasks and interrupts, and the radio's interrupt
+ * where it is routed. */
 #include "core_load.h"
 #include "ss_account.h"
 #include "os_obs_memory.h"
@@ -13,6 +14,15 @@ struct core_load_item {
     unsigned slot;
     bool named;
 };
+/* The radio module's interrupt (INTID 194) is counted on whichever core it is routed to, so that the report reads the
+ * same whether the line is on the radio owner's core or on core 0 (SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE). */
+#define RADIO_INTID "194"
+static bool counted(const char *path)
+{
+    if (!strncmp(path,"irq/0/",6)) return true;
+    const char *intid=strchr(path+4,'/');
+    return intid && !strcmp(intid+1,RADIO_INTID);
+}
 static uint32_t microseconds(uint64_t ticks, uint64_t frequency)
 {
     return (uint32_t)((ticks / frequency) * 1000000 +
@@ -50,7 +60,7 @@ static void scan(struct core_load_item **head, struct core_load_report *out,
     bool overflow=false, overflow_name=false;
     int rc;
     while ((rc=ss_obs_next(&cursor,irq ? "irq":"task",&e))==1) {
-        if (irq && strncmp(path,"irq/0/",6)) continue;
+        if (irq && !counted(path)) continue;
         forget_before(head,e.id,&taken);
         struct core_load_item *p=*head;
         if (!p || p->id!=e.id) {

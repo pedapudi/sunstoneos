@@ -177,10 +177,11 @@ const struct a733_irq_route a733_irq_routes[] = {
      * the same core. */
     {35,A733_SMP_NETWORK_CORE,0xd8,os_bluetooth_irq},
     /* Every linked service's line is routed here, and each owner enables its line at start or at open. A line whose owner
-     * never starts stays quiet: its controller is unpowered or held in reset until the owner starts it. The radio module's line goes to the radio owner's core (A733_SMP_NETWORK_CORE), where
-     * a733_radio_events_begin requires it. */
+     * never starts stays quiet: its controller is unpowered or held in reset until the owner starts it. The radio module's
+     * line goes to A733_SMP_RADIO_IRQ_CORE, the radio owner's core unless the build splits them; the handler notifies the
+     * owner across cores, and a733_radio_events_begin requires this route. */
 #ifdef SUNSTONE_A733_RADIO_IRQ
-    {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},
+    {194,A733_SMP_RADIO_IRQ_CORE,0xd8,os_radio_irq},
 #endif
     /* Non-secure Crypto Engine completion interrupt (GIC SPI 168, INTID 200), in every image: the CE owner
      * (apps/os/ce.c) runs on core 0, where this route points. Secure INTID 201 stays
@@ -250,4 +251,8 @@ const struct a733_irq_route a733_irq_routes[] = {
 struct ss_account_irq ss_account_spi[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])];
 #endif
 const unsigned a733_irq_route_count=sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0]);
+#ifdef SUNSTONE_A733_RADIO_IRQ
+/* What a733_radio_events_begin checks the route and the owner against. */
+const unsigned a733_radio_irq_core=A733_SMP_RADIO_IRQ_CORE,a733_radio_owner_core=A733_SMP_NETWORK_CORE;
+#endif
 

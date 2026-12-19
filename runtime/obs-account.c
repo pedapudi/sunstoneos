@@ -296,8 +296,9 @@ static int task_read(void *ctx, struct os_obs_output *out)
     /* A task that could run on an unmeasured core has an unknown lifetime total. */
     return task_time(1) || !LOAD(&task->rt_possible) ? number(out,4,total) : 0;
 }
-/* The lower-rate radio report samples core 0 alone. Its open handle pins the
- * task name and cells even if the scheduler retires it during the scan. */
+/* The lower-rate radio report samples core 0's tasks, and the interrupts of the core they are counted on (core 0's,
+ * and the radio's wherever it is routed). Its open handle pins the task name and cells even if the scheduler retires
+ * it during the scan. */
 int ss_account_radio_task(struct ss_obs_reader *reader, const char **name, uint64_t *ticks)
 {
     struct ss_account_task *task = os_obs_reader_context(reader,task_read);
@@ -368,11 +369,12 @@ static int irq_read(void *ctx, struct os_obs_output *out)
 int ss_account_radio_irq(struct ss_obs_reader *reader, uint64_t *count, uint64_t *ticks)
 {
     struct irq_binding *binding = os_obs_reader_context(reader,irq_read);
-    if (!binding || binding->cpu) return -ENOENT;
-    unsigned seq = atomic_load_explicit(&cores[0].seq,memory_order_acquire);
+    if (!binding || binding->cpu >= SS_ACCOUNT_CPUS) return -ENOENT;
+    struct core *c = &cores[binding->cpu];
+    unsigned seq = atomic_load_explicit(&c->seq,memory_order_acquire);
     *count = LOAD(&binding->row->count);
     *ticks = LOAD(&binding->row->outer_ticks);
-    return valid(&cores[0],seq) ? 0 : -EAGAIN;
+    return valid(c,seq) ? 0 : -EAGAIN;
 }
 static int register_irq(unsigned cpu, unsigned intid, struct ss_account_irq *row)
 {

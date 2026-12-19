@@ -119,6 +119,18 @@ int main(int argc, char **argv)
            after->us[RADIO_PASS_REGISTERS] == before.us[RADIO_PASS_REGISTERS] + 20);
     assert(after->n[RADIO_PASS_EMPTY] == before.n[RADIO_PASS_EMPTY] + 1 && after->us[RADIO_PASS_EMPTY] == before.us[RADIO_PASS_EMPTY] + 10);
     assert(after->n[RADIO_PASS_WAIT] == before.n[RADIO_PASS_WAIT] + 2 && after->us[RADIO_PASS_WAIT] == before.us[RADIO_PASS_WAIT] + 90);
+    /* The owner's interrupt wakes by interrupt-to-running time in the phase 2 (the echo phase here): 90 of 100 us, 9 of
+     * 400 us and one of 5,000 us, then listed as the phase ends; the decoder's bounds for each bucket must hold the time (checks/radio-timeline.py). */
+    const uint32_t wake[] = {100, 400, 5000};
+    const unsigned wakes[] = {90, 9, 1};
+    for (unsigned k = 0; k < 3; ++k)
+        for (unsigned i = 0; i < wakes[k]; ++i) radio_timeline_irq_run(&t, wake[k] + (i % 3));
+    assert(radio_irq_run_bucket(0) == 0 && radio_irq_run_bucket(3) == 3 && radio_irq_run_bucket(4) == 4 &&
+           radio_irq_run_bucket(8) == 8 && radio_irq_run_bucket(9) == 8 && radio_irq_run_bucket(10) == 9 &&
+           radio_irq_run_bucket(114688) == 63 && radio_irq_run_bucket(UINT32_MAX) == 63);
+    assert(t.irq_run[RADIO_TIMELINE_ECHO_PHASE].max_us == 5000);
+    radio_timeline_irq_run_list(&t, RADIO_TIMELINE_ECHO_PHASE);
+    assert(!t.irq_run[RADIO_TIMELINE_ECHO_PHASE].max_us);
     radio_timeline_finish(&t);
     assert(!t.capture);
     const size_t bytes = radio_timeline_bytes(&t);

@@ -124,6 +124,7 @@ static void load_follow(struct board_radio *r,unsigned ended)
         radio_timeline_list(t,RADIO_TL_LOAD_PASSES,ended,k,p->n[k]);
     }
     *p=(struct radio_timeline_passes){0};
+    radio_timeline_irq_run_list(t,ended);
 }
 #ifdef SUNSTONE_NET_TCP_TRACE
 /* A diagnostic build's record of the exchange connection's TCP at the end of each of the four phases, in the host
