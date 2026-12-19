@@ -34,6 +34,7 @@
 #include "application.h"
 #include "a733_smp_placement.h"
 #include "a733_rt_partition.h"
+#include "os-services.h"
 #include "a733_storage_digest.h"
 #include "sunstone_notify.h"
 #include "sunstone_task_capacity.h"
@@ -615,7 +616,7 @@ int os_storage_start(void)
     /* The station takes its networks from the startup pass (wifi_networks). */
     (void)os_wifi_card_begin();
     worker = os_guarded_task_create_affinity(storage_worker, "storage", 64u * 1024u / sizeof(StackType_t), NULL,
-        tskIDLE_PRIORITY + 2, &tcb, a733_rt_effective_service_mask());
+        OS_PRIORITY_STORAGE, &tcb, a733_rt_effective_service_mask());
     return worker != NULL;
 }
 

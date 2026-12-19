@@ -404,7 +404,7 @@ int os_rtc_start(void)
 {
     if(!os_owner_register(&owner,OS_QUIESCE_RTC,OS_SERVICE_RTC))return 0;
     rtc.gic=(struct gicv3_spi){GICD,INTID};
-    owner.task=os_guarded_task_create_affinity(rtc_task,"os-rtc",2048,NULL,4,&owner_tcb,1);
+    owner.task=os_guarded_task_create_affinity(rtc_task,"os-rtc",2048,NULL,OS_PRIORITY_RTC,&owner_tcb,1);
     return owner.task!=NULL;
 }
 

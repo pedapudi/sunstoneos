@@ -8,6 +8,9 @@
 #include "a733_smp_placement.h"
 #include "board.h"
 
+/* Enforce the dependency-derived priority table at build time (apps/os/os-services.h). */
+OS_OWNER_PRIORITY_ASSERTS(configMAX_PRIORITIES, OS_SPACE_SERVICE_CORE_PRIORITY)
+
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
 #include "sunstone_task_capacity.h"
 #include <limits.h>

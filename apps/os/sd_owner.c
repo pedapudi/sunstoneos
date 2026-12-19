@@ -33,7 +33,7 @@
 #include <string.h>
 
 #define OWNER_STACK_WORDS 4096u
-#define OWNER_PRIORITY (tskIDLE_PRIORITY + 2)
+#define OWNER_PRIORITY OS_PRIORITY_SD
 #include "sunstone_notify.h"
 #define WAIT_INDEX SS_NOTIFY_REQUEST_WAIT   /* notification index a caller sleeps on; index 0 is the owner's */
 

@@ -460,20 +460,20 @@ void a733_smp_diagnostic_start(void)
     if(!os_board_providers_init(&b,board_usb0_provider_fail,
          A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
     if(!os_usb_quiesce_start||!os_usb_quiesce_start())platform_panic("USB stop registration",5);
-    static const struct { void (*entry)(void *); uint32_t words; } functions[] = {
-        {pmic, 4096}, {board_usb0_task, 2048},
-        {typec, 4096}, {power, 2048},
-        {board_host_task, 8192}, {radio_owner, 8192},
-        {radio_client, 2048}, {supervise, 4096},
+    static const struct { void (*entry)(void *); uint32_t words; UBaseType_t priority; } functions[] = {
+        {pmic, 4096, OS_PRIORITY_BOARD_PMIC}, {board_usb0_task, 2048, OS_PRIORITY_BOARD_USB0},
+        {typec, 4096, OS_PRIORITY_BOARD_TYPEC}, {power, 2048, OS_PRIORITY_BOARD_POWER},
+        {board_host_task, 8192, OS_PRIORITY_BOARD_USB2}, {radio_owner, 8192, OS_PRIORITY_BOARD_RADIO},
+        {radio_client, 2048, OS_PRIORITY_BOARD_NET}, {supervise, 4096, OS_PRIORITY_BOARD_WATCHDOG},
     };
     const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
     for(unsigned i=0;i<8;++i){
-        /* The power service runs below USB0, on A55 core 0. The supervisor runs above every service it watches, so that it
-         * can record the one that keeps the core. */
+        /* Priorities follow apps/os/os-services.h (OS_OWNER_PRIORITY_ROWS): PMIC below USB0, board-net strictly below
+         * board-radio, and board-watchdog above every service it watches. */
         const uint32_t stack_words = functions[i].words;
         board.stacks[i]=os_guarded_task_stack(stack_words);
         if(!board.stacks[i])platform_panic("board stacks",5);
-        board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==7?6:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
+        board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,functions[i].priority,board.stacks[i],&board.tasks[i]);
         if(!board.handles[i])platform_panic("board tasks",5);
 #if configNUMBER_OF_CORES > 1
         /* Core 0 keeps the supervisor, which publishes the EL3 stop record (apps/os/cpu-return.c), the PMIC owner, the

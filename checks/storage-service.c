@@ -4,6 +4,7 @@
  * asks of them. */
 #include "host_rtos.h"
 #include "os-task.h"
+#include "os-services.h"
 #include "storage.h"
 #include "ssh_files.h"
 #include "ssh_internal.h"
@@ -616,7 +617,9 @@ int main(int argc, char **argv)
         assert(ram_volume && original && !fseek(disk, 0, SEEK_SET) && fread(ram_volume, FWR_SECTOR, sectors, disk) == sectors);
         memcpy(original, ram_volume, sectors * FWR_SECTOR);
     }
-    host_rtos_run(files ? run : card_config, (void *)mode, 3, 100000);
+    /* Run at OS_PRIORITY_STORAGE (the highest caller priority, e.g. board-radio) so two queued async submits stay
+     * pending in this single-core host model until finish() blocks, exercising cancel-while-queued in transfer_pair(). */
+    host_rtos_run(files ? run : card_config, (void *)mode, OS_PRIORITY_STORAGE, 100000);
     /* The bench volume took the writes in memory; the card image is untouched. */
     if (bench) assert(memcmp(original, ram_volume, sectors * FWR_SECTOR) && !writes);
     assert(!fclose(disk));

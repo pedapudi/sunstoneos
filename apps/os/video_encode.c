@@ -54,7 +54,7 @@
 #define VE_MODULE UINT32_C(0x81000000)         /* CCU 0xa80: gate, mux 1 (PLL_VE1), divider 1 */
 #define VE_MODULE_HZ UINT32_C(624000000)       /* the vendor point, A733_VIDEO_VENDOR_HZ */
 #define VE_CPU 5u                              /* an A55 core: not core 0 (tick, SPIs, PMIC task), 4 (decoder), 6 or 7 */
-#define VE_PRIORITY 3u                         /* scheduler band 1 */
+#define VE_PRIORITY OS_PRIORITY_VIDEO_ENCODE   /* scheduler band 1 */
 #define VE_GUARD 4096u /* an unmapped page on each side of every encoder buffer, in memory and in device addresses */
 #define VE_TOKEN VE_OWNER
 #define VE_IRQ_ARMED UINT64_MAX

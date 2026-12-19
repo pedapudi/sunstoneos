@@ -9,7 +9,7 @@ sys.dont_write_bytecode = True
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['include/os_space.h', 'include/a733_smp_placement.h', 'checks/os-space-create.c']
+CHECK_INPUTS = ['include/os_space.h', 'include/a733_smp_placement.h', 'apps/os/os-services.h', 'checks/os-space-create.c']
 
 
 def main():
@@ -51,6 +51,32 @@ def main():
         if result.returncode == 0 or refusal not in result.stderr:
             sys.exit('%s compiled; the placement header must refuse it' % ' '.join(defines))
         print('%s refused' % ' '.join(defines))
+    # Priority call-dependency enforcement (apps/os/os-services.h): valid table compiles, inversions do not.
+    prio_c = args.output / 'priority-deps.c'
+    prio_c.write_text('#include "os_space.h"\n#include "os-services.h"\n'
+                      'OS_OWNER_PRIORITY_ASSERTS(8u, OS_SPACE_SERVICE_CORE_PRIORITY)\n'
+                      'int main(void) { return 0; }\n')
+    res = subprocess.run([str(harness.CLANG), '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+                          '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'apps/os'),
+                          str(prio_c), '-o', str(args.output / 'priority-deps')],
+                         capture_output=True, text=True, cwd=ROOT, env=harness.environment())
+    print(res.stdout + res.stderr, end='')
+    res.check_returncode()
+    for macro, value, msg in (('OS_PRIORITY_STORAGE', '2u', 'SSH calls storage synchronously'),
+                              ('OS_PRIORITY_BOARD_NET', '4u', 'network client strictly below radio owner'),
+                              ('OS_PRIORITY_SD', '1u', 'strictly above applications')):
+        bad = args.output / ('priority-bad-%s.c' % macro)
+        bad.write_text('#include "os_space.h"\n#include "os-services.h"\n'
+                       '#define %s %s\n'
+                       'OS_OWNER_PRIORITY_ASSERTS(8u, OS_SPACE_SERVICE_CORE_PRIORITY)\n'
+                       'int main(void) { return 0; }\n' % (macro, value))
+        r = subprocess.run([str(harness.CLANG), '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+                            '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'apps/os'),
+                            str(bad), '-o', str(args.output / 'priority-bad')],
+                           capture_output=True, text=True, cwd=ROOT, env=harness.environment())
+        if r.returncode == 0 or msg not in r.stderr:
+            sys.exit('%s=%s compiled; OS_OWNER_PRIORITY_ASSERTS must refuse it' % (macro, value))
+        print('%s=%s refused' % (macro, value))
 
 if __name__ == '__main__':
     main()

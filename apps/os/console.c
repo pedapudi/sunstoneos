@@ -30,9 +30,8 @@
 #include <stdatomic.h>
 #include <string.h>
 
-/* Below the stop chain on the service core (USB0 and the supervisor at 4, the PMIC at 3, apps/os/main.c); level
- * with the SD owner (2), which time slicing shares; above application tasks there (at most 1, apps/os/application.c). */
-#define CONSOLE_PRIORITY 2u
+/* Priority from apps/os/os-services.h: below USB0, storage and the supervisor; above application tasks (1). */
+#define CONSOLE_PRIORITY OS_PRIORITY_CONSOLE
 /* One TinyUSB TX FIFO (CFG_TUD_VENDOR_TX_BUFSIZE): a reply page never waits on the ring for less than a FIFO. */
 #define CONSOLE_RING 4096u
 /* The engine's queue between a command and the ring. */

@@ -1,4 +1,5 @@
 #include "python-service.h"
+#include "os-services.h"
 #include "../../runtime/micropython/port.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -157,8 +158,8 @@ int os_python_configure(size_t heap,size_t stack,size_t ring,const struct ssh_fs
     if (service.worker && stack!=service.stack_bytes) return 0;
     if (!service.worker) {
         service.stack_bytes=stack;
-        service.worker=os_guarded_task_create_runtime(interpreter,"os-python",stack/sizeof(StackType_t),NULL,2,
-                                                      &service.tcb,1u,&service.stack);
+        service.worker=os_guarded_task_create_runtime(interpreter,"os-python",stack/sizeof(StackType_t),NULL,
+                                                      OS_PRIORITY_PYTHON,&service.tcb,1u,&service.stack);
         if (!service.worker) return 0;
     }
     service.heap_bytes=heap;

@@ -1068,7 +1068,7 @@ int os_camera_start(void)
     /* The row is registered before the power service first runs; the first open requests it. */
     if(!os_owner_domain_register(&cam.domain,&owner,0,OWNER_ID))return 0;
     if(!os_owner_register(&owner,OS_QUIESCE_CAMERA,OS_SERVICE_CAMERA))return 0;
-    owner.task=os_guarded_task_create_affinity(camera_task,"os-camera",4096,NULL,4,&owner_tcb,1);
+    owner.task=os_guarded_task_create_affinity(camera_task,"os-camera",4096,NULL,OS_PRIORITY_CAMERA,&owner_tcb,1);
     return owner.task!=NULL;
 }
 

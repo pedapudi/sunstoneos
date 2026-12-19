@@ -750,7 +750,7 @@ int os_thermal_start(void)
     if (!os_cpu_quiesce_register() || !os_quiesce_register(&thermal_quiesce)) return 0;
     if (!os_thermal_memory() || !construct()) return 0;
     if (!os_cpu_admit()) return 0;
-    thermal.handle = os_guarded_task_create(os_thermal_task, "os-thermal", 2048, NULL, 4, &thermal.task);
+    thermal.handle = os_guarded_task_create(os_thermal_task, "os-thermal", 2048, NULL, OS_PRIORITY_THERMAL, &thermal.task);
     return thermal.handle != NULL;
 }
 

@@ -577,7 +577,7 @@ void os_hio_task(void *unused)
 int os_hio_start(void)
 {
     if(!os_owner_register(&owner,OS_QUIESCE_HIO,OS_SERVICE_HIO))return 0;
-    owner.task=os_guarded_task_create_affinity(os_hio_task,"os-hio",4096,NULL,4, &owner_tcb,1);
+    owner.task=os_guarded_task_create_affinity(os_hio_task,"os-hio",4096,NULL,OS_PRIORITY_HIO, &owner_tcb,1);
     return owner.task!=NULL;
 }
 

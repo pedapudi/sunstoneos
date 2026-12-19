@@ -49,7 +49,7 @@
 #define VD_MODULE UINT32_C(0x81000000)         /* CCU 0xa88: gate, mux 1 (PLL_VE0), divider 1 */
 #define VD_MODULE_HZ UINT32_C(624000000)       /* the vendor point, A733_VIDEO_VENDOR_HZ */
 #define VD_CPU 4u                              /* an A55 core: not core 0 (tick, SPIs, PMIC task), not 6 or 7 */
-#define VD_PRIORITY 3u                         /* scheduler band 1 */
+#define VD_PRIORITY OS_PRIORITY_VIDEO_DECODE   /* scheduler band 1 */
 #define VE UINT32_C(0x01c0e000)
 #define VD_MAX_WIDTH 1920u
 #define VD_MAX_HEIGHT 1080u

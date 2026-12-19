@@ -42,8 +42,8 @@
 
 uint64_t a733_smp_counter(void);
 
-/* The service runs below the radio owner (priority 4, apps/os/main.c), so the network task's passes come first. */
-#define SSH_PRIORITY 3u
+/* Priority from apps/os/os-services.h: strictly below the radio owner and at or below storage and CE. */
+#define SSH_PRIORITY OS_PRIORITY_SSH
 /* The generator is reseeded from the TRNG at each accepted connection, so a key exchange's secrets come from bytes the
  * TRNG produced after the previous connection's. */
 #define SSH_SEED_BYTES 32u

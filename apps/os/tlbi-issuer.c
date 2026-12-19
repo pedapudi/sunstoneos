@@ -100,6 +100,6 @@ int os_tlbi_pins(struct a733_pin_handoff *pins)
 { (void)pins; return 1; }
 int os_tlbi_start(void)
 {
-    return os_guarded_task_create_affinity(issuer, "tlbi-issuer", STACK_WORDS, NULL, 4, &task_state,
+    return os_guarded_task_create_affinity(issuer, "tlbi-issuer", STACK_WORDS, NULL, OS_PRIORITY_TLBI, &task_state,
                                         (UBaseType_t)1 << SUNSTONE_TLBI_CORE) != NULL;
 }

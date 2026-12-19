@@ -429,7 +429,7 @@ int os_i2c_start(void)
         b->gic=(struct gicv3_spi){GICD,b->data->intid};
         b->lines_open=b->lines_close=unsampled;
     }
-    owner.task=os_guarded_task_create_affinity(i2c_task,"os-i2c",4096,NULL,4, &owner_tcb,1);
+    owner.task=os_guarded_task_create_affinity(i2c_task,"os-i2c",4096,NULL,OS_PRIORITY_I2C, &owner_tcb,1);
     return owner.task!=NULL;
 }
 

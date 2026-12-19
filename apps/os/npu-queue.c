@@ -263,7 +263,7 @@ static int open_queue(void *unused,unsigned depth)
     /* The idle NPU's clocks are gated after 10 ms without a job and ungated by the next doorbell
      * (docs/designs/npu-idle-power-owner.md). The owner runs on this core at the OS NPU client's priority: a producer above
      * it that never blocks only delays the gate. */
-    const struct npu_runtime_queue_power_config power={.part=&a733_npu_idle_part,.enabled=1,.strict=0,.priority=3,
+    const struct npu_runtime_queue_power_config power={.part=&a733_npu_idle_part,.enabled=1,.strict=0,.priority=OS_PRIORITY_NPU_POWER,
         .quiet=npu_application_irq_quiet};
     if(npu_runtime_queue_power_start(&direct,&power)!=1)return QFAIL(0x70e);
     /* Only the pinned producer on this core performs CIVAC. The same WB

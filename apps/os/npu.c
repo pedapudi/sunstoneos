@@ -1060,8 +1060,8 @@ __attribute__((noinline)) static int construct(void)
     TaskHandle_t clients[]={npu.client};
     uint64_t now;
     if(!a733_npu_startup_bind_task(&npu_startup,npu.bootstrap)){(void)REFUSE(0x824);goto out;}
-    if(!(queued?npu_runtime_bind_resident(&RT,&npu_startup,npu.client,4,OS_NPU_AFFINITY):
-         npu_runtime_bind(&RT,&npu_startup,clients,4,OS_NPU_AFFINITY))){(void)REFUSE(0x825);goto out;}
+    if(!(queued?npu_runtime_bind_resident(&RT,&npu_startup,npu.client,OS_PRIORITY_NPU_SERVICE,OS_NPU_AFFINITY):
+         npu_runtime_bind(&RT,&npu_startup,clients,OS_PRIORITY_NPU_SERVICE,OS_NPU_AFFINITY))){(void)REFUSE(0x825);goto out;}
     if(!os_npu_irq_bind(&RT)){(void)REFUSE(0x826);goto out;}
     /* The synchronous service restarts after a CLOSE and its local stop (os_npu_reopen). The queue does not: its queue and
      * idle power owner are claimed once (docs/designs/npu-lifecycle.md). */
@@ -1099,8 +1099,8 @@ int os_npu_start(void)
 {
     if(!os_quiesce_register(&npu_quiesce))return 0;
     if(!a733_npu_startup_register(&npu_startup,&providers.domains,A733_BOARD_NPU_OWNER))return 0;
-    npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,4,&npu_tasks[0],OS_NPU_AFFINITY);
-    npu.client=os_guarded_task_create_affinity(os_npu_client_task,"os-npu-app",STACK,NULL,3,&npu_tasks[1],OS_NPU_AFFINITY);
+    npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,OS_PRIORITY_NPU_BOOT,&npu_tasks[0],OS_NPU_AFFINITY);
+    npu.client=os_guarded_task_create_affinity(os_npu_client_task,"os-npu-app",STACK,NULL,OS_PRIORITY_NPU_APP,&npu_tasks[1],OS_NPU_AFFINITY);
     if(!npu.bootstrap||!npu.client)return 0;
     os_service_owner(OS_SERVICE_NPU,npu.bootstrap);
     return 1;
