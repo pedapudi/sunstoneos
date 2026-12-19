@@ -66,6 +66,7 @@ static struct {
     struct latency_workload_report workload;
     struct latency_top_report top;
 #endif
+    struct latency_drop_report drops;
 } result;
 _Static_assert(sizeof(result) <= LATENCY_RESULT_LIMIT, "result capacity");
 const uint32_t ss_result_bytes = sizeof(result);
@@ -154,6 +155,7 @@ void latency_main(void)
     latency_workload_snapshot(&result.workload);
     ss_latency_top_snapshot(&result.top);
 #endif
+    latency_workload_drops(&result.drops);
     if (!at_top()) ss_fail(0xb03);
     ss_activity_end(1);
     ss_finish(&result, sizeof(result));

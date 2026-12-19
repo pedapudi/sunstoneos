@@ -324,6 +324,19 @@ control count, migration and yield. A service continuation, and the check for
 pending work at selection, signal with the band of the highest pending hint,
 or with SGI 0 when commands, controls or repairs are due.
 
+A held publication is for a task that could not preempt, and it waits for the
+band to fall. If the task's affinity holds a core that is idle at the
+publication, waiting is a loss: the work could run now. The publisher then reads
+the owner's open mask after the hint is visible, and when the mask holds the
+task's band SGI it sends SGI 0 as well. The owner's service pass queues the
+task, and idle pull (series D) moves it to the idle core. A task that no idle
+core may run keeps waiting, and no band mask is weakened. A core that goes idle
+after the publication does not trigger this; it is served only once the owner
+has queued the task. `checks/scheduler-partitioned-qemu.c` runs the case (a
+band-1 task with cores 1 to 3 in its affinity, ready while core 1 runs a band-2
+task and cores 2 and 3 idle, and a band-1 task pinned to core 1 that must still
+wait).
+
 The core's open mask lives in its `xPortCoreStates` line (offset 16, stored
 XOR 0xff so that a zero line opens every priority), the line whose FPU
 indicator the context restore already reads. Selection writes it after it

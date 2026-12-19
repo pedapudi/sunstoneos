@@ -617,6 +617,13 @@ def main():
              ('        SS_SERVICE_TRACE_END(c, 4);\n    }\n',
               '        SS_SERVICE_TRACE_END(c, 4);\n        if (__builtin_expect(cpu->slice_active, 0))\n            ssKernelServiceSliceExpired(cpu);\n    }\n')],
             'FAIL slice: the waiter did not run after a release from the tick', 'scheduler-slice-qemu'),
+        # A band-1 task that an idle core may run waits for the busy core's band unless the held publication reaches that core
+        # through SGI 0, where idle pull moves it.
+        'held-publication-relay': ('adapter',
+            [('        ssKernelSGI(NULL, owner);\n}\n#endif\n/* Object publications retain',
+              '        (void)owner;\n}\n#endif\n/* Object publications retain')],
+            failure('checks/scheduler-partitioned-qemu.c', line(fixture,
+                '    configASSERT(band_pull_stranded == 0 && band_pull_on_home == 0 && band_pinned_early == 0);'))),
     })
     for name in args.case or cases:
         kind, changes, expected, *named = cases[name]
