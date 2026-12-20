@@ -199,11 +199,9 @@ def publish(output, files):
 def prepare(args):
     monitor, identity = load_monitor(args.input)
     boot0 = pinned(args.boot0, BOOT0_BYTES, BOOT0_HASH)
-    variant = None
     if getattr(args, 'restore_variant', None):
-        spec = importlib.util.spec_from_file_location('card_ddr', Path(__file__).with_name('prepare-card-ddr.py'))
-        tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
-        boot0, variant = tool.validate_variant(args.restore_variant, boot0)
+        raise ValueError('Card DRAM restore boot0 requires the FEL recovery gate '
+                         '(tools/card-fel-image.py --restore-variant); ungated boot0 leaves card_stop without a watchdog')
     cross_check = getattr(args, 'packer', None)
     packer = pinned(cross_check, PACKER_BYTES, PACKER_HASH) if cross_check else None
     config = PACKAGE_CONFIG
@@ -255,8 +253,6 @@ def prepare(args):
                 'command': ['toc_package.py', 'boot_package.cfg'],
                 'files': {name: {'bytes': len(data), 'sha256': digest(data)}
                           for name, data in files.items()}}
-    if variant:
-        manifest['restore_variant'] = variant
     files['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     publish(args.output, files)
     return manifest
@@ -266,7 +262,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path, required=True, help='Typed JSON monitor contract')
     parser.add_argument('--boot0', type=Path, required=True, help='Exact pinned unmodified board boot0')
-    parser.add_argument('--restore-variant', type=Path, help='Explicit unqualified card restore manifest')
     parser.add_argument('--packer', type=Path, help='Optional pinned dragonsecboot executable; its package must match byte for byte')
     parser.add_argument('--output', type=Path, required=True, help='New filename prefix under an existing ordinary parent')
     args = parser.parse_args()

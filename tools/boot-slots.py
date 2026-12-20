@@ -191,7 +191,7 @@ def training_units(allocation):
     return {'single': single} if single is not None else {}
 
 
-def check_allocation(allocation, card_sectors, sector0):
+def check_allocation(allocation, card_sectors, sector0, fd=None):
     schema = allocation.get('schema')
     if (type(schema) is not int or schema not in (1, 2) or allocation.get('kind') != ALLOCATION_KIND
             or allocation.get('owner') != 'SunstoneOS'
@@ -245,6 +245,27 @@ def check_allocation(allocation, card_sectors, sector0):
         if shared_unit(p, {'first': 0, 'blocks': BOOT_AREA_SECTORS}) or any(shared_unit(p, s) for s in owned):
             raise ValueError('Partition %#x at sector %d overlaps the boot area or a slot'
                              % (p['type'], p['first']))
+    if fd is not None:
+        records = training_units(allocation)
+        for name, header_sector in HEADER_SECTORS.items():
+            state, header = check_header(read_at(fd, header_sector, 1), name, card_sectors)
+            if state != 'valid':
+                continue
+            region = slots[name]
+            for extent in header['extents']:
+                ext = {'first': extent['first_sector'], 'blocks': sectors(extent['bytes'])}
+                if (ext['first'] < region['first']
+                        or ext['first'] + ext['blocks'] > region['first'] + region['blocks']):
+                    raise ValueError('Valid slot %s header has an extent outside the allocated slot %s region'
+                                     % (name, name))
+                for other_name, other_region in slots.items():
+                    if other_name != name and shared_unit(ext, other_region):
+                        raise ValueError('Valid slot %s header has an extent in the slot %s region'
+                                         % (name, other_name))
+                for copy, record in records.items():
+                    if shared_unit(ext, record):
+                        raise ValueError('Training record %s overlaps valid slot %s extent in sectors or in the reported allocation unit'
+                                         % (copy, name))
     return slots
 
 
@@ -280,18 +301,18 @@ def allocate(args):
             raw = read_at(fd, sector, 1)
             if any(raw) and HEADER.unpack_from(raw)[0] != SLOT_MAGIC:
                 raise ValueError('Header sector %d holds data that is not a slot header' % sector)
+        allocation = {'schema': 2, 'kind': ALLOCATION_KIND, 'owner': 'SunstoneOS',
+                      'card_sectors': card_sectors, 'headers': HEADER_SECTORS,
+                      'allocation_unit_sectors': args.allocation_unit_sectors,
+                      'slots': {'A': parse_extent(args.slot_a), 'B': parse_extent(args.slot_b)},
+                      **({'training_record': parse_extent(args.training_record)} if args.training_record else {}),
+                      **({'training_records': {'A': parse_extent(pair_a), 'B': parse_extent(pair_b)}} if pair_a else {}),
+                      'backup': {'bytes': card_sectors * SECTOR, 'sha256': digest.hexdigest()},
+                      'mbr_sha256': sha(sector0),
+                      'partition_table': 'mbr' if mbr_partitions(sector0) is not None else 'none'}
+        check_allocation(allocation, card_sectors, sector0, fd=fd)
     finally:
         os.close(fd)
-    allocation = {'schema': 2, 'kind': ALLOCATION_KIND, 'owner': 'SunstoneOS',
-                  'card_sectors': card_sectors, 'headers': HEADER_SECTORS,
-                  'allocation_unit_sectors': args.allocation_unit_sectors,
-                  'slots': {'A': parse_extent(args.slot_a), 'B': parse_extent(args.slot_b)},
-                  **({'training_record': parse_extent(args.training_record)} if args.training_record else {}),
-                  **({'training_records': {'A': parse_extent(pair_a), 'B': parse_extent(pair_b)}} if pair_a else {}),
-                  'backup': {'bytes': card_sectors * SECTOR, 'sha256': digest.hexdigest()},
-                  'mbr_sha256': sha(sector0),
-                  'partition_table': 'mbr' if mbr_partitions(sector0) is not None else 'none'}
-    check_allocation(allocation, card_sectors, sector0)
     write_new(args.output, (json.dumps(allocation, indent=2) + '\n').encode())
     return allocation
 
@@ -357,7 +378,7 @@ def plan(args):
     fd, card_sectors = open_image(args.card_image)
     try:
         sector0 = read_at(fd, 0, 1)
-        slots = check_allocation(allocation, card_sectors, sector0)
+        slots = check_allocation(allocation, card_sectors, sector0, fd=fd)
         current = inspect(fd, card_sectors)
         generation = max([r['generation'] for r in current['slots'].values()
                           if r['header'] == 'valid'] + [0]) + 1

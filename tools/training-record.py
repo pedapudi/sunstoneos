@@ -250,7 +250,7 @@ def record_unit(slots, allocation_path, card_image):
     allocation = json.loads(raw)
     fd, sectors = slots.open_image(card_image)
     try:
-        slots.check_allocation(allocation, sectors, slots.read_at(fd, 0, 1))
+        slots.check_allocation(allocation, sectors, slots.read_at(fd, 0, 1), fd=fd)
         unit = allocation.get("training_record")
         if unit is None:
             raise ValueError("The allocation assigns no training-record unit")
@@ -354,7 +354,7 @@ def paired_image(slots, allocation_path, card_image):
     allocation = json.loads(raw)
     fd, sectors = slots.open_image(card_image)
     try:
-        slots.check_allocation(allocation, sectors, slots.read_at(fd, 0, 1))
+        slots.check_allocation(allocation, sectors, slots.read_at(fd, 0, 1), fd=fd)
         units = slots.training_units(allocation)
         if set(units) != {'A', 'B'}:
             raise ValueError('Operation requires a paired training-record allocation')
