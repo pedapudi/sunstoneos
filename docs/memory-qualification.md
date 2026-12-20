@@ -1,12 +1,14 @@
 # Memory qualification image
 
-Status: **implemented** and host-modeled; no run has taken place on a board.
-In Unicorn emulation the image's admission accepts the 12,288 MiB map that
-its own `platform_init()` writes and the remote-writer sample that its
-monitor stores. The DMA0 cache-maintenance and reachability cases are not
-built, and admission refuses their contract bits. The legacy monitor has no
-host-armed WDT0 contract or RTC breadcrumbs, and the development runner has no
-memory-test kind. Porting that return path is required before a board launch.
+Status: **implemented** and host-modeled. One board run has passed the data-line,
+address-line, window-scan and page-signature tests over the whole tested map
+(record `1793600664425885881-a871e54d` in
+[the memory and DMA evidence](evidence/memory-dma.jsonl)); March C- has not run
+on a board. The image links the [native probe contract](board-probe-contract.md):
+it runs under `tools/board.py --kind probe` with its contract as `--input`,
+and the runner's WDT0 arming, the 0x734 renewals and the return to FEL are
+the probe library's. The DMA0 cache-maintenance and reachability cases are not
+built, and admission refuses their contract bits.
 
 The [design](designs/memory-qualification.md) gives the reasoning and the
 budgets; [the evidence records](evidence/memory-qualification.jsonl)
@@ -18,13 +20,14 @@ as built.
 The board has 12,288 MiB of LPDDR5 at physical `0x4000_0000`–`0x3_4000_0000`.
 The image runs one FreeRTOS task on the boot Cortex-A55, tests the DRAM outside
 the 64 MiB it occupies and returns to the ROM's FEL interface. The host then
-reads a checksummed record over USB0. One run lasts at most 20 s; the March C-
-test over the whole map takes three to five runs (estimated). An *offset* is a
+reads a checksummed record over USB0. A run lasts as long as its contract's budget allows; the
+March C- test over the whole map takes about 71 s (estimated), one run with
+the [full-map input](#full-map-run-on-a-board). An *offset* is a
 physical address minus `0x4000_0000`, and a *block* is 2 MiB.
 
 Each run follows these steps:
 
-1. The host uploads the image to `0x4100_0000`, writes the 128-byte run
+1. The runner uploads the image to `0x4100_0000`, writes the 128-byte run
    contract at `0x4100_5000` and a zero record page at `0x4200_3000`, and
    starts the monitor entry at `0x4100_0000` with `reset64`.
 2. The task admits the contract before any write outside the protected window.
@@ -87,7 +90,7 @@ it finds and returns before any write outside the window. It refuses:
 - a fixed extent outside the tested map or inside an excluded range;
 - a slice that cannot form march groups;
 - a seed whose bits 34–63, or those of its complement, lie within one of K's,
-  and a zero budget; a budget above 20 s is clamped to 20 s;
+  and a zero budget; any other budget is taken as given;
 - `DCZID_EL0` other than a permitted 64-byte block, and a data-cache total of
   zero or above 8 MiB, summed over the levels `CLIDR_EL1` lists;
 - an absent remote-writer sample, and a sample naming a writer other than
@@ -100,8 +103,8 @@ it finds and returns before any write outside the window. It refuses:
 
 The [complete map check](designs/memtest-map-admission.md) reads 12 level-1
 entries and 480 level-2 entries once per invocation. It requires privileged
-read/write memory and permits the existing execute-never flags. Host checks
-reject 8,347 leaf corruptions; eight native corruption cases refuse before
+read/write memory and permits the existing execute-never flags and nG, which only tags an entry with the ASID. Host checks
+reject 7,856 leaf corruptions (16 bits of each of 491 leaves); eight native corruption cases refuse before
 writing tested RAM. Physical permission faults and cache visibility remain open.
 
 The march planner cuts the slice into *members* of at most 256 MiB from its
@@ -278,6 +281,80 @@ the same admission function the image runs.
   of `tools/a733-returning-host.py`. The physical admission of a run, its
   supervision record and the root-owned claim belong to the coordinator.
 
+## Full-map run on a board
+
+One run covers the whole tested map: the data-line, address-line,
+page-signature and March C- tests with no excluded range. The image needs no
+change and the runner needs no new kind; the run is an ordinary probe run
+with a contract made by `apps/memtest/probe-input.py --march`, and
+`apps/memtest/check.py verdict` reads what it returns. The commands, from a
+build of `a733-memtest`:
+
+```sh
+py="$HOME/.cache/sunstoneos/venv/bin/python3"
+$py -B apps/memtest/probe-input.py --march --output IN/contract.bin
+$py -B tools/board.py submit BUILD/a733-memtest.elf --port 3-1 --kind probe \
+  --input IN/contract.bin --run-seconds 180 --worker NAME \
+  --hypothesis TEXT --reference docs/memory-qualification.md#full-map-run-on-a-board
+$py -B apps/memtest/check.py verdict --result RUN/output.bin --contract IN/contract.bin
+```
+
+**Time.** The march costs 136,000 counter ticks per MiB (`MARCH_TICKS_PER_MIB`
+in `apps/memtest/main.c`, the cost model's slow rate of 1.45 s per 256 MiB),
+so 12,224 MiB take 69.3 s. The one board run of the other tests measured 0.555
+s for the window scan and 0.975 s for the page signature, 12.065 s for the whole
+run including start-up (record `1793600664425885881-a871e54d`), and the
+data-line and address-line tests are about 600 words. The expected image run is
+therefore about 71 s, of which the march is an estimate that no board has
+confirmed. The contract's budget is 150 s, a ceiling: the march starts a group
+only when the slowest rate seen so far fits before it, and a run that reaches
+the budget stops with status `stopped` and the address it reached in `resume`,
+which the verdict reports as `incomplete`. The runner waits `--run-seconds`
+from launch and 180 s leaves 30 s after the budget for the image to return.
+
+**Watchdog.** The probe contract arms WDT0 in its 16 s mode. Each block of a
+walk kernel, 2 MiB or about 11 ms at the model rate, reads the counter and
+renews through `SMC 0x734` once 200 ms have passed, and the monitor's renewal
+restarts WDT0 and the 2 s secure timer. The run length therefore does not
+bear on the watchdog; only a stall of 16 s without a renewal does, and that
+ends the run as `watchdog-reset` with the breadcrumbs naming the last
+progress, not as a memory fault. A rescan of a faulty block returns to the
+task, which renews after it.
+
+**Ranges.** `verdict` reports each of these from the record and the contract:
+
+| Physical range | Tests | Why |
+| --- | --- | --- |
+| `0x4400_0000`–`0x3_4000_0000`, 12,224 MiB | window scan, page signature, March C- | Every 2 MiB block outside the protected window, up to the top of the 12,288 MiB. Includes all memory above 4 GiB |
+| `0x4400_0000`, 64 bytes | data lines | One word and one line, written and read through cache maintenance |
+| `0x4c00_0000`, 64 MiB span | address lines, offset bits 6–25 | 21 words, one at the base and one at each single-bit partner |
+| `0x4000_0000`–`0x43ff_ffff`, 64 MiB | none | The protected window holds boot0 and launcher memory, the image, its stacks, the contract and the result block, which the test needs while it runs. The runner's upload read-back and DRAM restoration check touch a small part of it; the test does not |
+
+The run excludes nothing else, so a `pass` means the contract's slice was
+marched to its end. The verdict does not say `pass` unless each test's own
+count matches the contract: 6,258,688 scan words, 3,129,344 signature pages and
+8,011,120,640 march words for the full map, which a test that skipped a range
+would fall short of.
+
+**DRAM mode.** The runner initializes DRAM before every launch, from the board's
+saved training record when one matches its SID and by full training otherwise,
+and a development run neither saves nor restores DRAM afterwards. The test
+therefore runs on the memory as that initialization left it. To test a
+restore, submit with the default `--training-dir`, and confirm in the result
+that `dram_training_record` names a record file. To test full training for
+comparison, give `--training-dir` an empty directory: no record matches, and
+the run trains fully (`dram_training_record` is null).
+
+`verdict` prints `pass`, `incomplete` or `fail` with the reasons, one line per
+tested range with its result, the ranges excluded by the contract and the
+protected window, and the measurements for an evidence record in the shape
+of `docs/evidence/*.jsonl`. Exit status is 0 for a pass, 2 for any other
+verdict and 1 for a record that is not trusted (magic, checksum or contract
+digest differs). A returned status other than 0 makes the runner call the run
+`failure-return`; `output.bin` is still written and `verdict` still reads it.
+Record the result with `tools/evidence.py add ENTRY_ID --subsystem
+memory-qualification` and the measurements `verdict --json` prints.
+
 ## Build and checks
 
 `cmake/a733-memtest.cmake`, which `CMakeLists.txt` includes after the
@@ -296,7 +373,7 @@ The host checks run without a board:
 ```sh
 PY="env PYTHONDONTWRITEBYTECODE=1 $HOME/.cache/sunstoneos/venv/bin/python"
 $PY checks/memtest-plan.py --out OUT/plan
-$PY no host check (evidence: memory-qualification-host-models) --elf BUILD/a733-memtest.elf --binary BUILD/a733-memtest.bin --out OUT/image
+$PY checks/memtest-image.py --elf BUILD/a733-memtest.elf --binary BUILD/a733-memtest.bin --out OUT/image
 $PY checks/memtest-emulate.py --elf BUILD/a733-memtest.elf --binary BUILD/a733-memtest.bin --out OUT/emulate
 ```
 
@@ -306,8 +383,10 @@ $PY checks/memtest-emulate.py --elf BUILD/a733-memtest.elf --binary BUILD/a733-m
   run-count model. It walks the march's element, member and block order over
   every group and confirms that at least 256 MiB separate each write from the
   next read, and it runs every refusal of the upload gate and of the
-  acceptance record.
-- no host check (evidence: memory-qualification-host-models) checks the recovery placement, the beacons in the ELF
+  acceptance record. It also builds the `--march` input, admits it, and judges
+  synthetic whole-map, short, mismatching and foreign-contract records with
+  `check.py verdict`.
+- `memtest-image.py` checks the recovery placement, the beacons in the ELF
   and the binary, the targets of every relocation into the recovery pages, the
   EL3 stack depth, the zero contract and the record layout. It also emulates
   `platform_init` and classifies every translation-table word: the
@@ -334,7 +413,7 @@ $PY checks/memtest-emulate.py --elf BUILD/a733-memtest.elf --binary BUILD/a733-m
 - **Map.** `platform_init()` in `platform/a733/platform.c` writes level-2
   entries 64–511 and level-1 entries 2–12 with `A733_EL1_DRAM_BLOCK(pa)` from
   `include/a733_device_memory_layout.h`:
-  `PA | UXN | PXN | AF | SH=0b11 | AttrIndx=1 | 1` with AP = 0b00. Index 1 of
+  `PA | UXN | PXN | nG | AF | SH=0b11 | AttrIndx=1 | 1` with AP = 0b00. Index 1 of
   the platform's `MAIR_EL1` value `0x44ff00` is `0xff`, Normal write-back.
   The cached memory builder uses the same macro for its stage-2 entries.
   Entries 0–63 and the 8 KiB of tables are unchanged. The tables map
