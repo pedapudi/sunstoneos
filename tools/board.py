@@ -34,10 +34,7 @@ from radio_scan_prepare import ASSOCIATING_STAGES
 ROOT, CACHE = images.ROOT, images.CACHE
 PYTHON = CACHE / 'venv/bin/python3'
 PORTS = ('3-1', '3-3')
-# A run of an image with the CPU entry guard re-enumerates its board four times (churned); a run starts only while the
-# port's churn budget holds them, so that it does not stop halfway at the cap. USB_CHECK_S bounds how often the queue
-# reads the kernel log for the port's health and reset loops.
-RUN_REENUMERATIONS = 4
+# USB_CHECK_S bounds how often the queue reads the kernel log for the port's health and reset loops.
 USB_CHECK_S = 20.0
 # Pinned rail helper's linked __heap_end; probe.bin excludes its BSS/stacks.
 # Derived from probe.elf SHA-256 ef63663020cf827f89811ef9cb60733a4965f70e518fe96ccd8821c59babfb5f.
@@ -349,19 +346,25 @@ class Live:
 
     @contextlib.contextmanager
     def churn(self, what, count):
-        """An intended re-enumeration of this board (tools/usb_guard.py): waits for the churn budget, then records the
-        event with the count the kernel log shows. Nested steps (a reclaim inside a card boot) belong to the outer one."""
+        """An intended re-enumeration of this board (tools/usb_guard.py): waits only after an error on its controller,
+        then records the event with the count the kernel log shows, and marks it an error when the board stopped answering
+        or the step raised, so that the next event on the controller pauses. Nested steps (a reclaim inside a card boot)
+        belong to the outer one."""
         if getattr(self, 'churning', False) or self.guard is None:
             yield
             return
         self.churning = True
         try:
-            # A launch or a card boot lasts until the image stops, which has no bound: it holds the spacing from its start
-            # but does not hold other boards' work (usb_guard.wait_needed, exclusive).
+            # A launch or a card boot lasts until the image stops, which has no bound: it does not hold the board against
+            # a later process's event (usb_guard.wait_needed, exclusive).
             with self.guard.a733_reenumeration(self.args.port, what, count, exclusive=what not in ('launch', 'boot-once'),
                                                log=lambda line: print(line, file=sys.stderr, flush=True)) as event:
                 self.record.setdefault('usb_events', []).append(event)
-                yield
+                try:
+                    yield
+                finally:
+                    if self.record.get('usb_unresponsive'):
+                        event.setdefault('unclean', 'unanswered transfer')
         finally:
             self.churning = False
             self.journal()
@@ -2917,13 +2920,10 @@ class Queue:
             if not port_idle(port):
                 return None
             # USB safety before the board is touched (tools/usb_guard.py): a dead controller or a port whose enumeration
-            # failed pauses it; a port that re-enumerated by itself (a reset loop) pauses it; a run waits while the
-            # port's churn budget cannot hold a run's re-enumerations.
+            # failed pauses it; a port that re-enumerated by itself (a reset loop) pauses it.
             reason = self.usb_refusal(port)
             if reason:
                 self.pause(state, port, reason)
-                return None
-            if self.guard and self.guard.budget_left(port) < RUN_REENUMERATIONS:
                 return None
             directory = Path(job['directory'])
             if any(not (directory/name).is_file() or images.sha(directory/name) != digest for name,digest in job['frozen'].items()):

@@ -8,6 +8,7 @@ int os_boot_prepare(const struct a733_smp_contract *);
 #include "irq_table.h"
 #include "a733_cpu_continue.h"
 #include "a733_card_fel_gate.h"
+#include "a733_usb0_detach.h"
 #include <stddef.h>
 static struct a733_smp_contract admission __attribute__((section(".bss.a733_smp_monitor")));
 /* Set once the staged contract is admitted. */
@@ -116,6 +117,18 @@ static void resident_reset(unsigned target)
     write32(0x02050018,0x16aa0002u);write32(0x02050010,0x16aa0001u);
     write32(0x02050014,0x16aa00b1u);write32(SUNSTONE_CRUMB_WDT_RESTART,0x14afu);
 }
+/* USB0's soft disconnect (include/a733_usb0_detach.h), taken before any reset or halt below so the host sees the board
+ * leave the bus while it can still answer, not a device that stopped answering with transfers in flight. Every end of a
+ * boot passes here: a fault on core 0, a fatal exit and a refused renewal (apps/os/continue.S, apps/os/main.c supervise),
+ * the stop the OS asked for, and an admission refusal. Only a hang that reaches no software at all is left to WDT0. */
+static void usb0_detach_io_write8(uintptr_t a,uint8_t v) {barrier();*(volatile uint8_t *)a=v;barrier();}
+static uint8_t usb0_detach_io_read8(uintptr_t a) {barrier();uint8_t v=*(volatile uint8_t *)a;barrier();return v;}
+static void usb0_detach(void)
+{
+    static const struct a733_usb0_detach_io io={read32,usb0_detach_io_read8,usb0_detach_io_write8,a733_smp_counter,
+        A733_SMP_COUNTER_HZ};
+    (void)a733_usb0_detach(&io);
+}
 _Noreturn void a733_smp_stop(unsigned status,uint64_t detail)
 {
     __asm__ volatile("msr daifset, #15":::"memory");
@@ -128,6 +141,7 @@ _Noreturn void a733_smp_stop(unsigned status,uint64_t detail)
     RESULT->completed_mask=status?0:255;
     RESULT->status=status;RESULT->detail=detail;RESULT->end_counter=a733_smp_counter();
     barrier();RESULT->stage=5;barrier();
+    usb0_detach();
     /* The terminal halt retains all CPUs, registers and reservations. The watchdog armed before the OS owns the
      * reset: this stop never feeds or disarms it. A stop the OS asked for ends in its own reset (resident_reset). */
     if(admitted&&status==OS_STOP_STATUS)resident_reset((unsigned)detail&7u);

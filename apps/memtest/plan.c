@@ -141,7 +141,9 @@ uint64_t memtest_mapping_fault(const struct memtest_geometry *g, const struct me
         (m->sctlr & (UINT64_C(1) << 25 | 0x1005u)) != 0x1005u ||
         !table_page(m->ttbr0)) return first;
     const uint64_t attributes = (UINT64_C(1) << 10) | (UINT64_C(3) << 8) | 5u;
-    const uint64_t xn = (UINT64_C(1) << 53) | (UINT64_C(1) << 54);
+    /* Execute-never flags and nG (bit 11) are permitted: nG only tags the entry with the
+     * ASID, which the tables' own TTBR0 supplies, and A733_EL1_DRAM_BLOCK sets it. */
+    const uint64_t xn = (UINT64_C(1) << 53) | (UINT64_C(1) << 54) | (UINT64_C(1) << 11);
     uint64_t end = block_address(g->end_block);
     for (uint64_t at = first; at < end;) {
         uint64_t entry;

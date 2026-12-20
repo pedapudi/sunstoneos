@@ -32,7 +32,7 @@ the transaction callback refuses outside this interval.
 - Every transfer verifies instance identity and stops on its first transport
   failure.
 
-The guard's event lifetime, spacing, churn cap and host health policy stay
+The guard's event lifetime, error pause and host health policy stay
 authoritative. Its 300-second stale-event limit (`MAX_EVENT_S`) means an open
 event does not claim indefinite exclusion of other processes.
 

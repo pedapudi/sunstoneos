@@ -7,7 +7,8 @@ MEMORY {
     CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
     RAM (rw) : ORIGIN = 0x41200000, LENGTH = 10M
     TABLES (rw) : ORIGIN = 0x41c00000, LENGTH = 2M
-    APP (rwx) : ORIGIN = 0x80000000, LENGTH = 0x80000000
+    APP (rx) : ORIGIN = 0x80000000, LENGTH = 0x80000000
+    APP_RAM (rw) : ORIGIN = 0x80000000, LENGTH = 0x80000000
 }
 SECTIONS {
     .text : { KEEP(*(.text.boot)) KEEP(*(.text.vectors)) . = ALIGN(64); *(.text.wake) *(EXCLUDE_FILE(*libsunstone-app.a:*) .text*) } > CODE
@@ -61,10 +62,13 @@ SECTIONS {
         KEEP(*libsunstone-app.a:*(.sunstone_task_init_array))
         __app_task_init_end = .;
     } > APP
-    .app_data : ALIGN(0x200000) { __app_data_start = .; *libsunstone-app.a:*(.data .data.*) } > APP
+    /* Writable application sections use APP_RAM so an empty .app_data keeps its own region and never merges into
+     * .app_rodata's read-only load segment as 2 MiB of alignment padding. */
+    __app_data_start = ALIGN(ADDR(.app_task_init_array) + SIZEOF(.app_task_init_array), 0x200000);
+    .app_data __app_data_start : { *libsunstone-app.a:*(.data .data.*) } > APP_RAM
     .app_bss (NOLOAD) : ALIGN(64) {
         __app_bss_start = .; *libsunstone-app.a:*(.bss .bss.* COMMON) __app_bss_end = .;
         . = ALIGN(0x200000); __app_image_end = .;
-    } > APP
+    } > APP_RAM
     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }
 }

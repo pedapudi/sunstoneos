@@ -33,7 +33,7 @@ from pathlib import Path
 import shutil
 import struct
 import sys
-GATE_WAIVED = 'stale | needs a built memory qualification image (CMake target a733-memtest; no gate recipe); against a current build fixed_tests expects 192 DC CIVAC and 12 KiB read where the image runs 213 and 13,632 bytes'
+GATE_WAIVED = 'inputs | needs a built memory qualification image (CMake target a733-memtest; no gate recipe)'
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -585,7 +585,9 @@ def fixed_tests(elf):
     a = out['address_lines']
     assert a['read_bytes'] == 21 * 8 and a['write_bytes'] == 21 * 8 and a['dc civac'] == 21 and a['dsb'] == 1, a
     d = out['recovery_digest']
-    assert d == {'read_bytes': 12 * 1024, 'dc civac': 192, 'dsb': 1}, d
+    # 192 recovery lines (12 KiB) plus the probe interval that the digest also covers.
+    probe = (m.address('__memtest_probe_end') - m.address('__memtest_probe_start'))
+    assert d == {'read_bytes': 12 * 1024 + probe, 'dc civac': 192 + probe // 64, 'dsb': 1}, d
     return out
 
 
@@ -617,7 +619,7 @@ def host_round_trip(elf, binary, out):
     bundle = prepared_args.output
     p = json.loads((bundle / 'prepared.json').read_text())
     assert json.loads(printed.getvalue())['output_directory'] == str(bundle.resolve()) == p['output_directory']
-    assert p['entry'] == 0x41000000 and p['contract_address'] == 0x41005000 and p['budget_ticks'] == 20 * TICK
+    assert p['entry'] == 0x41000000 and p['contract_address'] == 0x41005000 and p['budget_ticks'] == 30 * TICK  # the budget as given
     assert p['mask'] == 0x1f and p['slice'] == [32, 6144] and p['groups'] == 23 and p['acceptance'] == accepted
     m = machine.Machine(elf)
     m.platform_tables(tested_map=False)

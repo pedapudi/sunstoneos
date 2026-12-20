@@ -80,6 +80,17 @@ the provider step in bits 7:0 and rail index above it; the value carries the
 signed provider result. Provider retention records its own reason before the
 generic failure path can obscure it. `tools/a733-crumbs.py` decodes these fields.
 
+USB0 leaves the bus before the board is reset or halted. Every end of a boot (the stop the OS asked for, a fatal exit,
+a refused watchdog renewal, a fault on core 0, an admission refusal) enters the EL3 `a733_smp_stop` in `apps/os/boot.c`,
+which first clears SoftConn (PCTL bit 6, one byte store) through `include/a733_usb0_detach.h` and holds 250 us, two
+high-speed microframes, so the host's hub port has sampled the disconnect (USB 2.0 section 7.1.7.3, Table 7-13). The
+reason is that a host with transfers in flight to a device that has stopped answering waits for its 5 s stop-endpoint
+command timeout and may reset the port. The detach reads the USB0 clock gate and resets first and does nothing when
+the controller is not running; it takes no lock and uses no OS state. A hang that reaches no software at all is
+reset by WDT0 with USB0 still attached, and a halt keeps USB0 serving on purpose until `reboot` or power removal.
+`checks/usb0-detach.py` runs the detach over a register model and, given an OS image, checks that the PCTL store
+precedes WDT0's address and the terminal wait in `a733_smp_stop`. No board run has yet shown the host's view.
+
 The runner accepts only the marked diagnostic's exact retained stop. It reads
 no DRAM after reset. The [prediction record](../evidence/resident-fel.jsonl),
 `resident-fel-no-usb0-proposal`, contains the time budget and expected result.

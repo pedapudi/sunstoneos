@@ -173,11 +173,11 @@ and takes the warm path to FEL. The production policy word disarms WDT0, so the
 board stays in FEL until the host acts. Otherwise it records this reset's time
 in place of the older one and takes the cold path.
 
-- Three boots in ten minutes follows the owner's mimus guard
-  ([`tools/usb_guard.py`](../../tools/usb_guard.py)): 12 re-enumerations per
-  board per 10 minutes, and a card boot costs 2 to 3 (the OS's USB0, then FEL
-  or the next boot). A board that hangs once an hour recovers by itself; a
-  loop stops after its third boot.
+- Three boots in ten minutes: each card boot costs the host 2 to 3 connects
+  (the OS's USB0, then FEL or the next boot), and the host's loop guard
+  ([`tools/usb_guard.py`](../../tools/usb_guard.py)) pauses a port after more
+  than 2 connects in 10 minutes that no recorded event explains. A board that
+  hangs once an hour recovers by itself; a loop stops after its third boot.
 - Only hangs of a serving OS count. `reboot` writes the boot-once value,
   `reboot usb` the FEL request, and a power-up finds the marker zero; none of
   them reaches the count.
