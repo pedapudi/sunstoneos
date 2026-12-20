@@ -45,6 +45,7 @@ STAGE=card.RTC_STAGE<<16
 WARM,COLD,UNMARKED,ONCE,REQUESTED=0x4000,0x8000,0x2000,0x1000,0x0800
 BOOT_ONCE=crumbs.BOOT_ONCE
 RUNNING=crumbs.RUNNING
+RETRAIN=crumbs.RETRAIN
 LOOP_MAGIC,LOOP_HELD,CAL_DAY,CAL_HMS=0xb0,0x01000000,0x07090010,0x07090014
 IMAGE_CRUMB=0x01116004          # an image's own LAST record (here an OS DEADLINE stop), which every entry keeps (D3)
 
@@ -358,8 +359,33 @@ def running_cases(name,raw,policy,cases):
         assert m.run()=='rom'
     cases.append(name+'-near-running-values-enter-FEL')
     # The value differs from every other word the gate tests.
-    assert RUNNING not in (BOOT_ONCE,0x5aa5a55a) and RUNNING>>16!=card.RTC_STAGE
+    assert RUNNING not in (BOOT_ONCE,RETRAIN,0x5aa5a55a) and RUNNING>>16!=card.RTC_STAGE
     loop_cases(name,raw,policy,cases)
+
+
+def retrain_cases(name,raw,cases):
+    """One-shot DRAM retrain request (include/a733_card_fel_gate.h A733_CARD_FEL_RETRAIN): takes the cold path once
+    with no ONCE flag (producing a plain cold record stage 2 accepts), leaves TAG/FAULT untouched, and spends the value."""
+    for mode in (0xb1,0x41,1,0):
+        m=Machine(raw,entry='warm');m.regs.update({card.RTC_FLAG:RETRAIN,WDT_MODE:mode})
+        assert m.run()=='cold' and m.regs[MARKER]==KEYED and m.untouched()
+        assert m.regs[card.RTC_FLAG]==STAGE|COLD|mode and m.regs[card.RTC_LAST]==IMAGE_CRUMB
+        assert (m.regs[WDT_OUTPUT],m.regs[WDT_CONFIG],m.regs[WDT_MODE],m.restarts)==(2,1,0xb1,1)
+        assert [e[1] for e in m.writes()]==[MARKER,card.RTC_FLAG,WDT_MODE,WDT_OUTPUT,WDT_CONFIG,WDT_MODE,WDT_RESTART]
+        assert m.regs[card.RTC_TAG]==0x5c0d0123  # TAG untouched
+        cases.append('%s-retrain-from-mode-%x-takes-cold-path-once'%(name,mode))
+        # Spent: the next reset finds the plain cold record and enters FEL.
+        n=Machine(raw,entry='warm');n.regs.update({card.RTC_FLAG:m.regs[card.RTC_FLAG],MARKER:KEYED,WDT_MODE:0xb1})
+        assert n.run()=='rom' and n.regs[card.RTC_FLAG]&(COLD|WARM)==COLD|WARM
+    # Unconsumed GP2 enters FEL rather than looping.
+    m=Machine(raw,entry='warm',variant='stuck-clear');m.regs.update({card.RTC_FLAG:RETRAIN})
+    assert m.run()=='rom' and m.regs[card.RTC_FLAG]==RETRAIN
+    cases.append(name+'-retrain-unconsumed-enters-FEL')
+    for value in (RETRAIN^1,RETRAIN^0x80000000):
+        m=Machine(raw,entry='warm');m.regs.update({card.RTC_FLAG:value})
+        assert m.run()=='rom'
+    cases.append(name+'-near-retrain-values-enter-FEL')
+    assert RETRAIN not in (BOOT_ONCE,RUNNING,0x5aa5a55a) and RETRAIN>>16!=card.RTC_STAGE
 
 
 def calendar(seconds):
@@ -446,6 +472,7 @@ def main():
         cold_cases(name,raw,cases)
         boot_once_cases(name,raw,cases)
         running_cases(name,raw,policy,cases)
+        retrain_cases(name,raw,cases)
     # The warm proof as the runner sets it: WDT0 armed at 0x41, marker set.
     m=Machine(upload,entry='warm');m.regs[WDT_MODE]=0x41
     assert m.run()=='rom' and m.regs[WDT_MODE]==0xb1 and m.restarts==1
