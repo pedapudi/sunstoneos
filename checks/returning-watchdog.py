@@ -173,25 +173,69 @@ def native_cases(image_path, baseline):
     # as it is, whatever its mode. The watchdog armed before the OS owns the reset; the stop never shortens, feeds or
     # disarms it (the returning lifetime's shortening of the host-armed WDT0 is gone with that lifetime).
     class Stop(prior.Model):
+        # Ends the run at the first store to WDT0 when asked: the reset ending of a stop the OS asked for (resident_reset)
+        # begins there, and everything it needs after that point is not what this check proves.
+        at_wdt = False
         def code(self, uc, a, size, unused):
             if a != self.s['a733_smp_stop']:
                 super().code(uc, a, size, unused)
+        def write(self, uc, access, a, size, value, unused):
+            super().write(uc, access, a, size, value, unused)
+            if self.at_wdt and 0x02050000 <= a < 0x02051000:
+                self.stop = 'wdt0'
+                uc.emu_stop()
     layout = harness.Image(Path(image_path), {'a733_smp_contract'})
     magic = int(re.search(r'#define A733_OS_CONTRACT_MAGIC UINT64_C\((0x[0-9a-fA-F]+)\)',
                           (ROOT / 'include/a733_board_application.h').read_text())[1], 16)
     staged = layout.address('admission', 'apps/os/boot.c') + layout.layouts['a733_smp_contract']['magic']
-    def stop(status, detail, mode=0xb1):
+    # boot.c's `admitted` is the one of the several statics of that name that lives in the EL3 monitor's own section,
+    # beside the staged contract.
+    from elftools.elf.elffile import ELFFile
+    with open(image_path, 'rb') as f:
+        names = [x['st_value'] for x in ELFFile(f).get_section_by_name('.symtab').iter_symbols() if x.name == 'admitted']
+    admitted, = [a for a in names if a >> 24 == staged >> 24]
+    USB, PCTL, CCU_BUS, CCU_PHY = 0x04100000, 0x04100040, 0x02003304, 0x02003300
+    def stop(status, detail, mode=0xb1, usb='absent', reset=False):
+        """usb: 'absent' (clock gate closed and reset asserted: the CCU words read 0), 'attached' (running, SoftConn and
+        HSEnab set in PCTL) or 'detached' (running, SoftConn already clear)."""
         m = Stop(prior.fault.Image(Path(image_path)))
+        m.uc.mem_map(0x02003000, 0x1000)   # CCU's USB0 gate and reset words
+        m.uc.mem_map(USB, 0x1000)          # USB0's registers
         m.put64(staged, magic)
         m.put32(0x02050014, mode)
+        if usb != 'absent':
+            m.put32(CCU_BUS, 1 << 8 | 1 << 24)
+            m.put32(CCU_PHY, 1 << 30)
+            m.uc.mem_write(PCTL, bytes([0x61 if usb == 'attached' else 0x21]))
+        if reset:   # a733_smp_stop's own resident_reset: an admitted contract and the stop status the OS asks for
+            m.put32(admitted, 1)
+            m.at_wdt = True
         m.call(0, 'a733_smp_stop', (status, detail))
-        writes = [(a, v) for _, a, size, v in m.writes if 0x02050000 <= a < 0x02051000]
-        assert m.stop == 'park' and not writes, (mode, writes)
+        usb_writes = [(n, size, v) for n, (_, a, size, v) in enumerate(m.writes) if USB <= a < USB + 0x1000]
+        wdt_writes = [n for n, (_, a, size, v) in enumerate(m.writes) if 0x02050000 <= a < 0x02051000]
+        if usb == 'attached':
+            # One byte store of PCTL with SoftConn (bit 6) clear and the other bits kept, before any WDT0 store.
+            assert usb_writes and [(w[1], w[2]) for w in usb_writes] == [(1, 0x21)], usb_writes
+            assert m.u32(PCTL) & 0x40 == 0 and all(usb_writes[0][0] < n for n in wdt_writes), (usb_writes, wdt_writes)
+        else:
+            assert not usb_writes, usb_writes   # a stopped controller is not touched; a detached one is not written again
+        if reset:
+            assert m.stop == 'wdt0' and wdt_writes, (m.stop, wdt_writes)
+        else:
+            assert m.stop == 'park' and not wdt_writes, (mode, wdt_writes)
         return rtc(m, 0x104)
     for mode in (0xb1, 0, 0x41):
         last = stop(3, 0x736, mode)
         assert last == 0x0111 << 16 | 3 << 12 | 0x736, hex(last)
     passed('el3-stop-records-and-leaves-watchdog')
+    # USB0 leaves the bus first (include/a733_usb0_detach.h): in a terminal halt (status 3, which waits for WDT0) and in
+    # the stop the OS asked for (status 6, whose resident_reset writes WDT0), with the controller running and attached.
+    for status in (3, 4):
+        stop(status, 0x736, usb='attached')
+    stop(3, 0x736, usb='detached')
+    stop(6, 1, usb='attached', reset=True)
+    stop(6, 1, usb='absent', reset=True)
+    passed('el3-stop-detaches-usb0-before-the-watchdog')
     last = stop(54, 0x1736)
     assert last == 0x0111 << 16 | 15 << 12 | 0x736, hex(last)
     passed('el3-stop-clamps-status')
