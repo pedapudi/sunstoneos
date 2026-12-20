@@ -340,13 +340,18 @@ def policy(info, args):
         require(not preserving(args), 'Card FEL recovery uses only SRAM and has no DRAM preservation.')
         load('card_fel_recovery_tool', ROOT/'tools/card_recovery.py').fel_bytes(args.fel)
     if info.get('generic'):
+        require('storage_boot_area' not in d,
+                'OS images cannot use storage_boot_area; use the native boot-area writer probe.')
         # An OS image launched on the bench mounts its uploaded volume (contract boot_source 2), not the card. It opens the
         # card only when its application calls ss_card_open, and writes it only through the card's write fence
         # (apps/os/sd_owner.c, include/a733_storage_fence.h); the admission names the card it may write.
         names = info.get('symbols') or {}
         if bounds.OS_CARD_OPEN in names:
             bounds.admit_os(args, bounds.OS_CARD_BOOT in names)
-    elif storage or bounds.classify(args.image) == 'write-capable':
+    elif storage or 'storage_boot_area' in d or bounds.classify(args.image) == 'write-capable':
+        if 'storage_boot_area' in d:
+            require(getattr(args, 'kind', None) == 'probe' and bool(info.get('native_probe')) and approved,
+                    'storage_boot_area requires a native probe (--kind probe) and --approved-by coordinator.')
         bounds.admit(d, args, sha(args.image))
     # The reviewed operating points are data (tools/cpu-reviewed-points.json, protected).
     reviewed = {k: tuple(v) for k, v in json.loads((ROOT / 'tools/cpu-reviewed-points.json').read_text())['points'].items()}
@@ -510,7 +515,9 @@ def prepare(args, info, live, out):
         validate_npu_on(live.get('words', {}))
     if info.get('native_probe'):
         # The probe has no run length of its own: the runner waits its own limit (--run-seconds, tools/board.py run_limit).
-        return dict(load('prepare_native_probe', ROOT/'tools/board_probe.py').prepare(args.image,info['native_probe'],args.input,out),
+        return dict(load('prepare_native_probe', ROOT/'tools/board_probe.py').prepare(
+            args.image,info['native_probe'],args.input,out,
+            boot_area='storage_boot_area' in (info.get('descriptor') or {})),
                     run_seconds=args.run_seconds)
     if info.get('card_fel_recovery'):
         return load('prepare_card_fel_recovery', ROOT/'tools/card_recovery.py').prepare(info['card_fel_recovery'],args.input,out)

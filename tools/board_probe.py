@@ -121,10 +121,29 @@ def inspect(image, usb_pool=None):
             'storage_read_only':bool(m['flags']&STORAGE_READ_ONLY),'payload_zeroed_by_image':zeroed}
 
 
-def prepare(image,info,inputs,out):
-    m=info['marker'];require(len(inputs)==(1 if m['input_bytes'] else 0),'Probe input count differs from its marker.')
-    value=Path(inputs[0]).read_bytes() if inputs else b''
-    require(len(value)==m['input_bytes'],'Probe input length differs from its marker.')
+# Boot-area writer probe input envelope (apps/sd-boot-write-probe/probe.h):
+# u64 magic, u32 version(1), u32 reserved(0), u32 bounds_bytes, u32 extent_bytes,
+# bounds[1000], extent[input_bytes - 1024].
+BOOT_AREA_INPUT_MAGIC=0x3157425350445353
+BOOT_AREA_HEADER_BYTES=24
+BOOT_AREA_BOUNDS_CAPACITY=1000
+
+
+def prepare(image,info,inputs,out,*,boot_area=False):
+    m=info['marker']
+    if boot_area:
+        min_bytes=BOOT_AREA_HEADER_BYTES+BOOT_AREA_BOUNDS_CAPACITY+512
+        require(len(inputs)==2 and m['input_bytes']>=min_bytes,'Boot-area probe requires the bounds blob and raw-extent input.')
+        b0,b1=Path(inputs[0]).read_bytes(),Path(inputs[1]).read_bytes()
+        require(0<len(b0)<=BOOT_AREA_BOUNDS_CAPACITY,'Bounds blob exceeds boot-area probe input capacity.')
+        extent_cap=m['input_bytes']-BOOT_AREA_HEADER_BYTES-BOOT_AREA_BOUNDS_CAPACITY
+        require(512<len(b1)<=extent_cap,'Extent input exceeds boot-area probe input capacity.')
+        value=(struct.pack('<Q4I',BOOT_AREA_INPUT_MAGIC,1,0,len(b0),len(b1))+
+               b0.ljust(BOOT_AREA_BOUNDS_CAPACITY,b'\0')+b1.ljust(extent_cap,b'\0'))
+    else:
+        require(len(inputs)==(1 if m['input_bytes'] else 0),'Probe input count differs from its marker.')
+        value=Path(inputs[0]).read_bytes() if inputs else b''
+        require(len(value)==m['input_bytes'],'Probe input length differs from its marker.')
     out.mkdir(parents=True,exist_ok=False)
     epoch,generation,lease=[secrets.randbits(62)|1 for _ in range(3)]
     digest=hashlib.sha256(Path(image).read_bytes()).digest()
