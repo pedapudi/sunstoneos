@@ -13,6 +13,7 @@
 #include "a733_storage_digest.h"
 #include "sunstone_crumb.h"
 #include "storage.h"
+#include "ssh_files.h"
 #include "wifi-card.h"
 #include "owner-memory.h"
 #include <string.h>
@@ -185,34 +186,58 @@ static struct board_radio_profile raw_profile,profile;
 static uint8_t profile_digest[32];
 static void *firmware[4];
 static uint64_t firmware_bytes[4];
-/* One request of the bring-up to the card. It waits for the card's other work, and the supervisor counts the radio's two
- * tasks from the open on: the owner reports for itself and for the network client, which waits for this bring-up. */
-static long card(struct ssh_file_request *r)
+/* The optional time server file (os_time_server), read with the radio's files; time_bytes is 0 without one. */
+#define TIME_SERVER_FILE "/sunstone/time"
+static char time_line[32];
+static uint64_t time_bytes;
+/* The size of a file of the OS's own on the volume; 0 when it is absent or empty. */
+static uint64_t file_size(const struct ssh_fs *fs,const char *path)
 {
-    const long result=os_storage_settings_file_call(r);
-    BOARD_PROGRESS(OS_TASK_RADIO);BOARD_PROGRESS(OS_TASK_NETWORK);
-    return result;
-}
-/* The size of a file of the OS's own on the volume; 0 when it is absent or empty. The call waits for the startup mount. */
-static uint64_t file_size(const char *path)
-{
-    struct ssh_file_request r={.op=SSH_FILE_STAT,.path=path};
-    return card(&r)==0&&!r.st.directory?r.st.size:0;
+    struct ssh_fs_stat st;
+    return !fs->stat(fs->ctx,path,&st)&&!st.directory?st.size:0;
 }
 /* Read exactly bytes of the file into out. 1 when every byte was read. */
-static int file_read(const char *path,void *out,uint64_t bytes)
+static int file_read(const struct ssh_fs *fs,const char *path,void *out,uint64_t bytes)
 {
-    const int fd=(int)card(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path=path,.flags=SSH_FS_READ});
+    const int fd=fs->open(fs->ctx,path,SSH_FS_READ);
     if(fd<0)return 0;
     uint64_t done=0;
     while(done<bytes){
-        const long n=card(&(struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=done,
-            .data=(uint8_t *)out+done,.bytes=(size_t)(bytes-done)});
+        const long n=fs->read(fs->ctx,fd,done,(uint8_t *)out+done,(size_t)(bytes-done));
         if(n<=0)break;
         done+=(uint64_t)n;
     }
-    (void)card(&(struct ssh_file_request){.op=SSH_FILE_CLOSE,.fd=fd});
+    (void)fs->close(fs->ctx,fd);
     return done==bytes;
+}
+/* Every file of the bring-up, in one turn of the storage worker. The worker serves its queue in order, and the
+ * application reads its own files from the same queue at the same time (mimus loads two models, a megabyte a request),
+ * so each request of the bring-up would wait for one of the application's reads, and its twenty or so requests (a stat,
+ * an open, a read and a close for each file) would end only with the application's load. One turn waits for at most the
+ * read in progress. */
+static int read_files(struct ssh_files *files,void *unused)
+{
+    (void)unused;
+    const struct ssh_fs *fs=&files->fs;
+    int ok=file_size(fs,RADIO_PROFILE_FILE)==sizeof(raw_profile)&&file_read(fs,RADIO_PROFILE_FILE,&raw_profile,sizeof(raw_profile));
+    for(unsigned i=0;ok&&i<4;++i){
+        /* Each image in memory of its own from the ledger, which only EL1 maps; the radio keeps it for its lifetime. */
+        firmware_bytes[i]=file_size(fs,firmware_file[i]);
+        firmware[i]=firmware_bytes[i]?os_owner_memory(firmware_bytes[i],0,OS_MEMORY_CACHED):NULL;
+        ok=firmware[i]&&file_read(fs,firmware_file[i],firmware[i],firmware_bytes[i]);
+    }
+    time_bytes=file_size(fs,TIME_SERVER_FILE);
+    if(time_bytes>=sizeof(time_line)||!file_read(fs,TIME_SERVER_FILE,time_line,time_bytes))time_bytes=0;
+    return ok;
+}
+/* The bring-up's one request to the card. It waits for the startup mount and the card's other work, and the supervisor
+ * counts the radio's two tasks from the open on: the owner reports for itself and for the network client, which waits
+ * for this bring-up. */
+static int card(void)
+{
+    const int result=os_storage_exclusive(read_files,NULL);
+    BOARD_PROGRESS(OS_TASK_RADIO);BOARD_PROGRESS(OS_TASK_NETWORK);
+    return result==1;
 }
 /* The firmware images lie where this unit read them (board_radio_startup asks through this). */
 int board_radio_firmware_placed(uint64_t address,uint64_t bytes)
@@ -228,12 +253,12 @@ int os_radio_profile_runtime(struct board_radio_profile *,const struct board_rad
 /* The time client's declared server, tried after the servers DHCP option 42 lists (network/sntp.h): the optional file
  * /sunstone/time on the volume, one line "a.b.c.d port" (the port may also follow a colon; without one it is 123, the
  * NTP port). 1 with the address, most significant byte first, and the port; 0 without a well-formed file. The radio
- * owner reads it while it builds the radio. */
+ * owner reads it with the radio's files (read_files) and asks for it while it builds the radio. */
 int os_time_server(uint8_t address[4],uint16_t *port)
 {
-    char line[32]={0};
-    const uint64_t bytes=file_size("/sunstone/time");
-    if(!bytes||bytes>=sizeof(line)||!file_read("/sunstone/time",line,bytes))return 0;
+    char line[sizeof(time_line)+1]={0};
+    if(!time_bytes)return 0;
+    memcpy(line,time_line,(size_t)time_bytes);
     const char *p=line;
     unsigned value[5]={0,0,0,0,123};
     for(unsigned field=0;field<5;++field){
@@ -263,15 +288,8 @@ int os_radio_bring_up(struct board_radio *r,TaskHandle_t owner,TaskHandle_t clie
     /* A stop that found the radio unopened closed it; one that runs now leaves nothing to build. */
     if(!atomic_compare_exchange_strong_explicit(&built,&none,RADIO_BUILDING,memory_order_acq_rel,memory_order_acquire))return 0;
     int ok=r&&owner==xTaskGetCurrentTaskHandle()&&client&&watchdog_state&&board_radio_chip_id()&&!os_stop_requested();
-    ok=ok&&file_size(RADIO_PROFILE_FILE)==sizeof(raw_profile)&&file_read(RADIO_PROFILE_FILE,&raw_profile,sizeof(raw_profile))&&
-        os_radio_profile_runtime(&profile,&raw_profile,a733_smp_counter()/24);
-    for(unsigned i=0;ok&&i<4;++i){
-        /* Each image in memory of its own from the ledger, which only EL1 maps; the radio keeps it for its lifetime. */
-        firmware_bytes[i]=file_size(firmware_file[i]);
-        firmware[i]=firmware_bytes[i]?os_owner_memory(firmware_bytes[i],0,OS_MEMORY_CACHED):NULL;
-        ok=firmware[i]&&file_read(firmware_file[i],firmware[i],firmware_bytes[i]);
-        profile.firmware_address[i]=(uintptr_t)firmware[i];profile.firmware_bytes[i]=firmware_bytes[i];
-    }
+    ok=ok&&card()&&os_radio_profile_runtime(&profile,&raw_profile,a733_smp_counter()/24);
+    for(unsigned i=0;ok&&i<4;++i){profile.firmware_address[i]=(uintptr_t)firmware[i];profile.firmware_bytes[i]=firmware_bytes[i];}
     if(ok){
         storage_digest_bytes(&profile,sizeof(profile),profile_digest);
         ok=!os_stop_requested()&&board_radio_startup(r,&providers.shared,&providers.ce,&providers,sizeof(providers),&profile,

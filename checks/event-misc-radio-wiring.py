@@ -49,27 +49,60 @@ def main():
     r=subprocess.run([str(exe),'0'],capture_output=True,text=True,env=environment(),timeout=30)
     (a.output/'mutant.log').write_text(r.stdout+r.stderr);assert r.returncode
     (a.output/'radio-loops.inc').write_text(production)
-    # The bring-up's card requests may each wait for the card: after each one, both supervised radio tasks have reported.
-    text=(ROOT/'apps/os/radio.c').read_text();first=text.index('/* One request of the bring-up to the card.')
+    # The bring-up reads every file in one storage request, which may wait for the card: after it, both supervised radio
+    # tasks have reported. Reads come back in pieces; a missing image fails the request; the time server file is optional.
+    text=(ROOT/'apps/os/radio.c').read_text();first=text.index('#define RADIO_PROFILE_FILE')
+    timer=text.index('/* The time client\'s declared server')
     (a.output/'radio-card.c').write_text('''#include <assert.h>
+#include <stdlib.h>
 #include <string.h>
-#include "ssh_file_request.h"
-enum { OS_TASK_RADIO, OS_TASK_NETWORK };
-static unsigned late[2],calls;
+#include "ssh_files.h"
+enum { OS_TASK_RADIO, OS_TASK_NETWORK, OS_MEMORY_CACHED=1 };
+struct board_radio_profile { unsigned char bytes[24]; };
+static unsigned late[2],calls,opened;
 #define BOARD_PROGRESS(task) (late[task]=0)
-long os_storage_settings_file_call(struct ssh_file_request *r)
+static void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
+{assert(!align&&attributes==OS_MEMORY_CACHED);return calloc(1,(size_t)bytes);}
+/* The volume: each file's bytes are its text, or its index plus one without one. */
+struct file { const char *path, *text; size_t size; };
+static struct file volume[6];
+static int find(const char *path){for(int i=0;i<6;++i)if(volume[i].path&&!strcmp(volume[i].path,path))return i;return -2;}
+static int fs_stat(void *c,const char *path,struct ssh_fs_stat *st)
+{(void)c;const int i=find(path);if(i<0)return i;*st=(struct ssh_fs_stat){.size=volume[i].size};return 0;}
+static int fs_open(void *c,const char *path,unsigned flags){(void)c;assert(flags==SSH_FS_READ);const int i=find(path);opened+=i>=0;return i;}
+static long fs_read(void *c,int fd,uint64_t offset,void *data,size_t n)
+{
+    (void)c;const struct file *f=&volume[fd];assert(offset<=f->size);
+    if(n>5)n=5;                                         /* a read may return less than asked */
+    if(n>f->size-offset)n=f->size-(size_t)offset;
+    if(f->text)memcpy(data,f->text+offset,n);else memset(data,fd+1,n);
+    return (long)n;
+}
+static int fs_close(void *c,int fd){(void)c;(void)fd;--opened;return 0;}
+int os_storage_exclusive(int (*run)(struct ssh_files *, void *), void *context)
 {
     ++calls;assert(!late[0]&&!late[1]);late[0]=late[1]=1;
-    if(r->op==SSH_FILE_STAT)r->st.size=10;
-    if(r->op==SSH_FILE_READ){const size_t n=r->bytes<4?r->bytes:4;memset(r->data,7,n);return (long)n;}
-    return 0;
+    struct ssh_files files={.fs={.stat=fs_stat,.open=fs_open,.read=fs_read,.close=fs_close}};
+    return run(&files,context);
 }
-'''+text[first:text.index('/* The firmware images lie where this unit read them')]+'''
+'''+text[first:text.index('/* The firmware images lie where this unit read them')]+text[timer:text.index('/* Radio owner task, once the radio service')]+'''
 int main(void)
 {
-    char data[10];
-    assert(file_size("/a")==10&&file_read("/a",data,10)&&data[9]==7);
-    assert(calls==6&&!late[0]&&!late[1]);return 0;
+    static const char time_text[]="192.0.2.10:1234\\n";
+    const struct file all[6]={{RADIO_PROFILE_FILE,NULL,sizeof(raw_profile)},{firmware_file[0],NULL,7},
+        {firmware_file[1],NULL,11},{firmware_file[2],NULL,3},{firmware_file[3],NULL,13},
+        {"/sunstone/time",time_text,sizeof(time_text)-1}};
+    uint8_t address[4];uint16_t port=0;
+    memcpy(volume,all,sizeof volume);
+    assert(card()&&calls==1&&!late[0]&&!late[1]&&!opened&&raw_profile.bytes[23]==1);
+    for(unsigned i=0;i<4;++i)assert(firmware_bytes[i]==all[i+1].size&&((uint8_t *)firmware[i])[firmware_bytes[i]-1]==i+2);
+    assert(os_time_server(address,&port)==1&&address[0]==192&&address[3]==10&&port==1234);
+    /* Without the time file the radio still comes up, with no declared server. */
+    volume[5].path=NULL;assert(card()&&calls==2&&!opened&&!os_time_server(address,&port));
+    /* A missing image or a profile of another size fails the bring-up's request. */
+    volume[3].path=NULL;assert(!card()&&calls==3&&!late[0]&&!late[1]&&!opened);
+    memcpy(volume,all,sizeof volume);volume[0].size=sizeof(raw_profile)+1;assert(!card()&&!opened);
+    (void)profile;(void)profile_digest;return 0;
 }
 ''')
     subprocess.run(['clang-21','-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'network/ssh'),'-I'+str(ROOT/'include'),
