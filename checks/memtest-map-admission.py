@@ -31,6 +31,7 @@ class MMU(ctypes.Structure):
 TCR = module('memtest_tcr', ROOT / 'tools/a733_tcr.py').CACHED_WALK
 ATTR = (1 << 10) | (3 << 8) | 5
 XN = (1 << 53) | (1 << 54)
+NG = 1 << 11   # A733_EL1_DRAM_BLOCK sets it on every entry above the first 128 MiB; the check permits it
 ROOT_TABLE, CHILD = 0x41100000, 0x41101000
 FIRST, END = 0x44000000, 0x340000000
 READER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_uint64,
@@ -39,8 +40,8 @@ READER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_uint64,
 
 def golden():
     words = {ROOT_TABLE + 8: CHILD | 3}
-    words.update({ROOT_TABLE + 8 * i: (i << 30) | ATTR | XN for i in range(2, 13)})
-    words.update({CHILD + 8 * i: (0x40000000 + (i << 21)) | ATTR | XN for i in range(32, 512)})
+    words.update({ROOT_TABLE + 8 * i: (i << 30) | ATTR | XN | NG for i in range(2, 13)})
+    words.update({CHILD + 8 * i: (0x40000000 + (i << 21)) | ATTR | XN | (NG if i >= 64 else 0) for i in range(32, 512)})
     return words
 
 
@@ -79,13 +80,14 @@ def pure(out):
         if location == ROOT_TABLE + 8:
             continue
         original = words[location]
-        for bit in (0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 32, 34, 51, 52, 55, 63):
+        for bit in (0, 1, 2, 3, 6, 7, 8, 9, 10, 12, 32, 34, 51, 52, 55, 63):
             words[location] = original ^ (1 << bit)
             assert run() != 0, (hex(location), bit)
             mutations += 1
         for xn in (0, 1 << 53, 1 << 54):
-            words[location] = (original & ~XN) | xn
-            assert run() == 0
+            for ng in (0, NG):
+                words[location] = (original & ~XN & ~NG) | xn | ng
+                assert run() == 0
         words[location] = original
         failed_read = location
         assert run() != 0

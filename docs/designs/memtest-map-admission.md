@@ -19,7 +19,7 @@ Host and instruction-emulation figures only (record `memtest-map-admission-host`
 | Table reads for the production map | 12 level-1 and 480 level-2 reads |
 | Added read translations | 3 (the root page, its child page, the root page again) |
 | Cache-geometry reads (three-level model) | 3, with a cache total of 2,392,064 bytes |
-| Leaf corruptions rejected by [the focused check](../../checks/memtest-map-admission.py) | 8,347, including blocks above 4 GiB |
+| Leaf corruptions rejected by [the focused check](../../checks/memtest-map-admission.py) | 7,856 (16 bits of each of 491 leaves; nG is permitted), including blocks above 4 GiB |
 | Native cases refused before any tested-memory write | 8: output alias, EL0 access, read-only memory, missing access flag, Device memory, unprotected child table, disabled table walks, CPU alias of a table page |
 | Reduced-map fixture | 2 table-page read translations, 3 write translations |
 
