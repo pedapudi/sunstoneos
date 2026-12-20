@@ -369,6 +369,7 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
             return
         if address == 0x5e21a:
             state['returned'] = True
+            state['dram_size'] = uc.reg_read(UC_ARM_REG_R0)  # boot0 uses r0 here as the DRAM size
             uc.reg_write(UC_ARM_REG_PC, 0xf0000)
             return
         if address == 0x5da64:
@@ -484,6 +485,7 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
         assert cpu.reg_read(UC_ARM_REG_SP) == 0x8c000
         for i, reg in enumerate(CALLEE_REGS):
             assert cpu.reg_read(reg) == 0x12340000 + i
+        assert state['dram_size'] == (4096 if case == 'size' else 12288), (case, state['dram_size'])
         assert bytes(cpu.mem_read(0x60670, 1)) == b'\x05'
         assert r32(manifest['symbols']['read_active']) == 0
     return state, rtc, mail
@@ -649,21 +651,21 @@ def main():
     # running with real card-boot defaults (CNTFRQ=0, SCTLR=0x00c50838).
     term, regs, gst = run_composed_gate(comp_def, {RTC_MARKER: MARKER_KEYED, RTC_GP2: crumbs.BOOT_ONCE}, wdt_mode=0)
     assert term == 'cold' and regs[RTC_GP2] == 0x0c029000 and regs[WDT_MODE] == 0xb1
-    assert gst['timeline'] == (TIMELINE_MAGIC, 1, gst['cntpct'], 0, 0)
+    assert gst['timeline'] == (TIMELINE_MAGIC, 0, gst['cntpct'], 0, 0)
     st, rtc, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
                                   rtc_regs=regs, ths_temp_mc=35000, gate_timeline=gst['timeline_bytes'])
     assert st['returned'] and st['stop'] == 0 and st['timing'] == 1 and st['writes'] == 879
     assert st['ucclk'] == [3, 0] and mail[19] == 2 and mail[20] == 1 and abs(mail[21] - 35000) <= 62
     assert mail[0] == DECISION_MAGIC and mail[1] == 0x01000002, [hex(x) for x in mail[:2]]
-    tl_magic, tl_valid, tl_gate, tl_enter, tl_ready = st['timeline']
-    assert tl_magic == TIMELINE_MAGIC and tl_valid == 7 and tl_gate == gst['cntpct'] and tl_gate < tl_enter < tl_ready, st['timeline']
+    tl_magic, tl_unused, tl_gate, tl_enter, tl_ready = st['timeline']
+    assert tl_magic == TIMELINE_MAGIC and tl_unused == 0 and tl_gate == gst['cntpct'] and tl_gate < tl_enter < tl_ready, st['timeline']
     cases.append('composed-boot-once-temp-stamped-restore-newest-B-cntfrq-0')
 
-    # 4.1 Card boot without gate timeline magic (stock gate) initializes timeline with gate absent (valid=6).
+    # 4.1 Card boot without gate timeline magic (stock gate) initializes timeline with the gate word zero (absent).
     st_nogate, _, _ = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
                                     rtc_regs=regs, ths_temp_mc=35000, gate_timeline=None)
-    tl_magic, tl_valid, tl_gate, tl_enter, tl_ready = st_nogate['timeline']
-    assert tl_magic == TIMELINE_MAGIC and tl_valid == 6 and tl_gate == 0 and 0 < tl_enter < tl_ready, st_nogate['timeline']
+    tl_magic, tl_unused, tl_gate, tl_enter, tl_ready = st_nogate['timeline']
+    assert tl_magic == TIMELINE_MAGIC and tl_unused == 0 and tl_gate == 0 and 0 < tl_enter < tl_ready, st_nogate['timeline']
     cases.append('composed-timeline-without-gate-leaves-gate-absent')
 
     # 4a. CNTFRQ=24 MHz also admits; foreign CNTFRQ and enabled SCTLR M/C/I bits decline with exact decision words.
@@ -676,8 +678,8 @@ def main():
                                 rtc_regs=regs, ths_temp_mc=35000, cntfrq=25000000, gate_timeline=gst['timeline_bytes'])
     assert st['returned'] and st['timing'] == 4 and st['reads'] == 0 and st['writes'] == 0
     assert mail[0] == DECISION_MAGIC and mail[1] == 0x02040002, [hex(x) for x in mail[:2]]
-    tl_magic, tl_valid, tl_gate, tl_enter, tl_ready = st['timeline']
-    assert tl_magic == TIMELINE_MAGIC and tl_valid == 7 and tl_gate < tl_enter < tl_ready, st['timeline']
+    tl_magic, tl_unused, tl_gate, tl_enter, tl_ready = st['timeline']
+    assert tl_magic == TIMELINE_MAGIC and tl_unused == 0 and tl_gate < tl_enter < tl_ready, st['timeline']
     cases.append('composed-foreign-cntfrq-declines')
 
     for bit_name, bit_val in (('M', 0x1), ('C', 0x4), ('I', 0x1000)):

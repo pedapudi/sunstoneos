@@ -81,9 +81,9 @@ _Static_assert(sizeof(struct slot_header) == SUNXI_MMC_BLOCK_BYTES, "slot header
  * clock, 18 card reads, 19 bytes read, 20 card stopped, 21 DMA ownership
  * transfers, 22 the card gate's record (RTC GP2 as read at entry, zero when
  * the entry state was not the gate's cold state), 23 the TAG word as read at
- * entry, 24 counter after slot headers were read, 25 counter after payload
- * reads (hash_counter minus accumulated SHA-256 ticks, clamped >= header),
- * 26 counter after payload hash verification. Status 7 detail 5: the gate
+ * entry, 24 counter after slot headers were read, 25 ticks spent in SHA-256 over
+ * the selected slot's payload (reads and hashing alternate per chunk, so the
+ * read time is end_counter - [24] - [25]). Status 7 detail 5: the gate
  * record's clear did not read back; detail 6: the boot-loop times did not
  * read back in TAG before the OS entry. */
 struct stage2_report {
@@ -789,12 +789,7 @@ _Noreturn void a733_stage2_main(void)
         a733_stage2_report.slot[s].extent = extent;
         if (r==LOAD_READ) finish(LOAD_FAILED,a733_stage2_report.mmc_error);
         if (r == LOAD_DONE) {
-            uint64_t hash_end = counter();
-            uint64_t header_end = a733_stage2_report.reserved1[24];
-            uint64_t read_end = (hash_end > header_end && hash_ticks < hash_end - header_end)
-                ? hash_end - hash_ticks : header_end;
-            a733_stage2_report.reserved1[25] = read_end;
-            a733_stage2_report.reserved1[26] = hash_end;
+            a733_stage2_report.reserved1[25] = hash_ticks;
             a733_stage2_report.selected = s;
             a733_stage2_report.generation = headers[s].generation;
             /* Remote and CPU/cache ownership preceded the first card access.

@@ -5,6 +5,7 @@
 #include "ss_account.h"
 #include "sunstone_cpu_observation.h"
 #include "application.h"
+#include "boot-timeline.h"
 #include "os.h"
 #include "a733_thermal.h"
 #include "a733_pmic.h"
@@ -40,7 +41,7 @@ static struct a733_boot_timeline boot_timeline_fixture;
 int board_boot_timeline(struct a733_boot_timeline *out)
 {
     *out = boot_timeline_fixture;
-    return boot_timeline_fixture.valid != 0;
+    return 1;
 }
 int ss_cpu_observations(unsigned core, struct ss_cpu_observation *out)
 {
@@ -202,44 +203,26 @@ int main(void)
                                              (A733_CARD_DDR_REC_MAGIC<<8)|6u);
     assert(field("diag/dram-restore","outcome").value==2 && field("diag/dram-restore","step").value==6);
     assert(field("diag/dram-restore","detail").value==0x1106 && field("diag/dram-restore","raw").value==dram_restore_word);
-    /* diag/boot-timeline: absent fields stay unpopulated (not 0), full card timeline reports ordered ticks and SD mode. */
+    /* diag/boot-timeline: a zero field stays unpopulated (not 0); a full card timeline reports every tick and the SD mode. */
+    static const char *const names[]={"gate_ticks","dram_enter_ticks","dram_ready_ticks","stage2_start_ticks",
+        "stage2_header_ticks","stage2_hash_ticks","stage2_handoff_ticks","os_start_ticks","os_ready_ticks",
+        "stage2_read_bytes","sd_mode","sd_clock_hz"};
     boot_timeline_fixture=(struct a733_boot_timeline){0};
-    assert(!field("diag/boot-timeline","gate_ticks").present && !field("diag/boot-timeline","dram_enter_ticks").present);
-    assert(!field("diag/boot-timeline","dram_ready_ticks").present && !field("diag/boot-timeline","stage2_start_ticks").present);
-    assert(!field("diag/boot-timeline","stage2_header_ticks").present && !field("diag/boot-timeline","stage2_read_ticks").present);
-    assert(!field("diag/boot-timeline","stage2_hash_ticks").present && !field("diag/boot-timeline","stage2_handoff_ticks").present);
-    assert(!field("diag/boot-timeline","os_start_ticks").present && !field("diag/boot-timeline","os_ready_ticks").present);
-    assert(!field("diag/boot-timeline","stage2_read_bytes").present && !field("diag/boot-timeline","sd_mode").present);
-    assert(!field("diag/boot-timeline","sd_clock_hz").present);
-    boot_timeline_fixture=(struct a733_boot_timeline){
-        .valid=A733_BOOT_TL_OS_START|A733_BOOT_TL_OS_READY,
-        .os_start_ticks=190609946u, .os_ready_ticks=191832000u
-    };
+    for(unsigned i=0;i<sizeof names/sizeof names[0];++i) assert(!field("diag/boot-timeline",names[i]).present);
+    boot_timeline_fixture=(struct a733_boot_timeline){.os_start_ticks=190609946u,.os_ready_ticks=191832000u};
     assert(!field("diag/boot-timeline","gate_ticks").present && !field("diag/boot-timeline","stage2_start_ticks").present);
     assert(field("diag/boot-timeline","os_start_ticks").value==190609946u);
     assert(field("diag/boot-timeline","os_ready_ticks").value==191832000u);
     boot_timeline_fixture=(struct a733_boot_timeline){
-        .valid=A733_BOOT_TL_GATE|A733_BOOT_TL_DRAM_ENTER|A733_BOOT_TL_DRAM_READY|
-               A733_BOOT_TL_STAGE2_START|A733_BOOT_TL_STAGE2_HEADER|A733_BOOT_TL_STAGE2_READ|
-               A733_BOOT_TL_STAGE2_HASH|A733_BOOT_TL_STAGE2_HANDOFF|A733_BOOT_TL_OS_START|
-               A733_BOOT_TL_OS_READY|A733_BOOT_TL_STAGE2_SD,
         .sd_timing=1u, .gate_ticks=9888000u, .dram_enter_ticks=17544000u, .dram_ready_ticks=21648000u,
-        .stage2_start_ticks=29592000u, .stage2_header_ticks=29784000u, .stage2_read_ticks=117600000u,
-        .stage2_hash_ticks=146880000u, .stage2_handoff_ticks=147000000u, .os_start_ticks=190608000u,
-        .os_ready_ticks=191832000u, .stage2_read_bytes=10496000u, .sd_clock_hz=50000000u
+        .stage2_start_ticks=29592000u, .stage2_header_ticks=29784000u, .stage2_hash_ticks=29280000u,
+        .stage2_handoff_ticks=147000000u, .os_start_ticks=190608000u, .os_ready_ticks=191832000u,
+        .stage2_read_bytes=10496000u, .sd_clock_hz=50000000u
     };
-    assert(field("diag/boot-timeline","gate_ticks").value==9888000u);
-    assert(field("diag/boot-timeline","dram_enter_ticks").value==17544000u);
-    assert(field("diag/boot-timeline","dram_ready_ticks").value==21648000u);
-    assert(field("diag/boot-timeline","stage2_start_ticks").value==29592000u);
-    assert(field("diag/boot-timeline","stage2_header_ticks").value==29784000u);
-    assert(field("diag/boot-timeline","stage2_read_ticks").value==117600000u);
-    assert(field("diag/boot-timeline","stage2_hash_ticks").value==146880000u);
-    assert(field("diag/boot-timeline","stage2_handoff_ticks").value==147000000u);
-    assert(field("diag/boot-timeline","os_start_ticks").value==190608000u);
-    assert(field("diag/boot-timeline","os_ready_ticks").value==191832000u);
-    assert(field("diag/boot-timeline","stage2_read_bytes").value==10496000u);
-    assert(field("diag/boot-timeline","sd_mode").value==1u);
-    assert(field("diag/boot-timeline","sd_clock_hz").value==50000000u);
+    const uint64_t expect[]={9888000u,17544000u,21648000u,29592000u,29784000u,29280000u,147000000u,190608000u,
+        191832000u,10496000u,1u,50000000u};
+    for(unsigned i=0;i<sizeof names/sizeof names[0];++i) assert(field("diag/boot-timeline",names[i]).value==expect[i]);
+    boot_timeline_fixture.sd_timing=9u;
+    assert(field("diag/boot-timeline","sd_mode").value==4u); /* "unknown" */
     return 0;
 }

@@ -32,7 +32,7 @@ Terms used throughout:
   `0x47000`: the pinned boot0 (SHA-256 `829ea8e3…`), optionally composed with
   the card DRAM restore variant (`tools/card-fel-image.py --restore-variant`),
   with its initial branch, length and checksum changed, followed by the gate.
-- **Gate.** 872 bytes of AArch32 code at `0x83000`, at the end of the first
+- **Gate.** 928 bytes of AArch32 code at `0x83000`, at the end of the first
   stage, that runs before boot0 and chooses between FEL and a card boot
   ([source](../../boot/a733/card-fel-gate.S)).
 - **Marker.** RTC register IC_CHARA at `0x070901f0`. It reads zero only after

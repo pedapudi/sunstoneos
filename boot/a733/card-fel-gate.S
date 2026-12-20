@@ -271,8 +271,6 @@ cold:
     str r0,[r1,#28]
     str r2,[r1,#8]
     str r3,[r1,#12]
-    mov r0,#A733_BOOT_TL_GATE
-    str r0,[r1,#4]
     ldr r0,=A733_BOOT_TIMELINE_MAGIC
     str r0,[r1]
     dsb sy

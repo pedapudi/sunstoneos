@@ -275,9 +275,7 @@ static void radio_owner(void *unused)
     unsigned opened=0,powered=0;
     for(;;){
         if(!opened){
-            if(radio.station.firmware.state==AIC8800_FW_START_CONFIRMED){
-                os_log_milestone("radio firmware ready");os_service_ready(OS_SERVICE_RADIO);opened=1;
-            }
+            if(radio.station.firmware.state==AIC8800_FW_START_CONFIRMED){os_service_ready(OS_SERVICE_RADIO);opened=1;}
             else if(atomic_load_explicit(&board.radio_result,memory_order_acquire)==3){os_service_absent(OS_SERVICE_RADIO);opened=1;}
         }
         int parked=os_radio_quiesce_parked();
@@ -294,9 +292,7 @@ static void radio_owner(void *unused)
             if(!powered&&radio.platform.stage>=RSTAGE_MODULE_SETTLE&&radio.platform.stage<=RSTAGE_READY){
                 os_log_milestone("radio power on");powered=1;
             }
-            if(!opened&&radio.station.firmware.state==AIC8800_FW_START_CONFIRMED){
-                os_log_milestone("radio firmware ready");os_service_ready(OS_SERVICE_RADIO);opened=1;
-            }
+            if(!opened&&radio.station.firmware.state==AIC8800_FW_START_CONFIRMED)os_log_milestone("radio firmware ready");
             os_radio_scan_step(&radio,(int)r);
             if(r==BOARD_RADIO_RETAINED||r==BOARD_RADIO_INVALID){
                 atomic_store_explicit(&board.radio_result,3,memory_order_release);

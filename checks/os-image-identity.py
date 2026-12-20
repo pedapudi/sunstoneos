@@ -129,15 +129,15 @@ def main():
         if s.name == 'dram_restore' and s['st_info']['type'] == 'STT_OBJECT':
             assert ddr_record is None, 'two dram_restore records'
             ddr_record, ddr_size = s['st_value'], s['st_size']
-    assert ddr_record and ddr_size == 120, (ddr_record, ddr_size)
+    assert ddr_record and ddr_size == 112, (ddr_record, ddr_size)
 
-    TL_STRUCT = struct.Struct('<2I12Q')
-    assert TL_STRUCT.size == 104
+    TL_STRUCT = struct.Struct('<12Q')  # struct a733_boot_timeline in apps/os/boot-timeline.h
+    assert TL_STRUCT.size == 96
 
     def run_ddr(boot_source=1, sysctrl=2, sram_magic=0x43445231, sram_decision=0x01000001,
-                tl_magic=0x42544c31, tl_valid=7, tl_gate=9888000, tl_enter=17544000, tl_ready=21648000,
+                tl_magic=0x42544c31, tl_gate=9888000, tl_enter=17544000, tl_ready=21648000,
                 stg2_magic=0x4153373353544732, stg2_status=6, stg2_start=29592000, stg2_hdr=29784000,
-                stg2_read=117600000, stg2_hash=146880000, stg2_end=147000000,
+                stg2_hash=29280000, stg2_end=147000000,
                 sd_timing=1, sd_hz=50000000, sd_bytes=10496000,
                 res_start=190608000, el1_ready=191832000,
                 calls_made=1, el=12, sctlr=0, published=1):
@@ -146,13 +146,13 @@ def main():
                                            (0x00086000, 0x1000), (0x47008000, 0x1000)))
         cpu.mem_write(0x03000008, struct.pack('<I', sysctrl))
         cpu.mem_write(0x00086000, struct.pack('<2I', sram_magic, sram_decision))
-        cpu.mem_write(0x00086080, struct.pack('<2I3Q', tl_magic, tl_valid, tl_gate, tl_enter, tl_ready))
+        cpu.mem_write(0x00086080, struct.pack('<2I3Q', tl_magic, 0, tl_gate, tl_enter, tl_ready))
         # Stage-2 report at 0x47008200 (512 bytes = 64 u64 words).
         stg2 = [0] * 64
         stg2[0], stg2[3] = stg2_magic, stg2_status
         stg2[8], stg2[9] = stg2_start, stg2_end
         stg2[40], stg2[41], stg2[43] = sd_timing, sd_hz, sd_bytes
-        stg2[48], stg2[49], stg2[50] = stg2_hdr, stg2_read, stg2_hash
+        stg2[48], stg2[49] = stg2_hdr, stg2_hash
         cpu.mem_write(0x47008200, struct.pack('<64Q', *stg2))
         # RESULT->start_counter at 0x42000000 + 48.
         cpu.mem_write(0x42000030, struct.pack('<Q', res_start))
@@ -221,32 +221,32 @@ def main():
     assert returned == [1, 0] and got == 0x02061106 and sram_after == 0 and tl_magic_after == 0
     assert stg2_after == 0x4153373353544732  # 0x47008200 preserved for a733_fault_boot
     assert calls == [(ddr_record, ddr_size, DEADLINE)]
-    assert tl_rc == 1 and tl == (0x7ff, 1, 9888000, 17544000, 21648000, 29592000, 29784000,
-                                 117600000, 146880000, 147000000, 190608000, 191832000, 10496000, 50000000), tl
+    assert tl_rc == 1 and tl == (1, 9888000, 17544000, 21648000, 29592000, 29784000,
+                                 29280000, 147000000, 190608000, 191832000, 10496000, 50000000), tl
     cases.append({'case': 'dram-restore-and-timeline-card-captured-and-cleared', 'decision': hex(got)})
 
     calls, returned, sram_reads, got, tl_rc, tl, _, _, _ = run_ddr(
         sram_magic=0, sram_decision=0x12345678, tl_magic=0, stg2_magic=0, res_start=190608000, el1_ready=191832000)
-    assert returned == [1] and got == 0 and tl_rc == 1 and tl[0] == (1 << 8 | 1 << 9)
-    assert tl[2:10] == (0,) * 8 and tl[10] == 190608000 and tl[11] == 191832000
+    assert returned == [1] and got == 0 and tl_rc == 1
+    assert tl[:8] == (0,) * 8 and tl[8] == 190608000 and tl[9] == 191832000 and tl[10:] == (0, 0)
     cases.append({'case': 'dram-restore-card-stock-absent'})
 
     calls, returned, sram_reads, got, tl_rc, tl, _, _, _ = run_ddr(sysctrl=0)
-    assert returned == [1] and got == 0 and not sram_reads and (tl[0] & 7) == 0 and (tl[0] & (1 << 3))
+    assert returned == [1] and got == 0 and not sram_reads and tl[1:4] == (0, 0, 0) and tl[8] == 190608000
     cases.append({'case': 'dram-restore-npu-sram-routing-skipped'})
 
     calls, returned, sram_reads, got, tl_rc, tl, sram_after, tl_magic_after, _ = run_ddr(boot_source=2)
     assert returned == [1] and got == 0 and not sram_reads and sram_after == 0x43445231 and tl_magic_after == 0x42544c31
-    assert tl[0] == (1 << 8 | 1 << 9)  # bench boot captures OS start and ready only
+    assert tl[:8] == (0,) * 8 and tl[8:10] == (190608000, 191832000)  # bench boot captures OS start and ready only
     cases.append({'case': 'dram-restore-bench-boot-skipped'})
 
     for name, el, sctlr in (('el1', 4, 0), ('mmu-on', 12, 1), ('dcache-on', 12, 4)):
         calls, returned, sram_reads, got, tl_rc, tl, _, _, _ = run_ddr(el=el, sctlr=sctlr)
-        assert returned == [0] and not calls and not sram_reads and got == 0 and tl_rc == 0 and tl[0] == 0
+        assert returned == [0] and not calls and not sram_reads and got == 0 and tl_rc == 0 and not any(tl)
     cases.append({'case': 'dram-restore-el3-guards-enforced'})
 
     calls, returned, _, got, tl_rc, tl, _, _, _ = run_ddr(published=0)
-    assert returned == [0] and len(calls) == 1 and got == 0 and tl_rc == 0 and tl[0] == 0
+    assert returned == [0] and len(calls) == 1 and got == 0 and tl_rc == 0 and not any(tl)
     cases.append({'case': 'dram-restore-publication-refused'})
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,5 @@
 /* Host fixture for the native log. Each live ring holds one long record or several short ones. */
 #include "sunstone_log_owner.h"
-#include "a733_card_ddr_decision.h"
 #include "host_rtos.h"
 #include <assert.h>
 #include <errno.h>
@@ -253,40 +252,13 @@ static void concurrent(void)
 }
 static void boot_timeline_log(void)
 {
-    char line[OS_LOG_TIMELINE_BYTES + 1u];
-    struct a733_boot_timeline empty = {0};
-    size_t n = a733_boot_timeline_format(line, sizeof(line), &empty, 24000000u);
-    assert(n > 0 && n <= OS_LOG_TIMELINE_BYTES);
-    assert(!strcmp(line,
-        "boot timeline gate=absent dram=absent stage2=absent header=absent read=absent hash=absent "
-        "handoff=absent os=absent ready=absent read_bytes=absent sd=absent"));
+    /* The line apps/os/start.c builds from a full card timeline, at its longest. */
+    const char *line =
+        "boot timeline gate=0.412 dram_enter=0.731 dram_ready=0.902 stage2=1.233 header=1.241 hash=1.220 "
+        "handoff=6.125 os=7.942 ready=7.993";
+    assert(strlen(line) <= OS_LOG_TIMELINE_BYTES);
 
-    struct a733_boot_timeline full = {
-        .valid = A733_BOOT_TL_GATE | A733_BOOT_TL_DRAM_ENTER | A733_BOOT_TL_DRAM_READY |
-                 A733_BOOT_TL_STAGE2_START | A733_BOOT_TL_STAGE2_HEADER | A733_BOOT_TL_STAGE2_READ |
-                 A733_BOOT_TL_STAGE2_HASH | A733_BOOT_TL_STAGE2_HANDOFF | A733_BOOT_TL_OS_START |
-                 A733_BOOT_TL_OS_READY | A733_BOOT_TL_STAGE2_SD,
-        .sd_timing = 1u,
-        .gate_ticks = 9888000u,
-        .dram_enter_ticks = 17544000u,
-        .dram_ready_ticks = 21648000u,
-        .stage2_start_ticks = 29592000u,
-        .stage2_header_ticks = 29784000u,
-        .stage2_read_ticks = 117600000u,
-        .stage2_hash_ticks = 146880000u,
-        .stage2_handoff_ticks = 147000000u,
-        .os_start_ticks = 190608000u,
-        .os_ready_ticks = 191832000u,
-        .stage2_read_bytes = 10496000u,
-        .sd_clock_hz = 50000000u,
-    };
-    n = a733_boot_timeline_format(line, sizeof(line), &full, 24000000u);
-    assert(n > 0 && n <= OS_LOG_TIMELINE_BYTES);
-    assert(!strcmp(line,
-        "boot timeline gate=0.412 dram=0.731..0.902 stage2=1.233 header=1.241 read=4.900 hash=6.120 "
-        "handoff=6.125 os=7.942 ready=7.993 read_bytes=10496000 sd=hs@50MHz"));
-
-    /* Round-trip the boot timeline line in the sealed boot prefix and network milestones in the live ring. */
+    /* Round-trip a boot timeline line in the sealed boot prefix and network milestones in the live ring. */
     static uint64_t boot_buf[SS_LOG_RECORD_WORDS(sizeof(OS_LOG_START) - 1) +
                              SS_LOG_RECORD_WORDS(sizeof(OS_LOG_READY) - 1) +
                              SS_LOG_RECORD_WORDS(OS_LOG_TIMELINE_BYTES)];

@@ -288,7 +288,7 @@ def cold_cases(name,raw,cases):
         assert order==[MARKER,card.RTC_FLAG,WDT_MODE,WDT_OUTPUT,WDT_CONFIG,WDT_MODE,WDT_RESTART]
         assert [e[2] for e in m.writes() if e[1]==WDT_MODE]==[0x16aa0000,0x16aa0000|card.GATE_WATCHDOG]
         assert m.sctlr==FEL_SCTLR & ~0x1000  # boot0's reset stub sets its own SCTLR
-        assert m.timeline==(TIMELINE_MAGIC,1,m.cntpct,0,0),m.timeline
+        assert m.timeline==(TIMELINE_MAGIC,0,m.cntpct,0,0),m.timeline
         cases.append('%s-cold-marks-arms-16s-and-enters-boot0-from-mode-%x'%(name,mode))
     # A marker that does not read back cannot record the epoch: FEL.
     m=Machine(raw,entry='cold',variant='stuck-marker')
@@ -319,7 +319,7 @@ def boot_once_cases(name,raw,cases):
         # The record is read back after its write and before WDT0 is armed and boot0 entered.
         flag=next(i for i,e in enumerate(m.events) if e[0]=='write' and e[1]==card.RTC_FLAG)
         assert any(e[0]=='read' and e[1]==card.RTC_FLAG for e in m.events[flag:])
-        assert m.timeline==(TIMELINE_MAGIC,1,m.cntpct,0,0),m.timeline
+        assert m.timeline==(TIMELINE_MAGIC,0,m.cntpct,0,0),m.timeline
         cases.append('%s-boot-once-from-mode-%x-takes-the-cold-path-once'%(name,mode))
         # Consume-once: the next reset, whatever WDT0 mode the run left, finds the cold record and enters FEL.
         for after in (0x41,0xb1,1,0):

@@ -79,8 +79,8 @@ def native_entry(image, initial=None, consumed=False, record=0, tick=24, restart
         cpu.mem_write(image.address('stop_dmac_inverted'), (dmac ^ 0xffffffff).to_bytes(4, 'little'))
     # The gate record the entry kept (report reserved1[22]); ONCE (0x1000) marks a boot-once boot.
     cpu.mem_write(image.address('a733_stage2_report') + 368, record.to_bytes(8, 'little'))
-    # Pre-populated stage-2 timeline counters (reserved1[24..26]) survive enter() untouched.
-    cpu.mem_write(image.address('a733_stage2_report') + 384, struct.pack('<3Q', 10000000, 15000000, 20000000))
+    # Pre-populated stage-2 timeline counters (reserved1[24..25]) survive enter() untouched.
+    cpu.mem_write(image.address('a733_stage2_report') + 384, struct.pack('<2Q', 10000000, 15000000))
     # The selected slot's header as the header check admitted it: the generation, the flags, the entry and the build ID.
     header = bytearray(512)
     struct.pack_into('<Q', header, 16, GENERATION)
@@ -355,11 +355,11 @@ def main():
     assert result['report'][192:320] == struct.pack('<Q', OS_RESULT_MAGIC) + bytes([0xa5]) * 120
     assert result['result'] == bytes(8) + bytes([0xa5]) * 120
     # The report names the entry: status 6, the entry address, the restart's counter value, the handoff counter
-    # (end_counter >= epoch), the contract's address, and preserves reserved1[24..26] timeline counters.
+    # (end_counter >= epoch), the contract's address, and preserves reserved1[24..25] timeline counters.
     assert struct.unpack_from('<2Q', result['report'], 24) == (6, ENTRY)
     assert struct.unpack_from('<2Q', result['report'], 112) == (epoch, CONTRACT)
     end_counter = struct.unpack_from('<Q', result['report'], 72)[0]
-    assert end_counter >= epoch and struct.unpack_from('<3Q', result['report'], 384) == (10000000, 15000000, 20000000)
+    assert end_counter >= epoch and struct.unpack_from('<2Q', result['report'], 384) == (10000000, 15000000)
     # The progress words name the entry decision, the kept watchdog and the entry.
     assert last_steps(result['marks']) == [(0x0d, 0), (0x0e, 0), (0x0f, 0)], result['marks']
     results.append(dict(name='boot-once-enters-with-contract', accepted=True, linked=True))

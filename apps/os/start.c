@@ -20,6 +20,9 @@
 #ifdef SUNSTONE_SYSINFO_LOG
 #include "sunstone_log_owner.h"
 #include "a733_card_ddr_decision.h"
+#include "boot-timeline.h"
+#include <stdio.h>
+#include <string.h>
 extern uint32_t board_dram_restore_decision(void) __attribute__((weak));
 extern void board_boot_timeline_ready(uint64_t ticks) __attribute__((weak));
 extern int board_boot_timeline(struct a733_boot_timeline *out) __attribute__((weak));
@@ -57,8 +60,21 @@ static void log_boot_timeline(void)
 {
     struct a733_boot_timeline tl = {0};
     if (board_boot_timeline) (void)board_boot_timeline(&tl);
-    char line[OS_LOG_TIMELINE_BYTES + 1u];
-    (void)a733_boot_timeline_format(line, sizeof(line), &tl, A733_SMP_COUNTER_HZ);
+    /* Seconds since the counter started; stage2_hash_ticks is a duration, the others are instants. */
+    const struct { const char *name; uint64_t ticks; } field[] = {
+        {"gate", tl.gate_ticks}, {"dram_enter", tl.dram_enter_ticks}, {"dram_ready", tl.dram_ready_ticks},
+        {"stage2", tl.stage2_start_ticks}, {"header", tl.stage2_header_ticks}, {"hash", tl.stage2_hash_ticks},
+        {"handoff", tl.stage2_handoff_ticks}, {"os", tl.os_start_ticks}, {"ready", tl.os_ready_ticks}
+    };
+    char line[OS_LOG_TIMELINE_BYTES + 1u] = "boot timeline";
+    size_t n = strlen(line);
+    for (size_t i = 0; i < sizeof field / sizeof field[0]; ++i) {
+        const uint64_t ms = (field[i].ticks * 1000u + A733_SMP_COUNTER_HZ / 2u) / A733_SMP_COUNTER_HZ;
+        int w = snprintf(line + n, sizeof line - n, field[i].ticks ? " %s=%u.%03u" : " %s=absent",
+                         field[i].name, (unsigned)(ms / 1000u), (unsigned)(ms % 1000u));
+        if (w < 0 || (size_t)w >= sizeof line - n) break;
+        n += (size_t)w;
+    }
     os_log_boot_append(SS_LOG_INFO, line);
 }
 #endif

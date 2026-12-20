@@ -290,15 +290,12 @@ card_tl_enter:
 1:  str r0,[r5,r1]
     subs r1,#4
     bne 1b
-2:  movs r1,#A733_BOOT_TL_DRAM_ENTER
+2:  movs r1,#16
 .thumb_func
-card_tl_stamp:
+card_tl_stamp:                      /* r1 = byte offset of the 64-bit slot; clobbers r1, r2, r3, r12 only */
     mrrc p15,0,r2,r3,c14
-    add r12,r5,r1,lsl #2
-    strd r2,r3,[r12,#8]
-    ldr r2,[r5,#4]
-    orrs r2,r1
-    str r2,[r5,#4]
+    add r12,r5,r1
+    strd r2,r3,[r12]
     dsb sy
     bx lr
 .ltorg
@@ -350,7 +347,7 @@ card_done:
     mov sp,r4
     mov.w r5,#A733_CARD_DDR_MAILBOX_ADDR
     adds r5,#0x80
-    movs r1,#A733_BOOT_TL_DRAM_READY
+    movs r1,#24
     bl card_tl_stamp
     add sp,sp,#12
     pop {r4-r11,pc}
