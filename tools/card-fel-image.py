@@ -62,17 +62,21 @@ def gate_info(elf_raw, raw):
         return {'bytes': len(raw), 'sha256': sha(raw)}
 
 
-def first_stage(original, gate):
+def first_stage(original, gate, restore_boot0=None):
     require(len(original) == ORIGINAL_BYTES and sha(original) == PIN and
             original[4:12] == b'eGON.BT0' and struct.unpack_from('<I', original, 16)[0] == len(original) and
             struct.unpack_from('<I', original, 12)[0] == checksum(original), 'Pinned boot0 identity/header differs.')
-    entry, = struct.unpack_from('<I', original)
-    require(entry == 0xea0002be, 'Pinned boot0 initial branch differs.')
+    base = restore_boot0 if restore_boot0 is not None else original
+    require(len(base) == ORIGINAL_BYTES and base[4:12] == b'eGON.BT0' and
+            struct.unpack_from('<I', base, 16)[0] == len(base) and
+            struct.unpack_from('<I', base, 12)[0] == checksum(base), 'Base boot0 header or checksum differs.')
+    entry, = struct.unpack_from('<I', base)
+    require(entry == 0xea0002be, 'Base boot0 initial branch differs.')
     require(0 < len(gate) <= GATE_LIMIT and len(gate) % 4 == 0, 'Gate and its policy word exceed the appended sectors.')
     # The word after the code is the gate's WDT0 policy; zero disarms WDT0.
     appended = gate + struct.pack('<I', PRODUCTION_WATCHDOG)
-    result = bytearray(original + appended + bytes(-len(appended) % 512))
-    struct.pack_into('<I', result, 0, 0xea000000 | ((len(original) - 8) // 4))
+    result = bytearray(base + appended + bytes(-len(appended) % 512))
+    struct.pack_into('<I', result, 0, 0xea000000 | ((len(base) - 8) // 4))
     struct.pack_into('<I', result, 16, len(result))
     struct.pack_into('<I', result, 12, checksum(result))
     return bytes(result)
@@ -94,29 +98,44 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('gate-elf', 'gate-bin', 'boot0', 'output'):
         parser.add_argument('--'+name, type=Path, required=True)
+    parser.add_argument('--restore-variant', type=Path,
+                        help='Optional prepare-card-ddr.py manifest.json to compose with the FEL gate')
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location('fel_gate_package', ROOT/'tools/prepare-microsd-boot.py')
     package = importlib.util.module_from_spec(spec); spec.loader.exec_module(package)
     gate = package.read_regular(args.gate_bin, APPENDED_LIMIT)
     info = gate_info(package.read_regular(args.gate_elf, 1 << 20), gate)
     original = package.read_regular(args.boot0, ORIGINAL_BYTES)
-    image = first_stage(original, gate)
+    restore_boot0, variant = None, None
+    if args.restore_variant:
+        rspec = importlib.util.spec_from_file_location('card_ddr_compose', ROOT/'tools/prepare-card-ddr.py')
+        rtool = importlib.util.module_from_spec(rspec); rspec.loader.exec_module(rtool)
+        restore_boot0, variant = rtool.validate_variant(args.restore_variant, original)
+    image = first_stage(original, gate, restore_boot0)
     args.output.mkdir(parents=True, exist_ok=True)
     parent = package.directory(args.output); os.close(parent)
     header = (f'#define CARD_FEL_GATE_BYTES {len(gate)}\n'
               '#define CARD_FEL_SHA256_BYTES ' + ','.join('0x'+info['sha256'][i:i+2] for i in range(0,64,2)) + '\n')
     write_generated(args.output/'gate-info.h', header.encode())
     write_generated(args.output/'boot0-fel-first-stage.fex', image)
+    changed_ranges = ([[0,4],[12,8],[0x6f4,0x400],[0x1d6c,4],[0xf142,4],[0x17216,4]]
+                      if variant else [[0,4],[12,8]])
+    sources = {'boot/a733/card-fel-gate.S': sha((ROOT/'boot/a733/card-fel-gate.S').read_bytes()),
+               'include/a733_card_fel_gate.h': sha((ROOT/'include/a733_card_fel_gate.h').read_bytes()),
+               'tools/card-fel-image.py': sha(Path(__file__).read_bytes())}
+    if variant:
+        sources['tools/prepare-card-ddr.py'] = sha((ROOT/'tools/prepare-card-ddr.py').read_bytes())
     manifest = {'schema': 'sunstone-card-fel-image-v1', 'physical_qualified': False,
                 'original_sha256': PIN, 'gate': info,
                 'first_stage': {'bytes': len(image), 'sha256': sha(image),
                                 'first_sector': 16, 'sectors': len(image)//512},
-                'changed_original_ranges': [[0,4],[12,8]],
+                'changed_original_ranges': changed_ranges,
                 'watchdog_policy': PRODUCTION_WATCHDOG,
-                'storage_loader': 'Unchanged pinned vendor loader; no installation authority',
-                'sources': {'boot/a733/card-fel-gate.S': sha((ROOT/'boot/a733/card-fel-gate.S').read_bytes()),
-                            'include/a733_card_fel_gate.h': sha((ROOT/'include/a733_card_fel_gate.h').read_bytes()),
-                            'tools/card-fel-image.py': sha(Path(__file__).read_bytes())}}
+                'storage_loader': ('Composed with card DRAM restore variant; no installation authority'
+                                   if variant else 'Unchanged pinned vendor loader; no installation authority'),
+                'sources': sources}
+    if variant:
+        manifest['restore_variant'] = variant
     write_generated(args.output/'first-stage.json', (json.dumps(manifest, indent=2)+'\n').encode())
     print(json.dumps(manifest, indent=2))
 

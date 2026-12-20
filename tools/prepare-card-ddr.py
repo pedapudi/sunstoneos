@@ -9,7 +9,10 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
-from card_ddr_layout import HELPER_FIRST, HELPER_LIMIT, PAIRED_SECTORS
+from card_ddr_layout import (COUNTER_HZ, DEFAULT_IO_BUDGET_TICKS,
+                             DEFAULT_TEMP_BAND_MC, HELPER_FIRST, HELPER_LIMIT,
+                             MAX_IO_BUDGET_TICKS, MAX_TEMP_BAND_MC,
+                             PAIRED_SECTORS, TEMP_BAND_BASIS)
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = '829ea8e3b65d71a02f2d0e094bc073de3a10869f948f62db49dbf023d07fabe3'
@@ -53,9 +56,14 @@ def validate_variant(manifest_path, original):
     units=m.get('units',{})
     if type(m.get('experimental_unknown_temperature')) is not bool or set(units)!={'A','B'}:
         raise ValueError('Variant lacks an explicit temperature policy or paired units')
-    config=struct.unpack_from('<8I',data,0xac8)
-    if config!=(0x44524343,1,int(m['experimental_unknown_temperature']),units['A']['first'],units['B']['first'],
-                m['files']['card-ddr-helper.bin']['bytes'],m['helper_crc32'],240000000):
+    io_budget_ticks=m.get('io_budget_ticks')
+    temp_band_mc=m.get('temp_band_mc')
+    if (type(io_budget_ticks) is not int or not 0 < io_budget_ticks <= MAX_IO_BUDGET_TICKS
+            or type(temp_band_mc) is not int or not 0 <= temp_band_mc <= MAX_TEMP_BAND_MC):
+        raise ValueError('Variant I/O budget or temperature band is out of range')
+    config=struct.unpack_from('<9I',data,0xac8)
+    if config!=(0x44524343,2,int(m['experimental_unknown_temperature']),units['A']['first'],units['B']['first'],
+                m['files']['card-ddr-helper.bin']['bytes'],m['helper_crc32'],io_budget_ticks,temp_band_mc):
         raise ValueError('Variant configuration differs from its loaded bytes')
     for address,target in ((0x5e216,0x476f8),(0x56142,0x47978),(0x48d6c,0x477f8)):
         first,second=struct.unpack_from('<HH',data,address-BASE)
@@ -72,6 +80,8 @@ def validate_variant(manifest_path, original):
         raise ValueError('Helper identity differs from its contract')
     return data,{'manifest_sha256':sha(raw),'sha256':sha(data),'original_sha256':PIN,
                  'experimental_unknown_temperature':m['experimental_unknown_temperature'],
+                 'io_budget_ticks':io_budget_ticks,'temp_band_mc':temp_band_mc,
+                 'temp_band_basis':m.get('temp_band_basis',TEMP_BAND_BASIS),
                  'qualification':m['qualification'],'allocation_sha256':m['allocation_sha256']}
 
 
@@ -126,9 +136,16 @@ def prepare(args):
                 raise ValueError('Helper has uninitialized or out-of-SRAM sections')
             allocated.append({'address':address,'bytes':size})
     if not 0<len(helper)<=HELPER_LIMIT: raise ValueError('Helper exceeds SRAM/card reservation')
+    io_budget_ticks=getattr(args,'io_budget_ticks',DEFAULT_IO_BUDGET_TICKS)
+    temp_band_mc=getattr(args,'temp_band_mc',DEFAULT_TEMP_BAND_MC)
+    if type(io_budget_ticks) is not int or not 0 < io_budget_ticks <= MAX_IO_BUDGET_TICKS:
+        raise ValueError(f'I/O budget ticks must be in 1..{MAX_IO_BUDGET_TICKS}')
+    if type(temp_band_mc) is not int or not 0 <= temp_band_mc <= MAX_TEMP_BAND_MC:
+        raise ValueError(f'Temperature band must be in 0..{MAX_TEMP_BAND_MC} mC')
     defines={'UNIT_A':units['A']['first'],'UNIT_B':units['B']['first'],'HELPER_BYTES':len(helper),
              'HELPER_CRC':records.crc(helper),
-             'EXPERIMENTAL':int(args.experimental_unknown_temperature)}
+             'EXPERIMENTAL':int(args.experimental_unknown_temperature),
+             'IO_BUDGET_TICKS':io_budget_ticks,'TEMP_BAND_MC':temp_band_mc}
     compile(ROOT/'boot/a733/card-ddr-entry.S',out/'entry.o',
             *(f'-Wa,--defsym,{k}={v}' for k,v in defines.items()))
     script=out/'entry.ld'
@@ -173,7 +190,8 @@ def prepare(args):
               'backup_sha256':backup.hexdigest(),'units':units,'experimental_unknown_temperature':args.experimental_unknown_temperature,
               'qualification':{'physical_boot':False,'thermal':False,'memory':False},
               'helper_crc32':records.crc(helper),'helper_sections':allocated,'bootstrap_sections':spans,
-              'symbols':names,'counter_hz':24000000,'io_budget_ticks':240000000,
+              'symbols':names,'counter_hz':COUNTER_HZ,'io_budget_ticks':io_budget_ticks,
+              'temp_band_mc':temp_band_mc,'temp_band_basis':TEMP_BAND_BASIS,
               'files':{name:{'bytes':len(data),'sha256':sha(data)} for name,data in
                        [('boot0-card-restore.bin',image),('card-ddr-helper.bin',helper)]},
               'sources':{name:sha((ROOT/name).read_bytes()) for name in
@@ -188,6 +206,10 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ('boot0','restore-set','allocation','backup','output'):p.add_argument('--'+name,type=Path,required=True)
     p.add_argument('--experimental-unknown-temperature',action='store_true')
+    p.add_argument('--io-budget-ticks',type=int,default=DEFAULT_IO_BUDGET_TICKS,
+                   help=f'shared PIO deadline in 24 MHz ticks (default {DEFAULT_IO_BUDGET_TICKS}, 4 s)')
+    p.add_argument('--temp-band-mc',type=int,default=DEFAULT_TEMP_BAND_MC,
+                   help=f'maximum allowed |T_now - T_capture| band in mC (default {DEFAULT_TEMP_BAND_MC}, basis: {TEMP_BAND_BASIS})')
     a=p.parse_args()
     try: prepare(a)
     except (ValueError,OSError,subprocess.SubprocessError) as e:p.exit(1,str(e)+'\n')

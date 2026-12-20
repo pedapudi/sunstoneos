@@ -28,8 +28,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from card_ddr_layout import (HELPER_FIRST, HELPER_LIMIT, RECORD_HEADER_BYTES,
-                             RECORD_LIMIT, SECTOR)
+from card_ddr_layout import (DEFAULT_TEMP_BAND_MC, HELPER_FIRST, HELPER_LIMIT,
+                             MAX_TEMP_BAND_MC, RECORD_HEADER_BYTES, RECORD_LIMIT,
+                             SECTOR, TEMP_MAX_MC, TEMP_MIN_MC, TEMP_UNKNOWN_MC)
 MAGIC = b"AS73DTRN"
 VERSION, HEADER_SIZE = 1, RECORD_HEADER_BYTES
 PLAN_KIND = "a733-training-record-plan"
@@ -66,12 +67,24 @@ def run_record(directory):
     return path if path.exists() else Path(directory) / "session.json"
 
 
-def from_capture(directory, set_path, boot0_path, generation, recapture=False):
+def valid_temperature(temperature_mc, temperature_limit_mc):
+    if temperature_mc == TEMP_UNKNOWN_MC and temperature_limit_mc == 0:
+        return True
+    return (TEMP_MIN_MC <= temperature_mc <= TEMP_MAX_MC
+            and 1 <= temperature_limit_mc <= MAX_TEMP_BAND_MC)
+
+
+def from_capture(directory, set_path, boot0_path, generation, recapture=False,
+                 temperature_mc=TEMP_UNKNOWN_MC, temperature_limit_mc=None):
     """Build from a complete P-state-0 capture of a supported board.
 
     Capture values supply the trained state. The recapture option is accepted
     for command compatibility; neither mode requires a historical path or values.
     """
+    if temperature_limit_mc is None:
+        temperature_limit_mc = 0 if temperature_mc == TEMP_UNKNOWN_MC else DEFAULT_TEMP_BAND_MC
+    if not valid_temperature(temperature_mc, temperature_limit_mc):
+        raise ValueError("Invalid capture temperature or temperature band")
     directory = Path(directory).resolve()
     analysis = restore_set(set_path)
     run = json.loads(run_record(directory).read_text())
@@ -139,8 +152,8 @@ def from_capture(directory, set_path, boot0_path, generation, recapture=False):
             runs.append({"base": address, "values": [values[address]]})
     return {"generation": generation, "chip_id": chip,
             "boot0_checksum": struct.unpack_from("<I", boot0, 12)[0], "set_index": 5,
-            "strap_crc": crc(boot0[0x574:0x5f4]), "temperature_mc": -2147483648,
-            "temperature_limit_mc": 0, "step_value": 0x125f, "size_mib": 12288,
+            "strap_crc": crc(boot0[0x574:0x5f4]), "temperature_mc": temperature_mc,
+            "temperature_limit_mc": temperature_limit_mc, "step_value": 0x125f, "size_mib": 12288,
             "runs": runs, "masks": [{"address": a, "mask": m} for a, m in phy],
             "mode_registers": []}
 # magic, version, header size, payload length, payload CRC, generation,
@@ -272,9 +285,8 @@ def admit_restore(record, analysis, chip=None):
     if len(record) > RECORD_LIMIT or len(record) != HEADER_SIZE + struct.unpack_from('<I', record, 16)[0]:
         raise ValueError('Record exceeds the admitted SRAM geometry')
     fields = {'boot0_checksum': 0x2fce7bb3, 'set_index': 5, 'strap_crc': 0xf874a6a5,
-              'temperature_mc': -2147483648, 'temperature_limit_mc': 0,
               'step_value': 0x125f, 'size_mib': 12288}
-    if any(spec[k] != v for k, v in fields.items()):
+    if any(spec[k] != v for k, v in fields.items()) or not valid_temperature(spec['temperature_mc'], spec['temperature_limit_mc']):
         raise ValueError('Record differs from the admitted restore identity')
     phy = profile(analysis)
     addresses = [r['base'] + 2*i for r in spec['runs'] for i in range(len(r['values']))]
@@ -447,6 +459,10 @@ def main(argv=None):
     p.add_argument("--generation", type=int, required=True)
     p.add_argument("--recapture", action="store_true",
                    help="a later P-state-0-only capture of a board the restore set covers")
+    p.add_argument("--temperature-mc", type=int, default=TEMP_UNKNOWN_MC,
+                   help="THS DDR capture temperature in mC (default: unknown sentinel)")
+    p.add_argument("--temperature-limit-mc", type=int, default=None,
+                   help="allowed |T_now - T_capture| band in mC (default: 0 when unknown, else %d)" % DEFAULT_TEMP_BAND_MC)
     for name in ('select', 'plan-standby'):
         p = sub.add_parser(name)
         for option in ('allocation', 'card-image', 'restore-set', 'record'):
@@ -462,7 +478,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command in ("build", "from-capture"):
-            spec = (from_capture(args.capture, args.restore_set, args.boot0, args.generation, args.recapture)
+            spec = (from_capture(args.capture, args.restore_set, args.boot0, args.generation, args.recapture,
+                                 args.temperature_mc, args.temperature_limit_mc)
                     if args.command == "from-capture" else json.loads(args.input.read_text()))
             record = build(spec)
             if args.command == "from-capture" and len(record) > RECORD_LIMIT:

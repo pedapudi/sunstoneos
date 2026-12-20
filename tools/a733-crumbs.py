@@ -120,6 +120,28 @@ GATE_FLAGS = {'cold': 0x8000, 'warm': 0x4000, 'unmarked': 0x2000, 'once': 0x1000
 BOOT_ONCE = 0xb0070c02
 # GP2 value a serving resident OS with no end holds; a WDT0 reset that finds it takes the cold path (the same header).
 RUNNING = 0x5e7e0c02
+# GP2 value card_stop writes on an autonomous cold boot to request one full-training retry (include/a733_card_fel_gate.h).
+RETRAIN = 0x7e7a0c02
+# RTC FAULT (0x07090110) crumb written by card_stop (boot/a733/card-ddr-entry.S) before halting on a card DRAM restore
+# failure: stage 0x0c06 in 31:16, bit 8 pending one-shot retrain, bit 9 retrain consumed, stop code in 7:0.
+CARD_DDR_STOP_STAGE = 0x0c06
+CARD_DDR_STOP_RETRAIN = 0x0100
+CARD_DDR_STOP_CONSUMED = 0x0200
+CARD_DDR_STOP_CODES = {
+    1: 'geometry', 2: 'header_crc', 3: 'payload_crc', 4: 'chip_id', 5: 'boot0', 6: 'strap',
+    7: 'readback', 8: 'size', 9: 'memory', 10: 'hook', 11: 'entry', 12: 'timeout',
+    13: 'read_error', 14: 'admit_apply', 15: 'final_readback', 16: 'temperature',
+}
+
+
+def card_ddr_stop(fault):
+    """Decode a card DRAM restore stop crumb in FAULT (0x07090110), or None."""
+    if fault >> 16 != CARD_DDR_STOP_STAGE:
+        return None
+    code = fault & 0xff
+    return {'code': code, 'name': CARD_DDR_STOP_CODES.get(code, 'unknown %d' % code),
+            'retrain_pending': bool(fault & CARD_DDR_STOP_RETRAIN),
+            'retrain_consumed': bool(fault & CARD_DDR_STOP_CONSUMED)}
 # The card gate's boot-loop times in TAG (the same header, A733_CARD_LOOP_*): magic 0xb0 in 31:24, bit 24 once the gate
 # held the board in FEL, then the older and newer hang-reset times (RTC calendar, 4 s units modulo 4096, 0 for none).
 LOOP_MAGIC, LOOP_HELD, LOOP_UNIT_S = 0xb0, 0x01000000, 4
@@ -505,13 +527,24 @@ def decode(words, epoch, elf=None):
         # boot's when LAST holds one of the OS's own stages: stage 2 and the gate write theirs (0x0c02, 0x0c03) outside
         # the table, and the OS writes LAST only after stage 2 has entered it.
         result['this_run'] = epoch == tag and (words['last'] >> 16) in stages
+    if card_ddr_stop(words['fault']) is not None:
+        result['card_ddr_stop'] = card_ddr_stop(words['fault'])
     if tag == STAGE2_TAG:
         result['stage2'] = decode_stage2(words)
         result['summary'] = result['stage2']['summary']
+        if 'card_ddr_stop' in result:
+            s = result['card_ddr_stop']
+            result['summary'] += f"; card DRAM restore stopped with {s['name']} ({s['code']})"
         return result
     if not result['this_run']:
-        result['summary'] = ('no breadcrumb of this run: the image stopped before its EL3 entry '
-                             'or did not write RTC words')
+        if 'card_ddr_stop' in result:
+            s = result['card_ddr_stop']
+            extra = (', one-shot retrain pending' if s['retrain_pending']
+                     else ', one-shot retrain consumed' if s['retrain_consumed'] else '')
+            result['summary'] = f"card DRAM restore stopped with {s['name']} ({s['code']}){extra}"
+        else:
+            result['summary'] = ('no breadcrumb of this run: the image stopped before its EL3 entry '
+                                 'or did not write RTC words')
         return result
     last, time, fault = words['last'], words['time'], words['fault']
     if last:
