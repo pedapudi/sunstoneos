@@ -305,8 +305,10 @@ so 12,224 MiB take 69.3 s. The one board run of the other tests measured 0.555
 s for the window scan and 0.975 s for the page signature, 12.065 s for the whole
 run including start-up (record `1793600664425885881-a871e54d`), and the
 data-line and address-line tests are about 600 words. The expected image run is
-therefore about 71 s, of which the march is an estimate that no board has
-confirmed. The contract's budget is 150 s, a ceiling: the march starts a group
+therefore about 71 s. On the board the march took 61.3 s and the image run
+62.9 s, on both boards after a training restore (records
+`1797792994412880056-756723ab` on 3-1 and `1797793097229627417-209f018f` on
+3-3), so the model's slow rate is about 13% above the measured one. The contract's budget is 150 s, a ceiling: the march starts a group
 only when the slowest rate seen so far fits before it, and a run that reaches
 the budget stops with status `stopped` and the address it reached in `resume`,
 which the verdict reports as `incomplete`. The runner waits `--run-seconds`
