@@ -216,6 +216,10 @@ def main():
     slots.BUILD_ID_SYMBOL = 'a733_absent_id'
     refused(lambda: slots.elf_build_id(out / 'build-id.o', flat, 0))
     slots.BUILD_ID_SYMBOL = 'a733_smp_build_id'
+    # A sparse image holds the symbol in any one of its extents, never across two or in a gap.
+    assert slots.elf_build_id(out / 'build-id.o', [(bytes(16), 0x1000), (flat, 0)], 0) == BUILD_ID
+    assert slots.elf_build_id(out / 'build-id.o', [(flat, 0), (bytes(16), 0x1000)], 0) == BUILD_ID
+    refused(lambda: slots.elf_build_id(out / 'build-id.o', [(flat[:80], 0), (flat[80:], 80)], 0))
     cases.append('build-id-from-argument-or-elf')
 
     # An install that stopped after its header must be resumed: planning the
@@ -390,6 +394,48 @@ def main():
                          '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100',
                          '--area', '%s@%#x' % (out / 'area1', area_limit - 4096), '--output', out / 'plan-area-beyond'))
     cases.append('area-extent-rules-match-loader')
+
+    # Stage 2 admits one area extent today (AREA_EXTENTS), so a plan with two is refused rather than written. A header
+    # with several is the one stage 2 must admit before the constant rises (docs/boot-slots.md, "Sparse slots"): the
+    # extents are disjoint in memory and on the card, and the same rules hold for each.
+    refused(lambda: tool('plan', '--allocation', allocation, '--card-image', working,
+                         '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100',
+                         '--area', '%s@%#x' % (out / 'area1', area_base), '--area', '%s@%#x' % (out / 'area1', area_base + (2 << 20)),
+                         '--output', out / 'plan-two-areas'))
+    assert not (out / 'plan-two-areas').exists()
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, second, BUILD_ID), 'A', CARD_SECTORS)[0] == 'fields'
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, second, BUILD_ID), 'A', CARD_SECTORS, area_extents=2)[0] == 'valid'
+    third = second + [dict(second[2], first_sector=70000, load=area_base + (12 << 20))]
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, third, BUILD_ID), 'A', CARD_SECTORS, area_extents=2)[0] == 'fields'
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, third, BUILD_ID), 'A', CARD_SECTORS, area_extents=3)[0] == 'valid'
+    overlap_area = second[:2] + [dict(second[2], load=area_base + 4096, first_sector=70000)]
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, overlap_area, BUILD_ID), 'A', CARD_SECTORS, area_extents=2)[0] == 'fields'
+    # Sparse runtime and area together, as `apps/os/card.py prepare` plans them once stage 2 admits it: the image, two
+    # further runtime extents and three area extents fill the six extents of the header, and the build ID may lie in any
+    # runtime extent.
+    (out / 'rt0').write_bytes(bytes(range(256)) * 16)
+    (out / 'rt1').write_bytes(bytes(16) + BUILD_ID + bytes(16))
+    (out / 'rt2').write_bytes(b'\x07' * 700)
+    for index in range(3):
+        (out / ('ar%d' % index)).write_bytes(bytes([index + 1]) * (1000 + index))
+    saved = slots.AREA_EXTENTS
+    slots.AREA_EXTENTS = 3
+    try:
+        tool('plan', '--allocation', allocation, '--card-image', working, '--image', '%s@0x41000000' % (out / 'rt0'),
+             '--entry', '0x41000100', '--asset', '%s@0x41400000' % (out / 'rt1'), '--asset', '%s@0x41600000' % (out / 'rt2'),
+             *sum((['--area', '%s@%#x' % (out / ('ar%d' % i), area_base + (i << 21))] for i in range(3)), []),
+             '--output', out / 'plan-sparse')
+        sparse = json.loads((out / 'plan-sparse' / 'plan.json').read_text())
+        assert [(e['kind'], e['load'], e['bytes']) for e in sparse['extents']] == [
+            (1, 0x41000000, 4096), (2, 0x41400000, 64), (2, 0x41600000, 700),
+            (3, area_base, 1000), (3, area_base + (2 << 20), 1001), (3, area_base + (4 << 20), 1002)], sparse['extents']
+        sparse_card = out / 'card-sparse.img'
+        shutil.copyfile(working, sparse_card)
+        tool('apply', '--plan', out / 'plan-sparse' / 'plan.json', '--card-image', sparse_card)
+        assert verify(sparse_card)['selected'] == sparse['slot']
+    finally:
+        slots.AREA_EXTENTS = saved
+    cases.append('sparse-area-extents-need-the-stage-2-limit-raised')
     log.close()
     (out / 'result.json').write_text(json.dumps({
         'passed': True, 'cases': cases, 'block_devices_opened': False,

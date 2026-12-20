@@ -32,9 +32,15 @@ VERSION, EXTENTS, IMAGE, ASSET = 1, 6, 1, 2
 # requires the contract to name its own build ID, so a header without one is not a valid slot.
 BUILD_ID = slice(64 + 64 * EXTENTS, 480)
 BUILD_ID_SYMBOL = 'a733_smp_build_id'
-# The application image area's extent: the image's load segments from app_area[0], copied as one span
-# (docs/designs/application-memory-layout.md). A header holds at most one, after extent 0.
+# The application image area's extents: runs of the image's load segments inside app_area, each copied as one span
+# (docs/designs/application-memory-layout.md). Each follows extent 0.
 AREA = 3
+# How many extents of kind 3 a header may hold. This mirrors stage 2: boot/a733/stage2/loader.c extent_valid refuses a
+# second one (`area && o->kind == EXTENT_AREA`). The area's segments are 2 MiB apart, so one extent spans their gaps and
+# stage 2 reads and hashes zeros. The host side (apps/os/card.py slot_extents) already splits the area into one extent per
+# run of segments; it takes this number as the most it may emit. Stage 2 admits more once that line is removed, and this
+# constant rises in the same change (docs/boot-slots.md, "Sparse slots").
+AREA_EXTENTS = 1
 # Header flag: stage 2 enters the slot on any cold boot of the card gate, not only a boot-once boot (rule 3 of
 # docs/designs/card-boot.md). Every slot carries it: the OS serves USB0 on every boot, so the host reclaims a serving OS
 # with `reboot usb` (tools/board.py reclaim_os), and a hang before the OS serves enters FEL.
@@ -84,8 +90,10 @@ def pack_header(slot, generation, entry, extents, build_id, flags=0):
     return body + hashlib.sha256(body).digest()
 
 
-def check_header(raw, slot, card_sectors):
-    """Mirror boot/a733/stage2/loader.c header_check; return (state, header)."""
+def check_header(raw, slot, card_sectors, area_extents=None):
+    """Mirror boot/a733/stage2/loader.c header_check; return (state, header). area_extents: how many kind 3 extents
+    the header may hold (AREA_EXTENTS, what stage 2 admits)."""
+    area_extents = AREA_EXTENTS if area_extents is None else area_extents
     magic, version, index, generation, inverse, count, flags, entry = HEADER.unpack_from(raw)
     if magic != SLOT_MAGIC:
         return 'absent', None
@@ -110,8 +118,10 @@ def check_header(raw, slot, card_sectors):
                 or first > card_sectors or size > card_sectors - first
                 or load < base or load > limit or length > limit - load):
             return 'fields', None
+        if area and sum(other['kind'] == AREA for other in extents) >= area_extents:
+            return 'fields', None
         for other in extents:
-            if (area and other['kind'] == AREA) or not (
+            if not (
                     load + length <= other['load'] or other['load'] + other['bytes'] <= load) or not (
                     first + size <= other['first_sector']
                     or other['first_sector'] + sectors(other['bytes']) <= first):
@@ -350,19 +360,22 @@ def container_writes(manifest_path):
     return writes
 
 
-def elf_build_id(elf_path, image, load):
-    """The 32 bytes of the ELF's a733_smp_build_id, which the flat image loaded at `load` must hold at that symbol's
-    address: the header then names the build ID of the image the slot boots."""
+def elf_build_id(elf_path, image, load=None):
+    """The 32 bytes of the ELF's a733_smp_build_id, which the image bytes loaded at `load` must hold at that symbol's
+    address: the header then names the build ID of the image the slot boots. `image` may also be a list of
+    (bytes, load) pieces, the extents of a sparse image; the symbol must lie wholly inside one of them."""
     from elftools.elf.elffile import ELFFile
     with open(elf_path, 'rb') as stream:
         symbols = ELFFile(stream).get_section_by_name('.symtab')
         found = [s for s in symbols.iter_symbols() if s.name == BUILD_ID_SYMBOL and s['st_shndx'] != 'SHN_UNDEF'] if symbols else []
     if len(found) != 1 or found[0]['st_size'] != 32:
         raise ValueError('The ELF does not define one 32-byte %s' % BUILD_ID_SYMBOL)
-    offset = found[0]['st_value'] - load
-    if not 0 <= offset <= len(image) - 32:
-        raise ValueError('%s lies outside the slot image' % BUILD_ID_SYMBOL)
-    return bytes(image[offset:offset + 32])
+    address = found[0]['st_value']
+    for data, base in (image if isinstance(image, list) else [(image, load)]):
+        offset = address - base
+        if 0 <= offset <= len(data) - 32:
+            return bytes(data[offset:offset + 32])
+    raise ValueError('%s lies outside the slot image' % BUILD_ID_SYMBOL)
 
 
 def parse_build_id(text):
@@ -398,13 +411,17 @@ def plan(args):
                                      % (name, slot))
         loads = [(parse_load(args.image), IMAGE)]
         loads += [(parse_load(a), ASSET) for a in args.asset]
-        if getattr(args, 'area', None):
-            loads.append((parse_load(args.area), AREA))
+        areas = getattr(args, 'area', None) or []
+        areas = [areas] if isinstance(areas, str) else areas
+        if len(areas) > AREA_EXTENTS:
+            raise ValueError('Stage 2 admits %d application area extent(s), not %d' % (AREA_EXTENTS, len(areas)))
+        loads += [(parse_load(a), AREA) for a in areas]
         elf, build_id = getattr(args, 'elf', None), getattr(args, 'build_id', None)
         if (elf is None) == (build_id is None):
             raise ValueError('Name the image\'s build ID with exactly one of --elf and --build-id')
         if elf is not None:
-            build_id = elf_build_id(elf, Path(loads[0][0][0]).read_bytes(), loads[0][0][1])
+            build_id = elf_build_id(elf, [(Path(path).read_bytes(), load) for (path, load), kind in loads
+                                          if kind != AREA])
         if len(build_id) != 32 or not any(build_id):
             raise ValueError('The image\'s build ID is 32 bytes and not all zero')
         if len(loads) > EXTENTS:
@@ -556,8 +573,9 @@ def main(argv=None):
     p.add_argument('--image', required=True, metavar='PATH@LOAD')
     p.add_argument('--entry', required=True, type=address)
     p.add_argument('--asset', action='append', default=[], metavar='PATH@LOAD')
-    p.add_argument('--area', metavar='PATH@LOAD',
-                   help='The application image area: the bytes of the image\'s load segments from LOAD, gaps zero')
+    p.add_argument('--area', action='append', default=[], metavar='PATH@LOAD',
+                   help='An extent of the application image area: the bytes of a run of the image\'s load segments '
+                   'from LOAD. Repeatable up to AREA_EXTENTS, which is what stage 2 admits')
     p.add_argument('--elf', help='The image\'s ELF: the header takes the bytes that the flat image holds at its '
                    'a733_smp_build_id')
     p.add_argument('--build-id', type=parse_build_id, metavar='HEX', help='The image\'s build ID, in place of --elf')

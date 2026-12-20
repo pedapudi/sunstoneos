@@ -2,7 +2,7 @@
 """A card's boot bundle and its files, from ordinary files (docs/boot-slots.md, docs/designs/card-boot.md).
 
 A card boots the image in its newest valid slot, and the image reads its configuration, firmware and inputs as files
-from the card's FAT32 partition. `prepare` freezes the boot side for one card: the flat runtime and application area of
+from the card's FAT32 partition. `prepare` freezes the boot side for one card: the runtime and application area extents of
 an OS image, the stage-2 monitor package, the slot plan, checked against the card's full backup (tools/card-boot.py).
 `files` writes the file side into a mounted partition directory or a card image. `install` packs a slot plan and the card's
 files into the one input of apps/card-install, which installs them on a card that stays in a board from a bench run. No
@@ -112,30 +112,11 @@ def runtime_elf(image):
     return elf, [p for p in segments if p not in inside], inside
 
 
-def flat_area(image):
-    """The slot extent of the application image area: (load address, bytes), or None for an image without the area.
+def runtime_segments(image):
+    """Validate allocated sections and return the load segments below the application image area that hold file bytes.
 
-    The bytes run from the first area segment to the end of the last one's file bytes, with the gaps between the
-    segments zero. Bss beyond the file bytes is zeroed by the image's own start-up (platform/a733-smp-cached/start.S).
-    """
-    _, _, inside = runtime_elf(image)
-    segments = [p for p in inside if p['p_filesz']]
-    if not segments:
-        return None
-    low = min(int(p['p_vaddr']) for p in segments)
-    result = bytearray(max(int(p['p_vaddr'] + p['p_filesz']) for p in segments) - low)
-    for p in segments:
-        data = p.data()
-        require(len(data) == p['p_filesz'], 'Truncated application area bytes.')
-        result[p['p_vaddr'] - low:p['p_vaddr'] - low + len(data)] = data
-    return low, bytes(result)
-
-
-def flat_runtime(image):
-    """Validate allocated sections and flatten only initialized runtime bytes below the application image area.
-
-    Load segments can span linker gaps. The named monitor reservations have no file bytes to upload. The
-    area's segments are the slot's area extent (flat_area).
+    Load segments can span linker gaps. The named monitor reservations have no file bytes to upload. The area's
+    segments are the slot's area extents (slot_extents).
     """
     elf, loads, inside = runtime_elf(image)
     area = memory_layout.record()['app_area']
@@ -198,14 +179,82 @@ def flat_runtime(image):
         occupied.append((low, high))
     segments = [p for p in loads if p['p_filesz']]
     require(segments, 'Runtime has no initialized load segment.')
-    end = max(int(p['p_vaddr'] + p['p_filesz']) for p in segments)
-    result = bytearray(end - 0x41000000)
-    for p in segments:
-        address, data = int(p['p_vaddr']), p.data()
-        require(len(data) == p['p_filesz'], 'Truncated runtime load bytes.')
-        offset = address - 0x41000000
-        result[offset:offset + len(data)] = data
-    return bytes(result)
+    return segments
+
+
+# Two runs of file bytes closer than this share an extent, and the gap between them is stored as zeros. Stage 2 reads and
+# hashes every byte of an extent (0.717 s per MB measured on the board for the whole boot, about 0.7 us a byte), so a gap
+# costs that per byte; a further extent costs a header entry, a hash finalisation and one more card read command, which
+# is a few hundred microseconds (estimated, not measured). The break-even is then near 1 KiB. Real images have gaps of
+# either under 64 bytes (section alignment, already inside a segment) or hundreds of KiB, so the value decides nothing
+# in practice; the extent limit below decides the rest.
+GAP_MERGE_BYTES = 1024
+
+
+def merged_spans(spans, limit):
+    """Sorted, disjoint (low, high) byte spans merged into at most `limit` spans: first across every gap below
+    GAP_MERGE_BYTES, then across the smallest remaining gap until the limit holds. Merging only adds zero bytes."""
+    require(limit >= 1, 'A group of extents needs room for one.')
+    result = []
+    for low, high in sorted(spans):
+        if result and low - result[-1][1] <= GAP_MERGE_BYTES:
+            result[-1][1] = max(result[-1][1], high)
+        else:
+            result.append([low, high])
+    while len(result) > limit:
+        i = min(range(len(result) - 1), key=lambda i: result[i + 1][0] - result[i][1])
+        result[i][1] = result[i + 1][1]
+        del result[i + 1]
+    return result
+
+
+def pieces(segments, limit):
+    """[(load address, bytes)] holding the file bytes of the segments in at most `limit` extents; gaps inside an extent are zero."""
+    result = []
+    for low, high in merged_spans([(int(p['p_vaddr']), int(p['p_vaddr'] + p['p_filesz'])) for p in segments], limit):
+        data = bytearray(high - low)
+        for p in segments:
+            start = int(p['p_vaddr'])
+            if low <= start < high:
+                chunk = p.data()
+                require(len(chunk) == p['p_filesz'], 'Truncated load bytes.')
+                data[start - low:start - low + len(chunk)] = chunk
+        result.append((low, bytes(data)))
+    return result
+
+
+def slot_extents(image, area_extents=None):
+    """The extents a slot carries for an OS image, in header order: [{'kind', 'load', 'data'}].
+
+    The first is the image (kind 1) from 0x41000000, which holds the entry; the other runs of runtime segments are kind 2
+    and the runs of application image area segments kind 3. Only file bytes are carried: the gaps between extents and
+    the bss are never written by stage 2 (the image's start-up zeroes its bss, platform/a733-smp-cached/start.S, and
+    nothing else reads a gap: the one section there, .os_boot, is written by EL3 admission before it is read). The area
+    takes at most `area_extents` extents (default slots.AREA_EXTENTS, what stage 2 admits), the runtime the rest of the
+    header's slots.EXTENTS.
+    """
+    slots = module('card_slots', 'tools/boot-slots.py')
+    limit = slots.AREA_EXTENTS if area_extents is None else area_extents
+    _, _, inside = runtime_elf(image)
+    area = pieces([p for p in inside if p['p_filesz']], limit) if any(p['p_filesz'] for p in inside) else []
+    runtime = pieces(runtime_segments(image), slots.EXTENTS - len(area))
+    require(runtime[0][0] <= 0x41000000 < runtime[0][0] + len(runtime[0][1]),
+            'The first runtime extent does not hold the entry.')
+    return ([{'kind': slots.IMAGE if i == 0 else slots.ASSET, 'load': load, 'data': data}
+             for i, (load, data) in enumerate(runtime)] +
+            [{'kind': slots.AREA, 'load': load, 'data': data} for load, data in area])
+
+
+def extents_sha256(extents):
+    """The identity of an extent set, as the runner's boot-once record carries it: SHA-256 over each extent's kind, load
+    address, length and own SHA-256, in header order. It equals no flat image's hash; compare extent sets only through it
+    or extent by extent."""
+    digest = hashlib.sha256()
+    for e in extents:
+        data = e['data'] if 'data' in e else None
+        digest.update(struct.pack('<IQQ', e['kind'], e['load'], len(data) if data is not None else e['bytes']))
+        digest.update(bytes.fromhex(sha(data) if data is not None else e['sha256']))
+    return digest.hexdigest()
 
 
 class OrdinaryCard:
@@ -329,7 +378,13 @@ def prepare(args):
     require(report.get('passed') is True and all(report.get(k) == v for k, v in linked.items()),
             'Link report differs from the actual ELF checker result.')
     monitor_check(inputs['stage2_elf'], inputs['stage2'], package)
-    runtime, area = flat_runtime(inputs['image']), flat_area(inputs['image'])
+    extents = slot_extents(inputs['image'])
+    counts = {}
+    names = []
+    for e in extents:  # runtime0.bin (the image), runtime1.bin ..., area0.bin ...
+        group = 'area' if e['kind'] == slots.AREA else 'runtime'
+        names.append('%s%d.bin' % (group, counts.setdefault(group, 0)))
+        counts[group] += 1
     allocation, card = metadata(inputs['allocation']), metadata(inputs['card'])
     with contextlib.ExitStack() as stack:
         original = OrdinaryCard(args.backup, package)
@@ -342,11 +397,10 @@ def prepare(args):
         require(allocation.get('backup') == {'bytes': original.bytes, 'sha256': original.sha256},
                 'Original full backup differs from the allocation.')
         require(original.bytes == current.bytes, 'Original backup and current card capacity differ.')
-        frozen = {'runtime.bin': runtime, 'stage2.bin': inputs['stage2'], 'stage2.elf': inputs['stage2_elf'],
+        frozen = {'stage2.bin': inputs['stage2'], 'stage2.elf': inputs['stage2_elf'],
                   'link-check.json': inputs['link_check'], 'allocation.json': inputs['allocation'],
                   'card.json': inputs['card'], 'boot0.bin': boot0}
-        if area is not None:
-            frozen['area.bin'] = area[1]
+        frozen.update({name: e['data'] for name, e in zip(names, extents)})
         if packer is not None:
             frozen['packer.bin'] = packer
         for name, data in frozen.items():
@@ -359,14 +413,15 @@ def prepare(args):
                                         packer=out / 'packer.bin' if packer is not None else None,
                                         restore_variant=None, output=out / 'boot'))
         original.check(); current.check()
-        # The slot header names the image's build ID, which stage 2 copies into the OS contract: the bytes of the flat
-        # runtime at the ELF's a733_smp_build_id, which must be the ID the link check read.
+        # The slot header names the image's build ID, which stage 2 copies into the OS contract: the bytes of the
+        # runtime extents at the ELF's a733_smp_build_id, which must be the ID the link check read.
+        at = lambda name, e: '%s@%#x' % (out / name, e['load'])
+        by = lambda kind: [at(n, e) for n, e in zip(names, extents) if e['kind'] == kind]
         slot = slots.plan(SimpleNamespace(allocation=out / 'allocation.json', card_image=current.path,
-                         image=str(out / 'runtime.bin') + '@0x41000000', entry=0x41000000,
-                         elf=out / 'image.elf', build_id=None, asset=[],
-                         area=str(out / 'area.bin') + '@' + hex(area[0]) if area is not None else None,
+                         image=by(slots.IMAGE)[0], entry=0x41000000,
+                         elf=out / 'image.elf', build_id=None, asset=by(slots.ASSET), area=by(slots.AREA),
                          container=out / 'boot.manifest.json', output=out / 'slot'))
-        require(slot['build_id'] == linked['build_id'], 'The flat runtime does not hold the linked build ID.')
+        require(slot['build_id'] == linked['build_id'], 'The runtime extents do not hold the linked build ID.')
         original.check(); current.check()
         result = {'schema': BUNDLE, 'target': card['target'], 'card_cid': card['cid'],
                   'original_backup': {'bytes': original.bytes, 'sha256': original.sha256},
