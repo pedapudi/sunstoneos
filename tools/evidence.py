@@ -270,6 +270,9 @@ def parse_measure(text):
 def default_verdict(outcome, result):
     if outcome == 'returned':
         return 'passed' if result.get('normal_return') is not False else 'failed'
+    if outcome == 'left-running':
+        boot = result.get('boot_once') or {}
+        return 'passed' if boot.get('passed') is True else 'failed'
     if outcome in ('refused-before-launch', 'upload-fault'):
         return 'inconclusive'
     return 'failed'

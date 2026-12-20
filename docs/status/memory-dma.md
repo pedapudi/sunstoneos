@@ -6,14 +6,14 @@ Native mappings, privileged reservation pools, cache maintenance, DMA0 services 
 
 **Software evidence:** host, emulator.
 
-**Board-qualified scope:** Full training and explicit-record restores on both boards report 12,288 MiB and pass two 4 KiB page comparisons. SID-selected restoration on 3-1 passes twice with 879 PHY writes and quick checks of 34.116 and 34.117 ms. CPU-L/DSU boot clocks restore. EL3 entry restores MBUS to 600 MHz on both boards while preserving the checked pattern. The runner's default DDR builds run boot0's post-DRAM interconnect step (nine NSI words, boot0 order), and the 12,224 MiB memory probe passes through them on 3-1. Sustained DRAM reads on 3-1 (development mode): one A76 core 14.8 GB/s, all eight cores 8.25 GB/s.
+**Board-qualified scope:** Full training and explicit-record restores on both boards report 12,288 MiB and pass two 4 KiB page comparisons. SID-selected restoration on 3-1 passes twice with 879 PHY writes and quick checks of 34.116 and 34.117 ms. Card-boot restoration on port 3-3 boots slot A in 8.531 and 8.532 s against 13.355–13.411 s with full training, with 12,631,146,496 B usable memory and SSH/HTTP serving (`1797800432211343491-867e3526`, `1797800460486258996-f7cd29e1`); card-boot `card_stop`, full-map memory test after a card restore and temperature-stamped records remain open. CPU-L/DSU boot clocks restore. EL3 entry restores MBUS to 600 MHz on both boards while preserving the checked pattern. The runner's default DDR builds run boot0's post-DRAM interconnect step (nine NSI words, boot0 order), and the 12,224 MiB memory probe passes through them on 3-1. Sustained DRAM reads on 3-1 (development mode): one A76 core 14.8 GB/s, all eight cores 8.25 GB/s.
 
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
 | Full DRAM training, both boards | qualified on the board | 12,288 MiB, two 4 KiB page comparisons | [fast boot](../designs/dram-fast-boot.md), `dram-fast-boot-training-timing` |
 | Explicit-record training restore | qualified on the board | 879 PHY writes | [training restore](../designs/dram-training-restore.md), [records](../evidence/dram-training-restore.jsonl) |
 | SID-selected restore by default | qualified on the board | quick check 34.116 and 34.117 ms | `dram-training-restore-default-1031` |
-| Card-boot restore variant and paired records | host-tested | 20 card cases, 32 selector cases | `dram-training-restore-card-offline`, `dram-training-restore-host-selection` |
+| Card-boot restore variant and paired records | measured on one board (port 3-3) | OS USB0 8.531 and 8.532 s vs 13.355–13.411 s full training, 12,631,146,496 B usable; 50 card cases, 32 selector cases | `1797800432211343491-867e3526`, `1797800460486258996-f7cd29e1`, `1797798570208900548-681eaed3`, `dram-training-restore-card-offline`, `dram-training-restore-host-selection` |
 | CPU-L and DSU boot-clock return | qualified on the board | ROM clock point (494 MHz) | [training restore](../designs/dram-training-restore.md#the-wrapper-returns-cpu-l-and-the-dsu-to-the-rom-clock-point) |
 | MBUS at 600 MHz at EL3 entry | qualified on the board | 600 MHz, pattern preserved | [MBUS restore](../designs/mbus-restore.md), [records](../evidence/mbus-restore.jsonl) |
 | Boot0 interconnect step in the DDR wrapper | qualified on the board | nine NSI words in boot0 order; 12,224 MiB probe passes | [bandwidth](../designs/dram-bandwidth.md), `1793603309777289754-ca40363d` |
@@ -29,7 +29,7 @@ Native mappings, privileged reservation pools, cache maintenance, DMA0 services 
 
 1. Measure CPU memory latency with the NPU job stream and DMA masters loading memory and the CPU port priorities raised ([DRAM bandwidth open work](../designs/dram-bandwidth.md#open-work)); the probes that did this (`apps/dram-qos`, removed from the tree; see its history) need an NPU application that registers its graphs and a DMA copy load; the OS RAM-copy service now runs on every boot (see [DMA](#dma)). CPU-only runs show no effect. Separate the A55 core 0 latency tail from the OS tick.
 2. Qualify device (DMA) visibility of full-capacity memory, and physical range ownership with external-pool mapping.
-3. Cover restore temperature, lower DRAM points, card deployment and decoding of the boot0 memory configuration ([training restore open work](../designs/dram-training-restore.md#open-work)). Read the controller's row-hit and bank-conflict counters if documented.
+3. Qualify card-boot `card_stop`, full-map memory test after a card restore, temperature-stamped records and multi-temperature band, lower DRAM points, and decoding of the boot0 memory configuration ([training restore open work](../designs/dram-training-restore.md#open-work)). Read the controller's row-hit and bank-conflict counters if documented.
 4. Establish physical static secondary-OFF ownership for the [native probe contract](../board-probe-contract.md).
 5. Qualify the OS RAM-copy DMA service on a board; a card boot of `dma-events` is the first physical copy. See [DMA](#dma).
 

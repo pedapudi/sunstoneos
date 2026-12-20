@@ -1,10 +1,13 @@
 # Card DRAM Training Restore: Coordinator Runbook (Port 3-3)
 
-Status: **host-tested; not yet run on a board.** Every composed-binary path
+Status: **measured on port 3-3 (Steps 1–4); negative paths, card-restore memory qualification and temperature-stamped records remain open.** Every composed-binary path
 passes in Unicorn (`checks/card-ddr.py`, 50 cases; `checks/card-fel-recovery.py`,
-139 cases; `checks/ddr-restore.py`, 24 cases). Do not leave card restore
-enabled on a card until full-map 12 GiB March C- has passed on that board after
-a FEL restore ([memory qualification](../memory-qualification.md)).
+139 cases; `checks/ddr-restore.py`, 24 cases). On port 3-3, two card boots of
+slot A with composed first stage `4aa02256` brought USB0 up in 8.531 and 8.532 s
+against 13.355–13.411 s with full training (`1797800432211343491-867e3526`,
+`1797800460486258996-f7cd29e1`). Do not leave card restore enabled on a card
+without completing full-map 12 GiB March C- after a card restore and
+temperature-stamped qualification ([memory qualification](../memory-qualification.md)).
 
 This runbook gives the coordinator commands to back up port 3-3's boot area and
 training-record extents, reconcile against the coordinator's card model
@@ -416,10 +419,10 @@ Expected result:
   ~60–250 ms PIO reads).
 - Decision observability (when the resident slot holds an OS image built with
   `apps/os/dram-restore.c`): `info diag/dram-restore` (also included in `info`)
-  reports `outcome=restored step=none detail=1 raw=16777217 reason=copy=A`, and
-  `dmesg` prints `dram-restore restored 0x01000001 copy=A`. Any pre-admission
-  decline reports `outcome=declined` with its exact step, detail, raw word and
-  human-readable reason instead of declining silently.
+  reports `outcome=restored step=none detail=1 raw=16777217`, and `dmesg`
+  prints `dram-restore restored 0x01000001 detail=0x0001`. Any pre-admission
+  decline reports `outcome=declined` with its step, detail and raw word
+  (decoded in [the design table](../designs/dram-training-restore.md#admission-fallback-and-temperature-limits)).
 - Contact words after `reboot usb`: `GP2 = 0x0c024800`, `marker = 0x16aa16aa`,
   `LAST = 0x01116003`, `FAULT = 0`, `expected_reset = true`.
 - Stop rule: any `FAULT != 0` (especially `0x0c0600XX`), a failed `usb0_run`
@@ -476,8 +479,8 @@ Run Step 4's resident boot-once card boot again:
   **~13.3–13.5 s** (stock baseline 13.355–13.386 s) with `GP2 = 0x0c024800`,
   `LAST = 0x01116003`, `FAULT = 0`. With an OS image built with
   `apps/os/dram-restore.c`, `info diag/dram-restore` reports
-  `outcome=declined step=record_select detail=4354 raw=33952002 reason=a=header_crc,b=blank`
-  and `dmesg` prints `dram-restore declined 0x02061102 a=header_crc,b=blank`.
+  `outcome=declined step=record_select detail=4354 raw=33952002` and `dmesg`
+  prints `dram-restore declined 0x02061102 step=record_select detail=0x1102`.
 
 ## Step 6: Negative case 2 — forced check failure reaches `card_stop` and returns to FEL
 
@@ -684,5 +687,7 @@ for slot, sec in (('A', 8192), ('B', 16384)):
 "
 ```
 
-6. Record each board run's evidence in `docs/evidence/memory-dma.jsonl` with
-   `tools/evidence.py add` and validate with `tools/evidence.py validate`.
+6. Record each board run's evidence in `docs/evidence/dram-training-restore.jsonl`
+   (card boots) and `docs/evidence/storage.jsonl` (captures and writes) with
+   `tools/evidence.py add`, then sync and validate with `tools/evidence.py sync`
+   and `tools/evidence.py validate`.

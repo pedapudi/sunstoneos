@@ -46,6 +46,7 @@ with loader close, but excludes interrupted writes and transport recovery
 | Power loss during file API writes (run end, watchdog reset) | qualified on the board, two cuts | the volume mounts with recovery; every fsynced byte intact and every byte the stream; the unsynced tail absent; one cut freed 4 clusters between a chain and its directory entry | [interrupted writes](../sd-card.md#10-the-fat32-layer); `1796807437582117648-bbe6394c`, `1796807608969171821-563dcda0` |
 | DDR50, GPT, multiple volumes | open | | |
 | Card slot plans, install, update and rollback | host-tested | A slot holds only the image (`tools/card-boot.py`); its inputs are files on the card's FAT32 partition (`apps/os/card.py files`) | [Boot slots](../boot-slots.md#install-update-and-rollback) |
+| Bench microSD boot-area writer (`apps/sd-boot-write-probe`) | qualified on the board (port 3-3) | 8 backed-up writes (helpers, record A, header-last first stage `16:482`) across two builds, 0 mismatches, sector 0 intact, FAT32 mounts | [Card DRAM restore runbook](../board-runbooks/card-dram-restore.md); `1797798466874671417-8249fcea`, `1797798526215196210-c4feff35`, `1797800411330158132-96ddf06c` |
 | Autonomous card boot on power-up, port 3-3 | qualified on the board | GP2 `0x0c0240b1`, LAST `0x01115000`, FAULT 0, result word FAR `0x7d1c0955` at the first contact after the owner's power cycle; port 3-1 passed the same boot-once run and awaits its power cycle | [Card boot design](../designs/card-boot.md#stage-4-autonomous-power-on); `card-boot-stage4-power-up-3-3` |
 
 ## Open work
@@ -69,7 +70,7 @@ with loader close, but excludes interrupted writes and transport recovery
 Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage.jsonl); add one with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl).
 
 <!-- evidence-table:begin -->
-102 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+112 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -175,4 +176,14 @@ Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage
 | `1797185796271287970-ce8b1087` | 2026-12-13 | 3-1 | `b36713649296` | returned | inconclusive | run_total 43.04 s |
 | `1797185865806898023-19a42a09` | 2026-12-13 | 3-1 | `b36713649296` | returned | passed | run_total 46.223 s, total 46.22 s |
 | `1797185935167439789-01d9975f` | 2026-12-13 | 3-1 | `b36713649296` | returned | passed | run_total 43.566 s, total 43.57 s |
+| `1797796279876307471-b0fde82d` | 2026-12-20 | 3-3 | `67f00c50ed0c` | returned | passed | run_total 11.272 s, captured_sectors 851 |
+| `1797798466874671417-8249fcea` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 14.606 s, extent_sectors 22, written_bytes 11776 B, mismatches 0, write_time 0.009183 s, readback_time 0.001702 s |
+| `1797798482815183264-09c1955e` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.617 s, extent_sectors 22, written_bytes 11776 B, mismatches 0, write_time 0.009104 s, readback_time 0.001701 s |
+| `1797798497149970919-fce2d8f0` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.636 s, extent_sectors 23, written_bytes 12288 B, mismatches 0, write_time 0.006578 s, readback_time 0.001749 s |
+| `1797798511891418602-7dfbddec` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.579 s, extent_sectors 1, written_bytes 1024 B, mismatches 0, write_time 0.003552 s, readback_time 0.000645 s |
+| `1797798526215196210-c4feff35` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.665 s, extent_sectors 482, written_bytes 247296 B, mismatches 0, write_time 0.038504 s, readback_time 0.025253 s |
+| `1797798549385605862-42dd51be` | 2026-12-20 | 3-3 | `67f00c50ed0c` | returned | passed | run_total 10.428 s, captured_sectors 851 |
+| `1797800381658121554-7fe5aaa8` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 14.505 s, extent_sectors 22, written_bytes 11776 B, mismatches 0, write_time 0.006556 s, readback_time 0.001699 s |
+| `1797800396997372917-704e5bac` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.469 s, extent_sectors 22, written_bytes 11776 B, mismatches 0, write_time 0.006555 s, readback_time 0.001701 s |
+| `1797800411330158132-96ddf06c` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.565 s, extent_sectors 482, written_bytes 247296 B, mismatches 0, write_time 0.03569 s, readback_time 0.025244 s |
 <!-- evidence-table:end -->
