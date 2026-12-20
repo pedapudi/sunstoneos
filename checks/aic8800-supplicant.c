@@ -29,6 +29,7 @@ static uint8_t delayed[512];
  * window: 0 off, 1 the extra records before and after each reply. */
 static struct aic8800_dispatch dispatcher;
 static int window;
+static int attach_later; /* the early-eapol case attaches the supplicant itself, after a frame has arrived */
 static unsigned window_records,window_data,window_events;
 static unsigned probes,scans;
 static uint64_t window_pn=20,window_latency,window_release;
@@ -178,7 +179,7 @@ static void checkpoint(void)
     memset(&sae,0,sizeof(sae));assert(aic8800_supplicant_init(&sae,&sae_config));
     assert(!aic8800_supplicant_claim(&sae,&transport,&security,m.now,m.now+50000)&&!sae.owner&&!security.owner);
 #endif
-    assert(aic8800_transport_start_security(&transport,&security,&supplicant,m.now+50000));
+    if(!attach_later)assert(aic8800_transport_start_security(&transport,&security,&supplicant,m.now+50000));
     sup_rx_count=sup_raw_count=0;
     aic8800_transport_set_rx(&transport,on_sup_rx,NULL);
     aic8800_transport_set_unclaimed(&transport,on_sup_raw,NULL);
@@ -243,7 +244,7 @@ int main(int argc,char **argv)
 {
     assert(argc>=3&&argc<=5);FILE *f=fopen(argv[1],"rb");assert(f);
     for(unsigned i=0;i<15;++i){uint8_t n[2];assert(fread(n,1,2,f)==2);sizes[i]=n[0]|(unsigned)n[1]<<8;assert(sizes[i]<=256&&fread(vectors[i],1,sizes[i],f)==sizes[i]);}
-    assert(fgetc(f)==EOF&&!fclose(f));checkpoint();
+    assert(fgetc(f)==EOF&&!fclose(f));attach_later=!strcmp(argv[2],"early-eapol");checkpoint();
     if(!strcmp(argv[2],"lifecycle")) {
         authorized();
         inject(7);settled();assert(key_adds==2);
@@ -286,6 +287,29 @@ int main(int argc,char **argv)
         assert(allzero(supplicant.small,sizeof(supplicant.small))&&allzero(supplicant.large,sizeof(supplicant.large)));
         idle();assert(aic8800_transport_finish_security(&transport));assert(!transport.security&&!transport.supplicant&&!data.security);
         puts("RSN lifecycle: independent four-way/group messages, ordered key/port confirmation, decrypted RX as the firmware delivers it, a liveness request that keeps the port open, and key retirement passed");return 0;
+    }
+    if(!strcmp(argv[2],"early-eapol")) {
+        /* The access point's message 1 reaches the transport after the connect indication and before the owner attaches
+         * the supplicant. It is kept and handed over at the attachment: message 2 goes out, with no second message 1. */
+        inject(5);for(unsigned i=0;i<1000&&!transport.early_bytes;++i)step();
+        assert(transport.early_bytes&&!eapol_tx&&!entropy_calls);
+        for(unsigned i=0;i<400;++i)step();
+        assert(aic8800_transport_start_security(&transport,&security,&supplicant,m.now+50000));
+        settled();assert(!transport.early_bytes&&entropy_calls==1&&eapol_tx==1&&!key_adds&&supplicant.eapol_rx==1);
+        inject(7);settled();assert(key_adds==2&&ports==1&&eapol_tx==2&&supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED);
+        /* An older association's frame: the claim's generation differs, so nothing is answered. */
+        checkpoint();inject(5);for(unsigned i=0;i<1000&&!transport.early_bytes;++i)step();assert(transport.early_bytes);
+        wifi.association_generation=2;for(unsigned i=0;i<400;++i)step();
+        assert(aic8800_transport_start_security(&transport,&security,&supplicant,m.now+50000));
+        for(unsigned i=0;i<200;++i)step();
+        assert(!transport.early_bytes&&!eapol_tx&&!entropy_calls&&!supplicant.eapol_rx&&transport.state!=AIC8800_TRANSPORT_FAULT);
+        /* A frame whose source is not the target BSSID: the supplicant refuses it. */
+        checkpoint();wifi.target.bssid[5]^=1;inject(5);for(unsigned i=0;i<1000&&!transport.early_bytes;++i)step();
+        assert(transport.early_bytes);wifi.target.bssid[5]^=1;for(unsigned i=0;i<400;++i)step();
+        assert(aic8800_transport_start_security(&transport,&security,&supplicant,m.now+50000));
+        for(unsigned i=0;i<200;++i)step();
+        assert(!transport.early_bytes&&!eapol_tx&&!entropy_calls&&!supplicant.eapol_rx&&transport.state!=AIC8800_TRANSPORT_FAULT);
+        puts("RSN early frame: message 1 before the attachment is answered at once; one of an older generation or from another source is not");return 0;
     }
     if(!strcmp(argv[2],"scan")) {
         /* Runs f6ca7881 to 17e72aa6: `wifi scan` on the secured link. The scan made the Wi-Fi worker busy, and the

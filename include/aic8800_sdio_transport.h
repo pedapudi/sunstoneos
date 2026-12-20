@@ -93,6 +93,15 @@ struct aic8800_sdio_transport {
     aic8800_transport_unclaimed_fn unclaimed_cb;
     void *unclaimed_ctx;
     uint64_t discarded_data;
+    /* The access point's first EAPOL frame can arrive after the connect indication and before the supplicant attaches
+     * (the owner starts the handshake on its next pass). The transport keeps the newest such frame and gives it to the
+     * supplicant at its attachment, so the access point need not retransmit message 1 (about 1 s, hostapd's first
+     * EAPOL-Key timeout). One frame: an access point sends one message 1 and waits for the answer. */
+#ifdef SUNSTONE_AIC8800_RSN
+    uint8_t early_eapol[1514],early_encrypted;
+    uint16_t early_bytes;
+    uint64_t early_generation;
+#endif
     struct aic8800_transport_config config;
     struct aic8800_identity_admission admission;
     struct sunxi_sdio_result last_result;

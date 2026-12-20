@@ -1506,16 +1506,22 @@ static void log_link_loss(const struct board_radio *r)
     for(char *p=text+sizeof(text)-2;reason;reason/=10u)*p--=(char)('0'+reason%10u);
     os_log_milestone(text);
 }
-/* The radio's bring-up milestones that follow the boot timeline (docs/designs/card-boot.md), once per boot. */
+/* The boot's radio bring-up and first association steps, once each, so that the log splits the time from power-on to
+ * the lease (the boot timeline, docs/designs/card-boot.md). */
+static void log_join(unsigned step,const char *text)
+{
+    static unsigned done;
+    if(!os_log_milestone||(done&1u<<step))return;
+    done|=1u<<step;os_log_milestone(text);
+}
 static void log_bring_up(const struct board_radio *r)
 {
-    static unsigned logged;
-    if(!os_log_milestone)return;
-    if(!(logged&1u)&&r->platform.stage>=RSTAGE_MODULE_SETTLE&&r->platform.stage<=RSTAGE_READY){
-        logged|=1u;os_log_milestone("radio power on");
-    }
-    if(!(logged&2u)&&r->station.firmware.state==AIC8800_FW_START_CONFIRMED){logged|=2u;os_log_milestone("radio firmware ready");}
+    if(r->platform.stage>=RSTAGE_MODULE_SETTLE&&r->platform.stage<=RSTAGE_READY)log_join(4,"radio power on");
+    if(r->station.firmware.state==AIC8800_FW_START_CONFIRMED)log_join(5,"radio firmware ready");
 }
+#define LOG_JOIN(step,text) log_join(step,text)
+#else
+#define LOG_JOIN(step,text) ((void)0)
 #endif
 /* Takes the link down for the next attempt, from any state that holds one. */
 static enum board_radio_result recover_disconnect(struct board_radio *r,uint64_t now)
@@ -1878,13 +1884,13 @@ static enum board_radio_result poll_once(struct board_radio *r)
         if(r->config.associate&&!station_configured())return acquire_retry(r,now,result,RETRY_NETWORK);
         uint64_t deadline=bounded_deadline(r,now,r->config.scan_timeout_us);
         if(a733_radio_scan(&r->station,deadline)){
-            r->scan_started=1;r->wifi_changed=0;r->operation_deadline=deadline;r->stage=SCANNING;
+            r->scan_started=1;r->wifi_changed=0;r->operation_deadline=deadline;r->stage=SCANNING;LOG_JOIN(0,"Wi-Fi scan started");
         }
     }else if(r->stage==SCANNING){
         if(now>=r->operation_deadline)return retain(r);
         struct aic8800_wifi_scan_summary summary;
         if(a733_radio_take_scan(&r->station,&summary)){
-            a733_radio_report_scan_done(&r->report,summary.reported_results);
+            a733_radio_report_scan_done(&r->report,summary.reported_results);LOG_JOIN(1,"Wi-Fi scan done");
             r->scan_done=1;r->stage=r->config.scan_only&&!r->config.associate?SCANNED:STARTING;
             if(r->stage==SCANNED)return publish(r,BOARD_RADIO_SCANNED);
         }
@@ -1897,14 +1903,14 @@ static enum board_radio_result poll_once(struct board_radio *r)
         if(!assoc_build(r))return acquire_retry(r,now,result,RETRY_NETWORK);
         uint64_t deadline=bounded_deadline(r,now,r->config.connect_timeout_us);
         if(a733_radio_connect(&r->station,&r->config.target,deadline)){
-            r->operation_deadline=deadline;r->stage=CONNECTING;r->assoc.stage=3;r->assoc.ms_connect=(uint32_t)(now/1000u)&0xffffu;
+            r->operation_deadline=deadline;r->stage=CONNECTING;r->assoc.stage=3;LOG_JOIN(2,"Wi-Fi connecting");r->assoc.ms_connect=(uint32_t)(now/1000u)&0xffffu;
         }
     }else if(r->stage==CONNECTING){
         if(now>=r->operation_deadline)return retain(r);
         if(r->station.wifi.link==AIC8800_WIFI_SECURITY_PENDING){
             uint64_t deadline=bounded_deadline(r,now,r->config.security_timeout_us);
             if(a733_radio_start_security(&r->station,&r->config.security,deadline)){
-                r->operation_deadline=deadline;r->stage=SECURING;r->assoc.stage=5;
+                r->operation_deadline=deadline;r->stage=SECURING;r->assoc.stage=5;LOG_JOIN(3,"Wi-Fi handshake started");
                 if(r->config.associate)wipe_pmk(r);
             }
         }else if(r->station.wifi.link==AIC8800_WIFI_LINK_DOWN){

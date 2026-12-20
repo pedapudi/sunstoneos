@@ -271,8 +271,9 @@ static void boot_timeline_log(void)
     os_log_boot_ready();
 
     static const char *const net_events[] = {
-        "radio power on", "radio firmware ready", "Wi-Fi associated",
-        "DHCP request sent", "SSH listening", "address leased"
+        "radio power on", "radio firmware ready", "Wi-Fi scan started", "Wi-Fi scan done", "Wi-Fi connecting",
+        "Wi-Fi handshake started", "Wi-Fi early EAPOL replayed", "Wi-Fi associated", "DHCP request sent",
+        "SSH listening", "address leased"
     };
     for (unsigned i = 0; i < sizeof(net_events) / sizeof(net_events[0]); ++i) {
         tick = 200000000u + (uint64_t)i * 24000000u;

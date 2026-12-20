@@ -15,6 +15,7 @@
 #include "aic8800_supplicant.h"
 #include "a733_range.h"
 #include <string.h>
+extern void os_log_milestone(const char *) __attribute__((weak));
 
 enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
     BLOCK_LO_VERIFY, BLOCK_HI_VERIFY, ENABLE_READ, ENABLE_WRITE, ENABLE_READY,
@@ -428,6 +429,16 @@ int aic8800_transport_start_security(struct aic8800_sdio_transport *t,struct aic
         if(sec->owner==t){t->security=sec;t->supplicant=s;t->data->security=sec;}
         if(!ok&&t->security)fail(t,AIC8800_TRANSPORT_DATA_ERROR);
         if(ok){t->phase=RUNTIME_STEP;t->wait_until=0;}
+        /* The frame that came before this attachment goes to the supplicant as if it had just arrived. */
+        if(ok&&t->early_bytes){
+            const struct aic8800_data_frame early={.generation=t->early_generation,.ethernet=t->early_eapol,
+                .bytes=t->early_bytes,.eapol=1,.encrypted=t->early_encrypted};
+            if(early.generation==s->generation&&aic8800_supplicant_receive(s,&early,now)&&os_log_milestone)
+                os_log_milestone("Wi-Fi early EAPOL replayed");
+            /* As the live path does: a supplicant fault after the irrevocable claim fails the transport. */
+            if(s->state==AIC8800_SUPPLICANT_FAULT){ok=0;fail(t,AIC8800_TRANSPORT_DATA_ERROR);}
+        }
+        t->early_bytes=0;
     }
     t->entered=0;return ok;
 }
@@ -1054,6 +1065,9 @@ static int deliver_data_cb(void *ctx, const struct aic8800_data_frame *frame, in
             int taken = aic8800_supplicant_receive(t->supplicant, frame, c->now);
             if (t->supplicant->state == AIC8800_SUPPLICANT_FAULT) return -1;
             if (taken) return 1;
+        } else if (frame->bytes && frame->bytes <= sizeof t->early_eapol) {
+            memcpy(t->early_eapol, frame->ethernet, frame->bytes);
+            t->early_bytes = frame->bytes; t->early_generation = frame->generation; t->early_encrypted = frame->encrypted;
         }
 #endif
         if (t->dispatcher)
