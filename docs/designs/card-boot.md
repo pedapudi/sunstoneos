@@ -29,9 +29,10 @@ reset, and specifies how the card boot always hands control back.
 Terms used throughout:
 
 - **First stage.** The image that the ROM loads from the card into SRAM at
-  `0x47000`: the pinned boot0 (SHA-256 `829ea8e3…`) with its initial branch,
-  length and checksum changed, followed by the gate.
-- **Gate.** 756 bytes of AArch32 code at `0x83000`, at the end of the first
+  `0x47000`: the pinned boot0 (SHA-256 `829ea8e3…`), optionally composed with
+  the card DRAM restore variant (`tools/card-fel-image.py --restore-variant`),
+  with its initial branch, length and checksum changed, followed by the gate.
+- **Gate.** 872 bytes of AArch32 code at `0x83000`, at the end of the first
   stage, that runs before boot0 and chooses between FEL and a card boot
   ([source](../../boot/a733/card-fel-gate.S)).
 - **Marker.** RTC register IC_CHARA at `0x070901f0`. It reads zero only after
@@ -115,6 +116,7 @@ The gate reads GP2 and the marker and decides before boot0 runs:
 | --- | --- |
 | GP2 holds the vendor request `0x5aa5a55a` | Clear it, disarm WDT0, branch to ROM `0x20` (FEL) |
 | GP2 holds the boot-once value | Cold path once: record, disarm WDT0, arm `0xb1`, enter boot0 |
+| GP2 holds the one-shot DRAM retrain value `0x7e7a0c02` (`A733_CARD_FEL_RETRAIN`) | Cold path once (no ONCE flag): plain cold record replaces GP2, disarm WDT0, arm `0xb1`, enter boot0 (`card_preflight` consumes the RTC `FAULT` retrain bit and runs full training) |
 | GP2 holds the running value `0x5e7e0c02`, and the two earlier such resets were not both within 10 minutes | Cold path: record this reset's time in TAG, record (a plain cold record whose mode bits show the expiry), disarm WDT0, arm `0xb1`, enter boot0 |
 | GP2 holds the running value, and the older of the two earlier such resets was less than 10 minutes ago | Warm path ([boot-loop bound](#the-boot-loop-bound)): mark TAG held, store a warm record, branch to ROM `0x20` |
 | Marker low half zero (VDD_RTC was lost) | Cold path: set the marker, disarm WDT0, arm `0xb1`, enter boot0 |

@@ -1,6 +1,6 @@
 # Design: restoring DRAM training from a record on the microSD card
 
-Status: **qualified on the board** for the RAM-only restore through FEL (explicit-record restores on both boards, the SID-selected default twice on port 3-1). **Host-tested** for the card path: the derived boot0, its helper and the paired-record planner. **Open:** full-map memory qualification after restore, temperature admission, lower P-states and physical card deployment.
+Status: **qualified on the board** for the RAM-only restore through FEL (explicit-record restores on both boards, the SID-selected default twice on port 3-1). **Host-tested** for the card path: the composed first stage (FEL recovery gate plus card DRAM restore boot0), its 11,144-byte helper with THS DDR temperature admission, the RTC `card_stop` crumb, the one-shot retrain flag, and the paired-record planner (`checks/card-ddr.py`, `checks/card-fel-recovery.py`, `checks/training-record-copies.py`). **Open:** full-map 12 GiB March C- memory qualification after restore, multi-temperature captures to measure the temperature band, lower P-states, and physical card deployment ([coordinator runbook](../board-runbooks/card-dram-restore.md)).
 
 A cold start trains the board's 12,288 MiB of LPDDR5 at four operating frequencies in about 5.1 s. A restore replaces boot0's 4.4 s P-state 0 training with an initialization-only firmware run and a write of 879 saved PHY registers, and keeps P-state 0 at 2040 MHz. [DRAM fast boot](dram-fast-boot.md) derives boot0's training flow and its cost. This design specifies how a saved record is identified, the restore sequence, its fallbacks, the record and its card region. Addresses written `0x5xxxx` are load addresses in the pinned boot0 (SHA-256 `829ea8e3b65d71a02f2d0e094bc073de3a10869f948f62db49dbf023d07fabe3`).
 
@@ -39,17 +39,21 @@ No path retries `init_DRAM` after a partial restore: the PHY state is unknown an
 
 | Check, before any parameter edit | Mismatch |
 | --- | --- |
+| One-shot retrain flag in RTC `FAULT` (`0x07090110` bits 31:8 equal `0x0c0601`) | Clear pending bit (`0x0c0602XX`) and run full training |
 | Record magic, version, header CRC and payload CRC | Full training |
 | Pinned boot0 checksum, a constant in the hook, equal to the record's | Full training |
 | Chip ID, SID `0x03006200`–`0x0300620c` | Full training |
 | Strap: selected set index and CRC of parameter words 0–31 | Full training |
+| THS DDR temperature (`0x02522000` channel 1, SID calibration `0x03006244`): `|T_now - temperature_mc| <= temperature_limit_mc <= temp_band_mc` | Full training |
 
 Once restore changes parameters or PHY registers, readback, size and quick-check failures stop the attempt.
 
 - **FEL path.** The wrapper reports the error through its SRAM mailbox and returns through the normal FEL swap. The host resets the board with WDT0 and runs the plain four-P-state wrapper once on the new FEL instance ([FEL runner](#the-fel-runner-falls-back-through-one-watchdog-reset)).
-- **Card path.** The hook stops in SRAM. A warm reset after a card boot has no qualified recovery destination.
+- **Card path.** `card_stop` writes the error code to SRAM `0x8601c` and writes `0x0c060000 | code` to RTC `FAULT` (`0x07090110`, decoded by `tools/a733-crumbs.py`) before halting in `wfe` with interrupts masked.
+  - On a bench boot-once run (`ONCE` set in GP2 `0x07090108`), `card_stop` leaves GP2 untouched; the gate's 16 s WDT0 (`0xb1`) resets the board into the gate's warm path and FEL with `FAULT` intact.
+  - On an autonomous cold boot (`COLD` set, `ONCE` clear in GP2), `card_stop` sets bit 8 (`0x0100`) in `FAULT` (`0x0c0601XX`) and writes `A733_CARD_FEL_RETRAIN` (`0x7e7a0c02`) to GP2. After WDT0 resets the board, the gate takes its cold path once, replacing GP2 with a plain cold record (`0x0c0280XX`), and `card_preflight` transitions `FAULT` to `0x0c0602XX` and runs full four-P-state training in that boot. A later failure finds the plain cold record in GP2 and enters FEL rather than looping.
 
-Runtime temperature admission is not implemented: the captures have unknown temperature and no qualified range. A default card image uses full training; the experimental image requires an explicit host build option.
+On a card boot, the helper reads THS channel 1 (DDR) once before admission and restores THS gate and reset (`CCU+0xfe4 = 0`) on every return path so OS thermal startup finds its reset state. The temperature band parameter `DEFAULT_TEMP_BAND_MC` (`15000` m°C, ±15 °C; `--temp-band-mc` in `tools/prepare-card-ddr.py`, capped at `50000` m°C) has basis **not yet measured**: no cold-soak or hot-soak LPDDR5 captures exist. ±15 °C is a conservative default covering indoor room-temperature variation and warm restarts after load while excluding wide temperature swings until multi-temperature captures followed by full-map March C- set a measured bound. A default card image refuses un-stamped records (`temperature_mc == INT32_MIN`, `temperature_limit_mc == 0`); `--experimental-unknown-temperature` admits them for supervised room-temperature bench runs while still enforcing the band on any temperature-stamped record.
 
 ## The record format
 
@@ -76,16 +80,31 @@ Registers are stored as runs: base address, count, then 16-bit values padded to 
 
 The vendor's SD parameter sector 24,504 and tuning pattern at sectors
 24,512–24,571 lie inside the fixed boot area. The boot-slot allocation
-assigns the training record at or beyond sector 40,960, clear of partitions
-and slots. A single record needs at least 49 sectors, including its
-separate header sector. A host backup precedes each write session. The
-writer commits the header after the payload, so a record with a mismatched
-CRC after an interruption causes boot0 to run full training.
+assigns paired training-record copies A and B inside `[40960, 139264)`, clear
+of the boot area, slots A and B, and the FAT32 partition at sector 139,264.
+The default card slice (`CARD_ALLOCATION_DEFAULT` in
+`tools/card_ddr_layout.py`) divides those twelve 4 MiB SD allocation units into
+Slot A `40960:40960` (20 MiB), Slot B `81920:40960` (20 MiB), Training Record A
+`122880:8192` (4 MiB) and Training Record B `131072:8192` (4 MiB). The largest
+current OS image (`mimus`, 10.01 MiB flattened: 6.01 MiB runtime plus 4.00 MiB
+area) fits in each 20 MiB slot with 9.99 MiB of headroom, and MBR and FAT32
+remain untouched. Each paired copy needs at least 128 sectors (49 for the
+record, 64 for the helper from offset 64). A host backup precedes each write
+session. The writer commits the header after the payload, so a record with a
+mismatched CRC after an interruption causes boot0 to run full training.
 [Card layout](../boot-slots.md#card-layout) [Storage preservation](../goal.md)
 
-## Card boots need a host-built boot0 variant
+## Card boots compose the FEL gate with the restore boot0 variant
 
-`tools/prepare-card-ddr.py` derives an optional image from the pinned 245,760-byte boot0, leaves the default microSD packager input unchanged, recomputes the eGON additive checksum and publishes the original and derived identities. ROM acceptance, secure-boot fuse state and physical boot are not established.
+`tools/prepare-card-ddr.py` derives an optional `0x3c000`-byte image from the
+pinned 245,760-byte boot0, leaves the default microSD packager input unchanged,
+recomputes the eGON additive checksum and publishes the original and derived
+identities. `tools/card-fel-image.py --restore-variant manifest.json` validates
+that variant and composes it with the 872-byte FEL recovery gate at `0x83000`
+(`boot0-fel-first-stage.fex`, 246,784 bytes, sectors `16..497`), updating word
+0, length `0x3c400` and the additive checksum. The gate and restore patches
+modify disjoint ranges except the header checksum word at offset `0x0c`.
+Physical card boot remains unqualified until the [card restore runbook](../board-runbooks/card-dram-restore.md) runs.
 
 | Pinned boot0 address | Derived contract |
 | --- | --- |
@@ -117,7 +136,7 @@ The bootstrap uses the one-sector PIO interface to load the helper into `0x92000
 
 The vendor timer at `0x48d6c` divides only the low 32 bits of the 24 MHz counter, which wraps about every 179 seconds, and PIO refreshes its timeout after every word. Neither bounds a complete transfer. The optional image redirects the timer entry to a bootstrap shim with an active flag that starts at zero in loaded boot0 bytes, outside every slot's presence word. Inactive calls reproduce the original counter instruction and continue at `0x48d70`.
 
-Before its first sector read, restore captures the full 64-bit counter. Every read shares a 240,000,000-tick deadline (ten seconds at 24 MHz), checked before and after each read and by each vendor timer call while a read is active. Expiry records an SRAM error and stops with interrupts masked. This bounds a blocking read by the remaining budget plus one finite poll iteration, assuming the counter advances and MMIO accesses return; it gives no protection from a stalled bus or stopped CPU. The wrapper requires the vendor zero-success result.
+Before its first sector read, restore captures the full 64-bit counter. Every read shares one non-refreshable deadline of `96,000,000` ticks (4 seconds at 24 MHz, `DEFAULT_IO_BUDGET_TICKS` in `tools/card_ddr_layout.py`, configurable up to `144,000,000` ticks = 6 seconds via `--io-budget-ticks`), checked before and after each read and by each vendor timer call while a read is active. Expiry records an SRAM and RTC error (`0x0c06000c`) and stops with interrupts masked. Physical PIO latency under `0x5db08` is unmeasured; single-sector reads on the board measured 0.519–0.540 ms (`sd_status_read`) and 0.821 ms (`mbr_read`, `docs/evidence/storage.jsonl`). Four seconds allows 17.7 ms per sector across the 226-sector format cap (21× the measured single-sector read) while keeping a worst-case fallback (4.0 s PIO + 5.1 s full training + ~1.4 s boot0/TOC1 overhead = ~10.5 s) 5.5 seconds below the gate's 16-second WDT0. This bounds a blocking read by the remaining budget plus one finite poll iteration, assuming the counter advances and MMIO accesses return; it gives no protection from a stalled bus or stopped CPU. The wrapper requires the vendor zero-success result.
 
 The focused call graph is `0x5db08` → `0x5baa8` → `0x5b9cc`/`0x5ba1c` → `0x5b32c`. PIO FIFO, command completion, data completion, controller-reset and error-path clock-reset waits (the last in `0x5d0d8`) all call `0x48d6c`. Before reading, admission checks the initialized SD0 controller, the 512-byte block size, a nonzero chunk limit, the pinned host function pointer, SD0 register and FIFO addresses, card capacity and 32-bit LBA arithmetic, so malformed metadata cannot select DMA or a zero-progress loop. The wrapper saves and clears the log-enable byte at `0x60670` during each read (both log functions, `0x498e4` and `0x4993c`, then return early) and restores it on success, because UART output has a separate unbounded wait.
 
@@ -125,13 +144,13 @@ The helper uses a private stack at `0x9b000..0x9f000`. Record A and B buffers oc
 
 ### Admission, fallback and temperature limits
 
-The helper checks both copies without editing parameters, using the fixed address and mask profile, the actual SID, the original firmware identity, the selected parameter CRC and the highest nonzero generation (A first on a tie), and applies only the selected record. The record names the original boot0 checksum; the derivative's checksum differs. The host producer pins every unchanged byte and the allowed call and timer patches. A configuration block at `0x47ac8` supplies the temperature policy, unit sectors, helper length and CRC, and deadline; the packager checks those bytes against the manifest and the helper artifact.
+The helper checks both copies without editing parameters, using the fixed address and mask profile, the actual SID, the original firmware identity, the selected parameter CRC, the live THS DDR temperature against the record's capture temperature and band, and the highest nonzero generation (A first on a tie), and applies only the selected record. The record names the original boot0 checksum; the derivative's and composed first stage's checksums differ. The host producer pins every unchanged byte and the allowed call and timer patches. A nine-word version-2 configuration block at `0x47ac8` supplies the unknown-temperature policy bit, unit sectors, helper length and CRC, I/O deadline ticks, and maximum temperature band in m°C; `validate_variant` checks those bytes against the manifest and the helper artifact.
 
-A missing, corrupt, stale, wrong-board or otherwise ineligible record calls the original `init_DRAM` once with the original parameters. After restore starts, a readback, size or sampled-memory failure stores its error in SRAM and stops. The default derived image falls back to full training because the records have no qualified temperature. `--experimental-unknown-temperature` enables the room-temperature restore profile, with false physical and thermal qualification fields in its manifest; it is an offline prototype, not permission to boot a board.
+A missing, corrupt, stale, wrong-board, out-of-band-temperature or otherwise ineligible record calls the original `init_DRAM` once with the original parameters. After restore starts, a readback, size or sampled-memory failure stores its error in SRAM `0x8601c` and RTC `FAULT` (`0x07090110`) and stops (`card_stop`). The default derived image enforces the THS temperature band (`--temp-band-mc`, default 15,000 m°C, basis not yet measured) and rejects un-stamped records (`INT32_MIN`). `--experimental-unknown-temperature` admits un-stamped room-temperature records for supervised bench tests while keeping false physical and thermal qualification fields in its manifest.
 
-The host interface takes `--boot0`, `--restore-set`, `--allocation`, `--backup` and `--output`. The allocation must bind the ordinary backup's hash and capacity and contain two disjoint reserved record units. The output holds `boot0-card-restore.bin`, `card-ddr-helper.bin`, `manifest.json` and a `helper-plan/plan.json` accepted by `tools/storage-update.py plan`. `tools/prepare-microsd-boot.py --restore-variant manifest.json` selects the derivative while still requiring the pinned `--boot0` input. Helper updates occupy only their two reserved subextents, each with its own backup-first write session.
+The host interface takes `--boot0`, `--restore-set`, `--allocation`, `--backup` and `--output`, plus optional `--io-budget-ticks`, `--temp-band-mc` and `--experimental-unknown-temperature`. The allocation must bind the ordinary backup's hash and capacity and contain two disjoint reserved record units. The output holds `boot0-card-restore.bin`, `card-ddr-helper.bin`, `manifest.json` and a `helper-plan/plan.json`. `tools/card-fel-image.py --restore-variant manifest.json` composes the derivative with the FEL recovery gate into `boot0-fel-first-stage.fex`; `tools/prepare-microsd-boot.py --restore-variant manifest.json` also selects the derivative while requiring the pinned `--boot0` input.
 
-Read caps: the first valid helper uses 20 sectors and the two records 50 sectors (35,840 bytes). A bad first helper followed by a valid second uses 46,080 bytes; the format caps both helpers and both records at 226 sectors, 115,712 bytes, under one non-refreshable ten-second budget. Restore performs 879 masked PHY writes and up to 89 rewrites of other wide-memory halfwords, a readback pass and a separate 879-read final pass; the quick check writes and reads 262,392 bytes each way. The checks are no host check (evidence: dram-training-restore-card-offline (docs/evidence/dram-training-restore.jsonl)) and no host check (results in `dram-training-restore-card-offline`).
+Read caps: the first valid helper uses 22 sectors (11,144 bytes) and the two records 48 sectors (35,840 bytes total). A bad first helper followed by a valid second uses 47,104 bytes; the format caps both helpers and both records at 226 sectors, 115,712 bytes, under one non-refreshable four-second budget. Restore performs 879 masked PHY writes and up to 89 rewrites of other wide-memory halfwords, a readback pass and a separate 879-read final pass; the quick check writes and reads 262,392 bytes each way. `checks/card-ddr.py` executes the exact composed first stage in Unicorn across 34 cases (warm/request gate paths, temperature-stamped and experimental restore, temperature refusals, corrupt-record fallbacks, bench `card_stop` returning to FEL with RTC `FAULT` preserved, autonomous one-shot retrain without looping, inactive timer equivalence, and host `validate_variant` refusals).
 
 ## RAM-only implementation contract
 
@@ -229,20 +248,21 @@ requires reviewed ownership of the record extents.
 | Quantity | Budget | Basis |
 | --- | --- | --- |
 | DRAM interval with restore | 500 ms | 40 ms measured for the initialization-only path, 34.1 ms quick check measured, 879 writes |
-| Helper and record reads | At most 115,712 bytes; one ten-second attempt deadline | Single-sector PIO; physical latency unmeasured |
+| Helper and record reads | At most 115,712 bytes; one 4 s attempt deadline (`96,000,000` ticks) | Single-sector PIO; physical latency unmeasured (0.821 ms single-sector `mbr_read` on board; leaves 5.5 s below 16 s WDT0 after 5.1 s fallback) |
+| THS DDR sensor read | 50 ms poll cap (`1,200,000` ticks); ~10 ms expected | 2-sample average at `28 << 12` period on 24 MHz; closed to reset before return |
+| Temperature admission band | ±15 °C (`15,000` m°C, `DEFAULT_TEMP_BAND_MC`) | Not yet measured; conservative default until multi-temperature captures run |
 | Record CRC | Bounded by the 24 KiB record limit | Instruction-checked |
 | Quick check | 31 address-line words and sixteen 4 KiB windows below 4 GiB; 262,392 bytes each way | Measured on the board by mailbox words 25 and 26 |
 | FEL fallback | One WDT0 reset (about 6 s) and one four-P-state training (about 5.1 s) | Only after a failed or hung restore |
-| Hook code | 668 bytes in 1,024 bytes of slots; separate 10,120-byte helper | Eight zero presence words; reserved helper extents |
-| Pre-admission fallback on a card | One full training in the same boot, about 5.1 s plus any successful reads | Read latency unmeasured |
+| Hook code | 768 bytes in 1,024 bytes of slots 8–15; separate 11,144-byte helper; 872-byte gate | Eight zero presence words; reserved helper extents; fits in 482-sector first stage |
+| Pre-admission fallback on a card | One full training in the same boot, about 5.1 s plus any successful reads | Bounded within the gate's 16 s WDT0 by the 4 s I/O cap |
 
 ## Open work
 
-1. Run the full-map March C- test after P-state-0-only training and after restore under the [memory qualification contract](../memory-qualification.md); the quick check does not establish full-capacity correctness.
-2. Qualify repeated restored lifetimes, cold and warm starts, stress and a temperature range. The records have no qualified temperature limit and the runner has no runtime temperature gate.
-3. Establish physical fallback behavior for corrupt or wrong-board records, readback failures and sampled-memory failures.
+1. Run the full-map 12 GiB March C- test after P-state-0-only training and after restore under the [memory qualification contract](../memory-qualification.md); the quick check covers only the lower 3 GiB.
+2. Capture P-state-0-only training sets at cold, room and hot THS DDR temperatures on both boards and qualify restores across temperatures to replace the unmeasured ±15 °C default band.
+3. Run the physical card restore and negative fallback sequence in the [card restore runbook](../board-runbooks/card-dram-restore.md) on port 3-3 (measuring boot, corrupt-record fallback, and forced `card_stop` return to FEL).
 4. Capture and qualify lower P-states before DRAM frequency scaling; restored boots use only the 2040 MHz P-state.
-5. Deploy to the card only after FEL qualification, board-specific backups, physical record reservations, temperature admission and recovery qualification. Choose the RTC general-purpose register and reset contract if a Part B retrain flag is adopted (the proposal is in `dram-training-restore-qualification-plan`); decide on the modified boot0 for card boots and the record's own 4 MiB unit in place of the `bootpara` sectors.
-6. Periodic retraining every N boots: the OS counts boots in its data partition, and when the count reaches N clears the record header through the backup-first path so the next boot trains fully and a new capture produces the record. N comes from drift data. Until a native backup-first writer is qualified, the coordinator does both steps from the host.
+5. Add an EL3 cached burst check covering all 12 GiB in stage 2 before autonomous wide-temperature deployment, and periodic retraining every N boots once drift data sets N.
 
 Registers outside the captured ranges, MR12 and other mode registers, record ageing and memory not covered by the quick check remain risks.

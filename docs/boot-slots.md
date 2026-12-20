@@ -59,9 +59,13 @@ slot header on the card remains version 1.
 `--training-record FIRST:BLOCKS` reserves the header sector and up to 48
 payload sectors. The paired form uses `--training-record-a FIRST:BLOCKS`
 and `--training-record-b FIRST:BLOCKS` together. Each copy needs 128 sectors
-to include the boot0 helper at offset 64. The allocation describes the
-supplied backup file. Physical use also requires that card's preserved full
-backup and reviewed reservation.
+to include the boot0 helper at offset 64. The default layout inside the 48 MiB
+span `[40960, 139264)` assigns 20 MiB to Slot A (`40960:40960`), 20 MiB to
+Slot B (`81920:40960`), 4 MiB to copy A (`122880:8192`) and 4 MiB to copy B
+(`131072:8192`), leaving MBR and the FAT32 partition at sector 139,264
+unchanged (`CARD_ALLOCATION_DEFAULT` in `tools/card_ddr_layout.py`). The
+allocation describes the supplied backup file. Physical use also requires that
+card's preserved full backup and reviewed reservation.
 [DRAM restore design](designs/dram-training-restore.md#card-training-records-have-reserved-extents)
 
 ## Slot header
