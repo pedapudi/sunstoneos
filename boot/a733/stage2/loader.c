@@ -81,8 +81,11 @@ _Static_assert(sizeof(struct slot_header) == SUNXI_MMC_BLOCK_BYTES, "slot header
  * clock, 18 card reads, 19 bytes read, 20 card stopped, 21 DMA ownership
  * transfers, 22 the card gate's record (RTC GP2 as read at entry, zero when
  * the entry state was not the gate's cold state), 23 the TAG word as read at
- * entry. Status 7 detail 5: the gate record's clear did not read back; detail
- * 6: the boot-loop times did not read back in TAG before the OS entry. */
+ * entry, 24 counter after slot headers were read, 25 counter after payload
+ * reads (hash_counter minus accumulated SHA-256 ticks, clamped >= header),
+ * 26 counter after payload hash verification. Status 7 detail 5: the gate
+ * record's clear did not read back; detail 6: the boot-loop times did not
+ * read back in TAG before the OS entry. */
 struct stage2_report {
     uint64_t magic, version, bytes, status, detail, selected, generation;
     uint64_t card_sectors, start_counter, end_counter;
@@ -447,9 +450,12 @@ static unsigned header_check(const struct slot_header *h, unsigned slot)
     return HEADER_VALID;
 }
 /* Copy each extent to its load address, then hash those destination bytes;
- * with the data cache disabled the digest covers memory, not a cached copy. */
-static unsigned load(const struct slot_header *h, uint64_t *failed)
+ * with the data cache disabled the digest covers memory, not a cached copy.
+ * Accumulates SHA-256 ticks into *hash_ticks_out so the timeline separates
+ * card read time from hash time without reordering the chunked loop. */
+static unsigned load(const struct slot_header *h, uint64_t *failed, uint64_t *hash_ticks_out)
 {
+    uint64_t hash_ticks = 0;
     for (unsigned i = 0; i < h->count; ++i) {
         const struct slot_extent *e = &h->extent[i];
         uint8_t *target = (uint8_t *)(uintptr_t)e->load, digest[32];
@@ -468,18 +474,24 @@ static unsigned load(const struct slot_header *h, uint64_t *failed)
             }
             if (!direct) memcpy(target+done,chunk,(size_t)n);
             __asm__ volatile("dsb sy" ::: "memory");
-            if (!a733_stage2_time_valid() || !storage_digest_add(&d,target+done,(size_t)n)) {
+            uint64_t h0 = counter();
+            int hashed = a733_stage2_time_valid() && storage_digest_add(&d,target+done,(size_t)n);
+            hash_ticks += counter() - h0;
+            if (!hashed) {
                 *failed=i;
                 return LOAD_READ;
             }
             done+=n;
         }
+        uint64_t h0 = counter();
         storage_digest_end(&d, digest);
+        hash_ticks += counter() - h0;
         if (memcmp(digest, e->sha256, sizeof(digest))) {
             *failed = i;
             return LOAD_DIGEST;
         }
     }
+    *hash_ticks_out = hash_ticks;
     return LOAD_DONE;
 }
 
@@ -764,18 +776,25 @@ _Noreturn void a733_stage2_main(void)
             valid |= 1u << s;
         }
     }
+    a733_stage2_report.reserved1[24] = counter();
     if (!valid) finish(NO_SLOT, a733_stage2_report.mmc_error);
     /* Newest generation first; equal generations try slot A first. */
     unsigned first = valid == 2 || (valid == 3 && headers[1].generation > headers[0].generation);
     for (unsigned n = 0, s = first; n < 2; ++n, s ^= 1) {
         if (!(valid & (1u << s))) continue;
-        uint64_t extent = 0;
+        uint64_t extent = 0, hash_ticks = 0;
         mark(0x0800 | s);
-        unsigned r = load(&headers[s], &extent);
+        unsigned r = load(&headers[s], &extent, &hash_ticks);
         a733_stage2_report.slot[s].load = r;
         a733_stage2_report.slot[s].extent = extent;
         if (r==LOAD_READ) finish(LOAD_FAILED,a733_stage2_report.mmc_error);
         if (r == LOAD_DONE) {
+            uint64_t hash_end = counter();
+            uint64_t header_end = a733_stage2_report.reserved1[24];
+            uint64_t read_end = (hash_end > header_end && hash_ticks < hash_end - header_end)
+                ? hash_end - hash_ticks : header_end;
+            a733_stage2_report.reserved1[25] = read_end;
+            a733_stage2_report.reserved1[26] = hash_end;
             a733_stage2_report.selected = s;
             a733_stage2_report.generation = headers[s].generation;
             /* Remote and CPU/cache ownership preceded the first card access.

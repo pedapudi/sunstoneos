@@ -1,6 +1,7 @@
 /* Stackless, position-independent first-stage gate, also entered by FEL exe.
  * Vendor sequence and limits: docs/designs/card-fel-recovery.md. */
 #include "a733_card_fel_gate.h"
+#include "a733_card_ddr_decision.h"
 .syntax unified
 .arch armv8-a
 .arm
@@ -258,6 +259,22 @@ cold:
     str r2,[r5]
     ldr r2,=0x14af
     str r2,[r5,#-8]
+    dsb sy
+    /* Record gate timestamp in shared SRAM timeline (0x86080..0x8609f) on
+     * card boots only, after WDT0 is armed so recovery paths are untouched. */
+    mrrc p15,0,r2,r3,c14
+    ldr r1,=A733_BOOT_TIMELINE_ADDR
+    mov r0,#0
+    str r0,[r1,#16]
+    str r0,[r1,#20]
+    str r0,[r1,#24]
+    str r0,[r1,#28]
+    str r2,[r1,#8]
+    str r3,[r1,#12]
+    mov r0,#A733_BOOT_TL_GATE
+    str r0,[r1,#4]
+    ldr r0,=A733_BOOT_TIMELINE_MAGIC
+    str r0,[r1]
     dsb sy
     /* boot0's reset stub sets its own mode, SCTLR and stack (0x47b00). */
     ldr r0,=0x47b00

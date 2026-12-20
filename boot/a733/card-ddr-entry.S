@@ -21,6 +21,7 @@ card_boot:
 1:  str r0,[r5],#4
     subs r1,#1
     bne 1b
+    bl card_tl_enter
     bl card_preflight
     cmp r0,#0
     bne card_decline
@@ -45,9 +46,7 @@ card_boot:
     ldr sp,=0x9f000
     ldr r3,=0x92008
     blx r3
-    mov sp,r4
-    add sp,sp,#12
-    pop {r4-r11,pc}
+    b.w card_done
 .ltorg
 
 slot 9
@@ -252,16 +251,16 @@ slot 13
 .thumb_func
 card_timing:
     push {r0,r1,r4,lr}
-    ldr r4,=0x86038
-    ldr r4,[r4]
+    mov.w r4,#A733_CARD_DDR_MAILBOX_ADDR
+    ldr r4,[r4,#0x38]
     cbz r4,1f
-    ldr r3,=0x92004
+    mov.w r3,#0x92000
+    adds r3,#4
     blx r3
     cmp r0,#0
     bne card_stop
 1:  pop {r0,r1,r4,lr}
     b.w vendor_timing
-.ltorg
 
 .thumb_func
 card_crc:
@@ -279,14 +278,37 @@ card_crc:
     bne 1b
     mvn r0,r2
     bx lr
+
+.thumb_func
+card_tl_enter:
+    ldr r2,=A733_BOOT_TIMELINE_MAGIC
+    ldr r1,[r5]
+    cmp r1,r2
+    beq 2f
+    str r2,[r5]
+    movs r1,#28
+1:  str r0,[r5,r1]
+    subs r1,#4
+    bne 1b
+2:  movs r1,#A733_BOOT_TL_DRAM_ENTER
+.thumb_func
+card_tl_stamp:
+    mrrc p15,0,r2,r3,c14
+    add r12,r5,r1,lsl #2
+    strd r2,r3,[r12,#8]
+    ldr r2,[r5,#4]
+    orrs r2,r1
+    str r2,[r5,#4]
+    dsb sy
+    bx lr
 .ltorg
 
 slot 14
 .global card_stop
 .thumb_func
 card_stop:
-    ldr r1,=0x8601c
-    str r0,[r1]
+    mov.w r1,#A733_CARD_DDR_MAILBOX_ADDR
+    str r0,[r1,#0x1c]
     ldr r3,=0x07090108
     ldr r1,[r3,#8]
     cbz r1,0f
@@ -294,9 +316,8 @@ card_stop:
     movw r1,#0x0c06
     cmp r2,r1
     bne 2f
-0:  uxtb r0,r0
-    ldr r2,=0x0c060000
-    orrs r2,r0
+0:  uxtb r2,r0
+    movt r2,#0x0c06
     movs r1,#0
     str r1,[r3,#12]
     str r1,[r3,#16]
@@ -322,9 +343,17 @@ card_read_error:
     b card_stop
 card_fallback:
     mov sp,r4
-    add sp,sp,#4
-    pop {r0,r1,r4-r11,lr}
-    b.w vendor_init
+    ldr r0,[sp,#4]
+    ldr r1,[sp,#8]
+    bl vendor_init
+card_done:
+    mov sp,r4
+    mov.w r5,#A733_CARD_DDR_MAILBOX_ADDR
+    adds r5,#0x80
+    movs r1,#A733_BOOT_TL_DRAM_READY
+    bl card_tl_stamp
+    add sp,sp,#12
+    pop {r4-r11,pc}
 .ltorg
 
 slot 15
