@@ -1,30 +1,38 @@
-"""USB safety for shared board work: churn budget and host health.
+"""USB safety for shared board work: what the tools may do to the host's USB controllers, and what they refuse.
 
-On 2026-10-14 the host's PCH xHCI controller (0000:80:14.0) hung
-("xHCI host not responding to stop endpoint command", then "HC died") 5.5 s
-after a keyboard-mode XIAO disconnected while a tool still had its port open;
-every device on that controller was lost, the owner's keyboard, mouse and
-Bluetooth adapter included, until a reboot. Earlier boots survived hundreds of
-board disconnects, so the risk comes with each abrupt disconnect that finds
-transfers in flight. The defect is in the controller; the tools limit how
-often they provoke it (docs/developing.md §3.2, "USB safety"):
+On 2026-10-14 the host's PCH xHCI controller (0000:80:14.0) hung ("xHCI host not responding to stop endpoint command",
+then "HC died") 5.5 s after a keyboard-mode XIAO disconnected while a tool still had its port open; every device on that
+controller was lost, the owner's keyboard, mouse and Bluetooth adapter included, until a reboot. The cause was the tool:
+it wrote to the board's serial port every 0.3 s across the disconnect (19 failing writes, the only ones in 26 boots), so a
+transfer was in flight when the device vanished. The disconnect before it was 12 s earlier and hundreds of earlier
+disconnects were harmless. Since then thousands of planned disconnects less than 5 s apart (about 1,000 less than 2 s
+apart) have caused no failure. How often boards re-enumerate therefore protects nothing; what matters is what the host is
+doing to the device when it leaves (docs/board-runner.md, "USB safety"):
 
-- Churn budget: every intentional re-enumeration (a flash, RESTART,
-  BOOTLOADER, JTAG, a keyboard-mode change) is recorded per board in a state
-  file shared by every process (STATE, under /tmp, so one per boot). A new
-  one waits until the last one on any board ended SPACING_S ago, and until
-  its board has had fewer than BOARD_CAP in the last BOARD_WINDOW_S.
-- Health: board work is refused while the kernel log of this boot shows a USB
-  host controller that died and was not reset since.
-- Placement: a note naming the input devices or Bluetooth adapter a board
-  shares its USB controller with (boards work on any port; no advice).
+- Handles: a tool closes every handle before an intended disconnect, sends nothing to a device that stopped answering,
+  and never issues a USB device reset. Those rules are in the tools (tools/board.py, tools/usb0_console.py).
+- Recorded events: every intended re-enumeration (a reset to FEL, a launch, a return, a card boot, a console reboot) is
+  recorded per board in a state file shared by every process (STATE, under /tmp, so one per boot). The record has three
+  uses: one process at a time disconnects a board (an open event of another live process on the same board waits); the
+  loop guard below tells connects an event explains from those nothing explains; and an event that ended in an error
+  makes the next event on the same controller wait ERROR_PAUSE_S.
+- Health: board work is refused while the kernel log of this boot shows a USB host controller that died and was not
+  reset since.
+- Placement: a note naming the input devices or Bluetooth adapter a board shares its USB controller with (boards work on
+  any port; no advice).
 
-SunstoneOS's A733 boards (tools/board.py, tools/sunstone.py; docs/board-runner.md, "USB safety") add, per physical
-port: the count the kernel log shows for each event, a loop guard for re-enumerations no event covers (a board that
-resets by itself), and port health (a port whose last enumeration failed). On 2026-12-13 port 3-1 stopped enumerating
-twice: after about 30 FEL disconnects 4-6 s apart a FEL ROM timed out its first request and the port then failed its
-descriptor reads ("device descriptor read/64, error -110") until the controller was rebound; later the card's OS reset
-every 103 s.
+A planned re-enumeration of a healthy board waits for nothing else: not for another board, and not for the same board's
+settling, because every consumer waits for its device by identity before it sends anything (tools/usb-access.py
+discover, Live's instance check).
+
+SunstoneOS's A733 boards (tools/board.py, tools/sunstone.py) add, per physical port: the count the kernel log shows for
+each event, a loop guard for re-enumerations no event covers (a board that resets by itself), and port health (a port
+whose last enumeration failed). On 2026-12-13 port 3-1 stopped enumerating twice, each time after a run in which the
+board stopped answering mid-run: a FEL ROM timed out its first request and the port then failed its descriptor reads
+("device descriptor read/64, error -110"). In the second, a USBDEVFS_RESET of the unanswering device was followed by a
+port state only an xhci unbind and rebind cleared. Both came in periods when many runs ended in a watchdog reset (9 of
+17 before the second). Port 3-3 has had 380 runs ending in a watchdog reset without a lockup, so a reset alone does not
+wedge a port; a board that stopped answering did, and the pause after an error and the ban on device resets answer that.
 """
 
 from __future__ import annotations
@@ -47,16 +55,14 @@ SYSFS = "/sys"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
 # Defaults, each overridable by its environment variable:
-# - 15 s between re-enumerations across all boards: the controller's
-#   stop-endpoint timeout is 5 s, and a keyboard-mode boot moves the board
-#   twice within about 12 s; one event at a time keeps the controller's
-#   endpoint work from overlapping.
-# - 12 per board per 10 minutes: six flash cycles of a keyboard-mode board
-#   (two re-enumerations each). The incident evening had 18 disconnects in
-#   its last 8 minutes.
-SPACING_S = 15.0
-BOARD_CAP = 12
+# - The window in which the loop guard counts connects that no event explains: 10 minutes. A reset loop of 103 s gives
+#   six in that time; a single replug or hang gives one or two.
 BOARD_WINDOW_S = 600.0
+# After an event that ended in an error (a transfer nothing answered, no return, an I/O error, an exception), the next
+# event on that controller waits this long. The kernel gives a stop-endpoint command 5 s (XHCI_STOP_EP_CMD_TIMEOUT), and
+# an unanswered transfer is the case that can leave one pending; a wait a little longer than that lets it complete or
+# time out before another disconnect adds a command. The 5 s is the kernel's; the extra second is a judgement.
+ERROR_PAUSE_S = 6.0
 # An event still open after this long (its process crashed) no longer blocks.
 MAX_EVENT_S = 300.0
 # Events older than this are dropped from the state file.
@@ -79,14 +85,12 @@ def _setting(name: str, default=None):
                         os.environ.get("MIMUS_USB_" + name, default))
 
 
-def settings() -> tuple[float, int, float]:
-  """(spacing s, per-board cap, window s) from the environment."""
-  return (float(_setting("SPACING_S", SPACING_S)),
-          int(_setting("BOARD_CAP", BOARD_CAP)),
-          float(_setting("BOARD_WINDOW_S", BOARD_WINDOW_S)))
+def window_s() -> float:
+  """The loop guard's window, from the environment."""
+  return float(_setting("BOARD_WINDOW_S", BOARD_WINDOW_S))
 
 
-# --- Churn budget -----------------------------------------------------------
+# --- Recorded events -----------------------------------------------------------
 
 
 def _boot_id() -> str:
@@ -126,51 +130,35 @@ def _state():
     os.replace(tmp, STATE)
 
 
-def wait_needed(events: list[dict], board: str, count: int, now: float,
-                pid: int | None = None, cap: int | None = None) -> tuple[float, str]:
-  """Seconds to wait before `board` may re-enumerate `count` times, and why
-  (0 and "" when it may go now). `cap` replaces the per-board cap for a board
-  kind whose count per operation differs (BOARD_CAP counts XIAO flashes)."""
-  spacing, default_cap, window = settings()
-  cap = default_cap if cap is None else cap
+def wait_needed(events: list[dict], board: str, controller: str | None, now: float,
+                pid: int | None = None) -> tuple[float, str]:
+  """Seconds to wait before `board`, on USB host controller `controller`, may re-enumerate, and why (0 and "" when it
+  may go now). Only two things make it wait. Another live process has an event open on the same board: one process at a
+  time disconnects a board. An event that ended in an error is less than ERROR_PAUSE_S old on the same controller (an
+  unknown controller on either side counts as the same). Other boards' healthy events never wait."""
   pid = os.getpid() if pid is None else pid
   for e in events:
-    # An event that is not exclusive (an A733 image's launch, which lasts until
-    # the image stops) holds the spacing from its start but not other boards' work.
-    if (e.get("end") is None and e.get("exclusive", True) and e["pid"] != pid and
+    # An event that is not exclusive (an A733 image's launch, which lasts until the image stops) does not hold the board.
+    if (e.get("end") is None and e.get("exclusive", True) and e["board"] == board and e["pid"] != pid and
         _alive(e["pid"]) and now - e["start"] < MAX_EVENT_S):
-      return 1.0, (f"board {e['board']} is re-enumerating ({e['what']}, "
-                   f"pid {e['pid']})")
-  ends = [e.get("end") or e["start"] for e in events if e["pid"] != pid or
-          e.get("end") is not None]
-  if ends and now - max(ends) < spacing:
-    return spacing - (now - max(ends)), (
-        f"{spacing:.0f} s between USB re-enumerations of any board "
-        "(SUNSTONE_USB_SPACING_S)")
-  recent = sorted((e for e in events
-                   if e["board"] == board and now - e["start"] < window),
-                  key=lambda e: e["start"])
-  used = sum(e["count"] for e in recent)
-  if used + count > cap:
-    excess = used + count - cap
-    for e in recent:
-      excess -= e["count"]
-      if excess <= 0:
-        return e["start"] + window - now, (
-            f"board {board} re-enumerated {used} times in the last "
-            f"{window / 60:.0f} min (cap {cap}, SUNSTONE_USB_BOARD_CAP)")
+      return 1.0, f"board {board} is re-enumerating ({e['what']}, pid {e['pid']})"
+  for e in events:
+    if (e.get("unclean") and e.get("end") is not None and now - e["end"] < ERROR_PAUSE_S and
+        (controller is None or e.get("controller") is None or e["controller"] == controller)):
+      return ERROR_PAUSE_S - (now - e["end"]), (
+          f"the last event on this USB controller ({e['what']} on {e['board']}) ended in an error "
+          f"({e['unclean']}); {ERROR_PAUSE_S:.0f} s lets a timed-out stop-endpoint command settle")
   return 0.0, ""
 
 
 @contextlib.contextmanager
-def reenumeration(board: str | None, what: str, count: int, log=_log, cap: int | None = None,
+def reenumeration(board: str | None, what: str, count: int, log=_log, controller: str | None = None,
                   exclusive: bool = True, sleep=time.sleep, clock=time.time):
-  """Holds a place in the churn budget for `count` re-enumerations of
-  `board` (its MAC) caused by `what`: waits (printing why) until the budget
-  allows them, records the event, and records its end when the block ends.
-  count 0 or no board (a UART bridge, which never re-enumerates) passes.
-  Yields a dict whose "count" the block may correct to what happened, and
-  whose "start" is the event's. `cap` and `exclusive`: see wait_needed."""
+  """Records `count` re-enumerations of `board` (its MAC) caused by `what` on USB host controller `controller`: waits
+  (printing why) if wait_needed says so, records the event, and records its end when the block ends. A block that raises,
+  or that sets "unclean" in the yielded dict to a reason, makes the next event on the controller wait ERROR_PAUSE_S.
+  count 0 or no board (a UART bridge, which never re-enumerates) passes. Yields a dict whose "count" the block may
+  correct to what happened, and whose "start" is the event's. `exclusive`: see wait_needed."""
   if not board or count <= 0:
     yield {"count": count}
     return
@@ -179,10 +167,10 @@ def reenumeration(board: str | None, what: str, count: int, log=_log, cap: int |
     with _state() as state:
       now = clock()
       events = [e for e in state["events"] if now - e["start"] < KEEP_S]
-      wait, why = wait_needed(events, board, count, now, cap=cap)
+      wait, why = wait_needed(events, board, controller, now)
       if wait <= 0:
         event = {"board": board, "what": what, "count": count, "start": now,
-                 "end": None, "pid": os.getpid()}
+                 "end": None, "pid": os.getpid(), "controller": controller}
         if not exclusive:
           event["exclusive"] = False
         events.append(event)
@@ -196,6 +184,9 @@ def reenumeration(board: str | None, what: str, count: int, log=_log, cap: int |
   outcome = {"count": count, "start": event["start"]}
   try:
     yield outcome
+  except BaseException as error:
+    outcome.setdefault("unclean", type(error).__name__)
+    raise
   finally:
     with _state() as state:
       for e in state["events"]:
@@ -203,6 +194,8 @@ def reenumeration(board: str | None, what: str, count: int, log=_log, cap: int |
             e["board"] == board):
           e["end"] = clock()
           e["count"] = max(0, int(outcome["count"]))
+          if outcome.get("unclean"):
+            e["unclean"] = str(outcome["unclean"])
           outcome["end"] = e["end"]
 
 
@@ -361,15 +354,12 @@ def warn_placement(port: str, log=_log) -> None:
 
 # --- SunstoneOS A733 boards: per port --------------------------------------------------------------------------------
 
-# Per board in BOARD_WINDOW_S, for an A733 board (BOARD_CAP counts XIAO flashes). A runner run of an image with the CPU
-# entry guard re-enumerates the board 4 times: the reset to FEL, the pre-launch rail helper's return, the image's return
-# and the post-return rail helper's return, one more when the image's OS enumerates USB0; a probe 2 (reset, return); a
-# card boot 2 (its OS, then FEL). The DRAM helper returns within its FEL instance (tools/run-ddr.py records it, and the
-# kernel's count corrects it to 0). 20 lets about five guarded runs through in 10 minutes, which the 15 s spacing alone
-# bounds near that. A judgement, not a measured limit: 2026-12-13's failures followed about 30 re-enumerations in 25
-# minutes 4-6 s apart, so the spacing is the measure the evidence supports; the cap bounds a flood.
-A733_CAP = 20
-# Re-enumerations of a port in BOARD_WINDOW_S that no recorded event covers, before the queue pauses it. A reset loop of
+# No cap on planned re-enumerations: a cap would only limit healthy work. A runner run of an image with the CPU entry
+# guard re-enumerates its board 4 times (the reset to FEL, the pre-launch rail helper's return, the image's return and
+# the post-return rail helper's return, one more when the image's OS enumerates USB0); a probe 2 (reset, return); a card
+# boot 2 (its OS, then FEL). The DRAM helper returns within its FEL instance (tools/run-ddr.py records it, and the
+# kernel's count corrects it to 0). Port 3-1 made 64 planned disconnects in 10 minutes, and bus 3 99, without a fault.
+# Re-enumerations of a port in the window (window_s) that no recorded event covers, before the queue pauses it. A reset loop of
 # 103 s gives six in 10 minutes; one is a replug or a single hang, two a replug and the boot after it.
 LOOP_LIMIT = 2
 # A connect this long before an event's start or after its end still belongs to it: the host stamps the event before the
@@ -433,8 +423,8 @@ def acknowledge(port: str, now: float | None = None) -> None:
 
 
 def unintended(log_text: str, port: str, events: list[dict], now: float) -> list[float]:
-  """Connects on PORT in the last BOARD_WINDOW_S that no recorded event of its board covers."""
-  window = settings()[2]
+  """Connects on PORT in the last window that no recorded event of its board covers."""
+  window = window_s()
   board = a733_board(port)
 
   def end(e):
@@ -446,7 +436,7 @@ def unintended(log_text: str, port: str, events: list[dict], now: float) -> list
 
 
 def loop_reason(port: str, now: float | None = None, read_log=None) -> str | None:
-  """Why PORT must be paused, when it re-enumerated more than LOOP_LIMIT times in BOARD_WINDOW_S outside every recorded
+  """Why PORT must be paused, when it re-enumerated more than LOOP_LIMIT times in the window outside every recorded
   event since the record began or the port was resumed; else None."""
   now = time.time() if now is None else now
   text = (read_log or kernel_log_unix)()
@@ -458,7 +448,7 @@ def loop_reason(port: str, now: float | None = None, read_log=None) -> str | Non
   stray = [t for t in unintended(text, port, events, now) if t >= start]
   if len(stray) <= LOOP_LIMIT:
     return None
-  return (f"port {port} re-enumerated {len(stray)} times in the last {settings()[2] / 60:.0f} min outside any "
+  return (f"port {port} re-enumerated {len(stray)} times in the last {window_s() / 60:.0f} min outside any "
           "recorded board work (a board in a reset loop, a replug or a cable); inspect the board before resuming")
 
 
@@ -490,7 +480,7 @@ def port_refusal(port: str, read_log=None) -> str | None:
   text = (read_log or kernel_log)()
   if text is None:
     return None
-  mine = pci_controller(os.path.join(SYSFS, "bus", "usb", "devices", "usb" + port.split("-")[0]))
+  mine = port_controller(port)
   message = None
   for pci, line in failed_controllers(text).items():
     if mine is None or pci == mine:
@@ -505,21 +495,17 @@ def port_refusal(port: str, read_log=None) -> str | None:
   return message
 
 
-def budget_left(port: str, now: float | None = None) -> int:
-  """Re-enumerations the A733 board on PORT may still make in the current BOARD_WINDOW_S (A733_CAP less those
-  recorded)."""
-  now = time.time() if now is None else now
-  board, window = a733_board(port), settings()[2]
-  with _state() as state:
-    used = sum(e["count"] for e in state["events"] if e.get("board") == board and now - e["start"] < window)
-  return A733_CAP - used
+def port_controller(port: str) -> str | None:
+  """The PCI address of the USB host controller that serves a physical port (3-1 is on bus 3)."""
+  return pci_controller(os.path.join(SYSFS, "bus", "usb", "devices", "usb" + port.split("-")[0]))
 
 
 @contextlib.contextmanager
 def a733_reenumeration(port: str, what: str, count: int, log=_log, exclusive: bool = True, read_log=None):
-  """reenumeration() for the A733 board on PORT, with its cap; when the block ends, the event's count becomes the
+  """reenumeration() for the A733 board on PORT and its controller; when the block ends, the event's count becomes the
   connects the kernel log shows on PORT during it (counted), when the log can be read."""
-  with reenumeration(a733_board(port), what, count, log=log, cap=A733_CAP, exclusive=exclusive) as event:
+  with reenumeration(a733_board(port), what, count, log=log, controller=port_controller(port),
+                     exclusive=exclusive) as event:
     try:
       yield event
     finally:

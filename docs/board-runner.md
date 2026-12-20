@@ -526,10 +526,9 @@ with DCDC3 at 1,050 mV is restored before the next launch. The result records th
 ### The rails before a launch
 
 Before an OS launch the runner first reads the rails itself, inside the FEL instance (`Live.rails_at_target`), and runs
-the pinned helper only when that read does not find them at 800 mV. The helper returns through RMR, which re-enumerates
-the board. That return, and the 15 s USB spacing it costs the launch that follows (`tools/usb_guard.py`), were most of
-the stage's cost. On 35 runs of 2026-12-14 the stage added 18.3 s to every run: 12.9 s of spacing before it, 3.3 s of
-its own work and 15 s of spacing before the launch. 34 of those runs found both rails at 800 mV and wrote nothing.
+the pinned helper only when that read does not find them at 800 mV. The helper returns through RMR, which
+re-enumerates the board, and its own work takes about 3.3 s (35 runs of 2026-12-14), so skipping it saves both. 34 of
+those 35 runs found both rails at 800 mV and wrote nothing.
 
 The read uses S_TWI0 as boot0's DRAM setup leaves it (the `dram` stage sets DRAM_VCC through it). The runner reads its
 words, and the PMIC's bytes, through FEL `readl` and `writel`. It writes only the controller's DATA and CNTR words, in
@@ -794,14 +793,23 @@ change a pause; `$board resume PORT` does.
 
 ## USB safety
 
-The boards share the PC's xHCI controller `0000:80:14.0` with the owner's keyboard and Bluetooth adapter, and that
-controller fails under USB churn. In the owner's mimus project, on 2026-10-14, a board left the bus while a tool kept
-writing to its port. The controller logged "not responding to stop endpoint command" and then "HC died", and every device
-on it was lost until a reboot. On 2026-12-13 port 3-1 stopped enumerating twice. The first time, about 30 FEL
-disconnects 4 to 6 s apart were followed by a FEL ROM that timed out its first request, and then by "device descriptor
-read/64, error -110" until the kernel power-cycled the port. The second time, the card's OS was resetting every 103 s.
-Both ended in a rebind of the controller. The runner follows mimus's design
-([`tools/usb_guard.py`](../tools/usb_guard.py), [`checks/usb-guard.py`](../checks/usb-guard.py)):
+The boards share the PC's xHCI controller `0000:80:14.0` with the owner's keyboard and Bluetooth adapter, and a
+failure of that controller takes those with it. Two incidents set the rules below, and what they showed is that the
+failures follow what the host does to a device that is leaving or has stopped answering, not how often boards
+re-enumerate.
+
+- On 2026-10-14 (the owner's mimus project) a tool wrote to an ESP32's serial port every 0.3 s across the board's
+  disconnect. The controller logged 19 failing writes, then "not responding to stop endpoint command" and "HC died", and
+  every device on it was lost until a reboot. Those were the only failing writes in 26 boots, and the previous disconnect
+  was 12 s earlier.
+- On 2026-12-13 port 3-1 stopped enumerating twice ("device descriptor read/64, error -110"), each time after a run in
+  which the board stopped answering mid-run (`no-return`), in periods when many runs ended in a watchdog reset (9 of 17
+  before the second). In the second, a manual `USBDEVFS_RESET` of the unanswering device was followed by a host-side port
+  state that only an unbind and rebind of the controller cleared.
+- Thousands of disconnects less than 5 s apart (about 1,000 less than 2 s apart) caused no failure, and port 3-3 has had
+  380 runs ending in a watchdog reset without a lockup.
+
+The rules ([`tools/usb_guard.py`](../tools/usb_guard.py), [`checks/usb-guard.py`](../checks/usb-guard.py)):
 
 - **No requests to a vanished or silent device.** Each FEL request first checks the node's identity. The first failed
   request ends all requests to that instance. The USB0 console client
@@ -811,15 +819,21 @@ Both ended in a rebind of the controller. The runner follows mimus's design
   error (EPROTO becomes I/O), records `usb_unresponsive`. So does a console transfer that does the same. The runner then
   waits for nothing more from that board: no recovery wait, no reclaim. The queue pauses the port with "board
   unresponsive on the USB bus; needs a power cycle". Nothing in the runner issues a USB reset (USBDEVFS_RESET).
-- **Churn budget.** Every intended re-enumeration is recorded in `/tmp/mimus-usb-churn.json` (the name mimus gave it), which every process
-  shares, one file per host boot. These are: the reset to FEL, each rail helper's return, the image's launch and return,
-  a card boot, and a reclaim's or the console's `reboot`. The next one waits until 15 s after the last start or end on
-  any port. That is three times the controller's 5 s stop-endpoint timeout, mimus's reasoning; tonight's disconnects
-  were 4 to 6 s apart. It also waits while its port has had 20 in the last 10 minutes. An OS run re-enumerates its
-  board 3 times (reset, the pre-launch rail helper, the return), one more when its OS enumerates USB0. A probe run does it twice, and a card boot twice (its OS, then FEL).
-  The DRAM helper returns within its instance. The count recorded for each event is the number of connects the kernel
-  log shows. The queue starts a run only while the port's budget holds 4 more. The cap of 20 is a judgement, about five
-  guarded runs in 10 minutes; the spacing is the measure the evidence supports.
+- **Recorded events, and a pause after an error.** Every intended re-enumeration is recorded in
+  `/tmp/mimus-usb-churn.json` (the name mimus gave it), which every process shares, one file per host boot. These are:
+  the reset to FEL, each rail helper's return, the image's launch and return, a card boot, and a reclaim's or the
+  console's `reboot`. An OS run re-enumerates its board 3 times (reset, the pre-launch rail helper, the return), one more
+  when its OS enumerates USB0. A probe run does it twice, and a card boot twice (its OS, then FEL). The DRAM helper
+  returns within its instance. The count recorded for each event is the number of connects the kernel log shows. A
+  planned re-enumeration of a healthy board waits for nothing: not for other boards, because the incidents do not
+  depend on how close disconnects are, and not for its own board's settling, because the runner waits for the new FEL or
+  OS instance by identity before it sends a request. There is no cap on planned re-enumerations for the same reason
+  (port 3-1 made 64 in 10 minutes without a fault). It waits in two cases. Another process has an event open on the same
+  board: one process at a time disconnects a board. And the last event on the same controller ended in an error (an
+  unanswered transfer, `no-return`, an I/O error, any exception) less than 6 s ago. The kernel gives a stop-endpoint
+  command 5 s to complete, and an unanswered transfer is what can leave one pending, so a pause a little longer lets it
+  complete or time out before another disconnect adds a command. The 5 s is the kernel's; the extra second is a
+  judgement. This costs a healthy run nothing.
 - **Reset loops.** Before it starts a run on a port, the queue counts that port's connects in the last 10 minutes that
   no recorded event covers. Past 2, it pauses the port: a board in a reset loop, a replug, or a cable. `resume`
   acknowledges the connects seen before it.

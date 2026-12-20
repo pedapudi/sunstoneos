@@ -137,9 +137,12 @@ image and checks the application blocks where the image declares them.
 ## Application image blocks
 
 The application image starts at `0x8000_0000` and ends at its linked BSS
-end rounded to a 2 MiB boundary. The ELF program headers give the loaders
-the file-backed bytes and the full memory spans. FEL and the card's stage-2
-loader address these bytes below 4 GiB.
+end rounded to a 2 MiB boundary. Text and read-only data use the `APP` memory
+region while writable data and BSS use a separate `APP_RAM` region, so an
+empty `.app_data` leaves the read-only load segment bounded to its own bytes.
+The ELF program headers give the loaders the file-backed bytes and the full
+memory spans. FEL and the card's stage-2 loader address these bytes below
+4 GiB.
 
 | Linked span | Access |
 | --- | --- |
