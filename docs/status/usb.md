@@ -81,7 +81,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (deleted mode) (`do
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-49 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+50 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -134,4 +134,5 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1797271342483293493-2be26cc0` | 2026-12-14 | 3-1 | `d2559405c849` | watchdog-reset | failed | run_total 41.777 s |
 | `1797271401636214428-f4ceccce` | 2026-12-14 | 3-1 | `d2559405c849` | watchdog-reset | failed | run_total 44.792 s |
 | `1797271593800000911-953551d7` | 2026-12-14 | 3-1 | `d91e11e3e792` | returned | passed | run_total 51.399 s, frames 4 |
+| `1797789738527875870-cdafeb12` | 2026-12-20 | 3-1 | `aad29412bd21` | returned | passed | frames_before_unplug 1080, absent_span 5.833 s, frames_after_replug 60, slice_mismatches 0, refused_releases 0, run_total 78.555 s |
 <!-- evidence-table:end -->
