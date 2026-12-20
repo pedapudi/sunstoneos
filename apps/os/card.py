@@ -182,36 +182,21 @@ def runtime_segments(image):
     return segments
 
 
-# Two runs of file bytes closer than this share an extent, and the gap between them is stored as zeros. Stage 2 reads and
-# hashes every byte of an extent (0.717 s per MB measured on the board for the whole boot, about 0.7 us a byte), so a gap
-# costs that per byte; a further extent costs a header entry, a hash finalisation and one more card read command, which
-# is a few hundred microseconds (estimated, not measured). The break-even is then near 1 KiB. Real images have gaps of
-# either under 64 bytes (section alignment, already inside a segment) or hundreds of KiB, so the value decides nothing
-# in practice; the extent limit below decides the rest.
-GAP_MERGE_BYTES = 1024
-
-
-def merged_spans(spans, limit):
-    """Sorted, disjoint (low, high) byte spans merged into at most `limit` spans: first across every gap below
-    GAP_MERGE_BYTES, then across the smallest remaining gap until the limit holds. Merging only adds zero bytes."""
-    require(limit >= 1, 'A group of extents needs room for one.')
+def runs(segments):
+    """Sorted (low, high) spans of the segments' file bytes, adjacent or overlapping segments joined."""
     result = []
-    for low, high in sorted(spans):
-        if result and low - result[-1][1] <= GAP_MERGE_BYTES:
+    for low, high in sorted((int(p['p_vaddr']), int(p['p_vaddr'] + p['p_filesz'])) for p in segments):
+        if result and low <= result[-1][1]:
             result[-1][1] = max(result[-1][1], high)
         else:
             result.append([low, high])
-    while len(result) > limit:
-        i = min(range(len(result) - 1), key=lambda i: result[i + 1][0] - result[i][1])
-        result[i][1] = result[i + 1][1]
-        del result[i + 1]
     return result
 
 
-def pieces(segments, limit):
-    """[(load address, bytes)] holding the file bytes of the segments in at most `limit` extents; gaps inside an extent are zero."""
+def pieces(segments, spans):
+    """[(load address, bytes)] for each span, holding the file bytes of the segments in it; the gaps inside are zero."""
     result = []
-    for low, high in merged_spans([(int(p['p_vaddr']), int(p['p_vaddr'] + p['p_filesz'])) for p in segments], limit):
+    for low, high in spans:
         data = bytearray(high - low)
         for p in segments:
             start = int(p['p_vaddr'])
@@ -223,21 +208,26 @@ def pieces(segments, limit):
     return result
 
 
-def slot_extents(image, area_extents=None):
+def slot_extents(image):
     """The extents a slot carries for an OS image, in header order: [{'kind', 'load', 'data'}].
 
     The first is the image (kind 1) from 0x41000000, which holds the entry; the other runs of runtime segments are kind 2
     and the runs of application image area segments kind 3. Only file bytes are carried: the gaps between extents and
     the bss are never written by stage 2 (the image's start-up zeroes its bss, platform/a733-smp-cached/start.S, and
-    nothing else reads a gap: the one section there, .os_boot, is written by EL3 admission before it is read). The area
-    takes at most `area_extents` extents (default slots.AREA_EXTENTS, what stage 2 admits), the runtime the rest of the
-    header's slots.EXTENTS.
+    nothing else reads a gap: the one section there, .os_boot, is written by EL3 admission before it is read). Stage 2
+    reads and hashes every byte of an extent, so each run is its own extent; when the runs outnumber the header's
+    slots.EXTENTS, the two closest runs of one group are joined, the gap between them stored as zeros, until they fit.
     """
     slots = module('card_slots', 'tools/boot-slots.py')
-    limit = slots.AREA_EXTENTS if area_extents is None else area_extents
     _, _, inside = runtime_elf(image)
-    area = pieces([p for p in inside if p['p_filesz']], limit) if any(p['p_filesz'] for p in inside) else []
-    runtime = pieces(runtime_segments(image), slots.EXTENTS - len(area))
+    runtime, area = runtime_segments(image), [p for p in inside if p['p_filesz']]
+    groups = [runs(runtime), runs(area)]
+    while sum(map(len, groups)) > slots.EXTENTS:
+        _, g, i = min((grp[i + 1][0] - grp[i][1], g, i) for g, grp in enumerate(groups) for i in range(len(grp) - 1))
+        groups[g][i][1] = groups[g][i + 1][1]
+        del groups[g][i + 1]
+    require(len(groups[1]) <= slots.AREA_EXTENTS, 'The application area needs more extents than stage 2 admits.')
+    runtime, area = pieces(runtime, groups[0]), pieces(area, groups[1])
     require(runtime[0][0] <= 0x41000000 < runtime[0][0] + len(runtime[0][1]),
             'The first runtime extent does not hold the entry.')
     return ([{'kind': slots.IMAGE if i == 0 else slots.ASSET, 'load': load, 'data': data}

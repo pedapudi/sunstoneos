@@ -126,15 +126,10 @@ application area is three segments 2 MiB apart; as one zero-padded flat image
 each was 6,301,688 and 4,195,568 bytes, of which 3,154,308 and 218,072 were
 file bytes.
 `slot_extents` in `apps/os/card.py` builds the extents from the ELF's program
-headers instead. Runs of segments with a gap under `GAP_MERGE_BYTES` (1 KiB)
-share an extent, with the gap as zeros. The break-even is the gap that costs as
-much to read and hash as one more extent costs (a header entry, a hash
-finalisation and a card read command, a few hundred microseconds; estimated, not
-measured). Real gaps are under 64 bytes or hundreds of KiB, so the threshold
-decides nothing in practice. The six extents of a header are the real limit:
-when the runs exceed it, the smallest gaps are merged until they fit. The area
-takes its extents first (at most `AREA_EXTENTS` of `tools/boot-slots.py`), the
-runtime the rest.
+headers instead: one extent per run of adjacent segments, the image's runs
+below the application area first and the area's runs after them. When the runs
+outnumber the header's six extents, the two closest runs of one group are
+joined, with the gap between them stored as zeros, until they fit.
 
 Stage 2 writes no byte outside the extents, so nothing in the image may read a
 gap or a bss as zero. The image's start-up clears its `.bss`, the area's bss and
