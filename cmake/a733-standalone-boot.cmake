@@ -22,13 +22,17 @@ function(sunstone_a733_stage2 name)
     "${stage2_root}/platform/a733/remote_writers.c"
     "${stage2_root}/drivers/storage/sunxi_mmc.c"
     "${stage2_root}/drivers/storage/storage_digest.c"
+    "${stage2_root}/drivers/storage/storage_digest_extensions.c"
+    "${stage2_root}/drivers/storage/storage_digest_ce.S"
     "${stage2_root}/runtime/memory.c")
   target_include_directories(${name} PRIVATE
     "${stage2_root}/include" "${stage2_root}/runtime/include")
   # The loader only reads and uses 3.3 V high-speed four-bit SD; leave the write and UHS-I code out.
   target_compile_definitions(${name} PRIVATE A733_COLD_STAGE2=1 SUNXI_MMC_NO_UHS=1 SUNXI_MMC_READ_ONLY=1 SUNXI_MMC_NO_IRQ=1 ${ARGN})
-  # MMU and caches stay off at EL3: Device memory requires aligned accesses, and
-  # no FP/SIMD trap configuration exists before this code runs.
+  # MMU and data cache stay off at EL3: Device memory requires aligned accesses,
+  # and no FP/SIMD trap configuration exists before this code runs. The only
+  # SIMD code is the SHA-256 assembly, which runs while a733_stage2_hashing
+  # (boot/a733/stage2/cpu.c) holds CPTR_EL3.TFP clear.
   target_compile_options(${name} PRIVATE
     ${SUNSTONE_KERNEL_FLAGS} -Werror
     "$<$<COMPILE_LANGUAGE:C>:-mgeneral-regs-only>")

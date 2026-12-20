@@ -1,7 +1,9 @@
 /* Stage-2 slot loader for the cold-entry monitor; docs/boot-slots.md.
  * It reads two fixed slot headers through the polled SD core, copies and
  * hashes the newest valid slot in place and publishes a report. It never
- * writes storage or enables caches. Entering the loaded image needs the
+ * writes storage or enables the data cache; the instruction cache and the
+ * SHA-256 instructions are on only while a slot loads (a733_stage2_hashing,
+ * cpu.c). Entering the loaded image needs the
  * entry prerequisites in admission.c: remote-writer and CPU/cache ownership
  * before card access, the normal-card reset policy and local entry state; with
  * them, the loader restarts the gate's watchdog, writes the OS image's
@@ -170,6 +172,7 @@ int a733_stage2_reset_policy(int consumed);
 int a733_stage2_watchdog_state(int consumed);
 int a733_stage2_gate_entry(uint32_t *record);
 int a733_stage2_entry_state(void);
+int a733_stage2_hashing(int on);
 
 static int admit(void *context, uintptr_t token, enum sunxi_mmc_kind kind, uint32_t module_hz)
 {
@@ -468,7 +471,7 @@ static unsigned load(const struct slot_header *h, uint64_t *failed)
             }
             if (!direct) memcpy(target+done,chunk,(size_t)n);
             __asm__ volatile("dsb sy" ::: "memory");
-            if (!a733_stage2_time_valid() || !storage_digest_add(&d,target+done,(size_t)n)) {
+            if (!a733_stage2_time_valid() || !storage_digest_add_extensions(&d,target+done,(size_t)n)) {
                 *failed=i;
                 return LOAD_READ;
             }
@@ -771,7 +774,9 @@ _Noreturn void a733_stage2_main(void)
         if (!(valid & (1u << s))) continue;
         uint64_t extent = 0;
         mark(0x0800 | s);
+        a733_stage2_hashing(1);
         unsigned r = load(&headers[s], &extent);
+        a733_stage2_hashing(0);
         a733_stage2_report.slot[s].load = r;
         a733_stage2_report.slot[s].extent = extent;
         if (r==LOAD_READ) finish(LOAD_FAILED,a733_stage2_report.mmc_error);

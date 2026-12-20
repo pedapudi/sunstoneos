@@ -5,7 +5,12 @@ The actual boot0 parser and cleanup produce the inherited header. The linked
 AArch64 monitor then runs from 0x47000000: cold-entry gate, stage-2 loader,
 cold SD admission and card detection, SD core, SHA-256 and the ROM-return
 request. System registers, the counter, the SD controller and card, and the
-SMHC0 clock and PF bank registers that boot0 leaves are modeled.
+SMHC0 clock and PF bank registers that boot0 leaves are modeled. SCTLR_EL3 and
+CPTR_EL3 follow the monitor's writes: the SHA-256 instructions must run with
+CPTR_EL3.TFP clear on 8-byte aligned blocks, and every stop and the OS entry
+must find the instruction cache off and CPTR_EL3 as the monitor found it. The
+emulator executes the SHA-256 instructions, so a digest that differed from the
+host tool's would refuse the slot.
 Card images come from tools/boot-slots.py.
 Remote and CPU/cache ownership are modeled as granted for card loading; reset policy
 is modeled as refused to stop before OS entry. The actual admission predicates
@@ -75,6 +80,18 @@ SUNXI_MMC_ADMISSION = 4
 HEADER_STATES = {0: 'unread', 1: 'valid', 2: 'read', 3: 'absent', 4: 'digest', 5: 'fields'}
 LOAD_STATES = {0: 'none', 1: 'done', 2: 'read', 3: 'digest'}
 CARD_SECTORS = 131072  # 64 MiB; the modeled CSD encodes (127 + 1) * 1024 sectors.
+# ID_AA64ISAR0_EL1 of a Cortex-A55 with and without the Cryptographic Extension (TRM B2.58): SHA2 is bits 15:12.
+ISAR0_CRYPTO, ISAR0_PLAIN = 0x0000100010211120, 0x0000100010210000
+# CPTR_EL3 at entry: TFP (bit 10) set, so the SHA-256 instructions run only if stage 2 clears it, and the restore is
+# visible. The A55 resets TFP to 0 (TRM B2.27); stage 2 restores whatever it found.
+CPTR_ENTRY, TFP, ICACHE = 0x400, 0x400, 0x1000
+
+
+def header_extents(card_bytes, slot):
+    """(first sector, bytes, load) of each used extent of the header on the card (docs/boot-slots.md layout)."""
+    raw = card_bytes[slots.HEADER_SECTORS[slot] * 512:][:512]
+    count = struct.unpack_from('<I', raw, 32)[0]
+    return [struct.unpack_from('<3Q', raw, 64 + 64 * i) for i in range(min(count, 6))]
 
 
 def field(words, first, count, value):
@@ -351,11 +368,13 @@ def main():
     assert len(raw) <= 0x8000 and table['a733_stage2_stack_top'] <= 0x47400000
     inherited, predecessor = cold.inherited_payload(args.boot0.read_bytes(), raw, args.output)
     disassembler = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-    system = {}
+    system, invalidates = {}, []
     for offset in range(0, len(raw) - 3, 4):
         instruction = next(disassembler.disasm(raw[offset:offset + 4], 0x47000000 + offset), None)
         if instruction and instruction.mnemonic in ('mrs', 'msr', 'wfi', 'wfe'):
             system[instruction.address] = (instruction.mnemonic, instruction.op_str.lower())
+        elif instruction and instruction.mnemonic == 'ic':
+            invalidates.append(instruction.address)
 
     # Card images are produced by the actual host tool on sparse ordinary files.
     work = args.output / 'cards'
@@ -419,10 +438,11 @@ def main():
 
     def run(name, card_bytes, expected, fail_sector=None, registers=None, vector=False,
             counter_step=2400, expect_writes='all', sdc0=None, variant='normal', gate=None,
-            gate_record=0, refused_check=None, **board_state):
+            gate_record=0, refused_check=None, extra_extents=(), **board_state):
         card = Card(card_bytes, fail_sector)
         card.variant=variant
-        card.bounce=table["chunk"];card.extents=[e for plan in headers.values() for e in plan["extents"]]
+        card.bounce=table["chunk"];card.extents=[e for plan in headers.values() for e in plan["extents"]]+list(extra_extents)
+        allowed = windows + [(e['load'], e['load'] + e['bytes']) for e in extra_extents]
         for offset, value in (sdc0 or {}).items():
             card.reg[offset // 4] = value
         if gate is not None:
@@ -460,15 +480,17 @@ def main():
                   'sctlr_el3': 0x30c50832, 'scr_el3': 0x30, 'cntfrq_el0': 0,
                   'cntpct_el0': 24000123, 'daif': 0x3c0, 'rvbar_el3': 0x47000000,
                   'esr_el3': 0x96000010, 'far_el3': 0xdead0000,
-                  'elr_el3': table['a733_stage2_main'], 'spsr_el3': 0x3cd, **(registers or {})}
+                  'elr_el3': table['a733_stage2_main'], 'spsr_el3': 0x3cd, 'cptr_el3': CPTR_ENTRY,
+                  'id_aa64isar0_el1': ISAR0_CRYPTO, **(registers or {})}
+        entry_sctlr = values['sctlr_el3']
         controls, stops, foreign, report_writes, entered, unaligned = [], [], [], [], [], []
-        cold_at_entry = []
+        cold_at_entry, terminal_state, invalidated, ce_blocks = [], [], [True], [0, 0]
 
         def ownership(u,address,size,context):
             buffer=u.reg_read(a64.UC_ARM64_REG_X1); count=u.reg_read(a64.UC_ARM64_REG_X2)
             phase=u.reg_read(a64.UC_ARM64_REG_X3)
             assert (table['chunk']<=buffer and buffer+count<=table['chunk']+131072 or
-                    any(lo<=buffer and buffer+count<=hi for lo,hi in windows)), (name,hex(buffer),count)
+                    any(lo<=buffer and buffer+count<=hi for lo,hi in allowed)), (name,hex(buffer),count)
             card.ownership(u,buffer,count,phase)
             if variant=='chain-buffer' and phase==0:
                 u.mem_write(table['descriptors']+8,struct.pack('<I',(buffer+64)>>2))
@@ -493,10 +515,33 @@ def main():
                     values['cntpct_el0'] += step
                 u.reg_write(getattr(a64, 'UC_ARM64_REG_' + first_operand.upper()), value)
             else:
-                assert first_operand in ('daifset', 'vbar_el3', 'rmr_el3'), first_operand
-                controls.append([first_operand, second_operand if second_operand.startswith('#') else
-                                 u.reg_read(getattr(a64, 'UC_ARM64_REG_' + second_operand.upper()))])
+                assert first_operand in ('daifset', 'vbar_el3', 'rmr_el3', 'sctlr_el3', 'cptr_el3'), first_operand
+                value = second_operand if second_operand.startswith('#') else \
+                    u.reg_read(getattr(a64, 'UC_ARM64_REG_' + second_operand.upper()))
+                controls.append([first_operand, value])
+                if first_operand == 'rmr_el3':
+                    terminal_state.append((values['sctlr_el3'], values['cptr_el3'], invalidated[0]))
+                # 'icache-stuck': a write that clears SCTLR_EL3.I does not take effect.
+                if first_operand in ('sctlr_el3', 'cptr_el3') and not (
+                        variant == 'icache-stuck' and first_operand == 'sctlr_el3' and not value & ICACHE):
+                    values[first_operand] = value
+                    if first_operand == 'sctlr_el3':
+                        invalidated[0] = False
             u.reg_write(a64.UC_ARM64_REG_PC, address + 4)
+
+        # IC IALLU executes; the model notes whether one followed the last SCTLR_EL3 write.
+        def invalidate(u, address, size, context):
+            invalidated[0] = True
+
+        # The SHA-256 instructions trap at EL3 unless CPTR_EL3.TFP is clear, and their 64-bit element loads fault on
+        # Device memory unless the blocks are 8-byte aligned. Blocks count against the slot whose load has started.
+        def sha256_ce(u, address, size, context):
+            p, blocks = u.reg_read(a64.UC_ARM64_REG_X1), u.reg_read(a64.UC_ARM64_REG_X2)
+            assert not values['cptr_el3'] & TFP and values['sctlr_el3'] & ICACHE and not p % 8, (
+                name, hex(values['cptr_el3']), hex(values['sctlr_el3']), hex(p))
+            last = [v for a, v in board.marks if a == marks_rule.LAST][-1]
+            assert marks_rule.step(last)[0] == 8, (name, hex(last))
+            ce_blocks[marks_rule.step(last)[1]] += blocks
 
         # The cold report is final once the loader starts; keep its bytes.
         def stage2(u, address, size, context):
@@ -528,15 +573,20 @@ def main():
                       or address in (SMHC0_CLK, PF_CFG0, PF_PUL0) and size == 4
                       or marks_rule.allowed(address, size)
                       or gate is not None and size == 4 and (WDT0 <= address < WDT0 + 0x1000 or address == GP2)
-                      or any(lo <= address and end <= hi for lo, hi in windows)):
+                      or any(lo <= address and end <= hi for lo, hi in allowed)):
                 foreign.append(hex(address))
 
         for address in system:
             cpu.hook_add(UC_HOOK_CODE, instruction, begin=address, end=address)
+        for address in invalidates:
+            cpu.hook_add(UC_HOOK_CODE, invalidate, begin=address, end=address)
+        cpu.hook_add(UC_HOOK_CODE, sha256_ce, begin=table['storage_sha256_ce'], end=table['storage_sha256_ce'])
         cpu.hook_add(UC_HOOK_CODE, stage2, begin=table['a733_stage2_main'], end=table['a733_stage2_main'])
         stubs = [('a733_stage2_remote_writers_excluded', 1), ('a733_stage2_cpu_cache_owned', 1)]
         if gate is None: stubs += [('a733_stage2_gate_entry', 0), ('a733_stage2_reset_policy', 0)]
-        else: cpu.hook_add(UC_HOOK_CODE, lambda u, a, sz, c: (enter_hit.append(a), u.emu_stop()),
+        else: cpu.hook_add(UC_HOOK_CODE, lambda u, a, sz, c: (
+                               enter_hit.append(a), terminal_state.append((values['sctlr_el3'], values['cptr_el3'],
+                                                                         invalidated[0])), u.emu_stop()),
                            begin=table['enter'], end=table['enter'])
         for symbol, granted in stubs:
             cpu.hook_add(UC_HOOK_CODE, prerequisite, user_data=granted, begin=table[symbol], end=table[symbol])
@@ -548,7 +598,22 @@ def main():
         assert (stops or enter_hit) and not entered and not foreign and not unaligned, (
             name, stops, entered, foreign[:4], unaligned[:4])
         assert bytes(cpu.mem_read(0x47000000, len(inherited))) == inherited
-        assert not any(c[0] == 'sctlr_el3' for c in controls)
+        # SCTLR_EL3 changes only in its I bit, on then off around each load, with CPTR_EL3.TFP cleared for the load and
+        # CPTR_EL3 then restored. At the OS entry, the ROM return and every park the instruction cache is off and was
+        # invalidated after the last SCTLR_EL3 write, and CPTR_EL3 is as found; a stuck I bit must stop the boot first.
+        modes = [c for c in controls if c[0] in ('sctlr_el3', 'cptr_el3')]
+        assert modes == [['cptr_el3', CPTR_ENTRY & ~TFP], ['sctlr_el3', entry_sctlr | ICACHE], ['sctlr_el3', entry_sctlr],
+                         ['cptr_el3', CPTR_ENTRY]] * (len(modes) // 4), (name, modes)
+        if stops:
+            terminal_state.append((values['sctlr_el3'], values['cptr_el3'], invalidated[0]))
+        if variant == 'icache-stuck':
+            assert modes and not enter_hit and terminal_state[-1][0] & ICACHE, (name, terminal_state)
+        else:
+            assert terminal_state and all(state == (entry_sctlr, CPTR_ENTRY, True) for state in terminal_state), (
+                name, terminal_state)
+            assert not entry_sctlr & 0x1005
+        if values['id_aa64isar0_el1'] >> 12 & 15 == 0:
+            assert ce_blocks == [0, 0], (name, ce_blocks)
         if gate is not None and not gate.get('enters'):  # Refused states change nothing.
             assert not enter_hit, name
         if gate is not None and not (gate.get('consumed') or gate.get('clear_fails')):
@@ -651,10 +716,18 @@ def main():
         assert words[marks_rule.FAULT] == marks_rule.FINISH | (status << 8 | detail if status in (11, 12) else status), (
             name, hex(words[marks_rule.FAULT]))
         result['marks'] = [[hex(a), hex(v)] for a, v in board.marks]
+        result['sha256_instruction_blocks'] = ce_blocks
         if status == 1:
             assert fields[7] == CARD_SECTORS and detail == 0x41000000
-            for e in headers[result['selected']]['extents']:
+            for e in headers[result['selected']]['extents'] if not extra_extents else []:
                 assert bytes(cpu.mem_read(e['load'], e['bytes'])) == payloads[e['name']], (name, e)
+            for first, size, load in header_extents(card_bytes, result['selected']):
+                assert bytes(cpu.mem_read(load, size)) == bytes(card_bytes[first * 512:first * 512 + size]), (name, hex(load))
+            # Every whole block of an 8-byte aligned extent goes through the SHA-256 instructions when the core has
+            # them; a misaligned extent and every tail take the C path.
+            whole = sum(size // 64 for _, size, load in header_extents(card_bytes, result['selected']) if not load % 8)
+            crypto = values['id_aa64isar0_el1'] >> 12 & 15 != 0
+            assert ce_blocks[selected] == (whole if crypto else 0), (name, ce_blocks, whole)
         if expected[2]:
             # The host tool's selection must agree with the loader on the same bytes.
             path = args.output / (name + '.img')
@@ -708,6 +781,10 @@ def main():
         # boot0 writes 0x01155550 to the withstand mode register, which leaves PF adaptive (01); admission accepts it.
         run('pf-bank-adaptive', image(first), (1, 'A', True), changes={POW_MOD_SEL: 0x01155550}, refused_check=0)
         run('slot-b-newer', image(both), (1, 'B', True))
+        # A core without the SHA-256 instructions hashes in C and reaches the same decisions.
+        run('slot-b-newer-without-sha2', image(both), (1, 'B', True), registers={'id_aa64isar0_el1': ISAR0_PLAIN})
+        run('slot-b-payload-digest-without-sha2', image(both, (extent('B', 1)['first_sector'], 7)), (1, 'A', True),
+            registers={'id_aa64isar0_el1': ISAR0_PLAIN})
         run('slot-b-payload-digest', image(both, (extent('B', 1)['first_sector'], 7)), (1, 'A', True))
         run('slot-b-header-digest', image(both, (header_b, 16)), (1, 'A', True))
         run('slot-b-interrupted-before-header', image(interrupted), (1, 'A', True))
@@ -794,6 +871,11 @@ def main():
             # The card stop read DMAC 0x200 (burst length only) and entered, as 3-3's boot-once run would have
             # (entry 1796766276219039595-2eb811dd parked at LAST 0x0c030a01 when the stop required DMAC to read 0).
             assert loaded['card_reads'] >= 3 and loaded['final_dmac'] == '0x200', case
+        # An instruction cache left on after the load: the entry state check refuses it, and the boot returns to FEL
+        # with the slot loaded (status 1) instead of entering the image.
+        stuck = run('gate-cold-once-icache-left-on', image(both), (1, 'B', False), variant='icache-stuck',
+                    gate=dict(gp2=0x0c0290b1, **armed, consumed=True), gate_record=0x0c0290b1)
+        assert stuck['detail'] == 0x41000000 and not stuck.get('entered_image_step'), stuck
         # State (a): WDT0 disarmed and GP2 zero; nothing is written before enter().
         run('gate-absent-disarmed', image(both), None, gate=dict(gp2=0, mode=0, config=0, output=0, enters=True))
         # The clear does not read back: refused after one restart and one clear, before any card access.

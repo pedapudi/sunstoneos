@@ -14,6 +14,14 @@ units share names (prepare_step, walk); a branch is followed to the address it
 names, whatever the case of its symbol. The walk stops at the EL1 entries that
 EL3 code reaches only after an exception return, because EL1 runs with its own
 translation and is outside the boot rule.
+
+One function is allowed SIMD registers: storage_sha256_ce, the SHA-256
+instruction loop, when the walk reaches it from stage 2's a733_stage2_main.
+Stage 2 calls it only between a733_stage2_hashing(1) and (0), which clear and
+restore CPTR_EL3.TFP, and storage_digest_add_extensions passes it only 8-byte
+aligned blocks, which its 64-bit element loads can read from Device memory.
+checks/standalone-boot-loader.py asserts both at every call. From any other root
+it is a hazard like any other SIMD code.
 """
 import argparse
 import json
@@ -21,7 +29,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-GATE_RUNS = [['{elf:sup}']]
+GATE_RUNS = [['{elf:sup}'], ['{elf:stage2}', '{elf:stage2-armed-stop}', '{elf:stage2-expiry-stop}']]
 
 STRING_ROUTINES = ('memcpy', 'memmove', 'memset')
 # C entries and fault handlers that EL3 assembly reaches with translation off.
@@ -37,6 +45,8 @@ SIMD_REGISTER = re.compile(r'\b(?:[vqdshb](?:[12]?[0-9]|3[01])(?:\.\w+)?|z[0-9]+
 TARGET = re.compile(r'<([^>+]+)(\+0x[0-9a-f]+)?>')
 BRANCH = re.compile(r'(?:0x)?([0-9a-f]+) <([^>+]+)(\+0x[0-9a-f]+)?>')
 THUNK = re.compile(r'^__AArch64\w*Thunk_(.+)$')
+# A function allowed SIMD registers when reached from this root (the docstring gives the reason).
+SIMD_ALLOWED = {'storage_sha256_ce': 'a733_stage2_main'}
 
 
 def disassemble(objdump, image):
@@ -54,13 +64,13 @@ def disassemble(objdump, image):
     return functions
 
 
-def hazards(instructions):
+def hazards(instructions, simd=True):
     found = []
     for address, mnemonic, operands in instructions:
         text = TARGET.sub('', operands.split('//')[0])
         if mnemonic == 'dc' and 'zva' in text:
             found.append(f'{address:#x}: dc {text}')
-        elif SIMD_REGISTER.search(text):
+        elif simd and SIMD_REGISTER.search(text):
             found.append(f'{address:#x}: {mnemonic} {text}')
     return found
 
@@ -112,11 +122,14 @@ def check(image, objdump, roots):
     reached, parents = set(queue), {start: None for start in queue}
     while queue:
         start = queue.pop()
-        for item in hazards(functions[start][1]):
-            chain, step = [functions[start][0]], parents[start]
-            while step is not None:
-                chain.append(functions[step][0])
-                step = parents[step]
+        chain, step = [functions[start][0]], parents[start]
+        while step is not None:
+            chain.append(functions[step][0])
+            step = parents[step]
+        allowed = SIMD_ALLOWED.get(chain[0]) == chain[-1]
+        if allowed:
+            report.setdefault('simd_allowed', []).append(' <- '.join(chain))
+        for item in hazards(functions[start][1], simd=not allowed):
             failures.append(f'{" <- ".join(chain)}: {item}')
         direct, indirect = callees(start, functions[start][1], functions, named)
         direct = {target for target in direct if functions[target][0] not in EL1_ENTRIES}

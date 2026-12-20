@@ -2,11 +2,38 @@
  * docs/designs/cold-cpu-static-off.md. No CORE_RESET or power-rail writes. */
 #include <stdint.h>
 #include "marks.h"
+#include "a733_storage_digest.h"
 
 int a733_stage2_entry_state(void);
 int a733_stage2_time_valid(void);
 int a733_stage2_cpu_cache_owned(void);
 int a733_stage2_cpu_retained(void);
+int a733_stage2_hashing(int on);
+
+/* The core's state while the loader copies and hashes a slot (README.md, "Hashing with the SHA-256 instructions").
+ * Translation and the data cache stay off. With SCTLR_EL3.M clear every data access is Device-nGnRnE
+ * whatever SCTLR_EL3.C holds, so the data cache is unusable without translation tables; C would only let instruction
+ * fetches allocate in L2 and the DSU L3. With C clear they allocate in the L1 instruction cache alone, and no load or
+ * store looks up L1D, L2 or L3 (Cortex-A55 TRM A6.2.3), so the instruction cache leaves no line that the image, a later
+ * Device access or the SD DMA can meet once IC IALLU has run. The image's entry and the loader's entry state check
+ * (admission.c) refuse SCTLR_EL3.I, so the loader turns this off after each load and before either.
+ * On: invalidate and enable the instruction cache and clear CPTR_EL3.TFP, so the SHA-256 instructions do not trap at EL3;
+ * the digest uses them when ID_AA64ISAR0_EL1.SHA2 is nonzero, and the return says whether it does. Off: disable and
+ * invalidate the instruction cache, then put CPTR_EL3 back as it was found (TFP resets to 0 on the A55, TRM B2.27). */
+int a733_stage2_hashing(int on)
+{
+    static uint64_t cptr;
+    uint64_t v;
+    if(on) {
+        __asm__ volatile("mrs %0,cptr_el3":"=r"(cptr));
+        __asm__ volatile("msr cptr_el3,%1\n ic iallu\n dsb sy\n isb\n mrs %0,sctlr_el3\n orr %0,%0,#0x1000\n"
+                         " msr sctlr_el3,%0\n isb\n mrs %0,id_aa64isar0_el1":"=&r"(v):"r"(cptr&~UINT64_C(0x400)):"memory");
+        return storage_digest_use_extensions((v>>12&15)!=0);
+    }
+    __asm__ volatile("mrs %0,sctlr_el3\n bic %0,%0,#0x1000\n msr sctlr_el3,%0\n isb\n ic iallu\n dsb sy\n isb\n"
+                     " msr cptr_el3,%1\n isb":"=&r"(v):"r"(cptr):"memory");
+    return storage_digest_use_extensions(0);
+}
 
 static unsigned attempted, where;
 static uint64_t started, last;
