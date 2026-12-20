@@ -345,6 +345,40 @@ def check_app_area_image(record, directory):
         pass
     else:
         fail('an application area that ends above 4 GiB was accepted')
+    # An application with no initialized writable data must keep the read-only load segment bounded to its own bytes,
+    # both with and without BSS, while preserving 2 MiB-aligned section symbols and app_extents().
+    for name, bss, expected_blocks in (
+            ('empty-data-with-bss', '.section .bss.app,"aw",%nobits\n.space 64\n', 3),
+            ('empty-data-no-bss', '', 2)):
+        case_dir = directory / name
+        case_dir.mkdir(parents=True, exist_ok=True)
+        (case_dir / 'app.s').write_text(
+            '.section .text.app,"ax"\n.global app\napp: adrp x0, value\n ret\n'
+            '.section .rodata.app,"a"\nvalue: .word 1\n' + bss)
+        subprocess.run(['clang-21', '--target=aarch64-none-elf', '-c', case_dir / 'app.s',
+                        '-o', case_dir / 'app.o'], check=True)
+        case_archive = case_dir / 'libsunstone-app.a'
+        subprocess.run(['llvm-ar-21', 'rcs', case_archive, case_dir / 'app.o'], check=True)
+        case_image = case_dir / 'app.elf'
+        subprocess.run([linker, '-T', script, directory / 'core.o',
+                        '--whole-archive', case_archive, '--no-whole-archive', '-o', case_image], check=True)
+        case_extents = memory_layout.app_extents(case_image)
+        expected_extents = [(app + i * 2 * MIB, 2 * MIB) for i in range(expected_blocks)]
+        require(case_extents == expected_extents,
+                '%s: application extents differ: %r' % (name, case_extents))
+        case_symbols = check_image(case_image, record)
+        require(case_symbols['__app_image_start'] == app and
+                case_symbols['__app_rodata_start'] == app + 2 * MIB and
+                case_symbols['__app_data_start'] == app + 4 * MIB and
+                case_symbols['__app_image_end'] == app + expected_blocks * 2 * MIB,
+                '%s: linker symbols differ from the 2 MiB block layout' % name)
+        with case_image.open('rb') as stream:
+            ro_segments = [s for s in ELFFile(stream).iter_segments(type='PT_LOAD')
+                           if s['p_paddr'] == case_symbols['__app_rodata_start']]
+        require(len(ro_segments) == 1 and ro_segments[0]['p_flags'] == P_FLAGS.PF_R and
+                0 < ro_segments[0]['p_filesz'] < 4096 and ro_segments[0]['p_memsz'] < 4096,
+                '%s: read-only application segment bloated: %r' % (
+                    name, [(s['p_filesz'], s['p_memsz'], s['p_flags']) for s in ro_segments]))
 
 
 def main():

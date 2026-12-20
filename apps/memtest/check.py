@@ -7,6 +7,9 @@ prepare   choose the next run's contract from the session run log, run the
 verify    check a returned result record (magic, checksum, sequence and
           contract digest) and print its decoded fields as JSON, with the
           blocks to exclude after an abort.
+verdict   decode a returned record against the contract that started it and
+          give a pass, fail or incomplete verdict with a result for every
+          physical range the run was meant to test.
 
 execute() performs one run through the transaction and wait_return callbacks
 of tools/a733-returning-host.py. The caller holds the port lock and checks
@@ -386,6 +389,141 @@ def verify(args):
     raise SystemExit(0 if out['status'] == 'pass' else 2)
 
 
+BAD_ADDRESS_BITS = ((1 << 34) - 1) & ~63
+# Address bits 6-33 are tested by the address-line test (6-25) and the window scan (26-33).
+FIXED_EXTENTS = {'data': (0x44000000, 64), 'address': (0x4c000000, 1 << 26)}
+PROTECTED = (DRAM_BASE, DRAM_BASE + (FIRST_BLOCK << BLOCK_SHIFT))
+WRITER_BITS = {1, 4, 12}
+
+
+def block_address(block):
+    return DRAM_BASE + (block << BLOCK_SHIFT)
+
+
+def tested_spans(contract):
+    """The tested map less the contract's excluded ranges, as block pairs."""
+    spans, block = [], FIRST_BLOCK
+    for r in list(contract.excluded)[:contract.excluded_count] + [Range(END_BLOCK, END_BLOCK)]:
+        if block < r.start:
+            spans.append((block, r.start))
+        block = max(block, r.end)
+    return spans
+
+
+def verdict_of(record, contract):
+    """Judge a decoded, contract-bound record. Pass requires that every selected
+    test passed, that each test's own count shows it visited every page or word
+    the contract names, and that the march reached the end of its slice; a
+    record that merely says pass for less is incomplete."""
+    spans = tested_spans(contract)
+    pages = sum(end - start for start, end in spans) << (BLOCK_SHIFT - 12)
+    tests, problems, ranges = record['tests'], [], []
+
+    def span_ranges(test, expected_count, unit):
+        status = tests[test]['status']
+        words = tests[test]['words']
+        for start, end in spans:
+            ranges.append({'test': test, 'start': block_address(start), 'end': block_address(end), 'result': status})
+        if status == 'pass' and words != expected_count:
+            problems.append(f'{test} counted {words} {unit}, the contract names {expected_count}')
+
+    def require_pass(test):
+        if tests[test]['status'] != 'pass':
+            problems.append(f'{test} test: {tests[test]["status"]}')
+
+    require_pass('scan')
+    span_ranges('scan', 2 * pages, 'words')
+    for name, bit in (('data', 1), ('address', 2)):
+        if contract.mask & bit:
+            require_pass(name)
+            start, size = FIXED_EXTENTS[name]
+            ranges.append({'test': name, 'start': start, 'end': start + size, 'result': tests[name]['status']})
+    if contract.mask & MASK['signature']:
+        require_pass('signature')
+        span_ranges('signature', pages, 'pages')
+    marched = 0
+    if contract.mask & MASK['march']:
+        first, last = block_address(contract.slice_start), block_address(contract.slice_end)
+        reached = min(max(record['resume'], first), last)
+        marched = reached - first
+        failed = tests['march']['status'] == 'fail' or record['mismatch_count'] > 0
+        if reached > first:
+            ranges.append({'test': 'march', 'start': first, 'end': reached, 'result': 'fail' if failed else 'pass'})
+        if reached < last:
+            ranges.append({'test': 'march', 'start': reached, 'end': last, 'result': 'not-run'})
+            problems.append(f'march stopped at {reached:#x} of {last:#x}')
+        elif tests['march']['status'] != 'pass':
+            problems.append(f'march test: {tests["march"]["status"]}')
+        if tests['march']['status'] == 'pass' and reached == last and tests['march']['words'] != 5 * (last - first) // 8:
+            problems.append('march counted a word total that differs from five read elements over its slice')
+    if record['status'] != 'pass' or record['stop'] != 'none':
+        problems.append(f'run status {record["status"]}, stop {record["stop"]}' +
+                        (f', refusal {record["refusal"]}' if record['status'] == 'refused' else ''))
+    if record['mismatch_count']:
+        problems.append(f'{record["mismatch_count"]} mismatches')
+    if record['unconfirmed']:
+        problems.append(f'{record["unconfirmed"]} unconfirmed hits')
+    if not record['digest_admission'] or record['digest_last'] != record['digest_admission']:
+        problems.append('recovery digest changed or was never taken')
+    if record['address_failed']:
+        problems.append(f'address bits failed: {record["address_failed"]:#x}')
+    if contract.mask & MASK['address'] and record['address_tested'] & BAD_ADDRESS_BITS != BAD_ADDRESS_BITS:
+        problems.append(f'address bits tested {record["address_tested"]:#x}, not 6-33')
+    sample = record['remote_writers']
+    if sample >> 32 != WRITERS_MAGIC or {b for b in range(32) if sample >> b & 1} - WRITER_BITS:
+        problems.append(f'remote-writer sample {sample:#x} names another writer or is absent')
+    if record['daif'] & 0x100:
+        problems.append('SError was masked')
+    if record['status'] == 'pass' and not problems:
+        verdict = 'pass'
+    elif record['status'] == 'stopped' and record['stop'] == 'budget' and not record['mismatch_count']:
+        verdict = 'incomplete'
+    else:
+        verdict = 'fail'
+    hz = COUNTER_HZ
+    t = {k: v['ticks'] / hz for k, v in tests.items()}
+    m = lambda name, value, unit='': {'name': name, 'value': value, 'unit': unit}
+    measurements = [m('image_run', round((record['end_ticks'] - record['start_ticks']) / hz, 3), 's'),
+                    m('scan_time', round(t['scan'], 3), 's'), m('signature_time', round(t['signature'], 3), 's'),
+                    m('march_time', round(t['march'], 3), 's'),
+                    m('scan_words', tests['scan']['words']), m('signature_pages', tests['signature']['words']),
+                    m('march_words', tests['march']['words']), m('marched_mib', marched >> 20, 'MiB'),
+                    m('tested_mib', pages >> 8, 'MiB'), m('mismatches', record['mismatch_count']),
+                    m('unconfirmed_hits', record['unconfirmed']), m('renewals', record['renewals']),
+                    m('slowest_march_per_256mib', round(record['slowest_per_mib'] * 256 / hz, 3), 's')]
+    return {'verdict': verdict, 'problems': problems, 'ranges': ranges,
+            'excluded': [{'start': block_address(r.start), 'end': block_address(r.end)}
+                         for r in list(contract.excluded)[:contract.excluded_count]],
+            'not_tested': [{'start': PROTECTED[0], 'end': PROTECTED[1],
+                            'why': 'protected window: boot0 and launcher memory, the image, the result block and the recovery pages'}],
+            'mismatches': record['mismatches'], 'measurements': measurements}
+
+
+def verdict(args):
+    contract = Contract.from_buffer_copy(args.contract.read_bytes())
+    raw = args.result.read_bytes()
+    if len(raw) == RESULT_BYTES:
+        raw = raw[RECORD_ADDRESS - RESULT_ADDRESS:]
+    try:
+        record = decode(raw, contract)
+    except ValueError as error:
+        print(json.dumps({'verdict': 'untrusted', 'problems': [str(error)]}, indent=2))
+        raise SystemExit(1)
+    out = verdict_of(record, contract)
+    if args.json:
+        print(json.dumps(out, indent=2))
+    else:
+        print(f'verdict: {out["verdict"]}')
+        for problem in out['problems']:
+            print(f'  problem: {problem}')
+        for r in out['ranges']:
+            print(f'  {r["test"]:<9} {r["start"]:#013x}-{r["end"]:#013x} {(r["end"] - r["start"]) >> 20:>6} MiB  {r["result"]}')
+        for r in out['excluded'] + out['not_tested']:
+            print(f'  not tested {r["start"]:#013x}-{r["end"]:#013x} {r.get("why", "excluded by the contract")}')
+        print('  ' + ' '.join(f'{x["name"]}={x["value"]}{x["unit"]}' for x in out['measurements']))
+    raise SystemExit(0 if out['verdict'] == 'pass' else 2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -396,12 +534,18 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--mask', action='append', default=[], choices=sorted(MASK))
     p.add_argument('--budget', type=float, default=18.0)
+    d = sub.add_parser('verdict')
+    d.add_argument('--result', type=Path, required=True)
+    d.add_argument('--contract', type=Path, required=True)
+    d.add_argument('--json', action='store_true')
     v = sub.add_parser('verify')
     v.add_argument('--result', type=Path, required=True)
     v.add_argument('--contract', type=Path)
     args = parser.parse_args()
     if args.command == 'prepare':
         prepare(args)
+    elif args.command == 'verdict':
+        verdict(args)
     else:
         verify(args)
 

@@ -262,8 +262,8 @@ The tool computes the queue timeout from the runner, the transport and the
 bundle's file sizes.
 
 - **Monitor: 1,200 s.** It covers the runner's worst case in one attempt: 615 s
-  for the churn guard to admit two re-enumerations (the 600 s window plus 15 s
-  spacing), 435 s of transaction and return bounds (120 s each for the upload,
+  of allowance for the guard's waits before two re-enumerations (the guard waits at
+  most 6 s after an error, so this is generous), 435 s of transaction and return bounds (120 s each for the upload,
   contract write and record read, 15 s each for three short commands, and the
   30 s return window), and 150 s of margin. A stop during the guard wait comes
   before launch and leaves the board in FEL.

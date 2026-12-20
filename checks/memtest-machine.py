@@ -30,7 +30,8 @@ WINDOW, WINDOW_BYTES = 0x40000000, 64 << 20
 SENTINEL = 0x43fff000
 STACK = 0x43ff0000
 K = 0xa5c35a3c00000000
-GOLDEN_ATTRIBUTES = (1 << 54) | (1 << 53) | (1 << 10) | (3 << 8) | (1 << 2) | 1
+# A733_EL1_DRAM_BLOCK of include/a733_device_memory_layout.h: nG (bit 11) keeps the entry ASID-specific.
+GOLDEN_ATTRIBUTES = (1 << 54) | (1 << 53) | (1 << 11) | (1 << 10) | (3 << 8) | (1 << 2) | 1
 SMC = 0xd4000003
 DEVICES = ((0x03000000, 8 << 20), (0x07000000, 1 << 20), (0x08800000, 1 << 20))
 REGISTERS = {

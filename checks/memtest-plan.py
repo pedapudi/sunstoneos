@@ -342,6 +342,72 @@ def runs_model(lib):
     return results
 
 
+def record_bytes(contract, **fields):
+    """A checksummed record that a full-map run of this contract would return."""
+    r = host.Record()
+    r.magic, r.version, r.sequence = host.RECORD_MAGIC, 1 | (ctypes.sizeof(host.Record) << 16), contract.sequence
+    r.contract_digest = host.contract_digest(contract)
+    r.status, r.stop, r.remote_writers = 1, 0, (host.WRITERS_MAGIC << 32) | 1 << 12
+    r.digest_admission = r.digest_last = 0x1234
+    r.address_tested = ((1 << 34) - 1) & ~63
+    r.start_ticks, r.end_ticks, r.slowest_per_mib = 1000, 1000 + 72 * host.COUNTER_HZ, 136000
+    pages = (host.END_BLOCK - host.FIRST_BLOCK) << 9
+    for name, status, words in (('scan', 1, 2 * pages), ('data', 1, 576), ('address', 1, 21), ('signature', 1, pages),
+                                ('march', 1, 5 * (host.END_BLOCK - host.FIRST_BLOCK) * BLOCK // 8)):
+        r.test[host.TESTS.index(name)] = host.Result(status, 0, words, 1)
+    r.resume = host.block_address(host.END_BLOCK)
+    for name, value in fields.items():
+        if name == 'march_words':
+            r.test[host.TESTS.index('march')].words = value
+        else:
+            setattr(r, name, value)
+    raw = bytearray(bytes(r))
+    words = [int.from_bytes(raw[i:i + 8], 'little') for i in range(0, len(raw) - 8, 8)]
+    raw[-8:] = host.fnv(words).to_bytes(8, 'little')
+    return bytes(raw)
+
+
+def verdict_model(lib, out):
+    import subprocess as sp
+    path = out / 'march-contract.bin'
+    sp.run([sys.executable, '-B', str(ROOT / 'apps/memtest/probe-input.py'), '--march', '--output', str(path)],
+           check=True, stdout=sp.DEVNULL)
+    contract = host.Contract.from_buffer_copy(path.read_bytes())
+    refusal, plan = host.admit(lib, contract)
+    assert refusal == 'admitted' and contract.mask == 15 and contract.excluded_count == 0
+    assert (contract.slice_start, contract.slice_end) == (host.FIRST_BLOCK, host.END_BLOCK)
+    assert plan.budget_ticks == 150 * host.COUNTER_HZ
+    # The model's march time for the whole map must fit in the budget with the room the docs state.
+    march_s = (host.END_BLOCK - host.FIRST_BLOCK) * 2 * 136000 / host.COUNTER_HZ
+    assert 69 < march_s < 70 and plan.budget_ticks / host.COUNTER_HZ > 2 * (march_s + 1.6)
+    def judge(**fields):
+        return host.verdict_of(host.decode(record_bytes(contract, **fields), contract), contract)
+    whole = judge()
+    assert whole['verdict'] == 'pass' and not whole['problems'], whole
+    covered = {(r['test'], r['start'], r['end']) for r in whole['ranges']}
+    assert ('march', 0x44000000, 0x340000000) in covered and ('scan', 0x44000000, 0x340000000) in covered
+    half = host.block_address(3000)
+    short = judge(resume=half, status=4, stop=4)
+    assert short['verdict'] == 'incomplete' and any(r['result'] == 'not-run' for r in short['ranges']), short
+    assert judge(march_words=1)['verdict'] == 'fail'                      # a pass that counted too little
+    assert judge(mismatch_count=1)['verdict'] == 'fail'
+    assert judge(digest_last=1)['verdict'] == 'fail'
+    assert judge(remote_writers=(host.WRITERS_MAGIC << 32) | 1 << 7)['verdict'] == 'fail'
+    assert judge(address_tested=0)['verdict'] == 'fail'
+    other = host.make_contract(2, 15, 0x1234567812345678, 150 * host.COUNTER_HZ, (host.FIRST_BLOCK, host.END_BLOCK))
+    try:
+        host.decode(record_bytes(contract), other)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('a record of another contract was trusted')
+    # Excluded ranges leave the covered ranges and stay listed.
+    cut = host.make_contract(3, 15, 0x1234567812345678, 150 * host.COUNTER_HZ, (host.FIRST_BLOCK, 3000), [(1000, 1100)])
+    spans = host.tested_spans(cut)
+    assert spans == [(32, 1000), (1100, 6144)], spans
+    return {'march_model_s': round(march_s, 2), 'budget_s': 150, 'groups': plan.groups}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
@@ -352,7 +418,8 @@ def main():
     result = {'refusals': refusals(lib), 'seeds_refused_near_k': seed_rule(lib), 'board_plan': board_plan(lib),
               'excluded_ranges': excluded_ranges(lib), 'dcache_bytes_a55_model': dcache_model(lib),
               'runs_for_march': runs_model(lib), 'eviction_order': eviction_order(lib),
-              'upload_gate': upload_gate(lib), 'acceptance_refusals': acceptance_gate(lib)}
+              'upload_gate': upload_gate(lib), 'acceptance_refusals': acceptance_gate(lib),
+              'verdict_model': verdict_model(lib, args.out)}
     budget_as_given(lib)
     harness.save(args.out / 'memtest-plan.json', result)
     print(json.dumps(result, indent=2))

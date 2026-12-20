@@ -2,7 +2,7 @@
 
 **Status: implemented.**
 
-Native mappings, privileged reservation pools, cache maintenance, DMA0 services and shared IOMMU tables have host and emulator evidence. Full-capacity memory and device visibility are unqualified.
+Native mappings, privileged reservation pools, cache maintenance, DMA0 services and shared IOMMU tables have host and emulator evidence. Full-capacity memory passes March C- on both boards after a training restore; device (DMA) visibility of it is unqualified.
 
 **Software evidence:** host, emulator.
 
@@ -22,12 +22,13 @@ Native mappings, privileged reservation pools, cache maintenance, DMA0 services 
 | CPU memory latency, NPU and DMA load | open | not run | `dram-bandwidth-qos-knobs` |
 | Memory-bus priority hook, latency window, DDR trip | host-tested | no image links the hook | [controller](../designs/dram-controller.md), [bus priority](../designs/dram-bus-priority.md) |
 | Native mappings, reservation pools, cache maintenance | host-tested | emulator | [memory map](../memory-protection.md) |
-| Full-capacity memory and device visibility | open | | [memory qualification](../memory-qualification.md) |
+| Full-capacity CPU memory test after a training restore | qualified on the board | March C-, scan and page signature over 12,224 MiB, no mismatch, march 61.3 s, both boards | `1797792994412880056-756723ab`, `1797793097229627417-209f018f` |
+| Device (DMA) visibility of full-capacity memory | open | | [memory qualification](../memory-qualification.md) |
 
 ## Open work
 
 1. Measure CPU memory latency with the NPU job stream and DMA masters loading memory and the CPU port priorities raised ([DRAM bandwidth open work](../designs/dram-bandwidth.md#open-work)); the probes that did this (`apps/dram-qos`, removed from the tree; see its history) need an NPU application that registers its graphs and a DMA copy load; the OS RAM-copy service now runs on every boot (see [DMA](#dma)). CPU-only runs show no effect. Separate the A55 core 0 latency tail from the OS tick.
-2. Qualify full-capacity memory and device visibility, and physical range ownership with external-pool mapping.
+2. Qualify device (DMA) visibility of full-capacity memory, and physical range ownership with external-pool mapping.
 3. Cover restore temperature, lower DRAM points, card deployment and decoding of the boot0 memory configuration ([training restore open work](../designs/dram-training-restore.md#open-work)). Read the controller's row-hit and bank-conflict counters if documented.
 4. Establish physical static secondary-OFF ownership for the [native probe contract](../board-probe-contract.md).
 5. Qualify the OS RAM-copy DMA service on a board; a card boot of `dma-events` is the first physical copy. See [DMA](#dma).
