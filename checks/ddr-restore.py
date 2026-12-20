@@ -89,7 +89,8 @@ def repair(data, payload=False):
 
 cases = {'nominal':0, 'wrong-board':4, 'header-crc':2, 'payload-crc':3, 'strap':6,
          'boot0':5, 'geometry':1, 'run-overflow':1, 'unauthorized-address':1,
-         'unauthorized-mask':1, 'mode-register-section':1, 'parameter-high-half':0,
+         'unauthorized-mask':1, 'mode-register-section':1, 'temperature-stamped':1,
+         'temperature-limit':1, 'parameter-high-half':0,
          'readback':7, 'readback-survey':7, 'final-readback':15, 'clock-stopped':15, 'clock-two':0, 'memory':9, 'address-alias':9,
          'window-bit':9, 'size':8, 'missing-hook':10}
 SURVEYED = manifest['restore'].get('survey')
@@ -119,6 +120,8 @@ for case, error in cases.items():
     if case=='unauthorized-address': struct.pack_into('<I', record,128+88,0x03006200); repair(record,True)
     if case=='unauthorized-mask': record[128+struct.unpack_from('<I',record,84)[0]+4] ^= 1; repair(record,True)
     if case=='mode-register-section': struct.pack_into('<I',record,96,1); repair(record)
+    if case=='temperature-stamped': struct.pack_into('<iI',record,60,30000,15000); repair(record)
+    if case=='temperature-limit': struct.pack_into('<I',record,64,15000); repair(record)
     if case=='parameter-high-half': record[138] ^= 0x80; repair(record,True)
     cpu = Uc(UC_ARCH_ARM,UC_MODE_ARM)
     cpu.mem_map(0x40000,0xc0000); cpu.mem_map(0x03006000,0x1000);cpu.mem_map(0x0a900000,0x200000)
@@ -162,7 +165,7 @@ for case, error in cases.items():
     cpu.reg_write(UC_ARM_REG_CPSR,0x60000053);cpu.reg_write(UC_ARM_REG_SP,0xf3000);cpu.reg_write(UC_ARM_REG_LR,0xf0000)
     regs=(UC_ARM_REG_R4,UC_ARM_REG_R5,UC_ARM_REG_R6,UC_ARM_REG_R7,UC_ARM_REG_R8,UC_ARM_REG_R9,UC_ARM_REG_R10,UC_ARM_REG_R11)
     for i,reg in enumerate(regs):cpu.reg_write(reg,0x12340000+i)
-    state={'instructions':0,'init':0,'timing':0,'continuation':0,'injections':0,'dram_reads':0,'dram_writes':0,'phy_writes':[], 'faulted':False, 'survey':set(), 'ucclk_writes':[]}
+    state={'instructions':0,'init':0,'timing':0,'continuation':0,'nsi':0,'injections':0,'dram_reads':0,'dram_writes':0,'phy_writes':[], 'faulted':False, 'survey':set(), 'ucclk_writes':[]}
     selected=(a.build/'boot0-head.bin').read_bytes()[0x574:0x5f4]
     wanted=list(struct.unpack('<32I',selected));wanted[30]&=~4;wanted[27]=(wanted[27]&~0x3fff0000)|0x10000;wanted[23]|=0x80000000
     def ret(uc,result=0):
@@ -201,6 +204,11 @@ for case, error in cases.items():
             for reg,value in zip(regs,state['saved']):uc.reg_write(reg,value)
             uc.reg_write(UC_ARM_REG_SP,state['sp']);uc.reg_write(UC_ARM_REG_LR,state['return'])
             ret(uc,4096 if case=='size' else 12288)
+        elif address==0x49050:
+            # boot0's post-DRAM interconnect routine (called by ddr-entry.S after init_DRAM and
+            # restore_check succeed; stores nine NSI words, unrelated to the PHY/DRAM state here,
+            # and returns 0).
+            state['nsi']+=1;ret(uc)
         elif 0x47000<=address<0x83000:
             assert address==0x56142,hex(address)
     def memory(uc,access,address,size,value,data):
@@ -268,6 +276,7 @@ for case, error in cases.items():
         assert {k:clocks.words[k] for k in ROM}==ROM and mailbox[15]==0,(case,mailbox[15])
     assert mailbox[0:2]==(0x53524444,5)
     assert mailbox[7]==error,(case,mailbox[:14],state)
+    assert state['nsi']==(1 if error==0 else 0),(case,state['nsi'])
     # The readback after init_DRAM runs the clock, then writes back the value it read.
     final_pass=error in (0,9,15)
     assert state['ucclk_writes']==([3,RETURN_CLOCK] if final_pass else []),(case,state['ucclk_writes'])

@@ -43,8 +43,8 @@ CHECK_INPUTS = [
     'boot/a733/card-ddr-main.c', 'boot/a733/ddr-restore.c',
     'boot/a733/card-fel-gate.S', 'include/a733_card_fel_gate.h',
     'tools/card_ddr_layout.py', 'tools/prepare-card-ddr.py',
-    'tools/card-fel-image.py', 'tools/training-record.py',
-    'tools/a733-crumbs.py', 'tools/boot-slots.py',
+    'tools/card-fel-image.py', 'tools/prepare-microsd-boot.py',
+    'tools/training-record.py', 'tools/a733-crumbs.py', 'tools/boot-slots.py',
 ]
 GATE_RUNS = [[
     '--gate-elf', '{build:card-fel-recovery}/card-fel-recovery/gate.elf',
@@ -73,6 +73,7 @@ slots = load_tool('card_ddr_slots', 'tools/boot-slots.py')
 # Hardware constants shared with the gate, THS driver and quick check.
 RTC_BASE = 0x07090000
 RTC_TAG, RTC_LAST, RTC_GP2, RTC_FAULT = 0x07090100, 0x07090104, 0x07090108, 0x07090110
+RTC_ESR, RTC_ELR, RTC_FAR = 0x07090114, 0x07090118, 0x0709011c
 RTC_MARKER = 0x070901f0
 MARKER_KEYED = 0x16aa16aa
 WDT_RESTART, WDT_CONFIG, WDT_MODE, WDT_OUTPUT = 0x0205000c, 0x02050010, 0x02050014, 0x02050018
@@ -172,7 +173,8 @@ def run_composed_gate(composed, rtc_regs=None, wdt_mode=0x41, sctlr=0x00c50838):
 
 def run_card_boot(composed, original, manifest, helper, record_a, record_b, parsed,
                   rtc_regs, case='nominal', ths_temp_mc=30000, ths_mode='ok',
-                  helper_a_corrupt=False, helper_b_corrupt=False, tick_step=100):
+                  helper_a_corrupt=False, helper_b_corrupt=False, tick_step=100,
+                  gpadc_init=0):
     """Execute card_boot (at 0x5e216) inside the exact composed first stage with modeled boot0 + THS + PHY."""
     phy = [(run['base'] + 2 * i, v) for run in parsed['runs'][1:] for i, v in enumerate(run['values'])]
     masks = {v['address']: v['mask'] for v in parsed['masks']}
@@ -185,11 +187,18 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
     cpu.mem_write(0x47000, composed)
     cpu.mem_write(0x831f8, original[0x574:0x5f4])
     cpu.mem_write(0x03006200, struct.pack('<4I', *parsed['chip_id']))
-    # SID thermal calibration words at 0x03006244..0x0300624b.
+    # Non-trivial SID thermal calibration words at 0x03006244..0x0300624b so corr != 2048.
+    # Writing corr into channel 0's half of 0xa0 instead of channel 1's half leaves 0xa0[27:16]
+    # at 0x800 (2048), shifting the modeled 0xc4 reading by 17*62 = 1054 mC and clobbering 0xa0[15:0].
+    cal_offset = 17
+    fcode = ths_code_for_mc(30000) + cal_offset
+    ftemp_mc = ((fcode - 2822) * -62) if fcode > 1769 else ((fcode - 2835) * -59)
+    expected_corr = 2048 - int((300 * 100 - ftemp_mc) / -62)
+    assert expected_corr != 2048 and 0 <= expected_corr <= 4095
     if ths_mode == 'bad-cal':
         w0, w1 = 0xffffffff, 0xffffffff
     else:
-        w0, w1 = ths_sid_words(300, ths_code_for_mc(30000))
+        w0, w1 = ths_sid_words(300, fcode)
     cpu.mem_write(THS_SID, struct.pack('<2I', w0, w1))
 
     def w32(addr, val):
@@ -210,10 +219,14 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
     cpu.mem_write(0x0aaa0000, b'\x01\x00')
 
     # MMIO state for RTC, CCU (GPADC24M/THS BGR), and THS peripheral.
+    # GPADC24M defaults to 0 (clock off on cold reset) so the enable-and-restore path runs;
+    # 0xa0 carries channel 0 sentinel 0x07a5 in bits 15:0 and default 2048 (0x800) in channel 1.
+    ch0_sentinel = 0x07a5
+    raw_adc_code = ths_code_for_mc(ths_temp_mc) - (expected_corr - 2048)
     rtc = dict(rtc_regs)
-    ccu = {THS_GPADC24M: 0x80000000, THS_BGR: 0x10001 if ths_mode == 'bgr-open' else 0}
-    ths = {0x04: 0, 0x20: 0, 0xa0: 0, 0x00: 0, 0x08: 0, 0x30: 0, 0xc4: ths_code_for_mc(ths_temp_mc)}
-    ths_state = {'polls': 0, 'opened': False}
+    ccu = {THS_GPADC24M: gpadc_init, THS_BGR: 0x10001 if ths_mode == 'bgr-open' else 0}
+    ths = {0x04: 0, 0x20: 0, 0xa0: (2048 << 16) | ch0_sentinel, 0x00: 0, 0x08: 0, 0x30: 0}
+    ths_state = {'polls': 0, 'opened': False, 'gpadc_enabled': False, 'gpadc_writes': []}
 
     def rtc_read(uc, offset, size, base):
         return rtc.get(base + offset, 0)
@@ -226,19 +239,30 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
 
     def ccu_write(uc, offset, size, value, base):
         ccu[base + offset] = value
+        if base + offset == THS_GPADC24M:
+            ths_state['gpadc_writes'].append(value)
+            if value & 0x80000000:
+                ths_state['gpadc_enabled'] = True
         if base + offset == THS_BGR and value == 0x10001:
             ths_state['opened'] = True
 
     def ths_read(uc, offset, size, base):
         assert (ccu[THS_BGR] & 0x10001) == 0x10001, 'THS accessed while gated/in reset'
+        if offset in (0x20, 0xc4) and (ths[0x04] & 2):
+            assert (ccu[THS_GPADC24M] & 0x80000000) == 0x80000000, 'THS converting with GPADC24M off'
         if offset == 0x20:
             ths_state['polls'] += 1
             if ths_mode == 'ok' and (ths[0x04] & 2) and ths_state['polls'] >= 2:
                 ths[0x20] |= 2
+        if offset == 0xc4:
+            corr_ch1 = (ths[0xa0] >> 16) & 0xfff
+            return (raw_adc_code + (corr_ch1 - 2048)) & 0xfff
         return ths.get(offset, 0)
 
     def ths_write(uc, offset, size, value, base):
         assert (ccu[THS_BGR] & 0x10001) == 0x10001, 'THS written while gated/in reset'
+        if offset == 0x04 and (value & 2):
+            assert (ccu[THS_GPADC24M] & 0x80000000) == 0x80000000, 'THS enabled with GPADC24M off'
         if offset == 0x20:
             ths[0x20] &= ~value
         else:
@@ -407,9 +431,21 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
     cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, memory)
     cpu.emu_start(0x5e217, 0xf0000, count=5000000)
     assert state['instructions'] < 5000000, (case, state)
-    # THS invariant: unless BGR started open (refused without touch), THS must be left gated and in reset.
+    # THS invariants:
+    # - GPADC24M must always be restored to its exact entry value (and opened when started off).
+    # - Unless BGR started open (refused without touch), THS must be left gated and in reset.
+    # - When THS opened, channel 0 calibration in 0xa0[15:0] must stay untouched and channel 1
+    #   calibration in 0xa0[27:16] must hold expected_corr.
+    assert ccu[THS_GPADC24M] == gpadc_init, (case, hex(ccu[THS_GPADC24M]), hex(gpadc_init))
     if ths_mode != 'bgr-open':
         assert ccu[THS_BGR] == 0 and (ths[0x04] & 31) == 0, (case, ccu[THS_BGR], ths[0x04])
+    if ths_state['opened']:
+        assert (ths[0xa0] & 0xffff) == ch0_sentinel, (case, hex(ths[0xa0]))
+        assert ((ths[0xa0] >> 16) & 0xfff) == expected_corr, (case, hex(ths[0xa0]), hex(expected_corr))
+        if not (gpadc_init & 0x80000000):
+            assert ths_state['gpadc_enabled'] and len(ths_state['gpadc_writes']) == 2, (case, ths_state)
+        else:
+            assert not ths_state['gpadc_writes'], (case, ths_state)
     mail = [r32(0x86000 + 4 * i) for i in range(32)]
     if state['returned']:
         assert cpu.reg_read(UC_ARM_REG_SP) == 0x8c000
@@ -418,6 +454,37 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
         assert bytes(cpu.mem_read(0x60670, 1)) == b'\x05'
         assert r32(manifest['symbols']['read_active']) == 0
     return state, rtc, mail
+
+
+def run_card_stop_direct(composed, manifest, rtc_regs, stop_code):
+    """Execute card_stop(stop_code) directly in the composed first stage to verify FAULT preservation."""
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.mem_map(0x40000, 0xc0000)
+    cpu.mem_write(0x47000, composed)
+    rtc = dict(rtc_regs)
+    stopped = {'wfe': False}
+    stop_addr = manifest['symbols']['card_stop']
+
+    def rtc_read(uc, offset, size, base):
+        return rtc.get(base + offset, 0)
+
+    def rtc_write(uc, offset, size, value, base):
+        rtc[base + offset] = value
+
+    cpu.mmio_map(RTC_BASE, 0x1000, rtc_read, RTC_BASE, rtc_write, RTC_BASE)
+
+    def code(uc, address, size, _):
+        if stop_addr <= address < stop_addr + 124 and bytes(uc.mem_read(address, 2)) == b'\x20\xbf':
+            stopped['wfe'] = True
+            uc.emu_stop()
+
+    cpu.reg_write(UC_ARM_REG_CPSR, 0x1d3)
+    cpu.reg_write(UC_ARM_REG_SP, 0x9f000)
+    cpu.reg_write(UC_ARM_REG_R0, stop_code)
+    cpu.hook_add(UC_HOOK_CODE, code)
+    cpu.emu_start(stop_addr | 1, 0, count=2000)
+    assert stopped['wfe']
+    return rtc, struct.unpack('<I', cpu.mem_read(0x8601c, 4))[0]
 
 
 def check_pio_timer(composed, original, manifest):
@@ -552,6 +619,12 @@ def main():
     assert st['ucclk'] == [3, 0] and mail[19] == 2 and mail[20] == 1 and abs(mail[21] - 35000) <= 62
     cases.append('composed-boot-once-temp-stamped-restore-newest-B')
 
+    # 4b. GPADC24M already on (e.g. non-default divider bits) is left untouched.
+    st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                rtc_regs=regs, ths_temp_mc=35000, gpadc_init=0x80000003)
+    assert st['returned'] and st['stop'] == 0 and st['timing'] == 1 and mail[20] == 1
+    cases.append('composed-ths-gpadc-already-on-preserved')
+
     # 5. Default build rejects unknown-temperature record -> full 4-P-state training.
     st, rtc, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_33, rec_33, parsed_33,
                                   rtc_regs=regs, ths_temp_mc=30000)
@@ -663,6 +736,42 @@ def main():
         assert term3 == 'rom' and regs3[RTC_GP2] == 0x0c02c0b1
         cases.append('composed-autonomous-' + fname + '-retrains-once-no-loop')
 
+    # 10b. Serving-OS hang with FAULT=0xfa... and ESR/ELR/FAR:
+    # - card_policy_gate falls back to full training without touching FAULT/ESR/ELR/FAR;
+    # - even direct card_stop keeps a non-card_stop FAULT and ESR/ELR/FAR intact and does not set RETRAIN;
+    # - when FAULT is 0, card_stop clears stale ESR/ELR/FAR so a733-crumbs.py never decodes a mix.
+    os_fault = {
+        RTC_MARKER: MARKER_KEYED, RTC_GP2: 0x0c0280b1,
+        RTC_FAULT: 0xfa0b0500, RTC_ESR: 0x11112222, RTC_ELR: 0x41001234, RTC_FAR: 0xdeadbeef,
+    }
+    st_os, rtc_os, _ = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                     rtc_regs=os_fault, ths_temp_mc=30000)
+    assert st_os['returned'] and st_os['timing'] == 4 and st_os['reads'] == 0 and st_os['writes'] == 0
+    for k in (RTC_FAULT, RTC_ESR, RTC_ELR, RTC_FAR, RTC_GP2):
+        assert rtc_os[k] == os_fault[k], (hex(k), hex(rtc_os[k]))
+    cases.append('composed-os-fault-hang-falls-back-and-preserves-fault')
+
+    rtc_direct, sram_code = run_card_stop_direct(comp_def, man_def, os_fault, 9)
+    assert sram_code == 9
+    for k in (RTC_FAULT, RTC_ESR, RTC_ELR, RTC_FAR, RTC_GP2):
+        assert rtc_direct[k] == os_fault[k], (hex(k), hex(rtc_direct[k]))
+    term_os, regs_os, _ = run_composed_gate(comp_def, rtc_regs=rtc_direct, wdt_mode=0xb1)
+    assert term_os == 'rom' and regs_os[RTC_FAULT] == os_fault[RTC_FAULT] and regs_os[RTC_ELR] == os_fault[RTC_ELR]
+    cases.append('composed-card-stop-preserves-existing-os-fault')
+
+    stale_stop = {
+        RTC_MARKER: MARKER_KEYED, RTC_GP2: 0x0c029000,
+        RTC_FAULT: 0, RTC_ESR: 0x1234, RTC_ELR: crumbs.OS_STOP_RECORD_MAGIC, RTC_FAR: 0x5678,
+    }
+    rtc_clr, _ = run_card_stop_direct(comp_def, man_def, stale_stop, 9)
+    assert rtc_clr[RTC_FAULT] == 0x0c060009 and rtc_clr[RTC_ESR] == 0 and rtc_clr[RTC_ELR] == 0 and rtc_clr[RTC_FAR] == 0
+    # Decoder guard: even with synthetic nonzero ELR beside 0x0c06xxxx, stop_record/result/probe_policy are not mixed in.
+    mixed_dec = crumbs.decode({'tag': 0x5c0d0001, 'last': 0x01010000, 'time': 0,
+                               'fault': 0x0c060009, 'esr': 0x1234, 'elr': crumbs.OS_STOP_RECORD_MAGIC, 'far': 0x5678}, 1)
+    assert mixed_dec['card_ddr_stop']['code'] == 9 and 'stop_record' not in mixed_dec
+    assert 'card DRAM restore stopped with memory (9)' in mixed_dec['summary']
+    cases.append('composed-card-stop-clears-stale-words-and-no-mixed-decode')
+
     # 11. Inactive timer shim equivalence.
     check_pio_timer(comp_def, original, man_def)
     cases.append('inactive-timer-shim-equivalence')
@@ -704,6 +813,84 @@ def main():
             cases.append('validate-refuses-' + kind)
         else:
             raise AssertionError('validate_variant admitted ' + kind)
+
+    # 13. Ungated prepare-microsd-boot.py refuses --restore-variant (CLI and programmatic).
+    r_cli = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/prepare-microsd-boot.py'),
+                            '--input', str(args.output / 'unused.json'), '--boot0', str(args.boot0),
+                            '--restore-variant', str(vdir / 'manifest.json'), '--output', str(args.output / 'ungated')],
+                           capture_output=True, text=True)
+    assert r_cli.returncode != 0
+    microsd = load_tool('card_ddr_microsd', 'tools/prepare-microsd-boot.py')
+    mon_bin = bytearray(0x10c)
+    struct.pack_into('<I', mon_bin, 0, 0x14000042)
+    mon_bin[4:12] = b'monitor\0'
+    struct.pack_into('<I', mon_bin, 0x2c, 0x47000000)
+    struct.pack_into('<I', mon_bin, 0x108, 0xd503201f)
+    mon_path = args.output / 'synth-mon.bin'
+    mon_path.write_bytes(mon_bin)
+    mon_json = args.output / 'synth-mon.json'
+    mon_json.write_text(json.dumps({'schema': 1, 'kind': microsd.INPUT_KIND, 'monitor': {
+        'format': microsd.MONITOR_FORMAT, 'path': mon_path.name,
+        'bytes': len(mon_bin), 'sha256': microsd.digest(bytes(mon_bin))}}))
+    from types import SimpleNamespace
+    try:
+        microsd.prepare(SimpleNamespace(input=mon_json, boot0=args.boot0, packer=None,
+                                        restore_variant=vdir / 'manifest.json', output=args.output / 'ungated-api'))
+    except ValueError as exc:
+        assert 'FEL recovery gate' in str(exc)
+    else:
+        raise AssertionError('prepare-microsd-boot.py admitted restore_variant without FEL gate')
+    cases.append('prepare-microsd-boot-refuses-ungated-restore-variant')
+
+    # 14. Real-card live slot overlap refusal: a card holding a 16.6 MiB slot B (90112..124095)
+    # causes boot-slots.py allocate/plan and prepare-card-ddr.py to refuse overlapping extents
+    # while accepting the 20 + 4 + 20 + 4 MiB layout (40960:40960, 81920:8192, 90112:40960, 131072:8192).
+    live_card = args.output / 'live-card.img'
+    with live_card.open('xb') as f:
+        f.truncate(200000 * 512)
+        f.write(mbr)
+        bid = bytes(range(0x10, 0x30))
+        ext_a = [{'first_sector': 40960, 'bytes': 20507 * 512, 'load': 0x41000000, 'kind': 1, 'sha256': '11' * 32}]
+        ext_b = [{'first_sector': 90112, 'bytes': 33984 * 512, 'load': 0x41000000, 'kind': 1, 'sha256': '22' * 32}]
+        f.seek(slots.HEADER_SECTORS['A'] * 512)
+        f.write(slots.pack_header('A', 73, 0x41000000, ext_a, bid, slots.AUTONOMOUS))
+        f.seek(slots.HEADER_SECTORS['B'] * 512)
+        f.write(slots.pack_header('B', 72, 0x41000000, ext_b, bid, slots.AUTONOMOUS))
+    for bad_name, sa, sb, ra, rb in (
+        ('moved-slot-b-overlap', '40960:40960', '81920:40960', '122880:8192', '131072:8192'),
+        ('shrunk-slot-b-overlap', '40960:40960', '90112:32768', '122880:8192', '131072:8192'),
+        ('shrunk-slot-a-overlap', '40960:16384', '90112:40960', '57344:8192', '131072:8192'),
+    ):
+        r_bad = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/boot-slots.py'), 'allocate',
+                                '--backup', str(live_card), '--slot-a', sa, '--slot-b', sb,
+                                '--allocation-unit-sectors', '8192',
+                                '--training-record-a', ra, '--training-record-b', rb,
+                                '--output', str(args.output / (bad_name + '.json'))],
+                               capture_output=True, text=True)
+        assert r_bad.returncode != 0, bad_name
+        cases.append('planner-refuses-' + bad_name)
+    # A forged allocation built against an empty MBR card is still refused by prepare-card-ddr.py on live_card.
+    forged_alloc = args.output / 'forged-alloc.json'
+    slots.main(['allocate', '--backup', str(card_img), '--slot-a', '40960:40960', '--slot-b', '81920:40960',
+                '--allocation-unit-sectors', '8192', '--training-record-a', '122880:8192',
+                '--training-record-b', '131072:8192', '--output', str(forged_alloc)])
+    r_forged = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/prepare-card-ddr.py'),
+                               '--boot0', str(args.boot0), '--restore-set', str(args.restore_set),
+                               '--allocation', str(forged_alloc), '--backup', str(live_card),
+                               '--output', str(args.output / 'forged-variant')],
+                              capture_output=True, text=True)
+    assert r_forged.returncode != 0
+    cases.append('prepare-card-ddr-refuses-forged-overlap-on-live-card')
+    # The 20 + 4 + 20 + 4 layout is accepted on the live 16.6 MiB card.
+    live_alloc = args.output / 'live-alloc.json'
+    slots.main(['allocate', '--backup', str(live_card),
+                '--slot-a', layout.CARD_ALLOCATION_DEFAULT['slot_a'],
+                '--slot-b', layout.CARD_ALLOCATION_DEFAULT['slot_b'],
+                '--allocation-unit-sectors', '8192',
+                '--training-record-a', layout.CARD_ALLOCATION_DEFAULT['training_record_a'],
+                '--training-record-b', layout.CARD_ALLOCATION_DEFAULT['training_record_b'],
+                '--output', str(live_alloc)])
+    cases.append('planner-accepts-20-4-20-4-on-live-16.6mib-card')
 
     (args.output / 'results.json').write_text(json.dumps({
         'passed': True, 'physical_access': False, 'cases': cases,
