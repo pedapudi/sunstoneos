@@ -996,7 +996,7 @@ def rearm_stage2_cases(out):
 def boot_once_cases(out):
     """--boot-once-slot: GP2 gets the boot-once value and reads back, WDT0 resets the board, nothing is launched or uploaded, and the
     runner waits with no FEL session for the card boot to end in the image's watchdog reset."""
-    flag,slot=board.crumbs.RESET_WORDS['flag'],{'runtime_sha256':'0'*64,'slot':'A','generation':1}
+    flag,slot=board.crumbs.RESET_WORDS['flag'],{'extents_sha256':'0'*64,'slot':'A','generation':1}
     # The modeled boot runs 1 s: the runner's limit (--run-seconds) is 1 s here.
     terms=board.boot_once_deadline(1)
     assert terms=={'start_s':3,'gate_watchdog_s':16,'slot_load_s':30,'run_s':1,'stop_s':23,'reset_fallback_s':16,
@@ -1299,16 +1299,22 @@ def boot_once_cases(out):
 
 
 def boot_once_slot_cases(out):
-    """The submitted ELF must flatten to the runtime the slot manifest names."""
-    runtime=b'flat runtime'
+    """The submitted ELF must carry the extents the slot manifest names, one by one: the slot is sparse and no flat hash stands for it."""
+    digest=lambda data:images.hashlib.sha256(data).hexdigest()
+    real_card=images.load('boot_once_real_card',ROOT/'apps/os/card.py')
+    # The image's extents: the image, a second runtime extent past a gap, and (below) an application area extent.
+    held=[{'kind':1,'load':0x41000000,'data':b'flat runtime'},{'kind':2,'load':0x41f00000,'data':b'asset'}]
+    area=[{'kind':3,'load':0x80000000,'data':b'application area'}]
+    def card_of(extents):
+        return types.SimpleNamespace(slot_extents=lambda image:extents,extents_sha256=real_card.extents_sha256,unproven=lambda:[])
     manifest=out/'plan.json';args=types.SimpleNamespace(image=out/'image.elf',boot_once_slot=manifest)
-    def write(digest,**extra):
+    def write(extents=held,**extra):
         manifest.write_text(json.dumps({'kind':'a733-boot-slot-plan','slot':'A','generation':3,'entry':0x41000000,
-            'extents':[{'name':'runtime.bin','kind':1,'load':0x41000000,'bytes':len(runtime),'sha256':digest},
-                       {'name':'asset.bin','kind':2,'load':0x41f00000,'bytes':4,'sha256':'1'*64}],**extra}))
+            'extents':[{'name':'e%d.bin'%i,'kind':e['kind'],'load':e['load'],'bytes':len(e['data']),'sha256':digest(e['data'])}
+                       for i,e in enumerate(extents)],**extra}))
     # A chain with an OS row that lacks a measured recovery (stage 2's former 0x41 arming, tools/boot_chain.py): refused
     # before the manifest is read.
-    write(images.hashlib.sha256(runtime).hexdigest())
+    write()
     chain=images.load('runner_boot_chain',ROOT/'tools/boot_chain.py')
     armed_os=chain.STAGES[:2]+(dict(chain.STAGES[2],mode=0x41),)
     real_load=images.load
@@ -1329,55 +1335,58 @@ def boot_once_slot_cases(out):
         except ValueError as error:assert word in str(error),error
         else:raise AssertionError(('measuring admitted for',stage))
     args.boot_once_measure='os'
-    with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None)
+    with patch.object(images,'load',lambda name,path:card_of(held)
                       if name=='boot_once_runtime' else real_load(name,path)):
         assert images.boot_once_slot(args)['slot']=='A'
     args.boot_once_measure=args.approved_by=None
     for measure in ('stage2','stage2-expiry'):
         args.boot_once_measure,args.approved_by=measure,'coordinator'
-        with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None)
+        with patch.object(images,'load',lambda name,path:card_of(held)
                           if name=='boot_once_runtime' else real_load(name,path)):
             assert images.boot_once_slot(args)['slot']=='A'
     args.boot_once_measure=args.approved_by=None
     passed('boot-once-measure-admitted-by-the-chain')
-    card=types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,unproven=lambda:[])
-    with patch.object(images,'load',return_value=card):
-        write(images.hashlib.sha256(runtime).hexdigest())
+    with patch.object(images,'load',return_value=card_of(held)):
+        write()
         record=images.boot_once_slot(args)
-        assert record['slot']=='A' and record['generation']==3 and record['runtime_sha256']==images.hashlib.sha256(runtime).hexdigest()
-        write('2'*64)
+        assert record['slot']=='A' and record['generation']==3 and record['extents_sha256']==real_card.extents_sha256(held)
+        assert record['payload_bytes']==len(b'flat runtime')+len(b'asset') and 'runtime_sha256' not in record,record
+        # Any extent that differs, is missing, is added or sits in another order is another image.
+        other=lambda data:[dict(held[0],data=data),held[1]]
+        for name,wrong in (('digest',other(b'another one')),('load',[held[0],dict(held[1],load=0x41e00000)]),
+                           ('missing',held[:1]),('reordered',held[::-1]),('added',held+area),
+                           ('kind',[held[0],dict(held[1],kind=3)])):
+            write(wrong)
+            try:images.boot_once_slot(args)
+            except ValueError as error:assert 'another image' in str(error),error
+            else:raise AssertionError(('A slot manifest with a differing extent was accepted',name))
+        # The one hash a flat image would have is no longer what the manifest is compared with.
+        write([dict(held[0],data=b'flat runtime')])
         try:images.boot_once_slot(args)
         except ValueError as error:assert 'another image' in str(error),error
-        else:raise AssertionError('A slot manifest for another image was accepted')
+        else:raise AssertionError('A manifest of the first extent alone was accepted')
         manifest.write_text('{}')
         try:images.boot_once_slot(args)
         except ValueError:pass
         else:raise AssertionError('A manifest without extents was accepted')
-    # An image with an application image area: the manifest must name its one area extent (kind 3) by load and digest.
-    area=(0x80000000,b'application area')
-    card=types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:area,unproven=lambda:[])
-    def write_area(load,digest):
-        write(images.hashlib.sha256(runtime).hexdigest())
-        plan=json.loads(manifest.read_text())
-        plan['extents'].append({'name':'area.bin','kind':3,'load':load,'bytes':len(area[1]),'sha256':digest})
-        manifest.write_text(json.dumps(plan))
-    with patch.object(images,'load',return_value=card):
-        write(images.hashlib.sha256(runtime).hexdigest())
+    # An image with application image area extents: the manifest must name each, by load and digest, and a slot that names
+    # an area for an image without one is refused as well.
+    with patch.object(images,'load',return_value=card_of(held+area)):
+        write(held)
         try:images.boot_once_slot(args)
-        except ValueError as error:assert 'another application' in str(error),error
+        except ValueError as error:assert 'another image' in str(error),error
         else:raise AssertionError('A slot without the image\'s application area was accepted')
-        write_area(area[0],images.hashlib.sha256(area[1]).hexdigest())
+        write(held+area)
         assert images.boot_once_slot(args)['slot']=='A'
-        for load,digest in ((area[0]+0x200000,images.hashlib.sha256(area[1]).hexdigest()),(area[0],'3'*64)):
-            write_area(load,digest)
+        for load,data in ((area[0]['load']+0x200000,area[0]['data']),(area[0]['load'],b'other area')):
+            write(held+[dict(area[0],load=load,data=data)])
             try:images.boot_once_slot(args)
-            except ValueError as error:assert 'another application' in str(error),error
-            else:raise AssertionError(('A differing area extent was accepted',hex(load),digest))
-    # An image without the area and a slot that names one: refused as well.
-    with patch.object(images,'load',return_value=types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,unproven=lambda:[])):
-        write_area(area[0],images.hashlib.sha256(area[1]).hexdigest())
+            except ValueError as error:assert 'another image' in str(error),error
+            else:raise AssertionError(('A differing area extent was accepted',hex(load),data))
+    with patch.object(images,'load',return_value=card_of(held)):
+        write(held+area)
         try:images.boot_once_slot(args)
-        except ValueError as error:assert 'another application' in str(error),error
+        except ValueError as error:assert 'another image' in str(error),error
         else:raise AssertionError('A slot with an area extent was accepted for an image without the area')
     passed('boot-once-slot-manifest-names-the-submitted-image')
 

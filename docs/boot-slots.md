@@ -92,27 +92,74 @@ SHA-256 of bytes 0..479.
 
 The build ID is the image's 32-byte `a733_smp_build_id`. The image's EL3
 admission requires the contract to name it, and stage 2 cannot find it inside
-the flat image, so the header carries it. `boot-slots.py plan --elf` reads the
-symbol's address from the image's ELF and takes the 32 bytes that the flat
-image holds there. A header whose build ID is zero is invalid: the image would
+the image, so the header carries it. `boot-slots.py plan --elf` reads the
+symbol's address from the image's ELF and takes the 32 bytes that the image's
+extents hold there; the symbol must lie wholly inside one extent. A header whose build ID is zero is invalid: the image would
 refuse the contract, and after entry only the watchdog returns the board. A
 slot written before the header carried a build ID therefore reads as invalid
 to this loader, and a header with a build ID reads as invalid to the earlier
 loader, which required these bytes to be zero.
 
-Extent 0 has kind 1 and holds the image's bytes below the application image
-area. Further extents of kind 3 hold the
-[application image area](designs/application-memory-layout.md#application-image-area),
-each a run of the image's load segments from `0x80000000`. The loader accepts
-as many as the header has room for; `boot-slots.py plan --area` writes one,
-holding the segments with zero gaps between them. The loader also accepts extents of kind 2, which it copies to their load addresses
-and verifies; `boot-slots.py plan --asset` writes them, and the card bundle
-uses none. Unused extents are zero. Every used extent must start at or beyond
-sector 40960 and end within the card. The load range of a kind 1 or kind 2
-extent must lie in `0x41000000..0x47000000`, below the monitor reservation
-that holds the loader. The load range of a kind 3 extent must lie in
-`0x80000000..0x100000000`, the area of `tools/memory_layout.py`. Within one
+Extent 0 has kind 1 and holds the start of the image, the run of its load
+segments that contains the entry, from `0x41000000`. Further runs of the
+image's segments below the application image area are extents of kind 2, which
+the loader copies to their load addresses and verifies (`boot-slots.py plan
+--asset` writes them). The
+[application image area](designs/application-memory-layout.md#application-image-area)
+is one or more extents of kind 3, each a run of the image's load segments
+inside `0x80000000..0x100000000`. Unused extents are zero. Every used extent
+must start at or beyond sector 40960 and end within the card. The load range of
+a kind 1 or kind 2 extent must lie in `0x41000000..0x47000000`, below the monitor
+reservation that holds the loader. The load range of a kind 3 extent must lie
+in `0x80000000..0x100000000`, the area of `tools/memory_layout.py`. Within one
 header, extents may not overlap on the card or in memory.
+
+### Sparse slots
+
+The loader reads every byte of every extent from the card and hashes it. With
+the C SHA-256 and caches off this cost 0.717 s for each million bytes (measured
+on the board, 3-1 and 3-3, four payload sizes); with the SHA-256 instructions it
+is about 0.05 s per million bytes to read and 0.01 to 0.015 s to hash (estimated
+from instruction and access counts). The slot carries file bytes only. An OS
+image links its text, read-only data and data a megabyte or more apart, and its
+application area is three segments 2 MiB apart; as one zero-padded flat image
+each was 6,301,688 and 4,195,568 bytes, of which 3,154,308 and 218,072 were
+file bytes.
+`slot_extents` in `apps/os/card.py` builds the extents from the ELF's program
+headers instead. Runs of segments with a gap under `GAP_MERGE_BYTES` (1 KiB)
+share an extent, with the gap as zeros. The break-even is the gap that costs as
+much to read and hash as one more extent costs (a header entry, a hash
+finalisation and a card read command, a few hundred microseconds; estimated, not
+measured). Real gaps are under 64 bytes or hundreds of KiB, so the threshold
+decides nothing in practice. The six extents of a header are the real limit:
+when the runs exceed it, the smallest gaps are merged until they fit. The area
+takes its extents first (at most `AREA_EXTENTS` of `tools/boot-slots.py`), the
+runtime the rest.
+
+Stage 2 writes no byte outside the extents, so nothing in the image may read a
+gap or a bss as zero. The image's start-up clears its `.bss`, the area's bss and
+the monitor's reservations (`platform/a733-smp-cached/start.S`). The only
+section inside a gap is `.os_boot`, the boot record, which EL3 admission
+(`os_boot_prepare`) writes whole, with its ready word last, before anything
+reads it; DRAM retains the last boot's record in any case.
+`checks/card-boot.py` (`sparse_extents`) checks both: each extent is segment bytes
+and zeros only, and no allocated NOBITS section lies in a gap unless the boot
+record's writer is named. The FEL bench launches write the same segments only.
+
+Identity. No hash of a flat runtime stands for the slot any more. The slot is
+its extents, each named by kind, load address, length and SHA-256 in the plan
+and in the header. The runner's boot-once admission (`boot_once_slot` in
+`tools/board_images.py`) requires the manifest's extents to equal, in order, the
+ones `slot_extents` builds from the submitted ELF, and its record carries
+`extents_sha256` (`extents_sha256` in `apps/os/card.py`: SHA-256 over each
+extent's kind, load, length and own SHA-256) and `payload_bytes`, which replace
+`runtime_sha256` and `runtime_bytes`.
+
+Stage 2 admits as many kind 3 extents as the header has room for after
+extent 0 (`extent_valid` checks each against `AREA_BASE..AREA_LIMIT` and against
+every other extent, in memory and on the card), so `AREA_EXTENTS` in
+`tools/boot-slots.py` is 5. A stage 2 built before that change admits one, and
+refuses a slot with two.
 
 ## The loader selects the newest verified slot
 
@@ -447,13 +494,13 @@ against and applies to.
    binds the card size, the backup hash and the partition sector hash.
 3. Package the loader with `prepare-microsd-boot.py`, then plan:
    `boot-slots.py plan --allocation allocation.json --card-image WORKING
-   --image runtime.bin@0x41000000 --entry 0x41000000 --elf os.elf
-   --container PREFIX.manifest.json --output install`. `runtime.bin` is the
-   flat image that `flat_runtime` in `apps/os/card.py` builds from the ELF.
-   An image with an application image area adds `--area
-   area.bin@0x80000000`, the bytes that `flat_area` builds from its program
-   headers. `tools/card-boot.py` runs these steps from the ELF in one
-   command. The plan orders the slot
+   --image runtime0.bin@0x41000000 --asset runtime1.bin@LOAD ... --entry
+   0x41000000 --elf os.elf --container PREFIX.manifest.json --output install`.
+   The `runtimeN.bin` files are the extents that `slot_extents` in
+   `apps/os/card.py` builds from the ELF's program headers, one per run of
+   segments ([sparse slots](#sparse-slots)). An image with an application image
+   area adds `--area areaN.bin@LOAD` for each of its extents.
+   `tools/card-boot.py` runs these steps from the ELF in one command. The plan orders the slot
    payload, then its header, then boot0 and the TOC1 package, so the new
    monitor is written only after a valid slot exists.
 4. Apply the plan to the working copy and run `boot-slots.py verify` on it.

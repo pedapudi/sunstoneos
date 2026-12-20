@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan a card's boot bundle from ordinary files; no command here opens a block device.
 
-The bundle holds the flat runtime and application area of the OS image, the stage-2 monitor package, a slot plan for
+The bundle holds the runtime and application area extents of the OS image, the stage-2 monitor package, a slot plan for
 the standby slot (tools/boot-slots.py) whose header names the image's build ID. The slot holds only the image: its
 configuration, firmware and inputs are files in the card's FAT32 partition, which `apps/os/card.py files` writes.
 

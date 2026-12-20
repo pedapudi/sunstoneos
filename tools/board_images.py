@@ -540,10 +540,11 @@ def prepare(args, info, live, out):
 def boot_once_slot(args):
     """Verify that the submitted image is the runtime the slot manifest names, and return the record the result carries.
 
-    The manifest is the plan of tools/boot-slots.py (or the card build's manifest): its kind 1 extent holds the flat runtime
-    image, whose SHA-256 must equal the hash of the flat runtime built from the submitted ELF (apps/os/card.py). An image
-    with an application image area needs the one kind 3 extent with the area's load address and SHA-256 (flat_area), and
-    an image without one needs none. The run then names exactly what the card boots; no byte of the card is read or written.
+    The manifest is the plan of tools/boot-slots.py (or the card build's manifest). Its extents, in order, must be exactly
+    the ones apps/os/card.py slot_extents builds from the submitted ELF: the image extent, any further runtime extents
+    and the application image area's extents, each by kind, load address, length and SHA-256. The slot is sparse, so no
+    one hash stands for the runtime; the record names the set (`extents_sha256`, card.extents_sha256) and its bytes. The
+    run then names exactly what the card boots; no byte of the card is read or written.
 
     It first requires a measured watchdog recovery for every stage of the chain (tools/boot_chain.py): a stage that hangs
     with no WDT0 reset leaves the board off USB until the card is removed."""
@@ -569,23 +570,16 @@ def boot_once_slot(args):
     extents = manifest.get('extents') if isinstance(manifest, dict) else None
     require(isinstance(extents, list) and extents and manifest.get('kind', 'a733-boot-slot-plan') == 'a733-boot-slot-plan',
             'The boot-once slot manifest has no boot slot extents.')
-    runtime = [e for e in extents if isinstance(e, dict) and e.get('kind') == 1]
-    require(len(runtime) == 1 and re.fullmatch(r'[0-9a-f]{64}', str(runtime[0].get('sha256', ''))),
-            'The boot-once slot manifest needs exactly one runtime extent (kind 1) with a SHA-256.')
     card = load('boot_once_runtime', ROOT/'apps/os/card.py')
-    flat = card.flat_runtime(args.image)
-    digest = hashlib.sha256(flat).hexdigest()
-    require(digest == runtime[0]['sha256'],
-            'The submitted image flattens to runtime %s, but the slot manifest names %s; the card would boot another image.'
-            % (digest, runtime[0]['sha256']))
-    area = card.flat_area(args.image)
-    named = [(e.get('load'), e.get('sha256')) for e in extents if isinstance(e, dict) and e.get('kind') == 3]
-    require(named == ([] if area is None else [(area[0], hashlib.sha256(area[1]).hexdigest())]),
-            'The slot manifest\'s application area extents %s differ from the submitted image\'s; the card would boot '
-            'another application.' % named)
+    expected = card.slot_extents(args.image)
+    wanted = [(e['kind'], e['load'], len(e['data']), hashlib.sha256(e['data']).hexdigest()) for e in expected]
+    named = [tuple(e.get(k) for k in ('kind', 'load', 'bytes', 'sha256')) if isinstance(e, dict) else None for e in extents]
+    require(named == wanted,
+            'The slot manifest\'s extents (kind, load, bytes, SHA-256) %s differ from the %d the submitted image carries, %s; '
+            'the card would boot another image.' % (named, len(wanted), wanted))
     return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'),
             'generation': manifest.get('generation'), 'entry': manifest.get('entry'),
-            'runtime_sha256': digest, 'runtime_bytes': len(flat),
+            'extents_sha256': card.extents_sha256(expected), 'payload_bytes': sum(len(e['data']) for e in expected),
             'extents': [{k: e.get(k) for k in ('name', 'kind', 'load', 'bytes', 'sha256')} for e in extents]}
 
 

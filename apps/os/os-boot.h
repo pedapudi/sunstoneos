@@ -16,7 +16,8 @@ struct os_boot {
     uint64_t boot_source, epoch, generation, armed_at, watchdog_mode, volume_base, volume_bytes;
     uint64_t ready;
 };
-/* The record; before EL3 admission every word is zero. */
+/* The record. EL3 admission writes every word before any EL1 code runs, so nothing here reads it earlier. The loaders write
+ * only file bytes (a card boot copies the extents of docs/boot-slots.md), so its section holds whatever the DRAM held before. */
 const struct os_boot *os_boot(void);
 /* WDT0's interval for a mode word the admission accepts, in counter ticks. */
 static inline uint64_t os_boot_watchdog_ticks(uint64_t mode){return (mode==0xb1?16u:4u)*UINT64_C(24000000);}

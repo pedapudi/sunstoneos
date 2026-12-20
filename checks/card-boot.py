@@ -108,13 +108,23 @@ def refusal(base, root, name, changes=None, report_edit=None):
 
 def boot_once_real_elf(base):
     """The runner's boot-once admission (tools/board_images.py boot_once_slot) on the real runtime ELF and the slot plan the
-    card build wrote: the ELF flattens to the plan's kind 1 extent, and one changed instruction byte at the entry is refused."""
+    card build wrote: the ELF's extents are the plan's extents, byte for byte by digest, and one changed instruction byte at
+    the entry is refused."""
     images = module('check_card_board_images', 'tools/board_images.py')
     plan = base.output/'slot/plan.json'
-    runtime = [e for e in json.loads(plan.read_text())['extents'] if e['kind'] == 1]
+    planned = json.loads(plan.read_text())['extents']
     # Every chain row has a measured recovery (tools/boot_chain.py), so the image checks decide.
     record = images.boot_once_slot(SimpleNamespace(image=base.image, boot_once_slot=plan))
-    assert len(runtime) == 1 and record['runtime_sha256'] == runtime[0]['sha256'] and record['entry'] == 0x41000000, record
+    held = card.slot_extents(base.image)
+    assert record['extents_sha256'] == card.extents_sha256(planned) == card.extents_sha256(held) and record['entry'] == 0x41000000, record
+    assert record['payload_bytes'] == sum(e['bytes'] for e in planned) == sum(len(e['data']) for e in held), record
+    # A manifest that drops an extent, or names the extents in another order, is another image.
+    for name, wrong in (('dropped', planned[:-1]), ('reordered', planned[::-1]), ('extra', planned + planned[-1:])):
+        if wrong == planned:continue
+        odd = write(base.output.parent/('boot-once-%s.json' % name), json.dumps({**json.loads(plan.read_text()), 'extents': wrong}).encode())
+        try:images.boot_once_slot(SimpleNamespace(image=base.image, boot_once_slot=odd))
+        except ValueError as error:assert 'another image' in str(error), error
+        else:raise AssertionError('A boot-once slot with %s extents was admitted' % name)
     changed = bytearray(base.image.read_bytes())
     phoff = struct.unpack_from('<Q', changed, 32)[0]
     stride, count = struct.unpack_from('<2H', changed, 54)
@@ -133,21 +143,76 @@ def boot_once_real_elf(base):
 
 
 
+def sparse_extents(image, held):
+    """Every byte of an extent is a load segment's file byte or a zero gap, and every segment byte lies in one extent. No
+    byte outside the extents is loaded, so none of the image's start-up may rely on a gap being zero: each memory range
+    past a segment's file bytes must be a .bss the start-up clears, or the one section whose writer is named."""
+    elf, loads, inside = card.runtime_elf(image)
+    segments = [p for p in loads + inside if p['p_filesz']]
+    covered = bytearray()
+    for e in held:
+        expect = bytearray(len(e['data']))
+        for p in segments:
+            if e['load'] <= p['p_vaddr'] < e['load'] + len(e['data']):
+                assert p['p_vaddr'] + p['p_filesz'] <= e['load'] + len(e['data']), 'a segment straddles two extents'
+                expect[p['p_vaddr'] - e['load']:p['p_vaddr'] - e['load'] + p['p_filesz']] = p.data()
+                covered += b'%d,' % p['p_vaddr']
+        assert bytes(expect) == e['data'], 'an extent holds bytes that no segment does'
+    assert sorted(covered.decode().split(',')[:-1], key=int) == sorted(str(p['p_vaddr']) for p in segments), 'a segment is in no extent'
+    # What the flat images used to write and the extents do not: the zero gaps between a group's first and last file byte.
+    # An allocated NOBITS section inside such a gap would have read as zero before and now holds what the DRAM held. The
+    # one such section is .os_boot, which EL3 admission writes whole (apps/os/admission.c os_boot_prepare, with the
+    # ready word last) before any read. The .bss is outside every extent, as it always was, and the start-up clears it.
+    symbols = {s.name: s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
+    spans = []
+    for group in (slots.IMAGE, slots.AREA):
+        mine = [e for e in held if e['kind'] == group or (group == slots.IMAGE and e['kind'] == slots.ASSET)]
+        if mine:
+            spans.append((min(e['load'] for e in mine), max(e['load'] + len(e['data']) for e in mine)))
+    # With the area as one extent, its own gaps are inside the extent and written as zeros, so only the runtime and the
+    # area's spans of extents that are not contiguous are gaps.
+    gaps = []
+    for low, high in spans:
+        at = low
+        for e in sorted((e for e in held if low <= e['load'] < high), key=lambda e: e['load']):
+            if e['load'] > at:
+                gaps.append((at, e['load']))
+            at = max(at, e['load'] + len(e['data']))
+    written_by_owner = {'.os_boot'}
+    for section in elf.iter_sections():
+        if section['sh_type'] != 'SHT_NOBITS' or not section['sh_flags'] & 2 or not section['sh_size']:
+            continue
+        low, high = section['sh_addr'], section['sh_addr'] + section['sh_size']
+        if any(low < b and a < high for a, b in gaps):
+            assert section.name in written_by_owner, ('a section in a gap that nothing writes', section.name, hex(low))
+    assert symbols['__bss_start'] <= elf.get_section_by_name('.bss')['sh_addr'] and \
+        elf.get_section_by_name('.bss')['sh_addr'] + elf.get_section_by_name('.bss')['sh_size'] <= symbols['__bss_end'], \
+        'the start-up does not clear the whole .bss'
+    passed('sparse-extents-hold-only-segment-bytes-and-no-start-up-relies-on-a-zero-gap')
+
+
 def end_to_end(base, root, second):
     result = card.prepare(base)
     image = base.image.read_bytes()
-    area = card.flat_area(image)
-    expected_area = [] if area is None else [(area[0], len(area[1]), card.sha(area[1]))]
-    assert [(e['load'], e['bytes'], e['sha256']) for e in result['extents'] if e['kind'] == slots.AREA] == expected_area
-    # The slot holds the image and its application area, and nothing else.
-    assert [e['kind'] for e in result['extents']] == [slots.IMAGE] + [slots.AREA] * len(expected_area), result['extents']
+    held = card.slot_extents(image)
+    assert [(e['kind'], e['load'], e['bytes'], e['sha256']) for e in result['extents']] == \
+        [(e['kind'], e['load'], len(e['data']), card.sha(e['data'])) for e in held]
+    # The slot holds the image's runtime extents and its application area's extents, and nothing else.
+    kinds = [e['kind'] for e in result['extents']]
+    assert kinds[0] == slots.IMAGE and set(kinds[1:]) <= {slots.ASSET, slots.AREA} and kinds == sorted(kinds), kinds
+    assert kinds.count(slots.AREA) <= slots.AREA_EXTENTS and len(kinds) <= slots.EXTENTS, kinds
+    sparse_extents(image, held)
+    runtime_bytes = sum(len(e['data']) for e in held)
+    print('slot payload bytes', runtime_bytes, 'extents', [(e['kind'], hex(e['load']), len(e['data'])) for e in held])
     assert result['card_cid'] == [11, 22, 33, 44] and result['target']['port'] == '3-1'
     assert result['original_backup'] == json.loads(base.allocation.read_text())['backup']
     # The header names the image's build ID: the bytes the link check read from the ELF, which the flat runtime holds.
     build_id = checker.check(base.image)['build_id']
     header = (base.output/'slot/header.bin').read_bytes()
     assert result['build_id'] == build_id and header[slots.BUILD_ID].hex() == build_id
-    assert bytes.fromhex(build_id) in (base.output/'runtime.bin').read_bytes()
+    assert any(bytes.fromhex(build_id) in path.read_bytes() for path in base.output.glob('runtime*.bin'))
+    assert sorted(p.name for p in base.output.glob('*.bin') if p.name.startswith(('runtime', 'area'))) == sorted(
+        e['name'] for e in result['extents'])
     for path in base.output.rglob('*'):
         if path.is_file():assert path.stat().st_mode & 0o222 == 0
     with base.card_image.open('rb') as source:
@@ -269,7 +334,7 @@ def main():
     runtime = base.image.read_bytes()
     for name, offset, fmt, value in (('machine',18,'H',0),('type',16,'H',3),('entry',24,'Q',0x41000004)):
         changed=bytearray(runtime);struct.pack_into('<'+fmt,changed,offset,value)
-        try:card.flat_runtime(bytes(changed))
+        try:card.slot_extents(bytes(changed))
         except ValueError:pass
         else:raise AssertionError('Invalid runtime ELF '+name+' accepted')
     changed=bytearray(runtime)
@@ -280,7 +345,7 @@ def main():
         kind,flags,_,load,_,size=struct.unpack_from('<II4Q',changed,at)
         if kind==1 and load<=0x41000000<load+size:
             struct.pack_into('<I',changed,at+4,flags&~1)
-    try:card.flat_runtime(bytes(changed))
+    try:card.slot_extents(bytes(changed))
     except ValueError:pass
     else:raise AssertionError('Uninitialized or nonexecutable entry accepted')
     elf, _, _ = card.runtime_elf(runtime)
@@ -289,7 +354,7 @@ def main():
     changed = bytearray(runtime)
     struct.pack_into('<I', changed, section_header + 4, 1)  # SHT_PROGBITS
     try:
-        card.flat_runtime(bytes(changed))
+        card.slot_extents(bytes(changed))
     except ValueError as error:
         assert str(error) == 'Invalid fixed runtime reservation: .os_el1_stacks'
     else:
