@@ -493,6 +493,34 @@ sector 256 (boot0 body bytes) and none at sector 2064 (zero in the stage 0
 capture), and enters FEL. No other restore files are kept for the first
 stage.
 
+## The boot timeline records each handover
+
+Every card boot records the generic counter (24 MHz, counting from reset) at
+each handover, and the OS prints them as one line of its boot log:
+
+```
+boot timeline gate=0.066 dram_enter=0.148 dram_ready=0.406 stage2=0.418 header=0.440 hash=7.019 handoff=7.948 os=7.958 ready=7.998
+```
+
+Each value is seconds since reset, except `hash`, which is how long stage 2
+spent computing SHA-256 over the slot's extents. The card read time is
+`handoff - header - hash`. A value that no stage recorded prints as `absent`.
+
+| Field | Recorded by | When |
+| --- | --- | --- |
+| `gate` | FEL recovery gate (`boot/a733/card-fel-gate.S`) | cold path, after WDT0 is armed |
+| `dram_enter`, `dram_ready` | card DRAM hook (`boot/a733/card-ddr-entry.S`) | at boot0's `init_DRAM` call and its return, restored or trained |
+| `stage2`, `header`, `hash`, `handoff` | stage 2 (`boot/a733/stage2/loader.c`, report words 8, 48, 49 and 9) | entry, after the slot headers, total hash time, branch to the OS |
+| `os`, `ready` | the OS at EL3 and after its services start | |
+
+The gate and the hook write the shared SRAM words at 0x86080..0x8609f (magic
+`BTL1`; layout in `include/a733_card_ddr_decision.h`). The OS reads them once
+at EL3 and clears the magic. `info diag/boot-timeline` gives the same values in
+ticks, with the bytes stage 2 read and the card's bus mode and clock. The
+network milestones that follow (`radio power on`, `radio firmware ready`,
+`Wi-Fi associated`, `DHCP request sent`, `SSH listening`, `address leased`)
+are separate lines of the same log, each with its counter value.
+
 ## Coexistence with the scratch partition and backups
 
 - **Separate write classes.** From an OS image the card's write fence admits
