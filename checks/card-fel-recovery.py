@@ -41,6 +41,8 @@ WDT_RESTART=0x0205000c
 
 MARKER=card.RTC_MARKER
 KEYED=0x16aa16aa
+TIMELINE_ADDR=0x86080
+TIMELINE_MAGIC=0x42544c31
 STAGE=card.RTC_STAGE<<16
 WARM,COLD,UNMARKED,ONCE,REQUESTED=0x4000,0x8000,0x2000,0x1000,0x0800
 BOOT_ONCE=crumbs.BOOT_ONCE
@@ -59,18 +61,19 @@ WDT_MODE,WDT_CONFIG,WDT_OUTPUT=0x02050014,0x02050010,0x02050018
 class Machine:
     """Entry state: the request (default), or no request with the marker zero
     (cold power-on) or set (watchdog return)."""
-    def __init__(self,raw,base=card.GATE,variant='',sctlr=FEL_SCTLR & ~0x1000,entry='request'):
-        self.raw,self.base,self.variant,self.sctlr=raw,base,variant,sctlr
+    def __init__(self,raw,base=card.GATE,variant='',sctlr=FEL_SCTLR & ~0x1000,entry='request',cntpct=0x10096a120):
+        self.raw,self.base,self.variant,self.sctlr,self.cntpct=raw,base,variant,sctlr,cntpct
         self.regs={card.RTC_TAG:0x5c0d0123,card.RTC_FLAG:card.FEL_FLAG if entry=='request' else 0,
                    card.RTC_LAST:IMAGE_CRUMB,MARKER:KEYED if entry=='warm' else 0,
                    WDT_CONFIG:1,WDT_MODE:0x41,WDT_OUTPUT:2}
         self.regs.update({FAULT_WORDS[name]:value for name,value in SENTINELS.items()})
         self.events,self.terminal,self.restarts=[],None,0
+        self.timeline=None
         self.decoder=Cs(CS_ARCH_ARM,CS_MODE_ARM)
 
     def run(self,helper=False):
         cpu=Uc(UC_ARCH_ARM,UC_MODE_ARM)
-        for base in sorted({self.base & ~4095,(self.base+len(self.raw)-1)&~4095,0,0x47000,0x70000}):
+        for base in sorted({self.base & ~4095,(self.base+len(self.raw)-1)&~4095,0,0x47000,0x70000,0x86000}):
             cpu.mem_map(base,4096)
         cpu.mem_write(self.base,self.raw)
         cpu.reg_write(arm.UC_ARM_REG_CPSR,0x60000153)
@@ -112,6 +115,12 @@ class Machine:
                 reg=re.search(r'\br\d+\b',ins.op_str)[0]
                 cpu.reg_write(getattr(arm,'UC_ARM_REG_'+reg.upper()),self.sctlr)
                 cpu.reg_write(arm.UC_ARM_REG_PC,address+4)
+            elif ins.mnemonic=='mrrc':
+                assert 'c14' in ins.op_str
+                regs=re.findall(r'\br\d+\b',ins.op_str)
+                cpu.reg_write(getattr(arm,'UC_ARM_REG_'+regs[0].upper()),self.cntpct & 0xffffffff)
+                cpu.reg_write(getattr(arm,'UC_ARM_REG_'+regs[1].upper()),self.cntpct >> 32)
+                cpu.reg_write(arm.UC_ARM_REG_PC,address+4)
             elif ins.mnemonic=='mcr':
                 reg=re.search(r'\br\d+\b',ins.op_str)[0]
                 if 'c1, c0' in ins.op_str:
@@ -128,6 +137,7 @@ class Machine:
         cpu.emu_start(self.base,0,count=10000)
         assert self.terminal is not None
         self.after=bytes(cpu.mem_read(self.base,len(self.raw)))
+        self.timeline=struct.unpack('<2I3Q',bytes(cpu.mem_read(TIMELINE_ADDR,32)))
         return self.terminal
 
     def writes(self):
@@ -177,6 +187,7 @@ def request_cases(name,raw,policy,code,cases):
                     assert m.events[i+1][0]=='dsb'
             record=crumbs.gate_record(m.regs[card.RTC_FLAG])
             assert record['requested'] and record['warm'] and not record['cold'] and record['mode']==0x41
+            assert m.timeline==(0,0,0,0,0)
             cases.append('%s-request-ARM32-%x-SCTLR-%x'%(name,base,state))
     # Translation, caches or an armed ROM redirect make ROM 0x20 unsafe: park.
     for case,address,value,expected in (
@@ -277,6 +288,7 @@ def cold_cases(name,raw,cases):
         assert order==[MARKER,card.RTC_FLAG,WDT_MODE,WDT_OUTPUT,WDT_CONFIG,WDT_MODE,WDT_RESTART]
         assert [e[2] for e in m.writes() if e[1]==WDT_MODE]==[0x16aa0000,0x16aa0000|card.GATE_WATCHDOG]
         assert m.sctlr==FEL_SCTLR & ~0x1000  # boot0's reset stub sets its own SCTLR
+        assert m.timeline==(TIMELINE_MAGIC,1,m.cntpct,0,0),m.timeline
         cases.append('%s-cold-marks-arms-16s-and-enters-boot0-from-mode-%x'%(name,mode))
     # A marker that does not read back cannot record the epoch: FEL.
     m=Machine(raw,entry='cold',variant='stuck-marker')
@@ -307,6 +319,7 @@ def boot_once_cases(name,raw,cases):
         # The record is read back after its write and before WDT0 is armed and boot0 entered.
         flag=next(i for i,e in enumerate(m.events) if e[0]=='write' and e[1]==card.RTC_FLAG)
         assert any(e[0]=='read' and e[1]==card.RTC_FLAG for e in m.events[flag:])
+        assert m.timeline==(TIMELINE_MAGIC,1,m.cntpct,0,0),m.timeline
         cases.append('%s-boot-once-from-mode-%x-takes-the-cold-path-once'%(name,mode))
         # Consume-once: the next reset, whatever WDT0 mode the run left, finds the cold record and enters FEL.
         for after in (0x41,0xb1,1,0):

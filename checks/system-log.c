@@ -1,5 +1,6 @@
 /* Host fixture for the native log. Each live ring holds one long record or several short ones. */
 #include "sunstone_log_owner.h"
+#include "a733_card_ddr_decision.h"
 #include "host_rtos.h"
 #include <assert.h>
 #include <errno.h>
@@ -250,6 +251,73 @@ static void concurrent(void)
     }
     for (unsigned i = 0; i < 2; ++i) assert(!pthread_join(workers[i], NULL));
 }
+static void boot_timeline_log(void)
+{
+    char line[OS_LOG_TIMELINE_BYTES + 1u];
+    struct a733_boot_timeline empty = {0};
+    size_t n = a733_boot_timeline_format(line, sizeof(line), &empty, 24000000u);
+    assert(n > 0 && n <= OS_LOG_TIMELINE_BYTES);
+    assert(!strcmp(line,
+        "boot timeline gate=absent dram=absent stage2=absent header=absent read=absent hash=absent "
+        "handoff=absent os=absent ready=absent read_bytes=absent sd=absent"));
+
+    struct a733_boot_timeline full = {
+        .valid = A733_BOOT_TL_GATE | A733_BOOT_TL_DRAM_ENTER | A733_BOOT_TL_DRAM_READY |
+                 A733_BOOT_TL_STAGE2_START | A733_BOOT_TL_STAGE2_HEADER | A733_BOOT_TL_STAGE2_READ |
+                 A733_BOOT_TL_STAGE2_HASH | A733_BOOT_TL_STAGE2_HANDOFF | A733_BOOT_TL_OS_START |
+                 A733_BOOT_TL_OS_READY | A733_BOOT_TL_STAGE2_SD,
+        .sd_timing = 1u,
+        .gate_ticks = 9888000u,
+        .dram_enter_ticks = 17544000u,
+        .dram_ready_ticks = 21648000u,
+        .stage2_start_ticks = 29592000u,
+        .stage2_header_ticks = 29784000u,
+        .stage2_read_ticks = 117600000u,
+        .stage2_hash_ticks = 146880000u,
+        .stage2_handoff_ticks = 147000000u,
+        .os_start_ticks = 190608000u,
+        .os_ready_ticks = 191832000u,
+        .stage2_read_bytes = 10496000u,
+        .sd_clock_hz = 50000000u,
+    };
+    n = a733_boot_timeline_format(line, sizeof(line), &full, 24000000u);
+    assert(n > 0 && n <= OS_LOG_TIMELINE_BYTES);
+    assert(!strcmp(line,
+        "boot timeline gate=0.412 dram=0.731..0.902 stage2=1.233 header=1.241 read=4.900 hash=6.120 "
+        "handoff=6.125 os=7.942 ready=7.993 read_bytes=10496000 sd=hs@50MHz"));
+
+    /* Round-trip the boot timeline line in the sealed boot prefix and network milestones in the live ring. */
+    static uint64_t boot_buf[SS_LOG_RECORD_WORDS(sizeof(OS_LOG_START) - 1) +
+                             SS_LOG_RECORD_WORDS(sizeof(OS_LOG_READY) - 1) +
+                             SS_LOG_RECORD_WORDS(OS_LOG_TIMELINE_BYTES)];
+    static uint64_t live_rows[SS_LOG_CORES][SS_LOG_STRIDE_WORDS(SUNSTONE_LOG_BYTES_PER_CORE)];
+    struct ss_log_storage live = {live_rows[0], SUNSTONE_LOG_BYTES_PER_CORE / sizeof(uint64_t),
+                                  sizeof(live_rows[0]) / sizeof(uint64_t)};
+    os_log_storage_init(&live, boot_buf, sizeof(boot_buf) / sizeof(boot_buf[0]));
+    os_log_boot_append(SS_LOG_INFO, OS_LOG_START);
+    os_log_boot_append(SS_LOG_INFO, line);
+    os_log_boot_ready();
+
+    static const char *const net_events[] = {
+        "radio power on", "radio firmware ready", "Wi-Fi associated",
+        "DHCP request sent", "SSH listening", "address leased"
+    };
+    for (unsigned i = 0; i < sizeof(net_events) / sizeof(net_events[0]); ++i) {
+        tick = 200000000u + (uint64_t)i * 24000000u;
+        os_log_milestone_at(net_events[i], tick);
+    }
+    struct ss_log_cursor c = begin();
+    expect(&c, 0, SS_LOG_BOOT, 0, OS_LOG_START);
+    expect(&c, 0, SS_LOG_BOOT, 1, line);
+    expect(&c, 0, SS_LOG_BOOT, 2, OS_LOG_READY);
+    for (unsigned i = 0; i < sizeof(net_events) / sizeof(net_events[0]); ++i) {
+        char expected[OS_LOG_MILESTONE_BYTES + 1u];
+        snprintf(expected, sizeof(expected), "%s ticks=%llu", net_events[i],
+                 (unsigned long long)(200000000u + (uint64_t)i * 24000000u));
+        expect(&c, 0, SS_LOG_BOOT, 3u + i, expected);
+    }
+    end(&c);
+}
 int main(void)
 {
     interleaving();
@@ -258,5 +326,6 @@ int main(void)
     retention();
     host_rtos_run(followers, NULL, 1, 10000);
     concurrent();
-    puts("system log: boot, SSH minute and link-loss retention, per-reader gaps, timestamp merge, concurrent wrap and follow wake passed");
+    boot_timeline_log();
+    puts("system log: boot, timeline, SSH minute and link-loss retention, per-reader gaps, timestamp merge, concurrent wrap and follow wake passed");
 }

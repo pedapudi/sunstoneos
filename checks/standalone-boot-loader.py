@@ -619,7 +619,21 @@ def main():
         per_slot = [struct.unpack_from('<4Q', report, 128 + 32 * s) for s in range(2)]
         status, detail, selected, generation = fields[3], fields[4], fields[5], fields[6]
         assert fields[:3] == (REPORT_MAGIC, 1, 512) and report_writes[-1] == 0x47008200
-        assert not any(report[192:320]) and not any(report[384:]) and not any(report[112:128])
+        assert not any(report[192:320]) and not any(report[408:]) and not any(report[112:128])
+        # reserved1[24..26]: stage-2 timeline counters (after headers, after payload reads, after payload hash).
+        tl_hdr, tl_read, tl_hash = struct.unpack_from('<3Q', report, 384)
+        if status == 1:
+            if counter_step:
+                assert fields[8] < tl_hdr < tl_read < tl_hash < fields[9], (
+                    name, fields[8], tl_hdr, tl_read, tl_hash, fields[9])
+            else:
+                assert fields[8] <= tl_hdr <= tl_read <= tl_hash <= fields[9]
+        elif status in (3, 4):
+            assert (fields[8] < tl_hdr < fields[9] if counter_step else fields[8] <= tl_hdr <= fields[9]), (
+                name, fields[8], tl_hdr, fields[9])
+            assert tl_read == 0 and tl_hash == 0, (name, tl_read, tl_hash)
+        elif status == 5:
+            assert tl_hdr == 0 and tl_read == 0 and tl_hash == 0, (name, tl_hdr, tl_read, tl_hash)
         # reserved1[23]: the TAG word as stage 2 read it at entry (the card gate's boot-loop times).
         assert struct.unpack_from('<Q', report, 376)[0] == board.values[0x07090100], name
         assert struct.unpack_from('<Q', report, 368)[0] == gate_record, name

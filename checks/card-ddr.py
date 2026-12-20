@@ -78,6 +78,8 @@ RTC_ESR, RTC_ELR, RTC_FAR = 0x07090114, 0x07090118, 0x0709011c
 RTC_MARKER = 0x070901f0
 MARKER_KEYED = 0x16aa16aa
 DECISION_MAGIC = 0x43445231  # A733_CARD_DDR_MAGIC ("CDR1") in include/a733_card_ddr_decision.h
+TIMELINE_ADDR = 0x86080
+TIMELINE_MAGIC = 0x42544c31  # A733_BOOT_TIMELINE_MAGIC ("BTL1") in include/a733_card_ddr_decision.h
 WDT_RESTART, WDT_CONFIG, WDT_MODE, WDT_OUTPUT = 0x0205000c, 0x02050010, 0x02050014, 0x02050018
 THS_GPADC24M, THS_BGR = 0x02002fc0, 0x02002fe4
 THS_BASE = 0x02522000
@@ -106,7 +108,7 @@ def ths_sid_words(factory_tenth_c=300, factory_code=2338):
     return w0, w1
 
 
-def run_composed_gate(composed, rtc_regs=None, wdt_mode=0x41, sctlr=0x00c50838):
+def run_composed_gate(composed, rtc_regs=None, wdt_mode=0x41, sctlr=0x00c50838, cntpct=9888000):
     """Execute the exact composed first stage from 0x47000 through word-0 branch and gate."""
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.mem_map(0, 0x1000)
@@ -118,7 +120,7 @@ def run_composed_gate(composed, rtc_regs=None, wdt_mode=0x41, sctlr=0x00c50838):
     }
     if rtc_regs:
         regs.update(rtc_regs)
-    state = {'terminal': None, 'sctlr': sctlr, 'restarts': 0, 'writes': []}
+    state = {'terminal': None, 'sctlr': sctlr, 'restarts': 0, 'writes': [], 'cntpct': cntpct}
     md_arm = Cs(CS_ARCH_ARM, CS_MODE_ARM)
 
     def read(uc, offset, size, base):
@@ -156,6 +158,11 @@ def run_composed_gate(composed, rtc_regs=None, wdt_mode=0x41, sctlr=0x00c50838):
             reg = re.search(r'\br\d+\b', ins.op_str)[0]
             uc.reg_write(getattr(sys.modules['unicorn.arm_const'], 'UC_ARM_REG_' + reg.upper()), state['sctlr'])
             uc.reg_write(UC_ARM_REG_PC, address + 4)
+        elif ins.mnemonic == 'mrrc':
+            regs_m = re.findall(r'\br\d+\b', ins.op_str)
+            uc.reg_write(getattr(sys.modules['unicorn.arm_const'], 'UC_ARM_REG_' + regs_m[0].upper()), cntpct & 0xffffffff)
+            uc.reg_write(getattr(sys.modules['unicorn.arm_const'], 'UC_ARM_REG_' + regs_m[1].upper()), cntpct >> 32)
+            uc.reg_write(UC_ARM_REG_PC, address + 4)
         elif ins.mnemonic == 'mcr':
             if 'c1, c0' in ins.op_str:
                 reg = re.search(r'\br\d+\b', ins.op_str)[0]
@@ -170,13 +177,16 @@ def run_composed_gate(composed, rtc_regs=None, wdt_mode=0x41, sctlr=0x00c50838):
     cpu.hook_add(UC_HOOK_CODE, code)
     cpu.emu_start(0x47000, 0, count=20000)
     assert state['terminal'] is not None
+    state['timeline_bytes'] = bytes(cpu.mem_read(TIMELINE_ADDR, 32))
+    state['timeline'] = struct.unpack('<2I3Q', state['timeline_bytes'])
     return state['terminal'], regs, state
 
 
 def run_card_boot(composed, original, manifest, helper, record_a, record_b, parsed,
                   rtc_regs, case='nominal', ths_temp_mc=30000, ths_mode='ok',
                   helper_a_corrupt=False, helper_b_corrupt=False, tick_step=100,
-                  gpadc_init=0, cntfrq=0, sctlr=0x00c50838, selector=0, sd0_overrides=None):
+                  gpadc_init=0, cntfrq=0, sctlr=0x00c50838, selector=0, sd0_overrides=None,
+                  gate_timeline=None, start_ticks=17000000):
     """Execute card_boot (at 0x5e216) inside the exact composed first stage with modeled boot0 + THS + PHY.
 
     Defaults match real A733 card-boot hardware state before init_DRAM:
@@ -193,6 +203,8 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
     # Load the exact composed image (first 0x3c000 bytes are boot0; 0x3c000..0x3c400 is the gate,
     # which boot0's BSS overwrites after gate->0x47b00, just as on hardware).
     cpu.mem_write(0x47000, composed)
+    if gate_timeline is not None:
+        cpu.mem_write(TIMELINE_ADDR, gate_timeline)
     cpu.mem_write(0x831f8, original[0x574:0x5f4])
     cpu.mem_write(0x03006200, struct.pack('<4I', *parsed['chip_id']))
     # Non-trivial SID thermal calibration words at 0x03006244..0x0300624b so corr != 2048.
@@ -320,7 +332,7 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
             arm_sites[ins.address] = (ins.mnemonic, ins.op_str)
 
     state = {
-        'ticks': 0, 'instructions': 0, 'reads': 0, 'init': 0, 'timing': 0,
+        'ticks': start_ticks, 'instructions': 0, 'reads': 0, 'init': 0, 'timing': 0,
         'continuation': 0, 'writes': 0, 'dram': 0, 'stop': 0, 'fault': False,
         'ucclk': [], 'wfe': False, 'returned': False,
     }
@@ -467,6 +479,7 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
         else:
             assert not ths_state['gpadc_writes'], (case, ths_state)
     mail = [r32(0x86000 + 4 * i) for i in range(32)]
+    state['timeline'] = struct.unpack('<2I3Q', bytes(cpu.mem_read(TIMELINE_ADDR, 32)))
     if state['returned']:
         assert cpu.reg_read(UC_ARM_REG_SP) == 0x8c000
         for i, reg in enumerate(CALLEE_REGS):
@@ -622,24 +635,36 @@ def main():
     man_exp = builds['exp']['manifest']
     hlp_exp = builds['exp']['helper']
 
-    term, regs, _ = run_composed_gate(comp_def, {RTC_MARKER: MARKER_KEYED, RTC_GP2: 0}, wdt_mode=1)
+    term, regs, gst = run_composed_gate(comp_def, {RTC_MARKER: MARKER_KEYED, RTC_GP2: 0}, wdt_mode=1)
     assert term == 'rom' and regs[WDT_MODE] == 0 and regs[RTC_GP2] == 0x0c024001
+    assert gst['timeline'] == (0, 0, 0, 0, 0)
     cases.append('composed-warm-to-fel')
 
-    term, regs, _ = run_composed_gate(comp_def, {RTC_MARKER: 0, RTC_GP2: 0x5aa5a55a}, wdt_mode=0x41)
+    term, regs, gst = run_composed_gate(comp_def, {RTC_MARKER: 0, RTC_GP2: 0x5aa5a55a}, wdt_mode=0x41)
     assert term == 'rom' and regs[WDT_MODE] == 0 and regs[RTC_GP2] == 0x0c024841
+    assert gst['timeline'] == (0, 0, 0, 0, 0)
     cases.append('composed-request-to-fel')
 
     # 4. Boot-once -> composed gate -> card_boot -> temperature-stamped restore success (35 C vs 30 C +/- 15 C),
     # running with real card-boot defaults (CNTFRQ=0, SCTLR=0x00c50838).
-    term, regs, _ = run_composed_gate(comp_def, {RTC_MARKER: MARKER_KEYED, RTC_GP2: crumbs.BOOT_ONCE}, wdt_mode=0)
+    term, regs, gst = run_composed_gate(comp_def, {RTC_MARKER: MARKER_KEYED, RTC_GP2: crumbs.BOOT_ONCE}, wdt_mode=0)
     assert term == 'cold' and regs[RTC_GP2] == 0x0c029000 and regs[WDT_MODE] == 0xb1
+    assert gst['timeline'] == (TIMELINE_MAGIC, 1, gst['cntpct'], 0, 0)
     st, rtc, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
-                                  rtc_regs=regs, ths_temp_mc=35000)
+                                  rtc_regs=regs, ths_temp_mc=35000, gate_timeline=gst['timeline_bytes'])
     assert st['returned'] and st['stop'] == 0 and st['timing'] == 1 and st['writes'] == 879
     assert st['ucclk'] == [3, 0] and mail[19] == 2 and mail[20] == 1 and abs(mail[21] - 35000) <= 62
     assert mail[0] == DECISION_MAGIC and mail[1] == 0x01000002, [hex(x) for x in mail[:2]]
+    tl_magic, tl_valid, tl_gate, tl_enter, tl_ready = st['timeline']
+    assert tl_magic == TIMELINE_MAGIC and tl_valid == 7 and tl_gate == gst['cntpct'] and tl_gate < tl_enter < tl_ready, st['timeline']
     cases.append('composed-boot-once-temp-stamped-restore-newest-B-cntfrq-0')
+
+    # 4.1 Card boot without gate timeline magic (stock gate) initializes timeline with gate absent (valid=6).
+    st_nogate, _, _ = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                    rtc_regs=regs, ths_temp_mc=35000, gate_timeline=None)
+    tl_magic, tl_valid, tl_gate, tl_enter, tl_ready = st_nogate['timeline']
+    assert tl_magic == TIMELINE_MAGIC and tl_valid == 6 and tl_gate == 0 and 0 < tl_enter < tl_ready, st_nogate['timeline']
+    cases.append('composed-timeline-without-gate-leaves-gate-absent')
 
     # 4a. CNTFRQ=24 MHz also admits; foreign CNTFRQ and enabled SCTLR M/C/I bits decline with exact decision words.
     st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
@@ -648,9 +673,11 @@ def main():
     cases.append('composed-cntfrq-24mhz-admits')
 
     st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
-                                rtc_regs=regs, ths_temp_mc=35000, cntfrq=25000000)
+                                rtc_regs=regs, ths_temp_mc=35000, cntfrq=25000000, gate_timeline=gst['timeline_bytes'])
     assert st['returned'] and st['timing'] == 4 and st['reads'] == 0 and st['writes'] == 0
     assert mail[0] == DECISION_MAGIC and mail[1] == 0x02040002, [hex(x) for x in mail[:2]]
+    tl_magic, tl_valid, tl_gate, tl_enter, tl_ready = st['timeline']
+    assert tl_magic == TIMELINE_MAGIC and tl_valid == 7 and tl_gate < tl_enter < tl_ready, st['timeline']
     cases.append('composed-foreign-cntfrq-declines')
 
     for bit_name, bit_val in (('M', 0x1), ('C', 0x4), ('I', 0x1000)):
