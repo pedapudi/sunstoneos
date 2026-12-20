@@ -38,15 +38,12 @@
 #define A733_CARD_DDR_POLICY_RETRAIN  2
 #define A733_CARD_DDR_POLICY_DISABLED 3
 
-/* SD0 metadata details (STEP_SD0). */
-#define A733_CARD_DDR_SD0_INIT_FLAG  1 /* [0x83c14] != 1 */
-#define A733_CARD_DDR_SD0_DEV_PTR    2 /* [0x83648] != 0x838f8 */
-#define A733_CARD_DDR_SD0_HOST_PTR   3 /* [0x838f8+0x20] != 0x83858 */
-#define A733_CARD_DDR_SD0_REG_BASE   4 /* [0x83858+0x00] != 0x04020000 */
-#define A733_CARD_DDR_SD0_FIFO_ADDR  5 /* [0x83858+0x14] != 0x04020200 */
-#define A733_CARD_DDR_SD0_SEND_CMD   6 /* [0x838f8+0xa8] != 0x5b32d */
-#define A733_CARD_DDR_SD0_BLOCK_LEN  7 /* [0x838f8+0x90] != 512 */
-#define A733_CARD_DDR_SD0_BMAX_ZERO  8 /* [0x838f8+0xe8] == 0 */
+/* SD0 metadata details (STEP_SD0): card_sd0_check counts up from INIT_FLAG:
+ *   1 = [0x83c14] != 1 (init flag)      5 = [0x83858+0x14] != 0x04020200 (FIFO)
+ *   2 = [0x83648] != 0x838f8 (dev ptr)  6 = [0x838f8+0xa8] != 0x5b32d (send_cmd)
+ *   3 = [0x838f8+0x20] != 0x83858       7 = [0x838f8+0x90] != 512 (block len)
+ *   4 = [0x83858+0x00] != 0x04020000    8 = [0x838f8+0xe8] == 0 (b_max zero) */
+#define A733_CARD_DDR_SD0_INIT_FLAG 1
 
 /* CPU/capacity details (STEP_CAPACITY). */
 #define A733_CARD_DDR_CAP_SCTLR     1 /* SCTLR & 0x1005 != 0 */
@@ -62,8 +59,11 @@
 #define A733_CARD_DDR_REC_LENGTH   19 /* payload length == 0 or > 0x6000 - 128 */
 
 #ifndef __ASSEMBLER__
-#include <stddef.h>
 #include <stdint.h>
+
+#define A733_CARD_DDR_STEP_COUNT 7u
+#define A733_CARD_DDR_STEP_NAMES \
+    "none", "policy_gate", "selector", "sd0_state", "capacity", "helper_crc", "record_select"
 
 static inline uint32_t a733_card_ddr_decision(uint32_t outcome, uint32_t step, uint32_t detail)
 {
@@ -74,97 +74,10 @@ static inline uint32_t a733_card_ddr_outcome(uint32_t word) { return (word >> 24
 static inline uint32_t a733_card_ddr_step(uint32_t word) { return (word >> 16) & 0xffu; }
 static inline uint32_t a733_card_ddr_detail(uint32_t word) { return word & 0xffffu; }
 
-/* Format a short human-readable reason for the decision word (never overflows cap). */
-static inline void a733_card_ddr_reason(uint32_t word, char *out, size_t cap)
+static inline const char *a733_card_ddr_step_name(uint32_t step)
 {
-    if (!cap) return;
-    size_t pos = 0;
-    const uint32_t outcome = a733_card_ddr_outcome(word);
-    const uint32_t step = a733_card_ddr_step(word);
-    const uint32_t detail = a733_card_ddr_detail(word);
-
-    #define A733_CDR_PUT(str) do { \
-        for (const char *p_ = (str); *p_ && pos + 1 < cap; ++p_) out[pos++] = *p_; \
-    } while (0)
-    #define A733_CDR_HEX(val, nibbles) do { \
-        static const char hd_[] = "0123456789abcdef"; \
-        for (unsigned sh_ = (nibbles); sh_-- && pos + 1 < cap; ) \
-            out[pos++] = hd_[((val) >> (sh_ * 4u)) & 0xfu]; \
-    } while (0)
-    #define A733_CDR_REC(code) do { \
-        switch (code) { \
-        case 1u:  A733_CDR_PUT("geometry"); break; \
-        case 2u:  A733_CDR_PUT("header_crc"); break; \
-        case 3u:  A733_CDR_PUT("payload_crc"); break; \
-        case 4u:  A733_CDR_PUT("chip"); break; \
-        case 5u:  A733_CDR_PUT("boot0"); break; \
-        case 6u:  A733_CDR_PUT("strap"); break; \
-        case 16u: A733_CDR_PUT("temp"); break; \
-        case A733_CARD_DDR_REC_MAGIC:    A733_CDR_PUT("blank"); break; \
-        case A733_CARD_DDR_REC_GEN_ZERO: A733_CDR_PUT("gen0"); break; \
-        case A733_CARD_DDR_REC_LENGTH:   A733_CDR_PUT("length"); break; \
-        default: A733_CDR_PUT("0x"); A733_CDR_HEX(code, 2); break; \
-        } \
-    } while (0)
-
-    if (!word) {
-        A733_CDR_PUT("absent");
-    } else if (outcome == A733_CARD_DDR_OUTCOME_RESTORED) {
-        if (detail == 1u) A733_CDR_PUT("copy=A");
-        else if (detail == 2u) A733_CDR_PUT("copy=B");
-        else { A733_CDR_PUT("copy=0x"); A733_CDR_HEX(detail, 4); }
-    } else if (outcome == A733_CARD_DDR_OUTCOME_DECLINED) {
-        switch (step) {
-        case A733_CARD_DDR_STEP_POLICY:
-            if (detail == A733_CARD_DDR_POLICY_OS_FAULT) A733_CDR_PUT("os_fault");
-            else if (detail == A733_CARD_DDR_POLICY_RETRAIN) A733_CDR_PUT("retrain");
-            else if (detail == A733_CARD_DDR_POLICY_DISABLED) A733_CDR_PUT("disabled");
-            else { A733_CDR_PUT("0x"); A733_CDR_HEX(detail, 4); }
-            break;
-        case A733_CARD_DDR_STEP_SELECTOR:
-            A733_CDR_PUT("sel=0x"); A733_CDR_HEX(detail & 0xffu, 2);
-            break;
-        case A733_CARD_DDR_STEP_SD0:
-            switch (detail) {
-            case A733_CARD_DDR_SD0_INIT_FLAG: A733_CDR_PUT("init_flag"); break;
-            case A733_CARD_DDR_SD0_DEV_PTR:   A733_CDR_PUT("dev_ptr"); break;
-            case A733_CARD_DDR_SD0_HOST_PTR:  A733_CDR_PUT("host_ptr"); break;
-            case A733_CARD_DDR_SD0_REG_BASE:  A733_CDR_PUT("reg_base"); break;
-            case A733_CARD_DDR_SD0_FIFO_ADDR: A733_CDR_PUT("fifo_addr"); break;
-            case A733_CARD_DDR_SD0_SEND_CMD:  A733_CDR_PUT("send_cmd"); break;
-            case A733_CARD_DDR_SD0_BLOCK_LEN: A733_CDR_PUT("block_len"); break;
-            case A733_CARD_DDR_SD0_BMAX_ZERO: A733_CDR_PUT("bmax_zero"); break;
-            default: A733_CDR_PUT("0x"); A733_CDR_HEX(detail, 4); break;
-            }
-            break;
-        case A733_CARD_DDR_STEP_CAPACITY:
-            switch (detail) {
-            case A733_CARD_DDR_CAP_SCTLR:     A733_CDR_PUT("sctlr"); break;
-            case A733_CARD_DDR_CAP_CNTFRQ:    A733_CDR_PUT("cntfrq"); break;
-            case A733_CARD_DDR_CAP_OVERFLOW:  A733_CDR_PUT("lba_overflow"); break;
-            case A733_CARD_DDR_CAP_TOO_SMALL: A733_CDR_PUT("too_small"); break;
-            default: A733_CDR_PUT("0x"); A733_CDR_HEX(detail, 4); break;
-            }
-            break;
-        case A733_CARD_DDR_STEP_HELPER_CRC:
-            A733_CDR_PUT("both_crc");
-            break;
-        case A733_CARD_DDR_STEP_RECORD:
-            A733_CDR_PUT("a="); A733_CDR_REC(detail & 0xffu);
-            A733_CDR_PUT(",b="); A733_CDR_REC((detail >> 8) & 0xffu);
-            break;
-        default:
-            A733_CDR_PUT("0x"); A733_CDR_HEX(word, 8);
-            break;
-        }
-    } else {
-        A733_CDR_PUT("0x"); A733_CDR_HEX(word, 8);
-    }
-
-    #undef A733_CDR_REC
-    #undef A733_CDR_HEX
-    #undef A733_CDR_PUT
-    out[pos] = '\0';
+    static const char *const names[A733_CARD_DDR_STEP_COUNT] = { A733_CARD_DDR_STEP_NAMES };
+    return step < A733_CARD_DDR_STEP_COUNT ? names[step] : "unknown";
 }
 
 #endif

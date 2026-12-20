@@ -76,26 +76,6 @@ static struct ss_obs_cell field(const char *path,const char *name)
     free(schema.data); free(sample.data); ss_obs_close(&reader);
     return cell;
 }
-static void field_string(const char *path,const char *name,char *out,size_t cap)
-{
-    struct ss_obs_reader reader={0};
-    assert(ss_obs_open(lookup(path),&reader)==0);
-    struct ss_obs_buf schema={0}, sample={0};
-    assert(ss_obs_schema(&reader,&schema)==-ENOSPC && ss_obs_read(&reader,&sample)==-ENOSPC);
-    schema.data=malloc(schema.capacity=schema.needed);
-    sample.data=malloc(sample.capacity=sample.needed);
-    assert(schema.data && sample.data && ss_obs_schema(&reader,&schema)==0 && ss_obs_read(&reader,&sample)==0);
-    const struct ss_obs_schema_info *s=schema.data;
-    const struct ss_obs_row *row=sample.data;
-    size_t i=0;
-    while(i<s->count && strcmp(ss_obs_text(s,ss_obs_fields(s)[i].name),name))++i;
-    assert(i<s->count);
-    struct ss_obs_cell cell=ss_obs_cells(row)[i];
-    assert(cell.present && cell.bytes < cap);
-    memcpy(out,ss_obs_text(row,cell.value),cell.bytes);
-    out[cell.bytes]='\0';
-    free(schema.data); free(sample.data); ss_obs_close(&reader);
-}
 
 static pthread_mutex_t ledger_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_barrier_t ledger_start;
@@ -203,26 +183,18 @@ int main(void)
     assert(!field("rt/class/quiet-a55","wake_mean_ns").present && !field("rt/class/quiet-a55","wake_max_ns").present);
     assert(field("rt/class/streaming-a55","wake_mean_ns").value==30000 && field("rt/class/streaming-a55","wake_max_ns").value==37000);
     assert(field("rt/class/service","wake_mean_ns").value==137000 && field("rt/class/service","wake_max_ns").value==244800);
-    char reason[48];
     dram_restore_word=0;
     assert(field("diag/dram-restore","outcome").value==0 && !field("diag/dram-restore","detail").present);
-    field_string("diag/dram-restore","reason",reason,sizeof reason);
-    assert(!strcmp(reason,"absent"));
+    assert(field("diag/dram-restore","raw").value==0);
     dram_restore_word=a733_card_ddr_decision(A733_CARD_DDR_OUTCOME_RESTORED,A733_CARD_DDR_STEP_NONE,2);
     assert(field("diag/dram-restore","outcome").value==1 && field("diag/dram-restore","step").value==0);
     assert(field("diag/dram-restore","detail").value==2 && field("diag/dram-restore","raw").value==dram_restore_word);
-    field_string("diag/dram-restore","reason",reason,sizeof reason);
-    assert(!strcmp(reason,"copy=B"));
     dram_restore_word=a733_card_ddr_decision(A733_CARD_DDR_OUTCOME_DECLINED,A733_CARD_DDR_STEP_CAPACITY,A733_CARD_DDR_CAP_CNTFRQ);
     assert(field("diag/dram-restore","outcome").value==2 && field("diag/dram-restore","step").value==4);
     assert(field("diag/dram-restore","detail").value==2 && field("diag/dram-restore","raw").value==dram_restore_word);
-    field_string("diag/dram-restore","reason",reason,sizeof reason);
-    assert(!strcmp(reason,"cntfrq"));
     dram_restore_word=a733_card_ddr_decision(A733_CARD_DDR_OUTCOME_DECLINED,A733_CARD_DDR_STEP_RECORD,
                                              (A733_CARD_DDR_REC_MAGIC<<8)|6u);
     assert(field("diag/dram-restore","outcome").value==2 && field("diag/dram-restore","step").value==6);
-    assert(field("diag/dram-restore","detail").value==0x1106);
-    field_string("diag/dram-restore","reason",reason,sizeof reason);
-    assert(!strcmp(reason,"a=strap,b=blank"));
+    assert(field("diag/dram-restore","detail").value==0x1106 && field("diag/dram-restore","raw").value==dram_restore_word);
     return 0;
 }

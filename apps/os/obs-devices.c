@@ -365,15 +365,12 @@ static struct ss_obs_writer rt_classes[A733_RT_CLASS_COUNT];
 
 extern uint32_t board_dram_restore_decision(void) __attribute__((weak));
 static const char *const dram_restore_outcomes[] = {"absent", "restored", "declined", "unknown"};
-static const char *const dram_restore_steps[] = {
-    "none", "policy_gate", "selector", "sd0_state", "capacity", "helper_crc", "record_select", "unknown"
-};
+static const char *const dram_restore_steps[] = { A733_CARD_DDR_STEP_NAMES, "unknown" };
 static const struct ss_obs_field dram_restore_fields[] = {
     E("outcome", dram_restore_outcomes, "Card DRAM restore boot0 outcome"),
     E("step", dram_restore_steps, "Step where pre-admission declined"),
     U("detail", NULL, "Step-specific copy or decline detail"),
-    U("raw", NULL, "Raw 32-bit decision word from SRAM 0x86004"),
-    {.name="reason", .type=SS_OBS_STRING, .kind=SS_OBS_GAUGE, .meaning="Human-readable decision summary", .max_bytes=48}
+    U("raw", NULL, "Raw 32-bit decision word from SRAM 0x86004")
 };
 static struct ss_obs_writer dram_restore_row;
 
@@ -388,14 +385,11 @@ static int read_dram_restore(void *ctx, struct os_obs_output *out)
         : raw_outcome == A733_CARD_DDR_OUTCOME_RESTORED ? 1u
         : raw_outcome == A733_CARD_DDR_OUTCOME_DECLINED ? 2u : 3u;
     const uint64_t step = !word || raw_outcome != A733_CARD_DDR_OUTCOME_DECLINED ? 0u
-        : raw_step <= A733_CARD_DDR_STEP_RECORD ? raw_step : 7u;
-    char reason[48];
-    a733_card_ddr_reason(word, reason, sizeof reason);
+        : raw_step < A733_CARD_DDR_STEP_COUNT ? raw_step : A733_CARD_DDR_STEP_COUNT;
     out->row->ticks = ss_counter_ticks();
     out->row->frequency = a733_counter_time_frequency();
     struct ss_obs_value values[] = {
-        VALUE(outcome), VALUE(step), MAYBE(word != 0u, detail), VALUE(word),
-        {.present=true, .as.string={reason, strlen(reason)}}
+        VALUE(outcome), VALUE(step), MAYBE(word != 0u, detail), VALUE(word)
     };
     for (size_t i = 0; i < COUNT(values); ++i) {
         int r = os_obs_set(out, i, values[i]);

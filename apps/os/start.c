@@ -26,30 +26,27 @@ static void log_dram_restore(void)
     const uint32_t word = board_dram_restore_decision ? board_dram_restore_decision() : 0u;
     char line[OS_LOG_MILESTONE_BYTES + 1u];
     size_t n = 0;
+    static const char hex[] = "0123456789abcdef";
     #define PUT(s) do { for (const char *p_ = (s); *p_ && n < OS_LOG_MILESTONE_BYTES; ++p_) line[n++] = *p_; } while (0)
+    #define PUT_HEX(v, nibs) do { for (unsigned sh_ = (nibs); sh_-- && n < OS_LOG_MILESTONE_BYTES; ) line[n++] = hex[((v) >> (sh_ * 4u)) & 0xfu]; } while (0)
     PUT("dram-restore ");
     if (!word) {
         PUT("absent");
     } else {
         const uint32_t outcome = a733_card_ddr_outcome(word);
-        const uint32_t step = a733_card_ddr_step(word);
         PUT(outcome == A733_CARD_DDR_OUTCOME_RESTORED ? "restored 0x" :
             outcome == A733_CARD_DDR_OUTCOME_DECLINED ? "declined 0x" : "unknown 0x");
-        static const char hex[] = "0123456789abcdef";
-        for (unsigned sh = 8; sh-- && n < OS_LOG_MILESTONE_BYTES; )
-            line[n++] = hex[(word >> (sh * 4u)) & 0xfu];
-        PUT(" ");
-        if (outcome == A733_CARD_DDR_OUTCOME_DECLINED && step != A733_CARD_DDR_STEP_RECORD) {
-            static const char *const steps[] = {
-                "none", "policy_gate", "selector", "sd0_state", "capacity", "helper_crc", "record_select"
-            };
-            PUT(step < sizeof(steps) / sizeof(steps[0]) ? steps[step] : "unknown");
-            PUT(":");
+        PUT_HEX(word, 8u);
+        if (outcome == A733_CARD_DDR_OUTCOME_DECLINED) {
+            PUT(" step=");
+            PUT(a733_card_ddr_step_name(a733_card_ddr_step(word)));
         }
-        char reason[48];
-        a733_card_ddr_reason(word, reason, sizeof reason);
-        PUT(reason);
+        if (outcome == A733_CARD_DDR_OUTCOME_RESTORED || outcome == A733_CARD_DDR_OUTCOME_DECLINED) {
+            PUT(" detail=0x");
+            PUT_HEX(a733_card_ddr_detail(word), 4u);
+        }
     }
+    #undef PUT_HEX
     #undef PUT
     line[n] = '\0';
     os_log_boot_append(SS_LOG_INFO, line);
