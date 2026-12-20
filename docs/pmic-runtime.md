@@ -259,11 +259,11 @@ wiring separately. A PMIC snapshot cannot select or prove that topology.
 BLDO2 reads enable register `0x20` bit7 and selector `0x2b` bits4:0.
 Its source-defined range is 0.5–3.4 V in 100 mV steps; selector 13 represents
 1.8 V. Selectors 30 and 31 retain their raw bytes with `decoded=0` and no
-programmed voltage. Enable state is decoded independently. The PCIe
-service (`apps/os/pcie.c`) reserves BLDO1 for the PD bank, following the detailed
-power sheet. Physical admission must still establish the fitted-board route;
-a BLDO2 snapshot cannot establish BLDO1 stability. COMB1 analog supplies remain
-separately identified and admitted.
+programmed voltage. Enable state is decoded independently. The PD bank, which
+drives the PCIe service's PERST# and slot power enable, is supplied from
+DC1SW2 at 3.3 V ([header logic level](board-wiring.md#the-40-pin-header-uses-33-v-logic)),
+and the PCIe service (`apps/os/pcie.c`) reads back DC1SW2. COMB1 analog
+supplies remain separately identified and admitted.
 
 DC1SW2 reads enable register `0x11` bit4 and the shared DCDC1 selector at
 `0x12` bits4:0. Its range is 1.0–3.8 V in 100 mV steps. CLDO5 reads enable

@@ -4,7 +4,7 @@
  * after a FEL boot, no configuration request before 100 ms after training, readiness retries until 1 s after PERST#
  * release, the identity and link reported, a board with nothing attached, and close. The slot's power enable (PD23)
  * rises before the PHY starts and at least 100 ms before PERST#, and falls after PERST# at close; the PD bank's supply
- * (BLDO1) is read back first and a wrong or disabled setpoint refuses the open.
+ * (DC1SW2, 3.3 V) is read back first and a wrong or disabled setpoint refuses the open.
  *
  * Behind the port, an NVMe controller model exercises the NVMe service (apps/os/nvme.c): BAR placement, the
  * controller's disable and enable, Identify, the I/O queue pair, reads and writes split at MDTS with PRP1, PRP2 and
@@ -63,8 +63,8 @@ static void parents_on(void)
 static a733_clock_mask_t held_shared,held_exclusive;static int clock_held,serdes_exclusive_seen;
 /* PD22. */
 static int perst_leased,perst_high,pwren_high;static uint64_t perst_low_at,perst_high_at,powered_at;
-/* BLDO1 as the PMIC reports it, and its lease. */
-static unsigned rail_enabled=1;static uint32_t rail_uv=1800000;static int rail_held;
+/* DC1SW2 as the PMIC reports it, and its lease. */
+static unsigned rail_enabled=1;static uint32_t rail_uv=3300000;static int rail_held;
 /* The port. */
 enum { ATTACHED, ABSENT };
 static int device=ATTACHED;
@@ -480,7 +480,7 @@ int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint
 }
 int os_owner_rail(uint64_t id,unsigned rail,struct a733_rail_token *lease,unsigned *enabled,uint32_t *uv)
 {
-    assert(id==OWNER_ID&&rail==A733_RAIL_BLDO1&&!lease->id&&!rail_held&&!clock_held&&!perst_leased);
+    assert(id==OWNER_ID&&rail==A733_RAIL_DC1SW2&&!lease->id&&!rail_held&&!clock_held&&!perst_leased);
     rail_held=1;lease->id=3;*enabled=rail_enabled;*uv=rail_uv;return 1;
 }
 static int rail_release_fails;
@@ -692,12 +692,12 @@ int main(void)
     *word(PCK7+8)=8;
     assert(ss_pcie_open()==1&&ss_pcie_close()==1);
 
-    /* BLDO1 off, or at another setpoint than sheet 2's 1.8 V: refused before the slot is driven. */
+    /* DC1SW2 off, or at another setpoint than the PD bank's measured 3.3 V: refused before the slot is driven. */
     rail_enabled=0;
     assert(ss_pcie_open()==-1&&ss_pcie_info(&info)==1&&info.fault==F_RAIL&&info.fault_detail==1);assert_closed();
-    rail_enabled=1;rail_uv=3300000;
-    assert(ss_pcie_open()==-1&&ss_pcie_info(&info)==1&&info.fault==F_RAIL&&info.fault_detail==3300000);assert_closed();
-    rail_uv=1800000;
+    rail_enabled=1;rail_uv=1800000;
+    assert(ss_pcie_open()==-1&&ss_pcie_info(&info)==1&&info.fault==F_RAIL&&info.fault_detail==1800000);assert_closed();
+    rail_uv=3300000;
 
     nvme_checks();
     /* A stop of the OS shuts a running drive down before the port goes into reset, and may wait for it. */

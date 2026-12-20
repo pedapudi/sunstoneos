@@ -199,7 +199,7 @@ its use until its close succeeds. `checks/de-sys-users.py` races the gets and pu
 The root port PCIE0 drives one lane on the COMB1 PHY to the board's sixteen-pin FPC connector (schematic v1.2
 sheet 16). An open does the following:
 
-1. It reads back BLDO1 (see the supply note below) and refuses unless it is enabled at 1.8 V. It drives PERST# (PD22) and
+1. It reads back DC1SW2 (see the supply note below) and refuses unless it is enabled at 3.3 V. It drives PERST# (PD22) and
    the slot power enable (PD23) low, then turns slot power on. It puts the PHY and the controller in reset with their
    clocks gated, and brings them up in the vendor kernel's order. The PHY sequence uses the internal 100 MHz reference
    (`drivers/pci/a733_pcie_phy_table.c`).
@@ -231,19 +231,13 @@ them under an exclusive lease, as the USB2 host does.
 
 The service writes no rail. It reads back the one supply it depends on, and drives the carrier's power enable:
 
-- **VCC-PD.** PERST# and PCIE_PWREN_H are driven from the PD bank. The sources disagree on which PMIC output
-  supplies VCC-PD:
-  - Schematic v1.2 sheet 6 identifies U1B pin P6 as BLDO1 and connects its lower-left branch to VCC-PD, VCC-PL,
-    VCC-IO and VCC-PE.
-  - The vendor device tree names BLDO1 `pcie1v8` (`sun60i-a733-orangepi-zero3w.dts` line 1798).
-  - The power-sequence summary on sheet 2 lists VCC-PD under BLDO2, at 3.3 V in its text. The drawing's voltage
-    labels sit between rows, so even that level is unclear.
-
-  The documents cannot settle the wiring; only a measurement on the board can. The open follows the two sources that
-  give BLDO1 to the port. It requires BLDO1 enabled at 1.8 V, its level on sheet 2, and holds it under a shared lease
-  while the port is open. The A733 datasheet (Table 5-2) lists VCC-PD at 3.3 V and at 1.8 V, each with minimum and
-  maximum TBD, so the check is the exact setpoint. BLDO2 is not checked: its voltage is not established, and the
-  datasheet allows both levels.
+- **VCC-PD.** PERST# and PCIE_PWREN_H are driven from the PD bank. Schematic v1.2 sheet 6 connects VCC-PD, with
+  VCC-IO, VCC-PE and VCC-PL, to SWOUT2, the PMIC's SW2 output switched from DCDC1, which the PMIC reads back as DC1SW2.
+  The SoC's bank detector (`GPIO_POW_VAL`, `0x02000048` bits 7:6) reports the PD bank at 3.3 V before every recorded
+  board run ([header logic level](board-wiring.md#the-40-pin-header-uses-33-v-logic)). The open requires DC1SW2
+  enabled at 3.3 V and holds it under a shared lease while the port is open; the microSD platform holds the same
+  output shared. The power-sequence summary on sheet 2, which lists VCC-PD under BLDO2, and the vendor device tree's
+  `pcie1v8` name for BLDO1 (`sun60i-a733-orangepi-zero3w.dts` line 1798) do not describe this bank's supply.
 - **PHY supplies.** The COMB1 PHY's pins are on VDD-SYS (DCDC2), which the whole system runs on.
 - **Slot power.** The connector's 5 V pins are unswitched. Its pin 13, PCIE_PWREN_H, comes from PD23 (sheets 9 and
   16), and the port drives it high as the slot power enable. It goes low after PERST# at close. The carrier's ramp

@@ -19,8 +19,8 @@
  * 600 MHz outputs, the SERDES AHB and MBUS gates, and power domain 7 (USB/PCIe) on with its PCK bus clock, as boot
  * leaves them for the USB2 host as well. The SERDES clock and reset are common to every SERDES user: the port adopts
  * them at 100 MHz, or, after a FEL boot where nothing has set them, sets them under an exclusive lease as the USB2 host
- * does. No rail is written: the port reads back BLDO1, the PD bank's supply by two of three sources, holds it shared
- * while open, and drives the carrier's slot power enable (PD23) on before the PHY starts and off after PERST# at close.
+ * does. No rail is written: the port reads back DC1SW2, the PD bank's supply, holds it shared while open, and drives the
+ * carrier's slot power enable (PD23) on before the PHY starts and off after PERST# at close.
  *
  * For a driver of the device (apps/os/nvme.c, through apps/os/pcie.h) the port places memory BARs in its memory window
  * and delivers the device's INTx: the root port receives the Assert_INTx message, the SII block sets the pin's status
@@ -85,22 +85,16 @@
  * FPC connector (sheet 16, line 1936): the carrier's slot power enable, active high as its _H suffix names it. The
  * board has no switch of its own on the connector's 5 V pins 1 and 2. */
 #define PWREN 23u
-/* The supply read back before the slot is driven: BLDO1, required enabled at 1.8 V and held shared while open. The
- * sources disagree on which output supplies VCC-PD, the bank that drives PERST# and PCIE_PWREN_H, and they cannot settle
- * it; only a measurement on the board can:
- *  - Schematic v1.2 sheet 6, the detailed power drawing: "The detailed power drawing on sheet 6 identifies U1B pin P6 as
- *    BLDO1 ... Its lower-left branch connects VCC-PD, VCC-PL, VCC-IO and VCC-PE."
- *  - The vendor device tree (sun60i-a733-orangepi-zero3w.dts line 1798): "pcie1v8-supply = <&reg_bldo1>;".
- *  - Schematic v1.2 sheet 2, the power-sequence summary (schematic-v1.2.txt lines 146-148): "VCC-PD/VCC-LVDS0/",
- *    "VCC-PJ/VCC18-LCD ... T3>0ms", "BLDO2(0.5A) ... 3.3V". The drawing's voltage labels sit between rows, so whether
- *    this row's level is that 3.3V or the 1.8V above it is itself unclear; the vendor tree sets no BLDO2 voltage.
- * This check follows the two sources that give BLDO1 to the port. Its setpoint is 1.8 V from sheet 2 (lines 171-174:
- * "VCC-PE/VCC-PK/VCC-MCSI ... BLDO1(0.5A) ... 1.8V"); the A733 datasheet V0.93 Table 5-2 (A733-datasheet.txt lines
- * 5825-5827) lists VCC-PD at "3.3V voltage" and "1.8V voltage", each with minimum and maximum TBD, so the programmed
- * setpoint must equal 1.8 V. BLDO2 is not checked: its voltage is not established and the datasheet allows both points.
- * The COMB1 PHY's pins are all on VDD-SYS (datasheet Table 4-21), DCDC2, which the whole system runs on. */
-#define PD_RAIL A733_RAIL_BLDO1
-#define PD_RAIL_UV 1800000u
+/* The supply read back before the slot is driven: DC1SW2, the supply of VCC-PD, the bank that drives PERST# and
+ * PCIE_PWREN_H, required enabled at 3.3 V and held shared while open (the microSD platform holds it shared as well).
+ * Schematic v1.2 sheet 6 connects VCC-PD, with VCC-IO, VCC-PE and VCC-PL, to SWOUT2, the PMIC's SW2 output switched from
+ * DCDC1; the PMIC reads DC1SW2 through DCDC1's selector. The SoC's own bank detector (GPIO_POW_VAL 0x02000048 bits 7:6,
+ * A733 User Manual V1.00 18.14.6.2) reads 10, 3.3 V, before every recorded board run (docs/board-wiring.md, header logic
+ * level). The sheet 2 power-sequence summary, which lists VCC-PD under BLDO2, and the vendor device tree's
+ * "pcie1v8-supply = <&reg_bldo1>" do not describe this bank's supply. The COMB1 PHY's pins are all on VDD-SYS (datasheet
+ * Table 4-21), DCDC2, which the whole system runs on. */
+#define PD_RAIL A733_RAIL_DC1SW2
+#define PD_RAIL_UV 3300000u
 #define TARGET_SPEED 3u              /* max-link-speed = <3> (sun60iw2p1.dtsi pcie@6000000) */
 #define OWNER_ID UINT64_C(0x5043494500000001)  /* "PCIE" */
 #define SHARED (A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC|A733_CLOCK_SERDES_COMMON|A733_CLOCK_USB_PCIE_DOMAIN)
