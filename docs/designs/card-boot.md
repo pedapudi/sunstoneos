@@ -521,7 +521,8 @@ milestones that follow are separate lines of the same log, each with its
 counter value. The card's open and mount log `card open started` (the SD0
 owner has the PMIC service), `card reopening at 1.8 V` (only when the card
 still signals 1.8 V from an earlier boot and is identified a second time),
-`card identified` (identified, switched and tuned), `volume probed` (the
+`card tuning started` (the first CMD19 of the SDR104 sweep), `card identified`
+(identified, switched and tuned), `volume probed` (the
 volume's boot sector is read) and `volume mounted` (`apps/os/large_sd.c`,
 `apps/os/storage.c`); a gap between the last two is the recovery of a dirty
 volume. The network's are `radio power on`, `radio firmware ready`,

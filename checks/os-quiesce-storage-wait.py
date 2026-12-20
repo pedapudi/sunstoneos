@@ -18,7 +18,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     source=(ROOT/'apps/os/large_sd.c').read_text()
-    helpers='\n'.join(owner_check.function(source,n) for n in ['sd_closing','sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_pause','recover_blocking'])
+    helpers='\n'.join(owner_check.function(source,n) for n in ['sd_closing','sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_sleep','sd_pause','recover_blocking'])
     helpers+='\n'+owner_check.function((ROOT/'drivers/storage/sunxi_mmc.c').read_text(),'sunxi_mmc_au_sectors')
     drive=source.index('struct drive {')
     helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
@@ -28,8 +28,8 @@ def main():
     start=source.index('void os_sd_close_owner_device(void)\n{',start)+len('void os_sd_close_owner_device(void)\n');depth,end=1,start+1
     while depth:depth+=(source[end]=='{')-(source[end]=='}');end+=1
     helpers+='\nstatic void close_owner(void)\n'+source[start:end]
-    a=source.index('/* Identification polls for up to a millisecond')
-    a=source.index('for (;;)',a); b=source.index('        if (start18 || !found_at_1v8())',a)
+    a=source.index('/* Identification waits for what ends each step')
+    a=source.index('        for (uint64_t wake',a); b=source.index('        if (start18 || !found_at_1v8())',a)
     helpers+='\nstatic const void *identify_owner(void) {\n'+source[a:b]+'return (const void *)1;}\n'
     a=source.index('        enum a733_mmc_platform_result c;',b)
     b=source.index('        memset(&platform, 0, sizeof platform);',a)
@@ -48,7 +48,7 @@ def main():
         build=subprocess.run(command,capture_output=True,text=True);(out/'build.log').write_text(build.stdout+build.stderr)
         assert build.returncode==0,build.stderr
         log=''
-        for case in range(17):
+        for case in range(18):
             result=subprocess.run([str(out/'check'),str(case)],capture_output=True,text=True)
             log+=result.stdout+result.stderr
             if result.returncode:break
@@ -63,9 +63,12 @@ def main():
         # The close polls past its deadline, or frees the buffers before the controller proved them closed.
         'close-poll-after-deadline':helpers.replace('if(!sd_time_left(deadline)){r=A733_MMC_ERROR;break;}',''),
         'close-clears-unproven-buffer':helpers.replace('if (r != A733_MMC_CLOSED) {','if (r != A733_MMC_CLOSED) {buffers=NULL;'),
+        # Identification sleeps a millisecond while a command is on the bus, or polls through the core's timed hold.
+        'identify-tick-per-command':helpers.replace('else { taskYIELD(); continue; }','else sd_pause();'),
+        'identify-spins-through-hold':helpers.replace('== SUNXI_MMC_WAIT_TIMER) sd_sleep(us);','== SUNXI_MMC_WAIT_TIMER) taskYIELD();'),
     }
     for name,text in mutations.items():assert not run(name,text)[0],name
-    print('PASS 17 native storage wait cases and %d deadline/admission/close mutants; hardware is modeled' % len(mutations))
+    print('PASS 18 native storage wait cases and %d deadline/admission/close/identification mutants; hardware is modeled' % len(mutations))
     spec=importlib.util.spec_from_file_location('lock_check',ROOT/'checks/platform-lock-step.py')
     lock_check=importlib.util.module_from_spec(spec);spec.loader.exec_module(lock_check)
     locks=(ROOT/'platform/a733/shared_locks.c').read_text()

@@ -37,6 +37,11 @@ static uint64_t clock_us, closing;
 static uint64_t write_allowances[3];
 static unsigned write_progress_calls;
 static int requested, scenario, starts, polls, takes, recoveries, close_calls, retained, released, sleeps;
+static int yields, milestones;
+static uint64_t slept_us;
+/* The identification waits yield to owners of the same priority and log the sweep's start. */
+#define taskYIELD() ((void)++yields)
+static void open_milestone(const char *event){assert(!strcmp(event,"card tuning started"));++milestones;}
 static int opened=1;
 static unsigned reopened;
 static uint32_t os_sd_bank_first[3], os_sd_bank_reopen[3];
@@ -105,6 +110,18 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
         return A733_MMC_COMPLETE;
     }
     if(scenario==11){requested=1;closing=1000;clock_us+=200;return A733_MMC_PENDING;}
+    if(scenario==17){
+        /* Identification: three platform stages of 400 us each before the core runs, then the core's commands. Each
+         * command is on the bus for 30 us (no wait named), a 700 us hold (a timer) follows the third poll of the core,
+         * the sweep starts at the fifth and the card is ready at the eighth. */
+        assert(polls<64);
+        if(polls<=3){clock_us+=400;return A733_MMC_PENDING;}
+        p->core.state=SUNXI_MMC_IDENTIFY;clock_us+=30;
+        if(polls==6){p->core.retry_us=clock_us+700;return A733_MMC_PENDING;}
+        if(polls>=8)return A733_MMC_READY;
+        p->core.tuning=polls>=5;
+        return A733_MMC_PENDING;
+    }
     if(scenario==3){requested=1;closing=1000;return A733_MMC_ERROR;}
     if(scenario==5)return A733_MMC_COMPLETE;
     return A733_MMC_PENDING;
@@ -131,10 +148,15 @@ enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform 
 int device_memory_release(struct device_memory_pool *p,struct device_memory_lease l)
 {(void)p;(void)l;++released;return 1;}
 enum sunxi_mmc_wait sunxi_mmc_wait_hint(const struct sunxi_mmc *p,uint32_t *us)
-{(void)p;*us=0;return SUNXI_MMC_WAIT_IRQ;}
+{
+    if(scenario!=17){*us=0;return SUNXI_MMC_WAIT_IRQ;}
+    /* As the core: a timer while its hold lasts, else no wait while a command is on the bus. */
+    if(clock_us<p->retry_us){*us=(uint32_t)(p->retry_us-clock_us);return SUNXI_MMC_WAIT_TIMER;}
+    return SUNXI_MMC_WAIT_NONE;
+}
 static int sunstone_deadline_wait_until(uint64_t until)
 {
-    ++sleeps;
+    ++sleeps;slept_us+=until-clock_us;
     if((scenario==1||scenario==4||scenario==13)&&!requested){requested=1;closing=1000;clock_us=500;return SUNSTONE_DEADLINE_NOTIFIED;}
     assert(!closing||until<=closing);clock_us=until;return 0;
 }
@@ -144,7 +166,7 @@ int main(int argc,char **argv)
     assert(argc==2);scenario=atoi(argv[1]);
     static uint8_t payload[512] __attribute__((aligned(64)));
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
-    if(scenario>=14){
+    if(scenario>=14&&scenario<=16){
         /* The owner receives no interrupt. The timer recheck must collect a full-buffer read after a one-sector read's
          * budget and inside its own, including one actual restart; at the stop deadline the read ends untaken. */
         static uint8_t large[131072] __attribute__((aligned(64)));
@@ -160,6 +182,14 @@ int main(int argc,char **argv)
             if(scenario==14)assert(clock_us<=full);
         }
     } else if(scenario==11){assert(!identify_owner());assert(polls==1&&retained==1);}
+    else if(scenario==17){
+        /* The platform stages spin with yields until a millisecond has passed and then pause once; the core's commands
+         * are polled back to back with yields, and its hold is slept out to the microsecond; the sweep is logged once. */
+        card.sectors=1;
+        assert(identify_owner());
+        assert(polls==8&&sleeps==2&&slept_us==1000+700&&yields==2+3&&milestones==1&&!retained);
+        assert(clock_us==3*400+1000+5*30+700);
+    }
     else if(scenario==12){assert(!reentry_close());assert(close_calls==1&&retained==1&&clock_us==1000);}
     else if(scenario==13){assert(!pmic_wait());assert(!polls&&sleeps==1);}
     else if(scenario==6||scenario==7){

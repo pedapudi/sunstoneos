@@ -107,11 +107,12 @@ static int sd_admission(void)
     if(sd_closing())return 0;
     return 1;
 }
-static void sd_pause(void)
+static void sd_sleep(uint32_t us)
 {
-    uint64_t until=sd_deadline(now_us()+1000u);
+    uint64_t until=sd_deadline(now_us()+us);
     if(now_us()<until)(void)sunstone_deadline_wait_until(until);
 }
+static void sd_pause(void){sd_sleep(1000u);}
 /* A failure retains the platform, which resets and gates the controller. An open that has reached card identification
  * finishes first (composition item 3): the platform answers BUSY while it runs and before the open's deadline, so the
  * wait ends by that deadline; each poll here advances the open. The 1 ms yield between polls is not shortened by a
@@ -431,7 +432,8 @@ static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 }
 /* The open's milestones in the boot log (include/sunstone_log.h; docs/designs/card-boot.md, "The boot timeline records
  * each handover"), between the OS's readiness and "volume mounted": the PMIC wait passed, a card found still at 1.8 V,
- * and the card identified, tuned and ready for reads. Weak: the host checks of the binding link no log. */
+ * the first CMD19 of the tuning sweep, and the card identified, tuned and ready for reads. Weak: the host checks of the
+ * binding link no log. */
 extern void os_log_milestone(const char *event) __attribute__((weak));
 static void open_milestone(const char *event){if(os_log_milestone)os_log_milestone(event);}
 /* Runs in the SD0 owner task, which becomes the platform's owner task. */
@@ -474,24 +476,30 @@ const struct os_sd_device *os_sd_open_owner_device(void)
                 &native, &providers.shared.clocks, &providers.shared.pins, &providers.shared.rails, &providers.shared.pmic);
         if (init_report) return DIAGP(6, init_report);
         opened = 1;
-        /* Identification polls for up to a millisecond per wake and yields so that the PMIC task can answer. */
-        for (;;) {
-            uint64_t wake = now_us();
-            enum a733_mmc_platform_result r;
-            for (;;) {
-                if(!sd_admission()||!sd_time_left(config.deadline_us)){r=A733_MMC_ERROR;break;}
-                r = a733_mmc_platform_poll(&platform);
-                if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) break;
-                if (now_us() - wake >= 1000 || !board_live(NULL)) break;
-            }
+        /* Identification waits for what ends each step (docs/sd-card.md, "Waiting in the open"). Once the core runs, it names its wait:
+         * none while a command is on the bus, which ends within the card's access time, so the next poll follows at once, after any ready
+         * owner of this priority on this core; or a timer for a hold or a poll interval (CMD0's hold, ACMD41's interval, a busy card, a
+         * tuning recovery), which the owner sleeps out. The interrupt is not armed until the card is ready. Before the core runs, and while
+         * the platform waits for another owner, the owner polls for up to a millisecond per wake and pauses, so that the PMIC task can
+         * answer. */
+        for (uint64_t wake = now_us();;) {
+            enum a733_mmc_platform_result r = A733_MMC_ERROR;
+            if (sd_admission() && sd_time_left(config.deadline_us)) r = a733_mmc_platform_poll(&platform);
             if (r == A733_MMC_READY) break;
-            if ((r != A733_MMC_PENDING && r != A733_MMC_BUSY) || !board_live(NULL) || now_us() >= config.deadline_us) {
+            if ((r != A733_MMC_PENDING && r != A733_MMC_BUSY) || !board_live(NULL)) {
                 retain_platform();
                 if (!reopened) memcpy(os_sd_bank_first, platform.bank_raw, sizeof os_sd_bank_first);
                 memcpy(os_sd_bank_reopen, reopened ? platform.bank_raw : (const uint32_t[3]){0}, sizeof os_sd_bank_reopen);
                 return DIAGP(7, PLAT(r) | (uint64_t)platform.enter_obs << 40);   /* bits 47:40: what stage ENTER_1V8 found (a733_mmc_platform.h) */
             }
-            sd_pause();
+            static unsigned tuning_logged;   /* the boot log dates the first CMD19 sweep, which ends at "card identified" */
+            if (platform.core.tuning && !tuning_logged) { tuning_logged = 1; open_milestone("card tuning started"); }
+            uint32_t us = 0;
+            const int command = r == A733_MMC_PENDING && platform.core.state == SUNXI_MMC_IDENTIFY;
+            if (command && sunxi_mmc_wait_hint(&platform.core, &us) == SUNXI_MMC_WAIT_TIMER) sd_sleep(us);
+            else if (!command && now_us() - wake >= 1000) sd_pause();
+            else { taskYIELD(); continue; }
+            wake = now_us();
         }
         enum a733_mmc_platform_result r;
         do {
