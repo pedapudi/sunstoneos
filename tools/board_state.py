@@ -40,7 +40,12 @@ WORDS = (0x2002000, 0x20020a0, 0x20020a8, 0x20020ac, 0x2002518, 0x2002fc0, 0x200
          # before launch: GPIO_POW_MOD_SEL (withstand mode, PF bits 11:10), GPIO_POW_VAL (detected level, PF bits 11:10) and the PF supply
          # selector (bit 0). The SD open records what it found too (docs/sd-card.md, the PF bank's withstand mode); this places the value
          # before the OS. PIO registers are always clocked, so the reads cannot stall.
-         0x2000040, 0x2000048, 0x2000070)
+         0x2000040, 0x2000048, 0x2000070,
+         # The always-on PL bank, which carries header pins 16, 18, 27 and 28 (docs/board-wiring.md, header logic level):
+         # SGPIO_POW_MOD_SEL (withstand mode, PL bits 1:0, PM bits 3:2) and SGPIO_POW_VAL (detected level, 10 3.3 V,
+         # 11 1.8 V), S_GPIO + 0x340 and + 0x348 (A733 User Manual V1.00 18.14.7.20-21). GPIO_POW_VAL above reports the
+         # PB, PD and PE header banks; this word reports PL. S_GPIO answers at FEL: RAILS_READ_WORDS reads its 0x07025000.
+         0x7025340, 0x7025348)
 
 
 BOOT_PLL, BOOT_MUX = (0xf8802600, 0xf8802700, 0xf8802600), (0x03010000, 0x03000000, 0x03010105)

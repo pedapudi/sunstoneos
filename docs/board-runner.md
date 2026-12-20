@@ -403,7 +403,7 @@ this protocol needs one coordinator restart while the queue is idle.
 ### The recorded board words
 
 An offline `check` needs board words that a live run reads under the port lock:
-the CPU, thermal and clock state words (with the PF pin bank's withstand mode, level and supply selector at `0x02000040`, `0x02000048` and `0x02000070`, read just before launch), and the NPU entry state (the
+the CPU, thermal and clock state words (with the PF pin bank's withstand mode, level and supply selector at `0x02000040`, `0x02000048` and `0x02000070`, and the PL bank's withstand mode and level at `0x07025340` and `0x07025348`, read just before launch), and the NPU entry state (the
 three entry gates at `0x070101ac`, `0x020025c0`, `0x020025e0` and the two PCK4
 words at `0x07064000` and `0x07064008`). `--state FILE` supplies them from a run's
 `state-after.json`. The runner also keeps them in
