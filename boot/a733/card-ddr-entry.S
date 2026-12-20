@@ -1,4 +1,5 @@
 /* Optional pinned boot0 hook. Each section fits after a zero slot-presence word. */
+#include "a733_card_ddr_decision.h"
 .syntax unified
 .arch armv8-a
 .thumb
@@ -14,14 +15,15 @@ card_boot:
     sub sp,sp,#4
     mov r4,sp
     ldr sp,=0x9f000
-    ldr r5,=0x86000
+    ldr r5,=A733_CARD_DDR_MAILBOX_ADDR
     movs r0,#0
     movs r1,#32
 1:  str r0,[r5],#4
     subs r1,#1
     bne 1b
     bl card_preflight
-    cbz r0,card_fallback
+    cmp r0,#0
+    bne card_decline
     mrrc p15,0,r0,r1,c14
     ldr r2,=0x86040
     strd r0,r1,[r2]
@@ -30,10 +32,12 @@ card_boot:
     cbnz r0,2f
     movs r0,#1
     bl card_load
-    cbz r0,card_fallback
+    cmp r0,#0
+    beq card_helper_decline
 2:  ldr r3,=0x92000
     blx r3
-    cbz r0,card_fallback
+    cmp r0,#0
+    beq card_fallback
     mov sp,r4
     ldr r0,[sp,#4]
     ldr r1,[sp,#8]
@@ -44,11 +48,6 @@ card_boot:
     mov sp,r4
     add sp,sp,#12
     pop {r4-r11,pc}
-card_fallback:
-    mov sp,r4
-    add sp,sp,#4
-    pop {r0,r1,r4-r11,lr}
-    b.w vendor_init
 .ltorg
 
 slot 9
@@ -81,6 +80,17 @@ card_load:
     lsrs r0,r0,#5
     add sp,sp,#4
     pop {r4-r7,pc}
+card_helper_decline:
+    movs r0,#3
+    orr r0,r0,#(A733_CARD_DDR_STEP_HELPER_CRC<<16)
+card_decline:
+    orr r0,r0,#(A733_CARD_DDR_OUTCOME_DECLINED<<24)
+    ldr r1,=A733_CARD_DDR_MAILBOX_ADDR
+    str r0,[r1,#4]
+    ldr r0,=A733_CARD_DDR_MAGIC
+    str r0,[r1]
+    dsb sy
+    b.w card_fallback
 .ltorg
 
 slot 10
@@ -113,6 +123,25 @@ card_deadline:
 card_timeout:
     movs r0,#12
     b.w card_stop
+.thumb_func
+card_preflight:
+    push {lr}
+    bl card_policy_gate
+    movs r2,#A733_CARD_DDR_STEP_POLICY
+    cbnz r0,8f
+    bl vendor_selector
+    uxtb r0,r0
+    movs r2,#A733_CARD_DDR_STEP_SELECTOR
+    cbnz r0,8f
+    bl card_sd0_check
+    movs r2,#A733_CARD_DDR_STEP_SD0
+    cbnz r0,8f
+    mov r0,r1
+    bl card_capacity
+    cbz r0,9f
+    movs r2,#A733_CARD_DDR_STEP_CAPACITY
+8:  orr.w r0,r0,r2,lsl #16
+9:  pop {pc}
 .ltorg
 .global read_active
 read_active: .word 0
@@ -135,16 +164,14 @@ card_read:
     ldr r1,[sp,#8]
     ldr r2,[sp,#12]
     bl vendor_read
-    cbnz r0,card_read_error
+    cmp r0,#0
+    bne card_read_error
     bl card_deadline
     movs r0,#0
     str r0,[r4]
     strb r6,[r5]
     add sp,sp,#4
     pop {r0-r7,pc}
-card_read_error:
-    movs r0,#13
-    b.w card_stop
 .ltorg
 
 .thumb_func
@@ -161,58 +188,63 @@ card_policy_gate:
     add.w r0,r0,#0x100
     str r0,[r2]
     dsb sy
-2:  movs r0,#0
+    movs r0,#A733_CARD_DDR_POLICY_RETRAIN
+    bx lr
+2:  movs r0,#A733_CARD_DDR_POLICY_OS_FAULT
     bx lr
 1:  ldr r2,=card_config
     ldr r0,[r2,#8]
     ldr r1,[r2,#32]
     orrs r0,r0,r1
+    ite ne
+    movne r0,#0
+    moveq r0,#A733_CARD_DDR_POLICY_DISABLED
     bx lr
 .ltorg
 
 slot 12
 .thumb_func
-card_preflight:
-    push {r4,lr}
-    movs r4,#0
-    bl card_policy_gate
-    cbz r0,1f
-    bl vendor_selector
-    cbnz r0,1f
-    ldr r0,=0x83c14
-    ldr r0,[r0]
-    cmp r0,#1
-    bne 1f
-    ldr r0,=0x83648
-    ldr r0,[r0]
-    ldr r1,=0x838f8
-    cmp r0,r1
-    bne 1f
-    ldr r2,[r0,#0x20]
+card_sd0_check:
+    movs r0,#A733_CARD_DDR_SD0_INIT_FLAG
+    ldr r1,=0x83c14
+    ldr r1,[r1]
+    cmp r1,#1
+    bne 9f
+    adds r0,#1
+    ldr r1,=0x83648
+    ldr r1,[r1]
+    ldr r2,=0x838f8
+    cmp r1,r2
+    bne 9f
+    adds r0,#1
+    ldr r2,[r1,#0x20]
     ldr r3,=0x83858
     cmp r2,r3
-    bne 1f
+    bne 9f
+    adds r0,#1
     ldr r2,[r3]
-    ldr r1,=0x04020000
-    cmp r2,r1
-    bne 1f
+    ldr r12,=0x04020000
+    cmp r2,r12
+    bne 9f
+    adds r0,#1
     ldr r2,[r3,#0x14]
-    add.w r1,r1,#512
-    cmp r2,r1
-    bne 1f
-    ldr r2,[r0,#0xa8]
+    add.w r12,r12,#512
+    cmp r2,r12
+    bne 9f
+    adds r0,#1
+    ldr r2,[r1,#0xa8]
     ldr r3,=0x5b32d
     cmp r2,r3
-    bne 1f
-    ldr r2,[r0,#0x90]
+    bne 9f
+    adds r0,#1
+    ldr r2,[r1,#0x90]
     cmp r2,#512
-    bne 1f
-    ldr r2,[r0,#0xe8]
-    cbz r2,1f
-    bl card_capacity
-    mov r4,r0
-1:  mov r0,r4
-    pop {r4,pc}
+    bne 9f
+    adds r0,#1
+    ldr r2,[r1,#0xe8]
+    cbz r2,9f
+    movs r0,#0
+9:  bx lr
 .ltorg
 
 slot 13
@@ -285,6 +317,14 @@ card_stop:
     dsb sy
 3:  wfe
     b 3b
+card_read_error:
+    movs r0,#13
+    b card_stop
+card_fallback:
+    mov sp,r4
+    add sp,sp,#4
+    pop {r0,r1,r4-r11,lr}
+    b.w vendor_init
 .ltorg
 
 slot 15
@@ -294,25 +334,32 @@ card_capacity:
     mrc p15,0,r0,c1,c0,0
     movw r1,#0x1005
     tst r0,r1
-    bne 1f
+    bne 2f
+    /* BROM and boot0 never write CNTFRQ; admit 0 (reset) or 24 MHz, refuse any other rate. */
     mrc p15,0,r0,c14,c0,0
+    cbz r0,1f
     ldr r1,=24000000
     cmp r0,r1
-    bne 1f
-    ldr r0,=card_config
+    bne 3f
+1:  ldr r0,=card_config
     ldr r1,[r0,#12]
     ldr r0,[r0,#16]
     cmp r0,r1
     it lo
     movlo r0,r1
     adds r0,#128
-    bcs 1f
+    bcs 4f
     cmp r2,r0
-    ite hs
-    movhs r0,#1
-    movlo r0,#0
+    blo 5f
+    movs r0,#0
     bx lr
-1:  movs r0,#0
+2:  movs r0,#A733_CARD_DDR_CAP_SCTLR
+    bx lr
+3:  movs r0,#A733_CARD_DDR_CAP_CNTFRQ
+    bx lr
+4:  movs r0,#A733_CARD_DDR_CAP_OVERFLOW
+    bx lr
+5:  movs r0,#A733_CARD_DDR_CAP_TOO_SMALL
     bx lr
 .ltorg
 .org 80

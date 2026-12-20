@@ -42,6 +42,7 @@ CHECK_INPUTS = [
     'boot/a733/card-ddr-entry.S', 'boot/a733/card-ddr-helper.S',
     'boot/a733/card-ddr-main.c', 'boot/a733/ddr-restore.c',
     'boot/a733/card-fel-gate.S', 'include/a733_card_fel_gate.h',
+    'include/a733_card_ddr_decision.h',
     'tools/card_ddr_layout.py', 'tools/prepare-card-ddr.py',
     'tools/card-fel-image.py', 'tools/prepare-microsd-boot.py',
     'tools/training-record.py', 'tools/a733-crumbs.py', 'tools/boot-slots.py',
@@ -76,6 +77,7 @@ RTC_TAG, RTC_LAST, RTC_GP2, RTC_FAULT = 0x07090100, 0x07090104, 0x07090108, 0x07
 RTC_ESR, RTC_ELR, RTC_FAR = 0x07090114, 0x07090118, 0x0709011c
 RTC_MARKER = 0x070901f0
 MARKER_KEYED = 0x16aa16aa
+DECISION_MAGIC = 0x43445231  # A733_CARD_DDR_MAGIC ("CDR1") in include/a733_card_ddr_decision.h
 WDT_RESTART, WDT_CONFIG, WDT_MODE, WDT_OUTPUT = 0x0205000c, 0x02050010, 0x02050014, 0x02050018
 THS_GPADC24M, THS_BGR = 0x02002fc0, 0x02002fe4
 THS_BASE = 0x02522000
@@ -174,8 +176,14 @@ def run_composed_gate(composed, rtc_regs=None, wdt_mode=0x41, sctlr=0x00c50838):
 def run_card_boot(composed, original, manifest, helper, record_a, record_b, parsed,
                   rtc_regs, case='nominal', ths_temp_mc=30000, ths_mode='ok',
                   helper_a_corrupt=False, helper_b_corrupt=False, tick_step=100,
-                  gpadc_init=0):
-    """Execute card_boot (at 0x5e216) inside the exact composed first stage with modeled boot0 + THS + PHY."""
+                  gpadc_init=0, cntfrq=0, sctlr=0x00c50838, selector=0, sd0_overrides=None):
+    """Execute card_boot (at 0x5e216) inside the exact composed first stage with modeled boot0 + THS + PHY.
+
+    Defaults match real A733 card-boot hardware state before init_DRAM:
+    - cntfrq=0: neither BROM (physical-rom.bin) nor boot0 (829ea8e3) writes CNTFRQ;
+    - sctlr=0x00c50838: boot0 0x47b1c..0x47b30 clears M, A, C, I and V and sets Z;
+    - selector=0 and SD0 globals as populated by 0x49ab4 -> 0x5dab0 -> 0x5d528 -> 0x5ce50 -> 0x5c6b4.
+    """
     phy = [(run['base'] + 2 * i, v) for run in parsed['runs'][1:] for i, v in enumerate(run['values'])]
     masks = {v['address']: v['mask'] for v in parsed['masks']}
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -211,9 +219,20 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
         cpu.reg_write(UC_ARM_REG_R0, val)
         cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
 
-    for addr, val in [(0x83c14, 1), (0x83648, 0x838f8), (0x838f8 + 0x20, 0x83858),
-                      (0x838f8 + 0xa8, 0x5b32d), (0x838f8 + 0x90, 512), (0x838f8 + 0xe8, 0xffff),
-                      (0x838f8 + 0xec, 200000), (0x83858, 0x04020000), (0x83858 + 0x14, 0x04020200)]:
+    sd0_state = {
+        0x83c14: 1,                  # 0x5daee: sunxi_mmc_init_for_boot0 initialized flag
+        0x83648: 0x838f8,            # 0x5ce52: mmc_devices[0]
+        0x838f8 + 0x20: 0x83858,     # 0x5d58a: mmc->priv (SD0 host)
+        0x838f8 + 0xa8: 0x5b32d,     # 0x5d584: mmc->send_cmd
+        0x838f8 + 0x90: 512,         # 0x5c7dc / 0x5c83a: read_bl_len
+        0x838f8 + 0xe8: 0xffff,      # 0x5ce60: b_max
+        0x838f8 + 0xec: 200000,      # 0x5cace: capacity in 512-byte sectors
+        0x83858: 0x04020000,         # 0x5d5f8: SMHC0 reg base
+        0x83858 + 0x14: 0x04020200,  # 0x5d5fe: SMHC0 FIFO addr
+    }
+    if sd0_overrides:
+        sd0_state.update(sd0_overrides)
+    for addr, val in sd0_state.items():
         w32(addr, val)
     cpu.mem_write(0x60670, b'\x05')
     cpu.mem_write(0x0aaa0000, b'\x01\x00')
@@ -312,7 +331,7 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
         if address in thumb_sites:
             mnemonic, operands = thumb_sites[address]
             if mnemonic == 'mrc':
-                uc.reg_write(UC_ARM_REG_R0, 24000000 if 'c14' in operands else 0)
+                uc.reg_write(UC_ARM_REG_R0, cntfrq if 'c14' in operands else sctlr)
             else:
                 state['ticks'] += tick_step
                 lo, hi = state['ticks'] & 0xffffffff, state['ticks'] >> 32
@@ -325,7 +344,8 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
             mnemonic, operands = arm_sites[address]
             if mnemonic == 'mrc':
                 reg = re.search(r'\br\d+\b', operands)[0]
-                uc.reg_write(getattr(sys.modules['unicorn.arm_const'], 'UC_ARM_REG_' + reg.upper()), 0)
+                uc.reg_write(getattr(sys.modules['unicorn.arm_const'], 'UC_ARM_REG_' + reg.upper()),
+                             cntfrq if 'c14' in operands else sctlr)
             else:
                 step = 600000 if ths_mode == 'timeout' else tick_step
                 state['ticks'] += step
@@ -340,7 +360,7 @@ def run_card_boot(composed, original, manifest, helper, record_a, record_b, pars
             uc.reg_write(UC_ARM_REG_PC, 0xf0000)
             return
         if address == 0x5da64:
-            ret(0)
+            ret(selector)
             return
         if address == 0x5db08:
             state['reads'] += 1
@@ -610,68 +630,126 @@ def main():
     assert term == 'rom' and regs[WDT_MODE] == 0 and regs[RTC_GP2] == 0x0c024841
     cases.append('composed-request-to-fel')
 
-    # 4. Boot-once -> composed gate -> card_boot -> temperature-stamped restore success (35 C vs 30 C +/- 15 C).
+    # 4. Boot-once -> composed gate -> card_boot -> temperature-stamped restore success (35 C vs 30 C +/- 15 C),
+    # running with real card-boot defaults (CNTFRQ=0, SCTLR=0x00c50838).
     term, regs, _ = run_composed_gate(comp_def, {RTC_MARKER: MARKER_KEYED, RTC_GP2: crumbs.BOOT_ONCE}, wdt_mode=0)
     assert term == 'cold' and regs[RTC_GP2] == 0x0c029000 and regs[WDT_MODE] == 0xb1
     st, rtc, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
                                   rtc_regs=regs, ths_temp_mc=35000)
     assert st['returned'] and st['stop'] == 0 and st['timing'] == 1 and st['writes'] == 879
     assert st['ucclk'] == [3, 0] and mail[19] == 2 and mail[20] == 1 and abs(mail[21] - 35000) <= 62
-    cases.append('composed-boot-once-temp-stamped-restore-newest-B')
+    assert mail[0] == DECISION_MAGIC and mail[1] == 0x01000002, [hex(x) for x in mail[:2]]
+    cases.append('composed-boot-once-temp-stamped-restore-newest-B-cntfrq-0')
+
+    # 4a. CNTFRQ=24 MHz also admits; foreign CNTFRQ and enabled SCTLR M/C/I bits decline with exact decision words.
+    st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                rtc_regs=regs, ths_temp_mc=35000, cntfrq=24000000)
+    assert st['returned'] and st['timing'] == 1 and mail[0] == DECISION_MAGIC and mail[1] == 0x01000002
+    cases.append('composed-cntfrq-24mhz-admits')
+
+    st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                rtc_regs=regs, ths_temp_mc=35000, cntfrq=25000000)
+    assert st['returned'] and st['timing'] == 4 and st['reads'] == 0 and st['writes'] == 0
+    assert mail[0] == DECISION_MAGIC and mail[1] == 0x02040002, [hex(x) for x in mail[:2]]
+    cases.append('composed-foreign-cntfrq-declines')
+
+    for bit_name, bit_val in (('M', 0x1), ('C', 0x4), ('I', 0x1000)):
+        st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                    rtc_regs=regs, ths_temp_mc=35000, sctlr=0x00c50838 | bit_val)
+        assert st['returned'] and st['timing'] == 4 and st['reads'] == 0 and st['writes'] == 0
+        assert mail[0] == DECISION_MAGIC and mail[1] == 0x02040001, (bit_name, [hex(x) for x in mail[:2]])
+    cases.append('composed-sctlr-mci-declines')
+
+    # 4a2. Non-SD0 selector, every boot0 SD0 metadata mismatch (details 1..8), and undersized card capacity.
+    st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                rtc_regs=regs, ths_temp_mc=35000, selector=2)
+    assert st['returned'] and st['timing'] == 4 and st['reads'] == 0
+    assert mail[0] == DECISION_MAGIC and mail[1] == 0x02020002, [hex(x) for x in mail[:2]]
+    cases.append('composed-non-sd0-selector-declines')
+
+    for detail, ov in (
+        (1, {0x83c14: 0}),
+        (2, {0x83648: 0x83800}),
+        (3, {0x838f8 + 0x20: 0}),
+        (4, {0x83858: 0x04021000}),
+        (5, {0x83858 + 0x14: 0x04020000}),
+        (6, {0x838f8 + 0xa8: 0x5b32c}),
+        (7, {0x838f8 + 0x90: 1024}),
+        (8, {0x838f8 + 0xe8: 0}),
+    ):
+        st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                    rtc_regs=regs, ths_temp_mc=35000, sd0_overrides=ov)
+        assert st['returned'] and st['timing'] == 4 and st['reads'] == 0
+        assert mail[0] == DECISION_MAGIC and mail[1] == (0x02030000 | detail), (detail, [hex(x) for x in mail[:2]])
+    cases.append('composed-sd0-metadata-mismatches-decline-with-detail')
+
+    st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                rtc_regs=regs, ths_temp_mc=35000, sd0_overrides={0x838f8 + 0xec: 131072 + 127})
+    assert st['returned'] and st['timing'] == 4 and st['reads'] == 0
+    assert mail[0] == DECISION_MAGIC and mail[1] == 0x02040004, [hex(x) for x in mail[:2]]
+    cases.append('composed-undersized-card-capacity-declines')
 
     # 4b. GPADC24M already on (e.g. non-default divider bits) is left untouched.
     st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
                                 rtc_regs=regs, ths_temp_mc=35000, gpadc_init=0x80000003)
     assert st['returned'] and st['stop'] == 0 and st['timing'] == 1 and mail[20] == 1
+    assert mail[0] == DECISION_MAGIC and mail[1] == 0x01000002
     cases.append('composed-ths-gpadc-already-on-preserved')
 
     # 5. Default build rejects unknown-temperature record -> full 4-P-state training.
     st, rtc, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_33, rec_33, parsed_33,
                                   rtc_regs=regs, ths_temp_mc=30000)
     assert st['returned'] and st['stop'] == 0 and st['timing'] == 4 and st['writes'] == 0
+    assert mail[0] == DECISION_MAGIC and mail[1] == 0x02061010, [hex(x) for x in mail[:2]]
     cases.append('composed-default-rejects-unknown-temperature')
 
-    # 6. Experimental build admits unknown-temperature record.
-    st, rtc, mail = run_card_boot(comp_exp, original, man_exp, hlp_exp, rec_33, rec_33, parsed_33,
+    # 6. Experimental build admits unknown-temperature record (copy A only, copy B blank).
+    st, rtc, mail = run_card_boot(comp_exp, original, man_exp, hlp_exp, rec_33, bytes(len(rec_33)), parsed_33,
                                   rtc_regs=regs, ths_temp_mc=30000)
     assert st['returned'] and st['stop'] == 0 and st['timing'] == 1 and st['writes'] == 879 and mail[19] == 1
+    assert mail[0] == DECISION_MAGIC and mail[1] == 0x01000001, [hex(x) for x in mail[:2]]
     cases.append('composed-experimental-admits-unknown-temperature')
 
     # 7. Temperature admission negative cases: out-of-band, bad calibration, THS timeout, THS BGR already open, band > cap.
-    st, _, _ = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
-                             rtc_regs=regs, ths_temp_mc=50000)
+    st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                rtc_regs=regs, ths_temp_mc=50000)
     assert st['returned'] and st['timing'] == 4 and st['writes'] == 0
+    assert mail[0] == DECISION_MAGIC and mail[1] == 0x02061010
     cases.append('composed-temp-out-of-band-fallback')
 
     for tmode in ('bad-cal', 'timeout', 'bgr-open'):
         st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
                                     rtc_regs=regs, ths_mode=tmode)
         assert st['returned'] and st['timing'] == 4 and st['writes'] == 0 and mail[20] == 0
+        assert mail[0] == DECISION_MAGIC and mail[1] == 0x02061010
         cases.append('composed-ths-' + tmode + '-fallback')
 
     wide = copy.deepcopy(spec_t1)
     wide['temperature_limit_mc'] = layout.DEFAULT_TEMP_BAND_MC + 1
     rec_wide = training.build(wide)
-    st, _, _ = run_card_boot(comp_def, original, man_def, hlp_def, rec_wide, rec_wide, parsed_33,
-                             rtc_regs=regs, ths_temp_mc=30000)
+    st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, rec_wide, rec_wide, parsed_33,
+                                rtc_regs=regs, ths_temp_mc=30000)
     assert st['returned'] and st['timing'] == 4 and st['writes'] == 0
+    assert mail[0] == DECISION_MAGIC and mail[1] == 0x02061010
     cases.append('composed-temp-limit-above-cap-fallback')
 
-    # 8. Pre-admission corruption & paired copy fallbacks.
+    # 8. Pre-admission corruption & paired copy fallbacks, verifying exact decision words.
     bad_hcrc = bytearray(rec_t1); bad_hcrc[24] ^= 1
     bad_pcrc = bytearray(rec_t1); bad_pcrc[136] ^= 1
     bad_strap = bytearray(rec_t1); bad_strap[56] ^= 1
     struct.pack_into('<I', bad_strap, 124, training.crc(bad_strap[:124]))
-    for cname, ra, rb, ha, hb in (
-        ('corrupt-header-crc', bytes(bad_hcrc), bytes(bad_hcrc), False, False),
-        ('corrupt-payload-crc', bytes(bad_pcrc), bytes(bad_pcrc), False, False),
-        ('wrong-board-sid', rec_31, rec_31, False, False),
-        ('bad-strap-crc', bytes(bad_strap), bytes(bad_strap), False, False),
-        ('both-helpers-corrupt', rec_t1, rec_t2, True, True),
+    blank = bytes(len(rec_t1))
+    for cname, ra, rb, ha, hb, want_dec in (
+        ('corrupt-header-crc', bytes(bad_hcrc), blank, False, False, 0x02061102),
+        ('corrupt-payload-crc', bytes(bad_pcrc), bytes(bad_pcrc), False, False, 0x02060303),
+        ('wrong-board-sid', rec_31, blank, False, False, 0x02061104),
+        ('bad-strap-crc', bytes(bad_strap), blank, False, False, 0x02061106),
+        ('both-helpers-corrupt', rec_t1, rec_t2, True, True, 0x02050003),
     ):
-        st, _, _ = run_card_boot(comp_def, original, man_def, hlp_def, ra, rb, parsed_33,
-                                 rtc_regs=regs, ths_temp_mc=30000, helper_a_corrupt=ha, helper_b_corrupt=hb)
+        st, _, mail = run_card_boot(comp_def, original, man_def, hlp_def, ra, rb, parsed_33,
+                                    rtc_regs=regs, ths_temp_mc=30000, helper_a_corrupt=ha, helper_b_corrupt=hb)
         assert st['returned'] and st['timing'] == 4 and st['writes'] == 0, cname
+        assert mail[0] == DECISION_MAGIC and mail[1] == want_dec, (cname, [hex(x) for x in mail[:2]], hex(want_dec))
         cases.append('composed-fallback-' + cname)
 
     # Helper A corrupt -> falls back to helper B and restores.
@@ -725,9 +803,10 @@ def main():
         term2, gate_regs2, _ = run_composed_gate(comp_def, rtc_regs=rtc_after, wdt_mode=0xb1)
         assert term2 == 'cold' and gate_regs2[RTC_GP2] == 0x0c0280b1 and gate_regs2[RTC_FAULT] == (0x0c060100 | code)
         # Step 4: boot0 enters card_boot -> card_policy_gate consumes retrain (FAULT=0x0c0602XX) and trains fully with 0 reads!
-        st2, rtc_after2, _ = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
-                                           rtc_regs=gate_regs2, case=fname, ths_temp_mc=30000)
+        st2, rtc_after2, mail2 = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                               rtc_regs=gate_regs2, case=fname, ths_temp_mc=30000)
         assert st2['returned'] and st2['timing'] == 4 and st2['reads'] == 0 and st2['writes'] == 0
+        assert mail2[0] == DECISION_MAGIC and mail2[1] == 0x02010002, [hex(x) for x in mail2[:2]]
         assert rtc_after2[RTC_FAULT] == (0x0c060200 | code)
         decoded = crumbs.decode({'tag': 0, 'last': 0, 'time': 0, 'fault': rtc_after2[RTC_FAULT], 'esr': 0, 'elr': 0, 'far': 0}, 0)
         assert decoded['card_ddr_stop']['retrain_consumed'] and not decoded['card_ddr_stop']['retrain_pending']
@@ -744,9 +823,10 @@ def main():
         RTC_MARKER: MARKER_KEYED, RTC_GP2: 0x0c0280b1,
         RTC_FAULT: 0xfa0b0500, RTC_ESR: 0x11112222, RTC_ELR: 0x41001234, RTC_FAR: 0xdeadbeef,
     }
-    st_os, rtc_os, _ = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
-                                     rtc_regs=os_fault, ths_temp_mc=30000)
+    st_os, rtc_os, mail_os = run_card_boot(comp_def, original, man_def, hlp_def, rec_t1, rec_t2, parsed_33,
+                                           rtc_regs=os_fault, ths_temp_mc=30000)
     assert st_os['returned'] and st_os['timing'] == 4 and st_os['reads'] == 0 and st_os['writes'] == 0
+    assert mail_os[0] == DECISION_MAGIC and mail_os[1] == 0x02010001, [hex(x) for x in mail_os[:2]]
     for k in (RTC_FAULT, RTC_ESR, RTC_ELR, RTC_FAR, RTC_GP2):
         assert rtc_os[k] == os_fault[k], (hex(k), hex(rtc_os[k]))
     cases.append('composed-os-fault-hang-falls-back-and-preserves-fault')

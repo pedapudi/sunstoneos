@@ -113,7 +113,7 @@ def prepare(args):
     def compile(source,obj,*flags):
         run('clang','--target=arm-none-eabi','-march=armv8-a','-marm','-Os','-ffreestanding',
             '-fno-builtin','-fno-stack-protector','-mno-unaligned-access','-Wall','-Wextra','-Werror',
-            '-I',out,*flags,'-c',source,'-o',obj)
+            '-I',out,'-I',ROOT/'include',*flags,'-c',source,'-o',obj)
     # Bootstrap read/stop locations are fixed section entries; helper links them
     # directly without loading pointers from mutable card data.
     objects=[]
@@ -195,7 +195,8 @@ def prepare(args):
               'files':{name:{'bytes':len(data),'sha256':sha(data)} for name,data in
                        [('boot0-card-restore.bin',image),('card-ddr-helper.bin',helper)]},
               'sources':{name:sha((ROOT/name).read_bytes()) for name in
-                         ('tools/prepare-card-ddr.py','tools/training-record.py','tools/card_ddr_layout.py','boot/a733/ddr-restore.c',
+                         ('tools/prepare-card-ddr.py','tools/training-record.py','tools/card_ddr_layout.py',
+                          'include/a733_card_ddr_decision.h','boot/a733/ddr-restore.c',
                           'boot/a733/card-ddr-entry.S','boot/a733/card-ddr-main.c','boot/a733/card-ddr-helper.S')}}
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     validate_variant(out/'manifest.json',original)
