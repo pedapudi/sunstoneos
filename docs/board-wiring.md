@@ -219,12 +219,15 @@ encoding 00 = 1.8 V, 01 = 3.3 V, and the others 10 = 3.3 V, 11 = 1.8 V.
 
 The PL bank is in the always-on pin controller, whose detector is
 `SGPIO_POW_VAL` at `0x07025348` (manual section 18.14.7.21: PL in bits 1:0, PM
-in bits 3:2). The runner reads it before each launch together with
-`SGPIO_POW_MOD_SEL` at `0x07025340`; no recorded run has read it yet. VCC-PL is
-on the same SWOUT2 net as VCC-PD and VCC-PE, so the schematic gives 3.3 V.
+in bits 3:2, both encoded 10 = 3.3 V, 11 = 1.8 V). The runner reads it before
+each launch together with `SGPIO_POW_MOD_SEL` at `0x07025340`. On board 3-1
+(run `1797786214473072305-dbcc1498`) it read `0xE`: PL `10`, 3.3 V, and PM `11`,
+1.8 V, the level of CLDO1, which the PMIC reads back at 1.8 V. VCC-PL is on the
+same SWOUT2 net as VCC-PD and VCC-PE. `SGPIO_POW_MOD_SEL` read `0x000AAAAA`: the
+PL and PM withstand modes are both `10`, fixed at 3.3 V, so PL's mode matches its
+supply.
 
-**Conclusion.** The PB, PD and PE header banks are measured at 3.3 V on both
-boards. The PL bank is 3.3 V by the schematic; its measurement is pending.
+**Conclusion.** All four header banks, PB, PD, PE and PL, are measured at 3.3 V.
 
 The power-sequence summary on sheet 2 lists VCC-PD under BLDO2 and VCC-PE with
 VCC-PK under BLDO1 at 1.8 V. The detector reads PE at 3.3 V and PK at 1.8 V in
@@ -238,7 +241,7 @@ also gives 3.3 V for the header GPIO.
 | 8, 10 | PB9, PB10 (UART0, the console), each through 1 kΩ (R82, R83) | PB (VCC-IO) | 3.3 V, measured |
 | 22, 32, 33, 36, 37 | PD0, PD1, PD3, PD2, PD4 | PD | 3.3 V, measured |
 | 15, 19, 21, 23, 24, 26, 29, 31 | PE11, PE2, PE3, PE1, PE0, PE4, PE12, PE13 | PE | 3.3 V, measured |
-| 16, 18, 27, 28 | PL2, PL3, PL5, PL4 | PL | 3.3 V, schematic; measurement pending |
+| 16, 18, 27, 28 | PL2, PL3, PL5, PL4 | PL | 3.3 V, measured |
 
 At a 3.3 V bank supply the A733 datasheet's GPIO table (Table 5-3) gives an
 input high level of at least 2.31 V (0.7 × VCC), an input low level of at most
