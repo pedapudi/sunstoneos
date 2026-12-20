@@ -10,6 +10,7 @@
 #include "../os/wifi-card.h"
 #include "../os/wifi-status.h"
 #include "../os/storage.h"
+#include "../os/country.h"
 #endif
 #include "sunstone_net_memory.h"
 #include <string.h>
@@ -651,6 +652,19 @@ static unsigned last_join_channel(struct board_radio *r)
     for(unsigned i=0;i<r->config.station.wifi.channel_count;++i)
         if(r->config.station.wifi.channels[i].frequency==j.frequency){r->narrow_index=network;return i;}
     return ~0u;
+}
+/* With a country set, the channels its rules let a device initiate on stop being listen-only (the worker refuses a channel
+ * that requires radar detection whatever is asked), once, before the first scan of the boot. The scans then probe with the
+ * wildcard SSID. Without a country nothing changes. */
+static void country_apply(struct board_radio *r)
+{
+    char code[2];
+    if(r->country_applied||!os_country_get(code))return;
+    int all=1;
+    for(unsigned i=0;i<r->config.station.wifi.channel_count;++i)
+        if(os_regdomain_initiating(code,r->config.station.wifi.channels[i].frequency))
+            all&=a733_radio_permit_initiation(&r->station,i);
+    r->country_applied=(uint8_t)all;
 }
 /* The address to ask the access point's server for again: the leased one of the last join, when the network now
  * installed is that network. */
@@ -1934,6 +1948,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
         unsigned only=~0u;
 #ifdef SUNSTONE_A733_OS
         if(!r->narrow_done&&r->config.associate)only=last_join_channel(r);
+        if(r->config.associate)country_apply(r);
 #endif
         if(only!=~0u?a733_radio_scan_channel(&r->station,only,deadline):a733_radio_scan(&r->station,deadline)){
             r->narrow=only!=~0u;r->narrow_done=1;

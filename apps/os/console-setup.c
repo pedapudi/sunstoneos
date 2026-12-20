@@ -13,6 +13,7 @@
 #include "sunstone_net.h"
 #include "sunstone_net_memory.h"
 #include "wifi-card.h"
+#include "country.h"
 #include <errno.h>
 #include <string.h>
 
@@ -90,6 +91,9 @@ int os_console_setup(struct ssh_cmd *cmd)
     else if (argc == 3 && !strcmp(what, "name")) {
         char name[SS_BOARD_NAME_MAX + 1];
         rc = os_ssh_hostname(name, ssh_cmd_arg(cmd, 2));
+    } else if (argc == 3 && !strcmp(what, "country")) {
+        rc = !strcmp(ssh_cmd_arg(cmd, 2), "none") ? os_country_clear() : os_country_set(ssh_cmd_arg(cmd, 2));
+        if (rc == -EINVAL) return ssh_cmd_usage(cmd);
     } else rc = -EINVAL;
     if (rc == -EINVAL) return ssh_cmd_usage(cmd);
     text = !rc ? "saved\n" : rc == -ENETDOWN ? "saved; it applies when the network starts\n" :

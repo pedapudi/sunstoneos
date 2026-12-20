@@ -32,6 +32,7 @@ The caller supplies every permitted channel's frequency, band, maximum power,
 and flags. Initialization copies the list into owned storage; that copy remains
 immutable throughout the worker's lifetime. It rejects duplicate frequencies,
 invalid band/frequency encodings, oversized lists, and channels lacking `NO_IR`.
+A country set on the board (below) lifts `NO_IR` later, one channel at a time.
 The source ABI permits up to 14 channels in 2.4 GHz and 28 in 5 GHz. Optional
 radar-required flags are preserved. No country, default regulatory domain, or
 permitted channel list is inferred from chip identity or a MAC address.
@@ -43,7 +44,19 @@ The native profile follows the enabled flag-handling branch and sets `NO_IR`
 on every configured and scanned channel. It also sends zero SSIDs, no additional
 probe-request information elements, and the broadcast BSSID filter.
 Zero SSIDs alone would not establish passive behavior in the default source
-build. Actual firmware suppression of probe transmissions requires physical
+build.
+
+With a country set (`country XX` over SSH, `setup country XX` over the USB cable; the file `/sunstone/country`), the
+channels that country's rules let a device initiate on lose `NO_IR` once before the first scan
+(`aic8800_wifi_permit_initiation`), and the scan sends probe requests with the wildcard SSID, one zero-length name (`SCAN` count at 368; the firmware takes a
+scan without any SSID to be passive). A wildcard probe draws an answer from every access point on the channel and puts no
+configured network's name on the air; directed probes would serve only hidden networks, which are not supported.
+Which channels those are comes from the regulatory database, not from this tree: `tools/regdomain_table.py` derives
+`apps/os/regdomain-table.h` from wireless-regdb ([source record](regdomain-sources.json)). A channel is listed when its
+whole 20 MHz lies in rules that are not `NO_IR`, `DFS` or `NO_OUTDOOR`, allow 20 MHz or more, and allow at least the
+catalogue's power as EIRP. Radar channels are never listed and the worker refuses them. Without a country nothing
+changes. A wrong country makes the board send probe requests on channels its real country does not allow a device to
+initiate on; an unlisted code is refused by the command. Actual firmware suppression of probe transmissions requires physical
 qualification; host checks establish the requested flag and packet bytes.
 
 ## Initialization preserves calibration, identity, and version evidence

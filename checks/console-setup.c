@@ -68,6 +68,15 @@ int sunstone_net_call_post(struct sunstone_net_call *c)
 int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
 { strcpy(live_name, requested); strcpy(name, requested); return 0; }
 
+static char live_country[3];
+int os_country_set(const char *code)
+{
+    if (strcmp(code, "US") && strcmp(code, "DE")) return -EINVAL;   /* the table's own answer is checked with the table */
+    strcpy(live_country, code);
+    return 0;
+}
+int os_country_clear(void) { live_country[0] = 0; return 0; }
+
 static int run(const char *a, const char *b, const char *c, const char *d, const char *out)
 {
     struct ssh_cmd cmd = {.argv = {"setup", a, b, c, d}};
@@ -109,6 +118,13 @@ int main(void)
     assert(run("key", KEY_TYPE, KEY_START "3333333333333333333333333333333333333333333", NULL, "could not be written"));
 
     assert(!run("name", "kitchen", NULL, NULL, "saved\n") && !strcmp(live_name, "kitchen"));
+    /* The country: a listed code is kept, an unlisted one gets the usage line, none removes it, and SSH is refused. */
+    assert(!run("country", "US", NULL, NULL, "saved\n") && !strcmp(live_country, "US"));
+    assert(run("country", "ZZ", NULL, NULL, "usage") && !strcmp(live_country, "US"));
+    assert(!run("country", "none", NULL, NULL, "saved\n") && !live_country[0]);
+    usb = 0;
+    assert(run("country", "DE", NULL, NULL, "only over the USB cable") && !live_country[0]);
+    usb = 1;
     puts("PASS USB set-up: network, login key and name are saved; a key is added once; SSH is refused");
     return 0;
 }

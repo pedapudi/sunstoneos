@@ -75,6 +75,13 @@ int aic8800_wifi_command_pending(const struct aic8800_wifi *w)
 {
     return w->state==AIC8800_WIFI_PREPARING||w->state==AIC8800_WIFI_REQUEST||aic8800_wifi_waiting_for_confirmation(w);
 }
+int aic8800_wifi_permit_initiation(struct aic8800_wifi *w,const void *owner,unsigned channel_index)
+{
+    if(!w||!w->initialized||w->owner!=owner||w->state!=AIC8800_WIFI_READY||channel_index>=w->config.channel_count)return 0;
+    struct aic8800_wifi_channel *c=&w->config.channels[channel_index];
+    if(c->flags&4u)return 0;
+    c->flags&=(uint8_t)~1u;w->probe_wildcard=1;return 1;
+}
 int aic8800_wifi_scan_channel(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline,
     unsigned channel_index)
 {
@@ -249,6 +256,7 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
     case SCAN:
         if(w->scan_channel){channel(p,&w->config.channels[w->scan_channel-1u]);p[367]=1;}
         else{for(unsigned i=0;i<w->config.channel_count;++i)channel(p+i*6,&w->config.channels[i]);p[367]=(uint8_t)w->config.channel_count;}
+        p[368]=w->probe_wildcard; /* slot 0 stays zero: length 0, the wildcard */
         for(unsigned i=0;i<6;++i)p[352+i]=255;
         p[366]=w->vif;
         /* NO_IR is mandatory on every channel. Zero SSIDs/IEs are additional

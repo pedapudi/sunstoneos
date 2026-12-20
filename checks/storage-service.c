@@ -13,6 +13,7 @@
 #include "sunstone_board_name.h"
 #include "os-boot.h"
 #include "wifi-card.h"
+#include "country.h"
 #include "quiesce.h"
 #include "sd_hw.h"
 #include "../apps/os/board.h"
@@ -122,6 +123,16 @@ int os_wifi_card_load(const char *name, const uint8_t record[OS_WIFI_CARD_BYTES]
     return 1;
 }
 void os_wifi_card_loaded(void) { assert(wifi_state == 1); wifi_state = 2; }
+/* The country file the startup pass handed over. */
+static unsigned country_loads;
+static size_t country_bytes;
+static uint8_t country_file[4];
+void os_country_load(const uint8_t *file, size_t bytes)
+{
+    ++country_loads;
+    country_bytes = bytes;
+    memcpy(country_file, file, bytes < sizeof country_file ? bytes : sizeof country_file);
+}
 /* The last-join file the startup pass handed over, and how many times it did. */
 static unsigned join_loads;
 static size_t join_bytes;
@@ -532,7 +543,8 @@ static void card_config(void *mode)
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
             assert(os_storage_file_replace("/sunstone/ssh", temp, "unused", 6) < 0);
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
-            assert(!join_loads);   /* no last-join file yet */
+            assert(!join_loads && !country_loads);   /* no last-join or country file yet */
+            assert(!os_storage_file_replace(OS_COUNTRY_PATH, OS_COUNTRY_TEMP, "DE\n", 3));
             /* The radio owner's write is queued and not waited for; the next call on the queue follows it. */
             uint8_t join[OS_LAST_JOIN_BYTES];
             for (unsigned b = 0; b < sizeof join; ++b) join[b] = (uint8_t)(b ^ 0x5a);
@@ -571,6 +583,7 @@ static void card_config(void *mode)
         assert(!strcmp(wifi_names[!ordered], "first") && !strcmp(wifi_names[ordered], "second"));
         assert(!strcmp(board_name, "setup-fixture"));
         /* The startup pass handed over the last-join file as written, once. */
+        assert(country_loads == 1 && country_bytes == 3 && !memcmp(country_file, "DE\n", 3));
         assert(join_loads == 1 && join_bytes == OS_LAST_JOIN_BYTES);
         for (unsigned b = 0; b < OS_LAST_JOIN_BYTES; ++b) assert(join_file[b] == (uint8_t)(b ^ 0x5a));
         assert(os_storage_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", "unused", 6) == -EROFS);

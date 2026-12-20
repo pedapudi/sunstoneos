@@ -119,7 +119,7 @@ struct board_radio {
     /* The last join (apps/os/wifi-card.h os_last_join_get): the first scan of a boot covers the remembered channel alone,
      * and accepts only the remembered network (narrow, narrow_index); narrow_done once that first scan has begun. The
      * join is written once the lease is known (join_saved). */
-    uint8_t narrow,narrow_done,join_saved;
+    uint8_t narrow,narrow_done,join_saved,country_applied; /* country_applied: the country's channels were opened for probing (country_apply) */
     int narrow_index;
     unsigned cand_found,entropy_begun,wiped; /* wiped: the credential-derived memory was zeroed; the station is not polled again */
     /* The address stage. The network's random words: the owner draws them from the CE reservoir (whose calls are owner-only)

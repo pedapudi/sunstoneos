@@ -260,6 +260,8 @@ static int done(struct a733_radio *s,int ok)
 }
 int a733_radio_scan(struct a733_radio *s,uint64_t deadline)
 {if(!enter(s))return 0;return done(s,admission(s,deadline)&&aic8800_transport_scan(&s->transport,deadline));}
+int a733_radio_permit_initiation(struct a733_radio *s,unsigned channel_index)
+{if(!enter(s))return 0;return done(s,admission(s,s->deadline)&&aic8800_transport_permit_initiation(&s->transport,channel_index));}
 int a733_radio_scan_channel(struct a733_radio *s,unsigned channel_index,uint64_t deadline)
 {if(!enter(s))return 0;return done(s,admission(s,deadline)&&aic8800_transport_scan_channel(&s->transport,channel_index,deadline));}
 int a733_radio_connect(struct a733_radio *s,const struct aic8800_wifi_target *target,uint64_t deadline)

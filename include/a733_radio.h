@@ -87,6 +87,9 @@ enum a733_radio_state a733_radio_fail(struct a733_radio *);
 /* Owner task only. Each operation's deadline bounds it; RF, association and open-port authority remain explicit
  * lower-layer inputs. */
 int a733_radio_scan(struct a733_radio *,uint64_t deadline);
+/* Owner task, management stage. The lifting of NO_IR on the channel of that index (never one that requires radar
+ * detection); scans then probe with the wildcard SSID. */
+int a733_radio_permit_initiation(struct a733_radio *,unsigned channel_index);
 /* The scan over the one configured channel of that index in the Wi-Fi configuration. */
 int a733_radio_scan_channel(struct a733_radio *,unsigned channel_index,uint64_t deadline);
 int a733_radio_connect(struct a733_radio *,const struct aic8800_wifi_target *,uint64_t deadline);

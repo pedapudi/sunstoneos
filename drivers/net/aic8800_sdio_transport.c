@@ -353,6 +353,11 @@ static int scan_begin(struct aic8800_sdio_transport *t, uint64_t deadline, int o
     if (ok) { t->phase = RUNTIME_STEP; t->wait_until = 0; }
     t->entered = 0; return ok;
 }
+int aic8800_transport_permit_initiation(struct aic8800_sdio_transport *t, unsigned channel_index)
+{
+    if (!runtime_idle(t) || !t->wifi) return 0;
+    return aic8800_wifi_permit_initiation(t->wifi, t, channel_index);
+}
 int aic8800_transport_scan(struct aic8800_sdio_transport *t, uint64_t deadline) { return scan_begin(t, deadline, 0, 0); }
 int aic8800_transport_scan_channel(struct aic8800_sdio_transport *t, unsigned channel_index, uint64_t deadline)
 { return scan_begin(t, deadline, 1, channel_index); }

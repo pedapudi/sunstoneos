@@ -10,8 +10,8 @@ struct aic8800_wifi_config {
     /* Nonzero records identify the caller-approved module RF profile and channel
      * policy. They do not create regulatory authority or authorize board testing.
      * Profile 1 uses the pinned D80 default power table and real calibration
-     * request, no file/xtal/offset overrides. Channels are copied, then immutable.
-     * Every channel must carry NO_IR=1; optional RADAR=4 is preserved.
+     * request, no file/xtal/offset overrides. Channels are copied; the worker's copy changes only by a channel losing NO_IR.
+     * Every channel must carry NO_IR=1 at init; optional RADAR=4 is preserved. aic8800_wifi_permit_initiation lifts NO_IR later.
      * unused: not read. It held a per-run confirmation bound, which is now the vendor's (AIC8800_WIFI_CONFIRM_MS); the
      * field keeps the radio profile's layout, so a producer's value there changes nothing. */
     uint64_t rf_profile_record, channel_policy_record, unused;
@@ -134,6 +134,9 @@ struct aic8800_wifi {
      * Period element of its association response (IEEE 802.11-2020 9.4.2.78), 0 without one. */
     uint16_t ap_max_idle;
     uint8_t initialized, phase, mac[6], max_vifs, vif, scan_done;
+    /* Set once a channel may initiate (aic8800_wifi_permit_initiation): the scan then carries one zero-length SSID, the
+     * wildcard, since the firmware takes a scan without any SSID to be passive. */
+    uint8_t probe_wildcard;
     uint16_t scan_channel; /* the one channel (index + 1) the scan in progress covers, 0 for every configured channel */
     uint8_t request[512], last_cfm[1024], frame[AIC8800_WIFI_FRAME_BYTES];
 };
@@ -157,6 +160,10 @@ int aic8800_wifi_associated(const struct aic8800_wifi *);
  * for SCANU_START_CFM_ADDTIONAL only (rwnx_msg_tx.c rwnx_send_scanu_req), and key commands follow during the scan. */
 int aic8800_wifi_command_pending(const struct aic8800_wifi *);
 int aic8800_wifi_scan(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline);
+/* Let the configured channel of that index initiate radiation: its NO_IR flag goes. The caller derived that from the
+ * regulatory rules of the country (apps/os/regdomain.c); the worker holds no rule itself. A channel that requires radar
+ * detection refuses, whatever the caller derived. READY only; 1 when the channel may initiate afterwards. The scans that follow probe with the wildcard SSID, which draws an answer from every access point and puts no configured name on the air. */
+int aic8800_wifi_permit_initiation(struct aic8800_wifi *, const void *owner, unsigned channel_index);
 /* The same scan over one configured channel (index into config.channels): a station that knows where its network was
  * need not dwell on the other channels. */
 int aic8800_wifi_scan_channel(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline,

@@ -209,7 +209,6 @@ int os_wifi_card_index(const char *name)
 }
 const char *os_wifi_card_name(int index) { return index >= 0 && index < count ? profiles[index].name : NULL; }
 int os_wifi_card_selected(void) { return selected; }
-
 static struct os_last_join remembered;
 static int remembered_valid;
 static const uint8_t last_join_magic[8] = {'S', 'S', 'L', 'J', 'O', 'I', 'N', '1'};

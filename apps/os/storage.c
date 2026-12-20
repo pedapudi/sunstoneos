@@ -29,6 +29,7 @@
 #include "sd_hw.h"
 #include "sunstone_log.h"
 #include "sunstone_board_name.h"
+#include "country.h"
 #include "ssh_files.h"
 #include "os-task.h"
 #include "os_priority_order.h"
@@ -522,6 +523,15 @@ static int mount_card(void)
 }
 
 /* What the board remembers of its last join, for the radio owner (apps/os/wifi-card.h os_last_join_load). */
+/* The board's country (apps/os/country.h), for the radio's first scan. */
+static void country(void)
+{
+    uint8_t file[4];
+    size_t got = 0;
+    if (card.mounted && fwr_read(&card.volume, OS_COUNTRY_PATH, 0, file, sizeof file, &got) == FWR_OK)
+        os_country_load(file, got);
+}
+
 static void last_join(void)
 {
     uint8_t file[OS_LAST_JOIN_BYTES];
@@ -563,6 +573,7 @@ static void wifi_networks(void)
         (void)d->read(d->context, card.config.base, 1, sector);
     }
     last_join();
+    country();
     os_wifi_card_loaded();
     if (board.handles[5]) xTaskNotifyGive(board.handles[5]);   /* the radio owner, waiting for the networks */
 }

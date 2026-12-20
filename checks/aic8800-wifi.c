@@ -13,7 +13,7 @@ static struct sunxi_sdio ready_host;
 static struct sdio_card ready_card;
 static struct model ready_model;
 static uint8_t transcript[14][512];
-static unsigned command_at, scan_count, one_channel; /* one_channel: the scan must cover only that channel (index + 1) */
+static unsigned command_at, scan_count, one_channel, active_scan; /* one_channel: the scan must cover only that channel (index + 1) */
 static int drop_scan, corrupt_result, fail_scan_tx, final_status;
 static int late_completion_clock(void *ctx,uint64_t *now)
 {
@@ -41,7 +41,13 @@ static int wifi_write(void *ctx,uint32_t off,uint32_t value)
     int result=write_cb(ctx,off,value);
     if(off!=0x200||!m.write||m.position!=m.bytes)return result;
     uint16_t id=(uint16_t)(m.transmitted[8]|(uint16_t)m.transmitted[9]<<8);
-    if(one_channel&&id==0x1000){
+    if(active_scan&&id==0x1000){
+        /* The scan of a channel that may initiate: the channel's flag word without NO_IR and one SSID, the wildcard
+         * (slot 0 stays a zero length), counted after the vif and the channel count. */
+        uint8_t want[512];memcpy(want,transcript[command_at],512);
+        want[16+3]=0;want[16+368]=1;
+        assert(command_at<14&&m.bytes==512&&!memcmp(m.transmitted,want,512));++command_at;
+    }else if(one_channel&&id==0x1000){
         /* The scan request of one channel: that channel alone in the table, one channel counted, the rest as the full one. */
         uint8_t want[512];memcpy(want,transcript[command_at],512);
         memset(want+16,0,12);memcpy(want+16,transcript[command_at]+16+6*(one_channel-1),6);want[16+367]=1;
@@ -76,7 +82,7 @@ static void restore_ready(void)
     m=ready_model;host=ready_host;card=ready_card;transport=ready_transport;
     runtime=ready_runtime;firmware=ready_firmware;wifi=ready_wifi;
     memset(receive,0,sizeof(receive));command_at=13;scan_count=0;
-    drop_scan=corrupt_result=fail_scan_tx=final_status=one_channel=0;
+    drop_scan=corrupt_result=fail_scan_tx=final_status=one_channel=active_scan=0;
 }
 static void wifi_fault(void)
 {
@@ -413,6 +419,17 @@ int main(int argc,char **argv)
         assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error&&wifi.scan_done&&scan_count==1);
         idle();assert(aic8800_transport_take_scan(&transport,&summary));
     }
+    /* A channel may be let initiate; the scan then probes with the wildcard SSID, one zero-length name. A channel that
+     * requires radar detection never is, and nothing changes while a command is in flight. */
+    restore_ready();
+    assert(!wifi.probe_wildcard);
+    assert(aic8800_transport_permit_initiation(&transport,0)&&!(wifi.config.channels[0].flags&1)&&wifi.probe_wildcard);
+    assert(!aic8800_transport_permit_initiation(&transport,1)&&wifi.config.channels[1].flags==5);   /* radar */
+    assert(!aic8800_transport_permit_initiation(&transport,2));                                     /* no such channel */
+    active_scan=1;assert(aic8800_transport_scan(&transport,m.now+2000));
+    assert(!aic8800_transport_permit_initiation(&transport,0));
+    run_scan();assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error);idle();
+    assert(aic8800_transport_take_scan(&transport,&summary));
     restore_ready();assert(aic8800_transport_scan(&transport,m.now+2000)&&!wifi.scan_channel);run_scan();
     assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error);idle();assert(aic8800_transport_take_scan(&transport,&summary));
     /* A nonzero completion status ends the scan with its results and keeps the status, as the reference does. */
