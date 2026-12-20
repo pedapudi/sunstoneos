@@ -33,7 +33,7 @@ from pathlib import Path
 import shutil
 import struct
 import sys
-GATE_WAIVED = 'needs a built memory qualification image (CMake target a733-memtest; no gate recipe)'
+GATE_WAIVED = 'inputs | needs a built memory qualification image (CMake target a733-memtest; no gate recipe)'
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
